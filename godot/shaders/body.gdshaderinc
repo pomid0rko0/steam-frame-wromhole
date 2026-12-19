@@ -254,11 +254,8 @@ void vertex() {
 	vec4 C = vec4(MODEL_MATRIX[0].xyz, MODEL_MATRIX[1].x);
 	vec4 E1 = vec4(MODEL_MATRIX[1].yz, MODEL_MATRIX[2].xy);
 	vec4 E2 = vec4(MODEL_MATRIX[2].z, MODEL_MATRIX[3].xyz);
-	// Renderer.out_of_zone tests the whole bounding sphere. The third axis keeps the
-	// winding of the eye's chart (B's is mirrored), as -geo_cross4 with N along w.
-	vec4 E3 = vec4(sign(C.w) * cross(E1.xyz, E2.xyz), 0.0);
-	vec3 x = INSTANCE_CUSTOM.a * (VERTEX.x * E1.xyz + VERTEX.y * E2.xyz + VERTEX.z * E3.xyz);
-	P = vec4(C.xyz + x, C.w);
+	vec4 E3;
+	P = geo_flat_vertex(C, E1, E2, VERTEX, INSTANCE_CUSTOM.a, E3);
 #ifdef BALL
 	nrm = P - C;
 #endif
