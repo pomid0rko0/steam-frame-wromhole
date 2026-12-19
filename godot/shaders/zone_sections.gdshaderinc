@@ -23,11 +23,10 @@
 //     (zc_axis; round one turned the edges again), then x the edge, its pieces (zc_pieces): row 1,
 //     texels 9 e (the count) and 9 e + 1 + 2 k, 9 e + 2 + 2 k (piece k); the axis: texels 108 and
 //     109 (the axis the mesh is built round and the knots' origin th0). From the pieces' ends,
-//     sort the knots once: row 0, each span's middle and whether it exists (zc_span_mid); row 2,
-//     each column's (azimuth, its span's middle, its span) (zc_column);
-//   CUBE_SPANS: a workgroup a span (ZC_SPANS of them): its section at its middle (zc_sequence's
-//     stages), its items' places and its faces' joins (zc_margin) side by side, row 3, texels
-//     5 s to 5 s + 4;
+//     sort the knots once: row 0, each span's two azimuths and column range (zc_span);
+//   CUBE_SPANS: a workgroup a span (ZC_SPANS of them): its columns' (azimuth, span's middle,
+//     span) in row 2 (zc_in_span) and its section at its middle (zc_sequence's stages),
+//     its items' places and its faces' joins (zc_margin) side by side, row 3, texels 5 s to 5 s + 4;
 //   CUBE_COLUMNS: x the column's pair of items (ZC_ITEMS / 2 a column): its two items at its
 //     azimuth (zc_item_of, their pieces only read) in its span's order: col_img, a row a column
 //     (y = slot * (columns + 1) + column), two items a texel;
@@ -382,15 +381,18 @@ void main() {
 		s_nk = m;
 	}
 	barrier();
+	// Assign each span its own columns, leaving unused groups an empty range.
 	if (tid < ZC_SPANS) {
 		int spans = s_rnd ? s_nk : s_nk - 1;
-		bool used = tid < max(spans, 1);
-		float mid = used ? zc_span_mid(tid, s_kn, s_nk, s_rnd, s_th0) : 0.0;
-		imageStore(plan_img, ivec3(tid, ci * PLAN_ROWS, z), vec4(mid, used ? 1.0 : 0.0, 0.0, 0.0));
-	}
-	for (int c = tid; c <= int(pc.grid.x); c += 128) {
-		vec3 col = zc_column(float(c), pc.grid.x, s_kn, s_nk, s_rnd, s_th0);
-		imageStore(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z), vec4(col, 0.0));
+		vec4 range = vec4(-1.0);
+		if (tid < spans) {
+			float kl = s_rnd ? s_kn[0] + 2.0 * GEO_PI : s_kn[s_nk - 1];
+			float kb = tid + 1 < s_nk ? s_kn[tid + 1] : kl;
+			range = zc_span(tid, spans, pc.grid.x, s_kn[0], kl, s_kn[tid], kb);
+		} else if (tid == 0) {
+			range = vec4(s_kn[0], s_kn[0], 0.0, pc.grid.x);
+		}
+		imageStore(plan_img, ivec3(tid, ci * PLAN_ROWS, z), range);
 	}
 }
 #elif defined(CUBE_SPANS)
@@ -405,12 +407,18 @@ shared int s_ids[ZC_ITEMS], s_fm[ZC_ITEMS];
 shared vec2 s_pos[ZC_ITEMS];
 shared int s_onf[6 * ZC_ITEMS], s_nof[6];
 shared float s_mg[6 * ZC_ITEMS];
+shared int s_links[ZC_ITEMS];
 void main() {
 	int span = int(gl_WorkGroupID.x), tid = int(gl_LocalInvocationID.x), z = int(gl_GlobalInvocationID.z);
 	int s = pc.first.x + int(gl_GlobalInvocationID.y), ci = int(gl_GlobalInvocationID.y);
-	vec2 mid = imageLoad(plan_img, ivec3(span, ci * PLAN_ROWS, z)).xy;
-	if (mid.y == 0.0) return;    // the whole group, before loading any pieces
-	float th = mid.x;
+	vec4 range = imageLoad(plan_img, ivec3(span, ci * PLAN_ROWS, z));
+	if (range.w < 0.0) return;    // the whole group, before loading any pieces
+	float th0 = imageLoad(plan_img, ivec3(109, ci * PLAN_ROWS + 1, z)).w;
+	float th = th0 + 0.5 * (range.x + range.y);
+	for (int c = int(range.z) + tid; c <= int(range.w); c += 64) {
+		vec3 col = zc_in_span(float(c), span, range, th0);
+		imageStore(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z), vec4(col, 0.0));
+	}
 	ZCube q = zs_cube_mesh(s, ci, z);
 	ZAxis ax = zs_axis(ci, z);
 	// The cuts of the pieces whose azimuths hold th, in order (zc_seq_items').
@@ -479,22 +487,25 @@ void main() {
 		int f = x / ZC_ITEMS, j = x % ZC_ITEMS;
 		s_mg[x] = j < s_nof[f] - 1 ? zc_margin(q, s_pos[s_onf[x]], s_pos[s_onf[min(x + 1, 6 * ZC_ITEMS - 1)]], f, t) : 0.0;
 	}
+	if (tid < ZC_ITEMS) s_links[tid] = 0;
+	barrier();
+	// One invocation per face chooses the alternating joins (zc_sequence). Two
+	// faces can meet at an item, each writing only its own bits.
+	if (tid < 6) {
+		int off = tid * ZC_ITEMS, no = s_nof[tid];
+		float score = 0.0;
+		for (int j = 0; j < no - 1; j++) {
+			score += ((j & 1) == 0 ? 1.0 : -1.0) * s_mg[off + j];
+		}
+		for (int j = score >= 0.0 ? 0 : 1; j < no - 1; j += 2) {
+			int A = s_onf[off + j], B = s_onf[off + j + 1];
+			atomicOr(s_links[A], zc_link(tid, B));
+			atomicOr(s_links[B], zc_link(tid, A));
+		}
+	}
 	barrier();
 	if (tid != 0) return;
-	int ids[ZC_ITEMS], fm[ZC_ITEMS];
-	for (int i = 0; i < ZC_ITEMS; i++) {
-		ids[i] = s_ids[i];
-		fm[i] = s_fm[i];
-	}
-	int onf[6 * ZC_ITEMS];
-	float mg[6 * ZC_ITEMS];
-	for (int x = 0; x < 6 * ZC_ITEMS; x++) {
-		onf[x] = s_onf[x];
-		mg[x] = s_mg[x];
-	}
-	int nof[6];
-	for (int f = 0; f < 6; f++) nof[f] = s_nof[f];
-	ZSeq sq = zc_seq_walk(ids, fm, ni, s_first, onf, nof, mg);
+	ZSeq sq = zc_seq_walk(s_ids, ni, s_first, s_links);
 	int y = ci * PLAN_ROWS + 3;
 	imageStore(plan_img, ivec3(5 * span, y, z), vec4(float(sq.k), float(sq.n[0]), float(sq.n[1]), float(sq.n[2])));
 	for (int j = 0; j < 4; j++) {
