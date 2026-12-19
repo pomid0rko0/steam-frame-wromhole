@@ -513,8 +513,8 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var n := mini(pos.size(), MAX_BALLS)
 	var nc := mini(cpos.size(), MAX_CUBES)
-	var flat := [0, 0]          # instances out in a flat universe, in the zone
-	var inz := [0, 0]
+	var flat := Vector2i.ZERO   # counts of balls and cubes in the flat worlds
+	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
 	var zone_rows := PackedVector4Array()       # ZoneSections' slots: balls' first, cubes' from MAX_BALLS
@@ -523,63 +523,60 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 	zone_cols.resize(MAX_BALLS + MAX_CUBES)
 	for i in n:
 		var C := pos[i]
-		var e := _tangent_pair(C)
 		var c := _linear(col[i])
-		var out := out_of_zone(C, col[i].w)
-		_place(0, out, flat[0] if out else inz[0], pack(C, e[0], e[1]), c)
-		if not out:
-			var k: int = 4 * inz[0]
+		if not out_of_zone(C, col[i].w):
+			var e := _tangent_pair(C)
+			var k: int = 4 * inz.x
 			zone_rows[k] = C
 			zone_rows[k + 1] = e[0]
 			zone_rows[k + 2] = e[1]
 			zone_rows[k + 3] = Vector4(col[i].w, c.r, c.g, c.b)
-			zone_cols[inz[0]] = Vector4(c.r, c.g, c.b, 1.0)
-		if out:
-			flat[0] += 1
+			zone_cols[inz.x] = Vector4(c.r, c.g, c.b, 1.0)
+			inz.x += 1
+		else:
+			# The x and y axes already span a tangent pair on either flat sheet.
+			_place(balls.multimesh, flat.x, pack(C, Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0)), c)
+			flat.x += 1
 			var rows := [Vector4(C.x, C.y, C.z, 0.0), Vector4(1.0, 0.0, 0.0, col[i].w),
 					Vector4(0.0, 1.0, 0.0, 0.0), Vector4(c.r, c.g, c.b, 0.0)]
 			if C.w > 0.0:
 				lens_a.append_array(rows)
 			else:
 				lens_b.append_array(rows)
-		else:
-			inz[0] += 1
 	for i in nc:
 		var C := cpos[i]
 		var E1 := cube_axes[2 * i]
 		var E2 := cube_axes[2 * i + 1]
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
-		var out := out_of_zone(C, half * sqrt(3.0))
-		_place(1, out, flat[1] if out else inz[1], pack(C, E1, E2), c)
-		if not out:
-			var k: int = 4 * (MAX_BALLS + inz[1])
+		if not out_of_zone(C, half * sqrt(3.0)):
+			var k: int = 4 * (MAX_BALLS + inz.y)
 			zone_rows[k] = C
 			zone_rows[k + 1] = E1
 			zone_rows[k + 2] = E2
 			zone_rows[k + 3] = Vector4(half, c.r, c.g, c.b)
-			zone_cols[MAX_BALLS + inz[1]] = Vector4(c.r, c.g, c.b, 1.0)
-		if out:
-			flat[1] += 1
+			zone_cols[MAX_BALLS + inz.y] = Vector4(c.r, c.g, c.b, 1.0)
+			inz.y += 1
+		else:
+			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
+			flat.y += 1
 			var rows := [Vector4(C.x, C.y, C.z, 2.0), Vector4(E1.x, E1.y, E1.z, half),
 					Vector4(E2.x, E2.y, E2.z, half), Vector4(c.r, c.g, c.b, half)]
 			if C.w > 0.0:
 				lens_a.append_array(rows)
 			else:
 				lens_b.append_array(rows)
-		else:
-			inz[1] += 1
-	balls.multimesh.visible_instance_count = flat[0]
-	cubes.multimesh.visible_instance_count = flat[1]
-	zone_sections.set_bodies(zone_rows, inz[0], inz[1])
+	balls.multimesh.visible_instance_count = flat.x
+	cubes.multimesh.visible_instance_count = flat.y
+	zone_sections.set_bodies(zone_rows, inz.x, inz.y)
 	tail_mat.set_shader_parameter("tail_rows", zone_rows)
 	tail_mat.set_shader_parameter("tail_col", zone_cols)
-	tail_mat.set_shader_parameter("tail_count", Vector2i(inz[0], inz[1]))
+	tail_mat.set_shader_parameter("tail_count", inz)
 	# the zone's bodies' (its balls', then its cubes'); while warming, all
 	if tail and _warm == 0:
-		tail.multimesh.visible_instance_count = 2 * TAIL_PER * (inz[0] + inz[1])
-	_tail_on = inz[0] + inz[1] > 0 and space.Lc > 0.0
-	zone_count = Vector2i(inz[0], inz[1])
+		tail.multimesh.visible_instance_count = 2 * TAIL_PER * (inz.x + inz.y)
+	_tail_on = inz.x + inz.y > 0 and space.Lc > 0.0
+	zone_count = inz
 	if tail:
 		_tail_visible()
 	_upload_lens(lens_a, lens_b)
@@ -592,12 +589,8 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 		bodies.append(["cube", cpos[i], ccol[i].w])
 
 
-## Body k of a kind (0 balls, 1 cubes) out of the zone (out: one instance in balls or cubes); in it,
-## nothing (the zone's meshes draw ZoneSections' lists, the bodies' rows from set_bodies).
-func _place(kind: int, out: bool, k: int, xf: Transform3D, c: Color) -> void:
-	if not out:
-		return
-	var mm: MultiMesh = [balls, cubes][kind].multimesh
+## One instance of a ball or cube in a flat world.
+static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 	mm.set_instance_transform(k, xf)
 	mm.set_instance_custom_data(k, c)
 
@@ -661,10 +654,10 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 		var c := rows[4 * i]
 		var g := 4 * (i >> 2)
 		var k := i & 3
-		var row: Vector4
+		c.w = _lens_reach(rows, i)
 		for j in 4:
-			row = cull[g + j]
-			row[k] = [c.x, c.y, c.z, _lens_reach(rows, i)][j]
+			var row := cull[g + j]
+			row[k] = c[j]
 			cull[g + j] = row
 	for m in floor_mats:
 		m.set_shader_parameter("lens_body", rows)

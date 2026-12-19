@@ -29,7 +29,7 @@
 // corner's edge onto its other face: the section's parts (a fold turned the right way makes a part of
 // its own, Morse's saddle or a new extremum), each a list of corners with the face to the next. Round
 // the axis the first part runs from the entry to the exit; else each closes on its first corner.
-//   A column's nodes (zc_items, zc_node): its corners at its own azimuth (the span's list), each on a
+//   A column's nodes (zc_item_of, zc_row): its corners at its own azimuth (the span's list), each on a
 // row (rows shared out by corners in the span, the same row all through it), the rows between two on
 // their face (zc_between: across the chord in the face's own square, onto the half-surface). Between
 // two parts, two rows that are no part of the surface (the node's kill flag: body.gdshaderinc drops
@@ -317,23 +317,28 @@ bool zc_has(vec3 ts, float th) {
 // Where the half-surface at azimuth th (m: its hyperplane's normal) cuts the piece (us, ts) of edge e:
 // on the half of the piece its azimuth is in, the root of P(u) . m (nearly linear: no atan near the
 // axis), by false position (Illinois) in that bracket; the nearer end if it holds none (to rounding).
-float zc_cut(ZCube q, int e, vec3 us, vec3 ts, float th, vec3 m) {
+vec4 zc_cut(ZCube q, int e, vec3 us, vec3 ts, float th, vec3 m) {
 	float lt = min(ts.x, ts.z), ht = max(ts.x, ts.z);
 	th += 2.0 * GEO_PI * floor((0.5 * (lt + ht) - th) / (2.0 * GEO_PI) + 0.5);
 	// past the piece's ends (a knot's azimuth, to rounding): that end
-	if (th <= lt || th >= ht) return (th <= lt) == (ts.x <= ts.z) ? us.x : us.z;
+	if (th <= lt || th >= ht) {
+		float u = (th <= lt) == (ts.x <= ts.z) ? us.x : us.z;
+		return zc_point(q, zc_x(e, u));
+	}
 	bool first = (th - ts.x) * (th - ts.y) <= 0.0;
 	float lo = first ? us.x : us.y, hi = first ? us.y : us.z;
 	// P . m is the point's distance from the half-surface's hyperplane: within ZC_ON of it, on it (its
 	// sign there is float32's noise, which would lead false position astray)
-	float flo = dot(zc_point(q, zc_x(e, lo)).xyz, m), fhi = dot(zc_point(q, zc_x(e, hi)).xyz, m);
-	if (abs(flo) <= ZC_ON || abs(fhi) <= ZC_ON || flo * fhi > 0.0) return abs(flo) <= abs(fhi) ? lo : hi;
+	vec4 Pl = zc_point(q, zc_x(e, lo)), Ph = zc_point(q, zc_x(e, hi));
+	float flo = dot(Pl.xyz, m), fhi = dot(Ph.xyz, m);
+	if (abs(flo) <= ZC_ON || abs(fhi) <= ZC_ON || flo * fhi > 0.0) return abs(flo) <= abs(fhi) ? Pl : Ph;
 	int side = 0;
-	float c = 0.5 * (lo + hi);
+	vec4 P;
 	for (int i = 0; i < 10; i++) {
-		c = (lo * fhi - hi * flo) / (fhi - flo);
+		float c = (lo * fhi - hi * flo) / (fhi - flo);
 		if (!(c > lo && c < hi)) c = 0.5 * (lo + hi);
-		float fc = dot(zc_point(q, zc_x(e, c)).xyz, m);
+		P = zc_point(q, zc_x(e, c));
+		float fc = dot(P.xyz, m);
 		if (abs(fc) <= ZC_ON) break;
 		if (fc * fhi > 0.0) {
 			hi = c;
@@ -348,7 +353,7 @@ float zc_cut(ZCube q, int e, vec3 us, vec3 ts, float th, vec3 m) {
 		}
 		if (hi - lo < 2e-7) break;
 	}
-	return c;
+	return P;
 }
 
 // the half-surface toward azimuth th: t, and its hyperplane's normal m
@@ -384,8 +389,7 @@ vec2 zc_item_of(ZCube q, ZAxis ax, int it, vec3 pu, vec3 pt, float th, vec3 t, v
 		return zc_axis_item(q, ax, it, t, f);
 	}
 	int e = it / ZC_PIECES;
-	float u = zc_cut(q, e, pu, pt, th, m);
-	return zc_la(q, zc_point(q, zc_x(e, u)), t);
+	return zc_la(q, zc_cut(q, e, pu, pt, th, m), t);
 }
 
 // the same, the piece from pcs
@@ -417,7 +421,9 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	vec3 d = cross(na, ch);
 	float dl = length(d);
 	// a chord this short is on the face and on the half-surface to its length squared times the curve
-	if (!(dl * q.s > 1e-4)) return zc_la(q, zc_point(q, x0), t);
+	vec4 P0 = zc_point(q, x0);
+	float g0 = dot(P0.xyz, m);
+	if (!(dl * q.s > 1e-4) || abs(g0) <= ZC_ON) return zc_la(q, P0, t);
 	d /= dl;
 	// across it, within the square
 	float lo = -1e9, hi = 1e9;
@@ -427,10 +433,9 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 		lo = max(lo, min(r1, r2));
 		hi = min(hi, max(r1, r2));
 	}
-	vec4 P0 = zc_point(q, x0);
-	float g0 = dot(P0.xyz, m);
-	if (abs(g0) <= ZC_ON || !(hi > lo)) return zc_la(q, P0, t);
-	float glo = dot(zc_point(q, x0 + lo * d).xyz, m), ghi = dot(zc_point(q, x0 + hi * d).xyz, m);
+	if (!(hi > lo)) return zc_la(q, P0, t);
+	vec4 Pl = zc_point(q, x0 + lo * d), Ph = zc_point(q, x0 + hi * d);
+	float glo = dot(Pl.xyz, m), ghi = dot(Ph.xyz, m);
 	// the bracket the root is in: [lo, 0] or [0, hi]; none: the nearest of the three
 	float a0, a1, f0, f1;
 	if (g0 * glo <= 0.0) {
@@ -438,15 +443,16 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	} else if (g0 * ghi <= 0.0) {
 		a0 = 0.0; a1 = hi; f0 = g0; f1 = ghi;
 	} else {
-		float lam = abs(glo) < abs(g0) ? (abs(glo) < abs(ghi) ? lo : hi) : (abs(ghi) < abs(g0) ? hi : 0.0);
-		return zc_la(q, zc_point(q, x0 + lam * d), t);
+		vec4 best = abs(glo) < abs(g0) ? (abs(glo) < abs(ghi) ? Pl : Ph) : (abs(ghi) < abs(g0) ? Ph : P0);
+		return zc_la(q, best, t);
 	}
 	int side = 0;
-	float c = 0.5 * (a0 + a1);
+	vec4 P;
 	for (int i = 0; i < 10; i++) {
-		c = (a0 * f1 - a1 * f0) / (f1 - f0);
+		float c = (a0 * f1 - a1 * f0) / (f1 - f0);
 		if (!(c > a0 && c < a1)) c = 0.5 * (a0 + a1);
-		float fc = dot(zc_point(q, x0 + c * d).xyz, m);
+		P = zc_point(q, x0 + c * d);
+		float fc = dot(P.xyz, m);
 		if (abs(fc) <= ZC_ON) break;
 		if (fc * f1 > 0.0) {
 			a1 = c;
@@ -461,7 +467,7 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 		}
 		if (a1 - a0 < 1e-6) break;
 	}
-	return zc_la(q, zc_point(q, x0 + c * d), t);
+	return zc_la(q, P, t);
 }
 
 // How far the middle of the face's curve in the half-surface toward t between pa and pb is within
@@ -540,7 +546,8 @@ int zc_seq_face(ZCube q, vec3 t, int f, int fm[ZC_ITEMS], vec2 pos[ZC_ITEMS], in
 			no++;
 		}
 	}
-	if (no < 2) return no;
+	// With just one pair its order cannot affect the join or the margin.
+	if (no <= 2) return no;
 	ref /= float(no);
 	float rc = geo_r(abs(ref.x));
 	vec4 Ef = q.E[f / 2];
@@ -567,35 +574,17 @@ int zc_seq_face(ZCube q, vec3 t, int f, int fm[ZC_ITEMS], vec2 pos[ZC_ITEMS], in
 	return no;
 }
 
-// The section from its items (zc_seq_items, their places' faces masks), each face's items in order
-// (onf: ZC_ITEMS a face, nof of them) and the margins between each two in turn (mg, the same way:
-// zc_margin): along a face's curve the cube's bounds are crossed at each item, so its stretches
-// between them are in and out in turn: of the two ways round, the one with the more margin inside
-// (each's at its middle: how far within the other bounds), against float32's noise in any one; then
-// the walk.
-ZSeq zc_seq_walk(int ids[ZC_ITEMS], int fm[ZC_ITEMS], int ni, int first, int onf[6 * ZC_ITEMS], int nof[6], float mg[6 * ZC_ITEMS]) {
-	int pair[ZC_ITEMS * 6];
-	for (int i = 0; i < ZC_ITEMS * 6; i++) pair[i] = -1;
-	for (int f = 0; f < 6; f++) {
-		int no = nof[f];
-		float score = 0.0;
-		for (int j = 0; j < ZC_ITEMS - 1; j++) {
-			if (j >= no - 1) break;
-			score += ((j & 1) == 0 ? 1.0 : -1.0) * mg[f * ZC_ITEMS + j];
-		}
-		for (int j = score >= 0.0 ? 0 : 1; j < ZC_ITEMS - 1; j += 2) {
-			if (j >= no - 1) break;
-			int A = onf[f * ZC_ITEMS + j], B = onf[f * ZC_ITEMS + j + 1];
-			pair[A * 6 + f] = B;
-			pair[B * 6 + f] = A;
-		}
-	}
-	// the walk
+// Each item can have one partner along each face's curve. Store the six partners in
+// one word: five bits a face, zero for none, else the item's index plus one (up to ZC_ITEMS).
+int zc_link(int face, int item) { return (item + 1) << (5 * face); }
+int zc_partner(int links, int face) { return ((links >> (5 * face)) & 31) - 1; }
+
+// Walk across the face joins. A partner exists only on a face the item lies on (zc_seq_face).
+ZSeq zc_seq_walk(int ids[ZC_ITEMS], int ni, int first, int links[ZC_ITEMS]) {
 	ZSeq sq;
 	sq.k = 0;
 	for (int c = 0; c < ZC_PARTS; c++) sq.n[c] = 0;
-	bool seen[ZC_ITEMS];
-	for (int i = 0; i < ZC_ITEMS; i++) seen[i] = false;
+	int seen = 0;
 	int ne = 0;
 	for (int c = 0; c < ZC_PARTS + 4; c++) {
 		if (sq.k >= ZC_PARTS || ne >= ZC_ITEMS - 1) break;
@@ -604,15 +593,15 @@ ZSeq zc_seq_walk(int ids[ZC_ITEMS], int fm[ZC_ITEMS], int ni, int first, int onf
 		if (c == 0 && first < ni) st = first;
 		for (int i = 0; i < ZC_ITEMS; i++) {
 			if (st >= 0 || i >= first) break;
-			if (!seen[i]) st = i;
+			if ((seen & (1 << i)) == 0) st = i;
 		}
 		if (st < 0) break;
 		// the face to leave it by: the lowest it has a partner on
 		int f0 = -1;
 		for (int f = 0; f < 6; f++) {
-			if (f0 < 0 && pair[st * 6 + f] >= 0) f0 = f;
+			if (f0 < 0 && zc_partner(links[st], f) >= 0) f0 = f;
 		}
-		seen[st] = true;
+		seen |= 1 << st;
 		if (f0 < 0) continue;
 		int e0 = ne;
 		int cur = st, f = f0;
@@ -620,7 +609,7 @@ ZSeq zc_seq_walk(int ids[ZC_ITEMS], int fm[ZC_ITEMS], int ni, int first, int onf
 		for (int s = 0; s < ZC_ITEMS; s++) {
 			if (ne >= ZC_ITEMS - 1) break;
 			sq.id[ne] = ids[cur];
-			int nx = f >= 0 ? pair[cur * 6 + f] : -1;
+			int nx = f >= 0 ? zc_partner(links[cur], f) : -1;
 			sq.face[ne] = nx >= 0 ? f : -1;
 			ne++;
 			if (nx < 0) break;
@@ -631,17 +620,17 @@ ZSeq zc_seq_walk(int ids[ZC_ITEMS], int fm[ZC_ITEMS], int ni, int first, int onf
 				closed = true;
 				break;
 			}
-			if (seen[nx]) {
+			if ((seen & (1 << nx)) != 0) {
 				sq.id[ne] = ids[nx];
 				sq.face[ne] = -1;
 				ne++;
 				break;
 			}
-			seen[nx] = true;
+			seen |= 1 << nx;
 			// on across: the other face it has a partner on
 			int g = -1;
 			for (int h = 0; h < 6; h++) {
-				if (g < 0 && h != f && (fm[nx] & (1 << h)) != 0 && pair[nx * 6 + h] >= 0) g = h;
+				if (g < 0 && h != f && zc_partner(links[nx], h) >= 0) g = h;
 			}
 			cur = nx;
 			f = g;
@@ -650,31 +639,32 @@ ZSeq zc_seq_walk(int ids[ZC_ITEMS], int fm[ZC_ITEMS], int ni, int first, int onf
 		if (!closed && st < first) {
 			int f1 = -1;
 			for (int h = 0; h < 6; h++) {
-				if (f1 < 0 && h != f0 && pair[st * 6 + h] >= 0 && !seen[pair[st * 6 + h]]) f1 = h;
+				int nh = zc_partner(links[st], h);
+				if (f1 < 0 && h != f0 && nh >= 0 && (seen & (1 << nh)) == 0) f1 = h;
 			}
 			if (f1 >= 0) {
 				int bid[ZC_ITEMS];
 				int bf[ZC_ITEMS];
 				int nbk = 0;
-				cur = pair[st * 6 + f1];
+				cur = zc_partner(links[st], f1);
 				f = f1;
 				bool going = true;      // no break: zc_margin says why
 				for (int s = 0; s < ZC_ITEMS; s++) {
-					if (going && (nbk >= ZC_ITEMS - 1 - ne || seen[cur])) going = false;
+					if (going && (nbk >= ZC_ITEMS - 1 - ne || (seen & (1 << cur)) != 0)) going = false;
 					if (!going) continue;
-					seen[cur] = true;
+					seen |= 1 << cur;
 					bid[nbk] = ids[cur];
 					bf[nbk] = f;            // the face back toward the start
 					nbk++;
 					int g = -1;
 					for (int h = 0; h < 6; h++) {
-						int nh = pair[cur * 6 + h];
-						if (g < 0 && h != f && (fm[cur] & (1 << h)) != 0 && nh >= 0 && !seen[max(nh, 0)]) g = h;
+						int nh = zc_partner(links[cur], h);
+						if (g < 0 && h != f && nh >= 0 && (seen & (1 << nh)) == 0) g = h;
 					}
 					if (g < 0) {
 						going = false;
 					} else {
-						cur = pair[cur * 6 + g];
+						cur = zc_partner(links[cur], g);
 						f = g;
 					}
 				}
@@ -736,19 +726,24 @@ ZSeq zc_sequence(ZCube q, ZPieces pcs, ZAxis ax, float th) {
 		pos[i] = zc_seq_pos(q, ax, it, pcs.u[k], pcs.t[k], th, t, m, f);
 		fm[i] = f;
 	}
-	int onf[6 * ZC_ITEMS];
-	int nof[6];
+	int links[ZC_ITEMS];
+	for (int i = 0; i < ZC_ITEMS; i++) links[i] = 0;
 	for (int f = 0; f < 6; f++) {
 		int o[ZC_ITEMS];
-		nof[f] = zc_seq_face(q, t, f, fm, pos, ni, o);
-		for (int j = 0; j < ZC_ITEMS; j++) onf[f * ZC_ITEMS + j] = o[j];
+		int no = zc_seq_face(q, t, f, fm, pos, ni, o);
+		// Bounds are crossed at each item. Of the two alternating pairings take the one
+		// with the greater total margin inside the other bounds, against float32 noise.
+		float score = 0.0;
+		for (int j = 0; j < no - 1; j++) {
+			score += ((j & 1) == 0 ? 1.0 : -1.0) * zc_margin(q, pos[o[j]], pos[o[j + 1]], f, t);
+		}
+		for (int j = score >= 0.0 ? 0 : 1; j < no - 1; j += 2) {
+			int A = o[j], B = o[j + 1];
+			links[A] |= zc_link(f, B);
+			links[B] |= zc_link(f, A);
+		}
 	}
-	float mg[6 * ZC_ITEMS];
-	for (int x = 0; x < 6 * ZC_ITEMS; x++) {
-		int f = x / ZC_ITEMS, j = x % ZC_ITEMS;
-		mg[x] = j < nof[f] - 1 ? zc_margin(q, pos[onf[x]], pos[onf[min(x + 1, 6 * ZC_ITEMS - 1)]], f, t) : 0.0;
-	}
-	return zc_seq_walk(ids, fm, ni, first, onf, nof, mg);
+	return zc_seq_walk(ids, ni, first, links);
 }
 
 // The knots (the pieces' ends' azimuths, off the axis from th0 in [-pi, pi), round it in [0, 2 pi)),
@@ -783,42 +778,34 @@ int zc_knots(ZPieces pcs, bool rnd, float th0, out float kn[ZC_KNOTS]) {
 	return m;
 }
 
-// Column c of columns + 1 (the knots kn, nk of them, from th0):
-// (its azimuth, its span's middle, its span); spans: nk - 1, round the axis nk (the last to the
-// first a turn on). Each span has columns of its own at both ends (the strip between two on one knot
-// has no width) and at least one strip, the rest shared out by angle.
+// A span, from ka to kb off th0: (ka, kb, first column, last column). Each span gets both
+// endpoints; the remaining columns are shared by angle. Round the cumulative count at each
+// knot so that neighbouring spans agree even in a tie (each has its own column there).
+vec4 zc_span(int i, int spans, float columns, float k0, float kl, float ka, float kb) {
+	float extra = columns + 1.0 - 2.0 * float(spans);
+	float whole = max(kl - k0, 1e-9);
+	float c0 = 2.0 * float(i) + floor(extra * (ka - k0) / whole + 0.5);
+	float c1 = i == spans - 1 ? columns : 2.0 * float(i) + 1.0 + floor(extra * (kb - k0) / whole + 0.5);
+	return vec4(ka, kb, c0, c1);
+}
+
+// Column c of span i: its azimuth, the span's middle, its index.
+vec3 zc_in_span(float c, int i, vec4 span, float th0) {
+	float a = c >= span.w ? span.y : mix(span.x, span.y, (c - span.z) / (span.w - span.z));
+	return vec3(th0 + a, th0 + 0.5 * (span.x + span.y), float(i));
+}
+
+// Column c of columns + 1. When the section closes round the axis the last span
+// ends at the first knot a turn on.
 vec3 zc_column(float c, float columns, float kn[ZC_KNOTS], int nk, bool rnd, float th0) {
 	int spans = rnd ? nk : nk - 1;
 	if (spans < 1) return vec3(th0 + kn[0], th0 + kn[0], 0.0);
-	float k0 = kn[0], kl = rnd ? kn[0] + 2.0 * GEO_PI : kn[nk - 1];
-	float wide = columns - float(spans - 1);
-	float whole = max(kl - k0, 1e-9);
-	float c0 = 0.0, e0 = 0.0;
-	vec3 r = vec3(th0 + kl, th0 + kl, float(spans - 1));
-	for (int i = 0; i < ZC_KNOTS; i++) {
-		if (i >= spans) break;
-		float ka = kn[i], kb = i + 1 < nk ? kn[i + 1] : kl;
-		float e1 = i == spans - 1 ? wide : float(i + 1) + floor((wide - float(spans)) * (kb - k0) / whole + 0.5);
-		float c1 = c0 + (e1 - e0);
-		if (c <= c1) {
-			float th = c1 > c0 ? (c >= c1 ? kb : mix(ka, kb, (c - c0) / (c1 - c0))) : ka;
-			r = vec3(th0 + th, th0 + 0.5 * (ka + kb), float(i));
-			break;
-		}
-		c0 = c1 + 1.0;
-		e0 = e1;
-	}
-	return r;
-}
-
-// Span i's middle (of the knots kn, nk of them, from th0): zc_column's second for its columns (fewer
-// knots than a span takes: the first one)
-float zc_span_mid(int i, float kn[ZC_KNOTS], int nk, bool rnd, float th0) {
-	int spans = rnd ? nk : nk - 1;
-	if (spans < 1) return th0 + kn[0];
 	float kl = rnd ? kn[0] + 2.0 * GEO_PI : kn[nk - 1];
-	float ka = kn[i], kb = i + 1 < nk ? kn[i + 1] : kl;
-	return th0 + 0.5 * (ka + kb);
+	for (int i = 0; i < spans; i++) {
+		vec4 span = zc_span(i, spans, columns, kn[0], kl, kn[i], i + 1 < nk ? kn[i + 1] : kl);
+		if (c <= span.w) return zc_in_span(c, i, span, th0);
+	}
+	return vec3(th0 + kl, th0 + kl, float(spans - 1));
 }
 
 // Column c's side of a knot (th_prev, th, th_next: the azimuths zc_column gives c - 1, c, c + 1, the
@@ -835,47 +822,48 @@ float zc_side(float c, float columns, bool rnd, float th_prev, float th, float t
 	return 0.0;
 }
 
-// Row r (of rows + 1) of a column (sq: its span's parts; pos: its items at its azimuth, in sq's order;
-// t, m: its half-surface's): (l, alpha), kill true where it is a row between two parts. Each part's
-// entries' stretches get rows by their count (one at least where there are rows enough), the parts
-// three rows apart (the two between them killed, at the last part's end and the next one's start).
-vec2 zc_node(ZCube q, float r, float rows, ZSeq sq, vec2 pos[ZC_ITEMS], vec3 t, vec3 m, out bool kill) {
+// The row at the end of n stretches, excluding the gaps. Round halves up.
+int zc_boundary(int n, int room, int stretches) {
+	return (2 * n * room + stretches) / (2 * stretches);
+}
+
+// The two items of a section that row r lies between: first item's index and the
+// fraction f along that stretch. h: number of parts followed by each part's item count.
+// Each part ends at its last item, then two rows repeat the ends on either side of the
+// gap (kill). Leave off the last parts that don't fit, as on a coarse mesh.
+int zc_row(int r, int rows, ivec4 h, out float f, out bool kill) {
 	kill = false;
-	int K = sq.k;
-	int S = 0;
+	f = 0.0;
+	int parts = h.x;
+	if (parts == 0) return 0;
+	int stretches = h.y + h.z + h.w - parts;
+	int room = rows - 3 * (parts - 1);
+	while (parts > 1 && room < stretches) {
+		stretches -= h[parts] - 1;
+		parts--;
+		room += 3;
+	}
+	// Numbering stretches across all parts and omitting the gaps, stretch j goes
+	// from round(j * room / stretches) to round((j + 1) * room / stretches).
+	int first = 0;
 	for (int c = 0; c < ZC_PARTS; c++) {
-		if (c < K) S += sq.n[c] - 1;
-	}
-	// parts that don't fit left out, the last first
-	while (K > 1 && rows - 3.0 * float(K - 1) < float(S)) {
-		K--;
-		S -= sq.n[K] - 1;
-	}
-	if (K < 1 || S < 1) return K < 1 ? vec2(0.0) : pos[0];
-	float Rp = rows - 3.0 * float(K - 1);
-	float row0 = 0.0;
-	int e0 = 0, j = 0;
-	for (int c = 0; c < ZC_PARTS; c++) {
-		if (c >= K) break;
-		for (int k = 0; k < ZC_ITEMS; k++) {
-			if (k >= sq.n[c] - 1) break;
-			float b0 = floor(float(j) * Rp / float(S) + 0.5), b1 = floor(float(j + 1) * Rp / float(S) + 0.5);
-			float cnt = b1 - b0;
-			if (r <= row0 + cnt) {
-				float f = cnt > 0.0 ? (r - row0) / cnt : 0.0;
-				return zc_between(q, pos[e0 + k], pos[e0 + k + 1], f, sq.face[e0 + k], t, m);
-			}
-			row0 += cnt;
-			j++;
+		int end = first + h[c + 1] - 1;
+		int last = zc_boundary(end, room, stretches);
+		if (r <= last) {
+			// First stretch ending at or past r, i.e. (j + 1) * room >= (r - 1/2) * stretches.
+			int j = max(first, ((2 * r - 1) * stretches - 1) / (2 * room));
+			int a = zc_boundary(j, room, stretches);
+			int b = zc_boundary(j + 1, room, stretches);
+			f = float(r - a) / float(max(1, b - a));
+			return j + c;
 		}
-		if (c < K - 1) {
-			if (r <= row0 + 2.0) {
-				kill = r > row0;
-				return r <= row0 + 1.0 ? pos[e0 + sq.n[c] - 1] : pos[e0 + sq.n[c]];
-			}
-			row0 += 3.0;
+		if (r <= last + 2) {
+			kill = true;
+			f = float(r - last - 1);
+			return end + c;
 		}
-		e0 += sq.n[c];
+		r -= 3;
+		first = end;
 	}
-	return pos[max(e0 - 1, 0)];
+	return 0;
 }
