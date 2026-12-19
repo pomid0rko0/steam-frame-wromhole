@@ -8,8 +8,8 @@ extends CompositorEffect
 ## for each eye into a texture, and the bodies' vertex shader (shaders/body.gdshaderinc, ZONE) takes
 ## its node from there and only finds its geodesic to the eye: the section once per node and eye,
 ## not once per vertex of each of the 20 images. A cube's mesh takes three passes before its nodes
-## (shaders/zone_cube.gdshaderinc; zone_sections.gdshaderinc's CUBE_*: the edges, their pieces and
-## knots, then the spans' sections, then the columns' corners), each on the one before, in plan_img and
+## (shaders/zone_cube.gdshaderinc; zone_sections.gdshaderinc's CUBE_*: its edges near the axis and
+## their pieces, its spans' sections, its columns' corners), each on the one before, in plan_img and
 ## col_img; each a workgroup a cube and eye, or a span, or a column's items, so that a pass's time,
 ## its longest invocation's, is short: their stages side by side, not one after another.
 ##
@@ -57,8 +57,8 @@ const TS_END := "zone nodes end"
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
 const PLAN_ROWS := 4                # plan_img's rows a cube (zone_sections.gdshaderinc's)
+const PLAN_W := 160
 const CUBE_SPANS := 32               # a cube's spans at most: CUBE_SPANS' workgroups (zone_cube.gdshaderinc's ZC_SPANS)
-const PLAN_W := 5 * CUBE_SPANS      # texels for the spans' sections, two per column in the next pass
 const COL_W := 8                    # col_img's texels a column (zone_cube.gdshaderinc's ZC_ITEMS / 2)
 const CUBE_PASSES := ["cube_edges", "cube_spans", "cube_columns"]
 const TAIL_STRIPS := 8              # the tail's strips a side at most (zone_tail.gdshaderinc's TAIL_STRIPS)
@@ -84,7 +84,7 @@ var _tex: RID
 var _cull: RID                      # (images + TAIL_TEXELS) x slots, a layer per eye
 var _path: RID                      # (_path_n.y + 1) x slots * _path_n.x, a layer per eye
 var _path_n := Vector2i.ZERO        # a body's table's nodes along l and q (zone.gdshaderinc's ZONE_PL, ZONE_PQ)
-var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
+var _plan: RID                      # the cube passes' (PLAN_W x cubes * PLAN_ROWS, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _images := 0                    # images a body (Renderer.ZONE_IMAGES)
 var _sampler: RID
@@ -190,7 +190,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 		var q := RDTextureFormat.new()
 		q.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		q.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-		q.width = maxi(PLAN_W, 2 * (columns + 1)) if k == 0 else COL_W
+		q.width = PLAN_W if k == 0 else COL_W
 		q.height = maxi(cubes, 1) * (PLAN_ROWS if k == 0 else columns + 1)
 		q.array_layers = 2
 		q.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
@@ -302,10 +302,16 @@ func set_commands(cmds: Array[RID]) -> void:
 ## (radius or half size, colour); balls in slots from 0, cubes from the balls' count of slots, each
 ## kind's first ones; balls and cubes: how many of each.
 func set_bodies(rows: PackedVector4Array, balls: int, cubes: int) -> void:
-	var bytes := rows.to_byte_array()
-	bytes.resize(64 * _slots)
+	var f := PackedFloat32Array()
+	f.resize(16 * _slots)
+	for i in mini(rows.size(), 4 * _slots):
+		var r := rows[i]
+		f[4 * i] = r.x
+		f[4 * i + 1] = r.y
+		f[4 * i + 2] = r.z
+		f[4 * i + 3] = r.w
 	_mutex.lock()
-	_bodies_bytes = bytes
+	_bodies_bytes = f.to_byte_array()
 	_counts = Vector2i(balls, cubes)
 	_mutex.unlock()
 
@@ -472,7 +478,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var line_n := _line_n
 	var line_images := _line_images
 	_mutex.unlock()
-	if counts != Vector2i.ZERO and not bodies.is_empty():
+	if not bodies.is_empty():
 		_rd.buffer_update(_bodies, 0, bodies.size(), bodies)
 	if counts == Vector2i.ZERO and not lines:
 		return
