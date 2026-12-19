@@ -53,7 +53,6 @@
 
 const float TAIL_PI2 = 6.28318530717959;
 const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)
-const int TAIL_BISECT = 16;       // halvings back to the first copy the ray goes into
 const int TAIL_STEPS = 12;        // Newton's rounds into a body
 const int TAIL_HALVE = 12;        // steps back to the way in (Newton's, or halving), a step past it
 const float TAIL_TOL = 2e-6;      // m: a point this near a body's surface is on it (on the far fillet:)
@@ -276,15 +275,16 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 	u = xa;
 	vec4 ma = box_a / size;
 	vec4 d = box_b / size - ma;
-	// A stationary coordinate either rejects the step outright or imposes no constraint.
-	// Clip against all four slabs together.
-	bvec4 still = lessThan(abs(d), vec4(1e-12));
-	if (any(greaterThan(mix(vec4(0.0), abs(ma), still), vec4(1.0)))) return false;
-	d = mix(d, vec4(1.0), still);
-	vec4 a = (-1.0 - ma) / d, b = (1.0 - ma) / d;
-	vec4 l = mix(min(a, b), vec4(0.0), still), h = mix(max(a, b), vec4(1.0), still);
-	float lo = max(max(l.x, l.y), max(max(l.z, l.w), 0.0));
-	float hi = min(min(h.x, h.y), min(min(h.z, h.w), 1.0));
+	float lo = 0.0, hi = 1.0;
+	for (int k = 0; k < 4; k++) {
+		if (abs(d[k]) < 1e-12) {
+			if (abs(ma[k]) > 1.0) return false;
+			continue;
+		}
+		float t1 = (-1.0 - ma[k]) / d[k], t2 = (1.0 - ma[k]) / d[k];
+		lo = max(lo, min(t1, t2));
+		hi = min(hi, max(t1, t2));
+	}
 	if (lo > hi) return false;
 	u = mix(xa, xb, 0.5 * (lo + hi));
 	return true;
@@ -361,7 +361,9 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 		if (done) return true;
 	}
 	if (!in_) return false;
-	// x in, xo out. Keep the value and rate at the last point tried, halving after a point out.
+	// Start the way back with x in and xo out. Re-evaluate the distance and slope at x
+	// so neither has to stay live through the search.
+	o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
 	for (int i = 0; i < TAIL_HALVE; i++) {
 		if (o.x >= -tol && o.x <= tol && o.w <= 0.0) break;
 		float m = 0.5 * (xo + x);
@@ -521,33 +523,32 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 			n1 = n0 - 1.0;
 		}
 		if (lo > hi) n1 = n0 - 1.0;
-		// A short run is tried in order. Otherwise sample across it (a ball's run is
-		// exact, so try its first copies and its last). Once there's a hit, keep halving
-		// back to the first one. Both stages test a copy the same way.
-		float span = n1 - n0, prev = n0 - 1.0, top = n1;
+		// the first copy the ray goes into: each of a short run, else TAIL_COPIES spread over it
+		// (a ball's run is exact: its first ones, then its last) and halving back from the first
+		// of them it goes into
+		vec3 at;
 		bool met = false;
-		int left = TAIL_BISECT;
-		vec3 at = vec3(0.0);
-		for (int c = 0; c < TAIL_COPIES + TAIL_BISECT; c++) {
-			float n;
-			if (met) {
-				if (top - prev <= 1.0 || left == 0) break;
-				n = floor(0.5 * (prev + top));
-				left--;
-			} else {
-				if (c >= TAIL_COPIES) break;
-				bool next = span < float(TAIL_COPIES) || (!q.cube && c < TAIL_COPIES - 1);
-				n = next ? n0 + float(c) : n0 + floor(span * float(c) / float(TAIL_COPIES - 1) + 0.5);
-				if (n > n1) break;
-			}
-			vec3 am;
-			if (tail_copy(z, q, n, psi_c, dmax, sl.xy, lam, psi_min, am)) {
-				top = n;
-				at = am;
+		float span = n1 - n0;
+		float prev = n0 - 1.0;
+		for (int c = 0; c < TAIL_COPIES; c++) {
+			float n = span < float(TAIL_COPIES) || (!q.cube && c < TAIL_COPIES - 1) ? n0 + float(c) : n0 + floor(span * float(c) / float(TAIL_COPIES - 1) + 0.5);
+			if (n > n1) break;
+			if (tail_copy(z, q, n, psi_c, dmax, sl.xy, lam, psi_min, at)) {
 				met = true;
-			} else {
-				prev = n;
+				for (int k = 0; k < 16; k++) {
+					if (n - prev <= 1.0) break;
+					float mid = floor(0.5 * (prev + n));
+					vec3 am;
+					if (tail_copy(z, q, mid, psi_c, dmax, sl.xy, lam, psi_min, am)) {
+						n = mid;
+						at = am;
+					} else {
+						prev = mid;
+					}
+				}
+				break;
 			}
+			prev = n;
 		}
 		if (met) {
 			y = at.x;
