@@ -10,6 +10,10 @@ extends RefCounted
 ## gaze is in head space. A body's polar angle around the throat (polar) is measured on its
 ## sphere from +x towards +y, independent of l. At 0 and 180 degrees the head and the distant
 ## body are on an axis, so its repeated images can form rings around the view.
+## In the hand sweep, bearing is the direction from the head to the cube off -l, towards a
+## point 15 degrees below +y. Its face or a corner points back at the head. In the axial sweep
+## along is the separation from the cube in metres of l. In the aligned sweep all three balls
+## besides the hands are at the same polar angle, each at a different l.
 ##
 ## Each case runs twice in opposite orders. Skip warm-up (the GPU timings come back two frames
 ## late) but keep it in the log to see a switch to half rate. Wait out any half rate on an
@@ -40,6 +44,7 @@ var clock := 0
 var last_parts := -1
 var pipelines := 0
 var direction := Vector3.FORWARD
+var show_tail := true
 
 
 func _add(group: String, yaw: float, balls: int, cube: float, tail := true, gaze := 0.0,
@@ -67,9 +72,24 @@ func _plan() -> void:
 	for polar: float in POLAR:
 		_add("polar", 90, 3, 0, true, 0, polar)
 		_add("polar", 90, 0, FAR, true, 0, polar)
+		_add("polar", 90, 0, FAR, false, 0, polar)
 		_add("polar", 90, 3, FAR, true, 0, polar)
 		_add("polar", 90, 3, FAR, false, 0, polar)
+		_add("polar", 78, 5, 0, true, 12, polar)
 		_add("polar", 78, 5, HELD, true, 12, polar)
+	for polar: float in [0.0, 4.5, 7.5, 12.0, 30.0, 150.0, 175.0, 180.0]:
+		_add("aligned", 78, 5, 0, true, 12, polar)
+		_add("aligned", 78, 5, 0, false, 12, polar)
+		_add("aligned", 78, 5, HELD, true, 12, polar)
+	for bearing: int in [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]:
+		for d: float in [0.6, HELD]:
+			for corner in [false, true]:
+				_add("hand", 78, 5, d, true, 12)
+				plan[-1].bearing = bearing
+				plan[-1].corner = corner
+	for along: float in [1.5, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 40.0, 48.0, 56.0]:
+		_add("axial", 90, 0, FAR, true, 0, 0)
+		plan[-1].along = along
 	# Looking toward the other mouth on B's side, the angle in Main.look_angles is 180 - yaw.
 	for view: Array in [[8.0, 87, -21], [1.9, 90, -56], [-23.5, 133, -20], [-9.1, 65, -10]]:
 		for polar: float in [0.0, 10.0, 30.0]:
@@ -112,7 +132,7 @@ func _place(main: Main, p: Dictionary) -> void:
 	main.viewer.fly_at(p.l, Vector3.RIGHT, [_axis(room.x), _axis(room.y), _axis(room.z)], head.origin.y)
 	main.hands.forget_motion()
 	direction = -_view(p.gaze, -10.0).z
-	main.renderer.tail_shown = p.tail
+	show_tail = p.tail
 	bodies = {"balls": [], "cubes": []}
 	var held := _view(78, -15)
 	if p.balls >= 2:
@@ -126,15 +146,22 @@ func _place(main: Main, p: Dictionary) -> void:
 	if p.balls >= 3:
 		bodies.balls.append([sp.embed(other * 32.0, n), Vector4(0.9, 0.4, 0.3, 0.35)])
 	if p.balls == 5:
-		bodies.balls.append([sp.embed(-12.0, Vector3.UP), Vector4(0.6, 0.2, 0.7, 0.25)])
-		bodies.balls.append([sp.embed(12.0, Vector3.FORWARD), Vector4(0.2, 0.4, 0.9, 0.35)])
+		var aligned: bool = p.group == "aligned"
+		bodies.balls.append([sp.embed(-12.0, n if aligned else Vector3.UP), Vector4(0.6, 0.2, 0.7, 0.25)])
+		bodies.balls.append([sp.embed(12.0, n if aligned else Vector3.FORWARD), Vector4(0.2, 0.4, 0.9, 0.35)])
 	var color := Vector4(0.93, 0.93, 0.88, 0.3)
 	if p.cube == FAR:
-		var l := other * 36.0
+		var l: float = p.l - p.along if p.has("along") else other * 36.0
 		var e := sp.embed_vector(l, n, Vector4(0.6, -0.8 * n.y, 0.8 * n.x, 0.0))
 		bodies.cubes.append([sp.embed(l, n), Vector4(0, 0, 1, 0), e, color])
 	elif p.cube > 0.0:
-		var g := sp.geodesic(p.l, Vector3.RIGHT, _axis(-held.z), p.cube, [_axis(held.x), _axis(held.y)])
+		var frame := held
+		if p.has("bearing"):
+			held = Basis(Vector3.BACK, deg_to_rad(-15.0)) * _view(p.bearing, 0)
+			frame = held
+			if p.corner:
+				frame *= Basis(Quaternion(Vector3.ONE.normalized(), Vector3.BACK))
+		var g := sp.geodesic(p.l, Vector3.RIGHT, _axis(-held.z), p.cube, [_axis(frame.x), _axis(frame.y)])
 		var e1 := sp.embed_vector(g[0], g[1], g[2][0]).normalized()
 		var e2 := sp.embed_vector(g[0], g[1], g[2][1])
 		bodies.cubes.append([sp.embed(g[0], g[1]), e1, (e2 - e2.dot(e1) * e1).normalized(), color])
@@ -158,6 +185,10 @@ func _next(b: Bench) -> bool:
 
 func advance(b: Bench, delta: float) -> bool:
 	var main := b.main
+	# Main has already submitted the head and bodies for this frame. Switch the tail here
+	# with the gaze, never in _place: that would change the previous view's last frame.
+	if main.renderer.tail_shown != show_tail:
+		main.renderer.tail_shown = show_tail
 	main.foveation.set_gaze(direction, true)
 	elapsed += delta
 	if step < 0:

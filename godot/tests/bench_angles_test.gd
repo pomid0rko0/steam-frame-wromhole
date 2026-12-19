@@ -27,9 +27,13 @@ func _cases(a: BenchAngles) -> void:
 	var same := true
 	var poses := true
 	var valid := true
+	var switches := true
+	var positions := true
 	var examples: Array[Dictionary] = []
 	for p: Dictionary in plan:
+		var was := main.renderer.tail_shown
 		a._place(main, p)
+		switches = switches and a.show_tail == p.tail and main.renderer.tail_shown == was
 		var hp := main.viewer.head(main.camera.transform.origin.y)
 		var v := WormholeSpace.combine(hp[2], -main.camera.transform.basis.z)
 		var yaw := deg_to_rad(p.yaw)
@@ -40,6 +44,20 @@ func _cases(a: BenchAngles) -> void:
 		valid = valid and b.balls.size() == p.balls and b.cubes.size() == int(p.cube != 0.0)
 		for cube: Array in b.cubes:
 			var c := main.space.point_of(cube[0])
+			if p.group == "axial":
+				positions = positions and absf(p.l - c[0] - p.along) < 1e-4 and c[1].distance_to(Vector3.RIGHT) < 1e-5
+			if p.group == "hand":
+				var bearing := deg_to_rad(p.bearing)
+				var arc: float = sin(bearing) * p.cube / Main.THROAT_RADIUS
+				var down := deg_to_rad(15.0)
+				var u := Vector3(0, cos(down), -sin(down))
+				var n := cos(arc) * Vector3.RIGHT + sin(arc) * u
+				positions = positions and c[1].distance_to(n) < 1e-5 and absf(p.l - c[0] - cos(bearing) * p.cube) < 1e-4
+				var t := sin(bearing) * (cos(arc) * u - sin(arc) * Vector3.RIGHT)
+				var ray := Vector4(t.x, t.y, t.z, -cos(bearing))
+				var dot := 1.0 / sqrt(3.0) if p.corner else 0.0
+				for e: Vector4 in [cube[1], cube[2]]:
+					positions = positions and absf(absf(e.dot(ray)) - dot) < 1e-5
 			var normal := main.space.normal4(c[0], c[1])
 			valid = valid and cube[1].is_normalized() and cube[2].is_normalized()
 			valid = valid and absf(cube[1].dot(cube[2])) < 1e-5 and absf(cube[1].dot(normal)) < 1e-5 and absf(cube[2].dot(normal)) < 1e-5
@@ -54,6 +72,8 @@ func _cases(a: BenchAngles) -> void:
 	U.check("fixed bodies when turning or moving the gaze", same)
 	U.check("view angles independent of resting pose", poses)
 	U.check("counts and orthonormal cube axes", valid)
+	U.check("cube placement along the axis and around the head", positions)
+	U.check("preparing new bodies leaves the current frame's tail alone", switches)
 	# Exercise the state changes through real frames, with short segments.
 	a.plan = examples
 
