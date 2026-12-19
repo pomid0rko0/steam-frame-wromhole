@@ -38,8 +38,8 @@ the comment at its top (what a change to it must keep, what was learnt about it)
 
 ## The owner and the headset
 
-- **What they have:** a Valve Steam Frame (standalone VR headset, SteamOS), a PC with NixOS (a
-  laptop: Intel and NVIDIA GPUs, Steam and SteamVR, which streams to the headset) and an Android
+- **What they have:** a Valve Steam Frame (standalone VR headset, SteamOS), a PC with NixOS,
+  Steam and SteamVR, which streams to the headset, and an Android
   phone on one Wi-Fi (often the phone's hotspot); the PC's SSH key gets into the Frame
   (`steamos@frame.local`), others take a password.
 - **You run** on the Frame, in a VSCodium outside Flatpak (inside it `flatpak-spawn --host` is
@@ -102,9 +102,10 @@ the Frame run `setup.sh`'s).
   `actions_get`, `get_job_logs`; on the Frame and the PC `gh run watch` and
   `gh run view --log-failed`. A red run is yours to fix.
 - **GitHub:** on the Frame and the PC git pushes as the owner through `gh` (on the Frame
-  `~/.local/bin/gh`, on the PC the flake's; `gh auth setup-git`) and commits as
-  `Claude <noreply@anthropic.com>`. In a cloud session branch pushes go through the session's
-  proxy and tag pushes are refused.
+  `~/.local/bin/gh`, on the PC the flake's; `gh auth setup-git`). Commit under the name of the
+  agent doing the work, `Codex <codex@openai.com>` for Codex or `Claude <noreply@anthropic.com>`
+  for Claude Code. In a cloud session branch pushes go through the session's proxy and tag
+  pushes are refused.
 
 ## Branches, PRs, issues
 
@@ -140,10 +141,10 @@ the Frame run `setup.sh`'s).
   (a new label goes there).
 - **The owner's reports from the headset** come through the form «Ошибка в шлеме»
   (`.github/ISSUE_TEMPLATE/headset-bug.yml`): read its build and log first.
-- **An issue you write ends with**
-  «🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*»: GitHub shows it as
-  the owner's and drops the usual footer from an issue's body. A comment gets that footer from
-  GitHub itself: add nothing to it.
+- **Sign issues with the agent that wrote them.** GitHub shows them as the owner's and drops
+  the usual footer. End the body with «🤖 *Написал Codex. На GitHub показан от имени владельца.*»
+  for Codex or «🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*» for
+  Claude Code. A comment gets its footer from GitHub itself: add nothing to it.
 
 ## Docs and numbers
 

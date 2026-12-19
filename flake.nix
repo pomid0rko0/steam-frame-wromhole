@@ -142,8 +142,7 @@
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             LIBGL_ALWAYS_SOFTWARE = "1";
             # what the system or Steam sets that would pick other drivers, layers or a runtime than
-            # these (this PC selects its Intel GPU: VK_LOADER_DRIVERS_SELECT); VK_DRIVER_FILES would
-            # override VK_ICD_FILENAMES, here and in tools/env.sh's turnip
+            # these. VK_DRIVER_FILES would override VK_ICD_FILENAMES here and in tools/env.sh's turnip.
             shellHook = ''
               unset VK_DRIVER_FILES VK_ADD_DRIVER_FILES VK_LOADER_DRIVERS_SELECT VK_LOADER_DRIVERS_DISABLE \
                 VK_LAYER_PATH VK_ADD_LAYER_PATH VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE XR_API_LAYER_PATH DRI_PRIME
