@@ -8,8 +8,8 @@ extends CompositorEffect
 ## for each eye into a texture, and the bodies' vertex shader (shaders/body.gdshaderinc, ZONE) takes
 ## its node from there and only finds its geodesic to the eye: the section once per node and eye,
 ## not once per vertex of each of the 20 images. A cube's mesh takes three passes before its nodes
-## (shaders/zone_cube.gdshaderinc; zone_sections.gdshaderinc's CUBE_*: its edges near the axis and
-## their pieces, its spans' sections, its columns' corners), each on the one before, in plan_img and
+## (shaders/zone_cube.gdshaderinc; zone_sections.gdshaderinc's CUBE_*: the edges, their pieces and
+## knots, then the spans' sections, then the columns' corners), each on the one before, in plan_img and
 ## col_img; each a workgroup a cube and eye, or a span, or a column's items, so that a pass's time,
 ## its longest invocation's, is short: their stages side by side, not one after another.
 ##
@@ -302,16 +302,10 @@ func set_commands(cmds: Array[RID]) -> void:
 ## (radius or half size, colour); balls in slots from 0, cubes from the balls' count of slots, each
 ## kind's first ones; balls and cubes: how many of each.
 func set_bodies(rows: PackedVector4Array, balls: int, cubes: int) -> void:
-	var f := PackedFloat32Array()
-	f.resize(16 * _slots)
-	for i in mini(rows.size(), 4 * _slots):
-		var r := rows[i]
-		f[4 * i] = r.x
-		f[4 * i + 1] = r.y
-		f[4 * i + 2] = r.z
-		f[4 * i + 3] = r.w
+	var bytes := rows.to_byte_array()
+	bytes.resize(64 * _slots)
 	_mutex.lock()
-	_bodies_bytes = f.to_byte_array()
+	_bodies_bytes = bytes
 	_counts = Vector2i(balls, cubes)
 	_mutex.unlock()
 
@@ -478,7 +472,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var line_n := _line_n
 	var line_images := _line_images
 	_mutex.unlock()
-	if not bodies.is_empty():
+	if counts != Vector2i.ZERO and not bodies.is_empty():
 		_rd.buffer_update(_bodies, 0, bodies.size(), bodies)
 	if counts == Vector2i.ZERO and not lines:
 		return

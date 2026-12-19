@@ -22,16 +22,15 @@
 //     side: an invocation a point of an edge, then one a fold or the point nearest the axis), the axis
 //     (zc_axis; round one turned the edges again), then x the edge, its pieces (zc_pieces): row 1,
 //     texels 9 e (the count) and 9 e + 1 + 2 k, 9 e + 2 + 2 k (piece k); the axis: texels 108 and
-//     109 (the axis the mesh is built round, the later passes' too, and the knots' origin th0);
-//   CUBE_SPANS: a workgroup a span (ZC_SPANS of them; the knots, zc_knots, sorted in each): its
-//     section (zc_sequence's stages) at its middle (zc_span_mid), its items' places and its faces'
-//     joins (zc_margin) side by side, row 3, texels 5 s to 5 s + 4; the knots (span 0's), row 2,
-//     their count at PLAN_KNOTS and four a texel after it;
-//   CUBE_COLUMNS: x the column's pair of items (ZC_ITEMS / 2 a column, so that a column's items are
-//     worked out side by side, not one after another): the column (zc_column of the knots), its
-//     (azimuth, its span's middle, its span) in row 2 (the pair 0's invocation); its two items at its
-//     azimuth (zc_item_of, their pieces only read) in its span's order: col_img, a row a column (y =
-//     slot * (columns + 1) + column), two items a texel;
+//     109 (the axis the mesh is built round and the knots' origin th0). From the pieces' ends,
+//     sort the knots once: row 0, each span's middle and whether it exists (zc_span_mid); row 2,
+//     each column's (azimuth, its span's middle, its span) (zc_column);
+//   CUBE_SPANS: a workgroup a span (ZC_SPANS of them): its section at its middle (zc_sequence's
+//     stages), its items' places and its faces' joins (zc_margin) side by side, row 3, texels
+//     5 s to 5 s + 4;
+//   CUBE_COLUMNS: x the column's pair of items (ZC_ITEMS / 2 a column): its two items at its
+//     azimuth (zc_item_of, their pieces only read) in its span's order: col_img, a row a column
+//     (y = slot * (columns + 1) + column), two items a texel;
 //   CUBE: the nodes from those (zc_node).
 //
 // IMAGES: which images of each body are drawn at all. An image thinner across than a quarter of a
@@ -161,7 +160,6 @@ const vec2 ZS_THIN_PX = vec2(3.7, 1.7);   // 6 round: 0.134 of the half; 4: 0.29
 // the second difference over 8 columns, pixels, for 64, 32 and 16 of them: D / 512, D / 128, D / 32 a
 // quarter of a pixel (the tips: 0.0625, 0.088, 0.125 of the half; up to 8, 5.7, 4 across)
 const vec3 ZS_BEND_PX = vec3(128.0, 32.0, 8.0);
-const int PLAN_KNOTS = 135;         // row 2's texel of the knots' count, ZC_KNOTS / 4 of them after it (to PLAN_W)
 
 // a cube's slot s as zone_cube.gdshaderinc takes it, round the axis en (the eye's direction from the
 // centre, or zc_axis's turned)
@@ -221,20 +219,6 @@ ZAxis zs_axis(int ci, int z) {
 	ax.aax = a.w;
 	ax.en = imageLoad(plan_img, ivec3(109, y, z)).xyz;
 	return ax;
-}
-
-// cube ci's knots (CUBE_SPANS' out), their count
-int zs_knots(int ci, int z, out float kn[ZC_KNOTS]) {
-	int y = ci * PLAN_ROWS + 2;
-	int nk = int(imageLoad(plan_img, ivec3(PLAN_KNOTS, y, z)).x);
-	for (int i = 0; i < ZC_KNOTS / 4; i++) {
-		vec4 v = 4 * i < nk ? imageLoad(plan_img, ivec3(PLAN_KNOTS + 1 + i, y, z)) : vec4(0.0);
-		kn[4 * i] = v.x;
-		kn[4 * i + 1] = v.y;
-		kn[4 * i + 2] = v.z;
-		kn[4 * i + 3] = v.w;
-	}
-	return nk;
 }
 
 // cube ci's span's section (CUBE_SPANS' out) from plan_img: an entry id 8 + face + 1
@@ -307,7 +291,11 @@ shared float s_rh[12 * 9];
 shared float s_fold[12 * 2];
 shared vec2 s_low[12];
 shared vec3 s_en;
-shared bool s_turned;
+shared bool s_turned, s_rnd;
+shared float s_th0;
+shared float s_cand[ZC_KNOTS], s_kn[ZC_KNOTS];
+shared int s_nk;
+const float ZS_NO_KNOT = 10.0;   // above any azimuth reduced to one turn
 // edge e's zc_edge_near and its ends' rho from the shared stages
 vec4 zs_near(int e, out vec2 ends) {
 	ends = vec2(s_rh[e * 9], s_rh[e * 9 + 8]);
@@ -344,36 +332,74 @@ void main() {
 		if (round == 1 || !s_turned) break;
 		q = zs_cube_at(s, s_en);
 	}
-	if (tid >= 12) return;
-	int e = tid;
-	vec3 pu[ZC_PIECES], pt[ZC_PIECES];
-	vec2 ends;
-	int n = zc_pieces(q, e, zs_near(e, ends), pu, pt);
 	int y = ci * PLAN_ROWS + 1;
-	imageStore(plan_img, ivec3(9 * e, y, z), vec4(float(n), 0.0, 0.0, 0.0));
-	for (int k = 0; k < ZC_PIECES; k++) {
-		if (k >= n) break;
-		imageStore(plan_img, ivec3(9 * e + 1 + 2 * k, y, z), vec4(pu[k], pt[k].x));
-		imageStore(plan_img, ivec3(9 * e + 2 + 2 * k, y, z), vec4(pt[k].yz, 0.0, 0.0));
-	}
-	if (e == 0) {
-		float th0 = ax.rnd ? 0.0 : geo_atan2(dot(q.C.xyz, q.a2), dot(q.C.xyz, q.a1));
+	if (tid == 0) {
+		s_rnd = ax.rnd;
+		s_th0 = ax.rnd ? 0.0 : geo_atan2(dot(q.C.xyz, q.a2), dot(q.C.xyz, q.a1));
 		imageStore(plan_img, ivec3(108, y, z), vec4(ax.rnd ? 1.0 : 0.0, ax.l_in, ax.l_out, ax.aax));
-		imageStore(plan_img, ivec3(109, y, z), vec4(ax.en, th0));
+		imageStore(plan_img, ivec3(109, y, z), vec4(ax.en, s_th0));
+	}
+	barrier();
+	if (tid < 12) {
+		int e = tid;
+		vec3 pu[ZC_PIECES], pt[ZC_PIECES];
+		vec2 ends;
+		int n = zc_pieces(q, e, zs_near(e, ends), pu, pt);
+		imageStore(plan_img, ivec3(9 * e, y, z), vec4(float(n), 0.0, 0.0, 0.0));
+		for (int k = 0; k < ZC_PIECES; k++) {
+			vec2 a = vec2(ZS_NO_KNOT);
+			if (k < n) {
+				imageStore(plan_img, ivec3(9 * e + 1 + 2 * k, y, z), vec4(pu[k], pt[k].x));
+				imageStore(plan_img, ivec3(9 * e + 2 + 2 * k, y, z), vec4(pt[k].yz, 0.0, 0.0));
+				a = pt[k].xz - s_th0;
+				a -= 2.0 * GEO_PI * floor(a / (2.0 * GEO_PI) + (s_rnd ? 0.0 : 0.5));
+			}
+			int i = 2 * (e * ZC_PIECES + k);
+			s_cand[i] = a.x;
+			s_cand[i + 1] = a.y;
+		}
+	}
+	if (tid < ZC_KNOTS) s_kn[tid] = ZS_NO_KNOT;
+	barrier();
+	// zc_knots: rank by azimuth, breaking ties in edge order. One invocation an end.
+	if (tid < ZC_KNOTS && s_cand[tid] != ZS_NO_KNOT) {
+		float a = s_cand[tid];
+		int r = 0;
+		for (int o = 0; o < ZC_KNOTS; o++) {
+			if (s_cand[o] < a || (s_cand[o] == a && o < tid)) r++;
+		}
+		s_kn[r] = a;
+	}
+	barrier();
+	// Merge against the last kept knot, as zc_knots does, even in a run of near ties.
+	if (tid == 0) {
+		int m = 0;
+		for (int i = 0; i < ZC_KNOTS; i++) {
+			float a = s_kn[i];
+			if (a == ZS_NO_KNOT) break;
+			if (m == 0 || a - s_kn[m - 1] > 1e-6) s_kn[m++] = a;
+		}
+		s_nk = m;
+	}
+	barrier();
+	if (tid < ZC_SPANS) {
+		int spans = s_rnd ? s_nk : s_nk - 1;
+		bool used = tid < max(spans, 1);
+		float mid = used ? zc_span_mid(tid, s_kn, s_nk, s_rnd, s_th0) : 0.0;
+		imageStore(plan_img, ivec3(tid, ci * PLAN_ROWS, z), vec4(mid, used ? 1.0 : 0.0, 0.0, 0.0));
+	}
+	for (int c = tid; c <= int(pc.grid.x); c += 128) {
+		vec3 col = zc_column(float(c), pc.grid.x, s_kn, s_nk, s_rnd, s_th0);
+		imageStore(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z), vec4(col, 0.0));
 	}
 }
 #elif defined(CUBE_SPANS)
 // a workgroup a span: its section's stages (zc_sequence's) side by side, through shared memory: the
 // pieces read an invocation each (not into one invocation's arrays: the headset keeps those in
-// memory, and reading them back is most of such a pass), the knots sorted by each one's rank (as
-// zc_knots' insertion sort, equal ones in their order), the items' places and the faces' joins
+// memory, and reading them back is most of such a pass), the items' places and the faces' joins
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec3 s_pu[12 * ZC_PIECES], s_pt[12 * ZC_PIECES];
-shared bool s_valid[12 * ZC_PIECES], s_has[12 * ZC_PIECES];
-shared float s_cand[ZC_KNOTS], s_sorted[ZC_KNOTS], s_kn[ZC_KNOTS];
-shared int s_nk, s_nsorted;
-shared bool s_go;
-shared float s_th;
+shared bool s_has[12 * ZC_PIECES];
 shared int s_ni, s_first;
 shared int s_ids[ZC_ITEMS], s_fm[ZC_ITEMS];
 shared vec2 s_pos[ZC_ITEMS];
@@ -382,78 +408,21 @@ shared float s_mg[6 * ZC_ITEMS];
 void main() {
 	int span = int(gl_WorkGroupID.x), tid = int(gl_LocalInvocationID.x), z = int(gl_GlobalInvocationID.z);
 	int s = pc.first.x + int(gl_GlobalInvocationID.y), ci = int(gl_GlobalInvocationID.y);
+	vec2 mid = imageLoad(plan_img, ivec3(span, ci * PLAN_ROWS, z)).xy;
+	if (mid.y == 0.0) return;    // the whole group, before loading any pieces
+	float th = mid.x;
 	ZCube q = zs_cube_mesh(s, ci, z);
 	ZAxis ax = zs_axis(ci, z);
-	float th0 = imageLoad(plan_img, ivec3(109, ci * PLAN_ROWS + 1, z)).w;
-	// the pieces, and each piece's ends' azimuths off th0 as zc_knots takes them
+	// The cuts of the pieces whose azimuths hold th, in order (zc_seq_items').
 	if (tid < 12 * ZC_PIECES) {
 		int e = tid / ZC_PIECES, k = tid % ZC_PIECES;
 		bool valid = k < int(imageLoad(plan_img, ivec3(9 * e, ci * PLAN_ROWS + 1, z)).x);
 		vec3 pu = vec3(0.0), pt = vec3(0.0);
 		if (valid) zs_piece(ci, z, tid, pu, pt);
-		s_valid[tid] = valid;
 		s_pu[tid] = pu;
 		s_pt[tid] = pt;
-		for (int j = 0; j < 2; j++) {
-			float a = (j == 0 ? pt.x : pt.z) - th0;
-			a -= 2.0 * GEO_PI * floor(a / (2.0 * GEO_PI) + (ax.rnd ? 0.0 : 0.5));
-			s_cand[2 * tid + j] = a;
-		}
+		s_has[tid] = valid && zc_has(pt, th);
 	}
-	barrier();
-	// each knot's place in order: those below it, and those equal to it before it
-	for (int c = tid; c < ZC_KNOTS; c += 64) {
-		if (s_valid[c / 2]) {
-			float a = s_cand[c];
-			int r = 0;
-			for (int o = 0; o < ZC_KNOTS; o++) {
-				if (s_valid[o / 2] && (s_cand[o] < a || (s_cand[o] == a && o < c))) r++;
-			}
-			s_sorted[r] = a;
-		}
-	}
-	if (tid == 0) {
-		int n = 0;
-		for (int i = 0; i < 12 * ZC_PIECES; i++) {
-			if (s_valid[i]) n += 2;
-		}
-		s_nsorted = n;
-	}
-	barrier();
-	// those within 1e-6 of the one before left out (zc_knots'), the span's middle (zc_span_mid's)
-	if (tid == 0) {
-		int n = s_nsorted, m = 0;
-		for (int i = 0; i < ZC_KNOTS; i++) {
-			if (i >= n) break;
-			if (m == 0 || s_sorted[i] - s_kn[m - 1] > 1e-6) {
-				s_kn[m] = s_sorted[i];
-				m++;
-			}
-		}
-		s_nk = m;
-		int y2 = ci * PLAN_ROWS + 2;
-		if (span == 0) {
-			imageStore(plan_img, ivec3(PLAN_KNOTS, y2, z), vec4(float(m), 0.0, 0.0, 0.0));
-			for (int i = 0; i < ZC_KNOTS / 4; i++) {
-				if (4 * i >= m) break;
-				imageStore(plan_img, ivec3(PLAN_KNOTS + 1 + i, y2, z), vec4(s_kn[4 * i], s_kn[4 * i + 1], s_kn[4 * i + 2], s_kn[4 * i + 3]));
-			}
-		}
-		int spans = ax.rnd ? m : m - 1;
-		s_go = span < max(spans, 1);
-		if (spans < 1) {
-			s_th = th0 + s_kn[0];
-		} else {
-			float kl = ax.rnd ? s_kn[0] + 2.0 * GEO_PI : s_kn[m - 1];
-			float ka = s_kn[span], kb = span + 1 < m ? s_kn[span + 1] : kl;
-			s_th = th0 + 0.5 * (ka + kb);
-		}
-	}
-	barrier();
-	if (!s_go) return;
-	float th = s_th;
-	// the items: the cuts of the pieces whose azimuths hold th, in order (zc_seq_items')
-	if (tid < 12 * ZC_PIECES) s_has[tid] = s_valid[tid] && zc_has(s_pt[tid], th);
 	barrier();
 	if (tid == 0) {
 		int ni = 0;
@@ -543,12 +512,7 @@ void main() {
 	int s = pc.first.x + int(id.y), ci = int(id.y);
 	ZCube q = zs_cube_mesh(s, ci, z);
 	ZAxis ax = zs_axis(ci, z);
-	// the column: the sharing out's own (zc_column) of the knots
-	float th0 = imageLoad(plan_img, ivec3(109, ci * PLAN_ROWS + 1, z)).w;
-	float kn[ZC_KNOTS];
-	int nk = zs_knots(ci, z, kn);
-	vec3 col = zc_column(float(c), pc.grid.x, kn, nk, ax.rnd, th0);
-	if (j == 0) imageStore(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z), vec4(col, 0.0));
+	vec3 col = imageLoad(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z)).xyz;
 	ZSeq sq = zs_seq(ci, z, int(col.z));
 	vec3 m;
 	vec3 t = zc_t(q, col.x, m);

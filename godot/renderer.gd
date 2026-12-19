@@ -661,10 +661,10 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 		var c := rows[4 * i]
 		var g := 4 * (i >> 2)
 		var k := i & 3
-		var row: Vector4
+		c.w = _lens_reach(rows, i)
 		for j in 4:
-			row = cull[g + j]
-			row[k] = [c.x, c.y, c.z, _lens_reach(rows, i)][j]
+			var row := cull[g + j]
+			row[k] = c[j]
 			cull[g + j] = row
 	for m in floor_mats:
 		m.set_shader_parameter("lens_body", rows)
