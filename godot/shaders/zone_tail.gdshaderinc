@@ -53,6 +53,7 @@
 
 const float TAIL_PI2 = 6.28318530717959;
 const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)
+const int TAIL_BISECT = 16;       // halvings back to the first copy the ray goes into
 const int TAIL_STEPS = 12;        // Newton's rounds into a body
 const int TAIL_HALVE = 12;        // steps back to the way in (Newton's, or halving), a step past it
 const float TAIL_TOL = 2e-6;      // m: a point this near a body's surface is on it (on the far fillet:)
@@ -223,9 +224,10 @@ vec4 tail_slab(TailRay z, float A, float Cw, float q2) {
 }
 
 // how far the point P (rate dP along y) is out of the body: per part (a ball's one, a cube's four
-// slabs) the value (> 0 out) and its rate; parts past the body's count 0, 0
-void tail_parts(TailBody q, vec4 P, vec4 dP, out vec4 g, out vec4 dg) {
+// slabs) the value (> 0 out) and its rate. Keep a cube's signed slab coordinates for tail_over.
+void tail_parts(TailBody q, vec4 P, vec4 dP, out vec4 g, out vec4 dg, out vec4 box) {
 	vec4 d = P - q.C;
+	box = vec4(0.0);
 	if (!q.cube) {
 		g = vec4(dot(d, d) - q.size * q.size, -1.0, -1.0, -1.0);
 		dg = vec4(2.0 * dot(d, dP), 0.0, 0.0, 0.0);
@@ -233,6 +235,7 @@ void tail_parts(TailBody q, vec4 P, vec4 dP, out vec4 g, out vec4 dg) {
 	}
 	for (int i = 0; i < 4; i++) {
 		float v = dot(d, q.E[i]), dv = dot(dP, q.E[i]);
+		box[i] = v;
 		g[i] = abs(v) - q.size;
 		dg[i] = v < 0.0 ? -dv : dv;
 	}
@@ -243,7 +246,7 @@ void tail_parts(TailBody q, vec4 P, vec4 dP, out vec4 g, out vec4 dg) {
 // Along the copy by x: on the cylinder its angle off psi_c (there l = lc + lam x, the point a closed
 // form: x keeps its digits however fast the ray winds), on the far fillet y (the angle base + the
 // fillet's sweep, base: at1's psi less 2 pi n).
-vec4 tail_out(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float x, float tol) {
+vec4 tail_out(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float x, float tol, out vec4 box) {
 	vec4 P, dP;
 	if (fillet) {
 		tail_point(z, x, base + tail_fillet(z, x).x, tail_rate(z, x).x, P, dP);
@@ -253,50 +256,35 @@ vec4 tail_out(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi
 		dP = vec4(g_prof.x * (sc.y * z.t - sc.x * z.en), lam);
 	}
 	vec4 g, dg;
-	tail_parts(q, P, dP, g, dg);
-	float worst = -1e30, rate = 0.0, step = 0.0;
-	bool leaves = false;
-	for (int k = 0; k < 4; k++) {
-		if (g[k] > worst) {
-			worst = g[k];
-			rate = dg[k];
-		}
-		if (g[k] <= tol) continue;
-		if (dg[k] >= 0.0) leaves = true;
-		else step = max(step, -g[k] / dg[k]);
-	}
-	return vec4(worst, leaves ? -1.0 : step, length(dP), rate);
+	tail_parts(q, P, dP, g, dg, box);
+	// The first of equally close faces supplies the rate for the step back.
+	float a = max(g.x, g.y), b = max(g.z, g.w);
+	float rate = a >= b ? (g.x >= g.y ? dg.x : dg.y) : (g.z >= g.w ? dg.z : dg.w);
+	bvec4 outside = greaterThan(g, vec4(tol));
+	vec4 slope = mix(vec4(-1.0), dg, outside);
+	bool leaves = any(greaterThanEqual(slope, vec4(0.0)));
+	vec4 steps = -mix(vec4(0.0), g, outside) / (leaves ? vec4(-1.0) : slope);
+	float step = max(max(steps.x, steps.y), max(steps.z, steps.w));
+	return vec4(max(a, b), leaves ? -1.0 : step, length(dP), rate);
 }
 
-// A cube's four slab coordinates over its size at x (in it where all are within [-1, 1])
-vec4 tail_box(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float x) {
-	vec4 P, dP;
-	if (fillet) {
-		tail_point(z, x, base + tail_fillet(z, x).x, tail_rate(z, x).x, P, dP);
-	} else {
-		vec2 sc = geo_sincos(psi_c + x);
-		P = vec4(g_prof.x * (sc.y * z.en + sc.x * z.t), lc + lam * x);
-	}
-	vec4 d = P - q.C;
-	return vec4(dot(d, q.E[0]), dot(d, q.E[1]), dot(d, q.E[2]), dot(d, q.E[3])) / q.size;
-}
-
-// Whether a step from xa to xb (both out of the cube) may have gone over it: the slabs' coordinates
-// taken as linear between them are all within the cube somewhere; u the middle of where
-bool tail_over(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float xa, float xb, out float u) {
+// A step from xa to xb (both outside) may have gone over a cube if all four slab
+// coordinates would be inside together somewhere along their linear interpolant.
+// The endpoints' coordinates already came from tail_out. Only the split point u
+// needs another evaluation, even when testing both halves.
+bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float u) {
 	u = xa;
-	vec4 ma = tail_box(z, q, fillet, lc, lam, psi_c, base, xa);
-	vec4 d = tail_box(z, q, fillet, lc, lam, psi_c, base, xb) - ma;
-	float lo = 0.0, hi = 1.0;
-	for (int k = 0; k < 4; k++) {
-		if (abs(d[k]) < 1e-12) {
-			if (abs(ma[k]) > 1.0) return false;
-			continue;
-		}
-		float t1 = (-1.0 - ma[k]) / d[k], t2 = (1.0 - ma[k]) / d[k];
-		lo = max(lo, min(t1, t2));
-		hi = min(hi, max(t1, t2));
-	}
+	vec4 ma = box_a / size;
+	vec4 d = box_b / size - ma;
+	// A stationary coordinate either rejects the step outright or imposes no constraint.
+	// Clip against all four slabs together.
+	bvec4 still = lessThan(abs(d), vec4(1e-12));
+	if (any(greaterThan(mix(vec4(0.0), abs(ma), still), vec4(1.0)))) return false;
+	d = mix(d, vec4(1.0), still);
+	vec4 a = (-1.0 - ma) / d, b = (1.0 - ma) / d;
+	vec4 l = mix(min(a, b), vec4(0.0), still), h = mix(max(a, b), vec4(1.0), still);
+	float lo = max(max(l.x, l.y), max(max(l.z, l.w), 0.0));
+	float hi = min(min(h.x, h.y), min(min(h.z, h.w), 1.0));
 	if (lo > hi) return false;
 	u = mix(xa, xb, 0.5 * (lo + hi));
 	return true;
@@ -322,8 +310,9 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 	float tol = q.cube ? near : 2.0 * near * q.size;
 	float xo = xa;          // the last point out of the body (the window's start is)
 	bool in_ = false;
+	vec4 o = vec4(0.0), box, prev_box = vec4(0.0);
 	for (int i = 0; i < TAIL_STEPS; i++) {
-		vec4 o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol);
+		o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
 		if (o.x <= tol) {
 			// in at the window's start: it went in before (the meshes' images, or a copy before);
 			// in where the steps start ahead of it: on it going in, or float32 put the start past
@@ -337,22 +326,31 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 			// leaving a part: over the cube with the last step? (xo out, x out)
 			if (!q.cube || i == 0) return false;
 			float a = xo, c = x, u;
+			vec4 ba = prev_box, bc = box, bu;
 			for (int r = 0; r < TAIL_OVER && !in_; r++) {
-				if (!tail_over(z, q, fillet, lc, lam, psi_c, base, a, c, u)) break;
-				if (tail_out(z, q, fillet, lc, lam, psi_c, base, u, tol).x <= tol) {
+				if (!tail_over(ba, bc, q.size, a, c, u)) break;
+				o = tail_out(z, q, fillet, lc, lam, psi_c, base, u, tol, bu);
+				if (o.x <= tol) {
 					x = u;
 					xo = a;
 					in_ = true;
 				} else {
 					// out at u: on the half the slabs, linear on it, say the cube may be in
 					float v;
-					if (tail_over(z, q, fillet, lc, lam, psi_c, base, a, u, v)) c = u; else a = u;
+					if (tail_over(ba, bu, q.size, a, u, v)) {
+						c = u;
+						bc = bu;
+					} else {
+						a = u;
+						ba = bu;
+					}
 				}
 			}
 			if (in_) break;
 			return false;
 		}
 		xo = x;
+		prev_box = box;
 		float xn = x + o.y;
 		if (!(xn <= xb)) return false;
 		// a step float32 can't take at x is done too: so asked, not as xn == x, which a compiler
@@ -363,10 +361,7 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 		if (done) return true;
 	}
 	if (!in_) return false;
-	// x in, xo out; o at the last point worked out, its rate 0 if that was out (then halving). The
-	// point in is worked out again rather than kept from the steps: kept, its numbers would hold
-	// registers all through them (tools/adreno_stats.sh: 48 instead of 32, 4 waves instead of 6)
-	vec4 o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol);
+	// x in, xo out. Keep the value and rate at the last point tried, halving after a point out.
 	for (int i = 0; i < TAIL_HALVE; i++) {
 		if (o.x >= -tol && o.x <= tol && o.w <= 0.0) break;
 		float m = 0.5 * (xo + x);
@@ -375,7 +370,7 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 			if (xn > xo && xn < x) m = xn;
 		}
 		if (m == xo || m == x) break;
-		o = tail_out(z, q, fillet, lc, lam, psi_c, base, m, tol);
+		o = tail_out(z, q, fillet, lc, lam, psi_c, base, m, tol, box);
 		if (o.x <= tol) {
 			x = m;
 		} else {
@@ -526,32 +521,33 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 			n1 = n0 - 1.0;
 		}
 		if (lo > hi) n1 = n0 - 1.0;
-		// the first copy the ray goes into: each of a short run, else TAIL_COPIES spread over it
-		// (a ball's run is exact: its first ones, then its last) and halving back from the first
-		// of them it goes into
-		vec3 at;
+		// A short run is tried in order. Otherwise sample across it (a ball's run is
+		// exact, so try its first copies and its last). Once there's a hit, keep halving
+		// back to the first one. Both stages test a copy the same way.
+		float span = n1 - n0, prev = n0 - 1.0, top = n1;
 		bool met = false;
-		float span = n1 - n0;
-		float prev = n0 - 1.0;
-		for (int c = 0; c < TAIL_COPIES; c++) {
-			float n = span < float(TAIL_COPIES) || (!q.cube && c < TAIL_COPIES - 1) ? n0 + float(c) : n0 + floor(span * float(c) / float(TAIL_COPIES - 1) + 0.5);
-			if (n > n1) break;
-			if (tail_copy(z, q, n, psi_c, dmax, sl.xy, lam, psi_min, at)) {
-				met = true;
-				for (int k = 0; k < 16; k++) {
-					if (n - prev <= 1.0) break;
-					float mid = floor(0.5 * (prev + n));
-					vec3 am;
-					if (tail_copy(z, q, mid, psi_c, dmax, sl.xy, lam, psi_min, am)) {
-						n = mid;
-						at = am;
-					} else {
-						prev = mid;
-					}
-				}
-				break;
+		int left = TAIL_BISECT;
+		vec3 at = vec3(0.0);
+		for (int c = 0; c < TAIL_COPIES + TAIL_BISECT; c++) {
+			float n;
+			if (met) {
+				if (top - prev <= 1.0 || left == 0) break;
+				n = floor(0.5 * (prev + top));
+				left--;
+			} else {
+				if (c >= TAIL_COPIES) break;
+				bool next = span < float(TAIL_COPIES) || (!q.cube && c < TAIL_COPIES - 1);
+				n = next ? n0 + float(c) : n0 + floor(span * float(c) / float(TAIL_COPIES - 1) + 0.5);
+				if (n > n1) break;
 			}
-			prev = n;
+			vec3 am;
+			if (tail_copy(z, q, n, psi_c, dmax, sl.xy, lam, psi_min, am)) {
+				top = n;
+				at = am;
+				met = true;
+			} else {
+				prev = n;
+			}
 		}
 		if (met) {
 			y = at.x;

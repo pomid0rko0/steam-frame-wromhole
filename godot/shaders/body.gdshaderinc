@@ -73,7 +73,7 @@ render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
 uniform float sheet = 1.0;       // the universe: A +1, B -1
 #endif
 #ifdef ZONE
-// instance i draws the body slot and image at texel (i, zone_list_row) of zone_list; the bodies' rows
+// instance i draws the body slot, image and first column at texel (i, zone_list_row) of zone_list; the bodies' rows
 // (C, E1, E2, (size, colour)) at (4 slot + k, ZONE_LIST_BODIES) (ZoneSections' LISTS)
 uniform sampler2D zone_list : filter_nearest, repeat_disable;
 uniform int zone_list_row = 0;
@@ -198,6 +198,7 @@ void vertex() {
 		// the node's point on the body: (l, alpha) and its half-surface's direction t
 		// (zone_sections.gdshaderinc)
 		ivec2 node = ivec2(round(VERTEX.xy * vec2(zone_columns, zone_round)));
+		node.x += int(li.z);
 #ifdef CUBE
 		if (zone_ribbon) {
 			vec4 rr = texelFetch(zone_ribbons, ivec3(node.x, image + zone_images * (slot - zone_cube0), int(VIEW_INDEX)), 0);

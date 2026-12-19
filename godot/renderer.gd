@@ -51,8 +51,9 @@ const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with ro
 # thin, else the coarse one (body.gdshaderinc, ZONE: azimuths about the eye's axis, points round
 # each section);
 # each mesh a MultiMesh drawn indirect, its instances the list ZoneSections' LISTS makes and their
-# count written by it. Seen from the throat's cylinder, a body's k-th turn round it is a ring as long
-# as its first image that thins only as 1 / k
+# count written by it. An instance spans one part across the mesh, with both end columns, so the
+# triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
+# turn round it is a ring as long as its first image that thins only as 1 / k
 const ZONE_IMAGES := 20
 const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
 const ZONE_ROUND := 48
@@ -178,11 +179,13 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 		var kind: int = ZONE_LODS[k][0]
 		var fine: bool = ZONE_LODS[k][2] == ZONE_ROUND
 		assert(ZONE_AZIMUTHS[kind] % ZONE_LODS[k][1] == 0 and (ZONE_ROUND if fine else ZONE_ROUND_COARSE) % ZONE_LODS[k][2] == 0)
+		var pieces := ZoneSections.pieces(k)
+		assert(ZONE_LODS[k][1] % pieces == 0)
 		var m := ShaderMaterial.new()
 		m.shader = ZONE_BALL_SHADER if kind == 0 else ZONE_CUBE_SHADER
 		# the nodes the mesh's VERTEX.xy span: the fine mesh's, else the coarse one's
 		m.set_shader_parameter("zone_round", float(ZONE_ROUND if fine else ZONE_ROUND_COARSE))
-		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]))
+		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]) / pieces)
 		m.set_shader_parameter("zone_nodes", zone_sections.tex)
 		m.set_shader_parameter("zone_cull", zone_sections.cull_tex)
 		m.set_shader_parameter("zone_paths", zone_sections.path_tex)
@@ -243,10 +246,11 @@ func _ready() -> void:
 	cubes = _multimesh(_cube_mesh(), cube_mat, MAX_CUBES)
 	for k in ZONE_LODS.size():
 		var kind: int = ZONE_LODS[k][0]
-		var grid := _zone_mesh(ZONE_LODS[k][1], ZONE_LODS[k][2])
+		var pieces := ZoneSections.pieces(k)
+		var grid := _zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2])
 		_zone_meshes.append(grid)
 		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES,
+		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES * pieces,
 				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 		RenderingServer.multimesh_set_mesh(mm, grid.get_rid())
 		var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)

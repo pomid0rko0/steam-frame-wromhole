@@ -8,13 +8,14 @@
 // A node's place on the body does not depend on which image of it is drawn, only on the eye (whose
 // direction from the centre is the axis the mesh is built round) and the body, so each node of a
 // body's two meshes (the fine one and the coarse one, whose nodes the thin ones take) is worked out
-// here once per eye, not in each vertex of each of its images. BALL and CUBE: invocation x a node,
-// the fine mesh's first, column by column; y: the body, of those in the zone of this kind (slots from
+// here once per eye, not in each vertex of each of its images. BALL and CUBE: a workgroup a column,
+// x the column, its lanes the rows of the fine mesh then the coarse one; y: the body, of those in the zone of this kind (slots from
 // pc.first.x on); z: the eye. Out: per node two texels of a layer per eye, (l, alpha, t.x, t.y) and
 // (t.z, 1 if its steps came out not a number, else 0, 1 if it is no part of the surface (a cube's
 // row between two parts of its section: body.gdshaderinc drops it), its column's side of a knot
 // (zc_side; a ball's 0)) at x = 2 col and 2 col + 1, y = slot * slot_rows + the mesh's first row +
-// row.
+// row. Past the nodes a row per slot from the bottom, two texels per column: (-min, max)
+// of (l, alpha) and the direction t for SIZES.
 //
 // A cube's nodes come after three passes of its own (zone_cube.gdshaderinc), each into plan_img (a
 // layer per eye, PLAN_ROWS rows a cube's slot) or col_img, on what the one before wrote:
@@ -516,6 +517,36 @@ void main() {
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec2 s_p[63];
 shared uint s_bad[63];      // 1 behind the eye, 2 not a number
+
+// In the cylinder geo_see_unrolled gives len * dir = (l - el, +/- r * turn * t).
+// At a fixed column t is constant and turn is affine in alpha, hence each clip
+// half-space is affine in (l, alpha). Bound it on the rectangle of the actual
+// nodes, including both meshes. Outside the cylinder, or in doubt, keep it.
+shared uint s_planes[65];
+shared uint s_keep[ZS_PIECES];
+vec4 zs_planes(vec4 clip) {
+	return vec4(clip.x, -clip.x, clip.y, -clip.y) - clip.w;
+}
+uint zs_outside(int col, int s, int j, int z, float el, vec4 ex, vec4 ey, vec4 ez) {
+	int last = imageSize(out_img).y - 1 - s;
+	vec4 bound = imageLoad(out_img, ivec3(2 * col, last, z));
+	if (max(abs(el), max(bound.x, bound.z)) >= g_prof.z - 1e-4) return 0u;
+	vec2 centre = 0.5 * (bound.zw - bound.xy), half_size = 0.5 * (bound.zw + bound.xy);
+	vec3 t = imageLoad(out_img, ivec3(2 * col + 1, last, z)).xyz;
+	vec3 axis = vec3(ex.x, ey.x, ez.x), along = vec3(dot(t, ex.yzw), dot(t, ey.yzw), dot(t, ez.yzw));
+	float sweep = centre.y + ((j & 1) == 0 ? 2.0 * GEO_PI * float(j / 2) : -2.0 * GEO_PI * float(j / 2 + 1));
+	vec3 pv = zp.eye_off[z].xyz + (centre.x - el) * axis + g_prof.x * sweep * along;
+	vec4 p = zp.proj[z] * vec4(pv, 1.0);
+	vec4 a = zp.proj[z] * vec4(half_size.x * axis, 0.0);
+	vec4 b = zp.proj[z] * vec4(g_prof.x * half_size.y * along, 0.0);
+	// Leave two pixels for a knot's shift (ZONE_KNOT_PX), and a margin for rounding.
+	float margin = 4.0 * (abs(p.w) + abs(a.w) + abs(b.w)) / min(zp.view.x, zp.view.y)
+			+ 1e-4 * (1.0 + abs(centre.x - el) + g_prof.x * abs(sweep));
+	vec4 outside = zs_planes(p) - abs(zs_planes(a)) - abs(zs_planes(b));
+	return (outside.x > margin ? 1u : 0u) | (outside.y > margin ? 2u : 0u)
+			| (outside.z > margin ? 4u : 0u) | (outside.w > margin ? 8u : 0u);
+}
+
 shared vec3 s_col[9];       // a column's segment: its middle, its length
 void main() {
 	int j = int(gl_WorkGroupID.x), b = int(gl_WorkGroupID.y), z = int(gl_WorkGroupID.z);
@@ -525,11 +556,12 @@ void main() {
 	int s = cube ? pc.first.z + b - balls : b;
 	vec4 cull = imageLoad(cull_img, ivec3(j, s, z));
 	if (cull.w < 0.5) return;
+	float el;
+	vec3 en;
+	vec4 ex, ey, ez;
+	geo_eye(zp.inv_view, zp.eye_off[z].xyz, el, en, ex, ey, ez);
+	for (int c = tid; c <= int(pc.grid.x); c += 64) s_planes[c] = zs_outside(c, s, j, z, el, ex, ey, ez);
 	if (tid < 63) {
-		float el;
-		vec3 en;
-		vec4 ex, ey, ez;
-		geo_eye(zp.inv_view, zp.eye_off[z].xyz, el, en, ex, ey, ez);
 		int y = s * int(pc.grid.w) + int(pc.grid.y) + 1 + 2 * (tid % 7);
 		int col = (tid / 7) * (int(pc.grid.x) / 8);
 		vec4 na = imageLoad(out_img, ivec3(2 * col, y, z));
@@ -548,6 +580,14 @@ void main() {
 		s_p[tid] = s_bad[tid] == 0u ? 0.5 * zp.view.xy * cp.xy / cp.w : vec2(0.0);
 	}
 	barrier();
+	// A triangle's vertices must all be beyond the same plane to exclude it.
+	// Include both boundary columns, which also belong to the neighbouring pieces.
+	if (tid < ZS_PIECES) {
+		int width = int(pc.grid.x) / ZS_PIECES;
+		uint outside_all = 15u;
+		for (int c = 0; c <= width; c++) outside_all &= s_planes[tid * width + c];
+		s_keep[tid] = outside_all == 0u ? 1u << tid : 0u;
+	}
 	if (tid < 9) {
 		// the column's farthest two points
 		float far2 = 0.0;
@@ -595,6 +635,9 @@ void main() {
 	} else if (behind == 63u) {
 		mesh = 0.0;
 	}
+	uint mask = 0u;
+	for (int k = 0; k < ZS_PIECES; k++) mask |= s_keep[k];
+	imageStore(cull_img, ivec3(imageSize(cull_img).x - pc.first.w + j, s, z), vec4(float(mask)));
 	imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, mesh));
 }
 #elif defined(RIBBONS)
@@ -662,10 +705,10 @@ void main() {
 #elif defined(LISTS)
 // One workgroup: each body's image drawn in either eye (IMAGES' cull_img, its mesh there, the finer of
 // the two: each mesh of a kind keeps to what the next keeps to), into its mesh's list (rows: balls
-// fine, coarse, 64 by 6, 32 by 6, 16 by 4, cubes fine, coarse, ribbon; texel k: (slot, image)), the lists'
+// fine, coarse, 64 by 6, 32 by 6, 16 by 4, cubes fine, coarse, ribbon; texel k: (slot, image, first column)), the lists'
 // lengths into the draw commands (their second number: the instance count), and the bodies' rows
 // (zb.body) into row ZS_LIST_BODIES for the vertices. pc.first: (balls, cubes, the cubes' first slot,
-// images), pc.grid.x: the views.
+// images), pc.grid.xy: the views and columns. Emit each piece seen in either eye once.
 const int ZS_LIST_BODIES = 8;
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared uint s_n[8];
@@ -680,15 +723,33 @@ void main() {
 		bool cube = b >= balls;
 		int s = cube ? pc.first.z + b - balls : b;
 		int mesh = 0;
+		uint mask = 0u;
 		for (int z = 0; z < 2; z++) {
 			if (z >= views) break;
 			int m = int(imageLoad(cull_img, ivec3(j, s, z)).w + 0.5);
-			if (m > 0) mesh = mesh == 0 ? m : min(mesh, m);
+			if (m > 0) {
+				mesh = mesh == 0 ? m : min(mesh, m);
+				mask |= uint(imageLoad(cull_img, ivec3(imageSize(cull_img).x - pc.first.w + j, s, z)).x);
+			}
 		}
 		if (mesh == 0) continue;
 		int list = cube ? 4 + min(mesh, 3) : mesh - 1;
-		uint k = atomicAdd(s_n[list], 1u);
-		imageStore(list_img, ivec2(int(k), list), vec4(float(s), float(j), 0.0, 0.0));
+		// A mesh sampling every Nth column has N times as wide a piece. Keep it when
+		// any of those parts is visible. Its first column stays on the full grid.
+		int group = ZS_GROUPS[list];
+		if (group > 1) {
+			uint wide = 0u;
+			for (int i = 0; i < ZS_PIECES; i += group) {
+				if (((mask >> i) & ((1u << group) - 1u)) != 0u) wide |= 1u << i;
+			}
+			mask = wide;
+		}
+		uint k = atomicAdd(s_n[list], uint(bitCount(mask)));
+		while (mask != 0u) {
+			int first = findLSB(mask) * (int(pc.grid.y) / ZS_PIECES);
+			mask &= mask - 1u;
+			imageStore(list_img, ivec2(int(k++), list), vec4(float(s), float(j), float(first), 0.0));
+		}
 	}
 	for (int r = tid; r < 80; r += 256) imageStore(list_img, ivec2(r, ZS_LIST_BODIES), zb.body[r]);
 	barrier();
@@ -888,16 +949,16 @@ void main() {
 }
 #else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared vec4 s_span[64];
 void main() {
-	uvec3 id = gl_GlobalInvocationID;
+	uvec3 id = gl_WorkGroupID;
 	float columns = pc.grid.x;
-	uint fine = uint(columns + 1.0) * uint(pc.grid.y + 1.0);
-	uint nodes = fine + uint(columns + 1.0) * uint(pc.grid.z + 1.0);
-	if (id.x >= nodes) return;
-	bool coarse = id.x >= fine;
+	uint col = id.x, m = gl_LocalInvocationIndex;
+	bool valid = m < uint(pc.grid.w);
+	uint r = valid ? m : 0u;
+	bool coarse = r > uint(pc.grid.y);
 	float rows = coarse ? pc.grid.z : pc.grid.y;
-	uint m = coarse ? id.x - fine : id.x;
-	uint col = m / uint(rows + 1.0), row = m % uint(rows + 1.0);
+	uint row = coarse ? r - uint(pc.grid.y) - 1u : r;
 	int s = pc.first.x + int(id.y);
 	vec3 t;
 	bool none, kill = false;
@@ -925,7 +986,26 @@ void main() {
 	vec2 pe = zc_between(q, zs_item(yc, z, i), zs_item(yc, z, i + 1), f, face, t, ms.xyz);
 	none = !geo_finite(pe.x + pe.y);
 #endif
-	int y = s * int(pc.grid.w) + (coarse ? int(pc.grid.y) + 1 : 0) + int(row);
+	// Both grids have the same t at a column, whatever the row. Bound every vertex SIZES
+	// may select, including those not sampled when it chooses the level of detail.
+	vec2 point = vec2(pe.x, clamp(pe.y, 0.0, GEO_PI));
+	s_span[m] = !valid ? vec4(-1e20) : (none || !geo_finite(pe.x + pe.y) ? vec4(1e20) : vec4(-point, point));
+	barrier();
+	if (m < 8u) {
+		vec4 bound = s_span[m];
+		for (uint k = 1u; k < 8u; k++) bound = max(bound, s_span[m + 8u * k]);
+		s_span[m] = bound;
+	}
+	barrier();
+	if (m == 0u) {
+		vec4 bound = s_span[0];
+		for (int i = 1; i < 8; i++) bound = max(bound, s_span[i]);
+		int last = imageSize(out_img).y - 1 - s;
+		imageStore(out_img, ivec3(2 * int(col), last, id.z), bound);
+		imageStore(out_img, ivec3(2 * int(col) + 1, last, id.z), vec4(t, 0.0));
+	}
+	if (!valid) return;
+	int y = s * int(pc.grid.w) + int(m);
 	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, t.xy));
 	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(t.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
 }
