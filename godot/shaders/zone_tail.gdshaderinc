@@ -3,6 +3,10 @@
 // geo.gdshaderinc and zone.gdshaderinc (ref/test_gpu.py takes it too). docs/geometry.md, «Как
 // рисуется кадр», 6.
 //
+// With TAIL_CYLINDER the eye and the whole bounding ball are inside the cylinder (foveation's
+// TAIL_TILES checks both). Along a passing ray l is monotone, and beyond either end |w| >= Lc:
+// no approach, no way in on a fillet or in a flat sheet. The search on the cylinder is shared.
+//
 // A body's images close in on the limit of the rays that wind round the throat's cylinder (b next to
 // r_min = rho0): seen from inside the cylinder the k-th turn is only about 1 / k of a turn off it,
 // from outside 1 / k^2, and on a long throat the band between the meshes' last image and the limit
@@ -137,7 +141,9 @@ bool tail_ray(float el, vec3 eye, vec3 en, vec4 D, float psi_min, bool far, out 
 	z.at1 = vec2(0.0);
 	z.at2 = vec2(0.0);
 	if (!in_ || Lc <= 0.0 || sigma >= g_prof2.y || (outward && le >= Lc)) return false;
+#ifndef TAIL_CYLINDER
 	if (le > Lc) z.at0 = geo_between(b, sigma, Lc, z.gap_c, le, gap, false);
+#endif
 	z.at1 = z.at0 + (z.y1 - z.y0) * z.cyl;
 	if (!far) {
 		z.at2 = z.at1;
@@ -191,6 +197,7 @@ vec4 tail_slab(TailRay z, float A, float Cw, float q2) {
 		float ya = (Cw - hw - z.el) * z.dl, yb = (Cw + hw - z.el) * z.dl;
 		out_.xy = vec2(max(min(ya, yb), z.y0), min(max(ya, yb), z.y1));
 	}
+#ifndef TAIL_CYLINDER
 	float sf = z.dl;                    // the far fillet's side
 	float dx = A - (rho0 + R), dw = Cw - sf * Lc;
 	float d = sqrt(dx * dx + dw * dw);
@@ -211,6 +218,7 @@ vec4 tail_slab(TailRay z, float A, float Cw, float q2) {
 		}
 		if (lo <= hi) out_.zw = vec2(z.y1 + R * lo, z.y1 + R * hi);
 	}
+#endif
 	return out_;
 }
 
@@ -552,6 +560,9 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 			return true;
 		}
 	}
+#ifdef TAIL_CYLINDER
+	return false;
+#else
 	// the far fillet: the copies psi there reaches, each window's start by Newton on the sweep
 	// (growing and concave: from below it never passes the root)
 	if (sl.z <= sl.w) {
@@ -615,11 +626,19 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 	y = z.y2 + (length(hp) - g_prof2.x);
 	on = 2;
 	return psi >= psi_min;
+#endif
 }
 
 // The point the ray meets at y (stretch on, angle ang): the point (R^4), the light's way in there
 // (R^4, unit) and the length of its way from the eye
 void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive, out float len) {
+#ifdef TAIL_CYLINDER
+	vec2 sc = geo_sincos(ang);
+	P = vec4(g_prof.x * (sc.y * z.en + sc.x * z.t), tail_l(z, y));
+	vec4 dP = vec4(g_prof.x * z.cyl.x * (sc.y * z.t - sc.x * z.en), z.dl);
+	arrive = dP / max(length(dP), GEO_TINY20);
+	len = y * z.cyl.y;
+#else
 	if (on == 2) {
 		vec3 pos, dir;
 		geo_exit_at(z.en, z.t, z.b, z.at2.x, pos, dir);
@@ -639,6 +658,7 @@ void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive
 	tail_point(z, y, ang, rate.x, P, dP);
 	arrive = dP / max(length(dP), GEO_TINY20);
 	len = on == 0 ? z.at0.y + (y - z.y0) * z.cyl.y : z.at1.y + tail_fillet(z, y).y;
+#endif
 }
 
 // The turn by y (metres of l from the eye along the way it goes) of the ray launched m off the radial
