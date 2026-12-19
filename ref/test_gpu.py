@@ -51,6 +51,7 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
     one: no gap); and built round an axis no further than ZC_PUSH off the eye's; also for cubes
     the axis passes through or next to a corner, an edge or a face of (within a hundredth of a
     radian, and exactly), and issue #147's four;
+    for all section part lengths, each row's two items, its fraction between them and its gap flag;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
@@ -69,6 +70,7 @@ first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye]   (all, or those checks;
                                                                              -check: all but it)"""
 import copy
+from itertools import product
 import os
 import re
 import subprocess
@@ -342,7 +344,9 @@ void main() {
 		for (int j = 0; j < ZC_ITEMS; j++) pos[j] = j < ne ? zc_item(q, pcs, ax, sq.id[j], col.x, t, m) : vec2(0.0);
 		for (int r = 0; r <= int(a.z); r++) {
 			bool kill;
-			vec2 p = zc_node(q, float(r), a.z, sq, pos, t, m, kill);
+			float f;
+			int j = zc_row(r, int(a.z), ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]), f, kill);
+			vec2 p = zc_between(q, pos[j], pos[j + 1], f, sq.k == 0 ? -1 : sq.face[j], t, m);
 			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, geo_finite(p.x + p.y) ? 0.0 : 1.0);
 			outp[O + 2 * r + 1] = vec4(t, col.z);
 		}
@@ -357,6 +361,11 @@ void main() {
 	} else if (mode == 17) {    // a = centre, c = (mesh vertex, size), E1, E2: a flat body's vertex
 		vec4 E3;
 		outp[O] = geo_flat_vertex(a, inp[I + 2], inp[I + 3], c.xyz, c.w, E3);
+	} else if (mode == 18) {    // a = section's part counts, c = row, rows
+		float f;
+		bool kill;
+		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
+		outp[O] = vec4(float(j), f, float(kill), 0.0);
 	} else {                    // a = a ball's centre, c = (direction in its tangent frame, radius): (chord, sdf)
 		vec4 N = geo_normal(a);
 		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
@@ -1266,10 +1275,47 @@ def near_axis_cube(S, rng):
     return C, E, size, en, t, np.cross(en, t), True
 
 
+def cube_rows(gpu):
+    """Build the rows in order. Check the shader's inverse lookup, including skipped parts and gaps."""
+    capacity = int(re.search(r'const int ZC_ITEMS = (\d+);', INC).group(1))
+    parts = int(re.search(r'const int ZC_PARTS = (\d+);', INC).group(1))
+    inputs, want = [], []
+    for k in range(parts + 1):
+        for counts in product(range(2, capacity + 1), repeat=k):
+            if sum(counts) > capacity:
+                continue
+            head = (k,) + counts + (0,) * (parts - k)
+            for _, rows in MESHES:
+                inputs.extend([*head, r, rows, 0, 0] for r in range(rows + 1))
+                if not counts:
+                    want.extend([(0, 0, False)] * (rows + 1))
+                    continue
+                used = counts
+                while len(used) > 1 and sum(used) - len(used) + 3 * (len(used) - 1) > rows:
+                    used = used[:-1]
+                width = (rows - 3 * (len(used) - 1)) / (sum(used) - len(used))
+                j = 0
+                for c, n in enumerate(used):
+                    if c:
+                        want.extend([(j + c - 1, 0, True), (j + c - 1, 1, True)])
+                    for s in range(n - 1):
+                        length = int((j + 1) * width + .5) - int(j * width + .5)
+                        for i in range(0 if s == 0 else 1, length + 1):
+                            want.append((j + c, i / max(1, length), False))
+                        j += 1
+    got = gpu.run(18, inputs)[:, :3]
+    bad = np.flatnonzero(~(np.abs(got - want) <= (0, np.finfo('f4').eps, 0)).all(axis=1))
+    detail = f'{len(bad)} wrong of {len(inputs)} rows'
+    if len(bad):
+        i = bad[0]
+        detail += f', first at {inputs[i][:6]}: got {got[i]}, expected {want[i]}'
+    return int(not check('cube mesh row lookup', len(bad) == 0, detail))
+
+
 def zone_mesh_checks(name, S, gpu, rng):
     """The zone bodies' meshes whole (balls: zone_ball_vertex; cubes: zone_cube.gdshaderinc's passes,
     mode 14), for eyes' axes through and beside them."""
-    fails = 0
+    fails = cube_rows(gpu) if name == 'the app' else 0
     for ball in (True, False):
         if not ball and crease_off(name, S, 'a cube\'s mesh in the zone'):
             continue

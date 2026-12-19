@@ -29,8 +29,9 @@
 //     its items' places and its faces' joins (zc_margin) side by side, row 3, texels 5 s to 5 s + 4;
 //   CUBE_COLUMNS: x the column's pair of items (ZC_ITEMS / 2 a column): its two items at its
 //     azimuth (zc_item_of, their pieces only read) in its span's order: col_img, a row a column
-//     (y = slot * (columns + 1) + column), two items a texel;
-//   CUBE: the nodes from those (zc_node).
+//     (y = slot * (columns + 1) + column), two items a texel. Row 0 of plan_img is free now:
+//     texels 2 c and 2 c + 1 get column c's (t, knot side) and (m, span) for all its nodes;
+//   CUBE: the two items for each row (zc_row) and the node between (zc_between).
 //
 // IMAGES: which images of each body are drawn at all. An image thinner across than a quarter of a
 // pixel (ZoneSections.CULL_PX: the stereo test's rays a quarter of a pixel off a pixel's centre
@@ -179,27 +180,7 @@ ZCube zs_cube(int s, int z, out vec3 en) {
 // round cube ci's (slot s) mesh's axis for eye z (CUBE_EDGES' out)
 ZCube zs_cube_mesh(int s, int ci, int z) { return zs_cube_at(s, imageLoad(plan_img, ivec3(109, ci * PLAN_ROWS + 1, z)).xyz); }
 
-// cube ci's (of the zone's: its slot less the cubes' first) pieces and axis (CUBE_EDGES' out)
-void zs_pieces(int ci, int z, out ZPieces pcs, out ZAxis ax) {
-	int y = ci * PLAN_ROWS + 1;
-	for (int e = 0; e < 12; e++) {
-		pcs.n[e] = int(imageLoad(plan_img, ivec3(9 * e, y, z)).x);
-		for (int k = 0; k < ZC_PIECES; k++) {
-			if (k >= pcs.n[e]) break;
-			vec4 a = imageLoad(plan_img, ivec3(9 * e + 1 + 2 * k, y, z)), b = imageLoad(plan_img, ivec3(9 * e + 2 + 2 * k, y, z));
-			pcs.u[e * ZC_PIECES + k] = a.xyz;
-			pcs.t[e * ZC_PIECES + k] = vec3(a.w, b.xy);
-		}
-	}
-	vec4 a = imageLoad(plan_img, ivec3(108, y, z));
-	ax.rnd = a.x > 0.5;
-	ax.l_in = a.y;
-	ax.l_out = a.z;
-	ax.aax = a.w;
-	ax.en = imageLoad(plan_img, ivec3(109, y, z)).xyz;
-}
-
-// cube ci's piece it's ends' u and azimuths (CUBE_EDGES' out, zs_pieces' one)
+// One piece's u and azimuths (CUBE_EDGES' out).
 void zs_piece(int ci, int z, int it, out vec3 u, out vec3 t) {
 	int y = ci * PLAN_ROWS + 1, e = it / ZC_PIECES, k = it % ZC_PIECES;
 	vec4 a = imageLoad(plan_img, ivec3(9 * e + 1 + 2 * k, y, z)), b = imageLoad(plan_img, ivec3(9 * e + 2 + 2 * k, y, z));
@@ -207,7 +188,7 @@ void zs_piece(int ci, int z, int it, out vec3 u, out vec3 t) {
 	t = vec3(a.w, b.xy);
 }
 
-// cube ci's axis (CUBE_EDGES' out, zs_pieces' ax)
+// cube ci's axis (CUBE_EDGES' out)
 ZAxis zs_axis(int ci, int z) {
 	int y = ci * PLAN_ROWS + 1;
 	vec4 a = imageLoad(plan_img, ivec3(108, y, z));
@@ -220,24 +201,14 @@ ZAxis zs_axis(int ci, int z) {
 	return ax;
 }
 
-// cube ci's span's section (CUBE_SPANS' out) from plan_img: an entry id 8 + face + 1
-ZSeq zs_seq(int ci, int z, int span) {
-	ZSeq sq;
-	int y = ci * PLAN_ROWS + 3;
-	vec4 h = imageLoad(plan_img, ivec3(5 * span, y, z));
-	sq.k = int(h.x);
-	sq.n[0] = int(h.y);
-	sq.n[1] = int(h.z);
-	sq.n[2] = int(h.w);
-	for (int j = 0; j < 4; j++) {
-		vec4 v = imageLoad(plan_img, ivec3(5 * span + 1 + j, y, z));
-		for (int i = 0; i < 4; i++) {
-			int code = int(v[i]);
-			sq.id[4 * j + i] = code / 8;
-			sq.face[4 * j + i] = code % 8 - 1;
-		}
-	}
-	return sq;
+// A section's part counts, then four entries per texel (id * 8 + face + 1).
+ivec3 zs_section(int ci, int z, int span) {
+	return ivec3(5 * span, ci * PLAN_ROWS + 3, z);
+}
+
+vec2 zs_item(int y, int z, int i) {
+	vec4 p = imageLoad(col_img, ivec3(i / 2, y, z));
+	return (i & 1) == 0 ? p.xy : p.zw;
 }
 
 #if defined(PATHS)
@@ -396,13 +367,10 @@ void main() {
 	}
 }
 #elif defined(CUBE_SPANS)
-// a workgroup a span: its section's stages (zc_sequence's) side by side, through shared memory: the
-// pieces read an invocation each (not into one invocation's arrays: the headset keeps those in
-// memory, and reading them back is most of such a pass), the items' places and the faces' joins
+// A workgroup a span: its section's stages (zc_sequence's) side by side, through shared memory.
+// Each invocation that finds a cut of a piece works out its place, then the faces join the cuts.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-shared vec3 s_pu[12 * ZC_PIECES], s_pt[12 * ZC_PIECES];
-shared bool s_has[12 * ZC_PIECES];
-shared int s_ni, s_first;
+shared uint s_cut[2];   // one bit per piece, in edge order
 shared int s_ids[ZC_ITEMS], s_fm[ZC_ITEMS];
 shared vec2 s_pos[ZC_ITEMS];
 shared int s_onf[6 * ZC_ITEMS], s_nof[6];
@@ -421,64 +389,45 @@ void main() {
 	}
 	ZCube q = zs_cube_mesh(s, ci, z);
 	ZAxis ax = zs_axis(ci, z);
-	// The cuts of the pieces whose azimuths hold th, in order (zc_seq_items').
-	if (tid < 12 * ZC_PIECES) {
+	// One invocation per piece, then two for the axis. Count the cuts before
+	// each piece to put its item straight into zc_seq_items' order.
+	if (tid < 2) s_cut[tid] = 0u;
+	barrier();
+	vec3 pu = vec3(0.0), pt = vec3(0.0);
+	bool cut = false;
+	uint bit = 1u << (tid & 31);
+	if (tid < ZC_IN) {
 		int e = tid / ZC_PIECES, k = tid % ZC_PIECES;
-		bool valid = k < int(imageLoad(plan_img, ivec3(9 * e, ci * PLAN_ROWS + 1, z)).x);
-		vec3 pu = vec3(0.0), pt = vec3(0.0);
-		if (valid) zs_piece(ci, z, tid, pu, pt);
-		s_pu[tid] = pu;
-		s_pt[tid] = pt;
-		s_has[tid] = valid && zc_has(pt, th);
+		if (k < int(imageLoad(plan_img, ivec3(9 * e, ci * PLAN_ROWS + 1, z)).x)) {
+			zs_piece(ci, z, tid, pu, pt);
+			cut = zc_has(pt, th);
+			if (cut) atomicOr(s_cut[tid / 32], bit);
+		}
 	}
 	barrier();
-	if (tid == 0) {
-		int ni = 0;
-		for (int i = 0; i < 12 * ZC_PIECES; i++) {
-			if (ni >= ZC_ITEMS - 2) break;
-			if (s_has[i]) {
-				s_ids[ni] = i;
-				s_fm[ni] = zc_edge_faces(i / ZC_PIECES);
-				ni++;
-			}
-		}
-		s_first = ni;
-		if (ax.rnd) {
-			for (int i = 0; i < 2; i++) {
-				s_ids[ni] = ZC_IN + i;
-				s_fm[ni] = 0;
-				ni++;
-			}
-		}
-		for (int i = ni; i < ZC_ITEMS; i++) {
-			s_ids[i] = 0;
-			s_fm[i] = 0;
-		}
-		s_ni = ni;
+	int n0 = bitCount(s_cut[0]);
+	int first = min(n0 + bitCount(s_cut[1]), ZC_ITEMS - 2);
+	int ni = first + (ax.rnd ? 2 : 0);
+	int item = ni;
+	if (cut) {
+		int rank = (tid < 32 ? 0 : n0) + bitCount(s_cut[tid / 32] & (bit - 1u));
+		if (rank < first) item = rank;
+	} else if (ax.rnd && (tid == ZC_IN || tid == ZC_OUT)) {
+		item = first + tid - ZC_IN;
 	}
-	barrier();
-	int ni = s_ni;
 	vec3 m;
 	vec3 t = zc_t(q, th, m);
-	// each item's place
-	if (tid < ni) {
-		int it = s_ids[tid];
-		int k = min(it, 12 * ZC_PIECES - 1);
-		int f = s_fm[tid];
-		s_pos[tid] = zc_seq_pos(q, ax, it, s_pu[k], s_pt[k], th, t, m, f);
-		s_fm[tid] = f;
+	if (item < ni) {
+		int f = cut ? zc_edge_faces(tid / ZC_PIECES) : 0;
+		s_ids[item] = tid;
+		s_pos[item] = zc_seq_pos(q, ax, tid, pu, pt, th, t, m, f);
+		s_fm[item] = f;
 	}
 	barrier();
 	// each face's items in order
 	if (tid < 6) {
-		int fm[ZC_ITEMS];
-		vec2 pos[ZC_ITEMS];
-		for (int i = 0; i < ZC_ITEMS; i++) {
-			fm[i] = s_fm[i];
-			pos[i] = s_pos[i];
-		}
 		int o[ZC_ITEMS];
-		s_nof[tid] = zc_seq_face(q, t, tid, fm, pos, ni, o);
+		s_nof[tid] = zc_seq_face(q, t, tid, s_fm, s_pos, ni, o);
 		for (int j = 0; j < ZC_ITEMS; j++) s_onf[tid * ZC_ITEMS + j] = o[j];
 	}
 	barrier();
@@ -505,13 +454,18 @@ void main() {
 	}
 	barrier();
 	if (tid != 0) return;
-	ZSeq sq = zc_seq_walk(s_ids, ni, s_first, s_links);
-	int y = ci * PLAN_ROWS + 3;
-	imageStore(plan_img, ivec3(5 * span, y, z), vec4(float(sq.k), float(sq.n[0]), float(sq.n[1]), float(sq.n[2])));
-	for (int j = 0; j < 4; j++) {
-		vec4 v;
-		for (int i = 0; i < 4; i++) v[i] = float(sq.id[4 * j + i] * 8 + sq.face[4 * j + i] + 1);
-		imageStore(plan_img, ivec3(5 * span + 1 + j, y, z), v);
+	ZSeq sq = zc_seq_walk(s_ids, ni, first, s_links);
+	ivec3 at = zs_section(ci, z, span);
+	ivec4 counts = ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]);
+	imageStore(plan_img, at, vec4(counts));
+	int ne = counts.y + counts.z + counts.w;
+	for (int j = 0; j < ZC_ITEMS / 4; j++) {
+		vec4 v = vec4(0.0);
+		for (int i = 0; i < 4; i++) {
+			int k = 4 * j + i;
+			if (k < ne) v[i] = float(sq.id[k] * 8 + sq.face[k] + 1);
+		}
+		imageStore(plan_img, at + ivec3(1 + j, 0, 0), v);
 	}
 }
 #elif defined(CUBE_COLUMNS)
@@ -523,18 +477,26 @@ void main() {
 	int s = pc.first.x + int(id.y), ci = int(id.y);
 	ZCube q = zs_cube_mesh(s, ci, z);
 	ZAxis ax = zs_axis(ci, z);
-	vec3 col = imageLoad(plan_img, ivec3(c, ci * PLAN_ROWS + 2, z)).xyz;
-	ZSeq sq = zs_seq(ci, z, int(col.z));
+	int y2 = ci * PLAN_ROWS + 2;
+	vec3 col = imageLoad(plan_img, ivec3(c, y2, z)).xyz;
+	ivec3 at = zs_section(ci, z, int(col.z));
+	ivec4 counts = ivec4(imageLoad(plan_img, at));
+	int ne = counts.y + counts.z + counts.w;
+	vec4 code = imageLoad(plan_img, at + ivec3(1 + j / 2, 0, 0));
+	ivec2 ids = ivec2((j & 1) == 0 ? code.xy : code.zw) / 8;
 	vec3 m;
 	vec3 t = zc_t(q, col.x, m);
-	int ne = 0;
-	for (int i = 0; i < ZC_PARTS; i++) {
-		if (i < sq.k) ne += sq.n[i];
+	if (j == 0) {
+		float prev = c > 0 ? imageLoad(plan_img, ivec3(c - 1, y2, z)).x : 0.0;
+		float next = float(c) < pc.grid.x ? imageLoad(plan_img, ivec3(c + 1, y2, z)).x : 0.0;
+		float side = zc_side(float(c), pc.grid.x, ax.rnd, prev, col.x, next);
+		imageStore(plan_img, ivec3(2 * c, ci * PLAN_ROWS, z), vec4(t, side));
+		imageStore(plan_img, ivec3(2 * c + 1, ci * PLAN_ROWS, z), vec4(m, col.z));
 	}
 	int y = ci * (int(pc.grid.x) + 1) + c;
 	vec2 ab[2];
 	for (int h = 0; h < 2; h++) {
-		int it = sq.id[2 * j + h];
+		int it = ids[h];
 		vec3 pu = vec3(0.0), pt = vec3(0.0);
 		if (2 * j + h < ne && it < ZC_IN) zs_piece(ci, z, it, pu, pt);
 		ab[h] = 2 * j + h < ne ? zc_item_of(q, ax, it, pu, pt, col.x, t, m) : vec2(0.0);
@@ -937,37 +899,31 @@ void main() {
 	uint m = coarse ? id.x - fine : id.x;
 	uint col = m / uint(rows + 1.0), row = m % uint(rows + 1.0);
 	int s = pc.first.x + int(id.y);
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
 	vec3 t;
 	bool none, kill = false;
 	float side = 0.0;
 #ifdef BALL
+	float el;
+	vec3 en;
+	vec4 ex, ey, ez;
+	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
 	vec2 pe = zone_ball_vertex(vec2(float(col) / columns, float(row) / rows), en, zb.body[4 * s], zb.body[4 * s + 3].x, t);
 	none = false;
 #else
-	int ci = int(id.y);
-	ZCube q = zs_cube_mesh(s, ci, int(id.z));
-	vec4 cv = imageLoad(plan_img, ivec3(int(col), ci * PLAN_ROWS + 2, int(id.z)));
-	ZSeq sq = zs_seq(ci, int(id.z), int(cv.z));
-	vec2 pos[ZC_ITEMS];
+	int ci = int(id.y), z = int(id.z);
+	ZCube q = zs_cube_mesh(s, ci, z);
+	vec4 ts = imageLoad(plan_img, ivec3(2 * int(col), ci * PLAN_ROWS, z));
+	vec4 ms = imageLoad(plan_img, ivec3(2 * int(col) + 1, ci * PLAN_ROWS, z));
+	t = ts.xyz;
+	side = ts.w;
+	ivec3 at = zs_section(ci, z, int(ms.w));
+	float f;
+	int i = zc_row(int(row), int(rows), ivec4(imageLoad(plan_img, at)), f, kill);
+	vec4 code = imageLoad(plan_img, at + ivec3(1 + i / 4, 0, 0));
+	int face = int(code[i % 4]) % 8 - 1;
 	int yc = ci * (int(columns) + 1) + int(col);
-	for (int j = 0; j < ZC_ITEMS / 2; j++) {
-		vec4 v = imageLoad(col_img, ivec3(j, yc, int(id.z)));
-		pos[2 * j] = v.xy;
-		pos[2 * j + 1] = v.zw;
-	}
-	vec3 mv;
-	t = zc_t(q, cv.x, mv);
-	vec2 pe = zc_node(q, float(row), rows, sq, pos, t, mv, kill);
+	vec2 pe = zc_between(q, zs_item(yc, z, i), zs_item(yc, z, i + 1), f, face, t, ms.xyz);
 	none = !geo_finite(pe.x + pe.y);
-	int y2 = ci * PLAN_ROWS + 2;
-	float th_prev = col > 0u ? imageLoad(plan_img, ivec3(int(col) - 1, y2, int(id.z))).x : 0.0;
-	float th_next = float(col) < columns ? imageLoad(plan_img, ivec3(int(col) + 1, y2, int(id.z))).x : 0.0;
-	bool rnd = imageLoad(plan_img, ivec3(108, ci * PLAN_ROWS + 1, int(id.z))).x > 0.5;
-	side = zc_side(float(col), columns, rnd, th_prev, cv.x, th_next);
 #endif
 	int y = s * int(pc.grid.w) + (coarse ? int(pc.grid.y) + 1 : 0) + int(row);
 	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, t.xy));

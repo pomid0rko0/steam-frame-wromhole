@@ -57,8 +57,8 @@ const TS_END := "zone nodes end"
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
 const PLAN_ROWS := 4                # plan_img's rows a cube (zone_sections.gdshaderinc's)
-const PLAN_W := 160
 const CUBE_SPANS := 32               # a cube's spans at most: CUBE_SPANS' workgroups (zone_cube.gdshaderinc's ZC_SPANS)
+const PLAN_W := 5 * CUBE_SPANS      # texels for the spans' sections, two per column in the next pass
 const COL_W := 8                    # col_img's texels a column (zone_cube.gdshaderinc's ZC_ITEMS / 2)
 const CUBE_PASSES := ["cube_edges", "cube_spans", "cube_columns"]
 const TAIL_STRIPS := 8              # the tail's strips a side at most (zone_tail.gdshaderinc's TAIL_STRIPS)
@@ -84,7 +84,7 @@ var _tex: RID
 var _cull: RID                      # (images + TAIL_TEXELS) x slots, a layer per eye
 var _path: RID                      # (_path_n.y + 1) x slots * _path_n.x, a layer per eye
 var _path_n := Vector2i.ZERO        # a body's table's nodes along l and q (zone.gdshaderinc's ZONE_PL, ZONE_PQ)
-var _plan: RID                      # the cube passes' (PLAN_W x cubes * PLAN_ROWS, a layer per eye)
+var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _images := 0                    # images a body (Renderer.ZONE_IMAGES)
 var _sampler: RID
@@ -190,7 +190,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 		var q := RDTextureFormat.new()
 		q.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		q.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-		q.width = PLAN_W if k == 0 else COL_W
+		q.width = maxi(PLAN_W, 2 * (columns + 1)) if k == 0 else COL_W
 		q.height = maxi(cubes, 1) * (PLAN_ROWS if k == 0 else columns + 1)
 		q.array_layers = 2
 		q.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
