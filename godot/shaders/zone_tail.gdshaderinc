@@ -415,6 +415,9 @@ float tail_copy_y(TailRay z, float psi_c, float n) {
 // copy n on the cylinder (sl: the slab's y on it): true if the ray goes into the body there at a turn
 // psi_min or more, and where (y, the angle, psi)
 bool tail_copy(TailRay z, TailBody q, float n, float psi_c, float dmax, vec2 sl, float lam, float psi_min, out vec3 at) {
+#ifdef COUNT_COPIES
+	count_copy(n);
+#endif
 	at = vec3(0.0);
 	float yc = tail_copy_y(z, psi_c, n);
 	// the window in the angle off psi_c: dmax, and the slab's and the cylinder's ends

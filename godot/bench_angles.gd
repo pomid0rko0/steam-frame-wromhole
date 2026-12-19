@@ -21,6 +21,12 @@ extends RefCounted
 ## "af": step, timed (0 during warm-up), how many refreshes since the preceding frame, viewport
 ## GPU ms, the zone's tail ms, cube mesh ms (four passes), total zone ms (includes both), the
 ## remaining 3D pass ms. Missing GPU timestamps have -1, a pass not dispatched has 0.
+##
+## --copies visits the same steps without timing. For each step with a tail, read one frame
+## after the view has settled. The log gives TailArgs' dispatches, then foveation.gdshaderinc's
+## count_texel rows (balls, cubes). Ranges tried, tail_copy calls, texels won, most calls on one
+## texel, distinct (slot, image) winners for eye 0 and eye 1, wins past the order bitset, active
+## texels. Next, calls by turn n (count_copy), then texels by number of calls (last bin and up).
 
 const YAW := [0, 45, 60, 68, 72, 76, 78, 80, 84, 86, 88, 90, 92, 96, 102, 108, 116, 135, 180]
 const POLAR := [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 15.0, 20.0, 30.0, 60.0, 90.0, 150.0, 175.0, 180.0]
@@ -45,6 +51,8 @@ var last_parts := -1
 var pipelines := 0
 var direction := Vector3.FORWARD
 var show_tail := true
+var copy_frame := 0
+var copies := PackedInt32Array()
 
 
 func _add(group: String, yaw: float, balls: int, cube: float, tail := true, gaze := 0.0,
@@ -169,6 +177,8 @@ func _place(main: Main, p: Dictionary) -> void:
 
 func _next(b: Bench) -> bool:
 	step += 1
+	copy_frame = 0
+	copies.clear()
 	elapsed = 0.0
 	recovering = false
 	sampling = false
@@ -195,6 +205,8 @@ func advance(b: Bench, delta: float) -> bool:
 		if main.foveation.level != 5:
 			main.foveation.set_level(5)
 		return _next(b) if elapsed >= Bench.PREPARE else false
+	if main.foveation.count_copies:
+		return _count(b)
 	if recovering:
 		clear_time = 0.0 if b.meter.missed() > 0 else clear_time + delta
 		b.meter.reset_window()
@@ -234,12 +246,9 @@ func advance(b: Bench, delta: float) -> bool:
 		return false
 	var counts := main.renderer.zone_count
 	var p := plan[step]
-	var wanted := _axis(-_view(p.yaw, p.pitch).z)
-	var actual := WormholeSpace.combine(main._head_pose[2], -main.camera.transform.basis.z)
-	var error := rad_to_deg(2.0 * asin(minf(1.0, 0.5 * (wanted - actual).length())))
 	print("angles: result %d frames %d refreshes %d warm_missed %d MHz %d %d bodies %d %d Hz %.2f compiled %d off_deg %.3f" % [
 			step, b.meter.frames, b.meter.refreshes, warm_missed, clock, rate.gpu_mhz(), counts.x, counts.y, rate.rate,
-			FrameRate.compilations() - pipelines, error])
+			FrameRate.compilations() - pipelines, _error(main, p)])
 	if b.meter.missed() > 0 or warm_missed > 0:
 		recovering = true
 		elapsed = 0.0
@@ -249,3 +258,35 @@ func advance(b: Bench, delta: float) -> bool:
 		b.meter.reset_window()
 		return false
 	return _next(b)
+
+
+func _error(main: Main, p: Dictionary) -> float:
+	var wanted := _axis(-_view(p.yaw, p.pitch).z)
+	var actual := WormholeSpace.combine(main._head_pose[2], -main.camera.transform.basis.z)
+	return rad_to_deg(2.0 * asin(minf(1.0, 0.5 * (wanted - actual).length())))
+
+
+func _count(b: Bench) -> bool:
+	var p := plan[step]
+	# Without a dispatch its buffer still belongs to the previous view.
+	if not p.tail or (p.balls == 0 and p.cube == 0):
+		return _next(b)
+	copy_frame += 1
+	if copy_frame == 4:
+		RenderingServer.call_on_render_thread(_read.bind(b.main.foveation))
+	if copies.is_empty() and elapsed < GIVE_UP:
+		return false
+	var counts := b.main.renderer.zone_count
+	if copies.size() != Foveation.COPY_HEADER or counts != Vector2i(p.balls, int(p.cube != 0)):
+		push_error("No valid tail counters for step %d" % step)
+		return true
+	print("copies: %d off_deg %.3f %s" % [step, _error(b.main, p), JSON.stringify(Array(copies))])
+	return _next(b)
+
+
+func _read(fov: Foveation) -> void:
+	_received.call_deferred(fov.copy_counts())
+
+
+func _received(data: PackedInt32Array) -> void:
+	copies = data

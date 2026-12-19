@@ -60,12 +60,18 @@ const TS_TABLE := "foveation table"
 const TS_END := "foveation end"
 const TAIL_MAX := 20                # foveation.gdshaderinc's FOV_TAIL_MAX: bodies the tail's passes take
 const TAIL_RANGES := 18             # its FOV_TAIL_RANGES: a side's strips and band, both sides
+# --copies only. TailArgs after its three indirect dispatches: a row per kind of body,
+# then a bit per image order per eye and slot. Only the rows need reading back.
+const COPY_STRIDE := 48
+const ORDER_WORDS := 256
+const COPY_HEADER := 12 + 2 * COPY_STRIDE
 
 signal toggled                      # turned on or off (Renderer draws the quad with sample_mat while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
+var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
 var sample_mat: ShaderMaterial      # the floor's quad's while on (floor_sample.gdshader): it samples the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -249,6 +255,8 @@ func _build() -> void:
 				"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 				"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 		var inc := geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
+		if count_copies and kind.begins_with("tail"):
+			defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
 		src.source_compute = "#version 450\n" + defs[kind] + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
@@ -421,7 +429,8 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
 		# of both eyes and the bodies' axes (FOV_TAIL_MAX of them, three vec4 and FOV_TAIL_RANGES each),
 		# then every tile of both and every quad of them for the balls and for the cubes
-		_tail_args = _rd.storage_buffer_create(48, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+		var words := COPY_HEADER + 2 * TAIL_MAX * ORDER_WORDS if count_copies else 12
+		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * 33)
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -467,6 +476,13 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 			_:
 				_rd.compute_list_dispatch_indirect(cl, _tail_args, 32 if step == "cubes" else 16)
 		_rd.compute_list_end()
+
+
+## On the render thread, after a frame with the tail on. A readback stalls the GPU.
+func copy_counts() -> PackedInt32Array:
+	if not count_copies or not _tail_args.is_valid():
+		return PackedInt32Array()
+	return _rd.buffer_get_data(_tail_args, 0, 4 * COPY_HEADER).to_int32_array()
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:

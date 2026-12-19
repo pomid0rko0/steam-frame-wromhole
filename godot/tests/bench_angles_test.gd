@@ -92,6 +92,7 @@ func _process(_delta: float) -> bool:
 		request.close()
 		b.start_if_asked()
 		U.check("angle mode from the file", b.running and b.quit_after and b.angles != null and not FileAccess.file_exists(Bench.ASKED))
+		U.check("timing without copy counters", not main.foveation.count_copies)
 		b.quit_after = false
 		_cases(b.angles)
 	elif frames > 3 and b.running and b.angles.sampling:

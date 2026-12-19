@@ -81,6 +81,11 @@ layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 #define lens_cull lensp.cull
 #define lens_n lensp.n.xy
 
+#if defined(TAIL) && defined(COPY_STRIDE)
+#define COUNT_COPIES
+void count_copy(float n);
+#endif
+
 #include_geo_and_look
 
 // the texture's alpha where the texel shows the sky: the farthest a half float holds, past any
@@ -143,12 +148,49 @@ layout(set = 1, binding = 0, rgba32f) uniform restrict readonly image2DArray zon
 layout(set = 1, binding = 1, std140) uniform TailBodies {
 	vec4 body[80];      // per slot: C, E1, E2, (size, colour)
 } tb;
+#define FOV_TAIL_MAX 20
 // the indirect dispatches: TAIL_QUADS' (its workgroups, 1, 1, the tiles listed), then TAIL's for the
 // balls and for the cubes (its workgroups, 1, 1, the quads listed); TAIL_VIEW sets them, TAIL_TILES
 // and TAIL_QUADS count
 layout(set = 1, binding = 2, std430) restrict buffer TailArgs {
 	uint args[12];
+#ifdef COPY_STRIDE
+	uint counts[2u * COPY_STRIDE + 2u * FOV_TAIL_MAX * ORDER_WORDS];
+#endif
 } ta;
+
+#ifdef COUNT_COPIES
+// --copies only, never timed. One row per kind, summed over both eyes. Each invocation
+// is one texel. Count every cylinder candidate (misses too), by full turn n, and separately
+// which images won a texel before the next pass or the meshes, by half turn floor(psi / pi).
+const uint row_base = uint(TAIL_CUBES) * COPY_STRIDE;
+uint attempts = 0u;
+void count_copy(float n) {
+	attempts++;
+	uint bin = n < 20.0 ? 0u : n < 50.0 ? 1u : n < 100.0 ? 2u : n < 200.0 ? 3u :
+			n < 500.0 ? 4u : n < 1000.0 ? 5u : n < 5000.0 ? 6u : 7u;
+	atomicAdd(ta.counts[row_base + 8u + bin], 1u);
+}
+
+void count_texel(uint ranges, uint v, int hit, uint order) {
+	if (ranges == 0u) return;
+	atomicAdd(ta.counts[row_base], ranges);
+	atomicAdd(ta.counts[row_base + 1u], attempts);
+	atomicMax(ta.counts[row_base + 3u], attempts);
+	atomicAdd(ta.counts[row_base + 7u], 1u);
+	atomicAdd(ta.counts[row_base + 16u + min(attempts, 31u)], 1u);
+	if (hit < 0) return;
+	atomicAdd(ta.counts[row_base + 2u], 1u);
+	if (order >= 32u * ORDER_WORDS) {
+		atomicAdd(ta.counts[row_base + 6u], 1u);
+		return;
+	}
+	uint word = 2u * COPY_STRIDE + (v * uint(FOV_TAIL_MAX) + uint(hit)) * ORDER_WORDS + (order >> 5);
+	uint bit = 1u << (order & 31u);
+	if ((atomicOr(ta.counts[word], bit) & bit) == 0u) atomicAdd(ta.counts[row_base + 4u + v], 1u);
+}
+#endif
+
 // each eye's view of each body's tail, the same for all its texels: per eye and body, (b1, the
 // sector's half width round the axis with its margins; nought: no tail this frame), (ax x b1, the
 // half width's cosine, -2 for all the way round: fov_tail_ranges), per body its axes E3 and N
@@ -159,7 +201,6 @@ layout(set = 1, binding = 2, std430) restrict buffer TailArgs {
 // then the tiles of 8 x 8 texels listed (x | y << 12 | eye << 24), and from fov_tail_quads(kind) on
 // the quads of 2 x 2 texels TAIL works on for the balls (kind 0) and for the cubes (1) (likewise, in
 // quads)
-#define FOV_TAIL_MAX 20
 #define FOV_TAIL_RANGES (2 * (TAIL_STRIPS + 1))
 layout(set = 1, binding = 3, std430) restrict buffer TailData {
 	vec4 sec[2 * FOV_TAIL_MAX];
@@ -270,6 +311,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint v = gl_WorkGroupID.z;
 	int i = int(gl_LocalInvocationIndex);
+#ifdef COPY_STRIDE
+	if (v == 0u) for (int j = i; j < ta.counts.length(); j += 64) ta.counts[j] = 0u;
+#endif
 	if (i == 0 && v == 0u) {
 		ta.args[0] = 0u;
 		ta.args[1] = 1u;
@@ -494,6 +538,9 @@ void main() {
 	// only these are kept, the ray worked out again for the next (in a fragment shader its varyings
 	// are read again where needed: registers, waves at once)
 	int hit = -1;
+#ifdef COUNT_COPIES
+	uint ranges = 0u, order = 0u;
+#endif
 	bool cube = false;
 	vec3 col = vec3(0.0);
 	float edge = -1.0;
@@ -521,6 +568,9 @@ void main() {
 		TailRay z;
 		float y, ang, psi;
 		int on;
+#ifdef COUNT_COPIES
+		ranges++;
+#endif
 		if (!tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, tk.f.x, far, z)) continue;
 		if (!tail_meet(z, q, tk.f.x, rg.z, rg.w, far, y, ang, psi, on)) continue;
 		vec4 P, arrive;
@@ -554,10 +604,16 @@ void main() {
 		if (!geo_finite(c.r + c.g + c.b)) continue;
 		best = len;
 		hit = sl;
+#ifdef COUNT_COPIES
+		order = uint(floor(psi / GEO_PI));
+#endif
 		cube = q.cube;
 		col = c;
 		edge = ed;
 	}
+#ifdef COUNT_COPIES
+	count_texel(ranges, v, hit, order);
+#endif
 	s_e[lq] = vec4(edge, float(hit), 0.0, 0.0);
 	barrier();
 	if (hit < 0) return;

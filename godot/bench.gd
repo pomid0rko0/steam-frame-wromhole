@@ -46,7 +46,8 @@ extends Node
 ## row), it starts once the session is visible (main._on_session_visible: only then does the headset
 ## draw) and the app quits after it (quit_after), the file gone so that the next start is a plain one.
 ##
-## With --angles in the file, BenchAngles runs its comparison of fixed views instead.
+## With --angles in the file, BenchAngles runs its comparison of fixed views instead. --copies
+## counts the tail's work for those views in a separate run, without timing it.
 ##
 ## In the ordinary check, toys are at their start (Toys.spawn, without the throw and the drop: toys
 ## in the curved zone, their images and tail, cost as much as the bodies timed), so that a check
@@ -202,6 +203,13 @@ var saved_toys: Array = []      # the toys before (start): their balls, cubes, t
 var saved_rate := 0.0           # the rate to go back to
 var preparing := 0              # variants left to run untimed before the first segment
 var verdict := ""               # the comparison's line
+
+
+## Before the menu sets the level and builds the compute programs. Only an explicit request
+## on startup gets the instrumented ones, and that run quits when it finishes.
+func _ready() -> void:
+	if FileAccess.file_exists(ASKED) and FileAccess.get_file_as_string(ASKED) == "--copies":
+		main.foveation.count_copies = true
 
 
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
@@ -360,7 +368,11 @@ func start_if_asked() -> void:
 		return
 	var mode := FileAccess.get_file_as_string(ASKED)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
-	if mode == "--angles":
+	if (mode == "--copies") != main.foveation.count_copies:
+		push_error("The copy counter has to be requested before startup.")
+		get_tree().quit(1)
+		return
+	if mode in ["--angles", "--copies"]:
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
 			get_tree().quit(1)
@@ -393,7 +405,7 @@ func start() -> void:
 	var rate: FrameRate = main.rate
 	saved_rate = rate.stored if rate.steam_key != "" and rate.stored > 0.0 else rate.rate
 	if angles:
-		print("bench: start, fixed angles")
+		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
 		return
