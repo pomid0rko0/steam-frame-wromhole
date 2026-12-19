@@ -1,0 +1,220 @@
+class_name BenchAngles
+extends RefCounted
+## tools/frame.sh run --bench --angles. A separate comparison at the tour's rate in the long
+## cylinder, with no one wearing the headset. Which part depends on looking across the cylinder,
+## on the gaze, on a cube near the head, or on a distant body's angle from the eye's axis?
+## The headset log has only the nearest body. These are controlled synthetic poses, not a replay.
+##
+## The viewer's head is at (l, +x). In the tangent frame (right, up, back) = (+y, +z, +l)
+## yaw turns right from -l, pitch up. The bodies stay put when the view turns. The synthetic
+## gaze is in head space. A body's polar angle around the throat (polar) is measured on its
+## sphere from +x towards +y, independent of l. At 0 and 180 degrees the head and the distant
+## body are on an axis, so its repeated images can form rings around the view.
+##
+## Each case runs twice in opposite orders. Skip warm-up (the GPU timings come back two frames
+## late) but keep it in the log to see a switch to half rate. Wait out any half rate on an
+## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
+## "af": step, timed (0 during warm-up), how many refreshes since the preceding frame, viewport
+## GPU ms, the zone's tail ms, cube mesh ms (four passes), total zone ms (includes both), the
+## remaining 3D pass ms. Missing GPU timestamps have -1, a pass not dispatched has 0.
+
+const YAW := [0, 45, 60, 68, 72, 76, 78, 80, 84, 86, 88, 90, 92, 96, 102, 108, 116, 135, 180]
+const POLAR := [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 15.0, 20.0, 30.0, 60.0, 90.0, 150.0, 175.0, 180.0]
+const CUBE_PASSES := ["cube_edges", "cube_spans", "cube_columns", "cube"]
+const HELD := 0.75       # metres along a geodesic from the head
+const FAR := -1.0        # cube in the other half of the cylinder, no cube at 0
+const POINT := 27.4      # head l, m
+const RECOVER := 0.35    # s at the full rate before resuming after misses
+const GIVE_UP := 15.0    # s before logging an unsuccessful recovery and carrying on
+
+var plan: Array[Dictionary] = []
+var bodies := {}
+var step := -1
+var elapsed := 0.0
+var clear_time := 0.0
+var recovering := false
+var sampling := false
+var warm_missed := 0
+var last_refresh := 0
+var clock := 0
+var last_parts := -1
+var pipelines := 0
+var direction := Vector3.FORWARD
+
+
+func _add(group: String, yaw: float, balls: int, cube: float, tail := true, gaze := 0.0,
+		polar := 30.0, l := POINT, pitch := -15.0) -> void:
+	plan.append({"group": group, "l": l, "yaw": yaw, "pitch": pitch, "gaze": gaze,
+			"balls": balls, "cube": cube, "polar": polar, "tail": tail})
+
+
+func _plan() -> void:
+	for yaw: int in YAW:
+		_add("yaw", yaw, 0, 0)
+		_add("yaw", yaw, 0, HELD)
+		_add("yaw", yaw, 5, 0)
+		_add("yaw", yaw, 5, HELD)
+		_add("yaw", yaw, 5, HELD, false)
+		_add("yaw", yaw, 3, FAR)
+		# Same sweep with the distant ball on the head's axis, with and without a cube.
+		_add("rings", yaw, 3, 0, true, 0, 0)
+		_add("rings", yaw, 3, FAR, true, 0, 0)
+	for gaze: int in [-24, -12, 0, 6, 12, 18, 24]:
+		_add("gaze", 78, 5, 0, true, gaze)
+		_add("gaze", 78, 5, HELD, true, gaze)
+	for d: float in [0.0, 0.55, 0.65, HELD, 0.9, 1.2, 2.0]:
+		_add("distance", 78, 5, d, true, 12)
+	for polar: float in POLAR:
+		_add("polar", 90, 3, 0, true, 0, polar)
+		_add("polar", 90, 0, FAR, true, 0, polar)
+		_add("polar", 90, 3, FAR, true, 0, polar)
+		_add("polar", 90, 3, FAR, false, 0, polar)
+		_add("polar", 78, 5, HELD, true, 12, polar)
+	# Looking toward the other mouth on B's side, the angle in Main.look_angles is 180 - yaw.
+	for view: Array in [[8.0, 87, -21], [1.9, 90, -56], [-23.5, 133, -20], [-9.1, 65, -10]]:
+		for polar: float in [0.0, 10.0, 30.0]:
+			for cube: float in [0.0, FAR]:
+				_add("flight", view[1], 3, cube, true, 0, polar, view[0], view[2])
+	var back := plan.duplicate()
+	back.reverse()
+	plan.append_array(back)
+
+
+func begin(b: Bench) -> void:
+	_plan()
+	var main := b.main
+	main.set_length(Bench.LONG)
+	main.set_gravity_view(0)
+	main.foveation.set_level(5)
+	# Three balls and four cubes stay on the flat floors in every case.
+	main.toys.world.balls.remove_at(2)
+	print("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.length_text()])
+	# Exercise both kinds of mesh and tail before the first sample.
+	for p: Dictionary in plan:
+		if p.balls and p.cube == HELD and p.tail:
+			_place(main, p)
+			break
+
+
+static func _view(yaw: float, pitch: float) -> Basis:
+	return Basis(Vector3.UP, -deg_to_rad(yaw)) * Basis(Vector3.RIGHT, deg_to_rad(pitch))
+
+
+static func _axis(v: Vector3) -> Vector4:
+	return Vector4(v.z, 0.0, v.x, v.y)
+
+
+func _place(main: Main, p: Dictionary) -> void:
+	var sp := main.space
+	var head := main.camera.transform
+	# Cancel the resting headset's orientation, including its pitch and roll.
+	var room := _view(p.yaw, p.pitch) * head.basis.inverse()
+	main.viewer.fly_at(p.l, Vector3.RIGHT, [_axis(room.x), _axis(room.y), _axis(room.z)], head.origin.y)
+	main.hands.forget_motion()
+	direction = -_view(p.gaze, -10.0).z
+	main.renderer.tail_shown = p.tail
+	bodies = {"balls": [], "cubes": []}
+	var held := _view(78, -15)
+	if p.balls >= 2:
+		# Two hand-sized balls, always in the same places even when the head turns.
+		for offset: Vector3 in [Vector3(-0.35, -0.25, -0.47), Vector3(0.58, -0.1, 0.22)]:
+			var hand := sp.geodesic(p.l, Vector3.RIGHT, _axis(held * offset.normalized()), offset.length(), [])
+			bodies.balls.append([sp.embed(hand[0], hand[1]), Vector4(0.8, 0.5, 0.3, Hands.RADIUS)])
+	var a := deg_to_rad(p.polar)
+	var n := Vector3(cos(a), sin(a), 0.0)
+	var other := -signf(p.l)
+	if p.balls >= 3:
+		bodies.balls.append([sp.embed(other * 32.0, n), Vector4(0.9, 0.4, 0.3, 0.35)])
+	if p.balls == 5:
+		bodies.balls.append([sp.embed(-12.0, Vector3.UP), Vector4(0.6, 0.2, 0.7, 0.25)])
+		bodies.balls.append([sp.embed(12.0, Vector3.FORWARD), Vector4(0.2, 0.4, 0.9, 0.35)])
+	var color := Vector4(0.93, 0.93, 0.88, 0.3)
+	if p.cube == FAR:
+		var l := other * 36.0
+		var e := sp.embed_vector(l, n, Vector4(0.6, -0.8 * n.y, 0.8 * n.x, 0.0))
+		bodies.cubes.append([sp.embed(l, n), Vector4(0, 0, 1, 0), e, color])
+	elif p.cube > 0.0:
+		var g := sp.geodesic(p.l, Vector3.RIGHT, _axis(-held.z), p.cube, [_axis(held.x), _axis(held.y)])
+		var e1 := sp.embed_vector(g[0], g[1], g[2][0]).normalized()
+		var e2 := sp.embed_vector(g[0], g[1], g[2][1])
+		bodies.cubes.append([sp.embed(g[0], g[1]), e1, (e2 - e2.dot(e1) * e1).normalized(), color])
+
+
+func _next(b: Bench) -> bool:
+	step += 1
+	elapsed = 0.0
+	recovering = false
+	sampling = false
+	last_refresh = 0
+	b.meter.reset_window()
+	if step == plan.size():
+		print("angles: done %d steps" % step)
+		b.main.foveation.set_gaze(b.main.gaze_dir, b.main.gaze_lost <= Main.GAZE_HOLD)
+		return true
+	_place(b.main, plan[step])
+	print("angles: step %d %s" % [step, JSON.stringify(plan[step])])
+	return false
+
+
+func advance(b: Bench, delta: float) -> bool:
+	var main := b.main
+	main.foveation.set_gaze(direction, true)
+	elapsed += delta
+	if step < 0:
+		if main.foveation.level != 5:
+			main.foveation.set_level(5)
+		return _next(b) if elapsed >= Bench.PREPARE else false
+	if recovering:
+		clear_time = 0.0 if b.meter.missed() > 0 else clear_time + delta
+		b.meter.reset_window()
+		if clear_time >= RECOVER or elapsed >= GIVE_UP:
+			print("angles: recovery %.3f s, clear %.3f s" % [elapsed, clear_time])
+			return _next(b)
+		return false
+
+	var rate := main.rate
+	var ms := RenderingServer.viewport_get_measured_render_time_gpu(rate.target.get_viewport_rid())
+	var tail := -1.0
+	var mesh := -1.0
+	var zone := -1.0
+	var rest := -1.0
+	if last_parts != rate.parts_frame and rate.parts_last.size() == FrameRate.PARTS.size():
+		last_parts = rate.parts_frame
+		tail = rate.zone_last.get("tail", 0.0)
+		mesh = 0.0
+		for k: String in CUBE_PASSES:
+			mesh += rate.zone_last.get(k, 0.0)
+		zone = rate.parts_last[3]
+		rest = rate.parts_last[4]
+	print("af %d %d %d %.3f %.3f %.3f %.3f %.3f" % [step, int(sampling),
+			b.meter.refreshes - last_refresh, ms, tail, mesh, zone, rest])
+	last_refresh = b.meter.refreshes
+	if not sampling:
+		if elapsed >= b.warm:
+			sampling = true
+			elapsed = 0.0
+			warm_missed = b.meter.missed()
+			last_refresh = 0
+			b.meter.reset_window()
+			clock = rate.gpu_mhz()
+			pipelines = FrameRate.compilations()
+		return false
+	if elapsed < b.time:
+		return false
+	var counts := main.renderer.zone_count
+	var p := plan[step]
+	var wanted := _axis(-_view(p.yaw, p.pitch).z)
+	var actual := WormholeSpace.combine(main._head_pose[2], -main.camera.transform.basis.z)
+	var error := rad_to_deg(2.0 * asin(minf(1.0, 0.5 * (wanted - actual).length())))
+	print("angles: result %d frames %d refreshes %d warm_missed %d MHz %d %d bodies %d %d Hz %.2f compiled %d off_deg %.3f" % [
+			step, b.meter.frames, b.meter.refreshes, warm_missed, clock, rate.gpu_mhz(), counts.x, counts.y, rate.rate,
+			FrameRate.compilations() - pipelines, error])
+	if b.meter.missed() > 0 or warm_missed > 0:
+		recovering = true
+		elapsed = 0.0
+		clear_time = 0.0
+		bodies = {}
+		main.place_on_axis(0.0)
+		b.meter.reset_window()
+		return false
+	return _next(b)
