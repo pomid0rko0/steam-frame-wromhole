@@ -1067,6 +1067,56 @@ FLOOR_PAST = 2.0             # m: the reference's ray goes on this far out of th
 FLOOR_ILL = 2e-4             # m: a ray whose answer changes as the floor moves by this grazes it
 
 
+def grazing_checks(name, S, gpu):
+    """Start at a known minimum of z and shoot backwards. A double
+    root gives no change of sign for a DOP853 event detector to find.
+    A millimetre either side gives two simple roots or none nearby."""
+    steps = 0.573
+    places = [0.5 * (S.L + S.Lc)]
+    if S.Lc > 0:
+        places.append(S.Lc / 2)
+    wrong = []
+    total = 0
+    worst = 0.0
+    for l in places:
+        b = float(S.r(l))
+        back = shoot(S, l, np.pi / 2, steps)
+        el, vl, psi = back.y[:, -1]
+        tangent = b / S.r(el)
+        # Tilt the ray plane too. Its projection of the vertical has
+        # length A, with the contact at the lowest point of its circle.
+        for A in [1.0, 0.8]:
+            up = np.array([0, np.sqrt(1 - A*A), A])
+            en = np.sin(psi) * np.array([1, 0, 0]) - np.cos(psi) * up
+            t = -np.cos(psi) * np.array([1, 0, 0]) - np.sin(psi) * up
+            rows = [[side*el, *en, -side*vl, *(tangent * t)] for side in [1, -1]]
+            for delta in [-0.001, 0.0, 0.001]:
+                lift = A*b + delta
+                gpu.prog['g_lift'] = lift
+                result = gpu.run(19, rows, out_per=2)[::2]
+                if delta < 0:
+                    def height(s):
+                        ll, _, phi = back.sol(s)
+                        return lift - A*S.r(ll)*np.cos(phi)
+                    distance = steps - optimize.brentq(height, 0.0, steps)
+                else:
+                    distance = steps
+                for side, (code, angle, ll, way) in zip([1, -1], result):
+                    total += 1
+                    if delta > 0:
+                        ok = code == 0 or way > steps
+                    else:
+                        lc, _, turn = back.sol(steps - distance)
+                        error = max(abs(way - distance), np.hypot(ll - side*lc, b * (angle - psi + turn)))
+                        worst = max(worst, error)
+                        ok = code == 1 and error <= FLOOR_ABS + distance * FLOOR_REL
+                    if not ok:
+                        wrong.append((side*l, lift, A, distance, code, ll, way))
+    gpu.prog['g_lift'] = LIFT
+    return not check(f'{name}: grazing the floor and a millimetre either way', not wrong,
+                     f'{total} rays, worst error {worst:.3g} m' + (f', wrong (l, lift, A, expected way, code, l, way): {wrong}' if wrong else ''))
+
+
 def floor_checks(name, S, gpu, rng):
     """The floor in the curved zone (geo_floor): rays from eyes over the floor, the floor at each of
     floor_lifts' heights: whether the ray meets it before it leaves the zone, and where (its point on
@@ -1077,7 +1127,7 @@ def floor_checks(name, S, gpu, rng):
     changes as the floor is moved FLOOR_ILL up or down, or as the launch turns by ALPHA_TOL) must be
     one of those answers."""
     places = eye_places(S)
-    fails = 0
+    fails = grazing_checks(name, S, gpu)
     for lift in floor_lifts(S):
         rows = []
         while len(rows) < 400:

@@ -11,7 +11,7 @@ extends RefCounted
 ## gradient). A move goes along the floor's own geodesic (_walk): where the floor is flat, a straight
 ## line of the chart, the axes as they are in it (stand_at); where it bends, in pieces of PIECE, each
 ## along the space's geodesic with the axes carried, then dropped back onto the floor along the
-## height's gradient, the axes turned the least way that makes up the floor's normal again, and the
+## nearest point of the cut, the axes turned the least way that makes up the floor's normal again, and the
 ## way to go kept in those axes: to second order in the piece that is the floor's geodesic with its
 ## own parallel transport. The head is the head's room height up the space's geodesic along up, or
 ## as far up it as stays HEAD_CLEAR over the floor (head: where the floor comes round over the feet
@@ -56,10 +56,8 @@ extends RefCounted
 
 const GRAVITY := BallWorld.GRAVITY
 const HEAD_MIN := 0.05          # m: the head at least this far above the feet along up (the room's floor)
-const HEAD_CLEAR := 0.04        # m: the head this close to the floor (height, WormholeSpace.height) is pushed out
-const HEAD_PROBE := 0.1         # m: the steps up from the feet that look for the floor coming round (head)
-const FIT_HEIGHT := 1.0         # m: a place to stand has room for a head this high, or as high as it is (_fits)
-const FIT_STEP := 0.05          # m: stand_at's steps out from the axis to a place with room
+const HEAD_CLEAR := 0.04        # m: chord distance to the nearest point of the floor
+const CLEAR_EPS := 1e-6         # m: the precision of the head and the floor's points in R^4
 const FIT_EVERY := 0.1          # m: a walk over a bent floor looks for the head's room this often (_walk)
 const PIECE := 0.02             # m: a walk's longest piece where the floor bends (_walk)
 const FALL_DT := 1.0 / 120.0    # s: a free fall's longest RK4 step
@@ -89,15 +87,22 @@ func _init(p_space: WormholeSpace) -> void:
 ## floor_point: in the curved zone the bent floor's point there; inside the floor's hole, where the
 ## throat is, its rim), up the floor's normal, the room's x and z along the chart directions fx and
 ## fz made level with the floor there (their parts along it). Where the head has no room there
-## (_fits), at the nearest place straight out from the axis that has, in steps of FIT_STEP.
+## (_fits), at the nearest place straight out from the axis that has, bracketed by the flat floor.
 func stand_at(side: float, xy: Vector2, fx: Vector3, fz: Vector3) -> void:
 	_stand(side, xy, fx, fz)
-	var rho := maxf(xy.length(), space.floor_hole())
-	var out := xy.normalized() if xy.length() > 1e-6 else Vector2(1.0, 0.0)
-	for k in range(1, 81):
+	if _fits():
+		return
+	var lo := maxf(xy.length(), space.floor_hole())
+	var hi := space.Rout
+	var out := xy.normalized() if xy.length_squared() > 0.0 else Vector2.RIGHT
+	while hi - lo > CLEAR_EPS:
+		var mid := 0.5 * (lo + hi)
+		_stand(side, out * mid, fx, fz)
 		if _fits():
-			break
-		_stand(side, out * (rho + FIT_STEP * k), fx, fz)
+			hi = mid
+		else:
+			lo = mid
+	_stand(side, out * hi, fx, fz)
 
 
 func _stand(side: float, xy: Vector2, fx: Vector3, fz: Vector3) -> void:
@@ -271,15 +276,11 @@ func _piece(c: Vector2, ds: float) -> void:
 	frame = _stood(res[2])
 
 
-## Standing here, the head has room: where head puts it (the frame's next head asks for the same
-## one), or for a head lower than FIT_HEIGHT somewhere up to that, it is HEAD_CLEAR over the floor.
+## Standing here the eyes fit, even where the normal coordinate H
+## hardly varies with distance from the floor.
 func _fits() -> bool:
-	if not space.floor_in_zone():
-		return true
 	var hp := head(_height)
-	if space.height(hp[0], hp[1]) >= HEAD_CLEAR - 1e-6:
-		return true
-	return _height < FIT_HEIGHT and _up_height(_head_room(FIT_HEIGHT)) >= HEAD_CLEAR - 1e-6
+	return space.sphere_clear(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS)
 
 
 ## The axes f at the feet turned the least way that makes up the floor's normal there.
@@ -340,16 +341,15 @@ func right_up(dt: float, height: float) -> void:
 	_set_head(hp[0], hp[1], turn_up(hp[2], G / g, b), height)
 
 
-## Resolve against the height surface of the head, also when a changing floor
-## sweeps past the head at a pole (where the height has no gradient).
+## The same clearance as a ball, including a change of floor under the head.
 func keep_head_up(height: float) -> bool:
 	if standing:
 		return false
 	var hp := head(height)
-	if space.height(hp[0], hp[1]) >= HEAD_CLEAR:
+	if space.sphere_clear(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS):
 		return false
-	var q := space.to_floor(hp[0], hp[1], hp[2] + [V], HEAD_CLEAR)
-	var up := space.floor_normal(q[0], q[1])
+	var q := space.above_floor_sphere(hp[0], hp[1], hp[2] + [V], HEAD_CLEAR)
+	var up := space.clearance_gradient(q[0], q[1], space.to_floor(q[0], q[1])).normalized()
 	V = q[2][3]
 	V -= minf(V.dot(up), 0.0) * up
 	_set_head(q[0], q[1], q[2].slice(0, 3), height)
@@ -358,55 +358,26 @@ func keep_head_up(height: float) -> bool:
 
 ## The head at height (m, the head's in the room) above the feet along up: [l, n, frame] (not to be
 ## changed: the same Array comes back while nothing moved). Standing where the floor comes round
-## over the feet (this file's top), only as far up as it is HEAD_CLEAR over the floor (_head_room).
+## over the feet (this file's top), only as far up as it is HEAD_CLEAR over the floor along up.
 func head(height: float) -> Array:
 	_height = height
 	var key := [l, n, frame, height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 	if key != _head_of:
 		_head_of = [l, n, frame.duplicate(), height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 		_head_up = maxf(height, HEAD_MIN)
-		_head_was = space.geodesic(l, n, frame[1], _head_up, frame)
-		if standing and space.floor_in_zone() and space.height(_head_was[0], _head_was[1]) < HEAD_CLEAR:
-			_head_up = _head_room(_head_up)
+		# Signed distance to the cut changes at most one metre per
+		# metre of the geodesic. Back up by the shortfall: no closer
+		# placement could clear it. This also resolves a narrow cap
+		# between the feet and the requested height without sampling.
+		while true:
 			_head_was = space.geodesic(l, n, frame[1], _head_up, frame)
+			if not standing or _head_up <= HEAD_MIN or space.height(_head_was[0], _head_was[1]) >= HEAD_CLEAR:
+				break
+			var shortfall := HEAD_CLEAR - space.floor_distance(_head_was[0], _head_was[1])
+			if shortfall <= CLEAR_EPS:
+				break
+			_head_up = maxf(HEAD_MIN, _head_up - shortfall)
 	return _head_was
-
-
-## How far up from the feet, at most most, the head goes: to where the geodesic along up, probed
-## every HEAD_PROBE, first comes back within HEAD_CLEAR of the floor; where it never gets that far
-## off it, to where it is highest.
-func _head_room(most: float) -> float:
-	var parts := maxi(ceili(most / HEAD_PROBE), 1)
-	var lo := 0.0                   # the last probe clear of the floor, and the first after it that is not
-	var hi := -1.0
-	var top := HEAD_MIN
-	var top_h := -INF
-	for k in range(1, parts + 1):
-		var t := most * k / parts
-		var H := _up_height(t)
-		if H > top_h:
-			top_h = H
-			top = t
-		if H >= HEAD_CLEAR:
-			lo = t
-		elif lo > 0.0:
-			hi = t
-			break
-	if hi < 0.0:
-		return maxf(top, HEAD_MIN)
-	for _it in 12:
-		var t := 0.5 * (lo + hi)
-		if _up_height(t) >= HEAD_CLEAR:
-			lo = t
-		else:
-			hi = t
-	return lo
-
-
-## The height over the floor t up from the feet.
-func _up_height(t: float) -> float:
-	var q := space.geodesic(l, n, frame[1], t, [])
-	return space.height(q[0], q[1])
 
 
 ## The head put at (hl, hn) with the room's axes fh there: the feet height (in the room) down along

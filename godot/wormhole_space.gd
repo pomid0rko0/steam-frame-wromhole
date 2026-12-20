@@ -847,6 +847,46 @@ func floor_distance(l: float, n: Vector3) -> float:
 	return signf(height(l, n)) * embed(l, n).distance_to(embed(f[0], f[1]))
 
 
+## Centre of a round body, e.g. the head. H is only a lower bound when
+## positive. Every chord is at most as long as a path on the hypersurface,
+## so a clear chord ball contains a clear geodesic ball of the same radius.
+func sphere_clear(l: float, n: Vector3, radius: float) -> bool:
+	return height(l, n) >= radius or floor_distance(l, n) >= radius
+
+
+## Gradient of the signed chord. The closest point's own movement is
+## perpendicular to the chord. At the surface take the limit from above.
+func clearance_gradient(l: float, n: Vector3, foot: Array) -> Vector4:
+	var d := embed(l, n) - embed(foot[0], foot[1])
+	if d.length_squared() < 1e-10:
+		return floor_normal(l, n)
+	return project(l, n, signf(height(l, n)) * d.normalized())
+
+
+## Project a whole body onto the accessible region. Its bounding radius is
+## a clear upper level, even when a closing cap swallows the centre and the
+## height gradient vanishes. At each level test the same transported pose.
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable) -> Array:
+	var here := [l, n, vecs]
+	var lo := maxf(height(l, n), 0.0)
+	if lo >= bound or fits.call(here):
+		return here
+	var hi := bound
+	while hi - lo > 1e-7:
+		var mid := 0.5 * (lo + hi)
+		if fits.call(to_floor(l, n, vecs, mid)):
+			hi = mid
+		else:
+			lo = mid
+	return to_floor(l, n, vecs, hi)
+
+
+func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float) -> Array:
+	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
+		return sphere_clear(at[0], at[1], radius))
+
+
+
 # ---------------------------------------------------------------- gravity
 # Gravity through the wormhole: docs/gravity.md.
 

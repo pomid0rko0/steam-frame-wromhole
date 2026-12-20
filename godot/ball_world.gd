@@ -312,7 +312,7 @@ func _ball_floor(b: Ball) -> Vector4:
 	var dist := signf(H) * delta.length()
 	if dist >= b.radius:
 		return Vector4.ZERO
-	var g := space.project(b.l, b.n, delta / dist) if absf(dist) > 1e-5 else space.height_grad(b.l, b.n)
+	var g := space.clearance_gradient(b.l, b.n, f)
 	if g.length_squared() < 1e-12:
 		return Vector4.ZERO
 	return g * ((b.radius - dist) / g.length_squared())
@@ -327,32 +327,15 @@ func shifted(old_lift: float) -> void:
 		settle(b)
 
 
-## The first level of the centre at which the whole body fits. At the
-## circumscribed radius it certainly does. Project onto levels of H instead
-## of integrating its gradient: a shrinking cap may cease to contain the
-## body while the centre still fits, and at its pole the gradient vanishes.
+## Bring the entire toy above the floor, carrying its velocity and axes.
 func settle(b: Body) -> void:
-	var lo := maxf(space.height(b.l, b.n), 0.0)
-	var hi: float = 2.0 * b.half if b is Cube else b.radius
-	if lo >= hi or _fits(b):
-		return
-	var l := b.l
-	var n := b.n
-	var axes := _carried(b)
-	while hi - lo > 1e-7:
-		var mid: float = 0.5 * (lo + hi)
-		_place(b, space.to_floor(l, n, axes, mid))
-		if _fits(b):
-			hi = mid
-		else:
-			lo = mid
-	_place(b, space.to_floor(l, n, axes, hi))
-
-
-func _fits(b: Body) -> bool:
 	if b is Ball:
-		return space.floor_distance(b.l, b.n) >= b.radius
-	return _floor_corners(b, box4(b)).is_empty()
+		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius))
+	else:
+		var fits := func(at: Array) -> bool:
+			_place(b, at)
+			return _floor_corners(b, box4(b)).is_empty()
+		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits))
 
 
 ## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
