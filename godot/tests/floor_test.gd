@@ -26,7 +26,7 @@ extends SceneTree
 ##    hangs), the head never in it
 ## 5. a ball and a cube dropped onto the floor where it bends (on a flat one too, to compare):
 ##    neither goes into it, the ball is held its radius from it by the chord of R^4 to the floor's
-##    nearest point, the cube rests with its lowest corner (where the space cuts the box's edges) on it
+##    nearest point, the cube can rest on an edge between its corners
 ## 6. the toys: nothing starts under the floor, in another toy or in one of the scene's objects;
 ##    with the throw and the drop, 12 s on, nothing is under the floor or gone
 ## 7. a pointing ray stops at the floor where it bends
@@ -58,6 +58,8 @@ static func lifts(s: WormholeSpace) -> Array:
 
 func _initialize() -> void:
 	_cuts()
+	_edge_support()
+	_flight_clearance()
 	_moving_floor()
 	_grazing()
 	for cyl: float in LENGTHS:
@@ -535,6 +537,51 @@ func _lowest_corner(world: BallWorld, cube: BallWorld.Cube) -> float:
 				a = m
 		low = minf(low, (P + a * box[4]).z + sp.lift)
 	return low
+
+
+## On the cylinder tilt the cube by b about the meridian, so its
+## lowest edge runs across parallels. Writing t for the angle of the
+## centre from the bottom and v for the position on that edge gives
+## z = -sqrt(r²-a²-v²) cos(t) - (a cos b + v sin b) sin(t).
+## Its interior minimum is at v = sqrt(r²-a²) sin b tan(t) /
+## sqrt(1 + sin²(b) tan²(t)). Test the whole edge, including contacts
+## well away from its midpoint, independently of the contact search.
+func _edge_support() -> void:
+	var err := 0.0
+	for a: float in [0.2, 0.3]:
+		for b: float in [0.0, 0.08, -0.13]:
+			var s := WormholeSpace.new(3.0, 5.0, 1.0, 2.8)
+			var world := BallWorld.new(s, scene)
+			var t := acos(s.lift / s.rho0)
+			var n := Vector3(sin(t), 0.0, -cos(t))
+			var up := Vector4(0.0, cos(t), 0.0, sin(t))
+			var across := Vector4(0.0, 0.0, 1.0, 0.0)
+			var F := [cos(b) * up + sin(b) * across, -sin(b) * up + cos(b) * across, Vector4(1, 0, 0, 0)]
+			var c := world.add_cube(0.0, n, Vector4.ZERO, F, Vector3.ZERO, a, Color.WHITE)
+			world.settle(c)
+			t = acos(-c.n.z)
+			var u := sin(b) * tan(t)
+			var v := sqrt((s.rho0 * s.rho0 - a * a) / (1.0 + u * u)) * u
+			var h := s.lift - sqrt(s.rho0 * s.rho0 - a * a - v * v) * cos(t) - (a * cos(b) + v * sin(b)) * sin(t)
+			err = maxf(err, absf(h))
+			assert(absf(v) < a)
+	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
+
+
+## A ball well clear of the line of tangency despite its small H,
+## and a ball intersecting it. Compare the pull predictor with the
+## exact chords on the cross section, during a short fall.
+func _flight_clearance() -> void:
+	var s := WormholeSpace.new(3.0, 5.0, 1.0, 3.0)
+	var world := BallWorld.new(s, scene)
+	var worst := 0.0
+	for angle: float in [0.1, 0.02]:
+		var n := Vector3(sin(angle), 0.0, -cos(angle))
+		var ball := world.add(0.0, n, Vector4.ZERO, 0.2, Color.WHITE)
+		var end := world.flight(ball, 0.0, n, Vector4.ZERO, 0.04, [])
+		var dist := s.rho0 * (end[1] as Vector3).distance_to(Vector3.FORWARD)
+		worst = maxf(worst, absf(maxf(0.0, ball.radius - dist) - end[4]))
+	U.check("planning a pull measures the chord to the pinched floor", worst < 1e-5, "within %s m" % _e(worst))
 
 
 func _bodies() -> void:

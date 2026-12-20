@@ -471,7 +471,7 @@ vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, in
 
 // ---------------------------------------------------------------- a ray's way out of the zone
 // Outside the curved zone a ray is straight, and a straight ray that leaves the zone's ball never
-// comes back; the floor and the sky are out there. So a ray goes straight from an eye outside until
+// comes back. Up to its first hit (geo_floor, lens_seen), a ray goes straight from an eye outside until
 // the ball (or for ever), turns in its plane through the centre across the zone, and leaves it
 // straight into universe A or B (into the other one only with b < r_min): all its turns round the
 // throat are in between, however many.

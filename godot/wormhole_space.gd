@@ -850,8 +850,8 @@ func floor_distance(l: float, n: Vector3) -> float:
 ## Centre of a round body, e.g. the head. H is only a lower bound when
 ## positive. Every chord is at most as long as a path on the hypersurface,
 ## so a clear chord ball contains a clear geodesic ball of the same radius.
-func sphere_clear(l: float, n: Vector3, radius: float) -> bool:
-	return height(l, n) >= radius or floor_distance(l, n) >= radius
+func sphere_depth(l: float, n: Vector3, radius: float) -> float:
+	return 0.0 if height(l, n) >= radius else maxf(radius - floor_distance(l, n), 0.0)
 
 
 ## Signed chord and its gradient. The closest point's motion is
@@ -884,7 +884,7 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable
 
 func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float) -> Array:
 	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
-		return sphere_clear(at[0], at[1], radius))
+		return sphere_depth(at[0], at[1], radius) == 0.0)
 
 
 

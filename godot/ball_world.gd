@@ -13,14 +13,14 @@ extends RefCounted
 ## E4 = the hypersurface normal at C, half size `half` along each. In a flat universe this is
 ## an ordinary cube. The body axes are parallel-transported with the centre and turn with the
 ## angular velocity w (body coordinates). Contacts are solved in the tangent space at the
-## cube's centre: corners against the floor, with sliding friction, so a cube slides and stops
+## cube's centre: the exposed part of its cut against the floor, with sliding friction, so a cube slides and stops
 ## instead of rolling; boxes against balls, other cubes and the static objects.
 ##
 ## The floor (WormholeSpace's top: the points of height 0, bent where it runs through the curved
 ## zone) holds a ball where its centre is its radius from it (WormholeSpace.floor_distance: the
-## chord to the nearest point of the cut), and pushes it along that distance's gradient. A cube's corners
-## are held at their own heights, where the space cuts the box's edges (_floor_contacts), each
-## pushed along the gradient at the corner. tests/floor_test.gd drops both on every kind of floor.
+## chord to the nearest point of the cut), and pushes it along that distance's gradient.
+## A cube can touch at a corner or between corners. Use the same height function on its
+## whole cut for placement and contact impulses. tests/floor_test.gd checks both.
 
 const GRAVITY := 9.81
 const DT := 1.0 / 180.0
@@ -221,22 +221,21 @@ func drag(b: Body) -> float:
 
 
 ## Where b, leaving (l, n) at velocity U, is T s later in free flight (gravity and the air's drag,
-## no contacts), with vecs carried along: [l, n, U, vecs, low]. What step does in DT substeps in steps
+## no contacts), with vecs carried along: [l, n, U, vecs, depth]. What step does in DT substeps in steps
 ## many times longer, so that a hand can try a throw in a part of a frame (hands.gd's pull): steps
 ## at most FLIGHT_DT long and FLIGHT_STEP of the length the space bends over (WormholeSpace.bend),
 ## between half steps of drag (second order where step's splitting is first). A step that stays
 ## in a flat universe is RK4 in its chart's coordinates, where the space is flat (vecs stay as they
 ## are) and gravity is r + beta / r^2 times n_z's (docs/gravity.md, r from the throat's centre); others,
 ## RK4 of dynamics_step.
-## The last element: the lowest b's centre went against its size over the floor (its radius, a
-## cube's half size; at the steps' ends; by its height, which in the curved zone is no more than
-## its way to the floor): below 0, the flight went into the floor, which flight lets through and
-## step does not. tests/pull_test.gd compares it with step's flight.
+## The last element is the deepest the inscribed ball went into the floor
+## at a step's end. For cubes this is a lower bound regardless of their
+## spin. The same signed chord is used to hold a ball at the floor.
 func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) -> Array:
 	var k := drag(b)
 	var t := 0.0
 	var size: float = (b as Cube).half if b is Cube else (b as Ball).radius
-	var low := space.height(l, n) - size
+	var depth := space.sphere_depth(l, n, size)
 	for _k in 100000:              # a bound against a hang
 		if t >= T - 1e-9:
 			break
@@ -266,7 +265,9 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 				v /= 1.0 + k * v.length() * 0.5 * h
 				t += h
 				went = true
-				low = minf(low, x.z - size)
+				if x.z < size:
+					var q := space.point_from_chart(side, x)
+					depth = maxf(depth, space.sphere_depth(q[0], q[1], size))
 			if went:
 				var p := space.point_from_chart(side, x)
 				l = p[0]
@@ -284,8 +285,8 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 		vecs = s[3]
 		U = _air(s[2], k, 0.5 * h)
 		t += h
-		low = minf(low, space.height(l, n) - size)
-	return [l, n, U, vecs, low]
+		depth = maxf(depth, space.sphere_depth(l, n, size))
+	return [l, n, U, vecs, depth]
 
 
 ## Gravity at chart position x of a flat universe: -g grad phi, phi = (r + beta / r^2) z / r with r
@@ -332,8 +333,8 @@ func settle(b: Body) -> void:
 		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius))
 	else:
 		var fits := func(at: Array) -> bool:
-			_place(b, at)
-			return _floor_corners(b, box4(b)).is_empty()
+			var box := _box_at(at[0], at[1], at[2].slice(1))
+			return _floor_support(b.half, box).is_empty()
 		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits))
 
 
@@ -548,9 +549,10 @@ static func from_body(F: Array, v: Vector3) -> Vector4:
 
 ## The cube's box in R^4: [centre, E1, E2, E3, E4].
 func box4(c: Cube) -> Array:
-	var l: float = c.l
-	var n: Vector3 = c.n
-	var F: Array = c.F
+	return _box_at(c.l, c.n, c.F)
+
+
+func _box_at(l: float, n: Vector3, F: Array) -> Array:
 	return [space.embed(l, n), space.embed_vector(l, n, F[0]), space.embed_vector(l, n, F[1]),
 			space.embed_vector(l, n, F[2]), space.normal4(l, n)]
 
@@ -762,58 +764,101 @@ func _wake(c: Cube, b: Body) -> void:
 		c.still = 0.0
 
 
-## Corners of the cube under the floor, measured where each normal edge
-## pierces the hypersurface. Each entry is [body point, position, depth, t].
-func _floor_corners(c: Cube, box: Array) -> Array:
-	var a := c.half
-	var H := space.height(c.l, c.n)
-	var corners := []
-	if H >= 2.0 * a:            # the circumscribed 4-ball misses the plane
-		return corners
+## The cut of the box is a graph in body coordinates p. Follow the
+## fourth axis N from C + E p to hit the space at X = C + E p + t N.
+## If M is the normal at X then M·dX = 0, so the height's derivative
+## on the box is Eᵀ (vertical - M N.z/(M·N)).
+func _on_box(box: Array, p: Vector3) -> Array:
 	var N: Vector4 = box[4]
+	var P: Vector4 = box[0] + p.x * box[1] + p.y * box[2] + p.z * box[3]
+	var t := 0.0
+	var D := Vector4(0.0, 0.0, 1.0, 0.0)
+	if N.z != 0.0:
+		# Newton along N. The derivative of signed distance is M·N.
+		for _it in 4:
+			var X := P + t * N
+			var q := space.point_of(X)
+			var M := space.normal4(q[0], q[1])
+			var off := space.off_surface(X)
+			var den := N.dot(M)
+			t -= off / den
+			D = Vector4(0.0, 0.0, 1.0, 0.0) - M * (N.z / den)
+			if absf(off) < 1e-6:
+				break
+	return [p, P.z + space.lift + t * N.z, t, D]
+
+
+## Minimise the actual height over the box, starting from each corner.
+## Its linear part attains its minimum at a corner. The curved part can
+## put the support inside an edge or face. Descend on the box, taking
+## the reciprocal positive curvature as the first step scale. Halving
+## gives descent across a join or when the graph is steep. Coincident
+## supports give one impulse, separated supports can resist a torque.
+func _floor_support(a: float, box: Array) -> Array:
+	var points := []
+	var N: Vector4 = box[4]
+	var H: float = box[0].z + space.lift
+	if H >= 2.0 * a:
+		return points
+	var curve := absf(N.z) / (space.rho0 if N.z > 0.0 else space.fillet)
+	var extent := Vector3.ONE * a
+	var z := Vector3(box[1].z, box[2].z, box[3].z)
+	# The normal turns by at most asin(|p| / R), R the least
+	# curvature radius. Thus if |E.z| exceeds |N.z| tan(turn), the
+	# derivative along E cannot change sign. Only the downhill face
+	# can minimise height. Keep all penetrating corners for impulses.
+	var R := minf(space.rho0, space.fillet)
+	var span := R * R - 3.0 * a * a
+	var tilt := 3.0 * a * a * N.z * N.z
 	for s: Vector3 in CORNERS:
-		var arm: Vector4 = a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
-		var height := H + arm.z
-		if height >= absf(N.z) * a:
-			continue
-		var P: Vector4 = box[0] + arm
-		var t := 0.0
-		if N.z != 0.0:
-			for _it in 5:
-				var off := space.off_surface(P + t * N)
-				t -= off
-				if absf(off) < 1e-6:
+		var p := a * s
+		if H + z.dot(p) >= a * absf(N.z):
+			var uphill := (s * z).max(Vector3.ZERO)
+			var peak := uphill[uphill.max_axis_index()]
+			if curve == 0.0 or peak * peak * span > tilt:
+				continue
+		var at := _on_box(box, p)
+		var scale := 1.0 / curve if curve > 0.0 else 0.0
+		while scale > 0.0:
+			var D: Vector4 = at[3]
+			var g := Vector3(D.dot(box[1]), D.dot(box[2]), D.dot(box[3]))
+			var q := (p - scale * g).clamp(-extent, extent)
+			var gain := g.dot(p - q)
+			if gain <= SLOP * 0.01:
+				break
+			var trial := _on_box(box, q)
+			if trial[1] > at[1] - 0.25 * gain:
+				scale *= 0.5
+				continue
+			p = q
+			at = trial
+		if at[1] < 0.0:
+			var unique := true
+			for other: Array in points:
+				if p.distance_to(other[0]) < SLOP:
+					unique = false
 					break
-			height += N.z * t
-		if height < 0.0:
-			corners.append([a * s, P + t * N, -height, t])
-	return corners
+			if unique:
+				points.append(at)
+	return points
 
 
-## The actual corner is C + arm + t*N, where N is the fourth box axis.
-## Slide along N to the surface. For a displacement d of the centre its
-## parallel-transported arm changes only along N: the corner's displacement
-## is d + t*dN plus the multiple of N which keeps it tangent at the corner.
-## Thus its height gradient comes from projecting vertical along N, then
-## applying I + t*dN. The principal rates of N are 1/R on the arc (zero
-## elsewhere) and -w'/r on the angular sphere.
+## For a displacement d of the centre its parallel-transported arm
+## changes only along N. The support moves by d + t*dN plus the multiple
+## of N which keeps it tangent at the contact. Thus apply I + t*dN to
+## the projected vertical. The principal rates of N are 1/R on the arc
+## (zero elsewhere) and -w'/r on the angular sphere.
 func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
-	var N: Vector4 = box[4]
-	var up := space.height_grad(c.l, c.n)
 	var k := -space.dw(c.l) / space.r(c.l)
 	var kl := 1.0 / space.fillet if space.Lc < absf(c.l) and absf(c.l) < space.L else 0.0
-	for corner: Array in _floor_corners(c, box):
-		var g := up
-		if N.z != 0.0:
-			var q := space.point_of(corner[1])
-			var M := space.normal4(q[0], q[1])
-			g -= space.project(c.l, c.n, M) * (N.z / N.dot(M))
-			var t: float = corner[3]
-			var angular := 1.0 + t * k
-			g *= Vector4(1.0 + t * kl, angular, angular, angular)
+	for pt: Array in _floor_support(c.half, box):
+		var g := space.project(c.l, c.n, pt[3])
+		var t: float = pt[2]
+		var angular := 1.0 + t * k
+		g *= Vector4(1.0 + t * kl, angular, angular, angular)
 		var gl := g.length()
 		if gl > 0.0:
-			contacts.append(_contact(c, corner[0], g / gl, null, Vector3.ZERO, Vector4.ZERO, corner[2] / gl,
+			contacts.append(_contact(c, pt[0], g / gl, null, Vector3.ZERO, Vector4.ZERO, -pt[1] / gl,
 					FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 

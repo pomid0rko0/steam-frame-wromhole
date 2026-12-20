@@ -215,9 +215,7 @@ func _walk(T: Vector4) -> void:
 	var first := true
 	var ok := []                    # the last place on a bent floor where the head had room, and how
 	var since := 0.0                # far the walk went since
-	for _i in 100000:               # each pass uses up length: a bound against a hang
-		if left <= 1e-9:
-			break
+	while left > 1e-9:
 		if absf(l) >= space.L:
 			var side := signf(l)
 			var x := space.chart_position(l, n)
@@ -280,7 +278,7 @@ func _piece(c: Vector2, ds: float) -> void:
 ## hardly varies with distance from the floor.
 func _fits() -> bool:
 	var hp := head(_height)
-	return space.sphere_clear(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS)
+	return space.sphere_depth(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS) == 0.0
 
 
 ## The axes f at the feet turned the least way that makes up the floor's normal there.
@@ -346,7 +344,7 @@ func keep_head_up(height: float) -> bool:
 	if standing:
 		return false
 	var hp := head(height)
-	if space.sphere_clear(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS):
+	if space.sphere_depth(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS) == 0.0:
 		return false
 	var q := space.above_floor_sphere(hp[0], hp[1], hp[2] + [V], HEAD_CLEAR)
 	var up := (space.floor_contact(q[0], q[1])[1] as Vector4).normalized()

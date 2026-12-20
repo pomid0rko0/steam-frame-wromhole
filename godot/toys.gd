@@ -1,7 +1,7 @@
 class_name Toys
 extends RefCounted
 ## The demo's balls and cubes: the physics is BallWorld's, this sets the scene, laid out for the
-## view from main.START_POS (facing the wormhole, its mouth hanging over the floor ahead). At rest:
+## view from main.START_POS at the starting height Main.LIFT. At this height:
 ## balls and cubes on universe A's floor in front of the mouth and under it, and in universe B a ball
 ## on the line of sight from the start through the throat's centre (ring_point) with a cube beside
 ## it. A ball rests on the floor only where gravity pushes along it less than rolling friction holds

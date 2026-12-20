@@ -7,7 +7,7 @@
 // texel T, rho = |T - c| from g's texel c, is the pixel g + (T - c) F^-1(rho) / rho, F^-1(rho) =
 // rho within r0 and r0 + sinh(m (rho - r0)) / m beyond. Each texel is a pixel of floor.gdshaderinc
 // at that place in the picture, worked out the same way, with the floor's pattern filtered by the
-// texel's size; the floor's quad then takes each pixel's colour from here (floor_sample.gdshader).
+// texel's size. The quad reads colour and path length here (floor_sample.gdshader).
 //
 // EYES: the first pass, one invocation per eye: what floor.gdshaderinc's vertex() works out per
 // eye (geo_eye; r, the root of u and r - rho0 there), from the camera Godot renders with, and the
@@ -16,7 +16,7 @@
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
 // The texture (neither): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for TAIL.
+// (the sky's FOV_SKY), for TAIL and the depth test against the meshes.
 // The tail of the zone's bodies' images (zone_tail.gdshaderinc), per texel instead of per pixel, in
 // a sequence of passes after the texture and after ZoneSections' IMAGES pass, which works out where each
 // body's tail can be seen (its sectors round the eye's axis and its strips and band off it:
