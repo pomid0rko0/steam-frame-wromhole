@@ -434,11 +434,11 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 			if r.is_valid():
 				_rd.free_rid(r)
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (FOV_TAIL_MAX of them, three vec4 and FOV_TAIL_RANGES each),
+		# of both eyes (sector, its cross product, two sides' spans, axes, then the ranges),
 		# then a header and one mask per body per tile, and all quads for each kind (both eyes)
 		var words := COPY_HEADER + 2 * TAIL_MAX * ORDER_WORDS if count_copies else TAIL_ARGS
 		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TAIL_MAX + 2 * 16))
+		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (5 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TAIL_MAX + 2 * 16))
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
