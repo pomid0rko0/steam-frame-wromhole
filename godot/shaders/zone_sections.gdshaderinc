@@ -42,20 +42,21 @@
 // round the throat most of a small body's 20 are (a hand's ball's, seen from beside the zone, all
 // but the first). How thick: the images of the points the body's reach off its centre in the ray's
 // plane, along l and along alpha, and the angle between each pair's directions; a pixel there: its
-// angle at the picture's middle times cos^2 of the way off it. Invocation x: the image, y: which of
-// those five ways (its centre's and the four points') it seeks, the workgroup y: the body (the
-// zone's balls, then its cubes), z: the eye. Out: a texel per image, body's slot and eye,
+// angle at the picture's middle times cos^2 of the way off it. For workgroups after the first,
+// x - 32 is the image and y the way sought (the centre or one of the four points). In all
+// groups, workgroup y selects the body (the zone's balls, then its cubes), z the eye.
+// Out: a texel per image, body's slot and eye,
 // (the centre's x, y, z the body was taken at, its mesh if drawn: 1 fine, 2 coarse as the index has
 // it, then SIZES' as its place in the picture needs, ZS_*, 0 out of it; else 0): the vertex shader
 // draws an image only where it says one for the centre its instance has; LISTS puts it in its mesh's
-// list. And invocation x = images: the
-// tail's view of the body from the eye (zone_tail.gdshaderinc: its band off the inward radial,
+// list. In group zero, lane 0 prepares the tail's view of the body from the eye
+// (zone_tail.gdshaderinc: its band off the inward radial,
 // tail_band, past the last image, and its two sectors round it, tail_sector), once a frame for the
 // tail's sectors (zone_tail.gdshader), not in each of their vertices: five texels after the
 // images', (the centre's x, y, z, 1), (the band's least and greatest angle, the sectors' half
 // width, 0), (their direction u, 0), (its strips' first copy each side, 1 if it has strips, 1 if
 // they are outward: tail_strips), (how many of its strips are drawn each side, 0, 0: PATHS works
-// them out from the strips); and x = images + 1 + k, its strip k (tail_strip, k up to TAIL_STRIPS:
+// them out from the strips); and lane 1 + k, its strip k (tail_strip, k up to TAIL_STRIPS:
 // the last only where the band starts if every strip before it is apart), the texel after those,
 // (side 0's least and greatest angle, side 1's).
 //
@@ -905,38 +906,29 @@ vec4 zs_see(float el, vec3 en, float pl, vec3 t, float a, int j) {
 // the angle between two directions, small: their unit vectors' distance
 float zs_apart(vec4 a, vec4 b) { return length(a / length(a) - b / length(b)); }
 
-// a workgroup a body and eye, x the image (or, past the images, the tail's entry), y which of an
-// image's five ways it seeks (its centre's, and the body's size off it both ways across and along
-// l): side by side, so that the pass takes one search's time, not five one after another
+// A separate workgroup prepares the columns and strips. No lane doing a
+// geodesic search waits for either before the five directions are compared.
 layout(local_size_x = 32, local_size_y = 5, local_size_z = 1) in;
 shared vec4 s_see[5 * 32];
 void main() {
 	uvec3 id = gl_GlobalInvocationID;
-	int j = int(id.x), lx = int(gl_LocalInvocationID.x), w = int(gl_LocalInvocationID.y);
-	int b = int(gl_WorkGroupID.y);
-	int balls = pc.first.x, all = pc.first.x + pc.first.y;
-	bool live = j <= pc.first.w + 1 + TAIL_STRIPS && b < all;
-	bool image = live && j < pc.first.w;
+	int b = int(gl_WorkGroupID.y), balls = pc.first.x;
 	bool cube = b >= balls;
 	int s = cube ? pc.first.z + b - balls : b;
-	vec4 C = vec4(0.0);
-	float reach = 0.0;
-	float el = 0.0, pl = 0.0, alpha = 0.0;
-	vec3 en = vec3(1.0, 0.0, 0.0), t = vec3(0.0, 1.0, 0.0);
-	vec4 ex, ey, ez = vec4(0.0);
-	// Use the first lanes of this body's group to prepare the ball columns once
-	// per eye, including their common inner point for the fine and coarse grids.
-	int col = int(gl_LocalInvocationIndex);
-	bool column = !cube && gl_WorkGroupID.x == 0u && col <= int(pc.grid.x);
-	if (live || column) {
-		C = zb.body[4 * s];
-		float size = zb.body[4 * s + 3].x;
-		reach = cube ? size * 1.7320508 : size;
-		geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	vec4 C = zb.body[4 * s];
+	float size = zb.body[4 * s + 3].x;
+	float el;
+	vec3 en;
+	vec4 ex, ey, ez;
+	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	if (gl_WorkGroupID.x == 0u) {
+		// Separate waves for the strips and columns on Adreno.
+		int lane = int(gl_LocalInvocationIndex), col = lane - 64;
+		bool column = !cube && col >= 0 && col <= int(pc.grid.x);
 		// The same eye and transported frame put every vertex of this view in place.
 		// Publish them once, in the last row of this eye's layer. The cubes'
 		// third axes follow at x = 4 + slot (from tail_body below).
-		if (b == 0 && j == 0 && w == 0) {
+		if (b == 0 && lane == 0) {
 			int row = imageSize(cull_img).y - 1;
 			imageStore(cull_img, ivec3(0, row, id.z), vec4(el, en));
 			imageStore(cull_img, ivec3(1, row, id.z), ex);
@@ -950,7 +942,7 @@ void main() {
 			imageStore(out_img, ivec3(2 * col, y, id.z), data);
 			imageStore(out_img, ivec3(2 * col + 1, y, id.z), vec4(across, 0.0));
 		}
-		if (live && !image && w == 0) {
+		if (lane <= TAIL_STRIPS + 1) {
 			// the tail's view of the body, from the meshes' last image on (Renderer's tail_psi_min)
 			TailBody q = tail_body(cube, C, zb.body[4 * s + 1], zb.body[4 * s + 2], size);
 			vec3 eye = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el)));
@@ -959,7 +951,7 @@ void main() {
 			float half_w = tail_sector(en, q, u);
 			TailStrips ts = tail_strips(el, eye, en, q, half_w, psi_min);
 			int i0 = pc.first.w;
-			if (j == i0) {
+			if (lane == 0) {
 				if (cube) imageStore(cull_img, ivec3(4 + s, imageSize(cull_img).y - 1, id.z), q.E[2]);
 				vec2 band = tail_band(el, eye, q, psi_min);
 				imageStore(cull_img, ivec3(i0, s, int(id.z)), vec4(C.xyz, 1.0));
@@ -967,21 +959,25 @@ void main() {
 				imageStore(cull_img, ivec3(i0 + 2, s, int(id.z)), vec4(u, 0.0));
 				imageStore(cull_img, ivec3(i0 + 3, s, int(id.z)), vec4(ts.n0, ts.on ? 1.0 : 0.0, ts.outward ? 1.0 : 0.0));
 			} else {
-				float k = float(j - i0 - 1);
+				float k = float(lane - 1);
 				vec4 st = vec4(0.0);
 				if (ts.on) st = vec4(tail_strip(ts, eye, 0, k), half_w < GEO_PI ? tail_strip(ts, eye, 1, k) : vec2(0.0));
 				imageStore(cull_img, ivec3(i0 + 5 + int(k), s, int(id.z)), st);
 			}
 		}
+		return;
 	}
+	int j = int(id.x) - 32, lx = int(gl_LocalInvocationID.x), w = int(gl_LocalInvocationID.y);
+	bool image = j < pc.first.w;
 	if (image) {
+		float reach = cube ? size * 1.7320508 : size;
 		vec3 n;
-		pl = geo_l_of(C, n);
+		float pl = geo_l_of(C, n);
 		float ca = dot(n, en);
 		vec3 across = n - ca * en;
 		float sa = length(across);
-		t = sa > 1e-7 ? across / sa : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-		alpha = geo_atan2(sa, ca);
+		vec3 t = sa > 1e-7 ? across / sa : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+		float alpha = geo_atan2(sa, ca);
 		float da = min(reach / geo_r(abs(pl)), 0.5 * GEO_PI);
 		// way w: 0 the centre, 1 and 2 the size across each way, 3 and 4 along l each way
 		float a = alpha + (w == 1 ? da : (w == 2 ? -da : 0.0));

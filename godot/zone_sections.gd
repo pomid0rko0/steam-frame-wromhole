@@ -142,6 +142,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	var slot_rows := fine_rows + coarse_rows + 2
 	assert(4 * (balls + cubes) <= BODY_ROWS)
 	assert(columns <= 64 and columns % PIECES == 0 and slot_rows <= 64)
+	assert(2 + TAIL_STRIPS <= 64)   # IMAGES group zero, before the ball columns
 	_grid = Vector4(columns, fine_rows, coarse_rows, slot_rows)
 	_slots = balls + cubes
 	_cube0 = balls
@@ -540,8 +541,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	cpc.append_array(PackedInt32Array([_cube0, 0, 0, 0]).to_byte_array())
 	var ipc := pcb.duplicate()
 	ipc.append_array(PackedInt32Array([counts.x, counts.y, _cube0, _images]).to_byte_array())
-	# IMAGES also prepares the columns shared by a ball's two grids.
-	_pass("images", ipc, int(ceil((_images + 2 + TAIL_STRIPS) / 32.0)), counts.x + counts.y, views)
+	# Group zero prepares the strips and ball columns independently of the image searches.
+	_pass("images", ipc, 1 + int(ceil(_images / 32.0)), counts.x + counts.y, views)
 	if counts.x > 0:
 		_pass("ball", bpc, columns, counts.x, views)
 	# a cube's passes, each on the one before (zone_sections.gdshaderinc), then its nodes
