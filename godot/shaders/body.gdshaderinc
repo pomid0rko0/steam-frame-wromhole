@@ -213,15 +213,15 @@ void vertex() {
 		int row = slot * zone_slot_rows + zone_row + node.y;
 		vec4 na = texelFetch(zone_nodes, ivec3(2 * node.x, row, int(VIEW_INDEX)), 0);
 		vec4 nb = texelFetch(zone_nodes, ivec3(2 * node.x + 1, row, int(VIEW_INDEX)), 0);
-		vec2 pe = na.xy;
-		vec3 t = vec3(na.zw, nb.x);
-		none = nb.y > 0.5;
+		vec3 t = nb.xyz;
+		none = nb.w >= 8.0;
 #ifdef CUBE
-		v_kill = nb.z;
+		int flags = int(nb.w);
+		v_kill = float((flags >> 2) & 1);
 #endif
-		pl = pe.x;
-		float alpha = clamp(pe.y, 0.0, GEO_PI);
-		vec2 sca = geo_sincos(alpha);
+		pl = na.x;
+		float alpha = na.y;
+		vec2 sca = na.zw;
 		vec3 pn = sca.y * en + sca.x * t;
 		// Inside the cylinder the radius is constant and w is l.
 #ifdef ZONE_CYLINDER
@@ -240,7 +240,7 @@ void vertex() {
 		// en x t, or -(en x t) in the odd images, which leave on the -t side (zone_path_see). The
 		// strip between them is not drawn (v_knot). A ball has no knots
 #ifdef CUBE
-		float side = nb.w;
+		float side = float(flags & 3) - 1.0;
 		v_knot = mod(2.0 * float(node.x) + side, 8.0);
 		if (side != 0.0 && POSITION.w > 0.0) {
 			vec3 to = normalize(t - dot(t, en) * en);

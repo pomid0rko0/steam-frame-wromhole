@@ -10,11 +10,12 @@
 // body's two meshes (the fine one and the coarse one, whose nodes the thin ones take) is worked out
 // here once per eye, not in each vertex of each of its images. BALL and CUBE: a workgroup a column,
 // x the column, its lanes the rows of the fine mesh then the coarse one; y: the body, of those in the zone of this kind (slots from
-// pc.first.x on); z: the eye. Out: per node two texels of a layer per eye, (l, alpha, t.x, t.y) and
-// (t.z, 1 if its steps came out not a number, else 0, 1 if it is no part of the surface (a cube's
-// row between two parts of its section: body.gdshaderinc drops it), its column's side of a knot
-// (zc_side; a ball's 0)) at x = 2 col and 2 col + 1, y = slot * slot_rows + the mesh's first row +
-// row. Past the nodes a pair of rows per slot, from the bottom. Its last row holds
+// pc.first.x on); z: the eye. Per node two texels at x = 2 col and 2 col + 1,
+// y = slot * slot_rows + the mesh's first row + row. The first holds (l, alpha,
+// sin alpha, cos alpha) used by each image of this node. The second holds t and
+// an integer: the column's side of a knot (zc_side) plus 1 in the low two bits,
+// bit 2 for a row between parts of a cube's section, bit 3 for an invalid node.
+// Past the nodes a pair of rows per slot, from the bottom. Its last row holds
 // two texels per column: (-min, max)
 // of (l, alpha) and the direction t for SIZES. The preceding row of each pair
 // holds IMAGES' ball columns (zone_ball_column and t), read by BALL.
@@ -602,16 +603,16 @@ void main() {
 		int col = (tid / 7) * (int(pc.grid.x) / 8);
 		vec4 na = imageLoad(out_img, ivec3(2 * col, y, z));
 		vec4 nb = imageLoad(out_img, ivec3(2 * col + 1, y, z));
-		vec3 t = vec3(na.zw, nb.x);
-		float alpha = clamp(na.y, 0.0, GEO_PI);
-		vec2 sca = geo_sincos(alpha);
+		vec3 t = nb.xyz;
+		float alpha = na.y;
+		vec2 sca = na.zw;
 		vec3 pn = sca.y * en + sca.x * t;
 		float len, fell;
 		vec4 arrive;
 		vec4 dir = zone_path_see(s_paths, s * ZONE_PL, z, el, en, na.x, pn, t, alpha, j, len, arrive, fell);
 		vec3 pv = zp.eye_off[z].xyz + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		vec4 cp = zp.proj[z] * vec4(pv, 1.0);
-		bool nan = nb.y > 0.5 || !geo_finite(cp.x + cp.y + cp.w);
+		bool nan = nb.w >= 8.0 || !geo_finite(cp.x + cp.y + cp.w);
 		s_bad[tid] = nan ? 2u : (cp.w > 0.0 ? 0u : 1u);
 		s_p[tid] = s_bad[tid] == 0u ? 0.5 * zp.view.xy * cp.xy / cp.w : vec2(0.0);
 	}
@@ -715,15 +716,15 @@ void main() {
 			int y = s * int(pc.grid.w) + int(pc.grid.y) + 1 + r;
 			vec4 na = imageLoad(out_img, ivec3(2 * tid, y, z));
 			vec4 nb = imageLoad(out_img, ivec3(2 * tid + 1, y, z));
-			vec3 t = vec3(na.zw, nb.x);
-			float alpha = clamp(na.y, 0.0, GEO_PI);
-			vec2 sca = geo_sincos(alpha);
+			vec3 t = nb.xyz;
+			float alpha = na.y;
+			vec2 sca = na.zw;
 			vec3 pn = sca.y * en + sca.x * t;
 			float len, fell;
 			vec4 arrive;
 			vec4 dir = zone_path_see(s_paths, s * ZONE_PL, z, el, en, na.x, pn, t, alpha, j, len, arrive, fell);
 			float a = atan(length(dir.yzw), side * dir.x);
-			bad = bad || nb.y > 0.5 || nb.z > 0.5 || !geo_finite(a);
+			bad = bad || nb.w >= 4.0 || !geo_finite(a);
 			if (a < amin) {
 				amin = a;
 				rmin = r;
@@ -1078,7 +1079,8 @@ void main() {
 	}
 	if (!valid) return;
 	int y = s * int(pc.grid.w) + int(m);
-	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, t.xy));
-	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(t.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
+	float flags = (side + 1.0) + (kill ? 4.0 : 0.0) + (none ? 8.0 : 0.0);
+	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(point, geo_sincos(point.y)));
+	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(t, flags));
 }
 #endif
