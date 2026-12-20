@@ -12,8 +12,8 @@
 //     numbers (Renderer.pack), E3 from them and the space's normal; INSTANCE_CUSTOM = (colour,
 //     radius or half size). A ball is the space's points at chord distance radius from C
 //     (BallWorld's ball); a cube its 4D box cut by the space: the points whose offsets from C
-//     along E1, E2, E3 are within the half size. With DIRECT the mesh is the unit sphere or the
-//     cube [-1, 1]^3, each point taken along the space's normal at C.
+//     along E1, E2, E3 are within the half size. With DIRECT the entire body is in a flat sheet:
+//     the unit sphere or cube [-1, 1]^3 scaled and turned in xyz, w constant.
 //     Below the floor they are hidden: the floor hides whatever is below it.
 //   ZONE (zone_ball.gdshader, zone_cube.gdshader): toys in the curved zone, each drawn once per image
 //     in the picture, on the mesh its place there needs (an instance: its body's slot and image
@@ -254,20 +254,9 @@ void vertex() {
 	vec4 C = vec4(MODEL_MATRIX[0].xyz, MODEL_MATRIX[1].x);
 	vec4 E1 = vec4(MODEL_MATRIX[1].yz, MODEL_MATRIX[2].xy);
 	vec4 E2 = vec4(MODEL_MATRIX[2].z, MODEL_MATRIX[3].xyz);
-	vec4 N = geo_normal(C);
-	// the third axis completing a right-handed frame of a chart (A's x, y, z; B's mirrored): its
-	// orientation is the eyes' (geo_normal points to A's -w, B's +w), so the mesh keeps its winding
-	vec4 E3 = -geo_cross4(E1, E2, N);
-	float size = INSTANCE_CUSTOM.a;
-	vec4 x = size * (VERTEX.x * E1 + VERTEX.y * E2 + VERTEX.z * E3);
-	P = geo_onto(C + x, N);
+	vec4 E3;
+	P = geo_flat_vertex(C, E1, E2, VERTEX, INSTANCE_CUSTOM.a, E3);
 #ifdef BALL
-	// the chord from C is radius long: shorten the step in the tangent space by what the normal adds
-	// (twice: the normal's part changes with the step)
-	for (int k = 0; k < 2; k++) {
-		float c = dot(P - C, N);
-		P = geo_onto(C + x * (sqrt(max(size * size - c * c, 0.0)) / size), N);
-	}
 	nrm = P - C;
 #endif
 #elif defined(ARROWS)
@@ -301,6 +290,8 @@ void vertex() {
 #ifdef ARROWS
 	pn = vec3(1.0, 0.0, 0.0);       // its place in the view worked out already (below)
 	float pl = 0.0;
+#elif defined(DIRECT)
+	float pl = sign(P.w) * (g_prof.w + length(P.xyz) - g_prof2.x);
 #else
 	float pl = geo_l_of(P, pn);
 #endif
@@ -357,7 +348,11 @@ void vertex() {
 	vec4 Np = N;
 	v_col = beam_col;
 #else
+#ifdef DIRECT
+	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
+#else
 	vec4 Np = geo_normal(P);
+#endif
 #ifdef ZONE
 	v_col = sc.yzw;
 #elif defined(TOY)

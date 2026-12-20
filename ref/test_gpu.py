@@ -51,8 +51,11 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
     one: no gap); and built round an axis no further than ZC_PUSH off the eye's; also for cubes
     the axis passes through or next to a corner, an edge or a face of (within a hundredth of a
     radian, and exactly), and issue #147's four;
+    for all section part lengths, each row's two items, its fraction between them and its gap flag;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
-  a ball's surface (geo_onto, the chord): every vertex at chord distance radius, on the space.
+  balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
+    the winding in B, against the full frame of the body in float64;
+  projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
 Off on a throat with a crease (h < R) until issue #118 (CREASE_OFF): the cubes' meshes in the zone
 and a ball's surface. The zone's steps take the profile smooth, and there cubes across the crease
 came out with vertices hundreds of metres off, a ball next to it off its chord by 5.8e-5 m. And
@@ -67,6 +70,7 @@ first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye]   (all, or those checks;
                                                                              -check: all but it)"""
 import copy
+from itertools import product
 import os
 import re
 import subprocess
@@ -329,7 +333,7 @@ void main() {
 		float kn[ZC_KNOTS];
 		int nk = zc_knots(pcs, ax.rnd, th0, kn);
 		vec3 col = zc_column(a.x, a.y, kn, nk, ax.rnd, th0);
-		ZSeq sq = zc_sequence(q, pcs, ax, zc_span_mid(int(col.z), kn, nk, ax.rnd, th0));
+		ZSeq sq = zc_sequence(q, pcs, ax, col.y);
 		vec3 m;
 		vec3 t = zc_t(q, col.x, m);
 		vec2 pos[ZC_ITEMS];
@@ -340,7 +344,9 @@ void main() {
 		for (int j = 0; j < ZC_ITEMS; j++) pos[j] = j < ne ? zc_item(q, pcs, ax, sq.id[j], col.x, t, m) : vec2(0.0);
 		for (int r = 0; r <= int(a.z); r++) {
 			bool kill;
-			vec2 p = zc_node(q, float(r), a.z, sq, pos, t, m, kill);
+			float f;
+			int j = zc_row(r, int(a.z), ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]), f, kill);
+			vec2 p = zc_between(q, pos[j], pos[j + 1], f, sq.k == 0 ? -1 : sq.face[j], t, m);
 			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, geo_finite(p.x + p.y) ? 0.0 : 1.0);
 			outp[O + 2 * r + 1] = vec4(t, col.z);
 		}
@@ -352,6 +358,14 @@ void main() {
 		vec2 p = mode == 7 ? zone_edge_ball(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, c.w)
 				: zone_edge_cube(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, inp[I + 4], inp[I + 5], inp[I + 6], c.w);
 		outp[O] = vec4(p, 0.0, 0.0);
+	} else if (mode == 17) {    // a = centre, c = (mesh vertex, size), E1, E2: a flat body's vertex
+		vec4 E3;
+		outp[O] = geo_flat_vertex(a, inp[I + 2], inp[I + 3], c.xyz, c.w, E3);
+	} else if (mode == 18) {    // a = section's part counts, c = row, rows
+		float f;
+		bool kill;
+		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
+		outp[O] = vec4(float(j), f, float(kill), 0.0);
 	} else {                    // a = a ball's centre, c = (direction in its tangent frame, radius): (chord, sdf)
 		vec4 N = geo_normal(a);
 		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
@@ -362,7 +376,7 @@ void main() {
 		e2 = normalize(e2);
 		vec4 x = c.w * (c.x * e1 + c.y * e2 + c.z * -geo_cross4(e1, e2, N));
 		vec4 P = geo_onto(a + x, N);
-		for (int k = 0; k < 2; k++) {      // as body.gdshaderinc
+		for (int k = 0; k < 2; k++) {
 			float cc = dot(P - a, N);
 			P = geo_onto(a + x * (sqrt(max(c.w * c.w - cc * cc, 0.0)) / c.w), N);
 		}
@@ -510,8 +524,8 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     nan = int((~np.isfinite(o[:, :3]).all(1)).sum())
     fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
                        f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
-    # a ball's surface
-    if crease_off(name, S, 'a ball\'s vertices'):
+    # A ball projected onto the space along its normal, including in the curved zone.
+    if crease_off(name, S, 'a ball projected by geo_onto'):
         return fails
     rows = []
     for k in range(400):
@@ -525,8 +539,29 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     o = gpu.run(4, rows)
     rad = np.array(rows)[:, 7]
     cerr = np.abs(o[:, 0] - rad).max(); serr = np.abs(o[:, 1]).max()
-    fails += not check(f'{name}: a ball\'s vertices', cerr <= CHORD and serr <= CHORD, f'chord off by {cerr:.1e} m, off the space by {serr:.1e} m (400 vertices)')
+    fails += not check(f'{name}: a ball projected by geo_onto', cerr <= CHORD and serr <= CHORD, f'chord off by {cerr:.1e} m, off the space by {serr:.1e} m (400 vertices)')
     return fails
+
+
+def flat_checks(name, S, gpu, rng):
+    """The renderer sends only two axes. Keep all three for the reference, with B mirrored."""
+    rows, expected = [], []
+    for side in (-1, 1):
+        for cube in (False, True):
+            for i in range(100):
+                axes, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+                axes[:, 0] *= side * np.sign(np.linalg.det(axes))
+                v = rng.choice([-1., 1.], 3) if cube else unit(rng.normal(size=3))
+                size = rng.uniform(0.05, 0.4)
+                reach = size * np.sqrt(3) if cube else size
+                # Include bodies just touching the boundary of the curved zone.
+                C = unit(rng.normal(size=3)) * (S.Rout + reach + (rng.uniform(0, 10) if i % 2 else 0))
+                rows.append([*C, side * S.h, *v, size, *axes[0], 0., *axes[1], 0.])
+                expected.append([*(C + size * (v @ axes)), side * S.h])
+    out = gpu.run(17, rows, in_per=4)
+    err = np.linalg.norm(out - expected, axis=1).max()
+    return int(not check(f'{name}: direct ball and cube vertices in A and B', err <= CHORD,
+                         f'position off by {err:.1e} m at most ({len(rows)} vertices)'))
 
 
 def eye_places(S):
@@ -1240,10 +1275,47 @@ def near_axis_cube(S, rng):
     return C, E, size, en, t, np.cross(en, t), True
 
 
+def cube_rows(gpu):
+    """Build the rows in order. Check the shader's inverse lookup, including skipped parts and gaps."""
+    capacity = int(re.search(r'const int ZC_ITEMS = (\d+);', INC).group(1))
+    parts = int(re.search(r'const int ZC_PARTS = (\d+);', INC).group(1))
+    inputs, want = [], []
+    for k in range(parts + 1):
+        for counts in product(range(2, capacity + 1), repeat=k):
+            if sum(counts) > capacity:
+                continue
+            head = (k,) + counts + (0,) * (parts - k)
+            for _, rows in MESHES:
+                inputs.extend([*head, r, rows, 0, 0] for r in range(rows + 1))
+                if not counts:
+                    want.extend([(0, 0, False)] * (rows + 1))
+                    continue
+                used = counts
+                while len(used) > 1 and sum(used) - len(used) + 3 * (len(used) - 1) > rows:
+                    used = used[:-1]
+                width = (rows - 3 * (len(used) - 1)) / (sum(used) - len(used))
+                j = 0
+                for c, n in enumerate(used):
+                    if c:
+                        want.extend([(j + c - 1, 0, True), (j + c - 1, 1, True)])
+                    for s in range(n - 1):
+                        length = int((j + 1) * width + .5) - int(j * width + .5)
+                        for i in range(0 if s == 0 else 1, length + 1):
+                            want.append((j + c, i / max(1, length), False))
+                        j += 1
+    got = gpu.run(18, inputs)[:, :3]
+    bad = np.flatnonzero(~(np.abs(got - want) <= (0, np.finfo('f4').eps, 0)).all(axis=1))
+    detail = f'{len(bad)} wrong of {len(inputs)} rows'
+    if len(bad):
+        i = bad[0]
+        detail += f', first at {inputs[i][:6]}: got {got[i]}, expected {want[i]}'
+    return int(not check('cube mesh row lookup', len(bad) == 0, detail))
+
+
 def zone_mesh_checks(name, S, gpu, rng):
     """The zone bodies' meshes whole (balls: zone_ball_vertex; cubes: zone_cube.gdshaderinc's passes,
     mode 14), for eyes' axes through and beside them."""
-    fails = 0
+    fails = cube_rows(gpu) if name == 'the app' else 0
     for ball in (True, False):
         if not ball and crease_off(name, S, 'a cube\'s mesh in the zone'):
             continue
@@ -1798,7 +1870,7 @@ def piece_checks(index, piece):
     S.t0, S.t1 = S.t_of_b(0.0), S.t_of_b(S.Rout)
     gpu = Gpu(ctx, S)
     if piece == 'profile':
-        return profile_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng)
+        return profile_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng) + flat_checks(name, S, gpu, rng)
     if piece == 'images':
         return image_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng)
     if piece == 'paths':

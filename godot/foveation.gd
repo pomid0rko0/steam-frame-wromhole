@@ -131,14 +131,12 @@ func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, flo
 
 ## The lens list as Renderer has it: lens_body's rows, lens_cull's and lens_n.
 func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector2) -> void:
-	var f := PackedFloat32Array()
-	for r in rows:
-		f.append_array([r.x, r.y, r.z, r.w])
-	for r in cull:
-		f.append_array([r.x, r.y, r.z, r.w])
-	f.append_array([counts.x, counts.y, 0.0, 0.0])
+	# PackedVector4Array already has the shader's vec4 stride (four floats).
+	var bytes := rows.to_byte_array()
+	bytes.append_array(cull.to_byte_array())
+	bytes.append_array(PackedFloat32Array([counts.x, counts.y, 0.0, 0.0]).to_byte_array())
 	_mutex.lock()
-	_lens_bytes = f.to_byte_array()
+	_lens_bytes = bytes
 	_mutex.unlock()
 
 
