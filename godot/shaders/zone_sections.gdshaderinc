@@ -906,7 +906,8 @@ void main() {
 		reach = cube ? size * 1.7320508 : size;
 		geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
 		// The same eye and transported frame put every vertex of this view in place.
-		// Publish them once, in the last row of this eye's layer.
+		// Publish them once, in the last row of this eye's layer. The cubes'
+		// third axes follow at x = 4 + slot (from tail_body below).
 		if (b == 0 && j == 0 && w == 0) {
 			int row = imageSize(cull_img).y - 1;
 			imageStore(cull_img, ivec3(0, row, id.z), vec4(el, en));
@@ -931,6 +932,7 @@ void main() {
 			TailStrips ts = tail_strips(el, eye, en, q, half_w, psi_min);
 			int i0 = pc.first.w;
 			if (j == i0) {
+				if (cube) imageStore(cull_img, ivec3(4 + s, imageSize(cull_img).y - 1, id.z), q.E[2]);
 				vec2 band = tail_band(el, eye, q, psi_min);
 				imageStore(cull_img, ivec3(i0, s, int(id.z)), vec4(C.xyz, 1.0));
 				imageStore(cull_img, ivec3(i0 + 1, s, int(id.z)), vec4(band, half_w, 0.0));

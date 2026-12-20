@@ -569,6 +569,36 @@ int fov_tail_pick(uint quad, uint lq, int from) {
 	}
 	return -1;
 }
+#if defined(TAIL_CYLINDER) && TAIL_CUBES == 0
+// Bubble the closest interval to the front. Cross only disjoint slabs, so equal
+// depths (including two strips of one body) are still decided in body order.
+vec2 fov_tail_depth(uint pick, TailRay z) {
+	int b = int(pick) / FOV_TAIL_RANGES;
+	float d = (tb.body[4 * b].w - z.el) * z.dl;
+	float h = TAIL_REACH * tb.body[4 * b + 3].x + 1e-3;
+	return vec2(d - h, d + h);
+}
+uint fov_tail_front(uint word, TailRay z) {
+	if ((word >> 27) < 2u) return word;
+	uint a = word & 511u, b = (word >> 9) & 511u, c = (word >> 18) & 511u;
+	vec2 db = fov_tail_depth(b, z);
+	if ((word >> 27) == 3u) {
+		vec2 dc = fov_tail_depth(c, z);
+		if (dc.y < db.x) {
+			uint old = b;
+			b = c;
+			c = old;
+			db = dc;
+		}
+	}
+	if (db.y < fov_tail_depth(a, z).x) {
+		uint old = a;
+		a = b;
+		b = old;
+	}
+	return (word & (3u << 27)) | a | (b << 9) | (c << 18);
+}
+#endif
 void main() {
 	uint lq = gl_LocalInvocationIndex;
 	uint qi = 16u * gl_WorkGroupID.x + (lq >> 2);
@@ -604,6 +634,9 @@ void main() {
 	vec4 ev = eyes[6u * v];
 	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
 	bool through = !cylinder || tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, tk.f.x, false, z);
+#if defined(TAIL_CYLINDER) && TAIL_CUBES == 0
+	word = fov_tail_front(word, z);
+#endif
 	int pick = -1;
 	for (int n = 0; used && n < FOV_TAIL_MAX * FOV_TAIL_RANGES; n++) {
 		if (uint(n) < ((word >> 27) & 3u)) {
@@ -625,7 +658,7 @@ void main() {
 		ranges++;
 #endif
 		if (!through || (!cylinder && !tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, tk.f.x, far, z))) continue;
-#if defined(TAIL_CYLINDER) && TAIL_CUBES == 1
+#ifdef TAIL_CYLINDER
 		// y is monotone here and len = y * z.cyl.y. Even the near end of the
 		// body's bounding ball may be behind a hit from an earlier range or pass.
 		// Leave room for rounding y and for the entry tolerance.
@@ -674,8 +707,10 @@ void main() {
 #ifdef COUNT_COPIES
 	count_texel(ranges, v, hit, order);
 #endif
+#if TAIL_CUBES == 1
 	s_e[lq] = vec4(edge, float(hit), 0.0, 0.0);
 	barrier();
+#endif
 	if (hit < 0) return;
 	if (cube) {
 		// the quad's texels: 0 (x, y), 1 (x + 1, y), 2 (x, y + 1), 3 (x + 1, y + 1)

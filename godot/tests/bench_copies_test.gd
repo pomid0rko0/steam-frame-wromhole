@@ -1,8 +1,8 @@
 extends SceneTree
 ## Run the count-only shaders through both eyes. Two independent histograms must account for
 ## every attempt. A kind absent from the next view must leave no counters behind. Check the
-## cylinder dispatch, a distant cube obscured by a ball, a cube at the end of the cylinder
-## and a view from outside it.
+## cylinder dispatch, balls obscuring one another and a distant cube, a cube at the end of
+## the cylinder and a view from outside it.
 ##   godot --path . --resolution 256x144 -s res://tests/bench_copies_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -11,6 +11,8 @@ var hmd
 var frames := 0
 var seen: Array[int] = []
 var unoccluded := PackedInt32Array()
+var together := PackedInt32Array()
+var separate := Vector3i.ZERO       # ranges, attempts, texels won
 
 
 func _initialize() -> void:
@@ -38,7 +40,12 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 		var crosses: bool = p.l > main.space.Lc or (kind == 1 and p.has("along"))
 		if crosses:
 			U.check("through a fillet", general > 0 and cylinder == 0)
+		elif p.has("span"):
+			# The same two hands and three balls as in the stack, split so each of
+			# the three distant balls is seen without the other two.
+			separate += Vector3i(row[0], row[1], row[2])
 		elif p.group == "aligned":
+			together = row
 			# Four overlapping ranges don't fit in pick_img. Both lists must be used.
 			U.check("overflow uses the general search", general > 0 and cylinder > 0)
 		else:
@@ -82,11 +89,23 @@ func _process(_delta: float) -> bool:
 		a.plan[-1].along = a.POINT + main.space.Lc - 0.1
 		a._add("polar", 70, 0, a.FAR, true, 0, 0)
 		a.plan[-1].l = main.space.Lc + 0.2
+		for span in [Vector2i(0, 3), Vector2i(3, 4), Vector2i(4, 5)]:
+			a._add("aligned", 78, 5, 0, true, 12, 0)
+			a.plan[-1].span = span
+	elif frames > 4 and b.running and b.angles.step >= 0 and b.angles.copy_frame == 0:
+		var a := b.angles
+		var p := a.plan[a.step]
+		if p.has("span"):
+			a.bodies.balls = a.bodies.balls.slice(p.span.x, p.span.y)
+			p.balls = a.bodies.balls.size()
 	elif frames > 4 and b.running and not b.angles.copies.is_empty():
 		seen.append(b.angles.step)
 		_check(b.angles.plan[b.angles.step], b.angles.copies)
 	elif frames > 4 and not b.running:
-		U.check("only steps with a tail", seen == [0, 2, 4, 5, 6], str(seen))
+		U.check("only steps with a tail", seen == [0, 2, 4, 5, 6, 7, 8, 9], str(seen))
+		U.check("same ball ranges", not together.is_empty() and together[0] == separate.x)
+		U.check("balls overlap", not together.is_empty() and together[2] < separate.z)
+		U.check("skip hidden ball copies", not together.is_empty() and together[1] < separate.y)
 		U.finish(self, hmd)
 		return true
 	if Time.get_ticks_msec() > 90000:

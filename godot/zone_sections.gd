@@ -163,7 +163,8 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	c.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	c.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	c.width = 2 * images + TAIL_TEXELS
-	c.height = _slots + 1   # the last row holds this view's eye and axes
+	c.height = _slots + 1   # last row: eye, view axes, then the cubes' third axes
+	assert(c.width >= 4 + _slots)
 	c.array_layers = 2
 	c.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
 	var zero := PackedByteArray()

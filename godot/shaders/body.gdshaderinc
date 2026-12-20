@@ -18,7 +18,7 @@
 //   ZONE (zone_ball.gdshader, zone_cube.gdshader): toys in the curved zone, each drawn once per image
 //     in the picture, on the mesh its place there needs (an instance: its body's slot and image
 //     from its list, zone_list: ZoneSections' LISTS; the body's centre, axes, size and colour from
-//     the same texture's last row), as a mesh made anew for each view round the line
+//     the same texture's last row, the third axis from zone_cull), as a mesh made anew for each view round the line
 //     through its eye and the centre (the axis): there the images of a point fold into a ring (an
 //     Einstein ring), and a triangle across the axis would join a point's image on one side with its
 //     neighbour's on the other. So the mesh is a grid (VERTEX.xy in [0, 1]^2) of the azimuth theta
@@ -180,12 +180,13 @@ void vertex() {
 	vec4 li = texelFetch(zone_list, ivec2(INSTANCE_ID, zone_list_row), 0);
 	int slot = int(li.x + 0.5), image = int(li.y + 0.5);
 	vec4 C = texelFetch(zone_list, ivec2(4 * slot, ZONE_LIST_BODIES), 0);
+	vec4 sc = texelFetch(zone_list, ivec2(4 * slot + 3, ZONE_LIST_BODIES), 0);
+#ifdef CUBE
 	vec4 E1 = texelFetch(zone_list, ivec2(4 * slot + 1, ZONE_LIST_BODIES), 0);
 	vec4 E2 = texelFetch(zone_list, ivec2(4 * slot + 2, ZONE_LIST_BODIES), 0);
-	vec4 sc = texelFetch(zone_list, ivec2(4 * slot + 3, ZONE_LIST_BODIES), 0);
-	vec4 N = geo_normal(C);
-	vec4 E3 = -geo_cross4(E1, E2, N);
+	vec4 E3 = texelFetch(zone_cull, ivec3(4 + slot, row_eye, int(VIEW_INDEX)), 0);
 	float size = sc.x;
+#endif
 	float pl = 0.0;
 	float len = 0.0, fell = 0.0;
 	vec4 arrive = vec4(0.0);
@@ -222,7 +223,9 @@ void vertex() {
 		float alpha = clamp(pe.y, 0.0, GEO_PI);
 		vec2 sca = geo_sincos(alpha);
 		vec3 pn = sca.y * en + sca.x * t;
-		P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
+		// Inside the cylinder the radius is constant and w is l.
+		if (abs(pl) < g_prof.z) P = vec4(g_prof.x * pn, pl);
+		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);

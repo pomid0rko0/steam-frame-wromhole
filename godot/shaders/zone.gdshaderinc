@@ -313,7 +313,7 @@ vec4 zone_path_see(sampler2DArray tab, int row0, int layer, float el, vec3 en, f
 	// what geo_see_to takes at once: the segment, the line on the cylinder unrolled
 	float side = el < 0.0 ? -1.0 : 1.0;
 	float le = abs(el), lp = side * pl;
-	float re = geo_r(le);
+	float re = le < g_prof.z ? g_prof.x : geo_r(le);
 	if (j == 0 && le >= g_prof.w && lp >= g_prof.w && geo_see_segment(side, re, en, geo_r(lp), pn, dir, len, arrive)) return dir;
 	vec2 scd = geo_sincos(target);
 	if (le <= g_prof.z && abs(lp) <= g_prof.z) return geo_see_unrolled(side, le, lp, re, en, tt, target, scd, len, arrive);

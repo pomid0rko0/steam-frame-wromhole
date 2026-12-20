@@ -375,11 +375,12 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 		if (done) return true;
 	}
 	if (!in_) return false;
-#ifndef TAIL_CYLINDER
-	// In the general case avoid keeping the distance and rate live across the search
-	// on the fillet. The cylinder program keeps both from the point it just tested.
-	o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
+	// Keep the cube's distance and rate from the last test only in the short
+	// cylinder path. Else avoid carrying them through the Newton loop.
+#ifdef TAIL_CYLINDER
+	if (!q.cube)
 #endif
+		o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
 	for (int i = 0; i < TAIL_HALVE; i++) {
 		if (o.x >= -tol && o.x <= tol && o.w <= 0.0) break;
 		float m = 0.5 * (xo + x);
