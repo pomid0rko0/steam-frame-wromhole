@@ -58,6 +58,7 @@ static func lifts(s: WormholeSpace) -> Array:
 func _initialize() -> void:
 	_cuts()
 	_moving_floor()
+	_grazing()
 	for cyl: float in LENGTHS:
 		var probe := WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], 0.0)
 		for lift: float in lifts(probe):
@@ -615,6 +616,28 @@ func _toys() -> void:
 	U.check(tag + "12 s on, with the throw and the drop: every toy over the floor, none gone",
 			not lost and under > 0.02 and fast < 40.0 and world.balls.size() == 6 and world.cubes.size() == 5,
 			"the lowest centre %.3f m over it, the fastest %.1f m/s" % [under, fast])
+
+
+## A ray grazing the bottom of a cylinder or a fillet, with the
+## contact between samples, and the same ray a millimetre either way.
+func _grazing() -> void:
+	sp = WormholeSpace.new(3.0, 5.0, 1.0, 3.0)
+	for radius: float in [sp.rho0, 3.5]:
+		var l := 0.0 if radius == sp.rho0 else sp.l_of_r(radius)
+		var back := Vector4(0, -1, 0, 0)
+		var from := sp.geodesic(l, Vector3(0, 0, -1), back, 0.573, [back])
+		for delta: float in [-0.001, 0.0, 0.001]:
+			sp.lift = radius + delta
+			var path := sp.ray(from[0], from[1], -(from[2][0] as Vector4), 1.0)
+			var distance: float = path[1].back()
+			var end: Vector4 = path[0].back()
+			var ok := absf(distance - 0.573) < 0.002
+			if delta > 0.0:
+				ok = is_equal_approx(distance, 1.0)
+			if delta < 0.0:
+				ok = distance < 0.573
+			U.check("grazing at r %.2f and lift %.3f" % [radius, sp.lift],
+					ok and (delta > 0.0 or absf(end.z + sp.lift) < 1e-5), "ray stopped at %.6f m" % distance)
 
 
 func _rays() -> void:

@@ -144,6 +144,7 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 	var vl := dir.x / size
 	var r0 := r(l)
 	var b := r0 * un
+	var floor_cut := RayFloor.new(self, n, e, b) if trace != null else null
 	var chi0 := atan2(un, vl)
 	var psi := 0.0
 	var left := dist
@@ -178,22 +179,20 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 				s_out = (Lc - l) / vl
 			elif vl < 0.0:
 				s_out = (Lc + l) / -vl
-			var s := minf(left, s_out)
+			var rate := b / (rho0 * rho0)
+			var stop := floor_cut.cylinder(psi, rate) if floor_cut else INF
+			var s := minf(minf(left, s_out), stop)
 			if trace != null:
-				# a helix in R^4, of curvature b^2 / rho0^3: points RAY_TOL off its chords at most
+				# Chords approximate the visible helix only. Its end on the
+				# floor comes from the angle itself, even at tangency.
 				var parts := ceili(s * b / sqrt(8.0 * RAY_TOL * rho0 * rho0 * rho0) - 1e-9)
-				var hit := false
 				for k in range(1, parts):
-					var f := float(k) / parts
-					if _trace(trace, l + vl * s * f, psi + b / (rho0 * rho0) * s * f, n, e, dist - left + s * f):
-						hit = true
-						break
-				if hit:
-					break
+					var ds := s * k / parts
+					_trace(trace, l + vl * ds, psi + rate * ds, n, e, dist - left + ds)
 			l = (Lc if vl > 0.0 else -Lc) if s == s_out else l + vl * s
-			psi += b / (rho0 * rho0) * s
+			psi += rate * s
 			left -= s
-			if trace != null and _trace(trace, l, psi, n, e, dist - left):
+			if trace != null and (_trace(trace, l, psi, n, e, dist - left) or s == stop):
 				break
 		else:
 			# a fillet, on side sg (at l = 0, where fillets meet with no cylinder: the side it goes to)
@@ -220,25 +219,19 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 				var bt := b / r(target)
 				y1[0] = target
 				y1[1] = (sg if out else -sg) * sqrt(maxf(1.0 - bt * bt, 0.0))
-			if trace != null and _plane_height(y1[0], y1[2], n, e) < 0.0:
-				# a traced step through the floor: only as far as the path's own point a hair
-				# under it (halving the step's length), where _trace ends the ray
-				var a := 0.0
-				var z := hs
-				for _it in 14:
-					var m := 0.5 * (a + z)
-					var ym := _fillet_step(l, vl, psi, b, m, sg)
-					if _plane_height(ym[0], ym[2], n, e) < 0.0:
-						z = m
-						y1 = ym
-					else:
-						a = m
-				hs = z
+			var stop := INF
+			if floor_cut and _plane_height(l, psi, n, e) <= hs:
+				# |grad H| <= 1: a more distant floor cannot be reached.
+				var at := func(t: float) -> PackedFloat64Array: return _fillet_step(l, vl, psi, b, t, sg)
+				stop = floor_cut.fillet(at, hs, y1)
+				if stop <= hs:
+					hs = stop
+					y1 = at.call(hs)
 			l = y1[0]
 			vl = y1[1]
 			psi = y1[2]
 			left -= hs
-			if trace != null and _trace(trace, l, psi, n, e, dist - left):
+			if trace != null and (_trace(trace, l, psi, n, e, dist - left) or hs == stop):
 				break
 	var d := atan2(b / r(l), vl) - chi0       # the in-plane turn of the direction
 	var c := cos(d)
@@ -292,10 +285,103 @@ func _plane_height(l: float, psi: float, n: Vector3, e: Vector3) -> float:
 	return r(l) * (cos(psi) * n.z + sin(psi) * e.z) + lift
 
 
-## A point of a traced geodesic (ray): at (l, psi) of the plane of n and e, s along, appended to
-## trace; true if the path went through the floor on its way there, where it is cut instead (on a
-## straight piece exactly; a fillet's step ends a hair under the floor: geodesic; on the cylinder
-## where the chord between two points of the helix does).
+## The floor in a ray plane. Above it the unwrapped angle from the
+## highest direction stays between -acos(d/r) and acos(d/r). See
+## docs/geometry.md and geo.gdshaderinc for the two margins' extrema.
+class RayFloor:
+	var space: WormholeSpace
+	var d: float
+	var phi: float
+	var extremum := INF
+
+	func _init(sp: WormholeSpace, n: Vector3, e: Vector3, b: float) -> void:
+		space = sp
+		var A := sqrt(n.z * n.z + e.z * e.z)
+		phi = atan2(e.z, n.z)
+		d = -sp.lift / A if A > 0.0 else -INF
+		if b >= absf(d) or absf(d) >= sp.Rout:
+			return
+		# Equality of the rates of turn of the ray and of the boundary:
+		# (Rout-r)² (1-b²/r²) = R² (1-b²/d²). The left side peaks at rc.
+		var rc := pow(b * b * sp.Rout, 1.0 / 3.0)
+		var k := sp.fillet * sp.fillet * (1.0 - b * b / (d * d))
+		if rc <= absf(d) or pow(sp.Rout - rc, 3) <= k * sp.Rout:
+			return
+		var a := rc
+		var z := absf(d) if d < 0.0 else sp.Rout
+		for _i in 28:
+			var r := 0.5 * (a + z)
+			if (sp.Rout - r) * (sp.Rout - r) * (1.0 - b * b / (r * r)) > k:
+				a = r
+			else:
+				z = r
+		extremum = 0.5 * (a + z)
+
+	func cylinder(psi: float, rate: float) -> float:
+		if absf(d) > space.rho0 or rate == 0.0:
+			return INF
+		var delta := wrapf(psi - phi, -PI, PI)
+		return maxf(acos(d / space.rho0) - delta, 0.0) / rate
+
+	## Divide a step at the radial turn, and each leg at the first possible
+	## contact radius |d| and at the one possible interior minimum.
+	func fillet(at: Callable, end: float, last: PackedFloat64Array) -> float:
+		if absf(d) > space.Rout:
+			return INF
+		var first: PackedFloat64Array = at.call(0.0)
+		var stops := [end]
+		if first[1] * last[1] < 0.0:
+			var a := 0.0
+			var z := end
+			for _i in 24:
+				var m := 0.5 * (a + z)
+				if at.call(m)[1] * first[1] > 0.0:
+					a = m
+				else:
+					z = m
+			stops.push_front(z)
+		var start := 0.0
+		for stop: float in stops:
+			var r0 := space.r(at.call(start)[0])
+			var r1 := space.r(at.call(stop)[0])
+			var cuts := [start, stop]
+			for radius: float in [absf(d), extremum]:
+				if radius <= minf(r0, r1) or radius >= maxf(r0, r1):
+					continue
+				var a := start
+				var z := stop
+				for _i in 24:
+					var m := 0.5 * (a + z)
+					if (space.r(at.call(m)[0]) < radius) == (r1 > r0):
+						a = m
+					else:
+						z = m
+				cuts.append(z)
+			cuts.sort()
+			for i in range(1, cuts.size()):
+				var a: float = cuts[i - 1]
+				var z: float = cuts[i]
+				if space.r(at.call(0.5 * (a + z))[0]) < absf(d):
+					continue
+				var phase: float = phi + TAU * roundf((at.call(a)[2] - phi) / TAU)
+				if _margin(at.call(z), phase) > 0.0:
+					continue
+				for _i in 24:
+					var m := 0.5 * (a + z)
+					if _margin(at.call(m), phase) > 0.0:
+						a = m
+					else:
+						z = m
+				return z
+			start = stop
+		return INF
+
+	func _margin(y: PackedFloat64Array, phase: float) -> float:
+		return acos(clampf(d / space.r(y[0]), -1.0, 1.0)) - absf(y[2] - phase)
+
+
+## Record a ray point. A straight segment crossing the floor ends at the
+## linear interpolation. On curved segments RayFloor has located the hit.
 func _trace(trace: Array, l: float, psi: float, n: Vector3, e: Vector3, s: float) -> bool:
 	var pts: Array = trace[0]
 	var lens: Array = trace[1]
@@ -412,12 +498,12 @@ func toward(l: float, n: Vector3, tl: float, tn: Vector3) -> Vector4:
 ## floor (height 0): as points of R^4 and their lengths along it, [Array of Vector4, Array
 ## of float], the first at (l, n). In a flat universe a geodesic is a straight line of R^4, given by
 ## its ends; on the cylinder a helix, by points RAY_TOL off its chords at most; on a fillet by the
-## ends of RK4 steps of RAY_STEP fillet radii. The floor is wherever the throat's height puts it
+## ends of the same RK4 steps as for the viewer. The floor is wherever the throat's height puts it
 ## (this file's top), in the curved zone too. What a hand points at (hands.gd).
 func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	var trace := [[embed(l, n)], [0.0]]
 	if trace[0][0].z > -lift:
-		geodesic(l, n, dir, dist, [], trace, RAY_STEP)
+		geodesic(l, n, dir, dist, [], trace)
 	return trace
 
 
