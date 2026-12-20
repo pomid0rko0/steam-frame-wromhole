@@ -722,6 +722,222 @@ vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, vec3 eye, float b, float sigm
 			!outward && sigma < g_prof2.y ? 1.0 : 0.0);
 }
 
+// ---------------------------------------------------------------- the floor in the zone
+// In the ray plane the vertical is A (cos phi, sin phi). At radius r the
+// ray stays above the floor as long as |psi - phi| < acos(d/r), d = -lift/A.
+// Keep psi unwrapped until the first contact, including a complete turn.
+// On a fillet use x = W/2 as in geo_fillet. The two components of a ray's
+// way from its radial turn or the cylinder end grow smoothly in x even
+// next to the photon sphere. The roots are sqrt(u), sqrt(u - sigma).
+struct GeoLeg {
+	float b, sigma, ul, span;
+	vec2 f0, f1;
+	float Dw, P0, xL;
+};
+
+GeoLeg geo_leg(float b, float sigma) {
+	GeoLeg g;
+	g.b = b;
+	g.sigma = sigma;
+	g.ul = max(sigma, g_prof2.y);
+	g.span = 0.5 - g.ul;
+	g.f0 = geo_F(b, g.ul);
+	g.f1 = geo_Fu(b, g.ul, g.f0);
+	float s0 = sqrt(g.ul), e0 = sqrt(g.ul - sigma);
+	g.Dw = s0 + e0;
+	g.P0 = s0 * e0;
+	g.xL = log((0.70710678 + sqrt(max(0.5 - sigma, 0.0))) / g.Dw);
+	return g;
+}
+
+// x of the point of a leg whose roots of u and of u - sigma are se
+float geo_leg_x(GeoLeg g, vec2 se) {
+	return max(log((se.x + se.y) / g.Dw), 0.0);
+}
+
+// at x on a leg: (psi, len) from its origin, their rates a unit of x, and the roots of u and u - sigma
+// there. The root that starts from nought (u - sigma's at a turning point, u's at the cylinder's end)
+// is Dw sinh x: the difference of Dw exp(x) and sigma over it keeps none of its digits next to the start.
+void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 rate, out vec2 se) {
+	float ex = exp(x);
+	float ew = g.Dw * ex, q = g.sigma / ew;
+	se = 0.5 * vec2(ew + q, ew - q);
+	float x2 = x * x;
+	float sh = g.Dw * (x < 0.3 ? x * (1.0 + x2 * (0.166666667 + x2 * (0.00833333333 + x2 * 0.000198412698))) : 0.5 * (ex - 1.0 / ex));
+	bool turns = g.ul == g.sigma;
+	if (turns) se.y = sh;
+	else if (g.ul == 0.0) se.x = sh;
+	float u = se.x * se.x;
+	float v = (turns ? se.y : sqrt(max(u - g.ul, 0.0))) * inversesqrt(g.span);
+	pl = g.f0 * (2.0 * x) + g.f1 * (se.x * se.y - g.P0 + (g.sigma - 2.0 * g.ul) * x) + geo_G(g.sigma, v);
+	rate = 2.0 * geo_F(g.b, u);
+}
+
+// Radius of the only possible interior minimum of either angular margin.
+// |dpsi/dr| = b/(r sin(theta) sqrt(r²-b²)); |d acos(d/r)/dr| = |d|/(r sqrt(r²-d²)).
+// The ray turns faster iff (Rout-r)² (1-b²/r²) > R² (1-b²/d²). The left
+// side peaks at rc. For d<0 only the smaller root can be a minimum,
+// for d>0 only the larger, for either direction of travel.
+float geo_floor_extremum(float b, float d) {
+	float R = g_prof.y, Rout = g_prof2.x;
+	if (b >= abs(d)) return Rout;
+	float rc = pow(b*b*Rout, 1.0/3.0);
+	float k = R*R * (1.0 - b*b/(d*d));
+	float h = Rout - rc;
+	if (rc <= abs(d) || h*h*h <= k*Rout) return Rout;
+	float a = rc, z = d < 0.0 ? abs(d) : Rout;
+	for (int i = 0; i < 16; i++) {
+		float r = 0.5 * (a + z);
+		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
+		else z = r;
+	}
+	return 0.5 * (a + z);
+}
+
+float geo_leg_radius_x(GeoLeg g, float r) {
+	float u = (r - g_prof.x) / (2.0 * g_prof.y);
+	if (u <= g.ul) return 0.0;
+	return min(geo_leg_x(g, sqrt(vec2(u, u - g.sigma))), g.xL);
+}
+
+// The end of the accessible angular interval. Evaluate the difference
+// from pi using atan2, also where an entire latitude shrinks to a point.
+float geo_floor_angle(float d, float r) {
+	return geo_atan2(sqrt(max((r - d) * (r + d), 0.0)), d);
+}
+
+float geo_relative(float psi, float phi) {
+	float a = psi - phi;
+	return a - 2.0 * GEO_PI * round(a / (2.0 * GEO_PI));
+}
+
+// Result as a point of the space, the way from the eye, and the distance
+// along w from the point's universe (zero on its flat sheet).
+struct GeoFloor {
+	float psi, l, way, r, wd;
+};
+
+// The fillet from xa to xb, above the floor at the start. In the portion
+// where a contact is possible, check the minimum (if any) then the end.
+// Within either bracket "still inside" can change to false only once.
+bool geo_floor_leg(GeoLeg g, float d, float phi, float peak, float side, float dir,
+		float xa, float xb, inout vec2 path, inout GeoFloor hit) {
+	vec2 se, pl, rate;
+	geo_leg_at(g, xa, pl, rate, se);
+	vec2 origin = path - dir * pl;
+	path = origin;                      // start of the cylinder or of the outgoing leg
+	float xd = geo_leg_radius_x(g, abs(d));
+	if (max(xa, xb) < xd) return false;
+	xa = max(xa, xd);
+	xb = max(xb, xd);
+	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, rate, se);
+	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
+	float xmid = geo_leg_radius_x(g, peak);
+	for (int j = 0; j < 2; j++) {
+		float x = j == 0 ? xmid : xb;
+		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
+		float x0 = xa, x1 = x;
+		for (int it = 0; it < 22; it++) {
+			geo_leg_at(g, x, pl, rate, se);
+			float u = se.x * se.x;
+			float r = g_prof.x + 2.0 * g_prof.y * u;
+			float a = phase + dir * pl.x;
+			float q = sqrt(max((r - d) * (r + d), 0.0));
+			float margin = geo_atan2(q, d) - abs(a);
+			if (it == 0 && margin > 0.0 && r * geo_cos(a) - d > 1.1920929e-7 * r) break;
+			if ((it == 0 && margin >= 0.0) || abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
+				vec2 point = origin + dir * pl;
+				hit.psi = point.x;
+				hit.way = point.y;
+				hit.l = side * (g_prof.z + g_prof.y * (2.0 * geo_asin(min(se.x, 1.0)) - g_prof2.w));
+				hit.r = r;
+				float st = 2.0 * sqrt(max(u * (1.0 - u), 0.0));
+				hit.wd = g_prof.y * (1.0 - 2.0*u) * (1.0 - 2.0*u) / (1.0 + st);
+				return true;
+			}
+			// Newton on the angular margin. Multiply both terms by q
+			// to keep the rate finite at r = |d|. Bisect outside.
+			if (margin > 0.0) x0 = x; else x1 = x;
+			float dr = 4.0 * g_prof.y * se.x * se.y;
+			float slope = d * dr / r - sign(a) * dir * rate.x * q;
+			float xn = x - margin * q / slope;
+			x = geo_finite(xn) && (xn - x0) * (xn - x1) < 0.0 ? xn : 0.5 * (x0 + x1);
+		}
+		xa = x;
+	}
+	return false;
+}
+
+// A ray that enters the zone (geo_exit_ray). First contact before it
+// leaves: 2 on the straight approach, 1 in the zone at f, 0 none.
+// path holds (unwrapped sweep, distance) at the next piece's start.
+int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, float turn, out GeoFloor f) {
+	float L = g_prof.w, Lc = g_prof.z, Rout = g_prof2.x;
+	float le = abs(el), side = el < 0.0 ? -1.0 : 1.0;
+	f.psi = 0.0;
+	f.l = el;
+	f.way = 0.0;
+	f.r = eye.x;
+	f.wd = 0.0;
+	if (g_lift > Rout) return 0;
+	vec2 path = vec2(0.0);
+	if (le >= L) {
+		float qR = sqrt(max((Rout-b)*(Rout+b), 0.0));
+		float qe = sqrt(max(gap*(eye.x+b), 0.0));
+		float dq = (eye.x-Rout)*(eye.x+Rout) / max(qR + qe, GEO_TINY20);
+		if (eye.x*en.z + dq*(ca*en.z + sa*t.z) + g_lift <= 0.0) return 2;
+		path = vec2(geo_atan2(b*dq, b*b + qR*qe), dq);
+	}
+	vec2 z = vec2(en.z, t.z);
+	float m = en.x * t.y - en.y * t.x;
+	float A = sqrt(dot(z,z) / max(dot(z,z) + m*m, GEO_TINY20));
+	if (A == 0.0 || abs(g_lift) > Rout * A) return 0;
+	float d = -g_lift / A;
+	float phi = geo_atan2(t.z, en.z);
+	if (d <= 0.0) {
+		float T = geo_floor_angle(d, Rout);
+		float a = geo_relative(path.x, phi);
+		if (a > -T && a + turn - path.x < T) return 0;
+	}
+	GeoLeg g = geo_leg(b, sigma);
+	if (g.span <= 0.0) return 0;
+	float peak = geo_floor_extremum(b, d);
+	float xa = le >= L ? g.xL : min(geo_leg_x(g, vec2(eye.y, sqrt(gap / (2.0*g_prof.y)))), g.xL);
+	bool incoming = le > Lc && ca < 0.0;
+	for (int leg = 0; leg < 2; leg++) {
+		if (le <= Lc || (leg == 1 && sigma < g_prof2.y)) {
+			// On the cylinder turn is uniform in distance. This includes
+			// rays perpendicular to the axis: no division by axial speed.
+			float l0 = le <= Lc ? le : Lc;
+			float speed = le <= Lc ? ca : -sqrt(max(-2.0*g_prof.y*sigma*(g_prof.x+b), 0.0)) / g_prof.x;
+			float rate = b / (g_prof.x*g_prof.x);
+			float span = speed >= 0.0 ? Lc - l0 : Lc + l0;
+			float length_ = span / max(abs(speed), GEO_TINY20);
+			if (abs(d) <= g_prof.x && rate > 0.0) {
+				float delta = geo_floor_angle(d, g_prof.x) - geo_relative(path.x, phi);
+				float s = max(delta, 0.0) / rate;
+				if (s <= length_ || speed == 0.0) {
+					f.psi = path.x + s * rate;
+					f.way = path.y + s;
+					f.l = side * (l0 + speed * s);
+					f.r = g_prof.x;
+					f.wd = g_prof.y + Lc - abs(f.l);
+					return 1;
+				}
+			}
+			if (speed == 0.0) return 0;
+			path += vec2(rate, 1.0) * length_;
+			if (speed < 0.0) side = -side;
+			xa = 0.0;
+		}
+		if (geo_floor_leg(g, d, phi, peak, side, incoming ? -1.0 : 1.0, xa, incoming ? 0.0 : g.xL, path, f)) return 1;
+		if (!incoming) break;
+		incoming = false;
+		xa = 0.0;
+	}
+	return 0;
+}
+
 // ---------------------------------------------------------------- points of R^4
 // The space as the hypersurface (r(l) n, w(l)) of R^4 (docs/geometry.md): its profile curve in the
 // quarter plane (rho = |xyz|, a = |w|) is the tube rho = rho0, the fillet's arc round
