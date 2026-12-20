@@ -2,7 +2,8 @@ extends SceneTree
 ## Run the count-only shaders through both eyes. Two independent histograms must account for
 ## every attempt. A kind absent from the next view must leave no counters behind. Check the
 ## cylinder dispatch, balls obscuring one another and a distant cube, a cube at the end of
-## the cylinder and a view from outside it. The mesh draw commands must switch programs together
+## the cylinder and a view from outside it. Repeat the occluder to put the cube's mask in the
+## scratch texture. The mesh draw commands must switch programs together
 ## for the two eyes, including when the only body at the join is a cube.
 ##   godot --path . --resolution 256x144 -s res://tests/bench_copies_test.gd
 
@@ -63,6 +64,8 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 			# The same two hands and three balls as in the stack, split so each of
 			# the three distant balls is seen without the other two.
 			separate += Vector3i(row[0], row[1], row[2])
+		elif p.group == "stack" and kind == 0:
+			U.check("repeated balls use the general search", general > 0)
 		elif p.group == "aligned":
 			together = row
 			# Four overlapping ranges don't fit in pick_img. Both lists must be used.
@@ -73,7 +76,7 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 		# coverage stays the same, but fewer copies should need testing.
 		if kind == 1 and p.group == "polar" and not crosses:
 			unoccluded = row
-		elif kind == 1 and p.group == "rings":
+		elif kind == 1 and p.group in ["rings", "stack"]:
 			U.check("same cube ranges", not unoccluded.is_empty() and row[0] == unoccluded[0] and row[7] == unoccluded[7])
 			U.check("reject hidden copies", not unoccluded.is_empty() and row[1] < unoccluded[1])
 		var turns := 0
@@ -111,19 +114,24 @@ func _process(_delta: float) -> bool:
 		for span in [Vector2i(0, 3), Vector2i(3, 4), Vector2i(4, 5)]:
 			a._add("aligned", 78, 5, 0, true, 12, 0)
 			a.plan[-1].span = span
+		# Six copies of the same distant ball after the hands, then the cube.
+		a._add("stack", 90, 8, a.FAR, true, 0, 0)
 	elif frames > 4 and b.running and b.angles.step >= 0 and b.angles.copy_frame == 0:
 		var a := b.angles
 		var p := a.plan[a.step]
 		if p.has("span"):
 			a.bodies.balls = a.bodies.balls.slice(p.span.x, p.span.y)
 			p.balls = a.bodies.balls.size()
+		elif p.group == "stack":
+			while a.bodies.balls.size() < p.balls:
+				a.bodies.balls.append(a.bodies.balls[2])
 	elif frames > 4 and b.running and b.angles.copy_frame == 2:
 		RenderingServer.call_on_render_thread(_read_meshes.bind(b.angles.step, main.renderer.zone_sections._cmds))
 	elif frames > 4 and b.running and not b.angles.copies.is_empty():
 		seen.append(b.angles.step)
 		_check(b.angles.plan[b.angles.step], b.angles.copies)
 	elif frames > 4 and not b.running:
-		U.check("only steps with a tail", seen == [0, 2, 4, 5, 6, 7, 8, 9], str(seen))
+		U.check("only steps with a tail", seen == [0, 2, 4, 5, 6, 7, 8, 9, 10], str(seen))
 		U.check("same ball ranges", not together.is_empty() and together[0] == separate.x)
 		U.check("balls overlap", not together.is_empty() and together[2] < separate.z)
 		U.check("skip hidden ball copies", not together.is_empty() and together[1] < separate.y)

@@ -200,10 +200,14 @@ void count_texel(uint ranges, uint v, int hit, uint order) {
 // looks into, as zone_tail.gdshader's vertices take them: (least, greatest, first, last), past the
 // zone too where first is -1e9 (the band of a body without strips), none where least > greatest;
 // then for each listed tile of 8 x 8 texels a header (x | y << 12 | eye << 24 | body count << 25 |
-// general passes << 30). Then the quads of 2 x 2 texels (x | y << 12 |
+// general passes << 30) and the first TILE_INLINE body masks. Then the quads of 2 x 2 texels (x | y << 12 |
 // eye << 24) for the balls and the cubes. Each kind lists a quad only once: the two programs
 // fill the same space from opposite ends, with no overlap, even for a full texture.
 #define FOV_TAIL_RANGES (2 * (TAIL_STRIPS + 1))
+// Keep the common case in the list. The remaining masks fit in the
+// sixteen quads of this tile, even if every body reaches it.
+#define TILE_INLINE (uint(FOV_TAIL_MAX) - 16u)
+#define FOV_TILE_WORDS (1u + TILE_INLINE)
 layout(set = 1, binding = 3, std430) restrict buffer TailData {
 	vec4 sec[2 * FOV_TAIL_MAX];
 	vec4 sec2[2 * FOV_TAIL_MAX];
@@ -253,11 +257,11 @@ float fov_tail_azimuth(vec3 d, vec3 ax, vec3 b1, int side) {
 uint fov_tail_quad(uint kind, bool cylinder, uint i) {
 	uvec2 nt = (uvec2(fovp.warp1[0].zw) + 7u) / 8u;
 	uint tiles = 2u * nt.x * nt.y;
-	uint base = tiles * (1u + 16u * kind);
+	uint base = tiles * (FOV_TILE_WORDS + 16u * kind);
 	return base + (cylinder ? 16u * tiles - 1u - i : i);
 }
 
-// TAIL_TILES temporarily keeps two body masks per texel in pick_img. Use the first
+// TAIL_TILES puts the extra masks in pick_img, one per quad. Use the first
 // texel of each quad: the same lane of TAIL_QUADS reads it before overwriting it.
 // The whole tile, including the padding at the texture edge, is allocated.
 uvec2 fov_tail_xy(uvec2 tile, uint lane) {
@@ -265,9 +269,7 @@ uvec2 fov_tail_xy(uvec2 tile, uint lane) {
 }
 
 #ifdef TAIL_QUADS
-// Four tiles, with an even stride because the last pair can be half full.
-const uint TILE_ITEMS = 2u * ((uint(FOV_TAIL_MAX) + 1u) / 2u);
-shared uint s_items[4u * TILE_ITEMS];
+shared uint s_items[4 * FOV_TAIL_MAX];
 // the ranges of the bodies whose strip or band, within its sector, the ray d of eye v (off its
 // inward radial ax) lies in, as pick_img holds them (the balls', the cubes'). Round the axis by the
 // cosine of its way off b1 rather than its angle: the same sector, without an arctangent per body;
@@ -441,7 +443,7 @@ void main() {
 	float dphi = chi > rad && GEO_PI - chi > rad ? asin(min(sin(rad) / sc, 1.0)) : GEO_PI;
 	// Keep the ranges the cone meets, in body order. Texels then test just those exact sectors
 	// and intervals. A tile has at most one mask per body, with one bit per range.
-	uint pending = 0u, bodies = 0u, general = 0u;
+	uint base = 0u, bodies = 0u, general = 0u;
 	int nb = min(tk.n.x + tk.n.y, FOV_TAIL_MAX);
 	for (int b = 0; b < nb; b++) {
 		int ob = int(v) * FOV_TAIL_MAX + b;
@@ -458,9 +460,14 @@ void main() {
 			}
 		}
 		if (mask == 0u) continue;
+		if (bodies == 0u) {
+			uint i = atomicAdd(ta.args[3], 1u);
+			base = i * FOV_TILE_WORDS;
+			atomicMax(ta.args[0], i / 4u + 1u);
+		}
 		uint item = (uint(b) << FOV_TAIL_RANGES) | mask;
-		if ((bodies & 1u) == 0u) pending = item;
-		else imageStore(pick_img, ivec3(2u * fov_tail_xy(xy, bodies >> 1), v), uvec4(pending, item, 0u, 0u));
+		if (bodies < TILE_INLINE) td.lists[base + 1u + bodies] = item;
+		else imageStore(pick_img, ivec3(2u * fov_tail_xy(xy, bodies - TILE_INLINE), v), uvec4(item, 0u, 0u, 0u));
 		bodies++;
 		// A tilted cube can extend along w by at most its bounding radius. Test the actual
 		// eye of this tile. A single body reaching either fillet keeps the general program
@@ -471,11 +478,7 @@ void main() {
 		if (max(abs(eyes[6u * v].x), abs(tb.body[4 * sl].w) + reach) >= g_prof.z - 1e-4)
 			general |= cube ? 2u : 1u;
 	}
-	if (bodies == 0u) return;
-	if ((bodies & 1u) != 0u) imageStore(pick_img, ivec3(2u * fov_tail_xy(xy, bodies >> 1), v), uvec4(pending, 0u, 0u, 0u));
-	uint i = atomicAdd(ta.args[3], 1u);
-	td.lists[i] = xy.x | (xy.y << 12) | (v << 24) | (bodies << 25) | (general << 30);
-	atomicMax(ta.args[0], i / 4u + 1u);
+	if (bodies > 0u) td.lists[base] = xy.x | (xy.y << 12) | (v << 24) | (bodies << 25) | (general << 30);
 }
 #elif defined(TAIL_QUADS)
 // A workgroup four tiles TAIL_TILES listed (a wave of sixteen would leave the most of the headset's
@@ -495,15 +498,12 @@ void main() {
 	uint lane = gl_LocalInvocationIndex;
 	if (lane < 8u) s_mask[lane] = 0u;
 	bool valid = t < ta.args[3];
-	uint tile = valid ? td.lists[t] : 0u;
+	uint start = t * FOV_TILE_WORDS, tile = valid ? td.lists[start] : 0u;
 	uint v = (tile >> 24) & 1u, l = lane & 15u;
-	uint bodies = (tile >> 25) & 31u, base = (lane >> 4) * TILE_ITEMS;
+	uint bodies = (tile >> 25) & 31u, base = (lane >> 4) * uint(FOV_TAIL_MAX);
 	uvec2 q = fov_tail_xy(uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu), l);
-	if (2u * l < bodies) {
-		uvec2 pair = imageLoad(pick_img, ivec3(2u * q, v)).xy;
-		s_items[base + 2u * l] = pair.x;
-		s_items[base + 2u * l + 1u] = pair.y;
-	}
+	if (l < TILE_INLINE && l < bodies) s_items[base + l] = td.lists[start + 1u + l];
+	if (TILE_INLINE + l < bodies) s_items[base + TILE_INLINE + l] = imageLoad(pick_img, ivec3(2u * q, v)).x;
 	barrier();
 	vec3 ax = fov_tail_axis(v);
 	uvec2 picks = uvec2(0u);
@@ -692,7 +692,12 @@ void main() {
 		if (!geo_finite(len) || len >= best) continue;
 		// lit as zone_tail.gdshader lights it
 		float l = on == 2 ? z.dl * (g_prof.w + length(P.xyz) - g_prof2.x) : tail_l(z, y);
+#ifdef TAIL_CYLINDER
+		// The whole bounding sphere is within the cylinder: geo_sdf's gradient is (1, 0).
+		vec4 Np = normalize(vec4(P.xyz / length(P.xyz), 0.0));
+#else
 		vec4 Np = geo_normal(P);
+#endif
 		vec4 s4 = look_sun4(l);
 		vec4 sun = s4 - dot(s4, Np) * Np;
 		vec4 up4 = vec4(0.0, 0.0, 1.0, 0.0) - Np.z * Np;
