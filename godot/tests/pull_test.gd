@@ -655,13 +655,11 @@ func _many() -> void:
 	for cs: Array in MANY:
 		var w := BallWorld.new(sp, main.scene)
 		var hands := Hands.new(sp, w)
-		var g := XRController3D.new()
-		hands.add(g, null)
+		hands.add(&"many")
 		var h: Hands.Hand = hands.list[0]
 		var p: Array = sp.point_from_chart(1.0, Vector3(9.7, 0.2, 1.3))
 		h.ball.l = p[0]
 		h.ball.n = p[1]
-		h.ball.held = &"many"
 		h.room = [WormholeSpace.vector_from_chart(1.0, p[1], Vector3(0, 1, 0)),
 				WormholeSpace.vector_from_chart(1.0, p[1], Vector3(0, 0, 1)), WormholeSpace.vector_from_chart(1.0, p[1], Vector3(1, 0, 0))]
 		var at: Vector3 = cs[1]
@@ -676,7 +674,7 @@ func _many() -> void:
 			var q: Array = sp.point_from_chart(1.0 if cs[0] == "A" else -1.0, at)
 			ball = w.add(q[0], q[1], Vector4.ZERO, cs[2], Color.WHITE)
 		var way := _toward_geodesic(h, sp.embed(ball.l, ball.n))
-		g.transform = Transform3D(Basis.looking_at(way[0]), Vector3.ZERO)
+		h.input.grip = Transform3D(Basis.looking_at(way[0]), Vector3.ZERO)
 		hands.clock += 1.0
 		hands._aim(h)
 		var name := "%s %s" % [cs[0], at]

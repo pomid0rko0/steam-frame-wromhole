@@ -222,23 +222,19 @@ static func _line(size: int) -> float:
 
 # ---------------------------------------------------------------- the buttons
 
-## Each frame, before anything else reads the controllers: opens, works and closes the menu with
+## Each frame, before anything else acts on the input: opens, works and closes the menu with
 ## its buttons (README.md, «Управление»; held, a direction repeats). True if the menu was open at
 ## any point of this frame: then its buttons and the left stick do nothing else (main.gd's rules for
 ## a new button).
-func handle_input(dt: float) -> bool:
+func handle_input(dt: float, input: Controls) -> bool:
 	var was_open := open
-	var left: XRController3D = main.left_hand
-	var right: XRController3D = main.right_hand
-	var toggle_down := Input.is_key_pressed(KEY_M)
-	var a := Input.is_key_pressed(KEY_ENTER)
-	var b := Input.is_key_pressed(KEY_BACKSPACE)
-	if left:
-		toggle_down = toggle_down or left.is_button_pressed(&"menu_button") or right.is_button_pressed(&"menu_button") \
-				or left.is_button_pressed(&"primary_click")
-		a = a or right.is_button_pressed(&"ax_button")
-		b = b or right.is_button_pressed(&"by_button")
-	var dir := _direction(left)
+	var left := input.left
+	var right := input.right
+	var toggle_down := input.keys.has(KEY_M) or left.down.has(&"menu_button") or right.down.has(&"menu_button") \
+			or left.down.has(&"primary_click")
+	var a := input.keys.has(KEY_ENTER) or right.down.has(&"ax_button")
+	var b := input.keys.has(KEY_BACKSPACE) or right.down.has(&"by_button")
+	var dir := _direction(input)
 	if _pressed("menu", toggle_down):
 		toggle()
 		armed = false           # what is held now (the stick out to walk) waits to be let go
@@ -263,13 +259,13 @@ func handle_input(dt: float) -> bool:
 					move(dir.y)
 				else:
 					change(dir.x)
-				_tick(left)
+				left.tick()
 		if pressed_a:
 			press()
-			_tick(right)
+			right.tick()
 		elif pressed_b:
 			back()
-			_tick(right)
+			right.tick()
 	if slid and dir.x == 0:
 		slid = false
 		_slid()
@@ -285,27 +281,21 @@ func _pressed(key: String, down: bool) -> bool:
 
 ## The direction held: the D-pad or arrow keys, else the left stick as a D-pad (pushed out past
 ## STICK_ON, let go under STICK_OFF, its main axis the direction); y down is +1 (the next row).
-func _direction(left: XRController3D) -> Vector2i:
-	var d := Vector2i(int(Input.is_key_pressed(KEY_RIGHT)) - int(Input.is_key_pressed(KEY_LEFT)),
-			int(Input.is_key_pressed(KEY_DOWN)) - int(Input.is_key_pressed(KEY_UP)))
-	if left:
-		d += Vector2i(int(left.is_button_pressed(&"dpad_right")) - int(left.is_button_pressed(&"dpad_left")),
-				int(left.is_button_pressed(&"dpad_down")) - int(left.is_button_pressed(&"dpad_up")))
-		var s := left.get_vector2(&"primary")
-		if s.length() > STICK_ON:
-			stick_dir = Vector2i(0, -int(signf(s.y))) if absf(s.y) >= absf(s.x) else Vector2i(int(signf(s.x)), 0)
-		elif s.length() < STICK_OFF:
-			stick_dir = Vector2i.ZERO
-		if d == Vector2i.ZERO:
-			d = stick_dir
+func _direction(input: Controls) -> Vector2i:
+	var keys := input.keys
+	var buttons := input.left.down
+	var d := Vector2i(int(keys.has(KEY_RIGHT)) - int(keys.has(KEY_LEFT)), int(keys.has(KEY_DOWN)) - int(keys.has(KEY_UP)))
+	d += Vector2i(int(buttons.has(&"dpad_right")) - int(buttons.has(&"dpad_left")),
+			int(buttons.has(&"dpad_down")) - int(buttons.has(&"dpad_up")))
+	var s := input.left.stick
+	if s.length() > STICK_ON:
+		stick_dir = Vector2i(0, -int(signf(s.y))) if absf(s.y) >= absf(s.x) else Vector2i(int(signf(s.x)), 0)
+	elif s.length() < STICK_OFF:
+		stick_dir = Vector2i.ZERO
+	if d == Vector2i.ZERO:
+		d = stick_dir
 	d = d.clamp(Vector2i(-1, -1), Vector2i(1, 1))
 	return Vector2i(0, d.y) if d.y != 0 else d
-
-
-## A light tick in the hand that pressed something.
-static func _tick(hand: XRController3D) -> void:
-	if hand:
-		hand.trigger_haptic_pulse(&"haptic", 0.0, 0.25, 0.015, 0.0)
 
 
 # ---------------------------------------------------------------- the menu
@@ -741,7 +731,11 @@ func _set_text(s: String) -> void:
 
 
 func _update_strip() -> void:
-	strip_label.text = _compose_line()
+	display_line(_compose_line())
+
+
+func display_line(s: String) -> void:
+	strip_label.text = s
 	var size := _font().get_multiline_string_size(strip_label.text, HORIZONTAL_ALIGNMENT_CENTER,
 			strip_label.width, FONT_STRIP) * PIXEL
 	(strip_plate.mesh as QuadMesh).size = size + Vector2(2.0 * GAP, GAP)

@@ -135,6 +135,20 @@ func _ready() -> void:
 		find_app_setting()
 
 
+## A measured interval needs two consecutive headset frames. Godot can keep
+## drawing while OpenXR is paused. Break both pairs of timestamps at the gap,
+## keeping the counts of completed intervals and the measured refresh period.
+func pause() -> void:
+	set_process(false)
+	before.clear()
+	meter.last_time = 0
+
+
+func resume() -> void:
+	set_process(true)
+	changed.emit()
+
+
 ## The rate choices: SteamVR's per-app ones on the Frame, else what the runtime offers.
 func options() -> Array:
 	if steam_key != "":

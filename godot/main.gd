@@ -85,6 +85,9 @@ var overlay: Node3D             # the stereo check's Godot geometry in chart A (
 var chart_map_stale := false    # the body was where there is no chart map: made again once out
 var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR only)
 var right_hand: XRController3D
+var grips: Array[XRController3D] = []
+var controls := Controls.new()
+var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
 var gaze_dot: MeshInstance3D    # drawn where they look, if the menu says so
 var vis_mask: VisualInstance3D  # the runtime's hidden area of each eye (OpenXR only)
@@ -123,8 +126,12 @@ func _ready() -> void:
 	# which build this is (tools/export.sh writes it into the export)
 	var build: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://build.json")) \
 			if FileAccess.file_exists("res://build.json") else null
-	print("build: ", build.get("commit", "?") if build is Dictionary else "the source, not an export")
+	var version: String = build.get("commit", "?") if build is Dictionary else "the source, not an export"
 	xr = XRServer.find_interface(xr_name)
+	var monitor: Node
+	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
+		monitor = preload("res://scene/mcp.gd").new(self, version)
+	print("build: ", version)
 	var host: Node = self
 	if xr and xr.is_initialized():
 		in_xr = true
@@ -202,6 +209,9 @@ func _ready() -> void:
 		toys.spawn()
 		draw_toys()
 
+	if monitor:
+		add_child(monitor)
+
 
 ## The controllers, at their aim pose (the buttons and sticks) and at their grip pose (the hands),
 ## and the eyes' gaze with its dot.
@@ -215,7 +225,8 @@ func _add_controllers() -> void:
 		g.tracker = t
 		g.pose = &"grip"           # where the hand holds the controller: what it grabs with
 		origin.add_child(g)
-		hands.add(g, c)
+		grips.append(g)
+		hands.add(t)
 		if t == &"left_hand":
 			left_hand = c
 		else:
@@ -242,8 +253,13 @@ func _add_controllers() -> void:
 
 
 func _process(delta: float) -> void:
-	var t0 := Time.get_ticks_usec()
-	started_us = t0
+	started_us = Time.get_ticks_usec()
+	parts_ms.fill(0.0)
+	drive.call(delta)
+	scripts_ms = (Time.get_ticks_usec() - started_us) / 1000.0
+
+
+func live_frame(delta: float) -> void:
 	if await_pose and not camera.transform.is_equal_approx(Transform3D.IDENTITY):
 		# the first tracked pose: face the start direction from where the head actually is
 		await_pose = false
@@ -253,16 +269,29 @@ func _process(delta: float) -> void:
 		if warm <= WARM_FOVEATION.size():
 			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
 			warm += 1
+	var input := Controls.new()
+	input.read(self)
+	menu_active = menu.handle_input(minf(delta, 0.1), input)
+	advance(delta, input)
+	if in_xr:
+		input.left.send_pulses(left_hand)
+		input.right.send_pulses(right_hand)
+
+
+## Advance the scene once after the inputs are ready. A step under MCP control uses
+## the same simulation without pressing buttons in the wearer's settings menu.
+func advance(delta: float, input: Controls) -> void:
+	controls = input
+	var t0 := started_us
 	# stick motion over at most 0.1 s: a long frame (back from the SteamVR dashboard) is no leap
 	var dt := minf(delta, 0.1)
-	menu_active = menu.handle_input(dt)
 	var moved := false if hold else _turns_and_reset(dt, camera.transform.origin.y)
 	# its button (README.md, «Управление») / G: the next gravity view (not during the speed check:
 	# it times what it set up)
-	var grav_down := Input.is_key_pressed(KEY_G)
+	var grav_down := controls.keys.has(KEY_G)
 	if in_xr:
 		for b in [&"by_button", &"dpad_up", &"dpad_left", &"dpad_right"]:
-			grav_down = grav_down or left_hand.is_button_pressed(b)
+			grav_down = grav_down or controls.left.down.has(b)
 	if _pressed("gravity", grav_down) and not hold and not menu_active:
 		set_gravity_view((renderer.gravity_view + 1) % Renderer.GRAVITY_VIEWS.size())
 
@@ -280,11 +309,11 @@ func _process(delta: float) -> void:
 	if moved:
 		# the controls or a recentre moved the world against the room; physical walking does not
 		_update_chart_map()
-	if gaze_dot and gaze_dot.visible:
-		gaze_dot.position = gaze.transform.origin - gaze.transform.basis.z * GAZE_DOT_DIST
+	if gaze_dot and gaze_dot.visible and controls.gaze != null:
+		gaze_dot.position = controls.gaze.origin - controls.gaze.basis.z * GAZE_DOT_DIST
 	# the foveation's fovea where the eyes look, in the head's space; without eye tracking ahead
-	if gaze and gaze.get_has_tracking_data():
-		gaze_dir = camera.transform.basis.inverse() * -gaze.transform.basis.z
+	if controls.gaze != null:
+		gaze_dir = camera.transform.basis.inverse() * -controls.gaze.basis.z
 		gaze_lost = 0.0
 	else:
 		gaze_lost += delta
@@ -315,17 +344,16 @@ func _process(delta: float) -> void:
 	if active:
 		toys.step(delta, hands.balls())
 	var t3 := Time.get_ticks_usec()
-	var new_ball := in_xr and _pressed("new_ball", right_hand.is_button_pressed(&"by_button")) and not menu_active
-	var new_cube := in_xr and _pressed("new_cube", left_hand.is_button_pressed(&"ax_button")
-			or left_hand.is_button_pressed(&"dpad_down")) and not menu_active
-	hands.update(delta, hp, head, active, new_ball, new_cube)
+	var new_ball := in_xr and _pressed("new_ball", controls.right.down.has(&"by_button")) and not menu_active
+	var new_cube := in_xr and _pressed("new_cube", controls.left.down.has(&"ax_button")
+			or controls.left.down.has(&"dpad_down")) and not menu_active
+	hands.update(delta, hp, head, controls, active, new_ball, new_cube)
 	var t4 := Time.get_ticks_usec()
 	if toys.enabled:
 		draw_toys()
 	var t5 := Time.get_ticks_usec()
 	renderer.set_head(hp[0], hp[1], hf, head.origin)
 	var t6 := Time.get_ticks_usec()
-	scripts_ms = (t6 - t0) / 1000.0
 	var stamps := [t0, t1, t2, t3, t4, t5, t6]
 	for i in PARTS.size():
 		parts_ms[i] = (stamps[i + 1] - stamps[i]) / 1000.0
@@ -469,9 +497,7 @@ func set_length(cylinder: float) -> void:
 	space.set_length(cylinder)
 	if space.Lc == Lc0:
 		return
-	var st := viewer.get_state()
-	st[0] = space.carried_l(st[0], Lc0)
-	viewer.set_state(st)
+	viewer.l = space.carried_l(viewer.l, Lc0)
 	for b in toys.world.balls:
 		b.l = space.carried_l(b.l, Lc0)
 	for c in toys.world.cubes:
@@ -566,25 +592,25 @@ func _pressed(key: String, down: bool) -> bool:
 func _move_input() -> Vector2:
 	var v := Vector2.ZERO
 	if in_xr:
-		v = left_hand.get_vector2(&"primary")
-	v.x += float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A))
-	v.y += float(Input.is_key_pressed(KEY_W)) - float(Input.is_key_pressed(KEY_S))
+		v = controls.left.stick
+	v.x += float(controls.keys.has(KEY_D)) - float(controls.keys.has(KEY_A))
+	v.y += float(controls.keys.has(KEY_W)) - float(controls.keys.has(KEY_S))
 	return v.limit_length(1.0)
 
 
 ## Right trigger up, left down / Space and C: along the room's up.
 func _climb_input() -> float:
-	var c := float(Input.is_key_pressed(KEY_SPACE)) - float(Input.is_key_pressed(KEY_C))
+	var c := float(controls.keys.has(KEY_SPACE)) - float(controls.keys.has(KEY_C))
 	if in_xr:
-		c += right_hand.get_float(&"trigger") - left_hand.get_float(&"trigger")
+		c += controls.right.trigger - controls.left.trigger
 	return clampf(c, -1.0, 1.0)
 
 
 ## Left trigger / Shift (walking only: flying, the left trigger goes down).
 func _run_pressed() -> bool:
-	if Input.is_key_pressed(KEY_SHIFT):
+	if controls.keys.has(KEY_SHIFT):
 		return true
-	return in_xr and left_hand.get_float(&"trigger") > 0.5
+	return in_xr and controls.left.trigger > 0.5
 
 
 ## The turns and the reset (README.md, «Управление»): the right stick across turns (yaw); flying, the
@@ -594,24 +620,24 @@ func _run_pressed() -> bool:
 ## rolled this frame (no turning upright then).
 func _turns_and_reset(delta: float, height: float) -> bool:
 	var s := Vector2.ZERO           # right stick: x yaw, y pitch
-	var roll := float(Input.is_key_pressed(KEY_L)) - float(Input.is_key_pressed(KEY_J))   # to the right
-	var fall_down := Input.is_key_pressed(KEY_F)
+	var roll := float(controls.keys.has(KEY_L)) - float(controls.keys.has(KEY_J))   # to the right
+	var fall_down := controls.keys.has(KEY_F)
 	if in_xr:
-		s = right_hand.get_vector2(&"primary")
-		roll += float(right_hand.is_button_pressed(&"bumper")) - float(left_hand.is_button_pressed(&"bumper"))
-		fall_down = fall_down or right_hand.is_button_pressed(&"primary_click")
-	s.x = clampf(s.x + float(Input.is_key_pressed(KEY_E)) - float(Input.is_key_pressed(KEY_Q)), -1.0, 1.0)
-	s.y = clampf(s.y + float(Input.is_key_pressed(KEY_I)) - float(Input.is_key_pressed(KEY_K)), -1.0, 1.0)
+		s = controls.right.stick
+		roll += float(controls.right.down.has(&"bumper")) - float(controls.left.down.has(&"bumper"))
+		fall_down = fall_down or controls.right.down.has(&"primary_click")
+	s.x = clampf(s.x + float(controls.keys.has(KEY_E)) - float(controls.keys.has(KEY_Q)), -1.0, 1.0)
+	s.y = clampf(s.y + float(controls.keys.has(KEY_I)) - float(controls.keys.has(KEY_K)), -1.0, 1.0)
 	roll = clampf(roll, -1.0, 1.0)
 	if viewer.standing:
 		s.y = 0.0
 		roll = 0.0
-	if _pressed("turn_mode", Input.is_key_pressed(KEY_TAB)):
+	if _pressed("turn_mode", controls.keys.has(KEY_TAB)):
 		set_smooth_turn(not smooth_turn)
 	if _pressed("fall", fall_down):
 		set_fall(not viewer.gravity, true)
 		if in_xr:
-			Menu._tick(right_hand)
+			controls.right.tick()
 	var moved := false
 	tilting = false
 	var fwd := _head_forward_xz()
@@ -649,7 +675,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 			tilting = true
 		elif roll == 0.0:
 			roll_armed = true
-	if _pressed("reset", Input.is_key_pressed(KEY_R) or (in_xr and right_hand.is_button_pressed(&"ax_button"))) and not menu_active:
+	if _pressed("reset", controls.keys.has(KEY_R) or (in_xr and controls.right.down.has(&"ax_button"))) and not menu_active:
 		place(START_POS, START_FORWARD)    # also redoes the chart -> play map
 		if toys.enabled:
 			hands.empty()

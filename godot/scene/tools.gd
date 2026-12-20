@@ -1,0 +1,61 @@
+extends RefCounted
+## The public scene operations. No paths on disk, evaluation or calls into arbitrary nodes.
+
+const FRAME := {"type": "integer", "minimum": 1, "maximum": 2147483647}
+const ID := {"type": "string", "description": "Object id from state, as a string"}
+const BOOL := {"type": "boolean"}
+
+
+static func _object(fields: Dictionary, required := []) -> Dictionary:
+	return {"type": "object", "properties": fields, "required": required, "additionalProperties": false}
+
+
+static func _int(lo: int, hi: int, desc := "") -> Dictionary:
+	return {"type": "integer", "minimum": lo, "maximum": hi, "description": desc}
+
+
+static func _num(lo: float, hi: float) -> Dictionary:
+	return {"type": "number", "minimum": lo, "maximum": hi}
+
+
+static func _vector(n: int, lo: float, hi: float, desc: String) -> Dictionary:
+	return {"type": "array", "items": _num(lo, hi), "minItems": n, "maxItems": n, "description": desc}
+
+
+static func _hand(left: bool) -> Dictionary:
+	var buttons := ["ax_button", "by_button", "bumper", "dpad_down" if left else "primary_click"]
+	return _object({
+		"position": _vector(3, -20.0, 20.0, "Grip in room metres, x right, y up, -z forward. Enables tracking."),
+		"angles": _vector(3, -360, 360, "Absolute [yaw right, pitch up, roll clockwise] in degrees"),
+		"grip": _num(0, 1), "trigger": _num(0, 1), "stick": _vector(2, -1, 1, "[right, forward]"),
+		"buttons": {"type": "array", "items": {"type": "string", "enum": buttons}, "minItems": 0, "maxItems": buttons.size()}})
+
+
+static func list() -> Dictionary:
+	var tools := {}
+	var add := func(name: String, description: String, fields: Dictionary, write := false, required := []) -> void:
+		tools[name] = {"name": name, "description": description, "inputSchema": _object(fields, required),
+			"annotations": {"readOnlyHint": not write, "destructiveHint": false, "openWorldHint": false}}
+	add.call("state", "Read the current or a recorded frame. Build, settings, head, inputs, objects and both eyes. Room transforms use metres and xyzw quaternions. In the wormhole l is signed axial distance, n a unit vector, U tangent velocity.", {"frame": FRAME})
+	add.call("history", "Find motion in recent frames by time, head direction, buttons, held toys and optionally one object's position. Defaults to the latest frames. Each parent identifies the preceding simulation step.", {
+		"first": FRAME, "last": FRAME, "samples": _int(1, 120), "object": ID})
+	add.call("tree", "Inspect live scene nodes under Main, their transforms, scripts and properties. Pass a path from the previous result to expand it.", {
+		"path": {"type": "string"}, "depth": _int(0, 8)})
+	add.call("logs", "Recent game messages and errors. Times are monotonic microseconds as in state. Optionally select a frame and a radius in milliseconds.", {
+		"frame": FRAME, "radius_ms": _int(0, 60000), "limit": _int(1, 200)})
+	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state. Width per eye defaults to 640, zero for native. A readback can stall rendering. Replayed images are rendered afresh.", {
+		"width": _int(0, 4096)})
+	add.call("take_control", "ONLY with explicit permission and an unworn headset. Pause the live scene for this connection. The saved scene returns on release, disconnect or inactivity.", {}, true)
+	var changes := _object({
+		"foveation": _int(0, Menu.FOVEATIONS.size() - 1), "gravity_view": _int(0, Renderer.GRAVITY_VIEWS.size() - 1),
+		"tail": BOOL, "tail_strips": BOOL, "fall": BOOL,
+		"color": _object({"object": ID, "rgb": _vector(3, 0, 1, "Linear RGB for visibility comparisons")}, ["object", "rgb"])})
+	add.call("replay", "Under control, restore first and pause, or play through last, one recorded state per draw. Includes hands, motion and objects. Optional changes apply to each frame. The recording stays intact.", {
+		"first": FRAME, "last": FRAME, "changes": changes}, true, ["first"])
+	add.call("step", "Under control, advance then pause. Each frame defaults to one fixed physics step (%.8f s). Interpolates head and grip poses. Omitted poses and grip persist. Sticks, triggers and buttons return to neutral unless specified. Right by_button creates a ball, left ax_button a cube, right ax_button resets. Grip 1 holds, 0 releases." % BallWorld.DT, {
+		"frames": _int(1, 360), "seconds_per_frame": _num(0.001, 0.1),
+		"head": _object({"position": _vector(3, -20, 20, "Absolute room metres [right, up, back]"),
+			"angles": _vector(3, -360, 360, "Absolute [yaw right, pitch up, roll clockwise] in degrees")}),
+		"left": _hand(true), "right": _hand(false), "changes": changes}, true)
+	add.call("release", "End control. Restore the scene from before take_control and give tracking back to the wearer.", {}, true)
+	return tools

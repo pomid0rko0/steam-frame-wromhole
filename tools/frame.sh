@@ -11,6 +11,7 @@
 #                                            repeat) and --copies counts instead of timing it
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
+#   tools/frame.sh mcp                       stdin/stdout to the running game's MCP server
 # Stereo before headset (CLAUDE.md, the hard rule): a build goes on only when every share of CI's
 # stereo test (one per line of tools/stereo_parts.txt: «…стерео-тест n») passed on exactly its
 # commit; put waits for CI while they run. A build of a tree that differs from its commit ("+" after
@@ -121,9 +122,7 @@ EOF
 fi
 
 # --- here, on the PC ---------------------------------------------------------------------------
-. "$ROOT/tools/repo.sh"
-. "$ROOT/tools/env.sh"
-cd "$ROOT"   # gh's {owner}/{repo}: this repository's
+[ "${1:-}" = mcp ] || . "$ROOT/tools/env.sh"
 HOST=${WH_FRAME:-steamos@frame.local}
 if grep -qsx 'ID=steamos' /etc/os-release; then
 	frame() { bash "$ROOT/tools/frame.sh" --here "$@"; }
@@ -131,14 +130,19 @@ if grep -qsx 'ID=steamos' /etc/os-release; then
 else
 	if [[ $HOST == *.local ]] && ! getent hosts "${HOST#*@}" >/dev/null; then
 		ip=$(avahi-resolve -4 -n "${HOST#*@}" 2>/dev/null | cut -f2) || true
-		[ -n "$ip" ] || { echo "the Frame (${HOST#*@}) is not on this network: is it on?"; exit 2; }
+		[ -n "$ip" ] || { echo "the Frame (${HOST#*@}) is not on this network: is it on?" >&2; exit 2; }
 		HOST=${HOST%@*}@$ip
 	fi
-	SSH=(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST")
+	SSH=(ssh -o BatchMode=yes -o ConnectTimeout=5)
+	# The client launches this command as a stdio server. No shell or protocol translation
+	# on the Frame: the game (scene/mcp.gd) reads the same stream on its loopback interface.
+	[ "${1:-}" != mcp ] || exec "${SSH[@]}" -W 127.0.0.1:47653 "$HOST"
+	SSH+=("$HOST")
 	frame() { "${SSH[@]}" bash -s -- --here "$@" < "$ROOT/tools/frame.sh"; }
 	copy() { scp -q -o BatchMode=yes "$1" "$HOST:$2"; }
 	"${SSH[@]}" true 2>/dev/null || { echo "no SSH into $HOST by key: ssh-copy-id $HOST (once)"; exit 2; }
 fi
+cd "$ROOT"   # gh's {owner}/{repo}: this repository's
 
 # Is every share of CI's stereo test passed on commit $1? 0 yes, 1 no (it says why), 3 not yet.
 stereo_passed() {
@@ -225,5 +229,5 @@ case ${1:-} in
 		;;
 	stop) frame stop ;;
 	log) frame log "${2:-60}" ;;
-	*) sed -n '6,12p' "$0"; exit 2 ;;
+	*) sed -n '6,14p' "$0" >&2; exit 2 ;;
 esac
