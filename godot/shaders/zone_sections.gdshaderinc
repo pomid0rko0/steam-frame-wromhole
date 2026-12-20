@@ -61,7 +61,8 @@
 // (side 0's least and greatest angle, side 1's).
 //
 // PATHS: each body's table of the ways from each eye (zone.gdshaderinc, «the paths by a table»),
-// after IMAGES: a node by geo_see_to's search, only the turns up to the last image drawn needs.
+// after IMAGES and the two grids. Only if the eye or a node needs the general path:
+// one search per node, up to the last image drawn.
 // Invocation x: the node (along l, then q), y: the body (as IMAGES), z: the eye. Out: a layer per
 // eye, a node a texel at (k, slot * ZONE_PL + i), the body's frame at (ZONE_PQ, slot * ZONE_PL). Its
 // invocation x = 0 also: how many of the body's tail's strips are drawn (tail_apart), from IMAGES'.
@@ -88,7 +89,7 @@ layout(push_constant, std430) uniform Kind {
 	vec4 grid;          // this kind's meshes: columns, the fine one's rows, the coarse one's, a slot's rows
 	ivec4 first;        // its first slot
 } pc;
-layout(set = 0, binding = 3, rgba32f) uniform restrict image2DArray out_img;   // the nodes (SIZES reads them)
+layout(set = 0, binding = 3, rgba32f) uniform restrict image2DArray out_img;   // the nodes (SIZES) and their bounds (PATHS, SIZES)
 layout(set = 0, binding = 4, rgba32f) uniform restrict image2DArray cull_img;   // IMAGES' out, PATHS' in
 layout(set = 0, binding = 5, rgba32f) uniform restrict writeonly image2DArray path_img;   // PATHS' out
 layout(set = 0, binding = 6, rgba32f) uniform restrict image2DArray plan_img;   // the cube passes' (above)
@@ -173,20 +174,26 @@ const vec2 ZS_THIN_PX = vec2(3.7, 1.7);   // 6 round: 0.134 of the half; 4: 0.29
 // quarter of a pixel (the tips: 0.0625, 0.088, 0.125 of the half; up to 8, 5.7, 4 across)
 const vec3 ZS_BEND_PX = vec3(128.0, 32.0, 8.0);
 
+// IMAGES publishes one transported frame for the mesh passes and vertex shaders.
+vec4 zs_eye(int z) {
+	return imageLoad(cull_img, ivec3(0, imageSize(cull_img).y - 1, z));
+}
+void zs_view(int z, out float el, out vec3 en, out vec4 ex, out vec4 ey, out vec4 ez) {
+	int row = imageSize(cull_img).y - 1;
+	vec4 eye = zs_eye(z);
+	el = eye.x;
+	en = eye.yzw;
+	ex = imageLoad(cull_img, ivec3(1, row, z));
+	ey = imageLoad(cull_img, ivec3(2, row, z));
+	ez = imageLoad(cull_img, ivec3(3, row, z));
+}
+
 // a cube's slot s as zone_cube.gdshaderinc takes it, round the axis en (the eye's direction from the
 // centre, or zc_axis's turned)
 ZCube zs_cube_at(int s, vec3 en) {
 	vec4 C = zb.body[4 * s], E1 = zb.body[4 * s + 1], E2 = zb.body[4 * s + 2];
 	vec4 N = geo_normal(C);
 	return zc_cube(C, E1, E2, -geo_cross4(E1, E2, N), N, zb.body[4 * s + 3].x, en);
-}
-
-// round eye z's axis (en: its direction from the centre)
-ZCube zs_cube(int s, int z, out vec3 en) {
-	float el;
-	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[z].xyz, el, en, ex, ey, ez);
-	return zs_cube_at(s, en);
 }
 
 // round cube ci's (slot s) mesh's axis for eye z (CUBE_EDGES' out)
@@ -225,18 +232,39 @@ vec2 zs_item(int y, int z, int i) {
 
 #if defined(PATHS)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared int s_last;
+shared uint s_needs_table;
 void main() {
 	uvec3 id = gl_GlobalInvocationID;
 	int balls = pc.first.x, all = pc.first.x + pc.first.y;
-	if (id.x >= uint(ZONE_PL * ZONE_PQ) || int(id.y) >= all) return;
+	if (int(id.y) >= all) return;
 	bool cube = int(id.y) >= balls;
 	int s = cube ? pc.first.z + int(id.y) - balls : int(id.y);
 	int i = int(id.x) / ZONE_PQ, k = int(id.x) % ZONE_PQ;
-	vec4 C = zb.body[4 * s];
-	float size = zb.body[4 * s + 3].x;
-	vec4 f = zone_path_frame(C, cube ? 1.8 * size : size, GEO_PI * float(pc.first.w));
+	// Share the last drawn image and the decision to build a table across
+	// the group. On the cylinder SIZES, RIBBONS and the vertex shader all use the unrolled path,
+	// provided every column of both grids stayed inside the joins.
+	int tid = int(gl_LocalInvocationIndex);
+	if (tid == 0) {
+		s_last = -1;
+		s_needs_table = 0u;
+	}
+	barrier();
+	for (int j = tid; j < pc.first.w; j += 64) {
+		if (imageLoad(cull_img, ivec3(j, s, id.z)).w > 0.5) atomicMax(s_last, j);
+	}
+	vec4 eye = zs_eye(int(id.z));
+	if (abs(eye.x) < g_prof.z - 1e-4) {
+		int row = imageSize(out_img).y - 1 - 2 * s;
+		for (int col = tid; col <= int(pc.grid.x); col += 64) {
+			vec4 bound = imageLoad(out_img, ivec3(2 * col, row, id.z));
+			if (!(max(bound.x, bound.z) < g_prof.z - 1e-4)) atomicOr(s_needs_table, 1u);
+		}
+	} else if (tid == 0) {
+		atomicOr(s_needs_table, 1u);
+	}
+	barrier();
 	if (id.x == 0u) {
-		imageStore(path_img, ivec3(ZONE_PQ, s * ZONE_PL, int(id.z)), f);
 		int i0 = pc.first.w;
 		float half_w = imageLoad(cull_img, ivec3(i0 + 1, s, int(id.z))).z;
 		vec2 sa[TAIL_STRIPS + 1], sb[TAIL_STRIPS + 1];
@@ -249,18 +277,15 @@ void main() {
 	}
 	// the nodes the images IMAGES draws need: image j turns by pi j to pi (j + 1), and a vertex takes
 	// the nodes up to the third past its own
-	int last = -1;
-	for (int j = 0; j < pc.first.w; j++) {
-		if (imageLoad(cull_img, ivec3(j, s, int(id.z))).w > 0.5) last = j;
-	}
-	float pm = GEO_PI * float(last + 1);
-	if (last < 0 || float(k) > log(pm + sqrt(pm * pm + 1.0)) / f.z + 3.0) return;
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	if (s_needs_table == 0u || s_last < 0 || id.x >= uint(ZONE_PL * ZONE_PQ)) return;
+	vec4 C = zb.body[4 * s];
+	float size = zb.body[4 * s + 3].x;
+	vec4 f = zone_path_frame(C, cube ? 1.8 * size : size, GEO_PI * float(pc.first.w));
+	if (id.x == 0u) imageStore(path_img, ivec3(ZONE_PQ, s * ZONE_PL, int(id.z)), f);
+	float pm = GEO_PI * float(s_last + 1);
+	if (float(k) > log(pm + sqrt(pm * pm + 1.0)) / f.z + 3.0) return;
 	vec2 at = zone_path_at(f, i, k);
-	vec4 node = zone_path_node(el, en, at.x, at.y);
+	vec4 node = zone_path_node(eye.x, eye.yzw, at.x, at.y);
 	imageStore(path_img, ivec3(k, s * ZONE_PL + i, int(id.z)), node);
 }
 #elif defined(CUBE_EDGES)
@@ -287,8 +312,7 @@ vec4 zs_near(int e, out vec2 ends) {
 void main() {
 	int tid = int(gl_LocalInvocationID.x), z = int(gl_GlobalInvocationID.z);
 	int s = pc.first.x + int(gl_GlobalInvocationID.y), ci = int(gl_GlobalInvocationID.y);
-	vec3 en;
-	ZCube q = zs_cube(s, z, en);
+	ZCube q = zs_cube_at(s, zs_eye(z).yzw);
 	ZAxis ax;
 	for (int round = 0; round < 2; round++) {
 		if (tid < 12 * 9) s_gh[tid] = zc_edge_sample(q, tid / 9, tid % 9, s_rh[tid]);
@@ -571,7 +595,7 @@ void main() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[z].xyz, el, en, ex, ey, ez);
+	zs_view(z, el, en, ex, ey, ez);
 	for (int c = tid; c <= int(pc.grid.x); c += 64) s_planes[c] = zs_outside(c, s, j, z, el, ex, ey, ez);
 	if (tid < 63) {
 		int y = s * int(pc.grid.w) + int(pc.grid.y) + 1 + 2 * (tid % 7);
@@ -681,7 +705,7 @@ void main() {
 		float el;
 		vec3 en;
 		vec4 ex, ey, ez;
-		geo_eye(zp.inv_view, zp.eye_off[z].xyz, el, en, ex, ey, ez);
+		zs_view(z, el, en, ex, ey, ez);
 		float side = el < 0.0 ? -1.0 : 1.0;
 		float amin = 1e30, amax = -1e30, lmin = 1e30;
 		int rmin = 0, rmax = 0, rnear = 0;
@@ -1013,7 +1037,7 @@ void main() {
 	float side = 0.0;
 #ifdef BALL
 	int cy = imageSize(out_img).y - 2 - 2 * s;
-	vec3 en = imageLoad(cull_img, ivec3(0, imageSize(cull_img).y - 1, id.z)).yzw;
+	vec3 en = zs_eye(int(id.z)).yzw;
 	vec4 data = imageLoad(out_img, ivec3(2 * col, cy, id.z));
 	t = imageLoad(out_img, ivec3(2 * col + 1, cy, id.z)).xyz;
 	vec2 pe = zone_ball_vertex(float(row) / rows, data, en, t, zb.body[4 * s], zb.body[4 * s + 3].x);

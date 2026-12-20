@@ -29,8 +29,9 @@ extends CompositorEffect
 ## draw commands' instance counts written here). The draw unit is a run of columns: in the
 ## cylinder SIZES can exclude the back of a ring even when the front fills the view.
 ##
-## And then each body's table of the ways light takes from each eye (zone.gdshaderinc, «the paths
-## by a table»; zone_sections.gdshaderinc, PATHS): a node of it by geo_see_to's search, as far along
+## Each body's table of the ways light takes from each eye (zone.gdshaderinc, «the paths
+## by a table», zone_sections.gdshaderinc, PATHS) is skipped where the eye and every node of
+## both meshes are inside the cylinder. Else a node of it by geo_see_to's search, as far along
 ## the turns as the images drawn need (path_tex). A vertex of an image takes its way from the 4 x 4
 ## nodes about it: 16 reads, not a search of up to 20 rays. The search's work goes from a vertex of
 ## every image drawn to a node of the table (1600 a body, against 3185 a fine mesh's image).
