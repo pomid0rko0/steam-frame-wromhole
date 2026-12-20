@@ -1,7 +1,8 @@
 extends SceneTree
 ## Run the count-only shaders through both eyes. Two independent histograms must account for
 ## every attempt. A kind absent from the next view must leave no counters behind. Check the
-## cylinder dispatch, a cube reaching across its end, and a view from outside it.
+## cylinder dispatch, a distant cube obscured by a ball, a cube at the end of the cylinder
+## and a view from outside it.
 ##   godot --path . --resolution 256x144 -s res://tests/bench_copies_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -9,6 +10,7 @@ var main: Main
 var hmd
 var frames := 0
 var seen: Array[int] = []
+var unoccluded := PackedInt32Array()
 
 
 func _initialize() -> void:
@@ -41,6 +43,13 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 			U.check("overflow uses the general search", general > 0 and cylinder > 0)
 		else:
 			U.check("inside the cylinder", general == 0 and cylinder > 0)
+		# The same distant cube seen on its own and behind a ball. Its angular
+		# coverage stays the same, but fewer copies should need testing.
+		if kind == 1 and p.group == "polar" and not crosses:
+			unoccluded = row
+		elif kind == 1 and p.group == "rings":
+			U.check("same cube ranges", not unoccluded.is_empty() and row[0] == unoccluded[0] and row[7] == unoccluded[7])
+			U.check("reject hidden copies", not unoccluded.is_empty() and row[1] < unoccluded[1])
 		var turns := 0
 		var texels := 0
 		var attempts := 0

@@ -899,6 +899,15 @@ void main() {
 		float size = zb.body[4 * s + 3].x;
 		reach = cube ? size * 1.7320508 : size;
 		geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+		// The same eye and transported frame put every vertex of this view in place.
+		// Publish them once, in the last row of this eye's layer.
+		if (b == 0 && j == 0 && w == 0) {
+			int row = imageSize(cull_img).y - 1;
+			imageStore(cull_img, ivec3(0, row, id.z), vec4(el, en));
+			imageStore(cull_img, ivec3(1, row, id.z), ex);
+			imageStore(cull_img, ivec3(2, row, id.z), ey);
+			imageStore(cull_img, ivec3(3, row, id.z), ez);
+		}
 		if (!image && w == 0) {
 			// the tail's view of the body, from the meshes' last image on (Renderer's tail_psi_min)
 			TailBody q = tail_body(cube, C, zb.body[4 * s + 1], zb.body[4 * s + 2], size);

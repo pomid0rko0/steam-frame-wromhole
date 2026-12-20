@@ -470,16 +470,24 @@ void main() {
 // strip or band, for its cubes if in a cube's, so that TAIL's waves hold only quads where the tail
 // can be, and of one kind of body, as a rasterizer's hold only those a primitive covers (a wave of
 // both would go through both searches).
+// Reserve a contiguous run for these four tiles. One bit per lane in each list:
+// two masks cover all 64 lanes. Nearby texels then tend to execute their search
+// together, including those close to the limit with many candidate turns.
+shared uint s_mask[8];
+shared uint s_base[4];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint t = 4u * gl_WorkGroupID.x + (gl_LocalInvocationIndex >> 4);
-	if (t >= ta.args[3]) return;
-	uint base = t * FOV_TILE_WORDS, tile = td.lists[base];
+	uint lane = gl_LocalInvocationIndex;
+	if (lane < 8u) s_mask[lane] = 0u;
+	bool valid = t < ta.args[3];
+	barrier();
+	uint base = t * FOV_TILE_WORDS, tile = valid ? td.lists[base] : 0u;
 	uint v = (tile >> 24) & 1u, l = gl_LocalInvocationIndex & 15u;
 	uvec2 q = 4u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + uvec2(l & 3u, l >> 2);
 	vec3 ax = fov_tail_axis(v);
 	uvec2 picks = uvec2(0u);
-	for (uint j = 0u; j < 4u; j++) {
+	for (uint j = 0u; valid && j < 4u; j++) {
 		vec3 d;
 		vec2 p;
 		float rho, s;
@@ -489,14 +497,33 @@ void main() {
 		imageStore(pick_img, ivec3(id), uvec4(w, 0u, 0u));
 		picks |= w;
 	}
+	uint bit = 1u << (lane & 31u);
+	uint lists = 0u;
 	for (uint kind = 0u; kind < 2u; kind++) {
 		if (picks[kind] == 0u) continue;
 		// Past three picks fov_tail_pick resumes over all bodies, not only this tile's masks.
 		bool cylinder = (picks[kind] >> 29) == 0u && (tile & (1u << (30u + kind))) == 0u;
-		uint a = (cylinder ? 12u : 4u) + 4u * kind;
-		uint i = atomicAdd(ta.args[a + 3u], 1u);
-		td.lists[fov_tail_quad(kind, cylinder, i)] = q.x | (q.y << 12) | (v << 24);
-		atomicMax(ta.args[a], i / 16u + 1u);
+		uint slot = (cylinder ? 2u : 0u) + kind;
+		atomicOr(s_mask[2u * slot + (lane >> 5)], bit);
+		lists |= 1u << slot;
+	}
+	barrier();
+	if (lane < 4u) {
+		uint count = bitCount(s_mask[2u * lane]) + bitCount(s_mask[2u * lane + 1u]);
+		if (count != 0u) {
+			uint a = 4u + 4u * lane;
+			uint first = atomicAdd(ta.args[a + 3u], count);
+			s_base[lane] = first;
+			atomicMax(ta.args[a], (first + count + 15u) / 16u);
+		}
+	}
+	barrier();
+	while (lists != 0u) {
+		uint slot = findLSB(lists);
+		lists &= lists - 1u;
+		uint i = s_base[slot] + bitCount(s_mask[2u * slot + (lane >> 5)] & (bit - 1u));
+		if (lane >= 32u) i += bitCount(s_mask[2u * slot]);
+		td.lists[fov_tail_quad(slot & 1u, slot >= 2u, i)] = q.x | (q.y << 12) | (v << 24);
 	}
 }
 #else
@@ -598,6 +625,13 @@ void main() {
 		ranges++;
 #endif
 		if (!through || (!cylinder && !tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, tk.f.x, far, z))) continue;
+#if defined(TAIL_CYLINDER) && TAIL_CUBES == 1
+		// y is monotone here and len = y * z.cyl.y. Even the near end of the
+		// body's bounding ball may be behind a hit from an earlier range or pass.
+		// Leave room for rounding y and for the entry tolerance.
+		float first = (q.C.w - z.el) * z.dl - q.reach;
+		if ((first - 1e-3) * z.cyl.y > best) continue;
+#endif
 		if (!tail_meet(z, q, tk.f.x, rg.z, rg.w, far, y, ang, psi, on)) continue;
 		vec4 P, arrive;
 		float len;

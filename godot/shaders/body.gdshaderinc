@@ -169,10 +169,14 @@ void vertex() {
 	vec4 nrm;
 #endif
 #ifdef ZONE
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+	// IMAGES kept the eye and its frame in the last row of this view.
+	int row_eye = textureSize(zone_cull, 0).y - 1;
+	vec4 eye = texelFetch(zone_cull, ivec3(0, row_eye, int(VIEW_INDEX)), 0);
+	float el = eye.x;
+	vec3 en = eye.yzw;
+	vec4 ex = texelFetch(zone_cull, ivec3(1, row_eye, int(VIEW_INDEX)), 0);
+	vec4 ey = texelFetch(zone_cull, ivec3(2, row_eye, int(VIEW_INDEX)), 0);
+	vec4 ez = texelFetch(zone_cull, ivec3(3, row_eye, int(VIEW_INDEX)), 0);
 	vec4 li = texelFetch(zone_list, ivec2(INSTANCE_ID, zone_list_row), 0);
 	int slot = int(li.x + 0.5), image = int(li.y + 0.5);
 	vec4 C = texelFetch(zone_list, ivec2(4 * slot, ZONE_LIST_BODIES), 0);

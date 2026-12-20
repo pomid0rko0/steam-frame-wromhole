@@ -275,6 +275,19 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 	u = xa;
 	vec4 ma = box_a / size;
 	vec4 d = box_b / size - ma;
+#ifdef TAIL_CYLINDER
+	// Test all four slabs at once in the cylinder compute shader. Keep the scalar
+	// loop in the general version shared with the fragment shader: changing its
+	// control flow affects the derivatives at cube edges.
+	// A stationary coordinate either rejects the step outright or imposes no constraint.
+	bvec4 still = lessThan(abs(d), vec4(1e-12));
+	if (any(greaterThan(mix(vec4(0.0), abs(ma), still), vec4(1.0)))) return false;
+	d = mix(d, vec4(1.0), still);
+	vec4 a = (-1.0 - ma) / d, b = (1.0 - ma) / d;
+	vec4 l = mix(min(a, b), vec4(0.0), still), h = mix(max(a, b), vec4(1.0), still);
+	float lo = max(max(l.x, l.y), max(max(l.z, l.w), 0.0));
+	float hi = min(min(h.x, h.y), min(min(h.z, h.w), 1.0));
+#else
 	float lo = 0.0, hi = 1.0;
 	for (int k = 0; k < 4; k++) {
 		if (abs(d[k]) < 1e-12) {
@@ -285,6 +298,7 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 		lo = max(lo, min(t1, t2));
 		hi = min(hi, max(t1, t2));
 	}
+#endif
 	if (lo > hi) return false;
 	u = mix(xa, xb, 0.5 * (lo + hi));
 	return true;
@@ -361,9 +375,11 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 		if (done) return true;
 	}
 	if (!in_) return false;
-	// Start the way back with x in and xo out. Re-evaluate the distance and slope at x
-	// so neither has to stay live through the search.
+#ifndef TAIL_CYLINDER
+	// In the general case avoid keeping the distance and rate live across the search
+	// on the fillet. The cylinder program keeps both from the point it just tested.
 	o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
+#endif
 	for (int i = 0; i < TAIL_HALVE; i++) {
 		if (o.x >= -tol && o.x <= tol && o.w <= 0.0) break;
 		float m = 0.5 * (xo + x);
