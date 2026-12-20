@@ -247,7 +247,7 @@ func _ready() -> void:
 	for k in ZONE_LODS.size():
 		var kind: int = ZONE_LODS[k][0]
 		var pieces := ZoneSections.pieces(k)
-		var grid := _zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2])
+		var grid := _zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2], kind == 0)
 		_zone_meshes.append(grid)
 		var mm := RenderingServer.multimesh_create()
 		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES * pieces,
@@ -821,16 +821,19 @@ static func _beam_mesh() -> ArrayMesh:
 
 ## A body in the curved zone's mesh (body.gdshaderinc, ZONE): a grid of azimuths x round squares,
 ## VERTEX.xy in [0, 1]^2.
-static func _zone_mesh(azimuths: int, round: int) -> ArrayMesh:
+static func _zone_mesh(azimuths: int, round: int, ball := false) -> ArrayMesh:
 	var v := PackedVector3Array()
 	for i in azimuths + 1:
 		for j in round + 1:
 			v.append(Vector3(float(i) / azimuths, float(j) / round, 0.0))
 	var idx := PackedInt32Array()
 	var w := round + 1
-	for i in azimuths:
-		for j in round:
-			var a := i * w + j
+	# Traverse a ball across the short side so adjacent strips can reuse transformed
+	# vertices. Cubes need column order at depth ties along their section boundaries.
+	var across := ball and round > azimuths
+	for i in (round if across else azimuths):
+		for j in (azimuths if across else round):
+			var a := j * w + i if across else i * w + j
 			idx.append_array([a, a + w, a + 1, a + 1, a + w, a + w + 1])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)

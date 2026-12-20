@@ -16,9 +16,10 @@ extends CompositorEffect
 ## And which images of each body are drawn at all (zone_sections.gdshaderinc, IMAGES): one thinner
 ## across than CULL_PX of a pixel is not, its vertices go out of the picture at once (cull_tex),
 ## and so is none whose body is not the one the pass took (a slot not worked out this frame). The
-## same pass works out where the body's tail can be seen (cull_tex's last TAIL_TEXELS of a slot's
-## row), for the tail's sectors and strips (shaders/zone_tail.gdshader); under foveation the tail is
-## worked out per texel of its texture after the last of these passes (Foveation.render_tail).
+## same pass works out where the body's tail can be seen. In each slot's row of cull_tex the
+## TAIL_TEXELS just after its images hold the tail's sectors and strips (shaders/zone_tail.gdshader).
+## The rest of the row holds SIZES' masks. Under foveation the tail is worked out per texel of
+## its texture after the last of these passes (Foveation.render_tail).
 ##
 ## And which mesh each image drawn takes (SIZES: where the vertex shader puts a few of its nodes;
 ## zone_sections.gdshaderinc's ZS_*): none out of the picture, a thin one for a thin image (a turn
