@@ -156,13 +156,11 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 			vec4 h = max(x * dir.x + y * dir.y + z * dir.z, vec4(0.0));
 			uvec4 on = uvec4(greaterThanEqual(h * h, a * (x * x + y * y + z * z - r * r)));
 #endif
-			uint lo = uint(clamp(i0 - 4 * g, 0, 4)), hi = uint(clamp(i1 - 4 * g, 0, 4));
-			uint near = (on.x | (on.y * 2u) | (on.z * 4u) | (on.w * 8u)) & ((1u << hi) - 1u) & ~((1u << lo) - 1u);
-			// One intersection per set bit, at most four. The count is invariant
-			// across the loop, even when neighbouring rays leave on the floor.
-			for (int k = int(bitCount(near)); k > 0; k--) {
-				int i = 4 * g + int(findLSB(near));
-				near &= near - 1u;
+			// Test the four slots of the same group in lockstep. Only the valid
+			// candidates fetch the body and do the exact intersection.
+			for (int k = 0; k < 4; k++) {
+				int i = 4 * g + k;
+				if (i < i0 || i >= i1 || on[k] == 0u) continue;
 				vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
 				int kind = int(r0.w + 0.5);
 				float t;
@@ -239,13 +237,25 @@ LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, floa
 #endif
 			return s;
 		}
-		if (met == 2) lensed = false;
+		if (met == 2) {
+			lensed = false;
+			near = false;
+		}
 	}
 	float way = 0.0;
 	if (lensed) {
 		if (w.z > 0.5) sheet = -sheet;
 		geo_exit_at(en, t, b, w.x, pos, dir);
 		way = w.y;
+	} else if (near) {
+		// Continue the exit point across the silhouette. At a tangent it
+		// is the closest point on the line. In front of it the meshes
+		// already give a full-resolution image, even across the rim.
+		float along = -dot(pos, dir);
+		if (pos.z + along * dir.z >= -g_lift) {
+			pos += along * dir;
+			way = along;
+		} else near = false;
 	}
 	return lens_trace(pos, dir, sheet, way, lensed || near);
 }
