@@ -91,7 +91,7 @@ var beam := false               # the pointing geodesics drawn (_beam; the menu'
 
 ## One hand.
 class Hand:
-	var grip: XRController3D           # the controller at its grip pose
+	var input: Controls.Hand          # the grip, aim and buttons sampled for this frame
 	# where the hand is in the curved space (l, n) and its velocity U: what it pushes the toys with;
 	# held is its own tracker (kinematic)
 	var ball := BallWorld.Ball.new()
@@ -108,7 +108,6 @@ class Hand:
 	var glide := false                 # a caught toy sliding in: off goes to snug
 	var snug := Vector3.ZERO
 	# pulling (this file's top)
-	var aim: XRController3D            # the controller at its aim pose: where it points
 	var room: Array = []               # the room's axes at the hand: x, y (up), z
 	var moves: Array = []              # its recent grip poses in the room [t, origin, basis]: a flick
 	var aimed: BallWorld.Body          # the toy it points at, or null
@@ -167,14 +166,12 @@ func _init(p_space: WormholeSpace, p_world: BallWorld) -> void:
 	world = p_world
 
 
-## A hand at a controller's grip pose, pointing along its aim pose (aim; null: along the grip's
-## -z). Main adds the left one first.
-func add(grip: XRController3D, aim: XRController3D = null) -> void:
+## Main adds the left controller's hand first.
+func add(tracker: StringName) -> void:
 	var h := Hand.new()
-	h.grip = grip
-	h.aim = aim
+	h.input = Controls.Hand.new()
 	h.ball.radius = RADIUS
-	h.ball.held = grip.tracker
+	h.ball.held = tracker
 	list.append(h)
 
 
@@ -183,14 +180,15 @@ func add(grip: XRController3D, aim: XRController3D = null) -> void:
 ## hp: the head's point (l, n) and the play space's axes [x, up, z] there; head: its pose in the
 ## room. Not active (the speed check, no tracking yet, no toys): the hands are not drawn and do
 ## nothing.
-func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: bool, new_cube: bool) -> void:
+func update(delta: float, hp: Array, head: Transform3D, controls: Controls, active: bool, new_ball: bool, new_cube: bool) -> void:
 	clock += delta
 	frames += 1
 	for i in list.size():
 		var h := list[i]
-		var c := h.grip
-		if c == null:
+		if h.input == null:
 			continue                       # placed by its maker and only drawn (tests/emu_dump.gd)
+		h.input = controls.hands[i]
+		var c := h.input
 		h.on = false
 		if not active:
 			_hold_still(h)
@@ -199,7 +197,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 			h.locked = false
 			h.beam_pts = PackedVector4Array()
 			continue
-		var tracked := c.get_has_tracking_data()
+		var tracked := c.tracked
 		if tracked and not h.tracked:
 			# back from a gap in tracking: the places before it are no motion
 			h.hist.clear()
@@ -207,7 +205,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 			h.moves.clear()
 		h.tracked = tracked
 		if tracked:
-			var xf := c.transform
+			var xf := c.grip
 			var off := xf.origin - head.origin
 			var at := hp
 			if off.length() > 1e-6:
@@ -229,7 +227,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 		else:
 			_hold_still(h)
 		# the grip, with a gap between grabbing and letting go
-		var g := c.get_float(&"grip")
+		var g := c.squeeze
 		var was := h.closed
 		h.closed = g > GRIP_OFF if was else g > GRIP_ON
 		if h.closed and not was and h.on:
@@ -239,7 +237,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 			elif h.aimed and h.pull == null:
 				h.locked = true
 				h.locked_at = clock
-				c.trigger_haptic_pulse(&"haptic", 0.0, 0.35, 0.04, 0.0)
+				h.input.pulse(0.35, 0.04)
 				print("pull: %s hand locks on a %s %.2f m away" % [_name(i), _kind(h.aimed), h.aim_s])
 		elif was and not h.closed:
 			_release(i)
@@ -250,7 +248,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 			_new_toy(i, i == 0)
 		var ready := h.held != null or (h.on and _nearest(h) != null)
 		if ready and not h.ready and h.held == null:
-			c.trigger_haptic_pulse(&"haptic", 0.0, 0.15, 0.02, 0.0)    # a tick: within reach
+			h.input.pulse(0.15, 0.02)    # a tick: within reach
 		h.ready = ready
 
 
@@ -258,7 +256,7 @@ func update(delta: float, hp: Array, head: Transform3D, active: bool, new_ball: 
 func balls() -> Array[BallWorld.Ball]:
 	var out: Array[BallWorld.Ball] = []
 	for h in list:
-		if h.on and h.grip:
+		if h.on and h.input:
 			out.append(h.ball)
 	return out
 
@@ -362,7 +360,7 @@ func _take(i: int, toy: BallWorld.Body) -> void:
 		h.rel = []
 		for A: Vector4 in (toy as BallWorld.Cube).F:
 			h.rel.append(BallWorld.to_body(at[2], A))
-	h.grip.trigger_haptic_pulse(&"haptic", 0.0, 0.6, 0.06, 0.0)
+	h.input.pulse(0.6, 0.06)
 	print("%s: %s hand takes a %s (%.2f m from the hand)" % ["catch" if caught else "grab", _name(i), _kind(toy), D.length()])
 
 
@@ -577,7 +575,7 @@ func _aim(h: Hand) -> void:
 					best_tan = AB / sqrt(len2)
 					best_chord = false
 	if best and best != h.aimed:
-		h.grip.trigger_haptic_pulse(&"haptic", 0.0, 0.1, 0.015, 0.0)
+		h.input.pulse(0.1, 0.015)
 	h.aimed = best
 	h.aim_room = d
 	h.aim_s = best_s
@@ -589,8 +587,8 @@ func _aim(h: Hand) -> void:
 ## Where hand h points: [the room's direction, the hand as a point of R^4, the direction there as a
 ## vector of R^4, and as a tangent vector]: its aim pose's -z (else its grip pose's).
 func _pointing(h: Hand) -> Array:
-	var a: XRController3D = h.aim if h.aim and h.aim.get_has_tracking_data() else h.grip
-	var d := -a.transform.basis.z.normalized()
+	var a := h.input.aim if h.input.pointed else h.input.grip
+	var d := -a.basis.z.normalized()
 	var D := WormholeSpace.combine(h.room, d)
 	return [d, space.embed(h.ball.l, h.ball.n), space.embed_vector(h.ball.l, h.ball.n, D), D]
 
@@ -766,7 +764,7 @@ func _launch(i: int) -> void:
 	if toy is BallWorld.Cube:
 		(toy as BallWorld.Cube).w = Vector3.ZERO
 	h.pull = p
-	h.grip.trigger_haptic_pulse(&"haptic", 0.0, 0.8, 0.05, 0.0)
+	h.input.pulse(0.8, 0.05)
 	print("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
 			_where(toy.l, toy.n), p.cands.size()])
 

@@ -100,6 +100,9 @@ if want desktop; then
 	render desktop --resolution 960x1080 -s res://tests/desktop_sphere.gd -- "$OUT/dsk"
 	render desktop --resolution 1280x720 -s res://tests/multiview_sphere.gd -- "$OUT/sph"
 fi
+if want headset; then
+	render headset --resolution 640x360 --fixed-fps 60 -s res://tests/scene_eyes.gd
+fi
 # balls and turned cubes (the toys' kinds; multiview_hmd.gd's PLACES), and the hands' beams, drawn
 # by the app against Godot's own where light goes straight (lens: the rest, left out); a case a run
 for c in 0 1; do

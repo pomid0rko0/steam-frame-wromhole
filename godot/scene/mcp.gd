@@ -1,0 +1,300 @@
+extends Node
+## A loopback-only MCP server for the running XR scene. Record after Main has advanced
+## and the menu has followed the head. Publish only after the actual views of that draw
+## are known. Replaying a range never writes it back into the ring. A step branches from
+## the viewed frame and runs the normal simulation with the supplied controller inputs.
+
+const Peer := preload("res://scene/peer.gd")
+const Frame := preload("res://scene/frame.gd")
+const ControlSession := preload("res://scene/control.gd")
+const Tools := preload("res://scene/tools.gd")
+const Views := preload("res://scene/views.gd")
+const Eyes := preload("res://scene/eyes.gd")
+const Log := preload("res://scene/log.gd")
+const CAPACITY := 8192
+const IDLE_MS := 120000
+var server := TCPServer.new()
+var clients: Array[Peer] = []
+var tools := Tools.list()
+var views := Views.new()
+var eyes := Eyes.new()
+var logbook := Log.new()
+var main: Main
+var build: String
+var port: int
+var history: Array[Frame] = []
+var last := 0
+var current: Frame
+var control: ControlSession
+var controller: Peer
+var job := {}
+var _draw: Frame
+var _store := false
+var _shot: Peer
+var _width := 0
+var _requested := 0
+var _dt := 0.0
+
+
+func _init(m: Main, version: String, listen_port := 47653) -> void:
+	main = m
+	build = version
+	port = listen_port
+	process_priority = -1   # accept a change of input before Main runs this frame
+	OS.add_logger(logbook)
+
+
+func _ready() -> void:
+	if server.listen(port, "127.0.0.1") != OK:
+		push_warning("Scene MCP: loopback port unavailable")
+		queue_free()
+		return
+	history.resize(CAPACITY)
+	views.xr = main.xr
+	views.foveation = main.foveation
+	XRServer.add_interface(views)
+	var compositor := main.camera.compositor
+	compositor.compositor_effects = compositor.compositor_effects + [eyes]
+	RenderingServer.frame_pre_draw.connect(_before_draw)
+	RenderingServer.frame_post_draw.connect(_drawn)
+	print("Scene MCP: ", build, " on loopback port ", server.get_local_port())
+
+
+func _exit_tree() -> void:
+	OS.remove_logger(logbook)
+	if not server.is_listening():
+		return
+	server.stop()
+	for c in clients:
+		c.close()
+	RenderingServer.frame_pre_draw.disconnect(_before_draw)
+	RenderingServer.frame_post_draw.disconnect(_drawn)
+	XRServer.remove_interface(views)
+	eyes.release()
+
+
+func _process(delta: float) -> void:
+	_dt = delta
+	if server.is_connection_available():
+		var socket := server.take_connection()
+		if clients.size() < 8:
+			clients.append(Peer.new(socket))
+		else:
+			socket.disconnect_from_host()
+	for i in range(clients.size() - 1, -1, -1):
+		var c := clients[i]
+		if not c.poll(build, tools, _call):
+			if c == controller:
+				_release()
+			if c == _shot:
+				_shot = null
+			c.close()
+			clients.remove_at(i)
+	var now := Time.get_ticks_msec()
+	if controller and now - controller.last_ms > IDLE_MS:
+		if not job.is_empty():
+			controller.fail("No frames drawn for two minutes")
+		_release()
+	if _shot and now - _requested > 10000:
+		_shot.fail("No stereo image within 10 seconds")
+		_shot = null
+
+
+func _play(_delta: float) -> void:
+	main.camera.transform = control.head
+	if job.is_empty():
+		return
+	var a: Dictionary = job.args
+	if job.step:
+		# A command advances simulation time. A slow draw or a different display must
+		# not turn the same hand trajectory into a different throw.
+		_dt = a.get("seconds_per_frame", BallWorld.DT)
+		control.step(job.start, a, float(job.index) / job.end, _dt)
+	else:
+		control.show(_frame(job.index), a.get("changes", {}))
+
+
+func _before_draw() -> void:
+	if main.bench.running or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
+		return
+	_store = not control or job.get("step", false)
+	if _store:
+		_draw = Frame.new(main, last + 1, current.number if current else 0, _dt, current.state if current else {})
+	elif not job.is_empty() or (_shot and _width >= 0):
+		var f := current if job.is_empty() else _frame(job.index)
+		_draw = Frame.new(main, f.number, f.parent, f.dt, f.state)
+		_draw.us = f.us
+	if _shot and _width >= 0:
+		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
+		_width = -1
+	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, control.left if control else null,
+			control.centres if control else []))
+
+
+func _drawn() -> void:
+	if eyes.enabled:
+		eyes.enabled = false
+	if not _draw:
+		return
+	var f := _draw
+	_draw = null
+	if f.eyes.size() != 2:
+		if not job.is_empty():
+			controller.fail("No stereo views")
+			_release()
+		return
+	current = f
+	if _store:
+		last = f.number
+		history[last % CAPACITY] = f
+	if not job.is_empty():
+		controller.last_ms = Time.get_ticks_msec()
+		if job.index == job.end:
+			var result := _state(f)
+			result.first = job.first
+			controller.answer(result)
+			job = {}
+		else:
+			job.index += 1
+
+
+func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> void:
+	if _shot != peer or _requested != token:
+		return
+	_shot = null
+	if error != "" or not f or f.eyes.size() != 2:
+		peer.fail(error if error != "" else "Missing poses for the captured pair")
+		return
+	peer.answer(_state(f), pair)
+
+
+func _release() -> void:
+	current = control.original
+	main.drive = main.live_frame
+	control.release()
+	control = null
+	controller = null
+	job = {}
+
+
+func _first() -> int:
+	return maxi(1, last - CAPACITY + 1)
+
+
+func _frame(n: int) -> Frame:
+	return history[n % CAPACITY] if n >= _first() and n <= last else null
+
+
+func _state(f: Frame) -> Dictionary:
+	var data := f.describe()
+	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
+		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
+	return data
+
+
+func _call(c: Peer, tool: String, args: Dictionary) -> void:
+	if tool == "tree":
+		var path: String = args.get("path", ".")
+		var n := main.get_node_or_null(NodePath(path)) if not (":" in path or ".." in path or path.begins_with("/")) else null
+		if n and (n == main or main.is_ancestor_of(n)):
+			c.answer(_node(n, int(args.get("depth", 2)), true))
+		else:
+			c.fail("Unknown path under Main")
+		return
+	if tool == "logs" and not args.has("frame"):
+		c.answer({"lines": logbook.recent(int(args.get("limit", 40)), 0, 0)})
+		return
+	if not current or main.bench.running:
+		c.fail("Waiting for a tracked stereo scene or the end of the benchmark")
+		return
+	var f := _frame(int(args.frame)) if args.has("frame") else current
+	if not f:
+		c.fail("Frame outside history [%d, %d]" % [_first(), last])
+		return
+	match tool:
+		"state":
+			c.answer(_state(f))
+		"logs":
+			c.answer({"lines": logbook.recent(int(args.get("limit", 40)), f.us, int(args.get("radius_ms", 1000)) * 1000)})
+		"history":
+			var end := int(args.get("last", last))
+			var first := int(args.get("first", maxi(_first(), end - 299)))
+			if not _frame(first) or not _frame(end) or first > end:
+				c.fail("Invalid range in [%d, %d]" % [_first(), last])
+				return
+			var n := mini(int(args.get("samples", 20)), end - first + 1)
+			var rows := []
+			for i in n:
+				var at := end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))
+				rows.append(_frame(at).sample(args.get("object", "")))
+			c.answer({"oldest": _first(), "latest": last, "samples": rows})
+		"eyes":
+			if _shot:
+				c.fail("A stereo capture is already in progress")
+				return
+			_shot = c
+			_width = int(args.get("width", 640))
+			_requested = Time.get_ticks_msec()
+		"take_control":
+			if controller:
+				c.fail("Scene already controlled")
+			else:
+				controller = c
+				control = ControlSession.new(main, current)
+				main.drive = _play
+				c.answer(_state(current))
+		_:
+			if c != controller:
+				c.fail("This connection needs take_control first. Only with permission and nobody wearing the headset.")
+			elif tool == "release":
+				_release()
+				c.answer({"released": true, "restored": current.number})
+			else:
+				_start(c, tool, args)
+
+
+func _start(c: Peer, tool: String, args: Dictionary) -> void:
+	var changes: Dictionary = args.get("changes", {})
+	var color: Dictionary = changes.get("color", {})
+	if tool == "step":
+		if not color.is_empty() and not current.body(color.object):
+			c.fail("Unknown object in current frame")
+			return
+		Frame.configure(main, changes)
+		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1, "end": int(args.get("frames", 1))}
+		return
+	var first := int(args.first)
+	var end := int(args.get("last", first))
+	if not _frame(first) or not _frame(end) or first > end:
+		c.fail("Invalid range in [%d, %d]" % [_first(), last])
+		return
+	for i in range(first, end + 1):
+		var f := _frame(i)
+		if i > first and f.parent != i - 1:
+			c.fail("Range crosses a branch at frame %d" % i)
+			return
+		if not color.is_empty() and not f.body(color.object):
+			c.fail("Object absent at frame %d" % i)
+			return
+	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
+
+
+func _node(n: Node, depth: int, details: bool) -> Dictionary:
+	var d := {"path": str(main.get_path_to(n)), "class": n.get_class(), "children": n.get_child_count()}
+	if n.get_script():
+		d.script = n.get_script().resource_path
+	if n is Node3D:
+		d.visible = n.is_visible_in_tree()
+		d.transform = Frame.transform(n.transform)
+	if details:
+		d.properties = {}
+		for p in n.get_property_list():
+			if p.usage & (PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_SCRIPT_VARIABLE) and p.type in [
+					TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME, TYPE_VECTOR2,
+					TYPE_VECTOR3, TYPE_VECTOR2I, TYPE_VECTOR4, TYPE_COLOR]:
+				d.properties[p.name] = str(n.get(p.name)).left(256)
+	if depth > 0:
+		d.nodes = []
+		for child in n.get_children():
+			d.nodes.append(_node(child, depth - 1, false))
+	return d

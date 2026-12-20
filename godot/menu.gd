@@ -741,7 +741,11 @@ func _set_text(s: String) -> void:
 
 
 func _update_strip() -> void:
-	strip_label.text = _compose_line()
+	display_line(_compose_line())
+
+
+func display_line(s: String) -> void:
+	strip_label.text = s
 	var size := _font().get_multiline_string_size(strip_label.text, HORIZONTAL_ALIGNMENT_CENTER,
 			strip_label.width, FONT_STRIP) * PIXEL
 	(strip_plate.mesh as QuadMesh).size = size + Vector2(2.0 * GAP, GAP)

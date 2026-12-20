@@ -1,0 +1,6 @@
+# The running game on the Frame, for this project only. An offline headset is OK.
+[mcp_servers.wormhole]
+command = "./tools/frame.sh"
+args = ["mcp"]
+startup_readiness = "catalog"
+tool_timeout_sec = 180
