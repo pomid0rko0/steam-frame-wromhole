@@ -19,9 +19,9 @@ extends Node3D
 ##   meets out in a flat universe: the bodies out there again (the lens list, lens_body), every
 ##   image of them (shaders/floor.gdshaderinc).
 ## A body costs its vertices and one cheap shading per pixel it covers where it is seen straight or
-## in the zone. Through the lens the ray is tested against four bounding spheres at once, then
-## against the shape of each candidate. Each view's own eye is worked out in the shaders from the head
-## this gets each frame (set_head) and the view's matrices.
+## in the zone. Through the lens the shader checks four bounding spheres at once and intersects
+## the ray with each candidate's shape. Each view's own eye is worked out in the shaders from the
+## head this gets each frame (set_head) and the view's matrices.
 ##
 ## What it draws: the physics' balls and cubes, the hands' balls (set_objects), the hands' pointing
 ## beams (set_beam), the scene's static objects (scene.json), the gravity view's floor and arrows
@@ -365,10 +365,12 @@ var _beam_on: Array[bool] = [false, false]
 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
-func materials(include_zone := true) -> Array[ShaderMaterial]:
+func materials(include_cylinder := true) -> Array[ShaderMaterial]:
 	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
-	if include_zone:
+	if include_cylinder:
 		out.append_array(zone_mats)
+	else:
+		out.append_array(zone_mats.slice(0, ZONE_LODS.size()))
 	out.append(tail_mat)
 	out.append_array(beam_mats)
 	out.append_array(floor_mats)
@@ -497,7 +499,7 @@ func _space_params(m: ShaderMaterial) -> void:
 ## space's axes) and its place in the room; the shaders put each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 	var f := PackedVector4Array(hf)
-	# ZONE takes the eye and axes straight from the IMAGES pass.
+	# Only the cylinder programs take the eye and axes straight from IMAGES.
 	for m in materials(false):
 		var k := beam_mats.find(m)
 		if k >= 0 and not beams[k].visible:

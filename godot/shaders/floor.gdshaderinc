@@ -17,6 +17,7 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/lens_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
+#define LENS_PLANE_CULL
 #include "res://shaders/lens.gdshaderinc"
 
 varying flat float v_el;
