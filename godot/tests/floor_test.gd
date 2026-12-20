@@ -677,6 +677,7 @@ func _odd_lifts() -> void:
 				sp.set_length(cyl)
 				var worst := 0.0
 				var head := INF
+				var clearance := INF
 				var under := INF
 				var lost := false
 				var v := Viewer.new(sp)
@@ -703,9 +704,14 @@ func _odd_lifts() -> void:
 						lost = true
 					else:
 						under = minf(under, sp.height(b.l, b.n))
+						var c := b as BallWorld.Cube
+						# H alone is only a lower bound. On a tube 1 mm above
+						# the cut an entire ball can fit at H = 1 mm.
+						var gap := _lowest_corner(toys.world, c) if c else _to_floor_chord(b.l, b.n) - (b as BallWorld.Ball).radius
+						clearance = minf(clearance, gap)
 				U.check("lift %+.3f, cylinder %d m, where the floor changes its kind: walks keep to the floor, the toys over it" % [base + d, roundi(cyl)],
-						not lost and worst < 1e-4 and head >= Viewer.HEAD_CLEAR - 1e-5 and under > 0.02,
-						"the feet within %s m of the floor, the head %.4f m over it at the least, the lowest toy's centre %.3f m" % [_e(worst), head, under])
+						not lost and worst < 1e-4 and head >= Viewer.HEAD_CLEAR - 1e-5 and under >= 0.0 and clearance >= -1e-3,
+						"the feet within %s m of the floor, the head %.4f m over it at the least, the lowest toy's centre %.3f m, clearance %.6f m" % [_e(worst), head, under, clearance])
 
 
 ## x as "1.5e-5"

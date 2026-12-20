@@ -318,6 +318,27 @@ func _ball_floor(b: Ball) -> Vector4:
 	return g * ((b.radius - dist) / g.length_squared())
 
 
+## Set a body down on a new surface before the first simulation step.
+## Use the same contacts as a moving body, without an impact impulse.
+func settle(b: Body) -> void:
+	var c := b as Cube
+	for _it in ITERATIONS:
+		if c:
+			var contacts: Array[Contact] = []
+			_floor_contacts(c, box4(c), "", contacts)
+			if contacts.is_empty():
+				return
+			var contact: Contact = _deepest(contacts)[0]
+			if contact.pen < 1e-6:
+				return
+			_move(c, contact.da[0], contact.pen)
+		else:
+			var offset := _ball_floor(b)
+			if offset.length() < 1e-6:
+				return
+			_move(b, offset, offset.length())
+
+
 ## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
 ## before: [l, n, U, still] before this step's motion.
 func _floor(b: Ball, before: Array) -> void:
@@ -738,46 +759,48 @@ func _wake(c: Cube, b: Body) -> void:
 		c.still = 0.0
 
 
-## Corners below the floor (box: box4's). With the cube out in a flat universe over a flat floor,
-## their heights are the centre's and the gradient's part along each, H + grad H . r: the chart z
-## of the box's corner, exact. Where the floor bends under it (the cube in or at the curved zone,
-## with the floor running through the zone), a corner is where the space cuts the box's edge along
-## E4, the space's normal at the centre: from the box's corner in the tangent hyperplane, C + r,
-## along E4 to the space (off_surface, three steps), its height R^4's z there; it is pushed along
-## the height's gradient there, to first order from the centre's (WormholeSpace.height_hess).
+## The actual corner is C + arm + t*N, where N is the fourth box axis.
+## Slide along N to the surface. For a displacement d of the centre its
+## parallel-transported arm changes only along N: the corner's displacement
+## is d + t*dN plus the multiple of N which keeps it tangent at the corner.
+## Thus its height gradient comes from projecting vertical along N, then
+## applying I + t*dN. The principal rates of N are 1/R on the arc (zero
+## elsewhere) and -w'/r on the angular sphere.
 func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
+	var a := c.half
 	var H := space.height(c.l, c.n)
-	var a: float = c.half
-	var bent := space.floor_in_zone() and absf(c.l) < space.L + 1.8 * a
-	if H > 1.8 * a + (1.5 * a * a / minf(space.fillet, space.rho0) if bent else 0.0):
+	if H >= 2.0 * a:            # the circumscribed 4-ball misses the plane
 		return
-	var g4 := space.height_grad(c.l, c.n)
-	if bent:
-		var E4: Vector4 = box[4]
-		for s: Vector3 in CORNERS:
-			var P: Vector4 = box[0] + a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
-			var t := 0.0
-			for _it in 3:
-				t -= space.off_surface(P + t * E4)
-			var gc := g4 + space.height_hess(c.l, c.n, from_body(c.F, a * s))
-			var gl := gc.length()
-			if gl < 1e-6:
-				continue
-			var pen := -(P.z + t * E4.z + space.lift) / gl
-			if pen > 0.0:
-				contacts.append(_contact(c, a * s, gc / gl, null, Vector3.ZERO, Vector4.ZERO, pen,
-						FRICTION_CUBE, RESTITUTION_CUBE, group))
-		return
-	var gl := g4.length()
-	var gb := to_body(c.F, g4)
-	var dirs := []
+	var N: Vector4 = box[4]
+	var up := space.height_grad(c.l, c.n)
+	var k := -space.dw(c.l) / space.r(c.l)
+	var kl := 1.0 / space.fillet if space.Lc < absf(c.l) and absf(c.l) < space.L else 0.0
 	for s: Vector3 in CORNERS:
-		var pen := -(H + gb.dot(a * s)) / gl
-		if pen > 0.0:
-			if dirs.is_empty():
-				dirs = _directions(c, g4 / gl)      # shared by all corners
-			contacts.append(_contact(c, a * s, g4 / gl, null, Vector3.ZERO, Vector4.ZERO, pen,
-					FRICTION_CUBE, RESTITUTION_CUBE, group, dirs))
+		var arm: Vector4 = a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
+		var height := H + arm.z
+		if height >= absf(N.z) * a:
+			continue
+		var g := up
+		if N.z != 0.0:
+			var P: Vector4 = box[0] + arm
+			var t := 0.0
+			for _it in 5:
+				var off := space.off_surface(P + t * N)
+				t -= off
+				if absf(off) < 1e-6:
+					break
+			height += N.z * t
+			if height >= 0.0:
+				continue
+			var q := space.point_of(P + t * N)
+			var M := space.normal4(q[0], q[1])
+			g -= space.project(c.l, c.n, M) * (N.z / N.dot(M))
+			var angular := 1.0 + t * k
+			g *= Vector4(1.0 + t * kl, angular, angular, angular)
+		var gl := g.length()
+		if gl > 0.0:
+			contacts.append(_contact(c, a * s, g / gl, null, Vector3.ZERO, Vector4.ZERO, -height / gl,
+					FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 
 ## The static objects of the flat universes and the world's wall (round the throat's centre), in

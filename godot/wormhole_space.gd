@@ -615,7 +615,9 @@ func floor_frame(side: float, l: float, n: Vector3) -> Array:
 	var d := xy / p if p > 0.0 else Vector2.RIGHT
 	var g := Vector2(dr(l) * n.z, p)
 	if g == Vector2.ZERO:
-		g = Vector2(side * n.z, 0.0)
+		# At a tangency only one principal direction has increasing
+		# height: round the bottom of the tube or out over its top.
+		g = Vector2(side * maxf(n.z, 0.0), maxf(-n.z, 0.0))
 	g = g.normalized()
 	var along := Vector4(1, 0, 0, 0)
 	var mer := Vector4(0.0, -side * n.z * d.x, -n.z * d.y, p)
@@ -639,7 +641,7 @@ func _cut_l(p: float, u: float, z: float) -> float:
 		return best
 	var d2 := (outer - p) * (outer - p) + (h - u) * (h - u)
 	var low := maxf(absf(z), r(0.0))
-	var inner := minf(u, Lc) if absf(z) < r(0.0) else l_of_r(low)
+	var inner := minf(u, Lc) if absf(z) <= r(0.0) else l_of_r(low)
 	var q0 := sqrt(maxf(low * low - z2, 0.0))
 	var dw0 := w(inner) - u
 	var d0 := (q0 - p) * (q0 - p) + dw0 * dw0

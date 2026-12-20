@@ -135,7 +135,9 @@ func _above(side: float, pos: Vector2, height: float) -> Array:
 
 func ball_on_floor(side: float, pos: Vector2, radius: float, color: Color) -> BallWorld.Ball:
 	var p := _above(side, pos, radius)
-	return world.add(p[0], p[1], Vector4.ZERO, radius, color)
+	var b := world.add(p[0], p[1], Vector4.ZERO, radius, color)
+	world.settle(b)
+	return b
 
 
 func cube_on_floor(side: float, pos: Vector2, half: float, yaw: float, color: Color) -> BallWorld.Cube:
@@ -143,7 +145,9 @@ func cube_on_floor(side: float, pos: Vector2, half: float, yaw: float, color: Co
 	var x: Vector4 = p[2][0]
 	var y: Vector4 = p[2][1]
 	var axes := [cos(yaw) * x + sin(yaw) * y, -sin(yaw) * x + cos(yaw) * y, p[2][2]]
-	return world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, color)
+	var c := world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, color)
+	world.settle(c)
+	return c
 
 
 ## The balls and cubes (those in lit, Hands.lit, glowing), the hands' balls (hands: [centre, colour
