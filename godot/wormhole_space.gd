@@ -296,7 +296,11 @@ class RayFloor:
 
 	func _init(sp: WormholeSpace, n: Vector3, e: Vector3, b: float) -> void:
 		space = sp
-		var A := sqrt(n.z * n.z + e.z * e.z)
+		# Normalise the vertical in the ray frame. In a vertical plane
+		# A is exactly one, also when the float32 axes are a bit long.
+		var a2 := n.z * n.z + e.z * e.z
+		var m := n.x * e.y - n.y * e.x
+		var A := sqrt(a2 / (a2 + m * m))
 		phi = atan2(e.z, n.z)
 		d = -sp.lift / A if A > 0.0 else -INF
 		if b >= absf(d) or absf(d) >= sp.Rout:
