@@ -313,6 +313,10 @@ vec4 zone_path_see(sampler2DArray tab, int row0, int layer, float el, vec3 en, f
 	// what geo_see_to takes at once: the segment, the line on the cylinder unrolled
 	float side = el < 0.0 ? -1.0 : 1.0;
 	float le = abs(el), lp = side * pl;
+#ifdef ZONE_CYLINDER
+	// SIZES checked both eyes and every node before LISTS chose this program.
+	return geo_see_unrolled(side, le, lp, g_prof.x, en, tt, target, geo_sincos(target), len, arrive);
+#else
 	float re = le < g_prof.z ? g_prof.x : geo_r(le);
 	if (j == 0 && le >= g_prof.w && lp >= g_prof.w && geo_see_segment(side, re, en, geo_r(lp), pn, dir, len, arrive)) return dir;
 	vec2 scd = geo_sincos(target);
@@ -348,4 +352,5 @@ vec4 zone_path_see(sampler2DArray tab, int row0, int layer, float el, vec3 en, f
 	vec2 dd = geo_drdw(pl);
 	arrive = vec4(dls * dd.x * pn + bp * (scd.y * tt - scd.x * en), dls * dd.y);
 	return vec4(side * cs.x, cs.y * tt);
+#endif
 }

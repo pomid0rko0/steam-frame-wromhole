@@ -127,6 +127,14 @@ layout(set = 1, binding = 5, std430) buffer Cmd4 { uint v[]; } cmd4;
 layout(set = 1, binding = 6, std430) buffer Cmd5 { uint v[]; } cmd5;
 layout(set = 1, binding = 7, std430) buffer Cmd6 { uint v[]; } cmd6;
 layout(set = 1, binding = 8, std430) buffer Cmd7 { uint v[]; } cmd7;
+layout(set = 1, binding = 9, std430) buffer Cyl0 { uint v[]; } cyl0;
+layout(set = 1, binding = 10, std430) buffer Cyl1 { uint v[]; } cyl1;
+layout(set = 1, binding = 11, std430) buffer Cyl2 { uint v[]; } cyl2;
+layout(set = 1, binding = 12, std430) buffer Cyl3 { uint v[]; } cyl3;
+layout(set = 1, binding = 13, std430) buffer Cyl4 { uint v[]; } cyl4;
+layout(set = 1, binding = 14, std430) buffer Cyl5 { uint v[]; } cyl5;
+layout(set = 1, binding = 15, std430) buffer Cyl6 { uint v[]; } cyl6;
+layout(set = 1, binding = 16, std430) buffer Cyl7 { uint v[]; } cyl7;
 #endif
 
 #define g_prof zp.prof
@@ -532,7 +540,8 @@ vec4 zs_planes(vec4 clip) {
 uint zs_outside(int col, int s, int j, int z, float el, vec4 ex, vec4 ey, vec4 ez) {
 	int last = imageSize(out_img).y - 1 - 2 * s;
 	vec4 bound = imageLoad(out_img, ivec3(2 * col, last, z));
-	if (max(abs(el), max(bound.x, bound.z)) >= g_prof.z - 1e-4) return 0u;
+	// Bit 4 asks for the general geodesic. Keep this column in that case.
+	if (!(max(abs(el), max(bound.x, bound.z)) < g_prof.z - 1e-4)) return 16u;
 	vec2 centre = 0.5 * (bound.zw - bound.xy), half_size = 0.5 * (bound.zw + bound.xy);
 	vec3 t = imageLoad(out_img, ivec3(2 * col + 1, last, z)).xyz;
 	vec3 axis = vec3(ex.x, ey.x, ez.x), along = vec3(dot(t, ex.yzw), dot(t, ey.yzw), dot(t, ez.yzw));
@@ -586,9 +595,14 @@ void main() {
 	// Include both boundary columns, which also belong to the neighbouring pieces.
 	if (tid < ZS_PIECES) {
 		int width = int(pc.grid.x) / ZS_PIECES;
-		uint outside_all = 15u;
-		for (int c = 0; c <= width; c++) outside_all &= s_planes[tid * width + c];
+		uint outside_all = 15u, any_plane = 0u;
+		for (int c = 0; c <= width; c++) {
+			uint planes = s_planes[tid * width + c];
+			outside_all &= planes;
+			any_plane |= planes;
+		}
 		s_keep[tid] = outside_all == 0u ? 1u << tid : 0u;
+		if ((any_plane & 16u) != 0u) s_keep[tid] |= 1u << ZS_PIECES;
 	}
 	if (tid < 9) {
 		// the column's farthest two points
@@ -714,9 +728,13 @@ void main() {
 const int ZS_LIST_BODIES = 8;
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared uint s_n[8];
+// Route every list to the same program for both eyes. Any visible mesh
+// outside the cylinder restores the general path for the whole draw.
+shared uint s_general;
 void main() {
 	int tid = int(gl_LocalInvocationID.x);
 	if (tid < 8) s_n[tid] = 0u;
+	if (tid == 0) s_general = 0u;
 	barrier();
 	int balls = pc.first.x, all = (pc.first.x + pc.first.y) * pc.first.w;
 	int views = int(pc.grid.x + 0.5);
@@ -735,6 +753,8 @@ void main() {
 			}
 		}
 		if (mesh == 0) continue;
+		if ((mask >> ZS_PIECES) != 0u) atomicOr(s_general, 1u);
+		mask &= (1u << ZS_PIECES) - 1u;
 		int list = cube ? 4 + min(mesh, 3) : mesh - 1;
 		// A mesh sampling every Nth column has N times as wide a piece. Keep it when
 		// any of those parts is visible. Its first column stays on the full grid.
@@ -756,14 +776,22 @@ void main() {
 	for (int r = tid; r < 80; r += 256) imageStore(list_img, ivec2(r, ZS_LIST_BODIES), zb.body[r]);
 	barrier();
 	if (tid == 0) {
-		cmd0.v[1] = s_n[0];
-		cmd1.v[1] = s_n[1];
-		cmd2.v[1] = s_n[2];
-		cmd3.v[1] = s_n[3];
-		cmd4.v[1] = s_n[4];
-		cmd5.v[1] = s_n[5];
-		cmd6.v[1] = s_n[6];
-		cmd7.v[1] = s_n[7];
+		cmd0.v[1] = s_general != 0u ? s_n[0] : 0u;
+		cyl0.v[1] = s_general == 0u ? s_n[0] : 0u;
+		cmd1.v[1] = s_general != 0u ? s_n[1] : 0u;
+		cyl1.v[1] = s_general == 0u ? s_n[1] : 0u;
+		cmd2.v[1] = s_general != 0u ? s_n[2] : 0u;
+		cyl2.v[1] = s_general == 0u ? s_n[2] : 0u;
+		cmd3.v[1] = s_general != 0u ? s_n[3] : 0u;
+		cyl3.v[1] = s_general == 0u ? s_n[3] : 0u;
+		cmd4.v[1] = s_general != 0u ? s_n[4] : 0u;
+		cyl4.v[1] = s_general == 0u ? s_n[4] : 0u;
+		cmd5.v[1] = s_general != 0u ? s_n[5] : 0u;
+		cyl5.v[1] = s_general == 0u ? s_n[5] : 0u;
+		cmd6.v[1] = s_general != 0u ? s_n[6] : 0u;
+		cyl6.v[1] = s_general == 0u ? s_n[6] : 0u;
+		cmd7.v[1] = s_general != 0u ? s_n[7] : 0u;
+		cyl7.v[1] = s_general == 0u ? s_n[7] : 0u;
 	}
 }
 #elif defined(LINE_LISTS)

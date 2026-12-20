@@ -2,7 +2,8 @@ extends SceneTree
 ## Run the count-only shaders through both eyes. Two independent histograms must account for
 ## every attempt. A kind absent from the next view must leave no counters behind. Check the
 ## cylinder dispatch, balls obscuring one another and a distant cube, a cube at the end of
-## the cylinder and a view from outside it.
+## the cylinder and a view from outside it. The mesh draw commands must switch programs together
+## for the two eyes, including when the only body at the join is a cube.
 ##   godot --path . --resolution 256x144 -s res://tests/bench_copies_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -10,6 +11,7 @@ var main: Main
 var hmd
 var frames := 0
 var seen: Array[int] = []
+var draws := {}
 var unoccluded := PackedInt32Array()
 var together := PackedInt32Array()
 var separate := Vector3i.ZERO       # ranges, attempts, texels won
@@ -25,7 +27,24 @@ func _initialize() -> void:
 	root.add_child(main)
 
 
+# Count the instances in the indirect commands on the render thread. Request
+# them before the copies, so both readings belong to the same settled pose.
+func _read_meshes(step: int, commands: Array[RID]) -> void:
+	var rd := RenderingServer.get_rendering_device()
+	var n := Vector2i.ZERO
+	for k in commands.size():
+		n[int(k >= ZoneSections.LISTS)] += rd.buffer_get_data(commands[k], 4, 4).decode_u32(0)
+	_save_meshes.call_deferred(step, n)
+
+
+func _save_meshes(step: int, n: Vector2i) -> void:
+	draws[step] = n
+
+
 func _check(p: Dictionary, data: PackedInt32Array) -> void:
+	var n: Vector2i = draws.get(seen.back(), Vector2i.ZERO)
+	var route := int(p.l < main.space.Lc and not p.has("along"))
+	U.check("one mesh program for both views", n[route] > 0 and n[1 - route] == 0, str([seen.back(), n]))
 	for kind in 2:
 		var general := data[7 + 4 * kind]
 		var cylinder := data[15 + 4 * kind]
@@ -98,6 +117,8 @@ func _process(_delta: float) -> bool:
 		if p.has("span"):
 			a.bodies.balls = a.bodies.balls.slice(p.span.x, p.span.y)
 			p.balls = a.bodies.balls.size()
+	elif frames > 4 and b.running and b.angles.copy_frame == 2:
+		RenderingServer.call_on_render_thread(_read_meshes.bind(b.angles.step, main.renderer.zone_sections._cmds))
 	elif frames > 4 and b.running and not b.angles.copies.is_empty():
 		seen.append(b.angles.step)
 		_check(b.angles.plan[b.angles.step], b.angles.copies)

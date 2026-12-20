@@ -301,7 +301,8 @@ func set_lines_shown(on: bool) -> void:
 
 
 ## The zone meshes' draw commands (RenderingServer.multimesh_get_command_buffer_rd_rid: Renderer's
-## ZONE_LODS, in their order), whose instance counts LISTS writes.
+## ZONE_LODS, once for the general program and once for the cylinder). LISTS assigns each list
+## to one program only. Both eyes and all nodes drawn must be inside to use the cylinder.
 func set_commands(cmds: Array[RID]) -> void:
 	_mutex.lock()
 	_cmds = cmds
@@ -458,7 +459,7 @@ func _lists_set() -> bool:
 	_mutex.lock()
 	var cmds := _cmds.duplicate()
 	_mutex.unlock()
-	if cmds.size() != LISTS or cmds.any(func(r: RID) -> bool: return not r.is_valid()):
+	if cmds.size() != 2 * LISTS or cmds.any(func(r: RID) -> bool: return not r.is_valid()):
 		return false
 	var us: Array[RDUniform] = []
 	var u := RDUniform.new()
@@ -466,7 +467,7 @@ func _lists_set() -> bool:
 	u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 	u.add_id(_list)
 	us.append(u)
-	for k in LISTS:
+	for k in cmds.size():
 		var b := RDUniform.new()
 		b.binding = 1 + k
 		b.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER

@@ -224,8 +224,12 @@ void vertex() {
 		vec2 sca = geo_sincos(alpha);
 		vec3 pn = sca.y * en + sca.x * t;
 		// Inside the cylinder the radius is constant and w is l.
+#ifdef ZONE_CYLINDER
+		P = vec4(g_prof.x * pn, pl);
+#else
 		if (abs(pl) < g_prof.z) P = vec4(g_prof.x * pn, pl);
 		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
+#endif
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
@@ -358,6 +362,9 @@ void vertex() {
 #else
 #ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
+#elif defined(ZONE_CYLINDER)
+	// geo_normal with the cylinder's signed-distance gradient.
+	vec4 Np = normalize(vec4(P.xyz / length(P.xyz), 0.0));
 #else
 	vec4 Np = geo_normal(P);
 #endif
