@@ -15,6 +15,12 @@ extends RefCounted
 ## angular velocity w (body coordinates). Contacts are solved in the tangent space at the
 ## cube's centre: corners against the floor, with sliding friction, so a cube slides and stops
 ## instead of rolling; boxes against balls, other cubes and the static objects.
+##
+## The floor (WormholeSpace's top: the points of height 0, bent where it runs through the curved
+## zone) holds a ball where its centre is its radius from it (WormholeSpace.floor_distance: the
+## chord to the nearest point of the cut), and pushes it along that distance's gradient. A cube's corners
+## are held at their own heights, where the space cuts the box's edges (_floor_contacts), each
+## pushed along the gradient at the corner. tests/floor_test.gd drops both on every kind of floor.
 
 const GRAVITY := 9.81
 const DT := 1.0 / 180.0
@@ -223,8 +229,9 @@ func drag(b: Body) -> float:
 ## are) and gravity is r + beta / r^2 times n_z's (docs/gravity.md, r from the throat's centre); others,
 ## RK4 of dynamics_step.
 ## The last element: the lowest b's centre went against its size over the floor (its radius, a
-## cube's half size; at the steps' ends): below 0, the flight went into the floor, which flight
-## lets through and step does not. tests/pull_test.gd compares it with step's flight.
+## cube's half size; at the steps' ends; by its height, which in the curved zone is no more than
+## its way to the floor): below 0, the flight went into the floor, which flight lets through and
+## step does not. tests/pull_test.gd compares it with step's flight.
 func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) -> Array:
 	var k := drag(b)
 	var t := 0.0
@@ -293,17 +300,33 @@ func _chart_gravity(x: Vector3) -> Vector3:
 	return -GRAVITY * (fp * nn.z * nn + f / r * (Vector3(0.0, 0.0, 1.0) - nn.z * nn))
 
 
+## The nearest point on the cut is the first point reached by a growing
+## R^4 ball. The signed chord's derivative is the chord's projection onto the
+## tangent plane of the centre (the foot's own motion is perpendicular).
+func _ball_floor(b: Ball) -> Vector4:
+	var H := space.height(b.l, b.n)
+	if H >= b.radius:
+		return Vector4.ZERO
+	var f := space.to_floor(b.l, b.n)
+	var delta := space.embed(b.l, b.n) - space.embed(f[0], f[1])
+	var dist := signf(H) * delta.length()
+	if dist >= b.radius:
+		return Vector4.ZERO
+	var g := space.project(b.l, b.n, delta / dist) if absf(dist) > 1e-5 else space.height_grad(b.l, b.n)
+	if g.length_squared() < 1e-12:
+		return Vector4.ZERO
+	return g * ((b.radius - dist) / g.length_squared())
+
+
 ## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
 ## before: [l, n, U, still] before this step's motion.
 func _floor(b: Ball, before: Array) -> void:
-	var H := space.height(b.l, b.n)
-	var rad: float = b.radius
 	b.still = 0.0
-	if H >= rad:
+	var push := _ball_floor(b)
+	var out := push.length()
+	if out == 0.0:
 		return
-	var g := space.height_grad(b.l, b.n)
-	var gl := g.length()
-	var N := g / gl
+	var N := push / out
 	var U: Vector4 = b.U
 	var vn := U.dot(N)
 	if vn < 0.0:
@@ -326,7 +349,7 @@ func _floor(b: Ball, before: Array) -> void:
 			return
 		U -= Ut * (minf(stop, speed) / speed)
 	b.U = U
-	_move(b, N, (rad - H) / gl)
+	_move(b, N, out)
 
 
 func _statics(b: Ball) -> void:
@@ -628,6 +651,15 @@ func _contact(a: Cube, ra: Vector3, na: Vector4, b: Body, rb: Vector3, nb: Vecto
 	return ct
 
 
+## One displacement per contact group (the floor under a cube, a pair of bodies).
+static func _deepest(contacts: Array[Contact]) -> Array:
+	var deepest := {}
+	for ct in contacts:
+		if not deepest.has(ct.group) or ct.pen > deepest[ct.group].pen:
+			deepest[ct.group] = ct
+	return deepest.values()
+
+
 ## Contacts of every cube, then sequential impulses on them, then the overlaps are pushed apart.
 func _solve_cubes(hands: Array[Ball]) -> void:
 	var contacts: Array[Contact] = []
@@ -638,7 +670,7 @@ func _solve_cubes(hands: Array[Ball]) -> void:
 		var c := cubes[i]
 		var free: bool = c.held == &""
 		if free and c.still <= SLEEP_TIME:
-			_floor_contacts(c, "f%d" % i, contacts)
+			_floor_contacts(c, boxes[i], "f%d" % i, contacts)
 			_static_contacts(c, "s%d" % i, contacts)
 		for j in balls.size():
 			if (free or balls[j].held == &"") and not (asleep(c) and asleep(balls[j])):
@@ -669,12 +701,7 @@ func _solve_cubes(hands: Array[Ball]) -> void:
 			ct.push(1, jt.x - ct.jt.x)
 			ct.push(2, jt.y - ct.jt.y)
 			ct.jt = jt
-	# overlaps: per group (the floor under one cube, one pair of bodies) the deepest one
-	var deepest := {}
-	for ct in contacts:
-		if not deepest.has(ct.group) or ct.pen > deepest[ct.group].pen:
-			deepest[ct.group] = ct
-	for ct: Contact in deepest.values():
+	for ct: Contact in _deepest(contacts):
 		var depth: float = ct.pen - SLOP
 		var mass_sum := ct.ima + ct.imb
 		if depth <= 0.0 or mass_sum <= 0.0:
@@ -711,14 +738,36 @@ func _wake(c: Cube, b: Body) -> void:
 		c.still = 0.0
 
 
-## Corners below the floor. Heights to first order at the centre: H + grad H . r, which is the
-## chart z of the box corner (exact in the flat universes, where the floor is).
-func _floor_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
+## Corners below the floor (box: box4's). With the cube out in a flat universe over a flat floor,
+## their heights are the centre's and the gradient's part along each, H + grad H . r: the chart z
+## of the box's corner, exact. Where the floor bends under it (the cube in or at the curved zone,
+## with the floor running through the zone), a corner is where the space cuts the box's edge along
+## E4, the space's normal at the centre: from the box's corner in the tangent hyperplane, C + r,
+## along E4 to the space (off_surface, three steps), its height R^4's z there; it is pushed along
+## the height's gradient there, to first order from the centre's (WormholeSpace.height_hess).
+func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
 	var H := space.height(c.l, c.n)
 	var a: float = c.half
-	if H > 1.8 * a:
+	var bent := space.floor_in_zone() and absf(c.l) < space.L + 1.8 * a
+	if H > 1.8 * a + (1.5 * a * a / minf(space.fillet, space.rho0) if bent else 0.0):
 		return
 	var g4 := space.height_grad(c.l, c.n)
+	if bent:
+		var E4: Vector4 = box[4]
+		for s: Vector3 in CORNERS:
+			var P: Vector4 = box[0] + a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
+			var t := 0.0
+			for _it in 3:
+				t -= space.off_surface(P + t * E4)
+			var gc := g4 + space.height_hess(c.l, c.n, from_body(c.F, a * s))
+			var gl := gc.length()
+			if gl < 1e-6:
+				continue
+			var pen := -(P.z + t * E4.z + space.lift) / gl
+			if pen > 0.0:
+				contacts.append(_contact(c, a * s, gc / gl, null, Vector3.ZERO, Vector4.ZERO, pen,
+						FRICTION_CUBE, RESTITUTION_CUBE, group))
+		return
 	var gl := g4.length()
 	var gb := to_body(c.F, g4)
 	var dirs := []

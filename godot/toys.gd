@@ -9,9 +9,8 @@ extends RefCounted
 ## anywhere. A moment after the start a cube and a ball are thrown from chest height: the cube lands
 ## in front of the mouth and slides to a stop, the ball flies up into the mouth, through the throat,
 ## and comes out in universe B, where it lands on the floor. Then a ball is dropped into the throat's
-## top (DROP_AT). The reset (main._turns_and_reset) puts it all back and does it again. Places are in
-## charts (WormholeSpace's top: the floor at z = 0) and keep out of the curved zone and scene.json's
-## objects.
+## top (drop_at). The reset (main._turns_and_reset) puts it all back and does it again. Places are in
+## charts. A resting place follows the cut, including on the cylinder's rim.
 ##
 ## The line of sight from the head at the start (HEAD_HEIGHT over START_POS) through the throat's
 ## centre is a radial geodesic: it goes on in universe B at the same direction n from the centre,
@@ -23,7 +22,7 @@ extends RefCounted
 ## The drop: along the axis over the throat's centre the potential is even in l (docs/gravity.md,
 ## «Сквозь горло»): dropped straight there, a ball falls through the throat into universe B, rises over
 ## B's mouth as high as it fell from, falls back and so on, A and B by turns. That way is unstable
-## across: DROP_AT is 20 cm off it, and the ball, through to B and rising there, tips off the throat's
+## across: the drop is 20 cm off it, and the ball, through to B and rising there, tips off the throat's
 ## top and falls past B's mouth onto B's floor, and the floor's push rolls it away from under the
 ## mouth (tests/physics_test.gd, 7).
 
@@ -35,7 +34,6 @@ const GLOW := Color(1.0, 0.55, 0.1)     # a toy a hand aims at or pulls is drawn
 const GLOW_NEAR := Color(0.2, 0.85, 1.0)  # or toward this, if its own colour is near GLOW
 const LAUNCH_DELAY := 1.5       # s after the start or a reset: the throw
 const DROP_DELAY := 6.5         # and the drop, late enough that the throw knocks nothing dropped (tests/physics_test.gd, 7)
-const DROP_AT := Vector3(0.0, -0.2, 10.5)   # chart A: 1.5 m over the curved zone, 20 cm off the throat's axis
 const DROP_RADIUS := 0.35       # m
 const DROP_COLOR := Color(0.95, 0.95, 0.97)
 # at rest, chart A: balls [x, y, radius] (in front, 8.5 m off the point under the throat's centre,
@@ -78,14 +76,11 @@ func spawn() -> void:
 	drop_in = DROP_DELAY if demo else -1.0
 
 
-## Where the line of sight from the head at the start through the throat's centre is RING_RADIUS
-## over universe B's floor (this file's top): chart B.
+## A fixed landmark in B. With the initial lift it lines up with the
+## throat's centre from the start. Lowering the throat moves that sightline.
 func ring_point() -> Vector3:
-	var eye := Main.START_POS + Vector3(0.0, 0.0, HEAD_HEIGHT)
-	var n: Vector3 = space.point_from_chart(1.0, eye)[1]
-	# on from the centre along n in universe B: chart B height lift + r n.z
-	var r := (RING_RADIUS - space.lift) / n.z
-	return space.chart_position(-(r - space.Rout + space.L), n)
+	var x := Main.START_POS.x * (Main.LIFT - RING_RADIUS) / (Main.LIFT - HEAD_HEIGHT)
+	return Vector3(-x, 0.0, RING_RADIUS)
 
 
 ## The throw and the drop when due, then the physics (hands: the hands' balls, which push).
@@ -119,26 +114,36 @@ func throw() -> Array[BallWorld.Body]:
 	return out
 
 
+## Drop 1.5 m above the mouth and above the floor.
+func drop_at() -> Vector3:
+	return Vector3(0.0, -0.2, maxf(space.lift + space.Rout, 0.0) + 1.5)
+
+
 ## A white ball let go over the throat's top (this file's top).
 func drop() -> BallWorld.Ball:
-	var p := space.point_from_chart(1.0, DROP_AT)
+	var p := space.point_from_chart(1.0, drop_at())
 	print("toys: a ball dropped into the throat's top")
 	return world.add(p[0], p[1], Vector4.ZERO, DROP_RADIUS, DROP_COLOR)
 
 
-## A ball at rest on the floor of universe side at chart position pos.
+## Place the centre up the normal of the floor, carrying its axes along.
+func _above(side: float, pos: Vector2, height: float) -> Array:
+	var f := space.floor_point(side, pos)
+	var axes := space.floor_frame(side, f[0], f[1])
+	return space.geodesic(f[0], f[1], axes[2], height, axes)
+
+
 func ball_on_floor(side: float, pos: Vector2, radius: float, color: Color) -> BallWorld.Ball:
-	var p := space.point_from_chart(side, Vector3(pos.x, pos.y, radius))
+	var p := _above(side, pos, radius)
 	return world.add(p[0], p[1], Vector4.ZERO, radius, color)
 
 
-## A cube resting on the floor of universe side at chart position pos, turned by yaw.
 func cube_on_floor(side: float, pos: Vector2, half: float, yaw: float, color: Color) -> BallWorld.Cube:
-	var p := space.point_from_chart(side, Vector3(pos.x, pos.y, half))
-	var F := []
-	for ax in [Vector3(cos(yaw), sin(yaw), 0.0), Vector3(-sin(yaw), cos(yaw), 0.0), Vector3(0.0, 0.0, 1.0)]:
-		F.append(WormholeSpace.vector_from_chart(side, p[1], ax))
-	return world.add_cube(p[0], p[1], Vector4.ZERO, F, Vector3.ZERO, half, color)
+	var p := _above(side, pos, half)
+	var x: Vector4 = p[2][0]
+	var y: Vector4 = p[2][1]
+	var axes := [cos(yaw) * x + sin(yaw) * y, -sin(yaw) * x + cos(yaw) * y, p[2][2]]
+	return world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, color)
 
 
 ## The balls and cubes (those in lit, Hands.lit, glowing), the hands' balls (hands: [centre, colour
