@@ -18,7 +18,7 @@
 //   ZONE (zone_ball.gdshader, zone_cube.gdshader): toys in the curved zone, each drawn once per image
 //     in the picture, on the mesh its place there needs (an instance: its body's slot and image
 //     from its list, zone_list: ZoneSections' LISTS; the body's centre, axes, size and colour from
-//     the same texture's last row), as a mesh made anew for each view round the line
+//     the same texture's last row, the third axis from zone_cull), as a mesh made anew for each view round the line
 //     through its eye and the centre (the axis): there the images of a point fold into a ring (an
 //     Einstein ring), and a triangle across the axis would join a point's image on one side with its
 //     neighbour's on the other. So the mesh is a grid (VERTEX.xy in [0, 1]^2) of the azimuth theta
@@ -73,7 +73,7 @@ render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
 uniform float sheet = 1.0;       // the universe: A +1, B -1
 #endif
 #ifdef ZONE
-// instance i draws the body slot and image at texel (i, zone_list_row) of zone_list; the bodies' rows
+// instance i draws the body slot, image and first column at texel (i, zone_list_row) of zone_list; the bodies' rows
 // (C, E1, E2, (size, colour)) at (4 slot + k, ZONE_LIST_BODIES) (ZoneSections' LISTS)
 uniform sampler2D zone_list : filter_nearest, repeat_disable;
 uniform int zone_list_row = 0;
@@ -169,19 +169,33 @@ void vertex() {
 	vec4 nrm;
 #endif
 #ifdef ZONE
+	int row_eye = textureSize(zone_cull, 0).y - 1;
+#ifdef ZONE_CYLINDER
+	// IMAGES kept this eye and its transported frame in the last row.
+	vec4 eye = texelFetch(zone_cull, ivec3(0, row_eye, int(VIEW_INDEX)), 0);
+	float el = eye.x;
+	vec3 en = eye.yzw;
+	vec4 ex = texelFetch(zone_cull, ivec3(1, row_eye, int(VIEW_INDEX)), 0);
+	vec4 ey = texelFetch(zone_cull, ivec3(2, row_eye, int(VIEW_INDEX)), 0);
+	vec4 ez = texelFetch(zone_cull, ivec3(3, row_eye, int(VIEW_INDEX)), 0);
+#else
+	// Near a mouth, rounding the eye differently from the floor's vertices can
+	// move a mesh edge across a pixel centre. Use the same view matrix here.
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
 	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+#endif
 	vec4 li = texelFetch(zone_list, ivec2(INSTANCE_ID, zone_list_row), 0);
 	int slot = int(li.x + 0.5), image = int(li.y + 0.5);
 	vec4 C = texelFetch(zone_list, ivec2(4 * slot, ZONE_LIST_BODIES), 0);
+	vec4 sc = texelFetch(zone_list, ivec2(4 * slot + 3, ZONE_LIST_BODIES), 0);
+#ifdef CUBE
 	vec4 E1 = texelFetch(zone_list, ivec2(4 * slot + 1, ZONE_LIST_BODIES), 0);
 	vec4 E2 = texelFetch(zone_list, ivec2(4 * slot + 2, ZONE_LIST_BODIES), 0);
-	vec4 sc = texelFetch(zone_list, ivec2(4 * slot + 3, ZONE_LIST_BODIES), 0);
-	vec4 N = geo_normal(C);
-	vec4 E3 = -geo_cross4(E1, E2, N);
+	vec4 E3 = texelFetch(zone_cull, ivec3(4 + slot, row_eye, int(VIEW_INDEX)), 0);
 	float size = sc.x;
+#endif
 	float pl = 0.0;
 	float len = 0.0, fell = 0.0;
 	vec4 arrive = vec4(0.0);
@@ -198,6 +212,7 @@ void vertex() {
 		// the node's point on the body: (l, alpha) and its half-surface's direction t
 		// (zone_sections.gdshaderinc)
 		ivec2 node = ivec2(round(VERTEX.xy * vec2(zone_columns, zone_round)));
+		node.x += int(li.z);
 #ifdef CUBE
 		if (zone_ribbon) {
 			vec4 rr = texelFetch(zone_ribbons, ivec3(node.x, image + zone_images * (slot - zone_cube0), int(VIEW_INDEX)), 0);
@@ -217,7 +232,13 @@ void vertex() {
 		float alpha = clamp(pe.y, 0.0, GEO_PI);
 		vec2 sca = geo_sincos(alpha);
 		vec3 pn = sca.y * en + sca.x * t;
-		P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
+		// Inside the cylinder the radius is constant and w is l.
+#ifdef ZONE_CYLINDER
+		P = vec4(g_prof.x * pn, pl);
+#else
+		if (abs(pl) < g_prof.z) P = vec4(g_prof.x * pn, pl);
+		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
+#endif
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
@@ -350,6 +371,9 @@ void vertex() {
 #else
 #ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
+#elif defined(ZONE_CYLINDER)
+	// geo_normal with the cylinder's signed-distance gradient.
+	vec4 Np = normalize(vec4(P.xyz / length(P.xyz), 0.0));
 #else
 	vec4 Np = geo_normal(P);
 #endif

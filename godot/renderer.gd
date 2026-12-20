@@ -19,9 +19,9 @@ extends Node3D
 ##   meets out in a flat universe: the bodies out there again (the lens list, lens_body), every
 ##   image of them (shaders/floor.gdshaderinc).
 ## A body costs its vertices and one cheap shading per pixel it covers where it is seen straight or
-## in the zone; through the lens a few dot products a pixel (a test of the ray's plane) and its
-## intersection where that passes. Each view's own eye is worked out in the shaders from the head
-## this gets each frame (set_head) and the view's matrices.
+## in the zone. Through the lens the shader checks four bounding spheres at once and intersects
+## the ray with each candidate's shape. Each view's own eye is worked out in the shaders from the
+## head this gets each frame (set_head) and the view's matrices.
 ##
 ## What it draws: the physics' balls and cubes, the hands' balls (set_objects), the hands' pointing
 ## beams (set_beam), the scene's static objects (scene.json), the gravity view's floor and arrows
@@ -42,6 +42,8 @@ const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
 const ZONE_BALL_SHADER := preload("res://shaders/zone_ball.gdshader")
 const ZONE_CUBE_SHADER := preload("res://shaders/zone_cube.gdshader")
+const CYLINDER_BALL_SHADER := preload("res://shaders/zone_cylinder_ball.gdshader")
+const CYLINDER_CUBE_SHADER := preload("res://shaders/zone_cylinder_cube.gdshader")
 const ZONE_TAIL_SHADER := preload("res://shaders/zone_tail.gdshader")
 const LENS_MAX := 40            # bodies in the lens list (lens.gdshaderinc's LENS_MAX)
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
@@ -51,8 +53,9 @@ const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with ro
 # thin, else the coarse one (body.gdshaderinc, ZONE: azimuths about the eye's axis, points round
 # each section);
 # each mesh a MultiMesh drawn indirect, its instances the list ZoneSections' LISTS makes and their
-# count written by it. Seen from the throat's cylinder, a body's k-th turn round it is a ring as long
-# as its first image that thins only as 1 / k
+# count written by it. An instance spans one part across the mesh, with both end columns, so the
+# triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
+# turn round it is a ring as long as its first image that thins only as 1 / k
 const ZONE_IMAGES := 20
 const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
 const ZONE_ROUND := 48
@@ -117,7 +120,7 @@ var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own f
 var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
-var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS' meshes'
+var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
 var scene_mats: Array[ShaderMaterial] = []
 var arrow_mat := ShaderMaterial.new()
 var beam_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # each hand's
@@ -174,15 +177,22 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 	# then the coarse one's (both kinds' meshes alike: one grid for its compute shader)
 	assert(ZONE_AZIMUTHS[0] == ZONE_AZIMUTHS[1])
 	zone_sections.setup(ZONE_AZIMUTHS[0], ZONE_ROUND, ZONE_ROUND_COARSE, MAX_BALLS, MAX_CUBES, ZONE_IMAGES)
-	for k in ZONE_LODS.size():
+	# Both programs read the same list. LISTS gives one of them no instances.
+	for draw in 2 * ZONE_LODS.size():
+		var k := draw % ZONE_LODS.size()
 		var kind: int = ZONE_LODS[k][0]
 		var fine: bool = ZONE_LODS[k][2] == ZONE_ROUND
 		assert(ZONE_AZIMUTHS[kind] % ZONE_LODS[k][1] == 0 and (ZONE_ROUND if fine else ZONE_ROUND_COARSE) % ZONE_LODS[k][2] == 0)
+		var pieces := ZoneSections.pieces(k)
+		assert(ZONE_LODS[k][1] % pieces == 0)
 		var m := ShaderMaterial.new()
-		m.shader = ZONE_BALL_SHADER if kind == 0 else ZONE_CUBE_SHADER
+		if draw < ZONE_LODS.size():
+			m.shader = ZONE_BALL_SHADER if kind == 0 else ZONE_CUBE_SHADER
+		else:
+			m.shader = CYLINDER_BALL_SHADER if kind == 0 else CYLINDER_CUBE_SHADER
 		# the nodes the mesh's VERTEX.xy span: the fine mesh's, else the coarse one's
 		m.set_shader_parameter("zone_round", float(ZONE_ROUND if fine else ZONE_ROUND_COARSE))
-		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]))
+		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]) / pieces)
 		m.set_shader_parameter("zone_nodes", zone_sections.tex)
 		m.set_shader_parameter("zone_cull", zone_sections.cull_tex)
 		m.set_shader_parameter("zone_paths", zone_sections.path_tex)
@@ -241,19 +251,22 @@ func _ready() -> void:
 	add_child(tail)
 	balls = _multimesh(_ball_mesh(), ball_mat, MAX_BALLS)
 	cubes = _multimesh(_cube_mesh(), cube_mat, MAX_CUBES)
-	for k in ZONE_LODS.size():
+	for draw in zone_mats.size():
+		var k := draw % ZONE_LODS.size()
 		var kind: int = ZONE_LODS[k][0]
-		var grid := _zone_mesh(ZONE_LODS[k][1], ZONE_LODS[k][2])
-		_zone_meshes.append(grid)
+		var pieces := ZoneSections.pieces(k)
+		if draw < ZONE_LODS.size():
+			_zone_meshes.append(_zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2]))
+		var grid := _zone_meshes[k]
 		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES,
+		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES * pieces,
 				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 		RenderingServer.multimesh_set_mesh(mm, grid.get_rid())
 		var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)
 		RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
 		RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
 		RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-		RenderingServer.instance_geometry_set_material_override(inst, zone_mats[k].get_rid())
+		RenderingServer.instance_geometry_set_material_override(inst, zone_mats[draw].get_rid())
 		_zone_mm.append(mm)
 		_zone_inst.append(inst)
 	_zone_commands()
@@ -313,7 +326,7 @@ func _tail_visible() -> void:
 	tail.visible = _warm > 0 or (_tail_on and tail_shown and not foveation.enabled)
 	zone_sections.tail_on = _tail_on and tail_shown
 	for k in _zone_inst.size():
-		RenderingServer.instance_set_visible(_zone_inst[k], _warm > 0 or zone_count[ZONE_LODS[k][0]] > 0)
+		RenderingServer.instance_set_visible(_zone_inst[k], _warm > 0 or zone_count[ZONE_LODS[k % ZONE_LODS.size()][0]] > 0)
 
 
 ## The zone meshes' draw commands to zone_sections, once they are there.
@@ -323,7 +336,7 @@ func _zone_commands() -> void:
 	var cmds: Array[RID] = []
 	for mm in _zone_mm:
 		cmds.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	if cmds.size() == ZONE_LODS.size() and cmds.all(func(r: RID) -> bool: return r.is_valid()):
+	if cmds.size() == zone_mats.size() and cmds.all(func(r: RID) -> bool: return r.is_valid()):
 		zone_sections.set_commands(cmds)
 		_zone_cmds = true
 
@@ -352,9 +365,12 @@ var _beam_on: Array[bool] = [false, false]
 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
-func materials() -> Array[ShaderMaterial]:
+func materials(include_cylinder := true) -> Array[ShaderMaterial]:
 	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
-	out.append_array(zone_mats)
+	if include_cylinder:
+		out.append_array(zone_mats)
+	else:
+		out.append_array(zone_mats.slice(0, ZONE_LODS.size()))
 	out.append(tail_mat)
 	out.append_array(beam_mats)
 	out.append_array(floor_mats)
@@ -483,7 +499,8 @@ func _space_params(m: ShaderMaterial) -> void:
 ## space's axes) and its place in the room; the shaders put each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 	var f := PackedVector4Array(hf)
-	for m in materials():
+	# Only the cylinder programs take the eye and axes straight from IMAGES.
+	for m in materials(false):
 		var k := beam_mats.find(m)
 		if k >= 0 and not beams[k].visible:
 			continue                    # a beam not drawn: set_beam's frame sets it before this

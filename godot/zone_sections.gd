@@ -16,19 +16,22 @@ extends CompositorEffect
 ## And which images of each body are drawn at all (zone_sections.gdshaderinc, IMAGES): one thinner
 ## across than CULL_PX of a pixel is not, its vertices go out of the picture at once (cull_tex),
 ## and so is none whose body is not the one the pass took (a slot not worked out this frame). The
-## same pass works out where the body's tail can be seen (cull_tex's last TAIL_TEXELS of a slot's
-## row), for the tail's sectors and strips (shaders/zone_tail.gdshader); under foveation the tail is
-## worked out per texel of its texture after the last of these passes (Foveation.render_tail).
+## same pass works out where the body's tail can be seen. In each slot's row of cull_tex the
+## TAIL_TEXELS just after its images hold the tail's sectors and strips (shaders/zone_tail.gdshader).
+## The rest of the row holds SIZES' masks. Under foveation the tail is worked out per texel of
+## its texture after the last of these passes (Foveation.render_tail).
 ##
 ## And which mesh each image drawn takes (SIZES: where the vertex shader puts a few of its nodes;
 ## zone_sections.gdshaderinc's ZS_*): none out of the picture, a thin one for a thin image (a turn
 ## round the throat: a ring as long as the body's first image, 1 / k as thick), for a cube the ribbon
 ## (RIBBONS: each column's two nodes at the ends of its line in the picture); and the lists of what
 ## each of the zone's meshes draws (LISTS: Renderer's ZONE_LODS, drawn indirect: list_tex, and the
-## draw commands' instance counts written here).
+## draw commands' instance counts written here). The draw unit is a run of columns: in the
+## cylinder SIZES can exclude the back of a ring even when the front fills the view.
 ##
-## And then each body's table of the ways light takes from each eye (zone.gdshaderinc, «the paths
-## by a table»; zone_sections.gdshaderinc, PATHS): a node of it by geo_see_to's search, as far along
+## Each body's table of the ways light takes from each eye (zone.gdshaderinc, «the paths
+## by a table», zone_sections.gdshaderinc, PATHS) is skipped where the eye and every node of
+## both meshes are inside the cylinder. Else a node of it by geo_see_to's search, as far along
 ## the turns as the images drawn need (path_tex). A vertex of an image takes its way from the 4 x 4
 ## nodes about it: 16 reads, not a search of up to 20 rays. The search's work goes from a vertex of
 ## every image drawn to a node of the table (1600 a body, against 3185 a fine mesh's image).
@@ -52,7 +55,7 @@ const BODY_ROWS := 80               # zone_sections.gdshaderinc's body[]: four a
 # nodes' and tables' part of the frame's GPU time (frame_rate.gd)
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
-# and after each of its passes, this and the pass's name ("lines", "line_lists", "ball", "images", the
+# and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
 # cube's passes, "cube", "paths", "sizes", "ribbons", "lists"): what each costs (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
@@ -68,6 +71,7 @@ var tex := Texture2DArrayRD.new()   # the nodes (zone_sections.gdshaderinc's out
 var cull_tex := Texture2DArrayRD.new()   # which images are drawn (IMAGES' out), for them too
 var path_tex := Texture2DArrayRD.new()   # the bodies' tables of the ways from the eyes (PATHS' out), for them too
 var list_tex := Texture2DRD.new()   # the zone meshes' lists and the bodies' rows (LISTS' out), for them too
+const PIECES := 8                   # subdivisions across the full set of columns (SIZES)
 const LISTS := 8                    # Renderer.ZONE_LODS: balls fine, coarse, 64 by 6, 32 by 6, 16 by 4, cubes fine, coarse, ribbon
 var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: each column's two rows (RIBBONS' out), for the cubes' materials
 var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row an image's eye), for their material
@@ -81,7 +85,7 @@ var _sets := {}
 var _ubo: RID                       # Params
 var _bodies: RID                    # Bodies
 var _tex: RID
-var _cull: RID                      # (images + TAIL_TEXELS) x slots, a layer per eye
+var _cull: RID                      # images, the tail, then the visible pieces per image, a layer per eye
 var _path: RID                      # (_path_n.y + 1) x slots * _path_n.x, a layer per eye
 var _path_n := Vector2i.ZERO        # a body's table's nodes along l and q (zone.gdshaderinc's ZONE_PL, ZONE_PQ)
 var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
@@ -122,6 +126,12 @@ var tail_strips := true
 var tail_psi_min := 0.0
 
 
+## Mesh instances each span the same number of column intervals. A thin mesh samples
+## every other or every fourth column, so it needs fewer instances (LISTS).
+static func pieces(k: int) -> int:
+	return int(PIECES * Renderer.ZONE_LODS[k][1] / Renderer.ZONE_AZIMUTHS[Renderer.ZONE_LODS[k][0]])
+
+
 func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 	enabled = true
@@ -132,6 +142,8 @@ func _init() -> void:
 func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: int, images: int) -> void:
 	var slot_rows := fine_rows + coarse_rows + 2
 	assert(4 * (balls + cubes) <= BODY_ROWS)
+	assert(columns <= 64 and columns % PIECES == 0 and slot_rows <= 64)
+	assert(2 + TAIL_STRIPS <= 64)   # IMAGES group zero, before the ball columns
 	_grid = Vector4(columns, fine_rows, coarse_rows, slot_rows)
 	_slots = balls + cubes
 	_cube0 = balls
@@ -143,7 +155,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	f.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	f.width = 2 * (columns + 1)
-	f.height = _slots * slot_rows
+	f.height = _slots * (slot_rows + 2)   # the ball columns and bounds, after all nodes
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_tex = _rd.texture_create(f, RDTextureView.new())
@@ -153,12 +165,13 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	var c := RDTextureFormat.new()
 	c.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	c.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	c.width = images + TAIL_TEXELS
-	c.height = _slots
+	c.width = 2 * images + TAIL_TEXELS
+	c.height = _slots + 1   # last row: eye, view axes, then the cubes' third axes
+	assert(c.width >= 4 + _slots)
 	c.array_layers = 2
 	c.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
 	var zero := PackedByteArray()
-	zero.resize(16 * c.width * _slots)
+	zero.resize(16 * c.width * c.height)
 	_cull = _rd.texture_create(c, RDTextureView.new(), [zero, zero])
 	cull_tex.texture_rd_rid = _cull
 	var p := RDTextureFormat.new()
@@ -181,7 +194,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	ribbon_tex.texture_rd_rid = _ribbon
 	var li := RDTextureFormat.new()
 	li.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	li.width = maxi(maxi(balls, cubes) * images, BODY_ROWS)
+	li.width = maxi(maxi(balls, cubes) * images * PIECES, BODY_ROWS)
 	li.height = LISTS + 1
 	li.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_list = _rd.texture_create(li, RDTextureView.new())
@@ -290,7 +303,8 @@ func set_lines_shown(on: bool) -> void:
 
 
 ## The zone meshes' draw commands (RenderingServer.multimesh_get_command_buffer_rd_rid: Renderer's
-## ZONE_LODS, in their order), whose instance counts LISTS writes.
+## ZONE_LODS, once for the general program and once for the cylinder). LISTS assigns each list
+## to one program only. Both eyes and all nodes drawn must be inside to use the cylinder.
 func set_commands(cmds: Array[RID]) -> void:
 	_mutex.lock()
 	_cmds = cmds
@@ -320,9 +334,15 @@ func _build() -> void:
 	for k in 2:
 		var m := RegEx.create_from_string("const int %s = (\\d+);" % ["ZONE_PL", "ZONE_PQ"][k]).search(zone)
 		_path_n[k] = int(m.get_string(1))
+	# Give LISTS the grouping the renderer uses, including the meshes with fewer columns.
+	var groups := PackedStringArray()
+	for k in LISTS:
+		assert(pieces(k) > 0 and PIECES % pieces(k) == 0)
+		groups.append(str(int(PIECES / pieces(k))))
+	var defs := "#define ZS_PIECES %d\n#define ZS_GROUPS int[](%s)\n" % [PIECES, ", ".join(groups)]
 	for kind in ["ball", "cube", "images", "sizes", "ribbons", "lists", "paths", "lines", "line_lists"] + CUBE_PASSES:
 		var src := RDShaderSource.new()
-		src.source_compute = "#version 450\n#define %s\n" % kind.to_upper() + body
+		src.source_compute = "#version 450\n#define %s\n" % kind.to_upper() + defs + body
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("zone_sections (%s): %s" % [kind, spirv.compile_error_compute])
@@ -441,7 +461,7 @@ func _lists_set() -> bool:
 	_mutex.lock()
 	var cmds := _cmds.duplicate()
 	_mutex.unlock()
-	if cmds.size() != LISTS or cmds.any(func(r: RID) -> bool: return not r.is_valid()):
+	if cmds.size() != 2 * LISTS or cmds.any(func(r: RID) -> bool: return not r.is_valid()):
 		return false
 	var us: Array[RDUniform] = []
 	var u := RDUniform.new()
@@ -449,7 +469,7 @@ func _lists_set() -> bool:
 	u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 	u.add_id(_list)
 	us.append(u)
-	for k in LISTS:
+	for k in cmds.size():
 		var b := RDUniform.new()
 		b.binding = 1 + k
 		b.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
@@ -503,7 +523,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array([size.x, size.y, 0.0, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
-	var nodes := int(_grid.x + 1.0) * int(_grid.y + _grid.z + 2.0)
+	var columns := int(_grid.x) + 1
 	_rd.capture_timestamp(TS_BEGIN)
 	var pcb := PackedFloat32Array([_grid.x, _grid.y, _grid.z, _grid.w]).to_byte_array()
 	if lines:
@@ -522,22 +542,23 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	cpc.append_array(PackedInt32Array([_cube0, 0, 0, 0]).to_byte_array())
 	var ipc := pcb.duplicate()
 	ipc.append_array(PackedInt32Array([counts.x, counts.y, _cube0, _images]).to_byte_array())
+	# Group zero prepares the strips and ball columns independently of the image searches.
+	_pass("images", ipc, 1 + int(ceil(_images / 32.0)), counts.x + counts.y, views)
 	if counts.x > 0:
-		_pass("ball", bpc, int(ceil(nodes / 64.0)), counts.x, views)
-	_pass("images", ipc, int(ceil((_images + 2 + TAIL_STRIPS) / 32.0)), counts.x + counts.y, views)
+		_pass("ball", bpc, columns, counts.x, views)
 	# a cube's passes, each on the one before (zone_sections.gdshaderinc), then its nodes
 	if counts.y > 0:
 		_pass("cube_edges", cpc, 1, counts.y, views)
 		_pass("cube_spans", cpc, CUBE_SPANS, counts.y, views)
 		_pass("cube_columns", cpc, int(ceil((_grid.x + 1.0) * COL_W / 64.0)), counts.y, views)
-		_pass("cube", cpc, int(ceil(nodes / 64.0)), counts.y, views)
+		_pass("cube", cpc, columns, counts.y, views)
 	# the tables, as far as the images just found drawn need them
 	_pass("paths", ipc, int(ceil(_path_n.x * _path_n.y / 64.0)), counts.x + counts.y, views)
 	# each image's mesh by its size, the meshes' lists and instance counts
 	_pass("sizes", ipc, _images, counts.x + counts.y, views)
 	if counts.y > 0:
 		_pass("ribbons", ipc, _images, counts.y, views)
-	var lpc := PackedFloat32Array([views, 0.0, 0.0, 0.0]).to_byte_array()
+	var lpc := PackedFloat32Array([views, _grid.x, 0.0, 0.0]).to_byte_array()
 	lpc.append_array(PackedInt32Array([counts.x, counts.y, _cube0, _images]).to_byte_array())
 	_pass("lists", lpc, 1, 1, 1)
 	# the tail, per texel of foveation's texture while it is on (Renderer draws it per pixel while off)

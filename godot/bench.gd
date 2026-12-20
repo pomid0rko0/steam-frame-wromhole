@@ -46,7 +46,10 @@ extends Node
 ## row), it starts once the session is visible (main._on_session_visible: only then does the headset
 ## draw) and the app quits after it (quit_after), the file gone so that the next start is a plain one.
 ##
-## Throughout, the toys are at their start (Toys.spawn, without the throw and the drop: the toys
+## With --angles in the file, BenchAngles runs its comparison of fixed views instead. --copies
+## counts the tail's work for those views in a separate run, without timing it.
+##
+## In the ordinary check, toys are at their start (Toys.spawn, without the throw and the drop: toys
 ## in the curved zone, their images and tail, cost as much as the bodies timed), so that a check
 ## times what another session's does. Afterwards what it changed comes back (_restore, _finish).
 
@@ -143,7 +146,8 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
-var phase := ""                 # rate, prepare, segments, tour
+var phase := ""                 # rate, prepare, segments, tour, angles
+var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
 # the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
@@ -201,6 +205,13 @@ var preparing := 0              # variants left to run untimed before the first 
 var verdict := ""               # the comparison's line
 
 
+## Before the menu sets the level and builds the compute programs. Only an explicit request
+## on startup gets the instrumented ones, and that run quits when it finishes.
+func _ready() -> void:
+	if FileAccess.file_exists(ASKED) and FileAccess.get_file_as_string(ASKED) == "--copies":
+		main.foveation.count_copies = true
+
+
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
 ## (colour, radius)]...], "cubes": [[centre, two axes (R^4), (colour, half size)]...]}: the cube
 ## before the eyes while near (the comparison's variant, the tour's last rows), the ball and the cube
@@ -208,6 +219,8 @@ var verdict := ""               # the comparison's line
 ## (n = +x, the tour's places on it), toward +y, which the tour's sweeps to the right look along.
 ## hp: the head as main has it ([l, n, frame]), basis: the head's in the play space.
 func extras(hp: Array, basis: Basis) -> Dictionary:
+	if angles:
+		return angles.bodies
 	var out := {"balls": [], "cubes": []}
 	if near:
 		out.cubes.append(_near_cube(hp, basis))
@@ -353,7 +366,22 @@ func _st(at0: Variant, at1: Variant, y0: float, y1: float, p: float, secs: float
 func start_if_asked() -> void:
 	if running or not FileAccess.file_exists(ASKED):
 		return
+	var mode := FileAccess.get_file_as_string(ASKED)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
+	if (mode == "--copies") != main.foveation.count_copies:
+		push_error("The copy counter has to be requested before startup.")
+		get_tree().quit(1)
+		return
+	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
+		if not main.toys.enabled:
+			push_error("The angle comparison needs the ordinary build with toys.")
+			get_tree().quit(1)
+			return
+		angles = BenchAngles.new()
+		if mode.begins_with("--angles=") and not angles.select_cases(mode.trim_prefix("--angles=")):
+			push_error("Expected comma-separated step numbers from the forward pass of --angles.")
+			get_tree().quit(1)
+			return
 	quit_after = true
 	print("bench: asked for by %s: the app quits after it" % ProjectSettings.globalize_path(ASKED))
 	start()
@@ -380,6 +408,11 @@ func start() -> void:
 	# back to this app's own setting where there is one, else to what the display ran at
 	var rate: FrameRate = main.rate
 	saved_rate = rate.stored if rate.steam_key != "" and rate.stored > 0.0 else rate.rate
+	if angles:
+		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
+		_show("замер углов, глаза закрыты")
+		_rate(TOUR_RATE, "angles")
+		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
 		var back := order.duplicate()
@@ -437,7 +470,9 @@ func _rate(hz: float, next: String) -> void:
 func _enter(p: String) -> void:
 	phase = p
 	phase_t = 0.0
-	if p == "prepare":
+	if p == "angles":
+		angles.begin(self)
+	elif p == "prepare":
 		_prepare()
 	elif p == "tour":
 		throat_fixed = true
@@ -454,7 +489,7 @@ func _process(delta: float) -> void:
 	phase_t += delta
 	match phase:
 		"rate":
-			if absf(main.rate.rate - (TOUR_RATE if _next == "tour" else RATE)) < 0.5 or phase_t > RATE_WAIT:
+			if absf(main.rate.rate - (RATE if _next == "prepare" else TOUR_RATE)) < 0.5 or phase_t > RATE_WAIT:
 				_enter(_next)
 		"prepare":
 			if phase_t >= PREPARE:
@@ -468,6 +503,10 @@ func _process(delta: float) -> void:
 			_segment()
 		"tour":
 			_tour(delta)
+		"angles":
+			if angles.advance(self, delta):
+				angles = null
+				_finish("")
 
 
 # ---------------------------------------------------------------- the comparison

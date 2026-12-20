@@ -11,8 +11,9 @@
 //      sizes; a sphere's radius s1; a cylinder's radius s1 and half height s3 along E3
 //   lens_cull[LENS_MAX]: the bodies' centres and reaches (the distance from the centre within
 //     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
-//     their y, their z, their reaches; lens_trace tests the ray's plane against four at once, and
-//     a body it passes costs a fraction of a row
+//     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
+//     The full-resolution fragment program uses two dot products per body (LENS_PLANE_CULL).
+//     In the foveated compute program the tighter ray test skips more exact intersections.
 //   lens_n = (A's count, B's count)
 
 #define LENS_MAX 40
@@ -122,20 +123,34 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	}
 	int hit = -1;
 	if (bodies) {
-		// the ray stays in its plane through the centre: a body further from that plane than its
-		// size is never met
+#ifdef LENS_PLANE_CULL
+		// A ray lies in its plane through the centre. For a radial ray skip the plane test.
 		vec3 m = cross(pos, dir);
 		float ml = length(m);
 		m = ml > 1e-6 ? m / ml : vec3(0.0);
+		float pd = dot(pos, dir);
+#else
+		// Keep a body only if the forward ray reaches its bounding sphere.
+		// For v = centre - pos and h = max(v . dir, 0), the nearest point
+		// has squared distance v.v - h*h / (dir.dir). Also admit lens_sphere's
+		// unit-dir estimate. Leave room for roundoff in both dot products.
+		float a = max(0.0, min(dot(dir, dir), 1.0) - 4e-6);
+#endif
 		int i0 = sheet > 0.0 ? 0 : int(lens_n.x);
 		int i1 = i0 + int(sheet > 0.0 ? lens_n.x : lens_n.y);
-		// four bodies at a time (lens_cull): as bits, those that the plane passes within their reach
-		// and whose reach is not all behind the ray's start, of this universe's; then each of them
-		float pd = dot(pos, dir);
 		for (int g = i0 >> 2; 4 * g < i1; g++) {
-			vec4 X = lens_cull[4 * g], Y = lens_cull[4 * g + 1], Z = lens_cull[4 * g + 2], R = lens_cull[4 * g + 3];
-			uvec4 on = uvec4(lessThanEqual(abs(X * m.x + Y * m.y + Z * m.z), R))
-					* uvec4(greaterThanEqual(X * dir.x + Y * dir.y + Z * dir.z + R, vec4(pd)));
+			vec4 x = lens_cull[4 * g], y = lens_cull[4 * g + 1], z = lens_cull[4 * g + 2], r = lens_cull[4 * g + 3];
+#ifdef LENS_PLANE_CULL
+			// The sphere must meet the plane and cannot lie wholly behind the ray's start.
+			uvec4 on = uvec4(lessThanEqual(abs(x * m.x + y * m.y + z * m.z), r))
+					* uvec4(greaterThanEqual(x * dir.x + y * dir.y + z * dir.z + r, vec4(pd)));
+#else
+			x -= pos.x;
+			y -= pos.y;
+			z -= pos.z;
+			vec4 h = max(x * dir.x + y * dir.y + z * dir.z, vec4(0.0));
+			uvec4 on = uvec4(greaterThanEqual(h * h, a * (x * x + y * y + z * z - r * r)));
+#endif
 			uint lo = uint(clamp(i0 - 4 * g, 0, 4)), hi = uint(clamp(i1 - 4 * g, 0, 4));
 			uint near = (on.x | (on.y * 2u) | (on.z * 4u) | (on.w * 8u)) & ((1u << hi) - 1u) & ~((1u << lo) - 1u);
 			while (near != 0u) {

@@ -5,8 +5,10 @@
 # chat that the headset is not on them, or let it run (CLAUDE.md).
 #   tools/frame.sh put [--check] <build>     a build: tools/export.sh's zip for the headset, or a
 #                                            commit or branch, whose CI build it downloads
-#   tools/frame.sh run [--bench] [<build>]   (puts <build> first) starts it; --bench: the speed check,
-#                                            the app quitting after it; prints its result's lines
+#   tools/frame.sh run [--bench [--angles|--copies]] [<build>]   (puts <build> first) starts it;
+#                                            --bench quits after the speed check; --angles times
+#                                            BenchAngles (--angles=3,0 selects forward steps to
+#                                            repeat) and --copies counts instead of timing it
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 # Stereo before headset (CLAUDE.md, the hard rule): a build goes on only when every share of CI's
@@ -86,7 +88,7 @@ EOF
 			stop
 			awake on
 			ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
-			[ "${2:-}" != --bench ] || : > "$ASK"
+			[ "${2:-}" != --bench ] || printf '%s' "${3:-}" > "$ASK"
 			t0=$(date +%s)
 			steam "steam://rungameid/$id" >/dev/null 2>&1 &
 			for _ in $(seq 60); do
@@ -101,7 +103,15 @@ EOF
 			running && { echo "the speed check did not end within an hour"; stop; }
 			awake off
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
-			grep -E '^(bench: (start|compared)|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
+			if [ -n "${3:-}" ] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
+				echo "the build did not complete the angle comparison" >&2
+				exit 1
+			fi
+			if [ "${3:-}" = --copies ] && ! grep -q '^copies: ' "$LOGS/godot.log"; then
+				echo "the build did not count copies" >&2
+				exit 1
+			fi
+			grep -E '^(bench: (start|compared)|angles: done|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
 			;;
 		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
@@ -191,11 +201,22 @@ case ${1:-} in
 	put) shift; put "$@" ;;
 	run)
 		shift
-		bench=""
-		[ "${1:-}" != --bench ] || { bench=--bench; shift; }
+		bench=()
+		if [ "${1:-}" = --bench ]; then
+			bench+=(--bench)
+			shift
+			case ${1:-} in
+				--angles|--copies) bench+=("$1"); shift ;;
+				--angles=*)
+					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					bench+=("$1")
+					shift
+					;;
+			esac
+		fi
 		[ $# = 0 ] || put "$@"
-		frame run $bench
-		if [ -n "$bench" ]; then
+		frame run "${bench[@]}"
+		if [ ${#bench[@]} -gt 0 ]; then
 			mkdir -p "$OUTS"
 			log=$OUTS/frame_bench_$(date +%Y%m%d_%H%M%S).log
 			frame cat > "$log"

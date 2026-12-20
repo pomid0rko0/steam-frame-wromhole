@@ -60,12 +60,23 @@ const TS_TABLE := "foveation table"
 const TS_END := "foveation end"
 const TAIL_MAX := 20                # foveation.gdshaderinc's FOV_TAIL_MAX: bodies the tail's passes take
 const TAIL_RANGES := 18             # its FOV_TAIL_RANGES: a side's strips and band, both sides
+# Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
+# cubes read the depth left by the balls. Each list has three dispatch words and a count.
+const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
+		"tail": 16, "tail_cyl": 48, "tail_cubes": 32, "tail_cubes_cyl": 64}
+const TAIL_ARGS := 20
+# --copies only. TailArgs after the dispatches: a row per kind of body,
+# then a bit per image order per eye and slot. Only the rows need reading back.
+const COPY_STRIDE := 48
+const ORDER_WORDS := 256
+const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
 signal toggled                      # turned on or off (Renderer draws the quad with sample_mat while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
+var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
 var sample_mat: ShaderMaterial      # the floor's quad's while on (floor_sample.gdshader): it samples the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -241,14 +252,18 @@ func _build() -> void:
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var n := RegEx.create_from_string("const int GEO_XN = (\\d+);").search(geo)
 	_xt_n = int(n.get_string(1))
-	# the tail's TAIL in two programs, the balls' and the cubes': each carries one kind's search only
-	# (registers: tools/adreno_stats.sh --fov)
-	for kind in ["eyes", "table", "floor", "gravity", "tail_view", "tail_tiles", "tail_quads", "tail", "tail_cubes"]:
+	# The cylinder programs share the search but don't carry the fillets' code and registers.
+	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
+	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
+			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
+			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
+	for kind: String in ["tail", "tail_cubes"]:
+		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
+	for kind: String in defs:
 		var src := RDShaderSource.new()
-		var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
-				"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
-				"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 		var inc := geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
+		if count_copies and kind.begins_with("tail"):
+			defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
 		src.source_compute = "#version 450\n" + defs[kind] + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
@@ -420,9 +435,11 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 				_rd.free_rid(r)
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
 		# of both eyes and the bodies' axes (FOV_TAIL_MAX of them, three vec4 and FOV_TAIL_RANGES each),
-		# then every tile of both and every quad of them for the balls and for the cubes
-		_tail_args = _rd.storage_buffer_create(48, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * 33)
+		# then a header and the first masks per tile (FOV_TILE_WORDS), and all quads for each kind.
+		# The first texel of each quad holds another mask until TAIL_QUADS writes its picks.
+		var words := COPY_HEADER + 2 * TAIL_MAX * ORDER_WORDS if count_copies else TAIL_ARGS
+		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TAIL_MAX - 16 + 2 * 16))
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
@@ -445,28 +462,33 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 			us.append(u)
 		_tail_set = _rd.uniform_set_create(us, _shaders["tail"], 1)
 		_tail_key = key
-	# TAIL twice: the balls', then the cubes' (a wave of one kind of body goes through one search)
-	for step in ["tail_view", "tail_tiles", "tail_quads", "balls", "cubes"]:
-		if (step == "balls" and counts.x == 0) or (step == "cubes" and counts.y == 0):
+	var pc := PackedInt32Array([counts.x, counts.y, cube0, images]).to_byte_array()
+	pc.append_array(PackedFloat32Array([psi_min, 1.0 if strips else 0.0, 0.0, 0.0]).to_byte_array())
+	for pipe: String in TAIL_PASSES:
+		if (pipe == "tail" or pipe == "tail_cyl") and counts.x == 0:
 			continue
-		var pipe: String = {"balls": "tail", "cubes": "tail_cubes"}.get(step, step)
-		var pc := PackedInt32Array([counts.x, counts.y, cube0, images]).to_byte_array()
-		pc.append_array(PackedFloat32Array([psi_min, 1.0 if strips else 0.0, 0.0, 0.0]).to_byte_array())
+		if (pipe == "tail_cubes" or pipe == "tail_cubes_cyl") and counts.y == 0:
+			continue
 		var cl := _rd.compute_list_begin()
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes[pipe])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set(pipe), 0)
 		_rd.compute_list_bind_uniform_set(cl, _tail_set, 1)
 		_rd.compute_list_set_push_constant(cl, pc, pc.size())
-		match step:
+		match pipe:
 			"tail_view":
 				_rd.compute_list_dispatch(cl, 1, 1, views)
 			"tail_tiles":
 				_rd.compute_list_dispatch(cl, ceili(tiles.x * tiles.y / 64.0), 1, views)
-			"tail_quads":
-				_rd.compute_list_dispatch_indirect(cl, _tail_args, 0)
 			_:
-				_rd.compute_list_dispatch_indirect(cl, _tail_args, 32 if step == "cubes" else 16)
+				_rd.compute_list_dispatch_indirect(cl, _tail_args, TAIL_PASSES[pipe])
 		_rd.compute_list_end()
+
+
+## On the render thread, after a frame with the tail on. A readback stalls the GPU.
+func copy_counts() -> PackedInt32Array:
+	if not count_copies or not _tail_args.is_valid():
+		return PackedInt32Array()
+	return _rd.buffer_get_data(_tail_args, 0, 4 * COPY_HEADER).to_int32_array()
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:
