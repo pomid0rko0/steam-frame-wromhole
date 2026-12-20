@@ -6,7 +6,7 @@ extends SceneTree
 ## statistics after a line "variant <name>". Each runs WAIT seconds, and the scene as it starts START
 ## seconds before the first: Godot specialises a pipeline on a thread of its own, after the first
 ## draw. The lens list holds the scene's static objects and the demo's toys (the bodies' loop: a
-## test of the ray's plane each, an intersection where it passes).
+## bounding sphere test, an intersection where it passes).
 ##   godot --path . --resolution 320x180 -s res://tests/floor_paths.gd
 
 const U := preload("res://tests/util.gd")

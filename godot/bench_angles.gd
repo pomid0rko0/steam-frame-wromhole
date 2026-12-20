@@ -15,6 +15,7 @@ extends RefCounted
 ## along is the separation from the cube in metres of l. In the aligned sweep all three balls
 ## besides the hands are at the same polar angle, each at a different l.
 ##
+## --angles=3,0 repeats just the given steps of the forward pass. Each keeps its original id.
 ## Each case runs twice in opposite orders. Skip warm-up (the GPU timings come back two frames
 ## late) but keep it in the log to see a switch to half rate. Wait out any half rate on an
 ## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
@@ -61,7 +62,7 @@ func _add(group: String, yaw: float, balls: int, cube: float, tail := true, gaze
 			"balls": balls, "cube": cube, "polar": polar, "tail": tail})
 
 
-func _plan() -> void:
+func _init() -> void:
 	for yaw: int in YAW:
 		_add("yaw", yaw, 0, 0)
 		_add("yaw", yaw, 0, HELD)
@@ -103,13 +104,30 @@ func _plan() -> void:
 		for polar: float in [0.0, 10.0, 30.0]:
 			for cube: float in [0.0, FAR]:
 				_add("flight", view[1], 3, cube, true, 0, polar, view[0], view[2])
+	_both_orders()
+
+
+func select_cases(ids: String) -> bool:
+	var selected: Array[Dictionary] = []
+	for token in ids.split(","):
+		var i := token.to_int()
+		if token != str(i) or i < 0 or i >= (plan.size() >> 1):
+			return false
+		var pose := plan[i].duplicate()
+		pose.id = i
+		selected.append(pose)
+	plan = selected
+	_both_orders()
+	return true
+
+
+func _both_orders() -> void:
 	var back := plan.duplicate()
 	back.reverse()
 	plan.append_array(back)
 
 
 func begin(b: Bench) -> void:
-	_plan()
 	var main := b.main
 	main.set_length(Bench.LONG)
 	main.set_gravity_view(0)

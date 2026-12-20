@@ -372,12 +372,16 @@ func start_if_asked() -> void:
 		push_error("The copy counter has to be requested before startup.")
 		get_tree().quit(1)
 		return
-	if mode in ["--angles", "--copies"]:
+	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
 			get_tree().quit(1)
 			return
 		angles = BenchAngles.new()
+		if mode.begins_with("--angles=") and not angles.select_cases(mode.trim_prefix("--angles=")):
+			push_error("Expected comma-separated step numbers from the forward pass of --angles.")
+			get_tree().quit(1)
+			return
 	quit_after = true
 	print("bench: asked for by %s: the app quits after it" % ProjectSettings.globalize_path(ASKED))
 	start()

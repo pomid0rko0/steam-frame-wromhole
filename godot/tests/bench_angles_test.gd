@@ -23,6 +23,16 @@ func _cases(a: BenchAngles) -> void:
 	var backwards := plan.duplicate()
 	backwards.reverse()
 	U.check("both orders", not plan.is_empty() and plan == backwards)
+	var subset := BenchAngles.new()
+	for invalid: String in ["", "x", "3,", "2,,3", "-1", str(plan.size() >> 1)]:
+		U.check("invalid selection keeps the plan", not subset.select_cases(invalid) and subset.plan == plan)
+	U.check("selected steps in both orders", subset.select_cases("3,0") and subset.plan.size() == 4)
+	for j in range(subset.plan.size()):
+		var pose := subset.plan[j].duplicate()
+		var id := 3 if j == 0 or j == 3 else 0
+		U.check("original step number", pose.get("id") == id)
+		pose.erase("id")
+		U.check("original pose", pose == plan[id])
 	var first := {}
 	var same := true
 	var poses := true

@@ -19,8 +19,8 @@ extends Node3D
 ##   meets out in a flat universe: the bodies out there again (the lens list, lens_body), every
 ##   image of them (shaders/floor.gdshaderinc).
 ## A body costs its vertices and one cheap shading per pixel it covers where it is seen straight or
-## in the zone; through the lens a few dot products a pixel (a test of the ray's plane) and its
-## intersection where that passes. Each view's own eye is worked out in the shaders from the head
+## in the zone. Through the lens the ray is tested against four bounding spheres at once, then
+## against the shape of each candidate. Each view's own eye is worked out in the shaders from the head
 ## this gets each frame (set_head) and the view's matrices.
 ##
 ## What it draws: the physics' balls and cubes, the hands' balls (set_objects), the hands' pointing

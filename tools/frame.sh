@@ -7,7 +7,8 @@
 #                                            commit or branch, whose CI build it downloads
 #   tools/frame.sh run [--bench [--angles|--copies]] [<build>]   (puts <build> first) starts it;
 #                                            --bench quits after the speed check; --angles times
-#                                            BenchAngles and --copies counts instead of timing it
+#                                            BenchAngles (--angles=3,0 selects forward steps to
+#                                            repeat) and --copies counts instead of timing it
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 # Stereo before headset (CLAUDE.md, the hard rule): a build goes on only when every share of CI's
@@ -204,7 +205,14 @@ case ${1:-} in
 		if [ "${1:-}" = --bench ]; then
 			bench+=(--bench)
 			shift
-			case ${1:-} in --angles|--copies) bench+=("$1"); shift ;; esac
+			case ${1:-} in
+				--angles|--copies) bench+=("$1"); shift ;;
+				--angles=*)
+					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					bench+=("$1")
+					shift
+					;;
+			esac
 		fi
 		[ $# = 0 ] || put "$@"
 		frame run "${bench[@]}"
