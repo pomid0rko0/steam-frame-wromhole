@@ -1,7 +1,7 @@
 class_name Controls
 extends RefCounted
 ## The input to one simulation step. Read the hardware once, then use that same sample
-## for locomotion, the hands and the frame history. Haptic pulses are outputs of the
+## for the menu, locomotion, the hands and the frame history. Haptic pulses are outputs of the
 ## step: only its caller at a physical controller sends them to OpenXR.
 
 const BUTTONS := [&"ax_button", &"by_button", &"dpad_up", &"dpad_down", &"dpad_left",
@@ -34,6 +34,9 @@ class Hand:
 	func pulse(amplitude: float, seconds: float) -> void:
 		pulses.append(Vector2(amplitude, seconds))
 
+	func tick() -> void:
+		pulse(0.25, 0.015)
+
 	func send_pulses(device: XRController3D) -> void:
 		for p in pulses:
 			device.trigger_haptic_pulse(&"haptic", 0.0, p.x, p.y, 0.0)
@@ -53,6 +56,7 @@ func read(main: Main) -> void:
 		if main.gaze.get_has_tracking_data():
 			gaze = main.gaze.transform
 	for key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SHIFT, KEY_SPACE, KEY_C, KEY_L, KEY_J, KEY_F,
-			KEY_E, KEY_Q, KEY_I, KEY_K, KEY_TAB, KEY_R, KEY_G]:
+			KEY_E, KEY_Q, KEY_I, KEY_K, KEY_TAB, KEY_R, KEY_G,
+			KEY_M, KEY_ENTER, KEY_BACKSPACE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
 		if Input.is_key_pressed(key):
 			keys.append(key)

@@ -50,14 +50,15 @@ func show(frame: Frame, changes: Dictionary) -> void:
 
 
 static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Transform3D:
-	var target := start
+	var pose := start
 	if action.has("position"):
 		var p: Array = action.position
-		target.origin = Vector3(p[0], p[1], p[2])
+		pose.origin = start.origin.lerp(Vector3(p[0], p[1], p[2]), fraction)
 	if action.has("angles"):
 		var a: Array = action.angles
-		target.basis = Basis.from_euler(Vector3(deg_to_rad(a[1]), -deg_to_rad(a[0]), -deg_to_rad(a[2])))
-	return start.interpolate_with(target, fraction)
+		var target := Basis.from_euler(Vector3(deg_to_rad(a[1]), -deg_to_rad(a[0]), -deg_to_rad(a[2])))
+		pose.basis = start.basis.slerp(target, fraction)
+	return pose
 
 
 func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:

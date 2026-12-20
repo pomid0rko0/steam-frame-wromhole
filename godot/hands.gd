@@ -86,6 +86,7 @@ var world: BallWorld
 var list: Array[Hand] = []      # left, right; none on the desktop
 var clock := 0.0                # s: the recent places' times
 var frames := 0                 # update's: the hands aim by turns (_pull)
+var colors := RandomNumberGenerator.new()  # the next toy's colour belongs to this scene
 var beam := false               # the pointing geodesics drawn (_beam; the menu's «луч прицела»)
 
 
@@ -452,9 +453,9 @@ func _new_toy(i: int, cube: bool) -> void:
 	var toy: BallWorld.Body
 	if cube:
 		toy = world.add_cube(at[0], at[1], at[2][3], at[2].slice(0, 3), Vector3.ZERO, size,
-				Toys.CUBE_COLORS[randi() % Toys.CUBE_COLORS.size()])
+				Toys.CUBE_COLORS[colors.randi() % Toys.CUBE_COLORS.size()])
 	else:
-		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[randi() % Toys.BALL_COLORS.size()])
+		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[colors.randi() % Toys.BALL_COLORS.size()])
 	print("new %s in the %s hand" % [_kind(toy), _name(i)])
 	if h.closed:
 		_take(i, toy)

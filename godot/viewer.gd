@@ -57,8 +57,8 @@ var frame: Array = []           # the room's axes at the feet [x, up, z]
 var V := Vector4.ZERO           # flying: the head's velocity (a tangent vector there), m/s
 var standing := true
 var gravity := true             # flying with nothing pushed: falls (else hovers), and turns upright
-var _head_of := []              # head's last [l, n, frame, height] and what it gave: the steps of a
-var _head_was := []             # frame ask for the same head
+var _head_of := []              # feet, room height and geometry that _head_was belongs to
+var _head_was := []             # in flight the exact position we moved to (_set_head)
 
 
 func _init(p_space: WormholeSpace) -> void:
@@ -230,9 +230,9 @@ func keep_head_up(height: float) -> bool:
 ## The head at height (m, the head's in the room) above the feet along up: [l, n, frame] (not to be
 ## changed: the same Array comes back while nothing moved).
 func head(height: float) -> Array:
-	var key := [l, n, frame, height]
+	var key := [l, n, frame, height, space.Lc]
 	if key != _head_of:
-		_head_of = [l, n, frame.duplicate(), height]
+		_head_of = key
 		_head_was = space.geodesic(l, n, frame[1], maxf(height, HEAD_MIN), frame)
 	return _head_was
 
@@ -245,7 +245,7 @@ func _set_head(hl: float, hn: Vector3, fh: Array, height: float) -> void:
 	l = res[0]
 	n = res[1]
 	frame = WormholeSpace.orthonormalize(res[2])
-	_head_of = [l, n, frame.duplicate(), height]
+	_head_of = [l, n, frame, height, space.Lc]
 	_head_was = [hl, hn, fo]
 	_keep_in()
 
@@ -308,17 +308,21 @@ static func tilt(f: Array, pitch: float, roll: float, fwd: Vector2) -> Array:
 	return [r.x * right2 - fwd.x * back, up, r.y * right2 - fwd.y * back]
 
 
-## Where it is, to come back to (set).
+## In flight the head determines the feet. Integration back up from the feet loses
+## precision at the next step. Keep both ends. The axes and the two head arrays are
+## replaced as a whole on a move, so a saved pose may share them.
 func get_state() -> Array:
-	return [l, n, frame.duplicate(), standing, V]
+	return [l, n, frame, standing, V, _head_of, _head_was]
 
 
 func set_state(p: Array) -> void:
 	l = p[0]
 	n = p[1]
-	frame = p[2].duplicate()
+	frame = p[2]
 	standing = p[3]
 	V = p[4]
+	_head_of = p[5]
+	_head_was = p[6]
 
 
 ## Flying, the feet within LIMIT of the throat's centre: back on that sphere, the velocity's part

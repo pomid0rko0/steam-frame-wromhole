@@ -31,6 +31,7 @@ var drop: float
 var acc: float
 var clock: float
 var updates: int
+var colors: int
 var gaze: Vector3
 var lost: float
 var dot: Transform3D
@@ -128,6 +129,7 @@ func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 	acc = m.toys.world._acc
 	clock = m.hands.clock
 	updates = m.hands.frames
+	colors = m.hands.colors.state
 	gaze = m.gaze_dir
 	lost = m.gaze_lost
 	dot = m.gaze_dot.transform
@@ -176,6 +178,7 @@ func restore(m: Main) -> void:
 	m.toys.world._acc = acc
 	m.hands.clock = clock
 	m.hands.frames = updates
+	m.hands.colors.state = colors
 	m.gaze_dir = gaze
 	m.gaze_lost = lost
 	m.gaze_dot.transform = dot

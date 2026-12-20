@@ -269,9 +269,9 @@ func live_frame(delta: float) -> void:
 		if warm <= WARM_FOVEATION.size():
 			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
 			warm += 1
-	menu_active = menu.handle_input(minf(delta, 0.1))
 	var input := Controls.new()
 	input.read(self)
+	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
 	if in_xr:
 		input.left.send_pulses(left_hand)
@@ -497,9 +497,7 @@ func set_length(cylinder: float) -> void:
 	space.set_length(cylinder)
 	if space.Lc == Lc0:
 		return
-	var st := viewer.get_state()
-	st[0] = space.carried_l(st[0], Lc0)
-	viewer.set_state(st)
+	viewer.l = space.carried_l(viewer.l, Lc0)
 	for b in toys.world.balls:
 		b.l = space.carried_l(b.l, Lc0)
 	for c in toys.world.cubes:
@@ -639,7 +637,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 	if _pressed("fall", fall_down):
 		set_fall(not viewer.gravity, true)
 		if in_xr:
-			controls.right.pulse(0.25, 0.015)
+			controls.right.tick()
 	var moved := false
 	tilting = false
 	var fwd := _head_forward_xz()

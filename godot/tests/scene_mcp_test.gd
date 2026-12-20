@@ -76,6 +76,26 @@ func _finish() -> void:
 	U.finish(self, hmd, [right])
 
 
+## In flight the feet follow the head. Returning via the feet alone and calculating
+## the head again changes a throw, even after the player has stopped moving.
+func _hover_throw() -> void:
+	var dt := 1.0 / 90.0
+	await _state("step", {"head": {"position": [0, 1.6, 0], "angles": [0, 0, 0]},
+			"right": {"buttons": ["ax_button"], "position": [0.02, 1.56, -0.52], "angles": [0, 0, 0]}})
+	await _state("step", {"frames": 19, "seconds_per_frame": dt, "left": {"stick": [0, 1]},
+			"right": {"trigger": 0.67}, "changes": {"fall": false}})
+	await _state("step", {"right": {"buttons": ["by_button"], "grip": 1}})
+	var before := await _state("step", {"frames": 9, "seconds_per_frame": dt, "right": {"position": [0.02, 1.58, -0.8]}})
+	U.check("holding a ball in flight", not before.viewer.standing and before.controllers[1].held != null)
+	var let_go := {"seconds_per_frame": dt, "right": {"grip": 0}}
+	var original := await _state("step", let_go)
+	await _state("step", {"right": {"buttons": ["ax_button"]}})
+	await _state("replay", {"first": before.frame})
+	var branch := await _state("step", let_go)
+	U.check("same flying pose after a branch", branch.viewer == original.viewer)
+	U.check("same throw from a hover after a reset", branch.objects == original.objects)
+
+
 func _run() -> void:
 	await main.ready
 	server = Server.new(main, "test", 0)
@@ -94,6 +114,7 @@ func _run() -> void:
 	var live := await _state("state")
 	U.check("live stereo data", live.build == "test" and live.eyes.size() == 2 and live.eyes[0].eye == "left" and live.eyes[1].eye == "right")
 	var start := await _state("take_control")
+	var colors := main.hands.colors.state
 	var held := await _state("step", {"head": {"angles": [0, 0, 0], "position": [0, 1.6, 0]},
 			"right": {"position": [0.1, 1.45, -0.5], "angles": [0, 0, 0], "grip": 1, "buttons": ["by_button"]}})
 	var id: Variant = held.controllers[1].held
@@ -136,8 +157,10 @@ func _run() -> void:
 		U.check("the physical headset moved, eye %d still in place" % i, Vector3(a[0], a[1], a[2]).distance_to(Vector3(b[0], b[1], b[2])) < 0.00001)
 	var old := await _state("state", {"frame": turn.frame})
 	U.check("the original is intact", old.settings == turn.settings and old.objects == turn.objects)
+	await _hover_throw()
 	var released := await _state("release")
 	U.check("restored live settings", released.restored == start.frame and main.foveation.level == start.settings.foveation)
+	U.check("the experiment leaves the next toy's colour alone", main.hands.colors.state == colors)
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
 	await _state("take_control")
 	await _state("step", {"changes": {"foveation": 1}})
