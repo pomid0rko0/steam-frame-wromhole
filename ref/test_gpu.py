@@ -304,7 +304,7 @@ void main() {
 		}
 		outp[O + 2] = vec4(half_w, float(tail_apart(sa, half_w)), float(tail_apart(sb, half_w)), 0.0);
 	} else if (mode == 19) {    // a = (eye l, n), c = a ray there: the floor before the ray leaves the zone
-		// (geo_floor): (0 none, 1 in the zone, 2 before it; psi, l, way), (r, wd, 1 if the ray enters the zone, its turn)
+		// (geo_floor): (0 none, 1 in the zone, 2 before it; psi, l, way), (r, wd, exit sheet or 0, turn)
 		float al = abs(a.x);
 		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
 		float ca, sa, b, gap, sigma;
@@ -313,13 +313,15 @@ void main() {
 		GeoFloor f;
 		f.psi = 0.0; f.l = 0.0; f.way = 0.0; f.r = 0.0; f.wd = 0.0;
 		int code = 0;
-		float turn = 0.0;
+		float turn = 0.0, sheet = 0.0;
 		if (hit) {
-			turn = geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0).x;
+			vec3 way = geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0);
+			turn = way.x;
+			sheet = (a.x < 0.0 ? -1.0 : 1.0) * (way.z > 0.5 ? -1.0 : 1.0);
 			code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, turn, f);
 		}
 		outp[O] = vec4(float(code), f.psi, f.l, f.way);
-		outp[O + 1] = vec4(f.r, f.wd, hit ? 1.0 : 0.0, turn);
+		outp[O + 1] = vec4(f.r, f.wd, sheet, turn);
 	} else if (mode == 9) {     // a = (u, v), c = (en, size), C: a ball's node (l, alpha), t
 		vec3 t;
 		vec4 col = zone_ball_column(a.x, c.xyz, inp[I + 2], c.w, t);
@@ -857,12 +859,8 @@ def passes(c):
     return exit_ok(c) and floor_ok(c)
 
 
-def backward(X, g):
-    """An ill-posed ray: the launch within ALPHA_TOL whose way out is the GPU's (its universe, then
-    its turn: the GPU's exit point's angle in the plane plus whole turns, bisected on each stretch of
-    launches into that universe, where the turn is monotonic; the whole turns picked by the way when
-    there are many). Returns (|d|, the comparison) or None."""
-    gkey = (g[0][0] > 0.5, float(g[0][1]))
+def launch_intervals(X, gkey):
+    """Intervals of launch into a given universe. The turn is continuous and monotone on each."""
     grid = np.linspace(-ALPHA_TOL, ALPHA_TOL, 17)
     keys = [X.at(d)[0] for d in grid]
     # the stretches of launches into the GPU's universe, their ends bisected to where it changes
@@ -896,6 +894,16 @@ def backward(X, g):
             ends.append(a)
         stretches.append(ends)
         k = m + 1
+    return stretches
+
+
+def backward(X, g):
+    """An ill-posed ray: the launch within ALPHA_TOL whose way out is the GPU's (its universe, then
+    its turn: the GPU's exit point's angle in the plane plus whole turns, bisected on each stretch of
+    launches into that universe, where the turn is monotonic; the whole turns picked by the way when
+    there are many). Returns (|d|, the comparison) or None."""
+    gkey = (g[0][0] > 0.5, float(g[0][1]))
+    stretches = launch_intervals(X, gkey)
     psig = np.arctan2(g[1][:3] @ X.t, g[1][:3] @ X.en) % (2 * np.pi)
     best = None
     for d0, d1 in stretches:
@@ -1036,34 +1044,22 @@ def floor_reference(S, X, lift, d=0.0):
     return (1, phi, l, way)
 
 
-def floor_backward(S, X, lift, off, turn):
-    """Whether the GPU's answer (off: its error against a reference's answer, floor_checks') is the
-    reference's for the ray X's launch turned by some d within ALPHA_TOL: the launches whose whole
-    turn across the zone is the GPU's own (turn: next to the photon sphere the turn runs through
-    radians within that hair of launch, and the GPU's ray is one of them; found on each stretch of
-    launches between two of a grid where the reference's turn passes the GPU's), and the grid's own."""
-    def good(d):
-        r = floor_reference(S, X, lift, d)
-        if r is None or r[0] < 0:
-            return False
-        e = off(r)
-        return e is not None and e[0] <= 1 and e[1] <= 1
-
-    def psi(d):
-        c, s = np.cos(np.longdouble(d)), np.sin(np.longdouble(d))
-        with np.errstate(divide='ignore', invalid='ignore'):
-            res = leave(S, X.el, X.ca * c - X.sa * s, X.sa * c + X.ca * s)
-        return (np.nan, 0.0) if res is None else (float(res[1]), float(res[0]))
-    grid = np.linspace(-ALPHA_TOL, ALPHA_TOL, 65)
-    ps = [psi(d) for d in grid]
-    for k in range(len(grid) - 1):
-        (p0, s0), (p1, s1) = ps[k], ps[k + 1]
-        if not (np.isfinite(p0) and np.isfinite(p1)) or s0 != s1 or (p0 - turn) * (p1 - turn) > 0:
+def floor_backward(X, lift, off, sheet, turn):
+    """At the photon sphere use the same test as for exits. Invert the
+    unwrapped turn on each continuous interval within ALPHA_TOL, then
+    integrate that launch to the floor independently of the shader."""
+    for a, b in launch_intervals(X, (True, sheet)):
+        def error(d):
+            return X.at(d)[1] - turn
+        if error(a) * error(b) > 0:
             continue
-        d = optimize.brentq(lambda x: psi(x)[0] - turn, grid[k], grid[k + 1], xtol=1e-20, rtol=1e-15)
-        if good(d):
-            return True
-    return any(good(d) for d in grid[::8])
+        d = optimize.brentq(error, a, b, xtol=1e-18, rtol=1e-15)
+        ref = floor_reference(X.S, X, lift, d)
+        if ref is not None and ref[0] >= 0:
+            e = off(ref)
+            if e is not None and e[0] <= 1 and e[1] <= 1:
+                return True
+    return False
 
 
 FLOOR_RAY = 400.0            # m: a ray still in the zone and over the floor this far is left out
@@ -1108,7 +1104,7 @@ def floor_checks(name, S, gpu, rng):
             ref = floor_reference(S, X, lift)
             if ref is None or ref[0] < 0:
                 left += ref is not None
-                if ref is None and g[1][2] > 0.5:
+                if ref is None and g[1][2] != 0.0:
                     wrong.append((k, row, g, ref, 'enters'))
                 continue
 
@@ -1143,7 +1139,7 @@ def floor_checks(name, S, gpu, rng):
             # next to the photon sphere a ray's way across the zone moves with a hair of its launch (as
             # its way out: exit_checks): the GPU's answer must be the reference's for a launch within
             # ALPHA_TOL
-            if floor_backward(S, X, lift, off, float(g[1][3])):
+            if floor_backward(X, lift, off, float(g[1][2]), float(g[1][3])):
                 turned += 1
                 continue
             wrong.append((k, row, g, ref, e))
@@ -1152,7 +1148,7 @@ def floor_checks(name, S, gpu, rng):
                            f'({len(rows)} rays: {counts[1]} meet it in the zone, {counts[2]} before the zone, {counts[0]} leave the zone; '
                            f'{ill} grazing it, {turned} the reference\'s for a launch within {ALPHA_TOL:.0e} rad, {left} still over it in the zone {FLOOR_RAY:.0f} m on left out)')
         for k, row, g, ref, e in wrong[:8]:
-            print(f'    ray {k}: eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: GPU (code, psi, l, way) {tuple(g[0])}, (r, wd, enters, turn) {tuple(g[1])}; '
+            print(f'    ray {k}: eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: GPU (code, psi, l, way) {tuple(g[0])}, (r, wd, sheet, turn) {tuple(g[1])}; '
                   f'reference {ref}; {e}')
     return fails
 

@@ -193,14 +193,7 @@ vec2 geo_from_origin(float b, float sigma, float a, float gap) {
 // The eye of the current view: the head (head_l, head_n, its frame head_f = play x, y, z as
 // tangent vectors) and its place in the room (head_pos), and the view's camera as Godot gives it.
 // Under multiview INV_VIEW_MATRIX is one camera for both eyes, set back so that its frustum holds
-// both; each eye sits at EYE_OFFSET in that camera's space (its own turn is in its projection). So:
-// The ray from the eye seen at clip (x, y) by projection P, in the camera's space: to the point
-// there that P puts at w = 1, so linear across the picture (a varying between corners is exact).
-// Only P's rows x, y and w say it, whatever its depth row (near and far) is.
-vec3 geo_view_ray(mat4 P, vec2 clip) {
-	return inverse(mat3(P[0].xyw, P[1].xyw, P[2].xyw)) * vec3(clip, 1.0);
-}
-
+// both; each eye sits at EYE_OFFSET in that camera's space (its own turn is in its projection).
 // the eye at inv_view * eye_offset, the camera's axes (right, up, back) carried there; a point's
 // place in the camera's space is eye_offset plus its direction from the eye along those axes. The
 // eye is the head moved by the play-space offset, to second order along the geodesic
@@ -909,19 +902,21 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 			// On the cylinder turn is uniform in distance. This includes
 			// rays perpendicular to the axis: no division by axial speed.
 			float l0 = le <= Lc ? le : Lc;
-			float speed = le <= Lc ? ca : -sqrt(max(-2.0*g_prof.y*sigma*(g_prof.x+b), 0.0)) / g_prof.x;
-			float rate = b / (g_prof.x*g_prof.x);
+			float rm = g_prof2.z;
+			float dr = 2.0 * g_prof.y * (g_prof2.y - sigma);
+			float speed = le <= Lc ? ca : -sqrt(max(dr * (rm + b), 0.0)) / rm;
+			float rate = b / (rm*rm);
 			float span = speed >= 0.0 ? Lc - l0 : Lc + l0;
 			float length_ = span / max(abs(speed), GEO_TINY20);
-			if (abs(d) <= g_prof.x && rate > 0.0) {
-				float delta = geo_floor_angle(d, g_prof.x) - geo_relative(path.x, phi);
+			if (abs(d) <= rm && rate > 0.0) {
+				float delta = geo_floor_angle(d, rm) - geo_relative(path.x, phi);
 				float s = max(delta, 0.0) / rate;
 				if (s <= length_ || speed == 0.0) {
 					f.psi = path.x + s * rate;
 					f.way = path.y + s;
 					f.l = side * (l0 + speed * s);
-					f.r = g_prof.x;
-					f.wd = g_prof.y + Lc - abs(f.l);
+					f.r = rm;
+					f.wd = g_prof.y * (1.0 - geo_sin(g_prof2.w)) + Lc - abs(f.l);
 					return 1;
 				}
 			}

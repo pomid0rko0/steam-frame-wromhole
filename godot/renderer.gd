@@ -1,9 +1,9 @@
 class_name Renderer
 extends Node3D
-## How a frame is drawn (docs/geometry.md, «Как рисуется кадр»). The floor and everything else
-## stands out of the curved zone, where light goes straight, and the zone is a lens: a ray that
-## enters its ball comes out straight into universe A or B, turned in its plane through the centre
-## by what its impact parameter gives (however many times round the throat).
+## How a frame is drawn (docs/geometry.md, «Как рисуется кадр»).
+## Each ray can meet the floor on its way into the zone, in the zone
+## itself or on its straight way out into either universe. The first
+## contact and the bodies' images are ordered by light path length.
 ## - Bodies out in a flat universe seen straight: meshes Godot's rasterizer draws with an ordinary
 ##   camera from each eye out in that universe (shaders/body.gdshaderinc, DIRECT; the scene's static
 ##   objects, the toys and the hands' balls out there); a fragment whose line of sight goes through
@@ -15,7 +15,7 @@ extends Node3D
 ##   close in on the rays that wind round the throat's cylinder, per pixel along those rays
 ##   (shaders/zone_tail.gdshader), only in each body's sectors of the view where they can be; under
 ##   foveation per texel of its texture instead (foveation.gd, render_tail), behind the meshes.
-## - Per pixel, behind them: the floor, the sky, and what each ray that came through the zone
+## - Per pixel: the floor, the sky, and what each ray that came through the zone
 ##   meets out in a flat universe: the bodies out there again (the lens list, lens_body), every
 ##   image of them (shaders/floor.gdshaderinc).
 ## A body costs its vertices and one cheap shading per pixel it covers where it is seen straight or
@@ -165,9 +165,11 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		m.render_priority = FLOOR_PRIORITY
+		m.set_shader_parameter("view_far", Main.FAR)
 		floor_mats.append(m)
 	floor_mat = floor_mats[0]
 	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
+	floor_sample_mat.set_shader_parameter("view_far", Main.FAR)
 	floor_sample_mat.render_priority = FLOOR_PRIORITY
 	foveation.sample_mat = floor_sample_mat
 	foveation.xr = xr
@@ -210,7 +212,7 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 	# from the meshes' last image on: both draw that one (where it meets the next in a ring, round the
 	# eye's axis, the mesh's edge and the tail's first way in would leave pinholes between them)
 	tail_mat.set_shader_parameter("tail_psi_min", (ZONE_IMAGES - 1) * PI)
-	tail_mat.set_shader_parameter("tail_far", Main.FAR)
+	tail_mat.set_shader_parameter("view_far", Main.FAR)
 	tail_mat.set_shader_parameter("tail_images", ZONE_IMAGES)
 	tail_mat.set_shader_parameter("zone_cull", zone_sections.cull_tex)
 	# under foveation the tail goes into its texture per texel instead (Foveation.render_tail, from
@@ -388,13 +390,24 @@ func upload_space() -> void:
 
 
 func _profile() -> void:
+	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
+	var gt := space.gravity_table()
+	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
+	if _grav_tex == null:
+		_grav_tex = ImageTexture.create_from_image(img)
+	else:
+		_grav_tex.update(img)
+	var g := Vector2(space.grav_a, space.grav_k)
+	floor_mats[1].set_shader_parameter("g_grav", g)
+	floor_mats[1].set_shader_parameter("g_gravtab", _grav_tex)
 	for m in materials():
 		_space_params(m)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	for fx in [foveation, zone_sections]:
-		fx.set_space(Vector4(space.rho0, space.fillet, space.Lc, space.L),
-				Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0), _sweep_axes, _sweep_tex,
-				Vector2(space.lift, space.grav_beta))
+	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
+	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
+	foveation.set_space(prof, prof2, _sweep_axes, _sweep_tex,
+			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
+	zone_sections.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
 
 
 ## The throat's length or height changed, a frame at a time while it is being
@@ -483,6 +496,7 @@ func _arrows_shown(on: bool) -> void:
 	zone_sections.set_lines_shown(on)
 
 
+var _grav_tex: ImageTexture
 var _sweep_tex: ImageTexture
 var _sweep_axes := Vector4.ZERO
 
