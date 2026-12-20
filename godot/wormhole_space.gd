@@ -245,15 +245,20 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 	var s := sin(d)
 	var cp := cos(psi)
 	var sp := sin(psi)
-	var t1 := -sp * n + cp * e
-	var m := n.cross(e)
+	# Replace the components in the ray plane, keeping the component
+	# normal to it. Accumulate in double precision like the impact above:
+	# a roll should leave the direction of sight unchanged.
 	var out_frame := []
 	for U: Vector4 in frame:
-		var uu := Vector3(U.y, U.z, U.w)
-		var ct := uu.dot(e)
-		var tu := (U.x * s + ct * c) * t1 + uu.dot(m) * m
-		out_frame.append(Vector4(U.x * c - ct * s, tu.x, tu.y, tu.z))
-	return [l, (cp * n + sp * e).normalized(), out_frame]
+		var ct := U.y * e.x + U.z * e.y + U.w * e.z
+		var cn := U.y * n.x + U.z * n.y + U.w * n.z
+		var end := U.x * s + ct * c
+		var dn := -end * sp - cn
+		var de := end * cp - ct
+		out_frame.append(Vector4(U.x * c - ct * s, U.y + dn * n.x + de * e.x,
+				U.z + dn * n.y + de * e.y, U.w + dn * n.z + de * e.z))
+	var at := Vector3(cp * n.x + sp * e.x, cp * n.y + sp * e.y, cp * n.z + sp * e.z)
+	return [l, at.normalized(), out_frame]
 
 
 ## One RK4 step of (l, vl, psi) on the fillet of side sg: l'' = r' b^2 / r^3, psi' = b / r^2, with
