@@ -9,7 +9,7 @@ extends SceneTree
 ## 1. the floor's geometry: floor_point is on the floor and at its chart place (inside the floor's
 ##    hole: on the rim, the same way from the axis); the charts' points come back from
 ##    chart_position; to_floor brings a point off the floor back to its foot; height_hess is the
-##    height's second difference along geodesics; floor_distance is the way up the normal
+##    height's second difference along geodesics; floor_distance is the signed chord to the nearest point
 ## 2. standing anywhere: the feet on the floor, up the floor's normal, the axes orthonormal, the
 ##    head over the floor
 ## 3. walking: on the floor all the way, upright; the path is the floor's geodesic: it keeps the
@@ -74,6 +74,12 @@ func _initialize() -> void:
 			_toys()
 			_rays()
 			_gravity()
+	# The whole field below the floor, then the field stretching far
+	# enough to need more than a single row of texture on the GPU.
+	for lift: float in [-10.0, 40.0]:
+		sp = WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], lift)
+		tag = "lift %+.1f: " % lift
+		_gravity()
 	_low_room()
 	_eyes()
 	_odd_lifts()
@@ -695,6 +701,7 @@ func _gravity() -> void:
 	var top := sp.Rout + Renderer.LINE_TOP
 	var k := int((sp.Rout + Renderer.LINE_REACH) / Renderer.LINE_STEP)
 	var lines := 0
+	var expected := 0
 	var low := INF
 	var end := 0.0
 	var loose := 0
@@ -707,6 +714,7 @@ func _gravity() -> void:
 			if pts.size() < 2:
 				continue
 			lines += 1
+			expected += ceili(float(pts.size() - 1) / Renderer.LINE_STEPS)
 			for q: Array in pts:
 				low = minf(low, sp.height(q[0], Vector3(0.0, cos(q[1]), sin(q[1]))))
 			var last: Array = pts[pts.size() - 1]
@@ -722,7 +730,7 @@ func _gravity() -> void:
 		finite = finite and is_finite(x)
 	var over: bool = top + sp.lift > 0.0
 	U.check(tag + "the field lines start over the floor and end on it", (lines > 0) == over and low > -1e-5 and end < 1e-4 and loose == 0
-			and finite and chunks["n"] <= Renderer.LINE_CHUNKS,
+			and finite and chunks.n == expected and expected <= Renderer.line_capacity(sp),
 			"%d lines in %d chunks, the lowest point %s m over the floor, the ends within %s m of it, %d not on it" % [lines, chunks["n"], _e(low), _e(end), loose])
 
 

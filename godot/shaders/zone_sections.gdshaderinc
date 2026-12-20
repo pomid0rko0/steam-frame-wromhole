@@ -103,6 +103,15 @@ layout(set = 1, binding = 0) uniform sampler2DArray s_paths;   // PATHS' out, as
 // (column, image + images * the cube's index), a layer per eye
 layout(set = 1, binding = 1, rgba32f) uniform restrict writeonly image2DArray ribbon_img;
 #endif
+#if defined(LINES) || defined(LINE_LISTS)
+const int LINE_STEPS = 5;           // Renderer.LINE_STEPS, LINE_ARROWS, LINE_CV
+const int LINE_ARROWS = 2;
+const int LINE_CV = 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS;
+// A row per chunk. More metres add rows, not vertices to a row.
+ivec2 zs_line_texel(int v, int j, int z) {
+	return ivec2((2 * j + z) * LINE_CV + v % LINE_CV, v / LINE_CV);
+}
+#endif
 #ifdef LINES
 // the field lines' vertices (Renderer.arrow_arrays: l, n.y, n.z, 1 for an arrow's) and where each is in
 // the view of each eye, image by image (LINES' out, the lines' vertex shader's in: body.gdshaderinc,
@@ -828,14 +837,11 @@ void main() {
 // line_mesh's) is in the picture (its corners' box, 2 pixels past the edges) and at least
 // ZoneSections.CULL_PX of a pixel across (its shortest height), or has a corner behind the eye and
 // another before it (its rest may show); one with a corner not a number is not drawn at all.
-const int LINE_STEPS = 5;           // Renderer.LINE_STEPS, LINE_ARROWS, LINE_CV
-const int LINE_ARROWS = 2;
-const int LINE_CV = 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS;
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared uint s_count;
 // vertex v of image j in eye z: its place in pixels from the picture's middle, and its clip w
 vec3 zs_line_px(int v, int j, int z) {
-	vec4 p = imageLoad(line_view_img, ivec2(v, 2 * j + z));
+	vec4 p = imageLoad(line_view_img, zs_line_texel(v, j, z));
 	vec4 c = zp.proj[z] * vec4(p.xyz, 1.0);
 	return vec3(0.5 * zp.view.xy * c.xy / c.w, c.w);
 }
@@ -877,7 +883,7 @@ void main() {
 		}
 		if (seen) {
 			uint k = atomicAdd(s_count, 1u);
-			imageStore(line_list_img, ivec2(int(k), 0), vec4(float(ch), float(j), 0.0, 0.0));
+			imageStore(line_list_img, ivec2(int(k) % images, int(k) / images), vec4(float(ch), float(j), 0.0, 0.0));
 		}
 	}
 	barrier();
@@ -888,7 +894,7 @@ void main() {
 // invocation each: x the vertex, y the image, z the eye; pc.first.x the vertices), as the vertex
 // shader would put it (geo_see_image, the point at EYE_OFFSET + len dir; an arrow's a hair nearer,
 // over its line): a search a vertex, image and eye once a frame here, not in each vertex shader the
-// GPU runs on it. Out at (vertex, 2 image + eye): that point, and fell (body.gdshaderinc's colours).
+// GPU runs on it. Out at zs_line_texel: that point, and fell (body.gdshaderinc's colours).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uvec3 id = gl_GlobalInvocationID;
@@ -909,7 +915,7 @@ void main() {
 	vec4 dir = geo_see_image(el, en, q.x, pn, t, geo_atan2(sd, c), int(id.y), len, arrive, fell);
 	len *= 1.0 - 1e-3 * q.w;
 	vec3 pv = zp.eye_off[id.z].xyz + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
-	imageStore(line_out, ivec2(id.x, 2 * id.y + id.z), vec4(pv, fell));
+	imageStore(line_out, zs_line_texel(int(id.x), int(id.y), int(id.z)), vec4(pv, fell));
 }
 #elif defined(IMAGES)
 // image j's direction (a tangent vector at the eye) of the point at l, alpha off the eye's axis

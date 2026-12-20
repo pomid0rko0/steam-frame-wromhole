@@ -113,9 +113,9 @@ uniform vec3 beam_col : source_color = vec3(1.0);
 #ifdef ARROWS
 uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
 // drawn in chunks (Renderer.line_chunks, line_mesh: VERTEX.x the vertex's place in its chunk), an
-// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at (instance, 0)
-// of line_list; each vertex in the view of each eye, image by image (ZoneSections' LINES): at (chunk *
-// LINE_CV + its place, 2 image + eye) of line_view the point (EYE_OFFSET + len dir) and fell; its
+// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at texel
+// INSTANCE_ID of line_list in row-major order. In line_view, one row per chunk containing
+// LINE_CV vertices for each image and eye: (EYE_OFFSET + len dir, fell). Each vertex's
 // colour and ways inside the coloured parts at (3 its place + 0, 1, 2, chunk) of line_data
 const int LINE_CV = 18;          // Renderer.LINE_CV
 uniform sampler2D line_view : filter_nearest, repeat_disable;
@@ -342,9 +342,10 @@ void vertex() {
 #else
 #ifdef ARROWS
 	// worked out once a frame for each eye and image (ZoneSections' LINES, as below)
-	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID, 0), 0);
+	int cols = textureSize(line_list, 0).x;
+	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
 	int chunk = int(lc.x + 0.5), image = int(lc.y + 0.5), place = int(VERTEX.x + 0.5);
-	vec4 lv = texelFetch(line_view, ivec2(chunk * LINE_CV + place, 2 * image + int(VIEW_INDEX)), 0);
+	vec4 lv = texelFetch(line_view, ivec2((2 * image + int(VIEW_INDEX)) * LINE_CV + place, chunk), 0);
 	float fell = lv.w;
 	arrive = vec4(0.0);
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);

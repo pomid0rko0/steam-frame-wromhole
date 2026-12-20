@@ -103,7 +103,6 @@ const LINE_WIDTH := 0.03        # half a line's width, m
 const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
 const LINE_ARROWS := 2
 const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
-const LINE_CHUNKS := 1024       # chunks at most (the 80 m throat's lines: about half)
 const ARROW_GAP := 1.0          # m along a line between its arrows
 const ARROW_LENGTH := 0.24      # m
 const ARROW_HALF := 0.12        # half an arrow's width, m
@@ -288,7 +287,7 @@ func _ready() -> void:
 	RenderingServer.instance_geometry_set_cast_shadows_setting(_line_inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
 	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mat.get_rid())
 	# its data once, for the most chunks (its draw command stays the same), before its mesh (else it has none)
-	RenderingServer.multimesh_allocate_data(_line_mm, LINE_CHUNKS * LINE_IMAGES, RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
+	RenderingServer.multimesh_allocate_data(_line_mm, line_capacity(space) * LINE_IMAGES, RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
 	_lines_set(line_chunks(space))
 	arrow_mat.set_shader_parameter("line_view", zone_sections.line_tex)
@@ -468,11 +467,10 @@ func _lines_ready() -> void:
 	_arrows_shown(gravity_view == 2)
 
 
-## The field lines' chunks (line_chunks, LINE_CHUNKS at most) to ZoneSections, with their MultiMesh's
+## The field lines' chunks (line_chunks) to ZoneSections, with their MultiMesh's
 ## draw command.
 func _lines_set(chunks: Dictionary) -> void:
-	assert(chunks.n <= LINE_CHUNKS)
-	chunks.n = mini(chunks.n, LINE_CHUNKS)
+	assert(chunks.n <= line_capacity(space))
 	_lines_pending = chunks
 	_lines_commands()
 
@@ -937,7 +935,7 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 
 ## The gravity view's field lines with their arrows (docs/gravity.md, «Показ»; the constants
 ## LINE_* and ARROW_*) of the space sp, in chunks (nothing but sp is read, so they are built off the
-## main thread when the throat's length changes: main.set_length): LINE_STEPS steps of a line, LINE_CV
+## main thread when the throat changes: Main._space_changed): LINE_STEPS steps of a line, LINE_CV
 ## vertices each (line_mesh: its strip, then up to LINE_ARROWS arrows; a chunk's last ones repeated
 ## where it has fewer). Each with its outline (_line_chunks). Returns n: the chunks; in: a vertex's
 ## point (l, n.y, n.z) and 1 for an arrow's, 0 for the line's (ZoneSections' LINES works out where it
@@ -948,7 +946,7 @@ static func line_chunks(sp: WormholeSpace) -> Dictionary:
 	var top := sp.Rout + LINE_TOP
 	var reach := sp.Rout + LINE_REACH
 	var k := int(reach / LINE_STEP)
-	var lines := []                 # [i, its points]
+	var out := {"n": 0, "in": PackedFloat32Array(), "data": PackedFloat32Array()}
 	for side in [1.0, -1.0]:
 		for i in range(-k, k + 1):
 			var y := i * LINE_STEP
@@ -957,21 +955,15 @@ static func line_chunks(sp: WormholeSpace) -> Dictionary:
 			var pts := _field_line(sp, side * (rr - sp.Rout + sp.L), atan2(top, y),
 					maxf(Vector2(rr, top).length(), Vector2(reach, sp.lift).length()) + 1.0)
 			if pts.size() >= 2:
-				lines.append([i, pts])
-	var every := 1
-	while true:
-		var n := 0
-		for line: Array in lines:
-			if line[0] % every == 0:
-				n += ceili(float((line[1] as Array).size() - 1) / LINE_STEPS)
-		if n <= LINE_CHUNKS:
-			break
-		every += 1
-	var out := {"n": 0, "in": PackedFloat32Array(), "data": PackedFloat32Array()}
-	for line: Array in lines:
-		if line[0] % every == 0:
-			_line_chunks(sp, line[1], out)
+				_line_chunks(sp, pts, out)
 	return out
+
+
+## Both sheets, every starting point, every step of its line. This bounds
+## the instance buffer independently of where the floor cuts the field.
+static func line_capacity(sp: WormholeSpace) -> int:
+	var k := int((sp.Rout + LINE_REACH) / LINE_STEP)
+	return 2 * (2 * k + 1) * ceili(float(LINE_MAX_STEPS) / LINE_STEPS)
 
 
 ## The chunks' mesh: LINE_CV vertices, VERTEX.x the vertex's place in the chunk: the strip's, two a
@@ -1022,7 +1014,6 @@ static func _field_line(sp: WormholeSpace, l: float, beta: float, rmax: float) -
 		var k3: Vector2 = dir.call(p.x + 0.5 * LINE_DS * k2.x, p.y + 0.5 * LINE_DS * k2.y)
 		var k4: Vector2 = dir.call(p.x + LINE_DS * k3.x, p.y + LINE_DS * k3.y)
 		var q := p + LINE_DS / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-		var h0 := sp.height(p.x, Vector3(0.0, cos(p.y), sin(p.y)))
 		var h1 := sp.height(q.x, Vector3(0.0, cos(q.y), sin(q.y)))
 		if h1 <= 0.0:
 			# onto the floor: the step's part that gets there (the floor may bend: by halving)
