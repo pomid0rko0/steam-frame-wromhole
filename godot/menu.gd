@@ -10,7 +10,7 @@ extends Node3D
 ## next start also in SETTINGS: loaded in _ready, written by _save. A value stepped to takes effect
 ## only after SETTLE (or with A, another row, closing): stepping through the rates must not switch
 ## the headset at every step, nor the foveations make their textures again. A row that slides (the
-## throat's length) changes instead every frame its direction is held, by its rate, at once.
+## throat's length or height) changes instead every frame its direction is held, by its rate, at once.
 
 # shares of the full size (full_eye) each eye's picture can be, left to right in the menu
 const SCALES := [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
@@ -245,6 +245,7 @@ func handle_input(dt: float, input: Controls) -> bool:
 		if not armed:
 			armed = dir == Vector2i.ZERO
 		elif dir.x != 0 and slides:
+			held_for = held_for + dt if dir == dir_held else 0.0
 			rows[cursor].slide(dir.x, dt)
 			slid = true
 			refresh()
@@ -544,15 +545,19 @@ func choose_scale(v: float) -> void:
 	_set_text(_compose())
 
 
-## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
+## The throat's setting let go of (its row slid to it): kept for the next start, and in the log.
 func _slid() -> void:
 	_save()
-	print("menu: throat ", main.length_text())
+	print("menu: throat ", main.throat_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
 static func saved_length(default: float) -> float:
 	return float(_load().get_value("throat", "length", default))
+
+
+static func saved_lift(default: float) -> float:
+	return float(_load().get_value("throat", "lift", default))
 
 
 ## A foveation choice; kept for the next start.
@@ -597,6 +602,7 @@ func _save() -> void:
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
 	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	cfg.set_value("throat", "lift", main.space.lift)
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
@@ -749,7 +755,7 @@ func _make_rows() -> Array[Row]:
 	return [RateRow.new(self, "rate", "частота"), ScaleRow.new(self, "scale", "разрешение"),
 			FovRow.new(self, "fov", "фовеация"), ZonesRow.new(self, "zones", "зоны фовеации"),
 			GazeRow.new(self, "gaze", "точка взгляда"), BeamRow.new(self, "beam", "луч прицела"),
-			LengthRow.new(self, "length", "длина горла"),
+			LengthRow.new(self, "length", "длина горла"), LiftRow.new(self, "lift", "высота центра"),
 			GravRow.new(self, "grav", "гравитация"), FlyRow.new(self, "fly", "полёт"),
 			TurnRow.new(self, "turn", "поворот"),
 			StripRow.new(self, "strip", "строка частоты"),
@@ -815,15 +821,10 @@ class Row:
 		pass
 
 
-## The throat's cylinder's length (main.set_length): held left or right it shortens or stretches as
-## it is held, from nought to WormholeSpace.LENGTH_MAX; A: the video's.
-class LengthRow extends Row:
+## The throat's dimensions. A restores the video's value for this row.
+class ThroatRow extends Row:
 	func count() -> int:
 		return 1
-
-	func text(_i: int) -> String:
-		var m := 2.0 * menu.main.space.Lc
-		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
 
 	func enabled() -> bool:
 		return not menu.main.hold
@@ -831,16 +832,46 @@ class LengthRow extends Row:
 	func slides() -> bool:
 		return true
 
+	func act() -> bool:
+		reset()
+		menu._slid()
+		menu.refresh()
+		return true
+
+	func reset() -> void:
+		pass
+
+
+class LengthRow extends ThroatRow:
+	func text(_i: int) -> String:
+		var m := 2.0 * menu.main.space.Lc
+		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
+
 	func slide(dir: int, dt: float) -> void:
 		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
 		m *= exp(dir * LENGTH_RATE * dt)
 		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
 
-	func act() -> bool:
+	func reset() -> void:
 		menu.main.set_length(menu.main.LENGTH)
-		menu._slid()
-		menu.refresh()
-		return true
+
+
+class LiftRow extends ThroatRow:
+	# A tap moves one division. Holding moves one metre per second,
+	# counting whole divisions so the printed height is the actual cut.
+	const DIVISIONS := 50
+
+	func text(_i: int) -> String:
+		return ("%.2f м" % menu.main.space.lift).replace(".", ",")
+
+	func slide(dir: int, dt: float) -> void:
+		var t := menu.held_for
+		var steps := 1 if t == 0.0 else floori(t * DIVISIONS) - floori((t - dt) * DIVISIONS)
+		var tick := roundi(menu.main.space.lift * DIVISIONS) + steps * dir
+		menu.main.set_lift(float(tick) / DIVISIONS)
+
+	func reset() -> void:
+		menu.main.set_lift(menu.main.LIFT)
 
 
 ## The refresh rate (frame_rate.gd).

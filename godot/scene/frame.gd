@@ -96,7 +96,7 @@ func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 	head = m.camera.transform
 	pose = m.get_pose()
 	head_pose = m._head_pose
-	settings = {"length_m": m.space.Lc * 2.0, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
+	settings = {"length_m": m.space.Lc * 2.0, "lift_m": m.space.lift, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
 		"gravity_view": m.renderer.gravity_view, "tail": m.renderer.tail_shown, "tail_strips": m.renderer.tail_strips,
 		"foveation": m.foveation.level, "show_foveation": m.foveation.show, "beam": m.hands.beam,
 		"gaze_dot": m.gaze_dot.visible, "menu_open": m.menu.open, "strip": m.menu.strip_on,
@@ -147,6 +147,7 @@ func body(id: String) -> BallWorld.Body:
 func restore(m: Main, changes := {}) -> void:
 	if not is_equal_approx(m.space.Lc * 2.0, settings.length_m):
 		m.set_length(settings.length_m)
+	m.set_lift(settings.lift_m)
 	m.camera.transform = head
 	m.set_pose(pose)
 	m._head_pose = head_pose

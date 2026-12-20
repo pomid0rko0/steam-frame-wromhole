@@ -45,7 +45,7 @@ const TOY_DENSITY := 25.0            # kg/m^3: big rubber toys (a 50 cm ball 1.6
 const DRAG_BALL := 0.47              # drag coefficients of a sphere and of a cube
 const DRAG_CUBE := 1.05
 const MAX_BALLS := 8
-const WORLD_RADIUS := 40.0           # m from the throat's centre: an invisible wall that keeps balls and cubes nearby
+const WORLD_RADIUS := 40.0           # m: an invisible wall (WormholeSpace.wall_offset)
 const MAX_CUBES := 6
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
@@ -318,6 +318,22 @@ func _ball_floor(b: Ball) -> Vector4:
 	return g * ((b.radius - dist) / g.length_squared())
 
 
+## The space moved vertically. Carry each centre and its frame, projecting
+## onto the accessible surface before resolving contacts of the whole body.
+func shifted(old_lift: float) -> void:
+	for b: Body in balls + cubes:
+		var c := b as Cube
+		var carried := [b.U]
+		if c:
+			carried.append_array(c.F)
+		var q := space.shifted(b.l, b.n, carried, old_lift)
+		if space.height(q[0], q[1]) < 0.0:
+			q = space.to_floor(q[0], q[1], q[2])
+		_place(b, q)
+		b.still = 0.0
+		settle(b)
+
+
 ## Set a body down on a new surface before the first simulation step.
 ## Use the same contacts as a moving body, without an impact impulse.
 func settle(b: Body) -> void:
@@ -409,7 +425,7 @@ func _statics(b: Ball) -> void:
 			if pen > depth and d.length() > 1e-6:
 				depth = pen
 				normal = d.normalized()
-	var cx := x - Vector3(0.0, 0.0, space.lift)      # from the throat's centre
+	var cx := space.wall_offset(x)
 	var cr := cx.length()
 	if cr > WORLD_RADIUS - rad:
 		var pen := cr - (WORLD_RADIUS - rad)
@@ -502,11 +518,15 @@ func _move(b: Body, dir: Vector4, dist: float) -> void:
 		res = space.nudge(b.l, b.n, dir.normalized() * dist, carried)
 	else:
 		res = space.geodesic(b.l, b.n, dir.normalized(), dist, carried)
+	_place(b, res)
+
+
+func _place(b: Body, res: Array) -> void:
 	b.l = res[0]
 	b.n = res[1]
 	b.U = res[2][0]
-	if c:
-		c.F = WormholeSpace.orthonormalize(res[2].slice(1))
+	if b is Cube:
+		b.F = WormholeSpace.orthonormalize(res[2].slice(1))
 
 
 # ---------------------------------------------------------------- cubes
@@ -803,7 +823,7 @@ func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact
 					FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 
-## The static objects of the flat universes and the world's wall (round the throat's centre), in
+## The static objects of the flat universes and the world's wall, in
 ## chart coordinates.
 func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 	var l: float = c.l
@@ -864,10 +884,10 @@ func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 				if o.x > 0.0 and o.y > 0.0 and o.z > 0.0:
 					var k := o.min_axis_index()
 					found.append([q, -signf(q[k]) * f[k], o[k]])
-	var cx := x - Vector3(0.0, 0.0, space.lift)      # from the throat's centre
+	var cx := space.wall_offset(x)
 	if cx.length() > WORLD_RADIUS - reach:
 		for s: Vector3 in CORNERS:
-			var P: Vector3 = cx + a * (s.x * f[0] + s.y * f[1] + s.z * f[2])
+			var P := space.wall_offset(x + a * (s.x * f[0] + s.y * f[1] + s.z * f[2]))
 			if P.length() > WORLD_RADIUS:
 				found.append([a * s, -P.normalized(), P.length() - WORLD_RADIUS])
 	for h in found:

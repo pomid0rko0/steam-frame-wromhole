@@ -57,6 +57,7 @@ static func lifts(s: WormholeSpace) -> Array:
 
 func _initialize() -> void:
 	_cuts()
+	_moving_floor()
 	for cyl: float in LENGTHS:
 		var probe := WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], 0.0)
 		for lift: float in lifts(probe):
@@ -74,6 +75,59 @@ func _initialize() -> void:
 	_low_room()
 	_odd_lifts()
 	U.finish(self)
+
+
+## Sweep both ways through the cuts with occupied worlds, including
+## a cylinder longer than the visible parts of both universes combined.
+func _moving_floor() -> void:
+	var pose := 0.0
+	var clearance := INF
+	var gap := INF
+	var support := true
+	var drift := 0.0
+	var detail := ""
+	for cyl: float in LENGTHS:
+		for side: float in [-1.0, 1.0]:
+			sp = WormholeSpace.new(3.0, cyl / 2.0 + 1.0, 1.0, 0.0)
+			var far := Viewer.new(sp)
+			far.stand_at(side, Vector2(18, 24), Vector3.RIGHT, Vector3.UP)
+			var anchor := sp.chart_position(far.l, far.n)
+			for k in range(-250, 251):
+				var old := sp.lift
+				sp.lift = k / 5.0
+				far.shifted(old)
+				drift = maxf(drift, anchor.distance_to(sp.chart_position(far.l, far.n)))
+				pose = maxf(pose, _upright(far))
+			for dir: float in [-1.0, 1.0]:
+				sp.lift = 0.0
+				var v := Viewer.new(sp)
+				v.stand_at(side, Vector2(3.0, 0), Vector3.RIGHT, Vector3.UP)
+				v.move(-0.5 * sp.Lc * (v.frame[0] as Vector4))
+				var start := v.l
+				var world := BallWorld.new(sp, scene)
+				var ball := world.add(v.l, v.n, Vector4.ZERO, 0.12, Color.WHITE)
+				var cube := world.add_cube(-v.l, v.n, Vector4.ZERO, v.frame, Vector3.ZERO, 0.1, Color.WHITE)
+				for k in range(1, 251):
+					var old := sp.lift
+					sp.lift = dir * k / 50.0
+					v.shifted(old)
+					world.shifted(old)
+					clearance = minf(clearance, _head_height(v))
+					if v.standing:
+						pose = maxf(pose, _upright(v))
+					if absf(sp.lift) < 2.9:
+						support = support and v.standing and absf(v.l - start) < 1e-5
+					if sp.lift > 3.0 and cyl > 0.0:
+						support = support and not v.standing and absf(v.l - start) < 1e-4
+					var b := sp.floor_distance(ball.l, ball.n) - ball.radius
+					var c := _lowest_corner(world, cube)
+					if minf(b, c) < gap:
+						gap = minf(b, c)
+						detail = "at lift %.2f, length %d, ball %.6f m, cube %.6f m" % [sp.lift, cyl, b, c]
+	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
+	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
+	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
+	U.check("the moving floor keeps out of a ball and a box", gap >= -1e-5, detail)
 
 
 func _cuts() -> void:
@@ -331,7 +385,7 @@ func _walking() -> void:
 	v.stand_at(1.0, Vector2(38.0, 3.0), Vector3(0.0, -1.0, 0.0), Vector3(1.0, 0.0, 0.0))
 	v.move(6.0 * (v.frame[2] as Vector4))
 	var out := sp.chart_position(v.l, v.n)
-	var lim := sqrt(Viewer.LIMIT * Viewer.LIMIT - sp.lift * sp.lift)
+	var lim := Viewer.LIMIT
 	U.check(tag + "the feet stay within the world", absf(Vector2(out.x, out.y).length() - lim) < 1e-4 and absf(out.z) < 1e-5,
 			"%.4f m from the axis, the limit %.4f" % [Vector2(out.x, out.y).length(), lim])
 

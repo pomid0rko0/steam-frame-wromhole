@@ -60,7 +60,7 @@ const LENGTH_MAX := 80.0
 ## The cylinder's length 2 Lc, from 0 (the fillets meet smoothly, h = R) to LENGTH_MAX, the radius
 ## and the fillet the same: the sweep table is the same (it hangs on those alone), the gravity's
 ## table is the fillet's two solutions summed afresh (_grav_sum), so a frame can take it. The
-## renderer takes it by Renderer.set_length, and what stands in the space is carried by carried_l.
+## renderer takes it by Renderer.space_changed, and what stands in the space is carried by carried_l.
 func set_length(cylinder: float) -> void:
 	assert(h >= fillet, "a length is a throat's without a crease")
 	Lc = clampf(cylinder, 0.0, LENGTH_MAX) * 0.5
@@ -485,19 +485,22 @@ func embed(l: float, n: Vector3) -> Vector4:
 	return Vector4(p.x, p.y, p.z, w(l))
 
 
-## The point (l, n) of the space at its point P of R^4 (the inverse of embed): [l, n].
+## The closest point on the profile in the (radius, |w|) plane.
+## Beyond both straight segments' ends, compare their distances.
+func _profile_l(rho: float, a: float) -> float:
+	var ka := h - fillet
+	if rho >= Rout and (a >= ka or h - a <= rho - rho0):
+		return L + rho - Rout
+	if a <= ka:
+		return a
+	return Lc + fillet * (atan2(a - ka, Rout - rho) - th0)
+
+
+## Inverse of embed for a point P on the hypersurface.
 func point_of(P: Vector4) -> Array:
 	var x := Vector3(P.x, P.y, P.z)
-	var rho := x.length()
-	var n := x / rho
-	var a := absf(P.w)
-	var sg := -1.0 if P.w < 0.0 else 1.0
-	var ka := Lc - fillet * sin(th0)
-	if rho >= Rout:
-		return [sg * (L + rho - Rout), n]
-	if a <= ka:
-		return [P.w, n]
-	return [sg * (Lc + fillet * (atan2(a - ka, Rout - rho) - th0)), n]
+	var side := -1.0 if P.w < 0.0 else 1.0
+	return [side * _profile_l(x.length(), absf(P.w)), x.normalized()]
 
 
 ## How far the point P of R^4 is from the space, along the space's normal there (normal4; 0 on it):
@@ -684,17 +687,41 @@ func _cut_l(p: float, u: float, z: float) -> float:
 	return Lc + fillet * (angle - th0) if dq * dq + dy * dy < d2 else best
 
 
-## Orthogonal projection in R^4 onto height level. The vertical plane
-## through the point fixes the azimuth. Along a meridian the frame rotates
-## by -integral r'(l) d(latitude), exact on a sheet and on the cylinder.
+## Project onto a height level, preserving the azimuth.
 func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
+	return _on_cut(l, n, vecs, r(l) * Vector2(n.x, n.y).length(), level - lift)
+
+
+## In fixed world coordinates a change of lift translates the hypersurface
+## vertically. Keep the old point as close as possible, on the new cut for
+## feet and on the whole hypersurface for free bodies. On the cylinder w,
+## not the (many-to-one) chart, says how far through the throat we are.
+func shifted_foot(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
+	var rr := r(l)
+	var p := sqrt(maxf((rr - old_lift) * (rr + old_lift), 0.0))
+	return _on_cut(l, n, vecs, p, -lift)
+
+
+func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
+	var rr := r(l)
+	var dz := old_lift - lift
+	var rho := sqrt(maxf(rr * rr + dz * (2.0 * rr * n.z + dz), 0.0))
+	var nz := (rr * n.z + dz) / rho if rho > 0.0 else n.z
+	return _meridian(l, n, vecs, _profile_l(rho, absf(w(l))), nz)
+
+
+func _on_cut(l: float, n: Vector3, vecs: Array, p: float, z: float) -> Array:
+	var al := _cut_l(p, absf(w(l)), z)
+	return _meridian(l, n, vecs, al, z / r(al))
+
+
+## Along a meridian the frame rotates by -integral r'(l) d(latitude).
+## The trapezoidal rule is exact on a sheet and on the cylinder.
+func _meridian(l: float, n: Vector3, vecs: Array, al: float, z: float) -> Array:
 	var xy := Vector2(n.x, n.y)
 	var p := xy.length()
-	var z := level - lift
-	var foot := _cut_l(r(l) * p, absf(w(l)), z)
-	if l < 0.0:
-		foot = -foot
-	var nz := clampf(z / r(foot), -1.0, 1.0)
+	var foot := -al if l < 0.0 else al
+	var nz := clampf(z, -1.0, 1.0)
 	var radial := sqrt(maxf((1.0 - nz) * (1.0 + nz), 0.0))
 	var d := xy / p if p > 0.0 else Vector2.RIGHT
 	var nn := Vector3(radial * d.x, radial * d.y, nz)
@@ -928,6 +955,12 @@ func chart_position(l: float, n: Vector3) -> Vector3:
 	if l < 0.0:
 		x.x = -x.x
 	return Vector3(x.x, x.y, x.z + lift)
+
+
+## Displacement from the segment joining the floor's centre to the throat's.
+## A wall at a fixed distance from this segment leaves room around both.
+func wall_offset(x: Vector3) -> Vector3:
+	return Vector3(x.x, x.y, x.z - clampf(x.z, minf(0.0, lift), maxf(0.0, lift)))
 
 
 # ---------------------------------------------------------------- the sweep table

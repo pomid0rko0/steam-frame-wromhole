@@ -51,7 +51,7 @@ extends RefCounted
 ## along the height's gradient (straight up where the floor is flat) and the frame turns the least
 ## way that stands it up there (touch_down). With gravity it has mostly turned upright by then; a
 ## landing still tilted (without gravity, or falling too soon) moves the view at once, as a snap
-## turn does (main.gd: hands.forget_motion). The feet stay within LIMIT of the throat's centre.
+## turn does (main.gd: hands.forget_motion). The feet stay inside the toys' wall (space.wall_offset).
 ## tests/floor_test.gd walks, lands and stands at every kind of lift.
 
 const GRAVITY := BallWorld.GRAVITY
@@ -63,7 +63,7 @@ const FIT_STEP := 0.05          # m: stand_at's steps out from the axis to a pla
 const FIT_EVERY := 0.1          # m: a walk over a bent floor looks for the head's room this often (_walk)
 const PIECE := 0.02             # m: a walk's longest piece where the floor bends (_walk)
 const FALL_DT := 1.0 / 120.0    # s: a free fall's longest RK4 step
-const LIMIT := BallWorld.WORLD_RADIUS   # m: the feet this far from the throat's centre at most (the toys' wall)
+const LIMIT := BallWorld.WORLD_RADIUS   # m: distance to the wall on the floor
 const RIGHT_TIME := 0.35        # s: turning upright with gravity (right_up)
 const RIGHT_MAX := deg_to_rad(120.0)    # per second
 const RIGHT_G := 0.15           # g: weaker gravity turns it slower, in proportion
@@ -223,7 +223,7 @@ func _walk(T: Vector4) -> void:
 			var fx := WormholeSpace.vector_to_chart(side, n, frame[0])
 			var fz := WormholeSpace.vector_to_chart(side, n, frame[2])
 			if s_in >= 1.0:
-				stand_at(side, (at + d2).limit_length(sqrt(maxf(LIMIT * LIMIT - space.lift * space.lift, 0.0))), fx, fz)
+				stand_at(side, (at + d2).limit_length(LIMIT), fx, fz)
 				return
 			if s_in * left > 1e-6:
 				stand_at(side, at + d2 * s_in, fx, fz)
@@ -509,12 +509,45 @@ func set_state(p: Array) -> void:
 	_height = p[8]
 
 
-## Flying, the feet within LIMIT of the throat's centre: back on that sphere, the velocity's part
-## outward taken away (standing: _walk keeps them in, on the floor's circle that far from it).
+## The surface has moved. A foot follows its support. In the interior of
+## the cylinder that support can disappear altogether when the bottom lifts
+## off the floor. Then the body is in free flight, just as on losing room
+## to stand. Keep the head above the floor even as the passage closes.
+func shifted(old_lift: float) -> void:
+	if standing:
+		if absf(l) >= space.Lc or space.lift <= space.rho0:
+			var foot := space.shifted_foot(l, n, frame, old_lift)
+			l = foot[0]
+			n = foot[1]
+			frame = _stood(foot[2])
+			if _fits():
+				return
+		standing = false
+	else:
+		var hp := head(_height)
+		var q := space.shifted(hp[0], hp[1], hp[2] + [V], old_lift)
+		V = q[2][3]
+		_set_head(q[0], q[1], q[2].slice(0, 3), _height)
+	keep_head_up(_height)
+	touch_down()
+
+
+## Sliding against the wall in flight. Its normal is a chart direction.
 func _keep_in() -> void:
-	if absf(l) <= space.L or space.r(l) <= LIMIT:
+	if absf(l) <= space.L:
+		return
+	var x := space.chart_position(l, n)
+	var off := space.wall_offset(x)
+	if off.length() <= LIMIT:
 		return
 	var side := signf(l)
-	l = side * (LIMIT - space.Rout + space.L)
-	if V.x * side > 0.0:
-		V.x = 0.0
+	var p := space.point_from_chart(side, x - off + off.limit_length(LIMIT))
+	var normal := off.normalized()
+	var u := WormholeSpace.vector_to_chart(side, n, V)
+	V = WormholeSpace.vector_from_chart(side, p[1], u - maxf(u.dot(normal), 0.0) * normal)
+	frame = frame.duplicate()
+	for i in 3:
+		var d := WormholeSpace.vector_to_chart(side, n, frame[i])
+		frame[i] = WormholeSpace.vector_from_chart(side, p[1], d)
+	l = p[0]
+	n = p[1]

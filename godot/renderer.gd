@@ -397,12 +397,14 @@ func _profile() -> void:
 				Vector2(space.lift, space.grav_beta))
 
 
-## The throat's length changed (WormholeSpace.set_length), a frame at a time while it is being
+## The throat's length or height changed, a frame at a time while it is being
 ## changed: the profile and gravity's numbers to every shader (the sweep table is the same), the
 ## tail on or off, and the field lines built anew off the main thread (a WormholeSpace of their own:
 ## a few tenths of a second), shown again when they are (_lines_ready).
-func set_length() -> void:
+func space_changed() -> void:
 	_profile()
+	_lens_statics()
+	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
 	_lines_want = true
