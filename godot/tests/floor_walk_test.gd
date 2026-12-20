@@ -12,7 +12,7 @@ extends SceneTree
 ##    down and lands on the floor where it took off
 ## 4. Shift + W for 3 s more: out into universe B, 24 m from the start along the floor, at chart B
 ##    (-10.86, 0), facing away from the throat, on the floor
-## 5. R goes back to the start in universe A
+## 5. Walk back along the same 24 m to A, then test R from inside the throat.
 ## Every lift, and what a floor does to balls and cubes: tests/floor_test.gd.
 
 const U := preload("res://tests/util.gd")
@@ -112,10 +112,23 @@ func _process(_delta: float) -> bool:
 					and absf(p.x - want) < 0.05 and absf(p.y) < 0.01, "l %.3f, chart B (%.3f, %.3f), expected (%.3f, 0)" % [v.l, p.x, p.y, want])
 			U.check("... on B's floor, facing away from the throat", _off_floor() < 1e-5 and fwd.distance_to(Vector3(-1, 0, 0)) < 1e-4,
 					"off by %s, forward %s" % [_off_floor(), fwd])
+			U.key(KEY_SHIFT, true)
+			U.key(KEY_S, true)
+		804:
+			U.key(KEY_S, false)
+		806:
+			var p := _feet()
+			U.check("24 m back on foot from B to A", v.standing and v.l > sp.L
+					and p.distance_to(Vector3(10, 0, 0)) < 0.05 and _off_floor() < 1e-5, "feet at %s" % p)
+			U.key(KEY_W, true)
+		986:
+			U.key(KEY_W, false)
+			U.key(KEY_SHIFT, false)
+			U.check("reset starts in the throat", absf(v.l) < sp.Lc)
 			U.key(KEY_R, true)
-		446:
+		988:
 			U.key(KEY_R, false)
-		448:
+		990:
 			var p := _feet()
 			U.check("R goes back to the start in universe A", v.standing and v.l > sp.L and p.distance_to(Vector3(10, 0, 0)) < 1e-4, "feet at %s" % p)
 			main.menu.set_open(true)

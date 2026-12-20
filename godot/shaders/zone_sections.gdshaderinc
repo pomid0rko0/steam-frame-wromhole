@@ -158,21 +158,22 @@ const int PLAN_ROWS = 4;            // plan_img's rows a cube's slot (zone_secti
 // section's curve by a share 1 - cos(pi / n) of its half. Its columns, N uniform in azimuth, are off
 // the outline at its tips, where the section shrinks to a point as the root of the way to it, by at
 // most 0.354 sqrt(2 / N) of its half thickness, and where it bends, by an eighth of the second
-// difference over a column's step. The fine mesh (48 round) for the first ZS_FINE images thicker
-// than ZS_COARSE_PX, else the coarse one (12; 64 azimuths); a ball's thin ones (the coarse one's
+// difference over a column's step. Both chords can cut inside the outline, so their errors add.
+// The fine mesh (48 round) for the first ZS_FINE images where the coarse one (12; 64 azimuths)
+// exceeds the budget. A ball's thin ones (the coarse one's
 // nodes: 64 by 6, every 2nd point; 32 by 6, every 2nd azimuth too; 16 by 4, every 4th and 3rd) where
 // they keep to that: codes 1 to 5 in that order (cull_img's .w), each mesh keeping to what the next
 // keeps to. A cube's rows are its sections' corners and the points between, on rows of their own
-// in each span: its thin image (ZS_THIN_PX.x) takes the ribbon (code 3), each column's two nodes at
+// in each span: its thin image takes the ribbon (code 3), each column's two nodes at
 // the ends of its line in the picture and the nearest between (RIBBONS), its outline the coarse
 // mesh's, its inside two strips. A turn round the throat's sphere is a ring as long as the body's first image and
 // thinner only as 1 / k: those take the thin ones.
 const int ZS_FINE = 4;
-const float ZS_COARSE_PX = 15.0;    // 12 round: 0.034 of the half, a quarter of a pixel at 15 across
-const vec2 ZS_THIN_PX = vec2(3.7, 1.7);   // 6 round: 0.134 of the half; 4: 0.293
-// the second difference over 8 columns, pixels, for 64, 32 and 16 of them: D / 512, D / 128, D / 32 a
-// quarter of a pixel (the tips: 0.0625, 0.088, 0.125 of the half; up to 8, 5.7, 4 across)
-const vec3 ZS_BEND_PX = vec3(128.0, 32.0, 8.0);
+const float ZS_ERROR = 0.25;    // pixels
+// A polygon's sagitta per diameter. The second difference is measured over
+// 1/8 of the azimuths, so at N columns the sagitta is D * (8/N)^2 / 8.
+const vec3 ZS_ROUND = 0.5 * (1.0 - cos(GEO_PI / vec3(12.0, 6.0, 4.0)));
+const vec3 ZS_BEND = 8.0 / (vec3(64.0, 32.0, 16.0) * vec3(64.0, 32.0, 16.0));
 
 // IMAGES publishes one transported frame for the mesh passes and vertex shaders.
 vec4 zs_eye(int z) {
@@ -664,14 +665,15 @@ void main() {
 	vec2 across = hi - lo;
 	vec2 edge = 0.5 * zp.view.xy + 0.25 * max(across.x, across.y) + 2.0;
 	bool out_ = behind == 63u || any(greaterThan(lo, edge)) || any(lessThan(hi, -edge));
+	vec3 section = ZS_ROUND * thick, arc = ZS_BEND * bend;
 	float mesh = cull.w;
 	if (bad == 0u) {
 		if (out_) mesh = 0.0;
-		else if (j < ZS_FINE && thick > ZS_COARSE_PX) mesh = 1.0;
-		else if (cube) mesh = thick <= ZS_THIN_PX.x ? 3.0 : 2.0;
-		else if (thick <= ZS_THIN_PX.y && bend <= ZS_BEND_PX.z) mesh = 5.0;
-		else if (thick <= ZS_THIN_PX.x && bend <= ZS_BEND_PX.y) mesh = 4.0;
-		else if (thick <= ZS_THIN_PX.x && bend <= ZS_BEND_PX.x) mesh = 3.0;
+		else if (j < ZS_FINE && section.x + arc.x > ZS_ERROR) mesh = 1.0;
+		else if (cube) mesh = section.y + arc.x <= ZS_ERROR ? 3.0 : 2.0;
+		else if (section.z + arc.z <= ZS_ERROR) mesh = 5.0;
+		else if (section.y + arc.y <= ZS_ERROR) mesh = 4.0;
+		else if (section.y + arc.x <= ZS_ERROR) mesh = 3.0;
 		else mesh = 2.0;
 	} else if (behind == 63u) {
 		mesh = 0.0;

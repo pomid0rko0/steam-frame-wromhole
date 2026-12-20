@@ -874,7 +874,8 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 	f.wd = 0.0;
 	if (g_lift > Rout) return 0;
 	vec2 path = vec2(0.0);
-	if (le >= L) {
+	bool outside = le >= L;
+	if (outside) {
 		float qR = sqrt(max((Rout-b)*(Rout+b), 0.0));
 		float qe = sqrt(max(gap*(eye.x+b), 0.0));
 		float dq = (eye.x-Rout)*(eye.x+Rout) / max(qR + qe, GEO_TINY20);
@@ -895,7 +896,7 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 	GeoLeg g = geo_leg(b, sigma);
 	if (g.span <= 0.0) return 0;
 	float peak = geo_floor_extremum(b, d);
-	float xa = le >= L ? g.xL : min(geo_leg_x(g, vec2(eye.y, sqrt(gap / (2.0*g_prof.y)))), g.xL);
+	float xa = outside ? g.xL : min(geo_leg_x(g, vec2(eye.y, sqrt(gap / (2.0*g_prof.y)))), g.xL);
 	bool incoming = le > Lc && ca < 0.0;
 	for (int leg = 0; leg < 2; leg++) {
 		if (le <= Lc || (leg == 1 && sigma < g_prof2.y)) {
