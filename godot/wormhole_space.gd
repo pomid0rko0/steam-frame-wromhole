@@ -289,6 +289,9 @@ func _plane_height(l: float, psi: float, n: Vector3, e: Vector3) -> float:
 ## highest direction stays between -acos(d/r) and acos(d/r). See
 ## docs/geometry.md and geo.gdshaderinc for the two margins' extrema.
 class RayFloor:
+	# The axes of the ray plane are float32. At a stationary contact
+	# one ulp in the input can change the number of roots by two.
+	const EPS := 1.1920928955078125e-7
 	var space: WormholeSpace
 	var d: float
 	var phi: float
@@ -368,7 +371,11 @@ class RayFloor:
 				if space.r(at.call(0.5 * (a + z))[0]) < absf(d):
 					continue
 				var phase: float = phi + TAU * roundf((at.call(a)[2] - phi) / TAU)
-				if _margin(at.call(z), phase) > 0.0:
+				var limit: PackedFloat64Array = at.call(z)
+				if _margin(limit, phase) > 0.0:
+					var r := space.r(limit[0])
+					if r * cos(limit[2] - phase) - d <= EPS * r:
+						return z
 					continue
 				for _i in 24:
 					var m := 0.5 * (a + z)
