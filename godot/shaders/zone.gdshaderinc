@@ -178,14 +178,10 @@ vec2 zone_cube_axis(float l0, float al0, vec3 en, vec3 a1, vec4 C, vec4 E1, vec4
 	return vec2(l, out_);
 }
 
-// A ball's vertex in the curved zone (body.gdshaderinc, ZONE; a cube's: zone_cube.gdshaderinc) for
-// the eye whose direction from the centre is en: column u of the mesh (strips across the azimuths)
-// and row v (round the section): (l, alpha) of its point on the ball (centre C, radius size), and t,
-// its half-surface's direction (across en). Round the axis where the axis's point nearest the centre
-// is inside the ball (every azimuth, each section from where the axis enters it round to where it
-// leaves, into the half-surface), else off it (the azimuths its reach spans, each section round the
-// half-surface's point nearest the centre).
-vec2 zone_ball_vertex(vec2 uv, vec3 en, vec4 C, float size, out vec3 t) {
+// The section at column u is the same on both grids and for all their rows. Its
+// inner point (l, alpha), the angle to sweep (half a circle around the axis, a
+// whole one off it) and the sign of its angular rate. t points across the axis.
+vec4 zone_ball_column(float u, vec3 en, vec4 C, float size, out vec3 t) {
 	// the axis's frame: a1, a2 across it; the centre's offset across it, and the axis's point nearest
 	// the centre, inside the ball or not
 	vec3 a1 = normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
@@ -198,14 +194,19 @@ vec2 zone_ball_vertex(vec2 uv, vec3 en, vec4 C, float size, out vec3 t) {
 	vec4 q = zone_point(ax.x, ax.y, en, a1) - C;
 	bool round_axis = d < size && dot(q, q) < size * size;
 	float dsg = round_axis && ce < 0.0 ? -1.0 : 1.0;
-	float th = 2.0 * GEO_PI * uv.x;
-	if (!round_axis) th = geo_atan2(cp.y, cp.x) + (2.0 * uv.x - 1.0) * zone_ball_reach(C, d, size);
+	float th = 2.0 * GEO_PI * u;
+	if (!round_axis) th = geo_atan2(cp.y, cp.x) + (2.0 * u - 1.0) * zone_ball_reach(C, d, size);
 	// the inner point: the centre's place in the half-surface's hyperplane, its direction there and
 	// the l of the profile's point nearest it
 	vec2 i0 = zone_ball_inner(C, en, th, a1, a2, t);
 	if (round_axis) i0 = ax;
-	vec2 sp = geo_sincos((round_axis ? GEO_PI : 2.0 * GEO_PI) * uv.y);
-	return zone_edge_ball(i0.x, i0.y, sp.y, dsg * sp.x / geo_r(abs(i0.x)), en, t, C, size);
+	return vec4(i0, round_axis ? GEO_PI : 2.0 * GEO_PI, dsg);
+}
+
+// Row v around this column's section, on the ball's surface.
+vec2 zone_ball_vertex(float v, vec4 col, vec3 en, vec3 t, vec4 C, float size) {
+	vec2 sp = geo_sincos(col.z * v);
+	return zone_edge_ball(col.x, col.y, sp.y, col.w * sp.x / geo_r(abs(col.x)), en, t, C, size);
 }
 
 // ---------------------------------------------------------------- the paths by a table

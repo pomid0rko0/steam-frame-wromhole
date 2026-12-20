@@ -53,7 +53,7 @@ const BODY_ROWS := 80               # zone_sections.gdshaderinc's body[]: four a
 # nodes' and tables' part of the frame's GPU time (frame_rate.gd)
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
-# and after each of its passes, this and the pass's name ("lines", "line_lists", "ball", "images", the
+# and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
 # cube's passes, "cube", "paths", "sizes", "ribbons", "lists"): what each costs (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
@@ -152,7 +152,7 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	f.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	f.width = 2 * (columns + 1)
-	f.height = _slots * (slot_rows + 1)   # column bounds after all nodes, one extra row per slot
+	f.height = _slots * (slot_rows + 2)   # the ball columns and bounds, after all nodes
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_tex = _rd.texture_create(f, RDTextureView.new())
@@ -537,9 +537,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	cpc.append_array(PackedInt32Array([_cube0, 0, 0, 0]).to_byte_array())
 	var ipc := pcb.duplicate()
 	ipc.append_array(PackedInt32Array([counts.x, counts.y, _cube0, _images]).to_byte_array())
+	# IMAGES also prepares the columns shared by a ball's two grids.
+	_pass("images", ipc, int(ceil((_images + 2 + TAIL_STRIPS) / 32.0)), counts.x + counts.y, views)
 	if counts.x > 0:
 		_pass("ball", bpc, columns, counts.x, views)
-	_pass("images", ipc, int(ceil((_images + 2 + TAIL_STRIPS) / 32.0)), counts.x + counts.y, views)
 	# a cube's passes, each on the one before (zone_sections.gdshaderinc), then its nodes
 	if counts.y > 0:
 		_pass("cube_edges", cpc, 1, counts.y, views)

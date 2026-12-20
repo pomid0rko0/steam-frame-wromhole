@@ -303,7 +303,8 @@ void main() {
 		outp[O + 2] = vec4(half_w, float(tail_apart(sa, half_w)), float(tail_apart(sb, half_w)), 0.0);
 	} else if (mode == 9) {     // a = (u, v), c = (en, size), C: a ball's node (l, alpha), t
 		vec3 t;
-		vec2 p = zone_ball_vertex(a.xy, c.xyz, inp[I + 2], c.w, t);
+		vec4 col = zone_ball_column(a.x, c.xyz, inp[I + 2], c.w, t);
+		vec2 p = zone_ball_vertex(a.y, col, c.xyz, t, inp[I + 2], c.w);
 		outp[O] = vec4(p, 0.0, 0.0);
 		outp[O + 1] = vec4(t, 0.0);
 	} else if (mode == 14) {    // a = (column, columns, rows), c = (en, size), C, E1, E2, E3: a cube's column,

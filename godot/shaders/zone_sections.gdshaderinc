@@ -14,8 +14,10 @@
 // (t.z, 1 if its steps came out not a number, else 0, 1 if it is no part of the surface (a cube's
 // row between two parts of its section: body.gdshaderinc drops it), its column's side of a knot
 // (zc_side; a ball's 0)) at x = 2 col and 2 col + 1, y = slot * slot_rows + the mesh's first row +
-// row. Past the nodes a row per slot from the bottom, two texels per column: (-min, max)
-// of (l, alpha) and the direction t for SIZES.
+// row. Past the nodes a pair of rows per slot, from the bottom. Its last row holds
+// two texels per column: (-min, max)
+// of (l, alpha) and the direction t for SIZES. The preceding row of each pair
+// holds IMAGES' ball columns (zone_ball_column and t), read by BALL.
 //
 // A cube's nodes come after three passes of its own (zone_cube.gdshaderinc), each into plan_img (a
 // layer per eye, PLAN_ROWS rows a cube's slot) or col_img, on what the one before wrote:
@@ -528,7 +530,7 @@ vec4 zs_planes(vec4 clip) {
 	return vec4(clip.x, -clip.x, clip.y, -clip.y) - clip.w;
 }
 uint zs_outside(int col, int s, int j, int z, float el, vec4 ex, vec4 ey, vec4 ez) {
-	int last = imageSize(out_img).y - 1 - s;
+	int last = imageSize(out_img).y - 1 - 2 * s;
 	vec4 bound = imageLoad(out_img, ivec3(2 * col, last, z));
 	if (max(abs(el), max(bound.x, bound.z)) >= g_prof.z - 1e-4) return 0u;
 	vec2 centre = 0.5 * (bound.zw - bound.xy), half_size = 0.5 * (bound.zw + bound.xy);
@@ -894,7 +896,11 @@ void main() {
 	float el = 0.0, pl = 0.0, alpha = 0.0;
 	vec3 en = vec3(1.0, 0.0, 0.0), t = vec3(0.0, 1.0, 0.0);
 	vec4 ex, ey, ez = vec4(0.0);
-	if (live) {
+	// Use the first lanes of this body's group to prepare the ball columns once
+	// per eye, including their common inner point for the fine and coarse grids.
+	int col = int(gl_LocalInvocationIndex);
+	bool column = !cube && gl_WorkGroupID.x == 0u && col <= int(pc.grid.x);
+	if (live || column) {
 		C = zb.body[4 * s];
 		float size = zb.body[4 * s + 3].x;
 		reach = cube ? size * 1.7320508 : size;
@@ -908,7 +914,14 @@ void main() {
 			imageStore(cull_img, ivec3(2, row, id.z), ey);
 			imageStore(cull_img, ivec3(3, row, id.z), ez);
 		}
-		if (!image && w == 0) {
+		if (column) {
+			int y = imageSize(out_img).y - 2 - 2 * s;
+			vec3 across;
+			vec4 data = zone_ball_column(float(col) / pc.grid.x, en, C, size, across);
+			imageStore(out_img, ivec3(2 * col, y, id.z), data);
+			imageStore(out_img, ivec3(2 * col + 1, y, id.z), vec4(across, 0.0));
+		}
+		if (live && !image && w == 0) {
 			// the tail's view of the body, from the meshes' last image on (Renderer's tail_psi_min)
 			TailBody q = tail_body(cube, C, zb.body[4 * s + 1], zb.body[4 * s + 2], size);
 			vec3 eye = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el)));
@@ -973,11 +986,11 @@ void main() {
 	bool none, kill = false;
 	float side = 0.0;
 #ifdef BALL
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
-	vec2 pe = zone_ball_vertex(vec2(float(col) / columns, float(row) / rows), en, zb.body[4 * s], zb.body[4 * s + 3].x, t);
+	int cy = imageSize(out_img).y - 2 - 2 * s;
+	vec3 en = imageLoad(cull_img, ivec3(0, imageSize(cull_img).y - 1, id.z)).yzw;
+	vec4 data = imageLoad(out_img, ivec3(2 * col, cy, id.z));
+	t = imageLoad(out_img, ivec3(2 * col + 1, cy, id.z)).xyz;
+	vec2 pe = zone_ball_vertex(float(row) / rows, data, en, t, zb.body[4 * s], zb.body[4 * s + 3].x);
 	none = false;
 #else
 	int ci = int(id.y), z = int(id.z);
@@ -1009,7 +1022,7 @@ void main() {
 	if (m == 0u) {
 		vec4 bound = s_span[0];
 		for (int i = 1; i < 8; i++) bound = max(bound, s_span[i]);
-		int last = imageSize(out_img).y - 1 - s;
+		int last = imageSize(out_img).y - 1 - 2 * s;
 		imageStore(out_img, ivec3(2 * int(col), last, id.z), bound);
 		imageStore(out_img, ivec3(2 * int(col) + 1, last, id.z), vec4(t, 0.0));
 	}
