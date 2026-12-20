@@ -322,37 +322,37 @@ func _ball_floor(b: Ball) -> Vector4:
 ## onto the accessible surface before resolving contacts of the whole body.
 func shifted(old_lift: float) -> void:
 	for b: Body in balls + cubes:
-		var c := b as Cube
-		var carried := [b.U]
-		if c:
-			carried.append_array(c.F)
-		var q := space.shifted(b.l, b.n, carried, old_lift)
-		if space.height(q[0], q[1]) < 0.0:
-			q = space.to_floor(q[0], q[1], q[2])
-		_place(b, q)
+		_place(b, space.shifted(b.l, b.n, _carried(b), old_lift))
 		b.still = 0.0
 		settle(b)
 
 
-## Set a body down on a new surface before the first simulation step.
-## Use the same contacts as a moving body, without an impact impulse.
+## The first level of the centre at which the whole body fits. At the
+## circumscribed radius it certainly does. Project onto levels of H instead
+## of integrating its gradient: a shrinking cap may cease to contain the
+## body while the centre still fits, and at its pole the gradient vanishes.
 func settle(b: Body) -> void:
-	var c := b as Cube
-	for _it in ITERATIONS:
-		if c:
-			var contacts: Array[Contact] = []
-			_floor_contacts(c, box4(c), "", contacts)
-			if contacts.is_empty():
-				return
-			var contact: Contact = _deepest(contacts)[0]
-			if contact.pen < 1e-6:
-				return
-			_move(c, contact.da[0], contact.pen)
+	var lo := maxf(space.height(b.l, b.n), 0.0)
+	var hi: float = 2.0 * b.half if b is Cube else b.radius
+	if lo >= hi or _fits(b):
+		return
+	var l := b.l
+	var n := b.n
+	var axes := _carried(b)
+	while hi - lo > 1e-7:
+		var mid: float = 0.5 * (lo + hi)
+		_place(b, space.to_floor(l, n, axes, mid))
+		if _fits(b):
+			hi = mid
 		else:
-			var offset := _ball_floor(b)
-			if offset.length() < 1e-6:
-				return
-			_move(b, offset, offset.length())
+			lo = mid
+	_place(b, space.to_floor(l, n, axes, hi))
+
+
+func _fits(b: Body) -> bool:
+	if b is Ball:
+		return space.floor_distance(b.l, b.n) >= b.radius
+	return _floor_corners(b, box4(b)).is_empty()
 
 
 ## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
@@ -509,16 +509,17 @@ func _move(b: Body, dir: Vector4, dist: float) -> void:
 		return
 	if b is Ball:
 		b.still = 0.0
-	var c := b as Cube
-	var carried: Array = [b.U]
-	if c:
-		carried.append_array(c.F)
+	var carried := _carried(b)
 	var res: Array
 	if dist < 0.005:
 		res = space.nudge(b.l, b.n, dir.normalized() * dist, carried)
 	else:
 		res = space.geodesic(b.l, b.n, dir.normalized(), dist, carried)
 	_place(b, res)
+
+
+static func _carried(b: Body) -> Array:
+	return [b.U] + b.F if b is Cube else [b.U]
 
 
 func _place(b: Body, res: Array) -> void:
@@ -779,6 +780,34 @@ func _wake(c: Cube, b: Body) -> void:
 		c.still = 0.0
 
 
+## Corners of the cube under the floor, measured where each normal edge
+## pierces the hypersurface. Each entry is [body point, position, depth, t].
+func _floor_corners(c: Cube, box: Array) -> Array:
+	var a := c.half
+	var H := space.height(c.l, c.n)
+	var corners := []
+	if H >= 2.0 * a:            # the circumscribed 4-ball misses the plane
+		return corners
+	var N: Vector4 = box[4]
+	for s: Vector3 in CORNERS:
+		var arm: Vector4 = a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
+		var height := H + arm.z
+		if height >= absf(N.z) * a:
+			continue
+		var P: Vector4 = box[0] + arm
+		var t := 0.0
+		if N.z != 0.0:
+			for _it in 5:
+				var off := space.off_surface(P + t * N)
+				t -= off
+				if absf(off) < 1e-6:
+					break
+			height += N.z * t
+		if height < 0.0:
+			corners.append([a * s, P + t * N, -height, t])
+	return corners
+
+
 ## The actual corner is C + arm + t*N, where N is the fourth box axis.
 ## Slide along N to the surface. For a displacement d of the centre its
 ## parallel-transported arm changes only along N: the corner's displacement
@@ -787,39 +816,22 @@ func _wake(c: Cube, b: Body) -> void:
 ## applying I + t*dN. The principal rates of N are 1/R on the arc (zero
 ## elsewhere) and -w'/r on the angular sphere.
 func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
-	var a := c.half
-	var H := space.height(c.l, c.n)
-	if H >= 2.0 * a:            # the circumscribed 4-ball misses the plane
-		return
 	var N: Vector4 = box[4]
 	var up := space.height_grad(c.l, c.n)
 	var k := -space.dw(c.l) / space.r(c.l)
 	var kl := 1.0 / space.fillet if space.Lc < absf(c.l) and absf(c.l) < space.L else 0.0
-	for s: Vector3 in CORNERS:
-		var arm: Vector4 = a * (s.x * box[1] + s.y * box[2] + s.z * box[3])
-		var height := H + arm.z
-		if height >= absf(N.z) * a:
-			continue
+	for corner: Array in _floor_corners(c, box):
 		var g := up
 		if N.z != 0.0:
-			var P: Vector4 = box[0] + arm
-			var t := 0.0
-			for _it in 5:
-				var off := space.off_surface(P + t * N)
-				t -= off
-				if absf(off) < 1e-6:
-					break
-			height += N.z * t
-			if height >= 0.0:
-				continue
-			var q := space.point_of(P + t * N)
+			var q := space.point_of(corner[1])
 			var M := space.normal4(q[0], q[1])
 			g -= space.project(c.l, c.n, M) * (N.z / N.dot(M))
+			var t: float = corner[3]
 			var angular := 1.0 + t * k
 			g *= Vector4(1.0 + t * kl, angular, angular, angular)
 		var gl := g.length()
 		if gl > 0.0:
-			contacts.append(_contact(c, a * s, g / gl, null, Vector3.ZERO, Vector4.ZERO, -height / gl,
+			contacts.append(_contact(c, corner[0], g / gl, null, Vector3.ZERO, Vector4.ZERO, corner[2] / gl,
 					FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 

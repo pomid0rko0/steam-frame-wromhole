@@ -460,7 +460,7 @@ static func turn_up(f: Array, N: Vector4, angle := INF) -> Array:
 			return f.duplicate()
 		p = f[0]
 	p = p.normalized()
-	var t := minf(angle, acos(c))
+	var t := minf(angle, atan2((N - c * a).length(), c))
 	var ct := cos(t)
 	var st := sin(t)
 	var out := []

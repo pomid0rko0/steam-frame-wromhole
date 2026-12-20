@@ -719,12 +719,12 @@ func _on_cut(l: float, n: Vector3, vecs: Array, p: float, z: float) -> Array:
 ## The trapezoidal rule is exact on a sheet and on the cylinder.
 func _meridian(l: float, n: Vector3, vecs: Array, al: float, z: float) -> Array:
 	var xy := Vector2(n.x, n.y)
-	var p := xy.length()
+	var p := sqrt(n.x * n.x + n.y * n.y)
 	var foot := -al if l < 0.0 else al
 	var nz := clampf(z, -1.0, 1.0)
 	var radial := sqrt(maxf((1.0 - nz) * (1.0 + nz), 0.0))
 	var d := xy / p if p > 0.0 else Vector2.RIGHT
-	var nn := Vector3(radial * d.x, radial * d.y, nz)
+	var nn := Vector3(radial * n.x / p, radial * n.y / p, nz) if p > 0.0 else Vector3(radial, 0, nz)
 	var out := []
 	if not vecs.is_empty():
 		var a := 0.5 * (dr(l) + dr(foot)) * (atan2(nz, radial) - atan2(n.z, p))

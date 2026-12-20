@@ -175,6 +175,7 @@ var throat_fixed := false:
 		throat_fixed = v
 		if main and main.toys.enabled:
 			main.draw_toys()
+var saved_lift := Main.LIFT     # before the check, which has its own poses relative to the floor
 var saved_length := 0.0         # the throat's cylinder's length before (a place sets its own)
 var saved_gravity := 0          # the gravity view before (the field lines' variant sets its own)
 var plan: Array[Vector2i] = []  # segments: (place index, variant index)
@@ -397,6 +398,10 @@ func start() -> void:
 	saved_pose = main.get_pose()
 	var toys: Toys = main.toys
 	saved_toys = [toys.world.balls.duplicate(), toys.world.cubes.duplicate(), toys.launch_in, toys.drop_in]
+	saved_lift = main.space.lift
+	toys.world.balls.clear()
+	toys.world.cubes.clear()
+	main.set_lift(Main.LIFT)
 	if toys.enabled:
 		toys.spawn()
 		toys.launch_in = -1.0
@@ -851,6 +856,7 @@ func _finish(tour_line: String) -> void:
 	_restore()
 	# the toys as they were: at the length they were at (_restore)
 	var toys: Toys = main.toys
+	main.set_lift(saved_lift)
 	if toys.enabled and not saved_toys.is_empty():
 		toys.world.balls.assign(saved_toys[0])
 		toys.world.cubes.assign(saved_toys[1])

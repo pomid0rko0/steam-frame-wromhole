@@ -245,8 +245,10 @@ func handle_input(dt: float, input: Controls) -> bool:
 		if not armed:
 			armed = dir == Vector2i.ZERO
 		elif dir.x != 0 and slides:
-			held_for = held_for + dt if dir == dir_held else 0.0
+			if dir != dir_held:
+				held_for = 0.0
 			rows[cursor].slide(dir.x, dt)
+			held_for += dt
 			slid = true
 			refresh()
 		elif dir != Vector2i.ZERO:
@@ -866,7 +868,7 @@ class LiftRow extends ThroatRow:
 
 	func slide(dir: int, dt: float) -> void:
 		var t := menu.held_for
-		var steps := 1 if t == 0.0 else floori(t * DIVISIONS) - floori((t - dt) * DIVISIONS)
+		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
 		var tick := roundi(menu.main.space.lift * DIVISIONS) + steps * dir
 		menu.main.set_lift(float(tick) / DIVISIONS)
 
