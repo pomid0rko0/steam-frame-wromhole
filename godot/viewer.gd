@@ -10,14 +10,14 @@ extends RefCounted
 ## a way from one universe to the other), with up the floor's normal there (the height's unit
 ## gradient). A move goes along the floor's own geodesic (_walk): where the floor is flat, a straight
 ## line of the chart, the axes as they are in it (stand_at); where it bends, in pieces of PIECE, each
-## along the space's geodesic with the axes carried, then dropped back onto the floor along the
+## along the space's geodesic with the axes carried, then dropped back to the
 ## nearest point of the cut, the axes turned the least way that makes up the floor's normal again, and the
 ## way to go kept in those axes: to second order in the piece that is the floor's geodesic with its
 ## own parallel transport. The head is the head's room height up the space's geodesic along up, or
-## as far up it as stays HEAD_CLEAR over the floor (head: where the floor comes round over the feet
+## where the head clears the floor (head: where the floor comes round over the feet
 ## nearer than the body is tall, as in a throat whose floor runs near its top), and from there there
-## is no taking off. Where the floor leaves the head no room at all (_fits: the throat's top a few
-## centimetres over the floor) nobody stands: a walk stops before it (it looks every FIT_EVERY and
+## is no taking off. Where the floor leaves the head no room at all (_fits: a narrowing
+## cap of the throat) nobody stands: a walk stops before it (it looks every FIT_EVERY and
 ## where it ends), a landing there is none, and stand_at takes the nearest place out from the axis
 ## that has room. Flying, the body is the head: it
 ## moves, falls and turns, and the feet follow it as the room hangs from it (_set_head). Every move
@@ -46,9 +46,9 @@ extends RefCounted
 ## throat's middle, it would turn fast and every way).
 ##
 ## The head does not go into the floor: within HEAD_CLEAR of it (the eyes must stay above it: the
-## renderer draws from above it only), the body is pushed back out along the height's gradient at the
-## head (keep_head_up). Where the feet reach the floor, the body lands: the feet go onto the floor
-## along the height's gradient (straight up where the floor is flat) and the frame turns the least
+## renderer draws from above it only), the body is projected to the same clearance as a ball
+## (keep_head_up). Where the feet reach the floor, the body lands: the feet go onto the floor
+## at its nearest point and the frame turns the least
 ## way that stands it up there (touch_down). With gravity it has mostly turned upright by then; a
 ## landing still tilted (without gravity, or falling too soon) moves the view at once, as a snap
 ## turn does (main.gd: hands.forget_motion). The feet stay inside the toys' wall (space.wall_offset).
@@ -349,7 +349,7 @@ func keep_head_up(height: float) -> bool:
 	if space.sphere_clear(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS):
 		return false
 	var q := space.above_floor_sphere(hp[0], hp[1], hp[2] + [V], HEAD_CLEAR)
-	var up := space.clearance_gradient(q[0], q[1], space.to_floor(q[0], q[1])).normalized()
+	var up := (space.floor_contact(q[0], q[1])[1] as Vector4).normalized()
 	V = q[2][3]
 	V -= minf(V.dot(up), 0.0) * up
 	_set_head(q[0], q[1], q[2].slice(0, 3), height)
@@ -357,26 +357,35 @@ func keep_head_up(height: float) -> bool:
 
 
 ## The head at height (m, the head's in the room) above the feet along up: [l, n, frame] (not to be
-## changed: the same Array comes back while nothing moved). Standing where the floor comes round
-## over the feet (this file's top), only as far up as it is HEAD_CLEAR over the floor along up.
+## changed: the same Array comes back while nothing moved). Standing, the nearest placement
+## along up that leaves HEAD_CLEAR for the eyes, where there is room (_fits).
 func head(height: float) -> Array:
 	_height = height
 	var key := [l, n, frame, height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 	if key != _head_of:
 		_head_of = [l, n, frame.duplicate(), height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 		_head_up = maxf(height, HEAD_MIN)
-		# Signed distance to the cut changes at most one metre per
-		# metre of the geodesic. Back up by the shortfall: no closer
-		# placement could clear it. This also resolves a narrow cap
-		# between the feet and the requested height without sampling.
+		# A ball around the head must clear the floor by the feet
+		# and the floor curving overhead. The distance derivative
+		# along up says which side we touch. Distance is 1-Lipschitz:
+		# the shortfall excludes that much of the geodesic either way.
+		var lo := HEAD_MIN
+		var hi := INF
 		while true:
 			_head_was = space.geodesic(l, n, frame[1], _head_up, frame)
-			if not standing or _head_up <= HEAD_MIN or space.height(_head_was[0], _head_was[1]) >= HEAD_CLEAR:
+			if not standing or space.height(_head_was[0], _head_was[1]) >= HEAD_CLEAR:
 				break
-			var shortfall := HEAD_CLEAR - space.floor_distance(_head_was[0], _head_was[1])
+			var contact := space.floor_contact(_head_was[0], _head_was[1])
+			var shortfall: float = HEAD_CLEAR - contact[0]
 			if shortfall <= CLEAR_EPS:
 				break
-			_head_up = maxf(HEAD_MIN, _head_up - shortfall)
+			if (contact[1] as Vector4).dot(_head_was[2][1]) > 0.0:
+				lo = _head_up + shortfall
+			else:
+				hi = _head_up - shortfall
+			if lo > hi:
+				break
+			_head_up = clampf(height, lo, hi)
 	return _head_was
 
 

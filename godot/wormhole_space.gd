@@ -854,13 +854,14 @@ func sphere_clear(l: float, n: Vector3, radius: float) -> bool:
 	return height(l, n) >= radius or floor_distance(l, n) >= radius
 
 
-## Gradient of the signed chord. The closest point's own movement is
+## Signed chord and its gradient. The closest point's motion is
 ## perpendicular to the chord. At the surface take the limit from above.
-func clearance_gradient(l: float, n: Vector3, foot: Array) -> Vector4:
-	var d := embed(l, n) - embed(foot[0], foot[1])
-	if d.length_squared() < 1e-10:
-		return floor_normal(l, n)
-	return project(l, n, signf(height(l, n)) * d.normalized())
+func floor_contact(l: float, n: Vector3) -> Array:
+	var f := to_floor(l, n)
+	var d := embed(l, n) - embed(f[0], f[1])
+	var gap := signf(height(l, n)) * d.length()
+	var g := project(l, n, d / gap) if absf(gap) > 1e-5 else floor_normal(l, n)
+	return [gap, g]
 
 
 ## Project a whole body onto the accessible region. Its bounding radius is

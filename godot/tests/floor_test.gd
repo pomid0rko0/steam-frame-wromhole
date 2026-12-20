@@ -36,7 +36,8 @@ extends SceneTree
 ## lifts where the floor changes its kind (+-r_min, +-Rout, 0) and a millimetre to each side, walks
 ## from anywhere keep to the floor with the head HEAD_CLEAR over it (where it has no room, nobody
 ## stands: viewer.gd's top), and the toys stay over it. Vary all three
-## quantities at the same tangencies. Check the projection against a search
+## quantities at the same tangencies. At the two cones and the pinched
+## cylinder, check every eye direction after crouching and standing. Check the projection against a search
 ## over the whole floor meridian, also from inside a buried cylinder.
 
 const U := preload("res://tests/util.gd")
@@ -74,6 +75,7 @@ func _initialize() -> void:
 			_rays()
 			_gravity()
 	_low_room()
+	_eyes()
 	_odd_lifts()
 	U.finish(self)
 
@@ -113,7 +115,7 @@ func _moving_floor() -> void:
 					sp.lift = dir * k / 50.0
 					v.shifted(old)
 					world.shifted(old)
-					clearance = minf(clearance, _head_height(v))
+					clearance = minf(clearance, _head_clearance(v))
 					if v.standing:
 						pose = maxf(pose, _upright(v))
 					if absf(sp.lift) < 2.9:
@@ -264,9 +266,18 @@ func _upright(v: Viewer) -> float:
 	return e
 
 
-func _head_height(v: Viewer) -> float:
-	var hp := v.head(HEAD)
-	return sp.height(hp[0], hp[1])
+## H is the signed separation from the ambient plane. Prove the full
+## HEAD_CLEAR margin by it when possible. Closer to the plane, measure
+## against the actual cut by an independent search on the meridian.
+func _clearance(hp: Array) -> float:
+	var H := sp.height(hp[0], hp[1])
+	if H <= 0.0 or H >= Viewer.HEAD_CLEAR:
+		return H
+	return minf(_to_floor_chord(hp[0], hp[1]), sp.floor_distance(hp[0], hp[1]))
+
+
+func _head_clearance(v: Viewer) -> float:
+	return _clearance(v.head(HEAD))
 
 
 func _standing() -> void:
@@ -280,7 +291,7 @@ func _standing() -> void:
 		var a := rng.randf_range(0.0, TAU)
 		v.stand_at(side, _random_xy(rng, i), Vector3(cos(a), sin(a), 0.0), Vector3(-sin(a), cos(a), 0.0))
 		worst = maxf(worst, _upright(v))
-		low = minf(low, _head_height(v))
+		low = minf(low, _head_clearance(v))
 	U.check(tag + "standing anywhere: on the floor, up its normal", worst < 5e-6, "within %s" % _e(worst))
 	U.check(tag + "... the head over the floor", low >= Viewer.HEAD_CLEAR - 1e-5, "%.3f m over it at the least" % low)
 
@@ -331,7 +342,7 @@ func _walking() -> void:
 	for i in roundi(far / 0.05):
 		v.move(0.05 * -(v.frame[2] as Vector4))
 		worst = maxf(worst, _upright(v))
-		low = minf(low, _head_height(v))
+		low = minf(low, _head_clearance(v))
 		var now := sp.embed(v.head(HEAD)[0], v.head(HEAD)[1])
 		jump = maxf(jump, (now - was).length())
 		was = now
@@ -404,7 +415,8 @@ func _flying() -> void:
 		var a := rng.randf_range(0.0, TAU)
 		var xy := _random_xy(rng, 0)
 		v.stand_at(side, xy, Vector3(cos(a), sin(a), 0.0), Vector3(-sin(a), cos(a), 0.0))
-		if _head_height(v) < 1.0:
+		var standing_head := v.head(HEAD)
+		if sp.height(standing_head[0], standing_head[1]) < 1.0:
 			continue                        # no room to fly here
 		count += 1
 		var feet := sp.embed(v.l, v.n)
@@ -421,7 +433,7 @@ func _flying() -> void:
 		v.V = -3.0 * (hp[2][1] as Vector4)
 		var was := v.keep_head_up(HEAD)
 		var h2 := v.head(HEAD)
-		pushed = minf(pushed, sp.height(h2[0], h2[1]) if was else -1.0)
+		pushed = minf(pushed, _clearance(h2) if was else -1.0)
 		worst = maxf(worst, maxf(-v.V.dot(sp.floor_normal(h2[0], h2[1])), 0.0))
 	U.check(tag + "flying with the feet under the floor: lands on it, upright", worst < 1e-5 and away < 0.7,
 			"within %s, %.2f m from under the head at most (%d places)" % [_e(worst), away, count])
@@ -446,10 +458,10 @@ func _flying() -> void:
 			v.coast(1.0 / 60.0, HEAD)
 			v.right_up(1.0 / 60.0, HEAD)
 			v.keep_head_up(HEAD)
-			low = minf(low, _head_height(v))
+			low = minf(low, _head_clearance(v))
 			v.touch_down()
 			t += 1.0 / 60.0
-		low = minf(low, _head_height(v))
+		low = minf(low, _head_clearance(v))
 		if v.standing:
 			landed += 1
 			slow = maxf(slow, t)
@@ -470,7 +482,7 @@ func _to_floor_chord(l: float, n: Vector3) -> float:
 	var az := Vector2(n.x, n.y)
 	az = az.normalized() if az.length() > 1e-6 else Vector2(1.0, 0.0)
 	var best := INF
-	var lo := 0.0 if sp.floor_through() else sp.l_of_r(absf(sp.lift))   # the floor is from there on
+	var lo := 0.0 if absf(sp.lift) <= sp.r(0.0) else sp.l_of_r(absf(sp.lift))   # the floor is from there on
 	for way: float in [1.0, -1.0]:
 		for sg: float in [1.0, -1.0]:
 			var a: float = maxf(absf(l) - 1.5, lo)
@@ -728,17 +740,46 @@ func _low_room() -> void:
 	var worst := 0.0
 	for i in 40:
 		v.move(0.05 * Vector4(-1.0, 0.0, 0.0, 0.0))
-		low = minf(low, _head_height(v))
+		low = minf(low, _head_clearance(v))
 		worst = maxf(worst, _upright(v))
 	U.check("the throat's top 9 cm over the floor: standing in the floor's hole is on its rim, and a walk into the throat keeps to the floor",
 			rim and worst < 1e-5 and absf(v.l) < sp.Lc - 1.9, "within %s, l %.2f (the cylinder's end %.2f)" % [_e(worst), v.l, sp.Lc])
-	U.check("... the head under the floor's other side", low >= Viewer.HEAD_CLEAR - 1e-4 and v._head_up < 1.4,
-			"%.3f m over the floor at the least, %.2f m up from the feet" % [low, v._head_up])
+	# The whole arc from the floor to its opposite edge, less the arc
+	# subtended by the clear chord. There is no flat part to this path.
+	var room := 2.0 * sp.rho0 * (acos(-sp.lift / sp.rho0) - asin(Viewer.HEAD_CLEAR / (2.0 * sp.rho0)))
+	U.check("... the head under the floor's other side", low >= Viewer.HEAD_CLEAR - 1e-4 and absf(v._head_up - room) < 1e-5,
+			"%.5f m clear at the least, %.5f m up from the feet, expected %.5f" % [low, v._head_up, room])
 	U.check("... and no taking off there", not v.take_off(HEAD) and v.standing)
 	sp = WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], -0.5 * THROAT[0])
 	v = Viewer.new(sp)
 	v.stand_at(1.0, Vector2(0.2, 0.1), Vector3(0.0, -1.0, 0.0), Vector3(1.0, 0.0, 0.0))
 	U.check("the throat's top 1.5 m over the floor: room to take off", v.take_off(HEAD) and not v.standing and absf(v._head_up - HEAD) < 1e-9)
+
+
+## Ignore neither the line of tangency nor its neighbouring cone.
+## Check separation at the actual eyes, seated and standing, with the
+## headset turned every way relative to the transported room frame.
+func _eyes() -> void:
+	var low := INF
+	var eye := INF
+	var moved := 0.0
+	for lift: float in [3.02, 3.001, 3.0, 2.999, -2.91, -2.999, -3.0, -3.001]:
+		sp = WormholeSpace.new(3.0, 5.0, 1.0, lift)
+		for side: float in [-1.0, 1.0]:
+			var v := Viewer.new(sp)
+			v.stand_at(side, Vector2.ZERO, Vector3(0, -1, 0), Vector3.RIGHT)
+			var foot := sp.floor_point(side, Vector2.ZERO)
+			for height: float in [HEAD, 0.3, Viewer.HEAD_MIN, 0.0, HEAD]:
+				var hp := v.head(height)
+				moved = maxf(moved, sp.embed(v.l, v.n).distance_to(sp.embed(foot[0], foot[1])))
+				low = minf(low, _clearance(hp))
+				for ax: Vector4 in hp[2]:
+					for sign_: float in [-1.0, 1.0]:
+						var q := sp.geodesic(hp[0], hp[1], sign_ * ax, U.IPD / 2.0, [])
+						eye = minf(eye, sp.height(q[0], q[1]))
+	U.check("at tangencies: both eyes clear when crouching without moving the feet",
+			eye > 0.0 and low >= Viewer.HEAD_CLEAR - 1e-5 and moved < 1e-5,
+			"least eye H %.7f m, head clearance %.7f m, feet moved %.7f m" % [eye, low, moved])
 
 
 ## The lifts at which the floor changes its kind, and a millimetre to each side: at +-r_min the
@@ -769,7 +810,7 @@ func _odd_lifts() -> void:
 							lost = true
 							break
 						worst = maxf(worst, absf(sp.height(v.l, v.n)))
-						head = minf(head, sp.height(hp[0], hp[1]))
+						head = minf(head, _clearance(hp))
 					if lost:
 						break
 				var toys := Toys.new(sp, scene)

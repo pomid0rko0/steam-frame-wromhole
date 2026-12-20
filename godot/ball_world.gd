@@ -307,12 +307,11 @@ func _ball_floor(b: Ball) -> Vector4:
 	var H := space.height(b.l, b.n)
 	if H >= b.radius:
 		return Vector4.ZERO
-	var f := space.to_floor(b.l, b.n)
-	var delta := space.embed(b.l, b.n) - space.embed(f[0], f[1])
-	var dist := signf(H) * delta.length()
+	var contact := space.floor_contact(b.l, b.n)
+	var dist: float = contact[0]
 	if dist >= b.radius:
 		return Vector4.ZERO
-	var g := space.clearance_gradient(b.l, b.n, f)
+	var g: Vector4 = contact[1]
 	if g.length_squared() < 1e-12:
 		return Vector4.ZERO
 	return g * ((b.radius - dist) / g.length_squared())
