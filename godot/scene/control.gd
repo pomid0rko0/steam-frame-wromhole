@@ -1,32 +1,29 @@
 extends RefCounted
 ## Temporary control of the same Main. A step supplies the same Controls value as the devices.
-## Freeze only simulation and menu input between commands. XR keeps drawing and polling.
+## Pause the physical headset, its frame timing and the menu until the client releases.
 ## The saved live frame is independent of the history ring and survives arbitrarily long runs.
 
 const Frame := preload("res://scene/frame.gd")
+const Views := preload("res://scene/views.gd")
 var m: Main
 var original: Frame
-var left: Transform3D
-var eye_in_head: Transform3D
-var centres: Array = []
-var head: Transform3D
+var views: Views
 
 
-func _init(main: Main, live: Frame) -> void:
+func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m = main
 	original = live
 	m.menu.set_process(false)
-	m.rate.changed.disconnect(m.menu._on_rate)
-	show(live, {})
+	m.rate.set_process(false)
+	views = stereo
+	views.take(live)
 
 
 func release() -> void:
-	var tracked := m.camera.transform
+	views.release()
 	original.restore(m)
-	Frame.configure(m, original.settings)
-	m.camera.transform = tracked
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
-	m.rate.changed.connect(m.menu._on_rate)
+	m.rate.set_process(true)
 	m.menu._on_rate()
 	m.menu.set_process(true)
 
@@ -38,14 +35,8 @@ func _draw() -> void:
 
 
 func show(frame: Frame, changes: Dictionary) -> void:
-	frame.restore(m)
-	var settings := frame.settings.duplicate()
-	settings.merge(changes, true)
-	Frame.configure(m, settings)
-	head = frame.head
-	left = frame.view_target
-	eye_in_head = head.affine_inverse() * left
-	centres = frame.centres
+	views.select(frame)
+	frame.restore(m, changes)
 	_draw()
 
 
@@ -62,9 +53,8 @@ static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Tr
 
 
 func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
-	head = _move(start.head, args.get("head", {}), fraction)
-	left = head * eye_in_head
-	centres = []
+	var head := _move(start.head, args.get("head", {}), fraction)
+	views.move(head)
 	m.camera.transform = head
 	var input := Controls.new()
 	if start.controls.gaze != null:

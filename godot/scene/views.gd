@@ -1,16 +1,20 @@
 extends XRInterfaceExtension
-## A tracking-only interface registered after the HMD. Godot locates the eyes later than
-## _process, just before drawing. Only here do we know the two poses the renderer will use.
-## Keep the runtime in charge of both displays, projections, IPD and submission. For a replay
-## move the pair as one rigid body to the recorded view and undo that move at frame end.
+## The stereo input of the existing XR viewport. Registered after the headset so that
+## _pre_render sees both live eyes after OpenXR's late tracking update. During control
+## Godot reads the recorded views directly here, including IPD, cant and projection.
+## Switch between frames so a wait, draw and submission always use the same interface.
+## The headset stays initialized. No virtual movement is submitted to the wearer.
 
 const Frame := preload("res://scene/frame.gd")
 var xr: XRInterface
 var foveation: Foveation
 var _frame: Frame
-var _left: Variant
-var _centres: Array
-var _origin: Transform3D
+var _near: float
+var _far: float
+var _source: Frame
+var _eyes: Array[Transform3D]
+var _head: Transform3D
+var _max_fps: int
 
 
 func _get_name() -> StringName:
@@ -18,40 +22,99 @@ func _get_name() -> StringName:
 
 
 func _get_capabilities() -> int:
-	return 0
+	return XRInterface.XR_STEREO | XRInterface.XR_VR
 
 
 func _is_initialized() -> bool:
 	return true
 
 
-func prepare(frame: Frame, left: Variant, centres: Array) -> void:
+func take(live: Frame) -> void:
+	select(live)
+	XRServer.primary_interface = self
+	XRServer.remove_interface(xr)
+	foveation.xr = self
+	# OpenXR no longer paces the main loop, including while waiting for a client.
+	_max_fps = Engine.max_fps
+	if not _max_fps:
+		Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
+
+
+func release() -> void:
+	Engine.max_fps = _max_fps
+	XRServer.remove_interface(self)
+	XRServer.add_interface(xr)
+	XRServer.add_interface(self)
+	XRServer.primary_interface = xr
+	foveation.xr = xr
+	_source = null
+	_eyes = []
+
+
+func select(frame: Frame) -> void:
+	_source = frame
+	_head = frame.head
+	_eyes = frame.eyes
+
+
+func move(head: Transform3D) -> void:
+	# Continue with the calibration of the selected frame. Always derive both
+	# poses from that one sample so that small steps don't accumulate error.
+	if head != _head:
+		_head = head
+		var change := head * _source.head.affine_inverse()
+		_eyes = [change * _source.eyes[0], change * _source.eyes[1]]
+
+
+func _get_view_count() -> int:
+	return 2
+
+
+func _get_render_target_size() -> Vector2:
+	var size: Array = _source.settings.eye_size
+	return Vector2(size[0], size[1])
+
+
+func _get_camera_transform() -> Transform3D:
+	return _head
+
+
+func _get_transform_for_view(i: int, _origin: Transform3D) -> Transform3D:
+	return _eyes[i]
+
+
+func _get_projection_for_view(i: int, _aspect: float, _near: float, _far: float) -> PackedFloat64Array:
+	var p := _source.projections[i]
+	var out := PackedFloat64Array()
+	for col in 4:
+		for row in 4:
+			out.append(p[col][row])
+	return out
+
+
+func _pre_draw_viewport(_target: RID) -> bool:
+	# A paused scene only needs a draw on a step, a replay or a capture.
+	return _frame != null
+
+
+func prepare(frame: Frame, z_near: float, z_far: float) -> void:
 	_frame = frame
-	_left = left
-	_centres = centres
+	_near = z_near
+	_far = z_far
 
 
 func _pre_render() -> void:
-	_origin = XRServer.get_world_origin()
-	var origin := _origin
-	if _left != null:
-		origin = _left * xr.get_transform_for_view(0, Transform3D.IDENTITY).affine_inverse()
-		XRServer.set_world_origin(origin)
-	if not _centres.is_empty():
-		# The warp follows the gaze with slack. Restoring gaze alone loses that history.
-		foveation._centre.assign(_centres)
-		foveation._recentre = false
-	if _frame:
-		var size: Array = _frame.settings.eye_size
-		for i in 2:
-			_frame.eyes.append(xr.get_transform_for_view(i, origin))
-			_frame.projections.append(xr.get_projection_for_view(i, float(size[0]) / maxf(1, size[1]), Main.NEAR, Main.FAR))
-		_frame.view_target = _frame.eyes[0] if _left == null else _left
+	var source := XRServer.primary_interface
+	if not _frame or not source:
+		return
+	var size: Array = _frame.settings.eye_size
+	var aspect := Vector2(size[0], size[1]).aspect()
+	for i in 2:
+		_frame.eyes.append(source.get_transform_for_view(i, XRServer.get_world_origin()))
+		_frame.projections.append(source.get_projection_for_view(i, aspect, _near, _far))
 
 
 func _end_frame() -> void:
-	if _left != null:
-		XRServer.set_world_origin(_origin)
 	if _frame and foveation.enabled:
 		_frame.centres = foveation._centre.duplicate()
 		_frame.fovea = foveation.fovea

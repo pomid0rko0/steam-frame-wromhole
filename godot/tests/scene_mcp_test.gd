@@ -1,7 +1,8 @@
 extends SceneTree
 ## A client on the same stream tools/frame.sh forwards. Use a real multiview viewport
 ## and the game's own hands, physics, drawing and HUD. The physical trackers keep
-## changing while the client rewinds. A disconnect must return control.
+## changing while the client rewinds. A disconnect must return control. Capture
+## a live throw before takeover, then change even the headset calibration.
 ##   godot --path . --fixed-fps 60 -s res://tests/scene_mcp_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -96,6 +97,61 @@ func _hover_throw() -> void:
 	U.check("same throw from a hover after a reset", branch.objects == original.objects)
 
 
+## Everything up to take_control comes from trackers. A different live projection,
+## resolution or IPD must not perturb even one pixel of either recorded view.
+func _live_throw() -> void:
+	await _connect()
+	hmd.head = Transform3D(Basis.IDENTITY, Vector3(0, 1.64, 0))
+	hmd.gaze = Vector3(0.3, -0.05, -1).normalized()
+	right.set_input(&"ax_button", true)
+	for i in 3:
+		await process_frame
+	right.set_input(&"ax_button", false)
+	right.set_input(&"grip", 1.0)
+	right.set_input(&"by_button", true)
+	for i in 12:
+		var grip := Transform3D(Basis.IDENTITY, Vector3(0.1, 1.5, -0.5 - 0.022 * i))
+		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+		await process_frame
+		right.set_input(&"by_button", false)
+	var held := await _state("state")
+	U.check("live hand holds a ball", not held.controlled and held.controllers[1].held != null)
+	right.set_input(&"grip", 0.0)
+	for i in 6:
+		hmd.head.basis = Basis(Vector3.UP, 0.06 * i)
+		await process_frame
+	var plain := await _call("eyes", {"width": 0})
+	main.menu._set_foveation(4)
+	var warped := await _call("eyes", {"width": 0})
+	U.check("live release with gaze", plain.structuredContent.controllers[1].held == null and warped.structuredContent.gaze_tracked_or_held)
+	hmd.setup(Transform3D(Basis(Vector3.UP, -1.2), Vector3(-0.2, 1.5, 0.3)),
+			0.07, 0, Vector4(-0.96, 1.08, -0.94, 1.07))
+	hmd.gaze = Vector3(-0.2, 0.1, -1).normalized()
+	hmd.size = Vector2i(304, 288)
+	main.menu._set_foveation(2)
+	main.set_length(74.0)
+	right.invalidate_pose(&"grip")
+	right.set_input(&"ax_button", true)
+	for i in 6:
+		await process_frame
+	right.set_input(&"ax_button", false)
+	var live := await _state("take_control")
+	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
+			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
+	for pair in [warped, plain]:
+		var f: Dictionary = pair.structuredContent
+		var recalled := await _state("replay", {"first": held.frame, "last": f.frame})
+		var shot := await _call("eyes", {"width": 0})
+		for key in ["head", "gaze", "viewer", "controllers", "objects", "settings", "eyes", "us", "dt"]:
+			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
+		for i in 2:
+			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
+	await _state("release")
+	var back := await _state("state")
+	U.check("back to live views and settings", XRServer.primary_interface == hmd and main.rate.is_processing()
+			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
+
+
 func _run() -> void:
 	await main.ready
 	server = Server.new(main, "test", 0)
@@ -170,4 +226,5 @@ func _run() -> void:
 		if not server.control:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
+	await _live_throw()
 	_finish()

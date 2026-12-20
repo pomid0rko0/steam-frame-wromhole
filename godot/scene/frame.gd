@@ -42,9 +42,6 @@ var script_ms: float
 var hz: float
 # Filled at draw time (views.gd). Eye poses include the runtime's late tracking update.
 var eyes: Array[Transform3D] = []
-# The input to the renderer is kept separately from its measured output. Feeding a
-# measured pose back through the inverse tracking transform accumulates roundoff.
-var view_target: Transform3D
 var projections: Array[Projection] = []
 var centres: Array[Vector2] = []
 var fovea := PackedFloat32Array()
@@ -147,7 +144,7 @@ func body(id: String) -> BallWorld.Body:
 	return null
 
 
-func restore(m: Main) -> void:
+func restore(m: Main, changes := {}) -> void:
 	if not is_equal_approx(m.space.Lc * 2.0, settings.length_m):
 		m.set_length(settings.length_m)
 	m.camera.transform = head
@@ -201,12 +198,17 @@ func restore(m: Main) -> void:
 		m.menu.display_line(strip)
 	m.foveation.show = settings.show_foveation
 	m.foveation.set_gaze(gaze, lost <= Main.GAZE_HOLD)
+	configure(m, settings.merged(changes, true))
+	if not centres.is_empty():
+		RenderingServer.call_on_render_thread(m.foveation.restore_centres.bind(centres))
 
 
 static func configure(m: Main, values: Dictionary) -> void:
 	var r := m.renderer
 	if values.has("foveation") and values.foveation != m.foveation.level:
 		m.foveation.set_level(int(values.foveation))
+	elif values.has("eye_size") and values.eye_size != [m.xr_view.size.x, m.xr_view.size.y]:
+		m.foveation.resize()
 	if values.has("gravity_view") and values.gravity_view != r.gravity_view:
 		m.set_gravity_view(int(values.gravity_view))
 	if values.has("tail"):

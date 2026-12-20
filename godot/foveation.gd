@@ -169,6 +169,13 @@ func set_gaze(dir: Vector3, on: bool) -> void:
 	_mutex.unlock()
 
 
+## Gaze alone does not determine the warp. Resume at the unrounded centres
+## so the next gaze sample sees the same slack. Called on the render thread.
+func restore_centres(centres: Array[Vector2]) -> void:
+	_centre.assign(centres)
+	_recentre = false
+
+
 ## The level: 0 off, 1.. LEVELS'.
 func set_level(p_level: int) -> void:
 	level = clampi(p_level, 0, LEVELS.size())

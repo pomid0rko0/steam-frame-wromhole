@@ -33,14 +33,12 @@ var _store := false
 var _shot: Peer
 var _width := 0
 var _requested := 0
-var _dt := 0.0
 
 
 func _init(m: Main, version: String, listen_port := 47653) -> void:
 	main = m
 	build = version
 	port = listen_port
-	process_priority = -1   # accept a change of input before Main runs this frame
 	OS.add_logger(logbook)
 
 
@@ -67,14 +65,17 @@ func _exit_tree() -> void:
 	server.stop()
 	for c in clients:
 		c.close()
+	if control:
+		views.release()
 	RenderingServer.frame_pre_draw.disconnect(_before_draw)
 	RenderingServer.frame_post_draw.disconnect(_drawn)
 	XRServer.remove_interface(views)
 	eyes.release()
 
 
-func _process(delta: float) -> void:
-	_dt = delta
+## Poll between complete draws. A client may replace the input to the next
+## frame, including the two projections and the size of the XR viewport.
+func _poll() -> void:
 	if server.is_connection_available():
 		var socket := server.take_connection()
 		if clients.size() < 8:
@@ -98,20 +99,15 @@ func _process(delta: float) -> void:
 	if _shot and now - _requested > 10000:
 		_shot.fail("No stereo image within 10 seconds")
 		_shot = null
+	if not job.is_empty() and not job.step:
+		control.show(_frame(job.index), job.args.get("changes", {}))
 
 
 func _play(_delta: float) -> void:
-	main.camera.transform = control.head
-	if job.is_empty():
-		return
-	var a: Dictionary = job.args
-	if job.step:
+	if job.get("step", false):
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
-		_dt = a.get("seconds_per_frame", BallWorld.DT)
-		control.step(job.start, a, float(job.index) / job.end, _dt)
-	else:
-		control.show(_frame(job.index), a.get("changes", {}))
+		control.step(job.start, job.args, float(job.index) / job.end, job.dt)
 
 
 func _before_draw() -> void:
@@ -119,7 +115,8 @@ func _before_draw() -> void:
 		return
 	_store = not control or job.get("step", false)
 	if _store:
-		_draw = Frame.new(main, last + 1, current.number if current else 0, _dt, current.state if current else {})
+		var dt: float = job.dt if control else main.get_process_delta_time()
+		_draw = Frame.new(main, last + 1, current.number if current else 0, dt, current.state if current else {})
 	elif not job.is_empty() or (_shot and _width >= 0):
 		var f := current if job.is_empty() else _frame(job.index)
 		_draw = Frame.new(main, f.number, f.parent, f.dt, f.state)
@@ -127,17 +124,21 @@ func _before_draw() -> void:
 	if _shot and _width >= 0:
 		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
 		_width = -1
-	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, control.left if control else null,
-			control.centres if control else []))
+	# Record with the clipping planes Godot actually stored on the camera. Its
+	# single-precision near plane differs from the literal used to set it.
+	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, main.camera.near, main.camera.far))
 
 
 func _drawn() -> void:
 	if eyes.enabled:
 		eyes.enabled = false
-	if not _draw:
-		return
-	var f := _draw
-	_draw = null
+	if _draw:
+		_publish(_draw)
+		_draw = null
+	_poll()
+
+
+func _publish(f: Frame) -> void:
 	if f.eyes.size() != 2:
 		if not job.is_empty():
 			controller.fail("No stereo views")
@@ -240,7 +241,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				c.fail("Scene already controlled")
 			else:
 				controller = c
-				control = ControlSession.new(main, current)
+				control = ControlSession.new(main, current, views)
 				main.drive = _play
 				c.answer(_state(current))
 		_:
@@ -261,7 +262,8 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 			c.fail("Unknown object in current frame")
 			return
 		Frame.configure(main, changes)
-		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1, "end": int(args.get("frames", 1))}
+		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1,
+				"end": int(args.get("frames", 1)), "dt": args.get("seconds_per_frame", BallWorld.DT)}
 		return
 	var first := int(args.first)
 	var end := int(args.get("last", first))
