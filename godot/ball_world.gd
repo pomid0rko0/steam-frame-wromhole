@@ -301,23 +301,6 @@ func _chart_gravity(x: Vector3) -> Vector3:
 	return -GRAVITY * (fp * nn.z * nn + f / r * (Vector3(0.0, 0.0, 1.0) - nn.z * nn))
 
 
-## The nearest point on the cut is the first point reached by a growing
-## R^4 ball. The signed chord's derivative is the chord's projection onto the
-## tangent plane of the centre (the foot's own motion is perpendicular).
-func _ball_floor(b: Ball) -> Vector4:
-	var H := space.height(b.l, b.n)
-	if H >= b.radius:
-		return Vector4.ZERO
-	var contact := space.floor_contact(b.l, b.n)
-	var dist: float = contact[0]
-	if dist >= b.radius:
-		return Vector4.ZERO
-	var g: Vector4 = contact[1]
-	if g.length_squared() < 1e-12:
-		return Vector4.ZERO
-	return g * ((b.radius - dist) / g.length_squared())
-
-
 ## The space moved vertically. Carry each centre and its frame, projecting
 ## onto the accessible surface before resolving contacts of the whole body.
 func shifted(old_lift: float) -> void:
@@ -338,38 +321,42 @@ func settle(b: Body) -> void:
 		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits))
 
 
-## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
-## before: [l, n, U, still] before this step's motion.
+## Contact after a free step from before = [l, n, U, still]. Friction
+## holds a resting ball along the floor. In that case project the start
+## of the step onto the contact surface, otherwise project the end.
 func _floor(b: Ball, before: Array) -> void:
 	b.still = 0.0
-	var push := _ball_floor(b)
-	var out := push.length()
-	if out == 0.0:
+	if space.height(b.l, b.n) >= b.radius:
 		return
-	var N := push / out
-	var U: Vector4 = b.U
-	var vn := U.dot(N)
-	if vn < 0.0:
-		U -= (1.0 + RESTITUTION_FLOOR) * vn * N
-		if absf(vn) < 0.6:
-			U -= U.dot(N) * N               # settle instead of micro-bouncing
-	var Ut := U - U.dot(N) * N
-	var speed := Ut.length()
-	if speed > 0.0:
-		# rolling friction follows the weight on the floor, which changes under the mouth
-		var weight := GRAVITY * maxf(space.potential_grad(b.l, b.n).dot(N), 0.0)
-		var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * DT
-		if speed <= stop and before[2].length() < 1e-6:
-			# at rest and held by friction: gravity pulls slightly along the floor under the
-			# mouth, so undo this step's motion instead of letting the ball creep
-			b.l = before[0]
-			b.n = before[1]
-			b.U = Vector4.ZERO
-			b.still = before[3] + DT
-			return
-		U -= Ut * (minf(stop, speed) / speed)
-	b.U = U
-	_move(b, N, out)
+	var contact := space.floor_contact(b.l, b.n)
+	if contact[0] >= b.radius:
+		return
+	var N: Vector4 = contact[1].normalized()
+	var vn := b.U.dot(N)
+	var tangent := b.U - vn * N
+	var speed := tangent.length()
+	var weight := GRAVITY * maxf(space.potential_grad(b.l, b.n).dot(N), 0.0)
+	var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * DT
+	var still := 0.0
+	if vn <= 0.0 and speed <= stop and before[2].length() < 1e-6:
+		b.l = before[0]
+		b.n = before[1]
+		b.U = Vector4.ZERO
+		still = before[3] + DT
+		contact = space.floor_contact(b.l, b.n)
+	else:
+		if vn < 0.0:
+			vn = -RESTITUTION_FLOOR * vn if vn <= -0.6 else 0.0
+		b.U = vn * N + (tangent * (1.0 - stop / speed) if speed > stop else Vector4.ZERO)
+
+	# The chord's gradient g gives the normal displacement for either sign
+	# of the gap. A hand can have left the centre less than a radius up.
+	var g: Vector4 = contact[1]
+	var scale := g.length()
+	if scale >= 1e-6:
+		var shift: float = (b.radius - contact[0]) / scale
+		_move(b, signf(shift) * g, absf(shift))
+	b.still = still
 
 
 func _statics(b: Ball) -> void:

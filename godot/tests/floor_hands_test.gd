@@ -16,6 +16,8 @@ extends SceneTree
 ##    the throat that is most of B's floor as seen from A's.)
 ## 4. standing in the throat's middle (walked there), a ball set down beside the feet rests on the
 ##    floor, and the hand takes it
+## 5. a ball let go just over flat ground or pressed into it rests on the floor straight away
+##    and stays there when the throat rises or sinks
 
 const U := preload("res://tests/util.gd")
 const SIZE := 96
@@ -236,4 +238,38 @@ func _run() -> void:
 	U.check("... and the hand takes it", h.held == ball and ball.held == &"right_hand", "held %s" % [ball.held])
 	right.set_input(&"grip", 0.0)
 	await _step(2)
+	await _set_down(-0.08)
+	await _set_down(0.0001)   # less than a free fall from rest in one physics step
 	U.finish(self, hmd, [left, right])
+
+
+func _set_down(offset: float) -> void:
+	_clear()
+	main.set_lift(-2.8)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	var p := Vector3(0.0, 0.45, -0.5)
+	_pose(right, Vector3(0.6, 1.2, 0.0))
+	_pose(left, p)
+	await _step(3)
+	var ball := main.toys.ball_on_floor(1.0, Vector2(9.5, 0.0), 0.2, Color.WHITE)
+	left.set_input(&"grip", 1.0)
+	await _step(3)
+	_pose(left, p + offset * Vector3.UP)
+	await _step(30)
+	U.check("the left hand holds the ball at the floor", ball.held == &"left_hand")
+	left.set_input(&"grip", 0.0)
+	await _step(2)   # release, then the first frame of free motion
+	var sp := main.space
+	var at := sp.chart_position(ball.l, ball.n)
+	U.check("the floor supports the ball as soon as the hand lets go",
+			ball.held == &"" and ball.U == Vector4.ZERO and absf(at.z - ball.radius) < 1e-5,
+			"released %+.4f m from contact, centre %s, velocity %s" % [offset, at, ball.U])
+	_pose(left, p + Vector3.UP)
+	await _step(60)
+	var drift := 0.0
+	for lift: float in [-2.78, -2.80, -2.82]:
+		main.set_lift(lift)
+		await _step(2)
+		drift = maxf(drift, at.distance_to(sp.chart_position(ball.l, ball.n)))
+	U.check("changing the throat height leaves the ball at rest on flat ground",
+			drift < 1e-5 and ball.U == Vector4.ZERO, "moved %.6f m" % drift)
