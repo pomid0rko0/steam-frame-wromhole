@@ -86,6 +86,18 @@ func _initialize() -> void:
 	check("pause: frames", m.frames, 0)
 	check("pause: missed", m.missed(), 0)
 
+	# A known pause can be shorter than the gap the meter recognises by itself.
+	var session := FrameRate.new()
+	session.meter.add(t, p90)
+	session.meter.add(t + p90, p90)
+	session.pause()
+	session.resume()
+	session.meter.add(t + 9 * p90, p90)
+	session.meter.add(t + 10 * p90, p90)
+	check("one measured interval either side of the pause", session.meter.frames, 2)
+	check("no refreshes charged for the pause", session.meter.missed(), 0)
+	session.free()
+
 	# the verdict over the last seconds: [frames shown, refreshes] each
 	check("verdict: one second is too little", FrameRate.keeps_up(_seconds([[90, 90]])), null)
 	check("verdict: all frames", FrameRate.keeps_up(_seconds([[90, 90], [90, 90]])), true)

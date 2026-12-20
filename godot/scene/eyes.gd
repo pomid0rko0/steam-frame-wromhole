@@ -2,8 +2,9 @@ extends CompositorEffect
 ## A requested pair from the actual XR viewport, after transparent geometry and before the
 ## runtime's distortion and reprojection. The OpenXR swapchain doesn't have TRANSFER_SRC.
 ## Read the mobile renderer's colour with a sampler and download both layers in ONE buffer.
-## Keep the effect disabled otherwise: post-transparent effects split Mobile's render pass.
-## A capture can cost a frame. Don't time a scene with capture on.
+## A post-transparent effect splits Mobile's render pass. Prepare that pass and its
+## pipelines during renderer startup. A cold draw can use different shaders while
+## Godot compiles them (visible at the edges of cubes). Only read back on demand.
 
 const SHADER := """
 #version 450
@@ -33,7 +34,7 @@ var _done: Callable
 
 func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
-	enabled = false
+	enabled = true
 
 
 ## A single frame. A width of zero gives the native pixels.
@@ -44,21 +45,19 @@ func request(width: int, done: Callable) -> void:
 
 
 func _render_callback(_type: int, data: RenderData) -> void:
-	if not _done.is_valid():
-		return
+	# One draw at startup, then one per request. No split pass on idle frames.
+	enabled = false
 	var done := _done
 	_done = Callable()
-	var buffers := data.get_render_scene_buffers() as RenderSceneBuffersRD
-	if buffers == null or buffers.get_view_count() != 2:
-		done.call_deferred([], "No stereo viewport")
-		return
 	var rd := RenderingServer.get_rendering_device()
 	if not _shader.is_valid():
 		var src := RDShaderSource.new()
 		src.source_compute = SHADER
 		var spirv := rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
-			done.call_deferred([], spirv.compile_error_compute)
+			push_error(spirv.compile_error_compute)
+			if done.is_valid():
+				done.call_deferred([], spirv.compile_error_compute)
 			return
 		_shader = rd.shader_create_from_spirv(spirv)
 		_pipe = rd.compute_pipeline_create(_shader)
@@ -66,6 +65,12 @@ func _render_callback(_type: int, data: RenderData) -> void:
 		s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 		s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 		_sampler = rd.sampler_create(s)
+	if not done.is_valid():
+		return
+	var buffers := data.get_render_scene_buffers() as RenderSceneBuffersRD
+	if buffers == null or buffers.get_view_count() != 2:
+		done.call_deferred([], "No stereo viewport")
+		return
 	var size := buffers.get_internal_size()
 	if _width > 0 and _width < size.x:
 		size = Vector2i(_width, maxi(1, roundi(float(_width) * size.y / size.x)))

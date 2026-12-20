@@ -14,7 +14,7 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m = main
 	original = live
 	m.menu.set_process(false)
-	m.rate.set_process(false)
+	m.rate.pause()
 	views = stereo
 	views.take(live)
 
@@ -23,8 +23,7 @@ func release() -> void:
 	views.release()
 	original.restore(m)
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
-	m.rate.set_process(true)
-	m.menu._on_rate()
+	m.rate.resume()
 	m.menu.set_process(true)
 
 

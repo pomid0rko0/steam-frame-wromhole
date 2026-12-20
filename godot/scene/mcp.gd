@@ -130,8 +130,6 @@ func _before_draw() -> void:
 
 
 func _drawn() -> void:
-	if eyes.enabled:
-		eyes.enabled = false
 	if _draw:
 		_publish(_draw)
 		_draw = null

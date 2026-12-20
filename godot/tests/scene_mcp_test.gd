@@ -170,6 +170,7 @@ func _run() -> void:
 	var live := await _state("state")
 	U.check("live stereo data", live.build == "test" and live.eyes.size() == 2 and live.eyes[0].eye == "left" and live.eyes[1].eye == "right")
 	var start := await _state("take_control")
+	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.before.is_empty())
 	var colors := main.hands.colors.state
 	var held := await _state("step", {"head": {"angles": [0, 0, 0], "position": [0, 1.6, 0]},
 			"right": {"position": [0.1, 1.45, -0.5], "angles": [0, 0, 0], "grip": 1, "buttons": ["by_button"]}})

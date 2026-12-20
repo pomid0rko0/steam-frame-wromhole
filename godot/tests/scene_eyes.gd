@@ -25,11 +25,13 @@ func _process(_delta: float) -> bool:
 	if count == 2:
 		main.camera.compositor.compositor_effects = [main.foveation, main.renderer.zone_sections, eyes]
 		main.menu.visible = false
+	if count == 11:
+		U.check("capture ready before first use, no readback", eyes._pipe.is_valid() and not eyes._buffer.is_valid() and not eyes.enabled)
 	if count in [12, 45]:
 		main.foveation.set_level(0 if count == 12 else 4)
 		eyes.request(0, _check)
 	if count in [13, 46]:
-		eyes.enabled = false
+		U.check("ordinary draws do not split the render pass", not eyes.enabled)
 		expected.clear()
 		for i in 2:
 			var img := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), i)
