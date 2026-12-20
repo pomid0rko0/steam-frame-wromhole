@@ -718,13 +718,13 @@ func _on_cut(l: float, n: Vector3, vecs: Array, p: float, z: float) -> Array:
 ## Along a meridian the frame rotates by -integral r'(l) d(latitude).
 ## The trapezoidal rule is exact on a sheet and on the cylinder.
 func _meridian(l: float, n: Vector3, vecs: Array, al: float, z: float) -> Array:
-	var xy := Vector2(n.x, n.y)
 	var p := sqrt(n.x * n.x + n.y * n.y)
 	var foot := -al if l < 0.0 else al
 	var nz := clampf(z, -1.0, 1.0)
 	var radial := sqrt(maxf((1.0 - nz) * (1.0 + nz), 0.0))
-	var d := xy / p if p > 0.0 else Vector2.RIGHT
-	var nn := Vector3(radial * n.x / p, radial * n.y / p, nz) if p > 0.0 else Vector3(radial, 0, nz)
+	var d := Vector2(n.x / p, n.y / p) if p > 0.0 else Vector2.RIGHT
+	var xy := radial * d
+	var nn := Vector3(xy.x, xy.y, nz)
 	var out := []
 	if not vecs.is_empty():
 		var a := 0.5 * (dr(l) + dr(foot)) * (atan2(nz, radial) - atan2(n.z, p))
@@ -942,10 +942,9 @@ static func _transport_rate(A: Vector4, nn: Vector3, UU: Vector4, rr: float, k: 
 
 ## Chart direction of a tangent vector at (l, n) of that side (the inverse of vector_from_chart).
 static func vector_to_chart(side: float, n: Vector3, U: Vector4) -> Vector3:
-	var d := side * U.x * n + Vector3(U.y, U.z, U.w)
-	if side < 0.0:
-		d.x = -d.x
-	return d
+	# Accumulate the radial and tangential parts before rounding to Vector3.
+	var rad := side * U.x
+	return Vector3(side * (rad * n.x + U.y), rad * n.y + U.z, rad * n.z + U.w)
 
 
 ## The chart position of a point (its side: the sign of l; point_from_chart's inverse off the

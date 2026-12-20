@@ -857,11 +857,12 @@ func _finish(tour_line: String) -> void:
 	# the toys as they were: at the length they were at (_restore)
 	var toys: Toys = main.toys
 	main.set_lift(saved_lift)
-	if toys.enabled and not saved_toys.is_empty():
+	if not saved_toys.is_empty():
 		toys.world.balls.assign(saved_toys[0])
 		toys.world.cubes.assign(saved_toys[1])
 		toys.launch_in = saved_toys[2]
 		toys.drop_in = saved_toys[3]
+	if toys.enabled:
 		main.draw_toys()
 	main.hold = false
 	main.set_pose(saved_pose)
