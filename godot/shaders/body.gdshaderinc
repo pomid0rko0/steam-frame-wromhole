@@ -136,7 +136,7 @@ varying vec4 v_up;      // up (R^4, tangent there)
 varying vec4 v_ray;     // the light's way in (R^4)
 #endif
 varying float v_l;
-varying float v_h;      // height above the floor
+varying float v_h;      // upper bound on the lowest height on the way here
 #if defined(ZONE) && defined(CUBE)
 // 1 at a node no part of the surface (a cube's rows between two parts of its section,
 // zone_cube.gdshaderinc's zc_node): a triangle of three such is dropped, one with fewer has no area
@@ -198,6 +198,7 @@ void vertex() {
 #endif
 	float pl = 0.0;
 	float len = 0.0, fell = 0.0;
+	float low = 0.0;
 	vec4 arrive = vec4(0.0);
 	bool none = false;            // the node came out not a number (zone_sections.gdshaderinc)
 #ifdef CUBE
@@ -240,6 +241,16 @@ void vertex() {
 		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
 #endif
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
+		// A complete turn visits the lowest direction in the ray plane.
+		// The short arc visits it iff n.z first decreases then increases,
+		// the complementary arc otherwise. There r >= max(r_min, b).
+		// This bound also holds when adjacent pixels see sky through
+		// different turns, so their filtered depth cannot hide this image.
+		bool dips = t.z <= 0.0 && sca.y * t.z >= sca.x * en.z;
+		if (image >= 2 || (image == 0 ? dips : !dips)) {
+			float b = geo_r(abs(el)) * length(dir.yzw);
+			low = -max(g_prof2.z, b) * length(vec2(en.z, t.z));
+		}
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
@@ -414,6 +425,9 @@ void vertex() {
 #endif
 	v_l = pl;
 	v_h = P.z + g_lift;
+#ifdef ZONE
+	if (low < 0.0) v_h = min(P.z, low) + g_lift;
+#endif
 	// to find where the headset's GPU makes a ray of the search not finite (the PC's never do):
 	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex (ZONE: in a
 	// node of the table about it)

@@ -95,6 +95,13 @@ void count_copy(float n);
 // way the tail can meet a body at
 #define FOV_SKY 65000.0
 
+// Each texel is a finished pixel. Filter its displayable linear colour
+// just as it would appear at full resolution. A saturated highlight
+// covering a fraction of a pixel contributes at most that fraction.
+vec4 fov_pixel(vec3 col, float way) {
+	return vec4(min(col, vec3(1.0)), way);
+}
+
 // texel id's pixel p (from the picture's corner at clip (-1, -1)), rho its texel's texels from g's,
 // the texel's size there in pixels: s along the way from g, k across it; false for a texel the
 // filter never takes (beyond the picture by more than one)
@@ -691,7 +698,7 @@ void main() {
 		vec4 P, arrive;
 		float len;
 		tail_hit(z, y, ang, on, P, arrive, len);
-		if (!geo_finite(len) || len >= best) continue;
+		if (!geo_finite(len) || len >= best || P.z + g_lift < 0.0) continue;
 		// lit as zone_tail.gdshader lights it
 		float l = on == 2 ? z.dl * (g_prof.w + length(P.xyz) - g_prof2.x) : tail_l(z, y);
 #ifdef TAIL_CYLINDER
@@ -754,7 +761,7 @@ void main() {
 		fov_texel(id, p, rho, s, k);
 		if (rho > fovp.warp1[v].x) col = mix(col, fov_tint(s), 0.35);
 	}
-	imageStore(out_img, ivec3(id), vec4(col, best));
+	imageStore(out_img, ivec3(id), fov_pixel(col, best));
 }
 #endif
 #else
@@ -818,7 +825,7 @@ void main() {
 	float de = abs(s_edge[row + 1u] - s_edge[row]) + abs(s_edge[col + 8u] - s_edge[col]);
 	vec3 c = lens_colour(sn, dx, dy, vec2(edge, de), sqrt(s * k));
 	if (fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
-	vec4 o = vec4(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
+	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
 	if (fovp.pic.w > 0.5) {
 		// probe: where this texel's pixel is, as a phase along x and along y (smooth: the filter
 		// mixes neighbours' phases into the phase between them)

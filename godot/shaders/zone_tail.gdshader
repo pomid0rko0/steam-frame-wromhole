@@ -149,6 +149,7 @@ void fragment() {
 		vec4 P, arrive;
 		float len;
 		tail_hit(z, y, ang, on, P, arrive, len);
+		if (P.z + g_lift < 0.0) discard;
 		float l = on == 2 ? z.dl * (g_prof.w + length(P.xyz) - g_prof2.x) : tail_l(z, y);
 		// lit as body.gdshaderinc lights the zone's balls and cubes
 		vec4 Np = geo_normal(P);

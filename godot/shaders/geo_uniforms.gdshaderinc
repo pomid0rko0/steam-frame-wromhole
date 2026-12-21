@@ -9,7 +9,7 @@ uniform float g_beta;              // gravity's dipole outside (look.gdshaderinc
 uniform vec2 g_grav;               // gravity on the throat's cylinder: (a, k) (look.gdshaderinc, look_grav_at)
 uniform sampler2D g_gravtab : filter_linear, repeat_disable;   // and on a fillet: (f, f') at its nodes
 #endif
-uniform sampler2D g_tab : filter_linear, repeat_disable;
+uniform sampler2D g_tab : filter_nearest, repeat_disable;
 uniform float head_l;
 uniform vec3 head_n;
 uniform vec4 head_f[3];

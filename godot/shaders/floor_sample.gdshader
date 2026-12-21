@@ -1,5 +1,5 @@
 shader_type spatial;
-// The foveation texture holds radiance and the path length to the
+// The foveation texture holds linear display colour and the path length to the
 // surface at each sample. The quad projects it with the same camera as
 // the full-resolution meshes, using each eye's warp (foveation.gd).
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;

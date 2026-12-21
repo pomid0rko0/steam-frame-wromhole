@@ -15,7 +15,7 @@ extends RefCounted
 ## chart, to_floor projects from the space, floor_distance measures an R^4
 ## chord to the same surface the ball and box definitions use.
 
-const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in fillet radii (it takes none elsewhere)
+const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in units of min(fillet, rho0) (it takes none elsewhere)
 const GRAV_NODES := 256  # spans of the gravity table on the fillet (GRAV_NODES + 1 nodes, (L - Lc) / GRAV_NODES apart)
 const GRAV_SUB := 2      # RK4 steps between nodes
 
@@ -125,7 +125,7 @@ func l_of_r(rr: float) -> float:
 ## keeps its angle to the geodesic's direction, which is (vl, b / r) there.
 ## With trace ([points of R^4, their lengths along], Arrays: ray's), it also notes points of the path
 ## (_trace), stops where it goes through the floor and finds a fillet's end coarser (_cross); step: a
-## fillet's RK4 steps, in fillet radii.
+## fillet's RK4 steps, in units of min(fillet, rho0).
 func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, trace = null, step := STEP) -> Array:
 	if dist <= 0.0:
 		return [l, n, frame.duplicate()]
@@ -198,7 +198,7 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 			# a fillet, on side sg (at l = 0, where fillets meet with no cylinder: the side it goes to)
 			if sg == 0.0:
 				sg = signf(vl)
-			var hs := minf(left, step * fillet)
+			var hs := minf(left, step * minf(fillet, rho0))
 			var y1 := _fillet_step(l, vl, psi, b, hs, sg)
 			# Past a crease (h < fillet: the fillets meet at l = 0 at an angle) the circle's
 			# continuation narrows below r_min, down to rho0: a path with rho0 < b < r_min, which
@@ -306,13 +306,16 @@ class RayFloor:
 		var A := sqrt(a2 / (a2 + m * m))
 		phi = atan2(e.z, n.z)
 		d = -sp.lift / A if A > 0.0 else -INF
+		var r0 := maxf(b, sp.r(0.0))
+		if absf(absf(d) - r0) <= EPS * r0:
+			d = signf(d) * r0
 		if b >= absf(d) or absf(d) >= sp.Rout:
 			return
 		# Equality of the rates of turn of the ray and of the boundary:
 		# (Rout-r)² (1-b²/r²) = R² (1-b²/d²). The left side peaks at rc.
 		var rc := pow(b * b * sp.Rout, 1.0 / 3.0)
 		var k := sp.fillet * sp.fillet * (1.0 - b * b / (d * d))
-		if rc <= absf(d) or pow(sp.Rout - rc, 3) <= k * sp.Rout:
+		if (d < 0.0 and rc <= absf(d)) or pow(sp.Rout - rc, 3) <= k * sp.Rout:
 			return
 		var a := rc
 		var z := absf(d) if d < 0.0 else sp.Rout
@@ -372,10 +375,13 @@ class RayFloor:
 					continue
 				var phase: float = phi + TAU * roundf((at.call(a)[2] - phi) / TAU)
 				var limit: PackedFloat64Array = at.call(z)
-				if _margin(limit, phase) > 0.0:
-					var r := space.r(limit[0])
-					if r * cos(limit[2] - phase) - d <= EPS * r:
-						return z
+				var margin := _margin(limit, phase)
+				var r := space.r(limit[0])
+				var q := sqrt(maxf((r - d) * (r + d), 0.0))
+				var da := absf(margin)
+				if da * (q + 0.5 * r * da) <= EPS * r:
+					return z
+				if margin > 0.0:
 					continue
 				for _i in 24:
 					var m := 0.5 * (a + z)
@@ -518,7 +524,7 @@ func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	return trace
 
 
-const RAY_STEP := 0.5           # fillet radii: ray's RK4 steps on a fillet
+const RAY_STEP := 0.5           # units of min(fillet, rho0): ray's RK4 steps on a fillet
 const RAY_TOL := 0.01           # m: how far a ray's helix on the cylinder strays from its points' chords
 
 
@@ -1106,77 +1112,69 @@ func wall_offset(x: Vector3) -> Vector3:
 
 
 # ---------------------------------------------------------------- the sweep table
-## The renderer's table (shaders/geo.gdshaderinc, ref/geo.py's top): G(b, v), the part of a ray's
-## sweep (r) and length (g) over the fillet that the closed forms leave, on SWEEP_NB x SWEEP_NV
-## nodes, both ends included: b by t = sign(s) sqrt(|s|), s = sigma - u0, evenly from b = 0 to
-## b = Rout (fine where the weight is singular, at b = r_min); v = sqrt((u - u_lo) / (1/2 - u_lo))
-## evenly from the fillet's start (or the turning point) to its end. Cumulative Gauss-Legendre,
-## four points (_GAUSS_X) per span; the last row (v = 1) is the whole fillet's. ref/geo.py builds
-## it the same way. {image (RGF), axes: the shader's g_tabx}.
-const SWEEP_NB := 256
-const SWEEP_NV := 64
+## G = integral of (F(u) - F(u_lo)) dW, accumulated in double precision.
+## Both axes run from a square-root singularity to the edge of the
+## fillet. Sample the square roots by q(t) = 1 - (1 - t²)², so G has
+## zero slope at both ends, including the shared column b = r_min.
+## The two other channels hold its angular slopes per texel (geo_G).
+const SWEEP_STEPS := 96
 const _GAUSS_X := [-0.8611363115940526, -0.33998104358485626, 0.33998104358485626, 0.8611363115940526]
 const _GAUSS_W := [0.34785484513745385, 0.6521451548625461, 0.6521451548625461, 0.34785484513745385]
 
 
+static func _sweep_axis(t: float) -> float:
+	return t * t * (2.0 - t * t)
+
+
 func sweep_table() -> Dictionary:
-	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
-	var t0 := _t_of_b(0.0, u0)
-	var t1 := _t_of_b(Rout, u0)
+	var u0 := sin(0.5 * th0) ** 2
+	var rm := r(0.0)
+	var n := ceili(SWEEP_STEPS * sqrt(Rout / rm))
+	var width := 2 * n + 1
 	var data := PackedFloat32Array()
-	data.resize(SWEEP_NB * SWEEP_NV * 2)
-	for i in SWEEP_NB:
-		var col := _sweep_rest(_b_of_t(t0 + (t1 - t0) * i / (SWEEP_NB - 1), u0), u0)
-		for j in SWEEP_NV:
-			data[(j * SWEEP_NB + i) * 2] = col[j].x
-			data[(j * SWEEP_NB + i) * 2 + 1] = col[j].y
-	var img := Image.create_from_data(SWEEP_NB, SWEEP_NV, false, Image.FORMAT_RGF, data.to_byte_array())
-	return {"image": img, "axes": Vector4(t0, 1.0 / (t1 - t0), SWEEP_NB, SWEEP_NV)}
+	data.resize(width * (n + 1) * 4)
+	for i in width:
+		var x := _sweep_axis(float(i - n) / n)
+		var b := rm + (-rm if i < n else Rout - rm) * x * x
+		_sweep_column(data, i, width, n, b, u0)
+	var row := 4 * width
+	for j in n + 1:
+		for i in width:
+			var k := j * row + i * 4
+			if i > 0 and i < 2 * n and i != n:
+				data[k + 2] = 0.5 * (data[k + 4] - data[k - 4])
+			if j > 0 and j < n:
+				data[k + 3] = 0.5 * (data[k + row] - data[k - row])
+	var img := Image.create_from_data(width, n + 1, false, Image.FORMAT_RGBAF, data.to_byte_array())
+	return {"image": img, "axes": Vector4(2.0 * fillet / rm, 1.0 / (0.5 - u0), n, n)}
 
 
-func _t_of_b(b: float, u0: float) -> float:
-	var s := (b - rho0) / (2.0 * fillet) - u0
-	return signf(s) * sqrt(absf(s))
-
-
-func _b_of_t(t: float, u0: float) -> float:
-	return clampf(rho0 + 2.0 * fillet * (signf(t) * t * t + u0), 0.0, Rout)
-
-
-## The table's column at impact b: G at v = j / (SWEEP_NV - 1), cumulative over the spans.
-func _sweep_rest(b: float, u0: float) -> Array[Vector2]:
-	var col: Array[Vector2] = []
-	col.resize(SWEEP_NV)
-	col[0] = Vector2.ZERO
+## Cumulative Gauss-Legendre on the square root of (u - u_lo) / span.
+func _sweep_column(data: PackedFloat32Array, i: int, width: int, n: int, b: float, u0: float) -> void:
 	var sig := (b - rho0) / (2.0 * fillet)
 	var ul := maxf(sig, u0)
 	var span := 0.5 - ul
-	var acc := Vector2.ZERO
-	var f0 := _sweep_F(b, ul)
-	var f1 := _sweep_Fu(b, ul, f0)
-	for j in range(1, SWEEP_NV):
-		if span > 1e-12:
-			var va := (j - 1.0) / (SWEEP_NV - 1)
-			var vb := float(j) / (SWEEP_NV - 1)
-			for k in 4:
-				var v: float = 0.5 * (va + vb) + 0.5 * (vb - va) * _GAUSS_X[k]
-				var u := ul + span * v * v
-				var jac := 2.0 * span * v / sqrt(u * (u - sig))
-				acc += 0.5 * (vb - va) * _GAUSS_W[k] * jac * (_sweep_F(b, u) - f0 - f1 * (u - ul))
-		col[j] = acc
-	return col
-
-
-## The fillet's integrands of psi and length without the weight 1 / sqrt(u (u - sigma)), and their
-## derivatives in u (the shader's geo_F, geo_Fu).
-func _sweep_F(b: float, u: float) -> Vector2:
-	var rr := rho0 + 2.0 * fillet * u
-	var c := sqrt(0.5 * fillet) / (sqrt(1.0 - u) * sqrt(rr + b))
-	return Vector2(b / rr, rr) * c
-
-
-func _sweep_Fu(b: float, u: float, f: Vector2) -> Vector2:
-	var rr := rho0 + 2.0 * fillet * u
-	var a := 0.5 / (1.0 - u) - fillet / (rr + b)
-	var k := 2.0 * fillet / rr
-	return f * Vector2(a - k, a + k)
+	if span <= 0.0:
+		return
+	var r0 := rho0 + 2.0 * fillet * ul
+	var c0 := sqrt(0.5 * fillet / ((1.0 - ul) * (r0 + b)))
+	var f0 := b / r0 * c0
+	var g0 := r0 * c0
+	var angle := 0.0
+	var way := 0.0
+	var va := 0.0
+	for j in range(1, n + 1):
+		var vb := _sweep_axis(float(j) / n)
+		for k in 4:
+			var v: float = 0.5 * (va + vb + (vb - va) * _GAUSS_X[k])
+			var du := span * v * v
+			var u := ul + du
+			var rr := rho0 + 2.0 * fillet * u
+			var c := sqrt(0.5 * fillet / ((1.0 - u) * (rr + b)))
+			var wgt: float = _GAUSS_W[k] * (vb - va) * span * v / sqrt(u * (ul - sig + du))
+			angle += wgt * (b / rr * c - f0)
+			way += wgt * (rr * c - g0)
+		var at := 4 * (j * width + i)
+		data[at] = angle
+		data[at + 1] = way
+		va = vb

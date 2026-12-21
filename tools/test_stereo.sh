@@ -31,8 +31,9 @@ JOBS=${JOBS:-$(nproc)}
 # balls, cubes and beams (headset), each place where light is bent (crvN; crfN with foveation), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN)
-ALL_UNITS="desktop headset crv0 crv1 crv2 crv3 crv4 crv5 crv6 crv7 crv8 crv9 crv10 crv11 crv12 crv13 crv14 crv15 crv16 crv17 crv18 crv19 crv20 crv21 crf0 crf6 crf9 crf10 crf13 crf14 crf21 check0
-check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3"
+CRV=({0..25})
+CRF=(0 6 9 10 13 14 21 23 24)
+ALL_UNITS="desktop headset ${CRV[*]/#/crv} ${CRF[*]/#/crf} check0 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3"
 if [ -n "${PART:-}" ]; then
 	# CI's share: every part on exactly one of its lines, or a part would go unchecked
 	parts=$(grep -v '^#' "$ROOT/tools/stereo_parts.txt")
@@ -89,13 +90,12 @@ verdict() {   # name, comparison command...
 # A's fillet (curved_check.gd's PLACES); first, as their rays, traced after each
 # (tools/compare/curved.py, each eye on a core of its own), take minutes a place (more in the throat,
 # where they go round it), beside the other renders
-for p in {0..21}; do want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p; done
+for p in "${CRV[@]}"; do want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p; done
 # the same with foveation (foveation.gd), where bodies cross the edge of the zone's disc: at
 # the start looking up at the mouth, out in B looking back at it; and where it works out the tail of
 # the zone's bodies' images (foveation.gdshaderinc, TAIL): on the long throat in it sideways and at
 # the start
-CRF="0 6 9 10 13 14 21"   # the places the verdicts below take too
-for p in $CRF; do want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov; done
+for p in "${CRF[@]}"; do want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov; done
 if want desktop; then
 	render desktop --resolution 960x1080 -s res://tests/desktop_sphere.gd -- "$OUT/dsk"
 	render desktop --resolution 1280x720 -s res://tests/multiview_sphere.gd -- "$OUT/sph"
@@ -150,11 +150,11 @@ for c in 0 1; do
 	verdict "simulated headset, case $c: turned cubes, each eye" python3 "$CMP/silhouettes.py" "$OUT/cub$c"
 	verdict "simulated headset, case $c: the hands' beams, each eye" python3 "$CMP/silhouettes.py" "$OUT/bea$c" 2
 done
-for p in {0..21}; do
+for p in "${CRV[@]}"; do
 	want crv$p || continue
 	verdict "simulated headset, place $p where light is bent: balls, cubes and the floor against traced rays, every image, each eye" cat "$LOGS/crv$p.cmp"
 done
-for p in $CRF; do
+for p in "${CRF[@]}"; do
 	want crf$p || continue
 	verdict "simulated headset, place $p where light is bent, our own foveation: the same" cat "$LOGS/crf$p.cmp"
 done

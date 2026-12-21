@@ -683,26 +683,43 @@ func _toys() -> void:
 			"the lowest centre %.3f m over it, the fastest %.1f m/s" % [under, fast])
 
 
-## A ray grazing the bottom of a cylinder or a fillet, with the
-## contact between samples, and the same ray a millimetre either way.
+## Shoot backwards from a known minimum of height. Forward again,
+## the ray must stop even if it just touches between samples.
+func _tangent(l: float, n: Vector3, dir: Vector4) -> void:
+	var eye := sp.geodesic(l, n, -dir, 0.573, [-dir])
+	for delta: float in [-0.001, 0.0, 0.001]:
+		sp.lift = -sp.r(l) * n.z + delta
+		var path := sp.ray(eye[0], eye[1], -(eye[2][0] as Vector4), 1.0)
+		var distance: float = path[1].back()
+		var end: Vector4 = path[0].back()
+		var ok := absf(distance - 0.573) < 0.002
+		if delta > 0.0:
+			ok = is_equal_approx(distance, 1.0)
+		if delta < 0.0:
+			ok = distance < 0.573
+		U.check("grazing at r %.2f, l' %.2f and lift %.3f" % [sp.r(l), dir.x, sp.lift],
+				ok and (delta > 0.0 or absf(end.z + sp.lift) < 1e-5), "ray stopped at %.6f m" % distance)
+
+
 func _grazing() -> void:
 	sp = WormholeSpace.new(3.0, 5.0, 1.0, 3.0)
-	for radius: float in [sp.rho0, 3.5]:
-		var l := 0.0 if radius == sp.rho0 else sp.l_of_r(radius)
-		var back := Vector4(0, -1, 0, 0)
-		var from := sp.geodesic(l, Vector3(0, 0, -1), back, 0.573, [back])
-		for delta: float in [-0.001, 0.0, 0.001]:
-			sp.lift = radius + delta
-			var path := sp.ray(from[0], from[1], -(from[2][0] as Vector4), 1.0)
-			var distance: float = path[1].back()
-			var end: Vector4 = path[0].back()
-			var ok := absf(distance - 0.573) < 0.002
-			if delta > 0.0:
-				ok = is_equal_approx(distance, 1.0)
-			if delta < 0.0:
-				ok = distance < 0.573
-			U.check("grazing at r %.2f and lift %.3f" % [radius, sp.lift],
-					ok and (delta > 0.0 or absf(end.z + sp.lift) < 1e-5), "ray stopped at %.6f m" % distance)
+	for l: float in [0.0, sp.l_of_r(3.5)]:
+		_tangent(l, Vector3.FORWARD, Vector4(0, 1, 0, 0))
+
+	# A stationary height need not be a radial turn. On the upper
+	# half it is a minimum when r³ > b² Rout, on the lower half
+	# when r³ < b² Rout. Set dr/ds n_z + sin(alpha) e_z = 0.
+	for bend in [[3.0, 1.0], [3.0, 0.8], [1.0, 3.5], [6.0, 1.0], [2.0, 2.0]]:
+		sp = WormholeSpace.new(bend[0], bend[1] + 4.0, bend[1], 0.0)
+		var l := 0.5 * (sp.Lc + sp.L)
+		for vl: float in [-0.82, -0.18, 0.0, 0.18, 0.82]:
+			var sa := sqrt(1.0 - vl * vl)
+			var dr := sp.dr(l) * vl
+			var s := signf(sa * sa * sp.Rout - sp.r(l)) / sqrt(sa * sa + dr * dr)
+			for up in [Vector3.BACK, Vector3(0, 0.6, 0.8)]:
+				var n: Vector3 = -s * (sa * up + dr * Vector3.RIGHT)
+				var u: Vector3 = s * sa * (dr * up - sa * Vector3.RIGHT)
+				_tangent(l, n, Vector4(vl, u.x, u.y, u.z))
 
 
 func _rays() -> void:

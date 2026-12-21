@@ -633,8 +633,6 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 	// in it already where the ray leaves the zone: it went in before
 	if (t0 > t1 || t0 <= 0.0) return false;
 	vec3 hp = pos + t0 * dir;
-	// below the floor: hidden
-	if (hp.z + g_lift < 0.0) return false;
 	ang = z.at2.x + geo_atan2(length(cross(pos, hp)), dot(pos, hp));
 	psi = ang;
 	y = z.y2 + (length(hp) - g_prof2.x);

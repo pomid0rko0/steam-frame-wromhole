@@ -1,8 +1,8 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the table and series built as
-WormholeSpace.sweep_table builds them (ref/geo.py), on three throats: the app's, h = R, a crease
-(h < R). Every sin and cos goes through the headset driver's range reduction (TURNIP below), and the
-table is filtered with weights rounded to 1/256 (HW8), as on the headset.
+WormholeSpace.sweep_table builds them (ref/geo.py), on the four profiles in PROFILES.
+Every sin and cos goes through the headset driver's range reduction (TURNIP below).
+The table is read by texelFetch and interpolated by the shader itself.
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
   which way the eye sees a point, the first image (geo_see): rays shot by DOP853 from an eye to a
     point within its first half turn, the GPU given the point must find that ray (angle) and its
@@ -52,7 +52,8 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
     the axis passes through or next to a corner, an edge or a face of (within a hundredth of a
     radian, and exactly), and issue #147's four;
     for all section part lengths, each row's two items, its fraction between them and its gap flag;
-  the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds;
+  the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
+    shooting backwards from known tangencies on sharp and broad fillets;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
@@ -68,7 +69,7 @@ float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye]   (all, or those checks;
+   python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye floor]   (all, or those checks;
                                                                              -check: all but it)"""
 import copy
 import math
@@ -111,31 +112,14 @@ def godot_number(text):
 INC = ''.join(open(os.path.join(SHADERS, f)).read() for f in ('geo.gdshaderinc', 'zone.gdshaderinc', 'zone_cube.gdshaderinc', 'zone_tail.gdshaderinc'))
 INC = NUMBER.sub(lambda m: godot_number(m.group(1)), INC)
 INC = TURNIP + re.sub(r'(?<![\w.])(sin|cos)\(', r'turnip_\1(', INC)
-# A GPU's bilinear filter weighs its four texels by fractions it rounds to 1/256 (as ref/geo.py's
-# G_table models it); the PC's driver doesn't: here the table is filtered so.
-HW8 = '''
-vec4 hw8_tab(vec2 uv) {
-	vec2 sz = vec2(textureSize(g_tab, 0));
-	vec2 p = uv * sz - 0.5;
-	vec2 i = floor(p);
-	vec2 f = floor((p - i) * 256.0 + 0.5) / 256.0;
-	ivec2 a = clamp(ivec2(i), ivec2(0), ivec2(sz) - 1), b = clamp(ivec2(i) + 1, ivec2(0), ivec2(sz) - 1);
-	return mix(mix(texelFetch(g_tab, a, 0), texelFetch(g_tab, ivec2(b.x, a.y), 0), f.x),
-			mix(texelFetch(g_tab, ivec2(a.x, b.y), 0), texelFetch(g_tab, b, 0), f.x), f.y);
-}
-'''
-assert INC.count('textureLod(g_tab, uv, 0.0)') == 1
-INC = INC.replace('textureLod(g_tab, uv, 0.0)', 'hw8_tab(uv)')
-i = INC.index('vec2 geo_G(')
-INC = INC[:i] + HW8 + INC[i:]
+assert 'textureLod(g_tab' not in INC and 'texelFetch(g_tab' in INC
 # the rays geo_see's search tries, counted
 INC = INC.replace('const int GEO_ITERS', 'int g_rays = 0;\nconst int GEO_ITERS', 1)
 assert INC.count('if (i >= GEO_ITERS + nbad) break;') == 1
 INC = INC.replace('if (i >= GEO_ITERS + nbad) break;', 'if (i >= GEO_ITERS + nbad) break;\n\t\t\t\tg_rays = i + 1;')
-NB, NV = 256, 64            # WormholeSpace.SWEEP_NB, SWEEP_NV
 PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': (3.0, 0.4, 1.0),
             'long, h = 41': (3.0, 41.0, 1.0)}
-LIFT = app_lift()           # the floor at z = -LIFT (every profile's zone, radius Rout = 4 m, above it)
+LIFT = app_lift()           # the floor at z = -LIFT
 # the limits: radians of sweep (with a share of the sweep for long rays round the photon sphere),
 # radians of direction (the headset's pixel is about 1e-3: half a pixel 5e-4), metres; a ray's length
 # only orders bodies in depth and hazes the floor: a share of it
@@ -423,16 +407,17 @@ class Gpu:
     def __init__(self, ctx, S, src=SRC):
         self.ctx = ctx
         self.prog = ctx.compute_shader(src)
-        tab = S.build_table(NB, NV, 4)
-        self.tex = ctx.texture((NB, NV), 2, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
-        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        tab = S.build_table()
+        nb, nv, _ = tab.shape
+        self.tex = ctx.texture((nb, nv), 4, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
+        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
         self.tex.repeat_x = self.tex.repeat_y = False
         p = self.prog
         p['g_tab'] = 0
         p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
         p['g_prof'] = (S.rho0, S.R, S.Lc, S.L)
         p['g_prof2'] = (S.Rout, S.u0, S.rmin, S.th0)
-        p['g_tabx'] = (S.t0, 1 / (S.t1 - S.t0), NB, NV)
+        p['g_tabx'] = (2*S.R / S.rmin, 1 / (0.5 - S.u0), nb//2, nv-1)
         p['g_lift'] = LIFT
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
@@ -823,6 +808,8 @@ def floor_of(pos, dir_, way):
     if dir_[2] >= 0:
         return None
     t = (-LIFT - pos[2]) / dir_[2]
+    if t < 0:
+        return None
     return pos[:2] + t * dir_[:2], way + t
 
 
@@ -1072,32 +1059,43 @@ def grazing_checks(name, S, gpu):
     root gives no change of sign for a DOP853 event detector to find.
     A millimetre either side gives two simple roots or none nearby."""
     steps = 0.573
-    places = [0.5 * (S.L + S.Lc)]
+    mid = 0.5 * (S.L + S.Lc)
+    # z'' changes sign at sin(alpha)^2 = r / Rout. Pick a ray
+    # halfway to each end of that interval, in both directions.
+    split = float(S.r(mid)) / S.Rout
+    low, high = np.sqrt((1 - split) / 2), np.sqrt(1 - split / 2)
+    places = [(mid, v) for v in (0., -low, low, -high, high)]
     if S.Lc > 0:
-        places.append(S.Lc / 2)
+        places.append((S.Lc / 2, 0.))
     wrong = []
     total = 0
     worst = 0.0
-    for l in places:
-        b = float(S.r(l))
-        back = shoot(S, l, np.pi / 2, steps)
+    for l, speed in places:
+        # A minimum on either half of the bend. The radial and angular
+        # velocities cancel vertically, z'' changes sign at r³ = b² Rout.
+        r = float(S.r(l))
+        sa = np.sqrt(1 - speed * speed)
+        b = r * sa
+        dr = float(S.dr(l)) * speed
+        x, y = np.sign(sa * sa * S.Rout - r) * np.array([sa, dr]) / np.hypot(sa, dr)
+        back = shoot(S, l, np.arccos(-speed), steps)
         el, vl, psi = back.y[:, -1]
         tangent = b / S.r(el)
-        # Tilt the ray plane too. Its projection of the vertical has
-        # length A, with the contact at the lowest point of its circle.
         for A in [1.0, 0.8]:
             up = np.array([0, np.sqrt(1 - A*A), A])
-            en = np.sin(psi) * np.array([1, 0, 0]) - np.cos(psi) * up
-            t = -np.cos(psi) * np.array([1, 0, 0]) - np.sin(psi) * up
+            axis = np.array([1, 0, 0])
+            cn, ct = -x * up - y * axis, y * up - x * axis
+            en = np.cos(psi) * cn - np.sin(psi) * ct
+            t = np.sin(psi) * cn + np.cos(psi) * ct
             rows = [[side*el, *en, -side*vl, *(tangent * t)] for side in [1, -1]]
             for delta in [-0.001, 0.0, 0.001]:
-                lift = A*b + delta
+                lift = A*r*x + delta
                 gpu.prog['g_lift'] = lift
                 result = gpu.run(19, rows, out_per=2)[::2]
                 if delta < 0:
                     def height(s):
                         ll, _, phi = back.sol(s)
-                        return lift - A*S.r(ll)*np.cos(phi)
+                        return lift - A*S.r(ll)*(x*np.cos(phi) + y*np.sin(phi))
                     distance = steps - optimize.brentq(height, 0.0, steps)
                 else:
                     distance = steps
@@ -1107,14 +1105,14 @@ def grazing_checks(name, S, gpu):
                         ok = code == 0 or way > steps
                     else:
                         lc, _, turn = back.sol(steps - distance)
-                        error = max(abs(way - distance), np.hypot(ll - side*lc, b * (angle - psi + turn)))
+                        error = max(abs(way - distance), np.hypot(ll - side*lc, float(S.r(lc)) * (angle - psi + turn)))
                         worst = max(worst, error)
                         ok = code == 1 and error <= FLOOR_ABS + distance * FLOOR_REL
                     if not ok:
-                        wrong.append((side*l, lift, A, distance, code, ll, way))
+                        wrong.append((side*l, speed, lift, A, distance, code, ll, way))
     gpu.prog['g_lift'] = LIFT
     return not check(f'{name}: grazing the floor and a millimetre either way', not wrong,
-                     f'{total} rays, worst error {worst:.3g} m' + (f', wrong (l, lift, A, expected way, code, l, way): {wrong}' if wrong else ''))
+                     f'{total} rays, worst error {worst:.3g} m' + (f', wrong (l, speed, lift, A, expected way, code, l, way): {wrong}' if wrong else ''))
 
 
 def floor_checks(name, S, gpu, rng):
@@ -1127,7 +1125,7 @@ def floor_checks(name, S, gpu, rng):
     changes as the floor is moved FLOOR_ILL up or down, or as the launch turns by ALPHA_TOL) must be
     one of those answers."""
     places = eye_places(S)
-    fails = grazing_checks(name, S, gpu)
+    fails = 0
     for lift in floor_lifts(S):
         rows = []
         while len(rows) < 400:
@@ -2097,7 +2095,6 @@ def piece_checks(index, piece):
     rng = np.random.default_rng([index, [p for _, p in PIECES].index(piece)])
     name, prof = list(PROFILES.items())[index]
     S = Space(*prof)
-    S.t0, S.t1 = S.t_of_b(0.0), S.t_of_b(S.Rout)
     gpu = Gpu(ctx, S)
     if piece == 'profile':
         return profile_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng) + flat_checks(name, S, gpu, rng)
@@ -2125,6 +2122,14 @@ def main(checks=CHECKS):
     --piece), as many at once as there are cores, the longest first; their output kept in files and
     printed throat by throat, piece by piece in the checks' order."""
     fails = numbers_check() if 'numbers' in checks else 0
+    if 'floor' in checks:
+        # Keep the cylinder 8 m long while varying both radii.
+        ctx = moderngl.create_standalone_context(backend='egl', require=430)
+        bends = {f'r = {r}, R = {R}': (r, R + 4, R) for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}
+        for name, prof in (PROFILES | bends).items():
+            S = Space(*prof)
+            fails += grazing_checks(name, S, Gpu(ctx, S))
+        ctx.release()
     asked = {piece for check, piece in PIECES if check in checks}
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES)
             if piece in asked and (piece != 'eye' or name == 'the app')]

@@ -3,18 +3,19 @@
 // including shader declares (geo_uniforms.gdshaderinc; ref/test_gpu.py declares its own):
 //   g_prof  = (rho0, R, Lc, L)          the throat (WormholeSpace)
 //   g_prof2 = (Rout, u0, rmin, th0)     u0 = sin^2(th0 / 2): where the fillet starts
-//   g_tabx  = (t0, 1 / (t1 - t0), nb, nv)   the table's axes (WormholeSpace.sweep_table)
-//   g_tab   the table G(b, v): psi in .r, length in .g
+//   g_tabx  = (2R/rmin, 1/(0.5-u0), (nb-1)/2, nv-1)   the table's axes (WormholeSpace.sweep_table)
+//   g_tab   the table G(b, v): psi in .r, length in .g, angular slopes per texel in .ba
 //   g_lift  the throat's centre above the floor (WormholeSpace.lift)
 // A point is (l, n), n a unit vector of the shared angular sphere; a tangent vector is
 // vec4(U_l, u) with u . n = 0 (WormholeSpace's top). A ray lies in the plane through the centre
 // spanned by n and its direction; b is its impact parameter, and on the way from |l| = a1 to a2
 // (no turning point between) its position angle turns by psi and it covers length len:
-// geo_between. On the fillet they are closed forms plus the table's small rest (ref/geo.py's top).
+// geo_between. On the fillet they are closed forms plus the tabulated integral (ref/geo.py's top).
 //
 // Precision: float32. Where a ray starts or ends next to its turning point, r - b ("gap") goes in
 // from what knows it exactly (the eye's from its angle), not from a difference of two lengths.
 
+const float GEO_EPS = 1.1920928955078125e-7;
 const float GEO_PI = 3.14159265358979;
 // Godot writes a shader's numbers into the GLSL it compiles with 14 decimals: a smaller one would
 // come out 0, so the tiny ones are products (ref/test_gpu.py checks every number of the shaders).
@@ -88,28 +89,39 @@ float geo_u(float al) {
 	return s * s;
 }
 
-// psi's and len's integrands on the fillet without the weight du / sqrt(u (u - sigma)), and their
-// derivative in u (ref/geo.py's F, Fu)
+// The integrands for angle and length without the weight du / sqrt(u (u - sigma)).
 vec2 geo_F(float b, float u) {
 	float r = g_prof.x + 2.0 * g_prof.y * u;
 	float c = sqrt(0.5 * g_prof.y) * inversesqrt((1.0 - u) * (r + b));
 	return vec2(b / r, r) * c;
 }
 
-vec2 geo_Fu(float b, float u, vec2 f) {
-	float r = g_prof.x + 2.0 * g_prof.y * u;
-	float a = 0.5 / (1.0 - u) - g_prof.y / (r + b);
-	float k = 2.0 * g_prof.y / r;
-	return f * vec2(a - k, a + k);
+// The table samples each square root at q(t) = 1 - (1 - t²)².
+// Interpolate its angular integral by the cubic with the tabulated
+// endpoint slopes along each axis. Path length uses the linear part.
+float geo_cubic(vec2 a, vec2 b, float t) {
+	float h = b.x - a.x;
+	return t * (1.0 - t) * mix(a.y - h, h - b.y, t);
 }
 
-// the table's rest G at impact b (sigma = (b - rho0) / 2R) and v = sqrt((u - u_lo) / (1/2 - u_lo))
 vec2 geo_G(float sigma, float v) {
 	float s = sigma - g_prof2.y;
-	float t = sign(s) * sqrt(abs(s));
-	float x = clamp((t - g_tabx.x) * g_tabx.y, 0.0, 1.0);
-	vec2 uv = vec2((x * (g_tabx.z - 1.0) + 0.5) / g_tabx.z, (clamp(v, 0.0, 1.0) * (g_tabx.w - 1.0) + 0.5) / g_tabx.w);
-	return textureLod(g_tab, uv, 0.0).rg;
+	float x = sqrt(abs(s) * (s < 0.0 ? g_tabx.x : g_tabx.y));
+	vec2 t = sqrt(1.0 - sqrt(max(1.0 - vec2(x, v), vec2(0.0))));
+	vec2 p = vec2(1.0 + sign(s) * t.x, t.y) * g_tabx.zw;
+	ivec2 a = ivec2(p);
+	ivec2 b = min(a + ivec2(1), textureSize(g_tab, 0) - ivec2(1));
+	vec2 f = fract(p);
+	vec4 lo = texelFetch(g_tab, a, 0);
+	vec4 hi = texelFetch(g_tab, b, 0);
+	vec4 r = texelFetch(g_tab, ivec2(b.x, a.y), 0);
+	vec4 u = texelFetch(g_tab, ivec2(a.x, b.y), 0);
+	vec3 left = mix(lo.xyz, u.xyz, f.y);
+	vec3 right = mix(r.xyz, hi.xyz, f.y);
+	vec2 value = mix(left.xy, right.xy, f.x);
+	value.x += geo_cubic(left.xz, right.xz, f.x)
+			+ geo_cubic(mix(lo.xw, r.xw, f.x), mix(u.xw, hi.xw, f.x), f.y);
+	return value;
 }
 
 // sigma = (b - rho0) / 2R from b - rho0, kept off the photon sphere's b = rho0 (h >= R), where the
@@ -121,18 +133,19 @@ float geo_sigma(float gap_rho0) {
 }
 
 // (psi, len) on the fillet from u1 to u2 (u_lo <= u1 <= u2 <= 1/2; d = u - sigma at each), lo: u1 is
-// u_lo (no table there). The closed forms: F(u_lo) W + F_u(u_lo) int (u - u_lo) dW, W the weight's
-// integral; the table the rest. whole: u2 = 1/2 (the table's last row).
+// u_lo (no table there). W integrates the singular weight. The rest comes from the table.
+// whole: u2 = 1/2 (the table's last row).
 vec2 geo_fillet(float b, float sigma, float u1, float d1, float u2, float d2, bool lo, bool whole) {
 	float ul = max(sigma, g_prof2.y);
 	float span = 0.5 - ul;
-	if (span <= 0.0 || u2 <= u1) return vec2(0.0);
+	// At the lower end either root can resolve an interval the other
+	// rounds away: sqrt(u) on entry, sqrt(u-sigma) on a radial turn.
+	if (span <= 0.0 || (u2 <= u1 && d2 <= d1)) return vec2(0.0);
 	vec2 f0 = geo_F(b, ul);
-	vec2 f1 = geo_Fu(b, ul, f0);
 	float s1 = sqrt(u1), e1 = sqrt(max(d1, 0.0));
 	float s2 = sqrt(u2), e2 = sqrt(max(d2, 0.0));
 	float w = 2.0 * log((s2 + e2) / (s1 + e1));
-	vec2 out_ = f0 * w + f1 * (s2 * e2 - s1 * e1 + (0.5 * sigma - ul) * w);
+	vec2 out_ = f0 * w;
 	out_ += geo_G(sigma, whole ? 1.0 : sqrt(max(u2 - ul, 0.0) / span));
 	if (!lo) out_ -= geo_G(sigma, sqrt(max(u1 - ul, 0.0) / span));
 	return out_;
@@ -518,13 +531,12 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 	float ul = max(sigma, g_prof2.y);
 	float span = 0.5 - ul;
 	vec2 f0 = geo_F(b, ul);
-	vec2 f1 = geo_Fu(b, ul, f0);
 	float s0 = sqrt(ul), e0 = sqrt(ul - sigma);
-	float Dw = s0 + e0, P0 = s0 * e0;
+	float Dw = s0 + e0;
 	float sL = sqrt(max(0.5 - sigma, 0.0));
 	float wL = 2.0 * log((0.70710678 + sL) / Dw);
 	// on the fillet from the ray's origin (its turning point, or the cylinder's end) to the zone's edge
-	vec2 SLf = f0 * wL + f1 * (0.70710678 * sL - P0 + (0.5 * sigma - ul) * wL) + geo_G(sigma, 1.0);
+	vec2 SLf = f0 * wL + geo_G(sigma, 1.0);
 	float Lc = g_prof.z;
 	vec2 rest;
 	if (le >= L) {
@@ -538,7 +550,7 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 		float su = eye.y, eu = sqrt(gap_e / R2);
 		float ue = su * su;
 		float w = 2.0 * log((su + eu) / Dw);
-		vec2 sef = f0 * w + f1 * (su * eu - P0 + (0.5 * sigma - ul) * w) + geo_G(sigma, sqrt(max(ue - ul, 0.0) / span));
+		vec2 sef = f0 * w + geo_G(sigma, sqrt(max(ue - ul, 0.0) / span));
 		// outward from the eye to the edge; inward to the origin and out to the edge
 		rest = outward ? SLf - sef : SLf + sef;
 	} else {
@@ -724,8 +736,8 @@ vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, vec3 eye, float b, float sigm
 // next to the photon sphere. The roots are sqrt(u), sqrt(u - sigma).
 struct GeoLeg {
 	float b, sigma, ul, span;
-	vec2 f0, f1;
-	float Dw, P0, xL;
+	vec2 f0;
+	float Dw, xL;
 };
 
 GeoLeg geo_leg(float b, float sigma) {
@@ -735,10 +747,8 @@ GeoLeg geo_leg(float b, float sigma) {
 	g.ul = max(sigma, g_prof2.y);
 	g.span = 0.5 - g.ul;
 	g.f0 = geo_F(b, g.ul);
-	g.f1 = geo_Fu(b, g.ul, g.f0);
 	float s0 = sqrt(g.ul), e0 = sqrt(g.ul - sigma);
 	g.Dw = s0 + e0;
-	g.P0 = s0 * e0;
 	g.xL = log((0.70710678 + sqrt(max(0.5 - sigma, 0.0))) / g.Dw);
 	return g;
 }
@@ -748,10 +758,10 @@ float geo_leg_x(GeoLeg g, vec2 se) {
 	return max(log((se.x + se.y) / g.Dw), 0.0);
 }
 
-// at x on a leg: (psi, len) from its origin, their rates a unit of x, and the roots of u and u - sigma
+// at x on a leg: (psi, len) from its origin, and the roots of u and u - sigma
 // there. The root that starts from nought (u - sigma's at a turning point, u's at the cylinder's end)
 // is Dw sinh x: the difference of Dw exp(x) and sigma over it keeps none of its digits next to the start.
-void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 rate, out vec2 se) {
+void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 se) {
 	float ex = exp(x);
 	float ew = g.Dw * ex, q = g.sigma / ew;
 	se = 0.5 * vec2(ew + q, ew - q);
@@ -762,8 +772,7 @@ void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 rate, out vec2 se) {
 	else if (g.ul == 0.0) se.x = sh;
 	float u = se.x * se.x;
 	float v = (turns ? se.y : sqrt(max(u - g.ul, 0.0))) * inversesqrt(g.span);
-	pl = g.f0 * (2.0 * x) + g.f1 * (se.x * se.y - g.P0 + (g.sigma - 2.0 * g.ul) * x) + geo_G(g.sigma, v);
-	rate = 2.0 * geo_F(g.b, u);
+	pl = g.f0 * (2.0 * x) + geo_G(g.sigma, v);
 }
 
 // Radius of the only possible interior minimum of either angular margin.
@@ -775,11 +784,11 @@ float geo_floor_extremum(float b, float d) {
 	float R = g_prof.y, Rout = g_prof2.x;
 	if (b >= abs(d)) return Rout;
 	float rc = pow(b*b*Rout, 1.0/3.0);
-	float k = R*R * (1.0 - b*b/(d*d));
+	float k = R*R * (abs(d)-b)*(abs(d)+b)/(d*d);
 	float h = Rout - rc;
-	if (rc <= abs(d) || h*h*h <= k*Rout) return Rout;
+	if ((d < 0.0 && rc <= abs(d)) || h*h*h <= k*Rout) return Rout;
 	float a = rc, z = d < 0.0 ? abs(d) : Rout;
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < 24; i++) {
 		float r = 0.5 * (a + z);
 		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
 		else z = r;
@@ -788,9 +797,9 @@ float geo_floor_extremum(float b, float d) {
 }
 
 float geo_leg_radius_x(GeoLeg g, float r) {
-	float u = (r - g_prof.x) / (2.0 * g_prof.y);
-	if (u <= g.ul) return 0.0;
-	return min(geo_leg_x(g, sqrt(vec2(u, u - g.sigma))), g.xL);
+	if (r <= max(g.b, g_prof2.z)) return 0.0;
+	vec2 se = sqrt((r - vec2(g_prof.x, g.b)) / (2.0 * g_prof.y));
+	return min(geo_leg_x(g, se), g.xL);
 }
 
 // The end of the accessible angular interval. Evaluate the difference
@@ -813,32 +822,44 @@ struct GeoFloor {
 // The fillet from xa to xb, above the floor at the start. In the portion
 // where a contact is possible, check the minimum (if any) then the end.
 // Within either bracket "still inside" can change to false only once.
-bool geo_floor_leg(GeoLeg g, float d, float phi, float peak, float side, float dir,
+bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmid, float side, float dir,
 		float xa, float xb, inout vec2 path, inout GeoFloor hit) {
-	vec2 se, pl, rate;
-	geo_leg_at(g, xa, pl, rate, se);
+	vec2 se, pl;
+	geo_leg_at(g, xa, pl, se);
 	vec2 origin = path - dir * pl;
 	path = origin;                      // start of the cylinder or of the outgoing leg
-	float xd = geo_leg_radius_x(g, abs(d));
 	if (max(xa, xb) < xd) return false;
 	xa = max(xa, xd);
 	xb = max(xb, xd);
-	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, rate, se);
+	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, se);
 	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
-	float xmid = geo_leg_radius_x(g, peak);
 	for (int j = 0; j < 2; j++) {
 		float x = j == 0 ? xmid : xb;
 		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
 		float x0 = xa, x1 = x;
 		for (int it = 0; it < 22; it++) {
-			geo_leg_at(g, x, pl, rate, se);
+			geo_leg_at(g, x, pl, se);
 			float u = se.x * se.x;
 			float r = g_prof.x + 2.0 * g_prof.y * u;
 			float a = phase + dir * pl.x;
-			float q = sqrt(max((r - d) * (r + d), 0.0));
+			// r - |d| = (r0 - |d|) + 2R (u - u_lo). At a turn se.y
+			// resolves the last difference even when u rounds to u_lo.
+			float du = g.ul == g.sigma ? se.y * se.y : u - g.ul;
+			float q = sqrt(max((gap0 + 2.0 * g_prof.y * du) * (r + abs(d)), 0.0));
 			float margin = geo_atan2(q, d) - abs(a);
-			if (it == 0 && margin > 0.0 && r * geo_cos(a) - d > 1.1920929e-7 * r) break;
-			if ((it == 0 && margin >= 0.0) || abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
+			// A stationary contact can round to two roots or none.
+			// Compare its height in the precision of the ray plane
+			// and the sweep. The first two terms bound the change
+			// of r cos(a) all the way to a polar contact (q = 0).
+			if (it == 0) {
+				float da = abs(margin);
+				// Roundoff in d, the radial increment and the angles
+				// contributes on three scales: |d|, r - rho0 and q.
+				float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q);
+				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
+				if (margin > 0.0) break;
+			}
+			if (abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
 				vec2 point = origin + dir * pl;
 				hit.psi = point.x;
 				hit.way = point.y;
@@ -852,7 +873,8 @@ bool geo_floor_leg(GeoLeg g, float d, float phi, float peak, float side, float d
 			// to keep the rate finite at r = |d|. Bisect outside.
 			if (margin > 0.0) x0 = x; else x1 = x;
 			float dr = 4.0 * g_prof.y * se.x * se.y;
-			float slope = d * dr / r - sign(a) * dir * rate.x * q;
+			float dpsi = 2.0 * geo_F(g.b, u).x;
+			float slope = d * dr / r - sign(a) * dir * dpsi * q;
 			float xn = x - margin * q / slope;
 			x = geo_finite(xn) && (xn - x0) * (xn - x1) < 0.0 ? xn : 0.5 * (x0 + x1);
 		}
@@ -887,6 +909,15 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 	float A = sqrt(dot(z,z) / max(dot(z,z) + m*m, GEO_TINY20));
 	if (A == 0.0 || abs(g_lift) > Rout * A) return 0;
 	float d = -g_lift / A;
+	// Keep the signed radial gap at the start of the fillet, before
+	// adding rho0 rounds away its low bits. At equality the two angular
+	// bounds meet: take the same pole on both legs and the cylinder.
+	float r0 = max(b, g_prof2.z);
+	float gap0 = (g_prof.x - abs(d)) + 2.0 * g_prof.y * max(sigma, g_prof2.y);
+	if (abs(gap0) <= 4.0 * GEO_EPS * r0) {
+		d = sign(d) * r0;
+		gap0 = 0.0;
+	}
 	float phi = geo_atan2(t.z, en.z);
 	if (d <= 0.0) {
 		float T = geo_floor_angle(d, Rout);
@@ -895,7 +926,8 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 	}
 	GeoLeg g = geo_leg(b, sigma);
 	if (g.span <= 0.0) return 0;
-	float peak = geo_floor_extremum(b, d);
+	float xd = geo_leg_radius_x(g, abs(d));
+	float xmid = geo_leg_radius_x(g, geo_floor_extremum(b, d));
 	float xa = outside ? g.xL : min(geo_leg_x(g, vec2(eye.y, sqrt(gap / (2.0*g_prof.y)))), g.xL);
 	bool incoming = le > Lc && ca < 0.0;
 	for (int leg = 0; leg < 2; leg++) {
@@ -926,7 +958,8 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 			if (speed < 0.0) side = -side;
 			xa = 0.0;
 		}
-		if (geo_floor_leg(g, d, phi, peak, side, incoming ? -1.0 : 1.0, xa, incoming ? 0.0 : g.xL, path, f)) return 1;
+		if (geo_floor_leg(g, d, gap0, phi, xd, xmid, side, incoming ? -1.0 : 1.0,
+				xa, incoming ? 0.0 : g.xL, path, f)) return 1;
 		if (!incoming) break;
 		incoming = false;
 		xa = 0.0;
