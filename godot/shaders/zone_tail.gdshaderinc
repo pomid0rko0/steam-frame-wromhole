@@ -680,9 +680,8 @@ void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive
 float tail_turn(float le, vec3 eye, float y0, float y1, float y, float m) {
 	float Lc = g_prof.z, L = g_prof.w, R2 = 2.0 * g_prof.y;
 	vec2 sc = geo_sincos(m);
-	float b = eye.x * sc.x;
-	float gap = eye.x * (sc.y * sc.y / (1.0 + sc.x));
-	float sigma = geo_sigma(eye.z - gap);
+	float b, gap, sigma;
+	geo_impact(eye, sc.y, sc.x, b, gap, sigma);
 	if (sigma >= g_prof2.y) return 0.0;
 	float gc = -R2 * sigma;
 	float turn = le > Lc ? geo_between(b, sigma, Lc, gc, le, gap, false).x : 0.0;

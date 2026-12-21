@@ -488,21 +488,31 @@ vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, in
 // the ball (or for ever), turns in its plane through the centre across the zone, and leaves it
 // straight into universe A or B (into the other one only with b < r_min): all its turns round the
 // throat are in between, however many.
+
+// b = r sin(a). Near the critical ray b - rho0 is tiny. Write it as
+// (r - rho0) sin(a) - rho0 (1 - sin(a)): even for a distant eye both
+// terms are at most about rho0, and both vanish at a tangent on the tube.
+// Normalise the two weights together so b and gap partition the same r.
+void geo_impact(vec3 eye, float ca, float sa, out float b, out float gap, out float sigma) {
+	float one_minus_sa = ca * ca / (1.0 + sa);
+	float scale = 1.0 / (sa + one_minus_sa);
+	b = eye.x * sa * scale;
+	gap = eye.x * one_minus_sa * scale;
+	sigma = geo_sigma((eye.z * sa - g_prof.x * one_minus_sa) * scale);
+}
+
 // The ray D of the eye (as geo_exit): the cosine and sine of its angle off the outward radial (ca,
 // sa), its unit direction across it (t), its impact b, r - b at the eye (gap: exact for rays along
 // the sphere of the eye) and sigma (geo_sigma); false if it never enters the zone (the eye outside).
 bool geo_exit_ray(float el, vec3 eye, vec3 en, vec4 D, out float ca, out float sa, out vec3 t, out float b, out float gap, out float sigma) {
 	float side = el < 0.0 ? -1.0 : 1.0;
-	float re = eye.x;
 	ca = side * D.x;                    // along the outward radial direction
 	sa = length(D.yzw);
 	t = sa > 1e-7 ? D.yzw / sa : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	float nrm = inversesqrt(ca * ca + sa * sa);
 	ca *= nrm;
 	sa *= nrm;
-	b = re * sa;
-	gap = re * (ca * ca / (1.0 + sa));  // 1 - sin: exact for rays along the sphere of the eye
-	sigma = geo_sigma(eye.z - gap);
+	geo_impact(eye, ca, sa, b, gap, sigma);
 	return !(abs(el) >= g_prof.w && (ca >= 0.0 || b >= g_prof2.x));
 }
 
@@ -637,53 +647,32 @@ vec2 geo_xt_range(float le, vec3 eye) {
 	float R2 = 2.0 * g_prof.y;
 	bool out_ = le >= g_prof.w;
 	return vec2(geo_xt_x(-g_prof.x / R2 - g_prof2.y, (out_ ? g_prof2.x : eye.x) / R2),
-			geo_xt_x((out_ ? g_prof2.x - g_prof.x : eye.z) / R2 - g_prof2.y, 0.0));
+			geo_xt_x((out_ ? g_prof.y : eye.z) / R2 - g_prof2.y, 0.0));
 }
 
-// the ray at place x of the eye's row: its sigma, gap and b as geo_exit_ray would give them. Newton
-// in x's first term s = sign(d) ln(1 + |d| / GEO_XA), kept within its bracket; where that leaves g
-// small, again in its second, t = ln(1 + g / GEO_XB): next to b_max s in float32 no longer tells g
-// from 0 (its step there is 2e-6), t does.
+// Invert x directly. Here d = b - r_min and g = b_max - b are in metres,
+// h = d + g. With k = B exp(-x) the two halves of the signed log give
+//   d >= 0: (A + d) k = A (B + g)
+//   d <= 0: (A - d) (B + g) = A k.
+// Keep both small distances directly, including next to the ends of the row.
 void geo_xt_ray(float le, vec3 eye, float x, out float sigma, out float gap, out float b) {
-	float R2 = 2.0 * g_prof.y, u0 = g_prof2.y;
-	bool out_ = le >= g_prof.w;
-	float lo = geo_xt_s(-g_prof.x / R2 - u0), hi = geo_xt_s((out_ ? g_prof2.x - g_prof.x : eye.z) / R2 - u0);
-	float s = clamp(x, lo, hi);         // x <= s
-	float g = 0.0;
-	for (int i = 0; i < 30; i++) {
-		float d = sign(s) * GEO_XA * (exp(abs(s)) - 1.0);
-		sigma = u0 + d;
-		sigma = abs(sigma) < 1e-14 ? (sigma < 0.0 ? -1e-14 : 1e-14) : sigma;   // as geo_sigma
-		gap = max(eye.z - R2 * sigma, 0.0);
-		b = eye.x - gap;
-		g = geo_xt_g(le, b, gap);
-		float F = s - log(1.0 + g / GEO_XB) - x;
-		if (abs(F) < 1e-6) break;
-		if (F > 0.0) hi = s; else lo = s;
-		float sn = s - F / (1.0 + (GEO_XA + abs(d)) / (GEO_XB + g));
-		s = sn > lo && sn < hi ? sn : 0.5 * (lo + hi);
+	bool outside = le >= g_prof.w;
+	float R2 = 2.0 * g_prof.y;
+	float A = R2 * GEO_XA, B = R2 * GEO_XB;
+	float h = (outside ? g_prof.y : eye.z) - R2 * g_prof2.y;
+	float k = B * exp(-x);
+	float z = B + h;
+	float d, g;
+	if (k <= z) {
+		d = A * (z - k) / (A + k);
+		g = max((k * (A + h) - A * B) / (A + k), 0.0);
+	} else {
+		d = 2.0 * A * (z - k) / (A + z + sqrt((z - A) * (z - A) + 4.0 * A * k));
+		g = h - d;
 	}
-	if (g >= 1e-3) return;
-	// the ray by its g: gap from it in the zone, b from it outside, sigma from gap (geo_exit_ray)
-	float tlo = 0.0, thi = log(1.0 + 1e-2 / GEO_XB);
-	float t = clamp(log(1.0 + g / GEO_XB), tlo, thi);
-	for (int i = 0; i < 30; i++) {
-		g = GEO_XB * (exp(t) - 1.0);
-		if (out_) {
-			b = g_prof2.x - R2 * g;
-			gap = eye.x - b;
-		} else {
-			gap = R2 * g;
-			b = eye.x - gap;
-		}
-		sigma = geo_sigma(eye.z - gap);
-		float d = sigma - u0;
-		float F = geo_xt_s(d) - t - x;
-		if (abs(F) < 1e-6) break;
-		if (F < 0.0) thi = t; else tlo = t;
-		float tn = t + F / (1.0 + GEO_XB * exp(t) / (GEO_XA + abs(d)));
-		t = tn > tlo && tn < thi ? tn : 0.5 * (tlo + thi);
-	}
+	sigma = geo_sigma(d + R2 * g_prof2.y);
+	b = max((outside ? g_prof2.x : eye.x) - g, 0.0);
+	gap = (outside ? eye.x - g_prof2.x : 0.0) + g;
 }
 
 // the node at place k (0 .. GEO_XN - 1, a half for the ray between two) of the eye's row: its way
@@ -919,7 +908,10 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 		gap0 = 0.0;
 	}
 	float phi = geo_atan2(t.z, en.z);
-	if (d <= 0.0) {
+	// For d <= 0 the allowed arc is narrowest at the exit radius.
+	// For 0 < d <= b neither end can turn as fast as the ray, so
+	// an unwrapped turn still inside that arc at the exit is clear.
+	if (d <= b) {
 		float T = geo_floor_angle(d, Rout);
 		float a = geo_relative(path.x, phi);
 		if (a > -T && a + turn - path.x < T) return 0;

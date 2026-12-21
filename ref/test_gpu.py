@@ -1,6 +1,7 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the table and series built as
-WormholeSpace.sweep_table builds them (ref/geo.py), on the four profiles in PROFILES.
+WormholeSpace.sweep_table builds them (ref/geo.py), on four standard profiles
+and, for the floor, three other pairs of radii on the app's cylinder.
 Every sin and cos goes through the headset driver's range reduction (TURNIP below).
 The table is read by texelFetch and interpolated by the shader itself.
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
@@ -117,8 +118,12 @@ assert 'textureLod(g_tab' not in INC and 'texelFetch(g_tab' in INC
 INC = INC.replace('const int GEO_ITERS', 'int g_rays = 0;\nconst int GEO_ITERS', 1)
 assert INC.count('if (i >= GEO_ITERS + nbad) break;') == 1
 INC = INC.replace('if (i >= GEO_ITERS + nbad) break;', 'if (i >= GEO_ITERS + nbad) break;\n\t\t\t\tg_rays = i + 1;')
-PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': (3.0, 0.4, 1.0),
+APP = app_profile()
+STANDARD = {'the app': APP, 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': (3.0, 0.4, 1.0),
             'long, h = 41': (3.0, 41.0, 1.0)}
+# Hold the cylinder length and random draws fixed while varying both radii.
+PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP[1] - APP[2], R)
+                       for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}
 LIFT = app_lift()           # the floor at z = -LIFT
 # the limits: radians of sweep (with a share of the sweep for long rays round the photon sphere),
 # radians of direction (the headset's pixel is about 1e-3: half a pixel 5e-4), metres; a ray's length
@@ -2089,11 +2094,10 @@ PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths
 
 
 def piece_checks(index, piece):
-    """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
-    of its own (seeded by the throat and the piece)."""
+    """One profile and piece per GPU context. Radius variations use the app's random seed."""
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
-    rng = np.random.default_rng([index, [p for _, p in PIECES].index(piece)])
     name, prof = list(PROFILES.items())[index]
+    rng = np.random.default_rng([index if name in STANDARD else 0, [p for _, p in PIECES].index(piece)])
     S = Space(*prof)
     gpu = Gpu(ctx, S)
     if piece == 'profile':
@@ -2103,7 +2107,7 @@ def piece_checks(index, piece):
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'floor':
-        return floor_checks(name, S, gpu, rng)
+        return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng)
     if piece == 'exit':
         # the table's on the same rays
         same = copy.deepcopy(rng)
@@ -2122,16 +2126,8 @@ def main(checks=CHECKS):
     --piece), as many at once as there are cores, the longest first; their output kept in files and
     printed throat by throat, piece by piece in the checks' order."""
     fails = numbers_check() if 'numbers' in checks else 0
-    if 'floor' in checks:
-        # Keep the cylinder 8 m long while varying both radii.
-        ctx = moderngl.create_standalone_context(backend='egl', require=430)
-        bends = {f'r = {r}, R = {R}': (r, R + 4, R) for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}
-        for name, prof in (PROFILES | bends).items():
-            S = Space(*prof)
-            fails += grazing_checks(name, S, Gpu(ctx, S))
-        ctx.release()
     asked = {piece for check, piece in PIECES if check in checks}
-    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES)
+    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
             if piece in asked and (piece != 'eye' or name == 'the app')]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
