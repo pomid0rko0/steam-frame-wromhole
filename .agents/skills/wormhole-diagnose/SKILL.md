@@ -1,0 +1,53 @@
+---
+name: wormhole-diagnose
+description: Investigate a Wormhole VR incident through MCP or logs. Use for replay, input and visibility bugs, stereo discrepancies, dropped frames and performance comparisons.
+---
+
+# Investigate a recorded incident
+
+Start with the reported build, log, action, pose and observed effect. Save relevant evidence
+while it is still in the live history. Follow the [device procedure](../wormhole-frame/SKILL.md)
+for access and the [headset rules](../../../CLAUDE.md#protect-the-headset-wearer) for control.
+
+## Read the scene
+
+The regular OpenXR game hosts the MCP server. The one-eye build omits it.
+`tools/frame.sh mcp` connects over SSH from the PC. If the tools are missing, check
+[the client configuration](../../../.codex/config.toml), connectivity, the SSH host key,
+the game's Scene MCP log entry and client discovery. Refresh the server list after a late
+start. See [the scene guide](../../../README.md#разбор-сцены-через-mcp).
+
+Find the event in `history` using pose, buttons or the held object. The default samples
+can miss a brief event. Narrow the interval and sample every frame around it. Inspect
+`state` before and after it, following parent frames. Correlate `logs` by monotonic time.
+The `tree` is always live. The history is lost on exit.
+
+## Replay under control
+
+With the headset off the owner's head and explicit permission, call `take_control`.
+It pauses normal headset submission and timing. Use `replay` to revisit the event,
+vary one condition through `changes`, or use `step` to simulate new input. Always call
+`release` on exit, including on errors. Verify restored control before telling the owner
+they can put the headset back on.
+
+`eyes` works without taking control but GPU readback can stall a frame. While the owner
+is wearing the headset, prefer state and logs. During replay the game renders the eyes
+again, before SteamVR reprojection and optics.
+To test visibility, compare the same poses per eye with only the object's color changed.
+
+## Measure separately
+
+Use the [performance target](../../../README.md#требования) to guide optimization. Report
+progress even when a run falls short. Check the actual refresh rate and per-eye size.
+Compare identical scenes, poses, inputs and rendering modes in ordinary builds on Frame.
+Keep MCP control separate from timing.
+
+- The fixed-pose comparison measures typical GPU cost. Check the tour and the reported
+  incident for individual misses, bursts and the worst intervals. Include raw counts.
+  OpenXR display times are predictions. Distinguish them from compositor evidence.
+- Use `tools/frame.sh run --bench --angles <build>` with a stationary headset to vary
+  conditions. Run `--copies` separately in place of `--angles` and compare matching steps.
+  Counter readback affects timing.
+- GPU measurements arrive late. Match simulation, draw and GPU frame IDs where available.
+  Treat an unverified association as a hypothesis. Test it by changing one factor and
+  repeating the same segment.
