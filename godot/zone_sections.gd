@@ -74,7 +74,7 @@ var list_tex := Texture2DRD.new()   # the zone meshes' lists and the bodies' row
 const PIECES := 8                   # subdivisions across the full set of columns (SIZES)
 const LISTS := 8                    # Renderer.ZONE_LODS: balls fine, coarse, 64 by 6, 32 by 6, 16 by 4, cubes fine, coarse, ribbon
 var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: each column's two rows (RIBBONS' out), for the cubes' materials
-var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row an image's eye), for their material
+var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
 var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
 var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
 
@@ -114,7 +114,7 @@ var _line_data: RID                 # line_data_tex's
 var _line_list: RID                 # line_list_tex's
 var _line_cmd: RID                  # the lines' draw command (Renderer's MultiMesh)
 var _line_list_set: RID             # LINE_LISTS' set 1: _line_out, _line_list, _line_cmd
-var _line_n := 0                    # their vertices
+var _line_n := 0                    # their chunks
 var _line_images := 0               # their images
 var _lines_on := false              # shown: LINES runs
 var _mutex := Mutex.new()
@@ -247,25 +247,26 @@ func set_lines(chunks: Dictionary, images: int, cmd: RID) -> void:
 		return
 	var n: int = chunks.n
 	var cv: int = Renderer.LINE_CV
-	var verts := maxi(n * cv, 1)
+	var rows := maxi(n, 1)     # one row per chunk, including storage for an empty list
+	var verts := rows * cv
 	var fin: PackedFloat32Array = chunks.in
 	fin.resize(4 * verts)
 	var fdata: PackedFloat32Array = chunks.data
 	fdata.resize(12 * verts)
 	var t := RDTextureFormat.new()
 	t.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	t.width = verts
-	t.height = 2 * images
+	t.width = 2 * images * cv
+	t.height = rows
 	t.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var d := RDTextureFormat.new()
 	d.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	d.width = 3 * cv
-	d.height = maxi(n, 1)
+	d.height = rows
 	d.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var li := RDTextureFormat.new()
 	li.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	li.width = maxi(n * images, 1)
-	li.height = 1
+	li.width = images
+	li.height = rows
 	li.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var bytes := fin.to_byte_array()
 	var line_in := _rd.storage_buffer_create(bytes.size(), bytes)
@@ -488,7 +489,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_bodies_bytes = PackedByteArray()
 	var p := PackedFloat32Array(_space)
 	p.append_array(_head)
-	var lines := _lines_on and _line_n > 0 and _line_out.is_valid() and _line_cmd.is_valid()
+	var lines := _lines_on and _line_out.is_valid() and _line_cmd.is_valid()
 	var line_n := _line_n
 	var line_images := _line_images
 	_mutex.unlock()
@@ -527,9 +528,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_BEGIN)
 	var pcb := PackedFloat32Array([_grid.x, _grid.y, _grid.z, _grid.w]).to_byte_array()
 	if lines:
-		var npc := pcb.duplicate()
-		npc.append_array(PackedInt32Array([line_n * Renderer.LINE_CV, 0, 0, 0]).to_byte_array())
-		_pass("lines", npc, int(ceil(line_n * Renderer.LINE_CV / 64.0)), line_images, views)
+		# An empty field still writes zero to the indirect draw count.
+		if line_n > 0:
+			var npc := pcb.duplicate()
+			npc.append_array(PackedInt32Array([line_n * Renderer.LINE_CV, 0, 0, 0]).to_byte_array())
+			_pass("lines", npc, int(ceil(line_n * Renderer.LINE_CV / 64.0)), line_images, views)
 		var mpc := PackedFloat32Array([views, 0.0, 0.0, 0.0]).to_byte_array()
 		mpc.append_array(PackedInt32Array([line_n, line_images, 0, 0]).to_byte_array())
 		_pass("line_lists", mpc, 1, 1, 1)

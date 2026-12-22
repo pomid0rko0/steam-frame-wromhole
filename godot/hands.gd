@@ -851,7 +851,7 @@ func _solve(p: Pull) -> bool:
 	var m := BallWorld.to_body(res[3], M)
 	if m.length() > 1e-9:
 		m *= chord / m.length()
-	var miss := chord + maxf(-res[4], 0.0)
+	var miss: float = chord + res[4]
 	p.tries += 1
 	if miss < p.miss:
 		p.best = p.U

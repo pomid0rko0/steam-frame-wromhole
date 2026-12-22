@@ -187,7 +187,7 @@ func _frame(n: int) -> Frame:
 func _state(f: Frame) -> Dictionary:
 	var data := f.describe()
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
-		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
+		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "fillet_m": Main.FILLET})
 	return data
 
 

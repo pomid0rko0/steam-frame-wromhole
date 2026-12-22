@@ -104,7 +104,8 @@ var _size := Vector2i.ZERO          # the picture's pixels it was made for
 var _r0 := 0.0                      # pixels
 var _m := 1.0                       # per pixel
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
-var _floor := Vector2.ZERO          # (lift, beta)
+var _floor := Vector4.ZERO          # (lift, beta, gravity's a, k)
+var _gravtab: RID                   # gravity on the fillet
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
 var _lens_size := (160 + 40) * 16 + 16
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
@@ -127,14 +128,16 @@ func _init() -> void:
 
 
 ## The space and its table (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, g_tab,
-## and (g_lift, g_beta).
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector2) -> void:
+## the floor (g_lift, g_beta, g_grav) and gravity's table on the fillet.
+func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector4, grav: Texture2D) -> void:
 	_mutex.lock()
 	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
 			tabx.x, tabx.y, tabx.z, tabx.w])
 	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
-	if t != _tab:
+	var g := RenderingServer.texture_get_rd_texture(grav.get_rid())
+	if t != _tab or g != _gravtab:
 		_tab = t
+		_gravtab = g
 		_sets.clear()
 	_floor = floor_
 	_mutex.unlock()
@@ -299,7 +302,7 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 6:
+	for b in 7:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -322,13 +325,17 @@ func _uniform_set(kind: String) -> RID:
 			5:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 				u.add_id(_xt)
+			6:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+				u.add_id(_sampler)
+				u.add_id(_gravtab)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
 
 
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or level == 0 or not _tex.is_valid() or not _tab.is_valid():
+	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or level == 0 or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
 	if not _pipes.has("floor"):
 		return
@@ -356,7 +363,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
-	p.append_array([_floor.x, _floor.y, 0.0, 0.0])
+	p.append_array([_floor.x, _floor.y, _floor.z, _floor.w])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
 	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])

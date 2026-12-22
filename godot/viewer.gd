@@ -5,9 +5,21 @@ extends RefCounted
 ## with the room's axes there, frame = [x, up, z] (tangent vectors, orthonormal); the head is the
 ## head's room height along up from the feet (head). main.gd reads the buttons and moves it.
 ##
-## Standing, the feet are on the floor, the plane z = 0 of their flat universe's chart (WormholeSpace's
-## top: it keeps out of the curved zone), with up the chart's up, and every move is a straight line
-## of that chart along it, the axes as they are in it (stand_at). Flying, the body is the head: it
+## Standing, the feet are on the floor (WormholeSpace's top: height 0, wherever the throat hangs:
+## in a flat universe the chart's plane z = 0, in the curved zone a bent surface, through the throat
+## a way from one universe to the other), with up the floor's normal there (the height's unit
+## gradient). A move goes along the floor's own geodesic (_walk): where the floor is flat, a straight
+## line of the chart, the axes as they are in it (stand_at); where it bends, in pieces of PIECE, each
+## along the space's geodesic with the axes carried, then dropped back to the
+## nearest point of the cut, the axes turned the least way that makes up the floor's normal again, and the
+## way to go kept in those axes: to second order in the piece that is the floor's geodesic with its
+## own parallel transport. The head is the head's room height up the space's geodesic along up, or
+## where the head clears the floor (head: where the floor comes round over the feet
+## nearer than the body is tall, as in a throat whose floor runs near its top), and from there there
+## is no taking off. Where the floor leaves the head no room at all (_fits: a narrowing
+## cap of the throat) nobody stands: a walk stops before it (it looks every FIT_EVERY and
+## where it ends), a landing there is none, and stand_at takes the nearest place out from the axis
+## that has room. Flying, the body is the head: it
 ## moves, falls and turns, and the feet follow it as the room hangs from it (_set_head). Every move
 ## is a geodesic of the head with the room's axes parallel-transported along it: a flight with the
 ## stick held and the head still is one geodesic, through the throat as light goes. The room pitches
@@ -34,18 +46,22 @@ extends RefCounted
 ## throat's middle, it would turn fast and every way).
 ##
 ## The head does not go into the floor: within HEAD_CLEAR of it (the eyes must stay above it: the
-## renderer draws from above it only), the body is pushed back out along the floor's normal at the
-## head (keep_head_up). Where the feet reach the floor, the body lands: the frame turns the least way
-## that stands it up and the feet go straight up onto the floor (touch_down; below the floor is only
-## ever in a flat universe). With gravity it has mostly turned upright by then; a landing still
-## tilted (without gravity, or falling too soon) moves the view at once, as a snap turn does
-## (main.gd: hands.forget_motion). The feet stay within LIMIT of the throat's centre.
+## renderer draws from above it only), the body is projected to the same clearance as a ball
+## (keep_head_up). Where the feet reach the floor, the body lands: the feet go onto the floor
+## at its nearest point and the frame turns the least
+## way that stands it up there (touch_down). With gravity it has mostly turned upright by then; a
+## landing still tilted (without gravity, or falling too soon) moves the view at once, as a snap
+## turn does (main.gd: hands.forget_motion). The feet stay inside the toys' wall (space.wall_offset).
+## tests/floor_test.gd walks, lands and stands at every kind of lift.
 
 const GRAVITY := BallWorld.GRAVITY
 const HEAD_MIN := 0.05          # m: the head at least this far above the feet along up (the room's floor)
-const HEAD_CLEAR := 0.04        # m: the head this close to the floor (height, WormholeSpace.height) is pushed out
+const HEAD_CLEAR := 0.04        # m: chord distance to the nearest point of the floor
+const CLEAR_EPS := 1e-6         # m: the precision of the head and the floor's points in R^4
+const FIT_EVERY := 0.1          # m: a walk over a bent floor looks for the head's room this often (_walk)
+const PIECE := 0.02             # m: a walk's longest piece where the floor bends (_walk)
 const FALL_DT := 1.0 / 120.0    # s: a free fall's longest RK4 step
-const LIMIT := BallWorld.WORLD_RADIUS   # m: the feet this far from the throat's centre at most (the toys' wall)
+const LIMIT := BallWorld.WORLD_RADIUS   # m: distance to the wall on the floor
 const RIGHT_TIME := 0.35        # s: turning upright with gravity (right_up)
 const RIGHT_MAX := deg_to_rad(120.0)    # per second
 const RIGHT_G := 0.15           # g: weaker gravity turns it slower, in proportion
@@ -57,23 +73,45 @@ var frame: Array = []           # the room's axes at the feet [x, up, z]
 var V := Vector4.ZERO           # flying: the head's velocity (a tangent vector there), m/s
 var standing := true
 var gravity := true             # flying with nothing pushed: falls (else hovers), and turns upright
-var _head_of := []              # feet, room height and geometry that _head_was belongs to
-var _head_was := []             # in flight the exact position we moved to (_set_head)
+var _head_of := []              # head's last [l, n, frame, height, standing, space.Lc, space.rho0, space.fillet, space.lift] and what it gave: the
+var _head_was := []             # steps of a frame ask for the same head
+var _head_up := 0.0             # m: how far up from the feet that head is
+var _height := 1.6              # m: the head's height in the room head was last asked for
 
 
 func _init(p_space: WormholeSpace) -> void:
 	space = p_space
 
 
-## Stand on the floor of universe side (+1 A, -1 B) at chart point (xy, 0), the room's x and z
-## along the chart directions fx and fz made level (their parts along the floor), up the chart's up.
+## Stand on the floor of universe side (+1 A, -1 B) at chart point (xy, 0) (WormholeSpace.
+## floor_point: in the curved zone the bent floor's point there; inside the floor's hole, where the
+## throat is, its rim), up the floor's normal, the room's x and z along the chart directions fx and
+## fz made level with the floor there (their parts along it). Where the head has no room there
+## (_fits), at the nearest place straight out from the axis that has, bracketed by the flat floor.
 func stand_at(side: float, xy: Vector2, fx: Vector3, fz: Vector3) -> void:
-	var p := space.point_from_chart(side, Vector3(xy.x, xy.y, 0.0))
+	_stand(side, xy, fx, fz)
+	if _fits():
+		return
+	var lo := maxf(xy.length(), space.floor_hole())
+	var hi := space.Rout
+	var out := xy.normalized() if xy.length_squared() > 0.0 else Vector2.RIGHT
+	while hi - lo > CLEAR_EPS:
+		var mid := 0.5 * (lo + hi)
+		_stand(side, out * mid, fx, fz)
+		if _fits():
+			hi = mid
+		else:
+			lo = mid
+	_stand(side, out * hi, fx, fz)
+
+
+func _stand(side: float, xy: Vector2, fx: Vector3, fz: Vector3) -> void:
+	var p := space.floor_point(side, xy)
 	l = p[0]
 	n = p[1]
-	frame = WormholeSpace.orthonormalize([WormholeSpace.vector_from_chart(side, n, Vector3(fx.x, fx.y, 0.0)),
-			WormholeSpace.vector_from_chart(side, n, Vector3(0.0, 0.0, 1.0)),
-			WormholeSpace.vector_from_chart(side, n, Vector3(fz.x, fz.y, 0.0))])
+	var axes := space.floor_frame(side, l, n)
+	frame = WormholeSpace.orthonormalize([fx.x * axes[0] + fx.y * axes[1], axes[2],
+			fz.x * axes[0] + fz.y * axes[1]])
 	V = Vector4.ZERO
 	standing = true
 
@@ -86,10 +124,19 @@ func fly_at(hl: float, hn: Vector3, fh: Array, height: float) -> void:
 	_set_head(hl, hn, fh, height)
 
 
-## Off the floor (standing: else nothing changes), at rest.
-func take_off() -> void:
+## Off the floor (standing: else nothing changes), at rest. With height (the head's in the room)
+## not where the floor over the feet leaves the body no room (head): flying, its feet would be under
+## the floor at once. True if it took off.
+func take_off(height := -1.0) -> bool:
+	if not standing:
+		return false
+	if height >= 0.0:
+		head(height)
+		if _head_up < maxf(height, HEAD_MIN) - 1e-6:
+			return false
 	standing = false
 	V = Vector4.ZERO
+	return true
 
 
 ## The head's step in the room (x, z; its height: height) taken along: standing, the feet's along
@@ -140,23 +187,108 @@ func coast(dt: float, height: float) -> bool:
 
 
 ## Move the feet by the tangent displacement T there along its geodesic, the frame carried along;
-## standing, along the floor (T's part across it dropped): a straight line of the chart.
+## standing, along the floor (T's part across it dropped), by the floor's geodesic (_walk).
 func move(T: Vector4) -> void:
 	var dist := T.length()
 	if dist < 1e-7:
 		return
 	if standing:
-		var side := signf(l)
-		var x := space.chart_position(l, n)
-		var d := WormholeSpace.vector_to_chart(side, n, T)
-		var xy := (Vector2(x.x, x.y) + Vector2(d.x, d.y)).limit_length(sqrt(LIMIT * LIMIT - space.lift * space.lift))
-		stand_at(side, xy, WormholeSpace.vector_to_chart(side, n, frame[0]), WormholeSpace.vector_to_chart(side, n, frame[2]))
+		_walk(T)
 		return
 	var res := space.geodesic(l, n, T / dist, dist, frame)
 	l = res[0]
 	n = res[1]
 	frame = WormholeSpace.orthonormalize(res[2])
 	_keep_in()
+
+
+## Standing: the feet moved along the floor by T's part along it (this file's top). Where the floor
+## is flat (a flat universe, out of the curved zone's ball) a straight line of the chart, up to the
+## zone's ball or LIMIT; where it bends, pieces of PIECE (_piece), back to the last place where the
+## head had room if it has none (_fits).
+func _walk(T: Vector4) -> void:
+	var c := Vector2(T.dot(frame[0]), T.dot(frame[2]))      # the way in the room's x and z: kept as the axes turn
+	var left := c.length()
+	if left < 1e-7:
+		return
+	c /= left
+	var first := true
+	var ok := []                    # the last place on a bent floor where the head had room, and how
+	var since := 0.0                # far the walk went since
+	while left > 1e-9:
+		if absf(l) >= space.L:
+			var side := signf(l)
+			var x := space.chart_position(l, n)
+			var d := WormholeSpace.vector_to_chart(side, n, T if first else (c.x * frame[0] + c.y * frame[2]) * left)
+			var at := Vector2(x.x, x.y)
+			var d2 := Vector2(d.x, d.y)
+			var s_in := _to_zone(at, d2)
+			var fx := WormholeSpace.vector_to_chart(side, n, frame[0])
+			var fz := WormholeSpace.vector_to_chart(side, n, frame[2])
+			if s_in >= 1.0:
+				stand_at(side, (at + d2).limit_length(LIMIT), fx, fz)
+				return
+			if s_in * left > 1e-6:
+				stand_at(side, at + d2 * s_in, fx, fz)
+				left -= s_in * left
+		first = false
+		if ok.is_empty():
+			ok = [l, n, frame]
+		var ds := minf(left, PIECE)
+		_piece(c, ds)
+		left -= ds
+		since += ds
+		if since >= FIT_EVERY or left <= 1e-9:
+			if not _fits():
+				l = ok[0]
+				n = ok[1]
+				frame = ok[2]
+				return
+			ok = [l, n, frame]
+			since = 0.0
+
+
+## The share of the chart step d2 from at (a flat floor's (x, y)) that reaches the circle inside
+## which the floor is in the curved zone (WormholeSpace.floor_edge); 1 or more: the whole step keeps
+## out of it.
+func _to_zone(at: Vector2, d2: Vector2) -> float:
+	var e := space.floor_edge()
+	var dd := d2.length_squared()
+	var b := at.dot(d2)
+	if e <= 0.0 or b >= 0.0 or dd < 1e-18:
+		return INF                  # no such circle, or going away from it
+	var cc := at.length_squared() - e * e
+	if cc <= 0.0:
+		return 0.0                  # on it, going in
+	var disc := b * b - dd * cc
+	return (-b - sqrt(disc)) / dd if disc > 0.0 else INF
+
+
+## A piece of a walk where the floor bends: ds along the space's geodesic the way c (in the room's x
+## and z), back onto the floor, the axes carried and stood up on it.
+func _piece(c: Vector2, ds: float) -> void:
+	var res := space.geodesic(l, n, c.x * frame[0] + c.y * frame[2], ds, frame)
+	res = space.to_floor(res[0], res[1], res[2])
+	l = res[0]
+	n = res[1]
+	frame = _stood(res[2])
+
+
+## Standing here the eyes fit, even where the normal coordinate H
+## hardly varies with distance from the floor.
+func _fits() -> bool:
+	var hp := head(_height)
+	return space.sphere_depth(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS) == 0.0
+
+
+## The axes f at the feet turned the least way that makes up the floor's normal there.
+func _stood(f: Array) -> Array:
+	var N := space.floor_normal(l, n)
+	if N == Vector4.ZERO:
+		return WormholeSpace.orthonormalize(f)
+	var out := turn_up(f, N)
+	out[1] = N
+	return WormholeSpace.orthonormalize(out)
 
 
 ## The head (hp, as head gives it) moved by the tangent displacement T there, its axes and its
@@ -207,33 +339,51 @@ func right_up(dt: float, height: float) -> void:
 	_set_head(hp[0], hp[1], turn_up(hp[2], G / g, b), height)
 
 
-## Flying with the head (at height in the room) within HEAD_CLEAR of the floor: the body pushed out
-## along the floor's normal there, the velocity's part into the floor taken away. True if it was.
+## The same clearance as a ball, including a change of floor under the head.
 func keep_head_up(height: float) -> bool:
 	if standing:
 		return false
 	var hp := head(height)
-	var H := space.height(hp[0], hp[1])
-	if H >= HEAD_CLEAR:
+	if space.sphere_depth(hp[0], hp[1], HEAD_CLEAR - CLEAR_EPS) == 0.0:
 		return false
-	var g := space.height_grad(hp[0], hp[1])
-	var gl := g.length()
-	# H grows by gl a metre along its gradient (1 on the floor)
-	_move_head(hp, g * ((HEAD_CLEAR - H) / (gl * gl)), height)
-	hp = head(height)
-	var N := space.height_grad(hp[0], hp[1]).normalized()
-	if V.dot(N) < 0.0:
-		V -= V.dot(N) * N
+	var q := space.above_floor_sphere(hp[0], hp[1], hp[2] + [V], HEAD_CLEAR)
+	var up := (space.floor_contact(q[0], q[1])[1] as Vector4).normalized()
+	V = q[2][3]
+	V -= minf(V.dot(up), 0.0) * up
+	_set_head(q[0], q[1], q[2].slice(0, 3), height)
 	return true
 
 
 ## The head at height (m, the head's in the room) above the feet along up: [l, n, frame] (not to be
-## changed: the same Array comes back while nothing moved).
+## changed: the same Array comes back while nothing moved). Standing, the nearest placement
+## along up that leaves HEAD_CLEAR for the eyes, where there is room (_fits).
 func head(height: float) -> Array:
-	var key := [l, n, frame, height, space.Lc]
+	_height = height
+	var key := [l, n, frame, height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 	if key != _head_of:
-		_head_of = key
-		_head_was = space.geodesic(l, n, frame[1], maxf(height, HEAD_MIN), frame)
+		_head_of = [l, n, frame.duplicate(), height, standing, space.Lc, space.rho0, space.fillet, space.lift]
+		_head_up = maxf(height, HEAD_MIN)
+		# A ball around the head must clear the floor by the feet
+		# and the floor curving overhead. The distance derivative
+		# along up says which side we touch. Distance is 1-Lipschitz:
+		# the shortfall excludes that much of the geodesic either way.
+		var lo := HEAD_MIN
+		var hi := INF
+		while true:
+			_head_was = space.geodesic(l, n, frame[1], _head_up, frame)
+			if not standing or space.height(_head_was[0], _head_was[1]) >= HEAD_CLEAR:
+				break
+			var contact := space.floor_contact(_head_was[0], _head_was[1])
+			var shortfall: float = HEAD_CLEAR - contact[0]
+			if shortfall <= CLEAR_EPS:
+				break
+			if (contact[1] as Vector4).dot(_head_was[2][1]) > 0.0:
+				lo = _head_up + shortfall
+			else:
+				hi = _head_up - shortfall
+			if lo > hi:
+				break
+			_head_up = clampf(height, lo, hi)
 	return _head_was
 
 
@@ -241,11 +391,12 @@ func head(height: float) -> Array:
 ## up from it, the axes carried back; the head kept for head.
 func _set_head(hl: float, hn: Vector3, fh: Array, height: float) -> void:
 	var fo := WormholeSpace.orthonormalize(fh)
-	var res := space.geodesic(hl, hn, -(fo[1] as Vector4), maxf(height, HEAD_MIN), fo)
+	_head_up = maxf(height, HEAD_MIN)
+	var res := space.geodesic(hl, hn, -(fo[1] as Vector4), _head_up, fo)
 	l = res[0]
 	n = res[1]
 	frame = WormholeSpace.orthonormalize(res[2])
-	_head_of = [l, n, frame, height, space.Lc]
+	_head_of = [l, n, frame.duplicate(), height, standing, space.Lc, space.rho0, space.fillet, space.lift]
 	_head_was = [hl, hn, fo]
 	_keep_in()
 
@@ -259,11 +410,20 @@ func height() -> float:
 func touch_down() -> bool:
 	if standing or space.height(l, n) > 0.0:
 		return false
-	var side := signf(l)
-	var f := turn_up(frame, WormholeSpace.vector_from_chart(side, n, Vector3(0.0, 0.0, 1.0)))
-	var x := space.chart_position(l, n)
-	stand_at(side, Vector2(x.x, x.y), WormholeSpace.vector_to_chart(side, n, f[0]),
-			WormholeSpace.vector_to_chart(side, n, f[2]))
+	var was := [l, n, frame]
+	var res := space.to_floor(l, n, frame)
+	l = res[0]
+	n = res[1]
+	frame = _stood(res[2])
+	standing = true
+	if not _fits():
+		# no room to stand there: it flies on, the head kept out of the floor (keep_head_up)
+		l = was[0]
+		n = was[1]
+		frame = was[2]
+		standing = false
+		return false
+	V = Vector4.ZERO
 	return true
 
 
@@ -273,12 +433,13 @@ static func turn_up(f: Array, N: Vector4, angle := INF) -> Array:
 	var a: Vector4 = f[1]
 	var c := clampf(a.dot(N), -1.0, 1.0)
 	var p := N - c * a
-	if p.length() < 1e-6:
+	var s := p.length()
+	if s < 1e-6:
 		if c > 0.0:
 			return f.duplicate()
 		p = f[0]
 	p = p.normalized()
-	var t := minf(angle, acos(c))
+	var t := minf(angle, atan2(s, c))
 	var ct := cos(t)
 	var st := sin(t)
 	var out := []
@@ -312,7 +473,7 @@ static func tilt(f: Array, pitch: float, roll: float, fwd: Vector2) -> Array:
 ## precision at the next step. Keep both ends. The axes and the two head arrays are
 ## replaced as a whole on a move, so a saved pose may share them.
 func get_state() -> Array:
-	return [l, n, frame, standing, V, _head_of, _head_was]
+	return [l, n, frame, standing, V, _head_of, _head_was, _head_up, _height]
 
 
 func set_state(p: Array) -> void:
@@ -323,14 +484,49 @@ func set_state(p: Array) -> void:
 	V = p[4]
 	_head_of = p[5]
 	_head_was = p[6]
+	_head_up = p[7]
+	_height = p[8]
 
 
-## Flying, the feet within LIMIT of the throat's centre: back on that sphere, the velocity's part
-## outward taken away (standing: move keeps them in).
+## The surface has moved. A foot follows its support. In the interior of
+## the cylinder that support can disappear altogether when the bottom lifts
+## off the floor. Then the body is in free flight, just as on losing room
+## to stand. Keep the head above the floor even as the passage closes.
+func shifted(old_lift: float) -> void:
+	if standing:
+		if absf(l) >= space.Lc or space.lift <= space.rho0:
+			var foot := space.shifted_foot(l, n, frame, old_lift)
+			l = foot[0]
+			n = foot[1]
+			frame = _stood(foot[2])
+			if _fits():
+				return
+		standing = false
+	else:
+		var hp := head(_height)
+		var q := space.shifted(hp[0], hp[1], hp[2] + [V], old_lift)
+		V = q[2][3]
+		_set_head(q[0], q[1], q[2].slice(0, 3), _height)
+	keep_head_up(_height)
+	touch_down()
+
+
+## Sliding against the wall in flight. Its normal is a chart direction.
 func _keep_in() -> void:
-	if absf(l) <= space.L or space.r(l) <= LIMIT:
+	if absf(l) <= space.L:
+		return
+	var x := space.chart_position(l, n)
+	var off := space.wall_offset(x)
+	if off.length() <= LIMIT:
 		return
 	var side := signf(l)
-	l = side * (LIMIT - space.Rout + space.L)
-	if V.x * side > 0.0:
-		V.x = 0.0
+	var p := space.point_from_chart(side, x - off + off.limit_length(LIMIT))
+	var normal := off.normalized()
+	var u := WormholeSpace.vector_to_chart(side, n, V)
+	V = WormholeSpace.vector_from_chart(side, p[1], u - maxf(u.dot(normal), 0.0) * normal)
+	frame = frame.duplicate()
+	for i in 3:
+		var d := WormholeSpace.vector_to_chart(side, n, frame[i])
+		frame[i] = WormholeSpace.vector_from_chart(side, p[1], d)
+	l = p[0]
+	n = p[1]

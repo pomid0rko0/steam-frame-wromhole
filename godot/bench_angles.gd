@@ -134,7 +134,7 @@ func begin(b: Bench) -> void:
 	main.foveation.set_level(5)
 	# Three balls and four cubes stay on the flat floors in every case.
 	main.toys.world.balls.remove_at(2)
-	print("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.length_text()])
+	print("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.throat_text()])
 	# Exercise both kinds of mesh and tail before the first sample.
 	for p: Dictionary in plan:
 		if p.balls and p.cube == HELD and p.tail:

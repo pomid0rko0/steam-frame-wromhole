@@ -113,9 +113,9 @@ uniform vec3 beam_col : source_color = vec3(1.0);
 #ifdef ARROWS
 uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
 // drawn in chunks (Renderer.line_chunks, line_mesh: VERTEX.x the vertex's place in its chunk), an
-// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at (instance, 0)
-// of line_list; each vertex in the view of each eye, image by image (ZoneSections' LINES): at (chunk *
-// LINE_CV + its place, 2 image + eye) of line_view the point (EYE_OFFSET + len dir) and fell; its
+// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at texel
+// INSTANCE_ID of line_list in row-major order. In line_view, one row per chunk containing
+// LINE_CV vertices for each image and eye: (EYE_OFFSET + len dir, fell). Each vertex's
 // colour and ways inside the coloured parts at (3 its place + 0, 1, 2, chunk) of line_data
 const int LINE_CV = 18;          // Renderer.LINE_CV
 uniform sampler2D line_view : filter_nearest, repeat_disable;
@@ -136,7 +136,7 @@ varying vec4 v_up;      // up (R^4, tangent there)
 varying vec4 v_ray;     // the light's way in (R^4)
 #endif
 varying float v_l;
-varying float v_h;      // height above the floor
+varying float v_h;      // upper bound on the lowest height on the way here
 #if defined(ZONE) && defined(CUBE)
 // 1 at a node no part of the surface (a cube's rows between two parts of its section,
 // zone_cube.gdshaderinc's zc_node): a triangle of three such is dropped, one with fewer has no area
@@ -198,6 +198,7 @@ void vertex() {
 #endif
 	float pl = 0.0;
 	float len = 0.0, fell = 0.0;
+	float low = 0.0;
 	vec4 arrive = vec4(0.0);
 	bool none = false;            // the node came out not a number (zone_sections.gdshaderinc)
 #ifdef CUBE
@@ -240,6 +241,16 @@ void vertex() {
 		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
 #endif
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
+		// A complete turn visits the lowest direction in the ray plane.
+		// The short arc visits it iff n.z first decreases then increases,
+		// the complementary arc otherwise. There r >= max(r_min, b).
+		// This bound also holds when adjacent pixels see sky through
+		// different turns, so their filtered depth cannot hide this image.
+		bool dips = t.z <= 0.0 && sca.y * t.z >= sca.x * en.z;
+		if (image >= 2 || (image == 0 ? dips : !dips)) {
+			float b = geo_r(abs(el)) * length(dir.yzw);
+			low = -max(g_prof2.z, b) * length(vec2(en.z, t.z));
+		}
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
@@ -342,9 +353,10 @@ void vertex() {
 #else
 #ifdef ARROWS
 	// worked out once a frame for each eye and image (ZoneSections' LINES, as below)
-	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID, 0), 0);
+	int cols = textureSize(line_list, 0).x;
+	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
 	int chunk = int(lc.x + 0.5), image = int(lc.y + 0.5), place = int(VERTEX.x + 0.5);
-	vec4 lv = texelFetch(line_view, ivec2(chunk * LINE_CV + place, 2 * image + int(VIEW_INDEX)), 0);
+	vec4 lv = texelFetch(line_view, ivec2((2 * image + int(VIEW_INDEX)) * LINE_CV + place, chunk), 0);
 	float fell = lv.w;
 	arrive = vec4(0.0);
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
@@ -413,6 +425,9 @@ void vertex() {
 #endif
 	v_l = pl;
 	v_h = P.z + g_lift;
+#ifdef ZONE
+	if (low < 0.0) v_h = min(P.z, low) + g_lift;
+#endif
 	// to find where the headset's GPU makes a ray of the search not finite (the PC's never do):
 	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex (ZONE: in a
 	// node of the table about it)

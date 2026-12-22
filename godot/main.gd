@@ -1,6 +1,6 @@
 class_name Main
 extends Node3D
-## Real-time wormhole for VR (README.md, docs/). The throat hangs LIFT over the floor; the renderer
+## Real-time wormhole for VR (README.md, docs/). The throat starts LIFT over the floor; the renderer
 ## (renderer.gd) draws every image of each body along the geodesics of the wormhole space, the
 ## curved zone as a lens per pixel; this script builds the scene and moves the viewer through that
 ## curved space: walking in the room, with the sticks along the floor and flying off it as a ship
@@ -40,13 +40,13 @@ extends Node3D
 ## (Monado rejects grip_surface/pose on Touch). Which profile SteamVR gave is in the log
 ## (_log_profiles): in the headset it is our Frame profile.
 
-# the video's throat (docs/geometry.md, «Пространство»); its cylinder's length the menu changes
-# (set_length) and keeps for the next start
+# the video's throat (docs/geometry.md, «Пространство»); its cylinder's length and height the menu
+# changes (set_length and set_lift) and keeps for the next start
 const THROAT_RADIUS := 3.0
 const HALF_LENGTH := 5.0
 const FILLET := 1.0
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)   # m: the video's cylinder
-const LIFT := 5.0                   # m: the throat's centre above the floor (above the curved zone's radius, 4 m)
+const LIFT := 5.0                   # m: starting height of the throat's centre above the floor
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -157,7 +157,8 @@ func _ready() -> void:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
 	space.set_length(Menu.saved_length(LENGTH))
-	print("throat: ", length_text())
+	space.lift = Menu.saved_lift(space.lift)
+	print("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -502,9 +503,24 @@ func set_length(cylinder: float) -> void:
 		b.l = space.carried_l(b.l, Lc0)
 	for c in toys.world.cubes:
 		c.l = space.carried_l(c.l, Lc0)
+	_space_changed()
+
+
+## Height of the shared centre above the floor, in metres in either world.
+func set_lift(lift: float) -> void:
+	var old := space.lift
+	if old == lift:
+		return
+	space.lift = lift
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
+
+
+func _space_changed() -> void:
 	hands.drop_pulls()
 	hands.forget_motion()
-	renderer.set_length()
+	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
@@ -514,9 +530,9 @@ func set_length(cylinder: float) -> void:
 	_update_chart_map()
 
 
-func length_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h]
+func throat_text() -> String:
+	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -702,8 +718,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	if absf(climb) > STICK_DEAD_ZONE:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
-	if viewer.standing and v.y > 0.0:
-		viewer.take_off()
+	if v.y > 0.0 and viewer.take_off(height):
 		print("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)
