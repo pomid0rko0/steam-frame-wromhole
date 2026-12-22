@@ -27,8 +27,9 @@ build, what the owner can try and which checks are running.
 A full local stereo run can verify the exact sources. The current installer separately
 requires successful CI stereo checks for the named commit. It cannot consume local
 evidence yet. Use a matching CI-verified build for agent launches until the tool supports
-that path. For a CI artifact verify the run that produced it, since the installer only
-checks commit statuses. Keep local work going if GitHub is unavailable.
+that path. The installer checks the embedded build label against the archive name.
+Verify the producing CI run too, since the stereo check still uses commit statuses.
+Keep local work going if GitHub is unavailable.
 
 - From the PC, `tools/frame.sh put <build>` accepts a Frame ZIP, commit or branch.
   For the one-eye variant from CI use `tools/frame.sh put --check <commit>`.

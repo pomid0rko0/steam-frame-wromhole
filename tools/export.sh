@@ -7,28 +7,26 @@
 #     one .arm64, to attach to the chat (the commit keeps each build's name its own)
 # The PC's builds, which run on a PC with SteamVR and stream to the headset, always go into a zip:
 # godot/build/wormhole_vr_<label>_<commit>_pc_linux.zip with wormhole_vr.x86_64.
-# The build carries its commit (godot/build.json while it exports, "+" after it if godot/ differs
-# from it): main.gd prints it at the start, so the log says which build ran.
+# main.gd logs the commit in the pack's build.json. A trailing "+" means the preset's inputs
+# differ from that commit (export_inputs.py), so its stereo result does not cover this build.
 #   tools/export.sh [--check] [--pc-linux] [label]   (label: the branch's name by default)
 # --check: the build for the one-eye check, with the stereo check scene on (its own export preset,
 # whose feature "check" main.show_check reads; "_check" after the label).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/repo.sh"
-if [ "${1:-}" = --godot ]; then   # the export itself (preset, file), in the container on the Frame
+if [ "${1:-}" = --godot ]; then   # preset, file, private directory, short and full revision
 	. "$ROOT/tools/env.sh"
 	[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
-	import_scripts
+	work=$4
 	# the flake's export templates, in the store: Godot takes them only from its user data
 	if [ -n "${GODOT_TEMPLATES:-}" ]; then
-		export XDG_DATA_HOME
-		XDG_DATA_HOME=$(mktemp -d "$OUTS/export.XXXXXX")
+		export XDG_DATA_HOME=$work/data
 		mkdir -p "$XDG_DATA_HOME/godot"
 		ln -s "$GODOT_TEMPLATES" "$XDG_DATA_HOME/godot/export_templates"
 	fi
-	cd "$ROOT/godot"
-	mkdir -p build
-	exec "$GODOT" --headless --path . --export-release "$2" "build/$3"
+	python3 "$ROOT/tools/export_inputs.py" "$GODOT" "$2" "$work" "$5" "$6"
+	exec "$GODOT" --headless --path "$work/godot" --export-release "$2" "$work/$3"
 fi
 CHECK=""
 TARGET=steam_frame
@@ -45,25 +43,28 @@ case $TARGET in   # the preset's name and machine, the file it makes
 	pc_linux) NAME="PC, streamed to the headset"; MACHINE="Linux x86_64"; FILE=wormhole_vr.x86_64 ;;
 esac
 PRESET="$NAME${CHECK:+, the one-eye check} ($MACHINE)"
-BUILD=$ROOT/godot/build/$FILE
+# Keep the copy, the marker and the binary together until packaging: concurrent exports
+# and edits can't change which files go with this label. The Frame's container sees .wt/.
+mkdir -p "$ROOT/.wt" "$ROOT/godot/build"
+work=$(mktemp -d "$ROOT/.wt/export.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+BUILD=$work/$FILE
+rev=$(git -C "$ROOT" rev-parse --verify HEAD)
+short=$(git -C "$ROOT" rev-parse --short "$rev")
+git -C "$ROOT" archive --format=zip --output="$work/head.zip" "$rev:godot"
 # the label: the branch checked out, else the task's (its worktree, .wt/<branch>, is detached)
 LABEL=${1:-$(git -C "$ROOT" symbolic-ref --short -q HEAD || true)}
 case $ROOT in "$REPO"/.wt/*) [ -n "$LABEL" ] || LABEL=${ROOT#"$REPO"/.wt/} ;; esac
-[ -n "$LABEL" ] || LABEL=$(git -C "$ROOT" rev-parse --short HEAD)
+[ -n "$LABEL" ] || LABEL=$short
 LABEL=$(tr '/' '-' <<<"$LABEL")${CHECK:+_check}
-COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet HEAD -- godot || echo +)
-printf '{"commit": "%s"}\n' "$COMMIT" > "$ROOT/godot/build.json"
-rm -f "$BUILD"
-log=$(mktemp)
-"$ROOT/tools/box.sh" "$ROOT/tools/export.sh" --godot "$PRESET" "$FILE" > "$log" 2>&1 || true
-rm -f "$ROOT/godot/build.json"
-if [ ! -s "$BUILD" ] || grep -qE "SCRIPT ERROR|SHADER ERROR|^ERROR" "$log"; then
+log=$work/export.log
+if ! "$ROOT/tools/box.sh" "$ROOT/tools/export.sh" --godot "$PRESET" "$FILE" "$work" "$short" "$rev" > "$log" 2>&1 ||
+	[ ! -s "$BUILD" ] || grep -qE "SCRIPT ERROR|SHADER ERROR|^ERROR" "$log"; then
 	grep -E "ERROR" -A3 "$log" || tail -20 "$log"
-	rm -f "$log"
 	echo "the export failed"
 	exit 1
 fi
-rm -f "$log"
+COMMIT=$(cat "$work/commit")
 if [ $TARGET = steam_frame ] && grep -qsx 'ID=steamos' /etc/os-release; then
 	DEST=$HOME/wormhole-vr
 	mkdir -p "$DEST"
@@ -75,8 +76,9 @@ if [ $TARGET = steam_frame ] && grep -qsx 'ID=steamos' /etc/os-release; then
 		|| echo "not in the Steam library yet: steamos-add-to-steam $DEST/wormhole_vr.arm64 adds it (once)"
 else
 	zip=$ROOT/godot/build/wormhole_vr_${LABEL}_${COMMIT}_$TARGET.zip
-	rm -f "$zip"
-	(cd "$ROOT/godot/build" && python3 -c 'import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z: z.write(sys.argv[2])' "$zip" "$FILE")
+	(cd "$work" && python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z: z.write(sys.argv[2])' archive.zip "$FILE")
+	mv -f "$work/archive.zip" "$zip"
 	echo "$zip: attach it to the chat"
 fi
+mv -f "$BUILD" "$ROOT/godot/build/$FILE"
