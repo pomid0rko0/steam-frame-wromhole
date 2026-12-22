@@ -3,19 +3,17 @@
 # library entry runs it, starts and stops it the way the library's button does, runs the speed
 # check (bench.gd) with nobody in the headset, and reads its log. Only while the owner said in the
 # chat that the headset is not on them, or let it run (CLAUDE.md).
-#   tools/frame.sh put [--check] <build>     a build: tools/export.sh's zip for the headset, or a
-#                                            commit or branch, whose CI build it downloads
-#   tools/frame.sh run [--bench [--angles|--copies]] [<build>]   (puts <build> first) starts it;
+#   tools/frame.sh put [--check] <build>     a local ZIP from tools/export.sh --verify, or
+#                                            a commit or branch for CI (--check for one eye)
+#   tools/frame.sh run [--bench [--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
 #                                            repeat) and --copies counts instead of timing it
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       stdin/stdout to the running game's MCP server
-# Stereo before headset (CLAUDE.md, the hard rule): a build goes on only when every share of CI's
-# stereo test (one per line of tools/stereo_parts.txt: «…стерео-тест n») passed on exactly its
-# commit; put waits for CI while they run. A build of a tree that differs from its commit ("+" after
-# the commit in its name or build.json) never goes on. The library keeps just one build.
+# A local ZIP needs its own full stereo result. A commit/branch selects a successful
+# CI run and its exact artifact. Even a bare run rechecks the installed executable.
 # put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
 # Nobody wearing it, the Frame stands by after 5 s (vrserver.txt: "entering standby"): SteamVR
 # pauses its compositor, the session never gets visible and Godot draws nothing (the log's
@@ -25,6 +23,12 @@
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
 set -euo pipefail
+usage() { sed -n '6,16s/^# //p' "$0"; }
+case ${1:-} in
+	--help|-h) usage; exit 0 ;;
+	--here|run|put|log|stop|mcp) ;;
+	*) usage >&2; exit 2 ;;
+esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=wormhole-vr/wormhole_vr.arm64     # under the Frame's $HOME: the Steam library's entry
 DATA=".local/share/godot/app_userdata/Wormhole VR"   # the app's user data there
@@ -33,6 +37,8 @@ DATA=".local/share/godot/app_userdata/Wormhole VR"   # the app's user data there
 if [ "${1:-}" = --here ]; then
 	shift
 	EXE=$HOME/$APP
+	# Outside the library directory: unpacking a ZIP there cannot supply proof.
+	RECEIPT=$HOME/.local/state/wormhole-vr/installed
 	LOGS=$HOME/$DATA/logs
 	VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd
 	vrcmd() { env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "$@"; }
@@ -72,32 +78,83 @@ for f in glob.glob(os.path.expanduser("~/.local/share/Steam/userdata/*/config/sh
         break
 EOF
 	}
+	# The receipt comes from the verifying machine over the same SSH connection.
+	# Check the transferred bytes before replacing anything, then the actual library
+	# entry on every launch. Hold the lock through startup, including put + run.
+	verified() {
+		[[ $2 =~ ^[0-9a-f]{64}$ ]] && [ -f "$1" ] && [ ! -L "$1" ] \
+			&& [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ] \
+			|| { echo "$1: missing or changed executable, install a verified build again" >&2; exit 1; }
+	}
+	read_receipt() {
+		[ -f "$RECEIPT" ] && read -r digest label variant source origin < "$RECEIPT" || return 1
+		[[ $label =~ ^[0-9a-f]{7,40}\+?$ && $variant =~ ^steam_frame(_check)?$ ]] || return 1
+		[[ $origin = local && $source =~ ^[0-9a-f]{64}$ ]] \
+			|| [[ $origin =~ ^ci-[0-9]+-[0-9]+-[0-9]+$ && $source =~ ^[0-9a-f]{40}$ ]]
+	}
+	if [ "$1" = put ]; then
+		[[ $2 =~ ^\.wormhole-put\.[a-zA-Z0-9]+\.arm64$ ]] || exit 2
+		upload=$HOME/$2
+		trap 'rm -f "$upload" "$upload.verified"' EXIT
+	fi
+	if [ "$1" = put ] || [ "$1" = run ]; then
+		mkdir -p "${EXE%/*}" "${RECEIPT%/*}"
+		exec 8>"${EXE%/*}/.install.lock"
+		flock -n 8 || { echo "another installation or launch is in progress" >&2; exit 1; }
+	fi
+	if [ "$1" = put ]; then
+		shift 2
+		verified "$upload" "$1"
+		busy && exit 1
+		printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" > "$upload.verified"
+		echo "verified $2 ($3, $5) inputs $4 executable $1"
+		shift 5
+		stop
+		awake off >/dev/null
+		chmod +x "$upload"
+		mv -f "$upload" "$EXE"
+		mv -f "$upload.verified" "$RECEIPT"
+		trap - EXIT
+		[ -n "$(game_id)" ] || echo "not in the Steam library yet: steamos-add-to-steam $EXE adds it (once)"
+		[ $# -gt 0 ] || exit 0
+	fi
 	case $1 in
-		put)
-			busy && { rm -f "$HOME/$2"; exit 1; }
-			stop
-			awake off >/dev/null
-			mkdir -p "${EXE%/*}"
-			chmod +x "$HOME/$2"
-			mv -f "$HOME/$2" "$EXE"
-			[ -n "$(game_id)" ] || echo "not in the Steam library yet: steamos-add-to-steam $EXE adds it (once)"
-			;;
 		run)
+			if ! read_receipt; then
+				echo "no installation verification: use tools/frame.sh put with a verified ZIP or commit" >&2
+				exit 1
+			fi
+			verified "$EXE" "$digest"
+			echo "on the Frame: $label ($variant, $origin) executable $digest"
 			id=$(game_id)
 			[ -n "$id" ] || { echo "$EXE is not in the Steam library: steamos-add-to-steam $EXE adds it (once)"; exit 1; }
 			busy && exit 1
 			stop
-			awake on
 			ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
-			[ "${2:-}" != --bench ] || printf '%s' "${3:-}" > "$ASK"
-			t0=$(date +%s)
-			steam "steam://rungameid/$id" >/dev/null 2>&1 &
+			if [ "${2:-}" = --bench ]; then
+				mkdir -p "${ASK%/*}"
+				printf '%s' "${3:-}" > "$ASK"
+			fi
+			awake on
+			before=$(stat -c '%i %y' "$LOGS/godot.log" 2>/dev/null || true)
+			steam "steam://rungameid/$id" 8>&- >/dev/null 2>&1 &
+			started=
 			for _ in $(seq 60); do
-				[ "$(stat -c %Y "$LOGS/godot.log" 2>/dev/null || echo 0)" -lt "$t0" ] \
-					|| ! grep -q '^build:' "$LOGS/godot.log" || break
+				if [ "$(stat -c '%i %y' "$LOGS/godot.log" 2>/dev/null || true)" != "$before" ] \
+					&& grep -Fx "build: $label" "$LOGS/godot.log" 2>/dev/null; then
+					started=1
+					break
+				fi
 				sleep 1
 			done
-			grep -m1 '^build:' "$LOGS/godot.log" 2>/dev/null || { echo "it did not start within a minute"; rm -f "$ASK"; awake off; exit 1; }
+			if [ -z "$started" ]; then
+				echo "no new log for build $label within a minute" >&2
+				stop
+				rm -f "$ASK"
+				awake off
+				exit 1
+			fi
+			exec 8>&-
 			[ "${2:-}" = --bench ] || exit 0
 			# the check takes minutes; the app quits after it (bench.gd, start_if_asked)
 			for _ in $(seq 3600); do running || break; sleep 1; done
@@ -122,7 +179,8 @@ EOF
 fi
 
 # --- here, on the PC ---------------------------------------------------------------------------
-[ "${1:-}" = mcp ] || . "$ROOT/tools/env.sh"
+# Device control needs the host's Steam and SSH. Only inspection goes via box.sh.
+[ "${1:-}" = mcp ] || . "$ROOT/tools/repo.sh"
 HOST=${WH_FRAME:-steamos@frame.local}
 if grep -qsx 'ID=steamos' /etc/os-release; then
 	frame() { bash "$ROOT/tools/frame.sh" --here "$@"; }
@@ -142,90 +200,22 @@ else
 	copy() { scp -q -o BatchMode=yes "$1" "$HOST:$2"; }
 	"${SSH[@]}" true 2>/dev/null || { echo "no SSH into $HOST by key: ssh-copy-id $HOST (once)"; exit 2; }
 fi
-cd "$ROOT"   # gh's {owner}/{repo}: this repository's
-
-# Is every share of CI's stereo test passed on commit $1? 0 yes, 1 no (it says why), 3 not yet.
-stereo_passed() {
-	local n runs
-	n=$(git -C "$ROOT" show "$1:tools/stereo_parts.txt" | grep -vc '^#')
-	runs=$(gh api "repos/{owner}/{repo}/commits/$1/check-runs" --paginate \
-		--jq '.check_runs[] | select(.name | test("(^Стерео-тест|, стерео-тест) [0-9]+$")) | "\(.name | sub(".* "; "")) \(.status) \(.conclusion)"')
-	local i line
-	for i in $(seq "$n"); do
-		line=$(grep -m1 "^$i " <<<"$runs" || true)
-		case $line in
-			"$i completed success") ;;
-			"$i completed "*) echo "CI's stereo test, part $i, did not pass on $1: this build must not go on"; return 1 ;;
-			*) return 3 ;;
-		esac
-	done
-}
-
-# Only a direct download from the commit's CI run identifies an old build. The old
-# exporter could put a clean short label both in the zip name and inside a changed pack.
-check_build() {
-	local dir=$1 short=$2 commit=$3 actual
-	mkdir "$dir/inspect"
-	echo 'config_version=5' > "$dir/inspect/project.godot"
-	"$GODOT" --headless --path "$dir/inspect" --import >/dev/null
-	actual=$("$GODOT" --headless --path "$dir/inspect" -s "$ROOT/tools/read_build.gd" -- "$dir/wormhole_vr.arm64" \
-		| grep '^build: ')
-	[ "$actual" != "build: $short -" ] || {
-		[ "${4:-}" = from-ci ] && return 0
-		echo "legacy zip without verified inputs: export again or fetch $short from CI" >&2
-		return 1
-	}
-	[ "$actual" = "build: $short $commit" ] || {
-		echo "embedded $actual does not match clean commit $commit: refusing installation" >&2
-		return 1
-	}
-}
 
 put() (
-	local check="" build=$1 commit tmp
-	[ "$build" != --check ] || { check=_check; build=$2; }
-	tmp=$(mktemp -d)
+	local tmp upload proof
+	local -a fields
+	mkdir -p "$ROOT/.wt"
+	tmp=$(mktemp -d "$ROOT/.wt/put.XXXXXXXXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
-	if [ -f "$build" ]; then
-		[[ $build =~ _([0-9a-f]{7,})(\+?)_steam_frame\.zip$ ]] || { echo "$build: not tools/export.sh's zip for the headset"; return 1; }
-		[ -z "${BASH_REMATCH[2]}" ] || { echo "$build: export inputs differed from the commit: commit and export again"; return 1; }
-		local short=${BASH_REMATCH[1]}
-		commit=$(git -C "$ROOT" rev-parse "$short^{commit}")
-		python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("wormhole_vr.arm64", sys.argv[2])' "$build" "$tmp"
-		check_build "$tmp" "$short" "$commit"
-	else
-		git -C "$ROOT" fetch -q origin 2>/dev/null || true
-		commit=$(git -C "$ROOT" rev-parse -q --verify "origin/$build^{commit}" \
-			|| git -C "$ROOT" rev-parse -q --verify "$build^{commit}") || { echo "$build: no such commit or branch"; return 1; }
-	fi
-	local s=0 waited=0
-	while :; do
-		stereo_passed "$commit" && break || s=$?
-		[ $s = 3 ] || return 1
-		[ $waited -lt 3600 ] || { echo "CI's stereo test on $commit has not ended in an hour"; return 1; }
-		[ $waited -gt 0 ] || echo "CI's stereo test on ${commit:0:7} still runs: waiting for it"
-		sleep 30
-		waited=$((waited + 30))
-	done
-	if [ ! -f "$build" ]; then
-		local run name
-		local -a select_variant=()
-		[ -n "$check" ] || select_variant=(-v)
-		run=$(gh run list --commit "$commit" --workflow ci.yml --json databaseId,event \
-			--jq '[.[] | select(.event == "push")][0].databaseId')
-		[ -n "$run" ] || { echo "no CI run of $commit"; return 1; }
-		name=$(gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts" --jq '.artifacts[].name' \
-			| grep -E "_${commit:0:7}_steam_frame\.zip$" | grep "${select_variant[@]}" "_check_${commit:0:7}_steam_frame\.zip$" | head -1)
-		[ -n "$name" ] || { echo "CI's run $run has no headset build${check:+ for the one-eye check}"; return 1; }
-		gh run download "$run" -n "$name" -D "$tmp"
-		[ -f "$tmp/wormhole_vr.arm64" ] || python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("wormhole_vr.arm64", sys.argv[2])' "$tmp/$name" "$tmp"
-		check_build "$tmp" "${commit:0:7}" "$commit" from-ci
-	fi
-	copy "$tmp/wormhole_vr.arm64" "$APP.new"
-	frame put "$APP.new"
-	echo "on the Frame: ${commit:0:7}$check (stereo test passed in CI)"
+	proof=$(python3 "$ROOT/tools/frame_build.py" "$REPO/.wt/verified" "$tmp" "$@")
+	read -ra fields <<<"$proof"
+	[ "${#fields[@]}" = 5 ] || { echo "missing build verification" >&2; exit 1; }
+	upload=.wormhole-${tmp##*/}.arm64
+	copy "$tmp/wormhole_vr.arm64" "$upload"
+	frame put "$upload" "${fields[@]}" "${launch[@]}"
 )
 
+launch=()
 case ${1:-} in
 	put) shift; put "$@" ;;
 	run)
@@ -243,9 +233,10 @@ case ${1:-} in
 					;;
 			esac
 		fi
-		[ $# = 0 ] || put "$@"
-		frame run "${bench[@]}"
+		launch=(run "${bench[@]}")
+		if [ $# = 0 ]; then frame "${launch[@]}"; else put "$@"; fi
 		if [ ${#bench[@]} -gt 0 ]; then
+			OUTS=$REPO/.wt/.out
 			mkdir -p "$OUTS"
 			log=$OUTS/frame_bench_$(date +%Y%m%d_%H%M%S).log
 			frame cat > "$log"
@@ -254,5 +245,4 @@ case ${1:-} in
 		;;
 	stop) frame stop ;;
 	log) frame log "${2:-60}" ;;
-	*) sed -n '6,14p' "$0" >&2; exit 2 ;;
 esac

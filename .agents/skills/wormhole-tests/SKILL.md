@@ -43,11 +43,15 @@ a match.
 
 ## Export promptly
 
-Once the inputs are ready, start the full stereo run locally or push the exact commit for
-CI. Export from the same source while checks run. Use `tools/export.sh` for Frame,
-`--pc-linux` for streaming from the PC, and `--check` for either one-eye variant.
-**Exporting for Frame on Frame itself directly replaces the installed executable.**
-Elsewhere, look in `godot/build/`.
+For a local Frame build use [the verified export](../../../README.md#сборка-для-frame-без-push)
+with `tools/export.sh --verify`. Add `--check` for the one-eye variant. Share the ZIP as
+soon as it appears, stating that stereo is pending. Wait for the command to finish
+successfully before installing it. A partial suite or a separate run in a changing tree
+cannot authorize this ZIP.
+
+Use `tools/export.sh --pc-linux` for streaming from the PC, with `--check` for its
+one-eye variant. Plain `tools/export.sh` on Frame itself directly replaces the installed
+executable and clears launch verification. For CI, push the exact commit.
 
 Hand off local builds promptly using [the device instructions](../wormhole-frame/SKILL.md).
 For CI distribution, wait for all required tests on the same run before offering its

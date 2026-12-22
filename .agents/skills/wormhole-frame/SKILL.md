@@ -24,19 +24,15 @@ build, what the owner can try and which checks are running.
 
 ## Verify the build before launching it yourself
 
-A full local stereo run can verify the exact sources. The current installer separately
-requires successful CI stereo checks for the named commit. It cannot consume local
-evidence yet. Use a matching CI-verified build for agent launches until the tool supports
-that path. The installer checks the embedded build label against the archive name.
-Verify the producing CI run too, since the stereo check still uses commit statuses.
-Keep local work going if GitHub is unavailable.
-
-- From the PC, `tools/frame.sh put <build>` accepts a Frame ZIP, commit or branch.
-  For the one-eye variant from CI use `tools/frame.sh put --check <commit>`.
-- Use `tools/frame.sh run <build>` when authorized. The script starts the Steam library
-  entry and manages standby so an unworn headset renders. Verify the build line with
-  `tools/frame.sh log`. A bare `run` trusts the installed file. Establish its identity
-  and verification first, or supply a known build explicitly.
+- Use the exact ZIP printed by [the verified export](../../../README.md#сборка-для-frame-без-push)
+  after the full local stereo run succeeds. A `+` is fine with this evidence. Keep
+  the filename. The ZIP alone on a different machine cannot authorize installation.
+- `tools/frame.sh put <build>` installs that ZIP or fetches a verified CI build by
+  commit or branch. For the one-eye variant from CI use `tools/frame.sh put --check <commit>`.
+- Use `tools/frame.sh run <build>` when authorized. A bare `run` rechecks the installed
+  executable offline. On missing or mismatched evidence, install a verified build.
+  The script starts the Steam library entry and manages standby so an unworn headset
+  renders. Verify the build line with `tools/frame.sh log`.
 - On the free, unworn Frame, run `tools/frame.sh run --bench <build>` in the background.
   Inspect the logs and [interpret the measurements](../wormhole-diagnose/SKILL.md)
   yourself. End your ordinary run with `tools/frame.sh stop` to restore standby.

@@ -9,17 +9,24 @@
 #                                    JOBS=n renders at once; UNITS="..." only those of the suite's
 #                                    parts, ALL_UNITS below; PART=n the parts of tools/stereo_parts.txt's
 #                                    line n, CI's share of them among its machines)
+# --full is the exporter's contract: no selectors, fresh results and an explicit
+# completion record in its private tree. A partial CI run must never create one.
 # Exit status 0 only if every check passes.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
+if [ "${1:-}" = --full ]; then
+	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
+	unset OUT
+fi
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
-OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) || exit 2
 rm -f "$OUT"/*.png      # a render that fails must not leave the last run's picture to be judged
 CMP=$ROOT/tools/compare
-cd "$ROOT/godot"
+cd "$ROOT/godot" || exit 2
 failed=0
-import_scripts
+import_scripts || exit 2
 
 # The renders are independent Godot runs: they go in parallel, JOBS at a time (default: one per
 # core; on the Frame tools/box.sh sets it), each with its own X display and its own user data, but
@@ -27,6 +34,7 @@ import_scripts
 # LIMIT seconds fails the suite; one that hangs in Godot's own exit after its verdict ends with that
 # verdict (env.sh's godot_x).
 JOBS=${JOBS:-$(nproc)}
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
 # balls, cubes and beams (headset), each place where light is bent (crvN; crfN with foveation), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
@@ -48,7 +56,7 @@ for u in $UNITS; do
 done
 want() { [[ " $UNITS " == *" $1 "* ]]; }
 LIMIT=600
-LOGS=$(mktemp -d)
+LOGS=$(mktemp -d) || exit 2
 trap 'rm -rf "$LOGS"' EXIT
 n=0
 render() {   # part, a Godot test script, in the background; with TRACE=1 the part's rays traced after it
@@ -69,16 +77,21 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 	  [ -z "$trace" ] || {
 		# each eye in a process of its own, then their lines and one verdict
 		t=$SECONDS
-		for eye in left right; do python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 & done
-		wait
+		traces=()
+		for eye in left right; do
+			python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
+			traces+=("$!")
+		done
+		ok=1
+		for pid in "${traces[@]}"; do wait "$pid" || ok=0; done
 		echo $((SECONDS - t)) > "$LOGS/$unit.time"
 		grep -vhxE "PASS|FAIL" "$LOGS/$unit.left" "$LOGS/$unit.right"
-		grep -qx PASS "$LOGS/$unit.left" && grep -qx PASS "$LOGS/$unit.right" && echo PASS || echo FAIL
+		[ "$ok" = 1 ] && grep -qx PASS "$LOGS/$unit.left" && grep -qx PASS "$LOGS/$unit.right" && echo PASS || echo FAIL
 	  } > "$LOGS/$unit.cmp" 2>&1 ) &
 }
 verdict() {   # name, comparison command...
 	local name=$1; shift
-	local res; res=$("$@")
+	local res; res=$("$@") || failed=1
 	echo "--- $name"; echo "$res" | sed 's/^/    /'
 	grep -q "^PASS$" <<<"$res" || failed=1
 }
@@ -133,8 +146,9 @@ wait
 if cat "$LOGS"/*.log | grep -qE "SCRIPT ERROR|SHADER ERROR"; then
 	cat "$LOGS"/*.log | grep -E "SCRIPT ERROR|SHADER ERROR" -A3; failed=1
 fi
-for f in "$LOGS"/*.status; do
-	read -r code unit secs args < "$f"
+for ((i = 1; i <= n; i++)); do
+	f=$LOGS/$i.status
+	read -r code _ _ args < "$f" || { echo "render $i did not finish"; failed=1; continue; }
 	[ "$code" = 0 ] || { echo "render exit status $code: $args"; tail -3 "${f%.status}.log"; failed=1; }
 	grep -q "^godot_x: still in Godot's exit" "${f%.status}.log" && echo "render hung in Godot's exit after its verdict, killed: $args"
 done
@@ -206,5 +220,13 @@ echo "seconds by part, renders+traces ($JOBS at once on $(nproc) cores):$(for u 
 		"$(cat "$LOGS/$u.time" 2>/dev/null || echo 0)"
 done)"
 echo "images: $OUT"
-if [ $failed -eq 0 ]; then echo "ALL PASS"; else echo "FAILED"; fi
+if [ $failed -eq 0 ]; then
+	echo "ALL PASS"
+	if [ "${1:-}" = --full ]; then
+		[ "$n" -gt 0 ] && [ "$UNITS" = "$(echo $ALL_UNITS)" ] || exit 1
+		mkdir -p "$ROOT/.wt" && echo "$UNITS" > "$ROOT/.wt/full-stereo" || exit 1
+	fi
+else
+	echo "FAILED"
+fi
 exit $failed
