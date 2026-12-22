@@ -138,6 +138,10 @@ for selector in PART=1 UNITS=headset; do
 	reject "unset PART and UNITS" env "$selector" tools/test_stereo.sh --full
 done
 
+# A local driver choice must not affect export verification in either argument order.
+reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --full --radv
+reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --radv --full
+
 # Replace only the *fixture's* expensive renders. Model partial success, interruption,
 # failed exit after writing a result, and a live edit between snapshot and verdict.
 cat > tools/test_stereo.sh <<'EOF'

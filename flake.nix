@@ -4,9 +4,9 @@
 # setup.sh's (V, MESA_V): one place for every machine; a Godot version nixpkgs lacks fails here.
 # The tools enter this shell by themselves (tools/repo.sh); by hand: direnv (.envrc) or nix develop.
 # This PC runs SteamVR, its OpenXR runtime, and has GPUs: in this shell Godot finds Monado as its
-# runtime (not running unless tools/test_openxr.sh starts it), Vulkan only lavapipe without any
-# implicit layer (Steam's overlay), EGL only Mesa's software one: a test can't reach the headset or
-# the owner's screen, and renders as in CI. The app for the headset runs from Steam, not from here.
+# runtime (not running unless tools/test_openxr.sh starts it), Vulkan uses lavapipe with implicit layers
+# (including Steam's overlay) disabled, EGL uses software Mesa. The explicit --radv test option
+# changes only the Vulkan driver inside the test (tools/env.sh). The headset app runs from Steam.
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -111,6 +111,7 @@
         let
           p = packages pkgs;
           cpu = pkgs.stdenv.hostPlatform.parsed.cpu.name;
+          icds = "${pkgs.mesa}/share/vulkan/icd.d";
         in
         {
           default = pkgs.mkShellNoCC {
@@ -136,7 +137,8 @@
             GODOT_TEMPLATES = "${p.templates}/share/godot/export_templates";
             # tools/env.sh's turnip
             MESA = p.turnip;
-            VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${cpu}.json";
+            VK_ICD_FILENAMES = "${icds}/lvp_icd.${cpu}.json";
+            RADV_ICD = "${icds}/radeon_icd.${cpu}.json";
             VK_LOADER_LAYERS_DISABLE = "~implicit~";
             XR_RUNTIME_JSON = "${pkgs.monado}/share/openxr/1/openxr_monado.json";
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";

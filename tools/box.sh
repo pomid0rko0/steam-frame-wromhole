@@ -11,8 +11,8 @@
 # elsewhere, and gamescope's Vulkan layer puts its swapchains on the owner's screen even under
 # xvfb-run; without the layer Turnip finds no queue that presents to Xvfb, and there is no lavapipe.
 # Anywhere with apt (a cloud session, the container itself) it runs the command right here; on
-# NixOS, in flake.nix's shell (tools/repo.sh enters it), which keeps Godot off the PC's GPUs and
-# SteamVR without a container (its top says how).
+# NixOS, in flake.nix's shell (tools/repo.sh enters it), which isolates OpenXR from SteamVR and
+# defaults to software Vulkan (tools/env.sh selects RADV only for an explicit --radv test).
 #   tools/box.sh godot --headless --path godot --import   (any command, in the same directory
 #                                                          there; from outside the repository, at its top)
 # The tools and ref/'s checks go there by themselves (tools/env.sh, ref/in_box.py), so this is for

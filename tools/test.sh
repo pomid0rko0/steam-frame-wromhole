@@ -5,6 +5,7 @@
 # shared (env.sh, shaders_in); then a line per test, with what failed.
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
+#   tools/test.sh --radv [names...]  explicit AMD Vulkan on a free NixOS PC
 # Exit status 0 only if each one exits 0 with no script or shader error (one that hangs in Godot's own
 # exit after its verdict ends with that verdict: env.sh's godot_x). Whole logs in
 # $OUT/<name>.log (OUT default: a new directory under .wt/.out each run, printed at the end; env.sh
@@ -14,6 +15,12 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
+DATA=$(mktemp -d) || exit 2
+trap 'rm -rf "$DATA"' EXIT
+if [ "${1:-}" = --radv ]; then
+	use_radv "$DATA" || exit 2
+	shift
+fi
 cd "$ROOT/godot"
 import_scripts
 names=("$@")
@@ -31,8 +38,6 @@ for t in "${names[@]}"; do
 done
 OUT=${OUT:-$(mktemp -d "$OUTS/tests.XXXXXX")}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 JOBS=${JOBS:-$(nproc)}
-DATA=$(mktemp -d)
-trap 'rm -rf "$DATA"' EXIT
 i=0
 for t in "${names[@]}"; do
 	f=tests/${t}_test.gd

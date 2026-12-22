@@ -77,6 +77,21 @@ shaders_out() {
 		cp "$c/$f" "$1/$f.$BASHPID" && mv -f "$1/$f.$BASHPID" "$1/$f"
 	done
 }
+# Only an explicit --radv on the PC may replace the flake's software Vulkan.
+# Keep Monado and the disabled implicit layers. With the session sockets out of
+# reach, Godot can only present to godot_x's Xvfb. "sw" is the X11 copy, not
+# the renderer: check the device Godot actually used, even on a successful run.
+check_radv=0
+use_radv() {   # private temporary directory of this test
+	if [[ ${WORMHOLE_SHELL:-} != nix || ! -r ${RADV_ICD:-} || ! -d /dev/dri ||
+			${XR_RUNTIME_JSON:-} != */openxr_monado.json || ${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ]]; then
+		echo "--radv needs the isolated flake on a free PC with an AMD GPU" >&2
+		return 2
+	fi
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS VK_DRIVER_FILES
+	export XDG_RUNTIME_DIR="$1" VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
+	check_radv=1
+}
 # A Godot run of a test script on X display $1, its output into the file $2, for at most $3 s; the
 # rest are Godot's arguments. Exit status Godot's, 124 past the limit. Godot 4.7.2 can hang in its
 # own shutdown after a script has quit: the main thread waits on its worker pool, whose workers all
@@ -85,9 +100,20 @@ shaders_out() {
 # EXIT_GRACE s later is killed, ends with that verdict (0 if n = 0, else 1), and says so in its log.
 EXIT_GRACE=30
 godot_x() {
+	run_godot_x "$@" || return $?
+	if [[ $check_radv = 1 && " $* " != *" --headless "* ]]; then
+		grep -qE '^Vulkan .*Using Device .*RADV' "$2" || {
+			echo "godot_x: --radv requested, no RADV device in Godot's log" >> "$2"
+			return 2
+		}
+	fi
+}
+run_godot_x() {
 	local d=$1 log=$2 limit=$3
 	shift 3
-	xvfb-run -n "$d" -s "-screen 0 1280x720x24" "$GODOT" "$@" > "$log" 2>&1 &
+	# These tests don't use sound. An isolated run has no PipeWire socket, and ALSA
+	# can wait for it indefinitely before the test script even starts.
+	xvfb-run -n "$d" -s "-screen 0 1280x720x24" "$GODOT" --audio-driver Dummy "$@" > "$log" 2>&1 &
 	local pid=$! t=0 seen=-1 c n
 	while kill -0 $pid 2>/dev/null; do
 		sleep 1

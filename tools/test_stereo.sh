@@ -9,17 +9,25 @@
 #                                    JOBS=n renders at once; UNITS="..." only those of the suite's
 #                                    parts, ALL_UNITS below; PART=n the parts of tools/stereo_parts.txt's
 #                                    line n, CI's share of them among its machines)
+#   tools/test_stereo.sh --radv   (explicit AMD Vulkan on a free NixOS PC)
 # --full is the exporter's contract: no selectors, fresh results and an explicit
 # completion record in its private tree. A partial CI run must never create one.
 # Exit status 0 only if every check passes.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
+case "$#:${1:-}" in
+	0:|1:--radv|1:--full) ;;
+	*) echo "usage: tools/test_stereo.sh [--radv | --full]" >&2; exit 2 ;;
+esac
 if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
 	unset OUT
 fi
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
+LOGS=$(mktemp -d) || exit 2
+trap 'rm -rf "$LOGS"' EXIT
+if [ "${1:-}" = --radv ]; then use_radv "$LOGS" || exit 2; fi
 OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
 mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) || exit 2
 rm -f "$OUT"/*.png      # a render that fails must not leave the last run's picture to be judged
@@ -56,8 +64,6 @@ for u in $UNITS; do
 done
 want() { [[ " $UNITS " == *" $1 "* ]]; }
 LIMIT=600
-LOGS=$(mktemp -d) || exit 2
-trap 'rm -rf "$LOGS"' EXIT
 n=0
 render() {   # part, a Godot test script, in the background; with TRACE=1 the part's rays traced after it
 	n=$((n + 1))
@@ -142,6 +148,7 @@ for c in 0 1 2 3; do
 		grp$c+gravity+plain:app,floor,domain arp$c+arrows+plain:app,floor,domain
 done
 wait
+if [ "${1:-}" = --radv ]; then grep -h '^Vulkan .*Using Device ' "$LOGS"/*.log | sort -u; fi
 # any script or shader error, or a render that did not exit 0, fails the suite
 if cat "$LOGS"/*.log | grep -qE "SCRIPT ERROR|SHADER ERROR"; then
 	cat "$LOGS"/*.log | grep -E "SCRIPT ERROR|SHADER ERROR" -A3; failed=1
