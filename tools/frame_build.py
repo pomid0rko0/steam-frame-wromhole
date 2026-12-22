@@ -36,14 +36,30 @@ def api(path, output=subprocess.PIPE):
         return json.loads(result.stdout)
 
 
+def run_artifacts(path):
+    page = 1
+    while True:
+        items = api(f"{path}/artifacts?per_page=100&page={page}")["artifacts"]
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
+
+
 def ci_archive(ref, check, archive):
     # Choose one push, then poll that run only. A commit's check-runs can mix
     # several pushes. The workflow's final success covers all the stereo shares.
-    commit = api("commits/" + quote(ref, safe=""))["sha"]
+    encoded = quote(ref, safe="")
+    commit = api("commits/" + encoded)["sha"]
     require(re.fullmatch("[0-9a-f]{40}", commit), "expected a full commit from GitHub")
-    runs = api(f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=1")["workflow_runs"]
-    require(runs, f"no CI push run for {commit}")
+    by_sha = len(ref) >= 4 and commit.startswith(ref.lower())
+    query = f"event=push&head_sha={commit}&per_page=1"
+    if not by_sha:
+        query += "&branch=" + encoded
+    runs = api("actions/workflows/ci.yml/runs?" + query)["workflow_runs"]
+    require(runs, f"no CI push run for {ref} ({commit})")
     run = runs[0]
+    branch = run["head_branch"] if by_sha else ref
     number, attempt = int(run["id"]), int(run["run_attempt"])
     path = f"actions/runs/{number}"
     origin = f"ci-{number}-{attempt}"
@@ -51,7 +67,8 @@ def ci_archive(ref, check, archive):
 
     def validate(run):
         require(run["id"] == number and run["run_attempt"] == attempt and run["head_sha"] == commit
-                and run["event"] == "push" and run["path"] == ".github/workflows/ci.yml",
+                and run["head_branch"] == branch and run["event"] == "push"
+                and run["path"] == ".github/workflows/ci.yml",
                 f"{origin}: different CI run, attempt or commit")
         if run["status"] != "completed":
             return False
@@ -63,12 +80,12 @@ def ci_archive(ref, check, archive):
         print(f"{origin}: waiting for all CI tests", file=sys.stderr)
         time.sleep(30)
         run = api(path)
-    label = run["head_branch"].replace("/", "-") + ("_check" if check else "")
+    # All attempts share one artifact list, even after a partial rerun.
+    label = branch.replace("/", "-") + "_" + origin + ("_check" if check else "")
     prefix = f"wormhole_vr_{label}_"
     suffix = "_steam_frame.zip"
-    artifacts = api(path + "/artifacts?per_page=100")["artifacts"]
     matches = []
-    for item in artifacts:
+    for item in run_artifacts(path):
         name = item["name"]
         if name.startswith(prefix) and name.endswith(suffix):
             short = name[len(prefix):-len(suffix)]
@@ -79,8 +96,6 @@ def ci_archive(ref, check, archive):
     producer = item["workflow_run"]
     require(producer["id"] == number and producer["head_sha"] == commit, f"{origin}: wrong artifact source")
     require(not item["expired"], f"{origin}: expired archive")
-    # Actions keeps artifacts of earlier attempts under the same run ID.
-    require(item["created_at"] >= run["run_started_at"], f"{origin}: archive predates this attempt")
     artifact = int(item["id"])
     with archive.open("wb") as stream:
         api(f"actions/artifacts/{artifact}/zip", stream)
@@ -144,9 +159,7 @@ def prepare(records, tmp, build, check):
         require(all(meta[k] == proof[k] for k in ("variant", "inputs", "attempt")),
                 "embedded inputs or preset do not match the verified export")
     else:
-        # Older CI archives predate these fields. Only a direct download verified
-        # by run, artifact and digest identifies those builds.
-        require(meta.get("source_commit", source) == source and meta.get("variant", variant) == variant,
+        require(meta.get("source_commit") == source and meta.get("variant") == variant,
                 "embedded source or preset does not match CI")
     print(digest, short, variant, source, origin)
 

@@ -1,7 +1,7 @@
 # CI's share of tools/test_stereo.sh among its machines: line n is the parts (UNITS) PART=n runs.
 # Shared out by each part's cost as tools/test_stereo.sh's own timings give it (its last lines: a
 # part's renders' seconds and its traces'), so that every machine ends at about the same time: the
-# first three run theirs after other checks (ci.yml: the builds, the Godot tests, the headset's
+# first three run theirs after other checks (ci.yml: export tests, the Godot tests, the headset's
 # compiler) and so take a few renders and short traces; the longest curved places' traces (crv11,
 # on a long throat, by far) each on a machine of its own with shorter ones, their eyes' traces
 # then four processes on four cores. Every part exactly once (the test checks).
