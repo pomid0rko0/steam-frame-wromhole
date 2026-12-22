@@ -1,10 +1,17 @@
 """Choose the sources for one export. Run by export.sh inside the tests' environment."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import zipfile
+
+from frame_build import sha256
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def snapshot(source, dest):
@@ -32,7 +39,7 @@ def selected(godot, preset, project, paths):
     # .remap or .import under the source name. Compare sources, not compiled bytes:
     # even two exports of the same scene can differ in their generated IDs.
     pack = project.with_suffix(".zip")
-    subprocess.run([godot, "--headless", "--path", project, "--export-pack", preset, pack], check=True)
+    run_godot(godot, project, "--export-pack", preset, pack)
     with zipfile.ZipFile(pack) as archive:
         files = set(archive.namelist())
     for path in paths:
@@ -42,9 +49,9 @@ def selected(godot, preset, project, paths):
     return False
 
 
-def prepare(godot, preset, work, short):
+def prepare(godot, preset, work, short, verify):
     tree = work / "godot"
-    snapshot(Path(__file__).resolve().parents[1] / "godot", tree)
+    snapshot(ROOT / "godot", tree)
     with zipfile.ZipFile(work / "head.zip") as head:
         committed = {p for p in head.namelist() if not p.endswith("/")}
         current = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
@@ -56,26 +63,113 @@ def prepare(godot, preset, work, short):
         changed.update(p for p in committed & current if head.read(p) != (tree / p).read_bytes())
         if not changed:
             return short
-        if selected(godot, preset, tree, changed & current):
+        # A probe imports resources and can generate UIDs. Keep it off the snapshot.
+        probe = shutil.copytree(tree, work / "probe")
+        if selected(godot, preset, probe, changed & current):
             return short + "+"
-        # Deleted or hidden resources can only be found in the old pack. If only
-        # excluded files changed, actually export the commit.
+        # Deleted or hidden resources can only be found in the old pack.
         clean = work / "clean"
         head.extractall(clean)
         if selected(godot, preset, clean, changed & committed):
             return short + "+"
-        shutil.rmtree(tree)
-        clean.rename(tree)
+        if not verify:
+            # For a plain export with only excluded changes use the commit.
+            # Verification must keep local tests even though they are not packed.
+            shutil.rmtree(tree)
+            clean.rename(tree)
         return short
 
 
-if __name__ == "__main__":
-    godot, preset, directory, short, revision = sys.argv[1:]
-    work = Path(directory)
-    commit = prepare(godot, preset, work, short)
-    build = {"commit": commit}
+def run_godot(godot, project, flag, preset, output):
+    log = output.parent / "export.log"
+    with log.open("wb") as stream:
+        result = subprocess.run([godot, "--headless", "--path", project, flag, preset, output],
+                                stdout=stream, stderr=subprocess.STDOUT)
+    lines = log.read_text(errors="replace").splitlines()
+    errors = [s for s in lines if s.startswith("ERROR") or "SCRIPT ERROR" in s or "SHADER ERROR" in s]
+    if result.returncode or errors or not output.is_file() or not output.stat().st_size:
+        print("\n".join(errors or lines[-20:]), file=sys.stderr)
+        raise SystemExit("the export failed")
+
+
+def stereo_copy(work):
+    # Both imports need their own writable cache. Copy before either starts. Capture
+    # the test driver and reference too, so edits during the run cannot affect it.
+    test = work / "stereo"
+    shutil.copytree(work / "godot", test / "godot")
+    shutil.copytree(ROOT / "tools/compare", test / "tools/compare",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("test_stereo.sh", "env.sh", "repo.sh"):
+        shutil.copy2(ROOT / "tools" / name, test / "tools" / name)
+    sources = {str(p.relative_to(test)): sha256(p) for p in test.rglob("*") if p.is_file()}
+    return hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+
+
+def interrupted(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def export(godot, work, preset, file, short, revision, target, check, label, mode, records):
+    verify = mode == "verify"
+    commit = prepare(godot, preset, work, short, verify)
+    build = {"commit": commit, "variant": target + check}
     if commit == short:
-        # Old exports could claim the same short label despite extra resources.
         build["source_commit"] = revision
-    (work / "godot/build.json").write_text(json.dumps(build) + "\n")
-    (work / "commit").write_text(commit + "\n")
+    if verify:
+        build["inputs"] = stereo_copy(work)
+        # Two attempts, even on identical sources, must not share a pending ZIP or proof.
+        build["attempt"] = work.name.split(".")[-1]
+        label += "_" + build["attempt"]
+    marker = work / "godot/build.json"
+    marker.write_text(json.dumps(build) + "\n")
+    binary = work / file
+    test = work / "stereo"
+    process = None
+    try:
+        if verify:
+            shutil.copyfile(marker, test / "godot/build.json")
+            process = subprocess.Popen([test / "tools/test_stereo.sh", "--full"], cwd=test,
+                                       process_group=0)
+        run_godot(godot, work / "godot", "--export-release", preset, binary)
+        if mode == "library":
+            return
+        archive = work / "archive.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(binary, file)
+        dest = ROOT / "godot/build" / f"wormhole_vr_{label}{check}_{commit}_{target}.zip"
+        if not verify:
+            archive.replace(dest)
+            print(f"{dest}: attach it to the chat")
+            return
+
+        # Hash the private outputs, never a public path another export could replace.
+        proof = dict(build, name=dest.name, archive=sha256(archive), executable=sha256(binary))
+        records.mkdir(parents=True, exist_ok=True)
+        record = records / (proof["archive"] + ".json")
+
+        def status(state):
+            tmp = work / "result.json"
+            tmp.write_text(json.dumps(dict(proof, status=state)) + "\n")
+            tmp.replace(record)
+
+        status("incomplete")
+        archive.replace(dest)
+        print(f"{dest}: full stereo pending, do not use in the headset yet", flush=True)
+        if process.wait() or not (test / ".wt/full-stereo").is_file():
+            status("failed or interrupted")
+            raise SystemExit(f"stereo failed or interrupted: keep {dest.name} out of the headset")
+        if sha256(dest) != proof["archive"]:
+            raise SystemExit("ZIP changed while checking stereo: refusing installation")
+        status("passed")
+        print(f"full stereo passed for {dest} (inputs {build['inputs']})")
+    finally:
+        if process is not None and process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    godot, directory, preset, file, short, revision, target, check, label, mode, records = sys.argv[1:]
+    export(godot, Path(directory), preset, file, short, revision, target, check, label, mode, Path(records))

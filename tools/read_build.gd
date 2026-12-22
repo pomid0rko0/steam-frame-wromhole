@@ -15,6 +15,10 @@ func _initialize() -> void:
 		printerr("invalid build.json in ", args[0])
 		quit(1)
 		return
+	if args.size() == 2 and args[1] == "--json":
+		print("metadata: ", JSON.stringify(build))
+		quit()
+		return
 	print("build: ", build.commit, " ", build.get("source_commit", "-"))
 	for path in args.slice(1):
 		if ResourceLoader.exists("res://" + path):
