@@ -112,8 +112,12 @@ jobs:
           for b in frame "frame_check --check" "linux --pc-linux" "linux_check --check --pc-linux"; do
             set -- $b
             tools/export.sh "${@:2}" "$GITHUB_REF_NAME"
-            echo "$1=$(basename "$(ls -t godot/build/*.zip | head -1)")" >> "$GITHUB_OUTPUT"
+            file=$(basename "$(ls -t godot/build/*.zip | head -1)")
+            [[ $file =~ _$(git rev-parse --short HEAD)_(steam_frame|pc_linux)\.zip$ ]] || { echo "unexpected export: $file"; exit 1; }
+            echo "$1=$file" >> "$GITHUB_OUTPUT"
           done
+      - name: Метка сборки и установка изменённого архива
+        run: tools/test_export.sh
       - uses: actions/upload-artifact@v7
         with:
           path: godot/build/${{ steps.export.outputs.frame }}

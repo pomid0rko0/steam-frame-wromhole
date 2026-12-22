@@ -15,7 +15,7 @@
 # Stereo before headset (CLAUDE.md, the hard rule): a build goes on only when every share of CI's
 # stereo test (one per line of tools/stereo_parts.txt: «…стерео-тест n») passed on exactly its
 # commit; put waits for CI while they run. A build of a tree that differs from its commit ("+" after
-# the commit in its name) never goes on. No older build is kept: the library's entry is the one.
+# the commit in its name or build.json) never goes on. The library keeps just one build.
 # put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
 # Nobody wearing it, the Frame stands by after 5 s (vrserver.txt: "entering standby"): SteamVR
 # pauses its compositor, the session never gets visible and Godot draws nothing (the log's
@@ -161,16 +161,38 @@ stereo_passed() {
 	done
 }
 
-put() {
-	local check="" build=$1 commit file tmp
+# Only a direct download from the commit's CI run identifies an old build. The old
+# exporter could put a clean short label both in the zip name and inside a changed pack.
+check_build() {
+	local dir=$1 short=$2 commit=$3 actual
+	mkdir "$dir/inspect"
+	echo 'config_version=5' > "$dir/inspect/project.godot"
+	"$GODOT" --headless --path "$dir/inspect" --import >/dev/null
+	actual=$("$GODOT" --headless --path "$dir/inspect" -s "$ROOT/tools/read_build.gd" -- "$dir/wormhole_vr.arm64" \
+		| grep '^build: ')
+	[ "$actual" != "build: $short -" ] || {
+		[ "${4:-}" = from-ci ] && return 0
+		echo "legacy zip without verified inputs: export again or fetch $short from CI" >&2
+		return 1
+	}
+	[ "$actual" = "build: $short $commit" ] || {
+		echo "embedded $actual does not match clean commit $commit: refusing installation" >&2
+		return 1
+	}
+}
+
+put() (
+	local check="" build=$1 commit tmp
 	[ "$build" != --check ] || { check=_check; build=$2; }
 	tmp=$(mktemp -d)
-	trap 'rm -rf "$tmp"' RETURN
+	trap 'rm -rf "$tmp"' EXIT
 	if [ -f "$build" ]; then
 		[[ $build =~ _([0-9a-f]{7,})(\+?)_steam_frame\.zip$ ]] || { echo "$build: not tools/export.sh's zip for the headset"; return 1; }
-		[ -z "${BASH_REMATCH[2]}" ] || { echo "$build: godot/ differed from its commit: commit and export again"; return 1; }
-		commit=$(git -C "$ROOT" rev-parse "${BASH_REMATCH[1]}^{commit}")
+		[ -z "${BASH_REMATCH[2]}" ] || { echo "$build: export inputs differed from the commit: commit and export again"; return 1; }
+		local short=${BASH_REMATCH[1]}
+		commit=$(git -C "$ROOT" rev-parse "$short^{commit}")
 		python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("wormhole_vr.arm64", sys.argv[2])' "$build" "$tmp"
+		check_build "$tmp" "$short" "$commit"
 	else
 		git -C "$ROOT" fetch -q origin 2>/dev/null || true
 		commit=$(git -C "$ROOT" rev-parse -q --verify "origin/$build^{commit}" \
@@ -187,19 +209,22 @@ put() {
 	done
 	if [ ! -f "$build" ]; then
 		local run name
+		local -a select_variant=()
+		[ -n "$check" ] || select_variant=(-v)
 		run=$(gh run list --commit "$commit" --workflow ci.yml --json databaseId,event \
 			--jq '[.[] | select(.event == "push")][0].databaseId')
 		[ -n "$run" ] || { echo "no CI run of $commit"; return 1; }
 		name=$(gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts" --jq '.artifacts[].name' \
-			| grep -E "_${commit:0:7}_steam_frame\.zip$" | grep $([ -n "$check" ] || echo -v) _check_ | head -1)
+			| grep -E "_${commit:0:7}_steam_frame\.zip$" | grep "${select_variant[@]}" "_check_${commit:0:7}_steam_frame\.zip$" | head -1)
 		[ -n "$name" ] || { echo "CI's run $run has no headset build${check:+ for the one-eye check}"; return 1; }
 		gh run download "$run" -n "$name" -D "$tmp"
 		[ -f "$tmp/wormhole_vr.arm64" ] || python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("wormhole_vr.arm64", sys.argv[2])' "$tmp/$name" "$tmp"
+		check_build "$tmp" "${commit:0:7}" "$commit" from-ci
 	fi
 	copy "$tmp/wormhole_vr.arm64" "$APP.new"
 	frame put "$APP.new"
 	echo "on the Frame: ${commit:0:7}$check (stereo test passed in CI)"
-}
+)
 
 case ${1:-} in
 	put) shift; put "$@" ;;
