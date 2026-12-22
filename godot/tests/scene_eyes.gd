@@ -56,6 +56,10 @@ func _check(pair: Array, error: String) -> void:
 		got.convert(Image.FORMAT_RGB8)
 		if not U.check("native size", got.get_size() == hmd.size):
 			continue
-		var own: float = expected[i].compute_image_metrics(got, false).mean
+		# The viewport and the capture shader round sRGB to eight bits independently.
+		# A mean can hide a bad pixel or reject a correct frame when many values
+		# round to adjacent codes. Allow one step in each channel at every pixel.
+		var own: Dictionary = expected[i].compute_image_metrics(got, false)
 		var other: float = expected[1 - i].compute_image_metrics(got, false).mean
-		U.check("eye %d: the correct layer and frame" % i, own < 0.008 and other > own * 4.0, "ours %f other %f" % [own, other])
+		U.check("eye %d: the correct layer and frame" % i, own.max <= 1 and other > own.mean * 4.0,
+				"max %d/255, mean %f other %f" % [own.max, own.mean, other])

@@ -368,7 +368,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	for v in 2:
 		var vv := mini(v, views - 1)
 		var proj := corr * data.get_view_projection(vv)
-		# the rays as geo_view_ray has them: by the projection's rows x, y and w alone
+		# the ray matrix uses only projection rows x, y and w, as in geo_view_rays
 		var ray := Basis(Vector3(proj.x.x, proj.x.y, proj.x.w), Vector3(proj.y.x, proj.y.y, proj.y.w),
 				Vector3(proj.z.x, proj.z.y, proj.z.w)).inverse()
 		for c in [ray.x, ray.y, ray.z]:
