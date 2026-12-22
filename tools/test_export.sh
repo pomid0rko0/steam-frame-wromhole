@@ -224,52 +224,92 @@ grep -q ' steam_frame_check ' "$receipt"
 tools/frame.sh run
 echo "PASS offline local install and relaunch"
 
-# The same commit has both presets. The fake API distinguishes its run, attempt
-# and artifact from a different push, failed workflow or changed download.
+# Two pushes of the same commit, with different attempts and both presets.
+# The latest push must win for a SHA, the requested branch for a branch name.
 export REV=$rev FULL=$full EXPECTED=$rev
 cat > bin/gh <<'EOF'
 #!/usr/bin/env python3
 import hashlib, json, os, sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 assert sys.argv[1] == "api"
-path = sys.argv[2].split("{repo}/")[1]
+request = urlsplit(sys.argv[2].split("{repo}/")[1])
+path, query = request.path, parse_qs(request.query)
 full, short = os.environ["FULL"], os.environ["REV"]
 fault = os.environ.get("FAULT", "")
-run = dict(id=45, run_attempt=2, head_sha=full, head_branch="clean", event="push",
-           path=".github/workflows/ci.yml", run_started_at="2026-01-02T00:00:00Z",
-           status="completed", conclusion=fault if fault in ("failure", "cancelled") else "success")
+if fault == "source":
+    full = full[:-1] + ("0" if full[-1] != "0" else "1")
+runs = [
+    dict(id=45, run_attempt=2, head_branch="main",
+         conclusion=fault if fault in ("failure", "cancelled") else "success"),
+    dict(id=44, run_attempt=1, head_branch="fix/clean", conclusion="success"),
+]
+for run in runs:
+    run.update(head_sha=full, event="push", path=".github/workflows/ci.yml", status="completed")
 if path.startswith("commits/"):
     print(json.dumps(dict(sha=full)))
-elif path.startswith("actions/workflows/ci.yml/runs?"):
-    print(json.dumps(dict(workflow_runs=[run])))
-elif path == "actions/runs/45":
-    if fault == "retry":
-        run["run_attempt"] += 1
-    print(json.dumps(run))
+elif path == "actions/workflows/ci.yml/runs":
+    assert query["event"] == ["push"] and query["head_sha"] == [full]
+    if "branch" in query and fault != "branch":
+        runs = [r for r in runs if r["head_branch"] in query["branch"]]
+    print(json.dumps(dict(total_count=len(runs), workflow_runs=runs[:int(query["per_page"][0])])))
+elif path.startswith("actions/artifacts/"):
+    artifact = int(path.split("/")[2])
+    assert artifact in (10, 11, 20, 21) and path.endswith("/zip")
+    suffix = "_check" if artifact % 2 or fault == "variant" else ""
+    data = Path(f"godot/build/wormhole_vr_clean{suffix}_{short}_steam_frame.zip").read_bytes()
+    sys.stdout.buffer.write(data + (b"other" if fault == "digest" else b""))
 else:
+    number = int(path.split("/")[2])
+    run = next(r for r in runs if r["id"] == number)
+    if path == f"actions/runs/{number}":
+        if fault == "retry":
+            run["run_attempt"] += 1
+        print(json.dumps(run))
+        sys.exit()
+    assert path == f"actions/runs/{number}/artifacts"
+    label = run["head_branch"].replace("/", "-")
+    attempt = run["run_attempt"]
     artifacts = []
     for i, suffix in enumerate(("", "_check")):
-        name = f"wormhole_vr_clean{suffix}_{short}_steam_frame.zip"
-        data = (Path("godot/build") / name).read_bytes()
-        if path == f"actions/artifacts/{10+i}/zip":
-            sys.stdout.buffer.write(data + (b"other" if fault == "digest" else b""))
-            sys.exit()
-        artifacts.append(dict(id=10+i, name=name, digest="sha256:" + hashlib.sha256(data).hexdigest(),
-                              created_at="2026-01-01T10:00:00Z" if fault == "old" else "2026-01-02T10:00:00Z",
-                              expired=False, workflow_run=dict(id=46 if fault == "push" else 45, head_sha=full)))
-    assert path == "actions/runs/45/artifacts?per_page=100"
-    print(json.dumps(dict(artifacts=artifacts)))
+        actual = "_check" if fault == "variant" else suffix
+        data = Path(f"godot/build/wormhole_vr_clean{actual}_{short}_steam_frame.zip").read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        producer = dict(id=46 if fault == "push" else number, head_sha=full)
+        item = dict(id=(10 if number == 45 else 20) + i, workflow_run=producer,
+                    expired=fault == "expired", digest="sha256:" + digest,
+                    created_at="2026-01-02T10:00:00Z")
+        def name(origin):
+            return f"wormhole_vr_{label}{origin}{suffix}_{short}_steam_frame.zip"
+        # Earlier attempts can remain listed after a partial rerun, even if
+        # this attempt published nothing. Dates cannot disambiguate these files.
+        if attempt > 1:
+            artifacts.append(dict(item, id=1+i, name=name(f"_ci-{number}-1")))
+            artifacts.append(dict(item, id=3+i, name=name("")))
+            if fault == "old":
+                continue
+        artifacts.append(dict(item, name=name(f"_ci-{number}-{attempt}")))
+    if fault == "pages":
+        artifacts[:0] = [dict(name=f"logs-{i}") for i in range(100)]
+    size = int(query["per_page"][0])
+    start = (int(query.get("page", ["1"])[0]) - 1) * size
+    print(json.dumps(dict(total_count=len(artifacts), artifacts=artifacts[start:start+size])))
 EOF
 reject "ended with failure" env FAULT=failure tools/frame.sh put "$rev"
 reject "ended with cancelled" env FAULT=cancelled tools/frame.sh put "$rev"
+reject "different CI run" env FAULT=branch tools/frame.sh put fix/clean
 reject "different CI run" env FAULT=retry tools/frame.sh put "$rev"
 reject "wrong artifact source" env FAULT=push tools/frame.sh put "$rev"
-reject "predates" env FAULT=old tools/frame.sh put "$rev"
+reject "expected one wormhole_vr_main_ci-45-2_" env FAULT=old tools/frame.sh put "$rev"
+reject "expired archive" env FAULT=expired tools/frame.sh put "$rev"
 reject "ZIP digest" env FAULT=digest tools/frame.sh put "$rev"
-tools/frame.sh run "$rev"
+for fault in source variant; do
+	reject "embedded source or preset" env FAULT="$fault" tools/frame.sh put "$rev"
+done
+FAULT=pages tools/frame.sh run "$rev"
 grep -q ' steam_frame .* ci-45-2-10$' "$receipt"
-tools/frame.sh run --check clean
-grep -q ' steam_frame_check .* ci-45-2-11$' "$receipt"
+tools/frame.sh run --check fix/clean
+grep -q ' steam_frame_check .* ci-44-1-21$' "$receipt"
 printf '#!/usr/bin/env bash\nexit 1\n' > bin/gh
 tools/frame.sh run
 cp "$receipt" "$EXE.verified"

@@ -54,5 +54,6 @@ one-eye variant. Plain `tools/export.sh` on Frame itself directly replaces the i
 executable and clears launch verification. For CI, push the exact commit.
 
 Hand off local builds promptly using [the device instructions](../wormhole-frame/SKILL.md).
-For CI distribution, wait for all required tests on the same run before offering its
-artifacts. Follow the [GitHub workflow](../wormhole-github/SKILL.md) for the delivered commit.
+For CI distribution, offer only [the successful attempt's ZIP](../../../README.md#проверки).
+Use **Re-run all jobs** for a fresh build. A partial retry can leave earlier ZIPs listed.
+Follow the [GitHub workflow](../wormhole-github/SKILL.md) for the delivered commit.

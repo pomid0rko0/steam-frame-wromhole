@@ -1,6 +1,6 @@
 # On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
 # amd64 image; the arm64 one, for the Frame's tools/box.sh, is made beside it), shared out over
-# twelve machines that end at about the same time: the builds, then a share of the stereo test; the
+# twelve machines that end at about the same time: the export tests, then a share of the stereo test; the
 # OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the headset's
 # compiler, then a share; the shaders' accuracy in three, alone (ref/test_gpu.py's pieces take all of
 # a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
@@ -8,11 +8,8 @@
 # curved places' traces each on one of them (tools/stereo_parts.txt: the shares, PART=n). A branch that
 # differs from main only in Markdown (*.md) and docs/ gets none of them, as no check reads those
 # («Что изменилось», changes); main, a version, a tag and a release always get them all.
-# The builds (tools/export.sh: the headset's, the PC's, and each one's for the one-eye check) are
-# the run's files at once, named as export.sh names them; they are deleted from the run unless the
-# stereo test passes on the same commit (the hard rule in CLAUDE.md): a run stopped by a newer push
-# deletes them too, and a rerun of the stereo test alone does not bring them back ("Re-run all
-# jobs" does). «Все проверки» (all) is the run's verdict, the one check main's ruleset requires.
+# Only publish runs the distributable exports. It keeps all four ZIPs on one runner until both
+# PC builds have run. The intervening jobs upload only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
 # newest version tag's last or middle number up by one), or a version tag, or a release published
 # with GitHub's form (its tag comes with it: one run takes both). The same, then, once every job
@@ -52,6 +49,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.diff.outputs.full }}
+      attempt: ${{ steps.diff.outputs.attempt }}
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,6 +65,27 @@ jobs:
           fi
           [ $full = true ] || echo "only Markdown and docs/ differ from main: nothing to build or check" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: tag
+        if: github.event_name == 'workflow_dispatch' && inputs.version != 'нет'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KIND: ${{ inputs.version }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "a version comes only from main, not $GITHUB_REF_NAME"; exit 1; }
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" \
+            --jq '.[] | "\(.ref | ltrimstr("refs/tags/")) \(.object.sha)"')
+          if grep " $GITHUB_SHA$" <<<"$tags"; then echo "main's commit has a version already"; exit 1; fi
+          last=$(cut -d' ' -f1 <<<"$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          IFS=. read -r major minor patch <<<"${last:-v0.0.0}"
+          major=${major#v}
+          case $KIND in
+            исправление) tag=v$major.$minor.$((patch + 1)) ;;
+            новое) tag=v$major.$((minor + 1)).0 ;;
+          esac
+          echo "${last:-none} → $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   image:
     name: Образ окружения (amd64)
@@ -89,8 +109,8 @@ jobs:
     with:
       arch: arm64
 
-  build:
-    name: Сборки для шлема и ПК, стерео-тест 1
+  export-tests:
+    name: Проверка экспорта и установки, стерео-тест 1
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -99,55 +119,10 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    outputs:
-      frame: ${{ steps.export.outputs.frame }}
-      linux: ${{ steps.export.outputs.linux }}
-      stereo: ${{ steps.stereo.outcome }}
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # each build (export.sh's flags), its zip (the newest) as the step's output of that name
-      - id: export
-        run: |
-          for b in frame "frame_check --check" "linux --pc-linux" "linux_check --check --pc-linux"; do
-            set -- $b
-            tools/export.sh "${@:2}" "$GITHUB_REF_NAME"
-            file=$(basename "$(ls -t godot/build/*.zip | head -1)")
-            [[ $file =~ _$(git rev-parse --short HEAD)_(steam_frame|pc_linux)\.zip$ ]] || { echo "unexpected export: $file"; exit 1; }
-            echo "$1=$file" >> "$GITHUB_OUTPUT"
-          done
-      - name: Метка сборки и установка изменённого архива
-        run: tools/test_export.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          path: godot/build/${{ steps.export.outputs.frame }}
-          archive: false
-      - uses: actions/upload-artifact@v7
-        with:
-          path: godot/build/${{ steps.export.outputs.frame_check }}
-          archive: false
-      # the tests run the project's files: what the export leaves out only an exported build shows.
-      # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd) and runs 300 frames without a script or shader error
-      - name: The PC's Linux builds run
-        run: |
-          for z in "${{ steps.export.outputs.linux }}" "${{ steps.export.outputs.linux_check }}"; do
-            d=$(mktemp -d)
-            unzip -q "godot/build/$z" -d "$d"
-            echo "$z:"
-            XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
-              "$d/wormhole_vr.x86_64" --xr-mode off --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
-            grep "^build: " "$d/log"
-            if grep -E "SCRIPT ERROR|SHADER ERROR" -A3 "$d/log"; then exit 1; fi
-          done
-      - uses: actions/upload-artifact@v7
-        with:
-          path: godot/build/${{ steps.export.outputs.linux }}
-          archive: false
-      - uses: actions/upload-artifact@v7
-        with:
-          path: godot/build/${{ steps.export.outputs.linux_check }}
-          archive: false
+      - run: tools/test_export.sh
       - id: stereo
         if: ${{ !cancelled() }}
         run: PART=1 OUT="$PWD/stereo" tools/test_stereo.sh
@@ -180,28 +155,6 @@ jobs:
         with:
           name: stereo-images-${{ matrix.part }}
           path: stereo/
-
-  # the builds go unless every share of the stereo test passed (above); with no builds made, nothing
-  unsafe:
-    name: Удаление сборок, если стерео-тест не прошёл
-    needs: [build, tests, adreno, stereo]
-    if: >-
-      always() && needs.build.result != 'skipped' && (needs.stereo.result != 'success'
-      || needs.build.outputs.stereo != 'success' || needs.tests.outputs.stereo != 'success'
-      || needs.adreno.outputs.stereo != 'success')
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
-            --jq '.artifacts[] | select(.name | startswith("wormhole_vr_")) | "\(.id) \(.name)"' |
-          while read -r id name; do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-            echo "deleted $name"
-          done
 
   # main through the real OpenXR path, alone on its machine (its frames are judged against Monado's
   # display)
@@ -236,8 +189,6 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    outputs:
-      stereo: ${{ steps.stereo.outcome }}
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -269,8 +220,6 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    outputs:
-      stereo: ${{ steps.stereo.outcome }}
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -336,39 +285,91 @@ jobs:
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
 
-  # the version the button asks for: its tag, from the newest one, at once (the release makes it)
-  version:
-    name: Номер версии
-    if: github.event_name == 'workflow_dispatch' && inputs.version != 'нет'
+  # A retry of a job also reruns its descendants. Since all checks descend from changes,
+  # its original attempt survives precisely when a retry reused earlier results. Keep
+  # the implicit success() on both publish and release, including the whole stereo matrix.
+  publish:
+    name: Сборки для шлема и ПК
+    needs: [changes, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
+    if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container:
+      image: ${{ needs.image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      frame: ${{ steps.export.outputs.frame }}
+      linux: ${{ steps.export.outputs.linux }}
+      frame_id: ${{ steps.frame.outputs.artifact-id }}
+      linux_id: ${{ steps.linux.outputs.artifact-id }}
     steps:
-      - id: tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KIND: ${{ inputs.version }}
+      - uses: actions/checkout@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - id: export
         run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "a version comes only from main, not $GITHUB_REF_NAME"; exit 1; }
-          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" \
-            --jq '.[] | "\(.ref | ltrimstr("refs/tags/")) \(.object.sha)"')
-          if grep " $GITHUB_SHA$" <<<"$tags"; then echo "main's commit has a version already"; exit 1; fi
-          last=$(cut -d' ' -f1 <<<"$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          IFS=. read -r major minor patch <<<"${last:-v0.0.0}"
-          major=${major#v}
-          case $KIND in
-            исправление) tag=v$major.$minor.$((patch + 1)) ;;
-            новое) tag=v$major.$((minor + 1)).0 ;;
-          esac
-          echo "${last:-none} → $tag" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          short=$(git rev-parse --short HEAD)
+          export_zip() {
+            local name=$1 target=$2 check=$3
+            shift 3
+            tools/export.sh "$@" "$label"
+            file="wormhole_vr_${label}${check}_${short}_${target}.zip"
+            [ -s "godot/build/$file" ] || { echo "missing clean export: $file"; exit 1; }
+            echo "$name=$file" >> "$GITHUB_OUTPUT"
+          }
+          export_zip frame steam_frame ""
+          export_zip frame_check steam_frame _check --check
+          export_zip linux pc_linux "" --pc-linux
+          export_zip linux_check pc_linux _check --check --pc-linux
+      # the tests run the project's files: what the export leaves out only an exported build shows.
+      # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
+      # its commit (main.gd) and runs 300 frames without a script or shader error
+      - name: The PC's Linux builds run
+        env:
+          LINUX: ${{ steps.export.outputs.linux }}
+          LINUX_CHECK: ${{ steps.export.outputs.linux_check }}
+        run: |
+          for z in "$LINUX" "$LINUX_CHECK"; do
+            d=$(mktemp -d)
+            unzip -q "godot/build/$z" -d "$d"
+            echo "$z:"
+            XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+              "$d/wormhole_vr.x86_64" --xr-mode off --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
+            grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
+            if grep -E "SCRIPT ERROR|SHADER ERROR" -A3 "$d/log"; then exit 1; fi
+          done
+      - id: frame
+        uses: actions/upload-artifact@v7
+        with:
+          path: godot/build/${{ steps.export.outputs.frame }}
+          archive: false
+          if-no-files-found: error
+      - id: frame_check
+        uses: actions/upload-artifact@v7
+        with:
+          path: godot/build/${{ steps.export.outputs.frame_check }}
+          archive: false
+          if-no-files-found: error
+      - id: linux
+        uses: actions/upload-artifact@v7
+        with:
+          path: godot/build/${{ steps.export.outputs.linux }}
+          archive: false
+          if-no-files-found: error
+      - id: linux_check
+        uses: actions/upload-artifact@v7
+        with:
+          path: godot/build/${{ steps.export.outputs.linux_check }}
+          archive: false
+          if-no-files-found: error
 
-  # on every push that builds the builds are gathered as for a release; published only for a version
+  # Rehearse on every full run. Only a version publishes to Releases.
   release:
     name: Релиз (публикация — только для версии)
-    needs: [changes, build, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo, version]
-    if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
+    needs: [changes, publish]
+    if: needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -376,26 +377,27 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: wormhole_vr_*
+          artifact-ids: ${{ needs.publish.outputs.frame_id }},${{ needs.publish.outputs.linux_id }}
+          merge-multiple: true
           path: dl
           skip-decompress: true
       - env:
-          FRAME: ${{ needs.build.outputs.frame }}
-          LINUX: ${{ needs.build.outputs.linux }}
+          FRAME: ${{ needs.publish.outputs.frame }}
+          LINUX: ${{ needs.publish.outputs.linux }}
         run: |
           mkdir out
+          # Keep stable release asset names across retries of the same version.
+          suffix="_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           for z in "$FRAME" "$LINUX"; do
-            f=$(find dl -type f -name "$z" | head -1)
-            [ -n "$f" ] || { echo "no $z among:"; find dl; exit 1; }
-            cp "$f" out/
+            mv "dl/$z" "out/${z/$suffix/}"
           done
-          unzip -o "out/$FRAME" wormhole_vr.arm64 -d out
+          unzip -o "out/${FRAME/$suffix/}" wormhole_vr.arm64 -d out
           ls -la out
-      - if: needs.version.outputs.tag != '' || github.event_name == 'release' || github.ref_type == 'tag'
+      - if: needs.changes.outputs.tag != '' || github.event_name == 'release' || github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NEW: ${{ needs.version.outputs.tag }}
+          NEW: ${{ needs.changes.outputs.tag }}
         run: |
           if [ -n "$NEW" ]; then
             gh release create "$NEW" --target "$GITHUB_SHA" --generate-notes --title "$NEW" out/*
@@ -405,24 +407,29 @@ jobs:
             gh release upload "$tag" out/* --clobber
           fi
 
-  # the run's verdict: changes passed, and every job above but unsafe and version passed, or, where
-  # changes found nothing to check, was skipped. A required check that is skipped counts on GitHub
-  # as passed, and every test is skipped when its image fails, so main's ruleset requires this one
-  # alone; here skipped is passed only by changes' word, cancelled never (this job runs even in a
-  # cancelled run).
+  # GitHub treats skipped required checks as passing. Only a docs-only change may
+  # skip publish (which requires every test) and the release rehearsal.
   all:
     name: Все проверки
-    needs: [changes, image, image-arm64, build, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo, release]
+    needs: [changes, publish, release]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          NEEDS: ${{ toJSON(needs) }}
+          CHANGES: ${{ needs.changes.result }}
+          FULL: ${{ needs.changes.outputs.full }}
+          ATTEMPT: ${{ needs.changes.outputs.attempt }}
+          PUBLISH: ${{ needs.publish.result }}
+          RELEASE: ${{ needs.release.result }}
         run: |
-          [ "$(jq -r '.changes.outputs.full' <<<"$NEEDS")" = false ] && ok='["success", "skipped"]' || ok='["success"]'
-          bad=$(jq -r --argjson ok "$ok" 'to_entries[]
-            | select(if .key == "changes" then .value.result != "success" else (.value.result | IN($ok[])) | not end)
-            | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          [ -z "$bad" ] || { echo "$bad"; exit 1; }
-          [ "$ok" = '["success"]' ] && echo "every check passed" || echo "nothing to check: only Markdown and docs/ differ from main"
+          [ "$CHANGES" = success ]
+          if [ "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::Часть проверок осталась от другой попытки. Выбери Re-run all jobs."
+            exit 1
+          fi
+          case "$FULL:$PUBLISH:$RELEASE" in
+            true:success:success) echo "every check passed" ;;
+            false:skipped:skipped) echo "nothing to check: only Markdown and docs/ differ from main" ;;
+            *) echo "full=$FULL publish=$PUBLISH release=$RELEASE"; exit 1 ;;
+          esac
