@@ -84,22 +84,73 @@ sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' tools/fr
 grep -q 'VRCMD=$DEVICE/vrcmd' tools/frame.sh
 mkdir -p "${LOG%/*}" "$DEVICE/.local/share/Steam/userdata/1/config"
 printf '\002appid\000\001\000\000\000"%s"' "$EXE" > "$DEVICE/.local/share/Steam/userdata/1/config/shortcuts.vdf"
+cat > bin/getent <<'EOF'
+#!/usr/bin/env bash
+[[ $* == 'hosts office.local' ]] && echo '192.0.2.1 office.local'
+EOF
+cat > bin/avahi-resolve <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == -4 && $2 == -n && ( $3 == frame.local || $3 == spare.local ) ]] || exit 1
+printf '%s\t192.0.2.2\n' "$3"
+EOF
 cat > bin/ssh <<'EOF'
 #!/usr/bin/env bash
-[ "${!#}" != true ] || exit 0
-while [ "$1" != bash ]; do shift; done
-export HOME=$DEVICE
-exec "$@"
-EOF
-cat > bin/scp <<'EOF'
-#!/usr/bin/env bash
 set -eu
-echo scp >> "$CALLS"
-dest=${!#}
-dest=$DEVICE/${dest##*:}
-cp "${*: -2:1}" "$dest"
-if [ -n "${BREAK_TRANSFER:-}" ]; then printf altered >> "$dest"; fi
+host=${WH_FRAME:-steamos@frame.local}
+name=${host#*@}
+port=22
+alias=
+case $name in
+	spare.local) port=2222 ;;
+	headset) name=frame.local; alias=my-frame ;;
+esac
+if [[ $1 == -G ]]; then
+	[[ ${!#} == "$host" ]]
+	printf 'hostname %s\nport %s\n' "$name" "$port"
+	if [[ -n $alias ]]; then echo "hostkeyalias $alias"; fi
+	exit 0
+fi
+declare -A options=()
+while [[ $1 == -o ]]; do options[${2%%=*}]=${2#*=}; shift 2; done
+[[ ${options[BatchMode]} == yes && ${options[StrictHostKeyChecking]} == yes && ${options[UpdateHostKeys]} == no ]]
+forward=
+if [[ $1 == -W ]]; then forward=$2; shift 2; fi
+if [[ $1 == -- ]]; then shift; fi
+dest=$1
+if [[ ${0##*/} == scp ]]; then dest=${2%%:*}; fi
+[[ $dest == "$host" ]]
+address=${options[HostName]:-$name}
+case $name in
+	frame.local|spare.local) [[ $address == 192.0.2.2 ]] ;;
+	*) [[ $address == "$name" ]] ;;
+esac
+# Trust only the original known_hosts entry, never the address from Avahi.
+key=${options[HostKeyAlias]:-${alias:-$address}}
+case $host in
+	spare.local) expected='[spare.local]:2222' ;;
+	headset) expected=my-frame ;;
+	*) expected=$name ;;
+esac
+if [[ $key != "$expected" || -n ${CHANGED_KEY:-} ]]; then
+	echo 'Host key verification failed.' >&2
+	exit 255
+fi
+if [[ ${0##*/} == scp ]]; then
+	echo scp >> "$CALLS"
+	dest=$DEVICE/${2##*:}
+	cp "$1" "$dest"
+	if [ -n "${BREAK_TRANSFER:-}" ]; then printf altered >> "$dest"; fi
+elif [[ -n $forward ]]; then
+	[[ $forward == 127.0.0.1:47653 ]]
+	if [[ -n ${NO_GAME:-} ]]; then echo 'channel 0: open failed: connect failed: Connection refused' >&2; exit 255; fi
+	cat
+elif [[ $2 != true ]]; then
+	shift
+	export HOME=$DEVICE
+	exec "$@"
+fi
 EOF
+ln bin/ssh bin/scp
 cat > bin/steam <<'EOF'
 #!/usr/bin/env bash
 echo steam >> "$CALLS"
@@ -122,6 +173,18 @@ reject() {
 	fi
 	if grep -Ex 'steam|vrcmd|pkill' calls; then echo "disturbed the wearer"; exit 1; fi
 }
+# System resolver, explicit address and Avahi (with and without an SSH user).
+echo last-line > "$LOG"
+for host in user@office.local user@192.0.2.3 steamos@frame.local spare.local headset; do
+	WH_FRAME=$host tools/frame.sh log 1 | grep -Fx last-line
+	WH_FRAME=$host tools/frame.sh mcp < "$LOG" | cmp - "$LOG"
+done
+reject "cannot resolve missing.local" env WH_FRAME=missing.local tools/frame.sh mcp
+reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh log
+reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh mcp
+reject "connect failed: Connection refused" env -u WH_FRAME NO_GAME=1 tools/frame.sh mcp
+echo "PASS Frame address, host key and MCP forwarding"
+
 # Even a clean, correctly named plain export has no local stereo evidence.
 dirty=godot/build/wormhole_vr_untracked_${rev}+_steam_frame.zip
 ln "$dirty" "${dirty/+_/_}"
@@ -265,7 +328,7 @@ reject "changed executable" env BREAK_TRANSFER=1 tools/frame.sh put "$offline"
 [ ! -e "$EXE" ]
 export EXPECTED=$rev+
 : > calls
-tools/frame.sh run "$offline"
+env -u WH_FRAME tools/frame.sh run "$offline"  # Avahi for the transfer and the remote command
 tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi

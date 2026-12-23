@@ -186,19 +186,31 @@ if grep -qsx 'ID=steamos' /etc/os-release; then
 	frame() { bash "$ROOT/tools/frame.sh" --here "$@"; }
 	copy() { cp "$1" "$HOME/$2"; }
 else
-	if [[ $HOST == *.local ]] && ! getent hosts "${HOST#*@}" >/dev/null; then
-		ip=$(avahi-resolve -4 -n "${HOST#*@}" 2>/dev/null | cut -f2) || true
-		[ -n "$ip" ] || { echo "the Frame (${HOST#*@}) is not on this network: is it on?" >&2; exit 2; }
-		HOST=${HOST%@*}@$ip
+	SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no)
+	# Ask OpenSSH for the destination after applying Host rules, without connecting
+	# or reading the MCP client's stdin. WH_FRAME can itself be an SSH nickname.
+	config=$(ssh -G -T "${SSH_OPTS[@]}" -- "$HOST" </dev/null)
+	name=$(sed -n 's/^hostname //p' <<< "$config")
+	if [[ $name == *.local ]] && ! getent hosts "$name" >/dev/null; then
+		if ! ip=$(avahi-resolve -4 -n "$name" | cut -sf2) || [[ ! $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+			echo "cannot resolve $name via the system resolver or Avahi" >&2
+			exit 2
+		fi
+		# Only the network address comes from Avahi. Keep the configured key
+		# alias, or the name OpenSSH would look up in known_hosts before substitution.
+		SSH_OPTS+=(-o "HostName=$ip")
+		if ! grep -q '^hostkeyalias ' <<< "$config"; then
+			port=$(sed -n 's/^port //p' <<< "$config")
+			[ "$port" = 22 ] || name="[$name]:$port"
+			SSH_OPTS+=(-o "HostKeyAlias=$name")
+		fi
 	fi
-	SSH=(ssh -o BatchMode=yes -o ConnectTimeout=5)
 	# The client launches this command as a stdio server. No shell or protocol translation
 	# on the Frame: the game (scene/mcp.gd) reads the same stream on its loopback interface.
-	[ "${1:-}" != mcp ] || exec "${SSH[@]}" -W 127.0.0.1:47653 "$HOST"
-	SSH+=("$HOST")
-	frame() { "${SSH[@]}" bash -s -- --here "$@" < "$ROOT/tools/frame.sh"; }
-	copy() { scp -q -o BatchMode=yes "$1" "$HOST:$2"; }
-	"${SSH[@]}" true 2>/dev/null || { echo "no SSH into $HOST by key: ssh-copy-id $HOST (once)"; exit 2; }
+	[ "${1:-}" != mcp ] || exec ssh "${SSH_OPTS[@]}" -W 127.0.0.1:47653 -- "$HOST"
+	frame() { ssh "${SSH_OPTS[@]}" -- "$HOST" bash -s -- --here "$@" < "$ROOT/tools/frame.sh"; }
+	copy() { scp "${SSH_OPTS[@]}" "$1" "$HOST:$2"; }
+	ssh "${SSH_OPTS[@]}" -- "$HOST" true
 fi
 
 put() (

@@ -88,7 +88,14 @@ tools/export.sh            # только экспорт. На самом Frame 
 
 При ручной установке распакуй проверенный ZIP на шлеме в `~/wormhole-vr/`. В первый раз добавь сборку в библиотеку командой `steamos-add-to-steam ~/wormhole-vr/wormhole_vr.arm64`. Логи на шлеме — в `~/.local/share/godot/app_userdata/Wormhole VR/logs`, каждый запуск отдельным файлом.
 
-С ПК на шлем по сети (SSH по ключу: один раз `ssh-copy-id steamos@frame.local`; другой адрес — `WH_FRAME`):
+Для команд с ПК, передачи сборки и [MCP](#разбор-сцены-через-mcp) нужен доступ по SSH к `steamos@frame.local`. При первом подключении сверь отпечаток ключа шлема и настрой вход по ключу через `ssh-copy-id steamos@frame.local`. Другой адрес или имя из конфигурации SSH задай через `WH_FRAME`, например `WH_FRAME=steamos@spare.local tools/frame.sh log`.
+
+Если система не находит имя `.local`, `tools/frame.sh` берёт IP у Avahi и проверяет ключ по исходному имени с учётом порта и `HostKeyAlias`. Если в `WH_FRAME` указан IP, SSH по умолчанию ищет ключ для этого IP. Скрипт сам не добавляет и не заменяет доверенные ключи.
+
+- `cannot resolve` означает, что адрес получить не удалось.
+- `Host key verification failed` означает, что ключ шлема неизвестен или изменился. Сверь отпечаток на самом устройстве.
+- При `Permission denied (publickey)` проверь имя пользователя и его ключ для входа.
+- Если при `tools/frame.sh mcp` видишь `open failed: connect failed: Connection refused`, SSH уже подключился, но на шлеме нет слушающего сервера игры. Проверь, что запущена обычная сборка OpenXR.
 
 ```
 tools/frame.sh put <ZIP | коммит | ветка>   # установить проверенный локальный ZIP или скачать из CI
@@ -143,7 +150,7 @@ tools/export.sh --pc-linux   # godot/build/wormhole_vr_<ветка>_<комми�
 
 ```
 tools/test_stereo.sh    # стерео: каждый глаз против того, что рисует сам Godot, а в кривой зоне — против лучей, посчитанных независимо
-tools/test_export.sh    # оба пресета Frame, локальный и CI-пути, установка и повторный запуск с имитацией шлема
+tools/test_export.sh    # оба пресета Frame, подключение по SSH и MCP, установка и повторный запуск с имитацией шлема
 tools/test.sh           # тесты в Godot, godot/tests/*_test.gd
 tools/test_openxr.sh    # приложение через OpenXR
 python3 ref/test_gpu.py # геометрия шейдеров против эталона во float64
