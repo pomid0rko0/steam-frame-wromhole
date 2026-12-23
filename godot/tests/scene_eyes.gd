@@ -5,12 +5,14 @@ extends SceneTree
 ## and the other eye's. Run by tools/test_stereo.sh.
 const U := preload("res://tests/util.gd")
 const Eyes := preload("res://scene/eyes.gd")
+const FRAMES := [12, 45]
 var eyes := Eyes.new()
 var hmd
 var main: Main
 var count := 0
-var expected := []
-var shots := 0
+var expected := {}
+var shots := {}
+var deadline_ms := 0
 
 
 func _initialize() -> void:
@@ -27,27 +29,39 @@ func _process(_delta: float) -> bool:
 		main.menu.visible = false
 	if count == 11:
 		U.check("capture ready before first use, no readback", eyes._pipe.is_valid() and not eyes._buffer.is_valid() and not eyes.enabled)
-	if count in [12, 45]:
-		main.foveation.set_level(0 if count == 12 else 4)
-		eyes.request(0, _check)
-	if count in [13, 46]:
+	if count in FRAMES:
+		main.foveation.set_level(0 if count == FRAMES[0] else 4)
+		eyes.request(0, _captured.bind(count))
+		# --fixed-fps can simulate many frames before the PNG worker runs.
+		# Allow real time for the response, as in scene/mcp.gd's capture timeout.
+		deadline_ms = Time.get_ticks_msec() + 10_000
+	var frame := count - 1
+	if frame in FRAMES:
 		U.check("ordinary draws do not split the render pass", not eyes.enabled)
-		expected.clear()
+		expected[frame] = []
 		for i in 2:
 			var img := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), i)
 			img.convert(Image.FORMAT_RGB8)
-			expected.append(img)
+			expected[frame].append(img)
 		hmd.head.basis = Basis(Vector3.UP, -0.5)
-	if count > 110 or shots == 2:
-		U.check("two snapshots arrived", shots == 2)
+	# Compare only after both reference draws. The first reply can arrive
+	# after the pose change, so match by request frame, never by arrival order.
+	if frame >= FRAMES[-1] and (shots.size() == FRAMES.size() or Time.get_ticks_msec() >= deadline_ms):
+		for f: int in FRAMES:
+			if U.check("snapshot of frame %d arrived" % f, shots.has(f)):
+				_check(shots[f].pair, shots[f].error, expected[f], f)
 		eyes.release()
 		U.finish(self, hmd)
 		return true
 	return false
 
 
-func _check(pair: Array, error: String) -> void:
-	shots += 1
+func _captured(pair: Array, error: String, frame: int) -> void:
+	if U.check("one response for frame %d" % frame, not shots.has(frame)):
+		shots[frame] = {"pair": pair, "error": error}
+
+
+func _check(pair: Array, error: String, reference: Array, frame: int) -> void:
 	if not U.check("both eyes returned", pair.size() == 2 and error == "", error):
 		return
 	for i in 2:
@@ -59,7 +73,7 @@ func _check(pair: Array, error: String) -> void:
 		# The viewport and the capture shader round sRGB to eight bits independently.
 		# A mean can hide a bad pixel or reject a correct frame when many values
 		# round to adjacent codes. Allow one step in each channel at every pixel.
-		var own: Dictionary = expected[i].compute_image_metrics(got, false)
-		var other: float = expected[1 - i].compute_image_metrics(got, false).mean
-		U.check("eye %d: the correct layer and frame" % i, own.max <= 1 and other > own.mean * 4.0,
+		var own: Dictionary = reference[i].compute_image_metrics(got, false)
+		var other: float = reference[1 - i].compute_image_metrics(got, false).mean
+		U.check("eye %d: the correct layer and frame %d" % [i, frame], own.max <= 1 and other > own.mean * 4.0,
 				"max %d/255, mean %f other %f" % [own.max, own.mean, other])
