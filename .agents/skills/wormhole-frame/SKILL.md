@@ -12,11 +12,9 @@ and benchmarks undisturbed.
 
 ## Connect and deliver
 
-The PC normally connects by SSH key to `steamos@frame.local`. `WH_FRAME` overrides the
-destination. Distinguish name resolution failure, host key mismatch, authentication failure
-and an unavailable game. The Avahi fallback in `tools/frame.sh` can replace the name
-with an IP address. If that loses the saved key association, check the original host
-name with SSH's `HostKeyAlias`. Keep strict host verification.
+Use [the SSH destination and diagnostics](../../../README.md#установка-на-frame)
+for commands, transfers and MCP. Keep strict host verification. Never replace a
+trusted key automatically or switch to an IP to bypass a name's key check.
 
 Follow [tests and builds](../wormhole-tests/SKILL.md) for export and verification.
 Attach the ZIP in cloud sessions. Link the CI run for a pushed commit. Identify the
