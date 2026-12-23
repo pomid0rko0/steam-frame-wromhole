@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Godot tests, godot/tests/<name>_test.gd, each with the flags its header gives (its line
-# "##   godot <flags> -s res://tests/<name>_test.gd"), JOBS at a time (default: one per core; on the
+# "##   godot <flags> -s res://tests/<name>_test.gd"), up to JOBS at a time (default: one per core; on the
 # Frame tools/box.sh sets it), each with its own X display and user data, but Godot's shader cache
 # shared (env.sh, shaders_in); then a line per test, with what failed.
 #   tools/test.sh                  all of them
@@ -28,18 +28,23 @@ names=("$@")
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
+# length checks the worst frame's script time against a real-time budget. Run it
+# alone before another Godot can compete for the CPU, and reuse its shader cache.
+serial=()
+parallel=()
 for t in "${names[@]}"; do
 	f=tests/${t}_test.gd
 	[ -f "$f" ] || { echo "no godot/$f"; exit 2; }
 	line=$(grep -m1 -E "^##\s+godot .*-s res://$f" "$f") || { echo "godot/$f: no run line in its header"; exit 2; }
 	flags=${line#*godot }
 	flags=${flags%%-s res://*}
+	if [ "$t" = length ]; then serial+=("$t"); else parallel+=("$t"); fi
 	flags_of[$t]=${flags//--path . /}
 done
 OUT=${OUT:-$(mktemp -d "$OUTS/tests.XXXXXX")}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 JOBS=${JOBS:-$(nproc)}
 i=0
-for t in "${names[@]}"; do
+for t in "${serial[@]}" "${parallel[@]}"; do
 	f=tests/${t}_test.gd
 	flags=${flags_of[$t]}
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
@@ -55,6 +60,7 @@ for t in "${names[@]}"; do
 		free_display $d
 		[ $code != 0 ] || shaders_out "$DATA/shaders" "$XDG_DATA_HOME"
 	) &
+	if (( i <= ${#serial[@]} )); then wait; fi
 done
 wait
 failed=0
