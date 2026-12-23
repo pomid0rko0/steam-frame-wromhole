@@ -1,0 +1,153 @@
+class_name SteamFrames
+extends RefCounted
+## The compositor's observations for a tour. Only on the Frame, in a background
+## OpenVR client. A failed or ambiguous recording is never a zero.
+
+const LIB := "/opt/steamvr/bin/linuxarm64/libopenvr_api.so"
+const READER := "res://steam_frames.py"
+const BATCH := 32    # steam_frames.py reads one history of 128 for each packet
+
+var tally := BenchReport.Tally.new()
+var skipped := 0     # submissions with no present
+var extra := 0       # additional presents of the same submission
+var dropped := 0     # previous image scanned out again without a new present
+var shifted := 0     # presentation on a different vsync, not necessarily a repeat
+var reason := "no SteamVR compositor history on this runtime"
+var _client := {}
+var _packet := PackedInt64Array()
+var _reply := PackedByteArray()
+var _draws := 0
+var _places: Array[Array] = []     # measured draws only
+var _after_rest := true
+
+
+func start(xr: OpenXRInterface) -> void:
+	if not xr or not str(xr.get_system_info().get("XRRuntimeName", "")).begins_with("SteamVR"):
+		return
+	if not FileAccess.file_exists(LIB) or not FileAccess.file_exists("/usr/bin/python3"):
+		return
+	var code := FileAccess.get_file_as_string(READER)
+	if code.is_empty():
+		return
+	_client = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "LD_LIBRARY_PATH=" + LIB.get_base_dir(),
+			"/usr/bin/python3", "-IS", "-c", code, LIB, str(OS.get_process_id())], false)
+	reason = "SteamVR reader did not return a complete record"
+	print("steam: recording presentations for PID ", OS.get_process_id())
+
+
+## Called for the draw just completed, before Bench moves to the next pose.
+func drawn(us: int, measured: bool, hz: int, step: int, t: float, pose: Array) -> void:
+	if _client.is_empty():
+		return
+	if us <= 0 or hz <= 0:
+		_fail("missing render time or refresh rate")
+		return
+	if measured:
+		_places.append([_after_rest, hz, step, t, pose])
+	_after_rest = not measured
+	_draws += 1
+	_packet.append(us if measured else -us)
+	if _packet.size() == BATCH:
+		_send()
+
+
+func finish() -> bool:
+	if _client.is_empty():
+		return false
+	_packet.append(0)      # end even after a full batch
+	_packet.resize(BATCH)
+	_send()
+	return not _client.is_empty()
+
+
+func _send() -> void:
+	var pipe: FileAccess = _client.stdio
+	if not OS.is_process_running(_client.pid):
+		poll(true)
+		return
+	if not pipe.store_buffer(_packet.to_byte_array()):
+		_fail("SteamVR reader unavailable")
+	_packet.clear()
+
+
+func _fail(why: String) -> void:
+	reason = why
+	_client.clear()
+
+
+func poll(timeout: bool) -> bool:
+	var pipe: FileAccess = _client.stdio
+	var n := pipe.get_length()
+	if n:
+		_reply.append_array(pipe.get_buffer(n))
+		if _reply[-1] == 10:
+			for line in _reply.get_string_from_utf8().split("\n"):
+				if line.begins_with("steam_frames "):
+					var result: Variant = JSON.parse_string(line.trim_prefix("steam_frames "))
+					if result is Dictionary:
+						accept(result)
+					_client.clear()
+					return true
+	if timeout or not OS.is_process_running(_client.pid):
+		var err: FileAccess = _client.stderr
+		var why := err.get_buffer(err.get_length()).get_string_from_utf8().strip_edges() if err.get_length() else ""
+		_fail("SteamVR reader timed out or exited " + why.left(300))
+		return true
+	return false
+
+
+## A plain record is one present. Only exceptions cross the pipe. A skipped
+## submission adds no new image. A rescan of the previous image precedes
+## this presentation; extra presents of this same image follow it.
+func accept(result: Dictionary) -> void:
+	if "error" in result:
+		_fail(result.error)
+		return
+	if result.draws != _draws or result.measured != _places.size() or _places.is_empty():
+		_fail("different numbers of measured frames")
+		return
+	print("steam: first frame %d, %d draws with recovery, %d measured" % [result.first, _draws, _places.size()])
+	var e := 0
+	for i in _places.size():
+		var p := _places[i]
+		if p[0]:
+			tally.interrupt()
+		if e == result.events.size() or result.events[e][0] != i:
+			tally.fresh()
+			continue
+		var event: Array = result.events[e]
+		e += 1
+		var shows := int(event[2])
+		var scans := int(event[3])
+		var other := int(event[4])
+		print("steam: sample %d, frame %d, step %d at %.3f s, presents %d, dropped %d, other vsync %d"
+				% [i, event[1], p[2], p[3], shows, scans, other])
+		dropped += scans
+		shifted += other
+		if scans > 0:
+			tally.repeat_slots(scans, p[1], p[2], p[3], p[4])
+		if shows == 0:
+			skipped += 1
+		else:
+			tally.fresh()
+			if shows > 1:
+				extra += shows - 1
+				tally.repeat_slots(shows - 1, p[1], p[2], p[3], p[4])
+	if e != result.events.size() or tally.refreshes == 0:
+		_fail("invalid presentation history")
+		return
+	reason = ""
+
+
+func summary(for_menu: bool) -> String:
+	if reason != "":
+		return "SteamVR · показ неизвестен" if for_menu else "presentation unknown: " + reason
+	if for_menu:
+		var s := "Показ SteamVR · без нового кадра %d из %d" % [extra + dropped, tally.refreshes]
+		if skipped:
+			s += " · кадров не показано %d" % skipped
+		if shifted:
+			s += " · на другом такте %d" % shifted
+		return s
+	return "%s, extra presents %d, rescans %d, not presented %d, other vsync %d" \
+			% [tally.counts(false), extra, dropped, skipped, shifted]

@@ -70,7 +70,7 @@ func _initialize() -> void:
 				and b.summary.contains("144 Гц, 2160×2160 на глаз") and b.summary.contains("пропусков %d из 144" % misses)
 				and b.summary.contains("шаге 1") == (misses == 1), b.summary)
 		if misses == 1:
-			var w := b.report.total.worst
+			var w := b.report.total.peak_at
 			U.check("pose at the miss, not at the end of the sweep", w and is_equal_approx(w.pose[1], 142.5)
 					and b.summary.contains("мир B") and b.report.total.gap == 1 and b.report.total.longest == 1)
 
@@ -87,8 +87,8 @@ func _initialize() -> void:
 	U.check("adjacent steps count the boundary once, recovery excluded", all.frames == 6 and all.refreshes == 13
 			and b.report.steps.size() == 3 and b.report.measured_target(), b.summary)
 	U.check("empty refreshes and runs of late frames are different", all.gap == 4 and all.longest == 3
-			and all.worst.step == 2 and all.worst.missed() == 5 and all.worst.refreshes == 7
-			and all.longest_at == 0.5 and all.gap_at == 1.5 and b.summary.contains("пропусков подряд — 4")
+			and all.peak == 6 and all.peak_at.step == 1 and all.peak_end.step == 2
+			and all.longest_at.time == 0.5 and all.gap_at.time == 1.5 and b.summary.contains("пропусков подряд — 4")
 			and b.summary.contains("кадров подряд — 3"))
 
 	_start()
@@ -99,8 +99,29 @@ func _initialize() -> void:
 	_tick(2, 0.1)
 	all = b.report.total
 	U.check("one short tail does not displace many earlier misses", all.gap == 1 and all.longest == 34
-			and all.worst.missed() == 34 and all.worst.refreshes == 69, b.summary)
+			and all.peak == 35 and all.peak_at.time == 0.0, b.summary)
 
+	# One burst of eight across a log boundary beats a later one of five.
+	# In a separate place the single largest gap spans six refreshes.
+	var r := BenchReport.new(144)
+	r.observe(144.0, EYE)
+	for i in 5:
+		if i in [0, 3, 4]:
+			r.start_step(i == 4)
+		var before: int = [136, 0, 0, 66, 0][i]
+		var delayed: int = [4, 4, 0, 5, 1][i]
+		var slots := 0
+		while slots < 144:
+			var late := slots >= before and slots < before + 2 * delayed
+			var span := (7 if i == 4 else 2) if late else 1
+			r.frame(span, 1.0, i + slots / 144.0, [float(i), 0.0, 0.0, 0.0])
+			slots += span
+		r.end_window()
+	all = r.total
+	U.check("a burst split by the log wins, and the longest gap keeps its own location",
+			all.peak == 8 and all.peak_at.pose[0] == 0.0 and all.peak_end.pose[0] == 1.0
+			and all.longest == 8 and all.longest_at.step == 1 and all.gap == 6 and all.gap_at.step == 3
+			and r.steps[1].peak == 5 and b._delays(all, true).contains("шаг 3"))
 	_start()
 	b._process(1.0)
 	U.check("no predictions cannot pass as zero missed", not b.report.measured_target() and b.summary.contains("нет данных")

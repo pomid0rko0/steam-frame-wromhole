@@ -146,7 +146,7 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
-var phase := ""                 # rate, prepare, segments, tour, angles
+var phase := ""                 # rate, prepare, segments, tour, presentations, angles
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
@@ -192,6 +192,7 @@ var part_results: Array = []    # the same by part: per place, per variant, per 
 var zone_results: Array = []    # the zone's passes': per place, per variant, per segment {pass: median}
 var _zone_counts: Array[Vector2i] = []   # per place: the balls and cubes in the zone with the cube there
 var tour: Array[Step] = []      # the tour's steps (_make_tour)
+var steam := SteamFrames.new()
 var report: BenchReport          # new for each requested rate
 var meter := RateMeter.new()    # fed by main.rate each frame
 var counting := false
@@ -474,6 +475,8 @@ func _enter(p: String) -> void:
 	elif p == "prepare":
 		_prepare()
 	elif p == "tour":
+		steam = SteamFrames.new()
+		steam.start(main.rate.xr)
 		throat_fixed = true
 		throat = true
 		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, gpu ms, cpu ms render, cpu ms process, the frame before on the main thread: ms from main's start to drawn, main's script ms, ms waiting after, ms of the first drawing (FrameRate.before_ms)"
@@ -505,7 +508,11 @@ func _process(delta: float) -> void:
 		"segments":
 			_segment()
 		"tour":
+			steam.drawn(main.rate.drawn_us, counting, roundi(main.rate.rate), step + 1, tour_t, pose)
 			_tour(delta)
+		"presentations":
+			if steam.poll(phase_t >= RATE_WAIT):
+				_toured()
 		"angles":
 			if angles.advance(self, delta):
 				angles = null
@@ -803,29 +810,58 @@ func _tour(delta: float) -> void:
 		_tour_pose(s, t)
 		return
 	var r := report.steps[step]
-	print("tour: %s: %s%s" % [s.what, r.counts(false), _worst_window(r.worst)])
+	print("tour: %s: %s%s" % [s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
+	elif steam.finish():
+		counting = false
+		phase = "presentations"
+		phase_t = 0.0
+		_put_place(PLACES[0])
+		_show("замер: жду данные SteamVR, глаза закрыты")
 	else:
 		_toured()
 
 
-func _worst_window(w: BenchReport.SampleWindow) -> String:
-	if not w:
+func _location(m: BenchReport.Miss, for_menu: bool) -> String:
+	var p := m.pose
+	if for_menu:
+		return "на шаге %d, %s" % [m.step, _ru(p[0], p[1], p[2])]
+	return "in step %d at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
+			% [m.step, m.time, _name(p[0]), p[1], p[2], p[3]]
+
+
+func _delays(r: BenchReport.Tally, for_menu: bool) -> String:
+	if not r.peak_at:
 		return ""
-	return ", worst window %d of %d in step %d, largest gap there at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
-			% [w.missed(), w.refreshes, w.step, w.time, _name(w.pose[0]), w.pose[1], w.pose[2], w.pose[3]]
+	if not for_menu:
+		return ", peak %d within 1 s from %s to step %d at %.3f s, max consecutive misses %d %s, max consecutive late frames %d from %s" \
+				% [r.peak, _location(r.peak_at, false), r.peak_end.step, r.peak_end.time,
+				r.gap, _location(r.gap_at, false), r.longest, _location(r.longest_at, false)]
+	if r.refreshes - r.frames == 1:
+		return " · " + _location(r.peak_at, true)
+	var s := " · до %d за 1 с %s" % [r.peak, _location(r.peak_at, true)]
+	s += " · максимум пропусков подряд — %d" % r.gap
+	if r.gap_at != r.peak_at:
+		s += " (шаг %d, %.2f с)" % [r.gap_at.step, r.gap_at.time]
+	s += ", опоздавших кадров подряд — %d" % r.longest
+	if r.longest_at != r.peak_at:
+		s += " (шаг %d, %.2f с)" % [r.longest_at.step, r.longest_at.time]
+	return s
 
 
 func _toured() -> void:
 	var total := report.total
-	var w := total.worst
-	var line := "Облёт по оценке OpenXR · %s · %s" % [report.conditions(true), total.counts(true)]
-	if w:
-		line += " · хуже всего на шаге %d, %s" % [w.step, _ru(w.pose[0], w.pose[1], w.pose[2])]
-	print("tour: done, OpenXR predictions, compositor presentation unknown, %s: %s%s" \
-			% [report.conditions(false), total.counts(false), _worst_window(w)])
-	_finish(line)
+	var shown := steam.summary(true)
+	var log_line := steam.summary(false)
+	if steam.reason == "":
+		shown += _delays(steam.tally, true)
+		log_line += _delays(steam.tally, false)
+	print("steam: done, ", log_line)
+	print("tour: done, OpenXR predictions, %s: %s%s" \
+			% [report.conditions(false), total.counts(false), _delays(total, false)])
+	_finish("Облёт · %s\n%s\nПо оценке OpenXR · %s%s" % [
+			report.conditions(true), shown, total.counts(true), _delays(total, true)])
 
 
 ## A pose in words for the menu.

@@ -1,12 +1,13 @@
 class_name BenchReport
 extends RefCounted
-## Conditions of one benchmark phase. Only the tour counts missed refreshes.
-## Its intervals come from OpenXR's predictions (rate_meter.gd). They tell us
-## nothing about which images the compositor actually put on screen.
+## Conditions of one phase and the tour's OpenXR predictions (rate_meter.gd).
+## SteamFrames counts SteamVR's own presentations separately using the same
+## display slots. A prediction alone cannot establish what was presented.
 
 var requested: int
 var timed_out := false
 var incomplete := false
+var _rate := 0
 var modes: Array[Vector3i] = []    # measured Hz, width and height rendered per eye
 var steps: Array[Tally] = []
 var total := Tally.new()
@@ -25,6 +26,7 @@ func observe(hz: float, eye: Vector2i) -> void:
 		return
 	# The Frame's modes are whole Hz. Use the same half-Hz boundary as the switch.
 	var mode := Vector3i(roundi(hz), eye.x, eye.y)
+	_rate = mode.x
 	if not modes.has(mode):
 		modes.append(mode)
 
@@ -53,52 +55,50 @@ func conditions(menu: bool) -> String:
 func start_step(recover: bool) -> void:
 	steps.append(Tally.new())
 	if recover:
-		total.run = 0     # unmeasured recovery separates two runs of late frames
+		total.interrupt()
 
 
 func missing() -> void:
 	incomplete = true
-	total.run = 0
-	steps.back().run = 0
+	total.interrupt()
+	steps.back().interrupt()
 
 
 func frame(span: int, gpu_ms: float, time: float, pose: Array) -> void:
-	total.frame(span, time)
-	steps.back().frame(span, time)
+	total.frame(span, _rate, steps.size(), time, pose)
+	steps.back().frame(span, _rate, steps.size(), time, pose)
 	window.frames += 1
 	window.refreshes += span
 	window.gpu += gpu_ms
 	window.gpu_max = maxf(window.gpu_max, gpu_ms)
-	if span - 1 > window.gap:
-		window.gap = span - 1
-		window.step = steps.size()
-		window.time = time
-		window.pose = pose     # the same pose as the tf line, replaced on the next frame
 
 
 func end_window() -> void:
 	if window.frames == 0:
 		missing()
-	steps.back().consider(window)
-	total.consider(window)
 	window = SampleWindow.new()
 
 
-## Close at the first frame past a second or the end of the step. Locate the largest gap
-## in this window at its actual sample, not the pose at the end of the second.
+## Keep the log's fixed GPU windows independent from the search for hitches.
 class SampleWindow:
 	var elapsed := 0.0
 	var frames := 0
 	var refreshes := 0
 	var gpu := 0.0
 	var gpu_max := 0.0
-	var gap := 0
-	var step := 0
-	var time := 0.0
+
+
+class Miss:
+	var slot: int
+	var step: int
+	var time: float
 	var pose: Array
 
-	func missed() -> int:
-		return refreshes - frames
+	func _init(i: int, n: int, t: float, p: Array) -> void:
+		slot = i
+		step = n
+		time = t
+		pose = p     # the same pose as the tf line, replaced on the next frame
 
 
 ## Per step and over the tour. At half rate each frame misses one refresh:
@@ -107,46 +107,70 @@ class Tally:
 	var frames := 0
 	var refreshes := 0
 	var gap := 0
-	var gap_at := 0.0
-	var run := 0
-	var run_start := 0.0
+	var gap_at: Miss
 	var longest := 0
-	var longest_at := 0.0
-	var worst: SampleWindow
+	var longest_at: Miss
+	var peak := 0
+	var peak_at: Miss
+	var peak_end: Miss
+	var _run := 0
+	var _start: Miss
+	var _gap := 0
+	var _first: Miss
+	var _hz := 0
+	var _recent: Array[Miss] = []
 
-	func frame(span: int, time: float) -> void:
+	func interrupt() -> void:
+		_run = 0
+		_gap = 0
+		_recent.clear()
+
+	func frame(span: int, hz: int, step: int, time: float, pose: Array) -> void:
+		if span > 1:
+			repeat_slots(span - 1, hz, step, time, pose)
+		fresh()
+
+	func fresh() -> void:
 		frames += 1
-		refreshes += span
-		if span == 1:
-			run = 0
-			return
-		if span - 1 > gap:
-			gap = span - 1
-			gap_at = time
-		if run == 0:
-			run_start = time
-		run += 1
-		if run > longest:
-			longest = run
-			longest_at = run_start
+		refreshes += 1
+		if _gap == 0:
+			_run = 0
+		_gap = 0
 
-	func consider(w: SampleWindow) -> void:
-		# A short tail with one miss must not outrank a second with many.
-		if w.missed() > 0 and (not worst or w.missed() > worst.missed() \
-				or (w.missed() == worst.missed() and w.gap > worst.gap)):
-			worst = w
+	func repeat_slots(n: int, hz: int, step: int, time: float, pose: Array) -> void:
+		if _hz != hz:
+			_hz = hz
+			_recent.clear()   # one second has a different number of slots now
+		# A maximum can first occur only at a miss. Count the last Hz slots
+		# ending there, even across a log line or two adjacent sweeps. A gap
+		# straddling the left edge contributes only its slots inside the second.
+		for i in n:
+			var m := Miss.new(refreshes, step, time, pose)
+			refreshes += 1
+			if _gap == 0:
+				_first = m
+				if _run == 0:
+					_start = m
+				_run += 1
+				if _run > longest:
+					longest = _run
+					longest_at = _start
+			_gap += 1
+			if _gap > gap:
+				gap = _gap
+				gap_at = _first
+			while not _recent.is_empty() and _recent[0].slot <= m.slot - hz:
+				_recent.pop_front()
+			_recent.append(m)
+			if _recent.size() > peak:
+				peak = _recent.size()
+				peak_at = _recent[0]
+				peak_end = m
 
 	func counts(menu: bool) -> String:
 		if refreshes == 0:
 			return "нет данных о кадрах" if menu else "no frame timing"
 		var missed := refreshes - frames
 		if menu:
-			var text := "пропусков %d из %d" % [missed, refreshes]
-			if missed > 1:
-				text += " · максимум пропусков подряд — %d, опоздавших кадров подряд — %d" % [gap, longest]
-			return text
-		var text := "%d of %d refreshes without a new frame (%.3f%%)" % [missed, refreshes, 100.0 * missed / refreshes]
-		if missed > 0:
-			text += ", max consecutive misses %d at %.3f s, max consecutive late frames %d from %.3f s" \
-					% [gap, gap_at, longest, longest_at]
-		return text
+			return "пропусков %d из %d" % [missed, refreshes]
+		return "%d of %d refreshes without a new frame (%.3f%%)" % [missed, refreshes, 100.0 * missed / refreshes]

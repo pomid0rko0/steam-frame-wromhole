@@ -219,7 +219,8 @@ func _process(_delta: float) -> bool:
 		U.check("speed check: neither requested rate was reached, both measurements kept at the actual mode",
 				b.report.timed_out and not b.report.measured_target() and p.bench_text.count(actual) == 2
 				and p.bench_text.contains("144 Гц при 2160×2160 не проверен")
-				and p.bench_text.contains("72 Гц при 2160×2160 не проверен") and p.bench_text.contains("фовеация"), p.bench_text)
+				and p.bench_text.contains("72 Гц при 2160×2160 не проверен") and p.bench_text.contains("фовеация")
+				and p.bench_text.contains("SteamVR · показ неизвестен"), p.bench_text)
 		var total := b.report.total
 		U.check("speed check: the menu reports predicted misses including zero",
 				p.bench_text.contains("оценке OpenXR") and p.bench_text.contains("пропусков %d из %d"
