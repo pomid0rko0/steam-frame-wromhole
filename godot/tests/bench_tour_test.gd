@@ -1,0 +1,157 @@
+extends SceneTree
+## Drive the real tour with synthetic OpenXR predictions. The GPU and poses
+## are exercised in openxr_smoke.gd. Here the exact misses are known.
+##   godot --headless --xr-mode off --path . -s res://tests/bench_tour_test.gd
+
+const U := preload("res://tests/util.gd")
+const EYE := Vector2i(2160, 2160)
+const PERIOD := 6_944_444    # ns at 144 Hz
+
+var b := Probe.new()
+var stamp := 1_000_000_000
+
+
+class Probe extends Bench:
+	var summary := ""
+
+	func _headset() -> bool:
+		return true
+
+	func _put(_where: Variant, _yaw: float, _pitch: float, _roll := 0.0) -> void:
+		pass
+
+	func _put_place(_place: Array) -> void:
+		pass
+
+	func _show(_text: String) -> void:
+		pass
+
+	func _finish(line: String) -> void:
+		summary = line
+		running = false
+		counting = false
+
+
+func _start(recoveries := [false], hz := 144) -> void:
+	b.tour.clear()
+	for recover: bool in recoveries:
+		b.tour.append(b._st(Bench.UNDER_B, Bench.UNDER_B, 180.0, 0.0, 30.0, 1.0, "B", recover))
+	b.main.xr_view.size = EYE
+	b.main.rate.rate = hz
+	stamp += roundi(1e9 / hz)
+	b.frame_timing(stamp, roundi(1e9 / hz), hz)
+	b.summary = ""
+	b.running = true
+	b._rate(Bench.TOUR_RATE, "tour")
+
+
+func _tick(refreshes: int, delta: float, period := PERIOD, hz := 144) -> void:
+	stamp += refreshes * roundi(1e9 / hz)
+	b.frame_timing(stamp, period, hz)
+	b._process(delta)
+
+
+func _initialize() -> void:
+	b.main = Main.new()
+	b.main.toys.enabled = false
+	b.main.rate = FrameRate.new()
+	b.main.rate.target = root
+	b.main.xr_view = SubViewport.new()
+	b.main.foveation = Foveation.new()
+
+	# One miss at 144 Hz is below the live indicator's tolerance.
+	for misses in [0, 1]:
+		_start()
+		var count: int = 144 - misses
+		for i in count:
+			var span := 2 if i == 30 and misses == 1 else 1
+			_tick(span, span / 144.0 if i + 1 < count else 1.0 - b.phase_t)
+		U.check("exact count including a single miss", b.report.measured_target()
+				and b.summary.contains("144 Гц, 2160×2160 на глаз") and b.summary.contains("пропусков %d из 144" % misses)
+				and b.summary.contains("шаге 1") == (misses == 1), b.summary)
+		if misses == 1:
+			var w := b.report.total.worst
+			U.check("pose at the miss, not at the end of the sweep", w and is_equal_approx(w.pose[1], 142.5)
+					and b.summary.contains("мир B") and b.report.total.gap == 1 and b.report.total.longest == 1)
+
+	_start([false, false, true])
+	_tick(1, 0.5)
+	_tick(2, 0.5, 2 * PERIOD)    # half pacing at the end of step 1
+	_tick(2, 0.5, 2 * PERIOD)    # still late on the first frame of step 2
+	b.frame_timing(stamp, PERIOD, 144)    # duplicate prediction
+	_tick(5, 0.5)
+	_tick(7, Bench.TOUR_RECOVER)          # unmeasured
+	_tick(2, 0.5)
+	_tick(1, 0.5)
+	var all := b.report.total
+	U.check("adjacent steps count the boundary once, recovery excluded", all.frames == 6 and all.refreshes == 13
+			and b.report.steps.size() == 3 and b.report.measured_target(), b.summary)
+	U.check("empty refreshes and runs of late frames are different", all.gap == 4 and all.longest == 3
+			and all.worst.step == 2 and all.worst.missed() == 5 and all.worst.refreshes == 7
+			and all.longest_at == 0.5 and all.gap_at == 1.5 and b.summary.contains("пропусков подряд — 4")
+			and b.summary.contains("кадров подряд — 3"))
+
+	_start()
+	b.tour[0].secs = 1.1
+	for i in 34:
+		_tick(2, 1.0 / 64.0, 2 * PERIOD)
+	_tick(1, 0.5)
+	_tick(2, 0.1)
+	all = b.report.total
+	U.check("one short tail does not displace many earlier misses", all.gap == 1 and all.longest == 34
+			and all.worst.missed() == 34 and all.worst.refreshes == 69, b.summary)
+
+	_start()
+	b._process(1.0)
+	U.check("no predictions cannot pass as zero missed", not b.report.measured_target() and b.summary.contains("нет данных")
+			and not b.summary.contains("пропусков 0"), b.summary)
+
+	_start()
+	_tick(2, 0.25)
+	b.frame_timing(0, 0, 0.0)
+	_tick(20, 0.25)
+	_tick(2, 0.5)
+	U.check("a break in timing interrupts the run and does not invent misses", not b.report.measured_target()
+			and b.report.total.longest == 1 and b.summary.contains("пропусков 2 из 4") and b.summary.contains("неполные данные"), b.summary)
+
+	_start([false], 72)
+	b._process(Bench.RATE_WAIT)
+	_tick(1, 1.0, 13_888_889, 72)
+	U.check("switch timeout keeps diagnostic counts without confirming 144 Hz", b.report.timed_out
+			and not b.report.measured_target() and b.summary.contains("72 Гц, 2160×2160") and b.summary.contains("не проверен")
+			and b.summary.contains("пропусков 0 из 1"), b.summary)
+
+	_start([false], 72)
+	b._process(0.5 * Bench.RATE_WAIT)
+	b.main.rate.rate = 144.0
+	b._process(0.1)
+	_tick(1, 1.0)
+	U.check("the wait at 72 Hz stays outside a successful tour", b.report.measured_target()
+			and b.report.total.refreshes == 1 and not b.summary.contains("72 Гц"), b.summary)
+
+	_start()
+	b.main.xr_view.size = Vector2i(2160, 2159)
+	_tick(1, 1.0)
+	U.check("the right rate alone is not the target", not b.report.measured_target()
+			and b.summary.contains("144 Гц, 2160×2159") and b.summary.contains("не проверен"), b.summary)
+
+	_start()
+	_tick(1, 0.25)
+	b.main.xr_view.size = Vector2i(2160, 2000)
+	_tick(1, 0.25)
+	b.main.xr_view.size = EYE
+	_tick(1, 0.25, 11_111_111, 90)
+	_tick(1, 0.25)
+	U.check("return to target does not hide a different eye size or rate", not b.report.measured_target()
+			and b.summary.contains("144 Гц, 2160×2000") and b.summary.contains("90 Гц, 2160×2160")
+			and b.summary.contains("не проверен"), b.summary)
+
+	b.main.space.set_length(Bench.LONG)
+	U.check("the reported location follows the long throat's actual edge", b._ru(6.2, 0, 0).contains("снаружи")
+			and b._ru(5.0, 0, 0).contains("на краю зоны") and b._ru(2.5, 0, 0).contains("в горле"))
+
+	b.main.xr_view.free()
+	b.main.rate.free()
+	b.main.free()
+	b.free()
+	U.finish(self)

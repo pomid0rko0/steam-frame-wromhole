@@ -192,12 +192,11 @@ var part_results: Array = []    # the same by part: per place, per variant, per 
 var zone_results: Array = []    # the zone's passes': per place, per variant, per segment {pass: median}
 var _zone_counts: Array[Vector2i] = []   # per place: the balls and cubes in the zone with the cube there
 var tour: Array[Step] = []      # the tour's steps (_make_tour)
-var tour_results: Array[Tally] = []   # per step
+var report: BenchReport          # new for each requested rate
 var meter := RateMeter.new()    # fed by main.rate each frame
 var counting := false
 var tour_t := 0.0               # s since the tour began counting (the "tf" lines' time)
 var pose: Array = [START, 0.0, 0.0, 0.0]     # the tour's pose now: where, degrees right, up, roll
-var sec := Tally.new()          # this second's
 var saved_pose: Array
 var saved_toys: Array = []      # the toys before (start): their balls, cubes, throw's and drop's delays
 var saved_rate := 0.0           # the rate to go back to
@@ -424,7 +423,6 @@ func start() -> void:
 	zone_results.clear()
 	_zone_counts.clear()
 	tour = _make_tour()
-	tour_results.clear()
 	verdict = ""
 	for i in PLACES.size():
 		var r := []
@@ -458,8 +456,9 @@ func start() -> void:
 
 ## Ask for a rate (the headset only), then go on to the next phase.
 func _rate(hz: float, next: String) -> void:
+	report = BenchReport.new(roundi(hz))
 	phase_t = 0.0
-	if _headset() and absf(main.rate.rate - hz) > 0.5:
+	if _headset() and roundi(main.rate.rate) != report.requested:
 		main.rate.choose(hz)
 		phase = "rate"
 		_next = next
@@ -477,8 +476,8 @@ func _enter(p: String) -> void:
 	elif p == "tour":
 		throat_fixed = true
 		throat = true
-		print("tour: start at %.0f Hz, foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes the frame took, gpu ms, cpu ms render, cpu ms process, the frame before on the main thread: ms from main's start to drawn, main's script ms, ms waiting after, ms of the first drawing (FrameRate.before_ms)"
-				% [main.rate.rate, main.foveation.level, tour.size()])
+		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, gpu ms, cpu ms render, cpu ms process, the frame before on the main thread: ms from main's start to drawn, main's script ms, ms waiting after, ms of the first drawing (FrameRate.before_ms)"
+				% [main.rate.rate, report.requested, main.foveation.level, tour.size()])
 		tour_t = 0.0
 		_tour_step(0)
 
@@ -489,7 +488,11 @@ func _process(delta: float) -> void:
 	phase_t += delta
 	match phase:
 		"rate":
-			if absf(main.rate.rate - (RATE if _next == "prepare" else TOUR_RATE)) < 0.5 or phase_t > RATE_WAIT:
+			if roundi(main.rate.rate) == report.requested:
+				_enter(_next)
+			elif phase_t >= RATE_WAIT:
+				report.timed_out = true
+				print("bench: rate switch timed out, requested %d Hz, measured %.1f Hz" % [report.requested, main.rate.rate])
 				_enter(_next)
 		"prepare":
 			if phase_t >= PREPARE:
@@ -545,6 +548,8 @@ func _use(v: Setup) -> void:
 func _segment() -> void:
 	if phase_t < warm:
 		return
+	if _headset():
+		report.observe(meter.rate() if meter.last_time > 0 else 0.0, main.xr_view.size)
 	if gpu_ms.is_empty():
 		_clock()
 	gpu_ms.append(RenderingServer.viewport_get_measured_render_time_gpu(main.rate.target.get_viewport_rid()))
@@ -660,7 +665,8 @@ func _compared() -> void:
 		var f := variants[v]
 		if f.foveation > 0 and not f.near and not f.throat and not f.hands and not f.long:
 			pcts.append("%s %+d%%" % [Menu.FOVEATIONS[variants[v].foveation], roundi(100.0 * (_ratio(v, 0) - 1.0))])
-	print("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)])
+	print("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)],
+			", " + report.conditions(false) if _headset() else "")
 	# for the menu: the slowest place without and with the cube before the eyes, and the foveation
 	# and the tail's cost: the most the bodies in the throat cost more with it than without, at a place
 	var cube := _variant(true, false, true)
@@ -718,6 +724,7 @@ func _compared() -> void:
 	parts.append("фовеация: " + ", ".join(pcts))
 	verdict = " · ".join(parts)
 	if _headset():
+		verdict = "Сравнение GPU · " + report.conditions(true) + " · " + verdict
 		_show("замер: переключаю на %.0f Гц, глаза закрыты" % TOUR_RATE)
 		_rate(TOUR_RATE, "tour")
 	else:
@@ -728,95 +735,96 @@ func _compared() -> void:
 
 ## The frame timing (main.rate), every frame: while counting, a "tf" line for the frame.
 func frame_timing(display_time: int, period: int, expected_hz: float) -> void:
-	var refreshes_before := meter.refreshes
-	var frames_before := meter.frames
-	meter.add(display_time, period, expected_hz)
-	if not counting or meter.frames == frames_before:
+	if display_time <= 0 or period <= 0:
+		meter.last_time = 0  # do not bridge a break in the timing stream
+		if counting:
+			report.missing()
 		return
+	if display_time == meter.last_time:
+		return
+	var refreshes_before := meter.refreshes
+	meter.add(display_time, period, expected_hz)
+	if not counting:
+		return
+	var span := meter.refreshes - refreshes_before
+	if span == 0:
+		report.missing()
+		return
+	report.observe(meter.rate(), main.xr_view.size)
 	var vp: RID = main.rate.target.get_viewport_rid()
 	var g := RenderingServer.viewport_get_measured_render_time_gpu(vp)
 	var mt: Vector4 = main.rate.before_ms()
 	print("tf %.3f %.2f %.0f %.0f %.0f %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f" % [tour_t, _l(pose[0]), pose[1], pose[2], pose[3],
-			meter.refreshes - refreshes_before, g, RenderingServer.viewport_get_measured_render_time_cpu(vp),
+			span, g, RenderingServer.viewport_get_measured_render_time_cpu(vp),
 			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, mt.x, mt.y, mt.z, mt.w])
-	sec.frames += 1
-	sec.refreshes += meter.refreshes - refreshes_before
-	sec.gpu += g
-	sec.gpu_max = maxf(sec.gpu_max, g)
+	report.frame(span, g, tour_t, pose)
 
 
 func _tour_step(i: int) -> void:
 	step = i
 	phase_t = 0.0
-	counting = false
 	near = tour[i].near
-	tour_results.append(Tally.new())
+	report.start_step(tour[i].recover)
+	counting = not tour[i].recover
 	if tour[i].recover:
 		_put_place(PLACES[0])     # recover at the start
+	else:
+		# No recovery between adjacent sweeps. Put the next pose now so
+		# the interval over this boundary is counted exactly once.
+		_tour_pose(tour[i], 0.0)
 	_show("замер %.0f Гц: шаг %d из %d, глаза закрыты" % [main.rate.rate, i + 1, tour.size()])
 
 
-func _tour(delta: float) -> void:
-	var s := tour[step]
-	var recover := TOUR_RECOVER * tour_scale if s.recover else 0.0
-	if phase_t < recover:
-		return
-	var t := phase_t - recover
+func _tour_pose(s: Step, t: float) -> void:
 	var k := clampf(t / s.secs, 0.0, 1.0)
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale))]
 	_put(pose[0], pose[1], pose[2], pose[3])
+
+
+func _tour(delta: float) -> void:
+	var s := tour[step]
+	var t := phase_t - (TOUR_RECOVER * tour_scale if s.recover else 0.0)
+	if t < 0.0:
+		return
 	if not counting:
+		_tour_pose(s, t)
 		counting = true
-		_new_second()
 		return
 	tour_t += delta
-	sec.t += delta
-	var r := tour_results[step]
-	if sec.t >= 1.0 or k >= 1.0:
+	var sec := report.window
+	sec.elapsed += delta
+	if sec.elapsed >= 1.0 or t >= s.secs:
 		print("tour: step %d, %s, %.0f deg right, %.0f deg up, %.0f deg roll: %d frames of %d refreshes, gpu %.2f ms avg %.2f max"
 				% [step + 1, _name(pose[0]), pose[1], pose[2], pose[3], sec.frames, sec.refreshes, sec.gpu / maxi(sec.frames, 1), sec.gpu_max])
-		r.frames += sec.frames
-		r.refreshes += sec.refreshes
-		var share := float(sec.refreshes - sec.frames) / sec.refreshes if sec.refreshes > 0 else 0.0
-		if share > r.worst:
-			r.worst = share
-			r.worst_pose = pose.duplicate()
-		_new_second()
-	if k >= 1.0:
-		counting = false
-		print("tour: %s: %d of %d refreshes without a new frame (%.1f%%), worst second %.0f%% %s, %.0f deg right, %.0f deg up"
-				% [s.what, r.refreshes - r.frames, r.refreshes, 100.0 * r.missed(), 100.0 * r.worst,
-				_name(r.worst_pose[0]), r.worst_pose[1], r.worst_pose[2]])
-		if step + 1 < tour.size():
-			_tour_step(step + 1)
-		else:
-			_toured()
+		report.end_window()
+	if t < s.secs:
+		_tour_pose(s, t)
+		return
+	var r := report.steps[step]
+	print("tour: %s: %s%s" % [s.what, r.counts(false), _worst_window(r.worst)])
+	if step + 1 < tour.size():
+		_tour_step(step + 1)
+	else:
+		_toured()
 
 
-func _new_second() -> void:
-	sec = Tally.new()
+func _worst_window(w: BenchReport.SampleWindow) -> String:
+	if not w:
+		return ""
+	return ", worst window %d of %d in step %d, largest gap there at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
+			% [w.missed(), w.refreshes, w.step, w.time, _name(w.pose[0]), w.pose[1], w.pose[2], w.pose[3]]
 
 
 func _toured() -> void:
-	var worst := -1
-	var total_f := 0
-	var total_r := 0
-	for i in tour_results.size():
-		var r := tour_results[i]
-		total_f += r.frames
-		total_r += r.refreshes
-		if r.worst > FrameRate.MISSED_OK and (worst < 0 or r.worst > tour_results[worst].worst):
-			worst = i
-	var line := "%.0f Гц держится везде" % main.rate.rate
-	if worst >= 0:
-		var w := tour_results[worst]
-		line = "%.0f Гц: пропуски, хуже всего %s (%d%%)" % [main.rate.rate,
-				_ru(w.worst_pose[0], w.worst_pose[1], w.worst_pose[2]), roundi(100.0 * w.worst)]
-	print("tour: done at %.0f Hz: %d of %d refreshes without a new frame (%.1f%%), %s"
-			% [main.rate.rate, total_r - total_f, total_r, 100.0 * (total_r - total_f) / maxi(total_r, 1),
-			("no second above %d%%" % roundi(100.0 * FrameRate.MISSED_OK)) if worst < 0 else "worst: " + tour[worst].what])
+	var total := report.total
+	var w := total.worst
+	var line := "Облёт по оценке OpenXR · %s · %s" % [report.conditions(true), total.counts(true)]
+	if w:
+		line += " · хуже всего на шаге %d, %s" % [w.step, _ru(w.pose[0], w.pose[1], w.pose[2])]
+	print("tour: done, OpenXR predictions, compositor presentation unknown, %s: %s%s" \
+			% [report.conditions(false), total.counts(false), _worst_window(w)])
 	_finish(line)
 
 
@@ -829,7 +837,7 @@ func _ru(at: Variant, yaw: float, pitch: float) -> String:
 		where = "на полу под горлом"
 		b = (at as Vector3).z < 0.0
 	elif not is_inf(at):
-		var a := absf(at as float)
+		var a := absf(_axis_l(at))
 		where = "в полёте " + ("снаружи у края" if a >= main.space.L else ("на краю зоны" if a >= main.space.Lc else "в горле"))
 		b = at < 0.0
 		y = fposmod(yaw if at >= 0.0 else 180.0 - yaw, 360.0)
@@ -870,7 +878,7 @@ func _finish(tour_line: String) -> void:
 		parts.append(tour_line)
 	if verdict != "":
 		parts.append(verdict)
-	_show(" · ".join(parts) if not parts.is_empty() else "замер готов, он в логе")
+	_show("\n".join(parts) if not parts.is_empty() else "замер готов, он в логе")
 	if quit_after:
 		quit_after = false
 		get_tree().quit()
@@ -980,17 +988,3 @@ class Step:
 	var recover: bool
 	var what: String
 	var near := false               # the cube before the eyes
-
-
-## Frames and refreshes counted: over a second, or over a step with its worst second.
-class Tally:
-	var t := 0.0                    # s counted
-	var frames := 0
-	var refreshes := 0
-	var gpu := 0.0                  # ms, summed
-	var gpu_max := 0.0
-	var worst := 0.0                # the worst second's share of refreshes without a new frame
-	var worst_pose: Array = [START, 0.0, 0.0, 0.0]   # and where: where, degrees right, up, roll
-
-	func missed() -> float:
-		return float(refreshes - frames) / refreshes if refreshes > 0 else 0.0
