@@ -1,5 +1,5 @@
 # The form for what the owner sees go wrong in the headset, filled in from the phone: an agent gets
-# where to look (the place, what was being done), which build (its file name carries the commit) and
+# where to look (the place, what was being done), which build (version or commit) and
 # the run's log. The first question is whether the stereo is broken: then the build is not put on.
 name: Ошибка в шлеме
 description: Что-то в шлеме выглядит или работает не так
@@ -43,8 +43,8 @@ body:
     id: build
     attributes:
       label: Сборка
-      description: Имя zip-файла (в нём ветка и коммит) или номер версии. Не помните — оставьте пустым, агент найдёт в логе.
-      placeholder: wormhole_vr_main_18ffaa5_steam_frame.zip
+      description: Имя ZIP, версия из Releases или коммит из строки «build» в логе. Не помните — оставьте пустым, агент найдёт в логе.
+      placeholder: wormhole_vr_v0.12.6_steam_frame.zip
   - type: textarea
     id: media
     attributes:
