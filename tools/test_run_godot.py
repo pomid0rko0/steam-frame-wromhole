@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
-import signal
 import socket
 import struct
 import subprocess
@@ -39,11 +38,10 @@ def client():
         time.sleep(0.01)
 
 
-def hang(cancel):
+def hang():
     sock = Path("/tmp/.X11-unix/X" + os.environ["DISPLAY"][1:])
-    Path("running").write_text(f"{os.getpid()} {sock} {sock.stat().st_ino}")
-    if cancel:
-        os.kill(os.getppid(), signal.SIGTERM)
+    Path("starting").write_text(f"{os.getpid()} {sock} {sock.stat().st_ino}")
+    Path("starting").rename("running")
     time.sleep(30)
 
 
@@ -53,12 +51,22 @@ def check():
         env = dict(os.environ, DISPLAY=":unused", XAUTHORITY="/unused", WAYLAND_DISPLAY="unused",
                    WAYLAND_SOCKET="unused", PATH=folder + os.pathsep + os.environ["PATH"], TMPDIR=folder)
 
-        def run(name, args, expected, limit=10, grace=1):
+        def run(name, args, expected, limit=10, grace=1, cancel=False):
             log = root / (name + ".log")
             cmd = [sys.executable, RUN, log, str(limit), str(grace), sys.executable, *args]
-            with log.open("wb") as stream:
-                code = subprocess.call(cmd, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                                       timeout=limit + 5)
+            with log.open("wb") as stream, subprocess.Popen(
+                    cmd, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT) as launcher:
+                try:
+                    if cancel:
+                        deadline = time.monotonic() + limit
+                        while not (root / "running").exists() and launcher.poll() is None:
+                            assert time.monotonic() < deadline, log.read_text()
+                            time.sleep(0.01)
+                        launcher.terminate()
+                    code = launcher.wait(timeout=limit + 5)
+                finally:
+                    if launcher.poll() is None:
+                        launcher.kill()
             assert code == expected, (name, code, log.read_text())
             return log.read_text()
 
@@ -74,8 +82,8 @@ def check():
 
         # A client timeout and a signal to the launcher must both release
         # the display, credentials and client process.
-        for mode, expected in (("timeout", 124), ("cancel", 143)):
-            run("stop", [script, mode], expected, limit=5 if mode == "cancel" else 2)
+        for cancel, expected in ((False, 124), (True, 143)):
+            run("stop", [script, "hang"], expected, limit=5 if cancel else 2, cancel=cancel)
             pid, path, inode = (root / "running").read_text().split()
             (root / "running").unlink()
             assert not Path("/proc", pid).exists()
@@ -114,6 +122,12 @@ def check():
             code = f"import time; print('FAILURES: {n}', flush=True); time.sleep(30)"
             log = run("exit", ["-c", code, "--headless"], expected, limit=3, grace=grace)
             assert ("verdict stands" in log) == bool(grace)
+        # A later failure, split across the first poll, must override
+        # the initial success without extending the shutdown grace.
+        code = ("import time; print('FAILURES: 0\\nFAIL', end='', flush=True); "
+                "time.sleep(1.3); print('URES: 1', flush=True); time.sleep(30)")
+        log = run("later", ["-c", code, "--headless"], 1, limit=5, grace=2)
+        assert "(FAILURES: 1): killed" in log
         print("PASS private displays, headless, failed startup, timeouts and shutdown")
 
 
@@ -122,5 +136,5 @@ if __name__ == "__main__":
         check()
     elif sys.argv[1] == "client":
         client()
-    else:
-        hang(sys.argv[1] == "cancel")
+    elif sys.argv[1] == "hang":
+        hang()

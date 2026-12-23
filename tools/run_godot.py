@@ -65,13 +65,26 @@ def display(deadline):
                     server.kill()
 
 
+def latest_verdict(stream, previous):
+    # Turnip can log tens of megabytes. Read each line once, and keep the
+    # last complete verdict even if shutdown logs more than one.
+    prefix = b"FAILURES: "
+    for line in stream:
+        if not line.endswith(b"\n"):
+            stream.seek(-len(line), os.SEEK_CUR)
+            break
+        if line.startswith(prefix) and line[len(prefix):-1].isdigit():
+            previous = int(line[len(prefix):])
+    return previous
+
+
 def run(log, limit, grace, command):
     for name in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
         os.environ.pop(name, None)
     deadline = time.monotonic() + limit
     args = command[:command.index("--")] if "--" in command else command
     screen = nullcontext((None, None)) if "--headless" in args else display(deadline)
-    with screen as (server, env), subprocess.Popen(command, env=env) as godot:
+    with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
         verdict = None
         try:
             while True:
@@ -86,10 +99,9 @@ def run(log, limit, grace, command):
                 # Godot 4.7.2 can hang in its worker pool after tests/util.gd
                 # prints the verdict and calls quit(). The OpenXR smoke test
                 # also checks shutdown, so grace=0 requires a clean exit.
-                if grace and verdict is None:
-                    found = re.findall(rb"^FAILURES: ([0-9]+)$", log.read_bytes(), re.M)
-                    if found:
-                        verdict = int(found[-1])
+                if grace:
+                    verdict = latest_verdict(output, verdict)
+                    if verdict is not None:
                         deadline = min(deadline, time.monotonic() + grace)
                 if time.monotonic() >= deadline:
                     if verdict is not None:
