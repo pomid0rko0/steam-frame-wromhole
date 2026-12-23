@@ -12,6 +12,10 @@ func _initialize() -> void:
 	s._client = OS.execute_with_pipe("python3", ["-ISB", fake], false)
 	if U.check("started the simulated background reader", not s._client.is_empty()):
 		var err: FileAccess = s._client.stderr
+		var wait := Time.get_ticks_msec()
+		while not s.poll(Time.get_ticks_msec() - wait > 10000):
+			OS.delay_msec(10)
+		U.check("wait for the OpenVR client before drawing", not s._client.is_empty() and s._reply.is_empty())
 		for i in 256:
 			var measured := i % 128 >= 16
 			var stamp := 1000000 + 6944 * i + (113 * i * i) % 1093

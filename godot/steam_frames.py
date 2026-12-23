@@ -70,7 +70,7 @@ def align(stamps, history):
         raise ValueError("no paired frame history")
     first = min(history)
     if max(history) - first + 1 != len(history) or len(history) < len(stamps):
-        raise ValueError("missing SteamVR frames")
+        raise ValueError(f"missing SteamVR frames: {len(stamps)} draws, {len(history)} records in {first}..{max(history)}")
     if len(history) - len(stamps) > 2 * HISTORY:
         raise ValueError("different numbers of submissions")
     # Both series include the same small variations in the time to submit
@@ -162,6 +162,7 @@ if __name__ == "__main__":
     try:
         comp = Compositor(sys.argv[1], int(sys.argv[2]))
         try:
+            print("steam_ready", flush=True)
             result = read(sys.stdin.buffer, comp.sample)
         finally:
             comp.close()

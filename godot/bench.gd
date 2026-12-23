@@ -474,9 +474,12 @@ func _enter(p: String) -> void:
 		angles.begin(self)
 	elif p == "prepare":
 		_prepare()
-	elif p == "tour":
+	elif p == "recorder":
+		# Starting OpenVR can outlast the compositor history and even the
+		# recovery. Keep rendering here until it can observe the first draw.
 		steam = SteamFrames.new()
 		steam.start(main.rate.xr)
+	elif p == "tour":
 		throat_fixed = true
 		throat = true
 		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, gpu ms, cpu ms render, cpu ms process, the frame before on the main thread: ms from main's start to drawn, main's script ms, ms waiting after, ms of the first drawing (FrameRate.before_ms)"
@@ -507,6 +510,9 @@ func _process(delta: float) -> void:
 					_begin(0)
 		"segments":
 			_segment()
+		"recorder":
+			if steam.poll(phase_t >= RATE_WAIT):
+				_enter("tour")
 		"tour":
 			steam.drawn(main.rate.drawn_us, counting, roundi(meter.rate()), step + 1, tour_t, pose)
 			_tour(delta)
@@ -739,7 +745,7 @@ func _compared() -> void:
 	verdict = "\n".join(parts)
 	if _headset():
 		_show("замер: переключаю на %.0f Гц, глаза закрыты" % TOUR_RATE)
-		_rate(TOUR_RATE, "tour")
+		_rate(TOUR_RATE, "recorder")
 	else:
 		_finish("")
 

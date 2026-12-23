@@ -79,13 +79,20 @@ func _close(why: String) -> void:
 	_packet.clear()
 
 
+## Wait for startup or the final report without blocking rendering. On a
+## missing or failed reader the tour continues with just the OpenXR result.
 func poll(timeout: bool) -> bool:
+	if _client.is_empty():
+		return true
 	var pipe: FileAccess = _client.stdio
 	var n := pipe.get_length()
 	if n:
 		_reply.append_array(pipe.get_buffer(n))
 		if _reply[-1] == 10:
 			for line in _reply.get_string_from_utf8().split("\n"):
+				if line == "steam_ready" and _draws == 0:
+					_reply.clear()
+					return true
 				if line.begins_with("steam_frames "):
 					var result: Variant = JSON.parse_string(line.trim_prefix("steam_frames "))
 					if result is Dictionary:

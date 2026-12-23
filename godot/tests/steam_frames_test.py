@@ -56,6 +56,7 @@ def sample():
             for i in range(end-vr.HISTORY, end)]
 
 
+print("steam_ready", flush=True)
 result = vr.read(sys.stdin.buffer, sample)
 assert result["first"] == 1000
 assert [e[1] for e in result["events"]] == [1031, 1032, 1033, 1160, 1255]
