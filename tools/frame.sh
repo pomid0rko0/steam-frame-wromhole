@@ -169,7 +169,7 @@ EOF
 				echo "the build did not count copies" >&2
 				exit 1
 			fi
-			grep -E '^(bench: (start|compared)|angles: done|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
+			grep -E '^(bench: (start|compared)|angles: done|steam: (done|step )|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
 			;;
 		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;

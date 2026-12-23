@@ -209,13 +209,22 @@ func _process(_delta: float) -> bool:
 				var want: int = 0 if b.variants[k].long and not Bench._long(b.PLACES[i]) else segs
 				timed = timed and b.results[i][k].size() == want
 		U.check("speed check: every place timed", timed)
-		U.check("speed check: the tour went round, frames counted", b.tour_results.size() == b.tour.size()
-				and b.tour_results.back().refreshes > 0)
+		U.check("speed check: the tour went round, frames counted", b.report.steps.size() == b.tour.size()
+				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
 		U.check("speed check: back where it stood, no cube before the eyes", absf(pose[0] - b.saved_pose[0]) < 1e-3 and not b.near)
 		U.check("speed check: the rate set back", r.desired == bench_stored)
 		U.check("speed check: the foveation set back (off)", main.foveation.level == 0 and not main.foveation.enabled)
-		U.check("speed check: the menu says it is done (the tour's result)", p.bench_text.contains("Гц"))
+		var actual := "20 Гц, %d×%d на глаз" % [_eye().x, _eye().y]
+		U.check("speed check: neither requested rate was reached, both measurements kept at the actual mode",
+				b.report.timed_out and not b.report.measured_target() and p.bench_text.count(actual) == 2
+				and p.bench_text.contains("144 Гц при 2160×2160 не проверен")
+				and p.bench_text.contains("72 Гц при 2160×2160 не проверен") and p.bench_text.contains("фовеация")
+				and p.bench_text.contains("SteamVR · показ неизвестен"), p.bench_text)
+		var total := b.report.total
+		U.check("speed check: the menu reports predicted misses including zero",
+				p.bench_text.contains("оценке OpenXR") and p.bench_text.contains("пропусков %d из %d"
+				% [total.refreshes - total.frames, total.refreshes]))
 		U.check("... on the line below, until the menu opens", p.strip_label.text.contains(p.bench_text))
 		p.set_open(true)
 		U.check("... and in the menu, under its row", p.bench_label.visible and p.bench_label.text == p.bench_text
