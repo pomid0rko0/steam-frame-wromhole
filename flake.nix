@@ -123,6 +123,7 @@
                 ps.pillow
                 ps.moderngl
               ]))
+              xvfb
               xvfb-run
               vulkan-tools
               monado

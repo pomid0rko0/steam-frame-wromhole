@@ -6,7 +6,7 @@
 # past this line. Where the tests run (a cloud session, the container, the flake's shell) it sets
 # GODOT, the Godot the tools run (the godot on PATH: setup.sh's, the flake's), MESA, the Frame's
 # driver (setup.sh builds it next to Godot, the flake sets MESA), OUTS, where runs keep their files
-# (in the repository: the host sees them too), import_scripts and x_display.
+# (in the repository: the host sees them too), import_scripts and godot_x.
 . "$ROOT/tools/repo.sh"
 if ! command -v apt-get >/dev/null && [ -z "${WORMHOLE_SHELL:-}" ]; then
 	exec "$ROOT/tools/box.sh" "$(readlink -f "$0")" "$@"
@@ -42,19 +42,6 @@ import_scripts() {
 		"$GODOT" --headless --path "$ROOT/godot" --import >/dev/null 2>&1 && mv "$stamp.new" "$stamp"
 	) 8>"$ROOT/godot/.godot/import.lock"
 }
-# An X display no other run holds, also another task's: from $1 on, the first without an X server
-# whose reservation (a directory: mkdir makes it or fails, never both for two runs) this run gets.
-# A run stopped before free_display leaves its reservation: one older than an hour goes (the tools'
-# timeouts end every run before that).
-x_display() {
-	local d=$1
-	find /tmp -maxdepth 1 -name '.wormhole-X*' -type d -mmin +60 -exec rmdir {} + 2>/dev/null || true
-	while [ -e "/tmp/.X$d-lock" ] || [ -e "/tmp/.X11-unix/X$d" ] || ! mkdir "/tmp/.wormhole-X$d" 2>/dev/null; do
-		d=$((d + 1))
-	done
-	echo "$d"
-}
-free_display() { rmdir "/tmp/.wormhole-X$1" 2>/dev/null || true; }
 # Godot's shader cache (its user data's shader_cache: each shader compiled to SPIR-V, a file under a
 # hash of its source) is half of what a test's Godot run costs when it starts empty
 # (tests/multiview_hmd.gd: 29 s of CPU, 14 s with the cache; the Vulkan pipeline cache saves nothing on
@@ -139,54 +126,27 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	}
 }
-# A Godot run of a test script on X display $1, its output into the file $2, for at most $3 s; the
-# rest are Godot's arguments. Exit status Godot's, 124 past the limit. Godot 4.7.2 can hang in its
-# own shutdown after a script has quit: the main thread waits on its worker pool, whose workers all
-# wait for work (under the stereo test's load, about one render in two). A run that has printed its
-# verdict (tests/util.gd's finish: "FAILURES: n", the line before it quits) and not ended
-# EXIT_GRACE s later is killed, ends with that verdict (0 if n = 0, else 1), and says so in its log.
+# godot_x LOG LIMIT [Godot arguments...]. A hung shutdown after a test's
+# verdict gets 30 s. OpenXR uses run_godot_x directly and requires a clean exit.
 EXIT_GRACE=30
+run_godot_x() {
+	local log=$1 limit=$2
+	shift 2
+	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" "$@" > "$log" 2>&1
+}
 godot_x() {
-	if [[ -z $test_device || " $* " == *" --headless "* ]]; then
-		run_godot_x "$@"
-		return
-	fi
-	local gpu=()
-	if [ -n "$radv_gpu" ]; then gpu=(--gpu-index "$radv_gpu"); fi
-	run_godot_x "$1" "$2" "$3" "${gpu[@]}" "${@:4}" || return $?
+	local log=$1 limit=$2 device=$test_device gpu=() flag
+	shift 2
+	for flag in "$@"; do
+		case $flag in --) break ;; --headless) device=; break ;; esac
+	done
+	if [[ -n $device && -n $radv_gpu ]]; then gpu=(--gpu-index "$radv_gpu"); fi
+	# The isolated session has no PipeWire socket. ALSA can wait for it indefinitely.
+	run_godot_x "$log" "$limit" --audio-driver Dummy "${gpu[@]}" "$@" || return $?
 	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
 	# A test failure or a wrong device must never cause a retry on another driver.
-	grep -qE "^Vulkan .*Using Device $test_device" "$2" || {
-		echo "godot_x: expected Vulkan device ($test_device) missing from Godot's log" >> "$2"
+	[[ -z $device ]] || grep -qE "^Vulkan .*Using Device $device" "$log" || {
+		echo "godot_x: expected Vulkan device ($device) missing from Godot's log" >> "$log"
 		return 2
 	}
-}
-run_godot_x() {
-	local d=$1 log=$2 limit=$3
-	shift 3
-	# These tests don't use sound. An isolated run has no PipeWire socket, and ALSA
-	# can wait for it indefinitely before the test script even starts.
-	xvfb-run -n "$d" -s "-screen 0 1280x720x24" "$GODOT" --audio-driver Dummy "$@" > "$log" 2>&1 &
-	local pid=$! t=0 seen=-1 c n
-	while kill -0 $pid 2>/dev/null; do
-		sleep 1
-		t=$((t + 1))
-		[ $seen -lt 0 ] && grep -qE "^FAILURES: [0-9]+$" "$log" && seen=$t
-		if { [ $seen -ge 0 ] && [ $((t - seen)) -ge $EXIT_GRACE ]; } || [ $t -ge "$limit" ]; then
-			# Godot: xvfb-run's child next to its X server (xvfb-run then takes that down)
-			for c in $(pgrep -P $pid); do
-				[ "$(cat /proc/$c/comm 2>/dev/null)" = Xvfb ] || kill -KILL "$c" 2>/dev/null
-			done
-			wait $pid 2>/dev/null
-			if [ $seen -ge 0 ]; then
-				n=$(grep -oE "^FAILURES: [0-9]+$" "$log" | tail -1 | grep -oE "[0-9]+$")
-				echo "godot_x: still in Godot's exit $EXIT_GRACE s after the verdict (FAILURES: $n): killed, the verdict stands" >> "$log"
-				[ "$n" = 0 ]
-				return
-			fi
-			echo "godot_x: still running after $limit s: killed" >> "$log"
-			return 124
-		fi
-	done
-	wait $pid
 }

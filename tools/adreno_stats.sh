@@ -52,11 +52,11 @@ cd "$ROOT/godot"
 import_scripts
 # godot_x: Godot can hang in its own exit after the scene's last line (env.sh); everything this
 # reads is in the log by then
-d=$(x_display 950)
 ( export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true IR3_SHADER_DEBUG=$STAGES,nocache
-  godot_x $d "$LOG" 300 --path . --resolution 320x180 -s "$SCENE" -- "${ARGS[@]}" )
-free_display $d
+  godot_x "$LOG" 300 --path . --resolution 320x180 -s "$SCENE" -- "${ARGS[@]}" )
+code=$?
 [ -z "${KEEP_LOG:-}" ] || cp "$LOG" "$KEEP_LOG"
+[ "$code" = 0 ] || { echo "Godot exited with $code"; tail -20 "$LOG"; exit "$code"; }
 if grep -qE "SCRIPT ERROR|SHADER ERROR" "$LOG"; then grep -E "SCRIPT ERROR|SHADER ERROR" -B8 -A3 "$LOG" | grep -v "MESA: info"; exit 1; fi
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; }
 python3 - "$LOG" "$FULL" "$SCENE" <<'EOF'
