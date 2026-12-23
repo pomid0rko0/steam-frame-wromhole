@@ -30,7 +30,7 @@ var shots: Array[int] = []              # the instances to probe at this place
 var shot := -1
 var counts := []                        # per eye: [fragments, meeting the body]
 var times := {}                         # true / false: the 3D pass's ms with / without the tail
-var timed: Array = []
+var switched := 0
 var lines: Array = []
 var worst := 0.0
 var timing := false                     # "time" asked
@@ -64,9 +64,8 @@ func _process(_delta: float) -> bool:
 		"time":
 			var rate: FrameRate = main.rate
 			var on := main.renderer.tail_shown
-			if rate.parts_frame != (timed[0] if not timed.is_empty() else -1) and rate.parts_last.size() == FrameRate.PARTS.size():
-				timed.push_front(rate.parts_frame)
-				times[on].append(rate.parts_last[FrameRate.PARTS.size() - 1])
+			if rate.measured and rate.measured.sim > switched:
+				times[on].append(rate.measured.parts[-1])
 				in_round += 1
 			if times[true].size() >= FRAMES and times[false].size() >= FRAMES:
 				main.renderer.tail_shown = true
@@ -75,7 +74,7 @@ func _process(_delta: float) -> bool:
 				# the other way: frames drawn before the switch are not its
 				main.renderer.tail_shown = not on
 				in_round = 0
-				timed.clear()
+				switched = Engine.get_process_frames()
 				wait = SETTLE
 		"probe":
 			var rid: RID = main.xr_view.get_texture().get_rid()
@@ -98,7 +97,7 @@ func _next_place() -> void:
 	bench.throat = true
 	counts = [[0, 0], [0, 0]]
 	times = {true: [], false: []}
-	timed.clear()
+	switched = Engine.get_process_frames()
 	in_round = 0
 	wait = SETTLE
 	if timing:

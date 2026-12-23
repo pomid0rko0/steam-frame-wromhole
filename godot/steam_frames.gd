@@ -13,6 +13,8 @@ var skipped := 0     # submissions with no present
 var extra := 0       # additional presents of the same submission
 var dropped := 0     # previous image scanned out again without a new present
 var shifted := 0     # presentation on a different vsync, not necessarily a repeat
+var reprojections := 0    # records with a CPU or GPU reason, independent of present counts
+var motion := 0           # records with motion smoothing triggered
 var reason := "no SteamVR compositor history on this runtime"
 var _client := {}
 var _packet := PackedInt64Array()
@@ -37,14 +39,14 @@ func start(xr: OpenXRInterface) -> void:
 
 
 ## Called for the draw just completed, before Bench moves to the next pose.
-func drawn(us: int, measured: bool, hz: int, step: int, t: float, pose: Array) -> void:
+func drawn(us: int, draw: int, measured: bool, hz: int, step: int, t: float, pose: Array) -> void:
 	if _client.is_empty():
 		return
-	if us <= 0 or hz <= 0:
+	if us <= 0 or draw < 0 or hz <= 0:
 		_close("missing render time or refresh rate")
 		return
 	if measured:
-		_places.append([_after_rest, hz, step, t, pose])
+		_places.append([_after_rest, hz, step, t, pose, draw])
 	_after_rest = not measured
 	_draws += 1
 	_packet.append(us if measured else -us)
@@ -140,8 +142,14 @@ func accept(result: Dictionary) -> void:
 		var shows := int(event[2])
 		var scans := int(event[3])
 		var other := int(event[4])
-		print("steam: sample %d, frame %d, step %d at %.3f s, presents %d, dropped %d, other vsync %d"
-				% [i, event[1], p[2], p[3], shows, scans, other])
+		var flags := int(event[5])
+		var cause: String = ["none", "CPU", "GPU", "CPU+GPU"][flags & 3]
+		if flags & 3:
+			reprojections += 1
+		if flags & 8:
+			motion += 1
+		print("steam: sample %d, frame %d, draw=%d, step %d at %.3f s, presents %d, dropped %d, other vsync %d, reprojection reason %s, motion smoothing %s"
+				% [i, event[1], p[5], p[2], p[3], shows, scans, other, cause, bool(flags & 8)])
 		dropped += scans
 		shifted += other
 		if shows == 0:
@@ -171,5 +179,5 @@ func summary(for_menu: bool) -> String:
 		if shifted:
 			s += " · на другом такте %d" % shifted
 		return s
-	return "%s, extra presents %d, rescans %d, not presented %d, other vsync %d" \
-			% [tally.counts(false), extra, dropped, skipped, shifted]
+	return "%s, extra presents %d, rescans %d, not presented %d, other vsync %d, frames with reprojection reason %d, motion smoothing %d" \
+			% [tally.counts(false), extra, dropped, skipped, shifted, reprojections, motion]

@@ -38,6 +38,7 @@ var dot: Transform3D
 var menu_transform: Transform3D
 var menu_yaw: float
 var turning: bool
+var timing: FrameTrace.Sample   # original live draw only, updated when its GPU queries return
 var script_ms: float
 var hz: float
 # Filled at draw time (views.gd). Eye poses include the runtime's late tracking update.
@@ -91,6 +92,8 @@ func _read(obj: RefCounted) -> Dictionary:
 func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 	number = id
 	us = m.started_us
+	if m.rate.trace.current and m.rate.trace.current.us == us:
+		timing = m.rate.trace.current
 	parent = previous
 	dt = delta
 	head = m.camera.transform
@@ -242,7 +245,7 @@ static func object_id(b: BallWorld.Body) -> Variant:
 
 
 func sample(id: String) -> Dictionary:
-	var row := {"frame": number, "parent": parent, "us": us, "dt": dt, "head": xyz(head.origin),
+	var row := {"frame": number, "parent": parent, "us": us, "dt": dt, "timing": timing.data() if timing else null, "head": xyz(head.origin),
 		"forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
 	for i in hands.size():
 		row.held.append(object_id(_read(hands[i]).held))
@@ -286,4 +289,5 @@ func describe() -> Dictionary:
 		"viewer": {"l": pose[0], "n": xyz(pose[1]), "axes": pose[2].map(xyzw), "standing": pose[3],
 			"velocity": xyzw(pose[4]), "head_l": head_pose[0], "head_n": xyz(head_pose[1]), "head_axes": head_pose[2].map(xyzw)},
 		"controllers": controllers, "objects": objects, "eyes": views, "main_ms": script_ms, "refresh_hz": hz,
+		"timing": timing.data() if timing else null,
 		"strip_text": strip if strip_visible else "", "menu_status": status if settings.menu_open else ""}

@@ -16,12 +16,13 @@ extends RefCounted
 ## besides the hands are at the same polar angle, each at a different l.
 ##
 ## --angles=3,0 repeats just the given steps of the forward pass. Each keeps its original id.
-## Each case runs twice in opposite orders. Skip warm-up (the GPU timings come back two frames
-## late) but keep it in the log to see a switch to half rate. Wait out any half rate on an
+## Each case runs twice in opposite orders. Skip warm-up in the results but keep it
+## in the log to see a switch to half rate. Wait out any half rate on an
 ## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
-## "af": step, timed (0 during warm-up), how many refreshes since the preceding frame, viewport
+## "af": step, timed (0 during warm-up), refreshes to next prediction (0 unknown), viewport
 ## GPU ms, the zone's tail ms, cube mesh ms (four passes), total zone ms (includes both), the
-## remaining 3D pass ms. Missing GPU timestamps have -1, a pass not dispatched has 0.
+## remaining 3D pass ms, then the simulation, draw and query IDs. Missing GPU timestamps have -1,
+## a pass not dispatched has 0.
 ##
 ## --copies visits the same steps without timing. For each step with a tail, read one frame
 ## after the view has settled. The log gives TailArgs' dispatches, then foveation.gdshaderinc's
@@ -46,9 +47,7 @@ var clear_time := 0.0
 var recovering := false
 var sampling := false
 var warm_missed := 0
-var last_refresh := 0
 var clock := 0
-var last_parts := -1
 var pipelines := 0
 var direction := Vector3.FORWARD
 var show_tail := true
@@ -200,10 +199,8 @@ func _next(b: Bench) -> bool:
 	elapsed = 0.0
 	recovering = false
 	sampling = false
-	last_refresh = 0
 	b.meter.reset_window()
 	if step == plan.size():
-		print("angles: done %d steps" % step)
 		b.main.foveation.set_gaze(b.main.gaze_dir, b.main.gaze_lost <= Main.GAZE_HOLD)
 		return true
 	_place(b.main, plan[step])
@@ -234,28 +231,14 @@ func advance(b: Bench, delta: float) -> bool:
 		return false
 
 	var rate := main.rate
-	var ms := RenderingServer.viewport_get_measured_render_time_gpu(rate.target.get_viewport_rid())
-	var tail := -1.0
-	var mesh := -1.0
-	var zone := -1.0
-	var rest := -1.0
-	if last_parts != rate.parts_frame and rate.parts_last.size() == FrameRate.PARTS.size():
-		last_parts = rate.parts_frame
-		tail = rate.zone_last.get("tail", 0.0)
-		mesh = 0.0
-		for k: String in CUBE_PASSES:
-			mesh += rate.zone_last.get(k, 0.0)
-		zone = rate.parts_last[3]
-		rest = rate.parts_last[4]
-	print("af %d %d %d %.3f %.3f %.3f %.3f %.3f" % [step, int(sampling),
-			b.meter.refreshes - last_refresh, ms, tail, mesh, zone, rest])
-	last_refresh = b.meter.refreshes
+	var submitted := rate.trace.previous()
+	if submitted:
+		submitted.report = _log_draw.bind(step, sampling)
 	if not sampling:
 		if elapsed >= b.warm:
 			sampling = true
 			elapsed = 0.0
 			warm_missed = b.meter.missed()
-			last_refresh = 0
 			b.meter.reset_window()
 			clock = rate.gpu_mhz()
 			pipelines = FrameRate.compilations()
@@ -276,6 +259,22 @@ func advance(b: Bench, delta: float) -> bool:
 		b.meter.reset_window()
 		return false
 	return _next(b)
+
+
+static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool) -> void:
+	var tail := -1.0
+	var mesh := -1.0
+	var zone := -1.0
+	var rest := -1.0
+	if s.rd >= 0:
+		tail = s.zone.get("tail", 0.0)
+		mesh = 0.0
+		for k: String in CUBE_PASSES:
+			mesh += s.zone.get(k, 0.0)
+		zone = s.parts[3]
+		rest = s.parts[4]
+	print("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d" % [angle, int(timed),
+			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd])
 
 
 func _error(main: Main, p: Dictionary) -> float:
