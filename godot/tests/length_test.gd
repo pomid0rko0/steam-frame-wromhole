@@ -1,7 +1,7 @@
 extends SceneTree
 ## The throat's length changed at run time (main.set_length, the menu's row «длина горла»), exit
 ## status 1 on any failure:
-##   godot --path . --resolution 480x270 -s res://tests/length_test.gd
+##   godot --path . --resolution 480x270 --fixed-fps 144 -s res://tests/length_test.gd
 ## 1. Holding right on the row stretches the throat frame by frame, no frame's scripts taking BUSY ms;
 ##    LONG is reached, and holding on, LENGTH_MAX and no more; A gives the video's length back.
 ## 2. Gravity by the fillet's two solutions summed (WormholeSpace._grav_sum) is the one solved for
@@ -27,6 +27,7 @@ var stage := 0
 var wait := 0
 var busy := 0.0
 var slid_frames := 0
+var held_seconds := 0.0
 var before := []
 var picture: Image
 var video_picture: Image
@@ -52,7 +53,7 @@ func _settle(m: Main) -> void:
 	m.set_gravity_view(2)
 
 
-func _process(_delta: float) -> bool:
+func _process(delta: float) -> bool:
 	frames += 1
 	if wait > 0:
 		wait -= 1
@@ -72,6 +73,7 @@ func _process(_delta: float) -> bool:
 			U.check("the menu has the throat's length", main.menu.select("length"), "")
 			busy = 0.0
 			slid_frames = 0
+			held_seconds = 0.0
 			stage = 2
 		2:
 			# held right: the arrow key, as handle_input reads it
@@ -83,9 +85,13 @@ func _process(_delta: float) -> bool:
 			if slid_frames > 0:
 				busy = maxf(busy, main.scripts_ms)
 			slid_frames += 1
+			# The same input steps on software and hardware Vulkan (144 Hz above).
+			# Measure real script time, but bound the hold in menu time: even from
+			# zero it takes under 8 s (Menu.LengthRow.slide, Main.live_frame).
+			held_seconds += minf(delta, 0.1)
 			# where they are on this frame's throat, as main sends its toys each frame
 			_bodies()
-			if 2.0 * main.space.Lc >= WormholeSpace.LENGTH_MAX or slid_frames > 2000:
+			if 2.0 * main.space.Lc >= WormholeSpace.LENGTH_MAX or held_seconds >= 8.0:
 				var up := InputEventKey.new()
 				up.keycode = KEY_RIGHT
 				up.physical_keycode = KEY_RIGHT

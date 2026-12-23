@@ -52,7 +52,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 head_fr[3];    // head_f
 	vec4 floor_;        // (g_lift, g_beta)
 	mat4 inv_view;      // INV_VIEW_MATRIX
-	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) is geo_view_ray(PROJECTION_MATRIX, clip)
+	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
 	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
@@ -807,7 +807,7 @@ void main() {
 		a = look_ground_at(lens_floor_xy(pos, dir, sheet));
 		edge = dot(sn.box, sn.box) > 0.0 ? look_box_edge(sn.box) : -1.0;
 	}
-	// a fragment shader's dFdx and dFdy: the differences within each 2 x 2 square of texels
+	// a fragment shader's dFdxFine and dFdyFine: the differences within each 2 x 2 square of texels
 	uvec2 lq = gl_LocalInvocationID.xy;
 	s_a[lq.y * 8u + lq.x] = vec4(a, edge);
 	barrier();

@@ -138,6 +138,62 @@ for selector in PART=1 UNITS=headset; do
 	reject "unset PART and UNITS" env "$selector" tools/test_stereo.sh --full
 done
 
+# The exporter's --full has exactly the same automatic choice as an
+# ordinary run, but accepts neither a selector nor an extra driver option.
+for driver in --radv --lavapipe; do
+	reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --full "$driver"
+	reject "usage: tools/test_stereo.sh" tools/test_stereo.sh "$driver" --full
+done
+# Exercise the PC path even on a CPU-only CI worker. Never open a real device.
+(
+	unset CI
+	export WORMHOLE_SHELL=nix XR_RUNTIME_JSON=$PWD/openxr_monado.json VK_LOADER_LAYERS_DISABLE='~implicit~'
+	export VK_ICD_FILENAMES=$PWD/lvp_icd.test.json RADV_ICD=$PWD/radeon.json
+	touch "$VK_ICD_FILENAMES" "$RADV_ICD" "$XR_RUNTIME_JSON"
+	export DISPLAY=:unused WAYLAND_DISPLAY=unused VK_DRIVER_FILES=/unused
+	cat > bin/vulkaninfo <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$1" = --summary ] && [ "$VK_ICD_FILENAMES" = "$RADV_ICD" ] || exit 1
+[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}${VK_DRIVER_FILES:-}" ] || exit 1
+echo 'GPU0:
+	deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	driverID = DRIVER_ID_MESA_RADV'
+[ -n "${INTEGRATED_ONLY:-}" ] || echo 'GPU1:
+	deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+	driverID = DRIVER_ID_MESA_RADV'
+EOF
+	chmod +x bin/vulkaninfo
+	check_device() (
+		test_session "$1" || exit 2
+		if [ "$2" = cpu ]; then
+			[[ -z $radv_gpu && $VK_ICD_FILENAMES == */lvp_icd.test.json ]]
+		else
+			[[ $radv_gpu == 1 && $VK_ICD_FILENAMES == "$RADV_ICD" && $MESA_VK_WSI_DEBUG == sw ]]
+		fi
+	)
+	check_device "" gpu
+	check_device --full gpu
+	check_device --radv gpu
+	check_device --lavapipe cpu
+	CI=true check_device --full cpu
+	BUSY=1 check_device "" cpu
+	INTEGRATED_ONLY=1 check_device "" cpu
+	RADV_ICD=/nonexistent check_device --full cpu
+	if INTEGRATED_ONLY=1 check_device --radv cpu > rejection.log 2>&1; then exit 1; fi
+	grep -q -- '--radv needs' rejection.log
+	if XR_RUNTIME_JSON=/dev/null check_device "" cpu > rejection.log 2>&1; then exit 1; fi
+	grep -q 'Monado' rejection.log
+	# Both devices use RADV. Success on the integrated one is still wrong.
+	(
+		test_session --full
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
+		if godot_x 90 wrong.log 10; then exit 1; fi
+		grep -q 'godot_x: expected Vulkan device' wrong.log
+	)
+	echo 'PASS automatic and explicit Vulkan selection'
+)
+
 # Replace only the *fixture's* expensive renders. Model partial success, interruption,
 # failed exit after writing a result, and a live edit between snapshot and verdict.
 cat > tools/test_stereo.sh <<'EOF'

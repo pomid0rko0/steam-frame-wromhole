@@ -77,6 +77,68 @@ shaders_out() {
 		cp "$c/$f" "$1/$f.$BASHPID" && mv -f "$1/$f.$BASHPID" "$1/$f"
 	done
 }
+# Choose once per suite, before any render starts. The RADV manifest alone
+# proves nothing: an inaccessible render node or just an integrated GPU is
+# common. Probe with the same ICD and disabled layers that Godot will use.
+radv_device() {
+	local info
+	[[ ${WORMHOLE_SHELL:-} == nix && -z ${CI:-} && -r ${RADV_ICD:-} ]] || return 1
+	# Run tests only on a free PC. Guard against the usual VR, game and
+	# streaming processes as well. A failed process check is not an all-clear.
+	local status=0
+	pgrep -ix 'vrserver|vrmonitor|vrcompositor|vrstartup|steamstreaming|streaming_clien|steam_link|wineserver(64)?|gamescope|reaper|obs' >/dev/null || status=$?
+	[ "$status" = 1 ] || return 1
+	info=$(VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw timeout 5 vulkaninfo --summary 2>/dev/null) || return 1
+	# Even one AMD PC can have two RADV devices. Keep the index within
+	# this ICD and pass it to Godot instead of assuming device zero.
+	awk '
+		/^GPU[0-9]+:$/ { gpu = substr($1, 4, length($1)-4); discrete = radv = 0 }
+		$1 == "deviceType" { discrete = $3 == "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU" }
+		$1 == "driverID" { radv = $3 == "DRIVER_ID_MESA_RADV" }
+		discrete && radv { print gpu; exit }
+	' <<<"$info"
+}
+
+# test.sh and test_stereo.sh get separate data and logs in TEST_TMP.
+radv_gpu=
+test_device=    # adreno_stats.sh uses godot_x separately with Turnip
+test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (including --full)
+	# Selecting lavapipe cannot isolate OpenXR. Require the flake's
+	# independent runtime and layer settings even on the software path.
+	if [[ ${WORMHOLE_SHELL:-} == nix && ( ${XR_RUNTIME_JSON:-} != */openxr_monado.json ||
+			! -r $XR_RUNTIME_JSON || ${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ) ]]; then
+		echo "tests need the isolated flake with Monado and implicit Vulkan layers disabled" >&2
+		return 2
+	fi
+	TEST_TMP=$(mktemp -d) || return 2
+	trap 'rm -rf "$TEST_TMP"' EXIT
+	# Monado tries its Unix socket even before the first render. Give it
+	# a short private path: TMPDIR can be too deep for a socket name.
+	test_runtime=$(mktemp -d /tmp/wormhole-xr.XXXXXXXXXX) || return 2
+	trap 'rm -rf "$TEST_TMP" "$test_runtime"' EXIT
+	export XDG_RUNTIME_DIR="$test_runtime"
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS VK_DRIVER_FILES
+	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
+		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
+		test_device="#$radv_gpu: .*RADV"
+		return 0
+	fi
+	radv_gpu=
+	if [[ ${1:-} == --radv ]]; then
+		echo "--radv needs the isolated flake on a free PC with an accessible discrete AMD GPU" >&2
+		return 2
+	fi
+	test_device=".*llvmpipe"
+	# The flake already chose lavapipe. Elsewhere use setup.sh's manifest.
+	if [[ ${WORMHOLE_SHELL:-} != nix ]]; then
+		local icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+		export VK_ICD_FILENAMES="${icds[0]}"
+	fi
+	[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
+		echo "no lavapipe: enter the flake or run tools/setup.sh" >&2
+		return 2
+	}
+}
 # A Godot run of a test script on X display $1, its output into the file $2, for at most $3 s; the
 # rest are Godot's arguments. Exit status Godot's, 124 past the limit. Godot 4.7.2 can hang in its
 # own shutdown after a script has quit: the main thread waits on its worker pool, whose workers all
@@ -85,9 +147,26 @@ shaders_out() {
 # EXIT_GRACE s later is killed, ends with that verdict (0 if n = 0, else 1), and says so in its log.
 EXIT_GRACE=30
 godot_x() {
+	if [[ -z $test_device || " $* " == *" --headless "* ]]; then
+		run_godot_x "$@"
+		return
+	fi
+	local gpu=()
+	if [ -n "$radv_gpu" ]; then gpu=(--gpu-index "$radv_gpu"); fi
+	run_godot_x "$1" "$2" "$3" "${gpu[@]}" "${@:4}" || return $?
+	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
+	# A test failure or a wrong device must never cause a retry on another driver.
+	grep -qE "^Vulkan .*Using Device $test_device" "$2" || {
+		echo "godot_x: expected Vulkan device ($test_device) missing from Godot's log" >> "$2"
+		return 2
+	}
+}
+run_godot_x() {
 	local d=$1 log=$2 limit=$3
 	shift 3
-	xvfb-run -n "$d" -s "-screen 0 1280x720x24" "$GODOT" "$@" > "$log" 2>&1 &
+	# These tests don't use sound. An isolated run has no PipeWire socket, and ALSA
+	# can wait for it indefinitely before the test script even starts.
+	xvfb-run -n "$d" -s "-screen 0 1280x720x24" "$GODOT" --audio-driver Dummy "$@" > "$log" 2>&1 &
 	local pid=$! t=0 seen=-1 c n
 	while kill -0 $pid 2>/dev/null; do
 		sleep 1
