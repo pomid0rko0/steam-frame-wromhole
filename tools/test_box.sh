@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What tools/box.sh promises, run on the Steam Frame (elsewhere there is no container): the
 # container's limits are box.sh's; a stopped run leaves nothing running in it; two runs at once keep
-# their files apart; test_openxr.sh's Monado is where no other run's Godot finds it; a fresh
+# their files apart; test_openxr.sh passes with its own isolated Monado socket; a fresh
 # worktree under .wt/ runs the tests, with its files where the host sees them and git's status
 # clean; the container is set up by one box.sh at a time. Run it after a change to box.sh, env.sh
 # or the tools that use them; its worktree is made from HEAD, so commit first.
@@ -61,7 +61,11 @@ for i in $(seq 120); do
 done
 check "test_openxr.sh's Monado is in its own directory, not where any Godot looks" \
 	'[ -n "$sock" ] && [ "$(podman exec $NAME sh -c "ls /tmp/monado_comp_ipc \${XDG_RUNTIME_DIR:-/nonexistent}/monado_comp_ipc 2>/dev/null" | wc -l)" = 0 ]'
-wait $po
+wait "$po"; ro=$?
+check "test_openxr.sh passes in the container" '[ "$ro" = 0 ]'
+if [ "$ro" != 0 ]; then
+	grep -E '^(FAIL|SCRIPT ERROR|SHADER ERROR|Godot exited)' "$TMP/openxr.txt" || tail -5 "$TMP/openxr.txt"
+fi
 
 w=$REPO/.wt/test-box-$$
 # from this tree's commit, not the main checkout's

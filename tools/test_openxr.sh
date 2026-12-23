@@ -6,8 +6,8 @@
 # Monado's socket goes into XDG_RUNTIME_DIR, here a directory of this run's own (also its logs:
 # their end is printed if Monado does not start, their path if the test fails): any Godot that
 # finds the socket takes Monado as its headset, so other runs' Godots must not find it; its Godot's
-# user data is there too. Run it alone: beside other runs its frames miss the display's refreshes
-# under the load, and the check that frames keep up fails.
+# user data is there too. Run it alone to keep timing measurements comparable. The indicator
+# is checked against the observed counts, known windows and deliberately delayed frames.
 # Exit status 0 only if the smoke test passes and no script error was printed.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
