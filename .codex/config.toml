@@ -1,6 +1,7 @@
-# The running game on the Frame, for this project only. An offline headset is OK.
+# Load the catalog even if the Frame is offline. Connect when reading the scene.
 [mcp_servers.wormhole]
 command = "./tools/frame.sh"
 args = ["mcp"]
+env_vars = ["WH_FRAME"]
 startup_readiness = "catalog"
 tool_timeout_sec = 180

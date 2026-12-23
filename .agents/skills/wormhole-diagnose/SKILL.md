@@ -11,11 +11,11 @@ for access and the [headset rules](../../../CLAUDE.md#protect-the-headset-wearer
 
 ## Read the scene
 
-The regular OpenXR game hosts the MCP server. The one-eye build omits it.
-`tools/frame.sh mcp` connects over SSH from the PC. If the tools are missing, check
-[the client configuration](../../../.codex/config.toml), connectivity, the SSH host key,
-the game's Scene MCP log entry and client discovery. Refresh the server list after a late
-start. See [the scene guide](../../../README.md#разбор-сцены-через-mcp).
+Start with `state` without a frame number, also after a late start or restart. Check
+`build`, `pid` and `controlled`. Discovery is local. For missing tools check Python 3 and
+[the client configuration](../../../.codex/config.toml). For a failed call check its SSH
+diagnostic and the regular OpenXR game's Scene MCP log entry. The one-eye build omits
+the server. See [the scene guide](../../../README.md#разбор-сцены-через-mcp).
 
 Find the event in `history` using pose, buttons or the held object. The default samples
 can miss a brief event. Narrow the interval and sample every frame around it. Inspect
@@ -27,8 +27,10 @@ The `tree` is always live. The history is lost on exit.
 With the headset off the owner's head and explicit permission, call `take_control`.
 It pauses normal headset submission and timing. Use `replay` to revisit the event,
 vary one condition through `changes`, or use `step` to simulate new input. Always call
-`release` on exit, including on errors. Verify restored control before telling the owner
-they can put the headset back on.
+`release` on exit, including on errors. A lost reply can mean the command executed.
+After a disconnect, read live `state` again, verify `controlled=false` before telling
+the owner they can put the headset back on, and recheck permission and headset status
+before a new `take_control`. Never replay an interrupted command automatically.
 
 `eyes` works without taking control but GPU readback can stall a frame. While the owner
 is wearing the headset, prefer state and logs. During replay the game renders the eyes

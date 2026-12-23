@@ -11,7 +11,7 @@
 #                                            repeat) and --copies counts instead of timing it
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
-#   tools/frame.sh mcp                       stdin/stdout to the running game's MCP server
+#   tools/frame.sh mcp                       local tool list, SSH to the game on first use
 # A local ZIP needs its own full stereo result. A commit/branch selects a successful
 # CI run and its exact artifact. Even a bare run rechecks the installed executable.
 # put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
@@ -26,7 +26,7 @@ set -euo pipefail
 usage() { sed -n '6,16s/^# //p' "$0"; }
 case ${1:-} in
 	--help|-h) usage; exit 0 ;;
-	--here|run|put|log|stop|mcp) ;;
+	--here|run|put|log|stop|mcp|--mcp-transport) ;;
 	*) usage >&2; exit 2 ;;
 esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -179,10 +179,14 @@ EOF
 fi
 
 # --- here, on the PC ---------------------------------------------------------------------------
-# Device control needs the host's Steam and SSH. Only inspection goes via box.sh.
-[ "${1:-}" = mcp ] || . "$ROOT/tools/repo.sh"
+# Discovery requires only Python. Never resolve a host or touch the game for it.
+if [ "$1" = mcp ]; then
+	command -v python3 >/dev/null || . "$ROOT/tools/repo.sh"
+	exec python3 "$ROOT/tools/frame_mcp.py"
+fi
+[ "$1" = --mcp-transport ] || . "$ROOT/tools/repo.sh"
 HOST=${WH_FRAME:-steamos@frame.local}
-if grep -qsx 'ID=steamos' /etc/os-release; then
+if [ "$1" != --mcp-transport ] && grep -qsx 'ID=steamos' /etc/os-release; then
 	frame() { bash "$ROOT/tools/frame.sh" --here "$@"; }
 	copy() { cp "$1" "$HOME/$2"; }
 else
@@ -205,9 +209,8 @@ else
 			SSH_OPTS+=(-o "HostKeyAlias=$name")
 		fi
 	fi
-	# The client launches this command as a stdio server. No shell or protocol translation
-	# on the Frame: the game (scene/mcp.gd) reads the same stream on its loopback interface.
-	[ "${1:-}" != mcp ] || exec ssh "${SSH_OPTS[@]}" -W 127.0.0.1:47653 -- "$HOST"
+	# One stream per live scene connection. Keep SSH policy identical to log and put.
+	[ "$1" != --mcp-transport ] || exec ssh "${SSH_OPTS[@]}" -W 127.0.0.1:47653 -- "$HOST"
 	frame() { ssh "${SSH_OPTS[@]}" -- "$HOST" bash -s -- --here "$@" < "$ROOT/tools/frame.sh"; }
 	copy() { scp "${SSH_OPTS[@]}" "$1" "$HOST:$2"; }
 	ssh "${SSH_OPTS[@]}" -- "$HOST" true
