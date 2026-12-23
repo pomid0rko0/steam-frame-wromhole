@@ -82,6 +82,25 @@ func _initialize() -> void:
 		U.check("start or timeout keeps the wait outside both results", b.report.measured_target()
 				and b.summary.contains("пропусков 0 из 1") and b.summary.contains("показ неизвестен"), b.summary)
 
+	# One submission shown twice followed by one never presented.
+	# Every OpenXR prediction is exactly one refresh after its predecessor.
+	_start()
+	b.tour[0].secs = 2.0
+	var recorded := SteamFrames.new()
+	for i in 288:
+		recorded._places.append([i == 0, 144, 1, b.tour_t, b.pose])
+		_tick(1, 1.0 / 144.0 if i < 287 else 2.0 - b.phase_t)
+	recorded._draws = 288
+	recorded.accept({"first": 1000, "draws": 288, "measured": 288, "starts": [[0, 1000]],
+			"events": [[86, 1086, 2, 0, 1], [87, 1087, 0, 0, 0]]})
+	b.steam = recorded
+	var result := b._tour_summary()
+	U.check("one repeat and one unseen submission cannot disappear behind perfect predictions",
+			result.contains("без нового кадра 1 из 288") and result.contains("кадров не показано 1")
+			and result.contains("оценке OpenXR · пропусков 0 из 288") and result.contains("шаге 1")
+			and recorded.steps[1].gap == 1 and recorded.tally.peak_at.time == recorded.tally.gap_at.time
+			and is_equal_approx(recorded.tally.gap_at.time, 86 / 144.0), result)
+
 	# One miss at 144 Hz is below the live indicator's tolerance.
 	for misses in [0, 1]:
 		_start()
