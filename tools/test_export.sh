@@ -5,6 +5,16 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 test_dir=$(mktemp -d "$OUTS/test-export.XXXXXX")
 trap 'rm -rf "$test_dir"' EXIT
+
+# A PC with no Godot still advertises exactly the catalog the game validates.
+import_scripts
+"$GODOT" --headless --xr-mode off --path "$ROOT/godot" -s "$ROOT/tools/mcp_catalog.gd" -- "$test_dir/catalog.json"
+cmp "$test_dir/catalog.json" "$ROOT/tools/mcp_catalog.json" || {
+	echo "Stale MCP catalog. Regenerate it with the command in tools/mcp_catalog.gd." >&2
+	exit 1
+}
+python3 "$ROOT/tools/test_frame_mcp.py"
+
 cd "$test_dir"
 git init -q
 git -C "$ROOT" archive HEAD godot .gitignore | tar -xf -
@@ -177,12 +187,12 @@ reject() {
 echo last-line > "$LOG"
 for host in user@office.local user@192.0.2.3 steamos@frame.local spare.local headset; do
 	WH_FRAME=$host tools/frame.sh log 1 | grep -Fx last-line
-	WH_FRAME=$host tools/frame.sh mcp < "$LOG" | cmp - "$LOG"
+	WH_FRAME=$host tools/frame.sh --mcp-transport < "$LOG" | cmp - "$LOG"
 done
-reject "cannot resolve missing.local" env WH_FRAME=missing.local tools/frame.sh mcp
+reject "cannot resolve missing.local" env WH_FRAME=missing.local tools/frame.sh --mcp-transport
 reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh log
-reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh mcp
-reject "connect failed: Connection refused" env -u WH_FRAME NO_GAME=1 tools/frame.sh mcp
+reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh --mcp-transport
+reject "connect failed: Connection refused" env -u WH_FRAME NO_GAME=1 tools/frame.sh --mcp-transport
 echo "PASS Frame address, host key and MCP forwarding"
 
 # Even a clean, correctly named plain export has no local stereo evidence.
