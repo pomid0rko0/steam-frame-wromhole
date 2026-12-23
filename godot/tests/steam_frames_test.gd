@@ -34,4 +34,8 @@ func _initialize() -> void:
 				and s.summary(true).contains("без нового кадра 5 из 228"), s.summary(true))
 		U.check("repeats and scans touch across the batch boundary", s.tally.gap == 3 and s.tally.peak == 4
 				and s.tally.longest == 2 and s.tally.peak_at.pose[0] == 31.0)
+		U.check("per-step presentations include only the selected step and skip recovery",
+				s.steps.size() == 2 and s.steps[1].frames == 111 and s.steps[1].refreshes == 115
+				and s.steps[2].frames == 112 and s.steps[2].refreshes == 113
+				and s.steps[1].peak == 4 and s.steps[2].gap_at.pose[0] == 255.0)
 	U.finish(self)

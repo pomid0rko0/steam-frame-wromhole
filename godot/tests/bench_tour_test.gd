@@ -112,7 +112,7 @@ func _initialize() -> void:
 	U.check("empty refreshes and runs of late frames are different", all.gap == 4 and all.longest == 3
 			and all.peak == 6 and all.peak_at.step == 1 and all.peak_end.step == 2
 			and all.longest_at.time == 0.5 and all.gap_at.time == 1.5 and b.summary.contains("Пропусков подряд — 4")
-			and b.summary.contains("кадров подряд — 3"))
+			and b.summary.contains("кадров подряд — 3") and b.summary.contains("конец на шаге 2"))
 
 	_start()
 	b.tour[0].secs = 1.1

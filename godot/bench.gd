@@ -822,7 +822,7 @@ func _tour(delta: float) -> void:
 		_tour_pose(s, t)
 		return
 	var r := report.steps[step]
-	print("tour: %s: %s%s" % [s.what, r.counts(false), _delays(r, false)])
+	print("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
 	elif steam.finish():
@@ -852,7 +852,9 @@ func _delays(r: BenchReport.Tally, for_menu: bool) -> String:
 				r.gap, _location(r.gap_at, false), r.longest, _location(r.longest_at, false)]
 	if r.refreshes - r.frames == 1:
 		return " · " + _location(r.peak_at, true)
-	var s := "\nДо %d за 1 с %s" % [r.peak, _location(r.peak_at, true)]
+	var s := "\nПик за 1 с — %d · начало %s" % [r.peak, _location(r.peak_at, true)]
+	if r.peak_at.step != r.peak_end.step:
+		s += " · конец на шаге %d (%.2f с)" % [r.peak_end.step, r.peak_end.time]
 	s += "\nПропусков подряд — %d" % r.gap
 	if r.gap_at != r.peak_at:
 		s += " (шаг %d, %.2f с)" % [r.gap_at.step, r.gap_at.time]
@@ -876,6 +878,10 @@ func _tour_summary() -> String:
 func _toured() -> void:
 	var observed := steam.summary(false)
 	if steam.reason == "":
+		for n in steam.steps:
+			var r := steam.steps[n]
+			if r.peak or report.steps[n - 1].peak:
+				print("steam: step %d, %s: %s%s" % [n, tour[n - 1].what, r.counts(false), _delays(r, false)])
 		observed += _delays(steam.tally, false)
 	print("steam: done, ", observed)
 	print("tour: done, OpenXR predictions, %s: %s%s" \

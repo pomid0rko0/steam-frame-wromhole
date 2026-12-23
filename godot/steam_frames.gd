@@ -8,6 +8,7 @@ const READER := "res://steam_frames.py"
 const BATCH := 32    # steam_frames.py reads one history of 128 for each packet
 
 var tally := BenchReport.Tally.new()
+var steps: Dictionary[int, BenchReport.Tally] = {}     # step numbers in the log start at 1
 var skipped := 0     # submissions with no present
 var extra := 0       # additional presents of the same submission
 var dropped := 0     # previous image scanned out again without a new present
@@ -123,10 +124,16 @@ func accept(result: Dictionary) -> void:
 	var e := 0
 	for i in _places.size():
 		var p := _places[i]
+		var step: int = p[2]
+		if not steps.has(step):
+			steps[step] = BenchReport.Tally.new()
+		var local := steps[step]
 		if p[0]:
 			tally.interrupt()
+			local.interrupt()
 		if e == result.events.size() or result.events[e][0] != i:
 			tally.fresh(p[1])
+			local.fresh(p[1])
 			continue
 		var event: Array = result.events[e]
 		e += 1
@@ -137,15 +144,17 @@ func accept(result: Dictionary) -> void:
 				% [i, event[1], p[2], p[3], shows, scans, other])
 		dropped += scans
 		shifted += other
-		if scans > 0:
-			tally.repeat_slots(scans, p[1], p[2], p[3], p[4])
 		if shows == 0:
 			skipped += 1
 		else:
-			tally.fresh(p[1])
+			extra += shows - 1
+		for r: BenchReport.Tally in [tally, local]:
+			if scans > 0:
+				r.repeat_slots(scans, p[1], step, p[3], p[4])
+			if shows > 0:
+				r.fresh(p[1])
 			if shows > 1:
-				extra += shows - 1
-				tally.repeat_slots(shows - 1, p[1], p[2], p[3], p[4])
+				r.repeat_slots(shows - 1, p[1], step, p[3], p[4])
 	if e != result.events.size() or tally.refreshes == 0:
 		_close("invalid presentation history")
 		return
