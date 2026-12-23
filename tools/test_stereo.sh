@@ -25,9 +25,8 @@ if [ "${1:-}" = --full ]; then
 	unset OUT
 fi
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
-LOGS=$(mktemp -d) || exit 2
-trap 'rm -rf "$LOGS"' EXIT
-if [ "${1:-}" = --radv ]; then use_radv "$LOGS" || exit 2; fi
+test_session "${1:-}" || exit 2
+LOGS=$TEST_TMP
 OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
 mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) || exit 2
 rm -f "$OUT"/*.png      # a render that fails must not leave the last run's picture to be judged

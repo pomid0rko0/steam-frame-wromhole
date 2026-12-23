@@ -15,12 +15,9 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
-DATA=$(mktemp -d) || exit 2
-trap 'rm -rf "$DATA"' EXIT
-if [ "${1:-}" = --radv ]; then
-	use_radv "$DATA" || exit 2
-	shift
-fi
+test_session "${1:-}" || exit 2
+DATA=$TEST_TMP
+if [ "${1:-}" = --radv ]; then shift; fi
 cd "$ROOT/godot"
 import_scripts
 names=("$@")

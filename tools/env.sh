@@ -77,20 +77,25 @@ shaders_out() {
 		cp "$c/$f" "$1/$f.$BASHPID" && mv -f "$1/$f.$BASHPID" "$1/$f"
 	done
 }
+# test.sh and test_stereo.sh each get private data and logs in TEST_TMP.
 # Only an explicit --radv on the PC may replace the flake's software Vulkan.
-# Keep Monado and the disabled implicit layers. With the session sockets out of
-# reach, Godot can only present to godot_x's Xvfb. "sw" is the X11 copy, not
-# the renderer: check the device Godot actually used, even on a successful run.
-check_radv=0
-use_radv() {   # private temporary directory of this test
+radv_runtime=
+test_session() {   # the suite's first argument, if any
+	TEST_TMP=$(mktemp -d) || return 2
+	trap 'rm -rf "$TEST_TMP"' EXIT
+	[ "${1:-}" = --radv ] || return 0
 	if [[ ${WORMHOLE_SHELL:-} != nix || ! -r ${RADV_ICD:-} || ! -d /dev/dri ||
 			${XR_RUNTIME_JSON:-} != */openxr_monado.json || ${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ]]; then
 		echo "--radv needs the isolated flake on a free PC with an AMD GPU" >&2
 		return 2
 	fi
+	# Keep Monado and the disabled implicit layers. Monado tries its Unix
+	# socket even before the first render. Give it a short private path:
+	# TMPDIR can be deep enough that the socket name no longer fits.
+	radv_runtime=$(mktemp -d /tmp/wormhole-xr.XXXXXXXXXX) || return 2
+	trap 'rm -rf "$TEST_TMP" "$radv_runtime"' EXIT
 	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS VK_DRIVER_FILES
-	export XDG_RUNTIME_DIR="$1" VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
-	check_radv=1
+	export XDG_RUNTIME_DIR="$radv_runtime" VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
 }
 # A Godot run of a test script on X display $1, its output into the file $2, for at most $3 s; the
 # rest are Godot's arguments. Exit status Godot's, 124 past the limit. Godot 4.7.2 can hang in its
@@ -101,7 +106,8 @@ use_radv() {   # private temporary directory of this test
 EXIT_GRACE=30
 godot_x() {
 	run_godot_x "$@" || return $?
-	if [[ $check_radv = 1 && " $* " != *" --headless "* ]]; then
+	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
+	if [[ -n $radv_runtime && " $* " != *" --headless "* ]]; then
 		grep -qE '^Vulkan .*Using Device .*RADV' "$2" || {
 			echo "godot_x: --radv requested, no RADV device in Godot's log" >> "$2"
 			return 2
