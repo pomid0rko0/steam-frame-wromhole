@@ -32,7 +32,14 @@ class Probe extends Bench:
 		counting = false
 
 
-func _start(recoveries := [false], hz := 144) -> void:
+class WaitingReader extends SteamFrames:
+	var ready := false
+
+	func poll(timeout: bool) -> bool:
+		return ready or timeout
+
+
+func _start(recoveries := [false], hz := 144, waiting := false) -> void:
 	b.tour.clear()
 	for recover: bool in recoveries:
 		b.tour.append(b._st(Bench.UNDER_B, Bench.UNDER_B, 180.0, 0.0, 30.0, 1.0, "B", recover))
@@ -42,7 +49,9 @@ func _start(recoveries := [false], hz := 144) -> void:
 	b.frame_timing(stamp, roundi(1e9 / hz), hz)
 	b.summary = ""
 	b.running = true
-	b._rate(Bench.TOUR_RATE, "tour")
+	b._rate(Bench.TOUR_RATE, "recorder")
+	if b.phase == "recorder" and not waiting:
+		b._process(0.0)
 
 
 func _tick(refreshes: int, delta: float, period := PERIOD, hz := 144) -> void:
@@ -58,6 +67,20 @@ func _initialize() -> void:
 	b.main.rate.target = root
 	b.main.xr_view = SubViewport.new()
 	b.main.foveation = Foveation.new()
+
+	# The first history can be shorter than the startup of the reader.
+	for timeout in [false, true]:
+		_start([false], 144, true)
+		var client := WaitingReader.new()
+		b.steam = client
+		_tick(6, Bench.TOUR_RECOVER + 0.5)
+		U.check("a slow recorder never eats the beginning of the first step",
+				b.phase == "recorder" and not b.counting and b.report.steps.is_empty())
+		client.ready = not timeout
+		b._process(Bench.RATE_WAIT if timeout else 0.1)
+		_tick(1, 1.0)
+		U.check("start or timeout keeps the wait outside both results", b.report.measured_target()
+				and b.summary.contains("пропусков 0 из 1") and b.summary.contains("показ неизвестен"), b.summary)
 
 	# One miss at 144 Hz is below the live indicator's tolerance.
 	for misses in [0, 1]:
@@ -161,6 +184,7 @@ func _initialize() -> void:
 
 	_start([false], 72)
 	b._process(Bench.RATE_WAIT)
+	b._process(0.0)
 	_tick(1, 1.0, 13_888_889, 72)
 	U.check("switch timeout keeps diagnostic counts without confirming 144 Hz", b.report.timed_out
 			and not b.report.measured_target() and b.summary.contains("72 Гц, 2160×2160") and b.summary.contains("не проверен")
@@ -170,6 +194,7 @@ func _initialize() -> void:
 	b._process(0.5 * Bench.RATE_WAIT)
 	b.main.rate.rate = 144.0
 	b._process(0.1)
+	b._process(0.0)
 	_tick(1, 1.0)
 	U.check("the wait at 72 Hz stays outside a successful tour", b.report.measured_target()
 			and b.report.total.refreshes == 1 and not b.summary.contains("72 Гц"), b.summary)

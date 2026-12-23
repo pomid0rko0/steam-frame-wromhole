@@ -146,7 +146,7 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
-var phase := ""                 # rate, prepare, segments, tour, presentations, angles
+var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
