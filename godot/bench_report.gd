@@ -21,12 +21,12 @@ func _init(hz: int) -> void:
 ## Sample the measured frames, not the setting before the run or the rate at
 ## the finish. Keep a change even if the original mode later comes back.
 func observe(hz: float, eye: Vector2i) -> void:
-	if hz <= 0.0 or eye.x <= 0 or eye.y <= 0:
+	# The Frame's modes are whole Hz. Use the same half-Hz boundary as the switch.
+	_rate = roundi(hz)
+	if _rate <= 0 or eye.x <= 0 or eye.y <= 0:
 		incomplete = true
 		return
-	# The Frame's modes are whole Hz. Use the same half-Hz boundary as the switch.
-	var mode := Vector3i(roundi(hz), eye.x, eye.y)
-	_rate = mode.x
+	var mode := Vector3i(_rate, eye.x, eye.y)
 	if not modes.has(mode):
 		modes.append(mode)
 
@@ -65,6 +65,9 @@ func missing() -> void:
 
 
 func frame(span: int, gpu_ms: float, time: float, pose: Array) -> void:
+	if _rate <= 0 or span <= 0:
+		missing()
+		return
 	total.frame(span, _rate, steps.size(), time, pose)
 	steps.back().frame(span, _rate, steps.size(), time, pose)
 	window.frames += 1
@@ -89,13 +92,13 @@ class SampleWindow:
 
 
 class Miss:
-	var slot: int
+	var slot_ns: int
 	var step: int
 	var time: float
 	var pose: Array
 
 	func _init(i: int, n: int, t: float, p: Array) -> void:
-		slot = i
+		slot_ns = i
 		step = n
 		time = t
 		pose = p     # the same pose as the tf line, replaced on the next frame
@@ -117,7 +120,7 @@ class Tally:
 	var _start: Miss
 	var _gap := 0
 	var _first: Miss
-	var _hz := 0
+	var _seconds := 0.0
 	var _recent: Array[Miss] = []
 
 	func interrupt() -> void:
@@ -128,9 +131,10 @@ class Tally:
 	func frame(span: int, hz: int, step: int, time: float, pose: Array) -> void:
 		if span > 1:
 			repeat_slots(span - 1, hz, step, time, pose)
-		fresh()
+		fresh(hz)
 
-	func fresh() -> void:
+	func fresh(hz: int) -> void:
+		_seconds += 1.0 / hz
 		frames += 1
 		refreshes += 1
 		if _gap == 0:
@@ -138,14 +142,13 @@ class Tally:
 		_gap = 0
 
 	func repeat_slots(n: int, hz: int, step: int, time: float, pose: Array) -> void:
-		if _hz != hz:
-			_hz = hz
-			_recent.clear()   # one second has a different number of slots now
-		# A maximum can first occur only at a miss. Count the last Hz slots
-		# ending there, even across a log line or two adjacent sweeps. A gap
-		# straddling the left edge contributes only its slots inside the second.
+		# Only a miss can increase the peak. Time each slot at its own rate,
+		# even across a log line, adjacent sweeps or a rate change. Round
+		# the accumulated time, not each period: at 144 Hz, 144 periods of
+		# 6944444 ns fall 64 ns short of a second and would admit a 145th slot.
 		for i in n:
-			var m := Miss.new(refreshes, step, time, pose)
+			var m := Miss.new(roundi(_seconds * 1e9), step, time, pose)
+			_seconds += 1.0 / hz
 			refreshes += 1
 			if _gap == 0:
 				_first = m
@@ -159,7 +162,7 @@ class Tally:
 			if _gap > gap:
 				gap = _gap
 				gap_at = _first
-			while not _recent.is_empty() and _recent[0].slot <= m.slot - hz:
+			while not _recent.is_empty() and _recent[0].slot_ns <= m.slot_ns - 1_000_000_000:
 				_recent.pop_front()
 			_recent.append(m)
 			if _recent.size() > peak:

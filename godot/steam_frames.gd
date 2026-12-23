@@ -40,7 +40,7 @@ func drawn(us: int, measured: bool, hz: int, step: int, t: float, pose: Array) -
 	if _client.is_empty():
 		return
 	if us <= 0 or hz <= 0:
-		_fail("missing render time or refresh rate")
+		_close("missing render time or refresh rate")
 		return
 	if measured:
 		_places.append([_after_rest, hz, step, t, pose])
@@ -66,13 +66,17 @@ func _send() -> void:
 		poll(true)
 		return
 	if not pipe.store_buffer(_packet.to_byte_array()):
-		_fail("SteamVR reader unavailable")
+		_close("SteamVR reader unavailable")
 	_packet.clear()
 
 
-func _fail(why: String) -> void:
+func _close(why: String) -> void:
 	reason = why
 	_client.clear()
+	# Keep only the handful of poses referenced by the final tally.
+	_places.clear()
+	_reply.clear()
+	_packet.clear()
 
 
 func poll(timeout: bool) -> bool:
@@ -86,12 +90,13 @@ func poll(timeout: bool) -> bool:
 					var result: Variant = JSON.parse_string(line.trim_prefix("steam_frames "))
 					if result is Dictionary:
 						accept(result)
-					_client.clear()
+					else:
+						_close("unexpected SteamVR reader output")
 					return true
 	if timeout or not OS.is_process_running(_client.pid):
 		var err: FileAccess = _client.stderr
 		var why := err.get_buffer(err.get_length()).get_string_from_utf8().strip_edges() if err.get_length() else ""
-		_fail("SteamVR reader timed out or exited " + why.left(300))
+		_close("SteamVR reader timed out or exited " + why.left(300))
 		return true
 	return false
 
@@ -101,19 +106,20 @@ func poll(timeout: bool) -> bool:
 ## this presentation; extra presents of this same image follow it.
 func accept(result: Dictionary) -> void:
 	if "error" in result:
-		_fail(result.error)
+		_close(result.error)
 		return
 	if result.draws != _draws or result.measured != _places.size() or _places.is_empty():
-		_fail("different numbers of measured frames")
+		_close("different numbers of measured frames")
 		return
 	print("steam: first frame %d, %d draws with recovery, %d measured" % [result.first, _draws, _places.size()])
+	print("steam: after each recovery [sample, frame] (zero-based): ", JSON.stringify(result.starts))
 	var e := 0
 	for i in _places.size():
 		var p := _places[i]
 		if p[0]:
 			tally.interrupt()
 		if e == result.events.size() or result.events[e][0] != i:
-			tally.fresh()
+			tally.fresh(p[1])
 			continue
 		var event: Array = result.events[e]
 		e += 1
@@ -129,14 +135,14 @@ func accept(result: Dictionary) -> void:
 		if shows == 0:
 			skipped += 1
 		else:
-			tally.fresh()
+			tally.fresh(p[1])
 			if shows > 1:
 				extra += shows - 1
 				tally.repeat_slots(shows - 1, p[1], p[2], p[3], p[4])
 	if e != result.events.size() or tally.refreshes == 0:
-		_fail("invalid presentation history")
+		_close("invalid presentation history")
 		return
-	reason = ""
+	_close("")
 
 
 func summary(for_menu: bool) -> String:

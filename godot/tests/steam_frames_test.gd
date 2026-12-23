@@ -24,6 +24,7 @@ func _initialize() -> void:
 		U.check("history maps to both measured ranges despite jitter and delay", s.reason == "", s.reason + message)
 		# 224 measured submissions, one never shown, three extra presents,
 		# two scans of an old image. Other-vsync counts are not added again.
+		U.check("release the tour poses after reading the result", s._places.is_empty() and s._reply.is_empty())
 		U.check("recovery, not-presented, repeats and rescans", s.tally.frames == 223 and s.tally.refreshes == 228
 				and s.extra == 3 and s.skipped == 1 and s.dropped == 2 and s.shifted == 2
 				and s.summary(true).contains("без нового кадра 5 из 228"), s.summary(true))

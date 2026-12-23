@@ -88,7 +88,7 @@ func _initialize() -> void:
 			and b.report.steps.size() == 3 and b.report.measured_target(), b.summary)
 	U.check("empty refreshes and runs of late frames are different", all.gap == 4 and all.longest == 3
 			and all.peak == 6 and all.peak_at.step == 1 and all.peak_end.step == 2
-			and all.longest_at.time == 0.5 and all.gap_at.time == 1.5 and b.summary.contains("пропусков подряд — 4")
+			and all.longest_at.time == 0.5 and all.gap_at.time == 1.5 and b.summary.contains("Пропусков подряд — 4")
 			and b.summary.contains("кадров подряд — 3"))
 
 	_start()
@@ -122,6 +122,30 @@ func _initialize() -> void:
 			all.peak == 8 and all.peak_at.pose[0] == 0.0 and all.peak_end.pose[0] == 1.0
 			and all.longest == 8 and all.longest_at.step == 1 and all.gap == 6 and all.gap_at.step == 3
 			and r.steps[1].peak == 5 and b._delays(all, true).contains("шаг 3"))
+	# Each miss one second apart falls outside the other one's window,
+	# even at rates whose period is not a whole number of nanoseconds.
+	for hz in [72, 90, 144]:
+		r = BenchReport.new(hz)
+		r.start_step(false)
+		r.observe(hz, EYE)
+		r.frame(2, 1.0, 0.0, [])
+		for i in hz - 2:
+			r.frame(1, 1.0, 0.0, [])
+		r.frame(2, 1.0, 1.0, [])
+		U.check("exactly one second apart at %d Hz" % hz, r.total.peak == 1)
+	# A mixed-mode run is unverified but the peak still measures one second.
+	r = BenchReport.new(144)
+	r.start_step(false)
+	r.observe(144, EYE)
+	r.frame(2, 1.0, 0.0, [])
+	r.observe(72, EYE)
+	r.frame(2, 1.0, 0.1, [])
+	for i in 72:
+		r.frame(1, 1.0, 0.0, [])
+	r.observe(144, EYE)
+	r.frame(2, 1.0, 1.1, [])
+	U.check("do not mix up 144 refreshes and a second after a switch",
+			not r.measured_target() and r.total.peak == 2 and r.total.peak_at.time == 0.0)
 	_start()
 	b._process(1.0)
 	U.check("no predictions cannot pass as zero missed", not b.report.measured_target() and b.summary.contains("нет данных")

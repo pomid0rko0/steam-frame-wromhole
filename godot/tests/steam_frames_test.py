@@ -38,6 +38,9 @@ must_fail(lambda: vr.align([6944*i for i in range(1, 257)], plain), "ambiguous")
 # No single mapping works on both sides of the break.
 shifted = times[:100] + [-times[101]] + times[102:]
 must_fail(lambda: vr.align(shifted, history), "consistent")
+# A single loss in a tail does not move the median of a whole passage.
+for i in [3, 251]:
+    must_fail(lambda: vr.align(times[:i]+times[i+1:], history), "unique submission")
 del history[104]
 must_fail(lambda: vr.align(times, history), "missing")
 

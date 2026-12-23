@@ -87,7 +87,7 @@ def align(stamps, history):
         centre = median(delays)
         return median(abs(d - centre) for d in delays)
 
-    offsets = set()
+    offset = None
     # Check each continuous part separately, not only the best fit over a
     # whole tour. A single missing frame must not shift every later location.
     for measured, group in itertools.groupby(range(len(stamps)), key=lambda i: stamps[i] > 0):
@@ -102,24 +102,42 @@ def align(stamps, history):
         errors.sort()
         if len(errors) < 2 or errors[0][0] >= errors[1][0]:
             raise ValueError("ambiguous submission times")
-        offsets.add(errors[0][1])
-    if len(offsets) != 1:
-        raise ValueError(f"no consistent frame alignment: {sorted(offsets)}")
-    return first + offsets.pop()
+        best = errors[0][1]
+        if offset is not None and best != offset:
+            raise ValueError(f"no consistent frame alignment: {offset} to {best} at draw {indices[0]}")
+        offset = best
+        # A median alone can hide a lost submission near either end. Require
+        # every draw to be closer to its proposed partner than to either
+        # neighbour. The limit is the midpoint between actual submissions,
+        # not a fixed tolerance chosen for a particular refresh rate.
+        origin = median(vr[i + best] - app[i] for i in indices)
+        for i in indices:
+            j = i + best
+            if j == 0 or j+1 >= len(vr):
+                raise ValueError("incomplete compositor history at the boundary")
+            t = app[i] + origin
+            if not vr[j-1] + vr[j] < 2*t < vr[j] + vr[j+1]:
+                raise ValueError(f"no unique submission for draw {i}, frame {first+j}")
+    if offset is None:
+        raise ValueError("no measured frames")
+    return first + offset
 
 
 def report(stamps, history):
     start = align(stamps, history)
     events = []
+    starts = []
     measured = 0
     for i, t in enumerate(stamps):
         if t < 0:
             continue
+        if not i or stamps[i-1] < 0:
+            starts.append([measured, start+i])
         _, presents, dropped, other_vsync = history[start+i]
         if (presents, dropped, other_vsync) != (1, 0, 0):
             events.append([measured, start+i, presents, dropped, other_vsync])
         measured += 1
-    return dict(first=start, draws=len(stamps), measured=measured, events=events)
+    return dict(first=start, draws=len(stamps), measured=measured, starts=starts, events=events)
 
 
 def read(source, sample):

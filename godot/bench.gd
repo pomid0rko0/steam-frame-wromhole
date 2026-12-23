@@ -508,7 +508,7 @@ func _process(delta: float) -> void:
 		"segments":
 			_segment()
 		"tour":
-			steam.drawn(main.rate.drawn_us, counting, roundi(main.rate.rate), step + 1, tour_t, pose)
+			steam.drawn(main.rate.drawn_us, counting, roundi(meter.rate()), step + 1, tour_t, pose)
 			_tour(delta)
 		"presentations":
 			if steam.poll(phase_t >= RATE_WAIT):
@@ -726,12 +726,18 @@ func _compared() -> void:
 		var f := variants[v]
 		if f.hands and f.throat and f.near:
 			all_ms = maxf(all_ms, _worst(v))
-	var parts := ["худшее место %.1f мс, с кубом у глаз %.1f мс, с мячом и кубом в горле %.1f мс (хвост — до %.1f мс, при сильнейшей фовеации — до %.1f мс, без полосок — до %.1f мс), мячи рук при сильнейшей фовеации — до %.1f мс, силовые линии — до %.1f мс, всё сразу на горле 80 м при сильнейшей фовеации — %.1f мс"
-			% [_worst(0), _worst(cube), _worst(bodies), tail_ms, fov_ms, band_ms, hands_ms, lines_ms, all_ms]]
-	parts.append("фовеация: " + ", ".join(pcts))
-	verdict = " · ".join(parts)
+	var parts := [
+		"Максимум, мс · без фовеации %.1f · с кубом у глаз %.1f · с телами в горле %.1f" \
+				% [_worst(0), _worst(cube), _worst(bodies)],
+		"хвост, до %.1f мс · без полосок %.1f · при сильнейшей фовеации %.1f" % [tail_ms, band_ms, fov_ms],
+		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле 80 м %.1f" \
+				% [hands_ms, lines_ms, all_ms],
+		"фовеация · " + ", ".join(pcts),
+	]
 	if _headset():
-		verdict = "Сравнение GPU · " + report.conditions(true) + " · " + verdict
+		parts.push_front("Сравнение GPU · " + report.conditions(true))
+	verdict = "\n".join(parts)
+	if _headset():
 		_show("замер: переключаю на %.0f Гц, глаза закрыты" % TOUR_RATE)
 		_rate(TOUR_RATE, "tour")
 	else:
@@ -826,8 +832,8 @@ func _tour(delta: float) -> void:
 func _location(m: BenchReport.Miss, for_menu: bool) -> String:
 	var p := m.pose
 	if for_menu:
-		return "на шаге %d, %s" % [m.step, _ru(p[0], p[1], p[2])]
-	return "in step %d at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
+		return "на шаге %d (%.2f с) · %s" % [m.step, m.time, _ru(p[0], p[1], p[2])]
+	return "step %d at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
 			% [m.step, m.time, _name(p[0]), p[1], p[2], p[3]]
 
 
@@ -835,33 +841,40 @@ func _delays(r: BenchReport.Tally, for_menu: bool) -> String:
 	if not r.peak_at:
 		return ""
 	if not for_menu:
-		return ", peak %d within 1 s from %s to step %d at %.3f s, max consecutive misses %d %s, max consecutive late frames %d from %s" \
+		return ", peak %d within 1 s from %s to step %d at %.3f s, max consecutive misses %d in %s, max consecutive late frames %d from %s" \
 				% [r.peak, _location(r.peak_at, false), r.peak_end.step, r.peak_end.time,
 				r.gap, _location(r.gap_at, false), r.longest, _location(r.longest_at, false)]
 	if r.refreshes - r.frames == 1:
 		return " · " + _location(r.peak_at, true)
-	var s := " · до %d за 1 с %s" % [r.peak, _location(r.peak_at, true)]
-	s += " · максимум пропусков подряд — %d" % r.gap
+	var s := "\nДо %d за 1 с %s" % [r.peak, _location(r.peak_at, true)]
+	s += "\nПропусков подряд — %d" % r.gap
 	if r.gap_at != r.peak_at:
 		s += " (шаг %d, %.2f с)" % [r.gap_at.step, r.gap_at.time]
-	s += ", опоздавших кадров подряд — %d" % r.longest
+	s += " · опоздавших кадров подряд — %d" % r.longest
 	if r.longest_at != r.peak_at:
 		s += " (шаг %d, %.2f с)" % [r.longest_at.step, r.longest_at.time]
 	return s
 
 
-func _toured() -> void:
-	var total := report.total
-	var shown := steam.summary(true)
-	var log_line := steam.summary(false)
+func _tour_summary() -> String:
+	var actual := steam.summary(true)
+	var estimate := "По оценке OpenXR · " + report.total.counts(true)
+	var details := _delays(report.total, true)
 	if steam.reason == "":
-		shown += _delays(steam.tally, true)
-		log_line += _delays(steam.tally, false)
-	print("steam: done, ", log_line)
+		var displayed := _delays(steam.tally, true)
+		if displayed != details:
+			actual += displayed
+	return "Облёт · %s\n%s\n%s%s" % [report.conditions(true), actual, estimate, details]
+
+
+func _toured() -> void:
+	var observed := steam.summary(false)
+	if steam.reason == "":
+		observed += _delays(steam.tally, false)
+	print("steam: done, ", observed)
 	print("tour: done, OpenXR predictions, %s: %s%s" \
-			% [report.conditions(false), total.counts(false), _delays(total, false)])
-	_finish("Облёт · %s\n%s\nПо оценке OpenXR · %s%s" % [
-			report.conditions(true), shown, total.counts(true), _delays(total, true)])
+			% [report.conditions(false), report.total.counts(false), _delays(report.total, false)])
+	_finish(_tour_summary())
 
 
 ## A pose in words for the menu.
