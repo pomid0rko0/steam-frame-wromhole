@@ -14,8 +14,7 @@
 # newest version tag's last or middle number up by one), or a version tag, or a release published
 # with GitHub's form (its tag comes with it: one run takes both). The same, then, once every job
 # here has passed, the release: notes generated from the titles of the PRs merged since the last
-# version (unless the form has some), the headset's build as wormhole_vr.arm64 and as its zip, and
-# the PC's zip.
+# version (unless the form has some) and one ZIP per platform.
 name: CI
 on:
   push:
@@ -374,6 +373,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      NEW_TAG: ${{ needs.changes.outputs.tag }}
+      EXISTING_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -385,26 +387,27 @@ jobs:
           FRAME: ${{ needs.publish.outputs.frame }}
           LINUX: ${{ needs.publish.outputs.linux }}
         run: |
+          # Untagged builds rehearse the same moves but never publish the sample version.
+          version=${NEW_TAG:-${EXISTING_TAG:-v0.0.0}}
+          # Git allows path separators and gh treats '#' as the start of an asset label.
+          version=${version//[^a-zA-Z0-9._-]/-}
+          unzip -t "dl/$FRAME" wormhole_vr.arm64
+          unzip -t "dl/$LINUX" wormhole_vr.x86_64
           mkdir out
-          # Keep stable release asset names across retries of the same version.
-          suffix="_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          for z in "$FRAME" "$LINUX"; do
-            mv "dl/$z" "out/${z/$suffix/}"
-          done
-          unzip -o "out/${FRAME/$suffix/}" wormhole_vr.arm64 -d out
+          mv "dl/$FRAME" "out/wormhole_vr_${version}_steam_frame.zip"
+          mv "dl/$LINUX" "out/wormhole_vr_${version}_pc_linux.zip"
           ls -la out
-      - if: needs.changes.outputs.tag != '' || github.event_name == 'release' || github.ref_type == 'tag'
+      - if: env.NEW_TAG != '' || env.EXISTING_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NEW: ${{ needs.changes.outputs.tag }}
         run: |
-          if [ -n "$NEW" ]; then
-            gh release create "$NEW" --target "$GITHUB_SHA" --generate-notes --title "$NEW" out/*
+          if [ -n "$NEW_TAG" ]; then
+            gh release create "$NEW_TAG" --target "$GITHUB_SHA" --generate-notes --title "$NEW_TAG" out/*.zip
           else
-            tag=$GITHUB_REF_NAME
+            tag=$EXISTING_TAG
             gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --generate-notes --title "$tag"
-            gh release upload "$tag" out/* --clobber
+            gh release upload "$tag" out/*.zip --clobber
           fi
 
   # GitHub treats skipped required checks as passing. Only a docs-only change may
