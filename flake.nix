@@ -5,8 +5,8 @@
 # The tools enter this shell by themselves (tools/repo.sh); by hand: direnv (.envrc) or nix develop.
 # This PC runs SteamVR, its OpenXR runtime, and has GPUs: in this shell Godot finds Monado as its
 # runtime (not running unless tools/test_openxr.sh starts it), Vulkan uses lavapipe with implicit layers
-# (including Steam's overlay) disabled, EGL uses software Mesa. The explicit --radv test option
-# changes only the Vulkan driver inside the test (tools/env.sh). The headset app runs from Steam.
+# (including Steam's overlay) disabled, EGL uses software Mesa. The two rendering suites
+# select Vulkan for their own processes in tools/env.sh. The headset app runs from Steam.
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -124,6 +124,7 @@
                 ps.moderngl
               ]))
               xvfb-run
+              vulkan-tools
               monado
               git
               gh
