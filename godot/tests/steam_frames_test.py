@@ -47,6 +47,13 @@ assert [r[-1] for _, r in client.sample()] == [0, 1, 10, 3]
 history = {i: (mark(i), 1, 0, 0, 0) for i in range(300)}
 times = [mark(i) + 71_112 for i in range(16, 272)]
 assert vr.align(times, history) == 16
+# After an MCP pause SteamVR can leave a zero in the record just before
+# the first live submission, or give it a later ready time than that draw.
+# Neither is a usable lower bound. Keep the same check at the other end.
+for i, invalid in ((15, 0), (15, mark(16)), (15, mark(16) + 4278), (272, mark(271))):
+    broken = {**history, i: (invalid, 1, 0, 0, 0)}
+    must_fail(lambda: vr.align(times, broken), "compositor time")
+    assert vr.align(times[1:-1], broken) == 17
 must_fail(lambda: vr.align(times[:60] + times[59:], history), "duplicate")
 plain = {i: (6944*i, 1, 0, 0) for i in history}
 must_fail(lambda: vr.align([6944*i for i in range(1, 257)], plain), "ambiguous")

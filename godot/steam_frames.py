@@ -117,6 +117,10 @@ def align(stamps, history):
             j = i + best
             if j == 0 or j+1 >= len(vr):
                 raise ValueError("incomplete compositor history at the boundary")
+            # On resuming a session even a present record can have a zero
+            # or backwards ready time. Midpoints require two real neighbours.
+            if not 0 < vr[j-1] < vr[j] < vr[j+1]:
+                raise ValueError(f"invalid compositor time around frame {first+j}")
             t = app[i] + origin
             if not vr[j-1] + vr[j] < 2*t < vr[j] + vr[j+1]:
                 raise ValueError(f"no unique submission for draw {i}, frame {first+j}")
