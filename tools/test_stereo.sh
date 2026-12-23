@@ -85,7 +85,11 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 		t=$SECONDS
 		traces=()
 		for eye in left right; do
-			python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
+			# The two eyes and the other scenes already run concurrently. For
+			# curved.py's three- and four-column products, keep BLAS from taking
+			# every core again in each process (OpenMP and pthread builds).
+			OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+				python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
 			traces+=("$!")
 		done
 		ok=1
