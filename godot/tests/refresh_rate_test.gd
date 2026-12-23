@@ -109,6 +109,14 @@ func _initialize() -> void:
 
 	# the verdict over the last seconds: [frames shown, refreshes] each
 	check("verdict: one second is too little", FrameRate.keeps_up(_seconds([[90, 90]])), null)
+	check("verdict: no intervals to judge", FrameRate.keeps_up(_seconds([[0, 0], [0, 0]])), null)
+	check("20 Hz: 40 of 40", FrameRate.keeps_up(_seconds([[20, 20], [20, 20]])), true)
+	check("20 Hz: 1 missed of 40", FrameRate.keeps_up(_seconds([[20, 20], [19, 20]])), false)
+	var window := _seconds([[19, 20], [20, 20], [20, 20], [20, 20], [20, 20]])
+	check("20 Hz: 1 missed of 100 is exactly 1%", FrameRate.keeps_up(window), true)
+	window[4].shown -= 1
+	window[4].refreshes -= 1
+	check("20 Hz: 1 missed of 99 exceeds 1%", FrameRate.keeps_up(window), false)
 	check("verdict: all frames", FrameRate.keeps_up(_seconds([[90, 90], [90, 90]])), true)
 	check("verdict: 1 missed of 450", FrameRate.keeps_up(_seconds([[90, 90], [90, 90], [89, 90], [90, 90], [90, 90]])), true)
 	check("verdict: 9 missed of 180", FrameRate.keeps_up(_seconds([[81, 90], [90, 90]])), false)

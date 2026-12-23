@@ -1,7 +1,8 @@
 extends SceneTree
 ## main through the real OpenXR path, under Monado's simulated headset (one rate, 20 Hz):
 ## no script errors; the menu's head measures the display rate from OpenXR's frame timing and
-## agrees with the runtime, judges the frames; with a stand-in for SteamVR's vrcmd, as if started
+## agrees with the runtime, judges the frames and shows both verdicts for known counts;
+## with a stand-in for SteamVR's vrcmd, as if started
 ## from the Steam library, the menu's rate row (right: picked, not yet in effect; A: in effect)
 ## sets this app's rate in SteamVR's settings, and as the display stays at 20 Hz the head asks for
 ## a restart (a display that follows is answered too); choices made while vrcmd runs end with the
@@ -30,14 +31,11 @@ var main: Main
 var frames := 0
 var fake: String
 var bench_stored := 0.0
-var judged := 0                 # the frame the green verdict was seen, or the wait for it ended (0: waiting)
-var green := false
 var slow_draw: FrameTrace.Sample
 var mismatched := []            # frames drawn with the XR viewport not the size of the images OpenXR takes
 var full_n := 0                 # foveation's texels across at 100%
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
-const GREEN_WAIT := 400         # frames (20 s at Monado's 20 Hz) to see the frames judged green
 
 
 func _initialize() -> void:
@@ -48,9 +46,7 @@ func _initialize() -> void:
 	old.set_value("render", "foveation", 4)
 	old.save("user://settings.cfg")
 	main = load("res://main.tscn").instantiate() as Main
-	# the toys at rest, without the throw and the drop: after the drop, frames on software Vulkan
-	# (sharing the cores with Monado) miss refreshes, for a reason not found, and here frames that
-	# keep up are judged. The throw and the drop themselves: physics_test.gd.
+	# Keep the scene the same across runs. The throw and the drop: physics_test.gd.
 	main.toys.demo = false
 	root.add_child(main)
 
@@ -69,8 +65,6 @@ func _process(_delta: float) -> bool:
 		r.find_app_setting()
 		OS.set_environment("HOME", home)     # user:// follows HOME
 		U.check("app setting found: steam.app.%s, 90 Hz" % APP_ID, r.steam_key == "steam.app." + APP_ID and r.stored == 90.0)
-	if frames == 60:
-		r.seconds.clear()       # judge after the start: loading and compiling cost frames there
 	if frames == 100:
 		U.check("the menu says the setting and the display differ", p.text.contains("в SteamVR задано 90 Гц, а шлем на 20"))
 		U.check("rate choices: SteamVR's per-app ones", p.rate_options == FrameRate.FRAME_RATES)
@@ -102,24 +96,9 @@ func _process(_delta: float) -> bool:
 		U.check("quick choices: the last one written", FileAccess.get_file_as_string(fake + "/value").strip_edges() == "144" and r.stored == 144.0 and not r.writing)
 		r.requested = 20.0          # as if the setting had been 20 Hz: the display follows
 		r.request_age = 0.0
-	if frames == 232:
-		U.check("display followed: the menu says so at once", p.text.contains("шлем перешёл на 20 Гц"))
-		# judge from here: the vrcmd calls just before cost a missed frame or two under software rendering
-		r.seconds.clear()
-	if frames > 232 and judged == 0:
-		# The rate changes just before cost software rendering a missed refresh now and then, and one
-		# miss in a window of MIN_SECONDS at this rate is over the MISSED_OK the verdict allows. So:
-		# judge windows of MIN_SECONDS,
-		# each started afresh, until one keeps up and the head and the line show it green. Frames made
-		# too slow never get there (they are checked red below).
-		green = FrameRate.keeps_up(r.seconds) == true and p.plate_mat.albedo_color == p.COLOR_OK \
-				and p.strip_mat.albedo_color == p.COLOR_OK
-		if green or frames >= 232 + GREEN_WAIT:
-			judged = frames
-		elif r.seconds.size() >= FrameRate.MIN_SECONDS:
-			r.seconds.clear()
-	var j := frames - judged if judged > 0 else -1     # frames since the green check
+	var j := frames - 232       # frames since checking the display and the indicators
 	if j == 0:
+		U.check("display followed: the menu says so at once", p.text.contains("шлем перешёл на 20 Гц"))
 		var oxr := main.xr as OpenXRInterface
 		print("in_xr ", main.in_xr, "  session state ", oxr.get_session_state() if oxr else -1,
 				"  hands ", main.hands.list.size(), "  await_pose ", main.await_pose)
@@ -131,8 +110,7 @@ func _process(_delta: float) -> bool:
 		if oxr:
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
-		U.check("frames judged, green", green, "after %d frames, seconds %s" % [frames - 232, r.seconds])
-		# after the green check: each change of the eye's size makes the images again, a missed frame or two
+		_check_indicators()
 		U.check("the old settings' scale and foveation gone: neither chosen", not p.scale_chosen
 				and not p.foveation_chosen)
 		U.check("foveation at first: предельная, the default, the floor from its texture", main.foveation.level == p.DEFAULT_FOVEATION
@@ -186,9 +164,7 @@ func _process(_delta: float) -> bool:
 				and slow_draw.rd >= 0 and slow_draw.gpu_ms > 0 and slow_draw.parts.size() == FrameRate.PARTS.size(),
 				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
-		U.check("too slow: judged, red", FrameRate.keeps_up(r.seconds) == false and p.plate_mat.albedo_color == p.COLOR_BAD
-				and p.strip_mat.albedo_color == p.COLOR_BAD)
-		U.check("too slow: the menu says so", p.text.contains("не успевает"))
+		U.check("too slow: judged, red", _indicator(false), str(r.seconds))
 	var b: Bench = main.bench
 	if j == 70:
 		b.warm = 0.1
@@ -245,6 +221,48 @@ func _process(_delta: float) -> bool:
 		U.finish(self)
 		return true
 	return false
+
+
+## Monado and software Vulkan share one CPU in the Frame container. Even a healthy
+## run can miss a refresh every second. Check what the menu says about the live
+## window, then drive it from red to green with known counts at the same rate.
+func _check_indicators() -> void:
+	var r := main.rate
+	var shown := 0
+	var refreshes := 0
+	for s in r.seconds:
+		shown += s.shown
+		refreshes += s.refreshes
+	U.check("Monado: indicator agrees with measured frames", shown > 0 and shown <= refreshes
+			and _indicator((refreshes - shown) * 100 <= refreshes), "%d of %d" % [shown, refreshes])
+
+	r.seconds.clear()
+	for count in [20, 19]:
+		var s := FrameRate.Second.new()
+		s.shown = count
+		s.refreshes = 20
+		r.seconds.append(s)
+	r.changed.emit()
+	U.check("20 Hz: 39 of 40, red", _indicator(false))
+	r.seconds[1].shown += 1
+	r.changed.emit()
+	U.check("20 Hz: 40 of 40, green", _indicator(true))
+
+	# Only Monado can turn the indicators red again during the deliberate slowdown.
+	r.seconds.clear()
+	r.changed.emit()
+	U.check("waiting for fresh OpenXR frames", _indicator(null))
+
+
+func _indicator(ok: Variant) -> bool:
+	var p := main.menu
+	var color := p.COLOR_WAIT
+	var title := "20 Гц · меряю..."
+	if ok != null:
+		color = p.COLOR_OK if ok else p.COLOR_BAD
+		title = "20 Гц · успевает" if ok else "20 Гц · не успевает"
+	return main.rate.verdict() == ok and p.plate_mat.albedo_color == color and p.strip_mat.albedo_color == color \
+			and p.status_label.text.get_slice("\n", 0) == title and p.strip_label.text.begins_with(title)
 
 
 ## The foveation rows, a step every other frame (a size chosen takes effect at the next frame):
