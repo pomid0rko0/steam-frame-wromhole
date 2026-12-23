@@ -182,8 +182,8 @@ var step := -1                  # the segment or tour step running
 var phase_t := 0.0
 var gpu_ms: Array = []          # this segment's frames
 var part_ms: Array = []         # and their GPU time by part (FrameRate.PARTS), as read
-var part_frame := -1            # the last frame whose parts were taken (FrameRate.parts_frame)
-var zone_ms: Array = []         # and their zone's passes' (FrameRate.zone_last), as read
+var segment_start := 0          # discard late queries from the preceding pose
+var zone_ms: Array = []         # and their zone's passes' (ZoneSections.TS_PASS), as read
 var clock_lo := 0
 var clock_hi := 0
 var results: Array = []         # per place: per variant, the segments' GPU ms (the median frame:
@@ -482,7 +482,7 @@ func _enter(p: String) -> void:
 	elif p == "tour":
 		throat_fixed = true
 		throat = true
-		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, gpu ms, cpu ms render, cpu ms process, the frame before on the main thread: ms from main's start to drawn, main's script ms, ms waiting after, ms of the first drawing (FrameRate.before_ms)"
+		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
 				% [main.rate.rate, report.requested, main.foveation.level, tour.size()])
 		tour_t = 0.0
 		_tour_step(0)
@@ -514,15 +514,18 @@ func _process(delta: float) -> void:
 			if steam.poll(phase_t >= RATE_WAIT):
 				_enter("tour")
 		"tour":
-			steam.drawn(main.rate.drawn_us, counting, roundi(meter.rate()), step + 1, tour_t, pose)
 			_tour(delta)
 		"presentations":
-			if steam.poll(phase_t >= RATE_WAIT):
+			if steam.poll(phase_t >= RATE_WAIT) and not main.rate.trace.pending():
 				_toured()
 		"angles":
 			if angles.advance(self, delta):
-				angles = null
-				_finish("")
+				phase = "angle_results"
+	if phase == "angle_results" and not main.rate.trace.pending():
+		if angles.step == angles.plan.size():
+			print("angles: done %d steps" % angles.step)
+		angles = null
+		_finish("")
 
 
 # ---------------------------------------------------------------- the comparison
@@ -565,13 +568,16 @@ func _segment() -> void:
 		report.observe(meter.rate() if meter.last_time > 0 else 0.0, main.xr_view.size)
 	if gpu_ms.is_empty():
 		_clock()
-	gpu_ms.append(RenderingServer.viewport_get_measured_render_time_gpu(main.rate.target.get_viewport_rid()))
-	var rate: FrameRate = main.rate
-	if rate.parts_frame != part_frame and rate.parts_last.size() == FrameRate.PARTS.size():
-		part_frame = rate.parts_frame
-		part_ms.append(rate.parts_last)
-		zone_ms.append(rate.zone_last)
+	var s := main.rate.measured
+	if s and s.sim > segment_start:
+		gpu_ms.append(s.gpu_ms)
+		part_ms.append(s.parts)
+		zone_ms.append(s.zone)
 	if phase_t >= warm + time:
+		if gpu_ms.is_empty():
+			print("bench: no matched viewport timings at segment ", step)
+			_finish("Замер прерван · нет данных GPU")
+			return
 		_clock()
 		_end_segment()
 		if step + 1 < plan.size():
@@ -597,7 +603,7 @@ func _begin(i: int) -> void:
 	gpu_ms.clear()
 	part_ms.clear()
 	zone_ms.clear()
-	part_frame = main.rate.parts_frame
+	segment_start = Engine.get_process_frames()
 	if i == 0 or plan[i].x != plan[i - 1].x:
 		clock_lo = 0
 		clock_hi = 0
@@ -607,7 +613,7 @@ func _begin(i: int) -> void:
 func _end_segment() -> void:
 	var r: Array = results[plan[step].x]
 	gpu_ms.sort()
-	r[plan[step].y].append(gpu_ms[gpu_ms.size() / 2] if not gpu_ms.is_empty() else 0.0)
+	r[plan[step].y].append(gpu_ms[gpu_ms.size() / 2])
 	if near:
 		_zone_counts[plan[step].x] = main.renderer.zone_count
 	var med := PackedFloat32Array()
@@ -753,30 +759,37 @@ func _compared() -> void:
 # ---------------------------------------------------------------- the tour
 
 ## The frame timing (main.rate), every frame: while counting, a "tf" line for the frame.
-func frame_timing(display_time: int, period: int, expected_hz: float) -> void:
-	if display_time <= 0 or period <= 0:
-		meter.last_time = 0  # do not bridge a break in the timing stream
-		if counting:
-			report.missing()
-		return
-	if display_time == meter.last_time:
-		return
-	var refreshes_before := meter.refreshes
-	meter.add(display_time, period, expected_hz)
+func frame_timing(display_time: int, period: int, expected_hz: float, submitted: FrameTrace.Sample = null) -> void:
+	var duplicate := display_time > 0 and display_time == meter.last_time and period > 0
+	var span := meter.add(display_time, period, expected_hz)
+	# _tour changes the pose later in this step. This one belongs to
+	# the draw just completed, as does the submission sent to SteamVR.
+	if phase == "tour":
+		steam.drawn(submitted.post_us if submitted else 0, submitted.draw if submitted else -1,
+				counting, roundi(meter.rate()), step + 1, tour_t, pose)
 	if not counting:
 		return
-	var span := meter.refreshes - refreshes_before
-	if span == 0:
-		report.missing()
-		return
-	report.observe(meter.rate(), main.xr_view.size)
-	var vp: RID = main.rate.target.get_viewport_rid()
-	var g := RenderingServer.viewport_get_measured_render_time_gpu(vp)
-	var mt: Vector4 = main.rate.before_ms()
-	print("tf %.3f %.2f %.0f %.0f %.0f %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f" % [tour_t, _l(pose[0]), pose[1], pose[2], pose[3],
-			span, g, RenderingServer.viewport_get_measured_render_time_cpu(vp),
-			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, mt.x, mt.y, mt.z, mt.w])
-	report.frame(span, g, tour_t, pose)
+	var window: BenchReport.SampleWindow
+	if not duplicate:
+		if meter.last_time:
+			report.observe(meter.rate(), main.xr_view.size)
+		if span > 0:
+			report.frame(span, tour_t, pose)
+			window = report.window
+		else:
+			report.missing()
+	var line := "tf %.3f %.2f %.0f %.0f %.0f %s" % [tour_t, _l(pose[0]), pose[1], pose[2], pose[3],
+			str(span) if span > 0 else "?"]
+	if submitted:
+		submitted.report = log_draw.bind(line, window)
+	else:
+		log_draw(null, line, window)
+
+
+static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.SampleWindow) -> void:
+	print(line, " ", s.text() if s else "draw=?")
+	if window:
+		window.complete(s.gpu_ms if s and s.rd >= 0 else -1.0)
 
 
 func _tour_step(i: int) -> void:
@@ -815,8 +828,9 @@ func _tour(delta: float) -> void:
 	var sec := report.window
 	sec.elapsed += delta
 	if sec.elapsed >= 1.0 or t >= s.secs:
-		print("tour: step %d, %s, %.0f deg right, %.0f deg up, %.0f deg roll: %d frames of %d refreshes, gpu %.2f ms avg %.2f max"
-				% [step + 1, _name(pose[0]), pose[1], pose[2], pose[3], sec.frames, sec.refreshes, sec.gpu / maxi(sec.frames, 1), sec.gpu_max])
+		sec.label = "tour: step %d, %s, %.0f deg right, %.0f deg up, %.0f deg roll" % [
+				step + 1, _name(pose[0]), pose[1], pose[2], pose[3]]
+		sec.report()
 		report.end_window()
 	if t < s.secs:
 		_tour_pose(s, t)
@@ -825,12 +839,12 @@ func _tour(delta: float) -> void:
 	print("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
-	elif steam.finish():
+	elif steam.finish() or main.rate.trace.pending():
 		counting = false
 		phase = "presentations"
 		phase_t = 0.0
 		_put_place(PLACES[0])
-		_show("замер: жду данные SteamVR, глаза закрыты")
+		_show("замер: жду данные о кадрах, глаза закрыты")
 	else:
 		_toured()
 

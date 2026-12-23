@@ -82,17 +82,39 @@ func _initialize() -> void:
 		U.check("start or timeout keeps the wait outside both results", b.report.measured_target()
 				and b.summary.contains("пропусков 0 из 1") and b.summary.contains("показ неизвестен"), b.summary)
 
+	# Real callbacks: close the last window with GPU data still outstanding.
+	_start()
+	var tr := b.main.rate.trace
+	var window := b.report.window
+	tr.begin(9, 1000, 0.4, [], stamp, PERIOD, PERIOD, 0)
+	tr.current.draw = 16
+	tr.current.pre_us = 1800
+	tr.current.post_us = 4100
+	stamp += PERIOD * 2
+	var prior := tr.begin(10, 14000, 0.3, [], stamp, PERIOD, PERIOD, 2)
+	b.frame_timing(stamp, PERIOD, 144, prior)
+	b._process(1.0)
+	U.check("last submission still in flight", b.running and not b.counting and tr.pending()
+			and window.refreshes == 2 and window.completed == 0)
+	tr.attach(42, 2150, 2550, 1.25, [1.25])
+	for i in FrameTrace.WAIT:
+		tr.begin(11 + i, 21000 + i * 6944, 0.5, [], stamp + (i + 1) * PERIOD, PERIOD, PERIOD, 1)
+		b._process(0.01)
+	U.check("the final step waits for its own query and counts it once", not b.running and not tr.pending()
+			and window.measured == 1 and window.gpu_max == 1.25 and b.report.total.refreshes == 2)
+	tr.flush()
+
 	# One submission shown twice followed by one never presented.
 	# Every OpenXR prediction is exactly one refresh after its predecessor.
 	_start()
 	b.tour[0].secs = 2.0
 	var recorded := SteamFrames.new()
 	for i in 288:
-		recorded._places.append([i == 0, 144, 1, b.tour_t, b.pose])
+		recorded._places.append([i == 0, 144, 1, b.tour_t, b.pose, i])
 		_tick(1, 1.0 / 144.0 if i < 287 else 2.0 - b.phase_t)
 	recorded._draws = 288
 	recorded.accept({"first": 1000, "draws": 288, "measured": 288, "starts": [[0, 1000]],
-			"events": [[86, 1086, 2, 0, 1], [87, 1087, 0, 0, 0]]})
+			"events": [[86, 1086, 2, 0, 1, 0], [87, 1087, 0, 0, 0, 0]]})
 	b.steam = recorded
 	var result := b._tour_summary()
 	U.check("one repeat and one unseen submission cannot disappear behind perfect predictions",
@@ -156,7 +178,7 @@ func _initialize() -> void:
 		while slots < 144:
 			var late := slots >= before and slots < before + 2 * delayed
 			var span := (7 if i == 4 else 2) if late else 1
-			r.frame(span, 1.0, i + slots / 144.0, [float(i), 0.0, 0.0, 0.0])
+			r.frame(span, i + slots / 144.0, [float(i), 0.0, 0.0, 0.0])
 			slots += span
 		r.end_window()
 	all = r.total
@@ -170,22 +192,22 @@ func _initialize() -> void:
 		r = BenchReport.new(hz)
 		r.start_step(false)
 		r.observe(hz, EYE)
-		r.frame(2, 1.0, 0.0, [])
+		r.frame(2, 0.0, [])
 		for i in hz - 2:
-			r.frame(1, 1.0, 0.0, [])
-		r.frame(2, 1.0, 1.0, [])
+			r.frame(1, 0.0, [])
+		r.frame(2, 1.0, [])
 		U.check("exactly one second apart at %d Hz" % hz, r.total.peak == 1)
 	# A mixed-mode run is unverified but the peak still measures one second.
 	r = BenchReport.new(144)
 	r.start_step(false)
 	r.observe(144, EYE)
-	r.frame(2, 1.0, 0.0, [])
+	r.frame(2, 0.0, [])
 	r.observe(72, EYE)
-	r.frame(2, 1.0, 0.1, [])
+	r.frame(2, 0.1, [])
 	for i in 72:
-		r.frame(1, 1.0, 0.0, [])
+		r.frame(1, 0.0, [])
 	r.observe(144, EYE)
-	r.frame(2, 1.0, 1.1, [])
+	r.frame(2, 1.1, [])
 	U.check("do not mix up 144 refreshes and a second after a switch",
 			not r.measured_target() and r.total.peak == 2 and r.total.peak_at.time == 0.0)
 	_start()
@@ -211,6 +233,10 @@ func _initialize() -> void:
 
 	_start([false], 72)
 	b._process(0.5 * Bench.RATE_WAIT)
+	# A measured switch comes with the new prediction before _process
+	# starts the tour. Only the next full interval belongs to the tour.
+	stamp += PERIOD
+	b.frame_timing(stamp, PERIOD, 144)
 	b.main.rate.rate = 144.0
 	b._process(0.1)
 	b._process(0.0)
@@ -233,7 +259,7 @@ func _initialize() -> void:
 	_tick(1, 0.25)
 	U.check("return to target does not hide a different eye size or rate", not b.report.measured_target()
 			and b.summary.contains("144 Гц, 2160×2000") and b.summary.contains("90 Гц, 2160×2160")
-			and b.summary.contains("не проверен"), b.summary)
+			and b.report.incomplete and b.report.total.frames == 2 and b.summary.contains("не проверен"), b.summary)
 
 	b.main.space.set_length(Bench.LONG)
 	U.check("the reported location follows the long throat's actual edge", b._ru(6.2, 0, 0).contains("снаружи")

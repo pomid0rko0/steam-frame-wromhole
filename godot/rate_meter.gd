@@ -1,7 +1,6 @@
 extends RefCounted
-## Frame pacing as the headset sees it, from the display times that OpenXR's xrWaitFrame
-## predicts for our frames: the display's refresh period, and every refresh that passes without a
-## new frame from us is a missed frame.
+## Estimate pacing from OpenXR's predicted display times. The independent
+## compositor observations in SteamFrames can disagree with this estimate.
 ##
 ## xrWaitFrame's predictedDisplayPeriod is the time until the next frame the runtime expects to
 ## show; a runtime that paces a slow app at every 2nd refresh reports twice the refresh period
@@ -26,16 +25,32 @@ var refreshes := 0       # display refreshes those frames took
 var last_time := 0
 
 
-func add(display_time: int, predicted_period: int, expected_hz := 0.0) -> void:
-	if display_time <= 0 or predicted_period <= 0 or display_time == last_time:
-		return
+## Refreshes in this interval, zero without two comparable predictions.
+func add(display_time: int, predicted_period: int, expected_hz := 0.0) -> int:
+	if display_time <= 0 or predicted_period <= 0:
+		last_time = 0
+		return 0
+	if display_time == last_time:
+		return 0
 	paced = predicted_period
+	var previous := period
 	period = refresh_period(period, predicted_period, expected_hz)
+	# No single period describes an interval across a display mode change.
+	# Pacing at half rate on the same display still counts.
 	var gap := display_time - last_time
-	if last_time > 0 and gap > 0 and gap < PAUSE_NS:
+	var span := 0
+	# A reported integer Hz can refine the period by a nanosecond
+	# (144 Hz, for instance). Use the same mode as BenchReport.observe.
+	if last_time > 0 and same_mode(previous, period) and gap > 0 and gap < PAUSE_NS:
 		frames += 1
-		refreshes += maxi(roundi(float(gap) / float(period)), 1)
+		span = maxi(roundi(float(gap) / float(period)), 1)
+		refreshes += span
 	last_time = display_time
+	return span
+
+
+static func same_mode(a: int, b: int) -> bool:
+	return a > 0 and b > 0 and (a == b or roundi(1e9 / a) == roundi(1e9 / b))
 
 
 ## The display's refresh period, from the one known so far, the predicted one and the expected rate.

@@ -64,7 +64,7 @@ func missing() -> void:
 	steps.back().interrupt()
 
 
-func frame(span: int, gpu_ms: float, time: float, pose: Array) -> void:
+func frame(span: int, time: float, pose: Array) -> void:
 	if _rate <= 0 or span <= 0:
 		missing()
 		return
@@ -72,8 +72,6 @@ func frame(span: int, gpu_ms: float, time: float, pose: Array) -> void:
 	steps.back().frame(span, _rate, steps.size(), time, pose)
 	window.frames += 1
 	window.refreshes += span
-	window.gpu += gpu_ms
-	window.gpu_max = maxf(window.gpu_max, gpu_ms)
 
 
 func end_window() -> void:
@@ -89,6 +87,24 @@ class SampleWindow:
 	var refreshes := 0
 	var gpu := 0.0
 	var gpu_max := 0.0
+	var measured := 0
+	var completed := 0
+	var label := ""
+
+	# A draw keeps its original window until the queries return. A lost
+	# query counts against coverage, never as a zero-cost frame.
+	func complete(ms: float) -> void:
+		completed += 1
+		if ms >= 0:
+			gpu += ms
+			gpu_max = maxf(gpu_max, ms)
+			measured += 1
+		report()
+
+	func report() -> void:
+		if label != "" and completed == frames:
+			var cost := "%.2f ms avg %.2f max" % [gpu / measured, gpu_max] if measured else "unknown"
+			print("%s: %d frames of %d refreshes, gpu %s (%d measured)" % [label, frames, refreshes, cost, measured])
 
 
 class Miss:

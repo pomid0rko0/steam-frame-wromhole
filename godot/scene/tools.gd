@@ -37,7 +37,7 @@ static func list() -> Dictionary:
 		tools[name] = {"name": name, "description": description, "inputSchema": _object(fields, required),
 			"annotations": {"readOnlyHint": not write, "destructiveHint": false, "openWorldHint": false}}
 	add.call("state", "Read the current or a recorded frame. Build, settings, head, inputs, objects and both eyes. Room transforms use metres and xyzw quaternions. In the wormhole l is signed axial distance, n a unit vector, U tangent velocity.", {"frame": FRAME})
-	add.call("history", "Find motion in recent frames by time, head direction, buttons, held toys and optionally one object's position. Defaults to the latest frames. Each parent identifies the preceding simulation step.", {
+	add.call("history", "Find motion in recent frames by time, head direction, buttons, held toys and optionally one object's position. Each parent identifies the preceding simulation step. Live timing includes OpenXR predictions and matched viewport queries. A null result is unavailable or still pending.", {
 		"first": FRAME, "last": FRAME, "samples": _int(1, 120), "object": ID})
 	add.call("tree", "Inspect live scene nodes under Main, their transforms, scripts and properties. Pass a path from the previous result to expand it.", {
 		"path": {"type": "string"}, "depth": _int(0, 8)})

@@ -169,11 +169,20 @@ func _run() -> void:
 	U.check("running scene", tree.path == "." and tree.script == "res://main.gd" and tree.children > 0)
 	var live := await _state("state")
 	U.check("live stereo data", live.build == "test" and live.eyes.size() == 2 and live.eyes[0].eye == "left" and live.eyes[1].eye == "right")
+	var sample := await _state("history", {"first": live.frame - 6, "last": live.frame - 5, "samples": 2})
+	var previous: Dictionary = sample.samples[0]
+	var t: Dictionary = previous.timing
+	var snapshot := await _state("state", {"frame": previous.frame})
+	U.check("delayed viewport queries belong to the recorded live draw", t == snapshot.timing
+			and t.rd != null and t.gpu_ms > 0 and t.render_ms >= 0 and t.sim < sample.samples[1].timing.sim
+			and t.draw < sample.samples[1].timing.draw and t.pre_us >= previous.us
+			and t.post_us > t.pre_us and t.next_us == sample.samples[1].us, str(t))
 	var start := await _state("take_control")
-	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.before.is_empty())
+	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.trace.current == null and main.rate.trace.recent.is_empty())
 	var colors := main.hands.colors.state
 	var held := await _state("step", {"head": {"angles": [0, 0, 0], "position": [0, 1.6, 0]},
 			"right": {"position": [0.1, 1.45, -0.5], "angles": [0, 0, 0], "grip": 1, "buttons": ["by_button"]}})
+	U.check("a simulated step has no live timing", held.timing == null)
 	var id: Variant = held.controllers[1].held
 	if not U.check("the right hand actually grabbed the new ball", id != null and main.hands.list[1].held != null):
 		_finish()

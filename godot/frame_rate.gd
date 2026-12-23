@@ -23,18 +23,10 @@ extends Node
 ##
 ## The log has the GPU's clock because a GPU that lowers it makes the same frame take longer; on
 ## the Frame the readings (one a second) showed its top clock while frames were too slow. The GPU
-## and render CPU times it prints are the last ones Godot hands back: RenderingDevice returns a
-## frame's GPU timestamps, and the CPU ticks taken with them, only when that frame's slot is used
-## again, so both belong to the frame two before the one that prints them (two slots: project.godot
-## leaves frame_queue_size at its default). "process" (Performance.TIME_PROCESS) is the longest
-## stretch of Godot's main loop over about the last second, from the scripts' processing through
-## the rendering's sync and draw, updated once a second. main's script (Main.scripts_ms,
-## main._process alone) is given for this frame (main is processed before this node, its child), and
-## the frame before's way on the main thread: from main's start to the end of its drawing
-## (RenderingServer.frame_post_draw), main's script in it by part (Main.PARTS), how much of it the
-## drawing took (from RenderingServer.frame_pre_draw: Godot's rendering on this thread, OpenXR's
-## frame begun and its swapchain image waited for, the commands recorded and submitted), and the
-## wait from there to the next frame's start (OpenXR's pacing and whatever Godot does between frames).
+## and render CPU measurements come from the same viewport queries. FrameTrace
+## matches them to a draw and its simulation step. A gap in OpenXR predictions
+## is an interval between two steps, not proof either was displayed or late.
+## The per-step breakdown and its units are described in the README.
 ## The GPU time by part (_read_parts): from the frame's GPU timestamps, the viewport's begin and end
 ## (Godot's, as it measures the viewport), foveation's passes (foveation.gd's TS_*) and the zone's
 ## bodies' nodes and tables of paths with the field lines' places in the view and, under foveation,
@@ -42,11 +34,8 @@ extends Node
 ## (Godot's setup), the eyes and the way out's table, our floor's texture, the nodes, tables, tail
 ## and lines, and the rest (the 3D pass: the bodies, those in the curved zone too, the tail without
 ## foveation, the floor's quad, the menu, the output), averaged over the second
-## in its line, with the dearest frame's of the second (a frame over the budget sends SteamVR to half
-## rate: which part was it), and the last frame read in a late frame's. The nodes and tables also
-## by pass (zone_last, ZoneSections.TS_PASS), averaged over the second where they ran. Like the GPU time, they
-## belong to a frame two before. The line
-## also has the longest stretch of a frame on the main thread in the second (before_ms).
+## in its line, with the dearest frame's of the second. The nodes and tables
+## also by pass (ZoneSections.TS_PASS), averaged where they ran.
 ## project.godot keeps application/run/flush_stdout_on_print on: an export otherwise buffers
 ## print(), and an abort at exit loses the log's end.
 
@@ -96,9 +85,8 @@ var rate := 0.0                 # measured, Hz
 # the GPU time's parts (_read_parts): with our own foveation off its two are nought, and the nodes'
 # with no body in the zone
 const PARTS := ["before ours", "the eyes and the way out's table", "our floor", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
-var parts_frame := -1           # the frame whose GPU timestamps were read last (_read_parts)
-var parts_last := PackedFloat32Array()   # its GPU time by part, ms (empty: none)
-var zone_last := {}             # and its zone's passes' (ZoneSections.TS_PASS): name -> ms (empty: none ran)
+var last_query := -1
+var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
 var vrcmd := VRCMD
 var vrsettings := ""
@@ -110,9 +98,7 @@ var desired := 0.0              # the rate last chosen; written after the one be
 var requested := 0.0            # a rate the display has not followed yet
 var request_from := 0.0
 var request_age := 0.0
-var drawn_us := 0               # when the last frame's drawing ended on the main thread
-var drawing_us := 0             # and when it began
-var before: Array = []          # the frame before: [main's start (us), its script ms, its parts ms]
+var trace := FrameTrace.new()
 var note := ""                  # what came of the last choice
 var note_failed := false
 var note_left := 0
@@ -140,7 +126,8 @@ func _ready() -> void:
 ## keeping the counts of completed intervals and the measured refresh period.
 func pause() -> void:
 	set_process(false)
-	before.clear()
+	trace.flush()
+	measured = null
 	meter.last_time = 0
 
 
@@ -179,50 +166,50 @@ func find_app_setting() -> void:
 			% [app_id, FileAccess.file_exists(vrcmd), steam_key, SETTING, stored])
 
 
+func _exit_tree() -> void:
+	trace.flush()
+
+
 func _process(delta: float) -> void:
 	var bench := main.bench
+	var stamp := 0
+	var period := 0
 	if api and api.is_running():
-		var now := api.get_predicted_display_time()
-		# predicted display time of the next frame minus this one's: the period the runtime paces us at
-		var period := api.get_next_frame_time() - now
-		var missed_before := meter.missed()
-		meter.add(now, period, reported)
-		# a late frame gets a line: where, what is before the eyes (main.view_text), the times this
-		# file's top describes and the pipelines compiled so far
-		if meter.missed() > missed_before and late_lines < LATE_LINES and not bench.running:
-			late_lines += 1
-			var look: Vector2 = main.look_angles()
-			print("refresh: late frame, %d refresh(es) without a new one, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, gpu %.2f ms, cpu %.2f ms render %.2f ms process, main's script %.2f ms; %s; pipelines compiled %d; %s"
-					% [meter.missed() - missed_before, main.viewer.l, look.x, look.y,
-					RenderingServer.viewport_get_measured_render_time_gpu(target.get_viewport_rid()),
-					RenderingServer.viewport_get_measured_render_time_cpu(target.get_viewport_rid()),
-					Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, main.scripts_ms, _before_text(),
-					compilations(), main.view_text()] + "; GPU by part, the last frame read: " + _parts_text(parts_last))
-		bench.frame_timing(now, period, reported)
-	elif xr and bench.running:
-		bench.frame_timing(0, 0, 0.0)   # don't reuse the last measured rate across a session gap
-	var mt := before_ms()    # the frame before's, so before "before" turns to this one
-	if mt.x > now.main_max.x:
-		now.main_max = mt
-	before = [main.started_us, main.scripts_ms, main.parts_ms.duplicate()]
+		stamp = api.get_predicted_display_time()
+		period = api.get_next_frame_time() - stamp
+	# Read before retiring the oldest draw.
+	measured = _read_parts()
+	if meter.last_time and (stamp < meter.last_time or stamp - meter.last_time >= RateMeter.PAUSE_NS or period <= 0):
+		trace.flush()
+	var span := meter.add(stamp, period, reported)
+	var prev := trace.begin(Engine.get_process_frames(), main.started_us, main.scripts_ms,
+			main.parts_ms, stamp, period, meter.period, span)
+	if prev:
+		var mt := prev.cpu()
+		if mt.x > now.main_max.x:
+			now.main_max = mt
+	if span > 1 and late_lines < LATE_LINES and not bench.running:
+		late_lines += 1
+		trace.highlight()
+		var look: Vector2 = main.look_angles()
+		print("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
+				% [trace.current.sim, span - 1, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+	if xr:
+		bench.frame_timing(stamp, period, reported, prev)
 	t += delta
 	now.drawn += 1
-	var g := RenderingServer.viewport_get_measured_render_time_gpu(target.get_viewport_rid())
-	now.gpu += g
-	now.gpu_max = maxf(now.gpu_max, g)
-	if _read_parts():
+	if measured:
 		now.parts_n += 1
-		var sum := 0.0
-		for i in parts_last.size():
-			now.parts[i] += parts_last[i]
-			sum += parts_last[i]
-		if sum > now.parts_max_sum:
-			now.parts_max_sum = sum
-			now.parts_max = parts_last.duplicate()
-		if not zone_last.is_empty():
+		for i in measured.parts.size():
+			now.parts[i] += measured.parts[i]
+		now.gpu += measured.gpu_ms
+		if measured.gpu_ms > now.gpu_max:
+			now.gpu_max = measured.gpu_ms
+			now.parts_max = measured.parts
+		if not measured.zone.is_empty():
 			now.zone_n += 1
-			for k: String in zone_last:
-				now.zone[k] = now.zone.get(k, 0.0) + zone_last[k]
+			for k: String in measured.zone:
+				now.zone[k] = now.zone.get(k, 0.0) + measured.zone[k]
 	if requested > 0.0:
 		if absf(meter.rate() - requested) < 0.5:
 			_answer_request()
@@ -402,38 +389,59 @@ func _second() -> void:
 
 
 func _on_drawing() -> void:
-	drawing_us = Time.get_ticks_usec()
+	var s := trace.current
+	if s:
+		if s.pre_us:
+			# More than one draw for one step. No unique association.
+			s.draw = -1
+			s.post_us = 0
+			return
+		s.pre_us = Time.get_ticks_usec()
+		s.draw = Engine.get_frames_drawn()
 
 
 func _on_drawn() -> void:
-	drawn_us = Time.get_ticks_usec()
+	var s := trace.current
+	if s and s.pre_us and s.draw >= 0:
+		s.post_us = Time.get_ticks_usec()
 
 
-## The GPU time by part (this file's top) of the newest frame whose timestamps are back, into
-## parts_last (PARTS); false if none is newer than the last read.
-func _read_parts() -> bool:
+## Decode the newest viewport query pair and its passes as one unit.
+func _read_parts() -> FrameTrace.Sample:
 	var rd := RenderingServer.get_rendering_device()
-	if rd == null or rd.get_captured_timestamps_frame() == parts_frame:
-		return false
-	parts_frame = rd.get_captured_timestamps_frame()
+	if rd == null:
+		return null
+	var id := rd.get_captured_timestamps_frame()
+	if id == last_query:
+		return null
+	last_query = id
 	var vp := str(target.get_viewport_rid().get_id())
-	# name: GPU time, ns (what Godot 4.7.2 gives: the parts add up to the viewport's measured time)
-	var at := {}
-	for i in rd.get_captured_timestamps_count():
-		at[rd.get_captured_timestamp_name(i)] = rd.get_captured_timestamp_gpu_time(i)
 	var vb := "vp_begin_" + vp
 	var ve := "vp_end_" + vp
-	if not (at.has(vb) and at.has(ve)):
-		return false
-	parts_last = PackedFloat32Array([0, 0, 0, 0, 0])
+	var begin_us := -1
+	var end_us := -1
+	var at := {}    # GPU nanoseconds. Only the CPU ticks can be compared with Time.get_ticks_usec().
+	for i in rd.get_captured_timestamps_count():
+		var marker := rd.get_captured_timestamp_name(i)
+		if marker == vb or marker == ve:
+			if at.has(marker):
+				return null
+			if marker == vb:
+				begin_us = rd.get_captured_timestamp_cpu_time(i)
+			else:
+				end_us = rd.get_captured_timestamp_cpu_time(i)
+		at[marker] = rd.get_captured_timestamp_gpu_time(i)
+	if begin_us < 0 or end_us < begin_us or at[ve] < at[vb]:
+		return null
+	var zone := {}
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0])
 	var first: int = -1             # the first of our passes' marks
 	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_TABLE) and at.has(Foveation.TS_END):
-		parts_last[1] = (at[Foveation.TS_TABLE] - at[Foveation.TS_BEGIN]) / 1e6
-		parts_last[2] = (at[Foveation.TS_END] - at[Foveation.TS_TABLE]) / 1e6
+		parts[1] = (at[Foveation.TS_TABLE] - at[Foveation.TS_BEGIN]) / 1e6
+		parts[2] = (at[Foveation.TS_END] - at[Foveation.TS_TABLE]) / 1e6
 		first = at[Foveation.TS_BEGIN]
-	zone_last = {}
 	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
-		parts_last[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
+		parts[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
 		first = at[ZoneSections.TS_BEGIN] if first < 0 else mini(first, at[ZoneSections.TS_BEGIN])
 		# each pass from the mark before it
 		var marks := []
@@ -443,11 +451,12 @@ func _read_parts() -> bool:
 		marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 		var t0: int = at[ZoneSections.TS_BEGIN]
 		for m: Array in marks:
-			zone_last[m[1]] = (m[0] - t0) / 1e6
+			zone[m[1]] = (m[0] - t0) / 1e6
 			t0 = m[0]
-	parts_last[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
-	parts_last[4] = (at[ve] - at[vb]) / 1e6 - parts_last[0] - parts_last[1] - parts_last[2] - parts_last[3]
-	return true
+	parts[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
+	var gpu: float = (at[ve] - at[vb]) / 1e6
+	parts[4] = gpu - parts[0] - parts[1] - parts[2] - parts[3]
+	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
 
 
 ## The zone's passes' GPU ms (name -> ms summed over n frames), in the order they ran.
@@ -467,30 +476,9 @@ func _parts_text(p: PackedFloat32Array) -> String:
 	return ", ".join(out) + " ms"
 
 
-## The frame before on the main thread (this file's top): ms from main's start to drawn, main's
-## script in it, the wait till the next frame's start, and the drawing's part of the first.
-func before_ms() -> Vector4:
-	if before.is_empty():
-		return Vector4.ZERO
-	return Vector4((drawn_us - before[0]) / 1000.0, before[1], (main.started_us - drawn_us) / 1000.0,
-			(drawn_us - drawing_us) / 1000.0)
-
-
-## The same with main's script by part, for the line about a late frame.
-func _before_text() -> String:
-	if before.is_empty():
-		return "the frame before: none"
-	var parts := []
-	for i in Main.PARTS.size():
-		parts.append("%s %.2f" % [Main.PARTS[i], before[2][i]])
-	return "the frame before: %.2f ms from main's start to drawn (main's script %.2f: %s; the drawing %.2f), then %.2f ms till the next" % [
-			(drawn_us - before[0]) / 1000.0, before[1], ", ".join(parts), (drawn_us - drawing_us) / 1000.0,
-			(main.started_us - drawn_us) / 1000.0]
-
-
 ## Pipelines Godot has compiled so far, of every kind (its PIPELINE_COMPILATIONS_* monitors). A
 ## compilation happens the first time something is drawn in a new way (a material, the gravity view,
-## a variant of a pass) and holds that frame up: a late frame next to new ones was a compile.
+## a variant of a pass) and can hold a frame up. Compare the counts around a hitch.
 static func compilations() -> int:
 	var n := 0
 	for m in [Performance.PIPELINE_COMPILATIONS_CANVAS, Performance.PIPELINE_COMPILATIONS_MESH,
@@ -502,7 +490,7 @@ static func compilations() -> int:
 
 ## The GPU time per frame so far this second, ms.
 func gpu_ms() -> float:
-	return now.gpu / now.drawn if now.drawn > 0 else 0.0
+	return now.gpu / now.parts_n if now.parts_n > 0 else 0.0
 
 
 ## The first lines: the rate and the verdict, the frames and the GPU time.
@@ -572,9 +560,10 @@ func _log() -> void:
 			"world A" if l >= edge else ("world B" if l <= -edge else "in the curved zone"), look.x, look.y]
 	var f: Vector4 = main.renderer.frustum(0)
 	var n := compilations()
-	print("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s, gpu %.2f ms avg %.2f max of %.2f, gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
-			% [rate, meter.paced_rate(), s.shown, s.refreshes, s.refreshes - s.shown, s.gpu / s.drawn if s.drawn > 0 else 0.0, s.gpu_max,
-			1000.0 / rate if rate > 0.0 else 0.0, clock_mhz, reported,
+	var cost := "%.2f ms avg %.2f max" % [s.gpu / s.parts_n, s.gpu_max] if s.parts_n else "unknown"
+	print("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s by OpenXR predictions, gpu %s of %.2f ms (%d results received), gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
+			% [rate, meter.paced_rate(), s.shown, s.refreshes, s.refreshes - s.shown, cost,
+			1000.0 / rate if rate > 0.0 else 0.0, s.parts_n, clock_mhz, reported,
 			xr.get_available_display_refresh_rates(), stored, int(eye.x), int(eye.y), int(main.menu.runtime_eye.x), int(main.menu.runtime_eye.y),
 			rad_to_deg(atan(f.z)), rad_to_deg(atan(f.w)), keeps_up(seconds), main.gaze_text(),
 			n - compiled, n, main.view_text()] + "; GPU by part, the second's average: "
@@ -587,7 +576,7 @@ func _log() -> void:
 
 ## A second's counts.
 class Second:
-	var shown := 0                  # frames the display showed (rate_meter.gd)
+	var shown := 0                  # OpenXR intervals (rate_meter.gd)
 	var refreshes := 0              # and its refreshes
 	var drawn := 0                  # frames Godot drew
 	var gpu := 0.0                  # their GPU ms, summed
@@ -595,9 +584,8 @@ class Second:
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
 	var parts_n := 0                # frames in parts
 	var parts_max := PackedFloat32Array()   # the GPU time by part of the dearest of them
-	var parts_max_sum := 0.0
-	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameRate.before_ms)
-	var zone := {}                  # the zone's passes' GPU ms (zone_last), summed over zone_n frames
+	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameTrace.Sample.cpu)
+	var zone := {}                  # the zone's passes' GPU ms (ZoneSections.TS_PASS), summed over zone_n frames
 	var zone_n := 0
 
 	## The GPU time by part per frame, ms (empty: none read).
@@ -609,5 +597,5 @@ class Second:
 
 	## As the tests print it.
 	func _to_string() -> String:
-		return "%d of %d refreshes shown, %d drawn, GPU %.1f ms avg %.1f max" % [shown, refreshes, drawn,
-				gpu / drawn if drawn > 0 else 0.0, gpu_max]
+		return "%d of %d refreshes by OpenXR predictions, %d drawn, GPU %.1f ms avg %.1f max" % [shown, refreshes, drawn,
+				gpu / parts_n if parts_n > 0 else 0.0, gpu_max]

@@ -32,6 +32,7 @@ var fake: String
 var bench_stored := 0.0
 var judged := 0                 # the frame the green verdict was seen, or the wait for it ended (0: waiting)
 var green := false
+var slow_draw: FrameTrace.Sample
 var mismatched := []            # frames drawn with the XR viewport not the size of the images OpenXR takes
 var full_n := 0                 # foveation's texels across at 100%
 var tour_frames := 0            # frames of the speed check's tour
@@ -174,9 +175,16 @@ func _process(_delta: float) -> bool:
 		_foveation(p, 2)
 	if j == 26:
 		_foveation(p, 3)
+	if j == 32:
+		slow_draw = r.trace.current   # this draw finished before the delay below
 	if j > 0 and j <= 60:
 		OS.delay_msec(70)           # longer than a 50 ms refresh: every frame misses one
 	if j == 60:
+		U.check("delayed OpenXR frame keeps its prediction, post-draw wait and viewport queries",
+				slow_draw.xr_ns > 0 and slow_draw.paced_ns > 0 and slow_draw.period_ns > 0
+				and slow_draw.post_us > slow_draw.pre_us and slow_draw.next_us - slow_draw.post_us >= 70000
+				and slow_draw.rd >= 0 and slow_draw.gpu_ms > 0 and slow_draw.parts.size() == FrameRate.PARTS.size(),
+				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
 		U.check("too slow: judged, red", FrameRate.keeps_up(r.seconds) == false and p.plate_mat.albedo_color == p.COLOR_BAD
 				and p.strip_mat.albedo_color == p.COLOR_BAD)

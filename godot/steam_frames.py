@@ -57,11 +57,13 @@ class Compositor:
             raise ValueError("no SteamVR frame history")
         for i in range(n):
             row = FRAME.unpack_from(self.buf, i * FRAME.size)
-            size, index, presents, other_vsync, dropped, _, base = row[:7]
+            size, index, presents, other_vsync, dropped, flags, base = row[:7]
             if size != FRAME.size:
                 raise ValueError("unexpected compositor timing layout")
             ready_us = round(base * 1e6 + row[19] * 1e3)
-            yield index, (ready_us, presents, dropped, other_vsync)
+            # openvr.h: CPU/GPU reasons and motion smoothing. Bit 2
+            # only enables async mode, it does not prove a reprojection.
+            yield index, (ready_us, presents, dropped, other_vsync, flags & 0x0B)
 
 
 def align(stamps, history):
@@ -115,6 +117,10 @@ def align(stamps, history):
             j = i + best
             if j == 0 or j+1 >= len(vr):
                 raise ValueError("incomplete compositor history at the boundary")
+            # On resuming a session even a present record can have a zero
+            # or backwards ready time. Midpoints require two real neighbours.
+            if not 0 < vr[j-1] < vr[j] < vr[j+1]:
+                raise ValueError(f"invalid compositor time around frame {first+j}")
             t = app[i] + origin
             if not vr[j-1] + vr[j] < 2*t < vr[j] + vr[j+1]:
                 raise ValueError(f"no unique submission for draw {i}, frame {first+j}")
@@ -133,9 +139,9 @@ def report(stamps, history):
             continue
         if not i or stamps[i-1] < 0:
             starts.append([measured, start+i])
-        _, presents, dropped, other_vsync = history[start+i]
-        if (presents, dropped, other_vsync) != (1, 0, 0):
-            events.append([measured, start+i, presents, dropped, other_vsync])
+        _, presents, dropped, other_vsync, flags = history[start+i]
+        if flags or (presents, dropped, other_vsync) != (1, 0, 0):
+            events.append([measured, start+i, presents, dropped, other_vsync, flags])
         measured += 1
     return dict(first=start, draws=len(stamps), measured=measured, starts=starts, events=events)
 

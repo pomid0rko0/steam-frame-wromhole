@@ -13,6 +13,12 @@ func check(name: String, got: Variant, want: Variant) -> void:
 
 
 func _initialize() -> void:
+	var refined := RateMeter.new()
+	refined.add(10_000_000, 6_944_445)
+	check("rounding the same 144 Hz mode does not hide a miss", refined.add(23_888_888, 6_944_445, 144.0), 2)
+	refined.add(0, 0)
+	check("first prediction after missing timing starts a new interval", refined.add(44_722_220, 6_944_444), 0)
+
 	# a steady 90 Hz display, a frame for every refresh
 	var p90 := 11_111_111
 	var m := RateMeter.new()
@@ -36,6 +42,9 @@ func _initialize() -> void:
 
 	# half rate: every frame takes two refreshes
 	m.reset_window()
+	t += 2 * 13_888_889
+	m.add(t, 13_888_889)
+	check("no interval straddles the change to 72 Hz", m.refreshes, 0)
 	for i in 36:
 		t += 2 * 13_888_889
 		m.add(t, 13_888_889)

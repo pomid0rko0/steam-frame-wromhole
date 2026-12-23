@@ -19,7 +19,7 @@ func _initialize() -> void:
 		for i in 256:
 			var measured := i % 128 >= 16
 			var stamp := 1000000 + 6944 * i + (113 * i * i) % 1093
-			s.drawn(stamp, measured, 144, 1 if i < 128 else 2, i / 144.0, [float(i), 0.0, 0.0, 0.0])
+			s.drawn(stamp, 900 + i, measured, 144, 1 if i < 128 else 2, i / 144.0, [float(i), 0.0, 0.0, 0.0])
 		var start := Time.get_ticks_msec()
 		if s.finish():
 			while not s.poll(Time.get_ticks_msec() - start > 10000):
@@ -32,6 +32,7 @@ func _initialize() -> void:
 		U.check("recovery, not-presented, repeats and rescans", s.tally.frames == 223 and s.tally.refreshes == 228
 				and s.extra == 3 and s.skipped == 1 and s.dropped == 2 and s.shifted == 2
 				and s.summary(true).contains("без нового кадра 5 из 228"), s.summary(true))
+		U.check("reprojection reasons and smoothing do not add misses", s.reprojections == 3 and s.motion == 1)
 		U.check("repeats and scans touch across the batch boundary", s.tally.gap == 3 and s.tally.peak == 4
 				and s.tally.longest == 2 and s.tally.peak_at.pose[0] == 31.0)
 		U.check("per-step presentations include only the selected step and skip recovery",

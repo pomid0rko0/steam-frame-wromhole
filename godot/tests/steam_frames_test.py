@@ -29,9 +29,31 @@ client.totals = C.create_string_buffer(112)
 client.stats = lambda buf, n: vr.struct.pack_into("<I", buf, 0, 15)
 must_fail(lambda: list(client.sample()), "different process")
 
-history = {i: (mark(i), 1, 0, 0) for i in range(300)}
+# Pack the ABI fields independently of the reader. Async alone and
+# predicted/throttled frames must not turn into reprojection events.
+client.stats = lambda buf, n: vr.struct.pack_into("<I", buf, 0, 14)
+client.buf = C.create_string_buffer(192 * vr.HISTORY)
+
+
+def timings(buf, count):
+    for i, flags in enumerate((0x114, 0x05, 0x0e, 3)):
+        vr.struct.pack_into("<6Id", buf, i * 192, 192, i, 1, 0, 0, flags, 1.0)
+    return 4
+
+
+client.timings = timings
+assert [r[-1] for _, r in client.sample()] == [0, 1, 10, 3]
+
+history = {i: (mark(i), 1, 0, 0, 0) for i in range(300)}
 times = [mark(i) + 71_112 for i in range(16, 272)]
 assert vr.align(times, history) == 16
+# After an MCP pause SteamVR can leave a zero in the record just before
+# the first live submission, or give it a later ready time than that draw.
+# Neither is a usable lower bound. Keep the same check at the other end.
+for i, invalid in ((15, 0), (15, mark(16)), (15, mark(16) + 4278), (272, mark(271))):
+    broken = {**history, i: (invalid, 1, 0, 0, 0)}
+    must_fail(lambda: vr.align(times, broken), "compositor time")
+    assert vr.align(times[1:-1], broken) == 17
 must_fail(lambda: vr.align(times[:60] + times[59:], history), "duplicate")
 plain = {i: (6944*i, 1, 0, 0) for i in history}
 must_fail(lambda: vr.align([6944*i for i in range(1, 257)], plain), "ambiguous")
@@ -52,12 +74,13 @@ ends = iter([*range(30, 256, 32), 255, 272])
 
 def sample():
     end = next(ends)
-    return [(1000+i, (mark(i), *events.get(i, (1, 0, 0))))
+    flags = {31: 1, 32: 2, 44: 8, 45: 3}
+    return [(1000+i, (mark(i), *events.get(i, (1, 0, 0)), flags.get(i, 0)))
             for i in range(end-vr.HISTORY, end)]
 
 
 print("steam_ready", flush=True)
 result = vr.read(sys.stdin.buffer, sample)
 assert result["first"] == 1000
-assert [e[1] for e in result["events"]] == [1031, 1032, 1033, 1160, 1255]
+assert [e[1] for e in result["events"]] == [1031, 1032, 1033, 1044, 1045, 1160, 1255]
 print("steam_frames " + json.dumps(result))
