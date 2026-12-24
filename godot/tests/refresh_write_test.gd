@@ -27,9 +27,7 @@ echo "$3" >> "$0.saved"
 
 	var r := _rate(cmd)
 	r.choose(96.0)
-	var until := Time.get_ticks_msec() + 5000
-	while r.writing and Time.get_ticks_msec() < until:
-		await process_frame
+	await _settle(r)
 	U.check("a write completes while frame timing is paused", not r.writing and r.stored == 96.0)
 	r.free()
 
@@ -41,13 +39,14 @@ echo "$3" >> "$0.saved"
 	# No more frames or deferred calls before the node leaves the tree.
 	root.remove_child(r)
 	var saved := FileAccess.get_file_as_string(cmd + ".saved")
-	if not U.check("exit finishes the current and last choices in order",
-			not r.writing and r.stored == 144.0 and saved == "96\n108\n144\n", saved.strip_edges().replace("\n", ", ")):
-		# An old worker may still have the node locked. Report the failure
-		# instead of aborting this coroutine in free() before it can quit.
+	U.check("exit finishes the current and last choices in order",
+			not r.writing and r.stored == 144.0 and saved == "96\n108\n144\n", saved.strip_edges().replace("\n", ", "))
+	# Only on failure can a worker still be holding the node after the check.
+	await _settle(r)
+	r.free()
+	if U.fails:
 		U.finish(self)
 		return
-	r.free()
 
 	r = _rate(cmd)
 	r.choose(80.0)
@@ -65,6 +64,12 @@ echo "$3" >> "$0.saved"
 			not r.writing and r.note_failed and r.stored == 0.0 and FileAccess.get_file_as_string(cmd + ".saved") == saved)
 	r.free()
 	U.finish(self)
+
+
+func _settle(r: FrameRate) -> void:
+	var until := Time.get_ticks_msec() + 5000
+	while r.writing and Time.get_ticks_msec() < until:
+		await process_frame
 
 
 func _rate(cmd: String) -> FrameRate:

@@ -214,20 +214,22 @@ func _process(_delta: float) -> bool:
 		U.check("... and in the menu, under its row", p.bench_label.visible and p.bench_label.text == p.bench_text
 				and not p.strip_label.text.contains(p.bench_text))
 		U.check("every frame: the XR viewport as big as the images OpenXR takes", mismatched.is_empty(), str(mismatched))
-		# Like --bench, leave immediately. Check the setting after scene teardown,
-		# even if the command was still running when the tour ended.
-		root.remove_child(main)
-		U.check("speed check: the saved rate written back before exit",
-				r.desired == BEFORE_BENCH and not r.writing and r.stored == BEFORE_BENCH
-				and FileAccess.get_file_as_string(fake + "/value").strip_edges() == "%.0f" % BEFORE_BENCH)
-		main.free()
-		U.finish(self)
+		# Like --bench, quit immediately. tree_exiting runs after FrameRate._exit_tree.
+		r.tree_exiting.connect(_check_restored)
 		return true
 	if Time.get_ticks_msec() > 500_000:
 		U.check("speed check: finished", false)
 		U.finish(self)
 		return true
 	return false
+
+
+func _check_restored() -> void:
+	var r := main.rate
+	U.check("speed check: the saved rate written back before exit",
+			r.desired == BEFORE_BENCH and not r.writing and r.stored == BEFORE_BENCH
+			and FileAccess.get_file_as_string(fake + "/value").strip_edges() == "%.0f" % BEFORE_BENCH)
+	U.finish(self)
 
 
 ## Monado and software Vulkan share one CPU in the Frame container. Even a healthy
