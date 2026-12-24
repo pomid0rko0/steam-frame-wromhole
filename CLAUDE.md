@@ -11,6 +11,12 @@ simplest coherent design that delivers the result, even if it replaces the entir
 Explain departures from a suggested method. If an owner's rule gets in the way, explain the
 conflict and propose a replacement. Change that rule only with their agreement.
 
+Start with the [project map](README.md#устройство). Find the code that implements the
+behavior in question and the tests that cover it. Trace inputs back to their sources
+and results to their consumers, including tools. Revisit the scope as you discover
+dependencies. Before editing a file, read its opening comments and understand the
+constraints and reasons behind the code.
+
 When a case fails, check the experiment, implementation and measurement. Fix a flawed
 attempt and retry it. If the design itself fails, trace the assumption that broke and
 rethink the design from first principles so the case follows from the same rules as the
@@ -28,13 +34,22 @@ Run the checks, investigate failures and close coverage gaps yourself. Compare t
 with the whole request. If a check is blocked, try other ways to verify it and finish all
 independent work. Report the obstacle and its impact only if it persists.
 
+Run jobs that take minutes in the background. Continue independent work while they run.
+Follow each job to completion, inspect its results and fix failures.
+
 ## Keep one source for each fact
 
-Use [README](README.md) for user-facing behavior, operation and the project map, and [docs](docs/)
-for the mathematics. Read the relevant code and its rationale before changing it. Keep local
-comments for the non-obvious intent and why this implementation was chosen. Link to the
-source of a shared fact. Update it with the change. Put measurements in the issue, PR or
-report with the revision, conditions, command and verified units. Git keeps the history.
+Use [README](README.md) for the project map and how to install, run, use and check the app.
+Keep the mathematics in [docs](docs/). Express expected behavior in tests. Explain
+non-obvious choices near the code, including what would break without them. Avoid
+paraphrasing the implementation. Leave the history of changes to Git and PRs.
+
+Link to the source of each shared fact. Update or remove stale statements and figures
+in the same branch.
+
+Before citing a measurement, verify what the tool measures, its units and which samples
+it includes or excludes. Record the result in the issue, PR or report with the revision,
+conditions, command and units. Remeasure before attributing a result to a different build.
 
 ## Protect the headset wearer
 
@@ -51,7 +66,8 @@ report with the revision, conditions, command and verified units. Git keeps the 
 
 ## Project skills
 
-Read the relevant file before the action if the client has not loaded it.
+Read the relevant skill before acting if the client has not loaded it. If a branch update
+changes these instructions or a skill, reread the changed rules before the affected action.
 
 - [GitHub](.agents/skills/wormhole-github/SKILL.md) — issues, branches, delivery, CI and merges.
 - [Tests and builds](.agents/skills/wormhole-tests/SKILL.md) — dependencies, test runs and exports.

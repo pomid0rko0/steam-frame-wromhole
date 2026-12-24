@@ -18,28 +18,33 @@ the process from the display, GPU and SteamVR. Ordinary shell commands, Git and 
 files need no wrapper. Before running Godot with `-s` yourself, import in the same tree
 with `tools/box.sh godot --headless --path godot --import`.
 
-Declare dependencies in the environments that install them. Today these are
-[flake.nix](../../../flake.nix) for NixOS and [setup.sh](../../../tools/setup.sh) for
-Ubuntu, CI and the Frame container. Reuse shared settings. If the cloud setup copy lags,
-identify the missing step and tell the owner which setup script needs refreshing.
+Never install project dependencies by hand. Declare them in every environment that needs
+them. Use [flake.nix](../../../flake.nix) for NixOS and [setup.sh](../../../tools/setup.sh)
+for Ubuntu, CI and the Frame container. Reuse shared settings. If the cloud setup copy
+lags, identify the missing step and tell the owner which setup script needs refreshing.
 
 ## Test at the right level
 
 Start with a case that would expose the failure. Cover the underlying rule in a focused
 test, interactions at their boundaries and the user scenario end to end as appropriate.
+When the app and a test share inputs, define the values and units once as data.
 Use independent reference calculations for changed mathematics. Check what is skipped.
 When changing an expectation, show that the test still catches loss of the intended behavior.
+
+Rely on exact source text only when that text is part of the contract. When changing how
+a test or diagnostic exercises code, verify that the intended path ran. Show that harmless
+edits preserve coverage and results, and that the check detects a real fault.
 
 Choose suites from the [README test guide](../../../README.md#проверки). Run
 `tools/test_openxr.sh` alone because competing CPU load can make its simulated frames late.
 Use `python3 ref/test_gravity.py` for gravity and `tools/test_box.sh` only for the Frame
 container. Targeted stereo cases help debug. The full suite is required for a headset build.
 
-Run long checks in the background in a separate, stable task worktree. The Frame container
-needs a worktree under `.wt/<branch>` as described in [box.sh](../../../tools/box.sh).
-Read the results and fix failures. Compare all export inputs, including new files, with
-the source tested. A `+` in a build name signals a difference. Its absence cannot establish
-a match.
+Keep inputs stable throughout a run. For long checks that read files as they go, use a
+separate worktree. On Frame put it under `.wt/<branch>` as described in [box.sh](../../../tools/box.sh).
+The verified export takes its own snapshot. Compare all export inputs, including new files,
+with the source tested. A `+` in a build name signals a difference. Its absence cannot
+establish a match.
 
 ## Export promptly
 

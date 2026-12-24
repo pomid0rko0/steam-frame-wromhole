@@ -27,7 +27,10 @@ below. GitHub adds its own footer to comments.
 Run `git fetch` and check `git branch -r --list 'origin/*/<N>-*'`. Use the issue branch if
 present. Otherwise start from fresh `origin/main`. Use Conventional Branch with the issue
 number and a few English words, e.g. `feat/47-throat-shape` or `fix/43-cube-tearing`.
-The owner authorizes pushes to that branch. Use Conventional Commits with Russian summaries.
+The owner authorizes pushes only to the issue branch. Use it even if a cloud session
+starts on a different branch. Never push directly to `main`.
+
+Use Conventional Commits with Russian summaries.
 Commit as `Codex <codex@openai.com>` or `Claude <noreply@anthropic.com>` as appropriate.
 
 On the PC, gh comes from the flake. On Frame it lives at `~/.local/bin/gh`. Use
@@ -49,6 +52,9 @@ becomes a release note. Use a Conventional Commit header in Russian describing t
 in the headset or the change to tools, tests or docs. Keep both fields current. Describe
 the result, verification including CI, any genuine blocker, a visible yes/no headset check
 when relevant, and `Closes #N`.
+
+When reorganizing instructions, link each affected rule to its new location in the PR
+description. For any change in meaning or removal, state what the owner approved.
 
 Only squash PRs into `main`, with the branch up to date and «Все проверки» green. The owner
 merges changes to `godot/` outside `godot/tests/`, `tools/setup.sh` or `tools/export.sh`,
