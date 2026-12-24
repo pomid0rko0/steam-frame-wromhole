@@ -26,6 +26,19 @@ def run(body, end='variant end\n', path='straight_floor'):
 
 
 class CompilerTests(unittest.TestCase):
+    def test_equal_size_programs_keep_their_order_by_metrics(self):
+        a = program('1/1', 2954)
+        b = program('1/3', 2954).replace('5 nops', '7 nops')
+        vertex = program('2/1', 1201).replace('FRAG', 'VERT')
+
+        def scene(text):
+            output = StringIO()
+            with redirect_stdout(output):
+                report(text + vertex, 'scene')
+            return output.getvalue()
+
+        self.assertEqual(scene(a + b), scene(b + a))
+
     def test_interleaved_compiler_threads(self):
         a = program('1/1', 1300)
         b = program('2/1', 1000)

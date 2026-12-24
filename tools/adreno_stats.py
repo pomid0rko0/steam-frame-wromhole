@@ -97,7 +97,10 @@ def report(log, mode, path='', full=False):
             entries = programs(text, stage)
             big = max(s['instr'] for s in entries.values())
             print(label + ':')
-            for key, stats in sorted(entries.items(), key=lambda pair: -pair[1]['instr']):
+            # Equal instruction counts are common. Break ties by the other metrics
+            # so the order does not depend on which thread wrote its lines first.
+            for key in sorted(entries, key=lambda k: tuple(entries[k][f] for f in FIELDS), reverse=True):
+                stats = entries[key]
                 if stats['instr'] >= big / 3:
                     show(f'prog {key}', stats, full, mode)
     else:
