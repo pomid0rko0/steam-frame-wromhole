@@ -1,7 +1,7 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the table and series built as
-WormholeSpace.sweep_table builds them (ref/geo.py), on three throats: the app's, h = R, a crease
-(h < R). Every sin and cos goes through the headset driver's range reduction (TURNIP below), and the
+WormholeSpace.sweep_table builds them (ref/geo.py), for PROFILES below.
+Every sin and cos goes through the headset driver's range reduction (TURNIP below), and the
 table is filtered with weights rounded to 1/256 (HW8), as on the headset.
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
   which way the eye sees a point, the first image (geo_see): rays shot by DOP853 from an eye to a
@@ -16,8 +16,7 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
     alpha, 2 pi - alpha, 2 pi + alpha...), and the GPU given that image must find that ray
     (direction as a tangent vector at the eye) and its length; on the app's throat up to j >= 7;
   both also with a quarter of the search's rays made NaN: every vertex still a number, never the
-    stand-in (how far it then goes off is printed, held to no limit: a failure of the GPU's that
-    the headset's marking of such vertices, body.gdshaderinc's, has never shown);
+    stand-in (the angular error under fault injection is diagnostic only);
   the paths by a body's table (zone_path_see, the zone bodies' vertices): eyes as above, bodies of
     the toys' sizes about the eye, across the cylinder's and the zone's ends and anywhere in the
     zone, the table's nodes worked out as the table's pass does (zone_path_frame, zone_path_at,
@@ -56,12 +55,8 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
   projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
-Off on a throat with a crease (h < R) until issue #118 (CREASE_OFF): the cubes' meshes in the zone
-and a ball's surface. The zone's steps take the profile smooth, and there cubes across the crease
-came out with vertices hundreds of metres off, a ball next to it off its chord by 5.8e-5 m. And
-until #145 (CREASE_PATHS_OFF) the paths by a body's table: the rays that turn before the crease turn
-by no more than the one that grazes it, beyond that the way hugs the crease, and the table's cubic
-smooths the kink between (4e-3 rad off).
+See docs/geometry.md, «Точность» for coverage and exceptions. A SKIP reports the reason
+for an omitted check. Eye offsets are checked only on the app profile (main).
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws

@@ -5,8 +5,8 @@ extends SceneTree
 ##   godot --path . --resolution 160x90 --fixed-fps 60 -s res://tests/flight_test.gd
 ## 1. Space for half a second flies 2 m straight up from the start; let go, with gravity the head
 ##    falls from the 4 m/s up it had and the feet land when and where an independent integration of
-##    docs/gravity.md's field in chart A says, the room turning upright as viewer.gd's top says (to
-##    a frame and a millimetre), standing upright
+##    docs/gravity.md's field in chart A predicts, within a frame and a millimetre.
+##    The room levels during the fall (Viewer.right_up) and is upright on landing.
 ## 2. the menu's flight row turns gravity off; then let go in the air, the body hovers
 ## 3. I (pitch up) for half a second turns the room 30 degrees about the head, which stays put; W
 ##    then flies along the room's floor, 30 degrees up; L (roll right) turns it 30 degrees more
@@ -22,8 +22,8 @@ extends SceneTree
 ##    falls take from docs/gravity.md, reaching the throat's bottom when it says, and swings on
 ## 7. off the floor at the start, up to 3.5 m and on (W) for 24 m into the mouth, through the
 ##    throat and into universe B: the head and the room's axes where an independent RK4 of the
-##    geodesic equations (docs/geometry.md, «Движение») puts them, up turned against the floor of B;
-##    and it prints how much a straight flight at several heights turns up (viewer.gd's top)
+##    geodesic equations (docs/geometry.md, «Движение наблюдателя и предметов») puts them,
+##    tilted relative to B's floor. _print_turns reports this tilt at several heights.
 
 const U := preload("res://tests/util.gd")
 const SPEED := Main.FLY_SPEED
@@ -357,7 +357,7 @@ static func _rate(sp: WormholeSpace, st: Array) -> Array:
 	return out
 
 
-## How much a straight flight toward the throat turns up, for viewer.gd's top: from chart A
+## Measure the tilt of the transported up vector after a straight flight from chart A
 ## (10, 0, z) along -x, the room's up carried along (WormholeSpace.geodesic), until it meets the
 ## floor or is 40 m on.
 func _print_turns() -> void:

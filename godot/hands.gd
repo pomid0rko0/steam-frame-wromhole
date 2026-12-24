@@ -1,30 +1,15 @@
 class_name Hands
 extends RefCounted
-## The hands: each a small ball at the controller's grip pose, placed in the curved space as the
-## shader places each eye: by the geodesic from the head along the hand's offset in the room, with
-## the room's axes carried along it. It pushes the toys; the grip takes the nearest one within reach
-## and carries it at its offset and turn in the hand's axes; let go, it flies with the hand's
-## velocity and spin. Buttons put a new ball or cube in the hand (README.md, «Управление»).
+## Use the grip pose for contact and the aim pose for pointing (README.md, «Управление»).
+## Transport the room axes along the geodesic from the head to the grip. Holding a
+## toy in these axes preserves the offset and orientation even through the throat.
 ##
-## Pulling, as Half-Life: Alyx's gloves do. An empty open hand points along its aim pose: the toy
-## whose surface the geodesic from the hand that way passes nearest, seen from the hand, is aimed at
-## (_aim; through the throat as the eye sees, the floor in the way) and drawn glowing (lit,
-## Toys.glow); the grip, with no toy within reach, locks on it; a flick of the wrist up, or of the
-## hand back or up (_flicked, in the room, since the lock), throws it to where the hand is then.
-## The throw is found by trying it (_solve) while the toy waits at rest: BallWorld.flight, the toys'
-## own free motion in steps much longer than the physics'. First tries go back along the pointing
-## geodesic and along the chord of R^4 to the hand, each in more times than one (higher; in the
-## hand's own universe also flatter, which keeps an arc from under the mouth out of the curved zone:
-## _launch); the first steady enough is taken (near the throat's rim the ways part fast: a slip of
-## centimetres per second there misses by metres; through the throat's middle along its axis from
-## the hand, as to Toys.ring_point's ball from the start, no throw is steady), and brought to the
-## hand by Newton's steps with a probed Jacobian. Then the toy flies as any toy does: as the beam goes but for gravity and the
-## air (tests/pull_test.gd: without them it keeps to the geodesic); it falls, and is thrown higher
-## to make up for it. A closed hand catches its toy within CATCH_REACH and draws it in. With beam
-## on (the menu's «луч прицела») an empty hand's pointing geodesic is drawn (_beam,
-## Renderer.set_beam).
-## What it costs: tests/pull_test.gd prints the tries' count and time (also the headset's log, "pull:"
-## lines), tests/cpu_time.gd a frame's with a hand pointing into the throat.
+## A pull is a real throw under gravity and drag. Aim along the geodesic, then search
+## for a stable launch with BallWorld.flight. Near the rim a small velocity error can
+## move the landing point by metres. Even a toy visible straight down the throat
+## (Toys.ring_point) may have no stable throw back to the hand. See tests/pull_test.gd
+## for aiming, catches and the comparison with full physics. The log records attempts
+## and their cost under "pull:".
 
 const RADIUS := 0.04             # m: the ball drawn at each hand's grip; it pushes the toys
 const REACH := 0.12              # m from the hand's centre to a toy's surface: the grip takes it
@@ -49,7 +34,7 @@ const AIM_EVERY := 4             # frames: how often a hand aims (the hands by t
 const RAY_KEEP := 0.01           # m and rad: a hand that moved less than this, and turned less
 const RAY_KEEP_TURN := 0.01      # than this, since its last pointing geodesic keeps it
 const FLICK_TURN := 6.0          # rad/s: the wrist turning up this fast is a flick,
-const FLICK_SPEED := 1.2         # m/s: and the hand moving back toward the toy, or up, this fast
+const FLICK_SPEED := 1.2         # m/s: and the hand moving opposite its aim, or up, this fast
 const PULL_TIME := 0.35          # s: the flight's time, and per metre along the pointing geodesic,
 const PULL_TIME_PER_M := 0.055   # at most PULL_TIME_MAX;
 const PULL_TIME_MAX := 1.2
@@ -60,10 +45,9 @@ const CHORD_APART := deg_to_rad(5.0)   # first tries along the chord too, if it 
 const GUESS_POINTS := 6          # points of the pointing geodesic gravity is taken at for a first try
 const PROBE_SPEED := 0.2         # m/s: a first try's changes that probe how steady it is
 const GOOD_START := 0.1          # a first try that misses by less of the way is probed before the others
-const STEADY := 10.0             # s (m of miss per m/s): a first try steady enough to take at once:
-                                 # BallWorld.flight and step part by 2.3 mm in 0.8 s at most
-                                 # (tests/pull_test.gd), and a throw this unsteady misses by
-                                 # about 3 cm for that
+# Sensitivity is a distance error per change in launch speed, in seconds.
+# Favour low sensitivity so differences between flight and step still allow a catch.
+const STEADY := 10.0             # s: maximum sensitivity for immediate acceptance
 const UNSTEADY := 25.0           # s: one that is no good (a probe that shows it ends the probing)
 const PULL_STEP := 3.0           # m/s: a try changes the best throw by this much at most
 const PULL_MAX_SPEED := 40.0     # m/s: the fastest throw tried (from universe B's floor through the throat
@@ -176,18 +160,15 @@ func add(tracker: StringName) -> void:
 	list.append(h)
 
 
-## Each frame, after the free toys moved: each hand where the controller is, the toy it holds with
-## it, the grip's take and release, its pull (_pull), a new ball (right) or cube (left) if asked.
-## hp: the head's point (l, n) and the play space's axes [x, up, z] there; head: its pose in the
-## room. Not active (the speed check, no tracking yet, no toys): the hands are not drawn and do
-## nothing.
+## hp gives the head and room axes in curved space, head the tracked pose in the room.
+## Inactive hands must stay hidden and leave held toys at rest until tracking resumes.
 func update(delta: float, hp: Array, head: Transform3D, controls: Controls, active: bool, new_ball: bool, new_cube: bool) -> void:
 	clock += delta
 	frames += 1
 	for i in list.size():
 		var h := list[i]
 		if h.input == null:
-			continue                       # placed by its maker and only drawn (tests/emu_dump.gd)
+			continue                       # manually placed for drawing only
 		h.input = controls.hands[i]
 		var c := h.input
 		h.on = false
@@ -303,8 +284,9 @@ func drop_pulls() -> void:
 		h.pull = null
 
 
-## The viewer was put somewhere else, or the room (a recentre): the hands' and held toys' places
-## before are no motion.
+## Call whenever a pose jumps (placement, snap turn, landing, recentering or a change
+## of throat length). A velocity estimate across the jump would turn a stationary release
+## into a throw. The pull gesture also needs a continuous history in room coordinates.
 func forget_motion() -> void:
 	for h in list:
 		h.hist.clear()
@@ -709,13 +691,10 @@ func _flicked(h: Hand) -> bool:
 	return turn > FLICK_TURN or maxf(-v.dot(h.aim_room), v.y) > FLICK_SPEED
 
 
-## Hand i throws the toy it is locked on to where the hand is. First tries, in this order: back along
-## the pointing geodesic and along the chord of R^4 to the hand (if it parts from the geodesic by
-## more than CHORD_APART), each with the flight's time PULL_TIME + PULL_TIME_PER_M per metre (at
-## most PULL_TIME_MAX), and LOFTS times as long (higher: at most PULL_TIME_LOFTED; shorter only with
-## the toy in the hand's own flat universe), each _guess's;
-## _solve takes the first of them that is steady enough. The toy waits at rest, held by none,
-## meanwhile.
+## Aim for the hand's position at the flick. Gravity and drag can bend the return
+## path far from the pointing ray, so try both the reverse tangent and the chord
+## in R^4 when they differ. A flatter throw in the same world can stay under the
+## mouth without entering the curved zone. Hold the toy still during the search.
 func _launch(i: int) -> void:
 	var h := list[i]
 	var toy := h.aimed
@@ -826,18 +805,14 @@ func _fly(i: int, delta: float) -> void:
 				_where(toy.l, toy.n), _where(h.ball.l, h.ball.n)])
 
 
-## One flight of pull p's throws. First tries (p.cands) are flown, and probed in the order _onward
-## gives: it and three that change it by PROBE_SPEED along each axis give how the miss at the hand
-## moves per change of throw (the
-## Jacobian, in the toy's axes carried along each flight); its largest stretch is how unsteady the
-## throw is: one near the throat's rim, where the ways part fast, moves the miss by metres per m/s
-## (a probe that moves it by more than STEADY ends the probing: the stretch is at least that).
-## The first probed one that moves it by at most STEADY s, else the steadiest of them all, is brought
-## to the hand: each try a Newton step from its best (at most PULL_STEP long, half as long after
-## each that missed more), and Broyden's update of the Jacobian, until it misses by less than
-## PULL_MISS; one that has not halved its miss in SETTLE_STEPS, or not got there in PULL_TRIES,
-## does not settle, and the next first try is probed (_onward). A flight into the floor counts
-## as missing by that much more: the toy would hit the floor. True once done (p.best, p.best_T).
+## Evaluate one trial flight. The base flight and a change of PROBE_SPEED along each
+## axis give the Jacobian of the miss in the toy's transported axes. Its largest
+## stretch measures sensitivity. A column longer than UNSTEADY can rule out a try early.
+##
+## Refine the first sufficiently stable candidate, or the least sensitive one left.
+## Use Broyden updates to avoid three new probes per Newton step. Shrink the step
+## after a worse miss and switch candidates when progress stalls. Penalize paths
+## below the floor because flight ignores contacts. Return true when the search ends.
 func _solve(p: Pull) -> bool:
 	var toy := p.toy
 	var t0 := Time.get_ticks_usec()

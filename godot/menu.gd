@@ -222,10 +222,8 @@ static func _line(size: int) -> float:
 
 # ---------------------------------------------------------------- the buttons
 
-## Each frame, before anything else acts on the input: opens, works and closes the menu with
-## its buttons (README.md, «Управление»; held, a direction repeats). True if the menu was open at
-## any point of this frame: then its buttons and the left stick do nothing else (main.gd's rules for
-## a new button).
+## Return true if the menu was open at any point in this frame. Main must reserve the
+## shared controls even on close, or the same B press would also put a ball in the hand.
 func handle_input(dt: float, input: Controls) -> bool:
 	var was_open := open
 	var left := input.left

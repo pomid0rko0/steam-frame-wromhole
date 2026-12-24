@@ -1,36 +1,9 @@
 class_name Renderer
 extends Node3D
-## How a frame is drawn (docs/geometry.md, «Как рисуется кадр»). The floor and everything else
-## stands out of the curved zone, where light goes straight, and the zone is a lens: a ray that
-## enters its ball comes out straight into universe A or B, turned in its plane through the centre
-## by what its impact parameter gives (however many times round the throat).
-## - Bodies out in a flat universe seen straight: meshes Godot's rasterizer draws with an ordinary
-##   camera from each eye out in that universe (shaders/body.gdshaderinc, DIRECT; the scene's static
-##   objects, the toys and the hands' balls out there); a fragment whose line of sight goes through
-##   the zone's ball is dropped.
-## - Bodies in the curved zone: meshes whose every vertex goes where the eye sees it along its
-##   geodesic (body.gdshaderinc), one per image; the meshes' nodes on the body and each body's table
-##   of the ways light takes from each eye worked out once a frame (zone_sections.gd), each image's
-##   vertices only take their geodesics from that table. Their images past those ZONE_IMAGES, which
-##   close in on the rays that wind round the throat's cylinder, per pixel along those rays
-##   (shaders/zone_tail.gdshader), only in each body's sectors of the view where they can be; under
-##   foveation per texel of its texture instead (foveation.gd, render_tail), behind the meshes.
-## - Per pixel, behind them: the floor, the sky, and what each ray that came through the zone
-##   meets out in a flat universe: the bodies out there again (the lens list, lens_body), every
-##   image of them (shaders/floor.gdshaderinc).
-## A body costs its vertices and one cheap shading per pixel it covers where it is seen straight or
-## in the zone. Through the lens the shader checks four bounding spheres at once and intersects
-## the ray with each candidate's shape. Each view's own eye is worked out in the shaders from the
-## head this gets each frame (set_head) and the view's matrices.
-##
-## What it draws: the physics' balls and cubes, the hands' balls (set_objects), the hands' pointing
-## beams (set_beam), the scene's static objects (scene.json), the gravity view's floor and arrows
-## (set_gravity_view), the floor and the sky. The floor quad hangs under the camera (its parent); the
-## bodies go into the play space, the camera's parent's parent (the origin, which never moves: their
-## shader reads their numbers from the instance transform, which must stay theirs).
-##
-## A MeshInstance3D whose ShaderMaterial has no shader yet is drawn with Godot's default lit
-## material, a huge program: a node is made only with its shader.
+## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
+## The floor quad follows the camera. Body shaders read packed geometry from instance
+## transforms, so bodies must live under the stationary play-space origin instead.
+## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
 
 # the floor's shaders: plain, coloured by gravity (both gravity views), each in a material of its own:
 # a ShaderMaterial keeps only the uniforms its shader has, so one material switched between them
@@ -83,19 +56,17 @@ const CUBE_STEPS := 8
 const BEAM_POINTS := 48         # a beam's points at most (body.gdshaderinc's BEAM_POINTS)
 const BEAM_SIDES := 6           # a beam's tube: its sides
 const FLOOR_PRIORITY := 100     # opaque draws go by render_priority, lower first: the floor last
-# the static objects' colours (linear), each sphere its own in scene.json's order, A's then B's
+# Both _scene_mesh and _lens_statics must pick the same linear colour for a sphere.
+# The palette wraps. B starts at the size of its own sphere list, so equal counts
+# give consecutive palette entries across A and B.
 const SPHERE_COLORS := [Color(0.62, 0.27, 0.22), Color(0.25, 0.45, 0.62), Color(0.55, 0.52, 0.2),
 		Color(0.3, 0.55, 0.35), Color(0.5, 0.3, 0.6), Color(0.65, 0.45, 0.2)]
 const PILLAR_COLOR := Color(0.55, 0.45, 0.38)
 const BOX_COLOR := Color(0.42, 0.48, 0.58)
-# the gravity view's field lines: on the vertical surface n.x = 0 (through the throat, across chart
-# x), from LINE_TOP over the throat's top in each universe, every LINE_STEP across within LINE_REACH
-# beyond the curved zone, along the force down to the floor (in through the mouth's top and out at
-# its bottom where they meet it); arrows on them every ARROW_GAP along the line, each along it; the
-# colour the strength (_gravity_color); each with a dark outline, which keeps it seen on the floor of
-# the same g
+# Field lines (docs/gravity.md, «Показ»). Leave room in each chunk for arrows
+# as well as the strip. A line crossing a chunk boundary must keep its outline.
 const LINE_TOP := 2.0           # m over the curved zone's top
-const LINE_REACH := 3.0
+const LINE_REACH := 3.0         # m beyond the zone radius along chart y
 const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
 const LINE_DS := 0.2            # m: the steps a line is traced and drawn in
 const LINE_MAX_STEPS := 300
@@ -305,9 +276,8 @@ func _ready() -> void:
 		play.add_child(b)
 
 
-## The first frames also draw the gravity views' floor and lines and the beams: their pipelines
-## compile while the app starts, not at the first switch to them (a stall of a tenth of a second or
-## more on the Frame, and SteamVR at half rate after it).
+## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
+## stall a frame and leave SteamVR running at half rate.
 func _process(_delta: float) -> void:
 	_lines_ready()
 	_lines_commands()
@@ -397,10 +367,9 @@ func _profile() -> void:
 				Vector2(space.lift, space.grav_beta))
 
 
-## The throat's length changed (WormholeSpace.set_length), a frame at a time while it is being
-## changed: the profile and gravity's numbers to every shader (the sweep table is the same), the
-## tail on or off, and the field lines built anew off the main thread (a WormholeSpace of their own:
-## a few tenths of a second), shown again when they are (_lines_ready).
+## The sweep table stays valid as the cylinder stretches. Rebuilding field lines on
+## the main thread would stall the slider. Hide stale lines until _lines_ready has a
+## result for the latest length.
 func set_length() -> void:
 	_profile()
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0

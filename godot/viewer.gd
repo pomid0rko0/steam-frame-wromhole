@@ -1,45 +1,12 @@
 class_name Viewer
 extends RefCounted
-## The viewer's body: the room (the play space) carried through the curved space as a ship. Its
-## point is the feet, the point of the room's floor under the head (the head's room x and z, y = 0),
-## with the room's axes there, frame = [x, up, z] (tangent vectors, orthonormal); the head is the
-## head's room height along up from the feet (head). main.gd reads the buttons and moves it.
+## The feet are the point on the play-space floor under the head. Store the room axes
+## there as an orthonormal tangent frame [right, up, back]. On foot this gives a stable
+## floor reference. In flight move the head and derive the feet (_set_head) so that
+## turning or tilting the room keeps the head in place.
 ##
-## Standing, the feet are on the floor, the plane z = 0 of their flat universe's chart (WormholeSpace's
-## top: it keeps out of the curved zone), with up the chart's up, and every move is a straight line
-## of that chart along it, the axes as they are in it (stand_at). Flying, the body is the head: it
-## moves, falls and turns, and the feet follow it as the room hangs from it (_set_head). Every move
-## is a geodesic of the head with the room's axes parallel-transported along it: a flight with the
-## stick held and the head still is one geodesic, through the throat as light goes. The room pitches
-## and rolls about the head (tilt_at_head: the eyes stay where they are, the feet swing round them).
-## What the sticks push moves at the speed they ask for, as a ship's thrusters that hold it up
-## would; nothing pushed, the body hovers without gravity and with it falls freely from the velocity
-## it had (WormholeSpace.dynamics_step: the geodesic and -g grad phi, the toys' gravity,
-## docs/gravity.md: weaker in the throat, and on the throat's top, n = +z, along the throat toward
-## its middle, where it is zero). No air: a fall keeps its energy.
-##
-## Up is carried along like any other axis, so a flight through the curved zone comes out tilted
-## against the floor: the path and up turn together in the path's plane. Straight along -x from chart
-## A (10, 0, z), with the throat's centre at z = 5: through it the flight comes out into universe B
-## upright (a radial path carries every vector as it is); at z = 4 or 6, 3 or 7, 2.5 or 7.5 it comes
-## out with up 100, 122 and 12 degrees from B's; at 2 or 8 it goes round the throat and back into A,
-## 148 degrees; at 1.5 or 8.5 it passes the rim, 5 degrees (tests/flight_test.gd prints these). Up
-## from the floor right under the throat's centre goes straight in and comes out in B upside down,
-## head first toward B's floor.
-##
-## With gravity, flying and not pitched or rolled, the room turns about the head toward up against
-## gravity there, as Portal turns the player upright after a portal (right_up): the least turn
-## (upside down: a roll), approaching as exp(-t / RIGHT_TIME) and at most RIGHT_MAX a second, both
-## slower where gravity is weaker than RIGHT_G (near its zeros, at the top and the bottom of the
-## throat's middle, it would turn fast and every way).
-##
-## The head does not go into the floor: within HEAD_CLEAR of it (the eyes must stay above it: the
-## renderer draws from above it only), the body is pushed back out along the floor's normal at the
-## head (keep_head_up). Where the feet reach the floor, the body lands: the frame turns the least way
-## that stands it up and the feet go straight up onto the floor (touch_down; below the floor is only
-## ever in a flat universe). With gravity it has mostly turned upright by then; a landing still
-## tilted (without gravity, or falling too soon) moves the view at once, as a snap turn does
-## (main.gd: hands.forget_motion). The feet stay within LIMIT of the throat's centre.
+## Parallel transport can leave the room tilted relative to the destination floor.
+## See docs/geometry.md, «Движение наблюдателя и предметов» and tests/flight_test.gd.
 
 const GRAVITY := BallWorld.GRAVITY
 const HEAD_MIN := 0.05          # m: the head at least this far above the feet along up (the room's floor)
@@ -190,7 +157,8 @@ func tilt_at_head(height: float, pitch: float, roll: float, fwd: Vector2) -> voi
 	_set_head(hp[0], hp[1], tilt(hp[2], pitch, roll, fwd), height)
 
 
-## With gravity, flying: dt s of turning toward up against gravity at the head (this file's top).
+## Ease toward local up at the head. Near a zero of gravity the direction can change
+## abruptly, so weaken both the correction and its speed limit with the field.
 func right_up(dt: float, height: float) -> void:
 	if standing or not gravity:
 		return
@@ -207,8 +175,8 @@ func right_up(dt: float, height: float) -> void:
 	_set_head(hp[0], hp[1], turn_up(hp[2], G / g, b), height)
 
 
-## Flying with the head (at height in the room) within HEAD_CLEAR of the floor: the body pushed out
-## along the floor's normal there, the velocity's part into the floor taken away. True if it was.
+## The renderer assumes both eyes are above the floor, even in inverted flight.
+## Leave HEAD_CLEAR for the eye offsets and cancel only the inward velocity.
 func keep_head_up(height: float) -> bool:
 	if standing:
 		return false
@@ -255,7 +223,8 @@ func height() -> float:
 	return space.height(l, n)
 
 
-## Flying with the feet below the floor: land (this file's top). True if it landed.
+## A landing always occurs in a flat chart. Stand upright at the feet with the least
+## rotation. Signal the landing to Main because the sudden tilt can move both hands.
 func touch_down() -> bool:
 	if standing or space.height(l, n) > 0.0:
 		return false

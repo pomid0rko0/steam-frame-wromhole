@@ -3,8 +3,8 @@ same without), each eye:
 - the fovea: <dir>/<b>_app_<eye>.png against <dir>/<a>_app_<eye>.png at the pixels whose centres
   are nearer than r0 - MARGIN to the pixel g the eye looks at, both from <dir>/<b>_fovea.json
   (Foveation.fovea: g's x, y, r0 and m per eye, x from the left, y from the top row as the images
-  are saved). There a pixel takes the centre of a texel worked out at its own centre (foveation.gd's
-  top), so only the GPU's rounding tells them apart: the largest difference of any colour channel,
+  are saved). There a pixel takes the centre of a texel worked out at its own centre (docs/geometry.md,
+  «Фовеация»), so only the GPU's rounding tells them apart: the largest difference of any colour channel,
   in 1/255, and how many pixels differ by more than ROUNDING. Passes when those are fewer than
   MAX_SHARE of the fovea's pixels (a pixel right on a sharp edge, the sky's against what the curved
   zone shows, may fall either way).

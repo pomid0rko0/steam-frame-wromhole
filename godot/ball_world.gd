@@ -2,9 +2,8 @@ class_name BallWorld
 extends RefCounted
 ## Balls and cubes moving through the wormhole space.
 ##
-## A ball is a point (l, n) with velocity U = (U_l, u) and a radius. Free motion follows
-## geodesics (zero redshift: no gravity from the metric itself) plus gravity, -g grad phi
-## (docs/gravity.md; WormholeSpace.potential).
+## Gravity comes from the field in docs/gravity.md. WormholeSpace.potential returns
+## the potential divided by GRAVITY, so its gradient needs that factor in dynamics_step.
 ## Collisions use chord distances in R^4, the same definition of a
 ## ball the shader renders: the points within `radius` of the centre, measured in R^4.
 ##
@@ -16,22 +15,16 @@ extends RefCounted
 ## cube's centre: corners against the floor, with sliding friction, so a cube slides and stops
 ## instead of rolling; boxes against balls, other cubes and the static objects.
 
-const GRAVITY := 9.81
-const DT := 1.0 / 180.0
-# the most substeps one step takes. A longer frame's rest is dropped: the toys fall behind for once
-# instead of a long frame's many substeps making the next frame late as well (72 Hz at SteamVR's
-# half rate is 5 substeps a frame)
+const GRAVITY := 9.81                # m/s²
+const DT := 1.0 / 180.0              # s per physics substep
+# Limit catch-up work. Dropping excess time lets a single slow frame delay the
+# toys without making the following frame late as well.
 const MAX_SUBSTEPS := 6
 const RESTITUTION_FLOOR := 0.55
 const RESTITUTION_BALL := 0.85
-# Rolling friction: a small part that follows the weight, and a part that follows the speed; air
-# drag on top. A ball at rest stays where gravity pulls along the floor less than ROLLING_RESISTANCE
-# times its weight there. Under the mouth gravity pushes along the floor away from the point under
-# the throat's centre (docs/gravity.md), more than that but right at that point, so a ball set down
-# there off it rolls away by itself and stops farther out (tests/physics_test.gd, 6). A larger part
-# that follows the weight would hold such a ball still; a smaller one would let a thrown ball roll
-# very far: the part that follows the speed stops it. Air drag (as the square of the speed) slows
-# fast balls, in flight too, but hardly a slow roll.
+# The load-dependent term lets a ball roll out from under the mouth where gravity
+# overcomes static resistance (docs/gravity.md, «Под устьем»). Increasing it would
+# hide that effect. Use speed-dependent drag to stop a fast roll in a shorter distance.
 const ROLLING_RESISTANCE := 0.005
 const ROLLING_DRAG := 0.1            # 1/s: the deceleration per m/s of rolling speed
 const AIR_DENSITY := 1.2             # kg/m^3
@@ -147,7 +140,7 @@ func distance_to(b: Body, P: Vector4) -> float:
 
 
 ## Advance by delta seconds with fixed substeps. hands: the hands' balls (Hands.balls). A held
-## ball or cube is kinematic like them: the hand places it and sets its U (and w) before each step.
+## ball or cube is kinematic too. Use the last hand sample throughout all substeps (Main.advance).
 ## A ball the floor's friction has held for SLEEP_TIME, or a cube that has hardly moved for as
 ## long, is asleep (asleep): not moved until something wakes it.
 func step(delta: float, hands: Array[Ball]) -> void:
@@ -214,17 +207,14 @@ func drag(b: Body) -> float:
 	return 3.0 * AIR_DENSITY * DRAG_BALL / (8.0 * TOY_DENSITY * (b as Ball).radius)
 
 
-## Where b, leaving (l, n) at velocity U, is T s later in free flight (gravity and the air's drag,
-## no contacts), with vecs carried along: [l, n, U, vecs, low]. What step does in DT substeps in steps
-## many times longer, so that a hand can try a throw in a part of a frame (hands.gd's pull): steps
-## at most FLIGHT_DT long and FLIGHT_STEP of the length the space bends over (WormholeSpace.bend),
-## between half steps of drag (second order where step's splitting is first). A step that stays
-## in a flat universe is RK4 in its chart's coordinates, where the space is flat (vecs stay as they
-## are) and gravity is r + beta / r^2 times n_z's (docs/gravity.md, r from the throat's centre); others,
-## RK4 of dynamics_step.
-## The last element: the lowest b's centre went against its size over the floor (its radius, a
-## cube's half size; at the steps' ends): below 0, the flight went into the floor, which flight
-## lets through and step does not. tests/pull_test.gd compares it with step's flight.
+## Predict a pull in free flight with gravity and drag, without resolving contacts.
+## Return [l, n, velocity, transported vectors, lowest sampled clearance above the floor]
+## after T seconds. Negative clearance in metres penalizes throws through the floor.
+##
+## Longer steps than step() allow several trials per frame. Limit their length where
+## the space bends, and use RK4 between half steps of drag. In a flat chart the axes
+## stay fixed and the field has a closed form (docs/gravity.md, «Уравнение»).
+## tests/pull_test.gd compares the prediction with the full simulation.
 func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) -> Array:
 	var k := drag(b)
 	var t := 0.0
@@ -281,8 +271,8 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 	return [l, n, U, vecs, low]
 
 
-## Gravity at chart position x of a flat universe: -g grad phi, phi = (r + beta / r^2) z / r with r
-## and z from the throat's centre.
+## Acceleration in a flat chart, m/s². The dipole term uses coordinates relative
+## to the throat centre even though the chart measures height from the floor.
 func _chart_gravity(x: Vector3) -> Vector3:
 	var d := x - Vector3(0.0, 0.0, space.lift)
 	var r := d.length()

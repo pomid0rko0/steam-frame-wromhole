@@ -1,52 +1,9 @@
 class_name Foveation
 extends CompositorEffect
-## Foveated rendering: where the eyes look the picture is as without it; away from there the floor
-## is worked out coarser, smoothly, with no edge anywhere.
-##
-## Per pixel the floor's quad costs much (a ray's way out of the curved zone, and through it the
-## bodies out in the flat universes), and so does the tail of the zone's bodies' images (their turns
-## round the throat past the meshes': zone_tail.gdshaderinc); the bodies seen straight and the zone's
-## meshes are geometry, drawn at the picture's full resolution always. So before the bodies are
-## drawn, a compute shader (shaders/foveation.gdshaderinc) works out what the quad would draw into a
-## texture per eye, and the tail over it where it is nearer (render_tail, from ZoneSections' passes),
-## and the quad then only takes each pixel's colour from there, filtered, with a program of its own
-## (shaders/floor_sample.gdshader, sample_mat: Renderer draws the quad with it while this is on).
-## The meshes are drawn over the quad, as they were over the tail by depth: along a ray the tail's
-## ways into a body are at turns past the meshes' images.
-##
-## The warp, per eye, about the pixel g the eye looks at: the pixel centred at p, r = |p - g| from
-## g, takes the texture at c + (p - g) F(r) / r, c being g's texel, with
-##   F(r) = r                            for r <= r0: the fovea, a texel a pixel;
-##   F(r) = r0 + asinh(m (r - r0)) / m   beyond: a texel there spans s = sqrt(1 + (m (r - r0))^2)
-##                                       pixels along r and r / F(r) across, growing from 1 smoothly.
-## g and c are whole pixels and texels, so in the fovea each pixel takes the centre of a texel
-## worked out at its own centre: the colour it has without foveation (tools/test_stereo.sh checks
-## that). c - g is even along each axis, so the texels' 2 x 2 squares (a fragment shader's
-## derivatives, which the floor's pattern is filtered by) are the pixels' squares. LEVELS give r0
-## and the r where s is 2. Being concave, F keeps the picture within 2 F(half its width) + margins
-## texels across wherever g is: the texture's size.
-##
-## g follows where the eyes look (set_gaze: Main gives SteamVR's eye tracking, or the head's
-## forward without it) only once that is GAZE_SLACK away: the tracker's jitter does not move the
-## coarse texels about the fovea frame after frame (a shimmer in the corner of the eye).
-##
-## show: the coarse texels tinted by their size (fov_tint in the shader): green up to 2 pixels
-## across, yellow up to 3, orange up to 4, red beyond; the fovea as it is.
-##
-## probe (tests): each texel holds where its pixel is instead of its colour, and the floor's quad
-## draws how far from its own place each pixel took it (floor_sample.gdshader, fov_probe): every
-## pixel of the floor and the sky, not only the fovea, takes the colour worked out where it is.
-##
-## Three passes: the eyes, their rows of the way out of the zone (a ray's sigma to where it leaves:
-## geo.gdshaderinc, «the way out by a table»), the texture; and the tail's, later, while a body is in
-## the zone. GPU timestamps before, between and after them (TS_*; the tail's is ZoneSections') give
-## frame_rate.gd the GPU time of each part of the frame.
-##
-## On the XR camera's compositor, before the opaque pass (the 3D scene's render pass stays one).
-## Renderer hands it the space's numbers, the head each frame, and the material the floor's quad
-## samples with; Main the level and the gaze. Each eye's warp also goes into a small texture
-## the quad reads (fov_warp): both take the same numbers in the same frame. Its line in the log at
-## each new level or size says what the level is in degrees on this headset.
+## Compute the expensive background and tail before the opaque pass so the full-resolution
+## meshes can keep their ordinary depth test. The compute shader and the quad share each
+## eye's warp through a texture to avoid sampling with the previous frame's gaze.
+## See docs/geometry.md, «Фовеация» for the mapping and tools/compare/fovea.py for the check.
 
 # by level (1 weak .. 5 strongest; 0 is off): [r0, the r where a texel spans 2 pixels], in shares
 # of half the picture's width
@@ -204,6 +161,7 @@ func resize() -> void:
 	_recentre = true
 	_tell = true
 	_mutex.unlock()
+	# Concavity makes a centred gaze the widest case. Keep one allocation as the gaze moves.
 	var n := Vector2i(ceili(2.0 * warp(0.5 * size.x)), ceili(2.0 * warp(0.5 * size.y))) + Vector2i.ONE * (2 * MARGIN + 2)
 	if n != _n:
 		_make(n)
@@ -383,11 +341,14 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		if cg.w > 1e-6:
 			at = (Vector2(cg.x, cg.y) / cg.w * 0.5 + Vector2(0.5, 0.5)) * pic
 		at = at.clamp(Vector2.ZERO, pic)
+		# Ignore tracker jitter to keep coarse texels from shimmering in peripheral vision.
 		var d := at - _centre[v]
 		if recentre:
 			_centre[v] = at
 		elif d.length() > slack:
 			_centre[v] += d * (1.0 - slack / d.length())
+		# Align pixel and texel centres in the fovea. An even offset on both axes also
+		# preserves the 2 x 2 quads used to filter the floor pattern by its derivatives.
 		var g := _centre[v].round().clamp(Vector2.ZERO, pic)
 		var c := Vector2(MARGIN + ceilf(_warp_at(g.x, r0, m)), MARGIN + ceilf(_warp_at(g.y, r0, m)))
 		c += Vector2(posmod(int(c.x - g.x), 2), posmod(int(c.y - g.y), 2))

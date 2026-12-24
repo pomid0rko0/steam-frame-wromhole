@@ -1,55 +1,21 @@
 // The tail of the images of the bodies in the curved zone, per pixel (zone_tail.gdshader; the first
 // Renderer.ZONE_IMAGES images of each body are meshes, body.gdshaderinc). Plain GLSL after
-// geo.gdshaderinc and zone.gdshaderinc (ref/test_gpu.py takes it too). docs/geometry.md, «Как
-// рисуется кадр», 6.
+// geo.gdshaderinc and zone.gdshaderinc (ref/test_gpu.py takes it too). docs/geometry.md, «Хвост».
 //
 // With TAIL_CYLINDER the eye and the whole bounding ball are inside the cylinder (foveation's
 // TAIL_TILES checks both). Along a passing ray l is monotone, and beyond either end |w| >= Lc:
 // no approach, no way in on a fillet or in a flat sheet. The search on the cylinder is shared.
 //
-// A body's images close in on the limit of the rays that wind round the throat's cylinder (b next to
-// r_min = rho0): seen from inside the cylinder the k-th turn is only about 1 / k of a turn off it,
-// from outside 1 / k^2, and on a long throat the band between the meshes' last image and the limit
-// is many pixels wide, image after image (issue #141). Each ray of that band passes the throat (b <
-// r_min) through the cylinder, where its way is a closed form: it goes along l evenly and round the
-// throat evenly, psi growing by cyl = (b, rho0^2) / (rho0 k) per metre of l, k = sqrt(rho0^2 - b^2)
-// (geo_exit_cyl); past it on the far fillet psi grows by the fillet's sweep (geo_between) and past the
-// zone it goes straight. Along the ray l is monotone: y, the metres of l from the eye along it, is
-// its parameter, and a point of it is (l(y), psi(y)) in the ray's plane through the centre.
-//   Seen in the ray's plane, a body at angle psi_c (its centre's projection) is met only where the
-// ray's angle is psi_c + 2 pi n + x with |x| <= dmax (the angle the body's bounding ball spans from
-// the axis) and l within the ball's slab: the profile (r(l), w(l)) within its chord of the ball's
-// centre seen at psi_c (the cylinder a line, the fillet an arc, the flat part a line: each in closed
-// form, tail_slab). On the cylinder the copies n whose window reaches into the slab are a run of whole
-// numbers in closed form (a ball's exactly those it goes into: tail_meet; a cube's narrowed to its
-// box's l across the window), however many turns on; next to the limit, where l moves by a hair
-// a copy, a cube's run is long, and the copies the ray goes into are a run within it: tried at
-// TAIL_COPIES copies spread over it, then halving back from the first it goes into to the first of
-// all (tail_copy). On the far fillet the few there by psi at the slab's ends. A copy's window of y is
-// its |x| <= dmax, and in it the ray goes into the body where it enters every one of its convex
-// parts (a ball's chord ball, a cube's four slabs of its 4D box): each part's Newton step from the
-// side the ray comes from never passes that part's own way in, so the furthest of them, taken again
-// and again, lands on the way into the body, or finds a part the ray leaves before it is in the
-// others (tail_enter); a ball's on the cylinder from just before the way in, by a parabola its
-// function is no less than (tail_ball_start), and none where that has no root.
-// Only ways in at a turn psi >= psi_min count (a point at psi is in image floor(psi / pi)): those
-// before are the meshes' images, drawn already, and a ray already in a body at psi_min went in through
-// one of them. The renderer takes psi_min (ZONE_IMAGES - 1) pi: the meshes' last image is drawn by
-// both (the same points, at the same depth), else where it meets the next in a ring round the eye's
-// axis the mesh's edge and the tail's first way in would leave pinholes between them.
-//   Drawn where it can be (zone_tail.gdshader per pixel; under foveation foveation.gdshaderinc's TAIL
-// per texel, by the same tests): per body and side of the eye's axis its sector of
-// azimuths (tail_sector) and, off the inward radial, a strip of launch angles per copy (tail_strip):
-// copy n is met only by rays whose turn reaches its least at the body's far end and not yet its
-// greatest at the near end, as far as the copies' strips stay apart (on a long throat, a body tens of
-// metres along the cylinder, its first dozens of copies past the meshes' leave most of the view
-// between them empty); past them one band to the limit (tail_band, from that copy on). A strip's
-// pixel looks into its copy only, the band's into the copies from there on (tail_meet's n_lo, n_hi):
-// where two meet the ray, the depth test keeps the nearer, the first way in.
-//   Precision: float32. psi grows without bound next to the limit; a copy's angle is therefore
-// carried as its offset x from psi_c, and the l at which a copy passes psi_c straight from n
-// (tail_copy_y). Their phase is off by about psi times float32's step (1e-3 rad at psi 1e4, ten
-// thousand turns: images far thinner than a pixel, a pixel or less from the limit).
+// On a crossing ray l is monotone. Use y (metres travelled in l from the eye)
+// to order intersections, and the optical path length for depth against other
+// geometry. Search only for entries at or beyond psi_min. If already inside at
+// that turn, the mesh or an earlier copy covers the entry. Overlap the last
+// mesh image to close pinholes where the two paths meet on the eye's axis.
+//
+// Near the limiting ray the total turn psi can exceed float32's angular
+// resolution for one body. Keep a small offset x from the projected centre
+// within copy n and recover y from n directly (tail_copy_y). A strip restricts
+// tail_meet to one copy. The remaining band needs a range of copies.
 
 const float TAIL_PI2 = 6.28318530717959;
 const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)

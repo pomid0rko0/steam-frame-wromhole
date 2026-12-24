@@ -1,41 +1,15 @@
 class_name FrameRate
 extends Node
-## The refresh rate the headset really runs at and whether our frames keep up, measured from
-## OpenXR's frame timing (rate_meter.gd; the runtime's reported rate only picks among the rates the
-## timing fits); choosing a rate; the log's "refresh:" lines about these (the menu's own are about
-## its settings).
+## See README.md, «Как найти причину задержки кадра» for the timing fields and units.
+## Use OpenXR predictions to estimate the cadence. Only the compositor can tell us
+## which frames were actually shown (SteamFrames).
 ##
-## Choosing a rate. SteamVR on the Steam Frame accepts an app's own request
-## (XR_FB_display_refresh_rate) and ignores it, offering a single rate
-## (ValveSoftware/SteamVR-for-Linux#1020). What it follows is the app's own SteamVR setting
-## steam.app.<SteamAppId>.preferredRefreshRate, which SteamVR's vrcmd sets while SteamVR runs; on
-## the owner's Frame (SteamVR 2.18; the headset log's "refresh:" lines) the running app switches
-## within a second, others report it only from the next start.
-## So a choice sets that setting where it can (find_app_setting), else asks the runtime.
-## Until a rate is stored for the app SteamVR runs it at 72 Hz (the log's "refresh:" lines). It has
-## no XR_EXT_performance_settings.
-##
-## Half rate. One late frame sends SteamVR to every second refresh for 6-14 s (the log's "refresh:"
-## lines): it fills in the frames between on the same GPU, so our frame at the same pose costs more,
-## and it can stay there until the frame gets cheaper or the rate is switched there and back. The
-## Steam overlay and SteamVR's camera view do the same. The app could end it at once only by
-## switching the rate there and back; it doesn't (issue #99); cheaper frames make it rarer.
-##
-## The log has the GPU's clock because a GPU that lowers it makes the same frame take longer; on
-## the Frame the readings (one a second) showed its top clock while frames were too slow. The GPU
-## and render CPU measurements come from the same viewport queries. FrameTrace
-## matches them to a draw and its simulation step. A gap in OpenXR predictions
-## is an interval between two steps, not proof either was displayed or late.
-## The per-step breakdown and its units are described in the README.
-## The GPU time by part (_read_parts): from the frame's GPU timestamps, the viewport's begin and end
-## (Godot's, as it measures the viewport), foveation's passes (foveation.gd's TS_*) and the zone's
-## bodies' nodes and tables of paths with the field lines' places in the view and, under foveation,
-## the tail of their images in its texture (zone_sections.gd's TS_*), each where it ran: before them
-## (Godot's setup), the eyes and the way out's table, our floor's texture, the nodes, tables, tail
-## and lines, and the rest (the 3D pass: the bodies, those in the curved zone too, the tail without
-## foveation, the floor's quad, the menu, the output), averaged over the second
-## in its line, with the dearest frame's of the second. The nodes and tables
-## also by pass (ZoneSections.TS_PASS), averaged where they ran.
+## SteamVR on Frame can accept XR_FB_display_refresh_rate yet ignore the request
+## (ValveSoftware/SteamVR-for-Linux#1020). Prefer the per-app setting when available
+## and check the measured rate because a change may take effect only at the next launch.
+## A missed frame can leave SteamVR filling alternate refreshes on the same GPU,
+## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
+## Log the GPU clock too, since frequency changes can also affect frame time.
 ## project.godot keeps application/run/flush_stdout_on_print on: an export otherwise buffers
 ## print(), and an abort at exit loses the log's end.
 
