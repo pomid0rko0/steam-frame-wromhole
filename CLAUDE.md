@@ -37,6 +37,14 @@ independent work. Report the obstacle and its impact only if it persists.
 Run jobs that take minutes in the background. Continue independent work while they run.
 Follow each job to completion, inspect its results and fix failures.
 
+## Worktrees
+
+On every machine, work only in Git worktrees under the main checkout's `.wt/` directory.
+Reuse the task's worktree or use `.wt/<branch>` for a new one. Keep separate test worktrees
+under the same root. If a client requires a different creation path, use
+`git worktree add --no-checkout` there and `git worktree move` into `.wt/` before checking
+out any files.
+
 ## Keep one source for each fact
 
 Use [README](README.md) for the project map and how to install, run, use and check the app.
