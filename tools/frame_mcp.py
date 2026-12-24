@@ -132,7 +132,7 @@ class Scene:
                         or tool.get("annotations") != TOOLS[name]["annotations"]):
                     raise ValueError(f"Incompatible {name} schema. Check the game build and local catalog.")
                 # Leave room for setup and cleanup within Codex's 180 s tool timeout.
-                signal.alarm(165 if name in ("replay", "step") else 20)
+                signal.alarm(165 if name in ("replay", "step", "save_episode", "play_episode") else 20)
                 reply = self.request("tools/call", params)
                 if "result" in reply and not reply["result"].get("isError"):
                     if live:

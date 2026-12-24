@@ -39,8 +39,7 @@ func _init(p_space: WormholeSpace, scene: Dictionary) -> void:
 ## Everything back in place: the balls and cubes at rest, the throw LAUNCH_DELAY s later, the
 ## drop DROP_DELAY s later.
 func spawn() -> void:
-	world.balls.clear()
-	world.cubes.clear()
+	world.reset()
 	for i in BALLS_A.size():
 		var b: Array = BALLS_A[i]
 		ball_on_floor(1.0, Vector2(b[0], b[1]), b[2], BALL_COLORS[i % BALL_COLORS.size()])
@@ -86,9 +85,9 @@ func throw() -> Array[BallWorld.Body]:
 	for ax in [b.x, b.y, b.z]:
 		F.append(WormholeSpace.vector_from_chart(1.0, p[1], ax))
 	var cube := world.add_cube(p[0], p[1], WormholeSpace.vector_from_chart(1.0, p[1], Vector3(-2.8, -0.55, 1.0)),
-			F, Vector3(2.5, -3.0, 1.5), 0.25, CUBE_COLORS[1])
+			F, Vector3(2.5, -3.0, 1.5), 0.25, CUBE_COLORS[1], "demo_throw")
 	var q := space.point_from_chart(1.0, Vector3(9.0, -2.0, 1.4))
-	var ball := world.add(q[0], q[1], WormholeSpace.vector_from_chart(1.0, q[1], Vector3(-10.0, 3.5, 9.5)), 0.25, BALL_COLORS[5])
+	var ball := world.add(q[0], q[1], WormholeSpace.vector_from_chart(1.0, q[1], Vector3(-10.0, 3.5, 9.5)), 0.25, BALL_COLORS[5], "demo_throw")
 	print("toys: thrown")
 	var out: Array[BallWorld.Body] = [cube, ball]
 	return out
@@ -99,7 +98,7 @@ func throw() -> Array[BallWorld.Body]:
 func drop() -> BallWorld.Ball:
 	var p := space.point_from_chart(1.0, DROP_AT)
 	print("toys: a ball dropped into the throat's top")
-	return world.add(p[0], p[1], Vector4.ZERO, DROP_RADIUS, DROP_COLOR)
+	return world.add(p[0], p[1], Vector4.ZERO, DROP_RADIUS, DROP_COLOR, "demo_drop")
 
 
 ## A ball at rest on the floor of universe side at chart position pos.

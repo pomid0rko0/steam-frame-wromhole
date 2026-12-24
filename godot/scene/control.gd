@@ -39,6 +39,35 @@ func show(frame: Frame, changes: Dictionary) -> void:
 	_draw()
 
 
+# Only the first frame restores the simulation. Apply the runtime inputs and
+# menu actions between steps, leaving the buttons in Main.advance to affect
+# the *simulated* state. Never send haptics, save settings or start a benchmark.
+func simulate(frame: Frame, previous: Frame) -> void:
+	views.select(frame)
+	m.camera.transform = frame.head
+	var input := frame.controls
+	# If the new build starts solving where the source did not, still
+	# advance deterministically by the minimum one flight per step.
+	for hand: Controls.Hand in input.hands:
+		hand.flights = maxi(1, hand.flights)
+	m.menu_active = input.menu_active
+	m.recentered = input.recentered
+	if input.fall != previous.settings.fall:
+		m.viewer.gravity = input.fall
+	if input.smooth_turn != previous.settings.smooth_turn:
+		m.smooth_turn = input.smooth_turn
+	if input.gravity_view != previous.settings.gravity_view:
+		m.set_gravity_view(input.gravity_view)
+	if frame.settings.length_m != m.space.Lc * 2.0:
+		m.set_length(frame.settings.length_m)
+	if frame.recolor:
+		Frame.configure(m, {"color": frame.recolor})
+	m.hands.beam = frame.settings.beam
+	m.gaze_dot.visible = frame.settings.gaze_dot
+	m.advance(frame.dt, input)
+	frame.restore_display(m, {}, true)
+
+
 static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Transform3D:
 	var pose := start
 	if action.has("position"):

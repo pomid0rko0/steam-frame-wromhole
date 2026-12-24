@@ -49,6 +49,7 @@ var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR 
 var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
+var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
 var gaze_dot: MeshInstance3D    # drawn where they look, if the menu says so
@@ -91,7 +92,9 @@ func _ready() -> void:
 	# which build this is (tools/export.sh writes it into the export)
 	var build: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://build.json")) \
 			if FileAccess.file_exists("res://build.json") else null
-	var version: String = build.get("commit", "?") if build is Dictionary else "the source, not an export"
+	if build is Dictionary:
+		build_info = build
+	var version: String = build_info.get("commit", "the source, not an export")
 	xr = XRServer.find_interface(xr_name)
 	var monitor: Node
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
@@ -246,6 +249,15 @@ func live_frame(delta: float) -> void:
 ## Advance the scene once after the inputs are ready. A step under MCP control uses
 ## the same simulation without pressing buttons in the wearer's settings menu.
 func advance(delta: float, input: Controls) -> void:
+	# These enter the step from the menu or runtime. The buttons can also
+	# change them during the step, so the end state alone is insufficient.
+	input.menu_active = menu_active
+	input.recentered = recentered
+	input.gravity_view = renderer.gravity_view
+	input.fall = viewer.gravity
+	input.smooth_turn = smooth_turn
+	# Even an empty list may belong to a frame in history.
+	toys.world.events = []
 	controls = input
 	var t0 := started_us
 	# Bound stick travel after a long frame, e.g. when returning from the SteamVR dashboard.

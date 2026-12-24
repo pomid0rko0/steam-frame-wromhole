@@ -43,7 +43,7 @@ static func list() -> Dictionary:
 		"path": {"type": "string"}, "depth": _int(0, 8)})
 	add.call("logs", "Recent game messages and errors. Times are monotonic microseconds as in state. Optionally select a frame and a radius in milliseconds.", {
 		"frame": FRAME, "radius_ms": _int(0, 60000), "limit": _int(1, 200)})
-	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state. Width per eye defaults to 640, zero for native. A readback can stall rendering. Replayed images are rendered afresh.", {
+	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state. Width per eye defaults to 640, zero for native. Compare size and rgb8_sha256 in images.left and images.right on the same recorded frame. A readback can stall rendering. Replayed images are rendered afresh.", {
 		"width": _int(0, 4096)})
 	add.call("take_control", "ONLY with explicit permission and an unworn headset. Pause the live scene for this connection. The saved scene returns on release, disconnect or inactivity.", {}, true)
 	var changes := _object({
@@ -52,6 +52,11 @@ static func list() -> Dictionary:
 		"color": _object({"object": ID, "rgb": _vector(3, 0, 1, "Linear RGB for visibility comparisons")}, ["object", "rgb"])})
 	add.call("replay", "Under control, restore first and pause, or play through last, one recorded state per draw. Includes hands, motion and objects. Optional changes apply to each frame. The recording stays intact.", {
 		"first": FRAME, "last": FRAME, "changes": changes}, true, ["first"])
+	add.call("save_episode", "Under control, persist an inclusive continuous range on this device. Returns a content ID, source build and toy events. The first state seeds simulation. No images or paths.", {
+		"first": FRAME, "last": FRAME}, true, ["first", "last"])
+	add.call("play_episode", "Under control, replay a saved episode through the requested frame (default last). state restores each recorded state. simulate restores only the first and runs recorded inputs. Returns the first difference, events and original timing. Use eyes for new images.", {
+		"episode": {"type": "string", "description": "ID from save_episode"},
+		"mode": {"type": "string", "enum": ["state", "simulate"]}, "until": FRAME}, true, ["episode", "mode"])
 	add.call("step", "Under control, advance then pause. Each frame defaults to one fixed physics step (%.8f s). Interpolates head and grip poses. Omitted poses and grip persist. Sticks, triggers and buttons return to neutral unless specified. Right by_button creates a ball, left ax_button a cube, right ax_button resets. Grip 1 holds, 0 releases." % BallWorld.DT, {
 		"frames": _int(1, 360), "seconds_per_frame": _num(0.001, 0.1),
 		"head": _object({"position": _vector(3, -20, 20, "Absolute room metres [right, up, back]"),

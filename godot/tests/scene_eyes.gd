@@ -66,9 +66,13 @@ func _check(pair: Array, error: String, reference: Array, frame: int) -> void:
 		return
 	for i in 2:
 		var got := Image.new()
-		got.load_png_from_buffer(Marshalls.base64_to_raw(pair[i]))
+		got.load_png_from_buffer(Marshalls.base64_to_raw(pair[i].png))
 		got.convert(Image.FORMAT_RGB8)
-		if not U.check("native size", got.get_size() == hmd.size):
+		var digest := HashingContext.new()
+		digest.start(HashingContext.HASH_SHA256)
+		digest.update(got.get_data())
+		U.check("RGB digest of eye %d" % i, digest.finish().hex_encode() == pair[i].rgb8_sha256)
+		if not U.check("native size", got.get_size() == hmd.size and pair[i].size == [hmd.size.x, hmd.size.y]):
 			continue
 		# The viewport and the capture shader round sRGB to eight bits independently.
 		# A mean can hide a bad pixel or reject a correct frame when many values
