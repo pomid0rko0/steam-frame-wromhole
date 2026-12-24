@@ -26,11 +26,11 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const APP_ID := "4242"
+const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
 
 var main: Main
 var frames := 0
 var fake: String
-var bench_stored := 0.0
 var slow_draw: FrameTrace.Sample
 var mismatched := []            # frames drawn with the XR viewport not the size of the images OpenXR takes
 var full_n := 0                 # foveation's texels across at 100%
@@ -170,10 +170,11 @@ func _process(_delta: float) -> bool:
 		b.warm = 0.1
 		b.time = 0.2
 		b.tour_scale = 0.15
-		bench_stored = r.stored
+		r.choose(BEFORE_BENCH)   # start before SteamVR has confirmed the new setting
 		p.set_open(true)
 		p.select("bench")
 		p.press()
+		U.check("speed check: keeps the pending choice", b.saved_rate == BEFORE_BENCH)
 		U.check("speed check: its row and A start it, ask for 72 Hz, close the menu", b.running and r.desired == 72.0
 				and not p.open)
 		U.check("speed check: the line below says how it goes", p.strip.visible and p.strip_label.text.contains("замер:"))
@@ -197,7 +198,6 @@ func _process(_delta: float) -> bool:
 				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
 		U.check("speed check: back where it stood, no cube before the eyes", absf(pose[0] - b.saved_pose[0]) < 1e-3 and not b.near)
-		U.check("speed check: the rate set back", r.desired == bench_stored)
 		U.check("speed check: the foveation set back (off)", main.foveation.level == 0 and not main.foveation.enabled)
 		var actual := "20 Гц, %d×%d на глаз" % [_eye().x, _eye().y]
 		U.check("speed check: neither requested rate was reached, both measurements kept at the actual mode",
@@ -214,13 +214,22 @@ func _process(_delta: float) -> bool:
 		U.check("... and in the menu, under its row", p.bench_label.visible and p.bench_label.text == p.bench_text
 				and not p.strip_label.text.contains(p.bench_text))
 		U.check("every frame: the XR viewport as big as the images OpenXR takes", mismatched.is_empty(), str(mismatched))
-		U.finish(self)
+		# Like --bench, quit immediately. tree_exiting runs after FrameRate._exit_tree.
+		r.tree_exiting.connect(_check_restored)
 		return true
 	if Time.get_ticks_msec() > 500_000:
 		U.check("speed check: finished", false)
 		U.finish(self)
 		return true
 	return false
+
+
+func _check_restored() -> void:
+	var r := main.rate
+	U.check("speed check: the saved rate written back before exit",
+			r.desired == BEFORE_BENCH and not r.writing and r.stored == BEFORE_BENCH
+			and FileAccess.get_file_as_string(fake + "/value").strip_edges() == "%.0f" % BEFORE_BENCH)
+	U.finish(self)
 
 
 ## Monado and software Vulkan share one CPU in the Frame container. Even a healthy

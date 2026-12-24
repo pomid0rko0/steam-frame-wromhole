@@ -359,9 +359,9 @@ func start() -> void:
 	saved_gravity = main.renderer.gravity_view
 	main.hold = true
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
-	# back to this app's own setting where there is one, else to what the display ran at
+	# A menu choice may still be on its way to SteamVR when the benchmark starts.
 	var rate: FrameRate = main.rate
-	saved_rate = rate.stored if rate.steam_key != "" and rate.stored > 0.0 else rate.rate
+	saved_rate = rate.chosen() if rate.steam_key != "" else rate.rate
 	if angles:
 		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
 		_show("замер углов, глаза закрыты")
