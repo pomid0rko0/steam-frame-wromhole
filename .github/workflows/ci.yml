@@ -280,6 +280,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - run: python3 ref/test_crease.py
       - run: python3 ref/test_gpu.py -zone -tail
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
