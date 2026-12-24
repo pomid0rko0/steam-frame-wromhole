@@ -1,66 +1,28 @@
 class_name Main
 extends Node3D
-## Real-time wormhole for VR (README.md, docs/). The throat hangs LIFT over the floor; the renderer
-## (renderer.gd) draws every image of each body along the geodesics of the wormhole space, the
-## curved zone as a lens per pixel; this script builds the scene and moves the viewer through that
-## curved space: walking in the room, with the sticks along the floor and flying off it as a ship
-## (the buttons: README.md, «Управление»).
-##
-## The viewer's body (viewer.gd): the room's floor under the head and the room's axes there, on the
-## floor or flying; physical movement in the room, the sticks and the triggers move it along
-## geodesics, carrying the axes; stick turns rotate them about up, and flying pitch and roll them
-## about the head; the head is its height in the room along up. Each eye is derived in the shaders
-## from that view's own matrices (shaders/geo.gdshaderinc, geo_eye).
-##
-## The parts: the space's geometry (wormhole_space.gd), the viewer's body (viewer.gd), the renderer
-## (renderer.gd), the demo's balls and cubes in gravity through the wormhole (toys.gd,
-## ball_world.gd), the hands that grab, throw and pull them (hands.gd), the zone bodies' meshes and
-## the field lines' places in the view once a frame (zone_sections.gd), foveated rendering
-## (foveation.gd), the menu and the line under it (menu.gd) with the measured frame rate
-## (frame_rate.gd, rate_meter.gd), the speed check (bench.gd) and the stereo check scene
-## (check_scene.gd). Each frame (_process): the menu takes its buttons,
-## then the turn, the reset and the gravity view's button, the body's motion (_locomotion), the free
-## toys (pushed by the hands where they were), the hands and what they hold, and last the toys and
-## the head to the renderer: a toy let go now starts from the hand.
-##
-## A new button: while the menu is open (menu_active, also the frame that closes it) its buttons,
-## and those that open it (README.md, «Управление»), are the menu's; during the speed check (hold)
-## the body stays, and the sticks, A, the gravity view's button, the hands and the toys do nothing. A
-## new action goes into openxr_action_map.tres and tests/util.gd alike (BINDINGS per profile, POSES
-## or STICKS for one every controller has; the tests compare them exactly), in the Frame's profile
-## with Valve's paths. Jumps of the viewer (place, set_pose, a snap turn, a recentre, a landing) call
-## hands.forget_motion, or the jump would be a throw.
-##
-## The controllers. Valve's page «Steam Frame Input»
-## (https://partner.steamgames.com/doc/steamhardware/steamframe/input) lists the Frame's paths: left
-## dpad_up/down/left/right, view, system, bumper; right a, b, x, y, menu, system, bumper; both
-## squeeze, trigger, thumbstick, grip/pose, aim/pose, output/haptic. SteamVR takes the Frame's
-## profile if the app offers it, else the generic one, else Touch remapped (Touch's menu is View,
-## its upper button all three upper buttons). One path a runtime rejects drops the whole profile
-## (Monado rejects grip_surface/pose on Touch). Which profile SteamVR gave is in the log
-## (_log_profiles): in the headset it is our Frame profile.
+## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
-# the video's throat (docs/geometry.md, «Пространство»); its cylinder's length the menu changes
-# (set_length) and keeps for the next start
+# The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
+# Resetting the menu row restores the cylinder length LENGTH.
 const THROAT_RADIUS := 3.0
 const HALF_LENGTH := 5.0
 const FILLET := 1.0
-const LENGTH := 2.0 * (HALF_LENGTH - FILLET)   # m: the video's cylinder
-const LIFT := 5.0                   # m: the throat's centre above the floor (above the curved zone's radius, 4 m)
+const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
+const LIFT := 5.0                   # m from the floor to the centre. Keep the floor outside the zone.
 const WALK_SPEED := 1.5             # metres per second at full stick
-const RUN_SPEED := 4.0
+const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
 const STICK_DEAD_ZONE := 0.15
 const SNAP_ANGLE := deg_to_rad(30.0)
 const SMOOTH_TURN_SPEED := deg_to_rad(90.0)   # per second at full stick
 const TILT_SPEED := deg_to_rad(60.0)   # flying: pitch per second at full stick, roll with a bumper held
-const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, on the floor
+const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, metres on the floor
 const START_FORWARD := Vector3(-1.0, 0.0, 0.0)
 const NEAR := 0.01                  # m: the camera's near plane: what comes closer to an eye is cut
 const FAR := 4000.0                 # m: the far plane (far over near well under float32's 1e7, or Godot can't
                                     # read it back from the projection); the tail's deeper images: zone_tail
-const DESKTOP_HEAD_HEIGHT := 1.6
-const MOUSE_SENS := 0.003
+const DESKTOP_HEAD_HEIGHT := 1.6    # m
+const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
 const GAZE_DOT_DIST := 1.5          # m along the gaze: where the gaze dot is drawn
 const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the eyes last looked while they are not tracked (a blink)
 
@@ -98,7 +60,9 @@ var gaze_lost := INF            # s since they were last tracked
 var prev_head := Vector2.ZERO
 var recentered := false         # the runtime moved the play space: not a step
 var await_pose := false         # XR: place the viewer once head tracking delivers a pose
-var hold := false               # the speed check holds the viewer (what does nothing then: this file's top)
+# Bench owns the pose and test scene. Keep sampling the headset, but ignore player motion,
+# resets and gravity view changes, and suspend toy physics and tracked hands (advance).
+var hold := false
 var view_pitch := 0.0           # degrees: the view turned up and about the line of sight on top of
 var view_roll := 0.0            # the head's own (the speed check; the head stays where it is)
 var desktop_yaw := 0.0
@@ -106,12 +70,13 @@ var desktop_pitch := 0.0
 var smooth_turn := true         # false: snaps of SNAP_ANGLE
 var snap_armed := true          # the right stick went back to the middle since the last turn
 var roll_armed := true          # the bumpers let go since the last roll in snaps
-var menu_active := false        # the menu was open this frame: its buttons are its (Menu.handle_input)
+var menu_active := false        # Menu.handle_input includes both opening and closing frames
 var tilting := false            # flying, pitched or rolled this frame (_turns_and_reset)
 var was := {}                   # buttons down last frame (_pressed)
 var logged_profiles := {}
-var scripts_ms := 0.0           # ms the last _process took (frame_rate.gd's lines about late frames)
-# and its parts, PARTS, ms; when it started (Time.get_ticks_usec)
+# FrameTrace uses the start time in microseconds and durations in milliseconds.
+# Keep PARTS in the order of the intervals measured in advance.
+var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
@@ -295,11 +260,11 @@ func advance(delta: float, input: Controls) -> void:
 	toys.world.events = []
 	controls = input
 	var t0 := started_us
-	# stick motion over at most 0.1 s: a long frame (back from the SteamVR dashboard) is no leap
+	# Bound stick travel after a long frame, e.g. when returning from the SteamVR dashboard.
 	var dt := minf(delta, 0.1)
 	var moved := false if hold else _turns_and_reset(dt, camera.transform.origin.y)
-	# its button (README.md, «Управление») / G: the next gravity view (not during the speed check:
-	# it times what it set up)
+	# Sample shared buttons even when the menu owns them. Calling _pressed before the
+	# menu_active check keeps a held button from firing again on the first frame back.
 	var grav_down := controls.keys.has(KEY_G)
 	if in_xr:
 		for b in [&"by_button", &"dpad_up", &"dpad_left", &"dpad_right"]:
@@ -310,6 +275,7 @@ func advance(delta: float, input: Controls) -> void:
 	var head := camera.transform   # play space (the origin never moves)
 	var hz := Vector2(head.origin.x, head.origin.z)
 	if recentered:
+		# The runtime moved the origin. Counting the offset as a step would move the viewer.
 		prev_head = hz
 		recentered = false
 		moved = true
@@ -349,8 +315,8 @@ func advance(delta: float, input: Controls) -> void:
 	if view_pitch != 0.0 or view_roll != 0.0:
 		hf = Viewer.tilt(hf, deg_to_rad(view_pitch), deg_to_rad(view_roll), _head_forward_xz())
 	_head_pose = [hp[0], hp[1], hf]
-	# in the order the top of this file gives; nothing during the speed check: it times the same
-	# scene at every pose
+	# Free toys collide with the hands at their previous poses. Releasing after this step
+	# leaves a toy at the current hand pose for this draw. Its free flight starts next step.
 	var active := toys.enabled and not await_pose and not hold
 	var t2 := Time.get_ticks_usec()
 	if active:
@@ -452,11 +418,9 @@ func gaze_text() -> String:
 	return "none" if g == null else "%.0f deg right %.0f deg up" % [g.x, g.y]
 
 
-## What is before the eyes, for the log's lines about frames: the head's height and roll, standing
-## or flying (the feet's height over the floor), the bodies drawn and the nearest one: its distance
-## from the head to its centre (the chord of R^4: no
-## longer than the geodesic, a few per cent shorter at most at 1 m, where the space bends tightest)
-## and its direction from where the head looks; the settings that change what a frame draws.
+## Frame diagnostics. Rank centres by chord distance in R^4 (metres), a lower bound
+## on path length. Angles in degrees use the chord projected onto the head's tangent
+## space, so they need no ray search and can differ from the apparent direction.
 func view_text() -> String:
 	var b := camera.transform.basis
 	var hf: Array = _head_pose[2]
@@ -500,10 +464,9 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## The throat's cylinder's length, m (WormholeSpace.set_length), each frame the menu's row changes
-## it: what stands in the space goes with its part of it (WormholeSpace.carried_l), the body and the
-## toys (their velocities and axes as they were); a toy being pulled is let be, the hands' motion
-## forgotten; the stereo check's scene, built of points of R^4, is built again.
+## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
+## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
+## so even objects fixed in chart coordinates need new positions.
 func set_length(cylinder: float) -> void:
 	var Lc0 := space.Lc
 	space.set_length(cylinder)
@@ -566,6 +529,7 @@ func _on_recentered() -> void:
 func _on_session_visible() -> void:
 	print("XR session visible (no input focus: dashboard open?)")
 	_log_vis_mask()
+	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
 
 
@@ -583,8 +547,8 @@ func _on_session_focussed() -> void:
 	print("XR session focused: controller input active")
 
 
-## The controllers' interaction profiles, to godot.log when they change: which bindings the
-## runtime took (the controllers: the top of this file).
+## Log the profile actually selected for each hand. A fallback can change which physical
+## buttons fire the same action (README.md, «Как добавить действие OpenXR»).
 func _log_profiles() -> void:
 	for hand: XRController3D in [left_hand, right_hand]:
 		var tracker := XRServer.get_tracker(hand.tracker) as XRControllerTracker
@@ -600,7 +564,7 @@ func _pressed(key: String, down: bool) -> bool:
 	return down and not before
 
 
-## Left stick / WASD: x right, y forward.
+## Motion relative to the head's heading on the room floor, x right and y forward.
 func _move_input() -> Vector2:
 	var v := Vector2.ZERO
 	if in_xr:
@@ -610,7 +574,7 @@ func _move_input() -> Vector2:
 	return v.limit_length(1.0)
 
 
-## Right trigger up, left down / Space and C: along the room's up.
+## Signed thrust along the room's up, even when flying upside down.
 func _climb_input() -> float:
 	var c := float(controls.keys.has(KEY_SPACE)) - float(controls.keys.has(KEY_C))
 	if in_xr:
@@ -618,18 +582,14 @@ func _climb_input() -> float:
 	return clampf(c, -1.0, 1.0)
 
 
-## Left trigger / Shift (walking only: flying, the left trigger goes down).
 func _run_pressed() -> bool:
 	if controls.keys.has(KEY_SHIFT):
 		return true
 	return in_xr and controls.left.trigger > 0.5
 
 
-## The turns and the reset (README.md, «Управление»): the right stick across turns (yaw); flying, the
-## room also pitches (the right stick up and down) and rolls (the bumpers) about the head (Viewer.
-## tilt_at_head; height: the head's in the room), smoothly or in snaps as the turns go. True if a
-## turn moved the view against the room (the reset redoes the chart map itself); tilting: pitched or
-## rolled this frame (no turning upright then).
+## True when a turn invalidated the check overlay's chart map. Reset rebuilds it in place.
+## Height is measured in metres in the room so a tilt pivots about the head.
 func _turns_and_reset(delta: float, height: float) -> bool:
 	var s := Vector2.ZERO           # right stick: x yaw, y pitch
 	var roll := float(controls.keys.has(KEY_L)) - float(controls.keys.has(KEY_J))   # to the right
@@ -674,7 +634,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 			else:
 				viewer.tilt_at_head(height, signf(s.y) * SNAP_ANGLE, 0.0, fwd)
 				tilting = true
-			hands.forget_motion()           # the hands jump with the world: no throw
+			hands.forget_motion()
 			snap_armed = false
 			moved = true
 		elif s.length() < 0.3:
@@ -696,12 +656,8 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 	return moved
 
 
-## The body's motion this frame (viewer.gd): the head's step in the room (x, z), then the sticks
-## and triggers (README.md, «Управление»): the left stick along the room's floor where the head
-## looks (walking or flying), the triggers along the room's up (the right one up takes off); nothing
-## pushed, flying, the body coasts (falls or hovers); with gravity it turns upright unless the turns
-## tilted it (tilting); the head is kept out of the floor and the feet land on it. height: the head's
-## in the room. True if the sticks, a fall or a landing moved the world against the room.
+## Physical steps (room x, z in metres) preserve the chart map in flat space.
+## Return true when virtual motion requires it to be recomputed.
 func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	viewer.step_room(step, height)
 	var stick := Vector2.ZERO if menu_active else _move_input()
@@ -722,11 +678,12 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 		moved = true
 	else:
 		viewer.coast(dt, height)
+	# Automatic levelling would fight the player's pitch and roll.
 	if not tilting:
 		viewer.right_up(dt, height)
 	viewer.keep_head_up(height)
 	if viewer.touch_down():
-		hands.forget_motion()           # the hands jump with the view: no throw
+		hands.forget_motion()
 		print("flying: landed at l %.2f" % viewer.l)
 		moved = true
 	return moved
@@ -738,12 +695,9 @@ func _head_forward_xz() -> Vector2:
 	return v.normalized() if v.length() > 1e-4 else Vector2(0.0, -1.0)
 
 
-## With the feet in the flat part of sheet A, chart coordinates and the play space differ by a
-## rigid motion: computed where the body is placed and after a recentre of the play space, a stick
-## step or turn, a fall or a landing, and left alone while one walks and turns in the room. The
-## stereo check's overlay hangs on it (check_scene.gd). Elsewhere (the curved zone, sheet B) there is
-## none, and a walk or a flight in the curved zone turns the axes against the chart: the map is made
-## again as the feet come out.
+## CheckScene's reference geometry is fixed in chart A. A single rigid transform
+## aligns it with the room only in the flat part of A. Transport through the curved
+## zone can rotate the room, so rebuild the transform on return.
 func _update_chart_map() -> void:
 	if overlay == null:
 		return

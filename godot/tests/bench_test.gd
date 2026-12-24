@@ -20,7 +20,7 @@ func check(name: String, good: bool, got: Variant = "") -> void:
 	U.check(name, good, str(got))
 
 
-## How far the viewer is from a place of Bench.PLACES (bench.gd's top): on the axis, the head from
+## How far the viewer is from a place of Bench.PLACES: on the axis, the head from
 ## (l, +x); standing, the feet from the chart point, on the floor.
 func _off_place(where: Variant) -> float:
 	var sp: WormholeSpace = main.space

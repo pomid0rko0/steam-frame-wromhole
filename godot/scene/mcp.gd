@@ -296,7 +296,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if tool == "play_episode":
-		var clip := Episode.new()
+		var clip := Episode.new(main.scene)
 		var error := clip.open(args.episode)
 		if error != "":
 			c.fail(error)
@@ -340,7 +340,7 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 			return
 		frames.append(f)
 	if tool == "save_episode":
-		var clip := Episode.new()
+		var clip := Episode.new(main.scene)
 		var error := clip.save(frames, build, main.build_info)
 		if error != "":
 			c.fail(error)

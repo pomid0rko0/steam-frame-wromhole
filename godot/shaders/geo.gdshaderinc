@@ -1,13 +1,12 @@
-// The space and its rays, for every shader that draws (floor.gdshader, body.gdshader and its
-// variants): docs/geometry.md, «Как рисуется кадр». Plain GLSL apart from the uniforms, which the
-// including shader declares (geo_uniforms.gdshaderinc; ref/test_gpu.py declares its own):
+// Shared ray geometry for raster and compute shaders (docs/geometry.md, «Как рисуется кадр»).
+// The caller supplies uniforms via geo_uniforms.gdshaderinc or its own declarations (ref/test_gpu.py).
 //   g_prof  = (rho0, R, Lc, L)          the throat (WormholeSpace)
 //   g_prof2 = (Rout, u0, rmin, th0)     u0 = sin^2(th0 / 2): where the fillet starts
 //   g_tabx  = (t0, 1 / (t1 - t0), nb, nv)   the table's axes (WormholeSpace.sweep_table)
 //   g_tab   the table G(b, v): psi in .r, length in .g
 //   g_lift  the throat's centre above the floor (WormholeSpace.lift)
 // A point is (l, n), n a unit vector of the shared angular sphere; a tangent vector is
-// vec4(U_l, u) with u . n = 0 (WormholeSpace's top). A ray lies in the plane through the centre
+// vec4(U_l, u) with u . n = 0 (WormholeSpace). A ray lies in the plane through the centre
 // spanned by n and its direction; b is its impact parameter, and on the way from |l| = a1 to a2
 // (no turning point between) its position angle turns by psi and it covers length len:
 // geo_between. On the fillet they are closed forms plus the table's small rest (ref/geo.py's top).

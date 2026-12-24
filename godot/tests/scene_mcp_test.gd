@@ -164,6 +164,19 @@ func _live_throw() -> void:
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
 	var clip := await _state("save_episode", save)
+	var layout := main.scene.duplicate(true)
+	layout["_comment"] = "Updated description"
+	U.check("a comment edit keeps old episodes playable", Server.Episode.new(layout).open(clip.episode) == "")
+	layout.erase("_comment")
+	var spheres: Array = layout.spheres_A
+	layout.erase("spheres_A")
+	layout.spheres_A = spheres
+	U.check("key order does not change the scene", Server.Episode.new(layout).open(clip.episode) == "")
+	spheres.reverse()
+	U.check("sphere order determines colour", "static scene" in Server.Episode.new(layout).open(clip.episode))
+	spheres.reverse()
+	layout.pillars_A[0][0] += 0.01
+	U.check("moving a pillar changes the scene", "static scene" in Server.Episode.new(layout).open(clip.episode))
 	var id: String = held.controllers[1].held
 	U.check("episode records the birth and release of the same toy",
 			clip.events.size() == 3 and clip.events[0].id == id and clip.events[0].action == "created"

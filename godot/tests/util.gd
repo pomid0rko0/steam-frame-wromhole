@@ -13,8 +13,8 @@ const IPD := 0.064
 const FRAME := "/interaction_profiles/valve/frame_controller_valve"
 const GENERIC := "/interaction_profiles/khr/generic_controller"
 const TOUCH := "/interaction_profiles/oculus/touch_controller"
-# action name -> the binding paths openxr_action_map.tres has for it, per profile, exactly (the
-# profiles and why: main.gd's top, «The controllers»)
+# Keep the expected paths independent of the action map (README.md, «Как добавить действие OpenXR»).
+# A single unsupported binding can cost the whole profile, e.g. grip_surface/pose on Touch in Monado.
 const L := "/user/hand/left/"
 const R := "/user/hand/right/"
 const POSES := {"aim_pose": [L + "input/aim/pose", R + "input/aim/pose"],

@@ -1,44 +1,16 @@
 // A cube in the curved zone, its mesh round the eye's axis (body.gdshaderinc, ZONE, draws it; the
 // nodes are worked out by zone_sections.gdshaderinc's CUBE_* passes, a frame and an eye at a time).
 // Plain GLSL 450 after geo.gdshaderinc and zone.gdshaderinc, compute shaders only (ref/test_gpu.py
-// takes it too). docs/geometry.md, «Как рисуется кадр», 6.
+// takes it too). docs/geometry.md, «Сечения шара и куба».
 //
-// The mesh: columns on half-surfaces of azimuths theta round the axis, a node's point on the cube's
-// section by its column's half-surface (l, alpha); a triangle joins two columns and two rows. So that
-// none lies across an edge or leaves a gap, a row stays on the same corner of the sections all through
-// a span of azimuths, a corner being where a section meets an edge, and the sections between rows on
-// the face two corners share. The cube in its box coordinates (x, the offsets from C along E1, E2, E3
-// over the half size) is an exact cube [-1, 1]^3, and the half-surfaces round the axis there are a
-// book of nearly flat sheets: a section is nearly a convex polygon, but not quite, and near the axis
-// what is not quite matters.
-//   An edge's azimuth along it (geo_onto of the box's edge): dtheta/du = g / rho^2, g = (P x P') . en,
-// smooth even where the edge passes through the axis (rho 0). Where g is 0 the edge turns back round
-// the axis (a fold: it passes the axis nearer than the space's curve bends it), and a half-surface cuts
-// it twice there; so an edge is split at its folds into pieces along which the azimuth only grows or
-// only falls (zc_edge_near, zc_pieces), each also at its point nearest the axis (h = 0: there it can
-// go round by up to a half turn), so that the half-surface it is cut by is bracketed. The azimuths of
-// the pieces' ends (the corners and the folds) are the knots: between two the same pieces are cut,
-// a span; the columns stand on the knots (zc_column: two on each, one a span's, the strip between
-// them has no width, as in the picture a half-surface is a line; zc_side tells them) and share out
-// the rest by angle.
-//   A section's corners (zc_sequence, at the span's middle): where the half-surface cuts each piece
-// whose azimuths hold it (zc_cut: the root of P(u) . m on its bracket, no atan near the axis), and
-// round the axis where it enters and leaves the cube. On each face, its corners lie along one curve,
-// the face's plane in the half-surface: sorted along it, two neighbours are joined across the face if
-// the curve between them is inside the cube's other bounds. Then from corner to corner, across each
-// corner's edge onto its other face: the section's parts (a fold turned the right way makes a part of
-// its own, Morse's saddle or a new extremum), each a list of corners with the face to the next. Round
-// the axis the first part runs from the entry to the exit; else each closes on its first corner.
-//   A column's nodes (zc_item_of, zc_row): its corners at its own azimuth (the span's list), each on a
-// row (rows shared out by corners in the span, the same row all through it), the rows between two on
-// their face (zc_between: across the chord in the face's own square, onto the half-surface). Between
-// two parts, two rows that are no part of the surface (the node's kill flag: body.gdshaderinc drops
-// them): the strip between a part's end and the next one's start there, the rows on either side at
-// their part's own points.
-//   A corner or an edge within ZC_PUSH of the eye's axis has no azimuth float32 can tell, and the
-// edges through a point on the axis turn round it there at once: the mesh is then built round an axis
-// turned off that point to ZC_PUSH (zc_axis; the mesh turned so about the centre, at most ZC_PUSH),
-// where the steps above hold.
+// In box coordinates the cube is [-1, 1]^3. A column is its section at one
+// azimuth around the eye's axis. Near the axis a curved edge can meet the same
+// section twice, even splitting off a separate loop. Keep the two cuts distinct.
+//
+// Within a span the same row must follow the same corner (zc_sequence, zc_row).
+// Otherwise triangles would cut across edges and shade pixels as the wrong face.
+// Neighbouring spans have independent columns at a shared knot (zc_side). The
+// body shader discards the strip between them and the flagged rows between loops.
 
 const float ZC_PUSH = 1e-4;          // m: no corner or edge nearer the mesh's axis
 const float ZC_ON = 4e-6;            // m: a point this near a half-surface's hyperplane is on it (float32)

@@ -6,7 +6,7 @@ extends SceneTree
 ## The reference: RK4 in float64 of (l, n) and four transported vectors, no plane taken, in steps of
 ## REF_STEP; with no cylinder a step is cut where l crosses 0 (with h < R, r' jumps there; the
 ## crossing on the step's cubic in l) and the profile there is taken from the side the step is on.
-## On five throats (docs/geometry.md, «Точность», in metres here):
+## For each entry in PROFILES (rho0, h, R in metres, docs/geometry.md, «Пространство»)
 ## 1. from points in and around the curved zone, in random directions (radial and tangential among
 ##    them), 0 to 12 m;
 ## 2. toward the throat's narrowest circle, r_min: from a fillet with impact parameter b within 1%

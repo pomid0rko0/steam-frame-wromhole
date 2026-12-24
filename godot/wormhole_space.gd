@@ -1,17 +1,10 @@
 class_name WormholeSpace
 extends RefCounted
-## Geometry of the wormhole space on the CPU side: moving the viewer along
-## geodesics and parallel-transporting their frame. The space and its profile r(l) (Lc, L, th0,
-## Rout): docs/geometry.md; gravity: docs/gravity.md. GDScript's Vector2/3/4 are single precision
-## (float is double): the gravity ODE and its table are plain floats and PackedFloat64Array.
-## A point is (l, n): n is a unit Vector3 on the shared angular sphere.
-## A tangent vector is Vector4(U_l, u.x, u.y, u.z): U_l along d/dl, u the physical
-## tangential part (u . n = 0). In this representation the metric is Vector4.dot.
-##
-## The floor is the plane lift below the throat's centre in each flat universe (R^4's z = -lift
-## in either sheet); lift > Rout, so it stays out of the curved zone. The charts (chart_position)
-## put it at z = 0: chart A is R^4's xyz in sheet A raised by lift, chart B the same in sheet B,
-## mirrored in x.
+## CPU geometry. See docs/geometry.md, «Пространство» for (l, n), the profile and charts,
+## and docs/gravity.md for the field. Store tangent vectors as Vector4(U_l, u.x, u.y, u.z)
+## with u perpendicular to n, so Vector4.dot gives the metric.
+## GDScript vectors use single precision. Keep the gravity ODE and its table in double
+## precision with scalar floats and PackedFloat64Array.
 
 const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in fillet radii (it takes none elsewhere)
 const GRAV_NODES := 256  # spans of the gravity table on the fillet (GRAV_NODES + 1 nodes, (L - Lc) / GRAV_NODES apart)
@@ -39,11 +32,9 @@ func _init(throat_radius: float, half_length: float, fillet_radius: float, p_lif
 	assert(lift > Rout, "the floor must stay out of the curved zone")
 
 
-## The throat's shape. Only _init calls it: a change at run time must also rebuild what is built for
-## the shape (Renderer.upload_space: the profile, the sweep table, the gravity's numbers; the field
-## lines), and keep lift above Rout and what stands in chart coordinates (godot/scene.json's objects,
-## the toys' places, CheckScene's, main.START_POS, bench.gd's places) out of the curved zone. The
-## throat's length alone changes at run time: set_length.
+## A new profile invalidates the sweep table (Renderer.upload_space) and field lines.
+## Keep lift above Rout and chart objects, including scene.json obstacles, outside the
+## curved zone. For the menu's cylinder adjustment alone, use set_length.
 func set_profile(throat_radius: float, half_length: float, fillet_radius: float) -> void:
 	rho0 = throat_radius
 	h = half_length
@@ -60,10 +51,8 @@ func set_profile(throat_radius: float, half_length: float, fillet_radius: float)
 const LENGTH_MAX := 80.0
 
 
-## The cylinder's length 2 Lc, from 0 (the fillets meet smoothly, h = R) to LENGTH_MAX, the radius
-## and the fillet the same: the sweep table is the same (it hangs on those alone), the gravity's
-## table is the fillet's two solutions summed afresh (_grav_sum), so a frame can take it. The
-## renderer takes it by Renderer.set_length, and what stands in the space is carried by carried_l.
+## Cylinder length in metres. Only smooth profiles allow this change. The fillets
+## keep their shape, so the sweep table stays valid and gravity needs only _grav_sum.
 func set_length(cylinder: float) -> void:
 	assert(h >= fillet, "a length is a throat's without a crease")
 	Lc = clampf(cylinder, 0.0, LENGTH_MAX) * 0.5
@@ -103,7 +92,7 @@ func dr(l: float) -> float:
 ## Follow the geodesic from (l, n) with initial direction dir (a unit vector) for length dist,
 ## transporting frame (Array of Vector4). Returns [l, n, frame].
 ## The geodesic lies in the plane through the centre spanned by n and dir's tangential part e
-## (docs/geometry.md, «Почему луч считается быстро», 1): n = cos psi n0 + sin psi e, with
+## (docs/geometry.md, «Луч и линза»): n = cos psi n0 + sin psi e, with
 ## b = r |u| kept. Only l, its rate vl and psi change: along a straight line in a flat chart and on
 ## the cylinder (closed forms, exact), in RK4 steps of l'' = r' b^2 / r^3, psi' = b / r^2 on a
 ## fillet (a step that leaves it is cut where it first does). The surface the plane cuts out is totally
@@ -597,11 +586,8 @@ func potential_grad(l: float, n: Vector3) -> Vector4:
 	return Vector4(F[1] * n.z, u.x, u.y, u.z)
 
 
-## Strength of gravity on the floor, in g, rho metres (along the floor) from the point under the
-## throat's centre: there, in a flat universe, the potential is z' (1 + beta / r^3) + lift (z' =
-## -lift the floor's height against the centre, r^2 = rho^2 + lift^2), whose gradient has the
-## parts 3 beta lift rho / r^5 along the floor and 1 + beta / r^3 - 3 beta lift^2 / r^5 up.
-## look.gdshaderinc's look_grav_floor is the same.
+## Field strength in units of g at horizontal distance rho (metres) from the point
+## below the centre. Keep in sync with look_grav_floor (docs/gravity.md, «Уравнение»).
 func floor_gravity(rho: float) -> float:
 	var r2 := rho * rho + lift * lift
 	var r1 := sqrt(r2)

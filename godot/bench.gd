@@ -1,68 +1,22 @@
 class_name Bench
 extends Node
-## The speed check (menu.gd's row "bench"), in two parts. The eyes are best kept
-## closed throughout: the world is turned and moved to the head, and some pictures are no proper
-## ones.
+## See README.md, «Замер скорости» and «Отдельные замеры» for the modes and results.
+## A pose includes head roll because it changes how pixels fall into GPU workgroups.
+## Keep toys still and place the tour's test bodies relative to the throat so each
+## run sees the same geometry, including the expensive views through the mouth.
 ##
-## What a frame costs depends on the pose: where the head is (on the floor, at the start or under
-## the mouth; flying at the curved zone's edge, in the throat, in universe B), where one looks
-## (degrees from the throat, degrees up) and how the head is tilted (roll: it changes how pixels
-## fall into the GPU's groups). With the toys still (main.hold stops them) and the viewer put at the
-## pose (_put: standing, main.place, or flying on the axis through the throat's centre at its
-## height, main.place_on_axis), the pose decides what the renderer does. Besides it a frame's time
-## changes with where the eyes look under foveation (its fovea follows them: foveation.gd) and with
-## SteamVR's half rate after a late frame (below).
-##
-## 1. Comparison, at RATE. The viewer is put at fixed poses (PLACES), and held there,
-## and the frame is timed on the GPU (the median frame of each segment, and of each of its parts:
-## FrameRate.PARTS, and of each pass of the zone's nodes, paths and lines: ZoneSections.TS_PASS), this
-## build's renderer each
-## way VARIANTS lists: without foveation, at each of its levels, and with a cube held right before
-## the eyes (NEAR_CUBE: a body near the eyes with the world round it), and with a ball and a cube
-## in the throat's cylinder (THROAT_BODIES: their images past the meshes', the tail, cost pixels
-## per body: zone_tail.gdshader), and the same without the tail (what it costs: the difference) and
-## with it as one band, without its strips, at foveation's strongest with two balls of a hand's size
-## before the chest (HAND_BALLS: what the hands' balls cost); at the long throat's places only (LONG)
-## also with the bodies in the throat at foveation's strongest with the tail and without, and with
-## the gravity view's field lines at foveation's strongest (what they cost: Renderer.arrow_arrays),
-## and with all the bodies at once (the hands' balls, the ball and the cube in the throat, the cube at
-## the eyes) at foveation's strongest, as play in the long throat has them,
-## in a palindrome order (1 2 .. n n .. 2 1: a slow drift of heat or clock falls on
-## all alike). RATE is low because a frame that misses its refresh sends SteamVR to half rate
-## (frame_rate.gd), and the GPU time then grows: a variant over the frame's budget reads dearer than
-## it is, and so does the segment after it.
-##
-## 2. The tour (_make_tour), at TOUR_RATE if the display follows, with the menu's foveation: does
-## the rate hold all round, and where not: sweeps round at each place, a flight along the axis
-## through the throat into universe B and back, and its last rows with the cube before the eyes.
-## All the way the ball and the cube of the throat's variant stand in the throat, where the space has
-## them (throat_fixed: THROAT_BALL and THROAT_CUBE round the axis, not round the head): frames miss
-## where bodies in the curved zone are in view, from in the throat, from the start and from under
-## either mouth, and the tour looks there.
-## Each place starts from a cheap pose (TOUR_RECOVER), which is not enough to undo SteamVR's half rate
-## (frame_rate.gd).
-##
-## Asked for by a file (ASKED, tools/frame.sh run --bench: nobody in the headset to press the menu's
-## row), it starts once the session is visible (main._on_session_visible: only then does the headset
-## draw) and the app quits after it (quit_after), the file gone so that the next start is a plain one.
-##
-## With --angles in the file, BenchAngles runs its comparison of fixed views instead. --copies
-## counts the tail's work for those views in a separate run, without timing it.
-##
-## In the ordinary check, toys are at their start (Toys.spawn, without the throw and the drop: toys
-## in the curved zone, their images and tail, cost as much as the bodies timed), so that a check
-## times what another session's does. Afterwards what it changed comes back (_restore, _finish).
+## Compare variants in both orders to spread thermal and clock drift evenly. Use a
+## lower rate for the comparison because one late frame can put SteamVR at half rate
+## and inflate the GPU cost of the following variant too.
 
 const RateMeter := preload("res://rate_meter.gd")
-const ASKED := "user://bench_at_start"   # tools/frame.sh's: run the check at the start, then quit
+const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset
 # Where a pose is (_put): START, standing at main.START_POS facing the wormhole; Vector3(x, y, side),
 # standing on universe side's floor at chart (x, y), facing the point under the throat's centre;
 # a float, the head at that l on the axis through the throat's centre (main.place_on_axis: flying,
 # main.LIFT over the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the
-# right and up are from there. The values are metres chosen against the video's throat's curved zone
-# (edge MOUTH, radius Rout) and main.LIFT, which WormholeSpace.set_profile's list names; on a throat
-# of another length (the menu's) a place on the axis off l = 0 is as far from its mouth as there
-# (_axis_l).
+# right and up are from there. Distances are in metres for the initial profile. On a
+# different throat _axis_l keeps noncentral poses at the same distance from the mouth.
 const MOUTH := 4.0 + PI / 2.0
 const START := INF
 const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the head just below the curved zone

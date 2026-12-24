@@ -1,31 +1,7 @@
 class_name Toys
 extends RefCounted
-## The demo's balls and cubes: the physics is BallWorld's, this sets the scene, laid out for the
-## view from main.START_POS (facing the wormhole, its mouth hanging over the floor ahead). At rest:
-## balls and cubes on universe A's floor in front of the mouth and under it, and in universe B a ball
-## on the line of sight from the start through the throat's centre (ring_point) with a cube beside
-## it. A ball rests on the floor only where gravity pushes along it less than rolling friction holds
-## (BallWorld.ROLLING_RESISTANCE: under the mouth only right under the throat's centre), a cube
-## anywhere. A moment after the start a cube and a ball are thrown from chest height: the cube lands
-## in front of the mouth and slides to a stop, the ball flies up into the mouth, through the throat,
-## and comes out in universe B, where it lands on the floor. Then a ball is dropped into the throat's
-## top (DROP_AT). The reset (main._turns_and_reset) puts it all back and does it again. Places are in
-## charts (WormholeSpace's top: the floor at z = 0) and keep out of the curved zone and scene.json's
-## objects.
-##
-## The line of sight from the head at the start (HEAD_HEIGHT over START_POS) through the throat's
-## centre is a radial geodesic: it goes on in universe B at the same direction n from the centre,
-## which chart B shows mirrored in x, and comes down to B's floor in front of B's mouth. A ball with
-## its centre on it is seen from the start in the middle of the throat and again, all round, as rings
-## (light that goes round the throat once, twice, ... on its way: every plane through that line holds
-## such a path); the cube beside it, off the line, as two arcs on opposite sides.
-##
-## The drop: along the axis over the throat's centre the potential is even in l (docs/gravity.md,
-## «Сквозь горло»): dropped straight there, a ball falls through the throat into universe B, rises over
-## B's mouth as high as it fell from, falls back and so on, A and B by turns. That way is unstable
-## across: DROP_AT is 20 cm off it, and the ball, through to B and rising there, tips off the throat's
-## top and falls past B's mouth onto B's floor, and the floor's push rolls it away from under the
-## mouth (tests/physics_test.gd, 7).
+## Demo layout and timing. Keep spawn points in the flat charts, clear of scene.json's
+## obstacles. See tests/physics_test.gd for where the thrown and dropped toys should land.
 
 const BALL_COLORS := [Color(0.92, 0.25, 0.2), Color(0.2, 0.6, 0.95), Color(0.98, 0.8, 0.2),
 		Color(0.3, 0.85, 0.4), Color(0.75, 0.35, 0.9), Color(0.95, 0.55, 0.15)]
@@ -35,11 +11,11 @@ const GLOW := Color(1.0, 0.55, 0.1)     # a toy a hand aims at or pulls is drawn
 const GLOW_NEAR := Color(0.2, 0.85, 1.0)  # or toward this, if its own colour is near GLOW
 const LAUNCH_DELAY := 1.5       # s after the start or a reset: the throw
 const DROP_DELAY := 6.5         # and the drop, late enough that the throw knocks nothing dropped (tests/physics_test.gd, 7)
-const DROP_AT := Vector3(0.0, -0.2, 10.5)   # chart A: 1.5 m over the curved zone, 20 cm off the throat's axis
+const DROP_AT := Vector3(0.0, -0.2, 10.5)   # chart A, metres. See drop for the offset.
 const DROP_RADIUS := 0.35       # m
 const DROP_COLOR := Color(0.95, 0.95, 0.97)
-# at rest, chart A: balls [x, y, radius] (in front, 8.5 m off the point under the throat's centre,
-# and right under it), cubes [x, y, half size, yaw]
+# At rest in chart A. Balls [x, y, radius], cubes [x, y, half edge length, yaw].
+# Lengths in metres, yaw in radians. A ball directly below the centre feels no sideways pull.
 const BALLS_A := [[8.4, -1.5, 0.25], [8.4, 1.5, 0.25], [0.0, 0.0, 0.35]]
 const CUBES_A := [[5.5, 2.4, 0.3, 0.35], [3.0, -2.2, 0.3, -0.5], [-2.0, 1.8, 0.25, 0.8]]
 const HEAD_HEIGHT := 1.6        # m: the head at the start, for the line of sight through the throat
@@ -77,8 +53,9 @@ func spawn() -> void:
 	drop_in = DROP_DELAY if demo else -1.0
 
 
-## Where the line of sight from the head at the start through the throat's centre is RING_RADIUS
-## over universe B's floor (this file's top): chart B.
+## Continue the radial line of sight from the default head position to chart B.
+## Centring the ball on this axis produces Einstein rings. The cube to one side
+## appears as separate arcs (docs/geometry.md, «Изображения»).
 func ring_point() -> Vector3:
 	var eye := Main.START_POS + Vector3(0.0, 0.0, HEAD_HEIGHT)
 	var n: Vector3 = space.point_from_chart(1.0, eye)[1]
@@ -100,9 +77,7 @@ func step(delta: float, hands: Array[BallWorld.Ball]) -> void:
 	world.step(delta, hands)
 
 
-## From chest height in front of the start: a tumbling cube that lands in front of the mouth and
-## slides to a stop, and a ball, from the left, up into the mouth and through the throat (this
-## file's top).
+## Aim the ball through the mouth and let the tumbling cube slide to a stop in front of it.
 func throw() -> Array[BallWorld.Body]:
 	var p := space.point_from_chart(1.0, Vector3(9.0, -1.9, 1.4))
 	var b := Basis.from_euler(Vector3(0.4, 0.3, 0.2))
@@ -118,7 +93,8 @@ func throw() -> Array[BallWorld.Body]:
 	return out
 
 
-## A white ball let go over the throat's top (this file's top).
+## Offset the drop from the vertical axis so the ball falls past the far mouth
+## instead of oscillating along the axis (docs/gravity.md, «Сквозь горло»).
 func drop() -> BallWorld.Ball:
 	var p := space.point_from_chart(1.0, DROP_AT)
 	print("toys: a ball dropped into the throat's top")

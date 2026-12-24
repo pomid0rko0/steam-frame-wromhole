@@ -104,7 +104,7 @@ layout(set = 1, binding = 0) uniform sampler2DArray s_paths;   // PATHS' out, as
 layout(set = 1, binding = 1, rgba32f) uniform restrict writeonly image2DArray ribbon_img;
 #endif
 #ifdef LINES
-// the field lines' vertices (Renderer.arrow_arrays: l, n.y, n.z, 1 for an arrow's) and where each is in
+// the field lines' vertices (Renderer.line_chunks: l, n.y, n.z, 1 for an arrow's) and where each is in
 // the view of each eye, image by image (LINES' out, the lines' vertex shader's in: body.gdshaderinc,
 // ARROWS, line_view)
 layout(set = 1, binding = 0, std430) restrict readonly buffer LineIn { vec4 v[]; } line_in;

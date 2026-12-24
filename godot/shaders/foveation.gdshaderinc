@@ -3,12 +3,9 @@
 // TABLE, GRAVITY, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc where it
 // says.
 //
-// Each eye's picture in a texture warped about the pixel g the eye looks at (foveation.gd's top):
-// texel T, rho = |T - c| from g's texel c, is the pixel g + (T - c) F^-1(rho) / rho, F^-1(rho) =
-// rho within r0 and r0 + sinh(m (rho - r0)) / m beyond. Each texel is a pixel of floor.gdshaderinc
-// at that place in the picture, worked out the same way, with the floor's pattern filtered by the
-// texel's size; the floor's quad then takes each pixel's colour from here (floor_sample.gdshader).
-//
+// Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация».
+// The floor filter needs each texel's footprint before floor_sample.gdshader interpolates.
+
 // EYES: the first pass, one invocation per eye: what floor.gdshaderinc's vertex() works out per
 // eye (geo_eye; r, the root of u and r - rho0 there), from the camera Godot renders with, and the
 // ends of its rows of the way out (geo_xt_range).
@@ -143,8 +140,8 @@ void main() {
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(abs(eyes[6u * v].x), eye, (row & 1) == 0, eyes[6u * v + 5u].xy, k));
 }
 #elif defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
-// ZoneSections': its IMAGES pass's out (a body's tail's view of it after its images' texels: zone_
-// sections.gdshaderinc's IMAGES) and the bodies' rows as Renderer.set_objects has them in its slots
+// The IMAGES pass in zone_sections.gdshaderinc stores tail data after each body's image
+// texels. Read it with the matching body slots from Renderer.set_objects.
 layout(set = 1, binding = 0, rgba32f) uniform restrict readonly image2DArray zone_cull;
 layout(set = 1, binding = 1, std140) uniform TailBodies {
 	vec4 body[80];      // per slot: C, E1, E2, (size, colour)

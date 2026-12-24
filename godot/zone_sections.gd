@@ -1,54 +1,15 @@
 class_name ZoneSections
 extends CompositorEffect
-## The meshes of the bodies in the curved zone, worked out once a frame. A body in the zone is drawn
-## once per image (Renderer.ZONE_IMAGES), as a mesh made anew for each view round the line through
-## its eye and the centre (shaders/zone.gdshaderinc, zone_cube.gdshaderinc): a node's place on the body
-## depends on the eye and the body, not on the image. So before the bodies are drawn, a compute
-## shader (shaders/zone_sections.gdshaderinc) works out every node of each such body's two meshes
-## for each eye into a texture, and the bodies' vertex shader (shaders/body.gdshaderinc, ZONE) takes
-## its node from there and only finds its geodesic to the eye: the section once per node and eye,
-## not once per vertex of each of the 20 images. A cube's mesh takes three passes before its nodes
-## (shaders/zone_cube.gdshaderinc; zone_sections.gdshaderinc's CUBE_*: the edges, their pieces and
-## knots, then the spans' sections, then the columns' corners), each on the one before, in plan_img and
-## col_img; each a workgroup a cube and eye, or a span, or a column's items, so that a pass's time,
-## its longest invocation's, is short: their stages side by side, not one after another.
+## Prepare per-eye data before the opaque pass. All images of a body share section
+## nodes for that eye, so compute them once. The path table also amortizes the ray
+## search across vertices. Inside the cylinder the unrolled path is cheaper directly.
+## See docs/geometry.md, «Предметы в кривой зоне» for the method and
+## shaders/zone_sections.gdshaderinc for the pass inputs and texture layouts.
 ##
-## And which images of each body are drawn at all (zone_sections.gdshaderinc, IMAGES): one thinner
-## across than CULL_PX of a pixel is not, its vertices go out of the picture at once (cull_tex),
-## and so is none whose body is not the one the pass took (a slot not worked out this frame). The
-## same pass works out where the body's tail can be seen. In each slot's row of cull_tex the
-## TAIL_TEXELS just after its images hold the tail's sectors and strips (shaders/zone_tail.gdshader).
-## The rest of the row holds SIZES' masks. Under foveation the tail is worked out per texel of
-## its texture after the last of these passes (Foveation.render_tail).
-##
-## And which mesh each image drawn takes (SIZES: where the vertex shader puts a few of its nodes;
-## zone_sections.gdshaderinc's ZS_*): none out of the picture, a thin one for a thin image (a turn
-## round the throat: a ring as long as the body's first image, 1 / k as thick), for a cube the ribbon
-## (RIBBONS: each column's two nodes at the ends of its line in the picture); and the lists of what
-## each of the zone's meshes draws (LISTS: Renderer's ZONE_LODS, drawn indirect: list_tex, and the
-## draw commands' instance counts written here). The draw unit is a run of columns: in the
-## cylinder SIZES can exclude the back of a ring even when the front fills the view.
-##
-## Each body's table of the ways light takes from each eye (zone.gdshaderinc, «the paths
-## by a table», zone_sections.gdshaderinc, PATHS) is skipped where the eye and every node of
-## both meshes are inside the cylinder. Else a node of it by geo_see_to's search, as far along
-## the turns as the images drawn need (path_tex). A vertex of an image takes its way from the 4 x 4
-## nodes about it: 16 reads, not a search of up to 20 rays. The search's work goes from a vertex of
-## every image drawn to a node of the table (1600 a body, against 3185 a fine mesh's image).
-##
-## And, while the gravity view's field lines are shown (set_lines), each vertex of theirs in the view
-## of each eye, image by image (LINES: geo_see_image, as their vertex shader did; line_tex): a search
-## a vertex once a frame in a compute pass, which costs a fraction of one in the vertex shader (and
-## the GPU runs a vertex's shader for its tiles' binning too); then which of their chunks' images are
-## drawn at all (LINE_LISTS: in the picture and a quarter of a pixel across, as IMAGES' bodies'), the
-## list Renderer's chunk mesh is drawn by and its count (line_list_tex): near the mouth most of them
-## are thinner, or out of the picture.
-##
-## On the XR camera's compositor (on the desktop the window's camera's), before the opaque pass,
-## every frame whatever the foveation. Renderer hands it the space's numbers, the head each frame
-## and the bodies in the zone (set_bodies: the same frame's as their instances); the eyes are
-## worked out as the vertex shaders work them out (geo.gdshaderinc, geo_eye), from the camera Godot
-## renders with.
+## Keep the eyes in sync with the vertex shaders by using the render camera (geo_eye).
+## The indirect draw lists split meshes into runs of columns so the front of a ring can
+## fill the view without paying to draw the back. Precomputing field-line vertices
+## also avoids repeating their path search during tile binning.
 
 const BODY_ROWS := 80               # zone_sections.gdshaderinc's body[]: four a slot
 # the GPU timestamps of this pass (RenderingDevice.capture_timestamp), before and after it: the
@@ -73,7 +34,7 @@ var path_tex := Texture2DArrayRD.new()   # the bodies' tables of the ways from t
 var list_tex := Texture2DRD.new()   # the zone meshes' lists and the bodies' rows (LISTS' out), for them too
 const PIECES := 8                   # subdivisions across the full set of columns (SIZES)
 const LISTS := 8                    # Renderer.ZONE_LODS: balls fine, coarse, 64 by 6, 32 by 6, 16 by 4, cubes fine, coarse, ribbon
-var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: each column's two rows (RIBBONS' out), for the cubes' materials
+var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: row indices for both ends and the nearest node (RIBBONS)
 var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row an image's eye), for their material
 var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
 var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))

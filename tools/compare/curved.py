@@ -1,7 +1,7 @@
 """Stereo where light is bent (tests/curved_check.gd): each eye's picture against rays this script
 traces itself, independently of the shaders' method: the eye moved from the head along a geodesic
 and its frame carried along (RK4), each pixel's ray integrated as a geodesic of the space in 3D
-(RK4, the equations of docs/geometry.md, «Движение»; steps of STEP and STEP_CYL in and near the
+(RK4, the equations of docs/geometry.md, «Движение наблюдателя и предметов»; steps of STEP and STEP_CYL in and near the
 curved zone, longer out in the flat universes), however many times it goes round the throat, up to
 RAY_MAX. In the throat's cylinder the space is a line times a sphere of radius rho0, and a geodesic
 is uniform along l and along a great circle of the sphere: there a ray goes by that closed form,
