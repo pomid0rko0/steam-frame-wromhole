@@ -239,7 +239,7 @@ class Space:
 
 
 # ---------- independent check: the geodesic ODE in the ray's plane ----------
-def plane_rhs(S, s, y, b):
+def plane_rhs(S, s, y, b, vl0):
     """The profile in scalars (S.r and S.dr, without NumPy's per-call cost)."""
     l, vl, phi = y
     al = abs(l)
@@ -249,6 +249,12 @@ def plane_rhs(S, s, y, b):
         th = S.th0 + (max(al, S.Lc) - S.Lc) / S.R
         r, d = S.rho0 + S.R * (1 - math.cos(th)), math.sin(th)
     d = d if l > 0 else (-d if l < 0 else 0.0)
+    # At a crease, a step can straddle the jump in dr/dl without sampling the
+    # other side and turn a passing ray back. For |b| < r_min there is no turn:
+    # use unit speed with the initial sign for dl/ds. Integrate the acceleration
+    # independently for the arrival direction, including across the jump.
+    if S.th0 > 0 and abs(b) < S.rmin:
+        vl = math.copysign(math.sqrt((r - b) * (r + b)) / r, vl0)
     return [vl, d * b * b / r ** 3, b / (r * r)]
 
 
@@ -257,7 +263,8 @@ def shoot(S, l0, alpha, smax=200.0, events=(), rtol=1e-11, max_step=0.05):
     (outward: growing |l|). Returns the solve_ivp result; y = (l, dl/ds, phi)."""
     b = float(S.r(l0)) * np.sin(alpha)
     out = 1.0 if l0 >= 0 else -1.0
-    return integrate.solve_ivp(lambda s, y: plane_rhs(S, s, y, b), (0, smax), [l0, out * np.cos(alpha), 0.0],
+    vl0 = out * np.cos(alpha)
+    return integrate.solve_ivp(lambda s, y: plane_rhs(S, s, y, b, vl0), (0, smax), [l0, vl0, 0.0],
                                method='DOP853', rtol=rtol, atol=1e-12, events=list(events),
                                dense_output=True, max_step=max_step)
 
