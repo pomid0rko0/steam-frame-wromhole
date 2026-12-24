@@ -1,0 +1,140 @@
+"""Exercise the display and process lifetime with small stand-ins for Godot."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+RUN = Path(__file__).with_name("run_godot.py").resolve()
+
+
+def x11_reply(number, cookie):
+    # Test the X11 setup reply (1 = success, 0 = refused) without
+    # depending on an X client program installed on the host.
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(3)
+        sock.connect("/tmp/.X11-unix/X" + number)
+        header = struct.pack("<BxHHHHxx", ord("l"), 11, 0, 18, len(cookie))
+        sock.sendall(header + b"MIT-MAGIC-COOKIE-1\0\0" + cookie)
+        return sock.recv(1)
+
+
+def client():
+    # Keep both servers alive until both have reported their display.
+    name, other = sys.argv[2:4]
+    number = os.environ["DISPLAY"].removeprefix(":")
+    assert number.isdecimal() and Path("/tmp/.X11-unix/X" + number).is_socket()
+    auth = Path(os.environ["XAUTHORITY"])
+    assert not {"WAYLAND_DISPLAY", "WAYLAND_SOCKET"}.intersection(os.environ)
+    cookie = auth.read_bytes()[-16:]
+    assert x11_reply(number, bytes([cookie[0] ^ 1]) + cookie[1:]) == b"\x00"
+    assert x11_reply(number, cookie) == b"\x01"
+    Path(name).write_text(number + "\n" + str(auth))
+    while not Path(other).exists():
+        time.sleep(0.01)
+
+
+def hang():
+    sock = Path("/tmp/.X11-unix/X" + os.environ["DISPLAY"][1:])
+    Path("starting").write_text(f"{os.getpid()} {sock} {sock.stat().st_ino}")
+    Path("starting").rename("running")
+    time.sleep(30)
+
+
+def check():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        env = dict(os.environ, DISPLAY=":unused", XAUTHORITY="/unused", WAYLAND_DISPLAY="unused",
+                   WAYLAND_SOCKET="unused", PATH=folder + os.pathsep + os.environ["PATH"], TMPDIR=folder)
+
+        def run(name, args, expected, limit=10, grace=1, cancel=False):
+            log = root / (name + ".log")
+            cmd = [sys.executable, RUN, log, str(limit), str(grace), sys.executable, *args]
+            with log.open("wb") as stream, subprocess.Popen(
+                    cmd, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT) as launcher:
+                try:
+                    if cancel:
+                        deadline = time.monotonic() + limit
+                        while not (root / "running").exists() and launcher.poll() is None:
+                            assert time.monotonic() < deadline, log.read_text()
+                            time.sleep(0.01)
+                        launcher.terminate()
+                    code = launcher.wait(timeout=limit + 5)
+                finally:
+                    if launcher.poll() is None:
+                        launcher.kill()
+            assert code == expected, (name, code, log.read_text())
+            return log.read_text()
+
+        script = Path(__file__).resolve()
+        with ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(run, a, [script, "client", a, b], 0) for a, b in ("ab", "ba")]
+            for job in jobs:
+                job.result()
+        (first, key1), (second, key2) = [(root / n).read_text().splitlines() for n in "ab"]
+        assert first != second and key1 != key2
+        assert not Path(key1).exists() and not Path(key2).exists()
+        run("status", ["-c", "raise SystemExit(17)"], 17)
+
+        # A client timeout and a signal to the launcher must both release
+        # the display, credentials and client process.
+        for cancel, expected in ((False, 124), (True, 143)):
+            run("stop", [script, "hang"], expected, limit=5 if cancel else 2, cancel=cancel)
+            pid, path, inode = (root / "running").read_text().split()
+            (root / "running").unlink()
+            assert not Path("/proc", pid).exists()
+            # A parallel run may already be using the same display number.
+            try:
+                assert Path(path).stat().st_ino != int(inode)
+            except FileNotFoundError:
+                pass
+            assert not any(p.is_dir() for p in root.iterdir())
+
+        # A broken server must never start the client on an inherited display.
+        server = root / "Xvfb"
+        server.write_text("#!/usr/bin/env bash\necho started > server\necho 'test error' >&2\nexit 1\n")
+        server.chmod(0o755)
+        run("headless", ["-c", "import os; assert not {'DISPLAY','XAUTHORITY','WAYLAND_DISPLAY','WAYLAND_SOCKET'}"
+                         ".intersection(os.environ)", "--headless"], 0)
+        assert not (root / "server").exists()
+        failed = run("failure", ["-c", "open('client','w').close()", "--", "--headless"], 2)
+        assert "Xvfb failed" in failed and "test error" in failed
+        assert (root / "server").exists() and not (root / "client").exists()
+        server.write_text("#!/usr/bin/env bash\necho noise >&2\nprintf 42\nsleep 0.1\necho\nexec sleep 30\n")
+        log = run("split", ["-c", "import os; assert os.environ['DISPLAY'] == ':42'"], 0)
+        assert "noise" not in log
+        server.write_text("#!/usr/bin/env bash\necho 42\nwhile [ ! -e ready ]; do sleep 0.01; done\nexit 1\n")
+        lost = run("lost", ["-c", "import time; open('ready','w').close(); time.sleep(30)"], 2, limit=5)
+        assert "Xvfb exited" in lost
+        server.write_text("#!/usr/bin/env bash\necho $$ > pid\nprintf 42\nexec sleep 30\n")
+        run("timeout", ["-c", "open('client','w').close()"], 124, limit=1)
+        assert not (root / "client").exists()
+        assert not Path("/proc", (root / "pid").read_text().strip()).exists()
+        assert not any(p.is_dir() for p in root.iterdir())
+
+        # The regular tests keep their verdict on a shutdown hang. OpenXR
+        # requires a clean exit even when the script printed FAILURES: 0.
+        for n, grace, expected in ((0, 1, 0), (1, 1, 1), (0, 0, 124)):
+            code = f"import time; print('FAILURES: {n}', flush=True); time.sleep(30)"
+            log = run("exit", ["-c", code, "--headless"], expected, limit=3, grace=grace)
+            assert ("verdict stands" in log) == bool(grace)
+        # A later failure, split across the first poll, must override
+        # the initial success without extending the shutdown grace.
+        code = ("import time; print('FAILURES: 0\\nFAIL', end='', flush=True); "
+                "time.sleep(1.3); print('URES: 1', flush=True); time.sleep(30)")
+        log = run("later", ["-c", code, "--headless"], 1, limit=5, grace=2)
+        assert "(FAILURES: 1): killed" in log
+        print("PASS private displays, headless, failed startup, timeouts and shutdown")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        check()
+    elif sys.argv[1] == "client":
+        client()
+    elif sys.argv[1] == "hang":
+        hang()

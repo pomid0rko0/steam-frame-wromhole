@@ -69,15 +69,12 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
 	local i=$n unit=$1 trace=${TRACE:-}
 	shift
-	local d
-	d=$(x_display 90)   # its own X display
 	( export XDG_DATA_HOME=$LOGS/data$i
 	  t=$SECONDS
 	  shaders_in "$LOGS/shaders" "$XDG_DATA_HOME"
-	  godot_x $d "$LOGS/$i.log" $LIMIT --path . "$@"
+	  godot_x "$LOGS/$i.log" $LIMIT --path . "$@"
 	  code=$?
 	  echo "$code $unit $((SECONDS - t)) $*" > "$LOGS/$i.status"
-	  free_display $d
 	  [ $code != 0 ] || shaders_out "$LOGS/shaders" "$XDG_DATA_HOME"
 	  [ -z "$trace" ] || {
 		# each eye in a process of its own, then their lines and one verdict

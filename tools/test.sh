@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The Godot tests, godot/tests/<name>_test.gd, each with the flags its header gives (its line
 # "##   godot <flags> -s res://tests/<name>_test.gd"), up to JOBS at a time (default: one per core; on the
-# Frame tools/box.sh sets it), each with its own X display and user data, but Godot's shader cache
-# shared (env.sh, shaders_in); then a line per test, with what failed.
+# Frame tools/box.sh sets it), each with private user data and each render its own X display. Only
+# the shader cache is shared (env.sh, shaders_in). Report a line per test, with what failed.
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
 #   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
@@ -51,15 +51,13 @@ for t in "${serial[@]}" "${parallel[@]}"; do
 	flags=${flags_of[$t]}
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
 	i=$((i + 1))
-	d=$(x_display 500)   # its own X display (xvfb-run -a races when several start at once)
 	(
 		start=$SECONDS
 		export XDG_DATA_HOME=$DATA/$t
 		shaders_in "$DATA/shaders" "$XDG_DATA_HOME"
-		godot_x $d "$OUT/$t.log" $LIMIT --path . $flags -s "res://$f"
+		godot_x "$OUT/$t.log" $LIMIT --path . $flags -s "res://$f"
 		code=$?
 		echo "$code $((SECONDS - start))" > "$DATA/$t.status"
-		free_display $d
 		[ $code != 0 ] || shaders_out "$DATA/shaders" "$XDG_DATA_HOME"
 	) &
 	if (( i <= ${#serial[@]} )); then wait; fi

@@ -14,6 +14,7 @@ cmp "$test_dir/catalog.json" "$ROOT/tools/mcp_catalog.json" || {
 	exit 1
 }
 python3 "$ROOT/tools/test_frame_mcp.py"
+python3 "$ROOT/tools/test_run_godot.py"
 
 cd "$test_dir"
 git init -q
@@ -260,8 +261,8 @@ EOF
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
 		test_session --full
-		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
-		if godot_x 90 wrong.log 10; then exit 1; fi
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$1"; }
+		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)
 	echo 'PASS automatic and explicit Vulkan selection'
@@ -273,6 +274,7 @@ cat > tools/test_stereo.sh <<'EOF'
 #!/usr/bin/env bash
 set -eu
 test "$1" = --full
+test -s tools/run_godot.py
 mkdir -p .wt
 case $RESULT in
 	partial) exit 0 ;;

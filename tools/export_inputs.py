@@ -99,7 +99,7 @@ def stereo_copy(work):
     shutil.copytree(work / "godot", test / "godot")
     shutil.copytree(ROOT / "tools/compare", test / "tools/compare",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("test_stereo.sh", "env.sh", "repo.sh"):
+    for name in ("test_stereo.sh", "env.sh", "repo.sh", "run_godot.py"):
         shutil.copy2(ROOT / "tools" / name, test / "tools" / name)
     sources = {str(p.relative_to(test)): sha256(p) for p in test.rglob("*") if p.is_file()}
     return hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
