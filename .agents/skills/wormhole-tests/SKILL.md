@@ -41,7 +41,8 @@ Use `python3 ref/test_gravity.py` for gravity and `tools/test_box.sh` only for t
 container. Targeted stereo cases help debug. The full suite is required for a headset build.
 
 Keep inputs stable throughout a run. For long checks that read files as they go, use a
-separate worktree. On Frame put it under `.wt/<branch>` as described in [box.sh](../../../tools/box.sh).
+separate [worktree](../../../CLAUDE.md#worktrees) and leave it unchanged until the run ends.
+On Frame, [box.sh](../../../tools/box.sh) mounts only the main checkout into the container.
 The verified export takes its own snapshot. Compare all export inputs, including new files,
 with the source tested. A `+` in a build name signals a difference. Its absence cannot
 establish a match.
