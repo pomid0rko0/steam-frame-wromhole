@@ -464,6 +464,9 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
     A missing example, a larger error or an unexpected fix all require reviewing the baseline."""
     labels, limits = zip(*metrics)
     errors = np.asarray(errors, float)
+    if not len(errors):
+        print(f'FAIL {name}: no samples')
+        return 1
     bad = ~np.isfinite(errors) | (errors > limits)
     link = f'https://github.com/pomid0rko0/steam-frame-wromhole/issues/{issue}'
     expected = np.zeros_like(errors)
@@ -490,6 +493,9 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
                 k = idx[errors[idx, j].argmax()]
                 print(f'    {label}: {len(idx)} affected, worst {errors[k, j]:.12g} '
                       f'(limit {limit:g}, recorded up to {expected[k, j]:.10g}, sample {k})')
+                if len(idx) > 1:
+                    for start in range(0, len(idx), 6):
+                        print('      ' + ', '.join(f'{i}={errors[i, j]:.8g}' for i in idx[start:start + 6]))
     for status, mask in [('FAIL', worse), ('XPASS', fixed)]:
         indices = np.flatnonzero(mask.any(axis=1))
         if not len(indices):
@@ -562,7 +568,6 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     extra_rng = rng.spawn(1)[0]
     target = crease.matches(S)
     rows = [crease.BALL] if target else []
-    skipped = 0
     for k in range(400):
         l = rng.uniform(-S.L - 2, S.L + 2)
         r = extra_rng if S.Lc == 0 and abs(l) < 0.5 else rng
@@ -570,15 +575,8 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
         C = np.r_[float(S.r(l)) * n, float(S.w(l))]
         m = unit(r.normal(size=3))
         radius = r.uniform(0.05, 0.4)
-        # Normal projection assumes one smooth patch. The nearest point of the
-        # crease in R^4 is (r_min n, 0). The zone meshes also test balls spanning it.
-        if S.th0 > 0 and np.hypot(float(S.r(l)) - S.rmin, C[3]) <= radius:
-            skipped += 1
-            continue
         rows.append([*C, *m, radius])
     label = f'{name}: a ball projected by geo_onto'
-    if skipped:
-        print(f'SKIP {label}: {skipped} balls reach the crease, no single smooth patch')
     # Measure the actual point in float64, without asking the shader for its own SDF.
     P = gpu.run(4, rows).astype(float)
     rows = np.array(rows)
@@ -723,20 +721,27 @@ def image_checks(name, S, gpu, gpu_nan, rng):
     return fails
 
 
-def path_checks(name, S, gpu, rng):
-    """A body's table of the ways from an eye (zone_path_see): bodies about eyes as image_checks puts
-    them, points along shot rays through each, every image up to the last drawn."""
+def path_bodies(S, rng, psi_max):
+    """Body tables to check, each with points (launch, distance, state) from the ODE."""
     places = eye_places(S)
-    psi_max = np.pi * ZONE_IMAGES
 
     def far(s, y):
         return abs(y[0]) - (S.L + 30.0)
     far.terminal, far.direction = True, 1
-    rows, cases, kinds = [], [], []
-    bodies = 0
-    while len(rows) < 1500:
+
+    def trace(el, alpha):
+        sol = shoot(S, el, alpha, smax=IMAGE_S, events=[far], max_step=0.2)
+        if not sol.success:
+            raise RuntimeError(f'path from {el} at {alpha}: {sol.message}')
+        return sol
+
+    if crease.matches(S):
+        for el, lc, reach, en, t, m, rays in crease.RAYS:
+            points = [(a, s, trace(el, a).sol(s)) for a, s in rays]
+            yield el, lc, reach, np.array(en), np.array(t), np.array(m), points
+
+    while True:
         el = float(np.float32(eye_at(places, rng)))
-        side = 1.0 if el >= 0 else -1.0
         # the body: before the eye (held, or at the eyes), across an end of the cylinder or of the
         # zone, anywhere in it or reaching into it; the toys' sizes (a ball's radius, 1.8 a cube's half)
         u = rng.uniform()
@@ -749,54 +754,61 @@ def path_checks(name, S, gpu, rng):
         reach = float(rng.choice([0.04, 0.1, 0.2, 0.25, 0.35, 0.4, 1.8 * 0.1, 1.8 * 0.15, 1.8 * 0.3]))
         en, t = frame(rng)
         m = unit(rng.normal(size=3))
+        l0, l1 = lc - (1.1 * reach + 0.01), lc + (1.1 * reach + 0.01)     # the l the table holds (zone_path_frame)
+        points = []
+        for shot in range(12):
+            kind = shot % 3
+            alpha = launch_rmin(S, float(S.r(el)), rng) if kind == 2 else launch(rng, kind == 1)
+            if alpha is None:
+                alpha = launch(rng, False)
+            sol = trace(el, alpha)
+            s = np.linspace(0.05, sol.t[-1], 6000)      # from 5 cm, as image_checks
+            y = sol.sol(s)
+            inb = np.nonzero((y[0] >= l0) & (y[0] <= l1) & (y[2] <= psi_max))[0]
+            if len(inb) == 0:
+                continue
+            for q in rng.choice(inb, min(6, len(inb)), replace=False):
+                points.append((alpha, s[q], y[:, q]))
+        if points:
+            yield el, lc, reach, en, t, m, points
+
+
+def path_checks(name, S, gpu, rng):
+    """A body's table of the ways from an eye (zone_path_see): bodies about eyes as image_checks puts
+    them, points along shot rays through each, every image up to the last drawn."""
+    psi_max = np.pi * ZONE_IMAGES
+    rows, cases = [], []
+    for bodies, (el, lc, reach, en, t, m, points) in enumerate(path_bodies(S, rng, psi_max), 1):
+        side = 1.0 if el >= 0 else -1.0
         C = np.r_[float(S.r(lc)) * m, float(S.w(lc))]
         f = gpu.run(13, [[*C, reach, psi_max, 0, 0]])[0].astype(float)
         nodes = [[el, *en, *f, i, k, 0, 0] for i in range(ZONE_PL) for k in range(ZONE_PQ)]
         tab = np.zeros((ZONE_PL, ZONE_PQ + 1, 4), 'f4')
         tab[:, :ZONE_PQ] = gpu.run(11, nodes, in_per=3).reshape(ZONE_PL, ZONE_PQ, 4)
         tab[0, ZONE_PQ] = f
-        l0, l1 = lc - (1.1 * reach + 0.01), lc + (1.1 * reach + 0.01)     # the l the table holds (zone_path_frame)
-        bodies += 1
-        # points along rays from the eye that pass through the body's l
         brows, bcases = [], []
-        for shot in range(12):
-            kind = shot % 3
-            alpha = launch_rmin(S, float(S.r(el)), rng) if kind == 2 else launch(rng, kind == 1)
-            if alpha is None:
-                alpha = launch(rng, False)
-            sol = shoot(S, el, alpha, smax=IMAGE_S, events=[far], max_step=0.2)
-            s = np.linspace(0.05, sol.t[-1], 6000)      # from 5 cm, as image_checks
-            y = sol.sol(s)
-            inb = np.nonzero((y[0] >= l0) & (y[0] <= l1) & (y[2] <= psi_max))[0]
-            if len(inb) == 0:
-                continue
+        for alpha, s, (lp, vl, phi) in points:
             D = np.r_[side * np.cos(alpha), np.sin(alpha) * t]
             b = float(S.r(el)) * np.sin(alpha)
-            for q in rng.choice(inb, min(6, len(inb)), replace=False):
-                lp, vl, phi = y[:, q]
-                jj, a, sg = image_of(phi)
-                ti = sg * t
-                brows.append([el, *en, lp, *(np.cos(a) * en + np.sin(a) * ti), *ti, a, jj, 0, 0, 0])
-                # the way it comes in: dl/ds along d/dl, b / r toward growing angle (R^4)
-                pn = np.cos(phi) * en + np.sin(phi) * t
-                tau = np.cos(phi) * t - np.sin(phi) * en
-                A = np.r_[vl * float(S.dr(lp)) * pn + b / float(S.r(lp)) * tau, vl * float(S.dw(lp))]
-                bcases.append((D, s[q], jj, A))
-        if not brows:
-            continue
+            jj, a, sg = image_of(phi)
+            ti = sg * t
+            brows.append([el, *en, lp, *(np.cos(a) * en + np.sin(a) * ti), *ti, a, jj, 0, 0, 0])
+            # the way it comes in: dl/ds along d/dl, b / r toward growing angle (R^4)
+            pn = np.cos(phi) * en + np.sin(phi) * t
+            tau = np.cos(phi) * t - np.sin(phi) * en
+            A = np.r_[vl * float(S.dr(lp)) * pn + b / float(S.r(lp)) * tau, vl * float(S.dw(lp))]
+            bcases.append((D, s, jj, A))
         o = gpu.run(12, brows, in_per=4, out_per=3, paths=tab)
         for r, c, d, g, ar in zip(brows, bcases, o[0::3], o[1::3], o[2::3]):
-            rows.append(r)
+            rows.append([*r, *C, reach])
             cases.append((*c, d, g, reach, lc, ar))
+        if len(rows) >= 1500:
+            break
     derr = np.array([angle(d, D) if d.any() else np.inf for D, s, j, A, d, g, reach, lc, ar in cases])
     lerr = np.array([abs(g[0] - s) / (1e-3 + LENGTH_REL * s) for D, s, j, A, d, g, reach, lc, ar in cases])
     aerr = np.array([angle(ar, A) if ar.any() else np.inf for D, s, j, A, d, g, reach, lc, ar in cases])
     js = np.array([c[2] for c in cases])
     near = np.array([c[1] for c in cases]) < 1.0
-
-    def inputs(i):
-        reach, lc = cases[i][6:8]
-        return [*rows[i], reach, lc]
 
     def describe(i):
         r, (D, s, j, A, d, g, reach, lc, ar) = rows[i], cases[i]
@@ -805,7 +817,7 @@ def path_checks(name, S, gpu, rng):
 
     return check_samples(f"{name}: the paths by a body's table (zone_path_see)",
                          [('direction rad', PATH_DIRECTION), ('length / limit', 1), ('arrival rad', PATH_ARRIVE)],
-                         np.c_[derr, lerr, aerr], inputs, crease.PATHS if crease.matches(S) else {},
+                         np.c_[derr, lerr, aerr], lambda i: rows[i], crease.PATHS if crease.matches(S) else {},
                          145, describe, f' ({len(rows)} points of {bodies} bodies, {near.sum()} nearer than 1 m, '
                          f'images 0 to {js.max()}: {(js >= 2).sum()} past the first turn)')
 
@@ -1053,15 +1065,20 @@ def zone_point(S, l, a, en, t):
 
 
 def l_of(S, P):
-    """l of the space's point P of R^4 (geo_l_of)."""
+    """l at the point of the space nearest P in R^4. Project in (rho, |w|),
+    where the profile consists of a flat ray, a circular arc and possibly a cylinder."""
     rho, a = np.linalg.norm(P[:3]), abs(P[3])
     sw = 1.0 if P[3] >= 0 else -1.0
-    Ka = S.Lc - S.R * np.sin(S.th0)
-    if rho >= S.Rout:
+    Ka = S.h - S.R
+    # Behind both straight sections, choose the nearer one.
+    if rho >= S.Rout and S.h - a <= rho - S.rho0:
         return sw * (S.L + rho - S.Rout)
     if a <= Ka:
         return P[3]
-    return sw * (S.Lc + S.R * (np.arctan2(a - Ka, S.Rout - rho) - S.th0))
+    # The arc ends at the crease. An angle below th0 projects to l = 0,
+    # never to a point on the opposite sheet.
+    theta = np.arctan2(a - Ka, S.Rout - rho)
+    return sw * (S.Lc + S.R * max(theta - S.th0, 0.0))
 
 
 def zone_body(S, rng, extra_rng, ball, axis_share=0.2):
@@ -1177,10 +1194,10 @@ ISSUE_147 = (
      (0.999943137, 0.010663752, -0.000186108)))
 
 
-def issue_cubes():
-    """ISSUE_147 in zone_body's form."""
+def issue_cubes(cubes):
+    """Fixed cubes in zone_body's form."""
     return [(np.array(C), [np.array(E1), np.array(E2), np.array(E3)], size, unit(np.array(en)), None, None, True)
-            for C, E1, E2, E3, size, en in ISSUE_147]
+            for C, E1, E2, E3, size, en in cubes]
 
 
 def mesh_triangles(cols, rws):
@@ -1203,7 +1220,7 @@ def cube_mesh_faults(S, C, E, size, en, x, A, T, kill, rng):
     the axis, where those two columns meet on that line: a fault only if no triangle of its face is
     within DIRECTION of it there (the angle from the axis, and sin alpha times the azimuth): what is
     left between a face's outline and its chords. Returns the triangles across, the points uncovered,
-    those found again, and how far at most from a triangle."""
+    those checked again, and the box points without an image on the space."""
     cols, rws = x.shape[0] - 1, x.shape[1] - 1
     TR = mesh_triangles(cols, rws)
     X = x[TR[..., 0], TR[..., 1]]
@@ -1220,18 +1237,20 @@ def cube_mesh_faults(S, C, E, size, en, x, A, T, kill, rng):
     th = np.unwrap(np.arctan2(T[:, 0] @ a2, T[:, 0] @ a1))
     V = np.stack([np.broadcast_to(th[:, None], A.shape), A], -1)[TR[..., 0], TR[..., 1]]
     N = normal4(S, C)
-    uncovered, again, far = 0, 0, 0.0
+    uncovered, again, missing = 0, 0, 0
     for f in range(6):
         a = f // 2
         ix = [(a + 1) % 3, (a + 2) % 3]
         sel = live & fin & on[:, f]
         p = rng.uniform(-1, 1, (COVER, 2))
+        box = np.empty((COVER, 3))
+        box[:, a] = 1 if f % 2 else -1
+        box[:, ix] = p
+        points, exists = onto(S, C + size * (box @ E), N)
+        missing += int((~exists).sum())
         held = in_triangles(X[sel][:, :, ix], p)
-        for q in p[~held]:
-            xq = np.zeros(3)
-            xq[a] = 1 if f % 2 else -1
-            xq[ix] = q
-            n = unit(onto(S, C + size * (xq @ np.asarray(E)), N)[:3])
+        for point in points[exists & ~held]:
+            n = unit(point[:3])
             tq = np.arctan2(n @ a2, n @ a1)
             tq += 2 * np.pi * np.round((th[0] - tq) / (2 * np.pi))
             aq = np.arccos(np.clip(n @ en, -1.0, 1.0))
@@ -1244,9 +1263,8 @@ def cube_mesh_faults(S, C, E, size, en, x, A, T, kill, rng):
             W[..., 1] -= aq
             d = triangles_distance(W)
             again += 1
-            far = max(far, d)
             uncovered += d > DIRECTION
-    return across, uncovered, again, far
+    return across, uncovered, again, missing
 
 
 def knot_sides(T0):
@@ -1291,7 +1309,7 @@ def triangles_distance(W):
 
 def near_axis_cube(S, rng):
     """A cube in the zone and an eye's axis en through or next to its corner, edge or face (to
-    within a hundredth of a radian), in zone_body's form."""
+    within a hundredth of a radian), or None if the target has no point on the space."""
     size = rng.choice([0.15, 0.25, 0.3])
     lc = rng.uniform(-S.L - 0.3, S.L + 0.3)
     nc = unit(rng.normal(size=3))
@@ -1311,10 +1329,14 @@ def near_axis_cube(S, rng):
         x[k] = rng.uniform(-1, 1)
     else:
         x[k] = np.sign(x[k])
-    P = onto(S, C + size * (x @ np.array(E)), normal4(S, C))
-    n = unit(unit(P[:3]) + rng.choice([0.0, 1e-4, 1e-3, 1e-2]) * rng.normal(size=3))
-    en = n if rng.uniform() < 0.5 else -n
+    # Draw the whole view even when its target has no preimage.
+    jitter = rng.choice([0.0, 1e-4, 1e-3, 1e-2]) * rng.normal(size=3)
+    side = 1 if rng.uniform() < 0.5 else -1
     t = rng.normal(size=3)
+    P, exists = onto(S, C + size * (x @ np.array(E)), normal4(S, C))
+    if not exists:
+        return None
+    en = side * unit(unit(P[:3]) + jitter)
     t = unit(t - (t @ en) * en)
     return C, E, size, en, t, np.cross(en, t), True
 
@@ -1366,10 +1388,16 @@ def zone_mesh_checks(name, S, gpu, rng):
         while len(bodies) < 30:
             b, extra = zone_body(S, rng, extra_rng, ball, axis_share=0.4)
             (extras if extra else bodies).append(b)
-        near = 0 if ball else 30            # bodies[30:]: next to the axis's features
-        bodies += [near_axis_cube(S, rng) for _ in range(near)]
-        if not ball and name == 'the app':
-            bodies += issue_cubes()
+        if not ball:
+            targets = [near_axis_cube(S, rng) for _ in range(30)]
+            near = [b for b in targets if b is not None]
+            bodies.extend(near)
+            if len(near) < len(targets):
+                print(f'SKIP {name}: {len(targets) - len(near)}/{len(targets)} cube axis targets have no point on the space')
+            if name == 'the app':
+                bodies.extend(issue_cubes(ISSUE_147))
+            if crease.matches(S):
+                bodies.extend(issue_cubes(crease.ISSUE_118))
         regular = len(bodies)
         bodies.extend(extras)
         for cols, rws in MESHES:
@@ -1385,7 +1413,7 @@ def zone_mesh_checks(name, S, gpu, rng):
                 axes, sides = o[:, :, -1, :3], o[:, :, -1, 3]
                 o = o[:, :, :-1].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
             errors = []
-            turned, again = 0, 0
+            turned, again, missing = 0, 0, 0
             for k, (C, E, size, en, t0, m0, axis) in enumerate(bodies):
                 L, A, T = o[k, :, :, 0, 0], o[k, :, :, 0, 1], o[k, :, :, 1, :3]
                 if not ball:
@@ -1415,8 +1443,9 @@ def zone_mesh_checks(name, S, gpu, rng):
                     errors.append((off.max(), alpha_out, tip))
                     continue
                 # a cube: every triangle on one face, every face covered
-                a, u, ag, _ = cube_mesh_faults(S, C, E, size, en, sl / size, A, T, kill, rng if k < regular else extra_rng)
+                a, u, ag, absent = cube_mesh_faults(S, C, E, size, en, sl / size, A, T, kill, rng if k < regular else extra_rng)
                 again += ag
+                missing += absent
                 # a knot's two columns (one half-surface, its t to the bit; round the axis the last
                 # and the first too) marked as zc_side's, no other
                 mk = np.abs(knot_sides(T[:, 0]) - sides[k]).sum() > 0
@@ -1433,10 +1462,14 @@ def zone_mesh_checks(name, S, gpu, rng):
                            ('wrong knot marks', 0), ('axis shift m', 1.1 * ZC_PUSH)]
                 if crease.matches(S):
                     known = crease.CUBES.get((cols, rws), {})
-                detail += (f', {near} near a corner, edge or face, {turned} turned, {COVER} points per face, '
+                if missing:
+                    print(f'SKIP {label}: {missing}/{len(bodies) * 6 * COVER} face targets have no point on the space')
+                detail += (f', {len(near)} near a corner, edge or face, {turned} turned, {COVER} targets per face, '
                            f'{again} checked in (theta, alpha)')
                 if name == 'the app':
                     detail += f", issue #147's {len(ISSUE_147)}"
+                if crease.matches(S):
+                    detail += f", issue #118's {len(crease.ISSUE_118)}"
 
             def inputs(i):
                 C, E, size, en = bodies[i][:4]
@@ -1451,7 +1484,7 @@ def normal4(S, C):
     """The space's normal at its point C (geo_normal)."""
     x = C[:3]
     rho, a, sw = np.linalg.norm(x), abs(C[3]), (1.0 if C[3] >= 0 else -1.0)
-    Ka = S.Lc - S.R * np.sin(S.th0)
+    Ka = S.h - S.R
     if rho >= S.Rout:
         return np.array([0, 0, 0, -sw])
     if a <= Ka:
@@ -1461,14 +1494,43 @@ def normal4(S, C):
 
 
 def onto(S, Q, N):
-    """Q taken along N onto the space (geo_onto), float64."""
-    c = 0.0
-    for _ in range(30):
-        P = Q + c * N
-        l = l_of(S, P)
-        Ps = np.r_[float(S.r(l)) * unit(P[:3]), float(S.w(l))]
-        c += (Ps - P) @ N
-    return Q + c * N
+    """Intersect the lines Q + c N of a cube's box coordinates with the space.
+    Return the surface reached from outside along the inward normal N and a
+    mask of the lines which actually intersect. Q may be an array of points.
+
+    In (rho, |w|) the squared distance to the quadrant behind the fillet is
+    F = max(Rout - rho, 0)^2 + max(|w| - (h - R), 0)^2. The space is F = R^2.
+    Along each normal in the box neighbourhood F is convex (docs/geometry.md).
+    Bisect up to the first intersection or, if there is none, the minimum.
+    This also handles the corner at w = 0 without stepping over it.
+    """
+    u = Q[..., :3] @ N[:3]
+    v2 = N[:3] @ N[:3]
+    r2 = np.sum(Q[..., :3] ** 2, axis=-1)
+    lo, hi = -S.R, S.R
+    for _ in range(52):
+        c = (lo + hi) / 2
+        rho = np.sqrt(r2 + c * (2 * u + c * v2))
+        w = Q[..., 3] + c * N[3]
+        dr = np.maximum(S.Rout - rho, 0)
+        dw = np.maximum(np.abs(w) - (S.h - S.R), 0)
+        outside = dr * dr + dw * dw > S.R ** 2
+        falling = dr * (u + c * v2) > dw * np.sign(w) * N[3] * rho
+        before = outside & falling
+        lo, hi = np.where(before, c, lo), np.where(before, hi, c)
+    P = Q + hi[..., None] * N
+    rho = np.linalg.norm(P[..., :3], axis=-1)
+    distance = np.hypot(np.maximum(S.Rout - rho, 0), np.maximum(np.abs(P[..., 3]) - (S.h - S.R), 0))
+    # The bisection locates a root to roundoff, even at a tangent. The residual
+    # distinguishes an intersection from a minimum above the surface.
+    # On a smooth throat the box fits inside the fillet radius, so every
+    # target must have an intersection. Never turn a broken reference into a skip.
+    error = distance - S.R
+    roundoff = 32 * np.spacing(S.Rout)
+    exists = error <= roundoff
+    if not np.isfinite(error).all() or (error < -roundoff).any() or (S.th0 == 0 and not exists.all()):
+        raise ValueError('invalid reference projection')
+    return P, exists
 
 
 def line_text(row):
@@ -1567,7 +1629,7 @@ def tail_reference(S, el, alpha, en, t, out_f, psi_min, C, reach):
         def out(s, yy):
             return abs(yy[0]) - (S.L + 12)
         out.terminal, out.direction = True, 1
-        sol = integrate.solve_ivp(lambda s, yy: plane_rhs(S, s, yy, b), (s0, s0 + 1000), y, method='DOP853',
+        sol = integrate.solve_ivp(lambda s, yy: plane_rhs(S, s, yy, b, y[1]), (s0, s0 + 1000), y, method='DOP853',
                                   rtol=1e-11, atol=1e-12, events=[into, out] if S.Lc > 0 else [out],
                                   dense_output=True, max_step=0.05)
         pieces.append((s0, sol.t[-1], lambda s, sol=sol: (sol.sol(s)[0], sol.sol(s)[2]), None))
