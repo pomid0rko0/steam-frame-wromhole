@@ -1,8 +1,8 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the table and series built as
 WormholeSpace.sweep_table builds them (ref/geo.py), for PROFILES below.
-Every sin and cos goes through the headset driver's range reduction (TURNIP below), and the
-table is filtered with weights rounded to 1/256 (HW8), as on the headset.
+Every built-in sin and cos goes through the headset driver's range reduction, and the
+table is filtered with weights rounded to 1/256, as on the headset (diagnostics.glsl).
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
   which way the eye sees a point, the first image (geo_see): rays shot by DOP853 from an eye to a
     point within its first half turn, the GPU given the point must find that ray (angle) and its
@@ -28,7 +28,7 @@ table is filtered with weights rounded to 1/256 (HW8), as on the headset.
     ref/geo.py's leave (the sweeps by quadrature; itself checked against DOP853 on some of them):
     whether it enters the zone, the universe it leaves into, where (the exit point's direction from
     the centre), its direction there and its length; then where that line meets the floor (z =
-    -lift, as lens.gdshaderinc finds it) within FLOOR_SEEN, beyond which the haze leaves nothing of
+    -lift, as lens.gdshaderinc finds it) within gpu.floor_seen, beyond which the haze leaves nothing of
     it. Where the exit is ill-posed (the reference's own exit moves by more than half a limit, or
     into the other universe, as the launch turns by ALPHA_TOL: next to b = r_min and the photon
     sphere, a ray grazing the zone's ball), the GPU's exit must be the reference's for a launch
@@ -68,6 +68,7 @@ first; their lines come throat by throat. Exit status 1 on any failure.
 import copy
 from itertools import product
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -79,21 +80,16 @@ import moderngl
 from scipy import optimize
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
+from inputs import APP, GODOT, LAYOUT
 from scipy import integrate
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SHADERS = os.path.join(HERE, '..', 'godot', 'shaders')
-# The headset's driver (Turnip, Mesa's ir3) takes every sin and cos through 2 pi fract(x / 2 pi + 1/2)
-# - pi (ir3_nir_trig.py), which puts x on a grid of 4e-7 rad: a small angle keeps none of its digits.
-# The PC's drivers don't: here every sin and cos of the shaders does the same.
-TURNIP = '''
-float turnip_sin(float x) { return sin(fma(6.28318531, fract(fma(x, 0.159154943, 0.5)), -3.14159265)); }
-float turnip_cos(float x) { return cos(fma(6.28318531, fract(fma(x, 0.159154943, 0.5)), -3.14159265)); }
-'''
+SHADERS = GODOT / 'shaders'
 # Godot writes a shader's numbers into the GLSL it compiles as String::num does: 14 decimals, fewer
 # above 10 (a smaller number comes out 0). Here the shaders' numbers are written so too, and the check
-# 'numbers' wants every number of godot/shaders to stay the same float32 so written.
-NUMBER = re.compile(r'(?<![\w.])((?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)(?![\w.])')
+# 'numbers' wants every number of godot/shaders to stay the same float32 so written. Consume each
+# comment or include path as one token: neither its numbers nor comment markers inside it count.
+TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"[^"\n]*"|'
+                   r'(?<![\w.])(?P<number>(?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)(?![\w.])', re.S)
 
 
 def godot_number(text):
@@ -103,31 +99,11 @@ def godot_number(text):
     return t + '0' if t.endswith('.') else t
 
 
-INC = ''.join(open(os.path.join(SHADERS, f)).read() for f in ('geo.gdshaderinc', 'zone.gdshaderinc', 'zone_cube.gdshaderinc', 'zone_tail.gdshaderinc'))
-INC = NUMBER.sub(lambda m: godot_number(m.group(1)), INC)
-INC = TURNIP + re.sub(r'(?<![\w.])(sin|cos)\(', r'turnip_\1(', INC)
-# A GPU's bilinear filter weighs its four texels by fractions it rounds to 1/256 (as ref/geo.py's
-# G_table models it); the PC's driver doesn't: here the table is filtered so.
-HW8 = '''
-vec4 hw8_tab(vec2 uv) {
-	vec2 sz = vec2(textureSize(g_tab, 0));
-	vec2 p = uv * sz - 0.5;
-	vec2 i = floor(p);
-	vec2 f = floor((p - i) * 256.0 + 0.5) / 256.0;
-	ivec2 a = clamp(ivec2(i), ivec2(0), ivec2(sz) - 1), b = clamp(ivec2(i) + 1, ivec2(0), ivec2(sz) - 1);
-	return mix(mix(texelFetch(g_tab, a, 0), texelFetch(g_tab, ivec2(b.x, a.y), 0), f.x),
-			mix(texelFetch(g_tab, ivec2(a.x, b.y), 0), texelFetch(g_tab, b, 0), f.x), f.y);
-}
-'''
-assert INC.count('textureLod(g_tab, uv, 0.0)') == 1
-INC = INC.replace('textureLod(g_tab, uv, 0.0)', 'hw8_tab(uv)')
-i = INC.index('vec2 geo_G(')
-INC = INC[:i] + HW8 + INC[i:]
-# the rays geo_see's search tries, counted
-INC = INC.replace('const int GEO_ITERS', 'int g_rays = 0;\nconst int GEO_ITERS', 1)
-assert INC.count('if (i >= GEO_ITERS + nbad) break;') == 1
-INC = INC.replace('if (i >= GEO_ITERS + nbad) break;', 'if (i >= GEO_ITERS + nbad) break;\n\t\t\t\tg_rays = i + 1;')
-NB, NV = 256, 64            # WormholeSpace.SWEEP_NB, SWEEP_NV
+def godot_literals(src):
+    return TOKEN.sub(lambda m: godot_number(m[0]) if m['number'] else m[0], src)
+
+
+NB, NV = APP['sweep_nb'], APP['sweep_nv']
 PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
             'long, h = 41': (3.0, 41.0, 1.0)}
 LIFT = app_lift()           # the floor at z = -LIFT (every profile's zone, radius Rout = 4 m, above it)
@@ -138,12 +114,6 @@ SWEEP_ABS, SWEEP_REL = 5e-5, 1e-5
 DIRECTION = 5e-4
 LENGTH_REL = 1e-2
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
-# metres of way beyond which the floor is its universe's horizon colour to within half a step of 8
-# bits (look.gdshaderinc's look_ground: the haze 1 - exp(-way / LOOK_HAZE)), so where a ray meets it
-# there doesn't show: a ray grazing it a kilometre off meets it metres further for a direction off
-# by a hundredth of a pixel
-LOOK_HAZE = float(re.search(r'const float LOOK_HAZE = ([\d.]+);', open(os.path.join(SHADERS, 'look.gdshaderinc')).read()).group(1))
-FLOOR_SEEN = LOOK_HAZE * np.log(2 * 255)
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
 EYE_POS, EYE_AXES = 2e-5, 3e-4
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
@@ -154,14 +124,14 @@ PATH_DIRECTION = 1e-4        # radians: a body's table (a tenth of the headset's
 # goes as (1 - n . ray)^3, 3/4 of a step of the ray at most, 2/255 of the colour at this)
 PATH_ARRIVE = 1e-2
 # a body's table's nodes (zone.gdshaderinc) and the images drawn of a body in the zone (renderer.gd)
-ZONE_PL, ZONE_PQ = (int(re.search(r'const int %s = (\d+);' % k, open(os.path.join(SHADERS, 'zone.gdshaderinc')).read()).group(1))
-                    for k in ('ZONE_PL', 'ZONE_PQ'))
-ZONE_IMAGES = int(re.search(r'^const ZONE_IMAGES := (\d+)', open(os.path.join(HERE, '..', 'godot', 'renderer.gd')).read(), re.M).group(1))
-TAIL_STRIPS = int(re.search(r'^const int TAIL_STRIPS = (\d+);', open(os.path.join(SHADERS, 'zone_tail.gdshaderinc')).read(), re.M).group(1))
+ZONE_PL, ZONE_PQ = LAYOUT['ZONE_PL'], LAYOUT['ZONE_PQ']
+ZONE_IMAGES = APP['zone_images']
+TAIL_STRIPS = LAYOUT['TAIL_STRIPS']
 
-SRC = '''#version 430
+HEADER = '''#version 430
 layout(local_size_x=64) in;
 uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
+uniform float g_beta;
 uniform sampler2DArray g_paths;     // a body's table (mode 12), slot 0, one eye
 uniform float head_l; uniform vec3 head_n; uniform vec4 head_f[3]; uniform vec3 head_pos;
 uniform vec3 vb0; uniform vec3 vb1; uniform vec3 vb2;
@@ -170,18 +140,25 @@ layout(std430, binding=1) buffer Out { vec4 outp[]; };
 uniform int mode;
 uniform int in_per;         // vec4s in and out per case
 uniform int out_per;
-''' + INC + '''
+'''
+
+KERNEL = '''
 void main() {
 	int i = int(gl_GlobalInvocationID.x);
 	int I = in_per * i, O = out_per * i;
 	vec4 a = inp[I], c = inp[I + 1];
 	if (mode == 0) {            // a = (b, |l|, b - rho0, r - b): (psi, len) from the origin
-		outp[O] = vec4(geo_from_origin(a.x, geo_sigma(a.z), a.y, a.w), 0.0, 0.0);
-	} else if (mode == 2) {     // a = (eye l, n), c = (point l, n): (direction's radial, tangential, len, fell)
+		vec2 sweep = geo_from_origin(a.x, geo_sigma(a.z), a.y, a.w);
+		outp[O] = vec4(sweep, ref_samples, 0.0);
+	} else if (mode == 1) {     // Read constants from the compiled shader, including constant expressions.
+		outp[O] = vec4(GEO_XN, ZONE_PL, ZONE_PQ, TAIL_STRIPS);
+		outp[O + 1] = vec4(LOOK_HAZE, ZC_PUSH, ZC_ITEMS, ZC_PARTS);
+		outp[O + 2] = vec4(sin (a.x), cos /* built-in */ (a.y), GEO_ITERS, GEO_SPARE);
+	} else if (mode == 2) {     // a = (eye l, n), c = (point l, n): direction, search as in mode 6
 		float len, fell; vec4 arr;
-		g_rays = 0;
 		vec4 d = geo_see(a.x, a.yzw, c.x, c.yzw, len, arr, fell);
-		outp[O] = vec4(d.x, length(d.yzw), len, fell + 2.0 * float(g_rays));
+		outp[O] = vec4(d.x, length(d.yzw), len, 0.0);
+		outp[O + 1] = vec4(0.0, fell, ref_rays, ref_injected);
 	} else if (mode == 3) {     // a = the eye's place in the room: (l, n), then ex, ey, ez
 		mat4 iv = mat4(vec4(vb0, 0.0), vec4(vb1, 0.0), vec4(vb2, 0.0), vec4(a.xyz, 1.0));
 		float el; vec3 en; vec4 ex, ey, ez;
@@ -229,10 +206,9 @@ void main() {
 	} else if (mode == 6) {     // a = (eye l, n), c = (point l, n), (t, alpha), (image): the direction, (len, fell)
 		vec4 e = inp[I + 2];
 		float len, fell; vec4 arr;
-		g_rays = 0;
 		vec4 d = geo_see_image(a.x, a.yzw, c.x, c.yzw, e.xyz, e.w, int(inp[I + 3].x), len, arr, fell);
 		outp[O] = d;
-		outp[O + 1] = vec4(len, fell + 2.0 * float(g_rays), 0.0, 0.0);
+		outp[O + 1] = vec4(len, fell, ref_rays, ref_injected);
 	} else if (mode == 11) {    // a = (eye l, n), c = a table's frame, (node i, k): the node
 		vec2 at = zone_path_at(c, int(inp[I + 2].x), int(inp[I + 2].y));
 		outp[O] = zone_path_node(a.x, a.yzw, at.x, at.y);
@@ -364,7 +340,7 @@ void main() {
 		bool kill;
 		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
 		outp[O] = vec4(float(j), f, float(kill), 0.0);
-	} else {                    // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
+	} else if (mode == 4) {     // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
 		vec4 N = geo_normal(a);
 		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
 		if (length(e1) < 0.5) e1 = vec4(0.0, 1.0, 0.0, 0.0) - N.y * N;
@@ -383,36 +359,60 @@ void main() {
 }'''
 
 
-# geo_see with a quarter of its search's rays made NaN (as a GPU's arithmetic might at some edge): it
-# must still find the ray
-NAN_SRC = SRC.replace('uniform int mode;', '''uniform int mode;
-uint g_h = 0u;
-uint g_hash(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }''', 1).replace(
-    '\t\t\t\tfloat val = s.x - delta;\n',
-    '\t\t\t\tif (g_hash(g_h * 16u + uint(i)) % 4u == 0u) s = vec2(uintBitsToFloat(0x7fc00000u));\n'
-    '\t\t\t\tfloat val = s.x - delta;\n', 1).replace(
-    '\tint i = int(gl_GlobalInvocationID.x);', '\tint i = int(gl_GlobalInvocationID.x);\n\tg_h = uint(i);', 1)
-assert NAN_SRC.count('0x7fc00000u') == 1 and NAN_SRC.count('g_h = uint(i);') == 1
+def shader_source(*, faults=False, shaders=SHADERS):
+    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail')
+    geometry = '\n'.join((shaders / f'{name}.gdshaderinc').read_text() for name in files)
+    diagnostic = Path(__file__).with_name('diagnostics.glsl').read_text()
+    return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), KERNEL))
 
 
 class Gpu:
-    def __init__(self, ctx, S, src=SRC):
+    def __init__(self, ctx, S, *, faults=False, shaders=SHADERS):
         self.ctx = ctx
-        self.prog = ctx.compute_shader(src)
-        tab = S.build_table(NB, NV, 4)
-        self.tex = ctx.texture((NB, NV), 2, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
-        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
-        self.tex.repeat_x = self.tex.repeat_y = False
-        p = self.prog
+        p = self.prog = ctx.compute_shader(shader_source(faults=faults, shaders=shaders))
         p['g_tab'] = 0
         p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
         p['g_prof'] = (S.rho0, S.R, S.Lc, S.L)
         p['g_prof2'] = (S.Rout, S.u0, S.rmin, S.th0)
-        p['g_tabx'] = (S.t0, 1 / (S.t1 - S.t0), NB, NV)
         p['g_lift'] = LIFT
+        self._probe(S)
+        tab = S.build_table(NB, NV, 4)
+        self.tex = ctx.texture((NB, NV), 2, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
+        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self.tex.repeat_x = self.tex.repeat_y = False
+        p['g_tabx'] = (S.t0, 1 / (S.t1 - S.t0), NB, NV)
+
+    def _probe(self, S):
+        # A radial ray has zero analytic turn. A 2x2 ramp makes its turn exactly x + 2y,
+        # with x three quarters and y one quarter of a step past a 1/256 grid line.
+        # This checks the actual sample in the integrator, including rounding up AND down.
+        x, y = 0.25 + 0.75 / 256, 0.5 + 0.25 / 256
+        l = S.l_of_u(S.u0 + (0.5 - S.u0) * y**2)
+        self.prog['g_tabx'] = (S.t_of_b(0) - x, 1, 2, 2)
+        self.tex = self.ctx.texture((2, 2), 2, dtype='f4', data=np.array([0, 0, 1, 0, 2, 0, 3, 0], 'f4'))
+        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        turn, _, samples, _ = self.run(0, [[0, l, -S.rho0, S.r(l), 0, 0, 0, 0]])[0]
+        if not samples or turn != 1.25 + 1 / 256:
+            raise RuntimeError(f'1/256 table filter inactive: {samples} samples, radial sweep {turn}, expected {1.25 + 1 / 256}')
+        # For Turnip, 1e-8 rad disappears on adding 1/2, and 2^26 / (2 pi)
+        # has no fractional bits left, so the two reduced angles are 0 and -pi.
+        dims, limits, trig = self.run(1, [[1e-8, 2**26, 0, 0, 0, 0, 0, 0]], out_per=3)
+        self.tex.release()
+        if not np.array_equal(trig[:2], [0, -1]):
+            raise RuntimeError(f'Turnip sin/cos reduction inactive: got {trig[:2]}, expected [0, -1]')
+        compiled = dict(zip(('GEO_XN', 'ZONE_PL', 'ZONE_PQ', 'TAIL_STRIPS'), dims.tolist()))
+        if compiled != LAYOUT:
+            raise RuntimeError(f'compiled layout {compiled} differs from inputs.json {LAYOUT}; run python3 ref/inputs.py')
+        # Where haze leaves less than half an 8-bit step of the floor's colour, its position is invisible.
+        self.floor_seen = float(limits[0]) * np.log(2 * 255)
+        self.zc_push = float(limits[1])
+        self.zc_items, self.zc_parts = map(int, limits[2:])
+        self.iters, self.spare = map(int, trig[2:])
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
         """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
+        if mode not in range(19):
+            raise ValueError(f'unknown GPU mode {mode!r}')
         if paths is not None:
             self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
             self.paths.filter = (moderngl.NEAREST, moderngl.NEAREST)
@@ -515,8 +515,33 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
     return fails
 
 
-def profile_checks(name, S, gpu, gpu_nan, rng):
-    fails = 0
+def search_trials(gpu, trials, clean=None):
+    """Compare the counts and the solver's own 'fell' to the expected injections,
+    including early exits, retries and paths with no search."""
+    fell, rays, injected = trials.T
+    if not (np.isfinite(trials).all() and (rays >= 0).all() and (rays > 0).any()
+            and (rays <= gpu.iters + gpu.spare).all() and np.isin(fell, (0, 0.5, 1)).all()):
+        raise RuntimeError('missing or invalid ray search counter')
+    if clean is None:
+        if injected.any():
+            raise RuntimeError('unexpected NaN injection in the clean shader')
+    else:
+        # PCG hash in diagnostics.glsl, computed here for the attempted rays only.
+        i = np.arange(gpu.iters + gpu.spare, dtype=np.uint32)
+        v = 16 * np.arange(len(rays), dtype=np.uint32)[:, None] + i
+        s = v * 747796405 + 2891336453
+        w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+        expected = (((w >> 22) ^ w) % 4 == 0) & (i < rays[:, None])
+        if not np.array_equal(clean > 0, rays > 0):
+            raise RuntimeError('NaN injection changed which points entered the search')
+        if (not injected.any() or not np.array_equal(injected, expected.sum(axis=1))
+                or not np.array_equal(fell > 0, injected > 0)):
+            raise RuntimeError('the solver did not report the expected NaN injections')
+        print(f'    NaN injection: {int(injected.sum())} of {int(rays.sum())} trials, {(fell > 0).sum()} searches affected')
+    return rays, fell
+
+
+def sweep_check(name, S, gpu, rng):
     # sweep and length from the origin; b as float32 has it, b - rho0 and r - b as the shaders
     # carry them, exact (geo_dr, geo_sigma); any number of turns
     rows, ref = [], []
@@ -531,8 +556,12 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     o = gpu.run(0, rows)[:, :2]; ref = np.array(ref)
     err = np.abs(o[:, 0] - ref[:, 0]) / (SWEEP_ABS + SWEEP_REL * np.abs(ref[:, 0]))
     lerr = np.abs(o[:, 1] - ref[:, 1]) / (1e-3 + LENGTH_REL * ref[:, 1])
-    fails += not check(f'{name}: sweep from the origin', err.max() <= 1 and lerr.max() <= 1,
-                       f'worst {err.max():.2f} of the limit, length {lerr.max():.2f} (1500 rays, turns up to {ref[:, 0].max():.0f} rad)')
+    return int(not check(f'{name}: sweep from the origin', err.max() <= 1 and lerr.max() <= 1,
+                         f'worst {err.max():.2f} of the limit, length {lerr.max():.2f} (1500 rays, turns up to {ref[:, 0].max():.0f} rad)'))
+
+
+def profile_checks(name, S, gpu, gpu_nan, rng):
+    fails = sweep_check(name, S, gpu, rng)
     # which way the eye sees a point, the first image
     rows, cases = [], []
     places = eye_places(S)
@@ -546,20 +575,23 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
             continue
         en, t = frame(rng)
         rows.append([el, *en, lp, *(np.cos(phi) * en + np.sin(phi) * t)]); cases.append((el, alpha, s, phi))
-    o = gpu.run(2, rows)
+    result = gpu.run(2, rows, out_per=2)
+    o = result[0::2]
     derr, lerr = [], []
     for (el, alpha, s, phi), g in zip(cases, o):
         derr.append(abs(np.arctan2(g[1], g[0] * (1 if el >= 0 else -1)) - alpha))
         lerr.append(abs(g[2] - s) / (1e-3 + LENGTH_REL * s))
-    rays = np.floor(o[:, 3] / 2)
-    fell = int((o[:, 3] - 2 * rays > 0.0).sum())
+    rays, bad = search_trials(gpu, result[1::2, 1:])
+    fell = np.count_nonzero(bad)
     searched = rays[rays > 0]
     fails += not check(f'{name}: which way the eye sees a point (geo_see)', max(derr) <= DIRECTION and max(lerr) <= 1 and fell == 0,
                        f'direction off by {max(derr):.1e} rad at most (median {np.median(derr):.0e}), length {max(lerr):.2f} of the limit, {fell} with a ray not finite (1200 points; '
                        f'{len(searched)} searched, in {searched.mean():.1f} rays on average, {int(searched.max())} at most)')
-    o = gpu_nan.run(2, rows)
+    result = gpu_nan.run(2, rows, out_per=2)
+    o = result[0::2]
     derr = np.array([abs(np.arctan2(g[1], g[0] * (1 if el >= 0 else -1)) - alpha) for (el, alpha, s, phi), g in zip(cases, o)])
-    stand_in = int((o[:, 3] - 2 * np.floor(o[:, 3] / 2) > 0.75).sum())
+    _, bad = search_trials(gpu_nan, result[1::2, 1:], rays)
+    stand_in = np.count_nonzero(bad == 1)
     nan = int((~np.isfinite(o[:, :3]).all(1)).sum())
     fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
                        f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
@@ -700,9 +732,8 @@ def image_checks(name, S, gpu, gpu_nan, rng):
     js = np.array([c[2] for c in cases])
     derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
     lerr = np.array([abs(g[0] - s) / (1e-3 + LENGTH_REL * s) for (D, s, j), g in zip(cases, o[1::2])])
-    f = o[1::2, 1]
-    rays = np.floor(f / 2)
-    fell = int((f - 2 * rays > 0.0).sum())
+    rays, bad = search_trials(gpu, o[1::2, 1:])
+    fell = np.count_nonzero(bad)
     searched = rays[rays > 0]
     enough = name != 'the app' or (js >= IMAGE_J).sum() >= 20
     worst = int(np.argmax(derr))
@@ -716,8 +747,8 @@ def image_checks(name, S, gpu, gpu_nan, rng):
               f'GPU direction {tuple(g[0])}, length {g[1][0]!r}; the shot ray\'s {tuple(D)}, {s!r} ({derr[k]:.1e} rad off, length {lerr[k]:.2f} of the limit)')
     o = gpu_nan.run(6, rows, in_per=4, out_per=2)
     derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
-    f = o[1::2, 1]
-    stand_in = int((f - 2 * np.floor(f / 2) > 0.75).sum())
+    _, bad = search_trials(gpu_nan, o[1::2, 1:], rays)
+    stand_in = np.count_nonzero(bad == 1)
     nan = int((~(np.isfinite(o[0::2]).all(1) & np.isfinite(o[1::2, 0]))).sum())
     fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
                        f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
@@ -868,10 +899,10 @@ def floor_of(pos, dir_, way):
     return pos[:2] + t * dir_[:2], way + t
 
 
-def compare(ref, g):
+def compare(ref, g, floor_seen):
     """The GPU's way out g = (hit, sheet, way, floor's way), pos, dir, floor's xy against the reference's
     ((hit, sheet), psi, way, pos, dir): (same universe, pos's angle, dir's angle, way's share of the
-    limit, floor: None if both see the sky or the floor beyond FLOOR_SEEN, its share of the limit if
+    limit, floor: None if both see the sky or the floor beyond floor_seen, its share of the limit if
     both the floor, 'horizon' for floor and sky crossed as near the horizon as the GPU's direction is
     off, else 'flip'))."""
     key, psi, way, pos, dir_ = ref
@@ -881,7 +912,7 @@ def compare(ref, g):
     fr = floor_of(pos, dir_, way)
     if (fr is None) != (g[0][3] < 0):
         fl = 'horizon' if abs(dir_[2]) <= da + 1e-7 else 'flip'
-    elif fr is None or (fr[1] > FLOOR_SEEN and g[0][3] > FLOOR_SEEN):
+    elif fr is None or (fr[1] > floor_seen and g[0][3] > floor_seen):
         fl = None
     else:
         fl = float(np.linalg.norm(g[3][:2] - fr[0]) / (FLOOR_ABS + FLOOR_REL * fr[1]))
@@ -901,7 +932,7 @@ def passes(c):
     return exit_ok(c) and floor_ok(c)
 
 
-def backward(X, g):
+def backward(X, g, floor_seen):
     """An ill-posed ray: the launch within ALPHA_TOL whose way out is the GPU's (its universe, then
     its turn: the GPU's exit point's angle in the plane plus whole turns, bisected on each stretch of
     launches into that universe, where the turn is monotonic; the whole turns picked by the way when
@@ -964,7 +995,7 @@ def backward(X, g):
                 d = optimize.brentq(lambda d: X.at(d)[1] - target, d0, d1, xtol=1e-18, rtol=1e-15)
             else:
                 d = d0 if abs(p0 - target) < abs(p1 - target) else d1
-            c = compare(X.at(d), g)
+            c = compare(X.at(d), g, floor_seen)
             if passes(c) and (best is None or abs(d) < best[0]):
                 best = (abs(d), c)
     return best
@@ -1002,16 +1033,16 @@ def exit_checks(name, S, gpu, rng, table=False):
         lim_w = 1e-3 + LENGTH_REL * ref[2]
         around = [X.at(d) for d in (-ALPHA_TOL, ALPHA_TOL)]
         if all(a[0] == ref[0] and abs(a[1] - ref[1]) <= 0.5 * DIRECTION and abs(a[2] - ref[2]) <= 0.5 * lim_w for a in around):
-            c = compare(ref, g)
+            c = compare(ref, g, gpu.floor_seen)
             if exit_ok(c):
                 worst['pa'] = max(worst['pa'], c[1]); worst['da'] = max(worst['da'], c[2]); worst['werr'] = max(worst['werr'], c[3])
             else:
                 wrong.append((k, row, g, ref, c))
         else:
             ill += 1
-            bw = backward(X, g)
+            bw = backward(X, g, gpu.floor_seen)
             if bw is None:
-                wrong.append((k, row, g, ref, compare(ref, g)))
+                wrong.append((k, row, g, ref, compare(ref, g, gpu.floor_seen)))
                 continue
             worst['back'] = max(worst['back'], bw[0])
             c = bw[1]
@@ -1032,7 +1063,7 @@ def exit_checks(name, S, gpu, rng, table=False):
               f'reference {ref[0]}, psi {ref[1]:.6f}, way {ref[2]:.6f}, pos {tuple(np.round(ref[3], 6))}, dir {tuple(np.round(ref[4], 6))}; '
               f'(same universe, pos, dir, way, floor) {c}')
     fails += not check(f'{name}: where the way out {"by the table " if table else ""}meets the floor', not wrong and not wrong_floor,
-                       f'{worst["fl"]:.2f} of the limit at most ({floors} rays onto the floor within {FLOOR_SEEN:.0f} m, where it shows; {len(wrong_floor)} wrong; '
+                       f'{worst["fl"]:.2f} of the limit at most ({floors} rays onto the floor within {gpu.floor_seen:.0f} m, where it shows; {len(wrong_floor)} wrong; '
                        f'{horizon} floor for sky or back within the direction\'s error of the horizon)')
     return fails
 
@@ -1177,7 +1208,6 @@ def zone_checks(name, S, gpu, rng):
 
 MESHES = ((64, 48), (64, 12))   # the zone bodies' meshes: Renderer's ZONE_AZIMUTHS, ZONE_ROUND, ZONE_ROUND_COARSE
 ON_FACE = 2e-4                  # a share of a cube's half size: a vertex this near a face's plane is on it
-ZC_PUSH = float(re.search(r'const float ZC_PUSH = ([\d.e-]+);', open(os.path.join(SHADERS, 'zone_cube.gdshaderinc')).read()).group(1))
 COVER = 400                     # points at random on each face of a cube that its mesh must cover
 # issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
 # log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
@@ -1346,8 +1376,7 @@ def near_axis_cube(S, rng):
 
 def cube_rows(gpu):
     """Build the rows in order. Check the shader's inverse lookup, including skipped parts and gaps."""
-    capacity = int(re.search(r'const int ZC_ITEMS = (\d+);', INC).group(1))
-    parts = int(re.search(r'const int ZC_PARTS = (\d+);', INC).group(1))
+    capacity, parts = gpu.zc_items, gpu.zc_parts
     inputs, want = [], []
     for k in range(parts + 1):
         for counts in product(range(2, capacity + 1), repeat=k):
@@ -1462,7 +1491,7 @@ def zone_mesh_checks(name, S, gpu, rng):
             else:
                 metrics = [('surface m', CHORD), ('off-surface vertices', 0), ('outside half-surface', 0),
                            ('triangles across edges', 0), ('uncovered points', 0), ('NaN nodes', 0),
-                           ('wrong knot marks', 0), ('axis shift m', 1.1 * ZC_PUSH)]
+                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push)]
                 if crease.matches(S):
                     known = crease.CUBES.get((cols, rws), {})
                 if missing:
@@ -1951,17 +1980,17 @@ def rk4_eye(S, l, n, T, dist, A):
 def numbers_check():
     """Every number of the shaders the same float32 as Godot writes it into GLSL."""
     changed, count, files = [], 0, 0
-    for f in sorted(os.listdir(SHADERS)):
-        if not f.endswith(('.gdshader', '.gdshaderinc')):
+    for path in sorted(SHADERS.iterdir()):
+        if path.suffix not in ('.gdshader', '.gdshaderinc'):
             continue
         files += 1
-        src = open(os.path.join(SHADERS, f)).read()
-        src = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), src, flags=re.S)
-        for n, line in enumerate(src.split('\n'), 1):
-            for m in NUMBER.finditer(line.split('//')[0]):
+        src = path.read_text()
+        for m in TOKEN.finditer(src):
+            if m['number']:
                 count += 1
-                if np.float32(float(m.group(1))) != np.float32(float(godot_number(m.group(1)))):
-                    changed.append(f'{f}:{n} {m.group(1)} -> {godot_number(m.group(1))}')
+                if np.float32(float(m[0])) != np.float32(float(godot_number(m[0]))):
+                    n = 1 + src.count('\n', 0, m.start())
+                    changed.append(f'{path.name}:{n} {m[0]} -> {godot_number(m[0])}')
     return int(not check('the shaders\' numbers as Godot writes them', not changed,
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
@@ -1972,19 +2001,26 @@ PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths
           ('profile', 'profile'), ('images', 'images'), ('eye', 'eye'))
 
 
+class UsageError(ValueError):
+    """A bad command line. Let numerical ValueErrors keep their traceback."""
+
+
 def piece_checks(index, piece):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
     of its own (seeded by the throat and the piece)."""
+    if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
+        raise UsageError(f'no profile {index} for {piece}')
+    if piece not in {p for _, p in PIECES}:
+        raise UsageError(f'unknown GPU piece {piece!r}')
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     rng = np.random.default_rng([index, [p for _, p in PIECES].index(piece)])
     name, prof = list(PROFILES.items())[index]
     S = Space(*prof)
-    S.t0, S.t1 = S.t_of_b(0.0), S.t_of_b(S.Rout)
     gpu = Gpu(ctx, S)
     if piece == 'profile':
-        return profile_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng) + flat_checks(name, S, gpu, rng)
+        return profile_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng) + flat_checks(name, S, gpu, rng)
     if piece == 'images':
-        return image_checks(name, S, gpu, Gpu(ctx, S, NAN_SRC), rng)
+        return image_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng)
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'exit':
@@ -1997,7 +2033,22 @@ def piece_checks(index, piece):
         return zone_mesh_checks(name, S, gpu, rng)
     if piece == 'tail':
         return tail_checks(name, S, gpu, rng)
-    return eye_checks(S, gpu, rng)
+    if piece == 'eye':
+        return eye_checks(S, gpu, rng)
+    raise ValueError(f'unimplemented GPU piece {piece!r}')
+
+
+def selected(args):
+    """Run only named checks, or exclude names prefixed with a minus."""
+    for arg in args:
+        if arg.removeprefix('-') not in CHECKS:
+            raise UsageError(f'unknown GPU check {arg!r}. Choose from {", ".join(CHECKS)}')
+    include = {arg for arg in args if not arg.startswith('-')}
+    exclude = {arg[1:] for arg in args if arg.startswith('-')}
+    asked = (include or set(CHECKS)) - exclude
+    if not asked:
+        raise UsageError('no GPU checks selected')
+    return asked
 
 
 def main(checks=CHECKS):
@@ -2053,13 +2104,19 @@ def main(checks=CHECKS):
     return fails
 
 
-if __name__ == '__main__':
-    if sys.argv[1:2] == ['--piece']:
-        f = int(piece_checks(int(sys.argv[2]), sys.argv[3]))
+def cli(args):
+    if args[:1] == ['--piece']:
+        if len(args) != 3 or not args[1].isdecimal():
+            raise UsageError('expected --piece PROFILE_INDEX PIECE')
+        f = int(piece_checks(int(args[1]), args[2]))
         print(f'FAILURES: {f}')
-        sys.exit(1 if f else 0)
-    # checks named, or all but those named with a '-' before
-    args = sys.argv[1:]
-    out = {a[1:] for a in args if a.startswith('-')}
-    asked = [a for a in args if not a.startswith('-')] or [c for c in CHECKS if c not in out]
-    sys.exit(1 if main(asked) else 0)
+        return f
+    return main(selected(args))
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(1 if cli(sys.argv[1:]) else 0)
+    except UsageError as e:
+        print(f'test_gpu.py: {e}', file=sys.stderr)
+        sys.exit(2)

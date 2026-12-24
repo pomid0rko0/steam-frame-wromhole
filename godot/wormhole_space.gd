@@ -681,8 +681,8 @@ func chart_position(l: float, n: Vector3) -> Vector3:
 ## evenly from the fillet's start (or the turning point) to its end. Cumulative Gauss-Legendre,
 ## four points (_GAUSS_X) per span; the last row (v = 1) is the whole fillet's. ref/geo.py builds
 ## it the same way. {image (RGF), axes: the shader's g_tabx}.
-const SWEEP_NB := 256
-const SWEEP_NV := 64
+const SWEEP_NB := int(preload("res://inputs.json").data.sweep_nb)
+const SWEEP_NV := int(preload("res://inputs.json").data.sweep_nv)
 const _GAUSS_X := [-0.8611363115940526, -0.33998104358485626, 0.33998104358485626, 0.8611363115940526]
 const _GAUSS_W := [0.34785484513745385, 0.6521451548625461, 0.6521451548625461, 0.34785484513745385]
 

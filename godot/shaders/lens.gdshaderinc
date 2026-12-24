@@ -18,6 +18,14 @@
 
 #define LENS_MAX 40
 
+// Only tests/floor_paths.gd overrides these decisions for compiler statistics.
+#ifndef LENS_FLOOR
+#define LENS_FLOOR(test) (test)
+#endif
+#ifndef LENS_BODY
+#define LENS_BODY(test) (test)
+#endif
+
 // what a ray meets: kind 0 the sky, 1 the floor, 2 a body
 struct LensSeen {
 	int kind;
@@ -117,7 +125,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	s.box = vec3(0.0);
 	float lift = g_lift;
 	float tmax = 1e30;
-	if (dir.z < 0.0) {
+	if (LENS_FLOOR(dir.z < 0.0)) {
 		tmax = (-lift - pos.z) / dir.z;
 		s.kind = 1;
 	}
@@ -162,7 +170,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 				if (kind == 0) t = lens_sphere(pos, dir, r0.xyz, r1.w, tmax);
 				else if (kind == 3) t = lens_cylinder(pos, dir, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
 				else t = lens_box(pos, dir, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
-				if (t < tmax) {
+				if (LENS_BODY(t < tmax)) {
 					tmax = t;
 					hit = i;
 				}

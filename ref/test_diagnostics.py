@@ -1,0 +1,125 @@
+"""Exercise the compiled shader paths, including ordinary shaders without the diagnostic preamble."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import in_box  # noqa: F401
+import moderngl
+import numpy as np
+from geo import Space
+from inputs import GODOT, LAYOUT
+from test_gpu import HEADER, SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check
+
+
+class DiagnosticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = moderngl.create_standalone_context(backend='egl', require=430)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ctx.release()
+
+    def test_numeric_tokens(self):
+        comments = '// /* 1e-20\n/* 1e-20 */\n#include "res://v1.2/1e-20"\n'
+        self.assertEqual(godot_literals(comments + 'vec2(.5, 1E-20)'), comments + 'vec2(0.5, 0.0)')
+
+    def test_unknown_modes_and_empty_selections(self):
+        for args in (['missing'], ['-missing'], ['profile', 'missing'], ['eye', '-eye'],
+                     ['--piece', '0', 'missing'], ['--piece', '0', 'eye', 'extra']):
+            with self.subTest(args=args), self.assertRaises(UsageError):
+                cli(args)
+
+    def test_stale_compiled_layout(self):
+        with patch.dict(LAYOUT, GEO_XN=LAYOUT['GEO_XN'] + 1), self.assertRaisesRegex(RuntimeError, 'compiled layout'):
+            Gpu(self.ctx, Space())
+
+    def test_missing_counter_and_no_op_faults(self):
+        gpu = Gpu(self.ctx, Space())
+        with self.assertRaisesRegex(ValueError, 'unknown GPU mode'):
+            gpu.run(19, [])
+        with self.assertRaisesRegex(RuntimeError, 'counter'):
+            search_trials(gpu, np.zeros((16, 3)))
+        with self.assertRaisesRegex(RuntimeError, 'NaN'):
+            search_trials(gpu, np.tile([0, 4, 0], (16, 1)), np.full(16, 4))
+
+    def test_reformat_and_wrong_logarithm(self):
+        def measure(shaders):
+            s = Space()
+            gpu = Gpu(self.ctx, s, shaders=shaders)
+            output = StringIO()
+            with redirect_stdout(output):
+                failed = sweep_check('app', s, gpu, np.random.default_rng(42))
+            return failed, output.getvalue()
+
+        with tempfile.TemporaryDirectory() as directory:
+            shaders = Path(directory)
+            for path in SHADERS.glob('*.gdshaderinc'):
+                # Break all the old statement/call spellings, keeping macro declarations valid.
+                lines = path.read_text().splitlines(keepends=True)
+                spaces = str.maketrans({'(': ' ( ', ')': ' ) ', ',': ' , ', '\t': '  ', ';': ' ;'})
+                (shaders / path.name).write_text(''.join(
+                    line if line.lstrip().startswith('#') else line.translate(spaces) for line in lines))
+            baseline = measure(SHADERS)
+            self.assertEqual(baseline[0], 0, baseline[1])
+            self.assertEqual(measure(shaders), baseline)
+            geo = shaders / 'geo.gdshaderinc'
+            source = geo.read_text()
+            # The compiler accepts all three mutations. The probes must catch
+            # disabled emulation even on hardware that already rounds the weights.
+            for flag, error in [('REF_GEOMETRY', '1/256'), ('sin', 'Turnip'), ('cos', 'Turnip')]:
+                geo.write_text(f'#undef {flag}\n' + source)
+                with self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, error):
+                    Gpu(self.ctx, Space(), shaders=shaders)
+            # A calculation error must instead reach the independent reference.
+            geo.write_text('#define log log2\n' + source + '\n#undef log\n')
+            failed, output = measure(shaders)
+            self.assertEqual(failed, 1, output)
+            self.assertIn('FAIL app: sweep from the origin', output)
+
+    def floor(self, force):
+        prefix = '\n'.join(f'#define {k}(test) {str(v).lower()}' for k, v in force.items())
+        sources = [(SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look', 'lens')]
+        kernel = (Path(__file__).with_name('floor_probe.glsl')).read_text()
+        program = self.ctx.compute_shader('\n'.join((HEADER, prefix, '#define LENS_PLANE_CULL',
+            'vec4 lens_body[4], lens_cull[4]; vec2 lens_n;', *sources, kernel)))
+        # A fixed fixture, independent of changes to the initial scene.
+        for k, v in dict(g_prof=(3, 1, 4, 4 + np.pi/2), g_prof2=(4, 0, 3, 0),
+                         g_lift=5, g_tabx=(0, 1, 2, 2)).items():
+            if k in program:
+                program[k] = v
+        texture = self.ctx.texture((2, 2), 2, dtype='f4', data=bytes(32))
+        texture.use(0)
+        out = self.ctx.buffer(reserve=4 * 16)
+        out.bind_to_storage_buffer(1)
+        program.run()
+        return np.frombuffer(out.read(), 'f4').reshape(4, 4).T
+
+    def test_floor_paths(self):
+        paths = json.loads((GODOT / 'tests/floor_paths.json').read_text())
+        self.assertEqual(set(paths), {'straight_floor', 'straight_sky', 'flat_floor', 'flat_sky',
+                                      'flat_body', 'fillet_floor', 'cylinder_floor'})
+        enters, way, bare, body = self.floor({})
+        np.testing.assert_array_equal(enters, [1, 1, 1, 0])
+        np.testing.assert_array_equal(bare, [1, 0, 1, 0])
+        np.testing.assert_array_equal(body, [2, 0, 2, 0])
+        self.assertEqual(len(set(way)), 4)  # distinguish the three eye positions and the miss
+        for name, path in paths.items():
+            with self.subTest(path=name):
+                eye, target = name.split('_')
+                hit, distance, floor, sphere = self.floor(path['force'])
+                np.testing.assert_array_equal(hit, int(eye != 'straight'))
+                expected = dict(flat=way[0], fillet=way[1], cylinder=way[2], straight=0)
+                np.testing.assert_array_equal(distance[:3], expected[eye])
+                kind = int(target == 'floor')
+                np.testing.assert_array_equal(floor, bare if target == 'body' else kind)
+                with_body = [2, kind, 2, kind] if eye == 'straight' else (2 if target == 'body' else kind)
+                np.testing.assert_array_equal(sphere, with_body)
+
+
+if __name__ == '__main__':
+    unittest.main()

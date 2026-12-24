@@ -25,7 +25,9 @@ const CUBE_SPANS := 32               # a cube's spans at most: CUBE_SPANS' workg
 const PLAN_W := 5 * CUBE_SPANS      # texels for the spans' sections, two per column in the next pass
 const COL_W := 8                    # col_img's texels a column (zone_cube.gdshaderinc's ZC_ITEMS / 2)
 const CUBE_PASSES := ["cube_edges", "cube_spans", "cube_columns"]
-const TAIL_STRIPS := 8              # the tail's strips a side at most (zone_tail.gdshaderinc's TAIL_STRIPS)
+const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
+const PATH_N := Vector2i(int(LAYOUT.ZONE_PL), int(LAYOUT.ZONE_PQ))   # nodes along l and q
+const TAIL_STRIPS := int(LAYOUT.TAIL_STRIPS)     # the tail's strips a side at most before the band
 const TAIL_TEXELS := 5 + TAIL_STRIPS + 1   # cull_tex's texels after a body's images': the tail's view of it (IMAGES)
 
 var tex := Texture2DArrayRD.new()   # the nodes (zone_sections.gdshaderinc's out), for the zone's materials
@@ -47,8 +49,7 @@ var _ubo: RID                       # Params
 var _bodies: RID                    # Bodies
 var _tex: RID
 var _cull: RID                      # images, the tail, then the visible pieces per image, a layer per eye
-var _path: RID                      # (_path_n.y + 1) x slots * _path_n.x, a layer per eye
-var _path_n := Vector2i.ZERO        # a body's table's nodes along l and q (zone.gdshaderinc's ZONE_PL, ZONE_PQ)
+var _path: RID                      # (PATH_N.y + 1) x slots * PATH_N.x, a layer per eye
 var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _images := 0                    # images a body (Renderer.ZONE_IMAGES)
@@ -138,8 +139,8 @@ func setup(columns: int, fine_rows: int, coarse_rows: int, balls: int, cubes: in
 	var p := RDTextureFormat.new()
 	p.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	p.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	p.width = _path_n.y + 1
-	p.height = _slots * _path_n.x
+	p.width = PATH_N.y + 1
+	p.height = _slots * PATH_N.x
 	p.array_layers = 2
 	p.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_path = _rd.texture_create(p, RDTextureView.new())
@@ -291,10 +292,8 @@ func _build() -> void:
 	var cube: String = (load("res://shaders/zone_cube.gdshaderinc") as ShaderInclude).code
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/zone_sections.gdshaderinc") as ShaderInclude).code
-	body = body.replace("#include_geo_and_zone", geo + "\n" + zone + "\n" + cube + "\n" + tail)
-	for k in 2:
-		var m := RegEx.create_from_string("const int %s = (\\d+);" % ["ZONE_PL", "ZONE_PQ"][k]).search(zone)
-		_path_n[k] = int(m.get_string(1))
+	var layout: String = preload("res://shaders/layout.gdshaderinc").code
+	body = body.replace("#include_geo_and_zone", layout + "\n" + geo + "\n" + zone + "\n" + cube + "\n" + tail)
 	# Give LISTS the grouping the renderer uses, including the meshes with fewer columns.
 	var groups := PackedStringArray()
 	for k in LISTS:
@@ -514,7 +513,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_pass("cube_columns", cpc, int(ceil((_grid.x + 1.0) * COL_W / 64.0)), counts.y, views)
 		_pass("cube", cpc, columns, counts.y, views)
 	# the tables, as far as the images just found drawn need them
-	_pass("paths", ipc, int(ceil(_path_n.x * _path_n.y / 64.0)), counts.x + counts.y, views)
+	_pass("paths", ipc, ceili(PATH_N.x * PATH_N.y / 64.0), counts.x + counts.y, views)
 	# each image's mesh by its size, the meshes' lists and instance counts
 	_pass("sizes", ipc, _images, counts.x + counts.y, views)
 	if counts.y > 0:

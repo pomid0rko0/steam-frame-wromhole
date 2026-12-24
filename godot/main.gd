@@ -4,11 +4,12 @@ extends Node3D
 
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
 # Resetting the menu row restores the cylinder length LENGTH.
-const THROAT_RADIUS := 3.0
-const HALF_LENGTH := 5.0
-const FILLET := 1.0
+const INPUTS := preload("res://inputs.json")
+const THROAT_RADIUS: float = INPUTS.data.throat_radius_m
+const HALF_LENGTH: float = INPUTS.data.half_length_m
+const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
-const LIFT := 5.0                   # m from the floor to the centre. Keep the floor outside the zone.
+const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre. Keep the floor outside the zone.
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger

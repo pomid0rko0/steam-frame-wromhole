@@ -10,6 +10,7 @@ extends CompositorEffect
 const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.123, 0.255]]
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
+const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture
 const TS_BEGIN := "foveation begin"
@@ -50,8 +51,7 @@ var _sets := {}
 var _ubo: RID
 var _eyes: RID
 var _tex: RID                       # the colours, rgba16f, a layer per eye
-var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): _xt_n x 4, rgba32f
-var _xt_n := 0                      # texels a row: geo.gdshaderinc's GEO_XN
+var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 4, rgba32f
 var _warp: RID                      # a row per eye: (g, c), (r0, m, the texels across, down), (the picture's pixels across, down)
 var _sampler: RID
 var _tab: RID                       # the sweep table's RD texture
@@ -215,8 +215,7 @@ func _build() -> void:
 	var zone: String = (load("res://shaders/zone.gdshaderinc") as ShaderInclude).code
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
-	var n := RegEx.create_from_string("const int GEO_XN = (\\d+);").search(geo)
-	_xt_n = int(n.get_string(1))
+	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
@@ -226,7 +225,7 @@ func _build() -> void:
 		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
 	for kind: String in defs:
 		var src := RDShaderSource.new()
-		var inc := geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
+		var inc := layout + "\n" + geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
 		if count_copies and kind.begins_with("tail"):
 			defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
 		src.source_compute = "#version 450\n" + defs[kind] + body.replace("#include_geo_and_look", inc)
@@ -246,7 +245,7 @@ func _build() -> void:
 	_eyes = _rd.storage_buffer_create(192)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	x.width = _xt_n
+	x.width = XT_N
 	x.height = 4
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
@@ -375,7 +374,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_add_barrier(cl)
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["table"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("table"), 0)
-	_rd.compute_list_dispatch(cl, ceili(_xt_n / 64.0), 2 * views, 1)
+	_rd.compute_list_dispatch(cl, ceili(XT_N / 64.0), 2 * views, 1)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()

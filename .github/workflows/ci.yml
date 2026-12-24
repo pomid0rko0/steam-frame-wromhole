@@ -222,11 +222,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths --fov; do
             echo "### tools/adreno_stats.sh $a"
             echo '```'
-            tools/adreno_stats.sh $a
+            tools/adreno_stats.sh $a || exit 1
             echo '```'
           done | tee -a "$GITHUB_STEP_SUMMARY"
       - id: stereo
@@ -281,6 +282,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 ref/test_crease.py
+      - run: python3 ref/test_diagnostics.py
       - run: python3 ref/test_gpu.py -zone -tail
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py

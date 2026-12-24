@@ -27,7 +27,6 @@ const float TAIL_EPS = 1.2e-7;    // float32's unit in the last place over the n
 const float TAIL_REACH = 1.02;    // a ball's bounding ball over its radius (tail_body)
 const int TAIL_OVER = 4;          // looks into a step that may have gone over a cube (tail_enter)
 const float TAIL_AHEAD = 2e-5;    // rad: a ball's Newton starts this far before its parabola's root (tail_ball_enter)
-const int TAIL_STRIPS = 8;        // strips a side at most before the band (tail_strip; ZoneSections.TAIL_STRIPS)
 const float TAIL_SEGMENTS = 32.0; // quads across a sector of the view (Renderer.TAIL_SEGMENTS: zone_tail.gdshader)
 
 struct TailRay {

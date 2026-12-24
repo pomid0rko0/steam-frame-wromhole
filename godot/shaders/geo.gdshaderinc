@@ -108,7 +108,11 @@ vec2 geo_G(float sigma, float v) {
 	float t = sign(s) * sqrt(abs(s));
 	float x = clamp((t - g_tabx.x) * g_tabx.y, 0.0, 1.0);
 	vec2 uv = vec2((x * (g_tabx.z - 1.0) + 0.5) / g_tabx.z, (clamp(v, 0.0, 1.0) * (g_tabx.w - 1.0) + 0.5) / g_tabx.w);
+#ifdef REF_GEOMETRY
+	return ref_sample(uv);
+#else
 	return textureLod(g_tab, uv, 0.0).rg;
+#endif
 }
 
 // sigma = (b - rho0) / 2R from b - rho0, kept off the photon sphere's b = rho0 (h >= R), where the
@@ -382,6 +386,10 @@ vec4 geo_see_to(float el, vec3 en, float pl, vec3 pn, vec3 t, float target, bool
 					s += geo_between(bp, sigma, twice ? org : (outw ? le : alp), twice ? 0.0 : (outw ? gap_e : gap_p),
 							to_p ? alp : le, to_p ? gap_p : gap_e, twice);
 				}
+#ifdef REF_GEOMETRY
+				// Count (and optionally spoil) the completed trial before the solver sees it.
+				ref_trial(i, s);
+#endif
 				float val = s.x - delta;
 				if (fam == 0) val = log(max(s.x, GEO_TINY)) - (two ? log(max(psit - s.x, GEO_TINY)) + gt : log(max(delta, GEO_TINY)));
 				// A ray whose numbers came out not finite tells nothing: the bracket stays, the next
@@ -475,6 +483,18 @@ vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, in
 }
 
 // ---------------------------------------------------------------- a ray's way out of the zone
+// Only tests/floor_paths.gd fixes these decisions at compile time. In ordinary
+// materials and compute passes each macro expands to the original condition.
+#ifndef GEO_STRAIGHT
+#define GEO_STRAIGHT(test) (test)
+#endif
+#ifndef GEO_FLAT_EYE
+#define GEO_FLAT_EYE(test) (test)
+#endif
+#ifndef GEO_FILLET_EYE
+#define GEO_FILLET_EYE(test) (test)
+#endif
+
 // Outside the curved zone a ray is straight, and a straight ray that leaves the zone's ball never
 // comes back; the floor and the sky are out there. So a ray goes straight from an eye outside until
 // the ball (or for ever), turns in its plane through the centre across the zone, and leaves it
@@ -532,13 +552,13 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 	vec2 SLf = f0 * wL + f1 * (0.70710678 * sL - P0 + (0.5 * sigma - ul) * wL) + geo_G(sigma, 1.0);
 	float Lc = g_prof.z;
 	vec2 rest;
-	if (le >= L) {
+	if (GEO_FLAT_EYE(le >= L)) {
 		// from the edge in to the origin and out again, and straight from the eye to the edge
 		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
 		float q2 = sqrt(max(gap_e * (re + b), 0.0));
 		float dq = (re - Rout) * (re + Rout) / max(qR + q2, GEO_TINY20);
 		rest = 2.0 * SLf + vec2(geo_atan2(b * dq, b * b + qR * q2), dq);
-	} else if (le > Lc) {
+	} else if (GEO_FILLET_EYE(le > Lc)) {
 		// on the fillet from the origin to the eye
 		float su = eye.y, eu = sqrt(gap_e / R2);
 		float ue = su * su;
@@ -587,7 +607,7 @@ bool geo_exit(float el, vec3 eye, vec3 en, vec4 D, out vec3 pos, out vec3 dir, o
 	way = 0.0;
 	pos = eye.x * en;
 	dir = ca * en + sa * t;
-	if (!in_) return false;
+	if (GEO_STRAIGHT(!in_)) return false;
 	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
 	if (w.z > 0.5) sheet = -sheet;
 	geo_exit_at(en, t, b, w.x, pos, dir);
@@ -611,7 +631,6 @@ bool geo_exit(float el, vec3 eye, vec3 en, vec4 D, out vec3 pos, out vec3 dir, o
 // alone then fails no cell: ref/test_gpu.py); elsewhere
 // (next to d = 0 within what x resolves, a turn of many thousands) it takes geo_exit_way itself.
 // ref/test_gpu.py checks the texels' ways out as geo_exit's.
-const int GEO_XN = 4096;
 const float GEO_XA = 1e-8;
 const float GEO_XB = 1e-7;
 const float GEO_XTOL = 3e-5;           // radians of turn

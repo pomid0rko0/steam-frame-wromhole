@@ -29,7 +29,7 @@ const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with ro
 # count written by it. An instance spans one part across the mesh, with both end columns, so the
 # triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
 # turn round it is a ring as long as its first image that thins only as 1 / k
-const ZONE_IMAGES := 20
+const ZONE_IMAGES := int(preload("res://inputs.json").data.zone_images)
 const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
 const ZONE_ROUND := 48
 const ZONE_ROUND_COARSE := 12

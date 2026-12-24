@@ -231,8 +231,6 @@ vec2 zone_ball_vertex(float v, vec4 col, vec3 en, vec3 t, vec4 C, float size) {
 // error goes as the 4th power of the steps), along l from its side of the join only. The steps set
 // against the error: ref/test_gpu.py. Where geo_see_to takes a closed form (the segment, the
 // cylinder unrolled), the vertex takes that.
-const int ZONE_PL = 16;
-const int ZONE_PQ = 100;
 
 // A body's table's frame (C its centre, reach the chord its points are within, psi_max the turn of
 // its images' last): (a, the step along l or u, the step along q, the node on the join or -1). Node
