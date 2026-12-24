@@ -72,6 +72,12 @@ func _connect() -> void:
 	socket.put_data('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'.to_utf8_buffer())
 
 
+func _reject(name: String, args: Dictionary, reason: String) -> void:
+	var reply := await _rpc("tools/call", {"name": name, "arguments": args})
+	U.check(name + " rejects " + reason, reply.result.get("isError", false)
+			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
+
+
 func _finish() -> void:
 	socket.disconnect_from_host()
 	U.finish(self, hmd, [right])
@@ -107,6 +113,11 @@ func _live_throw() -> void:
 	for i in 3:
 		await process_frame
 	right.set_input(&"ax_button", false)
+	# Floor contacts still give cubes tiny velocities until they sleep.
+	# Let them settle so only the thrown ball tests the change in drag.
+	for i in ceili(60.0 * BallWorld.SLEEP_TIME):
+		await process_frame
+	var first := server.last
 	right.set_input(&"grip", 1.0)
 	right.set_input(&"by_button", true)
 	for i in 12:
@@ -114,12 +125,15 @@ func _live_throw() -> void:
 		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 		await process_frame
 		right.set_input(&"by_button", false)
-	var held := await _state("state")
-	U.check("live hand holds a ball", not held.controlled and held.controllers[1].held != null)
+	# Release before waiting for a network reply. Holding the last pose
+	# for a few extra draws can turn a throw into a gentle set-down.
+	var held_at := server.last
 	right.set_input(&"grip", 0.0)
 	for i in 6:
 		hmd.head.basis = Basis(Vector3.UP, 0.06 * i)
 		await process_frame
+	var held := await _state("state", {"frame": held_at})
+	U.check("live hand holds a ball", not held.controlled and held.controllers[1].held != null)
 	var plain := await _call("eyes", {"width": 0})
 	main.menu._set_foveation(4)
 	var warped := await _call("eyes", {"width": 0})
@@ -135,6 +149,9 @@ func _live_throw() -> void:
 	for i in 6:
 		await process_frame
 	right.set_input(&"ax_button", false)
+	var save := {"first": first, "last": warped.structuredContent.frame}
+	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
+	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _state("take_control")
 	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
 			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
@@ -146,10 +163,144 @@ func _live_throw() -> void:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
+	var clip := await _state("save_episode", save)
+	var id: String = held.controllers[1].held
+	U.check("episode records the birth and release of the same toy",
+			clip.events.size() == 3 and clip.events[0].id == id and clip.events[0].action == "created"
+			and clip.events.any(func(e): return e.id == id and e.reason == "throw" and e.frame > held.frame))
+	for mode in ["state", "simulate"]:
+		var playback := await _state("play_episode", {"episode": clip.episode, "mode": mode})
+		U.check("same %s across the throw" % mode, playback.difference.is_empty() and playback.timeline == clip.events
+				and playback.objects == warped.structuredContent.objects
+				and playback.controllers == warped.structuredContent.controllers and playback.eyes == warped.structuredContent.eyes,
+				str(playback.get("difference")))
+		U.check("replay and source timings are separate", playback.timing == null and playback.recorded.timing != null)
+		var shot := await _call("eyes", {"width": 0})
+		for i in 2:
+			var eye := "left" if i == 0 else "right"
+			var expected: Dictionary = warped.structuredContent.images[eye]
+			var got: Dictionary = shot.structuredContent.images[eye]
+			U.check("episode %s: identical eye %d" % [mode, i], shot.content[i+1].data == warped.content[i+1].data
+					and expected.rgb8_sha256 == got.rgb8_sha256 and got.size == expected.size
+					and shot.structuredContent.recorded.episode == clip.episode)
+	# Change only the free-flight law. State replay must remain identical,
+	# simulation must catch the first free step even when seeded mid-grip.
+	var flight := await _state("save_episode", {"first": held.frame, "last": save.last})
+	var args := {"episode": flight.episode, "mode": "simulate"}
+	var same := await _state("play_episode", args)
+	U.check("throw history survives a mid-grip start", same.difference.is_empty())
+	main.toys.world.air = false
+	var changed := await _state("play_episode", args)
+	var original := await _state("play_episode", {"episode": flight.episode, "mode": "state"})
+	main.toys.world.air = true
+	U.check("without drag only simulation diverges, on the very first free step",
+			original.difference.is_empty() and changed.difference.get("field") == "objects"
+			and changed.difference.frame == flight.events[0].frame + 1 and changed.difference.actual.id == id
+			and changed.objects != original.objects, str(changed.difference))
+	var part := await _state("play_episode", args.merged({"until": plain.structuredContent.frame}))
+	U.check("stop at the chosen frame before the change of foveation",
+			part.difference.is_empty() and part.eyes == plain.structuredContent.eyes and part.frame == plain.structuredContent.frame)
+	await _reject("play_episode", {"episode": "../settings.cfg", "mode": "state"}, "hex")
+	await _reject("play_episode", {"episode": "0".repeat(64), "mode": "state"}, "not found")
+	await _reject("play_episode", args.merged({"until": flight.last + 1}), "outside")
+	await _reject("play_episode", args.merged({"until": flight.first}), "initial state")
+	var bad_path := await _rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
+	U.check("no path accepted on save", bad_path.error.code == -32602)
+	var path := Server.Episode._path(flight.episode)
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string("incomplete")
+	file.close()
+	await _reject("play_episode", args, "SHA-256")
+	U.check("unusable episode left the selected frame alone", server.current.number == part.frame)
 	await _state("release")
 	var back := await _state("state")
+	U.check("the return interval is marked separately", back.frames_since_release >= 0 and back.activity == "live"
+			and not back.has("recorded") and not back.controlled)
 	U.check("back to live views and settings", XRServer.primary_interface == hmd and main.rate.is_processing()
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
+
+
+# Start inside a pull. Force a machine which can try only one trajectory
+# per frame while recording, then replay on our ordinary fast machine.
+func _pull_episode() -> void:
+	hmd.head = Transform3D(Basis.IDENTITY, Vector3(0, 1.6, 0))
+	for i in 4:
+		await process_frame
+	main.place(Main.START_POS, Main.START_FORWARD)
+	main.hands.empty()
+	main.toys.world.reset()
+	var toy := main.toys.ball_on_floor(1.0, Vector2(13, 0.4), 0.25, Color.WHITE)
+	var at := Vector3(0.2, 1.2, -0.3)
+	var b := Basis.looking_at(Vector3(0.4, 0.25, 3.0) - at)
+	main.drive = func(dt: float) -> void:
+		var input := Controls.new()
+		input.read(main)
+		input.right.flights = 1
+		main.advance(dt, input)
+	for name in [&"grip", &"aim"]:
+		right.set_pose(name, Transform3D(b, at), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+	for i in Hands.AIM_EVERY + 1:
+		await process_frame
+	right.set_input(&"grip", 1.0)
+	await process_frame
+	var hand := main.hands.list[1]
+	var first := 0
+	for i in 90:
+		var grip := Transform3D(b * Basis(Vector3.RIGHT, min(i + 1, 8) * 10.0 / 60.0), at)
+		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+		await process_frame
+		if hand.pull and hand.pull.tries == 1:
+			first = server.last
+		if hand.held:
+			break
+	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
+		return
+	var end := server.last
+	var live := await _state("take_control")
+	var clip := await _state("save_episode", {"first": first, "last": end})
+	var args := {"episode": clip.episode, "mode": "simulate"}
+	var replayed := await _state("play_episode", args)
+	U.check("same trials per step, launch and catch", replayed.difference.is_empty()
+			and replayed.timeline == clip.events and replayed.controllers[1].held == toy.id
+			and clip.events[0].reason == "pull" and clip.events[0].frame > first + 1, str(replayed.difference))
+	# Drop a second playback in the middle, while the two hands and the
+	# selected view belong to a different object graph.
+	var msg := {"jsonrpc": "2.0", "id": serial + 1, "method": "tools/call",
+			"params": {"name": "play_episode", "arguments": args}}
+	socket.put_data((JSON.stringify(msg) + "
+").to_utf8_buffer())
+	for i in 8:
+		await process_frame
+	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
+	socket.disconnect_from_host()
+	for i in 30:
+		await process_frame
+		if not server.control:
+			break
+	U.check("disconnect in a saved episode returns the original hand, toy and views",
+			not server.control and server.job.is_empty() and main.hands.list[1] == hand and hand.held == toy
+			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
+
+
+func _lifetimes() -> void:
+	var start := await _state("step", {"right": {"buttons": ["ax_button"], "position": [0.2, 1.1, -0.3]}})
+	var victim: String = start.objects[0].id
+	var added: Dictionary
+	for i in BallWorld.MAX_BALLS + 1 - start.objects.filter(func(b): return b.kind == "ball").size():
+		await _state("step", {"seconds_per_frame": 0.008})
+		added = await _state("step", {"right": {"buttons": ["by_button"]}})
+	var born: String = added.events[-1].id
+	await _state("step", {"changes": {"color": {"object": born, "rgb": [1, 0, 0]}}})
+	var end := await _state("step", {"right": {"buttons": ["ax_button"]}})
+	var clip := await _state("save_episode", {"first": start.frame, "last": end.frame})
+	var actual := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("removal at capacity distinguished from a reset, even after re-creating the scene",
+		actual.difference.is_empty() and actual.timeline == clip.events and actual.recorded.timing == null
+		and actual.timeline.any(func(e): return e.id == victim and e.reason == "capacity" and e.frame == added.frame)
+		and actual.timeline.any(func(e): return e.id == born and e.reason == "reset" and e.frame == end.frame))
+	await _state("replay", {"first": start.frame})
+	var branch := await _state("step")
+	await _reject("save_episode", {"first": start.frame, "last": branch.frame}, "branch")
 
 
 func _run() -> void:
@@ -160,7 +311,7 @@ func _run() -> void:
 		await process_frame
 	await _connect()
 	var listing := await _rpc("tools/list")
-	U.check("tools and input schema", listing.result.tools.size() == 9 and listing.result.tools[0].inputSchema.type == "object")
+	U.check("tools and input schema", listing.result.tools.size() == 11 and listing.result.tools[0].inputSchema.type == "object")
 	var denied := await _rpc("tools/call", {"name": "step"})
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
 	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
@@ -190,7 +341,7 @@ func _run() -> void:
 	var before := await _state("step", {"frames": 7, "right": {"position": [0.1, 1.56, -0.83]}})
 	var thrown := await _state("step", {"right": {"grip": 0}})
 	var ball := main.toys.world.balls.back() as BallWorld.Ball
-	U.check("throw by grip, with velocity", str(ball.get_instance_id()) == id and ball.held == &"" and ball.U.length() > 1)
+	U.check("throw by grip, with velocity", ball.id == id and ball.held == &"" and ball.U.length() > 1)
 	var velocity := ball.U
 	var first := await _call("eyes", {"width": 0})
 	var turn := await _state("step", {"head": {"angles": [40, 0, 0]}, "frames": 12})
@@ -224,6 +375,7 @@ func _run() -> void:
 	var old := await _state("state", {"frame": turn.frame})
 	U.check("the original is intact", old.settings == turn.settings and old.objects == turn.objects)
 	await _hover_throw()
+	await _lifetimes()
 	var released := await _state("release")
 	U.check("restored live settings", released.restored == start.frame and main.foveation.level == start.settings.foveation)
 	U.check("the experiment leaves the next toy's colour alone", main.hands.colors.state == colors)
@@ -237,4 +389,5 @@ func _run() -> void:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	await _live_throw()
+	await _pull_episode()
 	_finish()

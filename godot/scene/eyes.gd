@@ -124,7 +124,12 @@ static func _pngs(bytes: PackedByteArray, size: Vector2i, done: Callable) -> voi
 	for i in 2:
 		var img := Image.create_from_data(size.x, size.y, false, Image.FORMAT_RGBA8, bytes.slice(i * n, (i + 1) * n))
 		img.convert(Image.FORMAT_RGB8)
-		pair.append(Marshalls.raw_to_base64(img.save_png_to_buffer()))
+		# Compare the actual pixels independently of the PNG encoder.
+		var digest := HashingContext.new()
+		digest.start(HashingContext.HASH_SHA256)
+		digest.update(img.get_data())
+		pair.append({"png": Marshalls.raw_to_base64(img.save_png_to_buffer()),
+			"rgb8_sha256": digest.finish().hex_encode(), "size": [size.x, size.y]})
 	done.call_deferred(pair, "")
 
 

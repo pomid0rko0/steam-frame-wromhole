@@ -338,6 +338,7 @@ func _take(i: int, toy: BallWorld.Body) -> void:
 	var h := list[i]
 	var other := list[1 - i]
 	if other.held == toy:
+		world.event(toy, "released", "hand_over")
 		other.held = null
 	var caught := h.pull != null and h.pull.toy == toy
 	for hh in list:
@@ -351,6 +352,7 @@ func _take(i: int, toy: BallWorld.Body) -> void:
 	toy.ghost = &""
 	var D := space.toward(h.ball.l, h.ball.n, toy.l, toy.n)
 	h.held = toy
+	world.event(toy, "held", "catch" if caught else _name(i))
 	h.off = BallWorld.to_body(h.F, D)
 	h.thist = []
 	var size: float = (toy as BallWorld.Cube).half if toy is BallWorld.Cube else (toy as BallWorld.Ball).radius
@@ -431,6 +433,7 @@ func _release(i: int) -> void:
 	# a hand held still sets its toy down at rest: the tracking's tremble would push it
 	var spin: Vector3 = v[1]
 	var gentle := U.length() < SET_DOWN_SPEED and spin.length() < SET_DOWN_SPIN
+	world.event(toy, "released", "set_down" if gentle else "throw")
 	toy.U = Vector4.ZERO if gentle else U
 	toy.still = 0.0
 	if cube:
@@ -453,9 +456,9 @@ func _new_toy(i: int, cube: bool) -> void:
 	var toy: BallWorld.Body
 	if cube:
 		toy = world.add_cube(at[0], at[1], at[2][3], at[2].slice(0, 3), Vector3.ZERO, size,
-				Toys.CUBE_COLORS[colors.randi() % Toys.CUBE_COLORS.size()])
+				Toys.CUBE_COLORS[colors.randi() % Toys.CUBE_COLORS.size()], "left_hand")
 	else:
-		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[colors.randi() % Toys.BALL_COLORS.size()])
+		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[colors.randi() % Toys.BALL_COLORS.size()], "right_hand")
 	print("new %s in the %s hand" % [_kind(toy), _name(i)])
 	if h.closed:
 		_take(i, toy)
@@ -804,10 +807,14 @@ func _fly(i: int, delta: float) -> void:
 		return
 	if not p.flying:
 		var t0 := Time.get_ticks_usec()
+		var limit := h.input.flights
+		var start := p.tries
 		var done := _solve(p)
-		while not done and Time.get_ticks_usec() - t0 < PULL_BUDGET:
+		while not done and (p.tries - start < limit if limit >= 0 else Time.get_ticks_usec() - t0 < PULL_BUDGET):
 			done = _solve(p)
+		h.input.flights = p.tries - start
 		if done:
+			world.event(toy, "released", "pull")
 			toy.held = &""
 			toy.U = p.best
 			toy.still = 0.0

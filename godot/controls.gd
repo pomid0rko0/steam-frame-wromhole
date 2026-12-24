@@ -18,6 +18,9 @@ class Hand:
 	var stick := Vector2.ZERO
 	var down: Array = []
 	var pulses: Array[Vector2] = []
+	# A live pull decides when to yield by the clock. A simulation replay uses
+	# that same number of flights even on a faster or slower machine.
+	var flights := -1
 
 	func read(g: XRController3D, a: XRController3D) -> void:
 		grip = g.transform
@@ -47,6 +50,11 @@ var right := Hand.new()
 var hands := [left, right]
 var gaze: Variant               # pose in the room, or null without tracking
 var keys := []
+var recentered := false
+var menu_active := false
+var gravity_view := 0
+var fall := false
+var smooth_turn := false
 
 
 func read(main: Main) -> void:

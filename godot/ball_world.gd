@@ -59,10 +59,14 @@ var air := true                      # air drag (tests of the motion itself turn
 var balls: Array[Ball] = []
 var cubes: Array[Cube] = []
 var _acc := 0.0
+# Creation order belongs to a simulation branch, unlike Godot instance IDs.
+var births := 0
+var events := []
 
 
 ## A ball, a cube or a hand at (l, n), with velocity U = (U_l, u).
 class Body:
+	var id := ""
 	var l := 0.0
 	var n := Vector3.RIGHT
 	var U := Vector4.ZERO
@@ -90,7 +94,24 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	scene = p_scene
 
 
-func add(l: float, n: Vector3, U: Vector4, radius: float, color: Color) -> Ball:
+func event(b: Body, action: String, reason: String) -> void:
+	events.append({"id": b.id, "kind": "cube" if b is Cube else "ball", "action": action, "reason": reason})
+
+
+func _created(b: Body, reason: String) -> void:
+	births += 1
+	b.id = str(births)
+	event(b, "created", reason)
+
+
+func reset() -> void:
+	for b in balls + cubes:
+		event(b, "removed", "reset")
+	balls.clear()
+	cubes.clear()
+
+
+func add(l: float, n: Vector3, U: Vector4, radius: float, color: Color, reason := "spawn") -> Ball:
 	if balls.size() >= MAX_BALLS:
 		_drop_oldest(balls)
 	var b := Ball.new()
@@ -100,12 +121,13 @@ func add(l: float, n: Vector3, U: Vector4, radius: float, color: Color) -> Ball:
 	b.radius = radius
 	b.color = color
 	balls.append(b)
+	_created(b, reason)
 	return b
 
 
 ## A cube centred at (l, n): body axes F (tangent vectors, made orthonormal), angular velocity
 ## w in body coordinates (rad/s), half the edge length.
-func add_cube(l: float, n: Vector3, U: Vector4, F: Array, w: Vector3, half: float, color: Color) -> Cube:
+func add_cube(l: float, n: Vector3, U: Vector4, F: Array, w: Vector3, half: float, color: Color, reason := "spawn") -> Cube:
 	if cubes.size() >= MAX_CUBES:
 		_drop_oldest(cubes)
 	var axes := []
@@ -120,16 +142,17 @@ func add_cube(l: float, n: Vector3, U: Vector4, F: Array, w: Vector3, half: floa
 	c.half = half
 	c.color = color
 	cubes.append(c)
+	_created(c, reason)
 	return c
 
 
 ## Makes room for a new ball or cube: the oldest one goes, unless a hand holds it.
-static func _drop_oldest(list: Array) -> void:
-	for i in list.size():
-		if (list[i] as Body).held == &"":
-			list.remove_at(i)
-			return
-	list.pop_front()
+func _drop_oldest(list: Array) -> void:
+	var i := list.find_custom(func(b: Body) -> bool: return b.held == &"")
+	if i < 0:
+		i = 0
+	event(list[i], "removed", "capacity")
+	list.remove_at(i)
 
 
 ## How far the point P of R^4 is from the surface of a ball or a cube (chord distance; a ball's
