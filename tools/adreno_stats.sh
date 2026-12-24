@@ -29,18 +29,18 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 FULL=""
-SCENE=res://tests/shots.gd
+MODE=scene
 STAGES=fs,vs
 FLOOR_PATH=""
 for a in "$@"; do
-	if [[ $a != --full && $SCENE != res://tests/shots.gd ]]; then
+	if [[ $a != --full && $MODE != scene ]]; then
 		echo "choose one of --paths[=name] and --fov" >&2; exit 2
 	fi
 	case $a in
 		--full) FULL=1 ;;
-		--paths) SCENE=res://tests/floor_paths.gd ;;
-		--paths=?*) SCENE=res://tests/floor_paths.gd; FLOOR_PATH=${a#--paths=} ;;
-		--fov) SCENE=res://tests/multiview_check.gd; STAGES=cs ;;
+		--paths) MODE=paths ;;
+		--paths=?*) MODE=paths; FLOOR_PATH=${a#--paths=} ;;
+		--fov) MODE=fov; STAGES=cs ;;
 		*) echo "unknown option '$a'. Usage: tools/adreno_stats.sh [--full] [--paths[=name] | --fov]" >&2; exit 2 ;;
 	esac
 done
@@ -49,12 +49,15 @@ LOG=$(mktemp)
 DATA=$(mktemp -d)    # a fresh user:// each run: Godot's pipeline cache would skip the compiler
 SHOTS=$(mktemp -d)
 trap 'rm -rf "$LOG" "$DATA" "$SHOTS"' EXIT
-ARGS=("$SHOTS/s")
-if [ "$SCENE" = res://tests/floor_paths.gd ]; then
-	ARGS=()
-	[ -z "$FLOOR_PATH" ] || ARGS=("$FLOOR_PATH")
-fi
-[ "$SCENE" != res://tests/multiview_check.gd ] || ARGS=("$SHOTS" 0 f+fov:app)
+case $MODE in
+	scene) SCENE=res://tests/shots.gd; ARGS=("$SHOTS/s") ;;
+	paths)
+		SCENE=res://tests/floor_paths.gd
+		ARGS=()
+		[ -z "$FLOOR_PATH" ] || ARGS=("$FLOOR_PATH")
+		;;
+	fov) SCENE=res://tests/multiview_check.gd; ARGS=("$SHOTS" 0 f+fov:app) ;;
+esac
 turnip "$DATA" || exit 2
 cd "$ROOT/godot"
 import_scripts || exit 2
@@ -67,43 +70,4 @@ code=$?
 [ "$code" = 0 ] || { echo "Godot exited with $code" >&2; grep -v 'MESA: info:' "$LOG" | tail -20 >&2; exit "$code"; }
 if grep -qE "SCRIPT ERROR|SHADER ERROR" "$LOG"; then grep -E "SCRIPT ERROR|SHADER ERROR" -B8 -A3 "$LOG" | grep -v "MESA: info"; exit 1; fi
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; }
-if [ "$SCENE" = res://tests/floor_paths.gd ]; then
-	python3 "$ROOT/tools/adreno_paths.py" "$LOG" "$FLOOR_PATH" "$FULL"
-	exit $?
-fi
-python3 - "$LOG" "$FULL" "$SCENE" <<'EOF'
-import re, sys
-text = open(sys.argv[1], errors='replace').read().replace('MESA: info: ', '')
-if sys.argv[3].endswith('multiview_check.gd'):
-    # Foveation._build compiles these last, after Godot's own.
-    names = ("the eyes", "the way out's table", "the floor", "the floor by gravity", "the tail's view of the bodies",
-             "the tail's tiles", "the tail's quads", "the tail: balls", "the tail: cubes",
-             "the tail: balls on cylinder", "the tail: cubes on cylinder")
-    progs = [(m.group(1), [int(v) for v in m.groups()[1:]]) for m in re.finditer(
-        r'; CL prog (\d+/\d+): (\d+) instr, (\d+) nops.*\n.*?(\d+) half, (\d+) full, (\d+) constlen.*\n'
-        r'.*?(\d+) cat0.*?(\d+) cat4, (\d+) cat5.*\n.*?(\d+) loops\n.*?(\d+) max_waves, (\d+) double', text)]
-    if len(progs) < len(names):
-        sys.exit('no compute program statistics in the log')
-    print('foveation\'s compute programs (foveation.gd):')
-    for name, (p, (n, nops, half, full, constlen, cat0, cat4, cat5, loops, waves, dbl)) in zip(names, progs[-len(names):]):
-        print(f"  {name} (prog {p}): {n} instr ({nops} nops), {full} full regs, {waves} waves of {128 if dbl else 64}, "
-              f"{cat4} cat4, {cat5} cat5, {loops} loops")
-    sys.exit(0)
-for stage in ('FRAG', 'VERT'):
-    progs = {}
-    for m in re.finditer(r'; %s prog (\d+/\d+): (\d+) instr, (\d+) nops.*\n.*?(\d+) half, (\d+) full, (\d+) constlen.*\n'
-                         r'.*?(\d+) cat0.*?(\d+) cat4, (\d+) cat5.*\n.*?(\d+) loops\n.*?(\d+) max_waves, (\d+) double' % stage, text):
-        progs[m.group(1)] = [int(v) for v in m.groups()[1:]]
-    if not progs:
-        sys.exit('no %s program statistics in the log' % stage)
-    big = max(v[0] for v in progs.values())
-    print('fragment programs (the tail\'s, the biggest):' if stage == 'FRAG' else 'vertex programs (the bodies):')
-    for p, (n, nops, half, full, constlen, cat0, cat4, cat5, loops, waves, dbl) in progs.items():
-        if n < big / 3:
-            continue
-        print(f"  prog {p}: {n} instr ({nops} nops), {full} full regs, {waves} waves of {128 if dbl else 64}, "
-              f"{cat4} cat4, {cat5} cat5, {loops} loops, constlen {constlen}")
-        if sys.argv[2]:
-            for line in re.findall(r'; %s prog %s: .*' % (stage, p), text):
-                print('      ' + line)
-EOF
+python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"

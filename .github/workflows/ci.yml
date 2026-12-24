@@ -222,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: python3 tools/test_adreno_paths.py
+      - run: python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths --fov; do
             echo "### tools/adreno_stats.sh $a"
