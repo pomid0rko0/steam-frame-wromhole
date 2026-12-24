@@ -380,8 +380,9 @@ func _carry(h: Hand, delta: float) -> void:
 		cube.w = v[1]
 
 
-## With hand h not tracked its toy stays where it was, at rest: it would push the others with the
-## velocity it last had.
+## Stop the held body's contact velocity so it cannot push another toy with an
+## old sample. A release during a brief tracking gap can still use the last hand
+## motion until STALE. On reacquisition update clears the histories before sampling.
 func _hold_still(h: Hand) -> void:
 	if h.held == null:
 		return
