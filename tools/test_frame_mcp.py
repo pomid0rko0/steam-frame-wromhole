@@ -65,7 +65,7 @@ def ssh():
             if build == "busy" and name == "step":
                 sys.stdin.read()  # A long step. No answer before the client closes.
                 return
-            if name in ("step", "replay"):
+            if name in ("step", "replay", "save_episode", "play_episode"):
                 assert controlled
             result = {"structuredContent": {"build": build, "controlled": controlled},
                       "content": [{"type": "text", "text": build}]}
@@ -168,10 +168,14 @@ def exercise(request):
     assert call("state", frame=1)["structuredContent"]["build"] == "two"
     failure("take_control", "permission")  # A historical frame cannot authorize takeover.
     state("two")
-    failure("replay", "take_control")
+    for tool in ("replay", "save_episode", "play_episode"):
+        failure(tool, "take_control")
     call("take_control")
     call("step")
+    call("save_episode", first=2, last=3)
+    call("play_episode", episode="0" * 64, mode="simulate")
     call("release")
+    failure("play_episode", "take_control")
     state("two")
     call("take_control")
     discover()  # A new client handshake must also drop any previous control.
@@ -181,6 +185,7 @@ def exercise(request):
     assert [s for s in events if s.endswith(" step")] == ["drop step", "two step"], events
     assert events.count("connect one") == 1 and events.count("connect two") == 2, events
     assert "two replay" not in events
+    assert events.count("two save_episode") == events.count("two play_episode") == 1
 
     GAME.write_text("busy")
     state("busy")

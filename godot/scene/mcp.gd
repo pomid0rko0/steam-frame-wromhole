@@ -6,6 +6,7 @@ extends Node
 
 const Peer := preload("res://scene/peer.gd")
 const Frame := preload("res://scene/frame.gd")
+const Episode := preload("res://scene/episode.gd")
 const ControlSession := preload("res://scene/control.gd")
 const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
@@ -33,6 +34,7 @@ var _store := false
 var _shot: Peer
 var _width := 0
 var _requested := 0
+var _since_release := -1
 
 
 func _init(m: Main, version: String, listen_port := 47653) -> void:
@@ -100,7 +102,21 @@ func _poll() -> void:
 		_shot.fail("No stereo image within 10 seconds")
 		_shot = null
 	if not job.is_empty() and not job.step:
-		control.show(_frame(job.index), job.args.get("changes", {}))
+		var clip: Episode = job.get("clip")
+		if clip:
+			var previous := clip.source
+			var error := clip.read(job.index)
+			if error != "":
+				controller.fail(error)
+				_release()
+				return
+			job.reference = clip.source
+			if previous and job.args.mode == "simulate":
+				control.simulate(clip.source, previous)
+				return
+		else:
+			job.reference = _frame(job.index)
+		control.show(job.reference, job.args.get("changes", {}))
 
 
 func _play(_delta: float) -> void:
@@ -116,11 +132,20 @@ func _before_draw() -> void:
 	_store = not control or job.get("step", false)
 	if _store:
 		var dt: float = job.dt if control else main.get_process_delta_time()
-		_draw = Frame.new(main, last + 1, current.number if current else 0, dt, current.state if current else {})
+		var parent := current.number if current and current.recorded.is_empty() else 0
+		_draw = Frame.new(main, last + 1, parent, dt, current.state if current else {})
+		_draw.activity = "step" if control else ("eyes" if _shot else "live")
+		if control and job.index == 1:
+			_draw.recolor = job.args.get("changes", {}).get("color")
+		if not control and _since_release >= 0:
+			_draw.since_release = _since_release
+			_since_release += 1
 	elif not job.is_empty() or (_shot and _width >= 0):
-		var f := current if job.is_empty() else _frame(job.index)
+		var f: Frame = current if job.is_empty() else job.reference
 		_draw = Frame.new(main, f.number, f.parent, f.dt, f.state)
 		_draw.us = f.us
+		_draw.recorded = f.recorded
+		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
 	if _shot and _width >= 0:
 		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
 		_width = -1
@@ -148,9 +173,18 @@ func _publish(f: Frame) -> void:
 		history[last % CAPACITY] = f
 	if not job.is_empty():
 		controller.last_ms = Time.get_ticks_msec()
+		var clip: Episode = job.get("clip")
+		if clip:
+			clip.compare(f)
+			f.recorded = clip.info.merged({"episode": clip.id, "mode": job.args.mode, "frame": f.number,
+				"timing": clip.timing, "activity": clip.source.activity, "frames_since_release": clip.source.since_release,
+				"us": clip.source.us, "draw_us": clip.source.draw_us, "refresh_hz": clip.source.hz if clip.timing else null})
 		if job.index == job.end:
 			var result := _state(f)
 			result.first = job.first
+			if clip:
+				result.difference = clip.difference
+				result.timeline = clip.events
 			controller.answer(result)
 			job = {}
 		else:
@@ -164,11 +198,16 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	if error != "" or not f or f.eyes.size() != 2:
 		peer.fail(error if error != "" else "Missing poses for the captured pair")
 		return
-	peer.answer(_state(f), pair)
+	var data := _state(f)
+	data.images = {}
+	for i in 2:
+		data.images[data.eyes[i].eye] = {"rgb8_sha256": pair[i].rgb8_sha256, "size": pair[i].size}
+	peer.answer(data, [pair[0].png, pair[1].png])
 
 
 func _release() -> void:
 	current = control.original
+	_since_release = 0
 	main.drive = main.live_frame
 	control.release()
 	control = null
@@ -186,6 +225,9 @@ func _frame(n: int) -> Frame:
 
 func _state(f: Frame) -> Dictionary:
 	var data := f.describe()
+	if not f.recorded.is_empty():
+		data.recorded = f.recorded
+		data.marker = main.build_info
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
 		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
 	return data
@@ -253,6 +295,22 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
+	if tool == "play_episode":
+		var clip := Episode.new()
+		var error := clip.open(args.episode)
+		if error != "":
+			c.fail(error)
+			return
+		var until := int(args.get("until", clip.info.last))
+		if until < clip.info.first or until > clip.info.last:
+			c.fail("Requested frame outside episode [%d, %d]" % [clip.info.first, clip.info.last])
+			return
+		if until == clip.info.first and args.mode == "simulate":
+			c.fail("Simulation needs input after the initial state. For one frame use mode state.")
+			return
+		job = {"step": false, "args": args, "first": clip.info.first, "index": clip.info.first,
+				"end": until, "clip": clip}
+		return
 	var changes: Dictionary = args.get("changes", {})
 	var color: Dictionary = changes.get("color", {})
 	if tool == "step":
@@ -268,14 +326,27 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if not _frame(first) or not _frame(end) or first > end:
 		c.fail("Invalid range in [%d, %d]" % [_first(), last])
 		return
+	var frames: Array[Frame] = []
 	for i in range(first, end + 1):
 		var f := _frame(i)
 		if i > first and f.parent != i - 1:
 			c.fail("Range crosses a branch at frame %d" % i)
 			return
+		if tool == "save_episode" and i > first and f.updates != frames[-1].updates + 1:
+			c.fail("Missing simulation step before frame %d" % i)
+			return
 		if not color.is_empty() and not f.body(color.object):
 			c.fail("Object absent at frame %d" % i)
 			return
+		frames.append(f)
+	if tool == "save_episode":
+		var clip := Episode.new()
+		var error := clip.save(frames, build, main.build_info)
+		if error != "":
+			c.fail(error)
+		else:
+			c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+		return
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
 
 

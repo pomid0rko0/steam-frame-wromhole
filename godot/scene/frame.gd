@@ -28,6 +28,12 @@ var snap: bool
 var roll: bool
 var launch: float
 var drop: float
+var births: int
+var events: Array
+var activity := "live"
+var recorded: Dictionary    # only a playback result, never serialized into the ring
+var recolor: Variant
+var since_release := -1
 var acc: float
 var clock: float
 var updates: int
@@ -54,16 +60,18 @@ var fovea := PackedFloat32Array()
 static var _fields := {}
 
 
-func _remember(obj: RefCounted, previous: Dictionary) -> void:
-	var script: Script = obj.get_script()
+static func fields(script: Script) -> Array:
 	if not _fields.has(script):
 		var names: Array[StringName] = []
 		for p in script.get_script_property_list():
 			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
 				names.append(p.name)
 		_fields[script] = names
-	var names: Array = _fields[script]
-	var values := names.map(obj.get)
+	return _fields[script]
+
+
+func _remember(obj: RefCounted, previous: Dictionary) -> void:
+	var values := fields(obj.get_script()).map(obj.get)
 	if previous.has(obj) and values == previous[obj]:
 		state[obj] = previous[obj]
 	else:
@@ -89,7 +97,9 @@ func _read(obj: RefCounted) -> Dictionary:
 	return result
 
 
-func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
+func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) -> void:
+	if not m:    # the episode reader fills a detached frame
+		return
 	number = id
 	us = m.started_us
 	if m.rate.trace.current and m.rate.trace.current.us == us:
@@ -111,8 +121,13 @@ func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 	for h in hands:
 		_remember(h, prior)
 		_remember(h.ball, prior)
+		# The other hand may just have evicted an aimed or flying toy.
+		if h.aimed and not state.has(h.aimed):
+			_remember(h.aimed, prior)
 		if h.pull:
 			_remember(h.pull, prior)
+			if not state.has(h.pull.toy):
+				_remember(h.pull.toy, prior)
 	controls = m.controls
 	buttons = m.was.duplicate()
 	strip = m.menu.strip_label.text
@@ -126,6 +141,8 @@ func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 	roll = m.roll_armed
 	launch = m.toys.launch_in
 	drop = m.toys.drop_in
+	births = m.toys.world.births
+	events = m.toys.world.events
 	acc = m.toys.world._acc
 	clock = m.hands.clock
 	updates = m.hands.frames
@@ -142,13 +159,13 @@ func _init(m: Main, id: int, previous: int, delta: float, prior := {}) -> void:
 
 func body(id: String) -> BallWorld.Body:
 	for b in bodies:
-		if str(b.get_instance_id()) == id:
+		if b.id == id:
 			return b
 	return null
 
 
 func restore(m: Main, changes := {}) -> void:
-	if not is_equal_approx(m.space.Lc * 2.0, settings.length_m):
+	if m.space.Lc * 2.0 != settings.length_m:
 		m.set_length(settings.length_m)
 	m.camera.transform = head
 	m.set_pose(pose)
@@ -169,6 +186,9 @@ func restore(m: Main, changes := {}) -> void:
 		var values := _frozen(obj, state[obj].duplicate())
 		for i in names.size():
 			obj.set(names[i], values[i])
+	m.hands.list.assign(hands)
+	m.toys.world.births = births
+	m.toys.world.events = events
 	m.controls = controls
 	m.was = buttons.duplicate()
 	m.snap_armed = snap
@@ -183,6 +203,12 @@ func restore(m: Main, changes := {}) -> void:
 	m.gaze_lost = lost
 	m.gaze_dot.transform = dot
 	m.gaze_dot.visible = settings.gaze_dot
+	restore_display(m, changes)
+
+
+# Replay the HUD and render inputs without executing menu actions (including
+# persistent settings, benchmark launches and changes to the headset rate).
+func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.transform = menu_transform
 	m.menu.yaw = menu_yaw
 	m.menu.turning = turning
@@ -201,7 +227,11 @@ func restore(m: Main, changes := {}) -> void:
 		m.menu.display_line(strip)
 	m.foveation.show = settings.show_foveation
 	m.foveation.set_gaze(gaze, lost <= Main.GAZE_HOLD)
-	configure(m, settings.merged(changes, true))
+	var values := settings.merged(changes, true)
+	if simulation:
+		values.erase("fall")
+		values.erase("gravity_view")
+	configure(m, values)
 	if not centres.is_empty():
 		RenderingServer.call_on_render_thread(m.foveation.restore_centres.bind(centres))
 
@@ -223,7 +253,7 @@ static func configure(m: Main, values: Dictionary) -> void:
 	if values.has("color"):
 		var rgb: Array = values.color.rgb
 		for b in m.toys.world.balls + m.toys.world.cubes:
-			if str(b.get_instance_id()) == values.color.object:
+			if b.id == values.color.object:
 				b.color = Color(rgb[0], rgb[1], rgb[2])
 
 
@@ -241,11 +271,12 @@ static func transform(t: Transform3D) -> Dictionary:
 
 
 static func object_id(b: BallWorld.Body) -> Variant:
-	return str(b.get_instance_id()) if b else null
+	return b.id if b else null
 
 
 func sample(id: String) -> Dictionary:
-	var row := {"frame": number, "parent": parent, "us": us, "dt": dt, "timing": timing.data() if timing else null, "head": xyz(head.origin),
+	var row := {"frame": number, "parent": parent, "us": us, "dt": dt,
+		"events": events, "activity": activity, "frames_since_release": since_release, "timing": timing.data() if timing else null, "head": xyz(head.origin),
 		"forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
 	for i in hands.size():
 		row.held.append(object_id(_read(hands[i]).held))
@@ -285,9 +316,10 @@ func describe() -> Dictionary:
 			v.fovea = Array(fovea.slice(i * 4, i * 4 + 4))
 		views.append(v)
 	return {"frame": number, "parent": parent, "us": us, "draw_us": draw_us, "dt": dt, "settings": settings,
+		"events": events, "activity": activity, "frames_since_release": since_release,
 		"head": transform(head), "gaze": xyz(gaze), "gaze_tracked_or_held": lost <= Main.GAZE_HOLD,
 		"viewer": {"l": pose[0], "n": xyz(pose[1]), "axes": pose[2].map(xyzw), "standing": pose[3],
 			"velocity": xyzw(pose[4]), "head_l": head_pose[0], "head_n": xyz(head_pose[1]), "head_axes": head_pose[2].map(xyzw)},
-		"controllers": controllers, "objects": objects, "eyes": views, "main_ms": script_ms, "refresh_hz": hz,
+		"controllers": controllers, "objects": objects, "eyes": views, "main_ms": script_ms if timing else null, "refresh_hz": hz if timing else null,
 		"timing": timing.data() if timing else null,
 		"strip_text": strip if strip_visible else "", "menu_status": status if settings.menu_open else ""}

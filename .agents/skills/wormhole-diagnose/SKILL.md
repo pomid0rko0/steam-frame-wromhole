@@ -20,7 +20,9 @@ the server. See [the scene guide](../../../README.md#разбор-сцены-ч�
 Find the event in `history` using pose, buttons or the held object. The default samples
 can miss a brief event. Narrow the interval and sample every frame around it. Inspect
 `state` before and after it, following parent frames. Correlate `logs` by monotonic time.
-The `tree` is always live. The history is lost on exit.
+The `tree` is always live. The in-memory history is lost on exit. For a comparison across launches,
+[save the episode](../../../README.md#как-сравнить-две-сборки) under control
+before exiting. Keep the ID and capture the reference eyes before switching builds.
 
 ## Replay under control
 
@@ -37,12 +39,17 @@ is wearing the headset, prefer state and logs. During replay the game renders th
 again, before SteamVR reprojection and optics.
 To test visibility, compare the same poses per eye with only the object's color changed.
 
+For a saved episode, repeat `play_episode` in the same mode through the same
+source frame. Check the first difference and toy timeline. Compare `eyes` per
+eye with the same poses, projections and dimensions. Return control on every run.
+
 ## Measure separately
 
 Use the [performance target](../../../README.md#требования) to guide optimization. Report
 progress even when a run falls short. Check the actual refresh rate and per-eye size.
 Compare identical scenes, poses, inputs and rendering modes in ordinary builds on Frame.
-Keep MCP control separate from timing.
+Keep MCP control separate from timing. In a saved run use the original
+`recorded.timing`, checking capture activity and distance from release.
 
 - The fixed-pose comparison measures typical GPU cost. Check the tour and the reported
   incident for individual misses, bursts and the worst intervals. Include raw counts.
