@@ -42,8 +42,11 @@ the PR and use the GitHub tools for jobs and logs. Investigate failures and fix 
 docs-only branch can pass without running builds or tests. Verify the changed content
 yourself. If CI stalls, continue available checks locally.
 
-The PR title becomes a release note. Use a Conventional Commit header in Russian describing
-the effect in the headset or the change to tools, tests or docs. Keep it current. Describe
+## Preserve the PR in main
+
+The PR title and full description become the single commit in `main`. The title also
+becomes a release note. Use a Conventional Commit header in Russian describing the effect
+in the headset or the change to tools, tests or docs. Keep both fields current. Describe
 the result, verification including CI, any genuine blocker, a visible yes/no headset check
 when relevant, and `Closes #N`.
 
@@ -51,3 +54,9 @@ Only squash PRs into `main`, with the branch up to date and «Все прове�
 merges changes to `godot/` outside `godot/tests/`, `tools/setup.sh` or `tools/export.sh`,
 unless they explicitly ask you to merge in chat. Merge other eligible PRs yourself unless the
 owner asks to keep the change on its branch. The owner triggers releases in Actions.
+
+Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
+the branch authors. Omit `commit_title` and `commit_message` from the merge API call or
+use `gh pr merge <N> --squash` without subject or body overrides. A custom message can
+drop the `Co-authored-by` trailers. After merging, check the resulting commit for the
+PR title, full description and credit for each author, including the agent.
