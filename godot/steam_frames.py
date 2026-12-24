@@ -12,9 +12,9 @@ import struct
 import sys
 import time
 
-# Valve's openvr_capi.h, FnTable:IVRCompositor_029. Use only this ABI.
-# https://github.com/ValveSoftware/openvr/blob/master/headers/openvr_capi.h
-# Last 128 records, oldest first. On arm64 the C table takes 192-byte records.
+# The arm64 record layout and the function slots below belong to the same OpenVR ABI.
+# Compositor_FrameTiming in the C header (oldest frame first in the history)
+# https://github.com/ValveSoftware/openvr/blob/89a78f2224fae83a99334ee87609be92daed17f1/headers/openvr_capi.h#L2589-L2618
 FRAME = struct.Struct("<6Id16f80xIIf4x")
 HISTORY = 128
 PACKET = struct.Struct("<32q")   # one atomic write from SteamFrames, well below a pipe buffer
@@ -34,6 +34,8 @@ class Compositor:
             api = self.vr.VR_GetGenericInterface(b"FnTable:IVRCompositor_029", C.byref(error))
             if not api or error.value:
                 raise RuntimeError(f"IVRCompositor_029 unavailable ({error.value})")
+            # GetFrameTimings and GetCumulativeStats in IVRCompositor_029
+            # https://github.com/ValveSoftware/openvr/blob/89a78f2224fae83a99334ee87609be92daed17f1/headers/openvr_capi.h#L3187-L3202
             self.timings = C.CFUNCTYPE(C.c_uint32, C.c_void_p, C.c_uint32)(api[11])
             self.stats = C.CFUNCTYPE(None, C.c_void_p, C.c_uint32)(api[13])
         except Exception:
@@ -61,8 +63,8 @@ class Compositor:
             if size != FRAME.size:
                 raise ValueError("unexpected compositor timing layout")
             ready_us = round(base * 1e6 + row[19] * 1e3)
-            # openvr.h: CPU/GPU reasons and motion smoothing. Bit 2
-            # only enables async mode, it does not prove a reprojection.
+            # Keep CPU/GPU reasons and motion smoothing. The async bit marks a mode,
+            # even on a fresh frame (flag definitions in README.md, «Замер скорости»).
             yield index, (ready_us, presents, dropped, other_vsync, flags & 0x0B)
 
 
