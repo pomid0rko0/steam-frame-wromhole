@@ -1,12 +1,11 @@
 """Gravity through the wormhole (ref/gravity.py): the separated ODE against an independent 2D
 solve of Laplace's equation, for several profiles; prints the numbers the Godot test checks.
 Exit status 1 on any failure."""
-import os
-import re
 import sys
 import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
 import numpy as np
-from geo import Space as Wormhole, app_profile
+from geo import Space as Wormhole, app_profile, app_lift
+from inputs import APP
 from gravity import Gravity, solve_2d
 
 PROFILES = {                      # (rho0, h, R) in metres
@@ -64,10 +63,8 @@ for name, (rho0, h, R) in PROFILES.items():
 
 W = Wormhole(*app_profile())
 G = Gravity(W)
-src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'godot', 'main.gd')).read()
-LIFT = float(re.search(r'^const LIFT := ([\d.]+)', src, re.M).group(1))
-src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'godot', 'ball_world.gd')).read()
-RR = float(re.search(r'^const ROLLING_RESISTANCE := ([\d.]+)', src, re.M).group(1))
+LIFT = app_lift()
+RR = APP['rolling_resistance']
 
 
 def floor_field(rho):
@@ -81,7 +78,7 @@ def floor_field(rho):
 
 rhos = np.array([0.0, 2.5, 5.0, 10.0, 20.0])
 along, up = floor_field(rhos)
-print('\nnumbers for godot/tests/gravity_test.gd (the throat of godot/main.gd, lift %.1f m): beta = %.5f, '
+print('\nnumbers for godot/tests/gravity_test.gd (the throat of godot/inputs.json, lift %.1f m): beta = %.5f, '
       'floor g at rho = 0, 2.5, 5, 10, 20: %s' % (LIFT, G.beta, np.array2string(np.hypot(along, up), precision=5)))
 
 # numbers for docs/gravity.md

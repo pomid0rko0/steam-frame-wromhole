@@ -25,7 +25,7 @@ const RESTITUTION_BALL := 0.85
 # The load-dependent term lets a ball roll out from under the mouth where gravity
 # overcomes static resistance (docs/gravity.md, «Под устьем»). Increasing it would
 # hide that effect. Use speed-dependent drag to stop a fast roll in a shorter distance.
-const ROLLING_RESISTANCE := 0.005
+const ROLLING_RESISTANCE: float = preload("res://inputs.json").data.rolling_resistance
 const ROLLING_DRAG := 0.1            # 1/s: the deceleration per m/s of rolling speed
 const AIR_DENSITY := 1.2             # kg/m^3
 const TOY_DENSITY := 25.0            # kg/m^3: big rubber toys (a 50 cm ball 1.6 kg); masses go as size^3

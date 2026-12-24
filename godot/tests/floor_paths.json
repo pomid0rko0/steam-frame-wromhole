@@ -1,0 +1,30 @@
+{
+  "straight_floor": {
+    "label": "straight: the floor",
+    "force": {"GEO_STRAIGHT": true, "LENS_FLOOR": true}
+  },
+  "straight_sky": {
+    "label": "straight: the sky",
+    "force": {"GEO_STRAIGHT": true, "LENS_FLOOR": false}
+  },
+  "flat_floor": {
+    "label": "through the zone: the floor, the eye in a flat universe",
+    "force": {"GEO_STRAIGHT": false, "GEO_FLAT_EYE": true, "LENS_FLOOR": true, "LENS_BODY": false}
+  },
+  "flat_sky": {
+    "label": "through the zone: the sky, the eye in a flat universe",
+    "force": {"GEO_STRAIGHT": false, "GEO_FLAT_EYE": true, "LENS_FLOOR": false, "LENS_BODY": false}
+  },
+  "flat_body": {
+    "label": "through the zone: a body, the eye in a flat universe",
+    "force": {"GEO_STRAIGHT": false, "GEO_FLAT_EYE": true, "LENS_BODY": true}
+  },
+  "fillet_floor": {
+    "label": "through the zone: the floor, the eye on the fillet",
+    "force": {"GEO_STRAIGHT": false, "GEO_FLAT_EYE": false, "GEO_FILLET_EYE": true, "LENS_FLOOR": true, "LENS_BODY": false}
+  },
+  "cylinder_floor": {
+    "label": "through the zone: the floor, the eye on the cylinder",
+    "force": {"GEO_STRAIGHT": false, "GEO_FLAT_EYE": false, "GEO_FILLET_EYE": false, "LENS_FLOOR": true, "LENS_BODY": false}
+  }
+}

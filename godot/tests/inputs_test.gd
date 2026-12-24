@@ -1,0 +1,25 @@
+extends SceneTree
+## The initial space and the table sizes that reach the renderer, before saved settings.
+##   godot --path . --headless -s res://tests/inputs_test.gd
+
+const U := preload("res://tests/util.gd")
+
+
+func _initialize() -> void:
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://inputs.json"))
+	var main := Main.new()
+	var sp := main.space
+	var profile := [sp.rho0, sp.h, sp.fillet, sp.lift]
+	U.check("initial throat and height (m)",
+			profile == [data.throat_radius_m, data.half_length_m, data.fillet_radius_m, data.lift_m], str(profile))
+	U.check("rolling resistance", BallWorld.ROLLING_RESISTANCE == data.rolling_resistance)
+	var table := sp.sweep_table()
+	var size := Vector2i(int(data.sweep_nb), int(data.sweep_nv))
+	U.check("sweep texture and shader axes",
+			table.image.get_size() == size and Vector2i(table.axes.z, table.axes.w) == size, str(size))
+	var layout: Dictionary = data.layout
+	U.check("exit table", Foveation.XT_N == layout.GEO_XN)
+	U.check("body tables", ZoneSections.PATH_N == Vector2i(layout.ZONE_PL, layout.ZONE_PQ))
+	U.check("images and tail", Renderer.ZONE_IMAGES == data.zone_images and ZoneSections.TAIL_STRIPS == layout.TAIL_STRIPS)
+	main.free()
+	U.finish(self)

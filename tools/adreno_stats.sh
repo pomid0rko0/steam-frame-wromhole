@@ -14,15 +14,14 @@
 # and Godot's own StandardMaterial3D's (the menu's and the gaze dot's) are a fraction of them, below
 # the line. The vertex programs likewise: the bodies' (body.gdshaderinc). Code size is not what
 # runs: a pixel runs one way through the branches, and as many rounds of a loop as it needs.
-# --paths: instead, each way a floor pixel's ray can take (geo_floor's branches; tests/floor_paths.gd
-# forces them one way at a time), the program Godot specialises and runs for it: what a pixel on
-# that way costs.
+# --paths: the specialised program for each path of a floor pixel's ray.
+# --paths=name: only the named path from godot/tests/floor_paths.json.
 # --fov: instead, foveation's compute programs (foveation.gd: the eyes, the way out's table, the
 # floor plain and coloured by gravity, the tail of the zone's bodies' images, with searches for
 # balls and for cubes, general and just on the cylinder; tests/multiview_check.gd
 # with fov), which work out the floor and the tail in the headset by default: the floor's quad then
 # only samples their texture.
-#   tools/adreno_stats.sh [--full] [--paths | --fov]      (--full: ir3's own lines too)
+#   tools/adreno_stats.sh [--full] [--paths[=name] | --fov]      (--full: ir3's own lines too)
 # KEEP_LOG=file keeps the compiler's whole log (on the Frame a file in the repository, which the host
 # sees too). Needs the driver from tools/setup.sh (mesa-fd next to Godot). Timings are not measured:
 # there is no GPU; the speed check in the headset (bench.gd) measures.
@@ -32,12 +31,17 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 FULL=""
 SCENE=res://tests/shots.gd
 STAGES=fs,vs
+FLOOR_PATH=""
 for a in "$@"; do
+	if [[ $a != --full && $SCENE != res://tests/shots.gd ]]; then
+		echo "choose one of --paths[=name] and --fov" >&2; exit 2
+	fi
 	case $a in
 		--full) FULL=1 ;;
 		--paths) SCENE=res://tests/floor_paths.gd ;;
+		--paths=?*) SCENE=res://tests/floor_paths.gd; FLOOR_PATH=${a#--paths=} ;;
 		--fov) SCENE=res://tests/multiview_check.gd; STAGES=cs ;;
-		*) echo "usage: tools/adreno_stats.sh [--full] [--paths | --fov]"; exit 2 ;;
+		*) echo "unknown option '$a'. Usage: tools/adreno_stats.sh [--full] [--paths[=name] | --fov]" >&2; exit 2 ;;
 	esac
 done
 [ -z "${KEEP_LOG:-}" ] || KEEP_LOG=$(realpath -m "$KEEP_LOG")
@@ -46,43 +50,30 @@ DATA=$(mktemp -d)    # a fresh user:// each run: Godot's pipeline cache would sk
 SHOTS=$(mktemp -d)
 trap 'rm -rf "$LOG" "$DATA" "$SHOTS"' EXIT
 ARGS=("$SHOTS/s")
+if [ "$SCENE" = res://tests/floor_paths.gd ]; then
+	ARGS=()
+	[ -z "$FLOOR_PATH" ] || ARGS=("$FLOOR_PATH")
+fi
 [ "$SCENE" != res://tests/multiview_check.gd ] || ARGS=("$SHOTS" 0 f+fov:app)
 turnip "$DATA" || exit 2
 cd "$ROOT/godot"
-import_scripts
+import_scripts || exit 2
 # godot_x: Godot can hang in its own exit after the scene's last line (env.sh); everything this
 # reads is in the log by then
 ( export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true IR3_SHADER_DEBUG=$STAGES,nocache
   godot_x "$LOG" 300 --path . --resolution 320x180 -s "$SCENE" -- "${ARGS[@]}" )
 code=$?
 [ -z "${KEEP_LOG:-}" ] || cp "$LOG" "$KEEP_LOG"
-[ "$code" = 0 ] || { echo "Godot exited with $code"; tail -20 "$LOG"; exit "$code"; }
+[ "$code" = 0 ] || { echo "Godot exited with $code" >&2; grep -v 'MESA: info:' "$LOG" | tail -20 >&2; exit "$code"; }
 if grep -qE "SCRIPT ERROR|SHADER ERROR" "$LOG"; then grep -E "SCRIPT ERROR|SHADER ERROR" -B8 -A3 "$LOG" | grep -v "MESA: info"; exit 1; fi
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; }
+if [ "$SCENE" = res://tests/floor_paths.gd ]; then
+	python3 "$ROOT/tools/adreno_paths.py" "$LOG" "$FLOOR_PATH" "$FULL"
+	exit $?
+fi
 python3 - "$LOG" "$FULL" "$SCENE" <<'EOF'
 import re, sys
 text = open(sys.argv[1], errors='replace').read().replace('MESA: info: ', '')
-PROG = (r'; FRAG prog (\d+/\d+): (\d+) instr, (\d+) nops.*\n.*?(\d+) half, (\d+) full, (\d+) constlen.*\n'
-        r'.*?(\d+) cat0.*?(\d+) cat4, (\d+) cat5.*\n.*?(\d+) loops\n.*?(\d+) max_waves, (\d+) double')
-if sys.argv[3].endswith('floor_paths.gd'):
-    # each variant's section: Godot's small programs of its own, and the floor's two, the biggest:
-    # the generic one and the specialised one, the smaller of them
-    parts = re.split(r'\nvariant (.*)\n', text)
-    if len(parts) < 3:
-        sys.exit('no variants in the log')
-    print('a floor pixel on each way (the specialised program):')
-    for name, body in zip(parts[1::2], parts[2::2]):
-        progs = [[int(v) for v in m.groups()[1:]] for m in re.finditer(PROG, body)]
-        if name == 'end':
-            break
-        if not progs:
-            print(f'  {name}: no program (raise WAIT in tests/floor_paths.gd)')
-            continue
-        n, nops, half, full, constlen, cat0, cat4, cat5, loops, waves, dbl = min(
-            sorted(progs, key=lambda p: -p[0])[:2], key=lambda p: p[0])
-        print(f'  {name}: {n} instr ({nops} nops), {full} full regs, {waves} waves of {128 if dbl else 64}, '
-              f'{cat4} cat4, {cat5} cat5')
-    sys.exit(0)
 if sys.argv[3].endswith('multiview_check.gd'):
     # Foveation._build compiles these last, after Godot's own.
     names = ("the eyes", "the way out's table", "the floor", "the floor by gravity", "the tail's view of the bodies",

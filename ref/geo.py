@@ -21,29 +21,23 @@ int (u - u_lo) dW); what is left, G(b, u), small and smooth, comes from a table 
 fillet, its last row).
 """
 import math
-import os
-import re
 import numpy as np
 from scipy import integrate
-
-
-def _main_const(k):
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'godot', 'main.gd')).read()
-    return float(re.search(r'^const %s := ([\d.]+)' % k, src, re.M).group(1))
+from inputs import APP
 
 
 def app_profile():
-    """The app's throat, (rho0, h, R) in metres: godot/main.gd's THROAT_RADIUS, HALF_LENGTH, FILLET."""
-    return tuple(_main_const(k) for k in ('THROAT_RADIUS', 'HALF_LENGTH', 'FILLET'))
+    """The app's initial throat, (rho0, h, R) in metres."""
+    return APP['throat_radius_m'], APP['half_length_m'], APP['fillet_radius_m']
 
 
 def app_lift():
-    """The throat's centre above the floor in metres: godot/main.gd's LIFT."""
-    return _main_const('LIFT')
+    """The throat's centre above the floor in metres."""
+    return APP['lift_m']
 
 
 class Space:
-    def __init__(self, rho0=3.0, h=5.0, R=1.0):
+    def __init__(self, rho0=APP['throat_radius_m'], h=APP['half_length_m'], R=APP['fillet_radius_m']):
         self.rho0, self.h, self.R = rho0, h, R
         self.Lc = max(h - R, 0.0)
         self.th0 = float(np.arcsin(max(1.0 - h / R, 0.0)))
@@ -157,7 +151,7 @@ class Space:
     def b_of_t(self, t):
         return self.rho0 + 2 * self.R * (np.sign(t) * t * t + self.u0)
 
-    def build_table(self, nb=256, nv=64, sub=4):
+    def build_table(self, nb=APP['sweep_nb'], nv=APP['sweep_nv'], sub=4):
         """G on nb x nv nodes, both ends included: [nb, nv, 2], cumulative Gauss-Legendre with sub
         points per span (WormholeSpace.sweep_table does the same)."""
         t0, t1 = self.t_of_b(0.0), self.t_of_b(self.Rout)

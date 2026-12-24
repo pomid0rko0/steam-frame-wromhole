@@ -1,5 +1,6 @@
 // The uniforms geo.gdshaderinc reads, for Godot's shaders (Renderer sets them: the throat and
 // its table once, the head every frame).
+#include "res://shaders/layout.gdshaderinc"
 uniform vec4 g_prof;
 uniform vec4 g_prof2;
 uniform vec4 g_tabx;
