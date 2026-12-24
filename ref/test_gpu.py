@@ -471,15 +471,18 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
     link = f'https://github.com/pomid0rko0/steam-frame-wromhole/issues/{issue}'
     expected = np.zeros_like(errors)
     fails = 0
-    for i, (key, *bounds) in known.items():
+    for i, (key, *measurements) in known.items():
         if i >= len(errors) or crease.fingerprint(inputs(i)) != key:
             print(f'FAIL {name}: sample {i} missing or changed  {link}')
             fails += 1
         else:
-            expected[i] = bounds
+            expected[i] = measurements
     recorded = expected > 0
     fixed = recorded & ~bad
-    worse = bad & (~np.isfinite(errors) | (errors > expected))
+    # Round deltas so a sub-microradian drift has the same effect on either
+    # side of a rounding boundary. Counts are integers and stay exact.
+    grew = np.round(errors - expected, 6) > 0
+    worse = bad & (~recorded | ~np.isfinite(errors) | grew)
     known_bad = bad & ~worse
     clean = ~(bad | recorded).any(axis=1)
     if clean.any():
@@ -492,7 +495,7 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
             if len(idx):
                 k = idx[errors[idx, j].argmax()]
                 print(f'    {label}: {len(idx)} affected, worst {errors[k, j]:.12g} '
-                      f'(limit {limit:g}, recorded up to {expected[k, j]:.10g}, sample {k})')
+                      f'(limit {limit:g}, recorded {expected[k, j]:.12g}, sample {k})')
                 if len(idx) > 1:
                     for start in range(0, len(idx), 6):
                         print('      ' + ', '.join(f'{i}={errors[i, j]:.8g}' for i in idx[start:start + 6]))
@@ -506,8 +509,8 @@ def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=
         for i in indices[:8]:
             what = []
             for j in np.flatnonzero(mask[i]):
-                bound = f', recorded up to {expected[i, j]:.10g}' if recorded[i, j] else ''
-                what.append(f'{labels[j]} {errors[i, j]:.12g} (limit {limits[j]:g}{bound})')
+                baseline = f', recorded {expected[i, j]:.12g}' if recorded[i, j] else ''
+                what.append(f'{labels[j]} {errors[i, j]:.12g} (limit {limits[j]:g}{baseline})')
             print(f'    sample {i}, {", ".join(what)}  {describe(i)}')
     return fails
 

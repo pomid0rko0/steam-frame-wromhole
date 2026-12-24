@@ -63,7 +63,7 @@ class ReferenceTests(unittest.TestCase):
 
 class CreaseTests(unittest.TestCase):
     # Keep exercising this rule even after the live exception has been retired.
-    known = {0: (crease.fingerprint(crease.BALL), 5.8e-5, 0)}
+    known = {0: (crease.fingerprint(crease.BALL), 5.76e-5, 0)}
 
     def measure(self, chord=5.76e-5, surface=0, other=0, first=crease.BALL):
         out = StringIO()
@@ -86,6 +86,16 @@ class CreaseTests(unittest.TestCase):
                 fails, log = self.measure(**fault)
                 self.assertGreater(fails, 0)
                 self.assertIn('\nFAIL ', '\n' + log)
+
+    def test_growth_uses_the_change_in_error(self):
+        # The same drift must mean the same thing on both sides of a rounding boundary.
+        for initial in (57.1e-6, 57.9e-6):
+            self.known = {0: (crease.fingerprint(crease.BALL), initial, 0)}
+            for change, status in [(0.4e-6, 'XFAIL'), (0.6e-6, 'FAIL')]:
+                with self.subTest(initial=initial, change=change):
+                    fails, log = self.measure(chord=initial + change)
+                    self.assertEqual(bool(fails), status == 'FAIL')
+                    self.assertIn(f'\n{status} projection:', log)
 
     def test_a_fix_and_an_unrelated_error_are_both_visible(self):
         fails, log = self.measure(chord=0, other=CHORD * 2)
