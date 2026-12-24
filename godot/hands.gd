@@ -772,11 +772,9 @@ func _guess(p: Pull, dir: Vector4, len: float, g: Array, T: float, k: float) -> 
 	return v0 * dir - 0.5 * T * BallWorld.from_body(p.axes, mean)
 
 
-## Hand i's pull this frame. While the toy waits: tries of the throw, one and more while they have
-## taken less than PULL_BUDGET; the best one once it misses by less than PULL_MISS or after
-## PULL_TRIES, and the toy flies. In flight: a closed hand catches it within CATCH_REACH (_nearest,
-## _take); PULL_LATE after the planned arrival it is let be. Taken by the other hand, or gone (the
-## toys put back), the pull ends.
+## Keep the toy still until _solve picks a launch. Try at least one flight per
+## step for progress even on a slow frame. The step when the toy leaves affects
+## the catch, so retain the number of trials for replay (Controls.Hand.flights).
 func _fly(i: int, delta: float) -> void:
 	var h := list[i]
 	var p := h.pull

@@ -16,6 +16,7 @@ var timing: Variant
 var difference := {}
 var events := []
 var _file: FileAccess
+var _scene: Array
 # Use the same order as the history ring. Reject a changed layout before
 # restoring anything. Only the two input samples and the small simulation
 # graph need links. Other fields are ordinary values, including matrices,
@@ -23,6 +24,19 @@ var _file: FileAccess
 var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"state", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
 var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
 var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
+
+
+func _init(scene: Dictionary) -> void:
+	# Compare the obstacles the game loaded. Key order and comments don't
+	# affect them. Array order does (sphere colours). Keep full precision.
+	var obstacles := scene.duplicate()
+	obstacles.erase("_comment")
+	var layout := JSON.stringify(obstacles, "", true, true).sha256_text()
+	# The first recorder (1c0f101) used the file's digest as the layout ID.
+	# Keep that ID in both directions for precisely its set of obstacles.
+	if layout == "0f6bd1fec70d73f2362f392f9c4b50319565d346a735a442f1bdb32f5fc0dc58":
+		layout = "58f7960d6ce4b65aec4b7aef16568ea0912aea62a53746cb6828febff7780e7b"
+	_scene = [Main.THROAT_RADIUS, Main.LIFT, Main.FILLET, layout]
 
 
 func _schema() -> Array:
@@ -96,10 +110,6 @@ func _decode(data: Array) -> Frame:
 	return f
 
 
-static func _scene() -> Array:
-	return [Main.THROAT_RADIUS, Main.LIFT, Main.FILLET, FileAccess.get_sha256("res://scene.json")]
-
-
 static func _path(key: String) -> String:
 	return DIRECTORY.path_join(key + ".whe")
 
@@ -118,7 +128,7 @@ func save(frames: Array[Frame], build: String, marker: Dictionary) -> String:
 		return "Cannot write recording: " + error_string(FileAccess.get_open_error())
 	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string,
 			"first": frames[0].number, "last": frames[-1].number}
-	file.store_var([_schema(), _scene(), info])
+	file.store_var([_schema(), _scene, info])
 	for f in frames:
 		var data := _encode(f)
 		if data.is_empty() or not is_finite(f.dt) or f.dt <= 0.0:
@@ -159,7 +169,7 @@ func open(key: String) -> String:
 	var header: Variant = _file.get_var()
 	if not header is Array or header.size() != 3 or header[0] != _schema():
 		return "Incompatible episode format or simulation fields"
-	if header[1] != _scene():
+	if header[1] != _scene:
 		return "The static scene or wormhole geometry differs from the recording"
 	if not header[2] is Dictionary or not header[2].get("first") is int or not header[2].get("last") is int \
 			or header[2].first < 1 or header[2].last < header[2].first:
