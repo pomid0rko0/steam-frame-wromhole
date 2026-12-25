@@ -15,9 +15,9 @@
 const float ZC_PUSH = 1e-4;          // m: no corner or edge nearer the mesh's axis
 const float ZC_ON = 4e-6;            // m: a point this near a half-surface's hyperplane is on it (float32)
 const int ZC_PIECES = 4;             // an edge's pieces at most
-const int ZC_ITEMS = 16;             // a section's corners (and its parts' ends again) at most
+// layout: ZC_ITEMS bounds a section's corners (and its parts' ends again),
+// ZC_SPANS the spans (knots: 2 a piece at most).
 const int ZC_PARTS = 3;              // a section's parts at most
-const int ZC_SPANS = 32;             // spans at most (knots: 2 a piece at most, 96)
 const int ZC_KNOTS = 2 * ZC_PIECES * 12;
 const int ZC_IN = 48, ZC_OUT = 49;   // the items besides the cuts (piece 4 e + k): the axis's entry, exit
 

@@ -6,11 +6,16 @@
   "rolling_resistance": 0.005,
   "sweep_nb": 256,
   "sweep_nv": 64,
-  "zone_images": 20,
   "layout": {
     "GEO_XN": 4096,
     "ZONE_PL": 16,
     "ZONE_PQ": 100,
-    "TAIL_STRIPS": 8
+    "ZC_SPANS": 32,
+    "ZC_ITEMS": 16,
+    "TAIL_STRIPS": 8,
+    "TAIL_SEGMENTS": 32,
+    "ZONE_IMAGES": 20,
+    "BODY_SLOTS": 16,
+    "LENS_MAX": 32
   }
 }

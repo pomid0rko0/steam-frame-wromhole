@@ -65,8 +65,7 @@ const AXIS_CUBE := [0.7, 0.12, 0.4]
 # cube's edge back round the axis, and a section cuts it twice), and with a corner on it (as issue
 # #147's: a section of two parts, the mesh's axis turned off the corner): [the eye (0 left, 1 right),
 # m toward the centre from the eye, half size, the cube's edge across the axis (0) or its corner (1)
-# toward it, how far from the axis (negative: the axis through the cube)]. The scene's cubes are
-# Renderer.MAX_CUBES, all it draws
+# toward it, how far from the axis (negative: the axis through the cube)].
 const NEAR_AXIS_CUBES := [[0, 1.7, 0.2, 0, 0.003], [1, 2.4, 0.15, 1, -0.003], [0, 2.6, 0.2, 1, 0.0]]
 
 var main: Main
@@ -178,11 +177,9 @@ func _bodies() -> void:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
 		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
-	# the renderer draws this many of each kind and leaves out the rest, which the traced rays meet
-	U.check("the scene's bodies, all drawn", pos.size() <= Renderer.MAX_BALLS and cpos.size() <= Renderer.MAX_CUBES,
-			"%d balls (Renderer.MAX_BALLS %d), %d cubes (MAX_CUBES %d)" % [pos.size(), Renderer.MAX_BALLS, cpos.size(), Renderer.MAX_CUBES])
 	main.toys.enabled = false
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
+	U.check("all bodies in the ray reference were submitted", main.renderer.bodies.size() == pos.size() + cpos.size())
 	_objects = [pos, col, cpos, axes, ccol]
 
 

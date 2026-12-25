@@ -1,0 +1,190 @@
+extends SceneTree
+## Fill the scene with one kind at a time and with both. Changing which body
+## is last must not change its visibility in either eye.
+##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/capacity_test.gd
+
+const U := preload("res://tests/util.gd")
+const FULL := Renderer.BODY_SLOTS
+const X := Vector4(1, 0, 0, 0)
+const Y := Vector4(0, 1, 0, 0)
+const Z := Vector4(0, 0, 1, 0)
+const COLOR := Vector4(0.5, 0.6, 0.7, 0.2)
+
+var main: Main
+var hmd
+signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
+
+
+func _initialize() -> void:
+	hmd = U.headset(0, 0.0, Vector2i(640, 640))
+	main = load("res://main.tscn").instantiate()
+	main.xr_name = "FakeHMD"
+	main.toys.enabled = false
+	# Fill the last cull group, leaving the target last on sheet B.
+	var count := 0
+	for obstacles in main.scene.values():
+		if obstacles is Array:
+			count += obstacles.size()
+	for i in Renderer.LENS_MAX - FULL - count:
+		main.scene.spheres_A.append([25.0, i, 1.0, 0.1])
+	root.add_child(main)
+	_run()
+
+
+func _fill(balls: int, cubes: int, curved: bool, color: Vector4, split := false) -> void:
+	var pos := PackedVector4Array()
+	var col := PackedVector4Array()
+	var cpos := PackedVector4Array()
+	var axes := PackedVector4Array()
+	var ccol := PackedVector4Array()
+	var zone := Vector2i.ZERO
+	var lens := main.renderer.lens_static_n
+	for i in balls + cubes:
+		var last := i == balls + cubes - 1
+		var p := Vector4(7, 1.6, 0, -main.space.h) if last else Vector4(18, i, 0, main.space.h)
+		var inside := curved and (not split or i % 2 == 0)
+		if inside:
+			p = main.space.embed(-32 if last else 32 + 0.45 * i, Vector3.RIGHT if last else Vector3.LEFT)
+			zone[int(i >= balls)] += 1
+		else:
+			lens[int(last)] += 1
+		if i < balls:
+			pos.append(p)
+			col.append(color if last else COLOR)
+		else:
+			cpos.append(p)
+			axes.append_array([Y, Z] if inside else [X, Y])
+			ccol.append(color if last else COLOR)
+	var r := main.renderer
+	var old := r.bodies.duplicate()
+	var err := r.try_set_objects(pos, col, cpos, axes, ccol)
+	if balls + cubes > FULL:
+		U.check("overflow rejects the whole frame", err.contains("BODY_SLOTS") and old == r.bodies
+				and r.cubes.multimesh.visible_instance_count == 0 and r.balls.multimesh.visible_instance_count == FULL, err)
+		return
+	var flat := Vector2i(r.balls.multimesh.visible_instance_count, r.cubes.multimesh.visible_instance_count)
+	var n := Vector2i(balls, cubes)
+	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
+			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
+	var counts: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
+	U.check("lens receives both sheets", counts == lens, str(counts))
+
+
+func _read(zone: RID, lens: RID) -> void:
+	var rd := RenderingServer.get_rendering_device()
+	emit_signal.call_deferred(&"uploaded", rd.buffer_get_data(zone), rd.buffer_get_data(lens))
+
+
+## Compare the actual uniform buffers of the compute passes with the spatial
+## materials. Include the last cull group, counts and padding after a shrink.
+func _buffers() -> void:
+	for i in 3:
+		await process_frame
+	var r := main.renderer
+	RenderingServer.call_on_render_thread(_read.bind(r.zone_sections._bodies, main.foveation._lens))
+	var buffers: Array = await uploaded
+	if r.zone_count != Vector2i.ZERO:
+		var zone: PackedVector4Array = r.tail_mat.get_shader_parameter("tail_rows")
+		U.check("mesh and tail rows agree on GPU", zone.size() == 4 * FULL and buffers[0] == zone.to_byte_array())
+	var rows: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_body")
+	var cull: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_cull")
+	var n: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
+	var expected := rows.to_byte_array()
+	expected.append_array(cull.to_byte_array())
+	expected.append_array(PackedVector4Array([Vector4(n.x, n.y, 0, 0)]).to_byte_array())
+	U.check("lens layout agrees on GPU", rows.size() == 4 * Renderer.LENS_MAX and cull.size() == Renderer.LENS_MAX
+			and buffers[1] == expected)
+
+
+func _eyes() -> Array:
+	for i in 3:
+		await process_frame
+	var result := []
+	for eye in 2:
+		var img := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), eye)
+		img.convert(Image.FORMAT_RGB8)
+		result.append(img)
+	return result
+
+
+func _changed(before: Image, after: Image, kind: String, mesh_red: Image, mesh_green: Image) -> int:
+	var changed := 0
+	for y in before.get_height():
+		for x in before.get_width():
+			if kind == "direct" and absi(x - before.get_width() / 2) < 0.3 * before.get_width():
+				continue
+			var a := before.get_pixel(x, y)
+			var b := after.get_pixel(x, y)
+			if a.r <= b.r or b.g <= a.g:
+				continue
+			if kind == "tail" and mesh_red.get_pixel(x, y) != mesh_green.get_pixel(x, y):
+				continue
+			changed += 1
+	return changed
+
+
+## Only the last body's colour changes. The view on B puts its direct image
+## outside the lens (x/z = 0.8, the mouth ends at about 0.5). From A the
+## same body can only be seen through the lens. In the long cylinder hide the
+## tail to distinguish the first images from the distant repetitions.
+func _visible(balls: int, curved: bool) -> void:
+	var label := "%d balls, %d cubes, foveation %d" % [balls, FULL - balls, main.foveation.level]
+	if curved:
+		main.place_on_axis(27.4, 78, -15)
+	var shots := []
+	for color: Vector4 in [Vector4(1, 0, 0, 0.35), Vector4(0, 1, 0, 0.35)]:
+		_fill(balls, FULL - balls, curved, color)
+		var pair := []
+		for second in [false, true]:
+			if curved:
+				main.renderer.tail_shown = second
+			else:
+				var l := main.space.L + 5.0
+				main.place_on_axis(l if second else -l, 0 if second else 180)
+			pair.append(await _eyes())
+		shots.append(pair)
+	var kinds := ["mesh", "tail"] if curved else ["direct", "lens"]
+	for k in 2:
+		for eye in 2:
+			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k], shots[0][0][eye], shots[1][0][eye])
+			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
+
+
+func _run() -> void:
+	for i in 12:
+		await process_frame
+	main.menu.visible = false
+	main.hold = true
+	var r := main.renderer
+	U.check("room for both hands and every toy", r.capacity_error(
+			BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + main.hands.list.size()) == "")
+	U.check("no room for an extra moving body", r.capacity_error(FULL + 1).contains("BODY_SLOTS"))
+	_fill(FULL - 1, 0, false, COLOR)
+	_fill(FULL, 0, false, COLOR)
+	_fill(FULL, 1, false, COLOR)
+	_fill(0, FULL, false, COLOR)
+	var empty := PackedVector4Array()
+	var error := r.try_set_objects(empty, empty, PackedVector4Array([X]), PackedVector4Array([Y]), PackedVector4Array([COLOR]))
+	U.check("incomplete axes reject the whole frame", error.contains("axes") and r.bodies.size() == FULL)
+	var original := r.lens_static
+	r.lens_static = r.lens_static.duplicate()
+	r.lens_static.resize(original.size() + 4)
+	U.check("one obstacle too many is detected before play", r.capacity_error(FULL).contains("LENS_MAX"))
+	r.lens_static = original
+	for curved in [false, true]:
+		if curved:
+			main.set_length(Bench.LONG)
+		for level in [0, 5]:
+			main.foveation.set_level(level)
+			for balls in [FULL, FULL - BallWorld.MAX_CUBES, 0]:
+				await _visible(balls, curved)
+		await _buffers()
+	# Switch half of each kind back to flat. The cube offset and both lists change.
+	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, true)
+	await _buffers()
+	r.show_scene(false)
+	U.check("hide only the static bodies", r.floor_mat.get_shader_parameter("lens_n") == Vector2(FULL / 2 - 1, 1))
+	await _buffers()
+	r.show_scene(true)
+	await _buffers()
+	U.finish(self, hmd)

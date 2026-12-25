@@ -146,6 +146,12 @@ func _ready() -> void:
 	else:
 		camera.position = Vector3(0.0, DESKTOP_HEAD_HEIGHT, 0.0)
 	renderer = Renderer.new(space, scene, xr, xr_view)
+	var error := renderer.capacity_error(BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + hands.list.size())
+	if error != "":
+		push_error(error)
+		renderer.free()
+		get_tree().quit(1)
+		return
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target

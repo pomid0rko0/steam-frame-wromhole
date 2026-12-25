@@ -31,9 +31,11 @@ const AIR_DENSITY := 1.2             # kg/m^3
 const TOY_DENSITY := 25.0            # kg/m^3: big rubber toys (a 50 cm ball 1.6 kg); masses go as size^3
 const DRAG_BALL := 0.47              # drag coefficients of a sphere and of a cube
 const DRAG_CUBE := 1.05
+# Lifetime rules for toys only. Hands and temporary benchmark geometry never
+# evict a toy. Main checks that a full world and both hands can be drawn.
 const MAX_BALLS := 8
-const WORLD_RADIUS := 40.0           # m from the throat's centre: an invisible wall that keeps balls and cubes nearby
 const MAX_CUBES := 6
+const WORLD_RADIUS := 40.0           # m from the throat's centre: an invisible wall that keeps balls and cubes nearby
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
@@ -105,8 +107,8 @@ func reset() -> void:
 
 
 func add(l: float, n: Vector3, U: Vector4, radius: float, color: Color, reason := "spawn") -> Ball:
-	if balls.size() >= MAX_BALLS:
-		_drop_oldest(balls)
+	if balls.size() >= MAX_BALLS and not _drop_oldest(balls):
+		return null
 	var b := Ball.new()
 	b.l = l
 	b.n = n
@@ -121,8 +123,8 @@ func add(l: float, n: Vector3, U: Vector4, radius: float, color: Color, reason :
 ## A cube centred at (l, n): body axes F (tangent vectors, made orthonormal), angular velocity
 ## w in body coordinates (rad/s), half the edge length.
 func add_cube(l: float, n: Vector3, U: Vector4, F: Array, w: Vector3, half: float, color: Color, reason := "spawn") -> Cube:
-	if cubes.size() >= MAX_CUBES:
-		_drop_oldest(cubes)
+	if cubes.size() >= MAX_CUBES and not _drop_oldest(cubes):
+		return null
 	var axes := []
 	for A: Vector4 in F:
 		axes.append(WormholeSpace.tangent(n, A))
@@ -140,12 +142,16 @@ func add_cube(l: float, n: Vector3, U: Vector4, F: Array, w: Vector3, half: floa
 
 
 ## Makes room for a new ball or cube: the oldest one goes, unless a hand holds it.
-func _drop_oldest(list: Array) -> void:
+func _drop_oldest(list: Array) -> bool:
 	var i := list.find_custom(func(b: Body) -> bool: return b.held == &"")
 	if i < 0:
-		i = 0
+		# Unreachable with two hands today. Never invalidate a hand's reference.
+		push_warning("Cannot create toy: all toys of this kind are held")
+		return false
 	event(list[i], "removed", "capacity")
+	print("toys: removed oldest free %s #%s to make room for a new one" % [events[-1].kind, list[i].id])
 	list.remove_at(i)
+	return true
 
 
 ## How far the point P of R^4 is from the surface of a ball or a cube (chord distance; a ball's
