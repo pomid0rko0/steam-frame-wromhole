@@ -419,6 +419,15 @@ func _capacity() -> void:
 			and w.events.any(func(e): return e.id == ball.id and e.action == "removed" and e.reason == "capacity"))
 	left.set_input(&"grip", 0.0)
 	await _step()
+	# Two controllers cannot occupy every place today. Exercise that boundary
+	# separately so lowering a limit can never turn a held toy into a victim.
+	var toys := Toys.new(main.space, main.scene)
+	for i in BallWorld.MAX_BALLS:
+		toys.ball_on_floor(1, Vector2(18, i), 0.2, Color.WHITE).held = &"right_hand"
+	var kept := toys.world.balls.duplicate()
+	var extra := toys.ball_on_floor(1, Vector2(18, -1), 0.2, Color.WHITE)
+	U.check("no free victim leaves the world unchanged", extra == null and toys.world.balls == kept
+			and toys.world.events.size() == kept.size())
 
 
 # 6

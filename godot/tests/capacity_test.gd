@@ -44,7 +44,9 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, split := false)
 		var p := Vector4(7, 1.6, 0, -main.space.h) if last else Vector4(18, i, 0, main.space.h)
 		var inside := curved and (not split or i % 2 == 0)
 		if inside:
-			p = main.space.embed(-32 if last else 32 + 0.45 * i, Vector3.RIGHT if last else Vector3.LEFT)
+			# Keep every filler inside the cylinder even when the pool grows.
+			var l := lerpf(32.0, main.space.Lc, float(i) / FULL)
+			p = main.space.embed(-32.0 if last else l, Vector3.RIGHT if last else Vector3.LEFT)
 			zone[int(i >= balls)] += 1
 		else:
 			lens[int(last)] += 1
@@ -182,9 +184,11 @@ func _run() -> void:
 	# Switch half of each kind back to flat. The cube offset and both lists change.
 	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, true)
 	await _buffers()
+	var shown: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
 	r.show_scene(false)
-	U.check("hide only the static bodies", r.floor_mat.get_shader_parameter("lens_n") == Vector2(FULL / 2 - 1, 1))
+	U.check("hide only the static bodies", r.floor_mat.get_shader_parameter("lens_n") == shown - r.lens_static_n)
 	await _buffers()
 	r.show_scene(true)
+	U.check("restore both sheets", r.floor_mat.get_shader_parameter("lens_n") == shown)
 	await _buffers()
 	U.finish(self, hmd)
