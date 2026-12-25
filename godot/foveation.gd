@@ -18,8 +18,10 @@ const TS_TABLE := "foveation table"
 const TS_END := "foveation end"
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
-# One mask in the scratch image per 2×2 quad. Keep any excess beside the tile header.
-const TILE_INLINE := maxi(0, Renderer.BODY_SLOTS - 16)
+# Keeping the first four masks with the tile saves image traffic on Frame.
+# The scratch image holds one more per 2×2 quad. Even a tile reached by
+# every body must fit, so keep any excess in the list too.
+const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
 # Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
 # cubes read the depth left by the balls. Each list has three dispatch words and a count.
 const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
