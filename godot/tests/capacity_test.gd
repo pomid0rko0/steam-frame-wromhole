@@ -8,7 +8,8 @@ const FULL := Renderer.BODY_SLOTS
 const X := Vector4(1, 0, 0, 0)
 const Y := Vector4(0, 1, 0, 0)
 const Z := Vector4(0, 0, 1, 0)
-const COLOR := Vector4(0.5, 0.6, 0.7, 0.2)
+const COLOR := Vector4(0.5, 0.6, 0.7, 0.1)
+enum Order { LAST, FIRST, SPLIT }
 
 var main: Main
 var hmd
@@ -31,7 +32,7 @@ func _initialize() -> void:
 	_run()
 
 
-func _fill(balls: int, cubes: int, curved: bool, color: Vector4, split := false) -> void:
+func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.LAST) -> void:
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
 	var cpos := PackedVector4Array()
@@ -39,17 +40,22 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, split := false)
 	var ccol := PackedVector4Array()
 	var zone := Vector2i.ZERO
 	var lens := main.renderer.lens_static_n
-	for i in balls + cubes:
+	var indices := range(balls + cubes)
+	if order == Order.FIRST:
+		indices.push_front(indices.pop_back())
+	for i: int in indices:
 		var last := i == balls + cubes - 1
-		var p := Vector4(7, 1.6, 0, -main.space.h) if last else Vector4(18, i, 0, main.space.h)
-		var inside := curved and (not split or i % 2 == 0)
+		var sheet_b := last or i % 2 == 1
+		var p := Vector4(7, 1.6, 0, -main.space.h) if last else Vector4(18, i, 0, -main.space.h if sheet_b else main.space.h)
+		var inside := curved and (order != Order.SPLIT or i % 2 == 0)
 		if inside:
-			# Keep every filler inside the cylinder even when the pool grows.
+			# Leave more than a diameter between fillers even at the layout's
+			# largest pool. Overlapping cube faces would tie in the depth buffer.
 			var l := lerpf(32.0, main.space.Lc, float(i) / FULL)
 			p = main.space.embed(-32.0 if last else l, Vector3.RIGHT if last else Vector3.LEFT)
 			zone[int(i >= balls)] += 1
 		else:
-			lens[int(last)] += 1
+			lens[int(sheet_b)] += 1
 		if i < balls:
 			pos.append(p)
 			col.append(color if last else COLOR)
@@ -134,8 +140,12 @@ func _visible(balls: int, curved: bool) -> void:
 	if curved:
 		main.place_on_axis(27.4, 78, -15)
 	var shots := []
-	for color: Vector4 in [Vector4(1, 0, 0, 0.35), Vector4(0, 1, 0, 0.35)]:
-		_fill(balls, FULL - balls, curved, color)
+	# A truncated tile list can still find the last body through the fallback
+	# search on a few rays. Move it to the first slot of its kind, keeping the
+	# geometry and all depths fixed, to catch partially missing images too.
+	for shot in 3:
+		var color := Vector4(1, 0, 0, 0.35) if shot == 0 else Vector4(0, 1, 0, 0.35)
+		_fill(balls, FULL - balls, curved, color, Order.FIRST if shot == 2 else Order.LAST)
 		var pair := []
 		for second in [false, true]:
 			if curved:
@@ -150,6 +160,8 @@ func _visible(balls: int, curved: bool) -> void:
 		for eye in 2:
 			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k], shots[0][0][eye], shots[1][0][eye])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
+			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye],
+					shots[1][k][eye].get_data() == shots[2][k][eye].get_data())
 
 
 func _run() -> void:
@@ -182,7 +194,7 @@ func _run() -> void:
 				await _visible(balls, curved)
 		await _buffers()
 	# Switch half of each kind back to flat. The cube offset and both lists change.
-	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, true)
+	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, Order.SPLIT)
 	await _buffers()
 	var shown: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
 	r.show_scene(false)
