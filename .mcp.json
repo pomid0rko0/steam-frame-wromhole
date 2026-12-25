@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "wormhole": {
+      "type": "stdio",
+      "command": "./tools/frame.sh",
+      "args": ["mcp"]
+    }
+  }
+}

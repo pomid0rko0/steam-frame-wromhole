@@ -5,7 +5,7 @@ description: Deliver, install, run and verify a Wormhole VR build on Steam Frame
 
 # Steam Frame
 
-Apply the [headset rules](../../../CLAUDE.md#protect-the-headset-wearer) first. A powered
+Apply the [headset rules](../../../AGENTS.md#protect-the-headset-wearer) first. A powered
 headset may be in use. You can read the running game's state and logs while it is worn.
 Installing replaces the library executable and can stop the game. Leave the owner's session
 and benchmarks undisturbed.

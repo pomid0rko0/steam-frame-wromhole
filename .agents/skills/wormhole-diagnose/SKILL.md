@@ -7,15 +7,15 @@ description: Investigate a Wormhole VR incident through MCP or logs. Use for rep
 
 Start with the reported build, log, action, pose and observed effect. Save relevant evidence
 while it is still in the live history. Follow the [device procedure](../wormhole-frame/SKILL.md)
-for access and the [headset rules](../../../CLAUDE.md#protect-the-headset-wearer) for control.
+for access and the [headset rules](../../../AGENTS.md#protect-the-headset-wearer) for control.
 
 ## Read the scene
 
 Start with `state` without a frame number, also after a late start or restart. Check
 `build`, `pid` and `controlled`. Discovery is local. For missing tools check Python 3 and
-[the client configuration](../../../.codex/config.toml). For a failed call check its SSH
+[MCP setup for your client](../../../README.md#разбор-сцены-через-mcp). For a failed call check its SSH
 diagnostic and the regular OpenXR game's Scene MCP log entry. The one-eye build omits
-the server. See [the scene guide](../../../README.md#разбор-сцены-через-mcp).
+the server.
 
 Find the event in `history` using pose, buttons or the held object. The default samples
 can miss a brief event. Narrow the interval and sample every frame around it. Inspect
