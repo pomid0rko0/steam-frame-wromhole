@@ -17,7 +17,7 @@ signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
 
 
 func _initialize() -> void:
-	hmd = U.headset(0, 0.0, Vector2i(640, 640))
+	var overfull := OS.get_cmdline_user_args().has("overfull")
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
 	main.toys.enabled = false
@@ -26,8 +26,21 @@ func _initialize() -> void:
 	for obstacles in main.scene.values():
 		if obstacles is Array:
 			count += obstacles.size()
-	for i in Renderer.LENS_MAX - FULL - count:
+	for i in Renderer.LENS_MAX - FULL - count + int(overfull):
 		main.scene.spheres_A.append([25.0, i, 1.0, 0.1])
+	if overfull:
+		root.add_child(main)
+		return
+	# Run the real startup failure separately. A queued quit still allows
+	# _process to run once on a partially initialized scene.
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), ["--headless", "--xr-mode", "off",
+			"--path", ProjectSettings.globalize_path("res://"), "--quit-after", "2",
+			"-s", get_script().resource_path, "--", "overfull"], output, true)
+	var log := "".join(output)
+	var rejected := code == 1 and log.contains("LENS_MAX") and not log.contains("SCRIPT ERROR")
+	U.check("reject a scene with one extra obstacle before play", rejected, "" if rejected else log)
+	hmd = U.headset(0, 0.0, Vector2i(640, 640))
 	root.add_child(main)
 	_run()
 
@@ -180,11 +193,6 @@ func _run() -> void:
 	var empty := PackedVector4Array()
 	var error := r.try_set_objects(empty, empty, PackedVector4Array([X]), PackedVector4Array([Y]), PackedVector4Array([COLOR]))
 	U.check("incomplete axes reject the whole frame", error.contains("axes") and r.bodies.size() == FULL)
-	var original := r.lens_static
-	r.lens_static = r.lens_static.duplicate()
-	r.lens_static.resize(original.size() + 4)
-	U.check("one obstacle too many is detected before play", r.capacity_error(FULL).contains("LENS_MAX"))
-	r.lens_static = original
 	for curved in [false, true]:
 		if curved:
 			main.set_length(Bench.LONG)

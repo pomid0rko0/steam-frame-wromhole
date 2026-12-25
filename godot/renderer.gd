@@ -87,7 +87,6 @@ const ARROW_GLOW := 1.15        # an arrow is its g's colour this much brighter 
 var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
-var xr_view: SubViewport        # where XR renders; null on the desktop
 var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
 var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own foveation
 var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
@@ -129,12 +128,13 @@ var lens_static := PackedVector4Array()   # the scene's static objects in the le
 var lens_static_n := Vector2.ZERO
 
 
-func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_view: SubViewport) -> void:
+func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	space = p_space
 	scene = p_scene
 	_lens_statics()
-	xr = p_xr
-	xr_view = p_xr_view
+
+
+func _setup_materials() -> void:
 	for sh in FLOOR_SHADERS:
 		var m := ShaderMaterial.new()
 		m.shader = sh
@@ -191,6 +191,7 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 
 
 func _ready() -> void:
+	_setup_materials()
 	var play: Node3D = get_parent().get_parent()
 	for side in [1.0, -1.0]:
 		var m := ShaderMaterial.new()

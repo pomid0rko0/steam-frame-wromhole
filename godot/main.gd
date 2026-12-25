@@ -96,6 +96,16 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
+	# Validate before connecting XR signals or allocating the zone's buffers.
+	# SceneTree.quit still lets this frame run, including _process.
+	renderer = Renderer.new(space, scene)
+	var error := renderer.capacity_error(BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + hands.list.size())
+	if error != "":
+		push_error(error)
+		process_mode = Node.PROCESS_MODE_DISABLED
+		renderer.free()
+		get_tree().quit(1)
+		return
 	xr = XRServer.find_interface(xr_name)
 	var monitor: Node
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
@@ -145,13 +155,7 @@ func _ready() -> void:
 		_add_controllers()
 	else:
 		camera.position = Vector3(0.0, DESKTOP_HEAD_HEIGHT, 0.0)
-	renderer = Renderer.new(space, scene, xr, xr_view)
-	var error := renderer.capacity_error(BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + hands.list.size())
-	if error != "":
-		push_error(error)
-		renderer.free()
-		get_tree().quit(1)
-		return
+	renderer.xr = xr
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
