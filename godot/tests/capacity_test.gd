@@ -183,8 +183,9 @@ func _run() -> void:
 	main.menu.visible = false
 	main.hold = true
 	var r := main.renderer
-	U.check("room for both hands and every toy", r.capacity_error(
-			BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + main.hands.list.size()) == "")
+	U.check("startup reserves a slot for each actual grip and every toy", main.hands.list.size() == 2
+			and Main.PLAY_BODIES == BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + main.hands.list.size()
+			and r.capacity_error(Main.PLAY_BODIES) == "")
 	U.check("no room for an extra moving body", r.capacity_error(FULL + 1).contains("BODY_SLOTS"))
 	_fill(FULL - 1, 0, false, COLOR)
 	_fill(FULL, 0, false, COLOR)
