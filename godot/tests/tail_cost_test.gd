@@ -115,16 +115,12 @@ func _probe() -> void:
 	_next_shot()
 
 
-## The next side of a body in the zone to probe (2 slot + side: Renderer's slots, balls' from 0,
-## cubes' from its MAX_BALLS), or the place's line once all are.
+## Probe both sides of each occupied zone slot, in draw order.
 func _next_shot() -> void:
 	if shot < 0:
 		shots.clear()
 		var zc: Vector2i = main.renderer.zone_count
-		for s in zc.x:
-			shots.append_array([2 * s, 2 * s + 1])
-		for s in zc.y:
-			shots.append_array([2 * (Renderer.MAX_BALLS + s), 2 * (Renderer.MAX_BALLS + s) + 1])
+		shots.assign(range(2 * (zc.x + zc.y)))
 	shot += 1
 	if shot < shots.size():
 		main.renderer.tail_mat.set_shader_parameter("tail_only", shots[shot])

@@ -16,8 +16,12 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
 const TS_END := "foveation end"
-const TAIL_MAX := 20                # foveation.gdshaderinc's FOV_TAIL_MAX: bodies the tail's passes take
-const TAIL_RANGES := 18             # its FOV_TAIL_RANGES: a side's strips and band, both sides
+const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
+const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
+# Keeping the first four masks with the tile saves image traffic on Frame.
+# The scratch image holds one more per 2×2 quad. Even a tile reached by
+# every body must fit, so keep any excess in the list too.
+const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
 # Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
 # cubes read the depth left by the balls. Each list has three dispatch words and a count.
 const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
@@ -63,7 +67,6 @@ var _m := 1.0                       # per pixel
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
-var _lens_size := (160 + 40) * 16 + 16
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
@@ -225,10 +228,12 @@ func _build() -> void:
 		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
 	for kind: String in defs:
 		var src := RDShaderSource.new()
-		var inc := layout + "\n" + geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
-		if count_copies and kind.begins_with("tail"):
-			defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
-		src.source_compute = "#version 450\n" + defs[kind] + body.replace("#include_geo_and_look", inc)
+		var inc := geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
+		if kind.begins_with("tail"):
+			defs[kind] += "#define TILE_INLINE %du\n" % TILE_INLINE
+			if count_copies:
+				defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
+		src.source_compute = "#version 450\n" + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
@@ -249,7 +254,7 @@ func _build() -> void:
 	x.height = 4
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
-	_lens = _rd.uniform_buffer_create(_lens_size)
+	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 
 
 func _uniform_set(kind: String) -> RID:
@@ -389,10 +394,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 ## The tail of the zone's bodies' images into the texture (foveation.gdshaderinc: TAIL_VIEW, TAIL_TILES,
 ## TAIL_QUADS, TAIL), from ZoneSections' render callback once its IMAGES pass has worked out where each body's
 ## tail can be seen: cull (its IMAGES' out), bodies (its rows' uniform buffer), the zone's balls and
-## cubes, the cubes' first slot and the images a body; psi_min and strips as zone_tail.gdshader takes
-## them. After this frame's texture (this effect's callback runs before ZoneSections'); nothing while
+## cubes, and whether to draw strips. After this frame's texture (this effect's callback runs before ZoneSections'); nothing while
 ## off or probing.
-func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: int, views: int, psi_min: float, strips: bool) -> void:
+func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: bool) -> void:
 	if level == 0 or probe or not _tex.is_valid() or not _pipes.has("tail") or counts == Vector2i.ZERO:
 		return
 	var tiles := Vector2i(ceili(_n.x / 8.0), ceili(_n.y / 8.0))
@@ -401,12 +405,12 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 			if r.is_valid():
 				_rd.free_rid(r)
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (FOV_TAIL_MAX of them, three vec4 and FOV_TAIL_RANGES each),
+		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES each),
 		# then a header and the first masks per tile (FOV_TILE_WORDS), and all quads for each kind.
 		# The first texel of each quad holds another mask until TAIL_QUADS writes its picks.
-		var words := COPY_HEADER + 2 * TAIL_MAX * ORDER_WORDS if count_copies else TAIL_ARGS
+		var words := COPY_HEADER + 2 * Renderer.BODY_SLOTS * ORDER_WORDS if count_copies else TAIL_ARGS
 		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * TAIL_MAX * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TAIL_MAX - 16 + 2 * 16))
+		_tail_data = _rd.storage_buffer_create(16 * 2 * Renderer.BODY_SLOTS * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 2 * 16))
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
@@ -429,8 +433,7 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, cube0: int, images: i
 			us.append(u)
 		_tail_set = _rd.uniform_set_create(us, _shaders["tail"], 1)
 		_tail_key = key
-	var pc := PackedInt32Array([counts.x, counts.y, cube0, images]).to_byte_array()
-	pc.append_array(PackedFloat32Array([psi_min, 1.0 if strips else 0.0, 0.0, 0.0]).to_byte_array())
+	var pc := PackedInt32Array([counts.x, counts.y, int(strips), 0]).to_byte_array()
 	for pipe: String in TAIL_PASSES:
 		if (pipe == "tail" or pipe == "tail_cyl") and counts.x == 0:
 			continue

@@ -18,7 +18,11 @@ const ZONE_CUBE_SHADER := preload("res://shaders/zone_cube.gdshader")
 const CYLINDER_BALL_SHADER := preload("res://shaders/zone_cylinder_ball.gdshader")
 const CYLINDER_CUBE_SHADER := preload("res://shaders/zone_cylinder_cube.gdshader")
 const ZONE_TAIL_SHADER := preload("res://shaders/zone_tail.gdshader")
-const LENS_MAX := 40            # bodies in the lens list (lens.gdshaderinc's LENS_MAX)
+# One pool per frame. A hand, a toy and a benchmark body cost the same slot.
+# Reserve the entire pool in the lens too: all of them may be flat at once.
+const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
+const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
+const LENS_MAX := int(LAYOUT.LENS_MAX)
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
 # a body in the curved zone: each of its images in the picture (ZONE_IMAGES at most) on the mesh its
 # place there needs (zone_sections.gdshaderinc's SIZES): the fine one for one of the first ZS_FINE
@@ -29,7 +33,7 @@ const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with ro
 # count written by it. An instance spans one part across the mesh, with both end columns, so the
 # triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
 # turn round it is a ring as long as its first image that thins only as 1 / k
-const ZONE_IMAGES := int(preload("res://inputs.json").data.zone_images)
+const ZONE_IMAGES := int(LAYOUT.ZONE_IMAGES)
 const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
 const ZONE_ROUND := 48
 const ZONE_ROUND_COARSE := 12
@@ -39,15 +43,13 @@ const ZONE_ROUND_COARSE := 12
 # RIBBONS chose (ZONE_RIBBON)
 const ZONE_LODS := [[0, 64, 48], [0, 64, 12], [0, 64, 6], [0, 32, 6], [0, 16, 4], [1, 64, 48], [1, 64, 12], [1, 64, 2]]
 const ZONE_RIBBON := 7
-const TAIL_SEGMENTS := 32       # the tail's sectors of the view (zone_tail.gdshader): quads across one (zone_tail.gdshaderinc's)
+const TAIL_SEGMENTS := int(LAYOUT.TAIL_SEGMENTS)   # quads across a sector of the view
 const TAIL_PER := ZoneSections.TAIL_STRIPS + 1   # its instances a body slot and side: the strips and the band
 const LINE_IMAGES := 6          # images drawn of the field lines and the beams
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
-const MAX_BALLS := 12           # the toys' balls and both hands'
-const MAX_CUBES := 8           # the toys' and the speed check's cube before the eyes
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
 const BALL_SEGMENTS := 48
@@ -85,7 +87,6 @@ const ARROW_GLOW := 1.15        # an arrow is its g's colour this much brighter 
 var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
-var xr_view: SubViewport        # where XR renders; null on the desktop
 var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
 var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own foveation
 var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
@@ -127,11 +128,13 @@ var lens_static := PackedVector4Array()   # the scene's static objects in the le
 var lens_static_n := Vector2.ZERO
 
 
-func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_view: SubViewport) -> void:
+func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	space = p_space
 	scene = p_scene
-	xr = p_xr
-	xr_view = p_xr_view
+	_lens_statics()
+
+
+func _setup_materials() -> void:
 	for sh in FLOOR_SHADERS:
 		var m := ShaderMaterial.new()
 		m.shader = sh
@@ -147,7 +150,7 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 	# the meshes' nodes: ZoneSections' slots, balls' first, then cubes', each the fine mesh's rows,
 	# then the coarse one's (both kinds' meshes alike: one grid for its compute shader)
 	assert(ZONE_AZIMUTHS[0] == ZONE_AZIMUTHS[1])
-	zone_sections.setup(ZONE_AZIMUTHS[0], ZONE_ROUND, ZONE_ROUND_COARSE, MAX_BALLS, MAX_CUBES, ZONE_IMAGES)
+	zone_sections.setup(ZONE_AZIMUTHS[0], ZONE_ROUND, ZONE_ROUND_COARSE)
 	# Both programs read the same list. LISTS gives one of them no instances.
 	for draw in 2 * ZONE_LODS.size():
 		var k := draw % ZONE_LODS.size()
@@ -174,20 +177,13 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 		if k == ZONE_RIBBON:
 			m.set_shader_parameter("zone_ribbon", true)
 			m.set_shader_parameter("zone_ribbons", zone_sections.ribbon_tex)
-			m.set_shader_parameter("zone_images", ZONE_IMAGES)
-			m.set_shader_parameter("zone_cube0", MAX_BALLS)
 		zone_mats.append(m)
 	tail_mat.shader = ZONE_TAIL_SHADER
-	# from the meshes' last image on: both draw that one (where it meets the next in a ring, round the
-	# eye's axis, the mesh's edge and the tail's first way in would leave pinholes between them)
-	tail_mat.set_shader_parameter("tail_psi_min", (ZONE_IMAGES - 1) * PI)
 	tail_mat.set_shader_parameter("tail_far", Main.FAR)
-	tail_mat.set_shader_parameter("tail_images", ZONE_IMAGES)
 	tail_mat.set_shader_parameter("zone_cull", zone_sections.cull_tex)
 	# under foveation the tail goes into its texture per texel instead (Foveation.render_tail, from
 	# zone_sections' passes)
 	zone_sections.foveation = foveation
-	zone_sections.tail_psi_min = (ZONE_IMAGES - 1) * PI
 	arrow_mat.shader = ARROW_SHADER
 	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
@@ -195,6 +191,7 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary, p_xr: XRInterface, p_xr_
 
 
 func _ready() -> void:
+	_setup_materials()
 	var play: Node3D = get_parent().get_parent()
 	for side in [1.0, -1.0]:
 		var m := ShaderMaterial.new()
@@ -214,23 +211,22 @@ func _ready() -> void:
 	add_child(floor_quad)
 	# under the camera too: sectors of each eye's view round its radial direction, per body and side
 	# its strips and band (zone_tail.gdshader); those of the bodies in the zone drawn (set_objects)
-	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * (MAX_BALLS + MAX_CUBES) * TAIL_PER)
+	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * BODY_SLOTS * TAIL_PER)
 	for i in tail.multimesh.instance_count:
 		tail.multimesh.set_instance_transform(i, Transform3D.IDENTITY)
 	tail.multimesh.visible_instance_count = tail.multimesh.instance_count
 	tail.visible = false
 	add_child(tail)
-	balls = _multimesh(_ball_mesh(), ball_mat, MAX_BALLS)
-	cubes = _multimesh(_cube_mesh(), cube_mat, MAX_CUBES)
+	balls = _multimesh(_ball_mesh(), ball_mat, BODY_SLOTS)
+	cubes = _multimesh(_cube_mesh(), cube_mat, BODY_SLOTS)
 	for draw in zone_mats.size():
 		var k := draw % ZONE_LODS.size()
-		var kind: int = ZONE_LODS[k][0]
 		var pieces := ZoneSections.pieces(k)
 		if draw < ZONE_LODS.size():
 			_zone_meshes.append(_zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2]))
 		var grid := _zone_meshes[k]
 		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, (MAX_BALLS if kind == 0 else MAX_CUBES) * ZONE_IMAGES * pieces,
+		RenderingServer.multimesh_allocate_data(mm, BODY_SLOTS * ZONE_IMAGES * pieces,
 				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 		RenderingServer.multimesh_set_mesh(mm, grid.get_rid())
 		var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)
@@ -243,7 +239,6 @@ func _ready() -> void:
 	_zone_commands()
 	for mm in [balls, cubes]:
 		play.add_child(mm)
-	_lens_statics()
 	_upload_lens(PackedVector4Array(), PackedVector4Array())
 	for k in 2:
 		var mi := _body(_scene_mesh(1.0 if k == 0 else -1.0), scene_mats[k])
@@ -489,24 +484,50 @@ func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 		RenderingServer.instance_set_visible(mm.get_instance(), mm.visible and outside)
 
 
+## Check before the first simulation step. A change to the scene or to the game
+## rules must still leave room when every moving body is on the same flat sheet.
+func capacity_error(required: int) -> String:
+	if required > BODY_SLOTS:
+		return "Need %d moving bodies, layout.BODY_SLOTS is %d" % [required, BODY_SLOTS]
+	var obstacles := lens_static.size() / 4
+	if obstacles + BODY_SLOTS > LENS_MAX or LENS_MAX % 4 != 0:
+		return "Lens needs %d obstacles + %d bodies in groups of four, layout.LENS_MAX is %d" % [
+				obstacles, BODY_SLOTS, LENS_MAX]
+	return ""
+
+
 ## The movable balls and cubes: balls by their centres (points of R^4) and (colour, radius), cubes
 ## by their centres, two body axes each (unit vectors of R^4, tangent at the centre: cube_axes holds
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
-## size). Colours as Godot's Color takes them (sRGB). At most MAX_BALLS and MAX_CUBES. Each is drawn
+## size). Colours as Godot's Color takes them (sRGB). Each is drawn
 ## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
 ## curved zone, as one in it (out_of_zone; its meshes' nodes by ZoneSections, this frame's).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
-	var n := mini(pos.size(), MAX_BALLS)
-	var nc := mini(cpos.size(), MAX_CUBES)
+	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
+	if error != "":
+		# A broken producer must not leave the simulation running with invisible colliders.
+		push_error(error)
+		get_tree().quit(1)
+
+
+## Validate the whole submission before changing any pass, including in release builds.
+func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array,
+		cube_axes: PackedVector4Array, ccol: PackedVector4Array) -> String:
+	var n := pos.size()
+	var nc := cpos.size()
+	var error := capacity_error(n + nc)
+	if error != "":
+		return error
+	if col.size() != n or ccol.size() != nc or cube_axes.size() != 2 * nc:
+		return "Invalid body data: %d balls (%d colours), %d cubes (%d colours, %d axes)" % [
+				n, col.size(), nc, ccol.size(), cube_axes.size()]
 	var flat := Vector2i.ZERO   # counts of balls and cubes in the flat worlds
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zone_rows := PackedVector4Array()       # ZoneSections' slots: balls' first, cubes' from MAX_BALLS
-	zone_rows.resize(4 * (MAX_BALLS + MAX_CUBES))
-	var zone_cols := PackedVector4Array()       # and their colours (the tail's)
-	zone_cols.resize(MAX_BALLS + MAX_CUBES)
+	var zone_rows := PackedVector4Array()       # dense: cubes start at this frame's zone ball count
+	zone_rows.resize(4 * BODY_SLOTS)
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
@@ -517,7 +538,6 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 			zone_rows[k + 1] = e[0]
 			zone_rows[k + 2] = e[1]
 			zone_rows[k + 3] = Vector4(col[i].w, c.r, c.g, c.b)
-			zone_cols[inz.x] = Vector4(c.r, c.g, c.b, 1.0)
 			inz.x += 1
 		else:
 			# The x and y axes already span a tangent pair on either flat sheet.
@@ -536,12 +556,11 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
 		if not out_of_zone(C, half * sqrt(3.0)):
-			var k: int = 4 * (MAX_BALLS + inz.y)
+			var k: int = 4 * (inz.x + inz.y)
 			zone_rows[k] = C
 			zone_rows[k + 1] = E1
 			zone_rows[k + 2] = E2
 			zone_rows[k + 3] = Vector4(half, c.r, c.g, c.b)
-			zone_cols[MAX_BALLS + inz.y] = Vector4(c.r, c.g, c.b, 1.0)
 			inz.y += 1
 		else:
 			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
@@ -554,9 +573,8 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	zone_sections.set_bodies(zone_rows, inz.x, inz.y)
+	zone_sections.set_bodies(zone_rows, inz)
 	tail_mat.set_shader_parameter("tail_rows", zone_rows)
-	tail_mat.set_shader_parameter("tail_col", zone_cols)
 	tail_mat.set_shader_parameter("tail_count", inz)
 	# the zone's bodies' (its balls', then its cubes'); while warming, all
 	if tail and _warm == 0:
@@ -567,12 +585,13 @@ func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := Packe
 		_tail_visible()
 	_upload_lens(lens_a, lens_b)
 	toy_count = n + nc
-	ball_col = col.slice(0, n)
+	ball_col = col
 	bodies.clear()
 	for i in n:
 		bodies.append(["ball", pos[i], col[i].w])
 	for i in nc:
 		bodies.append(["cube", cpos[i], ccol[i].w])
+	return ""
 
 
 ## One instance of a ball or cube in a flat world.
@@ -628,9 +647,8 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	if on:
 		rows.append_array(lens_static.slice(4 * na))
 	rows.append_array(toys_b)
-	var total := mini(rows.size() / 4, LENS_MAX)
-	var cb := total - mini(ca, LENS_MAX)
-	ca = mini(ca, LENS_MAX)
+	var total := rows.size() / 4
+	var cb := total - ca
 	rows.resize(4 * LENS_MAX)
 	_lens_toys = [toys_a, toys_b]
 	# lens_cull: four bodies to four rows, their x, y, z and reaches (bodies past the count none)

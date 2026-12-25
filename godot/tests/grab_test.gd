@@ -30,6 +30,7 @@ extends SceneTree
 ## 11. a ball held with the hand inside it, lowered onto the floor under the mouth and let go with
 ##     the hand still: it is set down at rest, the hand that let it go does not push it, and gravity
 ##     rolls it away from under the mouth by itself
+## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
 
 const U := preload("res://tests/util.gd")
 const SIZE := 160                    # each eye's picture
@@ -131,6 +132,7 @@ func _run() -> void:
 	await _grab_and_throw()
 	await _cube_and_spin()
 	await _hand_over()
+	await _capacity()
 	await _pushes()
 	await _grip_and_tracking()
 	await _hold_and_reset()
@@ -365,6 +367,67 @@ func _hand_over() -> void:
 	left.set_input(&"grip", 0.0)
 	await _step(2)
 	U.check("the left lets it go", ball.held == &"", "held by '%s'" % ball.held)
+
+
+# 12. Hold the oldest of each kind. Only the next oldest may make room for
+# a throw. The actual hands are drawn too, without using up either toy limit.
+func _capacity() -> void:
+	_clear()
+	var w := main.toys.world
+	_pose(left, Vector3(-0.4, 1.3, -0.5))
+	_pose(right, Vector3(0.4, 1.3, -0.5))
+	left.set_input(&"grip", 1.0)
+	right.set_input(&"grip", 1.0)
+	left.set_input(&"dpad_down", true)
+	right.set_input(&"by_button", true)
+	await _step()
+	left.set_input(&"dpad_down", false)
+	right.set_input(&"by_button", false)
+	var ball := _hand(1).held
+	var cube := _hand(0).held
+	for i in BallWorld.MAX_BALLS - 2:
+		main.toys.ball_on_floor(1, Vector2(18, i), 0.2, Color.RED)
+	for i in BallWorld.MAX_CUBES - 2:
+		main.toys.cube_on_floor(1, Vector2(20, i), 0.2, 0, Color.GREEN)
+	await _step()
+	var full := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + 2
+	U.check("one free place of each kind, hands included", main.renderer.toy_count == full - 2)
+	var victims := [w.cubes[1], w.balls[1]]
+	for over in [false, true]:
+		main.toys.launch_in = 0.0
+		await _step()
+		var removed := w.events.filter(func(e): return e.action == "removed")
+		U.check("only the oldest free toys go, only on overflow", removed.size() == (2 if over else 0)
+				and removed.all(func(e): return e.reason == "capacity")
+				and removed.map(func(e): return e.id) == (victims.map(func(b): return b.id) if over else []), str(removed))
+		U.check("both held toys survive", ball != null and cube != null and w.balls[0] == ball and w.cubes[0] == cube
+				and _hand(1).held == ball and _hand(0).held == cube)
+		var drawn := main.renderer.bodies.map(func(row): return row[1])
+		var physical := w.balls + main.hands.balls() + w.cubes
+		U.check("every collider including the new toys reaches the renderer", physical.size() == full
+				and drawn == physical.map(func(b): return main.space.embed(b.l, b.n)))
+	# Release just the right grip. A button press at capacity must make a new
+	# ball, leaving the other hand and all cubes alone.
+	right.set_input(&"grip", 0.0)
+	await _step()
+	var before := w.cubes.duplicate()
+	right.set_input(&"by_button", true)
+	await _step()
+	right.set_input(&"by_button", false)
+	U.check("button replaces only the released ball", not w.balls.has(ball) and w.balls.size() == BallWorld.MAX_BALLS
+			and before == w.cubes and _hand(0).held == cube and main.renderer.toy_count == full
+			and w.events.any(func(e): return e.id == ball.id and e.action == "removed" and e.reason == "capacity"))
+	left.set_input(&"grip", 0.0)
+	await _step()
+	# Two controllers cannot occupy every place today. Exercise that boundary
+	# separately so lowering a limit can never turn a held toy into a victim.
+	var toys := Toys.new(main.space, main.scene)
+	for i in BallWorld.MAX_BALLS:
+		toys.ball_on_floor(1, Vector2(18, i), 0.2, Color.WHITE).held = &"right_hand"
+	var kept := toys.world.balls.duplicate()
+	var extra := toys.ball_on_floor(1, Vector2(18, -1), 0.2, Color.WHITE)
+	U.check("no free victim leaves the world unchanged", extra == null and toys.world.balls == kept
+			and toys.world.events.size() == kept.size())
 
 
 # 6

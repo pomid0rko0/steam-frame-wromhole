@@ -34,7 +34,7 @@ func _read_meshes(step: int, commands: Array[RID]) -> void:
 	var rd := RenderingServer.get_rendering_device()
 	var n := Vector2i.ZERO
 	for k in commands.size():
-		n[int(k >= ZoneSections.LISTS)] += rd.buffer_get_data(commands[k], 4, 4).decode_u32(0)
+		n[int(k >= Renderer.ZONE_LODS.size())] += rd.buffer_get_data(commands[k], 4, 4).decode_u32(0)
 	_save_meshes.call_deferred(step, n)
 
 

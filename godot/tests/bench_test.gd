@@ -56,6 +56,11 @@ func _process(_d: float) -> bool:
 		pose_before = main.get_pose()
 		# a ball let go in the throat, as the demo's drop does: the check takes it away while it runs
 		main.toys.drop()
+		var world := main.toys.world
+		for i in BallWorld.MAX_BALLS - world.balls.size():
+			main.toys.ball_on_floor(1, Vector2(16, i), 0.2, Color.WHITE)
+		for i in BallWorld.MAX_CUBES - world.cubes.size():
+			main.toys.cube_on_floor(1, Vector2(18, i), 0.2, 0, Color.WHITE)
 		toys_before = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
 		b.warm = 0.1
 		b.time = 0.2
@@ -83,6 +88,11 @@ func _process(_d: float) -> bool:
 				check("the place's throat", false, "%.2f m, not %.2f" % [2.0 * main.space.Lc, cyl])
 				started = false
 			var v := b.variants[b.plan[b.step].y]
+			var count := main.toys.world.balls.size() + main.toys.world.cubes.size()
+			count += 2 * int(v.hands) + 2 * int(v.throat) + int(v.near)
+			if main.renderer.bodies.size() != count:
+				check("all benchmark extras and starting bodies drawn", false, [b.step, count, main.renderer.bodies.size()])
+				started = false
 			# the cube before the eyes, and the throat's (its own check, below) with it in all at once
 			if b.near != v.near or (b.near and _cubes() != main.toys.world.cubes.size() + 1 + (1 if b.throat else 0)):
 				check("the segment's cube before the eyes", false, b.plan[b.step].y)
@@ -123,7 +133,8 @@ func _process(_d: float) -> bool:
 			check("the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
 			check("the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
 			var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
-			check("the toys back as they were", toys_after == toys_before, "%d of %d" % [toys_after.size(), toys_before.size()])
+			check("the full world back as it was", toys_after == toys_before and main.renderer.bodies.size() == toys_before.size(),
+					"%d of %d" % [toys_after.size(), toys_before.size()])
 			check("the menu shows the foveation's result and the tail's", main.menu.bench_text.contains("фовеация")
 					and main.menu.bench_text.contains("хвост") and main.menu.bench_text.contains("при сильнейшей фовеации")
 					and main.menu.bench_text.contains("без полосок") and main.menu.bench_text.contains("мячи рук")

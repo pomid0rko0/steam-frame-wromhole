@@ -94,6 +94,20 @@ func _decode(data: Array) -> Frame:
 	if f.hands.size() != 2 or f.eyes.size() != 2 or f.projections.size() != 2 or not is_finite(f.dt) or f.dt <= 0.0:
 		return null
 	f.bodies = nodes.slice(0, data[4])
+	# Restore bypasses BallWorld.add. Reject an incompatible world before
+	# touching the live scene. Controllers and stale aim references are graph
+	# nodes too, but only the leading body list participates in collisions.
+	var balls := 0
+	var cubes := 0
+	for b in f.bodies:
+		if b is BallWorld.Ball:
+			balls += 1
+		elif b is BallWorld.Cube:
+			cubes += 1
+		else:
+			return null
+	if balls > BallWorld.MAX_BALLS or cubes > BallWorld.MAX_CUBES:
+		return null
 	var links := nodes + f.controls.hands
 	for i in nodes.size():
 		var entry: Array = data[5][i]
