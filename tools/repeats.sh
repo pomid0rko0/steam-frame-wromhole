@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare actual, compiled mesh/tail splits in private Godot projects. No exports.
-# tools/repeats.sh [--radv|--lavapipe]   OUT, JOBS as in test_stereo.sh.
+# tools/repeats.sh [--radv|--lavapipe]   OUT: new directory, JOBS: CPU traces at once.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
@@ -9,8 +9,7 @@ case "$#:${1:-}" in
 	*) echo "usage: tools/repeats.sh [--radv|--lavapipe]" >&2; exit 2 ;;
 esac
 test_session "${1:-}"
-OUT=${OUT:-$(mktemp -d "$OUTS/repeats.XXXXXX")}
-mkdir -p "$OUT"
+if [[ -n ${OUT:-} ]]; then mkdir "$OUT"; else OUT=$(mktemp -d "$OUTS/repeats.XXXXXX"); fi
 OUT=$(cd "$OUT" && pwd)
 echo "repeats: $OUT"
 git -C "$ROOT" describe --always --dirty > "$OUT/revision"
@@ -45,6 +44,7 @@ for k in limits:
 (out / "limits").write_text(" ".join(map(str, limits)) + "\n")
 PY
 read -ra limits < "$OUT/limits"
+export XDG_DATA_HOME=$TEST_TMP/import
 for k in "${limits[@]}"; do
 	"$GODOT" --headless --path "$TEST_TMP/$k/godot" --import > "$OUT/import-$k.log" 2>&1
 done
@@ -61,7 +61,7 @@ for order in forward reverse; do
 		flags=("$order")
 		if (( i == 0 )); then flags+=(baseline); fi
 		if ! godot_x "$dir/run.log" 1200 --path "$TEST_TMP/$k/godot" --resolution 640x360 --disable-vsync \
-				-s res://tests/repeats.gd -- "$dir" "${WH_FRAMES:-60}" "${WH_SIZE:-2160}" "${flags[@]}" ||
+				-s res://tests/repeats.gd -- "$dir" 60 2160 "${flags[@]}" ||
 				grep -qE 'SCRIPT ERROR|SHADER ERROR' "$dir/run.log" || ! grep -qx 'FAILURES: 0' "$dir/run.log"; then
 			tail -60 "$dir/run.log"
 			exit 1
@@ -71,3 +71,4 @@ for order in forward reverse; do
 	done
 done
 echo "captured $OUT"
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 -u tools/compare/repeats.py "$OUT"
