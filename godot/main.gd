@@ -54,6 +54,7 @@ var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR 
 var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
+var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
 var wear: Wear                  # whether someone uses the headset (OpenXR only)
@@ -483,8 +484,8 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
-## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
+## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l),
+## and the hands stay with the head (Hands.space_changed). CheckScene stores embedded points in R^4,
 ## so even objects fixed in chart coordinates need new positions.
 func set_length(cylinder: float) -> void:
 	var Lc0 := space.Lc
@@ -496,8 +497,7 @@ func set_length(cylinder: float) -> void:
 		b.l = space.carried_l(b.l, Lc0)
 	for c in toys.world.cubes:
 		c.l = space.carried_l(c.l, Lc0)
-	hands.drop_pulls()
-	hands.forget_motion()
+	hands.space_changed(viewer.head(hands.seen.origin.y))
 	renderer.set_length()
 	if overlay:
 		for c in overlay.get_children():
@@ -546,6 +546,7 @@ func _on_recentered() -> void:
 
 
 func _on_session_visible() -> void:
+	focused = false
 	print("XR session visible (no input focus: dashboard open?)")
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
@@ -563,6 +564,7 @@ func _log_vis_mask() -> void:
 
 
 func _on_session_focussed() -> void:
+	focused = true
 	print("XR session focused: controller input active")
 
 

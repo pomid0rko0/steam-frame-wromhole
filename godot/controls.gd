@@ -21,6 +21,9 @@ class Hand:
 	# A live pull decides when to yield by the clock. A simulation replay uses
 	# that same number of flights even on a faster or slower machine.
 	var flights := -1
+	# no pose and no grip this frame; and so since the input focus went (keep_grip)
+	var silent := false
+	var deaf := false
 
 	func read(g: XRController3D, a: XRController3D) -> void:
 		grip = g.transform
@@ -33,6 +36,18 @@ class Hand:
 		for button in BUTTONS:
 			if a.is_button_pressed(button):
 				down.append(button)
+
+	## While the SteamVR dashboard is open every OpenXR action is inactive, and Godot reports that as no
+	## pose and a grip of 0. No hand has opened: its grip stays as it was last heard (last: the frame
+	## before), until the controller is heard again. Godot polls the session's events, then waits
+	## for the frame, then reads the actions, so the silence may come a frame before focused says why:
+	## the first silent frame does not count yet. With the focus here, the second does: the hand has
+	## opened out of the cameras' sight.
+	func keep_grip(last: Hand, focused: bool) -> void:
+		silent = not tracked and not pointed and squeeze == 0.0
+		deaf = silent and (last.deaf or not focused)
+		if silent and (deaf or not last.silent):
+			squeeze = last.squeeze
 
 	func pulse(amplitude: float, seconds: float) -> void:
 		pulses.append(Vector2(amplitude, seconds))
@@ -61,6 +76,8 @@ func read(main: Main) -> void:
 	if main.in_xr:
 		left.read(main.grips[0], main.left_hand)
 		right.read(main.grips[1], main.right_hand)
+		for i in hands.size():
+			hands[i].keep_grip(main.controls.hands[i], main.focused)
 		if main.gaze.get_has_tracking_data():
 			gaze = main.gaze.transform
 	for key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SHIFT, KEY_SPACE, KEY_C, KEY_L, KEY_J, KEY_F,
