@@ -1,0 +1,77 @@
+extends SceneTree
+## tools/frame.sh run --bench --pixels, on a simulated headset: the watch proves itself, the flight goes
+## through the throat with bodies coming into the curved zone and leaving it, every picture of both eyes is
+## watched, and no pixel of them is one the scene can't have (issue #77).
+##   godot --path . --resolution 160x90 -s res://tests/bench_pixels_test.gd
+
+const U := preload("res://tests/util.gd")
+const PICTURES := 400
+const LIMIT := 300000      # ms
+const STRIDE := 7          # of the flight's: a round and more, through the throat both ways and before the mouth
+var main: Main
+var hmd
+var frames := 0
+var flight: BenchPixels
+var zone := {}
+var least := INF
+var most := -INF
+
+
+func _initialize() -> void:
+	var request := FileAccess.open(Bench.ASKED, FileAccess.WRITE)
+	request.store_string("--pixels=60")
+	request.close()
+	hmd = U.headset(1, -12.0, Vector2i(256, 256))
+	main = load("res://main.tscn").instantiate()
+	main.xr_name = "FakeHMD"
+	root.add_child(main)
+
+
+func _process(_delta: float) -> bool:
+	frames += 1
+	var b := main.bench
+	if frames == 4:
+		b.start_if_asked()
+		b.quit_after = false
+		flight = b.pixels
+		flight.stride = STRIDE
+		U.check("asked for", flight != null and flight.minutes == 60.0)
+	elif frames > 4 and b.running:
+		var f: BenchPixels.Flight = flight.flights.back()
+		if f.drawn > 0:
+			zone[main.renderer.zone_count] = true
+			least = minf(least, main._head_pose[0])
+			most = maxf(most, main._head_pose[0])
+		flight.minutes = 0.0 if f.drawn >= PICTURES else 60.0
+	elif frames > 4:
+		U.check("the watch is to be trusted", flight.failed == "", flight.failed)
+		U.check("both ways", flight.flights.size() == 2)
+		for f in flight.flights:
+			var way: String = BenchPixels.WAYS[f.way]
+			for part in [BenchPixels.NAN_PATCH, BenchPixels.UNDRAWN]:
+				var pair: Array = f.proof_pictures.get(part, [])
+				var there := pair.size() == 2
+				for img: Image in pair:
+					there = there and _has(img, Color.BLACK if part == BenchPixels.NAN_PATCH else PixelWatch.NOTHING)
+				U.check(way + ": the bad picture is kept: " + BenchPixels.PROOF[part], there, str(pair))
+			U.check(way + ": every picture watched", f.drawn >= PICTURES and f.watched >= f.drawn - 2, "%d of %d" % [f.watched, f.drawn])
+			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
+			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
+		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
+		U.check("bodies come and go", zone.size() > 8, str(zone.size()))
+		U.check("the headset gets its pictures back", XRServer.primary_interface == hmd)
+		U.finish(self, hmd)
+		return true
+	if Time.get_ticks_msec() > LIMIT:
+		U.check("finished", false)
+		U.finish(self, hmd)
+		return true
+	return false
+
+
+static func _has(img: Image, c: Color) -> bool:
+	for y in img.get_height():
+		for x in img.get_width():
+			if img.get_pixel(x, y).is_equal_approx(c):
+				return true
+	return false
