@@ -23,7 +23,7 @@ const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the 
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
 # m: a long throat's cylinder, nearly the menu's longest, and no whole number: float32 holds the shape
-# of an 80 m throat as it is, and what is dear on nearly any other length would not be timed (issue #252)
+# of an 80 m throat as it is, and what is dear only where it rounds would not be timed (issue #252)
 const LONG := 79.37
 const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, and the throat's cylinder's length if not the menu's]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead

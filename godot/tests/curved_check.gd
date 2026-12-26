@@ -29,7 +29,7 @@ const U := preload("res://tests/util.gd")
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
 # throat looking along it
 # nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
-# what is lost to rounding on any other is not seen on it (issue #252)
+# what others lose to rounding is not seen on it (issue #252)
 const LONG := 79.37
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
