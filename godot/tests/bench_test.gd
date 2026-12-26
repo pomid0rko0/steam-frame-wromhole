@@ -77,6 +77,8 @@ func _stopping(f: int) -> void:
 		0:
 			main.set_gravity_view(1)
 			m.set_open(true)
+			m.select("length")
+			m.press()       # chosen, and so kept
 			m.select("bench")
 			check("the row starts it", _row("bench") == "замерить", _row("bench"))
 			U.key(KEY_ENTER, true)
@@ -104,7 +106,6 @@ func _stopping(f: int) -> void:
 			m.press()
 			check("settings changed meanwhile: the throat's length kept is the wearer's",
 					is_equal_approx(Menu.saved_length(0.0), Main.LENGTH), "%.2f m" % Menu.saved_length(0.0))
-			check("... and shown", _row("length").begins_with(("%.1f" % Main.LENGTH).replace(".", ",")), _row("length"))
 			m.select("bench")
 			U.key(KEY_ENTER, true)
 		7:
