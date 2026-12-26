@@ -35,6 +35,7 @@ var recorded: Dictionary    # only a playback result, never serialized into the 
 var recolor: Variant
 var since_release := -1
 var acc: float
+var pushes: Dictionary
 var clock: float
 var updates: int
 var colors: int
@@ -144,6 +145,7 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	births = m.toys.world.births
 	events = m.toys.world.events
 	acc = m.toys.world._acc
+	pushes = m.toys.world.pushes
 	clock = m.hands.clock
 	updates = m.hands.frames
 	colors = m.hands.colors.state
@@ -196,6 +198,7 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.launch_in = launch
 	m.toys.drop_in = drop
 	m.toys.world._acc = acc
+	m.toys.world.pushes = pushes
 	m.hands.clock = clock
 	m.hands.frames = updates
 	m.hands.seen = head

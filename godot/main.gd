@@ -493,10 +493,7 @@ func set_length(cylinder: float) -> void:
 	if space.Lc == Lc0:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
-	for b in toys.world.balls:
-		b.l = space.carried_l(b.l, Lc0)
-	for c in toys.world.cubes:
-		c.l = space.carried_l(c.l, Lc0)
+	toys.world.carry(Lc0)
 	hands.space_changed(viewer.head(hands.seen.origin.y))
 	renderer.set_length()
 	if overlay:
