@@ -3,8 +3,10 @@
 # library entry runs it, starts and stops it the way the library's button does, runs the speed
 # check (bench.gd) with nobody in the headset, and reads its log. Only while the owner said in the
 # chat that the headset is not on them, or let it run (CLAUDE.md).
-#   tools/frame.sh put [--check] <build>     a local ZIP from tools/export.sh --verify, or
+#   tools/frame.sh put [--check] <build>     a local ZIP from tools/export.sh, or
 #                                            a commit or branch for CI (--check for one eye)
+#   tools/frame.sh put --pc-linux [--check] <build>   the same for the PC build that streams to
+#                                            the headset: into ~/wormhole-vr on this PC
 #   tools/frame.sh run [--bench [--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
@@ -15,15 +17,16 @@
 # A local ZIP needs its own full stereo result. A commit/branch selects a successful
 # CI run and its exact artifact. Even a bare run rechecks the installed executable.
 # put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
-# Nobody wearing it, the Frame stands by after 5 s (vrserver.txt: "entering standby"): SteamVR
+# Nobody wearing it, the Frame soon stands by (vrserver.txt: "entering standby"): SteamVR
 # pauses its compositor, the session never gets visible and Godot draws nothing (the log's
 # "refresh:" lines: gpu 0.00 ms, no "XR session visible"). run sets power.pauseCompositorOnStandby
-# off and power.turnOffScreensTimeout to an hour through vrcmd, which SteamVR takes at once; stop
-# and the end of --bench set SteamVR's defaults back (true, 5 s).
+# off and power.turnOffScreensTimeout to an hour through vrcmd, which SteamVR takes at once. They
+# are the owner's settings and SteamVR writes them to disk: whatever ends the app, they go back to
+# what they were (keep_awake).
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
 set -euo pipefail
-usage() { sed -n '6,16s/^# //p' "$0"; }
+usage() { sed -n '6,18s/^# //p' "$0"; }
 case ${1:-} in
 	--help|-h) usage; exit 0 ;;
 	--here|run|put|log|stop|mcp|--mcp-transport) ;;
@@ -41,23 +44,69 @@ if [ "${1:-}" = --here ]; then
 	RECEIPT=$HOME/.local/state/wormhole-vr/installed
 	LOGS=$HOME/$DATA/logs
 	VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd
-	vrcmd() { env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "$@"; }
+	vrcmd() { timeout "$1" env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "${@:2}" </dev/null; }   # seconds, arguments
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
 		running && [ "$(grep -E '^bench: (start|done)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
 			&& echo "a speed check runs in the app now: not touching it (tools/frame.sh stop ends it)"
 	}
-	awake() {   # on: the headset draws unworn; off: SteamVR's defaults
-		if [ "$1" = on ]; then
-			vrcmd --set-settings-bool power.pauseCompositorOnStandby 0
-			vrcmd --set-settings-float power.turnOffScreensTimeout 3600
-		else
-			vrcmd --set-settings-bool power.pauseCompositorOnStandby 1
-			vrcmd --set-settings-float power.turnOffScreensTimeout 5
-		fi
-		vrcmd --handlewakeup >/dev/null 2>&1 &   # it stays running: it waits for SteamVR's events
-		sleep 1
-		kill $! 2>/dev/null || true
+	# What SteamVR had before run changed it, as vrcmd prints it: key=value. The file is there only
+	# while something is still to be given back, so also after a power cut.
+	BEFORE=${RECEIPT%/*}/steamvr-before
+	ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
+	# An hour and a second: no choice of the owner's looks like it, so give_back can tell run's
+	# value from one set in SteamVR since.
+	AWAKE="power.pauseCompositorOnStandby=false
+power.turnOffScreensTimeout=3601.000000"
+	setting() {   # key=value: the same key with the value SteamVR has now
+		local type=float said
+		case $1 in *=true|*=false) type=bool ;; esac
+		# Of a key it does not have vrcmd says nothing, with exit status 0.
+		said=$(vrcmd 10 "--settings-$type" "${1%%=*}") && [[ $said == "${1%%=*}="?* ]] \
+			|| { echo "SteamVR does not tell ${1%%=*}" >&2; return 1; }
+		echo "$said"
+	}
+	set_to() {   # key=value, then asked back: the exit status does not say that SteamVR took it
+		local type=float value=${1#*=}
+		case $value in true) type=bool value=1 ;; false) type=bool value=0 ;; esac
+		vrcmd 10 "--set-settings-$type" "${1%%=*}" "$value" >/dev/null 2>&1 || true
+		[ "$(setting "$1")" = "$1" ] || { echo "SteamVR did not take $1" >&2; return 1; }
+	}
+	nudge() { vrcmd 1 --handlewakeup >/dev/null 2>&1 || true; }   # SteamVR looks at the new timeout
+	# Both lock BEFORE: a stop during a launch must not find it half done.
+	stay_awake() (
+		exec 9>"$BEFORE.lock"
+		flock 9
+		while read -r ours; do setting "$ours" || exit 1; done <<<"$AWAKE" > "$BEFORE.new"
+		mv -f "$BEFORE.new" "$BEFORE"   # there before the first change
+		while read -r ours; do set_to "$ours" || exit 1; done <<<"$AWAKE"
+		nudge
+	)
+	give_back() (   # everything run leaves on the headset. If it left nothing, SteamVR is not touched.
+		rm -f "$ASK"   # or the owner's next start would be a speed check
+		exec 9>"$BEFORE.lock"
+		flock 9
+		[ -s "$BEFORE" ] || exit 0
+		while read -r was; do
+			now=$(setting "$was") || exit 1
+			if grep -qxF "$now" <<<"$AWAKE"; then set_to "$was" || exit 1
+			elif [ "$now" != "$was" ]; then echo "$now was set in SteamVR during the run: it stays"; fi
+		done < "$BEFORE"
+		nudge
+		rm -f "$BEFORE"
+	)
+	# Beside the app, from before the first change. The app can crash or be quit from SteamVR's
+	# panel, the SSH session can break and this script die with it. So a process that only waits for
+	# the app to be gone gives the settings back, and tries again while SteamVR restarts.
+	keep_awake() {
+		trap '' HUP   # the terminal frame.sh runs in on the Frame itself closes
+		trap 'give_back; exit' TERM   # the headset shuts down
+		exec 8>"$LOCK"   # opened anew: the launch's own descriptor would share its lock
+		# Under the lock no launch is on its way, so an app that is not there is over.
+		until flock 8 && ! running && give_back; do
+			flock -u 8
+			sleep 2
+		done
 	}
 	stop() {
 		pkill -f "^$EXE" 2>/dev/null || true
@@ -97,10 +146,12 @@ EOF
 		upload=$HOME/$2
 		trap 'rm -f "$upload" "$upload.verified"' EXIT
 	fi
+	LOCK=${EXE%/*}/.install.lock
+	case $1 in put|run|stop) mkdir -p "${EXE%/*}" "${RECEIPT%/*}" ;; esac
 	if [ "$1" = put ] || [ "$1" = run ]; then
-		mkdir -p "${EXE%/*}" "${RECEIPT%/*}"
-		exec 8>"${EXE%/*}/.install.lock"
-		flock -n 8 || { echo "another installation or launch is in progress" >&2; exit 1; }
+		exec 8>"$LOCK"
+		# keep_awake holds it for a few seconds at most, a launch for up to a minute.
+		flock -w 10 8 || { echo "another installation or launch is in progress" >&2; exit 1; }
 	fi
 	if [ "$1" = put ]; then
 		shift 2
@@ -110,7 +161,7 @@ EOF
 		echo "verified $2 ($3, $5) inputs $4 executable $1"
 		shift 5
 		stop
-		awake off >/dev/null
+		give_back
 		chmod +x "$upload"
 		mv -f "$upload" "$EXE"
 		mv -f "$upload.verified" "$RECEIPT"
@@ -130,12 +181,13 @@ EOF
 			[ -n "$id" ] || { echo "$EXE is not in the Steam library: steamos-add-to-steam $EXE adds it (once)"; exit 1; }
 			busy && exit 1
 			stop
-			ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
+			give_back
+			keep_awake </dev/null >/dev/null 2>&1 &
+			stay_awake
 			if [ "${2:-}" = --bench ]; then
 				mkdir -p "${ASK%/*}"
 				printf '%s' "${3:-}" > "$ASK"
 			fi
-			awake on
 			before=$(stat -c '%i %y' "$LOGS/godot.log" 2>/dev/null || true)
 			steam "steam://rungameid/$id" 8>&- >/dev/null 2>&1 &
 			started=
@@ -150,8 +202,7 @@ EOF
 			if [ -z "$started" ]; then
 				echo "no new log for build $label within a minute" >&2
 				stop
-				rm -f "$ASK"
-				awake off
+				give_back || true   # keep_awake goes on trying
 				exit 1
 			fi
 			exec 8>&-
@@ -159,7 +210,7 @@ EOF
 			# the check takes minutes; the app quits after it (bench.gd, start_if_asked)
 			for _ in $(seq 3600); do running || break; sleep 1; done
 			running && { echo "the speed check did not end within an hour"; stop; }
-			awake off
+			give_back || true
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
 			if [ -n "${3:-}" ] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
 				echo "the build did not complete the angle comparison" >&2
@@ -171,7 +222,10 @@ EOF
 			fi
 			grep -E '^(bench: (start|compared)|angles: done|steam: (done|step )|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
 			;;
-		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
+		stop)
+			stop
+			give_back || { echo "SteamVR's settings are not back yet: tools/frame.sh stop again once it runs" >&2; exit 1; }
+			;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
 		cat) cat "$LOGS/godot.log" ;;
 	esac
@@ -186,7 +240,10 @@ if [ "$1" = mcp ]; then
 fi
 [ "$1" = --mcp-transport ] || . "$ROOT/tools/repo.sh"
 HOST=${WH_FRAME:-steamos@frame.local}
-if [ "$1" != --mcp-transport ] && grep -qsx 'ID=steamos' /etc/os-release; then
+if [[ " $* " == *" --pc-linux "* ]]; then
+	# Streams from this PC: nothing to do on the Frame. The owner starts it, in their own SteamVR.
+	[ "$1 $2" = "put --pc-linux" ] || { echo "a PC build is only installed: tools/frame.sh put --pc-linux <build>" >&2; exit 2; }
+elif [ "$1" != --mcp-transport ] && grep -qsx 'ID=steamos' /etc/os-release; then
 	frame() { bash "$ROOT/tools/frame.sh" --here "$@"; }
 	copy() { cp "$1" "$HOME/$2"; }
 else
@@ -217,7 +274,7 @@ else
 fi
 
 put() (
-	local tmp upload proof
+	local tmp upload proof exe
 	local -a fields
 	mkdir -p "$ROOT/.wt"
 	tmp=$(mktemp -d "$ROOT/.wt/put.XXXXXXXXXXXX")
@@ -225,6 +282,14 @@ put() (
 	proof=$(python3 "$ROOT/tools/frame_build.py" "$REPO/.wt/verified" "$tmp" "$@")
 	read -ra fields <<<"$proof"
 	[ "${#fields[@]}" = 5 ] || { echo "missing build verification" >&2; exit 1; }
+	if [ "$1" = --pc-linux ]; then
+		exe=$HOME/wormhole-vr/wormhole_vr.x86_64
+		mkdir -p "${exe%/*}"
+		install -m 755 "$tmp/${exe##*/}" "$exe.new"
+		mv -f "$exe.new" "$exe"   # a running game keeps the old file
+		echo "$exe: ${fields[1]} (${fields[2]}, ${fields[4]}), full stereo passed"
+		exit 0
+	fi
 	upload=.wormhole-${tmp##*/}.arm64
 	copy "$tmp/wormhole_vr.arm64" "$upload"
 	frame put "$upload" "${fields[@]}" "${launch[@]}"
