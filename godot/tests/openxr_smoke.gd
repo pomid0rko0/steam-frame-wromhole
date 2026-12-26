@@ -37,6 +37,8 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
+var gpu := ""                   # SteamOS' stand-in for the GPU's clock (U.fake_steamosctl)
+var held := {}                  # what it was at while the comparison was timed, and in the tour
 var stop_at := "prepare"        # the phase the next speed check is stopped in; "": none, it runs through
 var stopped := 0                # frames since the last stop; 0: none waited for
 
@@ -64,6 +66,11 @@ func _process(_delta: float) -> bool:
 	if frames == 2:
 		fake = U.fake_steamvr(APP_ID, 90.0)
 		U.from_steam(r, APP_ID)
+		r.gpu_clock = ProjectSettings.globalize_path("user://fake_gpu")
+		DirAccess.make_dir_absolute(r.gpu_clock)
+		U.store(r.gpu_clock + "/cur_freq", "629000000\n")
+		gpu = U.fake_steamosctl("auto", 680, r.gpu_clock + "/cur_freq")
+		main.bench.clock.ctl = gpu
 		U.check("app setting found: steam.app.%s, 90 Hz" % APP_ID, r.steam_key == "steam.app." + APP_ID and r.stored == 90.0)
 	if frames == 100:
 		U.check("the menu says the setting and the display differ", p.text.contains("в SteamVR задано 90 Гц, а шлем на 20"))
@@ -183,6 +190,8 @@ func _process(_delta: float) -> bool:
 	if j > 70 and stop_at != "":
 		_stop(b, p, r)
 		return false
+	if j > 70 and b.running and b.phase in ["segments", "tour"]:
+		held[b.phase + " at " + FileAccess.get_file_as_string(gpu + ".state").strip_edges()] = true
 	if j > 70 and b.running and b.phase == "tour":
 		tour_frames += 1
 		if b.throat_fixed and b.throat and main.renderer.zone_count.x >= 1 and main.renderer.zone_count.y >= 1:
@@ -199,6 +208,10 @@ func _process(_delta: float) -> bool:
 				var want: int = 0 if b.variants[k].long and not Bench._long(b.PLACES[i]) else segs
 				timed = timed and b.results[i][k].size() == want
 		U.check("speed check: every place timed", timed)
+		U.check("speed check: compared at the GPU's held clock, the tour at the one play gets",
+				held.keys() == ["segments at manual 903", "tour at auto 903"], str(held.keys()))
+		U.check("speed check: ... and the result names it, for the comparison only", p.bench_text.count("видеокарта") == 1
+				and p.bench_text.contains("на глаз · видеокарта 903 МГц"), p.bench_text)
 		U.check("speed check: the tour went round, frames counted", b.report.steps.size() == b.tour.size()
 				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
@@ -251,8 +264,10 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		stopped = 1
 		return
 	stopped += 1
-	if r.writing or stopped < 5:
+	var clock := FileAccess.get_file_as_string(gpu + ".state").strip_edges()
+	if r.writing or stopped < 5 or (clock != "auto 903" and stopped < 100):
 		return
+	U.check("... the GPU's clock is the governor's again", clock == "auto 903", clock)
 	U.check("... and SteamVR has it, nothing left for the next start", _in_steamvr() == BEFORE_BENCH and r.stored == BEFORE_BENCH
 			and Menu.kept_rate(r.steam_key) == [])
 	stopped = 0

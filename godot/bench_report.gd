@@ -9,6 +9,7 @@ var timed_out := false
 var incomplete := false
 var _rate := 0
 var modes: Array[Vector3i] = []    # measured Hz, width and height rendered per eye
+var clocks := Vector2i.ZERO        # MHz: the GPU's lowest and highest clock; 0: not watched, or not shown
 var steps: Array[Tally] = []
 var total := Tally.new()
 var window := SampleWindow.new()
@@ -31,6 +32,11 @@ func observe(hz: float, eye: Vector2i) -> void:
 		modes.append(mode)
 
 
+func observe_clock(mhz: int) -> void:
+	if mhz > 0:
+		clocks = Vector2i(mini(clocks.x, mhz) if clocks.x else mhz, maxi(clocks.y, mhz))
+
+
 func measured_target() -> bool:
 	return not timed_out and not incomplete and modes.size() == 1 \
 			and modes[0] == Vector3i(requested, Menu.FRAME_EYE, Menu.FRAME_EYE)
@@ -42,6 +48,12 @@ func conditions(menu: bool) -> String:
 		seen.append(("%d Гц, %d×%d на глаз" if menu else "%d Hz, %dx%d per eye") % [m.x, m.y, m.z])
 	if modes.is_empty():
 		seen.append("режим неизвестен" if menu else "unknown display mode")
+	if clocks.y > 0 and clocks.x == clocks.y:
+		seen.append(("видеокарта %d МГц" if menu else "GPU at %d MHz") % clocks.x)
+	elif clocks.y > 0:
+		# a light variant ran at the lower clocks: its time is the governor's, not the frame's
+		seen.append(("видеокарта %d–%d МГц, лёгкие варианты завышены" if menu
+				else "GPU clock %d..%d MHz not steady, light variants read dearer") % [clocks.x, clocks.y])
 	if timed_out:
 		seen.append("истекло время переключения" if menu else "rate switch timed out")
 	if incomplete and not modes.is_empty():

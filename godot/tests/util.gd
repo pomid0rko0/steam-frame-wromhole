@@ -187,6 +187,25 @@ static func from_steam(r: FrameRate, app: String) -> void:
 	OS.set_environment("HOME", home)     # user:// may follow HOME
 
 
+## A stand-in for SteamOS' steamosctl, the file it returns: "<level> <MHz>" is in <it>.state, every change in
+## <it>.log. The clock in devfreq's cur_freq there ("" if none) follows: under "auto" it is a low one.
+## With a file <it>.broken it fails, with <it>.absent it does not know the GPU.
+static func fake_steamosctl(level := "auto", mhz := 680, cur_freq := "") -> String:
+	var ctl := ProjectSettings.globalize_path("user://fake_steamosctl")
+	store(ctl + ".state", "%s %d\n" % [level, mhz])
+	store(ctl + ".log", "")
+	store(ctl, "#!/bin/sh\nread -r level mhz < \"$0.state\"\n[ ! -e \"$0.absent\" ] || { echo 'Error: unknown interface'; exit 1; }\n"
+			+ "case $1 in\nget-gpu-performance-level) echo \"GPU performance level: $level\" ;;\n"
+			+ "get-manual-gpu-clock) echo \"Manual GPU Clock: $mhz\" ;;\n"
+			+ "get-manual-gpu-clock-max) echo 'Manual GPU Clock Max: 903' ;;\n"
+			+ "set-*)\n[ ! -e \"$0.broken\" ] || exit 1\n"
+			+ "case $1 in *level) level=$2 ;; *) mhz=$2 ;; esac\n"
+			+ "echo \"$level $mhz\" > \"$0.state.new\"; mv \"$0.state.new\" \"$0.state\"; echo \"$1 $2\" >> \"$0.log\"\n"
+			+ ("[ $level = manual ] || mhz=629\necho \"${mhz}000000\" > '%s'\n" % cur_freq if cur_freq else "") + ";;\n*) exit 2 ;;\nesac\n")
+	OS.execute("chmod", ["+x", ctl])
+	return ctl
+
+
 static func store(path: String, s: String) -> void:
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_string(s)
