@@ -14,7 +14,9 @@ import time
 
 # Every error Godot prints has "ERROR:" in its line: its own, push_error's (also a compute shader that
 # did not compile: foveation.gd, zone_sections.gd), "SCRIPT ERROR:", "SHADER ERROR:". Any of them fails
-# the run except these whole lines, each once and only where a sound run of Godot 4.7.2 prints it.
+# the run except these whole lines, each once and only where a sound run of Godot 4.7.2 prints it. So
+# does what the app leaves on the video card as it exits: whatever makes it frees it (Renderer._exit_tree).
+LEAK = re.compile(rb'WARNING: \d+ RIDs? of type "\w+" (was|were) leaked\.\n')
 # Tests of the headset's path need the XR shaders, which --xr-mode off would leave out, so Godot looks
 # for an OpenXR runtime as it starts, long before the verdict, and there is none.
 NO_RUNTIME = re.compile(rb"ERROR: Failed to create XR instance \[Error code -2\]\.\n")
@@ -121,7 +123,7 @@ def unexpected_errors(stream, before, after):
     for line in stream:
         if line.startswith(VERDICT):
             expected = list(after)
-        if b"ERROR:" in line:
+        if b"ERROR:" in line or LEAK.fullmatch(line):
             known = next((e for e in expected if e.fullmatch(line)), None)
             if known:
                 expected.remove(known)
@@ -155,7 +157,7 @@ def judge(log, status, before=(), after=()):
         print("godot_x: a verdict without a check (no PASS line)")
         status = 1
     if count:
-        print(f"godot_x: {count} unexpected error lines")
+        print(f"godot_x: {count} unexpected error or leak lines")
         print("\n".join("    " + line for line in lines))
         status = status or 1
     return status
@@ -178,20 +180,17 @@ def run(log, limit, grace, command):
                     raise RuntimeError(f"Xvfb exited unexpectedly with status {server.returncode}")
                 if status is not None:
                     return status
-                # Godot 4.7.2 can hang in its worker pool after tests/util.gd
-                # prints the verdict and calls quit(). The OpenXR smoke test
-                # also checks shutdown, so grace=0 requires a clean exit.
-                if grace:
-                    verdict = latest_verdict(output, verdict)
-                    if verdict is not None:
-                        deadline = min(deadline, time.monotonic() + grace)
+                # An app that says its verdict and never ends would not end in the headset
+                # either (main.gd, _exit_tree). It need not take the whole limit to see that.
+                verdict = latest_verdict(output, verdict)
+                if verdict is not None:
+                    deadline = min(deadline, time.monotonic() + grace)
                 if time.monotonic() >= deadline:
-                    if verdict is not None:
-                        print("godot_x: still in Godot's exit after the verdict "
-                              f"(FAILURES: {verdict}): killed, the verdict stands")
-                        return int(verdict != 0)
-                    print(f"godot_x: still running after {limit} s: killed")
-                    return 124
+                    if verdict is None:
+                        print(f"godot_x: still running after {limit} s: killed")
+                    else:
+                        print(f"godot_x: still in Godot's exit {grace} s after FAILURES: {verdict}: killed")
+                    return 1 if verdict else 124
         finally:
             if godot.poll() is None:
                 godot.kill()
@@ -209,9 +208,9 @@ SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 if __name__ == "__main__":
     for sig in SIGNALS:
         signal.signal(sig, interrupted)
-    log, limit, grace, *command = sys.argv[1:]
+    log, limit, grace, runtime, *command = sys.argv[1:]
     try:
-        before, after = expected(command, openxr=not int(grace))     # grace=0 is the OpenXR test
+        before, after = expected(command, openxr=runtime == "openxr")
         code = judge(Path(log), run(Path(log), int(limit), int(grace), command), before, after)
     except (OSError, RuntimeError) as error:
         print(f"godot_x: {error}", file=sys.stderr)

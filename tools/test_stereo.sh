@@ -38,9 +38,8 @@ import_scripts || exit 2
 
 # The renders are independent Godot runs: they go in parallel, JOBS at a time (default: one per
 # core; on the Frame tools/box.sh sets it), each with its own X display and its own user data, but
-# Godot's shader cache shared (env.sh, shaders_in), then the comparisons run in order. A render that does not exit 0 within
-# LIMIT seconds fails the suite; one that hangs in Godot's own exit after its verdict ends with that
-# verdict (env.sh's godot_x).
+# Godot's shader cache shared (env.sh, shaders_in), then the comparisons run in order. A render that
+# does not pass (env.sh's godot_x) within LIMIT seconds fails the suite.
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
@@ -165,7 +164,6 @@ for ((i = 1; i <= n; i++)); do
 	f=$LOGS/$i.status
 	read -r code _ _ args < "$f" || { echo "render $i did not finish"; failed=1; continue; }
 	[ "$code" = 0 ] || { echo "render exit status $code: $args"; godot_report "${f%.status}.log" | head -20; failed=1; }
-	grep -q "^godot_x: still in Godot's exit" "${f%.status}.log" && echo "render hung in Godot's exit after its verdict, killed: $args"
 done
 
 if want desktop; then

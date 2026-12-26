@@ -42,12 +42,12 @@ judge() {
 	godot_report "$run/$1.log"
 	failed=1
 }
-XDG_DATA_HOME=$run/data EXIT_GRACE=0 run_godot_x "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
+XDG_DATA_HOME=$run/data run_godot_x openxr "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
 judge godot $?
 # The app killed in the middle of a speed check at each of its rates, and the start after.
 for hz in 72 144 0; do
 	echo "openxr_cut $hz"
-	XDG_DATA_HOME=$run/cut EXIT_GRACE=0 run_godot_x "$run/cut_$hz.log" 200 --path . -s res://tests/openxr_cut.gd -- $hz
+	XDG_DATA_HOME=$run/cut run_godot_x openxr "$run/cut_$hz.log" 200 --path . -s res://tests/openxr_cut.gd -- $hz
 	code=$?
 	# Dead of its own SIGKILL, as asked, and of nothing else. It has no verdict line of its own then, and
 	# run_godot.py keeps the 137, so its word on error lines is in the log only.

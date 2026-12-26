@@ -97,7 +97,8 @@ start() {   # the lines a program prints, its exit status
 	tools/test_build.sh started.zip > started.log 2>&1
 }
 start "'build: $rev'" 0 || { cat started.log; exit 1; }
-for lines in "'build: $rev+'" "'build: $rev' 'SCRIPT ERROR: x'" "'build: $rev' 'ERROR: x'"; do
+for lines in "'build: $rev+'" "'build: $rev' 'SCRIPT ERROR: x'" "'build: $rev' 'ERROR: x'" \
+		"'build: $rev' 'WARNING: 2 RIDs of type \"Texture\" were leaked.'"; do
 	if start "$lines" 0; then echo "took a broken build: $lines"; exit 1; fi
 done
 if start "'build: $rev'" 134; then echo "took a crash for a start"; exit 1; fi
@@ -286,7 +287,7 @@ EOF
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
 		test_session --full
-		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$1"; }
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)
