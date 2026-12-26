@@ -9,8 +9,8 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const LIMIT := 400000           # ms
-const PICTURES := 60            # of each kind
-const STRIDE := 41              # of the flight's pictures
+const PICTURES := 200           # of each kind
+const STRIDE := 17              # of the flight's pictures
 # [what, the texture (ZoneSections' field), one texel in so many, what is put there: x and y, z and w ("" keeps)]
 const KINDS := [["nodes' places not numbers", "_tex", 7, "nan", ""], ["nodes' directions not numbers", "_tex", 7, "", "nan"],
 		["every node not a number", "_tex", 1, "nan", "nan"], ["nodes infinite", "_tex", 7, "inf", ""],
