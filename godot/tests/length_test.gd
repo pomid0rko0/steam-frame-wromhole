@@ -83,7 +83,7 @@ func _process(delta: float) -> bool:
 			ev.pressed = true
 			Input.parse_input_event(ev)
 			if slid_frames > 0:
-				busy = maxf(busy, main.scripts_ms)
+				busy = U.worst(busy, main.scripts_ms)
 			slid_frames += 1
 			# The same input steps on software and hardware Vulkan (144 Hz above).
 			# Measure real script time, but bound the hold in menu time: even from
@@ -103,7 +103,7 @@ func _process(delta: float) -> bool:
 			U.check("held right, the throat stretches to its longest and no further",
 					is_equal_approx(2.0 * main.space.Lc, WormholeSpace.LENGTH_MAX),
 					"%.3f m after %d frames" % [2.0 * main.space.Lc, slid_frames])
-			U.check("while it stretches, no frame's scripts take %.0f ms" % BUSY, busy < BUSY, "%.1f ms at most" % busy)
+			U.check("while it stretches, no frame's scripts take %.0f ms" % BUSY, busy > 0.0 and busy < BUSY, "%.1f ms at most" % busy)
 			U.check("the length is kept", is_equal_approx(Menu.saved_length(0.0), WormholeSpace.LENGTH_MAX),
 					"%.3f m" % Menu.saved_length(0.0))
 			var x1 := main.space.chart_position(main.viewer.l, main.viewer.n)
@@ -115,8 +115,8 @@ func _process(delta: float) -> bool:
 			main.menu.set_open(false)
 			_gravity()
 			_carried()
-			main.menu.set_length(LONG)
-			main.menu._save()
+			main.set_length(LONG)
+			main.menu._slid()
 			_settle(main)
 			_bodies()
 			stage = 4
@@ -160,8 +160,8 @@ func _process(delta: float) -> bool:
 			U.check("and the tail of their images draws some of it", tail > 0, "%d pixels without it differ" % tail)
 			# back to the video's for the next runs of the app on this machine
 			main.renderer.tail_shown = true
-			main.menu.set_length(Main.LENGTH)
-			main.menu._save()
+			main.set_length(Main.LENGTH)
+			main.menu._slid()
 			U.finish(self)
 			return true
 	return false
@@ -173,13 +173,13 @@ func _gravity() -> void:
 	for cyl in [0.0, 0.5, 8.0, 23.0, LONG, WormholeSpace.LENGTH_MAX]:
 		main.space.set_length(cyl)
 		var fresh := WormholeSpace.new(main.space.rho0, 0.5 * cyl + main.space.fillet, main.space.fillet, main.space.lift)
-		worst = maxf(worst, absf(main.space.grav_beta - fresh.grav_beta) / absf(fresh.grav_beta))
+		worst = U.worst(worst, absf(main.space.grav_beta - fresh.grav_beta) / absf(fresh.grav_beta))
 		for i in 200:
 			var l := (i / 199.0 - 0.5) * 2.0 * (fresh.L + 2.0)
 			var a := main.space.gravity_f(l)
 			var b := fresh.gravity_f(l)
 			for k in 2:
-				worst = maxf(worst, absf(a[k] - b[k]) / maxf(absf(b[k]), 1e-12))
+				worst = U.worst(worst, absf(a[k] - b[k]) / maxf(absf(b[k]), 1e-12))
 	main.set_length(Main.LENGTH)
 	U.check("gravity by the fillet's two solutions summed is the one solved for the throat", worst < 1e-9, String.num_scientific(worst) + " at most, relative")
 
@@ -205,9 +205,9 @@ func _carried() -> void:
 		var same := true
 		for k in 3:
 			same = same and (st[2][k] as Vector4).is_equal_approx(st0[2][k])
-		if absf(st[0] - want) > 1e-9 or not same or st[3]:
+		if not absf(st[0] - want) <= 1e-9 or not same or st[3]:      # not <=: also NaN
 			bad.append("%s: l %.4f -> %.4f (want %.4f)" % [at[1], f0, st[0], want])
-		if absf(ball.l - wantb) > 1e-9:
+		if not absf(ball.l - wantb) <= 1e-9:
 			bad.append("%s: the toy at l %.4f -> %.4f (want %.4f)" % [at[1], bl0, ball.l, wantb])
 		main.toys.world.balls.erase(ball)
 	main.set_length(Main.LENGTH)

@@ -1,86 +1,131 @@
-"""Compiler coverage must not depend on ir3's program order or number of variants."""
+"""Two reports of adreno_stats.sh can be compared only if nothing but the shaders changes them, and
+if a log that doesn't hold every program is refused."""
 from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import programs, report
+from adreno_stats import GODOT, PATHS, report
+
+SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
+COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 
 
-def program(key, size, colour=True):
-    p = f'; FRAG prog {key}:'
-    return f"""; FRAG: outputs: {'r0.x (FRAG_RESULT_DATA0)' if colour else ''}
-; FRAG: inputs: r1.z
-{p} {size} instr, 5 nops
-{p} 0 half, 12 full, 180 constlen
-{p} 3 cat4, 2 cat5
+def variant(stage, prog, size, constants=80):
+    p = f'; {stage} prog {prog}:'
+    return f"""NIR (final form) for {stage} shader (null):
+Native code for unnamed {stage} shader (null) with sha1 {size:040x}:
+; {stage}: inputs: r1.z
+{p} {size} instr, 5 nops, 7 non-nops
+{p} 0 last-baryf, 0 half, 12 full, {constants} constlen
+{p} 1 cat0, 3 cat4, 2 cat5
 {p} 2 loops
 {p} 8 max_waves, 1 double_threadsize
 """
 
 
-def run(body, end='variant end\n', path='straight_floor'):
+def pipeline(prog, size, vertex=(80,), fragment=(80,)):
+    """What ir3 prints for a vertex and a fragment program with these constants per variant."""
+    out = ''
+    for i, n in enumerate(vertex):
+        out += variant('VERT', f'{prog}/{2 * i + 1}', size + 100 + i, n) + variant('BVERT', f'{prog}/{2 * i + 2}', size + 50 + i, n)
+    for i, n in enumerate(fragment):
+        out += variant('FRAG', f'{prog + 1}/{i + 1}', size + i, n)
+    return out
+
+
+def section(name, prog=50, size=1000, body=None, asked='1 ubershader, 1 specialised'):
+    body = pipeline(prog, size + 1000) + pipeline(prog + 2, size) if body is None else body
+    return f'compiling {name}\n{body}compiled {name}: {asked}\n'
+
+
+def app(changed='', **kwargs):
+    """A log of every shader; changed: the one that gets the arguments."""
+    log = 'the app starts\n' + pipeline(1, 9000)
+    for i, name in enumerate(SHADERS):
+        log += section(name, **kwargs) if name == changed else section(name, prog=50 + 4 * i)
+    return log
+
+
+def run(log, *args):
     output = StringIO()
     with redirect_stdout(output):
-        report('variant straight_floor\n' + body + end, 'paths', path)
-    return output.getvalue()
+        report(''.join('MESA: info: ' + s if s.startswith((';', 'N')) else s for s in log.splitlines(True)), *args)
+    return output.getvalue().splitlines()
 
 
 class CompilerTests(unittest.TestCase):
-    def test_equal_size_programs_keep_their_order_by_metrics(self):
-        a = program('1/1', 2954)
-        b = program('1/3', 2954).replace('5 nops', '7 nops')
-        vertex = program('2/1', 1201).replace('FRAG', 'VERT')
+    def test_a_change_shows_in_its_shader_only(self):
+        before = run(app())
+        self.assertEqual(len(before), 3 * len(SHADERS))
+        after = run(app('floor.gdshader', size=1001))
+        changed = [b.split(':')[0] for a, b in zip(before, after, strict=True) if a != b]
+        self.assertEqual(changed, ['floor.gdshader fragment', 'floor.gdshader vertex', 'floor.gdshader vertex for binning'])
 
-        def scene(text):
-            output = StringIO()
-            with redirect_stdout(output):
-                report(text + vertex, 'scene')
-            return output.getvalue()
+    def test_the_numbers_of_programs_are_not_reported(self):
+        for full in (False, True):
+            self.assertEqual(run(app(), None, full), run(app('floor.gdshader', prog=700), None, full))
 
-        self.assertEqual(scene(a + b), scene(b + a))
+    def test_code_shows_a_change_the_statistics_miss(self):
+        log = app()
+        sha = f'{1000:040x}'
+        self.assertNotEqual(run(log), run(log.replace(sha, 'f' + sha[1:])))
 
-    def test_interleaved_compiler_threads(self):
-        a = program('1/1', 1300)
-        b = program('2/1', 1000)
-        vertex = a.replace('FRAG', 'VERT')
-        # A compiler thread can print anything between two lines of statistics,
-        # even lines for another program of the same stage.
-        lines = [text.splitlines(True) for text in (a, b, vertex)]
-        mixed = ''.join(''.join(group) + 'MESA: info: add.f r8.x, c150.w, r8.x\n' for group in zip(*lines))
-        self.assertEqual(programs(mixed, 'VERT'), programs(vertex, 'VERT'))
-        self.assertEqual(programs(mixed, 'FRAG'), programs(a + b, 'FRAG'))
-        self.assertEqual(run(mixed), run(a + b))
+    def test_specialised_programs_and_ubershaders_with_full(self):
+        fragments = [s for s in run(app(), None, True) if s.startswith('floor.gdshader fragment')]
+        self.assertEqual([s.split(' instr')[0] for s in fragments],
+                         ['floor.gdshader fragment, ubershader for one eye: 2000', 'floor.gdshader fragment: 1000'])
+        self.assertIn('floor.gdshader fragment: 1000 instr (5 nops), 12 full regs, 8 waves of 128, '
+                      '3 cat4, 2 cat5, 2 loops, 80 constants', '\n'.join(run(app())))
 
-    def test_no_guessing_if_colour_and_depth_cannot_be_distinguished(self):
-        colour = program('1/1', 1300).splitlines(True)
-        depth = program('3/1', 25, False).splitlines(True)
-        mixed = ''.join(x + y for x, y in zip(colour, depth))
-        with self.assertRaisesRegex(ValueError, 'ambiguous'):
-            run(mixed + program('2/1', 1000))
+    def test_the_variant_the_driver_runs(self):
+        # over 512 constants together the longer program goes down to its variant with 100 at most
+        for vertex, fragment, sizes in [((200, 90), (312, 88), [1000, 1100, 1050]),
+                                        ((200, 90), (316, 88), [1001, 1100, 1050]),
+                                        ((316, 90), (200, 88), [1000, 1101, 1051]),
+                                        ((440, 90), (450, 88), [1001, 1101, 1051])]:
+            body = pipeline(5, 1000, vertex, fragment)
+            lines = run(app('floor.gdshader', body=body, asked='0 ubershader, 1 specialised'))
+            got = [int(s.split(': ')[1].split()[0]) for s in lines if s.startswith('floor.gdshader')]
+            with self.subTest(vertex=vertex, fragment=fragment):
+                self.assertEqual(got, sizes)
 
-    def test_unknown_report(self):
-        with self.assertRaisesRegex(ValueError, 'unknown Adreno report'):
-            report('', 'missing')
+    def test_compute_programs_by_name(self):
+        log = app() + COMPUTE.format(variant('CL', '7/1', 405) + variant('CL', '8/1', 1672) + variant('CL', '8/2', 1600))
+        self.assertEqual([s.split(' instr')[0] for s in run(log)[-2:]], ['foveation.gd eyes: 405', 'foveation.gd floor: 1672'])
 
-    def test_compare_programs_not_individual_variants(self):
-        generic = program('1/1', 1300) + program('1/2', 1290)
-        floor = program('2/2', 990) + program('2/1', 1000)
-        depth = program('3/1', 25, False)
-        result = run(generic + depth + floor)
-        self.assertEqual(result, run(floor + generic + depth))
-        self.assertEqual(result.count(' instr '), 2)
-        self.assertIn('/1: 1000 instr', result)
-        self.assertIn('/2: 990 instr', result)
+    def test_a_program_missing_is_an_error(self):
+        pair = pipeline(50, 2000) + pipeline(52, 1000)
+        for name, body in dict(nothing='', specialised=pipeline(50, 2000), fragment=pair[:pair.rindex('NIR')],
+                               extra=pair + pipeline(54, 30), statistics=pair[:pair.rindex('; FRAG')],
+                               twice=pair + pair[pair.rindex('; FRAG'):]).items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, '^floor.gdshader: '):
+                run(app('floor.gdshader', body=body))
+        for body in ('', variant('CL', '7/1', 405)):
+            with self.subTest(compute=body), self.assertRaisesRegex(ValueError, '^foveation.gd: '):
+                run(app() + COMPUTE.format(body))
 
-    def test_incomplete_or_unexpected_results_are_errors(self):
-        pair = program('1/1', 1300) + program('2/1', 1000)
-        for body in ('', program('1/1', 1300), pair + program('1/1', 1300), pair + program('2/2', 1300),
-                     pair + program('2/2', 990)[:-30], pair + program('3/1', 25)):
-            with self.subTest(body=body), self.assertRaises(ValueError):
-                run(body)
-        for end, path in [('', 'straight_floor'), ('variant end\n', ''), ('variant end\n', 'missing')]:
-            with self.subTest(end=end, path=path), self.assertRaises(ValueError):
-                run(pair, end, path)
+    def test_mixed_threads_are_an_error(self):
+        a, b = (variant('FRAG', key, 1000).splitlines(True) for key in ('53/1', '55/1'))
+        body = pipeline(50, 2000) + variant('VERT', '52/1', 1100) + variant('BVERT', '52/2', 1050)
+        with self.assertRaisesRegex(ValueError, 'mixed lines'):
+            run(app('floor.gdshader', body=body + ''.join(x + y for x, y in zip(a, b))))
+
+    def test_an_unfinished_log_is_an_error(self):
+        log = app()
+        self.assertGreater(log.count('compiling'), 1)
+        for end in (log.rindex('compiled'), log.rindex('compiling')):
+            with self.assertRaises(ValueError):
+                run(log[:end])
+        with self.assertRaisesRegex(ValueError, 'expected the shaders'):
+            run('')
+
+    def test_floor_paths(self):
+        log = ''.join(section(name) for name in PATHS)
+        self.assertEqual([s.split(': 1000 instr')[0] for s in run(log, '')], [p['label'] for p in PATHS.values()])
+        self.assertEqual(len(run(section('flat_sky'), 'flat_sky')), 1)
+        for text, path in [(log, 'flat_sky'), (section('flat_sky'), ''), (section('flat_sky'), 'flat_floor')]:
+            with self.assertRaisesRegex(ValueError, 'expected the shaders'):
+                run(text, path)
 
 
 if __name__ == '__main__':

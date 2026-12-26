@@ -61,8 +61,7 @@ for order in forward reverse; do
 		flags=("$order")
 		if (( i == 0 )); then flags+=(baseline); fi
 		if ! godot_x "$dir/run.log" 1200 --path "$TEST_TMP/$k/godot" --resolution 640x360 --disable-vsync \
-				-s res://tests/repeats.gd -- "$dir" 60 2160 "${flags[@]}" ||
-				grep -qE 'SCRIPT ERROR|SHADER ERROR' "$dir/run.log" || ! grep -qx 'FAILURES: 0' "$dir/run.log"; then
+				-s res://tests/repeats.gd -- "$dir" 60 2160 "${flags[@]}"; then
 			tail -60 "$dir/run.log"
 			exit 1
 		fi

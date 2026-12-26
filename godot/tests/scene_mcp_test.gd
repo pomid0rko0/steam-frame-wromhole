@@ -295,6 +295,55 @@ func _pull_episode() -> void:
 			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
 
 
+## The menu's row names the throat's length. A frame recorded with the menu open shows its own there
+## after the wearer has slid the length on, also in a step from it. The release brings back the wearer's.
+func _menu_replayed() -> void:
+	await _connect()
+	var m := main.menu
+	m.set_open(true)
+	m.select("length")
+	m.press()               # A: the video's
+	await _slide(12.0)
+	var at := server.last
+	var shown := _length_row()
+	U.check("the row slid", shown.begins_with("12"), shown)
+	await _slide(30.0)
+	var live := _length_row()
+	U.check("the row slid on", live.begins_with("30"), live)
+	m.set_open(false)
+	await _state("take_control")
+	await _state("replay", {"first": at})
+	U.check("replayed with the menu open: the length of its frame", m.open and _length_row() == shown, _length_row())
+	await _state("step", {"changes": {"gravity_view": 0 if main.renderer.gravity_view else 1}})
+	U.check("... and in a step from it", _length_row() == shown, _length_row())
+	await _state("release")
+	U.check("the wearer's throat back, the menu closed", not m.open and main.space.Lc > 14.9, "%.2f m" % (2.0 * main.space.Lc))
+	m.set_open(true)
+	U.check("... and its length in the row", _length_row() == live, _length_row())
+	m.select("length")
+	m.press()
+	m.set_open(false)
+
+
+## Held right on its row till the throat is so long, m.
+func _slide(length: float) -> void:
+	U.key(KEY_RIGHT, true)
+	for i in 600:
+		await process_frame
+		if 2.0 * main.space.Lc >= length:
+			break
+	U.key(KEY_RIGHT, false)
+	for i in 3:
+		await process_frame
+
+
+func _length_row() -> String:
+	for r in main.menu.rows:
+		if r.key == "length":
+			return r.value_label.text
+	return ""
+
+
 func _lifetimes() -> void:
 	var start := await _state("step", {"right": {"buttons": ["ax_button"], "position": [0.2, 1.1, -0.3]}})
 	var victim: String = start.objects[0].id
@@ -410,4 +459,5 @@ func _run() -> void:
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	await _live_throw()
 	await _pull_episode()
+	await _menu_replayed()
 	_finish()

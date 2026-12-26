@@ -69,7 +69,6 @@ var turning := false
 var placed := false
 var render_scale := 1.0         # the eye's size chosen, a share of full_eye (the speed check sets 100% meanwhile)
 var foveation := 0              # the foveation level chosen (the speed check sets others meanwhile)
-var length := 0.0               # m: the throat's cylinder's length chosen (the speed check sets others meanwhile)
 var scale_chosen := false       # chosen in the menu, now or before (kept): else the default
 var foveation_chosen := false
 var runtime_eye := Vector2.ZERO # each eye's picture as the runtime recommends it (SteamVR: its resolution setting for the app)
@@ -136,7 +135,6 @@ func _ready() -> void:
 	strip_label = _text(strip, "", FONT_STRIP, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER)
 	strip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	strip_label.width = STRIP_WRAP / PIXEL
-	length = 2.0 * main.space.Lc    # main set the one kept
 	var cfg := _load()
 	strip_on = bool(cfg.get_value("ui", "strip", true))
 	main.hands.beam = bool(cfg.get_value("ui", "beam", false))
@@ -547,15 +545,12 @@ func choose_scale(v: float) -> void:
 	_set_text(_compose())
 
 
-## The throat's length chosen (its row), at once.
-func set_length(m: float) -> void:
-	main.set_length(m)
-	length = 2.0 * main.space.Lc
-
-
-## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
+## The throat's length let go of (its row slid to it): kept for the next start, and in the log. Only
+## here: _save also runs during the speed check, whose places have lengths of their own.
 func _slid() -> void:
-	_save()
+	var cfg := _load()
+	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	cfg.save(SETTINGS)
 	print("menu: throat ", main.length_text())
 
 
@@ -618,7 +613,6 @@ func _save() -> void:
 	var cfg := _load()
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
-	cfg.set_value("throat", "length", length)
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
@@ -846,7 +840,7 @@ class LengthRow extends Row:
 		return 1
 
 	func text(_i: int) -> String:
-		var m := menu.length
+		var m := 2.0 * menu.main.space.Lc
 		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
 
 	func enabled() -> bool:
@@ -856,12 +850,12 @@ class LengthRow extends Row:
 		return true
 
 	func slide(dir: int, dt: float) -> void:
-		var m := menu.length + LENGTH_PAD
+		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
 		m *= exp(dir * LENGTH_RATE * dt)
-		menu.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
+		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
 
 	func act() -> bool:
-		menu.set_length(menu.main.LENGTH)
+		menu.main.set_length(menu.main.LENGTH)
 		menu._slid()
 		menu.refresh()
 		return true

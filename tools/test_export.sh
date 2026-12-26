@@ -3,8 +3,8 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-test_dir=$(mktemp -d "$OUTS/test-export.XXXXXX")
-trap 'rm -rf "$test_dir"' EXIT
+test_tmp
+test_dir=$TEST_TMP
 
 # A PC with no Godot still advertises exactly the catalog the game validates.
 import_scripts
