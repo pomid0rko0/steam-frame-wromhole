@@ -13,7 +13,8 @@ extends CompositorEffect
 ##     The headset shows the pictures, with the compositor and the runtime at their work.
 ##
 ## What the lenses never show is black on purpose (main.vis_mask). learn takes the pixels black now for that:
-## from then on they are not counted.
+## from then on they are not counted, nor are those within EDGE of them: the area's edge falls a pixel aside
+## as the head's pose trembles.
 ##
 ## The first bad picture is kept on the GPU (every SHRINK-th pixel) until it is read back, whatever is
 ## drawn meanwhile: a flash that lasts one frame is seen, not only counted.
@@ -21,11 +22,13 @@ extends CompositorEffect
 enum { WHOLE, SPLIT }
 const NOTHING := Color(1.0, 0.0, 1.0)
 const BLACK := 10.0 / 255.0     # as shown (sRGB)
+const EDGE := 2                 # pixels
 const SHRINK := 4
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
 #version 450
 #define %s
+const int EDGE = %d;
 #ifdef GATE
 layout(local_size_x = 1) in;
 #else
@@ -50,11 +53,17 @@ void main() {
 	}
 	if (any(greaterThanEqual(at.xy, p.size))) return;
 	vec3 v = p.light * texelFetch(eyes, at, 0).rgb;
-	int pixel = (at.z * p.size.y + at.y) * p.size.x + at.x;
-	uint bit = 1u << (pixel & 31);
 	if (max(v.r, max(v.g, v.b)) < p.dark) {
-		if (p.learn == 1) atomicOr(known.bits[pixel >> 5], bit);
-		else if ((known.bits[pixel >> 5] & bit) != 0u) return;
+		if (p.learn == 1) {
+			int pixel = (at.z * p.size.y + at.y) * p.size.x + at.x;
+			atomicOr(known.bits[pixel >> 5], 1u << (pixel & 31));
+		} else {
+			for (int i = -EDGE; i <= EDGE; i++) for (int j = -EDGE; j <= EDGE; j++) {
+				ivec2 q = clamp(at.xy + ivec2(i, j), ivec2(0), p.size - 1);
+				int pixel = (at.z * p.size.y + q.y) * p.size.x + q.x;
+				if ((known.bits[pixel >> 5] & (1u << (pixel & 31))) != 0u) return;
+			}
+		}
 		atomicAdd(c.black[at.z], 1u);
 		atomicMin(c.x0[at.z], uint(at.x));
 		atomicMin(c.y0[at.z], uint(at.y));
@@ -184,7 +193,7 @@ func _build() -> bool:
 	_rd = RenderingServer.get_rendering_device()
 	for kind in ["COUNT", "GATE", "KEEP"]:
 		var src := RDShaderSource.new()
-		src.source_compute = SHADER % [kind, SHRINK]
+		src.source_compute = SHADER % [kind, EDGE, SHRINK]
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("pixel watch: " + spirv.compile_error_compute)

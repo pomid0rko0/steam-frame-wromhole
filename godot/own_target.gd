@@ -3,9 +3,15 @@ extends XRInterfaceExtension
 ## The headset's own eyes, drawn into the viewport's texture instead of the runtime's images: Godot gives
 ## a script no way to read those. The render pass stays the one the headset gets, unlike with an effect
 ## on the headset's camera. While this is the primary interface the runtime gets no pictures:
-## only with nobody in the headset (PixelWatch).
+## only with nobody in the headset (PixelWatch). scene/views.gd draws recorded frames the same way.
+##
+## The eyes stay as they were at the first picture. SteamVR, given no pictures, moves both frusta up and down
+## by a hundredth of the picture, every other frame for a while: the lenses' hidden area with them, a black
+## shape at the picture's edge that the game's own frames never have.
 
 var headset: XRInterface
+var _eyes := {}                 # view -> its place in the room
+var _frusta := {}               # [view, near, far] -> its projection
 
 
 func _init(source: XRInterface = null) -> void:
@@ -45,11 +51,16 @@ func _get_camera_transform() -> Transform3D:
 
 
 func _get_transform_for_view(view: int, origin: Transform3D) -> Transform3D:
-	return headset.get_transform_for_view(view, origin)
+	if not _eyes.has(view):
+		_eyes[view] = headset.get_transform_for_view(view, Transform3D.IDENTITY)
+	return origin * _eyes[view]
 
 
 func _get_projection_for_view(view: int, aspect: float, near: float, far: float) -> PackedFloat64Array:
-	var p := headset.get_projection_for_view(view, aspect, near, far)
+	var key := [view, near, far]
+	if not _frusta.has(key):
+		_frusta[key] = headset.get_projection_for_view(view, aspect, near, far)
+	var p: Projection = _frusta[key]
 	var out := PackedFloat64Array()
 	for c in 4:
 		for r in 4:
