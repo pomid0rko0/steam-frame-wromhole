@@ -23,8 +23,8 @@ float look_checker(vec3 p, vec3 w, vec3 iw) {
 	return 0.5 - 0.5 * i.x * i.y * i.z;
 }
 
-// The floor's pattern: the cells of a block of R^4's (x, y, w) that the floor cuts through (docs/
-// geometry.md, «Пол»): q = (x, y, h - |w| + 1/2). Out in a flat universe w = +-h, the third is 1/2,
+// The floor's pattern: the cells of a block of R^4's (x, y, w) that the floor cuts through
+// (docs/geometry.md, «Пол»): q = (x, y, h - |w| + 1/2). Out in a flat universe w = +-h, the third is 1/2,
 // the middle of its cell, and the pattern is the chart's: a checker of metre cells with white lines
 // (the same lines in chart B, its x mirrored). In the curved zone the floor leaves the sheet along
 // w, and the third coordinate's cells and lines come in: rings across the floor of the throat every
