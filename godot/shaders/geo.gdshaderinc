@@ -500,18 +500,6 @@ vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, in
 }
 
 // ---------------------------------------------------------------- a ray's way out of the zone
-// Only tests/floor_paths.gd fixes these decisions at compile time. In ordinary
-// materials and compute passes each macro expands to the original condition.
-#ifndef GEO_STRAIGHT
-#define GEO_STRAIGHT(test) (test)
-#endif
-#ifndef GEO_FLAT_EYE
-#define GEO_FLAT_EYE(test) (test)
-#endif
-#ifndef GEO_FILLET_EYE
-#define GEO_FILLET_EYE(test) (test)
-#endif
-
 // Outside the curved zone a ray is straight, and a straight ray that leaves the zone's ball never
 // comes back. Up to its first hit (geo_floor, lens_seen), a ray goes straight from an eye outside until
 // the ball (or for ever), turns in its plane through the centre across the zone, and leaves it
@@ -543,7 +531,7 @@ bool geo_exit_ray(float el, vec3 eye, vec3 en, vec4 D, out float ca, out float s
 	ca *= nrm;
 	sa *= nrm;
 	geo_impact(eye, ca, sa, b, gap, sigma);
-	return !GEO_STRAIGHT(abs(el) >= g_prof.w && (ca >= 0.0 || b >= g_prof2.x));
+	return abs(el) < g_prof.w || (ca < 0.0 && b < g_prof2.x);
 }
 
 // A ray's turn and length per metre of l along the throat's cylinder: those of a ray that passes
@@ -579,13 +567,13 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 	vec2 SLf = f0 * wL + geo_G_whole(sigma);
 	float Lc = g_prof.z;
 	vec2 rest;
-	if (GEO_FLAT_EYE(le >= L)) {
+	if (le >= L) {
 		// from the edge in to the origin and out again, and straight from the eye to the edge
 		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
 		float q2 = sqrt(max(gap_e * (re + b), 0.0));
 		float dq = (re - Rout) * (re + Rout) / max(qR + q2, GEO_TINY20);
 		rest = 2.0 * SLf + vec2(geo_atan2(b * dq, b * b + qR * q2), dq);
-	} else if (GEO_FILLET_EYE(le > Lc)) {
+	} else if (le > Lc) {
 		// on the fillet from the origin to the eye
 		float su = eye.y, eu = sqrt(gap_e / R2);
 		float ue = su * su;

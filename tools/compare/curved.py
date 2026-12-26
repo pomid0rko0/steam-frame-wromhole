@@ -58,7 +58,7 @@ MAX_OFFSET = 0.5
 AGREE = 0.995
 BAND = 4
 MIN_IMAGE = 30          # samples (pixels, under foveation texels): an image's centre is checked if it has this many
-MIN_THICK = 2.0         # and its pixels are this many times its outline's (a disc of radius 4 px: 2)
+MIN_THICK = 2.0         # and they are this many times its outline's (a disc of radius 4 pixels: 2)
 STEP = 0.05             # m: RK4 steps on the fillets and near the zone (a chord strays 0.3 mm from
 STEP_CYL = 0.1          # the path), on the cylinder (0.4 mm); out in a flat universe a tenth of the
 STEP_MAX = 0.5          # way to the zone's edge, up to this
@@ -594,7 +594,7 @@ def check_eye(pre, side_i, eye_name):
             ry, rx = np.nonzero(Rf & reg); gy2, gx2 = np.nonzero(A & reg)
             img_k = Rf & reg
             outline = img_k & ~ndimage.binary_erosion(img_k)
-            if share[Rf & reg].sum() < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
+            if share[Rf & reg].sum() < max(MIN_IMAGE, MIN_THICK * np.sqrt(share[outline]).sum()):
                 continue
             if len(gx2) == 0:
                 worst = 99.0; continue

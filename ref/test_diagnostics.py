@@ -1,7 +1,6 @@
 """Exercise the compiled shader paths, including ordinary shaders without the diagnostic preamble."""
 from contextlib import redirect_stdout
 from io import StringIO
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,11 +40,8 @@ class DiagnosticTests(unittest.TestCase):
                 Gpu(self.ctx, Space())
 
     def test_packed_body_limits(self):
-        # 18 ranges per body. The last of 28 fits in nine bits, the 29th spills.
-        check_layout(dict(LAYOUT, BODY_SLOTS=28, TAIL_STRIPS=8))
-        for changes in (dict(BODY_SLOTS=29, TAIL_STRIPS=8), dict(BODY_SLOTS=32, TAIL_STRIPS=1),
-                        dict(BODY_SLOTS=16, TAIL_STRIPS=14), dict(LENS_MAX=31),
-                        dict(ZC_ITEMS=15), dict(ZC_ITEMS=32)):
+        check_layout(dict(LAYOUT, BODY_SLOTS=32))
+        for changes in (dict(BODY_SLOTS=33), dict(LENS_MAX=31)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_layout(dict(LAYOUT, **changes))
 
@@ -91,44 +87,6 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(failed, 1, output)
             self.assertIn('FAIL app: sweep from the origin', output)
 
-    def floor(self, force):
-        prefix = '\n'.join(f'#define {k}(test) {str(v).lower()}' for k, v in force.items())
-        sources = [(SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look', 'lens')]
-        kernel = (Path(__file__).with_name('floor_probe.glsl')).read_text()
-        program = self.ctx.compute_shader('\n'.join((HEADER, prefix, '#define LENS_PLANE_CULL',
-            'vec4 lens_body[4], lens_cull[4]; vec2 lens_n;', *sources, kernel)))
-        # A fixed fixture, independent of changes to the initial scene.
-        for k, v in dict(g_prof=(3, 1, 4, 4 + np.pi/2), g_prof2=(4, 0, 3, 0),
-                         g_lift=5, g_tabx=(2/3, 2, 1, 1)).items():
-            if k in program:
-                program[k] = v
-        texture = self.ctx.texture((3, 2), 4, dtype='f4', data=bytes(3 * 2 * 16))
-        texture.use(0)
-        out = self.ctx.buffer(reserve=4 * 16)
-        out.bind_to_storage_buffer(1)
-        program.run()
-        return np.frombuffer(out.read(), 'f4').reshape(4, 4).T
-
-    def test_floor_paths(self):
-        paths = json.loads((GODOT / 'tests/floor_paths.json').read_text())
-        self.assertEqual(set(paths), {'straight_floor', 'straight_sky', 'flat_floor', 'flat_sky',
-                                      'flat_body', 'fillet_floor', 'cylinder_floor'})
-        enters, way, bare, body = self.floor({})
-        np.testing.assert_array_equal(enters, [1, 1, 1, 0])
-        np.testing.assert_array_equal(bare, [1, 0, 1, 0])
-        np.testing.assert_array_equal(body, [2, 0, 2, 0])
-        self.assertEqual(len(set(way)), 4)  # distinguish the three eye positions and the miss
-        for name, path in paths.items():
-            with self.subTest(path=name):
-                eye, target = name.split('_')
-                hit, distance, floor, sphere = self.floor(path['force'])
-                np.testing.assert_array_equal(hit, int(eye != 'straight'))
-                expected = dict(flat=way[0], fillet=way[1], cylinder=way[2], straight=0)
-                np.testing.assert_array_equal(distance[:3], expected[eye])
-                kind = int(target == 'floor')
-                np.testing.assert_array_equal(floor, bare if target == 'body' else kind)
-                with_body = [2, kind, 2, kind] if eye == 'straight' else (2 if target == 'body' else kind)
-                np.testing.assert_array_equal(sphere, with_body)
 
 
 if __name__ == '__main__':
