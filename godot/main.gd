@@ -82,17 +82,18 @@ var tilting := false            # flying, pitched or rolled this frame (_turns_a
 var was := {}                   # buttons down last frame (_pressed)
 var logged_profiles := {}
 # FrameTrace uses the start time in microseconds and durations in milliseconds.
-# Keep PARTS in the order of the intervals measured in advance.
+# Keep PARTS in the order of the intervals measured in advance. "toys" is only what their
+# physics could not do ahead (_step_toys).
 var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
-# The toys' physics runs right after a frame is submitted, for the next one (_drawn). SteamVR lets a
-# frame begin about 8 ms before it must be ready, and the GPU can only start once the main thread
-# has recorded it. So everything the main thread does first is taken from the GPU's time, while
-# after submitting it would only sleep until the next frame. No pose is needed for
-# this work. The toys meet the hands where the last frame drew them, as they always did.
+# The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
+# SteamVR on Frame lets a frame begin about 8 ms before it must be ready, and the GPU starts only
+# once the main thread has recorded it. All the main thread does first is taken from the GPU's
+# time, but after submitting it would just sleep until the next frame. The physics needs no pose
+# of the next frame: the toys meet the hands where the last one drew them, as they always did.
 var ahead := -1.0               # s the toys were stepped for the next frame, -1: they were not
 var stepped := -1.0             # the same for the frame being drawn (the scene history)
 var lead := 0.0                 # s the toys are ahead of the simulation (the frames' real lengths differ)
