@@ -100,8 +100,9 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
-var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles
+var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles, pixels
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
+var pixels: BenchPixels          # or a flight with every picture watched for pixels of nothing
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
 # the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
@@ -175,6 +176,8 @@ func _ready() -> void:
 func extras(hp: Array, basis: Basis) -> Dictionary:
 	if angles:
 		return angles.bodies
+	if pixels:
+		return pixels.bodies
 	var out := {"balls": [], "cubes": []}
 	if near:
 		out.cubes.append(_near_cube(hp, basis))
@@ -326,6 +329,10 @@ func start_if_asked() -> void:
 		push_error("The copy counter has to be requested before startup.")
 		get_tree().quit(1)
 		return
+	if mode == "--pixels" or mode.begins_with("--pixels="):
+		pixels = BenchPixels.new()
+		if mode != "--pixels":
+			pixels.minutes = mode.trim_prefix("--pixels=").to_float()
 	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
@@ -366,6 +373,12 @@ func start() -> void:
 		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
+		return
+	if pixels:
+		print("bench: start, the pixels' watch")
+		_show("проверка картинки, глаза закрыты")
+		pixels.begin(self)
+		phase = "pixels"
 		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
@@ -475,6 +488,10 @@ func _process(delta: float) -> void:
 		"angles":
 			if angles.advance(self, delta):
 				phase = "angle_results"
+		"pixels":
+			if pixels.advance():
+				pixels = null
+				_finish("")
 	if phase == "angle_results" and not main.rate.trace.pending():
 		if angles.step == angles.plan.size():
 			print("angles: done %d steps" % angles.step)

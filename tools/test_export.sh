@@ -166,6 +166,7 @@ cat > bin/steam <<'EOF'
 #!/usr/bin/env bash
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
+[ -z "${PIXELS:-}" ] || printf 'pixels: %s\nbench: done\n' "$PIXELS" >> "$LOG"
 EOF
 printf '#!/usr/bin/env bash\necho vrcmd >> "$CALLS"\n' > device/vrcmd
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
@@ -343,6 +344,11 @@ export EXPECTED=$rev+
 env -u WH_FRAME tools/frame.sh run "$offline"  # Avahi for the transfer and the remote command
 tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
+# The pixels' watch: the request reaches the game, and only a clean flight passes.
+PIXELS=clean tools/frame.sh run --bench --pixels=0.5 | grep -Fx 'pixels: clean'
+[ "$(find "$DEVICE" -name bench_at_start -exec cat {} +)" = --pixels=0.5 ]
+if PIXELS='BAD, in 3 pictures' tools/frame.sh run --bench --pixels > flight.log; then echo "passed a flight with black pixels"; exit 1; fi
+grep -Fx 'pixels: BAD, in 3 pictures' flight.log
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"
