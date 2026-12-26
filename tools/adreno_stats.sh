@@ -41,9 +41,10 @@ for a in "$@"; do
 	esac
 done
 [ -z "${KEEP_LOG:-}" ] || KEEP_LOG=$(realpath -m "$KEEP_LOG")
-LOG=$(mktemp)
-DATA=$(mktemp -d)    # a fresh user:// each run: Godot's pipeline cache would skip the compiler
-trap 'rm -rf "$LOG" "$DATA"' EXIT
+test_tmp || exit 2
+LOG=$TEST_TMP/log
+DATA=$TEST_TMP/data    # a fresh user:// each run: Godot's pipeline cache would skip the compiler
+mkdir "$DATA"
 case $MODE in
 	app) SCENE=res://tests/shader_programs.gd; ARGS=() ;;
 	paths) SCENE=res://tests/floor_paths.gd; ARGS=(${FLOOR_PATH:+"$FLOOR_PATH"}) ;;
@@ -55,17 +56,19 @@ import_scripts || exit 2
 # it has the app's by the time shader_programs.gd compiles them one by one.
 # godot_x: Godot can hang in its own exit after the scene's last line (env.sh); the scene has waited
 # for every program by then.
-( export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
+( on_exit
+  export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
   export IR3_SHADER_DEBUG=fs,vs,cs,nocache
-  godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s "$SCENE" -- "${ARGS[@]}" )
+  godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s "$SCENE" -- "${ARGS[@]}" ) &
+wait "$!"
 code=$?
 [ -z "${KEEP_LOG:-}" ] || cp "$LOG" "$KEEP_LOG"
 if [ "$code" != 0 ]; then
 	echo "Godot exited with $code"
 	# what went wrong, not what went well or leaked after the verdict
-	grep -vE '^(MESA: info:|PASS |compiled )' "$LOG" | sed '/^FAILURES: /q' | tail -30
+	grep -vE '^(MESA: info:|PASS |compiled )' "$LOG" | sed '/^FAILURES: /q; /^godot_x: /,$d' | tail -30
+	sed -n '/^godot_x: /,$p' "$LOG"
 	exit "$code"
 fi >&2
-if grep -qE "SCRIPT ERROR|SHADER ERROR" "$LOG"; then grep -E "SCRIPT ERROR|SHADER ERROR" -B8 -A3 "$LOG" | grep -v "MESA: info" >&2; exit 1; fi
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; } >&2
 python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"

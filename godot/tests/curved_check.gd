@@ -42,6 +42,8 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0]]
+# the head's l at each: on what side of the curved zone and the throat its picture is taken
+const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473]
 # After them, all the bodies the game can have at once in the zone: one of BenchAngles' crowd scenes, by
 # its place among them. In this one pieces of a cube's far images were missing, at no place above.
 const CROWDS := [101]
@@ -104,6 +106,8 @@ func _process(_delta: float) -> bool:
 			angles._place(main, crowd)
 			hmd.gaze = angles.direction
 			main.hold = true
+			var l: float = main.viewer.head(hmd.head.origin.y)[0]
+			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
 			return false
 		if place.size() > 5:
 			main.set_length(place[5])
@@ -118,12 +122,18 @@ func _process(_delta: float) -> bool:
 			var hp := v.head(hmd.head.origin.y)
 			print("flying: the head at l %.2f, %.2f m over the floor" % [hp[0], main.space.height(hp[0], hp[1])])
 		main.hold = true
+		var at: float = v.head(hmd.head.origin.y)[0]
+		var want: float = HEAD_L[int(OS.get_cmdline_user_args()[1])]
+		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
 	if frames == 5:
 		_bodies()
 	if frames == 6 and _fov():
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	if frames == 14:
+		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
+				"level %d" % main.foveation.level)
 	if frames == 14:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
