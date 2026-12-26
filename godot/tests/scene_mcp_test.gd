@@ -233,9 +233,9 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
-# Start inside a pull. Force a machine which can try only one trajectory
-# per frame while recording, then replay on our ordinary fast machine.
-func _pull_episode() -> void:
+# A pull up to the first trajectory tried: the ball waits for its throw. Force a machine
+# which can try only one per frame. Returns null if the hand pulled nothing.
+func _begin_pull() -> BallWorld.Body:
 	hmd.head = Transform3D(Basis.IDENTITY, Vector3(0, 1.6, 0))
 	for i in 4:
 		await process_frame
@@ -245,6 +245,7 @@ func _pull_episode() -> void:
 	var toy := main.toys.ball_on_floor(1.0, Vector2(13, 0.4), 0.25, Color.WHITE)
 	var at := Vector3(0.2, 1.2, -0.3)
 	var b := Basis.looking_at(Vector3(0.4, 0.25, 3.0) - at)
+	right.set_input(&"grip", 0.0)
 	main.drive = func(dt: float) -> void:
 		var input := Controls.new()
 		input.read(main)
@@ -257,16 +258,25 @@ func _pull_episode() -> void:
 	right.set_input(&"grip", 1.0)
 	await process_frame
 	var hand := main.hands.list[1]
-	var first := 0
-	for i in 90:
-		var grip := Transform3D(b * Basis(Vector3.RIGHT, min(i + 1, 8) * 10.0 / 60.0), at)
+	for i in 8:
+		var grip := Transform3D(b * Basis(Vector3.RIGHT, (i + 1) * 10.0 / 60.0), at)
 		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 		await process_frame
 		if hand.pull and hand.pull.tries == 1:
-			first = server.last
+			return toy
+	return null
+
+
+# Start inside a pull and replay it on our ordinary fast machine.
+func _pull_episode() -> void:
+	var toy := await _begin_pull()
+	var hand := main.hands.list[1]
+	var first := server.last
+	for i in 90:
 		if hand.held:
 			break
-	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
+		await process_frame
+	if not U.check("recorded a pull from its first iteration to a catch", toy != null and hand.held == toy):
 		return
 	var end := server.last
 	var live := await _state("take_control")
@@ -293,6 +303,57 @@ func _pull_episode() -> void:
 	U.check("disconnect in a saved episode returns the original hand, toy and views",
 			not server.control and server.job.is_empty() and main.hands.list[1] == hand and hand.held == toy
 			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
+
+
+# A ball that waits for its throw bears the hand's name, and only the pull takes it off again
+# (Hands._end_pull). Control, a replay and the return each put back both or neither, also when the
+# replayed frame has another throat length, so restoring it breaks off the pull under way.
+func _pull_control() -> void:
+	await _connect()
+	var hand := main.hands.list[1]
+	for stretched in [false, true]:
+		var what := "the length changed since" if stretched else "taken over before its throw"
+		var toy := await _begin_pull()
+		var still := func(_dt: float) -> void: pass    # wait here for the request to arrive
+		main.drive = still
+		await process_frame
+		if not U.check("a ball waits for its throw (%s)" % what, toy != null and hand.pull != null
+				and not hand.pull.flying and toy.held == &"right_hand"):
+			return
+		var waiting := server.last
+		if stretched:
+			main.set_length(2.0 * main.space.Lc - 10.0)
+			main.drive = main.live_frame
+			for i in 5:
+				await process_frame
+			U.check("%s: the ball is free" % what, toy.held == &"" and hand.pull == null)
+		var live := await _state("take_control")
+		var seen := await _state("replay", {"first": waiting})
+		U.check("%s: the replayed ball waits again" % what, _object(seen, toy.id).held == "right_hand"
+				and seen.controllers[1].pull == toy.id and seen.controllers[1].held == null)
+		var caught := await _state("step", {"frames": 90, "seconds_per_frame": 1.0 / 60.0})
+		U.check("%s: under control it is thrown and caught" % what, caught.controllers[1].held == toy.id
+				and caught.controllers[1].pull == null and _object(caught, toy.id).held == "right_hand")
+		await _state("replay", {"first": waiting})
+		var missed := await _state("step", {"frames": 150, "seconds_per_frame": 1.0 / 60.0, "right": {"grip": 0}})
+		U.check("%s: the grip opened, it is free" % what, missed.controllers[1].held == null
+				and missed.controllers[1].pull == null and _object(missed, toy.id).held == "")
+		await _state("replay", {"first": waiting})
+		await _state("release")
+		U.check("%s: back in the scene before control" % what, 2.0 * main.space.Lc == live.settings.length_m
+				and seen.settings.length_m == live.settings.length_m + (10.0 if stretched else 0.0))
+		for i in 90:
+			await process_frame
+		if stretched:
+			U.check("%s: the ball stays free" % what, toy.held == &"" and hand.held == null and hand.pull == null)
+		else:
+			U.check("%s: the live pull goes on to the catch" % what, hand.held == toy and toy.held == &"right_hand"
+					and hand.pull == null)
+	right.set_input(&"grip", 0.0)
+
+
+static func _object(state: Dictionary, id: String) -> Dictionary:
+	return state.objects.filter(func(b: Dictionary) -> bool: return b.id == id)[0]
 
 
 func _lifetimes() -> void:
@@ -410,4 +471,5 @@ func _run() -> void:
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	await _live_throw()
 	await _pull_episode()
+	await _pull_control()
 	_finish()

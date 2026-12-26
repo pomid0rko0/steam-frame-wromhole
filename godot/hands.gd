@@ -267,21 +267,30 @@ func lit() -> Dictionary:
 
 ## Both hands empty (the toys put back).
 func empty() -> void:
+	drop_pulls()
 	for h in list:
 		h.held = null
 		h.glide = false
-		h.aimed = null
-		h.locked = false
-		h.pull = null
 
 
-## The space changed under them (the throat's length, main.set_length): a toy being pulled stays
-## where it is, its flight worked out in the space before.
+## The space changed under them (the throat's length, main.set_length): the flights were worked out
+## in the space before, so the toys being pulled are let be: one still waiting for its throw drops
+## where it is, one in flight flies on.
 func drop_pulls() -> void:
 	for h in list:
 		h.aimed = null
 		h.locked = false
-		h.pull = null
+		_end_pull(h)
+
+
+## Hand h pulls no more. Until its throw the toy waits under the hand's name (_launch), kept in place
+## by BallWorld and passed by in _nearest: with the pull forgotten and the name left on it, it would
+## hang there for good. Thrown, it is no one's already.
+func _end_pull(h: Hand) -> void:
+	var p := h.pull
+	h.pull = null
+	if p and not p.flying and p.toy.held == h.ball.held:
+		p.toy.held = &""
 
 
 ## Call whenever a pose jumps (placement, snap turn, landing, recentering or a change
@@ -325,7 +334,7 @@ func _take(i: int, toy: BallWorld.Body) -> void:
 	var caught := h.pull != null and h.pull.toy == toy
 	for hh in list:
 		if hh.pull and hh.pull.toy == toy:
-			hh.pull = null
+			_end_pull(hh)
 		if hh.aimed == toy:
 			hh.aimed = null
 			hh.locked = false
@@ -783,7 +792,7 @@ func _fly(i: int, delta: float) -> void:
 	var toy := p.toy
 	var gone := not (world.cubes.has(toy) if toy is BallWorld.Cube else world.balls.has(toy))
 	if gone or toy.held != (&"" if p.flying else h.ball.held):
-		h.pull = null
+		_end_pull(h)
 		return
 	if not p.flying:
 		var t0 := Time.get_ticks_usec()
@@ -805,10 +814,12 @@ func _fly(i: int, delta: float) -> void:
 					_where_at(p.target), p.miss])
 		return
 	p.t += delta
-	if h.on and h.closed and _nearest(h) == toy:
+	# A hand that meanwhile took another toy keeps it: this one bounces off what it holds, as
+	# anything thrown at a full hand does. Emptied and closed again in time, the hand still catches it.
+	if h.on and h.closed and h.held == null and _nearest(h) == toy:
 		_take(i, toy)
 	elif p.t > p.T + PULL_LATE:
-		h.pull = null
+		_end_pull(h)
 		print("pull: the %s missed the %s hand: now at %s, the hand at %s" % [_kind(toy), _name(i),
 				_where(toy.l, toy.n), _where(h.ball.l, h.ball.n)])
 
