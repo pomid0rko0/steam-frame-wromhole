@@ -341,13 +341,18 @@ def flat_go(S):
     return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, half_turns=0):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
     body kinds in bodies are there. With gap a kind (1, 2), also how near each ray's steps come to
     a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
-    Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps."""
+    Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps.
+    more, a dict for more of each ray: its last straight stretch, out in a flat universe, if it ends
+    on one: from where (start, R^4's xyz), which way (aim), the way there (before); straight, whether
+    that is the way from the eye, not from the curved zone. And with half_turns, where the rays cross
+    the surface n.x = 0 within as many half turns round the throat: cross, an array of five rows,
+    a crossing a column: which ray, l, beta (n = (0, cos, sin)), the way there, the half turns made."""
     m = D4.shape[0]
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     g = np.full(m, np.inf)
@@ -357,6 +362,8 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
              if code in bodies for body in group]
     centres = np.array([body[0] for _, body, _, _ in solid]).reshape(-1, 4)
     reach = np.array([body[1] if code == 1 else 2.0 * body[2] for code, body, _, _ in solid])
+    start, aim, before, straight = np.zeros((m, 3)), np.zeros((m, 3)), np.zeros(m), np.zeros(m, bool)
+    cross, turned = [np.zeros((5, 0))], np.zeros(m)
     # the rays on their way: which, how far, how far they go for sure without meeting a body, where
     begun = 0
     idx, s, clear, now = np.zeros(0, int), np.zeros(0), np.zeros(0), np.zeros((8, 0))
@@ -365,11 +372,11 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
         # the next block joins the last of those before it: a few go on for thousands of steps, and
         # a step costs much the same for one ray and for hundreds
         if begun < m and on.sum() < BLOCK // 4:
-            more = D4[begun:begun + BLOCK]
-            n = len(more)
+            block = D4[begun:begun + BLOCK]
+            n = len(block)
             idx = np.r_[idx, begun:begun + n]
             s, clear, on = np.r_[s, np.zeros(n)], np.r_[clear, np.zeros(n)], np.r_[on, np.ones(n, bool)]
-            now = np.hstack([now, np.vstack([np.full(n, l0), np.tile(n0, (n, 1)).T, more.T])])
+            now = np.hstack([now, np.vstack([np.full(n, l0), np.tile(n0, (n, 1)).T, block.T])])
             begun += n
         # side by side: those in the cylinder, then out in the flat universes, then on the fillets
         al = np.abs(now[0])
@@ -390,6 +397,11 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
             jmp = cyl_jump(at, centres, reach, np.minimum(smax - s[cyl], end))
             jumped[cyl] = big = jmp > STEP_CYL
             hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(STEP_CYL, np.maximum(end, 1e-9)))
+            if half_turns:
+                # and no further than a hair past the next crossing of the surface n.x = 0
+                om = np.maximum(np.linalg.norm(at[5:8], axis=0), 1e-300)
+                to_surface = np.mod(np.arctan2(-at[1], at[5] / om), np.pi) * rho0 / om
+                hc = np.where(turned[idx[cyl]] < half_turns, np.minimum(hc, to_surface + 1e-7), hc)
             hs[cyl] = np.maximum(hc, 1e-9)
             new[:, cyl] = cyl_go(at, hs[cyl])
         # out in a flat universe light goes straight: one chord, exact however long, and the bodies
@@ -404,6 +416,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
         may[flat] = True
         k = np.flatnonzero(may)
         on = s + hs < smax
+        done = np.ones(len(idx))                  # how much of the step the ray makes
         if len(k):
             P0 = embed(now[0, k], now[1:4, k].T)
             P1 = embed(new[0, k], new[1:4, k].T)
@@ -452,6 +465,14 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
             hit_n[to] = x
             way[to] = s[hit] + f * hs[hit]
             on[hit] = False
+            done[hit] = f
+            if more is not None:
+                w = met & out
+                to = idx[k[w]]
+                start[to] = P0[w, :3]
+                aim[to] = (P1[w, :3] - P0[w, :3]) / hs[k[w], None]
+                before[to] = s[k[w]]
+                straight[to] = s[k[w]] == 0
         if turn is not None:
             # A jump can span thousands of complete turns. Only the other steps can use the angle
             # between their ends: a chord's is less than half a turn.
@@ -462,7 +483,34 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
             i, j = now[1:4, a:], end[:, a:]
             angle[a:] = np.arctan2(np.linalg.norm(np.cross(i, j, axis=0), axis=0), dot(i, j))
             turn[idx] += angle
+        if half_turns:
+            # along a chord the place goes evenly, not its direction from the centre
+            p, q = now[1:4].copy(), new[1:4].copy()
+            p[:, flat] *= r_of(now[0, flat])
+            q[:, flat] *= r_of(new[0, flat])
+            f = np.where((p[0] > 0) != (q[0] > 0), p[0] / np.where(p[0] != q[0], p[0] - q[0], 1.0), 2.0)
+            made = np.linalg.norm(now[5:8], axis=0) * hs / (np.pi * r_of(0.5 * (now[0] + new[0])))
+            made[flat] = np.arccos(np.clip(dot(now[1:4, flat], new[1:4, flat]), -1.0, 1.0)) / np.pi
+            soon = turned[idx] < half_turns
+            if a:
+                # and round the cylinder a jump may both start and end next to the surface
+                f[cyl] = np.where(soon[cyl], to_surface / hs[cyl], 2.0)
+            w = np.flatnonzero((f <= done) & soon)
+            f = f[w]
+            place = p[:, w] + f * (q[:, w] - p[:, w])
+            r = np.linalg.norm(place, axis=0)
+            l = now[0, w] + f * (new[0, w] - now[0, w])
+            part = made[w] * f
+            out = (w >= a) & (w < b)
+            l[out] = np.sign(now[0, w[out]]) * (L + r[out] - Rout)
+            part[out] = np.arccos(np.clip(dot(now[1:4, w[out]], place[:, out]) / r[out], -1.0, 1.0)) / np.pi
+            cross.append(np.stack([idx[w], l, np.arctan2(place[2], place[1]), s[w] + f * hs[w], turned[idx[w]] + part]))
+            turned[idx] += made
         s, now = s + hs, new
+    if more is not None:
+        more.update(start=start, aim=aim, before=before, straight=straight)
+        if half_turns:
+            more['cross'] = np.concatenate(cross, 1)
     if gap:
         return kind, hit_l, hit_n, way, g
     return kind, hit_l, hit_n, way
@@ -508,26 +556,35 @@ def look_sky(l, d):
     return (horizon + (zenith - horizon) * up + LOOK['SUN'] * 0.25 * np.maximum(cs, 0.0) ** 64) * (1 - disc) + LOOK['SUN'] * 1.2 * disc
 
 
-def look_floor(l, way, xy, fw, px):
-    """The floor's colour (linear) at the chart place xy: a checker of metre cells averaged over the
-    footprint fw, white lines between them, the haze. px: how many of the picture's pixels across
-    what is coloured is (a texel of foveation's), over which the cells' edges are wider and the
-    lines, a pixel wide, cover less."""
-    A = (l > 0)[:, None]
+def pattern(light, dark, xy, fw, px):
+    """The floor's pattern (linear) at the chart place xy: a checker of metre cells, light and dark,
+    averaged over the footprint fw, white lines between them. px: how many of the picture's pixels
+    across what is coloured is (a texel of foveation's), over which the cells' edges are wider and
+    the lines, a pixel wide, cover less."""
     fw = np.maximum(fw, 1e-4)
     crowded = fw.max(-1, keepdims=True)
     # the mean of a square wave of period 2 over a box, along each axis: +1 on even cells
     box = fw * (1 + 0.5 * smoothstep(1.0, 2.0, px))[:, None]
     area = lambda x: np.abs(np.mod(x, 2.0) - 1.0)            # its integral, up to sign and a constant
     wave = (area(xy - box / 2) - area(xy + box / 2)) / box
-    light = 0.5 - 0.5 * np.prod(wave, -1, keepdims=True) * (1 - smoothstep(0.35, 0.8, crowded))
-    a, b = LOOK['FLOOR_A'].reshape(2, 3), LOOK['FLOOR_B'].reshape(2, 3)
-    col = np.where(A, a[1], b[1]) * (1 - light) + np.where(A, a[0], b[0]) * light
+    odd = 0.5 - 0.5 * np.prod(wave, -1, keepdims=True) * (1 - smoothstep(0.35, 0.8, crowded))
+    col = dark * (1 - odd) + light * odd
     half = (LOOK['LINE'] / px)[:, None]
     line = np.clip(np.minimum(half + 0.5 - np.abs(xy - np.round(xy)) / fw, 2 * half), 0.0, 1.0)
-    line = 0.75 * line.max(-1, keepdims=True) * (1 - smoothstep(0.15, 0.35, crowded))
+    return col + (1 - col) * 0.75 * line.max(-1, keepdims=True) * (1 - smoothstep(0.15, 0.35, crowded))
+
+
+def hazed(col, l, way):
+    """The floor's colour through the haze: it fades to the horizon's."""
     haze = 1 - np.exp(-way / LOOK['HAZE'])[:, None]
-    return (col + (1 - col) * line) * (1 - haze) + np.where(A, LOOK['HORIZON_A'], LOOK['HORIZON_B']) * haze
+    return col * (1 - haze) + np.where((l > 0)[:, None], LOOK['HORIZON_A'], LOOK['HORIZON_B']) * haze
+
+
+def look_floor(l, way, xy, fw, px):
+    """The floor's colour (linear), way metres off at the chart place xy of l's universe."""
+    A = (l > 0)[:, None]
+    a, b = LOOK['FLOOR_A'].reshape(2, 3), LOOK['FLOOR_B'].reshape(2, 3)
+    return hazed(pattern(np.where(A, a[0], b[0]), np.where(A, a[1], b[1]), xy, fw, px), l, way)
 
 
 def srgb(x):
@@ -535,21 +592,19 @@ def srgb(x):
     return 255 * np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
 
 
-class Backdrop:
-    """What an eye must see where no body is: seen [H, W, 3], sRGB 0..255; ends [H, W]: its rays end.
-    The picture is coloured at the centres of texels, its pixels or, with foveation, those of
+class Texels:
+    """An eye's rays, whatever they show, and how its picture is mixed of them. It is coloured at the
+    centres of texels, its pixels or, with foveation (fovea: g's x and y, r0, m), those of
     foveation's texture (docs/geometry.md): the place at q texels from g is r / F(r) q pixels from
-    it, and a pixel takes the bilinear mix of the four texels round it. Each texel's colour is that
-    of the ray through its centre, the floor's pattern filtered over the texel's own footprint: its
-    ray's place on the floor against its neighbour's in the 2 x 2 square the GPU differentiates in."""
+    it, and a pixel takes the bilinear mix of the four texels round it. half_turns: trace's."""
 
-    def __init__(self, side_i):
+    def __init__(self, side_i, fovea=None, half_turns=0):
         e = D['eyes'][side_i]
         self.l0, self.n0, self.axes = eye_of(e)
-        gx, gy, r0, m = FOVEA[4 * side_i:4 * side_i + 4] if FOVEA else (0.0, 0.0, np.inf, 1.0)
+        gx, gy, r0, m = fovea or (0.0, 0.0, np.inf, 1.0)
 
         def forth(r):      # F
-            return np.where(r > r0, r0 + np.arcsinh(m * np.maximum(r - r0, 0.0)) / m, r) if FOVEA else r
+            return np.where(r > r0, r0 + np.arcsinh(m * np.maximum(r - r0, 0.0)) / m, r) if fovea else r
         # each axis: the texels from the picture's one end to the other and two more, by whole squares
         axis = []
         for g, size in ((gx, W), (gy, H)):
@@ -559,7 +614,7 @@ class Backdrop:
         qx, qy = np.meshgrid(axis[0] + 0.5, axis[1] + 0.5)
         F = np.hypot(qx, qy)
         t = m * np.maximum(F - r0, 0.0)
-        across = np.where(F > r0, (r0 + np.sinh(t) / m) / F, 1.0) if FOVEA else np.ones_like(F)
+        across = np.where(F > r0, (r0 + np.sinh(t) / m) / F, 1.0) if fovea else np.ones_like(F)
         along = np.cosh(t)
         self.px, self.py = gx + across * qx - 0.5, gy + across * qy - 0.5      # as pixel_rays has them
         # the texture's corners lie far outside the picture: no pixel there
@@ -569,11 +624,10 @@ class Backdrop:
         self.rays = to_tangent(self.n0, pixel_rays(e, self.px.ravel(), self.py.ravel()), self.axes)
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
-        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=())
-        xy = chart(l, r_of(l)[:, None] * n)[:, :2].reshape(shape + (2,))
-        fw = (np.abs(np.repeat(xy[:, 1::2] - xy[:, 0::2], 2, 1)) + np.abs(np.repeat(xy[1::2] - xy[0::2], 2, 0))).reshape(-1, 2)
-        self.colour = col = np.where((kind == 3)[:, None], look_floor(l, way, xy.reshape(-1, 2), fw, np.sqrt(along * across).ravel()),
-                                     look_sky(l, chart(l, n)))
+        more = {}
+        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more, half_turns=half_turns)
+        self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
+        self.shape, self.side, self.along, self.size = shape, side_i, along, np.sqrt(along * across).ravel()
         # each pixel's place among the texels, and its four
         X, Y = np.meshgrid(np.arange(W) + 0.5 - gx, np.arange(H) + 0.5 - gy)
         r = np.hypot(X, Y)
@@ -582,10 +636,15 @@ class Backdrop:
         ix, iy = np.floor(x).astype(int), np.floor(y).astype(int)
         x -= ix; y -= iy
         self.four = [((iy + j) * shape[1] + ix + i, (x if i else 1 - x) * (y if j else 1 - y)) for j in (0, 1) for i in (0, 1)]
-        self.seen = self.mix(col)
         self.ends = self.share(kind < 0) == 0
         self.views = {f'{what} of {name}': self.share((kind == k) & ((l > 0) == (name == 'A'))) > 0.5
                       for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
+
+    def footprint(self, x):
+        """How much x, a value a texel (or a row of them), changes to the next texel, across and down."""
+        x = x.reshape(self.shape + (-1,))
+        d = np.abs(np.repeat(x[:, 1::2] - x[:, 0::2], 2, 1)) + np.abs(np.repeat(x[1::2] - x[0::2], 2, 0))
+        return d.reshape(-1, x.shape[-1])
 
     def mix(self, colour):
         """The picture (sRGB) of these texels' colours (linear)."""
@@ -607,6 +666,39 @@ class Backdrop:
         if FOVEA:
             kind[texels] = trace(self.l0, self.n0, self.rays[texels], bodies=bodies)[0]
         return kind
+
+
+TRACED = {}             # texels_of's: a place's pictures all have the same rays, and those cost the most
+
+
+def texels_of(side_i, fovea=None, half_turns=0):
+    """Texels, traced once for all pictures of a place."""
+    place = json.dumps([D[k] for k in ('profile', 'lift', 'size', 'eyes', 'head')], default=np.ndarray.tolist)
+    if TRACED.get('place') != place:
+        TRACED.clear()
+        TRACED['place'] = place
+    key = side_i, tuple(fovea or ())
+    if key not in TRACED or TRACED[key][0] < half_turns:
+        TRACED[key] = half_turns, Texels(side_i, fovea, half_turns)
+    return TRACED[key][1]
+
+
+class Backdrop(Texels):
+    """What an eye must see where no body is: seen [H, W, 3], sRGB 0..255; ends [H, W]: its rays end.
+    Each texel's colour is that of the ray through its centre, the floor's pattern filtered over the
+    texel's own footprint: its ray's place on the floor against its neighbour's in the 2 x 2 square
+    the GPU differentiates in."""
+
+    def __init__(self, side_i, half_turns=0):
+        vars(self).update(vars(texels_of(side_i, FOVEA and FOVEA[4 * side_i:4 * side_i + 4], half_turns)))
+        self.colour = self.colours()
+        self.seen = self.mix(self.colour)
+
+    def colours(self):
+        """Each texel's colour (linear)."""
+        xy = chart(self.l, r_of(self.l)[:, None] * self.n)[:, :2]
+        return np.where((self.kind == 3)[:, None], look_floor(self.l, self.way, xy, self.footprint(xy), self.size),
+                        look_sky(self.l, chart(self.l, self.n)))
 
 
 def body_masks(img):

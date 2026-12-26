@@ -2,8 +2,8 @@
 # Stereo correctness through Godot's real multiview path (the one OpenXR uses), no headset:
 # in each eye, what the app's renderer draws must coincide with what Godot's standard renderer
 # draws at the same place, in the flat universe; in the curved zone, where Godot has nothing to
-# compare with, with rays traced independently (tools/compare/curved.py: it also spoils each eye's
-# background on purpose, and an eye whose spoiling goes unnoticed fails). Run it on every headset
+# compare with, with rays traced independently (tools/compare/place.py: it also spoils each eye's
+# pictures on purpose, and an eye whose spoiling goes unnoticed fails). Run it on every headset
 # build's source (CLAUDE.md, the hard rule).
 #   tools/test_stereo.sh            (GODOT=path/to/godot to override the binary, OUT=dir for images:
 #                                    default a new one under .wt/.out each run, printed at the end;
@@ -44,12 +44,12 @@ import_scripts || exit 2
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
-# balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent
-# (crvN; crfN with foveation, as the headset has it by default), each
+# balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent,
+# without foveation (crvN's pictures) and with it, as the headset has it by default (crfN's: placeN), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
 PLACES=$(seq 0 12)
-ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
+ALL_UNITS="desktop headset $(for p in $PLACES; do echo place$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then
 	# CI's share: every part on exactly one of its lines, or a part would go unchecked
@@ -68,37 +68,47 @@ done
 want() { [[ " $UNITS " == *" $1 "* ]]; }
 LIMIT=600
 n=0
-render() {   # part, a Godot test script, in the background; with TRACE=1 the part's rays traced after it
+free() { while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done; }
+run() {      # the run's number, part, a Godot test script: one run, its exit status and seconds noted
+	local i=$1 unit=$2 t=$SECONDS code
+	shift 2
+	export XDG_DATA_HOME=$LOGS/data$i
+	shaders_in "$SHADERS" "$XDG_DATA_HOME"
+	godot_x "$LOGS/$i.log" $LIMIT --path . "$@"
+	code=$?
+	echo "$code $unit $((SECONDS - t)) $*" > "$LOGS/$i.status"
+	[ $code != 0 ] || shaders_out "$SHADERS" "$XDG_DATA_HOME"
+}
+render() {   # part, a Godot test script, in the background
 	n=$((n + 1))
-	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-	local i=$n unit=$1 trace=${TRACE:-}
-	shift
+	free
+	local i=$n
+	( on_exit; run $i "$@" ) &
+}
+place() {    # a place of curved_check.gd, in the background: its pictures without foveation and with it, then its rays
+	n=$((n + 2))
+	free
+	local i=$n p=$1
 	( on_exit
-	  export XDG_DATA_HOME=$LOGS/data$i
+	  run $((i - 1)) place$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
+	  run $i place$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
+	  # each eye in a process of its own, then their lines and one verdict
 	  t=$SECONDS
-	  shaders_in "$SHADERS" "$XDG_DATA_HOME"
-	  godot_x "$LOGS/$i.log" $LIMIT --path . "$@"
-	  code=$?
-	  echo "$code $unit $((SECONDS - t)) $*" > "$LOGS/$i.status"
-	  [ $code != 0 ] || shaders_out "$SHADERS" "$XDG_DATA_HOME"
-	  [ -z "$trace" ] || {
-		# each eye in a process of its own, then their lines and one verdict
-		t=$SECONDS
-		traces=()
-		for eye in left right; do
-			# The two eyes and the other scenes already run concurrently. For
-			# curved.py's three- and four-column products, keep BLAS from taking
-			# every core again in each process (OpenMP and pthread builds).
-			OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-				python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
-			traces+=("$!")
-		done
-		ok=1
-		for pid in "${traces[@]}"; do wait "$pid" || ok=0; done
-		echo $((SECONDS - t)) > "$LOGS/$unit.time"
-		grep -vhxE "PASS|FAIL" "$LOGS/$unit.left" "$LOGS/$unit.right"
-		[ "$ok" = 1 ] && grep -qx PASS "$LOGS/$unit.left" && grep -qx PASS "$LOGS/$unit.right" && echo PASS || echo FAIL
-	  } > "$LOGS/$unit.cmp" 2>&1 ) &
+	  traces=()
+	  for eye in left right; do
+		# The two eyes and the other scenes already run concurrently. For
+		# curved.py's three- and four-column products, keep BLAS from taking
+		# every core again in each process (OpenMP and pthread builds).
+		OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+			python3 "$CMP/place.py" $eye "$OUT/crv$p" "$OUT/crf$p" > "$LOGS/place$p.$eye" 2>&1 &
+		traces+=("$!")
+	  done
+	  ok=1
+	  for pid in "${traces[@]}"; do wait "$pid" || ok=0; done
+	  echo $((SECONDS - t)) > "$LOGS/place$p.time"
+	  { grep -vhxE "PASS|FAIL" "$LOGS/place$p.left" "$LOGS/place$p.right"
+	    [ "$ok" = 1 ] && grep -qx PASS "$LOGS/place$p.left" && grep -qx PASS "$LOGS/place$p.right" && echo PASS || echo FAIL
+	  } > "$LOGS/place$p.cmp" ) &
 }
 verdict() {   # name, comparison command...
 	local name=$1; shift
@@ -111,12 +121,11 @@ verdict() {   # name, comparison command...
 # zone's edge, in A's fillet, in the throat along it and sideways, out in B looking back, far off as
 # a control, under the mouth looking up, and on a long throat in it sideways, at the start and in
 # A's fillet, and in one without a cylinder (curved_check.gd's PLACES); first, as their rays, traced
-# after each (tools/compare/curved.py, each eye on a core of its own), take longer than the other
+# after each (tools/compare/place.py, each eye on a core of its own), take longer than the other
 # renders. The same with foveation (foveation.gd): another program draws the background, the bodies
 # seen through the lens and the tail of the images (foveation.gdshaderinc), so every place again
 for p in $PLACES; do
-	want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
-	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
+	want place$p && place $p
 done
 # a check that lets everything through passes every picture above: this one has it judge spoiled ones
 if want spoiled; then    # not "want spoiled && (...) &": a shell of its own would wait round this one, and a signal end only that
@@ -151,7 +160,8 @@ for c in 0 1 2 3 4 5; do
 	render check$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
 done
 # the gravity view (main.set_gravity_view): the floor coloured by gravity (gra), then also the arrows
-# (arr); with the balls and the cube, and without them (grp, arp)
+# (arr); with the balls and the cube, and without them (grp, arp). Here only the floor's place is checked:
+# its colours, the lines themselves and foveation are view.py's
 for c in 0 1 2 3; do
 	want gravity$c || continue
 	render gravity$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c \
@@ -180,12 +190,8 @@ for c in 0 1; do
 	verdict "simulated headset, case $c: the hands' beams, each eye" python3 "$CMP/silhouettes.py" "$OUT/bea$c" 2
 done
 for p in $PLACES; do
-	want crv$p || continue
-	verdict "simulated headset, place $p where light is bent: the background, balls and cubes against traced rays, every image, each eye" cat "$LOGS/crv$p.cmp"
-done
-for p in $PLACES; do
-	want crf$p || continue
-	verdict "simulated headset, place $p where light is bent, our own foveation: the same" cat "$LOGS/crf$p.cmp"
+	want place$p || continue
+	verdict "simulated headset, place $p where light is bent, without foveation and with it: everything against traced rays, each eye" cat "$LOGS/place$p.cmp"
 done
 want spoiled && verdict "the check of the places where light is bent: spoiled eyes, blind limits and empty views all fail" cat "$LOGS/spoiled.cmp"
 for c in 0 1 2 3 4 5; do
@@ -202,7 +208,7 @@ for c in 0 1 2 3; do
 done
 for c in 0 1 2 3; do
 	want gravity$c || continue
-	verdict "simulated headset, case $c: gravity view: the arrows, with the balls and the cube" python3 "$CMP/check_scene.py" "$OUT/arr$c"
+	verdict "simulated headset, case $c: gravity view: the floor under the field lines, with the balls and the cube" python3 "$CMP/check_scene.py" "$OUT/arr$c"
 done
 for c in 0 1 2 3; do
 	want gravity$c || continue
@@ -210,7 +216,7 @@ for c in 0 1 2 3; do
 done
 for c in 0 1 2 3; do
 	want gravity$c || continue
-	verdict "simulated headset, case $c: floor lines, gravity view: the arrows, without the balls" python3 "$CMP/check_scene.py" "$OUT/arp$c" --floor-only
+	verdict "simulated headset, case $c: floor lines, gravity view: the floor under the field lines, without the balls" python3 "$CMP/check_scene.py" "$OUT/arp$c" --floor-only
 done
 for c in 0 1 2 3; do
 	want check$c || continue

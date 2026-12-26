@@ -1,4 +1,4 @@
-"""Does curved.py fail an eye it must fail? Its own rays draw the pictures here, without a GPU: they
+"""Do curved.py and view.py fail an eye they must fail? Their own rays draw the pictures here, without a GPU: they
 say nothing about the renderer (tools/test_stereo.sh does), only that a spoiled eye, a limit that
 lets one through and an eye with nothing to check all end in the FAIL the suite reads."""
 import contextlib
@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 import curved
+import view
 
 SIZE = 128
 
@@ -48,14 +49,43 @@ def draw(pre, data):
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
+def gravity_shown(data):
+    """The same place with a strip of a field line round the throat's end out in B, broad enough for so
+    small a picture, a ball further out, and a beam."""
+    steps, corners, strip = 5, 18, []
+    colour = []
+    for k in range(corners):
+        i, side = min(k // 2, steps), 1 - 2 * (k % 2)
+        beta = -0.8 + 0.6 * i
+        strip += [-6.5 + 0.4 * side, float(np.cos(beta)), float(np.sin(beta)), 0.0]
+        across = [0.1 + side * 0.1, 0.1 - side * 0.1]
+        colour += [0.5, 0.1, 0.6, 0.0, *across, 1.0, 0.0, *across, 0.0, 0.0]
+    points = [[3.0 * float(np.cos(0.1 + 0.02 * k)), -0.3, 3.0 * float(np.sin(-0.1 - 0.02 * k)), 0.5 - 0.25 * k] for k in range(8)]
+    data['balls'], data['cubes'] = [], []
+    data['view'] = {'beta': 10.0, 'statics': [[-7.0, 1.0, 1.0, 0.0], [1, 0, 0, 2.5], [0, 1, 0, 0], [0.3, 0.4, 0.5, 0]], 'statics_a': 0,
+                    'lines': {'vertices': strip, 'data': colour, 'steps': steps, 'arrows': 2, 'images': 6, 'rim': 0.02},
+                    'beam': {'points': points, 'radii': [0.02] * len(points)}}
+    return data
+
+
+def draw_view(pre, data):
+    pre.with_name(pre.name + '.json').write_text(json.dumps(data))
+    curved.load(data)
+    for i, name in enumerate(('left', 'right')):
+        e = view.Expected(i)
+        img = np.where(e.any_line[..., None], e.line, e.seen).round()
+        img[e.beam & (e.beam_way < e.line_way)] = 255, 0, 255
+        Image.fromarray(img.astype(np.uint8)).save(f'{pre}_app_{name}.png')
+
+
 class Curved(unittest.TestCase):
-    def judge(self, pre):
+    def judge(self, pre, script=curved):
         """What the suite reads: the script's verdict on the files, one eye at a time."""
         out = []
         for eye in ('left', 'right'):
             text = io.StringIO()
             with contextlib.redirect_stdout(text):
-                curved.main([str(pre), eye])
+                script.main([str(pre), eye])
             out.append(text.getvalue().splitlines())
         return [lines[-1] for lines in out], '\n'.join('\n'.join(lines) for lines in out)
 
@@ -109,6 +139,32 @@ class Curved(unittest.TestCase):
                 np.testing.assert_array_equal(got[0], every[0])
                 for a, b in zip(got[1:], every[1:]):
                     np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
+
+    def test_gravity_shown(self):
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.object(view, 'MIN_SEEN', 60):
+                pre = Path(tmp) / 'crv-view'
+                draw_view(pre, gravity_shown(scene(fovea)))
+                verdicts, text = self.judge(pre, view)
+                self.assertEqual(verdicts, ['PASS', 'PASS'], text)
+                for part in ('objects', 'lines', 'the beam'):
+                    self.assertRegex(text, f'{part}: \\d+ px, [\\d.]+% off')
+                # limits that let a part through, one after another
+                for limits in ({'MAX_GAIN': 1.0, 'MAX_OFF': dict.fromkeys(view.MAX_OFF, 1.0)}, {'MAX_WRONG': 1.0, 'MAX_VIEW': 1.0}):
+                    with patch.multiple(view, **limits):
+                        verdicts, blind = self.judge(pre, view)
+                    self.assertEqual(verdicts, ['FAIL', 'FAIL'], blind)
+                    self.assertIn('NOT NOTICED', blind)
+                # the right eye with the left's picture, and with the line, the ball and the beam a pixel aside
+                right = Path(f'{pre}_app_right.png')
+                img = np.asarray(Image.open(right)).astype(int)
+                other = np.asarray(Image.open(f'{pre}_app_left.png')).astype(int)
+                judge = view.Judge(img, view.Expected(1))
+                spoils = {name: picture for name, picture, _ in judge.spoiled(img, other)}
+                for name in ('lines a pixel right', 'objects gone', 'the beam a pixel down', "the other eye's"):
+                    Image.fromarray(spoils[name].astype(np.uint8)).save(right)
+                    verdicts, text = self.judge(pre, view)
+                    self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
 
     def test_no_background_to_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
