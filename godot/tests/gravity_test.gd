@@ -44,7 +44,7 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
-	if main.renderer and (main.renderer._lines_task >= 0 or main.renderer._warm > 0):
+	if main.renderer and main.renderer._lines_task >= 0:
 		return false
 	frames += 1
 	if frames == 2:

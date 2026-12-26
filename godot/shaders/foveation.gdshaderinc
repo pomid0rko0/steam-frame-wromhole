@@ -807,7 +807,9 @@ void main() {
 #else
 			float dc, phi;
 			vec2 path;
-			hard = hard || geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path) != 0;
+			int met = geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path);
+			hard = hard || met == 1;
+			lensed = met != 2;
 #endif
 		}
 	}

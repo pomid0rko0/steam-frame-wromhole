@@ -113,7 +113,8 @@ func _above(side: float, pos: Vector2, height: float) -> Array:
 func ball_on_floor(side: float, pos: Vector2, radius: float, color: Color) -> BallWorld.Ball:
 	var p := _above(side, pos, radius)
 	var b := world.add(p[0], p[1], Vector4.ZERO, radius, color)
-	world.settle(b)
+	if b:
+		world.settle(b)
 	return b
 
 
@@ -123,7 +124,8 @@ func cube_on_floor(side: float, pos: Vector2, half: float, yaw: float, color: Co
 	var y: Vector4 = p[2][1]
 	var axes := [cos(yaw) * x + sin(yaw) * y, -sin(yaw) * x + cos(yaw) * y, p[2][2]]
 	var c := world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, color)
-	world.settle(c)
+	if c:
+		world.settle(c)
 	return c
 
 

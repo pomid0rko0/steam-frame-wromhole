@@ -209,6 +209,18 @@ func _ready() -> void:
 	floor_quad.extra_cull_margin = 16384.0
 	floor_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(floor_quad)
+	# every material the floor's quad may take, in a corner's few pixels for the warm frames (_process)
+	var corner := QuadMesh.new()
+	corner.size = Vector2(0.01, 0.01)
+	corner.center_offset = Vector3(-0.99, -0.99, 0.0)
+	for m in floor_mats + floor_sample_mats:
+		var c := MeshInstance3D.new()
+		c.mesh = corner
+		c.material_override = m
+		c.extra_cull_margin = floor_quad.extra_cull_margin
+		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(c)
+		_warm_quads.append(c)
 	# under the camera too: sectors of each eye's view round its radial direction, per body and side
 	# its strips and band (zone_tail.gdshader); those of the bodies in the zone drawn (set_objects)
 	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * BODY_SLOTS * TAIL_PER)
@@ -280,7 +292,9 @@ func _process(_delta: float) -> void:
 		if _warm == 0:
 			for k in beams.size():
 				beams[k].visible = _beam_on[k]
-		_floor_material()
+			for c in _warm_quads:
+				c.queue_free()
+			_warm_quads.clear()
 
 
 func _tail_visible() -> void:
@@ -303,20 +317,16 @@ func _zone_commands() -> void:
 
 
 ## The floor's quad's material: foveation's while it is on (it samples its texture), else the gravity
-## view's per-pixel floor, each for a floor in the curved zone or out of it. The warm frames take
-## every one in turn, to compile it.
+## view's per-pixel floor, each for a floor in the curved zone or out of it.
 func _floor_material() -> void:
 	var in_zone := int(space.floor_in_zone())
 	floor_mat = floor_mats[2 * in_zone + mini(gravity_view, 1)]
 	floor_sample_mat = floor_sample_mats[in_zone]
-	if _warm > 0:
-		floor_quad.material_override = (floor_mats + floor_sample_mats)[_warm - 1]
-	else:
-		floor_quad.material_override = floor_sample_mat if foveation.enabled else floor_mat
+	floor_quad.material_override = floor_sample_mat if foveation.enabled else floor_mat
 
 
-# frames left drawing the gravity views, the beams and the tail (_process)
-var _warm := FLOOR_SHADERS.size() + FLOOR_SAMPLE_SHADERS.size()
+var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
+var _warm_quads: Array[MeshInstance3D] = []
 var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
 # the tail's strips drawn (zone_tail.gdshader), else one band; the speed check compares (bench.gd)
 var tail_strips := true:

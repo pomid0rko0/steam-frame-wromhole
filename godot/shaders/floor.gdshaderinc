@@ -63,7 +63,13 @@ void fragment() {
 	bool lensed = geo_exit_ray(v_el, v_eye, v_en, D, ca, sa, t, b, gap, sigma);
 	vec3 w = vec3(0.0);
 	if (lensed) w = geo_exit_way(abs(v_el), v_eye, b, sigma, gap, ca >= 0.0);
-	LensSeen s = lens_seen(v_el, v_eye, v_en, t, ca, sa, b, gap, sigma, lensed, w, lens_near(v_el, v_eye.x, D, ang));
+#ifdef FLOOR_IN_ZONE
+	bool through = lensed;
+#else
+	// a zone wholly under the floor: a ray to it meets the floor first
+	bool through = lensed && g_lift > 0.0;
+#endif
+	LensSeen s = lens_seen(v_el, v_eye, v_en, t, ca, sa, b, gap, sigma, through, w, lens_near(v_el, v_eye.x, D, ang));
 	// the floor's pattern and a cube's edges from their neighbours' (outside any branch)
 	vec4 a = s.a;
 	float e = dot(s.box, s.box) > 0.0 ? look_box_edge(s.box) : -1.0;

@@ -5,10 +5,10 @@
 // it came through the curved zone, the bodies out in the flat universes (Renderer's lens list: those
 // seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone are
 // meshes too). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
-// zone before following the ray into either flat world. Without it the floor must keep out of the
-// zone (WormholeSpace.floor_in_zone): the search even unused takes twice the registers on the
-// headset and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares (lens_uniforms.gdshaderinc, or
-// the compute shader's buffer):
+// zone before following the ray into either flat world. Without it the includer gives it only rays
+// clear of the floor in the zone: the search even unused takes twice the registers on the headset
+// and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares
+// (lens_uniforms.gdshaderinc, or the compute shader's buffer):
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright
 //      cylinder), (E1, s1), (E2, s2), (colour, s3): a box's axes E1, E2 (E3 = E1 x E2) and half
@@ -219,24 +219,19 @@ bool lens_near(float el, float re, vec4 D, float ang) {
 // or by the eye's table: geo_xt_way), near: a ray that misses the zone looks for the bodies on its
 // line too (lens_near). First the floor before the ray leaves the zone (geo_floor):
 // on its straight way to the zone it is the flat floor's (the ray as one that misses the zone), in
-// the zone the floor's point there, its pattern from R^4's x, y and w of it.
+// the zone the floor's point there, its pattern from R^4's x, y and w of it. Without FLOOR_IN_ZONE
+// lensed is false too of a ray that meets the floor before the zone.
 LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, bool lensed, vec3 w, bool near) {
 	float sheet = el < 0.0 ? -1.0 : 1.0;
 	vec3 pos = eye.x * en, dir = ca * en + sa * t;
-	int met = 0;
+	LensSeen s;
 #ifdef FLOOR_IN_ZONE
 	GeoFloor f;
-	if (lensed) met = geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f);
-#else
-	// The zone wholly under the floor: a ray to it meets the floor first.
-	if (lensed && g_lift < 0.0) met = 2;
-#endif
+	int met = lensed ? geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f) : 0;
 	if (met == 2) {
 		lensed = false;
 		near = false;
 	}
-	LensSeen s;
-#ifdef FLOOR_IN_ZONE
 	if (met == 1) {
 		vec2 sc = geo_sincos(f.psi);
 		vec3 n = sc.y * en + sc.x * t;
