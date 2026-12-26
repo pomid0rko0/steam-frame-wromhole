@@ -81,6 +81,17 @@ def align(stamps, history):
     # a frame. These distinguish adjacent frames even at a constant Hz.
     app = [abs(t) for t in stamps]
     vr = [history[first+i][0] for i in range(len(history))]
+    # A frame that came too late to be shown can have no ready time at all. These are the very
+    # frames to count, so place such a run between its neighbours. Losing a frame on either
+    # side still leaves some draw without a unique partner below.
+    unseen = [history[first+i][:2] == (0, 0) for i in range(len(history))]
+    for lost, group in itertools.groupby(range(len(vr)), key=lambda j: unseen[j]):
+        js = list(group)
+        if lost and js[0] > 0 and js[-1] + 1 < len(vr):
+            before, after = vr[js[0]-1], vr[js[-1]+1]
+            if 0 < before < after:
+                for k, j in enumerate(js, 1):
+                    vr[j] = before + (after - before) * k // (len(js) + 1)
     if any(a >= b for a, b in itertools.pairwise(app)):
         raise ValueError("missing or duplicate drawing times")
     # On matching frames the difference between the two clock readings stays

@@ -11,7 +11,7 @@ extends Node
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
 ## project.godot keeps application/run/flush_stdout_on_print on: an export otherwise buffers
-## Journal.line(), and an abort at exit loses the log's end.
+## print(), and an abort at exit loses the log's end (Journal).
 
 signal changed                  # the lines (status, notes) or the verdict changed
 
