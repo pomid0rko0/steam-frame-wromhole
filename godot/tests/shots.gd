@@ -71,7 +71,7 @@ func _process(_delta: float) -> bool:
 		if wait == 0:
 			var img := root.get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
-			img.save_png("%s_%s.png" % [OS.get_cmdline_user_args()[0], PLACES[place][0]])
+			U.save(img, "%s_%s.png" % [OS.get_cmdline_user_args()[0], PLACES[place][0]])
 			print("saved ", PLACES[place][0])
 		return false
 	place += 1

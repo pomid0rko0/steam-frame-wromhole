@@ -2,8 +2,9 @@
 # amd64 image, and the arm64 one, also for the Frame's tools/box.sh), shared out over fourteen
 # machines. Two make the headset's builds, each for its own kind of machine, and start them there
 # (builds). Twelve test the sources and end at about the same time: the export tests, then a share of the stereo test; the
-# OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the headset's
-# compiler, then a share; the shaders' accuracy in three, alone (ref/test_gpu.py's pieces take all of
+# OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the suites on
+# deliberate faults (tools/test_faults.sh) and the headset's compiler, then a share; the shaders'
+# accuracy in three, alone (ref/test_gpu.py's pieces take all of
 # a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
 # (its check tail) and the rest with the gravity's; five more machines of the stereo test alone, the longest
 # curved places' traces spread over them (tools/stereo_parts.txt: the shares, PART=n). A branch that
@@ -223,7 +224,7 @@ jobs:
   # what the headset's shader compiler makes of the shaders goes into the job's summary; it fails on
   # a shader the compiler refuses
   adreno:
-    name: Компилятор шлема, стерео-тест 3
+    name: Проверка самих тестов, компилятор шлема, стерео-тест 3
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -235,6 +236,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: tools/test_faults.sh
       - run: python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths; do
