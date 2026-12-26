@@ -210,34 +210,32 @@ void main() {
 	bool used = fov_texel(id, p, rho, s, k) && fovp.pic.w < 0.5;
 	int hit = -1;
 	ZoneHit h;
+	vec4 e = eyes[6u * v], P = vec4(0.0), arrive = vec4(0.0);
+	float l = 0.0;
 	if (used) {
-		vec4 e = eyes[6u * v];
 		vec3 eye = eyes[6u * v + 4u].xyz;
 		vec3 d = normalize((fovp.ray[v] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
 		vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
 		float ca, sa, b, gap, sigma;
 		vec3 tr;
 		bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
-		ZonePath z = zone_path(e.x, eye, e.yzw, lensed, ca, sa, tr, b, gap, sigma);
+		ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma);
 		h.len = imageLoad(out_img, ivec3(id)).a;
 		for (uint near = tile.y; near != 0u; near &= near - 1u) {
 			int i = findLSB(near);
-			ZoneBody q = zone_body_of(i >= zb.n.x, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1], zb.body[4 * i + 3].x);
-			ZoneHit g;
-			if (zone_meet(z, q, g) && g.len < h.len) {
-				h = g;
-				hit = i;
-			}
+			if (zone_meet(z, zone_body(i >= zb.n.x, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
+					zb.body[4 * i + 3].x, e.yzw, tr), h)) hit = i;
 		}
+		if (hit >= 0) zone_at(z, h, e.yzw, tr, P, arrive, l);
 	}
 	vec3 col = vec3(0.0);
 	float edge = -1.0;
 	if (hit >= 0) {
-		vec4 N = geo_normal(h.P);
-		vec4 sun = look_sun4(h.l);
+		vec4 N = geo_normal(P);
+		vec4 sun = look_sun4(l);
 		sun -= dot(sun, N) * N;
 		vec4 up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N;
-		vec4 o = h.P - zb.body[4 * hit];
+		vec4 o = P - zb.body[4 * hit];
 		vec4 n = o;
 		if (hit >= zb.n.x) {
 			vec3 box = vec3(dot(o, zb.body[4 * hit + 1]), dot(o, zb.body[4 * hit + 2]), dot(o, zt.axes[2 * hit])) / zb.body[4 * hit + 3].x;
@@ -249,7 +247,7 @@ void main() {
 		n = normalize(n - dot(n, N) * N);
 		sun *= inversesqrt(max(dot(sun, sun), 1e-12));
 		up *= inversesqrt(max(dot(up, up), 1e-12));
-		col = look_body(zb.body[4 * hit + 3].yzw, dot(n, sun), dot(n, up), -dot(n, h.arrive), h.l);
+		col = look_body(zb.body[4 * hit + 3].yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
 	}
 	// a fragment shader's fwidth within each 2 x 2 square of texels
 	uvec2 lq = gl_LocalInvocationID.xy;

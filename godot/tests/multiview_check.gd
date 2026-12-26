@@ -145,7 +145,7 @@ func _show(s: Array) -> void:
 		print("foveation ", main.foveation.level)
 	main.foveation.show = mode == "zones"
 	main.foveation.probe = mode == "probe"
-	main.renderer.floor_sample_mat.set_shader_parameter("fov_probe", mode == "probe")
+	main.renderer.floor_mat.set_shader_parameter("fov_probe", mode == "probe")
 	main.foveation.mark = mode == "lens"
 	CheckScene.show_only(main.overlay, SHOWN[mode])
 	main.overlay.get_node("Grid").material_override.set_shader_parameter("solid", mode == "domain")

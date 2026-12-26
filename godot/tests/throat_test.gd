@@ -16,7 +16,7 @@ const STEP := 0.0003             # m of l per step
 const STEPS := 30                # from -4 mm to +4.7 mm round the bodies' l
 const MOVE := 20                 # pixels
 const CUBE := Color(0.95, 0.45, 0.55)
-const BALL := Color(0.95, 0.95, 0.97)
+const BALL := Color(4.0, 4.0, 4.0)     # white however lit, unlike the floor and the sky
 
 var main: Main
 var frames := 0
@@ -44,7 +44,6 @@ func _process(_delta: float) -> bool:
 		main.camera.basis = Basis.IDENTITY
 		main.hold = true                 # the toys stay put
 		main.toys.demo = false
-		main.renderer.floor_quad.visible = false
 		main.renderer.show_scene(false)
 		RenderingServer.set_default_clear_color(Color.BLACK)
 		places = [0.0, main.space.Lc]
@@ -135,7 +134,6 @@ func _look() -> void:
 		for x in range(first + 1, last):
 			var i := row + 3 * x
 			var lo := mini(d[i], mini(d[i + 1], d[i + 2]))
-			var hi := maxi(d[i], maxi(d[i + 1], d[i + 2]))
-			if lo > 100 and hi - lo < 40:    # the ball: bright, grey
+			if lo == 255:                    # the ball
 				n += 1
 	seen.append(n)
