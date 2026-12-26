@@ -96,3 +96,16 @@ func _uneven() -> void:
 	main._drawn()
 	U.check("a scene the speed check holds is not stepped", main.ahead < 0.0)
 	main.hold = false
+	main._drawn()
+	U.check("a paced one is", main.ahead > 0.0)
+	main.rate.trace.current.paced_ns = 0
+	main.ahead = -1.0
+	main._drawn()
+	U.check("without a pace, as on a desktop, each frame steps itself", main.ahead < 0.0)
+	# the menu shows a second's figures once the history has the frame as it was drawn
+	main.rate.set_process(true)
+	main.rate.t = 1.0
+	var seen := []
+	main.submitted.connect(func() -> void: seen.append(main.rate.t))
+	main._drawn()
+	U.check("the history comes before the second's figures", seen == [1.0] and main.rate.t == 0.0, "%s %s" % [seen, main.rate.t])

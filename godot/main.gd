@@ -142,6 +142,8 @@ func _ready() -> void:
 			oxr.session_focussed.connect(_on_session_focussed)
 			oxr.session_synchronized.connect(_on_session_hidden)
 			oxr.session_stopping.connect(_on_session_hidden)
+			oxr.session_loss_pending.connect(_on_session_hidden)
+			oxr.instance_exiting.connect(_on_session_hidden)
 			_on_session_hidden()
 		await_pose = true
 		# Render XR from a SubViewport. With XR on the root viewport Godot also mirrors the left
@@ -189,7 +191,6 @@ func _ready() -> void:
 	rate.target = target
 	rate.xr = xr as OpenXRInterface
 	add_child(rate)
-	submitted.connect(rate.submitted)
 	bench = Bench.new()
 	bench.main = self
 	menu = Menu.new()
@@ -386,17 +387,18 @@ func advance(delta: float, input: Controls) -> void:
 
 
 ## Step the toys for the next frame, which OpenXR paces. The scene history records this one
-## first, and a client may take control there.
+## first, and a client may take control there. The second's figures reach the menu after that too.
+## Nobody paces the frames on a desktop. A guess from the last one would throw the toys ahead
+## after every slow frame, so there each frame steps them itself.
 func _drawn() -> void:
 	submitted.emit()
-	if not live or not toys.enabled or await_pose or hold:
+	rate.submitted()
+	var drawn := rate.trace.current
+	if not live or not toys.enabled or await_pose or hold or drawn == null or drawn.paced_ns <= 0:
 		return
 	var t := Time.get_ticks_usec()
-	var drawn := rate.trace.current
-	var next := drawn.paced_ns / 1e9 if drawn and drawn.paced_ns > 0 else get_process_delta_time()
-	step_ahead(maxf(next - lead, 0.0))
-	if drawn:
-		drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
+	step_ahead(maxf(drawn.paced_ns / 1e9 - lead, 0.0))
+	drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
 
 
 ## The toys' next step, before the frame it belongs to (seconds of it). advance settles the rest.

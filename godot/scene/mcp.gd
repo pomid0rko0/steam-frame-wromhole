@@ -44,7 +44,7 @@ func _init(m: Main, version: String, listen_port := 47653) -> void:
 	main = m
 	build = version
 	port = listen_port
-	OS.add_logger(logbook)
+	Journal.add_logger(logbook)
 
 
 func _ready() -> void:
@@ -84,7 +84,7 @@ func _reserve(bytes: int) -> void:
 
 
 func _exit_tree() -> void:
-	OS.remove_logger(logbook)
+	Journal.remove_logger(logbook)
 	if not server.is_listening():
 		return
 	server.stop()

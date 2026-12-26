@@ -18,6 +18,7 @@ const FRAMES := "user://logs/frames.log"
 static var _lines := []         # [Time.get_ticks_usec() at line(), text, whether it goes to FRAMES]
 static var _mutex := Mutex.new()
 static var _posted := Semaphore.new()
+static var _printing := Mutex.new()
 static var _thread: Thread
 static var _at := 0
 
@@ -59,6 +60,19 @@ static func stop() -> void:
 		_thread = null
 
 
+## Godot goes through its loggers without a lock, so none may come or go while the thread prints.
+static func add_logger(logger: Logger) -> void:
+	_printing.lock()
+	OS.add_logger(logger)
+	_printing.unlock()
+
+
+static func remove_logger(logger: Logger) -> void:
+	_printing.lock()
+	OS.remove_logger(logger)
+	_printing.unlock()
+
+
 static func _add(entry: Array) -> void:
 	_mutex.lock()
 	_lines.append(entry)
@@ -76,10 +90,12 @@ static func _write() -> void:
 		if entry.is_empty():
 			return
 		_at = entry[0]
-		if not entry[2]:
-			print(entry[1])
-			continue
-		if frames == null:
+		if entry[2] and frames == null:
 			DirAccess.make_dir_recursive_absolute(FRAMES.get_base_dir())
 			frames = FileAccess.open(FRAMES, FileAccess.WRITE)
-		frames.store_line(entry[1])
+		if entry[2] and frames:
+			frames.store_line(entry[1])
+			continue
+		_printing.lock()
+		print(entry[1])
+		_printing.unlock()

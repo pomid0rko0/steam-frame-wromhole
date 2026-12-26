@@ -61,6 +61,12 @@ for lost in ([120], [120, 121], [17], [270]):
     assert vr.align(times, unseen) == 16
     j = lost[0] - 16
     must_fail(lambda: vr.align(times[:j+3]+times[j+4:] if j < 128 else times[:j-4]+times[j-3:], unseen), "unique submission")
+# Such a frame was often submitted much too late, right before the next one.
+for lost, late in (([120], 6000), ([120, 121], 5000)):
+    unseen = {**history, **{i: (0, 0, 0, 0, 0) for i in lost}}
+    slow = [t + late * (i + 16 in lost) for i, t in enumerate(times)]
+    assert vr.align(slow, unseen) == 16
+    must_fail(lambda: vr.align(slow, history), "unique submission")
 must_fail(lambda: vr.align(times[:60] + times[59:], history), "duplicate")
 plain = {i: (6944*i, 1, 0, 0) for i in history}
 must_fail(lambda: vr.align([6944*i for i in range(1, 257)], plain), "ambiguous")
