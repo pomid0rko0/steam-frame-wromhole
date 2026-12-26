@@ -11,12 +11,19 @@ Prefer the free PC for local work. Use CI when local resources are unavailable o
 is streaming a game. Leave Frame available for on-device verification. Its test container
 has strict memory and CPU limits to protect the running SteamVR session. Keep those limits.
 
-Project scripts and Python reference checks enter the test environment themselves.
-For a direct Godot invocation or a custom GPU check outside that environment, use
-`tools/box.sh <command>`. On NixOS this enters the flake. On Frame the wrapper isolates
-the process from the display, GPU and SteamVR. Ordinary shell commands, Git and reading
-files need no wrapper. Before running Godot with `-s` yourself, import in the same tree
-with `tools/box.sh godot --headless --path godot --import`.
+Shell scripts in `tools/` enter the test environment themselves. Run your own `godot`, `python3`
+and `gh` commands, and those in the skills, README and docs, inside it:
+
+- PC: `nix develop -c <command>` from the task's worktree. The agent's shell is outside the
+  flake and has none of the three. The flake also keeps Godot away from SteamVR. Nix takes the
+  flake of the tree you are in, so a branch that changes it is tested with its own version.
+- Frame: `tools/box.sh <command>`, except `gh`. It isolates the process from the display, GPU
+  and SteamVR.
+- Cloud: `<command>` as it is.
+
+Ordinary shell commands, Git and reading files need no wrapper. Before running Godot with
+`-s` yourself, import in the same tree, on the PC with
+`nix develop -c godot --headless --path godot --import`.
 
 Never install project dependencies by hand. Declare them in every environment that needs
 them. Use [flake.nix](../../../flake.nix) for NixOS and [setup.sh](../../../tools/setup.sh)

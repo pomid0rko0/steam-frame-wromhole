@@ -5,6 +5,10 @@ description: Manage Wormhole VR issues, branches, commits, CI and pull requests.
 
 # GitHub workflow
 
+On the PC run every `gh` command below as `nix develop -c gh …` from the task's worktree
+([why](../wormhole-tests/SKILL.md#choose-the-environment)). On Frame gh lives at
+`~/.local/bin/gh`.
+
 ## Track the wish
 
 Use one chat and one branch per wish. Find the issue first. Create one for a new change
@@ -16,16 +20,18 @@ something named in an open issue, find the affected issues and update them.
 Use [the label definitions](../../../.github/labels.json) for area, difficulty, bugs and speed.
 Add new labels there. The Labels workflow applies them on main.
 
-GitHub shows issues under the owner's account. End each issue body with the matching signature
-below. GitHub adds its own footer to comments.
+GitHub shows issues and comments under the owner's account. End each issue body and every
+comment posted through `gh` with the matching signature below. The cloud session's GitHub tools
+add a footer to comments themselves.
 
 - 🤖 *Написал Codex. На GitHub показан от имени владельца.*
 - 🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*
 
 ## Work on the issue branch
 
-Run `git fetch` and check `git branch -r --list 'origin/*/<N>-*'`. Use the issue branch if
-present. Otherwise start from fresh `origin/main`. Use Conventional Branch with the issue
+Run `git fetch --prune` and check `git branch -a --list '*/<N>-*'`. Use the issue branch if
+present, unless `gh pr view <branch> --json state` says `MERGED`: a merged branch is finished.
+Otherwise start a new branch from fresh `origin/main`. Use Conventional Branch with the issue
 number and a few English words, e.g. `feat/47-throat-shape` or `fix/43-cube-tearing`.
 The owner authorizes pushes only to the issue branch. Use it even if a cloud session
 starts on a different branch. Never push directly to `main`.
@@ -33,8 +39,7 @@ starts on a different branch. Never push directly to `main`.
 Use Conventional Commits with Russian summaries.
 Commit as `Codex <codex@openai.com>` or `Claude <noreply@anthropic.com>` as appropriate.
 
-On the PC, gh comes from the flake. On Frame it lives at `~/.local/bin/gh`. Use
-`gh auth setup-git` when Git needs the owner's configured credentials. Cloud sessions push
+Use `gh auth setup-git` when Git needs the owner's configured credentials. Cloud sessions push
 branches through their proxy.
 
 ## Deliver and verify
@@ -66,3 +71,18 @@ the branch authors. Omit `commit_title` and `commit_message` from the merge API 
 use `gh pr merge <N> --squash` without subject or body overrides. A custom message can
 drop the `Co-authored-by` trailers. After merging, check the resulting commit for the
 PR title, full description and credit for each author, including the agent.
+
+## Clean up after the merge
+
+Once your PR is merged, by you or by the owner, remove your worktree and local branch. GitHub
+deletes the remote branch itself. First compare `gh pr view <branch> --json state,headRefOid`
+with `git rev-parse <branch>`: the state must be `MERGED` and the SHA the same, or the branch
+holds work that is not in `main`. Move results worth keeping out of the worktree, because Git
+deletes ignored files such as builds and `.wt/` with it. Then from the main checkout run:
+
+```sh
+git worktree remove .wt/<branch>   # refuses while there are uncommitted files: look at them
+git branch -D <branch>             # -d refuses after a squash
+```
+
+Leave the worktrees and branches of other tasks alone.

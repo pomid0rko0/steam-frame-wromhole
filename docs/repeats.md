@@ -7,10 +7,10 @@
 Замер на [0202f46](https://github.com/pomid0rko0/steam-frame-wromhole/commit/0202f4629bd2069c059cc812a8f9f255a21eb320) с рендером [f478c50](https://github.com/pomid0rko0/steam-frame-wromhole/commit/f478c50830280b716c449c3e59c9dc459898e276). Свободный ПК с NixOS, Ryzen 7 9800X3D, Radeon RX 9070 XT, RADV GFX1201, Godot 4.7.2.stable.nixpkgs.ed1daf0bf, Vulkan Mobile, FakeHMD, multiview 2160 × 2160 на глаз. Время на GPU этого ПК нельзя переносить на Adreno в Steam Frame.
 
 ```sh
-tools/box.sh python3 tools/compare/test_repeats.py
+python3 tools/compare/test_repeats.py
 JOBS=7 tools/repeats.sh --radv
 # Для повторной трассировки с меньшим шагом подставь каталог из строки repeats
-tools/box.sh env JOBS=7 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+env JOBS=7 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
     python3 tools/compare/repeats.py /путь/к/результату --fine
 ```
 
