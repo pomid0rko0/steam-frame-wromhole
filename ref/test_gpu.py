@@ -67,7 +67,9 @@ Each throat's checks run in pieces, each in a process of its own (a GPU context 
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye floor]   (all, or those checks;
-                                                                             -check: all but it)"""
+                                                                             -check: all but it)
+With --seed N before them other random draws. A check has to hold on any of them. The known errors
+at the crease are recorded on the default ones."""
 import copy
 import math
 from itertools import product
@@ -425,7 +427,7 @@ class Gpu:
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
         """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
-        if mode not in range(19):
+        if mode not in range(20):
             raise ValueError(f'unknown GPU mode {mode!r}')
         if paths is not None:
             self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
@@ -2249,7 +2251,8 @@ def piece_checks(index, piece):
         raise UsageError(f'unknown GPU piece {piece!r}')
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     name, prof = list(PROFILES.items())[index]
-    rng = np.random.default_rng([index if name in STANDARD else 0, [p for _, p in PIECES].index(piece)])
+    seed = int(os.environ.get('REF_SEED', 0))
+    rng = np.random.default_rng([index if name in STANDARD else 0, [p for _, p in PIECES].index(piece)] + [seed] * (seed > 0))
     S = Space(*prof)
     gpu = Gpu(ctx, S)
     if piece == 'profile':
@@ -2342,6 +2345,11 @@ def main(checks=CHECKS):
 
 
 def cli(args):
+    if args[:1] == ['--seed']:
+        if len(args) < 2 or not args[1].isdecimal():
+            raise UsageError('expected --seed N')
+        os.environ['REF_SEED'] = args[1]
+        args = args[2:]
     if args[:1] == ['--piece']:
         if len(args) != 3 or not args[1].isdecimal():
             raise UsageError('expected --piece PROFILE_INDEX PIECE')
