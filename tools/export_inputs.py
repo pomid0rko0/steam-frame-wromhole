@@ -80,6 +80,19 @@ def prepare(godot, preset, work, short, verify):
         return short
 
 
+def private_editor(godot, work):
+    """Godot's exporter writes every pack to /tmp/packtmp first, so two exports at once on a machine
+    would write into one another's build. Beside a file _sc_ ("self-contained") the editor keeps its
+    temporary files in its own folder, and with them its settings and the export templates."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    folder = work / "editor"
+    (folder / "editor_data").mkdir(parents=True)
+    (folder / "_sc_").touch()
+    (folder / "editor_data/export_templates").symlink_to((data / "godot/export_templates").resolve())
+    # a copy, as Godot looks beside the file it really runs from
+    return shutil.copy(Path(shutil.which(godot)).resolve(), folder / "godot")
+
+
 def run_godot(godot, project, flag, preset, output):
     log = output.parent / "export.log"
     with log.open("wb") as stream:
@@ -111,6 +124,7 @@ def interrupted(signum, frame):
 
 def export(godot, work, preset, file, short, revision, target, check, label, mode, records):
     verify = mode == "verify"
+    godot = private_editor(godot, work)
     commit = prepare(godot, preset, work, short, verify)
     build = {"commit": commit, "variant": target + check}
     if commit == short:
