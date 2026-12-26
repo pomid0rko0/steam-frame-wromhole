@@ -1,6 +1,7 @@
 # On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
-# amd64 image; the arm64 one, for the Frame's tools/box.sh, is made beside it), shared out over
-# twelve machines that end at about the same time: the export tests, then a share of the stereo test; the
+# amd64 image, and the arm64 one, also for the Frame's tools/box.sh), shared out over fourteen
+# machines. Two make the headset's builds, each for its own kind of machine, and start them there
+# (builds). Twelve test the sources and end at about the same time: the export tests, then a share of the stereo test; the
 # OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the suites on
 # deliberate faults (tools/test_faults.sh) and the headset's compiler, then a share; the shaders'
 # accuracy in three, alone (ref/test_gpu.py's pieces take all of
@@ -10,8 +11,8 @@
 # differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
 # («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
 # links and the sections the code names are checked every time (docs), on a bare machine in seconds.
-# Only publish runs the distributable exports. It keeps all four ZIPs on one runner until both
-# PC builds have run. The intervening jobs upload only diagnostics. See README, «Проверки».
+# Artifacts are public: only publish uploads the builds, once every test here has passed. Until then
+# they wait in the cache, and the other jobs upload only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
 # newest version tag's last or middle number up by one), or a version tag, or a release published
 # with GitHub's form (its tag comes with it: one run takes both). The same, then, once every job
@@ -133,6 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: tools/test_frame.sh
       - run: tools/test_export.sh
       - id: stereo
         if: ${{ !cancelled() }}
@@ -304,85 +306,100 @@ jobs:
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
 
+  # The headset's builds, exported and started on their kind of machine: the Frame's on arm64, the
+  # PC's on x86_64 (tools/test_build.sh). publish uploads these very files.
+  builds:
+    name: Сборки ${{ matrix.target == 'steam_frame' && 'для шлема на arm64' || 'для ПК на x86_64' }}
+    needs: [changes, image, image-arm64]
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [steam_frame, pc_linux]
+    runs-on: ${{ matrix.target == 'steam_frame' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    container:
+      image: ${{ matrix.target == 'steam_frame' && needs.image-arm64.outputs.image || needs.image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for check in "" _check; do
+            tools/export.sh --export-only ${check:+--check} $([ "$TARGET" = steam_frame ] || echo --pc-linux) "$label"
+            mkdir -p "builds/$TARGET$check"
+            mv godot/build/wormhole_vr_*.zip "builds/$TARGET$check/"
+          done
+          tools/test_build.sh builds/*/*.zip
+      - uses: actions/cache/save@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+
   # A retry of a job also reruns its descendants. Since all checks descend from changes,
   # its original attempt survives precisely when a retry reused earlier results. Keep
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
-    name: Сборки для шлема и ПК
-    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
+    name: Публикация сборок для шлема и ПК
+    needs: [changes, docs, image, builds, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
+    # builds' image: actions/cache finds a cache only where the same compressor is installed
     container:
       image: ${{ needs.image.outputs.image }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     outputs:
-      frame: ${{ steps.export.outputs.frame }}
-      linux: ${{ steps.export.outputs.linux }}
+      frame: ${{ steps.files.outputs.steam_frame }}
+      linux: ${{ steps.files.outputs.pc_linux }}
       frame_id: ${{ steps.frame.outputs.artifact-id }}
       linux_id: ${{ steps.linux.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - id: export
+      - uses: actions/cache/restore@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-steam_frame
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-pc_linux
+          fail-on-cache-miss: true
+      - id: files
         run: |
-          label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          short=$(git rev-parse --short HEAD)
-          export_zip() {
-            local name=$1 target=$2 check=$3
-            shift 3
-            tools/export.sh "$@" "$label"
-            file="wormhole_vr_${label}${check}_${short}_${target}.zip"
-            [ -s "godot/build/$file" ] || { echo "missing clean export: $file"; exit 1; }
-            echo "$name=$file" >> "$GITHUB_OUTPUT"
-          }
-          export_zip frame steam_frame ""
-          export_zip frame_check steam_frame _check --check
-          export_zip linux pc_linux "" --pc-linux
-          export_zip linux_check pc_linux _check --check --pc-linux
-      # the tests run the project's files: what the export leaves out only an exported build shows.
-      # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd) and runs 300 frames without an error line
-      - name: The PC's Linux builds run
-        env:
-          LINUX: ${{ steps.export.outputs.linux }}
-          LINUX_CHECK: ${{ steps.export.outputs.linux_check }}
-        run: |
-          for z in "$LINUX" "$LINUX_CHECK"; do
-            d=$(mktemp -d)
-            unzip -q "godot/build/$z" -d "$d"
-            echo "$z:"
-            # no sound card here, and the app has no sounds
-            XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
-              "$d/wormhole_vr.x86_64" --xr-mode off --audio-driver Dummy --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
-            grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
-            # also a compute shader that did not compile (tools/run_godot.py)
-            if grep -A3 "ERROR:" "$d/log"; then exit 1; fi
+          for variant in steam_frame steam_frame_check pc_linux pc_linux_check; do
+            files=(builds/$variant/wormhole_vr_*.zip)
+            [ "${#files[@]}" = 1 ] && [ -s "${files[0]}" ] || { echo "$variant: expected one ZIP: ${files[*]}"; exit 1; }
+            echo "$variant=${files[0]##*/}" >> "$GITHUB_OUTPUT"
           done
       - id: frame
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.frame }}
+          path: builds/steam_frame/${{ steps.files.outputs.steam_frame }}
           archive: false
           if-no-files-found: error
       - id: frame_check
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.frame_check }}
+          path: builds/steam_frame_check/${{ steps.files.outputs.steam_frame_check }}
           archive: false
           if-no-files-found: error
       - id: linux
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.linux }}
+          path: builds/pc_linux/${{ steps.files.outputs.pc_linux }}
           archive: false
           if-no-files-found: error
       - id: linux_check
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.linux_check }}
+          path: builds/pc_linux_check/${{ steps.files.outputs.pc_linux_check }}
           archive: false
           if-no-files-found: error
 

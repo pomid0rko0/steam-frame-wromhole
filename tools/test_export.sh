@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real Frame exports, discarded here. No game, headset, network or changes to the caller's index.
+# Real exports, discarded here. No game, headset, network or changes to the caller's index.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
@@ -39,7 +39,7 @@ paths=(tracked.tres renamed.tres "new file.tres" build/ignored.tres tests/exclud
 build() {   # case, suffix, expected resources (path and resource_name)
 	local expected=$rev$2 file=wormhole_vr.arm64 source=$full
 	[ -z "$2" ] || source=-
-	tools/export.sh "${flags[@]}" "$1"
+	tools/export.sh --export-only "${flags[@]}" "$1"
 	zip=godot/build/wormhole_vr_$1${check}_${expected}_steam_frame.zip
 	unzip -oq "$zip" "$file"
 	printf '%s\n' "build: $expected $source" "${@:3}" > expected
@@ -82,7 +82,26 @@ for check in "" _check; do
 	build excluded "" "$original"
 	grep -qx stale godot/build.json
 	rm godot/tests/excluded.tres godot/notes.txt godot/build.json godot/scratch/{.gdignore,excluded.tres}
+	tools/export.sh --export-only --pc-linux "${flags[@]}" clean
 done
+# A program lying beside its ZIP would have nothing to tell whether it passed stereo.
+if ls godot/build | grep -v '\.zip$'; then echo "expected nothing but ZIPs"; exit 1; fi
+
+# Builds that start, and every way they can fail to (the exported ones run in CI: ci.yml, builds).
+mkdir started
+start() {   # the lines a program prints, its exit status
+	printf '#!/usr/bin/env bash\nprintf "%%s\\n" "Vulkan 1.4.318 - Forward Mobile - Using Device #0: Unknown - llvmpipe" %s\nexit %s\n' "$1" "$2" > started/program
+	chmod +x started/program
+	rm -f started.zip
+	python3 -m zipfile -c started.zip started/program
+	tools/test_build.sh started.zip > started.log 2>&1
+}
+start "'build: $rev'" 0 || { cat started.log; exit 1; }
+for lines in "'build: $rev+'" "'build: $rev' 'SCRIPT ERROR: x'" "'build: $rev' 'ERROR: x'"; do
+	if start "$lines" 0; then echo "took a broken build: $lines"; exit 1; fi
+done
+if start "'build: $rev'" 134; then echo "took a crash for a start"; exit 1; fi
+echo "PASS started builds"
 
 # Run the real installer on both ends of a fake SSH connection. Only this fixture's
 # copy of the script sees a fake vrcmd. No external commands reach a device or GitHub.
@@ -168,15 +187,19 @@ echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
 [ -z "${BENCH:-}" ] || printf 'bench: start\nbench: %s\n' "$BENCH" >> "$LOG"
 EOF
-printf '#!/usr/bin/env bash\necho vrcmd >> "$CALLS"\n' > device/vrcmd
+cp "$ROOT/tools/fake_steamvr.sh" device/vrcmd
+printf '%s\n' power.pauseCompositorOnStandby=true power.turnOffScreensTimeout=5.000000 > device/steamvr
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
-printf '#!/usr/bin/env bash\n[ -n "${BUSY:-}" ] && ! grep -qx pkill "$CALLS"\n' > bin/pgrep
+# SteamVR always runs. The app does with BUSY, until it is stopped
+printf '#!/usr/bin/env bash\n[ "$1" = -x ] || { [ -n "${BUSY:-}" ] && ! grep -qx pkill "$CALLS"; }\n' > bin/pgrep
 printf '#!/usr/bin/env bash\necho gh >> "$CALLS"\nexit 1\n' > bin/gh
 chmod +x bin/* device/vrcmd
 
 reject() {
 	local message=$1
 	shift
+	# A game that has just ended still gets its settings given back (test_frame.sh).
+	while [ -e "$DEVICE/.local/state/wormhole-vr/steamvr-before" ]; do sleep 0.1; done
 	: > calls
 	if "$@" > rejection.log 2>&1 || ! grep -F "$message" rejection.log; then
 		echo "expected rejection ($message): $*"
@@ -200,16 +223,17 @@ echo "PASS Frame address, host key and MCP forwarding"
 # Even a clean, correctly named plain export has no local stereo evidence.
 dirty=godot/build/wormhole_vr_untracked_${rev}+_steam_frame.zip
 ln "$dirty" "${dirty/+_/_}"
-for archive in "$zip" "$dirty" "${dirty/+_/_}"; do
+for archive in "$zip" "$dirty" "${dirty/+_/_}" godot/build/wormhole_vr_clean_*_pc_linux.zip; do
 	reject "no full stereo result" tools/frame.sh put "$archive"
+	reject "no full stereo result" tools/frame.sh put --pc-linux "$archive"
 	[ ! -s calls ]
 done
 reject "no installation verification" tools/frame.sh run
-tools/frame.sh --help | grep -F -- "--verify"
-tools/export.sh --help | grep -F -- "--verify"
-reject "requires a Frame build" tools/export.sh --verify --pc-linux
+tools/frame.sh --help | grep -F -- "--pc-linux"
+tools/export.sh --help | grep -F -- "--export-only"
+reject "only installed" tools/frame.sh run --pc-linux "$rev"
 for selector in PART=1 UNITS=headset; do
-	reject "unset PART and UNITS" env "$selector" tools/export.sh --verify
+	reject "unset PART and UNITS" env "$selector" tools/export.sh
 	reject "unset PART and UNITS" env "$selector" tools/test_stereo.sh --full
 done
 
@@ -295,13 +319,15 @@ esac
 echo passed > .wt/full-stereo
 EOF
 for result in partial interrupted failed; do
-	reject "stereo failed or interrupted" env RESULT="$result" tools/export.sh --verify "$result"
-	reject "failed or interrupted" tools/frame.sh run godot/build/wormhole_vr_${result}_*.zip
+	reject "stereo failed or interrupted" env RESULT="$result" tools/export.sh "$result"
+	reject "failed or interrupted" tools/frame.sh run godot/build/wormhole_vr_${result}_*_steam_frame.zip
+	reject "stereo failed or interrupted" env RESULT="$result" tools/export.sh --pc-linux "$result"
+	reject "failed or interrupted" tools/frame.sh put --pc-linux godot/build/wormhole_vr_${result}_*_pc_linux.zip
 	[ ! -s calls ]
 done
 # Interrupt the public command as well as the child test. Neither may leave
 # a successful result, even if an earlier run of the same inputs passed.
-RESULT=cancel tools/export.sh --verify cancelled > cancel.log 2>&1 &
+RESULT=cancel tools/export.sh cancelled > cancel.log 2>&1 &
 job=$!
 for _ in $(seq 600); do
 	grep -q 'full stereo pending' cancel.log && break
@@ -315,7 +341,7 @@ reject incomplete tools/frame.sh put godot/build/wormhole_vr_cancelled_*.zip
 
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd
-RESULT=hold tools/export.sh --verify offline > pending.log 2>&1 &
+RESULT=hold tools/export.sh offline > pending.log 2>&1 &
 job=$!
 for _ in $(seq 600); do
 	[ ! -e device/waiting ] || ! grep -q 'full stereo pending' pending.log || break
@@ -357,11 +383,42 @@ grep -F "the speed check did not finish" bench.log
 BENCH=done tools/frame.sh run --bench
 printf altered >> "$EXE"
 reject "changed executable" tools/frame.sh run
-RESULT=ok tools/export.sh --verify --check one_eye
+RESULT=ok tools/export.sh --check one_eye
 tools/frame.sh put --check godot/build/wormhole_vr_one_eye_*_check_${rev}+_steam_frame.zip
 grep -q ' steam_frame_check ' "$receipt"
 tools/frame.sh run
 echo "PASS offline local install and relaunch"
+
+# The PC build shows its picture in the same headset, so it takes the same proof to install. It
+# goes where Steam on this PC starts it, without a connection to the Frame.
+pc=$PWD/pc/wormhole-vr/wormhole_vr.x86_64
+put_pc() { env HOME="$PWD/pc" WH_FRAME=missing.local tools/frame.sh put --pc-linux "$@"; }
+rm -f device/waiting device/resume
+resource godot/tracked.tres before
+echo '# local-test' > godot/tests/new_test.gd
+RESULT=hold tools/export.sh --pc-linux stream > pending.log 2>&1 &
+job=$!
+for _ in $(seq 600); do
+	[ ! -e device/waiting ] || ! grep -q 'full stereo pending' pending.log || break
+	kill -0 "$job" || { cat pending.log; exit 1; }
+	sleep 0.1
+done
+stream=$(ls godot/build/wormhole_vr_stream_*_pc_linux.zip)
+reject incomplete put_pc "$stream"
+touch device/resume
+wait "$job" || { cat pending.log; exit 1; }
+reject "not a steam_frame build" tools/frame.sh put "$stream"
+reject "not a pc_linux build" put_pc "$offline"
+reject "not a one-eye" put_pc --check "$stream"
+[ ! -e "$pc" ]
+: > calls
+put_pc "$stream"
+[ ! -s calls ]
+[ -x "$pc" ]
+unzip -p "$stream" wormhole_vr.x86_64 | cmp - "$pc"
+RESULT=ok tools/export.sh --pc-linux --check one_eye
+put_pc --check godot/build/wormhole_vr_one_eye_*_pc_linux.zip | grep -F "(pc_linux_check, local), full stereo passed"
+echo "PASS PC build for streaming"
 
 # Two pushes of the same commit, with different attempts and both presets.
 # The latest push must win for a SHA, the requested branch for a branch name.
@@ -394,9 +451,10 @@ elif path == "actions/workflows/ci.yml/runs":
     print(json.dumps(dict(total_count=len(runs), workflow_runs=runs[:int(query["per_page"][0])])))
 elif path.startswith("actions/artifacts/"):
     artifact = int(path.split("/")[2])
-    assert artifact in (10, 11, 20, 21) and path.endswith("/zip")
+    assert artifact in (10, 11, 12, 13, 20, 21, 22, 23) and path.endswith("/zip")
     suffix = "_check" if artifact % 2 or fault == "variant" else ""
-    data = Path(f"godot/build/wormhole_vr_clean{suffix}_{short}_steam_frame.zip").read_bytes()
+    target = "pc_linux" if artifact % 10 > 1 else "steam_frame"
+    data = Path(f"godot/build/wormhole_vr_clean{suffix}_{short}_{target}.zip").read_bytes()
     sys.stdout.buffer.write(data + (b"other" if fault == "digest" else b""))
 else:
     number = int(path.split("/")[2])
@@ -410,21 +468,21 @@ else:
     label = run["head_branch"].replace("/", "-")
     attempt = run["run_attempt"]
     artifacts = []
-    for i, suffix in enumerate(("", "_check")):
+    for i, (target, suffix) in enumerate((t, s) for t in ("steam_frame", "pc_linux") for s in ("", "_check")):
         actual = "_check" if fault == "variant" else suffix
-        data = Path(f"godot/build/wormhole_vr_clean{actual}_{short}_steam_frame.zip").read_bytes()
+        data = Path(f"godot/build/wormhole_vr_clean{actual}_{short}_{target}.zip").read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         producer = dict(id=46 if fault == "push" else number, head_sha=full)
         item = dict(id=(10 if number == 45 else 20) + i, workflow_run=producer,
                     expired=fault == "expired", digest="sha256:" + digest,
                     created_at="2026-01-02T10:00:00Z")
         def name(origin):
-            return f"wormhole_vr_{label}{origin}{suffix}_{short}_steam_frame.zip"
+            return f"wormhole_vr_{label}{origin}{suffix}_{short}_{target}.zip"
         # Earlier attempts can remain listed after a partial rerun, even if
         # this attempt published nothing. Dates cannot disambiguate these files.
         if attempt > 1:
             artifacts.append(dict(item, id=1+i, name=name(f"_ci-{number}-1")))
-            artifacts.append(dict(item, id=3+i, name=name("")))
+            artifacts.append(dict(item, id=5+i, name=name("")))
             if fault == "old":
                 continue
         artifacts.append(dict(item, name=name(f"_ci-{number}-{attempt}")))
@@ -449,6 +507,10 @@ FAULT=pages tools/frame.sh run "$rev"
 grep -q ' steam_frame .* ci-45-2-10$' "$receipt"
 tools/frame.sh run --check fix/clean
 grep -q ' steam_frame_check .* ci-44-1-21$' "$receipt"
+reject "ended with failure" env FAULT=failure HOME="$PWD/pc" tools/frame.sh put --pc-linux "$rev"
+put_pc "$rev" | grep -F "$rev (pc_linux, ci-45-2-12), full stereo passed"
+unzip -p "godot/build/wormhole_vr_clean_${rev}_pc_linux.zip" wormhole_vr.x86_64 | cmp - "$pc"
+put_pc --check fix/clean | grep -F "$rev (pc_linux_check, ci-44-1-23), full stereo passed"
 printf '#!/usr/bin/env bash\nexit 1\n' > bin/gh
 tools/frame.sh run
 cp "$receipt" "$EXE.verified"

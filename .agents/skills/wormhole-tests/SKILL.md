@@ -49,15 +49,14 @@ establish a match.
 
 ## Export promptly
 
-For a local Frame build use [the verified export](../../../README.md#сборка-для-frame-без-push)
-with `tools/export.sh --verify`. Add `--check` for the one-eye variant. Share the ZIP as
-soon as it appears, stating that stereo is pending. Wait for the command to finish
-successfully before installing it. A partial suite or a separate run in a changing tree
-cannot authorize this ZIP.
+For a local build use [the verified export](../../../README.md#сборка-без-push) with
+`tools/export.sh`, for streaming from the PC with `--pc-linux`. Add `--check` for the
+one-eye variant. Share the ZIP as soon as it appears, stating that stereo is pending.
+Wait for the command to finish successfully before installing it. A partial suite or a
+separate run in a changing tree cannot authorize this ZIP.
 
-Use `tools/export.sh --pc-linux` for streaming from the PC, with `--check` for its
-one-eye variant. Plain `tools/export.sh` on Frame itself directly replaces the installed
-executable and clears launch verification. For CI, push the exact commit.
+`--export-only` is for CI, which tests stereo on other machines. Never hand out its ZIP
+locally. For CI, push the exact commit.
 
 Hand off local builds promptly using [the device instructions](../wormhole-frame/SKILL.md).
 For CI distribution, offer only [the successful attempt's ZIP](../../../README.md#проверки).
