@@ -12,8 +12,7 @@ import numpy as np
 import app
 from geo import Space, app_profile
 from inputs import GODOT, LAYOUT, check_layout
-from test_app import table_check
-from test_gpu import HEADER, SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check
+from test_gpu import SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check, sweep_table, table_check
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -43,14 +42,16 @@ class DiagnosticTests(unittest.TestCase):
             out[at] = np.roll(out, 1, 0)[at]
             return out.swapaxes(0, axis)
 
-        table = self.uploads['g_tab']
+        n = LAYOUT['GEO_GN']
+        table = np.frombuffer(sweep_table(self.ctx, self.uploads).read(), 'f4').reshape(n + 1, 2 * n + 1, 4)
         faults = {'every column one on': moved(table, 1), 'every row one on': moved(table, 0),
-                  'one column': moved(table, 1, 77), 'one row': moved(table, 0, 20),
-                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * [1, 1, 0, 0], 'half floats': table.astype('f2').astype('f4')}
-        self.assertTrue(table_check('as it is', Space(), self.uploads))
+                  'one column': moved(table, 1, 77), 'one row': moved(table, 0, 40),
+                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * [1, 1, 0, 0],
+                  'half floats': table.astype('f2').astype('f4')}
+        self.assertTrue(table_check('as it is', Space(), table))
         for name, fault in faults.items():
             with self.subTest(fault=name), redirect_stdout(StringIO()):
-                self.assertFalse(table_check(name, Space(), dict(self.uploads, g_tab=fault)))
+                self.assertFalse(table_check(name, Space(), fault))
 
     def test_stale_compiled_layout(self):
         for key in ('GEO_XN', 'BODY_SLOTS', 'LENS_MAX'):

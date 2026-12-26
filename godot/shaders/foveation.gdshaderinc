@@ -201,67 +201,115 @@ void main() {
 #elif defined(ZONE_BODIES)
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec2 s_e[64];        // a cube's dark edges' measure (look_box_edge) and which body
+shared uint s_hit, s_miss;  // whether some texel's ray meets a body, and some none or another
+
+// The nearest of the bodies near (bits) on the way of eye v's ray through pixel p, if nearer than far
+// metres: its slot, -1 none; the way there, its colour, and a cube's look_box_edge (else -1).
+int zone_seen(uint v, vec2 p, uint near, inout float far, out vec3 col, out float edge) {
+	col = vec3(0.0);
+	edge = -1.0;
+	vec4 e = eyes[6u * v];
+	vec3 eye = eyes[6u * v + 4u].xyz;
+	vec3 d = normalize((fovp.ray[v] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
+	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
+	float ca, sa, b, gap, sigma;
+	vec3 tr;
+	bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
+	ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma);
+	int hit = -1;
+	ZoneHit h;
+	h.len = far;
+	for (; near != 0u; near &= near - 1u) {
+		int i = findLSB(near);
+		if (zone_meet(z, zone_body(i >= zb.n.x, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
+				zb.body[4 * i + 3].x, e.yzw, tr), h)) hit = i;
+	}
+	if (hit < 0) return hit;
+	far = h.len;
+	vec4 P, arrive;
+	float l;
+	zone_at(z, h, e.yzw, tr, P, arrive, l);
+	vec4 N = geo_normal(P);
+	vec4 sun = look_sun4(l);
+	sun -= dot(sun, N) * N;
+	vec4 up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N;
+	vec4 o = P - zb.body[4 * hit];
+	vec4 n = o;
+	if (hit >= zb.n.x) {
+		vec3 box = vec3(dot(o, zb.body[4 * hit + 1]), dot(o, zb.body[4 * hit + 2]), dot(o, zt.axes[2 * hit])) / zb.body[4 * hit + 3].x;
+		vec3 a = abs(box);
+		int f = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
+		n = (box[f] < 0.0 ? -1.0 : 1.0) * (f == 2 ? zt.axes[2 * hit] : zb.body[4 * hit + 1 + f]);
+		edge = look_box_edge(box);
+	}
+	n = normalize(n - dot(n, N) * N);
+	sun *= inversesqrt(max(dot(sun, sun), 1e-12));
+	up *= inversesqrt(max(dot(up, up), 1e-12));
+	col = look_body(zb.body[4 * hit + 3].yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
+	return hit;
+}
+
+// A ray a texel. Where a texel is wider than a pixel and the tile has a body's outline in it, more
+// rays, one a pixel along the texel (to ZONE_RAYS), and the texel takes their mean: a ring thinner than
+// a texel met by its middle's ray alone would be a row of dots that twinkles as the head turns.
+const int ZONE_RAYS = 8;
 void main() {
 	uvec2 tile = zt.tiles[gl_WorkGroupID.x];
 	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24);
 	uint v = id.z;
-	vec2 p;
-	float rho, s, k;
-	bool used = fov_texel(id, p, rho, s, k) && fovp.pic.w < 0.5;
-	int hit = -1;
-	ZoneHit h;
-	vec4 e = eyes[6u * v], P = vec4(0.0), arrive = vec4(0.0);
-	float l = 0.0;
-	if (used) {
-		vec3 eye = eyes[6u * v + 4u].xyz;
-		vec3 d = normalize((fovp.ray[v] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
-		vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-		float ca, sa, b, gap, sigma;
-		vec3 tr;
-		bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
-		ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma);
-		h.len = imageLoad(out_img, ivec3(id)).a;
-		for (uint near = tile.y; near != 0u; near &= near - 1u) {
-			int i = findLSB(near);
-			if (zone_meet(z, zone_body(i >= zb.n.x, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
-					zb.body[4 * i + 3].x, e.yzw, tr), h)) hit = i;
-		}
-		if (hit >= 0) zone_at(z, h, e.yzw, tr, P, arrive, l);
+	if (gl_LocalInvocationIndex == 0u) {
+		s_hit = 0u;
+		s_miss = 0u;
 	}
-	vec3 col = vec3(0.0);
-	float edge = -1.0;
-	if (hit >= 0) {
-		vec4 N = geo_normal(P);
-		vec4 sun = look_sun4(l);
-		sun -= dot(sun, N) * N;
-		vec4 up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N;
-		vec4 o = P - zb.body[4 * hit];
-		vec4 n = o;
-		if (hit >= zb.n.x) {
-			vec3 box = vec3(dot(o, zb.body[4 * hit + 1]), dot(o, zb.body[4 * hit + 2]), dot(o, zt.axes[2 * hit])) / zb.body[4 * hit + 3].x;
-			vec3 a = abs(box);
-			int f = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
-			n = (box[f] < 0.0 ? -1.0 : 1.0) * (f == 2 ? zt.axes[2 * hit] : zb.body[4 * hit + 1 + f]);
-			edge = look_box_edge(box);
-		}
-		n = normalize(n - dot(n, N) * N);
-		sun *= inversesqrt(max(dot(sun, sun), 1e-12));
-		up *= inversesqrt(max(dot(up, up), 1e-12));
-		col = look_body(zb.body[4 * hit + 3].yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
-	}
-	// a fragment shader's fwidth within each 2 x 2 square of texels
-	uvec2 lq = gl_LocalInvocationID.xy;
-	s_e[gl_LocalInvocationIndex] = vec2(edge, float(hit));
 	barrier();
-	if (hit < 0) return;
-	if (edge >= 0.0) {
-		uint row = lq.y * 8u + (lq.x & ~1u), cl = (lq.y & ~1u) * 8u + lq.x;
-		float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
-		float dy = s_e[cl + 8u].y == s_e[cl].y ? s_e[cl + 8u].x - s_e[cl].x : 0.0;
-		col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
+	vec2 p, mid;
+	float rho, s, k, s_mid;
+	bool used = fov_texel(id, p, rho, s, k) && fovp.pic.w < 0.5;
+	fov_texel(uvec3(id.xy & ~7u, v) + uvec3(4u, 4u, 0u), mid, rho, s_mid, k);     // the same for all the tile
+	vec2 along = p - fovp.warp0[v].xy;
+	along *= inversesqrt(max(dot(along, along), 1e-6));
+	vec4 back = used ? imageLoad(out_img, ivec3(id)) : vec4(0.0);
+	uvec2 lq = gl_LocalInvocationID.xy;
+	uint row = lq.y * 8u + (lq.x & ~1u), cl = (lq.y & ~1u) * 8u + lq.x;
+	vec3 sum = vec3(0.0);
+	float way = back.a;
+	int met = 0, rays = 1;
+	for (int j = 0; j < rays; j++) {
+		// the middle first, then as many as cover the texel evenly without it
+		float at = j == 0 ? 0.0 : (float(j) - 0.5) / float(rays - 1) - 0.5;
+		float len = back.a, edge = -1.0;
+		vec3 col = vec3(0.0);
+		int hit = used ? zone_seen(v, p + at * s * along, tile.y, len, col, edge) : -1;
+		// a fragment shader's fwidth within each 2 x 2 square of texels
+		s_e[gl_LocalInvocationIndex] = vec2(edge, float(hit));
+		if (j == 0 && used) {
+			if (hit < 0) atomicOr(s_miss, 1u);
+			else atomicOr(s_hit, 1u << hit);
+		}
+		barrier();
+		if (j == 0 && s_mid > 1.25 && s_hit != 0u && (s_miss != 0u || bitCount(s_hit) > 1)) rays = 1 + clamp(int(ceil(s_mid)), 2, ZONE_RAYS);
+		if (edge >= 0.0) {
+			float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
+			float dy = s_e[cl + 8u].y == s_e[cl].y ? s_e[cl + 8u].x - s_e[cl].x : 0.0;
+			col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
+		}
+		barrier();
+		if (j == 1) {
+			sum = vec3(0.0);
+			met = 0;
+		}
+		if (hit >= 0) {
+			met++;
+			way = min(way, len);
+		}
+		sum += hit < 0 ? back.rgb : min(col, vec3(1.0));
 	}
-	if (fovp.pic.z == 1.0 && rho > fovp.warp1[v].x) col = mix(col, fov_tint(s), 0.35);
-	imageStore(out_img, ivec3(id), fov_pixel(col, h.len));
+	if (met == 0) return;
+	rays = max(rays - 1, 1);
+	vec3 col = sum / float(rays);
+	if (fovp.pic.z == 1.0 && s > 1.0) col = mix(col, fov_tint(s), 0.35);
+	// what the texel mostly shows says how far it is
+	imageStore(out_img, ivec3(id), fov_pixel(col, 2 * met < rays ? back.a : way));
 }
 #else
 // probe: the pixel's place as phases over this many pixels (floor_sample.gdshader): long beside a

@@ -10,6 +10,7 @@ const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
 const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
+const SHAPE := [THROAT_RADIUS, LENGTH, FILLET, LIFT]   # set_shape's
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -94,6 +95,10 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
+	# before the renderer, which puts the scene's objects by it
+	var shape := Menu.saved_shape(space.sizes())
+	space.set_profile(shape[0], 0.5 * shape[1] + shape[2], shape[2])
+	space.lift = shape[3]
 	# Validate before connecting XR signals or allocating the zone's buffers.
 	# SceneTree.quit still lets this frame run, including _process.
 	renderer = Renderer.new(space, scene)
@@ -109,6 +114,7 @@ func _ready() -> void:
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
 		monitor = preload("res://scene/mcp.gd").new(self, version)
 	print("build: ", version)
+	print("throat: ", throat_text())
 	var host: Node = self
 	if xr and xr.is_initialized():
 		in_xr = true
@@ -133,9 +139,6 @@ func _ready() -> void:
 	else:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
-	space.set_length(Menu.saved_length(LENGTH))
-	space.lift = Menu.saved_lift(space.lift)
-	print("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -179,7 +182,7 @@ func _ready() -> void:
 	add_child(bench)                # first: the menu asks it what it compares
 	origin.add_child(menu)
 
-	place(START_POS, START_FORWARD)
+	place(start_pos(space), START_FORWARD)
 	if show_check:
 		toys.enabled = false            # the check's red balls take the shader's ball slots
 		overlay = Node3D.new()
@@ -244,7 +247,7 @@ func live_frame(delta: float) -> void:
 	if await_pose and not camera.transform.is_equal_approx(Transform3D.IDENTITY):
 		# the first tracked pose: face the start direction from where the head actually is
 		await_pose = false
-		place(START_POS, START_FORWARD)
+		place(start_pos(space), START_FORWARD)
 	if in_xr:
 		_log_profiles()
 	var input := Controls.new()
@@ -352,6 +355,11 @@ func draw_toys() -> void:
 	var b := hands.beams()
 	for i in b.size():
 		renderer.set_beam(i, b[i][0], b[i][1], b[i][2])
+
+
+## The start, as far from the curved zone as on the video's throat if this one has grown toward it.
+static func start_pos(sp: WormholeSpace) -> Vector3:
+	return START_POS + Vector3(maxf(sp.Rout - THROAT_RADIUS - FILLET, 0.0), 0.0, 0.0)
 
 
 ## Stand on the floor of universe side (+1 A, -1 B) at chart position pos (its z ignored), looking
@@ -474,31 +482,35 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
-## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
-## so even objects fixed in chart coordinates need new positions.
-func set_length(cylinder: float) -> void:
-	var Lc0 := space.Lc
-	space.set_length(cylinder)
-	if space.Lc == Lc0:
-		return
-	viewer.l = space.carried_l(viewer.l, Lc0)
-	for b in toys.world.balls:
-		b.l = space.carried_l(b.l, Lc0)
-	for c in toys.world.cubes:
-		c.l = space.carried_l(c.l, Lc0)
-	_space_changed()
-
-
-## Height of the shared centre above the floor, in metres in either world.
-func set_lift(lift: float) -> void:
-	var old := space.lift
-	if old == lift:
-		return
+## The throat's shape, in metres: its radius, the length of its cylinder, the radius of its fillets, and
+## the height of its centre over the floor. The floor and all outside the curved zone stay in place
+## (WormholeSpace.moved). A pull planned in the old geometry can miss. CheckScene stores embedded
+## points in R^4, so even objects fixed in chart coordinates need new positions.
+func set_shape(radius: float, cylinder: float, fillet: float, lift: float) -> void:
+	var old := space.shape()
+	space.set_profile(radius, 0.5 * cylinder + fillet, fillet)
 	space.lift = lift
+	if [space.rho0, space.h, space.fillet, space.lift] == [old.rho0, old.h, old.fillet, old.lift]:
+		return
 	viewer.shifted(old)
 	toys.world.shifted(old)
 	_space_changed()
+
+
+func set_length(cylinder: float) -> void:
+	set_shape(space.rho0, cylinder, space.fillet, space.lift)
+
+
+func set_lift(lift: float) -> void:
+	set_shape(space.rho0, 2.0 * space.Lc, space.fillet, lift)
+
+
+func set_radius(radius: float) -> void:
+	set_shape(radius, 2.0 * space.Lc, space.fillet, space.lift)
+
+
+func set_fillet(fillet: float) -> void:
+	set_shape(space.rho0, 2.0 * space.Lc, fillet, space.lift)
 
 
 func _space_changed() -> void:
@@ -515,8 +527,8 @@ func _space_changed() -> void:
 
 
 func throat_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
+	return "radius %.2f m, bend %.2f m, cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [space.rho0, space.fillet, 2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -673,7 +685,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 		elif roll == 0.0:
 			roll_armed = true
 	if _pressed("reset", controls.keys.has(KEY_R) or (in_xr and controls.right.down.has(&"ax_button"))) and not menu_active:
-		place(START_POS, START_FORWARD)    # also redoes the chart -> play map
+		place(start_pos(space), START_FORWARD)    # also redoes the chart -> play map
 		if toys.enabled:
 			hands.empty()
 			toys.spawn()

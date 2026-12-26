@@ -12,6 +12,7 @@ const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.12
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
+const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone
 const TS_BEGIN := "foveation begin"
@@ -35,10 +36,12 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
+var tab_tex := Texture2DRD.new()    # the sweep table, for the materials and FieldLines
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
 var _pipes := {}
+var _sweep_set: RID
 var _sets := {}
 var _ubo: RID
 var _eyes: RID
@@ -46,7 +49,9 @@ var _tex: RID                       # the colours, rgba16f, a layer per eye
 var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 4, rgba32f
 var _warp: RID                      # a row per eye: (g, c), (r0, m, the texels across, down), (the picture's pixels across, down)
 var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture
+var _tab: RID                       # the sweep table (sweep.gdshaderinc), rgba32f
+var _swept := false                 # it is this space's
+var _shape: RID                     # the sweep's uniform buffer: prof, prof2, tabx
 var _lens: RID                      # the lens list (lens.gdshaderinc), a uniform buffer
 var _n := Vector2i.ZERO             # texels across and down
 var _size := Vector2i.ZERO          # the picture's pixels it was made for
@@ -73,16 +78,19 @@ func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 
 
-## The space and its table (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, g_tab,
-## the floor (g_lift, g_beta, g_grav) and gravity's table on the fillet.
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector4, grav: Texture2D) -> void:
+## The space (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, the floor (g_lift, g_beta,
+## g_grav) and gravity's table on the fillet. A new shape of the fillets needs a new sweep table
+## (sweep.gdshaderinc): worked out before the next picture, on the GPU, so the shape can change with
+## every frame.
+func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, floor_: Vector4, grav: Texture2D) -> void:
 	_mutex.lock()
+	var was := _space
 	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
 			tabx.x, tabx.y, tabx.z, tabx.w])
-	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
+	for k in [0, 1, 5]:             # rho0, R, u0
+		_swept = _swept and was[k] == _space[k]
 	var g := RenderingServer.texture_get_rd_texture(grav.get_rid())
-	if t != _tab or g != _gravtab:
-		_tab = t
+	if g != _gravtab:
 		_gravtab = g
 		_sets.clear()
 	_floor = floor_
@@ -225,10 +233,13 @@ func _build() -> void:
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n"}
+	defs["sweep"] = ""
 	for kind: String in defs:
 		var src := RDShaderSource.new()
 		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") else lens)
 		src.source_compute = "#version 450\n" + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
+		if kind == "sweep":
+			src.source_compute = "#version 450\n" + layout + "\n" + (load("res://shaders/sweep.gdshaderinc") as ShaderInclude).code
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
@@ -249,6 +260,21 @@ func _build() -> void:
 	x.height = 4
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
+	x.width = 2 * TAB_N + 1
+	x.height = TAB_N + 1
+	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	_tab = _rd.texture_create(x, RDTextureView.new())
+	tab_tex.texture_rd_rid = _tab
+	_shape = _rd.uniform_buffer_create(48)
+	var a := RDUniform.new()
+	a.binding = 0
+	a.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+	a.add_id(_shape)
+	var t := RDUniform.new()
+	t.binding = 1
+	t.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+	t.add_id(_tab)
+	_sweep_set = _rd.uniform_set_create([a, t], _shaders["sweep"], 0)
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_zone = _rd.uniform_buffer_create(ZONE_BYTES)
 
@@ -313,6 +339,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
 	var p := PackedFloat32Array(_space)
+	var swept := _swept
+	_swept = true
 	p.append_array(_head)
 	var floor_ := _floor
 	var gaze := _gaze
@@ -329,6 +357,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var tell := _tell
 	_tell = false
 	_mutex.unlock()
+	if not swept:
+		_rd.buffer_update(_shape, 0, 48, p.slice(0, 12).to_byte_array())
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
 	if not zone.is_empty():
@@ -391,6 +421,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# a timestamp orders the GPU's work: what was recorded before it runs before it, what after, after
 	_rd.capture_timestamp(TS_BEGIN)
 	var cl := _rd.compute_list_begin()
+	if not swept:
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["sweep"])
+		_rd.compute_list_bind_uniform_set(cl, _sweep_set, 0)
+		_rd.compute_list_dispatch(cl, ceili((2 * TAB_N + 1) / 64.0), 1, 1)
+		_rd.compute_list_add_barrier(cl)
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["eyes"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("eyes"), 0)
 	_rd.compute_list_dispatch(cl, 1, 1, 1)

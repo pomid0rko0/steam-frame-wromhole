@@ -19,20 +19,21 @@ const U := preload("res://tests/util.gd")
 # flights from there (main.viewer: off the floor, then each a geodesic along the head's x right, y
 # up, -z ahead, the room's axes carried along), a turn of the room to the right after, in degrees,
 # the head's pitch in degrees (util.gd's headset), and the throat's cylinder's length if not the
-# video's (main.set_length), then height, throat radius and bend radius if changed]:
+# video's, then height, throat radius and bend radius if changed]:
 # standing at the start looking up at the mouth; level with the throat's
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
-# up into it; on the menu's longest throat (the bodies of the space carried with it, as stretching
-# it carries them: WormholeSpace.carried_l), where a body's later images are many pixels wide: in it
+# up into it; on a long throat (the bodies of the space carried with it, as stretching
+# it carries them: _carried_l), where a body's later images are many pixels wide: in it
 # sideways, at the start; on one of MID, in A's
-# fillet looking in; and on one with no cylinder (h = R, the menu's shortest), in the
+# fillet looking in; and on one with no cylinder (h = R), in the
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut
 # from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
-# a wide cylinder, above a narrow one, and on a large mouth.
-const LONG := WormholeSpace.LENGTH_MAX
+# a wide cylinder, above a narrow one, and on a large mouth; at a throat hardly wider than the balls in
+# it, and in one as wide as the scene.
+const LONG := 80.0
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0)], 0.0, 0.0],
@@ -59,7 +60,9 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 12.0, Main.LENGTH, Main.LIFT, 3.0, 2.0],
 		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -12.0, Main.LENGTH, 2.0, 4.0, 0.5],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
-		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5]]
+		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
+		[Vector2(1.3, 0.4), Vector2(-1.0, 0.0), [], 0.0, -30.0, 4.0, 0.7, 0.8, 0.3],
+		[Vector2(14.0, 1.0), Vector2(-1.0, 0.0), [], 0.0, -5.0, 20.0, 3.0, 12.0, 8.0]]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -185,11 +188,11 @@ func _bodies() -> void:
 	# the space's bodies stand where they would on the video's throat stretched to this one
 	var lc0 := 0.5 * main.LENGTH
 	for b: Array in WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
-		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
+		pos.append(sp.embed(_carried_l(sp, b[0], lc0), (b[1] as Vector3).normalized()))
 		col.append(Vector4(4.0, 0.0, 0.0, b[2]))
 	for c: Array in WORLD_CUBES:
 		var n: Vector3 = (c[1] as Vector3).normalized()
-		var cl := sp.carried_l(c[0], lc0)
+		var cl := _carried_l(sp, c[0], lc0)
 		var C := sp.embed(cl, n)
 		var e1 := _normal_to(n)
 		var e2 := n.cross(e1)
@@ -286,3 +289,9 @@ static func _v3(v: Vector3) -> Array:
 
 static func _v4(v: Vector4) -> Array:
 	return [v.x, v.y, v.z, v.w]
+
+
+## Where a place at l of a throat with a cylinder 2 lc0 long is on this one's: at the same share of the
+## cylinder, as far from its mouth.
+static func _carried_l(sp: WormholeSpace, l: float, lc0: float) -> float:
+	return l * sp.Lc / lc0 if absf(l) < lc0 else signf(l) * (absf(l) - lc0 + sp.Lc)

@@ -78,6 +78,20 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
 
+    def test_a_moved_sliver_is_told_from_a_frayed_one(self):
+        y, x = np.mgrid[0:120, 0:120]
+        def sliver(dy, dx):       # a crescent 12 px thick at most, 100 px long
+            return (np.hypot(y - 60 - dy, x + 20 - dx) < 80) & (np.hypot(y - 60 - dy, x + 40 - dx) > 88)
+        traced = sliver(0, 0)
+        middle = lambda m: np.argwhere(m).mean(0)
+        for by in ((0.0, 0.7), (0.0, -0.8), (0.9, 0.0), (0.5, 0.6), (2.0, -1.0)):
+            seen = sliver(*by)
+            self.assertTrue(curved.moved(seen, traced, middle(seen) - middle(traced)), by)
+        frayed = traced | sliver(0, 1) & (y < 40)
+        by = middle(frayed) - middle(traced)
+        self.assertGreater(np.hypot(*by), curved.MAX_OFFSET)
+        self.assertFalse(curved.moved(frayed, traced, by))
+
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'

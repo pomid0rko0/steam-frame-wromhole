@@ -76,14 +76,15 @@ func step(delta: float, hands: Array[BallWorld.Ball]) -> void:
 
 ## Aim the ball through the mouth and let the tumbling cube slide to a stop in front of it.
 func throw() -> Array[BallWorld.Body]:
-	var p := space.point_from_chart(1.0, Vector3(9.0, -1.9, 1.4))
+	var x := Main.start_pos(space).x - 1.0
+	var p := space.point_from_chart(1.0, Vector3(x, -1.9, 1.4))
 	var b := Basis.from_euler(Vector3(0.4, 0.3, 0.2))
 	var F := []
 	for ax in [b.x, b.y, b.z]:
 		F.append(WormholeSpace.vector_from_chart(1.0, p[1], ax))
 	var cube := world.add_cube(p[0], p[1], WormholeSpace.vector_from_chart(1.0, p[1], Vector3(-2.8, -0.55, 1.0)),
 			F, Vector3(2.5, -3.0, 1.5), 0.25, CUBE_COLORS[1], "demo_throw")
-	var q := space.point_from_chart(1.0, Vector3(9.0, -2.0, 1.4))
+	var q := space.point_from_chart(1.0, Vector3(x, -2.0, 1.4))
 	var ball := world.add(q[0], q[1], WormholeSpace.vector_from_chart(1.0, q[1], Vector3(-10.0, 3.5, 9.5)), 0.25, BALL_COLORS[5], "demo_throw")
 	print("toys: thrown")
 	var out: Array[BallWorld.Body] = [cube, ball]

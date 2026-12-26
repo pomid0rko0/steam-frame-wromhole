@@ -20,7 +20,8 @@ var _pipes := {}
 var _sets := {}
 var _ubo: RID                       # Params
 var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture
+var tab: Texture2DRD                # the sweep table (Foveation's)
+var _tab: RID
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
@@ -44,15 +45,11 @@ func _init() -> void:
 		_build()
 
 
-## The space and its table (Renderer.upload_space), as Foveation.set_space takes them.
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector2) -> void:
+## The space (Renderer.upload_space), as Foveation.set_space takes it.
+func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, floor_: Vector2) -> void:
 	_mutex.lock()
 	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
 			tabx.x, tabx.y, tabx.z, tabx.w])
-	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
-	if t != _tab:
-		_tab = t
-		_sets.clear()
 	_floor = floor_
 	_mutex.unlock()
 
@@ -191,8 +188,11 @@ func _line_list_set_rid() -> RID:
 
 
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tab.is_valid() or not _pipes.has("line_lists"):
+	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not tab.texture_rd_rid.is_valid() or not _pipes.has("line_lists"):
 		return
+	if tab.texture_rd_rid != _tab:
+		_tab = tab.texture_rd_rid
+		_sets.clear()
 	_mutex.lock()
 	var p := PackedFloat32Array(_space)
 	p.append_array(_head)

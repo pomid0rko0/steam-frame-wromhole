@@ -65,6 +65,14 @@ const TOUR_RATE := 144.0
 const TOUR_AT := [START, UNDER_A, 8.0, 6.2, 5.0, 4.0, 2.5, 0.0, -2.5, -5.0, -6.2, UNDER_B]   # sweeping round
 const TOUR_FLY := 12.0          # l: the tour's flight from here along the axis, through the throat to -6.2
 const TOUR_PITCH := [-60.0, -30.0, 0.0, 30.0, 60.0]
+# [what, the throat's shape (Main.set_shape's), and what it changes to over the step]: from the start, which
+# is inside the widest
+const TOUR_SHAPES := [["the radius sliding", [0.5, 8.0, 1.0, 5.0], [8.0, 8.0, 1.0, 5.0]],
+		["the bend sliding", [3.0, 8.0, 0.2, 5.0], [3.0, 8.0, 6.0, 5.0]],
+		["the length sliding", [3.0, 0.0, 1.0, 5.0], [3.0, 80.0, 1.0, 5.0]],
+		["the height sliding", [3.0, 8.0, 1.0, 5.0], [3.0, 8.0, 1.0, -3.5]],
+		["a narrow throat", [0.6, 4.0, 0.2, 0.5]],
+		["in the bend of a wide throat", [12.0, 20.0, 8.0, 3.0]]]
 const SWEEP := 2.0              # s for a row: 180 degrees
 const TOUR_RECOVER := 1.5       # s at the start before each place, not counted
 const NOD_PERIOD := 3.0         # s: the tour's nods
@@ -139,8 +147,8 @@ var throat_fixed := false:
 		throat_fixed = v
 		if main and main.toys.enabled:
 			main.draw_toys()
-var saved_lift := Main.LIFT     # before the check, which has its own poses relative to the floor
-var saved_length := 0.0         # the throat's cylinder's length before (a place sets its own)
+var saved_shape: Array = Main.SHAPE   # the throat's before (Main.set_shape's): the check has its own radius,
+                                # bend and height, and a place may have its own length
 var saved_gravity := 0          # the gravity view before (the field lines' variant sets its own)
 var plan: Array[Vector2i] = []  # segments: (place index, variant index)
 var step := -1                  # the segment or tour step running
@@ -266,22 +274,25 @@ func _make_tour() -> Array[Step]:
 			st.near = true
 			steps.append(st)
 		for st in steps:
-			st.lift = lift
+			st.shape = [[Main.THROAT_RADIUS, Main.LENGTH, Main.FILLET, lift]]
 			st.what += ", the centre %.1f m over the floor" % lift
 		t.append_array(steps)
+	# the throat's sizes changing under the menu's rows, and throats far from the video's
+	for s: Array in TOUR_SHAPES:
+		var st := _st(START, START, -30.0, 30.0, 0.0, 4.0, "%s, %s" % [_name(START), s[0]], true)
+		st.shape = s.slice(1)
+		t.append(st)
 	return t
 
 
 ## A place of PLACES: the throat its length and height, then the viewer.
 func _put_place(place: Array) -> void:
-	if not is_equal_approx(2.0 * main.space.Lc, _length_of(place)):
-		main.set_length(_length_of(place))
-	main.set_lift(_lift_of(place))
+	main.set_shape(Main.THROAT_RADIUS, _length_of(place), Main.FILLET, _lift_of(place))
 	_put(place[0], place[1], place[2])
 
 
 func _length_of(place: Array) -> float:
-	return place[3] if place.size() > 3 and place[3] != null else saved_length
+	return place[3] if place.size() > 3 and place[3] != null else saved_shape[1]
 
 
 static func _lift_of(place: Array) -> float:
@@ -374,15 +385,14 @@ func start() -> void:
 	saved_pose = main.get_pose()
 	var toys: Toys = main.toys
 	saved_toys = [toys.world.balls.duplicate(), toys.world.cubes.duplicate(), toys.launch_in, toys.drop_in]
-	saved_lift = main.space.lift
+	saved_shape = main.space.sizes()
 	toys.world.balls.clear()
 	toys.world.cubes.clear()
-	main.set_lift(Main.LIFT)
+	main.set_shape(Main.THROAT_RADIUS, saved_shape[1], Main.FILLET, Main.LIFT)
 	if toys.enabled:
 		toys.spawn()
 		toys.launch_in = -1.0
 		toys.drop_in = -1.0
-	saved_length = 2.0 * main.space.Lc
 	saved_gravity = main.renderer.gravity_view
 	main.hold = true
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
@@ -729,7 +739,7 @@ func _tour_step(i: int) -> void:
 	counting = not tour[i].recover
 	if tour[i].recover:
 		_put_place(PLACES[0])     # recover at the start
-		main.set_lift(tour[i].lift)
+		main.set_shape.callv(tour[i].shape[0])
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
@@ -739,6 +749,8 @@ func _tour_step(i: int) -> void:
 
 func _tour_pose(s: Step, t: float) -> void:
 	var k := clampf(t / s.secs, 0.0, 1.0)
+	if s.shape.size() > 1:
+		main.set_shape.callv(range(4).map(func(i: int) -> float: return lerpf(s.shape[0][i], s.shape[1][i], k)))
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale))]
@@ -862,9 +874,9 @@ func _finish(tour_line: String) -> void:
 	counting = false
 	phase = ""
 	_restore()
-	# the toys as they were: at the length they were at (_restore)
+	# the toys as they were, in the throat they were in
 	var toys: Toys = main.toys
-	main.set_lift(saved_lift)
+	main.set_shape.callv(saved_shape)
 	if not saved_toys.is_empty():
 		toys.world.balls.assign(saved_toys[0])
 		toys.world.cubes.assign(saved_toys[1])
@@ -924,8 +936,7 @@ func _restore() -> void:
 	throat = false
 	if main.renderer.gravity_view != saved_gravity:
 		main.set_gravity_view(saved_gravity)
-	if not is_equal_approx(2.0 * main.space.Lc, saved_length):
-		main.set_length(saved_length)
+	main.set_shape(Main.THROAT_RADIUS, saved_shape[1], Main.FILLET, Main.LIFT)
 	main.foveation.set_level(menu.foveation)
 
 
@@ -990,4 +1001,4 @@ class Step:
 	var recover: bool
 	var what: String
 	var near := false               # the cube before the eyes
-	var lift := Main.LIFT           # the throat's centre over the floor. A step that differs recovers first
+	var shape := [Main.SHAPE]       # the throat's (Main.set_shape's), and where it goes over the step. One that differs recovers first

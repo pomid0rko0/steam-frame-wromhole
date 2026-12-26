@@ -24,6 +24,7 @@ import test_gpu as tg
 # Throats (rho0, R, the cylinder's length), metres. Length below 0: the fillets meet at a crease.
 SHAPES = [(3, 1, 8), (3, 1, 0), (3, 1, 80), (3, 1, -1.2), (3, 0.25, 8), (3, 0.03, 2), (0.3, 1, 4), (1, 3.5, 3),
           (6, 3, 0), (0.1, 0.05, 0.3), (0.5, 8, 1), (4, 0.5, -0.5)]
+ANY = 6                      # and as many drawn anew for each seed, of the sizes the menu gives (any_shape)
 GRAZE = 1e-4                 # m
 SEEN = 4e-5                  # rad: a twentieth of the headset's pixel, by which a ray's way out may be off
 POINT = 1e-3                 # m: the way in, off the reference's ray at the same length
@@ -70,10 +71,7 @@ class Rays(tg.Gpu):
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
         src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), KERNEL))
         p = self.prog = ctx.compute_shader(src)
-        height, width, channels = uploads['g_tab'].shape
-        self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
-        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-        self.tex.repeat_x = self.tex.repeat_y = False
+        self.tex = tg.sweep_table(ctx, uploads)
         p['g_tab'] = 0
         for name in ('g_prof', 'g_prof2', 'g_tabx', 'g_lift'):
             if name in p:
@@ -94,9 +92,16 @@ class Rays(tg.Gpu):
         return np.frombuffer(bo.read(), 'f4').reshape(-1, 4, 4)[:n]
 
 
+def any_shape(rng):
+    """Between a throat no wider than a fist and one as wide as the scene, each size on its own."""
+    size = lambda lo, hi: round(float(np.exp(rng.uniform(np.log(lo), np.log(hi)))), 3)
+    return size(0.05, 10), size(0.03, 10), 0.0 if rng.uniform() < 0.2 else size(0.1, 100)
+
+
 def space(shape):
-    rho0, R, cyl = shape
-    return Space(rho0, R + 0.5 * cyl, R)
+    """The shape the GPU has: its sizes rounded to float32, as its bodies and eyes are."""
+    rho0, R, Lc = (float(np.float32(x)) for x in (shape[0], shape[1], 0.5 * shape[2]))
+    return Space(rho0, R + Lc, R)
 
 
 def outside(ball, X, C, E, size):
@@ -117,12 +122,12 @@ def eye_places(S):
     return out
 
 
-def way_of(S, el, alpha, en, t):
+def way_of(S, el, alpha, en, t, fine=1):
     """The reference's ray and its samples: (solution, lengths, l, turns, points of R^4)."""
     def far(_s, y):
         return abs(y[0]) - (max(S.L, abs(el)) + 12.0)
     far.terminal, far.direction = True, 1
-    sol = shoot(S, el, alpha, RAY, events=[far], max_step=min(0.05, 0.3 * S.R, 0.3 * S.rho0))
+    sol = shoot(S, el, alpha, RAY, events=[far], rtol=1e-11 / fine**2, max_step=min(0.05, 0.3 * S.R, 0.3 * S.rho0) / fine)
     s1 = float(sol.t[-1])
     s = np.linspace(0, s1, int(s1 / STEP) + 2)
     l, _, phi = sol.sol(s)
@@ -216,13 +221,14 @@ def shape_checks(i, shape, cases, seed, uploads):
         why, m, e = judge(S, *d[1:], o)
         if why:
             # next to the photon sphere the way hangs on the last digits of the launch: the GPU's ray is
-            # the one of the impact it took, if that is within a hundredth of a pixel
+            # the one of the impact it took, if that is within a hundredth of a pixel. The reference's own
+            # error grows there too, so it goes in finer steps
             en, t, ball, C, E, size, el, alpha = d[4]
             re = float(S.r(abs(el)))
             bg = min((S.rho0 + 2 * S.R * o[3, 1]) / re, 1.0)
             ag = np.arcsin(bg) if alpha < 0.5 * np.pi else np.pi - np.arcsin(bg)
             if abs(ag - alpha) <= tg.ALPHA_TOL:
-                sol, s, _, _, X = way_of(S, el, ag, en, t)
+                sol, s, _, _, X = way_of(S, el, ag, en, t, 8)
                 again = judge(S, sol, s, outside(ball, X, C, E, size), d[4], o)
                 if not again[0]:
                     ill += 1
@@ -253,7 +259,8 @@ def main(args):
         else:
             cases = int(args[1])
         args = args[2:]
-    shapes = [tuple(float(x) for x in a.split(',')) for a in args] or SHAPES
+    rng = np.random.default_rng(seed)
+    shapes = [tuple(float(x) for x in a.split(',')) for a in args] or SHAPES + [any_shape(rng) for _ in range(ANY)]
     uploads = app.uploads([(rho0, R + 0.5 * cyl, R) for rho0, R, cyl in shapes])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         fails = sum(pool.map(shape_checks, range(len(shapes)), shapes, [cases] * len(shapes), [seed] * len(shapes), uploads))

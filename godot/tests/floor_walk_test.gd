@@ -66,7 +66,7 @@ func _process(_delta: float) -> bool:
 			var p := _feet()
 			U.check("the throat's centre at the floor's level: the start as ever", v.standing and v.l > sp.L and p.distance_to(Vector3(10, 0, 0)) < 1e-4
 					and sp.floor_through() and absf(sp.floor_edge() - sp.Rout) < 1e-9, "feet at %s, lift %s" % [p, sp.lift])
-			U.check("the kept floor", Menu.saved_lift(INF) == 0.0)
+			U.check("the kept floor", Menu.saved_shape(Main.SHAPE)[3] == 0.0)
 			main.menu.set_open(false)
 			U.key(KEY_SHIFT, true)
 			U.key(KEY_W, true)
@@ -134,6 +134,6 @@ func _process(_delta: float) -> bool:
 			main.menu.set_open(true)
 			main.menu.select("lift")
 			main.menu.press()
-			U.check("A restores the original height", sp.lift == Main.LIFT and Menu.saved_lift(INF) == Main.LIFT)
+			U.check("A restores the original height", sp.lift == Main.LIFT and Menu.saved_shape([0, 0, 0, 0])[3] == Main.LIFT)
 			U.finish(self)
 	return false

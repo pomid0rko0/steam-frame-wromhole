@@ -6,10 +6,10 @@
 # the places in the curved zone and at its edge, are spread over the others. Every part exactly once
 # (the test checks).
 desktop headset spoiled check4 crv12
-crv19 crv23 crf10 crv0 crf20 check2 gravity2
-crv3 crv11 crf22 crv10 crf21 crf15 check0 check5
+crv19 crv23 crf10 crv0 crf20 check2 gravity2 crf26
+crv3 crv11 crf22 crv10 crf21 crf15 check0 check5 crf27
 crv9 crf3 crf19 crf23 crv1 crf0 crf18 crf7
 crf9 crv8 crf11 crv4 crf1 crv14 crv18 check3 gravity3
 crv5 crv25 crv16 crf17 crv6 crf24 crv20 check1 crv7 crf12
-crf5 crf25 crf16 crv22 crf6 crv21 crv15 crf13 gravity1
-crv2 crf2 crf8 crv17 crf4 crv24 crf14 crv13 gravity0
+crf5 crf25 crf16 crv22 crf6 crv21 crv15 crf13 gravity1 crv26
+crv2 crf2 crf8 crv17 crf4 crv24 crf14 crv13 gravity0 crv27

@@ -35,6 +35,9 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
+#ifdef DIRECT
+#define GEO_EYE_FLAT
+#endif
 #if defined(ARROWS) || defined(BEAM)
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #else
@@ -128,7 +131,7 @@ void vertex() {
 	}
 	e1 = normalize(e1);
 	vec4 e2 = geo_cross4(T, e1, N);
-	P = geo_onto(C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2), N);
+	P = C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2);      // off the space by its bend over a finger's width: geo_l_of puts it there
 	nrm = vec4(0.0);
 #else
 	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);

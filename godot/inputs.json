@@ -4,8 +4,8 @@
   "fillet_radius_m": 1.0,
   "lift_m": 5.0,
   "rolling_resistance": 0.005,
-  "sweep_steps": 96,
   "layout": {
+    "GEO_GN": 256,
     "GEO_XN": 4096,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32

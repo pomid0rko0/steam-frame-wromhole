@@ -23,7 +23,7 @@ names=("$@")
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
-# length checks the worst frame's script time against a real-time budget. Run it
+# shape checks the worst frame's script time against a real-time budget. Run it
 # alone before another Godot can compete for the CPU, and reuse its shader cache.
 serial=()
 parallel=()
@@ -34,7 +34,7 @@ for t in "${names[@]}"; do
 	line=$(grep -m1 -E "^##\s+godot .*-s res://$f" "$f") || { echo "godot/$f: no run line in its header"; exit 2; }
 	flags=${line#*godot }
 	flags=${flags%%-s res://*}
-	if [ "$t" = length ]; then serial+=("$t"); else parallel+=("$t"); fi
+	if [ "$t" = shape ]; then serial+=("$t"); else parallel+=("$t"); fi
 	flags_of[$t]=${flags//--path . /}
 	[[ " $flags " == *" --headless "* ]] || renders=1
 done

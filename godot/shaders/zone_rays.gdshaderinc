@@ -13,8 +13,7 @@
 // away. Along it the turn psi grows. The body's centre is at psi_c + 2 pi n in the plane: copy n.
 
 const float ZONE_PI2 = 6.28318530717959;
-const int ZONE_COPIES = 4;        // copies tried on the cylinder before halving
-const int ZONE_TRIES = 20;        // and with the halving (a run of 2^16 copies)
+const int ZONE_TRIES = 64;        // blocks of copies tried on the cylinder (1 or 2 on average)
 const int ZONE_STEPS = 48;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
 const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
@@ -153,18 +152,19 @@ ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float s
 // four slabs') changes at some rate, and that rate by no more than bend per unit (the way's
 // curvature: a slab is flat and a ball's distance only curves up), so the part is not reached
 // before g + dg s - bend s^2 / 2 = 0: the furthest of the parts' roots. No shape of the throat or the
-// body lets a step pass a way in, and near one the steps are Newton's.
-float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend) {
+// body lets a step pass a way in, and near one the steps are Newton's. along: the body and all it
+// covers moved by up to that much along w either way.
+float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along) {
 	vec4 g, dg;
 	if (q.cube) {
 		vec4 v = q.slab * p - q.offset;
 		dg = q.slab * dp;
 		dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
-		g = abs(v) - q.size;
+		g = abs(v) - q.size - along * abs(q.slab[2]);
 	} else {
 		vec3 d = p - q.c;
 		float D = sqrt(dot(d, d) + q.off * q.off);
-		g = vec4(D - q.size, -1.0, -1.0, -1.0);
+		g = vec4(D - q.size - along, -1.0, -1.0, -1.0);
 		dg = vec4(dot(d, dp) / max(D, GEO_TINY20), 0.0, 0.0, 0.0);
 	}
 	vec4 r = sqrt(dg * dg + 2.0 * bend * max(g, vec4(0.0)));
@@ -258,6 +258,7 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 			eye = eye && x == z.eye.y;
 			float c = z.g.b / g_prof2.x;
 			float bend = max((1.0 - c * c) / R, 1.0 / g_prof2.z);
+			float turn = 2.0 * geo_F(z.g.b, z.g.ul).x;
 			for (int i = 0; i < ZONE_STEPS && go * (xb - x) > 0.0; i++) {
 #ifdef COUNT_STEPS
 				count_step();
@@ -266,7 +267,7 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 				vec2 way;
 				zone_leg_point(z, k, x, p, dp, way);
 				float speed = length(dp);
-				float step = zone_step(q, p, dp / speed, bend);
+				float step = zone_step(q, p, dp / speed, bend, 0.0);
 				if (step == 0.0) {
 					if (i == 0 && eye) break;
 					if (way.y >= h.len) return false;
@@ -275,11 +276,11 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 				}
 				// the way per x grows with x (geo_F): outward no faster than at the step's far end
 				float dx = step / (k == 1 ? speed : zone_leg_speed(z, min(x + step / speed, xb)));
-				// and the body's angle again no sooner than the turn's rate allows, at most sqrt(2) times
-				// this one from here on (geo_F's 1 - u, a half at the edge)
+				// and the body's angle again no sooner than the turn's rate allows: from here on at most sqrt(2)
+				// times (geo_F's 1 - u, a half at the edge) this one outward and the leg's innermost inward
 				float rel = way.x - psi_c + dmax;
 				rel -= ZONE_PI2 * floor(rel / ZONE_PI2);
-				if (rel > 2.0 * dmax) dx = max(dx, 0.7 * (ZONE_PI2 - rel) * dot(p.xy, p.xy) / (z.g.b * speed));
+				if (rel > 2.0 * dmax) dx = max(dx, 0.7 * (ZONE_PI2 - rel) / (k == 1 ? turn : z.g.b * speed / dot(p.xy, p.xy)));
 				x += go * dx;
 			}
 		} else if (k == 2) {
@@ -291,107 +292,50 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 			float ya = (q.c.z - z.l2) * z.dl2;
 			vec2 sl = vec2(max(ya - hw, 0.0), min(ya + hw, z.m2));
 			if (sl.x > sl.y) continue;
+			// copy n's window: from the angle dmax before the body's, psi_c, to dmax past it, where the
+			// ray is in the slab. x: the angle off psi_c. It passes that at yc metres of the cylinder
+			// from its start, at l = lc
 			float lam = z.dl2 / z.cyl.x;       // dl / dpsi
-			float s2 = ZONE_PI2 * lam;
-			float D0 = z.l2 + lam * (psi_c - z.at2.x) - q.c.z;
-			float lo = z.l2 + z.dl2 * sl.x - q.c.z, hi = z.l2 + z.dl2 * sl.y - q.c.z;
-			if (lo > hi) { float s = lo; lo = hi; hi = s; }
-			lo -= abs(lam) * dmax;
-			hi += abs(lam) * dmax;
-			if (q.cube && hi - lo > float(ZONE_COPIES - 1) * abs(s2)) {
-				// A long run narrowed to its box's l on the cylinder across the window: slab i's at angle
-				// psi_c + x is within (+-s - m_i) / e_i, m_i a sinusoid in x, whose least and greatest over
-				// |x| <= dmax are its ends' or, where its crest is within, +- its amplitude (cos dmax =
-				// cd): l is within each slab's widest over the window, however the slabs bind
-				float sd = sqrt(max(1.0 - cd * cd, 0.0));
-				vec2 u = q.c.xy / max(A, GEO_TINY20);
-				vec4 P = g_prof.x * (q.slab[0] * u.x + q.slab[1] * u.y), Q = g_prof.x * abs(q.slab[1] * u.x - q.slab[0] * u.y);
-				vec4 amp = sqrt(P * P + Q * Q), c = q.slab[2] * q.c.z - q.offset;
-				vec4 mhi = c + mix(P * cd + Q * sd, amp, greaterThanEqual(P, amp * cd)) + 1e-5;
-				vec4 mlo = c + mix(P * cd - Q * sd, -amp, greaterThanEqual(-P, amp * cd)) - 1e-5;
-				vec4 e = q.slab[2];
-				bvec4 flat_ = lessThan(abs(e), vec4(1e-6));
-				if (any(greaterThan(mix(vec4(0.0), max(mlo, -mhi), flat_), vec4(q.size)))) continue;
-				e = mix(e, vec4(1.0), flat_);
-				vec4 a = -(mhi + q.size) / e, d = (q.size - mlo) / e;
-				vec4 l0 = mix(min(a, d), vec4(-1e9), flat_), l1 = mix(max(a, d), vec4(1e9), flat_);
-				lo = max(lo, max(max(l0.x, l0.y), max(l0.z, l0.w)) - abs(lam) * dmax);
-				hi = min(hi, min(min(l1.x, l1.y), min(l1.z, l1.w)) + abs(lam) * dmax);
-			}
-			if (!q.cube && dmax < 0.5 * GEO_PI) {
-				// a ball's copies the ray goes into, exactly: copy n's line in the window, l = Cw + d + lam
-				// x (d its l at psi_c off the centre's), is in the ball's section of the cylinder where
-				// rho0^2 + |C|^2 - s^2 - k cos x + (d + lam x)^2 <= 0 (k = 2 rho0 A), which it meets where
-				// |d| <= the most of sqrt(k cos x + e - k) + |lam x| over x (e = s^2 - off^2 - (A - rho0)^2),
-				// at cos x = 1 - delta; a hair wider than float32 works it out
-				float e = q.size * q.size - q.off * q.off - (A - g_prof.x) * (A - g_prof.x);
-				float kk = 2.0 * g_prof.x * A, l2 = lam * lam;
-				float B = 2.0 * kk * kk + 4.0 * l2 * kk;
-				float del = 8.0 * l2 * max(e, 0.0) / max(B + sqrt(max(B * B - 16.0 * kk * kk * l2 * max(e, 0.0), 0.0)), GEO_TINY20);
-				float ds = e > 0.0 ? (sqrt(max(e - kk * del, 0.0)) + 2.0 * abs(lam) * geo_asin(sqrt(min(0.5 * del, 1.0)))) * 1.001 + 1e-6 : -1.0;
-				lo = max(lo, -ds);
-				hi = min(hi, ds);
-			}
-			float n0 = ceil((z.at2.x - psi_c - dmax) / ZONE_PI2);
-			float n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
-			if (abs(s2) > GEO_TINY20) {
-				// a hair wider than float32 works out where copy n passes psi_c
-				float na = (lo - D0) / s2, nb = (hi - D0) / s2;
-				float tol = 1e-3 + 1e-6 * (abs(z.l2) + z.m2 + abs(q.c.z) + 1.0) / abs(s2);
-				n0 = max(n0, ceil(min(na, nb) - tol));
-				n1 = min(n1, floor(max(na, nb) + tol));
-			} else if (D0 < lo || D0 > hi) {
-				continue;
-			}
-			if (lo > hi) continue;
-			// the first copy the ray goes into: each of a short run, else ZONE_COPIES spread over it (a
-			// ball's run is exact: its first ones, then its last) and halving back from the first of
-			// them it goes into
-			float missed = n0 - 1.0, met = n1 + 1.0, y = 0.0;
-			int c = 0;
-			for (int i = 0; i < ZONE_TRIES; i++) {
-				float n;
-				if (met > n1) {
-					if (c == ZONE_COPIES) break;
-					n = n1 - n0 < float(ZONE_COPIES) || (!q.cube && c < ZONE_COPIES - 1) ? n0 + float(c) : n0 + floor((n1 - n0) * float(c) / float(ZONE_COPIES - 1) + 0.5);
-					c++;
-					if (n > n1) break;
-				} else {
-					if (met - missed <= 1.0) break;
-					n = floor(0.5 * (missed + met));
-				}
-				// Copy n by the angle x off psi_c, where the point is a closed form and keeps its digits
-				// however fast the ray winds: where it passes psi_c, in metres of the cylinder from its
-				// start, and the window: dmax, and the slab's and the cylinder's ends
-				float yc = (ZONE_PI2 * n + (psi_c - z.at2.x)) / z.cyl.x;
+			float n0 = ceil((z.at2.x + max(sl.x * z.cyl.x, 0.0) - psi_c - dmax) / ZONE_PI2);
+			float n1 = floor((z.at2.x + min(sl.y, z.m2) * z.cyl.x - psi_c + dmax) / ZONE_PI2);
+			// The first copy the ray goes into. A ray that hardly moves along l has as many to try as
+			// turns, so they are tried in blocks: the middle one of a block against the body and all it
+			// covers moved along by the block's reach. What misses that has none. What meets it is halved,
+			// down to a copy.
+			float block = 1.0;
+			for (int i = 0; i < ZONE_TRIES && n0 <= n1; i++) {
+				float half_ = 0.5 * (block - 1.0);
+				float y1 = ZONE_PI2 / z.cyl.x;     // metres of the cylinder a turn
+				float yc = (ZONE_PI2 * n0 + (psi_c - z.at2.x)) / z.cyl.x + half_ * y1;
 				float lc = z.l2 + z.dl2 * yc;
 				float x0 = -yc * z.cyl.x;
-				float x = max(-dmax, max((sl.x - yc) * z.cyl.x, x0)), xb = min(dmax, (min(sl.y, z.m2) - yc) * z.cyl.x);
+				float x = max(-dmax, max((sl.x - yc - half_ * y1) * z.cyl.x, x0 - half_ * ZONE_PI2));
+				float xb = min(dmax, (min(sl.y, z.m2) - yc + half_ * y1) * z.cyl.x);
 				bool in_ = false;
 				for (int j = 0; j < ZONE_STEPS && x <= xb; j++) {
 #ifdef COUNT_STEPS
 					count_step();
 #endif
 					vec2 sc = geo_sincos(psi_c + x);
-					float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x);
+					float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1);
 					if (step == 0.0) {
-						in_ = j > 0 || !eye || x != x0;
+						in_ = block > 1.0 || j > 0 || !eye || x != x0;
 						break;
 					}
 					x += step;
 				}
-				if (in_) {
-					met = n;
-					y = yc + x / z.cyl.x;
+				if (!in_) {
+					n0 += block;
+					block *= 2.0;
+				} else if (block > 1.0) {
+					block *= 0.5;
 				} else {
-					missed = n;
+					float y = yc + x / z.cyl.x;
+					float len = z.at2.y + y * z.cyl.y;
+					if (len >= h.len) return false;
+					h = ZoneHit(len, 2, y);
+					return true;
 				}
-			}
-			if (met <= n1) {
-				float len = z.at2.y + y * z.cyl.y;
-				if (len >= h.len) return false;
-				h = ZoneHit(len, 2, y);
-				return true;
 			}
 		} else {
 			// straight: from the eye, or out of the zone for good
