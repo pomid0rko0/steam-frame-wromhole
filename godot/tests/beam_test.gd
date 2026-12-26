@@ -11,8 +11,8 @@ extends SceneTree
 ##    A hand that turns slowly takes it along every frame, not in jumps
 ## 2. it ends at the toy it aims at, else at the floor, PULL_RANGE or where rays that leave the hand
 ##    side by side meet again, and up to there it runs to its vanishing point, never back from it.
-##    At the toy it ends where it passes nearest at every frame, also when the hand that locked on it
-##    turns, the toy rolls away or the throat changes under them
+##    At the toy it ends where, seen from the hand, it passes nearest it, at every frame: also when the
+##    hand that locked on it turns, the toy rolls away or the throat changes under them
 ## 3. a ball in universe B before the beam, seen through the throat's end, hides it; the same ball
 ##    beyond the beam does not
 ## 4. so with the field lines, at places round the throat's picture
@@ -25,6 +25,7 @@ const EDGE := 1.6                    # pixels: how far off its place a pixel of 
 const INSIDE := ["", -3.5, 0.0]
 const INSIDE_ASIDE := ["", -4.5, 65.0]    # and turned to where the field lines stand
 const FAR_OFF := Vector3(0.0, 0.2, 3.0)   # the room: the other hand, behind the head and pointing back
+const PAST := 5e-4                   # of the way to the toy (1.4 cm at 27 m): how much nearer it than the beam's end the path may pass
 const ASTRAY := 0.005                # m: how far the beam's points may be off the hand's geodesic
 # [what, the body: "start", or the head's l on the axis and its yaw; the hand off the head (room), where it
 # points (room; "ring": at the ball of Toys.ring_point), how the beam ends]
@@ -407,7 +408,8 @@ func _slow_hand() -> void:
 # 2
 func _still_at_it() -> void:
 	for locked in [false, true]:
-		for what: String in ["the hand turned 3 degrees", "the ball rolled 4 m off", "the throat from 8 to 12 m"]:
+		for what: String in ["the hand turned 1 degree", "the ball rolled 4 m off", "the throat from 8 to 12 m",
+				"the throat from 8 to 80 m"]:
 			_bare()
 			_stand(CASES[0])
 			await _step(2)
@@ -426,39 +428,48 @@ func _still_at_it() -> void:
 				right.set_input(&"grip", 1.0)
 				await _step(1)
 			match what[4]:
-				"h": dir = dir.rotated(Vector3.UP, deg_to_rad(3.0))
+				"h": dir = dir.rotated(Vector3.UP, deg_to_rad(1.0))
 				"b":
 					var p := main.space.point_from_chart(-1.0, main.space.chart_position(ball.l, ball.n) - Vector3(4.0, 0.0, 0.0))
 					ball.l = p[0]
 					ball.n = p[1]
-				"t": main.set_length(12.0)
+				"t": main.set_length(float(what.split(" ")[5]))
 			_pose(right, at, Basis.looking_at(dir))
 			await _step(1)
 			# the very next frame, and as it stays; a hand may also have let it be: then the beam is at none
 			for wait in [0, 2 * Hands.AIM_EVERY]:
 				await _step(wait)
-				var off := 0.0
-				if h.aimed:
-					off = _past(h, dir, h.beam_pts[h.beam_pts.size() - 1], main.space.embed(h.aimed.l, h.aimed.n))
+				var ends := _ends(h, dir) if h.aimed else [0.0, 0.0]
 				U.check("%s: %d frames later the beam ends where it passes nearest the ball%s" % [name, wait + 1,
-						"" if h.aimed else " (the hand is at none)"], off < 0.05, "%.3f m farther from it" % off)
+						"" if h.aimed else " (the hand is at none)"], ends[0] - ends[1] < PAST,
+						"%.4f of the way to it off it, the path %.4f at least" % ends)
 			right.set_input(&"grip", 0.0)
 			main.menu.show_beam(false)
 			main.set_length(Main.LENGTH)
 			await _step(2)
 
 
-## How much farther from the point C the point E is than the geodesic hand h points along (dir in the
-## room) ever comes, down to the floor.
-func _past(h: Hands.Hand, dir: Vector3, E: Vector4, C: Vector4) -> float:
-	var r := main.space.ray(h.ball.l, h.ball.n, WormholeSpace.combine(h.room, dir), Hands.PULL_RANGE)
-	var nearest := INF
-	var pts: Array = r[0]
-	for k in pts.size() - 1:
-		var a: Vector4 = pts[k]
-		var ab: Vector4 = pts[k + 1] - a
-		nearest = minf(nearest, (a + clampf((C - a).dot(ab) / maxf(ab.length_squared(), 1e-12), 0.0, 1.0) * ab - C).length())
-	return (E - C).length() - nearest
+## How far off the toy hand h aims at its beam ends, for the way there: as far off as the hand sees
+## it. And the least of that along the geodesic the hand points along (dir in the room): its points
+## every centimetre, the beam's end taken for the nearest of them.
+func _ends(h: Hands.Hand, dir: Vector3) -> Array:
+	var C := main.space.embed(h.aimed.l, h.aimed.n)
+	var E: Vector4 = h.beam_pts[h.beam_pts.size() - 1]
+	var r := main.space.ray(h.ball.l, h.ball.n, WormholeSpace.combine(h.room, dir), Hands.PULL_RANGE + WormholeSpace.LENGTH_MAX)
+	var here := INF
+	var off := INF
+	var least := INF
+	for k in r[0].size() - 1:
+		var length: float = r[1][k + 1] - r[1][k]
+		for j in range(1, ceili(length / 0.01) + 1):
+			var x := minf(0.01 * j, length)
+			var P: Vector4 = (r[0][k] as Vector4).lerp(r[0][k + 1], x / length)
+			var seen: float = (P - C).length() / (r[1][k] + x)
+			least = minf(least, seen)
+			if (P - E).length() < here:
+				here = (P - E).length()
+				off = seen
+	return [off, least]
 
 
 # ---------------------------------------------------------------- 3, 4
