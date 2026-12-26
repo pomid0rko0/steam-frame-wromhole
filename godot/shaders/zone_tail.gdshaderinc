@@ -342,7 +342,8 @@ struct TailBox {
 	vec4 c;
 	vec4 e;
 	float size;
-	bool deep;       // the normal's slab can cut the cylinder too (a cube of the throat's own size)
+	bool deep;       // the normal's slab cuts the section too: a cube of the throat's own size, or one centred
+	                 // past the cylinder's end, where the normal points along the throat
 };
 
 TailBox tail_box(TailBody q, vec3 u, vec3 w) {
@@ -355,7 +356,7 @@ TailBox tail_box(TailBody q, vec3 u, vec3 w) {
 		s.e[i] = q.E[i].w;
 	}
 	s.size = q.size;
-	s.deep = 2.0 * q.size > g_prof.x;
+	s.deep = 2.0 * q.size > g_prof.x || abs(q.C.w) + q.reach > g_prof.z;
 	return s;
 }
 
