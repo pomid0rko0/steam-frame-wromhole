@@ -7,8 +7,8 @@
 #                                            a commit or branch for CI (--check for one eye)
 #   tools/frame.sh run [--bench [--angles]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
-#                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat)
+#                                            BenchAngles (--angles=3,0 selects forward steps,
+#                                            --angles=crowd a group)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
@@ -238,7 +238,7 @@ case ${1:-} in
 			case ${1:-} in
 				--angles) bench+=("$1"); shift ;;
 				--angles=*)
-					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					[[ $1 =~ ^--angles=[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "expected --angles=3,0 or --angles=crowd" >&2; exit 2; }
 					bench+=("$1")
 					shift
 					;;
