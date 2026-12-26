@@ -260,7 +260,7 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		U.check("... stopped, the menu says so and which rate it goes back to", not b.running and not main.hold and p.open
 				and p.bench_text.begins_with("Замер остановлен") and p.text.contains("переключаю на 120 Гц"), p.bench_text + p.text)
 		U.check("... the picture as chosen", main.foveation.level == p.foveation and p.eye_share == p.render_scale
-				and is_equal_approx(2.0 * main.space.Lc, p.length) and not b.throat and not b.near)
+				and is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and not b.throat and not b.near)
 		stopped = 1
 		return
 	stopped += 1
