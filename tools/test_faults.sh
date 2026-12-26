@@ -10,12 +10,12 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
-# Others use a PC's /tmp at the same time, so there take a private one, empty but for the X servers'
-# folder. CI's container has its own and may not mount.
+# Others use a PC's /tmp at the same time, so there take a private one. CI's container has its own
+# and may not mount.
 private=(unshare --map-current-user --keep-caps --mount)
 if [ -z "${PRIVATE_TMP:-}" ] && "${private[@]}" mount -t tmpfs tmpfs /tmp 2>/dev/null; then
 	PRIVATE_TMP=1 exec "${private[@]}" sh -c \
-		'mount -t tmpfs -o mode=1777 tmpfs /tmp && mkdir -m 1777 /tmp/.X11-unix && exec "$@"' sh "$0"
+		'mount -t tmpfs -o mode=1777 tmpfs /tmp && exec "$@"' sh "$0"
 fi
 test_tmp || exit 2
 copy=$TEST_TMP/copy
@@ -33,10 +33,12 @@ check() {   # name, condition (bash)
 	if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; sed 's/^/    /' out; failed=1; fi
 }
 listing() { find /tmp -mindepth 1 2>/dev/null | sort; }
-before=$(listing)
+mkdir -p -m 1777 /tmp/.X11-unix     # where every X server puts its socket: the first makes it for all
+listing > before
 clean() {
-	check "$1 leaves nothing in /tmp, no temporary folder and no process" \
-		'[ "$(listing)" = "$before" ] && [ -z "$(ls -d .wt/.out/tmp.* 2>/dev/null)" ] && [ -z "$(running)" ]'
+	{ listing | comm -13 before -; ls -d .wt/.out/tmp.* 2>/dev/null; running; } > left
+	sed 's/^/left: /' left >> out
+	check "$1 leaves nothing in /tmp, no temporary folder and no process" '[ ! -s left ]'
 }
 running() {   # what the copy's runs started, also services started for them: each has their TMPDIR
 	grep -lsF "TMPDIR=$copy/" /proc/[0-9]*/environ
