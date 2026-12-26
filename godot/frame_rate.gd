@@ -7,6 +7,9 @@ extends Node
 ## SteamVR on Frame can accept XR_FB_display_refresh_rate yet ignore the request
 ## (ValveSoftware/SteamVR-for-Linux#1020). Prefer the per-app setting when available
 ## and check the measured rate because a change may take effect only at the next launch.
+## That setting also outlives the app. The speed check only borrows the rate (borrow), and what
+## to go back to is on disk before SteamVR hears of the other one: a check cut short, however the
+## app ended, is made good by the next start (find_app_setting).
 ## A missed frame can leave SteamVR filling alternate refreshes on the same GPU,
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
@@ -72,6 +75,8 @@ var writing: bool:
 	get: return _write_job != null
 var desired := 0.0              # the rate last chosen; written after the one being written, if it differs
 var requested := 0.0            # a rate the display has not followed yet
+var lent := false               # the speed check has the display at a rate of its own (borrow)
+var own := 0.0                  # the rate this app's setting has to go back to; 0: it is there already
 var request_from := 0.0
 var request_age := 0.0
 var trace := FrameTrace.new()
@@ -140,10 +145,30 @@ func find_app_setting() -> void:
 		stored_at_start = stored
 	print("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
 			% [app_id, FileAccess.file_exists(vrcmd), steam_key, SETTING, stored])
+	if steam_key != "":
+		_make_good()
+
+
+## Put back the rate a speed check cut short had borrowed from. SteamVR's file may lag behind its
+## memory, so what the file held before the check and the check's own rates all mean the check's is
+## still set. Any other value was chosen in SteamVR since: that one stays.
+func _make_good() -> void:
+	var kept := Menu.kept_rate(steam_key)
+	if kept.is_empty():
+		return
+	own = kept[0]
+	if [0.0, own, kept[1], Bench.RATE, Bench.TOUR_RATE].any(func(r: float) -> bool: return absf(r - stored) < 0.5):
+		print("refresh: the last speed check was cut short, putting %.0f back" % own)
+		give_back()
+	else:
+		print("refresh: the last speed check was cut short, %.0f chosen in SteamVR since" % stored)
+		_keep_own(0.0)
 
 
 func _exit_tree() -> void:
 	trace.flush()
+	if lent:
+		give_back()         # quitting in the middle of a speed check
 	# The benchmark can restore the rate and quit in the same frame. Finish the
 	# in-flight write and any newer choice without waiting for another frame.
 	while writing:
@@ -203,9 +228,43 @@ func _process(delta: float) -> void:
 		now = Second.new()
 
 
+## The wearer's choice, kept by SteamVR.
 func choose(r: float) -> void:
 	if xr == null:
 		return
+	if own > 0.0:
+		_keep_own(r)        # also if this write fails: the older choice must not come back
+	_ask(r)
+
+
+## Another rate for a while, the speed check's, until give_back or the app's end.
+func borrow(r: float) -> void:
+	if xr == null:
+		return
+	if own <= 0.0:
+		# a choice still on its way to SteamVR counts; no rate is measured yet right after the start
+		_keep_own(chosen() if chosen() > 0.0 else xr.display_refresh_rate)
+	lent = true
+	_ask(r)
+
+
+func give_back() -> void:
+	lent = false
+	if own <= 0.0:
+		return
+	_ask(own)
+	if steam_key == "":
+		own = 0.0           # the runtime forgets the request with the app: nothing to wait for
+
+
+## In the settings file from before SteamVR is asked for another rate till it has taken this one back.
+func _keep_own(r: float) -> void:
+	own = r
+	if steam_key != "":
+		Menu.keep_rate(steam_key, [r, _stored_rate()] if r > 0.0 else [])
+
+
+func _ask(r: float) -> void:
 	note = ""
 	desired = r
 	requested = r
@@ -273,6 +332,8 @@ func _finish_write() -> void:
 	print("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
 	if job.code == 0:
 		stored = job.hz
+		if own > 0.0 and not lent and absf(own - job.hz) < 0.5:
+			_keep_own(0.0)
 	if absf(desired - job.hz) > 0.5:
 		_write()            # chosen again meanwhile
 	elif job.code != 0:

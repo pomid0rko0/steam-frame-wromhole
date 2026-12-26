@@ -10,7 +10,7 @@ extends Node
 ## and inflate the GPU cost of the following variant too.
 
 const RateMeter := preload("res://rate_meter.gd")
-const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset
+const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset (_ready)
 # Where a pose is (_put): START, standing at main.START_POS facing the wormhole; Vector3(x, y, side),
 # standing on universe side's floor at chart (x, y), facing the point under the throat's centre;
 # a float, the head at that l on the axis through the throat's centre (main.place_on_axis: flying,
@@ -100,6 +100,7 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
+var asked: Variant = null       # what ASKED said, till the headset shows the app (start_if_asked)
 var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
 var _next := ""                 # the phase after a rate request
@@ -154,16 +155,19 @@ var tour_t := 0.0               # s since the tour began counting (the "tf" line
 var pose: Array = [START, 0.0, 0.0, 0.0]     # the tour's pose now: where, degrees right, up, roll
 var saved_pose: Array
 var saved_toys: Array = []      # the toys before (start): their balls, cubes, throw's and drop's delays
-var saved_rate := 0.0           # the rate to go back to
 var preparing := 0              # variants left to run untimed before the first segment
 var verdict := ""               # the comparison's line
 
 
+## Take the request with this start, whatever becomes of it: left there, a start that ended before the
+## headset showed it would have the next one, the wearer's, time itself and quit.
 ## Before the menu sets the level and builds the compute programs. Only an explicit request
 ## on startup gets the instrumented ones, and that run quits when it finishes.
 func _ready() -> void:
-	if FileAccess.file_exists(ASKED) and FileAccess.get_file_as_string(ASKED) == "--copies":
-		main.foveation.count_copies = true
+	if FileAccess.file_exists(ASKED):
+		asked = FileAccess.get_file_as_string(ASKED)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
+		main.foveation.count_copies = asked == "--copies"
 
 
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
@@ -316,16 +320,12 @@ func _st(at0: Variant, at1: Variant, y0: float, y1: float, p: float, secs: float
 	return st
 
 
-## The check if ASKED asks for it (the file taken away), the app quitting after it.
+## The check if this start was asked for it, once, the app quitting after it.
 func start_if_asked() -> void:
-	if running or not FileAccess.file_exists(ASKED):
+	if running or asked == null:
 		return
-	var mode := FileAccess.get_file_as_string(ASKED)
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
-	if (mode == "--copies") != main.foveation.count_copies:
-		push_error("The copy counter has to be requested before startup.")
-		get_tree().quit(1)
-		return
+	var mode: String = asked
+	asked = null
 	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
@@ -359,9 +359,6 @@ func start() -> void:
 	saved_gravity = main.renderer.gravity_view
 	main.hold = true
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
-	# A menu choice may still be on its way to SteamVR when the benchmark starts.
-	var rate: FrameRate = main.rate
-	saved_rate = rate.chosen() if rate.steam_key != "" else rate.rate
 	if angles:
 		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
 		_show("замер углов, глаза закрыты")
@@ -414,7 +411,7 @@ func _rate(hz: float, next: String) -> void:
 	report = BenchReport.new(roundi(hz))
 	phase_t = 0.0
 	if _headset() and roundi(main.rate.rate) != report.requested:
-		main.rate.choose(hz)
+		main.rate.borrow(hz)
 		phase = "rate"
 		_next = next
 	else:
@@ -530,7 +527,7 @@ func _segment() -> void:
 	if phase_t >= warm + time:
 		if gpu_ms.is_empty():
 			print("bench: no matched viewport timings at segment ", step)
-			_finish("Замер прерван · нет данных GPU")
+			_finish("Замер прерван · нет данных GPU", false)
 			return
 		_clock()
 		_end_segment()
@@ -881,7 +878,18 @@ func _ru(at: Variant, yaw: float, pitch: float) -> String:
 	return where + ", взгляд " + dir
 
 
-func _finish(tour_line: String) -> void:
+## From the menu: what is not timed yet stays so, and all goes back as after a whole check.
+## The comparison's result stays if it was through.
+func stop() -> void:
+	if not running:
+		return
+	angles = null
+	steam.stop()
+	_finish("Замер остановлен", false)
+
+
+## whole: ran to its end. tools/frame.sh tells the two apart by the last line.
+func _finish(tour_line: String, whole := true) -> void:
 	running = false
 	counting = false
 	phase = ""
@@ -898,10 +906,8 @@ func _finish(tour_line: String) -> void:
 	main.set_pose(saved_pose)
 	menu.set_render_scale(menu.render_scale)
 	# also when the display never followed: SteamVR's setting for the app may hold TOUR_RATE now
-	if _headset() and saved_rate > 0.0 and (absf(saved_rate - main.rate.rate) > 0.5
-			or absf(saved_rate - main.rate.chosen()) > 0.5):
-		main.rate.choose(saved_rate)
-	print("bench: done")
+	main.rate.give_back()
+	print("bench: done" if whole else "bench: stopped")
 	var parts := []
 	if tour_line != "":
 		parts.append(tour_line)

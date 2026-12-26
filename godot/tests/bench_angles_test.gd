@@ -15,6 +15,7 @@ var seen := 0
 func _initialize() -> void:
 	main = load("res://main.tscn").instantiate() as Main
 	main.xr_name = "none"
+	U.store(ProjectSettings.globalize_path(Bench.ASKED), "--angles")
 	root.add_child(main)
 
 
@@ -100,9 +101,6 @@ func _process(_delta: float) -> bool:
 		old_balls = main.toys.world.balls.duplicate()
 		b.warm = 0.0
 		b.time = 0.0
-		var request := FileAccess.open(Bench.ASKED, FileAccess.WRITE)
-		request.store_string("--angles")
-		request.close()
 		b.start_if_asked()
 		U.check("angle mode from the file", b.running and b.quit_after and b.angles != null and not FileAccess.file_exists(Bench.ASKED))
 		U.check("timing without copy counters", not main.foveation.count_copies)

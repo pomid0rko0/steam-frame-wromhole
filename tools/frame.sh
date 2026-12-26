@@ -44,7 +44,7 @@ if [ "${1:-}" = --here ]; then
 	vrcmd() { env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "$@"; }
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
-		running && [ "$(grep -E '^bench: (start|done)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
+		running && [ "$(grep -E '^bench: (start|done|stopped)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
 			&& echo "a speed check runs in the app now: not touching it (tools/frame.sh stop ends it)"
 	}
 	awake() {   # on: the headset draws unworn; off: SteamVR's defaults

@@ -63,6 +63,12 @@ func finish() -> bool:
 	return not _client.is_empty()
 
 
+## Cut short: the pipes close, and the reader ends with its input.
+func stop() -> void:
+	if not _client.is_empty():
+		_close("the tour was stopped")
+
+
 func _send() -> void:
 	var pipe: FileAccess = _client.stdio
 	if not OS.is_process_running(_client.pid):

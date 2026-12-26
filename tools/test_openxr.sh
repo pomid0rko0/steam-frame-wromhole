@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # main through the real OpenXR path, no headset: Monado's simulated headset with its null
 # compositor (its one rate, which tests/openxr_smoke.gd checks, and its eye size, which it takes as
-# the full one: Ubuntu's Monado and nixpkgs' differ in it), then that test.
+# the full one: Ubuntu's Monado and nixpkgs' differ in it), then that test, and tests/openxr_cut.gd:
+# the app killed in the middle of a speed check and started again.
 #   tools/test_openxr.sh            (GODOT=path/to/godot to override the binary)
 # Monado's socket goes into XDG_RUNTIME_DIR, here a directory of this run's own (also its logs:
 # their end is printed if Monado does not start, their path if the test fails): any Godot that
 # finds the socket takes Monado as its headset, so other runs' Godots must not find it; its Godot's
 # user data is there too. Run it alone to keep timing measurements comparable. The indicator
 # is checked against the observed counts, known windows and deliberately delayed frames.
-# Exit status 0 only if the smoke test reaches its verdict with no failed check, prints no error line
-# and exits by itself (run_godot.py).
+# Exit status 0 only if each reaches its verdict with no failed check, prints no error line and exits
+# by itself (run_godot.py), or, where it is to be killed, dies of just that with none of either before.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
@@ -31,12 +32,28 @@ for i in $(seq 40); do [ -S "$run/monado_comp_ipc" ] && break; sleep 0.5; done
 [ -S "$run/monado_comp_ipc" ] || { echo "monado-service did not start:"; tail -5 "$run/monado-service.log"; exit 2; }
 sleep 2
 
+failed=0
+# judge NAME CODE: what its Godot logged, and why it failed if it did
+judge() {
+	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|dying|PASS |FAIL )" "$run/$1.log"
+	[ "$2" -ne 0 ] || return
+	# also a crash on the way out (main.gd, _ready, says what causes one)
+	echo "Godot exited with $2"
+	godot_report "$run/$1.log"
+	failed=1
+}
 XDG_DATA_HOME=$run/data EXIT_GRACE=0 run_godot_x "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
-code=$?
-grep -E "^(in_xr|runtime|measured|menu|refresh|bench|PASS |FAIL )" "$run/godot.log"
-if [ $code -eq 0 ]; then echo "PASS"; exit 0; fi
-# also a crash on the way out (main.gd, _ready, says what causes one)
-echo "Godot exited with $code"
-godot_report "$run/godot.log"
-echo "FAILED (logs: $run)"
-exit 1
+judge godot $?
+# The app killed in the middle of a speed check at each of its rates, and the start after.
+for hz in 72 144 0; do
+	echo "openxr_cut $hz"
+	XDG_DATA_HOME=$run/cut EXIT_GRACE=0 run_godot_x "$run/cut_$hz.log" 200 --path . -s res://tests/openxr_cut.gd -- $hz
+	code=$?
+	# Dead of its own SIGKILL, as asked, and of nothing else. It has no verdict line of its own then, and
+	# run_godot.py keeps the 137, so its word on error lines is in the log only.
+	if [ $hz != 0 ] && [ $code = 137 ] && grep -qE "^dying at $hz Hz.* FAILURES: 0$" "$run/cut_$hz.log" \
+			&& ! grep -q "^godot_x: " "$run/cut_$hz.log"; then code=0; fi
+	judge "cut_$hz" $code
+done
+if [ $failed -eq 0 ]; then echo "PASS"; else echo "FAILED (logs: $run)"; fi
+exit $failed

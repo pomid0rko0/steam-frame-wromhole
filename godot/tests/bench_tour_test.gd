@@ -26,7 +26,7 @@ class Probe extends Bench:
 	func _show(_text: String) -> void:
 		pass
 
-	func _finish(line: String) -> void:
+	func _finish(line: String, _whole := true) -> void:
 		summary = line
 		running = false
 		counting = false
