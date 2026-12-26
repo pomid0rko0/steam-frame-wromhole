@@ -777,7 +777,7 @@ func frame_timing(display_time: int, period: int, expected_hz: float, submitted:
 
 
 static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.SampleWindow) -> void:
-	Journal.line(line, " ", s.text() if s else "draw=?")
+	Journal.frame(line + " " + (s.text() if s else "draw=?"))
 	if window:
 		window.complete(s.gpu_ms if s and s.rd >= 0 else -1.0)
 

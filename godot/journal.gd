@@ -8,7 +8,14 @@ extends RefCounted
 ## Main runs it. Without Main (tests of single classes) a line is printed at once. Engine errors
 ## still come from the thread they happen on.
 
-static var _lines := []         # [Time.get_ticks_usec() at line(), text]
+## A benchmark's lines about every frame, one file per run, beside the log and not in it. What the
+## app prints does not stay in its log: SteamVR keeps a copy, the Frame's OS puts that into the
+## system journal, and once an hour an OS service (steamos-log-submitter) loads whatever is new
+## there. 460 thousand such lines took all the free memory. The kernel then reclaimed the GPU's
+## buffers too, and a submission waited 10 ms to get them back.
+const FRAMES := "user://logs/frames.log"
+
+static var _lines := []         # [Time.get_ticks_usec() at line(), text, whether it goes to FRAMES]
 static var _mutex := Mutex.new()
 static var _posted := Semaphore.new()
 static var _thread: Thread
@@ -21,7 +28,15 @@ static func line(...parts: Array) -> void:
 	if _thread == null:
 		print(text)
 		return
-	_add([Time.get_ticks_usec(), text])
+	_add([Time.get_ticks_usec(), text, false])
+
+
+## A line about one frame, to FRAMES.
+static func frame(text: String) -> void:
+	if _thread == null:
+		print(text)
+		return
+	_add([Time.get_ticks_usec(), text, true])
 
 
 ## The time of the message a Logger is receiving now: when the game said it, not when it was written.
@@ -31,6 +46,7 @@ static func time_us() -> int:
 
 static func start() -> void:
 	if _thread == null:
+		DirAccess.remove_absolute(FRAMES)     # the last run's
 		_thread = Thread.new()
 		_thread.start(_write)
 
@@ -51,6 +67,7 @@ static func _add(entry: Array) -> void:
 
 
 static func _write() -> void:
+	var frames: FileAccess
 	while true:
 		_posted.wait()
 		_mutex.lock()
@@ -59,4 +76,10 @@ static func _write() -> void:
 		if entry.is_empty():
 			return
 		_at = entry[0]
-		print(entry[1])
+		if not entry[2]:
+			print(entry[1])
+			continue
+		if frames == null:
+			DirAccess.make_dir_recursive_absolute(FRAMES.get_base_dir())
+			frames = FileAccess.open(FRAMES, FileAccess.WRITE)
+		frames.store_line(entry[1])

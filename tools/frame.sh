@@ -175,7 +175,10 @@ EOF
 			;;
 		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
-		cat) cat "$LOGS/godot.log" ;;
+		cat)
+			cat "$LOGS/godot.log"
+			[ ! -f "$LOGS/frames.log" ] || cat "$LOGS/frames.log"     # a line per frame of a speed check (journal.gd)
+			;;
 	esac
 	exit 0
 fi

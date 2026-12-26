@@ -29,11 +29,13 @@ func _initialize() -> void:
 
 	for run in 2:       # the app can start again in the same process (tests)
 		Journal.start()
+		U.check("an earlier run's frames are gone", not FileAccess.file_exists(Journal.FRAMES))
 		var said := []
 		var longest := 0
 		for i in LINES:
 			var t := Time.get_ticks_usec()
 			Journal.line("line ", i, " of ", LINES)
+			Journal.frame("line about frame %d" % i)
 			said.append(Time.get_ticks_usec())
 			longest = maxi(longest, said[-1] - t)
 		U.check("the caller does not wait for the disk", longest < SLOW_MS * 500, "longest %d us" % longest)
@@ -44,8 +46,11 @@ func _initialize() -> void:
 		var late := 0
 		for i in LINES:
 			late = maxi(late, absi(disk.got[i][1] - said[i]))
+		U.check("a line about a frame goes to its own file only", FileAccess.get_file_as_string(Journal.FRAMES)
+				== "".join(range(LINES).map(func(i: int) -> String: return "line about frame %d\n" % i)))
 		U.check("each with the time it was said", late < SLOW_MS * 500, "%d us apart at most" % late)
 		U.check("on a thread of its own", disk.got.all(func(g: Array) -> bool: return g[2] != OS.get_main_thread_id()))
 		disk.got.clear()
 	OS.remove_logger(disk)
+	DirAccess.remove_absolute(Journal.FRAMES)
 	U.finish(self)

@@ -273,7 +273,7 @@ static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool) -> void:
 			mesh += s.zone.get(k, 0.0)
 		zone = s.parts[3]
 		rest = s.parts[4]
-	Journal.line("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d" % [angle, int(timed),
+	Journal.frame("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d" % [angle, int(timed),
 			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd])
 
 
