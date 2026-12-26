@@ -30,6 +30,7 @@ var control: ControlSession
 var controller: Peer
 var job := {}
 var _draw: Frame
+var _record: Callable      # fills _draw once it is submitted
 var _store := false
 var _shot: Peer
 var _width := 0
@@ -56,7 +57,7 @@ func _ready() -> void:
 	var compositor := main.camera.compositor
 	compositor.compositor_effects = compositor.compositor_effects + [eyes]
 	RenderingServer.frame_pre_draw.connect(_before_draw)
-	RenderingServer.frame_post_draw.connect(_drawn)
+	main.submitted.connect(_drawn)
 	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
 
 
@@ -70,7 +71,7 @@ func _exit_tree() -> void:
 	if control:
 		views.release()
 	RenderingServer.frame_pre_draw.disconnect(_before_draw)
-	RenderingServer.frame_post_draw.disconnect(_drawn)
+	main.submitted.disconnect(_drawn)
 	XRServer.remove_interface(views)
 	eyes.release()
 
@@ -134,7 +135,8 @@ func _before_draw() -> void:
 	if _store:
 		var dt: float = job.dt if control else main.get_process_delta_time()
 		var parent := current.number if current and current.recorded.is_empty() else 0
-		_draw = Frame.new(main, last + 1, parent, dt, current.state if current else {})
+		_draw = Frame.new()
+		_record = _draw.record.bind(main, last + 1, parent, dt, current.state if current else {})
 		_draw.activity = "step" if control else ("eyes" if _shot else "live")
 		if control and job.index == 1:
 			_draw.recolor = job.args.get("changes", {}).get("color")
@@ -143,7 +145,8 @@ func _before_draw() -> void:
 			_since_release += 1
 	elif not job.is_empty() or (_shot and _width >= 0):
 		var f: Frame = current if job.is_empty() else job.reference
-		_draw = Frame.new(main, f.number, f.parent, f.dt, f.state)
+		_draw = Frame.new()
+		_record = _draw.record.bind(main, f.number, f.parent, f.dt, f.state)
 		_draw.us = f.us
 		_draw.recorded = f.recorded
 		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
@@ -152,11 +155,15 @@ func _before_draw() -> void:
 		_width = -1
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
-	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, main.camera.near, main.camera.far))
+	var size := main.xr_view.size
+	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, size, main.camera.near, main.camera.far))
 
 
+## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
+## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
 	if _draw:
+		_record.call()
 		_publish(_draw)
 		_draw = null
 	_poll()

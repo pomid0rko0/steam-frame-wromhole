@@ -9,6 +9,7 @@ const Frame := preload("res://scene/frame.gd")
 var xr: XRInterface
 var foveation: Foveation
 var _frame: Frame
+var _size: Vector2i
 var _near: float
 var _far: float
 var _source: Frame
@@ -97,8 +98,9 @@ func _pre_draw_viewport(_target: RID) -> bool:
 	return _frame != null
 
 
-func prepare(frame: Frame, z_near: float, z_far: float) -> void:
+func prepare(frame: Frame, size: Vector2i, z_near: float, z_far: float) -> void:
 	_frame = frame
+	_size = size
 	_near = z_near
 	_far = z_far
 
@@ -107,8 +109,7 @@ func _pre_render() -> void:
 	var source := XRServer.primary_interface
 	if not _frame or not source:
 		return
-	var size: Array = _frame.settings.eye_size
-	var aspect := Vector2(size[0], size[1]).aspect()
+	var aspect := Vector2(_size).aspect()
 	for i in 2:
 		_frame.eyes.append(source.get_transform_for_view(i, XRServer.get_world_origin()))
 		_frame.projections.append(source.get_projection_for_view(i, aspect, _near, _far))

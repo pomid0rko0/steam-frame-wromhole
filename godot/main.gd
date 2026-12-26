@@ -2,6 +2,8 @@ class_name Main
 extends Node3D
 ## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
+signal submitted                # the frame is with the runtime, the scene still as it was drawn
+
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
 # Resetting the menu row restores the cylinder length LENGTH.
 const INPUTS := preload("res://inputs.json")
@@ -85,6 +87,15 @@ var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
+var live := true                # the scene follows the clock, not a control session (scene/control.gd)
+# The toys' physics runs right after a frame is submitted, for the next one (_drawn). SteamVR lets a
+# frame begin about 8 ms before it must be ready, and the GPU can only start once the main thread
+# has recorded it. So everything the main thread does first is taken from the GPU's time, while
+# after submitting it would only sleep until the next frame. No pose is needed for
+# this work. The toys meet the hands where the last frame drew them, as they always did.
+var ahead := -1.0               # s the toys were stepped for the next frame, -1: they were not
+var stepped := -1.0             # the same for the frame being drawn (the scene history)
+var lead := 0.0                 # s the toys are ahead of the simulation (the frames' real lengths differ)
 # the first frames are drawn without foveation and with it (Foveation.set_level), then with the
 # menu's: its pipelines compile while the app starts, not at the first switch in the menu (a stall
 # on the Frame, and SteamVR at half rate after it); Renderer does the same for the gravity views
@@ -197,10 +208,13 @@ func _ready() -> void:
 
 	if monitor:
 		add_child(monitor)
+	RenderingServer.frame_post_draw.connect(_drawn)
 
 
 ## The children have left by now, with their last lines.
 func _exit_tree() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_drawn):
+		RenderingServer.frame_post_draw.disconnect(_drawn)
 	Journal.stop()
 
 
@@ -278,8 +292,11 @@ func advance(delta: float, input: Controls) -> void:
 	input.gravity_view = renderer.gravity_view
 	input.fall = viewer.gravity
 	input.smooth_turn = smooth_turn
-	# Even an empty list may belong to a frame in history.
-	toys.world.events = []
+	stepped = ahead
+	ahead = -1.0
+	if stepped < 0.0:
+		# Even an empty list may belong to a frame in history.
+		toys.world.events = []
 	controls = input
 	var t0 := started_us
 	# Bound stick travel after a long frame, e.g. when returning from the SteamVR dashboard.
@@ -342,7 +359,9 @@ func advance(delta: float, input: Controls) -> void:
 	var active := toys.enabled and not await_pose and not hold
 	var t2 := Time.get_ticks_usec()
 	if active:
-		toys.step(delta, hands.balls())
+		_step_toys(delta)
+	else:
+		lead = 0.0
 	var t3 := Time.get_ticks_usec()
 	var new_ball := in_xr and _pressed("new_ball", controls.right.down.has(&"by_button")) and not menu_active
 	var new_cube := in_xr and _pressed("new_cube", controls.left.down.has(&"ax_button")
@@ -357,6 +376,41 @@ func advance(delta: float, input: Controls) -> void:
 	var stamps := [t0, t1, t2, t3, t4, t5, t6]
 	for i in PARTS.size():
 		parts_ms[i] = (stamps[i + 1] - stamps[i]) / 1000.0
+
+
+## Step the toys for the next frame, which OpenXR paces. The scene history records this one
+## first, and a client may take control there.
+func _drawn() -> void:
+	submitted.emit()
+	if not live or not toys.enabled or await_pose or hold:
+		return
+	var t := Time.get_ticks_usec()
+	var drawn := rate.trace.current
+	var next := drawn.paced_ns / 1e9 if drawn and drawn.paced_ns > 0 else get_process_delta_time()
+	step_ahead(maxf(next - lead, 0.0))
+	if drawn:
+		drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
+
+
+## The toys' next step, before the frame it belongs to (seconds of it). advance settles the rest.
+func step_ahead(seconds: float) -> void:
+	toys.world.events = []
+	ahead = seconds
+	if seconds > 0.0:
+		toys.step(seconds, hands.balls())
+
+
+## What is left of the toys' step in a frame that took delta seconds. A few tenths of a
+## millisecond either way go into the next step ahead. A late frame lasted longer than foreseen,
+## and what it lacks of a physics step or more is made up now.
+func _step_toys(delta: float) -> void:
+	if stepped < 0.0:
+		toys.step(delta, hands.balls())
+		return
+	lead += stepped - delta
+	if lead <= -BallWorld.DT:
+		toys.step(-lead, hands.balls())
+		lead = 0.0
 
 
 func draw_toys() -> void:
