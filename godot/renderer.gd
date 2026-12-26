@@ -574,6 +574,8 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
 	zone_sections.set_bodies(zone_rows, inz)
+	for m in zone_mats:
+		m.set_shader_parameter("rows_now", zone_rows)
 	tail_mat.set_shader_parameter("tail_rows", zone_rows)
 	tail_mat.set_shader_parameter("tail_count", inz)
 	# the zone's bodies' (its balls', then its cubes'); while warming, all

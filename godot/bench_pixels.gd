@@ -19,6 +19,7 @@ extends RefCounted
 ## prove itself on this GPU: see a patch whose colour is not a number, then a picture without its floor (PROOF). Log lines: "pixels: ...", a bad picture as PNG in base64.
 
 const WAYS := ["one pass", "split pass"]    # by PixelWatch.WHOLE, SPLIT
+const GUARDS := [0, 2, 1]       # body.gdshaderinc's guard, by rounds: each scene is flown with every one
 const DT := 1.0 / 72.0          # s of the flight a picture
 const MINUTES := 10.0
 const ROUND := 40.0             # s of the flight
@@ -52,6 +53,7 @@ var _proof := 0                 # PROOF's part, PROOF.size() once flying
 var _frame := 0                 # in this part
 var _waiting := 0
 var _patch: MeshInstance3D
+var lab: PixelLab
 var _pictures := 0
 var _lines := 0
 var _round := -1
@@ -96,6 +98,7 @@ func begin(b: Bench) -> void:
 
 
 func _begin(way: int) -> void:
+	_guard(1)
 	_flight = Flight.new()
 	_flight.way = way
 	for i in PROOF.size():
@@ -120,6 +123,13 @@ func advance() -> bool:
 	watch.step()
 	if _proof < PROOF.size():
 		_prove()
+	elif lab:
+		bodies = {"balls": [], "cubes": []}
+		_bench.main.place_on_axis(6.2)
+		_draw()
+		if lab.step():
+			lab = null
+			_flight.started = Time.get_ticks_msec()
 	elif _waiting > 0:
 		_waiting -= 1
 		if _waiting == 0:
@@ -169,6 +179,7 @@ func _prove() -> void:
 		_land()
 		return
 	_flight.started = Time.get_ticks_msec()
+	lab = PixelLab.new(watch, _bench.main.camera)
 
 
 func _land() -> void:
@@ -197,6 +208,9 @@ func _report(n: PackedInt32Array) -> void:
 		return
 	var bad := [n[PixelWatch.BLACK_L], n[PixelWatch.BLACK_R], n[PixelWatch.UNDRAWN_L], n[PixelWatch.UNDRAWN_R]]
 	var number := n[PixelWatch.ID]
+	if lab:
+		lab.report(n)
+		return
 	if number < 0:
 		if -1 - number == _proof and _frame > SETTLE:
 			for i in 4:
@@ -222,6 +236,10 @@ func _report(n: PackedInt32Array) -> void:
 
 
 func _picture(number: int, pair: Array[Image]) -> void:
+	if number <= -1000:
+		if lab:
+			lab.picture(number, pair)
+		return
 	if number < 0:
 		_flight.proof_pictures[-1 - number] = pair
 		return
@@ -244,22 +262,30 @@ func _draw() -> void:
 	main.renderer.set_head(hp[0], hp[1], hf, head.origin)
 
 
+func _guard(g: int) -> void:
+	for m in _bench.main.renderer.zone_mats:
+		m.set_shader_parameter("guard", g)
+
+
 func _fly(k: int) -> void:
 	var main := _bench.main
 	var t := k * DT
 	var c := int(t / ROUND)
+	var g: int = GUARDS[c % GUARDS.size()]
+	var shown := t - c * ROUND + (c / GUARDS.size()) * ROUND
 	if c != _round:
 		_round = c
-		var way: Array = ROUNDS[c % ROUNDS.size()]
+		var way: Array = ROUNDS[(c / GUARDS.size()) % ROUNDS.size()]
+		_guard(g)
 		main.set_length(way[0])
 		main.set_gravity_view(way[2])
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION if way[1] < 0 else way[1])
-		print("pixels: round %d, %s, foveation %d, gravity view %d; %d pictures, %d watched, %d black, %d undrawn" % [
-				c, main.length_text(), main.foveation.level, way[2], _flight.drawn, _flight.watched, _flight.black_frames, _flight.undrawn_frames])
-	_scene(main, t)
+		print("pixels: round %d, guard %d, %s, foveation %d, gravity view %d; %d pictures, %d watched, %d black, %d undrawn" % [
+				c, g, main.length_text(), main.foveation.level, way[2], _flight.drawn, _flight.watched, _flight.black_frames, _flight.undrawn_frames])
+	_scene(main, shown)
 	_draw()
 	watch.id = k
-	_notes[k] = "round %d, %.2f s, l %.2f m, %.2f m off the axis, in the zone %s" % [c, t, main._head_pose[0],
+	_notes[k] = "round %d guard %d, %.2f s, l %.2f m, %.2f m off the axis, in the zone %s" % [c, g, shown, main._head_pose[0],
 			main.space.r(main._head_pose[0]) * (main._head_pose[1] as Vector3).angle_to(Vector3.RIGHT), main.renderer.zone_count]
 
 

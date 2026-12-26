@@ -85,6 +85,13 @@ uniform sampler2DArray zone_nodes : filter_nearest, repeat_disable;
 // per image, slot and eye: (the body's centre's x, y, z as the pass took it, its mesh if the image is
 // drawn in this eye, else 0)
 uniform sampler2DArray zone_cull : filter_nearest, repeat_disable;
+// issue #77, this branch only. rows_now: the bodies as the CPU has them this frame (ZoneSections' rows).
+// guard 1: as in main. 0: the body where the CPU has it, on whatever nodes its slot holds, unchecked, as the
+// builds that flashed drew it. 2: as 1, and a vertex that reads another frame's bodies or eye draws a
+// black square in the picture's corner at the near plane instead
+uniform vec4 rows_now[4 * 16];
+uniform int guard = 1;
+varying float v_mark;
 // per slot and eye the body's table of the ways from the eye (zone.gdshaderinc, «the paths by a table»)
 uniform sampler2DArray zone_paths : filter_nearest, repeat_disable;
 uniform int zone_row = 0;
@@ -206,7 +213,15 @@ void vertex() {
 	// this frame (a slot not worked out: its nodes are another's, or none): every vertex out of the
 	// picture at the centre, no triangle drawn, no geodesic sought
 	vec4 cull = texelFetch(zone_cull, ivec3(image, slot, int(VIEW_INDEX)), 0);
-	if (cull.w > 0.5 && all(equal(cull.xyz, C.xyz))) {
+	vec4 now = rows_now[4 * slot];
+	bool stale = any(notEqual(cull.xyz, now.xyz)) || any(notEqual(C.xyz, now.xyz));
+#ifndef ZONE_CYLINDER
+	vec4 kept = texelFetch(zone_cull, ivec3(0, row_eye, int(VIEW_INDEX)), 0);
+	stale = stale || abs(kept.x - el) > 1e-3 || distance(kept.yzw, en) > 1e-3;
+#endif
+	v_mark = guard == 2 && stale ? 1.0 : 0.0;
+	if (guard == 0) C = now;
+	if (guard == 0 || (cull.w > 0.5 && all(equal(cull.xyz, C.xyz)))) {
 		// the node's point on the body: (l, alpha) and its half-surface's direction t
 		// (zone_sections.gdshaderinc)
 		ivec2 node = ivec2(round(VERTEX.xy * vec2(zone_columns, zone_round)));
@@ -263,6 +278,7 @@ void vertex() {
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
+	if (v_mark > 0.5) POSITION = vec4(0.3 + 0.05 * VERTEX.xy, 0.9999, 1.0);
 	vec4 q = P - C;
 #ifdef BALL
 	nrm = q;
@@ -463,9 +479,11 @@ void fragment() {
 	// neighbours; by the bits (geo_finite): a compiler may take a comparison as if no number were NaN.
 	// Numbers may come out finite and still be no surface's, by a vertex an absurd way off: a colour
 	// below nought, which shows black too
+	bool mark = geo_finite(v_mark) && v_mark > 0.5;
+	if (mark) col = vec3(0.0);
 	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef CUBE
-	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
+	off = !mark && (off || v_kill > 0.5 || fwidth(v_knot) < 1e-5);
 #endif
 	if (off) discard;
 #endif
