@@ -2,9 +2,17 @@ extends RefCounted
 ## One MCP stdio stream (tools/frame.sh mcp). At most one outstanding call on the stream.
 ## Read and write without blocking the frame, including a client that stops reading in the
 ## middle of a pair of PNGs. Only finished values, never game objects, go to the worker.
+## Someone may be wearing the headset. A long reply is gathered a little between draws.
 
 const VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const LIMIT := 65536
+## Main thread time for a long reply between two draws, plus the piece under way. A frame at
+## 144 Hz has 6900, and the wearer must not see that somebody reads the history.
+const SLICE_US := 200
+## A list stops at this many bytes, so that the model reads all of it. Codex 0.177 lets 48 000
+## through: it cuts out the middle and reports a few tokens lost where half the rows are gone.
+## Claude Code 2.1 allows 25 000 tokens, and history takes one per 1.7 bytes.
+const WHOLE := 36000
 var socket: StreamPeerTCP
 var _in := PackedByteArray()
 var _out := PackedByteArray()
@@ -12,6 +20,8 @@ var _at := 0
 var _task := -1
 var _initialized := false
 var _id: Variant
+var _piece: Callable    # adds one piece to the reply under way, false once it has answered
+var bytes := 0          # of the list in that reply so far
 var last_ms := Time.get_ticks_msec()
 var ended := ""    # why the game took control back from this client
 
@@ -23,6 +33,7 @@ func _init(connection: StreamPeerTCP) -> void:
 
 func close() -> void:
 	socket.disconnect_from_host()
+	_piece = Callable()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -46,6 +57,9 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 			return true
 		_out = PackedByteArray()
 		_at = 0
+	if _piece.is_valid():
+		_advance()
+		return true
 	var n := socket.get_available_bytes()
 	if n > 0:
 		if _in.size() + n > LIMIT:
@@ -105,10 +119,14 @@ func _handle(line: String, build: String, tools: Dictionary, call_tool: Callable
 				_error(-32602, "Unknown tool")
 			else:
 				var args: Variant = p.get("arguments", {})
-				var error := _validate(args, tools[p.name].inputSchema, p.name)
+				var schema: Dictionary = tools[p.name].inputSchema
+				var error := _validate(args, schema, p.name)
 				if error != "":
 					_error(-32602, error)
 					return
+				for key in schema.properties:
+					if schema.properties[key].has("default") and not args.has(key):
+						args[key] = schema.properties[key].default
 				last_ms = Time.get_ticks_msec()
 				call_tool.call(self, p.name, args)
 		_:
@@ -116,7 +134,8 @@ func _handle(line: String, build: String, tools: Dictionary, call_tool: Callable
 
 
 ## The same small JSON Schema vocabulary as tools/list. An extra field is a mistake,
-## especially on a request to change one condition of an experiment.
+## especially on a request to change one condition of an experiment. The model has to be
+## able to correct the call from the message alone.
 static func _validate(v: Variant, schema: Dictionary, path: String) -> String:
 	match schema.type:
 		"object":
@@ -127,26 +146,30 @@ static func _validate(v: Variant, schema: Dictionary, path: String) -> String:
 					return path + " needs " + field
 			for key in v:
 				if not schema.properties.has(key):
-					return path + ": unknown field " + key
+					return "%s: unknown field %s, expected %s" % [path, key, ", ".join(schema.properties.keys())]
 				var error := _validate(v[key], schema.properties[key], path + "." + key)
 				if error != "":
 					return error
 		"array":
 			if not v is Array or v.size() < schema.minItems or v.size() > schema.maxItems:
-				return path + " has the wrong length"
+				return "%s must be a list of %s items" % [path, str(schema.minItems) if schema.minItems == schema.maxItems
+						else "%d to %d" % [schema.minItems, schema.maxItems]]
 			for item in v:
 				var error := _validate(item, schema.items, path + "[]")
 				if error != "":
 					return error
 		"integer", "number":
 			if not (v is float or v is int) or not is_finite(v) or v < schema.minimum or v > schema.maximum or (schema.type == "integer" and v != floorf(v)):
-				return path + " is outside its numeric range"
+				return "%s must be %s from %s to %s" % [path, "an integer" if schema.type == "integer" else "a number",
+						schema.minimum, schema.maximum]
 		"boolean":
 			if not v is bool:
-				return path + " must be boolean"
+				return path + " must be true or false"
 		"string":
-			if not v is String or (schema.has("enum") and not v in schema.enum):
-				return path + " is not an allowed string"
+			if not v is String:
+				return path + " must be a string"
+			if schema.has("enum") and not v in schema.enum:
+				return "%s must be one of %s" % [path, ", ".join(schema.enum)]
 	return ""
 
 
@@ -154,11 +177,29 @@ func fail(message: String) -> void:
 	_result({"isError": true, "content": [{"type": "text", "text": message}]})
 
 
+## Call piece between draws until it returns false. By then it has answered.
+func gather(piece: Callable) -> void:
+	bytes = 0
+	_piece = piece
+
+
+func _advance() -> void:
+	var start := Time.get_ticks_usec()
+	while _piece.call():
+		if Time.get_ticks_usec() - start >= SLICE_US:
+			return
+	_piece = Callable()
+
+
+## Whether the list in this reply has room for the entry.
+func fits(entry: Dictionary) -> bool:
+	bytes += JSON.stringify(entry, "", false).to_utf8_buffer().size() + 1
+	return bytes <= WHOLE
+
+
+## No structuredContent: Codex 0.177 then drops content, the pictures of eyes included.
 func answer(data: Dictionary, pair := []) -> void:
-	var content := [{"type": "text", "text": JSON.stringify(data, "", false)}]
-	for png in pair:
-		content.append({"type": "image", "mimeType": "image/png", "data": png})
-	_result({"content": content, "structuredContent": data})
+	_send({"jsonrpc": "2.0", "id": _id}, data, pair)
 
 
 func _result(value: Dictionary) -> void:
@@ -169,10 +210,15 @@ func _error(code: int, message: String) -> void:
 	_send({"jsonrpc": "2.0", "id": _id, "error": {"code": code, "message": message}})
 
 
-func _send(reply: Dictionary) -> void:
+func _send(reply: Dictionary, data: Variant = null, pair := []) -> void:
 	_id = null
-	_task = WorkerThreadPool.add_task(_encode.bind(reply), false, "scene: MCP response")
+	_task = WorkerThreadPool.add_task(_encode.bind(reply, data, pair), false, "scene: MCP response")
 
 
-func _encode(reply: Dictionary) -> void:
+func _encode(reply: Dictionary, data: Variant, pair: Array) -> void:
+	if data != null:
+		var content := [{"type": "text", "text": JSON.stringify(data, "", false)}]
+		for png in pair:
+			content.append({"type": "image", "mimeType": "image/png", "data": png})
+		reply.result = {"content": content}
 	_out = (JSON.stringify(reply, "", false) + "\n").to_utf8_buffer()

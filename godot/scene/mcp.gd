@@ -13,7 +13,7 @@ const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Log := preload("res://scene/log.gd")
-const CAPACITY := 8192
+const CAPACITY := Tools.HISTORY
 const IDLE_MS := 120000
 var server := TCPServer.new()
 var clients: Array[Peer] = []
@@ -245,15 +245,16 @@ func _state(f: Frame) -> Dictionary:
 
 func _call(c: Peer, tool: String, args: Dictionary) -> void:
 	if tool == "tree":
-		var path: String = args.get("path", ".")
+		var path: String = args.path
 		var n := main.get_node_or_null(NodePath(path)) if not (":" in path or ".." in path or path.begins_with("/")) else null
 		if n and (n == main or main.is_ancestor_of(n)):
-			c.answer(_node(n, int(args.get("depth", 2)), true))
+			var root := {"nodes": []}
+			c.gather(_grow.bind(c, root, [[n, root, int(args.depth)]]))
 		else:
 			c.fail("Unknown path under Main")
 		return
 	if tool == "logs" and not args.has("frame"):
-		c.answer({"lines": logbook.recent(int(args.get("limit", 40)), 0, 0)})
+		_lines(c, args, 0, 0)
 		return
 	if not current or main.bench.running:
 		c.fail("Waiting for a tracked stereo scene or the end of the benchmark")
@@ -266,25 +267,25 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 		"state":
 			c.answer(_state(f))
 		"logs":
-			c.answer({"lines": logbook.recent(int(args.get("limit", 40)), f.us, int(args.get("radius_ms", 1000)) * 1000)})
+			_lines(c, args, f.us, int(args.radius_ms) * 1000)
 		"history":
 			var end := int(args.get("last", last))
-			var first := int(args.get("first", maxi(_first(), end - 299)))
+			var first := int(args.get("first", maxi(_first(), end - Tools.WINDOW + 1)))
 			if not _frame(first) or not _frame(end) or first > end:
 				c.fail("Invalid range in [%d, %d]" % [_first(), last])
 				return
-			var n := mini(int(args.get("samples", 20)), end - first + 1)
-			var rows := []
+			# Hold the frames themselves. The ring may drop the first before the last row is ready.
+			var frames: Array[Frame] = []
+			var n := mini(int(args.samples), end - first + 1)
 			for i in n:
-				var at := end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))
-				rows.append(_frame(at).sample(args.get("object", "")))
-			c.answer({"oldest": _first(), "latest": last, "samples": rows})
+				frames.append(_frame(end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))))
+			c.gather(_sample.bind(c, args, frames, {"oldest": _first(), "latest": last, "next": null, "samples": []}))
 		"eyes":
 			if _shot:
 				c.fail("A stereo capture is already in progress")
 				return
 			_shot = c
-			_width = int(args.get("width", 640))
+			_width = int(args.width)
 			_requested = Time.get_ticks_msec()
 		"take_control":
 			if controller:
@@ -332,7 +333,7 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 			return
 		Frame.configure(main, changes)
 		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1,
-				"end": int(args.get("frames", 1)), "dt": args.get("seconds_per_frame", BallWorld.DT)}
+				"end": int(args.frames), "dt": args.seconds_per_frame}
 		return
 	var first := int(args.first)
 	var end := int(args.get("last", first))
@@ -363,7 +364,54 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
 
 
-func _node(n: Node, depth: int, details: bool) -> Dictionary:
+func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:
+	var f := frames[reply.samples.size()]
+	var row := f.sample(args.get("object", ""), args.timing)
+	if c.fits(row):
+		reply.samples.append(row)
+		if reply.samples.size() < frames.size():
+			return true
+	else:
+		reply.next = f.number
+	c.answer(reply)
+	return false
+
+
+func _lines(c: Peer, args: Dictionary, us: int, radius: int) -> void:
+	c.gather(_line.bind(c, logbook.recent(int(args.limit), us, radius), {"older": false, "lines": []}))
+
+
+## Newest first, so that the older ones are left out.
+func _line(c: Peer, found: Dictionary, reply: Dictionary) -> bool:
+	if found.lines.is_empty():
+		reply.older = found.older
+	elif c.fits(found.lines[-1]):
+		reply.lines.append(found.lines.pop_back())
+		return true
+	else:
+		reply.older = true
+	reply.lines.reverse()
+	c.answer(reply)
+	return false
+
+
+## Add the next node of todo to its parent's list. Between two draws it may have gone.
+func _grow(c: Peer, root: Dictionary, todo: Array) -> bool:
+	if todo.is_empty():
+		c.answer(root.nodes[0])
+		return false
+	var next: Array = todo.pop_front()
+	if is_instance_valid(next[0]):
+		var d := _node(next[0], is_same(next[1], root))
+		next[1].nodes.append(d)
+		if next[2] > 0:
+			d.nodes = []
+			for child in next[0].get_children():
+				todo.append([child, d, next[2] - 1])
+	return true
+
+
+func _node(n: Node, details: bool) -> Dictionary:
 	var d := {"path": str(main.get_path_to(n)), "class": n.get_class(), "children": n.get_child_count()}
 	if n.get_script():
 		d.script = n.get_script().resource_path
@@ -377,8 +425,4 @@ func _node(n: Node, depth: int, details: bool) -> Dictionary:
 					TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME, TYPE_VECTOR2,
 					TYPE_VECTOR3, TYPE_VECTOR2I, TYPE_VECTOR4, TYPE_COLOR]:
 				d.properties[p.name] = str(n.get(p.name)).left(256)
-	if depth > 0:
-		d.nodes = []
-		for child in n.get_children():
-			d.nodes.append(_node(child, depth - 1, false))
 	return d
