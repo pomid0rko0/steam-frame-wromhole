@@ -26,6 +26,7 @@ const FAR := 4000.0                 # m: the far plane (far over near well under
                                     # read it back from the projection); the tail's deeper images: zone_tail
 const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
+const HIDDEN_FPS := 60              # frames a second while the headset shows none of them
 const GAZE_DOT_DIST := 1.5          # m along the gaze: where the gaze dot is drawn
 const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the eyes last looked while they are not tracked (a blink)
 # Reserve a sphere per grip before XR starts. hands.list is still empty then.
@@ -139,6 +140,9 @@ func _ready() -> void:
 			# SteamVR dashboard takes the focus away)
 			oxr.session_visible.connect(_on_session_visible)
 			oxr.session_focussed.connect(_on_session_focussed)
+			oxr.session_synchronized.connect(_on_session_hidden)
+			oxr.session_stopping.connect(_on_session_hidden)
+			_on_session_hidden()
 		await_pose = true
 		# Render XR from a SubViewport. With XR on the root viewport Godot also mirrors the left
 		# eye into the desktop window, and SteamVR may show that window on a virtual screen
@@ -217,6 +221,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_drawn):
 		RenderingServer.frame_post_draw.disconnect(_drawn)
+	Engine.max_fps = 0
 	Journal.stop()
 
 
@@ -604,7 +609,14 @@ func _on_recentered() -> void:
 	recentered = true
 
 
+## The runtime paces the frames it shows. While it shows none, before and after a session or on an
+## unworn headset, nothing else would hold the main loop back: the window no longer does (_draw_window).
+func _on_session_hidden() -> void:
+	Engine.max_fps = HIDDEN_FPS
+
+
 func _on_session_visible() -> void:
+	Engine.max_fps = 0
 	Journal.line("XR session visible (no input focus: dashboard open?)")
 	_draw_window()
 	_log_vis_mask()
