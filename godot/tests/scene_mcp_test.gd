@@ -30,7 +30,10 @@ func _rpc(method: String, params := {}) -> Dictionary:
 	var msg := {"jsonrpc": "2.0", "id": serial, "method": method, "params": params}
 	socket.put_data((JSON.stringify(msg) + "\n").to_utf8_buffer())
 	var bytes := PackedByteArray()
-	for i in 300:
+	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
+	# worker encodes the pictures. The server itself gives up on them after 10 s.
+	var until := Time.get_ticks_msec() + 15000
+	while Time.get_ticks_msec() < until:
 		await process_frame
 		socket.poll()
 		var n := socket.get_available_bytes()
