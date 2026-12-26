@@ -189,7 +189,8 @@ tools/test_stereo.sh    # стерео: каждый глаз против то�
 tools/test_export.sh    # оба пресета Frame, каталог и переподключение MCP, SSH, установка и повторный запуск с имитацией шлема
 tools/test.sh           # тесты в Godot, godot/tests/*_test.gd
 tools/test_openxr.sh    # приложение через OpenXR
-python3 ref/test_gpu.py # геометрия шейдеров против эталона во float64
+python3 ref/test_app.py # таблица лучей, размеры и гравитация, которые игра отдаёт шейдерам, против эталона, 5 с
+python3 ref/test_gpu.py # геометрия шейдеров с этой же таблицей против эталона во float64
 python3 ref/test_diagnostics.py # режимы шейдера, переформатирование и намеренная ошибка в расчёте
 python3 tools/check_docs.py # ссылки между документами и разделы, на которые ссылается код
 tools/adreno_stats.sh   # что делает компилятор шлема из каждого шейдера, с фовеацией и без
@@ -298,7 +299,7 @@ diff до.txt после.txt
 
 | Что ищешь | Где смотреть | Чем проверить |
 |---|---|---|
-| [Ходьба и полёт](#управление) | [Viewer](godot/viewer.gd) задаёт положение ног, головы и осей комнаты. [WormholeSpace](godot/wormhole_space.gd) отвечает за [геометрию пространства](docs/geometry.md#пространство), перенос осей и [гравитацию](docs/gravity.md). | [Контроллеры](godot/tests/walking_xr_test.gd), [полёт](godot/tests/flight_test.gd), [геодезические](godot/tests/geodesic_test.gd), [гравитация](godot/tests/gravity_test.gd) |
+| [Ходьба и полёт](#управление) | [Viewer](godot/viewer.gd) задаёт положение ног, головы и осей комнаты. [WormholeSpace](godot/wormhole_space.gd) отвечает за [геометрию пространства](docs/geometry.md#пространство), перенос осей и [гравитацию](docs/gravity.md). | [Контроллеры](godot/tests/walking_xr_test.gd), [полёт](godot/tests/flight_test.gd), [геодезические](godot/tests/geodesic_test.gd), [гравитация](godot/tests/gravity_test.gd), [числа для шейдеров](ref/test_app.py) |
 | [Предметы и руки](#что-есть) | [scene.json](godot/scene.json) задаёт препятствия. [Toys](godot/toys.gd) расставляет игрушки и запускает демонстрацию. [BallWorld](godot/ball_world.gd) рассчитывает движение и столкновения, [Hands](godot/hands.gd) управляет руками. | [Физика](godot/tests/physics_test.gd), [захват и бросок](godot/tests/grab_test.gd), [притягивание](godot/tests/pull_test.gd) |
 | [Изображение каждого глаза](docs/geometry.md#положение-глаза) | [Renderer](godot/renderer.gd) разделяет тела между прямым изображением, [линзой](godot/shaders/lens.gdshaderinc) и кривой зоной. [geo.gdshaderinc](godot/shaders/geo.gdshaderinc) рассчитывает положение глаза и пути света. | [Стерео](tools/test_stereo.sh), [проверка одним глазом](#проверка-одним-глазом) в [CheckScene](godot/check_scene.gd) |
 | [Предметы в кривой зоне](docs/geometry.md#предметы-в-кривой-зоне) | [ZoneSections](godot/zone_sections.gd) готовит сетки тел и изображения силовых линий. Дальние повторы тел образуют [хвост](godot/shaders/zone_tail.gdshaderinc). [Foveation](godot/foveation.gd) меняет разрешение фона и хвоста по направлению взгляда. | [Шейдеры](ref/test_gpu.py), [контуры](tools/compare/curved.py), [фовеация](tools/compare/fovea.py) |

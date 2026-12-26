@@ -294,6 +294,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
       - run: python3 ref/test_diagnostics.py
       - run: python3 tools/compare/test_repeats.py
