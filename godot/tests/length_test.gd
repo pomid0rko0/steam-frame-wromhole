@@ -2,8 +2,8 @@ extends SceneTree
 ## The throat's length changed at run time (main.set_length, the menu's row «длина горла»), exit
 ## status 1 on any failure:
 ##   godot --path . --resolution 480x270 --fixed-fps 144 -s res://tests/length_test.gd
-## 1. Holding right on the row stretches the throat frame by frame, no frame's scripts taking BUSY ms;
-##    LONG is reached, and holding on, LENGTH_MAX and no more; A gives the video's length back.
+## 1. Holding right on the row stretches the throat frame by frame to LENGTH_MAX and no more; A gives
+##    the video's length back. What a frame of it takes: length_hold_test.gd.
 ## 2. Gravity by the fillet's two solutions summed (WormholeSpace._grav_sum) is the one solved for
 ##    that throat from scratch (a WormholeSpace made with it), f and f' all along l.
 ## 3. Standing, the body stays on the same place of the floor; flying in the cylinder, at the same
@@ -18,14 +18,11 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const LONG := 40.0                        # m: a long throat's cylinder
-const BUSY := 8.0                         # ms: main's scripts in a frame while it stretches, at most (Main.scripts_ms,
-                                          # from the menu's input on: on this machine's CPU, not the headset's)
 
 var main: Main
 var frames := 0
 var stage := 0
 var wait := 0
-var busy := 0.0
 var slid_frames := 0
 var held_seconds := 0.0
 var before := []
@@ -71,7 +68,6 @@ func _process(delta: float) -> bool:
 			_bodies()
 			main.menu.set_open(true)
 			U.check("the menu has the throat's length", main.menu.select("length"), "")
-			busy = 0.0
 			slid_frames = 0
 			held_seconds = 0.0
 			stage = 2
@@ -82,12 +78,10 @@ func _process(delta: float) -> bool:
 			ev.physical_keycode = KEY_RIGHT
 			ev.pressed = true
 			Input.parse_input_event(ev)
-			if slid_frames > 0:
-				busy = U.worst(busy, main.scripts_ms)
 			slid_frames += 1
 			# The same input steps on software and hardware Vulkan (144 Hz above).
-			# Measure real script time, but bound the hold in menu time: even from
-			# zero it takes under 8 s (Menu.LengthRow.slide, Main.live_frame).
+			# Bound the hold in menu time: even from zero it takes under 8 s
+			# (Menu.LengthRow.slide, Main.live_frame).
 			held_seconds += minf(delta, 0.1)
 			# where they are on this frame's throat, as main sends its toys each frame
 			_bodies()
@@ -103,7 +97,6 @@ func _process(delta: float) -> bool:
 			U.check("held right, the throat stretches to its longest and no further",
 					is_equal_approx(2.0 * main.space.Lc, WormholeSpace.LENGTH_MAX),
 					"%.3f m after %d frames" % [2.0 * main.space.Lc, slid_frames])
-			U.check("while it stretches, no frame's scripts take %.0f ms" % BUSY, busy > 0.0 and busy < BUSY, "%.1f ms at most" % busy)
 			U.check("the length is kept", is_equal_approx(Menu.saved_length(0.0), WormholeSpace.LENGTH_MAX),
 					"%.3f m" % Menu.saved_length(0.0))
 			var x1 := main.space.chart_position(main.viewer.l, main.viewer.n)
@@ -123,7 +116,7 @@ func _process(delta: float) -> bool:
 			wait = 2
 		4:
 			# the field lines built off the main thread, then the picture
-			if main.renderer._lines_task >= 0:
+			if main.renderer.lines_stale():
 				return false
 			wait = 12
 			stage = 5
