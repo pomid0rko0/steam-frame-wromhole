@@ -59,6 +59,12 @@ static func check(name: String, ok: bool, detail := "") -> bool:
 	return ok
 
 
+## The larger error of two, for a loop's worst one. NaN counts as the largest and stays: maxf drops it,
+## and a check that the worst is small would pass on a result that is no number.
+static func worst(a: float, b: float) -> float:
+	return a if is_nan(a) or a >= b else b
+
+
 ## The last line and the exit status. A simulated headset and controller trackers are taken down
 ## first: left up at exit, they abort Godot, and the exit status would say nothing.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
@@ -154,13 +160,19 @@ static func check_bindings() -> void:
 			check("%s: %s" % [path.get_file(), action], h == w, "bound to %s, expected %s" % [h, w])
 
 
+## A picture for a comparison to judge. Not written, it could be an older run's.
+static func save(img: Image, path: String) -> void:
+	var error := img.save_png(path)
+	check("saved " + path.get_file(), error == OK, "" if error == OK else error_string(error))
+
+
 ## Both eyes' pictures of the XR view: <prefix>_<mode>_left.png and _right.png.
 static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 	var rid: RID = main.xr_view.get_texture().get_rid()
 	for i in 2:
 		var img: Image = RenderingServer.texture_2d_layer_get(rid, i)
 		img.convert(Image.FORMAT_RGB8)
-		img.save_png(prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
+		save(img, prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
 
 
 ## Godot's own geometry in flat red, drawn over the renderer's (after its opaque pass), for the
