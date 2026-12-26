@@ -144,6 +144,7 @@ func _live_throw() -> void:
 	hmd.size = Vector2i(304, 288)
 	main.menu._set_foveation(2)
 	main.set_length(74.0)
+	main.set_lift(1.0)
 	right.invalidate_pose(&"grip")
 	right.set_input(&"ax_button", true)
 	for i in 6:
@@ -153,12 +154,13 @@ func _live_throw() -> void:
 	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _state("take_control")
-	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
+	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.structuredContent.settings.eye_size
 			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
 	for pair in [warped, plain]:
 		var f: Dictionary = pair.structuredContent
 		var recalled := await _state("replay", {"first": held.frame, "last": f.frame})
 		var shot := await _call("eyes", {"width": 0})
+		U.check("the cut is restored for replay", main.space.lift == f.settings.lift_m)
 		for key in ["head", "gaze", "viewer", "controllers", "objects", "settings", "eyes", "us", "dt"]:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
 		for i in 2:

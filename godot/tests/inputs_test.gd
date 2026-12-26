@@ -14,9 +14,10 @@ func _initialize() -> void:
 			profile == [data.throat_radius_m, data.half_length_m, data.fillet_radius_m, data.lift_m], str(profile))
 	U.check("rolling resistance", BallWorld.ROLLING_RESISTANCE == data.rolling_resistance)
 	var table := sp.sweep_table()
-	var size := Vector2i(int(data.sweep_nb), int(data.sweep_nv))
+	var n := int(table.axes.w)
+	var size := Vector2i(2 * n + 1, n + 1)
 	U.check("sweep texture and shader axes",
-			table.image.get_size() == size and Vector2i(table.axes.z, table.axes.w) == size, str(size))
+			n == ceili(data.sweep_steps * sqrt(sp.Rout / sp.r(0.0))) and table.axes.z == n and table.image.get_size() == size, str(size))
 	var layout: Dictionary = data.layout
 	U.check("exit table", Foveation.XT_N == layout.GEO_XN)
 	U.check("body tables", ZoneSections.PATH_N == Vector2i(layout.ZONE_PL, layout.ZONE_PQ))

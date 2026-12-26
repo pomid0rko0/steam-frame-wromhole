@@ -3,13 +3,13 @@ extends Node3D
 ## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
-# Resetting the menu row restores the cylinder length LENGTH.
+# Resetting a menu row restores the cylinder length LENGTH or the starting height LIFT.
 const INPUTS := preload("res://inputs.json")
 const THROAT_RADIUS: float = INPUTS.data.throat_radius_m
 const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
-const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre. Keep the floor outside the zone.
+const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -139,7 +139,8 @@ func _ready() -> void:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
 	space.set_length(Menu.saved_length(LENGTH))
-	print("throat: ", length_text())
+	space.lift = Menu.saved_lift(space.lift)
+	print("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -491,9 +492,24 @@ func set_length(cylinder: float) -> void:
 		b.l = space.carried_l(b.l, Lc0)
 	for c in toys.world.cubes:
 		c.l = space.carried_l(c.l, Lc0)
+	_space_changed()
+
+
+## Height of the shared centre above the floor, in metres in either world.
+func set_lift(lift: float) -> void:
+	var old := space.lift
+	if old == lift:
+		return
+	space.lift = lift
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
+
+
+func _space_changed() -> void:
 	hands.drop_pulls()
 	hands.forget_motion()
-	renderer.set_length()
+	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
@@ -503,9 +519,9 @@ func set_length(cylinder: float) -> void:
 	_update_chart_map()
 
 
-func length_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h]
+func throat_text() -> String:
+	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -684,8 +700,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	if absf(climb) > STICK_DEAD_ZONE:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
-	if viewer.standing and v.y > 0.0:
-		viewer.take_off()
+	if v.y > 0.0 and viewer.take_off(height):
 		print("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)
