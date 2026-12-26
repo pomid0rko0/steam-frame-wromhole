@@ -6,8 +6,9 @@
 # a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
 # (its check tail) and the rest with the gravity's; five more machines of the stereo test alone, the longest
 # curved places' traces each on one of them (tools/stereo_parts.txt: the shares, PART=n). A branch that
-# differs from main only in Markdown (*.md) and docs/ gets none of them, as no check reads those
-# («Что изменилось», changes); main, a version, a tag and a release always get them all.
+# differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
+# («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
+# links and the sections the code names are checked every time (docs), on a bare machine in seconds.
 # Only publish runs the distributable exports. It keeps all four ZIPs on one runner until both
 # PC builds have run. The intervening jobs upload only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
@@ -62,7 +63,7 @@ jobs:
             echo "since main:"; echo "$files"
             grep -q -v -E '\.md$|^docs/|^$' <<<"$files" || full=false
           fi
-          [ $full = true ] || echo "only Markdown and docs/ differ from main: nothing to build or check" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ $full = true ] || echo "only Markdown and docs/ differ from main: nothing to build or test" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - id: tag
@@ -85,6 +86,16 @@ jobs:
           esac
           echo "${last:-none} → $tag" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  docs:
+    name: Ссылки в документации
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/test_check_docs.py
+      - run: python3 tools/check_docs.py
 
   image:
     name: Образ окружения (amd64)
@@ -293,7 +304,7 @@ jobs:
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
     name: Сборки для шлема и ПК
-    needs: [changes, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
+    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -423,25 +434,27 @@ jobs:
   # skip publish (which requires every test) and the release rehearsal.
   all:
     name: Все проверки
-    needs: [changes, publish, release]
+    needs: [changes, docs, publish, release]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
           CHANGES: ${{ needs.changes.result }}
+          DOCS: ${{ needs.docs.result }}
           FULL: ${{ needs.changes.outputs.full }}
           ATTEMPT: ${{ needs.changes.outputs.attempt }}
           PUBLISH: ${{ needs.publish.result }}
           RELEASE: ${{ needs.release.result }}
         run: |
           [ "$CHANGES" = success ]
+          [ "$DOCS" = success ] || { echo "::error::Ссылки в документации: $DOCS"; exit 1; }
           if [ "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
             echo "::error::Часть проверок осталась от другой попытки. Выбери Re-run all jobs."
             exit 1
           fi
           case "$FULL:$PUBLISH:$RELEASE" in
             true:success:success) echo "every check passed" ;;
-            false:skipped:skipped) echo "nothing to check: only Markdown and docs/ differ from main" ;;
+            false:skipped:skipped) echo "the documents' links are whole, nothing else to check: only Markdown and docs/ differ from main" ;;
             *) echo "full=$FULL publish=$PUBLISH release=$RELEASE"; exit 1 ;;
           esac
