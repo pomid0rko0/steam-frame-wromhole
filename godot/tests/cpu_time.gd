@@ -78,8 +78,8 @@ func _process(_delta: float) -> bool:
 	if times.size() >= SECONDS * RATE:
 		times.sort()
 		var k := times.size()
-		print("%s, a ball in the right hand %s: scripts median %.2f ms, 90%% %.2f ms, largest %.2f ms"
-				% [places[place][0], main.hands.list[1].held != null, times[k / 2], times[k * 9 / 10], times[k - 1]])
+		U.check("%s, a ball in the right hand" % places[place][0], main.hands.list[1].held != null,
+				"scripts median %.2f ms, 90%% %.2f ms, largest %.2f ms" % [times[k / 2], times[k * 9 / 10], times[k - 1]])
 		var each := []
 		for i in Main.PARTS.size():
 			var v: Array[float] = []
