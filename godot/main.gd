@@ -110,11 +110,12 @@ func _ready() -> void:
 		renderer.free()
 		get_tree().quit(1)
 		return
+	Journal.start()
 	xr = XRServer.find_interface(xr_name)
 	var monitor: Node
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
 		monitor = preload("res://scene/mcp.gd").new(self, version)
-	print("build: ", version)
+	Journal.line("build: ", version)
 	var host: Node = self
 	if xr and xr.is_initialized():
 		in_xr = true
@@ -142,7 +143,7 @@ func _ready() -> void:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
 	space.set_length(Menu.saved_length(LENGTH))
-	print("throat: ", length_text())
+	Journal.line("throat: ", length_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -196,6 +197,11 @@ func _ready() -> void:
 
 	if monitor:
 		add_child(monitor)
+
+
+## The children have left by now, with their last lines.
+func _exit_tree() -> void:
+	Journal.stop()
 
 
 ## The controllers, at their aim pose (the buttons and sticks) and at their grip pose (the hands),
@@ -474,7 +480,7 @@ func set_gravity_view(view: int) -> void:
 ## below (a button, not the menu).
 func set_fall(on: bool, say := false) -> void:
 	viewer.gravity = on
-	print("flying, nothing pushed: ", "falls" if on else "hovers")
+	Journal.line("flying, nothing pushed: ", "falls" if on else "hovers")
 	menu.refresh()
 	if say:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
@@ -512,7 +518,7 @@ func length_text() -> String:
 
 func set_smooth_turn(on: bool) -> void:
 	smooth_turn = on
-	print("right stick turns ", "smoothly" if smooth_turn else "in %d-degree snaps" % roundi(rad_to_deg(SNAP_ANGLE)))
+	Journal.line("right stick turns ", "smoothly" if smooth_turn else "in %d-degree snaps" % roundi(rad_to_deg(SNAP_ANGLE)))
 	menu.refresh()
 
 
@@ -543,7 +549,7 @@ func _on_recentered() -> void:
 
 
 func _on_session_visible() -> void:
-	print("XR session visible (no input focus: dashboard open?)")
+	Journal.line("XR session visible (no input focus: dashboard open?)")
 	_draw_window()
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
@@ -557,11 +563,11 @@ func _log_vis_mask() -> void:
 	logged_mask = true
 	var m := vis_mask.get_base()
 	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
-	print("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
+	Journal.line("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
 
 
 func _on_session_focussed() -> void:
-	print("XR session focused: controller input active")
+	Journal.line("XR session focused: controller input active")
 
 
 ## Log the profile actually selected for each hand. A fallback can change which physical
@@ -572,7 +578,7 @@ func _log_profiles() -> void:
 		var profile: String = tracker.profile if tracker else "(no tracker)"
 		if logged_profiles.get(hand.tracker, "") != profile:
 			logged_profiles[hand.tracker] = profile
-			print(hand.tracker, " interaction profile: ", profile)
+			Journal.line(hand.tracker, " interaction profile: ", profile)
 
 
 func _pressed(key: String, down: bool) -> bool:
@@ -669,7 +675,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 		if toys.enabled:
 			hands.empty()
 			toys.spawn()
-			print("toys: back in place", ", throwing again" if toys.demo else "")
+			Journal.line("toys: back in place", ", throwing again" if toys.demo else "")
 	return moved
 
 
@@ -689,7 +695,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	var moved := not viewer.standing
 	if viewer.standing and v.y > 0.0:
 		viewer.take_off()
-		print("flying: off the floor at l %.2f" % viewer.l)
+		Journal.line("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)
 		moved = true
@@ -701,7 +707,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	viewer.keep_head_up(height)
 	if viewer.touch_down():
 		hands.forget_motion()
-		print("flying: landed at l %.2f" % viewer.l)
+		Journal.line("flying: landed at l %.2f" % viewer.l)
 		moved = true
 	return moved
 

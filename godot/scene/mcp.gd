@@ -57,7 +57,7 @@ func _ready() -> void:
 	compositor.compositor_effects = compositor.compositor_effects + [eyes]
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	RenderingServer.frame_post_draw.connect(_drawn)
-	print("Scene MCP: ", build, " on loopback port ", server.get_local_port())
+	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
 
 
 func _exit_tree() -> void:

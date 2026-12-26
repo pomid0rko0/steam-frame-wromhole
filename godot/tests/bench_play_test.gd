@@ -7,6 +7,16 @@ const U := preload("res://tests/util.gd")
 var main: Main
 var hmd
 var seen := {}
+var blocking := Blocking.new()
+
+
+## Every line written by the thread that draws can hold up a frame (Journal).
+class Blocking extends Logger:
+	var lines := []
+
+	func _log_message(message: String, _error: bool) -> void:
+		if OS.get_thread_caller_id() == OS.get_main_thread_id():
+			lines.append(message.strip_edges())
 
 
 func _initialize() -> void:
@@ -23,6 +33,7 @@ func _process(_delta: float) -> bool:
 	if b.tour.is_empty():
 		b.laps = 1
 		b.play = BenchPlay.new(main)
+		OS.add_logger(blocking)
 		b.start()
 		return false
 	if b.phase == "tour" and b.counting:
@@ -41,7 +52,9 @@ func _process(_delta: float) -> bool:
 			seen["held"] = true
 	if b.running:
 		return false
+	OS.remove_logger(blocking)
 	print(JSON.stringify(seen, "  "))
+	U.check("nothing of the game is written to the log from the drawing thread", blocking.lines.is_empty(), str(blocking.lines.slice(0, 5)))
 	for length in ["8 m ", "80 m "]:
 		for what in ["demo_throw", "demo_drop", "throw", "catch", "in the cylinder", "toys in the zone", "world B side",
 				"field lines", "capacity"]:

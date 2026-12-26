@@ -81,7 +81,7 @@ class Sample:
 			report.call(self)
 			report = Callable()
 		elif show:
-			print("refresh: timing ", text())
+			Journal.line("refresh: timing ", text())
 
 
 func begin(sim: int, us: int, script_ms: float, scripts: PackedFloat32Array,
