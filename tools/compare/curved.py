@@ -43,7 +43,8 @@ Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveatio
 floor and what is seen through the lens come from a texture whose texel at r pixels from g spans
 sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within: there MAX_EDGE,
 MAX_OFFSET and the grid's reach are that many times the larger.
-With CURVED_DIFF=1 in the environment it also writes prefix_diff_left.png, _right.png: the picture
+With CURVED_DIFF=1 in the environment it continues after a missing image on the grid to write
+prefix_diff_left.png, _right.png: the picture
 dimmed, the traced bodies' pixels the picture lacks bright, the picture's the trace lacks dark, those
 beyond MAX_EDGE yellow, the grid's lacking rays white."""
 import json, os, sys
@@ -70,18 +71,6 @@ THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of 
 THIN_OVER = 1.1         # a step goes this much past where the gap's line crosses 0 (into the body)
 THIN_GRID = 17          # rays across the reach's disc round a pixel to start Newton's steps from
 THIN_STARTS = 3         # its nearest rays it starts from
-
-pre = sys.argv[1]
-EYES = sys.argv[2:3] or ['left', 'right']
-D = json.load(open(pre + '.json'))
-FOVEA = D.get('fovea') or None
-rho0, h, R = D['profile']
-lift = D['lift']
-Lc = max(h - R, 0.0)
-th0 = float(np.arcsin(max(1.0 - h / R, 0.0)))
-L = Lc + R * (np.pi / 2 - th0)
-Rout = rho0 + R
-W, H = D['size']
 
 
 def theta(al):
@@ -200,13 +189,25 @@ def normal4(C):
     return np.r_[-q[0] * x / rho, -q[1] * sw]
 
 
-BALLS = [(np.array(b['c'], float), b['r']) for b in D['balls']]
-CUBES = []
-for c in D['cubes']:
-    C = np.array(c['c'], float); e1 = unit4(c['e1']); e2 = unit4(c['e2']); N = normal4(C)
-    M = np.array([e1, e2, N])
-    e3 = np.linalg.svd(M)[2][-1]          # orthogonal to the other three
-    CUBES.append((C, np.array([e1, e2, e3, N]), c['half']))
+def load(scene):
+    """One scene per process. repeats.py shares the float64 rays across renderers."""
+    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES
+    D = scene
+    FOVEA = D.get('fovea') or None
+    rho0, h, R = D['profile']
+    lift = D['lift']
+    Lc = max(h - R, 0.0)
+    th0 = float(np.arcsin(max(1.0 - h / R, 0.0)))
+    L = Lc + R * (np.pi / 2 - th0)
+    Rout = rho0 + R
+    W, H = D['size']
+    BALLS = [(np.array(b['c'], float), b['r']) for b in D['balls']]
+    CUBES = []
+    for c in D['cubes']:
+        C = np.array(c['c'], float); e1 = unit4(c['e1']); e2 = unit4(c['e2']); N = normal4(C)
+        M = np.array([e1, e2, N])
+        e3 = np.linalg.svd(M)[2][-1]          # orthogonal to the other three
+        CUBES.append((C, np.array([e1, e2, e3, N]), c['half']))
 
 
 def seg_ball(P0, P1, C, rad):
@@ -311,17 +312,20 @@ def cyl_jump(l, n, vl, v, reach, left):
     return np.maximum(out, 0.0)
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0):
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor (with its l, n and the way), 0 the sky, -1 still going at smax. Only the
     body kinds in bodies are there. With gap a kind (1, 2), also how near each ray's steps come to
-    a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one)."""
+    a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
+    Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps."""
     m = D4.shape[0]
     g = np.full(m, np.inf)
     l = np.full(m, l0); n = np.tile(n0, (m, 1)); vl = D4[:, 0].copy(); v = D4[:, 1:].copy()
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     s = np.zeros(m)
     alive = np.ones(m, bool)
+    if turn is not None:
+        turn.fill(0)
     reach = ([(C, rad) for C, rad in BALLS] if 1 in bodies else []) + ([(C, 2.0 * a) for C, _, a in CUBES] if 2 in bodies else [])
     while alive.any():
         idx = np.nonzero(alive)[0]
@@ -370,6 +374,13 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0):
         what = np.where(uf < best, 3, what); best = np.minimum(best, uf)
         hit = best <= 1
         hi = idx[hit]
+        if turn is not None:
+            # A jump can span thousands of complete turns. Only the short
+            # integration steps outside the cylinder can use the endpoint angle.
+            angle = np.linalg.norm(v[idx], axis=1) * hs / rho0
+            a, b = n[idx[~cyl]], st[1][~cyl]
+            angle[~cyl] = np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), np.sum(a * b, axis=1))
+            turn[idx] += angle * np.minimum(best, 1.0)
         kind[hi] = what[hit]
         f = best[hit]
         hit_l[hi] = l[hi] + f * (st[0][hit] - l[hi])
@@ -419,15 +430,18 @@ def chart_xy(l, n):
     return np.c_[np.where(l < 0, -x[:, 0], x[:, 0]), x[:, 1]]
 
 
-ok = True
-for side_i, eye_name in enumerate(('left', 'right')):
-    if eye_name not in EYES:
-        continue
+def body_masks(img):
+    """Red balls and green cubes, including the dark edges and filtered colours."""
+    red = (img[..., 0] - np.maximum(img[..., 1], img[..., 2])) > 60
+    green = (img[..., 1] - np.maximum(img[..., 0], img[..., 2])) > 60
+    return red, green
+
+
+def check_eye(pre, side_i, eye_name):
     e = D['eyes'][side_i]
     img = np.asarray(Image.open(f'{pre}_app_{eye_name}.png').convert('RGB'), int)
     l0, n0, axes = eye_of(e)
-    red = (img[..., 0] - np.maximum(img[..., 1], img[..., 2])) > 60
-    green = (img[..., 1] - np.maximum(img[..., 0], img[..., 2])) > 60
+    red, green = body_masks(img)
     body = red | green
     # every image: rays on a coarse grid over the whole picture
     gy, gx = np.mgrid[0:H:GRID, 0:W:GRID]
@@ -513,6 +527,13 @@ for side_i, eye_name in enumerate(('left', 'right')):
     li = np.nonzero(lack)[0]
     lack[li] = steady(gx[li].astype(float), gy[li].astype(float), gk[li], True)
     lacking = int(lack.sum())
+    ok = lacking == 0
+    line = f'{eye_name}: eye l {l0:.3f}, {lacking} grid rays meet a body the picture lacks'
+    # Even one missing steady hit fails this eye. With the wrong view, searching
+    # for a subpixel ring at every displaced pixel can exhaust the CI timeout.
+    if not ok and not os.environ.get('CURVED_DIFF'):
+        print(line)
+        return False
     # the bodies: a band round the picture's outlines and the grid's traced bodies, and inside
     seed = body.copy()
     seed[gy[gk == 1], gx[gk == 1]] = True
@@ -525,8 +546,7 @@ for side_i, eye_name in enumerate(('left', 'right')):
     known[ys, xs] = kind >= 0
     ref_red = np.zeros_like(red); ref_green = np.zeros_like(green)
     ref_red[ys, xs] = kind == 1; ref_green[ys, xs] = kind == 2
-    line = f'{eye_name}: eye l {l0:.3f}, {lacking} grid rays meet a body the picture lacks, {int((~known).sum())} rays still going'
-    ok &= lacking == 0
+    line += f', {int((~known).sum())} rays still going'
     far_all = np.zeros_like(red)
     for name, A, Rf, code in (('balls', red, ref_red, 1), ('cubes', green, ref_green, 2)):
         mis = (A ^ Rf) & region & known
@@ -601,4 +621,13 @@ for side_i, eye_name in enumerate(('left', 'right')):
     line += f' | floor: {int(good.sum())} samples, {100 * agree.mean() if agree.size else 0:.2f}% in the right cell'
     ok &= agree.size < FLOOR_MIN or agree.mean() >= AGREE
     print(line)
-print('PASS' if ok else 'FAIL')
+    return ok
+
+
+if __name__ == '__main__':
+    pre = sys.argv[1]
+    with open(pre + '.json') as f:
+        load(json.load(f))
+    eyes = sys.argv[2:3] or ['left', 'right']
+    results = [check_eye(pre, i, name) for i, name in enumerate(('left', 'right')) if name in eyes]
+    print('PASS' if results and all(results) else 'FAIL')
