@@ -41,9 +41,9 @@ branches through their proxy.
 
 Push the result and follow [CI](../../../.github/workflows/ci.yml) for that exact SHA. On
 the PC or Frame use `gh run watch` and `gh run view --log-failed`. In the cloud, subscribe to
-the PR and use the GitHub tools for jobs and logs. Investigate failures and fix them. A
-docs-only branch can pass without running builds or tests. Verify the changed content
-yourself. If CI stalls, continue available checks locally.
+the PR and use the GitHub tools for jobs and logs. Investigate failures and fix them. On a
+docs-only branch CI checks only the links. Verify the changed content yourself. If CI
+stalls, continue available checks locally.
 
 ## Preserve the PR in main
 
