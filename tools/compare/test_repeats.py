@@ -5,9 +5,10 @@ import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
 import curved
-from repeats import choose, timings
+from repeats import choose, measure, timings
 
 
 LIMITS = [20, 1, 8, 40]
@@ -49,6 +50,22 @@ class Repeats(unittest.TestCase):
         data['head']['l'] = 39.99
         data['cubes'][0]['c'][3] = 39.
         self.assertEqual(choose(data, LIMITS), 20)
+
+    def test_occlusion_and_missing_ring_are_separate(self):
+        # A visible edge, a ball behind a cube, a hole in a ring and
+        # a spurious ball on the sky. Only the second is a reversed hit.
+        data = scene()
+        data['size'] = [4, 1]
+        curved.load(data)
+        kind = np.array([2, 2, 1, 0])
+        groups = {'overlap': kind > 0, 'edge': kind == 2, 'background': kind == 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'left.png'
+            img = Image.new('RGB', (4, 1))
+            img.putdata([(0, 100, 0), (255, 0, 0), (80, 80, 80), (255, 0, 0)])
+            img.save(path)
+            wrong = measure(path, np.arange(4), np.zeros(4, int), kind, groups)
+            self.assertEqual(wrong, {'overlap': 2, 'edge': 1, 'background': 1, 'swapped': 1})
 
     def test_changed_fovea_or_duplicate_query(self):
         with tempfile.TemporaryDirectory() as tmp:
