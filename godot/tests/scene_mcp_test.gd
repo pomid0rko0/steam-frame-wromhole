@@ -235,6 +235,36 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
+## The menu slides the throat's height and length while a ball rests where the floor bends and
+## another falls. A simulated episode has to slide them in the same frames.
+func _slide_episode() -> void:
+	main.hands.empty()
+	main.toys.world.reset()
+	var throat := [main.space.lift, 2.0 * main.space.Lc]
+	main.set_lift(1.0)
+	main.place(Vector3(6.0, 0.0, 0.0), Main.START_FORWARD)
+	main.toys.ball_on_floor(1.0, Vector2(3.1, 0.4), 0.2, Color.WHITE)
+	main.toys.drop()
+	for i in 3:
+		await process_frame
+	var first := server.last
+	for i in 12:
+		if i % 3 == 0:
+			main.set_length(2.0 * main.space.Lc + 0.3)
+		else:
+			main.set_lift(main.space.lift + (0.02 if i < 6 else -0.05))
+		await process_frame
+	var last := server.last
+	await _state("take_control")
+	var clip := await _state("save_episode", {"first": first, "last": last})
+	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("the throat slides in a simulated episode as it did live", replayed.difference.is_empty()
+			and is_equal_approx(replayed.settings.lift_m, 0.88), str(replayed.difference).left(200))
+	await _state("release")
+	main.set_lift(throat[0])
+	main.set_length(throat[1])
+
+
 # Start inside a pull. Force a machine which can try only one trajectory
 # per frame while recording, then replay on our ordinary fast machine.
 func _pull_episode() -> void:
@@ -411,5 +441,6 @@ func _run() -> void:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	await _live_throw()
+	await _slide_episode()
 	await _pull_episode()
 	_finish()
