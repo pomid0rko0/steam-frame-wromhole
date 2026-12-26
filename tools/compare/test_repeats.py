@@ -1,8 +1,10 @@
 """Fast checks for the repeat-image experiment, without rendering a frame."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -41,6 +43,25 @@ class Repeats(unittest.TestCase):
             # The two measurements use the same chord fraction for the last
             # step. Only accumulation roundoff should separate them.
             np.testing.assert_allclose(angle, distance * direction[0, 2] / 3, rtol=1e-12)
+
+        # Zoom one pixel onto the same thousandth turn, well inside the
+        # ball even at the four quarter-pixel offsets (less than 0.1 mm).
+        data['cubes'] = []
+        data['size'] = [1, 1]
+        data['head'].update(l=-.03 / 4, n=[1, 0, 0], frame=[[1, 0, 0, 0], [0, 0, 0, 1], [0, 0, -1, 0]])
+        data['eyes'][0].update(origin=[0, 0, 0], basis=np.eye(3),
+                               frustum=[slope - 1e-8, slope + 1e-8, -1e-8, 1e-8])
+        curved.load(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            pre = Path(tmp) / 'ring'
+            img = Path(tmp) / 'ring_app_left.png'
+            Image.new('RGB', (1, 1), 'red').save(img)
+            self.assertTrue(curved.check_eye(pre, 0, 'left'))
+            Image.new('RGB', (1, 1), 'black').save(img)
+            for diff in ('', '1'):
+                with patch.dict(os.environ, CURVED_DIFF=diff):
+                    self.assertFalse(curved.check_eye(pre, 0, 'left'))
+            self.assertTrue((Path(tmp) / 'ring_diff_left.png').is_file())
 
     def test_split(self):
         data = scene()

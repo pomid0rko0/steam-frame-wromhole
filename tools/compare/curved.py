@@ -43,7 +43,8 @@ Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveatio
 floor and what is seen through the lens come from a texture whose texel at r pixels from g spans
 sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within: there MAX_EDGE,
 MAX_OFFSET and the grid's reach are that many times the larger.
-With CURVED_DIFF=1 in the environment it also writes prefix_diff_left.png, _right.png: the picture
+With CURVED_DIFF=1 in the environment it continues after a missing image on the grid to write
+prefix_diff_left.png, _right.png: the picture
 dimmed, the traced bodies' pixels the picture lacks bright, the picture's the trace lacks dark, those
 beyond MAX_EDGE yellow, the grid's lacking rays white."""
 import json, os, sys
@@ -437,7 +438,6 @@ def body_masks(img):
 
 
 def check_eye(pre, side_i, eye_name):
-    ok = True
     e = D['eyes'][side_i]
     img = np.asarray(Image.open(f'{pre}_app_{eye_name}.png').convert('RGB'), int)
     l0, n0, axes = eye_of(e)
@@ -527,6 +527,13 @@ def check_eye(pre, side_i, eye_name):
     li = np.nonzero(lack)[0]
     lack[li] = steady(gx[li].astype(float), gy[li].astype(float), gk[li], True)
     lacking = int(lack.sum())
+    ok = lacking == 0
+    line = f'{eye_name}: eye l {l0:.3f}, {lacking} grid rays meet a body the picture lacks'
+    # Even one missing steady hit fails this eye. With the wrong view, searching
+    # for a subpixel ring at every displaced pixel can exhaust the CI timeout.
+    if not ok and not os.environ.get('CURVED_DIFF'):
+        print(line)
+        return False
     # the bodies: a band round the picture's outlines and the grid's traced bodies, and inside
     seed = body.copy()
     seed[gy[gk == 1], gx[gk == 1]] = True
@@ -539,8 +546,7 @@ def check_eye(pre, side_i, eye_name):
     known[ys, xs] = kind >= 0
     ref_red = np.zeros_like(red); ref_green = np.zeros_like(green)
     ref_red[ys, xs] = kind == 1; ref_green[ys, xs] = kind == 2
-    line = f'{eye_name}: eye l {l0:.3f}, {lacking} grid rays meet a body the picture lacks, {int((~known).sum())} rays still going'
-    ok &= lacking == 0
+    line += f', {int((~known).sum())} rays still going'
     far_all = np.zeros_like(red)
     for name, A, Rf, code in (('balls', red, ref_red, 1), ('cubes', green, ref_green, 2)):
         mis = (A ^ Rf) & region & known
