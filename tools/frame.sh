@@ -50,26 +50,60 @@ if [ "${1:-}" = --here ]; then
 		running && [ "$(grep -E '^bench: (start|done)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
 			&& echo "a speed check runs in the app now: not touching it (tools/frame.sh stop ends it)"
 	}
-	# What SteamVR had before run changed it, as vrcmd prints it: key=value. The file is there only
-	# while something is still to be given back, so also after a power cut.
+	steamvr_runs() { pgrep -x vrserver >/dev/null; }
+	# SteamVR's own settings file, for while it does not run: it reads it on starting. key prints
+	# key=value if it is there (SteamVR leaves out what is as usual), key=value writes it.
+	on_disk() {
+		python3 - "$1" <<'EOF'
+import json, os, sys
+key, _, value = sys.argv[1].partition("=")
+section, name = key.split(".")
+with open(os.path.expanduser("~/.config/openvr/openvrpaths.vrpath")) as f:
+    path = json.load(f)["config"][0] + "/steamvr.vrsettings"
+with open(path) as f:
+    settings = json.load(f)
+if value:
+    settings.setdefault(section, {})[name] = json.loads(value)
+    with open(path + ".new", "w") as f:
+        json.dump(settings, f, indent=3, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+elif name in settings.get(section, {}):
+    v = settings[section][name]
+    print(f"{key}={str(v).lower() if isinstance(v, bool) else format(v, '.6f')}")
+EOF
+	}
+	# What run sets, and what SteamVR has as it comes. As vrcmd prints them.
+	AWAKE="power.pauseCompositorOnStandby=false
+power.turnOffScreensTimeout=3600.000000"
+	USUAL="power.pauseCompositorOnStandby=true
+power.turnOffScreensTimeout=5.000000"
+	# What SteamVR had before run changed it. The file is there only while something is still to be
+	# given back, so also after a power cut.
 	BEFORE=${RECEIPT%/*}/steamvr-before
 	ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
-	# An hour and a second: no choice of the owner's looks like it, so give_back can tell run's
-	# value from one set in SteamVR since.
-	AWAKE="power.pauseCompositorOnStandby=false
-power.turnOffScreensTimeout=3601.000000"
-	setting() {   # key=value: the same key with the value SteamVR has now
-		local type=float said
+	setting() {   # key=value: the same key with the value it has now
+		local key=${1%%=*} type=float said
 		case $1 in *=true|*=false) type=bool ;; esac
-		# Of a key it does not have vrcmd says nothing, with exit status 0.
-		said=$(vrcmd 10 "--settings-$type" "${1%%=*}") && [[ $said == "${1%%=*}="?* ]] \
-			|| { echo "SteamVR does not tell ${1%%=*}" >&2; return 1; }
+		if steamvr_runs; then
+			said=$(vrcmd 10 "--settings-$type" "$key") || said=   # of a key it does not have it says nothing
+		elif said=$(on_disk "$key") && [ -z "$said" ]; then
+			said=$(grep "^$key=" <<<"$USUAL")
+		fi
+		[[ $said == "$key="?* ]] || { echo "SteamVR does not tell $key" >&2; return 1; }
 		echo "$said"
 	}
-	set_to() {   # key=value, then asked back: the exit status does not say that SteamVR took it
-		local type=float value=${1#*=}
-		case $value in true) type=bool value=1 ;; false) type=bool value=0 ;; esac
-		vrcmd 10 "--set-settings-$type" "${1%%=*}" "$value" >/dev/null 2>&1 || true
+	# Then asked back: vrcmd's exit status does not say that SteamVR took it, and a SteamVR that
+	# started while its file was written may have read the old one.
+	set_to() {   # key=value
+		local key=${1%%=*} value=${1#*=} type=float
+		if steamvr_runs; then
+			case $value in true) type=bool value=1 ;; false) type=bool value=0 ;; esac
+			vrcmd 10 "--set-settings-$type" "$key" "$value" >/dev/null 2>&1 || true
+		else
+			on_disk "$1" || true
+		fi
 		[ "$(setting "$1")" = "$1" ] || { echo "SteamVR did not take $1" >&2; return 1; }
 	}
 	nudge() { vrcmd 1 --handlewakeup >/dev/null 2>&1 || true; }   # SteamVR looks at the new timeout
@@ -77,36 +111,56 @@ power.turnOffScreensTimeout=3601.000000"
 	stay_awake() (
 		exec 9>"$BEFORE.lock"
 		flock 9
+		steamvr_runs || { echo "SteamVR does not run" >&2; exit 1; }
 		while read -r ours; do setting "$ours" || exit 1; done <<<"$AWAKE" > "$BEFORE.new"
-		mv -f "$BEFORE.new" "$BEFORE"   # there before the first change
+		sync "$BEFORE.new"   # whole and there before the first change, even if the power goes
+		mv -f "$BEFORE.new" "$BEFORE"
+		sync "${BEFORE%/*}"
 		while read -r ours; do set_to "$ours" || exit 1; done <<<"$AWAKE"
 		nudge
 	)
-	give_back() (   # everything run leaves on the headset. If it left nothing, SteamVR is not touched.
+	give_back() (   # everything run leaves on the headset. If it left nothing, nothing is changed.
 		rm -f "$ASK"   # or the owner's next start would be a speed check
 		exec 9>"$BEFORE.lock"
 		flock 9
-		[ -s "$BEFORE" ] || exit 0
-		while read -r was; do
-			now=$(setting "$was") || exit 1
-			if grep -qxF "$now" <<<"$AWAKE"; then set_to "$was" || exit 1
-			elif [ "$now" != "$was" ]; then echo "$now was set in SteamVR during the run: it stays"; fi
-		done < "$BEFORE"
+		was=$(cat "$BEFORE" 2>/dev/null || true)
+		if [ "$(sed -n 's/=..*//p' <<<"$was")" != "$(cut -d= -f1 <<<"$AWAKE")" ]; then
+			# No whole record. An hour is still a run's: SteamVR's own menu ends at 5 minutes. That run
+			# was an older frame.sh's, which kept no record. What the owner had is not known any more.
+			hour=$(tail -n 1 <<<"$AWAKE")
+			now=$(setting "$hour") || exit 1
+			[ "$now" = "$hour" ] || { rm -f "$BEFORE"; exit 0; }
+			echo "an earlier run was cut and left the headset awake: back to SteamVR's usual settings"
+			was=$USUAL
+		fi
+		while read -r before; do
+			now=$(setting "$before") || exit 1
+			if grep -qxF "$now" <<<"$AWAKE"; then set_to "$before" || exit 1
+			elif [ "$now" != "$before" ]; then echo "$now was set in SteamVR during the run: it stays"; fi
+		done <<<"$was"
 		nudge
 		rm -f "$BEFORE"
 	)
 	# Beside the app, from before the first change. The app can crash or be quit from SteamVR's
 	# panel, the SSH session can break and this script die with it. So a process that only waits for
-	# the app to be gone gives the settings back, and tries again while SteamVR restarts.
+	# the app to be gone gives the settings back.
 	keep_awake() {
 		trap '' HUP   # the terminal frame.sh runs in on the Frame itself closes
-		trap 'give_back; exit' TERM   # the headset shuts down
+		trap shut_down TERM
 		exec 8>"$LOCK"   # opened anew: the launch's own descriptor would share its lock
 		# Under the lock no launch is on its way, so an app that is not there is over.
 		until flock 8 && ! running && give_back; do
 			flock -u 8
 			sleep 2
 		done
+	}
+	# The headset is switched off. This session is told at once, SteamVR takes some 5 s more to close
+	# and writes its file at the end. What it is told meanwhile can be lost, so first let it finish.
+	# But it may be waiting for this session to end, so not for long.
+	shut_down() {
+		for _ in $(seq 15); do steamvr_runs || break; sleep 1; done
+		until give_back; do sleep 1; done
+		exit
 	}
 	stop() {
 		pkill -f "^$EXE" 2>/dev/null || true
@@ -224,7 +278,7 @@ EOF
 			;;
 		stop)
 			stop
-			give_back || { echo "SteamVR's settings are not back yet: tools/frame.sh stop again once it runs" >&2; exit 1; }
+			give_back || { echo "SteamVR's settings are not back yet: tools/frame.sh stop again" >&2; exit 1; }
 			;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
 		cat) cat "$LOGS/godot.log" ;;

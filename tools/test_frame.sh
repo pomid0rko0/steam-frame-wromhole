@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/frame.sh gives the headset back as it took it: however a run ends, SteamVR has the
 # owner's settings again and no speed check is left asked for. Both ends run here for real, over a
-# made-up connection, with a stand-in for SteamVR (fake_vrcmd.sh), Steam and the game. No Godot and
+# made-up connection, with a stand-in for SteamVR (fake_steamvr.sh), Steam and the game. No Godot and
 # no headset. Installing and starting a build that has not passed stereo: test_export.sh.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,6 +15,10 @@ export ASK=$data/bench_at_start LOG=$data/logs/godot.log
 state=$DEVICE/.local/state/wormhole-vr
 # Everything that runs "on the headset" has its home there.
 on_device() { grep -lzxF "HOME=$DEVICE" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3; }
+but_steamvr() {
+	local p
+	for p in $(on_device); do grep -qszxF FAKE_STEAMVR=1 "/proc/$p/environ" || [ ! -e "/proc/$p" ] || echo "$p"; done
+}
 trap 'kill -9 $(on_device) 2>/dev/null || true; rm -rf "$box"' EXIT
 
 mkdir -p "$box"/{bin,tools} "$DEVICE/wormhole-vr" "$state" "$data/logs" "$DEVICE/.local/share/Steam/userdata/1/config"
@@ -23,7 +27,10 @@ cp "$ROOT/tools/repo.sh" "$box/tools/"
 sed 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' "$ROOT/tools/frame.sh" > "$box/tools/frame.sh"
 grep -q 'VRCMD=$DEVICE/vrcmd' "$box/tools/frame.sh"
 chmod +x "$box/tools/frame.sh"
-cp "$ROOT/tools/fake_vrcmd.sh" "$DEVICE/vrcmd"
+cp "$ROOT/tools/fake_steamvr.sh" "$DEVICE/vrcmd"
+config=$DEVICE/.config/openvr/config
+mkdir -p "$config"
+printf '{"config": ["%s", "/elsewhere"], "version": 1}' "$config" > "${config%/*}/openvrpaths.vrpath"
 echo game > "$EXE"
 sha=$(sha256sum "$EXE" | cut -d' ' -f1)
 echo "$sha 1234567 steam_frame $sha local" > "$state/installed"
@@ -67,13 +74,17 @@ EOS
 # The Ubuntu of CI has no procps.
 cat > "$box/bin/pgrep" <<'EOS'
 #!/usr/bin/env bash
-signal=-TERM found=1
-while [[ $1 == -* ]]; do [ "$1" = -f ] || signal=$1; shift; done
+signal=-TERM found=1 name=
+while [[ $1 == -* ]]; do
+	case $1 in -f) ;; -x) name=1 ;; *) signal=$1 ;; esac
+	shift
+done
 for p in /proc/[0-9]*; do
 	mapfile -d '' -t args 2>/dev/null < "$p/cmdline" || continue
-	[[ "${args[*]}" =~ $1 ]] || continue
+	if [ -z "$name" ]; then [[ "${args[*]}" =~ $1 ]] || continue
+	else [ "${args[0]##*/}" = "$1" ] && grep -qzxF "HOME=$DEVICE" "$p/environ" 2>/dev/null || continue; fi
 	found=0
-	[ "${0##*/}" = pgrep ] || kill "$signal" "${p#/proc/}" 2>/dev/null || true
+	if [ "${0##*/}" = pgrep ]; then echo "${p#/proc/}"; else kill "$signal" "${p#/proc/}" 2>/dev/null || true; fi
 done
 exit $found
 EOS
@@ -87,19 +98,52 @@ chmod +x "$box"/bin/*
 export PATH="$box/bin:$PATH"
 cd "$box"
 
+# The owner's settings as vrcmd prints them, and SteamVR's file with them among others.
 owner() { printf '%s\n' "power.pauseCompositorOnStandby=$1" "power.turnOffScreensTimeout=$2" power.other=7.000000; }
-awake=$(owner false 3601.000000)
+awake=$(owner false 3600.000000)
+to_disk() {
+	python3 - "$1" "$config/steamvr.vrsettings" <<'EOP'
+import json, sys
+power = {k.split(".")[1]: json.loads(v) for k, v in (line.split("=") for line in sys.argv[1].split())}
+usual = {"pauseCompositorOnStandby": True, "turnOffScreensTimeout": 5.0}
+power = {k: v for k, v in power.items() if usual.get(k) != v}
+json.dump({"power": power, "steamvr": {"sharpening": True, "installID": "1"}}, open(sys.argv[2], "w"), indent=3)
+EOP
+}
+from_disk() {   # what SteamVR will read when it starts
+	python3 - "$config/steamvr.vrsettings" <<'EOP'
+import json, sys
+d = json.load(open(sys.argv[1]))
+power = {"pauseCompositorOnStandby": True, "turnOffScreensTimeout": 5.0, "other": 0.0, **d.pop("power", {})}
+assert d == {"steamvr": {"sharpening": True, "installID": "1"}}, f"SteamVR's other settings are {d}"
+for k, v in power.items():
+    print(f"power.{k}={str(v).lower() if isinstance(v, bool) else format(v, '.6f')}")
+EOP
+}
+steamvr() {   # start | end (as it does itself) | crash
+	case $1 in
+		start)
+			HOME=$DEVICE FAKE_STEAMVR=1 setsid bash -c 'exec -a vrserver bash "$0" serve' "$ROOT/tools/fake_steamvr.sh" > /dev/null 2>&1 &
+			disown
+			until_true test -e "$DEVICE/steamvr" || fail "SteamVR did not start"
+			;;
+		end) kill -TERM $(pgrep -x vrserver); until_true away || fail "SteamVR did not end" ;;
+		crash) kill -9 $(pgrep -x vrserver); rm -f "$DEVICE/steamvr" "$DEVICE/closing" ;;
+	esac
+}
+away() { ! pgrep -x vrserver > /dev/null; }
 begin() {   # what the case is, the owner's settings. Clears up after a case that failed.
 	name=$1
 	was=$(owner "${@:2}")
 	kill -9 $(on_device) 2>/dev/null || true
-	rm -f "$state"/steamvr* "$ASK"
-	echo "$was" > "$DEVICE/steamvr"
-	rm -f "$DEVICE"/steamvr.* "$LOG"
+	rm -f "$state"/steamvr* "$ASK" "$DEVICE"/steamvr* "$DEVICE/closing" "$LOG" "$box/bin/python3"
+	to_disk "$was"
+	steamvr start
 }
 fail() {
 	echo "FAIL $name: $1"
-	echo "SteamVR has:"; cat "$DEVICE/steamvr" || true
+	echo "SteamVR has:"; cat "$DEVICE/steamvr" 2>/dev/null || echo "(does not run)"
+	echo "its file has:"; from_disk || true
 	echo "what frame.sh set:"; cat "$DEVICE/steamvr.log" 2>/dev/null || true
 	echo "its output:"; cat out 2>/dev/null || true
 	exit 1
@@ -108,17 +152,26 @@ frame() { tools/frame.sh "$@" > out 2>&1; }
 until_true() { local i; for i in $(seq 200); do ! "$@" || return 0; "$REAL_SLEEP" 0.1; done; return 1; }
 game() { pgrep -f "^$EXE"; }
 kept_awake() { [ "$(cat "$DEVICE/steamvr")" = "$awake" ] || fail "the headset would stand by, the game would draw nothing"; }
-as_it_was() { [ "$(cat "$DEVICE/steamvr")" = "$was" ] && [ ! -e "$ASK" ]; }
+as_it_was() {   # in SteamVR if it runs, and in its file, for the next time it starts
+	[ ! -e "$DEVICE/steamvr" ] || [ "$(cat "$DEVICE/steamvr")" = "$was" ] || return 1
+	[ "$(from_disk)" = "$was" ] && [ ! -e "$ASK" ]
+}
 given_back() {   # by the time the command has returned
 	as_it_was || fail "not as it was: $was"
-	! game || fail "the game still runs"
+	! game > /dev/null || fail "the game still runs"
 	until_true nobody || fail "something still runs on the headset"
 	as_it_was || fail "changed again later"
 	echo "PASS $name"
 }
-nobody() { [ -z "$(on_device)" ]; }
+nobody() { [ -z "$(but_steamvr)" ]; }
 later() { until_true as_it_was || fail "not as it was: $was"; given_back; }   # with nobody asking
-untouched() { [ ! -e "$DEVICE/steamvr.log" ] || fail "changed SteamVR"; }
+power_cut() {   # and the headset is on again, SteamVR with what is on the disk
+	kill -9 $(on_device)
+	until_true nobody && until_true away || fail "could not stop everything"
+	rm -f "$DEVICE/steamvr"
+	steamvr start
+}
+untouched() { [ ! -e "$DEVICE/steamvr.log" ] && [ "$(stat -c %i "$config/steamvr.vrsettings")" = "$1" ] || fail "changed SteamVR"; }
 put() {
 	echo game > "$DEVICE/.wormhole-put.test.arm64"
 	HOME=$DEVICE bash tools/frame.sh --here put .wormhole-put.test.arm64 "$sha" 1234567 steam_frame "$sha" local > out 2>&1
@@ -134,15 +187,18 @@ failed=0
 	given_back
 ) || failed=1
 (
-	begin "settings that already keep it awake" false 7200.000000
+	begin "settings of the owner's that let it draw for a while" false 300.000000
+	frame stop || fail "stop failed"
+	[ ! -e "$DEVICE/steamvr.log" ] || fail "changed SteamVR"
 	frame run || fail "did not start"
+	kept_awake
 	frame stop || fail "stop failed"
 	given_back
 ) || failed=1
 (
 	begin "a speed check to its end" true 0.500000
 	frame run --bench || fail "the speed check failed"
-	grep -q "^power.turnOffScreensTimeout=3601" "$DEVICE/steamvr.log" || fail "it never kept the headset awake"
+	grep -q "^power.turnOffScreensTimeout=3600" "$DEVICE/steamvr.log" || fail "it never kept the headset awake"
 	given_back
 ) || failed=1
 (
@@ -157,21 +213,32 @@ failed=0
 ) || failed=1
 (
 	begin "put with nothing started" true 60.000000
+	file=$(stat -c %i "$config/steamvr.vrsettings")
 	put || fail "put failed"
-	untouched
+	untouched "$file"
 	given_back
 ) || failed=1
 (
 	begin "stop with nothing started" true 60.000000
+	file=$(stat -c %i "$config/steamvr.vrsettings")
 	frame stop || fail "stop failed"
-	untouched
+	untouched "$file"
 	given_back
 ) || failed=1
 (
 	begin "stop with nothing started and no SteamVR" true 60.000000
-	mv "$DEVICE/steamvr" "$DEVICE/off"
+	steamvr end
+	file=$(stat -c %i "$config/steamvr.vrsettings")
 	frame stop || fail "stop failed"
-	mv "$DEVICE/off" "$DEVICE/steamvr"
+	untouched "$file"
+	given_back
+) || failed=1
+(
+	begin "run without SteamVR" true 60.000000
+	steamvr end
+	if frame run; then fail "said the headset would stay awake"; fi
+	grep -q "SteamVR does not run" out || fail "failed for another reason"
+	[ ! -e "$LOG" ] || fail "started the game all the same"
 	given_back
 ) || failed=1
 (
@@ -224,7 +291,7 @@ failed=0
 (
 	begin "the connection breaks in a speed check" true 60.000000
 	if LINK=cut frame run --bench; then fail "lost the connection and did not say so"; fi
-	game || fail "the game ended with the connection"
+	game > /dev/null || fail "the game ended with the connection"
 	kept_awake
 	later
 ) || failed=1
@@ -241,14 +308,57 @@ failed=0
 	given_back
 ) || failed=1
 (
-	begin "SteamVR crashes and starts again" true 60.000000
+	begin "SteamVR crashes, then stop, then it starts again" true 60.000000
 	frame run || fail "did not start"
-	mv "$DEVICE/steamvr" "$DEVICE/off"
-	if frame stop; then fail "SteamVR was away, stop said it was done"; fi
+	steamvr crash
+	frame stop || fail "stop failed"
+	as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
+(
+	begin "SteamVR crashes with the game and starts again" true 60.000000
+	frame run || fail "did not start"
+	steamvr crash
+	pkill -9 -f "^$EXE"
+	until_true as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
+(
+	begin "SteamVR starts just as its file is written" true 60.000000
+	frame run || fail "did not start"
+	steamvr crash
+	cat > bin/python3 <<EOP
+#!/usr/bin/env bash
+case "\$*" in
+	*=*)   # frame.sh writes: SteamVR has read the old file a moment before
+		rm "$box/bin/python3"
+		HOME=$DEVICE FAKE_STEAMVR=1 setsid bash -c 'exec -a vrserver bash "\$0" serve' "$ROOT/tools/fake_steamvr.sh" > /dev/null 2>&1 < /dev/null 8>&- 9>&- &   # not frame.sh's child in earnest
+		until [ -e "$DEVICE/steamvr" ]; do $REAL_SLEEP 0.05; done
+		;;
+esac
+exec $(command -v python3) "\$@"
+EOP
+	chmod +x bin/python3
+	frame stop || true   # may have to leave it to what waits in the background
+	[ ! -e bin/python3 ] || fail "its file was not written"
+	until_true as_it_was || fail "not as it was: $was"
+	given_back
+) || failed=1
+(
+	begin "stop while SteamVR closes" true 60.000000
+	steamvr end
+	export CLOSING=40
+	steamvr start
+	frame run || fail "did not start"
+	kill -TERM $(pgrep -x vrserver)
+	until_true test -e "$DEVICE/closing" || fail "SteamVR does not close"
+	if frame stop; then fail "SteamVR answered nobody, stop said it was done"; fi
 	grep -q "settings are not back yet" out || fail "failed for another reason"
-	"$REAL_SLEEP" 1
-	mv "$DEVICE/off" "$DEVICE/steamvr"   # with what run had set: SteamVR writes that to disk
-	later
+	until_true as_it_was || fail "not as it was: $was"   # with nobody asking again
+	steamvr start
+	given_back
 ) || failed=1
 (
 	begin "SteamVR takes no changes" true 60.000000
@@ -260,16 +370,16 @@ failed=0
 ) || failed=1
 (
 	begin "SteamVR does not know a setting" true 60.000000
-	echo "$was" | grep -v turnOffScreens > "$DEVICE/steamvr"
-	was=$(cat "$DEVICE/steamvr")
+	sed -i /turnOffScreens/d "$DEVICE/steamvr"
 	if frame run; then fail "said the headset would stay awake"; fi
 	[ ! -e "$LOG" ] || fail "started the game all the same"
-	given_back
+	[ ! -e "$DEVICE/steamvr.log" ] || fail "changed SteamVR"
+	echo "PASS $name"
 ) || failed=1
 (
 	begin "the owner sets another time during the run" true 60.000000
 	frame run || fail "did not start"
-	sed -i 's/^power.turnOffScreensTimeout=.*/power.turnOffScreensTimeout=300.000000/' "$DEVICE/steamvr"
+	"$DEVICE/vrcmd" --set-settings-float power.turnOffScreensTimeout 300
 	frame stop || fail "stop failed"
 	was=$(owner true 300.000000)
 	given_back
@@ -277,23 +387,45 @@ failed=0
 (
 	begin "the terminal on the headset closes, then the game crashes" true 60.000000
 	frame run || fail "did not start"
-	kill -HUP $(on_device | grep -vxF "$(game)") 2>/dev/null || true
+	kill -HUP $(but_steamvr | grep -vxF "$(game)") 2>/dev/null || true
 	"$REAL_SLEEP" 0.5
 	pkill -9 -f "^$EXE"
 	later
 ) || failed=1
+for closing in 5 40; do   # within what frame.sh waits for it, and longer
+	(
+		begin "the headset is shut down, SteamVR closes for $closing s" true 60.000000
+		steamvr end
+		export CLOSING=$closing
+		steamvr start
+		frame run || fail "did not start"
+		kill -TERM $(on_device) 2>/dev/null || true
+		until_true away || fail "SteamVR did not end"
+		until_true as_it_was || fail "not as it was: $was"
+		steamvr start
+		given_back
+	) || failed=1
+done
 (
-	begin "the headset is shut down" true 60.000000
+	begin "the headset is shut down, SteamVR is gone first" true 60.000000
 	frame run || fail "did not start"
+	steamvr end
 	kill -TERM $(on_device) 2>/dev/null || true
+	until_true as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
+(
+	begin "the headset is shut down, SteamVR waits for this session" true 60.000000
+	frame run || fail "did not start"
+	kill -TERM $(but_steamvr) 2>/dev/null || true
 	later
 ) || failed=1
 for command in "frame stop" put; do
 	(
 		begin "the power goes, then ${command#frame }" true 60.000000
 		frame run || fail "did not start"
-		kill -9 $(on_device)
-		until_true nobody || fail "could not stop everything"
+		power_cut
 		kept_awake
 		echo --angles > "$ASK"
 		$command || fail "$command failed"
@@ -303,12 +435,34 @@ done
 (
 	begin "the power goes, then run and stop" true 60.000000
 	frame run || fail "did not start"
-	kill -9 $(on_device)
-	until_true nobody || fail "could not stop everything"
+	power_cut
 	frame run || fail "did not start"
 	kept_awake
 	frame stop || fail "stop failed"
 	given_back
 ) || failed=1
+for record in "" "power.pauseCompositorOnStandby=true" $'power.pauseCompositorOnStandby=true\npower.turnOffScreensTimeout='; do
+	(
+		begin "the power goes and takes the record of what was: '${record//$'\n'/ }'" true 60.000000
+		frame run || fail "did not start"
+		power_cut
+		printf %s "$record" > "$state/steamvr-before"
+		frame stop || fail "stop failed"
+		was=$(owner true 5.000000)   # nobody knows about the 60 s any more
+		given_back
+	) || failed=1
+done
+# frame.sh before it kept a record set an hour, and a cut connection could end it half done.
+for left in "false 3600.000000" "true 3600.000000"; do
+	for command in "frame stop" put "frame run"; do
+		(
+			begin "an old frame.sh was cut and left $left, then ${command#frame }" $left
+			$command || fail "$command failed"
+			was=$(owner true 5.000000)
+			[ "$command" != "frame run" ] || frame stop || fail "stop failed"
+			given_back
+		) || failed=1
+	done
+done
 if [ $failed = 0 ]; then echo "ALL PASS"; else echo FAILED; fi
 exit $failed

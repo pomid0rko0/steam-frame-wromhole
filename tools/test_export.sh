@@ -186,10 +186,10 @@ cat > bin/steam <<'EOF'
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
 EOF
-cp "$ROOT/tools/fake_vrcmd.sh" device/vrcmd
+cp "$ROOT/tools/fake_steamvr.sh" device/vrcmd
 printf '%s\n' power.pauseCompositorOnStandby=true power.turnOffScreensTimeout=5.000000 > device/steamvr
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
-printf '#!/usr/bin/env bash\n[ -n "${BUSY:-}" ]\n' > bin/pgrep
+printf '#!/usr/bin/env bash\n[ "$1" = -x ] || [ -n "${BUSY:-}" ]   # SteamVR always runs\n' > bin/pgrep
 printf '#!/usr/bin/env bash\necho gh >> "$CALLS"\nexit 1\n' > bin/gh
 chmod +x bin/* device/vrcmd
 
