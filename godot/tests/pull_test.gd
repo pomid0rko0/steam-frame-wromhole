@@ -31,11 +31,12 @@ extends SceneTree
 ##    world's own physics: each within 10 cm of the hand, in PULL_FLIGHTS flights at most; the ball
 ##    on B's floor at Toys.ring_point is aimed at (no throw along the throat's axis is steady:
 ##    hands.gd's top)
-## 13. a pull broken off before the ball's throw is found and in its flight: the throat's length
-##    changed, the speed check run (it changes the length too), the hand's tracking lost, the ball
+## 13. what may come in between while the ball waits for its throw and while it flies. The throat's
+##    length changed, at once or all along (the menu's stick held), or the speed check run, which
+##    changes it too: the ball comes and is caught all the same. The hand's tracking lost, the ball
 ##    taken by the other hand, everything put back, the oldest toys gone to make room, both hands
-##    pulling one ball. Each time the ball ends free (one in the air falls) or in a hand, and the same
-##    hand can pull it again. MCP's take_control and replay: tests/scene_mcp_test.gd
+##    pulling one ball: it ends free (one in the air falls) or in a hand, and the same hand can pull
+##    it again. MCP's take_control and replay: tests/scene_mcp_test.gd
 ## 14. a hand that took a toy from beside it keeps it when the pulled one arrives: that one bounces
 ##    off and falls; let go of in time, the hand catches the pulled one after all
 ## At every frame of all these a toy marked as a hand's is in that hand or waits for its throw
@@ -52,6 +53,7 @@ const HAND := Vector3(0.2, 1.2, -0.3)    # the room: the right hand that pulls i
 const FALL := 240                        # frames: a ball let go or thrown there has stopped bouncing
 var main: Main
 var hung := ""                           # the first toy no hand answered for (_step)
+var stick := 0                           # the menu's on its row of the throat's length, held (_slowly)
 var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
@@ -156,6 +158,8 @@ func _run() -> void:
 	await _beam()
 	await _far_side()
 	await _length_changed()
+	await _stretching()
+	await _stretching_through()
 	await _speed_check()
 	await _tracking_lost()
 	await _taken_over()
@@ -675,6 +679,10 @@ func _far_side() -> void:
 
 ## Live, but with one flight tried a frame: the ball waits for its throw a few frames on any machine.
 func _slowly(delta: float) -> void:
+	if stick != 0:
+		for row: Menu.Row in main.menu.rows:
+			if row.key == "length":
+				row.slide(stick, delta)        # before the step, as Menu.handle_input does
 	var input := Controls.new()
 	input.read(main)
 	for h: Controls.Hand in input.hands:
@@ -741,23 +749,99 @@ func _check_again(what: String, ball: BallWorld.Ball) -> void:
 	await _step(1)
 
 
+## The pull goes on: the hand, closed all the while, catches the ball.
+func _check_caught(what: String, ball: BallWorld.Ball) -> void:
+	var h := _hand(1)
+	var n := 0
+	while n < 200 and h.held == null and h.pull != null:
+		await _step(1)
+		n += 1
+	U.check(what + ": the ball comes and is caught", h.held == ball and ball.held == &"right_hand",
+			"held by '%s' after %d frames, %.2f m from the hand" % [ball.held, n, _gap(ball)])
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+
+
 # 13
 func _length_changed() -> void:
-	var length := 2.0 * main.space.Lc
-	for flying in [false, true]:
-		var what := "the throat's length changed %s" % _stage(flying)
-		var ball: BallWorld.Ball = await _pulled(flying)
-		main.set_length(length + 2.0)
-		await _check_free(what, ball)
-		await _check_again(what, ball)
-		main.set_length(length)
+	for lengths: Array in [[8.0, 10.0], [8.0, 0.0], [8.0, 80.0], [80.0, 8.0]]:
+		for flying in [false, true]:
+			main.set_length(lengths[0])
+			var ball: BallWorld.Ball = await _pulled(flying)
+			main.set_length(lengths[1])
+			await _check_caught("the throat from %.0f to %.0f m %s" % (lengths + [_stage(flying)]), ball)
+	main.set_length(Main.LENGTH)
+
+
+# 13
+## The stick held from before the hand aims until it has the ball. The search starts over each frame,
+## so with one flight a frame it is PULL_FLIGHTS that ends it.
+func _stretching() -> void:
+	for dir in [1, -1]:
+		main.set_length(20.0)
+		stick = dir
+		var ball: BallWorld.Ball = await _pulled(false)
+		var waited := 0
+		while _hand(1).pull and not _hand(1).pull.flying and waited < 100:
+			await _step(1)
+			waited += 1
+		var what := "the throat %s all along" % ("stretched" if dir > 0 else "shortened")
+		U.check(what + ": the ball waits for its throw no longer than PULL_FLIGHTS", waited <= Hands.PULL_FLIGHTS,
+				"%d frames, a flight each, the throat at %.1f m" % [waited, 2.0 * main.space.Lc])
+		await _check_caught(what, ball)
+		stick = 0
+	main.set_length(Main.LENGTH)
+
+
+# 13
+## The way leads through the throat itself. Changed once before the throw, it is still found. While it
+## goes on changing no throw through it can be aimed: the ball may miss, but no hand keeps it then.
+func _stretching_through() -> void:
+	var sp: WormholeSpace = main.space
+	for held in [false, true]:
+		_clear()
+		_pose(right, HAND, Basis.IDENTITY)
+		right.set_input(&"grip", 0.0)
+		await _step(2)
+		var q: Array = sp.point_from_chart(-1.0, Vector3(-13.0, 2.0, 0.3))
+		var ball := main.toys.world.add(q[0], q[1], Vector4.ZERO, 0.3, Color(0.75, 0.35, 0.9))
+		var b0 := _toward(_toward_geodesic(_hand(1), sp.embed(ball.l, ball.n))[0])
+		_pose(right, HAND, b0)
+		await _step(AIM)
+		right.set_input(&"grip", 1.0)
+		await _step(1)
+		var h := _hand(1)
+		for k in 20:
+			_pose(right, HAND, b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+			await _step(1)
+			if h.pull and h.pull.tries > 2:
+				break
+		var waits := h.pull != null and not h.pull.flying
+		if held:
+			stick = 1
+		else:
+			main.set_length(Main.LENGTH + 1.0)
+		var n := 0
+		while h.pull and n < 400:
+			await _step(1)
+			n += 1
+		if held:
+			U.check("pulled through a throat that goes on stretching: in the hand or free in the end", waits and h.pull == null
+					and (h.held == ball if ball.held != &"" else h.held == null), "held by '%s' after %d frames, the throat at %.1f m"
+					% [ball.held, n, 2.0 * sp.Lc])
+		else:
+			U.check("pulled through a throat 1 m longer than when it was aimed at: caught", waits and h.held == ball,
+					"held by '%s' after %d frames" % [ball.held, n])
+		stick = 0
+		right.set_input(&"grip", 0.0)
+		await _step(1)
+		main.set_length(Main.LENGTH)
 
 
 # 13
 ## The check's own flow, on from its last warm-up to the long throat: it takes the toys away, changes
 ## the length and gives both back.
 func _speed_check() -> void:
-	var length := 2.0 * main.space.Lc
 	for flying in [false, true]:
 		var ball: BallWorld.Ball = await _pulled(flying)
 		var b := main.bench
@@ -769,10 +853,8 @@ func _speed_check() -> void:
 		var long := is_equal_approx(2.0 * main.space.Lc, Bench.LONG) and not main.toys.world.balls.has(ball)
 		b._finish("")
 		U.check("the speed check went to the long throat and gave the length and the ball back", long
-				and is_equal_approx(2.0 * main.space.Lc, length) and main.toys.world.balls == [ball] and not main.hold)
-		var what := "the speed check run %s" % _stage(flying)
-		await _check_free(what, ball)
-		await _check_again(what, ball)
+				and is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.toys.world.balls == [ball] and not main.hold)
+		await _check_caught("the speed check run %s" % _stage(flying), ball)
 
 
 # 13

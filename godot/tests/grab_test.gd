@@ -30,6 +30,12 @@ extends SceneTree
 ## 11. a ball held with the hand inside it, lowered onto the floor under the mouth and let go with
 ##     the hand still: it is set down at rest, the hand that let it go does not push it, and gravity
 ##     rolls it away from under the mouth by itself
+## 13. the throat's length changes as the menu changes it (the stick held: smoothly, A: at once):
+##     thrown while it stretches, the ball leaves with the hand's velocity as in 3; let go by a still
+##     hand, wherever the body is, it is set down at rest
+## 14. the SteamVR dashboard opens: OpenXR reports neither poses nor grips. The hands keep their toys
+##     until the controllers are heard again, and then hold on or let go as the grips are. A hand
+##     that opens out of the cameras' sight lets go as ever
 ## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
 
 const U := preload("res://tests/util.gd")
@@ -140,6 +146,8 @@ func _run() -> void:
 	await _throat()
 	await _into_b()
 	await _set_down()
+	await _length_changes()
+	await _dashboard()
 	U.finish(self, hmd, [left, right])
 
 
@@ -525,7 +533,7 @@ func _grip_and_tracking() -> void:
 			and _vel(other).length() < 0.5, "its velocity %s, the ball on it %s" % [ball.U, _vel(other)])
 	main.toys.world.balls.erase(other)
 	right.set_input(&"grip", 0.0)
-	await _step(1)
+	await _step(2)              # out of sight a grip of 0 counts from its second frame (Controls.Hand.keep_grip)
 	U.check("... and let go then, it falls from rest", ball.held == &"" and _vel(ball).length() < 0.2, "chart velocity %s" % _vel(ball))
 	_pose(right, p)
 
@@ -723,3 +731,138 @@ func _set_down() -> void:
 	var x1 := _at(ball)
 	U.check("set down under the mouth, the ball rolls away from under it by itself", x1.x - x0.x > 0.2 and absf(x1.y - x0.y) < 0.01,
 			"chart A %s -> %s in 8 s, %.3f m/s" % [x0, x1, _vel(ball).length()])
+
+
+# 13
+func _length_changes() -> void:
+	_clear()
+	main.place(Main.START_POS, Main.START_FORWARD)
+	_pose(left, Vector3(-2.0, 1.0, 0.5))
+	var p := Vector3(0.25, 1.2, 0.2)
+	_pose(right, p)
+	right.set_input(&"grip", 1.0)
+	await _step(2)
+	right.set_input(&"by_button", true)
+	await _step(1)
+	right.set_input(&"by_button", false)
+	var ball := _hand(1).held
+	var row: Menu.Row
+	for x: Menu.Row in main.menu.rows:
+		if x.key == "length":
+			row = x
+	var from := 2.0 * main.space.Lc
+	var v := Vector3(0.0, 2.0, -4.0)
+	for k in 12:
+		p += v / 60.0
+		_pose(right, p)
+		row.slide(1, 1.0 / 60.0)
+		if k == 11:
+			right.set_input(&"grip", 0.0)
+		await _step(1)
+	U.check("thrown while the throat stretches, the ball flies off with the hand's velocity", 2.0 * main.space.Lc > from + 0.5
+			and ball != null and ball.held == &"" and _vel(ball).distance_to(_chart_dir(v)) < 0.02,
+			"%.2f to %.2f m, chart velocity %s, expected %s" % [from, 2.0 * main.space.Lc, _vel(ball), _chart_dir(v)])
+	main.set_fall(false)
+	p = Vector3(0.25, 1.3, -0.45)
+	# standing at the start; on the axis in the middle of the cylinder, just inside its end, on the
+	# fillet, just outside the curved zone
+	for place in 5:
+		for length: float in [0.0, 3.0, 80.0]:
+			main.set_length(length)
+			_stand(place)
+			_clear()
+			_pose(right, p)
+			right.set_input(&"grip", 1.0)
+			await _step(2)
+			right.set_input(&"by_button", true)
+			await _step(1)
+			right.set_input(&"by_button", false)
+			await _step(10)
+			ball = _hand(1).held
+			row.act()
+			right.set_input(&"grip", 0.0)
+			await _step(1)
+			U.check("%s, a still hand lets go as A takes the throat from %.0f to 8 m: set down at rest" % [PLACES[place], length],
+					is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and ball.held == &"" and ball.U == Vector4.ZERO,
+					"%.3f m/s" % ball.U.length())
+		for dir in [1, -1]:
+			main.set_length(0.0 if dir > 0 else 3.0)
+			_stand(place)
+			await _step(10)
+			var fastest := 0.0
+			for k in 150:
+				row.slide(dir, 1.0 / 60.0)
+				await _step(1)
+				fastest = maxf(fastest, _hand(1).ball.U.length())
+			U.check("%s, the throat smoothly %s: a still hand stays slower than a set-down" % [PLACES[place],
+					"from 0 to 5 m" if dir > 0 else "from 3 to 0 m"], fastest < Hands.SET_DOWN_SPEED
+					and (is_zero_approx(main.space.Lc) if dir < 0 else main.space.Lc > 2.0), "%.3f m/s at most, now %.2f m" % [fastest, 2.0 * main.space.Lc])
+	main.set_length(Main.LENGTH)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	main.set_fall(true)
+
+
+const PLACES := ["at the start", "in the middle of the cylinder", "just inside its end", "on the fillet", "just outside the curved zone"]
+
+
+func _stand(place: int) -> void:
+	var sp := main.space
+	if place == 0:
+		main.place(Main.START_POS, Main.START_FORWARD)
+	else:
+		main.place_on_axis([0.0, maxf(sp.Lc - 0.3, 0.0), 0.5 * (sp.Lc + sp.L), sp.L + 0.3][place - 1], 40.0)
+
+
+## What Godot makes of OpenXR's actions gone inactive: no pose, every value 0.
+func _silence(t: XRControllerTracker) -> void:
+	t.invalidate_pose(&"grip")
+	t.invalidate_pose(&"aim")
+	t.set_input(&"grip", 0.0)
+
+
+# 14
+func _dashboard() -> void:
+	var p := Vector3(0.25, 1.3, -0.45)
+	for late in [false, true]:            # the event reaches Godot with the silence, or a frame after it
+		for holds_on in [true, false]:
+			_clear()
+			_pose(right, p)
+			right.set_input(&"grip", 1.0)
+			await _step(2)
+			right.set_input(&"by_button", true)
+			await _step(1)
+			right.set_input(&"by_button", false)
+			await _step(3)
+			var ball := _hand(1).held
+			var at := _at(ball)
+			_silence(right)
+			if late:
+				await _step(1)
+			main._on_session_visible()
+			await _step(60)
+			var kept := _hand(1).held == ball and ball.held == &"right_hand" and _at(ball).distance_to(at) < 1e-3
+			main._on_session_focussed()
+			await _step(3)                    # the focus is back before the controllers are heard
+			kept = kept and _hand(1).held == ball
+			_pose(right, p)
+			right.set_input(&"grip", 1.0 if holds_on else 0.0)
+			await _step(1)
+			U.check("the dashboard opened%s and closed: the ball stays, then %s" % [" (the event a frame late)" if late else "",
+					"the hand holds on" if holds_on else "the open hand lets go"],
+					ball != null and kept and (_hand(1).held == ball) == holds_on and (ball.held == &"right_hand") == holds_on,
+					"kept %s, held by '%s'" % [kept, ball.held])
+			right.set_input(&"grip", 0.0)
+			await _step(1)
+	# with the focus here the grip counts, also out of the cameras' sight
+	_pose(right, p)
+	right.set_input(&"grip", 1.0)
+	await _step(2)
+	right.set_input(&"by_button", true)
+	await _step(1)
+	right.set_input(&"by_button", false)
+	var held := _hand(1).held
+	_silence(right)
+	await _step(2)
+	U.check("no dashboard, out of sight: the open hand lets go", held != null and held.held == &"" and _hand(1).held == null,
+			"held by '%s'" % held.held)
+	_pose(right, p)

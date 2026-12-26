@@ -306,8 +306,8 @@ func _pull_episode() -> void:
 
 
 # A ball that waits for its throw bears the hand's name, and only the pull takes it off again
-# (Hands._end_pull). Control, a replay and the return each put back both or neither, also when the
-# replayed frame has another throat length, so restoring it breaks off the pull under way.
+# (Hands._fly). Control, a replay and the return each put back both or neither, also when the
+# replayed frame has another throat length than the live scene.
 func _pull_control() -> void:
 	await _connect()
 	var hand := main.hands.list[1]
@@ -324,9 +324,12 @@ func _pull_control() -> void:
 		if stretched:
 			main.set_length(2.0 * main.space.Lc - 10.0)
 			main.drive = main.live_frame
+			for i in 60:
+				await process_frame
+			U.check("%s: the ball was caught meanwhile" % what, hand.held == toy and hand.pull == null)
+			right.set_input(&"grip", 0.0)
 			for i in 5:
 				await process_frame
-			U.check("%s: the ball is free" % what, toy.held == &"" and hand.pull == null)
 		var live := await _state("take_control")
 		var seen := await _state("replay", {"first": waiting})
 		U.check("%s: the replayed ball waits again" % what, _object(seen, toy.id).held == "right_hand"
