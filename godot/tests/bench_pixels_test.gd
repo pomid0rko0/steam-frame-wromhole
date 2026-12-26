@@ -1,13 +1,15 @@
 extends SceneTree
 ## tools/frame.sh run --bench --pixels, on a simulated headset: the watch proves itself, the flight goes
 ## through the throat with bodies coming into the curved zone and leaving it, every picture of both eyes is
-## watched, and no pixel of them is one the scene can't have (issue #77).
+## watched, and no pixel of them is one the scene can't have. Every node of the zone's bodies is on its body,
+## also where an eye's line to the throat's centre passes by a cube's corner or edge (issue #77: such a node
+## threw a sharp shape across the view).
 ##   godot --path . --resolution 160x90 -s res://tests/bench_pixels_test.gd
 
 const U := preload("res://tests/util.gd")
-const PICTURES := 400
+const PICTURES := 1000
 const LIMIT := 300000      # ms
-const STRIDE := 7          # of the flight's: a round and more, through the throat both ways and before the mouth
+const STRIDE := 7          # of the flight's: two rounds, also the pictures by the axis
 var main: Main
 var hmd
 var frames := 0
@@ -55,6 +57,8 @@ func _process(_delta: float) -> bool:
 					there = there and _has(img, Color.BLACK if part == BenchPixels.NAN_PATCH else PixelWatch.NOTHING)
 				U.check(way + ": the bad picture is kept: " + BenchPixels.PROOF[part], there, str(pair))
 			U.check(way + ": every picture watched", f.drawn >= PICTURES and f.watched >= f.drawn - 2, "%d of %d" % [f.watched, f.drawn])
+			U.check(way + ": every picture's nodes checked", f.checked >= f.drawn - 2 and f.bodies > 10 * f.drawn, "%d of %d, %d bodies by eye" % [f.checked, f.drawn, f.bodies])
+			U.check(way + ": every node on its body", f.nodes_off == 0 and f.farthest > 0.8, "off in %d pictures, the farthest %.3f of the reach" % [f.nodes_off, f.farthest])
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
 		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
