@@ -442,6 +442,8 @@ func _new_toy(i: int, cube: bool) -> void:
 				Toys.CUBE_COLORS[colors.randi() % Toys.CUBE_COLORS.size()], "left_hand")
 	else:
 		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[colors.randi() % Toys.BALL_COLORS.size()], "right_hand")
+	if toy == null:
+		return
 	print("new %s in the %s hand" % [_kind(toy), _name(i)])
 	if h.closed:
 		_take(i, toy)

@@ -80,7 +80,7 @@ import moderngl
 from scipy import optimize
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
-from inputs import APP, GODOT, LAYOUT
+from inputs import APP, GODOT, LAYOUT, check_layout
 from scipy import integrate
 
 SHADERS = GODOT / 'shaders'
@@ -125,7 +125,7 @@ PATH_DIRECTION = 1e-4        # radians: a body's table (a tenth of the headset's
 PATH_ARRIVE = 1e-2
 # a body's table's nodes (zone.gdshaderinc) and the images drawn of a body in the zone (renderer.gd)
 ZONE_PL, ZONE_PQ = LAYOUT['ZONE_PL'], LAYOUT['ZONE_PQ']
-ZONE_IMAGES = APP['zone_images']
+ZONE_IMAGES = LAYOUT['ZONE_IMAGES']
 TAIL_STRIPS = LAYOUT['TAIL_STRIPS']
 
 HEADER = '''#version 430
@@ -151,9 +151,9 @@ void main() {
 		vec2 sweep = geo_from_origin(a.x, geo_sigma(a.z), a.y, a.w);
 		outp[O] = vec4(sweep, ref_samples, 0.0);
 	} else if (mode == 1) {     // Read constants from the compiled shader, including constant expressions.
-		outp[O] = vec4(GEO_XN, ZONE_PL, ZONE_PQ, TAIL_STRIPS);
-		outp[O + 1] = vec4(LOOK_HAZE, ZC_PUSH, ZC_ITEMS, ZC_PARTS);
-		outp[O + 2] = vec4(sin (a.x), cos /* built-in */ (a.y), GEO_ITERS, GEO_SPARE);
+		outp[O] = vec4(LOOK_HAZE, ZC_PUSH, ZC_ITEMS, ZC_PARTS);
+		outp[O + 1] = vec4(sin (a.x), cos /* built-in */ (a.y), GEO_ITERS, GEO_SPARE);
+		#include_layout_probe
 	} else if (mode == 2) {     // a = (eye l, n), c = (point l, n): direction, search as in mode 6
 		float len, fell; vec4 arr;
 		vec4 d = geo_see(a.x, a.yzw, c.x, c.yzw, len, arr, fell);
@@ -363,7 +363,10 @@ def shader_source(*, faults=False, shaders=SHADERS):
     files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail')
     geometry = '\n'.join((shaders / f'{name}.gdshaderinc').read_text() for name in files)
     diagnostic = Path(__file__).with_name('diagnostics.glsl').read_text()
-    return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), KERNEL))
+    # Ask for every name in the CPU layout. Only the shader supplies the values.
+    probe = '\n'.join(f'outp[O + {2 + i // 4}][{i % 4}] = float({name});' for i, name in enumerate(LAYOUT))
+    kernel = KERNEL.replace('#include_layout_probe', probe)
+    return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), kernel))
 
 
 class Gpu:
@@ -396,13 +399,15 @@ class Gpu:
             raise RuntimeError(f'1/256 table filter inactive: {samples} samples, radial sweep {turn}, expected {1.25 + 1 / 256}')
         # For Turnip, 1e-8 rad disappears on adding 1/2, and 2^26 / (2 pi)
         # has no fractional bits left, so the two reduced angles are 0 and -pi.
-        dims, limits, trig = self.run(1, [[1e-8, 2**26, 0, 0, 0, 0, 0, 0]], out_per=3)
+        values = self.run(1, [[1e-8, 2**26, 0, 0, 0, 0, 0, 0]], out_per=2 + (len(LAYOUT) + 3) // 4)
+        limits, trig = values[:2]
         self.tex.release()
         if not np.array_equal(trig[:2], [0, -1]):
             raise RuntimeError(f'Turnip sin/cos reduction inactive: got {trig[:2]}, expected [0, -1]')
-        compiled = dict(zip(('GEO_XN', 'ZONE_PL', 'ZONE_PQ', 'TAIL_STRIPS'), dims.tolist()))
+        compiled = dict(zip(LAYOUT, values[2:].ravel().tolist()))
         if compiled != LAYOUT:
             raise RuntimeError(f'compiled layout {compiled} differs from inputs.json {LAYOUT}; run python3 ref/inputs.py')
+        check_layout(LAYOUT)
         # Where haze leaves less than half an 8-bit step of the floor's colour, its position is invisible.
         self.floor_seen = float(limits[0]) * np.log(2 * 255)
         self.zc_push = float(limits[1])

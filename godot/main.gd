@@ -26,6 +26,9 @@ const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
 const GAZE_DOT_DIST := 1.5          # m along the gaze: where the gaze dot is drawn
 const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the eyes last looked while they are not tracked (a blink)
+# Reserve a sphere per grip before XR starts. hands.list is still empty then.
+const HAND_TRACKERS := [&"left_hand", &"right_hand"]
+const PLAY_BODIES := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + len(HAND_TRACKERS)
 
 var space := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, LIFT)
 var viewer := Viewer.new(space)
@@ -96,6 +99,16 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
+	# Validate before connecting XR signals or allocating the zone's buffers.
+	# SceneTree.quit still lets this frame run, including _process.
+	renderer = Renderer.new(space, scene)
+	var error := renderer.capacity_error(PLAY_BODIES)
+	if error != "":
+		push_error(error)
+		process_mode = Node.PROCESS_MODE_DISABLED
+		renderer.free()
+		get_tree().quit(1)
+		return
 	xr = XRServer.find_interface(xr_name)
 	var monitor: Node
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
@@ -145,7 +158,7 @@ func _ready() -> void:
 		_add_controllers()
 	else:
 		camera.position = Vector3(0.0, DESKTOP_HEAD_HEIGHT, 0.0)
-	renderer = Renderer.new(space, scene, xr, xr_view)
+	renderer.xr = xr
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
@@ -185,7 +198,7 @@ func _ready() -> void:
 ## The controllers, at their aim pose (the buttons and sticks) and at their grip pose (the hands),
 ## and the eyes' gaze with its dot.
 func _add_controllers() -> void:
-	for t in [&"left_hand", &"right_hand"]:
+	for t in HAND_TRACKERS:
 		var c := XRController3D.new()
 		c.tracker = t
 		c.pose = &"aim"

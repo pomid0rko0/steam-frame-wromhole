@@ -303,6 +303,13 @@ func _lifetimes() -> void:
 		await _state("step", {"seconds_per_frame": 0.008})
 		added = await _state("step", {"right": {"buttons": ["by_button"]}})
 	var born: String = added.events[-1].id
+	# Recordings may come from a build with different toy limits. Keep the
+	# same total and turn just the first cube into one ball too many.
+	var episode := Server.Episode.new(main.scene)
+	var data := episode._encode(server.current)
+	U.check("full ball list decodes", episode._decode(data.duplicate(true)) != null)
+	data[5][BallWorld.MAX_BALLS] = data[5][0].duplicate(true)
+	U.check("reject a recording over the ball limit", episode._decode(data) == null)
 	await _state("step", {"changes": {"color": {"object": born, "rgb": [1, 0, 0]}}})
 	var end := await _state("step", {"right": {"buttons": ["ax_button"]}})
 	var clip := await _state("save_episode", {"first": start.frame, "last": end.frame})

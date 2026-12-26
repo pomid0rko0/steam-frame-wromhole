@@ -11,7 +11,7 @@ import in_box  # noqa: F401
 import moderngl
 import numpy as np
 from geo import Space
-from inputs import GODOT, LAYOUT
+from inputs import GODOT, LAYOUT, check_layout
 from test_gpu import HEADER, SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check
 
 
@@ -35,8 +35,19 @@ class DiagnosticTests(unittest.TestCase):
                 cli(args)
 
     def test_stale_compiled_layout(self):
-        with patch.dict(LAYOUT, GEO_XN=LAYOUT['GEO_XN'] + 1), self.assertRaisesRegex(RuntimeError, 'compiled layout'):
-            Gpu(self.ctx, Space())
+        for key in ('GEO_XN', 'BODY_SLOTS', 'LENS_MAX'):
+            with self.subTest(key=key), patch.dict(LAYOUT, {key: LAYOUT[key] + 1}), \
+                    self.assertRaisesRegex(RuntimeError, 'compiled layout'):
+                Gpu(self.ctx, Space())
+
+    def test_packed_body_limits(self):
+        # 18 ranges per body. The last of 28 fits in nine bits, the 29th spills.
+        check_layout(dict(LAYOUT, BODY_SLOTS=28, TAIL_STRIPS=8))
+        for changes in (dict(BODY_SLOTS=29, TAIL_STRIPS=8), dict(BODY_SLOTS=32, TAIL_STRIPS=1),
+                        dict(BODY_SLOTS=16, TAIL_STRIPS=14), dict(LENS_MAX=31),
+                        dict(ZC_ITEMS=15), dict(ZC_ITEMS=32)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check_layout(dict(LAYOUT, **changes))
 
     def test_missing_counter_and_no_op_faults(self):
         gpu = Gpu(self.ctx, Space())

@@ -13,7 +13,7 @@ shader_type spatial;
 // Where a pixel's ray meets that body past the meshes' images, among its instance's copies, it is
 // drawn at the depth of the light's way there, as the meshes are (body.gdshaderinc), lit as they are;
 // a pixel whose ray meets it not is dropped. Bodies as Renderer.set_objects has them in ZoneSections'
-// slots: balls' first, cubes' from TAIL_CUBE0; instance i is of the zone's body i / (2 per) (its balls,
+// slots: balls' first, cubes' from tail_count.x; instance i is of the zone's body i / (2 per) (its balls,
 // then its cubes: Renderer draws only those), side i / per % 2, strip i % per (per = TAIL_STRIPS + 1;
 // the last the band). A vertex costs the headset's GPU about as much whatever it does (some
 // fifteen nanoseconds and more: the speed check), so the instances are few and their quads too, and
@@ -27,14 +27,10 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/zone.gdshaderinc"
 #include "res://shaders/zone_tail.gdshaderinc"
 
-const int TAIL_CUBE0 = 12;          // Renderer.MAX_BALLS: the cubes' first slot
-uniform vec4 tail_rows[80];         // per slot: C, E1, E2, (size, colour)
-uniform vec4 tail_col[20];          // per slot: its colour (linear)
+uniform vec4 tail_rows[4 * BODY_SLOTS]; // per slot: C, E1, E2, (size, colour)
 uniform ivec2 tail_count = ivec2(0);   // balls, cubes in the zone
-uniform float tail_psi_min = 59.6902604182061;   // (Renderer.ZONE_IMAGES - 1) pi: the meshes' last image on
 uniform float tail_far = 4000.0;       // m: the camera's far plane (Main.FAR)
 uniform sampler2DArray zone_cull : filter_nearest, repeat_disable;   // ZoneSections.cull_tex
-uniform int tail_images = 20;          // Renderer.ZONE_IMAGES: the tail's texels of a slot's row after them
 uniform int tail_probe = 0;            // tests (tail_cost_test.gd): 1, each fragment green where its ray meets the body, else red
 uniform int tail_only = -1;            // tests: only this body slot's side drawn (2 slot + side)
 uniform bool tail_strips_on = true;    // the strips drawn (Renderer.tail_strips), else one band from the first copy
@@ -50,13 +46,12 @@ varying flat vec3 v_copies;     // the copies looked into: the first, the last, 
 varying vec3 v_ray;
 
 TailBody slot_body(int s) {
-	return tail_body(s >= TAIL_CUBE0, tail_rows[4 * s], tail_rows[4 * s + 1], tail_rows[4 * s + 2], tail_rows[4 * s + 3].x);
+	return tail_body(s >= tail_count.x, tail_rows[4 * s], tail_rows[4 * s + 1], tail_rows[4 * s + 2], tail_rows[4 * s + 3].x);
 }
 
 void vertex() {
 	const int per = TAIL_STRIPS + 1;
-	int b = INSTANCE_ID / (2 * per);
-	int s = b < tail_count.x ? b : TAIL_CUBE0 + b - tail_count.x;
+	int s = INSTANCE_ID / (2 * per);
 	int side_i = INSTANCE_ID / per % 2;
 	int k = INSTANCE_ID % per;
 	bool side2 = side_i == 1;
@@ -64,9 +59,9 @@ void vertex() {
 	v_copies = vec3(-1e9, 1e9, 1.0);
 	v_ray = vec3(0.0);
 	POSITION = vec4(2.0, 2.0, 2.0, 1.0);
-	int i0 = tail_images;
+	int i0 = ZONE_IMAGES;
 	int layer = int(VIEW_INDEX);
-	vec4 at = b < tail_count.x + tail_count.y ? texelFetch(zone_cull, ivec3(i0, s, layer), 0) : vec4(0.0);
+	vec4 at = s < tail_count.x + tail_count.y ? texelFetch(zone_cull, ivec3(i0, s, layer), 0) : vec4(0.0);
 	vec2 range = vec2(1.0, 0.0);
 	vec4 bw = vec4(0.0);
 	if (at.w > 0.5 && all(equal(at.xyz, tail_rows[4 * s].xyz)) && (tail_only < 0 || 2 * s + side_i == tail_only)) {
@@ -140,7 +135,7 @@ void fragment() {
 	float y = 0.0, ang = 0.0, psi = 0.0;
 	int on = 0;
 	bool far = v_copies.z > 0.5;
-	bool met = tail_ray(el, eye, en, D, tail_psi_min, far, z) && tail_meet(z, q, tail_psi_min, v_copies.x, v_copies.y, far, y, ang, psi, on);
+	bool met = tail_ray(el, eye, en, D, TAIL_PSI_MIN, far, z) && tail_meet(z, q, TAIL_PSI_MIN, v_copies.x, v_copies.y, far, y, ang, psi, on);
 	if (tail_probe == 1) {
 		ALBEDO = met ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
 		DEPTH = 1.0;
@@ -159,7 +154,7 @@ void fragment() {
 		vec4 uh = up4 * inversesqrt(max(dot(up4, up4), 1e-12));
 		vec3 col;
 		vec4 qd = P - q.C;
-		vec3 albedo = tail_col[slot].rgb;
+		vec3 albedo = tail_rows[4 * slot + 3].yzw;
 		if (q.cube) {
 			vec3 box = vec3(dot(qd, q.E[0]), dot(qd, q.E[1]), dot(qd, q.E[2])) / q.size;
 			vec3 ab = abs(box);

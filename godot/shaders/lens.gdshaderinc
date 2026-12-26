@@ -16,8 +16,6 @@
 //     In the foveated compute program the tighter ray test skips more exact intersections.
 //   lens_n = (A's count, B's count)
 
-#define LENS_MAX 40
-
 // Only tests/floor_paths.gd overrides these decisions for compiler statistics.
 #ifndef LENS_FLOOR
 #define LENS_FLOOR(test) (test)

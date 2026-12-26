@@ -17,6 +17,7 @@
 // within copy n and recover y from n directly (tail_copy_y). A strip restricts
 // tail_meet to one copy. The remaining band needs a range of copies.
 
+const float TAIL_PSI_MIN = float(ZONE_IMAGES - 1) * GEO_PI;
 const float TAIL_PI2 = 6.28318530717959;
 const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)
 const int TAIL_STEPS = 12;        // Newton's rounds into a body
@@ -27,7 +28,6 @@ const float TAIL_EPS = 1.2e-7;    // float32's unit in the last place over the n
 const float TAIL_REACH = 1.02;    // a ball's bounding ball over its radius (tail_body)
 const int TAIL_OVER = 4;          // looks into a step that may have gone over a cube (tail_enter)
 const float TAIL_AHEAD = 2e-5;    // rad: a ball's Newton starts this far before its parabola's root (tail_ball_enter)
-const float TAIL_SEGMENTS = 32.0; // quads across a sector of the view (Renderer.TAIL_SEGMENTS: zone_tail.gdshader)
 
 struct TailRay {
 	float el;        // the eye's l
@@ -778,7 +778,7 @@ TailStrips tail_strips(float el, vec3 eye, vec3 en, TailBody q, float half_w, fl
 // inward radial where the body has no strips). Its edges off the radial are chords of circles round
 // it; round the axis the sector a hair wider still.
 vec2 tail_margins(float half_w) {
-	float step = 2.0 * min(half_w, GEO_PI) / TAIL_SEGMENTS;
+	float step = 2.0 * min(half_w, GEO_PI) / float(TAIL_SEGMENTS);
 	float sag = 0.125 * step * step;
 	return vec2(2e-3 + sag, 2e-3 + sag);
 }
@@ -788,7 +788,7 @@ vec2 tail_margins(float half_w) {
 // its circle away from the equator (chi pi/2) at their middle: tan chi' = tan chi cos(step / 2), so
 // by up to sin(2 chi) sin^2(step / 4).
 float tail_margin(float chi, float half_w) {
-	float step = 2.0 * min(min(half_w, GEO_PI) + tail_margins(half_w).x, GEO_PI) / TAIL_SEGMENTS;
+	float step = 2.0 * min(min(half_w, GEO_PI) + tail_margins(half_w).x, GEO_PI) / float(TAIL_SEGMENTS);
 	float h = geo_sincos(0.25 * step).x;
 	return 5e-4 + abs(geo_sincos(2.0 * chi).x) * h * h * 1.05;
 }
