@@ -26,16 +26,9 @@ func _initialize() -> void:
 	root.add_child(main)
 
 
-func _process(_delta: float) -> bool:
+## Every frame as it was drawn. After that the toys are already stepped for the next one.
+func _submitted() -> void:
 	var b := main.bench
-	if main.warm <= Main.WARM_FOVEATION.size():
-		return false
-	if b.tour.is_empty():
-		b.laps = 1
-		b.play = BenchPlay.new(main)
-		OS.add_logger(blocking)
-		b.start()
-		return false
 	if b.phase == "tour" and b.counting:
 		var at := "%.0f m " % (2.0 * main.space.Lc)
 		for e: Dictionary in main.toys.world.events:
@@ -50,6 +43,19 @@ func _process(_delta: float) -> bool:
 			seen[at + "field lines"] = true
 		if main.hold:
 			seen["held"] = true
+
+
+func _process(_delta: float) -> bool:
+	var b := main.bench
+	if main.warm <= Main.WARM_FOVEATION.size():
+		return false
+	if b.tour.is_empty():
+		b.laps = 1
+		b.play = BenchPlay.new(main)
+		OS.add_logger(blocking)
+		main.submitted.connect(_submitted)
+		b.start()
+		return false
 	if b.running:
 		return false
 	OS.remove_logger(blocking)
