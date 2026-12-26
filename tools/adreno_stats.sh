@@ -57,10 +57,15 @@ import_scripts || exit 2
 # for every program by then.
 ( export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
   export IR3_SHADER_DEBUG=fs,vs,cs,nocache
-  godot_x "$LOG" 300 --path . --resolution 320x180 -s "$SCENE" -- "${ARGS[@]}" )
+  godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s "$SCENE" -- "${ARGS[@]}" )
 code=$?
 [ -z "${KEEP_LOG:-}" ] || cp "$LOG" "$KEEP_LOG"
-[ "$code" = 0 ] || { echo "Godot exited with $code" >&2; grep -v 'MESA: info:' "$LOG" | tail -20 >&2; exit "$code"; }
+if [ "$code" != 0 ]; then
+	echo "Godot exited with $code"
+	# what went wrong, not what went well or leaked after the verdict
+	grep -vE '^(MESA: info:|PASS |compiled )' "$LOG" | sed '/^FAILURES: /q' | tail -30
+	exit "$code"
+fi >&2
 if grep -qE "SCRIPT ERROR|SHADER ERROR" "$LOG"; then grep -E "SCRIPT ERROR|SHADER ERROR" -B8 -A3 "$LOG" | grep -v "MESA: info" >&2; exit 1; fi
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; } >&2
 python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"

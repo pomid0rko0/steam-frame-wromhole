@@ -2,7 +2,7 @@ extends "res://tests/shader_programs.gd"
 ## tools/adreno_stats.sh --paths[=name]: the ordinary floor shader, compiled once per path of a
 ## pixel's ray (floor_paths.json). Leave unlisted decisions dynamic, including the near-lens test
 ## for a straight ray and the floor distance when tracing a body.
-##   godot --path . -s res://tests/floor_paths.gd [-- name]
+##   godot --path . --render-thread safe -s res://tests/floor_paths.gd [-- name]
 
 const PATHS: Dictionary = preload("res://tests/floor_paths.json").data
 

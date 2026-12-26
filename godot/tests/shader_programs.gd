@@ -3,7 +3,7 @@ extends SceneTree
 ## log whose programs it is compiling: each shaders/*.gdshader, drawn by the app's own materials and
 ## meshes for both eyes (tests/fake_hmd.gd), then the compute programs. floor_paths.gd does it with
 ## other shaders.
-##   godot --path . -s res://tests/shader_programs.gd
+##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
 ## tools/adreno_stats.py checks that exactly those came out.
@@ -12,14 +12,11 @@ extends SceneTree
 ## compiler's lines names the shader. So _freeze occupies every thread but one, which then takes
 ## the tasks in the order they were queued: a shader's generic "ubershader" programs when its
 ## material changes, the one specialised for the scene when it is drawn. A task queued after them
-## runs once they are done, however slow the machine is.
+## runs once they are done, however slow the machine is. A separate render thread would take the
+## thread left and hang the run: adreno_stats.sh renders on the main one.
 
 const U := preload("res://tests/util.gd")
 const SHADERS := "res://shaders/"
-const UBERSHADER := [RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_MESH,
-		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE,
-		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW]
-const SPECIALISED := [RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION]
 
 var main: Main
 var hmd
@@ -79,10 +76,12 @@ func _process(_delta: float) -> bool:
 	return false
 
 
-## Programs asked for so far, whether compiled yet or not: (ubershader, specialised).
+## Programs asked for so far, whether compiled yet or not: (ubershader, specialised). An ubershader
+## missing until the draw needs it would come after the specialised one and take its name:
+## uncounted (PIPELINE_COMPILATIONS_DRAW), it is one too many in the log.
 func _asked() -> Vector2i:
-	var sum := func(n: int, k: int) -> int: return n + RenderingServer.get_rendering_info(k)
-	return Vector2i(UBERSHADER.reduce(sum, 0), SPECIALISED.reduce(sum, 0))
+	return Vector2i(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE),
+			RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION))
 
 
 ## The app stands still with everything it can draw in view, so that a shader's programs are all
