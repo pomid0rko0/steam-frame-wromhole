@@ -13,6 +13,7 @@ const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Log := preload("res://scene/log.gd")
 const CAPACITY := 8192
+const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
 var server := TCPServer.new()
 var clients: Array[Peer] = []
@@ -24,6 +25,7 @@ var main: Main
 var build: String
 var port: int
 var history: Array[Frame] = []
+var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
@@ -51,6 +53,7 @@ func _ready() -> void:
 		queue_free()
 		return
 	history.resize(CAPACITY)
+	_reserve(CAPACITY * FRAME_BYTES)
 	views.xr = main.xr
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
@@ -59,6 +62,25 @@ func _ready() -> void:
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	main.submitted.connect(_drawn)
 	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
+
+
+## Take the memory of a full history now, while the app starts. Otherwise the heap grows for the
+## first minute of play, 2 MB at a time. SteamOS backs each such step with one huge page, and to
+## find it the kernel may first have to move other pages, in the middle of a frame: up to 12 ms
+## of the main thread, twice a second.
+## glibc keeps freed memory unless it is at the top of the heap, so the last block stays. It takes
+## a block from the heap only below its mmap threshold, which rises to the size of the largest
+## one freed (mallopt(3)). Another allocator would just lose the effect.
+func _reserve(bytes: int) -> void:
+	var block := 6 << 20
+	var larger := PackedByteArray()
+	larger.resize(2 * block)
+	larger = PackedByteArray()
+	var blocks: Array[PackedByteArray] = []
+	for i in ceili(float(bytes) / block) + 1:
+		blocks.append(PackedByteArray())
+		blocks[-1].resize(block)      # writes zeros, so every page is really there
+	_top = blocks[-1]
 
 
 func _exit_tree() -> void:
