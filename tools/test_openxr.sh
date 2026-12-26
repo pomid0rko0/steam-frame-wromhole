@@ -9,39 +9,38 @@
 # finds the socket takes Monado as its headset, so other runs' Godots must not find it; its Godot's
 # user data is there too. Run it alone to keep timing measurements comparable. The indicator
 # is checked against the observed counts, known windows and deliberately delayed frames.
-# Exit status 0 only if both pass and no script error was printed.
+# Exit status 0 only if each reaches its verdict with no failed check, prints no error line and exits
+# by itself (run_godot.py), or, where it is to be killed, dies of just that with none of either before.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 [ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
 command -v monado-service >/dev/null || { echo "no monado-service: run tools/setup.sh"; exit 2; }
 cd "$ROOT/godot"
-import_scripts
+import_scripts || exit 2
 
 run=$(mktemp -d "$OUTS/openxr.XXXXXX")
-export XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 XDG_RUNTIME_DIR=$run
+export XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 XDG_RUNTIME_DIR=$run TMPDIR=$run
+on_exit     # stops Monado, and a Godot still running
 # monado-service epolls its stdin and quits at once if stdin is /dev/null or a file: give it a
 # FIFO whose write end this shell holds (fd 3) until it exits
 fifo=$run/monado-stdin; mkfifo "$fifo"
 monado-service <"$fifo" >"$run/monado-service.log" 2>&1 &
-monado=$!
 exec 3>"$fifo"
 rm -f "$fifo"
-trap 'kill $monado 2>/dev/null' EXIT
 for i in $(seq 40); do [ -S "$run/monado_comp_ipc" ] && break; sleep 0.5; done
 [ -S "$run/monado_comp_ipc" ] || { echo "monado-service did not start:"; tail -5 "$run/monado-service.log"; exit 2; }
 sleep 2
 
 failed=0
-# judge NAME CODE: what its Godot logged and how it ended
+# judge NAME CODE: what its Godot logged, and why it failed if it did
 judge() {
-	local log
-	log=$(<"$run/$1.log")
-	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|dying|PASS |FAIL )" <<<"$log"
-	if grep -qE "SCRIPT ERROR|SHADER ERROR" <<<"$log"; then grep -E "SCRIPT ERROR|SHADER ERROR" -A3 <<<"$log"; failed=1; fi
-	grep -qE "^(dying .*)?FAILURES: 0$" <<<"$log" || failed=1
-	# a crash on the way out (main.gd, _ready, says what causes one)
-	[ "$2" -eq 0 ] || { echo "Godot exited with $2"; tail -3 <<<"$log"; failed=1; }
+	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|dying|PASS |FAIL )" "$run/$1.log"
+	[ "$2" -ne 0 ] || return
+	# also a crash on the way out (main.gd, _ready, says what causes one)
+	echo "Godot exited with $2"
+	godot_report "$run/$1.log"
+	failed=1
 }
 XDG_DATA_HOME=$run/data EXIT_GRACE=0 run_godot_x "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
 judge godot $?
@@ -50,12 +49,11 @@ for hz in 72 144 0; do
 	echo "openxr_cut $hz"
 	XDG_DATA_HOME=$run/cut EXIT_GRACE=0 run_godot_x "$run/cut_$hz.log" 200 --path . -s res://tests/openxr_cut.gd -- $hz
 	code=$?
-	if [ $hz != 0 ]; then
-		# dead of its own SIGKILL, as asked, and of nothing else
-		if [ $code = 137 ] && grep -q "^dying at $hz Hz" "$run/cut_$hz.log"; then code=0; fi
-	fi
+	# Dead of its own SIGKILL, as asked, and of nothing else. It has no verdict line of its own then, and
+	# run_godot.py keeps the 137, so its word on error lines is in the log only.
+	if [ $hz != 0 ] && [ $code = 137 ] && grep -qE "^dying at $hz Hz.* FAILURES: 0$" "$run/cut_$hz.log" \
+			&& ! grep -q "^godot_x: " "$run/cut_$hz.log"; then code=0; fi
 	judge "cut_$hz" $code
 done
-kill $monado 2>/dev/null
 if [ $failed -eq 0 ]; then echo "PASS"; else echo "FAILED (logs: $run)"; fi
 exit $failed

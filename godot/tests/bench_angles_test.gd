@@ -40,6 +40,7 @@ func _cases(a: BenchAngles) -> void:
 	var valid := true
 	var switches := true
 	var positions := true
+	var placed := {"axial": 0, "hand": 0}    # the cubes whose place was checked
 	var examples: Array[Dictionary] = []
 	for p: Dictionary in plan:
 		var was := main.renderer.tail_shown
@@ -55,6 +56,8 @@ func _cases(a: BenchAngles) -> void:
 		valid = valid and b.balls.size() == p.balls and b.cubes.size() == int(p.cube != 0.0)
 		for cube: Array in b.cubes:
 			var c := main.space.point_of(cube[0])
+			if placed.has(p.group):
+				placed[p.group] += 1
 			if p.group == "axial":
 				positions = positions and absf(p.l - c[0] - p.along) < 1e-4 and c[1].distance_to(Vector3.RIGHT) < 1e-5
 			if p.group == "hand":
@@ -83,7 +86,7 @@ func _cases(a: BenchAngles) -> void:
 	U.check("fixed bodies when turning or moving the gaze", same)
 	U.check("view angles independent of resting pose", poses)
 	U.check("counts and orthonormal cube axes", valid)
-	U.check("cube placement along the axis and around the head", positions)
+	U.check("cube placement along the axis and around the head", positions and placed.axial > 0 and placed.hand > 0, str(placed))
 	U.check("preparing new bodies leaves the current frame's tail alone", switches)
 	# Exercise the state changes through real frames, with short segments.
 	a.plan = examples

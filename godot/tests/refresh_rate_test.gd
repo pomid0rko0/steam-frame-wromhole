@@ -142,10 +142,9 @@ func _initialize() -> void:
 	rate.free()
 
 	# a real sysfs file: says 4096 bytes, holds a few
-	if FileAccess.file_exists("/sys/devices/system/cpu/online"):
-		var v := FrameRate.read_line("/sys/devices/system/cpu/online")
-		check("sysfs file read up to its value (%s)" % v, v.is_valid_int() or v.contains("-") or v.contains(","), true)
-		check("sysfs value is clean ASCII", v.to_ascii_buffer().size(), v.length())
+	var v := FrameRate.read_line("/sys/devices/system/cpu/online")
+	check("sysfs file read up to its value (%s)" % v, v.is_valid_int() or v.contains("-") or v.contains(","), true)
+	check("sysfs value is clean ASCII", v.to_ascii_buffer().size(), v.length())
 
 	U.finish(self)
 
