@@ -9,8 +9,10 @@ from unittest.mock import patch
 import in_box  # noqa: F401
 import moderngl
 import numpy as np
-from geo import Space
+import app
+from geo import Space, app_profile
 from inputs import GODOT, LAYOUT, check_layout
+from test_app import table_check
 from test_gpu import HEADER, SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check
 
 
@@ -18,6 +20,7 @@ class DiagnosticTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ctx = moderngl.create_standalone_context(backend='egl', require=430)
+        cls.uploads, = app.uploads([app_profile()])
 
     @classmethod
     def tearDownClass(cls):
@@ -29,15 +32,31 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_unknown_modes_and_empty_selections(self):
         for args in (['missing'], ['-missing'], ['profile', 'missing'], ['eye', '-eye'],
-                     ['--piece', '0', 'missing'], ['--piece', '0', 'eye', 'extra']):
+                     ['--piece', '0', 'missing', ''], ['--piece', '0', 'eye']):
             with self.subTest(args=args), self.assertRaises(UsageError):
                 cli(args)
+
+    def test_app_table_faults(self):
+        # Limits loosened past any of these would let a misplaced or a coarser table by.
+        def moved(table, axis, at=slice(None)):
+            out = table.swapaxes(0, axis).copy()
+            out[at] = np.roll(out, 1, 0)[at]
+            return out.swapaxes(0, axis)
+
+        table = self.uploads['g_tab']
+        faults = {'every column one on': moved(table, 1), 'every row one on': moved(table, 0),
+                  'one column': moved(table, 1, 77), 'one row': moved(table, 0, 20),
+                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * [1, 1, 0, 0], 'half floats': table.astype('f2').astype('f4')}
+        self.assertTrue(table_check('as it is', Space(), self.uploads))
+        for name, fault in faults.items():
+            with self.subTest(fault=name), redirect_stdout(StringIO()):
+                self.assertFalse(table_check(name, Space(), dict(self.uploads, g_tab=fault)))
 
     def test_stale_compiled_layout(self):
         for key in ('GEO_XN', 'BODY_SLOTS', 'LENS_MAX'):
             with self.subTest(key=key), patch.dict(LAYOUT, {key: LAYOUT[key] + 1}), \
                     self.assertRaisesRegex(RuntimeError, 'compiled layout'):
-                Gpu(self.ctx, Space())
+                Gpu(self.ctx, Space(), self.uploads)
 
     def test_packed_body_limits(self):
         check_layout(dict(LAYOUT, BODY_SLOTS=32))
@@ -46,7 +65,7 @@ class DiagnosticTests(unittest.TestCase):
                 check_layout(dict(LAYOUT, **changes))
 
     def test_missing_counter_and_no_op_faults(self):
-        gpu = Gpu(self.ctx, Space())
+        gpu = Gpu(self.ctx, Space(), self.uploads)
         with self.assertRaisesRegex(ValueError, 'unknown GPU mode'):
             gpu.run(20, [])
         with self.assertRaisesRegex(RuntimeError, 'counter'):
@@ -57,7 +76,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_reformat_and_wrong_logarithm(self):
         def measure(shaders):
             s = Space()
-            gpu = Gpu(self.ctx, s, shaders=shaders)
+            gpu = Gpu(self.ctx, s, self.uploads, shaders=shaders)
             output = StringIO()
             with redirect_stdout(output):
                 failed = sweep_check('app', s, gpu, np.random.default_rng(42))
@@ -80,7 +99,7 @@ class DiagnosticTests(unittest.TestCase):
             for flag, error in [('sin', 'Turnip'), ('cos', 'Turnip')]:
                 geo.write_text(f'#undef {flag}\n' + source)
                 with self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, error):
-                    Gpu(self.ctx, Space(), shaders=shaders)
+                    Gpu(self.ctx, Space(), self.uploads, shaders=shaders)
             # A calculation error must instead reach the independent reference.
             geo.write_text('#define log log2\n' + source + '\n#undef log\n')
             failed, output = measure(shaders)

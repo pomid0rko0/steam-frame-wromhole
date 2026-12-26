@@ -1,5 +1,6 @@
 """Gravity through the wormhole (ref/gravity.py): the separated ODE against an independent 2D
-solve of Laplace's equation, for several profiles; prints the numbers the Godot test checks.
+solve of Laplace's equation, for several profiles; prints docs/gravity.md's numbers. The app's own
+gravity against it: test_app.py.
 Exit status 1 on any failure."""
 import sys
 import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
@@ -76,18 +77,15 @@ def floor_field(rho):
     return -3 * G.beta * LIFT * rho / r5, 1 + G.beta / r2 ** 1.5 - 3 * G.beta * LIFT * LIFT / r5
 
 
-rhos = np.array([0.0, 2.5, 5.0, 10.0, 20.0])
-along, up = floor_field(rhos)
-print('\nnumbers for godot/tests/gravity_test.gd (the throat of godot/inputs.json, lift %.1f m): beta = %.5f, '
-      'floor g at rho = 0, 2.5, 5, 10, 20: %s' % (LIFT, G.beta, np.array2string(np.hypot(along, up), precision=5)))
+along, up = floor_field(np.array([0.0, 2.5, 5.0, 10.0]))
 
 # numbers for docs/gravity.md
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq, minimize_scalar
 g = 9.81
 best = minimize_scalar(lambda x: -floor_field(x)[0], bounds=(0.0, 3 * LIFT), method='bounded')
-print('the floor: g %.3f under the throat\'s centre, %.3f at 2.5 m along it, %.3f at 5 m, %.3f at 10 m; '
-      'the push along it outward, at most %.4f g at %.2f m' % (*np.hypot(along[:4], up[:4]), floor_field(best.x)[0], best.x))
+print('\nthe floor: g %.3f under the throat\'s centre, %.3f at 2.5 m along it, %.3f at 5 m, %.3f at 10 m; '
+      'the push along it outward, at most %.4f g at %.2f m' % (*np.hypot(along, up), floor_field(best.x)[0], best.x))
 ratio = lambda x: floor_field(x)[0] / floor_field(x)[1] - RR
 print('  more than rolling friction (BallWorld.ROLLING_RESISTANCE %.3f of the weight) from %.2f to %.2f m along the floor'
       % (RR, brentq(ratio, 1e-6, best.x), brentq(ratio, best.x, 10 * LIFT)))

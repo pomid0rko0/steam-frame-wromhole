@@ -2,7 +2,8 @@
 # Stereo correctness through Godot's real multiview path (the one OpenXR uses), no headset:
 # in each eye, what the app's renderer draws must coincide with what Godot's standard renderer
 # draws at the same place, in the flat universe; in the curved zone, where Godot has nothing to
-# compare with, with rays traced independently (tools/compare/curved.py). Run it on every headset
+# compare with, with rays traced independently (tools/compare/curved.py: it also spoils each eye's
+# background on purpose, and an eye whose spoiling goes unnoticed fails). Run it on every headset
 # build's source (CLAUDE.md, the hard rule).
 #   tools/test_stereo.sh            (GODOT=path/to/godot to override the binary, OUT=dir for images:
 #                                    default a new one under .wt/.out each run, printed at the end;
@@ -43,12 +44,13 @@ import_scripts || exit 2
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
-# balls, cubes and beams (headset), each place where light is bent (crvN; crfN with foveation), each
+# balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent
+# (crvN; crfN with foveation, as the headset has it by default), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
-# gravity view (gravityN)
-CRV=({0..25})
-CRF=(0 6 9 10 13 14 21 23 24)
-ALL_UNITS="desktop headset ${CRV[*]/#/crv} ${CRF[*]/#/crf} check0 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3"
+# gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
+PLACES=$(seq 0 25)
+ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
+check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then
 	# CI's share: every part on exactly one of its lines, or a part would go unchecked
 	parts=$(grep -v '^#' "$ROOT/tools/stereo_parts.txt")
@@ -106,15 +108,19 @@ verdict() {   # name, comparison command...
 # where light is bent: at the start looking up at the lifted throat, level with it, at the curved
 # zone's edge, in A's fillet, in the throat along it and sideways, out in B looking back, far off as
 # a control, under the mouth looking up, and on a long throat in it sideways, at the start and in
-# A's fillet (curved_check.gd's PLACES); first, as their rays, traced after each
-# (tools/compare/curved.py, each eye on a core of its own), take minutes a place (more in the throat,
-# where they go round it), beside the other renders
-for p in "${CRV[@]}"; do want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p; done
-# the same with foveation (foveation.gd), where bodies cross the edge of the zone's disc: at
-# the start looking up at the mouth, out in B looking back at it; and where it works out the tail of
-# the zone's bodies' images (foveation.gdshaderinc, TAIL): on the long throat in it sideways and at
-# the start
-for p in "${CRF[@]}"; do want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov; done
+# A's fillet, and in one without a cylinder (curved_check.gd's PLACES); first, as their rays, traced
+# after each (tools/compare/curved.py, each eye on a core of its own), take longer than the other
+# renders. The same with foveation (foveation.gd): another program draws the background, the bodies
+# seen through the lens and those in the curved zone (foveation.gdshaderinc) by its texels, so every place again
+for p in $PLACES; do
+	want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
+	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
+done
+# a check that lets everything through passes every picture above: this one has it judge spoiled ones
+want spoiled && (
+	t=$SECONDS
+	if OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/test_curved.py"; then echo PASS; else echo FAIL; fi > "$LOGS/spoiled.cmp" 2>&1
+	echo $((SECONDS - t)) > "$LOGS/spoiled.time" ) &
 if want desktop; then
 	render desktop --resolution 960x1080 -s res://tests/desktop_sphere.gd -- "$OUT/dsk"
 	render desktop --resolution 1280x720 -s res://tests/multiview_sphere.gd -- "$OUT/sph"
@@ -171,14 +177,15 @@ for c in 0 1; do
 	verdict "simulated headset, case $c: turned cubes, each eye" python3 "$CMP/silhouettes.py" "$OUT/cub$c"
 	verdict "simulated headset, case $c: the hands' beams, each eye" python3 "$CMP/silhouettes.py" "$OUT/bea$c" 2
 done
-for p in "${CRV[@]}"; do
+for p in $PLACES; do
 	want crv$p || continue
-	verdict "simulated headset, place $p where light is bent: balls, cubes and the floor against traced rays, every image, each eye" cat "$LOGS/crv$p.cmp"
+	verdict "simulated headset, place $p where light is bent: the background, balls and cubes against traced rays, every image, each eye" cat "$LOGS/crv$p.cmp"
 done
-for p in "${CRF[@]}"; do
+for p in $PLACES; do
 	want crf$p || continue
 	verdict "simulated headset, place $p where light is bent, our own foveation: the same" cat "$LOGS/crf$p.cmp"
 done
+want spoiled && verdict "the check of the places where light is bent: spoiled eyes, blind limits and empty views all fail" cat "$LOGS/spoiled.cmp"
 for c in 0 1 2 3 4 5; do
 	want check$c || continue
 	verdict "simulated headset, case $c: stereo check scene (green on white, red and magenta)" python3 "$CMP/check_scene.py" "$OUT/chk$c"

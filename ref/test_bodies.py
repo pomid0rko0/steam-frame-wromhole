@@ -16,6 +16,7 @@ import time
 import in_box  # noqa: F401
 import numpy as np
 import moderngl
+import app
 from geo import Space, shoot
 from inputs import APP
 import test_gpu as tg
@@ -62,22 +63,21 @@ void main() {
 
 
 class Rays(tg.Gpu):
-    def __init__(self, ctx, S):
+    def __init__(self, ctx, uploads):
         self.ctx = ctx
         files = ('layout', 'geo', 'zone_rays')
         geometry = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in files)
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
         src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), KERNEL))
         p = self.prog = ctx.compute_shader(src)
-        tab = S.build_table()
-        nb, nv, _ = tab.shape
-        self.tex = ctx.texture((nb, nv), 4, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
+        height, width, channels = uploads['g_tab'].shape
+        self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
         self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
         self.tex.repeat_x = self.tex.repeat_y = False
-        for k, v in dict(g_tab=0, g_prof=(S.rho0, S.R, S.Lc, S.L), g_prof2=(S.Rout, S.u0, S.rmin, S.th0),
-                         g_tabx=(2*S.R / S.rmin, 1 / (0.5 - S.u0), nb//2, nv-1), g_lift=5.0).items():
-            if k in p:
-                p[k] = v
+        p['g_tab'] = 0
+        for name in ('g_prof', 'g_prof2', 'g_tabx', 'g_lift'):
+            if name in p:
+                p[name] = uploads[name]
 
     def ask(self, rows):
         rows = np.asarray(rows, 'f4').reshape(-1, 24)
@@ -120,7 +120,7 @@ def eye_places(S):
 def way_of(S, el, alpha, en, t):
     """The reference's ray and its samples: (solution, lengths, l, turns, points of R^4)."""
     def far(_s, y):
-        return abs(y[0]) - (S.L + 12.0)
+        return abs(y[0]) - (max(S.L, abs(el)) + 12.0)
     far.terminal, far.direction = True, 1
     sol = shoot(S, el, alpha, RAY, events=[far], max_step=min(0.05, 0.3 * S.R, 0.3 * S.rho0))
     s1 = float(sol.t[-1])
@@ -202,12 +202,12 @@ def judge(S, sol, s, g, body, o):
     return None, True, (ep, off)
 
 
-def shape_checks(i, shape, cases, seed):
+def shape_checks(i, shape, cases, seed, uploads):
     S = space(shape)
     rng = np.random.default_rng([i, seed])
     t0 = time.time()
     data = [case(S, rng) for _ in range(cases)]
-    gpu = Rays(moderngl.create_standalone_context(backend='egl', require=430), S)
+    gpu = Rays(moderngl.create_standalone_context(backend='egl', require=430), uploads)
     out = gpu.ask([d[0] for d in data]).astype(float)
     wrong, met, err = [], 0, np.zeros(2)
     pieces = np.zeros(5, int)
@@ -254,8 +254,9 @@ def main(args):
             cases = int(args[1])
         args = args[2:]
     shapes = [tuple(float(x) for x in a.split(',')) for a in args] or SHAPES
+    uploads = app.uploads([(rho0, R + 0.5 * cyl, R) for rho0, R, cyl in shapes])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
-        fails = sum(pool.map(shape_checks, range(len(shapes)), shapes, [cases] * len(shapes), [seed] * len(shapes)))
+        fails = sum(pool.map(shape_checks, range(len(shapes)), shapes, [cases] * len(shapes), [seed] * len(shapes), uploads))
     print(f'FAILURES: {fails}')
     return fails
 
