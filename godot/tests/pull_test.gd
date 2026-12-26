@@ -174,6 +174,7 @@ func _no_gravity() -> void:
 	var sp: WormholeSpace = main.space
 	var p: Array = sp.point_from_chart(1.0, Vector3(9.7, 0.2, 4.0))
 	for dir: Vector3 in [Vector3(-1.0, 0.0, 0.0), Vector3(-1.0, 0.36, 0.0)]:
+		var through := dir.y == 0.0      # else past the throat
 		var D := WormholeSpace.vector_from_chart(1.0, p[1], dir.normalized())
 		var l: float = p[0]
 		var n: Vector3 = p[1]
@@ -188,9 +189,9 @@ func _no_gravity() -> void:
 			lo = minf(lo, l)
 			if k % 18 == 17:
 				var g := sp.geodesic(p[0], p[1], D, 10.0 * (k + 1) * BallWorld.DT, [])
-				worst = maxf(worst, (sp.embed(l, n) - sp.embed(g[0], g[1])).length())
-		U.check("with neither gravity nor air a ball flies along the geodesic (the beam's way), %s" % ("into B" if lo < -sp.L else "round the rim"),
-				worst < 1e-3 and lo < sp.L, "%.5f m apart at most over 20 m, down to l %.2f" % [worst, lo])
+				worst = U.worst(worst, (sp.embed(l, n) - sp.embed(g[0], g[1])).length())
+		U.check("with neither gravity nor air a ball flies along the geodesic (the beam's way), %s" % ("into B" if through else "round the rim"),
+				worst < 1e-3 and lo < sp.L and (lo < -sp.L) == through, "%.5f m apart at most over 20 m, down to l %.2f" % [worst, lo])
 
 
 # 1
@@ -499,7 +500,7 @@ func _beam() -> void:
 	var C := sp.embed(ball.l, ball.n)
 	var gap := 0.0
 	for k in pts.size() - 1:
-		gap = maxf(gap, (pts[k + 1] - pts[k]).length())
+		gap = U.worst(gap, (pts[k + 1] - pts[k]).length())
 	U.check("the beam on: from the hand to the ball it aims at, in steps of BEAM_STEP at most, orange",
 			b[0] and h.aimed == ball and pts.size() >= 2 and (pts[0] - at).length() < 1e-4
 			and (pts[pts.size() - 1] - C).length() < 1e-3 and gap <= Hands.BEAM_STEP + 1e-4 and b[2] == Hands.COLOR_AIM,

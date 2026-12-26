@@ -64,7 +64,7 @@ check "test_openxr.sh's Monado is in its own directory, not where any Godot look
 wait "$po"; ro=$?
 check "test_openxr.sh passes in the container" '[ "$ro" = 0 ]'
 if [ "$ro" != 0 ]; then
-	grep -E '^(FAIL|SCRIPT ERROR|SHADER ERROR|Godot exited)' "$TMP/openxr.txt" || tail -5 "$TMP/openxr.txt"
+	grep -E -A6 '^(FAIL|Godot exited|godot_x: )' "$TMP/openxr.txt" || tail -5 "$TMP/openxr.txt"
 fi
 
 w=$REPO/.wt/test-box-$$
