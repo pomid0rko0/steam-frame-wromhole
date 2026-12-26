@@ -71,9 +71,13 @@ class Curved(unittest.TestCase):
                 right = Path(f'{pre}_app_right.png')
                 img = np.asarray(Image.open(right)).astype(int)
                 other = np.asarray(Image.open(f'{pre}_app_left.png')).astype(int)
-                spoils = dict(curved.spoiled(img, other, curved.Backdrop(1)))
+                back = curved.Backdrop(1)
+                spoils = dict(curved.spoiled(img, other, back))
                 self.assertGreaterEqual(len(spoils), 10)
-                for name in ('black', "the other eye's", 'a pixel right', 'a pixel down'):
+                # and one whose background is right, the bodies a pixel aside
+                body = ~curved.open_background(img)[..., None]
+                spoils['bodies'] = np.where(np.roll(body, 1, 1), np.roll(img, 1, 1), np.where(body, back.seen.round(), img))
+                for name in ('black', "the other eye's", 'a pixel right', 'a pixel down', 'bodies'):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
@@ -82,7 +86,7 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(False))
-            for limit, value in (('MAX_WRONG', 1.0), ('MAX_COLOUR', 255), ('MAX_WRONG', 0.2)):
+            for limit, value in (('MAX_WRONG', 1.0), ('MAX_COLOUR', 255), ('MAX_WRONG', 0.2), ('MAX_OFFSET', 1.5)):
                 with patch.object(curved, limit, value):
                     verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
