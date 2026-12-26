@@ -121,7 +121,7 @@ var foveation := Foveation.new()   # the floor coarser away from the gaze (on th
 var zone_sections := ZoneSections.new()   # the zone bodies' meshes (on the camera's compositor too)
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
-var zone_count := Vector2i.ZERO  # of them in the curved zone (or reaching into it): balls, cubes
+var zone_count := Vector2i.ZERO  # of them drawn as the curved zone's (_zone_bodies): balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
 var lens_static := PackedVector4Array()   # the scene's static objects in the lens list, A's then B's
@@ -500,9 +500,8 @@ func capacity_error(required: int) -> String:
 ## by their centres, two body axes each (unit vectors of R^4, tangent at the centre: cube_axes holds
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
 ## size). Colours as Godot's Color takes them (sRGB). Each is drawn
-## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
-## curved zone, as one in it (ball_in_zone, cube_in_zone; its meshes' nodes by ZoneSections, this
-## frame's).
+## as a body out in a flat universe (seen straight, and in the lens list) or as one in the curved
+## zone (_zone_bodies; its meshes' nodes by ZoneSections, this frame's).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
@@ -529,10 +528,11 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var lens_b := PackedVector4Array()
 	var zone_rows := PackedVector4Array()       # dense: cubes start at this frame's zone ball count
 	zone_rows.resize(4 * BODY_SLOTS)
+	var zoned := _zone_bodies(pos, col, cpos, cube_axes, ccol)
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
-		if ball_in_zone(C, col[i].w):
+		if zoned[i] != 0:
 			var e := _tangent_pair(C)
 			var k: int = 4 * inz.x
 			zone_rows[k] = C
@@ -556,7 +556,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		var E2 := cube_axes[2 * i + 1]
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
-		if cube_in_zone(C, E1, E2, half):
+		if zoned[n + i] != 0:
 			var k: int = 4 * (inz.x + inz.y)
 			zone_rows[k] = C
 			zone_rows[k + 1] = E1
@@ -601,13 +601,50 @@ static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 	mm.set_instance_custom_data(k, c)
 
 
+## Which bodies (the balls, then the cubes; 1 or 0 each) are drawn as the curved zone's. Those that
+## reach into it, and no other for its own sake: one costs the GPU many times a flat body and is
+## drawn over all that is seen through the throat, a pillar in front of it too. That painting order
+## (floor.gdshaderinc) is right for what is in the zone: light from there meets it before it comes
+## out. But a body can stick out of the zone, and then a flat one can stand between the zone and
+## that part of it (a hand before the toy it reaches for). Such a one is drawn as the zone's too, so
+## that depth orders the two, and so are those before it in turn. The scene's obstacles stand farther
+## out than a body can stick out (tests/zone_test.gd).
+func _zone_bodies(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array,
+		cube_axes: PackedVector4Array, ccol: PackedVector4Array) -> PackedByteArray:
+	var n := pos.size()
+	var centres := pos + cpos
+	var reach := PackedFloat32Array()        # the radius of a ball round each that holds it
+	var out := PackedByteArray()
+	var new: Array[int] = []                 # the zone's, what is before them not looked for yet
+	for i in centres.size():
+		var cube := i - n
+		reach.append(col[i].w if cube < 0 else ccol[cube].w * sqrt(3.0))
+		out.append(int(ball_in_zone(pos[i], reach[i]) if cube < 0
+				else cube_in_zone(cpos[cube], cube_axes[2 * cube], cube_axes[2 * cube + 1], ccol[cube].w)))
+		if out[i] != 0:
+			new.append(i)
+	while not new.is_empty():
+		var i: int = new.pop_back()
+		var C := centres[i]
+		for k in centres.size():
+			if out[k] != 0:
+				continue
+			# what of the ball round C is in the other's flat sheet is a ball there, less wide the
+			# farther C is from the sheet
+			var P := centres[k]
+			var off := signf(P.w) * space.h - C.w
+			var wide := reach[i] * reach[i] - off * off
+			if wide > 0.0 and _before(Vector3(P.x, P.y, P.z), reach[k], Vector3(C.x, C.y, C.z), sqrt(wide)):
+				out[k] = 1
+				new.append(k)
+	return out
+
+
 ## Whether a body reaches into the curved zone: the zone is all of the space nearer than Rout to the
 ## throat's centre in R^4's xyz, and past Rout there are only the two flat sheets, so the body's
-## point nearest the centre decides, at any length of the throat. No body clear of the zone may be
-## taken for one in it: it would cost the GPU many times more and show through the obstacles in front
-## of it (the zone's bodies are drawn over all that is seen through the throat: floor.gdshaderinc).
-## Nor is C.w compared with the sheets' w = h: C is float32, h is not, and past 32 m they differ by
-## up to 2e-6 m.
+## point nearest the centre decides, at any length and shape of the throat. C.w is not compared with
+## the sheets' w = h: C is float32, h is not, and the farther apart the sheets the more they differ
+## (past h = 32 m by up to 2e-6 m).
 func ball_in_zone(C: Vector4, radius: float) -> bool:
 	return Vector3(C.x, C.y, C.z).length() < space.Rout + radius
 
@@ -623,6 +660,22 @@ func cube_in_zone(C: Vector4, E1: Vector4, E2: Vector4, half: float) -> bool:
 	# the throat's centre in the cube's own axes, and how far past its faces along each
 	var past := Vector3(c.dot(e1), c.dot(e2), c.dot(e1.cross(e2))).abs() - half * Vector3.ONE
 	return past.max(Vector3.ZERO).length() < space.Rout
+
+
+## Whether a flat body in the ball round c of radius r can stand between the zone and the ball round
+## z of radius s in its sheet: light goes straight there, so only if it meets the convex hull of that
+## ball and the zone's (round 0, of radius Rout), and only if that ball sticks out of the zone's.
+## The hull is the balls round t z / |z|, t from 0 to |z|, of radii that go evenly from Rout to s:
+## which of them comes nearest c is known in closed form.
+func _before(c: Vector3, r: float, z: Vector3, s: float) -> bool:
+	var d := z.length()
+	if d + s <= space.Rout:
+		return false
+	var k := (s - space.Rout) / d
+	var along := c.dot(z) / d
+	var off := sqrt(maxf(c.length_squared() - along * along, 0.0))
+	var t := d if k >= 1.0 else clampf(along + k * off / sqrt(1.0 - k * k), 0.0, d)
+	return Vector2(off, along - t).length() < space.Rout + k * t + r
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's

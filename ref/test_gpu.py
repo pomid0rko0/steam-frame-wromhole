@@ -104,8 +104,10 @@ def godot_literals(src):
 
 
 NB, NV = APP['sweep_nb'], APP['sweep_nv']
+# The long one is no whole number: float32 holds 41 itself, and what other lengths lose to rounding
+# would not show.
 PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
-            'long, h = 41': (3.0, 41.0, 1.0)}
+            'long, h = 40.685': (3.0, 40.685, 1.0)}
 LIFT = app_lift()           # the floor at z = -LIFT (every profile's zone, radius Rout = 4 m, above it)
 # the limits: radians of sweep (with a share of the sweep for long rays round the photon sphere),
 # radians of direction (the headset's pixel is about 1e-3: half a pixel 5e-4), metres; a ray's length

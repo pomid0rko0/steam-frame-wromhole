@@ -3,30 +3,39 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/zone_test.gd [-- shots_prefix]
 ## The zone's bodies cost the GPU many times a flat one's, and the background (with the obstacles and
 ## the flat bodies seen through the throat) is painted behind them all: a flat body taken for the
-## zone's makes the frame dear and shows through a pillar in front of it.
-## 1. Balls and cubes thrown all over the space, most by the zone's edge, at LENGTHS and random
-##    lengths of the throat, in both universes: the zone's are exactly those that touch it. Each is
-##    built from its point nearest the throat's centre (_beside), so whether it touches is known
-##    without working the distance out.
+## zone's makes the frame dear and shows through a pillar in front of it, and one in front of a
+## zone's body that sticks out of the zone must be taken with it, or it is painted over.
+## 1. Balls and cubes thrown all over the space, most by the zone's edge, each alone, in both
+##    universes, on throats of LENGTHS, of random lengths and of random shapes up to LONGEST: the
+##    zone's are exactly those that touch it. Each is built from its point nearest the throat's
+##    centre (_beside), so whether it touches is known without working the distance out.
 ## 2. The demo's toys at rest, all clear of the zone, are none of them its bodies at any length.
-## 3. Out of the throat, in each eye: a body behind an obstacle is hidden by it, and is seen with the
-##    obstacle taken away.
-## 4. A body that starts to touch the zone goes over from one way of drawing to the other with no
+## 3. Two bodies on a ray that comes out of the zone, the farther one touching it: the nearer is
+##    drawn with it, whatever they are, and one before that too. One that cannot be there is not.
+##    The scene's obstacles, which cannot be drawn so, all stand farther out than a body sticks out.
+## 4. Out of the throat, in each eye: a body behind an obstacle is hidden by it, and is seen with the
+##    obstacle taken away; a small one in front of a big one that touches the zone hides it.
+## 5. A body that starts to touch the zone goes over from one way of drawing to the other with no
 ##    jump in the picture: straight and through the lens, from outside and out of the throat. Without
 ##    foveation: away from the gaze it softens what the lens shows, the flat bodies too, not the zone's.
-## With a prefix, saves the pictures of 3 and 4.
+## With a prefix, saves the pictures of 4 and 5.
 
 const U := preload("res://tests/util.gd")
 # m: the menu's ends, the video's, both sides of 62 m (from there on half the length, about 32 m and
 # up, takes float32 steps of 3.8e-6 m), issue #252's two
 const LENGTHS := [0.0, 8.0, 61.99, 62.01, 79.37, 79.9, 80.0]
 const UNEVEN := 79.37
-const RANDOM_LENGTHS := 200
+const RANDOM_LENGTHS := 150
+const RANDOM_SHAPES := 50
+const LONGEST := 1000.0          # m: past the menu's end, which is not the renderer's
+const PAIRS := 4000
 # m, the least gap to the zone's edge or depth past it: a place 5 m from the centre is float32
 # numbers 5e-7 m apart, a few of them added up. On the picture 1e-5 m is nothing.
 const GAP_MIN := 1e-5
-const STEP := 1e-3               # m: 4's gap before and depth after, both together a third of a pixel from 2 m away
+const STEP := 1e-3               # m: 5's gap before and depth after, both together a third of a pixel from 2 m away
+const SIZE := 0.6                # m: the biggest body's radius or half size, more than the game's
 const RED := Color(1.0, 0.0, 0.0)
+const BLUE := Color(0.0, 0.0, 1.0)
 
 var main: Main
 var hmd
@@ -53,15 +62,17 @@ func _run() -> void:
 	_at_rest()
 	main.toys.enabled = false
 	_split()
+	_before()
 	for level in [0, 5]:
 		main.foveation.set_level(level)
 		await _behind(level)
+		await _in_front(level)
 	main.foveation.set_level(0)
 	await _crossing()
 	U.finish(self, hmd)
 
 
-## A body [centre, E1, E2] (R^4; a ball's axes are left out) in universe side whose point nearest the
+## A body [centre, E1, E2] (R^4; a ball's axes are any) in universe side whose point nearest the
 ## throat's centre is in direction d (R^4's xyz), gap past the zone's edge (negative: that deep in
 ## the zone, less than size). A cube's is on a face, an edge or a corner (corners: how many of its
 ## axes point toward the centre), and it is nearest because the way from it to the centre is made of
@@ -70,7 +81,7 @@ func _beside(side: float, cube: bool, size: float, d: Vector3, gap: float, corne
 	var sp := main.space
 	var p := (sp.Rout + gap) * d
 	if not cube:
-		return _placed(side, p + size * d)
+		return _placed(side, p + size * d) + [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0)]
 	var toward := Vector3.ZERO
 	var at := Vector3.ZERO
 	var order := [0, 1, 2]
@@ -86,9 +97,7 @@ func _beside(side: float, cube: bool, size: float, d: Vector3, gap: float, corne
 			at[k] = rng.randf_range(-size, size)
 	toward = toward.normalized()
 	var spin := Basis(Quaternion(toward, -d)) * Basis(toward, rng.randf_range(0.0, TAU))
-	var out := _placed(side, p - spin * at)
-	out.append_array([Vector4(spin.x.x, spin.x.y, spin.x.z, 0.0), Vector4(spin.y.x, spin.y.y, spin.y.z, 0.0)])
-	return out
+	return _placed(side, p - spin * at) + [Vector4(spin.x.x, spin.x.y, spin.x.z, 0.0), Vector4(spin.y.x, spin.y.y, spin.y.z, 0.0)]
 
 
 ## The game's way to the renderer's centre: a place (l, n) embedded (Toys.draw).
@@ -103,20 +112,30 @@ func _direction() -> Vector3:
 
 ## 1.
 func _split() -> void:
-	var lengths := LENGTHS.duplicate()
+	var sp := main.space
+	var app := [sp.rho0, sp.h, sp.fillet]
+	var shapes := []             # throat radius, cylinder's length, fillet
+	for length: float in LENGTHS:
+		shapes.append([app[0], length, app[2]])
 	for i in RANDOM_LENGTHS:
-		# in double precision, as the menu's slider: randf_range rounds to float32, and half of such a
-		# length has a float32 of its own again
-		lengths.append(rng.randi() / 4294967296.0 * WormholeSpace.LENGTH_MAX)
+		shapes.append([app[0], _uniform(0.0, WormholeSpace.LENGTH_MAX), app[2]])
+	for i in RANDOM_SHAPES:
+		shapes.append([_uniform(0.5, 6.0), _uniform(0.0, LONGEST), _uniform(0.2, 3.0)])
 	# by kind: how many touch and how many do not, the wrongly left out and the wrongly taken
 	var n := [Vector2i.ZERO, Vector2i.ZERO]
 	var lost := [[], []]
 	var extra := [[], []]
-	for length: float in lengths:
-		main.set_length(length)
-		for _batch in 4:
-			_split_batch(length, n, lost, extra)
-	main.set_length(Main.LENGTH)
+	for shape: Array in shapes:
+		sp.set_profile(shape[0], 0.5 * shape[1] + shape[2], shape[2])
+		for i in 32:
+			var kind := i % 2
+			var b := _anywhere(kind)
+			_draw([[b.slice(0, 4)], []] if kind == 0 else [[], [b.slice(0, 4)]])
+			n[kind] += Vector2i(int(b[4]), int(not b[4]))
+			var taken: bool = main.renderer.zone_count[kind] == 1
+			if taken != b[4]:
+				(extra if taken else lost)[kind].append("throat %.2f x %.4f x %.2f m, %s" % (shape + [b[5]]))
+	sp.set_profile(app[0], app[1], app[2])
 	for k in 2:
 		var name: String = ["balls", "cubes"][k]
 		U.check("%s that touch the zone are drawn as its bodies" % name, lost[k].is_empty() and n[k].x > 1000,
@@ -125,47 +144,37 @@ func _split() -> void:
 				"%d of %d taken %s" % [extra[k].size(), n[k].y, extra[k].slice(0, 3)])
 
 
-func _split_batch(length: float, n: Array, lost: Array, extra: Array) -> void:
+## In double precision, as the menu's slider: randf_range rounds to float32, and half of such a length
+## has a float32 of its own again.
+func _uniform(from: float, to: float) -> float:
+	return from + (to - from) * (rng.randi() / 4294967296.0)
+
+
+## A ball or a cube (kind): [centre, E1, E2, size, whether it touches the zone, what it is].
+func _anywhere(kind: int) -> Array:
 	var sp := main.space
-	var bodies := [[], []]       # by kind: [centre, E1, E2, size, touches, what it is]
-	for i in Renderer.BODY_SLOTS:
-		var kind := i % 2
-		var size := rng.randf_range(0.05, 0.6)
-		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		var b: Array
-		var gap := 0.0
-		var what := rng.randi_range(0, 9)
-		if what == 0:              # anywhere in the zone
-			var l := rng.randf_range(-sp.L, sp.L)
-			var d := _direction()
-			var e := main.renderer._tangent_pair(sp.embed(l, d))
-			b = [sp.embed(l, d), e[0], e[1]]
-			gap = -INF
-		else:
-			gap = rng.randf_range(0.0, 20.0) if what == 1 else GAP_MIN * pow(size / GAP_MIN, rng.randf())
-			if what > 5:
-				gap = -gap
-			b = _beside(side, kind == 1, size, _direction(), gap, rng.randi_range(1, 3))
-			if kind == 0:
-				b.append_array([Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0)])
-		b.append_array([size, gap < 0.0, "throat %.4f m, world %s, size %.2f, gap %.6f m" % [length, "A" if side > 0.0 else "B", size, gap]])
-		bodies[kind].append(b)
-	_draw(bodies)
-	var taken := {}
-	var rows: PackedVector4Array = main.renderer.tail_mat.get_shader_parameter("tail_rows")
-	for i in main.renderer.zone_count.x + main.renderer.zone_count.y:
-		taken[rows[4 * i]] = true
-	for kind in 2:
-		for b: Array in bodies[kind]:
-			n[kind] += Vector2i(int(b[4]), int(not b[4]))
-			if b[4] and not taken.has(b[0]):
-				lost[kind].append(b[5])
-			elif not b[4] and taken.has(b[0]):
-				extra[kind].append(b[5])
+	var size := rng.randf_range(0.05, SIZE)
+	var side := -1.0 if rng.randf() < 0.5 else 1.0
+	var b: Array
+	var gap := 0.0
+	var what := rng.randi_range(0, 9)
+	if what == 0:                  # anywhere in the zone
+		var C := sp.embed(rng.randf_range(-sp.L, sp.L), _direction())
+		b = [C] + main.renderer._tangent_pair(C)
+		gap = -INF
+	else:
+		gap = rng.randf_range(0.0, 20.0) if what == 1 else GAP_MIN * pow(size / GAP_MIN, rng.randf())
+		if what > 5:
+			gap = -gap
+		b = _beside(side, kind == 1, size, _direction(), gap, rng.randi_range(1, 3))
+	return b + [size, gap < 0.0, "world %s, size %.2f, gap %.6f m" % ["A" if side > 0.0 else "B", size, gap]]
 
 
-## bodies: [balls, cubes], each [centre, E1, E2, size].
+## bodies: [balls, cubes], each [centre, E1, E2, size] and its colour, if not red.
 func _draw(bodies: Array) -> void:
+	var paint := func(b: Array) -> Vector4:
+		var c: Color = b[4] if b.size() > 4 else RED
+		return Vector4(c.r, c.g, c.b, b[3])
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
 	var cpos := PackedVector4Array()
@@ -173,11 +182,11 @@ func _draw(bodies: Array) -> void:
 	var ccol := PackedVector4Array()
 	for b: Array in bodies[0]:
 		pos.append(b[0])
-		col.append(Vector4(RED.r, RED.g, RED.b, b[3]))
+		col.append(paint.call(b))
 	for b: Array in bodies[1]:
 		cpos.append(b[0])
 		axes.append_array([b[1], b[2]])
-		ccol.append(Vector4(RED.r, RED.g, RED.b, b[3]))
+		ccol.append(paint.call(b))
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 
 
@@ -192,6 +201,79 @@ func _at_rest() -> void:
 				main.renderer.toy_count >= Toys.BALLS_A.size() + Toys.CUBES_A.size() + 2 and main.renderer.zone_count == Vector2i.ZERO,
 				"%d bodies, balls and cubes in the zone %s" % [main.renderer.toy_count, main.renderer.zone_count])
 	main.set_length(Main.LENGTH)
+
+
+## 3. A touching body, one on the way from the zone to it, and one on the way to that one, all three
+## drawn together; or the touching body with one that cannot be before it.
+func _before() -> void:
+	var sp := main.space
+	var lost := []
+	var extra := []
+	var n := Vector2i.ZERO
+	while n.x < PAIRS or n.y < PAIRS:
+		var side := -1.0 if rng.randf() < 0.5 else 1.0
+		var big := rng.randf_range(0.05, SIZE)
+		var small := rng.randf_range(0.03, 0.4)
+		var kinds := [rng.randi_range(0, 1), rng.randi_range(0, 1), rng.randi_range(0, 1)]
+		var first := _beside(side, kinds[0] == 1, big, _direction(), -big * pow(10.0, rng.randf_range(-3.0, 0.0)), rng.randi_range(1, 3)) + [big]
+		var C := Vector3(first[0].x, first[0].y, first[0].z)
+		var x := _on_the_way(C, big, small)
+		var others := []             # [universe, place, size]
+		var before := n.x < PAIRS and (n.y >= PAIRS or rng.randf() < 0.5)
+		if x == Vector3.INF:
+			continue
+		if before:
+			var y := _on_the_way(x, small, 0.5 * small)
+			if y == Vector3.INF:
+				continue
+			others = [[side, x, small], [side, y, 0.5 * small]]
+		else:
+			match rng.randi_range(0, 2):
+				0:                       # farther out than all of the touching one
+					others = [[side, (C.length() + sqrt(3.0) * (big + small) + 1e-3 + 3.0 * rng.randf()) * _direction(), small]]
+				1:                       # out of the other mouth, where it would be before it
+					others = [[-side, x.normalized() * maxf(x.length(), sp.Rout + sqrt(3.0) * small + 1e-3), small]]
+				2:                       # by the edge, and the first in the zone and not sticking out of it
+					var l := side * rng.randf_range(0.0, sp.Lc)
+					big = rng.randf_range(0.05, (sp.Rout - sp.rho0) / sqrt(3.0) - 1e-3)
+					first = [sp.embed(l, x.normalized())] + main.renderer._tangent_pair(sp.embed(l, x.normalized())) + [big]
+					others = [[side, x.normalized() * (sp.Rout + sqrt(3.0) * small + 1e-3), small]]
+		var bodies := [[], []]
+		bodies[kinds[0]].append(first)
+		for i in others.size():
+			var turn := Basis(_direction(), rng.randf_range(0.0, TAU))
+			bodies[kinds[1 + i]].append(_placed(others[i][0], others[i][1])
+					+ [Vector4(turn.x.x, turn.x.y, turn.x.z, 0.0), Vector4(turn.y.x, turn.y.y, turn.y.z, 0.0), others[i][2]])
+		_draw(bodies)
+		var taken := main.renderer.zone_count.x + main.renderer.zone_count.y - 1
+		n += Vector2i(int(before), int(not before))
+		if taken != (2 if before else 0):
+			(lost if before else extra).append("%d of [universe, place, size] %s by %s at %s, size %.2f" % [
+					taken, others, ["ball", "cube"][kinds[0]], first[0], big])
+	U.check("a body before one that touches the zone is drawn with it, and one before that", lost.is_empty(), "%d of %d lost %s" % [lost.size(), n.x, lost.slice(0, 3)])
+	U.check("one that cannot be before it is not", extra.is_empty(), "%d of %d taken %s" % [extra.size(), n.y, extra.slice(0, 3)])
+	var nearest := INF
+	var centre := Vector3(0.0, 0.0, sp.lift)
+	for key: String in main.scene:
+		for o: Variant in main.scene[key] if main.scene[key] is Array else []:
+			if key.begins_with("pillars"):
+				var on := Vector2(o[0], o[1])
+				nearest = minf(nearest, Vector2(maxf(on.length() - o[2], 0.0), maxf(sp.lift - o[3], 0.0)).length())
+			else:
+				nearest = minf(nearest, Vector3(o[0], o[1], o[2]).distance_to(centre) - o[3] * (sqrt(3.0) if key.begins_with("boxes") else 1.0))
+	U.check("no obstacle can stand before what of a body is out of the zone", nearest > sp.Rout + 2.0 * sqrt(3.0) * SIZE,
+			"the nearest %.2f m from the throat's centre, the zone %.2f m" % [nearest, sp.Rout])
+
+
+## A place for a body of that size (a cube's half size) before the one round C: a point of it is on a
+## straight way out of the zone to a point of that one, both within their sizes of the centres. INF:
+## none found (what was drawn lies in the zone, or the way there goes through it).
+func _on_the_way(C: Vector3, other: float, size: float) -> Vector3:
+	var q := C + other * rng.randf() * _direction()
+	var e := main.space.Rout * _direction()
+	if q.length() < main.space.Rout or e.dot(q - e) < 0.0:
+		return Vector3.INF
+	return e + (q - e) * rng.randf() + 0.99 * size * rng.randf() * _direction()
 
 
 ## Flying with the head at (l, n), looking along the direction of growing (way 1) or falling l, up up.
@@ -219,7 +301,7 @@ static func _red(c: Color) -> bool:
 	return c.r - maxf(c.g, c.b) > 0.25
 
 
-## 3: from the throat 2 m short of its mouth, straight along the radius through an obstacle of the
+## 4: from the throat 2 m short of its mouth, straight along the radius through an obstacle of the
 ## scene. Every ray of the picture's middle comes out near that radius, and the body is on it, well
 ## within the obstacle's outline. Its rings, by rays that went round the throat, are farther out.
 func _behind(level: int) -> void:
@@ -249,17 +331,58 @@ func _behind(level: int) -> void:
 			U.check("%s: seen without it" % name, seen[1].min() > 20, "%s pixels" % [seen[1]])
 
 
-## The red pixels of the picture's middle.
-func _middle(img: Image) -> int:
+## 4: from just inside the zone's edge, looking out and nearly along it, at a hand's ball before the
+## middle of a big body that touches the zone while the ball is clear of it.
+func _in_front(level: int) -> void:
+	main.set_length(UNEVEN)
+	main.renderer.show_scene(false)
+	var sp := main.space
+	for side in [1.0, -1.0]:
+		var world := "A" if side > 0.0 else "B"
+		_look(side * (sp.L - 0.1), Vector3(1, 0, 0), side)
+		main.viewer.turn(deg_to_rad(68.0))
+		for i in 2:
+			await process_frame
+		# where the head looks: straight from the edge on
+		var fwd := sp.embed_vector(main._head_pose[0], main._head_pose[1], -main._head_pose[2][2])
+		var d := Vector3(fwd.x, fwd.y, fwd.z).normalized()
+		var eye := Vector3(sp.r(sp.L - 0.1), 0.0, 0.0)
+		for kind in 2:
+			var bodies := [[], []]
+			var ball := _placed(side, eye + 0.35 * d) + [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Hands.RADIUS, BLUE]
+			var far := eye + 0.75 * d
+			var turn := Basis.looking_at(d, Vector3.UP)
+			bodies[0].append(ball)
+			_draw(bodies)
+			var name := "foveation %d, a hand's ball before %s that touches the zone, %s" % [level, ["a ball", "a cube"][kind], world]
+			U.check("%s: itself clear of it" % name, main.renderer.zone_count == Vector2i.ZERO)
+			var alone := (await _eyes("front_%d_%s_%d_alone" % [level, world, kind])).map(_middle.bind(BLUE))
+			bodies[kind].append(_placed(side, far) + [Vector4(turn.x.x, turn.x.y, turn.x.z, 0.0), Vector4(turn.y.x, turn.y.y, turn.y.z, 0.0), [0.35, 0.3][kind]])
+			_draw(bodies)
+			U.check("%s: drawn with it" % name, main.renderer.zone_count.x + main.renderer.zone_count.y == 2, str(main.renderer.zone_count))
+			var both := await _eyes("front_%d_%s_%d_both" % [level, world, kind])
+			var blue := both.map(_middle.bind(BLUE))
+			var red := both.map(_middle)
+			# a ball's outline is some 4 pixels for each of its radius: within one of them
+			var ok: bool = alone.min() > 200 and red.min() > 200
+			for eye_i in 2:
+				ok = ok and absi(blue[eye_i] - alone[eye_i]) < 4.0 * sqrt(alone[eye_i])
+			U.check("%s: seen before it as without it" % name, ok, "%s pixels, alone %s, the other %s" % [blue, alone, red])
+	main.renderer.show_scene(true)
+
+
+## The pixels of that colour (red, blue) in the picture's middle.
+func _middle(img: Image, colour := RED) -> int:
 	var count := 0
 	var c := img.get_size() / 2
 	for y in range(c.y - 40, c.y + 40):
 		for x in range(c.x - 40, c.x + 40):
-			count += int(_red(img.get_pixel(x, y)))
+			var c2 := img.get_pixel(x, y)
+			count += int(_red(c2) if colour == RED else c2.b - maxf(c2.r, c2.g) > 0.25)
 	return count
 
 
-## 4: the same body STEP clear of the zone and STEP deep in it. No pixel may be the body's in one
+## 5: the same body STEP clear of the zone and STEP deep in it. No pixel may be the body's in one
 ## picture with none of its neighbours the body's in the other: the outlines agree within a pixel.
 func _crossing() -> void:
 	main.set_length(UNEVEN)
@@ -279,8 +402,6 @@ func _crossing() -> void:
 					rng.seed = 7         # the same cube, turned the same way
 					var bodies := [[], []]
 					var b := _beside(side, kind == 1, 0.3, d, gap, 2)
-					if kind == 0:
-						b.append_array([Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0)])
 					b.append(0.3)
 					bodies[kind].append(b)
 					_draw(bodies)

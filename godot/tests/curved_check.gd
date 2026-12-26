@@ -22,13 +22,15 @@ const U := preload("res://tests/util.gd")
 # video's (main.set_length)]: standing at the start looking up at the mouth; level with the throat's
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
-# up into it; on the menu's longest throat (the bodies of the space carried with it, as stretching
+# up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
 # zone_tail.gdshader) are many pixels wide: in it sideways, at the start (crf9 and crf10 also with
 # foveation, as the headset draws its floor and the tail: crf10's seen through the throat); on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
 # throat looking along it
-const LONG := WormholeSpace.LENGTH_MAX
+# nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
+# what is lost to rounding on any other is not seen on it (issue #252)
+const LONG := 79.37
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0)], 0.0, 0.0],
