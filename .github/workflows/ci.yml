@@ -1,8 +1,9 @@
 # On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
 # amd64 image; the arm64 one, for the Frame's tools/box.sh, is made beside it), shared out over
 # twelve machines that end at about the same time: the export tests, then a share of the stereo test; the
-# OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the headset's
-# compiler, then a share; the shaders' accuracy in three, alone (ref/test_gpu.py's pieces take all of
+# OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the suites on
+# deliberate faults (tools/test_faults.sh) and the headset's compiler, then a share; the shaders'
+# accuracy in three, alone (ref/test_gpu.py's pieces take all of
 # a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
 # (its check tail) and the rest with the gravity's; five more machines of the stereo test alone, the longest
 # curved places' traces spread over them (tools/stereo_parts.txt: the shares, PART=n). A branch that
@@ -221,7 +222,7 @@ jobs:
   # what the headset's shader compiler makes of the shaders goes into the job's summary; it fails on
   # a shader the compiler refuses
   adreno:
-    name: Компилятор шлема, стерео-тест 3
+    name: Проверка самих тестов, компилятор шлема, стерео-тест 3
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -233,6 +234,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: tools/test_faults.sh
       - run: python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths; do
@@ -342,7 +344,7 @@ jobs:
           export_zip linux_check pc_linux _check --check --pc-linux
       # the tests run the project's files: what the export leaves out only an exported build shows.
       # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd) and runs 300 frames without a script or shader error
+      # its commit (main.gd) and runs 300 frames without an error line
       - name: The PC's Linux builds run
         env:
           LINUX: ${{ steps.export.outputs.linux }}
@@ -355,7 +357,8 @@ jobs:
             XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
               "$d/wormhole_vr.x86_64" --xr-mode off --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
             grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
-            if grep -E "SCRIPT ERROR|SHADER ERROR" -A3 "$d/log"; then exit 1; fi
+            # also a compute shader that did not compile (tools/run_godot.py)
+            if grep -A3 "ERROR:" "$d/log"; then exit 1; fi
           done
       - id: frame
         uses: actions/upload-artifact@v7

@@ -12,6 +12,27 @@ import tempfile
 import time
 
 
+# Every error Godot prints has "ERROR:" in its line: its own, push_error's (also a compute shader that
+# did not compile: foveation.gd, zone_sections.gd), "SCRIPT ERROR:", "SHADER ERROR:". Any of them fails
+# the run except these whole lines, each only where a sound run of Godot 4.7.2 prints it.
+# Tests of the headset's path need the XR shaders, which --xr-mode off would leave out, so Godot looks
+# for an OpenXR runtime as it starts, long before the verdict, and there is none.
+NO_RUNTIME = re.compile(rb"ERROR: Failed to create XR instance \[Error code -2\]\.\n")
+# The OpenXR test has a runtime, and there that line is a failure. Two mistakes in Godot itself show
+# as it exits, after the verdict (#192). Marker tracking, off here, never connects this signal but always
+# disconnects it (OpenXRSpatialMarkerTrackingCapability, on_session_created and on_session_destroyed).
+OPENXR_EXIT = (
+    re.compile(rb"ERROR: Attempt to disconnect a nonexistent connection from '<OpenXRSpatialEntityExtension#\d+>'\. "
+               rb"Signal: 'spatial_discovery_recommended', callable: "
+               rb"'OpenXRSpatialMarkerTrackingCapability::_on_spatial_discovery_recommended'\.\n"),
+    # OpenXRInterface::_load_action_map notes the profiles it made for freeing in the wrong list, so
+    # each profile of openxr_action_map.tres the runtime knows is left.
+    re.compile(rb"ERROR: [1-4] RID allocations? of type 'N9OpenXRAPI18InteractionProfileE' (was|were) leaked at exit\.\n"),
+)
+CONTEXT = 4     # lines of the log to show from each error on: Godot's "at:" and the script's place
+SHOWN = 5       # errors to show
+
+
 def display_number(server, deadline):
     # Readiness of the pipe can precede the newline. Keep the same
     # deadline even if the server only writes part of the number.
@@ -65,17 +86,55 @@ def display(deadline):
                     server.kill()
 
 
+VERDICT = b"FAILURES: "
+
+
 def latest_verdict(stream, previous):
     # Turnip can log tens of megabytes. Read each line once, and keep the
     # last complete verdict even if shutdown logs more than one.
-    prefix = b"FAILURES: "
     for line in stream:
         if not line.endswith(b"\n"):
             stream.seek(-len(line), os.SEEK_CUR)
             break
-        if line.startswith(prefix) and line[len(prefix):-1].isdigit():
-            previous = int(line[len(prefix):])
+        if line.startswith(VERDICT) and line[len(VERDICT):-1].isdigit():
+            previous = int(line[len(VERDICT):])
     return previous
+
+
+def unexpected_errors(stream, openxr):
+    """How many there are, and the lines to show for the first ones."""
+    count, lines, more, expected = 0, [], 0, () if openxr else (NO_RUNTIME,)
+    for line in stream:
+        if line.startswith(VERDICT):
+            expected = OPENXR_EXIT if openxr else ()
+        if b"ERROR:" in line and not any(e.fullmatch(line) for e in expected):
+            count += 1
+            if count <= SHOWN:
+                more = CONTEXT
+        if more:
+            more -= 1
+            lines.append(line.decode(errors="replace").rstrip())
+    return count, lines
+
+
+def judge(log, status, openxr):
+    """Exit status 0 only says that Godot ended. The run passed if its script also reached its
+    verdict (tests/util.gd, finish) with no failure and Godot printed no unexpected error."""
+    with log.open("rb") as output:
+        verdict = latest_verdict(output, None)
+        output.seek(0)
+        count, lines = unexpected_errors(output, openxr)
+    if status == 0 and verdict is None:
+        print("godot_x: exit status 0 without a verdict (no FAILURES line)")
+        status = 1
+    elif status == 0 and verdict:
+        print(f"godot_x: exit status 0 after FAILURES: {verdict}")
+        status = 1
+    if count:
+        print(f"godot_x: {count} unexpected error lines")
+        print("\n".join("    " + line for line in lines))
+        status = status or 1
+    return status
 
 
 def run(log, limit, grace, command):
@@ -116,15 +175,21 @@ def run(log, limit, grace, command):
 
 
 def interrupted(signum, frame):
+    # Once: a second signal must not cut the cleaning up short.
+    for sig in SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 
+SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
 if __name__ == "__main__":
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for sig in SIGNALS:
         signal.signal(sig, interrupted)
     log, limit, grace, *command = sys.argv[1:]
     try:
-        code = run(Path(log), int(limit), int(grace), command)
+        # grace=0: the OpenXR test
+        code = judge(Path(log), run(Path(log), int(limit), int(grace), command), openxr=not int(grace))
     except (OSError, RuntimeError) as error:
         print(f"godot_x: {error}", file=sys.stderr)
         code = 124 if isinstance(error, TimeoutError) else 2

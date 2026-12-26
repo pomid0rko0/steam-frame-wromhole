@@ -17,6 +17,38 @@ OUTS=$REPO/.wt/.out
 mkdir -p "$OUTS"
 # runs' folders a day old go: nothing else deletes them (the tools' timeouts end a run sooner)
 find "$OUTS" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+# Without a session bus to use, Godot starts one, and with it gvfsd, which outlives the run and keeps
+# a FUSE mount in its folder. This address means there is none and none is to be started.
+export DBUS_SESSION_BUS_ADDRESS=disabled:
+# A shell that starts jobs calls this first, with what to do once they are over. However it ends, also
+# by a signal (Ctrl-C, a stopped task), its jobs then stop and clean up before it does: one left
+# running would write into the folders already deleted. A job that is a shell with jobs of its own
+# calls it too. Bash holds a signal back while a command runs in the foreground, so the long ones
+# (run_godot_x) run as jobs.
+on_exit() {
+	exit_command=${1:-:}
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	trap 'trap "" HUP INT TERM; stop_jobs; eval "$exit_command"' EXIT
+}
+stop_jobs() {
+	local i
+	kill $(jobs -rp) 2>/dev/null || true
+	for ((i = 0; i < 100; i++)); do
+		[ -n "$(jobs -rp)" ] || return 0
+		sleep 0.1
+	done
+	kill -KILL $(jobs -rp) 2>/dev/null || true
+}
+# A run's own folder TEST_TMP, deleted when it ends, for all it writes that is no result (TMPDIR: its
+# programs' temporary files too). It is among the runs' folders, so what a killed run leaves
+# goes a day later.
+test_tmp() {
+	TEST_TMP=$(mktemp -d "$OUTS/tmp.XXXXXX") || return 2
+	export TMPDIR=$TEST_TMP
+	on_exit 'rm -rf "$TEST_TMP"'
+}
 # Godot on Turnip (Mesa's driver for the Frame's Adreno 750) over Mesa's "noop" drm-shim (no GPU,
 # nothing is drawn): turnip DIR writes the driver's manifest into DIR, pointing at the library where
 # it is now (the installed one has the build's path), and sets TURNIP, the environment to run
@@ -97,14 +129,8 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		echo "tests need the isolated flake with Monado and implicit Vulkan layers disabled" >&2
 		return 2
 	fi
-	TEST_TMP=$(mktemp -d) || return 2
-	trap 'rm -rf "$TEST_TMP"' EXIT
-	# Monado tries its Unix socket even before the first render. Give it
-	# a short private path: TMPDIR can be too deep for a socket name.
-	test_runtime=$(mktemp -d /tmp/wormhole-xr.XXXXXXXXXX) || return 2
-	trap 'rm -rf "$TEST_TMP" "$test_runtime"' EXIT
-	export XDG_RUNTIME_DIR="$test_runtime"
-	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS VK_DRIVER_FILES
+	test_tmp || return 2
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
 	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
 		test_device="#$radv_gpu: .*RADV"
@@ -126,13 +152,25 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	}
 }
-# godot_x LOG LIMIT [Godot arguments...]. A hung shutdown after a test's
-# verdict gets 30 s. OpenXR uses run_godot_x directly and requires a clean exit.
+# godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
+# script reached its verdict with no failure and no unexpected error line (run_godot.py says which
+# are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses run_godot_x directly and
+# requires a clean exit.
 EXIT_GRACE=30
 run_godot_x() {
 	local log=$1 limit=$2
 	shift 2
-	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" "$@" > "$log" 2>&1
+	# There is no sound server here, and ALSA can wait for one indefinitely.
+	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" --audio-driver Dummy "$@" \
+		> "$log" 2>&1 < /dev/null &
+	wait "$!"
+}
+# Why it failed: the failed checks, then what run_godot.py and godot_x wrote after Godot's own lines.
+# Without a verdict or such a line, the last ones.
+godot_report() {
+	grep -E '^FAIL|^FAILURES' "$1"
+	sed -n '/^godot_x: /,$p' "$1"
+	grep -qE '^(godot_x|FAILURES): ' "$1" || tail -3 "$1"
 }
 godot_x() {
 	local log=$1 limit=$2 device=$test_device gpu=() flag
@@ -141,8 +179,9 @@ godot_x() {
 		case $flag in --) break ;; --headless) device=; break ;; esac
 	done
 	if [[ -n $device && -n $radv_gpu ]]; then gpu=(--gpu-index "$radv_gpu"); fi
-	# The isolated session has no PipeWire socket. ALSA can wait for it indefinitely.
-	run_godot_x "$log" "$limit" --audio-driver Dummy "${gpu[@]}" "$@" || return $?
+	# Godot looks for an OpenXR runtime's socket in XDG_RUNTIME_DIR. It must find none, and nothing
+	# may leave a file there, so this is no folder.
+	XDG_RUNTIME_DIR=/dev/null run_godot_x "$log" "$limit" "${gpu[@]}" "$@" || return $?
 	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
 	# A test failure or a wrong device must never cause a retry on another driver.
 	[[ -z $device ]] || grep -qE "^Vulkan .*Using Device $device" "$log" || {

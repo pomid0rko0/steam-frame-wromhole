@@ -1058,7 +1058,9 @@ def exit_checks(name, S, gpu, rng, table=False):
         horizon += c[4] == 'horizon'
     refdiff = reference_vs_dop853(S, rows[:300])
     what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit)'
-    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6,
+    # about half of the rays go in, and nine tenths of those by the table when it is asked
+    enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
+    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
@@ -1824,7 +1826,7 @@ def tail_checks(name, S, gpu, rng):
         bg = S.rho0 + 2 * S.R * float(o[3, 0])
         ag = np.arcsin(min(bg / re, 1.0))
         ag = ag if alpha < 0.5 * np.pi else np.pi - ag
-        worst_a = max(worst_a, abs(ag - alpha))
+        worst_a = np.max([worst_a, abs(ag - alpha)])       # np.max keeps a NaN, max drops it
         ref, depth = tail_reference(S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size)
         depth = abs(depth) / (2 * size) if ball else abs(depth)
         if ref is not None:
@@ -1856,10 +1858,10 @@ def tail_checks(name, S, gpu, rng):
             graze += 1
             continue
         P = np.r_[float(S.r(l)) * (np.cos(ph) * en + np.sin(ph) * t), float(S.w(l))]
-        worst_p = max(worst_p, np.linalg.norm(o[1] - P))
-        worst_len = max(worst_len, abs(o[0, 3] - s))
+        worst_p = np.max([worst_p, np.linalg.norm(o[1] - P)])
+        worst_len = np.max([worst_len, abs(o[0, 3] - s)])
         # seen from the eye: past the absolute TAIL_POINT, the angle the way in is off by over its way
-        over = max(over, (max(np.linalg.norm(o[1] - P), abs(o[0, 3] - s)) - TAIL_POINT) / s)
+        over = np.max([over, (np.max([np.linalg.norm(o[1] - P), abs(o[0, 3] - s)]) - TAIL_POINT) / s])
         deepest = max(deepest, s)
         onf += o[2, 0] > 0.5
     # the strips (tail_strips, tail_strip; zone_tail.gdshader draws them): each way in the search
@@ -1908,17 +1910,18 @@ def tail_checks(name, S, gpu, rng):
             again = gpu.run(16, np.array(asks), in_per=7, out_per=per).reshape(-1, per, 4)
             for f, (o, where) in zip(again, cases):
                 r = f[0]
-                if r[0] < 0.5 or abs(r[3] - o[0, 3]) > TAIL_POINT + ALPHA_TOL * o[0, 3] or abs(r[2] - o[0, 2]) > 1e-3:
+                if not (r[0] > 0.5 and abs(r[3] - o[0, 3]) <= TAIL_POINT + ALPHA_TOL * o[0, 3] and abs(r[2] - o[0, 2]) <= 1e-3):
                     strip_bad.append(f'{where}: its copies\' search {"met it at psi %.4f, length %.4f" % (r[2], r[3]) if r[0] > 0.5 else "missed it"}, '
                                      f'all copies\' at psi {o[0, 2]:.4f}, length {o[0, 3]:.4f}')
     fails = 0
-    fails += not check(f'{name}: the tail, which rays meet a body past psi_min (zone_tail.gdshaderinc)', not wrong,
+    fails += not check(f'{name}: the tail, which rays meet a body past psi_min (zone_tail.gdshaderinc)',
+                       not wrong and len(rows) == TAIL_CASES and hits >= TAIL_CASES // 5,
                        f'{len(rows)} rays, {hits} meet one ({onf} on the far fillet or out), {graze} grazing or ill-posed; '
                        f'{time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:10]))
     fails += not check(f'{name}: the tail, every ray that meets a body within its sectors of the view (tail_band, tail_sector)',
                        not outside, f'{len(outside)} not' + ''.join('\n    ' + w for w in outside[:10]))
     fails += not check(f'{name}: the tail, every way in within its copy\'s strip or the band past them, and found there (tail_strip)',
-                       not strip_bad, f'{in_strip} in strips, {in_band} in the band past them, {no_strips} of bodies without strips; '
+                       not strip_bad and min(in_strip, in_band) >= TAIL_CASES // 20, f'{in_strip} in strips, {in_band} in the band past them, {no_strips} of bodies without strips; '
                        f'{len(strip_bad)} not' + ''.join('\n    ' + w for w in strip_bad[:10]))
     fails += not check(f'{name}: the tail, the way in', over <= ALPHA_TOL and worst_a <= ALPHA_TOL,
                        f'off the reference\'s by {worst_p:.1e} m, its length by {worst_len:.1e} m at most, past {TAIL_POINT:.0e} m '
@@ -1953,8 +1956,8 @@ def eye_checks(S, gpu, rng):
         dist = np.linalg.norm(T)
         el, en, F = rk4_eye(S, l, n, T, dist, A)
         axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = max(worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el)))
-        worst_a = max(worst_a, max(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3)))
+        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
+        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
     return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
                      f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
 
@@ -1996,7 +1999,7 @@ def numbers_check():
                 if np.float32(float(m[0])) != np.float32(float(godot_number(m[0]))):
                     n = 1 + src.count('\n', 0, m.start())
                     changed.append(f'{path.name}:{n} {m[0]} -> {godot_number(m[0])}')
-    return int(not check('the shaders\' numbers as Godot writes them', not changed,
+    return int(not check('the shaders\' numbers as Godot writes them', not changed and count > 0,
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
@@ -2085,18 +2088,22 @@ def pieces(asked, path):
         out = tempfile.TemporaryFile('w+')
         procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece, path],
                                             stdout=out, stderr=subprocess.STDOUT, text=True), out)
-    while waiting and len(procs) < width:
-        start()
     done = {}
-    while len(done) < len(runs):
-        for key, (proc, out) in list(procs.items()):
-            if key not in done and proc.poll() is not None:
-                done[key] = proc
-                took[key] = time.monotonic() - took[key]
-                if waiting:
-                    start()
-        if len(done) < len(runs):
-            time.sleep(0.2)
+    try:
+        while waiting and len(procs) < width:
+            start()
+        while len(done) < len(runs):
+            for key, (proc, out) in list(procs.items()):
+                if key not in done and proc.poll() is not None:
+                    done[key] = proc
+                    took[key] = time.monotonic() - took[key]
+                    if waiting:
+                        start()
+            if len(done) < len(runs):
+                time.sleep(0.2)
+    finally:
+        for proc, _ in procs.values():
+            proc.kill()     # stopped halfway: nothing else ends them
     reports = dict.fromkeys(('XFAIL', 'XPASS', 'SKIP'), 0)
     order = [piece for check in CHECKS for c, piece in reversed(PIECES) if c == check]
     for i, name in enumerate(PROFILES):
@@ -2110,8 +2117,9 @@ def pieces(asked, path):
                 reports[status] += len(re.findall(f'^{status} ', text, re.M))
             last = re.findall(r'^FAILURES: (\d+)$', text, re.M)
             print(re.sub(r'^FAILURES: \d+\n?', '', text, flags=re.M), end='', flush=True)
-            if proc.returncode not in (0, 1) or not last:
-                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}', flush=True)
+            # its verdict, the same by its exit status, and at least one line of a check
+            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL|SKIP) ', text, re.M):
+                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}, {last[-1] if last else "no"} failures', flush=True)
                 fails += 1
             else:
                 fails += int(last[-1])

@@ -59,6 +59,12 @@ static func check(name: String, ok: bool, detail := "") -> bool:
 	return ok
 
 
+## The larger error of two, for a loop's worst one. NaN counts as the largest and stays: maxf drops it,
+## and a check that the worst is small would pass on a result that is no number.
+static func worst(a: float, b: float) -> float:
+	return a if is_nan(a) or a >= b else b
+
+
 ## The last line and the exit status. A simulated headset and controller trackers are taken down
 ## first: left up at exit, they abort Godot, and the exit status would say nothing.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:

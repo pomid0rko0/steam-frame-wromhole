@@ -6,8 +6,9 @@
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
 #   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
-# Exit status 0 only if each one exits 0 with no script or shader error (one that hangs in Godot's own
-# exit after its verdict ends with that verdict: env.sh's godot_x). Whole logs in
+# Exit status 0 only if each one makes a check, reaches its verdict with none failed and prints no
+# unexpected error line (one that hangs in Godot's own exit after its verdict ends with that verdict:
+# env.sh's godot_x). Whole logs in
 # $OUT/<name>.log (OUT default: a new directory under .wt/.out each run, printed at the end; env.sh
 # deletes it a day later). The stereo and OpenXR tests are tools/test_stereo.sh and
 # tools/test_openxr.sh.
@@ -20,6 +21,7 @@ case ${1:-} in --radv|--lavapipe) driver=$1; shift ;; esac
 cd "$ROOT/godot"
 names=("$@")
 [ ${#names[@]} -gt 0 ] || names=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##'))
+[ ${#names[@]} -gt 0 ] || { echo "no tests in godot/tests"; exit 2; }
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
@@ -52,6 +54,7 @@ for t in "${serial[@]}" "${parallel[@]}"; do
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
 	i=$((i + 1))
 	(
+		on_exit
 		start=$SECONDS
 		export XDG_DATA_HOME=$DATA/$t
 		shaders_in "$DATA/shaders" "$XDG_DATA_HOME"
@@ -65,21 +68,21 @@ done
 wait
 failed=0
 for t in "${names[@]}"; do
-	read -r code secs < "$DATA/$t.status"
-	errors=$(grep -E "SCRIPT ERROR|SHADER ERROR" -A3 "$OUT/$t.log")
+	# no status: something killed the job itself
+	read -r code secs < "$DATA/$t.status" || { code=none secs=?; }
 	hung=$(grep -q "^godot_x: still in Godot's exit" "$OUT/$t.log" && echo ", hung in Godot's exit after its verdict: killed")
-	if [ "$code" = 0 ] && [ -z "$errors" ]; then
-		echo "PASS $t (${secs} s$hung)"
+	checks=$(grep -c "^PASS " "$OUT/$t.log")
+	if [ "$code" = 0 ] && [ "$checks" -gt 0 ]; then
+		echo "PASS $t (${secs} s, $checks checks$hung)"
 		continue
 	fi
 	failed=1
 	case $code in
-		0) echo "FAIL $t: script or shader errors (${secs} s)" ;;
+		0) echo "FAIL $t: no check before its verdict (${secs} s)" ;;
 		124) echo "FAIL $t: still running after $LIMIT s" ;;
 		*) echo "FAIL $t: exit status $code (${secs} s)" ;;
 	esac
-	{ grep -E "^FAIL|^FAILURES" "$OUT/$t.log"; echo "$errors"; [ "$code" = 0 ] || tail -3 "$OUT/$t.log"; } \
-		| grep -v '^$' | head -20 | sed 's/^/    /'
+	godot_report "$OUT/$t.log" | grep -v '^$' | head -20 | sed 's/^/    /'
 done
 if [ -n "$radv_gpu" ]; then
 	for t in "${names[@]}"; do grep '^Vulkan .*Using Device ' "$OUT/$t.log"; done | sort -u

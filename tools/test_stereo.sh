@@ -61,6 +61,7 @@ if [ -n "${PART:-}" ]; then
 	echo "part $PART: $UNITS"
 fi
 UNITS=$(echo ${UNITS:-$ALL_UNITS})
+[ -n "$UNITS" ] || { echo "UNITS names no part: $(echo $ALL_UNITS)"; exit 2; }
 for u in $UNITS; do
 	[[ " $(echo $ALL_UNITS) " == *" $u "* ]] || { echo "no part $u: $(echo $ALL_UNITS)"; exit 2; }
 done
@@ -72,7 +73,8 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
 	local i=$n unit=$1 trace=${TRACE:-}
 	shift
-	( export XDG_DATA_HOME=$LOGS/data$i
+	( on_exit
+	  export XDG_DATA_HOME=$LOGS/data$i
 	  t=$SECONDS
 	  shaders_in "$LOGS/shaders" "$XDG_DATA_HOME"
 	  godot_x "$LOGS/$i.log" $LIMIT --path . "$@"
@@ -155,14 +157,11 @@ for c in 0 1 2 3; do
 done
 wait
 if [ -n "$radv_gpu" ]; then grep -h '^Vulkan .*Using Device ' "$LOGS"/*.log | sort -u; fi
-# any script or shader error, or a render that did not exit 0, fails the suite
-if cat "$LOGS"/*.log | grep -qE "SCRIPT ERROR|SHADER ERROR"; then
-	cat "$LOGS"/*.log | grep -E "SCRIPT ERROR|SHADER ERROR" -A3; failed=1
-fi
+# a render that did not exit 0, with its verdict and no unexpected error (godot_x), fails the suite
 for ((i = 1; i <= n; i++)); do
 	f=$LOGS/$i.status
 	read -r code _ _ args < "$f" || { echo "render $i did not finish"; failed=1; continue; }
-	[ "$code" = 0 ] || { echo "render exit status $code: $args"; tail -3 "${f%.status}.log"; failed=1; }
+	[ "$code" = 0 ] || { echo "render exit status $code: $args"; godot_report "${f%.status}.log" | head -20; failed=1; }
 	grep -q "^godot_x: still in Godot's exit" "${f%.status}.log" && echo "render hung in Godot's exit after its verdict, killed: $args"
 done
 
@@ -223,8 +222,8 @@ done
 # probe), so the checks above in the fovea hold all over
 pairs=""
 for c in 0 1 2 3; do want check$c && pairs="$pairs chk$c:fov$c"; done
-for c in 0 1 2 3; do want check$c && pairs="$pairs pln$c:fpl$c"; done
-[ -z "$pairs" ] || verdict "foveation: the fovea as without it, and every pixel of the floor from its own place, each eye" python3 "$CMP/fovea.py" "$OUT" $pairs
+for c in 0 1 2 3; do want check$c && pairs="$pairs pln$c:fpl$c:probe"; done
+[ -z "$pairs" ] || verdict "foveation: the fovea as without it, away from it the same colours, and every pixel of the floor from its own place, each eye" python3 "$CMP/fovea.py" "$OUT" $pairs
 
 # what each part took, its renders' seconds (each from its start to its end, JOBS at once) and its
 # traces': tools/stereo_parts.txt shares the parts out by these
@@ -235,7 +234,7 @@ echo "seconds by part, renders+traces ($JOBS at once on $(nproc) cores):$(for u 
 done)"
 echo "images: $OUT"
 if [ $failed -eq 0 ]; then
-	echo "ALL PASS"
+	if [ "$UNITS" = "$(echo $ALL_UNITS)" ]; then echo "ALL PASS"; else echo "PASS, these parts only: $UNITS"; fi
 	if [ "${1:-}" = --full ]; then
 		[ "$n" -gt 0 ] && [ "$UNITS" = "$(echo $ALL_UNITS)" ] || exit 1
 		mkdir -p "$ROOT/.wt" && echo "$UNITS" > "$ROOT/.wt/full-stereo" || exit 1
