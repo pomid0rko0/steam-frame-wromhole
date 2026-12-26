@@ -746,10 +746,7 @@ func _length_changes() -> void:
 	await _step(1)
 	right.set_input(&"by_button", false)
 	var ball := _hand(1).held
-	var row: Menu.Row
-	for x: Menu.Row in main.menu.rows:
-		if x.key == "length":
-			row = x
+	var row := U.length_row(main)
 	var from := 2.0 * main.space.Lc
 	var v := Vector3(0.0, 2.0, -4.0)
 	for k in 12:
@@ -768,7 +765,7 @@ func _length_changes() -> void:
 	# fillet, just outside the curved zone
 	for place in 5:
 		for length: float in [0.0, 3.0, 80.0]:
-			main.set_length(length)
+			U.set_length(main, length)
 			_stand(place)
 			_clear()
 			_pose(right, p)
@@ -786,18 +783,18 @@ func _length_changes() -> void:
 					is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and ball.held == &"" and ball.U == Vector4.ZERO,
 					"%.3f m/s" % ball.U.length())
 		for dir in [1, -1]:
-			main.set_length(0.0 if dir > 0 else 3.0)
+			U.set_length(main, 0.0 if dir > 0 else 3.0)
 			_stand(place)
 			await _step(10)
 			var fastest := 0.0
 			for k in 150:
 				row.slide(dir, 1.0 / 60.0)
 				await _step(1)
-				fastest = maxf(fastest, _hand(1).ball.U.length())
+				fastest = U.worst(fastest, _hand(1).ball.U.length())
 			U.check("%s, the throat smoothly %s: a still hand stays slower than a set-down" % [PLACES[place],
 					"from 0 to 5 m" if dir > 0 else "from 3 to 0 m"], fastest < Hands.SET_DOWN_SPEED
 					and (is_zero_approx(main.space.Lc) if dir < 0 else main.space.Lc > 2.0), "%.3f m/s at most, now %.2f m" % [fastest, 2.0 * main.space.Lc])
-	main.set_length(Main.LENGTH)
+	U.set_length(main, Main.LENGTH)
 	main.place(Main.START_POS, Main.START_FORWARD)
 	main.set_fall(true)
 

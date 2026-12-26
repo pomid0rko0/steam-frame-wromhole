@@ -680,9 +680,7 @@ func _far_side() -> void:
 ## Live, but with one flight tried a frame: the ball waits for its throw a few frames on any machine.
 func _slowly(delta: float) -> void:
 	if stick != 0:
-		for row: Menu.Row in main.menu.rows:
-			if row.key == "length":
-				row.slide(stick, delta)        # before the step, as Menu.handle_input does
+		U.length_row(main).slide(stick, delta)    # before the step, as Menu.handle_input does
 	var input := Controls.new()
 	input.read(main)
 	for h: Controls.Hand in input.hands:
@@ -766,11 +764,11 @@ func _check_caught(what: String, ball: BallWorld.Ball) -> void:
 func _length_changed() -> void:
 	for lengths: Array in [[8.0, 10.0], [8.0, 0.0], [8.0, 80.0], [80.0, 8.0]]:
 		for flying in [false, true]:
-			main.set_length(lengths[0])
+			U.set_length(main, lengths[0])
 			var ball: BallWorld.Ball = await _pulled(flying)
-			main.set_length(lengths[1])
+			U.set_length(main, lengths[1])
 			await _check_caught("the throat from %.0f to %.0f m %s" % (lengths + [_stage(flying)]), ball)
-	main.set_length(Main.LENGTH)
+	U.set_length(main, Main.LENGTH)
 
 
 # 13
@@ -778,7 +776,7 @@ func _length_changed() -> void:
 ## so with one flight a frame it is PULL_FLIGHTS that ends it.
 func _stretching() -> void:
 	for dir in [1, -1]:
-		main.set_length(20.0)
+		U.set_length(main, 20.0)
 		stick = dir
 		var ball: BallWorld.Ball = await _pulled(false)
 		var waited := 0
@@ -790,7 +788,7 @@ func _stretching() -> void:
 				"%d frames, a flight each, the throat at %.1f m" % [waited, 2.0 * main.space.Lc])
 		await _check_caught(what, ball)
 		stick = 0
-	main.set_length(Main.LENGTH)
+	U.set_length(main, Main.LENGTH)
 
 
 # 13
@@ -820,7 +818,7 @@ func _stretching_through() -> void:
 		if held:
 			stick = 1
 		else:
-			main.set_length(Main.LENGTH + 1.0)
+			U.set_length(main, Main.LENGTH + 1.0)
 		var n := 0
 		while h.pull and n < 400:
 			await _step(1)
@@ -835,7 +833,7 @@ func _stretching_through() -> void:
 		stick = 0
 		right.set_input(&"grip", 0.0)
 		await _step(1)
-		main.set_length(Main.LENGTH)
+		U.set_length(main, Main.LENGTH)
 
 
 # 13
@@ -999,7 +997,7 @@ func _hand_busy() -> void:
 			closest = minf(closest, _gap(ball))
 			var vx := WormholeSpace.vector_to_chart(1.0, ball.n, ball.U).x
 			came = minf(came, vx)
-			back = maxf(back, vx)
+			back = U.worst(back, vx)
 		U.check("a toy taken from beside %s: the pulled one arrives, and the hand keeps what it took" % _stage(flying),
 				kept and closest < Hands.CATCH_REACH, "took it %s, held by '%s', the pulled one %.2f m from the hand at the nearest"
 				% [took, near.held, closest])
