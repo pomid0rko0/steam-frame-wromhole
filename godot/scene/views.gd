@@ -4,8 +4,11 @@ extends XRInterfaceExtension
 ## Godot reads the recorded views directly here, including IPD, cant and projection.
 ## Switch between frames so a wait, draw and submission always use the same interface.
 ## The headset stays initialized. No virtual movement is submitted to the wearer.
+## Off Godot's list, nobody polls the headset, and neither its wear sensor nor its pose
+## (wear.gd) would change until the release. listen() puts it back for single frames.
 
 const Frame := preload("res://scene/frame.gd")
+const LISTEN_MS := 250    # the longest a wearer waits for the picture, plus a frame
 var xr: XRInterface
 var foveation: Foveation
 var _frame: Frame
@@ -15,6 +18,9 @@ var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
 var _max_fps: int
+var _listening := false
+var _listened := 0
+var _prints: bool
 
 
 func _get_name() -> StringName:
@@ -41,6 +47,7 @@ func take(live: Frame) -> void:
 
 
 func release() -> void:
+	rest()
 	Engine.max_fps = _max_fps
 	XRServer.remove_interface(self)
 	XRServer.add_interface(xr)
@@ -49,6 +56,26 @@ func release() -> void:
 	foveation.xr = xr
 	_source = null
 	_eyes = []
+
+
+## Between draws. The headset reads its events and pose only as part of a whole frame.
+## OpenXR's wait without the matching begin and end would block the next wait for good.
+func listen() -> void:
+	var now := Time.get_ticks_msec()
+	if _listening or now - _listened < LISTEN_MS:
+		return
+	_listened = now
+	_listening = true
+	_prints = Engine.print_to_stdout
+	XRServer.add_interface(xr)
+
+
+## After that frame's draw.
+func rest() -> void:
+	if _listening:
+		_listening = false
+		Engine.print_to_stdout = _prints
+		XRServer.remove_interface(xr)
 
 
 func select(frame: Frame) -> void:
@@ -119,3 +146,7 @@ func _end_frame() -> void:
 		_frame.centres = foveation._centre.duplicate()
 		_frame.fovea = foveation.fovea
 	_frame = null
+	# The headset ends its frame next, without a picture on purpose. Godot
+	# would print that as a mistake four times a second.
+	if _listening:
+		Engine.print_to_stdout = false

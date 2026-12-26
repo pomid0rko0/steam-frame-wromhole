@@ -27,6 +27,13 @@ func release() -> void:
 	m.menu.set_process(true)
 
 
+## A frame that listens to the headset also moves the camera to its pose and may report
+## a recentre. Neither belongs to the scene under control.
+func hold() -> void:
+	m.camera.transform = views._head
+	m.recentered = false
+
+
 func _draw() -> void:
 	m.draw_toys()
 	var hp := m._head_pose

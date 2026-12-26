@@ -2,6 +2,7 @@ class_name Main
 extends Node3D
 ## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
+const Wear := preload("res://scene/wear.gd")
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
 # Resetting the menu row restores the cylinder length LENGTH.
 const INPUTS := preload("res://inputs.json")
@@ -55,6 +56,7 @@ var grips: Array[XRController3D] = []
 var controls := Controls.new()
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
+var wear: Wear                  # whether someone uses the headset (OpenXR only)
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
 var gaze_dot: MeshInstance3D    # drawn where they look, if the menu says so
 var vis_mask: VisualInstance3D  # the runtime's hidden area of each eye (OpenXR only)
@@ -121,6 +123,7 @@ func _ready() -> void:
 		if oxr:
 			# methods, not lambdas: a lambda left connected to the interface corrupts memory at exit (Monado)
 			oxr.pose_recentered.connect(_on_recentered)
+			wear = Wear.new(oxr)
 			# for godot.log: input reaches the app only while the session is focused (an open
 			# SteamVR dashboard takes the focus away)
 			oxr.session_visible.connect(_on_session_visible)
@@ -235,6 +238,8 @@ func _add_controllers() -> void:
 
 
 func _process(delta: float) -> void:
+	if wear:
+		wear.poll()
 	started_us = Time.get_ticks_usec()
 	parts_ms.fill(0.0)
 	drive.call(delta)
