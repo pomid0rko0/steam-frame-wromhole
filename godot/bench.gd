@@ -104,7 +104,6 @@ var phase := ""                 # rate, prepare, segments, recorder, tour, prese
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
 var laps := 0                    # of the tour without the comparison, at the menu's cylinder and at LONG
 var play: BenchPlay              # those laps are the ordinary game with scripted input
-var window := false              # every other lap presents the desktop window too (Main._draw_window)
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
 # the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
@@ -270,10 +269,7 @@ func _make_laps() -> Array[Step]:
 			else:
 				one = _make_tour()
 			one[0].length = length
-			for with in ([true, false] if window else [false]):
-				for st in one:
-					out.append(st.copy())
-					out[-1].window = with
+			out.append_array(one)
 	return out
 
 
@@ -364,7 +360,6 @@ func start_if_asked() -> void:
 			return
 	elif mode.begins_with("--tour=") or mode.begins_with("--play="):
 		laps = maxi(1, mode.get_slice("=", 1).to_int())
-		window = mode.ends_with(",window")
 		if mode.begins_with("--play="):
 			play = BenchPlay.new(main)
 	quit_after = true
@@ -476,8 +471,9 @@ func _enter(p: String) -> void:
 		else:
 			throat_fixed = true
 			throat = true
-		Journal.line("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
-				% [main.rate.rate, report.requested, main.foveation.level, tour.size()])
+		Journal.line("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, %s; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
+				% [main.rate.rate, report.requested, main.foveation.level, tour.size(),
+				"the ordinary game by script" if play else "the ball and the cube held in the throat"])
 		tour_t = 0.0
 		_tour_step(0)
 
@@ -798,10 +794,6 @@ func _tour_step(i: int) -> void:
 	if tour[i].recover:
 		if play:
 			play.step = {}
-		if window:
-			Journal.line("tour: the desktop window ", "with every frame" if tour[i].window else "at rest")
-			RenderingServer.viewport_set_update_mode(get_tree().root.get_viewport_rid(),
-					RenderingServer.VIEWPORT_UPDATE_WHEN_VISIBLE if tour[i].window else RenderingServer.VIEWPORT_UPDATE_ONCE)
 		_put(START, 0.0, 0.0)     # recover at the start
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
@@ -1074,13 +1066,5 @@ class Step:
 	var recover: bool
 	var length := 0.0               # the cylinder from here on, m (0: as it is)
 	var play := {}                  # BenchPlay.steps
-	var window := false             # Bench.window: from this recovery on
 	var what: String
 	var near := false               # the cube before the eyes
-
-	func copy() -> Step:
-		var s := Step.new()
-		for p in get_script().get_script_property_list():
-			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
-				s.set(p.name, get(p.name))
-		return s

@@ -245,7 +245,7 @@ case ${1:-} in
 				--angles|--copies) bench+=("$1"); shift ;;
 				--tour|--play) bench+=("$1=1"); shift ;;
 				--tour=*|--play=*)
-					[[ $1 =~ =[1-9][0-9]*(,window)?$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }
+					[[ $1 =~ =[1-9][0-9]*$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }
 					bench+=("$1")
 					shift
 					;;
