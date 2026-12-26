@@ -11,7 +11,7 @@ float turnip_cos(float x) { return cos(turnip_angle(x)); }
 #define sin turnip_sin
 #define cos turnip_cos
 
-// Adreno's bilinear weights are multiples of 1/256 (geo.py, G_table).
+// Adreno's bilinear weights are multiples of 1/256.
 int ref_samples = 0;
 vec2 ref_sample(vec2 uv) {
 	ref_samples++;

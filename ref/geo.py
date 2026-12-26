@@ -2,7 +2,8 @@
 Reference maths of the renderer, float64 (NumPy): the sweep of a ray round the throat, where a
 ray leaves the curved zone. The renderer's method: docs/geometry.md,
 «Как рисуется кадр». The shaders (godot/shaders/geo.gdshaderinc) do the same in float32 with the
-table this module builds the same way as WormholeSpace.sweep_table.
+table WormholeSpace.sweep_table builds. No table is built here: G_nodes has what each of its nodes
+should hold (test_app.py), and the shaders are checked with the app's own (app.py).
 
 Profile helpers (r, dr, w, dw) are also what ref/gravity.py and ref/test_gravity.py use.
 
@@ -151,64 +152,31 @@ class Space:
     def b_of_t(self, t):
         return self.rho0 + 2 * self.R * (np.sign(t) * t * t + self.u0)
 
-    def build_table(self, nb=APP['sweep_nb'], nv=APP['sweep_nv'], sub=4):
-        """G on nb x nv nodes, both ends included: [nb, nv, 2], cumulative Gauss-Legendre with sub
-        points per span (WormholeSpace.sweep_table does the same)."""
-        t0, t1 = self.t_of_b(0.0), self.t_of_b(self.Rout)
-        xg, wg = np.polynomial.legendre.leggauss(sub)
-        tab = np.zeros((nb, nv, 2))
-        for i in range(nb):
-            b = self.b_of_t(t0 + (t1 - t0) * i / (nb - 1))
-            b = min(max(b, 0.0), self.Rout)
-            sig = self.sigma(b)
-            ul = self.u_lo(b)
-            span = 0.5 - ul
-            if span <= 1e-12:
-                continue
-            f0 = np.array(self.F(b, ul))
-            f1 = self.Fu(b, ul)
-            acc = np.zeros(2)
-            for j in range(1, nv):
-                va, vb = (j - 1) / (nv - 1), j / (nv - 1)
-                vv = 0.5 * (va + vb) + 0.5 * (vb - va) * xg
-                uu = ul + span * vv * vv
-                fv = np.array(self.F(b, uu)).T
-                jac = 2 * span * vv / np.sqrt(uu * (uu - sig))
-                acc = acc + 0.5 * (vb - va) * ((fv - f0 - f1 * (uu - ul)[:, None]) * (wg * jac)[:, None]).sum(0)
-                tab[i, j] = acc
-        self.tab = tab
-        self.t0, self.t1 = t0, t1
-        return tab
+    def G_nodes(self, b, v):
+        """G_exact at every impact of b for every v, [b, v, (psi, length)]: one quadrature for all, over
+        each node's own share of v from 0 to 1."""
+        b = np.asarray(b, float)[:, None]
+        sig = self.sigma(b)
+        ul = np.maximum(sig, self.u0)
+        span = np.maximum(0.5 - ul, 0.0)
+        f0, f1 = np.array(self.F(b, ul)), self.Fu(b, ul)
 
-
-    def G_table(self, b, v, hw8=True):
-        """Bilinear in the table, weights rounded to 1/256 like a GPU's filtering if hw8."""
-        nb, nv, _ = self.tab.shape
-        x = (self.t_of_b(b) - self.t0) / (self.t1 - self.t0) * (nb - 1)
-        y = v * (nv - 1)
-        i = int(np.clip(np.floor(x), 0, nb - 2))
-        j = int(np.clip(np.floor(y), 0, nv - 2))
-        fx, fy = np.clip(x - i, 0, 1), np.clip(y - j, 0, 1)
-        if hw8:
-            fx, fy = np.round(fx * 256) / 256, np.round(fy * 256) / 256
-        T = self.tab
-        return ((1 - fx) * (1 - fy) * T[i, j] + fx * (1 - fy) * T[i + 1, j]
-                + (1 - fx) * fy * T[i, j + 1] + fx * fy * T[i + 1, j + 1])
+        def g(share):
+            x = share * v
+            du = span * x * x
+            q = (ul + du) * (ul - sig + du)
+            dW = np.divide(2 * span * x, np.sqrt(q), out=np.zeros_like(q), where=q > 0)
+            return (np.array(self.F(b, ul + du)) - f0 - f1 * du) * dW * v
+        return np.moveaxis(integrate.quad_vec(g, 0, 1, epsabs=1e-12, epsrel=0, norm='max')[0], 0, -1)
 
     # ---------- sweep and length ----------
-    def fillet(self, b, u, table=False, sig=None):
+    def fillet(self, b, u, sig=None):
         """(psi, length) over the fillet from u_lo to u."""
-        ul = self.u_lo(b, sig)
-        if u <= ul:
+        if u <= self.u_lo(b, sig):
             return np.zeros(2)
-        if table:
-            v = np.sqrt((u - ul) / (0.5 - ul))
-            g = self.G_table(b, v)
-        else:
-            g = self.G_exact(b, u, sig)
-        return self.closed(b, u, sig) + g
+        return self.closed(b, u, sig) + self.G_exact(b, u, sig)
 
-    def sweep(self, b, l, table=False, sig=None):
+    def sweep(self, b, l, sig=None):
         """(psi, length) from the ray's origin to l (docstring at the top). b >= r_min needs |l| >= l_turn(b)."""
         al = abs(l)
         if b >= self.Rout:
@@ -223,7 +191,7 @@ class Space:
             k = np.sqrt(-2 * self.R * sig * (self.rho0 + b))      # sqrt(rho0^2 - b^2)
             out += np.array([b * lc / (self.rho0 * k), lc * self.rho0 / k])
         if al > self.Lc:
-            out += self.fillet(b, float(self.u_of(min(al, self.L))), table, sig)
+            out += self.fillet(b, float(self.u_of(min(al, self.L))), sig)
         if al > self.L:
             r = float(self.r(al))
             qo = np.sqrt(self.Rout ** 2 - b * b)
