@@ -474,7 +474,7 @@ func _from_throat() -> void:
 
 ## Hand 1's beam as the renderer has it: [drawn, its points, colour].
 func _drawn_beam() -> Array:
-	var m: ShaderMaterial = main.renderer.beam_mats[1]
+	var m: ShaderMaterial = main.renderer.beams[1].material_override
 	var n: int = m.get_shader_parameter("beam_n")
 	var pts: PackedVector4Array = m.get_shader_parameter("beam_p")
 	return [main.renderer.beams[1].visible, pts.slice(0, n), m.get_shader_parameter("beam_col")]
@@ -498,13 +498,13 @@ func _beam() -> void:
 	var pts: PackedVector4Array = b[1]
 	var at := sp.embed(h.ball.l, h.ball.n)
 	var C := sp.embed(ball.l, ball.n)
-	var gap := 0.0
+	var gap := 0.0          # of what BEAM_STEP allows between two points
 	for k in pts.size() - 1:
-		gap = U.worst(gap, (pts[k + 1] - pts[k]).length())
+		gap = U.worst(gap, (pts[k + 1] - pts[k]).length() / (Hands.BEAM_STEP * ((pts[k] - at).length() + Hands.BEAM_NEAR)))
 	U.check("the beam on: from the hand to the ball it aims at, in steps of BEAM_STEP at most, orange",
 			b[0] and h.aimed == ball and pts.size() >= 2 and (pts[0] - at).length() < 1e-4
-			and (pts[pts.size() - 1] - C).length() < 1e-3 and gap <= Hands.BEAM_STEP + 1e-4 and b[2] == Hands.COLOR_AIM,
-			"drawn %s, %d points %.2f m apart at most, from %.5f m off the hand to %.5f m off the ball's centre, colour %s"
+			and (pts[pts.size() - 1] - C).length() < 1e-3 and gap <= 1.001 and b[2] == Hands.COLOR_AIM,
+			"drawn %s, %d points, %.4f of the step at most, from %.5f m off the hand to %.5f m off the ball's centre, colour %s"
 			% [b[0], pts.size(), gap, (pts[0] - at).length(), (pts[pts.size() - 1] - C).length(), b[2]])
 	# a little past it: the beam ends where it passes nearest the ball
 	var past := Basis(Vector3.UP, deg_to_rad(4.0)) * dir
