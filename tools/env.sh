@@ -74,15 +74,20 @@ import_scripts() {
 		"$GODOT" --headless --path "$ROOT/godot" --import >/dev/null 2>&1 && mv "$stamp.new" "$stamp"
 	) 8>"$ROOT/godot/.godot/import.lock"
 }
-# Godot's shader cache (its user data's shader_cache: each shader compiled to SPIR-V, a file under a
-# hash of its source) is half of what a test's Godot run costs when it starts empty
-# (tests/multiview_hmd.gd: 29 s of CPU, 14 s with the cache; the Vulkan pipeline cache saves nothing on
-# lavapipe). So a tool's runs share theirs through a folder, $1 below: shaders_in puts a copy of it
-# into a run's own user data ($2, the run's XDG_DATA_HOME: its settings and logs stay its own) before
-# the run, shaders_out what the run compiled into it after a run that passed (one that failed may have
-# been stopped halfway through a file). Godot writes a cache file in place: a run never writes the
-# shared folder itself, and a file goes in under a name of its own and is then renamed, so a copy never
-# takes half of one.
+# Compiling the shaders is most of what a test's Godot run costs when it starts with nothing: 19 s
+# (23 s of CPU) for a render of curved_check.gd, 6 s (8 s) with both caches full. Neither can give a
+# changed shader its old program, as each file is under a hash of what it was compiled from:
+#   Mesa's, SPIR-V to the software renderer's machine code: the shader, Mesa's and LLVM's builds, but
+#   of the processor only a part, so never take it to another model (.github/actions/shaders says
+#   why). Its runs share it by themselves, in MESA_SHADER_CACHE_DIR (without it the user's own).
+#   Godot's, its user data's shader_cache: the source and Godot's build, to SPIR-V. A tool's runs share
+#   theirs through a folder, $1 below: shaders_in puts a copy of it into a run's own user data ($2, the
+#   run's XDG_DATA_HOME: its settings and logs stay its own) before the run, shaders_out what the run
+#   compiled into it after a run that passed (one that failed may have been stopped halfway through a
+#   file). Godot writes a cache file in place: a run never writes the shared folder itself, and a file
+#   goes in under a name of its own and is then renamed, so a copy never takes half of one.
+# SHADERS, that folder: this suite's own, unless the environment has one kept between suites (CI's:
+# .github/actions/shaders).
 CACHE_DIR="godot/app_userdata/Wormhole VR/shader_cache"   # project.godot's config/name
 shaders_in() {
 	mkdir -p "$1" "$2/$CACHE_DIR"
@@ -130,6 +135,7 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	fi
 	test_tmp || return 2
+	SHADERS=${SHADERS:-$TEST_TMP/shaders}
 	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
 	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
