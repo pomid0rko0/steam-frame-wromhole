@@ -305,6 +305,28 @@ func _build() -> void:
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
 
 
+## Everything this made on the GPU, as the app exits (Foveation.release).
+func release() -> void:
+	enabled = false
+	for t in [tex, cull_tex, path_tex, list_tex, ribbon_tex, line_tex, line_data_tex, line_list_tex]:
+		t.texture_rd_rid = RID()
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	for r: RID in _shaders.values() + [_ubo, _bodies, _tex, _cull, _path, _plan, _col, _sampler, _list, _ribbon,
+			_line_in, _line_out, _line_data, _line_list]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_mutex.unlock()
+
+
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]

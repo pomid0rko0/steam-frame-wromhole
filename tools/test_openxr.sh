@@ -31,7 +31,7 @@ for i in $(seq 40); do [ -S "$run/monado_comp_ipc" ] && break; sleep 0.5; done
 [ -S "$run/monado_comp_ipc" ] || { echo "monado-service did not start:"; tail -5 "$run/monado-service.log"; exit 2; }
 sleep 2
 
-XDG_DATA_HOME=$run/data EXIT_GRACE=0 run_godot_x "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
+XDG_DATA_HOME=$run/data run_godot_x openxr "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd
 code=$?
 grep -E "^(in_xr|runtime|measured|menu|refresh|bench|PASS |FAIL )" "$run/godot.log"
 if [ $code -eq 0 ]; then echo "PASS"; exit 0; fi

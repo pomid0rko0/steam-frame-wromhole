@@ -344,7 +344,7 @@ jobs:
           export_zip linux_check pc_linux _check --check --pc-linux
       # the tests run the project's files: what the export leaves out only an exported build shows.
       # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd) and runs 300 frames without an error line
+      # its commit (main.gd), runs 300 frames without an error line and ends
       - name: The PC's Linux builds run
         env:
           LINUX: ${{ steps.export.outputs.linux }}
@@ -358,8 +358,9 @@ jobs:
             XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
               "$d/wormhole_vr.x86_64" --xr-mode off --audio-driver Dummy --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
             grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
-            # also a compute shader that did not compile (tools/run_godot.py)
-            if grep -A3 "ERROR:" "$d/log"; then exit 1; fi
+            # also a compute shader that did not compile, or what is left on the video card
+            # (tools/run_godot.py)
+            if grep -A3 -E "ERROR:|RIDs? of type .* leaked" "$d/log"; then exit 1; fi
           done
       - id: frame
         uses: actions/upload-artifact@v7
