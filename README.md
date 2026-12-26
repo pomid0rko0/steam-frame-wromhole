@@ -315,3 +315,7 @@ tools/adreno_stats.sh --paths  # отдельно для каждого пути
 
 - Только эта форма червоточины (другие — [issue #84](https://github.com/pomid0rko0/steam-frame-wromhole/issues/84)).
 - Теней нет.
+
+## Лицензии
+
+В сборках есть [Godot Engine](https://godotengine.org/license) под лицензией MIT и [его сторонние компоненты](https://github.com/godotengine/godot/blob/master/COPYRIGHT.txt). Лицензия на код самого проекта [ещё не выбрана](https://github.com/pomid0rko0/steam-frame-wromhole/issues/263).
