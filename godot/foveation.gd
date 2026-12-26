@@ -51,6 +51,7 @@ var warp_tex := Texture2DRD.new()
 var _rd: RenderingDevice
 var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
 var _pipes := {}
+var _marks := {}                    # _pipes' "floor" and "gravity" with show and probe, once asked for (_floor_pipe)
 var _sets := {}
 var _ubo: RID
 var _eyes: RID
@@ -257,6 +258,18 @@ func _build() -> void:
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 
 
+## The floor's program: with show or probe on, the one that has them (the shader's MARKS).
+func _floor_pipe(kind: String) -> RID:
+	if not (show or probe):
+		return _pipes[kind]
+	if not _marks.has(kind):
+		var on := RDPipelineSpecializationConstant.new()
+		on.constant_id = 0
+		on.value = true
+		_marks[kind] = _rd.compute_pipeline_create(_shaders[kind], [on])
+	return _marks[kind]
+
+
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
@@ -384,9 +397,12 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_compute_pipeline(cl, _floor_pipe(kind))
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
+	for v in views:
+		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
+		_rd.compute_list_set_push_constant(cl, eye, eye.size())
+		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 

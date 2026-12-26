@@ -70,6 +70,7 @@ var shots: Array = []           # [prefix, mode, plain, gravity view, fov], the 
 var shot := -1                  # the one drawn now
 var due := 0                    # the frame it is saved at
 var plain := false
+var probe := Shader.new()       # floor_sample.gdshader with FOV_PROBE
 
 
 func _initialize() -> void:
@@ -88,6 +89,7 @@ func _initialize() -> void:
 			var s := [v[0], mode, v.has("plain"), 1 if v.has("gravity") else (2 if v.has("arrows") else 0), v.has("fov")]
 			(later if s[2] else shots).append(s)
 	shots.append_array(later)
+	probe.code = Renderer.FLOOR_SAMPLE_SHADER.code.replace("render_mode ", "#define FOV_PROBE\nrender_mode ")
 	hmd = U.headset(mini(case, 1), -25.0)
 	if case == 1 and shots.any(func(s: Array) -> bool: return s[4]):
 		hmd.gaze = FOV_GAZE.normalized()
@@ -165,7 +167,7 @@ func _show(s: Array) -> void:
 		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
 	main.foveation.show = mode == "zones"
 	main.foveation.probe = mode == "probe"
-	main.renderer.floor_sample_mat.set_shader_parameter("fov_probe", mode == "probe")
+	main.renderer.floor_sample_mat.shader = probe if mode == "probe" else Renderer.FLOOR_SAMPLE_SHADER
 	for m in main.renderer.floor_mats:
 		m.set_shader_parameter("lens_mark", mode == "lens")
 	CheckScene.show_only(main.overlay, SHOWN[mode])
