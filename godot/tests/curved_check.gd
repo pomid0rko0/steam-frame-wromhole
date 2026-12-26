@@ -7,10 +7,10 @@ extends SceneTree
 ## what tools/compare/curved.py needs to trace that eye's rays itself, independently of the shaders:
 ## the head as the renderer got it, each eye's pose and frustum, the bodies. The scene's static
 ## objects are hidden: the traced rays don't know them, and a reddish one would count as a ball.
-## With fov, foveation (foveation.gd, the menu's default level) draws the floor and what is
+## With fov, foveation (foveation.gd, the menu's default level) draws the background and what is
 ## seen through the lens, and a ball crosses the edge of the zone's disc in the picture from the start
 ## (EDGE_BALL): drawn by its mesh outside the disc and by the filtered texture inside it, it must not
-## part there. tools/compare/curved.py then allows each pixel's texel size more (the json's fovea).
+## part there. tools/compare/curved.py then works out the same texels (the json's fovea).
 ##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov]
 ## Writes out_prefix_app_left.png, _right.png and out_prefix.json.
 
@@ -24,10 +24,9 @@ const U := preload("res://tests/util.gd")
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshader) are many pixels wide: in it sideways, at the start (crf9 and crf10 also with
-# foveation, as the headset draws its floor and the tail: crf10's seen through the throat); on one of MID, in A's
+# zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
-# throat looking along it
+# throat looking along it into B, the flight shorter by what the cylinder was
 # nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252)
 const LONG := 79.37
@@ -44,7 +43,7 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 90.0, -10.0, LONG],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
-		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -9.0)], 0.0, -10.0, 0.0]]
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0]]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]

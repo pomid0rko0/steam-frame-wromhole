@@ -1,6 +1,6 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
-against float64: headless (EGL), as a compute shader, with the table and series built as
-WormholeSpace.sweep_table builds them (ref/geo.py), for PROFILES below.
+against float64: headless (EGL), as a compute shader, with the uniforms and the table the app itself
+gives its shaders (app.py; what is in them: test_app.py), for PROFILES below.
 Every built-in sin and cos goes through the headset driver's range reduction, and the
 table is filtered with weights rounded to 1/256, as on the headset (diagnostics.glsl).
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
@@ -78,9 +78,10 @@ import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
 import numpy as np
 import moderngl
 from scipy import optimize
+import app
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
-from inputs import APP, GODOT, LAYOUT, check_layout
+from inputs import GODOT, LAYOUT, check_layout
 from scipy import integrate
 
 SHADERS = GODOT / 'shaders'
@@ -103,7 +104,6 @@ def godot_literals(src):
     return TOKEN.sub(lambda m: godot_number(m[0]) if m['number'] else m[0], src)
 
 
-NB, NV = APP['sweep_nb'], APP['sweep_nv']
 # The long one is no whole number: float32 holds 41 itself, and what other lengths lose to rounding
 # would not show.
 PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
@@ -372,20 +372,20 @@ def shader_source(*, faults=False, shaders=SHADERS):
 
 
 class Gpu:
-    def __init__(self, ctx, S, *, faults=False, shaders=SHADERS):
+    """The shaders of throat S with uploads, what the app gives them for it (app.uploads)."""
+    def __init__(self, ctx, S, uploads, *, faults=False, shaders=SHADERS):
         self.ctx = ctx
         p = self.prog = ctx.compute_shader(shader_source(faults=faults, shaders=shaders))
         p['g_tab'] = 0
         p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
-        p['g_prof'] = (S.rho0, S.R, S.Lc, S.L)
-        p['g_prof2'] = (S.Rout, S.u0, S.rmin, S.th0)
-        p['g_lift'] = LIFT
+        for name in ('g_prof', 'g_prof2', 'g_lift'):
+            p[name] = uploads[name]
         self._probe(S)
-        tab = S.build_table(NB, NV, 4)
-        self.tex = ctx.texture((NB, NV), 2, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
+        height, width, channels = uploads['g_tab'].shape
+        self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
         self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
         self.tex.repeat_x = self.tex.repeat_y = False
-        p['g_tabx'] = (S.t0, 1 / (S.t1 - S.t0), NB, NV)
+        p['g_tabx'] = uploads['g_tabx']
 
     def _probe(self, S):
         # A radial ray has zero analytic turn. A 2x2 ramp makes its turn exactly x + 2y,
@@ -2012,9 +2012,9 @@ class UsageError(ValueError):
     """A bad command line. Let numerical ValueErrors keep their traceback."""
 
 
-def piece_checks(index, piece):
+def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
-    of its own (seeded by the throat and the piece)."""
+    of its own (seeded by the throat and the piece); path: what the app gives the shaders of PROFILES."""
     if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
@@ -2023,11 +2023,12 @@ def piece_checks(index, piece):
     rng = np.random.default_rng([index, [p for _, p in PIECES].index(piece)])
     name, prof = list(PROFILES.items())[index]
     S = Space(*prof)
-    gpu = Gpu(ctx, S)
+    uploads = app.load(path)[index]
+    gpu = Gpu(ctx, S, uploads)
     if piece == 'profile':
-        return profile_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng) + flat_checks(name, S, gpu, rng)
+        return profile_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng) + flat_checks(name, S, gpu, rng)
     if piece == 'images':
-        return image_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng)
+        return image_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng)
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'exit':
@@ -2059,11 +2060,23 @@ def selected(args):
 
 
 def main(checks=CHECKS):
-    """The numbers here, then each throat's each piece in a process of its own (this script with
-    --piece), as many at once as there are cores, the longest first; their output kept in files and
-    printed throat by throat, piece by piece in the checks' order."""
+    """The numbers here, then the pieces, all on one run of the app."""
     fails = numbers_check() if 'numbers' in checks else 0
     asked = {piece for check, piece in PIECES if check in checks}
+    if asked:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'uploads.json')
+            app.save(PROFILES.values(), path)
+            fails += pieces(asked, path)
+    print(f'FAILURES: {fails}')
+    return fails
+
+
+def pieces(asked, path):
+    """Each throat's each piece in a process of its own (this script with --piece), as many at once as
+    there are cores, the longest first; their output kept in files and printed throat by throat,
+    piece by piece in the checks' order."""
+    fails = 0
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES)
             if piece in asked and (piece != 'eye' or name == 'the app')]
     width = max(1, len(os.sched_getaffinity(0)))
@@ -2072,7 +2085,7 @@ def main(checks=CHECKS):
         i, piece = waiting.pop(0)
         took[i, piece] = time.monotonic()
         out = tempfile.TemporaryFile('w+')
-        procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece],
+        procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece, path],
                                             stdout=out, stderr=subprocess.STDOUT, text=True), out)
     while waiting and len(procs) < width:
         start()
@@ -2107,15 +2120,14 @@ def main(checks=CHECKS):
     print(f'pieces on {width} cores, seconds each: ' + ', '.join(
         f'{list(PROFILES)[i]} {piece} {took[i, piece]:.0f}' for i, piece in runs))
     print('Reports: ' + ', '.join(f'{status} {count}' for status, count in reports.items()))
-    print(f'FAILURES: {fails}')
     return fails
 
 
 def cli(args):
     if args[:1] == ['--piece']:
-        if len(args) != 3 or not args[1].isdecimal():
-            raise UsageError('expected --piece PROFILE_INDEX PIECE')
-        f = int(piece_checks(int(args[1]), args[2]))
+        if len(args) != 4 or not args[1].isdecimal():
+            raise UsageError('expected --piece PROFILE_INDEX PIECE UPLOADS')
+        f = int(piece_checks(int(args[1]), args[2], args[3]))
         print(f'FAILURES: {f}')
         return f
     return main(selected(args))
