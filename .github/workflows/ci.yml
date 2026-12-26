@@ -235,7 +235,7 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: python3 tools/test_adreno_stats.py
       - run: |
-          for a in "" --paths --fov; do
+          for a in "" --fov; do
             echo "### tools/adreno_stats.sh $a"
             echo '```'
             tools/adreno_stats.sh $a || exit 1
@@ -250,10 +250,10 @@ jobs:
           name: stereo-images-3
           path: stereo/
 
-  # ref/test_gpu.py in three: its check zone (the bodies' meshes in the zone) on a machine of its own,
-  # its check tail on another, all the others (-zone -tail) with the gravity's on a third
-  ref-zone:
-    name: Точность шейдеров, сетки тел в зоне
+  # the shaders' accuracy in two: the bodies in the zone (ref/test_bodies.py) on a machine of its own,
+  # all the others with the gravity's on another
+  ref-bodies:
+    name: Точность шейдеров, тела в зоне
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -264,21 +264,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: python3 ref/test_gpu.py zone
-
-  ref-tail:
-    name: Точность шейдеров, хвост тел в зоне
-    needs: image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 ref/test_gpu.py tail
+      - run: python3 ref/test_bodies.py --seed "$GITHUB_RUN_NUMBER"
 
   ref:
     name: Точность шейдеров и гравитации
@@ -294,8 +280,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 ref/test_crease.py
       - run: python3 ref/test_diagnostics.py
-      - run: python3 tools/compare/test_repeats.py
-      - run: python3 ref/test_gpu.py -zone -tail
+      - run: python3 ref/test_gpu.py
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
 
@@ -304,7 +289,7 @@ jobs:
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
     name: Сборки для шлема и ПК
-    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
+    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-bodies, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 40

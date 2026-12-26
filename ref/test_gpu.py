@@ -1093,46 +1093,6 @@ def normal4(S, C):
     return np.r_[-q[0] * x / rho, -q[1] * sw]
 
 
-def onto(S, Q, N):
-    """Intersect the lines Q + c N of a cube's box coordinates with the space.
-    Return the surface reached from outside along the inward normal N and a
-    mask of the lines which actually intersect. Q may be an array of points.
-
-    In (rho, |w|) the squared distance to the quadrant behind the fillet is
-    F = max(Rout - rho, 0)^2 + max(|w| - (h - R), 0)^2. The space is F = R^2.
-    Along each normal in the box neighbourhood F is convex (docs/geometry.md).
-    Bisect up to the first intersection or, if there is none, the minimum.
-    This also handles the corner at w = 0 without stepping over it.
-    """
-    u = Q[..., :3] @ N[:3]
-    v2 = N[:3] @ N[:3]
-    r2 = np.sum(Q[..., :3] ** 2, axis=-1)
-    lo, hi = -S.R, S.R
-    for _ in range(52):
-        c = (lo + hi) / 2
-        rho = np.sqrt(r2 + c * (2 * u + c * v2))
-        w = Q[..., 3] + c * N[3]
-        dr = np.maximum(S.Rout - rho, 0)
-        dw = np.maximum(np.abs(w) - (S.h - S.R), 0)
-        outside = dr * dr + dw * dw > S.R ** 2
-        falling = dr * (u + c * v2) > dw * np.sign(w) * N[3] * rho
-        before = outside & falling
-        lo, hi = np.where(before, c, lo), np.where(before, hi, c)
-    P = Q + hi[..., None] * N
-    rho = np.linalg.norm(P[..., :3], axis=-1)
-    distance = np.hypot(np.maximum(S.Rout - rho, 0), np.maximum(np.abs(P[..., 3]) - (S.h - S.R), 0))
-    # The bisection locates a root to roundoff, even at a tangent. The residual
-    # distinguishes an intersection from a minimum above the surface.
-    # On a smooth throat the box fits inside the fillet radius, so every
-    # target must have an intersection. Never turn a broken reference into a skip.
-    error = distance - S.R
-    roundoff = 32 * np.spacing(S.Rout)
-    exists = error <= roundoff
-    if not np.isfinite(error).all() or (error < -roundoff).any() or (S.th0 == 0 and not exists.all()):
-        raise ValueError('invalid reference projection')
-    return P, exists
-
-
 def eye_checks(S, gpu, rng):
     """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
     worst_p = worst_a = 0.0

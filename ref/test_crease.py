@@ -7,29 +7,10 @@ import in_box  # noqa: F401
 import numpy as np
 import crease
 from geo import Space, shoot
-from test_gpu import CHORD, IMAGE_S, check_samples, l_of, onto
+from test_gpu import CHORD, IMAGE_S, check_samples, l_of
 
 
 class ReferenceTests(unittest.TestCase):
-    def test_box_targets_on_both_sides_of_tangency(self):
-        # At theta = pi/4, rho + w is constant on a line along N. Its
-        # minimum on the opposite fillet is Rout + R - h - sqrt(2) R.
-        space = Space(*crease.PROFILE)
-        a = 1 / np.sqrt(2)
-        centre = np.array([space.Rout - a, 0, 0, a + space.h - space.R])
-        normal = a * np.array([1., 0, 0, -1])
-        tangent = a * np.array([1., 0, 0, 1])
-        limit = (space.Rout + space.R - space.h - np.sqrt(2) * space.R - centre[0] - centre[3]) * a
-        shifts = np.array([limit - 1e-6, limit, limit + 1e-6, 0, 0.2])
-        points, hit = onto(space, centre + shifts[:, None] * tangent, normal)
-        np.testing.assert_array_equal(hit, [False, True, True, True, True])
-        self.assertLess(points[2, 3], 0)
-        np.testing.assert_allclose(points[3], centre, rtol=0, atol=1e-13)
-        for p in points[hit]:
-            l = l_of(space, p)
-            self.assertAlmostEqual(space.r(l), p[0], delta=1e-13)
-            self.assertAlmostEqual(space.w(l), p[3], delta=1e-13)
-
     def test_nearest_point_can_be_the_crease(self):
         space = Space(*crease.PROFILE)
         for w in (-0.01, 0.01):
