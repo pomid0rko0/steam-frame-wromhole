@@ -1,46 +1,34 @@
 class_name Foveation
 extends CompositorEffect
-## Compute the expensive background and tail before the opaque pass so the full-resolution
-## meshes can keep their ordinary depth test. The compute shader and the quad share each
-## eye's warp through a texture to avoid sampling with the previous frame's gaze.
+## Compute the floor, the sky, what is seen through the curved zone and the bodies in it before the
+## opaque pass, into a texture the floor's quad then samples (floor_sample.gdshaderinc), full size or
+## coarser away from the gaze. The compute shader and the quad share each eye's warp through a
+## texture to avoid sampling with the previous frame's gaze.
 ## See docs/geometry.md, «Фовеация» for the mapping and tools/compare/fovea.py for the check.
 
-# by level (1 weak .. 5 strongest; 0 is off): [r0, the r where a texel spans 2 pixels], in shares
+# by level (1 weak .. 5 strongest; 0 is off: a texel a pixel everywhere): [r0, the r where a texel spans 2 pixels], in shares
 # of half the picture's width
 const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.123, 0.255]]
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
-# way out's table, after the floor's texture
+# way out's table, after the floor's texture, after the bodies in the zone
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
+const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
-const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
-# Keeping the first four masks with the tile saves image traffic on Frame.
-# The scratch image holds one more per 2×2 quad. Even a tile reached by
-# every body must fit, so keep any excess in the list too.
-const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
-# Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
-# cubes read the depth left by the balls. Each list has three dispatch words and a count.
-const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
-		"tail": 16, "tail_cyl": 48, "tail_cubes": 32, "tail_cubes_cyl": 64}
-const TAIL_ARGS := 20
-# --copies only. TailArgs after the dispatches: a row per kind of body,
-# then a bit per image order per eye and slot. Only the rows need reading back.
-const COPY_STRIDE := 48
-const ORDER_WORDS := 256
-const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
+const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
+const ZONE_AXES := 2 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before its dispatch
 
-signal toggled                      # turned on or off (Renderer draws the quad with one of sample_mats while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
+var mark := false                   # tests: blue where the ray goes through the curved zone, else black
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
-var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mats: Array[ShaderMaterial]   # the floor's quad's while on (floor_sample.gdshaderinc): they sample the texture
+var sample_mat: ShaderMaterial      # the floor's quad's (floor_sample.gdshader): it samples the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -74,18 +62,15 @@ var _recentre := true               # each eye's g where it looks at the next fr
 var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles left to the floor's second pass (foveation.gdshaderinc's CutTiles)
-var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
-var _tail_key := []                 # what it was made with
-var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
-var _tail_data: RID                 # the bodies' views, the tiles and the quads listed (its TailData)
-var _tail_picks: RID                # each texel's ranges for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
-var _tail_tiles := Vector2i.ZERO    # the tiles across and down they were made for
+var _zone: RID                      # the bodies in the zone (foveation.gdshaderinc's ZoneBodies)
+var _zone_tiles: RID                # and the tiles that may show them (its ZoneTiles)
+var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
+var _zone_n := 0                    # how many
 var _mutex := Mutex.new()
 
 
 func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
-	enabled = false
 
 
 ## The space and its table (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, g_tab,
@@ -112,6 +97,16 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 	bytes.append_array(PackedFloat32Array([counts.x, counts.y, 0.0, 0.0]).to_byte_array())
 	_mutex.lock()
 	_lens_bytes = bytes
+	_mutex.unlock()
+
+
+## The bodies in the zone: rows as ZoneBodies takes them, (balls, cubes).
+func set_zone(rows: PackedVector4Array, counts: Vector2i) -> void:
+	var bytes := rows.to_byte_array()
+	bytes.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
+	_mutex.lock()
+	_zone_bytes = bytes
+	_zone_n = counts.x + counts.y
 	_mutex.unlock()
 
 
@@ -143,28 +138,26 @@ func restore_centres(centres: Array[Vector2]) -> void:
 ## The level: 0 off, 1.. LEVELS'.
 func set_level(p_level: int) -> void:
 	level = clampi(p_level, 0, LEVELS.size())
-	var was := enabled
-	enabled = level > 0
-	if enabled != was:
-		toggled.emit()
 	resize()
 
 
-## The picture's size changed (Menu.set_eye), or the level: the warp follows, and the texture is
+## The picture's size changed (Menu.set_eye, the desktop's window), or the level: the warp follows, and the texture is
 ## made again if its size changes.
 func resize() -> void:
-	if level == 0:
-		return
+	if RenderingServer.get_rendering_device() == null:
+		return                      # --headless: nothing is drawn
 	var size := Vector2i.ONE
 	if xr:
 		size = Vector2i(xr.get_render_target_size())
 	elif target:
 		size = Vector2i(target.get_visible_rect().size)
 	var half := 0.5 * size.x
-	var lv: Array = LEVELS[level - 1]
 	_mutex.lock()
-	_r0 = lv[0] * half
-	_m = sqrt(3.0) / ((lv[1] - lv[0]) * half)
+	_r0 = 1e6
+	_m = 1.0
+	if level > 0:
+		_r0 = LEVELS[level - 1][0] * half
+		_m = sqrt(3.0) / ((LEVELS[level - 1][1] - LEVELS[level - 1][0]) * half)
 	_recentre = true
 	_tell = true
 	_mutex.unlock()
@@ -190,10 +183,12 @@ func _make(n: Vector2i) -> void:
 	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
-	if _cut.is_valid():
-		_rd.free_rid(_cut)
-	_cut = _rd.storage_buffer_create(4 * (4 + 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)), PackedByteArray(),
-			RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	for r in [_cut, _zone_tiles]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
+	_cut = _rd.storage_buffer_create(16 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 16 + 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -214,36 +209,25 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
-	for m in sample_mats:
-		m.set_shader_parameter("fov_tex", fov_tex)
-		m.set_shader_parameter("fov_warp", warp_tex)
+	sample_mat.set_shader_parameter("fov_tex", fov_tex)
+	sample_mat.set_shader_parameter("fov_warp", warp_tex)
 
 
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity,
-## everywhere and then in the tiles where it may be met in the curved zone.
+## everywhere and then in the tiles where it may be met in the curved zone, and the bodies there.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
 	var look: String = (load("res://shaders/look.gdshaderinc") as ShaderInclude).code
 	var lens: String = (load("res://shaders/lens.gdshaderinc") as ShaderInclude).code
-	var zone: String = (load("res://shaders/zone.gdshaderinc") as ShaderInclude).code
-	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
+	var zone: String = (load("res://shaders/zone_rays.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	# The cylinder programs share the search but don't carry the fillets' code and registers.
-	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
-			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
-			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
-	for kind: String in ["tail", "tail_cubes"]:
-		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
+			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n"}
 	for kind: String in defs:
 		var src := RDShaderSource.new()
-		var inc := geo + "\n" + look + "\n" + lens + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
-		if kind.begins_with("tail"):
-			defs[kind] += "#define TILE_INLINE %du\n" % TILE_INLINE
-			if count_copies:
-				defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
+		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") else lens)
 		src.source_compute = "#version 450\n" + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
@@ -266,13 +250,14 @@ func _build() -> void:
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
+	_zone = _rd.uniform_buffer_create(ZONE_BYTES)
 
 
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 8:
+	for b in 10:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -302,15 +287,21 @@ func _uniform_set(kind: String) -> RID:
 			7:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_cut)
+			8:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+				u.add_id(_zone)
+			9:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_zone_tiles)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
 
 
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or level == 0 or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
+	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("floor"):
+	if not _pipes.has("zone_bodies"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
@@ -327,6 +318,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
+	var zone := _zone_bytes
+	_zone_bytes = PackedByteArray()
+	var zone_n := _zone_n
 	var r0 := _r0
 	var m := _m
 	var slack := GAZE_SLACK * 0.5 * _size.x
@@ -337,6 +331,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
+	if not zone.is_empty():
+		_rd.buffer_update(_zone, 0, zone.size(), zone)
 	p.append_array([floor_.x, floor_.y, floor_.z, floor_.w])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
@@ -382,11 +378,12 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(off)
 	p.append_array(w0)
 	p.append_array(w1)
-	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, 1.0 if probe else 0.0])
+	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	var none := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
+	_rd.buffer_update(_zone_tiles, ZONE_AXES, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -409,83 +406,25 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
 	_rd.compute_list_end()
-	kind += "_in_zone"
-	cl = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
-	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_dispatch_indirect(cl, _cut, 0)
-	_rd.compute_list_end()
+	_dispatch(kind + "_in_zone", _cut, 0)
+	_rd.capture_timestamp(TS_FLOOR)
+	if zone_n > 0:
+		cl = _rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_tiles"])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
+		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
+		_rd.compute_list_end()
+		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES)
 	_rd.capture_timestamp(TS_END)
 
 
-## The tail of the zone's bodies' images into the texture (foveation.gdshaderinc: TAIL_VIEW, TAIL_TILES,
-## TAIL_QUADS, TAIL), from ZoneSections' render callback once its IMAGES pass has worked out where each body's
-## tail can be seen: cull (its IMAGES' out), bodies (its rows' uniform buffer), the zone's balls and
-## cubes, and whether to draw strips. After this frame's texture (this effect's callback runs before ZoneSections'); nothing while
-## off or probing.
-func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: bool) -> void:
-	if level == 0 or probe or not _tex.is_valid() or not _pipes.has("tail") or counts == Vector2i.ZERO:
-		return
-	var tiles := Vector2i(ceili(_n.x / 8.0), ceili(_n.y / 8.0))
-	if _tail_tiles != tiles:
-		for r in [_tail_args, _tail_data, _tail_picks]:
-			if r.is_valid():
-				_rd.free_rid(r)
-		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES each),
-		# then a header and the first masks per tile (FOV_TILE_WORDS), and all quads for each kind.
-		# The first texel of each quad holds another mask until TAIL_QUADS writes its picks.
-		var words := COPY_HEADER + 2 * Renderer.BODY_SLOTS * ORDER_WORDS if count_copies else TAIL_ARGS
-		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * Renderer.BODY_SLOTS * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 2 * 16))
-		var f := RDTextureFormat.new()
-		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
-		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
-		f.width = 8 * tiles.x
-		f.height = 8 * tiles.y
-		f.array_layers = 2
-		f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
-		_tail_picks = _rd.texture_create(f, RDTextureView.new())
-		_tail_tiles = tiles
-	var key := [cull, bodies, _tail_args, _tail_data, _tail_picks]
-	if _tail_key != key or not _tail_set.is_valid() or not _rd.uniform_set_is_valid(_tail_set):
-		var us: Array[RDUniform] = []
-		for b in 5:
-			var u := RDUniform.new()
-			u.binding = b
-			u.uniform_type = [RenderingDevice.UNIFORM_TYPE_IMAGE, RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,
-					RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,
-					RenderingDevice.UNIFORM_TYPE_IMAGE][b]
-			u.add_id([cull, bodies, _tail_args, _tail_data, _tail_picks][b])
-			us.append(u)
-		_tail_set = _rd.uniform_set_create(us, _shaders["tail"], 1)
-		_tail_key = key
-	var pc := PackedInt32Array([counts.x, counts.y, int(strips), 0]).to_byte_array()
-	for pipe: String in TAIL_PASSES:
-		if (pipe == "tail" or pipe == "tail_cyl") and counts.x == 0:
-			continue
-		if (pipe == "tail_cubes" or pipe == "tail_cubes_cyl") and counts.y == 0:
-			continue
-		var cl := _rd.compute_list_begin()
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes[pipe])
-		_rd.compute_list_bind_uniform_set(cl, _uniform_set(pipe), 0)
-		_rd.compute_list_bind_uniform_set(cl, _tail_set, 1)
-		_rd.compute_list_set_push_constant(cl, pc, pc.size())
-		match pipe:
-			"tail_view":
-				_rd.compute_list_dispatch(cl, 1, 1, views)
-			"tail_tiles":
-				_rd.compute_list_dispatch(cl, ceili(tiles.x * tiles.y / 64.0), 1, views)
-			_:
-				_rd.compute_list_dispatch_indirect(cl, _tail_args, TAIL_PASSES[pipe])
-		_rd.compute_list_end()
-
-
-## On the render thread, after a frame with the tail on. A readback stalls the GPU.
-func copy_counts() -> PackedInt32Array:
-	if not count_copies or not _tail_args.is_valid():
-		return PackedInt32Array()
-	return _rd.buffer_get_data(_tail_args, 0, 4 * COPY_HEADER).to_int32_array()
+## A pass over the tiles another listed.
+func _dispatch(kind: String, args: RID, offset: int) -> void:
+	var cl := _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
+	_rd.compute_list_dispatch_indirect(cl, args, offset)
+	_rd.compute_list_end()
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:
@@ -496,6 +435,9 @@ static func _warp_at(r: float, r0: float, m: float) -> float:
 ## from the middle of its projection (Projection's x scale: a share k of half the width is atan(k /
 ## scale) off its axis).
 func _tell_level(proj: Projection, pic: Vector2) -> void:
+	if level == 0:
+		print("foveation: off, %dx%d pixels" % [int(pic.x), int(pic.y)])
+		return
 	var lv: Array = LEVELS[level - 1]
 	var sx := proj.x.x
 	var across := rad_to_deg(atan((1.0 + proj.z.x) / sx) + atan((1.0 - proj.z.x) / sx))

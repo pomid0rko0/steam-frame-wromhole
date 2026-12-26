@@ -127,7 +127,7 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
-	if main.bench.running or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
+	if main.bench.running or main.await_pose:
 		return
 	_store = not control or job.get("step", false)
 	if _store:

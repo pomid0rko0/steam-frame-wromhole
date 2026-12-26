@@ -31,7 +31,6 @@ class Sample:
 	var gpu_ms: float
 	var parts: PackedFloat32Array
 	var show := false
-	var zone: Dictionary
 	var report: Callable    # optional benchmark output once per measured draw
 
 	func cpu() -> Vector4:
@@ -138,7 +137,7 @@ func flush() -> void:
 ## Godot records both clock readings for each viewport marker. Its CPU
 ## ticks are on the same timeline as frame_pre_draw and frame_post_draw.
 ## Match both ends of a query to one complete draw, never the nearest one.
-func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFloat32Array, zone := {}) -> Sample:
+func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFloat32Array) -> Sample:
 	if id < 0 or begin_us <= 0 or end_us < begin_us or gpu_ms < 0:
 		return null
 	var match_draw: Sample
@@ -155,5 +154,4 @@ func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFlo
 	match_draw.render_ms = (end_us - begin_us) / 1000.0
 	match_draw.gpu_ms = gpu_ms
 	match_draw.parts = parts
-	match_draw.zone = zone
 	return match_draw

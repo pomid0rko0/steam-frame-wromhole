@@ -110,7 +110,7 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	pose = m.get_pose()
 	head_pose = m._head_pose
 	settings = {"length_m": m.space.Lc * 2.0, "lift_m": m.space.lift, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
-		"gravity_view": m.renderer.gravity_view, "tail": m.renderer.tail_shown, "tail_strips": m.renderer.tail_strips,
+		"gravity_view": m.renderer.gravity_view,
 		"foveation": m.foveation.level, "show_foveation": m.foveation.show, "beam": m.hands.beam,
 		"gaze_dot": m.gaze_dot.visible, "menu_open": m.menu.open, "strip": m.menu.strip_on,
 		"demo": m.toys.demo, "eye_size": [m.xr_view.size.x, m.xr_view.size.y]}
@@ -245,10 +245,6 @@ static func configure(m: Main, values: Dictionary) -> void:
 		m.foveation.resize()
 	if values.has("gravity_view") and values.gravity_view != r.gravity_view:
 		m.set_gravity_view(int(values.gravity_view))
-	if values.has("tail"):
-		r.tail_shown = values.tail
-	if values.has("tail_strips"):
-		r.tail_strips = values.tail_strips
 	if values.has("fall"):
 		m.viewer.gravity = values.fall
 	if values.has("color"):
