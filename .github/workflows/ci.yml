@@ -416,12 +416,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # Godot's licence asks for its text or a link wherever the builds are given out;
+          # the ZIPs hold only the executable. GitHub puts this above the generated notes.
+          NOTES: >-
+            Сделано на Godot Engine, [лицензия MIT](https://godotengine.org/license),
+            [сторонние компоненты движка](https://github.com/godotengine/godot/blob/master/COPYRIGHT.txt).
         run: |
           if [ -n "$NEW_TAG" ]; then
-            gh release create "$NEW_TAG" --target "$GITHUB_SHA" --generate-notes --title "$NEW_TAG" out/*.zip
+            gh release create "$NEW_TAG" --target "$GITHUB_SHA" --generate-notes --notes "$NOTES" --title "$NEW_TAG" out/*.zip
           else
             tag=$EXISTING_TAG
-            gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --generate-notes --title "$tag"
+            gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --verify-tag --generate-notes --notes "$NOTES" --title "$tag"
             gh release upload "$tag" out/*.zip --clobber
           fi
 
