@@ -501,7 +501,8 @@ func capacity_error(required: int) -> String:
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
 ## size). Colours as Godot's Color takes them (sRGB). Each is drawn
 ## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
-## curved zone, as one in it (out_of_zone; its meshes' nodes by ZoneSections, this frame's).
+## curved zone, as one in it (ball_in_zone, cube_in_zone; its meshes' nodes by ZoneSections, this
+## frame's).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
@@ -531,7 +532,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
-		if not out_of_zone(C, col[i].w):
+		if ball_in_zone(C, col[i].w):
 			var e := _tangent_pair(C)
 			var k: int = 4 * inz.x
 			zone_rows[k] = C
@@ -555,7 +556,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		var E2 := cube_axes[2 * i + 1]
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
-		if not out_of_zone(C, half * sqrt(3.0)):
+		if cube_in_zone(C, E1, E2, half):
 			var k: int = 4 * (inz.x + inz.y)
 			zone_rows[k] = C
 			zone_rows[k + 1] = E1
@@ -600,10 +601,28 @@ static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 	mm.set_instance_custom_data(k, c)
 
 
-## A body round C (a point of R^4) reaching reach (chord) stays out of the curved zone's ball, in a
-## flat universe.
-func out_of_zone(C: Vector4, reach: float) -> bool:
-	return absf(absf(C.w) - space.h) < 1e-6 and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
+## Whether a body reaches into the curved zone: the zone is all of the space nearer than Rout to the
+## throat's centre in R^4's xyz, and past Rout there are only the two flat sheets, so the body's
+## point nearest the centre decides, at any length of the throat. No body clear of the zone may be
+## taken for one in it: it would cost the GPU many times more and show through the obstacles in front
+## of it (the zone's bodies are drawn over all that is seen through the throat: floor.gdshaderinc).
+## Nor is C.w compared with the sheets' w = h: C is float32, h is not, and past 32 m they differ by
+## up to 2e-6 m.
+func ball_in_zone(C: Vector4, radius: float) -> bool:
+	return Vector3(C.x, C.y, C.z).length() < space.Rout + radius
+
+
+## The same for a cube, by the cube itself: its bounding ball reaches up to 0.73 of the half size
+## farther than its face. E1 and E2 lie in the flat sheet, if the cube's centre does.
+func cube_in_zone(C: Vector4, E1: Vector4, E2: Vector4, half: float) -> bool:
+	var c := Vector3(C.x, C.y, C.z)
+	if c.length() < space.Rout:
+		return true
+	var e1 := Vector3(E1.x, E1.y, E1.z)
+	var e2 := Vector3(E2.x, E2.y, E2.z)
+	# the throat's centre in the cube's own axes, and how far past its faces along each
+	var past := Vector3(c.dot(e1), c.dot(e2), c.dot(e1.cross(e2))).abs() - half * Vector3.ONE
+	return past.max(Vector3.ZERO).length() < space.Rout
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
