@@ -9,7 +9,7 @@ desktop headset check4 spoiled
 check5 gravity1 crv10 crf10 crv1
 gravity2 gravity3 crv4 crv7 crf7 crf1
 crf5 crv8 crv6 crf6 check0
-crf12 crv9 crf4 check1
-crv5 crf9 crf2 check2
+crf12 crv9 crf4 check1 crf13
+crv5 crf9 crf2 check2 crv13
 crv2 crf8 crv11 check3
 crv3 crf11 crf3 crv12 crv0 crf0 gravity0

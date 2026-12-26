@@ -1932,6 +1932,124 @@ def tail_checks(name, S, gpu, rng):
     return fails
 
 
+UNROLLED_CASES = 20000       # rays a throat: a corner of a cube missed one ray in ten thousand shows
+UNROLLED_WINDOW = 801        # the reference's samples across a copy, then a bisection of the way in
+
+
+def unrolled_checks(name, S, gpu, rng):
+    """The search on the throat's cylinder (zone_tail.gdshaderinc, tail_cylinder) on many more rays than
+    DOP853 could follow, seven in ten at cubes: along the cylinder a ray is a line of the unrolled
+    half-surface, so the reference samples each copy of the body across the line in float64, by the
+    body's own definition. Eyes and whole bodies on the cylinder, any distance apart, from the first
+    turn to thousands. A fifth of the bodies reach over the cylinder's end, their centre on either side
+    of it: there only their part on the cylinder is asked about. A thin corner can slip between the samples: where the GPU says it met a copy
+    before the reference's, that copy is sampled 250 times as densely. Limits as tail_checks'."""
+    Lc, rho = S.Lc, S.rho0
+    n = UNROLLED_CASES
+    norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
+    f32 = lambda v: np.asarray(v, np.float32).astype(float)
+    cube = rng.uniform(size=n) < 0.7
+    size = np.where(cube, rng.uniform(0.08, 0.4, n), rng.uniform(0.04, 0.4, n))
+    reach = np.where(cube, 2 * size, 1.02 * size) + 1e-3
+    el, way = rng.uniform(-Lc + 0.01, Lc - 0.01, n), rng.choice([-1.0, 1.0], n)
+    room = Lc - way * el - 2 * reach          # along the way past the eye, the whole body before the end
+    over = rng.uniform(size=n) < 0.2
+    lb = np.where(over, way * (Lc + rng.uniform(-1, 1, n) * size), el + way * (reach + rng.uniform(size=n) * np.maximum(room, 0)))
+    psi_min = rng.choice([np.pi, 2 * np.pi, (ZONE_IMAGES - 1) * np.pi], n)
+    deep = rng.uniform(size=n) < 0.4
+    turn = psi_min + np.where(deep, np.exp(rng.uniform(np.log(4), np.log(TAIL_DEEP), n)), rng.uniform(0, 6 * np.pi, n))
+    en = norm(rng.normal(size=(n, 3)))
+    t = rng.normal(size=(n, 3))
+    t = norm(t - (t * en).sum(1, keepdims=True) * en)
+    # the centre near where the ray is after that turn, off its plane by up to the body's reach
+    off = rng.uniform(-1, 1, n) * reach / rho
+    rb = S.r(np.abs(lb))
+    nc = norm(np.cos(off)[:, None] * (np.cos(turn)[:, None] * en + np.sin(turn)[:, None] * t) + np.sin(off)[:, None] * np.cross(en, t))
+    C = np.c_[rb[:, None] * nc, S.w(lb)]
+    a1 = norm(np.cross(nc, rng.normal(size=(n, 3))))
+    Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
+    Q[rng.uniform(size=n) < 0.3] = np.eye(3)  # faces straight along the throat
+    T = np.stack([np.c_[np.asarray(S.dr(lb))[:, None] * nc, S.dw(lb)], np.c_[a1, np.zeros(n)], np.c_[np.cross(nc, a1), np.zeros(n)]], 1)
+    E = np.einsum('nij,njk->nik', Q, T)
+    # aimed across the body and a little past it, in the turn and along l
+    lam = (way * (lb - el) + rng.uniform(-1.3, 1.3, n) * reach) / (turn + rng.uniform(-1.3, 1.3, n) * reach / rho)
+    ok = np.where(over, way * (lb - el) > 2 * reach, room > 0.05) & (lam > 1e-4)
+    a = np.arctan2(rho, lam)
+    D = np.c_[way * np.cos(a), np.sin(a)[:, None] * t]
+    rows = np.c_[el, en, D, C, E[:, 0], E[:, 1], size, cube, psi_min, np.zeros(n)][ok]
+    over = over[ok]
+    out = gpu.run(15, rows, in_per=6, out_per=4).reshape(-1, 4, 4).astype(float)
+    rows = f32(rows)
+    wrong, hits, graze, thin, worst = [], 0, 0, 0, 0.0
+    for o, row, ends in zip(out, rows, over):
+        el, en, D, C, size, cube, psi_min = row[0], row[1:4], row[4:8], row[8:12], row[20], row[21] > 0.5, row[22]
+        t = D[1:] / np.linalg.norm(D[1:])
+        sa = (rho + 2 * S.R * o[3, 0]) / rho      # the GPU's own ray, by its sigma
+        lam = np.sign(D[0]) * rho * np.sqrt(max((1 - sa) * (1 + sa), 0.0)) / sa
+        axes = np.array([row[12:16], row[16:20], normal4(S, C)])
+        axes = np.vstack([axes, np.linalg.svd(axes)[2][3]])
+        psi_c = np.arctan2(C[:3] @ t, C[:3] @ en)
+        A2 = (C[:3] @ t) ** 2 + (C[:3] @ en) ** 2
+        r = 2 * size if cube else size
+        q2 = r * r - (C[:3] @ C[:3] - A2)
+        def out_of(n, x):
+            ph = psi_c + x
+            P = np.c_[rho * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), el + lam * (ph + 2 * np.pi * n)] - C
+            g = np.abs(P @ axes.T).max(1) - size if cube else np.linalg.norm(P, axis=1) - size
+            return np.where(np.abs(P[:, 3] + C[3]) > Lc, np.maximum(g, 1.0), g) if ends else g
+        def entry(n, x):
+            """The way into copy n past psi_min between the samples x: (psi, how deep it then goes)."""
+            g, first = out_of(n, x), psi_min - psi_c - 2 * np.pi * n
+            for i in np.nonzero((g[:-1] > 0) & (g[1:] <= 0) & (x[1:] >= first))[0]:
+                a, c = x[i], x[i + 1]
+                for _ in range(4):            # to 1e-9 rad, thirty points at a time
+                    m = np.linspace(a, c, 32)
+                    k = np.argmax(out_of(n, m) <= 0)
+                    a, c = m[max(k - 1, 0)], m[k]
+                if c >= first:
+                    return psi_c + 2 * np.pi * n + c, -g[i + 1:][np.cumsum(g[i + 1:] > 0) == 0].min()
+            return None
+        ref = None
+        if q2 > 0:
+            d = np.arccos(max(1 - q2 / (2 * rho * np.sqrt(A2)), -1.0)) * 1.001 + 1e-3
+            l0, dl = el + lam * psi_c - C[3], 2 * np.pi * lam
+            n0, n1 = sorted(((-r - abs(lam) * d - l0) / dl, (r + abs(lam) * d - l0) / dl))
+            n0 = max(np.ceil(n0), np.ceil((psi_min - psi_c - d) / (2 * np.pi)))
+            x = np.linspace(-d, d, UNROLLED_WINDOW)
+            for n in np.arange(n0, np.floor(n1) + 1):
+                ref = entry(n, x)
+                if ref:
+                    break
+        hit = o[0, 0] > 0.5
+        if ends and hit and o[2, 0] > 0.5 and ref is None:
+            continue                          # met past the cylinder
+        seen = lambda psi: ALPHA_TOL * psi * np.hypot(rho, lam)   # m: a hundredth of a pixel that far
+        if hit and (ref is None or o[0, 2] < ref[0] - np.pi):
+            n = round((o[0, 2] - psi_c) / (2 * np.pi))
+            x = np.linspace(-d, d, 250 * UNROLLED_WINDOW) if q2 > 0 else np.zeros(1)
+            close = entry(n, x)
+            thin += close is not None
+            if close is None and out_of(n, x).min() < TAIL_GRAZE + seen(o[0, 2]):
+                graze += 1
+                continue
+            ref = close or ref
+        if ref and hit and abs(o[0, 2] - ref[0]) < np.pi:
+            hits += 1
+            worst = max(worst, abs(o[0, 2] - ref[0]) * rho - seen(ref[0]))
+        elif ref and ref[1] < TAIL_GRAZE + seen(ref[0]):
+            graze += 1
+        elif ref or hit:
+            wrong.append(f'{"cube" if cube else "ball"} of {size:.3f} m, eye l {el:.3f}, body l {C[3]:.3f}: '
+                         + (f'met at psi {o[0, 2]:.4f}' if hit else 'missed') + ', the reference '
+                         + (f'meets it at {ref[0]:.4f}, {ref[1]:.1e} m deep' if ref else 'misses it'))
+    fails = not check(f'{name}: the tail along the cylinder, the first copy a ray meets (tail_cylinder)', not wrong,
+                      f'{len(rows)} rays, {hits} meet one ({thin} a corner thinner than the reference\'s samples), '
+                      f'{graze} grazing' + ''.join('\n    ' + w for w in wrong[:10]))
+    fails += not check(f'{name}: the tail along the cylinder, the way in', worst <= TAIL_POINT,
+                       f'{worst:.1e} m off at most past {ALPHA_TOL:.0e} rad seen from the eye (limit {TAIL_POINT:.0e})')
+    return fails
+
+
 def eye_checks(S, gpu, rng):
     """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
     worst_p = worst_a = 0.0
@@ -2043,7 +2161,7 @@ def piece_checks(index, piece, path):
     if piece == 'mesh':
         return zone_mesh_checks(name, S, gpu, rng)
     if piece == 'tail':
-        return tail_checks(name, S, gpu, rng)
+        return tail_checks(name, S, gpu, rng) + (unrolled_checks(name, S, gpu, rng) if S.Lc > 0 else 0)
     if piece == 'eye':
         return eye_checks(S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
