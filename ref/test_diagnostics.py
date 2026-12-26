@@ -80,9 +80,8 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(measure(shaders), baseline)
             geo = shaders / 'geo.gdshaderinc'
             source = geo.read_text()
-            # The compiler accepts all three mutations. The probes must catch
-            # disabled emulation even on hardware that already rounds the weights.
-            for flag, error in [('REF_GEOMETRY', '1/256'), ('sin', 'Turnip'), ('cos', 'Turnip')]:
+            # The compiler accepts both mutations. The probe must catch disabled emulation.
+            for flag, error in [('sin', 'Turnip'), ('cos', 'Turnip')]:
                 geo.write_text(f'#undef {flag}\n' + source)
                 with self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, error):
                     Gpu(self.ctx, Space(), shaders=shaders)
@@ -100,10 +99,10 @@ class DiagnosticTests(unittest.TestCase):
             'vec4 lens_body[4], lens_cull[4]; vec2 lens_n;', *sources, kernel)))
         # A fixed fixture, independent of changes to the initial scene.
         for k, v in dict(g_prof=(3, 1, 4, 4 + np.pi/2), g_prof2=(4, 0, 3, 0),
-                         g_lift=5, g_tabx=(0, 1, 2, 2)).items():
+                         g_lift=5, g_tabx=(2/3, 2, 1, 1)).items():
             if k in program:
                 program[k] = v
-        texture = self.ctx.texture((2, 2), 2, dtype='f4', data=bytes(32))
+        texture = self.ctx.texture((3, 2), 4, dtype='f4', data=bytes(3 * 2 * 16))
         texture.use(0)
         out = self.ctx.buffer(reserve=4 * 16)
         out.bind_to_storage_buffer(1)

@@ -4,8 +4,10 @@
 // ray is a straight line in universe A or B; along it the floor (R^4's z = -lift), the sky, and, if
 // it came through the curved zone, the bodies out in the flat universes (Renderer's lens list: those
 // seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone are
-// meshes too). lens_seen compares the floor on the approach and inside
-// the zone before following the ray into either flat world. The includer declares (lens_uniforms.gdshaderinc, or
+// meshes too). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
+// zone before following the ray into either flat world. Without it the floor must keep out of the
+// zone (WormholeSpace.floor_in_zone): the search even unused takes twice the registers on the
+// headset and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares (lens_uniforms.gdshaderinc, or
 // the compute shader's buffer):
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright
@@ -162,11 +164,11 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 			vec4 h = max(x * dir.x + y * dir.y + z * dir.z, vec4(0.0));
 			uvec4 on = uvec4(greaterThanEqual(h * h, a * (x * x + y * y + z * z - r * r)));
 #endif
-			// Test the four slots of the same group in lockstep. Only the valid
-			// candidates fetch the body and do the exact intersection.
-			for (int k = 0; k < 4; k++) {
-				int i = 4 * g + k;
-				if (i < i0 || i >= i1 || on[k] == 0u) continue;
+			uint lo = uint(clamp(i0 - 4 * g, 0, 4)), hi = uint(clamp(i1 - 4 * g, 0, 4));
+			uint near = (on.x | (on.y * 2u) | (on.z * 4u) | (on.w * 8u)) & ((1u << hi) - 1u) & ~((1u << lo) - 1u);
+			while (near != 0u) {
+				int i = 4 * g + int(findLSB(near));
+				near &= near - 1u;
 				vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
 				int kind = int(r0.w + 0.5);
 				float t;
@@ -196,13 +198,13 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	return s;
 }
 
-// Whether a ray from an eye out of the curved zone that misses its ball (geo_exit false) passes so
+// Whether a ray from an eye out of the curved zone that misses its ball (geo_exit_ray false) passes so
 // near it that the bodies on its straight line are looked for too (lens_trace's bodies), ang
 // (radians) of a pixel's or texel's neighbourhood off it reaching into the ball: there the bodies
 // seen straight are this quad's, not their meshes' (body.gdshaderinc drops a fragment whose line of
 // sight goes through the ball), and the filtered texels or a pixel's neighbours must have them on
 // both sides of its edge, or a light seam goes round the zone where a body crosses it. el, re: the
-// eye's l and r; D: the ray (geo_exit's).
+// eye's l and r; D: the ray (geo_exit_ray's).
 bool lens_near(float el, float re, vec4 D, float ang) {
 	float ca = (el < 0.0 ? -D.x : D.x);
 	float sa = length(D.yzw);
@@ -213,7 +215,7 @@ bool lens_near(float el, float re, vec4 D, float ang) {
 }
 
 // What the ray of the eye at (el, en) meets: the ray as geo_exit_ray gives it (lensed: its result;
-// ca, sa, t, b, gap, sigma), eye as geo_exit has it, w its way across the zone if lensed (geo_exit_way's,
+// ca, sa, t, b, gap, sigma), eye as geo_exit_ray has it, w its way across the zone if lensed (geo_exit_way's,
 // or by the eye's table: geo_xt_way), near: a ray that misses the zone looks for the bodies on its
 // line too (lens_near). First the floor before the ray leaves the zone (geo_floor):
 // on its straight way to the zone it is the flat floor's (the ray as one that misses the zone), in
@@ -221,49 +223,57 @@ bool lens_near(float el, float re, vec4 D, float ang) {
 LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, bool lensed, vec3 w, bool near) {
 	float sheet = el < 0.0 ? -1.0 : 1.0;
 	vec3 pos = eye.x * en, dir = ca * en + sa * t;
-	if (lensed) {
-		GeoFloor f;
-		int met = geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f);
-		if (met == 1) {
-			vec2 sc = geo_sincos(f.psi);
-			vec3 n = sc.y * en + sc.x * t;
-			LensSeen s;
-			s.kind = 1;
-			s.sheet = f.l < 0.0 ? -1.0 : 1.0;
-			s.ab = look_side(f.l);
-			s.way = f.way;
-			s.d = dir;
-			s.p = f.r * n;
-			s.n = vec3(0.0, 0.0, 1.0);
-			s.albedo = vec3(0.0);
-			s.box = vec3(0.0);
-			s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
-#ifdef GRAVITY
-			s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
+	int met = 0;
+#ifdef FLOOR_IN_ZONE
+	GeoFloor f;
+	if (lensed) met = geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f);
+#else
+	// The zone wholly under the floor: a ray to it meets the floor first.
+	if (lensed && g_lift < 0.0) met = 2;
 #endif
-			return s;
-		}
-		if (met == 2) {
-			lensed = false;
-			near = false;
-		}
+	if (met == 2) {
+		lensed = false;
+		near = false;
 	}
-	float way = 0.0;
-	if (lensed) {
-		if (w.z > 0.5) sheet = -sheet;
-		geo_exit_at(en, t, b, w.x, pos, dir);
-		way = w.y;
-	} else if (near) {
-		// Continue the exit point across the silhouette. At a tangent it
-		// is the closest point on the line. In front of it the meshes
-		// already give a full-resolution image, even across the rim.
-		float along = -dot(pos, dir);
-		if (pos.z + along * dir.z >= -g_lift) {
-			pos += along * dir;
-			way = along;
-		} else near = false;
+	LensSeen s;
+#ifdef FLOOR_IN_ZONE
+	if (met == 1) {
+		vec2 sc = geo_sincos(f.psi);
+		vec3 n = sc.y * en + sc.x * t;
+		s.kind = 1;
+		s.sheet = f.l < 0.0 ? -1.0 : 1.0;
+		s.ab = look_side(f.l);
+		s.way = f.way;
+		s.d = dir;
+		s.p = f.r * n;
+		s.n = vec3(0.0, 0.0, 1.0);
+		s.albedo = vec3(0.0);
+		s.box = vec3(0.0);
+		s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
+#ifdef GRAVITY
+		s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
+#endif
+	} else
+#endif
+	{
+		float way = 0.0;
+		if (lensed) {
+			if (w.z > 0.5) sheet = -sheet;
+			geo_exit_at(en, t, b, w.x, pos, dir);
+			way = w.y;
+		} else if (near) {
+			// Continue the exit point across the silhouette. At a tangent it
+			// is the closest point on the line. In front of it the meshes
+			// already give a full-resolution image, even across the rim.
+			float along = -dot(pos, dir);
+			if (pos.z + along * dir.z >= -g_lift) {
+				pos += along * dir;
+				way = along;
+			} else near = false;
+		}
+		s = lens_trace(pos, dir, sheet, way, lensed || near);
 	}
-	return lens_trace(pos, dir, sheet, way, lensed || near);
+	return s;
 }
 
 // The colour of what lens_seen met: the sky, the floor (dx, dy: its pattern's differences to the

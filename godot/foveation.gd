@@ -33,14 +33,14 @@ const COPY_STRIDE := 48
 const ORDER_WORDS := 256
 const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
-signal toggled                      # turned on or off (Renderer draws the quad with sample_mat while on)
+signal toggled                      # turned on or off (Renderer draws the quad with one of sample_mats while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mat: ShaderMaterial      # the floor's quad's while on (floor_sample.gdshader): it samples the texture
+var sample_mats: Array[ShaderMaterial]   # the floor's quad's while on (floor_sample.gdshaderinc): they sample the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -73,6 +73,7 @@ var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
+var _cut: RID                       # the tiles left to the floor's second pass (foveation.gdshaderinc's CutTiles)
 var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
 var _tail_key := []                 # what it was made with
 var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
@@ -189,6 +190,10 @@ func _make(n: Vector2i) -> void:
 	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
+	if _cut.is_valid():
+		_rd.free_rid(_cut)
+	_cut = _rd.storage_buffer_create(4 * (4 + 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)), PackedByteArray(),
+			RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -209,11 +214,13 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
-	sample_mat.set_shader_parameter("fov_tex", fov_tex)
-	sample_mat.set_shader_parameter("fov_warp", warp_tex)
+	for m in sample_mats:
+		m.set_shader_parameter("fov_tex", fov_tex)
+		m.set_shader_parameter("fov_warp", warp_tex)
 
 
-## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity.
+## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity,
+## everywhere and then in the tiles where it may be met in the curved zone.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
 	var look: String = (load("res://shaders/look.gdshaderinc") as ShaderInclude).code
@@ -225,6 +232,7 @@ func _build() -> void:
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
+			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 	for kind: String in ["tail", "tail_cubes"]:
@@ -264,7 +272,7 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 7:
+	for b in 8:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -291,6 +299,9 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				u.add_id(_sampler)
 				u.add_id(_gravtab)
+			7:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_cut)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -312,6 +323,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.lock()
 	var p := PackedFloat32Array(_space)
 	p.append_array(_head)
+	var floor_ := _floor
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
@@ -325,7 +337,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
-	p.append_array([_floor.x, _floor.y, _floor.z, _floor.w])
+	p.append_array([floor_.x, floor_.y, floor_.z, floor_.w])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
 	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
@@ -373,6 +385,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, 1.0 if probe else 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
+	var none := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
+	_rd.buffer_update(_cut, 0, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -394,6 +408,12 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
+	_rd.compute_list_end()
+	kind += "_in_zone"
+	cl = _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
+	_rd.compute_list_dispatch_indirect(cl, _cut, 0)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 

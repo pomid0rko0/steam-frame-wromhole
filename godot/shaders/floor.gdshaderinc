@@ -1,8 +1,12 @@
-// The floor, the sky and what is seen through the curved zone, per pixel (floor.gdshader;
-// floor_gravity.gdshader defines GRAVITY: the floor coloured by gravity, docs/gravity.md «Показ»).
-// An opaque quad drawn after the bodies (Renderer.FLOOR_PRIORITY). A ray can meet the floor
-// before a body in the zone even when that body is entirely above the floor, so both use
-// the depth of the light's path from this eye (view.gdshaderinc).
+// The floor, the sky and what is seen through the curved zone, per pixel (floor.gdshader and its
+// variants: GRAVITY colours the floor by gravity, docs/gravity.md «Показ», FLOOR_IN_ZONE looks for
+// it in the curved zone too, lens.gdshaderinc).
+// An opaque quad drawn after the bodies (Renderer.FLOOR_PRIORITY). In the zone a ray can meet the
+// floor before a body even when that body is entirely above the floor. There both use the depth of
+// the light's path from this eye (view.gdshaderinc). With the floor out of the zone nothing the
+// quad draws hides a body: one seen straight is before the zone along its ray, one in the zone
+// before the way out of it, and the floor never hides what stands on it. Then it stays on the far
+// plane and keeps the early depth test.
 //
 // Per pixel: the ray's way across the zone (geo_exit_ray, geo_exit_way: geo.gdshaderinc), then what
 // it meets (lens_seen, lens.gdshaderinc) and its colour. Each eye (geo_eye) is worked out per
@@ -28,7 +32,7 @@ uniform bool lens_mark = false;    // tests: blue where the ray goes through the
 #include "res://shaders/view.gdshaderinc"
 
 void vertex() {
-	// a quad over the whole view, each fragment writes its depth;
+	// a quad over the whole view at the far plane (reversed depth: 0);
 	// each corner's ray from the eye (geo_eye: in multiview not from the camera's origin)
 	POSITION = vec4(VERTEX.xy, 0.0, 1.0);
 	mat3 rays = geo_view_rays(PROJECTION_MATRIX);
@@ -58,10 +62,7 @@ void fragment() {
 	vec3 t;
 	bool lensed = geo_exit_ray(v_el, v_eye, v_en, D, ca, sa, t, b, gap, sigma);
 	vec3 w = vec3(0.0);
-	if (!GEO_STRAIGHT(!lensed)) {
-		lensed = true;
-		w = geo_exit_way(abs(v_el), v_eye, b, sigma, gap, ca >= 0.0);
-	} else lensed = false;
+	if (lensed) w = geo_exit_way(abs(v_el), v_eye, b, sigma, gap, ca >= 0.0);
 	LensSeen s = lens_seen(v_el, v_eye, v_en, t, ca, sa, b, gap, sigma, lensed, w, lens_near(v_el, v_eye.x, D, ang));
 	// the floor's pattern and a cube's edges from their neighbours' (outside any branch)
 	vec4 a = s.a;
@@ -70,5 +71,7 @@ void fragment() {
 	// Coarse derivatives can share one row's or column's footprint with the other.
 	ALBEDO = lens_colour(s, dFdxFine(a), dFdyFine(a), vec2(e, fwidthFine(e)), 1.0);
 	if (lens_mark) ALBEDO = lensed ? vec3(0.0, 0.0, 1.0) : vec3(0.0);
+#ifdef FLOOR_IN_ZONE
 	DEPTH = s.kind == 0 ? 0.0 : view_depth(PROJECTION_MATRIX, EYE_OFFSET, d, s.way);
+#endif
 }

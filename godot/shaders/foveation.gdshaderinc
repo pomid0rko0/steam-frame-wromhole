@@ -1,6 +1,6 @@
 // The floor, the sky and what is seen through the curved zone, for foveation (foveation.gd): a
 // compute shader's body, not a Godot shader's; foveation.gd puts the header (the version, EYES,
-// TABLE, GRAVITY, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc where it
+// TABLE, GRAVITY, FLOOR_IN_ZONE, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc where it
 // says.
 //
 // Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация».
@@ -13,7 +13,11 @@
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
 // The texture (neither): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for TAIL and the depth test against the meshes.
+// (the sky's FOV_SKY), for TAIL and the depth test against the meshes. A tile of 8 x 8 texels with
+// a ray that may meet the floor in the curved zone (geo_floor_plane) or whose way out the rows don't
+// hold (geo_xt_good) is left to a second pass, FLOOR_IN_ZONE, dispatched by the tiles' count: with
+// that search and those integrals in one program with the rest every texel would pay for their
+// registers (lens.gdshaderinc).
 // The tail of the zone's bodies' images (zone_tail.gdshaderinc), per texel instead of per pixel, in
 // a sequence of passes after the texture and after ZoneSections' IMAGES pass, which works out where each
 // body's tail can be seen (its sectors round the eye's axis and its strips and band off it:
@@ -66,6 +70,11 @@ layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray ou
 // the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel)
 layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
+// The tiles the first pass left to the second: its dispatch (their count, 1, 1), then each x | y << 12 | eye << 24
+layout(set = 0, binding = 7, std430) buffer CutTiles {
+	uint groups[4];
+	uint tiles[];
+} cut;
 
 #define g_prof fovp.prof
 #define g_prof2 fovp.prof2
@@ -755,8 +764,15 @@ void main() {
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec4 s_a[64];
 shared float s_edge[64];
+shared uint s_cut;
 void main() {
+#ifdef FLOOR_IN_ZONE
+	uint tile = cut.tiles[gl_WorkGroupID.x];
+	uvec3 id = uvec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile >> 24);
+#else
 	uvec3 id = gl_GlobalInvocationID;
+	if (gl_LocalInvocationIndex == 0u) s_cut = 0u;
+#endif
 	uint v = id.z;
 	vec2 p;
 	float rho, s, k;
@@ -765,26 +781,48 @@ void main() {
 	vec4 a = vec4(0.0);
 	float edge = -1.0;
 	LensSeen sn;
+	vec2 clip = p / fovp.pic.xy * 2.0 - 1.0;
+	vec3 d, tr, w = vec3(0.0);
+	vec4 e = eyes[6u * v], D;
+	vec3 eye = eyes[6u * v + 4u].xyz;
+	float ca, sa, b, gap, sigma;
+	bool lensed = false, hard = false;
 	if (used) {
 		// the ray as floor.gdshaderinc's quad has it at that point of the picture
-		vec2 clip = p / fovp.pic.xy * 2.0 - 1.0;
-		vec3 d = normalize((fovp.ray[v] * vec4(clip, 1.0, 0.0)).xyz);
-		vec4 e = eyes[6u * v];
-		vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-		// the ray's way out of the zone as geo_exit finds it, its way across from the eye's rows
-		vec3 eye = eyes[6u * v + 4u].xyz;
-		float ca, sa, b, gap, sigma;
-		vec3 tr;
-		bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
-		vec3 w = vec3(0.0);
+		d = normalize((fovp.ray[v] * vec4(clip, 1.0, 0.0)).xyz);
+		D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
+		// its way out of the zone, the way across from the eye's rows
+		lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
 		if (lensed) {
 			float ale = abs(e.x);
 			bool outward = ca >= 0.0;
 			int xk;
 			float x = geo_xt_place(ale, b, gap, sigma, eyes[6u * v + 5u].xy, xk);
 			int xrow = 2 * int(v) + (outward ? 0 : 1);
-			w = geo_xt_way(imageLoad(xt_img, ivec2(xk, xrow)), imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, eye, b, sigma, gap, outward);
+			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
+			hard = xa.w < 0.5;
+			w = geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, b, sigma, outward);
+#ifdef FLOOR_IN_ZONE
+			if (hard) w = geo_exit_way(ale, eye, b, sigma, gap, outward);
+#else
+			float dc, phi;
+			vec2 path;
+			hard = hard || geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path) != 0;
+#endif
 		}
+	}
+#ifndef FLOOR_IN_ZONE
+	barrier();
+	if (hard) atomicOr(s_cut, 1u);
+	barrier();
+	if (s_cut != 0u) {
+		if (gl_LocalInvocationIndex == 0u) {
+			cut.tiles[atomicAdd(cut.groups[0], 1u)] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
+		}
+		used = false;
+	}
+#endif
+	if (used) {
 		// a ray that misses the zone: two texels' turn, as the quad filters between neighbouring
 		// texels (lens_near); one through it looks for the bodies anyway
 		bool bodies = lensed;

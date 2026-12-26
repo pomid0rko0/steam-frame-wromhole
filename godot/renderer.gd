@@ -7,12 +7,13 @@ extends Node3D
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
 
-# the floor's shaders: plain, coloured by gravity (both gravity views), each in a material of its own:
-# a ShaderMaterial keeps only the uniforms its shader has, so one material switched between them
-# would lose the gravity table
-const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader")]
+# the floor's shaders: plain, coloured by gravity (both gravity views), then the same with the floor
+# in the curved zone too (_floor_material), each in a material of its own: a ShaderMaterial keeps
+# only the uniforms its shader has, so one material switched between them would lose the gravity table
+const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader"),
+		preload("res://shaders/floor_in_zone.gdshader"), preload("res://shaders/floor_gravity_in_zone.gdshader")]
 # under foveation the quad only samples its texture (either gravity view's: it works both out)
-const FLOOR_SAMPLE_SHADER := preload("res://shaders/floor_sample.gdshader")
+const FLOOR_SAMPLE_SHADERS := [preload("res://shaders/floor_sample.gdshader"), preload("res://shaders/floor_sample_in_zone.gdshader")]
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
 const ZONE_BALL_SHADER := preload("res://shaders/zone_ball.gdshader")
@@ -88,8 +89,9 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
-var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own foveation
-var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
+var floor_mat: ShaderMaterial   # the one drawn (_floor_material) without our own foveation
+var floor_sample_mats: Array[ShaderMaterial] = []   # FLOOR_SAMPLE_SHADERS' materials
+var floor_sample_mat: ShaderMaterial   # the one drawn with it
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
@@ -135,17 +137,13 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 
 
 func _setup_materials() -> void:
-	for sh in FLOOR_SHADERS:
+	for sh in FLOOR_SHADERS + FLOOR_SAMPLE_SHADERS:
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		m.render_priority = FLOOR_PRIORITY
 		m.set_shader_parameter("view_far", Main.FAR)
-		floor_mats.append(m)
-	floor_mat = floor_mats[0]
-	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
-	floor_sample_mat.set_shader_parameter("view_far", Main.FAR)
-	floor_sample_mat.render_priority = FLOOR_PRIORITY
-	foveation.sample_mat = floor_sample_mat
+		(floor_mats if sh in FLOOR_SHADERS else floor_sample_mats).append(m)
+	foveation.sample_mats = floor_sample_mats
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -304,13 +302,21 @@ func _zone_commands() -> void:
 		_zone_cmds = true
 
 
-## The floor's quad's material: foveation's while it is on (it samples its texture),
-## else the gravity view's per-pixel floor (the warm frames: the gravity floor's, to compile it).
+## The floor's quad's material: foveation's while it is on (it samples its texture), else the gravity
+## view's per-pixel floor, each for a floor in the curved zone or out of it. The warm frames take
+## every one in turn, to compile it.
 func _floor_material() -> void:
-	floor_quad.material_override = floor_mats[1] if _warm > 0 else (floor_sample_mat if foveation.enabled else floor_mat)
+	var in_zone := int(space.floor_in_zone())
+	floor_mat = floor_mats[2 * in_zone + mini(gravity_view, 1)]
+	floor_sample_mat = floor_sample_mats[in_zone]
+	if _warm > 0:
+		floor_quad.material_override = (floor_mats + floor_sample_mats)[_warm - 1]
+	else:
+		floor_quad.material_override = floor_sample_mat if foveation.enabled else floor_mat
 
 
-var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
+# frames left drawing the gravity views, the beams and the tail (_process)
+var _warm := FLOOR_SHADERS.size() + FLOOR_SAMPLE_SHADERS.size()
 var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
 # the tail's strips drawn (zone_tail.gdshader), else one band; the speed check compares (bench.gd)
 var tail_strips := true:
@@ -359,8 +365,10 @@ func _profile() -> void:
 	else:
 		_grav_tex.update(img)
 	var g := Vector2(space.grav_a, space.grav_k)
-	floor_mats[1].set_shader_parameter("g_grav", g)
-	floor_mats[1].set_shader_parameter("g_gravtab", _grav_tex)
+	for m in floor_mats:
+		if m.shader in [FLOOR_SHADERS[1], FLOOR_SHADERS[3]]:
+			m.set_shader_parameter("g_grav", g)
+			m.set_shader_parameter("g_gravtab", _grav_tex)
 	for m in materials():
 		_space_params(m)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
@@ -376,6 +384,7 @@ func _profile() -> void:
 ## result for the latest shape.
 func space_changed() -> void:
 	_profile()
+	_floor_material()
 	_lens_statics()
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
@@ -756,7 +765,6 @@ func _tangent_pair(C: Vector4) -> Array:
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).
 func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
-	floor_mat = floor_mats[mini(gravity_view, 1)]
 	_floor_material()
 	foveation.gravity = gravity_view > 0
 	_arrows_shown(gravity_view == 2 and _lines_task < 0)

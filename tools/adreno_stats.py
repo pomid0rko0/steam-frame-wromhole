@@ -6,8 +6,8 @@ import sys
 
 PATHS = json.loads((Path(__file__).resolve().parents[1] / 'godot/tests/floor_paths.json').read_text())
 # Foveation._build compiles these last, after Godot's own compute shaders.
-FOVEATION = ("the eyes", "the way out's table", "the floor", "the floor by gravity", "the tail's view of the bodies",
-             "the tail's tiles", "the tail's quads", "the tail: balls", "the tail: cubes",
+FOVEATION = ("the eyes", "the way out's table", "the floor", "the floor by gravity",
+             "the floor's tiles left", "the floor's tiles left, by gravity", "the tail's view of the bodies", "the tail's tiles", "the tail's quads", "the tail: balls", "the tail: cubes",
              "the tail: balls on cylinder", "the tail: cubes on cylinder")
 FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')

@@ -24,7 +24,7 @@ Every built-in sin and cos goes through the headset driver's range reduction
     zone_path_node); points along shot rays within the body's l, every image up to the last
     Renderer.ZONE_IMAGES draws: the direction within PATH_DIRECTION, the length as above, the
     direction the light comes in at the point (the lighting's) within PATH_ARRIVE;
-  a ray's way out of the curved zone (geo_exit, each pixel's): rays from eyes in the flat universes
+  a ray's way out of the curved zone (geo_exit_way, each pixel's): rays from eyes in the flat universes
     and in the zone, half near the tangent and a quarter with b next to r_min on either side, against
     ref/geo.py's leave (the sweeps by quadrature; itself checked against DOP853 on some of them):
     whether it enters the zone, the universe it leaves into, where (the exit point's direction from
@@ -170,21 +170,11 @@ void main() {
 		float el; vec3 en; vec4 ex, ey, ez;
 		geo_eye(iv, vec3(0.0), el, en, ex, ey, ez);
 		outp[O] = vec4(el, en); outp[O + 1] = ex; outp[O + 2] = ey; outp[O + 3] = ez;
-	} else if (mode == 5) {     // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
+	} else if (mode == 5 || mode == 10) {   // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as floor.gdshaderinc
-		// works them out, the floor along the line out as lens.gdshaderinc finds it
-		float al = abs(a.x);
-		vec3 pos, dir;
-		float sheet, way;
-		bool hit = geo_exit(a.x, vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al)), a.yzw, c, pos, dir, sheet, way);
-		float ft = dir.z < 0.0 ? (-g_lift - pos.z) / dir.z : -1.0;
-		outp[O] = vec4(hit ? 1.0 : 0.0, sheet, way, ft < 0.0 ? -1.0 : way + ft);
-		outp[O + 1] = vec4(pos, 0.0);
-		outp[O + 2] = vec4(dir, 0.0);
-		outp[O + 3] = vec4(pos.xy + max(ft, 0.0) * dir.xy, 0.0, 0.0);
-	} else if (mode == 10) {    // as 5, the way across by the eye's table (geo_xt): its texels k and k + 1
-		// worked out here as foveation's table pass works them out; and 1 in the floor's point's .w if
-		// the ray took the table's line, not geo_exit_way
+		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
+		// by the eye's table (geo_xt), its texels k and k + 1 worked out here as foveation's table pass
+		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way
 		float al = abs(a.x);
 		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
 		float ca, sa, b, gap, sigma;
@@ -193,13 +183,18 @@ void main() {
 		float sheet = a.x < 0.0 ? -1.0 : 1.0, way = 0.0, took = 0.0;
 		vec3 pos = eye.x * a.yzw, dir = ca * a.yzw + sa * t;
 		if (hit) {
-			vec2 xr = geo_xt_range(al, eye);
 			bool outw = ca >= 0.0;
-			int k;
-			float x = geo_xt_place(al, b, gap, sigma, xr, k);
-			vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
-			took = ta.w;
-			vec3 w = geo_xt_way(ta, tc, x, al, eye, b, sigma, gap, outw);
+			vec3 w;
+			if (mode == 5) {
+				w = geo_exit_way(al, eye, b, sigma, gap, outw);
+			} else {
+				vec2 xr = geo_xt_range(al, eye);
+				int k;
+				float x = geo_xt_place(al, b, gap, sigma, xr, k);
+				vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
+				took = ta.w;
+				w = took > 0.5 ? geo_xt_way(ta, tc, x, al, b, sigma, outw) : geo_exit_way(al, eye, b, sigma, gap, outw);
+			}
 			if (w.z > 0.5) sheet = -sheet;
 			geo_exit_at(a.yzw, t, b, w.x, pos, dir);
 			way = w.y;
@@ -1079,7 +1074,7 @@ def exit_checks(name, S, gpu, rng, table=False):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
     refdiff = reference_vs_dop853(S, rows[:300])
-    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit)'
+    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
     fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '

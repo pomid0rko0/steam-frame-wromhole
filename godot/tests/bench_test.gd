@@ -9,6 +9,8 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 
+const LIFT := 4.6               # m: the throat's height before the check
+
 var main: Main
 var frames := 0
 var pose_before: Array
@@ -52,6 +54,7 @@ func _process(_d: float) -> bool:
 		for r in main.menu.rows:
 			has_row = has_row or r.key == "bench"
 		check("the menu has the speed check's row", has_row)
+		main.set_lift(LIFT)
 		main.place(Vector3(9.0, 1.0, 0.0), Vector3(-1.0, 0.2, 0.0))
 		pose_before = main.get_pose()
 		# a ball let go in the throat, as the demo's drop does: the check takes it away while it runs
@@ -83,9 +86,9 @@ func _process(_d: float) -> bool:
 			if miss > 1e-3:
 				check("at the place being timed", false, "%s: %.4f m off" % [b._name(place[0]), miss])
 				started = false
-			var cyl: float = place[3] if place.size() > 3 else b.saved_length
-			if not is_equal_approx(2.0 * main.space.Lc, cyl):
-				check("the place's throat", false, "%.2f m, not %.2f" % [2.0 * main.space.Lc, cyl])
+			if not is_equal_approx(2.0 * main.space.Lc, b._length_of(place)) or main.space.lift != b._lift_of(place):
+				check("the place's throat", false, "%.2f m, not %.2f, the centre at %.2f m, not %.2f"
+						% [2.0 * main.space.Lc, b._length_of(place), main.space.lift, b._lift_of(place)])
 				started = false
 			var v := b.variants[b.plan[b.step].y]
 			var count := main.toys.world.balls.size() + main.toys.world.cubes.size()
@@ -129,7 +132,8 @@ func _process(_d: float) -> bool:
 					and p[2][2].is_equal_approx(pose_before[2][2]), "l %.3f" % p[0])
 			check("no cube before the eyes after it, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 			check("no bodies in the throat after it", not b.throat and not b.throat_fixed)
-			check("the throat's length back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH), "%.2f m" % (2.0 * main.space.Lc))
+			check("the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT,
+					main.throat_text())
 			check("the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
 			check("the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
 			var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
