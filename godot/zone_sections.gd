@@ -17,7 +17,8 @@ const BODY_ROWS := 4 * Renderer.BODY_SLOTS
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
 # and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
-# cube's passes, "cube", "paths", "sizes", "ribbons", "lists"): what each costs (frame_rate.gd, bench.gd)
+# cube's passes, "cube", "paths", "sizes", "ribbons", "lists", Foveation.TAIL_PASSES): what each costs
+# (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -510,7 +511,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# the tail, per texel of foveation's texture while it is on (Renderer draws it per pixel while off)
 	if foveation and tail_on and foveation.level > 0:
 		foveation.render_tail(_cull, _bodies, counts, views, tail_strips)
-		_rd.capture_timestamp(TS_PASS + "tail")
 	_rd.capture_timestamp(TS_END)
 
 

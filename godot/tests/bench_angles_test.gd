@@ -40,6 +40,8 @@ func _cases(a: BenchAngles) -> void:
 	var switches := true
 	var positions := true
 	var examples: Array[Dictionary] = []
+	var crowded := 0
+	var clear := true
 	for p: Dictionary in plan:
 		var was := main.renderer.tail_shown
 		a._place(main, p)
@@ -51,7 +53,7 @@ func _cases(a: BenchAngles) -> void:
 		var forward := Vector4(-cos(yaw) * cos(pitch), 0.0, sin(yaw) * cos(pitch), sin(pitch))
 		poses = poses and absf(hp[0] - p.l) < 1e-4 and v.distance_to(forward) < 1e-4
 		var b := a.bodies
-		valid = valid and b.balls.size() == p.balls and b.cubes.size() == int(p.cube != 0.0)
+		valid = valid and Vector2i(b.balls.size(), b.cubes.size()) == BenchAngles.counts(p)
 		for cube: Array in b.cubes:
 			var c := main.space.point_of(cube[0])
 			if p.group == "axial":
@@ -71,6 +73,13 @@ func _cases(a: BenchAngles) -> void:
 			var normal := main.space.normal4(c[0], c[1])
 			valid = valid and cube[1].is_normalized() and cube[2].is_normalized()
 			valid = valid and absf(cube[1].dot(cube[2])) < 1e-5 and absf(cube[1].dot(normal)) < 1e-5 and absf(cube[2].dot(normal)) < 1e-5
+		if p.group == "crowd":
+			crowded += 1
+			U.check("the crowd fills the pool", BenchAngles.counts(p) == Vector2i(BallWorld.MAX_BALLS + 2, BallWorld.MAX_CUBES)
+					and main.renderer.capacity_error(b.balls.size() + b.cubes.size()) == "")
+			clear = clear and _clear(b, main.space.embed(hp[0], hp[1]))
+			if crowded == 1:
+				examples.append(p)
 		if p.group in ["yaw", "gaze"]:
 			var key := Vector2(p.balls, p.cube)
 			if not first.has(key):
@@ -83,9 +92,33 @@ func _cases(a: BenchAngles) -> void:
 	U.check("view angles independent of resting pose", poses)
 	U.check("counts and orthonormal cube axes", valid)
 	U.check("cube placement along the axis and around the head", positions)
+	U.check("crowd scenes in both orders", crowded == 2 * BenchAngles.CROWD * BenchAngles.CROWD_LENGTHS.size() * BenchAngles.CROWD_SPREADS.size())
+	U.check("the crowd's toys clear of each other and of the head", clear)
+	var group := BenchAngles.new()
+	U.check("a group by its name", group.select_cases("crowd") and 2 * group.plan.size() == 2 * crowded
+			and group.plan.all(func(q: Dictionary) -> bool: return plan[q.id].seed == q.seed))
 	U.check("preparing new bodies leaves the current frame's tail alone", switches)
 	# Exercise the state changes through real frames, with short segments.
 	a.plan = examples
+
+
+## No toy in another or round the head, all of them centred in the zone.
+func _clear(b: Dictionary, eye: Vector4) -> bool:
+	var seen_at := []
+	for k: String in ["balls", "cubes"]:
+		for r: Array in b[k]:
+			var size: float = r[-1].w
+			seen_at.append([r[0], size * (sqrt(3.0) if k == "cubes" else 1.0), is_equal_approx(size, Hands.RADIUS)])
+	for i in seen_at.size():
+		var o: Array = seen_at[i]
+		if o[2]:
+			continue
+		if o[0].distance_to(eye) <= o[1] or absf(main.space.point_of(o[0])[0]) >= main.space.L:
+			return false
+		for j in i:
+			if o[0].distance_to(seen_at[j][0]) <= o[1] + seen_at[j][1]:
+				return false
+	return true
 
 
 func _process(_delta: float) -> bool:
@@ -108,7 +141,7 @@ func _process(_delta: float) -> bool:
 	elif frames > 3 and b.running and b.angles.sampling:
 		var p := b.angles.plan[b.angles.step]
 		seen += 1
-		U.check("bodies in the zone", main.renderer.zone_count == Vector2i(p.balls, int(p.cube != 0.0)))
+		U.check("bodies in the zone", BenchAngles.drawn(main, p))
 		U.check("tail selected", main.renderer.tail_shown == p.tail)
 		U.check("synthetic gaze", main.foveation._gaze.is_equal_approx(b.angles.direction))
 	elif frames > 3 and not b.running:

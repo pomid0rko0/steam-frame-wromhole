@@ -2,9 +2,9 @@
 // Renderer.ZONE_IMAGES images of each body are meshes, body.gdshaderinc). Plain GLSL after
 // geo.gdshaderinc and zone.gdshaderinc (ref/test_gpu.py takes it too). docs/geometry.md, «Хвост».
 //
-// With TAIL_CYLINDER the eye and the whole bounding ball are inside the cylinder (foveation's
-// TAIL_TILES checks both). Along a passing ray l is monotone, and beyond either end |w| >= Lc:
-// no approach, no way in on a fillet or in a flat sheet. The search on the cylinder is shared.
+// With TAIL_CYLINDER the whole bounding ball is along the cylinder (foveation's TAIL_VIEW checks), the
+// eye anywhere. Along a passing ray l is monotone, and beyond either end |w| >= Lc: no approach, no way
+// in on a fillet or in a flat sheet. The search on the cylinder is shared.
 //
 // On a crossing ray l is monotone. Use y (metres travelled in l from the eye)
 // to order intersections, and the optical path length for depth against other
@@ -20,14 +20,13 @@
 const float TAIL_PSI_MIN = float(ZONE_IMAGES - 1) * GEO_PI;
 const float TAIL_PI2 = 6.28318530717959;
 const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)
+const int TAIL_ROUNDS = 6;        // steps into a cube on the cylinder (tail_box_enter: three as a rule)
 const int TAIL_STEPS = 12;        // Newton's rounds into a body
 const int TAIL_HALVE = 12;        // steps back to the way in (Newton's, or halving), a step past it
-const float TAIL_TOL = 2e-6;      // m: a point this near a body's surface is on it (on the far fillet:)
-const float TAIL_TOL_FILLET = 1e-5;
+const float TAIL_TOL = 1e-5;      // m: a point this near a body's surface is on it (the sweep's table's own error)
 const float TAIL_EPS = 1.2e-7;    // float32's unit in the last place over the number (2^-23)
 const float TAIL_REACH = 1.02;    // a ball's bounding ball over its radius (tail_body)
 const int TAIL_OVER = 4;          // looks into a step that may have gone over a cube (tail_enter)
-const float TAIL_AHEAD = 2e-5;    // rad: a ball's Newton starts this far before its parabola's root (tail_ball_enter)
 
 struct TailRay {
 	float el;        // the eye's l
@@ -106,9 +105,7 @@ bool tail_ray(float el, vec3 eye, vec3 en, vec4 D, float psi_min, bool far, out 
 	z.at1 = vec2(0.0);
 	z.at2 = vec2(0.0);
 	if (!in_ || Lc <= 0.0 || sigma >= g_prof2.y || (outward && le >= Lc)) return false;
-#ifndef TAIL_CYLINDER
 	if (le > Lc) z.at0 = geo_between(b, sigma, Lc, z.gap_c, le, gap, false);
-#endif
 	z.at1 = z.at0 + (z.y1 - z.y0) * z.cyl;
 	if (!far) {
 		z.at2 = z.at1;
@@ -147,44 +144,33 @@ void tail_point(TailRay z, float y, float ang, float dpsi, out vec4 P, out vec4 
 	dP = vec4(dd.x * z.dl * n + r * dpsi * nt, dd.y * z.dl);
 }
 
-// The y-range where the ray, at the body's angle, is within its bounding ball: the profile point
-// (r(l), w(l)) within q of (A, Cw) (A the centre's distance from the axis in the ray's plane, q^2
-// the reach's square less the centre's distance from that plane's square). On the cylinder (out
-// .xy) l within sqrt(q^2 - (rho0 - A)^2) of Cw; on the far fillet (.zw) the arc of radius R round
-// (rho0 + R, its side's Lc) within q of it: theta within acos of the cosine rule of the angle to it.
-// An empty range has its start past its end.
-vec4 tail_slab(TailRay z, float A, float Cw, float q2) {
-	vec4 out_ = vec4(1.0, 0.0, 1.0, 0.0);
-	float rho0 = g_prof.x, R = g_prof.y, Lc = g_prof.z;
-	float c2 = q2 - (rho0 - A) * (rho0 - A);
-	if (c2 > 0.0) {
-		float hw = sqrt(c2);
-		float ya = (Cw - hw - z.el) * z.dl, yb = (Cw + hw - z.el) * z.dl;
-		out_.xy = vec2(max(min(ya, yb), z.y0), min(max(ya, yb), z.y1));
-	}
 #ifndef TAIL_CYLINDER
+// The y-range on the far fillet where the ray, at the body's angle, is within its bounding ball: the
+// profile point (r(l), w(l)) within q of (A, Cw) (A the centre's distance from the axis in the ray's
+// plane, q^2 the reach's square less the centre's distance from that plane's square), so the arc of
+// radius R round (rho0 + R, its side's Lc) within q of it: theta within acos of the cosine rule of the
+// angle to it. An empty range has its start past its end.
+vec2 tail_slab(TailRay z, float A, float Cw, float q2) {
+	float rho0 = g_prof.x, R = g_prof.y, Lc = g_prof.z;
 	float sf = z.dl;                    // the far fillet's side
 	float dx = A - (rho0 + R), dw = Cw - sf * Lc;
 	float d = sqrt(dx * dx + dw * dw);
 	float c0 = (R * R + d * d - q2) / max(2.0 * R * d, GEO_TINY20);
-	if (c0 < 1.0) {
-		float lo = 0.0, hi = 0.5 * GEO_PI;
-		if (c0 > -1.0) {
-			float thd = geo_atan2(sf * dw, -dx), al = geo_acos(c0);
-			lo = 1e9;
-			hi = -1e9;
-			for (int k = -1; k <= 1; k++) {
-				float a1 = max(thd - al + TAIL_PI2 * float(k), 0.0), a2 = min(thd + al + TAIL_PI2 * float(k), 0.5 * GEO_PI);
-				if (a1 <= a2) {
-					lo = min(lo, a1);
-					hi = max(hi, a2);
-				}
+	if (c0 >= 1.0) return vec2(1.0, 0.0);
+	float lo = 0.0, hi = 0.5 * GEO_PI;
+	if (c0 > -1.0) {
+		float thd = geo_atan2(sf * dw, -dx), al = geo_acos(c0);
+		lo = 1e9;
+		hi = -1e9;
+		for (int k = -1; k <= 1; k++) {
+			float a1 = max(thd - al + TAIL_PI2 * float(k), 0.0), a2 = min(thd + al + TAIL_PI2 * float(k), 0.5 * GEO_PI);
+			if (a1 <= a2) {
+				lo = min(lo, a1);
+				hi = max(hi, a2);
 			}
 		}
-		if (lo <= hi) out_.zw = vec2(z.y1 + R * lo, z.y1 + R * hi);
 	}
-#endif
-	return out_;
+	return lo <= hi ? vec2(z.y1 + R * lo, z.y1 + R * hi) : vec2(1.0, 0.0);
 }
 
 // how far the point P (rate dP along y) is out of the body: per part (a ball's one, a cube's four
@@ -205,20 +191,12 @@ void tail_parts(TailBody q, vec4 P, vec4 dP, out vec4 g, out vec4 dg, out vec4 b
 	}
 }
 
-// how far the ray's point at x along copy n is out of the body (> 0 out, its parts' most), and the
-// Newton step that takes each part it is out of to its way in, the furthest (a part it leaves: -1).
-// Along the copy by x: on the cylinder its angle off psi_c (there l = lc + lam x, the point a closed
-// form: x keeps its digits however fast the ray winds), on the far fillet y (the angle base + the
-// fillet's sweep, base: at1's psi less 2 pi n).
-vec4 tail_out(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float x, float tol, out vec4 box) {
+// how far the ray's point at y on the far fillet is out of the body (> 0 out, its parts' most), and
+// the Newton step that takes each part it is out of to its way in, the furthest (a part it leaves: -1).
+// Its angle there is base + the fillet's sweep (base: at1's psi less copy n's 2 pi n).
+vec4 tail_out(TailRay z, TailBody q, float base, float x, float tol, out vec4 box) {
 	vec4 P, dP;
-	if (fillet) {
-		tail_point(z, x, base + tail_fillet(z, x).x, tail_rate(z, x).x, P, dP);
-	} else {
-		vec2 sc = geo_sincos(psi_c + x);
-		P = vec4(g_prof.x * (sc.y * z.en + sc.x * z.t), lc + lam * x);
-		dP = vec4(g_prof.x * (sc.y * z.t - sc.x * z.en), lam);
-	}
+	tail_point(z, x, base + tail_fillet(z, x).x, tail_rate(z, x).x, P, dP);
 	vec4 g, dg;
 	tail_parts(q, P, dP, g, dg, box);
 	// The first of equally close faces supplies the rate for the step back.
@@ -240,19 +218,6 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 	u = xa;
 	vec4 ma = box_a / size;
 	vec4 d = box_b / size - ma;
-#ifdef TAIL_CYLINDER
-	// Test all four slabs at once in the cylinder compute shader. Keep the scalar
-	// loop in the general version shared with the fragment shader: changing its
-	// control flow affects the derivatives at cube edges.
-	// A stationary coordinate either rejects the step outright or imposes no constraint.
-	bvec4 still = lessThan(abs(d), vec4(1e-12));
-	if (any(greaterThan(mix(vec4(0.0), abs(ma), still), vec4(1.0)))) return false;
-	d = mix(d, vec4(1.0), still);
-	vec4 a = (-1.0 - ma) / d, b = (1.0 - ma) / d;
-	vec4 l = mix(min(a, b), vec4(0.0), still), h = mix(max(a, b), vec4(1.0), still);
-	float lo = max(max(l.x, l.y), max(max(l.z, l.w), 0.0));
-	float hi = min(min(h.x, h.y), min(min(h.z, h.w), 1.0));
-#else
 	float lo = 0.0, hi = 1.0;
 	for (int k = 0; k < 4; k++) {
 		if (abs(d[k]) < 1e-12) {
@@ -263,14 +228,13 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 		lo = max(lo, min(t1, t2));
 		hi = min(hi, max(t1, t2));
 	}
-#endif
 	if (lo > hi) return false;
 	u = mix(xa, xb, 0.5 * (lo + hi));
 	return true;
 }
 
-// From xa (where the ray is out of the body, its angle within dmax of the copy's) to xb: where it
-// goes in (true), by Newton's steps on each part it is out of, the furthest taken; false if it
+// From xa (on the far fillet, where the ray is out of the body, its angle within the bounding ball's
+// of the copy's) to xb: where it goes in (true), by Newton's steps on each part it is out of, the furthest taken; false if it
 // leaves a part (or never reaches one) before it is in all. A part's step from outside never passes
 // its own way in where the part bends away from the ray, so a step that lands within TAIL_TOL of
 // the body going in (a ball's always) lands where the ray goes in. But a cube's slab can bend toward
@@ -283,20 +247,17 @@ bool tail_over(vec4 box_a, vec4 box_b, float size, float xa, float xb, out float
 // and a point in the cube found there is the first in. Done within TAIL_TOL of the body (on its
 // surface, going in), or where a step moves the point by less: on the fillet the sweep's table (its
 // filter's weights in 256ths) leaves the point that much uncertain.
-bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float psi_c, float base, float xa, float xs, float xb, out float x) {
-	x = xs;
-	float near = fillet ? TAIL_TOL_FILLET : TAIL_TOL;
-	float tol = q.cube ? near : 2.0 * near * q.size;
+bool tail_enter(TailRay z, TailBody q, float base, float xa, float xb, out float x) {
+	x = xa;
+	float tol = q.cube ? TAIL_TOL : 2.0 * TAIL_TOL * q.size;
 	float xo = xa;          // the last point out of the body (the window's start is)
 	bool in_ = false;
 	vec4 o = vec4(0.0), box, prev_box = vec4(0.0);
 	for (int i = 0; i < TAIL_STEPS; i++) {
-		o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
+		o = tail_out(z, q, base, x, tol, box);
 		if (o.x <= tol) {
-			// in at the window's start: it went in before (the meshes' images, or a copy before);
-			// in where the steps start ahead of it: on it going in, or float32 put the start past
-			// the way in (then looked for back from the window's start)
-			if (i == 0 && x <= xo) return false;
+			// in at the window's start: it went in before (on the cylinder)
+			if (i == 0) return false;
 			if (o.x >= -tol && o.w <= 0.0) return true;
 			in_ = true;
 			break;
@@ -308,7 +269,7 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 			vec4 ba = prev_box, bc = box, bu;
 			for (int r = 0; r < TAIL_OVER && !in_; r++) {
 				if (!tail_over(ba, bc, q.size, a, c, u)) break;
-				o = tail_out(z, q, fillet, lc, lam, psi_c, base, u, tol, bu);
+				o = tail_out(z, q, base, u, tol, bu);
 				if (o.x <= tol) {
 					x = u;
 					xo = a;
@@ -335,17 +296,13 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 		// a step float32 can't take at x is done too: so asked, not as xn == x, which a compiler
 		// may take for o.y == 0 (deep in the tail, a fillet's y is tens of metres: its last digit
 		// some micrometres)
-		bool done = o.y <= TAIL_EPS * abs(x) || o.y * o.z < near;
+		bool done = o.y <= TAIL_EPS * abs(x) || o.y * o.z < TAIL_TOL;
 		x = xn;
 		if (done) return true;
 	}
 	if (!in_) return false;
-	// Keep the cube's distance and rate from the last test only in the short
-	// cylinder path. Else avoid carrying them through the Newton loop.
-#ifdef TAIL_CYLINDER
-	if (!q.cube)
-#endif
-		o = tail_out(z, q, fillet, lc, lam, psi_c, base, x, tol, box);
+	// Worked out again rather than carried through the Newton loop.
+	o = tail_out(z, q, base, x, tol, box);
 	for (int i = 0; i < TAIL_HALVE; i++) {
 		if (o.x >= -tol && o.x <= tol && o.w <= 0.0) break;
 		float m = 0.5 * (xo + x);
@@ -354,7 +311,7 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 			if (xn > xo && xn < x) m = xn;
 		}
 		if (m == xo || m == x) break;
-		o = tail_out(z, q, fillet, lc, lam, psi_c, base, m, tol, box);
+		o = tail_out(z, q, base, m, tol, box);
 		if (o.x <= tol) {
 			x = m;
 		} else {
@@ -365,57 +322,187 @@ bool tail_enter(TailRay z, TailBody q, bool fillet, float lc, float lam, float p
 	return true;
 }
 
-// Where to look for a ball's way in along copy n's line on the cylinder, l = lc + lam x at x off
-// psi_c, within the window [xa, xb]: there |P - C|^2 - s^2 is g(x) = k (1 - cos x) + (d + lam x)^2 -
-// e (d = lc - Cw; e and k as tail_meet has them, worked out again: kept, they would hold registers
-// all through the search, tools/adreno_stats.sh), and 1 - cos x >= x^2 / 2 - x^4 / 24 >= (1 - X^2
-// / 12) x^2 / 2 for |x| <= X, so g is no less than that parabola: where it has no root in the
-// window, the ray misses (false); else xs is its first root a hair before (TAIL_AHEAD), a point
-// before the way in from which tail_enter's steps land on it in a step or two, or xa where the
-// parabola can't tell (the window may start in the ball, or is wider than the bound holds).
-bool tail_ball_start(TailRay z, TailBody q, float lc, float lam, float xa, float xb, out float xs) {
-	xs = xa;
-	float X = max(abs(xa), abs(xb));
-	float ae = dot(q.C.xyz, z.en), at = dot(q.C.xyz, z.t), h = dot(q.C.xyz, cross(z.en, z.t));
-	float A = sqrt(ae * ae + at * at);
-	float e = q.size * q.size - h * h - (A - g_prof.x) * (A - g_prof.x);
-	float c = g_prof.x * A * (1.0 - X * X / 12.0) + lam * lam;
-	if (X > 1.0 || c <= 0.0) return true;
-	float d = lc - q.C.w;
-	float bq = d * lam, cq = d * d - e;
-	float disc = bq * bq - c * cq;
-	if (disc < 0.0) return false;
-	// the roots without cancelling digits: r1 r2 = cq / c
-	float m = -(bq + (bq < 0.0 ? -1.0 : 1.0) * sqrt(disc));
-	float ra = m / c, rb = abs(m) > GEO_TINY20 ? cq / m : ra;
-	float r1 = min(ra, rb), r2 = max(ra, rb);
-	if (r2 < xa || r1 > xb) return false;
-	xs = max(r1 - TAIL_AHEAD * (1.0 + abs(r1)), xa);
-	return true;
-}
+#endif
 
 // where copy n passes the body's angle psi_c on the cylinder (y)
 float tail_copy_y(TailRay z, float psi_c, float n) {
 	return z.y0 + (TAIL_PI2 * n + (psi_c - z.at0.x)) / z.cyl.x;
 }
 
-// copy n on the cylinder (sl: the slab's y on it): true if the ray goes into the body there at a turn
-// psi_min or more, and where (y, the angle, psi)
-bool tail_copy(TailRay z, TailBody q, float n, float psi_c, float dmax, vec2 sl, float lam, float psi_min, out vec3 at) {
+// ---- the cylinder, unrolled
+// There a ray's half-surface is flat: at x off the angle psi_c of the body's centre, copy n's line is
+// l = Cw + d + lam x, d = D0 + 2 pi lam n. The copies' lines are parallel and the body's section by the
+// half-surface one connected shape, so the d of the lines that meet it are one interval: the first copy
+// past the interval's near end is the first one met, however many the ray passes, and none is tried in vain.
+
+// a cube's four slabs over the section: slab i's coordinate at (x, l - Cw) is p cos x + q sin x + c + e (l - Cw)
+struct TailBox {
+	vec4 p;
+	vec4 q;
+	vec4 c;
+	vec4 e;
+	float size;
+	bool deep;       // the normal's slab can cut the cylinder too (a cube of the throat's own size)
+};
+
+TailBox tail_box(TailBody q, vec3 u, vec3 w) {
+	TailBox s;
+	for (int i = 0; i < 4; i++) {
+		vec3 ax = q.E[i].xyz;
+		s.p[i] = g_prof.x * dot(u, ax);
+		s.q[i] = g_prof.x * dot(w, ax);
+		s.c[i] = -dot(q.C.xyz, ax);
+		s.e[i] = q.E[i].w;
+	}
+	s.size = q.size;
+	s.deep = 2.0 * q.size > g_prof.x;
+	return s;
+}
+
+// One of three pairs of slabs' bound on sg d (tail_box_near): the greatest of best and theirs, with the
+// corner's x. Slab a of a pair at x: a.x + a.y x + a.z d.
+void tail_pairs(vec3 al, vec3 be, vec3 e, vec3 al2, vec3 be2, vec3 e2, float size, float sg, inout vec2 best) {
+	vec3 r = sg * (be2 * e - be * e2);
+	vec3 g = be2 * al - be * al2;
+	vec3 sr = mix(vec3(1.0), vec3(-1.0), lessThan(r, vec3(0.0)));
+	vec3 lo = -(size * (abs(be) + abs(be2)) + sr * g) / max(abs(r), vec3(GEO_TINY20));
+	// the corner is on both slabs' faces: from the one the line crosses more steeply
+	bvec3 first = greaterThan(abs(be), abs(be2));
+	vec3 face = mix(sr * mix(vec3(1.0), vec3(-1.0), lessThan(be, vec3(0.0))),
+			-sr * mix(vec3(1.0), vec3(-1.0), lessThan(be2, vec3(0.0))), first);
+	vec3 slope = mix(be2, be, first);
+	vec3 x = (size * face - mix(al2, al, first) - sg * lo * mix(e2, e, first)) / slope;
+	if (lo.x > best.x) best = vec2(lo.x, x.x);
+	if (lo.y > best.x) best = vec2(lo.y, x.y);
+	if (lo.z > best.x) best = vec2(lo.z, x.z);
+}
+
+// The least sg d of the lines l = d + lam x that meet the box. Two slabs at a time bound it (the line and
+// the box apart along the axis across both), and the greatest of the bounds is a corner's. The slabs bend a
+// little along x: taken straight at the centre, then once more at the corner that gives, where they are right.
+float tail_box_near(TailBox s, float lam, float sg) {
+	vec2 best = vec2(-1e9, 0.0);
+	for (int i = 0; i < 2; i++) {
+		vec2 sc = geo_sincos(best.y);
+		vec4 be = s.q * sc.y - s.p * sc.x;
+		vec4 al = s.p * sc.y + s.q * sc.x + s.c - be * best.y;
+		be += s.e * lam;
+		best.x = -1e9;
+		vec2 b = best;
+		tail_pairs(al.xyz, be.xyz, s.e.xyz, al.yzx, be.yzx, s.e.yzx, s.size, sg, b);
+		if (s.deep) tail_pairs(al.xyz, be.xyz, s.e.xyz, al.www, be.www, s.e.www, s.size, sg, b);
+		best = vec2(b.x, clamp(b.y, -1.5, 1.5));
+	}
+	return best.x;
+}
+
+// Where the line goes into the box, from x on, where it is still out of it. Each round takes every slab as a
+// parabola there: the way to each face the line is before or, already past it, back to it, and moves by the
+// farthest, so it neither passes the way in nor stops short of it. A slab the line has left ends the
+// search, unless it left it only past the way in, or bends back to it.
+bool tail_box_enter(TailBox s, float d, float lam, float xb, inout float x) {
+	for (int i = 0; i < TAIL_ROUNDS; i++) {
+		vec2 sc = geo_sincos(x);
+		vec4 v = s.p * sc.y + s.q * sc.x;
+		vec4 f = v + s.c + s.e * (d + lam * x);
+		vec4 f1 = s.q * sc.y - s.p * sc.x + s.e * lam;
+		bvec4 past = greaterThan(abs(f), vec4(s.size));
+		if (i == 0 && !any(past)) return false;
+		// the face it comes in by: the one it is out past, or behind it
+		vec4 sg = mix(mix(vec4(-1.0), vec4(1.0), lessThan(f1, vec4(0.0))), mix(vec4(1.0), vec4(-1.0), lessThan(f, vec4(0.0))), past);
+		vec4 g = sg * f - s.size, g1 = sg * f1;
+		vec4 disc = g1 * g1 + 2.0 * g * sg * v;
+		vec4 root = sqrt(max(disc, vec4(0.0)));
+		bvec4 left = greaterThanEqual(mix(vec4(-1.0), g1, past), vec4(0.0));
+		bvec4 none = lessThan(disc, vec4(0.0));
+		vec4 ahead = 2.0 * g / max(root - g1, vec4(GEO_TINY20));
+		ahead = mix(ahead, mix(vec4(-1e9), vec4(1e9), past), none);
+		vec4 first = mix(ahead, vec4(-1e9), left);
+		float go = max(max(first.x, first.y), max(first.z, first.w));
+		if (any(left)) {
+			// how long ago it left those, at most as long as the way back to the way in
+			vec4 back = mix(vec4(1e9), mix(-2.0 * g / max(g1 + root, vec4(GEO_TINY20)), vec4(-1e9), none), left);
+			if (go > min(min(back.x, back.y), min(back.z, back.w)) + 1e-6) {
+				vec4 again = mix(vec4(-1e9), mix(vec4(1e9), ahead, greaterThan(root, g1)), left);
+				go = max(go, max(max(again.x, again.y), max(again.z, again.w)));
+			}
+		}
+		x += go;
+		if (!(x <= xb)) return false;
+		if (abs(go) < 1e-6) return true;
+	}
+	return false;
+}
+
+// Where the line goes into a ball, k (1 - cos x) + (d + lam x)^2 = e, by its parabola at the centre, then at
+// where that gives, twice: false where it passes by.
+bool tail_ball_enter(float k, float e, float d, float lam, out float x) {
+	x = 0.0;
+	float disc = 0.0;
+	for (int i = 0; i < 3; i++) {
+		vec2 h = geo_sincos(0.5 * x);
+		float v = d + lam * x;
+		float f = 2.0 * k * h.x * h.x + v * v - e;
+		float f1 = 2.0 * (k * h.x * h.y + lam * v), f2 = k * (1.0 - 2.0 * h.x * h.x) + 2.0 * lam * lam;
+		disc = f1 * f1 - 2.0 * f * f2;
+		float root = sqrt(max(disc, 0.0));
+		x += f1 < 0.0 ? 2.0 * f / (root - f1) : -(f1 + root) / f2;
+	}
+	return disc >= 0.0;
+}
+
+// The first way into the body on the cylinder at a turn psi_min or more, among copies n_lo to n_hi: (y, the
+// angle, psi). ae, at: the centre along en and t, A their length, psi_c their angle; dmax the angle the
+// bounding ball spans from it.
+bool tail_cylinder(TailRay z, TailBody q, float ae, float at, float A, float psi_c, float dmax, float psi_min, float n_lo, float n_hi, out vec3 hit) {
+	hit = vec3(0.0);
+	float lam = z.dl / z.cyl.x;       // dl / dpsi
+	float sg = lam < 0.0 ? -1.0 : 1.0;
+	float step = TAIL_PI2 * abs(lam);
+	float D0 = sg * (tail_l(z, tail_copy_y(z, psi_c, 0.0)) - q.C.w);
+	float h = dot(q.C.xyz, cross(z.en, z.t));
+	float s = q.cube ? q.reach : q.size;
+	float k = 2.0 * g_prof.x * A, e = s * s - h * h - (A - g_prof.x) * (A - g_prof.x);
+	if (e <= 0.0) return false;
+	// the ball (a cube's bounding one) within k c x^2 + (l - Cw)^2 <= e, a hair wider than itself: an
+	// ellipse, met by lines of |d| <= ds
+	float kc = k * max(0.5 - dmax * dmax / 24.0, 0.08);
+	float ds = sqrt(e * (1.0 + lam * lam / kc));
+	float n0 = max(ceil((max(psi_min, z.at0.x) - psi_c - dmax) / TAIL_PI2), n_lo);
+	float n1 = min(floor((z.at1.x - psi_c + dmax) / TAIL_PI2), n_hi);
+	n1 = min(n1, floor((ds - D0) / step + 1e-3));
+	if (!(n0 <= n1)) return false;
+	TailBox box;
+	if (q.cube) {
+		box = tail_box(q, (ae * z.en + at * z.t) / max(A, GEO_TINY20), (ae * z.t - at * z.en) / max(A, GEO_TINY20));
+		ds = -tail_box_near(box, lam, sg);
+	}
+	n0 = max(n0, ceil((-ds - D0) / step - 1e-3));
+	for (int c = 0; c < TAIL_COPIES; c++) {
+		float n = n0 + float(c);
+		if (n > n1) return false;
 #ifdef COUNT_COPIES
-	count_copy(n);
+		count_copy(n);
 #endif
-	at = vec3(0.0);
-	float yc = tail_copy_y(z, psi_c, n);
-	// the window in the angle off psi_c: dmax, and the slab's and the cylinder's ends
-	float xa = max(-dmax, (max(sl.x, z.y0) - yc) * z.cyl.x), xb = min(dmax, (min(sl.y, z.y1) - yc) * z.cyl.x);
-	if (!(xa <= xb)) return false;
-	float lc = tail_l(z, yc);
-	float xs = xa, x;
-	if (!q.cube && !tail_ball_start(z, q, lc, lam, xa, xb, xs)) return false;
-	if (!tail_enter(z, q, false, lc, lam, psi_c, 0.0, xa, xs, xb, x)) return false;
-	at = vec3(yc + x / z.cyl.x, psi_c + x, TAIL_PI2 * n + psi_c + x);
-	return at.z >= psi_min;
+		float yc = tail_copy_y(z, psi_c, n);
+		// the angles off psi_c where the cylinder starts and ends; past dmax the next copy's turn begins
+		float xa = (z.y0 - yc) * z.cyl.x, xb = min((z.y1 - yc) * z.cyl.x, dmax);
+		float d = tail_l(z, yc) - q.C.w, x;
+		bool met;
+		if (q.cube) {
+			// from where the line comes to the bounding ellipse
+			float a = kc + lam * lam, bq = d * lam;
+			x = max(-(bq + sqrt(max(bq * bq - a * (d * d - e), 0.0))) / a, xa);
+			met = tail_box_enter(box, d, lam, xb, x);
+		} else {
+			met = tail_ball_enter(k, e, d, lam, x) && x >= xa;
+		}
+		if (met && x <= xb && TAIL_PI2 * n + psi_c + x >= psi_min) {
+			hit = vec3(yc + x / z.cyl.x, psi_c + x, TAIL_PI2 * n + psi_c + x);
+			return true;
+		}
+	}
+	return false;
 }
 
 // The first way into the body at a turn of psi_min or more, among copies n_lo to n_hi (a strip's
@@ -436,119 +523,25 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 	// the angle the bounding ball spans from the axis: 1 - cos dmax = q^2 / (2 r A), r >= rho0
 	float cd = 1.0 - q2 / max(2.0 * g_prof.x * A, GEO_TINY20);
 	float dmax = cd > -1.0 ? geo_acos(cd) : GEO_PI;
-	vec4 sl = tail_slab(z, A, q.C.w, q2);
-	float nmin = max(ceil((psi_min - psi_c - dmax) / TAIL_PI2), n_lo);
-	// the cylinder: the copies whose window (tail_copy's: the ray goes along l by lambda dmax across
-	// it) reaches into the slab (on the cylinder: a copy past its end at psi_c can go in before), a
-	// run of whole numbers (l moves by 2 pi lambda a copy); a cube's narrowed to its box's l across
-	// the window (its slabs across l there), but only where the run is longer
-	// than TAIL_COPIES tries one by one (it spans (hi - lo) / |2 pi lambda| + 1 at most): off the
-	// limit it is a copy or two, and a copy the ray misses costs less than the narrowing; a ball's to
-	// those whose line meets its section of the cylinder
-	if (sl.x <= sl.y && z.cyl.x > 0.0) {
-		float lam = z.dl / z.cyl.x;       // dl / dpsi
-		float s2 = TAIL_PI2 * lam;
-		float D0 = tail_l(z, tail_copy_y(z, psi_c, 0.0)) - q.C.w;
-		float lo = tail_l(z, sl.x) - q.C.w, hi = tail_l(z, sl.y) - q.C.w;
-		if (lo > hi) { float s = lo; lo = hi; hi = s; }
-		lo -= abs(lam) * dmax;
-		hi += abs(lam) * dmax;
-		if (q.cube && hi - lo > float(TAIL_COPIES - 1) * abs(s2)) {
-			// its box's l on the cylinder across the window: slab i's at angle psi_c + x is within
-			// (+-s - m_i) / e_i, m_i = E_i . (rho0 n(x), Cw) - E_i . C a sinusoid in x, whose least and
-			// greatest over |x| <= dmax are its ends' or, where its crest is within, P +- R (P, Q its
-			// parts along and across C's way, R = |(P, Q)|; cos dmax = cd): l is within each slab's
-			// widest over the window, so within the narrowest of those, however the slabs bind
-			float sd = sqrt(max(1.0 - cd * cd, 0.0));
-			vec3 u = (ae * z.en + at * z.t) / max(A, GEO_TINY20), w = (ae * z.t - at * z.en) / max(A, GEO_TINY20);
-			float clo = -1e9, chi = 1e9;
-			for (int i = 0; i < 4; i++) {
-				float P = g_prof.x * dot(u, q.E[i].xyz), Q = g_prof.x * dot(w, q.E[i].xyz), c = -dot(q.C.xyz, q.E[i].xyz);
-				float R = sqrt(P * P + Q * Q), e = q.E[i].w;
-				float mhi = c + (P >= R * cd ? R : P * cd + abs(Q) * sd) + 1e-5;
-				float mlo = c + (-P >= R * cd ? -R : P * cd - abs(Q) * sd) - 1e-5;
-				if (abs(e) > 1e-6) {
-					clo = max(clo, e > 0.0 ? -(mhi + q.size) / e : (mlo - q.size) / -e);
-					chi = min(chi, e > 0.0 ? (q.size - mlo) / e : (mhi + q.size) / -e);
-				} else if (mlo > q.size || mhi < -q.size) {
-					clo = 1e9;
-				}
-			}
-			lo = max(lo, clo - abs(lam) * dmax);
-			hi = min(hi, chi + abs(lam) * dmax);
-		}
-		if (!q.cube) {
-			// a ball's copies the ray goes into, exactly: copy n's line in the window, l = Cw + d + lam
-			// x (d its l at psi_c off the centre's), is in the ball's section of the cylinder where
-			// rho0^2 + |C|^2 - s^2 - k cos x + (d + lam x)^2 <= 0 (k = 2 rho0 A), which it meets where
-			// |d| <= the most of sqrt(k cos x + e - k) + |lam x| over x (e = s^2 - h^2 - (A - rho0)^2,
-			// h: C off the ray's plane), at cos x = 1 - delta; a hair wider than float32 works it out
-			float h = dot(Cx.xyz, cross(z.en, z.t));
-			float e = q.size * q.size - h * h - (A - g_prof.x) * (A - g_prof.x);
-			float k = 2.0 * g_prof.x * A, l2 = lam * lam;
-			float B = 2.0 * k * k + 4.0 * l2 * k;
-			float del = 8.0 * l2 * max(e, 0.0) / max(B + sqrt(max(B * B - 16.0 * k * k * l2 * max(e, 0.0), 0.0)), GEO_TINY20);
-			float ds = e > 0.0 ? (sqrt(max(e - k * del, 0.0)) + 2.0 * abs(lam) * geo_asin(sqrt(0.5 * del))) * 1.001 + 1e-6 : -1.0;
-			lo = max(lo, -ds);
-			hi = min(hi, ds);
-		}
-		float n0 = max(ceil((z.at0.x - psi_c - dmax) / TAIL_PI2), nmin);
-		float n1 = min(floor((z.at1.x - psi_c + dmax) / TAIL_PI2), n_hi);
-		if (abs(s2) > GEO_TINY20) {
-			// a hair wider than float32 works out where copy n passes psi_c (tail_copy: from y, l to
-			// some 120 m)
-			float na = (lo - D0) / s2, nb = (hi - D0) / s2;
-			float tol = 1e-3 + 1e-6 * (abs(z.el) + z.y1 + abs(q.C.w) + 1.0) / abs(s2);
-			n0 = max(n0, ceil(min(na, nb) - tol));
-			n1 = min(n1, floor(max(na, nb) + tol));
-		} else if (D0 < lo || D0 > hi) {
-			n1 = n0 - 1.0;
-		}
-		if (lo > hi) n1 = n0 - 1.0;
-		// the first copy the ray goes into: each of a short run, else TAIL_COPIES spread over it
-		// (a ball's run is exact: its first ones, then its last) and halving back from the first
-		// of them it goes into
-		vec3 at;
-		bool met = false;
-		float span = n1 - n0;
-		float prev = n0 - 1.0;
-		for (int c = 0; c < TAIL_COPIES; c++) {
-			float n = span < float(TAIL_COPIES) || (!q.cube && c < TAIL_COPIES - 1) ? n0 + float(c) : n0 + floor(span * float(c) / float(TAIL_COPIES - 1) + 0.5);
-			if (n > n1) break;
-			if (tail_copy(z, q, n, psi_c, dmax, sl.xy, lam, psi_min, at)) {
-				met = true;
-				for (int k = 0; k < 16; k++) {
-					if (n - prev <= 1.0) break;
-					float mid = floor(0.5 * (prev + n));
-					vec3 am;
-					if (tail_copy(z, q, mid, psi_c, dmax, sl.xy, lam, psi_min, am)) {
-						n = mid;
-						at = am;
-					} else {
-						prev = mid;
-					}
-				}
-				break;
-			}
-			prev = n;
-		}
-		if (met) {
-			y = at.x;
-			ang = at.y;
-			psi = at.z;
-			return true;
-		}
+	vec3 hit;
+	if (z.cyl.x > 0.0 && tail_cylinder(z, q, ae, at, A, psi_c, dmax, psi_min, n_lo, n_hi, hit)) {
+		y = hit.x;
+		ang = hit.y;
+		psi = hit.z;
+		return true;
 	}
 #ifdef TAIL_CYLINDER
 	return false;
 #else
+	vec2 sl = tail_slab(z, A, q.C.w, q2);
+	float nmin = max(ceil((psi_min - psi_c - dmax) / TAIL_PI2), n_lo);
 	// the far fillet: the copies psi there reaches, each window's start by Newton on the sweep
 	// (growing and concave: from below it never passes the root)
-	if (sl.z <= sl.w) {
-		float ps0 = z.at1.x + tail_fillet(z, sl.z).x, ps1 = z.at1.x + tail_fillet(z, sl.w).x;
+	if (sl.x <= sl.y) {
+		float ps0 = z.at1.x + tail_fillet(z, sl.x).x, ps1 = z.at1.x + tail_fillet(z, sl.y).x;
 		float n0 = max(ceil((ps0 - psi_c - dmax) / TAIL_PI2), nmin);
 		float n1 = min(floor((ps1 - psi_c + dmax) / TAIL_PI2), n_hi);
-		float ya = sl.z;
+		float ya = sl.x;
 		for (int c = 0; c < TAIL_COPIES; c++) {
 			float n = n0 + float(c);
 			if (n > n1) break;
@@ -556,9 +549,9 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 			for (int i = 0; i < 6; i++) {
 				float h = base + tail_fillet(z, ya).x - (psi_c - dmax);
 				if (h >= -1e-6) break;
-				ya = min(ya - h / tail_rate(z, ya).x, sl.w);
+				ya = min(ya - h / tail_rate(z, ya).x, sl.y);
 			}
-			if (tail_enter(z, q, true, 0.0, 0.0, psi_c, base, ya, ya, sl.w, y)) {
+			if (tail_enter(z, q, base, ya, sl.y, y)) {
 				ang = base + tail_fillet(z, y).x;
 				psi = TAIL_PI2 * n + ang;
 				if (psi >= psi_min) {
@@ -608,6 +601,20 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 #endif
 }
 
+// The length of the ray's way from the eye to y (stretch on)
+float tail_len(TailRay z, float y, int on) {
+#ifndef TAIL_CYLINDER
+	if (on == 1) return z.at1.y + tail_fillet(z, y).y;
+	if (on == 2) {
+		vec3 pos, dir;
+		geo_exit_at(z.en, z.t, z.b, z.at2.x, pos, dir);
+		float rr = y - z.y2 + g_prof2.x, pd = dot(pos, dir);
+		return z.at2.y - pd + sqrt(max(pd * pd - dot(pos, pos) + rr * rr, 0.0));
+	}
+#endif
+	return z.at0.y + (y - z.y0) * z.cyl.y;
+}
+
 // The point the ray meets at y (stretch on, angle ang): the point (R^4), the light's way in there
 // (R^4, unit) and the length of its way from the eye
 void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive, out float len) {
@@ -616,7 +623,7 @@ void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive
 	P = vec4(g_prof.x * (sc.y * z.en + sc.x * z.t), tail_l(z, y));
 	vec4 dP = vec4(g_prof.x * z.cyl.x * (sc.y * z.t - sc.x * z.en), z.dl);
 	arrive = dP / max(length(dP), GEO_TINY20);
-	len = y * z.cyl.y;
+	len = z.at0.y + (y - z.y0) * z.cyl.y;
 #else
 	if (on == 2) {
 		vec3 pos, dir;
