@@ -1,5 +1,5 @@
 """Whether the documents hold together: every relative link and anchor in Markdown leads somewhere,
-and so does every document and section a comment names, as in docs/geometry.md, «Хвост».
+and so does every document and section a comment names, as in docs/geometry.md, «Пол».
    python3 tools/check_docs.py [tree]     (default: the tree this file is in)
 A line per broken one and exit status 1. Addresses outside the repository are not visited.
 
