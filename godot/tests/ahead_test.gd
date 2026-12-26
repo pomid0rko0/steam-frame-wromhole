@@ -27,7 +27,7 @@ func _process(_delta: float) -> bool:
 	return true
 
 
-## One frame as Main runs it. Returns the toys as drawn, and whether the frame itself had to step them.
+## One frame as Main runs it. Returns the toys as drawn.
 func _frame(delta: float, live: bool) -> Array:
 	main.live = live
 	main.started_us = Time.get_ticks_usec()
@@ -73,10 +73,14 @@ func _uneven() -> void:
 	var worst := 0.0
 	var jumps := 0.0
 	var before: float = main.toys.drop_in
+	var inside := []         # frames that had to step the toys before they were drawn
 	for i in FRAMES:
 		# with a jitter of the clock and single late frames nobody foresaw
 		var delta := (2.0 if i % 37 == 0 else 1.0) * _pace(i) + rng.randf_range(-5e-4, 5e-4)
+		var ready: float = main.toys.drop_in
 		_frame(delta, true)
+		if main.toys.drop_in != ready:
+			inside.append(i)
 		asked += delta
 		worst = maxf(worst, absf(1e6 - main.toys.drop_in - asked))
 		jumps = maxf(jumps, absf(before - main.toys.drop_in - delta))
@@ -85,6 +89,8 @@ func _uneven() -> void:
 		main._drawn()
 	U.check("the toys keep the frames' time", worst < BallWorld.DT, "%.2f ms apart at most" % (1000.0 * worst))
 	U.check("in every single frame too", jumps < BallWorld.DT, "%.2f ms apart at most" % (1000.0 * jumps))
+	U.check("only a late frame steps them itself, the rest find them ready", inside.size() > 0
+			and inside.all(func(i: int) -> bool: return i % 37 == 0), str(inside))
 	main.hold = true
 	_frame(1.0 / HZ, true)
 	main._drawn()
