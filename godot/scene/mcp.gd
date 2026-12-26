@@ -127,7 +127,8 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
-	if main.bench.running or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
+	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
+	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
 		return
 	_store = not control or job.get("step", false)
 	if _store:

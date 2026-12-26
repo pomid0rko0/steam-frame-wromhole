@@ -1,0 +1,52 @@
+extends SceneTree
+## The speed check's scripted play (BenchPlay) has to exercise what a wearer does. Otherwise
+## "no late frames in play" would only describe an empty scene. Both cylinder lengths.
+##   godot --path . --fixed-fps 60 -s res://tests/bench_play_test.gd
+
+const U := preload("res://tests/util.gd")
+var main: Main
+var hmd
+var seen := {}
+
+
+func _initialize() -> void:
+	hmd = U.headset(1, 10.0, Vector2i(320, 352))
+	main = load("res://main.tscn").instantiate()
+	main.xr_name = "FakeHMD"
+	root.add_child(main)
+
+
+func _process(_delta: float) -> bool:
+	var b := main.bench
+	if main.warm <= Main.WARM_FOVEATION.size():
+		return false
+	if b.tour.is_empty():
+		b.laps = 1
+		b.play = BenchPlay.new(main)
+		b.start()
+		return false
+	if b.phase == "tour" and b.counting:
+		var at := "%.0f m " % (2.0 * main.space.Lc)
+		for e: Dictionary in main.toys.world.events:
+			seen[at + str(e.get("reason", e))] = seen.get(at + str(e.get("reason", e)), 0) + 1
+		if absf(main.viewer.l) < main.space.Lc:
+			seen[at + "in the cylinder"] = true
+			if main.renderer.zone_count.x > 2 and main.renderer.zone_count.y > 0:
+				seen[at + "toys in the zone"] = true
+		if main.viewer.l < -main.space.Lc:
+			seen[at + "world B side"] = true
+		if main.renderer.gravity_view == 2:
+			seen[at + "field lines"] = true
+		if main.hold:
+			seen["held"] = true
+	if b.running:
+		return false
+	print(JSON.stringify(seen, "  "))
+	for length in ["8 m ", "80 m "]:
+		for what in ["demo_throw", "demo_drop", "throw", "catch", "in the cylinder", "toys in the zone", "world B side",
+				"field lines", "capacity"]:
+			U.check(length + what, seen.has(length + what))
+	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
+			and main.controls_from == Controls.devices and not main.hold and not b.running)
+	U.finish(self, hmd, [])
+	return true

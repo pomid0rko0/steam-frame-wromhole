@@ -102,6 +102,9 @@ var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
 var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
+var laps := 0                    # of the tour without the comparison, at the menu's cylinder and at LONG
+var play: BenchPlay              # those laps are the ordinary game with scripted input
+var lines := []                  # its frames, printed only at the end: a line a frame is not ordinary
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
 # the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
@@ -253,6 +256,24 @@ func _make_tour() -> Array[Step]:
 	return t
 
 
+## Laps without the comparison: each at the length of the menu and at LONG, back to the start first.
+func _make_laps() -> Array[Step]:
+	var out: Array[Step] = []
+	for lap in laps:
+		for length: float in [saved_length, LONG]:
+			var one: Array[Step] = []
+			if play:
+				for d in play.steps():
+					var st := _st(START, START, 0.0, 0.0, 0.0, d.secs, d.what, one.is_empty())
+					st.play = d
+					one.append(st)
+			else:
+				one = _make_tour()
+			one[0].length = length
+			out.append_array(one)
+	return out
+
+
 ## A place of PLACES: the throat its length (its own, or the one before the check), then the viewer.
 func _put_place(place: Array) -> void:
 	var cyl: float = place[3] if place.size() > 3 else saved_length
@@ -292,6 +313,8 @@ func _l(where: Variant) -> float:
 
 ## The l of a place on the axis (PLACES' top): as far from the mouth on its side as from the video's.
 func _axis_l(p: float) -> float:
+	if play:
+		return p
 	return 0.0 if p == 0.0 else signf(p) * maxf(absf(p) + main.space.L - MOUTH, 0.0)
 
 
@@ -336,6 +359,10 @@ func start_if_asked() -> void:
 			push_error("Expected comma-separated step numbers from the forward pass of --angles.")
 			get_tree().quit(1)
 			return
+	elif mode.begins_with("--tour=") or mode.begins_with("--play="):
+		laps = maxi(1, mode.get_slice("=", 1).to_int())
+		if mode.begins_with("--play="):
+			play = BenchPlay.new(main)
 	quit_after = true
 	print("bench: asked for by %s: the app quits after it" % ProjectSettings.globalize_path(ASKED))
 	start()
@@ -367,6 +394,13 @@ func start() -> void:
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
 		return
+	verdict = ""
+	if laps:
+		tour = _make_laps()
+		print("bench: start, %d laps of %s" % [laps, "the ordinary game" if play else "the tour"])
+		_show("замер: %s, глаза закрыты" % ("игра" if play else "облёт"))
+		_rate(TOUR_RATE, "recorder")
+		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
 		var back := order.duplicate()
@@ -378,7 +412,6 @@ func start() -> void:
 	zone_results.clear()
 	_zone_counts.clear()
 	tour = _make_tour()
-	verdict = ""
 	for i in PLACES.size():
 		var r := []
 		var pr := []
@@ -434,8 +467,11 @@ func _enter(p: String) -> void:
 		steam = SteamFrames.new()
 		steam.start(main.rate.xr)
 	elif p == "tour":
-		throat_fixed = true
-		throat = true
+		if play:
+			play.start()
+		else:
+			throat_fixed = true
+			throat = true
 		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
 				% [main.rate.rate, report.requested, main.foveation.level, tour.size()])
 		tour_t = 0.0
@@ -735,13 +771,17 @@ func frame_timing(display_time: int, period: int, expected_hz: float, submitted:
 	var line := "tf %.3f %.2f %.0f %.0f %.0f %s" % [tour_t, _l(pose[0]), pose[1], pose[2], pose[3],
 			str(span) if span > 0 else "?"]
 	if submitted:
-		submitted.report = log_draw.bind(line, window)
+		submitted.report = log_draw.bind(line, window, lines if play else null)
 	else:
-		log_draw(null, line, window)
+		log_draw(null, line, window, lines if play else null)
 
 
-static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.SampleWindow) -> void:
-	print(line, " ", s.text() if s else "draw=?")
+static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.SampleWindow, later: Variant = null) -> void:
+	line += " " + (s.text() if s else "draw=?")
+	if later == null:
+		print(line)
+	else:
+		later.append(line)
 	if window:
 		window.complete(s.gpu_ms if s and s.rd >= 0 else -1.0)
 
@@ -752,8 +792,13 @@ func _tour_step(i: int) -> void:
 	near = tour[i].near
 	report.start_step(tour[i].recover)
 	counting = not tour[i].recover
+	if tour[i].length > 0.0 and not is_equal_approx(2.0 * main.space.Lc, tour[i].length):
+		main.set_length(tour[i].length)
+		print("tour: ", main.length_text())
 	if tour[i].recover:
-		_put_place(PLACES[0])     # recover at the start
+		if play:
+			play.step = {}
+		_put(START, 0.0, 0.0)     # recover at the start
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
@@ -762,6 +807,11 @@ func _tour_step(i: int) -> void:
 
 
 func _tour_pose(s: Step, t: float) -> void:
+	if play:
+		play.step = s.play
+		play.t = t
+		pose = play.pose()
+		return
 	var k := clampf(t / s.secs, 0.0, 1.0)
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
@@ -793,7 +843,10 @@ func _tour(delta: float) -> void:
 	print("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
-	elif steam.finish() or main.rate.trace.pending():
+		return
+	if play:
+		play.stop()
+	if steam.finish() or main.rate.trace.pending():
 		counting = false
 		phase = "presentations"
 		phase_t = 0.0
@@ -844,6 +897,9 @@ func _tour_summary() -> String:
 
 
 func _toured() -> void:
+	for line: String in lines:
+		print(line)
+	lines.clear()
 	var observed := steam.summary(false)
 	if steam.reason == "":
 		for n in steam.steps:
@@ -1015,5 +1071,7 @@ class Step:
 	var roll: float
 	var secs: float
 	var recover: bool
+	var length := 0.0               # the cylinder from here on, m (0: as it is)
+	var play := {}                  # BenchPlay.steps
 	var what: String
 	var near := false               # the cube before the eyes
