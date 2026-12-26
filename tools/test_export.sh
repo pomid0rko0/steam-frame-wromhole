@@ -166,7 +166,7 @@ cat > bin/steam <<'EOF'
 #!/usr/bin/env bash
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
-[ -z "${BENCH:-}" ] || echo "bench: $BENCH" >> "$LOG"
+[ -z "${BENCH:-}" ] || printf 'bench: start\nbench: %s\n' "$BENCH" >> "$LOG"
 EOF
 printf '#!/usr/bin/env bash\necho vrcmd >> "$CALLS"\n' > device/vrcmd
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
