@@ -332,9 +332,10 @@ func _behind(level: int) -> void:
 
 
 ## 4: from just inside the zone's edge, looking out and nearly along it, at a hand's ball before the
-## middle of a big body that touches the zone while the ball is clear of it.
+## middle of a big body that touches the zone while the ball is clear of it. On the video's throat:
+## where all were taken for the zone's (issue #252), they were in order.
 func _in_front(level: int) -> void:
-	main.set_length(UNEVEN)
+	main.set_length(Main.LENGTH)
 	main.renderer.show_scene(false)
 	var sp := main.space
 	for side in [1.0, -1.0]:
