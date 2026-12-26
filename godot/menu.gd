@@ -550,7 +550,7 @@ func choose_scale(v: float) -> void:
 func _slid() -> void:
 	var cfg := _load()
 	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
-	cfg.save(SETTINGS)
+	_write(cfg)
 	print("menu: throat ", main.length_text())
 
 
