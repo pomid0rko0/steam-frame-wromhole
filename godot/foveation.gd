@@ -20,7 +20,7 @@ const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
-const ZONE_AXES := 2 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before its dispatch
+const ZONE_AXES := Renderer.BODY_SLOTS * (2 * 16 + 4)  # ZoneTiles' bytes before its dispatch
 
 
 var level := 0                      # 0: off, else LEVELS' index + 1
@@ -100,10 +100,11 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 	_mutex.unlock()
 
 
-## The bodies in the zone: rows as ZoneBodies takes them, (balls, cubes).
-func set_zone(rows: PackedVector4Array, counts: Vector2i) -> void:
+## The bodies in the zone: rows as ZoneBodies takes them, (balls, cubes), and a bit a slot whose first
+## image is drawn as a mesh.
+func set_zone(rows: PackedVector4Array, counts: Vector2i, meshes: int) -> void:
 	var bytes := rows.to_byte_array()
-	bytes.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
+	bytes.append_array(PackedInt32Array([counts.x, counts.y, meshes, 0]).to_byte_array())
 	_mutex.lock()
 	_zone_bytes = bytes
 	_zone_n = counts.x + counts.y
@@ -188,7 +189,7 @@ func _make(n: Vector2i) -> void:
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_cut = _rd.storage_buffer_create(16 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 16 + 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 32 + 2 * 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -224,7 +225,8 @@ func _build() -> void:
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n"}
+			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_bodies_along": "#define ZONE_BODIES\n#define ZONE_CYLINDER\n"}
 	for kind: String in defs:
 		var src := RDShaderSource.new()
 		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") else lens)
@@ -383,6 +385,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	var none := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
+	none.append_array(none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
@@ -414,7 +417,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
 		_rd.compute_list_end()
-		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES)
+		_dispatch("zone_bodies_along", _zone_tiles, ZONE_AXES)
+		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 16)
 	_rd.capture_timestamp(TS_END)
 
 

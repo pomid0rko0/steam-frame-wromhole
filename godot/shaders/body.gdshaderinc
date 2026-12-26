@@ -6,6 +6,11 @@
 //     ordinary camera); a fragment whose line of sight goes through the curved zone's ball is
 //     dropped: that part of the view is the lens's (foveation.gdshaderinc, which draws these bodies
 //     there along the rays that come out of the zone, and the bodies in it: zone_rays.gdshaderinc).
+//   FIRST (first_ball.gdshader, first_cube.gdshader): toys in the curved zone, or reaching into it, by
+//     the image light turns to by less than pi, each vertex along that geodesic: what is held or stands
+//     near, sharp at the full resolution wherever the eye looks. Renderer draws those whose whole such
+//     image is one piece, and the rays (zone_rays.gdshaderinc) their other images. Round the far side
+//     of the eye's axis it closes into a ring with the next one: such a body is the rays' alone.
 //   Else: each vertex along its geodesics (geo_see_image), every image.
 //   TOY: balls (BALL) and cubes (CUBE) of the physics (ball_world.gd), one MultiMesh each. An
 //     instance: its centre C (a point of R^4) and body axes E1, E2 packed in the transform's 12
@@ -106,7 +111,23 @@ void vertex() {
 	vec4 E1 = vec4(MODEL_MATRIX[1].yz, MODEL_MATRIX[2].xy);
 	vec4 E2 = vec4(MODEL_MATRIX[2].z, MODEL_MATRIX[3].xyz);
 	vec4 E3;
+#ifdef FIRST
+	// onto the space along its normal at the centre: a cube's slabs hold along it, a ball's points are
+	// drawn in to stay at its radius
+	float size = INSTANCE_CUSTOM.a;
+	vec4 Nc = geo_normal(C);
+	E3 = -geo_cross4(E1, E2, Nc);
+	vec4 x = size * (VERTEX.x * E1 + VERTEX.y * E2 + VERTEX.z * E3);
+	P = geo_onto(C + x, Nc);
+#ifdef BALL
+	for (int i = 0; i < 2; i++) {
+		float off = dot(P - C, Nc);
+		P = geo_onto(C + x * (sqrt(max(size * size - off * off, 0.0)) / size), Nc);
+	}
+#endif
+#else
 	P = geo_flat_vertex(C, E1, E2, VERTEX, INSTANCE_CUSTOM.a, E3);
+#endif
 #ifdef BALL
 	nrm = P - C;
 #endif
@@ -185,7 +206,12 @@ void vertex() {
 	float sd = length(cross(en, pn));
 	vec3 t = sd > 1e-9 ? (pn - c * en) / sd : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	float len, fell;
-	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), INSTANCE_ID, len, arrive, fell);
+#ifdef FIRST
+	const int image = 0;
+#else
+	int image = INSTANCE_ID;
+#endif
+	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), image, len, arrive, fell);
 	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez)), 1.0);
 #endif
 #endif

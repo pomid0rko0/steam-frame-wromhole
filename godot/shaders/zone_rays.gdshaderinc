@@ -15,7 +15,8 @@
 // A texel is wider than a ray. Far from the gaze it spans several pixels, and a body's far images are
 // rings thinner than that: one ray a texel would break them into dashes that crawl as the head turns.
 // So the search asks what share of the texel's rays meet the body. They lie side by side in the plane
-// (ZoneFoot), and those that meet a body are the ones between its two edges (zone_band).
+// (ZoneFoot), and those that meet a body are the ones between its two edges (zone_band). Which ones, not
+// only how many: two rings side by side in a texel leave nothing of what is behind them.
 
 const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_COPIES = 40;       // copies tried on the cylinder at most (one as a rule: zone_first)
@@ -214,13 +215,14 @@ struct ZoneFoot {
 
 // Where a texel's rays meet a body: the way there from the eye, m (sky: farther than any), the piece,
 // the place on it: metres (0, 2, 4) or x (1, 3), how far to the side of the texel's middle ray, m
-// (zone_across), what share of the rays meet it, and half their spread there, m.
+// (zone_across), which of the rays meet it, a bit each of 32 from the least impact to the greatest, and
+// half their spread there, m.
 struct ZoneHit {
 	float len;
 	int on;
 	float s;
 	float side;
-	float cover;
+	uint rays;
 	float half_;
 };
 
@@ -279,9 +281,11 @@ float zone_in(ZoneBody q, vec3 p, vec3 dp, vec3 e, float side) {
 	return max(max(s.x, s.y), max(s.z, s.w));
 }
 
-// the share of the rays from -half_ to half_ that a band takes
-float zone_share(vec2 band, float half_) {
-	return clamp((min(band.y, half_) - max(band.x, -half_)) / (2.0 * half_), 0.0, 1.0);
+// which of the texel's rays, from -half_ to half_, a band takes
+uint zone_bits(vec2 band, float half_) {
+	vec2 at = clamp(round((band / half_ + 1.0) * 16.0), 0.0, 32.0);
+	uint n = uint(max(at.y - at.x, 0.0));
+	return n >= 32u ? ~0u : ((1u << n) - 1u) << uint(at.x);
 }
 
 // The ray of a band to go by where the middle one is not in it: a little in from its nearer edge
@@ -335,6 +339,24 @@ struct ZoneRow {
 	bool eye;          // the eye is on the cylinder
 };
 
+// The copies of the body centred at c in the plane, as a ray sees them
+ZoneRow zone_row(ZonePath z, vec3 c, float psi_c) {
+	float rho = g_prof.x;
+	ZoneRow r;
+	r.along = vec2(rho * z.cyl.x, z.dl2) / z.cyl.y;
+	r.across = vec2(abs(r.along.y), r.along.y < 0.0 ? r.along.x : -r.along.x);
+	vec2 from = vec2(rho * (psi_c - z.at2.x), c.z - z.l2);
+	r.psi_c = psi_c;
+	r.s0 = dot(from, r.along);
+	r.o0 = dot(from, r.across);
+	r.ds = ZONE_PI2 * rho * r.along.x;
+	r.gap = max(ZONE_PI2 * rho * r.across.x, GEO_TINY20);
+	r.around = 0.0;
+	r.half_ = 0.0;
+	r.eye = false;
+	return r;
+}
+
 // The point at at from the centre, unrolled: in the plane, and along and across the rays there
 void zone_unrolled(ZoneRow r, float l, vec2 at, out vec3 p, out vec3 dp, out vec3 e) {
 	vec2 sc = geo_sincos(r.psi_c + at.x / g_prof.x);
@@ -377,7 +399,7 @@ bool zone_copy(ZonePath z, ZoneBody q, ZoneRow r, float n, float side, inout Zon
 		float step = zone_step(q, p, dp, r.along.x * r.along.x / g_prof.x);
 		if (step == 0.0) {
 			if (i == 0 && cut && r.eye) return false;
-			h = ZoneHit(z.at2.y + s0 + s, 2, (s0 + s) / z.cyl.y, side, zone_share(zone_band(q, p, dp, e) + side, r.half_), r.half_);
+			h = ZoneHit(z.at2.y + s0 + s, 2, (s0 + s) / z.cyl.y, side, zone_bits(zone_band(q, p, dp, e) + side, r.half_), r.half_);
 			return true;
 		}
 		s += step;
@@ -405,22 +427,16 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float psi_c, float dmax, 
 	float rho = g_prof.x;
 	float n0 = max(ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), first), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
 	if (n0 > n1) return false;
-	ZoneRow r;
-	r.along = vec2(rho * z.cyl.x, z.dl2) / z.cyl.y;
-	r.across = vec2(abs(r.along.y), r.along.y < 0.0 ? r.along.x : -r.along.x);
-	vec2 from = vec2(rho * (psi_c - z.at2.x), q.c.z - z.l2);
-	r.psi_c = psi_c;
-	r.s0 = dot(from, r.along);
-	r.o0 = dot(from, r.across);
-	r.ds = ZONE_PI2 * rho * r.along.x;
-	r.gap = max(ZONE_PI2 * rho * r.across.x, GEO_TINY20);
+	ZoneRow r = zone_row(z, q.c, psi_c);
 	r.around = max(rho * dmax, zone_reach(q.cube, q.size));
 	r.half_ = clamp(rho * r.across.x * (f.psi2 + f.rate * abs(q.c.z - z.l2)), 1e-7, 1e4);
 	r.eye = eye;
+	// none behind where the ray starts there
+	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
 	ZoneHit g = h;
 	if (dmax > ZONE_SMALL) {
 		if (!zone_first(z, q, r, vec2(-r.around, r.around), 0.0, n0, n1, false, g) || g.len >= h.len) return false;
-		g.cover = 1.0;
+		g.rays = ~0u;
 		h = g;
 		return true;
 	}
@@ -431,14 +447,23 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float psi_c, float dmax, 
 	if (!zone_first(z, q, r, band, 0.1 * q.size * dmax * dmax, n0, n1, false, g)
 			&& (f.a == 0.0 || !zone_first(z, q, r, band, r.half_, n0, n1, true, g))) return false;
 	if (g.len >= h.len) return false;
-	if (f.a == 0.0) g.cover = 1.0;
+	if (f.a == 0.0) g.rays = ~0u;
 	else if (r.gap < wide + 2.0 * r.half_) {
-		// more than one copy in the texel: the rays that meet any, u from copy 0's near edge
-		vec2 u = vec2(max(-r.half_ - r.o0 - band.x, n0 * r.gap), min(r.half_ - r.o0 - band.x, n1 * r.gap + wide));
-		if (wide < r.gap) u = floor(u / r.gap) * wide + min(u - floor(u / r.gap) * r.gap, vec2(wide));
-		g.cover = clamp((u.y - u.x) / (2.0 * r.half_), 0.0, 1.0);
+		// more than one copy in the texel
+		if (wide >= r.gap) g.rays = zone_bits(vec2(n0 * r.gap, n1 * r.gap + wide) + r.o0 + band.x, r.half_);
+		else if (r.gap > 0.25 * r.half_) {
+			float n = max(n0, ceil((-r.half_ - band.y - r.o0) / r.gap));
+			for (int c = 0; c < 9 && n <= n1; c++, n += 1.0) {
+				if (r.s0 + n * r.ds > 0.0) g.rays |= zone_bits(band + r.o0 + n * r.gap, r.half_);
+			}
+		} else {
+			// too many to tell apart: as large a share, elsewhere for each body
+			uint n = uint(round(32.0 * wide / r.gap)), at = uint(abs(q.c.z) * 100.0) & 31u;
+			uint bits = n >= 32u ? ~0u : (1u << n) - 1u;
+			g.rays = (bits << at) | (at == 0u ? 0u : bits >> (32u - at));
+		}
 	}
-	if (g.cover <= 0.0) return false;
+	if (g.rays == 0u) return false;
 	h = g;
 	return true;
 }
@@ -455,9 +480,15 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 	// the angle the bounding ball spans from the axis: 1 - cos dmax = q^2 / (2 r A), r >= r_min
 	float cd = 1.0 - q2 / max(2.0 * g_prof2.z * A, GEO_TINY20);
 	float dmax = cd > -1.0 ? geo_acos(cd) : GEO_PI;
+#ifdef ZONE_CYLINDER
+	// the bodies wholly along the cylinder (foveation.gdshaderinc's tiles)
+	return z.passes && z.m2 > 0.0 && zone_cylinder(z, q, f, psi_c, dmax, direct ? -1e9 : 1.0, z.first == 2, h);
+#else
 	float R = g_prof.y;
 	for (int k = z.first; k <= 4; k++) {
 		bool eye = k == z.first;
+		// a ray that turned back before the throat turns by less the greater its impact
+		bool turned = k >= 3 && z.first < 2 && !z.passes;
 		if (k == 1 || k == 3) {
 			// the stretch of the leg where the texel's rays come near the bounding ball, in the direction of the way
 			float wider = f.a * ((k == 1 ? z.at2.y : z.at4.y) + reach);
@@ -498,8 +529,8 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 					vec2 sc = geo_sincos(way.x);
 					vec3 e = zone_across(dp, sc);
 					vec2 band = zone_band(q, p, dp, e);
-					float cover = f.a > 0.0 ? zone_share(band, half_) : 1.0;
-					if (cover > 0.0) {
+					uint rays = f.a > 0.0 ? zone_bits(band, half_) : ~0u;
+					if (rays != 0u) {
 						if (!middle && band.x < 0.0 && band.y > 0.0) {
 							middle = true;
 							continue;
@@ -507,7 +538,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 						float side = middle ? 0.0 : zone_beside(band);
 						float on = middle ? 0.0 : zone_in(q, p, dp, e, side);
 						if (way.y + on >= h.len) return false;
-						h = ZoneHit(way.y + on, k, x + go * on / speed, side, cover, half_);
+						h = ZoneHit(way.y + on, k, x + go * on / speed, side, turned ? bitfieldReverse(rays) : rays, half_);
 						return true;
 					}
 					// past the corner it only came near
@@ -542,21 +573,22 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 			if (foot < -reach || foot > far + reach) continue;
 			float half_ = max((behind + max(foot, 0.0)) * f.a, 1e-7), side = 0.0, t0;
 			vec2 band = zone_band(q, p3 + foot * d3, d3, e);
-			float cover = f.a > 0.0 ? zone_share(band, half_) : 1.0;
+			uint rays = f.a > 0.0 ? zone_bits(band, half_) : ~0u;
 			bool met = zone_straight(q, p3, dp, far, eye, t0);
-			if (!met && f.a > 0.0 && cover > 0.0) {
+			if (!met && f.a > 0.0 && rays != 0u) {
 				side = zone_beside(band);
 				t0 = foot + zone_in(q, p3 + foot * d3, d3, e, side);
 				met = t0 > 0.0 && t0 < far;
 			}
-			if (met && cover > 0.0) {
+			if (met && rays != 0u) {
 				if (behind + t0 >= h.len) return false;
-				h = ZoneHit(behind + t0, k, t0, side, cover, half_);
+				h = ZoneHit(behind + t0, k, t0, side, turned ? bitfieldReverse(rays) : rays, half_);
 				return true;
 			}
 		}
 	}
 	return false;
+#endif
 }
 
 // The point of a hit (R^4), the light's way in there and square to it across the texel's rays (R^4,

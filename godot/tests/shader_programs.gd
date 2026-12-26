@@ -88,6 +88,8 @@ func _freeze() -> void:
 	main.menu.visible = false
 	var r := main.renderer
 	RenderingServer.instance_set_visible(r._line_inst, true)
+	for mm in r.first:              # no body in the zone here
+		mm.multimesh.visible_instance_count = 1
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
 			n.visible = true
