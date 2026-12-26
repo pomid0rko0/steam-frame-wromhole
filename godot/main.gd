@@ -136,6 +136,8 @@ func _ready() -> void:
 		add_child(xr_view)
 		host = xr_view
 		_add_window_notice()
+		get_tree().root.size_changed.connect(_draw_window)
+		_draw_window()
 	else:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
@@ -542,6 +544,7 @@ func _on_recentered() -> void:
 
 func _on_session_visible() -> void:
 	print("XR session visible (no input focus: dashboard open?)")
+	_draw_window()
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
@@ -727,6 +730,15 @@ func _update_chart_map() -> void:
 			WormholeSpace.vector_to_chart(1.0, n, f[2])).orthonormalized()
 	var Bt := B.transposed()
 	overlay.transform = Transform3D(Bt, Vector3(prev_head.x, 0.0, prev_head.y) - Bt * fc)
+
+
+## Draw the desktop window's notice for one frame and leave it on screen. Never present the
+## window along with every headset frame. Godot takes and returns its image on the thread that
+## feeds the headset, each time waiting for the desktop's X server and compositor and competing
+## with it for the GPU. On Frame the notice cost about 1 ms of every frame, and a slow answer
+## from the desktop delayed the headset with both processors idle.
+func _draw_window() -> void:
+	RenderingServer.viewport_set_update_mode(get_tree().root.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ONCE)
 
 
 func _add_window_notice() -> void:
