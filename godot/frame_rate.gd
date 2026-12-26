@@ -79,6 +79,7 @@ var note := ""                  # what came of the last choice
 var note_failed := false
 var note_left := 0
 var late_lines := 0             # late frames logged this second (LATE_LINES: none more)
+var gap := 0                    # refreshes missed before this step, to log once it is submitted
 var devfreq := DEVFREQ
 var gpu_clock := ""             # the GPU's devfreq directory, if the kernel shows one
 var clock_mhz := 0              # read once a second: a kernel file each frame is not free
@@ -157,8 +158,6 @@ func _process(delta: float) -> void:
 	if api and api.is_running():
 		stamp = api.get_predicted_display_time()
 		period = api.get_next_frame_time() - stamp
-	# Read before retiring the oldest draw.
-	measured = _read_parts()
 	if meter.last_time and (stamp < meter.last_time or stamp - meter.last_time >= RateMeter.PAUSE_NS or period <= 0):
 		trace.flush()
 	var span := meter.add(stamp, period, reported)
@@ -171,13 +170,31 @@ func _process(delta: float) -> void:
 	if span > 1 and late_lines < LATE_LINES and not bench.running:
 		late_lines += 1
 		trace.highlight()
-		var look: Vector2 = main.look_angles()
-		Journal.line("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
-				% [trace.current.sim, span - 1, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+		gap = span - 1
 	if xr:
 		bench.frame_timing(stamp, period, reported, prev)
 	t += delta
 	now.drawn += 1
+	if requested > 0.0:
+		if absf(meter.rate() - requested) < 0.5:
+			_answer_request()
+		elif not writing:
+			request_age += delta
+			if request_age >= REQUEST_WAIT:
+				_answer_request()
+
+
+## The bookkeeping and the log's text wait until the frame is submitted (Main._drawn). A second's
+## line alone takes the Frame over a millisecond.
+func submitted() -> void:
+	if not is_processing():
+		return
+	if gap > 0 and trace.current:
+		var look: Vector2 = main.look_angles()
+		Journal.line("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
+				% [trace.current.sim, gap, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+	gap = 0
+	measured = _read_parts()
 	if measured:
 		now.parts_n += 1
 		for i in measured.parts.size():
@@ -190,13 +207,6 @@ func _process(delta: float) -> void:
 			now.zone_n += 1
 			for k: String in measured.zone:
 				now.zone[k] = now.zone.get(k, 0.0) + measured.zone[k]
-	if requested > 0.0:
-		if absf(meter.rate() - requested) < 0.5:
-			_answer_request()
-		elif not writing:
-			request_age += delta
-			if request_age >= REQUEST_WAIT:
-				_answer_request()
 	if t >= 1.0:
 		_second()
 		t = 0.0

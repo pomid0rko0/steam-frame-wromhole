@@ -184,6 +184,7 @@ func _ready() -> void:
 	rate.target = target
 	rate.xr = xr as OpenXRInterface
 	add_child(rate)
+	submitted.connect(rate.submitted)
 	bench = Bench.new()
 	bench.main = self
 	menu = Menu.new()
