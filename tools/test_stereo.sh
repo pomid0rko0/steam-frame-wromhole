@@ -119,12 +119,13 @@ for p in $PLACES; do
 	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
 done
 # a check that lets everything through passes every picture above: this one has it judge spoiled ones
-want spoiled && (
-	on_exit
-	t=$SECONDS
-	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/test_curved.py" > "$LOGS/spoiled.cmp" 2>&1 &
-	if wait "$!"; then echo PASS; else echo FAIL; fi >> "$LOGS/spoiled.cmp"
-	echo $((SECONDS - t)) > "$LOGS/spoiled.time" ) &
+if want spoiled; then    # not "want spoiled && (...) &": a shell of its own would wait round this one, and a signal end only that
+	( on_exit
+	  t=$SECONDS
+	  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/test_curved.py" > "$LOGS/spoiled.cmp" 2>&1 &
+	  if wait "$!"; then echo PASS; else echo FAIL; fi >> "$LOGS/spoiled.cmp"
+	  echo $((SECONDS - t)) > "$LOGS/spoiled.time" ) &
+fi
 if want desktop; then
 	render desktop --resolution 960x1080 -s res://tests/desktop_sphere.gd -- "$OUT/dsk"
 	render desktop --resolution 1280x720 -s res://tests/multiview_sphere.gd -- "$OUT/sph"

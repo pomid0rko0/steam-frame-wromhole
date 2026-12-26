@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+SOUND = "PASS a check\nFAILURES: 0"      # the least a sound run says
 RUN = Path(__file__).with_name("run_godot.py").resolve()
 
 
@@ -36,7 +37,7 @@ def client():
     Path(name).write_text(number + "\n" + str(auth))
     while not Path(other).exists():
         time.sleep(0.01)
-    print("FAILURES: 0")
+    print(SOUND)
 
 
 def hang():
@@ -100,13 +101,13 @@ def check():
         server.write_text("#!/usr/bin/env bash\necho started > server\necho 'test error' >&2\nexit 1\n")
         server.chmod(0o755)
         run("headless", ["-c", "import os; assert not {'DISPLAY','XAUTHORITY','WAYLAND_DISPLAY','WAYLAND_SOCKET'}"
-                         ".intersection(os.environ); print('FAILURES: 0')", "--headless"], 0)
+                         ".intersection(os.environ); print('PASS a check\\nFAILURES: 0')", "--headless"], 0)
         assert not (root / "server").exists()
         failed = run("failure", ["-c", "open('client','w').close()", "--", "--headless"], 2)
         assert "Xvfb failed" in failed and "test error" in failed
         assert (root / "server").exists() and not (root / "client").exists()
         server.write_text("#!/usr/bin/env bash\necho noise >&2\nprintf 42\nsleep 0.1\necho\nexec sleep 30\n")
-        log = run("split", ["-c", "import os; assert os.environ['DISPLAY'] == ':42'; print('FAILURES: 0')"], 0)
+        log = run("split", ["-c", "import os; assert os.environ['DISPLAY'] == ':42'; print('PASS a check\\nFAILURES: 0')"], 0)
         assert "noise" not in log
         server.write_text("#!/usr/bin/env bash\necho 42\nwhile [ ! -e ready ]; do sleep 0.01; done\nexit 1\n")
         lost = run("lost", ["-c", "import time; open('ready','w').close(); time.sleep(30)"], 2, limit=5)
@@ -120,7 +121,7 @@ def check():
         # The regular tests keep their verdict on a shutdown hang. OpenXR
         # requires a clean exit even when the script printed FAILURES: 0.
         for n, grace, expected in ((0, 1, 0), (1, 1, 1), (0, 0, 124)):
-            code = f"import time; print('FAILURES: {n}', flush=True); time.sleep(30)"
+            code = f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); time.sleep(30)"
             log = run("exit", ["-c", code, "--headless"], expected, limit=3, grace=grace)
             assert ("verdict stands" in log) == bool(grace)
         # A later failure, split across the first poll, must override
@@ -135,41 +136,48 @@ def check():
         no_runtime = "ERROR: Failed to create XR instance [Error code -2]."
         compute = "ERROR: foveation (eyes): Failed parse:"
         for text, passes, says in (
-                ("PASS something\nFAILURES: 0", True, ""),
+                (SOUND, True, ""),
                 ("", False, "without a verdict"),
-                ("PASS something", False, "without a verdict"),
-                ("the word FAILURES: 0", False, "without a verdict"),
-                ("FAILURES: 2", False, "after FAILURES: 2"),
-                (compute + "\nFAILURES: 0", False, compute),
-                ("FAILURES: 0\n" + compute, False, compute),
-                ("SCRIPT ERROR: x\nFAILURES: 0", False, "SCRIPT ERROR: x"),
-                ("SHADER ERROR: x\nFAILURES: 0", False, "SHADER ERROR: x"),
-                ("half a line ERROR: x\nFAILURES: 0", False, "half a line ERROR: x"),
-                (no_runtime + "\nFAILURES: 0", True, ""),
-                # the exception is that whole line only
-                (no_runtime.replace("-2", "-1") + "\nFAILURES: 0", False, "1 unexpected"),
-                (no_runtime + " x\nFAILURES: 0", False, "1 unexpected"),
+                ("PASS a check", False, "without a verdict"),
+                ("PASS a check\nthe word FAILURES: 0", False, "without a verdict"),
+                ("PASS a check\nFAILURES: 2", False, "after FAILURES: 2"),
+                ("FAILURES: 0", False, "without a check"),
+                ("a PASS elsewhere\nFAILURES: 0", False, "without a check"),
+                (compute + "\n" + SOUND, False, compute),
+                (SOUND + "\n" + compute, False, compute),
+                ("SCRIPT ERROR: x\n" + SOUND, False, "SCRIPT ERROR: x"),
+                ("SHADER ERROR: x\n" + SOUND, False, "SHADER ERROR: x"),
+                ("half a line ERROR: x\n" + SOUND, False, "half a line ERROR: x"),
+                (no_runtime + "\n" + SOUND, True, ""),
+                # the exception is that whole line only, once
+                (no_runtime.replace("-2", "-1") + "\n" + SOUND, False, "1 unexpected"),
+                (no_runtime + " x\n" + SOUND, False, "1 unexpected"),
+                (3 * (no_runtime + "\n") + SOUND, False, "2 unexpected"),
         ):
             log = run("verdict", ["-c", f"print({text!r})", "--headless"], int(not passes))
             assert says in log and ("godot_x" in log) != passes, (text, log)
+        # Without XR no runtime is looked for. After "--" the same words are the script's own.
+        for args, status in ((["--xr-mode", "off"], 1), (["--xr-mode", "on"], 0), (["--", "--xr-mode", "off"], 0)):
+            run("xr", ["-c", f"print({no_runtime!r}); print({SOUND!r})", "--headless", *args], status)
         # The OpenXR test has a runtime. Godot's own two errors are expected only as it exits, and
         # only there.
         signal = ("ERROR: Attempt to disconnect a nonexistent connection from '<OpenXRSpatialEntityExtension#39>'. "
                   "Signal: 'spatial_discovery_recommended', callable: "
                   "'OpenXRSpatialMarkerTrackingCapability::_on_spatial_discovery_recommended'.")
         leak = "ERROR: 2 RID allocations of type 'N9OpenXRAPI18InteractionProfileE' were leaked at exit."
-        verdict = "FAILURES: 0"
         for lines, grace, unexpected in (
-                ((verdict, signal, leak), 0, 0),
-                ((signal, leak, verdict), 0, 2),
-                ((verdict, signal, leak), 1, 2),
-                ((no_runtime, verdict), 0, 1),
-                ((verdict, no_runtime), 1, 1),
-                ((verdict, leak.replace("Profile", "Set")), 0, 1),
-                ((verdict, leak.replace("2", "20")), 0, 1),
+                ((SOUND, signal, leak), 0, 0),
+                ((signal, leak, SOUND), 0, 2),
+                ((SOUND, signal, leak), 1, 2),
+                ((SOUND, signal, leak, signal, leak), 0, 2),
+                ((no_runtime, SOUND), 0, 1),
+                ((SOUND, no_runtime), 1, 1),
+                ((SOUND, leak.replace("Profile", "Set")), 0, 1),
+                ((SOUND, leak.replace("2", "20")), 0, 1),
         ):
             log = run("place", ["-c", f"print({chr(10).join(lines)!r})", "--headless"], int(unexpected > 0), grace=grace)
             assert (f"{unexpected} unexpected" in log) == (unexpected > 0), (lines, grace, log)
+        run("empty", ["-c", "print('FAILURES: 0')", "--headless"], 1, grace=0)
         # a failed run keeps its exit status and still shows the errors
         log = run("both", ["-c", f"print({compute!r}); raise SystemExit(17)", "--headless"], 17)
         assert "1 unexpected" in log

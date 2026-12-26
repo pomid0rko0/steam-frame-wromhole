@@ -160,13 +160,19 @@ static func check_bindings() -> void:
 			check("%s: %s" % [path.get_file(), action], h == w, "bound to %s, expected %s" % [h, w])
 
 
+## A picture for a comparison to judge. Not written, it could be an older run's.
+static func save(img: Image, path: String) -> void:
+	var error := img.save_png(path)
+	check("saved " + path.get_file(), error == OK, "" if error == OK else error_string(error))
+
+
 ## Both eyes' pictures of the XR view: <prefix>_<mode>_left.png and _right.png.
 static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 	var rid: RID = main.xr_view.get_texture().get_rid()
 	for i in 2:
 		var img: Image = RenderingServer.texture_2d_layer_get(rid, i)
 		img.convert(Image.FORMAT_RGB8)
-		img.save_png(prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
+		save(img, prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
 
 
 ## Godot's own geometry in flat red, drawn over the renderer's (after its opaque pass), for the

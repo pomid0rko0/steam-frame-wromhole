@@ -14,7 +14,7 @@ import time
 
 # Every error Godot prints has "ERROR:" in its line: its own, push_error's (also a compute shader that
 # did not compile: foveation.gd, zone_sections.gd), "SCRIPT ERROR:", "SHADER ERROR:". Any of them fails
-# the run except these whole lines, each only where a sound run of Godot 4.7.2 prints it.
+# the run except these whole lines, each once and only where a sound run of Godot 4.7.2 prints it.
 # Tests of the headset's path need the XR shaders, which --xr-mode off would leave out, so Godot looks
 # for an OpenXR runtime as it starts, long before the verdict, and there is none.
 NO_RUNTIME = re.compile(rb"ERROR: Failed to create XR instance \[Error code -2\]\.\n")
@@ -89,6 +89,11 @@ def display(deadline):
 VERDICT = b"FAILURES: "
 
 
+def godot_args(command):
+    # what follows is the script's
+    return command[:command.index("--")] if "--" in command else command
+
+
 def latest_verdict(stream, previous):
     # Turnip can log tens of megabytes. Read each line once, and keep the
     # last complete verdict even if shutdown logs more than one.
@@ -101,34 +106,53 @@ def latest_verdict(stream, previous):
     return previous
 
 
-def unexpected_errors(stream, openxr):
-    """How many there are, and the lines to show for the first ones."""
-    count, lines, more, expected = 0, [], 0, () if openxr else (NO_RUNTIME,)
+def expected(command, openxr):
+    """The errors a sound run prints before its verdict and after it."""
+    args = godot_args(command)
+    if openxr:
+        return (), OPENXR_EXIT
+    return () if ("--xr-mode", "off") in zip(args, args[1:]) else (NO_RUNTIME,), ()
+
+
+def unexpected_errors(stream, before, after):
+    """How many there are, and the lines to show for the first ones. before, after: what is expected
+    before the verdict and after it."""
+    count, lines, more, expected = 0, [], 0, list(before)
     for line in stream:
         if line.startswith(VERDICT):
-            expected = OPENXR_EXIT if openxr else ()
-        if b"ERROR:" in line and not any(e.fullmatch(line) for e in expected):
-            count += 1
-            if count <= SHOWN:
-                more = CONTEXT
+            expected = list(after)
+        if b"ERROR:" in line:
+            known = next((e for e in expected if e.fullmatch(line)), None)
+            if known:
+                expected.remove(known)
+            else:
+                count += 1
+                if count <= SHOWN:
+                    more = CONTEXT
         if more:
             more -= 1
             lines.append(line.decode(errors="replace").rstrip())
     return count, lines
 
 
-def judge(log, status, openxr):
-    """Exit status 0 only says that Godot ended. The run passed if its script also reached its
-    verdict (tests/util.gd, finish) with no failure and Godot printed no unexpected error."""
+def judge(log, status, before=(), after=()):
+    """Exit status 0 only says that Godot ended. The run passed if its script also made a check and
+    reached its verdict (tests/util.gd, check and finish) with no failure, and Godot printed no
+    unexpected error."""
     with log.open("rb") as output:
         verdict = latest_verdict(output, None)
         output.seek(0)
-        count, lines = unexpected_errors(output, openxr)
+        checked = any(line.startswith(b"PASS ") for line in output)
+        output.seek(0)
+        count, lines = unexpected_errors(output, before, after)
     if status == 0 and verdict is None:
         print("godot_x: exit status 0 without a verdict (no FAILURES line)")
         status = 1
     elif status == 0 and verdict:
         print(f"godot_x: exit status 0 after FAILURES: {verdict}")
+        status = 1
+    elif status == 0 and not checked:
+        print("godot_x: a verdict without a check (no PASS line)")
         status = 1
     if count:
         print(f"godot_x: {count} unexpected error lines")
@@ -141,8 +165,7 @@ def run(log, limit, grace, command):
     for name in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
         os.environ.pop(name, None)
     deadline = time.monotonic() + limit
-    args = command[:command.index("--")] if "--" in command else command
-    screen = nullcontext((None, None)) if "--headless" in args else display(deadline)
+    screen = nullcontext((None, None)) if "--headless" in godot_args(command) else display(deadline)
     with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
         verdict = None
         try:
@@ -188,8 +211,8 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     log, limit, grace, *command = sys.argv[1:]
     try:
-        # grace=0: the OpenXR test
-        code = judge(Path(log), run(Path(log), int(limit), int(grace), command), openxr=not int(grace))
+        before, after = expected(command, openxr=not int(grace))     # grace=0 is the OpenXR test
+        code = judge(Path(log), run(Path(log), int(limit), int(grace), command), before, after)
     except (OSError, RuntimeError) as error:
         print(f"godot_x: {error}", file=sys.stderr)
         code = 124 if isinstance(error, TimeoutError) else 2

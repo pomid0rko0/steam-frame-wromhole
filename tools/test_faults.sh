@@ -5,6 +5,7 @@
 # not compile, stereo renders without a verdict beside perfect pictures, a run stopped halfway.
 # (The rules for one Godot run, one by one: tools/test_run_godot.py. That the tail's test notices a
 # more expensive tail: godot/tests/tail_cost_test.gd, its last check.)
+# Always on software Vulkan: broken shaders are no load for the video card that also draws a PC's desktop.
 #   tools/test_faults.sh        (exit status 0 only if every check passes)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,7 +22,7 @@ test_tmp || exit 2
 copy=$TEST_TMP/copy
 mkdir "$copy"
 cd "$ROOT"
-git ls-files -coz --exclude-standard godot tools .gitignore flake.nix flake.lock \
+git ls-files -coz --exclude-standard godot tools ref .gitignore flake.nix flake.lock \
 	| xargs -0 ls -d 2>/dev/null | tar -cT - | tar -xC "$copy"
 import_scripts || exit 2
 cp -r godot/.godot "$copy/godot/"
@@ -55,19 +56,19 @@ fixture error "$off" $'\tU.check("a check", true)\n\tpush_error("something broke
 fixture nan "$off" $'\tU.check("a worst error", U.worst(U.worst(0.0, NAN), 0.1) < 1.0)\n\tU.finish(self)\n\treturn true'
 fixture hang "--resolution 160x90" $'\treturn false'
 
-tools/test.sh sound early idle error nan > out 2>&1
+tools/test.sh --lavapipe sound early idle error nan > out 2>&1
 code=$?
 check "a sound test passes" 'grep -q "^PASS sound (" out'
 check "a test that exits with 0 before its verdict fails" \
 	'[ $code = 1 ] && grep -A3 "^FAIL early" out | grep -q "without a verdict"'
-check "a test that made no check fails" 'grep -q "^FAIL idle: .*no check" out'
+check "a test that made no check fails" 'grep -A3 "^FAIL idle" out | grep -q "without a check"'
 check "a test with an error line fails" 'grep -A3 "^FAIL error" out | grep -q "ERROR: something broke"'
 check "a result that is no number fails" 'grep -A3 "^FAIL nan" out | grep -q "FAIL a worst error"'
 clean "a failed run"
 
 # The game reports these with push_error and goes on without them.
 for shader in foveation zone_sections; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
-tools/test.sh walking_xr > out 2>&1
+tools/test.sh --lavapipe walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
 	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: zone_sections (ball)" out'
 cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
@@ -75,7 +76,7 @@ cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
 # Renders without a verdict, although their pictures are right.
 sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd
 ! cmp -s "$ROOT/$tests/util.gd" $tests/util.gd || { echo "FAIL to break util.gd"; exit 1; }
-OUT=$copy/pictures UNITS="desktop check0" tools/test_stereo.sh > out 2>&1
+OUT=$copy/pictures UNITS="desktop check0" tools/test_stereo.sh --lavapipe > out 2>&1
 code=$?
 check "stereo renders without a verdict fail the suite, although every picture is right" \
 	'[ $code = 1 ] && [ "$(grep -c "without a verdict" out)" = 3 ] && [ "$(grep -c "^    PASS$" out)" = 7 ]'
@@ -85,18 +86,43 @@ python3 tools/compare/test_comparisons.py pictures > out 2>&1
 code=$?
 check "the stereo comparisons see spoilt pictures ($(grep -c "^PASS" out) cases)" '[ $code = 0 ]'
 
-tools/test.sh hang > out 2>&1 &
-run=$!
-for ((i = 0; i < 600; i++)); do
-	grep -qs "^Vulkan .*Using Device" .wt/.out/tests.*/hang.log && break
-	sleep 0.1
-done
-check "the test to stop is running" '[ -n "$(running)" ]'
-kill -TERM $run
-wait $run
-code=$?
-check "a stopped run says so" '[ $code = 143 ]'
-clean "a stopped run"
+stopped() {   # name, condition (bash) that shows it is under way, exit status, command...: SIGTERM halfway
+	local name=$1 begun=$2 status=$3 run code i
+	shift 3
+	"$@" > out 2>&1 &
+	run=$!
+	for ((i = 0; i < 1200; i++)); do
+		eval "$begun" 2>/dev/null && break
+		sleep 0.1
+	done
+	check "$name is under way" "$begun"
+	kill -TERM $run
+	wait $run
+	code=$?
+	check "$name says it was stopped" "[ $code = $status ]"
+	clean "$name, stopped halfway,"
+}
+rm -rf .wt/.out/tests.*
+stopped "a test run" 'grep -qs "^Vulkan .*Using Device" .wt/.out/tests.*/hang.log' 143 tools/test.sh --lavapipe hang
+# a render, and beside it a long check of its own in Python
+stopped "a stereo run" 'grep -qs "test_curved.py" $(running | sed "s/environ$/cmdline/") /dev/null' 143 \
+	env UNITS="check0 spoiled" tools/test_stereo.sh --lavapipe
+# ref/'s checks are Python's unittest, which takes most exceptions for the failure of one test
+cat > ref/stopped.py <<'PY'
+import tempfile, time, unittest
+import in_box
+class Checks(unittest.TestCase):
+    def test_1(self):
+        with tempfile.TemporaryDirectory():
+            print("the first", flush=True)
+            time.sleep(60)
+    def test_2(self):
+        print("the second", flush=True)
+unittest.main()
+PY
+mkdir unit
+stopped "a check in ref/" 'grep -q "the first" out' 130 env TMPDIR="$copy/unit" python3 ref/stopped.py
+check "it leaves no folder and does not go on to the next test" '[ -z "$(ls -A unit)" ] && ! grep -q "the second" out'
 
 # Each entry into the flake's shell, by hand or by a tool.
 if [ -f /etc/NIXOS ]; then

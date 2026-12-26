@@ -153,9 +153,9 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 	}
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
-# script reached its verdict with no failure and no unexpected error line (run_godot.py says which
-# are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses run_godot_x directly and
-# requires a clean exit.
+# script made a check and reached its verdict with no failure and no unexpected error line
+# (run_godot.py says which are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses
+# run_godot_x directly and requires a clean exit.
 EXIT_GRACE=30
 run_godot_x() {
 	local log=$1 limit=$2

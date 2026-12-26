@@ -9,5 +9,6 @@ import os, sys, shutil, signal
 if not shutil.which('apt-get') and not os.environ.get('WORMHOLE_SHELL'):
     BOX = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools', 'box.sh')
     os.execv(BOX, [BOX, 'python3', os.path.abspath(sys.argv[0])] + sys.argv[1:])
-# A stopped check ends as on an error, so its temporary folders and the processes it started go too.
-signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+# A stopped check ends as with Ctrl-C: its temporary folders and the processes it started go too, and
+# unittest does not take it for one test's error and go on with the next.
+signal.signal(signal.SIGTERM, signal.default_int_handler)
