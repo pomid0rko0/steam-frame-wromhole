@@ -52,6 +52,8 @@ def ssh():
             result = {"tools": CATALOG["tools"] if build != "broken" else [None]}
             if build == "old":
                 next(t for t in result["tools"] if t["name"] == "state")["inputSchema"] = {}
+            if build == "reworded":
+                next(t for t in result["tools"] if t["name"] == "state")["inputSchema"]["properties"]["frame"]["description"] = "?"
         else:
             assert initialized and method == "tools/call"
             name = req["params"]["name"]
@@ -151,6 +153,8 @@ def exercise(request):
     GAME.write_text("old")
     failure("state", "Incompatible")
     assert "old state" not in EVENTS.read_text()
+    GAME.write_text("reworded")
+    state("reworded")
 
     GAME.write_text("finished")
     state("finished")
