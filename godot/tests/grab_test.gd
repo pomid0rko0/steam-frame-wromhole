@@ -126,6 +126,7 @@ func _run() -> void:
 	U.check("main runs in XR, so it reads the controllers", main.in_xr, "in_xr %s" % main.in_xr)
 	main.menu.visible = false        # it follows the head: in every view
 	spawned = [main.toys.world.balls.size(), main.toys.world.cubes.size()]
+	U.check("the demo's toys are there", spawned == [Toys.BALLS_A.size() + 1, Toys.CUBES_A.size() + 1], str(spawned))
 	_clear()
 	await _hands()
 	await _near_eye()
@@ -251,7 +252,7 @@ func _grab_and_throw() -> void:
 		await _step(1)
 		var h := _hand(1)
 		var hc: Vector3 = main.space.chart_position(h.ball.l, h.ball.n)
-		worst = maxf(worst, _at(ball).distance_to(hc + Vector3(0.0, 0.0, -0.25)))
+		worst = U.worst(worst, _at(ball).distance_to(hc + Vector3(0.0, 0.0, -0.25)))
 	U.check("the held ball follows the hand", worst < 1e-3, "farthest from its place under the hand %.5f m" % worst)
 	# a straight throw: 4 m/s forward, 2 m/s up, let go on the 8th frame
 	var v := Vector3(0.0, 2.0, -4.0)
@@ -327,10 +328,10 @@ func _cube_and_spin() -> void:
 			left.set_input(&"grip", 0.0)
 		await _step(1)
 		if k < 15:
-			worst = maxf(worst, _at(cube).distance_to(_chart(pl + b * Vector3(0.0, 0.0, -reach))))
+			worst = U.worst(worst, _at(cube).distance_to(_chart(pl + b * Vector3(0.0, 0.0, -reach))))
 			for a in 3:
 				var A: Vector3 = WormholeSpace.vector_to_chart(1.0, cube.n, cube.F[a])
-				worst_ax = maxf(worst_ax, A.distance_to(_chart_dir(b[a])))
+				worst_ax = U.worst(worst_ax, A.distance_to(_chart_dir(b[a])))
 	U.check("the held cube turns with the hand", worst < 1e-3 and worst_ax < 1e-3,
 			"centre off by %.5f m, axes by %.5f" % [worst, worst_ax])
 	var spin: Vector3 = cube.w
@@ -465,7 +466,7 @@ func _pushes() -> void:
 	for k in 40:
 		_pose(right, Vector3(0.6, 0.5 - 0.3 * k / 60.0, -1.0))
 		await _step(1)
-		fastest = maxf(fastest, _vel(ball).length())
+		fastest = U.worst(fastest, _vel(ball).length())
 	U.check("a ball pressed into the floor by the hand is not flung", fastest < 0.5, "fastest %.2f m/s (hand 0.3 m/s)" % fastest)
 	_pose(right, Vector3(0.6, 1.0, -0.3))
 	await _step(5)
@@ -633,7 +634,7 @@ func _throat() -> void:
 		await _step(1)
 		h = _hand(1)
 		var D := sp.toward(h.ball.l, h.ball.n, ball.l, ball.n)
-		worst = maxf(worst, BallWorld.to_body(h.F, D).distance_to(off))
+		worst = U.worst(worst, BallWorld.to_body(h.F, D).distance_to(off))
 	U.check("in the throat the held ball keeps its offset in the hand's axes", worst < 1e-3,
 			"off by %.5f m at most (offset %.3f m)" % [worst, off.length()])
 	# a straight move at constant speed, let go: the ball leaves the hand smoothly
