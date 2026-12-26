@@ -64,7 +64,6 @@ func _place() -> void:
 			p.polar = 188
 	angles._place(main, p)
 	hmd.gaze = angles.direction
-	main.foveation.set_level(level)
 	main.renderer.tail_shown = true
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
@@ -114,6 +113,10 @@ func _process(_delta: float) -> bool:
 			U.save_eyes(main, prefix, "no_tail")
 			return _next()
 		return false
+	# FakeHMD publishes the new gaze on the next XR update. Recentre only
+	# after that, or GAZE_SLACK remembers the previous pose in reverse order.
+	if Engine.get_process_frames() == start + 4:
+		main.foveation.set_level(level)
 	if Engine.get_process_frames() - start > WARM + 3 * count + 30:
 		U.check("missing GPU samples for " + prefix, false)
 		U.finish(self, hmd)
