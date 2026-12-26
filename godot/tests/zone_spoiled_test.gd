@@ -98,6 +98,7 @@ func _process(_delta: float) -> bool:
 		b.quit_after = false
 		flight = b.pixels
 		flight.stride = STRIDE
+		flight.node_frames = 60
 		spoil.effect_callback_type = CompositorEffect.EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 		spoil.sections = main.renderer.zone_sections
 		var effects := main.camera.compositor.compositor_effects

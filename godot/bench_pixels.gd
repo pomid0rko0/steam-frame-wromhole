@@ -41,6 +41,7 @@ void fragment() { ALBEDO = vec3(sqrt(below)); }
 
 var bodies := {"balls": [], "cubes": []}    # what Bench.extras draws
 var minutes := MINUTES
+var node_frames := NodeLab.FRAMES
 var stride := 1                 # the flight's pictures drawn: every one, or every stride-th (tests)
 var watch := PixelWatch.new()
 var done := false
@@ -54,6 +55,7 @@ var _frame := 0                 # in this part
 var _waiting := 0
 var _patch: MeshInstance3D
 var lab: PixelLab
+var nodes: NodeLab
 var _pictures := 0
 var _lines := 0
 var _round := -1
@@ -129,6 +131,17 @@ func advance() -> bool:
 		_draw()
 		if lab.step():
 			lab = null
+			_flight.started = Time.get_ticks_msec()
+			if _flight.way == PixelWatch.WHOLE:
+				nodes = NodeLab.new()
+				nodes.start(_bench.main)
+				watch.id = -1 - PROOF.size()
+	elif nodes:
+		bodies = {"balls": [], "cubes": nodes.pose()}
+		_draw()
+		if nodes.frame >= node_frames or nodes.done:
+			nodes.stop()
+			nodes = null
 			_flight.started = Time.get_ticks_msec()
 	elif _waiting > 0:
 		_waiting -= 1

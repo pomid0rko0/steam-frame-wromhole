@@ -35,6 +35,7 @@ func _process(_delta: float) -> bool:
 		b.quit_after = false
 		flight = b.pixels
 		flight.stride = STRIDE
+		flight.node_frames = 60
 		U.check("asked for", flight != null and flight.minutes == 60.0)
 	elif frames > 4 and b.running:
 		var f: BenchPixels.Flight = flight.flights.back()
