@@ -5,7 +5,7 @@
 # compiler, then a share; the shaders' accuracy in three, alone (ref/test_gpu.py's pieces take all of
 # a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
 # (its check tail) and the rest with the gravity's; five more machines of the stereo test alone, the longest
-# curved places' traces each on one of them (tools/stereo_parts.txt: the shares, PART=n). A branch that
+# curved places' traces spread over them (tools/stereo_parts.txt: the shares, PART=n). A branch that
 # differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
 # («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
 # links and the sections the code names are checked every time (docs), on a bare machine in seconds.
@@ -235,12 +235,14 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: python3 tools/test_adreno_stats.py
       - run: |
-          for a in "" --paths --fov; do
+          for a in "" --paths; do
             echo "### tools/adreno_stats.sh $a"
             echo '```'
-            tools/adreno_stats.sh $a || exit 1
+            tools/adreno_stats.sh $a | tee "$RUNNER_TEMP/adreno$a.txt" || exit 1
             echo '```'
           done | tee -a "$GITHUB_STEP_SUMMARY"
+      # the report depends on the sources alone, not on how the threads that compile happen to run
+      - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
       - id: stereo
         if: ${{ !cancelled() }}
         run: PART=3 OUT="$PWD/stereo" tools/test_stereo.sh
