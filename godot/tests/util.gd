@@ -154,6 +154,45 @@ static func check_bindings() -> void:
 			check("%s: %s" % [path.get_file(), action], h == w, "bound to %s, expected %s" % [h, w])
 
 
+## A stand-in for SteamVR with this rate for the app (0: none), in the folder it returns: its settings
+## file and a vrcmd. "value" is the rate it has in memory, "log" what it was asked for, "lib" and "preload"
+## the library path and preload vrcmd was given. With a file "broken" there vrcmd fails.
+static func fake_steamvr(app: String, hz: float) -> String:
+	var dir := ProjectSettings.globalize_path("user://fake_steamvr")
+	DirAccess.make_dir_recursive_absolute(dir + FrameRate.VRSETTINGS.get_base_dir())
+	steamvr_file(app, hz)
+	store(dir + "/value", "%.0f" % hz)
+	store(dir + "/log", "")
+	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/broken\" ] || exit 1\n"
+			+ "echo \"$LD_LIBRARY_PATH\" > \"$d/lib\"\necho \"$LD_PRELOAD\" > \"$d/preload\"\n"
+			+ "[ \"$1\" = --set-settings-float ] || exit 2\necho \"$2 $3\" >> \"$d/log\"\necho \"$3\" > \"$d/value\"\n")
+	OS.execute("chmod", ["+x", dir + "/vrcmd"])
+	return dir
+
+
+## Its settings file, which the real one writes when it likes: vrcmd above leaves it as it was.
+static func steamvr_file(app: String, hz: float) -> void:
+	store(ProjectSettings.globalize_path("user://fake_steamvr") + FrameRate.VRSETTINGS,
+			JSON.stringify({"steam.app." + app: {FrameRate.SETTING: hz} if hz > 0.0 else {}, "steamvr": {}}))
+
+
+## r finds that stand-in, as on the Frame when the app starts from the Steam library.
+static func from_steam(r: FrameRate, app: String) -> void:
+	var home := OS.get_environment("HOME")
+	var dir := ProjectSettings.globalize_path("user://fake_steamvr")
+	OS.set_environment("SteamAppId", app)
+	OS.set_environment("HOME", dir)
+	r.vrcmd = dir + "/vrcmd"
+	r.find_app_setting()
+	OS.set_environment("HOME", home)     # user:// may follow HOME
+
+
+static func store(path: String, s: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(s)
+	f.close()
+
+
 ## Both eyes' pictures of the XR view: <prefix>_<mode>_left.png and _right.png.
 static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 	var rid: RID = main.xr_view.get_texture().get_rid()
