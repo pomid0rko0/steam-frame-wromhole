@@ -70,6 +70,13 @@ void main() {
 		spoiled += 1
 
 
+	# its uniform sets go with it: left in Godot's cache, they are an error at exit
+	func free_shader() -> void:
+		if _shader.is_valid():
+			RenderingServer.get_rendering_device().free_rid(_shader)
+			_shader = RID()
+
+
 var main: Main
 var hmd
 var frames := 0
@@ -108,6 +115,7 @@ func _process(_delta: float) -> bool:
 	elif frames > 4 and not b.running:
 		U.check("the watch is to be trusted", flight.failed == "", flight.failed)
 		U.check("every kind of damage", kind == KINDS.size(), str(kind))
+		RenderingServer.call_on_render_thread(spoil.free_shader)
 		U.finish(self, hmd)
 		return true
 	if Time.get_ticks_msec() > LIMIT:
