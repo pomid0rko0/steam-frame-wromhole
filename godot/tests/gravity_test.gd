@@ -1,15 +1,14 @@
 extends SceneTree
 ## Gravity through the wormhole and its view (desktop, run with --fixed-fps 60), exit status 1 on
-## any failure:
+## any failure (its numbers against float64, on every throat: ref/test_app.py):
 ##   godot --path . --resolution 320x240 --fixed-fps 60 -s res://tests/gravity_test.gd [-- shots_prefix]
-## 1. the field matches ref/gravity.py (python3 ref/test_gravity.py prints these numbers)
-## 2. it solves Laplace's equation, (r^2 f')' = 2 f, also on the fillet's table
-## 3. potential_grad is the gradient of potential (so the field conserves energy)
-## 4. floor_gravity, the closed form on the floor, is the field (potential_grad) there, in either
+## 1. the field solves Laplace's equation, (r^2 f')' = 2 f, also on the fillet's table
+## 2. potential_grad is the gradient of potential (so the field conserves energy)
+## 3. floor_gravity, the closed form on the floor, is the field (potential_grad) there, in either
 ##    universe
-## 5. G cycles the views (Renderer.GRAVITY_VIEWS): the floor's shader and the arrows; not during
+## 4. G cycles the views (Renderer.GRAVITY_VIEWS): the floor's shader and the arrows; not during
 ##    the speed check
-## 6. the pictures: the floor yellow (1 g) far out and under the mouth (1.03 g), the sky
+## 5. the pictures: the floor yellow (1 g) far out and under the mouth (1.03 g), the sky
 ##    untouched (but for what comes through the throat); arrows drawn over the view with view 2
 ## 7. After moving the centre, field-line images reach a distant floor, are
 ##    absent below it, and return as the floor cuts through the throat.
@@ -77,18 +76,7 @@ func _process(_delta: float) -> bool:
 
 
 func _math_checks(sp: WormholeSpace) -> void:
-	# 1: against the float64 reference
-	var ref_rho := [0.0, 2.5, 5.0, 10.0, 20.0]
-	var ref_g := [1.05129, 1.02593, 1.00463, 0.99909, 0.99970]
-	var worst := absf(sp.grav_beta - (-3.20586))
-	var got := []
-	for i in ref_rho.size():
-		got.append(snappedf(sp.floor_gravity(ref_rho[i]), 0.00001))
-		worst = maxf(worst, absf(sp.floor_gravity(ref_rho[i]) - ref_g[i]))
-	U.check("gravity matches ref/gravity.py", worst < 2e-5,
-			"floor g at 0, 2.5, 5, 10, 20 m along it from under the throat's centre: %s (%s), beta %.5f m^3 (-3.20586)" % [str(got), str(ref_g), sp.grav_beta])
-
-	# 2: (r^2 f')' = 2 f by central differences, in doubles
+	# 1: (r^2 f')' = 2 f by central differences, in doubles
 	var res := 0.0
 	var e := 1e-3
 	var f2 := Vector2(INF, -INF)      # the range of 2 f, against which the residual is small
@@ -99,7 +87,7 @@ func _math_checks(sp: WormholeSpace) -> void:
 		f2 = Vector2(minf(f2.x, 2.0 * sp.gravity_f(l)[0]), maxf(f2.y, 2.0 * sp.gravity_f(l)[0]))
 	U.check("gravity solves Laplace's equation", res < 1e-4, "max |(r^2 f')' - 2 f| %s m over the shell and 3 m around it (2 f is %.1f..%.1f m)" % [_e(res), f2.x, f2.y])
 
-	# 3: the gradient against differences of the potential, at points above the floor
+	# 2: the gradient against differences of the potential, at points above the floor
 	var gerr := 0.0
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5
@@ -117,7 +105,7 @@ func _math_checks(sp: WormholeSpace) -> void:
 		gerr = maxf(gerr, maxf(absf(dl - G.x), absf(dt - Vector3(G.y, G.z, G.w).dot(t))))
 	U.check("potential_grad is the potential's gradient", gerr < 1e-4, "max difference %s (in g)" % _e(gerr))
 
-	# 4: floor_gravity against the field on the floor, in both universes, round the point under the
+	# 3: floor_gravity against the field on the floor, in both universes, round the point under the
 	# throat's centre
 	var ferr := 0.0
 	for i in 40:

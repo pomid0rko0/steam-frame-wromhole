@@ -2,7 +2,8 @@
 Reference maths of the renderer, float64 (NumPy): the sweep of a ray round the throat, where a
 ray leaves the curved zone. The renderer's method: docs/geometry.md,
 «Как рисуется кадр». The shaders (godot/shaders/geo.gdshaderinc) do the same in float32 with the
-table this module builds the same way as WormholeSpace.sweep_table.
+table WormholeSpace.sweep_table builds. No table is built here: G_nodes has what each of its nodes
+should hold (test_app.py), and the shaders are checked with the app's own (app.py).
 
 Profile helpers (r, dr, w, dw) are also what ref/gravity.py and ref/test_gravity.py use.
 
@@ -141,48 +142,28 @@ class Space:
         return np.array([integrate.quad(g, 0, v1, args=(k,), epsabs=1e-14, epsrel=1e-12, limit=200)[0]
                          for k in (0, 1)])
 
-    # ---------- the table ----------
-    def build_table(self):
-        """G from WormholeSpace.sweep_table, with angular slopes per texel.
-        The square roots of both arguments are sampled at q = 1 - (1 - t²)².
-        On either side of b = r_min, t runs from zero to one."""
-        n = math.ceil(APP['sweep_steps'] * math.sqrt(self.Rout / self.rmin))
-
-        def axis(t):
-            return t*t * (2 - t*t)
-
-        x = np.arange(-n, n+1) / n
-        b = self.rmin + np.where(x < 0, -self.rmin, self.Rout - self.rmin) * axis(x)**2
+    def G_nodes(self, b, v):
+        """What the app's table holds (WormholeSpace.sweep_table), int (F - F(u_lo)) dW, at every impact of
+        b for every v, [b, v, (psi, length)]: one quadrature for all, over each node's own share of v
+        from 0 to 1. (G_exact takes the linear term out too.)"""
+        b = np.asarray(b, float)[:, None]
         sig = self.sigma(b)
         ul = np.maximum(sig, self.u0)
-        span = np.maximum(0.5 - ul, 0)
+        span = np.maximum(0.5 - ul, 0.0)
         f0 = np.array(self.F(b, ul))
-        tab = np.zeros((2*n+1, n+1, 4))
-        nodes, weights = np.polynomial.legendre.leggauss(4)
-        for j in range(1, n+1):
-            va, vb = axis((j-1)/n), axis(j/n)
-            column = tab[:, j-1, :2].copy()
-            for node, weight in zip(nodes, weights):
-                v = 0.5 * (va + vb + (vb - va)*node)
-                du = span * v*v
-                u = ul + du
-                den = np.sqrt(u * (ul - sig + du))
-                jac = np.divide(span * v, den, out=np.zeros_like(u), where=den > 0)
-                column += (np.array(self.F(b, u)) - f0).T * (weight * (vb-va) * jac[:, None])
-            tab[:, j, :2] = column
 
-        # Differentiate the stored samples. Endpoints have zero slope.
-        tab = tab.astype('f4')
-        tab[1:-1, :, 2] = 0.5 * (tab[2:, :, 0] - tab[:-2, :, 0])
-        tab[n, :, 2] = 0
-        tab[:, 1:-1, 3] = 0.5 * (tab[:, 2:, 0] - tab[:, :-2, 0])
-        return tab
+        def g(share):
+            x = share * v
+            du = span * x * x
+            q = (ul + du) * (ul - sig + du)
+            dW = np.divide(2 * span * x, np.sqrt(q), out=np.zeros_like(q), where=q > 0)
+            return (np.array(self.F(b, ul + du)) - f0) * dW * v
+        return np.moveaxis(integrate.quad_vec(g, 0, 1, epsabs=1e-12, epsrel=0, norm='max')[0], 0, -1)
 
     # ---------- sweep and length ----------
     def fillet(self, b, u, sig=None):
         """(psi, length) over the fillet from u_lo to u."""
-        ul = self.u_lo(b, sig)
-        if u <= ul:
+        if u <= self.u_lo(b, sig):
             return np.zeros(2)
         return self.closed(b, u, sig) + self.G_exact(b, u, sig)
 

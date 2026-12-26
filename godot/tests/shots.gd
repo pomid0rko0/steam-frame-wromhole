@@ -1,9 +1,8 @@
 extends SceneTree
-## Pictures of the app on the desktop at fixed places, to look at (not a check), and the scene
-## tools/adreno_stats.sh compiles the shaders with: the lifted wormhole from the start, from under
-## it, level with it, close to it, from beside it, from far off, from inside its throat (looking
-## along it and sideways) and from universe B, a few also with the speed check's cube before the eyes
-## (bench.gd, NEAR_CUBE), the toys where the demo puts them.
+## Pictures of the app on the desktop at fixed places, to look at (not a check): the lifted wormhole
+## from the start, from under it, level with it, close to it, from beside it, from far off, from
+## inside its throat (looking along it and sideways) and from universe B, a few also with the speed
+## check's cube before the eyes (bench.gd, NEAR_CUBE), the toys where the demo puts them.
 ##   godot --path . --resolution 1280x720 -s res://tests/shots.gd -- out_prefix [gravity|arrows|zone] [names...]
 ## zone: the toys away, bodies in the curved zone instead (ZONE_BODIES). Writes out_prefix_<place>.png.
 
