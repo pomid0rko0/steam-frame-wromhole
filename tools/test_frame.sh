@@ -89,10 +89,10 @@ done
 exit $found
 EOS
 cp "$box/bin/pgrep" "$box/bin/pkill"
-# Twenty times faster.
+# Faster than life.
 cat > "$box/bin/sleep" <<'EOS'
 #!/usr/bin/env bash
-exec "$REAL_SLEEP" "$(awk "BEGIN { print $1 / 20 }")"
+exec "$REAL_SLEEP" "$(awk "BEGIN { print $1 / ${FASTER:-20} }")"
 EOS
 chmod +x "$box"/bin/*
 export PATH="$box/bin:$PATH"
@@ -136,7 +136,7 @@ begin() {   # what the case is, the owner's settings. Clears up after a case tha
 	name=$1
 	was=$(owner "${@:2}")
 	kill -9 $(on_device) 2>/dev/null || true
-	rm -f "$state"/steamvr* "$ASK" "$DEVICE"/steamvr* "$DEVICE/closing" "$LOG" "$box/bin/python3"
+	rm -f "$state"/steamvr* "$ASK" "$DEVICE"/steamvr* "$DEVICE"/{closing,let-go} "$LOG" "$box/bin/python3"
 	to_disk "$was"
 	steamvr start
 }
@@ -349,13 +349,14 @@ EOP
 (
 	begin "stop while SteamVR closes" true 60.000000
 	steamvr end
-	export CLOSING=40
+	export CLOSING=held
 	steamvr start
 	frame run || fail "did not start"
 	kill -TERM $(pgrep -x vrserver)
 	until_true test -e "$DEVICE/closing" || fail "SteamVR does not close"
 	if frame stop; then fail "SteamVR answered nobody, stop said it was done"; fi
 	grep -q "settings are not back yet" out || fail "failed for another reason"
+	touch "$DEVICE/let-go"
 	until_true as_it_was || fail "not as it was: $was"   # with nobody asking again
 	steamvr start
 	given_back
@@ -392,20 +393,50 @@ EOP
 	pkill -9 -f "^$EXE"
 	later
 ) || failed=1
-for closing in 5 40; do   # within what frame.sh waits for it, and longer
-	(
-		begin "the headset is shut down, SteamVR closes for $closing s" true 60.000000
-		steamvr end
-		export CLOSING=$closing
-		steamvr start
-		frame run || fail "did not start"
-		kill -TERM $(on_device) 2>/dev/null || true
-		until_true away || fail "SteamVR did not end"
-		until_true as_it_was || fail "not as it was: $was"
-		steamvr start
-		given_back
-	) || failed=1
-done
+(
+	begin "the headset is shut down, SteamVR takes a while to close" true 60.000000
+	steamvr end
+	export CLOSING=5
+	steamvr start
+	frame run || fail "did not start"
+	kill -TERM $(on_device) 2>/dev/null || true
+	until_true away || fail "SteamVR did not end"
+	until_true nobody || fail "something still runs"
+	as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
+(
+	begin "the headset is shut down, the closing SteamVR forgets what it is told" true 60.000000
+	steamvr end
+	export CLOSING=held FORGETS=1 FASTER=5   # frame.sh waits for 3 s
+	steamvr start
+	frame run || fail "did not start"
+	kill -TERM $(pgrep -x vrserver)
+	until_true test -e "$DEVICE/steamvr.forgets" || fail "SteamVR does not close"
+	kill -TERM $(but_steamvr) 2>/dev/null || true
+	"$REAL_SLEEP" 1   # time enough to tell it too early
+	touch "$DEVICE/let-go"
+	until_true away || fail "SteamVR did not end"
+	until_true nobody || fail "something still runs"
+	as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
+(
+	begin "the headset is shut down, SteamVR closes for longer than frame.sh waits" true 60.000000
+	steamvr end
+	export CLOSING=held
+	steamvr start
+	frame run || fail "did not start"
+	kill -TERM $(on_device) 2>/dev/null || true
+	until_true test -s "$DEVICE/steamvr.refused" || fail "SteamVR was not asked"
+	touch "$DEVICE/let-go"
+	until_true away || fail "SteamVR did not end"
+	until_true as_it_was || fail "not as it was: $was"
+	steamvr start
+	given_back
+) || failed=1
 (
 	begin "the headset is shut down, SteamVR is gone first" true 60.000000
 	frame run || fail "did not start"

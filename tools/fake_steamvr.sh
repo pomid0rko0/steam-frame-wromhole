@@ -5,7 +5,8 @@
 #   fake_steamvr.sh serve    the server. Reads the file on starting, holds what is changed in
 #                            memory (steamvr, key=value lines, there while it runs) and writes the
 #                            file on a change and once more at the end, without what is as usual
-# Told to end, it goes on for CLOSING seconds and answers nobody any more.
+# Told to end, it goes on for CLOSING seconds, or till there is a file let-go (CLOSING=held), and
+# answers nobody any more. With FORGETS it answers, but has written its file for the last time.
 # With steamvr.deaf vrcmd changes nothing and does not say so. A key named in steamvr.slow changes
 # slowly once: that takes the file away.
 set -eu
@@ -46,9 +47,9 @@ if [ "${1:-}" = serve ]; then
 	rm -f "$home/closing"
 	disk load
 	close() {
-		touch "$home/closing"
-		sleep "${CLOSING:-0}"
-		disk save
+		if [ -n "${FORGETS:-}" ]; then disk save; touch "$memory.forgets"; else touch "$home/closing"; fi
+		if [ "${CLOSING:-0}" = held ]; then until [ -e "$home/let-go" ]; do sleep 1; done; else sleep "${CLOSING:-0}"; fi
+		[ -n "${FORGETS:-}" ] || disk save
 		rm -f "$memory" "$home/closing"
 		exit
 	}
@@ -57,7 +58,7 @@ if [ "${1:-}" = serve ]; then
 fi
 
 [ -z "${CALLS:-}" ] || echo vrcmd >> "$CALLS"
-[ -f "$memory" ] && [ ! -e "$home/closing" ] || { echo "VR_Init failed" >&2; exit 1; }
+[ -f "$memory" ] && [ ! -e "$home/closing" ] || { echo "$*" >> "$memory.refused"; echo "VR_Init failed" >&2; exit 1; }
 case $1 in
 	--settings-*) grep "^$2=" "$memory" || true ;;
 	--set-settings-float) value=$(printf %.6f "$3") ;;&
@@ -68,7 +69,7 @@ case $1 in
 		echo "$2=$value (was $(sed -n "s/^$2=//p" "$memory"))" >> "$memory.log"
 		sed "s/^$2=.*/$2=$value/" "$memory" > "$memory.$$"
 		mv "$memory.$$" "$memory"
-		disk save
+		[ -e "$memory.forgets" ] || disk save
 		;;
 	--handlewakeup) ;;
 	*) echo "fake vrcmd: $*" >&2; exit 2 ;;
