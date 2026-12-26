@@ -37,6 +37,7 @@ func _process(_delta: float) -> bool:
 	var b: Bench = main.bench
 	if frames == 2:
 		U.from_steam(r, APP_ID)
+		r.gpu_clock = gpu + ".gpu"
 		b.clock.ctl = gpu
 	if frames < 40 or r.writing:
 		return false
@@ -48,7 +49,7 @@ func _process(_delta: float) -> bool:
 				and main.foveation.level == 2 and m.render_scale == 0.8, "%.1f m, %d, %.1f" % [2.0 * main.space.Lc, main.foveation.level, m.render_scale])
 		U.check("... no check running, the line chosen in the middle of one kept", not b.running and not main.hold
 				and m.strip_on == (die_at == Bench.RATE))
-		U.check("... the GPU's clock the governor's", _gpu() == ("auto 680" if die_at == Bench.RATE else "auto 903"), _gpu())
+		U.check("... the GPU's clock the governor's", U.gpu_limits(gpu) == "231..903", U.gpu_limits(gpu))
 		if die_at == 0.0:
 			U.finish(self)
 			return true
@@ -58,14 +59,14 @@ func _process(_delta: float) -> bool:
 		return false
 	if die_at == Bench.TOUR_RATE and b.phase == "prepare":
 		b._rate(Bench.TOUR_RATE, "recorder")
-	if _in_steamvr() == die_at and b.phase in ["prepare", "tour"] and _gpu() == "manual 903":
+	if _in_steamvr() == die_at and b.phase in ["prepare", "tour"] and U.gpu_limits(gpu) == "903..903":
 		if die_at == Bench.RATE:
 			main.set_length(Bench.LONG)      # as at the long throat's places
 			m.set_strip(false)
 		print("dying at %.0f Hz, the throat %.1f m, FAILURES: %d" % [die_at, 2.0 * main.space.Lc, U.fails])
 		OS.kill(OS.get_process_id())
 	if frames > 2000:
-		U.check("got as far as the rate to die at", false, "%s, %s, %s" % [b.phase, _in_steamvr(), _gpu()])
+		U.check("got as far as the rate to die at", false, "%s, %s, %s" % [b.phase, _in_steamvr(), U.gpu_limits(gpu)])
 		U.finish(self)
 		return true
 	return false
@@ -73,7 +74,3 @@ func _process(_delta: float) -> bool:
 
 func _in_steamvr() -> float:
 	return FileAccess.get_file_as_string(fake + "/value").to_float()
-
-
-func _gpu() -> String:
-	return FileAccess.get_file_as_string(gpu + ".state").strip_edges()

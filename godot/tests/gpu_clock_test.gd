@@ -5,6 +5,8 @@ extends SceneTree
 ##   godot --headless --xr-mode off --path . -s res://tests/gpu_clock_test.gd
 
 const U := preload("res://tests/util.gd")
+const TOP := "903..903"
+const AUTO := "231..903"
 
 var ctl := ProjectSettings.globalize_path("user://fake_steamosctl")
 
@@ -19,56 +21,58 @@ func _initialize() -> void:
 func _app_to_kill() -> void:
 	var c := GpuClock.new()
 	c.ctl = ctl
-	c.hold()
+	c.hold(ctl + ".gpu")
 	await create_timer(60.0).timeout
 	quit(3)
 
 
 func _run() -> void:
-	for before: Array in [["auto", 680], ["manual", 680], ["manual", 903]]:
-		var own := "%s %d" % before
-		var after := "auto 903" if before[0] == "auto" else own     # under auto the manual clock means nothing
-		var all := 3 if before[0] == "auto" else 4      # commands: two to hold, the rest back
-		U.fake_steamosctl(before[0], before[1])
+	for fixed: int in [0, 680, 903]:
+		var own := "fixed at %d MHz" % fixed if fixed else "auto"
+		var after := "%d..%d" % [fixed, fixed] if fixed else AUTO
+		U.fake_steamosctl(fixed)
 		var c := _held()
-		U.check("%s: held at the top clock" % own, await _state("manual 903", 2), _now())
-		U.check("... and the log says so", await _says(c, "held at 903 MHz, was " + before[0]))
+		U.check("%s: held at the top clock" % own, await _limits(TOP, 2), U.gpu_limits(ctl))
+		U.check("... and the log says so", await _says(c, "held at 903 MHz, was " + own), c.answer())
 		await _let_go(c)
-		U.check("... let go, as it was", await _state(after, all), _now())
+		U.check("... let go, as it was", await _limits(after, 3), U.gpu_limits(ctl))
 
 		# The app dies: nothing of ours runs any more.
-		U.fake_steamosctl(before[0], before[1])
+		U.fake_steamosctl(fixed)
 		var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--xr-mode", "off", "--path",
 				ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--", "die"])
-		var held := await _state("manual 903", 2, 30000)
+		var held := await _limits(TOP, 2, 30000)
 		OS.kill(pid)     # SIGKILL, and waits for its end
-		U.check("%s: the app killed while it is held, as it was" % own, held and await _state(after, all), _now())
+		U.check("%s: the app killed while it is held, as it was" % own, held and await _limits(after, 3), U.gpu_limits(ctl))
 
 	# Told to end with the app's whole tree, as Steam ends a game.
 	U.fake_steamosctl()
 	var c := _held()
-	await _state("manual 903", 2)
+	await _limits(TOP, 2)
 	OS.execute("kill", ["-TERM", str(c._pipe.pid)])
-	U.check("the holder told to end: as it was", await _state("auto 903", 3), _now())
+	U.check("the holder told to end: as it was", await _limits(AUTO, 3), U.gpu_limits(ctl))
 	await _let_go(c)
 
-	U.fake_steamosctl()
-	U.store(ctl + ".broken", "")
-	c = _held()
-	U.check("SteamOS refuses: the log says so", await _says(c, "not held, SteamOS refused"))
-	await _let_go(c)
-	DirAccess.remove_absolute(ctl + ".broken")
+	for no: String in [".broken", ".deaf"]:
+		U.fake_steamosctl()
+		U.store(ctl + no, "")
+		c = _held()
+		U.check("SteamOS %s: the log says so" % ("refuses" if no == ".broken" else "agrees and does nothing"),
+				await _says(c, "not held, SteamOS refused"), c.answer())
+		await _let_go(c)
+		DirAccess.remove_absolute(ctl + no)
 
+	# Its power saving, which steamosctl could not put back.
 	U.fake_steamosctl()
-	U.store(ctl + ".absent", "")
+	U.store(ctl + ".gpu/max_freq", "629000000\n")
 	c = _held()
-	U.check("SteamOS does not know this GPU: nothing is touched", await _says(c, "not held, SteamOS does not offer it")
-			and FileAccess.get_file_as_string(ctl + ".log") == "")
+	U.check("SteamOS limits the GPU: nothing is touched", await _says(c, "not held, SteamOS keeps the GPU under 629 MHz")
+			and FileAccess.get_file_as_string(ctl + ".log") == "", c.answer())
 	await _let_go(c)
 
 	c = GpuClock.new()
 	c.ctl = "/nonexistent/steamosctl"
-	c.hold()
+	c.hold(ctl + ".gpu")
 	U.check("no SteamOS (the PC)", c.answer() == "not held, no steamosctl here")
 	c.let_go()
 	U.finish(self)
@@ -77,7 +81,7 @@ func _run() -> void:
 func _held() -> GpuClock:
 	var c := GpuClock.new()
 	c.ctl = ctl
-	c.hold()
+	c.hold(ctl + ".gpu")
 	return c
 
 
@@ -90,16 +94,12 @@ func _let_go(c: GpuClock) -> void:
 		await create_timer(0.02).timeout
 
 
-func _now() -> String:
-	return FileAccess.get_file_as_string(ctl + ".state").strip_edges()
-
-
-## SteamOS is at want after so many commands, no fewer: some lead to where it was already.
-func _state(want: String, commands: int, ms := 8000) -> bool:
+## The kernel has these limits after so many commands, no fewer: some lead to where they were already.
+func _limits(want: String, commands: int, ms := 8000) -> bool:
 	var until := Time.get_ticks_msec() + ms
 	while Time.get_ticks_msec() < until:
 		if FileAccess.get_file_as_string(ctl + ".log").count("\n") == commands:
-			return _now() == want
+			return U.gpu_limits(ctl) == want
 		await create_timer(0.02).timeout
 	return false
 

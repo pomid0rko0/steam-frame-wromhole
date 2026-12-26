@@ -66,10 +66,8 @@ func _process(_delta: float) -> bool:
 	if frames == 2:
 		fake = U.fake_steamvr(APP_ID, 90.0)
 		U.from_steam(r, APP_ID)
-		r.gpu_clock = ProjectSettings.globalize_path("user://fake_gpu")
-		DirAccess.make_dir_absolute(r.gpu_clock)
-		U.store(r.gpu_clock + "/cur_freq", "629000000\n")
-		gpu = U.fake_steamosctl("auto", 680, r.gpu_clock + "/cur_freq")
+		gpu = U.fake_steamosctl()
+		r.gpu_clock = gpu + ".gpu"
 		main.bench.clock.ctl = gpu
 		U.check("app setting found: steam.app.%s, 90 Hz" % APP_ID, r.steam_key == "steam.app." + APP_ID and r.stored == 90.0)
 	if frames == 100:
@@ -191,7 +189,7 @@ func _process(_delta: float) -> bool:
 		_stop(b, p, r)
 		return false
 	if j > 70 and b.running and b.phase in ["segments", "tour"]:
-		held[b.phase + " at " + FileAccess.get_file_as_string(gpu + ".state").strip_edges()] = true
+		held[b.phase + " at " + U.gpu_limits(gpu)] = true
 	if j > 70 and b.running and b.phase == "tour":
 		tour_frames += 1
 		if b.throat_fixed and b.throat and main.renderer.zone_count.x >= 1 and main.renderer.zone_count.y >= 1:
@@ -209,7 +207,7 @@ func _process(_delta: float) -> bool:
 				timed = timed and b.results[i][k].size() == want
 		U.check("speed check: every place timed", timed)
 		U.check("speed check: compared at the GPU's held clock, the tour at the one play gets",
-				held.keys() == ["segments at manual 903", "tour at auto 903"], str(held.keys()))
+				held.keys() == ["segments at 903..903", "tour at 231..903"], str(held.keys()))
 		U.check("speed check: ... and the result names it, for the comparison only", p.bench_text.count("видеокарта") == 1
 				and p.bench_text.contains("на глаз · видеокарта 903 МГц"), p.bench_text)
 		U.check("speed check: the tour went round, frames counted", b.report.steps.size() == b.tour.size()
@@ -264,10 +262,10 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		stopped = 1
 		return
 	stopped += 1
-	var clock := FileAccess.get_file_as_string(gpu + ".state").strip_edges()
-	if r.writing or stopped < 5 or (clock != "auto 903" and stopped < 100):
+	var clock := U.gpu_limits(gpu)
+	if r.writing or stopped < 5 or (clock != "231..903" and stopped < 100):
 		return
-	U.check("... the GPU's clock is the governor's again", clock == "auto 903", clock)
+	U.check("... the GPU's clock is the governor's again", clock == "231..903", clock)
 	U.check("... and SteamVR has it, nothing left for the next start", _in_steamvr() == BEFORE_BENCH and r.stored == BEFORE_BENCH
 			and Menu.kept_rate(r.steam_key) == [])
 	stopped = 0

@@ -6,23 +6,33 @@ extends RefCounted
 ## SteamOS sets the clock without root (steamosctl), but the setting outlives whoever set it. So a
 ## process of its own holds it, and puts back what it found there as soon as its input ends: when
 ## the comparison lets go, or with the app, however that ends.
+## What is set only the kernel says, in the limits it keeps the clock between: the same twice is a
+## clock fixed by hand. Asked for it, the Frame's steamosctl 26.4 says "auto" at any level, and gives
+## the clock of the moment for the one set.
 
 const CTL := "/usr/bin/steamosctl"
-# $1: steamosctl. It answers "GPU performance level: auto". Bound every call: SteamOS may not answer.
+# $1: steamosctl, $2: the GPU's devfreq directory. Bound every call: SteamOS may not answer.
 const HOLD := """
-get() { v=$(timeout -k 1 3 "$ctl" "get-$1" 2>/dev/null) || v=; echo "${v##*: }"; }
+mhz() { read -r hz < "$gpu/$1_freq"; echo $((hz / 1000000)); }
 put() { timeout -k 1 3 "$ctl" "set-$1" "$2" >/dev/null 2>&1; }
 back() {
 	trap '' TERM HUP INT PIPE
-	[ "$own" != manual ] || put manual-gpu-clock "$mhz"
-	put gpu-performance-level "$own"
+	if [ "$min" = "$max" ]; then put manual-gpu-clock "$min"; else put gpu-performance-level auto; fi
 }
-ctl=$1
-own=$(get gpu-performance-level) mhz=$(get manual-gpu-clock) top=$(get manual-gpu-clock-max)
-[ -n "$own" ] && [ -n "$top" ] || { echo "not held, SteamOS does not offer it"; exit; }
+ctl=$1 gpu=$2
+min=$(mhz min) max=$(mhz max) top=0
+for hz in $(cat "$gpu/available_frequencies"); do [ "$hz" -le "$top" ] || top=$hz; done
+top=$((top / 1000000))
+if [ "$min" = 0 ] || [ "$top" = 0 ]; then echo "not held, the kernel shows no limits"; exit
+elif [ "$min" = "$max" ]; then was="fixed at $min MHz"
+elif [ "$max" = "$top" ]; then was=auto
+else echo "not held, SteamOS keeps the GPU under $max MHz"; exit     # its power saving: no way to put that back
+fi
 trap 'back; exit' TERM HUP INT
-if put gpu-performance-level manual && put manual-gpu-clock "$top"; then
-	echo "held at $top MHz, was $own"
+put gpu-performance-level manual
+put manual-gpu-clock "$top"
+if [ "$(mhz min) $(mhz max)" = "$top $top" ]; then
+	echo "held at $top MHz, was $was"
 else
 	echo "not held, SteamOS refused"
 fi
@@ -34,9 +44,10 @@ var ctl := CTL
 var _pipe := {}
 
 
-func hold() -> void:
-	if FileAccess.file_exists(ctl):
-		_pipe = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "sh", "-c", HOLD, "sh", ctl], false)
+## gpu: the GPU's devfreq directory (FrameRate.gpu_clock), "" if the kernel shows none.
+func hold(gpu: String) -> void:
+	if gpu != "" and FileAccess.file_exists(ctl):
+		_pipe = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "sh", "-c", HOLD, "sh", ctl, gpu], false)
 
 
 func let_go() -> void:

@@ -406,7 +406,7 @@ func start() -> void:
 	var total := plan.size() * (warm + time) + preparing * PREPARE + (tour_s if _headset() else 0.0)
 	_show("замер: закрой глаза, не двигай головой, ~%d мин" % ceili(total / 60.0))
 	if _headset():
-		clock.hold()            # the variants' preparing gives it time
+		clock.hold(main.rate.gpu_clock)     # the variants' preparing gives it time
 	_rate(RATE, "prepare")
 
 
