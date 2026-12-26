@@ -628,8 +628,10 @@ func _hanging(w: BallWorld, frames := 30) -> float:
 			if o is BallWorld.Cube:
 				(o as BallWorld.Cube).w = Vector3.ZERO
 			if (w.space.embed(o.l, o.n) - w.space.embed(b.l, b.n)).length() > 1.2:      # out of its reach
-				alone.balls.erase(o)
-				alone.cubes.erase(o)
+				if o is BallWorld.Cube:
+					alone.cubes.erase(o)
+				else:
+					alone.balls.erase(o)
 		for k in frames:
 			alone.step(1.0 / 60.0, hands.balls())
 		far = maxf(far, (w.space.embed(b.l, b.n) - w.space.embed(all[i].l, all[i].n)).length())
@@ -826,8 +828,10 @@ func _support_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		for i in w.balls.size() + w.cubes.size():
 			var less := _copy(w)
 			var gone: BallWorld.Body = (less.balls + less.cubes)[i]
-			less.balls.erase(gone)
-			less.cubes.erase(gone)
+			if gone is BallWorld.Cube:
+				less.cubes.erase(gone)
+			else:
+				less.balls.erase(gone)
 			tried += 1
 			var up := less.cubes.map(_height)
 			for m in 30:
