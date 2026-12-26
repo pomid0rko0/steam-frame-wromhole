@@ -381,6 +381,11 @@ BUSY=1 tools/frame.sh put "$offline"
 if BENCH=stopped tools/frame.sh run --bench > bench.log 2>&1; then echo "took a stopped speed check for a whole one"; exit 1; fi
 grep -F "the speed check did not finish" bench.log
 BENCH=done tools/frame.sh run --bench
+printf 'headset: free\nheadset: The wear sensor reports the headset worn.\nrefresh: 144\n' > "$LOG"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh put "$offline"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh run
+echo "headset: free" >> "$LOG"
+BUSY=1 tools/frame.sh put "$offline"
 printf altered >> "$EXE"
 reject "changed executable" tools/frame.sh run
 RESULT=ok tools/export.sh --check one_eye
