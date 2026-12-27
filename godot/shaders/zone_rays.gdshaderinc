@@ -20,6 +20,7 @@
 
 const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_COPIES = 40;       // copies tried on the cylinder at most (one as a rule: zone_first)
+const int ZONE_APART = 8;         // copies in one texel told apart
 const float ZONE_SMALL = 0.6;     // rad: a body that spans less of the throat has edges to take straight
 const int ZONE_STEPS = 48;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
 const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it
@@ -206,12 +207,45 @@ float zone_leg_theta(GeoLeg g, float th) {
 }
 
 // Half the spread of a texel's rays: in the angle they leave the eye at, in the turn where the cylinder
-// starts, and in the turn a metre along it.
+// starts, in the angle they go along it at, and in the turn where they leave the zone.
 struct ZoneFoot {
 	float a;
 	float psi2;
-	float rate;
+	float cyl;
+	float past;
 };
+
+// The angle off the eye's radial of the rays that wind round the throat for ever: between those that go
+// through it and those that turn back, or, from the cylinder, those that leave it by either end
+float zone_limit(float el, vec3 eye) {
+	return abs(el) <= g_prof.z ? 0.5 * GEO_PI : GEO_PI - geo_asin(min(g_prof2.z / eye.x, 1.0));
+}
+
+// The ray at the angle a from an eye next to them, and the spread there of those within f.a of it (and no
+// farther than limit, zone_limit's): by what runs away, the logarithm of how near their impacts are to
+// the limit's, and the angle they go along the throat at
+ZonePath zone_winding(float el, vec3 eye, float a, float limit, inout ZoneFoot f) {
+	vec2 sc = geo_sincos(a), s1 = geo_sincos(a < limit ? a - f.a : max(a - f.a, limit)), s2 = geo_sincos(a < limit ? min(a + f.a, limit) : a + f.a), to;
+	float b, gap, sigma, b1, gap1;
+	geo_impact(eye, sc.y, sc.x, b, gap, sigma);
+	geo_impact(eye, s1.y, s1.x, b1, gap1, to.x);
+	geo_impact(eye, s2.y, s2.x, b1, gap1, to.y);
+	ZonePath z = zone_path(el, eye, abs(el) < g_prof.w || (sc.y < 0.0 && b < g_prof2.x), sc.y, sc.x, b, gap, sigma);
+	// an end at the limit itself: a tenth of the middle's way from it
+	bool past = sigma < g_prof2.y;
+	vec2 off = max((to - g_prof2.y) * (past ? -1.0 : 1.0), vec2(0.1 * abs(sigma - g_prof2.y)));
+	vec2 ends = g_prof2.y + (past ? -off : off);
+	vec2 ul = max(ends, vec2(g_prof2.y)), Dw = sqrt(ul) + sqrt(max(ul - ends, vec2(0.0)));
+	float leg = abs(z.g.f0.x * log(Dw.x / Dw.y));
+	if (z.first == 2) f.cyl = f.a;
+	else {
+		vec2 k = sqrt(max(-2.0 * g_prof.y * ends * (g_prof.x + b), vec2(0.0))) / g_prof.x;
+		f.cyl = 0.5 * abs(k.x - k.y);
+	}
+	f.psi2 = z.first < 2 ? leg : 0.0;
+	f.past = f.psi2 + leg + (z.passes ? z.m2 * f.cyl * z.cyl.y * z.cyl.y / g_prof.x : 0.0);
+	return z;
+}
 
 // Where a texel's rays meet a body: the way there from the eye, m (sky: farther than any), the piece,
 // the place on it: metres (0, 2, 4) or x (1, 3), how far to the side of the texel's middle ray, m
@@ -281,9 +315,9 @@ float zone_in(ZoneBody q, vec3 p, vec3 dp, vec3 e, float side) {
 	return max(max(s.x, s.y), max(s.z, s.w));
 }
 
-// which of the texel's rays, from -half_ to half_, a band takes
-uint zone_bits(vec2 band, float half_) {
-	vec2 at = clamp(round((band / half_ + 1.0) * 16.0), 0.0, 32.0);
+// which of the texel's rays a band takes, itself in halves of their spread
+uint zone_bits(vec2 band) {
+	vec2 at = clamp(round((band + 1.0) * 16.0), 0.0, 32.0);
 	uint n = uint(max(at.y - at.x, 0.0));
 	return n >= 32u ? ~0u : ((1u << n) - 1u) << uint(at.x);
 }
@@ -335,7 +369,7 @@ struct ZoneRow {
 	float o0;
 	float gap;
 	float around;      // no point of the body farther from its centre
-	float half_;       // half the spread of the texel's rays where they pass it
+	vec2 half_;        // half the spread of the texel's rays at copy 0, and what a turn adds
 	bool eye;          // the eye is on the cylinder
 };
 
@@ -352,7 +386,7 @@ ZoneRow zone_row(ZonePath z, vec3 c, float psi_c) {
 	r.ds = ZONE_PI2 * rho * r.along.x;
 	r.gap = max(ZONE_PI2 * rho * r.across.x, GEO_TINY20);
 	r.around = 0.0;
-	r.half_ = 0.0;
+	r.half_ = vec2(0.0);
 	r.eye = false;
 	return r;
 }
@@ -366,13 +400,21 @@ void zone_unrolled(ZoneRow r, float l, vec2 at, out vec3 p, out vec3 dp, out vec
 	e = r.across.x * t + r.across.y * up;
 }
 
-// The body's edges seen across the rays, from its centre: taken straight there, then for a cube at the
-// corners that gives, where they are right
+// The body's edges seen across the rays, from its centre. The cylinder cuts a ball nearly in an ellipse:
+// as long along the throat as the cut is wide in space, longer round it by the arc over the chord. A cube
+// is taken straight at its centre, then at the corners that gives, where they are right.
 vec2 zone_edges(ZoneRow r, ZoneBody q) {
+	if (!q.cube) {
+		float A = length(q.c.xy), d = g_prof.x - A;
+		float h2 = q.size * q.size - q.off * q.off - d * d;
+		if (h2 <= 0.0) return vec2(1.0, -1.0);
+		float round_ = g_prof.x * geo_acos(max(1.0 - h2 / (2.0 * g_prof.x * A), -1.0)) * r.across.x;
+		return sqrt(round_ * round_ + h2 * r.across.y * r.across.y) * vec2(-1.0, 1.0);
+	}
 	vec3 p, dp, e;
 	zone_unrolled(r, q.c.z, vec2(0.0), p, dp, e);
 	vec2 band = zone_band(q, p, dp, e);
-	if (!q.cube || band.x >= band.y) return band;
+	if (band.x >= band.y) return band;
 	for (int i = 0; i < 2; i++) {
 		vec2 at = band[i] * r.across;
 		zone_unrolled(r, q.c.z, at, p, dp, e);
@@ -381,6 +423,16 @@ vec2 zone_edges(ZoneRow r, ZoneBody q) {
 		band[i] += zone_band(q, p, dp, e)[i];
 	}
 	return band;
+}
+
+float zone_half(ZoneRow r, float n) {
+	return max(r.half_.x + n * r.half_.y, 1e-7);
+}
+
+// Copy n's band in halves of the spread there. The rays part as they go, so the copies draw together
+// toward the ray that only goes round, which none of them ever leaves behind.
+vec2 zone_copy_band(ZoneRow r, vec2 band, float n) {
+	return (band + r.o0 + n * r.gap) / zone_half(r, n);
 }
 
 // Copy n, by the ray side off the middle one: the way in, by steps no longer than it is away
@@ -399,7 +451,8 @@ bool zone_copy(ZonePath z, ZoneBody q, ZoneRow r, float n, float side, inout Zon
 		float step = zone_step(q, p, dp, r.along.x * r.along.x / g_prof.x);
 		if (step == 0.0) {
 			if (i == 0 && cut && r.eye) return false;
-			h = ZoneHit(z.at2.y + s0 + s, 2, (s0 + s) / z.cyl.y, side, zone_bits(zone_band(q, p, dp, e) + side, r.half_), r.half_);
+			float half_ = zone_half(r, n);
+			h = ZoneHit(z.at2.y + s0 + s, 2, (s0 + s) / z.cyl.y, side, zone_bits((zone_band(q, p, dp, e) + side) / half_), half_);
 			return true;
 		}
 		s += step;
@@ -407,12 +460,16 @@ bool zone_copy(ZonePath z, ZoneBody q, ZoneRow r, float n, float side, inout Zon
 	return false;
 }
 
-// The first copy from n0 to n1 a ray meets, of those whose edges come within near of the middle one: the
-// first as a rule. Where they stand close and the edges are only known to be somewhere, a few of them,
-// then between the last missed and the first met.
-bool zone_first(ZonePath z, ZoneBody q, ZoneRow r, vec2 band, float near, float n0, float n1, bool beside, inout ZoneHit h) {
-	float missed = max(n0, ceil((-near - band.y - r.o0) / r.gap)) - 1.0;
-	float last = min(n1, floor((near - band.x - r.o0) / r.gap)), met = last + 1.0;
+// The copies from n0 to n1 whose edges come within near.x (and near.y more a turn) of the middle ray
+vec2 zone_near(ZoneRow r, vec2 band, vec2 near, float n0, float n1) {
+	return vec2(max(n0, ceil((-near.x - band.y - r.o0) / (r.gap + near.y))),
+			r.gap > near.y ? min(n1, floor((near.x - band.x - r.o0) / (r.gap - near.y))) : n1);
+}
+
+// The first of the copies near a ray meets: the very first as a rule. Where they stand close and the
+// edges are only known to be somewhere, a few of them, then between the last missed and the first met.
+bool zone_first(ZonePath z, ZoneBody q, ZoneRow r, vec2 band, vec2 near, bool beside, inout ZoneHit h) {
+	float missed = near.x - 1.0, last = near.y, met = last + 1.0;
 	float stride = max(floor((last - missed) / 16.0), 1.0);
 	for (int c = 0; c < ZONE_COPIES; c++) {
 		float n = met <= last ? floor(0.5 * (missed + met)) : (c == 0 ? missed + 1.0 : min(missed + stride, last));
@@ -429,38 +486,39 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float psi_c, float dmax, 
 	if (n0 > n1) return false;
 	ZoneRow r = zone_row(z, q.c, psi_c);
 	r.around = max(rho * dmax, zone_reach(q.cube, q.size));
-	r.half_ = clamp(rho * r.across.x * (f.psi2 + f.rate * abs(q.c.z - z.l2)), 1e-7, 1e4);
+	r.half_ = vec2(rho * r.across.x * f.psi2 + f.cyl * r.s0, f.cyl * r.ds);
 	r.eye = eye;
 	// none behind where the ray starts there
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
 	ZoneHit g = h;
 	if (dmax > ZONE_SMALL) {
-		if (!zone_first(z, q, r, vec2(-r.around, r.around), 0.0, n0, n1, false, g) || g.len >= h.len) return false;
+		vec2 band = vec2(-r.around, r.around);
+		if (!zone_first(z, q, r, band, zone_near(r, band, vec2(0.0), n0, n1), false, g) || g.len >= h.len) return false;
 		g.rays = ~0u;
 		h = g;
 		return true;
 	}
 	vec2 band = zone_edges(r, q);
-	float wide = band.y - band.x;
-	if (wide <= 0.0) return false;
+	if (band.x >= band.y) return false;
 	// the middle ray, else another of the texel's
-	if (!zone_first(z, q, r, band, 0.1 * q.size * dmax * dmax, n0, n1, false, g)
-			&& (f.a == 0.0 || !zone_first(z, q, r, band, r.half_, n0, n1, true, g))) return false;
+	vec2 near = zone_near(r, band, r.half_, n0, n1);
+	if (!zone_first(z, q, r, band, zone_near(r, band, vec2(0.1 * q.size * dmax * dmax, 0.0), n0, n1), false, g)
+			&& (f.a == 0.0 || !zone_first(z, q, r, band, near, true, g))) return false;
 	if (g.len >= h.len) return false;
 	if (f.a == 0.0) g.rays = ~0u;
-	else if (r.gap < wide + 2.0 * r.half_) {
-		// more than one copy in the texel
-		if (wide >= r.gap) g.rays = zone_bits(vec2(n0 * r.gap, n1 * r.gap + wide) + r.o0 + band.x, r.half_);
-		else if (r.gap > 0.25 * r.half_) {
-			float n = max(n0, ceil((-r.half_ - band.y - r.o0) / r.gap));
-			for (int c = 0; c < 9 && n <= n1; c++, n += 1.0) {
-				if (r.s0 + n * r.ds > 0.0) g.rays |= zone_bits(band + r.o0 + n * r.gap, r.half_);
+	else {
+		float n = near.x;
+		for (int c = 0; c < ZONE_APART && n <= near.y && g.rays != ~0u; c++, n += 1.0) g.rays |= zone_bits(zone_copy_band(r, band, n));
+		if (n <= near.y && g.rays != ~0u) {
+			// the rest: from edge to edge where they overlap, else as large a share, elsewhere for each body
+			vec2 a = zone_copy_band(r, band, n), b = zone_copy_band(r, band, n + 1.0), last = zone_copy_band(r, band, near.y);
+			uint rest = zone_bits(vec2(min(a.x, last.x), max(a.y, last.y)));
+			float share = (a.y - a.x) / max(abs(b.x - a.x), GEO_TINY20);
+			if (share < 1.0) {
+				uint k = uint(round(32.0 * share)), at = uint(abs(q.c.z) * 100.0) & 31u, bits = (1u << k) - 1u;
+				rest &= (bits << at) | (at == 0u ? 0u : bits >> (32u - at));
 			}
-		} else {
-			// too many to tell apart: as large a share, elsewhere for each body
-			uint n = uint(round(32.0 * wide / r.gap)), at = uint(abs(q.c.z) * 100.0) & 31u;
-			uint bits = n >= 32u ? ~0u : (1u << n) - 1u;
-			g.rays = (bits << at) | (at == 0u ? 0u : bits >> (32u - at));
+			g.rays |= rest;
 		}
 	}
 	if (g.rays == 0u) return false;
@@ -485,13 +543,16 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 	return z.passes && z.m2 > 0.0 && zone_cylinder(z, q, f, psi_c, dmax, direct ? -1e9 : 1.0, z.first == 2, h);
 #else
 	float R = g_prof.y;
+	// past the throat they part by its turns too, up to a whole one
+	float winds = min(f.past, GEO_PI);
 	for (int k = z.first; k <= 4; k++) {
 		bool eye = k == z.first;
-		// a ray that turned back before the throat turns by less the greater its impact
-		bool turned = k >= 3 && z.first < 2 && !z.passes;
+		// the greater a ray's impact the further round it is, but where it turned back before the throat; and
+		// zone_across's way is the other one on the straight way in
+		bool turned = k == 0 || (k >= 3 && z.first < 2 && !z.passes);
 		if (k == 1 || k == 3) {
 			// the stretch of the leg where the texel's rays come near the bounding ball, in the direction of the way
-			float wider = f.a * ((k == 1 ? z.at2.y : z.at4.y) + reach);
+			float wider = max(f.a * ((k == 1 ? z.at2.y : z.at4.y) + reach), k == 1 ? 0.0 : g_prof2.x * winds);
 			vec2 th = zone_slab_theta(A, (k == 1 ? z.side : z.away) * q.c.z, (sqrt(q2) + wider) * (sqrt(q2) + wider));
 			if (th.x > th.y || z.g.span <= 0.0) continue;
 			vec2 xx = vec2(zone_leg_theta(z.g, th.x), zone_leg_theta(z.g, th.y));
@@ -510,7 +571,10 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 				zone_leg_point(z, k, x, p, dp, way);
 				float speed = length(dp);
 				dp /= speed;
+				vec2 sc = geo_sincos(way.x);
+				vec3 e = zone_across(dp, sc);
 				float half_ = max(way.y * f.a, 1e-7);
+				if (k == 3) half_ = max(half_, winds * abs(p.x * e.y - p.y * e.x));
 				ZoneBody near = q;
 				if (!middle) near.size += half_;
 				float step = zone_step(near, p, dp, bend);
@@ -526,10 +590,8 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 				}
 				if (step == 0.0 && ahead == 0.0) {
 					if (i == 0 && eye) break;
-					vec2 sc = geo_sincos(way.x);
-					vec3 e = zone_across(dp, sc);
 					vec2 band = zone_band(q, p, dp, e);
-					uint rays = f.a > 0.0 ? zone_bits(band, half_) : ~0u;
+					uint rays = f.a > 0.0 ? zone_bits(band / half_) : ~0u;
 					if (rays != 0u) {
 						if (!middle && band.x < 0.0 && band.y > 0.0) {
 							middle = true;
@@ -572,8 +634,14 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 			}
 			if (foot < -reach || foot > far + reach) continue;
 			float half_ = max((behind + max(foot, 0.0)) * f.a, 1e-7), side = 0.0, t0;
+			if (!eye) {
+				// from where they leave the zone apart, on at the angles they leave it at: by its own turn and
+				// its impact's, which take from each other where the ray turned back
+				float out_ = dot(p, dp), c = f.a * z.eye.x * abs(z.dir.x) / max(out_, GEO_TINY20);
+				half_ = max(winds * out_ + max(foot, 0.0) * abs(winds + (turned ? -c : c)), 1e-7);
+			}
 			vec2 band = zone_band(q, p3 + foot * d3, d3, e);
-			uint rays = f.a > 0.0 ? zone_bits(band, half_) : ~0u;
+			uint rays = f.a > 0.0 ? zone_bits(band / half_) : ~0u;
 			bool met = zone_straight(q, p3, dp, far, eye, t0);
 			if (!met && f.a > 0.0 && rays != 0u) {
 				side = zone_beside(band);

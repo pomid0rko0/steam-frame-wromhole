@@ -267,7 +267,7 @@ void main() {
 }
 #elif defined(ZONE_BODIES)
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-shared vec3 s_ray[64];      // a texel's middle ray: its angle off the eye's radial, its turn where the cylinder starts, 1 if it gets there
+shared vec3 s_ray[64];      // a texel's middle ray: its angle off the eye's radial, its turn where the cylinder starts and where it leaves the zone
 // A body's colour at a hit, lit as the meshes are (body.gdshaderinc), a cube's dark edges as wide as the
 // texel's rays are apart there
 vec3 fov_body(int i, ZonePath z, ZoneHit h, vec3 en, vec3 t) {
@@ -311,43 +311,16 @@ vec3 fov_unpack(uint q) {
 	vec3 c = vec3(q & 1023u, (q >> 10) & 1023u, q >> 20) / 1023.0;
 	return c * c;
 }
-void main() {
-#ifdef ZONE_CYLINDER
-	uvec2 tile = zt.tiles[fov_zone_tile(0u, gl_WorkGroupID.x)];
-#else
-	uvec2 tile = zt.tiles[fov_zone_tile(1u, gl_WorkGroupID.x)];
-#endif
-	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24);
-	uint v = id.z, me = gl_LocalInvocationIndex;
-	vec2 p;
-	float rho, s, k;
-	bool used = fov_texel(id, p, rho, s, k) && fovp.pic.w < 0.5;
-	vec4 e = eyes[6u * v];
-	vec3 eye = eyes[6u * v + 4u].xyz;
-	vec3 d = normalize((fovp.ray[v] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
-	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-	float ca, sa, b, gap, sigma;
-	vec3 tr;
-	bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
-	ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma);
-	// how far the texel's rays spread, from its neighbours' middle ones
-	s_ray[me] = vec3(geo_atan2(sa, ca), z.at2.x, z.passes ? 1.0 : 0.0);
-	barrier();
-	vec3 r0 = s_ray[me], rx = s_ray[me ^ 1u], ry = s_ray[me ^ 8u];
-	ZoneFoot f;
-	// (a square spreads as widely whichever way it is seen: by the root of the squares)
-	f.a = 0.5 * length(vec2(rx.x, ry.x) - r0.x);
-	f.psi2 = r0.z * rx.z * ry.z * 0.5 * length(vec2(rx.y, ry.y) - r0.y);
-	f.rate = min(f.a * eye.x * abs(ca) * z.cyl.y * z.cyl.y * z.cyl.y / (g_prof.x * g_prof.x), 1e6);
-	if (!used) return;
-	vec4 back = imageLoad(out_img, ivec3(id));
+// What the texel's rays show of the bodies near (their ranks' bits) before back: the mean colour, and the
+// way to what most of them show, -1 where none meets any
+vec4 fov_bodies(ZonePath z, ZoneFoot f, uint near, vec4 e, vec3 tr, vec4 back) {
 	// the bodies in the order the ray passes them as a rule: nothing behind one that hides all is looked for
 	float lens[FOV_LAYERS];
 	uint rays[FOV_LAYERS], cols[FOV_LAYERS];
 	int n = 0;
 	float far = back.a;
-	bool rising = z.first == 2 ? z.dl2 > 0.0 : (ca < 0.0) == (e.x < 0.0);
-	for (uint near = tile.y; near != 0u; ) {
+	bool rising = z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0);
+	while (near != 0u) {
 		int rank = rising ? findLSB(near) : findMSB(near);
 		near &= ~(1u << uint(rank));
 		int i = int(zt.slots[rank]);
@@ -378,7 +351,7 @@ void main() {
 			}
 		}
 	}
-	if (n == 0) return;
+	if (n == 0) return vec4(back.rgb, -1.0);
 	vec3 col = vec3(0.0);
 	uint left = ~0u;
 	float len = back.a;
@@ -389,7 +362,62 @@ void main() {
 		if (bitCount(left) > 16 && bitCount(rest) <= 16) len = lens[j];
 		left = rest;
 	}
-	col += float(bitCount(left)) / 32.0 * back.rgb;
+	return vec4(col + float(bitCount(left)) / 32.0 * back.rgb, len);
+}
+void main() {
+#ifdef ZONE_CYLINDER
+	uvec2 tile = zt.tiles[fov_zone_tile(0u, gl_WorkGroupID.x)];
+#else
+	uvec2 tile = zt.tiles[fov_zone_tile(1u, gl_WorkGroupID.x)];
+#endif
+	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24);
+	uint v = id.z, me = gl_LocalInvocationIndex;
+	vec2 p;
+	float rho, s, k;
+	bool used = fov_texel(id, p, rho, s, k) && fovp.pic.w < 0.5;
+	vec4 e = eyes[6u * v];
+	vec3 eye = eyes[6u * v + 4u].xyz;
+	vec3 d = normalize((fovp.ray[v] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
+	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
+	float ca, sa, b, gap, sigma;
+	vec3 tr;
+	bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
+	ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma);
+	// how far the texel's rays spread, from its neighbours' middle ones
+	s_ray[me] = vec3(geo_atan2(sa, ca), z.at2.x, z.at4.x);
+	barrier();
+	vec3 r0 = s_ray[me], rx = s_ray[me ^ 1u], ry = s_ray[me ^ 8u];
+	ZoneFoot f;
+	// (a square spreads as widely whichever way it is seen: by the root of the squares)
+	f.a = 0.5 * length(vec2(rx.x, ry.x) - r0.x);
+	f.psi2 = 0.5 * length(vec2(rx.y, ry.y) - r0.y);
+	f.past = 0.5 * length(vec2(rx.z, ry.z) - r0.z);
+	// the sine of the way's angle there is the impact over rho0
+	f.cyl = z.first == 2 ? f.a : min(f.a * eye.x * abs(ca) * z.cyl.y / g_prof.x, 1e6);
+	if (!used) return;
+	vec4 back = imageLoad(out_img, ivec3(id));
+	// Next to the rays that wind round the throat for ever its neighbours may go the other way. They part the
+	// rays that go through the throat from those that turn back: a texel with both is two
+	float limit = zone_limit(e.x, eye), off = abs(limit - r0.x), whole = f.a;
+	bool two = z.first != 2 && off < whole;
+	vec3 col = vec3(0.0);
+	float len = back.a, share = 1.0;
+	bool met = false;
+	for (int part = 0; part < (two ? 2 : 1); part++) {
+		float at = r0.x;
+		if (two) {
+			float end = r0.x + (part == 0 ? -whole : whole);
+			at = 0.5 * (end + limit);
+			f.a = 0.5 * abs(end - limit);
+			share = f.a / whole;
+		}
+		if (off < 2.0 * whole) z = zone_winding(e.x, eye, at, limit, f);
+		vec4 seen = fov_bodies(z, f, tile.y, e, tr, back);
+		col += share * seen.rgb;
+		met = met || seen.a >= 0.0;
+		if (seen.a >= 0.0 && share >= 0.5) len = seen.a;
+	}
+	if (!met) return;
 	if (fovp.pic.z == 1.0 && rho > fovp.warp1[v].x) col = mix(col, fov_tint(s), 0.35);
 	imageStore(out_img, ivec3(id), fov_pixel(col, len));
 }

@@ -44,11 +44,11 @@ import_scripts || exit 2
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
-# balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent
+# balls, cubes and beams (headset), each place of curved_check.gd's PLACES and CROWDS, where light is bent
 # (crvN; crfN with foveation, as the headset has it by default), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
-PLACES=$(seq 0 25)
+PLACES=$(seq 0 26)
 ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then

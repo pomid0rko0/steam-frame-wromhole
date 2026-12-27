@@ -34,6 +34,17 @@ def scene(fovea):
             'fovea': [SIZE / 2, SIZE / 2, 12.0, 0.05] * 2 if fovea else []}
 
 
+def rings():
+    """In the throat looking round it, a ball before the eyes, a ball and a cube on the throat's far side:
+    light reaches those round the eyes every way, by each odd number of half turns, so their images
+    are rings one in another, the farther the thinner."""
+    data, l, r = scene(True), 1.0, 3.0
+    data['head']['frame'] = [[1, 0, 0, 0], [0, 0, 0, 1], [0, 0, -1, 0]]
+    data['balls'] = [{'c': [r * float(np.cos(0.4)), r * float(np.sin(0.4)), 0.0, l + 0.1], 'r': 0.2}, {'c': [-r, 0, 0, l - 1.5], 'r': 0.1}]
+    data['cubes'][0].update(c=[-r, 0, 0, l + 1.5], half=0.08)
+    return data
+
+
 def draw(pre, data):
     """Both eyes' pictures as a right renderer draws them, whose bodies are all meshes."""
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
@@ -48,11 +59,33 @@ def draw(pre, data):
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
+def shares(data):
+    """The left eye's Backdrop and the share of each of its texels that balls and cubes cover, by 9 x 9 rays."""
+    curved.load(data)
+    back = curved.Backdrop(0)
+    u = (np.arange(9) + 0.5) / 9 - 0.5
+    dx, dy = (a.ravel()[:, None] for a in np.meshgrid(u, u))
+    x, y = back.place(back.q[0] + dx, back.q[1] + dy)
+    kind = curved.trace(back.l0, back.n0, curved.to_tangent(back.n0, curved.pixel_rays(back.eye, x.ravel(), y.ravel()), back.axes))[0]
+    return back, *((kind.reshape(x.shape) == k).mean(0).reshape(back.px.shape) for k in (1, 2))
+
+
+def draw_shares(pre, data, back, ball, cube):
+    """That eye's picture with the bodies drawn by rays: a texel of foveation's texture takes a body's colour
+    by its share. (The other's is as good as none: only the spoiled views take from it.)"""
+    pre.with_name(pre.name + '.json').write_text(json.dumps(data))
+    ball, cube = ball.reshape(-1, 1), cube.reshape(-1, 1)
+    texture = (1 - ball - cube) * back.col + ball * np.array([1.0, 0, 0]) + cube * np.array([0, 1.0, 0])
+    img = curved.srgb(sum(w[..., None] * texture[at] for at, w in back.four)).round().astype(np.uint8)
+    Image.fromarray(img).save(f'{pre}_app_left.png')
+    Image.fromarray(255 - img).save(f'{pre}_app_right.png')
+
+
 class Curved(unittest.TestCase):
-    def judge(self, pre):
+    def judge(self, pre, eyes=('left', 'right')):
         """What the suite reads: the script's verdict on the files, one eye at a time."""
         out = []
-        for eye in ('left', 'right'):
+        for eye in eyes:
             text = io.StringIO()
             with contextlib.redirect_stdout(text):
                 curved.main([str(pre), eye])
@@ -77,6 +110,26 @@ class Curved(unittest.TestCase):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
+
+    def test_bodies_by_their_shares(self):
+        thin = lambda m: (m > 0) & (m < 0.4)
+        changes = {
+            'as they are': (lambda b, c: (b, c), 'PASS'),
+            'thin rings lost': (lambda b, c: (np.where(thin(b), 0, b), np.where(thin(c), 0, c)), 'FAIL'),
+            'thin rings solid': (lambda b, c: (np.where(thin(b), 1 - c, b), c), 'FAIL'),
+            'balls for cubes': (lambda b, c: (c, b), 'FAIL'),
+            'a faint stain where no body is': (lambda b, c: (np.where(b + c == 0, 0.1, b), c), 'FAIL'),
+            'a texel off': (lambda b, c: (np.roll(b, 1, 1), np.roll(c, 1, 1)), 'FAIL'),
+        }
+        data = rings()
+        back, *drawn = shares(data)
+        # (every other pixel: the picture is small)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(curved, 'GRID', 2):
+            for k, (name, (change, verdict)) in enumerate(changes.items()):
+                with self.subTest(name):
+                    draw_shares(Path(tmp, f's{k}'), data, back, *change(*drawn))
+                    verdicts, text = self.judge(Path(tmp, f's{k}'), ('left',))
+                    self.assertEqual(verdicts, [verdict], text)
 
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
