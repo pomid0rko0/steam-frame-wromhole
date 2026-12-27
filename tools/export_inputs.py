@@ -147,15 +147,13 @@ def export(godot, work, preset, file, short, revision, target, check, label, mod
             process = subprocess.Popen([test / "tools/test_stereo.sh", "--full"], cwd=test,
                                        process_group=0)
         run_godot(godot, work / "godot", "--export-release", preset, binary)
-        if mode == "library":
-            return
         archive = work / "archive.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(binary, file)
         dest = ROOT / "godot/build" / f"wormhole_vr_{label}{check}_{commit}_{target}.zip"
         if not verify:
             archive.replace(dest)
-            print(f"{dest}: attach it to the chat")
+            print(f"{dest}: export only, no stereo result goes with it")
             return
 
         # Hash the private outputs, never a public path another export could replace.

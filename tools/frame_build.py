@@ -1,4 +1,4 @@
-"""Verify the exact archive and executable before frame.sh transfers anything."""
+"""Verify the exact archive and executable before frame.sh installs anything."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,7 @@ from urllib.parse import quote
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE = "wormhole_vr.arm64"
+EXE = {"steam_frame": "wormhole_vr.arm64", "pc_linux": "wormhole_vr.x86_64"}   # by export.sh's target
 
 
 def sha256(path):
@@ -46,7 +46,7 @@ def run_artifacts(path):
         page += 1
 
 
-def ci_archive(ref, check, archive):
+def ci_archive(ref, target, check, archive):
     # Choose one push, then poll that run only. A commit's check-runs can mix
     # several pushes. The workflow's final success covers all the stereo shares.
     encoded = quote(ref, safe="")
@@ -83,7 +83,7 @@ def ci_archive(ref, check, archive):
     # All attempts share one artifact list, even after a partial rerun.
     label = branch.replace("/", "-") + "_" + origin + ("_check" if check else "")
     prefix = f"wormhole_vr_{label}_"
-    suffix = "_steam_frame.zip"
+    suffix = f"_{target}.zip"
     matches = []
     for item in run_artifacts(path):
         name = item["name"]
@@ -108,7 +108,7 @@ def local_proof(records, archive, name):
     digest = sha256(archive)
     record = records / (digest + ".json")
     require(record.is_file(), "no full stereo result for this ZIP (unverified or changed): "
-                              "use tools/export.sh --verify, or give a commit/branch for CI")
+                              "use tools/export.sh, or give a commit/branch for CI")
     proof = json.loads(record.read_text())
     require(proof["archive"] == digest and proof["name"] == name, "changed or renamed ZIP: refusing installation")
     require(proof["status"] == "passed", f"local stereo {proof['status']}: refusing installation")
@@ -151,7 +151,7 @@ def marker(binary):
     return build
 
 
-def prepare(records, tmp, build, check):
+def prepare(records, tmp, build, target, check):
     archive = tmp / "build.zip"
     local = Path(build).is_file()
     if local:
@@ -161,18 +161,18 @@ def prepare(records, tmp, build, check):
         short, source, origin = proof["commit"], proof["inputs"], "local"
         require(re.fullmatch("[0-9a-f]{64}", source), "invalid local inputs")
         variant = proof["variant"]
-        require(variant in ("steam_frame", "steam_frame_check"), "not a Frame build")
-        require(not check or variant == "steam_frame_check", "not a one-eye build")
+        require(variant in (target, target + "_check"), f"not a {target} build: {variant}")
+        require(not check or variant == target + "_check", "not a one-eye build")
     else:
         require(not build.endswith(".zip") and not build.startswith(("/", "./", "../")),
                 f"no such ZIP: {build}")
-        short, source, origin = ci_archive(build, check, archive)
-        variant = "steam_frame_check" if check else "steam_frame"
+        short, source, origin = ci_archive(build, target, check, archive)
+        variant = target + ("_check" if check else "")
 
     require(re.fullmatch(r"[0-9a-f]{7,40}\+?", short), "invalid build label")
     with zipfile.ZipFile(archive) as z:
-        require(z.namelist() == [EXE], "expected exactly one Frame executable")
-        binary = Path(z.extract(EXE, tmp))
+        require(z.namelist() == [EXE[target]], f"expected exactly one {EXE[target]}")
+        binary = Path(z.extract(EXE[target], tmp))
     digest = sha256(binary)
     if local:
         require(proof["executable"] == digest, "executable differs from the verified export")
@@ -191,11 +191,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path)
     parser.add_argument("tmp", type=Path)
+    parser.add_argument("--pc-linux", dest="target", action="store_const", const="pc_linux", default="steam_frame")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("build")
     args = parser.parse_args()
     try:
-        prepare(args.records, args.tmp, args.build, args.check)
+        prepare(args.records, args.tmp, args.build, args.target, args.check)
     except (OSError, KeyError, TypeError, ValueError, OverflowError, struct.error, zipfile.BadZipFile,
             subprocess.CalledProcessError) as error:
-        raise SystemExit(f"cannot verify Frame build: {error}") from error
+        raise SystemExit(f"cannot verify the build: {error}") from error

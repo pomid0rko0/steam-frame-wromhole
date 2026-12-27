@@ -6,9 +6,8 @@
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
 #   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
-# Exit status 0 only if each one makes a check, reaches its verdict with none failed and prints no
-# unexpected error line (one that hangs in Godot's own exit after its verdict ends with that verdict:
-# env.sh's godot_x). Whole logs in
+# Exit status 0 only if each one makes a check, reaches its verdict with none failed, prints no
+# unexpected error line and ends by itself (env.sh's godot_x). Whole logs in
 # $OUT/<name>.log (OUT default: a new directory under .wt/.out each run, printed at the end; env.sh
 # deletes it a day later). The stereo and OpenXR tests are tools/test_stereo.sh and
 # tools/test_openxr.sh.
@@ -28,10 +27,6 @@ fi
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
-# length checks the worst frame's script time against a real-time budget. Run it
-# alone before another Godot can compete for the CPU, and reuse its shader cache.
-serial=()
-parallel=()
 renders=0
 for t in "${names[@]}"; do
 	f=tests/${t}_test.gd
@@ -39,7 +34,6 @@ for t in "${names[@]}"; do
 	line=$(grep -m1 -E "^##\s+godot .*-s res://$f" "$f") || { echo "godot/$f: no run line in its header"; exit 2; }
 	flags=${line#*godot }
 	flags=${flags%%-s res://*}
-	if [ "$t" = length ]; then serial+=("$t"); else parallel+=("$t"); fi
 	flags_of[$t]=${flags//--path . /}
 	[[ " $flags " == *" --headless "* ]] || renders=1
 done
@@ -50,12 +44,10 @@ DATA=$TEST_TMP
 import_scripts || exit 2
 OUT=${OUT:-$(mktemp -d "$OUTS/tests.XXXXXX")}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 JOBS=${JOBS:-$(nproc)}
-i=0
-for t in "${serial[@]}" "${parallel[@]}"; do
+for t in "${names[@]}"; do
 	f=tests/${t}_test.gd
 	flags=${flags_of[$t]}
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-	i=$((i + 1))
 	(
 		on_exit
 		start=$SECONDS
@@ -66,21 +58,19 @@ for t in "${serial[@]}" "${parallel[@]}"; do
 		echo "$code $((SECONDS - start))" > "$DATA/$t.status"
 		[ $code != 0 ] || shaders_out "$SHADERS" "$XDG_DATA_HOME"
 	) &
-	if (( i <= ${#serial[@]} )); then wait; fi
 done
 wait
 failed=0
 for t in "${names[@]}"; do
 	# no status: something killed the job itself
 	read -r code secs < "$DATA/$t.status" || { code=none secs=?; }
-	hung=$(grep -q "^godot_x: still in Godot's exit" "$OUT/$t.log" && echo ", hung in Godot's exit after its verdict: killed")
 	if [ "$code" = 0 ]; then
-		echo "PASS $t (${secs} s, $(grep -c "^PASS " "$OUT/$t.log") checks$hung)"
+		echo "PASS $t (${secs} s, $(grep -c "^PASS " "$OUT/$t.log") checks)"
 		continue
 	fi
 	failed=1
 	case $code in
-		124) echo "FAIL $t: still running after $LIMIT s" ;;
+		124) echo "FAIL $t: killed (${secs} s)" ;;
 		*) echo "FAIL $t: exit status $code (${secs} s)" ;;
 	esac
 	godot_report "$OUT/$t.log" | grep -v '^$' | head -20 | sed 's/^/    /'

@@ -53,9 +53,9 @@ def check():
         env = dict(os.environ, DISPLAY=":unused", XAUTHORITY="/unused", WAYLAND_DISPLAY="unused",
                    WAYLAND_SOCKET="unused", PATH=folder + os.pathsep + os.environ["PATH"], TMPDIR=folder)
 
-        def run(name, args, expected, limit=10, grace=1, cancel=False):
+        def run(name, args, expected, limit=10, grace=1, cancel=False, runtime="none"):
             log = root / (name + ".log")
-            cmd = [sys.executable, RUN, log, str(limit), str(grace), sys.executable, *args]
+            cmd = [sys.executable, RUN, log, str(limit), str(grace), runtime, sys.executable, *args]
             with log.open("wb") as stream, subprocess.Popen(
                     cmd, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT) as launcher:
                 try:
@@ -122,18 +122,31 @@ def check():
         assert not Path("/proc", (root / "pid").read_text().strip()).exists()
         assert not any(p.is_dir() for p in root.iterdir())
 
-        # The regular tests keep their verdict on a shutdown hang. OpenXR
-        # requires a clean exit even when the script printed FAILURES: 0.
-        for n, grace, expected in ((0, 1, 0), (1, 1, 1), (0, 0, 124)):
+        # A run that says its verdict and then sleeps for good fails, long before the whole limit. A
+        # failure stays the reason.
+        for n, runtime, expected in ((0, "none", 124), (0, "openxr", 124), (1, "none", 1)):
             code = f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); time.sleep(30)"
-            log = run("exit", ["-c", code, "--headless"], expected, limit=3, grace=grace)
-            assert ("verdict stands" in log) == bool(grace)
+            start = time.monotonic()
+            log = run("exit", ["-c", code, "--headless"], expected, limit=20, runtime=runtime)
+            assert f"exit after FAILURES: {n}, 1 s without work" in log and time.monotonic() - start < 10, log
+        # One that is only slow to end passes, however long that takes, unless it is the whole limit:
+        # busy, or asleep but for the pages it waits for, as a process that comes back from swap.
+        said = "import mmap, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
+        busy = said + "while time.monotonic() < end: pass"
+        paging = said + f"""file = os.open({__file__!r}, os.O_RDONLY)
+while time.monotonic() < end:
+    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
+    with mmap.mmap(file, 0, prot=mmap.PROT_READ) as page: page[0]
+    time.sleep(0.01)"""
+        run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
+        run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
+        assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override
         # the initial success without extending the shutdown grace.
         code = ("import time; print('FAILURES: 0\\nFAIL', end='', flush=True); "
                 "time.sleep(1.3); print('URES: 1', flush=True); time.sleep(30)")
         log = run("later", ["-c", code, "--headless"], 1, limit=5, grace=2)
-        assert "(FAILURES: 1): killed" in log
+        assert "after FAILURES: 1, 2 s without work: killed" in log
 
         # Exit status 0 is not enough. A script that ended before its verdict, a verdict with
         # failures and any error line fail the run, also after the verdict.
@@ -169,26 +182,30 @@ def check():
                   "Signal: 'spatial_discovery_recommended', callable: "
                   "'OpenXRSpatialMarkerTrackingCapability::_on_spatial_discovery_recommended'.")
         leak = "ERROR: 2 RID allocations of type 'N9OpenXRAPI18InteractionProfileE' were leaked at exit."
-        for lines, grace, unexpected in (
-                ((SOUND, signal, leak), 0, 0),
-                ((signal, leak, SOUND), 0, 2),
-                ((SOUND, signal, leak), 1, 2),
-                ((SOUND, signal, leak, signal, leak), 0, 2),
-                ((no_runtime, SOUND), 0, 1),
-                ((SOUND, no_runtime), 1, 1),
-                ((SOUND, leak.replace("Profile", "Set")), 0, 1),
-                ((SOUND, leak.replace("2", "20")), 0, 1),
+        for lines, runtime, unexpected in (
+                ((SOUND, signal, leak), "openxr", 0),
+                ((signal, leak, SOUND), "openxr", 2),
+                ((SOUND, signal, leak), "none", 2),
+                ((SOUND, signal, leak, signal, leak), "openxr", 2),
+                ((no_runtime, SOUND), "openxr", 1),
+                ((SOUND, no_runtime), "none", 1),
+                ((SOUND, leak.replace("Profile", "Set")), "openxr", 1),
+                ((SOUND, leak.replace("2", "20")), "openxr", 1),
         ):
-            log = run("place", ["-c", f"print({chr(10).join(lines)!r})", "--headless"], int(unexpected > 0), grace=grace)
-            assert (f"{unexpected} unexpected" in log) == (unexpected > 0), (lines, grace, log)
-        run("empty", ["-c", "print('FAILURES: 0')", "--headless"], 1, grace=0)
+            log = run("place", ["-c", f"print({chr(10).join(lines)!r})", "--headless"], int(unexpected > 0), runtime=runtime)
+            assert (f"{unexpected} unexpected" in log) == (unexpected > 0), (lines, runtime, log)
+        run("empty", ["-c", "print('FAILURES: 0')", "--headless"], 1, runtime="openxr")
+        # What the app leaves on the video card, one or many, whenever it is said.
+        for leak in ('WARNING: 1 RID of type "Sampler" was leaked.', 'WARNING: 23 RIDs of type "Compute" were leaked.'):
+            assert leak in run("leak", ["-c", f"print({(SOUND + chr(10) + leak)!r})", "--headless"], 1)
+        run("warning", ["-c", f"print('WARNING: another'); print({SOUND!r})", "--headless"], 0)
         # a failed run keeps its exit status and still shows the errors
         log = run("both", ["-c", f"print({compute!r}); raise SystemExit(17)", "--headless"], 17)
         assert "1 unexpected" in log
         # killed in its exit, with an error before the verdict
         log = run("hung", ["-c", f"import time; print({compute!r}); print('FAILURES: 0', flush=True); time.sleep(30)",
-                           "--headless"], 1, limit=3)
-        assert "verdict stands" in log and "1 unexpected" in log
+                           "--headless"], 124, limit=20)
+        assert "after FAILURES: 0, 1 s without work: killed" in log and "1 unexpected" in log
         print("PASS private displays, headless, failed startup, timeouts, shutdown, verdicts and errors")
 
 

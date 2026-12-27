@@ -10,8 +10,8 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-# Others use a PC's /tmp at the same time, so there take a private one. CI's container has its own
-# and may not mount.
+# Others use a PC's /tmp at the same time, so take a private one. Where that is not allowed (a cloud
+# session), the machine is this run's alone.
 private=(unshare --map-current-user --keep-caps --mount)
 if [ -z "${PRIVATE_TMP:-}" ] && "${private[@]}" mount -t tmpfs tmpfs /tmp 2>/dev/null; then
 	PRIVATE_TMP=1 exec "${private[@]}" sh -c \
@@ -53,9 +53,11 @@ fixture early "$off" $'\tU.check("a check", true)\n\tquit(0)\n\treturn true'
 fixture idle "$off" $'\tU.finish(self)\n\treturn true'
 fixture error "$off" $'\tU.check("a check", true)\n\tpush_error("something broke")\n\tU.finish(self)\n\treturn true'
 fixture nan "$off" $'\tU.check("a worst error", U.worst(U.worst(0.0, NAN), 0.1) < 1.0)\n\tU.finish(self)\n\treturn true'
+fixture stuck "$off" $'\tU.check("a check", true)\n\tfor i in 64:\n\t\tWorkerThreadPool.add_task(OS.delay_msec.bind(20))\n\tU.finish(self)\n\treturn true'
+fixture leak "--resolution 160x90" $'\tU.check("a check", true)\n\tRenderingServer.get_rendering_device().storage_buffer_create(64)\n\tU.finish(self)\n\treturn true'
 fixture hang "--resolution 160x90" $'\treturn false'
 
-tools/test.sh --lavapipe sound early idle error nan > out 2>&1
+EXIT_GRACE=5 tools/test.sh --lavapipe sound early idle error nan stuck leak > out 2>&1
 code=$?
 check "a sound test passes" 'grep -q "^PASS sound (" out'
 check "a test that exits with 0 before its verdict fails" \
@@ -63,6 +65,8 @@ check "a test that exits with 0 before its verdict fails" \
 check "a test that made no check fails" 'grep -A3 "^FAIL idle" out | grep -q "without a check"'
 check "a test with an error line fails" 'grep -A3 "^FAIL error" out | grep -q "ERROR: something broke"'
 check "a result that is no number fails" 'grep -A3 "^FAIL nan" out | grep -q "FAIL a worst error"'
+check "a process that never ends after its verdict fails" 'grep -A4 "^FAIL stuck" out | grep -q "still in Godot.s exit"'
+check "a resource left on the video card fails" 'grep -A5 "^FAIL leak" out | grep -q "1 RID of type .StorageBuffer. was leaked"'
 clean "a failed run"
 
 # The game reports these with push_error and goes on without them.

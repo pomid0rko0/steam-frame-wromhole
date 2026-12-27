@@ -12,8 +12,10 @@ var views: Views
 
 func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m = main
+	m.live = false
 	original = live
 	m.menu.set_process(false)
+	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
 	views.take(live)
@@ -22,9 +24,19 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 func release() -> void:
 	views.release()
 	original.restore(m)
+	m.live = true
+	m.pace()
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
+	m.menu.controlled = false
 	m.rate.resume()
 	m.menu.set_process(true)
+
+
+## A frame that listens to the headset also moves the camera to its pose and may report
+## a recentre. Neither belongs to the scene under control.
+func hold() -> void:
+	m.camera.transform = views._head
+	m.recentered = false
 
 
 func _draw() -> void:
@@ -43,6 +55,8 @@ func show(frame: Frame, changes: Dictionary) -> void:
 # menu actions between steps, leaving the buttons in Main.advance to affect
 # the *simulated* state. Never send haptics, save settings or start a benchmark.
 func simulate(frame: Frame, previous: Frame) -> void:
+	if frame.ahead >= 0.0:
+		m.step_ahead(frame.ahead)
 	views.select(frame)
 	m.camera.transform = frame.head
 	var input := frame.controls

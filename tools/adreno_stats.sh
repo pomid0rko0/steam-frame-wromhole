@@ -54,8 +54,6 @@ cd "$ROOT/godot"
 import_scripts || exit 2
 # VK_ENABLE_PIPELINE_CACHE: Mesa's cache in memory would skip a program it has compiled already, as
 # it has the app's by the time shader_programs.gd compiles them one by one.
-# godot_x: Godot can hang in its own exit after the scene's last line (env.sh); the scene has waited
-# for every program by then.
 ( on_exit
   export XDG_DATA_HOME=$DATA MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
   export FD_GPU_ID=750 MESA_VK_WSI_DEBUG=sw

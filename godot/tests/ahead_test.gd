@@ -1,0 +1,111 @@
+extends SceneTree
+## The toys' physics runs after a frame is submitted (Main._drawn), off the time the GPU has to
+## draw it. What is drawn must stay what it was with the physics inside the frame, and a late
+## frame must neither slow the toys down nor throw them ahead.
+##   godot --headless --xr-mode off --path . -s res://tests/ahead_test.gd
+
+const U := preload("res://tests/util.gd")
+const HZ := 144.0
+const FRAMES := 400
+var main: Main
+
+
+func _initialize() -> void:
+	main = load("res://main.tscn").instantiate()
+	main.xr_name = "none"
+	root.add_child(main)
+
+
+func _process(_delta: float) -> bool:
+	if main.renderer == null or not main.is_node_ready():
+		return false
+	RenderingServer.frame_post_draw.disconnect(main._drawn)      # the frames below are ours
+	main.await_pose = false
+	_same()
+	_uneven()
+	U.finish(self)
+	return true
+
+
+## One frame as Main runs it. Returns the toys as drawn.
+func _frame(delta: float, live: bool) -> Array:
+	main.live = live
+	main.started_us = Time.get_ticks_usec()
+	main.advance(delta, Controls.new())
+	var out := []
+	for b: BallWorld.Body in main.toys.world.balls + main.toys.world.cubes:
+		out.append([b.l, b.n, b.U])
+	return out
+
+
+## Seconds before frame i as OpenXR paces them: a stretch at half rate, then another refresh rate.
+func _pace(i: int) -> float:
+	return (2.0 if i > 120 and i < 160 else 1.0) / (90.0 if i > 300 else HZ)
+
+
+func _same() -> void:
+	var runs := []
+	for live in [false, true]:
+		main.toys.spawn()
+		main.toys.world._acc = 0.0
+		main.ahead = -1.0
+		main.lead = 0.0
+		var drawn := []
+		for i in FRAMES:
+			drawn.append(_frame(1.0 / HZ, live))
+			if live:
+				main.step_ahead(1.0 / HZ)
+		runs.append(drawn)
+	U.check("the throw is drawn the same, frame by frame", runs[0] == runs[1] and runs[0][-1].size() == 10, "%d toys" % runs[0][-1].size())
+
+
+## drop_in counts the seconds the toys have been stepped.
+func _uneven() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 160
+	main.toys.spawn()
+	main.toys.launch_in = -1.0
+	main.toys.drop_in = 1e6
+	main.ahead = -1.0
+	main.lead = 0.0
+	main.rate.trace.begin(0, 0, 0.0, [], 0, 0, 0, 0)
+	var asked := 0.0
+	var worst := 0.0
+	var jumps := 0.0
+	var before: float = main.toys.drop_in
+	var inside := []         # frames that had to step the toys before they were drawn
+	for i in FRAMES:
+		# with a jitter of the clock and single late frames nobody foresaw
+		var delta := (2.0 if i % 37 == 0 else 1.0) * _pace(i) + rng.randf_range(-5e-4, 5e-4)
+		var ready: float = main.toys.drop_in
+		_frame(delta, true)
+		if main.toys.drop_in != ready:
+			inside.append(i)
+		asked += delta
+		worst = maxf(worst, absf(1e6 - main.toys.drop_in - asked))
+		jumps = maxf(jumps, absf(before - main.toys.drop_in - delta))
+		before = main.toys.drop_in
+		main.rate.trace.current.paced_ns = roundi(1e9 * _pace(i + 1))     # the time to the next frame
+		main._drawn()
+	U.check("the toys keep the frames' time", worst < BallWorld.DT, "%.2f ms apart at most" % (1000.0 * worst))
+	U.check("in every single frame too", jumps < BallWorld.DT, "%.2f ms apart at most" % (1000.0 * jumps))
+	U.check("only a late frame steps them itself, the rest find them ready", inside.size() > 0
+			and inside.all(func(i: int) -> bool: return i % 37 == 0), str(inside))
+	main.hold = true
+	_frame(1.0 / HZ, true)
+	main._drawn()
+	U.check("a scene the speed check holds is not stepped", main.ahead < 0.0)
+	main.hold = false
+	main._drawn()
+	U.check("a paced one is", main.ahead > 0.0)
+	main.rate.trace.current.paced_ns = 0
+	main.ahead = -1.0
+	main._drawn()
+	U.check("without a pace, as on a desktop, each frame steps itself", main.ahead < 0.0)
+	# the menu shows a second's figures once the history has the frame as it was drawn
+	main.rate.set_process(true)
+	main.rate.t = 1.0
+	var seen := []
+	main.submitted.connect(func() -> void: seen.append(main.rate.t))
+	main._drawn()
+	U.check("the history comes before the second's figures", seen == [1.0] and main.rate.t == 0.0, "%s %s" % [seen, main.rate.t])
