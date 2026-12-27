@@ -279,7 +279,7 @@ func _process(_delta: float) -> void:
 	_zone_commands()
 	if _warm > 0:
 		_warm -= 1
-		_arrows_shown(_warm > 0 or (gravity_view == 2 and _lines_task < 0))
+		_arrows_shown(_warm > 0 or (gravity_view == 2 and not lines_stale()))
 		_tail_visible()
 		if _warm == 0:
 			for k in beams.size():
@@ -362,29 +362,31 @@ func _profile() -> void:
 				Vector2(space.lift, space.grav_beta))
 
 
-## The sweep table stays valid as the cylinder stretches. Rebuilding field lines on
-## the main thread would stall the slider. Hide stale lines until _lines_ready has a
-## result for the latest length.
+## The sweep table stays valid as the cylinder stretches. Hide the field lines, stale now, until
+## _lines_ready has them for the latest length.
 func set_length() -> void:
 	_profile()
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
-	_lines_want = true
+	_lines_want = Engine.get_process_frames()
 	_arrows_shown(false)
-	if _lines_task < 0:
-		_lines_start()
 
 
 var _lines_task := -1           # WorkerThreadPool's task building the field lines, -1 none
-var _lines_want := false        # they are stale: built (again) once the task is free
+var _lines_want := -1           # the frame that last made them stale, -1: built or being built
 var _lines_built := []          # what it built: [line_chunks']
 
 
 func _lines_start() -> void:
-	_lines_want = false
+	_lines_want = -1
 	var shape := Vector4(space.rho0, space.h, space.fillet, space.lift)
 	_lines_built = []
 	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(shape), false, "field lines")
+
+
+## Built for another length than the throat's now, or not built yet.
+func lines_stale() -> bool:
+	return _lines_want >= 0 or _lines_task >= 0
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
@@ -397,24 +399,42 @@ func _exit_tree() -> void:
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
 	# the zone meshes' and the field lines' instances and MultiMeshes (the RenderingServer's: no node
-	# frees them)
+	# frees them), and the MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest
+	# (MeshStorage::_multimesh_allocate_data)
+	var commands: Array[RID] = []
+	for mm in _zone_mm + [_line_mm]:
+		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
 	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
 		RenderingServer.free_rid(r)
+	for fx in [foveation, zone_sections]:
+		fx.release()
+	RenderingServer.call_on_render_thread(_free_commands.bind(commands))
 	_zone_inst.clear()
 	_zone_mm.clear()
 
 
+static func _free_commands(commands: Array[RID]) -> void:
+	for r in commands:
+		if r.is_valid():
+			RenderingServer.get_rendering_device().free_rid(r)
+
+
 ## The field lines, built: in place, and shown if their view is on and they are not stale again.
+## Building them takes many frames, so while the length slides every result would be stale: start
+## once a frame has left the length alone. Off the main thread is not free for it either: both
+## threads take Godot's one lock on its table of objects, and the main thread spins on it for
+## milliseconds if the builder loses its processor holding it (issue #222).
 func _lines_ready() -> void:
-	if _lines_task < 0 or not WorkerThreadPool.is_task_completed(_lines_task):
-		return
-	WorkerThreadPool.wait_for_task_completion(_lines_task)
-	_lines_task = -1
-	if _lines_want:
+	if _lines_task >= 0:
+		if not WorkerThreadPool.is_task_completed(_lines_task):
+			return
+		WorkerThreadPool.wait_for_task_completion(_lines_task)
+		_lines_task = -1
+		if _lines_want < 0:
+			_lines_set(_lines_built[0])
+			_arrows_shown(gravity_view == 2)
+	if _lines_want >= 0 and _lines_want < Engine.get_process_frames():
 		_lines_start()
-		return
-	_lines_set(_lines_built[0])
-	_arrows_shown(gravity_view == 2)
 
 
 ## The field lines' chunks (line_chunks, LINE_CHUNKS at most) to ZoneSections, with their MultiMesh's
@@ -811,8 +831,8 @@ func set_gravity_view(view: int) -> void:
 	floor_mat = floor_mats[mini(gravity_view, 1)]
 	_floor_material()
 	foveation.gravity = gravity_view > 0
-	_arrows_shown(gravity_view == 2 and _lines_task < 0)
-	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
+	_arrows_shown(gravity_view == 2 and not lines_stale())
+	Journal.line("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
 
 ## The scene's static objects shown or not (the stereo check scene takes them away).

@@ -21,7 +21,7 @@ var strip: String
 var strip_visible: bool
 var plate: Color
 var status: String
-var cursor: int
+var rows: Dictionary    # Menu.drawn: the same value in every frame until the menu draws again
 var notice: String
 var notice_left: float
 var snap: bool
@@ -35,6 +35,8 @@ var recorded: Dictionary    # only a playback result, never serialized into the 
 var recolor: Variant
 var since_release := -1
 var acc: float
+var ahead: float     # Main.stepped and lead: how the toys came to this frame
+var lead: float
 var clock: float
 var updates: int
 var colors: int
@@ -97,11 +99,11 @@ func _read(obj: RefCounted) -> Dictionary:
 	return result
 
 
-func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) -> void:
-	if not m:    # the episode reader fills a detached frame
-		return
+## The scene as Main left it for the draw. The views (views.gd) and mcp.gd fill in the rest.
+func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) -> void:
 	number = id
-	us = m.started_us
+	if us == 0:
+		us = m.started_us
 	if m.rate.trace.current and m.rate.trace.current.us == us:
 		timing = m.rate.trace.current
 	parent = previous
@@ -134,7 +136,7 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	strip_visible = m.menu.strip.visible
 	plate = m.menu.plate_mat.albedo_color
 	status = m.menu.text
-	cursor = m.menu.cursor
+	rows = m.menu.drawn
 	notice = m.menu.notice_text
 	notice_left = m.menu.notice_left
 	snap = m.snap_armed
@@ -144,6 +146,8 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	births = m.toys.world.births
 	events = m.toys.world.events
 	acc = m.toys.world._acc
+	ahead = m.stepped
+	lead = m.lead
 	clock = m.hands.clock
 	updates = m.hands.frames
 	colors = m.hands.colors.state
@@ -196,6 +200,8 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.launch_in = launch
 	m.toys.drop_in = drop
 	m.toys.world._acc = acc
+	m.ahead = -1.0
+	m.lead = lead
 	m.hands.clock = clock
 	m.hands.frames = updates
 	m.hands.colors.state = colors
@@ -216,13 +222,9 @@ func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.menu.visible = m.menu.open
 	m.menu.strip_on = settings.strip
 	m.menu.strip.visible = strip_visible
-	m.menu.plate_mat.albedo_color = plate
-	m.menu.strip_mat.albedo_color = plate
 	m.menu.notice_text = notice
 	m.menu.notice_left = notice_left
-	m.menu.cursor = cursor
-	if m.menu.open:
-		m.menu._set_text(status)
+	m.menu.show_recorded(status, rows, plate)
 	if m.menu.strip_label.text != strip:
 		m.menu.display_line(strip)
 	m.foveation.show = settings.show_foveation

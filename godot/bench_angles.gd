@@ -133,7 +133,7 @@ func begin(b: Bench) -> void:
 	main.foveation.set_level(5)
 	# Three balls and four cubes stay on the flat floors in every case.
 	main.toys.world.balls.remove_at(2)
-	print("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.length_text()])
+	Journal.line("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.length_text()])
 	# Exercise both kinds of mesh and tail before the first sample.
 	for p: Dictionary in plan:
 		if p.balls and p.cube == HELD and p.tail:
@@ -204,7 +204,7 @@ func _next(b: Bench) -> bool:
 		b.main.foveation.set_gaze(b.main.gaze_dir, b.main.gaze_lost <= Main.GAZE_HOLD)
 		return true
 	_place(b.main, plan[step])
-	print("angles: step %d %s" % [step, JSON.stringify(plan[step])])
+	Journal.line("angles: step %d %s" % [step, JSON.stringify(plan[step])])
 	return false
 
 
@@ -226,7 +226,7 @@ func advance(b: Bench, delta: float) -> bool:
 		clear_time = 0.0 if b.meter.missed() > 0 else clear_time + delta
 		b.meter.reset_window()
 		if clear_time >= RECOVER or elapsed >= GIVE_UP:
-			print("angles: recovery %.3f s, clear %.3f s" % [elapsed, clear_time])
+			Journal.line("angles: recovery %.3f s, clear %.3f s" % [elapsed, clear_time])
 			return _next(b)
 		return false
 
@@ -247,7 +247,7 @@ func advance(b: Bench, delta: float) -> bool:
 		return false
 	var counts := main.renderer.zone_count
 	var p := plan[step]
-	print("angles: result %d frames %d refreshes %d warm_missed %d MHz %d %d bodies %d %d Hz %.2f compiled %d off_deg %.3f" % [
+	Journal.line("angles: result %d frames %d refreshes %d warm_missed %d MHz %d %d bodies %d %d Hz %.2f compiled %d off_deg %.3f" % [
 			step, b.meter.frames, b.meter.refreshes, warm_missed, clock, rate.gpu_mhz(), counts.x, counts.y, rate.rate,
 			FrameRate.compilations() - pipelines, _error(main, p)])
 	if b.meter.missed() > 0 or warm_missed > 0:
@@ -273,7 +273,7 @@ static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool) -> void:
 			mesh += s.zone.get(k, 0.0)
 		zone = s.parts[3]
 		rest = s.parts[4]
-	print("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d" % [angle, int(timed),
+	Journal.frame("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d" % [angle, int(timed),
 			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd])
 
 
@@ -297,7 +297,7 @@ func _count(b: Bench) -> bool:
 	if copies.size() != Foveation.COPY_HEADER or counts != Vector2i(p.balls, int(p.cube != 0)):
 		push_error("No valid tail counters for step %d" % step)
 		return true
-	print("copies: %d off_deg %.3f %s" % [step, _error(b.main, p), JSON.stringify(Array(copies))])
+	Journal.line("copies: %d off_deg %.3f %s" % [step, _error(b.main, p), JSON.stringify(Array(copies))])
 	return _next(b)
 
 
