@@ -505,81 +505,49 @@ def srgb(x):
     return 255 * np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
 
 
-class View:
-    """What an eye must see. The texture (docs/geometry.md) has texels: the picture's pixels or, with
-    foveation, coarser ones: the place at q texels from g is r / F(r) q pixels from
-    it, and a pixel takes the bilinear mix of the four texels round it. Of each texel's ray: kind, what
-    it meets (trace), and under, what is behind the bodies between the eye and the zone, which are
-    meshes (what is past the zone beside its rim the texture has too, lens.gdshaderinc's lens_near). Of each pixel: near, the kind of such a body its own ray meets, or 0; seen, the colour of
-    the background there (sRGB 0..255), each texel's that of the ray through its centre, the
-    floor's pattern filtered over the texel's own footprint: its ray's place on the floor against its
-    neighbour's in the 2 x 2 square the GPU differentiates in; judged: that colour is known, no
-    texel of the pixel, nor of their squares, meeting a body or going on at RAY_MAX."""
+class Texture:
+    """The texels an eye's picture is mixed from (docs/geometry.md): the picture's pixels or, with
+    foveation, coarser ones: the place at q texels from g is r / F(r) q pixels from it, and a pixel
+    takes the bilinear mix of the four texels round it."""
 
     def __init__(self, side_i):
-        self.e = e = D['eyes'][side_i]
-        self.l0, self.n0, self.axes = eye_of(e)
-        gx, gy, r0, m = FOVEA[4 * side_i:4 * side_i + 4] if FOVEA else (0.0, 0.0, np.inf, 1.0)
-
-        def forth(r):      # F
-            return np.where(r > r0, r0 + np.arcsinh(m * np.maximum(r - r0, 0.0)) / m, r) if FOVEA else r
+        self.e = D['eyes'][side_i]
+        self.l0, self.n0, self.axes = eye_of(self.e)
+        self.g, self.r0, self.m = (0.0, 0.0), np.inf, 1.0
+        if FOVEA:
+            gx, gy, self.r0, self.m = FOVEA[4 * side_i:4 * side_i + 4]
+            self.g = gx, gy
         # each axis: the texels from the picture's one end to the other and two more, by whole squares
         axis = []
-        for g, size in ((gx, W), (gy, H)):
-            first = int(np.floor(-forth(np.float64(g)))) - 2
+        for g, size in zip(self.g, (W, H)):
+            first = int(np.floor(-self.forth(g))) - 2
             first -= (first + int(g)) % 2
-            axis.append(np.arange(first, first + 2 * (int(np.ceil(forth(np.float64(size - g)) - first)) // 2 + 2)))
-        qx, qy = np.meshgrid(axis[0] + 0.5, axis[1] + 0.5)
-        F = np.hypot(qx, qy)
-        t = m * np.maximum(F - r0, 0.0)
-        across = np.where(F > r0, (r0 + np.sinh(t) / m) / F, 1.0) if FOVEA else np.ones_like(F)
-        self.along = along = np.cosh(t)
-        self.g = gx, gy
-        self.px, self.py = gx + across * qx - 0.5, gy + across * qy - 0.5      # as pixel_rays has them
-        # the texture's corners lie far outside the picture: no pixel there
-        rim = 4 * along
-        used = (self.px > -rim) & (self.px < W + rim) & (self.py > -rim) & (self.py < H + rim)
-        shape = used.shape
-        self.kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
-        u = np.nonzero(used.ravel())[0]
-        rays = self.rays(self.px.ravel()[u], self.py.ravel()[u])
-        self.kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, rays)
-        self.tint = np.full(F.size, -1)          # whether a texel's mean has a body in it, once known (tinted)
-        self.under = self.kind.copy()
-        v = self.straight(rays, self.kind[u], way[u])
-        self.under[u[v]], l[u[v]], n[u[v]], way[u[v]] = trace(self.l0, self.n0, rays[v], behind=True)
-        kind = self.under
-        at = embed(l, n)
-        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(shape + (3,))
-        fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
-        col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(along * across).ravel()),
-                       look_sky(l, chart(l, n)))
+            axis.append(np.arange(first, first + 2 * (int(np.ceil(self.forth(size - g) - first)) // 2 + 2)))
+        self.q = np.meshgrid(axis[0] + 0.5, axis[1] + 0.5)
+        self.px, self.py = self.place(*self.q)
+        F = np.hypot(*self.q)
+        self.along = np.cosh(self.m * np.maximum(F - self.r0, 0.0)) if FOVEA else np.ones_like(F)     # its size in pixels
         # each pixel's place among the texels, and its four
-        X, Y = np.meshgrid(np.arange(W) + 0.5 - gx, np.arange(H) + 0.5 - gy)
+        X, Y = np.meshgrid(np.arange(W) + 0.5 - self.g[0], np.arange(H) + 0.5 - self.g[1])
         r = np.hypot(X, Y)
-        k = np.where(r > r0, forth(r) / np.maximum(r, 1e-9), 1.0)
+        k = self.forth(r) / np.maximum(r, 1e-9)
         x, y = X * k - 0.5 - axis[0][0], Y * k - 0.5 - axis[1][0]
         ix, iy = np.floor(x).astype(int), np.floor(y).astype(int)
         x -= ix; y -= iy
-        self.four = [((iy + j) * shape[1] + ix + i, (x if i else 1 - x) * (y if j else 1 - y)) for j in (0, 1) for i in (0, 1)]
-        self.colour = np.minimum(col, 1.0)      # a texel is a finished pixel: brighter than white is white
-        self.seen = self.mix(self.colour)
-        # the texels whose squares have their colour whole
-        known = (np.isin(self.kind, (0, 3)) & np.isin(kind, (0, 3))).reshape(shape)
-        known = known[0::2] & known[1::2]
-        known = np.repeat(np.repeat(known[:, 0::2] & known[:, 1::2], 2, 0), 2, 1)
-        self.judged = self.share(~known.ravel()) == 0
-        self.views = {f'{what} of {name}': self.judged & (self.share((kind == k) & ((l > 0) == (name == 'A'))) > 0.5)
-                      for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
-        x, y = (q.ravel().astype(float) for q in np.meshgrid(np.arange(W), np.arange(H)))
-        self.near = self.straight_kind(x, y).reshape(H, W)
-        meshes = self.share(self.kind != self.under) + (self.near > 0) > MIN_SHARE
-        # may, must: the pixels that may show each kind, and that must
-        self.may, self.must = {}, {}
-        for k in (1, 2):
-            whole = self.share(self.kind == k)
-            self.may[k] = (whole > MIN_SHARE) | (self.share(kind == k) > MIN_SHARE) | (self.near == k)
-            self.must[k] = (whole > 1 - MIN_SHARE) & (~meshes | (self.near == k))
+        self.four = [((iy + j) * F.shape[1] + ix + i, (x if i else 1 - x) * (y if j else 1 - y)) for j in (0, 1) for i in (0, 1)]
+
+    def forth(self, r):
+        """F: how many texels from g its pixel r pixels from it is."""
+        return np.where(r > self.r0, self.r0 + np.arcsinh(self.m * np.maximum(r - self.r0, 0.0)) / self.m, r) if FOVEA else np.asarray(r)
+
+    def wide(self, F):
+        """A texel's size across the way from g, F texels from it, in pixels."""
+        return np.where(F > self.r0, (self.r0 + np.sinh(self.m * np.maximum(F - self.r0, 0.0)) / self.m) / np.maximum(F, 1e-9), 1.0) if FOVEA else np.ones_like(F)
+
+    def place(self, qx, qy):
+        """The place in the picture, as pixel_rays has it, so many texels from g."""
+        k = self.wide(np.hypot(qx, qy))
+        return self.g[0] + k * qx - 0.5, self.g[1] + k * qy - 0.5
 
     def rays(self, x, y):
         """The rays through these places of the picture (pixels)."""
@@ -612,6 +580,59 @@ class View:
     def texels(self):
         """The texels the picture takes."""
         return np.unique(np.concatenate([at[w > MIN_SHARE] for at, w in self.four]))
+
+    def paint(self, kind, l, n, way):
+        """The colour (linear) of texels whose middle ray meets this kind of background there (trace), the
+        floor's pattern filtered over the texel's own footprint: its ray's place on the floor against its
+        neighbour's in the 2 x 2 square the GPU differentiates in."""
+        at = embed(l, n)
+        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(self.px.shape + (3,))
+        fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
+        col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(self.along * self.wide(np.hypot(*self.q))).ravel()),
+                       look_sky(l, chart(l, n)))
+        return np.minimum(col, 1.0)             # a texel is a finished pixel: brighter than white is white
+
+
+class View(Texture):
+    """What an eye must see. Of each texel's ray: kind, what
+    it meets (trace), and under, what is behind the bodies between the eye and the zone, which are
+    meshes (what is past the zone beside its rim the texture has too, lens.gdshaderinc's lens_near). Of each pixel: near, the kind of such a body its own ray meets, or 0; seen, the colour of
+    the background there (sRGB 0..255), each texel's that of the ray through its centre; judged: that colour is known, no
+    texel of the pixel, nor of their squares, meeting a body or going on at RAY_MAX."""
+
+    def __init__(self, side_i):
+        super().__init__(side_i)
+        shape, size = self.px.shape, self.px.size
+        # the texture's corners lie far outside the picture: no pixel there
+        rim = 4 * self.along
+        used = (self.px > -rim) & (self.px < W + rim) & (self.py > -rim) & (self.py < H + rim)
+        self.kind = np.full(size, -1); l = np.ones(size); n = np.zeros((size, 3)); way = np.zeros(size)
+        u = np.nonzero(used.ravel())[0]
+        rays = self.rays(self.px.ravel()[u], self.py.ravel()[u])
+        self.kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, rays)
+        self.tint = np.full(size, -1)           # whether a texel's mean has a body in it, once known (tinted)
+        self.under = self.kind.copy()
+        v = self.straight(rays, self.kind[u], way[u])
+        self.under[u[v]], l[u[v]], n[u[v]], way[u[v]] = trace(self.l0, self.n0, rays[v], behind=True)
+        kind = self.under
+        self.colour = self.paint(kind, l, n, way)
+        self.seen = self.mix(self.colour)
+        # the texels whose squares have their colour whole
+        known = (np.isin(self.kind, (0, 3)) & np.isin(kind, (0, 3))).reshape(shape)
+        known = known[0::2] & known[1::2]
+        known = np.repeat(np.repeat(known[:, 0::2] & known[:, 1::2], 2, 0), 2, 1)
+        self.judged = self.share(~known.ravel()) == 0
+        self.views = {f'{what} of {name}': self.judged & (self.share((kind == k) & ((l > 0) == (name == 'A'))) > 0.5)
+                      for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
+        x, y = (q.ravel().astype(float) for q in np.meshgrid(np.arange(W), np.arange(H)))
+        self.near = self.straight_kind(x, y).reshape(H, W)
+        meshes = self.share(self.kind != self.under) + (self.near > 0) > MIN_SHARE
+        # may, must: the pixels that may show each kind, and that must
+        self.may, self.must = {}, {}
+        for k in (1, 2):
+            whole = self.share(self.kind == k)
+            self.may[k] = (whole > MIN_SHARE) | (self.share(kind == k) > MIN_SHARE) | (self.near == k)
+            self.must[k] = (whole > 1 - MIN_SHARE) & (~meshes | (self.near == k))
 
     def stands(self, wrong, shown, sample=False):
         """Which of these pixels (y, x), or of a sample of them, no hair explains: a ray within HAIR px of

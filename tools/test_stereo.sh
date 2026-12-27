@@ -45,11 +45,14 @@ JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
 # balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent
-# (crvN; crfN with foveation, as the headset has it by default), each
+# (crvN; crfN with foveation, as the headset has it by default; eyeN: as the headset's own eyes see it there, the head turning), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
-# gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
+# gravity view (gravityN), and whether curved.py and shares.py fail the eyes they must (spoiled)
 PLACES=$(seq 0 27)
-ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
+# on the video's throat, bodies' images thinner than foveation's texels: at A's fillet, rings round the way the eyes look, and
+# in the throat sideways, rings running away from it; both with bodies in the curved zone and beyond it, seen through the lens
+THIN="3 5"
+ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) $(for p in $THIN; do echo eye$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then
 	# CI's share: every part on exactly one of its lines, or a part would go unchecked
@@ -68,7 +71,7 @@ done
 want() { [[ " $UNITS " == *" $1 "* ]]; }
 LIMIT=600
 n=0
-render() {   # part, a Godot test script, in the background; with TRACE=1 the part's rays traced after it
+render() {   # part, a Godot test script, in the background; with TRACE a script of tools/compare that then traces the part's rays
 	n=$((n + 1))
 	while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
 	local i=$n unit=$1 trace=${TRACE:-}
@@ -87,10 +90,10 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 		traces=()
 		for eye in left right; do
 			# The two eyes and the other scenes already run concurrently. For
-			# curved.py's three- and four-column products, keep BLAS from taking
+			# their three- and four-column products, keep BLAS from taking
 			# every core again in each process (OpenMP and pthread builds).
 			OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-				python3 "$CMP/curved.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
+				python3 "$CMP/$trace.py" "$OUT/$unit" $eye > "$LOGS/$unit.$eye" 2>&1 &
 			traces+=("$!")
 		done
 		ok=1
@@ -107,6 +110,11 @@ verdict() {   # name, comparison command...
 	grep -q "^PASS$" <<<"$res" || failed=1
 }
 
+# curved.py takes the same few rays a texel as the game: whether they draw a thin ring whole, and still as the head turns, is
+# shares.py's to say, on pictures of the headset's own size. The longest: first
+for p in $THIN; do
+	want eye$p && TRACE=shares render eye$p -s res://tests/curved_check.gd -- "$OUT/eye$p" $p eye
+done
 # where light is bent: at the start looking up at the lifted throat, level with it, at the curved
 # zone's edge, in A's fillet, in the throat along it and sideways, out in B looking back, far off as
 # a control, under the mouth looking up, and on a long throat in it sideways, at the start and in
@@ -115,15 +123,19 @@ verdict() {   # name, comparison command...
 # renders. The same with foveation (foveation.gd): another program draws the background, the bodies
 # seen through the lens and those in the curved zone (foveation.gdshaderinc) by its texels, so every place again
 for p in $PLACES; do
-	want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
-	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
+	want crv$p && TRACE=curved render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
+	want crf$p && TRACE=curved render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov
 done
 # a check that lets everything through passes every picture above: this one has it judge spoiled ones
 if want spoiled; then    # not "want spoiled && (...) &": a shell of its own would wait round this one, and a signal end only that
 	( on_exit
 	  t=$SECONDS
-	  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/test_curved.py" > "$LOGS/spoiled.cmp" 2>&1 &
-	  if wait "$!"; then echo PASS; else echo FAIL; fi >> "$LOGS/spoiled.cmp"
+	  ok=PASS
+	  for one in test_curved test_shares; do
+		OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/$one.py" >> "$LOGS/spoiled.cmp" 2>&1 &
+		wait "$!" || ok=FAIL
+	  done
+	  echo $ok >> "$LOGS/spoiled.cmp"
 	  echo $((SECONDS - t)) > "$LOGS/spoiled.time" ) &
 fi
 if want desktop; then
@@ -186,6 +198,10 @@ done
 for p in $PLACES; do
 	want crf$p || continue
 	verdict "simulated headset, place $p where light is bent, our own foveation: the same" cat "$LOGS/crf$p.cmp"
+done
+for p in $THIN; do
+	want eye$p || continue
+	verdict "the headset's own eyes, place $p, our own foveation: thin images whole, and still as the head turns" cat "$LOGS/eye$p.cmp"
 done
 want spoiled && verdict "the check of the places where light is bent: spoiled eyes, blind limits and empty views all fail" cat "$LOGS/spoiled.cmp"
 for c in 0 1 2 3 4 5; do

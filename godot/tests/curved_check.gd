@@ -11,8 +11,10 @@ extends SceneTree
 ## seen through the lens, and a ball crosses the edge of the zone's disc in the picture from the start
 ## (EDGE_BALL): drawn by its mesh outside the disc and by the filtered texture inside it, it must not
 ## part there. tools/compare/curved.py then works out the same texels (the json's fovea).
-##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov]
-## Writes out_prefix_app_left.png, _right.png and out_prefix.json.
+## With eye, fov as the headset's own eyes see it (EYE), for tools/compare/shares.py: a texel away from the gaze is as wide there,
+## and a ring as thin beside it, as on the headset. The head turns by TURN between PICTURES pictures.
+##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov|eye]
+## Writes out_prefix_app_left.png, _right.png and out_prefix.json, with eye out_prefix_K_app_left.png.. for picture K.
 
 const U := preload("res://tests/util.gd")
 # [the feet's place on universe A's floor (chart x, y), the direction they face (chart x, y),
@@ -91,8 +93,16 @@ const AXIS_CUBE := [0.7, 0.12, 0.4]
 # toward it, how far from the axis (negative: the axis through the cube)].
 const NEAR_AXIS_CUBES := [[0, 1.7, 0.2, 0, 0.003], [1, 2.4, 0.15, 1, -0.003], [0, 2.6, 0.2, 1, 0.0]]
 
+# with eye: a Steam Frame's picture (its log: 2160 pixels and 110 degrees across, 59.9 degrees down to 49.6 up), and
+# degrees between two pictures: about two thirds of a pixel in its middle, under two at its edge
+const EYE := 2160
+const EYE_FRUSTUM := Vector4(-1.45, 1.45, -1.725, 1.175)
+const TURN := 0.05
+const PICTURES := 2
+
 var main: Main
 var hmd
+var picture := 0
 var frames := 0
 var place: Array
 
@@ -135,6 +145,9 @@ func _process(_delta: float) -> bool:
 		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
 	if frames == 5:
 		_bodies()
+	if frames == 6 and _eye():
+		hmd.size = Vector2i(EYE, EYE)
+		hmd.frusta = [EYE_FRUSTUM, EYE_FRUSTUM] as Array[Vector4]
 	if frames == 6 and _fov():
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
@@ -142,10 +155,16 @@ func _process(_delta: float) -> bool:
 	if frames == 14:
 		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)
-	if frames == 14:
-		var prefix: String = OS.get_cmdline_user_args()[0]
+	# (a picture shows the head of the frame before)
+	if frames >= 14 and (frames - 14) % 3 == 0:
+		var prefix: String = OS.get_cmdline_user_args()[0] + ("_%d" % picture if _eye() else "")
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
+		picture += 1
+		if picture < PICTURES and _eye():
+			hmd.head.basis = hmd.head.basis * Basis(Vector3.UP, deg_to_rad(TURN))
+			hmd._publish()
+			return false
 		print("saved place ", place)
 		U.finish(self, hmd)
 		return true
@@ -220,7 +239,11 @@ var _objects := []
 
 
 static func _fov() -> bool:
-	return OS.get_cmdline_user_args().has("fov")
+	return OS.get_cmdline_user_args().has("fov") or _eye()
+
+
+static func _eye() -> bool:
+	return OS.get_cmdline_user_args().has("eye")
 
 
 ## A cube next to eye c[0]'s axis (NEAR_AXIS_CUBES): its centre c[1] toward the throat's centre from
