@@ -25,7 +25,6 @@ if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
 	unset OUT
 fi
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
 test_session "${1:-}" || exit 2
 LOGS=$TEST_TMP
 OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
@@ -37,9 +36,9 @@ failed=0
 import_scripts || exit 2
 
 # The renders are independent Godot runs: they go in parallel, JOBS at a time (default: one per
-# core; on the Frame tools/box.sh sets it), each with its own X display and its own user data, but
-# Godot's shader cache shared (env.sh, shaders_in), then the comparisons run in order. A render that
-# does not pass (env.sh's godot_x) within LIMIT seconds fails the suite.
+# core), each with its own X display and its own user data, but Godot's shader cache shared (env.sh,
+# shaders_in), then the comparisons run in order. A render that does not pass (env.sh's godot_x)
+# within LIMIT seconds fails the suite.
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
@@ -143,11 +142,11 @@ done
 # balls and the cube, pln the same floor lines without them; with foveated rendering on (foveation.gd:
 # the floor coarser away from where the eyes look, the bodies as ever) fov and fpl, each case at its
 # level, in case 1 with the eyes tracked looking off the middle (multiview_check.gd's FOV_LEVELS,
-# FOV_GAZE), case 1 also with the coarse texels tinted, to look at
+# FOV_GAZE), case 0 also with the coarse texels tinted (Foveation.show)
 for c in 0 1 2 3 4 5; do
 	want check$c || continue
 	g="chk$c:app,lens,floor,domain,balls,cube,both pln$c+plain:app,floor,domain"
-	[ $c -ge 4 ] || g="$g fov$c+fov:app,floor,domain,balls,cube,both$([ $c = 1 ] && echo ,zones) fpl$c+plain+fov:app,floor,domain,probe"
+	[ $c -ge 4 ] || g="$g fov$c+fov:app,floor,domain,balls,cube,both$([ $c = 0 ] && echo ,zones) fpl$c+plain+fov:app,floor,domain,probe"
 	render check$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
 done
 # the gravity view (main.set_gravity_view): the floor coloured by gravity (gra), then also the arrows
@@ -223,7 +222,7 @@ done
 # from there, where the floor is softer, every pixel takes the colour worked out at its place (the
 # probe), so the checks above in the fovea hold all over
 pairs=""
-for c in 0 1 2 3; do want check$c && pairs="$pairs chk$c:fov$c"; done
+for c in 0 1 2 3; do want check$c && pairs="$pairs chk$c:fov$c$([ $c = 0 ] && echo :zones)"; done
 for c in 0 1 2 3; do want check$c && pairs="$pairs pln$c:fpl$c:probe"; done
 [ -z "$pairs" ] || verdict "foveation: the fovea as without it, away from it the same colours, and every pixel of the floor from its own place, each eye" python3 "$CMP/fovea.py" "$OUT" $pairs
 
