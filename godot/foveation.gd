@@ -51,7 +51,6 @@ var warp_tex := Texture2DRD.new()
 var _rd: RenderingDevice
 var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
 var _pipes := {}
-var _marks := {}                    # _pipes' "floor" and "gravity" with show and probe, once asked for (_floor_pipe)
 var _sets := {}
 var _ubo: RID
 var _eyes: RID
@@ -241,6 +240,12 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+		if kind in ["floor", "gravity"]:
+			# with show and probe (the shader's MARKS): made now, or turning them on would stop a frame
+			var on := RDPipelineSpecializationConstant.new()
+			on.constant_id = 0
+			on.value = true
+			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on])
 	var s := RDSamplerState.new()
 	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -256,18 +261,6 @@ func _build() -> void:
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
-
-
-## The floor's program: with show or probe on, the one that has them (the shader's MARKS).
-func _floor_pipe(kind: String) -> RID:
-	if not (show or probe):
-		return _pipes[kind]
-	if not _marks.has(kind):
-		var on := RDPipelineSpecializationConstant.new()
-		on.constant_id = 0
-		on.value = true
-		_marks[kind] = _rd.compute_pipeline_create(_shaders[kind], [on])
-	return _marks[kind]
 
 
 func _uniform_set(kind: String) -> RID:
@@ -397,7 +390,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	_rd.compute_list_bind_compute_pipeline(cl, _floor_pipe(kind))
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + ("_marks" if show or probe else "")])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	for v in views:
 		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()

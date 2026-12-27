@@ -742,11 +742,11 @@ void main() {
 }
 #endif
 #else
-// probe: the pixel's place as phases over this many pixels (tests/multiview_check.gd): long beside a
+// probe: the pixel's place as phases over this many pixels (floor_sample.gdshader): long beside a
 // texel, so that the filter's mix of two neighbours' phases is the phase between them
 #define FOV_PROBE 256.0
 
-// show and probe are in a program of their own (foveation.gd, _floor_pipe): even switched off they
+// show and probe are in a program of their own (foveation.gd, "floor_marks"): even switched off they
 // would cost every texel of every frame.
 layout(constant_id = 0) const bool MARKS = false;
 // The eye, by a dispatch of its own: what is the same all over its picture is then worked out once
