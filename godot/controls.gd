@@ -90,6 +90,13 @@ var fall := false
 var smooth_turn := false
 
 
+## The devices' sample now (Main.controls_from).
+static func devices(main: Main) -> Controls:
+	var c := Controls.new()
+	c.read(main)
+	return c
+
+
 func read(main: Main) -> void:
 	if main.in_xr:
 		left.read(main.grips[0], main.left_hand)
@@ -120,13 +127,13 @@ static func _log(h: Hand, last: Hand, grip: float, main: Main, side: String) -> 
 	var since := (main.started_us - last.silent_us) / 1e6
 	if last.heard and not h.heard:
 		h.silent_us = main.started_us
-		print("input: %s controller silent %s, its grip was %.2f, its pose %s" % [side, at, last.squeeze,
+		Journal.line("input: %s controller silent %s, its grip was %.2f, its pose %s" % [side, at, last.squeeze,
 				"here" if last.tracked else "lost before"])
 	elif h.heard and not last.heard:
-		print("input: %s controller heard after %.3f s, %s, grip %.2f, its pose %s" % [side, since, at, grip,
+		Journal.line("input: %s controller heard after %.3f s, %s, grip %.2f, its pose %s" % [side, since, at, grip,
 				"here" if h.tracked else "lost"])
 	elif last.doubt > 0.0 and h.doubt == 0.0:
-		print("input: %s grip %.2f %s, %.3f s after the controller fell silent" % [side, grip,
+		Journal.line("input: %s grip %.2f %s, %.3f s after the controller fell silent" % [side, grip,
 				"is back" if grip != 0.0 else "counts as open", since])
 	elif h.heard and grip == 0.0 and last.squeeze > Hands.GRIP_ON and h.doubt == 0.0:
-		print("input: %s grip %.2f to 0 in one frame %s, its pose %s" % [side, last.squeeze, at, "here" if h.tracked else "lost"])
+		Journal.line("input: %s grip %.2f to 0 in one frame %s, its pose %s" % [side, last.squeeze, at, "here" if h.tracked else "lost"])
