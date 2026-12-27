@@ -65,6 +65,26 @@ static func worst(a: float, b: float) -> float:
 	return a if is_nan(a) or a >= b else b
 
 
+static func length_row(main: Node) -> Menu.Row:
+	for row: Menu.Row in main.menu.rows:
+		if row.key == "length":
+			return row
+	return null
+
+
+## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
+## Set past the menu, a later slide of the row could start from another length than the test thinks.
+static func set_length(main: Node, m: float) -> void:
+	var row := length_row(main)
+	row.act()
+	var by := log((m + Menu.LENGTH_PAD) / (Main.LENGTH + Menu.LENGTH_PAD)) / Menu.LENGTH_RATE
+	if by != 0.0:
+		row.slide(int(signf(by)), absf(by) + 1e-9)    # a hair on: at 0 and LENGTH_MAX it stops exactly there
+	var now: float = 2.0 * main.space.Lc
+	if absf(now - m) > 1e-4:
+		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
+
+
 ## The last line and the exit status. A simulated headset and controller trackers are taken down
 ## first: left up at exit, they abort Godot, and the exit status would say nothing.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
@@ -168,14 +188,15 @@ static func save(img: Image, path: String) -> void:
 
 ## A stand-in for SteamVR with this rate for the app (0: none), in the folder it returns: its settings
 ## file and a vrcmd. "value" is the rate it has in memory, "log" what it was asked for, "lib" and "preload"
-## the library path and preload vrcmd was given. With a file "broken" there vrcmd fails.
+## the library path and preload vrcmd was given. With a file "broken" there vrcmd fails, with "slow" it
+## takes the seconds in it first.
 static func fake_steamvr(app: String, hz: float) -> String:
 	var dir := ProjectSettings.globalize_path("user://fake_steamvr")
 	DirAccess.make_dir_recursive_absolute(dir + FrameRate.VRSETTINGS.get_base_dir())
 	steamvr_file(app, hz)
 	store(dir + "/value", "%.0f" % hz)
 	store(dir + "/log", "")
-	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/broken\" ] || exit 1\n"
+	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/slow\" ] || sleep \"$(cat \"$d/slow\")\"\n[ ! -e \"$d/broken\" ] || exit 1\n"
 			+ "echo \"$LD_LIBRARY_PATH\" > \"$d/lib\"\necho \"$LD_PRELOAD\" > \"$d/preload\"\n"
 			+ "case $1 in --settings-float) [ \"$(cat \"$d/value\")\" = 0 ] || echo \"$2=$(cat \"$d/value\").000000\"; exit ;;\n"
 			+ "--set-settings-float) ;; *) exit 2 ;; esac\necho \"$2 $3\" >> \"$d/log\"\necho \"$3\" > \"$d/value\"\n")
