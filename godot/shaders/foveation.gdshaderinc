@@ -86,14 +86,14 @@ layout(set = 0, binding = 8, std140) uniform ZoneBodies {
 	vec4 body[4 * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
-// The same bodies in the order they stand in along the throat (by w), as a ray passes them, six vec4 each: C, E1,
-// E2, E3, the normal N, (size, colour); and a bit each if it is a cube.
+// The same bodies in the order they stand in along the throat (by w), as a ray passes them, seven vec4 each: C, E1,
+// E2, E3, the normal N, (size, colour), (zone_reach); and a bit each if it is a cube.
 #ifdef EYES
 layout(set = 0, binding = 12, std430) buffer ZoneOrder {
 #else
 layout(set = 0, binding = 12, std140) uniform ZoneOrder {
 #endif
-	vec4 bodies[6 * BODY_SLOTS];
+	vec4 bodies[7 * BODY_SLOTS];
 	uint cubes;
 } zo;
 // The tiles that may show them, in four lists by the program they take, each with its dispatch and count as
@@ -189,10 +189,11 @@ void main() {
 			if (w < own || (w == own && i < v)) rank++;
 		}
 		vec4 N = geo_normal(zb.body[4u * v]);
-		for (uint k = 0u; k < 3u; k++) zo.bodies[6u * rank + k] = zb.body[4u * v + k];
-		zo.bodies[6u * rank + 3u] = -geo_cross4(zb.body[4u * v + 1u], zb.body[4u * v + 2u], N);
-		zo.bodies[6u * rank + 4u] = N;
-		zo.bodies[6u * rank + 5u] = zb.body[4u * v + 3u];
+		for (uint k = 0u; k < 3u; k++) zo.bodies[7u * rank + k] = zb.body[4u * v + k];
+		zo.bodies[7u * rank + 3u] = -geo_cross4(zb.body[4u * v + 1u], zb.body[4u * v + 2u], N);
+		zo.bodies[7u * rank + 4u] = N;
+		zo.bodies[7u * rank + 5u] = zb.body[4u * v + 3u];
+		zo.bodies[7u * rank + 6u] = vec4(zone_reach(int(v) >= zb.n.x, zb.body[4u * v + 3u].x));
 		if (int(v) >= zb.n.x) atomicOr(zo.cubes, 1u << rank);
 	}
 	if (v >= 2u) return;
@@ -289,10 +290,10 @@ void main() {
 		if (from > to) continue;
 		ZonePath z0 = fov_way(v, from, aside), z1 = fov_way(v, to, aside);
 		for (int rank = 0; rank < zb.n.x + zb.n.y; rank++) {
-			vec4 C = zo.bodies[6 * rank];
+			vec4 C = zo.bodies[7 * rank];
 			float along = dot(C.xyz, en);
 			vec3 off = C.xyz - along * en;
-			float side = length(off), reach = zone_reach((zo.cubes >> rank & 1u) != 0u, zo.bodies[6 * rank + 5].x);
+			float side = length(off), reach = zo.bodies[7 * rank + 6].x;
 			// within reach of the plane: the angle between the plane and the centre's own
 			float az = geo_acos(clamp(dot(off, aside) / max(side, GEO_TINY20), -1.0, 1.0));
 			if (side > reach && min(az, GEO_PI - az) > asin(reach / side) + dphi) continue;
@@ -326,13 +327,9 @@ void main() {
 // A body's colour at a hit, lit as the meshes are (body.gdshaderinc), a cube's dark edges as wide as the
 // texel's rays are apart there.
 vec3 fov_body(ZoneHit h, vec3 en, vec3 t, bool cube, vec4 C, mat3x4 E, float size, vec3 albedo) {
-	vec4 P, arrive, across;
+	vec4 P, N, arrive, across;
 	float l;
-	zone_at(h, en, t, P, arrive, across, l);
-	vec4 N = geo_normal(P);
-	vec4 sun = look_sun4(l);
-	sun -= dot(sun, N) * N;
-	vec4 up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N;
+	zone_at(h, en, t, P, N, arrive, across, l);
 	vec4 n = P - C;
 	float edge = 1.0;
 	if (cube) {
@@ -346,10 +343,12 @@ vec3 fov_body(ZoneHit h, vec3 en, vec3 t, bool cube, vec4 C, mat3x4 E, float siz
 		float fw = 2.0 * h.half_ / size * max(d.x, max(d.y, d.z));
 		edge = mix(0.45, 1.0, clamp((look_box_edge(box) - 0.04) / max(fw, 1e-5) + 0.5, 0.0, 1.0));
 	}
-	n = normalize(n - dot(n, N) * N);
-	sun *= inversesqrt(max(dot(sun, sun), 1e-12));
-	up *= inversesqrt(max(dot(up, up), 1e-12));
-	return edge * look_body(albedo, dot(n, sun), dot(n, up), -dot(n, arrive), l);
+	// the angles between the surface, the sun and the zenith in the space: each less its part along the space's
+	// normal N (the light's way has none)
+	vec4 sun = look_sun4(l);
+	float nn = dot(n, N), sn = dot(sun, N), k = inversesqrt(max(dot(n, n) - nn * nn, 1e-12));
+	return edge * look_body(albedo, k * (dot(n, sun) - nn * sn) * inversesqrt(max(dot(sun, sun) - sn * sn, 1e-12)),
+			k * (n.z - nn * N.z) * inversesqrt(max(1.0 - N.z * N.z, 1e-12)), -k * dot(n, arrive), l);
 }
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -371,11 +370,11 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) 
 		near &= ~(1u << rank);
 		uint may = (tile.y >> rank & 1u) | (tile.y >> (rank + 16u) & 1u) << 1 | (tile.z >> rank & 1u) << 2 | (tile.z >> (rank + 16u) & 1u) << 3 | (tile.w >> rank & 1u) << 4;
 		bool cube = (zo.cubes >> rank & 1u) != 0u;
-		vec4 C = zo.bodies[6u * rank], look = zo.bodies[6u * rank + 5u], N = zo.bodies[6u * rank + 4u];
-		mat3x4 E = mat3x4(zo.bodies[6u * rank + 1u], zo.bodies[6u * rank + 2u], zo.bodies[6u * rank + 3u]);
+		vec4 C = zo.bodies[7u * rank], look = zo.bodies[7u * rank + 5u], N = zo.bodies[7u * rank + 4u];
+		mat3x4 E = mat3x4(zo.bodies[7u * rank + 1u], zo.bodies[7u * rank + 2u], zo.bodies[7u * rank + 3u]);
 		ZoneHit h;
 		h.len = far;
-		if (!zone_meet(z, zone_body(cube, C, E[0], E[1], E[2], N, look.x, e.yzw, tr), f, may, h)) continue;
+		if (!zone_meet(z, zone_body(cube, C, E[0], E[1], E[2], N, look.x, zo.bodies[7u * rank + 6u].x, e.yzw, tr), f, may, h)) continue;
 		vec3 col = fov_body(h, e.yzw, tr, cube, C, E, look.x, look.yzw);
 		if (!geo_finite(col.r + col.g + col.b)) continue;
 		uint at = n;

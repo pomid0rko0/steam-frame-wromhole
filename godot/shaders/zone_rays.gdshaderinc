@@ -169,6 +169,7 @@ struct ZoneBody {
 	ZONE_SLABM slab;
 	ZONE_SLABS offset;
 	float size;
+	float reach;       // zone_reach
 	bool cube;
 	vec4 C;            // and in the space: the centre, the cube's axes and the normal there, and the ray's plane
 	mat4 E;
@@ -178,8 +179,9 @@ struct ZoneBody {
 
 // E3, N: the cube's axis -E1 x E2 x N and the space's normal at C. The slabs are left to zone_slabs: most bodies
 // a ray is asked about are known to be out of its way before.
-ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float size, vec3 en, vec3 t) {
+ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float size, float reach, vec3 en, vec3 t) {
 	ZoneBody q;
+	q.reach = reach;
 	q.cube = cube;
 	q.size = size;
 	q.c = vec3(dot(C.xyz, en), dot(C.xyz, t), C.w);
@@ -833,11 +835,10 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 
 // On the cylinder: the first of the copies a ray meets is known by its edges, taken straight at its centre, and
 // its way in by one more look there.
-bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, float dmax, bool eye, inout ZoneHit h) {
-	float n0 = ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
-	if (n0 > n1) return false;
+bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, bool eye, inout ZoneHit h) {
 	ZoneRow r = zone_row(z, q.c, psi_c);
-	r.around = max(g_prof.x * dmax, zone_reach(q.cube, q.size));
+	r.around = 1.02 * q.reach;      // (and by the arc over its chord more)
+	float n0 = ceil((z.at2.x - psi_c - r.around / g_prof.x) / ZONE_PI2), n1 = floor((z.at3.x - psi_c + r.around / g_prof.x) / ZONE_PI2);
 	r.half_ = vec2(g_prof.x * r.across.x * f.psi2 + f.cyl * r.s0, f.cyl * r.ds);
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
 	// none comes near, or the first that does is behind what is met already
@@ -856,7 +857,7 @@ bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, 
 	}
 	if (band.x >= band.y) return false;
 	// straight edges are off by some of a cube's corners' way round
-	float loose = q.cube ? 0.1 * q.size * dmax * dmax : 0.0;
+	float loose = q.cube ? 0.1 * q.size * r.around * r.around / (g_prof.x * g_prof.x) : 0.0;
 	near = zone_near(r, band, f.a == 0.0 ? vec2(loose, 0.0) : r.half_ + vec2(loose, 0.0), n0, n1);
 	vec2 mid = zone_near(r, band, vec2(loose, 0.0), n0, n1);
 	uint rays = 0u;
@@ -915,18 +916,20 @@ bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, 
 // is that. A ray that starts in the body does not see it from within.
 bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 	float A = length(q.c.xy);
-	float reach = zone_reach(q.cube, q.size);
+	float reach = q.reach;
 	float q2 = reach * reach - q.off * q.off;
 	if (q2 <= 0.0) return false;
+#ifndef ZONE_CYLINDER
 	// no way there is shorter than the chord
 	vec3 o = q.c - vec3(z.eye.x, 0.0, z.eye.z);
 	if (sqrt(dot(o, o) + q.off * q.off) - reach >= h.len) return false;
+#endif
 	float psi_c = geo_atan2(q.c.y, q.c.x);
 	// the angle the bounding ball spans from the axis: sin^2(dmax / 2) = q^2 / (4 r A), r >= r_min
 	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
 #ifdef ZONE_CYLINDER
 	// the bodies wholly along the cylinder (foveation.gdshaderinc's tiles)
-	return z.passes && z.m2 > 0.0 && zone_along(z, q, f, A, psi_c, dmax, z.first == 2, h);
+	return z.passes && z.m2 > 0.0 && zone_along(z, q, f, A, psi_c, z.first == 2, h);
 #else
 	float R = g_prof.y;
 	// past the throat they part by its turns too, up to a whole one
@@ -941,7 +944,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 		bool eye = k == z.first;
 		if (small && k > 0 && k < 4) {
 			if (k != 2 ? zone_fillet(z, q, f, k, A, reach, psi_c, h) : z.passes && z.m2 > 0.0 && q2 > (g_prof.x - A) * (g_prof.x - A)
-					&& zone_along(z, q, f, A, psi_c, dmax, eye, h)) return true;
+					&& zone_along(z, q, f, A, psi_c, eye, h)) return true;
 			continue;
 		}
 		// the greater a ray's impact the further round it is, but where it turned back before the throat; and
@@ -1148,13 +1151,21 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 	return may;
 }
 
-// A hit's point (R^4), the light's way in there and square to it across the texel's rays (R^4, unit), and l there
-void zone_at(ZoneHit h, vec3 en, vec3 t, out vec4 P, out vec4 arrive, out vec4 across, out float l) {
+// A hit's point (R^4), the space's normal there (geo_normal), the light's way in and square to it across the texel's
+// rays (R^4, unit), and l there
+void zone_at(ZoneHit h, vec3 en, vec3 t, out vec4 P, out vec4 N, out vec4 arrive, out vec4 across, out float l) {
 	float sd = h.p.z < 0.0 ? -1.0 : 1.0, out_ = length(h.p.xy);
+	vec2 n = vec2(1.0, 0.0);
 	if (h.on == 2) l = h.p.z;
-	else if (h.on == 0 || h.on == 4) l = sd * (g_prof.w + max(out_ - g_prof2.x, 0.0));
-	else l = sd * (g_prof.z + g_prof.y * (2.0 * geo_asin(min(sqrt(max(out_ - g_prof.x, 0.0) / (2.0 * g_prof.y)), 1.0)) - g_prof2.w));
+	else if (h.on == 0 || h.on == 4) {
+		l = sd * (g_prof.w + max(out_ - g_prof2.x, 0.0));
+		n = vec2(0.0, -sd);
+	} else {
+		l = sd * (g_prof.z + g_prof.y * (2.0 * geo_asin(min(sqrt(max(out_ - g_prof.x, 0.0) / (2.0 * g_prof.y)), 1.0)) - g_prof2.w));
+		n = vec2(g_prof2.x - out_, sd * (g_prof.z - g_prof.y * geo_sin(g_prof2.w)) - h.p.z) / g_prof.y;
+	}
 	P = vec4(h.p.x * en + h.p.y * t, h.p.z);
+	N = vec4(n.x / out_ * P.xyz, n.y);
 	arrive = vec4(h.dp.x * en + h.dp.y * t, h.dp.z);
 	across = vec4(h.e.x * en + h.e.y * t, h.e.z);
 }

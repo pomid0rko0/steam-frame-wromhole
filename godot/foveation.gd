@@ -26,7 +26,7 @@ const TS_END := "foveation end"
 const TS_ZONE := ["foveation zone tiles", "foveation zone along", "foveation zone small", "foveation zone limit"]
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
-const ORDER_BYTES := (Renderer.BODY_SLOTS * 6 + 1) * 16   # the bodies in the order of the throat (its ZoneOrder)
+const ORDER_BYTES := (Renderer.BODY_SLOTS * 7 + 1) * 16   # the bodies in the order of the throat (its ZoneOrder)
 
 
 var level := 0                      # 0: off, else LEVELS' index + 1
@@ -250,7 +250,7 @@ func _build() -> void:
 	defs["sweep"] = ""
 	for kind: String in defs:
 		var src := RDShaderSource.new()
-		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") else lens)
+		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") or kind == "eyes" else lens)
 		src.source_compute = "#version 450\n" + SUBGROUPS + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		if kind == "sweep":
 			src.source_compute = "#version 450\n" + layout + "\n" + (load("res://shaders/sweep.gdshaderinc") as ShaderInclude).code

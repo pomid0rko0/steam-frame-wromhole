@@ -57,13 +57,13 @@ void main() {
 	bool lensed = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
 	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
 	vec4 N = geo_normal(inp[I + 2]);
-	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
+	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, zone_reach(e.y > 0.5, e.x), a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
 	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, h);
-	vec4 P = vec4(0.0), arrive = vec4(0.0), across;
+	vec4 P = vec4(0.0), n = vec4(0.0), arrive = vec4(0.0), across;
 	float l = 0.0;
-	if (met) zone_at(h, a.yzw, t, P, arrive, across, l);
+	if (met) zone_at(h, a.yzw, t, P, n, arrive, across, l);
 	outp[O] = vec4(met ? 1.0 : 0.0, 0.0, h.len, float(h.on));
 	outp[O + 1] = P;
 	outp[O + 2] = arrive;
@@ -90,7 +90,7 @@ void main() {
 	geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
 	float mid = geo_atan2(sa, ca), w = e.z;
 	vec4 N = geo_normal(inp[I + 2]);
-	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
+	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, zone_reach(e.y > 0.5, e.x), a.yzw, t);
 	// as foveation.gdshaderinc has them: by the neighbour's middle ray, next to the limit in closed form
 	ZonePath z = path_at(a.x, eye, mid), y = path_at(a.x, eye, mid + 2.0 * w);
 	ZoneFoot f = zone_foot(z, w, vec2(y.at2.x, y.at4.x) - vec2(z.at2.x, z.at4.x));
