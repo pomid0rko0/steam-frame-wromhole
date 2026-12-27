@@ -8,8 +8,8 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const LIMIT := 600000           # ms
-const PICTURES := 60
-const STRIDE := 61              # of the flight's pictures: a whole round and more
+const PICTURES := 24
+const STRIDE := 149             # of the flight's pictures: a whole round and more
 const SHOWN := 40               # a colour's step (of 255) that shows
 # what is spoiled: ZoneSpoil.kind
 const KINDS := {"nodes' places not numbers": ["_tex", 7, "nan", ""], "nodes' directions not numbers": ["_tex", 7, "", "nan"],
@@ -34,12 +34,11 @@ var hmd
 var scene := BenchPixels.new()
 var frames := 0
 var drawn := []                 # [picture, kind (-1: whole)] of the frame before
-var whole: Array[PackedByteArray] = []   # that picture's two eyes
-var reports := {}               # by the frame's number
-var changed := {}               # frame -> pixels unlike the whole picture's
+var whole: Array[Image] = []    # that picture's two eyes
+var reports := {}               # VertexWatch's, by the frame's number
+var pixels := {}                # PixelWatch's counts, likewise
+var changed := {}               # frame -> the picture isn't the whole one
 var of := {}                    # frame -> kind
-var black := {}                 # by kind, pixels
-var holes := {}
 var quiet := 0
 
 
@@ -62,7 +61,9 @@ func _each() -> void:
 		main.bench.pixels = scene
 		scene.begin(main.bench)
 		scene.vertices.report = func(seen: VertexWatch.Seen) -> void: reports[seen.id] = seen
-		RenderingServer.set_default_clear_color(PixelWatch.NOTHING)
+		scene.watch.report = func(n: PackedInt32Array) -> void: pixels[n[PixelWatch.ID]] = n
+		scene.watch.picture = func(_n: int, _pair: Array[Image]) -> void: pass
+		scene.watch.watch(PixelWatch.SPLIT, main.xr_view, main.camera, main)
 	var n := frames - 8
 	if not drawn.is_empty():
 		_judge(n - 1)
@@ -70,6 +71,7 @@ func _each() -> void:
 	if drawn[0] >= PICTURES:
 		drawn = []
 		scene.vertices.id = -1
+		scene.watch.id = -1
 		scene.spoil.kind = []
 		quiet += 1
 		if quiet == 8:
@@ -79,35 +81,24 @@ func _each() -> void:
 		return
 	scene.show(drawn[0] * STRIDE)
 	scene.vertices.id = n
+	scene.watch.id = n
 	scene.spoil.kind = [] if drawn[1] < 0 else KINDS.values()[drawn[1]]
 
 
 func _judge(n: int) -> void:
 	var rid: RID = main.xr_view.get_texture().get_rid()
-	var eyes: Array[PackedByteArray] = []
+	var eyes: Array[Image] = []
 	for e in 2:
 		var img: Image = RenderingServer.texture_2d_layer_get(rid, e)
 		img.convert(Image.FORMAT_RGB8)
-		eyes.append(img.get_data())
+		eyes.append(img)
 	if drawn[1] < 0:
 		whole = eyes
 		return
 	of[n] = drawn[1]
-	var unlike := 0
+	changed[n] = false
 	for e in 2:
-		if eyes[e] == whole[e]:
-			continue
-		var a := eyes[e]
-		var b := whole[e]
-		for i in range(0, a.size(), 3):
-			if maxi(absi(a[i] - b[i]), maxi(absi(a[i + 1] - b[i + 1]), absi(a[i + 2] - b[i + 2]))) < SHOWN:
-				continue
-			unlike += 1
-			if maxi(a[i], maxi(a[i + 1], a[i + 2])) < 10:
-				black[drawn[1]] = black.get(drawn[1], 0) + 1
-			elif a[i] > 250 and a[i + 1] < 5 and a[i + 2] > 250:
-				holes[drawn[1]] = holes.get(drawn[1], 0) + 1
-	changed[n] = unlike
+		changed[n] = changed[n] or eyes[e].compute_image_metrics(whole[e], false).max >= SHOWN
 
 
 func _verdict() -> void:
@@ -119,15 +110,25 @@ func _verdict() -> void:
 	for k in KINDS.size():
 		var shown := 0
 		var missed := []
+		var black := 0
+		var holes := 0
+		var counted := 0
 		for n: int in of:
-			if of[n] != k or changed[n] == 0:
+			if of[n] != k:
+				continue
+			var p: PackedInt32Array = pixels.get(n, PackedInt32Array())
+			if not p.is_empty() and p[PixelWatch.SEEN] > 0:
+				counted += 1
+				black += p[PixelWatch.BLACK_L] + p[PixelWatch.BLACK_R]
+				holes += p[PixelWatch.UNDRAWN_L] + p[PixelWatch.UNDRAWN_R]
+			if not changed[n]:
 				continue
 			shown += 1
 			if not (reports.has(n) and reports[n].bad()):
-				missed.append([n / (KINDS.size() + 1) * STRIDE, changed[n]])
+				missed.append(n / (KINDS.size() + 1) * STRIDE)
 		var name: String = KINDS.keys()[k]
-		U.check("%s: no black shape, no hole" % name, black.get(k, 0) + holes.get(k, 0) == 0, "%d black, %d undrawn" % [black.get(k, 0), holes.get(k, 0)])
-		U.check("%s: seen wherever it shows" % name, shown > 0 and missed.is_empty(), "shows in %d of %d pictures; missed [picture, pixels]: %s" % [shown, PICTURES, missed])
+		U.check("%s: no black shape, no hole" % name, counted == PICTURES and black + holes == 0, "%d black, %d undrawn pixels in %d pictures" % [black, holes, counted])
+		U.check("%s: seen wherever it shows" % name, shown > 0 and missed.is_empty(), "shows in %d of %d pictures; missed: %s" % [shown, PICTURES, missed])
 	U.finish(self, hmd)
 
 

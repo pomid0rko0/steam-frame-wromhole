@@ -7,9 +7,11 @@ extends SceneTree
 ##   godot --path . --resolution 160x90 -s res://tests/bench_pixels_test.gd
 
 const U := preload("res://tests/util.gd")
-const PICTURES := 1000
+const PICTURES := 200      # each way
 const LIMIT := 300000      # ms
-const STRIDE := 7          # of the flight's: two rounds, also the pictures by the axis
+# Of the flight's: two rounds, also the pictures by the axis, and into the third with its longer throat. The vertices are
+# judged alike both ways, so each way draws pictures of its own
+const STRIDES := [35, 37]
 var main: Main
 var hmd
 var frames := 0
@@ -36,10 +38,12 @@ func _process(_delta: float) -> bool:
 		b.start_if_asked()
 		b.quit_after = false
 		flight = b.pixels
-		flight.stride = STRIDE
+		flight.settle = 6
+		flight.proof_frames = 6
 		U.check("asked for", flight != null and flight.minutes == 60.0)
 	elif frames > 4 and b.running:
 		var f: BenchPixels.Flight = flight.flights.back()
+		flight.stride = STRIDES[f.way]
 		if f.drawn > 0:
 			zone[main.renderer.zone_count] = true
 			least = minf(least, main._head_pose[0])

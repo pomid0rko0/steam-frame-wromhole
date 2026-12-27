@@ -53,6 +53,8 @@ void fragment() { ALBEDO = vec3(sqrt(below)); }
 var bodies := {"balls": [], "cubes": []}    # what Bench.extras draws
 var minutes := MINUTES
 var stride := 1                 # the flight's pictures drawn: every one, or every stride-th (tests)
+var settle := SETTLE            # the PC's readbacks are fewer frames behind (tests)
+var proof_frames := PROOF_FRAMES
 var watch := PixelWatch.new()
 var vertices := VertexWatch.new()
 var spoil := ZoneSpoil.new()
@@ -154,7 +156,7 @@ func advance() -> bool:
 		if _waiting == 0:
 			_land()
 	elif _flight.drawn * stride >= roundi(ROUND / DT) and Time.get_ticks_msec() - _flight.started >= minutes * 60000.0 / WAYS.size():
-		_waiting = SETTLE           # the last pictures' counts are on their way
+		_waiting = settle           # the last pictures' counts are on their way
 		_flight.seconds = (Time.get_ticks_msec() - _flight.started) / 1000.0
 		watch.id = -1 - PROOF.size()
 		vertices.id = watch.id
@@ -203,8 +205,8 @@ func _prove() -> void:
 	_bench.main.renderer.floor_quad.visible = _proof != UNDRAWN
 	if _bench.main.vis_mask:
 		_bench.main.vis_mask.visible = _proof != CLEAN
-	watch.learn = _proof == HIDDEN and _frame > SETTLE
-	if _frame < SETTLE + PROOF_FRAMES:
+	watch.learn = _proof == HIDDEN and _frame > settle
+	if _frame < settle + proof_frames:
 		return
 	_frame = 0
 	_proof += 1
@@ -274,7 +276,7 @@ func _vertices(seen: VertexWatch.Seen) -> void:
 	if done:
 		return
 	if seen.id < 0:
-		if -1 - seen.id == _proof and _frame > SETTLE:
+		if -1 - seen.id == _proof and _frame > settle:
 			_flight.proof_off[_proof] = maxi(_flight.proof_off.get(_proof, 0), seen.off)
 		return
 	if not seen.whole:
@@ -300,7 +302,7 @@ func _report(n: PackedInt32Array) -> void:
 	var dropped := [n[PixelWatch.DROPPED_L], n[PixelWatch.DROPPED_R]]
 	var number := n[PixelWatch.ID]
 	if number < 0:
-		if -1 - number == _proof and _frame > SETTLE:
+		if -1 - number == _proof and _frame > settle:
 			for i in 6:
 				_flight.seen[_proof][i] = maxi(_flight.seen[_proof][i], (bad + dropped)[i])
 		return
