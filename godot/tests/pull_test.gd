@@ -9,6 +9,8 @@ extends SceneTree
 ## 2. a hand pointing at a ball far off aims at it: the ball glows and the hand turns orange;
 ##    pointing 20 degrees past it, neither; pointing through two balls, at the nearer one (the
 ##    balls behind the start, where the floor holds them: under the mouth its push rolls them)
+##    A hand may point as far under a ball on the floor as over it or past its side, whatever way off it
+##    lies (SLOPPY): within AIM_ANGLE of its surface it is aimed at, and comes; farther off it is not
 ## 3. the grip locks on it; a slow move pulls nothing, and the grip let go, nothing flies
 ## 4. a flick of the wrist throws the ball to the hand: it flies in the frame of the flick, along a
 ##    throw's parabola, is caught by the closed hand before the planned arrival and drawn in until
@@ -143,6 +145,7 @@ func _run() -> void:
 	_no_gravity()
 	_ray()
 	await _aim()
+	await _sloppy()
 	await _lock()
 	await _flick()
 	await _yank()
@@ -248,6 +251,38 @@ func _aim() -> void:
 	await _step(AIM)
 	U.check("pointed through two balls, the hand aims at the nearer", h.aimed == near,
 			"aimed the near one %s, the far one %s" % [h.aimed == near, h.aimed == far])
+
+
+# 2
+const SLOPPY := [3.4, 5.0, 8.0, 12.0, 20.0, 27.0]     # m from the hand to a ball on the floor, on open ground behind the start
+const SLOP := deg_to_rad(0.4)            # how close to the edge of what counts as pointing at it the hand is tried
+
+
+func _sloppy() -> void:
+	_away(left)
+	var p := Vector3(0.2, 1.3, -0.3)
+	var h := _hand(1)
+	for far: float in SLOPPY:
+		var wrong := []
+		for way: Array in [["under", Vector3.DOWN], ["over", Vector3.UP], ["to the left of", Vector3.LEFT], ["to the right of", Vector3.RIGHT]]:
+			for by: float in [-SLOP, SLOP]:
+				_clear()
+				var ball := _ball_at(Vector3(Main.START_POS.x + p.z + 0.8 * far, p.x + 0.6 * far, 0.25), 0.25)
+				var to := _play(Vector3(Main.START_POS.x + p.z + 0.8 * far, p.x + 0.6 * far, 0.25)) - p
+				var b := _toward(to)
+				var off := Hands.AIM_ANGLE + atan(0.25 / to.length()) + by
+				b = _toward(b * (cos(off) * Vector3.FORWARD + sin(off) * (way[1] as Vector3)))
+				_pose(right, p, b)
+				await _step(AIM)
+				if (h.aimed == ball) != (by < 0.0):
+					wrong.append("%.1f degrees %s it: aimed %s" % [rad_to_deg(off), way[0], h.aimed == ball])
+				if by < 0.0 and way[1] == Vector3.DOWN:
+					await _pull(1, right, p, b, 10.0, Vector3.ZERO)
+					if h.held != ball:
+						wrong.append("%.1f degrees under it: does not come" % rad_to_deg(off))
+				right.set_input(&"grip", 0.0)
+				await _step(2)
+		U.check("a ball on the floor %.1f m off: a hand may point as far under it as over it and past it" % far, wrong.is_empty(), ", ".join(wrong))
 
 
 # 3
@@ -647,7 +682,7 @@ func _in_the_way() -> void:
 		var came: float = (from - hand).length() / (Hands.PULL_TIME + Hands.PULL_TIME_PER_M * (from - hand).length())
 		var fast := ball.U.length()
 		if not both:
-			U.check("a pillar in the pulled ball's way: it gets round it and is caught, no faster than PULL_RUSH", pull != null
+			U.check("a pillar in the pulled ball's way: it gets round it and is caught, no faster than thrown", pull != null
 					and ball.held == &"right_hand" and pull.t > took - 0.1 and fast <= pull.fast + 1.0, "after %.2f s, at %.1f m/s" % [took, fast])
 		else:
 			await _step(FALL)

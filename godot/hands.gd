@@ -5,9 +5,9 @@ extends RefCounted
 ## toy in these axes preserves the offset and orientation even through the throat.
 ##
 ## A pulled toy flies as if thrown, and is led all the way (_lead): through the throat no single throw
-## arrives, the least change of it moves its end by tens of metres. It comes along the geodesic it was
-## pointed at by, so whatever a hand sees and points at comes, through a throat of any shape. The log
-## has the pulls under "pull:".
+## arrives, the least change of it moves its end by tens of metres. It is pointed at where the hand sees
+## it (_aim) and comes along the geodesic it is seen by, so whatever a hand sees and points at comes,
+## through a throat of any shape. The log has the pulls under "pull:".
 
 const RADIUS := 0.04             # m: the ball drawn at each hand's grip; it pushes the toys
 const REACH := 0.12              # m from the hand's centre to a toy's surface: the grip takes it
@@ -26,8 +26,9 @@ const NEW_BALL_RADIUS := 0.2     # m: a new ball in the right hand (its button: 
 const NEW_CUBE_HALF := 0.15      # m: a new cube in the left hand
 # pulling (this file's top)
 const PULL_RANGE := 30.0         # m along the pointing geodesic, the way through the curved zone not counted (_range)
-const AIM_ANGLE := deg_to_rad(8.0)   # a toy's surface this far off the geodesic at most, seen from the hand
+const AIM_ANGLE := deg_to_rad(8.0)   # a toy is seen at most this far off the hand's direction, by its surface
 const AIM_STICK := 0.6           # the toy aimed at counts as this much as far off (no flicker between two)
+const AIM_TOL := 1e-3            # of a toy's turn round the throat: near enough to tell which one is pointed at
 const AIM_EVERY := 4             # frames: how often a hand aims (the hands by turns)
 const FLICK_TURN := 6.0          # rad/s: the wrist turning up this fast is a flick,
 const FLICK_SPEED := 1.2         # m/s: and the hand moving opposite its aim, or up, this fast
@@ -35,10 +36,9 @@ const PULL_TIME := 0.35          # s: the flight's time, and per metre of the wa
 const PULL_TIME_PER_M := 0.055   # at most PULL_TIME_MAX,
 const PULL_TIME_MAX := 1.2
 const PULL_MAX_SPEED := 40.0     # m/s: but no faster than this on the mean
-const PULL_RUSH := 1.5           # of the fastest a throw as far in that time can be: one held up on the way is
-                                 # led on this fast at most
-const PULL_FORCE := 200.0        # m/s^2: how hard it is led. Far more than gravity and the air take from
-                                 # it, but one that an obstacle holds does not batter it
+const PULL_RECOVER := 0.2        # s: a toy held up or knocked off its way gets its speed back in this: soon enough
+                                 # against the air, and what holds it is pushed, not battered
+const PULL_HELD := 1.0           # s: how long one that comes no nearer is pulled on: it may get round what holds it
 const PULL_LATE := 0.4           # s past the planned arrival: a toy not caught by then is let be
 const CATCH_REACH := 0.3         # m from the hand's centre to its pulled toy's surface: a closed hand catches it
 const CATCH_GLIDE := 2.0         # m/s: a caught toy slides in until it touches the hand
@@ -80,18 +80,16 @@ class Hand:
 	var moves: Array = []              # its recent grip poses in the room [t, origin, basis]: a flick
 	var aimed: BallWorld.Body          # the toy it points at, or null
 	var aim_room := Vector3.ZERO       # the room's direction it pointed in at it
-	var aim_s := 0.0                   # m along the pointing geodesic to it
-	var aim_tan := Vector4.ZERO        # the geodesic's direction there, in R^4
-	var aim_turn := 0.0                # and how far the geodesic turned round the throat's centre up to it
+	var aim_s := 0.0                   # m: the way it is seen by (WormholeSpace.sight),
+	var aim_turn := 0.0                # how far that turns round the throat's centre
+	var aim_side := Vector3.ZERO       # and to which side from the hand
+	var aim_y: Array[float] = []       # where the last search for each toy's two images ended (_seen_from)
 	var locked := false                # the grip closed on the toy aimed at: a flick pulls it
 	var locked_at := 0.0               # s (clock): when
 	var pull: Pull                     # the toy it throws to itself, or null
 	var beam_pts := PackedVector4Array()   # its beam (_beam): points of R^4, radii, colour
 	var beam_r := PackedFloat32Array()
 	var beam_col := Color.WHITE
-	var ray: Array = []                # its last pointing geodesic (WormholeSpace.ray), from ray_at along ray_dir
-	var ray_at := Vector4.ZERO
-	var ray_dir := Vector4.ZERO
 
 
 ## A toy a hand pulls, in flight.
@@ -99,10 +97,12 @@ class Pull extends RefCounted:
 	var toy: BallWorld.Body
 	var T := 0.0                       # s: the flight's time (_lead), and how much of it is over
 	var t := 0.0
-	var near := INF                    # m: the least way it has had to go yet
-	var fast := 0.0                    # m/s: it is led no faster (PULL_RUSH)
-	var turn := 0.0                    # the geodesic it comes by: how far that turns round the throat's
-	var side := Vector3.ZERO           # centre, and to which side from the toy (WormholeSpace.sight)
+	var near := INF                    # m: the least way it has had to go yet, and when (t)
+	var near_t := 0.0
+	var fast := 0.0                    # m/s: the fastest a throw as far in that time can be; it is led no faster
+	var turn := 0.0                    # the geodesic it comes by (WormholeSpace.sight, from the toy): how far
+	var side := Vector3.ZERO           # that turns round the throat's centre, to which side, and its y
+	var y := 0.5
 
 
 func _init(p_space: WormholeSpace, p_world: BallWorld) -> void:
@@ -252,7 +252,6 @@ func space_changed(hp: Array) -> void:
 		if h.held:
 			var at := _hold_point(h)
 			h.thist = _moved(h.thist, at[0], at[1])
-		h.ray = []
 		if h.pull:
 			h.pull.near = INF
 
@@ -475,93 +474,134 @@ func _pulled(b: BallWorld.Body) -> bool:
 	return false
 
 
-## What hand h points at: of the toys beyond its reach, the one whose surface the geodesic along
-## its aim pose's -z (_path) passes nearest seen from the hand, within AIM_ANGLE (the one aimed at
-## already counts AIM_STICK as far off; of those it goes through, the nearest along it): h.aimed, how
-## far along the geodesic it is, how far that has turned by there and its direction; a tick in the hand
-## at a new one.
+## What hand h points at: of the toys beyond its reach, the one it sees nearest to the direction of its aim
+## pose's -z, by its surface, within AIM_ANGLE (the one aimed at already counts AIM_STICK as far off; of
+## those it points right at, the nearest): h.aimed, how far it is, how far the way to it turns round the
+## throat's centre and to which side; a tick in the hand at a new one.
+## It is the angle to the toy's image (_seen_from), through the throat too. How many metres from the toy the
+## geodesic along the hand's direction passes would not do: rays part in the throat, and a degree there is
+## metres in the other universe.
 func _aim(h: Hand) -> void:
 	var way := _pointing(h)
 	var P: Vector4 = way[1]
-	var path := _path(h, way)
-	var pieces: int = path[0].size() - 1
-	var open: bool = path[0][pieces].z > -space.lift + 1e-3      # it ends at the range, not at the floor
-	var best: BallWorld.Body = null
-	var best_k := tan(AIM_ANGLE)
-	var best_s := 0.0
-	var best_tan := Vector4.ZERO
+	h.aim_y.resize(2 * (world.balls.size() + world.cubes.size()))
+	var found := []                        # [how far off it is seen, how far it is, toy, size, sight's]
 	for c: Array in _candidates():
 		var b: BallWorld.Body = c[0]
-		var C: Vector4 = c[1]
-		if (C - P).length() - c[3] < REACH and world.distance_to(b, P) < REACH:
+		if (c[1] - P).length() - c[3] < REACH and world.distance_to(b, P) < REACH:
 			continue                       # within reach: the grip takes it
-		var at := _passes(path, C, c[2], best_k / (AIM_STICK if b == h.aimed else 1.0))
-		var s: float = at[0]
-		if open and s >= path[1][pieces]:
-			continue                       # past the range
-		var k := (AIM_STICK if b == h.aimed else 1.0) * maxf((at[1] as float) - c[2], 0.0) / maxf(s, 0.1)
-		if k < best_k or (k == 0.0 and best_k == 0.0 and s < best_s):
-			best_k = k
-			best = b
-			best_s = s
-			best_tan = at[2]
-	if best and best != h.aimed:
+		for im: Array in _seen_from(h, way, c):
+			var k: float = im[0] * (AIM_STICK if b == h.aimed else 1.0)
+			if k < tan(AIM_ANGLE):
+				found.append([k, im[1], b, c[2], im[2]])
+	found.sort_custom(func(x: Array, z: Array) -> bool: return x[0] < z[0] or (x[0] == z[0] and x[1] < z[1]))
+	while found and _hidden(h, found[0][4], found[0][3]):
+		found.pop_front()
+	var toy: BallWorld.Body = found[0][2] if found else null
+	if toy and toy != h.aimed:
 		h.input.pulse(0.1, 0.015)
-	h.aimed = best
+	h.aimed = toy
 	h.aim_room = way[0]
-	h.aim_s = best_s
-	h.aim_tan = best_tan
-	h.aim_turn = _turned(path, best_s)
+	if toy:
+		var seen: Array = found[0][4] if found[0][4] else space.sight(h.ball.l, h.ball.n, toy.l, toy.n, 0.0)
+		h.aim_s = seen[1]
+		h.aim_turn = seen[2]
+		h.aim_side = seen[3]
+
+
+## The images hand h may point at toy c by (_candidates), pointing as way says (_pointing): [the tangent of
+## the angle between its direction and the toy's surface, how far the toy is, WormholeSpace.sight's; empty if
+## it is seen straight]. Two at most: the first one, seen straight or by the shortest way, unless it is out
+## of range or too far off to look for; and of the farther ones, that turn round the centre by more than PI,
+## the one the geodesic along the hand's direction leads to. Those are by the throat's rim, thin as a hair.
+## So where the first one will do, the geodesic must hit the toy: a hand that points near the rim means
+## what it sees beside it.
+func _seen_from(h: Hand, way: Array, c: Array) -> Array:
+	var b: BallWorld.Body = c[0]
+	var V: Vector4 = c[1] - way[1]
+	var D: Vector4 = way[3]
+	var size: float = c[2]
+	var l := h.ball.l
+	var u := Vector3(D.y, D.z, D.w)
+	var far := V.length()
+	var straight := _straight(way[1], c[1])
+	var out := []
+	var tangent := func(direction: float, dist: float) -> float:
+		return tan(clampf(acos(clampf(direction, -1.0, 1.0)) - atan(size / maxf(dist, 0.1)), 0.0, 1.5))
+	if straight:
+		if far <= PULL_RANGE:
+			out.append([tangent.call(V.dot(way[2]) / far, far), far, []])
+	else:
+		# seen inside the shell, and in the plane of the hand, the toy and the throat's centre
+		var most := AIM_ANGLE / AIM_STICK + atan(size / far)
+		var N := h.ball.n.cross(b.n)
+		if absf(u.dot(N)) > sin(minf(most, 0.5 * PI)) * N.length() \
+				or (absf(l) > space.L and acos(clampf(-signf(l) * D.x, -1.0, 1.0)) - asin(space.Rout / space.r(l)) > most):
+			return out
+		var seen := space.sight(l, h.ball.n, b.l, b.n, 0.0, Vector3.ZERO, h.aim_y[2 * c[4]], AIM_TOL)
+		h.aim_y[2 * c[4]] = seen[4]
+		if seen[1] <= _range():
+			out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
+	if out.is_empty():
+		return out                         # the others are farther still
+	# on the side the hand points to: it may be the first one's, and through the throat that is nearer the
+	# centre than any other
+	var other := u.dot(b.n) < 0.0
+	if not other and l * b.l < 0.0 and D.x * D.x > out[0][2][0].x * out[0][2][0].x:
+		return out
+	var first := h.ball.n.angle_to(b.n)
+	var least := TAU - first if other else TAU + first       # what a farther one turns by
+	var turn := space.turn_at(l, D.x, space.r(l) * u.length(), b.l)
+	var e := u.normalized()
+	var hits := turn > 0.5 * (first + least) and turn < INF \
+			and space.r(b.l) * b.n.distance_to(cos(turn) * h.ball.n + sin(turn) * e) < size
+	if hits or not (straight or out[0][0] < tan(AIM_ANGLE)):
+		var seen := space.sight(l, h.ball.n, b.l, b.n, maxf(turn if turn < INF else 0.0, least), e, h.aim_y[2 * c[4] + 1], AIM_TOL)
+		h.aim_y[2 * c[4] + 1] = seen[4]
+		if seen[1] <= _range():
+			out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
+	return out
+
+
+## The floor hides from hand h what it would see by a way (WormholeSpace.sight): that dips under it by
+## more than the thing's size. Only where the floor bends into the throat: over a flat one a way between
+## two places above it never dips.
+func _hidden(h: Hand, seen: Array, size: float) -> bool:
+	if seen.is_empty() or not space.floor_in_zone():
+		return false
+	var low := INF
+	for Q: Vector4 in space.ray(h.ball.l, h.ball.n, seen[0], seen[1], false, 0.25 * size)[0]:
+		low = minf(low, Q.z)
+	return low + space.lift < -size
 
 
 ## Where a path (_path) passes nearest the point C of R^4 seen from its start, the least distance to C
-## for the way there: [the way, the distance, the path's direction there]. Not where it passes nearest
-## in R^4: a hand is often nearer a toy across the throat than its path ever comes. With most, only if it
-## passes a ball of radius size round C by less than most of the way there; else the distance is INF.
-static func _passes(path: Array, C: Vector4, size := 0.0, most := INF) -> Array:
+## for the way there: the way. Not where it passes nearest in R^4: a hand is often nearer a toy across the
+## throat than its path ever comes.
+static func _passes(path: Array, C: Vector4) -> float:
 	var pts: Array = path[0]
 	var lens: Array = path[1]
-	var out := [0.0, INF, Vector4.ZERO]
+	var out := 0.0
 	var least := INF
-	var j := 0
-	while j < pts.size() - 1:
+	for j in pts.size() - 1:
 		var V: Vector4 = C - pts[j]
 		var from: float = lens[j]
-		var dist := V.length()
 		var T: Vector4 = pts[j + 1] - pts[j]
 		var length := T.length()
-		if length > 1e-6:
-			T /= length
-			# x along this piece the distance is sqrt(h2 + (x - at)^2), the way from + x: their ratio has
-			# one minimum, or falls all along
-			var at := V.dot(T)
-			var h2 := maxf(dist * dist - at * at, 0.0)
-			var x := clampf(at + h2 / (from + at), 0.0, length) if from + at > 0.0 else length
-			var gap2 := h2 + (x - at) * (x - at)
-			var way := from + x
-			if gap2 < least * least * way * way:
-				least = sqrt(gap2) / way
-				out = [way, sqrt(gap2), T]
-		# y farther on the path is y nearer C at most: go on where it may come near enough
-		var y := maxf((dist - least * from) / (1.0 + least) if least < INF else 0.0,
-				(dist - size - most * from) / (1.0 + most) if most < INF else 0.0)
-		j = maxi(j + 1, lens.bsearch(from + y) - 1)
-	return out if most == INF or out[1] - size < most * out[0] else [0.0, INF, Vector4.ZERO]
-
-
-## How far a path (_path) has turned round the throat's centre s along it.
-static func _turned(path: Array, s: float) -> float:
-	var out := 0.0
-	var P: Vector4 = path[0][0]
-	var x := Vector3(P.x, P.y, P.z)
-	for k in range(1, path[0].size()):
-		var from: float = path[1][k - 1]
-		if from >= s:
-			break
-		P = (path[0][k - 1] as Vector4).lerp(path[0][k], minf((s - from) / (path[1][k] - from), 1.0))
-		var y := Vector3(P.x, P.y, P.z)
-		out += x.angle_to(y)
-		x = y
+		# the two flat universes are 2 h apart in R^4, however long the way between them: only on the
+		# toy's side of the throat's middle is a path near it
+		if length < 1e-6 or (pts[j].w * C.w < 0.0 and pts[j + 1].w * C.w < 0.0):
+			continue
+		T /= length
+		# x along this piece the distance is sqrt(h2 + (x - at)^2), the way from + x: their ratio has one
+		# minimum, or falls all along
+		var at := V.dot(T)
+		var h2 := maxf(V.length_squared() - at * at, 0.0)
+		var x := clampf(at + h2 / (from + at), 0.0, length) if from + at > 0.0 else length
+		var ratio := sqrt(h2 + (x - at) * (x - at)) / maxf(from + x, 1e-9)
+		if ratio < least:
+			least = ratio
+			out = from + x
 	return out
 
 
@@ -580,21 +620,11 @@ func _pointing(h: Hand) -> Array:
 	return [d, space.embed(h.ball.l, h.ball.n), space.embed_vector(h.ball.l, h.ball.n, D), D]
 
 
-## Hand h's pointing geodesic (way: _pointing's) up to _range, the floor in the way, as points of R^4 and
-## their lengths along it: a straight line up to PULL_RANGE where it keeps out of the shell in the flat
-## universe the hand is in (_straight), else WormholeSpace.ray, kept while the hand rests: the throat
-## magnifies the least turn of the hand.
+## Hand h's pointing geodesic (way: _pointing's) up to the floor or as far as a hand aims, as points of R^4
+## and their lengths along it (WormholeSpace.ray).
 func _path(h: Hand, way: Array) -> Array:
 	var P: Vector4 = way[1]
-	var Dp: Vector4 = way[2]
-	var end := _straight(P, Dp) if absf(h.ball.l) > space.L else -1.0
-	if end >= 0.0:
-		return [[P, P + end * Dp], [0.0, end]]
-	if h.ray.is_empty() or P != h.ray_at or Dp != h.ray_dir:
-		h.ray = space.ray(h.ball.l, h.ball.n, way[3], _range())
-		h.ray_at = P
-		h.ray_dir = Dp
-	return h.ray
+	return space.ray(h.ball.l, h.ball.n, way[3], PULL_RANGE if _straight(P, P + PULL_RANGE * way[2]) else _range())
 
 
 ## Hand h's beam this frame (beam on, the hand empty and pulling nothing): its pointing geodesic up
@@ -606,12 +636,13 @@ func _beam(h: Hand) -> void:
 	h.beam_r = PackedFloat32Array()
 	if not beam or not h.on or h.held or h.pull:
 		return
-	var path := _path(h, _pointing(h))
+	var way := _pointing(h)
+	var path := _path(h, way)
 	var pts: Array = path[0]
 	var lens: Array = path[1]
-	var total: float = lens[lens.size() - 1]
+	var total: float = lens[-1]
 	if h.aimed:
-		total = _passes(path, space.embed(h.aimed.l, h.aimed.n))[0]
+		total = minf(total, _passes(path, space.embed(h.aimed.l, h.aimed.n)))
 	if total <= 0.0:
 		return
 	var parts := ceili(total / maxf(BEAM_STEP, total / (Renderer.BEAM_POINTS - 1)) - 1e-9)
@@ -636,28 +667,28 @@ func beams() -> Array:
 	return out
 
 
-## The toys a hand may aim at: [toy, centre in R^4, radius or half size, the radius of a ball round it].
+## The toys a hand may aim at: [toy, centre in R^4, radius or half size, the radius of a ball round it, its
+## place among all].
 func _candidates() -> Array:
 	var out := []
+	var i := -1
 	for b: BallWorld.Body in world.balls + world.cubes:
+		i += 1
 		if b.held != &"" or _pulled(b):
 			continue
 		var cube := b is BallWorld.Cube
 		var size: float = (b as BallWorld.Cube).half if cube else (b as BallWorld.Ball).radius
-		out.append([b, space.embed(b.l, b.n), size, 1.7321 * size if cube else size])
+		out.append([b, space.embed(b.l, b.n), size, 1.7321 * size if cube else size, i])
 	return out
 
 
-## The length of the straight line from P along Dp (points and vectors of R^4 in one flat universe)
-## to the floor (R^4's z = -lift) or PULL_RANGE, if it keeps out of the shell's sphere that far; else -1.
-func _straight(P: Vector4, Dp: Vector4) -> float:
-	var end := PULL_RANGE
-	if Dp.z < 0.0:
-		end = minf(end, -(P.z + space.lift) / Dp.z)
+## The points P and C of R^4 are in one flat universe, and the straight line between them keeps out of the
+## shell's sphere: what is at C is seen from P along that line.
+func _straight(P: Vector4, C: Vector4) -> bool:
 	var p := Vector3(P.x, P.y, P.z)
-	var v := Vector3(Dp.x, Dp.y, Dp.z)
-	var t := clampf(-p.dot(v) / maxf(v.length_squared(), 1e-12), 0.0, end)
-	return end if (p + t * v).length() >= space.Rout else -1.0
+	var v := Vector3(C.x, C.y, C.z) - p
+	var t := clampf(-p.dot(v) / maxf(v.length_squared(), 1e-12), 0.0, 1.0)
+	return P.w == C.w and (p + t * v).length() >= space.Rout
 
 
 ## A flick of hand h in the room over its last VELOCITY_WINDOW since it locked on: the grip pose
@@ -691,8 +722,7 @@ func _launch(i: int) -> void:
 	var p := Pull.new()
 	p.toy = toy
 	p.turn = h.aim_turn
-	var back := space.project(toy.l, toy.n, h.aim_tan)
-	p.side = -Vector3(back.y, back.z, back.w).normalized()
+	p.side = sin(p.turn) * h.ball.n - cos(p.turn) * h.aim_side     # the same way, looked at from the toy
 	h.pull = p
 	h.locked = false
 	h.aimed = null
@@ -705,7 +735,7 @@ func _launch(i: int) -> void:
 	if toy is BallWorld.Cube:
 		(toy as BallWorld.Cube).w = Vector3.ZERO
 	toy.U = _lead(h, way)
-	p.fast = PULL_RUSH * (far / p.T + 0.5 * BallWorld.GRAVITY * p.T)
+	p.fast = far / p.T + 0.5 * BallWorld.GRAVITY * p.T
 	h.input.pulse(0.8, 0.05)
 	print("pull: %s hand flicks: a %s at %s flies %.2f m to it at %.2f m/s, %.2f s" % [_name(i), _kind(toy),
 			_where(toy.l, toy.n), far, toy.U.length(), p.T])
@@ -714,9 +744,10 @@ func _launch(i: int) -> void:
 ## The way hand h's pulled toy has to go: [its direction at the toy, m].
 func _way(h: Hand) -> Array:
 	var p := h.pull
-	var way := space.sight(p.toy.l, p.toy.n, h.ball.l, h.ball.n, p.turn, p.side)
+	var way := space.sight(p.toy.l, p.toy.n, h.ball.l, h.ball.n, p.turn, p.side, p.y)
 	p.turn = way[2]
 	p.side = way[3]
+	p.y = way[4]
 	return way
 
 
@@ -737,7 +768,9 @@ static func _at_most(U: Vector4, most: float) -> Vector4:
 
 
 ## Hand i's pulled toy on its way: led until it is due, then let be, for the hand to catch it. One held
-## up on the way, or whose way has grown (space_changed), is given time as long as it comes nearer.
+## up on the way, or whose way has grown (space_changed), is given time as long as it comes nearer, and
+## PULL_HELD more; not one that has been at the hand (within 1 m). If it was to go more than half round
+## the throat, it takes the shortest way from there on: the floor may leave it no room to go round.
 func _fly(i: int, delta: float) -> void:
 	var h := list[i]
 	var p := h.pull
@@ -753,10 +786,17 @@ func _fly(i: int, delta: float) -> void:
 		_take(i, toy)
 	elif p.t < p.T:
 		var way := _way(h)
+		if p.turn > PI and p.t + way[1] / p.fast > p.T:
+			p.turn = 0.0
+			p.side = Vector3.ZERO
+			p.near = INF
+			way = _way(h)
 		if way[1] < p.near:
 			p.near = way[1]
+			p.near_t = p.t
+		if p.t - p.near_t < (PULL_HELD if p.near > 1.0 else 1e-6):
 			p.T = maxf(p.T, p.t + way[1] / p.fast)
-		toy.U += _at_most(_at_most(_lead(h, way), p.fast) - toy.U, PULL_FORCE * delta)
+		toy.U += _at_most(_at_most(_lead(h, way), p.fast) - toy.U, p.fast * delta / PULL_RECOVER)
 		toy.still = 0.0
 	elif p.t > p.T + PULL_LATE:
 		h.pull = null

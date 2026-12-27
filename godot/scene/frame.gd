@@ -78,8 +78,7 @@ func _remember(obj: RefCounted, previous: Dictionary) -> void:
 		state[obj] = _frozen(values)
 
 
-# Array windows change in place. The entries themselves (samples, axes, ray segments)
-# are immutable.
+# Array windows change in place. The entries themselves (samples, axes) are immutable.
 static func _frozen(values: Array) -> Array:
 	for i in values.size():
 		if values[i] is Array:

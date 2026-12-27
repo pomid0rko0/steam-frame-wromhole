@@ -7,9 +7,13 @@ extends SceneTree
 ## what the hands lead a toy with. For each of SHAPES, the hand by the start:
 ## 1. toys on universe B's floor in front of the throat and beside it (PLACES), balls and cubes, each at
 ##    its first image: aimed at, pulled and caught;
+##    A hand may miss the image, as small as the throat makes it, by as much as a toy seen straight:
+##    almost AIM_ANGLE too low, so that its geodesic mostly ends at the floor, it takes the toy all the same;
 ## 2. on the start's throat every image of one ball, those that the light makes going round the throat
 ##    too: it comes the way it is seen, by the turn of that image round the throat's centre;
 ## 3. the hand drawn back half a metre and the head walked on by a metre while the toy flies: caught
+## 4. a hand that points into the throat takes no toy of its own universe that it sees elsewhere, though
+##    the geodesic passes metres from it as it winds round the rim
 
 const U := preload("res://tests/util.gd")
 const SIZE := 96
@@ -23,6 +27,8 @@ const SHAPES := [["the start's throat", 3.0, 8.0, 1.0, 5.0], ["one with its cent
 const PLACES := [Vector2(-1.0, 0.0), Vector2(-1.5, -0.4), Vector2(-2.0, 1.0), Vector2(0.5, 1.3)]    # chart B, times Rout + 2 m
 const HAND := Vector3(0.2, 1.3, -0.3)     # the room: the right hand that pulls
 const FRAMES := 300
+const LOW := Hands.AIM_ANGLE - 0.01       # rad
+const INTO := 60                          # directions into the throat's mouth (4)
 const DIRECTIONS := 720                   # _images looks along so many first
 
 var main: Main
@@ -160,6 +166,7 @@ func _run() -> void:
 	main.menu.visible = false
 	_pose(left, Vector3(-2.0, 1.0, 0.8))
 	var h: Hands.Hand = main.hands.list[1]
+	var short := 0
 	for s: Array in SHAPES:
 		main.set_shape(s[1], s[2], s[3], s[4])
 		var seen := 0
@@ -173,7 +180,16 @@ func _run() -> void:
 			U.check("%s, a %s at %s in universe B: aimed at, pulled and caught" % [s[0], "cube" if i % 2 else "ball", PLACES[i] * (main.space.Rout + 2.0)],
 					got[0] and got[1] >= 0, "%.1f m along, aimed %s, caught %s" % [images[0][1], got[0],
 					"after %.2f s" % (got[1] / 60.0) if got[1] >= 0 else "no"])
+			toy = await _set_up(PLACES[i] * (main.space.Rout + 2.0), i % 2 == 1)
+			var low := _toward(images[0][0]) * Vector3(0.0, -sin(LOW), -cos(LOW))
+			var end := main.space.ray(h.ball.l, h.ball.n, WormholeSpace.combine(h.room, low), 150.0)
+			short += int(end[1][-1] < images[0][1] - 1.0)
+			got = await _pull(toy, [low])
+			U.check("%s, the same, the hand pointing %.1f degrees too low" % [s[0], rad_to_deg(LOW)], got[0] and got[1] >= 0,
+					"its geodesic %.1f m long, the toy %.1f m off; aimed %s, caught %s" % [end[1][-1], images[0][1], got[0], got[1] >= 0])
 		U.check("%s: toys in universe B are seen from the start" % s[0], seen >= (1 if s[4] < 0.0 else PLACES.size()), "%d of %d" % [seen, PLACES.size()])
+
+	U.check("hands that point too low mostly have the floor in the way", short >= 2 * SHAPES.size(), "%d times" % short)
 
 	# 2
 	main.set_shape.callv(Main.SHAPE)
@@ -195,4 +211,37 @@ func _run() -> void:
 	ball = await _set_up(at, false)
 	var moved: Array = await _pull(ball, _images(h, ball)[0], Vector3(0.1, 0.2, 0.45), Vector2(0.6, 0.8))
 	U.check("the hand drawn back and the head walking while the ball flies: caught", moved[0] and moved[1] >= 0, "after %d frames" % moved[1])
+
+	# 4
+	main.toys.world.balls.clear()
+	main.hands.empty()
+	right.set_input(&"grip", 0.0)
+	main.place(Main.start_pos(main.space), Main.START_FORWARD)
+	_pose(right, HAND)
+	await _step(2)
+	for own: Vector2 in [Vector2(0.0, 0.0), Vector2(5.5, 2.4), Vector2(3.0, -2.2), Vector2(-2.0, 1.8)]:
+		main.toys.ball_on_floor(1.0, own, 0.3, Color.WHITE)
+	var sp := main.space
+	var P := sp.embed(h.ball.l, h.ball.n)
+	var straight := func(b: BallWorld.Body) -> Vector3:            # to b, in the room
+		return BallWorld.to_body(h.room, sp.project(h.ball.l, h.ball.n, sp.embed(b.l, b.n) - P))
+	var centre := _toward(BallWorld.to_body(h.room, Vector4(-1.0, 0.0, 0.0, 0.0)))
+	var mouth := asin(sp.rho0 / sp.r(h.ball.l))
+	var tried := 0
+	var wrong := []
+	for k in INTO:
+		# a spiral that covers the mouth evenly
+		var d := centre * Basis(Vector3.BACK, k * PI * (3.0 - sqrt(5.0))) \
+				* Basis(Vector3.RIGHT, mouth * sqrt((k + 0.5) / INTO)) * Vector3.FORWARD
+		if main.toys.world.balls.any(func(b: BallWorld.Ball) -> bool:
+				var to: Vector3 = straight.call(b)
+				return d.angle_to(to) < Hands.AIM_ANGLE + b.radius / to.length() + 0.01):
+			continue                               # it points at that one
+		tried += 1
+		_pose(right, HAND, _toward(d))
+		await _step(AIM)
+		if h.aimed:
+			wrong.append("%.0f degrees from the ball it takes" % rad_to_deg(d.angle_to(straight.call(h.aimed))))
+	U.check("pointing into the throat, past the toys before it: at none of them", tried > INTO / 2 and wrong.is_empty(),
+			"%d directions; %s" % [tried, ", ".join(wrong)])
 	U.finish(self, hmd, [left, right])

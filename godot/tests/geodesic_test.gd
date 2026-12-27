@@ -19,6 +19,7 @@ extends SceneTree
 ##    away and some turns round the throat, on throats from far narrower than their bend to far wider
 ##    (SIGHTS): given how far the path turned and to which side, it finds that one of all the geodesics
 ##    between the two points, its length and direction, within SIGHT_TOL of the way (of 1 m if it is shorter).
+##    WormholeSpace.ray's points lie on those paths, as near, and its chords stray CHORD from them at most.
 ## Each of 1 to 3: where the path ends (in the same universe as the reference's, 2 and 3) and where three
 ## transported vectors point, within TOL (the vectors' own single precision is about 1e-6 at these
 ## distances). Near r_min a path is so sensitive to its direction that a change in its last stored
@@ -30,6 +31,7 @@ const U := preload("res://tests/util.gd")
 const PROFILES := [[3.0, 5.0, 1.0], [3.0, 1.0, 1.0], [3.0, 0.4, 1.0], [3.0, 0.1, 0.2], [3.0, 3.0, 2.5]]
 const SIGHTS := PROFILES + [[0.6, 1.3, 0.3], [8.0, 7.0, 4.0], [3.0, 41.0, 1.0], [0.1, 10.0, 10.0], [50.0, 0.02, 0.01], [0.1, 0.1, 0.1]]
 const SIGHT_TOL := 1e-4         # 3 mm at 27 m
+const CHORD := 2.0 * WormholeSpace.RAY_TOL     # m: 1 cm where a chord starts, more where the bend tightens along it
 const CASES := 60               # per profile: 1
 const GRAZING := 20             # per profile: 2, and 3
 const REF_STEP := 0.002         # m
@@ -95,6 +97,8 @@ func _sight(rng: RandomNumberGenerator, pr: Array) -> void:
 	sp = WormholeSpace.new(pr[0], pr[1], pr[2], 1e6)        # no floor for ray to stop at
 	var off := 0.0
 	var most := 0.0
+	var ray_off := 0.0
+	var chord := 0.0
 	for i in 150:
 		var span := sp.L + 12.0
 		var l := rng.randf_range(-span, span)
@@ -107,13 +111,22 @@ func _sight(rng: RandomNumberGenerator, pr: Array) -> void:
 			q[2].x *= -1.0                 # and a quarter away from it
 		var end := sp.geodesic(l, q[1], q[2], q[3], [])
 		var turn := 0.0
-		var pts: Array = sp.ray(l, q[1], q[2], q[3])[0]
+		var path := sp.ray(l, q[1], q[2], q[3])
+		var pts: Array = path[0]
 		for k in pts.size() - 1:
 			turn += _xyz(pts[k]).angle_to(_xyz(pts[k + 1]))
+		for k: int in [pts.size() - 1, rng.randi_range(1, pts.size() - 1), rng.randi_range(1, pts.size() - 1)]:
+			var s: float = path[1][k]
+			var p := sp.geodesic(l, q[1], q[2], s, [])
+			ray_off = U.worst(ray_off, (sp.embed(p[0], p[1]) - pts[k]).length() / maxf(s, 1.0))
+			p = sp.geodesic(l, q[1], q[2], 0.5 * (s + path[1][k - 1]), [])
+			chord = U.worst(chord, (sp.embed(p[0], p[1]) - 0.5 * (pts[k] + pts[k - 1])).length())
 		var got := sp.sight(l, q[1], end[0], end[1], turn, Vector3(q[2].y, q[2].z, q[2].w).normalized())
 		var there := sp.geodesic(l, q[1], got[0], got[1], [])
 		off = U.worst(off, U.worst((sp.embed(there[0], there[1]) - sp.embed(end[0], end[1])).length(), absf(got[1] - q[3])) / maxf(q[3], 1.0))
 		most = maxf(most, turn)
+	U.check("ray's points lie on the geodesic, throat %s" % [pr], ray_off < SIGHT_TOL and chord < CHORD,
+			"by %.6f of the way off it at most, its chords by %.4f m" % [ray_off, chord])
 	U.check("sight goes back along a geodesic's own way, throat %s" % [pr], off < SIGHT_TOL and most > 0.3,
 			"by %.6f of the way off it at most; up to %.1f turns" % [off, most / TAU])
 
