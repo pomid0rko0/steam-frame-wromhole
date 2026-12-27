@@ -55,7 +55,7 @@ check "two runs at once pass, each with files of its own the host sees" \
 "$ROOT/tools/test_openxr.sh" > "$TMP/openxr.txt" 2>&1 &
 po=$!
 for i in $(seq 120); do
-	sock=$(find "$REPO/.wt/.out" -maxdepth 2 -name monado_comp_ipc -newer "$TMP/a.txt" 2>/dev/null | head -1)
+	sock=$(find "$REPO/.wt/.out" -maxdepth 3 -name monado_comp_ipc -newer "$TMP/a.txt" 2>/dev/null | head -1)
 	[ -n "$sock" ] && break
 	sleep 1
 done
