@@ -17,7 +17,10 @@ same without), each eye:
   must take what was worked out where it is, or the eyes' pictures would part. Passes when no
   pixel is off by more than PROBE_LIMIT px or PROBE_SHARE of its texel (the larger: the filter on a
   curved grid of texels errs by a share of the texel), over enough of the picture.
-   python3 tools/compare/fovea.py dir a:b[:probe] ...     (where numpy is: tools/box.sh)
+- for a pair a:b:zones, <dir>/<b>_zones_<eye>.png (the mode zones, the menu's «зоны фовеации»): away from
+  the fovea the background is the foveated picture's tinted by its texel's size, over more than TINTED
+  of the picture there, and in the fovea nothing changes.
+   python3 tools/compare/fovea.py dir a:b[:probe|:zones] ...     (where numpy is: tools/box.sh)
 Exit status 1 on FAIL."""
 import sys, os, json
 import numpy as np
@@ -31,6 +34,21 @@ PROBE_SHARE = 0.01
 BLOCK = 32
 BLOCK_LIMIT = 32    # of 255: 22 at most in the suite's pictures, on a floor of 100 to 200
 SOFTER = 0.01       # 9% and more there
+TINTS = [(0.1, 0.8, 0.2), (0.95, 0.85, 0.1), (1.0, 0.45, 0.05), (0.9, 0.05, 0.05)]   # foveation.gdshaderinc, fov_tint
+TINT_FROM = np.array([2.0, 3.0, 4.0])
+TINT_ROUNDING = 3
+TINTED = 0.8        # the rest are bodies seen straight, which the zones leave alone
+
+
+def linear(c):
+    c = c / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def srgb(c):
+    return 255.0 * np.where(c <= 0.0031308, 12.92 * c, 1.055 * np.maximum(c, 0.0) ** (1 / 2.4) - 0.055)
+
+
 d = sys.argv[1]
 ok = True
 n = 0
@@ -57,7 +75,18 @@ for pair in sys.argv[2:]:
         off = np.abs(means(A) - means(B)).max(axis=2)[means(away)[..., 0] == 1]
         line += f' | away: {100 * softer:.1f}% differ, {off.size} blocks off by up to {off.max():.0f}/255'
         ok &= softer > SOFTER and off.max() < BLOCK_LIMIT
-        if probed:
+        if probed == ['zones']:
+            Z = np.asarray(Image.open(os.path.join(d, f'{b}_zones_{eye}.png')).convert('RGB'), int)
+            texel = np.sqrt(1 + (m * np.maximum(r - r0, 0)) ** 2)
+            tint = np.array(TINTS)[np.digitize(texel, TINT_FROM)]
+            want = srgb(0.65 * linear(B) + 0.35 * tint)
+            # a texel is of one colour of tint: the filter mixes two only next to a border of theirs
+            sure = away & (r > r0 + 2) & (np.abs(texel[..., None] - TINT_FROM).min(axis=2) > 0.1 * texel)
+            tinted = (np.abs(Z - want).max(axis=2)[sure] <= TINT_ROUNDING).mean()
+            plain = int((np.abs(Z - B).max(axis=2)[inside] > ROUNDING).sum())
+            line += f' | zones: {100 * tinted:.1f}% of {sure.sum()} px tinted as they should be, {plain} tinted in the fovea'
+            ok &= tinted > TINTED and plain == 0
+        elif probed:
             P = np.asarray(Image.open(os.path.join(d, f'{b}_{probed[0]}_{eye}.png')).convert('RGB'), float) / 255.0
             floor = (P[..., 2] > 0.5) & (P[..., 1] < 0.2)
             lin = np.where(P[..., 0] <= 0.04045, P[..., 0] / 12.92, ((P[..., 0] + 0.055) / 1.055) ** 2.4)

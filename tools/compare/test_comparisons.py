@@ -17,7 +17,7 @@ EYES = ('left', 'right')
 SCENE = ('check_scene.py', 'chk0')
 FLOOR = ('check_scene.py', 'pln0', '--floor-only')
 COLOURS = ('floor.py', 'chk0', 'fpl0')
-FOVEA = ('fovea.py', '.', 'chk0:fov0', 'pln0:fpl0:probe')
+FOVEA = ('fovea.py', '.', 'chk0:fov0:zones', 'pln0:fpl0:probe')
 BALLS = ('one_ball.py', 'sph_app_left.png', 'sph_mesh_left.png', 'sph_app_right.png', 'sph_mesh_right.png')
 
 
@@ -82,6 +82,7 @@ FAULTS = [
     ('the scene black away from the fovea', both(black_away, 'fov0_app'), FOVEA),
     ('foveation off', both(copied('chk0', 'fov0'), 'fov0_app'), FOVEA),
     ('the probe\'s pictures missing', both(missing, 'fpl0_probe'), FOVEA),
+    ('the zones not tinted', both(copied('app', 'zones'), 'fov0_zones'), FOVEA),
     ('no ball in one eye', one(black, 'sph_app_right'), BALLS),
     ('nothing to compare', lambda folder: None, BALLS[:1]),
 ] + [(f'the {eye} eye {by:+d} px {"right" if axis else "down"}', one(shifted(by, axis), f'pln0_app_{eye}'), FLOOR)

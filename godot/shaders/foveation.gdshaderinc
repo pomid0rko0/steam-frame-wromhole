@@ -99,9 +99,9 @@ bool fov_texel(uvec3 id, out vec2 p, out float rho, out float s, out float k) {
 	float r0 = w1.x, m = w1.y;
 	vec2 q = vec2(id.xy) + 0.5 - w0.zw;
 	rho = length(q);
-	float t = m * max(rho - r0, 0.0);
-	k = rho > r0 ? (r0 + sinh(t) / m) / rho : 1.0;
-	s = cosh(t);
+	float e = exp(m * max(rho - r0, 0.0)), i = 1.0 / e;     // cosh and sinh are (e + i) / 2, (e - i) / 2
+	k = rho > r0 ? (r0 + (0.5 / m) * (e - i)) / rho : 1.0;
+	s = 0.5 * (e + i);
 	p = w0.xy + k * q;
 	return all(lessThan(id.xy, uvec2(w1.zw))) && all(greaterThan(p, vec2(-2.0 * s)))
 			&& all(lessThan(p, fovp.pic.xy + 2.0 * s));
@@ -135,10 +135,13 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	int k = int(gl_GlobalInvocationID.x);
 	int row = int(gl_GlobalInvocationID.y);
-	if (k >= GEO_XN) return;
 	uint v = uint(row >> 1);
+	float ale = abs(eyes[6u * v].x);
+	bool outward = (row & 1) == 0;
+	// out of the zone the rays going outward never enter it (geo_exit_ray): nothing reads their row
+	if (k >= GEO_XN || (outward && ale >= g_prof.w)) return;
 	vec3 eye = eyes[6u * v + 4u].xyz;
-	imageStore(xt_img, ivec2(k, row), geo_xt_texel(abs(eyes[6u * v].x), eye, (row & 1) == 0, eyes[6u * v + 5u].xy, k));
+	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[6u * v + 5u].xy, k));
 }
 #elif defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
 // The IMAGES pass in zone_sections.gdshaderinc stores tail data after each body's image
@@ -684,11 +687,20 @@ void main() {
 // texel, so that the filter's mix of two neighbours' phases is the phase between them
 #define FOV_PROBE 256.0
 
+// show and probe are in a program of their own (foveation.gd, "floor_marks"): even switched off they
+// would cost every texel of every frame.
+layout(constant_id = 0) const bool MARKS = false;
+// The eye, by a dispatch of its own: what is the same all over its picture is then worked out once
+// a dispatch (ir3's preamble), not per texel, and read from no buffer there.
+layout(push_constant, std430) uniform Eye {
+	ivec4 eye;
+} fove;
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec4 s_a[64];
 void main() {
-	uvec3 id = gl_GlobalInvocationID;
-	uint v = id.z;
+	uint v = uint(fove.eye.x);
+	uvec3 id = uvec3(gl_GlobalInvocationID.xy, v);
 	vec2 p;
 	float rho, s, k;
 	bool used = fov_texel(id, p, rho, s, k);
@@ -697,11 +709,11 @@ void main() {
 	float edge = -1.0;
 	LensSeen sn;
 	if (used) {
-		// the ray as floor.gdshaderinc's quad has it at that point of the picture
-		vec2 clip = p / fovp.pic.xy * 2.0 - 1.0;
-		vec3 d = normalize((fovp.ray[v] * vec4(clip, 1.0, 0.0)).xyz);
+		// the ray as floor.gdshaderinc's quad has it at that point of the picture, straight from the
+		// place in the tangent space at the eye (geo_exit_ray takes it of any length)
 		vec4 e = eyes[6u * v];
-		vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
+		mat3x4 rays = mat3x4(eyes[6u * v + 1u], eyes[6u * v + 2u], eyes[6u * v + 3u]) * mat3(fovp.ray[v]);
+		vec4 D = rays * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
 		// the ray's way out of the zone as geo_exit finds it, its way across from the eye's rows
 		vec3 eye = eyes[6u * v + 4u].xyz;
 		float ca, sa, b, gap, sigma;
@@ -724,8 +736,12 @@ void main() {
 		// texels (lens_near); one through it looks for the bodies anyway
 		bool bodies = lensed;
 		if (!lensed) {
-			float ang = length(normalize((fovp.ray[v] * vec4(clip + vec2(4.0 * s / fovp.pic.x, 0.0), 1.0, 0.0)).xyz) - d);
-			bodies = lens_near(e.x, eye.x, D, ang);
+			// how far the ray turns with the point two texels along x: its change there, less what
+			// of it only makes the ray longer
+			vec4 to = rays[0] * (4.0 / fovp.pic.x);
+			float DD = dot(D, D);
+			vec4 turn = to - (dot(to, D) / DD) * D;
+			bodies = lens_near(e.x, eye.x, D, s * sqrt(dot(turn, turn) / DD));
 		}
 		sn = lens_trace(pos, dir, sheet, way, bodies);
 		a = look_ground_at(lens_floor_xy(pos, dir, sheet));
@@ -740,9 +756,9 @@ void main() {
 	vec4 dx = s_a[row + 1u] - s_a[row];
 	vec4 dy = s_a[col + 8u] - s_a[col];
 	vec3 c = lens_colour(sn, a, dx.xyz, dy.xyz, vec2(edge, abs(dx.w) + abs(dy.w)), sqrt(s * k));
-	if (fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
+	if (MARKS && fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
 	vec4 o = vec4(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
-	if (fovp.pic.w > 0.5) {
+	if (MARKS && fovp.pic.w > 0.5) {
 		// probe: where this texel's pixel is, as a phase along x and along y (smooth: the filter
 		// mixes neighbours' phases into the phase between them)
 		vec2 ph = 6.2831853 * p / FOV_PROBE;
