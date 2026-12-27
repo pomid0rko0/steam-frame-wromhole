@@ -623,7 +623,7 @@ func _save() -> void:
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
-	cfg.save(SETTINGS)
+	_write(cfg)
 
 
 static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) -> void:
@@ -633,10 +633,31 @@ static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) ->
 		cfg.erase_section_key("render", key)
 
 
+static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 none
+
+## Never on the main thread: on the Frame a write can keep it asleep for 4 ms, and the frame in
+## which the throat's length is let go was late.
+static func _write(cfg: ConfigFile) -> void:
+	_written()
+	_writing = WorkerThreadPool.add_task(func() -> void: cfg.save(SETTINGS), true, "settings")
+
+
+## Returns once the file is whole: before it is read or written again, and before the app quits.
+static func _written() -> void:
+	if _writing >= 0:
+		WorkerThreadPool.wait_for_task_completion(_writing)
+		_writing = -1
+
+
+func _exit_tree() -> void:
+	_written()
+
+
 ## The settings file, as written now. One with render/scale is from before the eye's size was the
 ## app's own: its scale was a share of the runtime's size; render/foveation and render/own_order
 ## chose among foveations there are no more (SteamVR's density map, our former warps): they go.
 static func _load() -> ConfigFile:
+	_written()
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS)
 	for k in ["scale", "foveation", "own_order"]:

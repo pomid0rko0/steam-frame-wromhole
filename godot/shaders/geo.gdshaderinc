@@ -767,8 +767,8 @@ vec4 geo_normal(vec4 P) {
 	return normalize(vec4(s.y * P.xyz / rho, s.z));
 }
 
-// A vertex of a ball or cube wholly in one flat sheet (Renderer.out_of_zone checks the
-// bounding sphere). The third axis keeps the winding of the eye's chart, mirrored in B.
+// A vertex of a ball or cube wholly in one flat sheet (Renderer.ball_in_zone and cube_in_zone
+// check that it is). The third axis keeps the winding of the eye's chart, mirrored in B.
 vec4 geo_flat_vertex(vec4 C, vec4 E1, vec4 E2, vec3 v, float size, out vec4 E3) {
 	E3 = vec4(sign(C.w) * cross(E1.xyz, E2.xyz), 0.0);
 	vec3 x = size * (v.x * E1.xyz + v.y * E2.xyz + v.z * E3.xyz);
