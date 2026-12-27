@@ -5,7 +5,7 @@ extends SceneTree
 ## start throughout, logs a line per place, and gives back the foveation, the cube, the tail, the
 ## toys and where the viewer stood. The menu has its row; the file Bench.ASKED starts it, once. In a small window: nothing here looks at
 ## the picture, and what is timed is the speed check's own flow (a frame costs by its pixels).
-##   godot --path . --resolution 160x90 -s res://tests/bench_test.gd
+##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_test.gd
 
 const U := preload("res://tests/util.gd")
 
