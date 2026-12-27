@@ -22,10 +22,10 @@ const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
 # The scratch image holds one more per 2×2 quad. Even a tile reached by
 # every body must fit, so keep any excess in the list too.
 const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
-# Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
-# cubes read the depth left by the balls. Each list has three dispatch words and a count.
+# Byte offsets in TailArgs: each list of quads has three dispatch words and a count. First the bodies
+# along the cylinder, which are cheap and hide some of what is behind them.
 const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
-		"tail": 16, "tail_cyl": 48, "tail_cubes": 32, "tail_cubes_cyl": 64}
+		"tail_cyl": 16, "tail_cubes_cyl": 32, "tail": 48, "tail_cubes": 64}
 const TAIL_ARGS := 20
 # --copies only. TailArgs after the dispatches: a row per kind of body,
 # then a bit per image order per eye and slot. Only the rows need reading back.
@@ -33,14 +33,14 @@ const COPY_STRIDE := 48
 const ORDER_WORDS := 256
 const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
-signal toggled                      # turned on or off (Renderer draws the quad with sample_mat while on)
+signal toggled                      # turned on or off (Renderer draws with sample_mats while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mat: ShaderMaterial      # the floor's quad's while on (floor_sample.gdshader): it samples the texture
+var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -76,7 +76,7 @@ var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cu
 var _tail_key := []                 # what it was made with
 var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
 var _tail_data: RID                 # the bodies' views, the tiles and the quads listed (its TailData)
-var _tail_picks: RID                # each texel's ranges for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
+var _tail_picks: RID                # each texel's bodies for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
 var _tail_tiles := Vector2i.ZERO    # the tiles across and down they were made for
 var _mutex := Mutex.new()
 
@@ -206,8 +206,32 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
-	sample_mat.set_shader_parameter("fov_tex", fov_tex)
-	sample_mat.set_shader_parameter("fov_warp", warp_tex)
+	for m in sample_mats:
+		m.set_shader_parameter("fov_tex", fov_tex)
+		m.set_shader_parameter("fov_warp", warp_tex)
+
+
+## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
+func release() -> void:
+	enabled = false
+	for t in [fov_tex, warp_tex]:
+		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	# a shader takes its pipelines and uniform sets with it
+	for r: RID in _shaders.values() + [_ubo, _eyes, _tex, _xt, _warp, _sampler, _lens, _tail_args, _tail_data, _tail_picks]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_tex = RID()
+	_mutex.unlock()
 
 
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity.
@@ -220,7 +244,6 @@ func _build() -> void:
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
-	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
@@ -414,12 +437,14 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 			if r.is_valid():
 				_rd.free_rid(r)
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES each),
-		# then a header and the first masks per tile (FOV_TILE_WORDS), and all quads for each kind.
-		# The first texel of each quad holds another mask until TAIL_QUADS writes its picks.
+		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES vec2
+		# each), their order (three words a body and two), then a header and the first masks per tile
+		# (FOV_TILE_WORDS), and all quads for each of TAIL's four passes. The first texel of each quad
+		# holds another mask until TAIL_QUADS writes its bodies.
 		var words := COPY_HEADER + 2 * Renderer.BODY_SLOTS * ORDER_WORDS if count_copies else TAIL_ARGS
 		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * Renderer.BODY_SLOTS * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 2 * 16))
+		_tail_data = _rd.storage_buffer_create(8 * 2 * Renderer.BODY_SLOTS * (2 * 3 + TAIL_RANGES)
+				+ 4 * (3 * Renderer.BODY_SLOTS + 2) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 4 * 16))
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
@@ -429,6 +454,7 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 		f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 		_tail_picks = _rd.texture_create(f, RDTextureView.new())
 		_tail_tiles = tiles
+	assert(Renderer.BODY_SLOTS <= 32)   # a bit a body of a kind in a texel's word
 	var key := [cull, bodies, _tail_args, _tail_data, _tail_picks]
 	if _tail_key != key or not _tail_set.is_valid() or not _rd.uniform_set_is_valid(_tail_set):
 		var us: Array[RDUniform] = []
@@ -461,6 +487,7 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 			_:
 				_rd.compute_list_dispatch_indirect(cl, _tail_args, TAIL_PASSES[pipe])
 		_rd.compute_list_end()
+		_rd.capture_timestamp(ZoneSections.TS_PASS + pipe)
 
 
 ## On the render thread, after a frame with the tail on. A readback stalls the GPU.
@@ -481,6 +508,6 @@ func _tell_level(proj: Projection, pic: Vector2) -> void:
 	var lv: Array = LEVELS[level - 1]
 	var sx := proj.x.x
 	var across := rad_to_deg(atan((1.0 + proj.z.x) / sx) + atan((1.0 - proj.z.x) / sx))
-	print("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
+	Journal.line("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
 			% [Menu.FOV_LOG[level], rad_to_deg(atan(lv[0] / sx)), rad_to_deg(atan(lv[1] / sx)), across, int(pic.x),
 			_n.x, _n.y, int(pic.x), int(pic.y)])

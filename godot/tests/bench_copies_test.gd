@@ -47,34 +47,35 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 	var route := int(p.l < main.space.Lc and not p.has("along"))
 	U.check("one mesh program for both views", n[route] > 0 and n[1 - route] == 0, str([seen.back(), n]))
 	for kind in 2:
-		var general := data[7 + 4 * kind]
-		var cylinder := data[15 + 4 * kind]
-		U.check("disjoint quad lists", general + cylinder <= 16 * data[3])
-		U.check("dispatch sizes", data[4 + 4 * kind] == ceili(general / 16.0) and data[12 + 4 * kind] == ceili(cylinder / 16.0))
+		var cylinder := data[7 + 4 * kind]
+		var general := data[15 + 4 * kind]
+		U.check("a quad once in a list", maxi(general, cylinder) <= 16 * data[3])
+		U.check("dispatch sizes", data[4 + 4 * kind] == ceili(cylinder / 16.0) and data[12 + 4 * kind] == ceili(general / 16.0))
 		var start := Foveation.TAIL_ARGS + kind * Foveation.COPY_STRIDE
 		var row := data.slice(start, start + Foveation.COPY_STRIDE)
 		var present: bool = p.cube != 0 if kind == 1 else p.balls != 0
 		if not present:
 			U.check("absent kind cleared", row.count(0) == row.size() and general + cylinder == 0)
 			continue
-		var crosses: bool = p.l > main.space.Lc or (kind == 1 and p.has("along"))
+		# Only a body reaching a fillet needs the search there, wherever the eye is and
+		# however many others the ray passes.
+		var crosses: bool = kind == 1 and p.has("along")
 		if crosses:
-			U.check("through a fillet", general > 0 and cylinder == 0)
+			U.check("onto a fillet", general > 0 and cylinder == 0)
 		elif p.has("span"):
 			# The same two hands and three balls as in the stack, split so each of
 			# the three distant balls is seen without the other two.
 			separate += Vector3i(row[0], row[1], row[2])
 		elif p.group == "stack" and kind == 0:
-			U.check("repeated balls use the general search", general > 0)
+			U.check("any number of balls stays on the cylinder", general == 0 and cylinder > 0)
 		elif p.group == "aligned":
 			together = row
-			# Four overlapping ranges don't fit in pick_img. Both lists must be used.
-			U.check("overflow uses the general search", general > 0 and cylinder > 0)
+			U.check("five balls stay on the cylinder", general == 0 and cylinder > 0)
 		else:
 			U.check("inside the cylinder", general == 0 and cylinder > 0)
 		# The same distant cube seen on its own and behind a ball. Its angular
 		# coverage stays the same, but fewer copies should need testing.
-		if kind == 1 and p.group == "polar" and not crosses:
+		if kind == 1 and p.group == "polar" and not crosses and p.l < main.space.Lc:
 			unoccluded = row
 		elif kind == 1 and p.group in ["rings", "stack"]:
 			U.check("same cube ranges", not unoccluded.is_empty() and row[0] == unoccluded[0] and row[7] == unoccluded[7])
