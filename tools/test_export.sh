@@ -189,7 +189,6 @@ cat > bin/steam <<'EOF'
 #!/usr/bin/env bash
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
-[ -z "${PIXELS:-}" ] || printf 'pixels: %s\nbench: done\n' "$PIXELS" >> "$LOG"
 EOF
 printf '#!/usr/bin/env bash\necho vrcmd >> "$CALLS"\n' > device/vrcmd
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
@@ -214,6 +213,14 @@ for host in user@office.local user@192.0.2.3 steamos@frame.local spare.local hea
 	WH_FRAME=$host tools/frame.sh log 1 | grep -Fx last-line
 	WH_FRAME=$host tools/frame.sh --mcp-transport < "$LOG" | cmp - "$LOG"
 done
+# The saved log ends with its own run's lines per frame, never with those of another build's run.
+echo "tf 1" > "${LOG%/*}/frames_12.log"
+here() { HOME=$DEVICE bash tools/frame.sh --here cat; }
+[ "$(here)" = last-line ]
+printf '%s\n' "every frame: frames_12.log" last-line > "$LOG"
+[ "$(here)" = "$(printf '%s\n' "every frame: frames_12.log" last-line "tf 1")" ]
+rm "${LOG%/*}/frames_12.log"
+echo "PASS a speed check's lines per frame"
 reject "cannot resolve missing.local" env WH_FRAME=missing.local tools/frame.sh --mcp-transport
 reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh log
 reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh --mcp-transport
@@ -285,7 +292,7 @@ EOF
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
 		test_session --full
-		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$1"; }
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)
@@ -367,11 +374,6 @@ export EXPECTED=$rev+
 env -u WH_FRAME tools/frame.sh run "$offline"  # Avahi for the transfer and the remote command
 tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
-# The pixels' watch: the request reaches the game, and only a clean flight passes.
-PIXELS=clean tools/frame.sh run --bench --pixels=0.5 | grep -Fx 'pixels: clean'
-[ "$(find "$DEVICE" -name bench_at_start -exec cat {} +)" = --pixels=0.5 ]
-if PIXELS='BAD, in 3 pictures' tools/frame.sh run --bench --pixels > flight.log; then echo "passed a flight with black pixels"; exit 1; fi
-grep -Fx 'pixels: BAD, in 3 pictures' flight.log
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"

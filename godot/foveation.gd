@@ -210,6 +210,29 @@ func _make(n: Vector2i) -> void:
 	sample_mat.set_shader_parameter("fov_warp", warp_tex)
 
 
+## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
+func release() -> void:
+	enabled = false
+	for t in [fov_tex, warp_tex]:
+		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	# a shader takes its pipelines and uniform sets with it
+	for r: RID in _shaders.values() + [_ubo, _eyes, _tex, _xt, _warp, _sampler, _lens, _tail_args, _tail_data, _tail_picks]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_tex = RID()
+	_mutex.unlock()
+
+
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
@@ -472,6 +495,6 @@ func _tell_level(proj: Projection, pic: Vector2) -> void:
 	var lv: Array = LEVELS[level - 1]
 	var sx := proj.x.x
 	var across := rad_to_deg(atan((1.0 + proj.z.x) / sx) + atan((1.0 - proj.z.x) / sx))
-	print("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
+	Journal.line("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
 			% [Menu.FOV_LOG[level], rad_to_deg(atan(lv[0] / sx)), rad_to_deg(atan(lv[1] / sx)), across, int(pic.x),
 			_n.x, _n.y, int(pic.x), int(pic.y)])

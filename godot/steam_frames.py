@@ -81,6 +81,19 @@ def align(stamps, history):
     # a frame. These distinguish adjacent frames even at a constant Hz.
     app = [abs(t) for t in stamps]
     vr = [history[first+i][0] for i in range(len(history))]
+    # A frame that came too late to be shown can have no ready time at all. These are the very
+    # frames to count, so place such a run between its neighbours. Losing a frame on either
+    # side still leaves some draw without a unique partner below.
+    unseen = [history[first+i][:2] == (0, 0) for i in range(len(history))]
+    between = {}    # the real times around such a frame: all that is known of its own
+    for lost, group in itertools.groupby(range(len(vr)), key=lambda j: unseen[j]):
+        js = list(group)
+        if lost and js[0] > 0 and js[-1] + 1 < len(vr):
+            before, after = vr[js[0]-1], vr[js[-1]+1]
+            if 0 < before < after:
+                for k, j in enumerate(js, 1):
+                    vr[j] = before + (after - before) * k // (len(js) + 1)
+                    between[j] = before, after
     if any(a >= b for a, b in itertools.pairwise(app)):
         raise ValueError("missing or duplicate drawing times")
     # On matching frames the difference between the two clock readings stays
@@ -124,7 +137,8 @@ def align(stamps, history):
             if not 0 < vr[j-1] < vr[j] < vr[j+1]:
                 raise ValueError(f"invalid compositor time around frame {first+j}")
             t = app[i] + origin
-            if not vr[j-1] + vr[j] < 2*t < vr[j] + vr[j+1]:
+            low, high = between.get(j, ((vr[j-1] + vr[j]) / 2, (vr[j] + vr[j+1]) / 2))
+            if not low < t < high:
                 raise ValueError(f"no unique submission for draw {i}, frame {first+j}")
     if offset is None:
         raise ValueError("no measured frames")

@@ -89,8 +89,6 @@ uniform sampler2DArray zone_cull : filter_nearest, repeat_disable;
 uniform sampler2DArray zone_paths : filter_nearest, repeat_disable;
 uniform int zone_row = 0;
 uniform int zone_slot_rows = 62;
-// the check of the picture in flight (BenchPixels) counts the pixels dropped for their numbers: they come out green
-uniform bool zone_mark = false;
 #ifdef CUBE
 // the ribbon (Renderer.ZONE_RIBBON): a column's three rows the coarse mesh's nodes that ZoneSections'
 // RIBBONS chose for this image and eye (the ends of its line, the nearest between), at (column,
@@ -465,14 +463,11 @@ void fragment() {
 	// neighbours; by the bits (geo_finite): a compiler may take a comparison as if no number were NaN.
 	// Numbers may come out finite and still be no surface's, carried on past the edge of such a triangle or to
 	// a vertex an absurd way off: a colour below nought, which would show black too
-	bool none = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
+	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef CUBE
-	if (v_kill > 0.5 || fwidth(v_knot) < 1e-5) discard;
+	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (none) {
-		if (!zone_mark) discard;
-		col = vec3(0.0, 1.0, 0.0);
-	}
+	if (off) discard;
 #endif
 	ALBEDO = col;
 #endif

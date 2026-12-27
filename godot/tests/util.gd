@@ -175,6 +175,19 @@ static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 		save(img, prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
 
 
+## Everything the menu and the line below draw: the visible texts and quads, their colours and places.
+static func menu_look(m: Menu) -> Array:
+	var out := []
+	for part: Node3D in [m.menu, m.strip]:
+		for n in part.get_children():
+			if n is Label3D and n.is_visible_in_tree():
+				out.append(str([n.text, n.modulate, n.position, n.width]))
+			elif n is MeshInstance3D and n.is_visible_in_tree():
+				out.append(str([n.mesh.get_aabb().size, n.material_override.albedo_color, n.position]))
+	out.sort()
+	return out
+
+
 ## Godot's own geometry in flat red, drawn over the renderer's (after its opaque pass), for the
 ## stereo tests to compare silhouettes.
 static func red(mesh: Mesh) -> MeshInstance3D:
