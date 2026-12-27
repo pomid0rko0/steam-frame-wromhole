@@ -3,7 +3,8 @@
 // A quad over the whole view behind everything: the bodies seen straight and those in the curved
 // zone (body.gdshaderinc) are drawn first, and where they are this never runs. Nothing it draws hides
 // one of them: a body seen straight is before the zone along its ray, a body in the zone before the
-// way out of it, and the floor never hides what stands on it. So its depth is the far plane's: it
+// way out of it (one that sticks out of it has the bodies before that part drawn as the zone's too:
+// Renderer._zone_bodies), and the floor never hides what stands on it. So its depth is the far plane's: it
 // writes nothing new. Opaque (Godot puts depth_draw_never into the transparent pass, after the
 // stereo check's overlay), drawn after the bodies (Renderer.FLOOR_PRIORITY).
 //
