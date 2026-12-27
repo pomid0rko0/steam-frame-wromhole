@@ -15,7 +15,9 @@ extends SceneTree
 ## and keeps it, at any size, its fovea ahead without eye tracking (Monado has none); the zones row
 ## tints its coarse texels; the gaze dot shows and hides; the gravity row
 ## switches the gravity view (the floor, the arrows, off: A steps round);
-## frames made too slow for the display turn the head and the line below red; and the speed
+## frames made too slow for the display turn the head and the line below red; an agent gets no
+## control without a wear sensor (Monado has none) and loses it once the headset moves (Monado's
+## always does), and the session goes on; and the speed
 ## check's row runs it through (bench.gd: the comparison, then the tour, at rates Monado does not
 ## offer: it stays at 20; the tour all the way with the ball and the cube held in the throat),
 ## closing the menu, the line below saying how it goes and what came out, and puts the rate, the
@@ -27,6 +29,8 @@ extends SceneTree
 ##   tools/test_openxr.sh
 
 const U := preload("res://tests/util.gd")
+const Client := preload("res://tests/mcp_client.gd")
+const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
 
@@ -38,6 +42,7 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
 var shares := 1
+var controlling := false        # an agent's turn (_control): the frames below wait
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 
@@ -60,6 +65,8 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
+	if controlling:
+		return false
 	frames += 1
 	# the frame before was drawn at these sizes (Menu.set_eye changes them at a frame's start)
 	if frames > 2 and main.in_xr and Vector2i(main.xr.get_render_target_size()) != main.xr_view.size:
@@ -177,6 +184,8 @@ func _process(_delta: float) -> bool:
 				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
 		U.check("too slow: judged, red", _indicator(false), str(r.seconds))
+	if j == 62:
+		_control()
 	var b: Bench = main.bench
 	if j == 70:
 		b.warm = 0.1
@@ -240,6 +249,47 @@ func _process(_delta: float) -> bool:
 		U.finish(self)
 		return true
 	return false
+
+
+class Unworn extends RefCounted:
+	func is_user_presence_supported() -> bool: return true
+	func is_user_present() -> bool: return false
+	func get_session_state() -> int: return OpenXRInterface.SESSION_STATE_FOCUSED
+
+
+func _control() -> void:
+	controlling = true
+	var server: Server = main.get_children().filter(func(n: Node) -> bool: return n is Server)[0]
+	var client := Client.new(self)
+	await client.open(server.server.get_local_port())
+	var reply: Dictionary = await client.call_tool("take_control")
+	U.check("Monado has no wear sensor: control refused", reply.result.get("isError", false)
+			and "no reading" in reply.result.content[0].text and not server.control, str(reply.result.content[0].text))
+	reply = await client.call_tool("state")
+	U.check("... the scene can still be read", "no reading" in reply.result.structuredContent.headset)
+	main.wear.sensor = Unworn.new()
+	# Monado's headset wobbles for ever, 5 cm in about a second. Take control between
+	# two moves, as if it had lain still for the whole time before.
+	for i in 20:
+		main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
+		reply = await client.call_tool("take_control")
+		if not reply.result.get("isError", false):
+			break
+		await create_timer(0.1).timeout
+	U.check("with a sensor that says nobody: control", server.control != null and XRServer.primary_interface != main.xr)
+	var start := Time.get_ticks_msec()
+	while server.control and Time.get_ticks_msec() - start < 10_000:
+		await process_frame
+	reply = await client.call_tool("step")
+	U.check("the headset moved: OpenXR's picture is back", not server.control and XRServer.primary_interface == main.xr
+			and "has moved" in reply.result.content[0].text, "after %d ms" % (Time.get_ticks_msec() - start))
+	var last := server.last
+	for i in 20:
+		await process_frame
+	U.check("... and the session goes on", server.last >= last + 15 and main.rate.trace.current.xr_ns > 0
+			and not server.logbook.recent(4096, 0, 0).any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
+	client.close()
+	controlling = false
 
 
 func _check_restored() -> void:

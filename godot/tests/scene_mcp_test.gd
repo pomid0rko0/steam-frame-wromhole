@@ -6,14 +6,14 @@ extends SceneTree
 ##   godot --path . --fixed-fps 60 -s res://tests/scene_mcp_test.gd
 
 const U := preload("res://tests/util.gd")
+const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
 var main: Main
 var hmd
 var right: XRControllerTracker
 var server: Server
-var socket := StreamPeerTCP.new()
-var serial := 0
 var paces := 0
+var client := Client.new(self)
 
 
 func _initialize() -> void:
@@ -46,26 +46,10 @@ func _stepped_ahead(first: int, end: int) -> bool:
 
 
 func _rpc(method: String, params := {}) -> Dictionary:
-	serial += 1
-	var msg := {"jsonrpc": "2.0", "id": serial, "method": method, "params": params}
-	socket.put_data((JSON.stringify(msg) + "\n").to_utf8_buffer())
-	var bytes := PackedByteArray()
-	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
-	# worker encodes the pictures. The server itself gives up on them after 10 s.
-	var until := Time.get_ticks_msec() + 15000
-	while Time.get_ticks_msec() < until:
-		await process_frame
-		socket.poll()
-		var n := socket.get_available_bytes()
-		if n:
-			bytes.append_array(socket.get_data(n)[1])
-			if bytes[-1] == 10:
-				var response: Dictionary = JSON.parse_string(bytes.get_string_from_utf8())
-				U.check("response to %s" % method, response.id == serial and response.jsonrpc == "2.0")
-				return response
-	U.check("reply to " + method, false)
-	_finish()
-	return {}
+	var response: Dictionary = await client.rpc(method, params)
+	if response.is_empty():
+		_finish()
+	return response
 
 
 func _call(tool: String, args := {}) -> Dictionary:
@@ -82,17 +66,8 @@ func _state(tool: String, args := {}) -> Dictionary:
 
 
 func _connect() -> void:
-	socket = StreamPeerTCP.new()
-	socket.connect_to_host("127.0.0.1", server.server.get_local_port())
-	for i in 60:
-		socket.poll()
-		if socket.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-			break
-		await process_frame
-	socket.set_no_delay(true)
-	var init := await _rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+	var init: Dictionary = await client.open(server.server.get_local_port())
 	U.check("initialized", init.result.serverInfo.version == "test" and init.result.capabilities.has("tools"))
-	socket.put_data('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'.to_utf8_buffer())
 
 
 func _reject(name: String, args: Dictionary, reason: String) -> void:
@@ -101,8 +76,114 @@ func _reject(name: String, args: Dictionary, reason: String) -> void:
 			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
 
 
+## The sensor agrees and the headset has lain still for the whole time. Move the clock
+## instead of waiting: how long a frame takes here must not decide what the game sees.
+func _free() -> void:
+	for i in 3:
+		await process_frame
+	main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
+	main.wear._rested = main.wear._moved
+	await process_frame
+	U.check("the headset is free", main.wear.busy == "", main.wear.busy)
+
+
+func _take() -> Dictionary:
+	await _free()
+	return await _state("take_control")
+
+
+func _refused(reason: String) -> void:
+	for i in 3:
+		await process_frame
+	var live := await _state("state")
+	var reply: Dictionary = await client.call_tool("take_control")
+	U.check("control refused: " + reason, reply.result.get("isError", false) and reason in reply.result.content[0].text
+			and reason in live.headset and not server.control and XRServer.primary_interface == hmd, live.headset)
+
+
+## Follow the frames that listen to the headset, until control ends or there were so many.
+func _listen(most: int) -> int:
+	var heard := 0
+	var at := server.views._listened
+	var start := Time.get_ticks_msec()
+	while server.control and heard < most and Time.get_ticks_msec() - start < 20_000:
+		await process_frame
+		if server.views._listened != at:
+			at = server.views._listened
+			heard += 1
+	return heard
+
+
+## Whoever wears the headset keeps its picture, and an agent can still read the scene.
+## The sensor and the movement each suffice, since either can fail.
+func _in_use() -> void:
+	await _refused("worn")
+	for tool in ["history", "logs", "tree", "eyes"]:
+		var read: Dictionary = await client.call_tool(tool)
+		U.check("%s while worn" % tool, read.has("result") and not read.result.get("isError", false))
+	hmd.sensor = null
+	await _refused("no reading")
+	hmd.sensor = false
+	hmd.session = OpenXRInterface.SESSION_STATE_IDLE
+	await _refused("no reading")
+	hmd.session = OpenXRInterface.SESSION_STATE_FOCUSED
+	await _free()
+	hmd.head.origin.y += 0.06
+	await _refused("moved")
+	await _free()
+	hmd.head.basis = Basis(Vector3.UP, deg_to_rad(6.0)) * hmd.head.basis
+	await _refused("moved")
+	# Slow drift adds up to more than a move, but never within the time.
+	await _free()
+	for i in 3:
+		hmd.head.origin.z += 0.04
+		for k in 3:
+			await process_frame
+		main.wear._rested -= Main.Wear.STILL_MS
+		await process_frame
+	U.check("drift is not a move", main.wear.busy == "", main.wear.busy)
+	for sign in ["worn", "moved"]:
+		var live := await _take()
+		# Tracking of a headset at rest wanders. The scene under control must not follow.
+		var rest: Transform3D = hmd.head
+		hmd.head.origin.x += 0.03
+		main.recentered = true
+		U.check("listening to the headset", await _listen(3) == 3)
+		var shot := await _call("eyes")
+		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
+				and shot.structuredContent.head == live.head and shot.structuredContent.eyes == live.eyes
+				and not main.recentered and main.camera.transform != hmd.head)
+		if sign == "worn":
+			hmd.sensor = true
+		else:
+			hmd.head = rest.translated(Vector3(0.0, 0.3, 0.0))
+		# One such frame may already be past its reading when the headset changes.
+		var heard := await _listen(3)
+		U.check("%s: the picture is back" % sign, not server.control and heard <= 2
+				and XRServer.primary_interface == hmd and XRServer.get_interfaces().any(func(x): return x.name == &"FakeHMD")
+				and main.rate.is_processing() and main.menu.is_processing() and Engine.print_to_stdout, "after listening %d times" % heard)
+		var late: Dictionary = await client.call_tool("step")
+		U.check("%s: the client learns why" % sign, late.result.get("isError", false) and sign in late.result.content[0].text,
+				late.result.content[0].text)
+		hmd.sensor = false
+	await _take()
+	client.begin("tools/call", {"name": "step", "arguments": {"frames": 360}})
+	for i in 5:
+		await process_frame
+	U.check("a long step is under way", not server.job.is_empty())
+	hmd.sensor = true
+	await _listen(3)
+	var cut: Dictionary = await client.reply("tools/call")
+	U.check("putting the headset on interrupts a long step", not server.control and server.job.is_empty()
+			and cut.result.get("isError", false) and "worn" in cut.result.content[0].text)
+	var log := await _state("logs", {"limit": 200})
+	U.check("the journal has the sensor's changes", ["wear sensor: worn", "wear sensor: not worn", "wear sensor: no reading", "headset: free"].all(
+			func(text): return log.lines.any(func(line): return line.text == text)))
+	hmd.sensor = false
+
+
 func _finish() -> void:
-	socket.disconnect_from_host()
+	client.close()
 	U.finish(self, hmd, [right])
 
 
@@ -175,7 +256,7 @@ func _live_throw() -> void:
 	var save := {"first": first, "last": warped.structuredContent.frame}
 	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
-	var live := await _state("take_control")
+	var live := await _take()
 	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
 			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
 	for pair in [warped, plain]:
@@ -294,7 +375,7 @@ func _pull_episode() -> void:
 		return
 	var end := server.last
 	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
-	var live := await _state("take_control")
+	var live := await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
 	var replayed := await _state("play_episode", args)
@@ -303,14 +384,11 @@ func _pull_episode() -> void:
 			and clip.events[0].reason == "pull" and clip.events[0].frame > first + 1, str(replayed.difference))
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
-	var msg := {"jsonrpc": "2.0", "id": serial + 1, "method": "tools/call",
-			"params": {"name": "play_episode", "arguments": args}}
-	socket.put_data((JSON.stringify(msg) + "
-").to_utf8_buffer())
+	client.begin("tools/call", {"name": "play_episode", "arguments": args})
 	for i in 8:
 		await process_frame
 	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
-	socket.disconnect_from_host()
+	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
@@ -350,6 +428,7 @@ func _lifetimes() -> void:
 
 func _run() -> void:
 	await main.ready
+	main.wear = Main.Wear.new(hmd)
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	for i in 12:
@@ -361,6 +440,10 @@ func _run() -> void:
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
 	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
 	U.check("invalid input rejected", invalid.error.code == -32602)
+	await _in_use()
+	# Frame timing starts over after a release.
+	for i in 12:
+		await process_frame
 	var tree := await _state("tree", {"depth": 2})
 	U.check("running scene", tree.path == "." and tree.script == "res://main.gd" and tree.children > 0)
 	var live := await _state("state")
@@ -373,7 +456,7 @@ func _run() -> void:
 			and t.rd != null and t.gpu_ms > 0 and t.render_ms >= 0 and t.sim < sample.samples[1].timing.sim
 			and t.draw < sample.samples[1].timing.draw and t.pre_us >= previous.us
 			and t.post_us > t.pre_us and t.next_us == sample.samples[1].us, str(t))
-	var start := await _state("take_control")
+	var start := await _take()
 	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.trace.current == null and main.rate.trace.recent.is_empty())
 	var colors := main.hands.colors.state
 	var held := await _state("step", {"head": {"angles": [0, 0, 0], "position": [0, 1.6, 0]},
@@ -409,7 +492,8 @@ func _run() -> void:
 		var a: Dictionary = first.content[1 + i]
 		U.check("PNG for eye %d actually turned" % i, a.mimeType == "image/png" and a.data != after.content[1 + i].data)
 		U.check("the whole frame of eye %d on returning" % i, a.data == replay.content[1 + i].data)
-	hmd.head = Transform3D(Basis(Vector3.UP, -0.8), Vector3(1.0, 1.2, 0.3))
+	# Another eye calibration, and as far as a headset at rest may wander (wear.gd).
+	hmd.setup(hmd.head * Transform3D(Basis(Vector3.UP, -0.06), Vector3(0.02, -0.02, 0.02)), 0.06, 4.0, Vector4(-1.1, 1.0, -1.0, 1.05))
 	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0, 1, -1)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	var changed := await _state("replay", {"first": thrown.frame, "last": turn.frame, "changes": {"foveation": 2}})
 	U.check("same motion, different render setting", changed.objects == turn.objects and changed.head == turn.head and changed.settings.foveation == 2)
@@ -427,11 +511,11 @@ func _run() -> void:
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
 	main._on_session_hidden()
 	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
-	await _state("take_control")
+	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
 	main._on_session_visible()      # put on under control
 	U.check("control keeps its own pace", Engine.max_fps > 0)
-	socket.disconnect_from_host()
+	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
