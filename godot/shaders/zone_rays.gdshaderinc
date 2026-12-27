@@ -666,7 +666,8 @@ vec2 zone_span_clear(vec4 a, vec4 b) {
 	float d = abs(a.z - b.z);
 	if (a.w != b.w || d > 0.3) return vec2(1e9, -1e9);
 	vec2 c = vec2(max(a.x, b.x), min(a.y, b.y));
-	return c + (0.25 * abs(a.xy - b.xy) + 0.75 * d * d * (1.0 + c * c) + 1e-4) * vec2(1.0, -1.0);
+	// (a plane's t.z is 1 at most: past 10 or so the number bounds none, however far off it is)
+	return c + (0.25 * abs(a.xy - b.xy) + 0.75 * d * d * (1.0 + min(c * c, vec2(100.0))) + 1e-4) * vec2(1.0, -1.0);
 }
 
 // The point of a hit (R^4), the light's way in there (R^4, unit), l there and which time the ray is round the throat
