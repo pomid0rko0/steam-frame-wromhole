@@ -1,6 +1,6 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
-against float64: headless (EGL), as a compute shader, with the table and series built as
-WormholeSpace.sweep_table builds them (ref/geo.py), for PROFILES below: standard throats
+against float64: headless (EGL), as a compute shader, with the uniforms and the table the app itself
+gives its shaders (app.py; what is in them: test_app.py), for PROFILES below: standard throats
 and, for the floor, three other pairs of radii on the app's cylinder.
 Every built-in sin and cos goes through the headset driver's range reduction
 (diagnostics.glsl). The table is read by texelFetch and interpolated by the shader itself.
@@ -70,9 +70,12 @@ first; their lines come throat by throat. Exit status 1 on any failure.
                                                                              -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them. The known errors
 at the crease are recorded on the default ones."""
+from concurrent.futures import ProcessPoolExecutor
 import copy
+from functools import partial
 import math
 from itertools import product
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -84,6 +87,7 @@ import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
 import numpy as np
 import moderngl
 from scipy import optimize
+import app
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
 from inputs import APP, GODOT, LAYOUT, check_layout
@@ -392,20 +396,18 @@ def shader_source(*, faults=False, shaders=SHADERS):
 
 
 class Gpu:
-    def __init__(self, ctx, S, *, faults=False, shaders=SHADERS):
+    """The shaders of throat S with uploads, what the app gives them for it (app.uploads)."""
+    def __init__(self, ctx, S, uploads, *, faults=False, shaders=SHADERS):
         self.ctx = ctx
         p = self.prog = ctx.compute_shader(shader_source(faults=faults, shaders=shaders))
-        tab = S.build_table()
-        nb, nv, _ = tab.shape
-        self.tex = ctx.texture((nb, nv), 4, dtype='f4', data=np.ascontiguousarray(tab.transpose(1, 0, 2)).astype('f4').tobytes())
-        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-        self.tex.repeat_x = self.tex.repeat_y = False
         p['g_tab'] = 0
         p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
-        p['g_prof'] = (S.rho0, S.R, S.Lc, S.L)
-        p['g_prof2'] = (S.Rout, S.u0, S.rmin, S.th0)
-        p['g_tabx'] = (2*S.R / S.rmin, 1 / (0.5 - S.u0), nb//2, nv-1)
-        p['g_lift'] = LIFT
+        for name in ('g_prof', 'g_prof2', 'g_lift', 'g_tabx'):
+            p[name] = uploads[name]
+        height, width, channels = uploads['g_tab'].shape
+        self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
+        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.tex.repeat_x = self.tex.repeat_y = False
         self._probe()
 
     def _probe(self):
@@ -887,10 +889,17 @@ class Exit:
         h = np.sqrt(ca * ca + sa * sa)
         self.ca, self.sa = ca / h, sa / h
         self.re = float(S.r(abs(self.el)))
+        self.known = {}
 
     def at(self, d=0.0):
-        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). The
-        launch in extended precision (leave)."""
+        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). Worked
+        out once: both of the GPU's ways out are judged by it."""
+        if d not in self.known:
+            self.known[d] = self.leave(d)
+        return self.known[d]
+
+    def leave(self, d):
+        """The launch in extended precision (ref/geo.py's leave)."""
         S, en, t = self.S, self.en, self.t
         d = np.longdouble(d)
         c, s = np.cos(d), np.sin(d)
@@ -1025,9 +1034,9 @@ def backward(X, g, floor_seen):
     return best
 
 
-def exit_checks(name, S, gpu, rng, table=False):
-    """Each pixel's ray out of the curved zone, and the floor along it; table: by the eye's table
-    (geo_xt, our own foveation's floor)."""
+def exit_checks(name, S, gpu, rng):
+    """Each pixel's ray out of the curved zone, and the floor along it: by itself, then the same rays
+    by the eye's table."""
     places = eye_places(S)
     rows = []
     while len(rows) < 2000:
@@ -1043,13 +1052,19 @@ def exit_checks(name, S, gpu, rng, table=False):
             alpha = launch(rng, False)
         rows.append([el, *en, side * np.cos(alpha), *(np.sin(alpha) * t)])
     rows = np.asarray(rows, 'f4')
+    rays = [Exit(S, row) for row in rows]
+    refdiff = reference_vs_dop853(S, rows[:300])
+    return sum(exit_way_checks(name, S, gpu, rows, rays, refdiff, table) for table in (False, True))
+
+
+def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
+    """table: by the eye's table (geo_xt, our own foveation's floor)."""
     o = gpu.run(10 if table else 5, rows, out_per=4)
     gs = [o[4 * k:4 * k + 4] for k in range(len(rows))]
     took = int(sum(g[3][3] > 0.5 for g in gs))
     worst = dict(pa=0.0, da=0.0, werr=0.0, fl=0.0, back=0.0)
     wrong, wrong_floor, ill, enter, other, horizon, floors = [], [], 0, 0, 0, 0, 0
-    for k, (row, g) in enumerate(zip(rows, gs)):
-        X = Exit(S, row)
+    for k, (row, g, X) in enumerate(zip(rows, gs, rays)):
         ref = X.at()
         enter += ref[0][0]
         other += ref[0][0] and ref[0][1] != X.side
@@ -1075,9 +1090,10 @@ def exit_checks(name, S, gpu, rng, table=False):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    refdiff = reference_vs_dop853(S, rows[:300])
     what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
-    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6,
+    # about half of the rays go in, and nine tenths of those by the table when it is asked
+    enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
+    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
@@ -1861,6 +1877,15 @@ TAIL_GRAZE = 2e-4            # m: a ray this near a body's surface at its deepes
 TAIL_POINT = 1e-3            # m: the way in, off the reference's (its length, and its point in R^4)
 
 
+def tail_gap(S, C, E, N, size, ball, en, t, l, ph):
+    """How far out of a body (its centre C, axes E, the space's normal N) points of a ray's plane are:
+    > 0 outside, its out_f below."""
+    P = np.c_[S.r(l)[:, None] * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), S.w(l)] - C
+    if ball:
+        return (P * P).sum(1) - size * size
+    return np.max(np.abs(np.stack([P @ e for e in E + [N]], 1)), 1) - size
+
+
 def tail_reference(S, el, alpha, en, t, out_f, psi_min, C, reach):
     """The first way into a body (out_f(l, phi) > 0 outside, at arrays of points of the ray's plane)
     at a turn of psi_min or more along the ray from the eye at el launched alpha off the outward
@@ -2037,18 +2062,14 @@ def tail_checks(name, S, gpu, rng):
         t = D[1:] / np.linalg.norm(D[1:])
         if abs(float(S.r(abs(el))) * sa - S.rho0) < 1e-6 * S.rho0:
             continue
-        N = normal4(S, C)
-        def out_f(l, ph, C=C, E=E, N=N, size=size, ball=ball, en=en, t=t):
-            P = np.c_[S.r(l)[:, None] * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), S.w(l)] - C
-            if ball:
-                return (P * P).sum(1) - size * size
-            return np.max(np.abs(np.stack([P @ e for e in E + [N]], 1)), 1) - size
+        out_f = partial(tail_gap, S, C, E, normal4(S, C), size, ball, en, t)
         alpha = np.arctan2(sa, ca)
         rows.append(np.r_[el, en, D, C, E[0], E[1], size, 0.0 if ball else 1.0, psi_min, 0.0])
         refs.append((alpha, t, out_f, psi_min, ball, C, size))
     out = gpu.run(15, np.array(rows), in_per=6, out_per=4).reshape(-1, 4, 4)
     wrong, graze, hits, worst_len, worst_p, worst_a, onf, outside = [], 0, 0, 0.0, 0.0, 0.0, 0, []
     over, deepest = 0.0, 0.0
+    asked = []
     for o, (alpha, t, out_f, psi_min, ball, C, size), row in zip(out, refs, rows):
         el, en = row[0], row[1:4]
         re = float(S.r(abs(el)))
@@ -2056,8 +2077,15 @@ def tail_checks(name, S, gpu, rng):
         bg = S.rho0 + 2 * S.R * float(o[3, 0])
         ag = np.arcsin(min(bg / re, 1.0))
         ag = ag if alpha < 0.5 * np.pi else np.pi - ag
-        worst_a = max(worst_a, abs(ag - alpha))
-        ref, depth = tail_reference(S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size)
+        worst_a = np.max([worst_a, abs(ag - alpha)])       # np.max keeps a NaN, max drops it
+        asked.append((S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size))
+    # nearly all of the piece's time, a tenth of a second a ray: on every core, as a throat's tail
+    # takes several times the other pieces and would be left running alone. Not forked: the GPU's
+    # context has threads.
+    with ProcessPoolExecutor(mp_context=multiprocessing.get_context('forkserver')) as pool:
+        found = list(pool.map(tail_reference, *zip(*asked), chunksize=10))
+    for o, (alpha, t, out_f, psi_min, ball, C, size), row, (ref, depth) in zip(out, refs, rows, found):
+        el, en = row[0], row[1:4]
         depth = abs(depth) / (2 * size) if ball else abs(depth)
         if ref is not None:
             # the ray within the body's band (off the inward radial) and its sectors round the axis
@@ -2088,10 +2116,10 @@ def tail_checks(name, S, gpu, rng):
             graze += 1
             continue
         P = np.r_[float(S.r(l)) * (np.cos(ph) * en + np.sin(ph) * t), float(S.w(l))]
-        worst_p = max(worst_p, np.linalg.norm(o[1] - P))
-        worst_len = max(worst_len, abs(o[0, 3] - s))
+        worst_p = np.max([worst_p, np.linalg.norm(o[1] - P)])
+        worst_len = np.max([worst_len, abs(o[0, 3] - s)])
         # seen from the eye: past the absolute TAIL_POINT, the angle the way in is off by over its way
-        over = max(over, (max(np.linalg.norm(o[1] - P), abs(o[0, 3] - s)) - TAIL_POINT) / s)
+        over = np.max([over, (np.max([np.linalg.norm(o[1] - P), abs(o[0, 3] - s)]) - TAIL_POINT) / s])
         deepest = max(deepest, s)
         onf += o[2, 0] > 0.5
     # the strips (tail_strips, tail_strip; zone_tail.gdshader draws them): each way in the search
@@ -2140,17 +2168,18 @@ def tail_checks(name, S, gpu, rng):
             again = gpu.run(16, np.array(asks), in_per=7, out_per=per).reshape(-1, per, 4)
             for f, (o, where) in zip(again, cases):
                 r = f[0]
-                if r[0] < 0.5 or abs(r[3] - o[0, 3]) > TAIL_POINT + ALPHA_TOL * o[0, 3] or abs(r[2] - o[0, 2]) > 1e-3:
+                if not (r[0] > 0.5 and abs(r[3] - o[0, 3]) <= TAIL_POINT + ALPHA_TOL * o[0, 3] and abs(r[2] - o[0, 2]) <= 1e-3):
                     strip_bad.append(f'{where}: its copies\' search {"met it at psi %.4f, length %.4f" % (r[2], r[3]) if r[0] > 0.5 else "missed it"}, '
                                      f'all copies\' at psi {o[0, 2]:.4f}, length {o[0, 3]:.4f}')
     fails = 0
-    fails += not check(f'{name}: the tail, which rays meet a body past psi_min (zone_tail.gdshaderinc)', not wrong,
+    fails += not check(f'{name}: the tail, which rays meet a body past psi_min (zone_tail.gdshaderinc)',
+                       not wrong and len(rows) == TAIL_CASES and hits >= TAIL_CASES // 5,
                        f'{len(rows)} rays, {hits} meet one ({onf} on the far fillet or out), {graze} grazing or ill-posed; '
                        f'{time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:10]))
     fails += not check(f'{name}: the tail, every ray that meets a body within its sectors of the view (tail_band, tail_sector)',
                        not outside, f'{len(outside)} not' + ''.join('\n    ' + w for w in outside[:10]))
     fails += not check(f'{name}: the tail, every way in within its copy\'s strip or the band past them, and found there (tail_strip)',
-                       not strip_bad, f'{in_strip} in strips, {in_band} in the band past them, {no_strips} of bodies without strips; '
+                       not strip_bad and min(in_strip, in_band) >= TAIL_CASES // 20, f'{in_strip} in strips, {in_band} in the band past them, {no_strips} of bodies without strips; '
                        f'{len(strip_bad)} not' + ''.join('\n    ' + w for w in strip_bad[:10]))
     fails += not check(f'{name}: the tail, the way in', over <= ALPHA_TOL and worst_a <= ALPHA_TOL,
                        f'off the reference\'s by {worst_p:.1e} m, its length by {worst_len:.1e} m at most, past {TAIL_POINT:.0e} m '
@@ -2185,8 +2214,8 @@ def eye_checks(S, gpu, rng):
         dist = np.linalg.norm(T)
         el, en, F = rk4_eye(S, l, n, T, dist, A)
         axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = max(worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el)))
-        worst_a = max(worst_a, max(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3)))
+        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
+        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
     return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
                      f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
 
@@ -2228,7 +2257,7 @@ def numbers_check():
                 if np.float32(float(m[0])) != np.float32(float(godot_number(m[0]))):
                     n = 1 + src.count('\n', 0, m.start())
                     changed.append(f'{path.name}:{n} {m[0]} -> {godot_number(m[0])}')
-    return int(not check('the shaders\' numbers as Godot writes them', not changed,
+    return int(not check('the shaders\' numbers as Godot writes them', not changed and count > 0,
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
@@ -2242,9 +2271,10 @@ class UsageError(ValueError):
     """A bad command line. Let numerical ValueErrors keep their traceback."""
 
 
-def piece_checks(index, piece):
+def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
-    of its own (seeded by the throat and the piece; the variations of the radii take the app's)."""
+    of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
+    what the app gives the shaders of PROFILES."""
     if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
@@ -2254,19 +2284,18 @@ def piece_checks(index, piece):
     seed = int(os.environ.get('REF_SEED', 0))
     rng = np.random.default_rng([index if name in STANDARD else 0, [p for _, p in PIECES].index(piece)] + [seed] * (seed > 0))
     S = Space(*prof)
-    gpu = Gpu(ctx, S)
+    uploads = app.load(path)[index]
+    gpu = Gpu(ctx, S, uploads)
     if piece == 'profile':
-        return profile_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng) + flat_checks(name, S, gpu, rng)
+        return profile_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng) + flat_checks(name, S, gpu, rng)
     if piece == 'images':
-        return image_checks(name, S, gpu, Gpu(ctx, S, faults=True), rng)
+        return image_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng)
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'floor':
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng)
     if piece == 'exit':
-        # the table's on the same rays
-        same = copy.deepcopy(rng)
-        return exit_checks(name, S, gpu, rng) + exit_checks(name, S, gpu, same, table=True)
+        return exit_checks(name, S, gpu, rng)
     if piece == 'zone':
         return zone_checks(name, S, gpu, rng)
     if piece == 'mesh':
@@ -2292,11 +2321,23 @@ def selected(args):
 
 
 def main(checks=CHECKS):
-    """The numbers here, then each throat's each piece in a process of its own (this script with
-    --piece), as many at once as there are cores, the longest first; their output kept in files and
-    printed throat by throat, piece by piece in the checks' order."""
+    """The numbers here, then the pieces, all on one run of the app."""
     fails = numbers_check() if 'numbers' in checks else 0
     asked = {piece for check, piece in PIECES if check in checks}
+    if asked:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'uploads.json')
+            app.save(PROFILES.values(), path)
+            fails += pieces(asked, path)
+    print(f'FAILURES: {fails}')
+    return fails
+
+
+def pieces(asked, path):
+    """Each throat's each piece in a process of its own (this script with --piece), as many at once as
+    there are cores, the longest first; their output kept in files and printed throat by throat,
+    piece by piece in the checks' order."""
+    fails = 0
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
             if piece in asked and (piece != 'eye' or name == 'the app')]
     width = max(1, len(os.sched_getaffinity(0)))
@@ -2305,20 +2346,24 @@ def main(checks=CHECKS):
         i, piece = waiting.pop(0)
         took[i, piece] = time.monotonic()
         out = tempfile.TemporaryFile('w+')
-        procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece],
+        procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece, path],
                                             stdout=out, stderr=subprocess.STDOUT, text=True), out)
-    while waiting and len(procs) < width:
-        start()
     done = {}
-    while len(done) < len(runs):
-        for key, (proc, out) in list(procs.items()):
-            if key not in done and proc.poll() is not None:
-                done[key] = proc
-                took[key] = time.monotonic() - took[key]
-                if waiting:
-                    start()
-        if len(done) < len(runs):
-            time.sleep(0.2)
+    try:
+        while waiting and len(procs) < width:
+            start()
+        while len(done) < len(runs):
+            for key, (proc, out) in list(procs.items()):
+                if key not in done and proc.poll() is not None:
+                    done[key] = proc
+                    took[key] = time.monotonic() - took[key]
+                    if waiting:
+                        start()
+            if len(done) < len(runs):
+                time.sleep(0.2)
+    finally:
+        for proc, _ in procs.values():
+            proc.kill()     # stopped halfway: nothing else ends them
     reports = dict.fromkeys(('XFAIL', 'XPASS', 'SKIP'), 0)
     order = [piece for check in CHECKS for c, piece in reversed(PIECES) if c == check]
     for i, name in enumerate(PROFILES):
@@ -2332,15 +2377,15 @@ def main(checks=CHECKS):
                 reports[status] += len(re.findall(f'^{status} ', text, re.M))
             last = re.findall(r'^FAILURES: (\d+)$', text, re.M)
             print(re.sub(r'^FAILURES: \d+\n?', '', text, flags=re.M), end='', flush=True)
-            if proc.returncode not in (0, 1) or not last:
-                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}', flush=True)
+            # its verdict, the same by its exit status, and at least one line of a check
+            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL|SKIP) ', text, re.M):
+                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}, {last[-1] if last else "no"} failures', flush=True)
                 fails += 1
             else:
                 fails += int(last[-1])
     print(f'pieces on {width} cores, seconds each: ' + ', '.join(
         f'{list(PROFILES)[i]} {piece} {took[i, piece]:.0f}' for i, piece in runs))
     print('Reports: ' + ', '.join(f'{status} {count}' for status, count in reports.items()))
-    print(f'FAILURES: {fails}')
     return fails
 
 
@@ -2351,9 +2396,9 @@ def cli(args):
         os.environ['REF_SEED'] = args[1]
         args = args[2:]
     if args[:1] == ['--piece']:
-        if len(args) != 3 or not args[1].isdecimal():
-            raise UsageError('expected --piece PROFILE_INDEX PIECE')
-        f = int(piece_checks(int(args[1]), args[2]))
+        if len(args) != 4 or not args[1].isdecimal():
+            raise UsageError('expected --piece PROFILE_INDEX PIECE UPLOADS')
+        f = int(piece_checks(int(args[1]), args[2], args[3]))
         print(f'FAILURES: {f}')
         return f
     return main(selected(args))

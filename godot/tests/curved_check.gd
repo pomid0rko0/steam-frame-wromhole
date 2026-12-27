@@ -7,10 +7,10 @@ extends SceneTree
 ## what tools/compare/curved.py needs to trace that eye's rays itself, independently of the shaders:
 ## the head as the renderer got it, each eye's pose and frustum, the bodies. The scene's static
 ## objects are hidden: the traced rays don't know them, and a reddish one would count as a ball.
-## With fov, foveation (foveation.gd, the menu's default level) draws the floor and what is
+## With fov, foveation (foveation.gd, the menu's default level) draws the background and what is
 ## seen through the lens, and a ball crosses the edge of the zone's disc in the picture from the start
 ## (EDGE_BALL): drawn by its mesh outside the disc and by the filtered texture inside it, it must not
-## part there. tools/compare/curved.py then allows each pixel's texel size more (the json's fovea).
+## part there. tools/compare/curved.py then works out the same texels (the json's fovea).
 ##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov]
 ## Writes out_prefix_app_left.png, _right.png and out_prefix.json.
 
@@ -25,10 +25,9 @@ const U := preload("res://tests/util.gd")
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on the menu's longest throat (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshader) are many pixels wide: in it sideways, at the start (crf9 and crf10 also with
-# foveation, as the headset draws its floor and the tail: crf10's seen through the throat); on one of MID, in A's
+# zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
-# throat looking along it. Then through the cut from A and inside,
+# throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
 # a wide cylinder, above a narrow one, and on a large mouth.
@@ -46,7 +45,7 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 90.0, -10.0, LONG],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
-		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -9.0)], 0.0, -10.0, 0.0],
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, 1.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 0.3, 0.0), Vector3(0.0, 0.0, -9.0)], 0.0, -10.0, Main.LENGTH, 1.0],
 		[Vector2(8.0, 1.0), Vector2(-1.0, 0.0), [], 0.0, -5.0, Main.LENGTH, -2.0],
@@ -60,6 +59,9 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -12.0, Main.LENGTH, 2.0, 4.0, 0.5],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5]]
+# the head's l at each: on what side of the curved zone and the throat its picture is taken
+const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473,
+		11.583, 1.383, 10.360, 8.868, 9.710, 9.071, 9.952, 9.710, 4.000, 12.736, 6.306, 12.340, 13.816]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -124,12 +126,18 @@ func _process(_delta: float) -> bool:
 			var hp := v.head(hmd.head.origin.y)
 			print("flying: the head at l %.2f, %.2f m over the floor" % [hp[0], main.space.height(hp[0], hp[1])])
 		main.hold = true
+		var at: float = v.head(hmd.head.origin.y)[0]
+		var want: float = HEAD_L[int(OS.get_cmdline_user_args()[1])]
+		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
 	if frames == 5:
 		_bodies()
 	if frames == 6 and _fov():
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	if frames == 14:
+		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
+				"level %d" % main.foveation.level)
 	if frames == 14:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")

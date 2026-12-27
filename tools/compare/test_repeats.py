@@ -54,13 +54,13 @@ class Repeats(unittest.TestCase):
         curved.load(data)
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'ring'
-            img = Path(tmp) / 'ring_app_left.png'
-            Image.new('RGB', (1, 1), 'red').save(img)
-            self.assertTrue(curved.check_eye(pre, 0, 'left'))
-            Image.new('RGB', (1, 1), 'black').save(img)
+            back = curved.Backdrop(0)
+            red, black = (np.full((1, 1, 3), colour) for colour in ([255, 0, 0], [0, 0, 0]))
+            check = lambda img: curved.check_bodies(pre, 0, 'left', img, back, np.zeros((1, 1), bool))[1]
+            self.assertTrue(check(red))
             for diff in ('', '1'):
                 with patch.dict(os.environ, CURVED_DIFF=diff):
-                    self.assertFalse(curved.check_eye(pre, 0, 'left'))
+                    self.assertFalse(check(black))
             self.assertTrue((Path(tmp) / 'ring_diff_left.png').is_file())
 
     def test_split(self):

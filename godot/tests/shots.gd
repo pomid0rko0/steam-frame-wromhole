@@ -1,9 +1,8 @@
 extends SceneTree
-## Pictures of the app on the desktop at fixed places, to look at (not a check), and the scene
-## tools/adreno_stats.sh compiles the shaders with: the lifted wormhole from the start, from under
-## it, level with it, close to it, from beside it, from far off, from inside its throat (looking
-## along it and sideways) and from universe B, a few also with the speed check's cube before the eyes
-## (bench.gd, NEAR_CUBE), the toys where the demo puts them.
+## Pictures of the app on the desktop at fixed places, to look at (not a check): the lifted wormhole
+## from the start, from under it, level with it, close to it, from beside it, from far off, from
+## inside its throat (looking along it and sideways) and from universe B, a few also with the speed
+## check's cube before the eyes (bench.gd, NEAR_CUBE), the toys where the demo puts them.
 ##   godot --path . --resolution 1280x720 -s res://tests/shots.gd -- out_prefix [gravity|arrows|zone] [names...]
 ## zone: the toys away, bodies in the curved zone instead (ZONE_BODIES). Writes out_prefix_<place>.png.
 
@@ -72,7 +71,7 @@ func _process(_delta: float) -> bool:
 		if wait == 0:
 			var img := root.get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
-			img.save_png("%s_%s.png" % [OS.get_cmdline_user_args()[0], PLACES[place][0]])
+			U.save(img, "%s_%s.png" % [OS.get_cmdline_user_args()[0], PLACES[place][0]])
 			print("saved ", PLACES[place][0])
 		return false
 	place += 1

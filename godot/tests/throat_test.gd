@@ -15,6 +15,7 @@ const U := preload("res://tests/util.gd")
 const STEP := 0.0003             # m of l per step
 const STEPS := 30                # from -4 mm to +4.7 mm round the bodies' l
 const MOVE := 20                 # pixels
+const SEEN := 40                 # pixels of the ball there have to be: 87 to 91 when all is drawn
 const CUBE := Color(0.95, 0.45, 0.55)
 const BALL := Color(0.95, 0.95, 0.97)
 
@@ -60,7 +61,7 @@ func _process(_delta: float) -> bool:
 	if k >= STEPS:
 		var lo: int = seen.min()
 		var hi: int = seen.max()
-		U.check("throat, bodies at l %.3f: none shows through one in front, eye within 4 mm" % places[pi_], hi - lo <= MOVE,
+		U.check("throat, bodies at l %.3f: none shows through one in front, eye within 4 mm" % places[pi_], lo >= SEEN and hi - lo <= MOVE,
 				"the ball between the cube's pixels: %d to %d pixels (eye %+.1f mm off at the most)" % [lo, hi, _off_at(seen.find(hi)) * 1000.0])
 		pi_ += 1
 		if pi_ >= places.size():

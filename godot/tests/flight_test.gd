@@ -186,7 +186,7 @@ func _initialize() -> void:
 			var hp := _v().head(main.camera.transform.origin.y)
 			var worst := 0.0
 			for i in 3:
-				worst = maxf(worst, (hp[2][i] as Vector4).distance_to(f[i]))
+				worst = U.worst(worst, (hp[2][i] as Vector4).distance_to(f[i]))
 			U.check("24 m into the mouth, through the throat: the head where the geodesic goes", hp[0] < -main.space.L
 					and absf(hp[0] - ref[0]) < 1e-3 and (hp[1] as Vector3).distance_to(ref[1]) < 1e-3,
 					"l %.4f n %s, expected %.4f %s" % [hp[0], hp[1], ref[0], ref[1]])
