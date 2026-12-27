@@ -214,6 +214,8 @@ echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
 [ -z "${BENCH:-}" ] || printf 'bench: start\nbench: %s\n' "$BENCH" >> "$LOG"
 [ -z "${PIXELS:-}" ] || printf 'pixels: %s\nbench: done\n' "$PIXELS" >> "$LOG"
+# what the game is asked for: frame.sh takes the request away after the run
+find "$DEVICE" -name bench_at_start -exec cp {} "$DEVICE/asked" \;
 EOF
 cp "$ROOT/tools/fake_steamvr.sh" device/vrcmd
 printf '%s\n' power.pauseCompositorOnStandby=true power.turnOffScreensTimeout=5.000000 > device/steamvr
@@ -408,7 +410,7 @@ tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 # The pixels' watch: the request reaches the game, and only a clean flight passes.
 PIXELS=clean tools/frame.sh run --bench --pixels=0.5 | grep -Fx 'pixels: clean'
-[ "$(find "$DEVICE" -name bench_at_start -exec cat {} +)" = --pixels=0.5 ]
+[ "$(cat "$DEVICE/asked")" = --pixels=0.5 ]
 if PIXELS='BAD, in 3 pictures' tools/frame.sh run --bench --pixels > flight.log; then echo "passed a flight with black pixels"; exit 1; fi
 grep -Fx 'pixels: BAD, in 3 pictures' flight.log
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
