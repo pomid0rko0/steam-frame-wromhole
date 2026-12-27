@@ -15,7 +15,7 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone
-const SUBGROUPS := "#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_ballot : require\n"
+const SUBGROUPS := "#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_KHR_shader_subgroup_arithmetic : require\n"
 const PROBES := 11                  # foveation.gdshaderinc's
 const PROBED := 32768               # tiles whose first rays have a place, at most (some 17 MB)
 const TS_BEGIN := "foveation begin"

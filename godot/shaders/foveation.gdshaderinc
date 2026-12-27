@@ -420,10 +420,14 @@ void main() {
 			ZoneHit h;
 			h.len = 1e9;
 			uint hit = 16u;
-			bool rising = z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0);
-			while (near != 0u) {
-				uint rank = uint(rising ? findLSB(near) : findMSB(near));
-				near &= ~(1u << rank);
+			// (body by body for all the group's tiles, the same one for each ray at once: its numbers are then in the
+			// registers they share)
+			bool rising = subgroupBroadcastFirst(z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0));
+			uint all_ = subgroupOr(near);
+			while (all_ != 0u) {
+				uint rank = uint(rising ? findLSB(all_) : findMSB(all_));
+				all_ &= ~(1u << rank);
+				if ((near >> rank & 1u) == 0u) continue;
 				zone_close = 0;
 				if (zone_meet(z, zone_body((zo.cubes >> rank & 1u) != 0u, zo.bodies[7u * rank], zo.bodies[7u * rank + 1u], zo.bodies[7u * rank + 2u], zo.bodies[7u * rank + 3u],
 						zo.bodies[7u * rank + 4u], zo.bodies[7u * rank + 5u].x, zo.bodies[7u * rank + 6u].x, e.yzw, tr), f, fov_may(tile, rank), h)) hit = rank;
