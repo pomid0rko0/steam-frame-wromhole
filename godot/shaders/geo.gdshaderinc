@@ -829,9 +829,9 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	xb = max(xb, xd);
 	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, se);
 	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
-	// The margins at the bracket's ends. The start is above the floor, by how much only shortens the first steps: worked
-	// out here, it makes lavapipe 26.3.0 (LLVM's code for the fragment program) loop below without end.
-	float m0 = 1.0, m1 = 0.0;
+	// the margins at the bracket's ends: the start is above the floor
+	float ra = g_prof.x + 2.0 * g_prof.y * se.x * se.x, aa = abs(phase + dir * pl.x);
+	float m0 = 0.0, m1 = 0.0;
 	for (int j = 0; j < 2; j++) {
 		float x = j == 0 ? xmid : xb;
 		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
@@ -859,6 +859,8 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 				float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q);
 				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
 				if (margin > 0.0) break;
+				// (worked out before the loop, it made lavapipe 26.3.0 go round without end: LLVM's code of the fragment program)
+				m0 = max(geo_floor_angle(d, max(ra, abs(d))) - aa, 0.0);
 			}
 			if (last || abs(margin) < 1e-6 || abs(x1-x0) < 1e-6 || it == 21) {
 				vec2 point = origin + dir * pl;
