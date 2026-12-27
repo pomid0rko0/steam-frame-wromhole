@@ -62,13 +62,30 @@ func _run() -> void:
 	_kill(r)
 	await _next_start("no setting before the check", 90.0)
 
-	_steamvr(144.0)
-	await _cut([Bench.RATE])
-	_steamvr(96.0)
+	# Dead between the two orders: SteamVR has neither the choice nor the check's rate yet.
+	_steamvr(90.0)
 	r = _start()
+	r.choose(120.0)
+	r.borrow(Bench.RATE)
+	var record := _kept()
 	await _settle(r)
-	U.check("a rate set in SteamVR after the cut stays", _value() == 96.0 and _log() == "" and _kept() == [])
 	_kill(r)
+	_steamvr(90.0)
+	Menu.keep_rate(KEY, record)
+	await _next_start("cut before SteamVR heard of the choice", 120.0)
+
+	# In SteamVR's own settings after the cut, also the check's other rate or none (0).
+	for case: Array in [[[Bench.RATE], 96.0], [[Bench.RATE], Bench.TOUR_RATE], [[Bench.RATE], 0.0],
+			[[Bench.RATE, Bench.TOUR_RATE], Bench.RATE], [[Bench.RATE, Bench.TOUR_RATE], 0.0]]:
+		_steamvr(120.0)
+		await _cut(case[0])
+		U.steamvr_file(APP, 120.0)
+		U.store(fake + "/value", "%.0f" % case[1])
+		r = _start()
+		await _settle(r)
+		U.check("cut at %.0f, then %.0f chosen in SteamVR: it stays" % [case[0][-1], case[1]],
+				_value() == case[1] and _log() == "" and _kept() == [] and r.stored == case[1], "%.0f %s" % [_value(), _kept()])
+		_kill(r)
 
 	# SteamVR does not answer: the way back is not forgotten.
 	_steamvr(120.0)

@@ -1,12 +1,12 @@
 # On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
 # amd64 image; the arm64 one, for the Frame's tools/box.sh, is made beside it), shared out over
-# twelve machines that end at about the same time: the export tests, then a share of the stereo test; the
-# OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests, then a share; the suites on
-# deliberate faults (tools/test_faults.sh) and the headset's compiler, then a share; the shaders'
-# accuracy in three, alone (ref/test_gpu.py's pieces take all of
-# a machine's cores): the bodies' meshes in the zone (its check zone, two pieces a throat), the tail
-# (its check tail) and the rest with the gravity's; five more machines of the stereo test alone, the longest
-# curved places' traces spread over them (tools/stereo_parts.txt: the shares, PART=n). A branch that
+# nine machines, so that two pushes fit into the twenty GitHub gives an account at once: the export
+# tests; the OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests; the suites on
+# deliberate faults (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two,
+# as ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
+# (tools/stereo_parts.txt: the shares, PART=n).
+# Each starts with the shaders its last run compiled (.github/actions/shaders). GitHub's machines
+# differ up to twice in speed, so what counts here is the job's time on the slow ones. A branch that
 # differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
 # («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
 # links and the sections the code names are checked every time (docs), on a bare machine in seconds.
@@ -48,11 +48,29 @@ jobs:
     name: Что изменилось
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # to delete caches
     outputs:
       full: ${{ steps.diff.outputs.full }}
       attempt: ${{ steps.diff.outputs.attempt }}
       tag: ${{ steps.tag.outputs.tag }}
     steps:
+      # A spoiled cache of compiled shaders would fail every later run: a job that failed saves none,
+      # and one that passed can't replace what is under its key. So "Re-run all jobs" deletes them,
+      # every branch's, before any test takes one, and compiles anew.
+      - if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          caches=repos/$GITHUB_REPOSITORY/actions/caches
+          # the whole list first: a deletion moves what its next page holds
+          list=$(gh api --paginate "$caches?key=compiled-&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"')
+          while read -r id key; do
+            [ -n "$id" ] || continue   # there are none
+            echo "$key"
+            gh api -X DELETE "$caches/$id"
+          done <<<"$list"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -100,8 +118,6 @@ jobs:
 
   image:
     name: Образ окружения (amd64)
-    needs: changes
-    if: needs.changes.outputs.full == 'true'
     uses: ./.github/workflows/image.yml
     permissions:
       contents: read
@@ -111,8 +127,6 @@ jobs:
 
   image-arm64:
     name: Образ окружения для Фрейма (arm64)
-    needs: changes
-    if: needs.changes.outputs.full == 'true'
     uses: ./.github/workflows/image.yml
     permissions:
       contents: read
@@ -121,8 +135,9 @@ jobs:
       arch: arm64
 
   export-tests:
-    name: Проверка экспорта и установки, стерео-тест 1
-    needs: image
+    name: Проверка экспорта и установки
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -134,22 +149,15 @@ jobs:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: tools/test_export.sh
-      - id: stereo
-        if: ${{ !cancelled() }}
-        run: PART=1 OUT="$PWD/stereo" tools/test_stereo.sh
-      - if: ${{ !cancelled() && steps.stereo.outcome == 'failure' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: stereo-images-1
-          path: stereo/
 
   stereo:
     name: Стерео-тест ${{ matrix.part }}
-    needs: image
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
-        part: [4, 5, 6, 7, 8]
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -160,6 +168,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/shaders
+        with:
+          part: ${{ matrix.part }}
       - run: PART=${{ matrix.part }} OUT="$PWD/stereo" tools/test_stereo.sh
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -171,7 +182,8 @@ jobs:
   # display)
   openxr:
     name: Приложение через OpenXR
-    needs: image
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -182,7 +194,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: tools/test_openxr.sh
+      - uses: ./.github/actions/shaders
+      - run: SHARES=2 tools/test_openxr.sh
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -191,8 +204,9 @@ jobs:
           include-hidden-files: true
 
   tests:
-    name: Тесты в Godot, стерео-тест 2
-    needs: image
+    name: Тесты в Godot
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -203,27 +217,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - id: tests
-        run: OUT="$PWD/test-logs" tools/test.sh
-      - if: ${{ !cancelled() && steps.tests.outcome == 'failure' }}
+      - uses: ./.github/actions/shaders
+      - run: OUT="$PWD/test-logs" tools/test.sh
+      - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: test-logs
           path: test-logs/
-      - id: stereo
-        if: ${{ !cancelled() }}
-        run: PART=2 OUT="$PWD/stereo" tools/test_stereo.sh
-      - if: ${{ !cancelled() && steps.stereo.outcome == 'failure' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: stereo-images-2
-          path: stereo/
 
   # what the headset's shader compiler makes of the shaders goes into the job's summary; it fails on
   # a shader the compiler refuses
   adreno:
-    name: Проверка самих тестов, компилятор шлема, стерео-тест 3
-    needs: image
+    name: Проверка самих тестов, компилятор шлема
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -234,6 +241,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/shaders
       - run: tools/test_faults.sh
       - run: python3 tools/test_adreno_stats.py
       - run: |
@@ -245,20 +253,13 @@ jobs:
           done | tee -a "$GITHUB_STEP_SUMMARY"
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
-      - id: stereo
-        if: ${{ !cancelled() }}
-        run: PART=3 OUT="$PWD/stereo" tools/test_stereo.sh
-      - if: ${{ !cancelled() && steps.stereo.outcome == 'failure' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: stereo-images-3
-          path: stereo/
 
-  # ref/test_gpu.py in three: its check zone (the bodies' meshes in the zone) on a machine of its own,
-  # its check tail on another, all the others (-zone -tail) with the gravity's on a third
+  # ref/test_gpu.py in two: the bodies in the zone and every image (its checks zone, tail and
+  # images), and all the others with the gravity's
   ref-zone:
-    name: Точность шейдеров, сетки тел в зоне
-    needs: image
+    name: Точность шейдеров, тела в зоне
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -268,25 +269,15 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: python3 ref/test_gpu.py zone
-
-  ref-tail:
-    name: Точность шейдеров, хвост тел в зоне
-    needs: image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 ref/test_gpu.py tail
+      - uses: ./.github/actions/shaders
+        with:
+          programs: ref
+      - run: python3 ref/test_gpu.py zone tail images
 
   ref:
     name: Точность шейдеров и гравитации
-    needs: image
+    needs: [changes, image]
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -296,11 +287,20 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/shaders
+        with:
+          programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
-      - run: python3 ref/test_diagnostics.py
       - run: python3 tools/compare/test_repeats.py
-      - run: python3 ref/test_gpu.py -zone -tail
+      # side by side: the first compiles its programs one after another, on one core
+      - run: |
+          python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &
+          failed=0
+          python3 ref/test_gpu.py -zone -tail -images || failed=1
+          wait $! || failed=1
+          cat "$RUNNER_TEMP/diagnostics.txt"
+          exit $failed
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
 
@@ -309,7 +309,7 @@ jobs:
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
     name: Сборки для шлема и ПК
-    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref-tail, ref, stereo]
+    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -326,6 +326,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/shaders
       - id: export
         run: |
           label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -344,7 +345,7 @@ jobs:
           export_zip linux_check pc_linux _check --check --pc-linux
       # the tests run the project's files: what the export leaves out only an exported build shows.
       # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd) and runs 300 frames without an error line
+      # its commit (main.gd), runs 300 frames without an error line and ends
       - name: The PC's Linux builds run
         env:
           LINUX: ${{ steps.export.outputs.linux }}
@@ -358,8 +359,9 @@ jobs:
             XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
               "$d/wormhole_vr.x86_64" --xr-mode off --audio-driver Dummy --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
             grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
-            # also a compute shader that did not compile (tools/run_godot.py)
-            if grep -A3 "ERROR:" "$d/log"; then exit 1; fi
+            # also a compute shader that did not compile, or what is left on the video card
+            # (tools/run_godot.py)
+            if grep -A3 -E "ERROR:|RIDs? of type .* leaked" "$d/log"; then exit 1; fi
           done
       - id: frame
         uses: actions/upload-artifact@v7

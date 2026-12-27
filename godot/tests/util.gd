@@ -177,7 +177,8 @@ static func fake_steamvr(app: String, hz: float) -> String:
 	store(dir + "/log", "")
 	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/broken\" ] || exit 1\n"
 			+ "echo \"$LD_LIBRARY_PATH\" > \"$d/lib\"\necho \"$LD_PRELOAD\" > \"$d/preload\"\n"
-			+ "[ \"$1\" = --set-settings-float ] || exit 2\necho \"$2 $3\" >> \"$d/log\"\necho \"$3\" > \"$d/value\"\n")
+			+ "case $1 in --settings-float) [ \"$(cat \"$d/value\")\" = 0 ] || echo \"$2=$(cat \"$d/value\").000000\"; exit ;;\n"
+			+ "--set-settings-float) ;; *) exit 2 ;; esac\necho \"$2 $3\" >> \"$d/log\"\necho \"$3\" > \"$d/value\"\n")
 	OS.execute("chmod", ["+x", dir + "/vrcmd"])
 	return dir
 
@@ -212,6 +213,19 @@ static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 		var img: Image = RenderingServer.texture_2d_layer_get(rid, i)
 		img.convert(Image.FORMAT_RGB8)
 		save(img, prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
+
+
+## Everything the menu and the line below draw: the visible texts and quads, their colours and places.
+static func menu_look(m: Menu) -> Array:
+	var out := []
+	for part: Node3D in [m.menu, m.strip]:
+		for n in part.get_children():
+			if n is Label3D and n.is_visible_in_tree():
+				out.append(str([n.text, n.modulate, n.position, n.width]))
+			elif n is MeshInstance3D and n.is_visible_in_tree():
+				out.append(str([n.mesh.get_aabb().size, n.material_override.albedo_color, n.position]))
+	out.sort()
+	return out
 
 
 ## Godot's own geometry in flat red, drawn over the renderer's (after its opaque pass), for the

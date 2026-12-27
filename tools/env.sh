@@ -74,15 +74,20 @@ import_scripts() {
 		"$GODOT" --headless --path "$ROOT/godot" --import >/dev/null 2>&1 && mv "$stamp.new" "$stamp"
 	) 8>"$ROOT/godot/.godot/import.lock"
 }
-# Godot's shader cache (its user data's shader_cache: each shader compiled to SPIR-V, a file under a
-# hash of its source) is half of what a test's Godot run costs when it starts empty
-# (tests/multiview_hmd.gd: 29 s of CPU, 14 s with the cache; the Vulkan pipeline cache saves nothing on
-# lavapipe). So a tool's runs share theirs through a folder, $1 below: shaders_in puts a copy of it
-# into a run's own user data ($2, the run's XDG_DATA_HOME: its settings and logs stay its own) before
-# the run, shaders_out what the run compiled into it after a run that passed (one that failed may have
-# been stopped halfway through a file). Godot writes a cache file in place: a run never writes the
-# shared folder itself, and a file goes in under a name of its own and is then renamed, so a copy never
-# takes half of one.
+# Compiling the shaders is most of what a test's Godot run costs when it starts with nothing: 19 s
+# (23 s of CPU) for a render of curved_check.gd, 6 s (8 s) with both caches full. Neither can give a
+# changed shader its old program, as each file is under a hash of what it was compiled from:
+#   Mesa's, SPIR-V to the software renderer's machine code: the shader, Mesa's and LLVM's builds, but
+#   of the processor only a part, so never take it to another model (.github/actions/shaders says
+#   why). Its runs share it by themselves, in MESA_SHADER_CACHE_DIR (without it the user's own).
+#   Godot's, its user data's shader_cache: the source and Godot's build, to SPIR-V. A tool's runs share
+#   theirs through a folder, $1 below: shaders_in puts a copy of it into a run's own user data ($2, the
+#   run's XDG_DATA_HOME: its settings and logs stay its own) before the run, shaders_out what the run
+#   compiled into it after a run that passed (one that failed may have been stopped halfway through a
+#   file). Godot writes a cache file in place: a run never writes the shared folder itself, and a file
+#   goes in under a name of its own and is then renamed, so a copy never takes half of one.
+# SHADERS, that folder: this suite's own, unless the environment has one kept between suites (CI's:
+# .github/actions/shaders).
 CACHE_DIR="godot/app_userdata/Wormhole VR/shader_cache"   # project.godot's config/name
 shaders_in() {
 	mkdir -p "$1" "$2/$CACHE_DIR"
@@ -130,6 +135,7 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	fi
 	test_tmp || return 2
+	SHADERS=${SHADERS:-$TEST_TMP/shaders}
 	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
 	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
@@ -154,14 +160,15 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
 # script made a check and reached its verdict with no failure and no unexpected error line
-# (run_godot.py says which are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses
-# run_godot_x directly and requires a clean exit.
-EXIT_GRACE=30
+# (run_godot.py says which are expected), and the process then ended by itself. One that does no
+# work for EXIT_GRACE seconds after its verdict is hung. The OpenXR test calls run_godot_x directly:
+# RUNTIME LOG LIMIT [Godot arguments...].
+EXIT_GRACE=${EXIT_GRACE:-30}
 run_godot_x() {
-	local log=$1 limit=$2
-	shift 2
+	local runtime=$1 log=$2 limit=$3
+	shift 3
 	# There is no sound server here, and ALSA can wait for one indefinitely.
-	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" --audio-driver Dummy "$@" \
+	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$runtime" "$GODOT" --audio-driver Dummy "$@" \
 		> "$log" 2>&1 < /dev/null &
 	wait "$!"
 }
@@ -181,7 +188,7 @@ godot_x() {
 	if [[ -n $device && -n $radv_gpu ]]; then gpu=(--gpu-index "$radv_gpu"); fi
 	# Godot looks for an OpenXR runtime's socket in XDG_RUNTIME_DIR. It must find none, and nothing
 	# may leave a file there, so this is no folder.
-	XDG_RUNTIME_DIR=/dev/null run_godot_x "$log" "$limit" "${gpu[@]}" "$@" || return $?
+	XDG_RUNTIME_DIR=/dev/null run_godot_x none "$log" "$limit" "${gpu[@]}" "$@" || return $?
 	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
 	# A test failure or a wrong device must never cause a retry on another driver.
 	[[ -z $device ]] || grep -qE "^Vulkan .*Using Device $device" "$log" || {

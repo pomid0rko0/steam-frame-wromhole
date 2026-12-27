@@ -397,11 +397,24 @@ func _exit_tree() -> void:
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
 	# the zone meshes' and the field lines' instances and MultiMeshes (the RenderingServer's: no node
-	# frees them)
+	# frees them), and the MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest
+	# (MeshStorage::_multimesh_allocate_data)
+	var commands: Array[RID] = []
+	for mm in _zone_mm + [_line_mm]:
+		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
 	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
 		RenderingServer.free_rid(r)
+	for fx in [foveation, zone_sections]:
+		fx.release()
+	RenderingServer.call_on_render_thread(_free_commands.bind(commands))
 	_zone_inst.clear()
 	_zone_mm.clear()
+
+
+static func _free_commands(commands: Array[RID]) -> void:
+	for r in commands:
+		if r.is_valid():
+			RenderingServer.get_rendering_device().free_rid(r)
 
 
 ## The field lines, built: in place, and shown if their view is on and they are not stale again.
@@ -740,7 +753,7 @@ func set_gravity_view(view: int) -> void:
 	_floor_material()
 	foveation.gravity = gravity_view > 0
 	_arrows_shown(gravity_view == 2 and _lines_task < 0)
-	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
+	Journal.line("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
 
 ## The scene's static objects shown or not (the stereo check scene takes them away).

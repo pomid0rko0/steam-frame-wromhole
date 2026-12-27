@@ -7,7 +7,7 @@ extends SceneTree
 ## that, one started from the row is stopped from it by the buttons' keys in the middle of the long throat
 ## (_stopping): all is as it was, and what the menu saved meanwhile is the wearer's own. In a small window: nothing here looks at
 ## the picture, and what is timed is the speed check's own flow (a frame costs by its pixels).
-##   godot --path . --resolution 160x90 -s res://tests/bench_test.gd
+##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_test.gd
 
 const U := preload("res://tests/util.gd")
 
@@ -50,7 +50,7 @@ func _initialize() -> void:
 func _row(key: String) -> String:
 	for r in main.menu.rows:
 		if r.key == key:
-			return r.value_label.text + ("" if r.enabled() else " (off)")
+			return main.menu.labels[main.menu.rows.find(r)][1].text + ("" if r.enabled() else " (off)")
 	return ""
 
 

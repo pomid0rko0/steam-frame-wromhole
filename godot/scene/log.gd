@@ -7,7 +7,7 @@ var lines: Array = []
 
 
 func _log_message(message: String, error: bool) -> void:
-	var line := {"us": Time.get_ticks_usec(), "error": error, "text": message.strip_edges().left(2048)}
+	var line := {"us": Journal.time_us(), "error": error, "text": message.strip_edges().left(2048)}
 	mutex.lock()
 	lines.append(line)
 	if lines.size() > 4096:
