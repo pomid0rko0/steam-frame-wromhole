@@ -83,19 +83,10 @@ const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # (two balls of a hand's size before the chest: HAND_BALLS), lines (the gravity view
 # with the field lines, Renderer.GRAVITY_VIEWS' last; else the menu's), long (at the long throat's
 # places only); the first is the reference the others are compared with
-const VARIANTS := [{"label": "plain"},
-	{"label": "foveation weak", "foveation": 1},
-	{"label": "foveation medium", "foveation": 2},
-	{"label": "foveation strong", "foveation": 3},
-	{"label": "foveation stronger", "foveation": 4},
-	{"label": "foveation strongest", "foveation": 5},
-	{"label": "the same with the hands' balls", "foveation": 5, "hands": true},
-	{"label": "a cube at the eyes", "near": true},
-	{"label": "a ball and a cube in the throat", "throat": true},
-	{"label": "a ball and a cube in the throat, foveation strongest", "foveation": 5, "throat": true, "long": true},
-	{"label": "the field lines, foveation strongest", "foveation": 5, "lines": true, "long": true},
-	{"label": "all at once: the hands' balls, the ball and the cube in the throat, the cube at the eyes, foveation strongest",
-			"foveation": 5, "hands": true, "throat": true, "near": true, "long": true}]
+const VARIANTS := [{"label": "plain", "foveation": 5},
+	{"label": "the field lines", "foveation": 5, "lines": true},
+	{"label": "the hands' balls, a ball and a cube in the throat", "foveation": 5, "hands": true, "throat": true},
+	{"label": "the same and the field lines", "foveation": 5, "hands": true, "throat": true, "lines": true}]
 # the bodies in the throat: [share of the cylinder's half length along l from its middle, angle
 # round the throat from the head's way forward, radius or half size]: a ball on A's side, a cube on
 # B's, both in view from inside the cylinder looking round it and from out at the mouth
@@ -468,6 +459,8 @@ func _enter(p: String) -> void:
 		steam = SteamFrames.new()
 		steam.start(main.rate.xr)
 	elif p == "tour":
+		if main and main.renderer:
+			main.set_gravity_view(Renderer.GRAVITY_VIEWS.size() - 1)
 		throat_fixed = true
 		throat = true
 		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
