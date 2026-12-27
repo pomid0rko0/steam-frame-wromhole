@@ -7,15 +7,18 @@
 #                                            a commit or branch for CI (--check for one eye)
 #   tools/frame.sh put --pc-linux [--check] <build>   the same for the PC build that streams to
 #                                            the headset: into ~/wormhole-vr on this PC
-#   tools/frame.sh run [--bench [--angles|--copies]] [[--check] <build>]   install and start it;
+#   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat) and --copies counts instead of timing it
+#                                            repeat) and --copies counts instead of timing it;
+#                                            --tour and --play (=3: laps) skip the comparison and
+#                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
 # A local ZIP needs its own full stereo result. A commit/branch selects a successful
 # CI run and its exact artifact. Even a bare run rechecks the installed executable.
+#
 # put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
 # Nobody wearing it, the Frame soon stands by (vrserver.txt: "entering standby"): SteamVR
 # pauses its compositor, the session never gets visible and Godot draws nothing (the log's
@@ -26,7 +29,7 @@
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
 set -euo pipefail
-usage() { sed -n '6,18s/^# //p' "$0"; }
+usage() { sed -n '/^#   tools/,/^#$/s/^# //p' "$0"; }   # above, up to the empty line
 case ${1:-} in
 	--help|-h) usage; exit 0 ;;
 	--here|run|put|log|stop|mcp|--mcp-transport) ;;
@@ -266,7 +269,7 @@ EOF
 			running && { echo "the speed check did not end within an hour"; stop; }
 			give_back || true
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
-			if [ -n "${3:-}" ] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
+			if [[ ${3:-} = --angles* || ${3:-} = --copies ]] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
 				echo "the build did not complete the angle comparison" >&2
 				exit 1
 			fi
@@ -281,7 +284,12 @@ EOF
 			give_back || { echo "SteamVR's settings are not back yet: tools/frame.sh stop again" >&2; exit 1; }
 			;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
-		cat) cat "$LOGS/godot.log" ;;
+		cat)
+			cat "$LOGS/godot.log"
+			# a speed check's line per frame, in the file this very log names (journal.gd)
+			frames=$(sed -n 's/^every frame: \(frames_[0-9]*\.log\)$/\1/p' "$LOGS/godot.log" | tail -1)
+			[ -z "$frames" ] || cat "$LOGS/$frames"
+			;;
 	esac
 	exit 0
 fi
@@ -328,7 +336,7 @@ else
 fi
 
 put() (
-	local tmp upload proof exe
+	local tmp upload proof exe new
 	local -a fields
 	mkdir -p "$ROOT/.wt"
 	tmp=$(mktemp -d "$ROOT/.wt/put.XXXXXXXXXXXX")
@@ -338,9 +346,11 @@ put() (
 	[ "${#fields[@]}" = 5 ] || { echo "missing build verification" >&2; exit 1; }
 	if [ "$1" = --pc-linux ]; then
 		exe=$HOME/wormhole-vr/wormhole_vr.x86_64
+		new=$exe.${tmp##*.}   # its own: two at once must not write into one file
+		trap 'rm -rf "$tmp" "$new"' EXIT
 		mkdir -p "${exe%/*}"
-		install -m 755 "$tmp/${exe##*/}" "$exe.new"
-		mv -f "$exe.new" "$exe"   # a running game keeps the old file
+		install -m 755 "$tmp/${exe##*/}" "$new"
+		mv -f "$new" "$exe"   # a running game keeps the old file
 		echo "$exe: ${fields[1]} (${fields[2]}, ${fields[4]}), full stereo passed"
 		exit 0
 	fi
@@ -360,6 +370,12 @@ case ${1:-} in
 			shift
 			case ${1:-} in
 				--angles|--copies) bench+=("$1"); shift ;;
+				--tour|--play) bench+=("$1=1"); shift ;;
+				--tour=*|--play=*)
+					[[ $1 =~ =[1-9][0-9]*$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }
+					bench+=("$1")
+					shift
+					;;
 				--angles=*)
 					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
 					bench+=("$1")
