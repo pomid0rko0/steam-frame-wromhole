@@ -40,17 +40,12 @@
 //     once a frame too.
 //   STATIC (scene.gdshader): the scene's objects, vertices in chart coordinates of universe
 //     sheet (A +1, B -1), all in the flat sheets.
-//   BEAM: one instance per image, each vertex by its own plane through the centre.
 //   ARROWS (arrows.gdshader): the gravity view's field lines with their arrows, in chunks (below,
 //     line_view), unlit, in their colour, but for their outline (arrow_rim): the pixels neither
 //     inside the coloured part (three numbers all at least 0) nor inside the line's (two; Renderer.
 //     _line_chunks); an arrow, coloured over its line, a hair nearer the eye in depth; each vertex's
-//     place in the view of each eye and image worked out by ZoneSections.
-//   BEAM (beam.gdshader): a hand's pointing beam (Renderer.set_beam), a tube round a line of up to
-//     BEAM_POINTS points of R^4 (beam_p, beam_n of them), beam_r[i] in radius at point i; its mesh
-//     (Renderer._beam_mesh) a ring a point, VERTEX.x the point, VERTEX.y the angle round it from
-//     up (R^4's z, else x, made orthogonal to the line and the space's normal). Unlit, in beam_col;
-//     below the floor hidden.
+//     place in the view of each eye and image worked out by ZoneSections. Hidden by what the floor's
+//     quad shows in front of them (behind.gdshaderinc; arrows_sample.gdshader under foveation).
 // Lit in R^4: the normal of the surface and the sun (look_sun4) as tangent vectors at the point. A
 // cube is lit by the face each pixel is on (its largest box coordinate): a vertex on an edge is on
 // two faces, and a normal of either in it would be spread over the other's triangles (along every
@@ -59,7 +54,7 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
-#if defined(ARROWS) || defined(BEAM) || defined(ZONE)
+#if defined(ARROWS) || defined(ZONE)
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #else
 render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
@@ -99,13 +94,6 @@ uniform sampler2DArray zone_ribbons : filter_nearest, repeat_disable;
 // pixels a knot's two columns are pulled past each other by, each way: beyond the rasterizer's
 // rounding of a vertex (a 256th of a pixel)
 const float ZONE_KNOT_PX = 1.0 / 64.0;
-#endif
-#ifdef BEAM
-#define BEAM_POINTS 48           // Renderer.BEAM_POINTS
-uniform vec4 beam_p[BEAM_POINTS];
-uniform float beam_r[BEAM_POINTS];
-uniform int beam_n = 0;
-uniform vec3 beam_col : source_color = vec3(1.0);
 #endif
 #ifdef ARROWS
 uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
@@ -154,6 +142,8 @@ varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #ifdef ARROWS
 varying vec3 v_inner;   // how far inside the coloured part (CUSTOM0), and inside its line's (UV2)
 varying vec2 v_line;
+varying float v_way;    // the light's way to the eye
+#include "res://shaders/behind.gdshaderinc"
 #endif
 
 #ifdef ZONE
@@ -281,23 +271,6 @@ void vertex() {
 #elif defined(ARROWS)
 	P = vec4(0.0);
 	nrm = vec4(0.0);
-#elif defined(BEAM)
-	int last = max(beam_n - 1, 0);
-	int i = clamp(int(VERTEX.x + 0.5), 0, last);
-	vec4 C = beam_p[i];
-	vec4 N = geo_normal(C);
-	vec4 T = beam_p[min(i + 1, last)] - beam_p[max(i - 1, 0)];
-	T = normalize(T - dot(T, N) * N);
-	vec4 up = vec4(0.0, 0.0, 1.0, 0.0);
-	vec4 e1 = up - dot(up, N) * N - dot(up, T) * T;
-	if (dot(e1, e1) < 1e-4) {
-		up = vec4(1.0, 0.0, 0.0, 0.0);
-		e1 = up - dot(up, N) * N - dot(up, T) * T;
-	}
-	e1 = normalize(e1);
-	vec4 e2 = geo_cross4(T, e1, N);
-	P = geo_onto(C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2), N);
-	nrm = vec4(0.0);
 #else
 	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);
 	float h = g_prof.z - g_prof.y * geo_sin(g_prof2.w) + g_prof.y;
@@ -346,15 +319,8 @@ void vertex() {
 	float fell = lv.w;
 	arrive = vec4(0.0);
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
-#else
-	// image INSTANCE_ID of each vertex, by its own plane (a triangle across the axis
-	// through the eye and the centre would join two images: a long thin line or tube there does)
-	float c = dot(en, pn);
-	float sd = length(cross(en, pn));
-	vec3 t = sd > 1e-9 ? (pn - c * en) / sd : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-	float len, fell;
-	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), INSTANCE_ID, len, arrive, fell);
-	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez)), 1.0);
+	v_way = length(lv.xyz - EYE_OFFSET);
+	BEHIND_VERTEX(el, en, ex, ey, ez)
 #endif
 #endif
 #endif
@@ -363,9 +329,6 @@ void vertex() {
 	v_col = texelFetch(line_data, ivec2(3 * place, chunk), 0).rgb;
 	v_inner = texelFetch(line_data, ivec2(3 * place + 1, chunk), 0).xyz;
 	v_line = texelFetch(line_data, ivec2(3 * place + 2, chunk), 0).xy;
-#elif defined(BEAM)
-	vec4 Np = N;
-	v_col = beam_col;
 #else
 #ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
@@ -422,7 +385,7 @@ void vertex() {
 }
 
 void fragment() {
-#if defined(TOY) || defined(BEAM)
+#ifdef TOY
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
@@ -433,10 +396,9 @@ void fragment() {
 	if (dot(m, m) < g_prof2.x * g_prof2.x) discard;
 #endif
 #ifdef ARROWS
+	if (BEHIND(v_way)) discard;
 	bool inside = min(v_inner.x, min(v_inner.y, v_inner.z)) >= 0.0 || min(v_line.x, v_line.y) >= 0.0;
 	ALBEDO = inside ? v_col : arrow_rim;
-#elif defined(BEAM)
-	ALBEDO = v_col;
 #else
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate

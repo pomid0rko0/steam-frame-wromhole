@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tools/frame.sh gives the headset back as it took it: however a run ends, SteamVR has the
-# owner's settings again and no speed check is left asked for. Both ends run here for real, over a
+# owner's settings again and no speed check is left asked for. And while the game times or the headset
+# is in use, it leaves the game there. Both ends run here for real, over a
 # made-up connection, with a stand-in for SteamVR (fake_steamvr.sh), Steam and the game. No Godot and
 # no headset. Installing and starting a build that has not passed stereo: test_export.sh.
 set -euo pipefail
@@ -176,6 +177,16 @@ put() {
 	echo game > "$DEVICE/.wormhole-put.test.arm64"
 	HOME=$DEVICE bash tools/frame.sh --here put .wormhole-put.test.arm64 "$sha" 1234567 steam_frame "$sha" local > out 2>&1
 }
+refused() {   # why. The game goes on as it was, a started one begins its log anew.
+	local command
+	echo "the same game" >> "$LOG"
+	for command in put "frame run"; do
+		if $command; then fail "$command replaced the game"; fi
+		grep -qF "$1" out || fail "$command failed for another reason"
+	done
+	game > /dev/null && grep -qx "the same game" "$LOG" || fail "the game was stopped"
+	kept_awake
+}
 
 # Each case in a shell of its own, so one that fails leaves the others to be judged.
 failed=0
@@ -211,6 +222,26 @@ failed=0
 	if wait $!; then fail "took a stopped speed check for a whole one"; fi
 	given_back
 ) || failed=1
+(
+	begin "put and run in the middle of a speed check" true 60.000000
+	tools/frame.sh run --bench > bench.out 2>&1 &
+	until_true grep -qsx "bench: start" "$LOG" || fail "did not start"
+	refused "a speed check runs in the app now"
+	frame stop || fail "stop failed"
+	if wait $!; then fail "took a stopped speed check for a whole one"; fi
+	given_back
+) || failed=1
+for said in "The wear sensor reports the headset worn, or has not answered yet." "The headset has moved in the last 10 seconds."; do
+	(
+		begin "put and run while the game says: $said" true 60.000000
+		frame run || fail "did not start"
+		printf 'headset: %s\n' free "$said" >> "$LOG"
+		refused "the headset may be in use ($said)"
+		echo "headset: free" >> "$LOG"
+		put || fail "put failed with the headset free again"
+		given_back
+	) || failed=1
+done
 (
 	begin "put with nothing started" true 60.000000
 	file=$(stat -c %i "$config/steamvr.vrsettings")
