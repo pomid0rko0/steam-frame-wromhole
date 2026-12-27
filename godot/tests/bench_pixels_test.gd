@@ -1,9 +1,9 @@
 extends SceneTree
 ## tools/frame.sh run --bench --pixels, on a simulated headset: the watch proves itself, the flight goes
 ## through the throat with bodies coming into the curved zone and leaving it, every picture of both eyes is
-## watched, and no pixel of them is one the scene can't have. Every node of the zone's bodies is on its body,
-## also where an eye's line to the throat's centre passes by a cube's corner or edge (issue #77: such a node
-## threw a sharp shape across the view).
+## watched, and no pixel of them is one the scene can't have. Every vertex of the zone's bodies is drawn where
+## its body is seen, also where an eye's line to the throat's centre passes by a cube's corner or edge (issue #77:
+## such a vertex threw a sharp shape across the view).
 ##   godot --path . --resolution 160x90 -s res://tests/bench_pixels_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -48,6 +48,7 @@ func _process(_delta: float) -> bool:
 	elif frames > 4:
 		U.check("the watch is to be trusted", flight.failed == "", flight.failed)
 		U.check("both ways", flight.flights.size() == 2)
+		_little()
 		for f in flight.flights:
 			var way: String = BenchPixels.WAYS[f.way]
 			for part in [BenchPixels.NAN_PATCH, BenchPixels.UNDRAWN]:
@@ -57,8 +58,9 @@ func _process(_delta: float) -> bool:
 					there = there and _has(img, Color.BLACK if part == BenchPixels.NAN_PATCH else PixelWatch.NOTHING)
 				U.check(way + ": the bad picture is kept: " + BenchPixels.PROOF[part], there, str(pair))
 			U.check(way + ": every picture watched", f.drawn >= PICTURES and f.watched >= f.drawn - 2, "%d of %d" % [f.watched, f.drawn])
-			U.check(way + ": every picture's nodes checked", f.checked >= f.drawn - 2 and f.bodies > 10 * f.drawn, "%d of %d, %d bodies by eye" % [f.checked, f.drawn, f.bodies])
-			U.check(way + ": every node on its body", f.nodes_off == 0 and f.farthest > 0.8, "off in %d pictures, the farthest %.3f of the reach" % [f.nodes_off, f.farthest])
+			U.check(way + ": every picture's vertices checked", f.checked >= f.drawn - 2 and f.bodies > 10 * f.drawn, "%d of %d, %d bodies by eye, %d vertices" % [f.checked, f.drawn, f.bodies, f.vertices])
+			U.check(way + ": every vertex where its body is seen", f.off_frames == 0, "off in %d pictures, the farthest node %.4f of the size off the surface" % [f.off_frames, f.farthest])
+			U.check(way + ": every vertex judged", f.doubts == 0, str(f.doubts))
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
 		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
@@ -71,6 +73,21 @@ func _process(_delta: float) -> bool:
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+## A flight that drew nothing, or no bodies, is not clean, nor one whose pictures were not judged.
+func _little() -> void:
+	var said := []
+	for missing in ["", "drawn", "watched", "checked", "bodies"]:
+		var f := BenchPixels.Flight.new()
+		f.drawn = PICTURES
+		f.watched = PICTURES
+		f.checked = PICTURES
+		f.bodies = 10 * PICTURES
+		if missing != "":
+			f.set(missing, 0)
+		said.append(flight.lacks(f))
+	U.check("a flight of nothing is no clean one", said[0] == "" and said.slice(1).all(func(why: String) -> bool: return why != ""), str(said))
 
 
 static func _has(img: Image, c: Color) -> bool:

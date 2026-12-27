@@ -4,6 +4,8 @@ extends CompositorEffect
 ## nothing was drawn on. A colour that is not a number comes out of a unorm target black, and an
 ## undrawn pixel keeps the clear colour, black in the game: here it is NOTHING, so the two are told
 ## apart. The scene's own darkest colours (a cube's edge in the shade, the arrows' outline) are far over BLACK.
+## Also those the zone bodies' shader drops, its numbers for them being no colour: in the game what is behind
+## shows there, here they are DROPPED (body.gdshaderinc, zone_mark).
 ##
 ## Two ways, for the driver draws them apart (scene/eyes.gd):
 ##   WHOLE: the tone-mapped picture, read from a small viewport drawn after the headset's in the same frame.
@@ -21,10 +23,11 @@ extends CompositorEffect
 
 enum { WHOLE, SPLIT }
 const NOTHING := Color(1.0, 0.0, 1.0)
+const DROPPED := Color(0.0, 1.0, 0.0)
 const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
-enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
+enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
 #version 450
 #define %s
@@ -35,7 +38,7 @@ layout(local_size_x = 1) in;
 layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 layout(set = 0, binding = 0) uniform sampler2DArray eyes;
-layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], x0[2], y0[2], x1[2], y1[2]; } c;
+layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], dropped[2], x0[2], y0[2], x1[2], y1[2]; } c;
 layout(set = 0, binding = 2, std430) buffer Kept { uint id, w, h, pad; uint rgba[]; } k;
 #ifdef GATE
 layout(set = 0, binding = 3, std430) buffer Args { uint x, y, z, held; } a;
@@ -71,6 +74,8 @@ void main() {
 		atomicMax(c.y1[at.z], uint(at.y));
 	} else if (v.r > 0.99 && v.g < 0.01 && v.b > 0.99) {
 		atomicAdd(c.undrawn[at.z], 1u);
+	} else if (v.r < 0.01 && v.g > 0.99 && v.b < 0.01) {
+		atomicAdd(c.dropped[at.z], 1u);
 	}
 #elif defined(GATE)
 	c.id = p.id;

@@ -2,7 +2,8 @@ class_name BenchPixels
 extends RefCounted
 ## tools/frame.sh run --bench --pixels[=minutes]: a flight at the throat and through it with nobody in the
 ## headset, every picture of both eyes watched for pixels nothing in the scene can have (PixelWatch), and
-## every node of the zone's bodies for lying on its body (NodeWatch).
+## every vertex of the zone's bodies for being drawn where the light from it comes in (VertexWatch). The shapes of
+## issue #77 have their body's own colour, so it is the second that finds them; the first finds what is black.
 ## The flashes of issue #77 lasted a frame and how often they come depends on the GPU, so no still picture
 ## and no other machine can show that they are gone.
 ##
@@ -16,11 +17,12 @@ extends RefCounted
 ##
 ## A picture depends on its number alone (_scene), not on the clock, so a bad one can be drawn again: number k
 ## is the flight at k * DT whatever the rate it was drawn at. The flight is flown twice, watched each way
-## PixelWatch has, half of the minutes each.
+## PixelWatch has, half of the minutes each and a whole round at least.
 ##
 ## Before each the watch learns the area the lenses never show, which is black on purpose, and has to
-## prove itself on this GPU: see a patch whose colour is not a number, then a picture without its floor, then
-## nodes off their bodies, the bodies taken for smaller than they are (PROOF). Log lines: "pixels: ...", a bad picture as PNG in base64.
+## prove itself on this GPU (PROOF): see a patch whose colour is not a number, a picture without its floor,
+## bodies of no colour, and vertices thrown aside by spoiled nodes and by spoiled ways to good ones.
+## Log lines: "pixels: ...", a bad picture as PNG in base64.
 
 const WAYS := ["one pass", "split pass"]    # by PixelWatch.WHOLE, SPLIT
 const DT := 1.0 / 72.0          # s of the flight a picture
@@ -30,9 +32,10 @@ const APART := 40.0             # s of a round flown, before the pictures by the
 const AXIS_CUBES := 14
 # by turns: the cylinder's length (m), foveation's level (-1: the menu's default), the gravity view
 const ROUNDS := [[8.0, -1, 0], [8.0, -1, 0], [80.0, -1, 0], [8.0, 0, 0], [0.0, -1, 0], [8.0, -1, 0], [80.0, 0, 0], [8.0, -1, 2]]
-const PROOF := ["clean", "hidden area", "not a number", "undrawn", "nodes off"]
-enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, NODES }
-const SMALLER := 0.5            # the bodies' share in NODES
+const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "nodes spoiled", "ways spoiled"]
+enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS }
+const SPOIL := {NODES: ["_tex", 7, "0.5", "0.5"], PATHS: ["_path", 11, "0.5", "0.5"]}   # ZoneSpoil's
+const BODIES_LEAST := 2         # drawn a picture, both eyes together, on average: fewer is no flight at the throat
 const HIDDEN_MOST := 0.35       # of an eye's picture: more is not the lenses' corners
 const PROOF_FRAMES := 24
 const SETTLE := 12              # frames of each not judged: pipelines being made, reads of the one before
@@ -49,7 +52,8 @@ var bodies := {"balls": [], "cubes": []}    # what Bench.extras draws
 var minutes := MINUTES
 var stride := 1                 # the flight's pictures drawn: every one, or every stride-th (tests)
 var watch := PixelWatch.new()
-var nodes := NodeWatch.new()
+var vertices := VertexWatch.new()
+var spoil := ZoneSpoil.new()
 var done := false
 var failed := ""                # why the watch can't be trusted, "" if it can
 var flights: Array[Flight] = [] # what each way saw
@@ -68,7 +72,7 @@ var _notes := {}                # what was drawn in the last pictures, by number
 
 class Flight:
 	var way: int
-	var seen := []                  # [black left, right, undrawn left, right] of PROOF's parts, the most in a picture
+	var seen := []                  # [black left, right, undrawn left, right, dropped left, right] of PROOF's parts, the most in a picture
 	var proof_pictures := {}        # PROOF's part -> [left, right]
 	var started := 0
 	var seconds := 0.0
@@ -78,11 +82,16 @@ class Flight:
 	var undrawn_frames := 0
 	var black_px := 0
 	var undrawn_px := 0
-	var checked := 0                # pictures whose bodies' nodes were
+	var dropped_frames := 0         # with pixels dropped for their numbers: not black, a hole in the body
+	var dropped_px := 0
+	var dropped_most := 0           # in a picture
+	var checked := 0                # pictures whose bodies' every vertex drawn was
 	var bodies := 0                 # of them, by eye
-	var nodes_off := 0              # pictures with a node not a number or off its body
-	var farthest := 0.0             # a node from its body's centre, of what the body reaches
-	var proof_off := 0              # nodes counted off in NODES
+	var vertices := 0
+	var off_frames := 0             # pictures with a vertex off (VertexWatch.Seen)
+	var doubts := 0                 # vertices not judged
+	var farthest := 0.0             # a node from its body's surface, of its size
+	var proof_off := {}             # PROOF's part -> vertices off, the most in a picture
 
 
 func begin(b: Bench) -> void:
@@ -93,8 +102,10 @@ func begin(b: Bench) -> void:
 	main.menu.visible = false       # its panel is dark, and it follows the head
 	watch.report = _report
 	watch.picture = _picture
-	nodes.report = _nodes
-	nodes.watch(main.camera, main.renderer.zone_sections)
+	vertices.report = _vertices
+	vertices.watch(main.camera, main.renderer.zone_sections)
+	spoil.watch(main.camera, main.renderer.zone_sections)   # before it
+	_mark(true)
 	_patch = MeshInstance3D.new()
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.04, 0.04)
@@ -114,7 +125,7 @@ func _begin(way: int) -> void:
 	_flight = Flight.new()
 	_flight.way = way
 	for i in PROOF.size():
-		_flight.seen.append([0, 0, 0, 0])
+		_flight.seen.append([0, 0, 0, 0, 0, 0])
 	flights.append(_flight)
 	_proof = 0
 	_frame = 0
@@ -139,26 +150,50 @@ func advance() -> bool:
 		_waiting -= 1
 		if _waiting == 0:
 			_land()
-	elif Time.get_ticks_msec() - _flight.started >= minutes * 60000.0 / WAYS.size():
+	elif _flight.drawn * stride >= roundi(ROUND / DT) and Time.get_ticks_msec() - _flight.started >= minutes * 60000.0 / WAYS.size():
 		_waiting = SETTLE           # the last pictures' counts are on their way
 		_flight.seconds = (Time.get_ticks_msec() - _flight.started) / 1000.0
 		watch.id = -1 - PROOF.size()
-		nodes.id = watch.id
+		vertices.id = watch.id
 	else:
-		_fly(_flight.drawn * stride)
+		show(_flight.drawn * stride)
 		_flight.drawn += 1
 	return done
+
+
+## Also in the middle of a flight: the menu's row stops it (Bench.stop).
+func stop() -> void:
+	watch.stop()
+	vertices.stop()
+	spoil.stop()
+	_mark(false)
+	bodies = {"balls": [], "cubes": []}
+	_patch.queue_free()
+	var main := _bench.main
+	main.renderer.floor_quad.visible = true
+	if main.vis_mask:
+		main.vis_mask.visible = true
+	main.menu.visible = true
+	done = true
+
+
+func _mark(on: bool) -> void:
+	for m in _bench.main.renderer.zone_mats:
+		m.set_shader_parameter("zone_mark", on)
 
 
 ## PROOF's parts are numbered down from -1, the flight's pictures up from 0: counts come frames later.
 func _prove() -> void:
 	watch.id = -1 - _proof
-	nodes.id = watch.id
-	nodes.share = SMALLER if _proof == NODES else 1.0
+	vertices.id = watch.id
+	spoil.kind = SPOIL.get(_proof, [])
 	bodies = {"balls": [], "cubes": []}
 	_bench.main.place_on_axis(6.2)
-	if _proof == NODES:
-		_by_the_axis(_bench.main, 0)
+	if _proof >= DROPPED:
+		_by_the_axis(_bench.main, _frame)
+	if _proof == DROPPED:
+		for c: Array in bodies.cubes:
+			c[3] = Vector4(-1.0, -1.0, -1.0, c[3].w)
 	_draw()
 	_frame += 1
 	_patch.visible = _proof == NAN_PATCH
@@ -172,11 +207,11 @@ func _prove() -> void:
 	_proof += 1
 	if _proof < PROOF.size():
 		return
-	nodes.share = 1.0
+	spoil.kind = []
 	var seen := _flight.seen
-	print("pixels: %s, proof, most in a picture [black left, right, undrawn left, right]: " % WAYS[_flight.way],
+	print("pixels: %s, proof, most in a picture [black left, right, undrawn left, right, dropped left, right]: " % WAYS[_flight.way],
 			", ".join(range(NODES).map(func(i: int) -> String: return "%s %s" % [PROOF[i], seen[i]])),
-			"; nodes off, the bodies taken for smaller: %d" % _flight.proof_off)
+			"; vertices off: ", ", ".join(SPOIL.keys().map(func(i: int) -> String: return "%s %d" % [PROOF[i], _flight.proof_off.get(i, 0)])))
 	if seen[CLEAN].max() > 0:
 		failed = "the scene itself has such pixels"
 	elif seen[HIDDEN].max() > HIDDEN_MOST * _bench.main.xr_view.size.x * _bench.main.xr_view.size.y:
@@ -185,76 +220,93 @@ func _prove() -> void:
 		failed = "a colour that is not a number is not black here"
 	elif mini(seen[UNDRAWN][2], seen[UNDRAWN][3]) == 0:
 		failed = "an undrawn picture went unseen"
-	elif _flight.proof_off == 0:
-		failed = "nodes off their bodies went unseen"
+	elif mini(seen[DROPPED][4], seen[DROPPED][5]) == 0:
+		failed = "dropped pixels went unseen"
+	for part: int in SPOIL:
+		if failed == "" and _flight.proof_off.get(part, 0) == 0:
+			failed = "vertices thrown aside went unseen (%s)" % PROOF[part]
 	if failed != "":
 		_land()
 		return
 	_flight.started = Time.get_ticks_msec()
 
 
+## Why a flight says nothing, however clean, "" if it does: too little was drawn or judged.
+func lacks(f: Flight) -> String:
+	if f.drawn * stride < roundi(ROUND / DT):
+		return "only %d pictures, not a round" % f.drawn
+	if f.watched < f.drawn - 2:
+		return "only %d of %d pictures were watched" % [f.watched, f.drawn]
+	if f.checked < f.drawn - 2:
+		return "the vertices of only %d of %d pictures were checked" % [f.checked, f.drawn]
+	if f.bodies < BODIES_LEAST * f.drawn:
+		return "only %d bodies in %d pictures" % [f.bodies, f.drawn]
+	return ""
+
+
 func _land() -> void:
 	var f := _flight
-	if failed == "" and f.watched < f.drawn - 2:
-		failed = "only %d of %d pictures were watched" % [f.watched, f.drawn]
-	if failed == "" and f.checked < f.drawn - 2:
-		failed = "the nodes of only %d of %d pictures were checked" % [f.checked, f.drawn]
+	if failed == "":
+		failed = lacks(f)
 	print("pixels: %s, %.1f s, %d pictures of both eyes, %d watched; black in %d (%d pixels), undrawn in %d (%d pixels)"
 			% [WAYS[f.way], f.seconds, f.drawn, f.watched, f.black_frames, f.black_px, f.undrawn_frames, f.undrawn_px])
-	print("pixels: %s, the zone's bodies: %d by eye in %d pictures, nodes off them in %d, the farthest at %.3f of the reach"
-			% [WAYS[f.way], f.bodies, f.checked, f.nodes_off, f.farthest])
-	watch.stop()
+	print("pixels: %s, the zone's bodies: %d by eye in %d pictures, %d vertices drawn, some off in %d pictures; %d not judged; the farthest node %.4f of the size off the surface"
+			% [WAYS[f.way], f.bodies, f.checked, f.vertices, f.off_frames, f.doubts, f.farthest])
+	print("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most"
+			% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most])
 	if failed == "" and f.way + 1 < WAYS.size():
+		watch.stop()
 		_begin(f.way + 1)
 		return
-	done = true
-	nodes.stop()
-	bodies = {"balls": [], "cubes": []}
-	_patch.queue_free()
-	var main := _bench.main
-	main.menu.visible = true
+	stop()
 	var bad := 0
 	for x in flights:
-		bad += x.black_frames + x.undrawn_frames + x.nodes_off
+		bad += x.black_frames + x.undrawn_frames + x.off_frames
 	print("pixels: ", ("FAILED, " + failed) if failed != "" else ("clean" if bad == 0 else "BAD, in %d pictures" % bad))
 
 
-func _nodes(number: int, seen: int, no_number: int, off: int, farthest: float) -> void:
+func _vertices(seen: VertexWatch.Seen) -> void:
 	if done:
 		return
-	if number < 0:
-		if number == -1 - NODES and _frame > SETTLE:
-			_flight.proof_off = maxi(_flight.proof_off, off)
+	if seen.id < 0:
+		if -1 - seen.id == _proof and _frame > SETTLE:
+			_flight.proof_off[_proof] = maxi(_flight.proof_off.get(_proof, 0), seen.off)
 		return
-	if seen < 0:
+	if not seen.whole:
 		return
 	_flight.checked += 1
-	_flight.bodies += seen
-	_flight.farthest = maxf(_flight.farthest, farthest)
-	if no_number + off == 0:
+	_flight.bodies += seen.bodies
+	_flight.vertices += seen.vertices
+	_flight.doubts += seen.doubt
+	_flight.farthest = maxf(_flight.farthest, seen.farthest)
+	if not seen.bad():
 		return
-	_flight.nodes_off += 1
+	_flight.off_frames += 1
 	if _lines < LINES:
 		_lines += 1
-		print("pixels: bad nodes %s %d, %d not numbers, %d off their bodies, the farthest at %.2f of the reach" % [
-				WAYS[_flight.way], number, no_number, off, farthest])
+		print("pixels: bad vertices %s %d, of %d: %d not numbers, %d off, the farthest node %.3f of the size off the surface; one of them %s" % [
+				WAYS[_flight.way], seen.id, seen.vertices, seen.no_number, seen.off, seen.farthest, seen.first])
 
 
 func _report(n: PackedInt32Array) -> void:
 	if done:
 		return
 	var bad := [n[PixelWatch.BLACK_L], n[PixelWatch.BLACK_R], n[PixelWatch.UNDRAWN_L], n[PixelWatch.UNDRAWN_R]]
+	var dropped := [n[PixelWatch.DROPPED_L], n[PixelWatch.DROPPED_R]]
 	var number := n[PixelWatch.ID]
 	if number < 0:
 		if -1 - number == _proof and _frame > SETTLE:
-			for i in 4:
-				_flight.seen[_proof][i] = maxi(_flight.seen[_proof][i], bad[i])
+			for i in 6:
+				_flight.seen[_proof][i] = maxi(_flight.seen[_proof][i], (bad + dropped)[i])
 		return
 	var note: String = _notes.get(number, "")
 	_notes.erase(number)
 	if n[PixelWatch.SEEN] <= 0:
 		return
 	_flight.watched += 1
+	_flight.dropped_px += dropped[0] + dropped[1]
+	_flight.dropped_frames += int(dropped.max() > 0)
+	_flight.dropped_most = maxi(_flight.dropped_most, dropped[0] + dropped[1])
 	if bad.max() == 0:
 		return
 	_flight.black_px += bad[0] + bad[1]
@@ -292,7 +344,8 @@ func _draw() -> void:
 	main.renderer.set_head(hp[0], hp[1], hf, head.origin)
 
 
-func _fly(k: int) -> void:
+## Picture k of the flight.
+func show(k: int) -> void:
 	var main := _bench.main
 	var t := k * DT
 	var c := int(t / ROUND)
@@ -302,12 +355,13 @@ func _fly(k: int) -> void:
 		main.set_length(way[0])
 		main.set_gravity_view(way[2])
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION if way[1] < 0 else way[1])
-		print("pixels: round %d, %s, foveation %d, gravity view %d; %d pictures, %d watched, %d black, %d undrawn" % [
-				c, main.length_text(), main.foveation.level, way[2], _flight.drawn, _flight.watched, _flight.black_frames, _flight.undrawn_frames])
+		if _flight:
+			print("pixels: round %d, %s, foveation %d, gravity view %d; %d pictures, %d watched, %d black, %d undrawn" % [
+					c, main.length_text(), main.foveation.level, way[2], _flight.drawn, _flight.watched, _flight.black_frames, _flight.undrawn_frames])
 	_scene(main, t)
 	_draw()
 	watch.id = k
-	nodes.id = k
+	vertices.id = k
 	_notes[k] = "round %d, %.2f s, l %.2f m, %.2f m off the axis, in the zone %s" % [c, t, main._head_pose[0],
 			main.space.r(main._head_pose[0]) * (main._head_pose[1] as Vector3).angle_to(Vector3.RIGHT), main.renderer.zone_count]
 
