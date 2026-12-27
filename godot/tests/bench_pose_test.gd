@@ -1,7 +1,7 @@
 extends SceneTree
 ## The speed check times the same picture whichever way the headset lies: both eyes' pictures of its
 ## places and of a tilted view of its tour, the line below included, from a level headset and from ones
-## turned, tilted, lower and looking aside. The picture's cost depends on where the view points: 12 degrees
+## turned, tilted, lower and looking aside, and from one that moves in every frame, as on a head. The picture's cost depends on where the view points: 12 degrees
 ## moved the headset's numbers by 5% (#303).
 ##   godot --path . --fixed-fps 60 -s res://tests/bench_pose_test.gd [-- shots_prefix]
 
@@ -86,6 +86,28 @@ func _run() -> void:
 				else:
 					var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
 					U.check("%s, foveation %d, head %d: the same picture" % [poses[i][0], level, k], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+			# The pose is put once, as for a segment of the comparison.
+			for s in range(1, 5):
+				await RenderingServer.frame_post_draw       # the headset's pose is the next frame's
+				hmd.head = Transform3D(Basis.from_euler(Vector3(0.05, 0.03, -0.02) * s), Vector3(0.02, 1.6 - 0.01 * s, 0.03 * s))
+			await RenderingServer.frame_post_draw
+			var now := _eyes()
+			var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
+			U.check("%s, foveation %d, a head that moves: the same picture" % [poses[i][0], level], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+	# Opened, the menu is for a wearer who looks: the world stays in the room, and the head turns in it.
+	poses[0][1].call()
+	main.menu.set_open(true)
+	await process_frame
+	await process_frame
+	var room: Array = main.viewer.frame.duplicate()
+	hmd.head = Transform3D(Basis.from_euler(Vector3(0.0, 0.5, 0.0)), Vector3(0.0, 1.6, 0.0))
+	await process_frame
+	await process_frame
+	U.check("with the menu open the world does not turn with the head", main.viewer.frame == room)
+	main.menu.set_open(false)
+	await process_frame
+	await process_frame
+	U.check("closed, the pose is back", main.viewer.frame != room)
 	b.running = false
 	main.hold = false
 	U.finish(self, hmd)

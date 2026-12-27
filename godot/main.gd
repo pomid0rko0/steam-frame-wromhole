@@ -71,6 +71,7 @@ var await_pose := false         # XR: place the viewer once head tracking delive
 # Bench owns the pose and test scene. Keep sampling the headset, but ignore player motion,
 # resets and gravity view changes, and suspend toy physics and tracked hands (advance).
 var hold := false
+var held_head := []             # the head's pose meanwhile, whatever the headset does (place_head)
 var desktop_yaw := 0.0
 var desktop_pitch := 0.0
 var smooth_turn := true         # false: snaps of SNAP_ANGLE
@@ -339,7 +340,11 @@ func advance(delta: float, input: Controls) -> void:
 		hands.forget_motion()
 	var step := hz - prev_head
 	prev_head = hz
-	if not hold and _locomotion(step, dt, head.origin.y):
+	if hold:
+		# with the menu open the wearer's eyes are too: the world stays put in the room then
+		if not held_head.is_empty() and not menu_active:
+			_keep_head()
+	elif _locomotion(step, dt, head.origin.y):
 		moved = true
 	if moved:
 		# the controls or a recentre moved the world against the room; physical walking does not
@@ -442,6 +447,7 @@ func draw_toys() -> void:
 func place(pos: Vector3, forward: Vector3, side := 1.0) -> void:
 	var f := Vector3(forward.x, forward.y, 0.0).normalized()
 	viewer.stand_at(side, Vector2(pos.x, pos.y), Vector3(0.0, 0.0, 1.0).cross(-f), -f)
+	held_head = []
 	_face_head()
 	hands.forget_motion()
 
@@ -457,23 +463,32 @@ const ON_AXIS: Array[Vector4] = [Vector4(0.0, 0.0, 1.0, 0.0), Vector4(0.0, 0.0, 
 func place_on_axis(l: float, yaw := 0.0) -> void:
 	viewer.fly_at(l, Vector3.RIGHT, ON_AXIS, camera.transform.origin.y)
 	viewer.turn(deg_to_rad(yaw))
+	held_head = []
 	_face_head()
 	hands.forget_motion()
 
 
 ## The whole pose of the head: at (l, n), yaw degrees right, pitch up and roll (right side up) of
 ## looking along the axes there [right, up, back]. The room takes the headset's own turn and height
-## out. For the speed check: a headset at rest lies differently every time, and the picture's cost
-## changes with the direction of the view. The room is left tilted, so nothing may fall (hold).
+## out, during hold in every frame. For the speed check: a headset at rest lies differently every
+## time, one on a head sways, and the picture's cost changes with the direction of the view. The room
+## is left tilted, so nothing may fall (hold).
 func place_head(l: float, n: Vector3, axes: Array, yaw := 0.0, pitch := 0.0, roll := 0.0) -> void:
 	var look := Basis(Vector3.UP, -deg_to_rad(yaw)) * Basis(Vector3.RIGHT, deg_to_rad(pitch)) * Basis(Vector3.BACK, deg_to_rad(roll))
+	held_head = [l, n, _turned(axes, look)]
+	_keep_head()
+	hands.forget_motion()
+
+
+func _keep_head() -> void:
 	var head := camera.transform
-	var room := look * head.basis.inverse()
-	viewer.fly_at(l, n, [WormholeSpace.combine(axes, room.x), WormholeSpace.combine(axes, room.y), WormholeSpace.combine(axes, room.z)],
-			head.origin.y)
+	viewer.fly_at(held_head[0], held_head[1], _turned(held_head[2], head.basis.inverse()), head.origin.y)
 	prev_head = Vector2(head.origin.x, head.origin.z)
 	_update_chart_map()
-	hands.forget_motion()
+
+
+static func _turned(axes: Array, by: Basis) -> Array:
+	return [WormholeSpace.combine(axes, by.x), WormholeSpace.combine(axes, by.y), WormholeSpace.combine(axes, by.z)]
 
 
 ## Where the body is (Viewer.get_state: the feet, the frame there, ...), to come back to (set_pose).
@@ -483,6 +498,7 @@ func get_pose() -> Array:
 
 func set_pose(p: Array) -> void:
 	viewer.set_state(p)
+	held_head = []
 	prev_head = Vector2(camera.position.x, camera.position.z)
 	_update_chart_map()
 	hands.forget_motion()

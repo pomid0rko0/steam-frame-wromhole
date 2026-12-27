@@ -797,9 +797,12 @@ func _tour_step(i: int) -> void:
 		main.set_length(tour[i].length)
 		Journal.line("tour: ", main.length_text())
 	if tour[i].recover:
+		# recover at the start
 		if play:
 			play.step = {}
-		_put(START, 0.0, 0.0)     # recover at the start
+			main.place(main.START_POS, main.START_FORWARD)      # in a level room: things fall in the game
+		else:
+			_put(START, 0.0, 0.0)
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
