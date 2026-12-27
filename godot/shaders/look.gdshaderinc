@@ -140,32 +140,37 @@ float look_grav_floor(float rho) {
 }
 
 #ifdef GRAVITY
-// Gravity's strength (in g) at the space's point (l, n), r = r(l), nz = n.z: the length of the
-// potential's gradient (f' n_z, (f / r) (e_z - n_z n)), f docs/gravity.md's (WormholeSpace.gravity_f):
-// out in a flat universe r + beta / r^2, on the throat's cylinder a rising exponential and its image
-// (g_grav: ln f at its end, its rate), on a fillet from g_gravtab (ln f and its rate in s = int dl / r at
-// its nodes, even in asinh of s to the fillet's outer end: WormholeSpace._build_gravity). On the flat floor it is look_grav_floor.
-float look_grav_at(float l, float r, float nz) {
-	float al = abs(l);
-	vec2 f;
+// ln f and r f' / f of docs/gravity.md's f at |l| = al, r = r(al) (WormholeSpace.gravity_rate): numbers however
+// little of the field is left there. Out in a flat universe f = r + beta / r^2, on the throat's cylinder a rising
+// exponential and its image (g_grav: ln f at its end, its rate), on a fillet from g_gravtab (the two in s = int dl / r at
+// its nodes, even in asinh of s to the fillet's outer end: WormholeSpace._build_gravity).
+vec2 look_field_tube(float al) {
+	float e = exp(-2.0 * g_grav.y * al);
+	return vec2(g_grav.x + g_grav.y * (al - g_prof.z) + log((1.0 + e) / (1.0 + exp(-2.0 * g_grav.y * g_prof.z))),
+			1.414213562 * (1.0 - e) / (1.0 + e));
+}
+vec2 look_field(float al, float r) {
 	if (al >= g_prof.w) {
-		f = vec2(r + g_beta / (r * r), 1.0 - 2.0 * g_beta / (r * r * r));
-	} else if (al <= g_prof.z) {
-		float e = exp(-2.0 * g_grav.y * al);
-		f = exp(g_grav.x + g_grav.y * (al - g_prof.z)) / (1.0 + exp(-2.0 * g_grav.y * g_prof.z)) * vec2(1.0 + e, g_grav.y * (1.0 - e));
-	} else {
-		float n = float(textureSize(g_gravtab, 0).x);
-		float m = sqrt((g_prof.x + 2.0 * g_prof.y) / g_prof.x);
-		float half_ = 0.5 * (g_prof2.w + (al - g_prof.z) / g_prof.y);
-		// s at the fillet's end less s at theta and at its start
-		float end = geo_atan2(m, 1.0);
-		vec2 y = 2.0 * g_prof.y / (g_prof.x * m) * (end - vec2(geo_atan2(m * geo_sin(half_), geo_cos(half_)), geo_atan2(m * geo_sin(0.5 * g_prof2.w), geo_cos(0.5 * g_prof2.w))));
-		y = log(max(y, vec2(0.0)) + sqrt(y * y + 1.0));
-		float x = 1.0 - y.x / y.y;
-		vec2 t = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
-		f = exp(t.x) * vec2(1.0, t.y / r);
+		float x = g_beta / (r * r * r);
+		return vec2(log(r * (1.0 + x)), (1.0 - 2.0 * x) / (1.0 + x));
 	}
-	return length(vec2(f.y * nz, f.x / r * sqrt(max(1.0 - nz * nz, 0.0))));
+	if (al <= g_prof.z) return look_field_tube(al);
+	float n = float(textureSize(g_gravtab, 0).x);
+	float m = sqrt((g_prof.x + 2.0 * g_prof.y) / g_prof.x);
+	float half_ = 0.5 * (g_prof2.w + (al - g_prof.z) / g_prof.y);
+	// s at the fillet's end less s at theta and at its start
+	float end = geo_atan2(m, 1.0);
+	vec2 y = 2.0 * g_prof.y / (g_prof.x * m) * (end - vec2(geo_atan2(m * geo_sin(half_), geo_cos(half_)), geo_atan2(m * geo_sin(0.5 * g_prof2.w), geo_cos(0.5 * g_prof2.w))));
+	y = log(max(y, vec2(0.0)) + sqrt(y * y + 1.0));
+	float x = 1.0 - y.x / y.y;
+	return textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
+}
+
+// Gravity's strength (in g) at the space's point (l, n), r = r(l), nz = n.z: the length of the
+// potential's gradient (f' n_z, (f / r) (e_z - n_z n)). On the flat floor it is look_grav_floor.
+float look_grav_at(float l, float r, float nz) {
+	vec2 g = look_field(abs(l), r);
+	return exp(g.x) / r * length(vec2(g.y * nz, sqrt(max(1.0 - nz * nz, 0.0))));
 }
 #endif
 

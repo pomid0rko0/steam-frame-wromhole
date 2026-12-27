@@ -18,11 +18,6 @@
 //   STATIC (scene.gdshader): the scene's objects, vertices in chart coordinates of universe
 //     sheet (A +1, B -1), all in the flat sheets.
 //   BEAM: one instance per image, each vertex by its own plane through the centre.
-//   ARROWS (arrows.gdshader): the gravity view's field lines with their arrows, in chunks (below,
-//     line_view), unlit, in their colour, but for their outline (arrow_rim): the pixels neither
-//     inside the coloured part (three numbers all at least 0) nor inside the line's (two; Renderer.
-//     _line_chunks); an arrow, coloured over its line, a hair nearer the eye in depth; each vertex's
-//     place in the view of each eye and image worked out by FieldLines.
 //   BEAM (beam.gdshader): a hand's pointing beam (Renderer.set_beam), a tube round a line of up to
 //     BEAM_POINTS points of R^4 (beam_p, beam_n of them), beam_r[i] in radius at point i; its mesh
 //     (Renderer._beam_mesh) a ring a point, VERTEX.x the point, VERTEX.y the angle round it from
@@ -38,7 +33,7 @@
 #ifdef DIRECT
 #define GEO_EYE_FLAT
 #endif
-#if defined(ARROWS) || defined(BEAM)
+#ifdef BEAM
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #else
 render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
@@ -58,19 +53,6 @@ uniform float beam_r[BEAM_POINTS];
 uniform int beam_n = 0;
 uniform vec3 beam_col : source_color = vec3(1.0);
 #endif
-#ifdef ARROWS
-uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
-// drawn in chunks (Renderer.line_chunks, line_mesh: VERTEX.x the vertex's place in its chunk), an
-// instance a chunk's image that FieldLines' LINE_LISTS found drawn: (chunk, image) at texel
-// INSTANCE_ID of line_list in row-major order. In line_view, one row per chunk containing
-// LINE_CV vertices for each image and eye: (EYE_OFFSET + len dir, fell). Each vertex's
-// colour and ways inside the coloured parts at (3 its place + 0, 1, 2, chunk) of line_data
-const int LINE_CV = 18;          // Renderer.LINE_CV
-uniform sampler2D line_view : filter_nearest, repeat_disable;
-uniform sampler2D line_data : filter_nearest, repeat_disable;
-uniform sampler2D line_list : filter_nearest, repeat_disable;
-#endif
-
 #ifdef CUBE
 // each face axis's normal (the axis, tangent at the point, unit) against the sun, up and the
 // light's way in (n . sun, n . up, -n . ray): the fragment takes its face's
@@ -93,10 +75,6 @@ varying flat vec3 v_eye;     // the eye (R^4's xyz)
 #ifdef TOY
 varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #endif
-#ifdef ARROWS
-varying vec3 v_inner;   // how far inside the coloured part (CUSTOM0), and inside its line's (UV2)
-varying vec2 v_line;
-#endif
 
 
 void vertex() {
@@ -113,9 +91,6 @@ void vertex() {
 #ifdef BALL
 	nrm = P - C;
 #endif
-#elif defined(ARROWS)
-	P = vec4(0.0);
-	nrm = vec4(0.0);
 #elif defined(BEAM)
 	int last = max(beam_n - 1, 0);
 	int i = clamp(int(VERTEX.x + 0.5), 0, last);
@@ -140,10 +115,7 @@ void vertex() {
 	nrm = vec4(sheet > 0.0 ? NORMAL.x : -NORMAL.x, NORMAL.yz, 0.0);
 #endif
 	vec3 pn;
-#ifdef ARROWS
-	pn = vec3(1.0, 0.0, 0.0);       // its place in the view worked out already (below)
-	float pl = 0.0;
-#elif defined(DIRECT)
+#ifdef DIRECT
 	float pl = sign(P.w) * (g_prof.w + length(P.xyz) - g_prof2.x);
 #else
 	float pl = geo_l_of(P, pn);
@@ -172,16 +144,6 @@ void vertex() {
 		POSITION = vec4(2.0, 0.0, 0.5, 1.0);
 	}
 #else
-#ifdef ARROWS
-	// worked out once a frame for each eye and image (FieldLines' LINES, as below)
-	int cols = textureSize(line_list, 0).x;
-	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
-	int chunk = int(lc.x + 0.5), image = int(lc.y + 0.5), place = int(VERTEX.x + 0.5);
-	vec4 lv = texelFetch(line_view, ivec2((2 * image + int(VIEW_INDEX)) * LINE_CV + place, chunk), 0);
-	float fell = lv.w;
-	arrive = vec4(0.0);
-	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
-#else
 	// image INSTANCE_ID of each vertex, by its own plane (a triangle across the axis
 	// through the eye and the centre would join two images: a long thin line or tube there does)
 	float c = dot(en, pn);
@@ -191,13 +153,7 @@ void vertex() {
 	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), INSTANCE_ID, len, arrive, fell);
 	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez)), 1.0);
 #endif
-#endif
-#ifdef ARROWS
-	vec4 Np = vec4(0.0);
-	v_col = texelFetch(line_data, ivec2(3 * place, chunk), 0).rgb;
-	v_inner = texelFetch(line_data, ivec2(3 * place + 1, chunk), 0).xyz;
-	v_line = texelFetch(line_data, ivec2(3 * place + 2, chunk), 0).xy;
-#elif defined(BEAM)
+#ifdef BEAM
 	vec4 Np = N;
 	v_col = beam_col;
 #else
@@ -256,10 +212,7 @@ void fragment() {
 	vec3 m = v_eye + t * d;
 	if (dot(m, m) < g_prof2.x * g_prof2.x) discard;
 #endif
-#ifdef ARROWS
-	bool inside = min(v_inner.x, min(v_inner.y, v_inner.z)) >= 0.0 || min(v_line.x, v_line.y) >= 0.0;
-	ALBEDO = inside ? v_col : arrow_rim;
-#elif defined(BEAM)
+#ifdef BEAM
 	ALBEDO = v_col;
 #else
 #ifdef CUBE

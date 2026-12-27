@@ -31,15 +31,18 @@ def save(throats, path):
 
 
 def load(path):
-    """For each throat in turn a dictionary: the uniforms by name (float32, as the GPU has them), gravity [(l, f, f')], floor [(m along the floor,
+    """For each throat in turn a dictionary: the uniforms by name and the fillet's gravity
+    and the field lines' numbers (float32, as the GPU has them), gravity [(l, f, f')], floor [(m along the floor,
     g)] in float64."""
     def array(text, dtype):
         return np.frombuffer(base64.b64decode(text), dtype)
 
     throats = json.loads(Path(path).read_text())
     for t in throats:
-        for name in ('g_prof', 'g_prof2', 'g_tabx', 'g_lift', 'g_beta'):
+        for name in ('g_prof', 'g_prof2', 'g_tabx', 'g_lift', 'g_beta', 'g_grav'):
             t[name] = np.array(t[name], 'f4')
+        for name in ('g_gravtab', 'lines'):
+            t[name] = array(t[name], '<f4')
         t['gravity'] = array(t['gravity'], '<f8').reshape(-1, 3)
         t['floor'] = array(t['floor'], '<f8').reshape(-1, 2)
     return throats

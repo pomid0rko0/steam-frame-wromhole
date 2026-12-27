@@ -132,9 +132,6 @@ func _process(delta: float) -> bool:
 			stage = 4
 			wait = 2
 		4:
-			# the field lines built off the main thread, then the picture
-			if main.renderer._lines_task >= 0:
-				return false
 			wait = 12
 			stage = 5
 		5:

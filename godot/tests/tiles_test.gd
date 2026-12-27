@@ -5,7 +5,8 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat from the menu's whole range, places in and round the curved zone, ways to look and
 ## bodies there, from ones as wide as the throat to ones a few pixels across, by their seed. Both eyes' pictures are
-## the ones Foveation.alone draws, where every texel has its own ray to every body and to the floor.
+## the ones Foveation.alone draws, where every texel has its own ray to every body, to the floor and to every image
+## of the field lines.
 
 const U := preload("res://tests/util.gd")
 const CASES := 200
@@ -15,6 +16,11 @@ const SPECK := 0.1                         # a pixel this far off shows somethin
 # Shares of a picture's pixels so, at most. A tile's 64 are 3e-4 of it. Through the pixels' own grid only float32's noise
 # in a line's place is left; where texels are coarse, also the outlines just inside a tile that its first rays miss.
 const SPECKS := [3e-4, 4e-3]
+# And with the field lines: four texels take a line's place from one ray and how that changes round it (FieldLines),
+# which is a straight line next to the photon sphere no longer. In a throat narrower than an arrow is wide the many images of
+# the axis's line each cover a part of every texel, and what they add up to is a noise.
+const SPECKS_LINES := [4e-3, 1.2e-2]
+const SPECKS_NARROW := [4e-3, 7e-2]
 
 var main: Main
 var hmd
@@ -25,7 +31,7 @@ var only := -1                             # this case alone
 var frames := 0
 var shown: Array[Image] = []
 var name := ""
-var worst := [0, 0]                        # pixels that show something else, of a picture without foveation and with it
+var worst := [0, 0, 0, 0]                  # pixels that show something else, of a picture without foveation and with it, then those with field lines
 var drawn := 0                             # cases with a body on some pixel
 
 
@@ -67,7 +73,7 @@ func _arrange() -> void:
 	main.set_shape(_size(), _size() if rng.randf() < 0.8 else 0.0, _size(), rng.randf_range(-3.0, 4.0))
 	main.menu.visible = false
 	main.hold = true
-	main.set_gravity_view(rng.randi_range(0, 1))
+	main.set_gravity_view(rng.randi_range(0, 2))
 	main.foveation.set_level(0 if rng.randf() < 0.2 else 5)
 	var at := _place()
 	var f := WormholeSpace.orthonormalize([_unit4(at[0], at[1]), _unit4(at[0], at[1]), _unit4(at[0], at[1])])
@@ -111,6 +117,12 @@ func _next() -> void:
 		case += 1
 
 
+func _specks() -> Array:
+	if main.renderer.gravity_view < 2:
+		return SPECKS
+	return SPECKS_NARROW if main.space.rho0 < 0.25 * FieldLines.unit(main.space) else SPECKS_LINES
+
+
 func _eyes() -> Array[Image]:
 	var out: Array[Image] = []
 	for i in 2:
@@ -143,18 +155,18 @@ func _process(_delta: float) -> bool:
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
-		if specks > SPECKS[int(main.foveation.level > 0)] * SIZE * SIZE:
+		if specks > _specks()[int(main.foveation.level > 0)] * SIZE * SIZE:
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
-		var coarse := int(main.foveation.level > 0)
+		var coarse := int(main.foveation.level > 0) + 2 * int(main.renderer.gravity_view == 2)
 		worst[coarse] = maxi(worst[coarse], specks)
 	_next()
 	if case < cases:
 		return false
-	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it" % [cases, drawn, worst[0], worst[1]])
+	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, and with field lines %d and %d" % ([cases, drawn] + worst))
 	U.check("there were bodies to see", drawn > cases / 2)
 	U.finish(self, hmd)
 	return true

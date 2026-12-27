@@ -3,6 +3,7 @@ Gravity through the wormhole (docs/gravity.md): the even solution f of (r^2 f')'
 DOP853, a reference for WormholeSpace's solver, and solve_2d, the full Laplace equation on an
 (l, theta) grid without the separation, for ref/test_gravity.py.
 """
+import math
 import numpy as np
 from scipy.integrate import solve_ivp
 
@@ -18,18 +19,24 @@ class Gravity:
             return [y[1] / r ** 2, 2.0 * y[0]]
 
         # p = r^2 f' (the flux) is continuous even across the crease of an h < R profile
-        segs = [(0.0, W.Lc), (W.Lc, W.L)] if W.Lc > 0 else [(0.0, W.L)]
+        # f grows by e each rho0 / sqrt(2) along the cylinder, past what a float64 holds along a long narrow one:
+        # each piece starts at 1, and grown says how much the ones before it have
+        cuts = np.linspace(0.0, W.Lc, 1 + math.ceil(W.Lc / (400.0 * W.rho0))) if W.Lc > 0 else [0.0]
+        segs = [*zip(cuts, cuts[1:]), (cuts[-1], W.L)]
         y = [1.0, 0.0]
         self.sols = []
+        grown = 0.0
         for a, b in segs:
+            grown, y = grown + math.log(y[0]), np.array(y) / y[0]
             s = solve_ivp(rhs, [a, b], y, method='DOP853', rtol=1e-13, atol=1e-15, dense_output=True)
-            self.sols.append((a, b, s))
+            self.sols.append((a, b, s, grown))
             y = s.y[:, -1]
         r = W.Rout
         f, fp = y[0], y[1] / r ** 2
         a = (2.0 * f + r * fp) / (3.0 * r)
         b = r * r * (f - r * fp) / 3.0
         self.scale = 1.0 / a
+        self.sols = [(a, b, s, self.scale * math.exp(max(g - grown, -700.0))) for a, b, s, g in self.sols]
         self.beta = b / a
 
     def f(self, l):
@@ -39,12 +46,12 @@ class Gravity:
         sg = np.where(l < 0, -1.0, 1.0)
         out_f = np.zeros_like(al)
         out_p = np.zeros_like(al)
-        for a, b, s in self.sols:
+        for a, b, s, scale in self.sols:
             m = (al >= a) & (al <= b)
             if np.any(m):
                 y = s.sol(al[m])
-                out_f[m] = y[0] * self.scale
-                out_p[m] = y[1] / self.W.r(al[m]) ** 2 * self.scale
+                out_f[m] = y[0] * scale
+                out_p[m] = y[1] / self.W.r(al[m]) ** 2 * scale
         m = al > self.W.L
         r = al[m] - self.W.L + self.W.Rout
         out_f[m] = r + self.beta / r ** 2

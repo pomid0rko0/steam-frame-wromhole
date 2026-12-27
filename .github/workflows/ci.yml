@@ -254,7 +254,7 @@ jobs:
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 
-  # the shaders' accuracy in two: the bodies in the zone (ref/test_bodies.py) and every image, and all
+  # the shaders' accuracy in two: the bodies in the zone (ref/test_bodies.py), the field lines and every image, and all
   # the others with the gravity's
   ref-bodies:
     name: Точность шейдеров, тела в зоне
@@ -273,6 +273,7 @@ jobs:
         with:
           programs: ref
       - run: python3 ref/test_bodies.py --seed "$GITHUB_RUN_NUMBER"
+      - run: python3 ref/test_lines.py --seed "$GITHUB_RUN_NUMBER"
       - run: python3 ref/test_gpu.py images
 
   ref:

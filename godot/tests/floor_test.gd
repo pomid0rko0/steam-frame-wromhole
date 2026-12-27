@@ -1,6 +1,6 @@
 extends SceneTree
 ## The floor at any height of the throat over it (WormholeSpace's top, viewer.gd, ball_world.gd,
-## toys.gd, Renderer's field lines): no picture, exit status 1 on any failure:
+## toys.gd, FieldLines): no picture, exit status 1 on any failure:
 ##   godot --path . --headless --xr-mode off -s res://tests/floor_test.gd [-- radius,bend,cylinder ...]
 ## On each throat of SHAPES, at each of lifts' heights: over the
 ## curved zone (today's), through the fillets only, through the throat (twice), with the throat's
@@ -41,6 +41,7 @@ extends SceneTree
 ## over the whole floor meridian, also from inside a buried cylinder.
 
 const U := preload("res://tests/util.gd")
+const LineTrace := preload("res://tests/line_trace.gd")
 const THROAT := [3.0, 5.0, 1.0]         # main.gd's
 const LENGTHS := [8.0, 0.0, 80.0]
 # sections 1-8's throats, or the command line's (radius,bend,cylinder ...): the video's with other cylinders
@@ -787,28 +788,25 @@ func _gravity() -> void:
 	var seam := absf(sp.floor_gravity(e + 1e-4) - sp.floor_gravity(maxf(e - 1e-4, 0.0)))
 	U.check(tag + "floor_gravity is the field on the floor", worst < 1e-5 and seam < 1e-3,
 			"within %s g, 0 to 29.5 m from the axis in A and B; across the bend's edge within %s g" % [_e(worst), _e(seam)])
-	# the field lines, as Renderer.line_chunks starts them
-	var unit := Renderer._line_unit(sp)
-	var top := sp.Rout + Renderer.LINE_TOP * unit
-	var k := int((sp.Rout / unit + Renderer.LINE_REACH) / Renderer.LINE_STEP)
+	# the field lines, as FieldLines starts them
+	var unit := FieldLines.unit(sp)
+	var top := sp.Rout + FieldLines.TOP * unit
+	var k := FieldLines.count(sp)
 	var lines := 0
-	var expected := 0
 	var low := INF
 	var end := 0.0
 	var loose := 0
 	var drift := 0.0
 	for side: float in [1.0, -1.0]:
 		for i in range(-k, k + 1):
-			var y := i * Renderer.LINE_STEP * unit
-			var pts := Renderer._field_line(sp, side, y)
+			var y := i * FieldLines.STEP * unit
+			var pts := LineTrace.line(sp, side, y)
 			if pts.size() < 2:
 				continue
 			lines += 1
-			expected += ceili(float(pts.size() - 1) / Renderer.LINE_STEPS)
 			# (r² f')' = 2 f makes r² f' sin² a constant along a field
-			# line. Its signed square root is the line's offset at infinity.
-			var rr := Vector2(y, top).length()
-			var offset := y * sqrt(1.0 - 2.0 * sp.grav_beta / (rr * rr * rr))
+			# line. Its signed square root is the line's offset at infinity, and the shader finds the line by it.
+			var offset := FieldLines.level(sp, y)
 			for q: Array in pts:
 				low = minf(low, sp.height(q[0], Vector3(0.0, sin(q[1]), cos(q[1]))))
 				var label := sp.r(q[0]) * sqrt(absf(sp.gravity_f(q[0])[1])) * sin(q[1])
@@ -820,15 +818,11 @@ func _gravity() -> void:
 					loose += 1
 			else:
 				end = U.worst(end, absf(sp.height(last[0], n)))
-	var chunks := Renderer.line_chunks(sp)
-	var finite := true
-	for x: float in chunks["in"]:
-		finite = finite and is_finite(x)
 	var seeds := 2 * (2 * k + 1) if top + sp.lift > 0.0 else 0
 	U.check(tag + "the field lines end on the floor or in zero field", lines == seeds and low > -1e-5 and end < 1e-4
-			and loose == 0 and finite and chunks.n == expected and drift < 0.002 * unit,
-			"%d lines in %d chunks, ends within %s m of the floor, %d missed zeros, offset drift %s m" %
-			[lines, chunks.n, _e(end), loose, _e(drift)])
+			and loose == 0 and drift < 0.002 * unit,
+			"%d lines, ends within %s m of the floor, %d missed zeros, offset drift %s m" %
+			[lines, _e(end), loose, _e(drift)])
 
 
 ## The throat's top 9 cm over the floor: the floor runs round the throat's cylinder 0.74 m to each

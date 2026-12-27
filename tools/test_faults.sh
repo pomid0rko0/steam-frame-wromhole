@@ -69,7 +69,7 @@ clean "a failed run"
 for shader in foveation field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh --lavapipe walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: field_lines (lines)" out'
+	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: field_lines (line_legs)" out'
 cp "$ROOT"/godot/shaders/{foveation,field_lines}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.

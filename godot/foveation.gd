@@ -43,7 +43,7 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
-var tab_tex := Texture2DRD.new()    # the sweep table, for the materials and FieldLines
+var tab_tex := Texture2DRD.new()    # the sweep table, for the materials
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
@@ -302,7 +302,21 @@ func _build() -> void:
 	_spans = _rd.storage_buffer_create(2 * Renderer.BODY_SLOTS * ZONE_SPANS * 8)
 
 
+## The texture is there to be drawn over, once this effect has run (FieldLines).
+func ready() -> bool:
+	return _tex.is_valid() and _tab.is_valid() and _gravtab.is_valid() and _pipes.has("zone_bodies")
+
+
+func texels() -> Vector2i:
+	return _n
+
+
 func _uniform_set(kind: String) -> RID:
+	return uniform_set(kind, _shaders[kind])
+
+
+## Set 0 of a pass's shader, all of foveation.gdshaderinc's bindings (FieldLines' passes take them too).
+func uniform_set(kind: String, shader: RID) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
@@ -355,7 +369,7 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_spans)
 		us.append(u)
-	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
+	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
 
 

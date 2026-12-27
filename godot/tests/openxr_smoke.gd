@@ -357,7 +357,7 @@ func _gravity(p: Menu) -> void:
 		if v > 0:
 			p.change(1)
 		p.press()
-		seen.append([main.renderer.gravity_view, main.foveation.gravity, main.renderer.arrows_shown,
+		seen.append([main.renderer.gravity_view, main.foveation.gravity, main.renderer.field_lines.enabled,
 				_value(p, "grav") == p.GRAVITY_NAMES[v]])
 	var want := [[1, true, false, true], [2, true, true, true], [0, false, false, true]]
 	U.check("the gravity row: each view, then off", seen == want)
