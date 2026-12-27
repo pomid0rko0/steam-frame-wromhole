@@ -946,6 +946,17 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			bad.append("to %.0f m: slept %s" % [end, slept])
 	U.check("cubes asleep against each other in the cylinder wake when its length parts them", bad.is_empty(), ", ".join(bad))
 
+	# parted, they float at rest until a much shorter one puts them halfway into each other
+	main.set_length(70.0)
+	for i in 2:
+		w.cubes[i].l = (2 * i - 1) * (NEW + 0.02)
+	_frames(w, 120)
+	var idle := not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
+	main.set_length(35.0)
+	_frames(w, 60)
+	var gap := absf(w.cubes[0].l - w.cubes[1].l) - 2.0 * NEW
+	U.check("... and do not fall asleep one inside another", idle and gap > -0.002, "floated at rest %s, now %.4f m between them" % [idle, gap])
+
 	# the random piles near the mouth, the length changed under them again and again
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 325
