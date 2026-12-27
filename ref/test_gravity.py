@@ -3,7 +3,7 @@ solve of Laplace's equation, for several profiles; prints docs/gravity.md's numb
 gravity against it: test_app.py.
 Exit status 1 on any failure."""
 import sys
-import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
+import in_flake  # noqa: F401 (first: into the flake's shell)
 import numpy as np
 from geo import Space as Wormhole, app_profile, app_lift
 from inputs import APP
