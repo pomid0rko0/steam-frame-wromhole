@@ -1029,11 +1029,13 @@ void main() {
 	vec3 t;
 	bool none, kill = false;
 	float side = 0.0;
+	vec3 own;                       // the node's half-surface: its column's, or next to it
 #ifdef BALL
 	int cy = imageSize(out_img).y - 2 - 2 * s;
 	vec3 en = zs_eye(int(id.z)).yzw;
 	vec4 data = imageLoad(out_img, ivec3(2 * col, cy, id.z));
 	t = imageLoad(out_img, ivec3(2 * col + 1, cy, id.z)).xyz;
+	own = t;
 	vec2 pe = zone_ball_vertex(float(row) / rows, data, en, t, zb.body[4 * s], zb.body[4 * s + 3].x);
 	none = false;
 #else
@@ -1043,6 +1045,7 @@ void main() {
 	vec4 ts = imageLoad(plan_img, ivec3(2 * int(col), ci * PLAN_ROWS, z));
 	vec4 ms = imageLoad(plan_img, ivec3(2 * int(col) + 1, ci * PLAN_ROWS, z));
 	t = ts.xyz;
+	own = t;
 	side = ts.w;
 	ivec3 at = zs_section(ci, z, int(ms.w));
 	float f;
@@ -1052,6 +1055,7 @@ void main() {
 	int yc = ci * (int(columns) + 1) + int(col);
 	vec2 pe = zc_between(q, zs_item(yc, z, i), zs_item(yc, z, i + 1), f, face, t, ms.xyz);
 	none = !geo_finite(pe.x + pe.y);
+	if (!none) pe = zc_on_cube(q, pe, t, own);
 #endif
 	// Both grids have the same t at a column, whatever the row. Bound every vertex SIZES
 	// may select, including those not sampled when it chooses the level of detail.
@@ -1073,7 +1077,7 @@ void main() {
 	}
 	if (!valid) return;
 	int y = s * int(pc.grid.w) + int(m);
-	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, t.xy));
-	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(t.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
+	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, own.xy));
+	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(own.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
 }
 #endif

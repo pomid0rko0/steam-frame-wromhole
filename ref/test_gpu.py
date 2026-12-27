@@ -289,7 +289,7 @@ void main() {
 	} else if (mode == 14) {    // a = (column, columns, rows), c = (en, size), C, E1, E2, E3: a cube's column,
 		// each of its nodes (l, alpha, 1 if killed, 1 if not a number), (t, its span), as zone_sections'
 		// cube passes work them out, here all in one invocation; then (the axis it is built round, the
-		// column's side of a knot: zc_side)
+		// column's side of a knot: zc_side), the column's t
 		vec4 C = inp[I + 2];
 		ZCube q = zc_cube(C, inp[I + 3], inp[I + 4], inp[I + 5], geo_normal(C), c.w, c.xyz);
 		vec4 near[12];
@@ -327,12 +327,16 @@ void main() {
 			float f;
 			int j = zc_row(r, int(a.z), ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]), f, kill);
 			vec2 p = zc_between(q, pos[j], pos[j + 1], f, sq.k == 0 ? -1 : sq.face[j], t, m);
-			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, geo_finite(p.x + p.y) ? 0.0 : 1.0);
-			outp[O + 2 * r + 1] = vec4(t, col.z);
+			vec3 own = t;
+			bool none = !geo_finite(p.x + p.y);
+			if (!none) p = zc_on_cube(q, p, t, own);
+			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, none ? 1.0 : 0.0);
+			outp[O + 2 * r + 1] = vec4(own, col.z);
 		}
 		float th_prev = a.x > 0.0 ? zc_column(a.x - 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
 		float th_next = a.x < a.y ? zc_column(a.x + 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
 		outp[O + 2 * int(a.z) + 2] = vec4(ax.en, zc_side(a.x, a.y, ax.rnd, th_prev, col.x, th_next));
+		outp[O + 2 * int(a.z) + 3] = vec4(t, 0.0);
 	} else if (mode == 7 || mode == 8) {    // a = (l0, al0, dl, dal), c = (en, size), t, C, E1, E2, E3: (l, alpha)
 		vec4 e = inp[I + 2], C = inp[I + 3];
 		vec2 p = mode == 7 ? zone_edge_ball(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, c.w)
@@ -1547,9 +1551,9 @@ def zone_mesh_checks(name, S, gpu, rng):
             else:
                 rows = [[i, cols, rws, 0, *en, size, *C, *E[0], *E[1], *E[2]] for C, E, size, en, t, m, axis in bodies
                         for i in range(cols + 1)]
-                o = gpu.run(14, rows, in_per=6, out_per=2 * (rws + 1) + 1).astype(float).reshape(len(bodies), cols + 1, 2 * (rws + 1) + 1, 4)
-                axes, sides = o[:, :, -1, :3], o[:, :, -1, 3]
-                o = o[:, :, :-1].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
+                o = gpu.run(14, rows, in_per=6, out_per=2 * (rws + 1) + 2).astype(float).reshape(len(bodies), cols + 1, 2 * (rws + 1) + 2, 4)
+                axes, sides, column_t = o[:, :, -2, :3], o[:, :, -2, 3], o[:, :, -1, :3]
+                o = o[:, :, :-2].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
             errors = []
             turned, again, missing = 0, 0, 0
             for k, (C, E, size, en, t0, m0, axis) in enumerate(bodies):
@@ -1586,7 +1590,7 @@ def zone_mesh_checks(name, S, gpu, rng):
                 missing += absent
                 # a knot's two columns (one half-surface, its t to the bit; round the axis the last
                 # and the first too) marked as zc_side's, no other
-                mk = np.abs(knot_sides(T[:, 0]) - sides[k]).sum() > 0
+                mk = np.abs(knot_sides(column_t[k]) - sides[k]).sum() > 0
                 errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn))
             body = 'ball' if ball else 'cube'
             label = f"{name}: a {body}'s mesh in the zone, {cols} by {rws} ({'zone_ball_vertex' if ball else 'zone_cube.gdshaderinc'})"

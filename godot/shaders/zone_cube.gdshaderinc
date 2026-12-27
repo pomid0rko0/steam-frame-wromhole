@@ -14,6 +14,7 @@
 
 const float ZC_PUSH = 1e-4;          // m: no corner or edge nearer the mesh's axis
 const float ZC_ON = 4e-6;            // m: a point this near a half-surface's hyperplane is on it (float32)
+const float ZC_OFF = 2e-5;           // m: a node farther off the cube than this is put on it (zc_on_cube)
 const int ZC_PIECES = 4;             // an edge's pieces at most
 // layout: ZC_ITEMS bounds a section's corners (and its parts' ends again),
 // ZC_SPANS the spans (knots: 2 a piece at most).
@@ -440,6 +441,27 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 		if (a1 - a0 < 1e-6) break;
 	}
 	return zc_la(q, P, t);
+}
+
+// A node (l, alpha) on the half-surface toward t, on the cube: where the half-surface runs along a face, just under it
+// or over it, there is no point of the face on it to put the node at (zc_cut, zc_between take the nearest). Such a
+// node goes to the face beside it, off its column's half-surface by as much, and own is its direction across the
+// axis. Left where it was, it was a dent in the cube, up to a dozen pixels deep.
+vec2 zc_on_cube(ZCube q, vec2 p, vec3 t, out vec3 own) {
+	own = t;
+	vec4 X = zone_point(p.x, p.y, q.en, t) - q.C;
+	vec3 x = vec3(dot(X, q.E[0]), dot(X, q.E[1]), dot(X, q.E[2])) / q.s, ax = abs(x);
+	float most = max(max(ax.x, ax.y), ax.z);
+	if (!(abs(most - 1.0) * q.s > ZC_OFF)) return p;
+	vec3 y = clamp(x, -1.0, 1.0);
+	if (ax.x == most) y.x = sign(x.x);
+	else if (ax.y == most) y.y = sign(x.y);
+	else y.z = sign(x.z);
+	vec4 P = zc_point(q, y);
+	vec3 nn, side = P.xyz - dot(P.xyz, q.en) * q.en;
+	float rho = length(side);
+	if (rho > 1e-6) own = side / rho;
+	return vec2(geo_l_of(P, nn), geo_atan2(rho, dot(P.xyz, q.en)));
 }
 
 // How far the middle of the face's curve in the half-surface toward t between pa and pb is within
