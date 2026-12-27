@@ -13,7 +13,7 @@ const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
-const FILLS := 32768                # tiles taken from their first rays, at most (some 9 MB)
+const FILLS := 32768                # tiles taken from their first rays, at most (some 6 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
 const ZONE_ROWS := 4
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
@@ -210,7 +210,8 @@ func _make(n: Vector2i) -> void:
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * mini(tiles, FILLS))
-	_edges = _rd.storage_buffer_create(32 + 16 * 64 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	# room for every texel; without foveation none is coarse
+	_edges = _rd.storage_buffer_create(32 + 16 * (64 * tiles if level > 0 else 1), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -248,7 +249,7 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
-			"zone_floor": "#define ZONE_FLOOR\n", "zone_spans": "#define ZONE_SPANS_\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_floor": "#define ZONE_FLOOR\n", "zone_angles": "#define ZONE_ANGLES\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_edges": "#define ZONE_EDGES 4\n", "zone_edges_both": "#define ZONE_EDGES 8\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
@@ -485,8 +486,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_FLOOR)
 	if zone_n > 0:
 		cl = _rd.compute_list_begin()
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_spans"])
-		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_spans"), 0)
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_angles"])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_angles"), 0)
 		_rd.compute_list_dispatch(cl, ZONE_SPANS / 128, zone_n, views)
 		_rd.compute_list_add_barrier(cl)
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_tiles"])

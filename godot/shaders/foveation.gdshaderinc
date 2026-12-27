@@ -11,21 +11,22 @@
 // TABLE: the second, one invocation per texel of those rows (geo.gdshaderinc, «the way out by a
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
-// The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for ZONE_BODIES and the depth test against the meshes. A tile of 8 x 8 texels with
-// a ray that may meet the floor in the curved zone (geo_floor_plane, and the eye's spans by ZONE_FLOOR) or whose way out the rows don't
-// hold (geo_xt_good) is left to a second pass, FLOOR_IN_ZONE, dispatched by the tiles' count: with
-// that search and those integrals in one program with the rest every texel would pay for their
-// registers (lens.gdshaderinc). Most of those tiles show the floor and nothing else, smooth within the tile. So
-// FLOOR_PROBE first looks along PROBES rays of each, and where they lie on a parabola FLOOR_FILL takes its texels from
-// it: a small program, of which the headset runs many at once.
-// The bodies in the curved zone (zone_rays.gdshaderinc) over the texture, in the tiles of 8 x 8 texels
-// that may show one. By each eye's radial direction the rays are alike all round it, so ZONE_SPANS_ first works out for
-// each body which of the rays may meet it by two angles (zone_span), and ZONE_TILES lists the tiles by that, each with
-// its bodies and the pieces of the way where they may be. ZONE_PROBE then goes
-// as the floor's: a tile one body fills is ZONE_FILL's, the others are ZONE_BODIES', a ray a texel. Over the nearest of
-// them that is nearer than what the texel shows, the texel takes its colour and the way there. ZONE_EDGES: more rays
-// for the texels wider than a pixel next to an outline.
+// ZONE_FLOOR: a row an eye by its rays' angle off the outward radial direction: which of them are clear of the floor
+// all through the curved zone (zone_span_clear).
+//
+// Then the texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows (the
+// sky's FOV_SKY), for the bodies' passes and the depth test against the meshes. A tile of 8 x 8 texels with a ray that
+// may meet the floor in the curved zone or whose way out the rows don't hold (geo_xt_good) is left to later passes, by
+// the tiles' count: with that search and those integrals in one program with the rest every texel would pay for their
+// registers (lens.gdshaderinc). FLOOR_PROBE first looks along PROBES rays of each. Where the floor lies on a parabola
+// through them FLOOR_FILL takes the tile's texels from that, a small program, of which the headset runs many at once.
+// The others are FLOOR_IN_ZONE's, a ray a texel.
+//
+// The bodies in the curved zone (zone_rays.gdshaderinc) go over that, in the tiles that may show one. By each eye's
+// radial direction the rays are alike all round it, so ZONE_ANGLES works out for each body which of them may meet it by
+// two angles (zone_span), and ZONE_TILES lists the tiles by that. ZONE_PROBE, ZONE_FILL and ZONE_BODIES then do as the
+// floor's three. Over the nearest of the bodies that is nearer than what the texel shows, the texel takes its colour and
+// the way there. ZONE_EDGES: more rays for the texels wider than a pixel at an outline.
 
 layout(set = 0, binding = 0) uniform sampler2D g_tab;
 layout(set = 0, binding = 1, std140) uniform Lens {
@@ -253,7 +254,7 @@ void main() {
 	barrier();
 	if (i < 63u && k < FLOOR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(s_ray[i], s_ray[i + 1u]), 0.0, 0.0));
 }
-#elif defined(ZONE_SPANS_)
+#elif defined(ZONE_ANGLES)
 // A workgroup for ZONE_BINS / 8 bins of body y's and eye z's, and what they make of the wider ones
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared ZoneSpan s_u[64];

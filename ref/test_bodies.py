@@ -370,6 +370,29 @@ def judge(S, sol, s, g, body, o):
     return None, True, (ep, off, el)
 
 
+def launched_to(S, el, alpha, en, t, o):
+    """The launch near alpha whose ray turns as far as the GPU's point where it is as far out as that, by secants."""
+    psi = math.atan2(o[1, :3] @ t, o[1, :3] @ en)
+
+    def off(a):
+        sol, s, _, _, X = way_of(S, el, a, en, t)
+        x = np.linspace(max(o[0, 2] - 0.1, 0.0), min(o[0, 2] + 0.1, s[-1]), 4001)
+        y = sol.sol(x)
+        k = int(np.argmin(np.abs(y[0] - o[3, 0])))
+        return math.remainder(float(y[2][k]) - psi, 2 * math.pi)
+
+    a0, a1 = alpha, alpha + 1e-10
+    f0, f1 = off(a0), off(a1)
+    for _ in range(8):
+        if f1 == f0 or abs(f1) < 1e-8:
+            break
+        a0, f0, a1 = a1, f1, a1 - f1 * (a1 - a0) / (f1 - f0)
+        if abs(a1 - alpha) > tg.ALPHA_TOL:
+            break
+        f1 = off(a1)
+    return a1
+
+
 def shape_checks(i, shape, cases, seed, uploads):
     S = space(shape)
     rng = np.random.default_rng([i, seed])
@@ -393,6 +416,13 @@ def shape_checks(i, shape, cases, seed, uploads):
             if abs(ag - alpha) <= tg.ALPHA_TOL:
                 sol, s, _, _, X = way_of(S, el, ag, en, t, 8)
                 again = judge(S, sol, s, outside(ball, X, C, E, size), d[4], o)
+                if again[0] and o[0, 0] > 0.5:
+                    # past a neck of a thousandth of its bend even the last digits of the sums on the way there are as
+                    # much: then the ray is the one launched so near that comes to the GPU's point, if there is one
+                    ag = launched_to(S, el, ag, en, t, o)
+                    if abs(ag - alpha) <= tg.ALPHA_TOL:
+                        sol, s, _, _, X = way_of(S, el, ag, en, t, 8)
+                        again = judge(S, sol, s, outside(ball, X, C, E, size), d[4], o)
                 if not again[0]:
                     ill += 1
                     why, m, e = again
