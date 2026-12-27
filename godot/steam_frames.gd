@@ -35,7 +35,7 @@ func start(xr: OpenXRInterface) -> void:
 	_client = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "LD_LIBRARY_PATH=" + LIB.get_base_dir(),
 			"/usr/bin/python3", "-IS", "-c", code, LIB, str(OS.get_process_id())], false)
 	reason = "SteamVR reader did not return a complete record"
-	print("steam: recording presentations for PID ", OS.get_process_id())
+	Journal.line("steam: recording presentations for PID ", OS.get_process_id())
 
 
 ## Called for the draw just completed, before Bench moves to the next pose.
@@ -121,8 +121,8 @@ func accept(result: Dictionary) -> void:
 	if result.draws != _draws or result.measured != _places.size() or _places.is_empty():
 		_close("different numbers of measured frames")
 		return
-	print("steam: first frame %d, %d draws with recovery, %d measured" % [result.first, _draws, _places.size()])
-	print("steam: after each recovery [sample, frame] (zero-based): ", JSON.stringify(result.starts))
+	Journal.line("steam: first frame %d, %d draws with recovery, %d measured" % [result.first, _draws, _places.size()])
+	Journal.line("steam: after each recovery [sample, frame] (zero-based): ", JSON.stringify(result.starts))
 	var e := 0
 	for i in _places.size():
 		var p := _places[i]
@@ -148,7 +148,7 @@ func accept(result: Dictionary) -> void:
 			reprojections += 1
 		if flags & 8:
 			motion += 1
-		print("steam: sample %d, frame %d, draw=%d, step %d at %.3f s, presents %d, dropped %d, other vsync %d, reprojection reason %s, motion smoothing %s"
+		Journal.line("steam: sample %d, frame %d, draw=%d, step %d at %.3f s, presents %d, dropped %d, other vsync %d, reprojection reason %s, motion smoothing %s"
 				% [i, event[1], p[5], p[2], p[3], shows, scans, other, cause, bool(flags & 8)])
 		dropped += scans
 		shifted += other

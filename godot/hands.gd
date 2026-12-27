@@ -221,7 +221,7 @@ func update(delta: float, hp: Array, head: Transform3D, controls: Controls, acti
 				h.locked = true
 				h.locked_at = clock
 				h.input.pulse(0.35, 0.04)
-				print("pull: %s hand locks on a %s %.2f m away" % [_name(i), _kind(h.aimed), h.aim_s])
+				Journal.line("pull: %s hand locks on a %s %.2f m away" % [_name(i), _kind(h.aimed), h.aim_s])
 		elif was and not h.closed:
 			_release(i)
 			h.locked = false
@@ -347,7 +347,7 @@ func _take(i: int, toy: BallWorld.Body) -> void:
 		for A: Vector4 in (toy as BallWorld.Cube).F:
 			h.rel.append(BallWorld.to_body(at[2], A))
 	h.input.pulse(0.6, 0.06)
-	print("%s: %s hand takes a %s (%.2f m from the hand)" % ["catch" if caught else "grab", _name(i), _kind(toy), D.length()])
+	Journal.line("%s: %s hand takes a %s (%.2f m from the hand)" % ["catch" if caught else "grab", _name(i), _kind(toy), D.length()])
 
 
 ## Where hand h holds its toy: the end of the geodesic of its offset, with the hand's axes there.
@@ -423,7 +423,7 @@ func _release(i: int) -> void:
 	if cube:
 		cube.w = Vector3.ZERO if gentle else spin.limit_length(MAX_THROW_SPIN)
 	toy.ghost = h.ball.held      # this hand does not push it until they are apart
-	print("%s: %s hand lets a %s go at %.2f m/s%s" % ["set down" if gentle else "throw", _name(i),
+	Journal.line("%s: %s hand lets a %s go at %.2f m/s%s" % ["set down" if gentle else "throw", _name(i),
 			_kind(toy), toy.U.length(), (", spin %.1f rad/s" % cube.w.length()) if cube else ""])
 
 
@@ -445,7 +445,7 @@ func _new_toy(i: int, cube: bool) -> void:
 		toy = world.add(at[0], at[1], at[2][3], size, Toys.BALL_COLORS[colors.randi() % Toys.BALL_COLORS.size()], "right_hand")
 	if toy == null:
 		return
-	print("new %s in the %s hand" % [_kind(toy), _name(i)])
+	Journal.line("new %s in the %s hand" % [_kind(toy), _name(i)])
 	if h.closed:
 		_take(i, toy)
 
@@ -801,7 +801,7 @@ func _launch(i: int) -> void:
 		(toy as BallWorld.Cube).w = Vector3.ZERO
 	h.pull = p
 	h.input.pulse(0.8, 0.05)
-	print("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
+	Journal.line("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
 			_where(toy.l, toy.n), p.cands.size()])
 
 
@@ -850,7 +850,7 @@ func _fly(i: int, delta: float) -> void:
 			toy.still = 0.0
 			p.T = p.best_T
 			p.flying = true
-			print("pull: the %s flies %s at %.2f m/s for %.2f s after %d flights tried (the slowest %.2f ms), its miss moving %.2f m per m/s, to miss the hand (at %s) by %.3f m"
+			Journal.line("pull: the %s flies %s at %.2f m/s for %.2f s after %d flights tried (the slowest %.2f ms), its miss moving %.2f m per m/s, to miss the hand (at %s) by %.3f m"
 					% [_kind(toy), p.way, p.best.length(), p.T, p.tries, p.slowest / 1000.0, p.sens,
 					_where_at(p.target), p.miss])
 		return
@@ -859,7 +859,7 @@ func _fly(i: int, delta: float) -> void:
 		_take(i, toy)
 	elif p.t > p.T + PULL_LATE:
 		h.pull = null
-		print("pull: the %s missed the %s hand: now at %s, the hand at %s" % [_kind(toy), _name(i),
+		Journal.line("pull: the %s missed the %s hand: now at %s, the hand at %s" % [_kind(toy), _name(i),
 				_where(toy.l, toy.n), _where(h.ball.l, h.ball.n)])
 
 
