@@ -19,18 +19,21 @@ Checks per eye:
     picture, fails: nobody looked at it;
   the check itself: the picture's background spoiled each way a wrong eye may look (spoiled: black,
     the other eye's, moved by a pixel, whole or a view of it) must fail that very check, every way,
-    or the eye fails; and so must all the bodies moved by a pixel. An eye at a new place, a new look or a looser limit the check would be blind
-    with shows here, not in the headset;
+    or the eye fails; and so must the bodies: the balls alone and the cubes alone moved by a pixel,
+    or a pixel larger, and the kind behind drawn over the one that hides it, where at least MIN_HIDDEN px of it are
+    hidden. An eye at a new place, a new look or a looser limit the check would be blind with shows
+    here, not in the headset;
   bodies: in a band round each body's outline in the picture and inside it, the pixels whose ray
     meets a red ball or a green cube against the picture's red and green: at most MAX_FAR
     mismatches beyond MAX_EDGE px of the traced outline, and each body's image's centre within
     MAX_OFFSET px (images of at least MIN_IMAGE px and MIN_THICK: the slivers near the throat's
     photon sphere, a pixel or two thick, move by a pixel with the last digits of the eye's place,
-    and the outline's check takes them), and an outline of MIN_OUTLINE px or
-    longer not passed, by however little, on more than MAX_PAST of it (a centre says nothing of an
-    image the picture's edge cuts, and foveation's coarse texels blur it); rays still going at RAY_MAX are
-    left out, at most MAX_GOING of the picture, and so is a pixel whose ray a quarter of a pixel off
-    its centre is;
+    and the outline's check takes them), and an outline of MIN_OUTLINE px or longer fits the
+    picture best where it is: moved by up to 2 px it may fit by MAX_GAIN of its pixels better, and
+    the picture may pass it, by however little, on MAX_PAST of them (a centre
+    says nothing of an image's size, or of one the picture's edge cuts, and foveation's coarse
+    texels blur it); rays still going at RAY_MAX are left out, at most MAX_GOING of the picture, and so is a pixel
+    whose ray a quarter of a pixel off its centre is;
   every image: on a grid of every GRID-th pixel, a traced body where the picture shows none within
     MAX_EDGE px counts as a mismatch too (an image the picture lacks);
   a mismatch counts where the pixel is what the trace says at its centre all across (rays a quarter
@@ -65,10 +68,11 @@ from scipy.spatial.distance import cdist
 MAX_EDGE = 2.0
 MAX_FAR = 10
 MAX_OFFSET = 0.5
-MAX_PAST = 0.18         # of an outline's pixels: over every place, with foveation and without, the
-MIN_OUTLINE = 150       # images of a right eye are up to 0.11 past theirs, and with the bodies moved by
-                        # a pixel each way the worst is from 0.29 on. On an outline shorter than
-                        # MIN_OUTLINE px a few pixels say nothing
+MAX_GAIN = 0.15         # of an outline's pixels: right ones fit by up to 0.06 better moved, and of each
+                        # kind moved by a pixel each way an eye has one that fits by 0.37 or more
+MAX_PAST = 0.18         # of them too: right ones are passed on up to 0.11, a pixel larger on 0.52 or more
+MIN_OUTLINE = 150       # on a shorter one a few pixels say nothing
+MIN_HIDDEN = 100        # px of a body behind another kind's from which their order is tried wrong
 BAND = 4
 MIN_IMAGE = 30          # px: an image's centre is checked if it has this many
 MIN_THICK = 2.0         # and its pixels are this many times its outline's (a disc of radius 4 px: 2)
@@ -85,6 +89,10 @@ MAX_WRONG = 0.002       # of the background: where a hair of the ray's direction
                         # background moved by one pixel ten times this
 MIN_JUDGED = 0.8        # of the background: with foveation the texels that show a body take the rest
 MIN_BACKGROUND = 0.5    # of the picture
+BODY_LIGHT = 5.8        # a body's one channel in foveation's texture, which keeps more than 1: the 4 of
+                        # curved_check.gd in the brightest light (look_body). It shows in a pixel that
+                        # takes a tenth of its texel's colour: a darker one would leave the picture's
+                        # outlines wider than these on their sunny side
 MIN_VIEW = 0.01         # of the picture: a view of the background as large is spoiled apart too
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
@@ -862,17 +870,19 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     region = ndimage.binary_dilation(seed, iterations=BAND + GRID)
     # With foveation an image is a mesh, drawn by the pixel, or a part of the texture, by the texel:
     # a pixel must be right one way or the other. Per kind: the pixels all of whose texels' rays
-    # meet it (must); those any of whose texels may show it (may) or all (full), if behind a body of
-    # the other kind too: that one may be a mesh, drawn over the texture at its own pixels alone;
-    # those that mix a texel that may, its centre off the kind's traced images (stray, below)
-    lit, must = {}, {}
+    # meet it (must); those any of whose texels may show it (lit) or all (full), if behind a body of the other kind
+    # too: that one may be a mesh, drawn over the texture at its own pixels alone; those that mix a
+    # texel with the other kind behind this one (behind); those that mix a texel that may show it,
+    # its centre off the kind's traced images (stray, below)
+    lit, must, behind = {}, {}, {}
     if FOVEA:
         at = back.texels(region)
         front = back.meets(at)
         hidden = {code: back.meets(np.nonzero(front == 3 - code)[0], (code,)) == code for code in (1, 2)}
         for code in (1, 2):
             lit[code] = (front == code) | hidden[code]
-            must[code] = (back.share(front == code) > 1 - MIN_SHARE) & (back.share(hidden[3 - code]) <= MIN_SHARE)
+            must[code] = back.share(front == code) > 1 - MIN_SHARE
+            behind[code] = back.share(hidden[3 - code]) > MIN_SHARE
         fgx, fgy, fr0, fm = FOVEA[4 * side_i:4 * side_i + 4]
         texel = np.hypot(1.0, fm * np.maximum(np.hypot(*np.ogrid[0.5 - fgy:H - fgy, 0.5 - fgx:W - fgx]) - fr0, 0.0))
         ty, tx = (np.clip(np.rint(q.ravel()), 0, size - 1).astype(int) for q, size in ((back.py, H), (back.px, W)))
@@ -895,85 +905,152 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     known[ys, xs] = kind >= 0
     ref_red = np.zeros_like(red); ref_green = np.zeros_like(green)
     ref_red[ys, xs] = kind == 1; ref_green[ys, xs] = kind == 2
-    centres, noticed = 0, {way: False for way, _, _ in MOVES}
+    # the bodies as meshes show them and, with foveation, as the texture does
+    drawn = [(ref_red, ref_green)]
+    if FOVEA:
+        colour = back.colour.copy()
+        colour[front == 1] = (BODY_LIGHT, 0.0, 0.0)
+        colour[front == 2] = (0.0, BODY_LIGHT, 0.0)
+        drawn.append(body_masks(back.mix(colour)))
+    noticed, back_by, size_by, wrong_by = {}, [], [], []
     going = int((~known).sum())
     line += f', {going} rays still going'
     ok &= going <= MAX_GOING * W * H
+
+    def lacked(A, Rf, code, dist):
+        """The kind's traced pixels beyond its outline that the picture, having the kind at A, lacks."""
+        far = Rf & ~A & known & (dist > MAX_EDGE)
+        if FOVEA:
+            # what is behind this kind shows where the mesh in front ends, a texel or so past its
+            # edge; further inside it the wrong one is in front
+            far &= must[code] & (~behind[code] | (dist > MAX_EDGE * texel))
+        fy, fx = np.nonzero(far)
+        far[fy, fx] = steady(fx.astype(float), fy.astype(float), np.full(len(fx), code), True)
+        return far
     # The bodies are of one colour channel (curved_check.gd): a mesh's pixel has nothing of the others,
     # the texture's only where all its texels show the body
     pure = np.sort(img, -1)[..., 1] <= MAX_COLOUR
     kinds = []
     for name, A, Rf, code, group in (('balls', red, ref_red, 1, BALLS), ('cubes', green, ref_green, 2, CUBES)):
-        mis = (A ^ Rf) & region & known
         dist = ndimage.distance_transform_edt(~(Rf ^ ndimage.binary_erosion(Rf)))   # px to the traced outline
-        far = mis & (dist > MAX_EDGE)
-        full = stray = np.zeros_like(A)
-        if FOVEA:
-            share = back.share(lit[code])
-            far &= np.where(A, share <= MIN_SHARE, must[code])
-            full = share > 1 - MIN_SHARE
-            stray = back.share(lit[code] & ~Rf[ty, tx]) > MIN_SHARE
         other = (ref_green if code == 1 else ref_red)
+        # where the texture smears the kind past its images, and where no way of drawing shows it pure
+        stray, none = np.zeros_like(A), ~Rf & ~other & known
+        if FOVEA:
+            stray = back.share(lit[code] & ~Rf[ty, tx]) > MIN_SHARE
+            none &= back.share(lit[code]) <= 1 - MIN_SHARE
         lab, nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))
-        kinds.append((name, A, Rf, code, other, mis, far))
+        kinds.append((name, A, Rf, code, other, dist))
+        nearest = lab[tuple(ndimage.distance_transform_edt(lab == 0, return_distances=False, return_indices=True))]
+        # the images to measure: their pixels, whether whole, the outline's length and, of one long
+        # enough, what is compared for each way it may be drawn: its corner, it, the band round its edge
+        measured = []
+        for k in range(1, nb + 1):
+            img_k = Rf & (lab == k)
+            ry, rx = np.nonzero(img_k)
+            length = int((img_k & ~ndimage.binary_erosion(img_k)).sum())
+            if len(rx) < MIN_IMAGE or len(rx) < MIN_THICK * length:
+                continue
+            ways = []
+            for shown in drawn if length >= MIN_OUTLINE else ():
+                want = shown[code - 1] & (nearest == k)
+                if not want.any():
+                    continue
+                wy, wx = np.nonzero(want)
+                y0, x0 = np.maximum((wy.min() - 4, wx.min() - 4), 2)
+                box = np.s_[y0:min(wy.max() + 5, H - 2), x0:min(wx.max() + 5, W - 2)]
+                # but where the other kind is, however drawn, or another image of its own
+                band = ndimage.binary_dilation((want ^ ndimage.binary_erosion(want))[box], iterations=3) & (nearest == k)[box]
+                for both in drawn:
+                    band &= ~both[2 - code][box]
+                ways.append((y0, x0, want[box], band))
+            whole = rx.min() > 0 and ry.min() > 0 and rx.max() < W - 1 and ry.max() < H - 1
+            measured.append((lab == k, img_k, whole, length, ways))
 
         def images(A, pure):
-            """The kind's images where the picture has A: how many centres were measured, the one
-            furthest off (px), and the largest share of an outline passed."""
-            worst, measured, past = 0.0, 0, 0.0
-            beyond = A & pure & ~Rf & ~other & ~full
+            """The kind's images where the picture has A, pure where of no other colour: how far off
+            the worst centre is (px), None if no image is whole; how much better, in shares of its
+            outline, each long enough fits moved by a pixel or two; on what share of each the picture
+            passes it."""
+            worst, gains, past = None, [], []
             shown = A & ~(stray & ~Rf)
-            for k in range(1, nb + 1):
-                reg = lab == k
-                img_k = Rf & reg
-                ry, rx = np.nonzero(img_k)
-                outline = img_k & ~ndimage.binary_erosion(img_k)
-                if len(rx) < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
-                    continue
-                if outline.sum() >= MIN_OUTLINE:
-                    past = max(past, (beyond & reg).sum() / outline.sum())
-                touches = rx.min() == 0 or ry.min() == 0 or rx.max() == W - 1 or ry.max() == H - 1
-                if not touches:
+            for reg, img_k, whole, length, ways in measured:
+                fits = []
+                for y0, x0, want, band in ways:
+                    h, w = want.shape
+                    off = {(dx, dy): int(((A[y0 + dy:y0 + dy + h, x0 + dx:x0 + dx + w] ^ want) & band).sum())
+                           for dx in range(-2, 3) for dy in range(-2, 3)}
+                    fits.append((min(off.values()), off[0, 0]))
+                if fits:
+                    best, here = min(fits)      # drawn that way
+                    gains.append((here - best) / length)
+                    past.append((A & pure & none & reg).sum() / length)
+                if whole:
+                    ry, rx = np.nonzero(img_k)
                     off = centres_apart(img_k, shown & reg)
                     if FOVEA:
                         off /= texel[int(ry.mean()), int(rx.mean())]
-                    worst = max(worst, off)
-                    measured += 1
-            return measured, worst, past
-        measured, worst, past = images(A, pure)
-        centres += measured
-        line += f' | {name} {nb} images: worst centre of {measured} {worst:.2f} px, past {past:.2f} of an outline'
-        ok &= (nb >= 1 or not group) and worst <= MAX_OFFSET and past <= MAX_PAST
+                    worst = max(worst or 0.0, off)
+            return worst, max(gains, default=0.0), max(past, default=0.0), len(gains)
+        worst, gain, past, outlines = images(A, pure)
+        line += (f' | {name} {nb} images: ' + ('no centre' if worst is None else f'worst centre {worst:.2f} px off')
+                 + f', {outlines} outlines fit up to {gain:.2f} better moved, are passed on up to {past:.2f}')
+        def passes(worst, gain, past, _):
+            return (worst or 0.0) <= MAX_OFFSET and gain <= MAX_GAIN and past <= MAX_PAST
+        ok &= (nb >= 1 or not group) and passes(worst, gain, past, outlines)
+        if not group:
+            continue
         for way, by, axis in MOVES:
-            _, worst, past = images(np.roll(A, by, axis), np.roll(pure, by, axis))
-            noticed[way] |= worst > MAX_OFFSET or past > MAX_PAST
+            got = images(np.roll(A, by, axis), np.roll(pure, by, axis))
+            noticed[f'{name} {way}'] = not passes(*got)
+            back_by += [got[1]] if outlines else []
+        larger = ndimage.binary_dilation(A)
+        got = images(larger, pure | (larger & ~A))
+        noticed[f'{name} a pixel larger'] = not passes(*got)
+        size_by += [got[2]] if outlines else []
+    # the kind behind drawn over the one that hides it
+    for name, A, Rf, code, other, dist in kinds:
+        fy, fx = np.nonzero(Rf & A)
+        under = trace(l0, n0, to_tangent(n0, pixel_rays(e, fx.astype(float), fy.astype(float)), axes), bodies=(3 - code,))[0] == 3 - code
+        if under.sum() >= MIN_HIDDEN:
+            spoilt = A.copy()
+            spoilt[fy[under], fx[under]] = False
+            got = lacked(spoilt, Rf, code, dist).sum()
+            noticed[f'{name} behind what they hide'] = got > MAX_FAR
+            wrong_by.append(got)
     blind = [way for way in noticed if not noticed[way]]
-    line += f'; moved by a pixel {len(noticed)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed')
-    able = centres > 0 and not blind
+    line += f'; the bodies spoiled {len(noticed)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed')
+    line += (f', the least: {min(back_by):.2f} better moved back, {min(size_by):.2f} of an outline passed' if back_by else '')
+    line += (f', {min(wrong_by)} px in the wrong order' if wrong_by else '')
+    able = bool(noticed) and not blind
     # with moved bodies the search below goes through every displaced pixel
     if not ok and not os.environ.get('CURVED_DIFF'):
         return line, False, able
     far_all = np.zeros_like(red)
-    for name, A, Rf, code, other, mis, far in kinds:
+    for name, A, Rf, code, other, dist in kinds:
+        # the picture's body where the rays pass by
+        far = A & ~Rf & region & known & (dist > MAX_EDGE)
+        if FOVEA:
+            far &= back.share(lit[code]) <= MIN_SHARE
         fy, fx = np.nonzero(far)
-        far[fy, fx] = steady(fx.astype(float), fy.astype(float), np.full(len(fx), code), Rf[fy, fx])
-        # the picture's body where the other kind is in front: its pixel the other kind's image
-        # lacks, judged by that kind's outline; this kind's own only if no ray of the pixel meets it
-        # without the other kind there
-        fy, fx = np.nonzero(far & A & other)
+        far[fy, fx] = steady(fx.astype(float), fy.astype(float), np.full(len(fx), code), False)
+        # where the other kind is in front: its pixel the other kind's image lacks, judged by that
+        # kind's outline; this kind's own only if no ray of the pixel meets it without the other
+        # kind there
+        fy, fx = np.nonzero(far & other)
         far[fy, fx] = steady(fx.astype(float), fy.astype(float), np.full(len(fx), code), False, bodies=(code,))
-        # the picture's body where the rays pass by: its image may be thinner than a pixel
-        fy, fx = np.nonzero(far & A & ~Rf)
+        # its image may be thinner than a pixel
+        fy, fx = np.nonzero(far)
         far[fy, fx] = ~thin(fx, fy, code, np.full(len(fx), MAX_EDGE), other[fy, fx])
         # and so may a texel's, seen all over the pixels that mix it
-        left = far & A & ~Rf
-        if FOVEA and left.any():
-            at = back.texels(left)
+        if FOVEA and far.any():
+            at = back.texels(far)
             met = np.zeros(back.px.size, bool)
             met[at] = thin(back.px.ravel()[at], back.py.ravel()[at], code, np.full(len(at), 0.25), np.ones(len(at), bool))
-            far &= ~(left & (back.share(met) > MIN_SHARE))
+            far &= back.share(met) <= MIN_SHARE
+        far |= lacked(A, Rf, code, dist)
         far_all |= far
-        line += f' | {name}: {int(mis.sum())} px differ, {int(far.sum())} beyond {MAX_EDGE} px of the outline'
+        line += f' | {name}: {int(((A ^ Rf) & region & known).sum())} px differ, {int(far.sum())} beyond {MAX_EDGE} px of the outline'
         ok &= far.sum() <= MAX_FAR
     if os.environ.get('CURVED_DIFF'):
         out = (img * 0.4).astype(np.uint8)
