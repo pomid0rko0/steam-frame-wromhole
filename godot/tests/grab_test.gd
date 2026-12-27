@@ -54,6 +54,7 @@ var spawned: Array                   # [balls, cubes] the demo's spawn makes
 var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
+var opening := []                    # the hands' trackers (_open)
 
 
 func _initialize() -> void:
@@ -72,6 +73,16 @@ func _initialize() -> void:
 func _step(n := 1) -> void:
 	for _k in n:
 		await RenderingServer.frame_pre_draw
+		for t in opening:
+			t.set_input(&"grip", 0.0)
+		opening.clear()
+
+
+## The hand opens as a real one does: for a frame its grip is seen on the way to 0. A still hand whose grip
+## jumps there is believed later (_grip_alone).
+func _open(t: XRControllerTracker) -> void:
+	t.set_input(&"grip", 0.3)
+	opening.append(t)
 
 
 ## A hand's grip pose in the room; untracked, the controller has lost it (as Godot's OpenXR
@@ -142,6 +153,13 @@ func _run() -> void:
 	spawned = [main.toys.world.balls.size(), main.toys.world.cubes.size()]
 	U.check("the demo's toys are there", spawned == [Toys.BALLS_A.size() + 1, Toys.CUBES_A.size() + 1], str(spawned))
 	_clear()
+	# as on the Frame, the grips have values between 0 and 1, and the game knows it (Controls.Hearing)
+	for t in [left, right]:
+		t.set_input(&"grip", 0.5)
+	await _step(1)
+	for t in [left, right]:
+		t.set_input(&"grip", 0.0)
+	await _step(1)
 	await _hands()
 	await _near_eye()
 	await _grab_and_throw()
@@ -149,12 +167,12 @@ func _run() -> void:
 	await _hand_over()
 	await _capacity()
 	await _pushes()
+	await _grip_and_tracking()
 	await _hold_and_reset()
 	await _throat()
 	await _into_b()
 	await _set_down()
 	await _length_changes()
-	await _grip_and_tracking()      # from here on the right grip is known to have values between 0 and 1 (Controls.Hearing)
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED    # no picture is looked at below: three minutes less
 	await _dashboard()
 	await _unseen()
@@ -383,10 +401,10 @@ func _hand_over() -> void:
 	await _step(1)
 	U.check("the left hand takes the ball over from the right", ball.held == &"left_hand"
 			and _hand(0).held == ball and _hand(1).held == null, "held by '%s'" % ball.held)
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step(2)
 	U.check("... and the right grip, let go, throws nothing", ball.held == &"left_hand", "held by '%s'" % ball.held)
-	left.set_input(&"grip", 0.0)
+	_open(left)
 	await _step(2)
 	U.check("the left lets it go", ball.held == &"", "held by '%s'" % ball.held)
 
@@ -430,7 +448,7 @@ func _capacity() -> void:
 				and drawn == physical.map(func(b): return main.space.embed(b.l, b.n)))
 	# Release just the right grip. A button press at capacity must make a new
 	# ball, leaving the other hand and all cubes alone.
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step()
 	var before := w.cubes.duplicate()
 	right.set_input(&"by_button", true)
@@ -439,7 +457,7 @@ func _capacity() -> void:
 	U.check("button replaces only the released ball", not w.balls.has(ball) and w.balls.size() == BallWorld.MAX_BALLS
 			and before == w.cubes and _hand(0).held == cube and main.renderer.toy_count == full
 			and w.events.any(func(e): return e.id == ball.id and e.action == "removed" and e.reason == "capacity"))
-	left.set_input(&"grip", 0.0)
+	_open(left)
 	await _step()
 	# Two controllers cannot occupy every place today. Exercise that boundary
 	# separately so lowering a limit can never turn a held toy into a victim.
@@ -728,7 +746,7 @@ func _set_down() -> void:
 		_pose(right, p)
 		await _step(1)
 	await _step(30)
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step(1)
 	var E0: Vector4 = sp.embed(ball.l, ball.n)
 	var v0 := _vel(ball).length()
@@ -790,7 +808,7 @@ func _length_changes() -> void:
 			await _step(10)
 			ball = _hand(1).held
 			row.act()
-			right.set_input(&"grip", 0.0)
+			_open(right)
 			await _step(1)
 			U.check("%s, a still hand lets go as A takes the throat from %.0f to 8 m: set down at rest" % [PLACES[place], length],
 					is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and ball.held == &"" and ball.U == Vector4.ZERO,
@@ -1053,7 +1071,7 @@ func _grip_alone() -> void:
 	kept += await _held_for(ball, 60)
 	U.check("... no longer than that out of the cameras' sight either", kept >= 60 and kept <= 91 and ball.held == &"", "in the hand for %d of 120 frames" % kept)
 	ball = await _hold_ball()
-	right.set_input(&"grip", 0.3)
+	_open(right)
 	await _step(1)
 	U.check("... at once by a grip seen on its way", ball.held == &"", "held by '%s'" % ball.held)
 	for turn in [Vector3(0.0, 1.5, -3.0), Vector3(0.3, 0.0, 0.0)]:
