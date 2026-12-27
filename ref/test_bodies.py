@@ -50,7 +50,7 @@ void main() {
 	float ca, sa, b, gap, sigma;
 	vec3 t;
 	bool lensed = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
-	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma);
+	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
 	vec4 N = geo_normal(inp[I + 2]);
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;

@@ -62,8 +62,8 @@ struct ZonePath {
 };
 
 // The ray as geo_exit_ray has it (in_: its result), of the eye at l = el, eye = (r, the root of u,
-// r - rho0) there.
-ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma) {
+// r - rho0) there. Only the pieces in may (bits) have their starts worked out, and those before them.
+ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma, uint may) {
 	ZonePath z;
 	float Lc = g_prof.z, L = g_prof.w, Rout = g_prof2.x;
 	float le = abs(el);
@@ -81,8 +81,8 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	z.cyl = vec2(0.0);
 	z.at1 = z.at2 = z.at3 = z.at4 = vec2(0.0);
 	if (!in_) return z;
-	vec2 S = z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma);
-	z.cyl = geo_exit_cyl(b, sigma);
+	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
+	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
 		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
 		float qe = sqrt(max(gap * (eye.x + b), 0.0));

@@ -15,6 +15,8 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone
+const PROBES := 11                  # foveation.gdshaderinc's
+const PROBED := 32768               # tiles whose first rays have a place, at most (some 17 MB)
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
 const TS_FLOOR := "foveation floor"
@@ -66,6 +68,7 @@ var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
+var _floors: RID                    # what the first rays met of the floor there (its FloorProbes)
 var _cut: RID                       # the tiles left to the floor's second pass (foveation.gdshaderinc's CutTiles)
 var _zone: RID                      # the bodies in the zone (foveation.gdshaderinc's ZoneBodies)
 var _edges: RID                     # the texels on their outlines (its ZoneEdges)
@@ -193,13 +196,14 @@ func _make(n: Vector2i) -> void:
 	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
-	for r in [_cut, _zone_tiles, _probes, _edges]:
+	for r in [_cut, _floors, _zone_tiles, _probes, _edges]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_cut = _rd.storage_buffer_create(16 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_floors = _rd.storage_buffer_create(PROBES * 32 * mini(tiles, PROBED))
+	_cut = _rd.storage_buffer_create(32 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 32 + 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_probes = _rd.storage_buffer_create(5 * 16 * tiles)
+	_probes = _rd.storage_buffer_create(PROBES * 16 * mini(tiles, PROBED))
 	# a quarter of the texels: those past it keep their middle's ray
 	_edges = _rd.storage_buffer_create(16 + 16 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
@@ -237,6 +241,7 @@ func _build() -> void:
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
+			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_edges": "#define ZONE_EDGES\n"}
 	defs["sweep"] = ""
@@ -289,7 +294,7 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 12:
+	for b in 13:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -331,6 +336,9 @@ func _uniform_set(kind: String) -> RID:
 			11:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_edges)
+			12:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_floors)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -429,6 +437,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var groups := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
 	_rd.buffer_update(_zone_tiles, ZONE_AXES + 16, groups.size(), groups)
 	_rd.buffer_update(_edges, 0, groups.size(), groups)
+	_rd.buffer_update(_cut, 16, groups.size(), groups)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -456,6 +465,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
 	_rd.compute_list_end()
+	_dispatch(kind + "_probe", _cut, 16)
 	_dispatch(kind + "_in_zone", _cut, 0)
 	_rd.capture_timestamp(TS_FLOOR)
 	if zone_n > 0:
