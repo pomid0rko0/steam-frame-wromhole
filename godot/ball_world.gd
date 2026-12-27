@@ -158,7 +158,7 @@ func _drop_oldest(list: Array) -> bool:
 		push_warning("Cannot create toy: all toys of this kind are held")
 		return false
 	event(list[i], "removed", "capacity")
-	print("toys: removed oldest free %s #%s to make room for a new one" % [events[-1].kind, list[i].id])
+	Journal.line("toys: removed oldest free %s #%s to make room for a new one" % [events[-1].kind, list[i].id])
 	list.remove_at(i)
 	return true
 
