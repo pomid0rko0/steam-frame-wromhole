@@ -123,7 +123,8 @@ start() {   # the lines a program prints, its exit status
 	tools/test_build.sh started.zip > started.log 2>&1
 }
 start "'build: $rev'" 0 || { cat started.log; exit 1; }
-for lines in "'build: $rev+'" "'build: $rev' 'SCRIPT ERROR: x'" "'build: $rev' 'ERROR: x'"; do
+for lines in "'build: $rev+'" "'build: $rev' 'SCRIPT ERROR: x'" "'build: $rev' 'ERROR: x'" \
+		"'build: $rev' 'WARNING: 2 RIDs of type \"Texture\" were leaked.'"; do
 	if start "$lines" 0; then echo "took a broken build: $lines"; exit 1; fi
 done
 if start "'build: $rev'" 134; then echo "took a crash for a start"; exit 1; fi
@@ -223,7 +224,8 @@ reject() {
 	local message=$1
 	shift
 	# A game that has just ended still gets its settings given back (test_frame.sh).
-	while [ -e "$DEVICE/.local/state/wormhole-vr/steamvr-before" ]; do sleep 0.1; done
+	for _ in $(seq 600); do [ -e "$DEVICE/.local/state/wormhole-vr/steamvr-before" ] || break; sleep 0.1; done
+	[ ! -e "$DEVICE/.local/state/wormhole-vr/steamvr-before" ] || { echo "SteamVR's settings are not given back"; exit 1; }
 	: > calls
 	if "$@" > rejection.log 2>&1 || ! grep -F "$message" rejection.log; then
 		echo "expected rejection ($message): $*"
@@ -261,8 +263,19 @@ for archive in "$zip" "$dirty" "${dirty/+_/_}" godot/build/wormhole_vr_clean_*_p
 	[ ! -s calls ]
 done
 reject "no installation verification" tools/frame.sh run
-tools/frame.sh --help | grep -F -- "--pc-linux"
-tools/export.sh --help | grep -F -- "--export-only"
+# The help names every command and flag the script takes.
+help=$(tools/frame.sh --help)
+taken=$(sed -n 's/^\t--here|\(.*\)|--mcp-transport) ;;$/\1/p' tools/frame.sh | tr '|' '\n')
+[ "$(sort <<<"$taken" | xargs)" = "log mcp put run stop" ]
+for command in $taken; do
+	grep -q "^  tools/frame.sh $command " <<<"$help" || { echo "not in frame.sh's help: $command"; exit 1; }
+done
+for flag in --check --pc-linux --bench --angles --copies --tour --play; do
+	grep -q -- "$flag" <<<"$help" || { echo "not in frame.sh's help: $flag"; exit 1; }
+done
+tail -n 1 <<<"$help" | grep "^CI run and its exact artifact"
+help=$(tools/export.sh --help)
+for flag in --check --pc-linux --export-only; do grep -q -- "$flag" <<<"$help"; done
 reject "only installed" tools/frame.sh run --pc-linux "$rev"
 for selector in PART=1 UNITS=headset; do
 	reject "unset PART and UNITS" env "$selector" tools/export.sh
@@ -276,11 +289,14 @@ for driver in --radv --lavapipe; do
 	reject "usage: tools/test_stereo.sh" tools/test_stereo.sh "$driver" --full
 done
 # Exercise the PC path even on a CPU-only CI worker. Never open a real device.
-(
+like_the_pc() {
 	unset CI
 	export WORMHOLE_SHELL=nix XR_RUNTIME_JSON=$PWD/openxr_monado.json VK_LOADER_LAYERS_DISABLE='~implicit~'
 	export VK_ICD_FILENAMES=$PWD/lvp_icd.test.json RADV_ICD=$PWD/radeon.json
 	touch "$VK_ICD_FILENAMES" "$RADV_ICD" "$XR_RUNTIME_JSON"
+}
+(
+	like_the_pc
 	export DISPLAY=:unused WAYLAND_DISPLAY=unused VK_DRIVER_FILES=/unused
 	cat > bin/vulkaninfo <<'EOF'
 #!/usr/bin/env bash
@@ -338,6 +354,12 @@ case $RESULT in
 	interrupted) kill -TERM $$ ;;
 	failed) echo failed > .wt/full-stereo; exit 1 ;;
 	cancel) sleep 60 ;;
+	driver)
+		ROOT=$PWD
+		. tools/env.sh
+		test_session "$1"
+		echo "${radv_gpu:-lavapipe}" > "$DEVICE/driver"
+		;;
 	hold)
 		touch "$DEVICE/waiting"
 		for _ in $(seq 600); do
@@ -357,6 +379,20 @@ for result in partial interrupted failed; do
 	reject "failed or interrupted" tools/frame.sh put --pc-linux godot/build/wormhole_vr_${result}_*_pc_linux.zip
 	[ ! -s calls ]
 done
+# The stereo test inside the exporter chooses its driver as the one run by hand: it leaves the video
+# card alone when the PC is busy or an empty RADV_ICD forbids it.
+(
+	like_the_pc
+	driver() {
+		rm -f device/driver
+		env RESULT=driver "$@" tools/export.sh driver > driver.log 2>&1 || cat driver.log >&2
+		cat device/driver
+	}
+	[ "$(driver)" = 1 ]
+	[ "$(driver RADV_ICD=)" = lavapipe ]
+	[ "$(driver BUSY=1)" = lavapipe ]
+)
+echo "PASS the exporter's choice of a driver"
 # Interrupt the public command as well as the child test. Neither may leave
 # a successful result, even if an earlier run of the same inputs passed.
 RESULT=cancel tools/export.sh cancelled > cancel.log 2>&1 &
@@ -442,7 +478,35 @@ put_pc "$stream"
 [ -x "$pc" ]
 unzip -p "$stream" wormhole_vr.x86_64 | cmp - "$pc"
 RESULT=ok tools/export.sh --pc-linux --check one_eye
-put_pc --check godot/build/wormhole_vr_one_eye_*_pc_linux.zip | grep -F "(pc_linux_check, local), full stereo passed"
+one_eye=$(ls godot/build/wormhole_vr_one_eye_*_pc_linux.zip)
+put_pc --check "$one_eye" | grep -F "(pc_linux_check, local), full stereo passed"
+# Two at once, one caught in the middle of its copy: what Steam starts is a whole program all along.
+cat > bin/install <<'EOF'
+#!/usr/bin/env bash
+set -eu   # -m 755 from to
+rm -f "$4"
+exec 3> "$4"
+head -c 1000 "$3" >&3
+if mkdir "$DEVICE/copying" 2>/dev/null; then
+	for _ in $(seq 600); do [ ! -f "$DEVICE/resume" ] || break; sleep 0.1; done
+fi
+tail -c +1001 "$3" >&3
+chmod "$2" "$4"
+EOF
+chmod +x bin/install
+rm device/resume
+put_pc "$stream" > pending.log 2>&1 &
+job=$!
+for _ in $(seq 600); do [ ! -e device/copying ] || break; sleep 0.1; done
+[ -e device/copying ]
+unzip -p "$one_eye" wormhole_vr.x86_64 | cmp - "$pc"
+put_pc --check "$one_eye"
+unzip -p "$one_eye" wormhole_vr.x86_64 | cmp - "$pc"
+touch device/resume
+wait "$job" || { cat pending.log; exit 1; }
+unzip -p "$stream" wormhole_vr.x86_64 | cmp - "$pc"
+[ "$(ls "${pc%/*}")" = "${pc##*/}" ]
+rm bin/install
 echo "PASS PC build for streaming"
 
 # Two pushes of the same commit, with different attempts and both presets.

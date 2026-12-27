@@ -5,7 +5,7 @@
 # --check uses the one-eye preset. --pc-linux builds for streaming from the PC.
 # --export-only leaves the test out: CI has run it on other machines. frame.sh refuses such a ZIP.
 set -euo pipefail
-case ${1:-} in --help|-h) sed -n '2,6s/^# //p' "$0"; exit 0 ;; esac
+case ${1:-} in --help|-h) sed -n '/^set /q; s/^# //p' "$0"; exit 0 ;; esac   # all of the above
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/repo.sh"
 if [ "${1:-}" = --godot ]; then
