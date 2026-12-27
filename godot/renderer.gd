@@ -232,6 +232,15 @@ func _ready() -> void:
 		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(c)
 		_warm_quads.append(c)
+	_dark = MeshInstance3D.new()
+	_dark.mesh = q
+	var black := ShaderMaterial.new()
+	black.shader = DARK_SHADER
+	black.render_priority = RenderingServer.MATERIAL_RENDER_PRIORITY_MAX
+	_dark.material_override = black
+	_dark.extra_cull_margin = floor_quad.extra_cull_margin
+	_dark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_dark)
 	# under the camera too: sectors of each eye's view round its radial direction, per body and side
 	# its strips and band (zone_tail.gdshader); those of the bodies in the zone drawn (set_objects)
 	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * BODY_SLOTS * TAIL_PER)
@@ -302,6 +311,7 @@ func _process(_delta: float) -> void:
 		if _warm == 0:
 			for k in beams.size():
 				beams[k].visible = _beam_on[k]
+			set_dark(0.0)
 			for c in _warm_quads:
 				c.queue_free()
 			_warm_quads.clear()
@@ -345,6 +355,9 @@ func _line_materials() -> void:
 		_beam_params(hand)
 
 
+# Black over the view (dark.gdshader), over everything: the menu too
+const DARK_SHADER := preload("res://shaders/dark.gdshader")
+var _dark: MeshInstance3D
 var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
 var _warm_quads: Array[MeshInstance3D] = []
 var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
@@ -860,6 +873,12 @@ func set_beam(i: int, pts: PackedVector4Array, radii: PackedFloat32Array, col: C
 		return
 	_beam_set[i] = [pts.slice(0, n), radii.slice(0, n), col]
 	_beam_params(i)
+
+
+## How much of the view is black, 0 to 1 (Main.lift_to).
+func set_dark(x: float) -> void:
+	_dark.visible = x > 0.0 or _warm > 0
+	(_dark.material_override as ShaderMaterial).set_shader_parameter("dark", x)
 
 
 ## Hand i's beam to the material it is drawn with.

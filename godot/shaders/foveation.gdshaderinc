@@ -984,7 +984,7 @@ void main() {
 			w = geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, b, sigma, outward);
 #ifdef FLOOR_IN_ZONE
 			if (hard) w = geo_exit_way(ale, eye, b, sigma, gap, outward);
-#else
+#elif !defined(FLOOR_CLEAR)
 			float dc, phi;
 			vec2 path;
 			int met = geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path);
@@ -1000,8 +1000,14 @@ void main() {
 	barrier();
 	if (s_cut != 0u) {
 		if (gl_LocalInvocationIndex == 0u) {
+			uint tile = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
+#ifdef FLOOR_CLEAR
+			LIST_ADD(cut.rest, 1u, n);
+			cut.tiles[uint(fovp.room.x) + n] = tile;
+#else
 			LIST_ADD(cut.probe, PROBE_TILES, n);
-			cut.tiles[n] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
+			cut.tiles[n] = tile;
+#endif
 		}
 		used = false;
 	}

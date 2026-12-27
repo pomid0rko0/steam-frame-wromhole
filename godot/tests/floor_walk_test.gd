@@ -13,6 +13,8 @@ extends SceneTree
 ## 4. Shift + W for 3 s more: out into universe B, 24 m from the start along the floor, at chart B
 ##    (-10.86, 0), facing away from the throat, on the floor
 ## 5. Walk back along the same 24 m to A, then test R from inside the throat.
+## 6. Standing in the middle of the throat, lower the centre with the key until the floor closes the throat: the head
+##    goes to its mouth in one frame, with the view black before and in it, and nothing else moves it by a stroke.
 ## Every lift, and what a floor does to balls and cubes: tests/floor_test.gd.
 
 const U := preload("res://tests/util.gd")
@@ -22,6 +24,9 @@ var frames := 0
 var lowering := true
 var heights := []
 var took_off := Vector4.ZERO
+var head_was := []
+var dark_was := 0.0
+var throws := []
 
 
 func _initialize() -> void:
@@ -135,5 +140,29 @@ func _process(_delta: float) -> bool:
 			main.menu.select("lift")
 			main.menu.press()
 			U.check("A restores the original height", sp.lift == Main.LIFT and Menu.saved_lift(INF) == Main.LIFT)
+			main.set_lift(1.0)
+			main.place(Vector3(10, 0, 0), Vector3(-1, 0, 0))
+			v.push(Vector3(0, 0, -1), sp.L + 5.5, main.camera.transform.origin.y)
+			U.check("in the middle of the throat", v.standing and absf(v.l) < 1.0, "l %.2f" % v.l)
+			head_was = _head()
+			U.key(KEY_LEFT, true)
+	if frames > 990:
+		var here := _head()
+		var step: float = (here[0] - head_was[0]).length()
+		if step > 0.27 or here[1].dot(head_was[1]) < cos(0.27):
+			throws.append([sp.lift, step, minf(dark_was, main._dark)])
+		head_was = here
+		dark_was = main._dark
+		if sp.lift < -3.5 and main._dark == 0.0 or frames > 2000:
+			U.key(KEY_LEFT, false)
+			U.check("the floor closes the throat: one throw, to its mouth, in the dark", throws.size() == 1 and throws[0][2] == 1.0
+					and throws[0][1] > 4.0 and v.l > sp.Lc and v.standing, "%s, l %.2f, lift %.2f" % [throws, v.l, sp.lift])
+			U.check("... and the view is back", main._dark == 0.0 and not main.renderer._dark.visible)
 			U.finish(self)
 	return false
+
+
+## The head's point of R^4 and up there.
+func _head() -> Array:
+	var hp := main.viewer.head(main.camera.transform.origin.y)
+	return [main.space.embed(hp[0], hp[1]), main.space.embed_vector(hp[0], hp[1], hp[2][1])]

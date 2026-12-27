@@ -89,6 +89,11 @@ var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
+const BLINK := 0.12               # s for the view to go black, and to come back
+const THROWN := 0.25             # m and radians: the head's jump that hides
+const THROWN_TURN := 0.26
+var _dark := 0.0                 # how much of the view is black
+var _dark_lift := NAN            # the height that waits for it (lift_to)
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
 var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
@@ -295,6 +300,7 @@ func live_frame(delta: float) -> void:
 		if warm <= WARM_FOVEATION.size():
 			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
 			warm += 1
+	_blink(delta)
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -578,8 +584,57 @@ func set_length(cylinder: float) -> void:
 	_space_changed()
 
 
+## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
+## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
+## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+func lift_to(lift: float) -> void:
+	if is_nan(_dark_lift) and not _throws(lift):
+		_put_lift(lift)
+	else:
+		_dark_lift = lift
+
+
+## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
+## by so much moves the head by some 0.1 m and 3 degrees at most.
+func _throws(lift: float) -> bool:
+	var was := viewer.get_state()
+	var old := space.lift
+	var pose := func() -> Array:
+		var hp := viewer.head(camera.transform.origin.y)
+		return [space.embed(hp[0], hp[1]), space.embed_vector(hp[0], hp[1], hp[2][1])]
+	var here: Array = pose.call()
+	space.lift = lift
+	viewer.shifted(old)
+	var there: Array = pose.call()
+	space.lift = old
+	viewer.set_state(was)
+	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
+
+
+## The black before a throw and after it, in live frames.
+func _blink(delta: float) -> void:
+	if not is_nan(_dark_lift):
+		if _dark >= 1.0:           # the frame before was black
+			_put_lift(_dark_lift)
+			_dark_lift = NAN
+		else:
+			_dark = minf(_dark + delta / BLINK, 1.0)
+	elif _dark > 0.0:
+		_dark = maxf(_dark - delta / BLINK, 0.0)
+	else:
+		return
+	renderer.set_dark(_dark)
+
+
 ## Height of the shared centre above the floor, in metres in either world.
 func set_lift(lift: float) -> void:
+	_dark_lift = NAN
+	_dark = 0.0
+	renderer.set_dark(0.0)
+	_put_lift(lift)
+
+
+func _put_lift(lift: float) -> void:
 	var old := space.lift
 	if old == lift:
 		return

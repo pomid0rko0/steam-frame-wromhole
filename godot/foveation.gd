@@ -266,6 +266,7 @@ func _build() -> void:
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
+			"floor_clear": "#define FLOOR_CLEAR\n", "gravity_clear": "#define GRAVITY\n#define FLOOR_CLEAR\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n", "zone_floor": "#define ZONE_FLOOR\n",
@@ -454,13 +455,17 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
-	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
+	# a program of its own for a floor that stays clear of the zone, as at the start: it asks nothing about it
+	var first := kind if in_zone else kind + "_clear"
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set(first), 0)
 	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
 	_rd.compute_list_end()
-	_dispatch(kind + "_probe", 0)
+	if in_zone:
+		_dispatch(kind + "_probe", 0)
 	_dispatch(kind + "_in_zone", 16)
-	_dispatch(kind + "_fill", 32)
+	if in_zone:
+		_dispatch(kind + "_fill", 32)
 	_rd.capture_timestamp(TS_END)
 
 

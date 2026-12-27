@@ -909,10 +909,10 @@ class LiftRow extends ThroatRow:
 		var t := menu.held_for
 		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
 		var tick := roundi(menu.main.space.lift * DIVISIONS) + steps * dir
-		menu.main.set_lift(float(tick) / DIVISIONS)
+		menu.main.lift_to(float(tick) / DIVISIONS)
 
 	func reset() -> void:
-		menu.main.set_lift(menu.main.LIFT)
+		menu.main.lift_to(menu.main.LIFT)
 
 
 ## The refresh rate (frame_rate.gd).
