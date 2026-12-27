@@ -25,6 +25,8 @@ extends SceneTree
 ## rate or in the tour.
 ## (The menu's buttons themselves: tests/walking_xr_test.gd; Monado's simulated controllers bind
 ## to none of our profiles, so here the menu's own calls stand for them.)
+## With "share shares" after "--" the speed check goes only through its share of the places and of the
+## tour's steps: at 20 Hz it is the longest part, and tools/test_openxr.sh can run all the shares at once.
 ##   tools/test_openxr.sh
 
 const U := preload("res://tests/util.gd")
@@ -40,6 +42,8 @@ var slow_draw: FrameTrace.Sample
 var mismatched := []            # frames drawn with the XR viewport not the size of the images OpenXR takes
 var full_n := 0                 # foveation's texels across at 100%
 var controlling := false        # an agent's turn (_control): the frames below wait
+var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
+var shares := 1
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 var stop_at := "prepare"        # the phase the next speed check is stopped in; "": none, it runs through
@@ -47,6 +51,10 @@ var stopped := 0                # frames since the last stop; 0: none waited for
 
 
 func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.size() == 2:
+		share = int(args[0])
+		shares = int(args[1])
 	# settings as written before the eye's size was the app's own (Menu._load)
 	var old := ConfigFile.new()
 	old.set_value("ui", "strip", true)
@@ -195,6 +203,10 @@ func _process(_delta: float) -> bool:
 	if j > 70 and stop_at != "":
 		_stop(b, p, r)
 		return false
+	# Waits for what a headset alone does pass quickly: for a rate to follow (Monado's never does),
+	# for each variant to compile before its timing.
+	if j > 70 and b.running and b.phase in ["rate", "prepare"]:
+		b.phase_t += 0.25
 	if j > 70 and b.running and b.phase == "tour":
 		tour_frames += 1
 		if b.throat_fixed and b.throat and main.renderer.zone_count.x >= 1 and main.renderer.zone_count.y >= 1:
@@ -208,7 +220,7 @@ func _process(_delta: float) -> bool:
 		var timed := true
 		for i in b.results.size():
 			for k in b.variants.size():
-				var want: int = 0 if b.variants[k].long and not Bench._long(b.PLACES[i]) else segs
+				var want: int = 0 if i % shares != share or b.variants[k].long and not Bench._long(b.PLACES[i]) else segs
 				timed = timed and b.results[i][k].size() == want
 		U.check("speed check: every place timed", timed)
 		U.check("speed check: the tour went round, frames counted", b.report.steps.size() == b.tour.size()
@@ -271,6 +283,8 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 	if stop_at == "prepare":
 		stop_at = ""
 		_press_bench()              # now all the way through
+		b.plan.assign(b.plan.filter(func(s: Vector2i) -> bool: return s.x % shares == share))
+		b.tour.assign(b.tour.slice(b.tour.size() * share / shares, b.tour.size() * (share + 1) / shares))
 		return
 	# Like --bench, quit immediately, and with a check under way. tree_exiting runs after FrameRate._exit_tree.
 	_press_bench()
