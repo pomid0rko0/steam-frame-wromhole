@@ -66,6 +66,7 @@ MAX_FAR = 10
 MAX_OFFSET = 0.5
 BAND = 4
 MIN_IMAGE = 30          # samples (pixels, under foveation texels): an image's centre is checked if it has this many
+MIN_SPECK = 1.0         # texels: an image smaller in all may lie between their rays
 MIN_THICK = 2.0         # and where it is at least this many of them across
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
 STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
@@ -843,9 +844,22 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
         j, px, py = (np.take_along_axis(a[more], b, 1).ravel() for a in (j, px, py))
         found[j[newton(j, px, py)]] = True
         return found
+    def specks(which):
+        """Whether the images these grid rays (gx, gy) meet are specks, less than MIN_SPECK texels in all: one
+        may lie between the texels' rays. By the rays round each, two texels every way."""
+        out = np.zeros(len(which), bool)
+        for i, j in enumerate(which):
+            span = int(np.ceil(2 * texel[gy[j], gx[j]]))
+            y, x = np.mgrid[-span:span + 1, -span:span + 1]
+            k, _, _, _ = trace(l0, n0, to_tangent(n0, pixel_rays(e, gx[j] + x.ravel().astype(float), gy[j] + y.ravel().astype(float)), axes))
+            lab, _ = ndimage.label((k == gk[j]).reshape(x.shape), np.ones((3, 3)))
+            out[i] = lab[span, span] > 0 and (lab == lab[span, span]).sum() * share[gy[j], gx[j]] < MIN_SPECK
+        return out
     lack = ((gk == 1) & ~near_red[gy, gx]) | ((gk == 2) & ~near_green[gy, gx])
     li = np.nonzero(lack)[0]
     lack[li] = steady(gx[li].astype(float), gy[li].astype(float), gk[li], True)
+    if FOVEA:
+        lack[li] &= ~specks(li)
     lacking = int(lack.sum())
     ok = lacking == 0
     line = f'{lacking} grid rays meet a body the picture lacks'

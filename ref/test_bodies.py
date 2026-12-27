@@ -55,7 +55,7 @@ void main() {
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
-	bool met = zone_meet(z, q, h);
+	bool met = zone_meet(z, q, ZONE_ANY, h);
 	vec4 P = vec4(0.0), arrive = vec4(0.0);
 	float l = 0.0;
 	if (met) zone_at(z, h, a.yzw, t, P, arrive, l);

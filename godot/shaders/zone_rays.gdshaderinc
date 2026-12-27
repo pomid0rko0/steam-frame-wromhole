@@ -246,9 +246,9 @@ bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out fl
 	return true;
 }
 
-// The first way into the body, along the pieces in turn: true if nearer than h.len, then h is that. A
-// ray that starts in the body does not see it from within.
-bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
+// The first way into the body, along the pieces in turn (those in may, bits): true if nearer than h.len, then h
+// is that. A ray that starts in the body does not see it from within.
+bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 	float A = length(q.c.xy);
 	float reach = zone_reach(q.cube, q.size);
 	float q2 = reach * reach - q.off * q.off;
@@ -261,6 +261,7 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
 	float R = g_prof.y;
 	for (int k = z.first; k <= 4; k++) {
+		if ((may >> k & 1u) == 0u) continue;
 		bool eye = k == z.first;
 		if (k == 1 || k == 3) {
 			// the stretch of the leg within the bounding ball, in the direction of the way
@@ -415,12 +416,15 @@ vec2 zone_profile(ZonePath z, int k, float s) {
 	return vec2(g_prof2.x - g_prof.y * geo_cos(s), (k == 1 ? z.side : z.away) * (g_prof.z + g_prof.y * (geo_sin(s) - geo_sin(g_prof2.w))));
 }
 
-// Whether a ray between z0 and z1, in a plane round the axis of the eye where the centre C (c = |C_xyz|, w)
-// stands at a turn between psi.x and psi.y, may meet a body within reach of it. By parts of each piece's stretch:
-// how far a ray has turned where it comes to a given place only grows with its impact, or only falls.
+// On which pieces (bits) a ray between z0 and z1, in a plane round the axis of the eye where the centre C
+// (c = |C_xyz|, w) stands at a turn between psi.x and psi.y, may meet a body within reach of it. By parts of each
+// piece's stretch: how far a ray has turned where it comes to a given place only grows with its impact, or only
+// falls. The straight approach is left to the caller.
+const uint ZONE_ANY = 31u;
 const int ZONE_PARTS = 4;
-bool zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi) {
-	if (z0.first != z1.first || z0.passes != z1.passes) return true;
+uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi) {
+	if (z0.first != z1.first || z0.passes != z1.passes) return ZONE_ANY;
+	uint may = 0u;
 	for (int k = max(z0.first, 1); k <= 4; k++) {
 		vec2 st = zone_stretch(z0, k, c, w, reach);
 		if (st.x > st.y) continue;
@@ -435,13 +439,13 @@ bool zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 			float come = a0.y + a1.y + b0.y + b1.y;
 			if (come > 0.0) {
 				// where the last of them that comes there turns back is not known
-				if (come < 4.0 && (a0.y != a1.y || b0.y != b1.y)) return true;
+				if (come < 4.0 && (a0.y != a1.y || b0.y != b1.y)) may |= 1u << k;
 				// the body's width there, by how near this part comes to its centre
 				float near = dot(at, bt) < 0.0 || da > reach || db > reach ? 0.0 : min(da, db);
 				float r = max(min(at.x, bt.x) + c, g_prof2.z);
 				float half_ = 2.0 * geo_asin(min(sqrt(max(reach * reach - near * near, 0.0) / (4.0 * r * c)), 1.0)) + 1e-3;
 				float lo = min(min(a0.x, a1.x), min(b0.x, b1.x)), hi = max(max(a0.x, a1.x), max(b0.x, b1.x));
-				if (psi.x - half_ + ZONE_PI2 * ceil((lo - psi.y - half_) / ZONE_PI2) <= hi) return true;
+				if (psi.x - half_ + ZONE_PI2 * ceil((lo - psi.y - half_) / ZONE_PI2) <= hi) may |= 1u << k;
 			}
 			a0 = b0;
 			a1 = b1;
@@ -449,7 +453,7 @@ bool zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 			da = db;
 		}
 	}
-	return false;
+	return may;
 }
 
 // The point of a hit (R^4), the light's way in there (R^4, unit) and l there
