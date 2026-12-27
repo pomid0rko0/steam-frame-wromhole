@@ -26,6 +26,7 @@ const FALLS := ["с гравитацией", "без гравитации"]  # m
 const OFF_ON := ["выкл", "вкл"]
 const ON_OFF := ["вкл", "выкл"]
 const HINT := "крестовина или левый стик: выбрать, менять\nA — нажать · B — закрыть"
+const BENCH_STOP := "остановить: открой меню, нажми A"
 const SETTLE := 0.5             # s a value stepped to waits before it takes effect
 const LENGTH_RATE := 0.5        # the throat's length held: its (length + LENGTH_PAD) grows or shrinks so much a second
 const LENGTH_PAD := 2.0         # m (so 0 to 80 m in about 7 s, the video's 8 m from 0 in 3)
@@ -314,6 +315,8 @@ func set_open(on: bool) -> void:
 	open = on
 	if open:
 		bench_unseen = false    # it is under its row now
+		if main.bench.running:
+			select("bench")     # A stops it
 		_follow(0.0, true)      # in front of where the head looks now
 		refresh()
 	_show()
@@ -567,15 +570,30 @@ func choose_scale(v: float) -> void:
 	_set_text(_compose())
 
 
-## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
+## The throat's length let go of (its row slid to it): kept for the next start, and in the log. Only
+## here: _save also runs during the speed check, whose places have lengths of their own.
 func _slid() -> void:
-	_save()
+	var cfg := _load()
+	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	_write(cfg)
 	Journal.line("menu: throat ", main.length_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
 static func saved_length(default: float) -> float:
 	return float(_load().get_value("throat", "length", default))
+
+
+## What FrameRate has to put back at the next start, by the app's key in SteamVR's settings, while
+## a speed check holds another rate: [the app's own rate, then FrameRate.left]. Empty: nothing.
+static func kept_rate(key: String) -> Array:
+	return _load().get_value("rate_back", key, [])
+
+
+static func keep_rate(key: String, rates: Array) -> void:
+	var cfg := _load()
+	cfg.set_value("rate_back", key, null if rates.is_empty() else rates)    # null: no such key
+	_write(cfg)
 
 
 ## A foveation choice; kept for the next start.
@@ -615,11 +633,11 @@ func set_strip(on: bool) -> void:
 
 
 ## The settings kept: a setting is written once chosen, so one never chosen follows the default.
+## As chosen, not as the speed check has them now: some rows work while it runs.
 func _save() -> void:
 	var cfg := _load()
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
-	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
@@ -759,6 +777,8 @@ func _compose_line() -> String:
 		lines.push_front(notice_text)
 	if _bench_below():
 		lines.append(bench_text)
+		if main.bench.running:
+			lines.append(BENCH_STOP)
 	return "\n".join(lines)
 
 
@@ -1073,20 +1093,23 @@ class StripRow extends Row:
 		return ON_OFF[i]
 
 
-## The speed check (bench.gd); its result goes under this row.
+## The speed check (bench.gd): starts it, and stops it while it runs. Its result goes under this row.
 class BenchRow extends Row:
 	func count() -> int:
 		return 1
 
 	func text(_i: int) -> String:
 		if menu.main.bench.running:
-			return "идёт"
+			return "остановить"
 		return "замерить"
 
 	func enabled() -> bool:
-		return not menu.main.bench.running and not menu.main.hold
+		return menu.main.bench.running or not menu.main.hold
 
 	func act() -> bool:
-		menu.main.bench.start()
-		menu.set_open(false)        # eyes closed now: the line below says how it goes
+		if menu.main.bench.running:
+			menu.main.bench.stop()
+		else:
+			menu.main.bench.start()
+			menu.set_open(false)    # eyes closed now: the line below says how it goes
 		return true
