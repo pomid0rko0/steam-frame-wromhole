@@ -113,7 +113,8 @@
           src = pkgs.fetchzip {
             urls = [
               "https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa/repository/archive.tar.gz?sha=${MESA_COMMIT}"
-              "https://github.com/chaotic-cx/mesa-mirror/archive/${MESA_COMMIT}.tar.gz"
+              # its mirror, where a cloud session's network lets only the known hosts through
+              "https://gitlab.com/api/v4/projects/freedesktop-sdk%2Fmirrors%2Ffreedesktop%2Fmesa%2Fmesa/repository/archive.tar.gz?sha=${MESA_COMMIT}"
             ];
             extension = "tar.gz";
             hash = "sha256-14lPzin09nyuBK+2VsIAt6FTBg6ecdlJFe6SQXwmm3Y=";

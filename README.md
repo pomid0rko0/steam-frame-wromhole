@@ -99,6 +99,7 @@ set -e
 if ! command -v nix; then
 	mkdir -p /nix /etc/nix
 	echo 'build-users-group =' > /etc/nix/nix.conf   # ставим от root, без отдельных пользователей для сборки
+	echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf   # для nix develop
 	curl -fsSL https://releases.nixos.org/nix/nix-2.35.6/install -o /tmp/install-nix
 	echo '6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e  /tmp/install-nix' | sha256sum -c
 	sh /tmp/install-nix --no-daemon --no-channel-add   # сам сверяет архив, который скачивает
@@ -106,7 +107,7 @@ if ! command -v nix; then
 fi
 cd "$(mktemp -d)"
 curl -fsSL --remote-name-all https://raw.githubusercontent.com/pomid0rko0/steam-frame-wromhole/main/{flake.nix,flake.lock}
-nix --extra-experimental-features 'nix-command flakes' develop --profile /nix/var/nix/profiles/wormhole path:. -c true
+nix develop --profile /nix/var/nix/profiles/wormhole path:. -c true
 ```
 
 Короткий хеш коммита виден в строке `build:` при запуске любой сборки, а также в имени ZIP при локальном экспорте и в Actions. Знак `+` после него означает, что исходники для выбранного пресета отличаются от коммита. Учитываются и новые ресурсы до `git add`, даже если Git их игнорирует. Кеш импорта, предыдущие сборки и исключённые пресетом тесты сами по себе метку не меняют.
