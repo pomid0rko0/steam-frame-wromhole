@@ -85,6 +85,20 @@ render() {   # part, a Godot test script, in the background
 	local i=$n
 	( on_exit; run $i "$@" ) &
 }
+scene() {    # part, prefixes of its pictures, a Godot test script, in the background: then every pixel of their floor and sky
+	n=$((n + 1))
+	free
+	local i=$n unit=$1 prefixes=$2 pre
+	shift 2
+	( on_exit
+	  run $i $unit "$@"
+	  t=$SECONDS
+	  set --
+	  for pre in $prefixes; do set -- "$@" "$OUT/$pre"; done
+	  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 "$CMP/floor.py" "$@" > "$LOGS/$unit.cmp" 2>&1 &
+	  wait "$!"
+	  echo $((SECONDS - t)) > "$LOGS/$unit.time" ) &
+}
 place() {    # a place of curved_check.gd, in the background: its pictures without foveation and with it, then its rays
 	n=$((n + 2))
 	free
@@ -157,14 +171,14 @@ for c in 0 1 2 3 4 5; do
 	want check$c || continue
 	g="chk$c:app,lens,floor,domain,balls,cube,both pln$c+plain:app,floor,domain"
 	[ $c -ge 4 ] || g="$g fov$c+fov:app,floor,domain,balls,cube,both$([ $c = 1 ] && echo ,zones) fpl$c+plain+fov:app,floor,domain,probe"
-	render check$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
+	scene check$c "chk$c pln$c$([ $c -ge 4 ] || echo " fov$c fpl$c")" --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
 done
 # the gravity view (main.set_gravity_view): the floor coloured by gravity (gra), then also the arrows
-# (arr); with the balls and the cube, and without them (grp, arp). Here only the floor's place is checked:
-# its colours, the lines themselves and foveation are view.py's
+# (arr); with the balls and the cube, and without them (grp, arp). The lines themselves and foveation are
+# view.py's
 for c in 0 1 2 3; do
 	want gravity$c || continue
-	render gravity$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c \
+	scene gravity$c "gra$c arr$c grp$c arp$c" --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c \
 		gra$c+gravity:app,lens,floor,domain,balls,cube arr$c+arrows:app,lens,floor,domain,balls,cube \
 		grp$c+gravity+plain:app,floor,domain arp$c+arrows+plain:app,floor,domain
 done
@@ -194,6 +208,10 @@ for p in $PLACES; do
 	verdict "simulated headset, place $p where light is bent, without foveation and with it: everything against traced rays, each eye" cat "$LOGS/place$p.cmp"
 done
 want spoiled && verdict "the check of the places where light is bent: spoiled eyes, blind limits and empty views all fail" cat "$LOGS/spoiled.cmp"
+for u in check0 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3; do
+	want $u || continue
+	verdict "simulated headset, $u: every pixel of the floor and the sky against its own ray, each eye" cat "$LOGS/$u.cmp"
+done
 for c in 0 1 2 3 4 5; do
 	want check$c || continue
 	verdict "simulated headset, case $c: stereo check scene (green on white, red and magenta)" python3 "$CMP/check_scene.py" "$OUT/chk$c"

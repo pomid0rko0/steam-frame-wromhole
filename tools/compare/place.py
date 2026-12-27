@@ -1,6 +1,8 @@
-"""One eye's pictures of a place (tests/curved_check.gd), all of them: each prefix with everything the
-player can have shown (view.py, <prefix>-view), then without (curved.py). They are taken from one spot,
-so their rays, most of the work, are traced once (curved.py's texels_of). Its lines, then PASS if every picture does.
+"""One eye's pictures of a place (tests/curved_check.gd), all of them: each prefix (curved.py), then with
+everything the player can have shown (view.py, <prefix>-view). They are taken from one spot, so their
+rays, most of the work, are traced once (curved.py's texels_of), and what of the curved zone's bodies
+they meet too (Texels.meet), if the picture with the most of them comes first. Its lines, then PASS if
+every picture does.
    python3 tools/compare/place.py left|right prefix [prefix ...]"""
 import json
 import os
@@ -15,9 +17,15 @@ def main(eye, *prefixes):
     side = ('left', 'right').index(eye)
     for prefix in prefixes:
         print(f'{os.path.basename(prefix)}:')
-        for check, pre in ((view, prefix + '-view'), (curved, prefix)):
+        scenes = {}
+        for pre in (prefix, prefix + '-view'):
             with open(pre + '.json') as f:
-                curved.load(json.load(f))
+                scenes[pre] = json.load(f)
+        # the rays at once with what the second picture needs of them besides
+        curved.load(scenes[prefix])
+        curved.texels_of(side, None, scenes[prefix + '-view']['view']['lines']['images'])
+        for check, pre in ((curved, prefix), (view, prefix + '-view')):
+            curved.load(scenes[pre])
             ok &= check.check_eye(pre, side, eye)
     print('PASS' if ok else 'FAIL')
 

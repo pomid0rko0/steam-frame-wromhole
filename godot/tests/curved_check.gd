@@ -311,37 +311,13 @@ static func _walk(sp: WormholeSpace, hp: Array, d: Vector3) -> Array:
 
 
 func _dump(path: String, view := false) -> void:
-	var hp: Array = main._head_pose
-	var f: Array = hp[2]
-	var eyes := []
-	for v in 2:
-		var t: Transform3D = hmd.head * hmd.eyes[v]
-		eyes.append({"basis": [_v3(t.basis.x), _v3(t.basis.y), _v3(t.basis.z)], "origin": _v3(t.origin),
-				"frustum": [hmd.frusta[v].x, hmd.frusta[v].y, hmd.frusta[v].z, hmd.frusta[v].w]})
-	var sp: WormholeSpace = main.space
-	var d := {"profile": [sp.rho0, sp.h, sp.fillet], "lift": sp.lift, "size": [hmd.size.x, hmd.size.y],
-		"head": {"l": hp[0], "n": _v3(hp[1]), "frame": [_v4(f[0]), _v4(f[1]), _v4(f[2])],
-			"pos": _v3(main.camera.transform.origin)},
-		"eyes": eyes, "balls": [], "cubes": [],
-		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
+	var d := U.rays(main, hmd)
 	for i in _objects[0].size():
-		d.balls.append({"c": _v4(_objects[0][i]), "r": _objects[1][i].w})
+		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w})
 	for i in _objects[2].size():
-		d.cubes.append({"c": _v4(_objects[2][i]), "e1": _v4(_objects[3][2 * i]), "e2": _v4(_objects[3][2 * i + 1]),
+		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
 	if view:
-		var ren: Renderer = main.renderer
-		var chunks := Renderer.line_chunks(sp)
-		d.view = {"beta": sp.grav_beta, "statics": Array(ren.lens_static).map(_v4), "statics_a": int(ren.lens_static_n.x),
-				"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
-					"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r}, "beam": {"points": Array(_beam[0]).map(_v4), "radii": Array(_beam[1])}}
-	var fa := FileAccess.open(path, FileAccess.WRITE)
-	fa.store_string(JSON.stringify(d, "\t"))
-
-
-static func _v3(v: Vector3) -> Array:
-	return [v.x, v.y, v.z]
-
-
-static func _v4(v: Vector4) -> Array:
-	return [v.x, v.y, v.z, v.w]
+		d.view = U.seen(main)
+		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
+	U.save_json(d, path)

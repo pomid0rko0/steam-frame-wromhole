@@ -5,7 +5,8 @@ away from its edges) that green does NOT cover. With green wider than the white 
 middle. So how far off it stands is measured too, to a hundredth of a pixel (aside): the white must
 stand within MAX_ASIDE px of the green's middle, and the same white moved by a pixel each way must
 not. And there must be white enough for the green in every TILE px of the picture: the app's lines
-missing from a part of the floor leave nothing uncovered there.
+missing from a part of the floor, or black there, leave nothing uncovered. Of what colour they are, and the
+floor out of Godot's reach, floor.py has.
 Balls: share of green ball-grid pixels outside the app's red silhouette, and the
 difference of their outlines (bounding boxes). The cube: the same
 for Godot's green edges and the app's magenta cube. Where <prefix>_lens_<eye>.png exists (the same picture with
@@ -13,7 +14,7 @@ what the floor's quad draws through the curved zone blue), its blue is left out 
 magenta: there the app draws the images light makes through the zone, Godot none. A white line is
 brighter than what is round it, not just beside a darker line (the gravity view's 1 g contour). With
 --floor-only (the scene without the app's balls) only the floor is compared. With --fovea (the
-pictures foveated, <prefix>_fovea.json: foveation.gd) the floor's lines only in the fovea, where
+pictures foveated, <prefix>.json's fovea: foveation.gd) the floor's lines only in the fovea, where
 they are as sharp as without it: away from it they are softer and wider than green by design, and
 tools/compare/fovea.py checks that nothing there moved. Some foveae hold only level lines: there
 only up and down is measured, and fovea.py's comparison with the plain picture is what sees a
@@ -23,14 +24,14 @@ from PIL import Image
 from scipy import ndimage
 pre = sys.argv[1]
 floor_only = '--floor-only' in sys.argv[2:]
-fovea = json.load(open(f'{pre}_fovea.json')) if '--fovea' in sys.argv[2:] else None
+fovea = json.load(open(f'{pre}.json'))['fovea'] if '--fovea' in sys.argv[2:] else None
 MIN_WHITE = 1000    # white line pixels to judge by (in the fovea: FOVEA_WHITE of its pixels)
 FOVEA_WHITE = 0.005
 REACH = 6           # px: how far the green is moved to find its middle
 UNCOVERED = 0.01    # of the white pixels at most
 MAX_ASIDE = 0.5     # px: right pictures are up to 0.37 off, and moved by a pixel from 0.63 on. Up and down all
                     # are a quarter off one way: Godot's lines lie 2 mm over the floor (check_scene.gd)
-WHITE_SHARE = 0.12  # white pixels to green ones at least, in each tile with TILE_GREEN of these: 0.216 on is right
+WHITE_SHARE = 0.2   # white pixels to green ones at least, in each tile with TILE_GREEN of these: 0.25 on is right
 TILE = 80           # px
 TILE_GREEN = 200
 def img(m, eye): return np.asarray(Image.open(f'{pre}_{m}_{eye}.png').convert('RGB'), int)
@@ -66,7 +67,8 @@ for i, eye in enumerate(('left', 'right')):
     gray = R.mean(axis=2)
     dark = (ndimage.grey_closing(gray, size=(7, 7)) - gray) > 25
     clear = ~ndimage.binary_dilation(dark, iterations=3)
-    W = ((gray - ndimage.grey_opening(gray, size=(7, 7))) > 10) & clear
+    bright = (gray - ndimage.grey_opening(gray, size=(7, 7))) > 10
+    W = bright & clear
     lens_png = f'{pre}_lens_{eye}.png'
     lens = np.zeros_like(W)
     if os.path.exists(lens_png):
@@ -87,10 +89,10 @@ for i, eye in enumerate(('left', 'right')):
     off = max((aside(wl, G, axis) for axis in axes), key=abs)
     # and of the white moved by a pixel, the way it is noticed least
     moved = min((abs(aside(np.roll(W, by, axis) & dom, G, axis)) for axis in axes for by in (1, -1)))
-    # the least white to green of the tiles
+    # the least white to green of the tiles, dark lines or no: black ones must not drop out of both sides
     tile = lambda a: np.add.reduceat(np.add.reduceat(a.astype(int), np.arange(0, a.shape[0], TILE), 0), np.arange(0, a.shape[1], TILE), 1)
-    lines = tile(G & dom & clear)
-    share = np.min(tile(wl)[lines >= TILE_GREEN] / lines[lines >= TILE_GREEN], initial=1.0)
+    lines, white = tile(G & dom), tile(bright & G & dom)
+    share = np.min(white[lines >= TILE_GREEN] / lines[lines >= TILE_GREEN], initial=1.0)
     ok &= wl.sum() > MIN_WHITE and share > WHITE_SHARE and u0 < UNCOVERED and abs(off) <= MAX_ASIDE < moved
     floor = (f'{eye}: floor white px checked {wl.sum()} (to the green {share:.2f} at least), uncovered {100*u0:.2f}%, {abs(off):.2f} px off the green '
              f'(moved by a pixel: {moved:.2f} px or more)')

@@ -1,8 +1,8 @@
 """Does foveation leave every pixel where it is? For each pair of prefixes a:b (b foveated, a the
 same without), each eye:
 - the fovea: <dir>/<b>_app_<eye>.png against <dir>/<a>_app_<eye>.png at the pixels whose centres
-  are nearer than r0 - MARGIN to the pixel g the eye looks at, both from <dir>/<b>_fovea.json
-  (Foveation.fovea: g's x, y, r0 and m per eye, x from the left, y from the top row as the images
+  are nearer than r0 - MARGIN to the pixel g the eye looks at, both from <dir>/<b>.json's
+  fovea (Foveation.fovea: g's x, y, r0 and m per eye, x from the left, y from the top row as the images
   are saved). There a pixel takes the centre of a texel worked out at its own centre (docs/geometry.md,
   «Фовеация»), so only the GPU's rounding tells them apart: the largest difference of any colour channel,
   in 1/255, and how many pixels differ by more than ROUNDING. Passes when those are fewer than
@@ -36,7 +36,7 @@ ok = True
 n = 0
 for pair in sys.argv[2:]:
     a, b, *probed = pair.split(':')
-    fovea = json.load(open(os.path.join(d, b + '_fovea.json')))
+    fovea = json.load(open(os.path.join(d, b + '.json')))['fovea']
     for i, eye in enumerate(('left', 'right')):
         A = np.asarray(Image.open(os.path.join(d, f'{a}_app_{eye}.png')).convert('RGB'), int)
         B = np.asarray(Image.open(os.path.join(d, f'{b}_app_{eye}.png')).convert('RGB'), int)
