@@ -215,6 +215,14 @@ struct ZoneFoot {
 	float past;
 };
 
+// The bundle round the ray z, half a wide, whose neighbours' turns (at the cylinder and out of the zone)
+// are off its own by off
+ZoneFoot zone_foot(ZonePath z, float a, vec2 off) {
+	// the sine of the way's angle along the cylinder is the impact over rho0
+	float along = z.first == 2 ? a : min(a * z.eye.x * abs(z.dir.x) * z.cyl.y / g_prof.x, 1e6);
+	return ZoneFoot(a, 0.5 * abs(off.x), along, 0.5 * abs(off.y));
+}
+
 // The angle off the eye's radial of the rays that wind round the throat for ever: between those that go
 // through it and those that turn back, or, from the cylinder, those that leave it by either end
 float zone_limit(float el, vec3 eye) {

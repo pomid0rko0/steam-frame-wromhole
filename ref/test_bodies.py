@@ -7,6 +7,8 @@ world, takes a point of it, and puts a body near that point: so the body can sta
 way or across two of them, and the image can be any the ray makes on its way. The reference samples
 the whole way and takes the first way in. A ray that grazes a body (the least distance to it within
 GRAZE, and a hundredth of a pixel seen from the eye) may meet it or not.
+Then a texel's bundle of rays round each of those: which of 32 the search says meet the body (ZoneHit.rays)
+against 32 rays shot singly, each as checked above.
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -28,6 +30,9 @@ GRAZE = 1e-4                 # m
 SEEN = 4e-5                  # rad: a twentieth of the headset's pixel, by which a ray's way out may be off
 POINT = 1e-3                 # m: the way in, off the reference's ray at the same length
 RAY = 80.0                   # m: the reference follows a ray this far
+SHARE = 0.25                 # of a texel: next to the rays that wind for ever, or where a cube's corner
+SHARES_OFF = 0.03            # is in it, a bundle's rays are not evenly spread, and its share may be off by
+RAYS_OFF = 0.05              # more in so many of the bundles that meet a body, and so many of all their rays
 STEP = 4e-3                  # m: its samples
 
 COUNTER = '''
@@ -61,14 +66,54 @@ void main() {
 }
 '''
 
+# a bundle half inp[I + 5].z rad wide, with or without the image that turns by less than half a circle
+BUNDLE = '''
+ZonePath path_at(float el, vec3 eye, float a) {
+	vec2 sc = geo_sincos(a);
+	float b, gap, sigma;
+	geo_impact(eye, sc.y, sc.x, b, gap, sigma);
+	return zone_path(el, eye, abs(el) < g_prof.w || (sc.y < 0.0 && b < g_prof2.x), sc.y, sc.x, b, gap, sigma);
+}
+void main() {
+	int i = int(gl_GlobalInvocationID.x);
+	int I = in_per * i, O = out_per * i;
+	vec4 a = inp[I], c = inp[I + 1], e = inp[I + 5];
+	float al = abs(a.x);
+	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
+	float ca, sa, b, gap, sigma;
+	vec3 t;
+	geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
+	float mid = geo_atan2(sa, ca), w = e.z;
+	bool direct = e.w < 0.5;
+	vec4 N = geo_normal(inp[I + 2]);
+	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
+	// as foveation.gdshaderinc has them: by the neighbour's middle ray, next to the limit in closed form
+	ZonePath z = path_at(a.x, eye, mid), y = path_at(a.x, eye, mid + 2.0 * w);
+	ZoneFoot f = zone_foot(z, w, vec2(y.at2.x, y.at4.x) - vec2(z.at2.x, z.at4.x));
+	float limit = zone_limit(a.x, eye);
+	if (abs(mid - limit) < 2.0 * w) z = zone_winding(a.x, eye, mid, limit, f);
+	ZoneHit h;
+	h.len = 1e9;
+	uint bits = zone_meet(z, q, f, direct, h) ? h.rays : 0u, truth = 0u;
+	for (int j = 0; j < 32; j++) {
+		ZoneHit g;
+		g.len = 1e9;
+		if (zone_meet(path_at(a.x, eye, mid + w * ((float(j) + 0.5) / 16.0 - 1.0)), q, ZoneFoot(0.0, 0.0, 0.0, 0.0), direct, g))
+			truth |= 1u << uint(ca < 0.0 && z.first != 4 ? 31 - j : j);      // from the least impact
+	}
+	outp[O] = vec4(bitCount(bits), bitCount(truth), bitCount(bits ^ truth), abs(mid - limit) < w && z.first != 2 ? 1.0 : 0.0) / 32.0;
+	outp[O + 1] = outp[O + 2] = outp[O + 3] = vec4(0.0);
+}
+'''
+
 
 class Rays(tg.Gpu):
-    def __init__(self, ctx, uploads):
+    def __init__(self, ctx, uploads, kernel=KERNEL):
         self.ctx = ctx
         files = ('layout', 'geo', 'zone_rays')
         geometry = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in files)
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
-        src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), KERNEL))
+        src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), kernel))
         p = self.prog = ctx.compute_shader(src)
         height, width, channels = uploads['g_tab'].shape
         self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
@@ -242,7 +287,26 @@ def shape_checks(i, shape, cases, seed, uploads):
     print(('FAIL ' if wrong else 'PASS ') + f'{name}: bodies met by rays  {cases} rays, {met} meet one, on the pieces {pieces.tolist()}, '
           f'{err[0]:.1e} m off the ray, {err[1]:.1e} m off the body at most; {ill} by the launch the GPU took; steps {st.mean():.1f} on average, {np.percentile(st, 99):.0f} in 99%, {st.max()} at most; {len(wrong)} wrong; {time.time() - t0:.0f} s'
           + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
-    return len(wrong)
+    return len(wrong) + bundles(name, gpu.ctx, uploads, data, rng)
+
+
+def bundles(name, ctx, uploads, data, rng):
+    """The same bodies met by bundles from a pixel to a dozen wide."""
+    rows = []
+    for row, *_, body in data:
+        for _ in range(4):
+            w, alpha = 10 ** rng.uniform(-3, -1.8), body[7]
+            row = np.r_[row[:22], w, float(rng.integers(2))]
+            # past the eye's own axis a ray's plane is the other half of it
+            if min(alpha, np.pi - alpha) > 2.5 * w:
+                rows.append(row)
+    got, truth, off, split = Rays(ctx, uploads, BUNDLE).ask(rows)[:, 0].astype(float).T
+    met = ((got > 0) | (truth > 0)) & (split == 0)     # (those foveation.gdshaderinc takes by two bundles)
+    wrong = met & (np.abs(got - truth) > SHARE)
+    ok = met.sum() > 0.2 * len(rows) and wrong.sum() <= SHARES_OFF * met.sum() and off[met].mean() <= RAYS_OFF
+    print(('PASS ' if ok else 'FAIL ') + f'{name}: shares of bundles  {met.sum()} of {len(rows)} bundles meet a body, {wrong.sum()} of a share off by over {SHARE}, '
+          f'rms {np.sqrt(np.mean((got - truth)[met] ** 2)):.3f}, {100 * off[met].mean():.1f}% of the rays wrong', flush=True)
+    return int(not ok)
 
 
 def main(args):

@@ -387,13 +387,10 @@ void main() {
 	s_ray[me] = vec3(geo_atan2(sa, ca), z.at2.x, z.at4.x);
 	barrier();
 	vec3 r0 = s_ray[me], rx = s_ray[me ^ 1u], ry = s_ray[me ^ 8u];
-	ZoneFoot f;
 	// (a square spreads as widely whichever way it is seen: by the root of the squares)
-	f.a = 0.5 * length(vec2(rx.x, ry.x) - r0.x);
-	f.psi2 = 0.5 * length(vec2(rx.y, ry.y) - r0.y);
-	f.past = 0.5 * length(vec2(rx.z, ry.z) - r0.z);
-	// the sine of the way's angle there is the impact over rho0
-	f.cyl = z.first == 2 ? f.a : min(f.a * eye.x * abs(ca) * z.cyl.y / g_prof.x, 1e6);
+	rx -= r0;
+	ry -= r0;
+	ZoneFoot f = zone_foot(z, 0.5 * length(vec2(rx.x, ry.x)), vec2(length(vec2(rx.y, ry.y)), length(vec2(rx.z, ry.z))));
 	if (!used) return;
 	vec4 back = imageLoad(out_img, ivec3(id));
 	// Next to the rays that wind round the throat for ever its neighbours may go the other way. They part the
