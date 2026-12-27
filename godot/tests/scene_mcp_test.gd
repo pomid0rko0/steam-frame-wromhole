@@ -498,6 +498,28 @@ func _clock() -> void:
 			server.control.ended = 1
 		while reply.is_empty():
 			await process_frame
+	# wear.gd promises a wearer the picture within one listening frame. No waiting for the clock then.
+	for waiting in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		if waiting:
+			client.begin("tools/call", {"name": "release", "arguments": {}})
+			while server.controller:
+				await process_frame
+			server.control.ended += 60_000
+			for i in 3:
+				await process_frame
+		var held := server.control != null
+		hmd.sensor = true
+		while main.wear.busy == "":
+			await process_frame
+		U.check("%s, the GPU still slow, the headset is put on: its picture is back in the same frame"
+				% ("control is ending" if waiting else "under control"), held and server.control == null
+				and XRServer.primary_interface == hmd)
+		if waiting:
+			await client.reply("tools/call")
+		hmd.sensor = false
 	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
 	main.rate.gpu_clock = ""
 
