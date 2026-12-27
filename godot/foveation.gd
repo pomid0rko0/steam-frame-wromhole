@@ -68,6 +68,7 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles left to the floor's second pass (foveation.gdshaderinc's CutTiles)
 var _zone: RID                      # the bodies in the zone (foveation.gdshaderinc's ZoneBodies)
+var _probes: RID                    # what their first rays met (its ZoneProbes)
 var _zone_tiles: RID                # and the tiles that may show them (its ZoneTiles)
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
 var _zone_n := 0                    # how many
@@ -191,12 +192,13 @@ func _make(n: Vector2i) -> void:
 	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
-	for r in [_cut, _zone_tiles]:
+	for r in [_cut, _zone_tiles, _probes]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_cut = _rd.storage_buffer_create(16 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 16 + 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 32 + 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_probes = _rd.storage_buffer_create(5 * 16 * tiles)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -232,7 +234,7 @@ func _build() -> void:
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n"}
+			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_bodies": "#define ZONE_BODIES\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
 		var src := RDShaderSource.new()
@@ -283,7 +285,7 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 10:
+	for b in 11:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -319,6 +321,9 @@ func _uniform_set(kind: String) -> RID:
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_zone_tiles)
+			10:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_probes)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -414,6 +419,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var none := PackedInt32Array([256, 0, 1, 0]).to_byte_array()      # the shader's LIST_ROW a row, no rows
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, none.size(), none)
+	var groups := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
+	_rd.buffer_update(_zone_tiles, ZONE_AXES + 16, groups.size(), groups)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -449,6 +456,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
 		_rd.compute_list_end()
+		_dispatch("zone_probe", _zone_tiles, ZONE_AXES + 16)
 		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES)
 	_rd.capture_timestamp(TS_END)
 
