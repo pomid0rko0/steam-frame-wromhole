@@ -51,7 +51,8 @@ HIDDEN = 0.2            # of the pixels where something hides a line or the beam
 MIN_HIDDEN = 40         # px: fewer say nothing
 STRAY = 3               # px off the beam's place and more: another beam
 MAX_STRAY = 10          # px
-MIN_THERE = 0.5         # of the pixels of a piece of a line, or of an object, that must show it
+MIN_THERE = 0.25        # of the pixels of a piece of a line, of the arrows or of an object, that must show
+                        # it: right ones have 0.32 and more, a missing one up to 0.01
 MIN_FIT = 150           # px: one of as many must fit best where it is, or be no more than
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
@@ -180,6 +181,8 @@ class Backdrop(rays.Backdrop):
         t, which, x, d = beyond(self.more, i, self.l[self.used], self.way[self.used])
         met = which >= 0
         col[self.used[i[met]]] = lit(which[met], x[met], d[met])
+        self.thing = np.full(len(col), -1)      # which object a texel shows
+        self.thing[self.used[i[met]]] = which[met]
         return col
 
 
@@ -193,7 +196,8 @@ def beyond(more, i, l, way):
 
 def ribbons(l, beta):
     """What the field lines show at the places (l, beta) of their surface: the colour (linear), and
-    which line it is (-1: none). An arrow lies over its line; the outline is what is inside neither."""
+    which line it is (-1: none); whether that is an arrow's, whether the line itself is there. An arrow
+    lies over its line; the outline is what is inside neither."""
     v = rays.D['view']['lines']
     q = np.array(v['vertices'], float).reshape(-1, 4)
     data = np.array(v['data'], float).reshape(-1, 3, 4)       # (colour), (how far in the coloured part), (in the line)
@@ -210,6 +214,7 @@ def ribbons(l, beta):
     # a piece goes on the line of the one before if it starts where that ends
     ends = q.reshape(-1, size, 4)
     line = np.r_[0, np.cumsum(np.abs(ends[1:, 0] - ends[:-1, 2 * steps]).max(1) > 1e-4)]
+    of_strip = None
     for corners in (strip, arrows):
         T = (np.arange(len(q) // size)[:, None, None] * size + np.array(corners)[None]).reshape(-1, 3)
         whose = np.repeat(line, len(corners))
@@ -226,7 +231,11 @@ def ribbons(l, beta):
                 at = np.einsum('ik,kjm->ijm', np.stack([1 - a - b, a, b], 1)[on], data[T[t]])
                 inside = (at[:, 1, :3].min(1) >= 0) | (at[:, 2, :2].min(1) >= 0)
                 colour[i[on]], there[i[on]] = np.where(inside[:, None], at[:, 0, :3], v['rim']), whose[t]
-    return colour, there
+                if of_strip is not None:
+                    arrow[i[on]] = True
+        if of_strip is None:
+            of_strip, arrow = there >= 0, np.zeros(len(l), bool)
+    return colour, there, arrow, of_strip
 
 
 def march(S, s):
@@ -365,11 +374,14 @@ class Expected:
             reach[met] = t[met]
             thing[met] = which[met]
         thing = thing.reshape(H, W)
+        self.straight = np.zeros((H, W), bool)
+        if abs(b.l0) >= rays.L:
+            self.straight.ravel()[np.flatnonzero(met)] = True
         self.seen, self.object, self.reach = seen.reshape(H, W, 3), thing >= 0, reach.reshape(H, W)
         # the lines: each pixel's first crossing of their surface that shows one
         pixel, l, beta, way, turns = cross
         pixel = pixel.astype(int)
-        colour, line = ribbons(l, beta)
+        colour, line, arrow, strip = ribbons(l, beta)
         i = np.nonzero((line >= 0) & (turns < images) & (way <= reach[pixel]))[0]
         i = i[np.argsort(-way[i], kind='stable')]
         first = np.full(H * W, -1)
@@ -387,11 +399,28 @@ class Expected:
             lab, n = ndimage.label(grown(whole == q, SHIFT))
             pieces = np.where(whole == q, len(names) + lab - 1, pieces)
             names += [f'field line {q}, piece {i}' for i in range(n)]
-        solids = thing, [f'object {q}' for q in range(thing.max() + 1)]
-        self.things = {'line': (pieces, names), 'object': solids}
+        # the arrows' heads past their lines, all as one thing: a head is a few pixels, among other lines
+        arrow, strip = (np.r_[q, False][first].reshape(H, W) for q in (arrow, strip))
+        self.head = arrow & ~strip
+        solids = thing, [f'object {q}' for q in range(len(scenery()[0]))]
+        self.things = {'line': (pieces, names), 'arrow': (np.where(arrow & ~grown(strip, SHIFT + 2), 0, -1), ['the arrows']),
+                       'object': self.in_texture(*solids)}
         self.whole = {'line': (whole, [f'field line {q}' for q in range(whole.max() + 1)]), 'object': solids}
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
+
+
+    def in_texture(self, thing, names):
+        """The objects by the pixel, those of foveation's texture by the texel that gives a pixel most of
+        its colour, if that is a quarter and more."""
+        b = self.back
+        if rays.FOVEA:
+            at, w = (np.stack([q[i] for q in b.four]) for i in (0, 1))
+            w = w * (b.thing[at] >= 0)
+            top = np.argmax(w, 0)[None]
+            of, share = np.take_along_axis(b.thing[at], top, 0)[0], np.take_along_axis(w, top, 0)[0]
+            thing = np.where(self.straight, thing, np.where(share >= 0.25, of, -1))
+        return thing, names
 
 
 def grown(a, by=1):
@@ -436,8 +465,9 @@ class Judge:
         self.show = self.solid.shows(img)
         self.fine = self.solid.fine(self.show)
         mixed = b.covered()
-        bodies = (self.solid.want > 0) & (self.solid.way < e.reach) | ~rays.open_background(img)
-        self.bodies = grown(bodies) | mixed | ~b.ends
+        # and what the picture has of a body's edge past where it must be: not any red, a line can be red
+        bodies = (self.solid.want > 0) & (self.solid.way < e.reach)
+        self.bodies = grown(bodies | (~rays.open_background(img) & grown(bodies, 3))) | mixed | ~b.ends
         clear = ~self.bodies & ~grown(beam_mask(img))
         self.plain = clear & ~grown(e.any_line, APART) & ~grown(e.beam, APART)
         # what is drawn next to the objects, but for the lines
@@ -451,7 +481,8 @@ class Judge:
                                   grown(e.beam) & ~self.bodies & ~grown(e.any_line & (e.line_way < e.beam_way)))
         # each thing by itself: its pixels with nothing else near to be taken for it, and all of it
         line = np.where(grown(self.bodies, SHIFT) | grown(e.beam, SHIFT + 1), -1, e.things['line'][0])
-        self.lone = {'line': rays.apart(line, e.any_line.astype(int)), 'object': self.plain & e.object}
+        self.lone = {'line': rays.apart(line, e.any_line.astype(int)), 'arrow': (line >= 0) & (e.things['arrow'][0] >= 0),
+                     'object': self.plain & (e.things['object'][0] >= 0)}
         self.clear = {'line': shown & e.any_line, 'object': self.plain & e.object}
         self.pieces = {kind: np.bincount(e.things[kind][0][lone], minlength=1) for kind, lone in self.lone.items()}
         # the lines behind a body, whole in front of them
@@ -508,19 +539,20 @@ class Judge:
             bad.append(name)
 
     def wrong_each(self, kind, img, piece=None, whole=None):
-        """Each piece of a line, and each object, by itself: there, and where it must be (or one piece, or
-        one whole line alone): what is wrong, and a line to print."""
-        ref, clear = self.e.line if kind == 'line' else self.e.seen, self.clear[kind]
+        """Each piece of a line and each object by itself, and all the arrows: there, and, but for the
+        arrows, which go with their lines, where it must be (or one piece, or one whole line alone): what
+        is wrong, and a line to print."""
+        ref = self.e.line if kind == 'line' else self.e.seen
         which, names = self.e.things[kind]
         lone = self.lone[kind] if piece is None else self.lone[kind] & (which == piece)
         faults, share, worst = [], np.ones(1), 0
         if whole is None:
-            there = self.drawn(img, lone) if kind == 'line' else lone & ~differs(img, self.e.seen)
+            there = self.drawn(img, lone) if kind != 'object' else lone & ~differs(img, self.e.seen)
             n, got = (np.bincount(which[q], minlength=len(names)) for q in (lone, there))
             share = np.where(n >= rays.FEW, got / np.maximum(n, 1), 1.0)
             faults += [f'{names[i]} missing' for i in np.nonzero(share < MIN_THERE)[0]]
-        which, names = self.e.whole[kind]
-        if piece is None:
+        if piece is None and kind in self.clear:
+            (which, names), clear = self.e.whole[kind], self.clear[kind]
             for i in np.nonzero(np.bincount(which[clear], minlength=1) >= MIN_FIT)[0] if whole is None else [whole]:
                 _, gain, _, m = fit(img, ref, clear & (which == i))
                 worst = max(worst, round(gain * m))
@@ -563,14 +595,19 @@ class Judge:
                 yield f'{part} {way}', np.where(np.roll(mask, by, axis)[..., None], np.roll(img, by, axis), without), part
         for kind in self.lone:
             all_drawn = drawn['objects'] if kind == 'object' else np.logical_or.reduce([drawn[k] for k in e.lines])
-            for how, ((which, names), where, least) in {'gone': (e.things[kind], self.lone[kind], rays.FEW),
-                                                        'moved': (e.whole[kind], self.clear[kind], MIN_FIT)}.items():
+            ways = {'gone': (e.things[kind], self.lone[kind], rays.FEW)}
+            if kind in self.clear:
+                ways['moved'] = e.whole[kind], self.clear[kind], MIN_FIT
+            for how, ((which, names), where, least) in ways.items():
                 whose = which[tuple(ndimage.distance_transform_edt(which < 0, return_distances=False, return_indices=True))]
                 for i in np.nonzero(np.bincount(which[where], minlength=1) >= least)[0]:
                     mask = all_drawn & (whose == i)
-                    if how == 'gone' and kind == 'line':
+                    if how == 'gone' and kind != 'object':
                         # what is drawn a pixel or two aside too, or it would not be gone
-                        mask = grown(which == i, SHIFT) & ((which == i) | ~e.any_line) & off
+                        mine = e.head if kind == 'arrow' else which == i
+                        mask = grown(mine, SHIFT) & (mine | ~e.any_line) & off
+                    elif how == 'gone':
+                        mask = which == i
                     without = self.without(img, mask, mask if kind == 'object' else None)
                     if how == 'gone':
                         yield f'{names[i]} gone', without, (kind, i, None)
@@ -594,7 +631,8 @@ class Judge:
         to it, at hand all round its edge."""
         if solid is None:
             return np.where(mask[..., None], self.e.seen, img)
-        nearest = ndimage.distance_transform_edt(grown(self.e.object, 1), return_distances=False, return_indices=True)
+        near = grown(self.e.object | (self.e.things['object'][0] >= 0), 2)
+        nearest = ndimage.distance_transform_edt(near, return_distances=False, return_indices=True)
         return np.where(mask[..., None], self.e.seen[tuple(nearest)], img)
 
 
