@@ -17,6 +17,7 @@ const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 # way out's table, after the floor's texture, after the bodies in the zone
 const PROBES := 11                  # foveation.gdshaderinc's
 const PROBED := 32768               # tiles whose first rays have a place, at most (some 17 MB)
+const SUBGROUPS := "#extension GL_KHR_shader_subgroup_basic : require\n#extension GL_KHR_shader_subgroup_ballot : require\n"
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
 const TS_FLOOR := "foveation floor"
@@ -46,7 +47,8 @@ var _pipes := {}
 var _sweep_set: RID
 var _sets := {}
 var _ubo: RID
-var _eyes: RID
+var _eyes: RID                      # the eyes in the space, as their pass writes them, and as the others read them
+var _eyes_in: RID
 var _tex: RID                       # the colours, rgba16f, a layer per eye
 var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 4, rgba32f
 var _warp: RID                      # a row per eye: (g, c), (r0, m, the texels across, down), (the picture's pixels across, down)
@@ -248,7 +250,7 @@ func _build() -> void:
 	for kind: String in defs:
 		var src := RDShaderSource.new()
 		var inc := geo + "\n" + look + "\n" + (zone if kind.begins_with("zone") else lens)
-		src.source_compute = "#version 450\n" + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
+		src.source_compute = "#version 450\n" + SUBGROUPS + defs[kind] + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		if kind == "sweep":
 			src.source_compute = "#version 450\n" + layout + "\n" + (load("res://shaders/sweep.gdshaderinc") as ShaderInclude).code
 		var spirv := _rd.shader_compile_spirv_from_source(src)
@@ -265,6 +267,7 @@ func _build() -> void:
 	_sampler = _rd.sampler_create(s)
 	_ubo = _rd.uniform_buffer_create(448)
 	_eyes = _rd.storage_buffer_create(192)
+	_eyes_in = _rd.uniform_buffer_create(192)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
@@ -309,8 +312,8 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 				u.add_id(_ubo)
 			3:
-				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id(_eyes)
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if kind == "eyes" else RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+				u.add_id(_eyes if kind == "eyes" else _eyes_in)
 			4:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 				u.add_id(_tex)
@@ -453,7 +456,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["eyes"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("eyes"), 0)
 	_rd.compute_list_dispatch(cl, 1, 1, 1)
-	_rd.compute_list_add_barrier(cl)
+	_rd.compute_list_end()
+	_rd.buffer_copy(_eyes, _eyes_in, 0, 0, 192)
+	cl = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["table"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("table"), 0)
 	_rd.compute_list_dispatch(cl, ceili(XT_N / 64.0), 2 * views, 1)
