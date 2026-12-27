@@ -63,6 +63,7 @@ class Hand:
 ## went with it that an opening hand does not change (taken). Until there is news the hand stays as it was.
 class Hearing:
 	const TAP := 0.3     # s a leap is not believed: nearly twice the longest tap measured
+	const FAST := 2.5    # m/s: nobody presses the button in such a throw. The taps were at up to 1.4, the throws from 4 on
 	# Chosen, not measured. The log's "input:" lines are there to measure them.
 	const LOST := 5.0    # s without the grip, the focus here: nobody holds SteamVR's button so long, the controller is off
 	const WAKE := 0.5    # s of them with the controller heard: its grip, late after the pose, is back by then
@@ -84,7 +85,7 @@ class Hearing:
 		var here := h.tracked or h.pointed
 		var said := h.squeeze
 		var taken := not alone or (not here and blind < 1.5 * dt)
-		var leapt := analog and grip > Hands.GRIP_ON
+		var leapt := analog and grip > Hands.GRIP_ON and main.hands.speed(i) < FAST
 		if said > 0.0:
 			doubt = 0.0
 			spent = 0.0
