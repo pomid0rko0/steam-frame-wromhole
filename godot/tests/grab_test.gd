@@ -55,9 +55,11 @@ func _initialize() -> void:
 	_run()
 
 
+## Continue where a frame is about to be drawn, with everything as it will be seen. After that the
+## toys are already on their way to the next one (Main._drawn).
 func _step(n := 1) -> void:
 	for _k in n:
-		await process_frame
+		await RenderingServer.frame_pre_draw
 
 
 ## A hand's grip pose in the room; untracked, the controller has lost it (as Godot's OpenXR
