@@ -60,7 +60,7 @@ void main() {
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, zone_reach(e.y > 0.5, e.x), a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
-	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, h);
+	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0, 0.0), ZONE_ANY, h);
 	vec4 P = vec4(0.0), n = vec4(0.0), arrive = vec4(0.0), across;
 	float l = 0.0;
 	if (met) zone_at(h, a.yzw, t, P, n, arrive, across, l);
@@ -102,7 +102,7 @@ void main() {
 	for (int j = 0; j < 32; j++) {
 		ZoneHit g;
 		g.len = 1e9;
-		if (zone_meet(path_at(a.x, eye, mid + w * ((float(j) + 0.5) / 16.0 - 1.0)), q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, g))
+		if (zone_meet(path_at(a.x, eye, mid + w * ((float(j) + 0.5) / 16.0 - 1.0)), q, ZoneFoot(0.0, 0.0, 0.0, 0.0, 0.0), ZONE_ANY, g))
 			truth |= 1u << uint(ca < 0.0 && z.first != 4 ? 31 - j : j);      // from the least impact
 	}
 	outp[O] = vec4(bitCount(bits), bitCount(truth), bitCount(bits ^ truth), abs(mid - limit) < w && z.first != 2 ? 1.0 : 0.0) / 32.0;
