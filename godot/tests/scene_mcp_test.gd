@@ -478,13 +478,26 @@ func _clock() -> void:
 		while reply.is_empty():
 			await process_frame
 		U.check("the answer names the saved frame", reply[0].released and reply[0].restored == original.number)
-	run_at.call(834)
-	await _take()
-	run_at.call(231)
-	var from := Time.get_ticks_msec()
-	await _state("release")
-	U.check("a clock that stays low holds the picture no longer than the limit", server.control == null
-			and Time.get_ticks_msec() - from >= Server.ControlSession.WARM_MS, "%d ms" % (Time.get_ticks_msec() - from))
+	# The clock never comes back. README.md promises the picture after 0.2 s all the same. Set the
+	# time of release instead of measuring the wait: a loaded machine draws slowly.
+	for late in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		var reply := []
+		(func() -> void: reply.append(await _state("release"))).call()
+		while server.controller:
+			await process_frame
+		if server.control:
+			server.control.ended = Time.get_ticks_msec() + (-200 if late else 60_000)
+		for i in 3:
+			await process_frame
+		U.check("0.2 s are over: the picture is back at any clock" if late else "a clock that stays low: the headset still waits",
+				(server.control == null) == late)
+		if server.control:
+			server.control.ended = 1
+		while reply.is_empty():
+			await process_frame
 	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
 	main.rate.gpu_clock = ""
 
