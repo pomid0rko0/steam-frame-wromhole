@@ -61,7 +61,7 @@ func _process(_delta: float) -> bool:
 	OS.remove_logger(blocking)
 	print(JSON.stringify(seen, "  "))
 	U.check("nothing of the game is written to the log from the drawing thread", blocking.lines.is_empty(), str(blocking.lines.slice(0, 5)))
-	for length in ["8 m ", "80 m "]:
+	for length: String in ["8 m ", "%.0f m " % Bench.LONG]:
 		for what in ["demo_throw", "demo_drop", "throw", "catch", "in the cylinder", "toys in the zone", "world B side",
 				"field lines", "capacity"]:
 			U.check(length + what, seen.has(length + what))

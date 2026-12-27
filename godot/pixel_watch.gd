@@ -222,7 +222,7 @@ func _resize(size: Vector2i, format: int) -> void:
 	_known = _rd.storage_buffer_create(bits.size(), bits)
 	_release()
 	_size = size
-	print("pixel watch: %s, %d x %d an eye, format %d" % ["the whole pass" if _way == WHOLE else "a split pass", size.x, size.y, format])
+	Journal.line("pixel watch: %s, %d x %d an eye, format %d" % ["the whole pass" if _way == WHOLE else "a split pass", size.x, size.y, format])
 
 
 func _release() -> void:
