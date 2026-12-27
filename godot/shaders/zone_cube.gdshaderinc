@@ -375,7 +375,8 @@ vec2 zc_item(ZCube q, ZPieces pcs, ZAxis ax, int it, float th, vec3 t, vec3 m) {
 // hyperplane's normal m) on the cube's face (-1: none, the chord's in (l, alpha)): on the face in its
 // own coordinates, where it is an exact square and the chord between two of its points on it, from the
 // chord's point across the chord, on the face, to where it is on the half-surface (the root of P . m,
-// as zc_cut's; the end nearer it where the face has none: a face next to in the half-surface there).
+// as zc_cut's; where the face has none, its end on the half-surface: a face next to in it there; else the chord's
+// point: the half-surface runs along the face, and which end is nearer it is float32's noise. zc_on_cube has the rest).
 vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	if (f <= 0.0) return pa;
 	if (f >= 1.0) return pb;
@@ -416,7 +417,7 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	} else if (g0 * ghi <= 0.0) {
 		a0 = 0.0; a1 = hi; f0 = g0; f1 = ghi;
 	} else {
-		vec4 best = abs(glo) < abs(g0) ? (abs(glo) < abs(ghi) ? Pl : Ph) : (abs(ghi) < abs(g0) ? Ph : P0);
+		vec4 best = abs(glo) <= ZC_ON ? Pl : (abs(ghi) <= ZC_ON ? Ph : P0);
 		return zc_la(q, best, t);
 	}
 	int side = 0;
@@ -446,10 +447,15 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 // A node (l, alpha) on the half-surface toward t, on the cube: where the half-surface runs along a face, just under it
 // or over it, there is no point of the face on it to put the node at (zc_cut, zc_between take the nearest). Such a
 // node goes to the face beside it, off its column's half-surface by as much, and own is its direction across the
-// axis. Left where it was, it was a dent in the cube, up to a dozen pixels deep.
+// axis. Left where it was, it was a dent in the cube, up to a dozen pixels deep. A node across the axis (alpha below 0
+// or past pi) is on the half-surface opposite.
 vec2 zc_on_cube(ZCube q, vec2 p, vec3 t, out vec3 own) {
 	own = t;
-	vec4 X = zone_point(p.x, p.y, q.en, t) - q.C;
+	if (p.y < 0.0 || p.y > GEO_PI) {
+		p.y = p.y < 0.0 ? -p.y : 2.0 * GEO_PI - p.y;
+		own = -t;
+	}
+	vec4 X = zone_point(p.x, p.y, q.en, own) - q.C;
 	vec3 x = vec3(dot(X, q.E[0]), dot(X, q.E[1]), dot(X, q.E[2])) / q.s, ax = abs(x);
 	float most = max(max(ax.x, ax.y), ax.z);
 	if (!(abs(most - 1.0) * q.s > ZC_OFF)) return p;
