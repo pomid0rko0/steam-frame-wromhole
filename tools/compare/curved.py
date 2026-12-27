@@ -53,7 +53,7 @@ from scipy.spatial.distance import cdist
 
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
-MAX_FAR = 10            # px
+MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
 MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner than a pixel for
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides

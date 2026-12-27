@@ -253,7 +253,7 @@ class Curved(unittest.TestCase):
                 judge = view.Judge(img, view.Expected(1))
                 spoils = {name: picture for name, picture, _ in judge.spoiled(img, other)}
                 alone = [name for name in spoils if 'field line' in name or name.startswith('object 0') or 'beam' in name]
-                self.assertTrue({'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too"} <= set(alone), alone)
+                self.assertTrue({'field line 0 gone', 'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too"} <= set(alone), alone)
                 for name in ['lines a pixel right', 'objects gone', "the other eye's", *alone]:
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)

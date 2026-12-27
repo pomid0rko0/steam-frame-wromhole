@@ -15,17 +15,17 @@ Checks per eye:
     MAX_OFF of the pixels may be of another colour. That alone would not do: a line's
     pieces are straight in the picture where the line is a curve, and an image a fraction of a pixel
     thick comes and goes with a hair of the ray's direction;
-  each line and each object by itself, or one missing would be lost among thirty: each piece of a line,
-    each object and the arrows are there (MIN_THERE of their pixels), and no line and no object fits better
-    moved (by MAX_BETTER px);
+  each line and each object by itself, or one missing would be lost among thirty: each is there, and so are
+    the arrows (Judge.sought: a line also square by square of the picture, where no other is next to it),
+    and none fits better moved (by MAX_BETTER px);
   the bodies, as curved.py has them (Bodies), where nothing else is drawn over them;
   no line shows through a body in front of it (HIDDEN), and the beam nowhere but in its place (MAX_STRAY).
 And as in curved.py the check itself: the picture spoiled each way a wrong eye may look (Judge.spoiled)
 must fail, every way, or the eye does:
   all but the lines, the objects, the beam and the bodies: black, the other eye's, moved by a pixel;
   the objects, the lines, the beam, each kind whole: gone, black, the other eye's, moved by a pixel;
-  each piece of a line and each object: gone, each line and each object moved by a pixel where that shows,
-    and the arrows gone;
+  each line, each piece of one, each object and the arrows: gone; each line and each object: moved by a
+    pixel, where that shows;
   the bodies, as in curved.py;
   a second beam, the other eye's beam besides its own, the lines drawn through the bodies.
 What is not to be seen from a place (far off there is no line and no object) is not checked there.
@@ -59,6 +59,8 @@ STRAY = 3               # px off the beam's place and more: another beam
 MAX_STRAY = 10          # px
 MIN_PIECE = 30          # px: of a line in a square, of the arrows, of an object, as many must be there:
 MIN_THERE = 0.5         # that much of them. Right ones have 0.59 and more, a missing one up to 0.01
+MIN_LINE = 120          # px: and of a whole line of as many
+MIN_IN_PLACE = 0.3      # that much on the very pixel: right ones have 0.51 and more, a missing one none
 MIN_FIT = 150           # px: one of as many must fit best where it is, or be no more than
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
@@ -339,8 +341,8 @@ def beam(side):
 class Expected:
     """What an eye must see: seen [H, W, 3], sRGB, everything but the lines, the beam and the bodies;
     line [H, W, 3] and lines (which pixels): a kind's name to them; object: where the scene's objects are.
-    things: which piece of a line, and which object, each pixel shows (-1 none), and their names; whole:
-    which line."""
+    whole, pieces, objects: which line, which piece of it and which object each pixel shows (-1 none), and
+    their names; straight_object: which object its own ray meets."""
 
     def __init__(self, side):
         W, H, images = rays.W, rays.H, rays.D['view']['lines']['images']
@@ -404,13 +406,12 @@ class Expected:
         named, pieces = np.unique(np.where(whole < 0, -1, whole * 10 ** 6 + square), return_inverse=True)
         pieces = pieces.reshape(H, W) - (named[0] < 0)
         names = [f'field line {q // 10 ** 6} at ({q % 1000 * PIECE}, {q // 1000 % 1000 * PIECE})' for q in named[named >= 0]]
-        # the arrows' heads past their lines, all as one thing: a head is a few pixels, among other lines
+        # the arrows' heads beside their lines, all as one thing: a head is a few pixels
         arrow, strip = (np.r_[q, False][first].reshape(H, W) for q in (arrow, strip))
         self.head = arrow & ~strip
-        solids = thing, [f'object {q}' for q in range(len(scenery()[0]))]
-        self.things = {'line': (pieces, names), 'arrow': (np.where(arrow & ~grown(strip, SHIFT + 2), 0, -1), ['the arrows']),
-                       'object': self.in_texture(*solids)}
-        self.whole = {'line': (whole, [f'field line {q}' for q in range(whole.max() + 1)]), 'object': solids}
+        self.pieces, self.whole = (pieces, names), (whole, [f'field line {q}' for q in range(whole.max() + 1)])
+        self.straight_object, solids = thing, [f'object {q}' for q in range(len(scenery()[0]))]
+        self.objects = self.in_texture(thing, solids)
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
 
@@ -484,15 +485,24 @@ class Judge:
         # the beam as black and white, where no line is in front of it
         self.parts['the beam'] = (np.repeat(255 * e.beam[..., None], 3, 2),
                                   grown(e.beam) & ~self.bodies & ~grown(e.any_line & (e.line_way < e.beam_way)))
-        # each thing by itself: its pixels with nothing else near to be taken for it, and all of it
+        # each thing by itself. What must be there: which it is, a number a pixel, and the names; how far
+        # from its place it is looked for; how many pixels are enough to, and how much of them must have it.
+        # A piece of a line, where nothing else near may be taken for it, up to SHIFT px off: there a line
+        # is straight where it should bend. A whole line in its place alone, with others beside it
         hidden = e.any_line & (self.solid.want > 0) & (self.solid.way < e.line_way) | ~b.ends
-        line = np.where(grown(hidden, SHIFT) | grown(e.beam, SHIFT + 1), -1, e.things['line'][0])
+        visible = e.any_line & ~grown(hidden, SHIFT) & ~grown(e.beam, SHIFT + 1)
+        (piece, pieces), (line, lines), (thing, objects) = e.pieces, e.whole, e.objects
+        lone = rays.apart(np.where(visible, piece, -1), e.any_line.astype(int))
+        solid = self.plain & (thing >= 0)
+        self.sought = {'piece of a line': (np.where(lone, piece, -1), pieces, SHIFT, MIN_PIECE, MIN_THERE),
+                       'line': (np.where(visible, line, -1), lines, 0, MIN_LINE, MIN_IN_PLACE),
+                       'arrows': (np.where(visible & e.head, 0, -1), ['the arrows'], 0, MIN_PIECE, MIN_THERE),
+                       'object': (np.where(solid, thing, -1), objects, 0, MIN_PIECE, MIN_THERE)}
+        # and what must fit best where it is
+        self.placed = {'line': (np.where(shown & e.any_line, line, -1), lines, e.line),
+                       'object': (np.where(self.plain & e.object, e.straight_object, -1), objects, e.seen)}
         # the picture without a line: a body behind one is of its own colour
         self.bare = np.where(self.solid.want[..., None] > 0, 255 * np.eye(3)[self.solid.want - 1], e.seen)
-        self.lone = {'line': rays.apart(line, e.any_line.astype(int)), 'arrow': (line >= 0) & (e.things['arrow'][0] >= 0),
-                     'object': self.plain & (e.things['object'][0] >= 0)}
-        self.clear = {'line': shown & e.any_line, 'object': self.plain & e.object}
-        self.pieces = {kind: np.bincount(e.things[kind][0][lone], minlength=1) for kind, lone in self.lone.items()}
         # the lines behind a body, whole in front of them
         whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
@@ -506,10 +516,11 @@ class Judge:
         for name, (ref, where) in self.parts.items():
             if only is None or name in only:
                 self.wrong_part(name, img, ref, where, said, bad)
-        for kind in self.lone if only is None else ():
-            faults, said['each ' + kind] = self.wrong_each(kind, img)
-            if faults:
-                bad.append('each ' + kind)
+        for each, look in (self.sought, self.missing), (self.placed, self.moved):
+            for kind in each if only is None else ():
+                faults, said[look.__name__ + kind] = look(kind, img)
+                if faults:
+                    bad.append(f'{look.__name__}: {", ".join(faults[:8])}')
         if only is None or 'another beam' in only:
             stray = int((beam_mask(img) & ~grown(self.e.beam_place, STRAY)).sum())
             said['another beam'] = f'{stray} px of the beam elsewhere'
@@ -546,36 +557,33 @@ class Judge:
         if gain > MAX_GAIN or share > MAX_OFF[name]:
             bad.append(name)
 
-    def wrong_each(self, kind, img, piece=None, whole=None):
-        """Each piece of a line and each object by itself, and all the arrows: there, and, but for the
-        arrows, which go with their lines, where it must be (or one piece, or one whole line alone): what
-        is wrong, and a line to print."""
-        ref = self.e.line if kind == 'line' else self.e.seen
-        which, names = self.e.things[kind]
-        lone = self.lone[kind] if piece is None else self.lone[kind] & (which == piece)
-        faults, share, worst = [], np.ones(1), 0
-        if whole is None:
-            there = self.drawn(img, lone) if kind != 'object' else lone & ~differs(img, self.e.seen)
-            n, got = (np.bincount(which[q], minlength=len(names)) for q in (lone, there))
-            share = np.where(n >= MIN_PIECE, got / np.maximum(n, 1), 1.0)
-            faults += [f'{names[i]} missing' for i in np.nonzero(share < MIN_THERE)[0]]
-        if piece is None and kind in self.clear:
-            (which, names), clear = self.e.whole[kind], self.clear[kind]
-            for i in np.nonzero(np.bincount(which[clear], minlength=1) >= MIN_FIT)[0] if whole is None else [whole]:
-                _, gain, _, m = fit(img, ref, clear & (which == i))
-                worst = max(worst, round(gain * m))
-                if gain * m > MAX_BETTER:
-                    faults.append(f'{names[i]} moved')
-        return faults, (f'{int((self.pieces[kind] >= MIN_PIECE).sum())} {kind}s, {100 * share.min(initial=1.0):.0f}% of one at least there, '
-                        f'none better by over {worst} px moved' + (f': {"; ".join(faults[:8])}' if faults else ''))
+    def missing(self, kind, img, one=None):
+        """Which things of a kind (or whether one) a picture lacks, and a line to print."""
+        which, names, reach, least, enough = self.sought[kind]
+        where = which >= 0 if one is None else which == one
+        there = where & ~differs(img, self.e.seen) if kind == 'object' else self.drawn(img, where, reach)
+        n, got = (np.bincount(which[q], minlength=len(names)) for q in (where, there))
+        share = np.where(n >= least, got / np.maximum(n, 1), 1.0)
+        return [names[i] for i in np.nonzero(share < enough)[0]], f'{kind}: {int((n >= least).sum())}, {100 * share.min(initial=1.0):.0f}% of one there at least'
 
-    def drawn(self, img, where):
-        """At which of the pixels where a line must be a picture has it, up to SHIFT px off: a pixel nearer
+    def moved(self, kind, img, one=None):
+        """Which things of a kind (or whether one) fit better moved, and a line to print."""
+        which, names, ref = self.placed[kind]
+        faults, worst = [], 0
+        for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0] if one is None else [one]:
+            _, gain, _, n = fit(img, ref, which == i)
+            worst = max(worst, round(gain * n))
+            if gain * n > MAX_BETTER:
+                faults.append(names[i])
+        return faults, f'no {kind} better by over {worst} px moved'
+
+    def drawn(self, img, where, reach):
+        """At which of the pixels where a line must be a picture has it, up to reach px off: a pixel nearer
         the line's colour there than its own without one."""
         y, x = np.nonzero(where)
         got = np.zeros(len(y), bool)
-        for dy in range(-SHIFT, SHIFT + 1):
-            for dx in range(-SHIFT, SHIFT + 1):
+        for dy in range(-reach, reach + 1):
+            for dx in range(-reach, reach + 1):
                 at = np.clip(y + dy, 0, rays.H - 1), np.clip(x + dx, 0, rays.W - 1)
                 got |= np.abs(img[at] - self.e.line[y, x]).max(-1) < np.abs(img[at] - self.bare[at]).max(-1)
         out = np.zeros_like(where)
@@ -583,8 +591,8 @@ class Judge:
         return out
 
     def spoiled(self, img, other):
-        """The picture spoiled each way, with the part that must be found wrong (of the lines and the
-        objects by themselves: which kind, which piece or which whole one)."""
+        """The picture spoiled each way, with the part that must be found wrong (of a thing by itself: by
+        what, of what kind, which one)."""
         e = self.e
         for name, picture in rays.spoiled(img, other, e.back):
             yield name, picture, 'the rest'
@@ -595,36 +603,34 @@ class Judge:
         for part, mask in drawn.items():
             if self.parts[part][1].sum() < MIN_SEEN:
                 continue
-            without = self.without(img, mask, mask if part == 'objects' else None)
+            without = self.without(img, mask, part == 'objects')
             yield f'{part} gone', without, part
             yield f'{part} black', np.where(mask[..., None], 0, img), part
             yield f"the other eye's {part}", np.where(grown(mask, 2)[..., None], other, img), part
             for way, by, axis in rays.MOVES:
                 yield f'{part} {way}', np.where(np.roll(mask, by, axis)[..., None], np.roll(img, by, axis), without), part
-        for kind in self.lone:
+        near_beam = grown(beam_mask(img))
+        for kind, (which, names, _, least, _) in self.sought.items():
+            for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= least)[0]:
+                if kind == 'object':
+                    gone = self.without(img, e.objects[0] == i, True)
+                else:
+                    # with what is drawn a pixel or two aside, or it would not be gone
+                    mine = e.head if kind == 'arrows' else (e.whole if kind == 'line' else e.pieces)[0] == i
+                    gone = self.without(img, grown(mine, SHIFT) & (mine | ~e.any_line) & ~near_beam, False)
+                yield f'{names[i]} gone', gone, (self.missing, kind, i)
+        for kind, (which, names, _) in self.placed.items():
             all_drawn = drawn['objects'] if kind == 'object' else np.logical_or.reduce([drawn[k] for k in e.lines])
-            ways = {'gone': (e.things[kind], self.lone[kind], MIN_PIECE)}
-            if kind in self.clear:
-                ways['moved'] = e.whole[kind], self.clear[kind], MIN_FIT
-            for how, ((which, names), where, least) in ways.items():
-                whose = which[tuple(ndimage.distance_transform_edt(which < 0, return_distances=False, return_indices=True))]
-                for i in np.nonzero(np.bincount(which[where], minlength=1) >= least)[0]:
-                    mask = all_drawn & (whose == i)
-                    if how == 'gone' and kind != 'object':
-                        # what is drawn a pixel or two aside too, or it would not be gone
-                        mine = e.head if kind == 'arrow' else which == i
-                        mask = grown(mine, SHIFT) & (mine | ~e.any_line) & ~grown(beam_mask(img))
-                    elif how == 'gone':
-                        mask = which == i
-                    without = self.without(img, mask, mask if kind == 'object' else None)
-                    if how == 'gone':
-                        yield f'{names[i]} gone', without, (kind, i, None)
-                        continue
-                    for way, by, axis in rays.MOVES:
-                        there = np.roll(mask, by, axis) & (all_drawn | (which < 0))
-                        moved = np.where(there[..., None], np.roll(img, by, axis), without)
-                        if (differs(moved, img) & where & (which == i)).sum() >= MIN_MOVED:
-                            yield f'{names[i]} {way}', moved, (kind, None, i)
+            of = e.straight_object if kind == 'object' else e.whole[0]
+            whose = of[tuple(ndimage.distance_transform_edt(of < 0, return_distances=False, return_indices=True))]
+            for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0]:
+                mask = all_drawn & (whose == i)
+                without = self.without(img, mask, kind == 'object')
+                for way, by, axis in rays.MOVES:
+                    there = np.roll(mask, by, axis) & (all_drawn | (of < 0))
+                    moved = np.where(there[..., None], np.roll(img, by, axis), without)
+                    if (differs(moved, img) & (which == i)).sum() >= MIN_MOVED:
+                        yield f'{names[i]} {way}', moved, (self.moved, kind, i)
         beam = beam_mask(img)
         beams = {f'a second beam {abs(by)} px {way}': np.roll(beam, by, axis) for by, axis, way in ((40, 1, 'right'), (-40, 1, 'left'), (30, 0, 'down'))}
         beams["the other eye's beam too"] = beam_mask(other)
@@ -637,9 +643,9 @@ class Judge:
     def without(self, img, mask, solid):
         """The picture without what is at mask: what is behind it, or for an object (solid) the colour next
         to it, at hand all round its edge."""
-        if solid is None:
+        if not solid:
             return np.where(mask[..., None], self.bare, img)
-        near = grown(self.e.object | (self.e.things['object'][0] >= 0), 2)
+        near = grown(self.e.object | (self.e.objects[0] >= 0), 2)
         nearest = ndimage.distance_transform_edt(near, return_distances=False, return_indices=True)
         return np.where(mask[..., None], self.e.seen[tuple(nearest)], img)
 
@@ -661,7 +667,7 @@ def check_eye(pre, side, eye):
         print(f'{eye}: wrong: {", ".join(bad)}')
         return False
     # the spoiled ones must fail by the very part that is spoiled
-    tried = [(name, judge.wrong(picture, [part])[0] if isinstance(part, str) else judge.wrong_each(part[0], picture, *part[1:])[0])
+    tried = [(name, judge.wrong(picture, [part])[0] if isinstance(part, str) else part[0](part[1], picture, part[2])[0])
              for name, picture, part in judge.spoiled(img, other)]
     blind = [name for name, found in tried if not found]
     print(f'{eye}, gravity shown, spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed'))
