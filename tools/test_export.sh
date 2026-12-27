@@ -13,8 +13,8 @@ cmp "$test_dir/catalog.json" "$ROOT/tools/mcp_catalog.json" || {
 	echo "Stale MCP catalog. Regenerate it with the command in tools/mcp_catalog.gd." >&2
 	exit 1
 }
-python3 "$ROOT/tools/test_frame_mcp.py"
-python3 "$ROOT/tools/test_run_godot.py"
+python3 "$ROOT/tools/test_frame_mcp.py" > "$test_dir/mcp.log" 2>&1 &     # mostly waits
+mcp=$!
 
 cd "$test_dir"
 git init -q
@@ -36,42 +36,16 @@ mkdir inspect
 echo 'config_version=5' > inspect/project.godot
 "$GODOT" --headless --path inspect --import >/dev/null
 paths=(tracked.tres renamed.tres "new file.tres" build/ignored.tres tests/excluded.tres scratch/excluded.tres)
-build() {   # case, suffix, expected resources (path and resource_name)
-	local expected=$rev$2 file=wormhole_vr.arm64 source=$full
-	[ -z "$2" ] || source=-
-	tools/export.sh "${flags[@]}" "$1"
-	zip=godot/build/wormhole_vr_$1${check}_${expected}_steam_frame.zip
-	unzip -oq "$zip" "$file"
-	printf '%s\n' "build: $expected $source" "${@:3}" > expected
-	"$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$PWD/$file" "${paths[@]}" \
-		| grep -E '^(build|resource): ' > actual
-	diff -u expected actual
-	echo "PASS $1$check"
-}
 
-original="resource: tracked.tres original"
-new="resource: new file.tres new"
-for check in "" _check; do
-	flags=()
-	[ -z "$check" ] || flags+=(--check)
-	resource "godot/new file.tres" new
-	build untracked + "$original" "$new"
-	git add "godot/new file.tres"
-	build staged + "$original" "$new"
-	git restore --staged "godot/new file.tres"
-	rm "godot/new file.tres"
-	build clean "" "$original"
-	resource godot/tracked.tres changed
-	build modified + "resource: tracked.tres changed"
-	git restore godot/tracked.tres
-	mv godot/tracked.tres godot/renamed.tres
-	build renamed + "resource: renamed.tres original"
-	rm godot/renamed.tres
-	build deleted +
-	git restore godot/tracked.tres
-	resource godot/build/ignored.tres ignored
-	build ignored + "$original" "resource: build/ignored.tres ignored"
-	rm godot/build/ignored.tres
+# What each case does to its copy of the repository.
+untracked() { resource "godot/new file.tres" new; }
+staged() { untracked; git add "godot/new file.tres"; }
+clean() { :; }
+modified() { resource godot/tracked.tres changed; }
+renamed() { mv godot/tracked.tres godot/renamed.tres; }
+deleted() { rm godot/tracked.tres; }
+ignored() { resource godot/build/ignored.tres ignored; }
+excluded() {
 	resource godot/tests/excluded.tres excluded
 	mkdir -p godot/scratch godot/.godot
 	touch godot/scratch/.gdignore
@@ -79,10 +53,59 @@ for check in "" _check; do
 	echo cached > godot/.godot/cache
 	echo notes > godot/notes.txt
 	echo stale > godot/build.json
-	build excluded "" "$original"
-	grep -qx stale godot/build.json
-	rm godot/tests/excluded.tres godot/notes.txt godot/build.json godot/scratch/{.gdignore,excluded.tres}
+}
+build() {   # case, suffix, expected resources (path and resource_name); check: the preset's
+	local expected=$rev$2 file=wormhole_vr.arm64 source=$full flags=() zip
+	[ -z "$2" ] || source=-
+	[ -z "$check" ] || flags+=(--check)
+	on_exit
+	cd "$test_dir/cases/$1$check"
+	"$1"
+	tools/export.sh "${flags[@]}" "$1" &
+	wait $!
+	zip=godot/build/wormhole_vr_$1${check}_${expected}_steam_frame.zip
+	unzip -oq "$zip" "$file"
+	printf '%s\n' "build: $expected $source" "${@:3}" > expected
+	"$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$PWD/$file" "${paths[@]}" \
+		| grep -E '^(build|resource): ' > actual
+	diff -u expected actual
+	[ "$1" != excluded ] || grep -qx stale godot/build.json
+	mv "$zip" "$test_dir/godot/build/"
+	echo "PASS $1$check"
+}
+
+# An export is one thread of Godot for seconds. In turn the sixteen were CI's longest wait, so each
+# gets a copy of the repository and they run side by side, one per core.
+original="resource: tracked.tres original"
+new="resource: new file.tres new"
+mkdir -p cases godot/build
+cases=()
+case_() {
+	while [ "$(jobs -rp | wc -l)" -gt "${JOBS:-$(nproc)}" ]; do wait -n || true; done    # and mcp
+	mkdir "cases/$1$check"
+	cp -r .git .gitignore godot tools inspect "cases/$1$check/"
+	build "$@" &
+	cases+=($!)
+}
+for check in "" _check; do
+	case_ untracked + "$original" "$new"
+	case_ staged + "$original" "$new"
+	case_ clean "" "$original"
+	case_ modified + "resource: tracked.tres changed"
+	case_ renamed + "resource: renamed.tres original"
+	case_ deleted +
+	case_ ignored + "$original" "resource: build/ignored.tres ignored"
+	case_ excluded "" "$original"
 done
+for pid in "${cases[@]}"; do wait "$pid"; done   # one that failed ends the test here
+wait $mcp || { cat "$test_dir/mcp.log"; exit 1; }
+cat "$test_dir/mcp.log"
+# It times its small processes, so not beside the exports, which take every core. What follows
+# takes one.
+python3 "$ROOT/tools/test_run_godot.py" > "$test_dir/run_godot.log" 2>&1 &
+run_godot=$!
+rm -rf cases
+zip=godot/build/wormhole_vr_excluded_check_${rev}_steam_frame.zip
 
 # Run the real installer on both ends of a fake SSH connection. Only this fixture's
 # copy of the script sees a fake vrcmd. No external commands reach a device or GitHub.
@@ -190,6 +213,14 @@ for host in user@office.local user@192.0.2.3 steamos@frame.local spare.local hea
 	WH_FRAME=$host tools/frame.sh log 1 | grep -Fx last-line
 	WH_FRAME=$host tools/frame.sh --mcp-transport < "$LOG" | cmp - "$LOG"
 done
+# The saved log ends with its own run's lines per frame, never with those of another build's run.
+echo "tf 1" > "${LOG%/*}/frames_12.log"
+here() { HOME=$DEVICE bash tools/frame.sh --here cat; }
+[ "$(here)" = last-line ]
+printf '%s\n' "every frame: frames_12.log" last-line > "$LOG"
+[ "$(here)" = "$(printf '%s\n' "every frame: frames_12.log" last-line "tf 1")" ]
+rm "${LOG%/*}/frames_12.log"
+echo "PASS a speed check's lines per frame"
 reject "cannot resolve missing.local" env WH_FRAME=missing.local tools/frame.sh --mcp-transport
 reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh log
 reject "Host key verification failed" env -u WH_FRAME CHANGED_KEY=1 tools/frame.sh --mcp-transport
@@ -451,3 +482,5 @@ printf edited >> "$EXE"
 reject "changed executable" tools/frame.sh run
 [ -z "$(find .wt -maxdepth 1 -name 'put.*' -print -quit)" ]
 echo "PASS CI install and offline relaunch"
+wait $run_godot || { cat "$test_dir/run_godot.log"; exit 1; }
+cat "$test_dir/run_godot.log"

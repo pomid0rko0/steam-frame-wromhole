@@ -37,8 +37,10 @@ jobs:
           if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then echo "$IMAGE: there"; exit 0; fi
           ctx=$(mktemp -d)
           cp tools/setup.sh "$ctx/"
-          docker build -f tools/Containerfile -t "$IMAGE" \
+          # zstd: a job waits for the image to unpack, not to arrive, and gzip takes several times as
+          # long. Docker's own builder can't write it.
+          docker buildx create --use
+          docker buildx build -f tools/Containerfile -t "$IMAGE" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=The tests' environment: Ubuntu with all of tools/setup.sh" \
-            "$ctx"
-          docker push "$IMAGE"
+            --output type=registry,compression=zstd,oci-mediatypes=true "$ctx"
