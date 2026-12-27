@@ -578,7 +578,7 @@ func choose_scale(v: float) -> void:
 func _slid() -> void:
 	var cfg := _load()
 	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
-	cfg.set_value("throat", "lift", main.space.lift)
+	cfg.set_value("throat", "lift", main.chosen_lift())
 	_write(cfg)
 	Journal.line("menu: throat ", main.throat_text())
 
@@ -923,12 +923,12 @@ class LiftRow extends ThroatRow:
 	const DIVISIONS := 50
 
 	func text(_i: int) -> String:
-		return ("%.2f м" % menu.main.space.lift).replace(".", ",")
+		return ("%.2f м" % menu.main.chosen_lift()).replace(".", ",")
 
 	func slide(dir: int, dt: float) -> void:
 		var t := menu.held_for
 		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
-		var tick := roundi(menu.main.space.lift * DIVISIONS) + steps * dir
+		var tick := roundi(menu.main.chosen_lift() * DIVISIONS) + steps * dir
 		menu.main.lift_to(float(tick) / DIVISIONS)
 
 	func reset() -> void:

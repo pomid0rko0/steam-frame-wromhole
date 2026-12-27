@@ -420,7 +420,7 @@ func start() -> void:
 	saved_pose = main.get_pose()
 	var toys: Toys = main.toys
 	saved_toys = [toys.world.balls.duplicate(), toys.world.cubes.duplicate(), toys.launch_in, toys.drop_in]
-	saved_lift = main.space.lift
+	saved_lift = main.chosen_lift()
 	toys.world.balls.clear()
 	toys.world.cubes.clear()
 	main.set_lift(Main.LIFT)

@@ -598,6 +598,12 @@ func lift_to(lift: float) -> void:
 		_dark_lift = lift
 
 
+## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
+## going on from the present one, a held stick would call the waiting one back in every frame.
+func chosen_lift() -> float:
+	return space.lift if is_nan(_dark_lift) else _dark_lift
+
+
 ## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
 ## by so much moves the head by some 0.1 m and 3 degrees at most.
 func _throws(lift: float) -> bool:
@@ -663,7 +669,7 @@ func _space_changed() -> void:
 
 func throat_text() -> String:
 	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, chosen_lift()]
 
 
 func set_smooth_turn(on: bool) -> void:
