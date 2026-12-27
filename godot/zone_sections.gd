@@ -52,7 +52,7 @@ var _path: RID                      # (PATH_N.y + 1) x slots * PATH_N.x, a layer
 var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture (named by geo.gdshaderinc, not read)
+var _tab: RID                       # the sweep table's RD texture (geo.gdshaderinc's g_tab, for PATHS)
 var _grid := Vector4.ZERO           # columns, the fine mesh's rows, the coarse mesh's, a slot's rows
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
@@ -299,7 +299,13 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+	# PATHS reads the sweep table between its texels, as the materials do (geo_uniforms.gdshaderinc): by the
+	# nearest one the ways to a body near the zone's edge are off by over 2 mrad, two pixels in the headset
 	var s := RDSamplerState.new()
+	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
 	_ubo = _rd.uniform_buffer_create(400)
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
