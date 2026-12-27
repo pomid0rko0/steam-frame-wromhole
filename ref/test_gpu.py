@@ -1957,22 +1957,17 @@ def tail_checks(name, S, gpu, rng):
     return fails
 
 
-UNROLLED_CASES = 20000       # rays a throat: a corner of a cube missed one ray in ten thousand shows
-UNROLLED_WINDOW = 801        # the reference's samples across a copy, then a bisection of the way in
+UNROLLED_CASES = 100000      # rays a throat at bodies all over the cylinder: a miss one in fifty thousand shows
+UNROLLED_SIDES = 20000       # and into cubes by a face almost edge on, where the search once missed one in 200
+UNROLLED_WINDOW = 801        # the exact reference's samples across a copy, then a bisection of the way in
 
 
-def unrolled_checks(name, S, gpu, rng):
-    """The search on the throat's cylinder (zone_tail.gdshaderinc, tail_cylinder) on many more rays than
-    DOP853 could follow, seven in ten at cubes: along the cylinder a ray is a line of the unrolled
-    half-surface, so the reference samples each copy of the body across the line in float64, by the
-    body's own definition. Eyes and whole bodies on the cylinder, any distance apart, from the first
-    turn to thousands. A fifth of the bodies reach over the cylinder's end, their centre on either side
-    of it: there only their part on the cylinder is asked about. A thin corner can slip between the samples: where the GPU says it met a copy
-    before the reference's, that copy is sampled 250 times as densely. Limits as tail_checks'."""
+def unrolled_rays(S, rng, n):
+    """Rays along the throat's cylinder at bodies there, seven in ten at cubes: (mode 15's rows, which
+    bodies reach over the cylinder's end). Eyes and bodies anywhere on it, from the first turn to
+    thousands. A fifth of the bodies reach over its end, their centre on either side of it."""
     Lc, rho = S.Lc, S.rho0
-    n = UNROLLED_CASES
     norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
-    f32 = lambda v: np.asarray(v, np.float32).astype(float)
     cube = rng.uniform(size=n) < 0.7
     size = np.where(cube, rng.uniform(0.08, 0.4, n), rng.uniform(0.04, 0.4, n))
     reach = np.where(cube, 2 * size, 1.02 * size) + 1e-3
@@ -2001,12 +1996,138 @@ def unrolled_checks(name, S, gpu, rng):
     ok = np.where(over, way * (lb - el) > 2 * reach, room > 0.05) & (lam > 1e-4)
     a = np.arctan2(rho, lam)
     D = np.c_[way * np.cos(a), np.sin(a)[:, None] * t]
-    rows = np.c_[el, en, D, C, E[:, 0], E[:, 1], size, cube, psi_min, np.zeros(n)][ok]
-    over = over[ok]
+    return np.c_[el, en, D, C, E[:, 0], E[:, 1], size, cube, psi_min, np.zeros(n)][ok], over[ok]
+
+
+def unrolled_sides(S, rng, n):
+    """Rays along the throat's cylinder that go into a cube there by a face almost edge on: mode 15's rows.
+    The face is square to the way round the throat across the ray's plane, turned by up to EDGE radians,
+    and the ray's plane crosses it. There a ray gains on the face a few centimetres a radian, and float32's
+    last digit of a place on it is a microradian of the turn."""
+    EDGE = 0.03
+    Lc, rho = S.Lc, S.rho0
+    norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
+    size = rng.uniform(0.08, 0.4, n)
+    el, way = rng.uniform(-Lc + 0.01, Lc - 0.01, n), rng.choice([-1.0, 1.0], n)
+    room = Lc - way * el - 4 * size
+    lb = el + way * (2 * size + rng.uniform(size=n) * np.maximum(room, 0))
+    psi_min = rng.choice([np.pi, 2 * np.pi, (ZONE_IMAGES - 1) * np.pi], n)
+    turn = psi_min + rng.uniform(0.5, 6 * np.pi, n)       # the whole cube past psi_min
+    en, t = norm(rng.normal(size=(n, 3))), rng.normal(size=(n, 3))
+    t = norm(t - (t * en).sum(1, keepdims=True) * en)
+    m = np.cross(en, t)
+    # the point aimed at: so far along the face across the throat, and along l, from its middle
+    edge, across, along = rng.uniform(-EDGE, EDGE, n), rng.uniform(-1, 1, n) * size, rng.uniform(-1, 1, n) * size
+    off = -(rng.choice([-1.0, 1.0], n) * size * np.cos(edge) + across * np.sin(edge)) / rho
+    nc = np.cos(off)[:, None] * (np.cos(turn)[:, None] * en + np.sin(turn)[:, None] * t) + np.sin(off)[:, None] * m
+    a = norm(m - (m * nc).sum(1, keepdims=True) * nc)
+    a = np.cos(edge)[:, None] * a + np.sin(edge)[:, None] * np.cross(nc, a)
+    lam = (way * (lb - el) + along) / (turn - across * np.cos(edge) / rho)
+    ok = (room > 0.05) & (lam > 1e-4)
+    alpha = np.arctan2(rho, lam)
+    D = np.c_[way * np.cos(alpha), np.sin(alpha)[:, None] * t]
+    L, zero = np.c_[np.zeros((n, 3)), np.ones(n)], np.zeros(n)
+    return np.c_[el, en, D, rho * nc, lb, L, a, zero, size, np.ones(n), psi_min, zero][ok]
+
+
+def unrolled_first(S, rows, over, sigma):
+    """(the turn each ray first goes into its body at, past psi_min: inf at none, nan where that copy's way in
+    isn't between the samples; the copy). On the unrolled cylinder the ray is a line, l = l_C + d + lam x at the
+    angle x off the centre's. The body's own definition gives the stretch of l it takes up at each x, so
+    the lines that meet it are those of one interval of d."""
+    Lc, rho = S.Lc, S.rho0
+    el, en, D, C, size, cube, psi_min = rows[:, 0], rows[:, 1:4], rows[:, 4:8], rows[:, 8:12], rows[:, 20], rows[:, 21] > 0.5, rows[:, 22]
+    m, dot = len(rows), lambda a, b: (a * b).sum(-1)
+    t = D[:, 1:] / np.linalg.norm(D[:, 1:], axis=1, keepdims=True)
+    sa, way = (rho + 2 * S.R * sigma) / rho, np.sign(D[:, 0])
+    lam = rho * np.sqrt(np.maximum((1 - sa) * (1 + sa), 0.0)) / sa
+    axes = np.stack([rows[:, 12:16], rows[:, 16:20], np.array([normal4(S, c) for c in C])], 1)
+    axes = np.concatenate([axes, np.linalg.svd(axes)[2][:, 3:]], 1)
+    ce, ct, c2 = dot(C[:, :3], en), dot(C[:, :3], t), dot(C[:, :3], C[:, :3])
+    psi_c, A = np.arctan2(ct, ce), np.hypot(ct, ce)
+    r2 = np.where(cube, 2 * size, size) ** 2 - (c2 - A * A)
+    X = np.arccos(np.clip(1 - r2 / (2 * rho * A), -1, 1)) * 1.0001
+    # a cube's slab at x, away from the axis's own share of l: along en, along t, the centre's
+    ae, at, ac = (np.einsum('mik,mk->mi', axes[:, :, :3], v)[..., None] for v in (en, t, C[:, :3]))
+    along, half = (axes[:, :, 3] * way[:, None])[..., None], size[:, None, None]
+    flat = np.abs(along) < 1e-12
+    along = np.where(flat, 1.0, along)
+    end = np.where(over, Lc - way * C[:, 3], np.inf)[:, None]      # only what is on the cylinder
+
+    def stretch(x):
+        """(least, greatest) way * (l - l_C) of the body at angles x [m, j]; least past greatest: nothing."""
+        co, si = rho * np.cos(psi_c[:, None] + x), rho * np.sin(psi_c[:, None] + x)
+        f = co[:, None] * ae + si[:, None] * at - ac
+        u, v = (-half - f) / along, (half - f) / along
+        inside = np.where(np.abs(f) <= half, -np.inf, np.inf)
+        lo = np.where(flat, inside, np.minimum(u, v)).max(1)
+        hi = np.where(flat, -inside, np.maximum(u, v)).min(1)
+        ball = size[:, None] ** 2 - (rho * rho + c2[:, None] - 2 * (co * ce[:, None] + si * ct[:, None]))
+        chord = np.where(ball >= 0, np.sqrt(np.maximum(ball, 0)), -np.inf)
+        return np.where(cube[:, None], lo, -chord), np.minimum(np.where(cube[:, None], hi, chord), end)
+
+    def least(pick):
+        """The least pick(lo, hi, lam x) over the section, by samples ever closer round the least one."""
+        middle, half, best = np.zeros(m), X.copy(), np.full(m, np.inf)
+        for k in range(7):
+            j = 129 if k == 0 else 17
+            x = middle[:, None] + half[:, None] * np.linspace(-1, 1, j)
+            lo, hi = stretch(x)
+            v = np.where(lo <= hi, pick(lo, hi, lam[:, None] * x), np.inf)
+            i = v.argmin(1)
+            better = v[np.arange(m), i] < best
+            best = np.where(better, v[np.arange(m), i], best)
+            middle = np.where(better, x[np.arange(m), i], middle)
+            half *= 2.2 / (j - 1)
+        return best
+
+    d0, d1 = least(lambda lo, hi, z: lo - z), -least(lambda lo, hi, z: z - hi)
+    step, start = 2 * np.pi * lam, way * (el - C[:, 3]) + lam * psi_c
+    first = psi_min - psi_c
+    n = np.maximum(np.ceil((np.where(np.isfinite(d0), d0, 0) - start) / step), np.ceil((first - X) / (2 * np.pi)))
+    d = start + step * n
+    # the way into that copy: from out of it to in it, past psi_min
+    a, b, found = np.maximum(-X, first - 2 * np.pi * n), X.copy(), None
+    for k in range(6):
+        x = a[:, None] + (b - a)[:, None] * np.linspace(0, 1, 129 if k == 0 else 17)
+        lo, hi = stretch(x)
+        z = d[:, None] + lam[:, None] * x
+        in_ = (lo <= z) & (z <= hi)
+        i = np.maximum(in_.argmax(1), 1)
+        found = in_.any(1) & ~in_[:, 0] if k == 0 else found
+        a, b = x[np.arange(m), i - 1], x[np.arange(m), i]
+    meets = np.isfinite(d0) & (d <= d1) & (r2 > 0)
+    return np.stack([np.where(meets, np.where(found, psi_c + 2 * np.pi * n + b, np.nan), np.inf), n])
+
+
+def unrolled_checks(name, S, gpu, rng):
+    """The search on the throat's cylinder (zone_tail.gdshaderinc, tail_cylinder) on many more rays than
+    DOP853 could follow: unrolled_rays and unrolled_sides. Along the cylinder a ray is a line of the
+    unrolled half-surface. Its first way in is unrolled_first's, in float64. Where the GPU's is another,
+    or that one isn't known (nan), each copy is sampled across the line by the body's own definition, and
+    if need be 250 times as densely. Of the bodies over the cylinder's end only their part on the
+    cylinder is asked about. Limits as tail_checks'."""
+    Lc, rho = S.Lc, S.rho0
+    t0 = time.time()
+    rows, over = unrolled_rays(S, rng, UNROLLED_CASES)
+    sides = unrolled_sides(S, rng, UNROLLED_SIDES)
+    rows, over = np.r_[rows, sides], np.r_[over, np.zeros(len(sides), bool)]
     out = gpu.run(15, rows, in_per=6, out_per=4).reshape(-1, 4, 4).astype(float)
-    rows = f32(rows)
-    wrong, hits, graze, thin, worst = [], 0, 0, 0, 0.0
-    for o, row, ends in zip(out, rows, over):
+    rows = np.asarray(rows, np.float32).astype(float)
+    parts = [slice(i, i + 5000) for i in range(0, len(rows), 5000)]
+    first, copy = np.concatenate([unrolled_first(S, rows[p], over[p], out[p, 3, 0]) for p in parts], 1)
+    hit, psi = out[:, 0, 0] > 0.5, out[:, 0, 2]
+    sa = (rho + 2 * S.R * out[:, 3, 0]) / rho
+    # m: a hundredth of a pixel that far
+    seen = ALPHA_TOL * psi * np.hypot(rho, rho * np.sqrt(np.maximum((1 - sa) * (1 + sa), 0)) / sa)
+    with np.errstate(invalid='ignore'):
+        off = np.abs(psi - first) * rho - seen
+    agree = np.where(hit, off <= TAIL_POINT, first == np.inf)
+    past = over & hit & (out[:, 2, 0] > 0.5) & (first == np.inf)     # met past the cylinder: not asked about
+    rows, over, out, first, copy, agree, hit, off = (v[~past] for v in (rows, over, out, first, copy, agree, hit, off))
+    hits, worst = int((agree & hit).sum()), float(np.max(off[agree & hit], initial=0.0))
+    wrong, graze, thin, asked = [], 0, 0, np.nonzero(~agree)[0]
+    for o, row, ends, n_first in zip(out[asked], rows[asked], over[asked], copy[asked]):
         el, en, D, C, size, cube, psi_min = row[0], row[1:4], row[4:8], row[8:12], row[20], row[21] > 0.5, row[22]
         t = D[1:] / np.linalg.norm(D[1:])
         sa = (rho + 2 * S.R * o[3, 0]) / rho      # the GPU's own ray, by its sigma
@@ -2048,16 +2169,21 @@ def unrolled_checks(name, S, gpu, rng):
         hit = o[0, 0] > 0.5
         if ends and hit and o[2, 0] > 0.5 and ref is None:
             continue                          # met past the cylinder
-        seen = lambda psi: ALPHA_TOL * psi * np.hypot(rho, lam)   # m: a hundredth of a pixel that far
-        if hit and (ref is None or o[0, 2] < ref[0] - np.pi):
+        seen = lambda psi: ALPHA_TOL * psi * np.hypot(rho, lam)
+        if hit and (ref is None or (ref[0] - o[0, 2]) * rho > TAIL_POINT + seen(o[0, 2])):
+            # in sooner than that: by a corner thinner than the samples, or only next to the body there
             n = round((o[0, 2] - psi_c) / (2 * np.pi))
-            x = np.linspace(-d, d, 250 * UNROLLED_WINDOW) if q2 > 0 else np.zeros(1)
-            close = entry(n, x)
+            at = o[0, 2] - psi_c - 2 * np.pi * n
+            close = entry(n, np.linspace(-d, d, 250 * UNROLLED_WINDOW)) if q2 > 0 else None
+            if close is None or abs(close[0] - o[0, 2]) * rho > TAIL_POINT + seen(o[0, 2]):
+                if out_of(n, np.array([at])).max() < TAIL_GRAZE + seen(o[0, 2]):
+                    graze += 1
+                    continue
             thin += close is not None
-            if close is None and out_of(n, x).min() < TAIL_GRAZE + seen(o[0, 2]):
-                graze += 1
-                continue
             ref = close or ref
+        if not hit and ref is None and q2 > 0:
+            ref = entry(n_first, np.linspace(-d, d, 250 * UNROLLED_WINDOW))
+            thin += ref is not None
         if ref and hit and abs(o[0, 2] - ref[0]) < np.pi:
             hits += 1
             worst = max(worst, abs(o[0, 2] - ref[0]) * rho - seen(ref[0]))
@@ -2068,8 +2194,8 @@ def unrolled_checks(name, S, gpu, rng):
                          + (f'met at psi {o[0, 2]:.4f}' if hit else 'missed') + ', the reference '
                          + (f'meets it at {ref[0]:.4f}, {ref[1]:.1e} m deep' if ref else 'misses it'))
     fails = not check(f'{name}: the tail along the cylinder, the first copy a ray meets (tail_cylinder)', not wrong,
-                      f'{len(rows)} rays, {hits} meet one ({thin} a corner thinner than the reference\'s samples), '
-                      f'{graze} grazing' + ''.join('\n    ' + w for w in wrong[:10]))
+                      f'{len(rows)} rays, {hits} meet one, {graze} grazing, {len(wrong)} wrong; {len(asked)} looked at closely, '
+                      f'{thin} of them a corner thinner than the samples; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:10]))
     fails += not check(f'{name}: the tail along the cylinder, the way in', worst <= TAIL_POINT,
                        f'{worst:.1e} m off at most past {ALPHA_TOL:.0e} rad seen from the eye (limit {TAIL_POINT:.0e})')
     return fails

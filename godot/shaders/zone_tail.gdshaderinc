@@ -19,8 +19,9 @@
 
 const float TAIL_PSI_MIN = float(ZONE_IMAGES - 1) * GEO_PI;
 const float TAIL_PI2 = 6.28318530717959;
-const int TAIL_COPIES = 4;        // copies tried a body and stretch (from the first that can be met)
-const int TAIL_ROUNDS = 6;        // steps into a cube on the cylinder (tail_box_enter: three as a rule)
+const int TAIL_COPIES = 4;        // copies tried a body on the fillet (from the first that can be met)
+const int TAIL_TRIES = 20;        // and on the cylinder (tail_cylinder)
+const int TAIL_ROUNDS = 6;        // steps into a cube on the cylinder (tail_box_enter: two as a rule)
 const int TAIL_STEPS = 12;        // Newton's rounds into a body
 const int TAIL_HALVE = 12;        // steps back to the way in (Newton's, or halving), a step past it
 const float TAIL_TOL = 1e-5;      // m: a point this near a body's surface is on it (the sweep's table's own error)
@@ -331,9 +332,10 @@ float tail_copy_y(TailRay z, float psi_c, float n) {
 
 // ---- the cylinder, unrolled
 // There a ray's half-surface is flat: at x off the angle psi_c of the body's centre, copy n's line is
-// l = Cw + d + lam x, d = D0 + 2 pi lam n. The copies' lines are parallel and the body's section by the
-// half-surface one connected shape, so the d of the lines that meet it are one interval: the first copy
-// past the interval's near end is the first one met, however many the ray passes, and none is tried in vain.
+// l = Cw + d + lam x, d = D0 + 2 pi lam n. Copies come in the order of d along the ray, and a line that meets
+// the body has d past a bound its shape gives. So the first copy past the bound is the first that can be met,
+// however many the ray has passed before. The bound is on the safe side, which costs a copy tried in vain now
+// and then, never one left out.
 
 // a cube's four slabs over the section: slab i's coordinate at (x, l - Cw) is p cos x + q sin x + c + e (l - Cw)
 struct TailBox {
@@ -360,52 +362,46 @@ TailBox tail_box(TailBody q, vec3 u, vec3 w) {
 	return s;
 }
 
-// One of three pairs of slabs' bound on sg d (tail_box_near): the greatest of best and theirs, with the
-// corner's x. Slab a of a pair at x: a.x + a.y x + a.z d.
-void tail_pairs(vec3 al, vec3 be, vec3 e, vec3 al2, vec3 be2, vec3 e2, float size, float sg, inout vec2 best) {
-	vec3 r = sg * (be2 * e - be * e2);
-	vec3 g = be2 * al - be * al2;
+// Three pairs of slabs' bounds on sg d (tail_box_near), the greatest. A slab of a pair is at
+// v cos x + v1 sin x + c + e (d + lam x), its rate at the centre is be.
+float tail_pairs(vec3 v, vec3 be, vec3 c, vec3 e, vec3 v2, vec3 be2, vec3 c2, vec3 e2, float size, float X, float lam) {
+	vec3 r = be2 * e - be * e2;
 	vec3 sr = mix(vec3(1.0), vec3(-1.0), lessThan(r, vec3(0.0)));
-	vec3 lo = -(size * (abs(be) + abs(be2)) + sr * g) / max(abs(r), vec3(GEO_TINY20));
-	// the corner is on both slabs' faces: from the one the line crosses more steeply
-	bvec3 first = greaterThan(abs(be), abs(be2));
-	vec3 face = mix(sr * mix(vec3(1.0), vec3(-1.0), lessThan(be, vec3(0.0))),
-			-sr * mix(vec3(1.0), vec3(-1.0), lessThan(be2, vec3(0.0))), first);
-	vec3 slope = mix(be2, be, first);
-	vec3 x = (size * face - mix(al2, al, first) - sg * lo * mix(e2, e, first)) / slope;
-	if (lo.x > best.x) best = vec2(lo.x, x.x);
-	if (lo.y > best.x) best = vec2(lo.y, x.y);
-	if (lo.z > best.x) best = vec2(lo.z, x.z);
+	vec3 bend = sr * (be2 * v - be * v2);
+	r = max(abs(r), vec3(GEO_TINY20));
+	vec3 most = size * (abs(be) + abs(be2)) + bend + sr * (be2 * c - be * c2) + 0.5 * X * X * (max(-bend, vec3(0.0)) + abs(lam) * X / 3.0 * r);
+	vec3 lo = -most / r;
+	return max(lo.x, max(lo.y, lo.z));
 }
 
-// The least sg d of the lines l = d + lam x that meet the box. Two slabs at a time bound it (the line and
-// the box apart along the axis across both), and the greatest of the bounds is a corner's. The slabs bend a
-// little along x: taken straight at the centre, then once more at the corner that gives, where they are right.
-float tail_box_near(TailBox s, float lam, float sg) {
-	vec2 best = vec2(-1e9, 0.0);
-	for (int i = 0; i < 2; i++) {
-		vec2 sc = geo_sincos(best.y);
-		vec4 be = s.q * sc.y - s.p * sc.x;
-		vec4 al = s.p * sc.y + s.q * sc.x + s.c - be * best.y;
-		be += s.e * lam;
-		best.x = -1e9;
-		vec2 b = best;
-		tail_pairs(al.xyz, be.xyz, s.e.xyz, al.yzx, be.yzx, s.e.yzx, s.size, sg, b);
-		if (s.deep) tail_pairs(al.xyz, be.xyz, s.e.xyz, al.www, be.www, s.e.www, s.size, sg, b);
-		best = vec2(b.x, clamp(b.y, -1.5, 1.5));
-	}
-	return best.x;
+// What sg d is at least where the line l = d + lam x meets the box, |x| <= X. Two slabs at a time bound it,
+// by the combination of theirs that doesn't change with x at the centre: line and box apart along the axis
+// across both. Straight slabs would give the least d itself. These bend, so away from the centre the
+// combination still grows, by -bend (1 - cos x) + |lam| (|x| - sin |x|) at most. The bound allows for that
+// at X, a fraction of a millimetre as a rule. So a line that meets the box is never left out, and one that only comes
+// near it is tried in vain. The slabs are taken TAIL_TOL wider than they are: float32 has their places to less.
+float tail_box_near(TailBox s, float lam, float sg, float X) {
+	vec4 be = sg * (s.q + s.e * lam), v = sg * s.p, c = sg * s.c;
+	float size = s.size + TAIL_TOL;
+	float lo = tail_pairs(v.xyz, be.xyz, c.xyz, s.e.xyz, v.yzx, be.yzx, c.yzx, s.e.yzx, size, X, lam);
+	if (s.deep) lo = max(lo, tail_pairs(v.xyz, be.xyz, c.xyz, s.e.xyz, v.www, be.www, c.www, s.e.www, size, X, lam));
+	return lo;
 }
 
 // Where the line goes into the box, from x on, where it is still out of it. Each round takes every slab as a
 // parabola there: the way to each face the line is before or, already past it, back to it, and moves by the
 // farthest, so it neither passes the way in nor stops short of it. A slab the line has left ends the
-// search, unless it left it only past the way in, or bends back to it.
+// search, unless it left it only past the way in, or bends back to it. A step that short that the parabola is
+// right to TAIL_TOL (its next term is rho0 x^3 / 6) puts the line on the box, if no other slab keeps it out.
+// So asked in metres off the faces, which float32 has the same however the line comes in: along a face
+// almost edge on it can't settle x itself, whose steps never get short there.
 bool tail_box_enter(TailBox s, float d, float lam, float xb, inout float x) {
+	float last = 1.0;
 	for (int i = 0; i < TAIL_ROUNDS; i++) {
 		vec2 sc = geo_sincos(x);
 		vec4 v = s.p * sc.y + s.q * sc.x;
 		vec4 f = v + s.c + s.e * (d + lam * x);
+		if (g_prof.x * last * last * last < 6.0 * TAIL_TOL && all(lessThan(abs(f), vec4(s.size + TAIL_TOL)))) return true;
 		vec4 f1 = s.q * sc.y - s.p * sc.x + s.e * lam;
 		bvec4 past = greaterThan(abs(f), vec4(s.size));
 		if (i == 0 && !any(past)) return false;
@@ -430,7 +426,7 @@ bool tail_box_enter(TailBox s, float d, float lam, float xb, inout float x) {
 		}
 		x += go;
 		if (!(x <= xb)) return false;
-		if (abs(go) < 1e-6) return true;
+		last = abs(go);
 	}
 	return false;
 }
@@ -476,12 +472,11 @@ bool tail_cylinder(TailRay z, TailBody q, float ae, float at, float A, float psi
 	TailBox box;
 	if (q.cube) {
 		box = tail_box(q, (ae * z.en + at * z.t) / max(A, GEO_TINY20), (ae * z.t - at * z.en) / max(A, GEO_TINY20));
-		ds = -tail_box_near(box, lam, sg);
+		ds = min(ds, -tail_box_near(box, lam, sg, dmax));
 	}
 	n0 = max(n0, ceil((-ds - D0) / step - 1e-3));
-	for (int c = 0; c < TAIL_COPIES; c++) {
-		float n = n0 + float(c);
-		if (n > n1) return false;
+	float n = n0, skip = 1.0;
+	for (int c = 0; c < TAIL_TRIES && n <= n1; c++) {
 #ifdef COUNT_COPIES
 		count_copy(n);
 #endif
@@ -502,6 +497,10 @@ bool tail_cylinder(TailRay z, TailBody q, float ae, float at, float A, float psi
 			hit = vec3(yc + x / z.cyl.x, psi_c + x, TAIL_PI2 * n + psi_c + x);
 			return true;
 		}
+		n += skip;
+		// So many in vain only where copies are millimetres apart, next to the limiting direction. Past that
+		// in longer and longer strides: a copy further on is a small part of a pixel off, a hole is not.
+		if (c >= TAIL_TRIES - 6) skip *= 4.0;
 	}
 	return false;
 }

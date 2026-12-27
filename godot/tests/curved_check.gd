@@ -44,9 +44,11 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0]]
 # the head's l at each: on what side of the curved zone and the throat its picture is taken
 const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473]
-# After them, all the bodies the game can have at once in the zone: one of BenchAngles' crowd scenes, by
-# its place among them. In this one pieces of a cube's far images were missing, at no place above.
-const CROWDS := [101]
+# After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
+# its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
+# were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
+# texels a third of the picture away.
+const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)]]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -77,6 +79,7 @@ var hmd
 var frames := 0
 var place: Array
 var crowd := {}                 # the scene of CROWDS, if it is one
+var gaze := Vector3.ZERO        # and its gaze
 var angles := BenchAngles.new()
 
 
@@ -87,7 +90,8 @@ func _initialize() -> void:
 		place = PLACES[k]
 	else:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
-		crowd = scenes[CROWDS[k - PLACES.size()]]
+		crowd = scenes[CROWDS[k - PLACES.size()][0]]
+		gaze = CROWDS[k - PLACES.size()][1].normalized()
 	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
 	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
 	main = load("res://main.tscn").instantiate() as Main
@@ -104,7 +108,7 @@ func _process(_delta: float) -> bool:
 		main.renderer.show_scene(false)
 		if crowd:
 			angles._place(main, crowd)
-			hmd.gaze = angles.direction
+			hmd.gaze = gaze
 			main.hold = true
 			var l: float = main.viewer.head(hmd.head.origin.y)[0]
 			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
