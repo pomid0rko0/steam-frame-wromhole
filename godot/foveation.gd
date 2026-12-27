@@ -263,6 +263,12 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+		if kind in ["floor", "gravity"]:
+			# with show and probe (the shader's MARKS): made now, or turning them on would stop a frame
+			var on := RDPipelineSpecializationConstant.new()
+			on.constant_id = 0
+			on.value = true
+			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on])
 	var s := RDSamplerState.new()
 	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -407,9 +413,12 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + ("_marks" if show or probe else "")])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
+	for v in views:
+		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
+		_rd.compute_list_set_push_constant(cl, eye, eye.size())
+		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 
