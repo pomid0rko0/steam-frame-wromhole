@@ -116,7 +116,7 @@ class SampleWindow:
 	func report() -> void:
 		if label != "" and completed == frames:
 			var cost := "%.2f ms avg %.2f max" % [gpu / measured, gpu_max] if measured else "unknown"
-			print("%s: %d frames of %d refreshes, gpu %s (%d measured)" % [label, frames, refreshes, cost, measured])
+			Journal.line("%s: %d frames of %d refreshes, gpu %s (%d measured)" % [label, frames, refreshes, cost, measured])
 
 
 class Miss:
