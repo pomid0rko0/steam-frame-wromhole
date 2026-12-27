@@ -133,6 +133,8 @@ func _process(_delta: float) -> bool:
 		U.check("only the runtime paces the frames it shows", oxr.get_session_state() < OpenXRInterface.SESSION_STATE_VISIBLE
 				or Engine.max_fps == 0, "at most %d a second" % Engine.max_fps)
 		if oxr:
+			U.check("the session has the input focus, and main knows", main.focused
+					and oxr.get_session_state() == OpenXRInterface.SESSION_STATE_FOCUSED)
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
 		_check_indicators()

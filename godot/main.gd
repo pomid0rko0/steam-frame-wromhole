@@ -57,6 +57,8 @@ var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR 
 var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
+var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
+var hearing := [Controls.Hearing.new(), Controls.Hearing.new()]   # the live controllers, left and right
 var controls_from: Callable = Controls.devices   # or the scripted play of the speed check (BenchPlay)
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
@@ -585,8 +587,8 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
-## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
+## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l),
+## and the hands stay with the head (Hands.space_changed). CheckScene stores embedded points in R^4,
 ## so even objects fixed in chart coordinates need new positions.
 func set_length(cylinder: float) -> void:
 	var Lc0 := space.Lc
@@ -595,8 +597,7 @@ func set_length(cylinder: float) -> void:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
 	toys.world.carry(Lc0)
-	hands.drop_pulls()
-	hands.forget_motion()
+	hands.space_changed(viewer.head(hands.seen.origin.y))
 	renderer.set_length()
 	if overlay:
 		for c in overlay.get_children():
@@ -659,9 +660,10 @@ func _on_session_hidden() -> void:
 
 
 func _on_session_visible() -> void:
+	focused = false
 	shown = true
 	pace()
-	Journal.line("XR session visible (no input focus: dashboard open?)")
+	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_draw_window()
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
@@ -679,7 +681,8 @@ func _log_vis_mask() -> void:
 
 
 func _on_session_focussed() -> void:
-	Journal.line("XR session focused: controller input active")
+	focused = true
+	Journal.line("XR session focused: controller input active at %.3f s" % (Time.get_ticks_usec() / 1e6))
 
 
 ## Log the profile actually selected for each hand. A fallback can change which physical

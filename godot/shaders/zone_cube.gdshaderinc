@@ -14,6 +14,8 @@
 
 const float ZC_PUSH = 1e-4;          // m: no corner or edge nearer the mesh's axis
 const float ZC_ON = 4e-6;            // m: a point this near a half-surface's hyperplane is on it (float32)
+const float ZC_OFF = 2e-5;           // m: a node farther off the cube than this is put on it (zc_on_cube)
+const float ZC_ASIDE = 0.999;        // at most this cosine off its column's azimuth: 2.6 degrees, half a column's step
 const int ZC_PIECES = 4;             // an edge's pieces at most
 // layout: ZC_ITEMS bounds a section's corners (and its parts' ends again),
 // ZC_SPANS the spans (knots: 2 a piece at most).
@@ -374,7 +376,8 @@ vec2 zc_item(ZCube q, ZPieces pcs, ZAxis ax, int it, float th, vec3 t, vec3 m) {
 // hyperplane's normal m) on the cube's face (-1: none, the chord's in (l, alpha)): on the face in its
 // own coordinates, where it is an exact square and the chord between two of its points on it, from the
 // chord's point across the chord, on the face, to where it is on the half-surface (the root of P . m,
-// as zc_cut's; the end nearer it where the face has none: a face next to in the half-surface there).
+// as zc_cut's; where the face has none, its end on the half-surface: a face next to in it there; else the chord's
+// point: the half-surface runs along the face, and which end is nearer it is float32's noise. zc_on_cube has the rest).
 vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	if (f <= 0.0) return pa;
 	if (f >= 1.0) return pb;
@@ -405,6 +408,11 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 		lo = max(lo, min(r1, r2));
 		hi = min(hi, max(r1, r2));
 	}
+	// and on this side of the axis: the half-surface opposite is in the same hyperplane, and where the face runs along
+	// it the root found could be there, the node with it: a spike from here to the axis
+	float along = dot(P0.xyz, t), rate = q.s * dot(d.x * q.E[0].xyz + d.y * q.E[1].xyz + d.z * q.E[2].xyz, t);
+	if (rate > 0.0) lo = max(lo, -along / rate);
+	else if (rate < 0.0) hi = min(hi, -along / rate);
 	if (!(hi > lo)) return zc_la(q, P0, t);
 	vec4 Pl = zc_point(q, x0 + lo * d), Ph = zc_point(q, x0 + hi * d);
 	float glo = dot(Pl.xyz, m), ghi = dot(Ph.xyz, m);
@@ -415,7 +423,7 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 	} else if (g0 * ghi <= 0.0) {
 		a0 = 0.0; a1 = hi; f0 = g0; f1 = ghi;
 	} else {
-		vec4 best = abs(glo) < abs(g0) ? (abs(glo) < abs(ghi) ? Pl : Ph) : (abs(ghi) < abs(g0) ? Ph : P0);
+		vec4 best = abs(glo) <= ZC_ON ? Pl : (abs(ghi) <= ZC_ON ? Ph : P0);
 		return zc_la(q, best, t);
 	}
 	int side = 0;
@@ -440,6 +448,30 @@ vec2 zc_between(ZCube q, vec2 pa, vec2 pb, float f, int face, vec3 t, vec3 m) {
 		if (a1 - a0 < 1e-6) break;
 	}
 	return zc_la(q, P, t);
+}
+
+// A node (l, alpha) on the half-surface toward t, on the cube: where the half-surface runs along a face, just under it
+// or over it, there is no point of the face on it to put the node at (zc_cut, zc_between take one near it). Such a
+// node goes to the face beside it, off its column's half-surface by as much, and own is its direction across the
+// axis: left where it was, it was a dent in the cube, up to a dozen pixels deep. Not next to the axis, where a
+// millimetre aside is another azimuth: the images past the first are rings round the axis, and a node on the other
+// side of the ring would stretch its triangles across all of it.
+vec2 zc_on_cube(ZCube q, vec2 p, vec3 t, out vec3 own) {
+	own = t;
+	vec4 X = zone_point(p.x, p.y, q.en, t) - q.C;
+	vec3 x = vec3(dot(X, q.E[0]), dot(X, q.E[1]), dot(X, q.E[2])) / q.s, ax = abs(x);
+	float most = max(max(ax.x, ax.y), ax.z);
+	if (!(abs(most - 1.0) * q.s > ZC_OFF)) return p;
+	vec3 y = clamp(x, -1.0, 1.0);
+	if (ax.x == most) y.x = sign(x.x);
+	else if (ax.y == most) y.y = sign(x.y);
+	else y.z = sign(x.z);
+	vec4 P = zc_point(q, y);
+	vec3 nn, side = P.xyz - dot(P.xyz, q.en) * q.en;
+	float rho = length(side);
+	if (!(dot(side, t) > ZC_ASIDE * rho)) return p;
+	own = side / rho;
+	return vec2(geo_l_of(P, nn), geo_atan2(rho, dot(P.xyz, q.en)));
 }
 
 // How far the middle of the face's curve in the half-surface toward t between pa and pb is within
