@@ -23,7 +23,7 @@ const U := preload("res://tests/util.gd")
 # standing at the start looking up at the mouth; level with the throat's
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
-# up into it; on the menu's longest throat (the bodies of the space carried with it, as stretching
+# up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
 # zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
@@ -32,7 +32,9 @@ const U := preload("res://tests/util.gd")
 # Vary the profile itself: tangency by a wider bend, the floor through
 # a wide cylinder, above a narrow one, and on a large mouth. Last, stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
-const LONG := WormholeSpace.LENGTH_MAX
+# LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
+# what others lose to rounding is not seen on it (issue #252).
+const LONG := 79.37
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0)], 0.0, 0.0],
@@ -61,9 +63,11 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5]]
-# the head's l at each: on what side of the curved zone and the throat its picture is taken
-const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473,
-		11.583, 1.383, 10.360, 8.868, 9.710, 9.071, 9.952, 9.710, 4.000, 12.736, 6.306, 12.340, 13.816, 6.172]
+# the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
+# curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
+# far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
+const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -115,8 +119,7 @@ func _process(_delta: float) -> bool:
 	if frames == 3:
 		main.menu.visible = false
 		main.renderer.show_scene(false)
-		if place.size() > 5:
-			main.set_length(place[5])
+		main.set_length(_asked_length())
 		if place.size() > 6:
 			main.set_lift(place[6])
 		main.place(Vector3(place[0].x, place[0].y, 0.0), Vector3(place[1].x, place[1].y, 0.0))
@@ -131,7 +134,7 @@ func _process(_delta: float) -> bool:
 			print("flying: the head at l %.2f, %.2f m over the floor" % [hp[0], main.space.height(hp[0], hp[1])])
 		main.hold = true
 		var at: float = v.head(hmd.head.origin.y)[0]
-		var want: float = HEAD_L[int(OS.get_cmdline_user_args()[1])]
+		var want: float = 0.5 * _asked_length() + HEAD_FROM_END[int(OS.get_cmdline_user_args()[1])]
 		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
 	if frames == 5:
 		_bodies()
@@ -150,6 +153,12 @@ func _process(_delta: float) -> bool:
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
+## has, or a throat left at another length would move the head's expected place along with the head.
+func _asked_length() -> float:
+	return place[5] if place.size() > 5 else main.LENGTH
 
 
 ## The bodies at their places round the head: walk from the head along the play-space offset,

@@ -50,7 +50,7 @@ func set_profile(throat_radius: float, half_length: float, fillet_radius: float)
 
 
 # the throat's cylinder's longest length set_length takes, m: ref/test_gpu.py checks the method on
-# a throat this long (its PROFILES' «long»)
+# a throat nearly this long (its PROFILES' «long»)
 const LENGTH_MAX := 80.0
 
 
@@ -139,7 +139,7 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 	var vl := dir.x / size
 	var r0 := r(l)
 	var b := r0 * un
-	var floor_cut := RayFloor.new(self, n, e, b) if trace != null else null
+	var floor_cut := RayFloor.new(self, n, e, b) if trace != null and floor_in_zone() else null
 	var chi0 := atan2(un, vl)
 	var psi := 0.0
 	var left := dist
@@ -510,12 +510,12 @@ func toward(l: float, n: Vector3, tl: float, tn: Vector3) -> Vector4:
 ## floor (height 0): as points of R^4 and their lengths along it, [Array of Vector4, Array
 ## of float], the first at (l, n). In a flat universe a geodesic is a straight line of R^4, given by
 ## its ends; on the cylinder a helix, by points RAY_TOL off its chords at most; on a fillet by the
-## ends of the same RK4 steps as for the viewer. The floor is wherever the throat's height puts it
+## ends of RK4 steps of RAY_STEP, or, where the floor may cut one short, of the viewer's. The floor is wherever the throat's height puts it
 ## (this file's top), in the curved zone too. What a hand points at (hands.gd).
 func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	var trace := [[embed(l, n)], [0.0]]
 	if trace[0][0].z > -lift:
-		geodesic(l, n, dir, dist, [], trace)
+		geodesic(l, n, dir, dist, [], trace, STEP if floor_in_zone() else RAY_STEP)
 	return trace
 
 

@@ -36,7 +36,7 @@ const COPY_STRIDE := 48
 const ORDER_WORDS := 256
 const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
-signal toggled                      # turned on or off (Renderer draws the quad with floor_sample.gdshader while on)
+signal toggled                      # turned on or off (Renderer draws with sample_mats while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
@@ -44,7 +44,7 @@ var probe := false                  # tests: where each texel's pixel is instead
 var alone := false                  # tests: a ray for every texel of the floor in the zone, none taken from a tile's first
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mats: Array[ShaderMaterial]   # those that sample the texture: the floor's quad's while on, and what the floor hides
+var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -227,6 +227,29 @@ func _make(n: Vector2i) -> void:
 	for m in sample_mats:
 		m.set_shader_parameter("fov_tex", fov_tex)
 		m.set_shader_parameter("fov_warp", warp_tex)
+
+
+## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
+func release() -> void:
+	enabled = false
+	for t in [fov_tex, warp_tex]:
+		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	# a shader takes its pipelines and uniform sets with it
+	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _lens, _cut, _floors, _tail_args, _tail_data, _tail_picks]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_tex = RID()
+	_mutex.unlock()
 
 
 ## The compute pipelines: the eyes, the way out's rows and the rays clear of the floor in the zone, then the floor,
@@ -531,6 +554,6 @@ func _tell_level(proj: Projection, pic: Vector2) -> void:
 	var lv: Array = LEVELS[level - 1]
 	var sx := proj.x.x
 	var across := rad_to_deg(atan((1.0 + proj.z.x) / sx) + atan((1.0 - proj.z.x) / sx))
-	print("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
+	Journal.line("foveation: %s, the fovea %.0f deg round where the eyes look, a texel 2 pixels across %.0f deg from it; the picture %.0f deg and %d pixels across; the texture %dx%d texels of %dx%d pixels"
 			% [Menu.FOV_LOG[level], rad_to_deg(atan(lv[0] / sx)), rad_to_deg(atan(lv[1] / sx)), across, int(pic.x),
 			_n.x, _n.y, int(pic.x), int(pic.y)])

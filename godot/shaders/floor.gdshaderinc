@@ -5,8 +5,9 @@
 // floor before a body even when that body is entirely above the floor. There both use the depth of
 // the light's path from this eye (view.gdshaderinc). With the floor out of the zone nothing the
 // quad draws hides a body: one seen straight is before the zone along its ray, one in the zone
-// before the way out of it, and the floor never hides what stands on it. Then it stays on the far
-// plane and keeps the early depth test.
+// before the way out of it (one that sticks out of it has the bodies before that part drawn as the
+// zone's too: Renderer._zone_bodies), and the floor never hides what stands on it. Then it stays on
+// the far plane and keeps the early depth test.
 //
 // Per pixel: the ray's way across the zone (geo_exit_ray, geo_exit_way: geo.gdshaderinc), then what
 // it meets (lens_seen, lens.gdshaderinc) and its colour. Each eye (geo_eye) is worked out per

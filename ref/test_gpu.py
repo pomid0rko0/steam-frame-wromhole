@@ -114,8 +114,10 @@ def godot_literals(src):
     return TOKEN.sub(lambda m: godot_number(m[0]) if m['number'] else m[0], src)
 
 
+# The long one is no whole number: float32 holds 41 itself, and what other lengths lose to rounding
+# would not show.
 STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
-            'long, h = 41': (3.0, 41.0, 1.0)}
+            'long, h = 40.685': (3.0, 40.685, 1.0)}
 # Hold the cylinder length and random draws fixed while varying both radii.
 PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP['half_length_m'] - APP['fillet_radius_m'], R)
                        for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}

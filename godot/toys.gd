@@ -85,7 +85,7 @@ func throw() -> Array[BallWorld.Body]:
 			F, Vector3(2.5, -3.0, 1.5), 0.25, CUBE_COLORS[1], "demo_throw")
 	var q := space.point_from_chart(1.0, Vector3(9.0, -2.0, 1.4))
 	var ball := world.add(q[0], q[1], WormholeSpace.vector_from_chart(1.0, q[1], Vector3(-10.0, 3.5, 9.5)), 0.25, BALL_COLORS[5], "demo_throw")
-	print("toys: thrown")
+	Journal.line("toys: thrown")
 	var out: Array[BallWorld.Body] = [cube, ball]
 	return out
 
@@ -99,7 +99,7 @@ func drop_at() -> Vector3:
 
 func drop() -> BallWorld.Ball:
 	var p := space.point_from_chart(1.0, drop_at())
-	print("toys: a ball dropped into the throat's top")
+	Journal.line("toys: a ball dropped into the throat's top")
 	return world.add(p[0], p[1], Vector4.ZERO, DROP_RADIUS, DROP_COLOR, "demo_drop")
 
 
