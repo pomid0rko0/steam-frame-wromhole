@@ -6,9 +6,8 @@
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
 #   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
-# Exit status 0 only if each one makes a check, reaches its verdict with none failed and prints no
-# unexpected error line (one that hangs in Godot's own exit after its verdict ends with that verdict:
-# env.sh's godot_x). Whole logs in
+# Exit status 0 only if each one makes a check, reaches its verdict with none failed, prints no
+# unexpected error line and ends by itself (env.sh's godot_x). Whole logs in
 # $OUT/<name>.log (OUT default: a new directory under .wt/.out each run, printed at the end; env.sh
 # deletes it a day later). The stereo and OpenXR tests are tools/test_stereo.sh and
 # tools/test_openxr.sh.
@@ -66,14 +65,13 @@ failed=0
 for t in "${names[@]}"; do
 	# no status: something killed the job itself
 	read -r code secs < "$DATA/$t.status" || { code=none secs=?; }
-	hung=$(grep -q "^godot_x: still in Godot's exit" "$OUT/$t.log" && echo ", hung in Godot's exit after its verdict: killed")
 	if [ "$code" = 0 ]; then
-		echo "PASS $t (${secs} s, $(grep -c "^PASS " "$OUT/$t.log") checks$hung)"
+		echo "PASS $t (${secs} s, $(grep -c "^PASS " "$OUT/$t.log") checks)"
 		continue
 	fi
 	failed=1
 	case $code in
-		124) echo "FAIL $t: still running after $LIMIT s" ;;
+		124) echo "FAIL $t: killed (${secs} s)" ;;
 		*) echo "FAIL $t: exit status $code (${secs} s)" ;;
 	esac
 	godot_report "$OUT/$t.log" | grep -v '^$' | head -20 | sed 's/^/    /'

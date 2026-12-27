@@ -42,7 +42,7 @@ smoke() (   # its share of the places
 	sleep 2
 
 	shaders_in "$SHADERS" "$run/data"
-	XDG_DATA_HOME=$run/data EXIT_GRACE=0 run_godot_x "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd -- "$1" "$SHARES"
+	XDG_DATA_HOME=$run/data run_godot_x openxr "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd -- "$1" "$SHARES"
 	code=$?
 	[ $code != 0 ] || shaders_out "$SHADERS" "$run/data"
 	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|PASS |FAIL )" "$run/godot.log"
