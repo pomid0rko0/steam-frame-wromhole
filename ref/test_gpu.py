@@ -2184,6 +2184,11 @@ def unrolled_checks(name, S, gpu, rng):
         if not hit and ref is None and q2 > 0:
             ref = entry(n_first, np.linspace(-d, d, 250 * UNROLLED_WINDOW))
             thin += ref is not None
+        if ref and not (hit and abs(o[0, 2] - ref[0]) < np.pi):
+            n = round((ref[0] - psi_c) / (2 * np.pi))
+            before = psi_min - psi_c - 2 * np.pi * n
+            if before > -d and out_of(n, np.linspace(-d, before, UNROLLED_WINDOW)).min() < TAIL_GRAZE + seen(ref[0]):
+                continue                      # in that copy, or next to it, before psi_min too: a nearer image's
         if ref and hit and abs(o[0, 2] - ref[0]) < np.pi:
             hits += 1
             worst = max(worst, abs(o[0, 2] - ref[0]) * rho - seen(ref[0]))
