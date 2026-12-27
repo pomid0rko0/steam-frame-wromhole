@@ -159,8 +159,8 @@ vec2 geo_fillet(float b, float sigma, float u1, float d1, float u2, float d2, bo
 	float s2 = sqrt(u2), e2 = sqrt(max(d2, 0.0));
 	float w = 2.0 * log((s2 + e2) / (s1 + e1));
 	vec2 out_ = f0 * w;
-	// One call for both, not geo_G_whole for the one: Mesa 26.3.0's llvmpipe compiles such a choice inside
-	// geo_see_to's loops wrong (the stereo test's field lines fly apart, or a frame never ends).
+	// One call for both, not geo_G_whole for the one: at eight pixels at a time (flake.nix) Mesa 26.3.0's llvmpipe
+	// compiles such a choice inside geo_see_to's loops wrong (the stereo test's field lines fly apart, or a frame never ends).
 	out_ += geo_G(sigma, whole ? 1.0 : sqrt(max(u2 - ul, 0.0) / span));
 	if (!lo) out_ -= geo_G(sigma, sqrt(max(u1 - ul, 0.0) / span));
 	return out_;
@@ -830,8 +830,7 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, se);
 	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
 	// The first bracket ends at the extremum if that is on the way, the next at the leg's end. A bracket starts above the
-	// floor, and one that ends above it is above it all the way. The loop has no break, continue or return in it: a nest
-	// of loops with these, lavapipe 26.3.0 (LLVM's code of the fragment program) now and then went round without end.
+	// floor, and one that ends above it is above it all the way.
 	bool more = (xmid - xa) * (xmid - xb) < 0.0;
 	float x0 = xa, x1 = more ? xmid : xb, x = x1;
 	float m0 = max(geo_floor_angle(d, max(g_prof.x + 2.0 * g_prof.y * se.x * se.x, abs(d))) - abs(phase + dir * pl.x), 0.0);
