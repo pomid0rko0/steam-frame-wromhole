@@ -346,11 +346,14 @@ void main() {
 		bool kill;
 		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
 		outp[O] = vec4(float(j), f, float(kill), 0.0);
-	} else if (mode == 19) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it, as zc_axis asks for it
+	} else if (mode == 19) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it and where it goes in and
+		// out, as zc_axis asks for them
 		vec3 nn, a1 = normalize(cross(c.xyz, abs(c.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 		float ce = dot(a.xyz, c.xyz);
-		vec2 deep = zone_cube_axis(geo_l_of(vec4(ce * c.xyz, a.w), nn), ce >= 0.0 ? 0.0 : GEO_PI, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w);
-		outp[O] = vec4(deep, 0.0, 0.0);
+		float al0 = ce >= 0.0 ? 0.0 : GEO_PI;
+		vec2 deep = zone_cube_axis(geo_l_of(vec4(ce * c.xyz, a.w), nn), al0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w);
+		outp[O] = vec4(deep, zone_edge_cube(deep.x, al0, 1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x,
+				zone_edge_cube(deep.x, al0, -1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x);
 	} else if (mode == 4) {     // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
 		vec4 N = geo_normal(a);
 		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
@@ -1418,13 +1421,14 @@ def near_axis_cube(S, rng):
 
 def cube_axis_checks(name, S, gpu, rng, n=40000):
     """The axis through cubes in the zone by a corner or an edge (zone_cube_axis): where it goes through one, however the
-    space curves there, the search has to end inside. Else the mesh is not closed round the axis and the cube has faces
-    missing. Against the least of the slabs along the axis in float64."""
+    space curves there, the search has to end inside, and from there both ends of the way through are on the cube's
+    surface (zone_edge_cube). Else the mesh is not closed round the axis and the cube has faces missing or dented.
+    Against the largest slab along the axis in float64."""
     label = f"{name}: the eye's axis through a cube (zone_cube_axis)"
     if crease.matches(S):
         print(f'SKIP {label}: at the crease the axis can come out of a cube and go in again (#118)')
         return 0
-    size = rng.choice([0.1, 0.15, 0.25, 0.3, 0.6], n)
+    size = rng.choice([0.1, 0.15, 0.25, 0.3, 0.4], n)        # the app has none over 0.3
     lc = rng.uniform(-S.L - 0.3, S.L + 0.3, n)
     Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
     x = np.sign(rng.normal(size=(n, 3)))
@@ -1454,16 +1458,24 @@ def cube_axis_checks(name, S, gpu, rng, n=40000):
         l = at[:, None] + reach[:, None] * np.linspace(-1, 1, 81)
         at, reach = l[np.arange(n), out(l).argmin(1)], reach / 40
     deepest = out(at[:, None])[:, 0]
-    got = gpu.run(19, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5)[:, :2].astype(float)
+    got = gpu.run(19, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5).astype(float)
     there = out(got[:, :1])[:, 0]
     # deeper than a corner is let near the axis (ZC_PUSH, seen along a slab)
     missed = (deepest < -2e-5) & ~(got[:, 1] < 0)
     wrong = ~(np.abs(there - got[:, 1]) <= 1e-5)
-    detail = f'{missed.sum()} cubes of {(deepest < -2e-5).sum()} it goes through missed, {wrong.sum()} depths wrong'
+    inside = got[:, 1] < -2e-6
+    # on the surface, and nowhere out of the cube before it
+    ends = np.maximum(np.abs(out(got[:, 2:])).max(1), out(np.concatenate(
+        [got[:, :1] + (got[:, k:k + 1] - got[:, :1]) * np.linspace(0, 1, 21) for k in (2, 3)], 1)).max(1))
+    astray = inside & ~(ends <= CHORD)
+    detail = f'{missed.sum()} cubes of {(deepest < -2e-5).sum()} it goes through missed, {wrong.sum()} depths wrong, {astray.sum()} of {inside.sum()} left not at the surface'
     if missed.any():
         i = np.flatnonzero(missed)[deepest[missed].argmin()]
         detail += f'; the worst {-deepest[i]:.4f} m deep, half size {size[i]}, l {lc[i]:.4f}'
-    return int(not check(label, not missed.any() and not wrong.any(), detail))
+    if astray.any():
+        i = np.flatnonzero(astray)[ends[astray].argmax()]
+        detail += f'; the worst end {ends[i]:.4f} m off, half size {size[i]}, l {lc[i]:.4f}, {-deepest[i]:.5f} m deep'
+    return int(not check(label, not missed.any() and not wrong.any() and not astray.any(), detail))
 
 
 def cube_rows(gpu):

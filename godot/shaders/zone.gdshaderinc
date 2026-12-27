@@ -68,29 +68,24 @@ vec2 zone_edge_cube(float l0, float al0, float dl, float dal, vec3 en, vec3 t, v
 	vec4 q = zone_point(l0, al0, en, t) - C;
 	vec3 s0 = vec3(dot(q, E1), dot(q, E2), dot(q, E3));
 	if (max(max(abs(s0.x), abs(s0.y)), abs(s0.z)) >= size) return vec2(l0, al0);
-	// from the slabs to first order the nearest one's crossing; then Newton on the largest slab less
-	// the half size (along a line from inside it crosses 0 once, where the line leaves), kept within
-	// what is known: inside at lo, out at hi; a step out of that the middle, or further on while no
-	// point out is known
-	vec4 T0 = zone_rate(l0, al0, en, t, dl, dal);
-	vec3 ds = vec3(dot(T0, E1), dot(T0, E2), dot(T0, E3));
-	vec3 r1 = (size - sign(ds) * s0) / max(abs(ds), vec3(1e-9));
-	float rho = min(min(r1.x, r1.y), r1.z);
-	float lo = 0.0, hi = -1.0;
-	for (int i = 0; i < 8; i++) {
+	// the slabs to first order, the one the line leaves by first; from there again, kept within what is known:
+	// inside at lo, out at hi; a step out of that the middle. While no point out is known no farther at once than the
+	// cube's edge, or the space's curve could bring the line round to it again. By all three slabs each time: the
+	// largest alone can send it past a corner and back for ever
+	float rho = 0.0, lo = 0.0, hi = -1.0;
+	for (int i = 0; i < 9; i++) {
 		vec4 X = zone_point(l0 + rho * dl, al0 + rho * dal, en, t);
 		vec4 T = zone_rate(l0 + rho * dl, al0 + rho * dal, en, t, dl, dal);
 		vec4 qq = X - C;
 		vec3 sv = vec3(dot(qq, E1), dot(qq, E2), dot(qq, E3));
-		vec3 av = abs(sv);
-		int k = av.x >= av.y && av.x >= av.z ? 0 : (av.y >= av.z ? 1 : 2);
-		float g = av[k] - size;
+		vec3 ds = vec3(dot(T, E1), dot(T, E2), dot(T, E3));
+		float g = max(max(abs(sv.x), abs(sv.y)), abs(sv.z)) - size;
 		if (abs(g) < 1e-7) break;
 		if (g < 0.0) lo = rho; else hi = rho;
-		float dg = sign(sv[k]) * dot(T, k == 0 ? E1 : (k == 1 ? E2 : E3));
-		float nr = dg > 1e-9 ? rho - g / dg : -1.0;
-		if (!(nr > lo && (hi < 0.0 || nr < hi))) nr = hi >= 0.0 ? 0.5 * (lo + hi) : 2.0 * lo + 0.1 * size;
-		rho = nr;
+		vec3 r1 = (size - sign(ds) * sv) / max(abs(ds), vec3(1e-9));
+		float nr = rho + min(min(r1.x, r1.y), r1.z);
+		if (hi < 0.0) rho = min(nr, lo + 2.0 * size);
+		else rho = nr > lo && nr < hi ? nr : 0.5 * (lo + hi);
 	}
 	return vec2(l0 + rho * dl, al0 + rho * dal);
 }
