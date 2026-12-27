@@ -2,22 +2,36 @@ extends SceneTree
 ## The menu's row «длина горла» held in the headset with toys in the throat: no frame may be late for
 ## its scripts at 144 Hz. The left controller's D-pad right to the longest throat, then left to the
 ## shortest, through the headset's code path (tests/fake_hmd.gd). Exit status 1 on any failure:
-##   godot --path . --resolution 320x180 --fixed-fps 144 -s res://tests/length_hold_test.gd
+##   godot --path . --resolution 64x64 --fixed-fps 144 -s res://tests/length_hold_test.gd
 ## The time is everything the app's scripts do in a frame: from before main's _process to after the
 ## last node's, and again once the frame is submitted (Main._drawn), without the drawing in between.
-## Nothing paces these frames, so the toys' physics is in the first part. Time the thread was ready
-## to run but had no processor is the machine's, not the app's: the kernel counts it (schedstat
-## below) and it is taken off. All else stays in, work, sleep and waits for locks, and the test
-## first makes sure of that with delays of its own.
-## A disk is fast here and slow on the Frame, where the settings written as the row was let go took
-## 4 ms more of that frame: the main thread may write no file at all then (the kernel's count, io
-## below).
-## The times are this machine's, not the headset's: tools/frame.sh measures those.
+## Nothing paces these frames, so the toys' physics is in the first part.
+##
+## What matters is how long it takes on the Frame. This machine is another one, and busy with other
+## tests: on GitHub's the same frame took from 2 to 8 ms (issue #222). So
+##  - time the thread was ready to run but had no processor is taken off: the kernel counts it
+##    (schedstat below). Work, sleep and waits for locks stay in;
+##  - the rest is given in the Frame's time, by a loop that always does the same (_loop) and runs
+##    after every frame;
+##  - a processor shared with others stalls for milliseconds that the kernel does not see. The same
+##    scene is played PASSES times, and each of its frames has the least time of them all. So has
+##    each frame's loop.
+## So what comes at another frame in each pass is not seen. The new field lines do, as a worker
+## builds them: the frames that take them in are compared with each other. A disk is fast here and
+## slow on the Frame, where the settings written as the row was let go took 4 ms more of that frame:
+## the main thread may write no file at all then (the kernel's count, io below). The rest is for the
+## headset itself: tools/frame.sh run --bench --play.
 
 const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
-const BUSY := 1000.0 / RATE       # ms: a whole frame. Scripts that long are late whatever the drawing takes
-const PAUSE := 1.0              # s held on at either end, and let go after it
+const PASSES := 2
+# Of the Frame, ms, from ten passes of this scene in the game there (200b3a8, 144 Hz, issue #222):
+const DRAWING := 2.5            # the main thread's drawing at most: the scripts have the rest of a frame
+const DISTURBED := 0.9          # the longest frame of all took so much more than that of two passes' least
+const LOOP := 0.36              # what _loop counts for, so that half the frames here take 1.5 as they did there
+const BUSY := 1000.0 / RATE - DRAWING - DISTURBED     # ms: scripts that long make a late frame
+const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
+const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
 
 var main: Main
 var hmd
@@ -25,8 +39,11 @@ var left: XRControllerTracker
 var right: XRControllerTracker
 var before := PackedInt64Array([0, 0])
 var wrote := 0                  # this thread's writes by then (_writes)
+static var things: Array[Thing] = []    # _loop's
+static var thing := 0
 var last := {}                  # the last frame (_after)
-var frames: Array[Dictionary] = []   # those since the row was first held
+var frames: Array[Dictionary] = []   # this pass's, since the row was first held
+var passes: Array[Array] = []
 
 
 ## A node processed before all the others or after them.
@@ -40,6 +57,39 @@ class Stamp:
 
 	func _process(_delta: float) -> void:
 		note.call()
+
+
+## What _loop works on, much like a toy.
+class Thing:
+	var id: String
+	var l := 1.0
+	var n := Vector3.RIGHT
+	var U := Vector4(0.1, 0.2, 0.3, 0.4)
+	var F: Array = [Vector4.ZERO, Vector4.ONE, Vector4.ZERO]
+
+	func go(dt: float) -> float:
+		l += U.x * dt
+		n = (n + n.cross(Vector3(0.0, 0.0, 1.0)).normalized() * (U.y * dt)).normalized()
+		var f := sqrt(1.0 + l * l)
+		F[0] = Vector4(f, n.x, n.y, n.z)
+		return f * U.dot(F[1])
+
+
+## The same work every time and of the same kinds as the app's, or it would not slow down with it:
+## methods and fields of objects gone from the processor's caches since the last frames, then
+## strings, arrays and dictionaries made and thrown away.
+static func _loop() -> void:
+	if things.is_empty():
+		for i in 4000:
+			things.append(Thing.new())
+			things[i].id = "#%d" % i
+	var by := {}
+	for i in 50:
+		thing = (thing + 1237) % things.size()
+		var t := things[thing]
+		by[t.id] = [t.go(0.01), t.l, t.n]
+	for i in 100:
+		by["part %d" % i] = [i, Vector3(i, 0.0, 0.0), {"l": 0.5 * i}]
 
 
 func _initialize() -> void:
@@ -94,20 +144,37 @@ func _start() -> void:
 	before = _clock()
 
 
-## What the scripts did since _start, to the last frame's.
-func _count() -> void:
+## The time since _start with a processor, ms, and without one.
+func _spent() -> Vector2:
 	var now := _clock()
 	var waited := (now[1] - before[1]) / 1000.0
-	last.own += (now[0] - before[0]) / 1000.0 - waited
-	last.waited += waited
+	return Vector2((now[0] - before[0]) / 1000.0 - waited, waited)
+
+
+## What the scripts did since _start, to the last frame's.
+func _count() -> void:
+	var s := _spent()
+	last.own += s.x
+	last.waited += s.y
 	last.writes += _writes() - wrote
 
 
 func _after() -> void:
 	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
-			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
+			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "stale": main.renderer.lines_stale(),
+			"in_zone": main.renderer.zone_count, "toys": _toys()}
 	_count()
+	_start()
+	_loop()
+	last.loop = _spent().x
 	frames.append(last)
+
+
+func _toys() -> int:
+	var at := []
+	for b: BallWorld.Body in main.toys.world.balls + main.toys.world.cubes:
+		at.append([b.l, b.n, b.U])
+	return hash(at)
 
 
 func _wait(seconds: float) -> void:
@@ -115,7 +182,7 @@ func _wait(seconds: float) -> void:
 		await process_frame
 
 
-## The D-pad held that way until the length is end, and on for PAUSE, then let go.
+## The D-pad held that way until the length is end and a little on, then let go.
 func _hold(button: StringName, end: float) -> void:
 	left.set_input(button, true)
 	for i in roundi(8.0 * RATE):        # more than it takes from end to end (Menu.LENGTH_RATE)
@@ -123,7 +190,7 @@ func _hold(button: StringName, end: float) -> void:
 		if is_equal_approx(2.0 * main.space.Lc, end):
 			break
 	U.check("held, the length gets to %.0f m" % end, is_equal_approx(2.0 * main.space.Lc, end), "%.3f m" % (2.0 * main.space.Lc))
-	await _wait(PAUSE)
+	await _wait(0.1)
 	var from := frames.size()
 	left.set_input(button, false)
 	await _wait(PAUSE)
@@ -134,50 +201,66 @@ func _hold(button: StringName, end: float) -> void:
 	U.check("and the length is kept", is_equal_approx(Menu.saved_length(-1.0), end), "%.3f m" % Menu.saved_length(-1.0))
 
 
-func _run() -> void:
-	await _wait(0.2)
-	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
-	await _delays()
+## The start of a pass, the same down to what would come at another frame than in the last one: the
+## physics' fraction of a step and the frame rate's line once a second.
+func _scene() -> void:
+	main.menu.set_open(false)
+	main.set_length(Main.LENGTH)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	main.rate.t = 0.0
+	var world := main.toys.world
+	world.reset()
+	world._acc = 0.0
+	world.pushes = {}
 	var sp := main.space
 	for i in 3:
-		main.toys.world.add((0.6 - 0.5 * i) * sp.Lc, Vector3(0.75, 0.1 * i, 0.66).normalized(), Vector4.ZERO, 0.3, Color.RED)
+		world.add((0.6 - 0.5 * i) * sp.Lc, Vector3(0.75, 0.1 * i, 0.66).normalized(), Vector4.ZERO, 0.3, Color.RED)
 		var n := Vector3(0.6, 0.5 - 0.4 * i, 0.62).normalized()
 		var e := n.cross(Vector3(0.0, 0.0, 1.0)).normalized()
 		var g := n.cross(e)
-		main.toys.world.add_cube((-0.6 + 0.5 * i) * sp.Lc, n, Vector4.ZERO,
+		world.add_cube((-0.6 + 0.5 * i) * sp.Lc, n, Vector4.ZERO,
 				[Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, g.x, g.y, g.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN)
-	main.set_gravity_view(2)
 	main.menu.set_open(true)
 	U.check("the menu has the throat's length", main.menu.select("length"))
+
+
+func _run() -> void:
 	await _wait(0.2)
-	frames.clear()
-	await _hold(&"dpad_right", WormholeSpace.LENGTH_MAX)
-	await _hold(&"dpad_left", 0.0)
-	var until := Time.get_ticks_msec() + 10000
-	while main.renderer.lines_stale() and Time.get_ticks_msec() < until:
-		await process_frame
+	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
+	await _wait(0.2)
+	await _delays()
+	main.set_gravity_view(2)
+	for k in PASSES:
+		_scene()
+		frames = []
+		await _hold(&"dpad_right", WormholeSpace.LENGTH_MAX)
+		await _hold(&"dpad_left", 0.0)
+		passes.append(frames)
+		var until := Time.get_ticks_msec() + 10000
+		while main.renderer.lines_stale() and Time.get_ticks_msec() < until:
+			await process_frame
+		U.check("let go, the field lines are there for the new length", main.renderer.arrows_shown and not main.renderer.lines_stale())
 	_report()
 	U.finish(self, hmd, [left, right])
 
 
-## The measurement notices a delay of BUSY in the scripts, whether they sleep or work.
+## The measurement notices BUSY more in the scripts, whether they sleep or work.
 func _delays() -> void:
-	var sleep := func() -> void: OS.delay_usec(int(BUSY * 1000.0))
+	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed([frames])[-1] * 1000.0))
+	# twice BUSY: one after another the loops find their objects still in the processor's caches
 	var work := func() -> void:
-		var from := _clock()
-		var now := from
-		while now[0] - from[0] - (now[1] - from[1]) < BUSY * 1000.0:
-			now = _clock()
+		for i in ceili(2.0 * BUSY / LOOP):
+			_loop()
 	for d: Array in [["asleep", sleep], ["at work", work]]:
 		main.drive = func(delta: float) -> void:
 			main.live_frame(delta)
 			d[1].call()
 		await process_frame
 		main.drive = main.live_frame
-		U.check("the measurement notices %.1f ms %s" % [BUSY, d[0]], last.own >= BUSY, _text(last))
+		_notices(d[0])
 	main.submitted.connect(sleep, CONNECT_ONE_SHOT)
 	await process_frame
-	U.check("the measurement notices %.1f ms asleep once the frame is submitted" % BUSY, last.own >= BUSY, _text(last))
+	_notices("asleep once the frame is submitted")
 	main.drive = func(delta: float) -> void:
 		main.live_frame(delta)
 		FileAccess.open("user://length_hold", FileAccess.WRITE).store_string("written")
@@ -186,29 +269,74 @@ func _delays() -> void:
 	U.check("the measurement notices a file written", last.writes > 0, "%d writes" % last.writes)
 
 
-func _text(f: Dictionary) -> String:
+func _notices(what: String) -> void:
+	var took := last.own * _speed([frames])[-1] as float
+	U.check("the measurement notices %.1f ms %s" % [BUSY, what], took >= BUSY, _text([took, last]))
+
+
+## How many times as long the Frame takes for the same work, for every frame of the passes.
+static func _speed(of: Array) -> Array[float]:
+	var loops := of[0].map(func(f: Dictionary) -> float: return f.loop) as Array
+	for p in of:
+		for i in mini(p.size(), loops.size()):
+			loops[i] = minf(loops[i], p[i].loop)
+	var out: Array[float] = []
+	for i in loops.size():
+		var near := loops.slice(maxi(i - NEAR, 0), i + NEAR + 1)
+		near.sort()
+		out.append(LOOP / near[near.size() / 2])
+	return out
+
+
+## one: [the Frame's ms, the frame here]
+func _text(one: Array) -> String:
+	var f: Dictionary = one[1]
 	var parts := PackedStringArray()
 	for i in Main.PARTS.size():
 		parts.append("%s %.1f" % [Main.PARTS[i], f.parts[i]])
-	return "%.1f ms and %.1f without a processor, at %.1f m, main's parts by the clock: %s" % [f.own, f.waited, f.length, ", ".join(parts)]
+	return "%.1f ms, here %.1f and %.1f without a processor, at %.1f m, main's parts by the clock: %s" \
+			% [one[0], f.own, f.waited, f.length, ", ".join(parts)]
+
+
+## The scene's frames, the longest first, each [the Frame's ms, the frame] of the pass where it took
+## least. more: ms of the Frame's added to the middle one in every pass.
+func _least(more := 0.0) -> Array:
+	var speed := _speed(passes)
+	var alike := {}            # by the frame's place in its pass, those that take in new field lines after the rest
+	for p in passes:
+		var taken := speed.size()
+		for i in mini(p.size(), speed.size()):
+			var k := i
+			if i > 0 and p[i - 1].stale and not p[i].stale:
+				k = taken
+				taken += 1
+			var one := [p[i].own * speed[i] + (more if i == speed.size() / 2 else 0.0), p[i]]
+			if not alike.has(k) or one[0] < alike[k][0]:
+				alike[k] = one
+	var all := alike.values()
+	all.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	return all
 
 
 func _report() -> void:
+	var n: int = passes[0].size()
+	U.check("every pass is the same scene", passes.all(func(p: Array) -> bool: return p.size() == n and range(n).all(
+			func(i: int) -> bool: return p[i].length == passes[0][i].length and p[i].toys == passes[0][i].toys)), "%d frames" % n)
 	var slid := 0
 	var built := 0
 	var emptied := 0
-	for i in range(1, frames.size()):
-		if frames[i].length != frames[i - 1].length:
-			slid += 1
-			built += int(frames[i].building)
-			# the shortest throats let them out
-			emptied += int(frames[i].length > Main.LENGTH and (frames[i].in_zone.x < 3 or frames[i].in_zone.y < 3))
+	for p in passes:
+		for i in range(1, p.size()):
+			if p[i].length != p[i - 1].length:
+				slid += 1
+				built += int(p[i].building)
+				# the shortest throats let them out
+				emptied += int(p[i].length > Main.LENGTH and (p[i].in_zone.x < 3 or p[i].in_zone.y < 3))
 	U.check("the toys are in the throat while its length changes", slid > 0 and emptied == 0, "%d of %d frames without all six" % [emptied, slid])
 	# a build started then is of no use, its length gone before it is done, and it can hold up the
 	# main thread (Renderer._lines_ready)
 	U.check("no field lines are built while the length changes", slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
-	U.check("let go, they are there for the new length", main.renderer.arrows_shown and not main.renderer.lines_stale())
-	var by_own := frames.duplicate()
-	by_own.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.own > b.own)
-	U.check("no frame's scripts take %.1f ms" % BUSY, by_own[0].own < BUSY,
-			"of %d frames half take %.1f ms, the longest %s" % [frames.size(), by_own[frames.size() / 2].own, _text(by_own[0])])
+	U.check("3 ms more in the same frame of every pass would be noticed", _least(3.0)[0][0] >= BUSY)
+	var all := _least()
+	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, all[0][0] < BUSY,
+			"of %d frames half take %.1f ms, the longest %s" % [all.size(), all[all.size() / 2][0], _text(all[0])])
