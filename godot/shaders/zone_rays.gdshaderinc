@@ -703,7 +703,7 @@ struct ZoneAt {
 // then the copy it meets first is not the one it is nearest to at the body's own distance from the throat.
 bool zone_lingers(ZonePath z, float A, float w, float reach) {
 	float th = geo_atan2(abs(w) - (g_prof.z - g_prof.y * geo_sin(g_prof2.w)), g_prof2.x - A) + reach / g_prof.y;
-	return z.g.span > 0.0 && 2.0 * z.g.f0.x * zone_leg_theta(z.g, clamp(th, g_prof2.w, 0.5 * GEO_PI)) > 1.5
+	return z.g.span > 0.0 && 2.0 * z.g.f0.x * zone_leg_theta(z.g, clamp(th, g_prof2.w, 0.5 * GEO_PI)) > 3.0
 			&& zone_leg_theta(z.g, clamp(th - 2.0 * reach / g_prof.y, g_prof2.w, 0.5 * GEO_PI)) == 0.0;
 }
 
