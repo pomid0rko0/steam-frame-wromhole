@@ -118,19 +118,31 @@ def check():
         assert not Path("/proc", (root / "pid").read_text().strip()).exists()
         assert not any(p.is_dir() for p in root.iterdir())
 
-        # A run that says its verdict and never ends fails, long before the whole limit. A failure
-        # stays the reason.
+        # A run that says its verdict and then sleeps for good fails, long before the whole limit. A
+        # failure stays the reason.
         for n, runtime, expected in ((0, "none", 124), (0, "openxr", 124), (1, "none", 1)):
             code = f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); time.sleep(30)"
             start = time.monotonic()
             log = run("exit", ["-c", code, "--headless"], expected, limit=20, runtime=runtime)
-            assert f"exit 1 s after FAILURES: {n}" in log and time.monotonic() - start < 10, log
+            assert f"exit after FAILURES: {n}, 1 s without work" in log and time.monotonic() - start < 10, log
+        # One that is only slow to end passes, however long that takes, unless it is the whole limit:
+        # busy, or asleep but for the pages it waits for, as a process that comes back from swap.
+        said = "import mmap, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
+        busy = said + "while time.monotonic() < end: pass"
+        paging = said + f"""file = os.open({__file__!r}, os.O_RDONLY)
+while time.monotonic() < end:
+    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
+    with mmap.mmap(file, 0, prot=mmap.PROT_READ) as page: page[0]
+    time.sleep(0.01)"""
+        run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
+        run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
+        assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override
         # the initial success without extending the shutdown grace.
         code = ("import time; print('FAILURES: 0\\nFAIL', end='', flush=True); "
                 "time.sleep(1.3); print('URES: 1', flush=True); time.sleep(30)")
         log = run("later", ["-c", code, "--headless"], 1, limit=5, grace=2)
-        assert "after FAILURES: 1: killed" in log
+        assert "after FAILURES: 1, 2 s without work: killed" in log
 
         # Exit status 0 is not enough. A script that ended before its verdict, a verdict with
         # failures and any error line fail the run, also after the verdict.
@@ -189,7 +201,7 @@ def check():
         # killed in its exit, with an error before the verdict
         log = run("hung", ["-c", f"import time; print({compute!r}); print('FAILURES: 0', flush=True); time.sleep(30)",
                            "--headless"], 124, limit=20)
-        assert "after FAILURES: 0: killed" in log and "1 unexpected" in log
+        assert "after FAILURES: 0, 1 s without work: killed" in log and "1 unexpected" in log
         print("PASS private displays, headless, failed startup, timeouts, shutdown, verdicts and errors")
 
 

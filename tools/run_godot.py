@@ -163,33 +163,51 @@ def judge(log, status, before=(), after=()):
     return status
 
 
+# An app that says its verdict and never ends would not end in the headset either (main.gd,
+# _exit_tree), and seeing that need not take the whole limit. Time alone does not tell it from a slow
+# exit, but work does. A sound exit takes half a second, or 5 s with a twentieth of a core, or a minute
+# if its memory has gone to swap: hundreds of pages a second come back, with almost no processor time.
+# A hung one sleeps: in 30 s its sound thread takes 0.2 s of the processor, and nothing comes back.
+IDLE = 0.02     # work a second: less than that for the grace is a hang
+PAGE = 0.001    # s, what waiting for a page from the disk counts as
+
+
+def worked(pid):
+    """What a process has done, with all its threads: its processor time and its waits for pages, s."""
+    fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK") + int(fields[9]) * PAGE
+
+
 def run(log, limit, grace, command):
+    """grace: how long the process may do nothing after its verdict, s."""
     for name in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
         os.environ.pop(name, None)
     deadline = time.monotonic() + limit
     screen = nullcontext((None, None)) if "--headless" in godot_args(command) else display(deadline)
     with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
         verdict = None
+        work, hung = -1.0, float("inf")     # what it had done when last noted, and when no more is a hang
         try:
             while True:
                 try:
-                    status = godot.wait(timeout=min(1, max(0, deadline - time.monotonic())))
+                    status = godot.wait(timeout=min(1, max(0, min(deadline, hung) - time.monotonic())))
                 except subprocess.TimeoutExpired:
                     status = None
                 if server is not None and server.poll() is not None:
                     raise RuntimeError(f"Xvfb exited unexpectedly with status {server.returncode}")
                 if status is not None:
                     return status
-                # An app that says its verdict and never ends would not end in the headset
-                # either (main.gd, _exit_tree). It need not take the whole limit to see that.
                 verdict = latest_verdict(output, verdict)
-                if verdict is not None:
-                    deadline = min(deadline, time.monotonic() + grace)
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if verdict is not None and (work < 0 or worked(godot.pid) - work >= IDLE * grace):
+                    work, hung = worked(godot.pid), now + grace
+                if now >= min(deadline, hung):
                     if verdict is None:
                         print(f"godot_x: still running after {limit} s: killed")
+                    elif now >= hung:
+                        print(f"godot_x: still in Godot's exit after FAILURES: {verdict}, {grace} s without work: killed")
                     else:
-                        print(f"godot_x: still in Godot's exit {grace} s after FAILURES: {verdict}: killed")
+                        print(f"godot_x: still in Godot's exit after FAILURES: {verdict}, at work as the {limit} s ended: killed")
                     return 1 if verdict else 124
         finally:
             if godot.poll() is None:

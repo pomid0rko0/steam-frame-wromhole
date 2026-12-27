@@ -160,8 +160,9 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
 # script made a check and reached its verdict with no failure and no unexpected error line
-# (run_godot.py says which are expected), and the process then ended by itself within EXIT_GRACE
-# seconds. The OpenXR test calls run_godot_x directly: RUNTIME LOG LIMIT [Godot arguments...].
+# (run_godot.py says which are expected), and the process then ended by itself. One that does no
+# work for EXIT_GRACE seconds after its verdict is hung. The OpenXR test calls run_godot_x directly:
+# RUNTIME LOG LIMIT [Godot arguments...].
 EXIT_GRACE=${EXIT_GRACE:-30}
 run_godot_x() {
 	local runtime=$1 log=$2 limit=$3
