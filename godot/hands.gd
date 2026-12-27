@@ -32,7 +32,7 @@ const AIM_ANGLE := deg_to_rad(8.0)   # a toy's surface this far off the geodesic
 const AIM_STICK := 0.6           # the toy aimed at counts as this much as far off (no flicker between two)
 const AIM_EVERY := 4             # frames: how often a hand aims (the hands by turns)
 const RAY_KEEP := 0.01           # m and rad: a hand that moved less than this, and turned less
-const RAY_KEEP_TURN := 0.01      # than this, since its last pointing geodesic keeps it
+const RAY_KEEP_TURN := 0.01      # than this, since its last pointing geodesic keeps it to aim by
 const FLICK_TURN := 6.0          # rad/s: the wrist turning up this fast is a flick,
 const FLICK_SPEED := 1.2         # m/s: and the hand moving opposite its aim, or up, this fast
 const PULL_TIME := 0.35          # s: the flight's time, and per metre along the pointing geodesic,
@@ -60,7 +60,9 @@ const PULL_BUDGET := 1000        # us: a frame tries again while it has spent le
 const PULL_LATE := 0.4           # s past the planned arrival: a toy not caught by then is let be
 const CATCH_REACH := 0.3         # m from the hand's centre to its pulled toy's surface: a closed hand catches it
 const CATCH_GLIDE := 2.0         # m/s: a caught toy slides in until it touches the hand
-const BEAM_STEP := 0.5           # m between a beam's points (_beam)
+const BEAM_STEP := 0.15          # between a beam's points (_beam): share of the way so far
+const BEAM_NEAR := 0.3           # (and of this many m more, at the hand),
+const BEAM_TURN := 0.08          # and rad of its turn round the throat's centre, at most
 const BEAM_RADIUS := 0.003       # m: a beam's radius at the hand
 const BEAM_GROW := 0.0015        # m more per metre along it
 const BEAM_COLOR := Color(0.85, 0.9, 1.0)   # a beam at no toy
@@ -97,8 +99,7 @@ class Hand:
 	var moves: Array = []              # its recent grip poses in the room [t, origin, basis]: a flick
 	var aimed: BallWorld.Body          # the toy it points at, or null
 	var aim_room := Vector3.ZERO       # the room's direction it pointed in at it
-	var aim_s := 0.0                   # m along the pointing geodesic to it,
-	var aim_end := 0.0                 # and to where the geodesic passes nearest it (the beam's end)
+	var aim_s := 0.0                   # m along the pointing geodesic to it
 	var aim_tan := Vector4.ZERO        # the geodesic's direction there, in R^4
 	var aim_chord := false             # it is seen along a chord of R^4 (a straight line)
 	var locked := false                # the grip closed on the toy aimed at: a flick pulls it
@@ -502,7 +503,6 @@ func _aim(h: Hand) -> void:
 	var best: BallWorld.Body = null
 	var best_k := tan(AIM_ANGLE)
 	var best_s := 0.0
-	var best_end := 0.0
 	var best_tan := Vector4.ZERO
 	var best_chord := false
 	var others := []                       # candidates seen along no chord
@@ -524,53 +524,58 @@ func _aim(h: Hand) -> void:
 			best_k = k
 			best = b
 			best_s = dist
-			best_end = s
 			best_tan = V / dist
 			best_chord = true
 	if not others.is_empty():
 		var path := _path(h, way)
-		var pts: Array = path[0]
-		var lens: Array = path[1]
-		var last := pts.size() - 1
-		var ranged: bool = lens[last] >= PULL_RANGE - 1e-3     # it ends at the range, not at the floor
 		for c: Array in others:
-			var C: Vector4 = c[1]
-			# the point of the path nearest the toy's centre: next to its nearest corner
-			var jn := 0
-			var dn := INF
-			for j in pts.size():
-				var dj: float = (C - pts[j]).length_squared()
-				if dj < dn:
-					dn = dj
-					jn = j
-			for j in [jn - 1, jn]:
-				if j < 0 or j >= last:
-					continue
-				var A: Vector4 = pts[j]
-				var AB: Vector4 = pts[j + 1] - A
-				var len2 := AB.length_squared()
-				if len2 < 1e-12:
-					continue
-				var t := clampf((C - A).dot(AB) / len2, 0.0, 1.0)
-				if ranged and j == last - 1 and t >= 1.0:
-					continue                    # past the range
-				var s: float = lens[j] + t * (lens[j + 1] - lens[j])
-				var k := (AIM_STICK if c[0] == h.aimed else 1.0) * maxf((C - A - t * AB).length() - c[2], 0.0) / maxf(s, 0.1)
-				if k < best_k or (k == 0.0 and best_k == 0.0 and s < best_s):
-					best_k = k
-					best = c[0]
-					best_s = s
-					best_end = s
-					best_tan = AB / sqrt(len2)
-					best_chord = false
+			var at := _passes(path, c[1])
+			var s: float = at[0]
+			if s >= PULL_RANGE - 1e-3:
+				continue                        # past the range
+			var k := (AIM_STICK if c[0] == h.aimed else 1.0) * maxf((at[1] as float) - c[2], 0.0) / maxf(s, 0.1)
+			if k < best_k or (k == 0.0 and best_k == 0.0 and s < best_s):
+				best_k = k
+				best = c[0]
+				best_s = s
+				best_tan = at[2]
+				best_chord = false
 	if best and best != h.aimed:
 		h.input.pulse(0.1, 0.015)
 	h.aimed = best
 	h.aim_room = d
 	h.aim_s = best_s
-	h.aim_end = best_end
 	h.aim_tan = best_tan
 	h.aim_chord = best_chord
+
+
+## Where a path (_path) passes nearest the point C of R^4 seen from its start, the least distance to C
+## for the way there: [the way, the distance, the path's direction there]. Not where it passes nearest
+## in R^4: a hand is often nearer a toy across the throat than its path ever comes.
+static func _passes(path: Array, C: Vector4) -> Array:
+	var pts: Array = path[0]
+	var lens: Array = path[1]
+	var out := [0.0, INF, Vector4.ZERO]
+	var least := INF
+	for j in pts.size() - 1:
+		var V: Vector4 = C - pts[j]
+		var T: Vector4 = pts[j + 1] - pts[j]
+		var length := T.length()
+		if length < 1e-6:
+			continue
+		T /= length
+		# x along this piece the distance is sqrt(h2 + (x - at)^2), the way from + x: their ratio has
+		# one minimum, or falls all along
+		var from: float = lens[j]
+		var at := V.dot(T)
+		var h2 := maxf(V.length_squared() - at * at, 0.0)
+		var x := clampf(at + h2 / (from + at), 0.0, length) if from + at > 0.0 else length
+		var gap2 := h2 + (x - at) * (x - at)
+		var way := from + x
+		if gap2 < least * way * way:
+			least = gap2 / (way * way)
+			out = [way, sqrt(gap2), T]
+	return out
 
 
 ## Where hand h points: [the room's direction, the hand as a point of R^4, the direction there as a
@@ -585,14 +590,17 @@ func _pointing(h: Hand) -> Array:
 ## Hand h's pointing geodesic (way: _pointing's) up to PULL_RANGE, the floor in the way, as points
 ## of R^4 and their lengths along it: a straight line where it keeps out of the shell in the flat
 ## universe the hand is in (_straight), else WormholeSpace.ray, kept while the hand moves and turns
-## less than RAY_KEEP and RAY_KEEP_TURN.
-func _path(h: Hand, way: Array) -> Array:
+## less than RAY_KEEP and RAY_KEEP_TURN. Its beam (exact) needs it for the very direction: the throat
+## magnifies those 0.6 degrees to metres in the other universe, and a hand that turns slowly would
+## move its beam by jumps.
+func _path(h: Hand, way: Array, exact := false) -> Array:
 	var P: Vector4 = way[1]
 	var Dp: Vector4 = way[2]
 	var end := _straight(P, Dp) if absf(h.ball.l) > space.L else -1.0
 	if end >= 0.0:
 		return [[P, P + end * Dp], [0.0, end]]
-	if h.ray.is_empty() or (P - h.ray_at).length() > RAY_KEEP or Dp.dot(h.ray_dir) < cos(RAY_KEEP_TURN):
+	if h.ray.is_empty() or (exact and (P != h.ray_at or Dp != h.ray_dir)) or (P - h.ray_at).length() > RAY_KEEP \
+			or Dp.dot(h.ray_dir) < cos(RAY_KEEP_TURN):
 		h.ray = space.ray(h.ball.l, h.ball.n, way[3], PULL_RANGE)
 		h.ray_at = P
 		h.ray_dir = Dp
@@ -600,32 +608,74 @@ func _path(h: Hand, way: Array) -> Array:
 
 
 ## Hand h's beam this frame (beam on, the hand empty and pulling nothing): its pointing geodesic up
-## to the toy it aims at (where it passes nearest), else to its end; points at most BEAM_STEP apart
-## along it (more apart if Renderer.BEAM_POINTS would not do), BEAM_RADIUS thick at the hand and
-## BEAM_GROW more per metre (it stays as thick in the view); in COLOR_AIM at a toy.
+## to where it passes nearest the toy it aims at (_passes; as it is now: a hand locked on a toy aims
+## no more, but it turns, and the toy may roll), else to its end, BEAM_RADIUS to either side at the
+## hand and BEAM_GROW more per metre (it stays as thick in the view); in COLOR_AIM at a toy.
+##
+## Not past the throat's focus: rays that leave the hand side by side meet again there, as behind a
+## lens, where the path has turned round the centre by atan2(|u|, r' U_l) (docs/geometry.md,
+## «Силовые линии и луч прицела»). Up to it the beam is seen running straight to its vanishing
+## point; past it the picture leaves that point sideways, and the two eyes would have to turn apart
+## to follow. In a flat universe no path turns so far. The beam at a toy goes on to it, unless the
+## toy is half a turn away, where its own picture is a ring.
 func _beam(h: Hand) -> void:
 	h.beam_pts = PackedVector4Array()
 	h.beam_r = PackedFloat32Array()
 	if not beam or not h.on or h.held or h.pull:
 		return
-	var path := _path(h, _pointing(h))
+	var way := _pointing(h)
+	var path := _path(h, way, true)
+	var total: float = path[1][-1]
+	if h.aimed:
+		var C := space.embed(h.aimed.l, h.aimed.n)
+		total = _passes(path, C)[0]
+		if total >= PULL_RANGE - 1e-3:             # the throat has grown since, and the toy is past the range
+			path = space.ray(h.ball.l, h.ball.n, way[3], PULL_RANGE + 2.0 * space.Lc)
+			total = _passes(path, C)[0]
 	var pts: Array = path[0]
 	var lens: Array = path[1]
-	var total: float = lens[lens.size() - 1]
-	if h.aimed:
-		total = minf(total, h.aim_end)
 	if total <= 0.0:
 		return
-	var parts := ceili(total / maxf(BEAM_STEP, total / (Renderer.BEAM_POINTS - 1)) - 1e-9)
+	var D: Vector4 = way[3]
+	var across := Vector3(D.y, D.z, D.w).length()
+	var focus := atan2(across, space.dr(h.ball.l) * D.x) if across > 1e-6 else INF    # straight at the centre: no turn
+	# the path turns by b / r^2 a metre, b its impact
+	var slow := BEAM_TURN / maxf(space.r(h.ball.l) * across, 1e-6)
+	var out := PackedVector4Array([pts[0]])
+	var radii := PackedFloat32Array([BEAM_RADIUS])
+	var cut := 0                                  # the points up to the focus, if the path gets there
+	var turn := 0.0                               # round the centre, from the hand
+	var P: Vector4 = pts[0]
+	var x := Vector3(P.x, P.y, P.z)
+	var s := 0.0
 	var j := 0
-	for k in parts + 1:
-		var s := total * k / parts
-		while j < lens.size() - 2 and lens[j + 1] < s:
+	var from := 0.0                               # the way at the path's point j, and to the next
+	var to: float = lens[1]
+	while s < total and out.size() < Renderer.BEAM_POINTS:
+		s = minf(total, s + minf(BEAM_STEP * (s + BEAM_NEAR), slow * x.length_squared()))
+		while to < s and j < lens.size() - 2:
 			j += 1
-		var a: float = lens[j]
-		var b: float = lens[j + 1]
-		h.beam_pts.append((pts[j] as Vector4).lerp(pts[j + 1], clampf((s - a) / maxf(b - a, 1e-9), 0.0, 1.0)))
-		h.beam_r.append(BEAM_RADIUS + BEAM_GROW * s)
+			from = to
+			to = lens[j + 1]
+		var Q: Vector4 = pts[j].lerp(pts[j + 1], minf((s - from) / (to - from), 1.0))
+		var y := Vector3(Q.x, Q.y, Q.z)
+		var more := x.angle_to(y)
+		if cut == 0 and turn + more > focus:
+			if h.aimed == null:
+				out.append(P.lerp(Q, (focus - turn) / more))
+				radii.append(BEAM_RADIUS + BEAM_GROW * s)
+				break
+			cut = out.size()
+		turn += more
+		out.append(Q)
+		radii.append(BEAM_RADIUS + BEAM_GROW * s)
+		P = Q
+		x = y
+	if cut > 0 and turn >= PI:
+		out.resize(cut)
+		radii.resize(cut)
+	h.beam_pts = out
+	h.beam_r = radii
 	h.beam_col = COLOR_AIM if h.aimed else BEAM_COLOR
 
 
