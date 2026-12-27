@@ -12,6 +12,8 @@ extends SceneTree
 ## 2. on the start's throat every image of one ball, those that the light makes going round the throat
 ##    too: it comes the way it is seen, by the turn of that image round the throat's centre;
 ## 3. the hand drawn back half a metre and the head walked on by a metre while the toy flies: caught
+## 5. a toy behind the throat, seen round it on every side (behind): at whichever side the hand points, and
+##    past that by almost AIM_ANGLE too, it takes the toy, and the toy comes
 ## 4. a hand that points into the throat takes no toy of its own universe that it sees elsewhere, though
 ##    the geodesic passes metres from it as it winds round the rim
 
@@ -23,13 +25,23 @@ const AIM := Hands.AIM_EVERY + 1     # frames after pointing: each hand has aime
 const SHAPES := [["the start's throat", 3.0, 8.0, 1.0, 5.0], ["one with its centre on the floor", 3.0, 8.0, 1.0, 0.0],
 		["one with its centre under the floor", 3.0, 0.0, 0.5, -0.5], ["a low one", 3.0, 8.0, 1.0, 2.0],
 		["one with no cylinder", 3.0, 0.0, 1.0, 1.0], ["a narrow one", 0.6, 2.0, 0.3, 1.2],
-		["a wide one", 8.0, 6.0, 4.0, 1.0], ["one 80 m long", 3.0, 80.0, 1.0, 2.0]]
+		["a wide one", 8.0, 6.0, 4.0, 1.0], ["one 80 m long", 3.0, 80.0, 1.0, 2.0],
+		["one 80 m long and high", 3.0, 80.0, 1.0, 5.0], ["one 60 m long and high", 3.0, 60.0, 1.0, 5.0]]
 const PLACES := [Vector2(-1.0, 0.0), Vector2(-1.5, -0.4), Vector2(-2.0, 1.0), Vector2(0.5, 1.3)]    # chart B, times Rout + 2 m
 const HAND := Vector3(0.2, 1.3, -0.3)     # the room: the right hand that pulls
 const FRAMES := 300
 const LOW := Hands.AIM_ANGLE - 0.01       # rad
 const INTO := 60                          # directions into the throat's mouth (4)
-const DIRECTIONS := 720                   # _images looks along so many first
+const DIRECTIONS := 360                   # _images looks along so many first,
+const PART := 0.15                        # rad: and between them until neighbours part by no more than this
+# (5): [throat, its shape, the hand's height, the toy's distance behind the throat's centre (negative: in
+# universe B, seen round the throat's inside), how far it is off the line from the hand through the
+# centre (degrees at the centre), sides of 12 it is seen on at least]
+const BEHIND := [["the start's throat", [3.0, 8.0, 1.0, 5.0], 10.6, 8.0, 0.0, 12],
+		["the start's throat", [3.0, 8.0, 1.0, 5.0], 10.6, 7.0, 2.0, 12],
+		["a throat 1 m above the floor", [3.0, 8.0, 1.0, 1.0], 1.3, 12.0, 0.0, 7],
+		["the start's throat", [3.0, 8.0, 1.0, 5.0], 1.3, -8.0, 1.0, 12],
+		["a throat 1 m above the floor", [3.0, 8.0, 1.0, 1.0], 1.3, 12.0, 4.0, 2]]
 
 var main: Main
 var hmd
@@ -84,24 +96,43 @@ func _near(h: Hands.Hand, D: Vector4, C: Vector4) -> Array:
 	return out
 
 
+## How far the geodesic from hand h along D turns round the throat's centre within 60 m past it.
+func _turn(h: Hands.Hand, D: Vector4) -> float:
+	var sp := main.space
+	var pts: Array = sp.ray(h.ball.l, h.ball.n, D, absf(h.ball.l) + sp.L + 60.0, false)[0]
+	var turn := 0.0
+	for j in pts.size() - 1:
+		turn += _xyz(pts[j]).angle_to(_xyz(pts[j + 1]))
+	return turn
+
+
 ## The images hand h sees the toy in, the nearest first: [direction in the room, m along, turn]. All lie
-## in the plane of the hand, the toy and the throat's centre (docs/geometry.md, «Луч и линза»).
-func _images(h: Hands.Hand, toy: BallWorld.Body) -> Array:
+## in the plane of the hand, the toy and the throat's centre (docs/geometry.md, «Луч и линза»). With side,
+## only what it sees to that side of the centre (a unit vector across h.ball.n): paths there that come within
+## near m of the toy's centre.
+func _images(h: Hands.Hand, toy: BallWorld.Body, side := Vector3.ZERO, near := 0.05) -> Array:
 	var C := main.space.embed(toy.l, toy.n)
 	var n := h.ball.n
-	var e := (toy.n - toy.n.dot(n) * n).normalized()
-	var along := func(k: float) -> Vector4:
-		var a := TAU * k / DIRECTIONS
+	var e := side if side != Vector3.ZERO else (toy.n - toy.n.dot(n) * n).normalized()
+	var along := func(a: float) -> Vector4:
 		return Vector4(cos(a), sin(a) * e.x, sin(a) * e.y, sin(a) * e.z)
-	var gaps := []
-	for k in DIRECTIONS:
-		gaps.append(_near(h, along.call(k), C)[0])
+	# the longer the throat, the closer together lie the directions to far apart places seen through it
+	var angles := []
+	var turn := [0.0, 0.0]
+	for k in DIRECTIONS / (2 if side != Vector3.ZERO else 1) + 1:
+		var a := TAU * k / DIRECTIONS
+		var here := _turn(h, along.call(a))
+		if k > 0:
+			_between(func(x: float) -> float: return _turn(h, along.call(x)), angles[-1], turn[0], a, here, angles)
+		angles.append(a)
+		turn[0] = here
+	var gaps := angles.map(func(a: float) -> float: return _near(h, along.call(a), C)[0])
 	var out := []
-	for k in DIRECTIONS:
-		if gaps[k] > gaps[(k + 1) % DIRECTIONS] or gaps[k] >= gaps[k - 1] or gaps[k] > 3.0:
+	for k in range(1, angles.size() - 1):
+		if gaps[k] > gaps[k + 1] or gaps[k] >= gaps[k - 1] or gaps[k] > 3.0:
 			continue
-		var a := k - 1.0
-		var z := k + 1.0
+		var a: float = angles[k - 1]
+		var z: float = angles[k + 1]
 		for _i in 30:
 			var p := lerpf(a, z, 0.382)
 			var q := lerpf(a, z, 0.618)
@@ -111,10 +142,22 @@ func _images(h: Hands.Hand, toy: BallWorld.Body) -> Array:
 				a = p
 		var D: Vector4 = along.call(0.5 * (a + z))
 		var got := _near(h, D, C)
-		if got[0] < 0.05:
+		if got[0] < near:
 			out.append([BallWorld.to_body(h.room, D), got[1], got[2]])
 	out.sort_custom(func(x: Array, y: Array) -> bool: return x[1] < y[1])
 	return out
+
+
+## Appends to out the angles between a and z, where turn is ta and tz, that part it into steps of PART. Not
+## nearer than 1e-5 to where it jumps: on the rim it grows without end.
+static func _between(turn: Callable, a: float, ta: float, z: float, tz: float, out: Array) -> void:
+	if absf(tz - ta) <= PART or z - a < 1e-5:
+		return
+	var m := 0.5 * (a + z)
+	var tm: float = turn.call(m)
+	_between(turn, a, ta, m, tm, out)
+	out.append(m)
+	_between(turn, m, tm, z, tz, out)
 
 
 ## The right hand, empty and open, and a toy on universe B's floor at chart position at.
@@ -137,10 +180,10 @@ func _set_up(at: Vector2, cube: bool) -> BallWorld.Body:
 
 ## The right hand points at image im of toy, closes and flicks, meanwhile drawn back by away in all:
 ## [aimed at it, frames until it was caught (-1: not), how far the toy turned round the centre].
-func _pull(toy: BallWorld.Body, im: Array, away := Vector3.ZERO, walk := Vector2.ZERO) -> Array:
+func _pull(toy: BallWorld.Body, im: Array, away := Vector3.ZERO, walk := Vector2.ZERO, at := HAND) -> Array:
 	var h: Hands.Hand = main.hands.list[1]
 	var b0 := _toward(im[0])
-	_pose(right, HAND, b0)
+	_pose(right, at, b0)
 	await _step(AIM)
 	var aimed := h.aimed == toy
 	right.set_input(&"grip", 1.0)
@@ -148,7 +191,7 @@ func _pull(toy: BallWorld.Body, im: Array, away := Vector3.ZERO, walk := Vector2
 	var turned := 0.0
 	var n := toy.n
 	for k in FRAMES:
-		_pose(right, HAND + away * minf((k + 1) / 30.0, 1.0), b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+		_pose(right, at + away * minf((k + 1) / 30.0, 1.0), b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
 		if walk != Vector2.ZERO and k < 60:
 			main.viewer.move(walk.x / 60.0 * main.viewer.frame[0] + walk.y / 60.0 * main.viewer.frame[2])
 		await _step(1)
@@ -195,7 +238,7 @@ func _run() -> void:
 	main.set_shape.callv(Main.SHAPE)
 	var at: Vector2 = PLACES[1] * (main.space.Rout + 2.0)
 	var ball: BallWorld.Body = await _set_up(at, false)
-	var all := _images(h, ball)
+	var all := _images(h, ball).filter(func(im: Array) -> bool: return im[1] < Hands.PULL_RANGE + 2.0 * main.space.L)
 	U.check("the ball is seen in several images", all.size() >= 3, "%d" % all.size())
 	for i in all.size():
 		ball = await _set_up(at, false)
@@ -244,4 +287,65 @@ func _run() -> void:
 			wrong.append("%.0f degrees from the ball it takes" % rad_to_deg(d.angle_to(straight.call(h.aimed))))
 	U.check("pointing into the throat, past the toys before it: at none of them", tried > INTO / 2 and wrong.is_empty(),
 			"%d directions; %s" % [tried, ", ".join(wrong)])
+	await _behind()
 	U.finish(self, hmd, [left, right])
+
+
+# 5
+func _behind() -> void:
+	var h: Hands.Hand = main.hands.list[1]
+	for s: Array in BEHIND:
+		main.set_shape.callv(s[1])
+		main.place(Main.start_pos(main.space), Main.START_FORWARD)
+		main.hands.empty()
+		right.set_input(&"grip", 0.0)
+		var at := Vector3(HAND.x, s[2], HAND.z)
+		_pose(right, at)
+		await _step(2)
+		var sp := main.space
+		var n := h.ball.n
+		var across := n.cross(Vector3(0, 0, 1)).normalized()
+		var to := (-n).rotated(n.cross(across), deg_to_rad(s[4]))
+		var l: float = signf(s[3]) * sp.l_of_r(absf(s[3]))
+		# on the floor if the line comes so near it, else in the air: it does not fall far meanwhile
+		var size := minf(sp.height(l, to), 0.5) if sp.height(l, to) > 0.5 else sp.height(l, to)
+		var put := func() -> BallWorld.Ball:
+			main.toys.world.balls.clear()
+			main.toys.world.cubes.clear()
+			main.hands.empty()
+			right.set_input(&"grip", 0.0)
+			return main.toys.world.add(l, to, Vector4.ZERO, size, Color.WHITE)
+		var ball: BallWorld.Ball
+		var seen := []
+		var missed := []
+		var past := []
+		var lost := []
+		for k in 12:
+			var e := across.rotated(n, TAU * k / 12.0)
+			ball = put.call()
+			var images := _images(h, ball, e, 0.8 * size)
+			if images.is_empty():
+				continue
+			seen.append(k)
+			var dir: Vector3 = images[0][0]
+			var centre := BallWorld.to_body(h.room, Vector4(-1.0, 0.0, 0.0, 0.0))
+			# beside the thin image on the toy's far side, which a hand has to hit, it may point at nothing
+			var thin: bool = images[0][2] > PI and sp.r(l) * sin(deg_to_rad(s[4])) > size
+			for off: float in [0.0] if thin else [0.0, LOW]:
+				ball = put.call()
+				_pose(right, at, _toward(dir.rotated(centre.cross(dir).normalized(), off)))
+				await _step(AIM)
+				if h.aimed != ball:
+					(past if off > 0.0 else missed).append(k)
+			if k % 3 == 0:
+				ball = put.call()
+				if (await _pull(ball, images[0], Vector3.ZERO, Vector2.ZERO, at))[1] < 0:
+					lost.append(k)
+				_pose(right, at)
+				await _step(1)
+		var what := "%s, the hand %.1f m high, a ball %.0f m behind the centre%s, %.0f degrees off the line" % [s[0], s[2], absf(s[3]),
+				" in universe B" if l < 0.0 else "", s[4]]
+		U.check(what + ": aimed at on every side it is seen on", seen.size() >= s[5] and missed.is_empty(),
+				"seen on %s of 12, not aimed at on %s" % [seen, missed])
+		U.check("... and %.1f degrees outside it" % rad_to_deg(LOW), past.is_empty(), "not on %s" % [past])
+		U.check("... pulled and caught", lost.is_empty(), "not from %s" % [lost])

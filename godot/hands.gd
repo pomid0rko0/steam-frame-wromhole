@@ -83,7 +83,7 @@ class Hand:
 	var aim_s := 0.0                   # m: the way it is seen by (WormholeSpace.sight),
 	var aim_turn := 0.0                # how far that turns round the throat's centre
 	var aim_side := Vector3.ZERO       # and to which side from the hand
-	var aim_y: Array[float] = []       # where the last search for each toy's two images ended (_seen_from)
+	var aim_y: Array[float] = []       # where the last search for each toy's three images ended (_seen_from)
 	var locked := false                # the grip closed on the toy aimed at: a flick pulls it
 	var locked_at := 0.0               # s (clock): when
 	var pull: Pull                     # the toy it throws to itself, or null
@@ -484,7 +484,7 @@ func _pulled(b: BallWorld.Body) -> bool:
 func _aim(h: Hand) -> void:
 	var way := _pointing(h)
 	var P: Vector4 = way[1]
-	h.aim_y.resize(2 * (world.balls.size() + world.cubes.size()))
+	h.aim_y.resize(3 * (world.balls.size() + world.cubes.size()))
 	var found := []                        # [how far off it is seen, how far it is, toy, size, sight's]
 	for c: Array in _candidates():
 		var b: BallWorld.Body = c[0]
@@ -511,57 +511,80 @@ func _aim(h: Hand) -> void:
 
 ## The images hand h may point at toy c by (_candidates), pointing as way says (_pointing): [the tangent of
 ## the angle between its direction and the toy's surface, how far the toy is, WormholeSpace.sight's; empty if
-## it is seen straight]. Two at most: the first one, seen straight or by the shortest way, unless it is out
-## of range or too far off to look for; and of the farther ones, that turn round the centre by more than PI,
-## the one the geodesic along the hand's direction leads to. Those are by the throat's rim, thin as a hair,
-## and a hand that points near the rim means what it sees beside it. So the geodesic must pass the toy as
-## near as a hand may miss it by, and hit one that is seen straight too.
+## it is seen straight]: the first one, seen straight or by the shortest way, unless it is out of range or
+## too far off to look for; and of the farther ones, that turn round the centre by more than PI, the one the
+## geodesic along the hand's direction leads to. Those are by the throat's rim, thin as a hair, and a hand
+## that points near the rim means what it sees beside it. So the geodesic must pass the toy as near as a
+## hand may miss it by, and hit one that is seen straight too.
 func _seen_from(h: Hand, way: Array, c: Array) -> Array:
 	var b: BallWorld.Body = c[0]
 	var V: Vector4 = c[1] - way[1]
 	var D: Vector4 = way[3]
 	var size: float = c[2]
 	var l := h.ball.l
+	var n := h.ball.n
 	var u := Vector3(D.y, D.z, D.w)
 	var far := V.length()
 	var straight := _straight(way[1], c[1])
 	var out := []
-	var tangent := func(direction: float, dist: float) -> float:
-		return tan(clampf(acos(clampf(direction, -1.0, 1.0)) - atan(size / maxf(dist, 0.1)), 0.0, 1.5))
+	var tangent := func(direction: float, dist: float, radius: float) -> float:
+		return tan(clampf(acos(clampf(direction, -1.0, 1.0)) - atan(radius / maxf(dist, 0.1)), 0.0, 1.5))
+	var most := AIM_ANGLE / AIM_STICK + atan(size / far)
 	if straight:
-		if far <= PULL_RANGE:
-			out.append([tangent.call(V.dot(way[2]) / far, far), far, []])
-	else:
-		# seen inside the shell, and in the plane of the hand, the toy and the throat's centre
-		var most := AIM_ANGLE / AIM_STICK + atan(size / far)
-		var N := h.ball.n.cross(b.n)
-		if absf(u.dot(N)) > sin(minf(most, 0.5 * PI)) * N.length() \
-				or (absf(l) > space.L and acos(clampf(-signf(l) * D.x, -1.0, 1.0)) - asin(space.Rout / space.r(l)) > most):
-			return out
-		var seen := space.sight(l, h.ball.n, b.l, b.n, 0.0, Vector3.ZERO, h.aim_y[2 * c[4]], AIM_TOL)
-		h.aim_y[2 * c[4]] = seen[4]
-		if seen[1] <= _range():
-			out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
-	if out.is_empty():
-		return out                         # the others are farther still
-	# on the side the hand points to: it may be the first one's, and through the throat that is nearer the
-	# centre than any other
-	var other := u.dot(b.n) < 0.0
-	if not other and l * b.l < 0.0 and D.x * D.x > out[0][2][0].x * out[0][2][0].x:
-		return out
-	var first := h.ball.n.angle_to(b.n)
-	var least := TAU - first if other else TAU + first       # what a farther one turns by
-	var at := space.turn_at(l, D.x, space.r(l) * u.length(), b.l)
+		if far > PULL_RANGE:
+			return out                     # the others are farther still
+		out.append([tangent.call(V.dot(way[2]) / far, far, size), far, []])
+	elif absf(l) > space.L and acos(clampf(-signf(l) * D.x, -1.0, 1.0)) - asin(space.Rout / space.r(l)) > most:
+		return out                         # not seen inside the shell
+
+	# The light goes round the throat on every side. So the image of a toy opposite the hand is an arc, a ring if
+	# the line through the centre meets the toy. to: the side, of those the arc spans, nearest to the hand's
+	# (e); cut: how much of the toy lies along it; turn: how far a path to that side turns to its middle there.
+	var first := n.angle_to(b.n)
+	var rb := space.r(b.l)
 	var e := u.normalized()
+	var other := u.dot(b.n) < 0.0              # the shortest way goes to the other side
+	var across := b.n - b.n.dot(n) * n
+	var to := (-across if other else across).normalized()
+	var spans := size / maxf(rb * across.length(), 1e-9)        # the sine of half the arc
+	var aside := e - e.dot(to) * to
+	var cut := 0.0
+	if spans > aside.length():
+		to = e
+		cut = sqrt(maxf(size * size - pow(rb * aside.length() * across.length(), 2.0), 0.0))
+	else:
+		to = sqrt(1.0 - spans * spans) * to + spans * aside.normalized()
+	if not straight and u.length() * e.distance_to(to) > most:
+		return out
+	var turn := fposmod(atan2(b.n.dot(to), b.n.dot(n)), TAU)
+	if not straight:
+		if absf(u.dot(n.cross(b.n))) <= sin(minf(most, 0.5 * PI)) * across.length():
+			var seen := space.sight(l, n, b.l, b.n, 0.0, Vector3.ZERO, h.aim_y[3 * c[4]], AIM_TOL)
+			h.aim_y[3 * c[4]] = seen[4]
+			if seen[1] > _range():
+				return out
+			out.append([tangent.call(D.dot(seen[0]), seen[1], size), seen[1], seen])
+		if first > 0.5 * PI and (not other or spans >= 1.0):
+			var half := minf(turn, PI)
+			var seen := space.sight(l, n, b.l, cos(half) * n + sin(half) * to, half, to, h.aim_y[3 * c[4] + 1], AIM_TOL)
+			h.aim_y[3 * c[4] + 1] = seen[4]
+			if seen[1] > _range():
+				return out
+			out.append([tangent.call(D.dot(seen[0]), seen[1], cut), seen[1], seen])
+	# through the throat what is nearer the centre than the first one turns less than any other
+	if not other and l * b.l < 0.0 and out and D.x * D.x > out[0][2][0].x * out[0][2][0].x:
+		return out
+	var least := turn if other else turn + TAU               # what a farther one turns by
+	var at := space.turn_at(l, D.x, space.r(l) * u.length(), b.l)
 	var miss := 0.0 if straight else tan(AIM_ANGLE) * at[1]
-	var meets := at[0] > 0.5 * (first + least) and at[0] < INF \
-			and space.r(b.l) * b.n.distance_to(cos(at[0]) * h.ball.n + sin(at[0]) * e) < size + miss
+	var meets := at[0] > (0.5 * least if other else 0.5 * (turn + least)) and at[0] < INF \
+			and rb * b.n.distance_to(cos(at[0]) * n + sin(at[0]) * e) < size + miss
 	if not meets:
 		return out
-	var seen := space.sight(l, h.ball.n, b.l, b.n, maxf(at[0], least), e, h.aim_y[2 * c[4] + 1], AIM_TOL)
-	h.aim_y[2 * c[4] + 1] = seen[4]
+	var seen := space.sight(l, n, b.l, cos(least) * n + sin(least) * to, maxf(at[0], least), to, h.aim_y[3 * c[4] + 2], AIM_TOL)
+	h.aim_y[3 * c[4] + 2] = seen[4]
 	if seen[1] <= _range():
-		out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
+		out.append([tangent.call(D.dot(seen[0]), seen[1], cut), seen[1], seen])
 	return out
 
 
