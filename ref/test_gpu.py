@@ -49,7 +49,8 @@ table is filtered with weights rounded to 1/256, as on the headset (diagnostics.
     coordinates, or at a knot's two columns in (theta, alpha) round the axis within DIRECTION of
     one: no gap); and built round an axis no further than ZC_PUSH off the eye's; also for cubes
     the axis passes through or next to a corner, an edge or a face of (within a hundredth of a
-    radian, and exactly), and issue #147's four;
+    radian, and exactly), issue #147's four and issue #77's four; and that its axis is found to go through
+    a cube wherever it does (zone_cube_axis);
     for all section part lengths, each row's two items, its fraction between them and its gap flag;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
@@ -288,7 +289,7 @@ void main() {
 	} else if (mode == 14) {    // a = (column, columns, rows), c = (en, size), C, E1, E2, E3: a cube's column,
 		// each of its nodes (l, alpha, 1 if killed, 1 if not a number), (t, its span), as zone_sections'
 		// cube passes work them out, here all in one invocation; then (the axis it is built round, the
-		// column's side of a knot: zc_side)
+		// column's side of a knot: zc_side), the column's t
 		vec4 C = inp[I + 2];
 		ZCube q = zc_cube(C, inp[I + 3], inp[I + 4], inp[I + 5], geo_normal(C), c.w, c.xyz);
 		vec4 near[12];
@@ -326,12 +327,16 @@ void main() {
 			float f;
 			int j = zc_row(r, int(a.z), ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]), f, kill);
 			vec2 p = zc_between(q, pos[j], pos[j + 1], f, sq.k == 0 ? -1 : sq.face[j], t, m);
-			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, geo_finite(p.x + p.y) ? 0.0 : 1.0);
-			outp[O + 2 * r + 1] = vec4(t, col.z);
+			vec3 own = t;
+			bool none = !geo_finite(p.x + p.y);
+			if (!none) p = zc_on_cube(q, p, t, own);
+			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, none ? 1.0 : 0.0);
+			outp[O + 2 * r + 1] = vec4(own, col.z);
 		}
 		float th_prev = a.x > 0.0 ? zc_column(a.x - 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
 		float th_next = a.x < a.y ? zc_column(a.x + 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
 		outp[O + 2 * int(a.z) + 2] = vec4(ax.en, zc_side(a.x, a.y, ax.rnd, th_prev, col.x, th_next));
+		outp[O + 2 * int(a.z) + 3] = vec4(t, 0.0);
 	} else if (mode == 7 || mode == 8) {    // a = (l0, al0, dl, dal), c = (en, size), t, C, E1, E2, E3: (l, alpha)
 		vec4 e = inp[I + 2], C = inp[I + 3];
 		vec2 p = mode == 7 ? zone_edge_ball(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, c.w)
@@ -345,6 +350,14 @@ void main() {
 		bool kill;
 		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
 		outp[O] = vec4(float(j), f, float(kill), 0.0);
+	} else if (mode == 19) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it and where it goes in and
+		// out, as zc_axis asks for them
+		vec3 nn, a1 = normalize(cross(c.xyz, abs(c.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+		float ce = dot(a.xyz, c.xyz);
+		float al0 = ce >= 0.0 ? 0.0 : GEO_PI;
+		vec2 deep = zone_cube_axis(geo_l_of(vec4(ce * c.xyz, a.w), nn), al0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w);
+		outp[O] = vec4(deep, zone_edge_cube(deep.x, al0, 1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x,
+				zone_edge_cube(deep.x, al0, -1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x);
 	} else if (mode == 4) {     // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
 		vec4 N = geo_normal(a);
 		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
@@ -421,7 +434,7 @@ class Gpu:
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
         """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
-        if mode not in range(19):
+        if mode not in range(20):
             raise ValueError(f'unknown GPU mode {mode!r}')
         if paths is not None:
             self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
@@ -1232,6 +1245,7 @@ def zone_checks(name, S, gpu, rng):
 
 MESHES = ((64, 48), (64, 12))   # the zone bodies' meshes: Renderer's ZONE_AZIMUTHS, ZONE_ROUND, ZONE_ROUND_COARSE
 ON_FACE = 2e-4                  # a share of a cube's half size: a vertex this near a face's plane is on it
+ASIDE = 0.05                    # radians round the axis: a node of a cube's off its column (ZC_ASIDE), half a column's step
 COVER = 400                     # points at random on each face of a cube that its mesh must cover
 # issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
 # log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
@@ -1249,6 +1263,18 @@ ISSUE_147 = (
     ((2.980897903, 0.333923757, 0.052381247, 1.610111237), (-0.007974274, 0.001796874, 0.442342788, -0.896808863),
      (-0.104284145, 0.964974403, -0.217015311, -0.104180135), (-0.041899271, 0.237553492, 0.870018721, 0.429977298), 0.25,
      (0.999943137, 0.010663752, -0.000186108)))
+
+# cubes of the flight at the throat (issue #77) that lost up to three faces, for a picture: the axis goes through them
+# by a corner or an edge where the space curves, and zone_cube_axis said that it does not
+HOLLOW = (
+    ((3.825427532, 0.126773179, 0.310519129, 4.987133503), (-0.952965200, 0.252516150, 0.071734212, -0.151482910),
+     (-0.001319289, -0.271783829, 0.962295294, 0.010938071), 0.3, (0.999943137, 0.010500097, -0.001873189)),
+    ((3.162171841, 0.266375750, -0.217581943, -4.573539257), (0.057305478, -0.979798853, 0.183892965, 0.053792402),
+     (-0.545241892, 0.061447907, 0.265407622, 0.792776287), 0.3, (0.999981880, 0.005873521, 0.001342451)),
+    ((2.997621775, -0.115188979, -0.047679130, -4.020637035), (-0.024356324, 0.001287194, -0.849148095, 0.527591348),
+     (0.009431856, 0.007397504, -0.527897537, -0.849223495), 0.15, (0.999943137, 0.010616901, 0.001019187)),
+    ((3.228721857, -0.189335331, 0.229207382, 4.652695656), (0.350977123, -0.781755149, -0.274709344, 0.436129332),
+     (0.057520363, 0.337173551, -0.939089060, -0.033425182), 0.3, (0.999978960, -0.006129923, -0.002123313)))
 
 
 def issue_cubes(cubes):
@@ -1398,6 +1424,65 @@ def near_axis_cube(S, rng):
     return C, E, size, en, t, np.cross(en, t), True
 
 
+def cube_axis_checks(name, S, gpu, rng, n=40000):
+    """The axis through cubes in the zone by a corner or an edge (zone_cube_axis): where it goes through one, however the
+    space curves there, the search has to end inside, and from there both ends of the way through are on the cube's
+    surface (zone_edge_cube). Else the mesh is not closed round the axis and the cube has faces missing or dented.
+    Against the largest slab along the axis in float64."""
+    label = f"{name}: the eye's axis through a cube (zone_cube_axis)"
+    if crease.matches(S):
+        print(f'SKIP {label}: at the crease the axis can come out of a cube and go in again (#118)')
+        return 0
+    size = rng.choice([0.1, 0.15, 0.25, 0.3, 0.4], n)        # the app has none over 0.3
+    lc = rng.uniform(-S.L - 0.3, S.L + 0.3, n)
+    Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
+    x = np.sign(rng.normal(size=(n, 3)))
+    edge = rng.uniform(size=n) < 0.5
+    x[edge, 0] = rng.uniform(-1, 1, edge.sum())
+    off = np.einsum('nij,ni->nj', Q, x) * size[:, None]      # along l, and across the axis both ways
+    r, dr, dw = S.r(lc), S.dr(lc), S.dw(lc)
+    aside = (rng.choice([1e-3, 1e-2, 0.1], (n, 1)) * rng.normal(size=(n, 2)) - off[:, 1:]) / r[:, None]
+    nc = np.c_[np.ones(n), aside]
+    nc /= np.linalg.norm(nc, axis=1)[:, None]
+    C = np.c_[r[:, None] * nc, S.w(lc)]
+    a1 = np.cross(nc, [0.0, 0.0, 1.0])
+    a1 /= np.linalg.norm(a1, axis=1)[:, None]
+    zero = np.zeros((n, 1))
+    T = np.stack([np.c_[dr[:, None] * nc, dw], np.c_[a1, zero], np.c_[np.cross(nc, a1), zero]], 1)
+    E = np.einsum('nij,njk->nik', Q, T)
+    en = np.array([1.0, 0.0, 0.0])
+
+    def out(l):
+        """The largest slab less the half size at l along the axis, l [n, m]."""
+        P = np.zeros(l.shape + (4,))
+        P[..., 0], P[..., 3] = S.r(l), S.w(l)
+        return np.abs(np.einsum('nmk,nik->nmi', P - C[:, None], E)).max(-1) - size[:, None]
+
+    at, reach = lc, 3.0 * size
+    for _ in range(4):
+        l = at[:, None] + reach[:, None] * np.linspace(-1, 1, 81)
+        at, reach = l[np.arange(n), out(l).argmin(1)], reach / 40
+    deepest = out(at[:, None])[:, 0]
+    got = gpu.run(19, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5).astype(float)
+    there = out(got[:, :1])[:, 0]
+    # deeper than a corner is let near the axis (ZC_PUSH, seen along a slab)
+    missed = (deepest < -2e-5) & ~(got[:, 1] < 0)
+    wrong = ~(np.abs(there - got[:, 1]) <= 1e-5)
+    inside = got[:, 1] < -2e-6
+    # on the surface, and nowhere out of the cube before it
+    ends = np.maximum(np.abs(out(got[:, 2:])).max(1), out(np.concatenate(
+        [got[:, :1] + (got[:, k:k + 1] - got[:, :1]) * np.linspace(0, 1, 21) for k in (2, 3)], 1)).max(1))
+    astray = inside & ~(ends <= CHORD)
+    detail = f'{missed.sum()} cubes of {(deepest < -2e-5).sum()} it goes through missed, {wrong.sum()} depths wrong, {astray.sum()} of {inside.sum()} left not at the surface'
+    if missed.any():
+        i = np.flatnonzero(missed)[deepest[missed].argmin()]
+        detail += f'; the worst {-deepest[i]:.4f} m deep, half size {size[i]}, l {lc[i]:.4f}'
+    if astray.any():
+        i = np.flatnonzero(astray)[ends[astray].argmax()]
+        detail += f'; the worst end {ends[i]:.4f} m off, half size {size[i]}, l {lc[i]:.4f}, {-deepest[i]:.5f} m deep'
+    return int(not check(label, not missed.any() and not wrong.any() and not astray.any(), detail))
+
+
 def cube_rows(gpu):
     """Build the rows in order. Check the shader's inverse lookup, including skipped parts and gaps."""
     capacity, parts = gpu.zc_items, gpu.zc_parts
@@ -1439,6 +1524,7 @@ def zone_mesh_checks(name, S, gpu, rng):
     mode 14), for eyes' axes through and beside them."""
     fails = cube_rows(gpu) if name == 'the app' else 0
     extra_rng = rng.spawn(1)[0]
+    fails += cube_axis_checks(name, S, gpu, rng.spawn(1)[0])
     for ball in (True, False):
         bodies, extras = [], []
         while len(bodies) < 30:
@@ -1452,6 +1538,7 @@ def zone_mesh_checks(name, S, gpu, rng):
                 print(f'SKIP {name}: {len(targets) - len(near)}/{len(targets)} cube axis targets have no point on the space')
             if name == 'the app':
                 bodies.extend(issue_cubes(ISSUE_147))
+                bodies.extend(issue_cubes([(C, E1, E2, -cross4(E1, E2, normal4(S, np.array(C))), size, en) for C, E1, E2, size, en in HOLLOW]))
             if crease.matches(S):
                 bodies.extend(issue_cubes(crease.ISSUE_118))
         regular = len(bodies)
@@ -1465,9 +1552,9 @@ def zone_mesh_checks(name, S, gpu, rng):
             else:
                 rows = [[i, cols, rws, 0, *en, size, *C, *E[0], *E[1], *E[2]] for C, E, size, en, t, m, axis in bodies
                         for i in range(cols + 1)]
-                o = gpu.run(14, rows, in_per=6, out_per=2 * (rws + 1) + 1).astype(float).reshape(len(bodies), cols + 1, 2 * (rws + 1) + 1, 4)
-                axes, sides = o[:, :, -1, :3], o[:, :, -1, 3]
-                o = o[:, :, :-1].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
+                o = gpu.run(14, rows, in_per=6, out_per=2 * (rws + 1) + 2).astype(float).reshape(len(bodies), cols + 1, 2 * (rws + 1) + 2, 4)
+                axes, sides, column_t = o[:, :, -2, :3], o[:, :, -2, 3], o[:, :, -1, :3]
+                o = o[:, :, :-2].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
             errors = []
             turned, again, missing = 0, 0, 0
             for k, (C, E, size, en, t0, m0, axis) in enumerate(bodies):
@@ -1504,8 +1591,11 @@ def zone_mesh_checks(name, S, gpu, rng):
                 missing += absent
                 # a knot's two columns (one half-surface, its t to the bit; round the axis the last
                 # and the first too) marked as zc_side's, no other
-                mk = np.abs(knot_sides(T[:, 0]) - sides[k]).sum() > 0
-                errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn))
+                mk = np.abs(knot_sides(column_t[k]) - sides[k]).sum() > 0
+                # nor may a node be far round the axis from its column: the images past the first are rings
+                # round it, and its triangles would stretch across the ring
+                aside = np.where(kill | nan, 0.0, np.arccos(np.clip(np.einsum('crk,ck->cr', T, column_t[k]), -1.0, 1.0))).max()
+                errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn, aside))
             body = 'ball' if ball else 'cube'
             label = f"{name}: a {body}'s mesh in the zone, {cols} by {rws} ({'zone_ball_vertex' if ball else 'zone_cube.gdshaderinc'})"
             detail = f' ({len(bodies)} {body}s, {sum(b[6] for b in bodies)} about the axis'
@@ -1515,7 +1605,7 @@ def zone_mesh_checks(name, S, gpu, rng):
             else:
                 metrics = [('surface m', CHORD), ('off-surface vertices', 0), ('outside half-surface', 0),
                            ('triangles across edges', 0), ('uncovered points', 0), ('NaN nodes', 0),
-                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push)]
+                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push), ('off its column rad', ASIDE)]
                 if crease.matches(S):
                     known = crease.CUBES.get((cols, rws), {})
                 if missing:
@@ -1523,7 +1613,7 @@ def zone_mesh_checks(name, S, gpu, rng):
                 detail += (f', {len(near)} near a corner, edge or face, {turned} turned, {COVER} targets per face, '
                            f'{again} checked in (theta, alpha)')
                 if name == 'the app':
-                    detail += f", issue #147's {len(ISSUE_147)}"
+                    detail += f", issue #147's {len(ISSUE_147)}, issue #77's {len(HOLLOW)}"
                 if crease.matches(S):
                     detail += f", issue #118's {len(crease.ISSUE_118)}"
 
@@ -1534,6 +1624,12 @@ def zone_mesh_checks(name, S, gpu, rng):
             fails += check_samples(label, metrics, errors, inputs, known, 118,
                                    lambda i: f'{body} mesh, C, E, size, en {np.asarray(inputs(i))}', detail + ')')
     return fails
+
+
+def cross4(a, b, c):
+    """geo_cross4: across all three."""
+    M = np.array([a, b, c], float)
+    return np.array([(-1) ** k * np.linalg.det(np.delete(M, k, 1)) for k in range(4)])
 
 
 def normal4(S, C):
