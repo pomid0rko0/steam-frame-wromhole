@@ -122,10 +122,10 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 
 // Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
 // and (psi, len) from the eye.
-void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec2 way) {
+void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec2 way, out vec2 se) {
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
-	vec2 pl, se;
+	vec2 pl;
 	geo_leg_at(z.g, x, pl, se);
 	way = (k == 1 ? z.at2 : z.at3) + go * pl;
 	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
@@ -283,6 +283,29 @@ struct ZoneHit {
 	uint rays;
 	float half_;
 };
+
+// How the turn a ray makes on a leg between two places changes with its impact: as the turn itself, which is
+// all but in proportion to it, and as geo_leg's 2 ln(s + e) between the roots of u and u - sigma there
+float zone_leg_part(vec2 se) {
+	return 1.0 / max(se.y * (se.x + se.y), GEO_TINY20);
+}
+
+// Half the spread in the turn of the bundle on leg k where its middle ray has turned by psi and has the roots se
+float zone_leg_spread(ZonePath z, ZoneFoot f, int k, float psi, vec2 se) {
+	float b = z.g.b, db = f.a * z.eye.x * abs(z.dir.x);
+	float same = db * (1.0 / max(b, GEO_TINY20) - 0.5 / (g_prof.x + b)), root = db / (2.0 * g_prof.y) * z.g.f0.x;
+	vec2 edge = vec2(0.70710678, sqrt(max(0.5 - z.g.sigma, 0.0)));
+	if (k == 3) {
+		// from the way out of the zone back
+		float rest = same * (z.at4.x - psi) + root * max(zone_leg_part(se) - zone_leg_part(edge), 0.0);
+		return z.first < 2 && !z.passes ? f.past + rest : max(f.past - rest, 0.0);
+	}
+	float ew = z.g.Dw * exp(z.eye.y), q = z.g.sigma / ew;
+	vec2 from = z.first == 1 ? 0.5 * vec2(ew + q, ew - q) : edge;
+	float before = z.first == 1 ? 0.0 : db * (1.0 / sqrt(max((g_prof2.x - b) * (g_prof2.x + b), GEO_TINY20))
+			- 1.0 / sqrt(max((z.eye.x - b) * (z.eye.x + b), GEO_TINY20)));
+	return before + same * (psi - z.at1.x) + root * max(zone_leg_part(se) - zone_leg_part(from), 0.0);
+}
 
 // Square to a ray's way dp (unit) at the angle whose cosine and sine are sc.yx, in the space, toward a
 // greater turn
@@ -654,14 +677,14 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 				count_step();
 #endif
 				vec3 p, dp;
-				vec2 way;
-				zone_leg_point(z, k, x, p, dp, way);
+				vec2 way, se;
+				zone_leg_point(z, k, x, p, dp, way, se);
 				float speed = length(dp);
 				dp /= speed;
 				vec2 sc = geo_sincos(way.x);
 				vec3 e = zone_across(dp, sc);
-				float half_ = max(way.y * f.a, 1e-7);
-				if (k == 3) half_ = max(half_, winds * abs(p.x * e.y - p.y * e.x));
+				// (no less than on a plane: the space's rays part faster)
+				float half_ = one ? 1e-7 : max(way.y * f.a, min(zone_leg_spread(z, f, k, way.x, se), GEO_PI) * abs(p.x * e.y - p.y * e.x));
 				ZoneBody near = q;
 				if (!middle) near.size += half_;
 				float step = zone_step(near, p, dp, bend, 0.0, ZONE_TOL + ZONE_ULPS * speed * max(x, 1.0));
@@ -828,7 +851,8 @@ void zone_at(ZonePath z, ZoneHit h, vec3 en, vec3 t, out vec4 P, out vec4 arrive
 	vec2 sc;
 	if (h.on == 1 || h.on == 3) {
 		vec2 way;
-		zone_leg_point(z, h.on, h.s, p, dp, way);
+		vec2 se;
+		zone_leg_point(z, h.on, h.s, p, dp, way, se);
 		sc = geo_sincos(way.x);
 	} else if (h.on == 2) {
 		sc = geo_sincos(z.at2.x + h.s * z.cyl.x);

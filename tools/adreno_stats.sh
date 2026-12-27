@@ -13,6 +13,8 @@
 #   loops
 #   constants        vec4 of uniforms and numbers the program has at hand
 #   code             the start of the machine code's hash: it differs if anything in the code does
+# It fails on a program with more values at hand than a core has registers: the compiler keeps the rest
+# in memory (ldp, stp), and on the headset such a program took ten times as long or more.
 # Code size is not what runs: a pixel runs one way through the branches, and as many rounds of a loop
 # as it needs. The compute programs come last, by the names foveation.gd and field_lines.gd build
 # them under: foveation's work out the floor, the sky, the lens and the bodies in the curved zone, and

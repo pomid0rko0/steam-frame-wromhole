@@ -13,6 +13,7 @@ FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
                   r'|Native code for unnamed (?P<starts>\w+) shader .* with sha1 (?P<code>\w+):'
+                  r'|(?:\([^)]*\) ?)*(?P<memory>ldp|stp)\.\w+ .*'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
 # The programs Godot asks for when a mesh gets its material, in its order (RenderForwardMobile::
 # _mesh_compile_pipelines_for_surface): they draw until the specialised one is compiled. The app has
@@ -46,7 +47,9 @@ def sections(text):
             result[shader] = m['asked'], list(programs.values())
             shader = None
         elif m['starts']:
-            block = dict(stage=m['starts'], code=m['code'], fields=[], lines=[])
+            block = dict(stage=m['starts'], code=m['code'], fields=[], lines=[], memory=0)
+        elif m['memory']:
+            block['memory'] += 1
         else:
             # Two threads compiling at once would mix their lines, and a line could go to the other's
             # program. Refuse such a log instead of guessing.
@@ -92,6 +95,8 @@ def show(name, stats, full):
     waves = 128 if stats['double_threadsize'] else 64
     print(f'{name}: ' + ('{instr} instr ({nops} nops), {full} full regs, {max_waves} waves of ' + str(waves)
           + ', {cat4} cat4, {cat5} cat5, {loops} loops, {constlen} constants, code {code:.8}').format_map(stats))
+    if stats['memory']:
+        raise ValueError(f'{name}: {stats["memory"]} loads and stores of registers kept in memory')
     if full:
         for raw in stats['lines']:
             print('    ' + re.sub(r' prog \d+/\d+', '', raw))
