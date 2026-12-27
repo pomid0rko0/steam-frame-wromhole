@@ -122,13 +122,17 @@ layout(set = 0, binding = 13, std430) buffer ZoneSpans {
 layout(set = 0, binding = 10, std430) buffer ZoneFills {
 	uvec4 fills[];
 };
-// the texels ZONE_BODIES leaves to ZONE_EDGES: its list, then each one's place in its tile, 6 bits, and the tile's in
-// the rest, and the bodies met there (bits)
-#define ZONE_RAYS 8u
+// The texels ZONE_BODIES leaves to ZONE_EDGES, in two lists: one side of them along the rays' line is to be looked at, from
+// the array's start on, or both, from its end back. Each one's place in its tile, 6 bits, the side, 2 bits (1 on the way
+// from the gaze, 2 back), and the tile's place in the rest; the bodies met there (bits); and the colour its own ray sees
+// (four half floats)
 layout(set = 0, binding = 11, std430) buffer ZoneEdges {
-	uint list[4];
-	uvec2 texels[];
+	uint one[4];
+	uint both[4];
+	uvec4 texels[];
 } ze;
+// the rays of a group of ZONE_EDGES, and of a texel
+#define EDGE_RAYS 64u
 
 #define g_prof fovp.prof
 #define g_prof2 fovp.prof2
@@ -523,57 +527,74 @@ void main() {
 	zt.tiles[uint(zt.tiles.length()) / 2u + n] = tile;
 }
 #elif defined(ZONE_EDGES)
-// A texel wider than a pixel next to a body's outline: ZONE_RAYS rays along it, and it takes their mean. A ring
-// thinner than a texel met by its middle's ray alone would be a row of dots that twinkles as the head turns. If there
-// are more than ZONE_EDGY such texels, as down a throat much longer than wide, each takes fewer rays: the frame's time
-// has no room for more.
-#define ZONE_EDGY 32768u
+// A texel wider than a pixel at a body's outline takes the mean of ZONE_EDGES rays along the way from the gaze, as it is
+// long: 8 all along it, or 4 along the half where the outline is, and the other half is as its own ray says. A ring
+// thinner than a texel met by its middle's ray alone would be a row of dots that twinkles as the head turns. If that
+// makes more than EDGE_MOST rays, as down a throat much longer than wide, each takes fewer: the frame's time has no
+// room for more.
+#define EDGE_MOST 262144u
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_c[64];        // what each ray sees: the colour, and the way to a body, -1 none
 void main() {
-	uint all_ = ze.list[3], rays = ZONE_RAYS;
-	while (rays > 1u && all_ * rays > ZONE_EDGY * ZONE_RAYS) rays /= 2u;
+	uint rays = ZONE_EDGES;
+	for (uint all_ = 4u * ze.one[3] + 8u * ze.both[3]; all_ > EDGE_MOST && rays > 1u; all_ /= 2u) rays /= 2u;
 	uint i = gl_LocalInvocationIndex, j = i % rays, at = 64u / rays * LIST_GROUP + i / rays;
-	bool on = at < all_;
-	uvec2 e = on ? ze.texels[at] : uvec2(0u);
-	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + (e.x >> 6)];
+	if (at >= (ZONE_EDGES == 4 ? ze.one[3] : ze.both[3])) at = 0xffffffffu;
+	bool on = at != 0xffffffffu;
+	if (ZONE_EDGES == 8) at = uint(ze.texels.length()) - 1u - at;
+	uvec2 e = on ? ze.texels[at].xy : uvec2(0u);
+	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + (e.x >> 8)];
 	tile.y = e.y;
 	ivec3 id = ivec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + uvec2(e.x & 7u, e.x >> 3 & 7u), tile.x >> 24 & 1u);
 	uint v = uint(id.z);
 	vec2 p;
 	float rho, s, k;
 	fov_texel(vec2(id.xy), v, p, rho, s, k);
-	vec4 back = imageLoad(out_img, id);
 	if (on) {
 		vec2 along = p - EYE_OF(fovp.warp0, v).xy;
 		along *= inversesqrt(max(dot(along, along), 1e-6));
-		float len = back.a, edge;
+		float len = imageLoad(out_img, id).a, edge, f = (float(j) + 0.5) / float(rays);
+		f = ZONE_EDGES == 8 ? f - 0.5 : ((e.x & 64u) != 0u ? 0.5 * f : -0.5 * f);
 		vec3 col;
 		uint key;
-		int hit = zone_seen(v, p + ((float(j) + 0.5) / float(rays) - 0.5) * s * along, tile, false, len, col, edge, key);
+		int hit = zone_seen(v, p + f * s * along, tile, false, len, col, edge, key);
 		if (edge >= 0.0 && edge < 0.04) col *= 0.45;
-		s_c[i] = hit < 0 ? vec4(back.rgb, -1.0) : vec4(min(col, vec3(1.0)), len);
+		s_c[i] = vec4(min(col, vec3(1.0)), hit < 0 ? -1.0 : len);
 	}
 	barrier();
 	if (!on || j != 0u) return;
-	vec3 sum = vec3(0.0);
-	float way = back.a, met = 0.0;
-	for (uint n = 0u; n < rays; n++) {
-		vec4 c = s_c[i + n];
-		sum += c.rgb;
+	uvec2 o = ze.texels[at].zw;
+	vec4 back = imageLoad(out_img, id), own = vec4(unpackHalf2x16(o.x), unpackHalf2x16(o.y));
+	float n = ZONE_EDGES == 4 ? float(rays) : 0.0, met = own.a < back.a ? n : 0.0, way = min(own.a, back.a);
+	vec3 sum = n * own.rgb;
+	for (uint m = 0u; m < rays; m++) {
+		vec4 c = s_c[i + m];
+		sum += c.w < 0.0 ? back.rgb : c.rgb;
 		if (c.w >= 0.0) {
 			met++;
 			way = min(way, c.w);
 		}
 	}
+	n += float(rays);
 	// what the texel mostly shows says how far it is
-	imageStore(out_img, id, fov_pixel(fov_shown(sum / float(rays), s), 2.0 * met < float(rays) ? back.a : way));
+	imageStore(out_img, id, fov_pixel(fov_shown(sum / n, s), 2.0 * met < n ? back.a : way));
 }
 #else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec2 s_e[64];        // a cube's dark edges' measure (look_box_edge) and which body, -1 none
 shared uint s_lo, s_hi;     // how far off the eye's axis the rays that meet one are, 1e-6 rad
 shared uint s_met;          // the bodies they meet (bits)
+
+// Does the texel o from q see another body than hit, or none? If that one is in another tile, those of q's own beside it.
+bool edge_other(ivec2 q, float hit) {
+	q = clamp(q, ivec2(0), ivec2(7));
+	float o = s_e[q.y * 8 + q.x].y;
+	return o != hit && o > -1.5;
+}
+bool edge_next(ivec2 q, ivec2 o, float hit) {
+	ivec2 a = q + o, w = ivec2(-o.y, o.x);
+	return edge_other(a, hit) || (a != clamp(a, ivec2(0), ivec2(7)) && (edge_other(a + w, hit) || edge_other(a - w, hit)));
+}
 
 // A ray a texel
 void main() {
@@ -608,23 +629,6 @@ void main() {
 	}
 	barrier();
 	if (!used) return;
-	if (s > 1.25) {
-		// ZONE_EDGES': next to another body, or to none; and an image met elsewhere in the tile goes on round the
-		// eye's axis, however thin
-		float size = s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * dist);
-		bool rough = hit < 0 && chi > 1e-6 * float(s_lo) - size && chi < 1e-6 * float(s_hi) + size;
-		for (int i = 0; i < 9; i++) {
-			ivec2 q = clamp(ivec2(lq) + ivec2(i % 3, i / 3) - 1, ivec2(0), ivec2(7));
-			float o = s_e[q.y * 8 + q.x].y;
-			rough = rough || o != float(hit) && o > -1.5;
-		}
-		if (rough) {
-			LIST_ADD(ze.list, 64u / ZONE_RAYS, n);
-			ze.texels[n] = uvec2(gl_LocalInvocationIndex | (listed << 6), s_met);
-			return;
-		}
-	}
-	if (hit < 0) return;
 	if (edge >= 0.0) {
 		// a fragment shader's fwidth within each 2 x 2 square of texels
 		uint row = lq.y * 8u + (lq.x & ~1u), cl = (lq.y & ~1u) * 8u + lq.x;
@@ -632,7 +636,28 @@ void main() {
 		float dy = s_e[cl + 8u].y == s_e[cl].y ? s_e[cl + 8u].x - s_e[cl].x : 0.0;
 		col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
 	}
-	imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), len));
+	if (s > 1.25) {
+		// ZONE_EDGES': the next texel on the way from the gaze, or back, sees another body, or none
+		vec2 along = p - EYE_OF(fovp.warp0, v).xy;
+		ivec2 o = ivec2(round(along * inversesqrt(max(dot(along, along), 1e-6))));
+		uint sides = uint(edge_next(ivec2(lq), o, float(hit))) | uint(edge_next(ivec2(lq), -o, float(hit))) << 1;
+		// and an image as thin as a texel, met elsewhere in the tile, goes on round the eye's axis
+		float size = s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * dist), lo = 1e-6 * float(s_lo), hi = 1e-6 * float(s_hi);
+		if (hit < 0 && hi - lo < 2.0 * size && chi > lo - size && chi < hi + size) sides = 3u;
+		if (sides != 0u) {
+			vec4 own = hit < 0 ? back : vec4(min(col, vec3(1.0)), len);
+			uvec4 e = uvec4(gl_LocalInvocationIndex | (sides << 6) | (listed << 8), s_met, packHalf2x16(own.rg), packHalf2x16(own.ba));
+			if (sides == 3u) {
+				LIST_ADD(ze.both, EDGE_RAYS / 8u, n);
+				ze.texels[uint(ze.texels.length()) - 1u - n] = e;
+			} else {
+				LIST_ADD(ze.one, EDGE_RAYS / 4u, n);
+				ze.texels[n] = e;
+			}
+			return;
+		}
+	}
+	if (hit >= 0) imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), len));
 }
 #endif
 #else

@@ -209,7 +209,7 @@ func _make(n: Vector2i) -> void:
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * mini(tiles, FILLS))
-	_edges = _rd.storage_buffer_create(16 + 8 * 64 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_edges = _rd.storage_buffer_create(32 + 16 * 64 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -248,7 +248,7 @@ func _build() -> void:
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
 			"zone_spans": "#define ZONE_SPANS_\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
-			"zone_edges": "#define ZONE_EDGES\n"}
+			"zone_edges": "#define ZONE_EDGES 4\n", "zone_edges_both": "#define ZONE_EDGES 8\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
 		var src := RDShaderSource.new()
@@ -445,7 +445,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, 48, none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, 48, none)
-	_rd.buffer_update(_edges, 0, 16, none)
+	_rd.buffer_update(_edges, 0, 32, none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -493,6 +493,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 16)
 		_dispatch("zone_fill", _zone_tiles, ZONE_AXES + 32)
 		_dispatch("zone_edges", _edges, 0)
+		_dispatch("zone_edges_both", _edges, 16)
 	_rd.capture_timestamp(TS_END)
 
 
