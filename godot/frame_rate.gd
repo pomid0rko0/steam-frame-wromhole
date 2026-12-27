@@ -7,6 +7,9 @@ extends Node
 ## SteamVR on Frame can accept XR_FB_display_refresh_rate yet ignore the request
 ## (ValveSoftware/SteamVR-for-Linux#1020). Prefer the per-app setting when available
 ## and check the measured rate because a change may take effect only at the next launch.
+## That setting also outlives the app. The speed check only borrows the rate (borrow), and what
+## to go back to is on disk before SteamVR hears of the other one: a check cut short, however the
+## app ended, is made good by the next start (find_app_setting).
 ## A missed frame can leave SteamVR filling alternate refreshes on the same GPU,
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
@@ -72,6 +75,9 @@ var writing: bool:
 	get: return _write_job != null
 var desired := 0.0              # the rate last chosen; written after the one being written, if it differs
 var requested := 0.0            # a rate the display has not followed yet
+var lent := false               # the speed check has the display at a rate of its own (borrow)
+var own := 0.0                  # the rate this app's setting has to go back to; 0: it is there already
+var left := []                  # the rates SteamVR may have meanwhile: the last known to be there, then those asked for
 var request_from := 0.0
 var request_age := 0.0
 var trace := FrameTrace.new()
@@ -141,14 +147,40 @@ func find_app_setting() -> void:
 		stored_at_start = stored
 	Journal.line("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
 			% [app_id, FileAccess.file_exists(vrcmd), steam_key, SETTING, stored])
+	if steam_key != "":
+		_make_good()
+
+
+## Put back the rate a speed check cut short had borrowed from, if SteamVR still has one the check left
+## it with. Any other, or none, was chosen in SteamVR since: that stays. SteamVR's file may lag behind,
+## so SteamVR itself is asked, right here: nothing is drawn yet.
+func _make_good() -> void:
+	var kept := Menu.kept_rate(steam_key)
+	if kept.is_empty():
+		return
+	own = kept[0]
+	left = kept.slice(1)
+	var job := RateWrite.new()
+	job.run(vrcmd, steam_key + "." + SETTING)
+	if job.code == 0:
+		stored = job.answer(steam_key + "." + SETTING)
+	if job.code != 0 or left.any(func(r: float) -> bool: return absf(r - stored) < 0.5):
+		Journal.line("refresh: the last speed check was cut short, putting %.0f back" % own)
+		give_back()
+	else:
+		Journal.line("refresh: the last speed check was cut short, %.0f chosen in SteamVR since" % stored)
+		_returned()
 
 
 func _exit_tree() -> void:
 	trace.flush()
+	if lent:
+		give_back()         # quitting in the middle of a speed check
 	# The benchmark can restore the rate and quit in the same frame. Finish the
 	# in-flight write and any newer choice without waiting for another frame.
 	while writing:
 		_finish_write()
+	Menu._written()         # the record too: the menu, which waits for its writes, may be gone already
 
 
 func _process(delta: float) -> void:
@@ -213,9 +245,59 @@ func submitted() -> void:
 		now = Second.new()
 
 
+## The wearer's choice, kept by SteamVR.
 func choose(r: float) -> void:
 	if xr == null:
 		return
+	if own > 0.0:
+		own = r
+		_keep()             # also if this write fails: the older choice must not come back
+	_ask(r)
+
+
+## Another rate for a while, the speed check's, until give_back or the app's end.
+func borrow(r: float) -> void:
+	if xr == null:
+		return
+	if own <= 0.0:
+		# a choice still on its way to SteamVR counts; no rate is measured yet right after the start
+		own = chosen() if chosen() > 0.0 else xr.display_refresh_rate
+		left = [stored] if stored > 0.0 else []
+	left.append(r)
+	lent = true
+	_keep()
+	Menu._written()         # on disk before SteamVR hears of it
+	_ask(r)
+
+
+## No other rate is on its way: the display has followed the last request, or is not going to, and rate
+## has caught up with it.
+func settled() -> bool:
+	return requested == 0.0 and not writing and absf(meter.rate() - rate) <= 0.5
+
+
+func give_back() -> void:
+	lent = false
+	if own <= 0.0:
+		return
+	_ask(own)
+	if steam_key == "":
+		_returned()         # the runtime forgets the request with the app: nothing to wait for
+
+
+func _returned() -> void:
+	own = 0.0
+	left = []
+	_keep()
+
+
+## Kept from before SteamVR is asked for another rate till it has taken this one back.
+func _keep() -> void:
+	if steam_key != "":
+		Menu.keep_rate(steam_key, [own] + left if own > 0.0 else [])
+
+
+func _ask(r: float) -> void:
 	note = ""
 	desired = r
 	requested = r
@@ -256,7 +338,7 @@ func _stored_rate() -> float:
 
 ## The worker owns just the command and its result, never a scene node.
 class RateWrite:
-	var hz: float
+	var hz := 0.0           # 0: ask what it is
 	var task: int
 	var code := -1
 	var output := []
@@ -265,7 +347,12 @@ class RateWrite:
 		# Bound shutdown even if SteamVR stops responding. Allow the command
 		# three seconds, leaving the other half of Bench.RATE_WAIT for the display.
 		code = OS.execute("/usr/bin/env", ["LD_PRELOAD=", "LD_LIBRARY_PATH=" + cmd.get_base_dir(),
-				"timeout", "-k", "1", "3", cmd, "--set-settings-float", key, "%.0f" % hz], output, true)
+				"timeout", "-k", "1", "3", cmd] + (["--set-settings-float", key, "%.0f" % hz] if hz > 0.0
+				else ["--settings-float", key]), output, true)
+
+	## "<key>=72.000000", or nothing if it is not set.
+	func answer(key: String) -> float:
+		return "".join(output).get_slice(key + "=", 1).to_float()
 
 
 func _poll_write() -> void:
@@ -283,6 +370,11 @@ func _finish_write() -> void:
 	Journal.line("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
 	if job.code == 0:
 		stored = job.hz
+		if own > 0.0 and not lent and absf(own - job.hz) < 0.5:
+			_returned()
+		elif left.rfind(job.hz) > 0:
+			left = left.slice(left.rfind(job.hz))
+			_keep()
 	if absf(desired - job.hz) > 0.5:
 		_write()            # chosen again meanwhile
 	elif job.code != 0:

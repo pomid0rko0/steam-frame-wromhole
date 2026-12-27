@@ -109,7 +109,7 @@ func _process(delta: float) -> bool:
 			_gravity()
 			_carried()
 			main.set_length(LONG)
-			main.menu._save()
+			main.menu._slid()
 			_settle(main)
 			_bodies()
 			stage = 4
@@ -154,7 +154,7 @@ func _process(delta: float) -> bool:
 			# back to the video's for the next runs of the app on this machine
 			main.renderer.tail_shown = true
 			main.set_length(Main.LENGTH)
-			main.menu._save()
+			main.menu._slid()
 			U.finish(self)
 			return true
 	return false

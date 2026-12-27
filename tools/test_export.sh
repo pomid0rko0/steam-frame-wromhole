@@ -189,10 +189,11 @@ cat > bin/steam <<'EOF'
 #!/usr/bin/env bash
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
+[ -z "${BENCH:-}" ] || printf 'bench: start\nbench: %s\n' "$BENCH" >> "$LOG"
 EOF
 printf '#!/usr/bin/env bash\necho vrcmd >> "$CALLS"\n' > device/vrcmd
 printf '#!/usr/bin/env bash\necho pkill >> "$CALLS"\n' > bin/pkill
-printf '#!/usr/bin/env bash\n[ -n "${BUSY:-}" ]\n' > bin/pgrep
+printf '#!/usr/bin/env bash\n[ -n "${BUSY:-}" ] && ! grep -qx pkill "$CALLS"\n' > bin/pgrep
 printf '#!/usr/bin/env bash\necho gh >> "$CALLS"\nexit 1\n' > bin/gh
 chmod +x bin/* device/vrcmd
 
@@ -378,6 +379,13 @@ if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
+# Stopped from the menu, it is over and the app is free. As the result of --bench it is no success.
+echo bench: stopped >> "$LOG"
+: > calls
+BUSY=1 tools/frame.sh put "$offline"
+if BENCH=stopped tools/frame.sh run --bench > bench.log 2>&1; then echo "took a stopped speed check for a whole one"; exit 1; fi
+grep -F "the speed check did not finish" bench.log
+BENCH=done tools/frame.sh run --bench
 printf 'headset: free\nheadset: The wear sensor reports the headset worn.\nrefresh: 144\n' > "$LOG"
 reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh put "$offline"
 reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh run
