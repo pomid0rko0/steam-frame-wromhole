@@ -378,6 +378,11 @@ if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
+printf 'headset: free\nheadset: The wear sensor reports the headset worn.\nrefresh: 144\n' > "$LOG"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh put "$offline"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh run
+echo "headset: free" >> "$LOG"
+BUSY=1 tools/frame.sh put "$offline"
 printf altered >> "$EXE"
 reject "changed executable" tools/frame.sh run
 RESULT=ok tools/export.sh --verify --check one_eye
