@@ -931,17 +931,18 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			"slept %s, now %.2f m up, asleep it would have moved %.4f m; the one under it %.3f m" % [slept, _height(over), worst[0], _height(base)])
 
 	# cubes at rest against each other in the weightless middle, over its centre, where up stays the same
-	# at any length: a shorter cylinder brings them into each other, a longer one parts them
+	# at any length: a shorter cylinder brings them into each other, a longer one parts them. (Three have
+	# one right in the centre, where no way is up: that one wakes anyway, and the others with it)
 	var bad := []
-	var row := func(apart: float) -> void:
+	var row := func(count: int, apart: float) -> void:
 		main.set_length(70.0)
 		_empty(w)
-		for k in 3:
+		for k in count:
 			var x := Vector2.from_angle(0.1 * k)
-			w.add_cube((k - 1) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
+			w.add_cube((k - 0.5 * (count - 1)) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
 					[Vector4(1, 0, 0, 0), Vector4(0, x.x, x.y, 0), Vector4(0, -x.y, x.x, 0)], Vector3.ZERO, NEW, Color.WHITE)
 	for end: float in [69.0, 71.0, Main.LENGTH]:
-		row.call(-0.0002)
+		row.call(2, -0.0002)
 		slept = _frames(w, 120, _all_asleep.bind(w))
 		main.set_length(end)
 		if not slept or w.cubes.any(BallWorld.asleep):
@@ -949,7 +950,7 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	U.check("cubes asleep against each other in the cylinder wake when its length parts them", bad.is_empty(), ", ".join(bad))
 
 	# parted, they float at rest until a much shorter one puts them halfway into each other
-	row.call(0.04)
+	row.call(3, 0.04)
 	_frames(w, 120)
 	var idle := not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
 	main.set_length(35.0)
