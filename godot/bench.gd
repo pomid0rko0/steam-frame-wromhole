@@ -10,7 +10,7 @@ extends Node
 ## and inflate the GPU cost of the following variant too.
 
 const RateMeter := preload("res://rate_meter.gd")
-const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset
+const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset (_ready)
 # Where a pose is (_put): START, standing at main.START_POS facing the wormhole; Vector3(x, y, side),
 # standing on universe side's floor at chart (x, y), facing the point under the throat's centre;
 # a float, the head at that l on the axis through the throat's centre (main.place_on_axis: flying,
@@ -22,7 +22,9 @@ const START := INF
 const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the head just below the curved zone
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
-const LONG := 80.0              # m: a long throat's cylinder (the menu's longest)
+# m: a long throat's cylinder, nearly the menu's longest, and no whole number: float32 holds the shape
+# of an 80 m throat as it is, and what is dear only where it rounds would not be timed (issue #252)
+const LONG := 79.37
 const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, and the throat's cylinder's length if not the menu's]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
@@ -100,8 +102,11 @@ var time := 0.8                 # s timed per segment
 var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
-var phase := ""                 # rate, prepare, segments, recorder, tour, presentations, angles
+var asked: Variant = null       # what ASKED said, till the headset shows the app (start_if_asked)
+var phase := ""                 # settling, rate, prepare, segments, recorder, tour, presentations, angles
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
+var laps := 0                    # of the tour without the comparison, at the menu's cylinder and at LONG
+var play: BenchPlay              # those laps are the ordinary game with scripted input
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
 # the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
@@ -154,16 +159,19 @@ var tour_t := 0.0               # s since the tour began counting (the "tf" line
 var pose: Array = [START, 0.0, 0.0, 0.0]     # the tour's pose now: where, degrees right, up, roll
 var saved_pose: Array
 var saved_toys: Array = []      # the toys before (start): their balls, cubes, throw's and drop's delays
-var saved_rate := 0.0           # the rate to go back to
 var preparing := 0              # variants left to run untimed before the first segment
 var verdict := ""               # the comparison's line
 
 
+## Take the request with this start, whatever becomes of it: left there, a start that ended before the
+## headset showed it would have the next one, the wearer's, time itself and quit.
 ## Before the menu sets the level and builds the compute programs. Only an explicit request
 ## on startup gets the instrumented ones, and that run quits when it finishes.
 func _ready() -> void:
-	if FileAccess.file_exists(ASKED) and FileAccess.get_file_as_string(ASKED) == "--copies":
-		main.foveation.count_copies = true
+	if FileAccess.file_exists(ASKED):
+		asked = FileAccess.get_file_as_string(ASKED)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
+		main.foveation.count_copies = asked == "--copies"
 
 
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
@@ -253,6 +261,24 @@ func _make_tour() -> Array[Step]:
 	return t
 
 
+## Laps without the comparison: each at the length of the menu and at LONG, back to the start first.
+func _make_laps() -> Array[Step]:
+	var out: Array[Step] = []
+	for lap in laps:
+		for length: float in [saved_length, LONG]:
+			var one: Array[Step] = []
+			if play:
+				for d in play.steps():
+					var st := _st(START, START, 0.0, 0.0, 0.0, d.secs, d.what, one.is_empty())
+					st.play = d
+					one.append(st)
+			else:
+				one = _make_tour()
+			one[0].length = length
+			out.append_array(one)
+	return out
+
+
 ## A place of PLACES: the throat its length (its own, or the one before the check), then the viewer.
 func _put_place(place: Array) -> void:
 	var cyl: float = place[3] if place.size() > 3 else saved_length
@@ -292,6 +318,8 @@ func _l(where: Variant) -> float:
 
 ## The l of a place on the axis (PLACES' top): as far from the mouth on its side as from the video's.
 func _axis_l(p: float) -> float:
+	if play:
+		return p
 	return 0.0 if p == 0.0 else signf(p) * maxf(absf(p) + main.space.L - MOUTH, 0.0)
 
 
@@ -316,16 +344,12 @@ func _st(at0: Variant, at1: Variant, y0: float, y1: float, p: float, secs: float
 	return st
 
 
-## The check if ASKED asks for it (the file taken away), the app quitting after it.
+## The check if this start was asked for it, once, the app quitting after it.
 func start_if_asked() -> void:
-	if running or not FileAccess.file_exists(ASKED):
+	if running or asked == null:
 		return
-	var mode := FileAccess.get_file_as_string(ASKED)
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
-	if (mode == "--copies") != main.foveation.count_copies:
-		push_error("The copy counter has to be requested before startup.")
-		get_tree().quit(1)
-		return
+	var mode: String = asked
+	asked = null
 	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
@@ -336,8 +360,12 @@ func start_if_asked() -> void:
 			push_error("Expected comma-separated step numbers from the forward pass of --angles.")
 			get_tree().quit(1)
 			return
+	elif mode.begins_with("--tour=") or mode.begins_with("--play="):
+		laps = maxi(1, mode.get_slice("=", 1).to_int())
+		if mode.begins_with("--play="):
+			play = BenchPlay.new(main)
 	quit_after = true
-	print("bench: asked for by %s: the app quits after it" % ProjectSettings.globalize_path(ASKED))
+	Journal.line("bench: asked for by %s: the app quits after it" % ProjectSettings.globalize_path(ASKED))
 	start()
 
 
@@ -359,13 +387,17 @@ func start() -> void:
 	saved_gravity = main.renderer.gravity_view
 	main.hold = true
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
-	# A menu choice may still be on its way to SteamVR when the benchmark starts.
-	var rate: FrameRate = main.rate
-	saved_rate = rate.chosen() if rate.steam_key != "" else rate.rate
 	if angles:
-		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
+		Journal.line("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
+		return
+	verdict = ""
+	if laps:
+		tour = _make_laps()
+		Journal.line("bench: start, %d laps of %s" % [laps, "the ordinary game" if play else "the tour"])
+		_show("замер: %s, глаза закрыты" % ("игра" if play else "облёт"))
+		_rate(TOUR_RATE, "recorder")
 		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
@@ -378,7 +410,6 @@ func start() -> void:
 	zone_results.clear()
 	_zone_counts.clear()
 	tour = _make_tour()
-	verdict = ""
 	for i in PLACES.size():
 		var r := []
 		var pr := []
@@ -399,7 +430,7 @@ func start() -> void:
 	var names := []
 	for i in variants.size():
 		names.append("%d = %s" % [i + 1, variants[i].label])
-	print("bench: start, %s; %d places, %.1f s timed per segment; gravity view %s"
+	Journal.line("bench: start, %s; %d places, %.1f s timed per segment; gravity view %s"
 			% [", ".join(names), PLACES.size(), time, Renderer.GRAVITY_VIEWS[main.renderer.gravity_view]])
 	var tour_s := 0.0
 	for s in tour:
@@ -413,10 +444,13 @@ func start() -> void:
 func _rate(hz: float, next: String) -> void:
 	report = BenchReport.new(roundi(hz))
 	phase_t = 0.0
-	if _headset() and roundi(main.rate.rate) != report.requested:
-		main.rate.choose(hz)
+	_next = next
+	var rate: FrameRate = main.rate
+	if _headset() and roundi(rate.rate) == report.requested and not rate.settled():
+		phase = "settling"      # still there from the last check, but SteamVR is on its way to the wearer's rate
+	elif _headset() and roundi(rate.rate) != report.requested:
+		rate.borrow(hz)
 		phase = "rate"
-		_next = next
 	else:
 		_enter(next)
 
@@ -434,10 +468,14 @@ func _enter(p: String) -> void:
 		steam = SteamFrames.new()
 		steam.start(main.rate.xr)
 	elif p == "tour":
-		throat_fixed = true
-		throat = true
-		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
-				% [main.rate.rate, report.requested, main.foveation.level, tour.size()])
+		if play:
+			play.start()
+		else:
+			throat_fixed = true
+			throat = true
+		Journal.line("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, %s; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
+				% [main.rate.rate, report.requested, main.foveation.level, tour.size(),
+				"the ordinary game by script" if play else "the ball and the cube held in the throat"])
 		tour_t = 0.0
 		_tour_step(0)
 
@@ -447,12 +485,15 @@ func _process(delta: float) -> void:
 		return
 	phase_t += delta
 	match phase:
+		"settling":
+			if main.rate.settled():
+				_rate(report.requested, _next)
 		"rate":
 			if roundi(main.rate.rate) == report.requested:
 				_enter(_next)
 			elif phase_t >= RATE_WAIT:
 				report.timed_out = true
-				print("bench: rate switch timed out, requested %d Hz, measured %.1f Hz" % [report.requested, main.rate.rate])
+				Journal.line("bench: rate switch timed out, requested %d Hz, measured %.1f Hz" % [report.requested, main.rate.rate])
 				_enter(_next)
 		"prepare":
 			if phase_t >= PREPARE:
@@ -477,7 +518,7 @@ func _process(delta: float) -> void:
 				phase = "angle_results"
 	if phase == "angle_results" and not main.rate.trace.pending():
 		if angles.step == angles.plan.size():
-			print("angles: done %d steps" % angles.step)
+			Journal.line("angles: done %d steps" % angles.step)
 		angles = null
 		_finish("")
 
@@ -529,8 +570,8 @@ func _segment() -> void:
 		zone_ms.append(s.zone)
 	if phase_t >= warm + time:
 		if gpu_ms.is_empty():
-			print("bench: no matched viewport timings at segment ", step)
-			_finish("Замер прерван · нет данных GPU")
+			Journal.line("bench: no matched viewport timings at segment ", step)
+			_finish("Замер прерван · нет данных GPU", false)
 			return
 		_clock()
 		_end_segment()
@@ -599,7 +640,7 @@ func _end_segment() -> void:
 			s += " (%.3f)" % (_mean(r[v]) / _mean(r[0]))
 		parts.append(s)
 		segs.append(_list(r[v]))
-	print("bench: %s, %.0f deg right, %.0f deg up, cylinder %.0f m: %s; %.0f Hz, gpu clock %d..%d MHz, segments %s"
+	Journal.line("bench: %s, %.0f deg right, %.0f deg up, cylinder %.0f m: %s; %.0f Hz, gpu clock %d..%d MHz, segments %s"
 			% [_name(place[0]), place[1], place[2], 2.0 * main.space.Lc, ", ".join(parts), main.rate.rate, clock_lo, clock_hi, " ".join(segs)])
 	# by part: each variant's mean over its segments of their medians, ms (FrameRate.PARTS)
 	var by := []
@@ -612,7 +653,7 @@ func _end_segment() -> void:
 			m.append("%.2f" % _mean(segs_v.map(func(p: PackedFloat32Array) -> float: return p[k])))
 		by.append("%d: %s" % [v + 1, " ".join(m)])
 	var zc: Vector2i = _zone_counts[plan[step].x]
-	print("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
+	Journal.line("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
 			% [_name(place[0]), place[1], place[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
 	# the zone's nodes, paths and lines by pass (ZoneSections.TS_PASS): each variant's mean over its segments
 	var zby := []
@@ -625,7 +666,7 @@ func _end_segment() -> void:
 		if not sums.is_empty():
 			zby.append("%d: %s" % [v + 1, FrameRate.zone_text(sums, segs_z.size())])
 	if not zby.is_empty():
-		print("bench zone passes: %s, %.0f deg right, %.0f deg up: %s" % [_name(place[0]), place[1], place[2], "; ".join(zby)])
+		Journal.line("bench zone passes: %s, %.0f deg right, %.0f deg up: %s" % [_name(place[0]), place[1], place[2], "; ".join(zby)])
 
 
 func _compared() -> void:
@@ -638,7 +679,7 @@ func _compared() -> void:
 		var f := variants[v]
 		if f.foveation > 0 and not f.near and not f.throat and not f.hands and not f.long:
 			pcts.append("%s %+d%%" % [Menu.FOVEATIONS[variants[v].foveation], roundi(100.0 * (_ratio(v, 0) - 1.0))])
-	print("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)],
+	Journal.line("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)],
 			", " + report.conditions(false) if _headset() else "")
 	# for the menu: the slowest place without and with the cube before the eyes, and the foveation
 	# and the tail's cost: the most the bodies in the throat cost more with it than without, at a place
@@ -696,8 +737,8 @@ func _compared() -> void:
 		"Максимум, мс · без фовеации %.1f · с кубом у глаз %.1f · с телами в горле %.1f" \
 				% [_worst(0), _worst(cube), _worst(bodies)],
 		"хвост, до %.1f мс · без полосок %.1f · при сильнейшей фовеации %.1f" % [tail_ms, band_ms, fov_ms],
-		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле 80 м %.1f" \
-				% [hands_ms, lines_ms, all_ms],
+		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле %.0f м %.1f" \
+				% [hands_ms, lines_ms, LONG, all_ms],
 		"фовеация · " + ", ".join(pcts),
 	]
 	if _headset():
@@ -741,7 +782,7 @@ func frame_timing(display_time: int, period: int, expected_hz: float, submitted:
 
 
 static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.SampleWindow) -> void:
-	print(line, " ", s.text() if s else "draw=?")
+	Journal.frame(line + " " + (s.text() if s else "draw=?"))
 	if window:
 		window.complete(s.gpu_ms if s and s.rd >= 0 else -1.0)
 
@@ -752,8 +793,13 @@ func _tour_step(i: int) -> void:
 	near = tour[i].near
 	report.start_step(tour[i].recover)
 	counting = not tour[i].recover
+	if tour[i].length > 0.0 and not is_equal_approx(2.0 * main.space.Lc, tour[i].length):
+		main.set_length(tour[i].length)
+		Journal.line("tour: ", main.length_text())
 	if tour[i].recover:
-		_put_place(PLACES[0])     # recover at the start
+		if play:
+			play.step = {}
+		_put(START, 0.0, 0.0)     # recover at the start
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
@@ -762,6 +808,11 @@ func _tour_step(i: int) -> void:
 
 
 func _tour_pose(s: Step, t: float) -> void:
+	if play:
+		play.step = s.play
+		play.t = t
+		pose = play.pose()
+		return
 	var k := clampf(t / s.secs, 0.0, 1.0)
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
@@ -790,10 +841,11 @@ func _tour(delta: float) -> void:
 		_tour_pose(s, t)
 		return
 	var r := report.steps[step]
-	print("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
+	Journal.line("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
-	elif steam.finish() or main.rate.trace.pending():
+		return
+	if steam.finish() or main.rate.trace.pending():
 		counting = false
 		phase = "presentations"
 		phase_t = 0.0
@@ -849,10 +901,10 @@ func _toured() -> void:
 		for n in steam.steps:
 			var r := steam.steps[n]
 			if r.peak or report.steps[n - 1].peak:
-				print("steam: step %d, %s: %s%s" % [n, tour[n - 1].what, r.counts(false), _delays(r, false)])
+				Journal.line("steam: step %d, %s: %s%s" % [n, tour[n - 1].what, r.counts(false), _delays(r, false)])
 		observed += _delays(steam.tally, false)
-	print("steam: done, ", observed)
-	print("tour: done, OpenXR predictions, %s: %s%s" \
+	Journal.line("steam: done, ", observed)
+	Journal.line("tour: done, OpenXR predictions, %s: %s%s" \
 			% [report.conditions(false), report.total.counts(false), _delays(report.total, false)])
 	_finish(_tour_summary())
 
@@ -881,7 +933,22 @@ func _ru(at: Variant, yaw: float, pitch: float) -> String:
 	return where + ", взгляд " + dir
 
 
-func _finish(tour_line: String) -> void:
+## From the menu: what is not timed yet stays so, and all goes back as after a whole check.
+## The comparison's result stays if it was through.
+func stop() -> void:
+	if not running:
+		return
+	angles = null
+	steam.stop()
+	_finish("Замер остановлен", false)
+
+
+## whole: ran to its end. tools/frame.sh tells the two apart by the last line.
+func _finish(tour_line: String, whole := true) -> void:
+	if play:
+		play.stop()
+		play = null
+	laps = 0
 	running = false
 	counting = false
 	phase = ""
@@ -898,10 +965,8 @@ func _finish(tour_line: String) -> void:
 	main.set_pose(saved_pose)
 	menu.set_render_scale(menu.render_scale)
 	# also when the display never followed: SteamVR's setting for the app may hold TOUR_RATE now
-	if _headset() and saved_rate > 0.0 and (absf(saved_rate - main.rate.rate) > 0.5
-			or absf(saved_rate - main.rate.chosen()) > 0.5):
-		main.rate.choose(saved_rate)
-	print("bench: done")
+	main.rate.give_back()
+	Journal.line("bench: done" if whole else "bench: stopped")
 	var parts := []
 	if tour_line != "":
 		parts.append(tour_line)
@@ -1015,5 +1080,7 @@ class Step:
 	var roll: float
 	var secs: float
 	var recover: bool
+	var length := 0.0               # the cylinder from here on, m (0: as it is)
+	var play := {}                  # BenchPlay.steps
 	var what: String
 	var near := false               # the cube before the eyes

@@ -22,6 +22,7 @@ var main: Main
 var hmd
 var sections: Array = []        # [name, code, the app's materials that draw it] still to compile
 var kept: Array[Shader] = []    # the ones compiled: a material must not lose its shader
+var line_instances: Array[RID] = []   # the field lines', one a material (_freeze)
 var asked := Vector2i.ZERO      # programs asked for (_asked) by the end of the last section
 var before := Vector2i.ZERO     # and by the frame before
 var drawing := false            # sections[0] is on the materials
@@ -63,6 +64,8 @@ func _process(_delta: float) -> bool:
 		_compute()
 		for i in OS.get_processor_count():
 			release.post()
+		for inst in line_instances:
+			RenderingServer.free_rid(inst)
 		U.finish(self, hmd)
 		return true
 	print("compiling ", sections[0][0])
@@ -97,6 +100,17 @@ func _freeze() -> void:
 		var quad: MeshInstance3D = r.floor_quad.duplicate()
 		quad.material_override = m
 		r.add_child(quad)
+	# and so have the beams and the field lines, for foveation off and on
+	for m: ShaderMaterial in r.beam_mats:
+		var beam: MeshInstance3D = r.beams[0].duplicate()
+		beam.material_override = m
+		r.beams[0].get_parent().add_child(beam)
+	for m: ShaderMaterial in r.arrow_mats:
+		var lines := RenderingServer.instance_create2(r._line_mm, r.get_world_3d().scenario)
+		RenderingServer.instance_set_custom_aabb(lines, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
+		RenderingServer.instance_geometry_set_cast_shadows_setting(lines, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+		RenderingServer.instance_geometry_set_material_override(lines, m.get_rid())
+		line_instances.append(lines)
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
 			n.visible = true
@@ -129,3 +143,4 @@ func _compute() -> void:
 		effect._build()
 		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
+		effect.release()

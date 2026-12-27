@@ -5,7 +5,6 @@ extends "res://tests/curved_check.gd"
 
 const CASES := ["held", "middle", "rings", "aligned", "far", "fillet", "outside"]
 const WARM := 30
-var angles := BenchAngles.new()
 var steps := []
 var out: String
 var count: int

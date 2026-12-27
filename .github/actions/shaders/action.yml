@@ -15,21 +15,23 @@ runs:
     - id: key
       shell: bash
       run: |
-        grep -m1 '^model name' /proc/cpuinfo
-        cpu=$(sed '/^$/q' /proc/cpuinfo | grep -E '^(vendor_id|cpu family|model|model name|stepping|flags)\s' | sha1sum | cut -c1-8)
-        image=$(cat tools/Containerfile tools/setup.sh | sha1sum | cut -c1-8)
+        grep -m1 -E '^(model name|CPU part)' /proc/cpuinfo   # x86, arm64
+        cpu=$(sed '/^$/q' /proc/cpuinfo \
+          | grep -E '^(vendor_id|cpu family|model|model name|stepping|flags|CPU [a-z]+|Features)\s*:' | sha1sum | cut -c1-8)
+        environment=$(cat flake.nix flake.lock | sha1sum | cut -c1-8)
+        dir=$RUNNER_TEMP/shaders
         # Mesa's part is machine code, compiled for the very model of processor, but its hash tells
         # models apart only by family and some of their instructions: an Emerald Rapids' programs
         # killed Godot on an Ice Lake (SIGILL). GitHub's machines have half a dozen models, so each
         # has a folder of its own, and never sees another's.
-        mkdir -p "/opt/shaders/mesa/$cpu"
-        echo "MESA_SHADER_CACHE_DIR=/opt/shaders/mesa/$cpu" >> "$GITHUB_ENV"
-        echo "SHADERS=/opt/shaders/godot" >> "$GITHUB_ENV"
-        echo "programs=compiled-$image-${{ inputs.programs }}" >> "$GITHUB_OUTPUT"
+        mkdir -p "$dir/mesa/$cpu"
+        echo "MESA_SHADER_CACHE_DIR=$dir/mesa/$cpu" >> "$GITHUB_ENV"
+        echo "SHADERS=$dir/godot" >> "$GITHUB_ENV"
+        echo "programs=compiled-$environment-${{ inputs.programs }}" >> "$GITHUB_OUTPUT"
         echo "cpu=$cpu" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v6
       with:
-        path: /opt/shaders
+        path: ${{ runner.temp }}/shaders
         # Unchanged sources compile nothing new, so then nothing is saved. Changed ones take what is
         # still right from the last save: both caches know a program by what it was compiled from.
         # On a model new to this job, another job's from it, else at least Godot's part, which is the
@@ -42,5 +44,6 @@ runs:
     # Programs of sources long gone stay in it: now and then it starts anew.
     - shell: bash
       run: |
-        du -sh /opt/shaders /opt/shaders/mesa/*
-        [ "$(du -sm /opt/shaders | cut -f1)" -le 200 ] || rm -rf /opt/shaders/*
+        cd "$RUNNER_TEMP/shaders"
+        du -sh . mesa/*
+        [ "$(du -sm . | cut -f1)" -le 200 ] || find . -mindepth 1 -delete

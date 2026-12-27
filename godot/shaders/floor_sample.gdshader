@@ -11,8 +11,7 @@ shader_type spatial;
 // floor.gdshaderinc's top (Renderer draws the quad with this while foveation is on).
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
-uniform sampler2DArray fov_tex : filter_linear, repeat_disable;
-uniform sampler2D fov_warp : filter_nearest, repeat_disable;   // per eye (a row): (g, c), (r0, m, texels across, down), (pixels across, down) (foveation.gd)
+#include "res://shaders/fov_sample.gdshaderinc"
 uniform bool fov_probe = false;    // tests: how far from its place each pixel took its colour (foveation.gd's probe)
 
 varying vec2 v_q;               // the pixel's place from g, in pixels
@@ -29,11 +28,8 @@ void vertex() {
 }
 
 void fragment() {
-	// the pixel r from g: at c + (p - g) F(r) / r in the texture
 	vec2 q = v_q;
-	float r = length(q);
-	float k = r > v_w1.x ? (v_w1.x + asinh(v_w1.y * (r - v_w1.x)) / v_w1.y) / r : 1.0;
-	vec4 t = textureLod(fov_tex, vec3((v_w0.zw + k * q) / v_w1.zw, float(VIEW_INDEX)), 0.0);
+	vec4 t = textureLod(fov_tex, vec3(fov_place(q, v_w0, v_w1) / v_w1.zw, float(VIEW_INDEX)), 0.0);
 	ALBEDO = t.rgb;
 	if (fov_probe) {
 		// the place the texture holds there (phases over 256 pixels, foveation.gdshaderinc's

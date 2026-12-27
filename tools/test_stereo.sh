@@ -25,7 +25,6 @@ if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
 	unset OUT
 fi
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
 test_session "${1:-}" || exit 2
 LOGS=$TEST_TMP
 OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
@@ -37,18 +36,17 @@ failed=0
 import_scripts || exit 2
 
 # The renders are independent Godot runs: they go in parallel, JOBS at a time (default: one per
-# core; on the Frame tools/box.sh sets it), each with its own X display and its own user data, but
-# Godot's shader cache shared (env.sh, shaders_in), then the comparisons run in order. A render that does not exit 0 within
-# LIMIT seconds fails the suite; one that hangs in Godot's own exit after its verdict ends with that
-# verdict (env.sh's godot_x).
+# core), each with its own X display and its own user data, but Godot's shader cache shared (env.sh,
+# shaders_in), then the comparisons run in order. A render that does not pass (env.sh's godot_x)
+# within LIMIT seconds fails the suite.
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
-# balls, cubes and beams (headset), each place of curved_check.gd's PLACES, where light is bent
+# balls, cubes and beams (headset), each place of curved_check.gd's PLACES and CROWDS, where light is bent
 # (crvN; crfN with foveation, as the headset has it by default), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
-PLACES=$(seq 0 12)
+PLACES=$(seq 0 13)
 ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then
@@ -110,7 +108,8 @@ verdict() {   # name, comparison command...
 # where light is bent: at the start looking up at the lifted throat, level with it, at the curved
 # zone's edge, in A's fillet, in the throat along it and sideways, out in B looking back, far off as
 # a control, under the mouth looking up, and on a long throat in it sideways, at the start and in
-# A's fillet, and in one without a cylinder (curved_check.gd's PLACES); first, as their rays, traced
+# A's fillet, in one without a cylinder (curved_check.gd's PLACES), and among all the bodies the game
+# can have (its CROWDS); first, as their rays, traced
 # after each (tools/compare/curved.py, each eye on a core of its own), take longer than the other
 # renders. The same with foveation (foveation.gd): another program draws the background, the bodies
 # seen through the lens and the tail of the images (foveation.gdshaderinc), so every place again
@@ -143,11 +142,11 @@ done
 # balls and the cube, pln the same floor lines without them; with foveated rendering on (foveation.gd:
 # the floor coarser away from where the eyes look, the bodies as ever) fov and fpl, each case at its
 # level, in case 1 with the eyes tracked looking off the middle (multiview_check.gd's FOV_LEVELS,
-# FOV_GAZE), case 1 also with the coarse texels tinted, to look at
+# FOV_GAZE), case 0 also with the coarse texels tinted (Foveation.show)
 for c in 0 1 2 3 4 5; do
 	want check$c || continue
 	g="chk$c:app,lens,floor,domain,balls,cube,both pln$c+plain:app,floor,domain"
-	[ $c -ge 4 ] || g="$g fov$c+fov:app,floor,domain,balls,cube,both$([ $c = 1 ] && echo ,zones) fpl$c+plain+fov:app,floor,domain,probe"
+	[ $c -ge 4 ] || g="$g fov$c+fov:app,floor,domain,balls,cube,both$([ $c = 0 ] && echo ,zones) fpl$c+plain+fov:app,floor,domain,probe"
 	render check$c --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
 done
 # the gravity view (main.set_gravity_view): the floor coloured by gravity (gra), then also the arrows
@@ -165,7 +164,6 @@ for ((i = 1; i <= n; i++)); do
 	f=$LOGS/$i.status
 	read -r code _ _ args < "$f" || { echo "render $i did not finish"; failed=1; continue; }
 	[ "$code" = 0 ] || { echo "render exit status $code: $args"; godot_report "${f%.status}.log" | head -20; failed=1; }
-	grep -q "^godot_x: still in Godot's exit" "${f%.status}.log" && echo "render hung in Godot's exit after its verdict, killed: $args"
 done
 
 if want desktop; then
@@ -224,7 +222,7 @@ done
 # from there, where the floor is softer, every pixel takes the colour worked out at its place (the
 # probe), so the checks above in the fovea hold all over
 pairs=""
-for c in 0 1 2 3; do want check$c && pairs="$pairs chk$c:fov$c"; done
+for c in 0 1 2 3; do want check$c && pairs="$pairs chk$c:fov$c$([ $c = 0 ] && echo :zones)"; done
 for c in 0 1 2 3; do want check$c && pairs="$pairs pln$c:fpl$c:probe"; done
 [ -z "$pairs" ] || verdict "foveation: the fovea as without it, away from it the same colours, and every pixel of the floor from its own place, each eye" python3 "$CMP/fovea.py" "$OUT" $pairs
 
