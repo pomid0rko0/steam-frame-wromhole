@@ -88,6 +88,24 @@ class Curved(unittest.TestCase):
                 self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
                 self.assertIn('NOT NOTICED', text)
 
+    def test_bodies_left_out_change_nothing(self):
+        # trace() skips the bodies a ray's step is too far from. With SPARE 0 it tests every body at
+        # every step.
+        data = scene(False)
+        curved.load(data)
+        l, n, axes = curved.eye_of(data['eyes'][0])
+        x, y = np.random.default_rng(1).uniform(0, SIZE, (2, 2000))
+        rays = curved.to_tangent(n, curved.pixel_rays(data['eyes'][0], x, y), axes)
+        for gap in (0, 1, 2):
+            with self.subTest(gap=gap):
+                got = curved.trace(l, n, rays, gap=gap)
+                with patch.object(curved, 'SPARE', 0.0):
+                    every = curved.trace(l, n, rays, gap=gap)
+                self.assertTrue({1, 2} <= set(every[0]))
+                np.testing.assert_array_equal(got[0], every[0])
+                for a, b in zip(got[1:], every[1:]):
+                    np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
+
     def test_no_background_to_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'

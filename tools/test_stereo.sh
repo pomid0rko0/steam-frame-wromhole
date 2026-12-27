@@ -76,11 +76,11 @@ render() {   # part, a Godot test script, in the background; with TRACE=1 the pa
 	( on_exit
 	  export XDG_DATA_HOME=$LOGS/data$i
 	  t=$SECONDS
-	  shaders_in "$LOGS/shaders" "$XDG_DATA_HOME"
+	  shaders_in "$SHADERS" "$XDG_DATA_HOME"
 	  godot_x "$LOGS/$i.log" $LIMIT --path . "$@"
 	  code=$?
 	  echo "$code $unit $((SECONDS - t)) $*" > "$LOGS/$i.status"
-	  [ $code != 0 ] || shaders_out "$LOGS/shaders" "$XDG_DATA_HOME"
+	  [ $code != 0 ] || shaders_out "$SHADERS" "$XDG_DATA_HOME"
 	  [ -z "$trace" ] || {
 		# each eye in a process of its own, then their lines and one verdict
 		t=$SECONDS

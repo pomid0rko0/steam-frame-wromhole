@@ -65,8 +65,11 @@ of its own, seeded by the throat and the piece), as many at once as there are co
 first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye]   (all, or those checks;
                                                                              -check: all but it)"""
+from concurrent.futures import ProcessPoolExecutor
 import copy
+from functools import partial
 from itertools import product
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -876,10 +879,17 @@ class Exit:
         h = np.sqrt(ca * ca + sa * sa)
         self.ca, self.sa = ca / h, sa / h
         self.re = float(S.r(abs(self.el)))
+        self.known = {}
 
     def at(self, d=0.0):
-        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). The
-        launch in extended precision (leave)."""
+        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). Worked
+        out once: both of the GPU's ways out are judged by it."""
+        if d not in self.known:
+            self.known[d] = self.leave(d)
+        return self.known[d]
+
+    def leave(self, d):
+        """The launch in extended precision (ref/geo.py's leave)."""
         S, en, t = self.S, self.en, self.t
         d = np.longdouble(d)
         c, s = np.cos(d), np.sin(d)
@@ -1006,9 +1016,9 @@ def backward(X, g, floor_seen):
     return best
 
 
-def exit_checks(name, S, gpu, rng, table=False):
-    """Each pixel's ray out of the curved zone, and the floor along it; table: by the eye's table
-    (geo_xt, our own foveation's floor)."""
+def exit_checks(name, S, gpu, rng):
+    """Each pixel's ray out of the curved zone, and the floor along it: by itself, then the same rays
+    by the eye's table."""
     places = eye_places(S)
     rows = []
     while len(rows) < 2000:
@@ -1024,13 +1034,19 @@ def exit_checks(name, S, gpu, rng, table=False):
             alpha = launch(rng, False)
         rows.append([el, *en, side * np.cos(alpha), *(np.sin(alpha) * t)])
     rows = np.asarray(rows, 'f4')
+    rays = [Exit(S, row) for row in rows]
+    refdiff = reference_vs_dop853(S, rows[:300])
+    return sum(exit_way_checks(name, S, gpu, rows, rays, refdiff, table) for table in (False, True))
+
+
+def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
+    """table: by the eye's table (geo_xt, our own foveation's floor)."""
     o = gpu.run(10 if table else 5, rows, out_per=4)
     gs = [o[4 * k:4 * k + 4] for k in range(len(rows))]
     took = int(sum(g[3][3] > 0.5 for g in gs))
     worst = dict(pa=0.0, da=0.0, werr=0.0, fl=0.0, back=0.0)
     wrong, wrong_floor, ill, enter, other, horizon, floors = [], [], 0, 0, 0, 0, 0
-    for k, (row, g) in enumerate(zip(rows, gs)):
-        X = Exit(S, row)
+    for k, (row, g, X) in enumerate(zip(rows, gs, rays)):
         ref = X.at()
         enter += ref[0][0]
         other += ref[0][0] and ref[0][1] != X.side
@@ -1056,7 +1072,6 @@ def exit_checks(name, S, gpu, rng, table=False):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    refdiff = reference_vs_dop853(S, rows[:300])
     what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit)'
     # about half of the rays go in, and nine tenths of those by the table when it is asked
     enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
@@ -1631,6 +1646,15 @@ TAIL_GRAZE = 2e-4            # m: a ray this near a body's surface at its deepes
 TAIL_POINT = 1e-3            # m: the way in, off the reference's (its length, and its point in R^4)
 
 
+def tail_gap(S, C, E, N, size, ball, en, t, l, ph):
+    """How far out of a body (its centre C, axes E, the space's normal N) points of a ray's plane are:
+    > 0 outside, its out_f below."""
+    P = np.c_[S.r(l)[:, None] * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), S.w(l)] - C
+    if ball:
+        return (P * P).sum(1) - size * size
+    return np.max(np.abs(np.stack([P @ e for e in E + [N]], 1)), 1) - size
+
+
 def tail_reference(S, el, alpha, en, t, out_f, psi_min, C, reach):
     """The first way into a body (out_f(l, phi) > 0 outside, at arrays of points of the ray's plane)
     at a turn of psi_min or more along the ray from the eye at el launched alpha off the outward
@@ -1807,18 +1831,14 @@ def tail_checks(name, S, gpu, rng):
         t = D[1:] / np.linalg.norm(D[1:])
         if abs(float(S.r(abs(el))) * sa - S.rho0) < 1e-6 * S.rho0:
             continue
-        N = normal4(S, C)
-        def out_f(l, ph, C=C, E=E, N=N, size=size, ball=ball, en=en, t=t):
-            P = np.c_[S.r(l)[:, None] * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), S.w(l)] - C
-            if ball:
-                return (P * P).sum(1) - size * size
-            return np.max(np.abs(np.stack([P @ e for e in E + [N]], 1)), 1) - size
+        out_f = partial(tail_gap, S, C, E, normal4(S, C), size, ball, en, t)
         alpha = np.arctan2(sa, ca)
         rows.append(np.r_[el, en, D, C, E[0], E[1], size, 0.0 if ball else 1.0, psi_min, 0.0])
         refs.append((alpha, t, out_f, psi_min, ball, C, size))
     out = gpu.run(15, np.array(rows), in_per=6, out_per=4).reshape(-1, 4, 4)
     wrong, graze, hits, worst_len, worst_p, worst_a, onf, outside = [], 0, 0, 0.0, 0.0, 0.0, 0, []
     over, deepest = 0.0, 0.0
+    asked = []
     for o, (alpha, t, out_f, psi_min, ball, C, size), row in zip(out, refs, rows):
         el, en = row[0], row[1:4]
         re = float(S.r(abs(el)))
@@ -1827,7 +1847,14 @@ def tail_checks(name, S, gpu, rng):
         ag = np.arcsin(min(bg / re, 1.0))
         ag = ag if alpha < 0.5 * np.pi else np.pi - ag
         worst_a = np.max([worst_a, abs(ag - alpha)])       # np.max keeps a NaN, max drops it
-        ref, depth = tail_reference(S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size)
+        asked.append((S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size))
+    # nearly all of the piece's time, a tenth of a second a ray: on every core, as a throat's tail
+    # takes several times the other pieces and would be left running alone. Not forked: the GPU's
+    # context has threads.
+    with ProcessPoolExecutor(mp_context=multiprocessing.get_context('forkserver')) as pool:
+        found = list(pool.map(tail_reference, *zip(*asked), chunksize=10))
+    for o, (alpha, t, out_f, psi_min, ball, C, size), row, (ref, depth) in zip(out, refs, rows, found):
+        el, en = row[0], row[1:4]
         depth = abs(depth) / (2 * size) if ball else abs(depth)
         if ref is not None:
             # the ray within the body's band (off the inward radial) and its sectors round the axis
@@ -2151,9 +2178,7 @@ def piece_checks(index, piece, path):
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'exit':
-        # the table's on the same rays
-        same = copy.deepcopy(rng)
-        return exit_checks(name, S, gpu, rng) + exit_checks(name, S, gpu, same, table=True)
+        return exit_checks(name, S, gpu, rng)
     if piece == 'zone':
         return zone_checks(name, S, gpu, rng)
     if piece == 'mesh':
