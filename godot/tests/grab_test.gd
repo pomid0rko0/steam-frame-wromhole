@@ -45,8 +45,8 @@ extends SceneTree
 ## 17. the log says when the pose and the grip went and for how long, whichever goes first; and with what
 ##     speed a hand let go, with what speed it began to open, and how high above the floor or a toy
 ## 18. a ball let go by a still hand, on the floor or a little above it, stays there whichever way the hand
-##     then leaves, also jerked as it opens. A hand that comes back pushes it, and one it was tossed from
-##     catches it on the palm
+##     then leaves, also jerked as it opens, also one that has just brought it. A hand that comes back
+##     pushes it, and one it was tossed from catches it on the palm. A cube is not set spinning either
 ## 19. a hand that moves rolls, tosses or sets adrift its toy with its own velocity, however slow: no speed at
 ##     which the toy's jumps
 ## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
@@ -1213,20 +1213,20 @@ func _log() -> void:
 	var toy := await _hold_at(p, Vector3(0, 1, 0), 0.2)
 	var below := _ball_at(_chart(Vector3(0.6, 0.2, -0.6)), 0.2)
 	lines.got.clear()
-	for k in 12:
-		p += way * (0.3 if k < 7 else 0.3 + 0.12 * (k - 6.5)) / 60.0
-		if k > 6:
-			right.set_input(&"grip", lerpf(1.0, 0.4, (k - 6.0) / 5.0))
+	for k in 27:
+		p += way * (0.0 if k < 14 else 0.3 if k < 22 else 0.3 + 0.12 * (k - 21.5)) / 60.0
+		if k > 21:
+			right.set_input(&"grip", lerpf(1.0, 0.4, (k - 21.0) / 5.0))
 		_pose(right, p)
 		await _step(1)
 	OS.delay_msec(100)
-	var found := RegEx.create_from_string("the hand at ([0-9.]+) \\(([0-9.]+) level\\), at ([0-9.]+) \\(([0-9.]+) level\\) ([0-9]+) ms before.*; (-?[0-9.]+) m above").search(lines.got[0] if lines.got else "")
-	var got: Array = range(1, 7).map(func(k: int) -> float: return found.get_string(k).to_float()) if found else []
+	var found := RegEx.create_from_string("the hand at ([0-9.]+) \\(([0-9.]+) level\\), at ([0-9.]+) \\(([0-9.]+) level\\) ([0-9]+) ms before.*fall, at ([0-9.]+) \\(([0-9.]+) level\\) ([0-9]+) ms before; (-?[0-9.]+) m above").search(lines.got[0] if lines.got else "")
+	var got: Array = range(1, 10).map(func(k: int) -> float: return found.get_string(k).to_float()) if found else []
 	var held := _play(_at(toy))
 	var gap := held.y - below.radius - sqrt(0.16 - pow(held.x - 0.6, 2.0))
-	var want := [0.9, 0.54, 0.3, 0.18, 83.0, gap]
-	var off := range(got.size()).filter(func(k: int) -> bool: return absf(got[k] - want[k]) > (1.0 if k == 4 else 0.02))
-	U.check("the log has the speeds of a hand that lets go, now and before it opened, and the height", got.size() == 6 and off.is_empty(),
+	var want := [0.9, 0.54, 0.3, 0.18, 83.0, 0.0, 0.0, 300.0, gap]
+	var off := range(got.size()).filter(func(k: int) -> bool: return absf(got[k] - want[k]) > (1.0 if k in [4, 7] else 0.02))
+	U.check("the log has the speeds of a hand that lets go, now and before it opened, and the height", got.size() == 9 and off.is_empty(),
 			"%s, expected %s" % [got, want])
 	Journal.remove_logger(lines)
 
@@ -1288,6 +1288,47 @@ func _stays() -> void:
 				if ball.held != &"" or await _moved_from(at, ball):
 					rolled.append("%.2f m/s to %s in %d frames: %.2f m/s, %s" % [speed, way, frames, _vel(ball).length(), _at(ball) - at])
 	U.check("jerked while its grip falls, a still hand sets its ball down all the same", rolled.is_empty(), "%d of 54 rolled: %s" % [rolled.size(), rolled.slice(0, 3)])
+	# brought there, the hand stops as it opens or just before, in some frames
+	rolled = []
+	tried = 0
+	for speed: float in [0.2, 0.3, 0.4, 0.5, 0.6, 0.8]:
+		for stops in [2, 3, 4, 6]:                   # frames it takes to stop
+			if speed * 60.0 / stops > 15.5:
+				continue                             # m/s^2: a harder stop leaves 0.15 m/s in the hand's estimated speed
+			for ahead in [0, 3]:                     # and by how many it does so before the grip has fallen
+				var p := Vector3(0.2, 0.4, -0.6) + 0.42 * (side + top).normalized()
+				ball = await _hold_at(p, (side + top).normalized(), 0.4)
+				for k in 26:
+					var still: int = k - (20 - stops - ahead)          # k = 20: the grip has fallen
+					p += side * speed / 60.0 * clampf(1.0 - (still + 0.5) / stops, 0.0, 1.0)
+					if k > 15:
+						right.set_input(&"grip", lerpf(1.0, 0.4, minf((k - 15.0) / 5.0, 1.0)) if k <= 20 else 0.0)
+					_pose(right, p)
+					await _step(1)
+				tried += 1
+				if ball.held != &"" or await _moved_from(_at(ball), ball):
+					rolled.append("at %.1f m/s, stopped in %d frames, %d before: %.2f m/s" % [speed, stops, ahead, _vel(ball).length()])
+	U.check("brought by a hand that stops and opens, a ball stays", rolled.is_empty(), "%d of %d rolled: %s" % [rolled.size(), tried, rolled.slice(0, 4)])
+	# a cube: turned at 2.2 rad/s by the hand's jerk, and at 4 by a hand that turns all along
+	for turn: Vector2 in [Vector2(0.0, 2.2), Vector2(4.0, 4.0)]:
+		_clear()
+		var p := Vector3(0.5, 1.2, -0.6)
+		right.set_input(&"grip", 0.0)
+		_pose(right, p)
+		await _step(8)
+		var c: Array = main.space.point_from_chart(1.0, _chart(p - Vector3(0.0, 0.0, 0.17)))
+		var axes := [Vector3.RIGHT, Vector3.UP, Vector3.BACK].map(func(ax: Vector3) -> Vector4: return WormholeSpace.vector_from_chart(1.0, c[1], ax))
+		var cube := main.toys.world.add_cube(c[0], c[1], Vector4.ZERO, axes, Vector3.ZERO, 0.15, Color.WHITE)
+		right.set_input(&"grip", 1.0)
+		var angle := 0.0
+		for k in 20:
+			angle += (turn.x if k < 15 else lerpf(turn.x, turn.y, (k - 14.5) / 5.0)) / 60.0
+			if k > 14:
+				right.set_input(&"grip", lerpf(1.0, 0.4, (k - 14.0) / 5.0))
+			_pose(right, p, Basis(Vector3.UP, angle))
+			await _step(1)
+		U.check("a cube let go by a hand turning at %.1f, %.1f rad/s by the end" % [turn.x, turn.y], cube.held == &"" and absf(cube.w.length() - turn.x) < 0.1,
+				"held by '%s', it spins at %.2f" % [cube.held, cube.w.length()])
 	# pushed from 5 cm off, a moment after it was let go
 	var from := Vector3(0.5, 0.4, -0.6) + 0.42 * side
 	ball = await _hold_at(from, side, 0.4)

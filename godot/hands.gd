@@ -25,7 +25,9 @@ const MAX_THROW_SPIN := 40.0     # rad/s
 const SET_DOWN_SPEED := 0.15     # m/s and rad/s: a hand slower than this, turning slower than
 const SET_DOWN_SPIN := 1.0       # this, sets its toy down at rest
 const OPENING := 0.15            # s: how far back at most the opening of a hand is looked for
-const JERK := 0.75               # m/s: what a still hand may gain while it opens and yet not throw (_release)
+const JERK := 0.75               # m/s and rad/s: what a still hand may gain while it opens and yet not throw
+const JERK_SPIN := 2.5           # (_release)
+const LOGGED := 0.3              # s before a hand lets go: the log has its speed then too
 const NEW_BALL_RADIUS := 0.2     # m: a new ball in the right hand (its button: README.md)
 const NEW_CUBE_HALF := 0.15      # m: a new cube in the left hand
 # pulling (this file's top)
@@ -97,7 +99,8 @@ class Hand:
 	var thist: Array = []              # the held toy's [t, l, n, F]
 	var parting: Array = []            # its velocity in the room's axes and its toy's spin when the grip leapt to 0
 	var grip := 0.0                    # its grip's last value
-	var opening: Array = []            # its velocities in the room [t, v] from when the grip was last not falling
+	var whole := 0.0                   # s (clock): when it was last not falling
+	var motion: Array = []             # the hand's velocity and turning in the room, the last LOGGED s [t, v, w]
 	var glide := false                 # a caught toy sliding in: off goes to snug
 	var snug := Vector3.ZERO
 	# pulling (this file's top)
@@ -201,9 +204,11 @@ func update(delta: float, hp: Array, head: Transform3D, controls: Controls, acti
 			h.ball.U = _velocity(h.hist)[0]
 			h.on = true
 		if c.squeeze >= h.grip:
-			h.opening = []
+			h.whole = clock
 		h.grip = c.squeeze
-		h.opening = h.opening.filter(func(at: Array) -> bool: return clock - at[0] < OPENING) + [[clock, _room_velocity(h)]]
+		h.motion.append([clock] + _room_velocity(h))
+		while clock - h.motion[0][0] > LOGGED + 1e-6:
+			h.motion.pop_front()
 		# the held toy where the hand is now, also in the frame it lets go
 		if h.on:
 			_carry(h, delta)
@@ -445,9 +450,9 @@ func _hold_still(h: Hand) -> void:
 ## would throw it far too fast.
 ## The fingers that open jerk the hand, and a ball it sets down would roll away. So of what the hand
 ## gained since its grip began to fall the toy does not get the first JERK, less the speed the hand had by
-## then: a moving hand rolls or tosses its toy as it moves. JERK is the fastest of the slow releases in
-## a session on the Frame, whose balls rolled (2026-12-27, 0.17 to 0.73 m/s). How fast those hands were before
-## is not known: the log's line has both since.
+## then (_unjerked): a moving hand rolls or tosses its toy as it moves. JERK is the fastest of the slow releases in
+## two sessions on the Frame, whose balls rolled (2026-12-27, up to 0.73 m/s; cubes turned at up to 2.2 rad/s). How
+## fast those hands were before is not known: the log's line has it since.
 func _release(i: int) -> void:
 	var h := list[i]
 	if h.held == null:
@@ -459,10 +464,18 @@ func _release(i: int) -> void:
 	toy.held = &""
 	var U: Vector4 = WormholeSpace.combine(h.room, h.parting[0]) if h.parting else _velocity(h.hist)[0]
 	var spin: Vector3 = h.parting[1] if h.parting else _velocity(h.thist)[1]
-	var began: Array = h.opening[0]
-	var now := _room_velocity(h)
-	if U != Vector4.ZERO and not h.parting:
-		U -= WormholeSpace.combine(h.room, (now - began[1]).limit_length(maxf(JERK - began[1].length(), 0.0)))
+	var now: Array = h.motion[-1]
+	var early: Array = h.motion[0]
+	var began: Array = now
+	for at: Array in h.motion:
+		if at[0] >= maxf(h.whole, clock - OPENING) - 1e-6:
+			began = at
+			break
+	if not h.parting and _weights(h.hist):       # not if the hand was just moved, not by the wearer (forget_motion)
+		U -= WormholeSpace.combine(h.room, now[1] - _unjerked(now[1], began[1], JERK))
+		if cube:
+			var lost: Vector3 = h.input.grip.basis.orthonormalized().transposed() * (now[2] - _unjerked(now[2], began[2], JERK_SPIN))
+			spin -= Vector3(lost.dot(h.rel[0]), lost.dot(h.rel[1]), lost.dot(h.rel[2]))
 	var D := WormholeSpace.combine(h.F, h.off)
 	if D.length() > 1e-7 and U != Vector4.ZERO:
 		U = space.geodesic(h.ball.l, h.ball.n, D / D.length(), D.length(), [U])[2][0]    # carried to the toy
@@ -478,9 +491,20 @@ func _release(i: int) -> void:
 		cube.w = Vector3.ZERO if gentle else spin.limit_length(MAX_THROW_SPIN)
 	toy.ghost = h.ball.held      # this hand does not push it until they are apart
 	toy.apart = 0.0
-	Journal.line("%s: %s hand lets a %s go at %.2f m/s%s; the hand at %.2f (%.2f level), at %.2f (%.2f level) %.0f ms before, when its grip began to fall; %.2f m above what is under it" % [
+	Journal.line("%s: %s hand lets a %s go at %.2f m/s%s; the hand at %.2f (%.2f level), at %.2f (%.2f level) %.0f ms before, when its grip began to fall, at %.2f (%.2f level) %.0f ms before; %.2f m above what is under it" % [
 			"set down" if gentle else "throw", _name(i), _kind(toy), toy.U.length(), (", spin %.1f rad/s" % spin.length()) if cube else "",
-			now.length(), Vector2(now.x, now.z).length(), began[1].length(), Vector2(began[1].x, began[1].z).length(), 1000.0 * (clock - began[0]), height])
+			now[1].length(), _level(now[1]), began[1].length(), _level(began[1]), 1000.0 * (clock - began[0]),
+			early[1].length(), _level(early[1]), 1000.0 * (clock - early[0]), height])
+
+
+## The hand's velocity now without the jerk it got since it began to open, at began: never more than now, or a hand
+## that brought its toy and stopped would send it on.
+static func _unjerked(now: Vector3, began: Vector3, jerk: float) -> Vector3:
+	return (now - (now - began).limit_length(maxf(jerk - began.length(), 0.0))).limit_length(now.length())
+
+
+static func _level(v: Vector3) -> float:
+	return Vector2(v.x, v.z).length()
 
 
 ## A new ball (right) or cube (left) just in front of hand i, moving with it: none while the hand
@@ -1178,18 +1202,20 @@ func _velocity(hist: Array) -> Array:
 	return [U, w]
 
 
-## The same of hand h's own motion, in the room.
-func _room_velocity(h: Hand) -> Vector3:
+## The same of hand h's own motion, in the room and its axes.
+func _room_velocity(h: Hand) -> Array:
 	var v := Vector3.ZERO
+	var w := Vector3.ZERO
 	var weights := _weights(h.moves)
 	for k: int in weights:
 		v += weights[k] * (h.moves[k][1] - h.moves[-1][1])
-	return v
+		w += weights[k] * _rotation_vector((h.moves[k][2] * h.moves[-1][2].transposed()).get_rotation_quaternion())
+	return [v, w]
 
 
 ## How fast hand i moved in the room, m/s, at the last update.
 func speed(i: int) -> float:
-	return _room_velocity(list[i]).length()
+	return _room_velocity(list[i])[0].length()
 
 
 ## The parabola's derivative as a sum over samples ([t, ...], the newest last): {index: weight of what it is
