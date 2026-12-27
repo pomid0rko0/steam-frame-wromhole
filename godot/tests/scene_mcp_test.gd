@@ -12,6 +12,7 @@ var main: Main
 var hmd
 var right: XRControllerTracker
 var server: Server
+var paces := 0
 var client := Client.new(self)
 
 
@@ -22,7 +23,26 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.demo = false
 	root.add_child(main)
+	RenderingServer.frame_pre_draw.connect(_pace)
 	_run()
+
+
+## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
+## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
+## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
+## toys are drawn ahead of the clock.
+func _pace() -> void:
+	paces += 1
+	if main.rate.trace.current:
+		main.rate.trace.current.paced_ns = roundi(1e9 / 60.0 * {0: 0.5, 3: 1.5}.get(paces % 7, 1.0))
+
+
+## A recording says nothing about the headset if the toys were not stepped as in it.
+func _stepped_ahead(first: int, end: int) -> bool:
+	var frames := range(first, end + 1).map(func(n: int) -> Server.Frame: return server.history[n % Server.CAPACITY])
+	return frames.all(func(f: Server.Frame) -> bool: return f.ahead > 0.0) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.lead > 0.005) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
 func _rpc(method: String, params := {}) -> Dictionary:
@@ -145,6 +165,11 @@ func _long_replies(object: String) -> void:
 		return [found.older, found.lines.map(func(line): return line.us)]
 	U.check("messages near a frame", times.call(9, 25, 5) == [false, [20, 20, 30]] and times.call(2, 25, 5) == [true, [20, 30]]
 			and times.call(9, 100, 5) == [false, []] and times.call(2, 0, 0) == [true, [30, 40]])
+	var later := Time.get_ticks_usec() + 1_000_000
+	book.lines = [{"us": 1}, {"us": later}]
+	book._log_message("said before, written after", false)
+	U.check("a line the journal writes late keeps its place in time", book.lines.size() == 3 and book.lines[2].us == later
+			and book.lines[1].text == "said before, written after")
 
 
 ## A client leaves while a worker still encodes its pictures. The game must not wait for it.
@@ -356,6 +381,7 @@ func _live_throw() -> void:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.data[key])
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
+	U.check("the throw was recorded with the physics after submission", _stepped_ahead(save.first, save.last))
 	var clip := await _state("save_episode", save)
 	var layout := main.scene.duplicate(true)
 	layout["_comment"] = "Updated description"
@@ -462,6 +488,7 @@ func _pull_episode() -> void:
 	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
 		return
 	var end := server.last
+	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
 	var live := await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
@@ -623,15 +650,20 @@ func _run() -> void:
 	U.check("restored live settings", released.restored == start.frame and main.foveation.level == start.settings.foveation)
 	U.check("the experiment leaves the next toy's colour alone", main.hands.colors.state == colors)
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
+	main._on_session_hidden()
+	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
 	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
 	U.check("the next step keeps the change", (await _state("step")).settings.foveation == 1)
+	main._on_session_visible()      # put on under control
+	U.check("control keeps its own pace", Engine.max_fps > 0)
 	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
+	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _gone()
 	await _live_throw()
 	await _pull_episode()

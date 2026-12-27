@@ -38,7 +38,10 @@ func begin(method: String, params := {}) -> void:
 ## {} if nothing comes.
 func reply(method: String) -> Dictionary:
 	var bytes := PackedByteArray()
-	for i in 300:
+	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
+	# worker encodes the pictures. The server itself gives up on them after 10 s.
+	var until := Time.get_ticks_msec() + 15000
+	while Time.get_ticks_msec() < until:
 		await tree.process_frame
 		socket.poll()
 		var n := socket.get_available_bytes()

@@ -11,7 +11,7 @@ extends Node
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
 ## project.godot keeps application/run/flush_stdout_on_print on: an export otherwise buffers
-## print(), and an abort at exit loses the log's end.
+## print(), and an abort at exit loses the log's end (Journal).
 
 signal changed                  # the lines (status, notes) or the verdict changed
 
@@ -79,6 +79,7 @@ var note := ""                  # what came of the last choice
 var note_failed := false
 var note_left := 0
 var late_lines := 0             # late frames logged this second (LATE_LINES: none more)
+var gap := 0                    # refreshes missed before this step, to log once it is submitted
 var devfreq := DEVFREQ
 var gpu_clock := ""             # the GPU's devfreq directory, if the kernel shows one
 var clock_mhz := 0              # read once a second: a kernel file each frame is not free
@@ -138,7 +139,7 @@ func find_app_setting() -> void:
 		steam_key = "steam.app." + app_id
 		stored = _stored_rate()
 		stored_at_start = stored
-	print("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
+	Journal.line("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
 			% [app_id, FileAccess.file_exists(vrcmd), steam_key, SETTING, stored])
 
 
@@ -157,8 +158,6 @@ func _process(delta: float) -> void:
 	if api and api.is_running():
 		stamp = api.get_predicted_display_time()
 		period = api.get_next_frame_time() - stamp
-	# Read before retiring the oldest draw.
-	measured = _read_parts()
 	if meter.last_time and (stamp < meter.last_time or stamp - meter.last_time >= RateMeter.PAUSE_NS or period <= 0):
 		trace.flush()
 	var span := meter.add(stamp, period, reported)
@@ -171,13 +170,31 @@ func _process(delta: float) -> void:
 	if span > 1 and late_lines < LATE_LINES and not bench.running:
 		late_lines += 1
 		trace.highlight()
-		var look: Vector2 = main.look_angles()
-		print("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
-				% [trace.current.sim, span - 1, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+		gap = span - 1
 	if xr:
 		bench.frame_timing(stamp, period, reported, prev)
 	t += delta
 	now.drawn += 1
+	if requested > 0.0:
+		if absf(meter.rate() - requested) < 0.5:
+			_answer_request()
+		elif not writing:
+			request_age += delta
+			if request_age >= REQUEST_WAIT:
+				_answer_request()
+
+
+## The bookkeeping and the log's text wait until the frame is submitted (Main._drawn). A second's
+## line alone takes the Frame over a millisecond.
+func submitted() -> void:
+	if not is_processing():
+		return
+	if gap > 0 and trace.current:
+		var look: Vector2 = main.look_angles()
+		Journal.line("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
+				% [trace.current.sim, gap, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+	gap = 0
+	measured = _read_parts()
 	if measured:
 		now.parts_n += 1
 		for i in measured.parts.size():
@@ -190,13 +207,6 @@ func _process(delta: float) -> void:
 			now.zone_n += 1
 			for k: String in measured.zone:
 				now.zone[k] = now.zone.get(k, 0.0) + measured.zone[k]
-	if requested > 0.0:
-		if absf(meter.rate() - requested) < 0.5:
-			_answer_request()
-		elif not writing:
-			request_age += delta
-			if request_age >= REQUEST_WAIT:
-				_answer_request()
 	if t >= 1.0:
 		_second()
 		t = 0.0
@@ -215,7 +225,7 @@ func choose(r: float) -> void:
 		if not writing:
 			_write()
 	else:
-		print("refresh: asking for %.1f Hz (measured %.1f, runtime says %.1f, offers %s)"
+		Journal.line("refresh: asking for %.1f Hz (measured %.1f, runtime says %.1f, offers %s)"
 				% [r, rate, xr.display_refresh_rate, xr.get_available_display_refresh_rates()])
 		xr.display_refresh_rate = r
 	changed.emit()
@@ -225,7 +235,7 @@ func _write() -> void:
 	# Steam preloads its overlay into everything it starts; vrcmd needs none of it, and the
 	# loader would only fill the log with complaints
 	OS.unset_environment("LD_PRELOAD")
-	print("refresh: setting %s.%s to %.0f" % [steam_key, SETTING, desired])
+	Journal.line("refresh: setting %s.%s to %.0f" % [steam_key, SETTING, desired])
 	_write_job = RateWrite.new()
 	_write_job.hz = desired
 	_write_job.task = WorkerThreadPool.add_task(_write_job.run.bind(vrcmd, steam_key + "." + SETTING))
@@ -239,7 +249,7 @@ func _stored_rate() -> float:
 		return 0.0
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(vrsettings))
 	if data is Dictionary and data.get(steam_key) is Dictionary:
-		print("refresh: SteamVR settings for this app: ", data[steam_key])
+		Journal.line("refresh: SteamVR settings for this app: ", data[steam_key])
 		return float(data[steam_key].get(SETTING, 0.0))
 	return 0.0
 
@@ -270,7 +280,7 @@ func _finish_write() -> void:
 	WorkerThreadPool.wait_for_task_completion(job.task)
 	_write_job = null
 	var text_out := "".join(job.output).strip_edges().replace("\n", " | ")
-	print("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
+	Journal.line("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
 	if job.code == 0:
 		stored = job.hz
 	if absf(desired - job.hz) > 0.5:
@@ -289,7 +299,7 @@ func _answer_request() -> void:
 		_set_note(NOTE_FOLLOWED % now, false)
 	elif steam_key == "":
 		_set_note(NOTE_STAYED % now, true)
-	print("refresh: asked for %.1f Hz, the display runs at %.1f Hz (was %.1f), runtime says %.1f"
+	Journal.line("refresh: asked for %.1f Hz, the display runs at %.1f Hz (was %.1f), runtime says %.1f"
 			% [requested, now, request_from, xr.display_refresh_rate])
 	requested = 0.0
 	changed.emit()
@@ -302,7 +312,7 @@ func _set_note(s: String, failed: bool) -> void:
 
 
 func _on_runtime_rate(r: float) -> void:
-	print("refresh: runtime event, rate %.1f Hz" % r)
+	Journal.line("refresh: runtime event, rate %.1f Hz" % r)
 
 
 ## Up to the last JUDGE_SECONDS seconds: true if at most MISSED_OK of the refreshes went without
@@ -328,18 +338,18 @@ func verdict() -> Variant:
 ## The GPU's clock-scaling device: its name has "gpu" in it (on msm: <address>.gpu).
 func _find_gpu_clock() -> void:
 	if not DirAccess.dir_exists_absolute(devfreq):
-		print("refresh: no %s, no GPU clock" % devfreq)
+		Journal.line("refresh: no %s, no GPU clock" % devfreq)
 		return
 	var names := DirAccess.get_directories_at(devfreq) + DirAccess.get_files_at(devfreq)
 	for n in names:
 		var dir := devfreq + "/" + n
 		if n.to_lower().contains("gpu") and FileAccess.file_exists(dir + "/cur_freq"):
 			gpu_clock = dir
-			print("refresh: GPU clock %s: governor %s, %s..%s Hz, steps %s"
+			Journal.line("refresh: GPU clock %s: governor %s, %s..%s Hz, steps %s"
 					% [dir, read_line(dir + "/governor"), read_line(dir + "/min_freq"),
 					read_line(dir + "/max_freq"), read_line(dir + "/available_frequencies")])
 			return
-	print("refresh: no GPU among %s: %s" % [devfreq, names])
+	Journal.line("refresh: no GPU among %s: %s" % [devfreq, names])
 
 
 ## The GPU's clock now, MHz; 0 where the kernel does not show it.
@@ -364,7 +374,7 @@ func _second() -> void:
 	var r := meter.rate()
 	if absf(r - rate) > 0.5:
 		if rate > 0.0:
-			print("refresh: the display went from %.1f to %.1f Hz" % [rate, r])
+			Journal.line("refresh: the display went from %.1f to %.1f Hz" % [rate, r])
 		rate = r
 		seconds.clear()
 	else:
@@ -558,7 +568,7 @@ func _log() -> void:
 	var f: Vector4 = main.renderer.frustum(0)
 	var n := compilations()
 	var cost := "%.2f ms avg %.2f max" % [s.gpu / s.parts_n, s.gpu_max] if s.parts_n else "unknown"
-	print("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s by OpenXR predictions, gpu %s of %.2f ms (%d results received), gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
+	Journal.line("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s by OpenXR predictions, gpu %s of %.2f ms (%d results received), gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
 			% [rate, meter.paced_rate(), s.shown, s.refreshes, s.refreshes - s.shown, cost,
 			1000.0 / rate if rate > 0.0 else 0.0, s.parts_n, clock_mhz, reported,
 			xr.get_available_display_refresh_rates(), stored, int(eye.x), int(eye.y), int(main.menu.runtime_eye.x), int(main.menu.runtime_eye.y),

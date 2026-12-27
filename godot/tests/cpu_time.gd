@@ -6,7 +6,8 @@ extends SceneTree
 ## and both controllers moving, the right hand holding a new ball, the left empty and open, pointing
 ## to and fro across the throat (it aims: hands.gd's pull), the demo's toys at rest around.
 ## It prints the median, the 90th percentile and the largest of SECONDS of frames, and the median of
-## each part of main._process (Main.PARTS), standing at the start (a flat universe) and flying with
+## each part of main._process (Main.PARTS) and of the toys' physics after the frame is submitted
+## (Main._drawn), standing at the start (a flat universe) and flying with
 ## the head on the axis through the throat's centre (places), each after about WARM frames there. A
 ## measurement, not a test (tools/test.sh does not run it): the times are this machine's.
 ##   godot --path . --fixed-fps 120 --resolution 320x180 -s res://tests/cpu_time.gd    (under xvfb-run)
@@ -25,7 +26,7 @@ var right: XRControllerTracker
 var frame := 0
 var stamps := {"t0": 0, "t1": 0}
 var times: Array[float] = []
-var parts: Array = []           # per frame, Main.parts_ms
+var parts: Array = []           # per frame, Main.parts_ms and the physics after the frame before
 # [label, l to put the head at on the axis (Main.place_on_axis)]; the first is where main puts the
 # viewer at the start; the others fly: hovering at the curved zone's edge, and in the throat with
 # gravity on, where it falls freely round the throat (viewer.gd), turning upright
@@ -74,19 +75,21 @@ func _process(_delta: float) -> bool:
 	right.set_input(&"by_button", frame >= 12 and frame < 14)
 	if frame - place_frame > WARM and stamps.t1 > stamps.t0:
 		times.append((stamps.t1 - stamps.t0) / 1000.0)
-		parts.append(main.parts_ms.duplicate())
+		var before := main.rate.trace.previous()
+		parts.append(main.parts_ms + PackedFloat32Array([before.ahead_ms if before else 0.0]))
 	if times.size() >= SECONDS * RATE:
 		times.sort()
 		var k := times.size()
 		U.check("%s, a ball in the right hand" % places[place][0], main.hands.list[1].held != null,
 				"scripts median %.2f ms, 90%% %.2f ms, largest %.2f ms" % [times[k / 2], times[k * 9 / 10], times[k - 1]])
 		var each := []
-		for i in Main.PARTS.size():
+		var names := Main.PARTS + ["physics after the frame"]
+		for i in names.size():
 			var v: Array[float] = []
 			for p: PackedFloat32Array in parts:
 				v.append(p[i])
 			v.sort()
-			each.append("%s %.3f" % [Main.PARTS[i], v[v.size() / 2]])
+			each.append("%s %.3f" % [names[i], v[v.size() / 2]])
 		print("    main's parts, median ms: " + ", ".join(each))
 		parts.clear()
 		place += 1

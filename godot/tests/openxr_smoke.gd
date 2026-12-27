@@ -73,6 +73,8 @@ func _process(_delta: float) -> bool:
 		mismatched.append([frames - 1, Vector2i(main.xr.get_render_target_size()), main.xr_view.size])
 	var p: Menu = main.menu
 	var r: FrameRate = main.rate
+	if frames == 1:
+		U.check("before the headset shows anything the frames are held back", Engine.max_fps == Main.HIDDEN_FPS)
 	if frames == 2:
 		var home := OS.get_environment("HOME")
 		_fake_steamvr()
@@ -122,6 +124,8 @@ func _process(_delta: float) -> bool:
 		print("measured %.3f Hz, seconds %s" % [r.rate, r.seconds])
 		print("menu: ", p.text.replace("\n", " | "))
 		U.check("in XR", main.in_xr and oxr != null)
+		U.check("only the runtime paces the frames it shows", oxr.get_session_state() < OpenXRInterface.SESSION_STATE_VISIBLE
+				or Engine.max_fps == 0, "at most %d a second" % Engine.max_fps)
 		if oxr:
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
