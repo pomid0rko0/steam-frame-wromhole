@@ -7,10 +7,12 @@
 #                                            a commit or branch for CI (--check for one eye)
 #   tools/frame.sh put --pc-linux [--check] <build>   the same for the PC build that streams to
 #                                            the headset: into ~/wormhole-vr on this PC
-#   tools/frame.sh run [--bench [--angles|--copies]] [[--check] <build>]   install and start it;
+#   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
-#                                            BenchAngles (--angles=3,0 selects forward steps,
-#                                            --angles=crowd a group) and --copies counts instead
+#                                            BenchAngles (--angles=3,0 selects forward steps to
+#                                            repeat, --angles=crowd a group) and --copies counts instead of timing it;
+#                                            --tour and --play (=3: laps) skip the comparison and
+#                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
@@ -272,7 +274,7 @@ EOF
 			running && { echo "the speed check did not end within an hour"; stop; }
 			give_back || true
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
-			if [ -n "${3:-}" ] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
+			if [[ ${3:-} = --angles* || ${3:-} = --copies ]] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
 				echo "the build did not complete the angle comparison" >&2
 				exit 1
 			fi
@@ -287,7 +289,12 @@ EOF
 			give_back || { echo "SteamVR's settings are not back yet: tools/frame.sh stop again" >&2; exit 1; }
 			;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
-		cat) cat "$LOGS/godot.log" ;;
+		cat)
+			cat "$LOGS/godot.log"
+			# a speed check's line per frame, in the file this very log names (journal.gd)
+			frames=$(sed -n 's/^every frame: \(frames_[0-9]*\.log\)$/\1/p' "$LOGS/godot.log" | tail -1)
+			[ -z "$frames" ] || cat "$LOGS/$frames"
+			;;
 	esac
 	exit 0
 fi
@@ -366,6 +373,12 @@ case ${1:-} in
 			shift
 			case ${1:-} in
 				--angles|--copies) bench+=("$1"); shift ;;
+				--tour|--play) bench+=("$1=1"); shift ;;
+				--tour=*|--play=*)
+					[[ $1 =~ =[1-9][0-9]*$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }
+					bench+=("$1")
+					shift
+					;;
 				--angles=*)
 					[[ $1 =~ ^--angles=[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "expected --angles=3,0 or --angles=crowd" >&2; exit 2; }
 					bench+=("$1")

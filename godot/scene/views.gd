@@ -12,15 +12,15 @@ const LISTEN_MS := 250    # the longest a wearer waits for the picture, plus a f
 var xr: XRInterface
 var foveation: Foveation
 var _frame: Frame
+var _size: Vector2i
 var _near: float
 var _far: float
 var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
-var _max_fps: int
 var _listening := false
 var _listened := 0
-var _prints: bool
+var _hushed := false
 
 
 func _get_name() -> StringName:
@@ -41,14 +41,11 @@ func take(live: Frame) -> void:
 	XRServer.remove_interface(xr)
 	foveation.xr = self
 	# OpenXR no longer paces the main loop, including while waiting for a client.
-	_max_fps = Engine.max_fps
-	if not _max_fps:
-		Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
+	Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
 
 
 func release() -> void:
 	rest()
-	Engine.max_fps = _max_fps
 	XRServer.remove_interface(self)
 	XRServer.add_interface(xr)
 	XRServer.add_interface(self)
@@ -66,7 +63,6 @@ func listen() -> void:
 		return
 	_listened = now
 	_listening = true
-	_prints = Engine.print_to_stdout
 	XRServer.add_interface(xr)
 
 
@@ -74,7 +70,9 @@ func listen() -> void:
 func rest() -> void:
 	if _listening:
 		_listening = false
-		Engine.print_to_stdout = _prints
+		if _hushed:
+			_hushed = false
+			Journal.hush(false)
 		XRServer.remove_interface(xr)
 
 
@@ -124,8 +122,9 @@ func _pre_draw_viewport(_target: RID) -> bool:
 	return _frame != null
 
 
-func prepare(frame: Frame, z_near: float, z_far: float) -> void:
+func prepare(frame: Frame, size: Vector2i, z_near: float, z_far: float) -> void:
 	_frame = frame
+	_size = size
 	_near = z_near
 	_far = z_far
 
@@ -134,8 +133,7 @@ func _pre_render() -> void:
 	var source := XRServer.primary_interface
 	if not _frame or not source:
 		return
-	var size: Array = _frame.settings.eye_size
-	var aspect := Vector2(size[0], size[1]).aspect()
+	var aspect := Vector2(_size).aspect()
 	for i in 2:
 		_frame.eyes.append(source.get_transform_for_view(i, XRServer.get_world_origin()))
 		_frame.projections.append(source.get_projection_for_view(i, aspect, _near, _far))
@@ -149,4 +147,5 @@ func _end_frame() -> void:
 	# The headset ends its frame next, without a picture on purpose. Godot
 	# would print that as a mistake four times a second.
 	if _listening:
-		Engine.print_to_stdout = false
+		_hushed = true
+		Journal.hush(true)

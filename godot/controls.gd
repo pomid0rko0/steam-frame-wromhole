@@ -72,6 +72,13 @@ var fall := false
 var smooth_turn := false
 
 
+## The devices' sample now (Main.controls_from).
+static func devices(main: Main) -> Controls:
+	var c := Controls.new()
+	c.read(main)
+	return c
+
+
 func read(main: Main) -> void:
 	if main.in_xr:
 		left.read(main.grips[0], main.left_hand)
