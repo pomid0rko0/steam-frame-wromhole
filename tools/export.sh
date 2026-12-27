@@ -11,13 +11,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ "${1:-}" = --godot ]; then
 	shift
 	. "$ROOT/tools/env.sh"
-	[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
 	# The flake's export templates are in the store. Godot looks in its user data.
-	if [ -n "${GODOT_TEMPLATES:-}" ]; then
-		export XDG_DATA_HOME=$1/data
-		mkdir -p "$XDG_DATA_HOME/godot"
-		ln -s "$GODOT_TEMPLATES" "$XDG_DATA_HOME/godot/export_templates"
-	fi
+	export XDG_DATA_HOME=$1/data
+	mkdir -p "$XDG_DATA_HOME/godot"
+	ln -s "$GODOT_TEMPLATES" "$XDG_DATA_HOME/godot/export_templates"
 	exec python3 "$ROOT/tools/export_inputs.py" "$GODOT" "$@"
 fi
 CHECK=""
@@ -50,11 +47,11 @@ LABEL=${1:-$(git -C "$ROOT" symbolic-ref --short -q HEAD || true)}
 case $ROOT in "$REPO"/.wt/*) [ -n "$LABEL" ] || LABEL=${ROOT#"$REPO"/.wt/} ;; esac
 [ -n "$LABEL" ] || LABEL=$short
 LABEL=$(tr '/' '-' <<<"$LABEL")
-"$ROOT/tools/box.sh" "$ROOT/tools/export.sh" --godot "$work" "$PRESET" "$FILE" "$short" "$rev" \
+"$ROOT/tools/export.sh" --godot "$work" "$PRESET" "$FILE" "$short" "$rev" \
 	"$TARGET" "${CHECK:+_check}" "$LABEL" "$MODE" "$REPO/.wt/verified" &
 task=$!
 # Bash defers signal traps while waiting on a foreground process. Forward them
-# explicitly so cancelling the command also stops verification in box.sh.
+# explicitly so cancelling the command also stops the verification.
 cancel() {
 	kill -TERM "$task" 2>/dev/null || true
 	wait "$task" || true

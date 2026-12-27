@@ -57,7 +57,7 @@ When reorganizing instructions, link each affected rule to its new location in t
 description. For any change in meaning or removal, state what the owner approved.
 
 Only squash PRs into `main`, with the branch up to date and «Все проверки» green. The owner
-merges changes to `godot/` outside `godot/tests/`, `tools/setup.sh` or `tools/export.sh`,
+merges changes to `godot/` outside `godot/tests/`, `flake.nix` or `tools/export.sh`,
 unless they explicitly ask you to merge in chat. Merge other eligible PRs yourself unless the
 owner asks to keep the change on its branch. The owner triggers releases in Actions.
 

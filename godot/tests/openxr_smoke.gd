@@ -360,7 +360,7 @@ func _check_restored() -> void:
 	U.finish(self)
 
 
-## Monado and software Vulkan share one CPU in the Frame container. Even a healthy
+## Monado and software Vulkan share the cores of one machine. Even a healthy
 ## run can miss a refresh every second. Check what the menu says about the live
 ## window, then drive it from red to green with known counts at the same rate.
 func _check_indicators() -> void:
@@ -558,7 +558,7 @@ func _eye() -> Vector2i:
 
 ## Each eye's picture at share s of the runtime's own size, worked out here as the menu should make
 ## it (Menu._multiplier): s of its width rounded, the height in proportion, Godot truncating both.
-## Monado's simulated eye is square in some versions (Ubuntu's, CI's), not in others (nixpkgs').
+## The runtime's eye need not be square: Monado's simulated one is in some of its versions.
 func _at(p: Menu, s: float) -> Vector2i:
 	var w := roundf(p.runtime_eye.x * s)
 	return Vector2i(int(w), int(p.runtime_eye.y * (w + 0.25) / p.runtime_eye.x))
