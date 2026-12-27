@@ -54,6 +54,7 @@ var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR 
 var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
+var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
@@ -483,8 +484,8 @@ func set_fall(on: bool, say := false) -> void:
 
 ## The throat's shape, in metres: its radius, the length of its cylinder, the radius of its fillets, and
 ## the height of its centre over the floor. The floor and all outside the curved zone stay in place
-## (WormholeSpace.moved). A pull planned in the old geometry can miss. CheckScene stores embedded
-## points in R^4, so even objects fixed in chart coordinates need new positions.
+## (WormholeSpace.moved), and the hands stay with the head (Hands.space_changed). CheckScene stores
+## embedded points in R^4, so even objects fixed in chart coordinates need new positions.
 func set_shape(radius: float, cylinder: float, fillet: float, lift: float) -> void:
 	var old := space.shape()
 	space.set_sizes(radius, cylinder, fillet, lift)
@@ -504,8 +505,7 @@ func set_lift(lift: float) -> void:
 
 
 func _space_changed() -> void:
-	hands.drop_pulls()
-	hands.forget_motion()
+	hands.space_changed(viewer.head(hands.seen.origin.y))
 	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
@@ -554,6 +554,7 @@ func _on_recentered() -> void:
 
 
 func _on_session_visible() -> void:
+	focused = false
 	print("XR session visible (no input focus: dashboard open?)")
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
@@ -571,6 +572,7 @@ func _log_vis_mask() -> void:
 
 
 func _on_session_focussed() -> void:
+	focused = true
 	print("XR session focused: controller input active")
 
 

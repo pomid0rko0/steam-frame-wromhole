@@ -197,6 +197,7 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.world._acc = acc
 	m.hands.clock = clock
 	m.hands.frames = updates
+	m.hands.seen = head
 	m.hands.colors.state = colors
 	m.gaze_dir = gaze
 	m.gaze_lost = lost

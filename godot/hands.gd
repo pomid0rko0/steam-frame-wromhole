@@ -72,6 +72,7 @@ var clock := 0.0                # s: the recent places' times
 var frames := 0                 # update's: the hands aim by turns (_pull)
 var colors := RandomNumberGenerator.new()  # the next toy's colour belongs to this scene
 var beam := false               # the pointing geodesics drawn (_beam; the menu's «луч прицела»)
+var seen := Transform3D.IDENTITY  # the head in the room at the last update
 
 
 ## One hand.
@@ -165,6 +166,7 @@ func add(tracker: StringName) -> void:
 func update(delta: float, hp: Array, head: Transform3D, controls: Controls, active: bool, new_ball: bool, new_cube: bool) -> void:
 	clock += delta
 	frames += 1
+	seen = head
 	for i in list.size():
 		var h := list[i]
 		if h.input == null:
@@ -187,20 +189,9 @@ func update(delta: float, hp: Array, head: Transform3D, controls: Controls, acti
 			h.moves.clear()
 		h.tracked = tracked
 		if tracked:
-			var xf := c.grip
-			var off := xf.origin - head.origin
-			var at := hp
-			if off.length() > 1e-6:
-				var dir := WormholeSpace.combine(hp[2], off)
-				at = space.geodesic(hp[0], hp[1], dir / dir.length(), dir.length(), hp[2])
-			var b := xf.basis.orthonormalized()
-			h.ball.l = at[0]
-			h.ball.n = at[1]
-			h.room = at[2]
-			h.F = [WormholeSpace.combine(at[2], b.x), WormholeSpace.combine(at[2], b.y),
-					WormholeSpace.combine(at[2], b.z)]
-			_remember(h.hist, [clock, at[0], at[1]])
-			_remember(h.moves, [clock, xf.origin, b])
+			_put(h, hp)
+			_remember(h.hist, [clock, h.ball.l, h.ball.n])
+			_remember(h.moves, [clock, c.grip.origin, c.grip.basis.orthonormalized()])
 			h.ball.U = _velocity(h.hist)[0]
 			h.on = true
 		# the held toy where the hand is now, also in the frame it lets go
@@ -232,6 +223,20 @@ func update(delta: float, hp: Array, head: Transform3D, controls: Controls, acti
 		if ready and not h.ready and h.held == null:
 			h.input.pulse(0.15, 0.02)    # a tick: within reach
 		h.ready = ready
+
+
+## Hand h where its grip pose is, the head (seen) at hp: its place in the space and the room's axes there.
+func _put(h: Hand, hp: Array) -> void:
+	var off := h.input.grip.origin - seen.origin
+	var at := hp
+	if off.length() > 1e-6:
+		var dir := WormholeSpace.combine(hp[2], off)
+		at = space.geodesic(hp[0], hp[1], dir / dir.length(), dir.length(), hp[2])
+	var b := h.input.grip.basis.orthonormalized()
+	h.ball.l = at[0]
+	h.ball.n = at[1]
+	h.room = at[2]
+	h.F = [WormholeSpace.combine(at[2], b.x), WormholeSpace.combine(at[2], b.y), WormholeSpace.combine(at[2], b.z)]
 
 
 ## The hands as kinematic balls for the physics: they push the toys.
@@ -275,19 +280,44 @@ func empty() -> void:
 		h.pull = null
 
 
-## The space changed under them (the throat's shape, main.set_shape): a toy being pulled stays
-## where it is, its flight worked out in the space before.
-func drop_pulls() -> void:
+## The space changed (the throat's shape, main.set_shape): every frame while the menu's stick is held,
+## or at once. hp: the head's place now for its pose at the last update (seen). Nothing is let go: a hand
+## holds, throws, locks on and flicks on meanwhile. Each goes where the same pose puts it now, and
+## its recent places and its toy's go along, so that a still hand gets no velocity from the change.
+## A toy in flight flies on, and is caught if it still comes. One that waits for its throw keeps
+## waiting: the flights tried for it were in the space before, so _fly plans it anew.
+func space_changed(hp: Array) -> void:
 	for h in list:
-		h.aimed = null
-		h.locked = false
-		h.pull = null
+		if h.input == null:
+			continue                       # manually placed for drawing only
+		_put(h, hp)
+		h.hist = _moved(h.hist, h.ball.l, h.ball.n)
+		if h.held:
+			var at := _hold_point(h)
+			h.thist = _moved(h.thist, at[0], at[1])
 		h.ray = []
+		if h.pull and not h.pull.flying:
+			h.pull.cands.clear()
 
 
-## Call whenever a pose jumps (placement, snap turn, landing, recentering or a change
-## of throat length). A velocity estimate across the jump would turn a stationary release
-## into a throw. The pull gesture also needs a continuous history in room coordinates.
+## Recent places (hist or thist) moved together, their newest to (l, n): new samples, as a frame of
+## the history (scene/frame.gd) keeps the old ones.
+static func _moved(places: Array, l: float, n: Vector3) -> Array:
+	if places.is_empty():
+		return places
+	var newest: Array = places[-1]
+	var dl: float = l - newest[1]
+	var R := Basis(Quaternion(newest[2], n))
+	var turn := func(A: Vector4) -> Vector4:
+		var u := R * Vector3(A.y, A.z, A.w)
+		return Vector4(A.x, u.x, u.y, u.z)
+	return places.map(func(at: Array) -> Array:
+		return [at[0], at[1] + dl, R * at[2]] + ([at[3].map(turn)] if at.size() > 3 else []))
+
+
+## Call whenever a pose jumps (placement, snap turn, landing or recentering). A velocity
+## estimate across the jump would turn a stationary release into a throw. The pull gesture
+## also needs a continuous history in room coordinates.
 func forget_motion() -> void:
 	for h in list:
 		h.hist.clear()
@@ -698,15 +728,28 @@ func _flicked(h: Hand) -> bool:
 	return turn > FLICK_TURN or maxf(-v.dot(h.aim_room), v.y) > FLICK_SPEED
 
 
-## Aim for the hand's position at the flick. Gravity and drag can bend the return
-## path far from the pointing ray, so try both the reverse tangent and the chord
-## in R^4 when they differ. A flatter throw in the same world can stay under the
-## mouth without entering the curved zone. Hold the toy still during the search.
+## Hand i flicks: the toy it is locked on is to come to it. Hold the toy still during the search.
 func _launch(i: int) -> void:
 	var h := list[i]
 	var toy := h.aimed
 	h.locked = false
 	h.aimed = null
+	h.pull = _plan(h, toy)
+	toy.held = h.ball.held            # kinematic: it waits where it is
+	toy.ghost = &""
+	toy.U = Vector4.ZERO
+	if toy is BallWorld.Cube:
+		(toy as BallWorld.Cube).w = Vector3.ZERO
+	h.input.pulse(0.8, 0.05)
+	print("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
+			_where(toy.l, toy.n), h.pull.cands.size()])
+
+
+## The first tries of toy's throw to where hand h is now. Gravity and drag can bend the return
+## path far from the pointing ray, so try both the reverse tangent and the chord
+## in R^4 when they differ. A flatter throw in the same world can stay under the
+## mouth without entering the curved zone.
+func _plan(h: Hand, toy: BallWorld.Body) -> Pull:
 	var p := Pull.new()
 	p.toy = toy
 	p.target = space.embed(h.ball.l, h.ball.n)
@@ -745,15 +788,7 @@ func _launch(i: int) -> void:
 	p.len = h.aim_s
 	p.U = p.cands[0][0]
 	p.T = p.cands[0][1]
-	toy.held = h.ball.held            # kinematic: it waits where it is
-	toy.ghost = &""
-	toy.U = Vector4.ZERO
-	if toy is BallWorld.Cube:
-		(toy as BallWorld.Cube).w = Vector3.ZERO
-	h.pull = p
-	h.input.pulse(0.8, 0.05)
-	print("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
-			_where(toy.l, toy.n), p.cands.size()])
+	return p
 
 
 ## A first try of pull p's throw: along dir (a unit tangent vector at the toy) at the speed that
@@ -788,6 +823,12 @@ func _fly(i: int, delta: float) -> void:
 		return
 	if not p.flying:
 		var t0 := Time.get_ticks_usec()
+		if p.cands.is_empty():
+			# The space changed (space_changed). The flights before count on: while it changes every
+			# frame no search may come to its end, and PULL_FLIGHTS is what lets the toy fly at all.
+			h.pull = _plan(h, toy)
+			h.pull.tries = p.tries
+			p = h.pull
 		var limit := h.input.flights
 		var start := p.tries
 		var done := _solve(p)
@@ -806,7 +847,9 @@ func _fly(i: int, delta: float) -> void:
 					_where_at(p.target), p.miss])
 		return
 	p.t += delta
-	if h.on and h.closed and _nearest(h) == toy:
+	# A hand that meanwhile took another toy keeps it: this one bounces off what it holds, as
+	# anything thrown at a full hand does. Emptied and closed again in time, the hand still catches it.
+	if h.on and h.closed and h.held == null and _nearest(h) == toy:
 		_take(i, toy)
 	elif p.t > p.T + PULL_LATE:
 		h.pull = null

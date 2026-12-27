@@ -65,6 +65,26 @@ static func worst(a: float, b: float) -> float:
 	return a if is_nan(a) or a >= b else b
 
 
+static func length_row(main: Node) -> Menu.Row:
+	for row: Menu.Row in main.menu.rows:
+		if row.key == "length":
+			return row
+	return null
+
+
+## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
+## Set past the menu, a later slide of the row could start from another length than the test thinks.
+static func set_length(main: Node, m: float) -> void:
+	var row := length_row(main)
+	row.act()
+	var by := log((m + Menu.LENGTH_PAD) / (Main.LENGTH + Menu.LENGTH_PAD)) / Menu.SIZE_RATE
+	if by != 0.0:
+		row.slide(int(signf(by)), absf(by) + 1e-9)    # a hair on: at 0 and SIZE_MAX it stops exactly there
+	var now: float = 2.0 * main.space.Lc
+	if absf(now - m) > 1e-4:
+		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
+
+
 ## The last line and the exit status. A simulated headset and controller trackers are taken down
 ## first: left up at exit, they abort Godot, and the exit status would say nothing.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
