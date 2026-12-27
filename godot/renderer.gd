@@ -80,6 +80,7 @@ var foveation := Foveation.new()   # the floor, the sky, the lens and the bodies
 var field_lines := FieldLines.new()   # the gravity view's lines in the views (there too)
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
+var head := Vector4.ZERO         # the last frame's place of the head (R^4)
 var zone_count := Vector2i.ZERO  # of them in the curved zone (or reaching into it): balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
@@ -310,6 +311,7 @@ func _space_params(m: ShaderMaterial) -> void:
 ## Each frame: the head in the curved space (l, n), its frame [right, up, back] there (the play
 ## space's axes) and its place in the room; the shaders put each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
+	head = space.embed(l, n)
 	var f := PackedVector4Array(hf)
 	for m in materials():
 		var k := beam_mats.find(m)
@@ -373,18 +375,13 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zone_rows := PackedVector4Array()       # dense: cubes start at this frame's zone ball count
-	zone_rows.resize(4 * BODY_SLOTS)
+	var in_zone := []                           # [how far from the head, the body's rows]
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
 		if not out_of_zone(C, col[i].w):
 			var e := _tangent_pair(C)
-			var k: int = 4 * inz.x
-			zone_rows[k] = C
-			zone_rows[k + 1] = e[0]
-			zone_rows[k + 2] = e[1]
-			zone_rows[k + 3] = Vector4(col[i].w, c.r, c.g, c.b)
+			in_zone.append([C.distance_squared_to(head), PackedVector4Array([C, e[0], e[1], Vector4(col[i].w, c.r, c.g, c.b)])])
 			inz.x += 1
 		else:
 			# The x and y axes already span a tangent pair on either flat sheet.
@@ -403,11 +400,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
 		if not out_of_zone(C, half * sqrt(3.0)):
-			var k: int = 4 * (inz.x + inz.y)
-			zone_rows[k] = C
-			zone_rows[k + 1] = E1
-			zone_rows[k + 2] = E2
-			zone_rows[k + 3] = Vector4(half, c.r, c.g, c.b)
+			in_zone.append([C.distance_squared_to(head), PackedVector4Array([C, E1, E2, Vector4(-half, c.r, c.g, c.b)])])
 			inz.y += 1
 		else:
 			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
@@ -420,6 +413,12 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
+	# the nearest first: a ray that meets one need not look behind it (zone_rays.gdshaderinc, zone_meet)
+	in_zone.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var zone_rows := PackedVector4Array()
+	for z: Array in in_zone:
+		zone_rows.append_array(z[1])
+	zone_rows.resize(4 * BODY_SLOTS)
 	foveation.set_zone(zone_rows, inz)
 	zone_count = inz
 	_upload_lens(lens_a, lens_b)

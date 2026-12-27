@@ -13,7 +13,7 @@
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
 // The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
 // (the sky's FOV_SKY), for ZONE_BODIES and the depth test against the meshes. A tile of 8 x 8 texels with
-// a ray that may meet the floor in the curved zone (geo_floor_plane) or whose way out the rows don't
+// a ray that may meet the floor in the curved zone (geo_floor_plane, and the eye's spans by ZONE_FLOOR) or whose way out the rows don't
 // hold (geo_xt_good) is left to a second pass, FLOOR_IN_ZONE, dispatched by the tiles' count: with
 // that search and those integrals in one program with the rest every texel would pay for their
 // registers (lens.gdshaderinc). Most of those tiles show the floor and nothing else, smooth within the tile. So
@@ -69,7 +69,10 @@ layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
 #endif
-// the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel)
+// the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel); then a row an eye of
+// the rays clear of the floor in the zone: FLOOR_BINS spans of 0..pi of their angle off the eye's outward radial
+// direction, and between which two numbers their plane's direction's z has to be (zone_span_floor)
+#define FLOOR_BINS 512
 layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 // A list for a later pass: its dispatch, LIST_ROW groups a row (one direction takes 65535 at most on the headset, and
@@ -98,11 +101,13 @@ layout(set = 0, binding = 7, std430) buffer CutTiles {
 layout(set = 0, binding = 12, std430) buffer FloorFills {
 	uvec4 floors[];
 };
-// the bodies in the zone (Renderer.set_objects), per slot: C, E1, E2, (size, colour); the balls first
+// the bodies in the zone (Renderer.set_objects), per slot: C, E1, E2, (size, a cube's below 0; colour); the nearest first
 layout(set = 0, binding = 8, std140) uniform ZoneBodies {
 	vec4 body[4 * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
+bool zone_cube(int i) { return zb.body[4 * i + 3].x < 0.0; }
+float zone_size(int i) { return abs(zb.body[4 * i + 3].x); }
 // their other axes E3 and N, and the tiles that may show them, as CutTiles', each with its bodies (zone_tile)
 layout(set = 0, binding = 9, std430) buffer ZoneTiles {
 	vec4 axes[2 * BODY_SLOTS];
@@ -236,17 +241,28 @@ void main() {
 	vec3 eye = EYE(4, v).xyz;
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(abs(EYE(0, v).x), eye, (row & 1) == 0, EYE(5, v).xy, k));
 }
+#elif defined(ZONE_FLOOR)
+// An invocation for each of the FLOOR_BINS spans of 0..pi of eye z's
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	int k = int(gl_GlobalInvocationID.x);
+	uint v = gl_GlobalInvocationID.z;
+	vec4 e = EYE(0, v);
+	float wide = GEO_PI / float(FLOOR_BINS);
+	imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_floor(e.x, EYE(4, v).xyz, e.yzw, float(k) * wide, float(k + 1) * wide), 0.0, 0.0));
+}
 #elif defined(ZONE_SPANS_)
 // A workgroup for ZONE_BINS / 8 bins of body y's and eye z's, and what they make of the wider ones
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared ZoneSpan s_u[64];
 void main() {
-	uint k = gl_LocalInvocationIndex, i = gl_WorkGroupID.y, v = gl_WorkGroupID.z;
-	if (int(i) >= zb.n.x + zb.n.y) return;
-	uint to = ZONE_SPANS * (BODY_SLOTS * v + i), n = ZONE_BINS, bin = gl_GlobalInvocationID.x;
+	uint k = gl_LocalInvocationIndex, v = gl_WorkGroupID.z;
+	int i = int(gl_WorkGroupID.y);
+	if (i >= zb.n.x + zb.n.y) return;
+	uint to = ZONE_SPANS * (BODY_SLOTS * v + uint(i)), n = ZONE_BINS, bin = gl_GlobalInvocationID.x;
 	float wide = GEO_PI / float(n);
 	vec4 e = EYE(0, v);
-	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, float(bin) * wide, float(bin + 1u) * wide, zb.body[4u * i], zone_reach(int(i) >= zb.n.x, zb.body[4u * i + 3u].x));
+	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, float(bin) * wide, float(bin + 1u) * wide, zb.body[4 * i], zone_reach(zone_cube(i), zone_size(i)));
 	for (uint m = 64u; m > 0u; m /= 2u) {
 		if (k < m) {
 			s_u[k] = u;
@@ -384,9 +400,8 @@ int zone_seen(uint v, vec2 p, uvec4 tile, bool grown, inout float far, out vec3 
 	h.len = far;
 	for (uint near = tile.y & 0xffffu; near != 0u; near &= near - 1u) {
 		int i = findLSB(near);
-		bool cube = i >= zb.n.x;
-		ZoneBody q = zone_body(cube, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
-				zb.body[4 * i + 3].x, e.yzw, tr);
+		ZoneBody q = zone_body(zone_cube(i), zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
+				zone_size(i), e.yzw, tr);
 #ifdef ZONE_PROBE
 		if (grown) {
 			q = zone_grown(q, exp2(0.25 * float(tile.x >> 25) - 20.0));
@@ -418,8 +433,8 @@ int zone_seen(uint v, vec2 p, uvec4 tile, bool grown, inout float far, out vec3 
 	vec4 o = P - zb.body[4 * hit];
 	vec4 n = o;
 	key = 1u + uint(hit) + (uint(h.on) << 8) + (uint(round_) << 16);
-	if (hit >= zb.n.x) {
-		vec3 box = vec3(dot(o, zb.body[4 * hit + 1]), dot(o, zb.body[4 * hit + 2]), dot(o, zt.axes[2 * hit])) / zb.body[4 * hit + 3].x;
+	if (zone_cube(hit)) {
+		vec3 box = vec3(dot(o, zb.body[4 * hit + 1]), dot(o, zb.body[4 * hit + 2]), dot(o, zt.axes[2 * hit])) / zone_size(hit);
 		vec3 a = abs(box);
 		int f = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
 		n = (box[f] < 0.0 ? -1.0 : 1.0) * (f == 2 ? zt.axes[2 * hit] : zb.body[4 * hit + 1 + f]);
@@ -503,7 +518,7 @@ void main() {
 			vec4 eye = EYE(0, v), E = vec4(EYE(4, v).x * eye.yzw, zone_eye_w(eye.x, EYE(4, v).y));
 			for (uint near = tile.y & 0xffffu & ~(1u << ((key - 1u) & 0xffu)); near != 0u && one; near &= near - 1u) {
 				int b = findLSB(near);
-				one = distance(E, zb.body[4 * b]) - zone_reach(b >= zb.n.x, zb.body[4 * b + 3].x) >= far;
+				one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= far;
 			}
 			if (one) {
 				LIST_ADD(zt.fill, 1u, n);
@@ -816,7 +831,8 @@ void main() {
 			float dc, phi;
 			vec2 path;
 			int met = geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path);
-			hard = hard || met == 1;
+			vec2 above = imageLoad(xt_img, ivec2(min(int(geo_atan2(sa, ca) * float(FLOOR_BINS) / GEO_PI), FLOOR_BINS - 1), 4 + int(v))).xy;
+			hard = hard || met == 1 && !(tr.z > above.x && tr.z < above.y && fovp.pic.w >= 0.0);
 			clear = met != 2;
 #endif
 		}

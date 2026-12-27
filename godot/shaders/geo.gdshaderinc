@@ -855,6 +855,8 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 		float x = j == 0 ? xmid : xb;
 		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
 		float x0 = xa, x1 = x;
+		bool last = false;
+		float was = 1e9;
 		for (int it = 0; it < 22; it++) {
 			geo_leg_at(g, x, pl, se);
 			float u = se.x * se.x;
@@ -877,7 +879,7 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
 				if (margin > 0.0) break;
 			}
-			if (abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
+			if (last || abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
 				vec2 point = origin + dir * pl;
 				hit.psi = point.x;
 				hit.way = point.y;
@@ -894,7 +896,12 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 			float dpsi = 2.0 * geo_F(g.b, u).x;
 			float slope = d * dr / r - sign(a) * dir * dpsi * q;
 			float xn = x - margin * q / slope;
-			x = geo_finite(xn) && (xn - x0) * (xn - x1) < 0.0 ? xn : 0.5 * (x0 + x1);
+			bool newton = geo_finite(xn) && (xn - x0) * (xn - x1) < 0.0;
+			// Next to a root that is not a double one Newton's error is about the step's square, and the margin then
+			// only roundoff, which further steps would follow.
+			last = newton && abs(margin) < 1e-3 && abs(xn - x) < min(3e-4, 0.03 * was);
+			was = abs(xn - x);
+			x = newton ? xn : 0.5 * (x0 + x1);
 		}
 		xa = x;
 	}

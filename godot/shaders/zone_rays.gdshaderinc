@@ -56,9 +56,8 @@ struct ZonePath {
 	float dl2;
 	float m2;
 	vec2 cyl;          // (psi, len) per metre of it
-	vec2 at1;          // (psi, len) where each piece starts; 1 and 3 extended back to their x = 0
-	vec2 at2;
-	vec2 at3;
+	float to1;         // metres to where piece 1 starts
+	vec2 at2;          // (psi, len) where each of the others does (zone_at3), 1 and 3 extended back to their x = 0
 	vec2 at4;
 };
 
@@ -80,7 +79,8 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	z.dl2 = -z.side;
 	z.m2 = z.passes ? 2.0 * Lc : 0.0;
 	z.cyl = vec2(0.0);
-	z.at1 = z.at2 = z.at3 = z.at4 = vec2(0.0);
+	z.to1 = 0.0;
+	z.at2 = z.at4 = vec2(0.0);
 	if (!in_) return z;
 	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
 	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
@@ -90,13 +90,14 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 		float dq = (eye.x - Rout) * (eye.x + Rout) / max(qR + qe, GEO_TINY20);
 		z.first = 0;
 		z.eye.y = z.g.xL;
-		z.at1 = vec2(geo_atan2(b * dq, b * b + qR * qe), dq);
-		z.at2 = z.at1 + S;
+		z.to1 = dq;
+		z.at2 = vec2(geo_atan2(b * dq, b * b + qR * qe), dq) + S;
 	} else if (le > Lc) {
 		z.eye.y = min(geo_leg_x(z.g, vec2(eye.y, sqrt(gap / (2.0 * g_prof.y)))), z.g.xL);
 		vec2 E, se;
 		geo_leg_at(z.g, z.eye.y, E, se);
 		z.first = inward ? 1 : 3;
+		if (!inward) z.m2 = 0.0;
 		z.at2 = inward ? E : -E;
 	} else {
 		z.first = 2;
@@ -104,11 +105,11 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 		z.dl2 = inward ? -z.side : z.side;
 		z.m2 = inward ? Lc + le : Lc - le;
 	}
-	z.at3 = z.at2;
-	if (z.first < 3) z.at3 += z.m2 * z.cyl;
-	z.at4 = z.at3 + S;
+	z.at4 = z.at2 + z.m2 * z.cyl + S;
 	return z;
 }
+
+vec2 zone_at3(ZonePath z) { return z.at2 + z.m2 * z.cyl; }
 
 // Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
 // and (psi, len) from the eye.
@@ -117,7 +118,7 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float R = g_prof.y;
 	vec2 pl, se;
 	geo_leg_at(z.g, x, pl, se);
-	way = (k == 1 ? z.at2 : z.at3) + go * pl;
+	way = (k == 1 ? z.at2 : zone_at3(z)) + go * pl;
 	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
 	float cu = sqrt(max(1.0 - u, 0.0));
 	float st = 2.0 * se.x * cu, ct = 1.0 - 2.0 * u;
@@ -302,7 +303,6 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 			eye = eye && x == z.eye.y;
 			float c = z.g.b / g_prof2.x;
 			float bend = max((1.0 - c * c) / R, 1.0 / g_prof2.z);
-			float turn = 2.0 * geo_F(z.g.b, z.g.ul).x;
 			for (int i = 0; i < ZONE_STEPS && go * (xb - x) > 0.0; i++) {
 #ifdef COUNT_STEPS
 				count_step();
@@ -324,7 +324,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 				// times (geo_F's 1 - u, a half at the edge) this one outward and the leg's innermost inward
 				float rel = way.x - psi_c + dmax;
 				rel -= ZONE_PI2 * floor(rel / ZONE_PI2);
-				if (rel > 2.0 * dmax) dx = max(dx, 0.7 * (ZONE_PI2 - rel) / (k == 1 ? turn : z.g.b * speed / dot(p.xy, p.xy)));
+				if (rel > 2.0 * dmax) dx = max(dx, 0.7 * (ZONE_PI2 - rel) / (k == 1 ? 2.0 * geo_F(z.g.b, z.g.ul).x : z.g.b * speed / dot(p.xy, p.xy)));
 				x += go * dx;
 			}
 		} else if (k == 2) {
@@ -391,7 +391,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 				p = g_prof2.x * sc.yx;
 				dp = sqrt(max(1.0 - c * c, 0.0)) * sc.yx + c * vec2(-sc.x, sc.y);
 			}
-			float t0, far = k == 0 ? z.at1.y : 1e9;
+			float t0, far = k == 0 ? z.to1 : 1e9;
 			vec3 o = vec3(p, (k == 0 ? z.side : z.away) * zone_h());
 			if (zone_straight(q, o, dp, far, eye, t0)) {
 				float len = (eye ? 0.0 : z.at4.y) + t0;
@@ -439,7 +439,7 @@ vec3 zone_turn_at(ZonePath z, int k, float s) {
 	}
 	vec2 pl, se;
 	geo_leg_at(z.g, x, pl, se);
-	vec2 way = k == 1 ? z.at2 - pl : z.at3 + pl;
+	vec2 way = k == 1 ? z.at2 - pl : zone_at3(z) + pl;
 	return vec3(way.x, off, way.y);
 }
 
@@ -602,6 +602,57 @@ vec3 zone_bins(float chi, float rad, out uint at) {
 	at = ZONE_SPANS - 2u * n;
 	float bin = GEO_PI / float(n);
 	return vec3(floor(max(chi - rad, 0.0) / bin), min(floor((chi + rad) / bin), float(n - 1u)), bin);
+}
+
+// ---------------------------------------------------------------- a span and the floor
+// At a place of its way, r from the throat's middle and turned by psi from the eye, a ray is above the floor if
+//   sin(psi) t.z > -(lift / r + en.z cos(psi)),
+// t its plane's direction across en. So of the rays that differ only by their plane those are clear of the floor all
+// through the zone that have t.z between two numbers, whatever the shape. The highest that the right side over sin(psi)
+// comes for psi from a to b within 0..pi and r from r0 to r1:
+float zone_floor_side(float a, float b, float r0, float r1, float up) {
+	float k = min(g_lift / r0, g_lift / r1);
+	float ca = geo_cos(a), cb = geo_cos(b);
+	float most = max(-(k + up * ca) / max(geo_sin(a), 1e-9), -(k + up * cb) / max(geo_sin(b), 1e-9));
+	// that is highest where cos(psi) = -up / k
+	if (k > abs(up) && ca * k > -up && cb * k < -up) most = max(most, -sqrt((k - up) * (k + up)));
+	return most;
+}
+
+// The two for all the rays of an eye between chi0 and chi1 off its outward radial direction (zone_span's), by parts of
+// their ways. None is clear for sure: x > y.
+const int ZONE_FLOOR_PARTS = 16;
+vec2 zone_span_floor(float el, vec3 eye, vec3 en, float chi0, float chi1) {
+	ZonePath z0 = zone_way(el, eye, en, chi0), z1 = zone_way(el, eye, en, chi1);
+	vec2 clear = vec2(-1e9, 1e9);
+	const vec2 none = vec2(1e9, -1e9);
+	if (z0.first == 4 && z1.first == 4) return clear;
+	if (z0.first != z1.first || z0.passes != z1.passes) return none;
+	for (int k = max(z0.first, 1); k <= 3; k++) {
+		if (k == 2 && !z0.passes) continue;
+		vec2 st = k == 2 ? vec2(-g_prof.z, g_prof.z) : vec2(g_prof2.w, 0.5 * GEO_PI);
+		vec3 a0 = zone_turn_at(z0, k, st.x), a1 = zone_turn_at(z1, k, st.x);
+		float ra = zone_profile(z0, k, st.x).x;
+		for (int j = 1; j <= ZONE_FLOOR_PARTS; j++) {
+			float s = mix(st.x, st.y, float(j) / float(ZONE_FLOOR_PARTS));
+			vec3 b0 = zone_turn_at(z0, k, s), b1 = zone_turn_at(z1, k, s);
+			float rb = zone_profile(z0, k, s).x, lo = min(min(a0.x, a1.x), min(b0.x, b1.x)), hi = max(max(a0.x, a1.x), max(b0.x, b1.x));
+			// the parts none of them comes to, or all above the floor whatever the turn
+			if (abs(a0.y + a1.y + b0.y + b1.y) < 4.0 && g_lift < max(ra, rb)) {
+				if (hi - lo >= ZONE_PI2) return none;
+				float n = ZONE_PI2 * floor(lo / ZONE_PI2);
+				for (int m = 0; m < 2; m++) {
+					if (hi - n >= 0.0 && lo - n <= GEO_PI) clear.x = max(clear.x, zone_floor_side(max(lo - n, 0.0), min(hi - n, GEO_PI), ra, rb, en.z));
+					if (lo - n <= ZONE_PI2 && hi - n >= GEO_PI) clear.y = min(clear.y, -zone_floor_side(max(ZONE_PI2 + n - hi, 0.0), min(ZONE_PI2 + n - lo, GEO_PI), ra, rb, en.z));
+					n += ZONE_PI2;
+				}
+			}
+			a0 = b0;
+			a1 = b1;
+			ra = rb;
+		}
+	}
+	return clear + vec2(1e-4, -1e-4);
 }
 
 // The point of a hit (R^4), the light's way in there (R^4, unit), l there and which time the ray is round the throat

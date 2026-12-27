@@ -15,7 +15,7 @@ var main: Main
 var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
 var lens_n := Vector2.ZERO        # the lens list the last _fill should give: A's and B's
-var zone_c := PackedVector4Array()   # and the centres in the zone, the balls' first
+var zone_c := PackedVector4Array()   # and the centres in the zone, sorted
 
 
 func _initialize() -> void:
@@ -93,6 +93,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
+	centres.sort()
 	zone_c = centres
 
 
@@ -115,6 +116,7 @@ func _buffers() -> void:
 	var centres := PackedVector4Array()
 	for i in n[0] + n[1]:
 		centres.append(Vector4(rows[16 * i], rows[16 * i + 1], rows[16 * i + 2], rows[16 * i + 3]))
+	centres.sort()
 	U.check("the zone's bodies on GPU", Vector2i(n[0], n[1]) == main.renderer.zone_count and centres == zone_c, str(n))
 	var counts: PackedFloat32Array = buffers[1].slice(-16).to_float32_array()
 	U.check("the lens list's sheets on GPU", Vector2(counts[0], counts[1]) == lens_n, "%s, %s" % [counts, lens_n])

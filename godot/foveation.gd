@@ -52,7 +52,7 @@ var _ubo: RID
 var _eyes: RID                      # the eyes in the space, as their pass writes them, and as the others read them
 var _eyes_in: RID
 var _tex: RID                       # the colours, rgba16f, a layer per eye
-var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 4, rgba32f
+var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 6, rgba32f
 var _warp: RID                      # a row per eye: (g, c), (r0, m, the texels across, down), (the picture's pixels across, down)
 var _sampler: RID
 var _tab: RID                       # the sweep table (sweep.gdshaderinc), rgba32f
@@ -247,7 +247,7 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
-			"zone_spans": "#define ZONE_SPANS_\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_floor": "#define ZONE_FLOOR\n", "zone_spans": "#define ZONE_SPANS_\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_edges": "#define ZONE_EDGES 4\n", "zone_edges_both": "#define ZONE_EDGES 8\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
@@ -274,7 +274,7 @@ func _build() -> void:
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
-	x.height = 4
+	x.height = 6
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	x.width = 2 * TAB_N + 1
@@ -467,6 +467,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["table"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("table"), 0)
 	_rd.compute_list_dispatch(cl, ceili(XT_N / 64.0), 2 * views, 1)
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_floor"])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_floor"), 0)
+	_rd.compute_list_dispatch(cl, 8, 1, views)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
