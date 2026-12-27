@@ -26,5 +26,6 @@ environment/defaults/default_clear_color=Color(0, 0, 0, 1)
 
 openxr/enabled=true
 openxr/extensions/eye_gaze_interaction=true
+openxr/extensions/user_presence=true
 openxr/startup_alert=false
 shaders/enabled=true
