@@ -1245,6 +1245,7 @@ def zone_checks(name, S, gpu, rng):
 
 MESHES = ((64, 48), (64, 12))   # the zone bodies' meshes: Renderer's ZONE_AZIMUTHS, ZONE_ROUND, ZONE_ROUND_COARSE
 ON_FACE = 2e-4                  # a share of a cube's half size: a vertex this near a face's plane is on it
+ASIDE = 0.05                    # radians round the axis: a node of a cube's off its column (ZC_ASIDE), half a column's step
 COVER = 400                     # points at random on each face of a cube that its mesh must cover
 # issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
 # log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
@@ -1591,7 +1592,10 @@ def zone_mesh_checks(name, S, gpu, rng):
                 # a knot's two columns (one half-surface, its t to the bit; round the axis the last
                 # and the first too) marked as zc_side's, no other
                 mk = np.abs(knot_sides(column_t[k]) - sides[k]).sum() > 0
-                errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn))
+                # nor may a node be far round the axis from its column: the images past the first are rings
+                # round it, and its triangles would stretch across the ring
+                aside = np.where(kill | nan, 0.0, np.arccos(np.clip(np.einsum('crk,ck->cr', T, column_t[k]), -1.0, 1.0))).max()
+                errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn, aside))
             body = 'ball' if ball else 'cube'
             label = f"{name}: a {body}'s mesh in the zone, {cols} by {rws} ({'zone_ball_vertex' if ball else 'zone_cube.gdshaderinc'})"
             detail = f' ({len(bodies)} {body}s, {sum(b[6] for b in bodies)} about the axis'
@@ -1601,7 +1605,7 @@ def zone_mesh_checks(name, S, gpu, rng):
             else:
                 metrics = [('surface m', CHORD), ('off-surface vertices', 0), ('outside half-surface', 0),
                            ('triangles across edges', 0), ('uncovered points', 0), ('NaN nodes', 0),
-                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push)]
+                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push), ('off its column rad', ASIDE)]
                 if crease.matches(S):
                     known = crease.CUBES.get((cols, rws), {})
                 if missing:
