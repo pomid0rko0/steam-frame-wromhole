@@ -45,18 +45,19 @@ const ZONE_LODS := [[0, 64, 48], [0, 64, 12], [0, 64, 6], [0, 32, 6], [0, 16, 4]
 const ZONE_RIBBON := 7
 const TAIL_SEGMENTS := int(LAYOUT.TAIL_SEGMENTS)   # quads across a sector of the view
 const TAIL_PER := ZoneSections.TAIL_STRIPS + 1   # its instances a body slot and side: the strips and the band
-const LINE_IMAGES := 6          # images drawn of the field lines and the beams
+const LINE_IMAGES := 6          # images drawn of the field lines
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
-const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
-const BEAM_SHADER := preload("res://shaders/beam.gdshader")
+# the field lines' and the beams' with foveation off, then on (behind.gdshaderinc), each in a material
+# of its own, as the floor's
+const ARROW_SHADERS := [preload("res://shaders/arrows.gdshader"), preload("res://shaders/arrows_sample.gdshader")]
+const BEAM_SHADERS := [preload("res://shaders/beam.gdshader"), preload("res://shaders/beam_sample.gdshader")]
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
 const BALL_SEGMENTS := 48
 const BALL_RINGS := 24
 const CUBE_STEPS := 8
-const BEAM_POINTS := 48         # a beam's points at most (body.gdshaderinc's BEAM_POINTS)
-const BEAM_SIDES := 6           # a beam's tube: its sides
+const BEAM_POINTS := 80         # a beam's points at most (beam.gdshaderinc's BEAM_POINTS)
 const FLOOR_PRIORITY := 100     # opaque draws go by render_priority, lower first: the floor last
 # Both _scene_mesh and _lens_statics must pick the same linear colour for a sphere.
 # The palette wraps. B starts at the size of its own sphere list, so equal counts
@@ -94,8 +95,8 @@ var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
 var scene_mats: Array[ShaderMaterial] = []
-var arrow_mat := ShaderMaterial.new()
-var beam_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # each hand's
+var arrow_mats: Array[ShaderMaterial] = []  # ARROW_SHADERS' materials
+var beam_mats: Array[ShaderMaterial] = []   # BEAM_SHADERS': the left hand's and the right's of the first, then of the second
 var balls: MultiMeshInstance3D          # out in a flat universe: seen straight and through the lens
 var cubes: MultiMeshInstance3D
 # in the curved zone (or reaching into it): ZONE_LODS' meshes, MultiMeshes drawn indirect, and their
@@ -115,7 +116,7 @@ var _line_inst: RID
 var _line_mesh: ArrayMesh
 var arrows_shown := false
 var _lines_pending := {}        # chunks waiting for their draw command (_lines_commands)
-var beams: Array[MultiMeshInstance3D] = []
+var beams: Array[MeshInstance3D] = []
 var floor_quad: MeshInstance3D
 var foveation := Foveation.new()   # the floor coarser away from the gaze (on the camera's compositor: Main)
 var zone_sections := ZoneSections.new()   # the zone bodies' meshes (on the camera's compositor too)
@@ -143,7 +144,6 @@ func _setup_materials() -> void:
 	floor_mat = floor_mats[0]
 	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
 	floor_sample_mat.render_priority = FLOOR_PRIORITY
-	foveation.sample_mat = floor_sample_mat
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -184,10 +184,17 @@ func _setup_materials() -> void:
 	# under foveation the tail goes into its texture per texel instead (Foveation.render_tail, from
 	# zone_sections' passes)
 	zone_sections.foveation = foveation
-	arrow_mat.shader = ARROW_SHADER
-	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
-	for m in beam_mats:
-		m.shader = BEAM_SHADER
+	for sh in ARROW_SHADERS:
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		m.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
+		arrow_mats.append(m)
+	for sh in BEAM_SHADERS:
+		for hand in 2:
+			var m := ShaderMaterial.new()
+			m.shader = sh
+			beam_mats.append(m)
+	foveation.sample_mats = [floor_sample_mat, arrow_mats[1], beam_mats[2], beam_mats[3]]
 
 
 func _ready() -> void:
@@ -205,6 +212,7 @@ func _ready() -> void:
 	floor_quad.mesh = q
 	_floor_material()
 	foveation.toggled.connect(_floor_material)
+	foveation.toggled.connect(_line_materials)
 	foveation.toggled.connect(_tail_visible)
 	floor_quad.extra_cull_margin = 16384.0
 	floor_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -250,25 +258,24 @@ func _ready() -> void:
 	RenderingServer.instance_set_custom_aabb(_line_inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
 	RenderingServer.instance_set_extra_visibility_margin(_line_inst, 16384.0)
 	RenderingServer.instance_geometry_set_cast_shadows_setting(_line_inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mat.get_rid())
 	# its data once, for the most chunks (its draw command stays the same), before its mesh (else it has none)
 	RenderingServer.multimesh_allocate_data(_line_mm, LINE_CHUNKS * LINE_IMAGES, RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
 	_lines_set(line_chunks(space))
-	arrow_mat.set_shader_parameter("line_view", zone_sections.line_tex)
-	arrow_mat.set_shader_parameter("line_data", zone_sections.line_data_tex)
-	arrow_mat.set_shader_parameter("line_list", zone_sections.line_list_tex)
+	for m in arrow_mats:
+		m.set_shader_parameter("line_view", zone_sections.line_tex)
+		m.set_shader_parameter("line_data", zone_sections.line_data_tex)
+		m.set_shader_parameter("line_list", zone_sections.line_list_tex)
 	_arrows_shown(false)
-	var tube := _beam_mesh()
-	for m in beam_mats:
-		var b := _images(tube, m)
-		# below the floor at the start, where nothing of it is seen, until a hand points
-		var under := PackedVector4Array([Vector4(10.0, 0.0, -space.lift - 1.0, space.h), Vector4(11.0, 0.0, -space.lift - 1.0, space.h)])
-		m.set_shader_parameter("beam_p", under)
-		m.set_shader_parameter("beam_r", PackedFloat32Array([0.01, 0.01]))
-		m.set_shader_parameter("beam_n", 2)
+	var ribbon := _beam_mesh()
+	# below the floor at the start, where nothing of it is seen, until a hand points
+	var under := PackedVector4Array([Vector4(10.0, 0.0, -space.lift - 1.0, space.h), Vector4(11.0, 0.0, -space.lift - 1.0, space.h)])
+	for hand in 2:
+		var b := _body(ribbon, beam_mats[hand])
 		beams.append(b)
+		_beam_set.append([under, PackedFloat32Array([0.01, 0.01]), Color.BLACK])
 		play.add_child(b)
+	_line_materials()
 
 
 ## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
@@ -312,6 +319,15 @@ func _floor_material() -> void:
 	floor_quad.material_override = floor_mats[1] if _warm > 0 else (floor_sample_mat if foveation.enabled else floor_mat)
 
 
+## The field lines' and the beams' materials, for foveation on or off.
+func _line_materials() -> void:
+	var on := int(foveation.enabled)
+	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mats[on].get_rid())
+	for hand in beams.size():
+		beams[hand].material_override = beam_mats[2 * on + hand]
+		_beam_params(hand)
+
+
 var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
 var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
 # the tail's strips drawn (zone_tail.gdshader), else one band; the speed check compares (bench.gd)
@@ -327,11 +343,13 @@ var tail_shown := true:
 		if tail:
 			_tail_visible()
 var _beam_on: Array[bool] = [false, false]
+var _beam_set := []             # each hand's beam: its points, half widths and colour (set_beam)
 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials(include_cylinder := true) -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat]
+	out.append_array(arrow_mats)
 	if include_cylinder:
 		out.append_array(zone_mats)
 	else:
@@ -486,7 +504,7 @@ func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 	# Only the cylinder programs take the eye and axes straight from IMAGES.
 	for m in materials(false):
 		var k := beam_mats.find(m)
-		if k >= 0 and not beams[k].visible:
+		if k >= 0 and not (beams[k % 2].visible and beams[k % 2].material_override == m):
 			continue                    # a beam not drawn: set_beam's frame sets it before this
 		m.set_shader_parameter("head_l", l)
 		m.set_shader_parameter("head_n", n)
@@ -755,7 +773,7 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 			var row := cull[g + j]
 			row[k] = c[j]
 			cull[g + j] = row
-	for m in floor_mats:
+	for m: ShaderMaterial in floor_mats + [arrow_mats[0], beam_mats[0], beam_mats[1]]:
 		m.set_shader_parameter("lens_body", rows)
 		m.set_shader_parameter("lens_cull", cull)
 		m.set_shader_parameter("lens_n", Vector2(ca, cb))
@@ -783,9 +801,9 @@ static func _lens_reach(rows: PackedVector4Array, i: int) -> float:
 var _lens_toys := [PackedVector4Array(), PackedVector4Array()]
 
 
-## Hand i's beam (0 left, 1 right): a tube round the line through points of R^4 (pts, at most
-## BEAM_POINTS: the rest are left out), radii[k] in radius at pts[k], in colour col (sRGB); fewer
-## than two points: none.
+## Hand i's beam (0 left, 1 right): the line through points of R^4 (pts, at most BEAM_POINTS: the
+## rest are left out), radii[k] to either side at pts[k], in colour col (sRGB); fewer than two
+## points: none.
 func set_beam(i: int, pts: PackedVector4Array, radii: PackedFloat32Array, col: Color) -> void:
 	var n := mini(pts.size(), BEAM_POINTS)
 	_beam_on[i] = n >= 2
@@ -793,11 +811,17 @@ func set_beam(i: int, pts: PackedVector4Array, radii: PackedFloat32Array, col: C
 		beams[i].visible = n >= 2
 	if n < 2:
 		return
-	var m := beam_mats[i]
-	m.set_shader_parameter("beam_p", pts.slice(0, n))
-	m.set_shader_parameter("beam_r", radii.slice(0, n))
-	m.set_shader_parameter("beam_n", n)
-	m.set_shader_parameter("beam_col", col)
+	_beam_set[i] = [pts.slice(0, n), radii.slice(0, n), col]
+	_beam_params(i)
+
+
+## Hand i's beam to the material it is drawn with.
+func _beam_params(i: int) -> void:
+	var m: ShaderMaterial = beams[i].material_override
+	m.set_shader_parameter("beam_p", _beam_set[i][0])
+	m.set_shader_parameter("beam_r", _beam_set[i][1])
+	m.set_shader_parameter("beam_n", _beam_set[i][0].size())
+	m.set_shader_parameter("beam_col", _beam_set[i][2])
 
 
 static func _linear(c: Vector4) -> Color:
@@ -871,15 +895,6 @@ static func _multimesh(mesh: Mesh, mat: ShaderMaterial, count: int) -> MultiMesh
 	return mi
 
 
-## A mesh drawn once per image (LINE_IMAGES instances; its shader puts them).
-static func _images(mesh: Mesh, mat: ShaderMaterial) -> MultiMeshInstance3D:
-	var mi := _multimesh(mesh, mat, LINE_IMAGES)
-	for j in LINE_IMAGES:
-		mi.multimesh.set_instance_transform(j, Transform3D.IDENTITY)
-	mi.multimesh.visible_instance_count = LINE_IMAGES
-	return mi
-
-
 static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -889,19 +904,17 @@ static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 
-## A beam's tube (body.gdshaderinc, BEAM): a ring of BEAM_SIDES a point, BEAM_POINTS points; each
-## vertex (the point, the angle round it, 0).
+## A beam's ribbon (beam.gdshaderinc): two vertices a point and two past either end: (the point, the
+## side, -1 or 1 past the first or the last).
 static func _beam_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
-	for i in BEAM_POINTS:
-		for j in BEAM_SIDES:
-			v.append(Vector3(i, TAU * j / BEAM_SIDES, 0.0))
 	var idx := PackedInt32Array()
-	for i in BEAM_POINTS - 1:
-		for j in BEAM_SIDES:
-			var a := i * BEAM_SIDES + j
-			var b := i * BEAM_SIDES + (j + 1) % BEAM_SIDES
-			idx.append_array([a, b, a + BEAM_SIDES, b, b + BEAM_SIDES, a + BEAM_SIDES])
+	for i in BEAM_POINTS + 2:
+		var at := clampi(i - 1, 0, BEAM_POINTS - 1)
+		v.append_array([Vector3(at, -1.0, i - 1 - at), Vector3(at, 1.0, i - 1 - at)])
+		if i > 0:
+			var a := 2 * i - 2
+			idx.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v
