@@ -241,9 +241,10 @@ func _live_throw() -> void:
 		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 		await process_frame
 		right.set_input(&"by_button", false)
-	# Release before waiting for a network reply. Holding the last pose
-	# for a few extra draws can turn a throw into a gentle set-down.
+	# Release before waiting for a network reply, with the hand still on its way.
+	# Holding the last pose for one more draw turns a throw into a set-down.
 	var held_at := server.last
+	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0.1, 1.5, -0.5 - 0.022 * 12)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	right.set_input(&"grip", 0.0)
 	for i in 6:
 		hmd.head.basis = Basis(Vector3.UP, 0.06 * i)

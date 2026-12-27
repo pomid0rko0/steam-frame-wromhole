@@ -22,6 +22,8 @@ class Hand:
 	# A live pull decides when to yield by the clock. A simulation replay uses
 	# that same number of flights even on a faster or slower machine.
 	var flights := -1
+	# s since the grip fell at once from full to 0, while that is not believed (Hearing)
+	var late := 0.0
 
 	func read(g: XRController3D, a: XRController3D) -> void:
 		grip = g.transform
@@ -54,13 +56,16 @@ class Hand:
 
 ## What a live controller said last, and whether its hand has opened when it says 0.
 ## A grip of 0 may be no news of the grip at all: Godot reports 0 for every action the runtime has made
-## inactive. SteamVR does so while its dashboard is open, and already before the session's event
-## says so. So while the input focus is away a 0 is never news. With the focus here it is, unless something
-## went with the grip that an opening hand does not change (taken). Until there is news the hand stays as it was.
+## inactive. SteamVR's button does that to the grip on the Frame: from full to 0 in one frame, the pose
+## and the focus still there, and back after 0.11 to 0.17 s (5 taps of 5 on 2026-12-27). Of 19 hands that
+## opened in that session, at 144 Hz, none leapt there from full. OpenXR lets a runtime take the pose too, and all of the
+## input while the focus is away. So a 0 is news with the focus here, unless the grip leapt there or something
+## went with it that an opening hand does not change (taken). Until there is news the hand stays as it was.
 class Hearing:
+	const TAP := 0.3     # s a leap is not believed: nearly twice the longest tap measured
 	# Chosen, not measured. The log's "input:" lines are there to measure them.
 	const LOST := 5.0    # s without the grip, the focus here: nobody holds SteamVR's button so long, the controller is off
-	const WAKE := 0.5    # s of them with the controller heard: its grip, late after a tap of that button, is back by then
+	const WAKE := 0.5    # s of them with the controller heard: its grip, late after the pose, is back by then
 
 	var heard := false
 	var grip := 0.0      # as the controller said it, and as the hand uses it (kept)
@@ -78,11 +83,8 @@ class Hearing:
 	func listen(h: Hand, i: int, alone: bool, main: Main, dt: float) -> void:
 		var here := h.tracked or h.pointed
 		var said := h.squeeze
-		# SteamVR takes the input of both controllers, and the pose with the grip or a frame before it
 		var taken := not alone or (not here and blind < 1.5 * dt)
-		# It may be that it leaves the pose. Then only this tells: from full to 0 in one frame, by a hand held
-		# still. One that opens is seen on its way and moves. If not, its toy is set down WAKE late.
-		var leapt := analog and grip > Hands.GRIP_ON and main.hands.still(i)
+		var leapt := analog and grip > Hands.GRIP_ON
 		if said > 0.0:
 			doubt = 0.0
 			spent = 0.0
@@ -91,11 +93,12 @@ class Hearing:
 			if not main.focused or (taken and grip > 0.0):
 				doubt = LOST
 			elif leapt:
-				doubt = WAKE
+				doubt = TAP
 			spent += dt if main.focused else 0.0
 			awake = awake + dt if main.focused and h.heard() else 0.0
 			if spent <= doubt and awake <= WAKE:
 				h.squeeze = kept
+			h.late = spent if doubt == TAP and kept > 0.0 else 0.0
 		_log(h, i, here, said, main)
 		heard = h.heard()
 		grip = said

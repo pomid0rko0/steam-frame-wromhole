@@ -39,9 +39,12 @@ extends SceneTree
 ##     the grips are
 ## 15. a hand that opens out of the cameras' sight lets go in the same frame; one whose controller was
 ##     switched off, or whose pose comes and goes, lets go some seconds later
-## 16. the grip alone goes, or the pose a frame before it: a still hand keeps its toy if the grip is soon
-##     back, and lets go soon if not; a moving one throws at once
+## 16. the grip alone leaps from full to 0, or goes a frame after the pose: the hand, still or moving, keeps
+##     its toy if the grip is soon back; if not, the toy leaves soon with the velocity it had at the leap.
+##     The presses of SteamVR's button and the releases of a session on the Frame: none lets go, all let go
 ## 17. the log says when the pose and the grip went and for how long, whichever goes first
+## 18. a ball set down, on the floor or a little above it, stays there whichever way the hand then leaves,
+##     through the ball too; back from out of reach the hand pushes it
 ## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
 
 const U := preload("res://tests/util.gd")
@@ -78,8 +81,8 @@ func _step(n := 1) -> void:
 		opening.clear()
 
 
-## The hand opens as a real one does: for a frame its grip is seen on the way to 0. A still hand whose grip
-## jumps there is believed later (_grip_alone).
+## The hand opens as a real one does: for a frame its grip is seen on the way to 0. A grip that leaps there is
+## believed later (_grip_alone).
 func _open(t: XRControllerTracker) -> void:
 	t.set_input(&"grip", 0.3)
 	opening.append(t)
@@ -153,7 +156,13 @@ func _run() -> void:
 	spawned = [main.toys.world.balls.size(), main.toys.world.cubes.size()]
 	U.check("the demo's toys are there", spawned == [Toys.BALLS_A.size() + 1, Toys.CUBES_A.size() + 1], str(spawned))
 	_clear()
-	# as on the Frame, the grips have values between 0 and 1, and the game knows it (Controls.Hearing)
+	# a grip that is a button knows but 0 and 1: its 0 is believed at once
+	var ball := await _hold_ball()
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+	U.check("a grip that is a button lets go at once", ball != null and ball.held == &"", "held by '%s'" % (ball.held if ball else &"nothing"))
+	_clear()
+	# as on the Frame, the grips have values between 0 and 1, and the game knows it (Controls.Hearing.analog)
 	for t in [left, right]:
 		t.set_input(&"grip", 0.5)
 	await _step(1)
@@ -178,6 +187,7 @@ func _run() -> void:
 	await _unseen()
 	await _grip_alone()
 	await _log()
+	await _stays()
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	U.finish(self, hmd, [left, right])
 
@@ -299,7 +309,7 @@ func _grab_and_throw() -> void:
 		p += v / 60.0
 		_pose(right, p)
 		if k == 7:
-			right.set_input(&"grip", 0.0)
+			_open(right)
 		await _step(1)
 	var got := _vel(ball)
 	var want := _chart_dir(v)
@@ -328,7 +338,7 @@ func _grab_and_throw() -> void:
 		th = -1.2 + (k + 1) * w / 60.0          # 0 at the last
 		_pose(right, c + 0.5 * Vector3(0.0, sin(th), -cos(th)))
 		if k == 8:
-			right.set_input(&"grip", 0.0)
+			_open(right)
 		await _step(1)
 	got = _vel(held)
 	want = _chart_dir(0.5 * w * Vector3(0.0, 1.0, 0.0))
@@ -364,7 +374,7 @@ func _cube_and_spin() -> void:
 		var b := Basis(Vector3.UP, th)
 		_pose(left, pl, b)
 		if k == 15:
-			left.set_input(&"grip", 0.0)
+			_open(left)
 		await _step(1)
 		if k < 15:
 			worst = U.worst(worst, _at(cube).distance_to(_chart(pl + b * Vector3(0.0, 0.0, -reach))))
@@ -525,7 +535,7 @@ func _pushes() -> void:
 		await _step(1)
 	v = _vel(target)
 	U.check("a held ball pushes a ball it meets", v.y > 1.0, "the ball's chart velocity %s" % v)
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step(2)
 
 
@@ -563,7 +573,7 @@ func _grip_and_tracking() -> void:
 	U.check("... at rest: it pushes nothing with the hand's last velocity", ball.U == Vector4.ZERO
 			and _vel(other).length() < 0.5, "its velocity %s, the ball on it %s" % [ball.U, _vel(other)])
 	main.toys.world.balls.erase(other)
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step(1)
 	U.check("... and let go then, it falls from rest", ball.held == &"" and _vel(ball).length() < 0.2, "chart velocity %s" % _vel(ball))
 	_pose(right, p)
@@ -616,8 +626,8 @@ func _hold_and_reset() -> void:
 	await _step(1)
 	U.check("menu closed: the D-pad down puts a new cube in the left hand", main.toys.world.cubes.size() == 1
 			and _hand(0).held is BallWorld.Cube, "%d cubes" % main.toys.world.cubes.size())
-	right.set_input(&"grip", 0.0)
-	left.set_input(&"grip", 0.0)
+	_open(right)
+	_open(left)
 	await _step(2)
 	right.set_input(&"grip", 1.0)
 	await _step(2)
@@ -632,7 +642,7 @@ func _hold_and_reset() -> void:
 	U.check("A puts everything back and empties the hands", took and free and _hand(1).held == null
 			and [main.toys.world.balls.size(), main.toys.world.cubes.size()] == spawned,
 			"took %s, %d balls, %d cubes, all free %s" % [took, main.toys.world.balls.size(), main.toys.world.cubes.size(), free])
-	right.set_input(&"grip", 0.0)
+	_open(right)
 	await _step(1)
 
 
@@ -683,7 +693,7 @@ func _throat() -> void:
 		p += v / 60.0
 		_pose(right, p, Basis.from_euler(Vector3(0.8 * sin(2.5), 1.25, 0.15)))
 		if k == 7:
-			right.set_input(&"grip", 0.0)
+			_open(right)
 		await _step(1)
 		E.append(sp.embed(ball.l, ball.n))
 	var before: Vector4 = (E[7] - E[6]) * 60.0
@@ -711,7 +721,7 @@ func _into_b() -> void:
 		p += v / 60.0
 		_pose(right, p)
 		if k == 7:
-			right.set_input(&"grip", 0.0)
+			_open(right)
 		await _step(1)
 	_pose(right, Vector3(0.25, 1.0, -0.3))
 	await _step(240)
@@ -785,7 +795,7 @@ func _length_changes() -> void:
 		_pose(right, p)
 		row.slide(1, 1.0 / 60.0)
 		if k == 11:
-			right.set_input(&"grip", 0.0)
+			_open(right)
 		await _step(1)
 	U.check("thrown while the throat stretches, the ball flies off with the hand's velocity", 2.0 * main.space.Lc > from + 0.5
 			and ball != null and ball.held == &"" and _vel(ball).distance_to(_chart_dir(v)) < 0.02,
@@ -823,7 +833,7 @@ func _length_changes() -> void:
 				await _step(1)
 				fastest = U.worst(fastest, _hand(1).ball.U.length())
 			U.check("%s, the throat smoothly %s: a still hand stays slower than a set-down" % [PLACES[place],
-					"from 0 to 5 m" if dir > 0 else "from 3 to 0 m"], fastest < Hands.SET_DOWN_SPEED
+					"from 0 to 5 m" if dir > 0 else "from 3 to 0 m"], fastest < 0.15
 					and (is_zero_approx(main.space.Lc) if dir < 0 else main.space.Lc > 2.0), "%.3f m/s at most, now %.2f m" % [fastest, 2.0 * main.space.Lc])
 	U.set_length(main, Main.LENGTH)
 	main.place(Main.START_POS, Main.START_FORWARD)
@@ -977,7 +987,7 @@ func _unseen() -> void:
 			await _step(1)
 		_pose(right, p, Basis.IDENTITY, false)
 		var held := await _held_for(ball, 2)
-		right.set_input(&"grip", 0.0)
+		_open(right)
 		await _step(1)
 		U.check("out of sight%s, the opening hand throws in the same frame" % (", the other controller asleep" if asleep else ""),
 				held == 2 and ball.held == &"" and _vel(ball).distance_to(_chart_dir(v)) < 0.2,
@@ -1054,37 +1064,84 @@ func _grip_alone() -> void:
 			held += await _held_for(ball, 9)
 		else:
 			right.set_input(&"grip", 0.0)
-			held += await _held_for(ball, 20)
+			held += await _held_for(ball, 15)
 		right.set_input(&"grip", 1.0)
 		held += await _held_for(ball, 30)
-		var want := 160 if early else 50
-		U.check("the grip goes %s: the ball stays in a still hand" % ("a frame after the pose" if early else "alone, for a third of a second"),
+		var want := 160 if early else 45
+		U.check("the grip goes %s: the ball stays in a still hand" % ("a frame after the pose" if early else "alone, for a quarter of a second"),
 				held == want, "in the hand for %d of %d frames" % [held, want])
 	var ball := await _hold_ball()
 	right.set_input(&"grip", 0.0)
 	var kept := await _held_for(ball, 60)
-	U.check("... and is set down in half a second if the grip stays away", kept <= 31 and ball.held == &"", "in the hand for %d of 60 frames" % kept)
+	U.check("... and is set down in 0.3 s if the grip stays away", kept >= 17 and kept <= 19 and ball.held == &"", "in the hand for %d of 60 frames" % kept)
 	ball = await _hold_ball()
 	_pose(right, HOLD, Basis.IDENTITY, false)
 	kept = await _held_for(ball, 60)
 	right.set_input(&"grip", 0.0)
 	kept += await _held_for(ball, 60)
-	U.check("... no longer than that out of the cameras' sight either", kept >= 60 and kept <= 91 and ball.held == &"", "in the hand for %d of 120 frames" % kept)
+	U.check("... no longer than that out of the cameras' sight either", kept >= 77 and kept <= 79 and ball.held == &"", "in the hand for %d of 120 frames" % kept)
 	ball = await _hold_ball()
 	_open(right)
 	await _step(1)
 	U.check("... at once by a grip seen on its way", ball.held == &"", "held by '%s'" % ball.held)
-	for turn in [Vector3(0.0, 1.5, -3.0), Vector3(0.3, 0.0, 0.0)]:
+	# a hand that opened within a frame after all, stopping meanwhile: the throw it was in
+	var v := Vector3(0.0, 1.5, -3.0)
+	ball = await _hold_ball()
+	var p := HOLD
+	for k in 40:
+		if k < 10:
+			p += v / 60.0
+		_pose(right, p)
+		if k == 9:
+			right.set_input(&"grip", 0.0)
+		await _step(1)
+		if ball.held == &"":
+			kept = k - 9
+			break
+	U.check("a moving hand's grip leaps to 0 and stays there: 0.3 s later the ball leaves as it moved then", kept >= 17 and kept <= 19
+			and ball.held == &"" and _vel(ball).distance_to(_chart_dir(v)) < 0.2, "after %d frames, chart velocity %s, expected %s" % [kept, _vel(ball), _chart_dir(v)])
+	# SteamVR's button in the session of 2026-12-27: [s without the grip, then s to the event and s to the
+	# focus, the hand's speed]
+	for press: Array in [[0.167, 0.210, 0.743, 0.0], [0.125, 0.260, 0.679, 0.0], [0.111, 0.212, 0.721, 1.36], [0.146, 0.185, 0.851, 1.14],
+			[0.132, 0.211, 0.729, 1.17]]:
 		ball = await _hold_ball()
-		var p := HOLD
-		for k in 10:
-			p += turn / 60.0
+		p = HOLD
+		var back := roundi(press[0] * 60.0)
+		var visible := back + roundi(press[1] * 60.0)
+		var here := visible + roundi(press[2] * 60.0)
+		var held := 0
+		for k in here + 30:
+			# to and fro, at that speed as the button goes down
+			p.x = HOLD.x + press[3] * 0.25 * sin((k - 5.0) / 60.0 / 0.25)
 			_pose(right, p)
-			if k == 9:
+			if k == 5:
 				right.set_input(&"grip", 0.0)
+			elif k == 5 + back:
+				right.set_input(&"grip", 1.0)
+			elif k == 5 + visible:
+				main._on_session_visible()
+			elif k == 5 + here:
+				main._on_session_focussed()
+			held += await _held_for(ball, 1)
+		U.check("SteamVR's button pressed for %.3f s, the hand moving at %.2f m/s: it holds on" % [press[0], press[3]], held == here + 30,
+				"in the hand for %d of %d frames" % [held, here + 30])
+	# the hands that opened in that session: their speeds; one grip was at 0.47 the frame before 0
+	var wrong := []
+	for speed: float in [0.18, 3.97, 0.0, 0.0, 0.0, 0.17, 0.21, 0.39, 0.29, 0.42, 0.49, 0.0, 0.73, 0.38, 4.93, 5.96, 5.85, 5.52, 0.0]:
+		ball = await _hold_ball()
+		p = HOLD
+		for k in 10:
+			p.x += speed / 60.0
+			_pose(right, p)
+			if k == 8:
+				right.set_input(&"grip", 0.47 if speed == 5.52 else 0.8)
+			elif k == 9:
+				right.set_input(&"grip", 0.0 if speed == 5.52 else 0.3)
 			await _step(1)
-		U.check("a hand moving at %.1f m/s opens within a frame: it throws at once" % turn.length(), ball.held == &""
-				and _vel(ball).distance_to(_chart_dir(turn)) < 0.2, "held by '%s', chart velocity %s, expected %s" % [ball.held, _vel(ball), _chart_dir(turn)])
+		var want := speed if speed > 0.5 else 0.0
+		if ball.held != &"" or absf(_vel(ball).length() - want) > 0.02 * speed:
+			wrong.append("%.2f: held by '%s', at %.2f" % [speed, ball.held, _vel(ball).length()])
+	U.check("the 19 hands that opened in that session let go at once: thrown from 0.5 m/s on, set down below", wrong.is_empty(), str(wrong))
 
 
 class Lines:
@@ -1132,3 +1189,51 @@ func _log() -> void:
 				return not lines.got.any(func(line: String) -> bool: return RegEx.create_from_string(w).search(line) != null))
 		U.check("%s goes: the log has when, and for how long" % order[0], missing.is_empty(), "missing %s in %s" % [missing, lines.got])
 	Journal.remove_logger(lines)
+
+
+# 18
+func _stays() -> void:
+	main._on_session_focussed()
+	var rolled := []
+	var tried := 0
+	var ball: BallWorld.Ball
+	var side := Vector3(1, 0, 0)
+	var top := Vector3(0, 1, 0)
+	for radius: float in [0.2, 0.4]:
+		for above: float in [0.0, 0.1]:             # m from the floor
+			for spot: Vector3 in [side, (side + top).normalized(), top]:
+				for way: Vector3 in [top, side, -side, Vector3(0, 0, 1), (top - side).normalized(), Vector3(0, -0.6, 0.5).normalized(), -top]:
+					_clear()
+					var centre := Vector3(0.5, radius + above, -0.6)
+					var p := centre + (radius + 0.02) * spot
+					if p.y < 0.1 and way.y < 0.0:
+						continue
+					right.set_input(&"grip", 0.0)
+					_pose(right, p)
+					await _step(8)              # it stands there: its jump is no push
+					ball = _ball_at(_chart(centre), radius)
+					right.set_input(&"grip", 1.0)
+					await _step(8)
+					var taken := ball.held == &"right_hand"
+					_open(right)
+					await _step(1)
+					var at := _at(ball)
+					for k in 40:
+						if p.y + way.y / 60.0 > 0.05:
+							p += way * minf(k / 12.0, 1.0) / 60.0
+						_pose(right, p)
+						await _step(1)
+					await _step(20)
+					var d := _at(ball) - at
+					tried += 1
+					if not taken or ball.held != &"" or Vector2(d.x, d.y).length() > 0.01 or _vel(ball).length() > 0.01:
+						rolled.append("r %.1f, %.1f m up, the hand at %s leaving to %s: %.2f m, %.2f m/s" % [radius, above, spot, way, Vector2(d.x, d.y).length(), _vel(ball).length()])
+	U.check("set down by a still hand, a ball stays whichever way the hand leaves", rolled.is_empty() and tried > 70,
+			"%d of %d rolled: %s" % [rolled.size(), tried, rolled.slice(0, 4)])
+	var from := _play(_at(ball)) + Vector3(0.8, 0.0, 0.0)
+	_pose(right, from)
+	await _step(5)
+	for k in 30:
+		_pose(right, from - Vector3(k / 60.0, 0.0, 0.0))
+		await _step(1)
+	U.check("back from out of reach, the hand pushes it", _vel(ball).length() > 0.5, "%.2f m/s" % _vel(ball).length())

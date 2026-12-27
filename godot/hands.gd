@@ -22,8 +22,9 @@ const VELOCITY_WINDOW := 0.06    # s of recent places a velocity is taken from (
 const STALE := 0.1               # s: with the newest place older than this, no velocity (tracking lost)
 const MAX_THROW_SPEED := 25.0    # m/s: a tracking glitch at the release flings nothing farther
 const MAX_THROW_SPIN := 40.0     # rad/s
-const SET_DOWN_SPEED := 0.15     # m/s and rad/s: a hand slower than this, turning slower than
-const SET_DOWN_SPIN := 1.0       # this, sets its toy down at rest
+const SET_DOWN_SPEED := 0.5      # m/s and rad/s: a hand slower than this, turning slower than this, sets its
+const SET_DOWN_SPIN := 1.0       # toy down at rest. Setting a ball down on the Frame it still moves at up to 0.5, and
+                                 # the ball would roll on for metres; a throw is at 1 or more
 const NEW_BALL_RADIUS := 0.2     # m: a new ball in the right hand (its button: README.md)
 const NEW_CUBE_HALF := 0.15      # m: a new cube in the left hand
 # pulling (this file's top)
@@ -93,6 +94,7 @@ class Hand:
 	var rel: Array = []                # a held cube's axes in the hand's axes carried to it
 	var hist: Array = []               # the hand's recent places [t, l, n]
 	var thist: Array = []              # the held toy's [t, l, n, F]
+	var parting: Array = []            # its velocity in the room's axes and its toy's spin when the grip leapt to 0
 	var glide := false                 # a caught toy sliding in: off goes to snug
 	var snug := Vector3.ZERO
 	# pulling (this file's top)
@@ -200,6 +202,11 @@ func update(delta: float, hp: Array, head: Transform3D, controls: Controls, acti
 			_carry(h, delta)
 		else:
 			_hold_still(h)
+		# a grip that leapt to 0 is believed late: if the hand did open, it threw then
+		if h.input.late == 0.0:
+			h.parting = []
+		elif h.parting.is_empty():
+			h.parting = [BallWorld.to_body(h.room, _velocity(h.hist)[0]), _velocity(h.thist)[1]] if h.room else [Vector3.ZERO, Vector3.ZERO]
 		# the grip, with a gap between grabbing and letting go
 		var g := c.squeeze
 		var was := h.closed
@@ -299,18 +306,6 @@ func space_changed(hp: Array) -> void:
 		h.ray = []
 		if h.pull and not h.pull.flying:
 			h.pull.cands.clear()
-
-
-## Hand i hardly moves in the room, nor turns a cube: a toy it lets go now is set down, not thrown.
-func still(i: int) -> bool:
-	var h := list[i]
-	var m := h.moves
-	if m.size() < 2:
-		return true
-	var t: float = m[-1][0] - m[0][0]
-	var turn: Basis = m[-1][2] * m[0][2].transposed()
-	return (m[-1][1] - m[0][1]).length() < SET_DOWN_SPEED * t \
-			and (not h.held is BallWorld.Cube or _rotation_vector(turn.get_rotation_quaternion()).length() < SET_DOWN_SPIN * t)
 
 
 ## Recent places (hist or thist) moved together, their newest to (l, n): new samples, as a frame of
@@ -450,15 +445,13 @@ func _release(i: int) -> void:
 	h.held = null
 	h.glide = false
 	toy.held = &""
-	var v := _velocity(h.thist)
-	var U: Vector4 = _velocity(h.hist)[0]
+	var U: Vector4 = WormholeSpace.combine(h.room, h.parting[0]) if h.parting else _velocity(h.hist)[0]
+	var spin: Vector3 = h.parting[1] if h.parting else _velocity(h.thist)[1]
 	var D := WormholeSpace.combine(h.F, h.off)
 	if D.length() > 1e-7 and U != Vector4.ZERO:
 		U = space.geodesic(h.ball.l, h.ball.n, D / D.length(), D.length(), [U])[2][0]    # carried to the toy
 	if U.length() > MAX_THROW_SPEED:
 		U *= MAX_THROW_SPEED / U.length()
-	# a hand held still sets its toy down at rest: the tracking's tremble would push it
-	var spin: Vector3 = v[1]
 	var gentle := U.length() < SET_DOWN_SPEED and spin.length() < SET_DOWN_SPIN
 	world.event(toy, "released", "set_down" if gentle else "throw")
 	toy.U = Vector4.ZERO if gentle else U

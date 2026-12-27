@@ -75,7 +75,7 @@ class Body:
 	# the tracker of the hand that places it: a toy it holds, or the hand's own ball. Such a body is
 	# kinematic: it pushes the others and is not pushed back.
 	var held := &""
-	var ghost := &""                 # the hand that let it go, until they are apart (_ghosted)
+	var ghost := &""                 # the hand that let it go, until it is out of reach (_ghosted)
 	# s at rest (a ball held by friction, a cube hardly moving): asleep past SLEEP_TIME (asleep)
 	var still := 0.0
 
@@ -470,13 +470,14 @@ func _push(b: Ball, hand: Ball) -> void:
 	_move(b, Nb, pen)
 
 
-## A toy just let go is not pushed by the hand that let it go until it is clear of the hand: the
-## hand held it touching or inside, and set down gently it would be pushed away at once.
+## A toy just let go is not pushed by the hand that let it go until it is out of that hand's reach: the hand
+## held it touching or inside. Nor when it has fallen a little away from it: the hand on its way out would brush it
+## and set it rolling.
 func _ghosted(b: Body, hand: Ball) -> bool:
 	var g: StringName = b.ghost
 	if g == &"" or g != hand.held:
 		return false
-	if distance_to(b, space.embed(hand.l, hand.n)) < hand.radius + 0.01:
+	if distance_to(b, space.embed(hand.l, hand.n)) < Hands.REACH:
 		return true
 	b.ghost = &""
 	return false
