@@ -10,7 +10,8 @@
 #   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat) and --copies counts instead of timing it;
+#                                            repeat, --angles=crowd a group) and --copies counts
+#                                            instead of timing it;
 #                                            --tour and --play (=3: laps) skip the comparison and
 #                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
@@ -51,7 +52,7 @@ if [ "${1:-}" = --here ]; then
 	vrcmd() { timeout "$1" env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "${@:2}" </dev/null; }   # seconds, arguments
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
-		running && [ "$(grep -E '^bench: (start|done)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
+		running && [ "$(grep -E '^bench: (start|done|stopped)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
 			&& echo "a speed check runs in the app now: not touching it (tools/frame.sh stop ends it)"
 	}
 	worn() {   # by the running app's own journal (godot/scene/wear.gd). Other apps leave none.
@@ -383,7 +384,7 @@ case ${1:-} in
 					shift
 					;;
 				--angles=*)
-					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					[[ $1 =~ ^--angles=[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "expected --angles=3,0 or --angles=crowd" >&2; exit 2; }
 					bench+=("$1")
 					shift
 					;;
