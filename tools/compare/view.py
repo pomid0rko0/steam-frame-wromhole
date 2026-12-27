@@ -53,13 +53,15 @@ MAX_GAIN = 0.05         # of a kind's pixels, that much better a moved picture m
 # 0.59 (images a pixel wide and less) and 0.07. Moved by a pixel the objects have 0.12 on: next to them
 # is what has not moved, so no move fits
 MAX_OFF = {'objects': 0.06, 'lines': 0.2, 'lines round the throat': 0.75, 'the beam': 0.15}
+MAX_BARE = 16           # px: curved.py's, but where thin images of lines and of a body lie in one band round
+                        # the photon sphere right eyes have up to 13
 HIDDEN = 0.2            # of the pixels where something hides a line or the beam, at most this may show it (its edge)
 MIN_HIDDEN = 40         # px: fewer say nothing
 STRAY = 3               # px off the beam's place and more: another beam
 MAX_STRAY = 10          # px
-MIN_PIECE = 30          # px: of a line in a square, of the arrows, as many must be there:
+MIN_PIECE = 30          # px: of a line in a square, of the arrows, of an object, as many must be there:
 MIN_THERE = 0.35        # that much of them. Right ones have 0.5 and more, a missing one up to 0.01
-MIN_INNER = 12          # px: and of an object as many, clear of its edges
+MIN_TEXELS = 4          # and of an object in foveation's texture as many texels
 MIN_LINE = 120          # px: and of a whole line of as many
 MIN_IN_PLACE = 0.3      # that much on the very pixel: right ones have 0.5 and more, a missing one none
 MAX_SHADE = 60          # of 255: a line's pixel may be as far off its colour there: it changes along it
@@ -413,35 +415,25 @@ class Expected:
         self.head = arrow & ~strip
         self.pieces, self.whole = (pieces, names), (whole, [f'field line {q}' for q in range(whole.max() + 1)])
         self.straight_object, solids = thing, [f'object {q}' for q in range(len(scenery()[0]))]
-        self.objects = self.seen_whole(thing), solids
+        self.objects = self.in_texture(thing), solids
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
 
 
-    def seen_whole(self, thing):
+    def in_texture(self, thing):
         """The objects by the pixel, those of foveation's texture by the texel that gives a pixel most of its
-        colour, if that is a quarter and more; of what is seen through the zone only what has the same
-        object on every side of it: a thinner image comes and goes with the last digits of the ray."""
+        colour, if that is a quarter and more; none seen by fewer than MIN_TEXELS: whether one ray meets a
+        thin image its last digits decide."""
         b = self.back
-        through = np.where(self.straight, -1, thing)
-        if rays.FOVEA:
-            at, w = (np.stack([q[i] for q in b.four]) for i in (0, 1))
-            texel = inner(b.thing.reshape(b.shape)).ravel()[at]
-            top = np.argmax(np.where(texel >= 0, w, 0.0), 0)[None]
-            of, share = (np.take_along_axis(q, top, 0)[0] for q in (texel, w))
-            through = np.where(share >= 0.25, of, -1)
-        else:
-            through = inner(through)
-        return np.where(self.straight, thing, through)
-
-
-def inner(which):
-    """A map of which thing is where, but for the places next to another or none."""
-    same = np.ones(which.shape, bool)
-    for axis in (0, 1):
-        for by in (1, -1):
-            same &= np.roll(which, by, axis) == which
-    return np.where(same, which, -1)
+        if not rays.FOVEA:
+            return thing
+        at, w = (np.stack([q[i] for q in b.four]) for i in (0, 1))
+        top = np.argmax(np.where(b.thing[at] >= 0, w, 0.0), 0)[None]
+        texel, share = (np.take_along_axis(q, top, 0)[0] for q in (at, w))
+        texel = np.where((share >= 0.25) & ~self.straight, texel, -1)
+        number = np.bincount(b.thing[np.unique(texel[texel >= 0])] + 1, minlength=len(scenery()[0]) + 1)
+        of = np.where(texel >= 0, b.thing[texel], -1)
+        return np.where(self.straight, thing, np.where(number[of + 1] >= MIN_TEXELS, of, -1))
 
 
 def grown(a, by=1):
@@ -482,7 +474,7 @@ class Judge:
         b, over = e.back, np.where(e.beam, e.beam_way, np.inf)
         # what is drawn over a body, and what of the rest has its colours, say nothing of it
         other = grown(e.any_line, 2) | grown(e.beam_place, STRAY) | grown(rays.shown(e.seen) > 0, 2)
-        self.solid = rays.Bodies(b, ignore=other, reach=e.reach)
+        self.solid = rays.Bodies(b, ignore=other, reach=e.reach, most_bare=MAX_BARE)
         self.show = self.solid.shows(img)
         self.fine = self.solid.fine(self.show)
         mixed = b.covered()
@@ -512,7 +504,7 @@ class Judge:
         self.sought = {'piece of a line': (np.where(lone, piece, -1), pieces, SHIFT, MIN_PIECE, MIN_THERE),
                        'line': (np.where(visible, line, -1), lines, 0, MIN_LINE, MIN_IN_PLACE),
                        'arrows': (np.where(visible & e.head, 0, -1), ['the arrows'], 0, MIN_PIECE, MIN_THERE),
-                       'object': (np.where(solid, thing, -1), objects, 0, MIN_INNER, MIN_THERE)}
+                       'object': (np.where(solid, thing, -1), objects, 0, MIN_PIECE, MIN_THERE)}
         # and what must fit best where it is
         self.placed = {'line': (np.where(shown & e.any_line, line, -1), lines, e.line),
                        'object': (np.where(self.plain & e.object, e.straight_object, -1), objects, e.seen)}

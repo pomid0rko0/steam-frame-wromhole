@@ -57,7 +57,6 @@ MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
 MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
 MAX_BARE = 3            # px a body must cover all across, with none of its kind within REACH: right eyes have none
-MIN_BARE = 10           # px of a patch of one kind clear of others, from which it is tried missing
 MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner than a pixel for
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
@@ -921,10 +920,11 @@ class Bodies:
     in the curved zone: there a pixel shows what its own ray meets. Everything else is what the
     picture's quad draws, by the pixel or, with foveation, by the texel (docs/geometry.md).
     ignore: pixels to leave out; reach [H, W]: how far each pixel's ray goes before something else
-    hides a body: those are left out too."""
+    hides a body: those are left out too. most_bare: instead of MAX_BARE."""
 
-    def __init__(self, back, ignore=None, reach=None):
+    def __init__(self, back, ignore=None, reach=None, most_bare=None):
         self.back, e = back, D['eyes'][back.side]
+        self.most_bare = MAX_BARE if most_bare is None else most_bare
         pixels = texels_of(back.side)
         at = np.full(pixels.px.size, -1)
         at[pixels.used] = np.arange(len(pixels.used))
@@ -1090,7 +1090,7 @@ class Bodies:
         for k in (1, 2):
             there |= (self.want == k) & ndimage.binary_dilation(show == k, np.ones((2 * REACH + 1, 2 * REACH + 1)))
         bare = int((self.sure & ~there).sum())
-        if any and bare > MAX_BARE:
+        if any and bare > self.most_bare:
             return ['bare'], None
         share = sum(np.bincount(which[there[where]], minlength=len(self.long)) for which, where in self.lone)
         share = np.where(self.sizes >= FEW, share / np.maximum(self.sizes, 1), 1.0)
@@ -1099,7 +1099,7 @@ class Bodies:
         grown = np.abs(np.r_[np.zeros(len(self.names)), grown]) / (FEW + MAX_GROWN * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
         faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
-                                                    (bare, 'of a body show none near', MAX_BARE)) if n > most]
+                                                    (bare, 'of a body show none near', self.most_bare)) if n > most]
         for bad, what in ((share < MIN_THERE, 'missing'), (gain > 1, 'moved'), (grown > 1, 'of another size')):
             faults += [f'{self.name(i)} {what}' for i in np.nonzero(bad)[0]]
         faults += [f'a patch {aside[i]:.2f} px aside, at ({self.centres[1, i]:.0f}, {self.centres[0, i]:.0f})' for i in np.nonzero(aside > MAX_OFFSET)[0]]
@@ -1223,7 +1223,7 @@ class Bodies:
         for i in np.nonzero(self.sizes >= FEW)[0]:
             yield f'{self.name(i)} gone', gone(self.number == i if i < len(self.names) else whose == i - len(self.names))
         clear = self.sure & apart(self.patch, self.want)
-        for i in np.nonzero(np.bincount(self.patch[clear], minlength=1) >= MIN_BARE)[0]:
+        for i in np.nonzero(np.bincount(self.patch[clear], minlength=1) > 2 * self.most_bare + 3)[0]:
             y, x = np.nonzero(self.patch == i)
             yield f'a patch of {len(y)} px at ({x[0]}, {y[0]}) gone', gone(self.patch == i)
         for b in np.nonzero(long >= FEW)[0]:
