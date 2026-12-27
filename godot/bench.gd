@@ -7,7 +7,8 @@ extends Node
 ##
 ## Compare variants in both orders to spread thermal and clock drift evenly. Use a
 ## lower rate for the comparison because one late frame can put SteamVR at half rate
-## and inflate the GPU cost of the following variant too.
+## and inflate the GPU cost of the following variant too. At that rate only a held clock
+## (GpuClock) keeps the light variants comparable. The tour runs at the clock play gets.
 
 const RateMeter := preload("res://rate_meter.gd")
 const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset (_ready)
@@ -150,6 +151,7 @@ var zone_results: Array = []    # the zone's passes': per place, per variant, pe
 var _zone_counts: Array[Vector2i] = []   # per place: the balls and cubes in the zone with the cube there
 var tour: Array[Step] = []      # the tour's steps (_make_tour)
 var steam := SteamFrames.new()
+var clock := GpuClock.new()     # held while the comparison runs
 var report: BenchReport          # new for each requested rate
 var meter := RateMeter.new()    # fed by main.rate each frame
 var counting := false
@@ -405,6 +407,8 @@ func start() -> void:
 		tour_s += s.secs + (TOUR_RECOVER * tour_scale if s.recover else 0.0)
 	var total := plan.size() * (warm + time) + preparing * PREPARE + (tour_s if _headset() else 0.0)
 	_show("замер: закрой глаза, не двигай головой, ~%d мин" % ceili(total / 60.0))
+	if _headset():
+		clock.hold(main.rate.gpu_clock)     # the variants' preparing gives it time
 	_rate(RATE, "prepare")
 
 
@@ -460,6 +464,8 @@ func _process(delta: float) -> void:
 					_prepare()
 				else:
 					phase = "segments"
+					if _headset():
+						print("bench: GPU clock ", clock.answer())
 					_begin(0)
 		"segments":
 			_segment()
@@ -542,6 +548,7 @@ func _segment() -> void:
 ## The GPU's clock now (read twice a segment: a kernel file each frame is not free).
 func _clock() -> void:
 	var mhz: int = main.rate.gpu_mhz()
+	report.observe_clock(mhz)
 	if mhz > 0:
 		clock_lo = mhz if clock_lo == 0 else mini(clock_lo, mhz)
 		clock_hi = maxi(clock_hi, mhz)
@@ -628,6 +635,7 @@ func _end_segment() -> void:
 
 
 func _compared() -> void:
+	clock.let_go()
 	_restore()      # the tour runs with the foveation chosen in the menu
 	# each variant against the first, averaged over the places (geometric mean)
 	var summary := []
@@ -895,6 +903,7 @@ func _finish(tour_line: String, whole := true) -> void:
 	running = false
 	counting = false
 	phase = ""
+	clock.let_go()
 	_restore()
 	# the toys as they were: at the length they were at (_restore)
 	var toys: Toys = main.toys

@@ -186,6 +186,19 @@ func _initialize() -> void:
 			all.peak == 8 and all.peak_at.pose[0] == 0.0 and all.peak_end.pose[0] == 1.0
 			and all.longest == 8 and all.longest_at.step == 1 and all.gap == 6 and all.gap_at.step == 3
 			and r.steps[1].peak == 5 and b._delays(all, true).contains("шаг 3"))
+	# The clock is part of a comparison's conditions: only a steady one compares light frames.
+	r = BenchReport.new(72)
+	r.observe(72.0, EYE)
+	U.check("no clock shown, none claimed", r.conditions(true) == "72 Гц, 2160×2160 на глаз", r.conditions(true))
+	for mhz in [903, 0, 903]:
+		r.observe_clock(mhz)
+	U.check("a steady clock is named", r.conditions(true) == "72 Гц, 2160×2160 на глаз · видеокарта 903 МГц"
+			and r.conditions(false) == "72 Hz, 2160x2160 per eye, GPU at 903 MHz", r.conditions(false))
+	r.observe_clock(629)
+	r.observe_clock(770)
+	U.check("one segment at another clock and the light variants are not to be trusted",
+			r.conditions(true).ends_with("видеокарта 629–903 МГц, лёгкие варианты завышены")
+			and r.conditions(false).contains("629..903 MHz not steady"), r.conditions(true))
 	# Each miss one second apart falls outside the other one's window,
 	# even at rates whose period is not a whole number of nanoseconds.
 	for hz in [72, 90, 144]:
