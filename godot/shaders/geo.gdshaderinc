@@ -851,6 +851,9 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	xb = max(xb, xd);
 	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, se);
 	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
+	// the margins at the bracket's ends: the start is above the floor
+	float ra = g_prof.x + 2.0 * g_prof.y * se.x * se.x;
+	float m0 = max(geo_floor_angle(d, max(ra, abs(d))) - abs(phase + dir * pl.x), 0.0), m1 = 0.0;
 	for (int j = 0; j < 2; j++) {
 		float x = j == 0 ? xmid : xb;
 		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
@@ -879,7 +882,7 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
 				if (margin > 0.0) break;
 			}
-			if (last || abs(margin) < 1e-7 || abs(x1-x0) < 1e-6 || it == 21) {
+			if (last || abs(margin) < 1e-6 || abs(x1-x0) < 1e-6 || it == 21) {
 				vec2 point = origin + dir * pl;
 				hit.psi = point.x;
 				hit.way = point.y;
@@ -891,17 +894,25 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 			}
 			// Newton on the angular margin. Multiply both terms by q
 			// to keep the rate finite at r = |d|. Bisect outside.
-			if (margin > 0.0) x0 = x; else x1 = x;
+			if (margin > 0.0) {
+				x0 = x;
+				m0 = margin;
+			} else {
+				x1 = x;
+				m1 = margin;
+			}
 			float dr = 4.0 * g_prof.y * se.x * se.y;
 			float dpsi = 2.0 * geo_F(g.b, u).x;
 			float slope = d * dr / r - sign(a) * dir * dpsi * q;
-			float xn = x - margin * q / slope;
+			// q grows as the root of x - xd: a line in y, x = xd + y^2, is nearer to the margin than one in x
+			float dx = margin * q / slope, y = xd > 0.0 ? 1.0 - 0.5 * dx / (x - xd) : 0.0;
+			float xn = y > 0.0 ? xd + (x - xd) * y * y : x - dx;
 			bool newton = geo_finite(xn) && (xn - x0) * (xn - x1) < 0.0;
 			// Next to a root that is not a double one Newton's error is about the step's square, and the margin then
 			// only roundoff, which further steps would follow.
-			last = newton && abs(margin) < 1e-3 && abs(xn - x) < min(3e-4, 0.03 * was);
+			last = newton && abs(margin) < 1e-3 && abs(xn - x) < min(3e-4, 0.2 * was);
 			was = abs(xn - x);
-			x = newton ? xn : 0.5 * (x0 + x1);
+			x = newton ? xn : mix(x0, x1, clamp(m0 / max(m0 - m1, 1e-9), 0.1, 0.9));
 		}
 		xa = x;
 	}

@@ -608,51 +608,62 @@ vec3 zone_bins(float chi, float rad, out uint at) {
 // At a place of its way, r from the throat's middle and turned by psi from the eye, a ray is above the floor if
 //   sin(psi) t.z > -(lift / r + en.z cos(psi)),
 // t its plane's direction across en. So of the rays that differ only by their plane those are clear of the floor all
-// through the zone that have t.z between two numbers, whatever the shape. The highest that the right side over sin(psi)
-// comes for psi from a to b within 0..pi and r from r0 to r1:
-float zone_floor_side(float a, float b, float r0, float r1, float up) {
-	float k = min(g_lift / r0, g_lift / r1);
-	float ca = geo_cos(a), cb = geo_cos(b);
-	float most = max(-(k + up * ca) / max(geo_sin(a), 1e-9), -(k + up * cb) / max(geo_sin(b), 1e-9));
-	// that is highest where cos(psi) = -up / k
-	if (k > abs(up) && ca * k > -up && cb * k < -up) most = max(most, -sqrt((k - up) * (k + up)));
-	return most;
+// through the zone that have t.z between two numbers, whatever the shape: the highest that the right side over sin(psi)
+// comes where sin(psi) > 0, and the lowest where it is below.
+
+// (psi, r) of the ray at s of piece k: x of a fillet, l of the cylinder
+vec2 zone_floor_at(ZonePath z, int k, float s) {
+	if (k == 2) return vec2(z.at2.x + (s - z.l2) * z.dl2 * z.cyl.x, g_prof.x);
+	vec2 pl, se;
+	geo_leg_at(z.g, s, pl, se);
+	return vec2(k == 1 ? z.at2.x - pl.x : zone_at3(z).x + pl.x, g_prof.x + 2.0 * g_prof.y * se.x * se.x);
 }
 
-// The two for all the rays of an eye between chi0 and chi1 off its outward radial direction (zone_span's), by parts of
-// their ways. None is clear for sure: x > y.
+// Those of the part of a way with a, m and b (each psi, r) at its start, half way and end, by the least of lift / r +
+// en.z cos(psi) and the sines there; each by the three, a parabola's height over the line of its ends further.
+vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
+	if (abs(b.x - a.x) > 1.5) return vec2(1e9, -1e9);
+	vec3 over = g_lift / vec3(a.y, m.y, b.y) + up * vec3(geo_cos(a.x), geo_cos(m.x), geo_cos(b.x)), sn = vec3(geo_sin(a.x), geo_sin(m.x), geo_sin(b.x));
+	float least = min(min(over.x, over.y), over.z) - 0.5 * abs(over.x + over.z - 2.0 * over.y), bow = 0.5 * abs(sn.x + sn.z - 2.0 * sn.y);
+	float hi = max(max(sn.x, sn.y), sn.z) + bow, lo = min(min(sn.x, sn.y), sn.z) - bow;
+	// above the floor at such a turn, the nearer to straight across the closer; below it, the other way round
+	return vec2(hi <= 0.0 ? -1e9 : (least > 0.0 ? -least / hi : (lo > 0.0 ? -least / lo : 1e9)), lo >= 0.0 ? 1e9 : (least > 0.0 ? -least / lo : (hi < 0.0 ? -least / hi : -1e9)));
+}
+
+// The two for the rays of an eye chi off its outward radial direction, by parts of their way; and how far they turn in
+// all, and on which side of the photon sphere they are and where the eye is on the way
 const int ZONE_FLOOR_PARTS = 16;
-vec2 zone_span_floor(float el, vec3 eye, vec3 en, float chi0, float chi1) {
-	ZonePath z0 = zone_way(el, eye, en, chi0), z1 = zone_way(el, eye, en, chi1);
+vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
+	ZonePath z = zone_way(el, eye, en, chi);
 	vec2 clear = vec2(-1e9, 1e9);
-	const vec2 none = vec2(1e9, -1e9);
-	if (z0.first == 4 && z1.first == 4) return clear;
-	if (z0.first != z1.first || z0.passes != z1.passes) return none;
-	for (int k = max(z0.first, 1); k <= 3; k++) {
-		if (k == 2 && !z0.passes) continue;
-		vec2 st = k == 2 ? vec2(-g_prof.z, g_prof.z) : vec2(g_prof2.w, 0.5 * GEO_PI);
-		vec3 a0 = zone_turn_at(z0, k, st.x), a1 = zone_turn_at(z1, k, st.x);
-		float ra = zone_profile(z0, k, st.x).x;
-		for (int j = 1; j <= ZONE_FLOOR_PARTS; j++) {
-			float s = mix(st.x, st.y, float(j) / float(ZONE_FLOOR_PARTS));
-			vec3 b0 = zone_turn_at(z0, k, s), b1 = zone_turn_at(z1, k, s);
-			float rb = zone_profile(z0, k, s).x, lo = min(min(a0.x, a1.x), min(b0.x, b1.x)), hi = max(max(a0.x, a1.x), max(b0.x, b1.x));
-			// the parts none of them comes to, or all above the floor whatever the turn
-			if (abs(a0.y + a1.y + b0.y + b1.y) < 4.0 && g_lift < max(ra, rb)) {
-				if (hi - lo >= ZONE_PI2) return none;
-				float n = ZONE_PI2 * floor(lo / ZONE_PI2);
-				for (int m = 0; m < 2; m++) {
-					if (hi - n >= 0.0 && lo - n <= GEO_PI) clear.x = max(clear.x, zone_floor_side(max(lo - n, 0.0), min(hi - n, GEO_PI), ra, rb, en.z));
-					if (lo - n <= ZONE_PI2 && hi - n >= GEO_PI) clear.y = min(clear.y, -zone_floor_side(max(ZONE_PI2 + n - hi, 0.0), min(ZONE_PI2 + n - lo, GEO_PI), ra, rb, en.z));
-					n += ZONE_PI2;
-				}
+	if (z.first != 4) for (int k = max(z.first, 1); k <= 3; k++) {
+		if (k == 2 && !z.passes) continue;
+		// from the way's start on the piece to its end: a turn back, the cylinder's end or the zone's
+		bool eye_on = k == z.first;
+		vec2 st = k == 2 ? vec2(-g_prof.z, g_prof.z) : vec2(0.0, z.g.xL);
+		if (eye_on && k == 1) st.y = z.eye.y;
+		if (eye_on && k == 3) st.x = z.eye.y;
+		if (eye_on && k == 2) st = z.dl2 > 0.0 ? vec2(z.l2, st.y) : vec2(st.x, z.l2);
+		vec2 a = zone_floor_at(z, k, st.x);
+		for (int j = 0; j < ZONE_FLOOR_PARTS; j++) {
+			vec2 m = zone_floor_at(z, k, mix(st.x, st.y, (float(j) + 0.5) / float(ZONE_FLOOR_PARTS)));
+			vec2 b = zone_floor_at(z, k, mix(st.x, st.y, float(j + 1) / float(ZONE_FLOOR_PARTS)));
+			if (g_lift < max(max(a.y, b.y), m.y)) {
+				vec2 c = zone_part_clear(a, m, b, en.z);
+				clear = vec2(max(clear.x, c.x), min(clear.y, c.y));
 			}
-			a0 = b0;
-			a1 = b1;
-			ra = rb;
+			a = b;
 		}
 	}
-	return clear + vec2(1e-4, -1e-4);
+	return vec4(clear, z.at4.x, float(z.first) + (z.passes ? 8.0 : 0.0));
+}
+
+// And for all the rays between two such, a and b: no further from both than a quarter of what they are apart (their turns, less than
+// 0.3 apart, are a line to within a tenth of that); next to the photon sphere
+// the turns of the two tell nothing of those between them, so that none is clear for sure (x > y)
+vec2 zone_span_clear(vec4 a, vec4 b) {
+	if (a.w != b.w || abs(a.z - b.z) > 0.3) return vec2(1e9, -1e9);
+	return vec2(max(a.x, b.x) + 0.25 * abs(a.x - b.x), min(a.y, b.y) - 0.25 * abs(a.y - b.y)) + vec2(1e-4, -1e-4);
 }
 
 // The point of a hit (R^4), the light's way in there (R^4, unit), l there and which time the ray is round the throat

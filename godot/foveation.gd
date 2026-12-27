@@ -16,6 +16,7 @@ const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 const FILLS := 32768                # tiles taken from their first rays, at most (some 9 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
 const ZONE_ROWS := 4
+const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone
@@ -469,7 +470,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_dispatch(cl, ceili(XT_N / 64.0), 2 * views, 1)
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_floor"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_floor"), 0)
-	_rd.compute_list_dispatch(cl, 8, 1, views)
+	_rd.compute_list_dispatch(cl, ceili(FLOOR_BINS / 63.0), 1, views)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()

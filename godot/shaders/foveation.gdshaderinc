@@ -71,8 +71,8 @@ layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray ou
 #endif
 // the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel); then a row an eye of
 // the rays clear of the floor in the zone: FLOOR_BINS spans of 0..pi of their angle off the eye's outward radial
-// direction, and between which two numbers their plane's direction's z has to be (zone_span_floor)
-#define FLOOR_BINS 512
+// direction, and between which two numbers their plane's direction's z has to be (zone_span_clear)
+#define FLOOR_BINS 2048
 layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 // A list for a later pass: its dispatch, LIST_ROW groups a row (one direction takes 65535 at most on the headset, and
@@ -242,14 +242,16 @@ void main() {
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(abs(EYE(0, v).x), eye, (row & 1) == 0, EYE(5, v).xy, k));
 }
 #elif defined(ZONE_FLOOR)
-// An invocation for each of the FLOOR_BINS spans of 0..pi of eye z's
+// An invocation for each of the ends of 63 of the FLOOR_BINS spans of 0..pi of eye z's
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared vec4 s_ray[64];
 void main() {
-	int k = int(gl_GlobalInvocationID.x);
-	uint v = gl_GlobalInvocationID.z;
+	int k = int(63u * gl_WorkGroupID.x + gl_LocalInvocationIndex);
+	uint v = gl_GlobalInvocationID.z, i = gl_LocalInvocationIndex;
 	vec4 e = EYE(0, v);
-	float wide = GEO_PI / float(FLOOR_BINS);
-	imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_floor(e.x, EYE(4, v).xyz, e.yzw, float(k) * wide, float(k + 1) * wide), 0.0, 0.0));
+	s_ray[i] = zone_chi_clear(e.x, EYE(4, v).xyz, e.yzw, GEO_PI * min(float(k) / float(FLOOR_BINS), 1.0));
+	barrier();
+	if (i < 63u && k < FLOOR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(s_ray[i], s_ray[i + 1u]), 0.0, 0.0));
 }
 #elif defined(ZONE_SPANS_)
 // A workgroup for ZONE_BINS / 8 bins of body y's and eye z's, and what they make of the wider ones
@@ -737,7 +739,7 @@ void main() {
 	s_a[i] = a;
 	s_o[i] = o;
 	barrier();
-	// The floor in the zone fills the tile if the parabolas go through its eight, within a two-hundredth of a texel, and
+	// The floor in the zone fills the tile if the parabolas go through its eight, within a fiftieth of a texel, and
 	// no turn round the throat is between any
 	vec4 fa = vec4(0.0), fo = vec4(0.0), lowest = vec4(1e9), highest = vec4(-1e9);
 	vec2 last = vec2(1e9), most = vec2(-1e9);
@@ -763,7 +765,7 @@ void main() {
 	vec2 u = 2.0 * probe_at(k) - 1.0;
 	vec4 fw = (highest - lowest) / 7.0, off = abs(probe_value(qo, u) - o);
 	s_on[i] = last.y > 0.5 && most.x - last.x < 1.0 && off.x < 2e-3 && off.y <= 2e-3 * o.y
-			&& all(lessThanEqual(abs(probe_value(qa, u) - a), vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
+			&& all(lessThanEqual(abs(probe_value(qa, u) - a), vec4(vec3(0.02 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
 	barrier();
 	if (!on || k != 0u) return;
 	// the tests' pictures (mark, probe) are a ray's a texel
