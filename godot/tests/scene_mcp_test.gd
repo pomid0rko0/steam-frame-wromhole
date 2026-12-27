@@ -257,6 +257,77 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
+## The menu open in a recorded frame: a value stepped to and not yet in effect, the speed check's
+## result, every row. By the time of the replay all of it is different, and release brings that back.
+func _open_menu() -> void:
+	var p := main.menu
+	var length := 2.0 * main.space.Lc
+	p.set_open(true)
+	p.bench_status("замер: 6,9 мс\nпропусков 0 из 100")
+	p.select("fly")
+	p.change(1)
+	# However many frames the pictures take, the value still waits and the head's lines stay.
+	p.pending_t = -60.0
+	main.rate.pause()
+	var was := U.menu_look(p)
+	var shot := await _call("eyes", {"width": 0})
+	U.check("recorded with a value picked, not yet in effect", p.pending == 1 and U.menu_look(p) == was
+			and str(was).contains("без гравитации") and str(was).contains(str(Menu.COLOR_PENDING)))
+	main.rate.resume()
+	p.move(1)
+	for i in 6:
+		await process_frame
+	main.set_gravity_view(1)
+	main.set_length(30.0)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(false)
+	p.bench_status("замер: другой")
+	p.move(1)
+	for i in 6:
+		await process_frame
+	var live := await _state("take_control")
+	var now := U.menu_look(p)
+	U.check("other settings since", live.settings.menu_open and not live.settings.fall and now != was)
+	var frame: int = JSON.parse_string(shot.content[0].text).frame
+	await _state("replay", {"first": frame})
+	U.check("replay: the menu as it was", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var again := await _call("eyes", {"width": 0})
+	for i in 2:
+		U.check("replay: the whole picture of eye %d with the menu open" % i, again.content[1 + i].data == shot.content[1 + i].data)
+	await _state("step", {"frames": 3, "changes": {"gravity_view": 2}})
+	U.check("a step from there: the menu stays the frame's", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var clip := await _state("save_episode", {"first": frame - 2, "last": frame})
+	for mode in ["state", "simulate"]:
+		await _state("replay", {"first": live.frame})
+		U.check("back at the last live frame, the menu too", U.menu_look(p) == now, _missing(now, U.menu_look(p)))
+		var played := await _state("play_episode", {"episode": clip.episode, "mode": mode})
+		U.check("episode, %s: the menu as it was" % mode, played.difference.is_empty() and U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	# A recording of a build whose menu had one row less, its columns narrower.
+	var short: Dictionary = server._frame(frame).rows.duplicate(true)
+	short.lines.pop_back()
+	short.width -= 0.05
+	p.show_recorded("", short, Color.BLACK)
+	U.check("another menu's rows: all of them and no others", p.labels.all(func(l: Array) -> bool:
+			return l[0].visible == (p.labels.find(l) < short.lines.size())))
+	await _state("release")
+	var after := U.menu_look(p)
+	# The head's lines count the frames of the second, so they move on.
+	var steady := func(look: Array) -> Array: return look.filter(func(s: String) -> bool: return not s.contains("кадр/с"))
+	U.check("release: the menu of now", steady.call(after) == steady.call(now) and p.pending == -1, _missing(steady.call(now), after))
+	main.set_gravity_view(0)
+	main.set_length(length)
+	main.set_fall(true)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(true)
+	p.bench_status("")
+	p.set_open(false)
+
+
+## What one look has and the other lacks.
+func _missing(want: Array, got: Array) -> String:
+	return str(want.filter(func(s: String) -> bool: return not got.has(s))).left(300)
+
+
 # Start inside a pull. Force a machine which can try only one trajectory
 # per frame while recording, then replay on our ordinary fast machine.
 func _pull_episode() -> void:
@@ -439,5 +510,6 @@ func _run() -> void:
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _live_throw()
+	await _open_menu()
 	await _pull_episode()
 	_finish()

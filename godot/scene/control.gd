@@ -15,6 +15,7 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m.live = false
 	original = live
 	m.menu.set_process(false)
+	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
 	views.take(live)
@@ -26,6 +27,7 @@ func release() -> void:
 	m.live = true
 	m.pace()
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
+	m.menu.controlled = false
 	m.rate.resume()
 	m.menu.set_process(true)
 
