@@ -214,6 +214,32 @@ bool lens_near(float el, float re, vec4 D, float ang) {
 	return ca < 0.0 && b < g_prof2.x + ang * sqrt(max(re * re - b * b, 0.0));
 }
 
+#ifdef FLOOR_IN_ZONE
+// The floor that ray meets before it leaves the zone (geo_floor's result: 1 in the zone, then s; turn: how far it
+// has turned there)
+int lens_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, float over, out LensSeen s, out float turn) {
+	GeoFloor f;
+	int met = geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, over, f);
+	vec2 sc = geo_sincos(f.psi);
+	vec3 n = sc.y * en + sc.x * t;
+	turn = f.psi;
+	s.kind = 1;
+	s.sheet = f.l < 0.0 ? -1.0 : 1.0;
+	s.ab = look_side(f.l);
+	s.way = f.way;
+	s.d = ca * en + sa * t;
+	s.p = f.r * n;
+	s.n = vec3(0.0, 0.0, 1.0);
+	s.albedo = vec3(0.0);
+	s.box = vec3(0.0);
+	s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
+#ifdef GRAVITY
+	if (met == 1) s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
+#endif
+	return met;
+}
+#endif
+
 // What the ray of the eye at (el, en) meets: the ray as geo_exit_ray gives it (lensed: its result;
 // ca, sa, t, b, gap, sigma), eye as geo_exit_ray has it, w its way across the zone if lensed (geo_exit_way's,
 // or by the eye's table: geo_xt_way), near: a ray that misses the zone looks for the bodies on its
@@ -226,29 +252,13 @@ LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, floa
 	vec3 pos = eye.x * en, dir = ca * en + sa * t;
 	LensSeen s;
 #ifdef FLOOR_IN_ZONE
-	GeoFloor f;
-	int met = lensed ? geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f) : 0;
+	float turn;
+	int met = lensed ? lens_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, s, turn) : 0;
 	if (met == 2) {
 		lensed = false;
 		near = false;
 	}
-	if (met == 1) {
-		vec2 sc = geo_sincos(f.psi);
-		vec3 n = sc.y * en + sc.x * t;
-		s.kind = 1;
-		s.sheet = f.l < 0.0 ? -1.0 : 1.0;
-		s.ab = look_side(f.l);
-		s.way = f.way;
-		s.d = dir;
-		s.p = f.r * n;
-		s.n = vec3(0.0, 0.0, 1.0);
-		s.albedo = vec3(0.0);
-		s.box = vec3(0.0);
-		s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
-#ifdef GRAVITY
-		s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
-#endif
-	} else
+	if (met != 1)
 #endif
 	{
 		float way = 0.0;

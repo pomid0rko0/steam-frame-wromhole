@@ -53,7 +53,8 @@ Every built-in sin and cos goes through the headset driver's range reduction
     radian, and exactly), and issue #147's four;
     for all section part lengths, each row's two items, its fraction between them and its gap flag;
   the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
-    shooting backwards from known tangencies on sharp and broad fillets;
+    shooting backwards from known tangencies on sharp and broad fillets; and no ray that meets it is one of those
+    an eye's row (zone_way.gdshaderinc) tells to be clear of it;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
@@ -300,6 +301,20 @@ void main() {
 		}
 		outp[O] = vec4(float(code), f.psi, f.l, f.way);
 		outp[O + 1] = vec4(f.r, f.wd, sheet, turn);
+	} else if (mode == 20) {    // a = (eye l, n), c = a ray there: (geo_floor's code, 1 if the eye's row (foveation's
+		// ZONE_FLOOR) has it clear of the floor all through the zone; the way, the ray's plane's z)
+		float al = abs(a.x);
+		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
+		float ca, sa, b, gap, sigma;
+		vec3 t;
+		outp[O] = vec4(-1.0);
+		if (geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma)) {
+			GeoFloor f;
+			int code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0).x, f);
+			float wide = GEO_PI / FLOOR_BINS.0, k = floor(geo_atan2(sa, ca) / wide);
+			vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI)));
+			outp[O] = vec4(float(code), t.z > clear.x && t.z < clear.y ? 1.0 : 0.0, f.way, t.z);
+		}
 	} else if (mode == 9) {     // a = (u, v), c = (en, size), C: a ball's node (l, alpha), t
 		vec3 t;
 		vec4 col = zone_ball_column(a.x, c.xyz, inp[I + 2], c.w, t);
@@ -386,12 +401,13 @@ void main() {
 
 
 def shader_source(*, faults=False, shaders=SHADERS):
-    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail')
+    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail', 'zone_way')
     geometry = '\n'.join((shaders / f'{name}.gdshaderinc').read_text() for name in files)
     diagnostic = Path(__file__).with_name('diagnostics.glsl').read_text()
     # Ask for every name in the CPU layout. Only the shader supplies the values.
     probe = '\n'.join(f'outp[O + {2 + i // 4}][{i % 4}] = float({name});' for i, name in enumerate(LAYOUT))
-    kernel = KERNEL.replace('#include_layout_probe', probe)
+    bins = re.search(r'#define FLOOR_BINS (\d+)', (SHADERS / 'foveation.gdshaderinc').read_text())[1]
+    kernel = KERNEL.replace('#include_layout_probe', probe).replace('FLOOR_BINS', bins)
     return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), kernel))
 
 
@@ -429,7 +445,7 @@ class Gpu:
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
         """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
-        if mode not in range(20):
+        if mode not in range(21):
             raise ValueError(f'unknown GPU mode {mode!r}')
         if paths is not None:
             self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
@@ -1233,6 +1249,34 @@ def grazing_checks(name, S, gpu):
     gpu.prog['g_lift'] = LIFT
     return not check(f'{name}: grazing the floor and a millimetre either way', not wrong,
                      f'{total} rays, worst error {worst:.3g} m' + (f', wrong (l, speed, lift, A, expected way, code, l, way): {wrong}' if wrong else ''))
+
+
+def clear_checks(name, S, gpu, rng):
+    """Rays an eye's row of angles (zone_way.gdshaderinc) tells to be clear of the floor all through the zone, which
+    foveation then does not look for: geo_floor must meet none there. At floors anywhere through the throat."""
+    places = eye_places(S)
+    n, lifts, wrong, clear, none = 6000, S.Rout * rng.uniform(-0.98, 0.98, 4), [], 0, 0
+    for lift in lifts:
+        lift = float(np.float32(lift))
+        rows = []
+        while len(rows) < n:
+            el, en = float(np.float32(eye_at(places, rng))), unit(rng.normal(size=3))
+            if float(S.r(abs(el))) * en[2] <= -lift + 1e-3:        # an eye under the floor: none
+                continue
+            d = unit(rng.normal(size=3)) if rng.uniform() < 0.5 else unit(np.r_[-np.sign(el) or 1.0, 0.4 * rng.normal(size=2)])
+            p = unit(np.cross(en, rng.normal(size=3)))
+            rows.append(np.r_[el, en, d[0], d[1] * p + d[2] * np.cross(en, p)])
+        gpu.prog['g_lift'] = lift
+        o = gpu.run(20, rows)
+        gpu.prog['g_lift'] = LIFT
+        wrong += [(lift, rows[k], o[k]) for k in np.nonzero((o[:, 0] == 1) & (o[:, 1] == 1))[0]]
+        clear += int((o[:, 1] == 1).sum())
+        none += int((o[:, 0] == 0).sum())
+    ok = check(f'{name}: rays clear of the floor by their angles', not wrong and clear > 0.5 * none,
+               f'{4 * n} rays, {none} do not meet it in the zone, {clear} told so, {len(wrong)} of them wrongly')
+    for lift, row, g in wrong[:4]:
+        print(f'    lift {lift!r}, eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: {tuple(g)}')
+    return int(not ok)
 
 
 def floor_checks(name, S, gpu, rng):
@@ -2293,7 +2337,7 @@ def piece_checks(index, piece, path):
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
     if piece == 'floor':
-        return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng)
+        return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng) + clear_checks(name, S, gpu, rng)
     if piece == 'exit':
         return exit_checks(name, S, gpu, rng)
     if piece == 'zone':
