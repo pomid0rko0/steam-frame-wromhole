@@ -34,7 +34,10 @@ full=$(git rev-parse HEAD)
 # Read the actual embedded pack, with no files from the game on the search path.
 mkdir inspect
 echo 'config_version=5' > inspect/project.godot
-"$GODOT" --headless --path inspect --import >/dev/null
+# Beside what another build of Godot left in the user's cache, over which it would crash (flake.nix).
+mkdir -p cache/godot
+echo "another build's" > "cache/godot/editor_doc_cache-$("$GODOT" --version | cut -d. -f1,2).res"
+XDG_CACHE_HOME=$PWD/cache "$GODOT" --headless --path inspect --import >/dev/null
 paths=(tracked.tres renamed.tres "new file.tres" build/ignored.tres tests/excluded.tres scratch/excluded.tres)
 
 # What each case does to its copy of the repository.

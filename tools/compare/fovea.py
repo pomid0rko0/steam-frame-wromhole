@@ -17,7 +17,7 @@ same without), each eye:
   must take what was worked out where it is, or the eyes' pictures would part. Passes when no
   pixel is off by more than PROBE_LIMIT px or PROBE_SHARE of its texel (the larger: the filter on a
   curved grid of texels errs by a share of the texel), over enough of the picture.
-   python3 tools/compare/fovea.py dir a:b[:probe] ...     (where numpy is: tools/box.sh)
+   python3 tools/compare/fovea.py dir a:b[:probe] ...     (in the flake: nix develop -c)
 Exit status 1 on FAIL."""
 import sys, os, json
 import numpy as np

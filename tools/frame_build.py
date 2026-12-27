@@ -116,11 +116,13 @@ def local_proof(records, archive, name):
 
 
 def marker(tmp, binary):
-    # Even on the Frame, run Godot only in the isolated test environment.
+    # The flake's Godot, which can't reach SteamVR.
     project = tmp / "inspect"
     project.mkdir()
     (project / "project.godot").write_text("config_version=5\n")
-    cmd = [ROOT / "tools/box.sh", os.getenv("GODOT") or "godot", "--headless", "--path", project]
+    godot = os.getenv("GODOT") or "godot"
+    require(shutil.which(godot), "no Godot to read the build with: install Nix, which brings it (README)")
+    cmd = [godot, "--headless", "--path", project]
     subprocess.run([*cmd, "--import"], stdout=subprocess.DEVNULL, check=True)
     data = subprocess.check_output([*cmd, "-s", ROOT / "tools/read_build.gd", "--", binary, "--json"], text=True)
     lines = [s for s in data.splitlines() if s.startswith("metadata: ")]

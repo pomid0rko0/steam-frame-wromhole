@@ -1,0 +1,40 @@
+# flake.nix's environment on a bare machine of GitHub's, as on the PC: the tools then enter it by
+# themselves (tools/repo.sh), a command of one's own by nix develop -c. The whole of it is kept
+# between runs, so a job has it in some 15 s; after a change to the flake it is made anew, in 4 to
+# 7 min, once: by the job that asks first (make), before the tests need it.
+name: Окружение из flake.nix
+description: Nix and everything flake.nix describes, kept between runs
+inputs:
+  make:
+    description: only see that it is there for the jobs that follow
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # Ubuntu denies ordinary programs a namespace of their own, which Nix's builds, ordinary-linux and
+    # tools/test_faults.sh take.
+    - shell: bash
+      run: |
+        sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+        sudo install -d -o "$USER" /nix
+        echo /nix/bin >> "$GITHUB_PATH"
+        echo "NIX_CONFIG=experimental-features = nix-command flakes" >> "$GITHUB_ENV"
+    - id: cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          /nix
+          ~/.cache/nix
+        key: nix-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', '.github/actions/environment/action.yml') }}
+        lookup-only: ${{ inputs.make }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        curl -fsSL https://releases.nixos.org/nix/nix-2.35.6/install -o "$RUNNER_TEMP/install-nix"
+        sh "$RUNNER_TEMP/install-nix" --no-daemon --no-channel-add --no-modify-profile
+        ln -s "$(dirname "$(readlink -f ~/.nix-profile/bin/nix)")" /nix/bin
+        nix develop --profile /nix/var/nix/profiles/wormhole -c true
+        # without what only the building took; the second entry brings back what entering takes
+        nix store gc
+        nix develop -c true
+        du -sh /nix ~/.cache/nix

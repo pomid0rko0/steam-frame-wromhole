@@ -54,7 +54,7 @@ def display_number(server, deadline):
 def display(deadline):
     # Xvfb chooses and binds a free socket itself, then writes its number
     # to -displayfd when ready. No shared counter, stale reservations or
-    # dependence on the different xvfb-run startup delays in Nix and Ubuntu.
+    # dependence on xvfb-run's startup delays.
     with tempfile.TemporaryDirectory() as directory:
         auth = Path(directory) / "Xauthority"
         # Xauthority record: FamilyWild, empty address and display number.
@@ -67,10 +67,14 @@ def display(deadline):
                          field(b"MIT-MAGIC-COOKIE-1") + field(secrets.token_bytes(16)))
         cmd = ["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-auth", auth,
                "-screen", "0", "1280x720x24"]
+        # What tools/adreno_stats.sh preloads is for Godot. The server starts the system's shell, whose
+        # libc is not the one that library is made for.
+        env = {name: value for name, value in os.environ.items() if name != "LD_PRELOAD"}
         # Probing occupied numbers with -displayfd can print errors even on
         # success. Keep the diagnostics for failures, out of the Godot log.
         errors = Path(directory) / "Xvfb.log"
-        with errors.open("wb") as stream, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stream) as server:
+        with errors.open("wb") as stream, subprocess.Popen(
+                cmd, env=env, stdout=subprocess.PIPE, stderr=stream) as server:
             try:
                 name = display_number(server, deadline)
                 yield server, dict(os.environ, DISPLAY=name, XAUTHORITY=str(auth))

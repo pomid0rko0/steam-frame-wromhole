@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # main through the real OpenXR path, no headset: Monado's simulated headset with its null
 # compositor (its one rate, which tests/openxr_smoke.gd checks, and its eye size, which it takes as
-# the full one: Ubuntu's Monado and nixpkgs' differ in it), then that test.
+# the full one), then that test.
 #   tools/test_openxr.sh            (GODOT=path/to/godot to override the binary)
 #   SHARES=2 tools/test_openxr.sh   the test in two runs at once, half the speed check in each: at
 #                                   Monado's 20 Hz it takes minutes, and a quarter of the CPU
@@ -15,8 +15,6 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
-command -v monado-service >/dev/null || { echo "no monado-service: run tools/setup.sh"; exit 2; }
 SHARES=${SHARES:-1}
 [[ $SHARES =~ ^[1-9]$ ]] || { echo "invalid SHARES: $SHARES" >&2; exit 2; }
 cd "$ROOT/godot"

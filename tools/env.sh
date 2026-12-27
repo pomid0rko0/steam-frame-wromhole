@@ -1,18 +1,13 @@
-# Sourced first thing by the tools, after they set ROOT: the same commands in a cloud session, on
-# NixOS and on the Steam Frame.
-# On NixOS the tool is in flake.nix's shell by now (tools/repo.sh). On a machine without apt
-# outside that shell (the Frame's SteamOS) it runs the calling script again, with its arguments, in
-# tools/box.sh's container (box.sh says why; without podman it stops), and the script goes on there
-# past this line. Where the tests run (a cloud session, the container, the flake's shell) it sets
-# GODOT, the Godot the tools run (the godot on PATH: setup.sh's, the flake's), MESA, the Frame's
-# driver (setup.sh builds it next to Godot, the flake sets MESA), OUTS, where runs keep their files
-# (in the repository: the host sees them too), import_scripts and godot_x.
+# Sourced first thing by the tools, after they set ROOT: the same commands on the PC, in CI and in a
+# cloud session, in flake.nix's shell (tools/repo.sh enters it). It sets GODOT, the Godot the tools
+# run (the flake's), OUTS, where runs keep their files, import_scripts and godot_x.
 . "$ROOT/tools/repo.sh"
-if ! command -v apt-get >/dev/null && [ -z "${WORMHOLE_SHELL:-}" ]; then
-	exec "$ROOT/tools/box.sh" "$(readlink -f "$0")" "$@"
-fi
-GODOT=${GODOT:-$(command -v godot || true)}
-MESA=${MESA:-$(dirname "$(readlink -f "$GODOT")")/mesa-fd}
+[ -n "${WORMHOLE_SHELL:-}" ] || {
+	echo "no Nix, which brings Godot and all the tests need (flake.nix): README, «Сборка из исходников»" >&2
+	exit 2
+}
+GODOT=${GODOT:-$(command -v godot)}
+[ -x "$GODOT" ] || { echo "no Godot at $GODOT" >&2; exit 2; }
 OUTS=$REPO/.wt/.out
 mkdir -p "$OUTS"
 # runs' folders a day old go: nothing else deletes them (the tools' timeouts end a run sooner)
@@ -49,18 +44,6 @@ test_tmp() {
 	export TMPDIR=$TEST_TMP
 	on_exit 'rm -rf "$TEST_TMP"'
 }
-# Godot on Turnip (Mesa's driver for the Frame's Adreno 750) over Mesa's "noop" drm-shim (no GPU,
-# nothing is drawn): turnip DIR writes the driver's manifest into DIR, pointing at the library where
-# it is now (the installed one has the build's path), and sets TURNIP, the environment to run
-# under (env "${TURNIP[@]}" ...); exit status 2 without setup.sh's or the flake's Turnip.
-turnip() {
-	local lib=$MESA/lib/$(uname -m)-linux-gnu   # Debian's place for libraries; the flake's: lib/
-	[ -d "$lib" ] || lib=$MESA/lib
-	[ -f "$lib/libfreedreno_noop_drm_shim.so" ] || { echo "no Turnip build in $MESA: run tools/setup.sh"; return 2; }
-	sed "s#\"library_path\": *\"[^\"]*\"#\"library_path\": \"$lib/libvulkan_freedreno.so\"#" \
-		"$MESA"/share/vulkan/icd.d/freedreno_icd.*.json > "$1/icd.json"
-	TURNIP=(LD_PRELOAD="$lib/libfreedreno_noop_drm_shim.so" FD_GPU_ID=750 MESA_VK_WSI_DEBUG=sw VK_ICD_FILENAMES="$1/icd.json")
-}
 # A Godot run with -s knows the project's script classes (WormholeSpace...) only from an import:
 # import when there was none or a script changed since (the stamp's time: the import's start), one
 # run of this tree at a time.
@@ -71,7 +54,8 @@ import_scripts() {
 		flock 8
 		[ -f "$stamp" ] && [ -z "$(find "$ROOT/godot" -name '*.gd' -newer "$stamp" -print -quit)" ] && exit 0
 		touch "$stamp.new"
-		"$GODOT" --headless --path "$ROOT/godot" --import >/dev/null 2>&1 && mv "$stamp.new" "$stamp"
+		"$GODOT" --headless --path "$ROOT/godot" --import > "$stamp.log" 2>&1 || { cat "$stamp.log" >&2; exit 1; }
+		mv "$stamp.new" "$stamp"
 	) 8>"$ROOT/godot/.godot/import.lock"
 }
 # Compiling the shaders is most of what a test's Godot run costs when it starts with nothing: 19 s
@@ -79,7 +63,7 @@ import_scripts() {
 # changed shader its old program, as each file is under a hash of what it was compiled from:
 #   Mesa's, SPIR-V to the software renderer's machine code: the shader, Mesa's and LLVM's builds, but
 #   of the processor only a part, so never take it to another model (.github/actions/shaders says
-#   why). Its runs share it by themselves, in MESA_SHADER_CACHE_DIR (without it the user's own).
+#   why). Its runs share it by themselves, in MESA_SHADER_CACHE_DIR (without it in the user's cache).
 #   Godot's, its user data's shader_cache: the source and Godot's build, to SPIR-V. A tool's runs share
 #   theirs through a folder, $1 below: shaders_in puts a copy of it into a run's own user data ($2, the
 #   run's XDG_DATA_HOME: its settings and logs stay its own) before the run, shaders_out what the run
@@ -106,7 +90,7 @@ shaders_out() {
 # common. Probe with the same ICD and disabled layers that Godot will use.
 radv_device() {
 	local info
-	[[ ${WORMHOLE_SHELL:-} == nix && -z ${CI:-} && -r ${RADV_ICD:-} ]] || return 1
+	[[ -z ${CI:-} && -r ${RADV_ICD:-} ]] || return 1
 	# Run tests only on a free PC. Guard against the usual VR, game and
 	# streaming processes as well. A failed process check is not an all-clear.
 	local status=0
@@ -129,8 +113,8 @@ test_device=    # adreno_stats.sh uses godot_x separately with Turnip
 test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (including --full)
 	# Selecting lavapipe cannot isolate OpenXR. Require the flake's
 	# independent runtime and layer settings even on the software path.
-	if [[ ${WORMHOLE_SHELL:-} == nix && ( ${XR_RUNTIME_JSON:-} != */openxr_monado.json ||
-			! -r $XR_RUNTIME_JSON || ${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ) ]]; then
+	if [[ ${XR_RUNTIME_JSON:-} != */openxr_monado.json || ! -r $XR_RUNTIME_JSON ||
+			${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ]]; then
 		echo "tests need the isolated flake with Monado and implicit Vulkan layers disabled" >&2
 		return 2
 	fi
@@ -148,13 +132,9 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	fi
 	test_device=".*llvmpipe"
-	# The flake already chose lavapipe. Elsewhere use setup.sh's manifest.
-	if [[ ${WORMHOLE_SHELL:-} != nix ]]; then
-		local icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-		export VK_ICD_FILENAMES="${icds[0]}"
-	fi
+	# the flake's own choice
 	[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
-		echo "no lavapipe: enter the flake or run tools/setup.sh" >&2
+		echo "tests need the flake's lavapipe, not VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-}" >&2
 		return 2
 	}
 }

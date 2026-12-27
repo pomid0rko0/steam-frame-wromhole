@@ -106,8 +106,12 @@ def check():
         failed = run("failure", ["-c", "open('client','w').close()", "--", "--headless"], 2)
         assert "Xvfb failed" in failed and "test error" in failed
         assert (root / "server").exists() and not (root / "client").exists()
-        server.write_text("#!/usr/bin/env bash\necho noise >&2\nprintf 42\nsleep 0.1\necho\nexec sleep 30\n")
-        log = run("split", ["-c", "import os; assert os.environ['DISPLAY'] == ':42'; print('PASS a check\\nFAILURES: 0')"], 0)
+        server.write_text("#!/usr/bin/env bash\necho noise >&2\n[ -z \"$LD_PRELOAD\" ] || exit 1\n"
+                          "printf 42\nsleep 0.1\necho\nexec sleep 30\n")
+        env["LD_PRELOAD"] = "libm.so.6"     # Godot's alone (any library will do)
+        log = run("split", ["-c", "import os; assert (os.environ['DISPLAY'], os.environ['LD_PRELOAD']) == "
+                            "(':42', 'libm.so.6'); print('PASS a check\\nFAILURES: 0')"], 0)
+        del env["LD_PRELOAD"]
         assert "noise" not in log
         server.write_text("#!/usr/bin/env bash\necho 42\nwhile [ ! -e ready ]; do sleep 0.01; done\nexit 1\n")
         lost = run("lost", ["-c", "import time; open('ready','w').close(); time.sleep(30)"], 2, limit=5)
