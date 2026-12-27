@@ -20,8 +20,9 @@
 // FLOOR_PROBE first looks along PROBES rays of each, and where they lie on a parabola FLOOR_FILL takes its texels from
 // it: a small program, of which the headset runs many at once.
 // The bodies in the curved zone (zone_rays.gdshaderinc) over the texture, in the tiles of 8 x 8 texels
-// that may show one. ZONE_TILES lists them, each with the bodies some ray between its nearest to the eye's
-// radial direction and its furthest may meet, and the pieces of the way where it may (zone_may). ZONE_PROBE then goes
+// that may show one. By each eye's radial direction the rays are alike all round it, so ZONE_SPANS_ first works out for
+// each body which of the rays may meet it by two angles (zone_span), and ZONE_TILES lists the tiles by that, each with
+// its bodies and the pieces of the way where they may be. ZONE_PROBE then goes
 // as the floor's: a tile one body fills is ZONE_FILL's, the others are ZONE_BODIES', a ray a texel. Over the nearest of
 // them that is nearer than what the texel shows, the texel takes its colour and the way there. ZONE_EDGES: more rays
 // for the texels wider than a pixel next to an outline.
@@ -101,21 +102,27 @@ layout(set = 0, binding = 8, std140) uniform ZoneBodies {
 	vec4 body[4 * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
-// their other axes E3 and N, and the tiles that may show them, as CutTiles', each with
-// the pieces of its rays' ways where it may (bits from the 25th) and its bodies' bits
+// their other axes E3 and N, and the tiles that may show them, as CutTiles', each with its bodies (zone_tile)
 layout(set = 0, binding = 9, std430) buffer ZoneTiles {
 	vec4 axes[2 * BODY_SLOTS];
 	uint probe[4];      // ZONE_PROBE's list
 	uint rest[4];       // ZONE_BODIES'
 	uint fill[4];       // ZONE_FILL's
-	uvec2 tiles[];      // y: the bodies' bits, and above them how near a ray comes is told (half float, m)
+	uvec4 tiles[];
 } zt;
+// What an eye's rays may meet of each body by their angle off its radial direction (zone_span): ZONE_SPANS a body, eye 0's
+// bodies and then eye 1's: the planes (two half floats), and the pieces of the way, how far the rays spread (its log2 in
+// sixteenths from -48, 11 bits) and how far apart they are (a half float)
+layout(set = 0, binding = 13, std430) buffer ZoneSpans {
+	uvec2 spans[];
+};
 // what ZONE_PROBE's nine met, ZONE_ROWS rows a tile: the tile; then each one's colour and way there (four half floats)
 #define ZONE_ROWS 5u
 layout(set = 0, binding = 10, std430) buffer ZoneFills {
 	uvec4 fills[];
 };
-// the texels ZONE_BODIES leaves to ZONE_EDGES: its list, then each as a tile above with its bodies' bits
+// the texels ZONE_BODIES leaves to ZONE_EDGES: its list, then each one's place in its tile, 6 bits, and the tile's in
+// the rest, and the bodies met there (bits)
 #define ZONE_RAYS 8u
 layout(set = 0, binding = 11, std430) buffer ZoneEdges {
 	uint list[4];
@@ -214,6 +221,33 @@ void main() {
 	vec3 eye = EYE(4, v).xyz;
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(abs(EYE(0, v).x), eye, (row & 1) == 0, EYE(5, v).xy, k));
 }
+#elif defined(ZONE_SPANS_)
+// A workgroup for ZONE_BINS / 8 bins of body y's and eye z's, and what they make of the wider ones
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared ZoneSpan s_u[64];
+void main() {
+	uint k = gl_LocalInvocationIndex, i = gl_WorkGroupID.y, v = gl_WorkGroupID.z;
+	if (int(i) >= zb.n.x + zb.n.y) return;
+	uint to = ZONE_SPANS * (BODY_SLOTS * v + i), n = ZONE_BINS, bin = gl_GlobalInvocationID.x;
+	float wide = GEO_PI / float(n);
+	vec4 e = EYE(0, v);
+	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, float(bin) * wide, float(bin + 1u) * wide, zb.body[4u * i], zone_reach(int(i) >= zb.n.x, zb.body[4u * i + 3u].x));
+	for (uint m = 64u; m > 0u; m /= 2u) {
+		if (k < m) {
+			s_u[k] = u;
+			// a hair more than the half floats lose
+			spans[to + 2u * (ZONE_BINS - n) + gl_WorkGroupID.x * m + k] = uvec2(packHalf2x16(u.az + vec2(3e-3, -3e-3)),
+					u.on | uint(clamp(ceil(16.0 * log2(max(u.spread, 1e-9)) + 768.0), 0.0, 2047.0)) << 5 | (packHalf2x16(vec2(0.0, min(1.001 * u.apart, ZONE_FAR))) & 0xffff0000u));
+		}
+		barrier();
+		if (2u * k + 1u < m) {
+			ZoneSpan a = s_u[2u * k], b = s_u[2u * k + 1u];
+			u = ZoneSpan(a.on | b.on, vec2(max(a.az.x, b.az.x), min(a.az.y, b.az.y)), max(a.apart, b.apart), max(a.spread, b.spread));
+		}
+		barrier();
+		n /= 2u;
+	}
+}
 #elif defined(ZONE_TILES)
 // An invocation a tile of eye z's
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -245,22 +279,46 @@ void main() {
 	if (!any_used) return;
 	float rad = 1.25 * geo_acos(clamp(c, -1.0, 1.0)) + 1e-4;
 	vec4 e = EYE(0, v);
-	ZoneBundle rays = zone_bundle(e.x, EYE(4, v).xyz, e.yzw, dc.x * EYE(1, v) + dc.y * EYE(2, v) + dc.z * EYE(3, v), rad);
-	uint near = 0u, pieces = 0u;
+	vec4 D = dc.x * EYE(1, v) + dc.y * EYE(2, v) + dc.z * EYE(3, v);
+	vec3 T = D.yzw - dot(D.yzw, e.yzw) * e.yzw;
+	float sa = length(T), sr = sin(rad);
+	vec3 aside = sa > 1e-6 ? T / sa : vec3(0.0);
+	// how far each way round the radial direction from the middle one's plane theirs are
+	float turn = sr < sa ? asin(sr / sa) : GEO_PI;
+	uint at;
+	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);
+	vec3 bins = zone_bins(chi, rad, at);
+	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), 0u, 0u, 0u);
 	float apart = 0.0;
-	bool alone = fovp.pic.w < 0.0;
 	for (int b = 0; b < zb.n.x + zb.n.y; b++) {
-		uint may = zone_bundle_may(rays, zb.body[4 * b], zone_reach(b >= zb.n.x, zb.body[4 * b + 3].x), apart);
-		if (alone) may = ZONE_ANY;
-		if (may != 0u) near |= 1u << b;
-		pieces |= may;
+		vec3 off = zb.body[4 * b].xyz;
+		off -= dot(off, e.yzw) * e.yzw;
+		float az = geo_acos(clamp(dot(off, aside) / max(length(off), GEO_TINY20), -1.0, 1.0));
+		uint on = 0u;
+		float far = 0.0;
+		for (float k = bins.x; k <= bins.y; k++) {
+			uvec2 u = spans[ZONE_SPANS * (BODY_SLOTS * v + uint(b)) + at + uint(k)];
+			vec2 lim = unpackHalf2x16(u.x);
+			if (max(az - turn, 0.0) > lim.x && min(az + turn, GEO_PI) < lim.y) continue;
+			on |= u.y & ZONE_ANY;
+			far = max(far, abs(chi - 0.5 * GEO_PI) < rad ? exp2(float(u.y >> 5 & 2047u) / 16.0 - 48.0) : unpackHalf2x16(u.y).y);
+		}
+		// no ray of the tile is further than 2.5 texels from one of ZONE_PROBE's, and rad is 7
+		far *= 0.45 * rad;
+		if (fovp.pic.w < 0.0) {
+			on = ZONE_ANY;
+			far = ZONE_FAR;
+		}
+		if (on == 0u) continue;
+		bool known = far < 100.0;
+		tile.y |= (known ? 1u : 0x10001u) << b;
+		tile[2 + b / 8] |= (on >> 1) << (4 * (b % 8));
+		if (known) apart = max(apart, far);
 	}
-	if (near != 0u) {
-		// no ray of the tile is further than 2.5 texels from one of ZONE_PROBE's, and rad is 7: how near such a one
-		// comes to a body for that ray to meet it
-		float grow = apart < ZONE_FAR && !alone ? min(0.45 * rad * apart, ZONE_FAR) : ZONE_FAR;
+	if (tile.y != 0u) {
+		tile.x |= uint(clamp(ceil(4.0 * log2(max(apart, 1e-9)) + 80.0), 0.0, 127.0)) << 25;
 		LIST_ADD(zt.probe, PROBE_TILES, n);
-		zt.tiles[n] = uvec2(xy.x | (xy.y << 12) | (v << 24) | (pieces << 25), near | (packHalf2x16(vec2(0.0, grow)) & 0xffff0000u));
+		zt.tiles[n] = tile;
 	}
 }
 #elif defined(ZONE_FILL)
@@ -284,10 +342,14 @@ void main() {
 	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k) && c.w < imageLoad(out_img, id).a) imageStore(out_img, id, fov_pixel(fov_shown(c.rgb, s), c.w));
 }
 #elif defined(ZONE_PROBE) || defined(ZONE_BODIES) || defined(ZONE_EDGES)
-// The nearest of the bodies near (bits) on the way of eye v's ray through pixel p, if nearer than far
-// metres, on these pieces of the ray's way (bits): its slot, -1 none; the way there, its colour, and a cube's look_box_edge (else -1). key: which
-// face of what body on what piece of the way, and what time round the throat. close: a body is met, or passed no further off than grow.
-int zone_seen(uint v, vec2 p, uint near, uint pieces, float grow, inout float far, out vec3 col, out float edge, out uint key, out bool close) {
+// A listed tile: x | y << 12 | eye << 24, and from the 25th bit how near (its grow) a ray that passes a body is told so;
+// its bodies' bits, and from the 16th those of which it is not known how near is near enough; then of each body the
+// pieces of the rays' ways, but the straight one to the zone, where they may meet it, 4 bits.
+//
+// The nearest of the tile's bodies on the way of eye v's ray through pixel p, if nearer than far metres: its slot, -1
+// none; the way there, its colour, and a cube's look_box_edge (else -1). key: which face of what body on what piece of
+// the way, and what time round the throat. close: the bodies met, or passed no further off than the tile's grow.
+int zone_seen(uint v, vec2 p, uvec4 tile, inout float far, out vec3 col, out float edge, out uint key, out uint close) {
 	col = vec3(0.0);
 	edge = -1.0;
 	key = 0u;
@@ -298,20 +360,27 @@ int zone_seen(uint v, vec2 p, uint near, uint pieces, float grow, inout float fa
 	float ca, sa, b, gap, sigma;
 	vec3 tr;
 	bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma);
-	ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma, pieces);
+	uint pieces = tile.z | tile.w;
+	pieces |= pieces >> 16;
+	pieces |= pieces >> 8;
+	pieces |= pieces >> 4;
+	ZonePath z = zone_path(e.x, eye, lensed, ca, sa, b, gap, sigma, (pieces & 15u) << 1);
 	int hit = -1;
 	ZoneHit h;
 	h.len = far;
-	h.near = false;
-	for (; near != 0u; near &= near - 1u) {
+	close = tile.y >> 16;
+	for (uint near = tile.y & 0xffffu; near != 0u; near &= near - 1u) {
 		int i = findLSB(near);
 		bool cube = i >= zb.n.x;
 		ZoneBody q = zone_body(cube, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
 				zb.body[4 * i + 3].x, e.yzw, tr);
-		q.grow = grow;
-		if (zone_meet(z, q, pieces, h)) hit = i;
+#ifdef ZONE_PROBE
+		if ((tile.y >> 16 >> i & 1u) == 0u) q.grow = exp2(0.25 * float(tile.x >> 25) - 20.0);
+#endif
+		h.near = false;
+		if (zone_meet(z, q, (tile[2 + i / 8] >> (4 * (i % 8)) & 15u) << 1 | 1u, h)) hit = i;
+		if (h.near) close |= 1u << i;
 	}
-	close = h.near;
 	if (hit < 0) return hit;
 	far = h.len;
 	vec4 P, arrive;
@@ -347,7 +416,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_c[PROBES * PROBE_TILES];     // the colour each ray met and the way there
 shared float s_e[PROBES * PROBE_TILES];    // a cube's look_box_edge there
 shared uint s_key[PROBES * PROBE_TILES];   // zone_seen's key; 0 none
-shared bool s_close[PROBES * PROBE_TILES];
+shared uint s_close[PROBES * PROBE_TILES];    // and its close
 
 // One body fills the tile whose rays are from i0 on: all are on one face, on one piece and turn of the way, no dark edge
 // there, the two between the nine as those say, and no other body may be before it.
@@ -380,9 +449,7 @@ bool zone_fills(uint i0, uint near, uint v) {
 void main() {
 	uint i = gl_LocalInvocationIndex, k = i % PROBES, listed = PROBE_TILES * LIST_GROUP + i / PROBES;
 	bool on = i < PROBES * PROBE_TILES && listed < zt.probe[3] && fovp.pic.w < 0.5;
-	uvec2 tile = on ? zt.tiles[listed] : uvec2(0u);
-	float grow = unpackHalf2x16(tile.y).y;
-	tile.y &= 0xffffu;
+	uvec4 tile = on ? zt.tiles[listed] : uvec4(0u);
 	uint v = tile.x >> 24 & 1u;
 	if (on) {
 		vec2 p;
@@ -392,25 +459,23 @@ void main() {
 		float len = 1e9, edge;
 		vec3 col;
 		uint key;
-		bool close, known = grow < 1e4;
-		zone_seen(v, p, tile.y, tile.x >> 25, known ? grow : 0.0, len, col, edge, key, close);
-		s_close[i] = close || !known;
+		zone_seen(v, p, tile, len, col, edge, key, s_close[i]);
 		s_c[i] = vec4(min(col, vec3(1.0)), len);
 		s_e[i] = edge;
 		s_key[i] = key;
 	}
 	barrier();
 	if (!on || k != 0u) return;
-	bool any_ = false;
-	for (uint j = 0u; j < PROBES; j++) any_ = any_ || s_close[i + j];
-	if (!any_) return;
+	tile.y = 0u;
+	for (uint j = 0u; j < PROBES; j++) tile.y |= s_close[i + j];
+	if (tile.y == 0u) return;
 	if (fovp.pic.w == 0.0 && zone_fills(i, tile.y, v)) {
 		LIST_ADD(zt.fill, 1u, n);
 		uint row = ZONE_ROWS * n;
 		if (row + ZONE_ROWS <= uint(fills.length())) {
 			uvec2 h[9];
 			for (uint j = 0u; j < 9u; j++) h[j] = uvec2(packHalf2x16(s_c[i + j].xy), packHalf2x16(s_c[i + j].zw));
-			fills[row] = uvec4(tile, h[0]);
+			fills[row] = uvec4(tile.xy, h[0]);
 			for (uint j = 1u; j < ZONE_ROWS; j++) fills[row + j] = uvec4(h[2u * j - 1u], h[2u * j]);
 			return;
 		}
@@ -432,7 +497,9 @@ void main() {
 	uint i = gl_LocalInvocationIndex, j = i % rays, at = 64u / rays * LIST_GROUP + i / rays;
 	bool on = at < all_;
 	uvec2 e = on ? ze.texels[at] : uvec2(0u);
-	ivec3 id = ivec3(e.x & 0xfffu, (e.x >> 12) & 0xfffu, e.x >> 24 & 1u);
+	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + (e.x >> 6)];
+	tile.y = e.y;
+	ivec3 id = ivec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + uvec2(e.x & 7u, e.x >> 3 & 7u), tile.x >> 24 & 1u);
 	uint v = uint(id.z);
 	vec2 p;
 	float rho, s, k;
@@ -443,9 +510,8 @@ void main() {
 		along *= inversesqrt(max(dot(along, along), 1e-6));
 		float len = back.a, edge;
 		vec3 col;
-		uint key;
-		bool close;
-		int hit = zone_seen(v, p + ((float(j) + 0.5) / float(rays) - 0.5) * s * along, e.y, e.x >> 25, 0.0, len, col, edge, key, close);
+		uint key, close;
+		int hit = zone_seen(v, p + ((float(j) + 0.5) / float(rays) - 0.5) * s * along, tile, len, col, edge, key, close);
 		if (edge >= 0.0 && edge < 0.04) col *= 0.45;
 		s_c[i] = hit < 0 ? vec4(back.rgb, -1.0) : vec4(min(col, vec3(1.0)), len);
 	}
@@ -474,7 +540,7 @@ shared uint s_met;          // the bodies they meet (bits)
 void main() {
 	uint listed = LIST_GROUP;
 	if (listed >= zt.rest[3]) return;
-	uvec2 tile = zt.tiles[uint(zt.tiles.length()) / 2u + listed];
+	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + listed];
 	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24 & 1u);
 	uint v = id.z;
 	vec2 p;
@@ -490,9 +556,8 @@ void main() {
 	barrier();
 	float len = back.a, edge = -1.0;
 	vec3 col = vec3(0.0);
-	uint key;
-	bool close;
-	int hit = used ? zone_seen(v, p, tile.y, tile.x >> 25, 0.0, len, col, edge, key, close) : -2;
+	uint key, close;
+	int hit = used ? zone_seen(v, p, tile, len, col, edge, key, close) : -2;
 	vec3 ray = fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v);
 	float dist = length(ray);
 	float chi = geo_acos(clamp(dot(ray, vec3(EYE(1, v).x, EYE(2, v).x, EYE(3, v).x)) / dist, -1.0, 1.0));
@@ -516,7 +581,7 @@ void main() {
 		}
 		if (rough) {
 			LIST_ADD(ze.list, 64u / ZONE_RAYS, n);
-			ze.texels[n] = uvec2(id.x | (id.y << 12) | (tile.x & 0xff000000u), s_met);
+			ze.texels[n] = uvec2(gl_LocalInvocationIndex | (listed << 6), s_met);
 			return;
 		}
 	}

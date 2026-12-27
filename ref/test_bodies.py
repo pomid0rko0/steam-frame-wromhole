@@ -70,7 +70,7 @@ void main() {
 
 
 # A bundle of rays (foveation.gdshaderinc's tile): the eye, its middle ray, rad and a body. Its rays, RAYS of them all
-# over it, tell of zone_bundle_may: is a body met on a piece it left out, and does each ray as near one that meets a
+# over it, tell of zone_span: is a body met on a piece it left out, and does each ray as near one that meets a
 # body as a tile's first rays are to its others pass the body no further off than it says?
 BUNDLES = '''
 const int RAYS = 96;
@@ -86,8 +86,18 @@ void main() {
 	float al = abs(a.x), rad = e.z;
 	bool cube = e.y > 0.5;
 	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
-	float apart = 0.0;
-	uint may = zone_bundle_may(zone_bundle(a.x, eye, a.yzw, D, rad), C, zone_reach(cube, e.x), apart);
+	// as foveation.gdshaderinc's ZONE_TILES has them
+	float apart = 0.0, sa_ = length(D.yzw), ca_ = a.x < 0.0 ? -D.x : D.x;
+	uint may = 0u, at_;
+	float chi = geo_atan2(sa_, ca_);
+	vec3 bins = zone_bins(chi, rad, at_), off = C.xyz - dot(C.xyz, a.yzw) * a.yzw;
+	float az = geo_acos(clamp(dot(off, D.yzw) / max(length(off) * sa_, GEO_TINY20), -1.0, 1.0)), turn = geo_sin(rad) < sa_ ? geo_asin(geo_sin(rad) / sa_) : GEO_PI;
+	for (float k = bins.x; k <= bins.y; k++) {
+		ZoneSpan u = zone_span(a.x, eye, a.yzw, k * bins.z, (k + 1.0) * bins.z, C, zone_reach(cube, e.x));
+		if (max(az - turn, 0.0) > u.az.x && min(az + turn, GEO_PI) < u.az.y) continue;
+		may |= u.on;
+		apart = max(apart, abs(chi - 0.5 * GEO_PI) < rad ? u.spread : u.apart);
+	}
 	float grow = 0.45 * rad * apart;
 	// two directions across D
 	vec3 p = normalize(cross(a.yzw, abs(a.y) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), q3 = cross(a.yzw, p);

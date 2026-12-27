@@ -16,6 +16,7 @@ const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 const FILLS := 32768                # tiles taken from their first rays, at most (some 9 MB)
 const FLOOR_ROWS := 12              # and each one's rows, foveation.gdshaderinc's
 const ZONE_ROWS := 5
+const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone
 const TS_BEGIN := "foveation begin"
@@ -76,6 +77,7 @@ var _cut: RID                       # the tiles left to the floor's second pass 
 var _zone: RID                      # the bodies in the zone (foveation.gdshaderinc's ZoneBodies)
 var _edges: RID                     # the texels on their outlines (its ZoneEdges)
 var _fills: RID                     # what their first rays met (its ZoneFills)
+var _spans: RID                     # which rays may meet them (its ZoneSpans)
 var _zone_tiles: RID                # and the tiles that may show them (its ZoneTiles)
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
 var _zone_n := 0                    # how many
@@ -205,7 +207,7 @@ func _make(n: Vector2i) -> void:
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * mini(tiles, FILLS))
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * mini(tiles, FILLS))
 	_edges = _rd.storage_buffer_create(16 + 8 * 64 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
@@ -245,7 +247,7 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_spans": "#define ZONE_SPANS_\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_edges": "#define ZONE_EDGES\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
@@ -292,13 +294,14 @@ func _build() -> void:
 	_sweep_set = _rd.uniform_set_create([a, t], _shaders["sweep"], 0)
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_zone = _rd.uniform_buffer_create(ZONE_BYTES)
+	_spans = _rd.storage_buffer_create(2 * Renderer.BODY_SLOTS * ZONE_SPANS * 8)
 
 
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 13:
+	for b in 14:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -343,6 +346,9 @@ func _uniform_set(kind: String) -> RID:
 			12:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_floors)
+			13:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_spans)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -475,6 +481,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_FLOOR)
 	if zone_n > 0:
 		cl = _rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_spans"])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_spans"), 0)
+		_rd.compute_list_dispatch(cl, ZONE_SPANS / 128, zone_n, views)
+		_rd.compute_list_add_barrier(cl)
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_tiles"])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
