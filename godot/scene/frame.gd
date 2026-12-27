@@ -35,6 +35,7 @@ var recorded: Dictionary    # only a playback result, never serialized into the 
 var recolor: Variant
 var since_release := -1
 var acc: float
+var pushes: Dictionary
 var ahead: float     # Main.stepped and lead: how the toys came to this frame
 var lead: float
 var clock: float
@@ -146,6 +147,7 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	births = m.toys.world.births
 	events = m.toys.world.events
 	acc = m.toys.world._acc
+	pushes = m.toys.world.pushes
 	ahead = m.stepped
 	lead = m.lead
 	clock = m.hands.clock
@@ -200,6 +202,7 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.launch_in = launch
 	m.toys.drop_in = drop
 	m.toys.world._acc = acc
+	m.toys.world.pushes = pushes
 	m.ahead = -1.0
 	m.lead = lead
 	m.hands.clock = clock
