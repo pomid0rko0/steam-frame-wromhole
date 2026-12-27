@@ -33,9 +33,12 @@ extends SceneTree
 ## 13. the throat's length changes as the menu changes it (the stick held: smoothly, A: at once):
 ##     thrown while it stretches, the ball leaves with the hand's velocity as in 3; let go by a still
 ##     hand, wherever the body is, it is set down at rest
-## 14. the SteamVR dashboard opens: OpenXR reports neither poses nor grips. The hands keep their toys
-##     until the controllers are heard again, and then hold on or let go as the grips are. A hand
-##     that opens out of the cameras' sight lets go as ever
+## 14. SteamVR takes the input away (its button held, the dashboard open): OpenXR reports neither poses
+##     nor grips, long before the session's event says so or not at all. The hands keep their toys
+##     until the controllers are heard again, in whatever order it all comes, and then hold on or let
+##     go as the grips are
+## 15. a hand that opens out of the cameras' sight lets go in the same frame; one whose controller was
+##     switched off lets go some seconds later
 ## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
 
 const U := preload("res://tests/util.gd")
@@ -147,7 +150,10 @@ func _run() -> void:
 	await _into_b()
 	await _set_down()
 	await _length_changes()
+	RenderingServer.render_loop_enabled = false    # no picture is looked at below: three minutes less
 	await _dashboard()
+	await _unseen()
+	RenderingServer.render_loop_enabled = true
 	U.finish(self, hmd, [left, right])
 
 
@@ -533,7 +539,7 @@ func _grip_and_tracking() -> void:
 			and _vel(other).length() < 0.5, "its velocity %s, the ball on it %s" % [ball.U, _vel(other)])
 	main.toys.world.balls.erase(other)
 	right.set_input(&"grip", 0.0)
-	await _step(2)              # out of sight a grip of 0 counts from its second frame (Controls.Hand.keep_grip)
+	await _step(1)
 	U.check("... and let go then, it falls from rest", ball.held == &"" and _vel(ball).length() < 0.2, "chart velocity %s" % _vel(ball))
 	_pose(right, p)
 
@@ -817,49 +823,164 @@ func _silence(t: XRControllerTracker) -> void:
 	t.set_input(&"grip", 0.0)
 
 
-# 14
-func _dashboard() -> void:
-	var p := Vector3(0.25, 1.3, -0.45)
-	for late in [false, true]:            # the event reaches Godot with the silence, or a frame after it
-		for holds_on in [true, false]:
-			_clear()
-			_pose(right, p)
-			right.set_input(&"grip", 1.0)
-			await _step(2)
-			right.set_input(&"by_button", true)
-			await _step(1)
-			right.set_input(&"by_button", false)
-			await _step(3)
-			var ball := _hand(1).held
-			var at := _at(ball)
-			_silence(right)
-			if late:
-				await _step(1)
-			main._on_session_visible()
-			await _step(60)
-			var kept := _hand(1).held == ball and ball.held == &"right_hand" and _at(ball).distance_to(at) < 1e-3
-			main._on_session_focussed()
-			await _step(3)                    # the focus is back before the controllers are heard
-			kept = kept and _hand(1).held == ball
-			_pose(right, p)
-			right.set_input(&"grip", 1.0 if holds_on else 0.0)
-			await _step(1)
-			U.check("the dashboard opened%s and closed: the ball stays, then %s" % [" (the event a frame late)" if late else "",
-					"the hand holds on" if holds_on else "the open hand lets go"],
-					ball != null and kept and (_hand(1).held == ball) == holds_on and (ball.held == &"right_hand") == holds_on,
-					"kept %s, held by '%s'" % [kept, ball.held])
-			right.set_input(&"grip", 0.0)
-			await _step(1)
-	# with the focus here the grip counts, also out of the cameras' sight
-	_pose(right, p)
+## Both controllers heard, the right hand's grip as given.
+func _heard(grip: float) -> void:
+	_pose(left, Vector3(-2.0, 1.0, 0.5))
+	_pose(right, HOLD)
+	right.set_input(&"grip", grip)
+
+
+const HOLD := Vector3(0.25, 1.3, -0.45)
+
+
+## The right hand, still at HOLD, with a new ball in it and the focus here.
+func _hold_ball() -> BallWorld.Ball:
+	_clear()
+	main._on_session_focussed()
+	_heard(0.0)
+	await _step(30)
 	right.set_input(&"grip", 1.0)
 	await _step(2)
 	right.set_input(&"by_button", true)
 	await _step(1)
 	right.set_input(&"by_button", false)
-	var held := _hand(1).held
+	await _step(3)
+	return _hand(1).held as BallWorld.Ball
+
+
+## Steps n frames. How many of them the ball spent in the right hand.
+func _held_for(ball: BallWorld.Ball, n: int) -> int:
+	var held := 0
+	for k in n:
+		await _step(1)
+		held += int(ball != null and _hand(1).held == ball and ball.held == &"right_hand")
+	return held
+
+
+# 14
+func _dashboard() -> void:
+	for quiet: float in [0.1, 0.5, 2.0]:    # s of silence before the event
+		for between in [false, true]:       # heard once more before it, as SteamVR's button is let go
+			for holds_on in [true, false]:
+				var ball := await _hold_ball()
+				var at := _at(ball)
+				var frames := 0
+				var held := 0
+				_silence(left)
+				_silence(right)
+				frames += roundi(quiet * 60.0)
+				held += await _held_for(ball, roundi(quiet * 60.0))
+				if between:
+					_heard(1.0)
+					frames += 5
+					held += await _held_for(ball, 5)
+					_silence(left)
+					_silence(right)
+				main._on_session_visible()
+				frames += 60
+				held += await _held_for(ball, 60)
+				_heard(0.0)                 # the poses are back before the grip and the event
+				frames += 15
+				held += await _held_for(ball, 15)
+				if holds_on:
+					right.set_input(&"grip", 1.0)
+				main._on_session_focussed()
+				var after := await _held_for(ball, 60)
+				U.check("silent for %.1f s%s, then the dashboard opens and closes: the ball stays, then %s" % [quiet,
+						", heard again" if between else "", "the hand holds on" if holds_on else "the open hand lets go soon"],
+						held == frames and (after == 60 and _at(ball).distance_to(at) < 1e-3 if holds_on else after < 30),
+						"in the hand for %d of %d frames, then for %d of 60" % [held, frames, after])
+	# Any order: silences from a frame to 2 s with the grip up to 15 frames late after each, the
+	# events whenever they come
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 256
+	var dropped := 0
+	var silences := 0
+	for run in 12:
+		var ball := await _hold_ball()
+		var left_out := 0
+		var late := 0
+		var held := 0
+		for k in 300:
+			if left_out > 0:
+				left_out -= 1
+				if left_out == 0:
+					late = rng.randi_range(0, 15)
+					_heard(1.0 if late == 0 else 0.0)
+			elif late > 0:
+				late -= 1
+				if late == 0:
+					right.set_input(&"grip", 1.0)
+			elif rng.randf() < 0.05:
+				left_out = rng.randi_range(1, 120)
+				silences += 1
+				_silence(left)
+				_silence(right)
+			if rng.randf() < 0.03:
+				if rng.randf() < 0.5:
+					main._on_session_visible()
+				else:
+					main._on_session_focussed()
+			held += await _held_for(ball, 1)
+		dropped += int(held < 300)
+	U.check("the silences and the focus events in any order: a closed hand never drops the ball", dropped == 0 and silences > 30,
+			"dropped in %d of 12 runs of 5 s, %d silences" % [dropped, silences])
+	main._on_session_focussed()
+
+
+# 15
+func _unseen() -> void:
+	for asleep in [false, true]:            # the other controller is silent all along
+		var ball := await _hold_ball()
+		if asleep:
+			_silence(left)
+			await _step(30)
+		var p := HOLD
+		var v := Vector3(0.0, 1.5, -3.0)
+		for k in 10:
+			p += v / 60.0
+			_pose(right, p)
+			await _step(1)
+		_pose(right, p, Basis.IDENTITY, false)
+		var held := await _held_for(ball, 2)
+		right.set_input(&"grip", 0.0)
+		await _step(1)
+		U.check("out of sight%s, the opening hand throws in the same frame" % (", the other controller asleep" if asleep else ""),
+				held == 2 and ball.held == &"" and _vel(ball).distance_to(_chart_dir(v)) < 0.2,
+				"held by '%s', chart velocity %s, expected %s" % [ball.held, _vel(ball), _chart_dir(v)])
+	# the dashboard opens with the ball in a hand the cameras do not see
+	var ball := await _hold_ball()
+	_pose(right, HOLD, Basis.IDENTITY, false)
+	var held := await _held_for(ball, 60)
+	_silence(left)
 	_silence(right)
-	await _step(2)
-	U.check("no dashboard, out of sight: the open hand lets go", held != null and held.held == &"" and _hand(1).held == null,
-			"held by '%s'" % held.held)
-	_pose(right, p)
+	held += await _held_for(ball, 30)
+	main._on_session_visible()
+	held += await _held_for(ball, 60)
+	_heard(1.0)
+	main._on_session_focussed()
+	held += await _held_for(ball, 30)
+	U.check("out of sight, the dashboard opens and closes: the ball stays", held == 180, "in the hand for %d of 180 frames" % held)
+	# switched off: the runtime reports it silent, or without a profile, and then Godot repeats
+	# the controller's last pose and grip for ever
+	var profile := right.profile
+	for off in ["silent", "without a profile"]:
+		for dashboard in [false, true]:
+			ball = await _hold_ball()
+			if off == "silent":
+				_silence(right)
+			else:
+				right.profile = "/interaction_profiles/none"
+			var open := 0
+			if dashboard:
+				await _step(30)
+				main._on_session_visible()
+				open = await _held_for(ball, 600)
+				main._on_session_focussed()
+			var kept := await _held_for(ball, 180)
+			await _step(300)
+			U.check("switched off (%s)%s, the controller lets its ball fall after some seconds" % [off, ", the dashboard open for 10 s" if dashboard else ""],
+					kept == 180 and (open == 600 or not dashboard) and ball.held == &"" and _hand(1).held == null,
+					"in the hand for %d of 600 frames of the dashboard, then for %d of 180, 5 s later held by '%s'" % [open, kept, ball.held])
+			right.profile = profile
+	_heard(0.0)

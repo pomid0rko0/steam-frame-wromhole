@@ -23,7 +23,7 @@ var _scene: Array
 # 64-bit clocks and the random generator state (lossy through JSON).
 var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"state", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
 var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
-var _hand := Frame.fields(Controls.Hand).filter(func(k): return k not in [&"pulses", &"silent", &"deaf"])
+var _hand := Frame.fields(Controls.Hand).filter(func(k): return k not in [&"pulses", &"heard", &"silent_us", &"doubt"])
 
 
 func _init(scene: Dictionary) -> void:

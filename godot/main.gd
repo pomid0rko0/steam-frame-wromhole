@@ -542,7 +542,7 @@ func _on_recentered() -> void:
 
 func _on_session_visible() -> void:
 	focused = false
-	print("XR session visible (no input focus: dashboard open?)")
+	print("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
@@ -560,7 +560,7 @@ func _log_vis_mask() -> void:
 
 func _on_session_focussed() -> void:
 	focused = true
-	print("XR session focused: controller input active")
+	print("XR session focused: controller input active at %.3f s" % (Time.get_ticks_usec() / 1e6))
 
 
 ## Log the profile actually selected for each hand. A fallback can change which physical
