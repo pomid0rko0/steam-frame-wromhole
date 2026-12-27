@@ -72,7 +72,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_missing_counter_and_no_op_faults(self):
         gpu = Gpu(self.ctx, Space(), self.uploads)
         with self.assertRaisesRegex(ValueError, 'unknown GPU mode'):
-            gpu.run(21, [])
+            gpu.run(99, [])
         with self.assertRaisesRegex(RuntimeError, 'counter'):
             search_trials(gpu, np.zeros((16, 3)))
         with self.assertRaisesRegex(RuntimeError, 'NaN'):
