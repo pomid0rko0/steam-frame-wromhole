@@ -27,8 +27,8 @@ extends RefCounted
 ## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
 ## "af": step, timed (0 during warm-up), refreshes to next prediction (0 unknown), viewport
 ## GPU ms, the zone's bodies' ms, the remaining 3D pass ms, then the simulation, draw and query
-## IDs, the floor's ms and the ms of each of the bodies' passes (Foveation.TS_ZONE: the tiles, their first
-## rays, the tiles along the cylinder, the rest). Missing GPU timestamps have -1.
+## IDs, the floor's ms and the ms of each of the bodies' passes (Foveation.TS_ZONE: the tiles, then the
+## programs by their lists, ZoneTiles). Missing GPU timestamps have -1.
 
 const YAW := [0, 45, 60, 68, 72, 76, 78, 80, 84, 86, 88, 90, 92, 96, 102, 108, 116, 135, 180]
 const POLAR := [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 15.0, 20.0, 30.0, 60.0, 90.0, 150.0, 175.0, 180.0]

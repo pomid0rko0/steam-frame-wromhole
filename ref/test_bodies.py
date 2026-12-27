@@ -63,7 +63,7 @@ void main() {
 	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, h);
 	vec4 P = vec4(0.0), arrive = vec4(0.0), across;
 	float l = 0.0;
-	if (met) zone_at(z, h, a.yzw, t, P, arrive, across, l);
+	if (met) zone_at(h, a.yzw, t, P, arrive, across, l);
 	outp[O] = vec4(met ? 1.0 : 0.0, 0.0, h.len, float(h.on));
 	outp[O + 1] = P;
 	outp[O + 2] = arrive;

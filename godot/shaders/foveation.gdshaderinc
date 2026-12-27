@@ -86,23 +86,26 @@ layout(set = 0, binding = 8, std140) uniform ZoneBodies {
 	vec4 body[4 * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
-// The bodies in the order they stand in along the throat (by w), as a ray passes them, six vec4 each: C, E1, E2,
-// E3, the normal N, (size, colour), and a bit each if it is a cube; and the tiles that may show them: a tile as
-// CutTiles', and the bodies its rays may meet on each piece of their ways, by their places in that order, 16 bits a
-// piece from the straight way in. Each of the three lists of tiles (ZoneLists) has its dispatch and count as
-// CutTiles'.
-layout(set = 0, binding = 9, std430) buffer ZoneTiles {
+// The same bodies in the order they stand in along the throat (by w), as a ray passes them, six vec4 each: C, E1,
+// E2, E3, the normal N, (size, colour); and a bit each if it is a cube.
+#ifdef EYES
+layout(set = 0, binding = 12, std430) buffer ZoneOrder {
+#else
+layout(set = 0, binding = 12, std140) uniform ZoneOrder {
+#endif
 	vec4 bodies[6 * BODY_SLOTS];
 	uint cubes;
-	uint listed;
-	uint groups[12];
+} zo;
+// The tiles that may show them, in four lists by the program they take, each with its dispatch and count as
+// CutTiles'. The shorter a program, the more rays a core has at once: 0, the bodies are met on the cylinder alone;
+// 1, on the fillets or straight too; 2, next to the rays that wind for ever (ZONE_LIMIT); 3, a body as wide as the
+// throat's bends, found by steps (without ZONE_FAST). Lists 0 and 1 go up from the start of either half, 2 and 3 down
+// from its end. A tile as CutTiles', then the bodies its rays may meet on each piece of their ways, by their
+// places in that order, 16 bits a piece from the straight way in.
+layout(set = 0, binding = 9, std430) buffer ZoneTiles {
+	uint groups[16];
 	uvec4 tiles[];
 } zt;
-// The tiles whose bodies the rays meet on the cylinder alone, which take a program half as long; from the end
-// back, those that take the whole search (ZONE_BODIES); and in the second half the rest.
-layout(set = 0, binding = 10, std430) buffer ZoneLists {
-	uint lists[];
-};
 
 #define g_prof fovp.prof
 #define g_prof2 fovp.prof2
@@ -122,7 +125,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneLists {
 
 // Memory is what these passes cost on the headset: a wave of 64 rays waits for a vec4 of a buffer each as long
 // as for a hundred instructions. Constant places of a uniform buffer are at hand before the shader starts, so
-// of an eye's numbers there the eye's are chosen, not loaded.
+// of an eye's numbers there the eye's are chosen, not loaded, and a body's are taken by its number.
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
 #define EYE(k, v) ((v) == 0u ? eyes[k] : eyes[6 + k])
 // And what the whole workgroup reads at one place, one of the wave's rays reads for the others.
@@ -186,11 +189,11 @@ void main() {
 			if (w < own || (w == own && i < v)) rank++;
 		}
 		vec4 N = geo_normal(zb.body[4u * v]);
-		for (uint k = 0u; k < 3u; k++) zt.bodies[6u * rank + k] = zb.body[4u * v + k];
-		zt.bodies[6u * rank + 3u] = -geo_cross4(zb.body[4u * v + 1u], zb.body[4u * v + 2u], N);
-		zt.bodies[6u * rank + 4u] = N;
-		zt.bodies[6u * rank + 5u] = zb.body[4u * v + 3u];
-		if (int(v) >= zb.n.x) atomicOr(zt.cubes, 1u << rank);
+		for (uint k = 0u; k < 3u; k++) zo.bodies[6u * rank + k] = zb.body[4u * v + k];
+		zo.bodies[6u * rank + 3u] = -geo_cross4(zb.body[4u * v + 1u], zb.body[4u * v + 2u], N);
+		zo.bodies[6u * rank + 4u] = N;
+		zo.bodies[6u * rank + 5u] = zb.body[4u * v + 3u];
+		if (int(v) >= zb.n.x) atomicOr(zo.cubes, 1u << rank);
 	}
 	if (v >= 2u) return;
 	float el;
@@ -278,8 +281,7 @@ void main() {
 	}
 	float limit = zone_limit(EYE(0, v).x, EYE(4, v).xyz);
 	uint near[5] = uint[5](0u, 0u, 0u, 0u, 0u);
-	// next to the rays that wind for ever, or by a body as wide as the bends, it takes the whole program
-	bool hard = limit > lo - 0.3 * rad && limit < hi + 0.3 * rad;
+	bool wide = false, winds = limit > lo - 0.3 * rad && limit < hi + 0.3 * rad;
 	// how far a ray turns only grows or only falls between those with the largest impact and those that wind for ever
 	float cut0 = min(limit, 0.5 * GEO_PI), cut1 = max(limit, 0.5 * GEO_PI);
 	for (int part = 0; part < 3; part++) {
@@ -287,10 +289,10 @@ void main() {
 		if (from > to) continue;
 		ZonePath z0 = fov_way(v, from, aside), z1 = fov_way(v, to, aside);
 		for (int rank = 0; rank < zb.n.x + zb.n.y; rank++) {
-			vec4 C = zt.bodies[6 * rank];
+			vec4 C = zo.bodies[6 * rank];
 			float along = dot(C.xyz, en);
 			vec3 off = C.xyz - along * en;
-			float side = length(off), reach = zone_reach((zt.cubes >> rank & 1u) != 0u, zt.bodies[6 * rank + 5].x);
+			float side = length(off), reach = zone_reach((zo.cubes >> rank & 1u) != 0u, zo.bodies[6 * rank + 5].x);
 			// within reach of the plane: the angle between the plane and the centre's own
 			float az = geo_acos(clamp(dot(off, aside) / max(side, GEO_TINY20), -1.0, 1.0));
 			if (side > reach && min(az, GEO_PI - az) > asin(reach / side) + dphi) continue;
@@ -308,24 +310,25 @@ void main() {
 			}
 			if (may == 0u) continue;
 			for (int k = 0; k < 5; k++) near[k] |= (may >> k & 1u) << rank;
-			hard = hard || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)));
+			wide = wide || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)))
+					|| (z0.first != 4 && (zone_lingers(z0, length(C.xyz), C.w, reach) || zone_lingers(z1, length(C.xyz), C.w, reach)));
 		}
 	}
 	if ((near[0] | near[1] | near[2] | near[3] | near[4]) == 0u) return;
-	uint place = atomicAdd(zt.listed, 1u), half_ = uint(zt.tiles.length());
-	zt.tiles[place] = uvec4(xy.x | (xy.y << 12) | (v << 24), near[0] | (near[1] << 16), near[2] | (near[3] << 16), near[4]);
-	uint list = hard ? 2u : ((near[0] | near[1] | near[3] | near[4]) == 0u ? 0u : 1u);
+	uint half_ = uint(zt.tiles.length()) / 2u;
+	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), near[0] | (near[1] << 16), near[2] | (near[3] << 16), near[4]);
+	uint list = wide ? 3u : winds ? 2u : ((near[0] | near[1] | near[3] | near[4]) == 0u ? 0u : 1u);
 	uint n = atomicAdd(zt.groups[4u * list + 3u], 1u);
 	if (n % LIST_ROW == 0u) atomicAdd(zt.groups[4u * list + 1u], 1u);
-	lists[list == 0u ? n : (list == 1u ? half_ + n : half_ - 1u - n)] = place;
+	zt.tiles[(list & 1u) * half_ + (list < 2u ? n : half_ - 1u - n)] = tile;
 }
 #elif defined(ZONE_BODIES)
 // A body's colour at a hit, lit as the meshes are (body.gdshaderinc), a cube's dark edges as wide as the
 // texel's rays are apart there.
-vec3 fov_body(ZonePath z, ZoneHit h, vec3 en, vec3 t, bool cube, vec4 C, mat3x4 E, float size, vec3 albedo) {
+vec3 fov_body(ZoneHit h, vec3 en, vec3 t, bool cube, vec4 C, mat3x4 E, float size, vec3 albedo) {
 	vec4 P, arrive, across;
 	float l;
-	zone_at(z, h, en, t, P, arrive, across, l);
+	zone_at(h, en, t, P, arrive, across, l);
 	vec4 N = geo_normal(P);
 	vec4 sun = look_sun4(l);
 	sun -= dot(sun, N) * N;
@@ -361,30 +364,19 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) 
 	uint mine = gl_LocalInvocationIndex * uint(FOV_LAYERS), n = 0u;
 	float far = back.a;
 	uint near = (tile.y | (tile.y >> 16) | tile.z | (tile.z >> 16) | tile.w) & 0xffffu;
-	SAME(uint, cubes, zt.cubes);
 	// in the order the rays pass them as a rule: nothing behind those that hide all is looked for
 	bool rising = subgroupBroadcastFirst(z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0));
 	while (near != 0u) {
 		uint rank = uint(rising ? findLSB(near) : findMSB(near));
 		near &= ~(1u << rank);
 		uint may = (tile.y >> rank & 1u) | (tile.y >> (rank + 16u) & 1u) << 1 | (tile.z >> rank & 1u) << 2 | (tile.z >> (rank + 16u) & 1u) << 3 | (tile.w >> rank & 1u) << 4;
-		bool cube = (cubes >> rank & 1u) != 0u;
-		SAME(vec4, C, zt.bodies[6u * rank]);
-		SAME(vec4, look, zt.bodies[6u * rank + 5u]);
-		mat3x4 E = mat3x4(0.0);
-		vec4 N = vec4(0.0);
-		if (cube) {
-			SAME(vec4, e1, zt.bodies[6u * rank + 1u]);
-			SAME(vec4, e2, zt.bodies[6u * rank + 2u]);
-			SAME(vec4, e3, zt.bodies[6u * rank + 3u]);
-			SAME(vec4, n_, zt.bodies[6u * rank + 4u]);
-			E = mat3x4(e1, e2, e3);
-			N = n_;
-		}
+		bool cube = (zo.cubes >> rank & 1u) != 0u;
+		vec4 C = zo.bodies[6u * rank], look = zo.bodies[6u * rank + 5u], N = zo.bodies[6u * rank + 4u];
+		mat3x4 E = mat3x4(zo.bodies[6u * rank + 1u], zo.bodies[6u * rank + 2u], zo.bodies[6u * rank + 3u]);
 		ZoneHit h;
 		h.len = far;
 		if (!zone_meet(z, zone_body(cube, C, E[0], E[1], E[2], N, look.x, e.yzw, tr), f, may, h)) continue;
-		vec3 col = fov_body(z, h, e.yzw, tr, cube, C, E, look.x, look.yzw);
+		vec3 col = fov_body(h, e.yzw, tr, cube, C, E, look.x, look.yzw);
 		if (!geo_finite(col.r + col.g + col.b)) continue;
 		uint at = n;
 		while (at > 0u && uintBitsToFloat(s_hits[mine + at - 1u].x) > h.len) at--;
@@ -417,21 +409,24 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) 
 	return vec4(col + float(bitCount(left)) / 32.0 * back.rgb, len);
 }
 void main() {
-	uint row = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x, half_ = uint(zt.tiles.length());
+	uint row = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x, half_ = uint(zt.tiles.length()) / 2u;
 #ifdef ZONE_CYLINDER
 	const uint list = 0u;
-	uint at_ = row;
+#elif defined(ZONE_LIMIT)
+	const uint list = 2u;
 #elif defined(ZONE_FAST)
 	const uint list = 1u;
-	uint at_ = half_ + row;
 #else
-	const uint list = 2u;
-	uint at_ = half_ - 1u - row;
+	const uint list = 3u;
 #endif
-	SAME(uint, all_, zt.groups[4u * list + 3u]);
-	if (row >= all_) return;
-	SAME(uint, place, lists[at_]);
-	SAME(uvec4, tile, zt.tiles[place]);
+	uint all_ = 0u;
+	uvec4 tile = uvec4(0u);
+	if (subgroupElect()) {
+		all_ = zt.groups[4u * list + 3u];
+		tile = zt.tiles[(list & 1u) * half_ + (list < 2u ? row : half_ - 1u - row)];
+	}
+	if (row >= subgroupBroadcastFirst(all_)) return;
+	tile = subgroupBroadcastFirst(tile);
 	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24);
 	uint v = id.z, me = gl_LocalInvocationIndex;
 	vec2 p;
@@ -460,7 +455,7 @@ void main() {
 	vec3 col = vec3(0.0);
 	float len = back.a;
 	bool met = false;
-#ifdef ZONE_FAST
+#if defined(ZONE_FAST) && !defined(ZONE_LIMIT)
 	vec4 seen = fov_bodies(z, f, tile, e, tr, back);
 	met = seen.a >= 0.0;
 	col = seen.rgb;
