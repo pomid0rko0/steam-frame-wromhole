@@ -326,7 +326,7 @@ func _control() -> void:
 	U.check("Monado has no wear sensor: control refused", reply.result.get("isError", false)
 			and "no reading" in reply.result.content[0].text and not server.control, str(reply.result.content[0].text))
 	reply = await client.call_tool("state")
-	U.check("... the scene can still be read", "no reading" in reply.result.structuredContent.headset)
+	U.check("... the scene can still be read", "no reading" in reply.result.data.headset)
 	main.wear.sensor = Unworn.new()
 	# Monado's headset wobbles for ever, 5 cm in about a second. Take control between
 	# two moves, as if it had lain still for the whole time before.
@@ -347,7 +347,7 @@ func _control() -> void:
 	for i in 20:
 		await process_frame
 	U.check("... and the session goes on", server.last >= last + 15 and main.rate.trace.current.xr_ns > 0
-			and not server.logbook.recent(4096, 0, 0).any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
+			and not server.logbook.recent(4096, 0, 0).lines.any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
 	client.close()
 	controlling = false
 

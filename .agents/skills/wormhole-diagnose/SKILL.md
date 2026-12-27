@@ -18,7 +18,8 @@ diagnostic and the regular OpenXR game's Scene MCP log entry. The one-eye build 
 the server.
 
 Find the event in `history` using pose, buttons or the held object. The default samples
-can miss a brief event. Narrow the interval and sample every frame around it. Inspect
+can miss a brief event. Narrow the interval and sample every frame around it. Follow `next`
+to the end of the range. Ask for `timing` only when looking for late frames. Inspect
 `state` before and after it, following parent frames. Correlate `logs` by monotonic time.
 The `tree` is always live. The in-memory history is lost on exit. For a comparison across launches,
 [save the episode](../../../README.md#как-сравнить-две-сборки) under control
