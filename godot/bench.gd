@@ -22,7 +22,9 @@ const START := INF
 const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the head just below the curved zone
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
-const LONG := 80.0              # m: a long throat's cylinder (the menu's longest)
+# m: a long throat's cylinder, nearly the menu's longest, and no whole number: float32 holds the shape
+# of an 80 m throat as it is, and what is dear only where it rounds would not be timed (issue #252)
+const LONG := 79.37
 const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, and the throat's cylinder's length if not the menu's]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
@@ -735,8 +737,8 @@ func _compared() -> void:
 		"Максимум, мс · без фовеации %.1f · с кубом у глаз %.1f · с телами в горле %.1f" \
 				% [_worst(0), _worst(cube), _worst(bodies)],
 		"хвост, до %.1f мс · без полосок %.1f · при сильнейшей фовеации %.1f" % [tail_ms, band_ms, fov_ms],
-		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле 80 м %.1f" \
-				% [hands_ms, lines_ms, all_ms],
+		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле %.0f м %.1f" \
+				% [hands_ms, lines_ms, LONG, all_ms],
 		"фовеация · " + ", ".join(pcts),
 	]
 	if _headset():

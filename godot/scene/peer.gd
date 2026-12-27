@@ -13,6 +13,7 @@ var _task := -1
 var _initialized := false
 var _id: Variant
 var last_ms := Time.get_ticks_msec()
+var ended := ""    # why the game took control back from this client
 
 
 func _init(connection: StreamPeerTCP) -> void:
