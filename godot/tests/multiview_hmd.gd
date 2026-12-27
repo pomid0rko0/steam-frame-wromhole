@@ -2,8 +2,7 @@ extends SceneTree
 ## Stereo correctness through Godot's real multiview path with a simulated headset (util.gd's,
 ## case 1: canted eyes, asymmetric frusta, a tilted and displaced head). Balls, turned cubes (the
 ## toys' kinds; PLACES) and the hands' two beams (BEAMS: straight here) in front of the head, each
-## kind drawn by Godot's standard renderer (mode "mesh": a beam as a prism of Renderer.BEAM_SIDES
-## sides turned as body.gdshaderinc turns the app's) and by the app's renderer (mode "app": placed
+## kind drawn by Godot's standard renderer (mode "mesh": a beam as a capsule) and by the app's renderer (mode "app": placed
 ## by walking from the feet along their play-space offset, a cube's axes carried along; a beam's
 ## points so). In each eye the silhouettes must coincide where light goes straight: Godot draws no
 ## image of them through the curved zone. Mode "lens" is "app" with blue where the floor's quad
@@ -104,17 +103,11 @@ func _build(kind: String) -> void:
 		for i in BEAMS.size():
 			var a: Vector3 = head * BEAMS[i][0]
 			var b: Vector3 = head * BEAMS[i][1]
-			var tube := CylinderMesh.new()
-			tube.top_radius = BEAM_RADIUS
-			tube.bottom_radius = BEAM_RADIUS
-			tube.height = (b - a).length()
-			tube.radial_segments = Renderer.BEAM_SIDES
-			tube.rings = 0
-			tube.cap_top = false
-			tube.cap_bottom = false
+			var tube := CapsuleMesh.new()
+			tube.radius = BEAM_RADIUS
+			tube.height = (b - a).length() + 2.0 * BEAM_RADIUS
 			var m := U.red(tube)
 			(m.material_override as StandardMaterial3D).cull_mode = BaseMaterial3D.CULL_DISABLED
-			# the mesh's ring starts at its +z: up, made orthogonal to the beam (the app's e1)
 			var Y := (b - a).normalized()
 			var Z := (Vector3.UP - Vector3.UP.dot(Y) * Y).normalized()
 			m.transform = Transform3D(Basis(Y.cross(Z), Y, Z), 0.5 * (a + b))
