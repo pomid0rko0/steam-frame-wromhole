@@ -870,8 +870,8 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 	vec3 m = q.c - a.p - s * a.dp;
 	float out_ = reach + ZONE_LOOSE * half_ + over;
 	if (dot(m, m) + q.off * q.off > 1.05 * out_ * out_ || abs(psi - way.x) > 1.5) return false;
-	ZONE_CLOSE(way.y + s - reach >= h.len);
-	if (abs(q.off) >= reach) return false;
+	bool behind = way.y + s - reach >= h.len;
+	if (!q.cube) ZONE_CLOSE(behind);
 	vec2 band = vec2(0.0);
 	float to;
 	zone_slabs(q);
@@ -880,10 +880,16 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		ZONE_SLABS v = q.slab * a.p - q.offset, vd = q.slab * a.dp;
 		v = mix(v, -v, lessThan(vd, ZONE_SLABS(0.0)));
 		ZONE_SLABS w = 1.0 / max(abs(vd), ZONE_SLABS(1e-6));
+#ifdef ZONE_PROBE
+		float loose = 1.15 * q.size + ZONE_LOOSE * half_ + over;
+		if (zone_most((-loose - v) * w) > zone_least((loose - v) * w)) return false;
+		ZONE_CLOSE(behind);
+#endif
 		float wide = 1.15 * q.size + half_;
 		to = zone_most((-wide - v) * w);
-		if (to > zone_least((wide - v) * w)) return false;
+		if (to > zone_least((wide - v) * w) || abs(q.off) >= reach) return false;
 	} else {
+		if (abs(q.off) >= reach) return false;
 		band = zone_band(q, a.p, a.dp, a.e);
 		if (band.x > band.y) return false;
 		to = zone_in(q, a.p, a.dp, a.e, band.x < 0.0 && band.y > 0.0 ? 0.0 : zone_beside(band));
@@ -940,12 +946,27 @@ bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float over, f
 	}
 	// or the first that does is behind what is met already
 	bool behind = z.at2.y + r.s0 + near.x * r.ds - r.around >= h.len;
-	ZONE_CLOSE(behind);
+#ifndef ZONE_PROBE
 	if (abs(q.off) >= q.reach || behind) return false;
+#endif
 	zone_slabs(q);
 	vec3 p, dp, e;
 	zone_unrolled(r, q.c.z, vec2(0.0), p, dp, e);
 	vec2 band;
+#ifdef ZONE_PROBE
+	if (q.cube) {
+		// (within its box, not only the ball round that)
+		q.size += over;
+		band = zone_band(q, p, dp, e);
+		q.size -= over;
+		if (band.x >= band.y) return false;
+		band += vec2(-0.1, 0.1) * q.size;
+		vec2 to = zone_near(r, band, ZONE_LOOSE * r.half_, near.x, near.y);
+		if (to.x > to.y) return false;
+	}
+	ZONE_CLOSE(behind);
+	if (abs(q.off) >= q.reach || behind) return false;
+#endif
 	if (q.cube) band = zone_band(q, p, dp, e);
 	else {
 		float d = g_prof.x - A, h2 = q.size * q.size - q.off * q.off - d * d;
@@ -1191,6 +1212,12 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 #ifdef ZONE_PROBE
 			vec3 m = q.c - p3 - foot * d3;
 			if (sqrt(dot(m, m) + q.off * q.off) > reach + over + ZONE_LOOSE * half_) continue;
+			if (q.cube) {
+				q.size += over;
+				vec2 b = zone_band(q, p3 + foot * d3, d3, e);
+				q.size -= over;
+				if (b.x >= b.y || b.x > ZONE_LOOSE * half_ || b.y < -ZONE_LOOSE * half_) continue;
+			}
 			ZONE_CLOSE(behind + foot - reach >= h.len);
 			if (abs(q.off) >= reach) return false;
 #endif
@@ -1284,6 +1311,18 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inn
 		if (ZONE_COPY(lo.x - round_, lo.y + round_)) may |= 16u;
 	}
 	return may;
+}
+
+// Whether a hit's ray goes outward there (up along the cylinder), all that is to be kept besides its point to have its
+// ways again
+bool zone_outward(ZoneHit h) { return h.on == 2 ? h.dp.z > 0.0 : dot(h.dp.xy, h.p.xy) > 0.0; }
+void zone_ways(float b, bool outward, inout ZoneHit h) {
+	float r = length(h.p.xy), s = min(b / r, 1.0), c = (outward ? 1.0 : -1.0) * sqrt((1.0 - s) * (1.0 + s));
+	vec3 n = vec3(h.p.xy / r, 0.0), t = vec3(-n.y, n.x, 0.0), m = n;
+	if (h.on == 2) m = vec3(0.0, 0.0, 1.0);
+	else if ((h.on & 1) == 1) m = ((g_prof2.x - r) * vec3(0.0, 0.0, h.p.z < 0.0 ? -1.0 : 1.0) + (abs(h.p.z) - g_prof.z + g_prof.y * geo_sin(g_prof2.w)) * n) / g_prof.y;
+	h.dp = s * t + c * m;
+	h.e = abs(c) * t - (c < 0.0 ? -s : s) * m;
 }
 
 // A hit's point (R^4), the space's normal there (geo_normal), the light's way in and square to it across the texel's

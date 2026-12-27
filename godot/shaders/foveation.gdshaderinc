@@ -516,49 +516,41 @@ void main() {
 #else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec3 s_ray[64];      // a texel's middle ray: its angle off the eye's radial, its turn where the cylinder starts and where it leaves the zone
-// Bodies seen one past another in a texel: past so many the farthest two go on as one. Twice as many took the
-// headset half as long again: the more of its memory a tile takes, the fewer tiles a core has at once.
+// Bodies seen one past another in a texel: past so many the farthest takes the rays of all the rest. Twice as many
+// took the headset half as long again: the more of its memory a tile takes, the fewer tiles a core has at once.
 #define FOV_LAYERS 4
-shared uvec4 s_hits[64 * FOV_LAYERS];      // the way there (m), its rays, its colour (three half floats)
-// hit b behind hit a as one with it: its colour by the rays each of them takes
-uvec4 fov_both(uvec4 a, uvec4 b) {
-	float na = float(bitCount(a.y)), nb = float(bitCount(b.y & ~a.y));
-	if (nb == 0.0) return a;
-	vec3 c = (na * vec3(unpackHalf2x16(a.z), unpackHalf2x16(a.w).x) + nb * vec3(unpackHalf2x16(b.z), unpackHalf2x16(b.w).x)) / (na + nb);
-	return uvec4(a.x, a.y | b.y, packHalf2x16(c.rg), packHalf2x16(vec2(c.b, 0.0)));
-}
+// The way there (m), in its last eight bits the body's place, 16 times the piece of the way and 128 if outward
+// (zone_outward); its rays; the point from the body's centre in the ray's plane and half the rays' spread there (half
+// floats). The light is worked out after the search: amid it, it would take registers of every ray looked for.
+shared uvec4 s_hits[64 * FOV_LAYERS];
 // What the texel's rays show of the tile's bodies before back: the mean colour, and the way to what most of
 // them show, -1 where none meets any
-vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) {
+vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, float sky, ivec3 id) {
 	uint mine = gl_LocalInvocationIndex * uint(FOV_LAYERS), n = 0u;
-	float far = back.a;
+	float far = sky;
 	uint near = (tile.y | (tile.y >> 16) | tile.z | (tile.z >> 16) | tile.w) & 0xffffu;
 	// in the order the rays pass them as a rule: nothing behind those that hide all is looked for
 	bool rising = subgroupBroadcastFirst(z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0));
 	while (near != 0u) {
 		uint rank = uint(rising ? findLSB(near) : findMSB(near));
 		near &= ~(1u << rank);
-		bool cube = (zo.cubes >> rank & 1u) != 0u;
-		vec4 C = zo.bodies[7u * rank], look = zo.bodies[7u * rank + 5u], N = zo.bodies[7u * rank + 4u];
-		mat3x4 E = mat3x4(zo.bodies[7u * rank + 1u], zo.bodies[7u * rank + 2u], zo.bodies[7u * rank + 3u]);
+		ZoneBody q = zone_body((zo.cubes >> rank & 1u) != 0u, zo.bodies[7u * rank], zo.bodies[7u * rank + 1u], zo.bodies[7u * rank + 2u], zo.bodies[7u * rank + 3u],
+				zo.bodies[7u * rank + 4u], zo.bodies[7u * rank + 5u].x, zo.bodies[7u * rank + 6u].x, e.yzw, tr);
 		ZoneHit h;
 		h.len = far;
-		if (!zone_meet(z, zone_body(cube, C, E[0], E[1], E[2], N, look.x, zo.bodies[7u * rank + 6u].x, e.yzw, tr), f, fov_may(tile, rank), h)) continue;
-		float off;
-		uint face;
-		vec3 col = fov_body(h, e.yzw, tr, cube, C, E, look.x, look.yzw, off, face);
-		if (!geo_finite(col.r + col.g + col.b)) continue;
-		col = min(col, vec3(1.0));
-		uvec4 hit = uvec4(floatBitsToUint(h.len), h.rays, packHalf2x16(col.rg), packHalf2x16(vec2(col.b, 0.0)));
+		if (!zone_meet(z, q, f, fov_may(tile, rank), h)) continue;
+		vec3 o = h.p - q.c;
+		if (!geo_finite(o.x + o.y + o.z)) continue;
+		uvec4 hit = uvec4((floatBitsToUint(h.len) & ~0xffu) | rank | (uint(h.on) << 4) | (zone_outward(h) ? 128u : 0u), h.rays, packHalf2x16(o.xy), packHalf2x16(vec2(o.z, h.half_)));
 		for (uint j = 0u; j < n; j++) {
 			uvec4 other = s_hits[mine + j];
-			if (uintBitsToFloat(other.x) > uintBitsToFloat(hit.x)) {
+			if (other.x > hit.x) {
 				s_hits[mine + j] = hit;
 				hit = other;
 			}
 		}
 		if (n < uint(FOV_LAYERS)) s_hits[mine + n++] = hit;
-		else s_hits[mine + n - 1u] = fov_both(s_hits[mine + n - 1u], hit);
+		else s_hits[mine + n - 1u].y |= hit.y;
 		uint taken = 0u;
 		for (uint j = 0u; j < n; j++) {
 			taken |= s_hits[mine + j].y;
@@ -568,19 +560,32 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) 
 			}
 		}
 	}
-	if (n == 0u) return vec4(back.rgb, -1.0);
+	// (read again: kept, it would take registers through all of the search)
+	vec3 back = imageLoad(out_img, id).rgb;
+	if (n == 0u) return vec4(back, -1.0);
 	vec3 col = vec3(0.0);
 	uint left = ~0u;
-	float len = back.a;
+	float len = sky, b = z.g.b;
 	for (uint j = 0u; j < n; j++) {
 		uvec4 a = s_hits[mine + j];
-		uint rest = left & ~a.y;
-		col += float(bitCount(left ^ rest)) / 32.0 * vec3(unpackHalf2x16(a.z), unpackHalf2x16(a.w).x);
+		uint rest = left & ~a.y, rank = a.x & 15u;
+		if (rest == left) continue;
+		vec4 C = zo.bodies[7u * rank], look = zo.bodies[7u * rank + 5u];
+		vec2 o = unpackHalf2x16(a.w);
+		ZoneHit h;
+		h.on = int(a.x >> 4 & 7u);
+		h.half_ = o.y;
+		h.p = vec3(dot(C.xyz, e.yzw), dot(C.xyz, tr), C.w) + vec3(unpackHalf2x16(a.z), o.x);
+		zone_ways(b, (a.x & 128u) != 0u, h);
+		float off;
+		uint face;
+		vec3 own = fov_body(h, e.yzw, tr, (zo.cubes >> rank & 1u) != 0u, C, mat3x4(zo.bodies[7u * rank + 1u], zo.bodies[7u * rank + 2u], zo.bodies[7u * rank + 3u]), look.x, look.yzw, off, face);
+		col += float(bitCount(left ^ rest)) / 32.0 * min(own, vec3(1.0));
 		// the way to what most of the texel shows
 		if (bitCount(left) > 16 && bitCount(rest) <= 16) len = uintBitsToFloat(a.x);
 		left = rest;
 	}
-	return vec4(col + float(bitCount(left)) / 32.0 * back.rgb, len);
+	return vec4(col + float(bitCount(left)) / 32.0 * back, len);
 }
 void main() {
 	uint row = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x, half_ = uint(zt.tiles.length()) / 8u;
@@ -625,12 +630,11 @@ void main() {
 	ry -= r0;
 	ZoneFoot f = zone_foot(z, 0.5 * length(vec2(rx.x, ry.x)), vec2(length(vec2(rx.y, ry.y)), length(vec2(rx.z, ry.z))));
 	if (!used) return;
-	vec4 back = imageLoad(out_img, ivec3(id));
+	float sky = imageLoad(out_img, ivec3(id)).a, len = sky;
 	vec3 col = vec3(0.0);
-	float len = back.a;
 	bool met = false;
 #if defined(ZONE_FAST) && !defined(ZONE_LIMIT)
-	vec4 seen = fov_bodies(z, f, tile, e, tr, back);
+	vec4 seen = fov_bodies(z, f, tile, e, tr, sky, ivec3(id));
 	met = seen.a >= 0.0;
 	col = seen.rgb;
 	if (met) len = seen.a;
@@ -649,7 +653,7 @@ void main() {
 			share = f.a / whole;
 		}
 		if (off < 2.0 * whole) z = zone_winding(e.x, eye, at, limit, f);
-		vec4 seen = fov_bodies(z, f, tile, e, tr, back);
+		vec4 seen = fov_bodies(z, f, tile, e, tr, sky, ivec3(id));
 		col += share * seen.rgb;
 		met = met || seen.a >= 0.0;
 		if (seen.a >= 0.0 && share >= 0.5) len = seen.a;
