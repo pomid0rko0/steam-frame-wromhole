@@ -7,6 +7,7 @@ world, takes a point of it, and puts a body near that point: so the body can sta
 way or across two of them, and the image can be any the ray makes on its way. The reference samples
 the whole way and takes the first way in. A ray that grazes a body (the least distance to it within
 GRAZE, and a hundredth of a pixel seen from the eye) may meet it or not.
+Then the first copy of a body on the throat's cylinder, on many more rays (cylinder_checks).
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -34,6 +35,7 @@ SEEN = 4e-5                  # rad: a twentieth of the headset's pixel, by which
 POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the length to the way in
 RAY = 80.0                   # m: the reference follows a ray this far
 STEP = 4e-3                  # m: its samples
+ZONE_TURN = 2 * math.pi
 
 COUNTER = '''
 #define COUNT_STEPS
@@ -324,6 +326,110 @@ def shape_checks(i, shape, cases, seed, uploads):
     return len(wrong)
 
 
+def cylinder_checks(shape, cases, seed, uploads):
+    """The first copy of a body a ray meets on the throat's cylinder, on many more rays than DOP853 could
+    follow: there the ray is a line of the cylinder unrolled, so the reference samples each copy of
+    the body across the line in float64, by the body's own definition. Eyes and whole bodies on the
+    cylinder, from the first turn to thousands: near the line across the throat a ray moves along it by
+    less than the body a turn and passes hundreds of copies of it, of which the first may be met by
+    an edge or a corner alone."""
+    S = space(shape)
+    rng = np.random.default_rng([seed, 99])
+    t0 = time.time()
+    n, Lc, rho = cases, S.Lc, S.rho0
+    norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
+    cube = rng.uniform(size=n) < 0.8
+    size = np.where(cube, rng.uniform(0.08, 0.4, n), rng.uniform(0.04, 0.4, n))
+    reach = np.where(cube, 2.0, 1.02) * size + 1e-3
+    el, way = rng.uniform(-Lc + 0.01, Lc - 0.01, n), rng.choice([-1.0, 1.0], n)
+    room = Lc - way * el - 2 * reach          # along the way past the eye, the whole body before the end
+    lb = el + way * (reach + rng.uniform(size=n) * np.maximum(room, 0))
+    turn = np.where(rng.uniform(size=n) < 0.6, np.exp(rng.uniform(np.log(4), np.log(3000), n)), rng.uniform(1, 8 * np.pi, n))
+    en = norm(rng.normal(size=(n, 3)))
+    t = rng.normal(size=(n, 3))
+    t = norm(t - (t * en).sum(1, keepdims=True) * en)
+    # the centre near where the ray is after that turn, off its plane by up to the body's reach. A fifth
+    # of the cubes straight along the throat, a fifth with a corner toward the plane, just across it:
+    # there two of the faces cut the section next to parallel
+    kind = rng.uniform(size=n)
+    corner = cube & (kind < 0.2)
+    off = np.where(corner, rng.choice([-1, 1], n) * 3 ** 0.5 * size * (1 - rng.uniform(0, 0.4, n) ** 2), rng.uniform(-1, 1, n) * reach) / rho
+    across = np.cross(en, t)
+    nb = norm(np.cos(off)[:, None] * (np.cos(turn)[:, None] * en + np.sin(turn)[:, None] * t) + np.sin(off)[:, None] * across)
+    a1 = norm(np.cross(np.where(corner[:, None], across, nb), np.where(corner[:, None], nb, rng.normal(size=(n, 3)))))
+    Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
+    Q[kind > 0.8] = np.eye(3)
+    third = 2 * np.pi * np.arange(3) / 3
+    Q[corner] = np.c_[2 ** 0.5 * np.cos(third), 2 ** 0.5 * np.sin(third), np.ones(3)] / 3 ** 0.5
+    o, one = np.zeros((n, 1)), np.ones((n, 1))
+    E = np.einsum('nij,njk->nik', Q, np.stack([np.hstack([0 * nb, one]), np.hstack([a1, o]), np.hstack([np.cross(nb, a1), o])], 1))
+    # aimed across the body and a little past it, in the turn and along l
+    lam = (way * (lb - el) + rng.uniform(-1.3, 1.3, n) * reach) / (turn + rng.uniform(-1.3, 1.3, n) * reach / rho)
+    ok = (room > 0.05) & (lam > 1e-4)
+    a = np.arctan2(rho, lam)
+    rows = np.c_[el, en, way * np.cos(a), np.sin(a)[:, None] * t, rho * nb, lb, E[:, 0], E[:, 1], size, cube, o, o][ok].astype('f4')
+    gpu = Rays(moderngl.create_standalone_context(backend='egl', require=430), uploads)
+    out = gpu.ask(rows).astype(float)
+    wrong, hits = [], 0
+    for got, row in zip(out, rows.astype(float)):
+        el, en, D, C, size, ball = row[0], row[1:4], row[4:8], row[8:12], row[20], row[21] < 0.5
+        t = tg.unit(D[1:])
+        sa = (rho + 2 * S.R * got[3, 1]) / rho       # the ray the GPU took, by its sigma
+        lam = np.sign(D[0]) * rho * math.sqrt(max((1 - sa) * (1 + sa), 0.0)) / sa
+        axes = np.array([row[12:16], row[16:20], tg.normal4(S, C)])
+        axes = np.vstack([axes, np.linalg.svd(axes)[2][3]])
+        psi_c = math.atan2(C[:3] @ t, C[:3] @ en)
+        r = size if ball else 2 * size
+        seen = lambda psi: GRAZE + SEEN * psi * math.hypot(rho, lam)
+        def out_of(n, x):
+            ph = psi_c + x
+            X = np.c_[rho * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), el + lam * (ph + ZONE_TURN * n)]
+            return outside(ball, X, C, axes, size)
+        def entry(n, x):
+            """The way into copy n among the turns x off psi_c, and how deep the ray then goes."""
+            g = np.where(psi_c + ZONE_TURN * n + x > 0, out_of(n, x), 1.0)
+            inside = np.nonzero((g[:-1] > 0) & (g[1:] <= 0))[0]
+            if not len(inside):
+                return None
+            i = inside[0]
+            lo, hi = x[i], x[i + 1]
+            for _ in range(4):               # to 1e-9 rad, thirty points at a time
+                m = np.linspace(lo, hi, 32)
+                k = np.argmax(out_of(n, m) <= 0)
+                lo, hi = m[max(k - 1, 0)], m[k]
+            return psi_c + ZONE_TURN * n + hi, -g[i + 1:].min()
+        A = math.hypot(C[:3] @ t, C[:3] @ en)
+        q2 = r * r - (C[:3] @ C[:3] - A * A)
+        ref = None
+        if q2 > 0:
+            w = math.acos(max(1 - q2 / (2 * rho * A), -1.0)) * 1.001 + 1e-3
+            x = np.linspace(-w, w, 801)
+            l0, dl = el + lam * psi_c - C[3], ZONE_TURN * lam
+            n0, n1 = sorted(((-r - abs(lam) * w - l0) / dl, (r + abs(lam) * w - l0) / dl))
+            for n in range(max(math.ceil(n0), 0), math.floor(n1) + 1):
+                ref = entry(n, x)
+                if ref and ref[1] > 2 * seen(ref[0]):
+                    break
+                ref = None                  # grazed: this copy may be met or not
+        psi = got[0, 2] * sa / rho if got[0, 0] > 0.5 else None
+        if psi is not None and (ref is None or psi < ref[0] - 1e-6):
+            # met before the reference's: right if the ray is that near the body there
+            near = min(out_of(round((psi - psi_c) / ZONE_TURN), np.array([(psi - psi_c + math.pi) % ZONE_TURN - math.pi])))
+            if near <= 2 * seen(psi):
+                hits += 1
+                continue
+        if ref and psi is not None and abs(psi - ref[0]) * rho <= POINT + seen(ref[0]):
+            hits += 1
+        elif ref or psi is not None:
+            wrong.append(f'{"ball" if ball else "cube"} of {size:.3f} m, eye l {el:.3f}, body l {C[3]:.3f}, {abs(lam) * ZONE_TURN:.1e} m a turn: '
+                         + (f'met at the turn of {psi:.4f}' if psi is not None else 'missed') + ', the reference '
+                         + (f'meets it at {ref[0]:.4f}, {ref[1]:.1e} m deep' if ref else 'misses it'))
+    print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m: the first copy met along the cylinder  '
+          f'{len(rows)} rays, {hits} meet one; {len(wrong)} wrong; {time.time() - t0:.0f} s'
+          + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+    return len(wrong)
+
+
 def main(args):
     seed, cases = 0, 600
     while args[:1] in (['--seed'], ['--cases']):
@@ -337,6 +443,9 @@ def main(args):
     uploads = app.uploads([(rho0, R + 0.5 * cyl, R) for rho0, R, cyl in shapes])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         fails = sum(pool.map(shape_checks, range(len(shapes)), shapes, [cases] * len(shapes), [seed] * len(shapes), uploads))
+        # throats no narrower than the largest body: the bodies on them whole
+        long = [(x, up) for x, up in zip(shapes, uploads) if x[2] >= 2 and x[0] >= 1]
+        fails += sum(pool.map(cylinder_checks, [x for x, _ in long], [10 * cases] * len(long), [seed] * len(long), [up for _, up in long]))
     print(f'FAILURES: {fails}')
     return fails
 

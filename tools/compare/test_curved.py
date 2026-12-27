@@ -35,17 +35,23 @@ def scene(fovea):
 
 
 def draw(pre, data):
-    """Both eyes' pictures as a right renderer draws them, whose bodies are all meshes."""
+    """Both eyes' pictures as a right renderer draws them, from in the throat: all by the texture."""
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
     curved.load(data)
-    y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
     for i, name in enumerate(('left', 'right')):
-        back = curved.Backdrop(i)
-        kind = curved.trace(back.l0, back.n0, curved.to_tangent(back.n0, curved.pixel_rays(data['eyes'][i], x, y), back.axes))[0]
-        img = back.seen.reshape(-1, 3).round()
-        img[kind == 1] = 255, 0, 0
-        img[kind == 2] = 0, 255, 0
-        Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
+        view = curved.View(i)
+        colour = view.colour.copy()
+        colour[view.kind == 1] = 1, 0, 0
+        colour[view.kind == 2] = 0, 1, 0
+        save(pre, name, view.mix(colour))
+
+
+def save(pre, name, img):
+    Image.fromarray(np.round(img).astype(np.uint8)).save(f'{pre}_app_{name}.png')
+
+
+def read(pre, name):
+    return np.asarray(Image.open(f'{pre}_app_{name}.png')).astype(int)
 
 
 class Curved(unittest.TestCase):
@@ -66,59 +72,57 @@ class Curved(unittest.TestCase):
                 draw(pre, scene(fovea))
                 verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['PASS', 'PASS'], text)
-                # a spoiled right eye in the file: that eye fails, the left one does not, but where
-                # the right one shows the left's view: that one cannot tell them apart
-                right = Path(f'{pre}_app_right.png')
-                img = np.asarray(Image.open(right)).astype(int)
-                other = np.asarray(Image.open(f'{pre}_app_left.png')).astype(int)
-                spoils = dict(curved.spoiled(img, other, curved.Backdrop(1)))
-                self.assertGreaterEqual(len(spoils), 10)
-                for name in ('black', "the other eye's", 'a pixel right', 'a pixel down'):
-                    Image.fromarray(spoils[name].astype(np.uint8)).save(right)
+                spoils = dict(curved.spoiled(read(pre, 'right'), read(pre, 'left'), curved.View(1)))
+                self.assertGreaterEqual(len(spoils), 16)
+                for name in ('a pixel right', 'its bodies a pixel down') if fovea else ('black', "the other eye's", 'without its bodies'):
+                    save(pre, 'right', spoils[name])
                     verdicts, text = self.judge(pre)
-                    self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
+                    self.assertEqual(verdicts, ['PASS', 'FAIL'], f'{name}: {text}')
+                # both eyes shown the left one's view: not even that one passes, as it cannot tell them apart
+                save(pre, 'right', read(pre, 'left'))
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
+                self.assertIn('NOT NOTICED', text)
 
-    def test_a_moved_sliver_is_told_from_a_frayed_one(self):
-        y, x = np.mgrid[0:120, 0:120]
-        def sliver(dy, dx):       # a crescent 12 px thick at most, 100 px long
-            return (np.hypot(y - 60 - dy, x + 20 - dx) < 80) & (np.hypot(y - 60 - dy, x + 40 - dx) > 88)
-        traced = sliver(0, 0)
-        middle = lambda m: np.argwhere(m).mean(0)
-        for by in ((0.0, 0.7), (0.0, -0.8), (0.9, 0.0), (0.5, 0.6), (2.0, -1.0)):
-            seen = sliver(*by)
-            self.assertTrue(curved.moved(seen, traced, middle(seen) - middle(traced)), by)
-        frayed = traced | sliver(0, 1) & (y < 40)
-        by = middle(frayed) - middle(traced)
-        self.assertGreater(np.hypot(*by), curved.MAX_OFFSET)
-        self.assertFalse(curved.moved(frayed, traced, by))
+    def test_one_wrong_pixel_of_a_body_fails(self):
+        """A pixel too many beside a body, one too few in it, one of the body behind."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pre = Path(tmp) / 'crv'
+            draw(pre, scene(False))
+            right = read(pre, 'left')
+            ball = curved.body_masks(right)[0]
+            y, x = np.argwhere(ball)[len(np.argwhere(ball)) // 2]
+            edge = x + int(np.argmin(ball[y, x:]))
+            sky = right[0, 0]
+            for name, at, colour in (('beside', edge + 1, (255, 0, 0)), ('in it', x, sky), ('behind', x, (0, 255, 0))):
+                img = right.copy()
+                img[y, at] = colour
+                save(pre, 'left', img)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['FAIL', 'PASS'], f'{name}: {text}')
+                self.assertIn('1 from any within', text)
+
+    def test_a_body_a_fifth_of_a_pixel_off_fails(self):
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+                pre, moved = Path(tmp) / 'crv', scene(fovea)
+                c = moved['balls'][0]['c']                     # a metre off: a pixel is 2 / SIZE of it wide
+                c[2] += 0.2 * 2 / SIZE
+                c[0] = float(np.sqrt(9.0 - c[1] ** 2 - c[2] ** 2))
+                draw(pre, moved)
+                pre.with_name(pre.name + '.json').write_text(json.dumps(scene(fovea)))
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
 
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(False))
-            for limit, value in (('MAX_WRONG', 1.0), ('MAX_COLOUR', 255), ('MAX_WRONG', 0.2)):
+            for limit, value in (('MAX_WRONG', 1.0), ('MAX_COLOUR', 255), ('MAX_WRONG', 0.5), ('HAIR', 1.5)):
                 with patch.object(curved, limit, value):
                     verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
                 self.assertIn('NOT NOTICED', text)
-
-    def test_bodies_left_out_change_nothing(self):
-        # trace() skips the bodies a ray's step is too far from. With SPARE 0 it tests every body at
-        # every step.
-        data = scene(False)
-        curved.load(data)
-        l, n, axes = curved.eye_of(data['eyes'][0])
-        x, y = np.random.default_rng(1).uniform(0, SIZE, (2, 2000))
-        rays = curved.to_tangent(n, curved.pixel_rays(data['eyes'][0], x, y), axes)
-        for gap in (0, 1, 2):
-            with self.subTest(gap=gap):
-                got = curved.trace(l, n, rays, gap=gap)
-                with patch.object(curved, 'SPARE', 0.0):
-                    every = curved.trace(l, n, rays, gap=gap)
-                self.assertTrue({1, 2} <= set(every[0]))
-                np.testing.assert_array_equal(got[0], every[0])
-                for a, b in zip(got[1:], every[1:]):
-                    np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
 
     def test_no_background_to_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,6 +132,24 @@ class Curved(unittest.TestCase):
             draw(pre, data)
             verdicts, text = self.judge(pre)
             self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
+
+    def test_bodies_left_out_change_nothing(self):
+        # trace() skips the bodies a ray's step is too far from. With SPARE 0 it tests every body at
+        # every step.
+        data = scene(False)
+        curved.load(data)
+        l, n, axes = curved.eye_of(data['eyes'][0])
+        x, y = np.random.default_rng(1).uniform(0, SIZE, (2, 2000))
+        rays = curved.to_tangent(n, curved.pixel_rays(data['eyes'][0], x, y), axes)
+        for bodies in ((1, 2), (1,), (2,)):
+            with self.subTest(bodies=bodies):
+                got = curved.trace(l, n, rays, bodies=bodies)
+                with patch.object(curved, 'SPARE', 0.0):
+                    every = curved.trace(l, n, rays, bodies=bodies)
+                self.assertTrue(set(bodies) <= set(every[0]))
+                np.testing.assert_array_equal(got[0], every[0])
+                for a, b in zip(got[1:], every[1:]):
+                    np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
 
 
 if __name__ == '__main__':
