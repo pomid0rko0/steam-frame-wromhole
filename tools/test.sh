@@ -19,7 +19,11 @@ driver=
 case ${1:-} in --radv|--lavapipe) driver=$1; shift ;; esac
 cd "$ROOT/godot"
 names=("$@")
-[ ${#names[@]} -gt 0 ] || names=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##'))
+if [ ${#names[@]} = 0 ]; then
+	# the longest first, or one of them is left running alone at the end
+	names=(bench capacity tail_cost grab scene_mcp)
+	names+=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##' | grep -vxF "$(printf '%s\n' "${names[@]}")"))
+fi
 [ ${#names[@]} -gt 0 ] || { echo "no tests in godot/tests"; exit 2; }
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
@@ -56,11 +60,11 @@ for t in "${serial[@]}" "${parallel[@]}"; do
 		on_exit
 		start=$SECONDS
 		export XDG_DATA_HOME=$DATA/$t
-		shaders_in "$DATA/shaders" "$XDG_DATA_HOME"
+		shaders_in "$SHADERS" "$XDG_DATA_HOME"
 		godot_x "$OUT/$t.log" $LIMIT --path . $flags -s "res://$f"
 		code=$?
 		echo "$code $((SECONDS - start))" > "$DATA/$t.status"
-		[ $code != 0 ] || shaders_out "$DATA/shaders" "$XDG_DATA_HOME"
+		[ $code != 0 ] || shaders_out "$SHADERS" "$XDG_DATA_HOME"
 	) &
 	if (( i <= ${#serial[@]} )); then wait; fi
 done
