@@ -17,7 +17,8 @@ extends SceneTree
 ## switches the gravity view (the floor, the arrows, off: A steps round);
 ## frames made too slow for the display turn the head and the line below red; an agent gets no
 ## control without a wear sensor (Monado has none) and loses it once the headset moves (Monado's
-## always does), and the session goes on; and the speed
+## always does), and the session goes on; a recorded frame replayed after changes to the rate, the
+## size and the foveation shows the menu as it was; and the speed
 ## check's row runs it through (bench.gd: the comparison, then the tour, at rates Monado does not
 ## offer: it stays at 20; the tour all the way with the ball and the cube held in the throat),
 ## closing the menu, the line below saying how it goes and what came out, and puts the rate, the
@@ -42,7 +43,7 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
 var shares := 1
-var controlling := false        # an agent's turn (_control): the frames below wait
+var controlling := false        # an agent's turn (_agent): the frames below wait
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 
@@ -73,6 +74,8 @@ func _process(_delta: float) -> bool:
 		mismatched.append([frames - 1, Vector2i(main.xr.get_render_target_size()), main.xr_view.size])
 	var p: Menu = main.menu
 	var r: FrameRate = main.rate
+	if frames == 1:
+		U.check("before the headset shows anything the frames are held back", Engine.max_fps == Main.HIDDEN_FPS)
 	if frames == 2:
 		var home := OS.get_environment("HOME")
 		_fake_steamvr()
@@ -122,6 +125,8 @@ func _process(_delta: float) -> bool:
 		print("measured %.3f Hz, seconds %s" % [r.rate, r.seconds])
 		print("menu: ", p.text.replace("\n", " | "))
 		U.check("in XR", main.in_xr and oxr != null)
+		U.check("only the runtime paces the frames it shows", oxr.get_session_state() < OpenXRInterface.SESSION_STATE_VISIBLE
+				or Engine.max_fps == 0, "at most %d a second" % Engine.max_fps)
 		if oxr:
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
@@ -180,8 +185,8 @@ func _process(_delta: float) -> bool:
 				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
 		U.check("too slow: judged, red", _indicator(false), str(r.seconds))
-	if j == 62:
-		_control()
+	if j == 61:
+		_agent(p)
 	var b: Bench = main.bench
 	if j == 70:
 		b.warm = 0.1
@@ -254,22 +259,25 @@ class Unworn extends RefCounted:
 
 
 ## Monado's headset wobbles for ever, 5 cm in about a second. As if it had lain where it is
-## for the whole time before.
+## for the whole time before. Every frame, for as long as the test needs control.
 func _still() -> void:
 	main.wear._rest = (XRServer.get_tracker(&"head") as XRPositionalTracker).get_pose(&"default").transform
 	main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
 
 
-func _control() -> void:
+## An agent asks as it would, over the port: the server picks the moment between two of OpenXR's frames.
+func _agent(p: Menu) -> void:
 	controlling = true
-	# There is one port for it, which only the first of two runs at once (tools/test_openxr.sh, SHARES) has got.
-	var servers := main.get_children().filter(func(n: Node) -> bool: return n is Server)
-	if servers.is_empty():
-		servers.append(Server.new(main, "share %d" % share, 0))
-		main.add_child(servers[0])
-	var server: Server = servers[0]
+	var server := _server()
 	var client := Client.new(self)
 	await client.open(server.server.get_local_port())
+	await _control(server, client)
+	await _replay(server, client, p)
+	client.close()
+	controlling = false
+
+
+func _control(server: Server, client: Client) -> void:
 	var reply: Dictionary = await client.call_tool("take_control")
 	U.check("Monado has no wear sensor: control refused", reply.result.get("isError", false)
 			and "no reading" in reply.result.content[0].text and not server.control, str(reply.result.content[0].text))
@@ -293,8 +301,6 @@ func _control() -> void:
 		await process_frame
 	U.check("... and the session goes on", server.last >= last + 15 and main.rate.trace.current.xr_ns > 0
 			and not server.logbook.recent(4096, 0, 0).any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
-	client.close()
-	controlling = false
 
 
 func _check_restored() -> void:
@@ -359,7 +365,7 @@ func _foveation(p: Menu, step: int) -> void:
 		U.check("выкл: the floor per pixel", fov.level == 0 and _value(p, "fov") == "выкл" and not fov.enabled
 				and main.renderer.floor_quad.material_override == main.renderer.floor_mat)
 		U.check("Monado: no eye tracking, the fovea ahead", not fov.gaze_on
-				and _row(p, "fov").name_label.text == "фовеация · по центру")
+				and _labels(p, "fov")[0].text == "фовеация · по центру")
 		p.choose_scale(0.8)
 		p.select("fov")
 		p.change(1)
@@ -429,6 +435,71 @@ func _gravity(p: Menu) -> void:
 		print("  ", seen)
 
 
+## The game's own. Its port is one per machine, so the test's other run (SHARES) may have it.
+func _server() -> Server:
+	for n in main.get_children():
+		if n is Server:
+			return n
+	var other := Server.new(main, "test", 0)
+	main.add_child(other)
+	return other
+
+
+func _draws(n: int) -> void:
+	for i in n + 1:             # the first one comes in the same frame as _process
+		await process_frame
+
+
+## What only a real runtime's menu has: the rate, the size, the foveation. All of them change after
+## the frame is recorded, one of them (110%, yellow) before it has taken effect. scene_mcp_test.gd has
+## the rest.
+func _replay(server: Server, client: Client, p: Menu) -> void:
+	p.set_open(true)
+	p.bench_status("замер: 3,1 мс")
+	p.select("scale")
+	p.change(1)
+	p.pending_t = -60.0         # it still waits when the frame is recorded, however slow the machine
+	main.rate.pause()           # and the head's lines stay from that frame to the reading below
+	var before := server.last
+	await _draws(2)
+	var recorded := server.last
+	var look := U.menu_look(p)
+	U.check("a frame recorded with 110% picked, 144 Hz chosen, the foveation off", recorded > before and _value(p, "scale") == _shown(p, 1.1)
+			and _color(p, "scale") == p.COLOR_PENDING and _value(p, "rate") == "144 Гц" and _value(p, "fov") == "выкл")
+	main.rate.resume()
+	p.move(1)
+	p.choose_scale(0.9)
+	p.choose_foveation(2)
+	p.show_foveation(true)
+	main.rate.choose(90.0)
+	p.bench_status("замер: другой\nпропусков 0")
+	await _draws(2)
+	var rows := p.drawn
+	U.check("other settings since", _value(p, "scale") == _shown(p, 0.9) and _value(p, "rate") == "90 Гц"
+			and _value(p, "fov") == "средняя" and _value(p, "zones") == "вкл" and _eye() == _at(p, 0.9))
+	process_frame.connect(_still)
+	await _draws(1)
+	var reply: Dictionary = await client.call_tool("take_control")
+	U.check("control", server.control != null, str(reply).left(300))
+	await client.call_tool("replay", {"first": recorded})
+	main.rate.changed.emit()    # as when vrcmd has written the rate
+	await process_frame
+	var now := U.menu_look(p)
+	U.check("replay: the rate, the size, the foveation and the result as they were", server.control != null and now == look,
+			str(look.filter(func(l: String) -> bool: return not now.has(l))).left(300))
+	await client.call_tool("release")
+	process_frame.disconnect(_still)
+	await _draws(2)
+	U.check("release: the menu of now, the images at 90%", server.control == null and p.drawn.lines == rows.lines
+			and p.drawn.bench == rows.bench and _eye() == _at(p, 0.9) and main.xr_view.size == _at(p, 0.9), str(_eye()))
+	p.show_foveation(false)
+	p.choose_foveation(0)
+	p.choose_scale(1.0)
+	p.bench_status("")
+	p.set_open(false)
+	await _draws(2)
+
+
 ## The images OpenXR takes for each eye, as Godot makes them (truncated).
 func _eye() -> Vector2i:
 	return Vector2i(main.xr.get_render_target_size())
@@ -448,20 +519,21 @@ func _shown(p: Menu, s: float) -> String:
 	return "%d%% (%d×%d)" % [roundi(s * 100.0), e.x, e.y]
 
 
-func _row(p: Menu, key: String) -> Menu.Row:
-	for r in p.rows:
-		if r.key == key:
-			return r
-	return null
+## The menu row's two labels: its name, its value.
+func _labels(p: Menu, key: String) -> Array:
+	for i in p.rows.size():
+		if p.rows[i].key == key:
+			return p.labels[i]
+	return []
 
 
 ## The menu row's value as shown, and its colour.
 func _value(p: Menu, key: String) -> String:
-	return _row(p, key).value_label.text
+	return _labels(p, key)[1].text
 
 
 func _color(p: Menu, key: String) -> Color:
-	return _row(p, key).value_label.modulate
+	return _labels(p, key)[1].modulate
 
 
 ## A stand-in for SteamVR: its settings file with this app at 90 Hz, and a vrcmd that keeps the

@@ -1,0 +1,173 @@
+class_name BenchPlay
+extends RefCounted
+## tools/frame.sh run --bench --play. The ordinary game on a headset nobody wears. The tour
+## (Bench) holds the scene still, so its frames say nothing about physics, hands, pulls, new toys
+## and the scene history, whose bursts can delay a frame while the GPU has time to spare.
+## Here Main runs as in play. Only the controllers' samples (Main.controls_from) come from a script.
+##
+## Every step gives its duration in seconds and the input at t seconds from its start. The head is
+## the resting headset's, so the view turns with the right stick. Hands are placed relative to the
+## head, in the room's axes turned to its heading: x right, y up, z back.
+
+const REST := [Vector3(-0.22, -0.32, -0.38), Vector3(0.22, -0.32, -0.38)]
+const THROW := 1.2       # s from one throw to the next
+const PULL := 2.0        # s from one pull to the next
+
+var main: Main
+var step := {}           # the one running, {} between steps
+var t := 0.0
+var _smooth: bool
+var _fall: bool
+
+
+func _init(m: Main) -> void:
+	main = m
+
+
+## One lap, from the start through the throat into the other world. In 80 m of cylinder the
+## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+func steps() -> Array[Dictionary]:
+	return [
+		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo},
+		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
+		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
+		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
+		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
+		{"secs": 5.0, "what": "the field lines", "input": _lines},
+		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
+		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
+		{"secs": 4.0, "what": "turning round", "input": _turn_round},
+	]
+
+
+## Take over from the wearer's controllers until stop().
+func start() -> void:
+	_smooth = main.smooth_turn
+	_fall = main.viewer.gravity
+	main.smooth_turn = true
+	if main.renderer.gravity_view != 0:
+		main.set_gravity_view(0)
+	main.hold = false
+	main.controls_from = _controls
+
+
+func stop() -> void:
+	step = {}
+	main.controls_from = Controls.devices
+	main.smooth_turn = _smooth
+	main.viewer.gravity = _fall
+	main.hands.empty()
+	main.hands.forget_motion()
+	main.hold = true
+
+
+## Where the feet are and the head looks (Bench._axis_l).
+func pose() -> Array:
+	var look := main.look_angles()
+	return [main.viewer.l, look.x, look.y, 0.0]
+
+
+func _controls(_main: Main) -> Controls:
+	var c := Controls.new()
+	for i in 2:
+		_place(c.hands[i], REST[i])
+	if not step.is_empty():
+		step.input.call(c)
+	return c
+
+
+func _place(h: Controls.Hand, at: Vector3, turn := Basis.IDENTITY) -> void:
+	var head := main.camera.transform
+	var f := main._head_forward_xz()
+	var room := Basis(Vector3(-f.y, 0.0, f.x), Vector3.UP, Vector3(-f.x, 0.0, -f.y))
+	h.grip = Transform3D(room * turn, head.origin + room * at)
+	h.aim = h.grip
+	h.tracked = true
+	h.pointed = true
+
+
+## Close the hand, make a toy in it, carry it for a while and throw it ahead.
+func _throw(h: Controls.Hand, i: int, s: float) -> void:
+	h.squeeze = 1.0 if s > 0.05 and s < 0.75 else 0.0
+	if s > 0.1 and s < 0.15:
+		h.down.append(&"dpad_down" if i == 0 else &"by_button")
+	var swing := clampf((s - 0.6) / 0.15, 0.0, 1.0) - clampf((s - 0.8) / 0.3, 0.0, 1.0)
+	_place(h, REST[i] + swing * Vector3(0.0, 0.25, -0.5))
+
+
+func _throws(c: Controls) -> void:
+	for i in 2:
+		_throw(c.hands[i], i, fposmod(t + 0.5 * THROW * i, THROW))
+
+
+func _demo(c: Controls) -> void:
+	if t < 0.05:
+		main.viewer.gravity = false      # hover, so that every run flies the same way
+		c.right.down.append(&"ax_button")
+	c.right.stick.x = 0.7 * sin(TAU * t / 4.0)
+
+
+## Point at a toy, close the grip and flick the hand up. It keeps the grip closed to catch the toy.
+func _pulls(c: Controls) -> void:
+	var n := int(t / PULL)
+	var s := t - n * PULL
+	var i := n % 2
+	var h: Controls.Hand = c.hands[i]
+	var lift := clampf((s - 0.5) / 0.1, 0.0, 1.0) - clampf((s - 1.6) / 0.3, 0.0, 1.0)
+	_place(h, REST[i] + Vector3(0.0, 0.2 * lift, 0.0))
+	h.squeeze = 1.0 if s > 0.4 and s < 1.6 else 0.0
+	var me: Hands.Hand = main.hands.list[i]
+	if me.room.is_empty():
+		return
+	var toys: Array = main.toys.world.cubes if n >= 2 else main.toys.world.balls
+	var P := main.space.embed(me.ball.l, me.ball.n)
+	var best := Vector4.ZERO
+	for b: BallWorld.Body in toys:
+		var V := main.space.embed(b.l, b.n) - P
+		if V.length() > 1.0 and (best == Vector4.ZERO or V.length() < best.length()):
+			best = V
+	if best == Vector4.ZERO:
+		return
+	var d := Vector3.ZERO
+	for k in 3:
+		d[k] = best.dot(main.space.embed_vector(me.ball.l, me.ball.n, me.room[k]))
+	h.aim = Transform3D(Basis.looking_at(d.normalized()), h.grip.origin)
+
+
+func _fly_in(c: Controls) -> void:
+	if t < (main.space.lift - main.camera.position.y) / Main.FLY_SPEED:
+		c.right.trigger = 1.0
+	elif main.viewer.l > 0.6 * main.space.L:
+		c.left.stick.y = 1.0
+
+
+func _across(c: Controls) -> void:
+	if t < 1.0:
+		c.right.stick.x = 1.0
+	else:
+		_throws(c)
+		c.left.stick.x = 0.6 * sin(TAU * t / 4.0)
+
+
+## The gravity button goes round the floor's colours, the lines and off.
+func _lines(c: Controls) -> void:
+	for at: float in [0.0, 0.2, 4.8]:
+		if t >= at and t < at + 0.1:
+			c.left.down.append(&"dpad_up")
+	c.left.stick.x = 0.6 * sin(TAU * t / 4.0)
+
+
+## Short enough not to drop out of an 8 m throat onto the floor.
+func _falling(_c: Controls) -> void:
+	main.viewer.gravity = t < 0.6
+
+
+func _fly_out(c: Controls) -> void:
+	if t < 1.0:
+		c.right.stick.x = -1.0
+	else:
+		c.left.stick.y = 1.0
+
+
+func _turn_round(c: Controls) -> void:
+	c.right.stick.x = 1.0 if t < 2.0 else 0.0

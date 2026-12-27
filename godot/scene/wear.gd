@@ -47,7 +47,7 @@ func poll() -> void:
 	elif now - _moved < STILL_MS:
 		busy = "The headset has moved in the last %d seconds." % (STILL_MS / 1000)
 	if busy != was:
-		print("headset: ", status())   # tools/frame.sh reads the last such line
+		Journal.line("headset: ", status())   # tools/frame.sh reads the last such line
 
 
 func status() -> String:
@@ -66,4 +66,4 @@ func _read() -> Variant:
 
 
 func _say() -> void:
-	print("wear sensor: ", "no reading" if worn == null else ("worn" if worn else "not worn"))
+	Journal.line("wear sensor: ", "no reading" if worn == null else ("worn" if worn else "not worn"))

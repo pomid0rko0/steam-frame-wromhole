@@ -13,6 +13,7 @@ var hmd
 var right: XRControllerTracker
 var server: Server
 var client := Client.new(self)
+var paces := 0
 
 
 func _initialize() -> void:
@@ -22,7 +23,26 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.demo = false
 	root.add_child(main)
+	RenderingServer.frame_pre_draw.connect(_pace)
 	_run()
+
+
+## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
+## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
+## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
+## toys are drawn ahead of the clock.
+func _pace() -> void:
+	paces += 1
+	if main.rate.trace.current:
+		main.rate.trace.current.paced_ns = roundi(1e9 / 60.0 * {0: 0.5, 3: 1.5}.get(paces % 7, 1.0))
+
+
+## A recording says nothing about the headset if the toys were not stepped as in it.
+func _stepped_ahead(first: int, end: int) -> bool:
+	var frames := range(first, end + 1).map(func(n: int) -> Server.Frame: return server.history[n % Server.CAPACITY])
+	return frames.all(func(f: Server.Frame) -> bool: return f.ahead > 0.0) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.lead > 0.005) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
 func _rpc(method: String, params := {}) -> Dictionary:
@@ -128,11 +148,22 @@ func _in_use() -> void:
 		var rest: Transform3D = hmd.head
 		hmd.head.origin.x += 0.03
 		main.recentered = true
+		# There Godot complains of a frame without a picture. The game's own lines must survive it.
+		var said := []
+		hmd.at_end = func() -> void:
+			print("no picture, ", sign)
+			Journal.line("meanwhile ", said.size(), ", ", sign)
+			said.append("meanwhile %d, %s" % [said.size(), sign])
+			OS.delay_msec(5)      # time enough for the log's thread
 		U.check("listening to the headset", await _listen(3) == 3)
+		hmd.at_end = Callable()
 		var shot := await _call("eyes")
 		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
 				and shot.structuredContent.head == live.head and shot.structuredContent.eyes == live.eyes
 				and not main.recentered and main.camera.transform != hmd.head)
+		var kept := server.logbook.recent(4096, 0, 0).map(func(l: Dictionary) -> String: return l.text)
+		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
+				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
 		if sign == "worn":
 			hmd.sensor = true
 		else:
@@ -247,6 +278,7 @@ func _live_throw() -> void:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
+	U.check("the throw was recorded with the physics after submission", _stepped_ahead(save.first, save.last))
 	var clip := await _state("save_episode", save)
 	var layout := main.scene.duplicate(true)
 	layout["_comment"] = "Updated description"
@@ -317,6 +349,77 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
+## The menu open in a recorded frame: a value stepped to and not yet in effect, the speed check's
+## result, every row. By the time of the replay all of it is different, and release brings that back.
+func _open_menu() -> void:
+	var p := main.menu
+	var length := 2.0 * main.space.Lc
+	p.set_open(true)
+	p.bench_status("замер: 6,9 мс\nпропусков 0 из 100")
+	p.select("fly")
+	p.change(1)
+	# However many frames the pictures take, the value still waits and the head's lines stay.
+	p.pending_t = -60.0
+	main.rate.pause()
+	var was := U.menu_look(p)
+	var shot := await _call("eyes", {"width": 0})
+	U.check("recorded with a value picked, not yet in effect", p.pending == 1 and U.menu_look(p) == was
+			and str(was).contains("без гравитации") and str(was).contains(str(Menu.COLOR_PENDING)))
+	main.rate.resume()
+	p.move(1)
+	for i in 6:
+		await process_frame
+	main.set_gravity_view(1)
+	main.set_length(30.0)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(false)
+	p.bench_status("замер: другой")
+	p.move(1)
+	for i in 6:
+		await process_frame
+	var live := await _take()
+	var now := U.menu_look(p)
+	U.check("other settings since", live.settings.menu_open and not live.settings.fall and now != was)
+	var frame: int = JSON.parse_string(shot.content[0].text).frame
+	await _state("replay", {"first": frame})
+	U.check("replay: the menu as it was", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var again := await _call("eyes", {"width": 0})
+	for i in 2:
+		U.check("replay: the whole picture of eye %d with the menu open" % i, again.content[1 + i].data == shot.content[1 + i].data)
+	await _state("step", {"frames": 3, "changes": {"gravity_view": 2}})
+	U.check("a step from there: the menu stays the frame's", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var clip := await _state("save_episode", {"first": frame - 2, "last": frame})
+	for mode in ["state", "simulate"]:
+		await _state("replay", {"first": live.frame})
+		U.check("back at the last live frame, the menu too", U.menu_look(p) == now, _missing(now, U.menu_look(p)))
+		var played := await _state("play_episode", {"episode": clip.episode, "mode": mode})
+		U.check("episode, %s: the menu as it was" % mode, played.difference.is_empty() and U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	# A recording of a build whose menu had one row less, its columns narrower.
+	var short: Dictionary = server._frame(frame).rows.duplicate(true)
+	short.lines.pop_back()
+	short.width -= 0.05
+	p.show_recorded("", short, Color.BLACK)
+	U.check("another menu's rows: all of them and no others", p.labels.all(func(l: Array) -> bool:
+			return l[0].visible == (p.labels.find(l) < short.lines.size())))
+	await _state("release")
+	var after := U.menu_look(p)
+	# The head's lines count the frames of the second, so they move on.
+	var steady := func(look: Array) -> Array: return look.filter(func(s: String) -> bool: return not s.contains("кадр/с"))
+	U.check("release: the menu of now", steady.call(after) == steady.call(now) and p.pending == -1, _missing(steady.call(now), after))
+	main.set_gravity_view(0)
+	main.set_length(length)
+	main.set_fall(true)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(true)
+	p.bench_status("")
+	p.set_open(false)
+
+
+## What one look has and the other lacks.
+func _missing(want: Array, got: Array) -> String:
+	return str(want.filter(func(s: String) -> bool: return not got.has(s))).left(300)
+
+
 # Start inside a pull. Force a machine which can try only one trajectory
 # per frame while recording, then replay on our ordinary fast machine.
 func _pull_episode() -> void:
@@ -353,6 +456,7 @@ func _pull_episode() -> void:
 	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
 		return
 	var end := server.last
+	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
 	var live := await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
@@ -487,14 +591,20 @@ func _run() -> void:
 	U.check("restored live settings", released.restored == start.frame and main.foveation.level == start.settings.foveation)
 	U.check("the experiment leaves the next toy's colour alone", main.hands.colors.state == colors)
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
+	main._on_session_hidden()
+	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
 	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
+	main._on_session_visible()      # put on under control
+	U.check("control keeps its own pace", Engine.max_fps > 0)
 	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
+	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _live_throw()
+	await _open_menu()
 	await _pull_episode()
 	_finish()

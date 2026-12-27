@@ -54,6 +54,19 @@ for i, invalid in ((15, 0), (15, mark(16)), (15, mark(16) + 4278), (272, mark(27
     broken = {**history, i: (invalid, 1, 0, 0, 0)}
     must_fail(lambda: vr.align(times, broken), "compositor time")
     assert vr.align(times[1:-1], broken) == 17
+# A frame nobody saw may come without a ready time, alone or in a row. The rest still matches,
+# and a lost submission right beside it is still noticed.
+for lost in ([120], [120, 121], [17], [270]):
+    unseen = {**history, **{i: (0, 0, 0, 0, 0) for i in lost}}
+    assert vr.align(times, unseen) == 16
+    j = lost[0] - 16
+    must_fail(lambda: vr.align(times[:j+3]+times[j+4:] if j < 128 else times[:j-4]+times[j-3:], unseen), "unique submission")
+# Such a frame was often submitted much too late, right before the next one.
+for lost, late in (([120], 6000), ([120, 121], 5000)):
+    unseen = {**history, **{i: (0, 0, 0, 0, 0) for i in lost}}
+    slow = [t + late * (i + 16 in lost) for i, t in enumerate(times)]
+    assert vr.align(slow, unseen) == 16
+    must_fail(lambda: vr.align(slow, history), "unique submission")
 must_fail(lambda: vr.align(times[:60] + times[59:], history), "duplicate")
 plain = {i: (6944*i, 1, 0, 0) for i in history}
 must_fail(lambda: vr.align([6944*i for i in range(1, 257)], plain), "ambiguous")
@@ -75,7 +88,8 @@ ends = iter([*range(30, 256, 32), 255, 272])
 def sample():
     end = next(ends)
     flags = {31: 1, 32: 2, 44: 8, 45: 3}
-    return [(1000+i, (mark(i), *events.get(i, (1, 0, 0)), flags.get(i, 0)))
+    # 33 was never shown and has no ready time
+    return [(1000+i, (0 if i == 33 else mark(i), *events.get(i, (1, 0, 0)), flags.get(i, 0)))
             for i in range(end-vr.HISTORY, end)]
 
 
