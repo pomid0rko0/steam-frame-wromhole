@@ -36,6 +36,8 @@ const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "n
 enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS }
 const SPOIL := {NODES: ["_tex", 7, "0.5", "0.5"], PATHS: ["_path", 11, "0.5", "0.5"]}   # ZoneSpoil's
 const BODIES_LEAST := 2         # drawn a picture, both eyes together, on average: fewer is no flight at the throat
+const DOUBTS_MOST := 1e-4       # of the vertices, not judged
+const HOLE := 64                # pixels dropped in a picture that show: triangles of next to no area lose one now and then
 const HIDDEN_MOST := 0.35       # of an eye's picture: more is not the lenses' corners
 const PROOF_FRAMES := 24
 const SETTLE := 12              # frames of each not judged: pipelines being made, reads of the one before
@@ -82,7 +84,8 @@ class Flight:
 	var undrawn_frames := 0
 	var black_px := 0
 	var undrawn_px := 0
-	var dropped_frames := 0         # with pixels dropped for their numbers: not black, a hole in the body
+	var dropped_frames := 0         # with pixels dropped for their numbers: not black, what is behind the body shows
+	var hole_frames := 0            # with HOLE of them
 	var dropped_px := 0
 	var dropped_most := 0           # in a picture
 	var checked := 0                # pictures whose bodies' every vertex drawn was
@@ -241,6 +244,8 @@ func lacks(f: Flight) -> String:
 		return "the vertices of only %d of %d pictures were checked" % [f.checked, f.drawn]
 	if f.bodies < BODIES_LEAST * f.drawn:
 		return "only %d bodies in %d pictures" % [f.bodies, f.drawn]
+	if f.doubts > DOUBTS_MOST * f.vertices:
+		return "%d of %d vertices were not judged" % [f.doubts, f.vertices]
 	return ""
 
 
@@ -261,7 +266,7 @@ func _land() -> void:
 	stop()
 	var bad := 0
 	for x in flights:
-		bad += x.black_frames + x.undrawn_frames + x.off_frames
+		bad += x.black_frames + x.undrawn_frames + x.hole_frames + x.off_frames
 	print("pixels: ", ("FAILED, " + failed) if failed != "" else ("clean" if bad == 0 else "BAD, in %d pictures" % bad))
 
 
@@ -306,6 +311,7 @@ func _report(n: PackedInt32Array) -> void:
 	_flight.watched += 1
 	_flight.dropped_px += dropped[0] + dropped[1]
 	_flight.dropped_frames += int(dropped.max() > 0)
+	_flight.hole_frames += int(dropped[0] + dropped[1] >= HOLE)
 	_flight.dropped_most = maxi(_flight.dropped_most, dropped[0] + dropped[1])
 	if bad.max() == 0:
 		return

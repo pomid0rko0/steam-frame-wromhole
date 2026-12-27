@@ -463,8 +463,8 @@ void fragment() {
 	// its vertices: none across it, while across any other triangle it changes by 2 to 6 over a
 	// column, a few thousand pixels at most). Dropped after the derivatives, which take its
 	// neighbours; by the bits (geo_finite): a compiler may take a comparison as if no number were NaN.
-	// Numbers may come out finite and still be no surface's, by a vertex an absurd way off: a colour
-	// below nought, which shows black too
+	// Numbers may come out finite and still be no surface's, carried on past the edge of such a triangle or to
+	// a vertex an absurd way off: a colour below nought, which would show black too
 	bool none = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef CUBE
 	if (v_kill > 0.5 || fwidth(v_knot) < 1e-5) discard;

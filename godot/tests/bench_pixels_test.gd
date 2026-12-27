@@ -63,6 +63,7 @@ func _process(_delta: float) -> bool:
 			U.check(way + ": every vertex judged", f.doubts == 0, str(f.doubts))
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
+			U.check(way + ": no hole in a body", f.hole_frames == 0, "%d pixels dropped, %d in a picture at most" % [f.dropped_px, f.dropped_most])
 		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
 		U.check("bodies come and go", zone.size() > 8, str(zone.size()))
 		U.check("the headset gets its pictures back", XRServer.primary_interface == hmd)
@@ -78,14 +79,15 @@ func _process(_delta: float) -> bool:
 ## A flight that drew nothing, or no bodies, is not clean, nor one whose pictures were not judged.
 func _little() -> void:
 	var said := []
-	for missing in ["", "drawn", "watched", "checked", "bodies"]:
+	for missing in ["", "drawn", "watched", "checked", "bodies", "doubts"]:
 		var f := BenchPixels.Flight.new()
 		f.drawn = PICTURES
 		f.watched = PICTURES
 		f.checked = PICTURES
 		f.bodies = 10 * PICTURES
+		f.vertices = 1000 * PICTURES
 		if missing != "":
-			f.set(missing, 0)
+			f.set(missing, f.vertices if missing == "doubts" else 0)
 		said.append(flight.lacks(f))
 	U.check("a flight of nothing is no clean one", said[0] == "" and said.slice(1).all(func(why: String) -> bool: return why != ""), str(said))
 
