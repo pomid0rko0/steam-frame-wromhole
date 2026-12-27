@@ -16,14 +16,24 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
 		_run.call_deferred()
+	elif args[0] == "full":
+		var cfg := ConfigFile.new()
+		cfg.set_value("throat", "length", 8.0)
+		Menu._write(cfg)
+		Menu._written()
+		quit()
 	else:
 		_check_running.call_deferred(args)
 
 
-## The app that gets killed: the rates given are asked for in turn, as Bench does.
+## The app that gets killed: the rates given are asked for in turn, as Bench does. "written" at the end:
+## killed only once the settings say which one SteamVR has, else maybe in the middle of writing that.
 func _check_running(rates: PackedStringArray) -> void:
 	var r := _start()
 	for hz in rates:
+		if hz == "written":
+			Menu._written()
+			break
 		r.borrow(hz.to_float())
 		await _settle(r)
 	U.store(fake + "/lent", "")
@@ -32,6 +42,8 @@ func _check_running(rates: PackedStringArray) -> void:
 
 
 func _run() -> void:
+	_whole()
+	_no_room()
 	var i := 0
 	for own: float in FrameRate.FRAME_RATES:
 		for check: Array in [[Bench.RATE], [Bench.RATE, Bench.TOUR_RATE]]:
@@ -78,7 +90,7 @@ func _run() -> void:
 	for case: Array in [[[Bench.RATE], 96.0], [[Bench.RATE], Bench.TOUR_RATE], [[Bench.RATE], 0.0],
 			[[Bench.RATE, Bench.TOUR_RATE], Bench.RATE], [[Bench.RATE, Bench.TOUR_RATE], 0.0]]:
 		_steamvr(120.0)
-		await _cut(case[0])
+		await _cut(case[0], true)
 		U.steamvr_file(APP, 120.0)
 		U.store(fake + "/value", "%.0f" % case[1])
 		r = _start()
@@ -100,6 +112,21 @@ func _run() -> void:
 	_kill(r)
 	DirAccess.remove_absolute(fake + "/broken")
 	await _next_start("SteamVR refused at the start before", 108.0)
+
+	# SteamVR takes its time, or longer than the app waits for it: then the start after makes it good.
+	for seconds: float in [1.0, 10.0]:
+		_steamvr(120.0)
+		await _cut([Bench.RATE])
+		U.store(fake + "/slow", str(seconds))
+		if seconds > 3.0:
+			r = _start()
+			await _settle(r)
+			U.check("SteamVR answers after %.0f s: not put back yet, not forgotten either" % seconds, not r.writing
+					and _value() == 72.0 and _kept()[0] == 120.0, "%.0f %s" % [_value(), _kept()])
+			_kill(r)
+			DirAccess.remove_absolute(fake + "/slow")
+		await _next_start("SteamVR answers after %.0f s" % seconds, 120.0)
+	DirAccess.remove_absolute(fake + "/slow")
 
 	# Two of the same app's library entries have settings of their own.
 	_steamvr(144.0)
@@ -133,6 +160,47 @@ func _run() -> void:
 	U.finish(self)
 
 
+## An app killed while it writes the settings leaves the file as it is then: it is whole all the while.
+func _whole() -> void:
+	var texts := []
+	for length: float in [8.0, 40.0]:
+		var cfg := ConfigFile.new()
+		cfg.set_value("throat", "length", length)
+		texts.append(cfg.encode_to_text())
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), texts[0])
+	var seen := {}
+	for i in 400:
+		var cfg := ConfigFile.new()
+		cfg.parse(texts[i % 2])
+		Menu._write(cfg)
+		while not WorkerThreadPool.is_task_completed(Menu._writing):
+			var now := FileAccess.get_file_as_string(Menu.SETTINGS)
+			seen[now] = seen.get(now, 0) + 1
+	Menu._written()
+	var broken := seen.keys().filter(func(s: String) -> bool: return not texts.has(s))
+	U.check("the settings file is whole in the middle of a write", seen.size() >= 2 and broken.is_empty(),
+			"read %d times, broken %d" % [seen.values().reduce(func(a: int, b: int) -> int: return a + b, 0),
+			broken.reduce(func(a: int, s: String) -> int: return a + seen[s], 0)])
+
+
+## An app on a full disk leaves the settings there are. Here none of its files may grow: a write fails as
+## it does without room, and ConfigFile.save says OK to both.
+func _no_room() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("throat", "length", 40.0)
+	cfg.set_value("rate_back", KEY, [120.0, 72.0])
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), cfg.encode_to_text())
+	var full := ProjectSettings.globalize_path("user://full_disk.sh")
+	U.store(full, "trap '' XFSZ\nulimit -f 0\nexec \"$@\"\n")
+	var out := []
+	OS.execute("sh", [full, OS.get_executable_path(), "--headless", "--xr-mode", "off",
+			"--path", ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--", "full"], out, true)
+	U.check("no room for the settings: the old ones stay, and the log says so",
+			FileAccess.get_file_as_string(Menu.SETTINGS) == cfg.encode_to_text()
+			and "".join(out).contains("settings: not written") and not FileAccess.file_exists(Menu.SETTINGS + ".new"),
+			"%d bytes; %s" % [FileAccess.get_file_as_string(Menu.SETTINGS).length(), "".join(out).right(300).replace("\n", " | ")])
+
+
 ## SteamVR with this rate for the app (0: none), nothing to put back.
 func _steamvr(hz: float) -> void:
 	U.fake_steamvr(APP, hz)
@@ -155,9 +223,9 @@ func _kept() -> Array:
 
 
 ## A second app at these rates, killed once SteamVR has the last.
-func _cut(rates: Array) -> bool:
+func _cut(rates: Array, written := false) -> bool:
 	var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--xr-mode", "off", "--path",
-			ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--"] + rates.map(func(r: float) -> String: return "%.0f" % r))
+			ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--"] + rates.map(func(r: float) -> String: return "%.0f" % r) + (["written"] if written else []))
 	var until := Time.get_ticks_msec() + 30000
 	while not FileAccess.file_exists(fake + "/lent") and Time.get_ticks_msec() < until:
 		await create_timer(0.05).timeout
