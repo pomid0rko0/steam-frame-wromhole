@@ -444,6 +444,9 @@ func _enter(p: String) -> void:
 
 
 func _process(delta: float) -> void:
+	var put_back := clock.outcome()     # also after a stop
+	if put_back != "":
+		print("bench: GPU clock ", put_back)
 	if not running:
 		return
 	phase_t += delta

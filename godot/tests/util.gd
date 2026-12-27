@@ -203,7 +203,8 @@ static func from_steam(r: FrameRate, app: String) -> void:
 ## fixed: the clock SteamOS is set to, MHz; 0: the governor's choice between the limits, a low one.
 ## Its answers are the Frame's (steamos-manager 26.4): the level "auto" whatever is set, for the clock
 ## set the one of the moment. A clock set under "auto" changes nothing. Every change is in <it>.log.
-## With a file <it>.broken there it fails, with <it>.deaf it says yes and does nothing.
+## With a file <it>.broken there it fails, with <it>.deaf it says yes and does nothing, with <it>.slow
+## it takes the seconds in it.
 static func fake_steamosctl(fixed := 0) -> String:
 	var ctl := ProjectSettings.globalize_path("user://fake_steamosctl")
 	var gpu := ctl + ".gpu"
@@ -224,6 +225,7 @@ get-gpu-performance-level) echo 'GPU performance level: auto'; exit ;;
 get-manual-gpu-clock-max) echo 'Manual GPU Clock Max: 903'; exit ;;
 get-manual-gpu-clock) read -r hz < "$gpu/cur_freq"; echo "Manual GPU Clock: $((hz / 1000000))"; exit ;;
 esac
+[ ! -e "$0.slow" ] || sleep "$(cat "$0.slow")"
 [ ! -e "$0.broken" ] || exit 1
 if [ ! -e "$0.deaf" ]; then case "$1 $2" in
 'set-gpu-performance-level auto') echo auto > "$0.level"; limits 231 903 629 ;;

@@ -12,29 +12,42 @@ extends RefCounted
 
 const CTL := "/usr/bin/steamosctl"
 # $1: steamosctl, $2: the GPU's devfreq directory. Bound every call: SteamOS may not answer.
+# With the app dead nobody reads what this says, so PIPE is ignored: it would kill this before the
+# clock is back. The lock is for a check started right after another: until that one's clock is back,
+# the kernel shows ours, which would pass for one fixed by hand.
 const HOLD := """
 mhz() { read -r hz < "$gpu/$1_freq"; echo $((hz / 1000000)); }
-put() { timeout -k 1 3 "$ctl" "set-$1" "$2" >/dev/null 2>&1; }
+limits() { echo "$(mhz min)..$(mhz max)"; }
+say() { echo "$1" >&2; }
+put() { timeout -k 1 3 "$ctl" "set-$1" "$2" >/dev/null 2>&1 9<&-; }
 back() {
-	trap '' TERM HUP INT PIPE
-	if [ "$min" = "$max" ]; then put manual-gpu-clock "$min"; else put gpu-performance-level auto; fi
+	trap '' TERM HUP INT
+	for try in 1 2 3 4 5; do
+		if [ "$min" = "$max" ]; then put manual-gpu-clock "$min"; else put gpu-performance-level auto; fi
+		if [ "$(limits)" = "$min..$max" ]; then say "given back, $min..$max MHz"; return; fi
+		sleep 1
+	done
+	say "NOT given back, SteamOS keeps $(limits) MHz, it was $min..$max"
 }
+trap '' PIPE
 ctl=$1 gpu=$2
+exec 9< "$gpu"
+flock -w 40 9 || { say "not held, the last check has it still"; exit; }
 min=$(mhz min) max=$(mhz max) top=0
 for hz in $(cat "$gpu/available_frequencies"); do [ "$hz" -le "$top" ] || top=$hz; done
 top=$((top / 1000000))
-if [ "$min" = 0 ] || [ "$top" = 0 ]; then echo "not held, the kernel shows no limits"; exit
+if [ "$min" = 0 ] || [ "$top" = 0 ]; then say "not held, the kernel shows no limits"; exit
 elif [ "$min" = "$max" ]; then was="fixed at $min MHz"
 elif [ "$max" = "$top" ]; then was=auto
-else echo "not held, SteamOS keeps the GPU under $max MHz"; exit     # its power saving: no way to put that back
+else say "not held, SteamOS keeps the GPU under $max MHz"; exit     # its power saving: no way to put that back
 fi
 trap 'back; exit' TERM HUP INT
 put gpu-performance-level manual
 put manual-gpu-clock "$top"
-if [ "$(mhz min) $(mhz max)" = "$top $top" ]; then
-	echo "held at $top MHz, was $was"
+if [ "$(limits)" = "$top..$top" ]; then
+	say "held at $top MHz, was $was"
 else
-	echo "not held, SteamOS refused"
+	say "not held, SteamOS refused"
 fi
 read -r _
 back
@@ -46,18 +59,33 @@ var _pipe := {}
 
 ## gpu: the GPU's devfreq directory (FrameRate.gpu_clock), "" if the kernel shows none.
 func hold(gpu: String) -> void:
+	_pipe.clear()
 	if gpu != "" and FileAccess.file_exists(ctl):
 		_pipe = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "sh", "-c", HOLD, "sh", ctl, gpu], false)
 
 
 func let_go() -> void:
-	_pipe.clear()       # closes its input
+	_pipe.erase("stdio")       # closes its input
 
 
 ## What came of hold, for the log: takes the commands a moment.
 func answer() -> String:
 	if _pipe.is_empty():
 		return "not held, no steamosctl here"
-	var out: FileAccess = _pipe.stdio
+	var said := _read()
+	return said if said != "" else "no answer from SteamOS yet"
+
+
+## What came of let_go, for the log: once, some moments later, "" till then.
+func outcome() -> String:
+	if _pipe.is_empty() or _pipe.has("stdio") or OS.is_process_running(_pipe.pid):
+		return ""
+	var said := _read()
+	_pipe.clear()
+	return said
+
+
+func _read() -> String:
+	var out: FileAccess = _pipe.stderr
 	var n := out.get_length()
-	return out.get_buffer(n).get_string_from_utf8().strip_edges() if n else "no answer from SteamOS yet"
+	return out.get_buffer(n).get_string_from_utf8().strip_edges().replace("\n", "; ") if n else ""
