@@ -733,7 +733,8 @@ void main() {
 		float turn;
 		if (lens_floor(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, way.x, sn, turn) == 1) {
 			a = sn.a;
-			o = vec4(sn.ab, sn.way, turn, 1.0);
+			// between rays past the photon sphere on its two sides something else shows, however thin
+			o = vec4(sn.ab, sn.way, turn + (sigma < g_prof2.y ? 100.0 : 0.0), 1.0);
 		}
 	}
 	s_a[i] = a;

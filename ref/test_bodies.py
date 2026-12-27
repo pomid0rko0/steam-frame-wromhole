@@ -132,6 +132,31 @@ void main() {
 '''
 
 
+# A ray that foveation.gdshaderinc's first pass takes for clear of the floor all through the zone by its eye's spans
+# (ZONE_FLOOR): does it meet it there?
+FLOOR_BINS = 2048
+FLOORS = '''
+void main() {
+	int i = int(gl_GlobalInvocationID.x);
+	int I = in_per * i, O = out_per * i;
+	vec4 a = inp[I];
+	float al = abs(a.x), ca, sa, b, gap, sigma;
+	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al)), t;
+	vec4 r = vec4(-1.0);
+	if (geo_exit_ray(a.x, eye, a.yzw, inp[I + 1], ca, sa, t, b, gap, sigma)) {
+		vec3 way = geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0);
+		GeoFloor f;
+		int met = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, way.x, f);
+		float wide = GEO_PI / FLOOR_BINS.0, k = floor(geo_atan2(sa, ca) / wide);
+		vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI)));
+		r = vec4(float(met), t.z > clear.x && t.z < clear.y ? 1.0 : 0.0, f.way, t.z);
+	}
+	outp[O] = r;
+	outp[O + 1] = outp[O + 2] = outp[O + 3] = vec4(0.0);
+}
+'''.replace('FLOOR_BINS', str(FLOOR_BINS))
+
+
 class Rays(tg.Gpu):
     def __init__(self, ctx, uploads, kernel=KERNEL):
         self.ctx = ctx
@@ -440,6 +465,36 @@ def bundle_checks(i, shape, cases, seed, uploads):
     return len(wrong)
 
 
+def floor_checks(i, shape, cases, seed, uploads):
+    S = space(shape)
+    rng = np.random.default_rng([i, seed, 2])
+    t0 = time.time()
+    places = eye_places(S)
+    n, lifts, wrong, clear, none = cases // 4, [], 0, 0, 0
+    gpu = Rays(moderngl.create_standalone_context(backend='egl', require=430), uploads, FLOORS)
+    for lift in S.Rout * rng.uniform(-0.98, 0.98, 4):
+        lift = float(np.float32(lift))
+        rows = []
+        while len(rows) < n:
+            el, en = float(np.float32(tg.eye_at(places, rng))), np.asarray(tg.unit(rng.normal(size=3)), 'f4').astype(float)
+            if float(S.r(abs(el))) * en[2] <= -lift + 1e-3:
+                continue        # under the floor
+            d = tg.unit(rng.normal(size=3))
+            if rng.uniform() < 0.5:
+                d = tg.unit(np.r_[-np.sign(el) or 1.0, 0.4 * rng.normal(size=2)])
+            p = tg.unit(np.cross(en, rng.normal(size=3)))
+            rows.append(np.r_[el, en, d[0], d[1] * p + d[2] * np.cross(en, p), np.zeros(16)])
+        gpu.prog['g_lift'] = lift
+        met, by = gpu.ask(rows)[:, 0, :2].astype(float).T
+        lifts.append(lift)
+        wrong += int(((met == 1) & (by == 1)).sum())
+        clear += int((by == 1).sum())
+        none += int((met == 0).sum())
+    print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m: rays clear of the floor by their angles  {4 * n} rays over floors {", ".join(f"{x:.2f}" for x in lifts)} m '
+          f'below the throat, {none} do not meet it in the zone, {clear} told so, {wrong} of them wrongly; {time.time() - t0:.0f} s', flush=True)
+    return wrong
+
+
 def main(args):
     seed, cases = 0, 600
     while args[:1] in (['--seed'], ['--cases']):
@@ -454,6 +509,7 @@ def main(args):
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         n = len(shapes)
         fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads))
+        fails += sum(pool.map(floor_checks, range(n), shapes, [40 * cases] * n, [seed] * n, uploads))
         fails += sum(pool.map(bundle_checks, range(n), shapes, [20 * cases] * n, [seed] * n, uploads))
     print(f'FAILURES: {fails}')
     return fails
