@@ -17,7 +17,8 @@ const BODY_ROWS := 4 * Renderer.BODY_SLOTS
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
 # and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
-# cube's passes, "cube", "paths", "sizes", "ribbons", "lists"): what each costs (frame_rate.gd, bench.gd)
+# cube's passes, "cube", "paths", "sizes", "ribbons", "lists", Foveation.TAIL_PASSES): what each costs
+# (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -52,7 +53,7 @@ var _path: RID                      # (PATH_N.y + 1) x slots * PATH_N.x, a layer
 var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture (named by geo.gdshaderinc, not read)
+var _tab: RID                       # the sweep table's RD texture (geo.gdshaderinc's g_tab, for PATHS)
 var _grid := Vector4.ZERO           # columns, the fine mesh's rows, the coarse mesh's, a slot's rows
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
@@ -299,7 +300,13 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+	# PATHS reads the sweep table between its texels, as the materials do (geo_uniforms.gdshaderinc): by the
+	# nearest one the ways to a body near the zone's edge are off by over 2 mrad, two pixels in the headset
 	var s := RDSamplerState.new()
+	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
 	_ubo = _rd.uniform_buffer_create(400)
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
@@ -532,7 +539,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# the tail, per texel of foveation's texture while it is on (Renderer draws it per pixel while off)
 	if foveation and tail_on and foveation.level > 0:
 		foveation.render_tail(_cull, _bodies, counts, views, tail_strips)
-		_rd.capture_timestamp(TS_PASS + "tail")
 	_rd.capture_timestamp(TS_END)
 
 
