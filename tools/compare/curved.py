@@ -69,7 +69,7 @@ MAX_EDGE = 2.0
 MAX_FAR = 10
 MAX_OFFSET = 0.5
 MAX_GAIN = 0.15         # of an outline's pixels: right ones fit by up to 0.06 better moved, and of each
-                        # kind moved by a pixel each way an eye has one that fits by 0.37 or more
+                        # kind moved by a pixel each way an eye has one that fits by 0.34 or more
 MAX_PAST = 0.18         # of them too: right ones are passed on up to 0.11, a pixel larger on 0.52 or more
 MIN_OUTLINE = 150       # on a shorter one a few pixels say nothing
 MIN_HIDDEN = 100        # px of a body behind another kind's from which their order is tried wrong
