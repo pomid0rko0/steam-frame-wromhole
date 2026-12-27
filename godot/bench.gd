@@ -13,12 +13,14 @@ const RateMeter := preload("res://rate_meter.gd")
 const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh for an unworn headset
 # Where a pose is (_put): START, standing at main.START_POS facing the wormhole; Vector3(x, y, side),
 # standing on universe side's floor at chart (x, y), facing the point under the throat's centre;
-# a float, the head at that l on the axis through the throat's centre (main.place_on_axis: flying,
-# main.LIFT over the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the
-# right and up are from there. Distances are in metres for the initial profile. On a
+# a float, the head at that l on the axis through the throat's centre (Main.ON_AXIS: main.LIFT over
+# the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the right and up are
+# from there, and the head is HEAD over the floor, whichever way the headset lies and however high
+# (main.place_head). Distances are in metres for the initial profile. On a
 # different throat _axis_l keeps noncentral poses at the same distance from the mouth.
 const MOUTH := 4.0 + PI / 2.0
 const START := INF
+const HEAD := 1.6               # m: standing
 const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the head just below the curved zone
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
@@ -265,13 +267,14 @@ func _put_place(place: Array) -> void:
 ## and roll degrees about the line of sight.
 func _put(where: Variant, yaw: float, pitch: float, roll := 0.0) -> void:
 	if where is float and not is_inf(where):
-		main.place_on_axis(_axis_l(where), yaw, pitch, roll)
+		main.place_head(_axis_l(where), Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
 		return
 	var stand: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
 	var xy := Vector2(stand.x, stand.y)
-	var fwd: Vector2 = Vector2(main.START_FORWARD.x, main.START_FORWARD.y) if where is float else -xy.normalized()
-	fwd = fwd.rotated(-deg_to_rad(yaw))      # to the right: clockwise in either chart (main.place's right)
-	main.place(Vector3(xy.x, xy.y, 0.0), Vector3(fwd.x, fwd.y, 0.0), stand.z, pitch, roll)
+	var fwd: Vector3 = main.START_FORWARD if where is float else -Vector3(xy.x, xy.y, 0.0).normalized()
+	main.viewer.stand_at(stand.z, xy, Vector3.BACK.cross(-fwd), -fwd)
+	var hp := main.viewer.head(HEAD)
+	main.place_head(hp[0], hp[1], hp[2], yaw, pitch, roll)
 
 
 ## A pose's place in words, for the log.

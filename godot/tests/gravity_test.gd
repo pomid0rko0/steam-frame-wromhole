@@ -55,7 +55,8 @@ func _process(_delta: float) -> bool:
 		var p: Array = PICS[i]
 		if k == 0:
 			main.set_gravity_view(p[3])
-			main.place(p[1], Vector3(-1.0, 0.0, 0.0), 1.0, p[2])
+			main.place(p[1], Vector3(-1.0, 0.0, 0.0))
+			main.camera.basis = Basis(Vector3.RIGHT, deg_to_rad(p[2]))
 			for m in main.renderer.floor_mats:
 				m.set_shader_parameter("lens_mark", p[0] == "start_lens")
 		elif k == 2:

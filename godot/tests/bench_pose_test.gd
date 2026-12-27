@@ -1,0 +1,98 @@
+extends SceneTree
+## The speed check times the same picture whichever way the headset lies: both eyes' pictures of its
+## places and of a tilted view of its tour, the line below included, from a level headset and from ones
+## turned, tilted, lower and looking aside. The picture's cost depends on where the view points: 12 degrees
+## moved the headset's numbers by 5% (#303).
+##   godot --path . --fixed-fps 60 -s res://tests/bench_pose_test.gd [-- shots_prefix]
+
+const U := preload("res://tests/util.gd")
+# [the head's pitch up, yaw left, roll in degrees, place, the gaze]
+const HEADS := [[0.0, 0.0, 0.0, Vector3(0.0, 1.6, 0.0), Vector3.ZERO],
+	[-12.0, 0.0, 0.0, Vector3(0.0, 1.16, 0.0), Vector3.ZERO],
+	[35.0, 130.0, -25.0, Vector3(0.7, 0.4, -1.2), Vector3(0.4, -0.2, -1.0)]]
+# Rounding moves a pixel right at an edge, up to 0.2% of them where the view along the throat is all edges.
+# A tilt of 0.1 degree already changes 1.1% there and 5 to 20% elsewhere.
+const MOVED := 0.005            # of the picture
+const NOTICED := 8              # of 255
+
+var main: Main
+var hmd
+
+
+func _initialize() -> void:
+	hmd = U.headset(1, 0.0, Vector2i(480, 528))
+	main = load("res://main.tscn").instantiate() as Main
+	main.xr_name = "FakeHMD"
+	main.toys.demo = false
+	root.add_child(main)
+	_run()
+
+
+func _eyes() -> Array[Image]:
+	var out: Array[Image] = []
+	for i in 2:
+		var img: Image = RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), i)
+		img.convert(Image.FORMAT_RGB8)
+		out.append(img)
+	return out
+
+
+## The share of the picture's pixels that differ, and the most.
+func _differ(a: Image, b: Image) -> float:
+	var x := a.get_data()
+	var y := b.get_data()
+	var n := 0
+	for i in range(0, x.size(), 3):
+		if maxi(absi(x[i] - y[i]), maxi(absi(x[i + 1] - y[i + 1]), absi(x[i + 2] - y[i + 2]))) > NOTICED:
+			n += 1
+	return 3.0 * n / x.size()
+
+
+func _run() -> void:
+	await main.ready
+	var b := main.bench
+	main.hold = true
+	for i in ceili(60.0 * Main.GAZE_HOLD) + 3:      # the bench's seconds before the first timing are longer
+		await process_frame
+	b.running = true
+	b.saved_length = 2.0 * main.space.Lc
+	main.menu.bench_status("замер: место 3 из 19, глаза закрыты")
+	var poses := []
+	for place: Array in Bench.PLACES:
+		poses.append([b._name(place[0]), b._put_place.bind(place)])
+	poses.append(["the tour, tilted", func() -> void: b._put(6.2, 45.0, 30.0, 20.0)])
+	poses.append(["the tour on B's floor, tilted", func() -> void: b._put(Bench.UNDER_B, 100.0, -30.0, -20.0)])
+	var shots := OS.get_cmdline_user_args()
+	for level in [0, 5]:
+		main.foveation.set_level(level)
+		for i in poses.size():
+			var first: Array[Image] = []
+			for k in HEADS.size():
+				var h: Array = HEADS[k]
+				hmd.head = Transform3D(Basis.from_euler(Vector3(deg_to_rad(h[0]), deg_to_rad(h[1]), deg_to_rad(h[2]))), h[3])
+				hmd.gaze = h[4]
+				await process_frame     # the headset's pose is known from here on
+				await process_frame
+				poses[i][1].call()
+				await process_frame
+				await process_frame
+				var now := _eyes()
+				if shots.size() > 0:
+					for e in 2:
+						now[e].save_png("%s_%d_%d_%d_%d.png" % [shots[0], level, i, k, e])
+				if k == 0:
+					first = now
+					U.check("%s, foveation %d: something to see" % [poses[i][0], level], _differ(now[0], _flat(now[0])) > 0.05)
+				else:
+					var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
+					U.check("%s, foveation %d, head %d: the same picture" % [poses[i][0], level, k], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+	b.running = false
+	main.hold = false
+	U.finish(self, hmd)
+
+
+## The picture's first pixel all over.
+func _flat(img: Image) -> Image:
+	var out := Image.create_empty(img.get_width(), img.get_height(), false, Image.FORMAT_RGB8)
+	out.fill(img.get_pixel(0, 0))
+	return out
