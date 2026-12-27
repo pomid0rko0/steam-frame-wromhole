@@ -439,8 +439,8 @@ class Drawn extends CompositorEffect:
 ## While the picture stands still the kernel lowers the GPU's clock. The headset must not get its
 ## frames before the clock is back, and the GPU gets work meanwhile, or the clock would stay (#195).
 func _clock() -> void:
-	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		await _connect()
+	if client.socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		await client.open(server.server.get_local_port())
 	var dir := "user://gpu"
 	DirAccess.make_dir_recursive_absolute(dir)
 	var run_at := func(mhz: int) -> void:
@@ -452,7 +452,7 @@ func _clock() -> void:
 	compositor.compositor_effects = compositor.compositor_effects + [effect]
 	for fall in [422, 834]:
 		run_at.call(834)
-		await _state("take_control")
+		await _take()
 		var original := server.control.original
 		run_at.call(fall)
 		var reply := []
@@ -479,7 +479,7 @@ func _clock() -> void:
 			await process_frame
 		U.check("the answer names the saved frame", reply[0].released and reply[0].restored == original.number)
 	run_at.call(834)
-	await _state("take_control")
+	await _take()
 	run_at.call(231)
 	var from := Time.get_ticks_msec()
 	await _state("release")
