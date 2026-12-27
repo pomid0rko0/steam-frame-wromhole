@@ -19,8 +19,11 @@ extends CompositorEffect
 ## Not judged: which vertices a triangle joins, the bodies in the flat universes, the tail of the images
 ## (zone_tail.gdshader), the beams and the field lines.
 
-const SURFACE := 0.005          # off the body's surface at most, of its radius or half size
-const ANGLE := 1e-3             # rad: a pixel at the middle of the headset's picture. The ways' table itself is up to 0.55 of it off, by a ray that nearly circles the throat
+# Off the body's surface at most, of its radius or half size. A ball's node and nearly every cube's is within 0.001;
+# where a column's half-surface just misses a face, zc_between takes the face's nearest point instead, a dent of up
+# to 0.036 (over 0.005 in 6 pictures of 68 thousand in the headset): a few pixels, no shape
+const SURFACE := 0.05
+const ANGLE := 5e-4             # rad: under half a pixel at the middle of the headset's picture (ref/test_gpu.py, DIRECTION)
 const PLACE := 0.002            # or as far aside at the body, of its radius or half size: beside a near one the angle is nothing
 const LENGTH := 0.01            # of the length
 const TABLES := """
@@ -162,6 +165,7 @@ bool judge(vec4 D, vec3 en, vec4 P, vec3 t, int j, float len, float size) {
 	judge_point(geo_l_of(P, n));
 	float c = dot(en, n);
 	vec3 off = n - c * en;
+	off -= dot(off, en) * en;                           // beside the axis the first difference keeps few digits
 	float sd = length(off);
 	vec3 u = sd > 1e-6 ? off / sd : t;                  // on the axis every azimuth is the point's
 	float alpha = geo_atan2(sd, c);
@@ -170,12 +174,15 @@ bool judge(vec4 D, vec3 en, vec4 P, vec3 t, int j, float len, float size) {
 		u = -u;
 		target = 2.0 * GEO_PI * float(j / 2 + 1) - alpha;
 	}
-	float aside = abs(dot(D.yzw, cross(en, u))), along = dot(D.yzw, u);
+	vec3 round_ = D.yzw - dot(D.yzw, en) * en;
+	float aside = abs(dot(round_, cross(en, u))), along = dot(round_, u);
 	float place = p.place * size;
 	// out of the plane through the centre: as an angle, or as far as it takes the ray aside where the point is
 	j_turn = vec4(aside, along, side * D.x, sd);
 	j_len = vec4(rp, len, size, -9.0);
-	if (aside > p.angle && aside * rp * sd > place * length(D.yzw)) return false;
+	if (aside > p.angle && aside * rp * sd > place * length(round_)) return false;
+	// within that it goes round the centre with all of its part across the radial, whichever way u points
+	along = (along < 0.0 ? -1.0 : 1.0) * length(round_);
 	float slack = place / rp;
 	if (le <= g_prof.z && alp <= g_prof.z) {
 		// on the cylinder unrolled the ray is straight
