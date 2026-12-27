@@ -29,7 +29,7 @@ var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
-var controller: Peer
+var controller: Peer       # none while control ends (_release)
 var job := {}
 var _draw: Frame
 var _record: Callable      # fills _draw once it is submitted
@@ -38,6 +38,7 @@ var _shot: Peer
 var _width := 0
 var _requested := 0
 var _since_release := -1
+var _releasing: Peer       # to answer once the picture is back
 
 
 func _init(m: Main, version: String, listen_port := 47653) -> void:
@@ -101,6 +102,8 @@ func _exit_tree() -> void:
 ## Poll between complete draws. A client may replace the input to the next
 ## frame, including the two projections and the size of the XR viewport.
 func _poll() -> void:
+	if control and not controller:
+		_return()
 	if server.is_connection_available():
 		var socket := server.take_connection()
 		if clients.size() < 8:
@@ -112,6 +115,8 @@ func _poll() -> void:
 		if not c.poll(build, tools, _call):
 			if c == controller:
 				_release()
+			if c == _releasing:
+				_releasing = null
 			if c == _shot:
 				_shot = null
 			c.close()
@@ -175,10 +180,12 @@ func _before_draw() -> void:
 	if _shot and _width >= 0:
 		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
 		_width = -1
+	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
+	var drawn := _draw if _draw or not control or controller else Frame.new()
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
 	var size := main.xr_view.size
-	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, size, main.camera.near, main.camera.far))
+	RenderingServer.call_on_render_thread(views.prepare.bind(drawn, size, main.camera.near, main.camera.far))
 
 
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
@@ -235,14 +242,27 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	peer.answer(data, [pair[0].png, pair[1].png])
 
 
+## Nobody controls the scene from here on. The headset's picture follows once the GPU is ready for it.
 func _release() -> void:
 	current = control.original
+	controller = null
+	job = {}
+	control.end()
+	_return()
+
+
+func _return() -> void:
+	if not control.warm():
+		return
 	_since_release = 0
 	main.drive = main.live_frame
 	control.release()
+	Journal.line("Scene MCP: control has ended, the headset has its picture back after %d ms (%s)" % [
+			Time.get_ticks_msec() - control.ended, control.clocks()])
 	control = null
-	controller = null
-	job = {}
+	if _releasing:
+		_releasing.answer({"released": true, "restored": current.number})
+		_releasing = null
 
 
 func _first() -> int:
@@ -307,7 +327,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 			_width = int(args.get("width", 640))
 			_requested = Time.get_ticks_msec()
 		"take_control":
-			if controller:
+			if control:
 				c.fail("Scene already controlled")
 			else:
 				controller = c
@@ -318,8 +338,8 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 			if c != controller:
 				c.fail("This connection needs take_control first. Only with permission and nobody wearing the headset.")
 			elif tool == "release":
+				_releasing = c
 				_release()
-				c.answer({"released": true, "restored": current.number})
 			else:
 				_start(c, tool, args)
 
