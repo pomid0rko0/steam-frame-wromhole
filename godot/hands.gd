@@ -4,12 +4,10 @@ extends RefCounted
 ## Transport the room axes along the geodesic from the head to the grip. Holding a
 ## toy in these axes preserves the offset and orientation even through the throat.
 ##
-## A pull is a real throw under gravity and drag. Aim along the geodesic, then search
-## for a stable launch with BallWorld.flight. Near the rim a small velocity error can
-## move the landing point by metres. Even a toy visible straight down the throat
-## (Toys.ring_point) may have no stable throw back to the hand. See tests/pull_test.gd
-## for aiming, catches and the comparison with full physics. The log records attempts
-## and their cost under "pull:".
+## A pulled toy flies as if thrown, and is led all the way (_lead): through the throat no single throw
+## arrives, the least change of it moves its end by tens of metres. It comes along the geodesic it was
+## pointed at by, so whatever a hand sees and points at comes, through a throat of any shape. The log
+## has the pulls under "pull:".
 
 const RADIUS := 0.04             # m: the ball drawn at each hand's grip; it pushes the toys
 const REACH := 0.12              # m from the hand's centre to a toy's surface: the grip takes it
@@ -27,36 +25,20 @@ const SET_DOWN_SPIN := 1.0       # this, sets its toy down at rest
 const NEW_BALL_RADIUS := 0.2     # m: a new ball in the right hand (its button: README.md)
 const NEW_CUBE_HALF := 0.15      # m: a new cube in the left hand
 # pulling (this file's top)
-const PULL_RANGE := 30.0         # m along the pointing geodesic: from the start through the throat to Toys.ring_point
+const PULL_RANGE := 30.0         # m along the pointing geodesic, the way through the curved zone not counted (_range)
 const AIM_ANGLE := deg_to_rad(8.0)   # a toy's surface this far off the geodesic at most, seen from the hand
 const AIM_STICK := 0.6           # the toy aimed at counts as this much as far off (no flicker between two)
 const AIM_EVERY := 4             # frames: how often a hand aims (the hands by turns)
-const RAY_KEEP := 0.01           # m and rad: a hand that moved less than this, and turned less
-const RAY_KEEP_TURN := 0.01      # than this, since its last pointing geodesic keeps it
 const FLICK_TURN := 6.0          # rad/s: the wrist turning up this fast is a flick,
 const FLICK_SPEED := 1.2         # m/s: and the hand moving opposite its aim, or up, this fast
-const PULL_TIME := 0.35          # s: the flight's time, and per metre along the pointing geodesic,
-const PULL_TIME_PER_M := 0.055   # at most PULL_TIME_MAX;
+const PULL_TIME := 0.35          # s: the flight's time, and per metre of the way,
+const PULL_TIME_PER_M := 0.055   # at most PULL_TIME_MAX,
 const PULL_TIME_MAX := 1.2
-const LOFTS := [1.0, 1.5, 2.0, 0.6]   # the first tries' times this many times that (higher throws; a flatter
-                                 # one in the hand's own universe, under the mouth),
-const PULL_TIME_LOFTED := 2.5    # s: at most this
-const CHORD_APART := deg_to_rad(5.0)   # first tries along the chord too, if it parts from the geodesic by more
-const GUESS_POINTS := 6          # points of the pointing geodesic gravity is taken at for a first try
-const PROBE_SPEED := 0.2         # m/s: a first try's changes that probe how steady it is
-const GOOD_START := 0.1          # a first try that misses by less of the way is probed before the others
-# Sensitivity is a distance error per change in launch speed, in seconds.
-# Favour low sensitivity so differences between flight and step still allow a catch.
-const STEADY := 10.0             # s: maximum sensitivity for immediate acceptance
-const UNSTEADY := 25.0           # s: one that is no good (a probe that shows it ends the probing)
-const PULL_STEP := 3.0           # m/s: a try changes the best throw by this much at most
-const PULL_MAX_SPEED := 40.0     # m/s: the fastest throw tried (from universe B's floor through the throat
-                                 # to the start, 25 m in PULL_TIME_MAX against the air, takes over 30)
-const PULL_MISS := 0.03          # m: a throw that misses the hand's centre by less is taken,
-const PULL_TRIES := 10           # Newton's tries on a first try at most,
-const SETTLE_STEPS := 4          # and after this many its miss must be half what it was
-const PULL_FLIGHTS := 48         # flights tried in all at most
-const PULL_BUDGET := 1000        # us: a frame tries again while it has spent less on tries
+const PULL_MAX_SPEED := 40.0     # m/s: but no faster than this on the mean
+const PULL_RUSH := 1.5           # of the fastest a throw as far in that time can be: one held up on the way is
+                                 # led on this fast at most
+const PULL_FORCE := 200.0        # m/s^2: how hard it is led. Far more than gravity and the air take from
+                                 # it, but one that an obstacle holds does not batter it
 const PULL_LATE := 0.4           # s past the planned arrival: a toy not caught by then is let be
 const CATCH_REACH := 0.3         # m from the hand's centre to its pulled toy's surface: a closed hand catches it
 const CATCH_GLIDE := 2.0         # m/s: a caught toy slides in until it touches the hand
@@ -98,10 +80,9 @@ class Hand:
 	var moves: Array = []              # its recent grip poses in the room [t, origin, basis]: a flick
 	var aimed: BallWorld.Body          # the toy it points at, or null
 	var aim_room := Vector3.ZERO       # the room's direction it pointed in at it
-	var aim_s := 0.0                   # m along the pointing geodesic to it,
-	var aim_end := 0.0                 # and to where the geodesic passes nearest it (the beam's end)
+	var aim_s := 0.0                   # m along the pointing geodesic to it
 	var aim_tan := Vector4.ZERO        # the geodesic's direction there, in R^4
-	var aim_chord := false             # it is seen along a chord of R^4 (a straight line)
+	var aim_turn := 0.0                # and how far the geodesic turned round the throat's centre up to it
 	var locked := false                # the grip closed on the toy aimed at: a flick pulls it
 	var locked_at := 0.0               # s (clock): when
 	var pull: Pull                     # the toy it throws to itself, or null
@@ -113,38 +94,15 @@ class Hand:
 	var ray_dir := Vector4.ZERO
 
 
-## A toy a hand pulls: the throws being tried while the toy waits (flying false; _solve), then its
-## flight.
-class Pull:
+## A toy a hand pulls, in flight.
+class Pull extends RefCounted:
 	var toy: BallWorld.Body
-	var target := Vector4.ZERO         # the hand's centre at the flick, in R^4
-	var axes: Array = []               # at the toy (_axes): the throw's and miss's coordinates
-	var cands: Array = []              # first tries: [throw, time, how] (_launch)
-	var firsts: Array = []             # each one's flight: [miss, its vector], null not flown yet
-	var len := 0.0                     # m along the pointing geodesic: the way
-	var screened: Array = []           # those probed: [index, how much the miss moves per m/s, Jacobian, miss, its length]
-	var ci := 0                        # the one being probed or brought to the hand
-	var solving := false               # bringing it to the hand (else probing)
-	var probe := -1                    # the axis being probed, -1: its first try
-	var U := Vector4.ZERO              # the throw tried next, and its flight's time
-	var T := 0.0
-	var J := Basis()                   # miss per change of throw (probed, then Broyden's)
-	var base := Vector4.ZERO           # the throw that missed least so far in this one, its miss and length
-	var base_m := Vector3.ZERO
-	var base_miss := INF
-	var last_s := Vector3.ZERO         # the change from base the last try made
-	var reach := 1.0                   # how much of Newton's step from base the next try takes
-	var steps := 0                     # Newton's tries on this one, and its miss before them
-	var start_miss := 0.0
-	var best := Vector4.ZERO           # the throw that missed least of all, its time, miss and how
-	var best_T := 0.0
-	var miss := INF
-	var way := ""
-	var sens := 0.0                    # how much its miss moves per m/s (the throw taken: the log)
-	var tries := 0                     # flights tried in all
-	var slowest := 0                   # us: the slowest (the headset's log)
-	var flying := false
-	var t := 0.0                       # s since it was let fly
+	var T := 0.0                       # s: the flight's time (_lead), and how much of it is over
+	var t := 0.0
+	var near := INF                    # m: the least way it has had to go yet
+	var fast := 0.0                    # m/s: it is led no faster (PULL_RUSH)
+	var turn := 0.0                    # the geodesic it comes by: how far that turns round the throat's
+	var side := Vector3.ZERO           # centre, and to which side from the toy (WormholeSpace.sight)
 
 
 func _init(p_space: WormholeSpace, p_world: BallWorld) -> void:
@@ -284,8 +242,7 @@ func empty() -> void:
 ## or at once. hp: the head's place now for its pose at the last update (seen). Nothing is let go: a hand
 ## holds, throws, locks on and flicks on meanwhile. Each goes where the same pose puts it now, and
 ## its recent places and its toy's go along, so that a still hand gets no velocity from the change.
-## A toy in flight flies on, and is caught if it still comes. One that waits for its throw keeps
-## waiting: the flights tried for it were in the space before, so _fly plans it anew.
+## A pulled toy is led on by the way there is now.
 func space_changed(hp: Array) -> void:
 	for h in list:
 		if h.input == null:
@@ -296,8 +253,8 @@ func space_changed(hp: Array) -> void:
 			var at := _hold_point(h)
 			h.thist = _moved(h.thist, at[0], at[1])
 		h.ray = []
-		if h.pull and not h.pull.flying:
-			h.pull.cands.clear()
+		if h.pull:
+			h.pull.near = INF
 
 
 ## Recent places (hist or thist) moved together, their newest to (l, n): new samples, as a frame of
@@ -482,8 +439,8 @@ func _new_toy(i: int, cube: bool) -> void:
 
 # ---------------------------------------------------------------- pulling (this file's top)
 
-## Hand i's pull this frame: its toy's throw tried or its flight (_fly); else locked on, a flick
-## throws it (_launch); else an empty open hand aims (_aim), every AIM_EVERY frames.
+## Hand i's pull this frame: its toy's flight (_fly); else locked on, a flick throws it (_launch); else
+## an empty open hand aims (_aim), every AIM_EVERY frames.
 func _pull(i: int, delta: float) -> void:
 	var h := list[i]
 	if h.pull:
@@ -519,89 +476,99 @@ func _pulled(b: BallWorld.Body) -> bool:
 
 
 ## What hand h points at: of the toys beyond its reach, the one whose surface the geodesic along
-## its aim pose's -z passes nearest seen from the hand, within AIM_ANGLE (the one aimed at already
-## counts AIM_STICK as far off; of those it goes through, the nearest along it): h.aimed, how far
-## along the geodesic it is and the geodesic's direction there; a tick in the hand at a new one. A toy in the flat universe the hand is in,
-## not behind the shell's sphere from it, it sees along the chord of R^4 (a straight line there);
-## for the others, if any, the geodesic itself (_path).
+## its aim pose's -z (_path) passes nearest seen from the hand, within AIM_ANGLE (the one aimed at
+## already counts AIM_STICK as far off; of those it goes through, the nearest along it): h.aimed, how
+## far along the geodesic it is, how far that has turned by there and its direction; a tick in the hand
+## at a new one.
 func _aim(h: Hand) -> void:
 	var way := _pointing(h)
-	var d: Vector3 = way[0]
 	var P: Vector4 = way[1]
-	var Dp: Vector4 = way[2]
-	var side := signf(h.ball.l) if absf(h.ball.l) > space.L else 0.0
+	var path := _path(h, way)
+	var pieces: int = path[0].size() - 1
+	var open: bool = path[0][pieces].z > -space.lift + 1e-3      # it ends at the range, not at the floor
 	var best: BallWorld.Body = null
 	var best_k := tan(AIM_ANGLE)
 	var best_s := 0.0
-	var best_end := 0.0
 	var best_tan := Vector4.ZERO
-	var best_chord := false
-	var others := []                       # candidates seen along no chord
 	for c: Array in _candidates():
 		var b: BallWorld.Body = c[0]
 		var C: Vector4 = c[1]
-		var V := C - P
-		var dist := V.length()
-		if dist - c[3] < REACH and world.distance_to(b, P) < REACH:
+		if (C - P).length() - c[3] < REACH and world.distance_to(b, P) < REACH:
 			continue                       # within reach: the grip takes it
-		if side == 0.0 or c[4] != side or _behind_shell(P, C):
-			others.append(c)
-			continue
-		var s := V.dot(Dp)
-		if s <= 0.0 or dist > PULL_RANGE:
-			continue
-		var k := (AIM_STICK if b == h.aimed else 1.0) * maxf((V - s * Dp).length() - c[2], 0.0) / maxf(s, 0.1)
-		if k < best_k or (k == 0.0 and best_k == 0.0 and dist < best_s):
+		var at := _passes(path, C, c[2], best_k / (AIM_STICK if b == h.aimed else 1.0))
+		var s: float = at[0]
+		if open and s >= path[1][pieces]:
+			continue                       # past the range
+		var k := (AIM_STICK if b == h.aimed else 1.0) * maxf((at[1] as float) - c[2], 0.0) / maxf(s, 0.1)
+		if k < best_k or (k == 0.0 and best_k == 0.0 and s < best_s):
 			best_k = k
 			best = b
-			best_s = dist
-			best_end = s
-			best_tan = V / dist
-			best_chord = true
-	if not others.is_empty():
-		var path := _path(h, way)
-		var pts: Array = path[0]
-		var lens: Array = path[1]
-		var last := pts.size() - 1
-		var ranged: bool = lens[last] >= PULL_RANGE - 1e-3     # it ends at the range, not at the floor
-		for c: Array in others:
-			var C: Vector4 = c[1]
-			# the point of the path nearest the toy's centre: next to its nearest corner
-			var jn := 0
-			var dn := INF
-			for j in pts.size():
-				var dj: float = (C - pts[j]).length_squared()
-				if dj < dn:
-					dn = dj
-					jn = j
-			for j in [jn - 1, jn]:
-				if j < 0 or j >= last:
-					continue
-				var A: Vector4 = pts[j]
-				var AB: Vector4 = pts[j + 1] - A
-				var len2 := AB.length_squared()
-				if len2 < 1e-12:
-					continue
-				var t := clampf((C - A).dot(AB) / len2, 0.0, 1.0)
-				if ranged and j == last - 1 and t >= 1.0:
-					continue                    # past the range
-				var s: float = lens[j] + t * (lens[j + 1] - lens[j])
-				var k := (AIM_STICK if c[0] == h.aimed else 1.0) * maxf((C - A - t * AB).length() - c[2], 0.0) / maxf(s, 0.1)
-				if k < best_k or (k == 0.0 and best_k == 0.0 and s < best_s):
-					best_k = k
-					best = c[0]
-					best_s = s
-					best_end = s
-					best_tan = AB / sqrt(len2)
-					best_chord = false
+			best_s = s
+			best_tan = at[2]
 	if best and best != h.aimed:
 		h.input.pulse(0.1, 0.015)
 	h.aimed = best
-	h.aim_room = d
+	h.aim_room = way[0]
 	h.aim_s = best_s
-	h.aim_end = best_end
 	h.aim_tan = best_tan
-	h.aim_chord = best_chord
+	h.aim_turn = _turned(path, best_s)
+
+
+## Where a path (_path) passes nearest the point C of R^4 seen from its start, the least distance to C
+## for the way there: [the way, the distance, the path's direction there]. Not where it passes nearest
+## in R^4: a hand is often nearer a toy across the throat than its path ever comes. With most, only if it
+## passes a ball of radius size round C by less than most of the way there; else the distance is INF.
+static func _passes(path: Array, C: Vector4, size := 0.0, most := INF) -> Array:
+	var pts: Array = path[0]
+	var lens: Array = path[1]
+	var out := [0.0, INF, Vector4.ZERO]
+	var least := INF
+	var j := 0
+	while j < pts.size() - 1:
+		var V: Vector4 = C - pts[j]
+		var from: float = lens[j]
+		var dist := V.length()
+		var T: Vector4 = pts[j + 1] - pts[j]
+		var length := T.length()
+		if length > 1e-6:
+			T /= length
+			# x along this piece the distance is sqrt(h2 + (x - at)^2), the way from + x: their ratio has
+			# one minimum, or falls all along
+			var at := V.dot(T)
+			var h2 := maxf(dist * dist - at * at, 0.0)
+			var x := clampf(at + h2 / (from + at), 0.0, length) if from + at > 0.0 else length
+			var gap2 := h2 + (x - at) * (x - at)
+			var way := from + x
+			if gap2 < least * least * way * way:
+				least = sqrt(gap2) / way
+				out = [way, sqrt(gap2), T]
+		# y farther on the path is y nearer C at most: go on where it may come near enough
+		var y := maxf((dist - least * from) / (1.0 + least) if least < INF else 0.0,
+				(dist - size - most * from) / (1.0 + most) if most < INF else 0.0)
+		j = maxi(j + 1, lens.bsearch(from + y) - 1)
+	return out if most == INF or out[1] - size < most * out[0] else [0.0, INF, Vector4.ZERO]
+
+
+## How far a path (_path) has turned round the throat's centre s along it.
+static func _turned(path: Array, s: float) -> float:
+	var out := 0.0
+	var P: Vector4 = path[0][0]
+	var x := Vector3(P.x, P.y, P.z)
+	for k in range(1, path[0].size()):
+		var from: float = path[1][k - 1]
+		if from >= s:
+			break
+		P = (path[0][k - 1] as Vector4).lerp(path[0][k], minf((s - from) / (path[1][k] - from), 1.0))
+		var y := Vector3(P.x, P.y, P.z)
+		out += x.angle_to(y)
+		x = y
+	return out
+
+
+## m along a pointing geodesic that a hand aims: a longer throat does not put what is seen through it
+## out of reach.
+func _range() -> float:
+	return PULL_RANGE + 2.0 * space.L
 
 
 ## Where hand h points: [the room's direction, the hand as a point of R^4, the direction there as a
@@ -613,18 +580,18 @@ func _pointing(h: Hand) -> Array:
 	return [d, space.embed(h.ball.l, h.ball.n), space.embed_vector(h.ball.l, h.ball.n, D), D]
 
 
-## Hand h's pointing geodesic (way: _pointing's) up to PULL_RANGE, the floor in the way, as points
-## of R^4 and their lengths along it: a straight line where it keeps out of the shell in the flat
-## universe the hand is in (_straight), else WormholeSpace.ray, kept while the hand moves and turns
-## less than RAY_KEEP and RAY_KEEP_TURN.
+## Hand h's pointing geodesic (way: _pointing's) up to _range, the floor in the way, as points of R^4 and
+## their lengths along it: a straight line up to PULL_RANGE where it keeps out of the shell in the flat
+## universe the hand is in (_straight), else WormholeSpace.ray, kept while the hand rests: the throat
+## magnifies the least turn of the hand.
 func _path(h: Hand, way: Array) -> Array:
 	var P: Vector4 = way[1]
 	var Dp: Vector4 = way[2]
 	var end := _straight(P, Dp) if absf(h.ball.l) > space.L else -1.0
 	if end >= 0.0:
 		return [[P, P + end * Dp], [0.0, end]]
-	if h.ray.is_empty() or (P - h.ray_at).length() > RAY_KEEP or Dp.dot(h.ray_dir) < cos(RAY_KEEP_TURN):
-		h.ray = space.ray(h.ball.l, h.ball.n, way[3], PULL_RANGE)
+	if h.ray.is_empty() or P != h.ray_at or Dp != h.ray_dir:
+		h.ray = space.ray(h.ball.l, h.ball.n, way[3], _range())
 		h.ray_at = P
 		h.ray_dir = Dp
 	return h.ray
@@ -644,7 +611,7 @@ func _beam(h: Hand) -> void:
 	var lens: Array = path[1]
 	var total: float = lens[lens.size() - 1]
 	if h.aimed:
-		total = minf(total, h.aim_end)
+		total = _passes(path, space.embed(h.aimed.l, h.aimed.n))[0]
 	if total <= 0.0:
 		return
 	var parts := ceili(total / maxf(BEAM_STEP, total / (Renderer.BEAM_POINTS - 1)) - 1e-9)
@@ -669,8 +636,7 @@ func beams() -> Array:
 	return out
 
 
-## The toys a hand may aim at: [toy, centre in R^4, radius or half size, the radius of a ball round
-## it, the flat universe it is in (the sign of l, 0 in the curved zone)].
+## The toys a hand may aim at: [toy, centre in R^4, radius or half size, the radius of a ball round it].
 func _candidates() -> Array:
 	var out := []
 	for b: BallWorld.Body in world.balls + world.cubes:
@@ -678,8 +644,7 @@ func _candidates() -> Array:
 			continue
 		var cube := b is BallWorld.Cube
 		var size: float = (b as BallWorld.Cube).half if cube else (b as BallWorld.Ball).radius
-		out.append([b, space.embed(b.l, b.n), size, 1.7321 * size if cube else size,
-				signf(b.l) if absf(b.l) > space.L else 0.0])
+		out.append([b, space.embed(b.l, b.n), size, 1.7321 * size if cube else size])
 	return out
 
 
@@ -693,15 +658,6 @@ func _straight(P: Vector4, Dp: Vector4) -> float:
 	var v := Vector3(Dp.x, Dp.y, Dp.z)
 	var t := clampf(-p.dot(v) / maxf(v.length_squared(), 1e-12), 0.0, end)
 	return end if (p + t * v).length() >= space.Rout else -1.0
-
-
-## The chord between points P and C of one flat universe passes the shell's sphere (chart radius
-## Rout): what is at C is seen from P along no straight line.
-func _behind_shell(P: Vector4, C: Vector4) -> bool:
-	var p := Vector3(P.x, P.y, P.z)
-	var v := Vector3(C.x, C.y, C.z) - p
-	var t := clampf(-p.dot(v) / maxf(v.length_squared(), 1e-12), 0.0, 1.0)
-	return (p + t * v).length() < space.Rout
 
 
 ## A flick of hand h in the room over its last VELOCITY_WINDOW since it locked on: the grip pose
@@ -728,307 +684,84 @@ func _flicked(h: Hand) -> bool:
 	return turn > FLICK_TURN or maxf(-v.dot(h.aim_room), v.y) > FLICK_SPEED
 
 
-## Hand i flicks: the toy it is locked on is to come to it. Hold the toy still during the search.
+## Hand i flicks: the toy it is locked on flies to it.
 func _launch(i: int) -> void:
 	var h := list[i]
 	var toy := h.aimed
-	h.locked = false
-	h.aimed = null
-	h.pull = _plan(h, toy)
-	toy.held = h.ball.held            # kinematic: it waits where it is
-	toy.ghost = &""
-	toy.U = Vector4.ZERO
-	if toy is BallWorld.Cube:
-		(toy as BallWorld.Cube).w = Vector3.ZERO
-	h.input.pulse(0.8, 0.05)
-	print("pull: %s hand flicks: a %s %.2f m away at %s, %d first tries" % [_name(i), _kind(toy), h.aim_s,
-			_where(toy.l, toy.n), h.pull.cands.size()])
-
-
-## The first tries of toy's throw to where hand h is now. Gravity and drag can bend the return
-## path far from the pointing ray, so try both the reverse tangent and the chord
-## in R^4 when they differ. A flatter throw in the same world can stay under the
-## mouth without entering the curved zone.
-func _plan(h: Hand, toy: BallWorld.Body) -> Pull:
 	var p := Pull.new()
 	p.toy = toy
-	p.target = space.embed(h.ball.l, h.ball.n)
-	p.axes = _axes(toy.n)
-	var C := space.embed(toy.l, toy.n)
-	var back := -space.project(toy.l, toy.n, h.aim_tan)
-	var chord := space.project(toy.l, toy.n, p.target - C)
-	if back.length() < 1e-6:
-		back = chord
-	back = back.normalized()
-	var k := world.drag(toy)
-	# gravity along the geodesic back to the hand, carried back to the toy: [metres along, gravity]
-	var along := []
-	var at := [toy.l, toy.n, p.axes + [back]]
-	for j in GUESS_POINTS:
-		var x := (j + 0.5) / GUESS_POINTS * h.aim_s
-		var step := x - (j - 0.5) / GUESS_POINTS * h.aim_s if j > 0 else x
-		at = space.geodesic(at[0], at[1], at[2][3], step, at[2], null, WormholeSpace.RAY_STEP)
-		along.append([x, BallWorld.to_body(at[2], -BallWorld.GRAVITY * space.potential_grad(at[0], at[1]))])
-	var here := [[0.0, BallWorld.to_body(p.axes, -BallWorld.GRAVITY * space.potential_grad(toy.l, toy.n))]]
-	var apart: bool = chord.length() > 1e-6 and back.dot(chord.normalized()) < cos(CHORD_APART)
-	var T0 := minf(PULL_TIME + PULL_TIME_PER_M * h.aim_s, PULL_TIME_MAX)
-	# flatter only in the hand's own universe: through the throat a throw is not shorter than T0
-	var own := absf(toy.l) > space.L and absf(h.ball.l) > space.L and signf(toy.l) == signf(h.ball.l)
-	var times := []
-	for f: float in LOFTS:
-		var T := minf(T0 * f, maxf(PULL_TIME_LOFTED, T0))
-		if (f >= 1.0 or own) and not times.any(func(u: float) -> bool: return absf(u - T) < 1e-3):
-			times.append(T)
-	for T: float in times:
-		var lofted := " lofted" if T > T0 + 1e-3 else (" flat" if T < T0 - 1e-3 else "")
-		p.cands.append([_guess(p, back, h.aim_s, along, T, k), T, "along the geodesic" + lofted])
-		if apart:
-			p.cands.append([_guess(p, chord.normalized(), (p.target - C).length(), here, T, k), T, "along the chord" + lofted])
-	p.firsts.resize(p.cands.size())
-	p.len = h.aim_s
-	p.U = p.cands[0][0]
-	p.T = p.cands[0][1]
-	return p
+	p.turn = h.aim_turn
+	var back := space.project(toy.l, toy.n, h.aim_tan)
+	p.side = -Vector3(back.y, back.z, back.w).normalized()
+	h.pull = p
+	h.locked = false
+	h.aimed = null
+	var way := _way(h)
+	var far: float = way[1]
+	p.T = maxf(minf(PULL_TIME + PULL_TIME_PER_M * far, PULL_TIME_MAX), far / PULL_MAX_SPEED)
+	world.event(toy, "released", "pull")
+	toy.ghost = &""
+	toy.still = 0.0
+	if toy is BallWorld.Cube:
+		(toy as BallWorld.Cube).w = Vector3.ZERO
+	toy.U = _lead(h, way)
+	p.fast = PULL_RUSH * (far / p.T + 0.5 * BallWorld.GRAVITY * p.T)
+	h.input.pulse(0.8, 0.05)
+	print("pull: %s hand flicks: a %s at %s flies %.2f m to it at %.2f m/s, %.2f s" % [_name(i), _kind(toy),
+			_where(toy.l, toy.n), far, toy.U.length(), p.T])
 
 
-## A first try of pull p's throw: along dir (a unit tangent vector at the toy) at the speed that
-## covers len in time T against the air's drag k (on a line: v' = -k v^2), and up against gravity as
-## on a parabola, the gravity the mean of g's ([metres along, gravity in the toy's axes]) weighed by
-## the time left after each. Exact where gravity is uniform and the space flat, without the air.
-func _guess(p: Pull, dir: Vector4, len: float, g: Array, T: float, k: float) -> Vector4:
-	var v0 := (exp(k * len) - 1.0) / (k * T) if k * len > 1e-6 else len / T
-	var mean := Vector3.ZERO
-	var weights := 0.0
-	for e: Array in g:
-		var x: float = e[0]
-		var t := (exp(k * x) - 1.0) / (k * v0) if k * len > 1e-6 else x / v0
-		var w := maxf(T - t, 0.0)
-		mean += w * (e[1] as Vector3)
-		weights += w
-	if weights > 0.0:
-		mean /= weights
-	return v0 * dir - 0.5 * T * BallWorld.from_body(p.axes, mean)
+## The way hand h's pulled toy has to go: [its direction at the toy, m].
+func _way(h: Hand) -> Array:
+	var p := h.pull
+	var way := space.sight(p.toy.l, p.toy.n, h.ball.l, h.ball.n, p.turn, p.side)
+	p.turn = way[2]
+	p.side = way[3]
+	return way
 
 
-## Keep the toy still until _solve picks a launch. Try at least one flight per
-## step for progress even on a slow frame. The step when the toy leaves affects
-## the catch, so retain the number of trials for replay (Controls.Hand.flights).
+## The velocity that brings hand h's pulled toy to it in the time left, T, way (_way) being D long:
+## D / T - g T / 2 (docs/geometry.md, «Притягивание предмета»): in a flat universe one throw's, elsewhere
+## taken anew each frame it still brings the toy. g no larger than on the floor far off: at a narrow
+## throat's end it is many times that, and the arc would be as much higher.
+func _lead(h: Hand, way: Array) -> Vector4:
+	var p := h.pull
+	var left := p.T - p.t
+	var up := _at_most(BallWorld.GRAVITY * space.potential_grad(p.toy.l, p.toy.n), BallWorld.GRAVITY)
+	return way[0] * (way[1] / left) + 0.5 * left * up
+
+
+## U, or as long as most if it is longer.
+static func _at_most(U: Vector4, most: float) -> Vector4:
+	return U * minf(1.0, most / maxf(U.length(), 1e-12))
+
+
+## Hand i's pulled toy on its way: led until it is due, then let be, for the hand to catch it. One held
+## up on the way, or whose way has grown (space_changed), is given time as long as it comes nearer.
 func _fly(i: int, delta: float) -> void:
 	var h := list[i]
 	var p := h.pull
 	var toy := p.toy
 	var gone := not (world.cubes.has(toy) if toy is BallWorld.Cube else world.balls.has(toy))
-	if gone or toy.held != (&"" if p.flying else h.ball.held):
+	if gone or toy.held != &"":
 		h.pull = null
-		return
-	if not p.flying:
-		var t0 := Time.get_ticks_usec()
-		if p.cands.is_empty():
-			# The space changed (space_changed). The flights before count on: while it changes every
-			# frame no search may come to its end, and PULL_FLIGHTS is what lets the toy fly at all.
-			h.pull = _plan(h, toy)
-			h.pull.tries = p.tries
-			p = h.pull
-		var limit := h.input.flights
-		var start := p.tries
-		var done := _solve(p)
-		while not done and (p.tries - start < limit if limit >= 0 else Time.get_ticks_usec() - t0 < PULL_BUDGET):
-			done = _solve(p)
-		h.input.flights = p.tries - start
-		if done:
-			world.event(toy, "released", "pull")
-			toy.held = &""
-			toy.U = p.best
-			toy.still = 0.0
-			p.T = p.best_T
-			p.flying = true
-			print("pull: the %s flies %s at %.2f m/s for %.2f s after %d flights tried (the slowest %.2f ms), its miss moving %.2f m per m/s, to miss the hand (at %s) by %.3f m"
-					% [_kind(toy), p.way, p.best.length(), p.T, p.tries, p.slowest / 1000.0, p.sens,
-					_where_at(p.target), p.miss])
 		return
 	p.t += delta
 	# A hand that meanwhile took another toy keeps it: this one bounces off what it holds, as
 	# anything thrown at a full hand does. Emptied and closed again in time, the hand still catches it.
 	if h.on and h.closed and h.held == null and _nearest(h) == toy:
 		_take(i, toy)
+	elif p.t < p.T:
+		var way := _way(h)
+		if way[1] < p.near:
+			p.near = way[1]
+			p.T = maxf(p.T, p.t + way[1] / p.fast)
+		toy.U += _at_most(_at_most(_lead(h, way), p.fast) - toy.U, PULL_FORCE * delta)
+		toy.still = 0.0
 	elif p.t > p.T + PULL_LATE:
 		h.pull = null
 		print("pull: the %s missed the %s hand: now at %s, the hand at %s" % [_kind(toy), _name(i),
 				_where(toy.l, toy.n), _where(h.ball.l, h.ball.n)])
-
-
-## Evaluate one trial flight. The base flight and a change of PROBE_SPEED along each
-## axis give the Jacobian of the miss in the toy's transported axes. Its largest
-## stretch measures sensitivity. A column longer than UNSTEADY can rule out a try early.
-##
-## Refine the first sufficiently stable candidate, or the least sensitive one left.
-## Use Broyden updates to avoid three new probes per Newton step. Shrink the step
-## after a worse miss and switch candidates when progress stalls. Penalize paths
-## below the floor because flight ignores contacts. Return true when the search ends.
-func _solve(p: Pull) -> bool:
-	var toy := p.toy
-	var t0 := Time.get_ticks_usec()
-	var res := world.flight(toy, toy.l, toy.n, p.U, p.T, p.axes)
-	p.slowest = maxi(p.slowest, Time.get_ticks_usec() - t0)
-	# the miss: its way there as the space at the end sees it, as long as the chord of R^4 to the
-	# hand (the projection alone would not tell universe A from B over the same chart point)
-	var E := space.embed(res[0], res[1])
-	var M := space.project(res[0], res[1], p.target - E)
-	var chord := (p.target - E).length()
-	var m := BallWorld.to_body(res[3], M)
-	if m.length() > 1e-9:
-		m *= chord / m.length()
-	var miss: float = chord + res[4]
-	p.tries += 1
-	if miss < p.miss:
-		p.best = p.U
-		p.best_T = p.T
-		p.miss = miss
-		p.way = p.cands[p.ci][2]
-	if p.tries >= PULL_FLIGHTS:
-		return true
-	if not p.solving:
-		if p.probe < 0:
-			p.firsts[p.ci] = [miss, m]
-			return _onward(p)
-		p.J[p.probe] = (p.base_m - m) / PROBE_SPEED
-		p.probe += 1
-		# a column longer than UNSTEADY is enough to know it is no good: no more probes
-		var unsteady := p.probe > 1 and p.J[p.probe - 1].length() > UNSTEADY
-		if p.probe < 3 and not unsteady:
-			p.U = p.base + PROBE_SPEED * p.axes[p.probe]
-			return false
-		var sens := p.J[p.probe - 1].length() if unsteady else _stretch(p.J)
-		p.probe = -1
-		p.screened.append([p.ci, INF if unsteady else sens, p.J, p.base, p.base_m, p.base_miss])
-		if sens <= STEADY:
-			return _bring(p, p.screened.size() - 1)
-		return _onward(p)
-	# Newton's steps on the one being brought to the hand
-	p.steps += 1
-	var s := p.last_s
-	var y := (p.base_m - m - p.J * s) / s.length_squared()
-	p.J = Basis(p.J.x + y * s.x, p.J.y + y * s.y, p.J.z + y * s.z)
-	if miss < p.base_miss:
-		p.base = p.U
-		p.base_m = m
-		p.base_miss = miss
-		p.reach = 1.0
-	else:
-		p.reach *= 0.5
-	if p.base_miss < PULL_MISS:
-		return _taken(p)
-	if p.steps < PULL_TRIES and (p.steps < SETTLE_STEPS or p.base_miss < 0.5 * p.start_miss):
-		_step(p)
-		return false
-	# it does not settle: on to the others
-	p.screened[p.screened.find_custom(func(e: Array) -> bool: return e[0] == p.ci)][1] = INF
-	return _onward(p)
-
-
-## Pull p's next flight: a first try flown that missed by less than GOOD_START of the way, not
-## probed yet, in their order, to probe; else one not flown yet, to fly; else the one flown and not
-## probed that missed least, to probe; all probed: the steadiest not tried yet, to bring to the
-## hand; none left: done (with the best so far).
-func _onward(p: Pull) -> bool:
-	var probed := {}
-	for e: Array in p.screened:
-		probed[e[0]] = true
-	for c in p.cands.size():
-		if p.firsts[c] != null and not probed.has(c) and p.firsts[c][0] < GOOD_START * p.len:
-			return _probe(p, c)
-	for c in p.cands.size():
-		if p.firsts[c] == null:
-			p.ci = c
-			p.probe = -1
-			p.U = p.cands[c][0]
-			p.T = p.cands[c][1]
-			return false
-	var least := -1
-	for c in p.cands.size():
-		if not probed.has(c) and (least < 0 or p.firsts[c][0] < p.firsts[least][0]):
-			least = c
-	if least >= 0:
-		return _probe(p, least)
-	var k := _steadiest(p)
-	if p.screened[k][1] == INF:
-		return true
-	return _bring(p, k)
-
-
-## First try c of pull p, flown, to be probed.
-func _probe(p: Pull, c: int) -> bool:
-	p.ci = c
-	p.solving = false
-	p.T = p.cands[c][1]
-	p.base = p.cands[c][0]
-	p.base_miss = p.firsts[c][0]
-	p.base_m = p.firsts[c][1]
-	p.probe = 0
-	p.U = p.base + PROBE_SPEED * p.axes[0]
-	return false
-
-
-## The probed first try screened[k] of pull p, to be brought to the hand.
-func _bring(p: Pull, k: int) -> bool:
-	var e: Array = p.screened[k]
-	p.ci = e[0]
-	p.T = p.cands[p.ci][1]
-	p.sens = e[1]
-	p.J = e[2]
-	p.base = e[3]
-	p.base_m = e[4]
-	p.base_miss = e[5]
-	p.solving = true
-	p.steps = 0
-	p.reach = 1.0
-	p.start_miss = p.base_miss
-	if p.base_miss < PULL_MISS:
-		return _taken(p)
-	_step(p)
-	return false
-
-
-## Pull p's throw: the base of the one brought to the hand. True.
-static func _taken(p: Pull) -> bool:
-	p.best = p.base
-	p.best_T = p.T
-	p.miss = p.base_miss
-	p.way = p.cands[p.ci][2]
-	return true
-
-
-## Newton's step from pull p's base.
-func _step(p: Pull) -> void:
-	var J := p.J
-	if absf(J.determinant()) < 1e-6 * pow(p.T, 3.0):
-		J = Basis.from_scale(Vector3(p.T, p.T, p.T))
-	var ds := (p.reach * (J.inverse() * p.base_m)).limit_length(PULL_STEP)
-	p.U = p.base + BallWorld.from_body(p.axes, ds)
-	if p.U.length() > PULL_MAX_SPEED:
-		p.U *= PULL_MAX_SPEED / p.U.length()
-	p.last_s = BallWorld.to_body(p.axes, p.U - p.base)
-
-
-## The probed first try whose miss moves least per change of throw: its index in screened.
-static func _steadiest(p: Pull) -> int:
-	var k := 0
-	for j in p.screened.size():
-		if p.screened[j][1] < p.screened[k][1]:
-			k = j
-	return k
-
-
-## How far J stretches a vector at most (its largest singular value), by power iteration on J^T J.
-static func _stretch(J: Basis) -> float:
-	var A := J.transposed() * J
-	var v := Vector3(1.0, 0.7, 0.4).normalized()
-	for _it in 16:
-		var w := A * v
-		if w.length() < 1e-12:
-			return 0.0
-		v = w.normalized()
-	return sqrt(maxf(v.dot(A * v), 0.0))
 
 
 ## Where (l, n) is, for the log: universe A's or B's chart position, else l and n.
@@ -1037,22 +770,6 @@ func _where(l: float, n: Vector3) -> String:
 		var x := space.chart_position(l, n)
 		return "%s (%.1f, %.1f, %.1f)" % ["A" if l > 0.0 else "B", x.x, x.y, x.z]
 	return "l %.2f, n (%.2f, %.2f, %.2f)" % [l, n.x, n.y, n.z]
-
-
-func _where_at(P: Vector4) -> String:
-	var q: Array = space.point_of(P)
-	return _where(q[0], q[1])
-
-
-## Three orthonormal tangent vectors at the point of direction n: along l, up the sphere of
-## directions and across.
-static func _axes(n: Vector3) -> Array:
-	var u := Vector3(0.0, 0.0, 1.0) - n.z * n
-	if u.length() < 0.1:
-		u = Vector3(1.0, 0.0, 0.0) - n.x * n
-	u = u.normalized()
-	var w := n.cross(u)
-	return [Vector4(1.0, 0.0, 0.0, 0.0), Vector4(0.0, u.x, u.y, u.z), Vector4(0.0, w.x, w.y, w.z)]
 
 
 static func _name(i: int) -> String:

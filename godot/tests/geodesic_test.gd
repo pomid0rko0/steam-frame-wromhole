@@ -15,7 +15,11 @@ extends SceneTree
 ## 3. past the shell's edge: from a flat universe with b just below Rout (10^-7 to 10^-3 of it),
 ##    paths that only graze the fillet, many in less than one of its steps, and go on 0.1 to 2 m
 ##    beyond where they meet it.
-## Each: where the path ends (in the same universe as the reference's, 2 and 3) and where three
+## 4. WormholeSpace.sight, geodesic's inverse, from where random paths start to where they end, up to 60 m
+##    away and some turns round the throat, on throats from far narrower than their bend to far wider
+##    (SIGHTS): given how far the path turned and to which side, it finds that one of all the geodesics
+##    between the two points, its length and direction, within SIGHT_TOL of the way (of 1 m if it is shorter).
+## Each of 1 to 3: where the path ends (in the same universe as the reference's, 2 and 3) and where three
 ## transported vectors point, within TOL (the vectors' own single precision is about 1e-6 at these
 ## distances). Near r_min a path is so sensitive to its direction that a change in its last stored
 ## digit can move its end by more than TOL: 2 is judged beyond the spread of the reference itself,
@@ -24,6 +28,8 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const PROFILES := [[3.0, 5.0, 1.0], [3.0, 1.0, 1.0], [3.0, 0.4, 1.0], [3.0, 0.1, 0.2], [3.0, 3.0, 2.5]]
+const SIGHTS := PROFILES + [[0.6, 1.3, 0.3], [8.0, 7.0, 4.0], [3.0, 41.0, 1.0], [0.1, 10.0, 10.0], [50.0, 0.02, 0.01], [0.1, 0.1, 0.1]]
+const SIGHT_TOL := 1e-4         # 3 mm at 27 m
 const CASES := 60               # per profile: 1
 const GRAZING := 20             # per profile: 2, and 3
 const REF_STEP := 0.002         # m
@@ -79,7 +85,41 @@ func _initialize() -> void:
 			var s_in := sqrt(rr * rr - b * b) - sqrt(sp.Rout * sp.Rout - b * b)
 			paths.append(_inward(rng, sg * (rr - sp.Rout + sp.L), b, s_in + rng.randf_range(0.1, 2.0)))
 		_check_sensitive("geodesic grazing the shell, throat %s" % [pr], paths)
+	for pr in SIGHTS:
+		_sight(rng, pr)
 	U.finish(self)
+
+
+# 4
+func _sight(rng: RandomNumberGenerator, pr: Array) -> void:
+	sp = WormholeSpace.new(pr[0], pr[1], pr[2], 1e6)        # no floor for ray to stop at
+	var off := 0.0
+	var most := 0.0
+	for i in 150:
+		var span := sp.L + 12.0
+		var l := rng.randf_range(-span, span)
+		# half of them toward the throat, b up to a little more than r_min
+		var b := rng.randf() * sp.r(l) if i % 2 else minf(rng.randf_range(0.0, 1.2) * sp.r(0.0), sp.r(l))
+		if absf(b - sp.r(0.0)) < 1e-4 * b:
+			continue                       # the last digit of its direction moves its end farther than that
+		var q := _inward(rng, l, b, minf(rng.randf_range(0.0, 2.0 * span), 60.0))
+		if i % 4 == 1:
+			q[2].x *= -1.0                 # and a quarter away from it
+		var end := sp.geodesic(l, q[1], q[2], q[3], [])
+		var turn := 0.0
+		var pts: Array = sp.ray(l, q[1], q[2], q[3])[0]
+		for k in pts.size() - 1:
+			turn += _xyz(pts[k]).angle_to(_xyz(pts[k + 1]))
+		var got := sp.sight(l, q[1], end[0], end[1], turn, Vector3(q[2].y, q[2].z, q[2].w).normalized())
+		var there := sp.geodesic(l, q[1], got[0], got[1], [])
+		off = U.worst(off, U.worst((sp.embed(there[0], there[1]) - sp.embed(end[0], end[1])).length(), absf(got[1] - q[3])) / maxf(q[3], 1.0))
+		most = maxf(most, turn)
+	U.check("sight goes back along a geodesic's own way, throat %s" % [pr], off < SIGHT_TOL and most > 0.3,
+			"by %.6f of the way off it at most; up to %.1f turns" % [off, most / TAU])
+
+
+static func _xyz(P: Vector4) -> Vector3:
+	return Vector3(P.x, P.y, P.z)
 
 
 ## A path from l toward the throat with impact parameter b (b < r(l)), in a random plane, of length

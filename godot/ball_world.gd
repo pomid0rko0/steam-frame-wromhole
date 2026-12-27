@@ -45,8 +45,6 @@ const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
 const ITERATIONS := 6                # velocity iterations of the contact solver
-const FLIGHT_DT := 0.05              # s: flight's longest step
-const FLIGHT_STEP := 0.3             # and its longest in lengths the space bends over
 const KINEMATIC := 1e9               # a held ball's mass against a free one (_pair; hands push without one: _push)
 # a hand or a held ball against a free ball (_push, _pair): it moves on regardless, so with
 # RESTITUTION_BALL a ball it meets would fly off at 1 + RESTITUTION_BALL times the hand's speed, and one
@@ -226,8 +224,8 @@ static func asleep(b: Body) -> bool:
 
 
 ## A step of air drag, -k |U| U (k: drag / mass per metre, drag), integrated implicitly: stable at
-## any speed (and exact for drag alone along a line). step and flight take it in half steps on
-## either side of the motion's (second order).
+## any speed (and exact for drag alone along a line). step takes it in half steps on either side of the
+## motion's (second order).
 static func _air(U: Vector4, k: float, dt := DT) -> Vector4:
 	return U / (1.0 + k * U.length() * dt)
 
@@ -239,85 +237,6 @@ func drag(b: Body) -> float:
 	if b is Cube:
 		return AIR_DENSITY * DRAG_CUBE / (4.0 * TOY_DENSITY * (b as Cube).half)
 	return 3.0 * AIR_DENSITY * DRAG_BALL / (8.0 * TOY_DENSITY * (b as Ball).radius)
-
-
-## Predict a pull in free flight with gravity and drag, without resolving contacts.
-## Return [l, n, velocity, transported vectors, depth] after T seconds. depth in metres is
-## how far the inscribed ball went into the floor at the end of any step. For a cube it is
-## a lower bound whatever its spin. A positive depth penalizes throws through the floor.
-##
-## Longer steps than step() allow several trials per frame. Limit their length where
-## the space bends, and use RK4 between half steps of drag. In a flat chart the axes
-## stay fixed and the field has a closed form (docs/gravity.md, «Уравнение»).
-## tests/pull_test.gd compares the prediction with the full simulation.
-func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) -> Array:
-	var k := drag(b)
-	var t := 0.0
-	var size: float = (b as Cube).half if b is Cube else (b as Ball).radius
-	var depth := space.sphere_depth(l, n, size)
-	for _k in 100000:              # a bound against a hang
-		if t >= T - 1e-9:
-			break
-		var al := absf(l)
-		if al > space.L:
-			# a flat universe: on in its chart while the steps keep out of the shell
-			var side := signf(l)
-			var x := space.chart_position(l, n)
-			var centre := Vector3(0.0, 0.0, space.lift)
-			var v := WormholeSpace.vector_to_chart(side, n, U)
-			var cv := []
-			for A: Vector4 in vecs:
-				cv.append(WormholeSpace.vector_to_chart(side, n, A))
-			var went := false
-			for _j in 100000:
-				var r := (x - centre).length()          # from the throat's centre
-				var h := minf(minf(FLIGHT_DT, FLIGHT_STEP * r / maxf(v.length(), 0.1)), T - t)
-				if t >= T - 1e-9 or r - v.length() * h - GRAVITY * h * h <= space.Rout:
-					break
-				v /= 1.0 + k * v.length() * 0.5 * h
-				var a1 := _chart_gravity(x)
-				var a2 := _chart_gravity(x + 0.5 * h * v)
-				var a3 := _chart_gravity(x + 0.5 * h * v + 0.25 * h * h * a1)
-				var a4 := _chart_gravity(x + h * v + 0.5 * h * h * a2)
-				x += h * v + h * h / 6.0 * (a1 + a2 + a3)
-				v += h / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4)
-				v /= 1.0 + k * v.length() * 0.5 * h
-				t += h
-				went = true
-				if x.z < size:
-					var q := space.point_from_chart(side, x)
-					depth = maxf(depth, space.sphere_depth(q[0], q[1], size))
-			if went:
-				var p := space.point_from_chart(side, x)
-				l = p[0]
-				n = p[1]
-				U = WormholeSpace.vector_from_chart(side, n, v)
-				vecs = []
-				for c: Vector3 in cv:
-					vecs.append(WormholeSpace.vector_from_chart(side, n, c))
-				continue
-		var h := minf(minf(FLIGHT_DT, FLIGHT_STEP * space.bend(l) / maxf(U.length(), 0.1)), T - t)
-		U = _air(U, k, 0.5 * h)
-		var s := space.dynamics_step(l, n, U, h, GRAVITY, vecs)
-		l = s[0]
-		n = s[1]
-		vecs = s[3]
-		U = _air(s[2], k, 0.5 * h)
-		t += h
-		depth = maxf(depth, space.sphere_depth(l, n, size))
-	return [l, n, U, vecs, depth]
-
-
-## Acceleration in a flat chart, m/s². The dipole term uses coordinates relative
-## to the throat centre even though the chart measures height from the floor.
-func _chart_gravity(x: Vector3) -> Vector3:
-	var d := x - Vector3(0.0, 0.0, space.lift)
-	var r := d.length()
-	var nn := d / r
-	var beta := space.grav_beta
-	var f := r + beta / (r * r)
-	var fp := 1.0 - 2.0 * beta / (r * r * r)
-	return -GRAVITY * (fp * nn.z * nn + f / r * (Vector3(0.0, 0.0, 1.0) - nn.z * nn))
 
 
 ## The space has another shape or height (old: WormholeSpace.shape before it). Carry each centre and its

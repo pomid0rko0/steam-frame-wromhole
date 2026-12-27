@@ -18,9 +18,6 @@ class Hand:
 	var stick := Vector2.ZERO
 	var down: Array = []
 	var pulses: Array[Vector2] = []
-	# A live pull decides when to yield by the clock. A simulation replay uses
-	# that same number of flights even on a faster or slower machine.
-	var flights := -1
 	# no pose and no grip this frame; and so since the input focus went (keep_grip)
 	var silent := false
 	var deaf := false

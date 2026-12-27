@@ -505,20 +505,150 @@ func toward(l: float, n: Vector3, tl: float, tn: Vector3) -> Vector4:
 	return D
 
 
+## The geodesic from (l, n) to (tl, tn), however far, the inverse of geodesic through the throat too:
+## [its direction at (l, n), a unit vector; its length; turn; side]. Many join the two points: each
+## stays in the plane of n and tn (docs/geometry.md, «Луч и линза») and turns round the throat's centre
+## by the angle between them, or by a full turn less it the other way round, or by either and more full
+## turns. This is the one nearest to turning by turn, setting off to side (a vector along the sphere,
+## zero: either way), as the last one returned did: followed from step to step it stays the same image
+## while the points move.
+func sight(l: float, n: Vector3, tl: float, tn: Vector3, turn: float, side := Vector3.ZERO) -> Array:
+	var between := n.angle_to(tn)
+	var e := tn - tn.dot(n) * n
+	e = e.normalized() if e.length() > 1e-6 else (side if side != Vector3.ZERO else _normal_to(n))
+	var psi := between
+	var to := e
+	var least := INF
+	for k in range(maxi(floori(turn / TAU) - 1, 0), floori(turn / TAU) + 2):
+		for s: float in [1.0, -1.0]:
+			var by := TAU * k + s * between
+			var off := pow(by - turn, 2.0) + ((s * e - side).length_squared() if side != Vector3.ZERO else 0.0)
+			if by >= 0.0 and off < least:
+				least = off
+				psi = by
+				to = s * e
+	var w := _way(l, tl, psi)
+	return [Vector4(w[0], w[1] * to.x, w[1] * to.y, w[1] * to.z), w[2], psi, to]
+
+
+## In a plane through the centre, the geodesic from l to tl that turns by psi on its way: [the radial and
+## the tangential part of its direction at l, its length]. It has b = r |u| all along. One that goes
+## through the throat has b < r_min, and turns the more the nearer b is to it. One between two places of
+## one side goes straight out from the inner of them (r = a) with b < a, or past that turns in first, as
+## far as r = b > r_min, again the more the nearer to r_min. So the turn only grows with y: b = r_min th y,
+## or a cos y below y = 0 and r_min + (a - r_min) / ch^2 y above.
+func _way(l: float, tl: float, psi: float) -> Array:
+	var inner := minf(absf(l), absf(tl))
+	var outer := maxf(absf(l), absf(tl))
+	if outer <= Lc and (l != tl or psi > 0.0):
+		var s := sqrt(pow(tl - l, 2.0) + pow(rho0 * psi, 2.0))      # the cylinder unrolled
+		return [(tl - l) / s, rho0 * psi / s, s]
+	var low := r(0.0)
+	var one := l * tl > 0.0 and inner > Lc
+	var a := r(inner) if one else low
+	var got := PackedFloat64Array([0.0, 0.0])
+	var at := func(y: float) -> float:       # the impact b at y; got: the turn and the length with it
+		var b := low * tanh(y) if not one else (a * cos(y) if y < 0.0 else low + (a - low) / pow(cosh(y), 2.0))
+		got[0] = 0.0
+		got[1] = 0.0
+		if one and y > 0.0:
+			var x := l_of_r(b)
+			_leg(b, x, inner, got)
+			_leg(b, x, outer, got)
+		elif l * tl > 0.0:
+			_leg(b, inner, outer, got)
+		else:
+			_leg(b, 0.0, inner, got)
+			_leg(b, 0.0, outer, got)
+		return b
+	# a root of psi' / (psi' + psi) = 1/2, which stays between 0 and 1: regula falsi (Illinois)
+	var y0 := -PI / 2.0 if one else 0.0
+	var f0 := -0.5
+	var y1 := 0.5
+	var y := y1
+	var b: float = at.call(y)
+	var f1 := got[0] / maxf(got[0] + psi, 1e-12) - 0.5
+	while f1 < 0.0 and y1 < 17.0:
+		y0 = y1
+		f0 = f1
+		y1 += 1.0
+		y = y1
+		b = at.call(y)
+		f1 = got[0] / (got[0] + psi) - 0.5
+	for _i in 40:
+		if absf(got[0] - psi) < 1e-6 * (1.0 + psi) or y1 - y0 < 1e-12:
+			break
+		y = (y0 * f1 - y1 * f0) / (f1 - f0)
+		b = at.call(y)
+		var f := got[0] / maxf(got[0] + psi, 1e-12) - 0.5
+		if f < 0.0:
+			y0 = y
+			f0 = f
+			f1 *= 0.5
+		else:
+			y1 = y
+			f1 = f
+			f0 *= 0.5
+	var un := minf(b / r(l), 1.0)
+	# it sets off along l to the other point, or in first
+	var to := signf(tl - l) if not one or y <= 0.0 else -signf(l)
+	return [to * sqrt(1.0 - un * un), un, got[1]]
+
+
+## Adds to got the turn and the length of a geodesic with impact b from |l| = x0 out to x1 on one side
+## (b <= r all the way): docs/geometry.md, «Интеграл без шагов». On a fillet q = sin(theta / 2) is
+## sqrt(c) ch u, or sqrt(-c) sh u, c = sigma, u = W / 2: along u what is integrated is smooth, also where
+## the path turns or lingers.
+func _leg(b: float, x0: float, x1: float, got: PackedFloat64Array) -> void:
+	if x0 < Lc:
+		var s := (minf(x1, Lc) - x0) / sqrt(1.0 - b * b / (rho0 * rho0))
+		got[0] += s * b / (rho0 * rho0)
+		got[1] += s
+	if x1 > Lc and x0 < L:
+		var c := (b - rho0) / (2.0 * fillet)
+		var m := sqrt(maxf(absf(c), 1e-18))
+		var q0 := sin(0.5 * _theta(x0)) / m
+		var q1 := sin(0.5 * _theta(x1)) / m
+		var u0 := acosh(maxf(q0, 1.0)) if c > 0.0 else asinh(q0)
+		var u1 := acosh(maxf(q1, 1.0)) if c > 0.0 else asinh(q1)
+		var parts := ceili((u1 - u0) / LEG_PART)
+		var w := (u1 - u0) / maxi(parts, 1)
+		for k in parts:
+			for j in GAUSS_X.size():
+				var u := u0 + (k + 0.5 + 0.5 * GAUSS_X[j]) * w
+				var q := m * (cosh(u) if c > 0.0 else sinh(u))
+				var rr := rho0 + 2.0 * fillet * q * q
+				var dpsi := 0.5 * w * GAUSS_W[j] * sqrt(2.0 * fillet / ((1.0 - q * q) * (rr + b))) / rr
+				got[0] += dpsi * b
+				got[1] += dpsi * rr * rr
+	if x1 > L:
+		var r0 := maxf(x0, L) - L + Rout
+		var r1 := x1 - L + Rout
+		got[0] += acos(b / r1) - acos(minf(b / r0, 1.0))
+		got[1] += sqrt(r1 * r1 - b * b) - sqrt(maxf(r0 * r0 - b * b, 0.0))
+
+
+const LEG_PART := 1.5           # in u: Gauss's five points on each part of a fillet's way
+const GAUSS_X: Array[float] = [-0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831, 0.9061798459386640]
+const GAUSS_W: Array[float] = [0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891]
+
+
 ## The geodesic from (l, n) along the unit vector dir, for up to dist, cut where it reaches the
 ## floor (height 0): as points of R^4 and their lengths along it, [Array of Vector4, Array
 ## of float], the first at (l, n). In a flat universe a geodesic is a straight line of R^4, given by
 ## its ends; on the cylinder a helix, by points RAY_TOL off its chords at most; on a fillet by the
-## ends of the same RK4 steps as for the viewer. The floor is wherever the throat's height puts it
-## (this file's top), in the curved zone too. What a hand points at (hands.gd).
+## ends of RK4 steps, as for the viewer where they look for the floor. The floor is wherever the throat's
+## height puts it (this file's top), in the curved zone too. What a hand points at (hands.gd).
 func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	var trace := [[embed(l, n)], [0.0]]
 	if trace[0][0].z > -lift:
-		geodesic(l, n, dir, dist, [], trace)
+		geodesic(l, n, dir, dist, [], trace, STEP if floor_in_zone() else RAY_STEP)
 	return trace
 
 
-const RAY_STEP := 0.5           # units of min(fillet, r): a fillet's RK4 steps where a guess is enough (Hands)
+const RAY_STEP := 0.3           # units of min(fillet, r): ray's RK4 steps on a fillet with no floor there. Seen
+                                # from the ray's start its points are off by 0.0001 of the way at most, by ten
+                                # times that where the throat is a twentieth as wide as its bend
 const RAY_TOL := 0.01           # m: how far a ray's helix on the cylinder strays from its points' chords
 
 
