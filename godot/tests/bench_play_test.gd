@@ -1,7 +1,9 @@
 extends SceneTree
 ## The speed check's scripted play (BenchPlay) has to exercise what a wearer does. Otherwise
 ## "no late frames in play" would only describe an empty scene. Both cylinder lengths.
-##   godot --path . --fixed-fps 60 -s res://tests/bench_play_test.gd
+## The whole script runs, but nothing here looks at the picture, so it is tiny. At 30 frames a second
+## a frame still falls into the script's shortest press (0.05 s, BenchPlay), at 20 one can miss it.
+##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_play_test.gd
 
 const U := preload("res://tests/util.gd")
 var main: Main
@@ -20,7 +22,7 @@ class Blocking extends Logger:
 
 
 func _initialize() -> void:
-	hmd = U.headset(1, 10.0, Vector2i(320, 352))
+	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
 	root.add_child(main)
@@ -33,6 +35,9 @@ func _submitted() -> void:
 		var at := "%.0f m " % (2.0 * main.space.Lc)
 		for e: Dictionary in main.toys.world.events:
 			seen[at + str(e.get("reason", e))] = seen.get(at + str(e.get("reason", e)), 0) + 1
+			# a hand closing for a throw can pull and catch a toy by chance
+			if e.get("reason") == "catch" and b.tour[b.step].what == "pulling toys":
+				seen[at + "catch of a pull"] = true
 		if absf(main.viewer.l) < main.space.Lc:
 			seen[at + "in the cylinder"] = true
 			if main.renderer.zone_count.x > 2 and main.renderer.zone_count.y > 0:
@@ -61,9 +66,9 @@ func _process(_delta: float) -> bool:
 	OS.remove_logger(blocking)
 	print(JSON.stringify(seen, "  "))
 	U.check("nothing of the game is written to the log from the drawing thread", blocking.lines.is_empty(), str(blocking.lines.slice(0, 5)))
-	for length in ["8 m ", "80 m "]:
-		for what in ["demo_throw", "demo_drop", "throw", "catch", "in the cylinder", "toys in the zone", "world B side",
-				"field lines", "capacity"]:
+	for length: String in ["8 m ", "%.0f m " % Bench.LONG]:
+		for what in ["demo_throw", "demo_drop", "throw", "catch of a pull", "in the cylinder", "toys in the zone",
+				"world B side", "field lines", "capacity"]:
 			U.check(length + what, seen.has(length + what))
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
