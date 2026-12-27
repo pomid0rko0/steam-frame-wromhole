@@ -1,9 +1,9 @@
-# On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
-# amd64 image, and the arm64 one, also for the Frame's tools/box.sh), shared out over
-# nine machines, so that two pushes fit into the twenty GitHub gives an account at once: the export
-# tests; the OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests; the suites on
-# deliberate faults (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two,
-# as ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
+# On every push to a branch: the builds and every test, in flake.nix's environment, as on the PC
+# (.github/actions/environment), shared out over nine machines, so that two pushes fit into the
+# twenty GitHub gives an account at once: the export tests; the OpenXR test alone (as
+# tools/test_openxr.sh needs); the Godot tests; the suites on deliberate faults
+# (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two, as
+# ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
 # (tools/stereo_parts.txt: the shares, PART=n). Those three done, two make the headset's builds, each
 # for its own kind of machine, and start them there (builds).
 # Each starts with the shaders its last run compiled (.github/actions/shaders). GitHub's machines
@@ -39,7 +39,6 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
-  packages: read
 defaults:
   run:
     shell: bash
@@ -118,44 +117,35 @@ jobs:
       - run: python3 tools/test_check_docs.py
       - run: python3 tools/check_docs.py
 
-  image:
-    name: Образ окружения (amd64)
-    uses: ./.github/workflows/image.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      arch: amd64
-
-  image-arm64:
-    name: Образ окружения для Фрейма (arm64)
-    uses: ./.github/workflows/image.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      arch: arm64
+  # Each kind of machine has its own; arm64 only makes and starts the headset's builds.
+  environment:
+    name: Окружение ${{ matrix.machine }}
+    strategy:
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+        with:
+          make: true
 
   export-tests:
     name: Проверка экспорта и установки
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - run: tools/test_frame.sh
       - run: tools/test_export.sh
 
   stereo:
     name: Стерео-тест ${{ matrix.part }}
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
@@ -163,14 +153,9 @@ jobs:
         part: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           part: ${{ matrix.part }}
@@ -185,18 +170,13 @@ jobs:
   # display)
   openxr:
     name: Приложение через OpenXR
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: SHARES=2 tools/test_openxr.sh
       - if: failure()
@@ -208,18 +188,13 @@ jobs:
 
   tests:
     name: Тесты в Godot
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: OUT="$PWD/test-logs" tools/test.sh
       - if: failure()
@@ -232,21 +207,16 @@ jobs:
   # a shader the compiler refuses
   adreno:
     name: Проверка самих тестов, компилятор шлема
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: tools/test_faults.sh
-      - run: python3 tools/test_adreno_stats.py
+      - run: nix develop -c python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths; do
             echo "### tools/adreno_stats.sh $a"
@@ -261,17 +231,13 @@ jobs:
   # images), and all the others with the gravity's
   ref-zone:
     name: Точность шейдеров, тела в зоне
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           programs: ref
@@ -279,23 +245,19 @@ jobs:
 
   ref:
     name: Точность шейдеров и гравитации
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
-      - run: python3 tools/compare/test_repeats.py
+      - run: nix develop -c python3 tools/compare/test_repeats.py
       # side by side: the first compiles its programs one after another, on one core
       - run: |
           python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &
@@ -311,7 +273,7 @@ jobs:
   # PC's on x86_64 (tools/test_build.sh). publish uploads these very files.
   builds:
     name: Сборки ${{ matrix.target == 'steam_frame' && 'для шлема на arm64' || 'для ПК на x86_64' }}
-    needs: [changes, image, image-arm64, stereo]
+    needs: [changes, environment, stereo]
     if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
@@ -319,14 +281,9 @@ jobs:
         target: [steam_frame, pc_linux]
     runs-on: ${{ matrix.target == 'steam_frame' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 40
-    container:
-      image: ${{ matrix.target == 'steam_frame' && needs.image-arm64.outputs.image || needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           part: ${{ matrix.target }}
@@ -350,16 +307,10 @@ jobs:
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
     name: Публикация сборок для шлема и ПК
-    needs: [changes, docs, image, builds, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
+    needs: [changes, docs, environment, builds, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # builds' image: actions/cache finds a cache only where the same compressor is installed
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     outputs:
       frame: ${{ steps.files.outputs.steam_frame }}
       linux: ${{ steps.files.outputs.pc_linux }}
