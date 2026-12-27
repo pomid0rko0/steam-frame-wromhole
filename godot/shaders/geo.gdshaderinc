@@ -829,52 +829,56 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	xb = max(xb, xd);
 	if (xd > 0.0 && xa == xd) geo_leg_at(g, xa, pl, se);
 	float phase = geo_relative(origin.x + dir * pl.x, phi) - dir * pl.x;
-	// the margins at the bracket's ends: the start is above the floor
-	float ra = g_prof.x + 2.0 * g_prof.y * se.x * se.x, aa = abs(phase + dir * pl.x);
-	float m0 = 0.0, m1 = 0.0;
-	for (int j = 0; j < 2; j++) {
-		float x = j == 0 ? xmid : xb;
-		if (j == 0 && (x - xa) * (x - xb) >= 0.0) continue;
-		float x0 = xa, x1 = x;
-		bool last = false;
-		float was = 1e9;
-		for (int it = 0; it < 22; it++) {
-			geo_leg_at(g, x, pl, se);
-			float u = se.x * se.x;
-			float r = g_prof.x + 2.0 * g_prof.y * u;
-			float a = phase + dir * pl.x;
-			// r - |d| = (r0 - |d|) + 2R (u - u_lo). At a turn se.y
-			// resolves the last difference even when u rounds to u_lo.
-			float du = g.ul == g.sigma ? se.y * se.y : u - g.ul;
-			float q = sqrt(max((gap0 + 2.0 * g_prof.y * du) * (r + abs(d)), 0.0));
-			float margin = geo_atan2(q, d) - abs(a);
+	// The first bracket ends at the extremum if that is on the way, the next at the leg's end. A bracket starts above the
+	// floor, and one that ends above it is above it all the way. The loop has no break, continue or return in it: a nest
+	// of loops with these, lavapipe 26.3.0 (LLVM's code of the fragment program) now and then went round without end.
+	bool more = (xmid - xa) * (xmid - xb) < 0.0;
+	float x0 = xa, x1 = more ? xmid : xb, x = x1;
+	float m0 = max(geo_floor_angle(d, max(g_prof.x + 2.0 * g_prof.y * se.x * se.x, abs(d))) - abs(phase + dir * pl.x), 0.0);
+	float m1 = 0.0, was = 1e9;
+	bool end = true, last = false, look = true, met = false;
+	for (int it = 0; it < 23 && look; it++) {
+		geo_leg_at(g, x, pl, se);
+		float u = se.x * se.x;
+		float r = g_prof.x + 2.0 * g_prof.y * u;
+		float a = phase + dir * pl.x;
+		// r - |d| = (r0 - |d|) + 2R (u - u_lo). At a turn se.y
+		// resolves the last difference even when u rounds to u_lo.
+		float du = g.ul == g.sigma ? se.y * se.y : u - g.ul;
+		float q = sqrt(max((gap0 + 2.0 * g_prof.y * du) * (r + abs(d)), 0.0));
+		float margin = geo_atan2(q, d) - abs(a);
+		if (end) {
 			// A stationary contact can round to two roots or none.
 			// Compare its height in the precision of the ray plane
 			// and the sweep. The first two terms bound the change
 			// of r cos(a) all the way to a polar contact (q = 0).
-			if (it == 0) {
-				float da = abs(margin);
-				// Roundoff in d, the radial increment and the angles
-				// contributes on three scales: |d|, r - rho0 and q. The eye's
-				// place on the fillet is a difference of its l and Lc.
-				float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q + 2.0 * g_prof.z);
-				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
-				if (margin > 0.0) break;
-				// (worked out before the loop, it made lavapipe 26.3.0 go round without end: LLVM's code of the fragment program)
-				m0 = max(geo_floor_angle(d, max(ra, abs(d))) - aa, 0.0);
-			}
-			if (last || abs(margin) < 1e-6 || abs(x1-x0) < 1e-6 || it == 21) {
-				vec2 point = origin + dir * pl;
-				hit.psi = point.x;
-				hit.way = point.y;
-				hit.l = side * (g_prof.z + g_prof.y * (2.0 * geo_asin(min(se.x, 1.0)) - g_prof2.w));
-				hit.r = r;
-				float st = 2.0 * sqrt(max(u * (1.0 - u), 0.0));
-				hit.wd = g_prof.y * (1.0 - 2.0*u) * (1.0 - 2.0*u) / (1.0 + st);
-				return true;
-			}
+			float da = abs(margin);
+			// Roundoff in d, the radial increment and the angles
+			// contributes on three scales: |d|, r - rho0 and q. The eye's
+			// place on the fillet is a difference of its l and Lc.
+			float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q + 2.0 * g_prof.z);
+			if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
+		}
+		if (end && margin > 0.0) {
+			x0 = x;
+			m0 = margin;
+			x = x1 = xb;
+			look = more;
+			more = false;
+		} else if (last || abs(margin) < 1e-6 || abs(x1-x0) < 1e-6 || it == 22) {
+			vec2 point = origin + dir * pl;
+			hit.psi = point.x;
+			hit.way = point.y;
+			hit.l = side * (g_prof.z + g_prof.y * (2.0 * geo_asin(min(se.x, 1.0)) - g_prof2.w));
+			hit.r = r;
+			float st = 2.0 * sqrt(max(u * (1.0 - u), 0.0));
+			hit.wd = g_prof.y * (1.0 - 2.0*u) * (1.0 - 2.0*u) / (1.0 + st);
+			met = true;
+			look = false;
+		} else {
 			// Newton on the angular margin. Multiply both terms by q
 			// to keep the rate finite at r = |d|. Bisect outside.
+			end = false;
 			if (margin > 0.0) {
 				x0 = x;
 				m0 = margin;
@@ -895,9 +899,8 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 			was = abs(xn - x);
 			x = newton ? xn : mix(x0, x1, clamp(m0 / max(m0 - m1, 1e-9), 0.1, 0.9));
 		}
-		xa = x;
 	}
-	return false;
+	return met;
 }
 
 // The floor in the plane of a ray that enters the zone (geo_exit_ray) and turns by turn on its way
