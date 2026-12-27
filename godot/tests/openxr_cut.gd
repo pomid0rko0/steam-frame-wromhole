@@ -57,6 +57,7 @@ func _process(_delta: float) -> bool:
 		if die_at == Bench.RATE:
 			main.set_length(Bench.LONG)      # as at the long throat's places
 			m.set_strip(false)
+			Menu._written()                  # the cut comes later than the choice reaches the disk
 		print("dying at %.0f Hz, the throat %.1f m, FAILURES: %d" % [die_at, 2.0 * main.space.Lc, U.fails])
 		OS.kill(OS.get_process_id())
 	if frames > 2000:

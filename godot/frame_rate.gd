@@ -180,6 +180,7 @@ func _exit_tree() -> void:
 	# in-flight write and any newer choice without waiting for another frame.
 	while writing:
 		_finish_write()
+	Menu._written()         # the record too: the menu, which waits for its writes, may be gone already
 
 
 func _process(delta: float) -> void:
@@ -265,6 +266,7 @@ func borrow(r: float) -> void:
 	left.append(r)
 	lent = true
 	_keep()
+	Menu._written()         # on disk before SteamVR hears of it
 	_ask(r)
 
 
@@ -289,7 +291,7 @@ func _returned() -> void:
 	_keep()
 
 
-## In the settings file from before SteamVR is asked for another rate till it has taken this one back.
+## Kept from before SteamVR is asked for another rate till it has taken this one back.
 func _keep() -> void:
 	if steam_key != "":
 		Menu.keep_rate(steam_key, [own] + left if own > 0.0 else [])
