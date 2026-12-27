@@ -11,7 +11,7 @@ Exit status 1 on any failure.
    python3 ref/test_app.py"""
 import sys
 
-import in_box  # noqa: F401 (first: on the Frame, into tools/box.sh's container)
+import in_flake  # noqa: F401 (first: into the flake's shell)
 import numpy as np
 
 import app

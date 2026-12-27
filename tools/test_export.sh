@@ -34,8 +34,25 @@ full=$(git rev-parse HEAD)
 # Read the actual embedded pack, with no files from the game on the search path.
 mkdir inspect
 echo 'config_version=5' > inspect/project.godot
-"$GODOT" --headless --path inspect --import >/dev/null
+# Beside what another build of Godot left in the user's cache, over which it would crash (flake.nix).
+mkdir -p cache/godot
+echo "another build's" > "cache/godot/editor_doc_cache-$("$GODOT" --version | cut -d. -f1,2).res"
+XDG_CACHE_HOME=$PWD/cache "$GODOT" --headless --path inspect --import >/dev/null
 paths=(tracked.tres renamed.tres "new file.tres" build/ignored.tres tests/excluded.tres scratch/excluded.tres)
+contents() {   # executable, paths: its label and those resources, as Godot reads them
+	"$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$@" > contents
+	# The installer reads the label by itself.
+	python3 - "$1" contents <<'EOF'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, "tools")
+from frame_build import marker
+godot = [json.loads(s.removeprefix("metadata: ")) for s in open(sys.argv[2]) if s.startswith("metadata: ")]
+own = marker(Path(sys.argv[1]))
+assert godot == [own], f"Godot reads {godot}, frame_build.py {own}"
+EOF
+	grep -E '^(build|resource): ' contents
+}
 
 # What each case does to its copy of the repository.
 untracked() { resource "godot/new file.tres" new; }
@@ -70,9 +87,12 @@ build() {   # case, suffix, expected resources (path and resource_name); check: 
 	zip=godot/build/wormhole_vr_$1${check}_${expected}_steam_frame.zip
 	unzip -oq "$zip" "$file"
 	printf '%s\n' "build: $expected $source" "${@:3}" > expected
-	"$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$PWD/$file" "${paths[@]}" \
-		| grep -E '^(build|resource): ' > actual
+	contents "$PWD/$file" "${paths[@]}" > actual
 	diff -u expected actual
+	if [ "$1" = clean ]; then
+		unzip -oq "${zip/steam_frame/pc_linux}" wormhole_vr.x86_64
+		contents "$PWD/wormhole_vr.x86_64" "${paths[@]}" | diff -u expected -
+	fi
 	[ "$1" != excluded ] || grep -qx stale godot/build.json
 	# A program lying beside its ZIP would have nothing to tell whether it passed stereo.
 	if ls godot/build | grep -vE '^(wormhole_vr_.*\.zip|ignored\.tres)$'; then echo "expected nothing but ZIPs"; exit 1; fi
@@ -139,6 +159,8 @@ receipt=$DEVICE/.local/state/wormhole-vr/installed
 export LOG="$DEVICE/.local/share/godot/app_userdata/Wormhole VR/logs/godot.log"
 sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' tools/frame.sh
 grep -q 'VRCMD=$DEVICE/vrcmd' tools/frame.sh
+sed -i 's|/etc/os-release|"$DEVICE/os-release"|' tools/frame.sh     # there is none yet: this is a PC
+grep -q '"$DEVICE/os-release"' tools/frame.sh
 mkdir -p "${LOG%/*}" "$DEVICE/.local/share/Steam/userdata/1/config"
 printf '\002appid\000\001\000\000\000"%s"' "$EXE" > "$DEVICE/.local/share/Steam/userdata/1/config/shortcuts.vdf"
 cat > bin/getent <<'EOF'
@@ -433,14 +455,107 @@ cp "$offline" altered.zip
 printf altered >> altered.zip
 reject "no full stereo result" tools/frame.sh run altered.zip
 reject "changed executable" env BREAK_TRANSFER=1 tools/frame.sh put "$offline"
+# Executables that are not what was exported, each with a record of its own as if it had passed:
+# only what is inside them can stop them.
+mkdir spoiled
+python3 - "$offline" .wt/verified spoiled <<'EOF'
+import hashlib, json, re, struct, sys, zipfile
+from pathlib import Path
+source, records, dest = map(Path, sys.argv[1:])
+sha256 = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+proof = json.loads((records / (sha256(source) + ".json")).read_text())
+with zipfile.ZipFile(source) as z:
+    name, = z.namelist()
+    good = z.read(name)
+
+def only(what):
+    assert good.count(what) == 1, (what, good.count(what))
+    return good.index(what)
+
+def put(at, data, build=good):
+    return build[:at] + data + build[at + len(data):]
+
+def entry(file):   # in the pack's directory: length, name to whole fours, offset, size, MD5, flags
+    padded = file + bytes(-len(file) % 4)
+    return only(struct.pack("<I", len(padded)) + padded) + 4
+
+length, = struct.unpack("<Q", good[-12:-4])
+start = len(good) - 12 - length
+label = json.dumps({k: proof[k] for k in ("commit", "variant", "inputs", "attempt")}).encode() + b"\n"
+at = only(label)
+other = label.replace(proof["inputs"].encode(), b"0" * 64)
+md5 = entry(b"build.json") + 12 + 16
+cases = {
+    "end_cut": good[:-1000],
+    "half": good[:len(good) // 2],
+    "end_kept": good[:start + 200] + good[-12:],
+    "no_pack": good[:start],
+    "empty": b"",
+    "version": put(start + 4, struct.pack("<I", 9)),
+    "length": put(len(good) - 12, struct.pack("<Q", 1 << 63)),
+    "directory": put(start + 32, struct.pack("<Q", 1 << 62)),
+    "size": put(entry(b"build.json") + 12 + 8, struct.pack("<Q", (1 << 64) - 1)),
+    "no_label": put(entry(b"build.json"), b"built.json"),
+    "two_labels": put(entry(b"scene.json"), b"build.json"),
+    "byte": put(at + label.index(proof["inputs"].encode()), b"x"),
+    "forged": put(md5, hashlib.md5(other).digest(), put(at, other)),
+}
+for case, build in cases.items():
+    archive = dest / f"{case}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as z:
+        z.writestr(name, build)
+    record = dict(proof, name=archive.name, archive=sha256(archive), executable=hashlib.sha256(build).hexdigest())
+    (records / (record["archive"] + ".json")).write_text(json.dumps(record))
+EOF
+while read -r case message; do
+	reject "$message" tools/frame.sh put "spoiled/$case.zip" < /dev/null
+	[ ! -s calls ]
+	rm "spoiled/$case.zip"
+done <<'EOF'
+end_cut no pack embedded in the executable
+half no pack embedded in the executable
+end_kept no pack embedded in the executable
+no_pack no pack embedded in the executable
+empty no pack embedded in the executable
+version unknown pack format 9
+length no pack embedded in the executable
+directory cannot verify the build
+size damaged build.json in the executable
+no_label expected one build.json in the executable, found 0
+two_labels expected one build.json in the executable, found 2
+byte damaged build.json in the executable
+forged embedded inputs or preset do not match
+EOF
+rmdir spoiled
 [ ! -e "$EXE" ]
 export EXPECTED=$rev+
+# With no more than SteamOS itself has: from a PC without Nix, then on the headset itself.
+mkdir stock
+for name in bash env python3 git ssh scp gh getent avahi-resolve steam pkill pgrep flock sed grep cut cat tail \
+		seq sleep stat sha256sum mktemp mkdir rm cp mv chmod install sync timeout dirname readlink; do
+	ln -s "$(command -v $name)" "stock/$name"
+done
+stock() { env -u WORMHOLE_SHELL -u GODOT PATH="$PWD/stock" "$@"; }
+if stock bash -c 'command -v nix || command -v godot || command -v podman || command -v docker'; then exit 1; fi
+stock tools/frame.sh put "$offline"
+grep -q ' local$' "$receipt"
+mkdir device/before
+mv "$receipt" "$EXE" device/before/
+echo ID=steamos > device/os-release
+: > calls
+HOME=$DEVICE stock tools/frame.sh run "$offline"
+HOME=$DEVICE stock tools/frame.sh run     # what is there, by its record
+HOME=$DEVICE stock tools/frame.sh stop
+if grep -qx scp calls; then echo "the headset connected to itself"; exit 1; fi
+HOME=$DEVICE stock tools/frame.sh log 1 | grep -Fx "build: $EXPECTED"
+cmp "$EXE" device/before/wormhole_vr.arm64
+rm device/os-release
 : > calls
 env -u WH_FRAME tools/frame.sh run "$offline"  # Avahi for the transfer and the remote command
 tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
-"$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
+contents "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
 # Stopped from the menu, it is over and the app is free. As the result of --bench it is no success.
@@ -486,7 +601,7 @@ reject "not a pc_linux build" put_pc "$offline"
 reject "not a one-eye" put_pc --check "$stream"
 [ ! -e "$pc" ]
 : > calls
-put_pc "$stream"
+stock env HOME="$PWD/pc" WH_FRAME=missing.local tools/frame.sh put --pc-linux "$stream"
 [ ! -s calls ]
 [ -x "$pc" ]
 unzip -p "$stream" wormhole_vr.x86_64 | cmp - "$pc"
@@ -605,7 +720,7 @@ reject "ZIP digest" env FAULT=digest tools/frame.sh put "$rev"
 for fault in source variant; do
 	reject "embedded source or preset" env FAULT="$fault" tools/frame.sh put "$rev"
 done
-FAULT=pages tools/frame.sh run "$rev"
+FAULT=pages stock tools/frame.sh run "$rev"
 grep -q ' steam_frame .* ci-45-2-10$' "$receipt"
 tools/frame.sh run --check fix/clean
 grep -q ' steam_frame_check .* ci-44-1-21$' "$receipt"
