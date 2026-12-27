@@ -168,14 +168,15 @@ static func save(img: Image, path: String) -> void:
 
 ## A stand-in for SteamVR with this rate for the app (0: none), in the folder it returns: its settings
 ## file and a vrcmd. "value" is the rate it has in memory, "log" what it was asked for, "lib" and "preload"
-## the library path and preload vrcmd was given. With a file "broken" there vrcmd fails.
+## the library path and preload vrcmd was given. With a file "broken" there vrcmd fails, with "slow" it
+## takes the seconds in it first.
 static func fake_steamvr(app: String, hz: float) -> String:
 	var dir := ProjectSettings.globalize_path("user://fake_steamvr")
 	DirAccess.make_dir_recursive_absolute(dir + FrameRate.VRSETTINGS.get_base_dir())
 	steamvr_file(app, hz)
 	store(dir + "/value", "%.0f" % hz)
 	store(dir + "/log", "")
-	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/broken\" ] || exit 1\n"
+	store(dir + "/vrcmd", "#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/slow\" ] || sleep \"$(cat \"$d/slow\")\"\n[ ! -e \"$d/broken\" ] || exit 1\n"
 			+ "echo \"$LD_LIBRARY_PATH\" > \"$d/lib\"\necho \"$LD_PRELOAD\" > \"$d/preload\"\n"
 			+ "case $1 in --settings-float) [ \"$(cat \"$d/value\")\" = 0 ] || echo \"$2=$(cat \"$d/value\").000000\"; exit ;;\n"
 			+ "--set-settings-float) ;; *) exit 2 ;; esac\necho \"$2 $3\" >> \"$d/log\"\necho \"$3\" > \"$d/value\"\n")

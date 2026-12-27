@@ -106,6 +106,21 @@ func _run() -> void:
 	DirAccess.remove_absolute(fake + "/broken")
 	await _next_start("SteamVR refused at the start before", 108.0)
 
+	# SteamVR takes its time, or longer than the app waits for it: then the start after makes it good.
+	for seconds: float in [1.0, 10.0]:
+		_steamvr(120.0)
+		await _cut([Bench.RATE])
+		U.store(fake + "/slow", str(seconds))
+		if seconds > 3.0:
+			r = _start()
+			await _settle(r)
+			U.check("SteamVR answers after %.0f s: not put back yet, not forgotten either" % seconds, not r.writing
+					and _value() == 72.0 and _kept()[0] == 120.0, "%.0f %s" % [_value(), _kept()])
+			_kill(r)
+			DirAccess.remove_absolute(fake + "/slow")
+		await _next_start("SteamVR answers after %.0f s" % seconds, 120.0)
+	DirAccess.remove_absolute(fake + "/slow")
+
 	# Two of the same app's library entries have settings of their own.
 	_steamvr(144.0)
 	await _cut([Bench.RATE])
