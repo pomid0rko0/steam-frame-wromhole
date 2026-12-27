@@ -452,17 +452,14 @@ const WAY_Y := 17.0             # beyond it b is r_min to the last digit
 
 
 ## How far the geodesic from l with impact b, setting off along l at the rate vl, has turned round the
-## throat's centre where it comes to tl for the last time; INF: it never does.
-func turn_at(l: float, vl: float, b: float, tl: float) -> float:
+## throat's centre where it comes to tl for the last time, and how far it is there; INF: it never does.
+func turn_at(l: float, vl: float, b: float, tl: float) -> PackedFloat64Array:
 	var back := l * vl < 0.0 and b > r(0.0)
-	if l * tl <= 0.0:
-		if vl * tl <= 0.0 or b >= r(0.0):
-			return INF
-	elif b > r(tl) if back else (tl - l) * vl <= 0.0:
-		return INF
 	var got := PackedFloat64Array([0.0, 0.0])
+	if (l * tl <= 0.0 or b > r(tl)) if back else ((tl - l) * vl <= 0.0 or (l * tl <= 0.0 and b >= r(0.0))):
+		return PackedFloat64Array([INF, INF])
 	_between(b, l, tl, back, got)
-	return got[0]
+	return got
 
 
 ## Adds to got the turn and the length of a geodesic with impact b between l and tl: straight from the one

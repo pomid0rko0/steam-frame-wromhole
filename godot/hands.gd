@@ -513,9 +513,9 @@ func _aim(h: Hand) -> void:
 ## the angle between its direction and the toy's surface, how far the toy is, WormholeSpace.sight's; empty if
 ## it is seen straight]. Two at most: the first one, seen straight or by the shortest way, unless it is out
 ## of range or too far off to look for; and of the farther ones, that turn round the centre by more than PI,
-## the one the geodesic along the hand's direction leads to. Those are by the throat's rim, thin as a hair.
-## So where the first one will do, the geodesic must hit the toy: a hand that points near the rim means
-## what it sees beside it.
+## the one the geodesic along the hand's direction leads to. Those are by the throat's rim, thin as a hair,
+## and a hand that points near the rim means what it sees beside it. So the geodesic must pass the toy as
+## near as a hand may miss it by, and hit one that is seen straight too.
 func _seen_from(h: Hand, way: Array, c: Array) -> Array:
 	var b: BallWorld.Body = c[0]
 	var V: Vector4 = c[1] - way[1]
@@ -551,15 +551,17 @@ func _seen_from(h: Hand, way: Array, c: Array) -> Array:
 		return out
 	var first := h.ball.n.angle_to(b.n)
 	var least := TAU - first if other else TAU + first       # what a farther one turns by
-	var turn := space.turn_at(l, D.x, space.r(l) * u.length(), b.l)
+	var at := space.turn_at(l, D.x, space.r(l) * u.length(), b.l)
 	var e := u.normalized()
-	var hits := turn > 0.5 * (first + least) and turn < INF \
-			and space.r(b.l) * b.n.distance_to(cos(turn) * h.ball.n + sin(turn) * e) < size
-	if hits or not (straight or out[0][0] < tan(AIM_ANGLE)):
-		var seen := space.sight(l, h.ball.n, b.l, b.n, maxf(turn if turn < INF else 0.0, least), e, h.aim_y[2 * c[4] + 1], AIM_TOL)
-		h.aim_y[2 * c[4] + 1] = seen[4]
-		if seen[1] <= _range():
-			out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
+	var miss := 0.0 if straight else tan(AIM_ANGLE) * at[1]
+	var meets := at[0] > 0.5 * (first + least) and at[0] < INF \
+			and space.r(b.l) * b.n.distance_to(cos(at[0]) * h.ball.n + sin(at[0]) * e) < size + miss
+	if not meets:
+		return out
+	var seen := space.sight(l, h.ball.n, b.l, b.n, maxf(at[0], least), e, h.aim_y[2 * c[4] + 1], AIM_TOL)
+	h.aim_y[2 * c[4] + 1] = seen[4]
+	if seen[1] <= _range():
+		out.append([tangent.call(D.dot(seen[0]), seen[1]), seen[1], seen])
 	return out
 
 
