@@ -23,7 +23,7 @@ const TS_TABLE := "foveation table"
 const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
 # within the last: after each of the bodies' passes but the last
-const TS_ZONE := ["foveation zone tiles", "foveation zone along", "foveation zone small", "foveation zone limit"]
+const TS_ZONE := ["foveation zone tiles", "foveation zone probe", "foveation zone fill", "foveation zone along", "foveation zone small", "foveation zone limit"]
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
 const ORDER_BYTES := (Renderer.BODY_SLOTS * 7 + 1) * 16   # the bodies in the order of the throat (its ZoneOrder)
@@ -206,7 +206,7 @@ func _make(n: Vector2i) -> void:
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_floors = _rd.storage_buffer_create(PROBES * 32 * mini(tiles, PROBED))
 	_cut = _rd.storage_buffer_create(32 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(64 + 2 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(96 + 8 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -243,7 +243,7 @@ func _build() -> void:
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n#define ZONE_FAST\n", "zone_fill": "#define ZONE_FILL\n#define ZONE_FAST\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_bodies_small": "#define ZONE_BODIES\n#define ZONE_FAST\n",
 			"zone_bodies_limit": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_LIMIT\n",
 			"zone_bodies_along": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_CYLINDER\n"}
@@ -436,7 +436,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	var none := PackedInt32Array([256, 0, 1, 0]).to_byte_array()      # the shader's LIST_ROW a row, no rows
 	_rd.buffer_update(_cut, 0, none.size(), none)
-	_rd.buffer_update(_zone_tiles, 0, 64, none + none + none + none)
+	_rd.buffer_update(_zone_tiles, 0, 96, none + none + none + none + PackedInt32Array([0, 1, 1, 0]).to_byte_array() + none)
 	_rd.buffer_clear(_order, ORDER_BYTES - 16, 16)
 	var groups := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 16, groups.size(), groups)
@@ -480,12 +480,16 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
 		_rd.compute_list_end()
 		_rd.capture_timestamp(TS_ZONE[0])
-		_dispatch("zone_bodies_along", _zone_tiles, 0)
+		_dispatch("zone_probe", _zone_tiles, 64)
 		_rd.capture_timestamp(TS_ZONE[1])
-		_dispatch("zone_bodies_small", _zone_tiles, 16)
+		_dispatch("zone_fill", _zone_tiles, 80)
 		_rd.capture_timestamp(TS_ZONE[2])
-		_dispatch("zone_bodies_limit", _zone_tiles, 32)
+		_dispatch("zone_bodies_along", _zone_tiles, 0)
 		_rd.capture_timestamp(TS_ZONE[3])
+		_dispatch("zone_bodies_small", _zone_tiles, 16)
+		_rd.capture_timestamp(TS_ZONE[4])
+		_dispatch("zone_bodies_limit", _zone_tiles, 32)
+		_rd.capture_timestamp(TS_ZONE[5])
 		_dispatch("zone_bodies", _zone_tiles, 48)
 	_rd.capture_timestamp(TS_END)
 
