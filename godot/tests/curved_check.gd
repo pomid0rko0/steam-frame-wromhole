@@ -11,8 +11,10 @@ extends SceneTree
 ## seen through the lens, and a ball crosses the edge of the zone's disc in the picture from the start
 ## (EDGE_BALL): drawn by its mesh outside the disc and by the filtered texture inside it, it must not
 ## part there. tools/compare/curved.py then works out the same texels (the json's fovea).
+## Then the same place with everything the player can have shown on top: the floor coloured by gravity,
+## the field lines with their arrows, the scene's objects and a hand's beam, for tools/compare/view.py.
 ##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov]
-## Writes out_prefix_app_left.png, _right.png and out_prefix.json.
+## Writes out_prefix_app_left.png, _right.png and out_prefix.json, then the same for out_prefix-view.
 
 const U := preload("res://tests/util.gd")
 # [the feet's place on universe A's floor (chart x, y), the direction they face (chart x, y),
@@ -76,6 +78,19 @@ const AXIS_CUBE := [0.7, 0.12, 0.4]
 # toward it, how far from the axis (negative: the axis through the cube)].
 const NEAR_AXIS_CUBES := [[0, 1.7, 0.2, 0, 0.003], [1, 2.4, 0.15, 1, -0.003], [0, 2.6, 0.2, 1, 0.0]]
 
+# and in the other picture balls out in the flat universes on either side of the field lines' surface
+# (x = 0), so that from most places some line is behind one: [universe, from the throat's centre
+# (R^4's x, y, z), radius]
+const LINE_BALLS := [[1.0, Vector3(0.6, 4.7, -0.7), 0.4], [1.0, Vector3(-0.6, -4.7, -0.7), 0.4],
+		[-1.0, Vector3(0.6, -4.7, -0.7), 0.4], [-1.0, Vector3(-0.6, 4.7, -0.7), 0.4]]
+# the hand's beam in the other picture: from where (the head's coordinates), which way, in steps
+const BEAM_FROM := Vector3(0.25, -0.3, -0.5)
+const BEAM_ALONG := Vector3(-0.12, 0.12, -1.0)
+const BEAM_STEP := 0.25         # m
+const BEAM_STEPS := 24
+const SETTLE := 6               # frames drawn with that picture's state before it is saved
+const LATE := 300               # the frame by which its field lines must be there (built off the main thread)
+
 var main: Main
 var hmd
 var frames := 0
@@ -137,11 +152,22 @@ func _process(_delta: float) -> bool:
 	if frames == 14:
 		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
 				"level %d" % main.foveation.level)
-	if frames == 14:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
 		print("saved place ", crowd if crowd else place)
+		_view()
+	if frames > 14 and shown < 0 and main.renderer.arrows_shown:
+		shown = frames
+	if shown >= 0 and frames == shown + SETTLE:
+		var prefix: String = OS.get_cmdline_user_args()[0] + "-view"
+		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and main.foveation.enabled == _fov())
+		U.save_eyes(main, prefix, "app")
+		_dump(prefix + ".json", true)
+		U.finish(self, hmd)
+		return true
+	if frames == LATE:
+		U.check("the field lines are drawn", false)
 		U.finish(self, hmd)
 		return true
 	return false
@@ -151,6 +177,33 @@ func _process(_delta: float) -> bool:
 ## has, or a throat left at another length would move the head's expected place along with the head.
 func _asked_length() -> float:
 	return place[5] if place.size() > 5 else main.LENGTH
+
+
+## The other picture from the same place: the floor coloured by gravity, the field lines, the scene's
+## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it.
+func _view() -> void:
+	var sp: WormholeSpace = main.space
+	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
+	_world_bodies(_objects)
+	for b: Array in LINE_BALLS:
+		var P: Vector3 = b[1]
+		_objects[0].append(sp.embed(b[0] * (P.length() - sp.Rout + sp.L), P.normalized()))
+		_objects[1].append(Vector4(4.0, 0.0, 0.0, b[2]))
+	main.renderer.set_objects(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4])
+	main.renderer.show_scene(true)
+	main.set_gravity_view(2)
+	var head: Transform3D = hmd.head
+	var g := _walk(sp, main._head_pose, head.basis * BEAM_FROM)
+	var d: Vector3 = head.basis * BEAM_ALONG.normalized()
+	var T := WormholeSpace.combine(g[2], d)
+	var pts := PackedVector4Array()
+	var radii := PackedFloat32Array()
+	for i in BEAM_STEPS + 1:
+		var q := sp.geodesic(g[0], g[1], T, BEAM_STEP * i, []) if i > 0 else g
+		pts.append(sp.embed(q[0], q[1]))
+		radii.append(Hands.BEAM_RADIUS + Hands.BEAM_GROW * BEAM_STEP * i)
+	_beam = [pts, radii]
+	main.renderer.set_beam(1, pts, radii, Color(1.0, 0.0, 1.0))
 
 
 ## The bodies at their places round the head: walk from the head along the play-space offset,
@@ -205,7 +258,20 @@ func _bodies() -> void:
 	ccol.append(Vector4(0.0, 4.0, 0.0, AXIS_CUBE[1]))
 	for c: Array in NEAR_AXIS_CUBES:
 		_near_axis_cube(sp, hp, head, c, cpos, axes, ccol)
-	# the space's bodies stand where they would on the video's throat stretched to this one
+	_objects = [pos, col, cpos, axes, ccol]
+	_world_bodies(_objects)
+	_submit(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4])
+
+
+## The bodies at points of the space, after those in out (set_objects' arguments): they stand where
+## they would on the video's throat stretched to this one.
+func _world_bodies(out: Array) -> void:
+	var sp: WormholeSpace = main.space
+	var pos: PackedVector4Array = out[0]
+	var col: PackedVector4Array = out[1]
+	var cpos: PackedVector4Array = out[2]
+	var axes: PackedVector4Array = out[3]
+	var ccol: PackedVector4Array = out[4]
 	var lc0 := 0.5 * main.LENGTH
 	for b: Array in WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
 		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
@@ -221,7 +287,7 @@ func _bodies() -> void:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
 		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
-	_submit(pos, col, cpos, axes, ccol)
+	out.assign([pos, col, cpos, axes, ccol])
 
 
 func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array, axes: PackedVector4Array,
@@ -232,7 +298,9 @@ func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVecto
 	_objects = [pos, col, cpos, axes, ccol]
 
 
-var _objects := []
+var _objects := []              # set_objects' arguments
+var _beam := []                 # the beam's points and radii
+var shown := -1                 # the frame the field lines were first drawn in
 
 
 static func _fov() -> bool:
@@ -285,7 +353,7 @@ static func _walk(sp: WormholeSpace, hp: Array, d: Vector3) -> Array:
 	return sp.geodesic(hp[0], hp[1], T / T.length(), T.length(), f)
 
 
-func _dump(path: String) -> void:
+func _dump(path: String, view := false) -> void:
 	var hp: Array = main._head_pose
 	var f: Array = hp[2]
 	var eyes := []
@@ -304,6 +372,12 @@ func _dump(path: String) -> void:
 	for i in _objects[2].size():
 		d.cubes.append({"c": _v4(_objects[2][i]), "e1": _v4(_objects[3][2 * i]), "e2": _v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
+	if view:
+		var ren: Renderer = main.renderer
+		var chunks := Renderer.line_chunks(sp)
+		d.view = {"beta": sp.grav_beta, "statics": Array(ren.lens_static).map(_v4), "statics_a": int(ren.lens_static_n.x),
+				"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
+					"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r}, "beam": {"points": Array(_beam[0]).map(_v4), "radii": Array(_beam[1])}}
 	var fa := FileAccess.open(path, FileAccess.WRITE)
 	fa.store_string(JSON.stringify(d, "\t"))
 

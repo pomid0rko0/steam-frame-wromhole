@@ -74,7 +74,7 @@ FAULTS = [
     ('no ball in one eye', one(black, 'sph_app_right'), BALLS),
     ('nothing to compare', lambda folder: None, BALLS[:1]),
 ] + [(f'the {eye} eye {by:+d} px {"right" if axis else "down"}', one(shifted(by, axis), f'pln0_app_{eye}'), FLOOR)
-     for eye in EYES for axis in (0, 1) for by in (2, -2)]
+     for eye in EYES for axis in (0, 1) for by in (1, -1)]
 failed = 0
 for name, spoil, (script, *args) in [('sound pictures', lambda folder: None, c) for c in (SCENE, FLOOR, FOVEA, BALLS)] + FAULTS:
     with tempfile.TemporaryDirectory() as tmp:
