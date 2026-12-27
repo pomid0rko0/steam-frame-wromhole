@@ -14,7 +14,7 @@
 # No package has the drm-shim (built once).
 # On the Steam Frame all of it goes into tools/box.sh's container, where the tools run
 # (tools/env.sh). On NixOS flake.nix gives the same from nixpkgs, Godot of V below and Turnip of
-# MESA_V: nothing here runs there.
+# MESA_COMMIT: nothing here runs there.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 [ ! -f /etc/NIXOS ] || { echo "tools/setup.sh: on NixOS the tools take all of this from flake.nix (its shell: nix develop)"; exit 2; }
@@ -94,19 +94,29 @@ get_pip() {
 	pip_system numpy scipy pillow moderngl
 }
 
-# what Mesa's build needs (Turnip, X11 for Godot's window, the drm-shim)
-MESA_V=25.2.8   # flake.nix has its source's hash: a new one with it
-MESA_DEBS="build-essential xz-utils python3-pip ninja-build python3-mako python3-yaml python3-pycparser flex bison pkg-config glslang-tools
+# The headset's driver, as it calls itself. tools/frame.sh put and run compare it with the headset's
+# and say when SteamOS has brought another. Then both of these are due.
+FRAME_DRIVER="Mesa 27.0.0-devel (git-4e819fcaa2)"
+# It is Valve's own build, of a commit they don't publish. MESA_COMMIT is where theirs left Mesa's
+# repository: it has the Vulkan version and the texts of the headset's library, and none that came
+# later. That library itself, run on a PC, makes the same instructions of every program in the report
+# as this commit does. How to find the next one and check it: issue #290.
+MESA_COMMIT=f11a048b36244143d39ac380e2c02799b34e3cfa
+# what its build needs (Turnip, X11 for Godot's window, the drm-shim)
+MESA_DEBS="build-essential clang git python3-pip ninja-build python3-mako python3-yaml python3-pycparser flex bison pkg-config glslang-tools
 	libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev libelf-dev libx11-dev libxext-dev libxfixes-dev
 	libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev
 	libxcb-sync-dev libxcb-shm0-dev libxcb-xfixes0-dev libxshmfence-dev libxxf86vm-dev libxrandr-dev"
 MESA_OUT=$DIR/mesa-fd
 SHIM=$MESA_OUT/lib/$(uname -m)-linux-gnu/libfreedreno_noop_drm_shim.so
 
+have_adreno() {   # of this commit: an earlier one's would go on making the reports unnoticed
+	[ -f "$SHIM" ] && grep -aq "(git-${MESA_COMMIT:0:10})" "${SHIM%/*}/libvulkan_freedreno.so"
+}
 check_apt() {   # sets $missing to the apt packages still needed
 	missing=""
 	local p
-	if [ ! -f "$SHIM" ]; then
+	if ! have_adreno; then
 		for p in $MESA_DEBS; do
 			dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing="$missing $p"
 		done
@@ -135,26 +145,27 @@ get_apt() {
 
 # Turnip (Mesa's Vulkan driver for Adreno) and the noop drm-shim, built into DIR/mesa-fd: next to
 # Godot, where tools/env.sh looks for it.
-# The source comes from mesa3d.org, or from Ubuntu's archive where mesa3d.org is unreachable.
+# The source comes from Mesa's repository, or a mirror on GitHub where that is unreachable: git
+# itself checks that the files are the commit's.
+# clang: C leaves open which argument of a call is worked out first. In Mesa these calls add a
+# shader's instructions, and gcc on x86_64 goes the other way round than on arm64, as the headset's
+# driver was built: a third of the programs came out different. clang goes the headset's way on both.
 get_adreno() {
-	[ ! -f "$SHIM" ] || return 0
-	# Mesa wants meson 1.4 or newer, which the system may lack
-	python3 -c "import mesonbuild.coredata as c, sys; sys.exit(tuple(map(int, c.version.split('.')[:2])) < (1, 4))" 2>/dev/null \
-		|| pip_system "meson>=1.4,<1.9"
-	local src=$DIR/mesa-src tar=$DIR/mesa.tar.xz u
-	rm -rf "$src" "$DIR/mesa-build"
-	for u in https://archive.mesa3d.org/mesa-$MESA_V.tar.xz \
-			http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa_$MESA_V.orig.tar.xz; do
-		echo "downloading $u"
-		curl -fsSL --retry 2 --connect-timeout 20 -o "$tar" "$u" && break
-		rm -f "$tar"
+	! have_adreno || return 0
+	# Mesa wants meson 1.7 or newer, which the system may lack
+	python3 -c "import mesonbuild.coredata as c, sys; sys.exit(tuple(map(int, c.version.split('.')[:2])) < (1, 7))" 2>/dev/null \
+		|| pip_system "meson>=1.7,<1.9"
+	local src=$DIR/mesa-src u got=""
+	rm -rf "$src" "$DIR/mesa-build" "$MESA_OUT"
+	git init -q "$src"
+	for u in https://gitlab.freedesktop.org/mesa/mesa.git https://github.com/chaotic-cx/mesa-mirror.git; do
+		echo "downloading $MESA_COMMIT from $u"
+		timeout 600 git -C "$src" fetch -q --depth 1 "$u" "$MESA_COMMIT" && got=1 && break
 	done
-	[ -f "$tar" ] || { echo "no Mesa $MESA_V source"; return 1; }
-	mkdir -p "$src"
-	tar -xJf "$tar" -C "$src" --strip-components=1
-	rm "$tar"
-	echo "building Turnip (Mesa $MESA_V)"
-	(cd "$src" && meson setup "$DIR/mesa-build" --prefix="$MESA_OUT" -Dbuildtype=release \
+	[ -n "$got" ] || { echo "no source of Mesa $MESA_COMMIT"; return 1; }
+	git -C "$src" checkout -q FETCH_HEAD
+	echo "building Turnip (Mesa $MESA_COMMIT)"
+	(cd "$src" && export CC=clang CXX=clang++ && meson setup "$DIR/mesa-build" --prefix="$MESA_OUT" -Dbuildtype=release \
 		-Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm -Dtools=drm-shim \
 		-Dplatforms=x11 -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled \
 		-Dgles2=disabled -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dvideo-codecs= \

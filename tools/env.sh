@@ -49,14 +49,22 @@ test_tmp() {
 	export TMPDIR=$TEST_TMP
 	on_exit 'rm -rf "$TEST_TMP"'
 }
+# What a Turnip library calls itself, version and commit. tools/frame.sh reads the headset's alike.
+turnip_name() { grep -aom1 'Mesa [0-9][^(]*(git-[0-9a-f]*)' "$1" || echo unknown; }
 # Godot on Turnip (Mesa's driver for the Frame's Adreno 750) over Mesa's "noop" drm-shim (no GPU,
 # nothing is drawn): turnip DIR writes the driver's manifest into DIR, pointing at the library where
 # it is now (the installed one has the build's path), and sets TURNIP, the environment to run
-# under (env "${TURNIP[@]}" ...); exit status 2 without setup.sh's or the flake's Turnip.
+# under (env "${TURNIP[@]}" ...), and TURNIP_NAME, what that driver calls itself; exit status 2
+# without setup.sh's or the flake's Turnip, also if it is of another commit than MESA_COMMIT.
 turnip() {
 	local lib=$MESA/lib/$(uname -m)-linux-gnu   # Debian's place for libraries; the flake's: lib/
 	[ -d "$lib" ] || lib=$MESA/lib
-	[ -f "$lib/libfreedreno_noop_drm_shim.so" ] || { echo "no Turnip build in $MESA: run tools/setup.sh"; return 2; }
+	[ -f "$lib/libfreedreno_noop_drm_shim.so" ] || { echo "no Turnip build in $MESA: run tools/setup.sh" >&2; return 2; }
+	local commit
+	commit=$(sed -n 's/^MESA_COMMIT=//p' "$ROOT/tools/setup.sh")
+	TURNIP_NAME=$(turnip_name "$lib/libvulkan_freedreno.so")
+	[[ $TURNIP_NAME == *"(git-${commit:0:10})" ]] \
+		|| { echo "the Turnip in $MESA is $TURNIP_NAME, tools/setup.sh has $commit: run it (on NixOS enter the shell anew)" >&2; return 2; }
 	sed "s#\"library_path\": *\"[^\"]*\"#\"library_path\": \"$lib/libvulkan_freedreno.so\"#" \
 		"$MESA"/share/vulkan/icd.d/freedreno_icd.*.json > "$1/icd.json"
 	TURNIP=(LD_PRELOAD="$lib/libfreedreno_noop_drm_shim.so" FD_GPU_ID=750 MESA_VK_WSI_DEBUG=sw VK_ICD_FILENAMES="$1/icd.json")

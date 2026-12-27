@@ -114,8 +114,12 @@ export PATH="$PWD/bin:$PATH" WH_FRAME=frame.invalid DEVICE=$PWD/device CALLS=$PW
 export EXE=$DEVICE/wormhole-vr/wormhole_vr.arm64
 receipt=$DEVICE/.local/state/wormhole-vr/installed
 export LOG="$DEVICE/.local/share/godot/app_userdata/Wormhole VR/logs/godot.log"
-sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' tools/frame.sh
+sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|; s|DRIVER=/usr/lib/libvulkan_freedreno.so|DRIVER=$DEVICE/driver.so|' tools/frame.sh
 grep -q 'VRCMD=$DEVICE/vrcmd' tools/frame.sh
+grep -q 'DRIVER=$DEVICE/driver.so' tools/frame.sh
+known=$(sed -n 's/^FRAME_DRIVER="\(.*\)"$/\1/p' tools/setup.sh)
+[ -n "$known" ]
+printf '\0libdrm\0%s\0ELF\0' "$known" > device/driver.so
 mkdir -p "${LOG%/*}" "$DEVICE/.local/share/Steam/userdata/1/config"
 printf '\002appid\000\001\000\000\000"%s"' "$EXE" > "$DEVICE/.local/share/Steam/userdata/1/config/shortcuts.vdf"
 cat > bin/getent <<'EOF'
@@ -368,6 +372,17 @@ tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
+# SteamOS brings another driver: each launch and installation says so, and only then
+said() { "$@" 2>&1 | tail -1 | grep -o 'another driver now, [^:]*' || true; }
+[ -z "$(said tools/frame.sh run)" ]
+printf '\0Mesa 28.1.0 (git-0123456789)\0' > device/driver.so
+[ "$(said tools/frame.sh run)" = "another driver now, Mesa 28.1.0 (git-0123456789)" ]
+[ "$(said tools/frame.sh put "$offline")" = "another driver now, Mesa 28.1.0 (git-0123456789)" ]
+rm device/driver.so
+[ "$(said tools/frame.sh run)" = "another driver now, unknown" ]
+printf '\0%s\0' "$known" > device/driver.so
+[ -z "$(said tools/frame.sh put "$offline")" ]
+echo "PASS a driver the tools do not know"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
 printf altered >> "$EXE"

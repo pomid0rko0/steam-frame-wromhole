@@ -41,6 +41,7 @@ if [ "${1:-}" = --here ]; then
 	RECEIPT=$HOME/.local/state/wormhole-vr/installed
 	LOGS=$HOME/$DATA/logs
 	VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd
+	DRIVER=/usr/lib/libvulkan_freedreno.so
 	vrcmd() { env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "$@"; }
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
@@ -174,6 +175,7 @@ EOF
 		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
 		cat) cat "$LOGS/godot.log" ;;
+		driver) grep -aom1 'Mesa [0-9][^(]*(git-[0-9a-f]*)' "$DRIVER" || echo unknown ;;   # as env.sh's turnip_name
 	esac
 	exit 0
 fi
@@ -230,9 +232,18 @@ put() (
 	frame put "$upload" "${fields[@]}" "${launch[@]}"
 )
 
+# The compiler's report (tools/adreno_stats.sh) is made with the driver the headset has, and SteamOS
+# updates it without a word: the last line of put and run says when it has.
+known_driver() {
+	local known now
+	known=$(sed -n 's/^FRAME_DRIVER="\(.*\)"$/\1/p' "$ROOT/tools/setup.sh")
+	now=$(frame driver)
+	[ "$now" = "$known" ] || echo "the headset has another driver now, $now: tools/adreno_stats.sh tells of $known until FRAME_DRIVER and MESA_COMMIT in tools/setup.sh are brought up to it" >&2
+}
+
 launch=()
 case ${1:-} in
-	put) shift; put "$@" ;;
+	put) shift; put "$@"; known_driver ;;
 	run)
 		shift
 		bench=()
@@ -257,6 +268,7 @@ case ${1:-} in
 			frame cat > "$log"
 			echo "the whole log: $log"
 		fi
+		known_driver
 		;;
 	stop) frame stop ;;
 	log) frame log "${2:-60}" ;;

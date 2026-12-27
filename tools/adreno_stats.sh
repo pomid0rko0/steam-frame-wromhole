@@ -71,4 +71,5 @@ if [ "$code" != 0 ]; then
 	exit "$code"
 fi >&2
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; } >&2
+echo "compiler: $TURNIP_NAME, for the headset's $(sed -n 's/^FRAME_DRIVER="\(.*\)"$/\1/p' "$ROOT/tools/setup.sh")"
 python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"

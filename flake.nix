@@ -1,7 +1,7 @@
 # The tools' environment on NixOS: what tools/setup.sh installs elsewhere, from nixpkgs (Godot, its
 # export templates, ref/'s Python, software Vulkan and EGL, xvfb, Monado) and built here (Mesa's
 # Turnip with its noop drm-shim, for tools/adreno_stats.sh), plus git and gh. The versions are
-# setup.sh's (V, MESA_V): one place for every machine; a Godot version nixpkgs lacks fails here.
+# setup.sh's (V, MESA_COMMIT): one place for every machine; a Godot version nixpkgs lacks fails here.
 # The tools enter this shell by themselves (tools/repo.sh); by hand: direnv (.envrc) or nix develop.
 # This PC runs SteamVR, its OpenXR runtime, and has GPUs: in this shell Godot finds Monado as its
 # runtime (not running unless tools/test_openxr.sh starts it), Vulkan uses lavapipe with implicit layers
@@ -22,14 +22,14 @@
           lib.concatMap (
             l:
             let
-              m = builtins.match "${name}=([0-9.]+)( .*)?" l;
+              m = builtins.match "${name}=([0-9a-f.]+)( .*)?" l;
             in
             if m == null then [ ] else [ (lib.head m) ]
           ) (lib.splitString "\n" setup)
           ++ [ (throw "no ${name}= in tools/setup.sh") ]
         );
       V = var "V";
-      MESA_V = var "MESA_V";
+      MESA_COMMIT = var "MESA_COMMIT";
       forSystems = f: lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (s: f nixpkgs.legacyPackages.${s});
       packages =
         pkgs:
@@ -43,14 +43,16 @@
         assert lib.assertMsg (templates.version == godot.version) "export templates ${templates.version}, Godot ${godot.version}";
         {
           inherit godot templates;
-          # setup.sh's get_adreno: the same version and options
-          turnip = pkgs.stdenv.mkDerivation {
+          # setup.sh's get_adreno: the same source, compiler and options
+          turnip = pkgs.clangStdenv.mkDerivation {
             pname = "mesa-turnip-drm-shim";
-            version = MESA_V;
-            src = pkgs.fetchurl {
-              url = "https://archive.mesa3d.org/mesa-${MESA_V}.tar.xz";
-              hash = "sha256-CXhC8+SdmWhos4aI24ewBvfUVB6TzobS80HYs+e+fJM="; # MESA_V's: a new one with it
+            version = lib.substring 0 10 MESA_COMMIT;
+            src = fetchGit {
+              url = "https://gitlab.freedesktop.org/mesa/mesa.git";
+              rev = MESA_COMMIT;
+              shallow = true;
             };
+            MESA_GIT_SHA1_OVERRIDE = MESA_COMMIT;
             nativeBuildInputs = with pkgs; [
               meson
               ninja
