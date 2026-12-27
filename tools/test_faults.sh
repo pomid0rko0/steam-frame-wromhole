@@ -10,9 +10,8 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
-# Others use a PC's /tmp at the same time, so there take a private one. CI's container has its own
-# and may not mount.
+# Others use a PC's /tmp at the same time, so take a private one. Where that is not allowed (a cloud
+# session), the machine is this run's alone.
 private=(unshare --map-current-user --keep-caps --mount)
 if [ -z "${PRIVATE_TMP:-}" ] && "${private[@]}" mount -t tmpfs tmpfs /tmp 2>/dev/null; then
 	PRIVATE_TMP=1 exec "${private[@]}" sh -c \
@@ -114,7 +113,7 @@ stopped "a stereo run" 'grep -qs "test_curved.py" $(running | sed "s/environ$/cm
 # ref/'s checks are Python's unittest, which takes most exceptions for the failure of one test
 cat > ref/stopped.py <<'PY'
 import tempfile, time, unittest
-import in_box
+import in_flake
 class Checks(unittest.TestCase):
     def test_1(self):
         with tempfile.TemporaryDirectory():
@@ -129,12 +128,10 @@ stopped "a check in ref/" 'grep -q "the first" out' 130 env TMPDIR="$copy/unit" 
 check "it leaves no folder and does not go on to the next test" '[ -z "$(ls -A unit)" ] && ! grep -q "the second" out'
 
 # Each entry into the flake's shell, by hand or by a tool.
-if [ -f /etc/NIXOS ]; then
-	mkdir nix
-	env -u WORMHOLE_SHELL TMPDIR="$copy/nix" nix develop --option warn-dirty false "path:$copy" --command true > out 2>&1
-	code=$?
-	check "entering the flake leaves no folder" '[ $code = 0 ] && [ -z "$(ls -A nix)" ]'
-fi
+mkdir nix
+env -u WORMHOLE_SHELL TMPDIR="$copy/nix" nix develop --option warn-dirty false "path:$copy" --command true > out 2>&1
+code=$?
+check "entering the flake leaves no folder" '[ $code = 0 ] && [ -z "$(ls -A nix)" ]'
 # A check CI never runs, or one whose failure does not reach the check a merge requires.
 python3 - "$ROOT" > out 2>&1 <<'PY'
 import re, sys

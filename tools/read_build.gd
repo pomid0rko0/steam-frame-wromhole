@@ -1,6 +1,7 @@
-## Read the embedded metadata without executing the game. Run in an empty project so that
-## a missing entry cannot fall back to a build.json in the checkout. The export test can
-## also ask for the names of its own resources at specific paths.
+## Read a build's label and the names of the resources at the given paths as Godot itself finds
+## them, without executing the game: test_export.sh checks the exports with it, and frame_build.py's
+## own reader. Run in an empty project so that a missing entry cannot fall back to a build.json in
+## the checkout.
 extends SceneTree
 
 
@@ -15,10 +16,7 @@ func _initialize() -> void:
 		printerr("invalid build.json in ", args[0])
 		quit(1)
 		return
-	if args.size() == 2 and args[1] == "--json":
-		print("metadata: ", JSON.stringify(build))
-		quit()
-		return
+	print("metadata: ", JSON.stringify(build))
 	print("build: ", build.commit, " ", build.get("source_commit", "-"))
 	for path in args.slice(1):
 		if ResourceLoader.exists("res://" + path):
