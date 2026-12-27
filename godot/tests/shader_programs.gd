@@ -129,3 +129,4 @@ func _compute() -> void:
 		effect._build()
 		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
+		effect.release()

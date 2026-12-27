@@ -160,14 +160,15 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
 # script made a check and reached its verdict with no failure and no unexpected error line
-# (run_godot.py says which are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses
-# run_godot_x directly and requires a clean exit.
-EXIT_GRACE=30
+# (run_godot.py says which are expected), and the process then ended by itself. One that does no
+# work for EXIT_GRACE seconds after its verdict is hung. The OpenXR test calls run_godot_x directly:
+# RUNTIME LOG LIMIT [Godot arguments...].
+EXIT_GRACE=${EXIT_GRACE:-30}
 run_godot_x() {
-	local log=$1 limit=$2
-	shift 2
+	local runtime=$1 log=$2 limit=$3
+	shift 3
 	# There is no sound server here, and ALSA can wait for one indefinitely.
-	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" --audio-driver Dummy "$@" \
+	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$runtime" "$GODOT" --audio-driver Dummy "$@" \
 		> "$log" 2>&1 < /dev/null &
 	wait "$!"
 }
@@ -187,7 +188,7 @@ godot_x() {
 	if [[ -n $device && -n $radv_gpu ]]; then gpu=(--gpu-index "$radv_gpu"); fi
 	# Godot looks for an OpenXR runtime's socket in XDG_RUNTIME_DIR. It must find none, and nothing
 	# may leave a file there, so this is no folder.
-	XDG_RUNTIME_DIR=/dev/null run_godot_x "$log" "$limit" "${gpu[@]}" "$@" || return $?
+	XDG_RUNTIME_DIR=/dev/null run_godot_x none "$log" "$limit" "${gpu[@]}" "$@" || return $?
 	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
 	# A test failure or a wrong device must never cause a retry on another driver.
 	[[ -z $device ]] || grep -qE "^Vulkan .*Using Device $device" "$log" || {
