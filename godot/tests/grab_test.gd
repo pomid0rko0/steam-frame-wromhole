@@ -152,10 +152,10 @@ func _run() -> void:
 	await _into_b()
 	await _set_down()
 	await _length_changes()
-	RenderingServer.render_loop_enabled = false    # no picture is looked at below: three minutes less
+	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED    # no picture is looked at below: three minutes less
 	await _dashboard()
 	await _unseen()
-	RenderingServer.render_loop_enabled = true
+	main.xr_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	U.finish(self, hmd, [left, right])
 
 
