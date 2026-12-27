@@ -38,9 +38,9 @@ After a disconnect, read live `state` again, verify `controlled=false` before te
 the owner they can put the headset back on, and recheck permission and headset status
 before a new `take_control`. Never replay an interrupted command automatically.
 
-`eyes` works without taking control but GPU readback can stall a frame. While the owner
-is wearing the headset, prefer state and logs. During replay the game renders the eyes
-again, before SteamVR reprojection and optics.
+`eyes` works without taking control, also while the owner is wearing the headset. A full-size
+pair takes about a second longer. During replay the game renders the eyes again, before
+SteamVR reprojection and optics.
 To test visibility, compare the same poses per eye with only the object's color changed.
 
 For a saved episode, repeat `play_episode` in the same mode through the same

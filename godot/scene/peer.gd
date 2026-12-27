@@ -40,14 +40,16 @@ func close() -> void:
 
 
 func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
-	socket.poll()
-	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		return false
+	# First the worker, even for a client that has gone. close() would wait for it, and a
+	# pair of pictures takes it many frames.
 	if _task >= 0:
 		if not WorkerThreadPool.is_task_completed(_task):
 			return true
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
+	socket.poll()
+	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		return false
 	if _at < _out.size():
 		var w := socket.put_partial_data(_out.slice(_at, _at + 262144))
 		if w[0] != OK:

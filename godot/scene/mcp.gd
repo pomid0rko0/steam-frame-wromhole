@@ -19,7 +19,7 @@ var server := TCPServer.new()
 var clients: Array[Peer] = []
 var tools := Tools.list()
 var views := Views.new()
-var eyes := Eyes.new()
+var eyes: Eyes
 var logbook := Log.new()
 var main: Main
 var build: String
@@ -54,8 +54,8 @@ func _ready() -> void:
 	views.xr = main.xr
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
-	var compositor := main.camera.compositor
-	compositor.compositor_effects = compositor.compositor_effects + [eyes]
+	eyes = Eyes.new(main.xr_view)
+	add_child(eyes)
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	RenderingServer.frame_post_draw.connect(_drawn)
 	print("Scene MCP: ", build, " on loopback port ", server.get_local_port())
@@ -104,7 +104,7 @@ func _poll() -> void:
 		if not job.is_empty():
 			controller.fail("No frames drawn for two minutes")
 		_release()
-	if _shot and now - _requested > 10000:
+	if _shot and now - maxi(_requested, eyes.last_ms) > 10000:
 		_shot.fail("No stereo image within 10 seconds")
 		_shot = null
 	if not job.is_empty() and not job.step:
@@ -134,6 +134,7 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
+	eyes.pull(main.xr_view.size)
 	if main.bench.running or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
 		return
 	_store = not control or job.get("step", false)
@@ -154,7 +155,7 @@ func _before_draw() -> void:
 		_draw.recorded = f.recorded
 		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
 	if _shot and _width >= 0:
-		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
+		eyes.request(_width, _draw, _captured.bind(_shot, _requested, _draw))
 		_width = -1
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
@@ -205,8 +206,8 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	if _shot != peer or _requested != token:
 		return
 	_shot = null
-	if error != "" or not f or f.eyes.size() != 2:
-		peer.fail(error if error != "" else "Missing poses for the captured pair")
+	if error != "":
+		peer.fail(error)
 		return
 	var data := _state(f)
 	data.images = {}

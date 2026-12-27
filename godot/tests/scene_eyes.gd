@@ -3,16 +3,22 @@ extends SceneTree
 ## multiview target read back directly (a simulated headset permits that, OpenXR does not).
 ## Changing poses, canted eyes, asymmetric frusta. Compare each layer with its own image
 ## and the other eye's. Run by tools/test_stereo.sh.
+## A capture must cost the frames little: memory taken in advance, a small part read per draw.
 const U := preload("res://tests/util.gd")
 const Eyes := preload("res://scene/eyes.gd")
+const Frame := preload("res://scene/frame.gd")
 const FRAMES := [12, 45]
-var eyes := Eyes.new()
+var eyes: Eyes
 var hmd
 var main: Main
 var count := 0
 var expected := {}
 var shots := {}
 var deadline_ms := 0
+var memory: Array[RID] = []
+var parts: Array[PackedByteArray] = []
+var seen := 0
+var most := 0    # parts within one draw
 
 
 func _initialize() -> void:
@@ -25,19 +31,32 @@ func _initialize() -> void:
 func _process(_delta: float) -> bool:
 	count += 1
 	if count == 2:
-		main.camera.compositor.compositor_effects = [main.foveation, main.renderer.zone_sections, eyes]
 		main.menu.visible = false
+		eyes = Eyes.new(main.xr_view)
+		main.add_child(eyes)
+	if not eyes:
+		return false
+	eyes.pull(main.xr_view.size)
+	if eyes._shot:
+		parts = eyes._shot.parts
+	most = maxi(most, parts.size() - seen)
+	seen = parts.size()
 	if count == 11:
-		U.check("capture ready before first use, no readback", eyes._pipe.is_valid() and not eyes._buffer.is_valid() and not eyes.enabled)
+		memory = [eyes._pair, eyes._buffer]
+		U.check("capture ready before first use, no readback", memory.all(func(r): return r.is_valid()) and eyes._copy_pipe.is_valid()
+				and eyes._pair_size == hmd.size and _idle() and parts.is_empty())
 	if count in FRAMES:
 		main.foveation.set_level(0 if count == FRAMES[0] else 4)
-		eyes.request(0, _captured.bind(count))
+		# Views fills the eyes of a frame while it is drawn.
+		var frame_drawn := Frame.new()
+		frame_drawn.eyes = [Transform3D(), Transform3D()]
+		eyes.request(0, frame_drawn, _captured.bind(count))
 		# --fixed-fps can simulate many frames before the PNG worker runs.
 		# Allow real time for the response, as in scene/mcp.gd's capture timeout.
 		deadline_ms = Time.get_ticks_msec() + 10_000
 	var frame := count - 1
 	if frame in FRAMES:
-		U.check("ordinary draws do not split the render pass", not eyes.enabled)
+		U.check("ordinary draws copy nothing", _idle())
 		expected[frame] = []
 		for i in 2:
 			var img := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), i)
@@ -50,10 +69,18 @@ func _process(_delta: float) -> bool:
 		for f: int in FRAMES:
 			if U.check("snapshot of frame %d arrived" % f, shots.has(f)):
 				_check(shots[f].pair, shots[f].error, expected[f], f)
+		var whole: int = hmd.size.x * hmd.size.y * 8
+		U.check("a small part of the pair per draw, in the same memory", memory == [eyes._pair, eyes._buffer] and most == 1
+				and parts.size() == ceili(whole / 262144.0) and parts.all(func(p): return p.size() <= 262144),
+				"%d parts, up to %d per draw" % [parts.size(), most])
 		eyes.release()
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+func _idle() -> bool:
+	return RenderingServer.viewport_get_update_mode(eyes.get_viewport_rid()) == RenderingServer.VIEWPORT_UPDATE_DISABLED
 
 
 func _captured(pair: Array, error: String, frame: int) -> void:
@@ -74,10 +101,7 @@ func _check(pair: Array, error: String, reference: Array, frame: int) -> void:
 		U.check("RGB digest of eye %d" % i, digest.finish().hex_encode() == pair[i].rgb8_sha256)
 		if not U.check("native size", got.get_size() == hmd.size and pair[i].size == [hmd.size.x, hmd.size.y]):
 			continue
-		# The viewport and the capture shader round sRGB to eight bits independently.
-		# A mean can hide a bad pixel or reject a correct frame when many values
-		# round to adjacent codes. Allow one step in each channel at every pixel.
 		var own: Dictionary = reference[i].compute_image_metrics(got, false)
 		var other: float = reference[1 - i].compute_image_metrics(got, false).mean
-		U.check("eye %d: the correct layer and frame %d" % [i, frame], own.max <= 1 and other > own.mean * 4.0,
+		U.check("eye %d: the correct layer and frame %d" % [i, frame], own.max == 0 and other > own.mean * 4.0,
 				"max %d/255, mean %f other %f" % [own.max, own.mean, other])

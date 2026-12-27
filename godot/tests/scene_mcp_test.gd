@@ -147,6 +147,24 @@ func _long_replies(object: String) -> void:
 			and times.call(9, 100, 5) == [false, []] and times.call(2, 0, 0) == [true, [30, 40]])
 
 
+## A client leaves while a worker still encodes its pictures. The game must not wait for it.
+func _gone() -> void:
+	await _connect()
+	await _state("state")    # nothing left to read: the game sees at once that the client has gone
+	var peer: Server.Peer = server.clients[-1]
+	while peer._task >= 0:
+		await process_frame
+	peer._task = WorkerThreadPool.add_task(OS.delay_msec.bind(1000))
+	client.close()
+	var start := Time.get_ticks_msec()
+	var draws := 0
+	while peer in server.clients:
+		await process_frame
+		draws += 1
+	U.check("a client that left does not hold the frame", draws > 3 and peer._task < 0,
+			"%d draws in %d ms" % [draws, Time.get_ticks_msec() - start])
+
+
 ## The sensor agrees and the headset has lain still for the whole time. Move the clock
 ## instead of waiting: how long a frame takes here must not decide what the game sees.
 func _free() -> void:
@@ -614,6 +632,7 @@ func _run() -> void:
 		if not server.control:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
+	await _gone()
 	await _live_throw()
 	await _pull_episode()
 	_finish()
