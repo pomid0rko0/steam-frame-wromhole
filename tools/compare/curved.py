@@ -24,7 +24,7 @@ Checks per eye:
   bodies: in a band round each body's outline in the picture and inside it, the pixels whose ray
     meets a red ball or a green cube against the picture's red and green: at most MAX_FAR
     mismatches beyond MAX_EDGE px of the traced outline, and each body's image moved no more than
-    MAX_OFFSET px, by its centre and by its edges (images of at least MIN_IMAGE px and MIN_THICK: the slivers near the throat's
+    MAX_OFFSET px (images of at least MIN_IMAGE px and MIN_THICK: the slivers near the throat's
     photon sphere, a pixel or two thick, move by a pixel with the last digits of the eye's place,
     and the outline's check takes them; one such image at least); rays still going at RAY_MAX are
     left out, at most MAX_GOING of the picture, and so is a pixel whose ray a quarter of a pixel off
@@ -701,12 +701,14 @@ def check_eye(pre, side_i, eye_name):
 def moved(traced, seen):
     """How far, px, the image seen is from its traced one (masks): the shift that leaves the least of
     their difference, by the slopes of the traced one's edges. Along a straight strip these do not
-    tell: there the way between the centres does (check_bodies takes both)."""
+    tell: there by the way between the centres. That alone would not do: of a long arc a few pixels at one end, which
+    come and go, take the centre as far."""
     smooth = lambda x: ndimage.gaussian_filter(x.astype(float), 1.0)
     slope = np.array(np.gradient(smooth(traced))).reshape(2, -1)
     size, ways = np.linalg.eigh(slope @ slope.T)
     by = ways.T @ (slope @ (smooth(seen) - smooth(traced)).ravel()) / np.maximum(size, 1e-9)
-    return float(np.hypot(*(by * (size > 0.05 * size[1]))))
+    centre = np.argwhere(traced).mean(0) - np.argwhere(seen).mean(0)
+    return float(np.hypot(*np.where(size > 0.05 * size[1], by, ways.T @ centre)))
 
 
 def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
@@ -861,8 +863,7 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
                 worst = 99.0; continue
             touches = rx.min() == 0 or ry.min() == 0 or rx.max() == W - 1 or ry.max() == H - 1
             if not touches:
-                centre = float(np.hypot(rx.mean() - gx2.mean(), ry.mean() - gy2.mean()))
-                off = max(centre, moved(img_k, A & reg & ~spread)) / texel[int(ry.mean()), int(rx.mean())]
+                off = moved(img_k, A & reg & ~spread) / texel[int(ry.mean()), int(rx.mean())]
                 if os.environ.get('CURVED_DIFF') and off > MAX_OFFSET:
                     print(f'  {eye_name} {name}: image of {len(rx)} px at ({rx.mean():.0f}, {ry.mean():.0f}), '
                           f'{len(gx2)} in the picture, moved by {off:.2f} px')

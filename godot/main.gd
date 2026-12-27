@@ -629,8 +629,9 @@ func _blink(delta: float) -> void:
 ## Height of the shared centre above the floor, in metres in either world.
 func set_lift(lift: float) -> void:
 	_dark_lift = NAN
-	_dark = 0.0
-	renderer.set_dark(0.0)
+	if _dark > 0.0:
+		_dark = 0.0
+		renderer.set_dark(0.0)
 	_put_lift(lift)
 
 

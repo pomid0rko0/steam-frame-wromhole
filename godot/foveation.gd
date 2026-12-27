@@ -455,16 +455,17 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	# a program of its own for a floor that stays clear of the zone, as at the start: it asks nothing about it
-	var first := kind if in_zone else kind + "_clear"
+	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there
+	var clear := floor_.x >= _space[4]
+	var first := kind + "_clear" if clear else kind
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(first), 0)
 	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
 	_rd.compute_list_end()
-	if in_zone:
+	if not clear:
 		_dispatch(kind + "_probe", 0)
 	_dispatch(kind + "_in_zone", 16)
-	if in_zone:
+	if not clear:
 		_dispatch(kind + "_fill", 32)
 	_rd.capture_timestamp(TS_END)
 

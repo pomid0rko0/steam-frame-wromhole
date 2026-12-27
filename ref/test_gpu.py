@@ -1169,6 +1169,41 @@ def floor_reference(S, X, lift, d=0.0):
     return (1, phi, l, way)
 
 
+def floor_after_turns(S, X, lift, d):
+    """floor_reference's for a ray still over the floor in the zone FLOOR_RAY on, that goes round the cylinder many
+    times: there its height is a sine wave of l, so if the floor is lower than its whole turn it is met on
+    the fillets alone. The last leg by DOP853 back from where the ray leaves the zone (leave, by
+    quadrature). None if this does not tell: no cylinder, the floor in it, or met on the first leg."""
+    (hit, sheet), turn, way = X.at(d)[:3]
+    zc, zs = X.en[2], X.t[2]
+    if not hit or S.Lc <= 0 or S.rho0 * math.hypot(zc, zs) >= lift:
+        return None
+    c, s_ = np.cos(d), np.sin(d)
+    ca, sa = float(X.ca * c - X.sa * s_), float(X.sa * c + X.ca * s_)
+
+    def height(l, phi):
+        return S.r(l) * (zc * np.cos(phi) + zs * np.sin(phi)) + lift
+
+    def cylinder(_s, y):
+        return abs(y[0]) - S.Lc
+    cylinder.terminal, cylinder.direction = True, -1
+    legs = []
+    for l0, alpha in ((X.el, math.atan2(sa, ca)), (sheet * S.L, math.pi - math.asin(X.re * sa / S.Rout))):
+        leg = shoot(S, l0, alpha, FLOOR_RAY, events=[cylinder])
+        s = np.linspace(0.0, leg.t[-1], 4000)
+        legs.append((leg, s, leg.sol(s)))
+    if abs(X.el) > S.Lc and (height(legs[0][2][0], legs[0][2][2]) < 0).any():
+        return None
+    leg, s, (l, _, phi) = legs[1]
+    under = np.flatnonzero(height(l, turn - phi) < 0)
+    if len(under) == 0:
+        return (0, 0.0, 0.0, 0.0)
+    k = under[-1]               # the last back from the exit is the first on the way there
+    at = s[k] if k + 1 == len(s) else optimize.brentq(lambda t: height(leg.sol(t)[0], turn - leg.sol(t)[2]), s[k], s[k + 1])
+    l, _, phi = leg.sol(at)
+    return (1, turn - phi, l, way - at)
+
+
 def floor_backward(X, lift, off, sheet, turn):
     """At the photon sphere use the same test as for exits. Invert the
     unwrapped turn on each continuous interval within ALPHA_TOL, then
@@ -1180,6 +1215,8 @@ def floor_backward(X, lift, off, sheet, turn):
             continue
         d = optimize.brentq(error, a, b, xtol=1e-18, rtol=1e-15)
         ref = floor_reference(X.S, X, lift, d)
+        if ref is not None and ref[0] < 0:
+            ref = floor_after_turns(X.S, X, lift, d)
         if ref is not None and ref[0] >= 0:
             e = off(ref)
             if e is not None and e[0] <= 1 and e[1] <= 1:

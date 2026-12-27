@@ -855,8 +855,9 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 			if (it == 0) {
 				float da = abs(margin);
 				// Roundoff in d, the radial increment and the angles
-				// contributes on three scales: |d|, r - rho0 and q.
-				float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q);
+				// contributes on three scales: |d|, r - rho0 and q. The eye's
+				// place on the fillet is a difference of its l and Lc.
+				float tol = GEO_EPS * (abs(d) + 4.0 * (r - g_prof.x) + 8.0 * q + 2.0 * g_prof.z);
 				if (da * (q + 0.5 * r * da) <= tol) margin = 0.0;
 				if (margin > 0.0) break;
 				// (worked out before the loop, it made lavapipe 26.3.0 go round without end: LLVM's code of the fragment program)
