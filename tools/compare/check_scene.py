@@ -32,6 +32,7 @@ UNCOVERED = 0.01    # of the white pixels at most
 MAX_ASIDE = 0.5     # px: right pictures are up to 0.37 off, and moved by a pixel from 0.63 on. Up and down all
                     # are a quarter off one way: Godot's lines lie 2 mm over the floor (check_scene.gd)
 WHITE_SHARE = 0.2   # white pixels to green ones at least, in each tile with TILE_GREEN of these: 0.25 on is right
+WHOLE_SHARE = 0.12  # and of the white clear of what is dark, in the whole picture
 TILE = 80           # px
 TILE_GREEN = 200
 def img(m, eye): return np.asarray(Image.open(f'{pre}_{m}_{eye}.png').convert('RGB'), int)
@@ -93,7 +94,11 @@ for i, eye in enumerate(('left', 'right')):
     tile = lambda a: np.add.reduceat(np.add.reduceat(a.astype(int), np.arange(0, a.shape[0], TILE), 0), np.arange(0, a.shape[1], TILE), 1)
     lines, white = tile(G & dom), tile(bright & G & dom)
     share = np.min(white[lines >= TILE_GREEN] / lines[lines >= TILE_GREEN], initial=1.0)
-    ok &= wl.sum() > MIN_WHITE and share > WHITE_SHARE and u0 < UNCOVERED and abs(off) <= MAX_ASIDE < moved
+    # and over the whole picture: white enough clear of what is dark, and with the green 2 px off, the way it
+    # is noticed least, some of it uncovered
+    u2 = min(unc(np.roll(G, by, axis)) for axis in axes for by in (2, -2))
+    ok &= (wl.sum() > max(MIN_WHITE, WHOLE_SHARE * (G & dom).sum()) and share > WHITE_SHARE
+           and u0 < UNCOVERED < u2 and abs(off) <= MAX_ASIDE < moved)
     floor = (f'{eye}: floor white px checked {wl.sum()} (to the green {share:.2f} at least), uncovered {100*u0:.2f}%, {abs(off):.2f} px off the green '
              f'(moved by a pixel: {moved:.2f} px or more)')
     if floor_only:

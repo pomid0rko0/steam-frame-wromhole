@@ -58,6 +58,9 @@ MAX_DEEP = 2.0          # and how far inside it must not lack
 MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
 MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
                         # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
+MAX_WIDE = 2.0          # of the picture's widest texel, across and down together: nor may there be none so far round
+                        # where a pixel's own rays meet a body and foveation's texture draws it
+GRID = 4                # px between the pixels asked that
 MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner than a pixel for
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
@@ -935,7 +938,7 @@ class Bodies:
         self.going = ~self.known
         if ignore is not None:
             self.known &= ~ignore
-        self.want = self.kinds(body)
+        self.want = own = self.kinds(body)
         self.lit = np.zeros(back.px.size, int)      # the kind each of foveation's texels shows
         self.mesh, self.steady, self.tint = np.ones(H * W, bool), np.zeros((H, W), bool), np.zeros((H, W), bool)
         if FOVEA:
@@ -954,11 +957,19 @@ class Bodies:
         # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
         inner = sum(ndimage.binary_erosion(self.want == k, np.ones((3, 3)), border_value=1) for k in (1, 2)) > 0
         self.sure = np.where(self.mesh, inner, self.steady) & (self.want > 0)
-        y, x = np.nonzero(self.mesh & (self.want > 0) & ~inner & self.known)
+        own = own.reshape(H, W)
+        grid = np.zeros((H, W), bool)
+        grid[::GRID, ::GRID] = True
+        y, x = np.nonzero((own > 0) & np.where(self.mesh, ~inner, grid) & self.known)
         dx, dy = QUARTERS
         off = to_tangent(back.n0, pixel_rays(e, (x + dx).ravel(), (y + dy).ravel()), back.axes)
-        self.sure[y, x] = (trace(back.l0, back.n0, off)[0].reshape(4, -1) == self.want[y, x]).all(0)
-        self.sure &= self.known
+        all_across = np.zeros((H, W), bool)
+        all_across[y, x] = (trace(back.l0, back.n0, off)[0].reshape(4, -1) == own[y, x]).all(0)
+        self.sure = (self.sure | (self.mesh & all_across)) & self.known
+        # and, whatever its texels' centres meet, somewhere within the widest texel's reach (on a grid: an
+        # image the texels pass by comes up at a lone pixel of a right eye too)
+        self.crossed = np.where(~self.mesh & all_across, own, 0)
+        self.wide = np.ceil(MAX_WIDE * back.along[(back.px >= 0) & (back.px < W) & (back.py >= 0) & (back.py < H)].max()) + 1
         # each image a number, its pixels
         named, number = np.unique(self.body * 10 ** 6 + self.image, return_inverse=True)
         self.names = [(int(q) // 10 ** 6, int(q) % 10 ** 6) for q in named]
@@ -1089,10 +1100,12 @@ class Bodies:
         there = np.zeros((H, W), bool)
         for k in (1, 2):
             there |= (self.want == k) & ndimage.binary_dilation(show == k, np.ones((2 * REACH + 1, 2 * REACH + 1)))
-        bare = self.sure.copy()
+        bare, far = self.sure.copy(), np.zeros((H, W), bool)
         for k in (1, 2):
             bare &= (self.want != k) | ~ndimage.binary_dilation(show == k, ROUND)
-        bare = int(bare.sum())
+            if (self.crossed == k).any():
+                far |= (self.crossed == k) & (ndimage.distance_transform_cdt(show != k, 'taxicab') > self.wide)
+        bare = int((bare | far).sum())
         if any and bare > self.most_bare:
             return ['bare'], None
         share = sum(np.bincount(which[there[where]], minlength=len(self.long)) for which, where in self.lone)
