@@ -25,7 +25,6 @@ if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
 	unset OUT
 fi
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh or set GODOT"; exit 2; }
 test_session "${1:-}" || exit 2
 LOGS=$TEST_TMP
 OUT=${OUT:-$(mktemp -d "$OUTS/stereo.XXXXXX")} || exit 2
@@ -37,9 +36,9 @@ failed=0
 import_scripts || exit 2
 
 # The renders are independent Godot runs: they go in parallel, JOBS at a time (default: one per
-# core; on the Frame tools/box.sh sets it), each with its own X display and its own user data, but
-# Godot's shader cache shared (env.sh, shaders_in), then the comparisons run in order. A render that
-# does not pass (env.sh's godot_x) within LIMIT seconds fails the suite.
+# core), each with its own X display and its own user data, but Godot's shader cache shared (env.sh,
+# shaders_in), then the comparisons run in order. A render that does not pass (env.sh's godot_x)
+# within LIMIT seconds fails the suite.
 JOBS=${JOBS:-$(nproc)}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $JOBS" >&2; exit 2; }
 # the suite's parts, each its renders with their verdicts: Godot's own ball (desktop), the headset's
