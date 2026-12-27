@@ -58,6 +58,7 @@ var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
 var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
+var hearing := [Controls.Hearing.new(), Controls.Hearing.new()]   # the live controllers, left and right
 var controls_from: Callable = Controls.devices   # or the scripted play of the speed check (BenchPlay)
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd

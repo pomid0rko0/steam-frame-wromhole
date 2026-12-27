@@ -301,6 +301,12 @@ func space_changed(hp: Array) -> void:
 			h.pull.cands.clear()
 
 
+## Hand i hardly moves in the room: a toy it lets go now is set down, not thrown.
+func still(i: int) -> bool:
+	var m := list[i].moves
+	return m.size() < 2 or (m[-1][1] - m[0][1]).length() < SET_DOWN_SPEED * (m[-1][0] - m[0][0])
+
+
 ## Recent places (hist or thist) moved together, their newest to (l, n): new samples, as a frame of
 ## the history (scene/frame.gd) keeps the old ones.
 static func _moved(places: Array, l: float, n: Vector3) -> Array:

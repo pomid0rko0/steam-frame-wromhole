@@ -35,10 +35,13 @@ extends SceneTree
 ##     hand, wherever the body is, it is set down at rest
 ## 14. SteamVR takes the input away (its button held, the dashboard open): OpenXR reports neither poses
 ##     nor grips, long before the session's event says so or not at all. The hands keep their toys
-##     until the controllers are heard again, in whatever order it all comes, and then hold on or let
-##     go as the grips are
+##     until the grips are heard again, in whatever order it all comes, and then hold on or let go as
+##     the grips are
 ## 15. a hand that opens out of the cameras' sight lets go in the same frame; one whose controller was
-##     switched off lets go some seconds later
+##     switched off, or whose pose comes and goes, lets go some seconds later
+## 16. the grip alone goes, or the pose a frame before it: a still hand keeps its toy if the grip is soon
+##     back, and lets go soon if not; a moving one throws at once
+## 17. the log says when the pose and the grip went and for how long, whichever goes first
 ## 12. both hands hold the oldest toys, then demo throws fill and overfill the world
 
 const U := preload("res://tests/util.gd")
@@ -146,15 +149,17 @@ func _run() -> void:
 	await _hand_over()
 	await _capacity()
 	await _pushes()
-	await _grip_and_tracking()
 	await _hold_and_reset()
 	await _throat()
 	await _into_b()
 	await _set_down()
 	await _length_changes()
+	await _grip_and_tracking()      # from here on the right grip is known to have values between 0 and 1 (Controls.Hearing)
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED    # no picture is looked at below: three minutes less
 	await _dashboard()
 	await _unseen()
+	await _grip_alone()
+	await _log()
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	U.finish(self, hmd, [left, right])
 
@@ -881,52 +886,61 @@ func _dashboard() -> void:
 				main._on_session_visible()
 				frames += 60
 				held += await _held_for(ball, 60)
-				_heard(0.0)                 # the poses are back before the grip and the event
-				frames += 15
-				held += await _held_for(ball, 15)
+				# the poses are back before the grips, with the dashboard still open: long before if not heard between
+				var late := 15 if between else 120
+				_heard(0.0)
+				frames += late
+				held += await _held_for(ball, late)
 				if holds_on:
 					right.set_input(&"grip", 1.0)
 				main._on_session_focussed()
 				var after := await _held_for(ball, 60)
 				U.check("silent for %.1f s%s, then the dashboard opens and closes: the ball stays, then %s" % [quiet,
-						", heard again" if between else "", "the hand holds on" if holds_on else "the open hand lets go soon"],
-						held == frames and (after == 60 and _at(ball).distance_to(at) < 1e-3 if holds_on else after < 30),
+						", heard again" if between else "", "the hand holds on" if holds_on else "the open hand lets go in half a second"],
+						held == frames and (after == 60 and _at(ball).distance_to(at) < 1e-3 if holds_on else after <= 31),
 						"in the hand for %d of %d frames, then for %d of 60" % [held, frames, after])
-	# Any order: silences from a frame to 2 s with the grip up to 15 frames late after each, the
-	# events whenever they come
+	# Any order: silences from a frame to 2 s, the grip up to 2 s late after each (by more than half a second
+	# only while the dashboard is open), the events whenever they come
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 256
 	var dropped := 0
 	var silences := 0
+	var latest := 0
 	for run in 12:
 		var ball := await _hold_ball()
 		var left_out := 0
 		var late := 0
+		var open := false               # the dashboard, until the grip is back
 		var held := 0
-		for k in 300:
+		for k in 600:
 			if left_out > 0:
 				left_out -= 1
 				if left_out == 0:
-					late = rng.randi_range(0, 15)
+					late = rng.randi_range(0, 25) if rng.randf() < 0.5 else rng.randi_range(26, 120)
+					latest = maxi(latest, late)
+					open = late > 25
+					if open:
+						main._on_session_visible()
 					_heard(1.0 if late == 0 else 0.0)
 			elif late > 0:
 				late -= 1
 				if late == 0:
+					open = false
 					right.set_input(&"grip", 1.0)
 			elif rng.randf() < 0.05:
 				left_out = rng.randi_range(1, 120)
 				silences += 1
 				_silence(left)
 				_silence(right)
-			if rng.randf() < 0.03:
+			if not open and rng.randf() < 0.03:
 				if rng.randf() < 0.5:
 					main._on_session_visible()
 				else:
 					main._on_session_focussed()
 			held += await _held_for(ball, 1)
-		dropped += int(held < 300)
-	U.check("the silences and the focus events in any order: a closed hand never drops the ball", dropped == 0 and silences > 30,
-			"dropped in %d of 12 runs of 5 s, %d silences" % [dropped, silences])
+		dropped += int(held < 600)
+	U.check("the silences and the focus events in any order: a closed hand never drops the ball", dropped == 0 and silences > 30 and latest > 90,
+			"dropped in %d of 12 runs of 10 s, %d silences, the grip up to %d frames late" % [dropped, silences, latest])
 	main._on_session_focussed()
 
 
@@ -963,6 +977,26 @@ func _unseen() -> void:
 	main._on_session_focussed()
 	held += await _held_for(ball, 30)
 	U.check("out of sight, the dashboard opens and closes: the ball stays", held == 180, "in the hand for %d of 180 frames" % held)
+	# it opens while silent, and then its pose comes and goes at the edge of the cameras' sight, or the
+	# dashboard with it: only frames with the focus here count
+	for dashboard in [false, true]:
+		ball = await _hold_ball()
+		_silence(right)
+		held = await _held_for(ball, 30)
+		var blinks := RandomNumberGenerator.new()
+		blinks.seed = 5
+		for k in 200:
+			_pose(right, HOLD)
+			main._on_session_focussed()
+			held += await _held_for(ball, blinks.randi_range(1, 25))
+			_silence(right)
+			if dashboard:
+				main._on_session_visible()
+			var away := await _held_for(ball, blinks.randi_range(1, 10))
+			held += 0 if dashboard else away
+		U.check("opened while silent, the hand's pose blinking%s: it lets go within 5 s" % (" with the dashboard" if dashboard else ""),
+				held > 30 and held <= 302 and ball.held == &"", "in the hand for %d frames with the focus" % held)
+	main._on_session_focussed()
 	# switched off: the runtime reports it silent, or without a profile, and then Godot repeats
 	# the controller's last pose and grip for ever
 	var profile := right.profile
@@ -986,3 +1020,97 @@ func _unseen() -> void:
 					"in the hand for %d of 600 frames of the dashboard, then for %d of 180, 5 s later held by '%s'" % [open, kept, ball.held])
 			right.profile = profile
 	_heard(0.0)
+
+
+# 16
+func _grip_alone() -> void:
+	for early in [false, true]:
+		var ball := await _hold_ball()
+		var held := 0
+		if early:
+			_pose(right, HOLD, Basis.IDENTITY, false)
+			held += await _held_for(ball, 1)
+			right.set_input(&"grip", 0.0)
+			held += await _held_for(ball, 120)
+			_pose(right, HOLD)
+			held += await _held_for(ball, 9)
+		else:
+			right.set_input(&"grip", 0.0)
+			held += await _held_for(ball, 20)
+		right.set_input(&"grip", 1.0)
+		held += await _held_for(ball, 30)
+		var want := 160 if early else 50
+		U.check("the grip goes %s: the ball stays in a still hand" % ("a frame after the pose" if early else "alone, for a third of a second"),
+				held == want, "in the hand for %d of %d frames" % [held, want])
+	var ball := await _hold_ball()
+	right.set_input(&"grip", 0.0)
+	var kept := await _held_for(ball, 60)
+	U.check("... and is set down in half a second if the grip stays away", kept <= 31 and ball.held == &"", "in the hand for %d of 60 frames" % kept)
+	ball = await _hold_ball()
+	_pose(right, HOLD, Basis.IDENTITY, false)
+	kept = await _held_for(ball, 60)
+	right.set_input(&"grip", 0.0)
+	kept += await _held_for(ball, 60)
+	U.check("... no longer than that out of the cameras' sight either", kept >= 60 and kept <= 91 and ball.held == &"", "in the hand for %d of 120 frames" % kept)
+	ball = await _hold_ball()
+	right.set_input(&"grip", 0.3)
+	await _step(1)
+	U.check("... at once by a grip seen on its way", ball.held == &"", "held by '%s'" % ball.held)
+	for turn in [Vector3(0.0, 1.5, -3.0), Vector3(0.3, 0.0, 0.0)]:
+		ball = await _hold_ball()
+		var p := HOLD
+		for k in 10:
+			p += turn / 60.0
+			_pose(right, p)
+			if k == 9:
+				right.set_input(&"grip", 0.0)
+			await _step(1)
+		U.check("a hand moving at %.1f m/s opens within a frame: it throws at once" % turn.length(), ball.held == &""
+				and _vel(ball).distance_to(_chart_dir(turn)) < 0.2, "held by '%s', chart velocity %s, expected %s" % [ball.held, _vel(ball), _chart_dir(turn)])
+
+
+class Lines:
+	extends Logger
+	var got := []
+	var mutex := Mutex.new()
+
+	func _log_message(message: String, error: bool) -> void:
+		if not error and message.begins_with("input: right"):
+			mutex.lock()
+			got.append(message.strip_edges())
+			mutex.unlock()
+
+
+# 17
+func _log() -> void:
+	var lines := Lines.new()
+	Journal.add_logger(lines)
+	# [what goes in which frame, what comes back in which], the grip's value before
+	for order: Array in [["the pose and the grip together", 5, 5, 25, 30, 1.0], ["the grip alone", -1, 5, -1, 30, 1.0],
+			["the pose a frame before the grip", 4, 5, 25, 30, 1.0], ["the pose half a second before the grip", 5, 35, 60, 70, 1.0],
+			["the grip alone, held at half", -1, 5, -1, 30, 0.5]]:
+		await _hold_ball()
+		right.set_input(&"grip", order[5])
+		await _step(2)
+		lines.got.clear()
+		var at := {}
+		for k in 80:
+			if k == order[1]:
+				_pose(right, HOLD, Basis.IDENTITY, false)
+			if k == order[2]:
+				right.set_input(&"grip", 0.0)
+			if k == order[3]:
+				_pose(right, HOLD)
+			if k == order[4]:
+				right.set_input(&"grip", order[5])
+			await _step(1)
+			at[k] = main.started_us / 1e6
+		OS.delay_msec(100)              # the journal's thread
+		var want := ["at %.3f s: .*grip %.2f to 0" % [at[order[2]], order[5]],
+				"at %.3f s: .*grip %.2f back after %.3f s" % [at[order[4]], order[5], at[order[4]] - at[order[2]]]]
+		if order[1] >= 0:
+			want += ["at %.3f s: .*pose lost" % at[order[1]], "at %.3f s: .*pose back after %.3f s" % [at[order[3]], at[order[3]] - at[order[1]]]]
+		var missing := want.filter(func(w: String) -> bool:
+				return not lines.got.any(func(line: String) -> bool: return RegEx.create_from_string(w).search(line) != null))
+		U.check("%s goes: the log has when, and for how long" % order[0], missing.is_empty(), "missing %s in %s" % [missing, lines.got])
+	Journal.remove_logger(lines)

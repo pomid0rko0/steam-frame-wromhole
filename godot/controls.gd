@@ -22,14 +22,6 @@ class Hand:
 	# A live pull decides when to yield by the clock. A simulation replay uses
 	# that same number of flights even on a faster or slower machine.
 	var flights := -1
-	# a pose or any input came this frame; else since when none has (the clock of the log's lines)
-	var heard := false
-	var silent_us := 0
-	# s for which a grip of 0 is still not believed (keep_grip)
-	var doubt := 0.0
-
-	const LOST := 5.0    # s, longer than SteamVR's button is held: silent for so long, the controller is off
-	const WAKE := 0.5    # s, longer than a tap of that button: how late after the pose the grip may come back
 
 	func read(g: XRController3D, a: XRController3D) -> void:
 		grip = g.transform
@@ -45,27 +37,9 @@ class Hand:
 		for button in BUTTONS:
 			if a.is_button_pressed(button):
 				down.append(button)
-		heard = tracked or pointed or squeeze != 0.0 or trigger != 0.0 or stick != Vector2.ZERO or not down.is_empty()
 
-	## A grip of 0 may be no news of the grip at all: Godot reports 0 for every action the runtime has
-	## made inactive. SteamVR does so to all of them while its dashboard is open, and already before
-	## the session's event says so, also with a gap between. So no event is asked, but what else
-	## fell silent: a hand that opens changes its own grip alone. If its pose or the other
-	## controller went in the same frame (taken), the input was taken away, and the grip stays as last
-	## heard (last: the frame before) until the controller is heard again, and WAKE longer if its
-	## grip is late. A controller switched off is just as silent: with the input focus here its
-	## toy hangs in the air for LOST at most.
-	func keep_grip(last: Hand, taken: bool, focused: bool, dt: float) -> void:
-		if not heard and (last.heard and (taken or not focused) or last.doubt > 0.0 and not focused):
-			doubt = LOST
-		elif heard and not last.heard and last.doubt > 0.0:
-			doubt = WAKE
-		else:
-			doubt = maxf(last.doubt - dt, 0.0)
-		if squeeze > 0.0:
-			doubt = 0.0
-		elif doubt > 0.0:
-			squeeze = last.squeeze
+	func heard() -> bool:
+		return tracked or pointed or squeeze != 0.0 or trigger != 0.0 or stick != Vector2.ZERO or not down.is_empty()
 
 	func pulse(amplitude: float, seconds: float) -> void:
 		pulses.append(Vector2(amplitude, seconds))
@@ -76,6 +50,78 @@ class Hand:
 	func send_pulses(device: XRController3D) -> void:
 		for p in pulses:
 			device.trigger_haptic_pulse(&"haptic", 0.0, p.x, p.y, 0.0)
+
+
+## What a live controller said last, and whether its hand has opened when it says 0.
+## A grip of 0 may be no news of the grip at all: Godot reports 0 for every action the runtime has made
+## inactive. SteamVR does so while its dashboard is open, and already before the session's event
+## says so. So while the input focus is away a 0 is never news. With the focus here it is, unless something
+## went with the grip that an opening hand does not change (taken). Until there is news the hand stays as it was.
+class Hearing:
+	# Chosen, not measured. The log's "input:" lines are there to measure them.
+	const LOST := 5.0    # s without the grip, the focus here: nobody holds SteamVR's button so long, the controller is off
+	const WAKE := 0.5    # s of them with the controller heard: its grip, late after a tap of that button, is back by then
+
+	var heard := false
+	var grip := 0.0      # as the controller said it, and as the hand uses it (kept)
+	var kept := 0.0
+	var blind := INF     # s since it had a pose
+	var analog := false  # its grip has values between 0 and 1: a hand that opens passes them
+	var doubt := 0.0     # how many s without the grip its 0 is not believed for
+	var spent := 0.0     # s of them, the focus here: from when the grip was last heard, however often the pose
+	var awake := 0.0     # or the focus have come and gone; and those the controller was heard for without a break
+	var pose_us := 0     # for the log: when the pose went or came, and when the grip fell from held to 0 (0: it did not)
+	var grip_us := 0
+
+	## The controller's sample h, that of hand i, the last one dt s ago. Keeps h.squeeze if its 0 is no news.
+	## alone: the other controller did not fall silent in this frame.
+	func listen(h: Hand, i: int, alone: bool, main: Main, dt: float) -> void:
+		var here := h.tracked or h.pointed
+		var said := h.squeeze
+		# SteamVR takes the input of both controllers, and the pose with the grip or a frame before it
+		var taken := not alone or (not here and blind < 1.5 * dt)
+		# It may be that it leaves the pose. Then only this tells: from full to 0 in one frame, by a hand held
+		# still. One that opens is seen on its way and moves. If not, its toy is set down WAKE late.
+		var leapt := analog and grip > Hands.GRIP_ON and main.hands.still(i)
+		if said > 0.0:
+			doubt = 0.0
+			spent = 0.0
+			awake = 0.0
+		else:
+			if not main.focused or (taken and grip > 0.0):
+				doubt = LOST
+			elif leapt:
+				doubt = WAKE
+			spent += dt if main.focused else 0.0
+			awake = awake + dt if main.focused and h.heard() else 0.0
+			if spent <= doubt and awake <= WAKE:
+				h.squeeze = kept
+		_log(h, i, here, said, main)
+		heard = h.heard()
+		grip = said
+		kept = h.squeeze
+		blind = 0.0 if here else blind + dt
+		analog = analog or (said > 0.0 and said < 1.0)
+
+	## Every loss and return of the pose and of a held grip, on the clock of the log's timing lines (us), with how
+	## long it lasted: what SteamVR's button and dashboard do to them, in what order and for how
+	## long, is known from a worn headset alone.
+	func _log(h: Hand, i: int, here: bool, said: float, main: Main) -> void:
+		var news := []
+		if here != (blind == 0.0):
+			news.append("pose %s after %.3f s" % ["back" if here else "lost", (main.started_us - pose_us) / 1e6])
+			pose_us = main.started_us
+		if grip > Hands.GRIP_OFF and said == 0.0:
+			news.append("grip %.2f to 0" % grip)
+			grip_us = main.started_us
+		elif grip_us > 0 and (said > 0.0 or (kept > 0.0 and h.squeeze == 0.0)):
+			news.append("grip %s after %.3f s" % ["%.2f back" % said if said > 0.0 else "0 believed", (main.started_us - grip_us) / 1e6])
+			if said > 0.0:
+				grip_us = 0
+		if news:
+			Journal.line("input: %s at %.3f s: %s; pose %s, hand %s%s, focus %s" % ["right" if i else "left", main.started_us / 1e6,
+					", ".join(news), "here" if here else "lost", "closed" if h.squeeze > Hands.GRIP_OFF else "open",
+					" (kept)" if h.squeeze != said else "", "here" if main.focused else "away"])
 
 
 var left := Hand.new()
@@ -101,15 +147,10 @@ func read(main: Main) -> void:
 	if main.in_xr:
 		left.read(main.grips[0], main.left_hand)
 		right.read(main.grips[1], main.right_hand)
-		var last: Array = main.controls.hands
+		var fell := [main.hearing[0].heard and not left.heard(), main.hearing[1].heard and not right.heard()]
 		var dt := minf(main.get_process_delta_time(), 0.1)
 		for i in 2:
-			var h: Hand = hands[i]
-			var before: Hand = last[i]
-			var grip := h.squeeze
-			var other: bool = last[1 - i].heard and not hands[1 - i].heard
-			h.keep_grip(before, before.tracked or before.pointed or other, main.focused, dt)
-			_log(h, before, grip, main, "right" if i else "left")
+			main.hearing[i].listen(hands[i], i, not fell[1 - i], main, dt)
 		if main.gaze.get_has_tracking_data():
 			gaze = main.gaze.transform
 	for key in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SHIFT, KEY_SPACE, KEY_C, KEY_L, KEY_J, KEY_F,
@@ -117,23 +158,3 @@ func read(main: Main) -> void:
 			KEY_M, KEY_ENTER, KEY_BACKSPACE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
 		if Input.is_key_pressed(key):
 			keys.append(key)
-
-
-## The silences to the log, on the clock of its timing lines (us): what SteamVR's button and dashboard do to
-## the input, in what order and for how long, is known from a worn headset alone. grip: as read, before keep_grip.
-static func _log(h: Hand, last: Hand, grip: float, main: Main, side: String) -> void:
-	h.silent_us = last.silent_us
-	var at := "at %.3f s, input focus %s" % [main.started_us / 1e6, "here" if main.focused else "away"]
-	var since := (main.started_us - last.silent_us) / 1e6
-	if last.heard and not h.heard:
-		h.silent_us = main.started_us
-		Journal.line("input: %s controller silent %s, its grip was %.2f, its pose %s" % [side, at, last.squeeze,
-				"here" if last.tracked else "lost before"])
-	elif h.heard and not last.heard:
-		Journal.line("input: %s controller heard after %.3f s, %s, grip %.2f, its pose %s" % [side, since, at, grip,
-				"here" if h.tracked else "lost"])
-	elif last.doubt > 0.0 and h.doubt == 0.0:
-		Journal.line("input: %s grip %.2f %s, %.3f s after the controller fell silent" % [side, grip,
-				"is back" if grip != 0.0 else "counts as open", since])
-	elif h.heard and grip == 0.0 and last.squeeze > Hands.GRIP_ON and h.doubt == 0.0:
-		Journal.line("input: %s grip %.2f to 0 in one frame %s, its pose %s" % [side, last.squeeze, at, "here" if h.tracked else "lost"])

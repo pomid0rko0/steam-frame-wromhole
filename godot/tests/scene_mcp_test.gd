@@ -705,6 +705,7 @@ func _run() -> void:
 	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
 	main._on_session_visible()      # put on under control
+	main._on_session_focussed()
 	U.check("control keeps its own pace", Engine.max_fps > 0)
 	client.close()
 	for i in 30:
