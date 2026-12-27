@@ -836,7 +836,8 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 	float dx = g_prof2.x - A, dw = sd * q.c.z - (g_prof.z - g_prof.y * geo_sin(g_prof2.w));
 	float wider = over + max(ZONE_LOOSE * f.a * ((k == 1 ? z.at2.y : z.at4.y) + reach), k == 1 ? 0.0 : g_prof2.x * min(ZONE_LOOSE * f.past, GEO_PI));
 	if (abs(sqrt(dx * dx + dw * dw) - g_prof.y) > reach + wider) return false;
-	float X0 = k == 1 ? -z.eye.y : (eye ? z.eye.y : 0.0), X1 = k == 1 ? 0.0 : z.g.xL;
+	// (short of nought on the way in: which way it goes is in the sign)
+	float X0 = k == 1 ? -z.eye.y : (eye ? z.eye.y : 0.0), X1 = k == 1 ? -1e-6 : z.g.xL;
 	// it passes the body's place on the profile, or turns back before that
 	float X = clamp((k == 1 ? -1.0 : 1.0) * zone_leg_theta(z.g, clamp(geo_atan2(dw, dx), g_prof2.w, 0.5 * GEO_PI)), X0, X1);
 	float known = X;
@@ -864,7 +865,7 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		}
 		float to = clamp(X + s / a.speed, lo, hi);
 		// (a ball's edges are taken here, a cube's at the way in)
-		if (i == 3 || abs(to - X) * a.speed < (q.cube ? 0.15 : 0.04) * reach) break;
+		if (i == 3 || abs(to - X) * a.speed < (q.cube ? 0.03 : 0.04) * reach) break;
 		way += zone_leg_between(z.g, X, to);
 		X = to;
 	}
@@ -897,15 +898,18 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		if (band.x > band.y) return false;
 		to = zone_in(q, a.p, a.dp, a.e, band.x < 0.0 && band.y > 0.0 ? 0.0 : zone_beside(band));
 	}
-	bool middle = false;
+	bool middle = false, corner = false;
 	float side = 0.0;
 	uint rays = 0u;
-	for (int i = 0; i < 8 && (i < 1 || abs(to) > 0.02 * reach); i++) {
+	vec2 between = vec2(lo, hi);         // where the way in is, as far as known
+	for (int i = 0; i < 12 && (i < 1 || abs(to) > 0.02 * reach); i++) {
 #ifdef COUNT_STEPS
 		count_step();
 #endif
-		// (along a side of a cube it may go to and fro between two)
-		to = clamp(X + (i < 3 ? to : 0.5 * to) / a.speed, lo, hi);
+		// (along a side of a cube it would go to and fro between two places)
+		if (i > 0) between = to > 0.0 ? vec2(X, between.y) : vec2(between.x, X);
+		to = clamp(X + to / a.speed, lo, hi);
+		if (i > 0 && (i > 3 || to < between.x || to > between.y)) to = 0.5 * (between.x + between.y);
 		// (the nodes are few for a long way from where the table was read)
 		if (abs(to - known) > 0.4) {
 			known = to;
@@ -915,6 +919,18 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		a = zone_leg_near(z.g, sd, X, way.x);
 		if (q.cube) band = zone_band(q, a.p, a.dp, a.e);
 		middle = band.x < 0.0 && band.y > 0.0;
+		if (q.cube && !middle && !corner) {
+			// past a corner: whether by it or through it is seen where the ray is nearest to the box, bent on its way there
+			corner = true;
+			ZONE_SLABS v = q.slab * a.p - q.offset, vd = q.slab * a.dp;
+			v = mix(v, -v, lessThan(vd, ZONE_SLABS(0.0)));
+			ZONE_SLABS w = 1.0 / max(abs(vd), ZONE_SLABS(1e-6));
+			float wide = 1.2 * q.size + half_, in_ = zone_most((-wide - v) * w), out_ = zone_least((wide - v) * w);
+			if (in_ < out_ && abs(in_ + out_) > 0.1 * reach) {
+				to = 0.5 * (in_ + out_);
+				continue;
+			}
+		}
 		side = middle ? 0.0 : zone_beside(band);
 		if (band.x > band.y) return false;
 		to = zone_in(q, a.p, a.dp, a.e, side);
