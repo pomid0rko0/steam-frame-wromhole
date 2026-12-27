@@ -13,6 +13,7 @@ var right: XRControllerTracker
 var server: Server
 var socket := StreamPeerTCP.new()
 var serial := 0
+var paces := 0
 
 
 func _initialize() -> void:
@@ -22,7 +23,26 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.demo = false
 	root.add_child(main)
+	RenderingServer.frame_pre_draw.connect(_pace)
 	_run()
+
+
+## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
+## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
+## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
+## toys are drawn ahead of the clock.
+func _pace() -> void:
+	paces += 1
+	if main.rate.trace.current:
+		main.rate.trace.current.paced_ns = roundi(1e9 / 60.0 * {0: 0.5, 3: 1.5}.get(paces % 7, 1.0))
+
+
+## A recording says nothing about the headset if the toys were not stepped as in it.
+func _stepped_ahead(first: int, end: int) -> bool:
+	var frames := range(first, end + 1).map(func(n: int) -> Server.Frame: return server.history[n % Server.CAPACITY])
+	return frames.all(func(f: Server.Frame) -> bool: return f.ahead > 0.0) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.lead > 0.005) \
+			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
 func _rpc(method: String, params := {}) -> Dictionary:
@@ -30,7 +50,10 @@ func _rpc(method: String, params := {}) -> Dictionary:
 	var msg := {"jsonrpc": "2.0", "id": serial, "method": method, "params": params}
 	socket.put_data((JSON.stringify(msg) + "\n").to_utf8_buffer())
 	var bytes := PackedByteArray()
-	for i in 300:
+	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
+	# worker encodes the pictures. The server itself gives up on them after 10 s.
+	var until := Time.get_ticks_msec() + 15000
+	while Time.get_ticks_msec() < until:
 		await process_frame
 		socket.poll()
 		var n := socket.get_available_bytes()
@@ -163,6 +186,7 @@ func _live_throw() -> void:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
+	U.check("the throw was recorded with the physics after submission", _stepped_ahead(save.first, save.last))
 	var clip := await _state("save_episode", save)
 	var layout := main.scene.duplicate(true)
 	layout["_comment"] = "Updated description"
@@ -340,6 +364,7 @@ func _pull_episode() -> void:
 	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
 		return
 	var end := server.last
+	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
 	var live := await _state("take_control")
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
@@ -471,14 +496,19 @@ func _run() -> void:
 	U.check("restored live settings", released.restored == start.frame and main.foveation.level == start.settings.foveation)
 	U.check("the experiment leaves the next toy's colour alone", main.hands.colors.state == colors)
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
+	main._on_session_hidden()
+	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
 	await _state("take_control")
 	await _state("step", {"changes": {"foveation": 1}})
+	main._on_session_visible()      # put on under control
+	U.check("control keeps its own pace", Engine.max_fps > 0)
 	socket.disconnect_from_host()
 	for i in 30:
 		await process_frame
 		if not server.control:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
+	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _live_throw()
 	await _open_menu()
 	await _pull_episode()

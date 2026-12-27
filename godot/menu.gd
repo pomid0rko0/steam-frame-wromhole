@@ -149,7 +149,7 @@ func _ready() -> void:
 		set_render_scale(float(cfg.get_value("render", "eye", 1.0)))
 		_set_foveation(int(cfg.get_value("render", "foveation_level", DEFAULT_FOVEATION)))
 		var eye := eye_size(render_scale)
-		print("refresh: foveation %d (%s) at the start; eye gaze (XR_EXT_eye_gaze_interaction) %s; eye %dx%d (%.0f%%), %s recommends %dx%d"
+		Journal.line("refresh: foveation %d (%s) at the start; eye gaze (XR_EXT_eye_gaze_interaction) %s; eye %dx%d (%.0f%%), %s recommends %dx%d"
 				% [foveation, FOV_LOG[foveation], xr.is_eye_gaze_interaction_supported(), eye.x, eye.y,
 				render_scale * 100.0, runtime, int(runtime_eye.x), int(runtime_eye.y)])
 	rate.changed.connect(_on_rate)
@@ -318,7 +318,7 @@ func set_open(on: bool) -> void:
 		refresh()
 	_show()
 	_update_strip()
-	print("menu: %s" % ("open" if open else "closed"))
+	Journal.line("menu: %s" % ("open" if open else "closed"))
 
 
 ## The picked row up (step -1) or down (+1), round at the ends. What was stepped to on the row
@@ -563,14 +563,14 @@ func choose_scale(v: float) -> void:
 	scale_chosen = true
 	_save()
 	var eye := eye_size(render_scale)
-	print("refresh: eye %dx%d (%.0f%%), foveation %d" % [eye.x, eye.y, render_scale * 100.0, foveation])
+	Journal.line("refresh: eye %dx%d (%.0f%%), foveation %d" % [eye.x, eye.y, render_scale * 100.0, foveation])
 	_set_text(_compose())
 
 
 ## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
 func _slid() -> void:
 	_save()
-	print("menu: throat ", main.length_text())
+	Journal.line("menu: throat ", main.length_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
@@ -585,7 +585,7 @@ func choose_foveation(level: int) -> void:
 	_set_foveation(level)
 	foveation_chosen = true
 	_save()
-	print("refresh: foveation %d (%s), eye at %.0f%%" % [foveation, FOV_LOG[foveation], render_scale * 100.0])
+	Journal.line("refresh: foveation %d (%s), eye at %.0f%%" % [foveation, FOV_LOG[foveation], render_scale * 100.0])
 	_set_text(_compose())
 
 
@@ -593,7 +593,7 @@ func show_gaze(on: bool) -> void:
 	if main.gaze_dot == null:
 		return
 	main.gaze_dot.visible = on
-	print("refresh: gaze dot %s, gaze %s" % ["on" if on else "off", main.gaze_text()])
+	Journal.line("refresh: gaze dot %s, gaze %s" % ["on" if on else "off", main.gaze_text()])
 	refresh()
 
 
@@ -601,7 +601,7 @@ func show_gaze(on: bool) -> void:
 func show_beam(on: bool) -> void:
 	main.hands.beam = on
 	_save()
-	print("menu: the pointing beams %s" % ("on" if on else "off"))
+	Journal.line("menu: the pointing beams %s" % ("on" if on else "off"))
 	refresh()
 
 
@@ -609,7 +609,7 @@ func show_beam(on: bool) -> void:
 func set_strip(on: bool) -> void:
 	strip_on = on
 	_save()
-	print("menu: the line below %s" % ("on" if on else "off"))
+	Journal.line("menu: the line below %s" % ("on" if on else "off"))
 	_show()
 	refresh()
 
@@ -658,7 +658,7 @@ func foveation_source() -> String:
 ## The foveation's coarse texels tinted by their size (Foveation.show), or not; not kept.
 func show_foveation(on: bool) -> void:
 	main.foveation.show = on
-	print("menu: the foveation's zones %s" % ("shown" if on else "hidden"))
+	Journal.line("menu: the foveation's zones %s" % ("shown" if on else "hidden"))
 	refresh()
 
 
