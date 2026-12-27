@@ -24,7 +24,7 @@ Checks per eye:
   bodies: in a band round each body's outline in the picture and inside it, the pixels whose ray
     meets a red ball or a green cube against the picture's red and green: at most MAX_FAR
     mismatches beyond MAX_EDGE px of the traced outline, and each body's image's centre within
-    MAX_OFFSET px (where it is MIN_THICK texels across, at least MIN_IMAGE px of it: the slivers near the throat's
+    MAX_OFFSET px (where it is more than MIN_THICK texels deep, at least MIN_IMAGE px of it: the slivers near the throat's
     photon sphere, a pixel or two thick, move by a pixel with the last digits of the eye's place,
     and the outline's check takes them; one such image at least); rays still going at RAY_MAX are
     left out, at most MAX_GOING of the picture, and so is a pixel whose ray a quarter of a pixel off
@@ -65,7 +65,7 @@ MAX_FAR = 10
 MAX_OFFSET = 0.5
 BAND = 4
 MIN_IMAGE = 30          # px: an image's centre is checked if it has this many
-MIN_THICK = 2.0         # where it is at least this many texels across
+MIN_THICK = 2.0         # where it is over this many texels deep: a line's centre moves with a few of its pixels
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
 STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
                         # smaller than the video's takes them in proportion (load)
@@ -840,11 +840,11 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
         nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))[1]
         # each image's thick part: the slivers that run into it near the photon sphere would take the
         # centre along with their last pixels, which come and go
-        lab, thick = ndimage.label(ndimage.distance_transform_edt(Rf) > MIN_THICK / 2 * texel)
+        lab, thick = ndimage.label(ndimage.distance_transform_edt(Rf) > MIN_THICK * texel)
         worst, measured = 0.0, 0
         for k in range(1, thick + 1):
             at = lab == k
-            reg = ndimage.binary_dilation(at, iterations=int(np.ceil(MIN_THICK / 2 * texel[at].max())) + 1)
+            reg = ndimage.binary_dilation(at, iterations=int(np.ceil(MIN_THICK * texel[at].max())) + 1)
             ry, rx = np.nonzero(Rf & reg); gy2, gx2 = np.nonzero(A & reg & ~spread)
             if len(rx) < MIN_IMAGE:
                 continue
