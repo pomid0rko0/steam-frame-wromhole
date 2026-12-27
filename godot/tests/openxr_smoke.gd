@@ -28,6 +28,7 @@ extends SceneTree
 ##   tools/test_openxr.sh
 
 const U := preload("res://tests/util.gd")
+const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
@@ -40,10 +41,7 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
 var shares := 1
-var server: Server              # of the replay
-var recorded := 0               # its frame, with the menu open
-var look: Array                 # Util.menu_look then
-var rows: Dictionary            # Menu.drawn before the replay
+var controlling := false        # an agent's turn (_replay): the frames below wait
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 
@@ -66,9 +64,11 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
+	if controlling:
+		return false
 	frames += 1
 	# the frame before was drawn at these sizes (Menu.set_eye changes them at a frame's start)
-	if frames > 2 and main.in_xr and not (server and server.control) and Vector2i(main.xr.get_render_target_size()) != main.xr_view.size:
+	if frames > 2 and main.in_xr and Vector2i(main.xr.get_render_target_size()) != main.xr_view.size:
 		mismatched.append([frames - 1, Vector2i(main.xr.get_render_target_size()), main.xr_view.size])
 	var p: Menu = main.menu
 	var r: FrameRate = main.rate
@@ -179,8 +179,8 @@ func _process(_delta: float) -> bool:
 				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
 		U.check("too slow: judged, red", _indicator(false), str(r.seconds))
-	if j > 60 and j < 70:
-		_replay(p, j - 61)
+	if j == 61:
+		_replay(p)
 	var b: Bench = main.bench
 	if j == 70:
 		b.warm = 0.1
@@ -378,49 +378,72 @@ func _gravity(p: Menu) -> void:
 		print("  ", seen)
 
 
+## The game's own. Its port is one per machine, so the test's other run (SHARES) may have it.
+func _server() -> Server:
+	for n in main.get_children():
+		if n is Server:
+			return n
+	var other := Server.new(main, "test", 0)
+	main.add_child(other)
+	return other
+
+
+func _draws(n: int) -> void:
+	for i in n + 1:             # the first one comes in the same frame as _process
+		await process_frame
+
+
 ## What only a real runtime's menu has: the rate, the size, the foveation. All of them change after
-## the frame is recorded, one of them (110%, yellow) before it has taken effect. scene_mcp_test.gd has the rest.
-func _replay(p: Menu, step: int) -> void:
-	if step == 0:
-		server = Server.new(main, "test", 0)
-		main.add_child(server)
-		p.set_open(true)
-		p.bench_status("замер: 3,1 мс")
-		p.select("scale")
-		p.change(1)
-	elif step == 1:
-		recorded = server.last
-		look = U.menu_look(p)
-		U.check("a frame recorded with 110% picked, 144 Hz chosen, the foveation off", recorded > 0 and _value(p, "scale") == _shown(p, 1.1)
-				and _color(p, "scale") == p.COLOR_PENDING and _value(p, "rate") == "144 Гц" and _value(p, "fov") == "выкл")
-		p.move(1)
-		p.choose_scale(0.9)
-		p.choose_foveation(2)
-		p.show_foveation(true)
-		main.rate.choose(90.0)
-		p.bench_status("замер: другой\nпропусков 0")
-	elif step == 3:
-		rows = p.drawn
-		U.check("other settings since", _value(p, "scale") == _shown(p, 0.9) and _value(p, "rate") == "90 Гц"
-				and _value(p, "fov") == "средняя" and _value(p, "zones") == "вкл" and _eye() == _at(p, 0.9))
-		server.control = Server.ControlSession.new(main, server.current, server.views)
-		main.drive = server._play
-		server.control.show(server._frame(recorded), {})
-	elif step == 4:
-		main.rate.changed.emit()        # as when vrcmd has written the rate
-	elif step == 5:
-		U.check("replay: the rate, the size, the foveation and the result as they were", U.menu_look(p) == look,
-				str(look.filter(func(s: String) -> bool: return not U.menu_look(p).has(s))).left(300))
-		server._release()
-	elif step == 7:
-		U.check("release: the menu of now, the images at 90%", p.drawn.lines == rows.lines and p.drawn.bench == rows.bench
-				and _eye() == _at(p, 0.9) and main.xr_view.size == _at(p, 0.9), str(_eye()))
-		server.queue_free()
-		p.show_foveation(false)
-		p.choose_foveation(0)
-		p.choose_scale(1.0)
-		p.bench_status("")
-		p.set_open(false)
+## the frame is recorded, one of them (110%, yellow) before it has taken effect. scene_mcp_test.gd has
+## the rest. A client asks, as an agent would: the server picks the moment between two of OpenXR's frames.
+func _replay(p: Menu) -> void:
+	controlling = true
+	var server := _server()
+	p.set_open(true)
+	p.bench_status("замер: 3,1 мс")
+	p.select("scale")
+	p.change(1)
+	p.pending_t = -60.0         # it still waits when the frame is recorded, however slow the machine
+	main.rate.pause()           # and the head's lines stay from that frame to the reading below
+	var before := server.last
+	await _draws(2)
+	var recorded := server.last
+	var look := U.menu_look(p)
+	U.check("a frame recorded with 110% picked, 144 Hz chosen, the foveation off", recorded > before and _value(p, "scale") == _shown(p, 1.1)
+			and _color(p, "scale") == p.COLOR_PENDING and _value(p, "rate") == "144 Гц" and _value(p, "fov") == "выкл")
+	main.rate.resume()
+	p.move(1)
+	p.choose_scale(0.9)
+	p.choose_foveation(2)
+	p.show_foveation(true)
+	main.rate.choose(90.0)
+	p.bench_status("замер: другой\nпропусков 0")
+	await _draws(2)
+	var rows := p.drawn
+	U.check("other settings since", _value(p, "scale") == _shown(p, 0.9) and _value(p, "rate") == "90 Гц"
+			and _value(p, "fov") == "средняя" and _value(p, "zones") == "вкл" and _eye() == _at(p, 0.9))
+	var client := Client.new(self)
+	await client.open(server.server.get_local_port())
+	var reply: Dictionary = await client.call_tool("take_control")
+	U.check("control", server.control != null, str(reply).left(300))
+	await client.call_tool("replay", {"first": recorded})
+	main.rate.changed.emit()    # as when vrcmd has written the rate
+	await process_frame
+	var now := U.menu_look(p)
+	U.check("replay: the rate, the size, the foveation and the result as they were", server.control != null and now == look,
+			str(look.filter(func(l: String) -> bool: return not now.has(l))).left(300))
+	await client.call_tool("release")
+	await _draws(2)
+	U.check("release: the menu of now, the images at 90%", server.control == null and p.drawn.lines == rows.lines
+			and p.drawn.bench == rows.bench and _eye() == _at(p, 0.9) and main.xr_view.size == _at(p, 0.9), str(_eye()))
+	client.close()
+	p.show_foveation(false)
+	p.choose_foveation(0)
+	p.choose_scale(1.0)
+	p.bench_status("")
+	p.set_open(false)
+	await _draws(2)
+	controlling = false
 
 
 ## The images OpenXR takes for each eye, as Godot makes them (truncated).
