@@ -20,10 +20,14 @@ func _initialize() -> void:
 		_check_running.call_deferred(args)
 
 
-## The app that gets killed: the rates given are asked for in turn, as Bench does.
+## The app that gets killed: the rates given are asked for in turn, as Bench does. "written" at the end:
+## killed only once the settings say which one SteamVR has, else maybe in the middle of writing that.
 func _check_running(rates: PackedStringArray) -> void:
 	var r := _start()
 	for hz in rates:
+		if hz == "written":
+			Menu._written()
+			break
 		r.borrow(hz.to_float())
 		await _settle(r)
 	U.store(fake + "/lent", "")
@@ -32,6 +36,7 @@ func _check_running(rates: PackedStringArray) -> void:
 
 
 func _run() -> void:
+	_whole()
 	var i := 0
 	for own: float in FrameRate.FRAME_RATES:
 		for check: Array in [[Bench.RATE], [Bench.RATE, Bench.TOUR_RATE]]:
@@ -78,7 +83,7 @@ func _run() -> void:
 	for case: Array in [[[Bench.RATE], 96.0], [[Bench.RATE], Bench.TOUR_RATE], [[Bench.RATE], 0.0],
 			[[Bench.RATE, Bench.TOUR_RATE], Bench.RATE], [[Bench.RATE, Bench.TOUR_RATE], 0.0]]:
 		_steamvr(120.0)
-		await _cut(case[0])
+		await _cut(case[0], true)
 		U.steamvr_file(APP, 120.0)
 		U.store(fake + "/value", "%.0f" % case[1])
 		r = _start()
@@ -133,6 +138,29 @@ func _run() -> void:
 	U.finish(self)
 
 
+## An app killed while it writes the settings leaves the file as it is then: it is whole all the while.
+func _whole() -> void:
+	var texts := []
+	for length: float in [8.0, 40.0]:
+		var cfg := ConfigFile.new()
+		cfg.set_value("throat", "length", length)
+		texts.append(cfg.encode_to_text())
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), texts[0])
+	var seen := {}
+	for i in 400:
+		var cfg := ConfigFile.new()
+		cfg.parse(texts[i % 2])
+		Menu._write(cfg)
+		while not WorkerThreadPool.is_task_completed(Menu._writing):
+			var now := FileAccess.get_file_as_string(Menu.SETTINGS)
+			seen[now] = seen.get(now, 0) + 1
+	Menu._written()
+	var broken := seen.keys().filter(func(s: String) -> bool: return not texts.has(s))
+	U.check("the settings file is whole in the middle of a write", seen.size() >= 2 and broken.is_empty(),
+			"read %d times, broken %d" % [seen.values().reduce(func(a: int, b: int) -> int: return a + b, 0),
+			broken.reduce(func(a: int, s: String) -> int: return a + seen[s], 0)])
+
+
 ## SteamVR with this rate for the app (0: none), nothing to put back.
 func _steamvr(hz: float) -> void:
 	U.fake_steamvr(APP, hz)
@@ -155,9 +183,9 @@ func _kept() -> Array:
 
 
 ## A second app at these rates, killed once SteamVR has the last.
-func _cut(rates: Array) -> bool:
+func _cut(rates: Array, written := false) -> bool:
 	var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--xr-mode", "off", "--path",
-			ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--"] + rates.map(func(r: float) -> String: return "%.0f" % r))
+			ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--"] + rates.map(func(r: float) -> String: return "%.0f" % r) + (["written"] if written else []))
 	var until := Time.get_ticks_msec() + 30000
 	while not FileAccess.file_exists(fake + "/lent") and Time.get_ticks_msec() < until:
 		await create_timer(0.05).timeout

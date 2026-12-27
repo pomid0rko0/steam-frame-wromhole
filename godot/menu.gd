@@ -657,7 +657,15 @@ static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 n
 ## which the throat's length is let go was late.
 static func _write(cfg: ConfigFile) -> void:
 	_written()
-	_writing = WorkerThreadPool.add_task(func() -> void: cfg.save(SETTINGS), true, "settings")
+	_writing = WorkerThreadPool.add_task(_replace.bind(cfg), true, "settings")
+
+
+## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
+## empty for a while, and an app killed right then (a crash, tools/frame.sh stop, SteamVR's panel)
+## loses every setting, with the rate to put back.
+static func _replace(cfg: ConfigFile) -> void:
+	if cfg.save(SETTINGS + ".new") == OK:
+		DirAccess.rename_absolute(SETTINGS + ".new", SETTINGS)
 
 
 ## Returns once the file is whole: before it is read or written again, and before the app quits.
