@@ -177,7 +177,9 @@ EOF
 		log) tail -n "${2:-60}" "$LOGS/godot.log" ;;
 		cat)
 			cat "$LOGS/godot.log"
-			[ ! -f "$LOGS/frames.log" ] || cat "$LOGS/frames.log"     # a line per frame of a speed check (journal.gd)
+			# a speed check's line per frame, in the file this very log names (journal.gd)
+			frames=$(sed -n 's/^every frame: \(frames_[0-9]*\.log\)$/\1/p' "$LOGS/godot.log" | tail -1)
+			[ -z "$frames" ] || cat "$LOGS/$frames"
 			;;
 	esac
 	exit 0

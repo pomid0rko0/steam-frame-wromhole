@@ -1,6 +1,7 @@
 extends SceneTree
 ## A log that takes 20 ms a line, as a file does while its disk is busy, must not hold up the
-## caller (Journal). No line may be lost, moved or given a later time because of that.
+## caller (Journal). No line may be lost, moved or given a later time because of that, and nothing
+## in the game may go round it.
 ##   godot --headless --xr-mode off --path . -s res://tests/journal_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -10,9 +11,12 @@ const SLOW_MS := 20
 
 class SlowDisk extends Logger:
 	var got := []           # [text, Journal's time, thread]
+	var named := []
 	var mutex := Mutex.new()
 
 	func _log_message(message: String, _error: bool) -> void:
+		if message.begins_with(Journal.FRAMES_ARE):
+			named.append(message.trim_prefix(Journal.FRAMES_ARE).strip_edges())
 		if message.begins_with("line "):
 			OS.delay_msec(SLOW_MS)
 			mutex.lock()
@@ -20,7 +24,27 @@ class SlowDisk extends Logger:
 			mutex.unlock()
 
 
+## The file of the lines about every frame, as the log names it for tools/frame.sh.
+func _frames(disk: SlowDisk) -> String:
+	return Journal.FRAMES.get_base_dir().path_join(disk.named[-1]) if disk.named else ""
+
+
+## The scripts that print by themselves, on whatever thread they run.
+func _printing(dir: String) -> Array:
+	var found := []
+	var call := RegEx.create_from_string("(?m)^[^#\\n\"]*\\b(print|prints|printt|print_rich|printraw)\\(")
+	for name in DirAccess.get_files_at(dir):
+		if name.get_extension() == "gd" and name != "journal.gd" and call.search(FileAccess.get_file_as_string(dir.path_join(name))):
+			found.append(dir.path_join(name))
+	for sub in DirAccess.get_directories_at(dir):
+		if sub != "tests" and not sub.begins_with("."):
+			found += _printing(dir.path_join(sub))
+	return found
+
+
 func _initialize() -> void:
+	U.check("the search finds a script that prints", _printing("res://tests").size() > 0)
+	U.check("the game's lines all go through Journal", _printing("res://").is_empty(), str(_printing("res://")))
 	var disk := SlowDisk.new()
 	OS.add_logger(disk)
 	Journal.line("line ", 0)
@@ -28,8 +52,9 @@ func _initialize() -> void:
 	disk.got.clear()
 
 	for run in 2:       # the app can start again in the same process (tests)
+		var last := _frames(disk)
 		Journal.start()
-		U.check("an earlier run's frames are gone", not FileAccess.file_exists(Journal.FRAMES))
+		U.check("an earlier run's frames are gone", run == 0 or last != "" and not FileAccess.file_exists(last), last)
 		var said := []
 		var longest := 0
 		for i in LINES:
@@ -46,11 +71,12 @@ func _initialize() -> void:
 		var late := 0
 		for i in LINES:
 			late = maxi(late, absi(disk.got[i][1] - said[i]))
-		U.check("a line about a frame goes to its own file only", FileAccess.get_file_as_string(Journal.FRAMES)
+		U.check("a line about a frame goes to its own file only", FileAccess.get_file_as_string(_frames(disk))
 				== "".join(range(LINES).map(func(i: int) -> String: return "line about frame %d\n" % i)))
 		U.check("each with the time it was said", late < SLOW_MS * 500, "%d us apart at most" % late)
 		U.check("on a thread of its own", disk.got.all(func(g: Array) -> bool: return g[2] != OS.get_main_thread_id()))
 		disk.got.clear()
 	OS.remove_logger(disk)
-	DirAccess.remove_absolute(Journal.FRAMES)
+	U.check("each run names a file of its own", disk.named.size() == 2 and disk.named[0] != disk.named[1], str(disk.named))
+	DirAccess.remove_absolute(_frames(disk))
 	U.finish(self)
