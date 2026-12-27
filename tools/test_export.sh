@@ -318,7 +318,7 @@ EOF
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
 		test_session --full
-		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$1"; }
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)

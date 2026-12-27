@@ -210,6 +210,29 @@ func _make(n: Vector2i) -> void:
 	sample_mat.set_shader_parameter("fov_warp", warp_tex)
 
 
+## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
+func release() -> void:
+	enabled = false
+	for t in [fov_tex, warp_tex]:
+		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	# a shader takes its pipelines and uniform sets with it
+	for r: RID in _shaders.values() + [_ubo, _eyes, _tex, _xt, _warp, _sampler, _lens, _tail_args, _tail_data, _tail_picks]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_tex = RID()
+	_mutex.unlock()
+
+
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
