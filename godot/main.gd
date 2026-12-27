@@ -90,6 +90,7 @@ const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the 
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
+var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
 # SteamVR on Frame lets a frame begin about 8 ms before it must be ready, and the GPU starts only
 # once the main thread has recorded it. All the main thread does first is taken from the GPU's
@@ -216,10 +217,11 @@ func _ready() -> void:
 	if monitor:
 		add_child(monitor)
 	RenderingServer.frame_post_draw.connect(_drawn)
+	tree_exiting.connect(_leave)
 
 
 ## The children have left by now, with their last lines.
-func _exit_tree() -> void:
+func _leave() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_drawn):
 		RenderingServer.frame_post_draw.disconnect(_drawn)
 	Engine.max_fps = 0
@@ -613,12 +615,21 @@ func _on_recentered() -> void:
 
 ## The runtime paces the frames it shows. While it shows none, before and after a session or on an
 ## unworn headset, nothing else would hold the main loop back: the window no longer does (_draw_window).
+## A control session paces its own (Views.take). The headset may be put on meanwhile, so that
+## session's end asks here again and does not bring back what was right at its start.
+func pace() -> void:
+	if live:
+		Engine.max_fps = 0 if shown else HIDDEN_FPS
+
+
 func _on_session_hidden() -> void:
-	Engine.max_fps = HIDDEN_FPS
+	shown = false
+	pace()
 
 
 func _on_session_visible() -> void:
-	Engine.max_fps = 0
+	shown = true
+	pace()
 	Journal.line("XR session visible (no input focus: dashboard open?)")
 	_draw_window()
 	_log_vis_mask()

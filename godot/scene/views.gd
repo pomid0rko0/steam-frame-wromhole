@@ -15,7 +15,6 @@ var _far: float
 var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
-var _max_fps: int
 
 
 func _get_name() -> StringName:
@@ -36,13 +35,10 @@ func take(live: Frame) -> void:
 	XRServer.remove_interface(xr)
 	foveation.xr = self
 	# OpenXR no longer paces the main loop, including while waiting for a client.
-	_max_fps = Engine.max_fps
-	if not _max_fps:
-		Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
+	Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
 
 
 func release() -> void:
-	Engine.max_fps = _max_fps
 	XRServer.remove_interface(self)
 	XRServer.add_interface(xr)
 	XRServer.add_interface(self)

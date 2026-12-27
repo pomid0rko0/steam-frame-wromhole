@@ -24,6 +24,7 @@ func release() -> void:
 	views.release()
 	original.restore(m)
 	m.live = true
+	m.pace()
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
 	m.rate.resume()
 	m.menu.set_process(true)

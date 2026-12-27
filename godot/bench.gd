@@ -840,8 +840,6 @@ func _tour(delta: float) -> void:
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
 		return
-	if play:
-		play.stop()
 	if steam.finish() or main.rate.trace.pending():
 		counting = false
 		phase = "presentations"
@@ -931,6 +929,10 @@ func _ru(at: Variant, yaw: float, pitch: float) -> String:
 
 
 func _finish(tour_line: String) -> void:
+	if play:
+		play.stop()
+		play = null
+	laps = 0
 	running = false
 	counting = false
 	phase = ""
