@@ -413,23 +413,16 @@ vec4 zone_filled(uint place, uint near, uint v, vec2 f) {
 // Bodies seen one past another in a texel. Near the limit all of them can be: fewer layers there mix
 // their colours in the wrong shares.
 #define FOV_LAYERS 8
-// a displayable linear colour in ten bits a channel, evenly to the eye
-uint fov_pack(vec3 c) {
-	uvec3 q = uvec3(sqrt(clamp(c, 0.0, 1.0)) * 1023.0 + 0.5);
-	return q.r | (q.g << 10) | (q.b << 20);
-}
-vec3 fov_unpack(uint q) {
-	vec3 c = vec3(q & 1023u, (q >> 10) & 1023u, q >> 20) / 1023.0;
-	return c * c;
-}
+// They wait for their colours in the group's memory: with the light worked out amid the search the program
+// needs more registers than a core has, and keeps the rest in memory a hundred times slower.
+shared uvec4 s_hits[64 * FOV_LAYERS];      // the way there (m), its rays, the place on the way, and (side, half_) as half floats
+shared uint s_which[64 * FOV_LAYERS];      // which body, and on what piece of the way from the 8th bit
 // What the texel's rays show of the bodies near (their ranks' bits) before back: the mean colour, and the
 // way to what most of them show, -1 where none meets any
 vec4 fov_bodies(ZonePath z, ZoneFoot f, uint near, uint pieces, vec4 e, vec3 tr, vec4 back) {
-	// the bodies in the order the ray passes them as a rule: nothing behind one that hides all is looked for
-	float lens[FOV_LAYERS];
-	uint rays[FOV_LAYERS], cols[FOV_LAYERS];
-	int n = 0;
+	uint mine = gl_LocalInvocationIndex * uint(FOV_LAYERS), n = 0u;
 	float far = back.a;
+	// in the order the ray passes them as a rule: nothing behind those that hide all is looked for
 	bool rising = z.first == 2 ? z.dl2 > 0.0 : (z.dir.x < 0.0) == (e.x < 0.0);
 	while (near != 0u) {
 		int rank = rising ? findLSB(near) : findMSB(near);
@@ -439,40 +432,39 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uint near, uint pieces, vec4 e, vec3 tr,
 		h.len = far;
 		if (!zone_meet(z, zone_body(i >= zb.n.x, zb.body[4 * i], zb.body[4 * i + 1], zb.body[4 * i + 2], zt.axes[2 * i], zt.axes[2 * i + 1],
 				zb.body[4 * i + 3].x, e.yzw, tr), f, pieces, h)) continue;
-		float off;
-		uint key;
-		vec3 c = fov_body(i, z, h, e.yzw, tr, off, key);
-		if (!geo_finite(c.r + c.g + c.b)) continue;
-		int at = n;
-		while (at > 0 && lens[at - 1] > h.len) at--;
-		if (at == FOV_LAYERS) continue;
-		n = min(n + 1, FOV_LAYERS);
-		for (int j = n - 1; j > at; j--) {
-			lens[j] = lens[j - 1];
-			rays[j] = rays[j - 1];
-			cols[j] = cols[j - 1];
+		uint at = n;
+		while (at > 0u && uintBitsToFloat(s_hits[mine + at - 1u].x) > h.len) at--;
+		if (at == uint(FOV_LAYERS)) continue;
+		n = min(n + 1u, uint(FOV_LAYERS));
+		for (uint j = n - 1u; j > at; j--) {
+			s_hits[mine + j] = s_hits[mine + j - 1u];
+			s_which[mine + j] = s_which[mine + j - 1u];
 		}
-		lens[at] = h.len;
-		rays[at] = h.rays;
-		cols[at] = fov_pack(c);
+		s_hits[mine + at] = uvec4(floatBitsToUint(h.len), h.rays, floatBitsToUint(h.s), packHalf2x16(vec2(h.side, h.half_)));
+		s_which[mine + at] = uint(i) | (uint(h.on) << 8);
 		uint taken = 0u;
-		for (int j = 0; j < n; j++) {
-			taken |= rays[j];
+		for (uint j = 0u; j < n; j++) {
+			taken |= s_hits[mine + j].y;
 			if (taken == ~0u) {
-				far = lens[j];
-				n = j + 1;
+				far = uintBitsToFloat(s_hits[mine + j].x);
+				n = j + 1u;
 			}
 		}
 	}
-	if (n == 0) return vec4(back.rgb, -1.0);
+	if (n == 0u) return vec4(back.rgb, -1.0);
 	vec3 col = vec3(0.0);
 	uint left = ~0u;
 	float len = back.a;
-	for (int j = 0; j < n; j++) {
-		uint rest = left & ~rays[j];
-		col += float(bitCount(left ^ rest)) / 32.0 * fov_unpack(cols[j]);
+	for (uint j = 0u; j < n; j++) {
+		uvec4 a = s_hits[mine + j];
+		uint which = s_which[mine + j], rest = left & ~a.y, key;
+		vec2 beside = unpackHalf2x16(a.w);
+		float off;
+		vec3 c = fov_body(int(which & 0xffu), z, ZoneHit(uintBitsToFloat(a.x), int(which >> 8), uintBitsToFloat(a.z), beside.x, a.y, beside.y), e.yzw, tr, off, key);
+		if (!geo_finite(c.r + c.g + c.b)) continue;
+		col += float(bitCount(left ^ rest)) / 32.0 * min(c, vec3(1.0));
 		// the way to what most of the texel shows
-		if (bitCount(left) > 16 && bitCount(rest) <= 16) len = lens[j];
+		if (bitCount(left) > 16 && bitCount(rest) <= 16) len = uintBitsToFloat(a.x);
 		left = rest;
 	}
 	return vec4(col + float(bitCount(left)) / 32.0 * back.rgb, len);
