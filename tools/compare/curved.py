@@ -56,7 +56,8 @@ from scipy.spatial.distance import cdist
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
 MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
-MAX_BARE = 3            # px a body must cover all across, with none of its kind within REACH: right eyes have none
+MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
+                        # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
 MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner than a pixel for
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
@@ -89,6 +90,7 @@ BODY_LIGHT = 0.2, 1.5   # the darkest a body's channel is in foveation's texture
 MIN_VIEW = 0.01         # of the picture: a view of the background as large is spoiled apart too
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
+ROUND = np.add.outer(np.abs(np.arange(-2, 3)), np.abs(np.arange(-2, 3))) < 4         # within 2 px and a bit
 QUARTERS = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]   # px off a centre
 THIN_STEPS = 8          # Newton's steps towards an image thinner than a pixel at most
 THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of their gap
@@ -1089,7 +1091,10 @@ class Bodies:
         there = np.zeros((H, W), bool)
         for k in (1, 2):
             there |= (self.want == k) & ndimage.binary_dilation(show == k, np.ones((2 * REACH + 1, 2 * REACH + 1)))
-        bare = int((self.sure & ~there).sum())
+        bare = self.sure.copy()
+        for k in (1, 2):
+            bare &= (self.want != k) | ~ndimage.binary_dilation(show == k, ROUND)
+        bare = int(bare.sum())
         if any and bare > self.most_bare:
             return ['bare'], None
         share = sum(np.bincount(which[there[where]], minlength=len(self.long)) for which, where in self.lone)
