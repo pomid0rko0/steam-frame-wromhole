@@ -544,6 +544,8 @@ mv "$receipt" "$EXE" device/before/
 echo ID=steamos > device/os-release
 : > calls
 HOME=$DEVICE stock tools/frame.sh run "$offline"
+HOME=$DEVICE stock tools/frame.sh run     # what is there, by its record
+HOME=$DEVICE stock tools/frame.sh stop
 if grep -qx scp calls; then echo "the headset connected to itself"; exit 1; fi
 HOME=$DEVICE stock tools/frame.sh log 1 | grep -Fx "build: $EXPECTED"
 cmp "$EXE" device/before/wormhole_vr.arm64
