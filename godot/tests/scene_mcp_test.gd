@@ -275,7 +275,7 @@ func _in_use() -> void:
 		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
 				and shot.data.head == live.head and shot.data.eyes == live.eyes
 				and not main.recentered and main.camera.transform != hmd.head)
-		var kept := server.logbook.recent(4096, 0, 0).lines.map(func(l: Dictionary) -> String: return l.text)
+		var kept: Array = server.logbook.recent(4096, 0, 0).lines.map(func(l: Dictionary) -> String: return l.text)
 		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
 				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
 		if sign == "worn":
