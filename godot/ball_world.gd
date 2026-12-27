@@ -49,6 +49,7 @@ const KINEMATIC := 1e9               # a held ball's mass against a free one (_p
 # RESTITUTION_BALL a ball it meets would fly off at 1 + RESTITUTION_BALL times the hand's speed, and one
 # pressed against the floor or another ball would gain speed from nothing; this is a soft hand's
 const RESTITUTION_KINEMATIC := 0.3
+const PARTED := 0.08                 # s without touching till a hand pushes what it let go (_part): a ball tossed 2 cm up is back later
 
 var space: WormholeSpace
 var scene: Dictionary
@@ -75,7 +76,8 @@ class Body:
 	# the tracker of the hand that places it: a toy it holds, or the hand's own ball. Such a body is
 	# kinematic: it pushes the others and is not pushed back.
 	var held := &""
-	var ghost := &""                 # the hand that let it go, until they are apart (_ghosted)
+	var ghost := &""                 # the hand that let it go and does not push it yet (_part)
+	var apart := 0.0                 # s since that hand last touched it
 	# s at rest (a ball held by friction, a cube hardly moving): asleep past SLEEP_TIME (asleep)
 	var still := 0.0
 
@@ -91,6 +93,7 @@ class Cube extends Body:
 	# what touched it when it fell asleep (_fall_asleep), a _spot each: names and values, as
 	# scene/episode.gd stores a body's fields as plain data
 	var rest: Array = []
+	var up := Vector4.ZERO           # which way was up when it came to rest (_up)
 
 
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
@@ -164,11 +167,45 @@ func _drop_oldest(list: Array) -> bool:
 
 
 ## The throat's length changed, it was 2 Lc0 (main.set_length). Each toy goes with its part of the
-## throat (WormholeSpace.carried_l) and wakes: gravity and the distances in the cylinder are new.
+## throat (WormholeSpace.carried_l). Distances change only in the curved zone, where nothing rests on
+## the floor, and no toy outside it reaches one that gets nearer or farther. So those in it start to
+## rest anew, the waking too: some float ready to sleep, and a shorter cylinder can put one inside
+## another. Outside only gravity is new, and what it leaves in place (_holds) sleeps on. The menu's row
+## held changes the length in every frame, and waking them all each time doubled the physics' time.
 func carry(Lc0: float) -> void:
+	var zone := Lc0 + space.L - space.Lc
+	var bent := {}
+	var here := {}
 	for b: Body in balls + cubes:
+		here[_name(b)] = b
+		if absf(b.l) < zone:
+			bent[b] = true
 		b.l = space.carried_l(b.l, Lc0)
-		b.still = 0.0
+		if b is Cube:
+			# the spots go along, or each support would seem to have left (_moved)
+			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array: return [r[0], space.carried_l(r[1], Lc0), r[2], r[3]])
+	for b: Body in balls + cubes:
+		if b.still > 0.0 and (bent.has(b) or not _holds(b, here)):
+			_rouse(b)
+
+
+## Whether b, at rest outside the zone, stays where it is in the gravity of a new length. Friction
+## holds a ball as in _floor. A cube that only the solver can tell about (_stands) stays until up has
+## turned so far that its weight presses SLOP beside where it did.
+func _holds(b: Body, here: Dictionary) -> bool:
+	var c := b as Cube
+	if not c:
+		var g := space.potential_grad(b.l, b.n)
+		var N := space.height_grad(b.l, b.n).normalized()
+		var weight := g.dot(N)
+		return (g - weight * N).length() <= ROLLING_RESISTANCE * weight
+	var up := _up(c)
+	if (up - c.up).length() * c.half <= SLOP:
+		return true
+	if not asleep(c) or not _stands(c, c.rest, here):
+		return false
+	c.up = up
+	return true
 
 
 ## How far the point P of R^4 is from the surface of a ball or a cube (chord distance; a ball's
@@ -201,6 +238,7 @@ func step(delta: float, hands: Array[Ball]) -> void:
 		_acc = maxf(_acc - count * DT, 0.0)
 	var here := {}
 	for _sub in count:
+		_part(hands)
 		_wake_unsupported(hands, here)
 		for b in balls:
 			if b.held != &"":
@@ -452,7 +490,7 @@ func _pair(a: Ball, b: Ball, e: float) -> void:
 
 ## A hand (kinematic sphere) pushing a free ball.
 func _push(b: Ball, hand: Ball) -> void:
-	if _ghosted(b, hand):
+	if b.ghost != &"" and b.ghost == hand.held:
 		return
 	var Eb := space.embed(b.l, b.n)
 	var Eh := space.embed(hand.l, hand.n)
@@ -470,16 +508,55 @@ func _push(b: Ball, hand: Ball) -> void:
 	_move(b, Nb, pen)
 
 
-## A toy just let go is not pushed by the hand that let it go until it is clear of the hand: the
-## hand held it touching or inside, and set down gently it would be pushed away at once.
-func _ghosted(b: Body, hand: Ball) -> bool:
-	var g: StringName = b.ghost
-	if g == &"" or g != hand.held:
-		return false
-	if distance_to(b, space.embed(hand.l, hand.n)) < hand.radius + 0.01:
-		return true
-	b.ghost = &""
-	return false
+## A toy just let go is not pushed by the hand that let it go while they touch: the hand held it
+## touching or inside, and set down gently it would be pushed away at once. Nor for PARTED after that: the hand
+## that opens is still on its way, and would brush the toy that slips from it. From then on they
+## meet as any other hand and toy.
+func _part(hands: Array[Ball]) -> void:
+	for list: Array in [balls, cubes]:
+		for b: Body in list:
+			if b.ghost == &"":
+				continue
+			b.apart += DT
+			for hand in hands:
+				if hand.held == b.ghost and distance_to(b, space.embed(hand.l, hand.n)) < hand.radius + 0.01:
+					b.apart = 0.0
+			if b.apart > PARTED:
+				b.ghost = &""
+
+
+## How far toy b is above what it would land on straight below, the floor, another toy or a static object,
+## for the log: a cube and what it meets as balls. In the curved zone only the floor counts.
+func above(b: Body) -> float:
+	var size := _size(b)
+	var out := space.height(b.l, b.n) - size
+	if absf(b.l) < space.L:
+		return out
+	var side := signf(b.l)
+	var x := space.chart_position(b.l, b.n)
+	var round_things := []                     # [centre, radius]
+	for d: Body in balls + cubes:
+		if d != b and d.l * side > space.L:
+			round_things.append([space.chart_position(d.l, d.n), _size(d)])
+	for s in scene["spheres_A"] if side > 0.0 else scene["spheres_B"]:
+		round_things.append([Vector3(s[0], s[1], s[2]), s[3]])
+	for s in round_things:
+		var d: Vector3 = x - s[0]
+		var reach: float = s[1] + size
+		var off := Vector2(d.x, d.y).length()
+		if off < reach and d.z > 0.0:
+			out = minf(out, d.z - sqrt(reach * reach - off * off))
+	for p in scene["pillars_A"] if side > 0.0 else []:
+		if Vector2(x.x - p[0], x.y - p[1]).length() < p[2]:
+			out = minf(out, x.z - size - p[3])
+	for q in scene["boxes_B"] if side < 0.0 else []:
+		if maxf(absf(x.x - q[0]), absf(x.y - q[1])) < q[3]:
+			out = minf(out, x.z - size - q[2] - q[3])
+	return out
+
+
+static func _size(b: Body) -> float:
+	return (b as Ball).radius if b is Ball else (b as Cube).half
 
 
 ## A push of b along dir by dist; a ball pushed wakes (a cube's sleep is the contacts' solver's).
@@ -691,7 +768,7 @@ func _find_contacts(hands: Array[Ball]) -> Array[Contact]:
 				_ball_contacts(c, boxes[i], balls[j], RESTITUTION_CUBE, c.id + " " + balls[j].id, contacts)
 		if free:
 			for j in hands.size():
-				if not _ghosted(c, hands[j]):
+				if c.ghost == &"" or c.ghost != hands[j].held:
 					_ball_contacts(c, boxes[i], hands[j], RESTITUTION_CUBE, c.id + " " + _name(hands[j]), contacts)
 		for j in range(i + 1, cubes.size()):
 			if asleep(c) and asleep(cubes[j]):
@@ -789,6 +866,8 @@ func _fall_asleep(contacts: Array[Contact]) -> void:
 			c.still = 0.0                 # let go, it falls at once
 		elif not asleep(c):
 			c.still = c.still + DT if c.U.length() < SLEEP_SPEED and c.w.length() < SLEEP_SPIN else 0.0
+			if c.still == DT:
+				c.up = _up(c)
 			if c.still > SLEEP_TIME:
 				c.still = SLEEP_TIME       # ready, but awake until the others are too
 				touching[c] = {}
@@ -878,6 +957,11 @@ func _moved(b: Body, r: Array) -> bool:
 	return far > SLOP
 
 
+## Against gravity at b, a unit vector.
+func _up(b: Body) -> Vector4:
+	return space.potential_grad(b.l, b.n).normalized()
+
+
 ## Whether sleeping cube c surely stays as it is on the floor, static objects and only these of the
 ## bodies that touch it (kept, of its rest): all of them are under it and on every side of its
 ## centre. So a cube taken off it or from beside it does not wake it. With a load, a lean or a round
@@ -888,11 +972,11 @@ func _stands(c: Cube, kept: Array, here: Dictionary) -> bool:
 	_static_contacts(c, "", contacts)
 	var box := box4(c)
 	for r: Array in kept:
-		var b := here[r[0]] as Cube
+		var b := here.get(r[0]) as Cube
 		if b == null:
 			return false
 		_cube_contacts(c, box, b, box4(b), "", contacts)
-	var up := space.potential_grad(c.l, c.n).normalized()
+	var up := _up(c)
 	var level: Array = _directions(c, up)[1]
 	var around: Array[float] = []
 	for ct in contacts:
@@ -910,8 +994,7 @@ func _stands(c: Cube, kept: Array, here: Dictionary) -> bool:
 	return gap < PI - EDGE
 
 
-## Wakes sleeping cube c when b touches it that did not when it fell asleep, and with it all that
-## touch it: a hit goes on through them, and a load down to the floor. Asleep they would be a wall.
+## Wakes sleeping cube c when b touches it that did not when it fell asleep.
 func _wake(c: Cube, b: Body) -> void:
 	if not asleep(c) or asleep(b):
 		return
@@ -920,14 +1003,22 @@ func _wake(c: Cube, b: Body) -> void:
 		if r[0] == name:
 			return
 	_woke = true
-	var up: Array[Cube] = [c]
+	_rouse(c)
+
+
+## Wakes b, and with a sleeping cube all that touch it: a hit goes on through them, and a load down to
+## the floor. Asleep they would be a wall.
+func _rouse(b: Body) -> void:
+	var up: Array[Body] = [b]
 	while not up.is_empty():
-		var one: Cube = up.pop_back()
+		var one: Body = up.pop_back()
+		var slept := asleep(one)
 		one.still = 0.0
-		for r: Array in one.rest:
-			for d in cubes:
-				if d.id == r[0] and asleep(d):
-					up.append(d)
+		if slept and one is Cube:
+			for r: Array in (one as Cube).rest:
+				for d in cubes:
+					if d.id == r[0] and asleep(d):
+						up.append(d)
 
 
 ## Corners below the floor. Heights to first order at the centre: H + grad H . r, which is the
