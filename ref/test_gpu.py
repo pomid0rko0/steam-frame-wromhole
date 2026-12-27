@@ -48,7 +48,6 @@ first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images exit eye floor]   (all, or those checks;
                                                                              -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them."""
-import copy
 import math
 from itertools import product
 import os
@@ -564,10 +563,17 @@ class Exit:
         h = np.sqrt(ca * ca + sa * sa)
         self.ca, self.sa = ca / h, sa / h
         self.re = float(S.r(abs(self.el)))
+        self.known = {}
 
     def at(self, d=0.0):
-        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). The
-        launch in extended precision (leave)."""
+        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). Worked
+        out once: both of the GPU's ways out are judged by it."""
+        if d not in self.known:
+            self.known[d] = self.leave(d)
+        return self.known[d]
+
+    def leave(self, d):
+        """The launch in extended precision (ref/geo.py's leave)."""
         S, en, t = self.S, self.en, self.t
         d = np.longdouble(d)
         c, s = np.cos(d), np.sin(d)
@@ -702,9 +708,9 @@ def backward(X, g, floor_seen):
     return best
 
 
-def exit_checks(name, S, gpu, rng, table=False):
-    """Each pixel's ray out of the curved zone, and the floor along it; table: by the eye's table
-    (geo_xt, our own foveation's floor)."""
+def exit_checks(name, S, gpu, rng):
+    """Each pixel's ray out of the curved zone, and the floor along it: by itself, then the same rays
+    by the eye's table."""
     places = eye_places(S)
     rows = []
     while len(rows) < 2000:
@@ -720,13 +726,19 @@ def exit_checks(name, S, gpu, rng, table=False):
             alpha = launch(rng, False)
         rows.append([el, *en, side * np.cos(alpha), *(np.sin(alpha) * t)])
     rows = np.asarray(rows, 'f4')
+    rays = [Exit(S, row) for row in rows]
+    refdiff = reference_vs_dop853(S, rows[:300])
+    return sum(exit_way_checks(name, S, gpu, rows, rays, refdiff, table) for table in (False, True))
+
+
+def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
+    """table: by the eye's table (geo_xt, our own foveation's floor)."""
     o = gpu.run(10 if table else 5, rows, out_per=4)
     gs = [o[4 * k:4 * k + 4] for k in range(len(rows))]
     took = int(sum(g[3][3] > 0.5 for g in gs))
     worst = dict(pa=0.0, da=0.0, werr=0.0, fl=0.0, back=0.0)
     wrong, wrong_floor, ill, enter, other, horizon, floors = [], [], 0, 0, 0, 0, 0
-    for k, (row, g) in enumerate(zip(rows, gs)):
-        X = Exit(S, row)
+    for k, (row, g, X) in enumerate(zip(rows, gs, rays)):
         ref = X.at()
         enter += ref[0][0]
         other += ref[0][0] and ref[0][1] != X.side
@@ -752,9 +764,10 @@ def exit_checks(name, S, gpu, rng, table=False):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    refdiff = reference_vs_dop853(S, rows[:300])
     what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
-    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6,
+    # about half of the rays go in, and nine tenths of those by the table when it is asked
+    enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
+    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
@@ -887,7 +900,7 @@ def grazing_checks(name, S, gpu):
                     else:
                         lc, _, turn = back.sol(steps - distance)
                         error = max(abs(way - distance), np.hypot(ll - side*lc, float(S.r(lc)) * (angle - psi + turn)))
-                        worst = max(worst, error)
+                        worst = np.max([worst, error])       # np.max keeps a NaN, max drops it
                         ok = code == 1 and error <= FLOOR_ABS + distance * FLOOR_REL
                     if not ok:
                         wrong.append((side*l, speed, lift, A, distance, code, ll, way))
@@ -955,7 +968,7 @@ def floor_checks(name, S, gpu, rng):
             e = off(ref)
             if e is not None and e[0] <= 1 and e[1] <= 1:
                 counts[ref[0]] += 1
-                worst, worst_way = max(worst, e[0]), max(worst_way, e[1])
+                worst, worst_way = np.maximum((worst, worst_way), e[:2])
                 continue
             # grazing: the floor a hair up or down, the launch a hair either way
             alts = [floor_reference(S, X, lift + dl) for dl in (-FLOOR_ILL, FLOOR_ILL)] + [floor_reference(S, X, lift, d) for d in (-ALPHA_TOL, ALPHA_TOL)]
@@ -1063,8 +1076,8 @@ def eye_checks(name, S, gpu, rng):
         dist = np.linalg.norm(T)
         el, en, F = rk4_eye(S, l, n, T, dist, A)
         axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = max(worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el)))
-        worst_a = max(worst_a, max(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3)))
+        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
+        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
     # at a crease r' jumps, and the step across it has one side's rates (the menu gives none)
     slack = 300 if S.u0 > 0 else 1
     return not check(f'{name}: the eye from the head', worst_p <= EYE_POS * min(slack, 10) and worst_a <= EYE_AXES * slack,
@@ -1108,7 +1121,7 @@ def numbers_check():
                 if np.float32(float(m[0])) != np.float32(float(godot_number(m[0]))):
                     n = 1 + src.count('\n', 0, m.start())
                     changed.append(f'{path.name}:{n} {m[0]} -> {godot_number(m[0])}')
-    return int(not check('the shaders\' numbers as Godot writes them', not changed,
+    return int(not check('the shaders\' numbers as Godot writes them', not changed and count > 0,
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
@@ -1143,9 +1156,7 @@ def piece_checks(index, piece, path):
     if piece == 'floor':
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng)
     if piece == 'exit':
-        # the table's on the same rays
-        same = copy.deepcopy(rng)
-        return exit_checks(name, S, gpu, rng) + exit_checks(name, S, gpu, same, table=True)
+        return exit_checks(name, S, gpu, rng)
     if piece == 'eye':
         return eye_checks(name, S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
@@ -1192,18 +1203,22 @@ def pieces(asked, path):
         out = tempfile.TemporaryFile('w+')
         procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece, path],
                                             stdout=out, stderr=subprocess.STDOUT, text=True), out)
-    while waiting and len(procs) < width:
-        start()
     done = {}
-    while len(done) < len(runs):
-        for key, (proc, out) in list(procs.items()):
-            if key not in done and proc.poll() is not None:
-                done[key] = proc
-                took[key] = time.monotonic() - took[key]
-                if waiting:
-                    start()
-        if len(done) < len(runs):
-            time.sleep(0.2)
+    try:
+        while waiting and len(procs) < width:
+            start()
+        while len(done) < len(runs):
+            for key, (proc, out) in list(procs.items()):
+                if key not in done and proc.poll() is not None:
+                    done[key] = proc
+                    took[key] = time.monotonic() - took[key]
+                    if waiting:
+                        start()
+            if len(done) < len(runs):
+                time.sleep(0.2)
+    finally:
+        for proc, _ in procs.values():
+            proc.kill()     # stopped halfway: nothing else ends them
     order = [piece for check in CHECKS for c, piece in reversed(PIECES) if c == check]
     for i, name in enumerate(PROFILES):
         for piece in order:
@@ -1214,8 +1229,9 @@ def pieces(asked, path):
             text = out.read()
             last = re.findall(r'^FAILURES: (\d+)$', text, re.M)
             print(re.sub(r'^FAILURES: \d+\n?', '', text, flags=re.M), end='', flush=True)
-            if proc.returncode not in (0, 1) or not last:
-                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}', flush=True)
+            # its verdict, the same by its exit status, and at least one line of a check
+            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL|SKIP) ', text, re.M):
+                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}, {last[-1] if last else "no"} failures', flush=True)
                 fails += 1
             else:
                 fails += int(last[-1])

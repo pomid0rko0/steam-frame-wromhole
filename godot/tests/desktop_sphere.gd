@@ -46,4 +46,4 @@ func _process(_delta: float) -> bool:
 func _save(mode: String) -> void:
 	var img := root.get_texture().get_image()
 	img.convert(Image.FORMAT_RGB8)
-	img.save_png(OS.get_cmdline_user_args()[0] + "_" + mode + ".png")
+	U.save(img, OS.get_cmdline_user_args()[0] + "_" + mode + ".png")

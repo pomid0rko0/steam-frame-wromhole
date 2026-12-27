@@ -5,7 +5,7 @@ extends SceneTree
 ## start throughout, logs a line per place, and gives back the foveation, the cube, the
 ## toys and where the viewer stood. The menu has its row; the file Bench.ASKED starts it, once. In a small window: nothing here looks at
 ## the picture, and what is timed is the speed check's own flow (a frame costs by its pixels).
-##   godot --path . --resolution 160x90 -s res://tests/bench_test.gd
+##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_test.gd
 
 const U := preload("res://tests/util.gd")
 
@@ -83,7 +83,7 @@ func _process(_d: float) -> bool:
 		if b.running and b.step >= 0:
 			var place: Array = b.PLACES[b.plan[b.step].x]
 			var miss := _off_place(place[0])
-			if miss > 1e-3:
+			if not miss <= 1e-3:      # also NaN
 				check("at the place being timed", false, "%s: %.4f m off" % [b._name(place[0]), miss])
 				started = false
 			if not is_equal_approx(2.0 * main.space.Lc, b._length_of(place)) or main.space.lift != b._lift_of(place):
@@ -121,7 +121,8 @@ func _process(_d: float) -> bool:
 			for i in b.results.size():
 				for k in b.variants.size():
 					var want := 0 if b.variants[k].long and not b._long(b.PLACES[i]) else (2 if b.variants.size() > 1 else 1)
-					all_timed = all_timed and b.results[i][k].size() == want
+					var times: Array = b.results[i][k]
+					all_timed = all_timed and times.size() == want and times.all(func(ms: float) -> bool: return ms > 0.0)
 			check("every segment timed", all_timed, "%d variants" % b.variants.size())
 			check("each way of VARIANTS", b.variants.size() == b.VARIANTS.size())
 			var p: Array = main.get_pose()

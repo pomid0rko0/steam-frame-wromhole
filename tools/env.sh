@@ -17,6 +17,38 @@ OUTS=$REPO/.wt/.out
 mkdir -p "$OUTS"
 # runs' folders a day old go: nothing else deletes them (the tools' timeouts end a run sooner)
 find "$OUTS" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+# Without a session bus to use, Godot starts one, and with it gvfsd, which outlives the run and keeps
+# a FUSE mount in its folder. This address means there is none and none is to be started.
+export DBUS_SESSION_BUS_ADDRESS=disabled:
+# A shell that starts jobs calls this first, with what to do once they are over. However it ends, also
+# by a signal (Ctrl-C, a stopped task), its jobs then stop and clean up before it does: one left
+# running would write into the folders already deleted. A job that is a shell with jobs of its own
+# calls it too. Bash holds a signal back while a command runs in the foreground, so the long ones
+# (run_godot_x) run as jobs.
+on_exit() {
+	exit_command=${1:-:}
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	trap 'trap "" HUP INT TERM; stop_jobs; eval "$exit_command"' EXIT
+}
+stop_jobs() {
+	local i
+	kill $(jobs -rp) 2>/dev/null || true
+	for ((i = 0; i < 100; i++)); do
+		[ -n "$(jobs -rp)" ] || return 0
+		sleep 0.1
+	done
+	kill -KILL $(jobs -rp) 2>/dev/null || true
+}
+# A run's own folder TEST_TMP, deleted when it ends, for all it writes that is no result (TMPDIR: its
+# programs' temporary files too). It is among the runs' folders, so what a killed run leaves
+# goes a day later.
+test_tmp() {
+	TEST_TMP=$(mktemp -d "$OUTS/tmp.XXXXXX") || return 2
+	export TMPDIR=$TEST_TMP
+	on_exit 'rm -rf "$TEST_TMP"'
+}
 # Godot on Turnip (Mesa's driver for the Frame's Adreno 750) over Mesa's "noop" drm-shim (no GPU,
 # nothing is drawn): turnip DIR writes the driver's manifest into DIR, pointing at the library where
 # it is now (the installed one has the build's path), and sets TURNIP, the environment to run
@@ -42,15 +74,20 @@ import_scripts() {
 		"$GODOT" --headless --path "$ROOT/godot" --import >/dev/null 2>&1 && mv "$stamp.new" "$stamp"
 	) 8>"$ROOT/godot/.godot/import.lock"
 }
-# Godot's shader cache (its user data's shader_cache: each shader compiled to SPIR-V, a file under a
-# hash of its source) is half of what a test's Godot run costs when it starts empty
-# (tests/multiview_hmd.gd: 29 s of CPU, 14 s with the cache; the Vulkan pipeline cache saves nothing on
-# lavapipe). So a tool's runs share theirs through a folder, $1 below: shaders_in puts a copy of it
-# into a run's own user data ($2, the run's XDG_DATA_HOME: its settings and logs stay its own) before
-# the run, shaders_out what the run compiled into it after a run that passed (one that failed may have
-# been stopped halfway through a file). Godot writes a cache file in place: a run never writes the
-# shared folder itself, and a file goes in under a name of its own and is then renamed, so a copy never
-# takes half of one.
+# Compiling the shaders is most of what a test's Godot run costs when it starts with nothing: 19 s
+# (23 s of CPU) for a render of curved_check.gd, 6 s (8 s) with both caches full. Neither can give a
+# changed shader its old program, as each file is under a hash of what it was compiled from:
+#   Mesa's, SPIR-V to the software renderer's machine code: the shader, Mesa's and LLVM's builds, but
+#   of the processor only a part, so never take it to another model (.github/actions/shaders says
+#   why). Its runs share it by themselves, in MESA_SHADER_CACHE_DIR (without it the user's own).
+#   Godot's, its user data's shader_cache: the source and Godot's build, to SPIR-V. A tool's runs share
+#   theirs through a folder, $1 below: shaders_in puts a copy of it into a run's own user data ($2, the
+#   run's XDG_DATA_HOME: its settings and logs stay its own) before the run, shaders_out what the run
+#   compiled into it after a run that passed (one that failed may have been stopped halfway through a
+#   file). Godot writes a cache file in place: a run never writes the shared folder itself, and a file
+#   goes in under a name of its own and is then renamed, so a copy never takes half of one.
+# SHADERS, that folder: this suite's own, unless the environment has one kept between suites (CI's:
+# .github/actions/shaders).
 CACHE_DIR="godot/app_userdata/Wormhole VR/shader_cache"   # project.godot's config/name
 shaders_in() {
 	mkdir -p "$1" "$2/$CACHE_DIR"
@@ -97,14 +134,9 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		echo "tests need the isolated flake with Monado and implicit Vulkan layers disabled" >&2
 		return 2
 	fi
-	TEST_TMP=$(mktemp -d) || return 2
-	trap 'rm -rf "$TEST_TMP"' EXIT
-	# Monado tries its Unix socket even before the first render. Give it
-	# a short private path: TMPDIR can be too deep for a socket name.
-	test_runtime=$(mktemp -d /tmp/wormhole-xr.XXXXXXXXXX) || return 2
-	trap 'rm -rf "$TEST_TMP" "$test_runtime"' EXIT
-	export XDG_RUNTIME_DIR="$test_runtime"
-	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS VK_DRIVER_FILES
+	test_tmp || return 2
+	SHADERS=${SHADERS:-$TEST_TMP/shaders}
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
 	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
 		test_device="#$radv_gpu: .*RADV"
@@ -126,13 +158,25 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 		return 2
 	}
 }
-# godot_x LOG LIMIT [Godot arguments...]. A hung shutdown after a test's
-# verdict gets 30 s. OpenXR uses run_godot_x directly and requires a clean exit.
+# godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
+# script made a check and reached its verdict with no failure and no unexpected error line
+# (run_godot.py says which are expected). A hung shutdown after the verdict gets 30 s. OpenXR uses
+# run_godot_x directly and requires a clean exit.
 EXIT_GRACE=30
 run_godot_x() {
 	local log=$1 limit=$2
 	shift 2
-	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" "$@" > "$log" 2>&1
+	# There is no sound server here, and ALSA can wait for one indefinitely.
+	python3 "$ROOT/tools/run_godot.py" "$log" "$limit" "$EXIT_GRACE" "$GODOT" --audio-driver Dummy "$@" \
+		> "$log" 2>&1 < /dev/null &
+	wait "$!"
+}
+# Why it failed: the failed checks, then what run_godot.py and godot_x wrote after Godot's own lines.
+# Without a verdict or such a line, the last ones.
+godot_report() {
+	grep -E '^FAIL|^FAILURES' "$1"
+	sed -n '/^godot_x: /,$p' "$1"
+	grep -qE '^(godot_x|FAILURES): ' "$1" || tail -3 "$1"
 }
 godot_x() {
 	local log=$1 limit=$2 device=$test_device gpu=() flag
@@ -141,8 +185,9 @@ godot_x() {
 		case $flag in --) break ;; --headless) device=; break ;; esac
 	done
 	if [[ -n $device && -n $radv_gpu ]]; then gpu=(--gpu-index "$radv_gpu"); fi
-	# The isolated session has no PipeWire socket. ALSA can wait for it indefinitely.
-	run_godot_x "$log" "$limit" --audio-driver Dummy "${gpu[@]}" "$@" || return $?
+	# Godot looks for an OpenXR runtime's socket in XDG_RUNTIME_DIR. It must find none, and nothing
+	# may leave a file there, so this is no folder.
+	XDG_RUNTIME_DIR=/dev/null run_godot_x "$log" "$limit" "${gpu[@]}" "$@" || return $?
 	# "sw" selects the X11 copy. Check which device rendered, even after a pass.
 	# A test failure or a wrong device must never cause a retry on another driver.
 	[[ -z $device ]] || grep -qE "^Vulkan .*Using Device $device" "$log" || {

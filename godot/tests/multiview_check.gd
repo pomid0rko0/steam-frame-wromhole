@@ -49,6 +49,14 @@ const FOV_LEVELS := [3, 5, 5, 1, 5, 5]
 const FOV_GAZE := Vector3(0.25, 0.15, -1.0)
 const KEYS_4 := [[5, KEY_SPACE, true], [5, KEY_W, true], [15, KEY_W, false], [16, KEY_E, true], [18, KEY_E, false],
 		[19, KEY_K, true], [21, KEY_K, false], [22, KEY_L, true], [24, KEY_L, false], [25, KEY_SPACE, false]]
+# Where each case ends: the feet (chart), standing or flying, and the room's x axis in R^4, which every
+# turn and tilt moves. Change these with KEYS, HEAD_STEP, the speeds or the start.
+const ARRIVED := [[Vector3(10.0, 0.0, 0.0), true, Vector4(0.0, 0.0, 1.0, 0.0)],
+		[Vector3(10.0, 0.0, 0.0), true, Vector4(0.447, 0.1, 0.866, 0.2)],
+		[Vector3(10.192, 0.574, 0.0), true, Vector4(0.492, 0.059, 0.841, 0.216)],
+		[Vector3(9.592, 0.269, 0.0), true, Vector4(0.644, 0.136, 0.691, 0.298)],
+		[Vector3(9.451, -0.794, 1.632), false, Vector4(0.897, 0.096, 0.396, 0.175)],
+		[Vector3(10.0, 0.0, 1.0), false, Vector4(0.493, 0.089, 0.837, 0.223)]]
 # frames drawn with a picture's state before it is saved (U.save_eyes takes the last one drawn)
 const SETTLE := 2
 
@@ -112,8 +120,8 @@ func _process(_delta: float) -> bool:
 		for k in KEYS if case == 3 else KEYS_4:
 			if k[0] == frames:
 				U.key(k[1], k[2])
-	if frames == walked and case >= 4:
-		print("flying %s, the feet %.3f m over the floor" % [not main.viewer.standing, main.viewer.height()])
+	if frames == walked:
+		_arrived()
 	if frames == due:
 		var s: Array = shots[shot]
 		U.save_eyes(main, dir.path_join(s[0]), s[1])
@@ -131,6 +139,16 @@ func _process(_delta: float) -> bool:
 	return false
 
 
+## The case got where it was sent. Left at the start, its pictures would agree just as well.
+func _arrived() -> void:
+	var v: Viewer = main.viewer
+	var feet := main.space.chart_position(v.l, v.n)
+	var want: Array = ARRIVED[case]
+	U.check("case %d walked, flew and turned its way" % case, feet.distance_to(want[0]) < 0.01
+			and v.standing == want[1] and (v.frame[0] as Vector4).distance_to(want[2]) < 0.01,
+			"%s, %s, %s" % [feet, "standing" if v.standing else "flying", v.frame[0]])
+
+
 ## What picture s draws: each setting a picture can differ in, set to its.
 func _show(s: Array) -> void:
 	var mode: String = s[1]
@@ -143,6 +161,8 @@ func _show(s: Array) -> void:
 	if level != main.foveation.level:
 		main.foveation.set_level(level)
 		print("foveation ", main.foveation.level)
+	if main.renderer.gravity_view != s[3] or main.foveation.enabled != s[4]:
+		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
 	main.foveation.show = mode == "zones"
 	main.foveation.probe = mode == "probe"
 	main.renderer.floor_mat.set_shader_parameter("fov_probe", mode == "probe")

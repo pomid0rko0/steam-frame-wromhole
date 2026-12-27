@@ -7,7 +7,6 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -27,7 +26,7 @@ def save(throats, path):
         run = subprocess.run(['bash', '-c', RUN, 'uploads', GODOT.parent, log, path, *args],
                              env=dict(os.environ, XDG_DATA_HOME=directory))
         text = log.read_text(errors='replace') if log.exists() else ''
-    if run.returncode or re.search('^FAIL |SCRIPT ERROR|SHADER ERROR', text, re.M):
+    if run.returncode:
         raise RuntimeError(f'the app gave no data for the shaders (status {run.returncode}):\n{text}')
 
 

@@ -59,6 +59,7 @@ import json, os, re, sys
 import numpy as np
 from PIL import Image
 from scipy import ndimage
+from scipy.spatial.distance import cdist
 
 MAX_EDGE = 2.0
 MAX_FAR = 10
@@ -69,7 +70,9 @@ MIN_THICK = 2.0         # and where it is at least this many of them across
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
 STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
                         # smaller than the video's takes them in proportion (load)
-BLOCK = 16384           # rays traced at once: more than fit the core's cache take longer each
+BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
+SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
+                        # is for the steps' error and the boxes' axes, rounded to float32
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
 MAX_COLOUR = 3          # of 255, any channel: the GPU's float32 and the picture's 8 bits
@@ -108,41 +111,45 @@ def r_of(l):
     return radius(l)[0]
 
 
-def w_of(l):
-    al = np.abs(l)
-    inner = np.where(al <= Lc, al, h - R + R * np.sin(theta(al)))
-    return np.sign(l) * np.where(al <= L, inner, h)
-
-
 def embed(l, n):
-    return np.concatenate([r_of(l)[..., None] * n, w_of(l)[..., None]], -1)
+    r, slope = radius(l)
+    al = np.abs(l)
+    w = np.where(al <= Lc, al, np.where(al <= L, h - R + R * np.abs(slope), h))     # the slope: sin(theta)
+    return np.concatenate([r[..., None] * n, (np.sign(l) * w)[..., None]], -1)
 
 
 def dot(a, b):
-    return np.einsum('ij,ij->i', a, b)
+    return np.einsum('ij,ij->j', a, b)
 
 
-def rhs(l, n, vl, v, *vecs):
-    """The geodesic equations, and parallel transport of vecs U_l, u, ..."""
-    r, slope = radius(l)
+# The state of rays: a column each, l, n (3 rows), their tangent vl, v (3) and what they carry, U_l, u
+# (3) each. numpy is quick along long rows, not along the three numbers of a vector.
+
+def rhs(S):
+    """The geodesic equations, and parallel transport of the vectors carried (the tangent is one)."""
+    r, slope = radius(S[0])
     k = slope / r
-    vv = dot(v, v)
-    out = [vl, v / r[:, None], k * vv, -(k * vl)[:, None] * v - (vv / r)[:, None] * n]
-    for Ul, u in zip(vecs[::2], vecs[1::2]):
+    n, v = S[1:4], S[5:8]
+    out = np.empty_like(S)
+    out[0] = S[4]
+    out[1:4] = v / r
+    for i in range(4, len(S), 4):
+        Ul, u = S[i], S[i + 1:i + 4]
         uv = dot(u, v)
-        out += [k * uv, -(k * Ul)[:, None] * v - (uv / r)[:, None] * n]
+        out[i] = k * uv
+        out[i + 1:i + 4] = -(k * Ul) * v - uv / r * n
     return out
 
 
-def rk4(state, h):
-    """One step h (m) of the rays state: l, n, vl, v and the vectors they carry."""
-    k1 = rhs(*state)
-    k2 = rhs(*[x + h / 2 * d for x, d in zip(state, k1)])
-    k3 = rhs(*[x + h / 2 * d for x, d in zip(state, k2)])
-    k4 = rhs(*[x + h * d for x, d in zip(state, k3)])
-    new = [x + h / 6 * (a + 2 * (b + c) + d) for x, a, b, c, d in zip(state, k1, k2, k3, k4)]
-    new[1] /= np.linalg.norm(new[1], axis=-1, keepdims=True)
-    new[3] -= dot(new[3], new[1])[:, None] * new[1]
+def rk4(S, h):
+    """One step h (m) of the rays S."""
+    k1 = rhs(S)
+    k2 = rhs(S + h / 2 * k1)
+    k3 = rhs(S + h / 2 * k2)
+    k4 = rhs(S + h * k3)
+    new = S + h / 6 * (k1 + 2 * (k2 + k3) + k4)
+    new[1:4] /= np.linalg.norm(new[1:4], axis=0)
+    new[5:8] -= dot(new[5:8], new[1:4]) * new[1:4]
     return new
 
 
@@ -150,23 +157,20 @@ def eye_of(e):
     """The eye in the curved space: the head moved along the geodesic of its play-space offset, the
     head's frame carried along; then the eye's camera axes (right, up, back) in that frame."""
     hd = D['head']
-    l = np.array([hd['l']])
-    n = np.array([hd['n']], float)
-    f = [np.array(x, float) for x in hd['frame']]
+    F = np.array(hd['frame'], float)
     o = np.array(e['origin']) - np.array(hd['pos'])
-    T = o[0] * f[0] + o[1] * f[1] + o[2] * f[2]
+    T = o[0] * F[0] + o[1] * F[1] + o[2] * F[2]
     dist = np.linalg.norm(T)
-    vecs = [part for x in f for part in (np.array([x[0]]), np.array([x[1:]]))]
+    l, n = hd['l'], np.array(hd['n'], float)
     if dist > 0:
         steps = 64
-        state = [l, n, np.array([T[0] / dist]), np.array([T[1:] / dist])] + vecs
+        S = np.concatenate([[l], n, T / dist, *F])[:, None]
         for _ in range(steps):
-            state = rk4(state, dist / steps)
-        l, n, vecs = state[0], state[1], state[4:]
-    F = [np.r_[Ul[0], u[0]] for Ul, u in zip(vecs[::2], vecs[1::2])]
+            S = rk4(S, dist / steps)
+        l, n, F = S[0, 0], S[1:4, 0], S[8:, 0].reshape(3, 4)
     B = np.array(e['basis'], float)       # columns: the eye's right, up, back in the play space
     axes = [B[k][0] * F[0] + B[k][1] * F[1] + B[k][2] * F[2] for k in range(3)]
-    return float(l[0]), n[0], axes
+    return float(l), n, axes
 
 
 def pixel_rays(e, px, py):
@@ -262,86 +266,90 @@ def gap_box(P0, P1, C, Ax, half):
     d = (P1 - P0) @ Ax.T
     c = np.concatenate([o, -o], -1)                   # [m, 8]: c + k u
     k = np.concatenate([d, -d], -1)
+    i, j = np.triu_indices(8, 1)
     with np.errstate(divide='ignore', invalid='ignore'):
-        u = (c[:, None, :] - c[:, :, None]) / (k[:, :, None] - k[:, None, :])
-    u = np.concatenate([u.reshape(len(c), -1), np.zeros((len(c), 1)), np.ones((len(c), 1))], -1)
+        u = (c[:, j] - c[:, i]) / (k[:, i] - k[:, j])
+    u = np.concatenate([u, np.zeros((len(c), 1)), np.ones((len(c), 1))], -1)
     u = np.where(np.isfinite(u), np.clip(u, 0.0, 1.0), 0.0)
-    g = np.max(c[:, None, :] + k[:, None, :] * u[:, :, None], -1)
+    g = np.max(np.abs(o[:, None, :] + d[:, None, :] * u[:, :, None]), -1)
     return g.min(-1) - half
 
 
-def cyl_go(l, n, vl, v, hs):
+def cyl_go(S, hs):
     """Rays in the throat's cylinder moved hs along their geodesics, in closed form."""
-    vt = np.linalg.norm(v, axis=-1)
-    vh = v / np.maximum(vt, 1e-300)[:, None]
-    a = (vt / rho0 * hs)[:, None]
-    n2 = np.cos(a) * n + np.sin(a) * vh
-    v2 = vt[:, None] * (np.cos(a) * vh - np.sin(a) * n)
-    n2 /= np.linalg.norm(n2, axis=-1, keepdims=True)
-    return [l + vl * hs, n2, vl, v2 - np.sum(v2 * n2, -1, keepdims=True) * n2]
+    l, n, vl, v = S[0], S[1:4], S[4], S[5:8]
+    vt = np.linalg.norm(v, axis=0)
+    vh = v / np.maximum(vt, 1e-300)
+    a = vt / rho0 * hs
+    cos, sin = np.cos(a), np.sin(a)
+    n2 = cos * n + sin * vh
+    v2 = vt * (cos * vh - sin * n)
+    n2 /= np.linalg.norm(n2, axis=0)
+    return np.vstack([l + vl * hs, n2, vl, v2 - np.sum(v2 * n2, 0) * n2])
 
 
-def cyl_jump(l, n, vl, v, reach, left):
-    """For rays in the throat's cylinder, how far each may go before it could meet a body (reach:
-    [centre (R^4), chord distance its points keep within]) or leave the cylinder, at most left: 0
-    where it may meet one at once (in a body's slab of l and its window of angle). On the cylinder a
-    point is (rho0 n, l) in R^4, and a ray's n turns round a fixed great circle at |v| / rho0 a
-    metre: a point within chord c of C has |l - C_w| < c, and its angle round the circle from C's
-    direction in the circle's plane (A: C's distance from the centre in that plane) has a cosine at
-    least (rho0^2 + |C_xyz|^2 - c^2) / (2 rho0 A)."""
-    m = len(l)
-    out = np.minimum(left, np.where(vl > 0, (Lc - l) / np.where(vl > 0, vl, 1.0),
-                                    np.where(vl < 0, (-Lc - l) / np.where(vl < 0, vl, 1.0), np.inf)))
-    vt = np.linalg.norm(v, axis=-1)
-    vh = v / np.maximum(vt, 1e-300)[:, None]
+def cyl_end(l, vl):
+    """How far rays in the throat's cylinder are from its end."""
+    return np.where(vl > 0, (Lc - l) / np.where(vl > 0, vl, 1.0),
+                    np.where(vl < 0, (-Lc - l) / np.where(vl < 0, vl, 1.0), np.inf))
+
+
+def cyl_jump(S, centres, reach, left):
+    """For rays in the throat's cylinder, how far each may go before it could meet a body (centres
+    [bodies, 4] and the chord distance reach its points keep within), at most left: 0 where it may
+    meet one at once (in a body's slab of l and its window of angle). On the cylinder a point is
+    (rho0 n, l) in R^4, and a ray's n turns round a fixed great circle at |v| / rho0 a metre: a
+    point within chord c of C has |l - C_w| < c, and its angle round the circle from C's direction
+    in the circle's plane (A: C's distance from the centre in that plane) has a cosine at least
+    (rho0^2 + |C_xyz|^2 - c^2) / (2 rho0 A)."""
+    l, vl = S[0], S[4]
+    c = reach[:, None]
+    dl = l - centres[:, 3:]                  # [bodies, rays]
+    t = np.where(dl < -c, np.where(vl > 0, (-c - dl) / np.where(vl > 0, vl, 1.0), np.inf),
+                 np.where(dl > c, np.where(vl < 0, (c - dl) / np.where(vl < 0, vl, 1.0), np.inf), 0.0))
+    # the angle for the rays in a slab alone: few are
+    b, i = np.nonzero(np.abs(dl) < c)
+    n, v, C = S[1:4, i], S[5:8, i], centres[b, :3].T
+    vt = np.linalg.norm(v, axis=0)
     om = vt / rho0
-    for C, c in reach:
-        cx = C[:3]
-        dl = l - C[3]
-        inside = np.abs(dl) < c
-        to_slab = np.where(dl < -c, np.where(vl > 0, (-c - dl) / np.where(vl > 0, vl, 1.0), np.inf),
-                           np.where(dl > c, np.where(vl < 0, (c - dl) / np.where(vl < 0, vl, 1.0), np.inf), 0.0))
-        a = n @ cx
-        b = vh @ cx
-        A = np.hypot(a, b)
-        kap = (rho0 * rho0 + cx @ cx - c * c) / np.maximum(2 * rho0 * A, 1e-300)
-        dlt = np.arccos(np.clip(kap, -1.0, 1.0))
-        phi = np.arctan2(b, a)
-        in_win = np.cos(phi) >= kap
-        to_win = np.where(in_win, 0.0, np.where(om > 1e-12, np.mod(phi - dlt, 2 * np.pi) / np.maximum(om, 1e-300), np.inf))
-        to_win = np.where(kap > 1.0, np.inf, to_win)      # its plane passes the body by
-        t = np.where(inside, to_win, to_slab)
-        out = np.minimum(out, t)
-    return np.maximum(out, 0.0)
+    x, y = dot(n, C), dot(v / np.maximum(vt, 1e-300), C)
+    kap = (rho0 * rho0 + dot(C, C) - reach[b] * reach[b]) / np.maximum(2 * rho0 * np.hypot(x, y), 1e-300)
+    phi = np.arctan2(y, x)
+    to_win = np.where(om > 1e-12, np.mod(phi - np.arccos(np.clip(kap, -1.0, 1.0)), 2 * np.pi) / np.maximum(om, 1e-300), np.inf)
+    to_win = np.where(np.cos(phi) >= kap, 0.0, to_win)
+    t[b, i] = np.where(kap > 1.0, np.inf, to_win)      # its plane passes the body by
+    return np.maximum(np.minimum(left, np.min(t, 0, initial=np.inf)), 0.0)
 
 
-def cyl_floor(n, v):
+def cyl_floor(S):
     """How far a ray in the cylinder goes to the floor (inf: it stays over it), a single touching point
     counted: by the great circle it goes round, whose height is a sinusoid."""
-    speed = np.linalg.norm(v, axis=1)
-    vz = v[:, 2] / np.maximum(speed, 1e-300)
-    z = n[:, 2]
+    n, v = S[1:4], S[5:8]
+    speed = np.linalg.norm(v, axis=0)
+    vz = v[2] / np.maximum(speed, 1e-300)
+    z = n[2]
     amp = np.minimum(np.hypot(z, vz), 1.0)
     c = -lift / np.maximum(rho0 * amp, 1e-300)
     angle = np.arctan2(vz, z) + np.arccos(np.clip(c, -1.0, 1.0))
     return np.where((np.abs(c) <= 1.0) & (speed > 0), rho0 * np.maximum(angle, 0.0) / np.maximum(speed, 1e-300), np.inf)
 
 
-def flat_go(l, n, vl, v):
+def flat_go(S):
     """Rays out in a flat universe, each along its straight line to the curved zone or, passing it
     by, FAR out: the length, the state there, whether it passes by."""
+    l, n, vl, v = S[0], S[1:4], S[4], S[5:8]
     sg = np.sign(l)
-    P = r_of(l)[:, None] * n
-    d = (sg * vl)[:, None] * n + v
-    b = np.sum(P * d, -1)
-    disc = b * b - (np.sum(P * P, -1) - Rout * Rout)
+    P = r_of(l) * n
+    d = sg * vl * n + v
+    b = np.sum(P * d, 0)
+    disc = b * b - (np.sum(P * P, 0) - Rout * Rout)
     past = (b >= 0) | (disc <= 0)
     t = np.where(past, FAR, np.maximum(-b - np.sqrt(np.maximum(disc, 0)), 0.0))
-    Q = P + t[:, None] * d
-    r = np.linalg.norm(Q, axis=-1)
-    n2 = Q / r[:, None]
-    out = np.sum(d * n2, -1)
-    return t, [sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out[:, None] * n2], past
+    Q = P + t * d
+    r = np.linalg.norm(Q, axis=0)
+    n2 = Q / r
+    out = np.sum(d * n2, 0)
+    return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
 def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
@@ -352,97 +360,127 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
     a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
     Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps."""
     m = D4.shape[0]
-    if m > BLOCK:
-        parts = [trace(l0, n0, D4[i:i + BLOCK], smax, bodies, gap, None if turn is None else turn[i:i + BLOCK])
-                 for i in range(0, m, BLOCK)]
-        return tuple(np.concatenate(x) for x in zip(*parts))
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     g = np.full(m, np.inf)
     if turn is not None:
         turn.fill(0)
     solid = [(code, body, seg, off) for code, group, seg, off in ((1, BALLS, seg_ball, gap_ball), (2, CUBES, seg_box, gap_box))
              if code in bodies for body in group]
-    reach = [(body[0], body[1] if code == 1 else 2.0 * body[2]) for code, body, _, _ in solid]
-    # the rays still going: which, how far, where
-    idx = np.arange(m)
-    s = np.zeros(m)
-    now = [np.full(m, l0), np.tile(n0, (m, 1)), D4[:, 0].copy(), D4[:, 1:].copy()]
-    while len(idx):
-        st = [x.copy() for x in now]
-        hs = np.full(len(idx), step)
+    centres = np.array([body[0] for _, body, _, _ in solid]).reshape(-1, 4)
+    reach = np.array([body[1] if code == 1 else 2.0 * body[2] for code, body, _, _ in solid])
+    # the rays on their way: which, how far, how far they go for sure without meeting a body, where
+    begun = 0
+    idx, s, clear, now = np.zeros(0, int), np.zeros(0), np.zeros(0), np.zeros((8, 0))
+    on = np.zeros(0, bool)               # those of them still going
+    while begun < m or on.any():
+        # the next block joins the last of those before it: a few go on for thousands of steps, and
+        # a step costs much the same for one ray and for hundreds
+        if begun < m and on.sum() < BLOCK // 4:
+            more = D4[begun:begun + BLOCK]
+            n = len(more)
+            idx = np.r_[idx, begun:begun + n]
+            s, clear, on = np.r_[s, np.zeros(n)], np.r_[clear, np.zeros(n)], np.r_[on, np.ones(n, bool)]
+            now = np.hstack([now, np.vstack([np.full(n, l0), np.tile(n0, (n, 1)).T, more.T])])
+            begun += n
+        # side by side: those in the cylinder, then out in the flat universes, then on the fillets
         al = np.abs(now[0])
+        cyl, flat = al < Lc - 1e-6, al >= L
+        order = [np.flatnonzero(on & zone) for zone in (cyl, flat, ~(cyl | flat))]
+        a, b = len(order[0]), len(order[0]) + len(order[1])
+        cyl, flat = slice(0, a), slice(a, b)
+        order = np.concatenate(order)
+        idx, s, clear, now = idx[order], s[order], clear[order], now.take(order, 1)
+        new = np.empty_like(now)
+        hs = np.full(len(idx), step)
         # in the cylinder: by the closed form, a step where a body may be met, else a jump to the
         # next such place (just short of it) or the cylinder's end
-        cyl = al < Lc - 1e-6
         jumped, grounded = np.zeros((2, len(idx)), bool)
-        if cyl.any():
-            at = [x[cyl] for x in now]
-            jmp = cyl_jump(*at, reach, smax - s[cyl])
-            big = jmp > step_cyl
-            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(step_cyl, np.maximum(cyl_jump(*at, [], np.inf), 1e-9)))
-            floor_at = cyl_floor(at[1], at[3])
+        if a:
+            at = now[:, cyl]
+            end = cyl_end(at[0], at[4])
+            jmp = cyl_jump(at, centres, reach, np.minimum(smax - s[cyl], end))
+            jumped[cyl] = big = jmp > step_cyl
+            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(step_cyl, np.maximum(end, 1e-9)))
+            floor_at = cyl_floor(at)
             hs[cyl] = np.minimum(np.maximum(hc, 1e-9), floor_at)
             grounded[cyl] = hs[cyl] == floor_at
-            for x, y in zip(st, cyl_go(*at, hs[cyl])):
-                x[cyl] = y
-            jumped[cyl] = big
+            new[:, cyl] = cyl_go(at, hs[cyl])
         # out in a flat universe light goes straight: one chord, exact however long, and the bodies
         # and the floor on it are met by it as by any step's
-        flat = al >= L
-        past = np.zeros(len(idx), bool)
-        if flat.any():
-            hs[flat], to, past[flat] = flat_go(*[x[flat] for x in now])
-            for x, y in zip(st, to):
-                x[flat] = y
-        bent = ~(cyl | flat)
-        if bent.any():
-            for x, y in zip(st, rk4([x[bent] for x in now], step)):
-                x[bent] = y
+        if b > a:
+            hs[flat], new[:, flat], past = flat_go(now[:, flat])
+        if len(idx) > b:
+            new[:, b:] = rk4(now[:, b:], step)
         # what the step meets first, how far along it (over 1: nothing). A jump goes nowhere near a
-        # body, and in the cylinder a step ends on the floor
-        best = np.full(len(idx), 2.0)
-        what = np.zeros(len(idx), int)
-        k = np.nonzero((~cyl | grounded) | (~jumped if solid else False))[0]
-        P0 = embed(now[0][k], now[1][k])
-        P1 = embed(st[0][k], st[1][k])
-        for code, body, seg, off in solid if len(k) else ():
-            u = seg(P0, P1, *body)
-            first = u < best[k]
-            what[k[first]] = code
-            best[k[first]] = u[first]
-            if gap == code:
-                g[idx[k]] = np.minimum(g[idx[k]], off(P0, P1, *body))
-        h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
-        u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
-        u = np.where(cyl[k], np.where(grounded[k], 1.0, 2.0), u)
-        first = u < best[k]
-        what[k[first]] = 3
-        best[k[first]] = u[first]
-        # past the zone with nothing on its way: the sky
-        best = np.where(past, np.minimum(best, 1.0), best)
-        met = best[k] <= 1
-        hit = k[met]
-        f = best[hit]
-        x = P0[met, :3] + f[:, None] * (P1[met, :3] - P0[met, :3])
-        r = np.linalg.norm(x, axis=-1)
-        x /= r[:, None]
-        to = idx[hit]
-        kind[to] = what[hit]
-        hit_l[to] = np.where(flat[hit], np.sign(now[0][hit]) * (L + r - Rout), now[0][hit] + f * (st[0][hit] - now[0][hit]))
-        hit_n[to] = x
-        way[to] = s[hit] + f * hs[hit]
+        # body, in the cylinder a step ends on the floor, and on a fillet it may cross the floor if that
+        # comes so near
+        may = ~jumped & (s + hs > clear) if solid else np.zeros(len(idx), bool)
+        may[flat] = True
+        may[cyl] |= grounded[cyl]
+        may[b:] |= abs(lift) <= Rout + step
+        k = np.flatnonzero(may)
+        on = s + hs < smax
+        if len(k):
+            P0 = embed(now[0, k], now[1:4, k].T)
+            P1 = embed(new[0, k], new[1:4, k].T)
+            best = np.full(len(k), 2.0)
+            what = np.zeros(len(k), int)
+            if solid:
+                # a chord is no longer than the ray's way, so from here to the nearest body there is
+                # none to meet; and a body can be on the chord, or nearer it than any yet (gap: in a
+                # box's measure half the distance at least), only if the chord comes so near its sphere
+                far = SPARE * cdist(P0, centres) - reach            # [rays, bodies]
+                far[jumped[k]] = np.inf
+                least = 2 * np.maximum(g[idx[k]], 0.0) if gap else np.zeros(len(k))
+                i, c = np.nonzero(far < (hs[k] + least)[:, None])
+                q, d = P0[i] - centres[c], P1[i] - P0[i]
+                u = np.clip(-np.sum(q * d, -1) / np.maximum(np.sum(d * d, -1), 1e-30), 0.0, 1.0)
+                near = SPARE * np.linalg.norm(q + u[:, None] * d, axis=-1) - reach[c] < least[i]
+                i, c = i[near], c[near]
+                for one in np.flatnonzero(np.bincount(c)):
+                    code, body, seg, off = solid[one]
+                    j = i[c == one]
+                    u = seg(P0[j], P1[j], *body)
+                    first = u < best[j]
+                    what[j[first]] = code
+                    best[j[first]] = u[first]
+                    if gap == code:
+                        to = idx[k[j]]
+                        g[to] = np.minimum(g[to], off(P0[j], P1[j], *body))
+                clear[k] = s[k] + far.min(1) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
+            h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
+            u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
+            u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u)
+            first = u < best
+            what[first] = 3
+            best[first] = u[first]
+            # past the zone with nothing on its way: the sky
+            out = (k >= a) & (k < b)
+            if b > a:
+                best[out] = np.where(past, np.minimum(best[out], 1.0), best[out])
+            met = best <= 1
+            hit = k[met]
+            f = best[met]
+            x = P0[met, :3] + f[:, None] * (P1[met, :3] - P0[met, :3])
+            r = np.linalg.norm(x, axis=-1)
+            x /= r[:, None]
+            to = idx[hit]
+            kind[to] = what[met]
+            hit_l[to] = np.where(out[met], np.sign(now[0, hit]) * (L + r - Rout), now[0, hit] + f * (new[0, hit] - now[0, hit]))
+            hit_n[to] = x
+            way[to] = s[hit] + f * hs[hit]
+            on[hit] = False
         if turn is not None:
             # A jump can span thousands of complete turns. Only the other steps can use the angle
             # between their ends: a chord's is less than half a turn.
-            end = st[1].copy()
-            end[hit] = x
-            angle = np.linalg.norm(now[3], axis=1) * hs * np.minimum(best, 1.0) / rho0
-            a, b = now[1][~cyl], end[~cyl]
-            angle[~cyl] = np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), dot(a, b))
+            end, part = new[1:4].copy(), np.ones(len(idx))
+            if len(k):
+                end[:, hit], part[hit] = x.T, f
+            angle = np.linalg.norm(now[5:8], axis=0) * hs * part / rho0
+            i, j = now[1:4, a:], end[:, a:]
+            angle[a:] = np.arctan2(np.linalg.norm(np.cross(i, j, axis=0), axis=0), dot(i, j))
             turn[idx] += angle
-        s += hs
-        on = (best > 1) & (s < smax)
-        idx, s, now = idx[on], s[on], [x[on] for x in st]
+        s, now = s + hs, new
     if gap:
         return kind, hit_l, hit_n, way, g
     return kind, hit_l, hit_n, way
@@ -555,7 +593,8 @@ class Backdrop:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=())
-        q = np.c_[r_of(l)[:, None] * n[:, :2], h - np.abs(w_of(l)) + 0.5].reshape(shape + (3,))
+        at = embed(l, n)
+        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(shape + (3,))
         fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
         col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(along * across).ravel()),
                        look_sky(l, chart(l, n)))
@@ -739,13 +778,10 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
         don't agree the body's edge crosses the pixel (near the photon sphere an image a pixel or
         less across, where a ray a hair off goes elsewhere), and either verdict is the pixel's; so
         where one of them is still going at RAY_MAX (it may yet meet a body)."""
-        ok = np.ones(len(xs), bool)
-        if len(xs) == 0:
-            return ok
-        for dx, dy in ((-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)):
-            k, _, _, _ = trace(l0, n0, to_tangent(n0, pixel_rays(e, xs + dx, ys + dy), axes), bodies=bodies)
-            ok &= ((k == kind) == has) & (k >= 0)
-        return ok
+        dx, dy = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]
+        d = pixel_rays(e, (xs + dx).ravel(), (ys + dy).ravel())
+        k = trace(l0, n0, to_tangent(n0, d, axes), bodies=bodies)[0].reshape(4, -1)
+        return (((k == kind) == has) & (k >= 0)).all(0)
     def thin(xs, ys, kind, reach, alone):
         """Whether a ray within reach px of pixels (xs, ys)'s centres meets a body of that kind
         first: an image thinner than a pixel, which the rays at the centre and a quarter off it all
@@ -784,21 +820,22 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
                 y[i] -= THIN_OVER * g0[go] * gy_[go] / gg[go]
                 live[i[np.hypot(x[i] - xs[j[i]], y[i] - ys[j[i]]) > reach[j[i]]]] = False
             return ok
-        everyone = np.arange(len(xs))
-        found = newton(everyone, xs.astype(float), ys.astype(float))
+        found = newton(np.arange(len(xs)), xs.astype(float), ys.astype(float))
+        # the pixels left, all at once: many short traces cost more than a long one
+        left = np.flatnonzero(~found)
         u = np.linspace(-1.0, 1.0, THIN_GRID)
         gu, gv = [a.ravel() for a in np.meshgrid(u, u)]
         disc = np.hypot(gu, gv) <= 1.0
         gu, gv = gu[disc], gv[disc]
-        for j in np.nonzero(~found)[0]:
-            px, py = xs[j] + reach[j] * gu, ys[j] + reach[j] * gv
-            k, _, _, _, gp = trace(l0, n0, to_tangent(n0, pixel_rays(e, px, py), axes), bodies=(kind,), gap=kind)
-            hit = np.nonzero(gp <= 0)[0]
-            if len(hit) and meets(np.full(len(hit), j), px[hit], py[hit]).any():
-                found[j] = True
-                continue
-            b = np.argsort(gp)[:THIN_STARTS]
-            found[j] = newton(np.full(len(b), j), px[b], py[b]).any()
+        j = np.repeat(left[:, None], len(gu), 1)
+        px, py = xs[j] + reach[j] * gu, ys[j] + reach[j] * gv
+        gp = trace(l0, n0, to_tangent(n0, pixel_rays(e, px.ravel(), py.ravel()), axes), bodies=(kind,), gap=kind)[4].reshape(j.shape)
+        hit = gp <= 0
+        found[j[hit][meets(j[hit], px[hit], py[hit])]] = True
+        more = ~found[left]
+        b = np.argsort(gp[more], axis=1)[:, :THIN_STARTS]
+        j, px, py = (np.take_along_axis(a[more], b, 1).ravel() for a in (j, px, py))
+        found[j[newton(j, px, py)]] = True
         return found
     lack = ((gk == 1) & ~near_red[gy, gx]) | ((gk == 2) & ~near_green[gy, gx])
     li = np.nonzero(lack)[0]

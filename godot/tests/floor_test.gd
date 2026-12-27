@@ -111,8 +111,8 @@ func _moving_floor() -> void:
 				var old := sp.shape()
 				sp.lift = k / 5.0
 				far.shifted(old)
-				drift = maxf(drift, anchor.distance_to(sp.chart_position(far.l, far.n)))
-				pose = maxf(pose, _upright(far))
+				drift = U.worst(drift, anchor.distance_to(sp.chart_position(far.l, far.n)))
+				pose = U.worst(pose, _upright(far))
 			for dir: float in [-1.0, 1.0]:
 				sp.lift = 0.0
 				var v := Viewer.new(sp)
@@ -129,7 +129,7 @@ func _moving_floor() -> void:
 					world.shifted(old)
 					clearance = minf(clearance, _head_clearance(v))
 					if v.standing:
-						pose = maxf(pose, _upright(v))
+						pose = U.worst(pose, _upright(v))
 					if absf(sp.lift) < 2.9:
 						support = support and v.standing and absf(v.l - start) < 1e-5
 					if sp.lift > 3.0 and cyl > 0.0:
@@ -164,7 +164,7 @@ func _cuts() -> void:
 						var l := rng.randf_range(-sp.L - 0.5, sp.L + 0.5)
 						var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
 						var p := sp.to_floor(l, n)
-						err = maxf(err, absf(sp.height(p[0], p[1])))
+						err = U.worst(err, absf(sp.height(p[0], p[1])))
 						var dist := sp.embed(l, n).distance_to(sp.embed(p[0], p[1]))
 						var az := Vector2(n.x, n.y).normalized()
 						for j in 321:
@@ -174,7 +174,7 @@ func _cuts() -> void:
 							var h := -sp.lift / sp.r(al)
 							var q := az * sqrt(1.0 - h * h)
 							var at := sp.embed(signf(l) * al, Vector3(q.x, q.y, h))
-							chord = maxf(chord, dist - sp.embed(l, n).distance_to(at))
+							chord = U.worst(chord, dist - sp.embed(l, n).distance_to(at))
 	U.check("varying radius, fillet and lift across both tangencies gives the same cuts", regular and err < 2e-6,
 			"height off by %.8f m" % err)
 	U.check("the projection is at least as close as any sampled point on the meridian", chord < 3e-6, "excess %.8f m" % chord)
@@ -202,17 +202,17 @@ func _geometry() -> void:
 		var side := 1.0 if i % 3 > 0 else -1.0
 		var xy := _random_xy(rng, i)
 		var p := sp.floor_point(side, xy)
-		off = maxf(off, absf(sp.height(p[0], p[1])))
+		off = U.worst(off, absf(sp.height(p[0], p[1])))
 		var x := sp.chart_position(p[0], p[1])
 		if p[0] == 0.0 and side < 0.0:
 			x.x = -x.x                      # the middle of a throat without a cylinder: side B's chart
 		if xy.length() >= hole:
-			place = maxf(place, (Vector2(x.x, x.y) - xy).length())
+			place = U.worst(place, (Vector2(x.x, x.y) - xy).length())
 		else:
 			# the rim, the same way from the axis
-			place = maxf(place, absf(absf(p[0]) - sp.Lc) + absf(Vector2(x.x, x.y).length() - hole))
+			place = U.worst(place, absf(absf(p[0]) - sp.Lc) + absf(Vector2(x.x, x.y).length() - hole))
 			if xy.length() > 1e-3:
-				place = maxf(place, hole * absf(Vector2(x.x, x.y).angle_to(xy)))
+				place = U.worst(place, hole * absf(Vector2(x.x, x.y).angle_to(xy)))
 	U.check(tag + "floor_point is on the floor, at its chart place", off < 2e-6 and place < 2e-5,
 			"height within %s m, place within %s m" % [_e(off), _e(place)])
 	var back := 0.0
@@ -221,8 +221,8 @@ func _geometry() -> void:
 		var d := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * rng.randf_range(sp.r(0.0) + 1e-3, sp.Rout + 8.0)
 		var x := d + Vector3(0.0, 0.0, sp.lift)
 		var p := sp.point_from_chart(side, x)
-		back = maxf(back, (sp.chart_position(p[0], p[1]) - x).length() if p[0] != 0.0 else 0.0)
-		back = maxf(back, absf(sp.height(p[0], p[1]) - x.z))
+		back = U.worst(back, (sp.chart_position(p[0], p[1]) - x).length() if p[0] != 0.0 else 0.0)
+		back = U.worst(back, absf(sp.height(p[0], p[1]) - x.z))
 	U.check(tag + "a chart's point comes back from chart_position, its height the chart's z", back < 2e-5, "within %s m" % _e(back))
 	# off the floor along its normal and back
 	var foot := 0.0
@@ -239,12 +239,12 @@ func _geometry() -> void:
 		var t := bend * rng.randf_range(0.03, 0.5) * (1.0 if i % 4 < 3 else -1.0)
 		var q := sp.geodesic(p[0], p[1], N * signf(t), absf(t), [])
 		var f := sp.to_floor(q[0], q[1])
-		landed = maxf(landed, absf(sp.height(f[0], f[1])))
-		foot = maxf(foot, (sp.embed(f[0], f[1]) - sp.embed(p[0], p[1])).length() / absf(t))
+		landed = U.worst(landed, absf(sp.height(f[0], f[1])))
+		foot = U.worst(foot, (sp.embed(f[0], f[1]) - sp.embed(p[0], p[1])).length() / absf(t))
 		var d := sp.floor_distance(q[0], q[1])
 		if absf(t) <= 0.3 * bend:
-			dist3 = maxf(dist3, absf(d - t))
-		dist5 = maxf(dist5, absf(d - t))
+			dist3 = U.worst(dist3, absf(d - t))
+		dist5 = U.worst(dist5, absf(d - t))
 	U.check(tag + "to_floor lands on the floor, at the foot", landed < 2e-6 and foot < 0.2,
 			"height within %s m, off the foot by %.3f of the way at most" % [_e(landed), foot])
 	U.check(tag + "floor_distance is the way up the floor's normal", dist3 < 0.005 * bend and dist5 < 0.025 * bend,
@@ -261,7 +261,7 @@ func _geometry() -> void:
 		var a := sp.geodesic(l, n, X, t, [])
 		var b := sp.geodesic(l, n, -X, t, [])
 		var second := (sp.height(a[0], a[1]) - 2.0 * sp.height(l, n) + sp.height(b[0], b[1])) / (t * t)
-		hess = maxf(hess, absf(second - sp.height_hess(l, n, X).dot(X)))
+		hess = U.worst(hess, absf(second - sp.height_hess(l, n, X).dot(X)))
 	U.check(tag + "height_hess is the height's second difference", hess < maxf(5e-3 / bend, 1e-6 * sp.Rout / (t * t)),       # or float32's own "within %s per m" % _e(hess))
 
 
@@ -270,12 +270,12 @@ func _upright(v: Viewer) -> float:
 	var N := sp.floor_normal(v.l, v.n)
 	var e := absf(sp.height(v.l, v.n))
 	if N != Vector4.ZERO:
-		e = maxf(e, ((v.frame[1] as Vector4) - N).length())
+		e = U.worst(e, ((v.frame[1] as Vector4) - N).length())
 	for i in 3:
 		for j in 3:
-			e = maxf(e, absf((v.frame[i] as Vector4).dot(v.frame[j]) - (1.0 if i == j else 0.0)))
+			e = U.worst(e, absf((v.frame[i] as Vector4).dot(v.frame[j]) - (1.0 if i == j else 0.0)))
 		var F: Vector4 = v.frame[i]
-		e = maxf(e, absf(Vector3(F.y, F.z, F.w).dot(v.n)))
+		e = U.worst(e, absf(Vector3(F.y, F.z, F.w).dot(v.n)))
 	return e
 
 
@@ -303,7 +303,7 @@ func _standing() -> void:
 		var side := 1.0 if i % 3 > 0 else -1.0
 		var a := rng.randf_range(0.0, TAU)
 		v.stand_at(side, _random_xy(rng, i), Vector3(cos(a), sin(a), 0.0), Vector3(-sin(a), cos(a), 0.0))
-		worst = maxf(worst, _upright(v))
+		worst = U.worst(worst, _upright(v))
 		low = minf(low, _head_clearance(v))
 	U.check(tag + "standing anywhere: on the floor, up its normal", worst < 5e-6, "within %s" % _e(worst))
 	U.check(tag + "... the head over the floor", low >= Viewer.HEAD_CLEAR - 1e-5, "%.3f m over it at the least" % low)
@@ -364,10 +364,10 @@ func _walking() -> void:
 		var step := minf(0.05 * (bend if absf(v.l) < sp.L + 0.1 else 1.0), far - gone_)
 		gone_ += step
 		v.move(step * -(v.frame[2] as Vector4))
-		worst = maxf(worst, _upright(v))
+		worst = U.worst(worst, _upright(v))
 		low = minf(low, _head_clearance(v))
 		var now := sp.embed(v.head(HEAD)[0], v.head(HEAD)[1])
-		jump = maxf(jump, (now - was).length())
+		jump = U.worst(jump, (now - was).length())
 		was = now
 	var x := sp.chart_position(v.l, v.n)
 	var want := -e - 2.0
@@ -392,8 +392,8 @@ func _walking() -> void:
 			var s := minf(step, 30.0 - gone)
 			v.move(s * -(v.frame[2] as Vector4))
 			gone += s
-			drift = maxf(drift, absf(_clairaut(v, fwd) - j0))
-			worst = maxf(worst, _upright(v))
+			drift = U.worst(drift, absf(_clairaut(v, fwd) - j0))
+			worst = U.worst(worst, _upright(v))
 		ends.append([v.l, v.n, v.frame.duplicate()])
 		if step == 0.05:
 			U.check(tag + "30 m past the axis, %.1f m off it: the floor's geodesic (Clairaut)" % off, drift < 2e-3 and worst < 1e-5,
@@ -401,9 +401,9 @@ func _walking() -> void:
 	var apart := 0.0
 	var turned := 0.0
 	for k in [0, 2]:
-		apart = maxf(apart, (sp.embed(ends[k][0], ends[k][1]) - sp.embed(ends[1][0], ends[1][1])).length())
+		apart = U.worst(apart, (sp.embed(ends[k][0], ends[k][1]) - sp.embed(ends[1][0], ends[1][1])).length())
 		for i in 3:
-			turned = maxf(turned, (sp.embed_vector(ends[k][0], ends[k][1], ends[k][2][i])
+			turned = U.worst(turned, (sp.embed_vector(ends[k][0], ends[k][1], ends[k][2][i])
 					- sp.embed_vector(ends[1][0], ends[1][1], ends[1][2][i])).length())
 	U.check(tag + "... in steps of 1.1 cm, of 5 cm and in one move: the same end", apart < 3e-3 and turned < 3e-3,
 			"within %s m, the axes within %s" % [_e(apart), _e(turned)])
@@ -414,7 +414,7 @@ func _walking() -> void:
 		var d: float = (sp.embed(g[0], g[1]) - sp.embed(ends[1][0], ends[1][1])).length()
 		var f := 0.0
 		for i in 3:
-			f = maxf(f, (sp.embed_vector(g[0], g[1], g[2][i]) - sp.embed_vector(ends[1][0], ends[1][1], ends[1][2][i])).length())
+			f = U.worst(f, (sp.embed_vector(g[0], g[1], g[2][i]) - sp.embed_vector(ends[1][0], ends[1][1], ends[1][2][i])).length())
 		U.check(tag + "... and where the space's geodesic ends, the axes as it carries them", d < 1e-3 and f < 1e-3,
 				"within %s m, the axes within %s; in universe %s" % [_e(d), _e(f), "B" if g[0] < 0.0 else "A"])
 	# the world's limit
@@ -453,10 +453,10 @@ func _flying() -> void:
 			var at := sp.to_floor(v.l, v.n, v.frame)
 			var there := Viewer.new(sp)
 			there.set_state([at[0], at[1], there._stood(at[2]), true, Vector4.ZERO, [], [], 0.0, HEAD])
-			worst = maxf(worst, 1.0 if there._fits() else 0.0)       # no room to stand in a narrow throat
+			worst = U.worst(worst, 1.0 if there._fits() else 0.0)       # no room to stand in a narrow throat
 			continue
-		worst = maxf(worst, _upright(v))
-		away = maxf(away, (sp.embed(v.l, v.n) - feet).length())
+		worst = U.worst(worst, _upright(v))
+		away = U.worst(away, (sp.embed(v.l, v.n) - feet).length())
 		# upside down, the head 1 cm over the floor: pushed out, the feet over it
 		v.stand_at(side, xy, Vector3(cos(a), sin(a), 0.0), Vector3(-sin(a), cos(a), 0.0))
 		hp = sp.geodesic(v.l, v.n, v.frame[1], 0.01, v.frame)
@@ -465,7 +465,7 @@ func _flying() -> void:
 		var was := v.keep_head_up(HEAD)
 		var h2 := v.head(HEAD)
 		pushed = minf(pushed, _clearance(h2) if was else -1.0)
-		worst = maxf(worst, maxf(-v.V.dot(sp.floor_contact(h2[0], h2[1])[1]), 0.0))
+		worst = U.worst(worst, maxf(-v.V.dot(sp.floor_contact(h2[0], h2[1])[1]), 0.0))
 	U.check(tag + "flying with the feet under the floor: lands on it, upright", worst < 1e-5 and away < (0.7 if minf(sp.fillet, sp.rho0 / 3.0) >= 1.0 else 1.2),
 			"within %s, %.2f m from under the head at most (%d places)" % [_e(worst), away, count])
 	U.check(tag + "a head at the floor is pushed out of it", pushed >= Viewer.HEAD_CLEAR - 1e-4, "%.4f m over it" % pushed)
@@ -498,8 +498,8 @@ func _flying() -> void:
 		low = minf(low, _head_clearance(v))
 		if v.standing:
 			landed += 1
-			slow = maxf(slow, t)
-			worst = maxf(worst, _upright(v))
+			slow = U.worst(slow, t)
+			worst = U.worst(worst, _upright(v))
 		elif sp.Lc > 10.0 and absf(v.l) < sp.Lc:
 			adrift += 1                 # in a long throat the field has faded (docs/gravity.md): it drifts on
 	U.check(tag + "off the floor, half a second up and let go: the fall lands on the floor, upright, the head never in it",
@@ -589,7 +589,7 @@ func _edge_support() -> void:
 			var u := sin(b) * tan(t)
 			var v := sqrt((s.rho0 * s.rho0 - a * a) / (1.0 + u * u)) * u
 			var h := s.lift - sqrt(s.rho0 * s.rho0 - a * a - v * v) * cos(t) - (a * cos(b) + v * sin(b)) * sin(t)
-			err = maxf(err, absf(h))
+			err = U.worst(err, absf(h))
 			assert(absf(v) < a)
 	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
 
@@ -606,7 +606,7 @@ func _flight_clearance() -> void:
 		var ball := world.add(0.0, n, Vector4.ZERO, 0.2, Color.WHITE)
 		var end := world.flight(ball, 0.0, n, Vector4.ZERO, 0.04, [])
 		var dist := s.rho0 * (end[1] as Vector3).distance_to(Vector3.FORWARD)
-		worst = maxf(worst, absf(maxf(0.0, ball.radius - dist) - end[4]))
+		worst = U.worst(worst, absf(maxf(0.0, ball.radius - dist) - end[4]))
 	U.check("planning a pull measures the chord to the pinched floor", worst < 1e-5, "within %s m" % _e(worst))
 
 
@@ -641,13 +641,13 @@ func _bodies() -> void:
 				break
 			if i % 4 == 0:
 				var d := _to_floor_chord(ball.l, ball.n) * signf(sp.height(ball.l, ball.n))
-				sunk = maxf(sunk, ball.radius - d)
+				sunk = U.worst(sunk, ball.radius - d)
 				touched = minf(touched, d - ball.radius)
-				corner = maxf(corner, -_lowest_corner(world, cube))
-		gap = maxf(gap, touched)
+				corner = U.worst(corner, -_lowest_corner(world, cube))
+		gap = U.worst(gap, touched)
 		if cube.still > BallWorld.SLEEP_TIME:
 			rested += 1
-			hover = maxf(hover, absf(_lowest_corner(world, cube)))
+			hover = U.worst(hover, absf(_lowest_corner(world, cube)))
 	var where := "where the floor bends" if sp.floor_in_zone() else "on a flat floor"
 	U.check(tag + "a ball dropped %s is held its radius from it" % where, not lost and sunk < 0.008 and gap < 0.008,
 			"%.4f m into it at the most, %.4f m short of it" % [sunk, gap])
@@ -703,7 +703,7 @@ func _toys() -> void:
 					lost = true
 					continue
 				under = minf(under, sp.floor_distance(b.l, b.n))
-				fast = maxf(fast, b.U.length())
+				fast = U.worst(fast, b.U.length())
 	U.check(tag + "12 s on, with the throw and the drop: every toy over the floor, none gone",
 			not lost and under > 0.02 and fast < 40.0 and world.balls.size() == 6 and world.cubes.size() == 5,
 			"the lowest centre %.3f m over it, the fastest %.1f m/s" % [under, fast])
@@ -766,8 +766,8 @@ func _rays() -> void:
 		var ray := sp.ray(a[0], a[1], -(a[2][0] as Vector4), 5.0)
 		var pts: Array = ray[0]
 		var lens: Array = ray[1]
-		ends = maxf(ends, absf((pts[pts.size() - 1] as Vector4).z + sp.lift))
-		long = maxf(long, absf(lens[lens.size() - 1] - 1.0))
+		ends = U.worst(ends, absf((pts[pts.size() - 1] as Vector4).z + sp.lift))
+		long = U.worst(long, absf(lens[lens.size() - 1] - 1.0))
 		ray = sp.ray(a[0], a[1], a[2][0], 0.3)
 		for P: Vector4 in ray[0]:
 			up = minf(up, P.z + sp.lift)
@@ -783,7 +783,7 @@ func _gravity() -> void:
 		var a := 0.7 * i
 		for side: float in [1.0, -1.0]:
 			var p := sp.floor_point(side, Vector2(rho * cos(a), rho * sin(a)))
-			worst = maxf(worst, absf(sp.potential_grad(p[0], p[1]).length() - sp.floor_gravity(rho)))
+			worst = U.worst(worst, absf(sp.potential_grad(p[0], p[1]).length() - sp.floor_gravity(rho)))
 	var seam := absf(sp.floor_gravity(e + 1e-4) - sp.floor_gravity(maxf(e - 1e-4, 0.0)))
 	U.check(tag + "floor_gravity is the field on the floor", worst < 1e-5 and seam < 1e-3,
 			"within %s g, 0 to 29.5 m from the axis in A and B; across the bend's edge within %s g" % [_e(worst), _e(seam)])
@@ -812,14 +812,14 @@ func _gravity() -> void:
 			for q: Array in pts:
 				low = minf(low, sp.height(q[0], Vector3(0.0, sin(q[1]), cos(q[1]))))
 				var label := sp.r(q[0]) * sqrt(absf(sp.gravity_f(q[0])[1])) * sin(q[1])
-				drift = maxf(drift, absf(label - offset))
+				drift = U.worst(drift, absf(label - offset))
 			var last: Array = pts[-1]
 			var n := Vector3(0.0, sin(last[1]), cos(last[1]))
 			if i == 0 and sp.lift > -sp.rho0:
 				if last[0] != 0.0 or last[1] != 0.0 or sp.potential_grad(last[0], n).length() != 0.0:
 					loose += 1
 			else:
-				end = maxf(end, absf(sp.height(last[0], n)))
+				end = U.worst(end, absf(sp.height(last[0], n)))
 	var chunks := Renderer.line_chunks(sp)
 	var finite := true
 	for x: float in chunks["in"]:
@@ -846,7 +846,7 @@ func _low_room() -> void:
 	for i in 40:
 		v.move(0.05 * Vector4(-1.0, 0.0, 0.0, 0.0))
 		low = minf(low, _head_clearance(v))
-		worst = maxf(worst, _upright(v))
+		worst = U.worst(worst, _upright(v))
 	U.check("the throat's top 9 cm over the floor: standing in the floor's hole is on its rim, and a walk into the throat keeps to the floor",
 			rim and worst < 1e-5 and absf(v.l) < sp.Lc - 1.9, "within %s, l %.2f (the cylinder's end %.2f)" % [_e(worst), v.l, sp.Lc])
 	# The whole arc from the floor to its opposite edge, less the arc
@@ -876,7 +876,7 @@ func _eyes() -> void:
 			var foot := sp.floor_point(side, Vector2.ZERO)
 			for height: float in [HEAD, 0.3, Viewer.HEAD_MIN, 0.0, HEAD]:
 				var hp := v.head(height)
-				moved = maxf(moved, sp.embed(v.l, v.n).distance_to(sp.embed(foot[0], foot[1])))
+				moved = U.worst(moved, sp.embed(v.l, v.n).distance_to(sp.embed(foot[0], foot[1])))
 				low = minf(low, _clearance(hp))
 				for ax: Vector4 in hp[2]:
 					for sign_: float in [-1.0, 1.0]:
@@ -914,7 +914,7 @@ func _odd_lifts() -> void:
 						if is_nan(v.l) or is_nan(v.n.x) or is_nan((v.frame[0] as Vector4).x) or is_nan(hp[0]):
 							lost = true
 							break
-						worst = maxf(worst, absf(sp.height(v.l, v.n)))
+						worst = U.worst(worst, absf(sp.height(v.l, v.n)))
 						head = minf(head, _clearance(hp))
 					if lost:
 						break

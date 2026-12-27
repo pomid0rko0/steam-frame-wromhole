@@ -54,9 +54,9 @@ func _initialize() -> void:
 			var fr := [_random_tangent(rng, n), _random_tangent(rng, n), dir]
 			var a := sp.geodesic(l, n, dir, dist, fr)
 			var b := _reference(l, n, dir, dist, fr)
-			worst_p = maxf(worst_p, (sp.embed(a[0], a[1]) - sp.embed(b[0], b[1])).length())
+			worst_p = U.worst(worst_p, (sp.embed(a[0], a[1]) - sp.embed(b[0], b[1])).length())
 			for k in 3:
-				worst_f = maxf(worst_f, (sp.embed_vector(a[0], a[1], a[2][k]) - sp.embed_vector(b[0], b[1], b[2][k])).length())
+				worst_f = U.worst(worst_f, (sp.embed_vector(a[0], a[1], a[2][k]) - sp.embed_vector(b[0], b[1], b[2][k])).length())
 		U.check("geodesic, throat %s" % [pr], worst_p < TOL and worst_f < TOL,
 				"%d paths: end point off by %s m at most, transported vectors by %s" % [CASES,
 				String.num_scientific(worst_p), String.num_scientific(worst_f)])
@@ -113,11 +113,11 @@ func _check_sensitive(label: String, paths: Array) -> void:
 		var sp_f := 0.0
 		var off_f := 0.0
 		for k in 3:
-			sp_f = maxf(sp_f, (sp.embed_vector(r2[0], r2[1], r2[2][k]) - sp.embed_vector(r[0], r[1], r[2][k])).length())
-			off_f = maxf(off_f, (sp.embed_vector(a[0], a[1], a[2][k]) - sp.embed_vector(r[0], r[1], r[2][k])).length())
-		spread = maxf(spread, sp_p)
-		worst_p = maxf(worst_p, (sp.embed(a[0], a[1]) - sp.embed(r[0], r[1])).length() - sp_p)
-		worst_f = maxf(worst_f, off_f - sp_f)
+			sp_f = U.worst(sp_f, (sp.embed_vector(r2[0], r2[1], r2[2][k]) - sp.embed_vector(r[0], r[1], r[2][k])).length())
+			off_f = U.worst(off_f, (sp.embed_vector(a[0], a[1], a[2][k]) - sp.embed_vector(r[0], r[1], r[2][k])).length())
+		spread = U.worst(spread, sp_p)
+		worst_p = U.worst(worst_p, (sp.embed(a[0], a[1]) - sp.embed(r[0], r[1])).length() - sp_p)
+		worst_f = U.worst(worst_f, off_f - sp_f)
 	U.check(label, wrong == 0 and worst_p < TOL and worst_f < TOL,
 			"%d paths, %d in the other universe than the reference's; beyond the reference's spread (up to %s m), end point off by %s m at most, transported vectors by %s"
 			% [paths.size(), wrong, String.num_scientific(spread), String.num_scientific(worst_p), String.num_scientific(worst_f)])

@@ -83,7 +83,7 @@ func _math_checks(sp: WormholeSpace) -> void:
 	for i in 400:
 		var l := -sp.L - 3.0 + (2.0 * sp.L + 6.0) * (i + 0.5) / 400.0
 		var lap := (_flux(sp, l + e) - _flux(sp, l - e)) / (2.0 * e) - 2.0 * sp.gravity_f(l)[0]
-		res = maxf(res, absf(lap))
+		res = U.worst(res, absf(lap))
 		f2 = Vector2(minf(f2.x, 2.0 * sp.gravity_f(l)[0]), maxf(f2.y, 2.0 * sp.gravity_f(l)[0]))
 	U.check("gravity solves Laplace's equation", res < 1e-4, "max |(r^2 f')' - 2 f| %s m over the shell and 3 m around it (2 f is %.1f..%.1f m)" % [_e(res), f2.x, f2.y])
 
@@ -102,7 +102,7 @@ func _math_checks(sp: WormholeSpace) -> void:
 		var nu := (n + e * t).normalized()
 		var nd := (n - e * t).normalized()
 		var dt := (sp.potential(l, nu) - sp.potential(l, nd)) / (2.0 * e * sp.r(l))
-		gerr = maxf(gerr, maxf(absf(dl - G.x), absf(dt - Vector3(G.y, G.z, G.w).dot(t))))
+		gerr = U.worst(gerr, U.worst(absf(dl - G.x), absf(dt - Vector3(G.y, G.z, G.w).dot(t))))
 	U.check("potential_grad is the potential's gradient", gerr < 1e-4, "max difference %s (in g)" % _e(gerr))
 
 	# 3: floor_gravity against the field on the floor, in both universes, round the point under the
@@ -113,7 +113,7 @@ func _math_checks(sp: WormholeSpace) -> void:
 		var a := 0.7 * i
 		for side in [1.0, -1.0]:
 			var p := sp.point_from_chart(side, Vector3(rho * cos(a), rho * sin(a), 0.0))
-			ferr = maxf(ferr, absf(sp.potential_grad(p[0], p[1]).length() - sp.floor_gravity(rho)))
+			ferr = U.worst(ferr, absf(sp.potential_grad(p[0], p[1]).length() - sp.floor_gravity(rho)))
 	U.check("floor_gravity is the field on the floor", ferr < 1e-5, "within %s g, 0 to 29 m along the floor in A and B" % _e(ferr))
 
 
@@ -174,8 +174,8 @@ func _picture_checks() -> void:
 	var sky := _diff(pics.start_off, pics.start_floor, 0.0, 0.2, pics.start_lens)
 	var flo := _diff(pics.start_off, pics.start_floor, 0.8, 1.0)
 	var arr := _diff(pics.start_floor, pics.start_arrows, 0.0, 1.0)
-	U.check("from the start: sky untouched, floor coloured, arrows drawn", sky.x < 3.0 / 255.0 and flo.y > 0.9 and arr.y > 0.01 and arr.y < 0.6,
-			"sky differs by %.1f/255 at most; %.0f%% of the floor's pixels changed; arrows on %.0f%% of the view" % [sky.x * 255.0, 100.0 * flo.y, 100.0 * arr.y])
+	U.check("from the start: sky untouched, floor coloured, arrows drawn", sky.x < 3.0 / 255.0 and sky.z > 0.5 and flo.y > 0.9 and arr.y > 0.01 and arr.y < 0.6,
+			"sky differs by %.1f/255 at most, %.0f%% of it clear of the throat; %.0f%% of the floor's pixels changed; arrows on %.0f%% of the view" % [sky.x * 255.0, 100.0 * sky.z, 100.0 * flo.y, 100.0 * arr.y])
 	var high := _diff(pics.high_floor, pics.high_lines, 0.0, 1.0)
 	var low := _diff(pics.low_floor, pics.low_lines, 0.0, 1.0)
 	var cut := _diff(pics.cut_floor, pics.cut_lines, 0.0, 1.0)
@@ -186,8 +186,8 @@ func _picture_checks() -> void:
 
 ## Between two pictures, over the rows from y0 to y1 (fractions of the height), but where lens (a
 ## picture with Foveation.mark) is blue: (largest difference of a channel, share of pixels that differ by
-## more than 4/255).
-static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) -> Vector2:
+## more than 4/255, share of the rows' pixels compared).
+static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) -> Vector3:
 	var mx := 0.0
 	var n := 0
 	var changed := 0
@@ -197,9 +197,9 @@ static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) 
 			var q := b.get_pixel(x, y)
 			if lens != null and lens.get_pixel(x, y).b > 0.5 and lens.get_pixel(x, y).r < 0.2:
 				continue
-			var d := maxf(maxf(absf(p.r - q.r), absf(p.g - q.g)), absf(p.b - q.b))
-			mx = maxf(mx, d)
+			var d := U.worst(U.worst(absf(p.r - q.r), absf(p.g - q.g)), absf(p.b - q.b))
+			mx = U.worst(mx, d)
 			n += 1
 			if d > 4.0 / 255.0:
 				changed += 1
-	return Vector2(mx, float(changed) / maxf(n, 1))
+	return Vector3(mx, float(changed) / maxf(n, 1), float(n) / (a.get_width() * (int(y1 * a.get_height()) - int(y0 * a.get_height()))))

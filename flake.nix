@@ -147,7 +147,12 @@
             LIBGL_ALWAYS_SOFTWARE = "1";
             # what the system or Steam sets that would pick other drivers, layers or a runtime than
             # these. VK_DRIVER_FILES would override VK_ICD_FILENAMES here and in tools/env.sh's turnip.
+            # Every entry also leaves two empty folders in the caller's TMPDIR, which Nix never deletes, and
+            # points TMPDIR at one of them: delete both and point it back.
             shellHook = ''
+              export TMPDIR="''${NIX_BUILD_TOP%/*}"
+              rmdir "$NIX_BUILD_TOP" "$TMPDIR/nix-develop-$$-"* 2>/dev/null || true
+              unset NIX_BUILD_TOP TMP TEMP TEMPDIR
               unset VK_DRIVER_FILES VK_ADD_DRIVER_FILES VK_LOADER_DRIVERS_SELECT VK_LOADER_DRIVERS_DISABLE \
                 VK_LAYER_PATH VK_ADD_LAYER_PATH VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE XR_API_LAYER_PATH DRI_PRIME
             '';

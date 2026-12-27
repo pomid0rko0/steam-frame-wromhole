@@ -202,7 +202,7 @@ def judge(S, sol, s, g, body, o):
     y = sol.sol(way)
     ep = float(np.linalg.norm(o[1] - embed(S, np.array([y[0]]), np.array([y[2]]), en, t)[0]))
     off = abs(float(outside(ball, o[1].astype(float), C, E, size)))
-    if ep > POINT + slack(way) or off > slack(way):
+    if not (ep <= POINT + slack(way) and off <= slack(way)):      # nor a NaN
         return f'met at {way:.5f} m on {int(o[0, 3])}, {ep:.2e} m off the ray, {off:.2e} m off the body', True, (ep, off)
     return None, True, (ep, off)
 

@@ -59,6 +59,9 @@ func _process(_delta: float) -> bool:
 	var sp: WormholeSpace = main.space
 	var w: BallWorld = main.toys.world
 	if frames == 2:
+		# universe A's, and a ball and a cube in B
+		U.check("the demo's toys are there", w.balls.size() == Toys.BALLS_A.size() + 1 and w.cubes.size() == Toys.CUBES_A.size() + 1,
+				"%d balls, %d cubes" % [w.balls.size(), w.cubes.size()])
 		for c in w.cubes:
 			cubes_at_start.append(sp.embed(c.l, c.n))
 	if frames == 150:
@@ -66,17 +69,17 @@ func _process(_delta: float) -> bool:
 		var worst_v := 0.0
 		var worst_h := 0.0
 		for b in w.balls:
-			worst_v = maxf(worst_v, b.U.length())
-			worst_h = maxf(worst_h, absf(sp.height(b.l, b.n) - b.radius))
+			worst_v = U.worst(worst_v, b.U.length())
+			worst_h = U.worst(worst_h, absf(sp.height(b.l, b.n) - b.radius))
 		U.check("balls at rest stay at rest", worst_v < 0.05 and worst_h < 0.01, "max speed %.4f m/s, max |H - radius| %.4f m" % [worst_v, worst_h])
 		var cube_moved := 0.0
 		var cube_tilt := 0.0
 		var cube_floor := 0.0
 		for i in w.cubes.size():
 			var c := w.cubes[i]
-			cube_moved = maxf(cube_moved, (sp.embed(c.l, c.n) - cubes_at_start[i]).length())
-			cube_tilt = maxf(cube_tilt, _tilt(c))
-			cube_floor = maxf(cube_floor, absf(_lowest(c)))
+			cube_moved = U.worst(cube_moved, (sp.embed(c.l, c.n) - cubes_at_start[i]).length())
+			cube_tilt = U.worst(cube_tilt, _tilt(c))
+			cube_floor = U.worst(cube_floor, absf(_lowest(c)))
 		U.check("cubes at rest stay at rest (under the mouth too)", w.cubes.size() == cubes_at_start.size() and cube_moved < 0.002 and cube_tilt < 0.01 and cube_floor < 0.003,
 				"%d cubes, moved %.5f m, tilt %.5f rad, lowest corner %.5f m from the floor" % [w.cubes.size(), cube_moved, cube_tilt, cube_floor])
 		w.balls.clear()
@@ -94,7 +97,7 @@ func _process(_delta: float) -> bool:
 			t += BallWorld.DT
 			if sp.height(flier.l, flier.n) < flier.radius + 0.1:
 				break
-			emax = maxf(emax, absf(_energy(flier) - e0))
+			emax = U.worst(emax, absf(_energy(flier) - e0))
 			flier_lmin = minf(flier_lmin, flier.l)
 		U.check("energy conserved in free flight through the throat", emax < 1e-4 * absf(e0) and flier_lmin < -sp.L,
 				"max |dE| %.7f of E %.3f, the flier down to l = %.2f in free flight for %.2f s (universe B below %.2f)" % [emax, e0, flier_lmin, t, -sp.L])
@@ -104,7 +107,7 @@ func _process(_delta: float) -> bool:
 		roller = w.add(q[0], q[1], 7.0 * WormholeSpace.vector_from_chart(1.0, q[1], Vector3(-1.0, 0.0, 0.0)), 0.3, Color.WHITE)
 		for i in 180:
 			w.step(1.0 / 60.0, [])
-			roller_low = maxf(roller_low, absf(sp.height(roller.l, roller.n) - roller.radius))
+			roller_low = U.worst(roller_low, absf(sp.height(roller.l, roller.n) - roller.radius))
 			roller_lmin = minf(roller_lmin, roller.l)
 		var rx := sp.chart_position(roller.l, roller.n)
 		U.check("a ball rolled under the mouth stays on the floor in universe A", roller_lmin > sp.L and rx.x < -2.0 and roller_low < 0.02,
@@ -217,7 +220,7 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	var g := sp.geodesic(p[0], p[1], V, 10.0, F0)
 	var err: float = absf(st[0] - g[0])
 	for i in 3:
-		err = maxf(err, (st[3][i] - g[2][i]).length())
+		err = U.worst(err, (st[3][i] - g[2][i]).length())
 	U.check("cube axes parallel-transported", err < 1e-4, "free step vs geodesic after 10 m into the throat (l %.2f): %.7f" % [g[0], err])
 
 	# 5b: a tumbling cube flies through the throat without touching anything
@@ -229,10 +232,10 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		w.step(1.0 / 60.0, [])
 		if _lowest(flier) < 0.02:
 			break
-		emax_c = maxf(emax_c, absf(_cube_energy(flier) - e0))
+		emax_c = U.worst(emax_c, absf(_cube_energy(flier) - e0))
 		for a in 3:
 			for b in 3:
-				ortho = maxf(ortho, absf(flier.F[a].dot(flier.F[b]) - (1.0 if a == b else 0.0)))
+				ortho = U.worst(ortho, absf(flier.F[a].dot(flier.F[b]) - (1.0 if a == b else 0.0)))
 	U.check("tumbling cube: energy conserved in free flight", emax_c < 1e-4 * absf(e0) and ortho < 1e-5 and flier.l < -sp.L,
 			"max |dE| %.7f of E %.3f, axes orthonormal to %.7f, reached l = %.2f" % [emax_c, e0, ortho, flier.l])
 	w.cubes.clear()
@@ -251,8 +254,8 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		usec += Time.get_ticks_usec() - t0
 		steps += 1
 		t += 1.0 / 60.0
-		tilt = maxf(tilt, _tilt(slider))
-		spin = maxf(spin, slider.w.length())
+		tilt = U.worst(tilt, _tilt(slider))
+		spin = U.worst(spin, slider.w.length())
 	var cost := usec / 1000.0 / steps
 	var dist := (sp.chart_position(slider.l, slider.n) - x0).length()
 	var expect := 9.0 / (2.0 * BallWorld.FRICTION_CUBE * BallWorld.GRAVITY)
@@ -305,8 +308,8 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	var inside := 0.0
 	for i in 180:
 		w.step(1.0 / 60.0, [])
-		inside = maxf(inside, _depth_in(hitter, resting))
-		inside = maxf(inside, _depth_in(resting, hitter))
+		inside = U.worst(inside, _depth_in(hitter, resting))
+		inside = U.worst(inside, _depth_in(resting, hitter))
 	var moved := (sp.chart_position(resting.l, resting.n) - r0).length()
 	U.check("cube pushes a cube, no passing through", moved > 0.1 and inside < 0.02 and resting.U.length() < 1e-3 and hitter.U.length() < 1e-3,
 			"pushed %.3f m, deepest overlap %.4f m" % [moved, inside])
@@ -320,7 +323,8 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		w.step(1.0 / 60.0, [])
 		var x := sp.chart_position(runner.l, runner.n)
 		closest = minf(closest, Vector2(x.x - pil[0], x.y - pil[1]).length())
-	U.check("a pillar stops a cube", closest > pil[2] + 0.25 - 0.02,
+	# it touches: no farther than with a corner toward the pillar
+	U.check("a pillar stops a cube", closest > pil[2] + 0.25 - 0.02 and closest < pil[2] + 0.25 * sqrt(2.0) + 0.02,
 			"closest approach of the centre to the axis %.3f m (pillar %.2f + half 0.25)" % [closest, pil[2]])
 	w.cubes.clear()
 
@@ -373,7 +377,7 @@ func _gravity_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	while t < 8.0:
 		w.step(BallWorld.DT, [])
 		t += BallWorld.DT
-		off = maxf(off, bt.n.distance_to(Vector3(0.0, 0.0, 1.0)))
+		off = U.worst(off, bt.n.distance_to(Vector3(0.0, 0.0, 1.0)))
 		if t_mid < 0.0 and bt.l <= 0.0:
 			t_mid = t - BallWorld.DT * bt.l / (bt.l - prev)     # where l crossed 0, linearly
 		if t_mid > 0.0 and bt.l > prev:
@@ -456,11 +460,11 @@ func _gravity_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	var speed := 0.0
 	var all := w.balls + w.cubes
 	for i in all.size():
-		creep = maxf(creep, (sp.embed(all[i].l, all[i].n) - at_rest[i]).length())
-		speed = maxf(speed, all[i].U.length())
+		creep = U.worst(creep, (sp.embed(all[i].l, all[i].n) - at_rest[i]).length())
+		speed = U.worst(speed, all[i].U.length())
 	var moved := 0.0
 	for r in resting:
-		moved = maxf(moved, (sp.embed(r[0].l, r[0].n) - r[1]).length())
+		moved = U.worst(moved, (sp.embed(r[0].l, r[0].n) - r[1]).length())
 	var cube_at := sp.chart_position(thrown[0].l, thrown[0].n)
 	var drop_at := sp.chart_position(dropped.l, dropped.n)
 	U.check("the demo: the thrown ball through to universe B, at rest on its floor; the thrown cube in front of the mouth",

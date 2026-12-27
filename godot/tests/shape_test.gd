@@ -90,7 +90,7 @@ func _process(delta: float) -> bool:
 		2:
 			_press(true)
 			if held > 0.0:
-				busy = maxf(busy, main.scripts_ms)
+				busy = U.worst(busy, main.scripts_ms)
 			held += minf(delta, 0.1)
 			_bodies()
 			var least := 0.0 if rows[0] == "length" else Menu.SIZE_MIN
@@ -241,7 +241,7 @@ func _walks() -> void:
 			main.set_shape.callv(shape)
 			var v := main.viewer
 			if was[2] and v.standing and absf(was[0]) > old.L and absf(v.l) > sp.L:
-				drift = maxf(drift, old.chart_position(was[0], was[1]).distance_to(sp.chart_position(v.l, v.n)))
+				drift = U.worst(drift, old.chart_position(was[0], was[1]).distance_to(sp.chart_position(v.l, v.n)))
 			for b: BallWorld.Body in world.balls + world.cubes:
 				finite = finite and is_finite(b.l) and b.n.is_normalized()
 				if b is BallWorld.Ball:
@@ -253,7 +253,7 @@ func _walks() -> void:
 					var c := b as BallWorld.Cube
 					for i in 3:
 						for j in 3:
-							axes = maxf(axes, absf((c.F[i] as Vector4).dot(c.F[j]) - float(i == j)))
+							axes = U.worst(axes, absf((c.F[i] as Vector4).dot(c.F[j]) - float(i == j)))
 			var hp := v.head(1.6)
 			finite = finite and is_finite(hp[0]) and (hp[1] as Vector3).is_normalized()
 			if sp.height(hp[0], hp[1]) < 0.0:
@@ -261,7 +261,7 @@ func _walks() -> void:
 				at = "the head, walk %d, step %d: %s" % [walk, step, sp.sizes()]
 			for i in 3:
 				for j in 3:
-					axes = maxf(axes, absf((v.frame[i] as Vector4).dot(v.frame[j]) - float(i == j)))
+					axes = U.worst(axes, absf((v.frame[i] as Vector4).dot(v.frame[j]) - float(i == j)))
 	world.balls.clear()
 	world.cubes.clear()
 	main.set_shape.callv(Main.SHAPE)
