@@ -1253,7 +1253,7 @@ def grazing_checks(name, S, gpu):
 
 def clear_checks(name, S, gpu, rng):
     """Rays an eye's row of angles (zone_way.gdshaderinc) tells to be clear of the floor all through the zone, which
-    foveation then does not look for: geo_floor must meet none there. At floors anywhere through the throat."""
+    foveation then does not look for: geo_floor must meet none there, and few others are left to it. At floors anywhere through the throat."""
     places = eye_places(S)
     n, lifts, wrong, clear, none = 6000, S.Rout * rng.uniform(-0.98, 0.98, 4), [], 0, 0
     for lift in lifts:
@@ -1272,7 +1272,7 @@ def clear_checks(name, S, gpu, rng):
         wrong += [(lift, rows[k], o[k]) for k in np.nonzero((o[:, 0] == 1) & (o[:, 1] == 1))[0]]
         clear += int((o[:, 1] == 1).sum())
         none += int((o[:, 0] == 0).sum())
-    ok = check(f'{name}: rays clear of the floor by their angles', not wrong and clear > 0.5 * none,
+    ok = check(f'{name}: rays clear of the floor by their angles', not wrong and clear > 0.7 * none,
                f'{4 * n} rays, {none} do not meet it in the zone, {clear} told so, {len(wrong)} of them wrongly')
     for lift, row, g in wrong[:4]:
         print(f'    lift {lift!r}, eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: {tuple(g)}')
