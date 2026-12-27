@@ -56,7 +56,7 @@ for order in forward reverse; do
 		dir=$OUT/$order-$k
 		mkdir "$dir"
 		export XDG_DATA_HOME=$TEST_TMP/$order-$k
-		shaders_in "$TEST_TMP/shaders" "$XDG_DATA_HOME"
+		shaders_in "$SHADERS" "$XDG_DATA_HOME"
 		echo "$order K=$k"
 		flags=("$order")
 		if (( i == 0 )); then flags+=(baseline); fi
@@ -66,7 +66,7 @@ for order in forward reverse; do
 			exit 1
 		fi
 		grep '^Vulkan .*Using Device ' "$dir/run.log"
-		shaders_out "$TEST_TMP/shaders" "$XDG_DATA_HOME"
+		shaders_out "$SHADERS" "$XDG_DATA_HOME"
 	done
 done
 echo "captured $OUT"
