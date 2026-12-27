@@ -20,7 +20,7 @@ same without), each eye:
 - for a pair a:b:zones, <dir>/<b>_zones_<eye>.png (the mode zones, the menu's «зоны фовеации»): away from
   the fovea the background is the foveated picture's tinted by its texel's size, over more than TINTED
   of the picture there, and in the fovea nothing changes.
-   python3 tools/compare/fovea.py dir a:b[:probe|:zones] ...     (where numpy is: tools/box.sh)
+   python3 tools/compare/fovea.py dir a:b[:probe|:zones] ...     (in the flake: nix develop -c)
 Exit status 1 on FAIL."""
 import sys, os, json
 import numpy as np

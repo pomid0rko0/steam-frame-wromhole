@@ -72,7 +72,7 @@ done < "$DEVICE/link.$$"
 [ "$LINK" = cut ] || kill -9 $!
 exit 255
 EOS
-# The Ubuntu of CI has no procps.
+# The real one would find the SteamVR this PC runs.
 cat > "$box/bin/pgrep" <<'EOS'
 #!/usr/bin/env bash
 signal=-TERM found=1 name=

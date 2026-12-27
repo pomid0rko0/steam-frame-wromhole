@@ -6,6 +6,6 @@ godot/build.json
 ref/out/
 __pycache__/
 *.zip
-# tasks' worktrees, runs' files, box.sh's lock (tools/box.sh)
+# tasks' worktrees, runs' files
 .wt/
 .direnv/

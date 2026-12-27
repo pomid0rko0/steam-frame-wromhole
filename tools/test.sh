@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The Godot tests, godot/tests/<name>_test.gd, each with the flags its header gives (its line
-# "##   godot <flags> -s res://tests/<name>_test.gd"), up to JOBS at a time (default: one per core; on the
-# Frame tools/box.sh sets it), each with private user data and each render its own X display. Only
-# the shader cache is shared (env.sh, shaders_in). Report a line per test, with what failed.
+# "##   godot <flags> -s res://tests/<name>_test.gd"), up to JOBS at a time (default: one per core),
+# each with private user data and each render its own X display. Only the shader cache is shared
+# (env.sh, shaders_in). Report a line per test, with what failed.
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
 #   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
@@ -14,7 +14,6 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
 driver=
 case ${1:-} in --radv|--lavapipe) driver=$1; shift ;; esac
 cd "$ROOT/godot"
