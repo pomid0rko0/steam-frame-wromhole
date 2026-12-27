@@ -29,10 +29,10 @@ func _frames(disk: SlowDisk) -> String:
 	return Journal.FRAMES.get_base_dir().path_join(disk.named[-1]) if disk.named else ""
 
 
-## The scripts that print by themselves, on whatever thread they run.
+## The scripts that print by themselves, on whatever thread they run, or silence the log on their own.
 func _printing(dir: String) -> Array:
 	var found := []
-	var call := RegEx.create_from_string("(?m)^[^#\\n\"]*\\b(print|prints|printt|print_rich|printraw)\\(")
+	var call := RegEx.create_from_string("(?m)^[^#\\n\"]*(\\b(print|prints|printt|print_rich|printraw)\\(|\\bprint_to_stdout\\b)")
 	for name in DirAccess.get_files_at(dir):
 		if name.get_extension() == "gd" and name != "journal.gd" and call.search(FileAccess.get_file_as_string(dir.path_join(name))):
 			found.append(dir.path_join(name))
