@@ -658,12 +658,15 @@ vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
 	return vec4(clear, z.at4.x, float(z.first) + (z.passes ? 8.0 : 0.0));
 }
 
-// And for all the rays between two such, a and b: no further from both than a quarter of what they are apart (their turns, less than
-// 0.3 apart, are a line to within a tenth of that); next to the photon sphere
-// the turns of the two tell nothing of those between them, so that none is clear for sure (x > y)
+// And for all the rays between two such, a and b: past both by a quarter of what they are apart, and as they turn
+// apart by d by its square (next to the photon sphere, down a long throat, between two rays 0.2 apart both bend 3 d^2 / 8
+// past them: twice that). Closer to the photon sphere the turns of the two tell nothing of those between them, so that
+// none is clear for sure (x > y)
 vec2 zone_span_clear(vec4 a, vec4 b) {
-	if (a.w != b.w || abs(a.z - b.z) > 0.3) return vec2(1e9, -1e9);
-	return vec2(max(a.x, b.x) + 0.25 * abs(a.x - b.x), min(a.y, b.y) - 0.25 * abs(a.y - b.y)) + vec2(1e-4, -1e-4);
+	float d = abs(a.z - b.z);
+	if (a.w != b.w || d > 0.3) return vec2(1e9, -1e9);
+	vec2 c = vec2(max(a.x, b.x), min(a.y, b.y));
+	return c + (0.25 * abs(a.xy - b.xy) + 0.75 * d * d * (1.0 + c * c) + 1e-4) * vec2(1.0, -1.0);
 }
 
 // The point of a hit (R^4), the light's way in there (R^4, unit), l there and which time the ray is round the throat
