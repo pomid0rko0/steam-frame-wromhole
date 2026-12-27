@@ -740,7 +740,7 @@ void main() {
 	s_a[i] = a;
 	s_o[i] = o;
 	barrier();
-	// The floor in the zone fills the tile if the parabolas go through its eight, within a fiftieth of a texel, and
+	// The floor in the zone fills the tile if the parabolas go through its eight, within a two-hundredth of a texel, and
 	// no turn round the throat is between any
 	vec4 fa = vec4(0.0), fo = vec4(0.0), lowest = vec4(1e9), highest = vec4(-1e9);
 	vec2 last = vec2(1e9), most = vec2(-1e9);
@@ -766,7 +766,7 @@ void main() {
 	vec2 u = 2.0 * probe_at(k) - 1.0;
 	vec4 fw = (highest - lowest) / 7.0, off = abs(probe_value(qo, u) - o);
 	s_on[i] = last.y > 0.5 && most.x - last.x < 1.0 && off.x < 2e-3 && off.y <= 2e-3 * o.y
-			&& all(lessThanEqual(abs(probe_value(qa, u) - a), vec4(vec3(0.02 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
+			&& all(lessThanEqual(abs(probe_value(qa, u) - a), vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
 	barrier();
 	if (!on || k != 0u) return;
 	// the tests' pictures (mark, probe) are a ray's a texel
