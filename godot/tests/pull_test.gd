@@ -31,6 +31,15 @@ extends SceneTree
 ##    world's own physics: each within 10 cm of the hand, in PULL_FLIGHTS flights at most; the ball
 ##    on B's floor at Toys.ring_point is aimed at (no throw along the throat's axis is steady:
 ##    hands.gd's top)
+## 13. what may come in between while the ball waits for its throw and while it flies. The throat's
+##    length changed, at once or all along (the menu's stick held), or the speed check run, which
+##    changes it too: the ball comes and is caught all the same. The hand's tracking lost, the ball
+##    taken by the other hand, everything put back, the oldest toys gone to make room, both hands
+##    pulling one ball: it ends free (one in the air falls) or in a hand, and the same hand can pull
+##    it again. MCP's take_control and replay: tests/scene_mcp_test.gd
+## 14. a hand that took a toy from beside it keeps it when the pulled one arrives: that one bounces
+##    off and falls; let go of in time, the hand catches the pulled one after all
+## At every frame of all these a toy marked as a hand's is in that hand or waits for its throw
 ## 10. the beam (the menu's «луч прицела»): off, none; on, from the hand along its pointing geodesic
 ##    to the ball it aims at, orange, and else to the floor, pale; through the throat into universe
 ##    B; none while the hand holds a toy
@@ -39,7 +48,12 @@ const U := preload("res://tests/util.gd")
 const SIZE := 96
 const AIM := Hands.AIM_EVERY + 1     # frames after pointing: each hand has aimed
 const AT := Vector3(13.0, 0.4, 0.25)     # chart A: a ball 3.4 m from the hand, behind the start
+const AIR := Vector3(13.0, 0.4, 1.3)     # chart A: one in the air there, where a toy let go falls
+const HAND := Vector3(0.2, 1.2, -0.3)    # the room: the right hand that pulls it
+const FALL := 240                        # frames: a ball let go or thrown there has stopped bouncing
 var main: Main
+var hung := ""                           # the first toy no hand answered for (_step)
+var stick := 0                           # the menu's on its row of the throat's length, held (_slowly)
 var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
@@ -59,6 +73,17 @@ func _initialize() -> void:
 func _step(n := 1) -> void:
 	for _k in n:
 		await process_frame
+		_answered_for()
+
+
+## BallWorld leaves a toy with a hand's name on it where it is, and that hand passes it by
+## (Hands._nearest). So a name left on a toy the hand neither holds nor is about to throw hangs it.
+func _answered_for() -> void:
+	for b: BallWorld.Body in main.toys.world.balls + main.toys.world.cubes:
+		for h: Hands.Hand in main.hands.list:
+			var waits := h.pull != null and h.pull.toy == b and not h.pull.flying
+			if hung == "" and (b.held == h.ball.held) != (h.held == b or waits):
+				hung = "%s's at frame %d: held %s, waits %s" % [b.held, Engine.get_process_frames(), h.held == b, waits]
 
 
 ## The hand's grip and aim poses in the room, the same.
@@ -132,6 +157,19 @@ func _run() -> void:
 	await _from_throat()
 	await _beam()
 	await _far_side()
+	await _length_changed()
+	await _height_changed()
+	await _stretching()
+	await _stretching_through()
+	await _speed_check()
+	await _tracking_lost()
+	await _taken_over()
+	await _put_back()
+	await _room_made()
+	await _both_pull()
+	await _hand_busy()
+	await _hand_freed()
+	U.check("at every frame a toy marked as a hand's is in it or waits for its throw", hung == "", hung)
 	_many()
 	U.finish(self, hmd, [left, right])
 
@@ -638,6 +676,369 @@ func _far_side() -> void:
 		var want: bool = d < Hands.PULL_RANGE
 		U.check("a ball %.0f m off along a straight line: %s" % [d, "aimed at" if want else "not aimed at (PULL_RANGE)"],
 				(h.aimed == far) == want, "aimed %s" % [h.aimed == far])
+
+
+## Live, but with one flight tried a frame: the ball waits for its throw a few frames on any machine.
+func _slowly(delta: float) -> void:
+	if stick != 0:
+		U.length_row(main).slide(stick, delta)    # before the step, as Menu.handle_input does
+	var input := Controls.new()
+	input.read(main)
+	for h: Controls.Hand in input.hands:
+		h.flights = 1
+	main.advance(delta, input)
+
+
+## The right hand pulls a ball that is in the air at AIR (thrown up, it comes back there meanwhile):
+## brought to where its throw is being found, or to its flight.
+func _pulled(flying: bool) -> BallWorld.Ball:
+	main.drive = _slowly
+	_clear()
+	_away(left)
+	left.set_input(&"grip", 0.0)
+	right.set_input(&"grip", 0.0)
+	var b0 := _toward(_play(AIR) - HAND)
+	_pose(right, HAND, b0)
+	await _step(1)
+	var ball := _ball_at(AIR, 0.2)
+	ball.U = WormholeSpace.vector_from_chart(1.0, ball.n, Vector3(0.0, 0.0, 0.9))
+	await _step(AIM)
+	right.set_input(&"grip", 1.0)
+	await _step(1)
+	var h := _hand(1)
+	for k in 40:
+		_pose(right, HAND, b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+		await _step(1)
+		if h.pull and h.pull.tries > 0 and h.pull.flying == flying:
+			return ball
+	U.check("a ball in the air is pulled (%s)" % _stage(flying), false, "locked %s, pull %s" % [h.locked, h.pull])
+	return ball
+
+
+static func _stage(flying: bool) -> String:
+	return "in its flight" if flying else "before its throw"
+
+
+func _on_floor(b: BallWorld.Ball) -> bool:
+	return main.space.height(b.l, b.n) < b.radius + 0.02
+
+
+## Broken off: the ball is no hand's at once, and it falls to the floor.
+func _check_free(what: String, ball: BallWorld.Ball) -> void:
+	await _step(1)
+	var free := ball.held == &"" and _hand(0).pull == null and _hand(1).pull == null
+	var from: float = main.space.height(ball.l, ball.n)
+	await _step(FALL)
+	U.check(what + ": the ball is free and falls", free and ball.held == &"" and _on_floor(ball),
+			"free at once %s, held by '%s', %.2f m up, %.2f m up %d frames later"
+			% [free, ball.held, from, main.space.height(ball.l, ball.n), FALL])
+
+
+## The hand that pulled it pulls it again from where it lies, and catches it.
+func _check_again(what: String, ball: BallWorld.Ball) -> void:
+	right.set_input(&"grip", 0.0)
+	var at: Vector3 = _play(main.space.chart_position(ball.l, ball.n))
+	var b0 := _toward(at - HAND)
+	_pose(right, HAND, b0)
+	await _step(AIM)
+	var res: Array = await _pull(1, right, HAND, b0, 10.0, Vector3.ZERO)
+	U.check(what + ": the same hand pulls it again and catches it", res[2] > 0 and _hand(1).held == ball
+			and ball.held == &"right_hand", "the ball at %s in the room, held by '%s'" % [at, ball.held])
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+
+
+## The pull goes on: the hand, closed all the while, catches the ball.
+func _check_caught(what: String, ball: BallWorld.Ball) -> void:
+	var h := _hand(1)
+	var n := 0
+	while n < 200 and h.held == null and h.pull != null:
+		await _step(1)
+		n += 1
+	U.check(what + ": the ball comes and is caught", h.held == ball and ball.held == &"right_hand",
+			"held by '%s' after %d frames, %.2f m from the hand" % [ball.held, n, _gap(ball)])
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+
+
+# 13
+func _length_changed() -> void:
+	for lengths: Array in [[8.0, 10.0], [8.0, 0.0], [8.0, 80.0], [80.0, 8.0]]:
+		for flying in [false, true]:
+			U.set_length(main, lengths[0])
+			var ball: BallWorld.Ball = await _pulled(flying)
+			U.set_length(main, lengths[1])
+			await _check_caught("the throat from %.0f to %.0f m %s" % (lengths + [_stage(flying)]), ball)
+	U.set_length(main, Main.LENGTH)
+
+
+# 13
+func _height_changed() -> void:
+	for lifts: Array in [[Main.LIFT, 3.0], [3.0, 1.0], [1.0, -1.5], [-1.5, Main.LIFT]]:
+		for flying in [false, true]:
+			main.set_lift(lifts[0])
+			var ball: BallWorld.Ball = await _pulled(flying)
+			main.set_lift(lifts[1])
+			await _check_caught("the throat's centre from %.1f to %.1f m over the floor %s" % (lifts + [_stage(flying)]), ball)
+	main.set_lift(Main.LIFT)
+
+
+# 13
+## The stick held from before the hand aims until it has the ball. The search starts over each frame,
+## so with one flight a frame it is PULL_FLIGHTS that ends it.
+func _stretching() -> void:
+	for dir in [1, -1]:
+		U.set_length(main, 20.0)
+		stick = dir
+		var ball: BallWorld.Ball = await _pulled(false)
+		var waited := 0
+		while _hand(1).pull and not _hand(1).pull.flying and waited < 100:
+			await _step(1)
+			waited += 1
+		var what := "the throat %s all along" % ("stretched" if dir > 0 else "shortened")
+		U.check(what + ": the ball waits for its throw no longer than PULL_FLIGHTS", waited <= Hands.PULL_FLIGHTS,
+				"%d frames, a flight each, the throat at %.1f m" % [waited, 2.0 * main.space.Lc])
+		await _check_caught(what, ball)
+		stick = 0
+	U.set_length(main, Main.LENGTH)
+
+
+# 13
+## The way leads through the throat itself. Changed once before the throw, it is still found. While it
+## goes on changing no throw through it can be aimed: the ball may miss, but no hand keeps it then.
+func _stretching_through() -> void:
+	var sp: WormholeSpace = main.space
+	for held in [false, true]:
+		_clear()
+		_pose(right, HAND, Basis.IDENTITY)
+		right.set_input(&"grip", 0.0)
+		await _step(2)
+		var q: Array = sp.point_from_chart(-1.0, Vector3(-13.0, 2.0, 0.3))
+		var ball := main.toys.world.add(q[0], q[1], Vector4.ZERO, 0.3, Color(0.75, 0.35, 0.9))
+		var b0 := _toward(_toward_geodesic(_hand(1), sp.embed(ball.l, ball.n))[0])
+		_pose(right, HAND, b0)
+		await _step(AIM)
+		right.set_input(&"grip", 1.0)
+		await _step(1)
+		var h := _hand(1)
+		for k in 20:
+			_pose(right, HAND, b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+			await _step(1)
+			if h.pull and h.pull.tries > 2:
+				break
+		var waits := h.pull != null and not h.pull.flying
+		if held:
+			stick = 1
+		else:
+			U.set_length(main, Main.LENGTH + 1.0)
+		var n := 0
+		while h.pull and n < 400:
+			await _step(1)
+			n += 1
+		if held:
+			U.check("pulled through a throat that goes on stretching: in the hand or free in the end", waits and h.pull == null
+					and (h.held == ball if ball.held != &"" else h.held == null), "held by '%s' after %d frames, the throat at %.1f m"
+					% [ball.held, n, 2.0 * sp.Lc])
+		else:
+			U.check("pulled through a throat 1 m longer than when it was aimed at: caught", waits and h.held == ball,
+					"held by '%s' after %d frames" % [ball.held, n])
+		stick = 0
+		right.set_input(&"grip", 0.0)
+		await _step(1)
+		U.set_length(main, Main.LENGTH)
+
+
+# 13
+## The check's own flow, on from its last warm-up to the long throat: it takes the toys away, changes
+## the length and gives both back.
+func _speed_check() -> void:
+	for flying in [false, true]:
+		var ball: BallWorld.Ball = await _pulled(flying)
+		var b := main.bench
+		b.start()
+		await _step(2)
+		b.preparing = b.preparing.slice(-2)
+		b.phase_t = Bench.PREPARE
+		await _step(2)
+		var long := is_equal_approx(2.0 * main.space.Lc, Bench.LONG) and not main.toys.world.balls.has(ball)
+		b._finish("")
+		U.check("the speed check went to the long throat and gave the length and the ball back", long
+				and is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.toys.world.balls == [ball] and not main.hold)
+		await _check_caught("the speed check run %s" % _stage(flying), ball)
+
+
+# 13
+func _tracking_lost() -> void:
+	for flying in [false, true]:
+		var what := "the hand's tracking lost %s" % _stage(flying)
+		var ball: BallWorld.Ball = await _pulled(flying)
+		for pose in [&"grip", &"aim"]:
+			right.invalidate_pose(pose)
+		await _step(1)
+		var lost := not _hand(1).on
+		await _step(FALL)
+		U.check(what + ": the ball flies by, free, to the floor", lost and ball.held == &"" and _hand(1).pull == null
+				and _on_floor(ball), "off %s, held by '%s', pull %s, %.2f m up" % [lost, ball.held, _hand(1).pull,
+				main.space.height(ball.l, ball.n)])
+		await _check_again(what, ball)
+
+
+# 13
+func _taken_over() -> void:
+	for flying in [false, true]:
+		var what := "the other hand takes the ball %s" % _stage(flying)
+		var ball: BallWorld.Ball = await _pulled(flying)
+		# the hand's centre at the ball's: in flight it moves on less than its radius a frame
+		_pose(left, _play(main.space.chart_position(ball.l, ball.n)))
+		left.set_input(&"grip", 1.0)
+		await _step(1)
+		var took := _hand(0).held == ball and ball.held == &"left_hand" and _hand(1).pull == null and _hand(1).held == null
+		right.set_input(&"grip", 0.0)
+		await _step(30)
+		U.check(what + ": the pull ends, and it stays in that hand", took and _hand(0).held == ball
+				and ball.held == &"left_hand", "took %s, held by '%s'" % [took, ball.held])
+		left.set_input(&"grip", 0.0)
+		await _check_free(what + " and lets it go", ball)
+
+
+# 13
+func _put_back() -> void:
+	for flying in [false, true]:
+		var ball: BallWorld.Ball = await _pulled(flying)
+		right.set_input(&"ax_button", true)
+		await _step(1)
+		right.set_input(&"ax_button", false)
+		await _step(FALL)
+		var world := main.toys.world
+		var h := _hand(1)
+		U.check("everything put back %s: every toy new and free, the hand empty" % _stage(flying),
+				world.balls.size() == Toys.BALLS_A.size() + 1 and not world.balls.has(ball) and h.pull == null and h.held == null
+				and (world.balls + world.cubes).all(func(b: BallWorld.Body) -> bool: return b.held == &""),
+				"%d balls, pull %s" % [world.balls.size(), h.pull])
+
+
+# 13
+## More balls than there is room for. The one that waits for its throw is the oldest too, but is as
+## good as in the hand. In flight it goes.
+func _room_made() -> void:
+	for flying in [false, true]:
+		var ball: BallWorld.Ball = await _pulled(flying)
+		for i in BallWorld.MAX_BALLS:
+			main.toys.ball_on_floor(1.0, Vector2(18.0, i), 0.2, Color.WHITE)
+		var kept := main.toys.world.balls.has(ball)
+		await _step(1)
+		var h := _hand(1)
+		if flying:
+			U.check("the oldest toy goes in its flight: the pull ends", not kept and h.pull == null and h.held == null,
+					"in the world %s, pull %s" % [kept, h.pull])
+			right.set_input(&"grip", 0.0)
+			continue
+		for k in 120:
+			if h.pull == null:
+				break
+			await _step(1)
+		U.check("room made for others before its throw: the ball stays, comes and is caught", kept and h.held == ball
+				and ball.held == &"right_hand", "in the world %s, held by '%s'" % [kept, ball.held])
+
+
+# 13
+func _both_pull() -> void:
+	_clear()
+	main.drive = _slowly
+	var p := [Vector3(-HAND.x, HAND.y, HAND.z), HAND]
+	var ts := [left, right]
+	var ball := _ball_at(AT, 0.25)
+	for i in 2:
+		ts[i].set_input(&"grip", 0.0)
+		_pose(ts[i], p[i], _toward(_play(AT) - p[i]))
+	await _step(2 * AIM)
+	for t: XRControllerTracker in ts:
+		t.set_input(&"grip", 1.0)
+	await _step(1)
+	var both := _hand(0).locked and _hand(0).aimed == ball and _hand(1).locked and _hand(1).aimed == ball
+	var twice := false
+	for k in 120:
+		for i in 2:
+			_pose(ts[i], p[i], _toward(_play(AT) - p[i]) * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+		await _step(1)
+		twice = twice or (_hand(0).pull != null and _hand(1).pull != null)
+		if _hand(0).held or _hand(1).held:
+			break
+	var by := 0 if _hand(0).held else 1
+	U.check("both hands locked on one ball flick: one of them pulls and catches it, the other stays empty",
+			both and not twice and _hand(by).held == ball and ball.held == _hand(by).ball.held
+			and _hand(1 - by).held == null and _hand(1 - by).pull == null and not _hand(1 - by).locked,
+			"both locked %s, both pulled %s, held by '%s'" % [both, twice, ball.held])
+	left.set_input(&"grip", 0.0)
+	right.set_input(&"grip", 0.0)
+	await _check_free("... and let go", ball)
+	_away(left)
+
+
+## The right hand, pulling, opens and closes on a small ball beside it.
+func _take_beside() -> BallWorld.Ball:
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+	var h := _hand(1)
+	var near := _ball_at(main.space.chart_position(h.ball.l, h.ball.n) - Vector3(0.0, 0.0, 0.16), 0.1)
+	right.set_input(&"grip", 1.0)
+	await _step(1)
+	return near
+
+
+## From a ball's surface to the hand's centre.
+func _gap(b: BallWorld.Ball) -> float:
+	var h := _hand(1)
+	return main.toys.world.distance_to(b, main.space.embed(h.ball.l, h.ball.n))
+
+
+# 14
+func _hand_busy() -> void:
+	for flying in [false, true]:
+		var ball: BallWorld.Ball = await _pulled(flying)
+		var near: BallWorld.Ball = await _take_beside()
+		var h := _hand(1)
+		var took := h.held == near and h.pull != null
+		var kept := took
+		var closest := INF
+		var came := 0.0                          # m/s along chart x: toward the hand less than 0,
+		var back := 0.0                          # and off it
+		for k in FALL:
+			await _step(1)
+			kept = kept and h.held == near and near.held == &"right_hand"
+			closest = minf(closest, _gap(ball))
+			var vx := WormholeSpace.vector_to_chart(1.0, ball.n, ball.U).x
+			came = minf(came, vx)
+			back = U.worst(back, vx)
+		U.check("a toy taken from beside %s: the pulled one arrives, and the hand keeps what it took" % _stage(flying),
+				kept and closest < Hands.CATCH_REACH, "took it %s, held by '%s', the pulled one %.2f m from the hand at the nearest"
+				% [took, near.held, closest])
+		# off a full hand it comes back softer than off a wall (BallWorld.RESTITUTION_KINEMATIC, 0.3)
+		U.check("... the pulled one bounces off softly and falls", ball.held == &"" and h.pull == null and _on_floor(ball)
+				and came < -3.0 and back > 0.0 and back < -0.5 * came,
+				"held by '%s', came at %.2f m/s, went off at %.2f, now %.2f m up" % [ball.held, -came, back, main.space.height(ball.l, ball.n)])
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+
+
+# 14
+func _hand_freed() -> void:
+	var ball: BallWorld.Ball = await _pulled(true)
+	var near: BallWorld.Ball = await _take_beside()
+	var h := _hand(1)
+	var took := h.held == near
+	right.set_input(&"grip", 0.0)
+	for k in FALL:
+		await _step(1)
+		if _gap(ball) < Hands.CATCH_REACH:
+			right.set_input(&"grip", 1.0)
+			await _step(1)
+			break
+	U.check("... let go of in time, the hand catches the pulled one after all", took and h.held == ball
+			and ball.held == &"right_hand" and near.held == &"", "took the near one %s, now holds the pulled one %s" % [took, h.held == ball])
+	right.set_input(&"grip", 0.0)
+	await _step(1)
+	main.drive = main.live_frame
 
 
 # 12
