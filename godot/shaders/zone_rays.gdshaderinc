@@ -1278,15 +1278,15 @@ vec3 zone_leg_window(ZonePath z, float th, float half_, float reach) {
 // On which pieces (bits) a ray between z0 and z1, in a plane round the axis of the eye where the centre C
 // (c = |C_xyz|, w) stands at a turn between psi.x and psi.y, may meet a body within reach of it: how far a ray has
 // turned where it passes the body's place along the throat only grows with its impact, or only falls. The straight
-// approach is left to the caller.
+// approach is left to the caller. gone: not before they have gone round the throat.
 bool zone_covers;                  // and if they pass no further apart there than inner: it may be all there is to see
 bool zone_fits(vec2 m, vec2 psi, float in_) { return abs(m.x - m.y) + psi.y - psi.x < in_; }
-uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inner, vec2 psi) {
+uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inner, vec2 psi, bool gone) {
 	zone_covers = false;
 	if (z0.first != z1.first || (z0.first < 3 && z0.passes != z1.passes)) return ZONE_ANY;
 	uint may = 0u;
 	// (none before the eye itself)
-	float eye = -1.1 * reach / min(max(c, g_prof2.z), z0.eye.x);
+	float eye = gone ? psi.y + 1e-3 : -1.1 * reach / min(max(c, g_prof2.z), z0.eye.x);
 #define ZONE_COPY(lo, hi) (psi.x + ZONE_PI2 * ceil((max(lo, eye) - psi.y) / ZONE_PI2) <= hi)
 	int first = z0.first;
 	// the fillets, inward and outward: on either side of the throat, or one a ray turns back on
@@ -1320,9 +1320,10 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inn
 		if (ZONE_COPY(min(at.x, at.y) - wide, max(at.x, at.y) + wide)) may |= 4u;
 		zone_covers = zone_covers || zone_fits(at, psi, inner * min(z0.cyl.y, z1.cyl.y) / g_prof.x);
 	}
-	// out in the flat world: from where they come nearest to the zone's edge on
+	// out in the flat world past the zone: from where they come nearest to its edge on (not where the eye is there
+	// and they never enter it: their straight way starts at the eye, and is the caller's)
 	h2 = reach * reach - (z0.away * zone_h() - w) * (z0.away * zone_h() - w);
-	if (h2 > 0.0 && c + reach > g_prof2.x) {
+	if (first < 4 && h2 > 0.0 && c + reach > g_prof2.x) {
 		float r = max(c, g_prof2.x), r1 = c + reach, r0 = max(c - reach, g_prof2.x);
 		vec2 lo = vec2(1e9, -1e9);
 		for (int j = 0; j < 2; j++) {

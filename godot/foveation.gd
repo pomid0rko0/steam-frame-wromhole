@@ -206,7 +206,7 @@ func _make(n: Vector2i) -> void:
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_floors = _rd.storage_buffer_create(PROBES * 32 * mini(tiles, PROBED))
 	_cut = _rd.storage_buffer_create(32 + 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(96 + 8 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(96 + 16 * (8 * tiles + 2 * ceili(n.x / 32.0) * ceili(n.y / 32.0)), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -244,7 +244,7 @@ func _build() -> void:
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n#define ZONE_FAST\n", "zone_fill": "#define ZONE_FILL\n#define ZONE_FAST\n", "zone_bodies": "#define ZONE_BODIES\n#define ZONE_STEPPED\n",
+			"zone_blocks": "#define ZONE_TILES\n#define ZONE_BLOCKS\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n#define ZONE_FAST\n", "zone_fill": "#define ZONE_FILL\n#define ZONE_FAST\n", "zone_bodies": "#define ZONE_BODIES\n#define ZONE_STEPPED\n",
 			"zone_bodies_small": "#define ZONE_BODIES\n#define ZONE_FAST\n",
 			"zone_bodies_limit": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_LIMIT\n",
 			"zone_bodies_along": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_CYLINDER\n"}
@@ -476,6 +476,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_FLOOR)
 	if zone_n > 0:
 		cl = _rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_blocks"])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_blocks"), 0)
+		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 32.0) * ceili(_n.y / 32.0) / 64.0), 1, views)
+		_rd.compute_list_add_barrier(cl)
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_tiles"])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
