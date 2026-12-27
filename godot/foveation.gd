@@ -15,7 +15,8 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 const FILLS := 32768                # tiles taken from their first rays, at most (some 6 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
-const ZONE_ROWS := 4
+const ZONE_ROWS := 3
+const ZONE_BLOCK := 32             # texels across a block of tiles
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
@@ -78,6 +79,7 @@ var _cut: RID                       # the tiles left to the floor's second pass 
 var _zone: RID                      # the bodies in the zone (foveation.gdshaderinc's ZoneBodies)
 var _edges: RID                     # the texels on their outlines (its ZoneEdges)
 var _fills: RID                     # what their first rays met (its ZoneFills)
+var _room := Vector4.ZERO           # tiles, parabolas, texels at outlines, blocks: what the lists hold
 var _spans: RID                     # which rays may meet them (its ZoneSpans)
 var _zone_tiles: RID                # and the tiles that may show them (its ZoneTiles)
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
@@ -206,12 +208,13 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * mini(tiles, FILLS))
+	# without foveation no texel is coarse
+	_room = Vector4(tiles, mini(tiles, FILLS), 64 * tiles if level > 0 else 1, 2 * ceili(n.x / float(ZONE_BLOCK)) * ceili(n.y / float(ZONE_BLOCK)))
+	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * mini(tiles, FILLS))
-	# room for every texel; without foveation none is coarse
-	_edges = _rd.storage_buffer_create(32 + 16 * (64 * tiles if level > 0 else 1), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 96 + 16 * (3 * tiles + 2 * int(_room.w)), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * int(_room.y))
+	_edges = _rd.storage_buffer_create(32 + 16 * int(_room.z), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -249,7 +252,7 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
-			"zone_floor": "#define ZONE_FLOOR\n", "zone_angles": "#define ZONE_ANGLES\n", "zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_floor": "#define ZONE_FLOOR\n", "zone_angles": "#define ZONE_ANGLES\n", "zone_blocks": "#define ZONE_TILES 4\n", "zone_tiles": "#define ZONE_TILES 1\n", "zone_probe_blocks": "#define ZONE_PROBE 4\n", "zone_probe": "#define ZONE_PROBE 1\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
 			"zone_edges": "#define ZONE_EDGES 4\n", "zone_edges_both": "#define ZONE_EDGES 8\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
@@ -270,7 +273,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(448)
+	_ubo = _rd.uniform_buffer_create(464)
 	_eyes = _rd.storage_buffer_create(192)
 	_eyes_in = _rd.uniform_buffer_create(192)
 	var x := RDTextureFormat.new()
@@ -441,12 +444,15 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else (-1.0 if alone else 0.0)])
+	p.append_array([_room.x, _room.y, _room.z, _room.w])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
 	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, 48, none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, 48, none)
+	_rd.buffer_update(_zone_tiles, ZONE_AXES + 48, 32, none)
+	_rd.buffer_clear(_zone_tiles, ZONE_AXES + 80, 16)
 	_rd.buffer_update(_edges, 0, 32, none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
@@ -490,13 +496,15 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_angles"), 0)
 		_rd.compute_list_dispatch(cl, ZONE_SPANS / 128, zone_n, views)
 		_rd.compute_list_add_barrier(cl)
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_tiles"])
-		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
-		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_blocks"])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_blocks"), 0)
+		_rd.compute_list_dispatch(cl, ceili(_room.w / 2.0 / 64.0), 1, views)
 		_rd.compute_list_end()
-		_dispatch("zone_probe", _zone_tiles, ZONE_AXES)
-		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 16)
-		_dispatch("zone_fill", _zone_tiles, ZONE_AXES + 32)
+		_dispatch("zone_probe_blocks", _zone_tiles, ZONE_AXES)
+		_dispatch("zone_tiles", _zone_tiles, ZONE_AXES + 16)
+		_dispatch("zone_probe", _zone_tiles, ZONE_AXES + 32)
+		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 48)
+		_dispatch("zone_fill", _zone_tiles, ZONE_AXES + 64)
 		_dispatch("zone_edges", _edges, 0)
 		_dispatch("zone_edges_both", _edges, 16)
 	_rd.capture_timestamp(TS_END)

@@ -48,6 +48,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
+	vec4 room;          // tiles, parabolas, texels at outlines, blocks: as many as the buffers have room for
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {
@@ -109,22 +110,32 @@ layout(set = 0, binding = 8, std140) uniform ZoneBodies {
 } zb;
 bool zone_cube(int i) { return zb.body[4 * i + 3].x < 0.0; }
 float zone_size(int i) { return abs(zb.body[4 * i + 3].x); }
-// their other axes E3 and N, and the tiles that may show them, as CutTiles', each with its bodies (zone_tile)
+// Their other axes E3 and N, and the tiles that may show them (zone_seen has what is in each). They are looked at in
+// blocks of ZONE_BLOCK x ZONE_BLOCK tiles first. In tiles the places of the tiles' list come first, then the rest's, then
+// ZONE_FILL's, each room.x of them, then the blocks' and those of the blocks to be looked at by tiles, each room.w.
+#define ZONE_BLOCK 4u
 layout(set = 0, binding = 9, std430) buffer ZoneTiles {
 	vec4 axes[2 * BODY_SLOTS];
-	uint probe[4];      // ZONE_PROBE's list
-	uint rest[4];       // ZONE_BODIES'
-	uint fill[4];       // ZONE_FILL's
+	uint blocks[4];     // the list for ZONE_PROBE of blocks,
+	uint split[4];      // ZONE_TILES of tiles,
+	uint probe[4];      // ZONE_PROBE of tiles,
+	uint rest[4];       // ZONE_BODIES
+	uint fill[4];       // and ZONE_FILL
+	uint parabolas[4];  // how many, the first
 	uvec4 tiles[];
 } zt;
+#define ZONE_REST uint(fovp.room.x)
+#define ZONE_FILLS (2u * uint(fovp.room.x))
+#define ZONE_BLOCKS (3u * uint(fovp.room.x))
+#define ZONE_SPLITS (3u * uint(fovp.room.x) + uint(fovp.room.w))
 // What an eye's rays may meet of each body by their angle off its radial direction (zone_span): ZONE_SPANS a body, eye 0's
 // bodies and then eye 1's: the planes (two half floats), and the pieces of the way, how far the rays spread (its log2 in
 // sixteenths from -48, 11 bits) and how far apart they are (a half float)
 layout(set = 0, binding = 13, std430) buffer ZoneSpans {
 	uvec2 spans[];
 };
-// ZONE_FILL's, ZONE_ROWS rows a tile: the colour's and the way's (four half floats each), and the tile
-#define ZONE_ROWS 4u
+// The parabolas ZONE_FILL takes tiles from, ZONE_ROWS rows each: the colour's and the way's (four half floats a vector)
+#define ZONE_ROWS 3u
 layout(set = 0, binding = 10, std430) buffer ZoneFills {
 	uvec4 fills[];
 };
@@ -283,7 +294,7 @@ void main() {
 	}
 }
 #elif defined(ZONE_TILES)
-// An invocation a tile of eye z's
+// An invocation a block of eye z's (ZONE_TILES its side in tiles), or a tile of the blocks to be looked at so
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // the ray at t (texels, between them too: a tile's corners)
 vec3 fov_tile_ray(vec2 t, uint v, inout bool any_used) {
@@ -298,18 +309,28 @@ vec3 fov_tile_ray(vec2 t, uint v, inout bool any_used) {
 	return normalize(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v));
 }
 void main() {
-	uint v = gl_GlobalInvocationID.z;
-	uvec2 nt = (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u;
-	uint t = gl_GlobalInvocationID.x;
+#if ZONE_TILES == 1
+	const uint many = ZONE_BLOCK * ZONE_BLOCK;
+	uint i = gl_LocalInvocationIndex, listed = 64u / many * LIST_GROUP + i / many;
+	if (listed >= zt.split[3]) return;
+	uvec4 block = zt.tiles[ZONE_SPLITS + listed];
+	uint v = block.x >> 24 & 1u, known_ = block.y;
+	uvec2 xy = uvec2(block.x & 0xfffu, block.x >> 12 & 0xfffu) + uvec2(i % ZONE_BLOCK, i / ZONE_BLOCK % ZONE_BLOCK);
+	if (any(greaterThanEqual(8.0 * vec2(xy), EYE_OF(fovp.warp1, v).zw))) return;
+#else
+	uint v = gl_GlobalInvocationID.z, t = gl_GlobalInvocationID.x, known_ = 0xffffu;
+	uvec2 nt = (uvec2(EYE_OF(fovp.warp1, v).zw) + 8u * ZONE_BLOCK - 1u) / (8u * ZONE_BLOCK);
 	if (t >= nt.x * nt.y) return;
-	uvec2 xy = uvec2(t % nt.x, t / nt.x);
+	uvec2 xy = ZONE_BLOCK * uvec2(t % nt.x, t / nt.x);
+#endif
+	const float side = 8.0 * float(ZONE_TILES);
 	vec2 o = vec2(8u * xy);
 	// a cone round the tile's middle's ray with its corners' in it, a quarter wider against the warp's
 	// curving of its edges between them
 	bool any_used = false;
-	vec3 dc = fov_tile_ray(o + 4.0, v, any_used);
-	float c = min(min(dot(dc, fov_tile_ray(o, v, any_used)), dot(dc, fov_tile_ray(o + vec2(8.0, 0.0), v, any_used))),
-			min(dot(dc, fov_tile_ray(o + vec2(0.0, 8.0), v, any_used)), dot(dc, fov_tile_ray(o + 8.0, v, any_used))));
+	vec3 dc = fov_tile_ray(o + 0.5 * side, v, any_used);
+	float c = min(min(dot(dc, fov_tile_ray(o, v, any_used)), dot(dc, fov_tile_ray(o + vec2(side, 0.0), v, any_used))),
+			min(dot(dc, fov_tile_ray(o + vec2(0.0, side), v, any_used)), dot(dc, fov_tile_ray(o + side, v, any_used))));
 	if (!any_used) return;
 	float rad = 1.25 * geo_acos(clamp(c, -1.0, 1.0)) + 1e-4;
 	vec4 e = EYE(0, v);
@@ -324,7 +345,8 @@ void main() {
 	vec3 bins = zone_bins(chi, rad, at);
 	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), 0u, 0u, 0u);
 	float apart = 0.0;
-	for (int b = 0; b < zb.n.x + zb.n.y; b++) {
+	for (uint left = known_ & (1u << (zb.n.x + zb.n.y)) - 1u; left != 0u; left &= left - 1u) {
+		int b = findLSB(left);
 		vec3 off = zb.body[4 * b].xyz;
 		off -= dot(off, e.yzw) * e.yzw;
 		float az = geo_acos(clamp(dot(off, aside) / max(length(off), GEO_TINY20), -1.0, 1.0));
@@ -337,8 +359,9 @@ void main() {
 			on |= u.y & ZONE_ANY;
 			far = max(far, abs(chi - 0.5 * GEO_PI) < rad ? exp2(float(u.y >> 5 & 2047u) / 16.0 - 48.0) : unpackHalf2x16(u.y).y);
 		}
-		// no ray of the tile is further than 2.5 texels from one of ZONE_PROBE's, and rad is 7
-		far *= 0.45 * rad;
+		// No ray of a tile is further than 2.5 texels from one of ZONE_PROBE's, and rad is 7. Over a block the texels
+		// grow by a third on the way from its middle.
+		far *= (ZONE_TILES == 1 ? 0.45 : 0.6) * rad;
 		if (fovp.pic.w < 0.0) {
 			on = ZONE_ANY;
 			far = ZONE_FAR;
@@ -351,24 +374,32 @@ void main() {
 	}
 	if (tile.y != 0u) {
 		tile.x |= uint(clamp(ceil(4.0 * log2(max(apart, 1e-9)) + 80.0), 0.0, 127.0)) << 25;
+#if ZONE_TILES == 1
 		LIST_ADD(zt.probe, PROBE_TILES, n);
 		zt.tiles[n] = tile;
+#else
+		LIST_ADD(zt.blocks, PROBE_TILES, n);
+		zt.tiles[ZONE_BLOCKS + n] = tile;
+#endif
 	}
 }
 #elif defined(ZONE_FILL)
 // The tiles one body fills, by ZONE_PROBE's rays
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 void main() {
-	uint n = LIST_GROUP, i = ZONE_ROWS * n;
-	if (n >= zt.fill[3] || i + ZONE_ROWS > uint(fills.length())) return;
-	uvec4 e0 = fills[i], e1 = fills[i + 1u], e2 = fills[i + 2u];
-	uint tile = fills[i + 3u].x;
+	uint n = LIST_GROUP;
+	if (n >= zt.fill[3]) return;
+	// the tile, its parabola, and the tile or block that is for: x | y << 12 of its first tile, its side from the 24th bit
+	uvec4 at = zt.tiles[ZONE_FILLS + n];
+	uvec4 e0 = fills[at.y], e1 = fills[at.y + 1u], e2 = fills[at.y + 2u];
+	uint tile = at.x;
 	vec4 q[6] = vec4[6](vec4(unpackHalf2x16(e0.x), unpackHalf2x16(e0.y)), vec4(unpackHalf2x16(e0.z), unpackHalf2x16(e0.w)),
 			vec4(unpackHalf2x16(e1.x), unpackHalf2x16(e1.y)), vec4(unpackHalf2x16(e1.z), unpackHalf2x16(e1.w)),
 			vec4(unpackHalf2x16(e2.x), unpackHalf2x16(e2.y)), vec4(unpackHalf2x16(e2.z), unpackHalf2x16(e2.w)));
 	uvec2 lq = gl_LocalInvocationID.xy;
 	ivec3 id = ivec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + lq, tile >> 24 & 1u);
-	vec4 c = probe_value(q, vec2(lq) / 3.5 - 1.0);
+	vec2 u = vec2(id.xy) - 8.0 * vec2(at.z & 0xfffu, at.z >> 12 & 0xfffu);
+	vec4 c = probe_value(q, 2.0 * u / (8.0 * float(at.z >> 24) - 1.0) - 1.0);
 	vec2 p;
 	float rho, s, k;
 	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k) && c.w < imageLoad(out_img, id).a) imageStore(out_img, id, fov_pixel(fov_shown(c.rgb, s), c.w));
@@ -452,8 +483,17 @@ int zone_seen(uint v, vec2 p, uvec4 tile, bool grown, inout float far, out vec3 
 }
 
 #ifdef ZONE_PROBE
-// The first rays of each listed tile, and which of the two lists it goes to next; neither if all of them pass every body
-// so far off that no ray between them can meet one
+// The first rays of each listed tile, or block (ZONE_PROBE its side in tiles), and what is next for it: ZONE_FILL, or a
+// look at each of its texels, or of its tiles; nothing if all of them pass every body so far off that no ray between them
+// can meet one
+#if ZONE_PROBE == 1
+#define ZONE_LIST zt.probe
+#define ZONE_FROM 0u
+#else
+#define ZONE_LIST zt.blocks
+#define ZONE_FROM ZONE_BLOCKS
+#endif
+const float ZONE_ACROSS = 8.0 * float(ZONE_PROBE) - 1.0;    // texels from its first to its last
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_c[64];        // the colour each ray met and the way there; then the tile's parabola (probe_share)
 shared float s_e[64];       // a cube's look_box_edge there
@@ -465,7 +505,7 @@ void main() {
 	uint i = gl_LocalInvocationIndex, k = i % PROBES, t = i / PROBES, listed = PROBE_TILES * LIST_GROUP + t;
 	// first the bodies themselves; then, in the tiles none of them fills, the ones not met there, grown
 	for (uint pass = 0u; pass < 2u; pass++) {
-		uvec4 tile = listed < zt.probe[3] && fovp.pic.w < 0.5 ? zt.tiles[listed] : uvec4(0u);
+		uvec4 tile = listed < ZONE_LIST[3] && fovp.pic.w < 0.5 ? zt.tiles[ZONE_FROM + listed] : uvec4(0u);
 		uint v = tile.x >> 24 & 1u, key = 0u, met = pass == 0u ? 0u : s_near[t];
 		if (pass == 1u) {
 			// what is not looked for is near
@@ -479,7 +519,7 @@ void main() {
 			vec2 p;
 			float rho, s, w;
 			// a place past the picture's edge has a ray too
-			fov_texel(vec2(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu)) + 7.0 * probe_at(k), v, p, rho, s, w);
+			fov_texel(vec2(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu)) + ZONE_ACROSS * probe_at(k), v, p, rho, s, w);
 			zone_seen(v, p, tile, pass == 1u, mine.w, mine.rgb, edge0, key);
 			mine.rgb = min(mine.rgb, vec3(1.0));
 		}
@@ -517,32 +557,40 @@ void main() {
 			// the furthest of a parabola is at most so far
 			float far = s_c[i].w;
 			for (uint j = 1u; j < 6u; j++) far += abs(s_c[i + j].w);
-			one = one && (s_e[i] < 0.0 || edge >= 0.05 + wide / 7.0);
+			one = one && (s_e[i] < 0.0 || edge >= 0.05 + wide / ZONE_ACROSS);
 			vec4 eye = EYE(0, v), E = vec4(EYE(4, v).x * eye.yzw, zone_eye_w(eye.x, EYE(4, v).y));
 			for (uint near = tile.y & 0xffffu & ~(1u << ((key - 1u) & 0xffu)); near != 0u && one; near &= near - 1u) {
 				int b = findLSB(near);
 				one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= far;
 			}
 			if (one) {
-				LIST_ADD(zt.fill, 1u, n);
-				uint row = ZONE_ROWS * n;
-				if (row + ZONE_ROWS <= uint(fills.length())) {
+				uint n = atomicAdd(zt.parabolas[0], 1u);
+				if (n < uint(fovp.room.y)) {
 					for (uint j = 0u; j < 3u; j++) {
 						vec4 a = s_c[i + 2u * j], b = s_c[i + 2u * j + 1u];
-						fills[row + j] = uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw));
+						fills[ZONE_ROWS * n + j] = uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw));
 					}
-					fills[row + 3u] = uvec4(tile.x, 0u, 0u, 0u);
+					for (uint j = 0u; j < uint(ZONE_PROBE * ZONE_PROBE); j++) {
+						LIST_ADD(zt.fill, 1u, m);
+						uint side = uint(ZONE_PROBE), x = (tile.x & 0xfffu) + j % side, y = (tile.x >> 12 & 0xfffu) + j / side;
+						zt.tiles[ZONE_FILLS + m] = uvec4(x | y << 12 | v << 24, ZONE_ROWS * n, tile.x & 0xffffffu | side << 24, 0u);
+					}
 					atomicOr(s_near[t], 0x10000u);
 				}
 			}
 		}
 		barrier();
 	}
-	uvec4 tile = zt.tiles[listed];
+	uvec4 tile = zt.tiles[ZONE_FROM + listed];
 	tile.y = s_key[i];
 	if (k != 0u || tile.y == 0u || (s_near[t] & 0x10000u) != 0u) return;
+#if ZONE_PROBE == 1
 	LIST_ADD(zt.rest, 1u, n);
-	zt.tiles[uint(zt.tiles.length()) / 2u + n] = tile;
+	zt.tiles[ZONE_REST + n] = tile;
+#else
+	LIST_ADD(zt.split, 64u / (ZONE_BLOCK * ZONE_BLOCK), n);
+	zt.tiles[ZONE_SPLITS + n] = tile;
+#endif
 }
 #elif defined(ZONE_EDGES)
 // A texel wider than a pixel at a body's outline takes the mean of ZONE_EDGES rays along the way from the gaze, as it is
@@ -559,9 +607,9 @@ void main() {
 	uint i = gl_LocalInvocationIndex, j = i % rays, at = 64u / rays * LIST_GROUP + i / rays;
 	if (at >= (ZONE_EDGES == 4 ? ze.one[3] : ze.both[3])) at = 0xffffffffu;
 	bool on = at != 0xffffffffu;
-	if (ZONE_EDGES == 8) at = uint(ze.texels.length()) - 1u - at;
+	if (ZONE_EDGES == 8) at = uint(fovp.room.z) - 1u - at;
 	uvec2 e = on ? ze.texels[at].xy : uvec2(0u);
-	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + (e.x >> 8)];
+	uvec4 tile = zt.tiles[ZONE_REST + (e.x >> 8)];
 	tile.y = e.y;
 	ivec3 id = ivec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + uvec2(e.x & 7u, e.x >> 3 & 7u), tile.x >> 24 & 1u);
 	uint v = uint(id.z);
@@ -618,7 +666,7 @@ bool edge_next(ivec2 q, ivec2 o, float hit) {
 void main() {
 	uint listed = LIST_GROUP;
 	if (listed >= zt.rest[3]) return;
-	uvec4 tile = zt.tiles[uint(zt.tiles.length()) / 2u + listed];
+	uvec4 tile = zt.tiles[ZONE_REST + listed];
 	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24 & 1u);
 	uint v = id.z;
 	vec2 p;
@@ -667,7 +715,7 @@ void main() {
 			uvec4 e = uvec4(gl_LocalInvocationIndex | (sides << 6) | (listed << 8), s_met, packHalf2x16(own.rg), packHalf2x16(own.ba));
 			if (sides == 3u) {
 				LIST_ADD(ze.both, EDGE_RAYS / 8u, n);
-				ze.texels[uint(ze.texels.length()) - 1u - n] = e;
+				ze.texels[uint(fovp.room.z) - 1u - n] = e;
 			} else {
 				LIST_ADD(ze.one, EDGE_RAYS / 4u, n);
 				ze.texels[n] = e;
@@ -689,7 +737,7 @@ void main() {
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 void main() {
 	uint n = LIST_GROUP, i = FLOOR_ROWS * n;
-	if (n >= cut.fill[3] || i + FLOOR_ROWS > uint(floors.length())) return;
+	if (n >= cut.fill[3] || n >= uint(fovp.room.y)) return;
 	uvec4 e[FLOOR_ROWS];
 	for (uint k = 0u; k < FLOOR_ROWS; k++) e[k] = floors[i + k];
 	uint tile = e[7].z;
@@ -776,7 +824,7 @@ void main() {
 	if (one) {
 		LIST_ADD(cut.fill, 1u, n);
 		uint row = FLOOR_ROWS * n;
-		if (row + FLOOR_ROWS <= uint(floors.length())) {
+		if (n < uint(fovp.room.y)) {
 			for (uint j = 0u; j < 6u; j++) floors[row + j] = floatBitsToUint(s_a[i + j]);
 			floors[row + 6u] = uvec4(packHalf2x16(s_o[i].xy), packHalf2x16(s_o[i + 1u].xy), packHalf2x16(s_o[i + 2u].xy), packHalf2x16(s_o[i + 3u].xy));
 			floors[row + 7u] = uvec4(packHalf2x16(s_o[i + 4u].xy), packHalf2x16(s_o[i + 5u].xy), tile, 0u);
@@ -784,7 +832,7 @@ void main() {
 		}
 	}
 	LIST_ADD(cut.rest, 1u, n);
-	cut.tiles[uint(cut.tiles.length()) / 2u + n] = tile;
+	cut.tiles[uint(fovp.room.x) + n] = tile;
 }
 #else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -795,7 +843,7 @@ void main() {
 #ifdef FLOOR_IN_ZONE
 	uint listed = LIST_GROUP;
 	if (listed >= cut.rest[3]) return;
-	uint tile = cut.tiles[uint(cut.tiles.length()) / 2u + listed];
+	uint tile = cut.tiles[uint(fovp.room.x) + listed];
 	uvec3 id = uvec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile >> 24);
 #else
 	uvec3 id = gl_GlobalInvocationID;
