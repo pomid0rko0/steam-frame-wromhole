@@ -30,7 +30,7 @@ def scene(turn):
             'head': {'l': l, 'n': [1, 0, 0], 'frame': [[1, 0, 0, 0], [0, 0, 0, 1], [0, 0, -1, 0]], 'pos': [0, 0, 0]},
             'eyes': [eye, eye], 'balls': [{'c': [-r, 0, 0, l - 1.5], 'r': 0.1}],
             'cubes': [{'c': [-r, 0, 0, l + 1.5], 'half': 0.08, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}],
-            'fovea': [40.0, 0.5 * H, 30.0, 0.01215] * 2}
+            'fovea': [40.0, 0.5 * H, 30.0, 0.01215] * 2, 'back': [0.33, 0.45, 0.94]}
 
 
 class Shares(unittest.TestCase):
@@ -56,7 +56,7 @@ class Shares(unittest.TestCase):
                 if thing:
                     covers[thing] = drawn(eye, true[thing], k)
                 bodies, sun = (covers[q][:, None] for q in ('bodies', 'the sun'))
-                texels = eye.colour * (1 - bodies - sun) + bodies * [1.0, 0.0, 0.0] + sun
+                texels = np.array(data['back']) * (1 - bodies - sun) + bodies * [1.0, 0.0, 0.0] + sun
                 Image.fromarray(eye.mix(texels).round().astype(np.uint8)).save(f'{pre}_{k}_app_left.png')
             text = io.StringIO()
             with contextlib.redirect_stdout(text):
@@ -66,7 +66,7 @@ class Shares(unittest.TestCase):
     def test_whole_lines_pass_and_torn_ones_fail(self):
         result, text = self.judge(None, None)
         self.assertEqual(result, 'PASS', text)
-        thin = lambda true: (true > 0) & (true < 0.4)
+        thin = lambda true: (true > 0) & (true < 0.6)      # (the sun's under 0.4 are gone just unseen: 0.9 of what may be)
         for thing in shares.THINGS:
             for name, drawn in (
                     ('one ray a texel', lambda eye, true, k: eye.middle[thing]),

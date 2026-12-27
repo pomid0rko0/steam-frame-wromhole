@@ -581,17 +581,6 @@ class Texture:
         """The texels the picture takes."""
         return np.unique(np.concatenate([at[w > MIN_SHARE] for at, w in self.four]))
 
-    def paint(self, kind, l, n, way):
-        """The colour (linear) of texels whose middle ray meets this kind of background there (trace), the
-        floor's pattern filtered over the texel's own footprint: its ray's place on the floor against its
-        neighbour's in the 2 x 2 square the GPU differentiates in."""
-        at = embed(l, n)
-        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(self.px.shape + (3,))
-        fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
-        col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(self.along * self.wide(np.hypot(*self.q))).ravel()),
-                       look_sky(l, chart(l, n)))
-        return np.minimum(col, 1.0)             # a texel is a finished pixel: brighter than white is white
-
 
 class View(Texture):
     """What an eye must see. Of each texel's ray: kind, what
@@ -633,6 +622,17 @@ class View(Texture):
             whole = self.share(self.kind == k)
             self.may[k] = (whole > MIN_SHARE) | (self.share(kind == k) > MIN_SHARE) | (self.near == k)
             self.must[k] = (whole > 1 - MIN_SHARE) & (~meshes | (self.near == k))
+
+    def paint(self, kind, l, n, way):
+        """The colour (linear) of texels whose middle ray meets this kind of background there (trace), the
+        floor's pattern filtered over the texel's own footprint: its ray's place on the floor against its
+        neighbour's in the 2 x 2 square the GPU differentiates in."""
+        at = embed(l, n)
+        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(self.px.shape + (3,))
+        fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
+        col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(self.along * self.wide(np.hypot(*self.q))).ravel()),
+                       look_sky(l, chart(l, n)))
+        return np.minimum(col, 1.0)             # a texel is a finished pixel: brighter than white is white
 
     def stands(self, wrong, shown, sample=False):
         """Which of these pixels (y, x), or of a sample of them, no hair explains: a ray within HAIR px of

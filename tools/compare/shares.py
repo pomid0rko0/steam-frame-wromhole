@@ -1,12 +1,14 @@
 """Bodies' thin images where foveation's texels are coarse (tests/curved_check.gd with eye: the headset's
-own pixels and frustum, the head turned by a fraction of a pixel from picture to picture): is a ring
-thinner than a texel drawn whole, and does it stay so as the head turns?
+own pixels and frustum, one colour behind everything, the head turned by a fraction of a pixel from
+picture to picture): is a ring thinner than a texel drawn whole, and does it stay so as the head turns?
 curved.py holds each texel to the rays the game itself looks along; a ring that those rays miss in
 every other texel is a row of dots there and passes. Here a texel is held to what is in it: the share
 of it that bodies cover, by many of curved.py's rays all over it (Eye.true). The picture's own
-share: bodies have no blue (curved_check.gd's colours), so a pixel lacks as much of its background's
+share: bodies have no blue (curved_check.gd's colours), so a pixel lacks as much of the background's
 blue as they cover of it, whatever their light. The sun is looked at in the same way, by its white: the
-throat repeats it too, and a white line that breaks up into dots flickers the most of all.
+throat repeats it too, and a white line that breaks up into dots flickers the most of all. The background
+is one colour, or this could not be told: next to the photon sphere the rays of one texel end all over both
+universes, and any light there could be a body missed or the floor in another place.
 What counts is what the wearer sees of the difference. The eye's threshold of contrast at f cycles a degree, e
 degrees from where it looks, is CT0 exp(ALPHA f (e + E2) / E2) (Geisler, Perry 1998, «A real-time foveated
 multiresolution system for low-bandwidth video communication»): it looks through a blur with that
@@ -29,7 +31,6 @@ import json, os, sys
 import numpy as np
 from PIL import Image
 from scipy import fft, ndimage
-from unittest.mock import patch
 
 import curved
 
@@ -73,50 +74,42 @@ def grown(texels):
 
 class Eye(curved.Texture):
     """The texels of an eye's picture, for each of the THINGS: middle, how much of it (0 or 1, but in the sun's soft rim) each one's
-    middle ray meets; colour, what is behind them all there; behind, its light by THINGS."""
+    middle ray meets; behind, the light of the background by THINGS."""
 
     def __init__(self, side_i):
         super().__init__(side_i)
-        size, shape = self.px.size, self.px.shape
+        size = self.px.size
         self.used = np.zeros(size, bool)
         self.used[self.texels()] = True
-        # whole 2 x 2 squares, for the floor's pattern
-        square = self.used.reshape(shape)[0::2] | self.used.reshape(shape)[1::2]
-        square = np.repeat(np.repeat(square[:, 0::2] | square[:, 1::2], 2, 0), 2, 1).ravel()
-        kind, l, n, way = np.full(size, -1), np.ones(size), np.zeros((size, 3)), np.zeros(size)
-        at = np.flatnonzero(square)
-        rays = self.rays(self.px.ravel()[at], self.py.ravel()[at])
-        kind[at], l[at], n[at], way[at] = curved.trace(self.l0, self.n0, rays, behind=True)
+        kind, l, n = np.full(size, -1), np.ones(size), np.zeros((size, 3))
+        at = np.flatnonzero(self.used)
+        kind[at], l[at], n[at], _ = curved.trace(self.l0, self.n0, self.rays(self.px.ravel()[at], self.py.ravel()[at]), behind=True)
         self.middle = {thing: meets(thing, kind, l, n) for thing in THINGS}
-        body = self.middle['bodies'][at] > 0
-        kind[at[body]], l[at[body]], n[at[body]], way[at[body]] = curved.trace(self.l0, self.n0, rays[body], bodies=())
-        with patch.dict(curved.LOOK, SUN_COS=2.0):      # no sun
-            self.colour = self.paint(kind, l, n, way)
-        self.behind = {thing: self.colour @ of for thing, (of, _) in THINGS.items()}
+        self.behind = {thing: np.dot(curved.D['back'], of) for thing, (of, _) in THINGS.items()}
         x, y = (q.ravel().astype(float) for q in np.meshgrid(np.arange(curved.W), np.arange(curved.H)))
         self.mesh = grown(self.straight_kind(x, y).reshape(curved.H, curved.W) > 0)
 
     def light(self, thing, share):
         """The pixels' light if the thing covers this share of the texels."""
-        return self.share(self.behind[thing] + share * (THINGS[thing][1] - self.behind[thing]))
+        return self.behind[thing] + self.share(share) * (THINGS[thing][1] - self.behind[thing])
 
     def more(self, thing, light, than):
         """How much more of each pixel the thing covers in one picture (its light) than in another, times its contrast
         to what is behind it: 1 for a body, which has nothing of its light."""
-        return (light - than) * (1 if THINGS[thing][1] else -1) / self.share(self.behind[thing])
+        return (light - than) * (1 if THINGS[thing][1] else -1) / self.behind[thing]
 
-    def true(self, thing, img=None, chance=0):
+    def true(self, thing, light=None, chance=0):
         """The share of each texel that the thing covers, and the texels an edge of its images may be in, outside the
-        sharp part of the picture. img: the picture's light, to look also where it is not as the texels' middle rays
-        make it."""
+        sharp part of the picture. light: the picture's, by THINGS, to look also where it is not as the texels' middle
+        rays make it."""
         shape = self.px.shape
         share, looked, coarse = self.middle[thing].astype(float), np.zeros(self.px.size, bool), self.along.ravel() > 1
         # the texels beside another answer, or under a pixel of another colour than their middle rays make; then
         # along every image from one to the next
         near = share.reshape(shape)
         look = (grown(near > 0) & grown(near < 1)).ravel()
-        if img is not None:
-            other = np.abs(self.more(thing, img @ THINGS[thing][0], self.light(thing, share))) > ODD
+        if light is not None:
+            other = np.abs(self.more(thing, light, self.light(thing, share))) > ODD
             for i, w in self.four:
                 look[i[other & (w > ODD)]] = True
         spread = np.random.default_rng(chance)
@@ -130,19 +123,21 @@ class Eye(curved.Texture):
         return share, looked
 
     def off(self, img, chance=0):
-        """By how much the picture (its light) shows more of the things than their true shares, and by how much one ray a texel
-        would: each pixel by their edges, outside the sharp part of the picture."""
-        true = {'bodies': self.true('bodies', img, chance), 'the sun': self.true('the sun', None, chance)}
-        out, self.where = np.zeros((2,) + img.shape[:2]), {}
+        """For each of the THINGS, by how much the picture (its light) shows more of it than its true shares, and by how much
+        one ray a texel would: each pixel by its edges, outside the sharp part of the picture."""
+        light = {thing: img @ of for thing, (of, _) in THINGS.items()}
+        true = {'bodies': self.true('bodies', light['bodies'], chance)}
+        # (a body is not of the background's light either, and no place to look for the sun)
+        body = self.share((true['bodies'][0] > 0) | (self.middle['bodies'] > 0)) > 0
+        true['the sun'] = self.true('the sun', np.where(body, np.nan, light['the sun']), chance)
+        out, self.where = {}, {}
         for thing, (share, looked) in true.items():
             where = (self.share(looked) > 0) & (self.share(self.along.ravel() <= 1) == 0) & ~self.mesh
             # a pixel with both has neither's colour
             for other in set(true) - {thing}:
                 where &= self.share((true[other][0] > 0) | (self.middle[other] > 0)) == 0
             self.where[thing] = where
-            want = self.light(thing, share)
-            for k, light in enumerate((img @ THINGS[thing][0], self.light(thing, self.middle[thing]))):
-                out[k][where] = self.more(thing, light, want)[where]
+            out[thing] = [where * self.more(thing, drawn, self.light(thing, share)) for drawn in (light[thing], self.light(thing, self.middle[thing]))]
         return out
 
     def shares(self, thing, texels, spread):
@@ -213,26 +208,30 @@ def check_eye(pre, side_i, name):
             load(json.load(f))
         img = np.asarray(Image.open(f'{at}_app_{name}.png').convert('RGB'), int)
         eye = Eye(side_i)
-        off = [eye.sees(q) for q in eye.off(light(img))]
-        looks.append((f'picture {k}', eye.where, *off))
+        off = {thing: [eye.sees(q) for q in both] for thing, both in eye.off(light(img)).items()}
+        looks.append((f'picture {k}', eye.where, off))
         if before:
-            looks.append((f'the turn to picture {k}', eye.where, *(now - eye.was(before[0], was) for now, was in zip(off, before[1]))))
+            looks.append((f'the turn to picture {k}', eye.where, {
+                thing: [now - eye.was(before[0], was) for now, was in zip(off[thing], before[1][thing])] for thing in off}))
         if os.environ.get('CURVED_DIFF'):
-            out = 0.35 * img + 40 * np.stack([np.clip(off[0], 0, 5), np.zeros_like(off[0]), np.clip(-off[0], 0, 5)], -1)
+            seen = sum(both[0] for both in off.values())
+            out = 0.35 * img + 40 * np.stack([np.clip(seen, 0, 5), np.zeros_like(seen), np.clip(-seen, 0, 5)], -1)
             Image.fromarray(np.clip(out, 0, 255).astype(np.uint8)).save(f'{at}_shares_{name}.png')
         before, k = (eye, off), k + 1
     ok = k > 1
     if not ok:
         print(f'{name}: {k} pictures, no turn to look at')
-    for what, where, off, one in looks:
-        off, one = np.abs(off), np.abs(one)
-        ok &= off.max() <= 1
-        for thing, there in where.items():
-            if there.any():
-                y, x = np.unravel_index((off * there).argmax(), off.shape)
+    for what, where, offs in looks:
+        noticed = False
+        for thing, both in offs.items():
+            if where[thing].any():
+                off, one = np.abs(both)
+                ok &= off.max() <= 1
+                noticed |= one.max() > 1
+                y, x = np.unravel_index(off.argmax(), off.shape)
                 print(f'{name}, {what}, {thing}: off by {off[y, x]:.2f} of what it may be, at ({x}, {y}), by more than it may on '
-                      f'{int((off[there] > 1).sum())} of {int(there.sum())} px; one ray a texel: {one[there].max():.1f}, {int((one[there] > 1).sum())} px')
-        if one.max() <= 1:
+                      f'{(off > 1).sum()} px, {where[thing].sum()} looked at; one ray a texel: {one.max():.1f}, {(one > 1).sum()} px')
+        if not noticed:
             print(f'{name}, {what}: NOT NOTICED: one ray a texel')
             ok = False
     return ok

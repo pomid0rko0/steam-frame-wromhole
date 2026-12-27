@@ -12,7 +12,8 @@ extends SceneTree
 ## (EDGE_BALL): drawn by its mesh outside the disc and by the filtered texture inside it, it must not
 ## part there. tools/compare/curved.py then works out the same texels (the json's fovea).
 ## With eye, fov as the headset's own eyes see it (EYE), for tools/compare/shares.py: a texel away from the gaze is as wide there,
-## and a ring as thin beside it, as on the headset. The head turns by TURN between PICTURES pictures.
+## and a ring as thin beside it, as on the headset. The head turns by TURN between PICTURES pictures. The floor and the sky are of
+## one colour (BACK).
 ##   godot --path . -s res://tests/curved_check.gd -- out_prefix place [fov|eye]
 ## Writes out_prefix_app_left.png, _right.png and out_prefix.json, with eye out_prefix_K_app_left.png.. for picture K.
 
@@ -99,18 +100,25 @@ const EYE := 2160
 const EYE_FRUSTUM := Vector4(-1.45, 1.45, -1.725, 1.175)
 const TURN := 0.05
 const PICTURES := 2
+# and the only colour behind the bodies and the sun, so that a pixel tells how much of it they cover. The rays of one texel
+# beside the photon sphere end all over both universes: on the worlds' own colours nothing tells a lost ring there from
+# another piece of the floor. It is the sky beside B's sun, darker than beside A's: the sun stands out as much as it ever does
+const BACK := Vector3(0.33, 0.45, 0.94)
 
 var main: Main
 var hmd
 var picture := 0
 var frames := 0
 var place: Array
+var _look: ShaderInclude        # _plain's, held: else main would load the file's own
 
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	place = PLACES[int(args[1])]
 	hmd = U.headset(1, place[4], Vector2i(640, 640))
+	if _eye():
+		_plain()
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
@@ -169,6 +177,25 @@ func _process(_delta: float) -> bool:
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+## The worlds without anything but the sun, white on BACK: every shader takes their colours from these two.
+func _plain() -> void:
+	_look = load("res://shaders/look.gdshaderinc")
+	var code := _look.code
+	for f: String in ["vec3 look_sky(", "vec3 look_ground("]:
+		U.check(f + " there to replace", code.count(f) == 1)
+		code = code.replace(f, f.replace("(", "_own("))
+	_look.code = code + """
+const vec3 LOOK_BACK = vec3(%f, %f, %f);
+vec3 look_sky(vec3 d, float side) {
+	float cs = dot(d, side > 0.0 ? LOOK_SUN_A : LOOK_SUN_B);
+	return mix(LOOK_BACK, vec3(1.0), smoothstep(LOOK_SUN_COS - 0.00004, LOOK_SUN_COS + 0.00004, cs));
+}
+vec3 look_ground(vec4 a, vec4 dx, vec4 dy, float px, float ab, float way) {
+	return LOOK_BACK;
+}
+""" % [BACK.x, BACK.y, BACK.z]
 
 
 ## The bodies at their places round the head: walk from the head along the play-space offset,
@@ -306,6 +333,8 @@ func _dump(path: String) -> void:
 			"pos": _v3(main.camera.transform.origin)},
 		"eyes": eyes, "balls": [], "cubes": [],
 		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
+	if _eye():
+		d.back = _v3(BACK)
 	for i in _objects[0].size():
 		d.balls.append({"c": _v4(_objects[0][i]), "r": _objects[1][i].w})
 	for i in _objects[2].size():
