@@ -19,6 +19,7 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 	original = live
 	clock = m.rate.gpu_mhz()
 	m.menu.set_process(false)
+	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
 	views.take(live)
@@ -47,8 +48,16 @@ func release() -> void:
 	m.live = true
 	m.pace()
 	m.recentered = true   # the wearer might have moved: never turn that jump into a throw
+	m.menu.controlled = false
 	m.rate.resume()
 	m.menu.set_process(true)
+
+
+## A frame that listens to the headset also moves the camera to its pose and may report
+## a recentre. Neither belongs to the scene under control.
+func hold() -> void:
+	m.camera.transform = views._head
+	m.recentered = false
 
 
 func _draw() -> void:

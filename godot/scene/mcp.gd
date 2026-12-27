@@ -3,6 +3,7 @@ extends Node
 ## and the menu has followed the head. Publish only after the actual views of that draw
 ## are known. Replaying a range never writes it back into the ring. A step branches from
 ## the viewed frame and runs the normal simulation with the supplied controller inputs.
+## Control stops the picture in the headset. wear.gd decides when that harms nobody.
 
 const Peer := preload("res://scene/peer.gd")
 const Frame := preload("res://scene/frame.gd")
@@ -102,7 +103,16 @@ func _exit_tree() -> void:
 ## Poll between complete draws. A client may replace the input to the next
 ## frame, including the two projections and the size of the XR viewport.
 func _poll() -> void:
-	if control and control.ended:
+	# Whoever took the headset needs a picture sooner than a full frame rate in its first third of a second.
+	if control and main.wear.busy != "":
+		if not control.ended:
+			controller.ended = "Control has ended and the live scene is back. %s " % main.wear.busy
+			if not job.is_empty():
+				controller.fail(controller.ended)
+			_release(true)
+		else:
+			_return(true)
+	elif control and control.ended:
 		_return()
 	if server.is_connection_available():
 		var socket := server.take_connection()
@@ -148,6 +158,7 @@ func _poll() -> void:
 
 
 func _play(_delta: float) -> void:
+	control.hold()
 	if job.get("step", false):
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
@@ -191,11 +202,14 @@ func _before_draw() -> void:
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
+	views.rest()
 	if _draw:
 		_record.call()
 		_publish(_draw)
 		_draw = null
 	_poll()
+	if control:
+		views.listen()
 
 
 func _publish(f: Frame) -> void:
@@ -243,16 +257,16 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 
 
 ## Nobody controls the scene from here on. The headset's picture follows once the GPU is ready for it.
-func _release() -> void:
+func _release(at_once := false) -> void:
 	current = control.original
 	controller = null
 	job = {}
 	control.end()
-	_return()
+	_return(at_once)
 
 
-func _return() -> void:
-	if not control.warm():
+func _return(at_once := false) -> void:
+	if not at_once and not control.warm():
 		return
 	_since_release = 0
 	main.drive = main.live_frame
@@ -279,7 +293,7 @@ func _state(f: Frame) -> Dictionary:
 		data.recorded = f.recorded
 		data.marker = main.build_info
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
-		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
+		"controlled": control != null, "headset": main.wear.status(), "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
 	return data
 
 
@@ -329,14 +343,17 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 		"take_control":
 			if control:
 				c.fail("Scene already controlled")
+			elif main.wear.busy != "":
+				c.fail(main.wear.busy + " Someone may be using it, so the scene stays live.")
 			else:
 				controller = c
+				c.ended = ""
 				control = ControlSession.new(main, current, views)
 				main.drive = _play
 				c.answer(_state(current))
 		_:
 			if c != controller:
-				c.fail("This connection needs take_control first. Only with permission and nobody wearing the headset.")
+				c.fail(c.ended + "This connection needs take_control first. Only with permission and nobody wearing the headset.")
 			elif tool == "release":
 				_releasing = c
 				_release()

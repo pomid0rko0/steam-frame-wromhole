@@ -6,13 +6,13 @@ extends SceneTree
 ##   godot --path . --fixed-fps 60 -s res://tests/scene_mcp_test.gd
 
 const U := preload("res://tests/util.gd")
+const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
 var main: Main
 var hmd
 var right: XRControllerTracker
 var server: Server
-var socket := StreamPeerTCP.new()
-var serial := 0
+var client := Client.new(self)
 var paces := 0
 
 
@@ -46,26 +46,10 @@ func _stepped_ahead(first: int, end: int) -> bool:
 
 
 func _rpc(method: String, params := {}) -> Dictionary:
-	serial += 1
-	var msg := {"jsonrpc": "2.0", "id": serial, "method": method, "params": params}
-	socket.put_data((JSON.stringify(msg) + "\n").to_utf8_buffer())
-	var bytes := PackedByteArray()
-	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
-	# worker encodes the pictures. The server itself gives up on them after 10 s.
-	var until := Time.get_ticks_msec() + 15000
-	while Time.get_ticks_msec() < until:
-		await process_frame
-		socket.poll()
-		var n := socket.get_available_bytes()
-		if n:
-			bytes.append_array(socket.get_data(n)[1])
-			if bytes[-1] == 10:
-				var response: Dictionary = JSON.parse_string(bytes.get_string_from_utf8())
-				U.check("response to %s" % method, response.id == serial and response.jsonrpc == "2.0")
-				return response
-	U.check("reply to " + method, false)
-	_finish()
-	return {}
+	var response: Dictionary = await client.rpc(method, params)
+	if response.is_empty():
+		_finish()
+	return response
 
 
 func _call(tool: String, args := {}) -> Dictionary:
@@ -82,17 +66,8 @@ func _state(tool: String, args := {}) -> Dictionary:
 
 
 func _connect() -> void:
-	socket = StreamPeerTCP.new()
-	socket.connect_to_host("127.0.0.1", server.server.get_local_port())
-	for i in 60:
-		socket.poll()
-		if socket.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-			break
-		await process_frame
-	socket.set_no_delay(true)
-	var init := await _rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+	var init: Dictionary = await client.open(server.server.get_local_port())
 	U.check("initialized", init.result.serverInfo.version == "test" and init.result.capabilities.has("tools"))
-	socket.put_data('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'.to_utf8_buffer())
 
 
 func _reject(name: String, args: Dictionary, reason: String) -> void:
@@ -101,8 +76,125 @@ func _reject(name: String, args: Dictionary, reason: String) -> void:
 			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
 
 
+## The sensor agrees and the headset has lain still for the whole time. Move the clock
+## instead of waiting: how long a frame takes here must not decide what the game sees.
+func _free() -> void:
+	for i in 3:
+		await process_frame
+	main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
+	main.wear._rested = main.wear._moved
+	await process_frame
+	U.check("the headset is free", main.wear.busy == "", main.wear.busy)
+
+
+func _take() -> Dictionary:
+	await _free()
+	return await _state("take_control")
+
+
+func _refused(reason: String) -> void:
+	for i in 3:
+		await process_frame
+	var live := await _state("state")
+	var reply: Dictionary = await client.call_tool("take_control")
+	U.check("control refused: " + reason, reply.result.get("isError", false) and reason in reply.result.content[0].text
+			and reason in live.headset and not server.control and XRServer.primary_interface == hmd, live.headset)
+
+
+## Follow the frames that listen to the headset, until control ends or there were so many.
+func _listen(most: int) -> int:
+	var heard := 0
+	var at := server.views._listened
+	var start := Time.get_ticks_msec()
+	while server.control and heard < most and Time.get_ticks_msec() - start < 20_000:
+		await process_frame
+		if server.views._listened != at:
+			at = server.views._listened
+			heard += 1
+	return heard
+
+
+## Whoever wears the headset keeps its picture, and an agent can still read the scene.
+## The sensor and the movement each suffice, since either can fail.
+func _in_use() -> void:
+	await _refused("worn")
+	for tool in ["history", "logs", "tree", "eyes"]:
+		var read: Dictionary = await client.call_tool(tool)
+		U.check("%s while worn" % tool, read.has("result") and not read.result.get("isError", false))
+	hmd.sensor = null
+	await _refused("no reading")
+	hmd.sensor = false
+	hmd.session = OpenXRInterface.SESSION_STATE_IDLE
+	await _refused("no reading")
+	hmd.session = OpenXRInterface.SESSION_STATE_FOCUSED
+	await _free()
+	hmd.head.origin.y += 0.06
+	await _refused("moved")
+	await _free()
+	hmd.head.basis = Basis(Vector3.UP, deg_to_rad(6.0)) * hmd.head.basis
+	await _refused("moved")
+	# Slow drift adds up to more than a move, but never within the time.
+	await _free()
+	for i in 3:
+		hmd.head.origin.z += 0.04
+		for k in 3:
+			await process_frame
+		main.wear._rested -= Main.Wear.STILL_MS
+		await process_frame
+	U.check("drift is not a move", main.wear.busy == "", main.wear.busy)
+	for sign in ["worn", "moved"]:
+		var live := await _take()
+		# Tracking of a headset at rest wanders. The scene under control must not follow.
+		var rest: Transform3D = hmd.head
+		hmd.head.origin.x += 0.03
+		main.recentered = true
+		# There Godot complains of a frame without a picture. The game's own lines must survive it.
+		var said := []
+		hmd.at_end = func() -> void:
+			print("no picture, ", sign)
+			Journal.line("meanwhile ", said.size(), ", ", sign)
+			said.append("meanwhile %d, %s" % [said.size(), sign])
+			OS.delay_msec(5)      # time enough for the log's thread
+		U.check("listening to the headset", await _listen(3) == 3)
+		hmd.at_end = Callable()
+		var shot := await _call("eyes")
+		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
+				and shot.structuredContent.head == live.head and shot.structuredContent.eyes == live.eyes
+				and not main.recentered and main.camera.transform != hmd.head)
+		var kept := server.logbook.recent(4096, 0, 0).map(func(l: Dictionary) -> String: return l.text)
+		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
+				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
+		if sign == "worn":
+			hmd.sensor = true
+		else:
+			hmd.head = rest.translated(Vector3(0.0, 0.3, 0.0))
+		# One such frame may already be past its reading when the headset changes.
+		var heard := await _listen(3)
+		U.check("%s: the picture is back" % sign, not server.control and heard <= 2
+				and XRServer.primary_interface == hmd and XRServer.get_interfaces().any(func(x): return x.name == &"FakeHMD")
+				and main.rate.is_processing() and main.menu.is_processing() and Engine.print_to_stdout, "after listening %d times" % heard)
+		var late: Dictionary = await client.call_tool("step")
+		U.check("%s: the client learns why" % sign, late.result.get("isError", false) and sign in late.result.content[0].text,
+				late.result.content[0].text)
+		hmd.sensor = false
+	await _take()
+	client.begin("tools/call", {"name": "step", "arguments": {"frames": 360}})
+	for i in 5:
+		await process_frame
+	U.check("a long step is under way", not server.job.is_empty())
+	hmd.sensor = true
+	await _listen(3)
+	var cut: Dictionary = await client.reply("tools/call")
+	U.check("putting the headset on interrupts a long step", not server.control and server.job.is_empty()
+			and cut.result.get("isError", false) and "worn" in cut.result.content[0].text)
+	var log := await _state("logs", {"limit": 200})
+	U.check("the journal has the sensor's changes", ["wear sensor: worn", "wear sensor: not worn", "wear sensor: no reading", "headset: free"].all(
+			func(text): return log.lines.any(func(line): return line.text == text)))
+	hmd.sensor = false
+
+
 func _finish() -> void:
-	socket.disconnect_from_host()
+	client.close()
 	U.finish(self, hmd, [right])
 
 
@@ -175,7 +267,7 @@ func _live_throw() -> void:
 	var save := {"first": first, "last": warped.structuredContent.frame}
 	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
-	var live := await _state("take_control")
+	var live := await _take()
 	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
 			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
 	for pair in [warped, plain]:
@@ -257,6 +349,77 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
+## The menu open in a recorded frame: a value stepped to and not yet in effect, the speed check's
+## result, every row. By the time of the replay all of it is different, and release brings that back.
+func _open_menu() -> void:
+	var p := main.menu
+	var length := 2.0 * main.space.Lc
+	p.set_open(true)
+	p.bench_status("замер: 6,9 мс\nпропусков 0 из 100")
+	p.select("fly")
+	p.change(1)
+	# However many frames the pictures take, the value still waits and the head's lines stay.
+	p.pending_t = -60.0
+	main.rate.pause()
+	var was := U.menu_look(p)
+	var shot := await _call("eyes", {"width": 0})
+	U.check("recorded with a value picked, not yet in effect", p.pending == 1 and U.menu_look(p) == was
+			and str(was).contains("без гравитации") and str(was).contains(str(Menu.COLOR_PENDING)))
+	main.rate.resume()
+	p.move(1)
+	for i in 6:
+		await process_frame
+	main.set_gravity_view(1)
+	main.set_length(30.0)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(false)
+	p.bench_status("замер: другой")
+	p.move(1)
+	for i in 6:
+		await process_frame
+	var live := await _take()
+	var now := U.menu_look(p)
+	U.check("other settings since", live.settings.menu_open and not live.settings.fall and now != was)
+	var frame: int = JSON.parse_string(shot.content[0].text).frame
+	await _state("replay", {"first": frame})
+	U.check("replay: the menu as it was", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var again := await _call("eyes", {"width": 0})
+	for i in 2:
+		U.check("replay: the whole picture of eye %d with the menu open" % i, again.content[1 + i].data == shot.content[1 + i].data)
+	await _state("step", {"frames": 3, "changes": {"gravity_view": 2}})
+	U.check("a step from there: the menu stays the frame's", U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	var clip := await _state("save_episode", {"first": frame - 2, "last": frame})
+	for mode in ["state", "simulate"]:
+		await _state("replay", {"first": live.frame})
+		U.check("back at the last live frame, the menu too", U.menu_look(p) == now, _missing(now, U.menu_look(p)))
+		var played := await _state("play_episode", {"episode": clip.episode, "mode": mode})
+		U.check("episode, %s: the menu as it was" % mode, played.difference.is_empty() and U.menu_look(p) == was, _missing(was, U.menu_look(p)))
+	# A recording of a build whose menu had one row less, its columns narrower.
+	var short: Dictionary = server._frame(frame).rows.duplicate(true)
+	short.lines.pop_back()
+	short.width -= 0.05
+	p.show_recorded("", short, Color.BLACK)
+	U.check("another menu's rows: all of them and no others", p.labels.all(func(l: Array) -> bool:
+			return l[0].visible == (p.labels.find(l) < short.lines.size())))
+	await _state("release")
+	var after := U.menu_look(p)
+	# The head's lines count the frames of the second, so they move on.
+	var steady := func(look: Array) -> Array: return look.filter(func(s: String) -> bool: return not s.contains("кадр/с"))
+	U.check("release: the menu of now", steady.call(after) == steady.call(now) and p.pending == -1, _missing(steady.call(now), after))
+	main.set_gravity_view(0)
+	main.set_length(length)
+	main.set_fall(true)
+	p.show_beam(not main.hands.beam)
+	p.set_strip(true)
+	p.bench_status("")
+	p.set_open(false)
+
+
+## What one look has and the other lacks.
+func _missing(want: Array, got: Array) -> String:
+	return str(want.filter(func(s: String) -> bool: return not got.has(s))).left(300)
+
+
 # Start inside a pull. Force a machine which can try only one trajectory
 # per frame while recording, then replay on our ordinary fast machine.
 func _pull_episode() -> void:
@@ -294,7 +457,7 @@ func _pull_episode() -> void:
 		return
 	var end := server.last
 	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
-	var live := await _state("take_control")
+	var live := await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
 	var replayed := await _state("play_episode", args)
@@ -303,14 +466,11 @@ func _pull_episode() -> void:
 			and clip.events[0].reason == "pull" and clip.events[0].frame > first + 1, str(replayed.difference))
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
-	var msg := {"jsonrpc": "2.0", "id": serial + 1, "method": "tools/call",
-			"params": {"name": "play_episode", "arguments": args}}
-	socket.put_data((JSON.stringify(msg) + "
-").to_utf8_buffer())
+	client.begin("tools/call", {"name": "play_episode", "arguments": args})
 	for i in 8:
 		await process_frame
 	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
-	socket.disconnect_from_host()
+	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
@@ -361,8 +521,8 @@ class Drawn extends CompositorEffect:
 ## While the picture stands still the kernel lowers the GPU's clock. The headset must not get its
 ## frames before the clock is back, and the GPU gets work meanwhile, or the clock would stay (#195).
 func _clock() -> void:
-	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		await _connect()
+	if client.socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		await client.open(server.server.get_local_port())
 	var dir := "user://gpu"
 	DirAccess.make_dir_recursive_absolute(dir)
 	var run_at := func(mhz: int) -> void:
@@ -374,7 +534,7 @@ func _clock() -> void:
 	compositor.compositor_effects = compositor.compositor_effects + [effect]
 	for fall in [422, 834]:
 		run_at.call(834)
-		await _state("take_control")
+		await _take()
 		var original := server.control.original
 		run_at.call(fall)
 		var reply := []
@@ -404,7 +564,7 @@ func _clock() -> void:
 	# time of release instead of measuring the wait: a loaded machine draws slowly.
 	for late in [false, true]:
 		run_at.call(834)
-		await _state("take_control")
+		await _take()
 		run_at.call(231)
 		var reply := []
 		(func() -> void: reply.append(await _state("release"))).call()
@@ -420,12 +580,35 @@ func _clock() -> void:
 			server.control.ended = 1
 		while reply.is_empty():
 			await process_frame
+	# wear.gd promises a wearer the picture within one listening frame. No waiting for the clock then.
+	for waiting in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		if waiting:
+			client.begin("tools/call", {"name": "release", "arguments": {}})
+			while server.controller:
+				await process_frame
+			server.control.ended += 60_000
+			for i in 3:
+				await process_frame
+		var held := server.control != null
+		hmd.sensor = true
+		while main.wear.busy == "":
+			await process_frame
+		U.check("%s, the GPU still slow, the headset is put on: its picture is back in the same frame"
+				% ("control is ending" if waiting else "under control"), held and server.control == null
+				and XRServer.primary_interface == hmd)
+		if waiting:
+			await client.reply("tools/call")
+		hmd.sensor = false
 	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
 	main.rate.gpu_clock = ""
 
 
 func _run() -> void:
 	await main.ready
+	main.wear = Main.Wear.new(hmd)
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	for i in 12:
@@ -437,6 +620,10 @@ func _run() -> void:
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
 	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
 	U.check("invalid input rejected", invalid.error.code == -32602)
+	await _in_use()
+	# Frame timing starts over after a release.
+	for i in 12:
+		await process_frame
 	var tree := await _state("tree", {"depth": 2})
 	U.check("running scene", tree.path == "." and tree.script == "res://main.gd" and tree.children > 0)
 	var live := await _state("state")
@@ -449,7 +636,7 @@ func _run() -> void:
 			and t.rd != null and t.gpu_ms > 0 and t.render_ms >= 0 and t.sim < sample.samples[1].timing.sim
 			and t.draw < sample.samples[1].timing.draw and t.pre_us >= previous.us
 			and t.post_us > t.pre_us and t.next_us == sample.samples[1].us, str(t))
-	var start := await _state("take_control")
+	var start := await _take()
 	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.trace.current == null and main.rate.trace.recent.is_empty())
 	var colors := main.hands.colors.state
 	var held := await _state("step", {"head": {"angles": [0, 0, 0], "position": [0, 1.6, 0]},
@@ -485,7 +672,8 @@ func _run() -> void:
 		var a: Dictionary = first.content[1 + i]
 		U.check("PNG for eye %d actually turned" % i, a.mimeType == "image/png" and a.data != after.content[1 + i].data)
 		U.check("the whole frame of eye %d on returning" % i, a.data == replay.content[1 + i].data)
-	hmd.head = Transform3D(Basis(Vector3.UP, -0.8), Vector3(1.0, 1.2, 0.3))
+	# Another eye calibration, and as far as a headset at rest may wander (wear.gd).
+	hmd.setup(hmd.head * Transform3D(Basis(Vector3.UP, -0.06), Vector3(0.02, -0.02, 0.02)), 0.06, 4.0, Vector4(-1.1, 1.0, -1.0, 1.05))
 	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0, 1, -1)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	var changed := await _state("replay", {"first": thrown.frame, "last": turn.frame, "changes": {"foveation": 2}})
 	U.check("same motion, different render setting", changed.objects == turn.objects and changed.head == turn.head and changed.settings.foveation == 2)
@@ -503,11 +691,11 @@ func _run() -> void:
 	U.check("physical head and both pose names", main.camera.transform.is_equal_approx(hmd.head) and main.grips[1].pose == &"grip" and main.right_hand.pose == &"aim" and main.gaze.pose == &"eye_gaze_pose")
 	main._on_session_hidden()
 	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
-	await _state("take_control")
+	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
 	main._on_session_visible()      # put on under control
 	U.check("control keeps its own pace", Engine.max_fps > 0)
-	socket.disconnect_from_host()
+	client.close()
 	for i in 30:
 		await process_frame
 		if not server.control:
@@ -515,6 +703,7 @@ func _run() -> void:
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _live_throw()
+	await _open_menu()
 	await _pull_episode()
 	await _clock()
 	_finish()

@@ -292,7 +292,7 @@ EOF
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
 		test_session --full
-		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$1"; }
+		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)
@@ -378,6 +378,11 @@ if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
+printf 'headset: free\nheadset: The wear sensor reports the headset worn.\nrefresh: 144\n' > "$LOG"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh put "$offline"
+reject "may be in use (The wear sensor" env BUSY=1 tools/frame.sh run
+echo "headset: free" >> "$LOG"
+BUSY=1 tools/frame.sh put "$offline"
 printf altered >> "$EXE"
 reject "changed executable" tools/frame.sh run
 RESULT=ok tools/export.sh --verify --check one_eye

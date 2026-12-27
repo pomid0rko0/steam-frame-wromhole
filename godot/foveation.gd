@@ -33,14 +33,14 @@ const COPY_STRIDE := 48
 const ORDER_WORDS := 256
 const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
-signal toggled                      # turned on or off (Renderer draws the quad with sample_mat while on)
+signal toggled                      # turned on or off (Renderer draws with sample_mats while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mat: ShaderMaterial      # the floor's quad's while on (floor_sample.gdshader): it samples the texture
+var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -206,8 +206,32 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
-	sample_mat.set_shader_parameter("fov_tex", fov_tex)
-	sample_mat.set_shader_parameter("fov_warp", warp_tex)
+	for m in sample_mats:
+		m.set_shader_parameter("fov_tex", fov_tex)
+		m.set_shader_parameter("fov_warp", warp_tex)
+
+
+## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
+func release() -> void:
+	enabled = false
+	for t in [fov_tex, warp_tex]:
+		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
+	RenderingServer.call_on_render_thread(_free)
+
+
+func _free() -> void:
+	if _rd == null:
+		return
+	_mutex.lock()
+	# a shader takes its pipelines and uniform sets with it
+	for r: RID in _shaders.values() + [_ubo, _eyes, _tex, _xt, _warp, _sampler, _lens, _tail_args, _tail_data, _tail_picks]:
+		if r.is_valid():
+			_rd.free_rid(r)
+	_shaders.clear()
+	_pipes.clear()
+	_sets.clear()
+	_tex = RID()
+	_mutex.unlock()
 
 
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity.
