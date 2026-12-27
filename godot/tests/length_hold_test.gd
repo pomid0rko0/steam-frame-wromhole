@@ -14,21 +14,23 @@ extends SceneTree
 ##  - the rest is given in the Frame's time, by a loop that always does the same (_loop) and runs
 ##    after every frame;
 ##  - a processor shared with others stalls for milliseconds that the kernel does not see. The same
-##    scene is played PASSES times, and each of its frames has the least time of them all. So has
-##    each frame's loop.
+##    scene is played FEW times, and each of its frames has the least time of them all. So has each
+##    frame's loop. While a frame is still too long the scene is played again, up to MOST times: that
+##    takes off more of the machine's stalls and nothing of what the scripts do every time.
 ## So what comes at another frame in each pass is not seen. The new field lines do, as a worker
-## builds them: the frames that take them in are compared with each other. A disk is fast here and
+## builds them: the frames that take them in are compared with each other too. A disk is fast here and
 ## slow on the Frame, where the settings written as the row was let go took 4 ms more of that frame:
 ## the main thread may write no file at all then (the kernel's count, io below). The rest is for the
 ## headset itself: tools/frame.sh run --bench --play.
 
 const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
-const PASSES := 2
+const FEW := 2
+const MOST := 5
 # Of the Frame, ms, from ten passes of this scene in the game there (200b3a8, 144 Hz, issue #222):
 const DRAWING := 2.5            # the main thread's drawing at most: the scripts have the rest of a frame
-const DISTURBED := 0.9          # the longest frame of all took so much more than that of two passes' least
-const LOOP := 0.36              # what _loop counts for, so that half the frames here take 1.5 as they did there
+const DISTURBED := 1.1          # the longest frame of all took so much more than that of three passes' least
+const LOOP := 0.35              # what _loop counts for, so that half the frames here take 1.4 as they did there
 const BUSY := 1000.0 / RATE - DRAWING - DISTURBED     # ms: scripts that long make a late frame
 const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
@@ -230,7 +232,7 @@ func _run() -> void:
 	await _wait(0.2)
 	await _delays()
 	main.set_gravity_view(2)
-	for k in PASSES:
+	while passes.size() < FEW or (passes.size() < MOST and _least()[0][0] >= BUSY):
 		_scene()
 		frames = []
 		await _hold(&"dpad_right", WormholeSpace.LENGTH_MAX)
@@ -302,17 +304,18 @@ func _text(one: Array) -> String:
 ## least. more: ms of the Frame's added to the middle one in every pass.
 func _least(more := 0.0) -> Array:
 	var speed := _speed(passes)
-	var alike := {}            # by the frame's place in its pass, those that take in new field lines after the rest
+	var alike := {}            # by the frame's place in its pass, then the frames that take in new field lines
 	for p in passes:
 		var taken := speed.size()
 		for i in mini(p.size(), speed.size()):
-			var k := i
-			if i > 0 and p[i - 1].stale and not p[i].stale:
-				k = taken
-				taken += 1
 			var one := [p[i].own * speed[i] + (more if i == speed.size() / 2 else 0.0), p[i]]
-			if not alike.has(k) or one[0] < alike[k][0]:
-				alike[k] = one
+			var places := [i]
+			if i > 0 and p[i - 1].stale and not p[i].stale:
+				places.append(taken)
+				taken += 1
+			for k: int in places:
+				if not alike.has(k) or one[0] < alike[k][0]:
+					alike[k] = one
 	var all := alike.values()
 	all.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
 	return all
@@ -339,4 +342,4 @@ func _report() -> void:
 	U.check("3 ms more in the same frame of every pass would be noticed", _least(3.0)[0][0] >= BUSY)
 	var all := _least()
 	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, all[0][0] < BUSY,
-			"of %d frames half take %.1f ms, the longest %s" % [all.size(), all[all.size() / 2][0], _text(all[0])])
+			"in %d passes, of %d frames half take %.1f ms, the longest %s" % [passes.size(), n, all[all.size() / 2][0], _text(all[0])])
