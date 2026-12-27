@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import in_box  # noqa: F401
+import in_flake  # noqa: F401
 import moderngl
 import numpy as np
 import app

@@ -89,8 +89,10 @@ def private_editor(godot, work):
     (folder / "editor_data").mkdir(parents=True)
     (folder / "_sc_").touch()
     (folder / "editor_data/export_templates").symlink_to((data / "godot/export_templates").resolve())
-    # a copy, as Godot looks beside the file it really runs from
-    return shutil.copy(Path(shutil.which(godot)).resolve(), folder / "godot")
+    # A copy, as Godot looks beside the file it really runs from: the flake's is a script that starts that.
+    program = Path(shutil.which(godot)).resolve()
+    wrapped = program.with_name(f".{program.name}-wrapped")
+    return shutil.copy(wrapped if wrapped.exists() else program, folder / "godot")
 
 
 def run_godot(godot, project, flag, preset, output):
