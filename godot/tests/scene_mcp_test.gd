@@ -11,6 +11,7 @@ const Server := preload("res://scene/mcp.gd")
 var main: Main
 var hmd
 var right: XRControllerTracker
+var left: XRControllerTracker     # _support_episode's
 var server: Server
 var client := Client.new(self)
 var paces := 0
@@ -195,7 +196,7 @@ func _in_use() -> void:
 
 func _finish() -> void:
 	client.close()
-	U.finish(self, hmd, [right])
+	U.finish(self, hmd, [left, right] if left else [right])
 
 
 ## In flight the feet follow the head. Returning via the feet alone and calculating
@@ -480,6 +481,50 @@ func _pull_episode() -> void:
 			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
 
 
+# A stack settles, sleeps, and comes down when a new cube takes the place of the oldest, its bottom
+# one. The impulses the contacts go on from (BallWorld.pushes) and what a sleeping cube rests on
+# belong to the scene as much as the toys' places: without either a replay parts from the recording.
+func _support_episode() -> void:
+	await _connect()
+	main.drive = main.live_frame
+	right.set_input(&"grip", 0.0)
+	left = U.controller(&"left_hand")
+	left.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(-0.3, 1.2, -0.4)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+	main.hands.empty()
+	main.toys.world.reset()
+	var half := Hands.NEW_CUBE_HALF
+	var cubes: Array[BallWorld.Cube] = []
+	for i in BallWorld.MAX_CUBES:
+		var x := Vector3(13.0 + 0.02 * (i % 2), 0.4, half + (2.0 * half + 0.01) * i) if i < 3 else Vector3(11.0 + i, -2.0, half)
+		var p := main.space.point_from_chart(1.0, x)
+		var axes := []
+		for ax: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
+			axes.append(WormholeSpace.vector_from_chart(1.0, p[1], ax))
+		cubes.append(main.toys.world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, Color.WHITE))
+	for i in 8:
+		await process_frame
+	var first := server.last
+	var awake := not BallWorld.asleep(cubes[2]) and not main.toys.world.pushes.is_empty()
+	for i in 72:
+		await process_frame
+	var slept := cubes.all(BallWorld.asleep)
+	var up := main.space.height(cubes[2].l, cubes[2].n)
+	left.set_input(&"ax_button", true)
+	await process_frame
+	left.set_input(&"ax_button", false)
+	for i in 20:
+		await process_frame
+	var fell := up - main.space.height(cubes[2].l, cubes[2].n)
+	var end := server.last
+	await _take()
+	var clip := await _state("save_episode", {"first": first, "last": end})
+	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("same stack settling and same fall without its bottom cube", awake and slept and fell > 0.2 and replayed.difference.is_empty()
+			and clip.events.any(func(e): return e.id == cubes[0].id and e.reason == "capacity"),
+			"slept %s, fell %.2f m, %s" % [slept, fell, replayed.difference])
+	await _state("release")
+
+
 func _lifetimes() -> void:
 	var start := await _state("step", {"right": {"buttons": ["ax_button"], "position": [0.2, 1.1, -0.3]}})
 	var victim: String = start.objects[0].id
@@ -607,4 +652,5 @@ func _run() -> void:
 	await _live_throw()
 	await _open_menu()
 	await _pull_episode()
+	await _support_episode()
 	_finish()
