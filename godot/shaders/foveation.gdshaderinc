@@ -248,51 +248,68 @@ void main() {
 	if (t >= nt.x * nt.y) return;
 	uvec2 xy = uvec2(t % nt.x, t / nt.x);
 	vec2 o = vec2(8u * xy);
-	// a cone round the tile's middle's ray with its corners' in it, a quarter wider against the warp's
-	// curving of its edges between them
+	// how far off the eye's radial direction the tile's rays are, and at what azimuths round it: its corners',
+	// and by the bend of a side past the foot of the perpendicular on it more
 	bool any_used = false;
-	vec3 dc = fov_tile_ray(o + 4.0, v, any_used);
-	float c = min(min(dot(dc, fov_tile_ray(o, v, any_used)), dot(dc, fov_tile_ray(o + vec2(8.0, 0.0), v, any_used))),
-			min(dot(dc, fov_tile_ray(o + vec2(0.0, 8.0), v, any_used)), dot(dc, fov_tile_ray(o + 8.0, v, any_used))));
+	float ca = 1.0, lo = GEO_PI, hi = 0.0, rad = 0.0;
+	vec3 en = EYE(0, v).yzw, mid = vec3(0.0), aside = vec3(0.0), T = vec3(0.0);
+	for (int k = 4; k >= 0; k--) {
+		vec3 d = fov_tile_ray(o + (k == 4 ? vec2(4.0) : 8.0 * vec2(k & 1, k >> 1)), v, any_used);
+		vec3 across = d.x * EYE(1, v).yzw + d.y * EYE(2, v).yzw + d.z * EYE(3, v).yzw;
+		float out_ = (d.x * EYE(1, v).x + d.y * EYE(2, v).x + d.z * EYE(3, v).x) * (EYE(0, v).x < 0.0 ? -1.0 : 1.0), sa = length(across);
+		float chi = geo_atan2(sa, out_);
+		lo = min(lo, chi);
+		hi = max(hi, chi);
+		if (k == 4) {
+			mid = d;
+			T = across;
+			ca = out_;
+			aside = sa > 1e-6 ? across / sa : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+		} else rad = max(rad, length(cross(mid, d)));
+	}
 	if (!any_used) return;
-	float rad = 1.25 * geo_acos(clamp(c, -1.0, 1.0)) + 1e-4;
-	// round the eye's radial direction the cone spans dphi each way from its middle's azimuth
-	vec3 en = EYE(0, v).yzw;
-	vec3 T = dc.x * EYE(1, v).yzw + dc.y * EYE(2, v).yzw + dc.z * EYE(3, v).yzw;
-	float T0 = dc.x * EYE(1, v).x + dc.y * EYE(2, v).x + dc.z * EYE(3, v).x;
-	float sa = length(T), sr = sin(rad);
-	float dphi = sr < sa ? asin(sr / sa) : GEO_PI;
-	// the tile's rays run between two, each as far off the radial direction as they come
-	float ca = EYE(0, v).x < 0.0 ? -T0 : T0, chi = geo_atan2(sa, ca);
-	vec3 aside = sa > 1e-6 ? T / sa : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-	ZonePath z0 = fov_way(v, max(chi - rad, 0.0), aside), z1 = fov_way(v, min(chi + rad, GEO_PI), aside);
-	bool split = abs(chi - 0.5 * GEO_PI) <= rad;        // the largest impact between them
+	rad = 1.02 * geo_asin(min(rad, 1.0)) + 1e-5;
+	float sr = sin(rad), sa = length(T), dphi = sr < sa ? asin(sr / sa) : GEO_PI;
+	lo = dphi == GEO_PI ? 0.0 : max(lo - 0.5 * rad * rad / max(lo, rad) - 0.01 * rad, 0.0);
+	hi = min(hi + 0.5 * rad * rad / max(GEO_PI - hi, rad) + 0.01 * rad, GEO_PI);
+	if (sr >= sa && ca < 0.0) {
+		lo = GEO_PI - 2.0 * rad;
+		hi = GEO_PI;
+	}
+	float limit = zone_limit(EYE(0, v).x, EYE(4, v).xyz);
 	uint near[5] = uint[5](0u, 0u, 0u, 0u, 0u);
 	// next to the rays that wind for ever, or by a body as wide as the bends, it takes the whole program
-	bool hard = split || abs(chi - zone_limit(EYE(0, v).x, EYE(4, v).xyz)) < 1.5 * rad;
-	for (int rank = 0; rank < zb.n.x + zb.n.y; rank++) {
-		vec4 C = zt.bodies[6 * rank];
-		float along = dot(C.xyz, en);
-		vec3 off = C.xyz - along * en;
-		float side = length(off), reach = zone_reach((zt.cubes >> rank & 1u) != 0u, zt.bodies[6 * rank + 5].x);
-		// within reach of the plane: the angle between the plane and the centre's own
-		float az = geo_acos(clamp(dot(off, aside) / max(side, GEO_TINY20), -1.0, 1.0));
-		if (side > reach && min(az, GEO_PI - az) > asin(reach / side) + dphi) continue;
-		// the centre's turn in the tile's planes
-		float c0 = cos(max(az - dphi, 0.0)), c1 = cos(min(az + dphi, GEO_PI));
-		vec2 psi = vec2(geo_atan2(side * c1, along), geo_atan2(side * c0, along));
-		if (along < 0.0 && psi.x < 0.0 && psi.y >= 0.0) psi = vec2(psi.y, psi.x + ZONE_PI2);
-		uint may = split ? ZONE_ANY : zone_may(z0, z1, length(C.xyz), C.w, reach, psi);
-		// before the zone the rays are straight
-		if (z0.first == 0 || z0.first == 4) {
-			vec3 o = C.xyz - EYE(4, v).x * en;
-			vec3 d = ca * en + T;
-			float far = length(o);
-			if (abs(z0.side * zone_h() - C.w) <= reach && (far <= reach || geo_acos(clamp(dot(o, d) / (far * length(d)), -1.0, 1.0)) <= asin(reach / far) + rad)) may |= 1u << z0.first;
+	bool hard = limit > lo - 0.3 * rad && limit < hi + 0.3 * rad;
+	// how far a ray turns only grows or only falls between those with the largest impact and those that wind for ever
+	float cut0 = min(limit, 0.5 * GEO_PI), cut1 = max(limit, 0.5 * GEO_PI);
+	for (int part = 0; part < 3; part++) {
+		float from = max(lo, part == 0 ? 0.0 : (part == 1 ? cut0 : cut1) + 1e-6), to = min(hi, part == 0 ? cut0 - 1e-6 : (part == 1 ? cut1 - 1e-6 : GEO_PI));
+		if (from > to) continue;
+		ZonePath z0 = fov_way(v, from, aside), z1 = fov_way(v, to, aside);
+		for (int rank = 0; rank < zb.n.x + zb.n.y; rank++) {
+			vec4 C = zt.bodies[6 * rank];
+			float along = dot(C.xyz, en);
+			vec3 off = C.xyz - along * en;
+			float side = length(off), reach = zone_reach((zt.cubes >> rank & 1u) != 0u, zt.bodies[6 * rank + 5].x);
+			// within reach of the plane: the angle between the plane and the centre's own
+			float az = geo_acos(clamp(dot(off, aside) / max(side, GEO_TINY20), -1.0, 1.0));
+			if (side > reach && min(az, GEO_PI - az) > asin(reach / side) + dphi) continue;
+			// the centre's turn in the tile's planes
+			float c0 = cos(max(az - dphi, 0.0)), c1 = cos(min(az + dphi, GEO_PI));
+			vec2 psi = vec2(geo_atan2(side * c1, along), geo_atan2(side * c0, along));
+			if (along < 0.0 && psi.x < 0.0 && psi.y >= 0.0) psi = vec2(psi.y, psi.x + ZONE_PI2);
+			uint may = zone_may(z0, z1, length(C.xyz), C.w, reach, psi);
+			// before the zone the rays are straight
+			if (z0.first == 0 || z0.first == 4) {
+				vec3 o = C.xyz - EYE(4, v).x * en;
+				vec3 d = ca * en + T;
+				float far = length(o);
+				if (abs(z0.side * zone_h() - C.w) <= reach && (far <= reach || geo_acos(clamp(dot(o, d) / (far * length(d)), -1.0, 1.0)) <= asin(reach / far) + rad)) may |= 1u << z0.first;
+			}
+			if (may == 0u) continue;
+			for (int k = 0; k < 5; k++) near[k] |= (may >> k & 1u) << rank;
+			hard = hard || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)));
 		}
-		if (may == 0u) continue;
-		for (int k = 0; k < 5; k++) near[k] |= (may >> k & 1u) << rank;
-		hard = hard || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)));
 	}
 	if ((near[0] | near[1] | near[2] | near[3] | near[4]) == 0u) return;
 	uint place = atomicAdd(zt.listed, 1u), half_ = uint(zt.tiles.length());

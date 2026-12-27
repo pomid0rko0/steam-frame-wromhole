@@ -154,19 +154,33 @@ struct ZoneBody {
 	vec4 offset;
 	float size;
 	bool cube;
+	vec4 C;            // and in the space: the centre, the cube's axes and the normal there, and the ray's plane
+	mat4 E;
+	vec3 en;
+	vec3 t;
 };
 
-// E3, N: the cube's axis -E1 x E2 x N and the space's normal at C
+// E3, N: the cube's axis -E1 x E2 x N and the space's normal at C. The slabs are left to zone_slabs: most bodies
+// a ray is asked about are known to be out of its way before.
 ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float size, vec3 en, vec3 t) {
 	ZoneBody q;
 	q.cube = cube;
 	q.size = size;
 	q.c = vec3(dot(C.xyz, en), dot(C.xyz, t), C.w);
 	q.off = dot(C.xyz, cross(en, t));
-	q.slab = mat3x4(vec4(dot(E1.xyz, en), dot(E2.xyz, en), dot(E3.xyz, en), dot(N.xyz, en)),
-			vec4(dot(E1.xyz, t), dot(E2.xyz, t), dot(E3.xyz, t), dot(N.xyz, t)), vec4(E1.w, E2.w, E3.w, N.w));
-	q.offset = vec4(dot(E1, C), dot(E2, C), dot(E3, C), dot(N, C));
+	q.slab = mat3x4(0.0);
+	q.offset = vec4(0.0);
+	q.C = C;
+	q.E = mat4(E1, E2, E3, N);
+	q.en = en;
+	q.t = t;
 	return q;
+}
+
+void zone_slabs(inout ZoneBody q) {
+	if (!q.cube) return;
+	q.slab = mat3x4(vec4(q.en, 0.0) * q.E, vec4(q.t, 0.0) * q.E, vec4(0.0, 0.0, 0.0, 1.0) * q.E);
+	q.offset = q.C * q.E;
 }
 
 // How far on from the point p the body may be reached at the soonest, by the way's own measure (dp
@@ -684,7 +698,14 @@ vec2 zone_leg_between(GeoLeg g, float X0, float X1) {
 	return 2.0 * h * vec2(g.b * dot(c, 1.0 / r), dot(c, r));
 }
 
-bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach, float psi_c, inout ZoneHit h) {
+// (turn, length) from the eye to X on fillet k
+vec2 zone_leg_way(ZonePath z, int k, float X) {
+	vec2 way, se;
+	geo_leg_at(z.g, abs(X), way, se);
+	return (k == 1 ? z.at2 : z.at3) + (X < 0.0 ? -way : way);
+}
+
+bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float reach, float psi_c, inout ZoneHit h) {
 	if (z.g.span <= 0.0) return false;
 	bool eye = k == z.first;
 	float sd = k == 1 ? z.side : z.away;
@@ -694,9 +715,8 @@ bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach
 	float X0 = k == 1 ? -z.eye.y : (eye ? z.eye.y : 0.0), X1 = k == 1 ? 0.0 : z.g.xL;
 	// it passes the body's place on the profile, or turns back before that
 	float X = clamp((k == 1 ? -1.0 : 1.0) * zone_leg_theta(z.g, clamp(geo_atan2(dw, dx), g_prof2.w, 0.5 * GEO_PI)), X0, X1);
-	vec2 way, se;
-	geo_leg_at(z.g, abs(X), way, se);
-	way = k == 1 ? z.at2 - way : z.at3 + way;
+	float known = X;
+	vec2 way = zone_leg_way(z, k, X);
 	float psi = psi_c + ZONE_PI2 * round((way.x - psi_c) / ZONE_PI2);
 	// a ray that turns back goes on past its turn
 	float lo = k == 3 && !eye && !z.passes ? -z.g.xL : X0, hi = k == 1 && !z.passes ? z.g.xL : X1;
@@ -709,6 +729,11 @@ bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach
 		a = zone_leg_near(z.g, sd, X, way.x);
 		float far = psi - way.x;
 		s = abs(far) < 0.5 ? dot(q.c - a.p, a.dp) : far * a.turn * dot(a.p.xy, a.p.xy);
+		if (i == 0) {
+			// far off it, by more than the bend on the way there may bring it nearer, or behind what is met already
+			vec3 m = q.c - a.p - s * a.dp;
+			if ((abs(s) < 1.0 && sqrt(dot(m, m) + q.off * q.off) > reach + wider + s * s / g_prof.y) || way.y + s - reach >= h.len) return false;
+		}
 		float to = clamp(X + s / a.speed, lo, hi);
 		if (i == 3 || abs(to - X) * a.speed < 0.01 * reach) break;
 		way += zone_leg_between(z.g, X, to);
@@ -721,6 +746,7 @@ bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach
 	if (dot(m, m) + q.off * q.off > 1.05 * out_ * out_ || abs(psi - way.x) > 1.5) return false;
 	vec2 band = vec2(0.0);
 	float to;
+	zone_slabs(q);
 	if (q.cube) {
 		// the way into a box as much wider as the rays spread, and the bend may be off
 		vec4 v = q.slab * a.p - q.offset, vd = q.slab * a.dp;
@@ -740,8 +766,13 @@ bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach
 #ifdef COUNT_STEPS
 		count_step();
 #endif
-		to = clamp(X + to / a.speed, lo, hi);
-		way += zone_leg_between(z.g, X, to);
+		// (along a side of a cube it may go to and fro between two)
+		to = clamp(X + (i < 3 ? to : 0.5 * to) / a.speed, lo, hi);
+		// (the nodes are few for a long way from where the table was read)
+		if (abs(to - known) > 0.4) {
+			known = to;
+			way = zone_leg_way(z, k, to);
+		} else way += zone_leg_between(z.g, X, to);
 		X = to;
 		a = zone_leg_near(z.g, sd, X, way.x);
 		if (q.cube) band = zone_band(q, a.p, a.dp, a.e);
@@ -750,24 +781,29 @@ bool zone_fillet(ZonePath z, ZoneBody q, ZoneFoot f, int k, float A, float reach
 		if (band.x > band.y) return false;
 		to = zone_in(q, a.p, a.dp, a.e, side);
 	}
+	if (abs(to) > 0.1 * reach) return false;
 	rays = f.a == 0.0 ? (middle ? ~0u : 0u) : zone_bits(band / half_);
 	X += to / a.speed;
-	if (rays == 0u || X < X0 - (eye ? 0.0 : 1e-3) || X > X1 + 1e-3) return false;
+	if (rays == 0u || X < X0 - (eye ? 0.0 : 1e-4 / a.speed) || X > X1 + 1e-4 / a.speed) return false;
 	if (way.y + to >= h.len) return false;
 	bool turned = X > 0.0 && z.first < 2 && !z.passes;
-	h = ZoneHit(way.y + to, k, clamp(abs(X), 0.0, z.g.xL), side, turned ? bitfieldReverse(rays) : rays, half_);
+	h = ZoneHit(way.y + to, k, clamp(k == 1 ? -X : X, 0.0, z.g.xL), side, turned ? bitfieldReverse(rays) : rays, half_);
 	return true;
 }
 
 // On the cylinder: the first of the copies a ray meets is known by its edges, taken straight at its centre, and
 // its way in by one more look there.
-bool zone_along(ZonePath z, ZoneBody q, ZoneFoot f, float A, float psi_c, float dmax, bool eye, inout ZoneHit h) {
+bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, float dmax, bool eye, inout ZoneHit h) {
 	float n0 = ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
 	if (n0 > n1) return false;
 	ZoneRow r = zone_row(z, q.c, psi_c);
 	r.around = max(g_prof.x * dmax, zone_reach(q.cube, q.size));
 	r.half_ = vec2(g_prof.x * r.across.x * f.psi2 + f.cyl * r.s0, f.cyl * r.ds);
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
+	// none comes near, or the first that does is behind what is met already
+	vec2 near = zone_near(r, r.around * vec2(-1.0, 1.0), r.half_, n0, n1);
+	if (near.x > near.y || z.at2.y + r.s0 + near.x * r.ds - r.around >= h.len) return false;
+	zone_slabs(q);
 	vec3 p, dp, e;
 	zone_unrolled(r, q.c.z, vec2(0.0), p, dp, e);
 	vec2 band;
@@ -781,7 +817,7 @@ bool zone_along(ZonePath z, ZoneBody q, ZoneFoot f, float A, float psi_c, float 
 	if (band.x >= band.y) return false;
 	// straight edges are off by some of a cube's corners' way round
 	float loose = q.cube ? 0.1 * q.size * dmax * dmax : 0.0;
-	vec2 near = zone_near(r, band, f.a == 0.0 ? vec2(loose, 0.0) : r.half_ + vec2(loose, 0.0), n0, n1);
+	near = zone_near(r, band, f.a == 0.0 ? vec2(loose, 0.0) : r.half_ + vec2(loose, 0.0), n0, n1);
 	vec2 mid = zone_near(r, band, vec2(loose, 0.0), n0, n1);
 	uint rays = 0u;
 	float len = 0.0, side = 0.0, s = 0.0, half_ = 1.0;
@@ -808,7 +844,7 @@ bool zone_along(ZonePath z, ZoneBody q, ZoneFoot f, float A, float psi_c, float 
 		}
 		if (f.a == 0.0 && side != 0.0) continue;
 		s = r.s0 + n * r.ds + dot(at, r.along) + zone_in(q, p1, dp1, e1, side - (dot(at, r.across) + a));
-		if (s < (eye ? 0.0 : -1e-3) || s > z.m2 * z.cyl.y + 1e-3) continue;
+		if (s < (eye ? 0.0 : -1e-4) || s > z.m2 * z.cyl.y + 1e-4) continue;
 		rays = f.a == 0.0 ? ~0u : zone_bits(b / half_);
 		if (rays == 0u) continue;
 		met = true;
@@ -869,6 +905,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 		// the greater a ray's impact the further round it is, but where it turned back before the throat; and
 		// zone_across's way is the other one on the straight way in
 		bool turned = k == 0 || (k >= 3 && z.first < 2 && !z.passes);
+		zone_slabs(q);
 #ifndef ZONE_FAST
 		if (k == 1 || k == 3) {
 			// the stretch of the leg where the texel's rays come near the bounding ball, in the direction of the way
@@ -1029,6 +1066,15 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 	if (z0.first != z1.first || z0.passes != z1.passes) return ZONE_ANY;
 	uint may = 0u;
 	for (int k = max(z0.first, 1); k <= 4; k++) {
+		if (k == 2) {
+			// straight lines past copies that stand evenly: how far round each ray is where it passes the centre's l
+			float h2 = reach * reach - (g_prof.x - c) * (g_prof.x - c), y = (w - z0.l2) * z0.dl2;
+			if (!z0.passes || z0.m2 <= 0.0 || h2 <= 0.0 || y < -reach || y > z0.m2 + reach) continue;
+			vec2 at = vec2(z0.at2.x + y * z0.cyl.x, z1.at2.x + y * z1.cyl.x);
+			float wide = 1.02 * reach * max(z0.cyl.y, z1.cyl.y) / g_prof.x + 1e-3;
+			if (psi.x + ZONE_PI2 * ceil((min(at.x, at.y) - wide - psi.y) / ZONE_PI2) <= max(at.x, at.y) + wide) may |= 4u;
+			continue;
+		}
 		vec2 st = zone_stretch(z0, k, c, w, reach);
 		if (st.x > st.y) continue;
 		vec2 a0 = zone_turn_at(z0, k, st.x), a1 = zone_turn_at(z1, k, st.x);
