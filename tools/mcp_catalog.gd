@@ -1,6 +1,6 @@
 extends SceneTree
 ## Freeze exactly the public schema for clients without Godot. After importing godot/:
-## tools/box.sh godot --headless --xr-mode off --path godot -s "$PWD/tools/mcp_catalog.gd" -- "$PWD/tools/mcp_catalog.json"
+## nix develop -c godot --headless --xr-mode off --path godot -s "$PWD/tools/mcp_catalog.gd" -- "$PWD/tools/mcp_catalog.json"
 
 const Tools := preload("res://scene/tools.gd")
 const Peer := preload("res://scene/peer.gd")

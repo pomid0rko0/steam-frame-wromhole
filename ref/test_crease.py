@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-import in_box  # noqa: F401
+import in_flake  # noqa: F401
 import numpy as np
 import crease
 from geo import Space, shoot

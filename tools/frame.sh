@@ -30,6 +30,7 @@
 # what they were (keep_awake).
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
+# So it and frame_build.py need no more than SteamOS has, and gh for a build from CI.
 set -euo pipefail
 usage() { sed -n '/^#   tools/,/^#$/s/^# //p' "$0"; }   # above, up to the empty line
 case ${1:-} in
