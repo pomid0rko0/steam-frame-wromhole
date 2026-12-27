@@ -189,8 +189,8 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(True))
-            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0},
-                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
+            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_SHRUNK': 2.0},
+                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_SHRUNK': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertIn('FAIL', verdicts, text)

@@ -474,7 +474,7 @@ class Judge:
         b, over = e.back, np.where(e.beam, e.beam_way, np.inf)
         # what is drawn over a body, and what of the rest has its colours, say nothing of it
         other = grown(e.any_line, 2) | grown(e.beam_place, STRAY) | grown(rays.shown(e.seen) > 0, 2)
-        self.solid = rays.Bodies(b, ignore=other, reach=e.reach, most_bare=MAX_BARE)
+        self.solid = rays.Bodies(b, ignore=other, reach=e.reach, most_bare=MAX_BARE, seams=True)
         self.show = self.solid.shows(img)
         self.fine = self.solid.fine(self.show)
         mixed = b.covered()

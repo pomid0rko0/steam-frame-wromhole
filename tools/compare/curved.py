@@ -28,17 +28,17 @@ Checks per eye:
         the pixels a body covers all across (sure);
       - each stands where it must: moved by up to REACH px it fits its outline no better (by MAX_GAIN of
         the outline's pixels and FEW more), its patch's centre is within MAX_OFFSET px, and it covers no
-        more and no less (by MAX_GROWN of its outline and FEW). A pixel each way is less than a mesh may
-        be off here and there, so an image is judged by its whole outline: the part of it where it is in
-        front, since the rest goes with what hides it;
+        more (by MAX_GROWN of its outline and FEW) and no less (by MAX_SHRUNK). A pixel each way is less
+        than a mesh may be off here and there, so an image is judged by its whole outline: the part of it
+        where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
         their texels;
   the check itself: a limit loosened too far or a view nobody looks at would show in no right picture, so
     the picture is spoiled each way a wrong eye may look, and each must fail that very check, or the eye
     does. The background (spoiled): black, the other eye's, moved by a pixel, whole or a view of it. The
-    bodies (Bodies.spoiled): each gone, each of its images gone, each patch of them gone, each moved by a pixel each way, a pixel
-    larger and smaller, each drawn over one of the other kind that hides it; all of the texture's gone, and
-    moved by a pixel.
+    bodies (Bodies.spoiled): each gone, each of its images gone, each patch of them gone, each moved by a
+    pixel each way, a pixel larger and smaller, each drawn over one of the other kind that hides it; all of
+    the texture's gone, and moved by a pixel.
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
                                                           an eye named: that eye alone)
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
@@ -65,7 +65,9 @@ MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner tha
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
 MAX_GAIN = 0.08         # of an outline's pixels, how much better it may fit moved, and
-MAX_GROWN = 0.3         # how many more or fewer of its kind there may be
+MAX_GROWN = 0.3         # how many more of its kind there may be, and
+MAX_SHRUNK = 0.5        # how many fewer: a mesh's edges are chords, inside the outline, and at the two ends of a near
+                        # ball's in the curved zone the last column is one long one (docs/geometry.md): 0.45 at most
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
 MAX_OFFSET = 0.5        # px between the centres of a patch of one kind, as it must be and as it shows,
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
@@ -923,9 +925,11 @@ class Bodies:
     in the curved zone: there a pixel shows what its own ray meets. Everything else is what the
     picture's quad draws, by the pixel or, with foveation, by the texel (docs/geometry.md).
     ignore: pixels to leave out; reach [H, W]: how far each pixel's ray goes before something else
-    hides a body: those are left out too. most_bare: instead of MAX_BARE."""
+    hides a body: those are left out too. most_bare: instead of MAX_BARE.
+    seams: how deep inside a body a pixel is counts from its own image's edge, not from where the kind
+    ends: thin images side by side, each a pixel off, open gaps between."""
 
-    def __init__(self, back, ignore=None, reach=None, most_bare=None):
+    def __init__(self, back, ignore=None, reach=None, most_bare=None, seams=False):
         self.back, e = back, D['eyes'][back.side]
         self.most_bare = MAX_BARE if most_bare is None else most_bare
         pixels = texels_of(back.side)
@@ -951,7 +955,6 @@ class Bodies:
         if reach is not None:
             self.known &= ~ndimage.binary_dilation((self.want > 0) & (self.way > reach), np.ones((3, 3)))
         self.dist = {k: ndimage.distance_transform_edt(self.want != k) for k in (1, 2)}
-        self.deep = sum(np.where(ndimage.distance_transform_edt(self.want == k) > MAX_DEEP, k, 0) for k in (1, 2))
         if FOVEA:
             self.tint = self.known & ~self.mesh & (np.abs(self.dark - back.seen).max(-1) > MIN_TINT)
         # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
@@ -974,6 +977,11 @@ class Bodies:
         named, number = np.unique(self.body * 10 ** 6 + self.image, return_inverse=True)
         self.names = [(int(q) // 10 ** 6, int(q) % 10 ** 6) for q in named]
         number = number.reshape(H, W)
+        inside = [self.want == k for k in (1, 2)]
+        if seams:
+            edge = ndimage.maximum_filter(number, 3) != ndimage.minimum_filter(number, 3)
+            inside = [here & ~edge for here in inside]
+        self.deep = sum(np.where(ndimage.distance_transform_edt(here) > MAX_DEEP - seams, k, 0) for k, here in zip((1, 2), inside))
         self.number = np.where(self.known & (self.want > 0), number, -1)
         self.outlines(number)
         # what each image, and each body, has to itself: the pixels with no other of the kind next to them,
@@ -1112,7 +1120,8 @@ class Bodies:
         share = np.where(self.sizes >= FEW, share / np.maximum(self.sizes, 1), 1.0)
         gain, grown = self.fits(show)
         gain = gain / (FEW + MAX_GAIN * self.long)
-        grown = np.abs(np.r_[np.zeros(len(self.names)), grown]) / (FEW + MAX_GROWN * self.long)
+        grown = np.r_[np.zeros(len(self.names)), grown]
+        grown = np.abs(grown) / (FEW + np.where(grown > 0, MAX_GROWN, MAX_SHRUNK) * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
         faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
                                                     (bare, 'of a body show none near', self.most_bare)) if n > most]
@@ -1257,7 +1266,7 @@ class Bodies:
             bad['a pixel larger'] = np.where(near, code[b], show)
             bad['a pixel smaller'] = np.where(far, around, show)
             for how, kinds in bad.items():
-                if (kinds != show).sum() >= max(MIN_CHANGED, MIN_ROUND * long[b]):
+                if (kinds != show).sum() >= max(MIN_CHANGED, FEW + MIN_ROUND * long[b]):
                     yield f'{self.name(len(self.names) + b)} {how}', kinds
         for k in (1, 2):
             y, x = np.nonzero((self.want == k) & self.known)

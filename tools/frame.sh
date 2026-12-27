@@ -8,7 +8,8 @@
 #   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat) and --copies counts instead of timing it;
+#                                            repeat, --angles=crowd a group) and --copies counts
+#                                            instead of timing it;
 #                                            --tour and --play (=3: laps) skip the comparison and
 #                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
@@ -26,7 +27,7 @@
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
 set -euo pipefail
-usage() { sed -n '6,18s/^# //p' "$0"; }
+usage() { sed -n '6,19s/^# //p' "$0"; }
 case ${1:-} in
 	--help|-h) usage; exit 0 ;;
 	--here|run|put|log|stop|mcp|--mcp-transport) ;;
@@ -261,7 +262,7 @@ case ${1:-} in
 					shift
 					;;
 				--angles=*)
-					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					[[ $1 =~ ^--angles=[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "expected --angles=3,0 or --angles=crowd" >&2; exit 2; }
 					bench+=("$1")
 					shift
 					;;
