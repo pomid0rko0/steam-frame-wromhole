@@ -7,10 +7,14 @@ var lines: Array = []
 
 
 func _log_message(message: String, error: bool) -> void:
-	var line := {"us": 0, "error": error, "text": message.strip_edges().left(2048)}
+	var line := {"us": Journal.time_us(), "error": error, "text": message.strip_edges().left(2048)}
 	mutex.lock()
-	line.us = Time.get_ticks_usec()    # under the lock: recent() searches the lines by time
-	lines.append(line)
+	# In order of time, which recent() searches by. The journal's thread writes a line later than
+	# it was said, and an error from another thread may have come in between.
+	var at := lines.size()
+	while at > 0 and lines[at - 1].us > line.us:
+		at -= 1
+	lines.insert(at, line)
 	if lines.size() > 4096:
 		lines.pop_front()
 	mutex.unlock()

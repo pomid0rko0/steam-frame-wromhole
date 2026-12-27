@@ -14,6 +14,7 @@ var eyes_tracker: XRPositionalTracker  # main.gaze's, while gaze is set
 var ready_ok := false
 var sensor: Variant = true             # what the wear sensor would answer; null: there is none
 var session := OpenXRInterface.SESSION_STATE_FOCUSED
+var at_end := Callable()               # called where OpenXR submits the frame
 var _worn := true                      # its last answer: as in OpenXR, it only arrives in _process
 
 
@@ -105,6 +106,11 @@ func get_session_state() -> int:
 
 func _pre_draw_viewport(_render_target: RID) -> bool:
 	return true
+
+
+func _end_frame() -> void:
+	if at_end.is_valid():
+		at_end.call()
 
 
 func _publish() -> void:
