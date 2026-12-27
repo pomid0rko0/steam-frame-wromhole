@@ -182,6 +182,9 @@ elif [[ -n $forward ]]; then
 	[[ $forward == 127.0.0.1:47653 ]]
 	if [[ -n ${NO_GAME:-} ]]; then echo 'channel 0: open failed: connect failed: Connection refused' >&2; exit 255; fi
 	cat
+elif [[ -n ${NO_DRIVER:-} && ${!#} == driver ]]; then
+	echo "Connection to $name closed by remote host." >&2
+	exit 255
 elif [[ $2 != true ]]; then
 	shift
 	export HOME=$DEVICE
@@ -372,16 +375,29 @@ tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 "$GODOT" --headless --path inspect -s "$ROOT/tools/read_build.gd" -- "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
-# SteamOS brings another driver: each launch and installation says so, and only then
-said() { "$@" 2>&1 | tail -1 | grep -o 'another driver now, [^:]*' || true; }
-[ -z "$(said tools/frame.sh run)" ]
+# SteamOS brings another driver: each launch and installation says so, and only then. It succeeds
+# with any driver, also when the headset goes off before it can be asked.
+says() {   # what the last line must say of the driver ("": nothing), the command
+	local want=$1 code=0 last
+	shift
+	"$@" > said.log 2>&1 || code=$?
+	last=$(tail -1 said.log)
+	if [ $code != 0 ] || { [ -n "$want" ] && [[ $last != *"$want"* ]]; } || { [ -z "$want" ] && [[ $last == *driver* ]]; }; then
+		echo "expected success and \"$want\" of the driver, not exit $code: $*"
+		cat said.log
+		exit 1
+	fi
+}
+says "" tools/frame.sh run
+says "could not ask the headset" env NO_DRIVER=1 tools/frame.sh run
+says "could not ask the headset" env NO_DRIVER=1 tools/frame.sh put "$offline"
 printf '\0Mesa 28.1.0 (git-0123456789)\0' > device/driver.so
-[ "$(said tools/frame.sh run)" = "another driver now, Mesa 28.1.0 (git-0123456789)" ]
-[ "$(said tools/frame.sh put "$offline")" = "another driver now, Mesa 28.1.0 (git-0123456789)" ]
+says "another driver now, Mesa 28.1.0 (git-0123456789):" tools/frame.sh run
+says "another driver now, Mesa 28.1.0 (git-0123456789):" tools/frame.sh put "$offline"
 rm device/driver.so
-[ "$(said tools/frame.sh run)" = "another driver now, unknown" ]
+says "another driver now, unknown:" tools/frame.sh run
 printf '\0%s\0' "$known" > device/driver.so
-[ -z "$(said tools/frame.sh put "$offline")" ]
+says "" tools/frame.sh put "$offline"
 echo "PASS a driver the tools do not know"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"

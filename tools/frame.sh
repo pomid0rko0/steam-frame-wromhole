@@ -233,11 +233,12 @@ put() (
 )
 
 # The compiler's report (tools/adreno_stats.sh) is made with the driver the headset has, and SteamOS
-# updates it without a word: the last line of put and run says when it has.
+# updates it without a word: the last line of put and run says when it has. They have done their work
+# by then, so a headset that no longer answers is no failure of theirs.
 known_driver() {
 	local known now
 	known=$(sed -n 's/^FRAME_DRIVER="\(.*\)"$/\1/p' "$ROOT/tools/setup.sh")
-	now=$(frame driver)
+	now=$(frame driver) || { echo "could not ask the headset which driver it has" >&2; return 0; }
 	[ "$now" = "$known" ] || echo "the headset has another driver now, $now: tools/adreno_stats.sh tells of $known until FRAME_DRIVER and MESA_COMMIT in tools/setup.sh are brought up to it" >&2
 }
 
