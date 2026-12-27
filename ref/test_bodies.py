@@ -55,10 +55,12 @@ void main() {
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
+	h.near = false;
 	bool met = zone_meet(z, q, ZONE_ANY, h);
 	vec4 P = vec4(0.0), arrive = vec4(0.0);
 	float l = 0.0;
-	if (met) zone_at(z, h, a.yzw, t, P, arrive, l);
+	int round_;
+	if (met) zone_at(z, h, a.yzw, t, inp[I + 2], P, arrive, l, round_);
 	outp[O] = vec4(met ? 1.0 : 0.0, 0.0, h.len, float(h.on));
 	outp[O + 1] = P;
 	outp[O + 2] = arrive;
@@ -67,13 +69,68 @@ void main() {
 '''
 
 
+# A bundle of rays (foveation.gdshaderinc's tile): the eye, its middle ray, rad and a body. Its rays, RAYS of them all
+# over it, tell of zone_bundle_may: is a body met on a piece it left out, and does each ray as near one that meets a
+# body as a tile's first rays are to its others pass the body no further off than it says?
+BUNDLES = '''
+const int RAYS = 96;
+ZonePath way(vec4 a, vec3 eye, vec4 D, out vec3 t) {
+	float ca, sa, b, gap, sigma;
+	bool lensed = geo_exit_ray(a.x, eye, a.yzw, D, ca, sa, t, b, gap, sigma);
+	return zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
+}
+void main() {
+	int i = int(gl_GlobalInvocationID.x);
+	int I = in_per * i, O = out_per * i;
+	vec4 a = inp[I], D = inp[I + 1], C = inp[I + 2], e = inp[I + 5], N = geo_normal(C);
+	float al = abs(a.x), rad = e.z;
+	bool cube = e.y > 0.5;
+	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
+	float apart = 0.0;
+	uint may = zone_bundle_may(zone_bundle(a.x, eye, a.yzw, D, rad), C, zone_reach(cube, e.x), apart);
+	float grow = 0.45 * rad * apart;
+	// two directions across D
+	vec3 p = normalize(cross(a.yzw, abs(a.y) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), q3 = cross(a.yzw, p);
+	vec3 d = vec3(D.x, dot(D.yzw, p), dot(D.yzw, q3));
+	vec3 x = normalize(cross(d, abs(d.x) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), y = cross(d, x);
+	float left_out = 0.0, passed = 0.0, met = 0.0, on = -1.0;
+	for (int k = 0; k < RAYS; k++) {
+		float r = rad / 1.25 * sqrt((float(k) + 0.5) / float(RAYS)), f = 2.39996 * float(k);
+		for (int n = 0; n < 2; n++) {
+			// the second is 2.5 texels off the first one, the bundle's corners 5.7 off its middle: rad with a quarter more
+			vec2 at = r * vec2(cos(f), sin(f)) + (n == 0 ? vec2(0.0) : 2.5 / 5.657 * rad / 1.25 * vec2(cos(f * 7.0), sin(f * 7.0)));
+			vec3 g = normalize(d + at.x * x + at.y * y), t;
+			ZonePath z = way(a, eye, vec4(g.x, g.y * p + g.z * q3), t);
+			ZoneBody q = zone_body(cube, C, inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
+			q.grow = n == 0 ? 0.0 : grow;
+			ZoneHit h;
+			h.len = 1e9;
+			h.near = false;
+			bool hit = zone_meet(z, q, ZONE_ANY, h);
+			if (n == 0) {
+				if (!hit) break;
+				met++;
+				if ((may >> h.on & 1u) == 0u) {
+					left_out++;
+					on = float(h.on);
+				}
+			} else if (may != 0u && apart < ZONE_FAR && !h.near) passed++;
+		}
+	}
+	outp[O] = vec4(met, left_out, passed, on);
+	outp[O + 1] = vec4(float(may), apart, grow, 0.0);
+	outp[O + 2] = outp[O + 3] = vec4(0.0);
+}
+'''
+
+
 class Rays(tg.Gpu):
-    def __init__(self, ctx, uploads):
+    def __init__(self, ctx, uploads, kernel=KERNEL):
         self.ctx = ctx
         files = ('layout', 'geo', 'zone_rays')
         geometry = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in files)
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
-        src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), KERNEL))
+        src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), kernel))
         p = self.prog = ctx.compute_shader(src)
         self.tex = tg.sweep_table(ctx, uploads)
         p['g_tab'] = 0
@@ -324,6 +381,57 @@ def shape_checks(i, shape, cases, seed, uploads):
     return len(wrong)
 
 
+def bundle_checks(i, shape, cases, seed, uploads):
+    S = space(shape)
+    rng = np.random.default_rng([i, seed, 1])
+    t0 = time.time()
+    units = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)
+    f32 = lambda v: np.asarray(v, 'f4').astype(float)
+    n = cases
+    places = eye_places(S)
+    el = f32([tg.eye_at(places, rng) for _ in range(n)])
+    en = f32(units(rng.normal(size=(n, 3))))
+    d = units(rng.normal(size=(n, 3)))
+    # half of them look within some degrees of the radial direction, where the throat is
+    d[::2] = units(np.c_[rng.choice([-1.0, 1.0], n), 0.5 * rng.normal(size=(n, 2))])[::2]
+    p = units(np.cross(en, rng.normal(size=(n, 3))))
+    D = np.c_[d[:, :1], d[:, 1:2] * p + d[:, 2:] * np.cross(en, p)]
+    rad = np.exp(rng.uniform(np.log(2e-3), np.log(0.15), n))
+    size = np.exp(rng.uniform(np.log(0.01), np.log(0.6), n))
+    # the body anywhere in the zone, or near the eye
+    lb = rng.uniform(-1, 1, n) * (S.L + 0.3)
+    nb = units(rng.normal(size=(n, 3)))
+    by = rng.uniform(size=n) < 0.6
+    off = np.exp(rng.uniform(np.log(0.05), np.log(4.0), n))
+    lb[by] = (el + off * rng.uniform(-1, 1, n))[by]
+    nb[by] = units(en + (off / S.r(np.abs(el)))[:, None] * rng.normal(size=(n, 3)))[by]
+    # and most of the bundles look about where a body near the eye is
+    to = nb - np.sum(nb * en, 1, keepdims=True) * en
+    at = units(np.c_[lb - el, S.r(np.abs(el))[:, None] * to] + 1e-9)
+    at = np.c_[at[:, :1], at[:, 1:]] + (0.7 * size / np.maximum(off, size))[:, None] * np.c_[rng.normal(size=n), rng.normal(size=(n, 1)) * p + rng.normal(size=(n, 1)) * np.cross(en, p)]
+    look = by & (rng.uniform(size=n) < 0.8)
+    D[look] = units(at)[look]
+    rows = []
+    for k in range(n):
+        l, m = float(lb[k]), nb[k]
+        C = f32(np.r_[float(S.r(abs(l))) * m, float(S.w(l))])
+        dr, dw = float(S.dr(l)), float(S.dw(l))
+        a1 = tg.unit(np.cross(m, rng.normal(size=3)))
+        T = np.array([np.r_[dr * m, dw], np.r_[a1, 0.0], np.r_[np.cross(m, a1), 0.0]])
+        Q = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        rows.append(np.r_[el[k], en[k], D[k], C, Q[0] @ T, Q[1] @ T, size[k], float(k % 2), rad[k], 0.0])
+    out = Rays(moderngl.create_standalone_context(backend='egl', require=430), uploads, BUNDLES).ask(rows).astype(float)
+    met, left, passed, on = out[:, 0].T
+    wrong = np.nonzero((left > 0) | (passed > 0))[0]
+    empty = met == 0
+    name = f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m'
+    print(('FAIL ' if len(wrong) else 'PASS ') + f'{name}: bundles of rays  {n}, {(~empty).sum()} with a body met; of the others {np.mean(out[empty, 1, 0] == 0):.0%} told so; '
+          f'how far apart known of {np.mean(out[~empty, 1, 1] < 6e4):.0%}; {len(wrong)} wrong; {time.time() - t0:.0f} s'
+          + ''.join(f'\n    {k} {"cube" if k % 2 else "ball"} size {size[k]:.3f} at l {lb[k]:.4f} eye l {el[k]:.4f} outward {D[k, 0]:.4f} rad {rad[k]:.4f}: met by {met[k]:.0f}, on a piece left out {left[k]:.0f} (piece {on[k]:.0f} of {int(out[k, 1, 0]):05b}), '
+                    f'passed further off {passed[k]:.0f} (apart {out[k, 1, 1]:.3g}, grown {out[k, 1, 2]:.3g} m)' for k in wrong[:12]), flush=True)
+    return len(wrong)
+
+
 def main(args):
     seed, cases = 0, 600
     while args[:1] in (['--seed'], ['--cases']):
@@ -336,7 +444,9 @@ def main(args):
     shapes = [tuple(float(x) for x in a.split(',')) for a in args] or SHAPES + [any_shape(rng, k % 2) for k in range(ANY)]
     uploads = app.uploads([(rho0, R + 0.5 * cyl, R) for rho0, R, cyl in shapes])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
-        fails = sum(pool.map(shape_checks, range(len(shapes)), shapes, [cases] * len(shapes), [seed] * len(shapes), uploads))
+        n = len(shapes)
+        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads))
+        fails += sum(pool.map(bundle_checks, range(n), shapes, [20 * cases] * n, [seed] * n, uploads))
     print(f'FAILURES: {fails}')
     return fails
 

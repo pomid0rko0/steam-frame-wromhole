@@ -31,6 +31,7 @@ var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var mark := false                   # tests: blue where the ray goes through the curved zone, else black
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
+var alone := false                  # tests: a ray for every texel, no tile left out or taken from its first rays
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mat: ShaderMaterial      # the floor's quad's (floor_sample.gdshader): it samples the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -206,8 +207,7 @@ func _make(n: Vector2i) -> void:
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 48 + 2 * 8 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * mini(tiles, FILLS))
-	# a quarter of the texels: those past it keep their middle's ray
-	_edges = _rd.storage_buffer_create(16 + 16 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_edges = _rd.storage_buffer_create(16 + 8 * 64 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -432,7 +432,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(off)
 	p.append_array(w0)
 	p.append_array(w1)
-	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else 0.0])
+	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else (-1.0 if alone else 0.0)])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
