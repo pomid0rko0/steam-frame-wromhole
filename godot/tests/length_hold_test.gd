@@ -30,7 +30,7 @@ const MOST := 5
 # Of the Frame, ms, from ten passes of this scene in the game there (200b3a8, 144 Hz, issue #222):
 const DRAWING := 2.5            # the main thread's drawing at most: the scripts have the rest of a frame
 const DISTURBED := 0.9          # the longest frame of all took so much more than that of FEW passes' least
-const LOOP := 0.36              # what _loop counts for, so that half the frames here take 1.3 as they did there
+const LOOP := 0.36              # what _loop counts for: with it half the frames take 1.3 in MOST passes, as there
 const BUSY := 1000.0 / RATE - DRAWING - DISTURBED     # ms: scripts that long make a late frame
 const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
