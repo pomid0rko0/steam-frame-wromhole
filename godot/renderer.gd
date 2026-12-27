@@ -10,14 +10,11 @@ extends Node3D
 const FLOOR_SHADER := preload("res://shaders/floor_sample.gdshader")
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
-const FIRST_BALL_SHADER := preload("res://shaders/first_ball.gdshader")
-const FIRST_CUBE_SHADER := preload("res://shaders/first_cube.gdshader")
 # One pool per frame. A hand, a toy and a benchmark body cost the same slot.
 # Reserve the entire pool in the lens too: all of them may be flat at once.
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
-const FIRST_MARGIN := 0.15      # rad short of half a turn (_first_images): the eyes off the head, and room for the search
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
 const LINE_IMAGES := 6          # images drawn of the field lines and the beams
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
@@ -68,8 +65,6 @@ var arrow_mat := ShaderMaterial.new()
 var beam_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # each hand's
 var balls: MultiMeshInstance3D          # out in a flat universe: seen straight and through the lens
 var cubes: MultiMeshInstance3D
-var first: Array[MultiMeshInstance3D] = []   # the first images of the balls and the cubes in the curved zone (_first_images)
-var first_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]
 var statics: Array[MeshInstance3D] = []
 # the field lines: their chunks (line_mesh) as a MultiMesh drawn indirect (the RenderingServer's: a
 # MultiMesh node has no indirect drawing), an instance a chunk's image FieldLines' LINE_LISTS found
@@ -86,8 +81,6 @@ var field_lines := FieldLines.new()   # the gravity view's lines in the views (t
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
 var zone_count := Vector2i.ZERO  # of them in the curved zone (or reaching into it): balls, cubes
-var _zone_rows := PackedVector4Array()   # their rows (foveation.gdshaderinc's ZoneBodies)
-var _head_n := Vector3.RIGHT
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
 var lens_static := PackedVector4Array()   # the scene's static objects in the lens list, A's then B's
@@ -109,8 +102,6 @@ func _setup_materials() -> void:
 	field_lines.tab = foveation.tab_tex
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
-	first_mats[0].shader = FIRST_BALL_SHADER
-	first_mats[1].shader = FIRST_CUBE_SHADER
 	arrow_mat.shader = ARROW_SHADER
 	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
@@ -136,8 +127,7 @@ func _ready() -> void:
 	add_child(floor_quad)
 	balls = _multimesh(_ball_mesh(), ball_mat, BODY_SLOTS)
 	cubes = _multimesh(_cube_mesh(), cube_mat, BODY_SLOTS)
-	first = [_multimesh(_ball_mesh(), first_mats[0], BODY_SLOTS), _multimesh(_cube_mesh(), first_mats[1], BODY_SLOTS)]
-	for mm in [balls, cubes] + first:
+	for mm in [balls, cubes]:
 		play.add_child(mm)
 	_upload_lens(PackedVector4Array(), PackedVector4Array())
 	for k in 2:
@@ -187,7 +177,6 @@ var _beam_on: Array[bool] = [false, false]
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials() -> Array[ShaderMaterial]:
 	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
-	out.append_array(first_mats)
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out
@@ -330,8 +319,6 @@ func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 		m.set_shader_parameter("head_n", n)
 		m.set_shader_parameter("head_f", f)
 		m.set_shader_parameter("head_pos", head_pos)
-	_head_n = n
-	_first_images()
 	foveation.set_head(l, n, f, head_pos)
 	field_lines.set_head(l, n, f, head_pos)
 	# the bodies seen straight (body.gdshaderinc, DIRECT: the scene's objects, the toys out in a flat
@@ -433,9 +420,8 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	_zone_rows = zone_rows
+	foveation.set_zone(zone_rows, inz)
 	zone_count = inz
-	_first_images()
 	_upload_lens(lens_a, lens_b)
 	toy_count = n + nc
 	ball_col = col
@@ -445,30 +431,6 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	for i in nc:
 		bodies.append(["cube", cpos[i], ccol[i].w])
 	return ""
-
-
-## Which bodies in the zone are drawn as meshes by their first image: those no part of which light reaches
-## only by turning half a circle or nearly so, from either eye. A crease in the throat (WormholeSpace.th0)
-## bounds the turn, so some of a body's points may have no such image.
-func _first_images() -> void:
-	var meshes := 0
-	var n := Vector2i.ZERO
-	for i in zone_count.x + zone_count.y:
-		var C := _zone_rows[4 * i]
-		var at := Vector3(C.x, C.y, C.z)
-		var own := _zone_rows[4 * i + 3]
-		var kind := 0 if i < zone_count.x else 1
-		var share := own.x * (1.0 if kind == 0 else sqrt(3.0)) / at.length()
-		if space.th0 > 0.0 or share >= 1.0 or at.angle_to(_head_n) + asin(share) > PI - FIRST_MARGIN:
-			continue
-		meshes |= 1 << i
-		if not first.is_empty():
-			_place(first[kind].multimesh, n[kind], pack(C, _zone_rows[4 * i + 1], _zone_rows[4 * i + 2]), Color(own.y, own.z, own.w, own.x))
-		n[kind] += 1
-	for k in first.size():
-		# one while warming up, so that the first body in the zone finds its program compiled
-		first[k].multimesh.visible_instance_count = maxi(n[k], int(_warm > 0))
-	foveation.set_zone(_zone_rows, zone_count, meshes)
 
 
 ## One instance of a ball or cube in a flat world.

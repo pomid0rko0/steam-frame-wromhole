@@ -55,12 +55,12 @@ void main() {
 	float ca, sa, b, gap, sigma;
 	vec3 t;
 	bool lensed = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
-	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma);
+	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
 	vec4 N = geo_normal(inp[I + 2]);
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
-	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0), true, h);
+	bool met = zone_meet(z, q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, h);
 	vec4 P = vec4(0.0), arrive = vec4(0.0), across;
 	float l = 0.0;
 	if (met) zone_at(z, h, a.yzw, t, P, arrive, across, l);
@@ -71,13 +71,13 @@ void main() {
 }
 '''
 
-# a bundle half inp[I + 5].z rad wide, with or without the image that turns by less than half a circle
+# a bundle half inp[I + 5].z rad wide
 BUNDLE = '''
 ZonePath path_at(float el, vec3 eye, float a) {
 	vec2 sc = geo_sincos(a);
 	float b, gap, sigma;
 	geo_impact(eye, sc.y, sc.x, b, gap, sigma);
-	return zone_path(el, eye, abs(el) < g_prof.w || (sc.y < 0.0 && b < g_prof2.x), sc.y, sc.x, b, gap, sigma);
+	return zone_path(el, eye, abs(el) < g_prof.w || (sc.y < 0.0 && b < g_prof2.x), sc.y, sc.x, b, gap, sigma, ZONE_ANY);
 }
 void main() {
 	int i = int(gl_GlobalInvocationID.x);
@@ -89,7 +89,6 @@ void main() {
 	vec3 t;
 	geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
 	float mid = geo_atan2(sa, ca), w = e.z;
-	bool direct = e.w < 0.5;
 	vec4 N = geo_normal(inp[I + 2]);
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	// as foveation.gdshaderinc has them: by the neighbour's middle ray, next to the limit in closed form
@@ -99,11 +98,11 @@ void main() {
 	if (abs(mid - limit) < 2.0 * w) z = zone_winding(a.x, eye, mid, limit, f);
 	ZoneHit h;
 	h.len = 1e9;
-	uint bits = zone_meet(z, q, f, direct, h) ? h.rays : 0u, truth = 0u;
+	uint bits = zone_meet(z, q, f, ZONE_ANY, h) ? h.rays : 0u, truth = 0u;
 	for (int j = 0; j < 32; j++) {
 		ZoneHit g;
 		g.len = 1e9;
-		if (zone_meet(path_at(a.x, eye, mid + w * ((float(j) + 0.5) / 16.0 - 1.0)), q, ZoneFoot(0.0, 0.0, 0.0, 0.0), direct, g))
+		if (zone_meet(path_at(a.x, eye, mid + w * ((float(j) + 0.5) / 16.0 - 1.0)), q, ZoneFoot(0.0, 0.0, 0.0, 0.0), ZONE_ANY, g))
 			truth |= 1u << uint(ca < 0.0 && z.first != 4 ? 31 - j : j);      // from the least impact
 	}
 	outp[O] = vec4(bitCount(bits), bitCount(truth), bitCount(bits ^ truth), abs(mid - limit) < w && z.first != 2 ? 1.0 : 0.0) / 32.0;
@@ -375,7 +374,7 @@ def bundles(name, ctx, uploads, data, rng):
     for row, *_, body in data:
         for _ in range(4):
             w, alpha = 10 ** rng.uniform(-3, -1.8), body[7]
-            row = np.r_[row[:22], w, float(rng.integers(2))]
+            row = np.r_[row[:22], w, 0.0]
             # past the eye's own axis a ray's plane is the other half of it
             if min(alpha, np.pi - alpha) > 2.5 * w:
                 rows.append(row)
