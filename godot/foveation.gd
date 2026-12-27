@@ -14,8 +14,8 @@ const MARGIN := 2                   # texels round the picture's warp: the filte
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const TAB_N := int(preload("res://inputs.json").data.layout.GEO_GN)
 const FILLS := 32768                # tiles taken from their first rays, at most (some 9 MB)
-const FLOOR_ROWS := 12              # and each one's rows, foveation.gdshaderinc's
-const ZONE_ROWS := 5
+const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
+const ZONE_ROWS := 4
 const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture, after the bodies in the zone

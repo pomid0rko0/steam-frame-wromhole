@@ -16,7 +16,8 @@ const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_TRIES = 64;        // blocks of copies tried on the cylinder (1 or 2 on average)
 const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
 const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
-const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer
+const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer, or
+const float ZONE_SEEN = 2e-5;     // so many radians from the eye, a fortieth of the headset's pixel
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
 
 // How far from its centre in R^4 a body reaches: of a cube's 4D box [-s, s]^4 the space's points along the
@@ -142,7 +143,6 @@ struct ZoneBody {
 	mat3x4 slab;
 	vec4 offset;
 	float size;
-	float grow;        // a ray that comes this near it, m, is told so too (ZoneHit's near)
 	bool cube;
 };
 
@@ -151,7 +151,6 @@ ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float s
 	ZoneBody q;
 	q.cube = cube;
 	q.size = size;
-	q.grow = 0.0;
 	q.c = vec3(dot(C.xyz, en), dot(C.xyz, t), C.w);
 	q.off = dot(C.xyz, cross(en, t));
 	q.slab = mat3x4(vec4(dot(E1.xyz, en), dot(E2.xyz, en), dot(E3.xyz, en), dot(N.xyz, en)),
@@ -213,14 +212,21 @@ float zone_leg_theta(GeoLeg g, float th) {
 	return u <= g.ul ? 0.0 : min(geo_leg_x(g, vec2(s, sqrt(max(u - g.sigma, 0.0)))), g.xL);
 }
 
-// where a ray meets a body: the way there from the eye, m (sky: farther than any), the piece, and
-// the place on it: metres (0, 2, 4) or x (1, 3)
+// where a ray meets a body: the way there from the eye, m (sky: farther than any), the piece, and the place on it: metres
+// (0, 2, 4) or x (1, 3). The point is worked out again from that (zone_at): kept through the search it would cost the
+// headset's waves a third of their number
 struct ZoneHit {
 	float len;
 	int on;
 	float s;
-	bool near;         // some body met, or passed no further off than its grow, or not looked for: a nearer one is
 };
+
+// Is the eye in the body, or as good as on it? Its rays do not see that from within (zone_meet).
+bool zone_within(ZonePath z, ZoneBody q) {
+	vec3 p = vec3(z.eye.x, 0.0, z.eye.z), d = p - q.c;
+	float size = q.size + 10.0 * (ZONE_TOL + ZONE_ULPS * g_prof2.x);
+	return q.cube ? all(lessThan(abs(q.slab * p - q.offset), vec4(size))) : dot(d, d) + q.off * q.off < size * size;
+}
 
 // the straight pieces: from p along dp (unit) within far metres, in closed form
 bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out float t0) {
@@ -253,18 +259,12 @@ bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out fl
 // is that. A ray that starts in the body does not see it from within.
 bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 	float A = length(q.c.xy);
-	// the search is for a body grown so much until the ray is in that one, and from there on for the body
-	float size = q.size;
-	q.size += q.grow;
 	float reach = zone_reach(q.cube, q.size);
 	float q2 = reach * reach - q.off * q.off;
 	if (q2 <= 0.0) return false;
 	// no way there is shorter than the chord
 	vec3 o = q.c - vec3(z.eye.x, 0.0, z.eye.z);
-	if (sqrt(dot(o, o) + q.off * q.off) - reach >= h.len) {
-		h.near = true;
-		return false;
-	}
+	if (sqrt(dot(o, o) + q.off * q.off) - reach >= h.len) return false;
 	float psi_c = geo_atan2(q.c.y, q.c.x);
 	// the angle the bounding ball spans from the axis: sin^2(dmax / 2) = q^2 / (4 r A), r >= r_min
 	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
@@ -280,7 +280,6 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 			float go = k == 1 ? -1.0 : 1.0;
 			float x = k == 1 ? min(xx.y, z.eye.y) : max(xx.x, eye ? z.eye.y : 0.0), xb = k == 1 ? xx.x : xx.y;
 			eye = eye && x == z.eye.y;
-			float start = x;
 			float c = z.g.b / g_prof2.x;
 			float bend = max((1.0 - c * c) / R, 1.0 / g_prof2.z);
 			float turn = 2.0 * geo_F(z.g.b, z.g.ul).x;
@@ -292,16 +291,11 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 				vec2 way;
 				zone_leg_point(z, k, x, p, dp, way);
 				float speed = length(dp);
-				float step = zone_step(q, p, dp / speed, bend, 0.0, ZONE_TOL + ZONE_ULPS * speed * max(x, 1.0));
+				float step = zone_step(q, p, dp / speed, bend, 0.0, ZONE_TOL + max(ZONE_SEEN * way.y, ZONE_ULPS * speed * max(x, 1.0)));
 				if (step == 0.0) {
-					if (q.size > size) {
-						q.size = size;
-						h.near = true;
-						continue;
-					}
-					if (x == start && eye) break;
+					if (i == 0 && eye) break;
 					if (way.y >= h.len) return false;
-					h = ZoneHit(way.y, k, x, true);
+					h = ZoneHit(way.y, k, x);
 					return true;
 				}
 				// the way per x grows with x (geo_F): outward no faster than at the step's far end
@@ -349,12 +343,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 					vec2 sc = geo_sincos(psi_c + x);
 					float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1, ZONE_TOL + ZONE_ULPS * g_prof.x);
 					if (step == 0.0) {
-						if (block == 1.0 && q.size > size) {
-							q.size = size;
-							h.near = true;
-							continue;
-						}
-						in_ = block > 1.0 || !eye || x != x0;
+						in_ = block > 1.0 || j > 0 || !eye || x != x0;
 						break;
 					}
 					x += step;
@@ -368,7 +357,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 					float y = yc + x / z.cyl.x;
 					float len = z.at2.y + y * z.cyl.y;
 					if (len >= h.len) return false;
-					h = ZoneHit(len, 2, y, true);
+					h = ZoneHit(len, 2, y);
 					return true;
 				}
 			}
@@ -383,14 +372,10 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 			}
 			float t0, far = k == 0 ? z.at1.y : 1e9;
 			vec3 o = vec3(p, (k == 0 ? z.side : z.away) * zone_h());
-			if (q.size > size && zone_straight(q, o, dp, far, false, t0)) {
-				q.size = size;
-				h.near = true;
-			}
-			if (!(q.size > size) && zone_straight(q, o, dp, far, eye, t0)) {
+			if (zone_straight(q, o, dp, far, eye, t0)) {
 				float len = (eye ? 0.0 : z.at4.y) + t0;
 				if (len >= h.len) return false;
-				h = ZoneHit(len, k, t0, true);
+				h = ZoneHit(len, k, t0);
 				return true;
 			}
 		}

@@ -55,7 +55,6 @@ void main() {
 	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;
 	h.len = 1e9;
-	h.near = false;
 	bool met = zone_meet(z, q, ZONE_ANY, h);
 	vec4 P = vec4(0.0), arrive = vec4(0.0);
 	float l = 0.0;
@@ -112,11 +111,10 @@ void main() {
 			vec3 g = normalize(d + at.x * x + at.y * y), t;
 			ZonePath z = way(a, eye, vec4(g.x, g.y * p + g.z * q3), t);
 			ZoneBody q = zone_body(cube, C, inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
-			q.grow = n == 0 ? 0.0 : grow;
+			if (n == 1) q.size += grow;
 			ZoneHit h;
 			h.len = 1e9;
-			h.near = false;
-			bool hit = zone_meet(z, q, ZONE_ANY, h);
+					bool hit = zone_meet(z, q, ZONE_ANY, h);
 			if (n == 0) {
 				if (!hit) break;
 				met++;
@@ -124,7 +122,7 @@ void main() {
 					left_out++;
 					on = float(h.on);
 				}
-			} else if (may != 0u && apart < ZONE_FAR && !h.near) passed++;
+			} else if (may != 0u && apart < ZONE_FAR && !hit && !zone_within(z, q)) passed++;
 		}
 	}
 	outp[O] = vec4(met, left_out, passed, on);
