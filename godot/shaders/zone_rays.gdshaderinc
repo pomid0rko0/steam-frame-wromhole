@@ -433,7 +433,8 @@ float zone_beside(vec2 band) {
 	return band.x + band.y > 0.0 ? band.x + in_ : band.y - in_;
 }
 
-// the straight pieces: from p along dp (unit) within far metres, in closed form
+// the straight pieces: from p along dp (unit) within far metres, in closed form. (Here and on the other pieces: a ray
+// that starts one in the body went into it on the last one, or the eye is in it, and does not see it from within.)
 bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out float t0) {
 	float t1;
 	if (!q.cube) {
@@ -454,7 +455,7 @@ bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out fl
 		t0 = zone_most(min(a, c));
 		t1 = zone_least(max(a, c));
 	}
-	if (t0 > t1 || t1 <= 0.0 || t0 > far || (t0 <= 0.0 && from_eye)) return false;
+	if (t0 > t1 || t1 <= 0.0 || t0 > far || t0 <= (from_eye ? 0.0 : -1e-4)) return false;
 	t0 = max(t0, 0.0);
 	return true;
 }
@@ -558,7 +559,7 @@ bool zone_copy(ZonePath z, ZoneBody q, ZoneRow r, float n, float side, inout Zon
 		zone_unrolled(r, q.c.z, s * r.along - a * r.across, p, dp, e);
 		float step = zone_step(q, p, dp, r.along.x * r.along.x / g_prof.x, 0.0, ZONE_TOL + ZONE_ULPS * g_prof.x);
 		if (step == 0.0) {
-			if (i == 0 && cut && r.eye) return false;
+			if (i == 0 && cut) return false;
 			float half_ = zone_half(r, n);
 			h = ZoneHit(z.at2.y + s0 + s, 2, zone_bits((zone_band(q, p, dp, e) + side) / half_), half_, p, dp, e);
 			return true;
@@ -586,7 +587,8 @@ bool zone_first(ZonePath z, ZoneBody q, ZoneRow r, vec2 band, vec2 near, bool be
 	for (int c = 0; c < ZONE_COPIES; c++) {
 		float n = met <= last ? floor(0.5 * (missed + met)) : (c == 0 ? missed + 1.0 : min(missed + stride, last));
 		if (n <= missed) break;
-		if (zone_copy(z, q, r, n, beside ? zone_beside(band + r.o0 + n * r.gap) : 0.0, h)) met = n;
+		vec2 b = band + r.o0 + n * r.gap;
+		if (zone_copy(z, q, r, n, beside && (b.x > 0.0 || b.y < 0.0) ? zone_beside(b) : 0.0, h)) met = n;
 		else missed = n;
 	}
 	return met <= last;
@@ -630,7 +632,8 @@ bool zone_wide(ZonePath z, ZoneBody q, float A, float q2, float psi_c, float dma
 			vec2 sc = geo_sincos(psi_c + x);
 			float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1, ZONE_TOL + ZONE_ULPS * g_prof.x);
 			if (step == 0.0) {
-				in_ = block > 1.0 || j > 0 || !eye || x != x0;
+				// (nor where a body all round the throat is but the copy before going on)
+				in_ = block > 1.0 || j > 0 || x != x0 && !(dmax > 3.14 && x == -dmax);
 				break;
 			}
 			x += step;
@@ -1151,7 +1154,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 			vec2 xx = vec2(zone_leg_theta(z.g, th.x), zone_leg_theta(z.g, th.y));
 			float go = k == 1 ? -1.0 : 1.0;
 			float x = k == 1 ? min(xx.y, z.eye.y) : max(xx.x, eye ? z.eye.y : 0.0), xb = k == 1 ? xx.x : xx.y;
-			eye = eye && x == z.eye.y;
+			bool start = x == (k == 1 || eye ? z.eye.y : 0.0);
 			float c = z.g.b / g_prof2.x;
 			float bend = max((1.0 - c * c) / R, 1.0 / g_prof2.z);
 			float turn = 2.0 * geo_F(z.g.b, z.g.ul).x;
@@ -1184,7 +1187,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 					if (rel > 2.0 * window) ahead = ZONE_PI2 - rel;
 				}
 				if (step == 0.0 && ahead == 0.0) {
-					if (i == 0 && eye) break;
+					if (i == 0 && start && (eye || zone_step(q, p, dp, bend, 0.0, ZONE_TOL) == 0.0)) break;
 					vec2 band = zone_band(q, p, dp, e);
 					uint rays = one ? ~0u : zone_bits(band / half_);
 					if (rays != 0u) {
@@ -1221,6 +1224,8 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 				dp = sqrt(max(1.0 - c * c, 0.0)) * sc.yx + c * vec2(-sc.x, sc.y);
 			}
 			vec3 p3 = vec3(p, (k == 0 ? z.side : z.away) * zone_h()), d3 = vec3(dp, 0.0), e = vec3(-dp.y, dp.x, 0.0);
+			// (the slabs are the space's three: a body across the throat may lie within them)
+			if (abs(p3.z - q.c.z) >= reach) continue;
 			float far = k == 0 ? z.at1.y : 1e9, behind = eye ? 0.0 : z.at4.y;
 			float foot = dot(q.c.xy - p, dp);
 			if (foot < -reach || foot > far + reach) continue;
@@ -1263,34 +1268,43 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 }
 
 // ---------------------------------------------------------------- a bundle of rays and a body
+// How far round the axis a body reaches from its centre at r there. A point at r and the turn a from the centre
+// C (c = |C_xyz|), in a plane round the axis that passes the centre at beside, is off it by the root of
+// d^2 + 2 r (c - c_) + 2 r c_ (1 - cos a), where c_^2 = c^2 - beside^2 and d is the distance along the profile: in the
+// plane the body reaches only as far as the root of reach^2 - 2 r (c - c_).
+float zone_round(float reach, float r, float c_) { return 2.04 * geo_asin(min(0.5 * reach / sqrt(max(r * c_, GEO_TINY20)), 1.0)); }
+
 // How far the ray z has turned from the start of its fillets where it passes a body's place on the profile, the angle
 // th (a ray that turns back before that: where it turns), and how much more, x, and less, y, where the body still
-// reaches it, half of the profile's angle away and round it.
-vec3 zone_leg_window(ZonePath z, float th, float half_, float reach) {
+// reaches it, half of the profile's angle away and round it. reach and c_ as zone_round's.
+vec3 zone_leg_window(ZonePath z, float th, float half_, float reach, float c_) {
 	float at = zone_leg_theta(z.g, clamp(th, g_prof2.w, 0.5 * GEO_PI));
 	vec2 x = vec2(zone_leg_theta(z.g, min(th + half_, 0.5 * GEO_PI)), zone_leg_theta(z.g, max(th - half_, g_prof2.w)));
 	float turn = zone_leg_turn(z, at), r = g_prof2.x - g_prof.y * geo_cos(max(th - half_, g_prof2.w)), c = min(z.g.b / r, 1.0);
-	// a straight way past it, or as long as it is within reach along the profile
-	float past = 1.1 * reach / (r * max(sqrt((1.0 - c) * (1.0 + c)), 1e-3)), round_ = 1.05 * reach / max(r, g_prof2.z);
+	// a straight way past it (where the space is nearly flat within reach), or as long as it is within reach along the profile
+	float past = reach < 0.3 * min(g_prof.y, g_prof2.z) ? 1.1 * reach / (r * max(sqrt((1.0 - c) * (1.0 + c)), 1e-3)) : 1e9, round_ = zone_round(reach, r, c_);
 	return vec3(turn, min(zone_leg_turn(z, x.x) - turn + round_, past), min(turn - zone_leg_turn(z, x.y) + round_, past));
 }
 
 // On which pieces (bits) a ray between z0 and z1, in a plane round the axis of the eye where the centre C
-// (c = |C_xyz|, w) stands at a turn between psi.x and psi.y, may meet a body within reach of it: how far a ray has
+// (c = |C_xyz|, w) stands at a turn between psi.x and psi.y, and no nearer it than beside, may meet a body within reach
+// of it: how far a ray has
 // turned where it passes the body's place along the throat only grows with its impact, or only falls. The straight
 // approach is left to the caller. gone: not before they have gone round the throat.
 bool zone_covers;                  // and if they pass no further apart there than inner: it may be all there is to see
 bool zone_fits(vec2 m, vec2 psi, float in_) { return abs(m.x - m.y) + psi.y - psi.x < in_; }
-uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inner, vec2 psi, bool gone) {
+uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float beside, float inner, vec2 psi, bool gone) {
 	zone_covers = false;
 	if (z0.first != z1.first || (z0.first < 3 && z0.passes != z1.passes)) return ZONE_ANY;
 	uint may = 0u;
+	float near_ = max(c - reach, g_prof2.z), far_ = c + reach, c_ = sqrt(max((c - beside) * (c + beside), 0.0));
+	reach = sqrt(max(reach * reach - 2.0 * near_ * beside * beside / (c + c_), 0.0));
 	// (none before the eye itself)
-	float eye = gone ? psi.y + 1e-3 : -1.1 * reach / min(max(c, g_prof2.z), z0.eye.x);
+	float eye = gone ? psi.y + 1e-3 : -zone_round(reach, near_, c_);
 #define ZONE_COPY(lo, hi) (psi.x + ZONE_PI2 * ceil((max(lo, eye) - psi.y) / ZONE_PI2) <= hi)
 	int first = z0.first;
 	// the fillets, inward and outward: on either side of the throat, or one a ray turns back on
-	float half_ = reach / g_prof.y;
+	float half_ = 2.0 * geo_asin(min(0.5 * reach / g_prof.y, 1.0));
 	vec3 a = vec3(0.0), b = vec3(0.0);
 	bool near = false;
 	for (int j = 0; j < 2; j++) {
@@ -1299,8 +1313,8 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inn
 			float th = geo_atan2((j == 0 ? z0.side : z0.away) * w - (g_prof.z - g_prof.y * geo_sin(g_prof2.w)), g_prof2.x - c);
 			near = z0.g.span > 0.0 && z1.g.span > 0.0 && th > g_prof2.w - half_ && th < 0.5 * GEO_PI + half_;
 			if (near) {
-				a = zone_leg_window(z0, th, half_, reach);
-				b = zone_leg_window(z1, th, half_, reach);
+				a = zone_leg_window(z0, th, half_, reach, c_);
+				b = zone_leg_window(z1, th, half_, reach, c_);
 			}
 		}
 		if (!near) continue;
@@ -1316,21 +1330,21 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inn
 	float h2 = reach * reach - (g_prof.x - c) * (g_prof.x - c), y = (w - z0.l2) * z0.dl2;
 	if (first < 3 && z0.passes && z0.m2 > 0.0 && h2 > 0.0 && y > -reach && y < z0.m2 + reach) {
 		vec2 at = vec2(z0.at2.x + y * z0.cyl.x, z1.at2.x + y * z1.cyl.x);
-		float wide = 1.02 * reach * max(z0.cyl.y, z1.cyl.y) / g_prof.x + 1e-3;
+		float wide = zone_round(sqrt(h2), g_prof.x, c_) * max(z0.cyl.y, z1.cyl.y) + 1e-3;
 		if (ZONE_COPY(min(at.x, at.y) - wide, max(at.x, at.y) + wide)) may |= 4u;
 		zone_covers = zone_covers || zone_fits(at, psi, inner * min(z0.cyl.y, z1.cyl.y) / g_prof.x);
 	}
 	// out in the flat world past the zone: from where they come nearest to its edge on (not where the eye is there
 	// and they never enter it: their straight way starts at the eye, and is the caller's)
 	h2 = reach * reach - (z0.away * zone_h() - w) * (z0.away * zone_h() - w);
-	if (first < 4 && h2 > 0.0 && c + reach > g_prof2.x) {
-		float r = max(c, g_prof2.x), r1 = c + reach, r0 = max(c - reach, g_prof2.x);
+	if (first < 4 && h2 > 0.0 && far_ > g_prof2.x) {
+		float r1 = far_, r0 = max(near_, g_prof2.x);
 		vec2 lo = vec2(1e9, -1e9);
 		for (int j = 0; j < 2; j++) {
 			float b = j == 0 ? z0.g.b : z1.g.b, from = (j == 0 ? z0.at4.x : z1.at4.x) - geo_acos(min(b / g_prof2.x, 1.0));
 			lo = vec2(min(lo.x, from + geo_acos(min(b / r0, 1.0))), max(lo.y, from + geo_acos(min(b / r1, 1.0))));
 		}
-		float round_ = 1.05 * reach / r0;
+		float round_ = zone_round(reach, r0, c_);
 		if (ZONE_COPY(lo.x - round_, lo.y + round_)) may |= 16u;
 	}
 	return may;

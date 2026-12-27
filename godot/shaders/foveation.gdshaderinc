@@ -340,11 +340,9 @@ void main() {
 			float along = dot(C.xyz, en);
 			vec3 off = C.xyz - along * en;
 			float side = length(off), reach = FOV_WIDER * zo.bodies[7u * rank + 6u].x;
-			// a ray's plane cuts the ball round the body in a circle, the smaller the farther its centre is off the plane
-			// (at least as far as off the nearest of the tile's planes)
-			float out_ = dot(off, aside), beside = dphi < 0.5 * GEO_PI ? max(length(off - out_ * aside) - side * sr / sa, 0.0) : 0.0;
+			// how far off its centre the nearest of the tile's planes passes
+			float out_ = dot(off, aside), beside = dphi < 0.5 * GEO_PI ? max(length(off - out_ * aside) - side * dphi, 0.0) : 0.0;
 			if (beside > reach) continue;
-			float circle = 1.01 * sqrt(reach * reach - beside * beside);
 			float az = geo_acos(clamp(out_ / max(side, GEO_TINY20), -1.0, 1.0));
 			// the centre's turn in the tile's planes
 			float c0 = cos(max(az - dphi, 0.0)), c1 = cos(min(az + dphi, GEO_PI));
@@ -356,7 +354,7 @@ void main() {
 			vec4 to_ = C - E;
 			float apart = length(to_);
 			bool gone = apart > reach && apart < min(g_prof.y, g_prof2.z) && dot(to_, D) < -sr * apart;
-			uint may = zone_may(z0, z1, sqrt(max(dot(C.xyz, C.xyz) - beside * beside, 0.0)), C.w, circle, inner, psi, gone);
+			uint may = zone_may(z0, z1, length(C.xyz), C.w, reach, beside, inner, psi, gone);
 			bool covers = zone_covers;
 			// before the zone the rays are straight
 			if (z0.first == 0 || z0.first == 4) {
@@ -388,7 +386,7 @@ void main() {
 	else if ((tile.y | tile.z | tile.w) != 0u) {
 		uint n = atomicAdd(zt.groups[19], 1u);
 		if (n % PROBE_TILES == 0u) atomicAdd(zt.groups[16], 1u);
-		zt.tiles[2u * (zone_places()) + n] = tile;
+		zt.tiles[2u * zone_places() + n] = tile;
 	}
 }
 #elif defined(ZONE_BODIES) || defined(ZONE_PROBE) || defined(ZONE_FILL)
@@ -539,7 +537,7 @@ void main() {
 // The tiles one body fills: each texel's colour and the way there by the parabola through ZONE_PROBE's nine
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 void main() {
-	uint n = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x, row = 3u * (zone_places()) + 5u * n, all_ = 0u;
+	uint n = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x, row = 3u * zone_places() + 5u * n, all_ = 0u;
 	uvec4 r[5] = uvec4[5](uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u));
 	if (subgroupElect()) {
 		all_ = zt.groups[23];
