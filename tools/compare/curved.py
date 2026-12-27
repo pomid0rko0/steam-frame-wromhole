@@ -23,8 +23,8 @@ Checks per eye:
     with shows here, not in the headset;
   bodies: in a band round each body's outline in the picture and inside it, the pixels whose ray
     meets a red ball or a green cube against the picture's red and green: at most MAX_FAR
-    mismatches beyond MAX_EDGE px of the traced outline, and each body's image's centre within
-    MAX_OFFSET px (where it is more than MIN_THICK texels deep, at least MIN_IMAGE px of it: the slivers near the throat's
+    mismatches beyond MAX_EDGE px of the traced outline, and each body's image moved no more than
+    MAX_OFFSET px (images of at least MIN_IMAGE px and MIN_THICK: the slivers near the throat's
     photon sphere, a pixel or two thick, move by a pixel with the last digits of the eye's place,
     and the outline's check takes them; one such image at least); rays still going at RAY_MAX are
     left out, at most MAX_GOING of the picture, and so is a pixel whose ray a quarter of a pixel off
@@ -65,7 +65,7 @@ MAX_FAR = 10
 MAX_OFFSET = 0.5
 BAND = 4
 MIN_IMAGE = 30          # px: an image's centre is checked if it has this many
-MIN_THICK = 2.0         # where it is over this many texels deep: a line's centre moves with a few of its pixels
+MIN_THICK = 2.0         # and its pixels are this many times its outline's (a disc of radius 4 px: 2)
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
 STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
                         # smaller than the video's takes them in proportion (load)
@@ -698,6 +698,18 @@ def check_eye(pre, side_i, eye_name):
     return ok and not blind and same and centres > 0
 
 
+def moved(traced, seen):
+    """How far, px, the image seen is from its traced one (masks): the shift that leaves the least of
+    their difference, by the slopes of the traced one's edges. Not the way between their centres: of a
+    long arc a few pixels at one end, which come and go, take the centre as far. Along a straight
+    strip, whose edges do not tell, none."""
+    smooth = lambda x: ndimage.gaussian_filter(x.astype(float), 1.0)
+    slope = np.array(np.gradient(smooth(traced))).reshape(2, -1)
+    size, ways = np.linalg.eigh(slope @ slope.T)
+    by = ways.T @ (slope @ (smooth(seen) - smooth(traced)).ravel()) / np.maximum(size, 1e-9)
+    return float(np.hypot(*(by * (size > 0.05 * size[1]))))
+
+
 def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     """The bodies' images in the picture against the traced ones: a line to print, whether they
     pass, how many images' centres were measured."""
@@ -837,28 +849,26 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
             met[at] = thin(back.px.ravel()[at], back.py.ravel()[at], code, np.full(len(at), 0.25), np.ones(len(at), bool))
             far &= ~(lit & (back.share(met) > MIN_SHARE))
         far_all |= far
-        nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))[1]
-        # each image's thick part: the slivers that run into it near the photon sphere would take the
-        # centre along with their last pixels, which come and go
-        lab, thick = ndimage.label(ndimage.distance_transform_edt(Rf) > MIN_THICK * texel)
+        lab, nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))
         worst, measured = 0.0, 0
-        for k in range(1, thick + 1):
-            at = lab == k
-            reg = ndimage.binary_dilation(at, iterations=int(np.ceil(MIN_THICK * texel[at].max())) + 1)
+        for k in range(1, nb + 1):
+            reg = lab == k
             ry, rx = np.nonzero(Rf & reg); gy2, gx2 = np.nonzero(A & reg & ~spread)
-            if len(rx) < MIN_IMAGE:
+            img_k = Rf & reg
+            outline = img_k & ~ndimage.binary_erosion(img_k)
+            if len(rx) < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
                 continue
             if len(gx2) == 0:
                 worst = 99.0; continue
             touches = rx.min() == 0 or ry.min() == 0 or rx.max() == W - 1 or ry.max() == H - 1
             if not touches:
-                off = float(np.hypot(rx.mean() - gx2.mean(), ry.mean() - gy2.mean())) / texel[int(ry.mean()), int(rx.mean())]
+                off = moved(img_k, A & reg & ~spread) / texel[int(ry.mean()), int(rx.mean())]
                 if os.environ.get('CURVED_DIFF') and off > MAX_OFFSET:
                     print(f'  {eye_name} {name}: image of {len(rx)} px at ({rx.mean():.0f}, {ry.mean():.0f}), '
-                          f'{len(gx2)} in the picture, centre {off:.2f} px off')
+                          f'{len(gx2)} in the picture, moved by {off:.2f} px')
                 worst = max(worst, off)
                 measured += 1
-        line += f' | {name} {nb} images: {int(mis.sum())} px differ, {int(far.sum())} beyond {MAX_EDGE} px of the outline, worst centre of {measured} {worst:.2f} px'
+        line += f' | {name} {nb} images: {int(mis.sum())} px differ, {int(far.sum())} beyond {MAX_EDGE} px of the outline, the most moved of {measured} by {worst:.2f} px'
         centres += measured
         ok &= (nb >= 1 or not group) and far.sum() <= MAX_FAR and worst <= MAX_OFFSET
     if os.environ.get('CURVED_DIFF'):
