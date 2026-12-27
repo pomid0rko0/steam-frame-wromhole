@@ -18,8 +18,9 @@ SIZE = 128
 
 
 def scene(fovea):
-    """In the throat looking along it into B, a ball and a cube before the eyes, these canted
-    outward as a headset's (parallel ones see much the same sky)."""
+    """In the throat looking along it into B, a ball and a cube before the eyes, each hiding a part
+    of one of the other kind; the eyes canted outward as a headset's (parallel ones see much the
+    same sky)."""
     l, r = 1.0, 3.0
     frame = [[0, 0, -1, 0], [0, 0, 0, 1], [1, 0, 0, 0]]       # right, up, back: ahead is -l
     at = lambda dl, y, z: [float(np.sqrt(r * r - y * y - z * z)), y, z, l + dl]
@@ -29,13 +30,15 @@ def scene(fovea):
         eyes.append({'origin': [x, 0, 0], 'basis': [[c, 0, -s], [0, 1, 0], [s, 0, c]], 'frustum': [-1, 1, -1, 1]})
     return {'profile': [3.0, 5.0, 1.0], 'lift': 5.0, 'size': [SIZE, SIZE],
             'head': {'l': l, 'n': [1, 0, 0], 'frame': frame, 'pos': [0, 0, 0]}, 'eyes': eyes,
-            'balls': [{'c': at(-1.0, 0.3, 0.3), 'r': 0.2}],
-            'cubes': [{'c': at(-1.0, -0.3, -0.2), 'half': 0.15, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}],
+            'balls': [{'c': at(-1.0, 0.35, 0.3), 'r': 0.25}, {'c': at(-1.6, -0.6, -0.75), 'r': 0.3}],
+            'cubes': [{'c': at(-1.0, -0.35, -0.3), 'half': 0.2, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]},
+                      {'c': at(-1.6, 0.6, 0.75), 'half': 0.25, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}],
             'fovea': [SIZE / 2, SIZE / 2, 12.0, 0.05] * 2 if fovea else []}
 
 
-def draw(pre, data):
-    """Both eyes' pictures as a right renderer draws them, whose bodies are all meshes."""
+def draw(pre, data, texture=False):
+    """Both eyes' pictures as a right renderer draws them, whose bodies are all meshes, or all in
+    foveation's texture."""
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
     curved.load(data)
     y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
@@ -45,14 +48,26 @@ def draw(pre, data):
         img = back.seen.reshape(-1, 3).round()
         img[kind == 1] = 255, 0, 0
         img[kind == 2] = 0, 255, 0
+        if texture:
+            front = back.meets(np.arange(back.px.size))
+            colour = back.colour.copy()
+            colour[front == 1] = 4, 0, 0
+            colour[front == 2] = 0, 4, 0
+            img = back.mix(colour).round()
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
 class Curved(unittest.TestCase):
-    def judge(self, pre):
+    def setUp(self):
+        # so small a picture has no longer outlines
+        shorter = patch.object(curved, 'MIN_OUTLINE', 60)
+        shorter.start()
+        self.addCleanup(shorter.stop)
+
+    def judge(self, pre, eyes=('left', 'right')):
         """What the suite reads: the script's verdict on the files, one eye at a time."""
         out = []
-        for eye in ('left', 'right'):
+        for eye in eyes:
             text = io.StringIO()
             with contextlib.redirect_stdout(text):
                 curved.main([str(pre), eye])
@@ -82,12 +97,43 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
 
+    def test_spoiled_bodies(self):
+        for fovea, texture in ((False, False), (True, False), (True, True)):
+            with self.subTest(fovea=fovea, texture=texture), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, scene(fovea), texture)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['PASS', 'PASS'], text)
+                self.assertIn('the bodies spoiled 12 ways: each noticed', text)
+                if texture:
+                    continue
+                right = Path(f'{pre}_app_right.png')
+                img = np.asarray(Image.open(right)).astype(int)
+                back = curved.Backdrop(1)
+                y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
+                rays = curved.to_tangent(back.n0, curved.pixel_rays(curved.D['eyes'][1], x, y), back.axes)
+                front, *alone = (curved.trace(back.l0, back.n0, rays, bodies=b)[0].reshape(SIZE, SIZE) for b in ((1, 2), (1,), (2,)))
+                spoils = {}
+                for code, kind in ((1, 'balls'), (2, 'cubes')):
+                    here = front == code
+                    for way, by, axis in curved.MOVES[1:3]:
+                        moved = np.where(here[..., None], back.seen.round(), img)
+                        moved[np.roll(here, by, axis) & (front != 3 - code)] = np.eye(3)[code - 1] * 255
+                        spoils[f'{kind} {way}'] = moved
+                    behind = img.copy()
+                    behind[here & (alone[2 - code] == 3 - code)] = np.eye(3)[2 - code] * 255
+                    spoils[f'{kind} behind what they hide'] = behind
+                for name, bad in spoils.items():
+                    Image.fromarray(bad.astype(np.uint8)).save(right)
+                    verdicts, text = self.judge(pre, eyes=['right'])
+                    self.assertEqual(verdicts, ['FAIL'], f'{name}: {text}')
+
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(False))
-            for limit, value in (('MAX_WRONG', 1.0), ('MAX_COLOUR', 255), ('MAX_WRONG', 0.2), ('MAX_OFFSET', 1.5)):
-                with patch.object(curved, limit, value):
+            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_OFFSET': 1.5, 'MAX_GAIN': 1.0}, {'MAX_FAR': 10000}):
+                with patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
                 self.assertIn('NOT NOTICED', text)
