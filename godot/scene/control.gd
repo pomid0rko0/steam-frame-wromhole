@@ -5,12 +5,12 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const Views := preload("res://scene/views.gd")
-const WARM_MS := 200     # the picture returns by then whatever the clock is
+const WARM_MS := 200     # the picture returns by then whatever the clock is (README.md)
 var m: Main
 var original: Frame
 var views: Views
 var clock: int           # the GPU's before control, MHz (0: the kernel does not show it)
-var ended := 0           # Time.get_ticks_msec() when its client let go
+var ended := 0           # Time.get_ticks_msec() when its client let go, 0: it has not (end)
 
 
 func _init(main: Main, live: Frame, stereo: Views) -> void:

@@ -29,7 +29,7 @@ var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
-var controller: Peer       # none while control ends (_release)
+var controller: Peer
 var job := {}
 var _draw: Frame
 var _record: Callable      # fills _draw once it is submitted
@@ -102,7 +102,7 @@ func _exit_tree() -> void:
 ## Poll between complete draws. A client may replace the input to the next
 ## frame, including the two projections and the size of the XR viewport.
 func _poll() -> void:
-	if control and not controller:
+	if control and control.ended:
 		_return()
 	if server.is_connection_available():
 		var socket := server.take_connection()
@@ -181,7 +181,7 @@ func _before_draw() -> void:
 		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
 		_width = -1
 	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
-	var drawn := _draw if _draw or not control or controller else Frame.new()
+	var drawn := Frame.new() if not _draw and control and control.ended else _draw
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
 	var size := main.xr_view.size
