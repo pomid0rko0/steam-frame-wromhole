@@ -22,7 +22,8 @@ const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_TRIES = 64;        // blocks of copies of a wide body tried there (1 or 2 on average)
 const int ZONE_COPIES = 40;       // copies tried on the cylinder at most (one as a rule: zone_first)
 const int ZONE_APART = 8;         // copies in one texel told apart
-const float ZONE_SMALL = 0.6;     // rad: a body that spans less of the throat has edges to take straight (zone_wide)
+const float ZONE_SMALL = 0.6;     // rad: a body that spans less of the throat has edges to take straight, and one
+const float ZONE_WIDE = 1.2;      // that spans more than this none (zone_wide)
 const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
 const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
 const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer
@@ -552,7 +553,7 @@ bool zone_wide(ZonePath z, ZoneBody q, float A, float q2, float psi_c, float dma
 }
 
 bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float psi_c, float dmax, float first, bool eye, inout ZoneHit h) {
-	if (dmax > ZONE_SMALL) return zone_wide(z, q, A, q2, psi_c, dmax, first, eye, h);
+	if (dmax > ZONE_WIDE) return zone_wide(z, q, A, q2, psi_c, dmax, first, eye, h);
 	float rho = g_prof.x;
 	float n0 = max(ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), first), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
 	if (n0 > n1) return false;
@@ -564,11 +565,14 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float 
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
 	ZoneHit g = h;
 	vec2 band = zone_edges(r, q);
-	if (band.x >= band.y) return false;
+	bool wide = dmax > ZONE_SMALL;       // its edges tell shares, not whether a ray meets it
+	if (band.x >= band.y && !wide) return false;
 	// the middle ray, else another of the texel's
 	vec2 near = zone_near(r, band, r.half_, n0, n1);
-	if (!zone_first(z, q, r, band, zone_near(r, band, vec2(0.1 * q.size * dmax * dmax, 0.0), n0, n1), false, g)
-			&& (f.a == 0.0 || !zone_first(z, q, r, band, near, true, g))) return false;
+	bool middle = wide ? zone_wide(z, q, A, q2, psi_c, dmax, first, eye, g)
+			: zone_first(z, q, r, band, zone_near(r, band, vec2(0.1 * q.size * dmax * dmax, 0.0), n0, n1), false, g);
+	if (!middle && (f.a == 0.0 || !zone_first(z, q, r, band, near, true, g))) return false;
+	if (wide) g.rays = 0u;
 	if (g.len >= h.len) return false;
 	if (f.a == 0.0) g.rays = ~0u;
 	else {
@@ -586,6 +590,7 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float 
 			g.rays |= rest;
 		}
 	}
+	if (wide && middle && (g.rays & 0x18000u) == 0u) g.rays = ~0u;
 	if (g.rays == 0u) return false;
 	h = g;
 	return true;

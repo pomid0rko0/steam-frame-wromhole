@@ -155,12 +155,17 @@ func _process(delta: float) -> bool:
 			var diff := _differ(img, picture)
 			U.check("the shape set at run time draws what the app started with it draws", diff == 0,
 					"%d of %d pixels differ" % [diff, img.get_width() * img.get_height()])
-			var seen := _seen(img)
-			U.check("the ball and the cube in the throat are in the picture", seen.x > 20 and seen.y > 20,
-					"%d red pixels, %d green" % [seen.x, seen.y])
 			var other := _differ(img, video_picture)
 			U.check("and the video's throat draws another picture there (the check sees the shape)",
 					other > img.get_width() * img.get_height() / 100, "%d pixels differ" % other)
+			picture = img
+			main.renderer.set_objects(PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array())
+			wait = 2
+			stage = 8
+		8:
+			var seen := _seen(picture, root.get_texture().get_image())
+			U.check("the ball and the cube in the throat are in the picture", seen.x > 20 and seen.y > 20,
+					"%d pixels redder with them, %d greener" % [seen.x, seen.y])
 			# back to the video's for the next runs of the app on this machine
 			main.set_shape.callv(Main.SHAPE)
 			main.menu._save()
@@ -288,15 +293,16 @@ func _bodies() -> void:
 			PackedVector4Array([Vector4(0.0, 4.0, 0.0, 0.3)]))
 
 
-## The picture's red and green pixels (the ball's and the cube's).
-static func _seen(img: Image) -> Vector2i:
+## The pixels a ball and a cube make redder and greener than the picture without them, by a tenth: their
+## images in the throat are thinner than a pixel and only tint it.
+static func _seen(img: Image, without: Image) -> Vector2i:
 	var n := Vector2i.ZERO
 	for y in img.get_height():
 		for x in img.get_width():
-			var c := img.get_pixel(x, y)
-			if c.r - maxf(c.g, c.b) > 0.25:
+			var c := img.get_pixel(x, y) - without.get_pixel(x, y)
+			if c.r - maxf(c.g, c.b) > 0.1:
 				n.x += 1
-			elif c.g - maxf(c.r, c.b) > 0.25:
+			elif c.g - maxf(c.r, c.b) > 0.1:
 				n.y += 1
 	return n
 
