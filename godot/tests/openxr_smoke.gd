@@ -253,6 +253,13 @@ class Unworn extends RefCounted:
 	func get_session_state() -> int: return OpenXRInterface.SESSION_STATE_FOCUSED
 
 
+## Monado's headset wobbles for ever, 5 cm in about a second. As if it had lain where it is
+## for the whole time before.
+func _still() -> void:
+	main.wear._rest = (XRServer.get_tracker(&"head") as XRPositionalTracker).get_pose(&"default").transform
+	main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
+
+
 func _control() -> void:
 	controlling = true
 	# There is one port for it, which only the first of two runs at once (tools/test_openxr.sh, SHARES) has got.
@@ -270,16 +277,13 @@ func _control() -> void:
 	U.check("... the scene can still be read", "no reading" in reply.result.data.headset)
 	var live: Dictionary = (await client.call_tool("eyes", {"width": 0})).result
 	main.wear.sensor = Unworn.new()
-	# Monado's headset wobbles for ever, 5 cm in about a second. Take control between
-	# two moves, as if it had lain still for the whole time before.
-	for i in 20:
-		main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
-		reply = await client.call_tool("take_control")
-		if not reply.result.get("isError", false):
-			break
-		await create_timer(0.1).timeout
+	process_frame.connect(_still)
+	for i in 2:
+		await process_frame
+	await client.call_tool("take_control")
 	U.check("with a sensor that says nobody: control", server.control != null and XRServer.primary_interface != main.xr)
 	await _same_picture(client, live)
+	process_frame.disconnect(_still)
 	var start := Time.get_ticks_msec()
 	while server.control and Time.get_ticks_msec() - start < 10_000:
 		await process_frame
@@ -298,13 +302,8 @@ func _control() -> void:
 ## The picture taken from OpenXR's own image against the same frame drawn again by the game.
 ## Only here is there such an image. A wrong eye, or the image of the frame before, shows.
 func _same_picture(client: Client, live: Dictionary) -> void:
-	var still := func() -> void:
-		main.wear._rest = (XRServer.get_tracker(&"head") as XRPositionalTracker).get_pose(&"default").transform
-		main.wear._moved = Time.get_ticks_msec() - Main.Wear.STILL_MS
-	process_frame.connect(still)
 	await client.call_tool("replay", {"first": live.data.frame})
 	var again: Dictionary = (await client.call_tool("eyes", {"width": 0})).result
-	process_frame.disconnect(still)
 	for i in 2:
 		var same: Dictionary = _image(live, i).compute_image_metrics(_image(again, i), false)
 		var other: Dictionary = _image(live, 1 - i).compute_image_metrics(_image(again, i), false)
