@@ -159,7 +159,9 @@ vec2 geo_fillet(float b, float sigma, float u1, float d1, float u2, float d2, bo
 	float s2 = sqrt(u2), e2 = sqrt(max(d2, 0.0));
 	float w = 2.0 * log((s2 + e2) / (s1 + e1));
 	vec2 out_ = f0 * w;
-	out_ += whole ? geo_G_whole(sigma) : geo_G(sigma, sqrt(max(u2 - ul, 0.0) / span));
+	// One call for both, not geo_G_whole for the one: Mesa 26.3.0's llvmpipe compiles such a choice inside
+	// geo_see_to's loops wrong (the stereo test's field lines fly apart, or a frame never ends).
+	out_ += geo_G(sigma, whole ? 1.0 : sqrt(max(u2 - ul, 0.0) / span));
 	if (!lo) out_ -= geo_G(sigma, sqrt(max(u1 - ul, 0.0) / span));
 	return out_;
 }

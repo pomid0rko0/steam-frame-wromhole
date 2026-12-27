@@ -25,7 +25,7 @@ const ROUND := 5                        # frames timed one way before the other'
 # here (a failed check prints it).
 const FRAGMENTS := [[154, 154], [398, 398], [0, 0], [746, 752], [206, 178], [0, 0], [426, 434], [0, 0],
 		[392, 392], [0, 0], [2682, 2682], [0, 0], [686, 672], [356, 356], [19556, 19528], [22612, 22574],
-		[0, 0], [1460, 1460], [0, 0]]
+		[0, 0], [1460, 1460], [0, 0], [152, 152], [535, 535], [392, 392], [603, 603], [7345, 7298], [226, 226], [0, 0]]
 # Another driver's rounding may move a sector's edge over a few pixels' centres. Two percent of the
 # largest is 450 fragments of the eye's 1.1 million. Fewer than measured fails too: a tail that is
 # not drawn costs nothing.
@@ -63,6 +63,10 @@ func _process(_delta: float) -> bool:
 	if frames < 4:
 		return false
 	if frames == 4:
+		if FRAGMENTS.size() != Bench.PLACES.size():
+			U.check("every pose has its fragments", false, "%d of %d" % [FRAGMENTS.size(), Bench.PLACES.size()])
+			U.finish(self, hmd)
+			return true
 		main.menu.visible = false
 		main.foveation.set_level(0)
 		bench = main.bench
