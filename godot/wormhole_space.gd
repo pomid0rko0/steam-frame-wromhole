@@ -868,13 +868,13 @@ func floor_contact(l: float, n: Vector3) -> Array:
 ## Project a whole body onto the accessible region. Its bounding radius is
 ## a clear upper level, even when a closing cap swallows the centre and the
 ## height gradient vanishes. At each level test the same transported pose.
-func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable) -> Array:
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable, tol := 1e-7) -> Array:
 	var here := [l, n, vecs]
 	var lo := maxf(height(l, n), 0.0)
 	if lo >= bound or fits.call(here):
 		return here
 	var hi := bound
-	while hi - lo > 1e-7:
+	while hi - lo > tol:
 		var mid := 0.5 * (lo + hi)
 		if fits.call(to_floor(l, n, vecs, mid)):
 			hi = mid
@@ -883,9 +883,9 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable
 	return to_floor(l, n, vecs, hi)
 
 
-func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float) -> Array:
+func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float, tol := 1e-7) -> Array:
 	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
-		return sphere_depth(at[0], at[1], radius) == 0.0)
+		return sphere_depth(at[0], at[1], radius) == 0.0, tol)
 
 
 

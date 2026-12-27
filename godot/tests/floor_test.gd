@@ -138,7 +138,7 @@ func _moving_floor() -> void:
 	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
 	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
 	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
-	U.check("the moving floor keeps out of a ball and a box", gap >= -1e-5, detail)
+	U.check("the moving floor gets no deeper into a ball and a box than a resting contact leaves them", gap >= -BallWorld.SLOP - 1e-5, detail)
 
 
 func _cuts() -> void:
