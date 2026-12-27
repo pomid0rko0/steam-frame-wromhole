@@ -3,8 +3,7 @@
 # in /tmp or processes behind. Everything runs on a private copy of the project, broken on purpose:
 # a test that ends before its verdict, one without a check, an error line, compute shaders that do
 # not compile, stereo renders without a verdict beside perfect pictures, a run stopped halfway.
-# (The rules for one Godot run, one by one: tools/test_run_godot.py. That the tail's test notices a
-# more expensive tail: godot/tests/tail_cost_test.gd, its last check.)
+# (The rules for one Godot run, one by one: tools/test_run_godot.py.)
 # Always on software Vulkan: broken shaders are no load for the video card that also draws a PC's desktop.
 #   tools/test_faults.sh        (exit status 0 only if every check passes)
 set -u
@@ -67,11 +66,11 @@ check "a result that is no number fails" 'grep -A3 "^FAIL nan" out | grep -q "FA
 clean "a failed run"
 
 # The game reports these with push_error and goes on without them.
-for shader in foveation zone_sections; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
+for shader in foveation field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh --lavapipe walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: zone_sections (ball)" out'
-cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
+	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: field_lines (lines)" out'
+cp "$ROOT"/godot/shaders/{foveation,field_lines}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
 sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd

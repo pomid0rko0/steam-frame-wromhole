@@ -10,6 +10,8 @@ extends SceneTree
 ##    the speed check
 ## 5. the pictures: the floor yellow (1 g) far out and under the mouth (1.03 g), the sky
 ##    untouched (but for what comes through the throat); arrows drawn over the view with view 2
+## 7. After moving the centre, field-line images reach a distant floor, are
+##    absent below it, and return as the floor cuts through the throat.
 ## With a prefix, saves the pictures it checks.
 
 const U := preload("res://tests/util.gd")
@@ -20,12 +22,15 @@ var shots := ""
 var step := 0
 var pics := {}
 # [name, where the feet stand on universe A's floor facing -x (chart), degrees up, gravity view]
-# ... and last where the floor's quad draws what comes through the curved zone, from the start
-# (floor.gdshaderinc's lens_mark)
+# optional last column: centre height. start_lens marks where the floor's quad draws what comes through the curved zone, from the start
+# (Foveation.mark)
 const PICS := [["far", Vector3(20.0, 0.0, 0.0), -70.0, 1], ["under", Vector3(2.5, 0.0, 0.0), -70.0, 1],
 		["under_off", Vector3(2.5, 0.0, 0.0), -70.0, 0], ["start_off", Main.START_POS, 0.0, 0],
 		["start_floor", Main.START_POS, 0.0, 1], ["start_arrows", Main.START_POS, 0.0, 2],
-		["start_lens", Main.START_POS, 0.0, 0]]
+		["start_lens", Main.START_POS, 0.0, 0],
+		["high_floor", Main.START_POS, 0.0, 1, 70.0], ["high_lines", Main.START_POS, 0.0, 2, 70.0],
+		["low_floor", Main.START_POS, 0.0, 1, -10.0], ["low_lines", Main.START_POS, 0.0, 2, -10.0],
+		["cut_floor", Main.START_POS, 0.0, 1, 0.0], ["cut_lines", Main.START_POS, 0.0, 2, 0.0]]
 
 
 func _initialize() -> void:
@@ -38,6 +43,8 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
+	if main.renderer and main.renderer._lines_task >= 0:
+		return false
 	frames += 1
 	if frames == 2:
 		main.menu.visible = false
@@ -54,10 +61,11 @@ func _process(_delta: float) -> bool:
 			return true
 		var p: Array = PICS[i]
 		if k == 0:
+			if p.size() > 4:
+				main.set_lift(p[4])
 			main.set_gravity_view(p[3])
 			main.place(p[1], Vector3(-1.0, 0.0, 0.0), 1.0, p[2])
-			for m in main.renderer.floor_mats:
-				m.set_shader_parameter("lens_mark", p[0] == "start_lens")
+			main.foveation.mark = p[0] == "start_lens"
 		elif k == 2:
 			var img := root.get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
@@ -129,9 +137,8 @@ func _control_checks() -> void:
 		main._process(0.0)
 		U.key(KEY_G, false, true)
 		main._process(0.0)
-		seen.append([r.gravity_view, r.floor_mat.shader.resource_path.get_file(), r.arrows_shown])
-	U.check("G cycles the gravity views", seen == [[1, "floor_gravity.gdshader", false], [2, "floor_gravity.gdshader", true],
-			[0, "floor.gdshader", false]], str(seen))
+		seen.append([r.gravity_view, main.foveation.gravity, r.arrows_shown])
+	U.check("G cycles the gravity views", seen == [[1, true, false], [2, true, true], [0, false, false]], str(seen))
 	main.hold = true
 	U.key(KEY_G, true, true)
 	main._process(0.0)
@@ -169,10 +176,16 @@ func _picture_checks() -> void:
 	var arr := _diff(pics.start_floor, pics.start_arrows, 0.0, 1.0)
 	U.check("from the start: sky untouched, floor coloured, arrows drawn", sky.x < 3.0 / 255.0 and sky.z > 0.5 and flo.y > 0.9 and arr.y > 0.01 and arr.y < 0.6,
 			"sky differs by %.1f/255 at most, %.0f%% of it clear of the throat; %.0f%% of the floor's pixels changed; arrows on %.0f%% of the view" % [sky.x * 255.0, 100.0 * sky.z, 100.0 * flo.y, 100.0 * arr.y])
+	var high := _diff(pics.high_floor, pics.high_lines, 0.0, 1.0)
+	var low := _diff(pics.low_floor, pics.low_lines, 0.0, 1.0)
+	var cut := _diff(pics.cut_floor, pics.cut_lines, 0.0, 1.0)
+	U.check("field lines after moving the throat: at 70 m, none under the floor, then in the opening",
+			high.y > 0.01 and low.x == 0.0 and cut.y > 0.01,
+			"%.2f%%, %.2f%%, %.2f%% of pixels changed" % [100.0 * high.y, 100.0 * low.y, 100.0 * cut.y])
 
 
 ## Between two pictures, over the rows from y0 to y1 (fractions of the height), but where lens (a
-## picture with lens_mark) is blue: (largest difference of a channel, share of pixels that differ by
+## picture with Foveation.mark) is blue: (largest difference of a channel, share of pixels that differ by
 ## more than 4/255, share of the rows' pixels compared).
 static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) -> Vector3:
 	var mx := 0.0

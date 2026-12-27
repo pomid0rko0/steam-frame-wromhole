@@ -3,13 +3,14 @@ extends Node3D
 ## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
-# Resetting the menu row restores the cylinder length LENGTH.
+# Resetting a menu row restores the cylinder length LENGTH or the starting height LIFT.
 const INPUTS := preload("res://inputs.json")
 const THROAT_RADIUS: float = INPUTS.data.throat_radius_m
 const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
-const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre. Keep the floor outside the zone.
+const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
+const SHAPE := [THROAT_RADIUS, LENGTH, FILLET, LIFT]   # set_shape's
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -21,7 +22,7 @@ const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, metres on the floor
 const START_FORWARD := Vector3(-1.0, 0.0, 0.0)
 const NEAR := 0.01                  # m: the camera's near plane: what comes closer to an eye is cut
 const FAR := 4000.0                 # m: the far plane (far over near well under float32's 1e7, or Godot can't
-                                    # read it back from the projection); the tail's deeper images: zone_tail
+                                    # read it back from the projection)
 const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
 const GAZE_DOT_DIST := 1.5          # m along the gaze: where the gaze dot is drawn
@@ -84,11 +85,6 @@ var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
-# the first frames are drawn without foveation and with it (Foveation.set_level), then with the
-# menu's: its pipelines compile while the app starts, not at the first switch in the menu (a stall
-# on the Frame, and SteamVR at half rate after it); Renderer does the same for the gravity views
-const WARM_FOVEATION := [0, 1]
-var warm := 0                   # frames of it done
 var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n, frame] (the speed check's cube)
 
 
@@ -99,6 +95,9 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
+	# before the renderer, which puts the scene's objects by it. The one-eye check's stand at the video's
+	var shape: Array = SHAPE if show_check else Menu.saved_shape(space.sizes())
+	space.set_sizes.callv(shape)
 	# Validate before connecting XR signals or allocating the zone's buffers.
 	# SceneTree.quit still lets this frame run, including _process.
 	renderer = Renderer.new(space, scene)
@@ -114,6 +113,7 @@ func _ready() -> void:
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
 		monitor = preload("res://scene/mcp.gd").new(self, version)
 	print("build: ", version)
+	print("throat: ", throat_text())
 	var host: Node = self
 	if xr and xr.is_initialized():
 		in_xr = true
@@ -138,8 +138,6 @@ func _ready() -> void:
 	else:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
-	space.set_length(Menu.saved_length(LENGTH))
-	print("throat: ", length_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -162,7 +160,10 @@ func _ready() -> void:
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
-	camera.compositor.compositor_effects = [foveation, renderer.zone_sections]
+	if not in_xr:
+		target.size_changed.connect(foveation.resize)
+	foveation.resize()
+	camera.compositor.compositor_effects = [foveation, renderer.field_lines]
 
 	rate = FrameRate.new()
 	rate.main = self
@@ -180,7 +181,7 @@ func _ready() -> void:
 	add_child(bench)                # first: the menu asks it what it compares
 	origin.add_child(menu)
 
-	place(START_POS, START_FORWARD)
+	place(start_pos(space), START_FORWARD)
 	if show_check:
 		toys.enabled = false            # the check's red balls take the shader's ball slots
 		overlay = Node3D.new()
@@ -245,12 +246,9 @@ func live_frame(delta: float) -> void:
 	if await_pose and not camera.transform.is_equal_approx(Transform3D.IDENTITY):
 		# the first tracked pose: face the start direction from where the head actually is
 		await_pose = false
-		place(START_POS, START_FORWARD)
+		place(start_pos(space), START_FORWARD)
 	if in_xr:
 		_log_profiles()
-		if warm <= WARM_FOVEATION.size():
-			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
-			warm += 1
 	var input := Controls.new()
 	input.read(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
@@ -356,6 +354,11 @@ func draw_toys() -> void:
 	var b := hands.beams()
 	for i in b.size():
 		renderer.set_beam(i, b[i][0], b[i][1], b[i][2])
+
+
+## The start, as far from the curved zone as on the video's throat if this one has grown toward it.
+static func start_pos(sp: WormholeSpace) -> Vector3:
+	return START_POS + Vector3(maxf(sp.Rout - THROAT_RADIUS - FILLET, 0.0), 0.0, 0.0)
 
 
 ## Stand on the floor of universe side (+1 A, -1 B) at chart position pos (its z ignored), looking
@@ -478,22 +481,32 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
-## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
-## so even objects fixed in chart coordinates need new positions.
-func set_length(cylinder: float) -> void:
-	var Lc0 := space.Lc
-	space.set_length(cylinder)
-	if space.Lc == Lc0:
+## The throat's shape, in metres: its radius, the length of its cylinder, the radius of its fillets, and
+## the height of its centre over the floor. The floor and all outside the curved zone stay in place
+## (WormholeSpace.moved). A pull planned in the old geometry can miss. CheckScene stores embedded
+## points in R^4, so even objects fixed in chart coordinates need new positions.
+func set_shape(radius: float, cylinder: float, fillet: float, lift: float) -> void:
+	var old := space.shape()
+	space.set_sizes(radius, cylinder, fillet, lift)
+	if [space.rho0, space.h, space.fillet, space.lift] == [old.rho0, old.h, old.fillet, old.lift]:
 		return
-	viewer.l = space.carried_l(viewer.l, Lc0)
-	for b in toys.world.balls:
-		b.l = space.carried_l(b.l, Lc0)
-	for c in toys.world.cubes:
-		c.l = space.carried_l(c.l, Lc0)
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
+
+
+func set_length(cylinder: float) -> void:
+	set_shape(space.rho0, cylinder, space.fillet, space.lift)
+
+
+func set_lift(lift: float) -> void:
+	set_shape(space.rho0, 2.0 * space.Lc, space.fillet, lift)
+
+
+func _space_changed() -> void:
 	hands.drop_pulls()
 	hands.forget_motion()
-	renderer.set_length()
+	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
@@ -503,9 +516,9 @@ func set_length(cylinder: float) -> void:
 	_update_chart_map()
 
 
-func length_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h]
+func throat_text() -> String:
+	return "radius %.2f m, bend %.2f m, cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [space.rho0, space.fillet, 2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -662,7 +675,7 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 		elif roll == 0.0:
 			roll_armed = true
 	if _pressed("reset", controls.keys.has(KEY_R) or (in_xr and controls.right.down.has(&"ax_button"))) and not menu_active:
-		place(START_POS, START_FORWARD)    # also redoes the chart -> play map
+		place(start_pos(space), START_FORWARD)    # also redoes the chart -> play map
 		if toys.enabled:
 			hands.empty()
 			toys.spawn()
@@ -684,8 +697,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	if absf(climb) > STICK_DEAD_ZONE:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
-	if viewer.standing and v.y > 0.0:
-		viewer.take_off()
+	if v.y > 0.0 and viewer.take_off(height):
 		print("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)

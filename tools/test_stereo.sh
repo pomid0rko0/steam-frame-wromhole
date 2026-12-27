@@ -48,7 +48,7 @@ JOBS=${JOBS:-$(nproc)}
 # (crvN; crfN with foveation, as the headset has it by default), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
-PLACES=$(seq 0 12)
+PLACES=$(seq 0 27)
 ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then
@@ -113,7 +113,7 @@ verdict() {   # name, comparison command...
 # A's fillet, and in one without a cylinder (curved_check.gd's PLACES); first, as their rays, traced
 # after each (tools/compare/curved.py, each eye on a core of its own), take longer than the other
 # renders. The same with foveation (foveation.gd): another program draws the background, the bodies
-# seen through the lens and the tail of the images (foveation.gdshaderinc), so every place again
+# seen through the lens and those in the curved zone (foveation.gdshaderinc) by its texels, so every place again
 for p in $PLACES; do
 	want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
 	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov

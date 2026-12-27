@@ -1,8 +1,7 @@
 extends SceneTree
 ## tools/adreno_stats.sh: hands the driver every shader of the app, one at a time, and says in the
 ## log whose programs it is compiling: each shaders/*.gdshader, drawn by the app's own materials and
-## meshes for both eyes (tests/fake_hmd.gd), then the compute programs. floor_paths.gd does it with
-## other shaders.
+## meshes for both eyes (tests/fake_hmd.gd), then the compute programs.
 ##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
@@ -37,11 +36,9 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
-	if main == null:
-		return true             # floor_paths.gd refused its argument
 	if main.process_mode != Node.PROCESS_MODE_DISABLED:
 		# the app's first frames draw what it warms up, then hide it again
-		if main.warm > Main.WARM_FOVEATION.size() and main.renderer._warm == 0:
+		if main.renderer._warm == 0:
 			_freeze()
 			sections = _sections()
 		return false
@@ -90,13 +87,7 @@ func _freeze() -> void:
 	main.process_mode = Node.PROCESS_MODE_DISABLED
 	main.menu.visible = false
 	var r := main.renderer
-	for inst in r._zone_inst + [r._line_inst]:
-		RenderingServer.instance_set_visible(inst, true)
-	# the floor's quad has one of these at a time
-	for m: ShaderMaterial in r.floor_mats + [r.floor_sample_mat]:
-		var quad: MeshInstance3D = r.floor_quad.duplicate()
-		quad.material_override = m
-		r.add_child(quad)
+	RenderingServer.instance_set_visible(r._line_inst, true)
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
 			n.visible = true

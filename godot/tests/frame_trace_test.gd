@@ -95,8 +95,7 @@ func _initialize() -> void:
 ## the clock itself resolves only microseconds. Excludes GPU queries and I/O.
 func _cost() -> void:
 	var scripts := PackedFloat32Array([0.1, 0.02, 0.31, 0.01, 0.1, 0.04])
-	var gpu := PackedFloat32Array([0.1, 0.6, 0.2, 1.0, 1.5])
-	var zone := {"tail": 0.7}
+	var gpu := PackedFloat32Array([0.1, 0.6, 0.2, 1.0, 0.1, 1.5])
 	var n := 10000
 	var record: Array[float] = []
 	var format: Array[float] = []
@@ -111,7 +110,7 @@ func _cost() -> void:
 			if prev:
 				prev.cpu()
 			if i >= 3:
-				trace.attach(i - 3, us - 3 * 6944 + 1100, us - 3 * 6944 + 1400, 3.4, gpu, zone)
+				trace.attach(i - 3, us - 3 * 6944 + 1100, us - 3 * 6944 + 1400, 3.4, gpu)
 		var stop := Time.get_ticks_usec()
 		var s := trace.recent[-4]
 		for i in n:

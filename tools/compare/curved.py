@@ -10,7 +10,7 @@ the angle round the throat the body spans) and in one jump to the next such plac
 end elsewhere, so a ray goes round the throat thousands of times (the images converging next to the
 line across it, seen from inside the cylinder); the balls and cubes as BallWorld defines them (chord
 distance in R^4; the 4D box cut by the space), met by each step's chord of R^4; the floor where the
-height r(l) n_z + lift goes through 0.
+height r(l) n_z + lift goes through 0, on the cylinder by the closed form (cyl_floor).
 Checks per eye:
   background: every pixel no body's colour is in or next to, against the colour its ray brings: the
     floor's lines and cells after the haze, or the sky and its sun, of the universe it ends in
@@ -24,13 +24,14 @@ Checks per eye:
   bodies: in a band round each body's outline in the picture and inside it, the pixels whose ray
     meets a red ball or a green cube against the picture's red and green: at most MAX_FAR
     mismatches beyond MAX_EDGE px of the traced outline, and each body's image's centre within
-    MAX_OFFSET px (images of at least MIN_IMAGE px and MIN_THICK: the slivers near the throat's
+    MAX_OFFSET px (where it is MIN_THICK samples across, and MIN_IMAGE of them in all: the slivers near the throat's
     photon sphere, a pixel or two thick, move by a pixel with the last digits of the eye's place,
     and the outline's check takes them; one such image at least); rays still going at RAY_MAX are
     left out, at most MAX_GOING of the picture, and so is a pixel whose ray a quarter of a pixel off
     its centre is;
   every image: on a grid of every GRID-th pixel, a traced body where the picture shows none within
-    MAX_EDGE px counts as a mismatch too (an image the picture lacks);
+    MAX_EDGE px counts as a mismatch too (an image the picture lacks; with foveation one thinner than a
+    texel shows there by a tint);
   a mismatch counts where the pixel is what the trace says at its centre all across (rays a quarter
     of a pixel off each way agree): where they don't, a body's edge crosses the pixel, and near the
     photon sphere images a pixel across or less come and go with a hair of the ray's direction;
@@ -45,7 +46,7 @@ Checks per eye:
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
                                                           an eye named: that eye alone)
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
-background, what is seen through the lens and the tail come from a texture whose texel at r pixels
+background, what is seen through the lens and the bodies in the curved zone come from a texture whose texel at r pixels
 from g spans sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within. The
 background is worked out by the same texels. For the bodies MAX_EDGE, MAX_OFFSET and the grid's reach
 are that many times the larger, and a body's pixel is right if the ray of a texel it mixes, or one a
@@ -64,10 +65,12 @@ MAX_EDGE = 2.0
 MAX_FAR = 10
 MAX_OFFSET = 0.5
 BAND = 4
-MIN_IMAGE = 30          # px: an image's centre is checked if it has this many
-MIN_THICK = 2.0         # and its pixels are this many times its outline's (a disc of radius 4 px: 2)
+MIN_IMAGE = 30          # samples (pixels, under foveation texels): an image's centre is checked if it has this many
+MIN_SPECK = 1.0         # texels: an image smaller in all may lie between their rays
+MIN_THICK = 2.0         # and where it is at least this many of them across
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
-STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact
+STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
+                        # smaller than the video's takes them in proportion (load)
 BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
 SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
                         # is for the steps' error and the boxes' axes, rounded to float32
@@ -80,8 +83,12 @@ MAX_WRONG = 0.002       # of the background: where a hair of the ray's direction
 MIN_JUDGED = 0.8        # of the background: with foveation the texels that show a body take the rest
 MIN_BACKGROUND = 0.5    # of the picture
 MIN_VIEW = 0.01         # of the picture: a view of the background as large is spoiled apart too
+HALF = 0.35             # a cube's dark edge is about half its colour, and must not pass for background
+MIN_TINT = 20           # of 255: how much redder or greener than the background a pixel a pixel's width of a body makes it
+MAX_CROSSED = 0.3       # of the picture: past that much of another colour no body thinner than a texel explains it
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
+ZONE_RAYS = 8           # foveation.gdshaderinc's
 GRID = 4
 THIN_STEPS = 8          # Newton's steps towards an image thinner than a pixel at most
 THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of their gap
@@ -195,18 +202,17 @@ def normal4(C):
 
 
 def load(scene):
-    """One scene per process. repeats.py shares the float64 rays across renderers."""
-    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES
+    """One scene per process."""
+    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, step, step_cyl
     D = scene
     FOVEA = D.get('fovea') or None
     rho0, h, R = D['profile']
     lift = D['lift']
+    step, step_cyl = (x * min(1.0, R, rho0 / 3.0) for x in (STEP, STEP_CYL))
     Lc = max(h - R, 0.0)
     th0 = float(np.arcsin(max(1.0 - h / R, 0.0)))
     L = Lc + R * (np.pi / 2 - th0)
     Rout = rho0 + R
-    if lift <= Rout + STEP:     # a fillet's last step ends so far out
-        raise ValueError('the floor reaches the curved zone: trace() and Backdrop look for it outside alone')
     W, H = D['size']
     BALLS = [(np.array(b['c'], float), b['r']) for b in D['balls']]
     CUBES = []
@@ -317,6 +323,19 @@ def cyl_jump(S, centres, reach, left):
     return np.maximum(np.minimum(left, np.min(t, 0, initial=np.inf)), 0.0)
 
 
+def cyl_floor(S):
+    """How far a ray in the cylinder goes to the floor (inf: it stays over it), a single touching point
+    counted: by the great circle it goes round, whose height is a sinusoid."""
+    n, v = S[1:4], S[5:8]
+    speed = np.linalg.norm(v, axis=0)
+    vz = v[2] / np.maximum(speed, 1e-300)
+    z = n[2]
+    amp = np.minimum(np.hypot(z, vz), 1.0)
+    c = -lift / np.maximum(rho0 * amp, 1e-300)
+    angle = np.arctan2(vz, z) + np.arccos(np.clip(c, -1.0, 1.0))
+    return np.where((np.abs(c) <= 1.0) & (speed > 0), rho0 * np.maximum(angle, 0.0) / np.maximum(speed, 1e-300), np.inf)
+
+
 def flat_go(S):
     """Rays out in a flat universe, each along its straight line to the curved zone or, passing it
     by, FAR out: the length, the state there, whether it passes by."""
@@ -335,11 +354,11 @@ def flat_go(S):
     return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, floor=True):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
-    body kinds in bodies are there. With gap a kind (1, 2), also how near each ray's steps come to
+    body kinds in bodies are there, and the floor if floor. With gap a kind (1, 2), also how near each ray's steps come to
     a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
     Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps."""
     m = D4.shape[0]
@@ -374,28 +393,33 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
         order = np.concatenate(order)
         idx, s, clear, now = idx[order], s[order], clear[order], now.take(order, 1)
         new = np.empty_like(now)
-        hs = np.full(len(idx), STEP)
+        hs = np.full(len(idx), step)
         # in the cylinder: by the closed form, a step where a body may be met, else a jump to the
         # next such place (just short of it) or the cylinder's end
-        jumped = np.zeros(len(idx), bool)
+        jumped, grounded = np.zeros((2, len(idx)), bool)
         if a:
             at = now[:, cyl]
             end = cyl_end(at[0], at[4])
             jmp = cyl_jump(at, centres, reach, np.minimum(smax - s[cyl], end))
-            jumped[cyl] = big = jmp > STEP_CYL
-            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(STEP_CYL, np.maximum(end, 1e-9)))
-            hs[cyl] = np.maximum(hc, 1e-9)
+            jumped[cyl] = big = jmp > step_cyl
+            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(step_cyl, np.maximum(end, 1e-9)))
+            floor_at = cyl_floor(at) if floor else np.inf
+            hs[cyl] = np.minimum(np.maximum(hc, 1e-9), floor_at)
+            grounded[cyl] = hs[cyl] == floor_at
             new[:, cyl] = cyl_go(at, hs[cyl])
         # out in a flat universe light goes straight: one chord, exact however long, and the bodies
         # and the floor on it are met by it as by any step's
         if b > a:
             hs[flat], new[:, flat], past = flat_go(now[:, flat])
         if len(idx) > b:
-            new[:, b:] = rk4(now[:, b:], STEP)
-        # what the step meets first, how far along it (over 1: nothing). The floor is out in the
-        # flat universes, clear of the zone, and a jump goes nowhere near a body
+            new[:, b:] = rk4(now[:, b:], step)
+        # what the step meets first, how far along it (over 1: nothing). A jump goes nowhere near a
+        # body, in the cylinder a step ends on the floor, and on a fillet it may cross the floor if that
+        # comes so near
         may = ~jumped & (s + hs > clear) if solid else np.zeros(len(idx), bool)
         may[flat] = True
+        may[cyl] |= grounded[cyl]
+        may[b:] |= floor and abs(lift) <= Rout + step
         k = np.flatnonzero(may)
         on = s + hs < smax
         if len(k):
@@ -408,6 +432,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
                 # none to meet; and a body can be on the chord, or nearer it than any yet (gap: in a
                 # box's measure half the distance at least), only if the chord comes so near its sphere
                 far = SPARE * cdist(P0, centres) - reach            # [rays, bodies]
+                far[jumped[k]] = np.inf
                 least = 2 * np.maximum(g[idx[k]], 0.0) if gap else np.zeros(len(k))
                 i, c = np.nonzero(far < (hs[k] + least)[:, None])
                 q, d = P0[i] - centres[c], P1[i] - P0[i]
@@ -427,6 +452,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
                 clear[k] = s[k] + far.min(1) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
             h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
             u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
+            u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u) if floor else np.full(len(k), 2.0)
             first = u < best
             what[first] = 3
             best[first] = u[first]
@@ -502,26 +528,29 @@ def look_sky(l, d):
     return (horizon + (zenith - horizon) * up + LOOK['SUN'] * 0.25 * np.maximum(cs, 0.0) ** 64) * (1 - disc) + LOOK['SUN'] * 1.2 * disc
 
 
-def look_floor(l, way, xy, fw, px):
-    """The floor's colour (linear) at the chart place xy: a checker of metre cells averaged over the
-    footprint fw, white lines between them, the haze. px: how many of the picture's pixels across
-    what is coloured is (a texel of foveation's), over which the cells' edges are wider and the
-    lines, a pixel wide, cover less."""
-    A = (l > 0)[:, None]
+def look_floor(l, way, q, fw, px):
+    """The floor's colour (linear) at the place q of its pattern (R^4's x, y and h - |w| + 1/2: out in a
+    flat universe the last is 1/2): a checker of metre cells averaged over the footprint fw, white
+    lines between them, the haze, universe A's colours turning to B's through the throat. px: how
+    many of the picture's pixels across what is coloured is (a texel of foveation's), over which the
+    cells' edges are wider and the lines, a pixel wide, cover less."""
+    wide = min(1.5, L)
+    A = smoothstep(-wide, wide, l)[:, None]
+    mix = lambda a, b: A * a + (1 - A) * b
     fw = np.maximum(fw, 1e-4)
     crowded = fw.max(-1, keepdims=True)
     # the mean of a square wave of period 2 over a box, along each axis: +1 on even cells
     box = fw * (1 + 0.5 * smoothstep(1.0, 2.0, px))[:, None]
     area = lambda x: np.abs(np.mod(x, 2.0) - 1.0)            # its integral, up to sign and a constant
-    wave = (area(xy - box / 2) - area(xy + box / 2)) / box
+    wave = (area(q - box / 2) - area(q + box / 2)) / box
     light = 0.5 - 0.5 * np.prod(wave, -1, keepdims=True) * (1 - smoothstep(0.35, 0.8, crowded))
     a, b = LOOK['FLOOR_A'].reshape(2, 3), LOOK['FLOOR_B'].reshape(2, 3)
-    col = np.where(A, a[1], b[1]) * (1 - light) + np.where(A, a[0], b[0]) * light
+    col = mix(a[1], b[1]) * (1 - light) + mix(a[0], b[0]) * light
     half = (LOOK['LINE'] / px)[:, None]
-    line = np.clip(np.minimum(half + 0.5 - np.abs(xy - np.round(xy)) / fw, 2 * half), 0.0, 1.0)
+    line = np.clip(np.minimum(half + 0.5 - np.abs(q - np.round(q)) / fw, 2 * half), 0.0, 1.0)
     line = 0.75 * line.max(-1, keepdims=True) * (1 - smoothstep(0.15, 0.35, crowded))
     haze = 1 - np.exp(-way / LOOK['HAZE'])[:, None]
-    return (col + (1 - col) * line) * (1 - haze) + np.where(A, LOOK['HORIZON_A'], LOOK['HORIZON_B']) * haze
+    return (col + (1 - col) * line) * (1 - haze) + mix(LOOK['HORIZON_A'], LOOK['HORIZON_B']) * haze
 
 
 def srgb(x):
@@ -540,6 +569,7 @@ class Backdrop:
     def __init__(self, side_i):
         e = D['eyes'][side_i]
         self.l0, self.n0, self.axes = eye_of(e)
+        self.e = e
         gx, gy, r0, m = FOVEA[4 * side_i:4 * side_i + 4] if FOVEA else (0.0, 0.0, np.inf, 1.0)
 
         def forth(r):      # F
@@ -554,7 +584,8 @@ class Backdrop:
         F = np.hypot(qx, qy)
         t = m * np.maximum(F - r0, 0.0)
         across = np.where(F > r0, (r0 + np.sinh(t) / m) / F, 1.0) if FOVEA else np.ones_like(F)
-        along = np.cosh(t)
+        self.along = along = np.cosh(t)
+        self.g = gx, gy
         self.px, self.py = gx + across * qx - 0.5, gy + across * qy - 0.5      # as pixel_rays has them
         # the texture's corners lie far outside the picture: no pixel there
         rim = 4 * along
@@ -564,9 +595,11 @@ class Backdrop:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=())
-        xy = chart(l, r_of(l)[:, None] * n)[:, :2].reshape(shape + (2,))
-        fw = (np.abs(np.repeat(xy[:, 1::2] - xy[:, 0::2], 2, 1)) + np.abs(np.repeat(xy[1::2] - xy[0::2], 2, 0))).reshape(-1, 2)
-        col = np.where((kind == 3)[:, None], look_floor(l, way, xy.reshape(-1, 2), fw, np.sqrt(along * across).ravel()),
+        self.way = way
+        at = embed(l, n)
+        q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(shape + (3,))
+        fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
+        col = np.where((kind == 3)[:, None], look_floor(l, way, q.reshape(-1, 3), fw, np.sqrt(along * across).ravel()),
                        look_sky(l, chart(l, n)))
         # each pixel's place among the texels, and its four
         X, Y = np.meshgrid(np.arange(W) + 0.5 - gx, np.arange(H) + 0.5 - gy)
@@ -575,8 +608,10 @@ class Backdrop:
         x, y = X * k - 0.5 - axis[0][0], Y * k - 0.5 - axis[1][0]
         ix, iy = np.floor(x).astype(int), np.floor(y).astype(int)
         x -= ix; y -= iy
+        self.coarse = r > r0
         self.four = [((iy + j) * shape[1] + ix + i, (x if i else 1 - x) * (y if j else 1 - y)) for j in (0, 1) for i in (0, 1)]
-        self.seen = srgb(sum(w[..., None] * col[at] for at, w in self.four))
+        # a texel is a finished pixel: what is brighter than white is white before it is mixed
+        self.seen = srgb(sum(w[..., None] * np.minimum(col[at], 1.0) for at, w in self.four))
         self.ends = self.share(kind < 0) == 0
         self.views = {f'{what} of {name}': self.share((kind == k) & ((l > 0) == (name == 'A'))) > 0.5
                       for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
@@ -589,10 +624,34 @@ class Backdrop:
         """The texels these pixels mix."""
         return np.unique(np.concatenate([at[pixels & (w > MIN_SHARE)] for at, w in self.four]))
 
+    def crossed(self, pixels):
+        """The pixels that mix one of these pixels' texels with a body on one of its rays, one a pixel
+        along it (foveation.gdshaderinc, ZONE_RAYS; by the size of a texel in the middle of its tile, so a
+        ray more or less): what is thinner than a texel or ends in it shows in its colour by its share.
+        What hides a body from these rays is what the texel's middle shows, so across the edge of a floor
+        nearer than that the body shows through."""
+        out = np.zeros_like(pixels)
+        if not FOVEA or not pixels.any():
+            return out
+        at = self.texels(pixels)
+        size = self.along.ravel()[at]
+        x, y = self.px.ravel()[at] + 0.5 - self.g[0], self.py.ravel()[at] + 0.5 - self.g[1]
+        r = np.maximum(np.hypot(x, y), 1e-9)
+        met = np.zeros(self.px.size, bool)
+        for more in (-1, 0, 1):
+            n = np.clip(np.ceil(size).astype(int) + more, 2, ZONE_RAYS)
+            for j in range(n.max()):
+                k = np.nonzero(j < n)[0]
+                off = ((j + 0.5) / n[k] - 0.5) * size[k] / r[k]
+                rays = to_tangent(self.n0, pixel_rays(self.e, self.g[0] + x[k] * (1 + off) - 0.5, self.g[1] + y[k] * (1 + off) - 0.5), self.axes)
+                kind, _, _, way = trace(self.l0, self.n0, rays, floor=False)
+                met[at[k[np.isin(kind, (1, 2)) & (way < self.way[at[k]])]]] = True
+        return self.share(met) > MIN_SHARE
+
     def body(self, pixels, bodies=(1, 2), but=None):
         """The pixels that mix one of these pixels' texels whose ray meets a body of these kinds
         (but: and whose centre is not on these). Foveation's texture has bodies too
-        (docs/geometry.md, the tail and what is seen through the lens), a texel's all over the
+        (docs/geometry.md: those in the curved zone or seen through the lens), a texel's all over the
         pixels that mix it."""
         if not FOVEA or not pixels.any():
             return np.zeros_like(pixels)
@@ -606,11 +665,24 @@ class Backdrop:
         return self.share(met) > MIN_SHARE
 
 
+def excess(img):
+    """How much redder and greener each pixel is than its other two colours, of 255."""
+    return img[..., 0] - np.maximum(img[..., 1], img[..., 2]), img[..., 1] - np.maximum(img[..., 0], img[..., 2])
+
+
 def body_masks(img):
     """Red balls and green cubes, including the dark edges and filtered colours."""
     red = (img[..., 0] - np.maximum(img[..., 1], img[..., 2])) > 60
     green = (img[..., 1] - np.maximum(img[..., 0], img[..., 2])) > 60
     return red, green
+
+
+def moved(seen, traced, by):
+    """Whether an image seen where its traced one is not (masks; by: from the traced one's centre to its,
+    px down and across) is that image moved: moved so, the traced one is nearer to it. A few pixels
+    astray at one end of a long sliver take its centre as far, and are no move."""
+    there = ndimage.shift(traced.astype(float), by, order=1)
+    return np.abs(seen - there).sum() < np.abs(seen ^ traced).sum()
 
 
 def open_background(img):
@@ -619,11 +691,12 @@ def open_background(img):
     return ~ndimage.binary_dilation(red | green)
 
 
-def check_background(img, back, mixed):
+def check_background(img, back, mixed, crossed):
     """Every pixel of the background against back (a Backdrop), but those that mix a body's texel
     (mixed) and those whose ray does not end: the share of another colour, whether it passes, a line
-    to print, the pixels of another colour."""
-    background = open_background(img)
+    to print, the pixels of another colour. crossed: the pixels a traced body shows through by a
+    share, no background at all."""
+    background = open_background(img) & ~crossed
     judged = background & ~mixed & back.ends
     off = judged & (np.abs(img - back.seen).max(-1) > MAX_COLOUR)
     n, of = int(judged.sum()), int(background.sum())
@@ -654,8 +727,11 @@ def check_eye(pre, side_i, eye_name):
     img, other = (np.asarray(Image.open(f'{pre}_app_{name}.png').convert('RGB'), int)
                   for name in (eye_name, names[1 - names.index(eye_name)]))
     back = Backdrop(side_i)
-    mixed = back.body(~open_background(img))
-    _, ok, line, off = check_background(img, back, mixed)
+    mixed, crossed = back.body(~open_background(img)), np.zeros((H, W), bool)
+    _, ok, line, off = check_background(img, back, mixed, crossed)
+    if FOVEA and off.sum() < MAX_CROSSED * W * H:
+        crossed = back.crossed(off)
+        _, ok, line, off = check_background(img, back, mixed, crossed)
     print(f'{eye_name}: eye l {back.l0:.3f} | {line}')
     # Nothing more to learn from this eye. With the wrong view, searching for a subpixel ring at
     # every displaced pixel can exhaust the CI timeout.
@@ -663,7 +739,7 @@ def check_eye(pre, side_i, eye_name):
         return False
     # The check must notice a spoiled eye here and now, or its PASS says nothing: a limit loosened
     # too far, a view it does not look at.
-    tried = {name: check_background(bad, back, mixed)[:2] for name, bad in spoiled(img, other, back)}
+    tried = {name: check_background(bad, back, mixed, crossed)[:2] for name, bad in spoiled(img, other, back)}
     blind = [name for name, (_, passes) in tried.items() if passes]
     least = min(tried, key=lambda name: tried[name][0])
     print(f'{eye_name}, its background spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed')
@@ -679,20 +755,30 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     e = D['eyes'][side_i]
     l0, n0, axes = back.l0, back.n0, back.axes
     red, green = body_masks(img)
+    if FOVEA:
+        # a coarse texel on a body's edge has the body's colour by its share: the edge is where that
+        # passes HALF of the way from the background's
+        linear = lambda x: np.where(x <= 10.3, x / 12.92 / 255, ((x / 255 + 0.055) / 1.055) ** 2.4)
+        red, green = (np.where(back.coarse, now - then > HALF * (1 - then), mask) for now, then, mask in
+                      zip(excess(linear(img)), excess(linear(back.seen)), (red, green)))
     body = red | green
     # every image: rays on a coarse grid over the whole picture
     gy, gx = np.mgrid[0:H:GRID, 0:W:GRID]
     gy = gy.ravel(); gx = gx.ravel()
     gk, _, _, _ = trace(l0, n0, to_tangent(n0, pixel_rays(e, gx.astype(float), gy.astype(float)), axes))
-    # each pixel's texel size (foveation, FOVEA: along r, the larger), 1 without
-    texel = np.ones((H, W))
+    # each pixel's texel size (foveation, FOVEA: along r, the larger), 1 without, and its share of it
+    texel, share = np.ones((H, W)), np.ones((H, W))
     if FOVEA:
         fgx, fgy, fr0, fm = FOVEA[4 * side_i:4 * side_i + 4]
         r = np.hypot(np.arange(W)[None, :] + 0.5 - fgx, np.arange(H)[:, None] + 0.5 - fgy)
-        texel = np.where(r > fr0, np.sqrt(1 + (fm * (r - fr0)) ** 2), 1.0)
+        t = fm * np.maximum(r - fr0, 0)
+        texel = np.sqrt(1 + t ** 2)
+        share = np.where(r > fr0, (fr0 + np.arcsinh(t) / fm) / np.maximum(r, 1), 1.0) / texel
     reach = int(np.ceil(MAX_EDGE * texel.max())) + 1
-    near_red = ndimage.binary_dilation(red, iterations=reach)
-    near_green = ndimage.binary_dilation(green, iterations=reach)
+    # an image thinner than a texel shows by its share of it, a tint over the background there
+    tint = [texel * (now - then) > MIN_TINT for now, then in zip(excess(img), excess(back.seen))]
+    near_red, near_green = (ndimage.binary_dilation(mask | faint & (texel > 1), iterations=reach)
+                            for mask, faint in zip((red, green), tint))
     def steady(xs, ys, kind, has, bodies=(1, 2)):
         """Whether pixels (xs, ys) are what the trace says at their centres all across: rays a quarter
         of a pixel from the centre each way meet the body kind (has) or don't (not has). Where they
@@ -758,9 +844,22 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
         j, px, py = (np.take_along_axis(a[more], b, 1).ravel() for a in (j, px, py))
         found[j[newton(j, px, py)]] = True
         return found
+    def specks(which):
+        """Whether the images these grid rays (gx, gy) meet are specks, less than MIN_SPECK texels in all: one
+        may lie between the texels' rays. By the rays round each, two texels every way."""
+        out = np.zeros(len(which), bool)
+        for i, j in enumerate(which):
+            span = int(np.ceil(2 * texel[gy[j], gx[j]]))
+            y, x = np.mgrid[-span:span + 1, -span:span + 1]
+            k, _, _, _ = trace(l0, n0, to_tangent(n0, pixel_rays(e, gx[j] + x.ravel().astype(float), gy[j] + y.ravel().astype(float)), axes))
+            lab, _ = ndimage.label((k == gk[j]).reshape(x.shape), np.ones((3, 3)))
+            out[i] = lab[span, span] > 0 and (lab == lab[span, span]).sum() * share[gy[j], gx[j]] < MIN_SPECK
+        return out
     lack = ((gk == 1) & ~near_red[gy, gx]) | ((gk == 2) & ~near_green[gy, gx])
     li = np.nonzero(lack)[0]
     lack[li] = steady(gx[li].astype(float), gy[li].astype(float), gk[li], True)
+    if FOVEA:
+        lack[li] &= ~specks(li)
     lacking = int(lack.sum())
     ok = lacking == 0
     line = f'{lacking} grid rays meet a body the picture lacks'
@@ -812,20 +911,24 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
             met[at] = thin(back.px.ravel()[at], back.py.ravel()[at], code, np.full(len(at), 0.25), np.ones(len(at), bool))
             far &= ~(lit & (back.share(met) > MIN_SHARE))
         far_all |= far
-        lab, nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))
+        nb = ndimage.label(ndimage.binary_dilation(Rf, iterations=2))[1]
+        # each image's thick part: rings thinner than MIN_THICK samples run into it near the photon sphere
+        lab, thick = ndimage.label(ndimage.distance_transform_edt(Rf) > MIN_THICK / 2 * texel)
         worst, measured = 0.0, 0
-        for k in range(1, nb + 1):
-            reg = lab == k
+        for k in range(1, thick + 1):
+            at = lab == k
+            reg = ndimage.binary_dilation(at, iterations=int(np.ceil(MIN_THICK / 2 * texel[at].max())) + 1)
             ry, rx = np.nonzero(Rf & reg); gy2, gx2 = np.nonzero(A & reg & ~spread)
             img_k = Rf & reg
-            outline = img_k & ~ndimage.binary_erosion(img_k)
-            if len(rx) < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
+            if share[img_k].sum() < MIN_IMAGE:
                 continue
             if len(gx2) == 0:
                 worst = 99.0; continue
             touches = rx.min() == 0 or ry.min() == 0 or rx.max() == W - 1 or ry.max() == H - 1
             if not touches:
                 off = float(np.hypot(rx.mean() - gx2.mean(), ry.mean() - gy2.mean())) / texel[int(ry.mean()), int(rx.mean())]
+                if off > MAX_OFFSET and not moved(A & reg & ~spread, img_k, (gy2.mean() - ry.mean(), gx2.mean() - rx.mean())):
+                    off = 0.0
                 if os.environ.get('CURVED_DIFF') and off > MAX_OFFSET:
                     print(f'  {eye_name} {name}: image of {len(rx)} px at ({rx.mean():.0f}, {ry.mean():.0f}), '
                           f'{len(gx2)} in the picture, centre {off:.2f} px off')
