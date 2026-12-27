@@ -249,7 +249,7 @@ func _geometry() -> void:
 			"height within %s m, off the foot by %.3f of the way at most" % [_e(landed), foot])
 	U.check(tag + "floor_distance is the way up the floor's normal", dist3 < 0.005 * bend and dist5 < 0.025 * bend,
 			"within %.4f m up to %.2f m, %.4f m up to %.2f m" % [dist3, 0.3 * bend, dist5, 0.5 * bend])
-	# the Hessian: the height's second difference along a geodesic
+	# the Hessian: the height's second difference along a geodesic, which keeps no more than float32 leaves it
 	var hess := 0.0
 	var t := 0.05 * bend
 	for i in 200:
@@ -262,7 +262,7 @@ func _geometry() -> void:
 		var b := sp.geodesic(l, n, -X, t, [])
 		var second := (sp.height(a[0], a[1]) - 2.0 * sp.height(l, n) + sp.height(b[0], b[1])) / (t * t)
 		hess = U.worst(hess, absf(second - sp.height_hess(l, n, X).dot(X)))
-	U.check(tag + "height_hess is the height's second difference", hess < maxf(5e-3 / bend, 1e-6 * sp.Rout / (t * t)),       # or float32's own "within %s per m" % _e(hess))
+	U.check(tag + "height_hess is the height's second difference", hess < maxf(5e-3 / bend, 1e-6 * sp.Rout / (t * t)), "within %s per m" % _e(hess))
 
 
 ## How far the viewer's axes are from orthonormal with up the floor's normal, and the feet from the floor.

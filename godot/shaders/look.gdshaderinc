@@ -144,7 +144,7 @@ float look_grav_floor(float rho) {
 // potential's gradient (f' n_z, (f / r) (e_z - n_z n)), f docs/gravity.md's (WormholeSpace.gravity_f):
 // out in a flat universe r + beta / r^2, on the throat's cylinder a rising exponential and its image
 // (g_grav: ln f at its end, its rate), on a fillet from g_gravtab (ln f and its rate in s = int dl / r at
-// its nodes, even in s: WormholeSpace._build_gravity). On the flat floor it is look_grav_floor.
+// its nodes, even in asinh of s to the fillet's outer end: WormholeSpace._build_gravity). On the flat floor it is look_grav_floor.
 float look_grav_at(float l, float r, float nz) {
 	float al = abs(l);
 	vec2 f;
@@ -157,9 +157,11 @@ float look_grav_at(float l, float r, float nz) {
 		float n = float(textureSize(g_gravtab, 0).x);
 		float m = sqrt((g_prof.x + 2.0 * g_prof.y) / g_prof.x);
 		float half_ = 0.5 * (g_prof2.w + (al - g_prof.z) / g_prof.y);
-		// s up to a factor, at theta: 0 where the fillet starts, 1 where it ends
-		vec3 s = vec3(geo_atan2(m * geo_sin(half_), geo_cos(half_)), geo_atan2(m * geo_sin(0.5 * g_prof2.w), geo_cos(0.5 * g_prof2.w)), geo_atan2(m, 1.0));
-		float x = (s.x - s.y) / (s.z - s.y);
+		// s at the fillet's end less s at theta and at its start
+		float end = geo_atan2(m, 1.0);
+		vec2 y = 2.0 * g_prof.y / (g_prof.x * m) * (end - vec2(geo_atan2(m * geo_sin(half_), geo_cos(half_)), geo_atan2(m * geo_sin(0.5 * g_prof2.w), geo_cos(0.5 * g_prof2.w))));
+		y = log(max(y, vec2(0.0)) + sqrt(y * y + 1.0));
+		float x = 1.0 - y.x / y.y;
 		vec2 t = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
 		f = exp(t.x) * vec2(1.0, t.y / r);
 	}

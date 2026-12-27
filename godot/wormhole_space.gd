@@ -10,9 +10,8 @@ extends RefCounted
 ## stands inside the cylinder. floor_point places a point from a chart, to_floor projects
 ## from the space, floor_distance measures an R⁴ chord as the ball and box definitions do.
 
-const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in units of min(fillet, rho0) (it takes none elsewhere)
-const GRAV_NODES := 64  # spans of gravity's table on the fillet, even in s (_build_gravity)
-const GRAV_STEP := 0.05  # its RK4 steps in s, at most
+const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in units of min(fillet, r) there (it takes none elsewhere)
+const GRAV_NODES := 64  # spans of gravity's table on the fillet, even in asinh(s to its outer end) (_build_gravity)
 
 var rho0: float
 var h: float
@@ -28,7 +27,7 @@ var grav_log := 0.0
 var grav_k := 1.0
 var grav_beta := 0.0
 var _grav_tab := PackedFloat64Array()
-var _grav_from := 0.0           # s at the fillet's start and all its length in s
+var _grav_end := 0.0            # s where the fillet ends, and asinh of all its length in s
 var _grav_span := 1.0
 
 
@@ -40,11 +39,22 @@ func _init(throat_radius := 0.0, half_length := 0.0, fillet_radius := 0.0, p_lif
 
 ## The intrinsic geometry, in metres. Translating the floor changes only lift.
 func set_profile(throat_radius: float, half_length: float, fillet_radius: float) -> void:
+	_set_profile(throat_radius, half_length, fillet_radius, maxf(half_length - fillet_radius, 0.0))
+
+
+## The menu's sizes (sizes), as they are given: a cylinder's length out of a sum and a difference would
+## drift by its last digits.
+func set_sizes(radius: float, cylinder: float, fillet_radius: float, p_lift: float) -> void:
+	lift = p_lift
+	_set_profile(radius, 0.5 * cylinder + fillet_radius, fillet_radius, 0.5 * cylinder)
+
+
+func _set_profile(throat_radius: float, half_length: float, fillet_radius: float, half_cylinder: float) -> void:
 	rho0 = throat_radius
 	h = half_length
 	fillet = fillet_radius
-	Lc = maxf(h - fillet, 0.0)
-	th0 = asin(maxf(1.0 - h / fillet, 0.0))
+	Lc = half_cylinder
+	th0 = asin(maxf(1.0 - h / fillet, 0.0)) if Lc == 0.0 else 0.0
 	L = Lc + fillet * (PI / 2.0 - th0)
 	Rout = rho0 + fillet
 	_build_gravity()
@@ -109,7 +119,7 @@ func l_of_r(rr: float) -> float:
 ## keeps its angle to the geodesic's direction, which is (vl, b / r) there.
 ## With trace ([points of R^4, their lengths along], Arrays: ray's), it also notes points of the path
 ## (_trace), stops where it goes through the floor and finds a fillet's end coarser (_cross); step: a
-## fillet's RK4 steps, in units of min(fillet, rho0).
+## fillet's RK4 steps, in units of min(fillet, r).
 func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, trace = null, step := STEP) -> Array:
 	if dist <= 0.0:
 		return [l, n, frame.duplicate()]
@@ -182,7 +192,7 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 			# a fillet, on side sg (at l = 0, where fillets meet with no cylinder: the side it goes to)
 			if sg == 0.0:
 				sg = signf(vl)
-			var hs := minf(left, step * minf(fillet, rho0))
+			var hs := minf(left, step * minf(fillet, r(l)))
 			var y1 := _fillet_step(l, vl, psi, b, hs, sg)
 			# Past a crease (h < fillet: the fillets meet at l = 0 at an angle) the circle's
 			# continuation narrows below r_min, down to rho0: a path with rho0 < b < r_min, which
@@ -508,17 +518,14 @@ func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	return trace
 
 
-const RAY_STEP := 0.5           # units of min(fillet, rho0): ray's RK4 steps on a fillet
+const RAY_STEP := 0.5           # units of min(fillet, r): a fillet's RK4 steps where a guess is enough (Hands)
 const RAY_TOL := 0.01           # m: how far a ray's helix on the cylinder strays from its points' chords
 
 
-## The length the space bends over at l: r(l) in a flat universe, the throat's radius on its
-## cylinder, the fillet's radius on a fillet (BallWorld.flight's steps).
+## The length the space bends over at l: r(l), or a fillet's radius on it if less (free_motion's steps).
 func bend(l: float) -> float:
 	var al := absf(l)
-	if al >= L:
-		return r(l)
-	return rho0 if al <= Lc else fillet
+	return minf(r(l), fillet) if al > Lc and al < L else r(l)
 
 
 ## A chart position on one side (+1: chart A, -1: chart B) to the point of the space there. A chart
@@ -760,10 +767,11 @@ func _cut_l(p: float, u: float, z: float) -> float:
 		if high <= low:
 			return best
 	# Bisect in angle to resolve both ends, including the cylinder's tangent.
-	# Use g*q*y, which stays finite at the axis and at the cylinder.
+	# Use g*q*y, which stays finite at the axis and at the cylinder. Next to the
+	# axis p changes by r / p times as much as r, and a wide arc needs more digits.
 	var lo := acos(clampf((Rout - low) / fillet, 0.0, 1.0))
 	var hi := acos(clampf((Rout - high) / fillet, 0.0, 1.0))
-	for _it in 30:
+	for _it in 30 + ceili(3.0 * log(maxf(fillet, 1.0))):
 		var mid := 0.5 * (lo + hi)
 		var x := fillet * cos(mid)
 		var rr := Rout - x
@@ -892,41 +900,47 @@ func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float) -> Arr
 ## The rate of f, r f' / f, in place of f: far down a long or narrow throat f itself is out of a
 ## number's range. In s = int dl / r, the throat's own measure of its length, that rate g obeys
 ##   dg/ds = 2 - g^2 - sin(theta) g,      d ln f / ds = g,
-## and never leaves 0 .. sqrt 2: a tube a thousand times longer than it is wide takes as few steps as
-## it has widths. On the cylinder g = sqrt 2 th(grav_k l). Out in the flat universe f = r + beta / r^2
-## has one g where the fillet ends, which gives beta, and with it ln f there and all the way back.
+## and never leaves 0 .. sqrt 2. On the cylinder g = sqrt 2 th(grav_k l). Out in the flat universe
+## f = r + beta / r^2 has one g where the fillet ends, which gives beta, and with it ln f there and all
+## the way back. Over a step f'' + sin(theta) f' = 2 f is linear: by Magnus's fourth-order rule, exact for a
+## constant sin(theta). A neck a hundred thousand times narrower than its bend is hundreds of units of s
+## long, all but uniform: the nodes, a unit apart or less near the outer end, where the bend is done in a
+## few, spread along it, and are as many for any shape.
 func _build_gravity() -> void:
 	grav_k = sqrt(2.0) / rho0
-	_grav_from = _conformal(th0)
-	_grav_span = _conformal(0.5 * PI) - _grav_from
+	_grav_end = _conformal(0.5 * PI)
+	_grav_span = asinh(_grav_end - _conformal(th0))
 	var g := sqrt(2.0) * tanh(grav_k * Lc)
 	var log_f := 0.0
-	var sub := ceili(_grav_span / GRAV_NODES / GRAV_STEP)
-	var ds := _grav_span / (GRAV_NODES * sub)
-	var s0 := _sin_at(_grav_from)
+	var from := sinh(_grav_span)          # from the outer end
 	_grav_tab.resize(3 * GRAV_NODES + 3)
 	_grav_tab[0] = 0.0
 	_grav_tab[1] = g
-	_grav_tab[2] = 2.0 - g * (g + s0)
-	for i in GRAV_NODES * sub:
-		var s := _grav_from + i * ds
-		var sm := _sin_at(s + 0.5 * ds)
-		var s1 := _sin_at(s + ds)
-		var a := 2.0 - g * (g + s0)
-		var gb := g + 0.5 * ds * a
-		var b := 2.0 - gb * (gb + sm)
-		var gc := g + 0.5 * ds * b
-		var c := 2.0 - gc * (gc + sm)
-		var gd := g + ds * c
-		var d := 2.0 - gd * (gd + s1)
-		log_f += ds / 6.0 * (g + 2.0 * gb + 2.0 * gc + gd)
-		g += ds / 6.0 * (a + 2.0 * b + 2.0 * c + d)
-		s0 = s1
-		if (i + 1) % sub == 0:
-			var k := 3 * (i + 1) / sub
-			_grav_tab[k] = log_f
-			_grav_tab[k + 1] = g
-			_grav_tab[k + 2] = 2.0 - g * (g + s1)
+	_grav_tab[2] = 2.0 - g * (g + _sin_at(_grav_end - from))
+	for i in GRAV_NODES:
+		var to := sinh(_grav_span * (GRAV_NODES - 1 - i) / GRAV_NODES)
+		var ds := from - to
+		var gauss := 0.5 * ds / sqrt(3.0)
+		var s := _grav_end - 0.5 * (from + to)
+		var a := _sin_at(s - gauss)
+		var b := _sin_at(s + gauss)
+		var c := 0.5 * gauss * ds * (b - a)
+		# (f, f') times the exponential of [[0, u], [v, 2 m]]: e^m (ch d + (matrix - m) sh d / d)
+		var u := ds + c
+		var v := 2.0 * (ds - c)
+		var m := -0.25 * ds * (a + b)
+		var d := sqrt(m * m + u * v)
+		var e := exp(-2.0 * d)
+		var ch := 0.5 * (1.0 + e)
+		var sh := 0.5 * (1.0 - e) / d
+		var f := ch + sh * (u * g - m)
+		g = (ch * g + sh * (v + m * g)) / f
+		log_f += m + d + log(f)
+		var k := 3 * i + 3
+		_grav_tab[k] = log_f
+		_grav_tab[k + 1] = g
+		_grav_tab[k + 2] = 2.0 - g * (g + _sin_at(_grav_end - to))
+		from = to
 	var x := (1.0 - g) / (2.0 + g)
 	grav_beta = x * Rout * Rout * Rout
 	grav_log = log(Rout * (1.0 + x)) - log_f
@@ -974,21 +988,29 @@ func gravity_rate(l: float) -> PackedFloat64Array:
 	if al <= Lc:
 		var e := exp(-2.0 * grav_k * al)
 		return PackedFloat64Array([grav_log + grav_k * (al - Lc) + log((1.0 + e) / (1.0 + exp(-2.0 * grav_k * Lc))), sg * sqrt(2.0) * (1.0 - e) / (1.0 + e)])
+	# x along the nodes: s = _grav_end - sinh((GRAV_NODES - x) d)
 	var d := _grav_span / GRAV_NODES
-	var x := (_conformal(_theta(al)) - _grav_from) / d
+	var x := GRAV_NODES - asinh(_grav_end - _conformal(_theta(al))) / d
 	var i := clampi(int(x), 0, GRAV_NODES - 1)
 	var t := x - i
+	var y0 := (GRAV_NODES - i) * d
+	var s0 := d * cosh(y0)
+	var s1 := d * cosh(y0 - d)
+	var g0 := _grav_tab[3 * i + 1]
+	var g1 := _grav_tab[3 * i + 4]
 	var f0 := _grav_tab[3 * i]
-	var m0 := d * _grav_tab[3 * i + 1]
-	var c0 := 0.5 * d * d * _grav_tab[3 * i + 2]
+	var m0 := s0 * g0
+	var c0 := 0.5 * (s0 * s0 * _grav_tab[3 * i + 2] - d * d * sinh(y0) * g0)
+	var m1 := s1 * g1
+	var c1 := 0.5 * (s1 * s1 * _grav_tab[3 * i + 5] - d * d * sinh(y0 - d) * g1)
 	# what the parabola from the first node leaves at the second, of the value and the derivatives
 	var a := _grav_tab[3 * i + 3] - f0 - m0 - c0
-	var b := d * _grav_tab[3 * i + 4] - m0 - 2.0 * c0
-	var c := 0.5 * d * d * _grav_tab[3 * i + 5] - c0
+	var b := m1 - m0 - 2.0 * c0
+	var c := c1 - c0
 	var p := 10.0 * a - 4.0 * b + c
 	var q := -15.0 * a + 7.0 * b - 2.0 * c
 	var o := 6.0 * a - 3.0 * b + c
-	var g := (m0 + t * (2.0 * c0 + t * (3.0 * p + t * (4.0 * q + t * 5.0 * o)))) / d
+	var g := (m0 + t * (2.0 * c0 + t * (3.0 * p + t * (4.0 * q + t * 5.0 * o)))) / (d * cosh(y0 - t * d))
 	return PackedFloat64Array([f0 + t * (m0 + t * (c0 + t * (p + t * (q + t * o)))), sg * g])
 
 
@@ -1018,6 +1040,27 @@ func floor_gravity(rho: float) -> float:
 	var along := 3.0 * grav_beta * lift * rho / r5
 	var up := 1.0 + grav_beta / (r2 * r1) - 3.0 * grav_beta * lift * lift / r5
 	return sqrt(along * along + up * up)
+
+
+## Free motion under gravity for dt: dynamics_step's steps, none longer than FREE_STEP of what the space
+## bends over there: through a throat of centimetres a toy's or the head's own step would leap.
+func free_motion(l: float, n: Vector3, U: Vector4, dt: float, grav: float, frame: Array = []) -> Array:
+	var left := dt
+	var out := [l, n, U, frame]
+	while left > 0.0:
+		var near := FREE_STEP * bend(out[0])
+		var h := left
+		if (out[2] as Vector4).length() * h > near:
+			h = maxf(near / (out[2] as Vector4).length(), dt / FREE_STEPS)
+			if h > left - 1e-9:
+				h = left
+		out = dynamics_step(out[0], out[1], out[2], h, grav, out[3])
+		left -= h
+	return out
+
+
+const FREE_STEP := 0.3
+const FREE_STEPS := 200         # of them at most
 
 
 ## One RK4 step of free motion under gravity, -grav * potential_grad (geodesic + force).

@@ -14,8 +14,9 @@
 
 const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_TRIES = 64;        // blocks of copies tried on the cylinder (1 or 2 on average)
-const int ZONE_STEPS = 48;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
-const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it
+const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
+const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
+const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
 
 // How far from its centre in R^4 a body reaches: the 4D box [-s, s]^4 lies within 2 s of its centre; a
@@ -153,8 +154,8 @@ ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float s
 // curvature: a slab is flat and a ball's distance only curves up), so the part is not reached
 // before g + dg s - bend s^2 / 2 = 0: the furthest of the parts' roots. No shape of the throat or the
 // body lets a step pass a way in, and near one the steps are Newton's. along: the body and all it
-// covers moved by up to that much along w either way.
-float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along) {
+// covers moved by up to that much along w either way. tol: a point so near a surface is on it.
+float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol) {
 	vec4 g, dg;
 	if (q.cube) {
 		vec4 v = q.slab * p - q.offset;
@@ -169,7 +170,7 @@ float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along) {
 	}
 	vec4 r = sqrt(dg * dg + 2.0 * bend * max(g, vec4(0.0)));
 	vec4 s = mix((dg + r) / max(bend, GEO_TINY20), 2.0 * g / max(r - dg, vec4(GEO_TINY20)), lessThan(dg, vec4(0.0)));
-	s = mix(vec4(0.0), s, greaterThan(g, vec4(ZONE_TOL)));
+	s = mix(vec4(0.0), s, greaterThan(g, vec4(tol)));
 	return max(max(s.x, s.y), max(s.z, s.w));
 }
 
@@ -180,10 +181,11 @@ vec2 zone_slab_theta(float A, float w, float q2) {
 	float R = g_prof.y, th0 = g_prof2.w;
 	float dx = g_prof2.x - A, dw = w - (g_prof.z - R * geo_sin(th0));
 	float d = sqrt(dx * dx + dw * dw);
-	float c = (R * R + d * d - q2) / max(2.0 * R * d, GEO_TINY20);
-	if (c >= 1.0) return vec2(1.0, 0.0);
-	if (c <= -1.0) return vec2(th0, 0.5 * GEO_PI);
-	float at = geo_atan2(dw, dx), al = geo_acos(c);
+	// by the half angle: the cosine of a body's on a wide bend is 1 in float32
+	float s2 = (q2 - (R - d) * (R - d)) / max(4.0 * R * d, GEO_TINY20);
+	if (s2 <= 0.0) return vec2(1.0, 0.0);
+	if (s2 >= 1.0) return vec2(th0, 0.5 * GEO_PI);
+	float at = geo_atan2(dw, dx), al = 2.0 * geo_asin(sqrt(s2));
 	vec2 s = vec2(1e9, -1e9);
 	for (int k = -1; k <= 1; k++) {
 		float a1 = max(at - al + ZONE_PI2 * float(k), th0), a2 = min(at + al + ZONE_PI2 * float(k), 0.5 * GEO_PI);
@@ -242,9 +244,8 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 	float q2 = reach * reach - q.off * q.off;
 	if (q2 <= 0.0) return false;
 	float psi_c = geo_atan2(q.c.y, q.c.x);
-	// the angle the bounding ball spans from the axis: 1 - cos dmax = q^2 / (2 r A), r >= r_min
-	float cd = 1.0 - q2 / max(2.0 * g_prof2.z * A, GEO_TINY20);
-	float dmax = cd > -1.0 ? geo_acos(cd) : GEO_PI;
+	// the angle the bounding ball spans from the axis: sin^2(dmax / 2) = q^2 / (4 r A), r >= r_min
+	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
 	float R = g_prof.y;
 	for (int k = z.first; k <= 4; k++) {
 		bool eye = k == z.first;
@@ -267,7 +268,7 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 				vec2 way;
 				zone_leg_point(z, k, x, p, dp, way);
 				float speed = length(dp);
-				float step = zone_step(q, p, dp / speed, bend, 0.0);
+				float step = zone_step(q, p, dp / speed, bend, 0.0, ZONE_TOL + ZONE_ULPS * speed * max(x, 1.0));
 				if (step == 0.0) {
 					if (i == 0 && eye) break;
 					if (way.y >= h.len) return false;
@@ -317,7 +318,7 @@ bool zone_meet(ZonePath z, ZoneBody q, inout ZoneHit h) {
 					count_step();
 #endif
 					vec2 sc = geo_sincos(psi_c + x);
-					float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1);
+					float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1, ZONE_TOL + ZONE_ULPS * g_prof.x);
 					if (step == 0.0) {
 						in_ = block > 1.0 || j > 0 || !eye || x != x0;
 						break;

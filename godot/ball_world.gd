@@ -196,7 +196,7 @@ func step(delta: float, hands: Array[Ball]) -> void:
 				continue
 			var before: Array = [b.l, b.n, b.U, b.still]
 			var k := drag(b)
-			var s := space.dynamics_step(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
+			var s := space.free_motion(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
 			b.l = s[0]
 			b.n = s[1]
 			b.U = _air(s[2], k, 0.5 * DT)
@@ -566,7 +566,7 @@ func _box_at(l: float, n: Vector3, F: Array) -> Array:
 ## Free motion: the centre moves as a ball does, the axes are transported along and turn by w.
 func _integrate_cube(c: Cube) -> void:
 	var k := drag(c)
-	var s := space.dynamics_step(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
+	var s := space.free_motion(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
 	c.l = s[0]
 	c.n = s[1]
 	c.U = _air(s[2], k, 0.5 * DT)

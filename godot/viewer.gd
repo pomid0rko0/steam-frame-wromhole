@@ -138,7 +138,7 @@ func coast(dt: float, height: float) -> bool:
 	var steps := maxi(ceili(dt / FALL_DT - 1e-9), 1)
 	var h := dt / steps
 	for _i in steps:
-		var s := space.dynamics_step(hl, hn, V, h, GRAVITY, fh)
+		var s := space.free_motion(hl, hn, V, h, GRAVITY, fh)
 		hl = s[0]
 		hn = s[1]
 		V = s[2]
@@ -176,7 +176,6 @@ func _walk(T: Vector4) -> void:
 	var first := true
 	var ok := []                    # the last place on a bent floor where the head had room, and how
 	var since := 0.0                # far the walk went since
-	var piece := clampf(PIECE * minf(space.fillet, space.rho0), PIECE_MIN, PIECE)
 	while left > 1e-9:
 		if absf(l) >= space.L:
 			var side := signf(l)
@@ -196,7 +195,7 @@ func _walk(T: Vector4) -> void:
 		first = false
 		if ok.is_empty():
 			ok = [l, n, frame]
-		var ds := minf(left, piece)
+		var ds := minf(left, clampf(PIECE * space.bend(l), PIECE_MIN, PIECE))
 		_piece(c, ds)
 		left -= ds
 		since += ds

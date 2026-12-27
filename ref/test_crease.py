@@ -1,9 +1,10 @@
-"""Regression checks of the reference for rays at the crease of a throat with h < R."""
+"""Checks of the reference itself: rays at the crease of a throat with h < R, and rays by pieces."""
 import unittest
 
 import in_box  # noqa: F401
 import numpy as np
 from geo import Space, shoot
+from test_bodies import SHAPES, Way, embed, space as body_space
 from test_gpu import IMAGE_S, l_of
 
 PROFILE = (3.0, 0.4, 1.0)
@@ -20,6 +21,22 @@ class ReferenceTests(unittest.TestCase):
         space = Space(*PROFILE)
         for w in (-0.01, 0.01):
             self.assertEqual(l_of(space, np.array([space.rmin - 0.1, 0, 0, w])), 0)
+
+    def test_ray_by_pieces(self):
+        # Way (test_bodies.py) takes the flat worlds and the cylinder in closed form. The whole ray
+        # by one integration goes the same way.
+        for shape in SHAPES:
+            space = body_space(shape)
+            rng = np.random.default_rng(1)
+            for _ in range(6):
+                eye, alpha = float(rng.uniform(-1, 1) * (space.L + 6)), float(rng.uniform(0.02, np.pi - 0.02))
+                if abs(float(space.r(abs(eye))) * np.sin(alpha) - space.rmin) < 1e-2 * space.rmin:
+                    continue
+                pieces, whole = Way(space, eye, alpha, 20.0), shoot(space, eye, alpha, 20.0, max_step=min(0.05, 0.3 * space.R, 0.3 * space.rho0))
+                s = np.linspace(0, 20, 200)
+                a, b = (embed(space, *way.sol(s)[[0, 2]], np.array([1.0, 0, 0]), np.array([0, 1.0, 0])) for way in (pieces, whole))
+                with self.subTest(shape=shape, eye=eye, alpha=alpha):
+                    self.assertLess(np.abs(a - b).max(), 1e-5)
 
     def test_grazing_rays(self):
         # The reference must cross for b < r_min, turn for b > r_min.

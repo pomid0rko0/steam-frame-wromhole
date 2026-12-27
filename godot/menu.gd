@@ -31,10 +31,10 @@ const SHAPE_KEYS := ["radius", "length", "fillet", "lift"]   # the settings' nam
 const SIZE_RATE := 0.5          # the throat's length, radius or bend held: it grows or shrinks so much a second
 const LENGTH_PAD := 2.0         # m more of the length to it (so the video's 8 m from 0 in 3 s, 80 m in 7)
 # The shape itself sets no limits but nought. Nearer than SIZE_MIN an eye sees nothing (Main.NEAR), and
-# the row's last digit is a centimetre. SIZE_MAX is float32's: at a kilometre from the throat's middle
-# a place's last digit is 0.06 mm, a tenth of a pixel on what is half a metre away.
+# the row's last digit is a centimetre. SIZE_MAX is float32's on the GPU: what is at hand is drawn off by
+# 1e-6 of the throat's size times sqrt(bend / radius) (ref/test_bodies.py), which there is a pixel or two.
 const SIZE_MIN := 0.01          # m
-const SIZE_MAX := 1000.0        # m
+const SIZE_MAX := 100.0         # m
 const NOTICE_TIME := 2.0        # s a notice stays on the line below (notice)
 const REPEAT_AFTER := 0.4       # s a direction is held before it repeats
 const REPEAT := 0.12            # s between repeats
@@ -604,7 +604,8 @@ func _save() -> void:
 	var cfg := _load()
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
-	var shape := main.space.sizes()
+	# the speed check's own throats are not the wearer's choice
+	var shape: Array = main.bench.saved_shape if main.bench.running else main.space.sizes()
 	for i in 4:
 		cfg.set_value("throat", SHAPE_KEYS[i], shape[i])
 	if xr:

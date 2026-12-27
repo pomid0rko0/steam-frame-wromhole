@@ -1,7 +1,7 @@
 class_name Foveation
 extends CompositorEffect
 ## Compute the floor, the sky, what is seen through the curved zone and the bodies in it before the
-## opaque pass, into a texture the floor's quad then samples (floor_sample.gdshaderinc), full size or
+## opaque pass, into a texture the floor's quad then samples (floor_sample.gdshader), full size or
 ## coarser away from the gaze. The compute shader and the quad share each eye's warp through a
 ## texture to avoid sampling with the previous frame's gaze.
 ## See docs/geometry.md, «Фовеация» for the mapping and tools/compare/fovea.py for the check.
@@ -28,7 +28,7 @@ var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var mark := false                   # tests: blue where the ray goes through the curved zone, else black
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
-var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
+var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mat: ShaderMaterial      # the floor's quad's (floor_sample.gdshader): it samples the texture
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
@@ -411,7 +411,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
-	var none := PackedInt32Array([0, 1, 1, 0]).to_byte_array()
+	var none := PackedInt32Array([256, 0, 1, 0]).to_byte_array()      # the shader's LIST_ROW a row, no rows
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())

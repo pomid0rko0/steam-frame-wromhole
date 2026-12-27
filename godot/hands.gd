@@ -282,6 +282,7 @@ func drop_pulls() -> void:
 		h.aimed = null
 		h.locked = false
 		h.pull = null
+		h.ray = []
 
 
 ## Call whenever a pose jumps (placement, snap turn, landing, recentering or a change

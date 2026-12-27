@@ -229,7 +229,7 @@ func _state(f: Frame) -> Dictionary:
 		data.recorded = f.recorded
 		data.marker = main.build_info
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
-		"controlled": control != null, "radius_m": Main.THROAT_RADIUS, "fillet_m": Main.FILLET})
+		"controlled": control != null, "radius_m": main.space.rho0, "fillet_m": main.space.fillet})
 	return data
 
 

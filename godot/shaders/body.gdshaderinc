@@ -241,8 +241,7 @@ void vertex() {
 	v_l = pl;
 	v_h = P.z + g_lift;
 	// to find where the headset's GPU makes a ray of the search not finite (the PC's never do):
-	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex (ZONE: in a
-	// node of the table about it)
+	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex
 	if (fell > 0.0) v_col = mix(v_col, fell > 0.75 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 1.0), 0.7);
 }
 

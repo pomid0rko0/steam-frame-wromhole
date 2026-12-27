@@ -211,7 +211,7 @@ func space_changed() -> void:
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_lines_want = true
 	_arrows_shown(false)
-	if _lines_task < 0:
+	if _lines_task < 0 and gravity_view == 2:
 		_lines_start()
 
 
@@ -440,9 +440,9 @@ static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 
 
 ## A body round C (a point of R^4) reaching reach (chord) stays out of the curved zone's ball, in a
-## flat universe.
+## flat universe (its w single precision: on a long throat that is worlds apart by many metres).
 func out_of_zone(C: Vector4, reach: float) -> bool:
-	return absf(absf(C.w) - space.h) < 1e-6 and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
+	return absf(absf(C.w) - space.h) < 1e-6 + 1.2e-7 * space.h and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
@@ -572,6 +572,8 @@ func _tangent_pair(C: Vector4) -> Array:
 func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
 	foveation.gravity = gravity_view > 0
+	if gravity_view == 2 and _lines_want and _lines_task < 0:
+		_lines_start()
 	_arrows_shown(gravity_view == 2 and _lines_task < 0)
 	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
@@ -785,7 +787,7 @@ static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
 ## a zero of the field. The latter are at l = sin a = 0: a step no longer
 ## than the distance to them in the cylinder metric, with all its stages
 ## inside it (third-order Runge-Kutta), reaches one without stepping past it. Nor longer than a share of the way round the throat, nor than the way
-## to a fillet and, on it, a quarter of its radius or the throat's.
+## to a fillet and, on it, a quarter of its radius. The line down the axis is straight.
 static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
 	var unit := _line_unit(sp)
 	var top := sp.Rout + LINE_TOP * unit
@@ -794,8 +796,10 @@ static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
 	var p := Vector2(side * (Vector2(y, top).length() - sp.Rout + sp.L), atan2(y, top))
 	var pts := [[p.x, p.y, _force(sp, p).length()]]
 	while true:
-		var ds := minf(minf(LINE_DS * unit, 0.06 * sp.r(p.x)), Vector2(p.x, sp.rho0 * sin(p.y)).length())
-		ds = minf(ds, maxf(maxf(absf(p.x) - sp.L, sp.Lc - absf(p.x)), 0.0) + 0.25 * minf(sp.fillet, sp.rho0))
+		var ds := minf(LINE_DS * unit, Vector2(p.x, sp.rho0 * sin(p.y)).length())
+		if y != 0.0:
+			ds = minf(ds, 0.06 * sp.r(p.x))
+			ds = minf(ds, maxf(maxf(absf(p.x) - sp.L, sp.Lc - absf(p.x)), 0.0) + 0.25 * sp.fillet)
 		if ds == 0.0:
 			break
 		var k1 := _field_dir(sp, p)

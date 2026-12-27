@@ -95,10 +95,9 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
-	# before the renderer, which puts the scene's objects by it
-	var shape := Menu.saved_shape(space.sizes())
-	space.set_profile(shape[0], 0.5 * shape[1] + shape[2], shape[2])
-	space.lift = shape[3]
+	# before the renderer, which puts the scene's objects by it. The one-eye check's stand at the video's
+	var shape: Array = SHAPE if show_check else Menu.saved_shape(space.sizes())
+	space.set_sizes.callv(shape)
 	# Validate before connecting XR signals or allocating the zone's buffers.
 	# SceneTree.quit still lets this frame run, including _process.
 	renderer = Renderer.new(space, scene)
@@ -488,8 +487,7 @@ func set_fall(on: bool, say := false) -> void:
 ## points in R^4, so even objects fixed in chart coordinates need new positions.
 func set_shape(radius: float, cylinder: float, fillet: float, lift: float) -> void:
 	var old := space.shape()
-	space.set_profile(radius, 0.5 * cylinder + fillet, fillet)
-	space.lift = lift
+	space.set_sizes(radius, cylinder, fillet, lift)
 	if [space.rho0, space.h, space.fillet, space.lift] == [old.rho0, old.h, old.fillet, old.lift]:
 		return
 	viewer.shifted(old)
@@ -503,14 +501,6 @@ func set_length(cylinder: float) -> void:
 
 func set_lift(lift: float) -> void:
 	set_shape(space.rho0, 2.0 * space.Lc, space.fillet, lift)
-
-
-func set_radius(radius: float) -> void:
-	set_shape(radius, 2.0 * space.Lc, space.fillet, space.lift)
-
-
-func set_fillet(fillet: float) -> void:
-	set_shape(space.rho0, 2.0 * space.Lc, fillet, space.lift)
 
 
 func _space_changed() -> void:

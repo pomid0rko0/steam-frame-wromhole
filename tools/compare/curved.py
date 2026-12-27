@@ -87,6 +87,7 @@ MIN_TINT = 20           # of 255: how much redder or greener than the background
 MAX_CROSSED = 0.3       # of the picture: past that much of another colour no body thinner than a texel explains it
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
+ZONE_RAYS = 8           # foveation.gdshaderinc's
 GRID = 4
 THIN_STEPS = 8          # Newton's steps towards an image thinner than a pixel at most
 THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of their gap
@@ -352,11 +353,11 @@ def flat_go(S):
     return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, floor=True):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
-    body kinds in bodies are there. With gap a kind (1, 2), also how near each ray's steps come to
+    body kinds in bodies are there, and the floor if floor. With gap a kind (1, 2), also how near each ray's steps come to
     a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
     Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps."""
     m = D4.shape[0]
@@ -401,7 +402,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
             jmp = cyl_jump(at, centres, reach, np.minimum(smax - s[cyl], end))
             jumped[cyl] = big = jmp > step_cyl
             hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(step_cyl, np.maximum(end, 1e-9)))
-            floor_at = cyl_floor(at)
+            floor_at = cyl_floor(at) if floor else np.inf
             hs[cyl] = np.minimum(np.maximum(hc, 1e-9), floor_at)
             grounded[cyl] = hs[cyl] == floor_at
             new[:, cyl] = cyl_go(at, hs[cyl])
@@ -417,7 +418,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
         may = ~jumped & (s + hs > clear) if solid else np.zeros(len(idx), bool)
         may[flat] = True
         may[cyl] |= grounded[cyl]
-        may[b:] |= abs(lift) <= Rout + step
+        may[b:] |= floor and abs(lift) <= Rout + step
         k = np.flatnonzero(may)
         on = s + hs < smax
         if len(k):
@@ -450,7 +451,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None):
                 clear[k] = s[k] + far.min(1) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
             h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
             u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
-            u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u)
+            u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u) if floor else np.full(len(k), 2.0)
             first = u < best
             what[first] = 3
             best[first] = u[first]
@@ -593,6 +594,7 @@ class Backdrop:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=())
+        self.way = way
         at = embed(l, n)
         q = np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5].reshape(shape + (3,))
         fw = (np.abs(np.repeat(q[:, 1::2] - q[:, 0::2], 2, 1)) + np.abs(np.repeat(q[1::2] - q[0::2], 2, 0))).reshape(-1, 3)
@@ -622,9 +624,11 @@ class Backdrop:
         return np.unique(np.concatenate([at[pixels & (w > MIN_SHARE)] for at, w in self.four]))
 
     def crossed(self, pixels):
-        """The pixels that mix one of these pixels' texels with a body on some ray across it, a ray a
-        pixel along it (foveation.gdshaderinc, ZONE_RAYS): what is thinner than a texel or ends in
-        it shows in its colour by its share."""
+        """The pixels that mix one of these pixels' texels with a body on one of its rays, one a pixel
+        along it (foveation.gdshaderinc, ZONE_RAYS; by the size of a texel in the middle of its tile, so a
+        ray more or less): what is thinner than a texel or ends in it shows in its colour by its share.
+        What hides a body from these rays is what the texel's middle shows, so across the edge of a floor
+        nearer than that the body shows through."""
         out = np.zeros_like(pixels)
         if not FOVEA or not pixels.any():
             return out
@@ -633,12 +637,14 @@ class Backdrop:
         x, y = self.px.ravel()[at] + 0.5 - self.g[0], self.py.ravel()[at] + 0.5 - self.g[1]
         r = np.maximum(np.hypot(x, y), 1e-9)
         met = np.zeros(self.px.size, bool)
-        n = np.ceil(size).astype(int) + 1
-        for j in range(n.max()):
-            k = np.nonzero(j < n)[0]
-            off = ((j + 0.5) / n[k] - 0.5) * size[k] / r[k]
-            rays = to_tangent(self.n0, pixel_rays(self.e, self.g[0] + x[k] * (1 + off) - 0.5, self.g[1] + y[k] * (1 + off) - 0.5), self.axes)
-            met[at[k[np.isin(trace(self.l0, self.n0, rays)[0], (1, 2))]]] = True
+        for more in (-1, 0, 1):
+            n = np.clip(np.ceil(size).astype(int) + more, 2, ZONE_RAYS)
+            for j in range(n.max()):
+                k = np.nonzero(j < n)[0]
+                off = ((j + 0.5) / n[k] - 0.5) * size[k] / r[k]
+                rays = to_tangent(self.n0, pixel_rays(self.e, self.g[0] + x[k] * (1 + off) - 0.5, self.g[1] + y[k] * (1 + off) - 0.5), self.axes)
+                kind, _, _, way = trace(self.l0, self.n0, rays, floor=False)
+                met[at[k[np.isin(kind, (1, 2)) & (way < self.way[at[k]])]]] = True
         return self.share(met) > MIN_SHARE
 
     def body(self, pixels, bodies=(1, 2), but=None):

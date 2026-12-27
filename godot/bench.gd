@@ -23,7 +23,7 @@ const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the 
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
 const ON_BEND := Vector3(3.2, 0.0, 1.0)     # with the centre FLOOR_ABOVE the floor on A's fillet, the throat a step ahead
-const LONG := 80.0              # m: a long throat's cylinder (the menu's longest)
+const LONG := 80.0              # m: a long throat's cylinder
 # the floor in the curved zone: across the fillets, through the throat at a height to stand in it,
 # and over the throat's centre
 const FLOOR_FILLET := 3.5
