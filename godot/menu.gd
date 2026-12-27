@@ -662,10 +662,15 @@ static func _write(cfg: ConfigFile) -> void:
 
 ## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
 ## empty for a while, and an app killed right then (a crash, tools/frame.sh stop, SteamVR's panel)
-## loses every setting, with the rate to put back.
+## loses every setting, with the rate to put back. The new one is read back first: on a full disk
+## ConfigFile.save says OK and leaves it empty. A power cut is another matter: only the kernel decides
+## what of it is on the disk by then, and Godot has no fsync.
 static func _replace(cfg: ConfigFile) -> void:
-	if cfg.save(SETTINGS + ".new") == OK:
-		DirAccess.rename_absolute(SETTINGS + ".new", SETTINGS)
+	const NEW := SETTINGS + ".new"
+	cfg.save(NEW)
+	if FileAccess.get_file_as_string(NEW) != cfg.encode_to_text() or DirAccess.rename_absolute(NEW, SETTINGS) != OK:
+		DirAccess.remove_absolute(NEW)
+		Journal.line("settings: not written, the ones before stay. No room on the disk?")
 
 
 ## Returns once the file is whole: before it is read or written again, and before the app quits.

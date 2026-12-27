@@ -16,6 +16,12 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
 		_run.call_deferred()
+	elif args[0] == "full":
+		var cfg := ConfigFile.new()
+		cfg.set_value("throat", "length", 8.0)
+		Menu._write(cfg)
+		Menu._written()
+		quit()
 	else:
 		_check_running.call_deferred(args)
 
@@ -37,6 +43,7 @@ func _check_running(rates: PackedStringArray) -> void:
 
 func _run() -> void:
 	_whole()
+	_no_room()
 	var i := 0
 	for own: float in FrameRate.FRAME_RATES:
 		for check: Array in [[Bench.RATE], [Bench.RATE, Bench.TOUR_RATE]]:
@@ -174,6 +181,24 @@ func _whole() -> void:
 	U.check("the settings file is whole in the middle of a write", seen.size() >= 2 and broken.is_empty(),
 			"read %d times, broken %d" % [seen.values().reduce(func(a: int, b: int) -> int: return a + b, 0),
 			broken.reduce(func(a: int, s: String) -> int: return a + seen[s], 0)])
+
+
+## An app on a full disk leaves the settings there are. Here none of its files may grow: a write fails as
+## it does without room, and ConfigFile.save says OK to both.
+func _no_room() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("throat", "length", 40.0)
+	cfg.set_value("rate_back", KEY, [120.0, 72.0])
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), cfg.encode_to_text())
+	var full := ProjectSettings.globalize_path("user://full_disk.sh")
+	U.store(full, "trap '' XFSZ\nulimit -f 0\nexec \"$@\"\n")
+	var out := []
+	OS.execute("sh", [full, OS.get_executable_path(), "--headless", "--xr-mode", "off",
+			"--path", ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--", "full"], out, true)
+	U.check("no room for the settings: the old ones stay, and the log says so",
+			FileAccess.get_file_as_string(Menu.SETTINGS) == cfg.encode_to_text()
+			and "".join(out).contains("settings: not written") and not FileAccess.file_exists(Menu.SETTINGS + ".new"),
+			"%d bytes; %s" % [FileAccess.get_file_as_string(Menu.SETTINGS).length(), "".join(out).right(300).replace("\n", " | ")])
 
 
 ## SteamVR with this rate for the app (0: none), nothing to put back.
