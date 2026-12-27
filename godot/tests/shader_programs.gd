@@ -93,7 +93,7 @@ func _freeze() -> void:
 	for inst in r._zone_inst + [r._line_inst]:
 		RenderingServer.instance_set_visible(inst, true)
 	# the floor's quad has one of these at a time
-	for m: ShaderMaterial in r.floor_mats + r.floor_sample_mats:
+	for m: ShaderMaterial in r.floor_mats + [r.floor_sample_mat]:
 		var quad: MeshInstance3D = r.floor_quad.duplicate()
 		quad.material_override = m
 		r.add_child(quad)

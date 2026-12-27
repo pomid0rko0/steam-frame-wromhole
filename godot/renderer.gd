@@ -13,7 +13,7 @@ extends Node3D
 const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader"),
 		preload("res://shaders/floor_in_zone.gdshader"), preload("res://shaders/floor_gravity_in_zone.gdshader")]
 # under foveation the quad only samples its texture (either gravity view's: it works both out)
-const FLOOR_SAMPLE_SHADERS := [preload("res://shaders/floor_sample.gdshader"), preload("res://shaders/floor_sample_in_zone.gdshader")]
+const FLOOR_SAMPLE_SHADER := preload("res://shaders/floor_sample.gdshader")
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
 const ZONE_BALL_SHADER := preload("res://shaders/zone_ball.gdshader")
@@ -90,8 +90,7 @@ var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
 var floor_mat: ShaderMaterial   # the one drawn (_floor_material) without our own foveation
-var floor_sample_mats: Array[ShaderMaterial] = []   # FLOOR_SAMPLE_SHADERS' materials
-var floor_sample_mat: ShaderMaterial   # the one drawn with it
+var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
@@ -137,13 +136,14 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 
 
 func _setup_materials() -> void:
-	for sh in FLOOR_SHADERS + FLOOR_SAMPLE_SHADERS:
+	for sh in FLOOR_SHADERS:
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		m.render_priority = FLOOR_PRIORITY
 		m.set_shader_parameter("view_far", Main.FAR)
-		(floor_mats if sh in FLOOR_SHADERS else floor_sample_mats).append(m)
-	foveation.sample_mats = floor_sample_mats
+		floor_mats.append(m)
+	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
+	floor_sample_mat.render_priority = FLOOR_PRIORITY
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -188,6 +188,17 @@ func _setup_materials() -> void:
 	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
 		m.shader = BEAM_SHADER
+	foveation.sample_mats.append(floor_sample_mat)
+	foveation.sample_mats.append_array(_hidden_mats())
+
+
+## The materials of what the floor in the curved zone can hide (floor_hides.gdshaderinc). What is seen
+## straight in a flat universe it never does.
+func _hidden_mats() -> Array[ShaderMaterial]:
+	var out: Array[ShaderMaterial] = [arrow_mat]
+	out.append_array(zone_mats)
+	out.append_array(beam_mats)
+	return out
 
 
 func _ready() -> void:
@@ -213,7 +224,7 @@ func _ready() -> void:
 	var corner := QuadMesh.new()
 	corner.size = Vector2(0.01, 0.01)
 	corner.center_offset = Vector3(-0.99, -0.99, 0.0)
-	for m in floor_mats + floor_sample_mats:
+	for m in floor_mats + [floor_sample_mat]:
 		var c := MeshInstance3D.new()
 		c.mesh = corner
 		c.material_override = m
@@ -321,8 +332,9 @@ func _zone_commands() -> void:
 func _floor_material() -> void:
 	var in_zone := int(space.floor_in_zone())
 	floor_mat = floor_mats[2 * in_zone + mini(gravity_view, 1)]
-	floor_sample_mat = floor_sample_mats[in_zone]
 	floor_quad.material_override = floor_sample_mat if foveation.enabled else floor_mat
+	for m in _hidden_mats():
+		m.set_shader_parameter("floor_hides", in_zone == 1 and foveation.enabled)
 
 
 var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)

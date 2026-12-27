@@ -30,7 +30,8 @@ const U := preload("res://tests/util.gd")
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
-# a wide cylinder, above a narrow one, and on a large mouth.
+# a wide cylinder, above a narrow one, and on a large mouth. Last, stooping over the hole the floor
+# leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
 const LONG := WormholeSpace.LENGTH_MAX
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
@@ -58,10 +59,11 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 12.0, Main.LENGTH, Main.LIFT, 3.0, 2.0],
 		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -12.0, Main.LENGTH, 2.0, 4.0, 0.5],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
-		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5]]
+		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
+		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5]]
 # the head's l at each: on what side of the curved zone and the throat its picture is taken
 const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473,
-		11.583, 1.383, 10.360, 8.868, 9.710, 9.071, 9.952, 9.710, 4.000, 12.736, 6.306, 12.340, 13.816]
+		11.583, 1.383, 10.360, 8.868, 9.710, 9.071, 9.952, 9.710, 4.000, 12.736, 6.306, 12.340, 13.816, 6.172]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -71,6 +73,8 @@ const CUBES := [[Vector3(0.35, 0.15, -0.6), 0.1, Vector3(0.4, 0.6, 0.1)], [Vecto
 # out in B through the throat from the start, out in A behind the mouth
 const WORLD_BALLS := [[0.3, Vector3(-1.0, 0.05, 0.1), 0.4], [1.5, Vector3(0.1, -0.2, 1.0), 0.3],
 		[-9.0, Vector3(1.0, 0.25, -0.35), 0.45]]
+const PIT := 26                 # the place with these instead
+const PIT_BALLS := [[-4.6, Vector3(0.35, -0.1, 0.93), 0.25], [1.0, Vector3(0.25, 0.25, 1.0), 0.25], [-4.6, Vector3(0.0, -0.5, 0.85), 0.25], [-1.0, Vector3(0.25, 0.0, 1.0), 0.25]]
 # with fov: out in A behind the mouth across the edge of the zone's disc in the picture from the
 # start (part of it seen straight, part through the lens); its images near the photon sphere, thin
 # rings, are left to the places without
@@ -192,7 +196,7 @@ func _bodies() -> void:
 		_near_axis_cube(sp, hp, head, c, cpos, axes, ccol)
 	# the space's bodies stand where they would on the video's throat stretched to this one
 	var lc0 := 0.5 * main.LENGTH
-	for b: Array in WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
+	for b: Array in PIT_BALLS if PLACES.find(place) == PIT else WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
 		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
 		col.append(Vector4(4.0, 0.0, 0.0, b[2]))
 	for c: Array in WORLD_CUBES:

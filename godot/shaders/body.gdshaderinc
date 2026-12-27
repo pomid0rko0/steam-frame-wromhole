@@ -132,6 +132,9 @@ varying vec4 v_sun;     // toward the sun (R^4, tangent there)
 varying vec4 v_up;      // up (R^4, tangent there)
 varying vec4 v_ray;     // the light's way in (R^4)
 #endif
+#if defined(ZONE) || defined(ARROWS) || defined(BEAM)
+#include "res://shaders/floor_hides.gdshaderinc"
+#endif
 varying float v_l;
 varying float v_h;      // upper bound on the lowest height on the way here
 #if defined(ZONE) && defined(CUBE)
@@ -251,6 +254,7 @@ void vertex() {
 		}
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
+		v_way = pv - EYE_OFFSET;
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
@@ -271,6 +275,7 @@ void vertex() {
 		}
 #endif
 	} else {
+		v_way = vec3(0.0);
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -358,6 +363,7 @@ void vertex() {
 	float fell = lv.w;
 	arrive = vec4(0.0);
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
+	v_way = lv.xyz - EYE_OFFSET;
 #else
 	// image INSTANCE_ID of each vertex, by its own plane (a triangle across the axis
 	// through the eye and the centre would join two images: a long thin line or tube there does)
@@ -366,7 +372,8 @@ void vertex() {
 	vec3 t = sd > 1e-9 ? (pn - c * en) / sd : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	float len, fell;
 	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), INSTANCE_ID, len, arrive, fell);
-	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez)), 1.0);
+	v_way = len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
+	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + v_way, 1.0);
 #endif
 #endif
 #endif
@@ -449,8 +456,10 @@ void fragment() {
 #endif
 #ifdef ARROWS
 	bool inside = min(v_inner.x, min(v_inner.y, v_inner.z)) >= 0.0 || min(v_line.x, v_line.y) >= 0.0;
+	if (floor_hides && floor_before(FRAGCOORD.xy, int(VIEW_INDEX))) discard;
 	ALBEDO = inside ? v_col : arrow_rim;
 #elif defined(BEAM)
+	if (floor_hides && floor_before(FRAGCOORD.xy, int(VIEW_INDEX))) discard;
 	ALBEDO = v_col;
 #else
 #ifdef CUBE
@@ -480,7 +489,7 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off) discard;
+	if (off || (floor_hides && floor_before(FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
 #endif
 	ALBEDO = col;
 #endif

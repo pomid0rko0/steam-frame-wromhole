@@ -36,7 +36,7 @@ const COPY_STRIDE := 48
 const ORDER_WORDS := 256
 const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
 
-signal toggled                      # turned on or off (Renderer draws the quad with one of sample_mats while on)
+signal toggled                      # turned on or off (Renderer draws the quad with floor_sample.gdshader while on)
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
@@ -44,7 +44,7 @@ var probe := false                  # tests: where each texel's pixel is instead
 var alone := false                  # tests: a ray for every texel of the floor in the zone, none taken from a tile's first
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
-var sample_mats: Array[ShaderMaterial]   # the floor's quad's while on (floor_sample.gdshaderinc): they sample the texture
+var sample_mats: Array[ShaderMaterial]   # those that sample the texture: the floor's quad's while on, and what the floor hides
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
