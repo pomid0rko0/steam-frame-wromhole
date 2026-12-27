@@ -12,6 +12,9 @@ var tracker: XRPositionalTracker
 var gaze := Vector3.ZERO               # where the eyes look, in the head's space; zero: no eye tracking
 var eyes_tracker: XRPositionalTracker  # main.gaze's, while gaze is set
 var ready_ok := false
+var sensor: Variant = true             # what the wear sensor would answer; null: there is none
+var session := OpenXRInterface.SESSION_STATE_FOCUSED
+var _worn := true                      # its last answer: as in OpenXR, it only arrives in _process
 
 
 func setup(head_pose: Transform3D, ipd: float, cant_deg: float, left_frustum: Vector4) -> void:
@@ -85,6 +88,19 @@ func _get_projection_for_view(view: int, _aspect: float, z_near: float, z_far: f
 
 func _process() -> void:
 	_publish()
+	_worn = sensor != false
+
+
+func is_user_presence_supported() -> bool:
+	return sensor != null
+
+
+func is_user_present() -> bool:
+	return _worn
+
+
+func get_session_state() -> int:
+	return session
 
 
 func _pre_draw_viewport(_render_target: RID) -> bool:
