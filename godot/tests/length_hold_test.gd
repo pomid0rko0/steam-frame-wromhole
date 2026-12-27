@@ -3,10 +3,12 @@ extends SceneTree
 ## its scripts at 144 Hz. The left controller's D-pad right to the longest throat, then left to the
 ## shortest, through the headset's code path (tests/fake_hmd.gd). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 144 -s res://tests/length_hold_test.gd
-## The time runs from before main's _process to after the last node's: everything the app's scripts
-## do in a frame. Time the thread was ready to run but had no processor is the machine's, not the
-## app's: the kernel counts it (schedstat below) and it is taken off. All else stays in, work, sleep
-## and waits for locks, and the test first makes sure of that with delays of its own.
+## The time is everything the app's scripts do in a frame: from before main's _process to after the
+## last node's, and again once the frame is submitted (Main._drawn), without the drawing in between.
+## Nothing paces these frames, so the toys' physics is in the first part. Time the thread was ready
+## to run but had no processor is the machine's, not the app's: the kernel counts it (schedstat
+## below) and it is taken off. All else stays in, work, sleep and waits for locks, and the test
+## first makes sure of that with delays of its own.
 ## A disk is fast here and slow on the Frame, where the settings written as the row was let go took
 ## 4 ms more of that frame: the main thread may write no file at all then (the kernel's count, io
 ## below).
@@ -22,7 +24,7 @@ var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
 var before := PackedInt64Array([0, 0])
-var wrote := 0                  # writes of this thread before the frame (_writes)
+var wrote := 0                  # this thread's writes by then (_writes)
 var last := {}                  # the last frame (_after)
 var frames: Array[Dictionary] = []   # those since the row was first held
 
@@ -48,9 +50,8 @@ func _initialize() -> void:
 		for pose: StringName in [&"aim", &"grip"]:
 			t.set_pose(pose, Transform3D(Basis.IDENTITY, Vector3(-0.2 if t == left else 0.2, 1.1, -0.3)),
 					Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
-	root.add_child(Stamp.new(-1000, func() -> void:
-		wrote = _writes()
-		before = _clock()))
+	root.add_child(Stamp.new(-1000, _start))
+	RenderingServer.frame_post_draw.connect(_start)     # before main's
 	main = load("res://main.tscn").instantiate() as Main
 	main.xr_name = "FakeHMD"
 	main.toys.demo = false
@@ -88,11 +89,24 @@ static func _writes() -> int:
 	return 0
 
 
-func _after() -> void:
+func _start() -> void:
+	wrote = _writes()
+	before = _clock()
+
+
+## What the scripts did since _start, to the last frame's.
+func _count() -> void:
 	var now := _clock()
 	var waited := (now[1] - before[1]) / 1000.0
-	last = {"writes": _writes() - wrote, "own": (now[0] - before[0]) / 1000.0 - waited, "waited": waited, "parts": main.parts_ms.duplicate(),
+	last.own += (now[0] - before[0]) / 1000.0 - waited
+	last.waited += waited
+	last.writes += _writes() - wrote
+
+
+func _after() -> void:
+	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
 			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
+	_count()
 	frames.append(last)
 
 
@@ -111,10 +125,8 @@ func _hold(button: StringName, end: float) -> void:
 	U.check("held, the length gets to %.0f m" % end, is_equal_approx(2.0 * main.space.Lc, end), "%.3f m" % (2.0 * main.space.Lc))
 	await _wait(PAUSE)
 	var from := frames.size()
-	Engine.print_to_stdout = false      # the log's lines are writes too (issue #160)
 	left.set_input(button, false)
 	await _wait(PAUSE)
-	Engine.print_to_stdout = true
 	var writes := 0
 	for f in frames.slice(from):
 		writes += f.writes
@@ -124,6 +136,7 @@ func _hold(button: StringName, end: float) -> void:
 
 func _run() -> void:
 	await _wait(0.2)
+	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
 	await _delays()
 	var sp := main.space
 	for i in 3:
@@ -162,6 +175,9 @@ func _delays() -> void:
 		await process_frame
 		main.drive = main.live_frame
 		U.check("the measurement notices %.1f ms %s" % [BUSY, d[0]], last.own >= BUSY, _text(last))
+	main.submitted.connect(sleep, CONNECT_ONE_SHOT)
+	await process_frame
+	U.check("the measurement notices %.1f ms asleep once the frame is submitted" % BUSY, last.own >= BUSY, _text(last))
 	main.drive = func(delta: float) -> void:
 		main.live_frame(delta)
 		FileAccess.open("user://length_hold", FileAccess.WRITE).store_string("written")
