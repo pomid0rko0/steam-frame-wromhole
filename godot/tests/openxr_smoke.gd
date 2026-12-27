@@ -323,7 +323,12 @@ class Unworn extends RefCounted:
 
 func _control() -> void:
 	controlling = true
-	var server: Server = main.get_children().filter(func(n: Node) -> bool: return n is Server)[0]
+	# There is one port for it, which only the first of two runs at once (tools/test_openxr.sh, SHARES) has got.
+	var servers := main.get_children().filter(func(n: Node) -> bool: return n is Server)
+	if servers.is_empty():
+		servers.append(Server.new(main, "share %d" % share, 0))
+		main.add_child(servers[0])
+	var server: Server = servers[0]
 	var client := Client.new(self)
 	await client.open(server.server.get_local_port())
 	var reply: Dictionary = await client.call_tool("take_control")
