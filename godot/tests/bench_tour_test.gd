@@ -26,10 +26,21 @@ class Probe extends Bench:
 	func _show(_text: String) -> void:
 		pass
 
-	func _finish(line: String) -> void:
+	func _finish(line: String, _whole := true) -> void:
 		summary = line
 		running = false
 		counting = false
+
+
+class Rate extends FrameRate:
+	var borrowed := []
+
+	func borrow(r: float) -> void:
+		borrowed.append(r)
+
+	func at(hz: float) -> void:
+		rate = hz
+		meter.period = roundi(1e9 / hz)
 
 
 class WaitingReader extends SteamFrames:
@@ -44,7 +55,7 @@ func _start(recoveries := [false], hz := 144, waiting := false) -> void:
 	for recover: bool in recoveries:
 		b.tour.append(b._st(Bench.UNDER_B, Bench.UNDER_B, 180.0, 0.0, 30.0, 1.0, "B", recover))
 	b.main.xr_view.size = EYE
-	b.main.rate.rate = hz
+	b.main.rate.at(hz)
 	stamp += roundi(1e9 / hz)
 	b.frame_timing(stamp, roundi(1e9 / hz), hz)
 	b.summary = ""
@@ -63,7 +74,8 @@ func _tick(refreshes: int, delta: float, period := PERIOD, hz := 144) -> void:
 func _initialize() -> void:
 	b.main = Main.new()
 	b.main.toys.enabled = false
-	b.main.rate = FrameRate.new()
+	var rate := Rate.new()
+	b.main.rate = rate
 	b.main.rate.target = root
 	b.main.xr_view = SubViewport.new()
 	b.main.foveation = Foveation.new()
@@ -237,7 +249,7 @@ func _initialize() -> void:
 	# starts the tour. Only the next full interval belongs to the tour.
 	stamp += PERIOD
 	b.frame_timing(stamp, PERIOD, 144)
-	b.main.rate.rate = 144.0
+	rate.at(144.0)
 	b._process(0.1)
 	b._process(0.0)
 	_tick(1, 1.0)
@@ -260,6 +272,28 @@ func _initialize() -> void:
 	U.check("return to target does not hide a different eye size or rate", not b.report.measured_target()
 			and b.summary.contains("144 Гц, 2160×2000") and b.summary.contains("90 Гц, 2160×2160")
 			and b.report.incomplete and b.report.total.frames == 2 and b.summary.contains("не проверен"), b.summary)
+
+	# Stopped while it compares and started again at once: the display is still at 72 Hz, but SteamVR has
+	# been asked for the wearer's rate already and is about to follow.
+	rate.at(Bench.RATE)
+	rate.requested = 144.0
+	rate.borrowed.clear()
+	b.running = true
+	b._rate(Bench.RATE, "recorder")
+	b._process(1.0)
+	var waited := b.phase
+	rate.requested = 0.0
+	rate.meter.period = PERIOD      # followed: rate says so once the second is over
+	b._process(0.5)
+	U.check("the wearer's rate still on its way back: the comparison does not begin", [waited, b.phase] == ["settling", "settling"]
+			and rate.borrowed.is_empty(), "%s, %s" % [waited, b.phase])
+	rate.at(144.0)
+	b._process(0.5)
+	U.check("... then asks for its own", b.phase == "rate" and rate.borrowed == [Bench.RATE], "%s, %s" % [b.phase, rate.borrowed])
+	rate.at(Bench.RATE)
+	b._process(0.5)
+	U.check("... and begins there", b.phase == "recorder" and not b.report.timed_out, b.phase)
+	b._finish("")
 
 	b.main.space.set_length(Bench.LONG)
 	U.check("the reported location follows the long throat's actual edge", b._ru(6.2, 0, 0).contains("снаружи")
