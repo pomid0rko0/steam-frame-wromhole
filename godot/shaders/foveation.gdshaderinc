@@ -353,10 +353,17 @@ vec3 fov_body(ZoneHit h, vec3 en, vec3 t, bool cube, vec4 C, mat3x4 E, float siz
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec3 s_ray[64];      // a texel's middle ray: its angle off the eye's radial, its turn where the cylinder starts and where it leaves the zone
-// Bodies seen one past another in a texel. Near the limit all of them can be: fewer layers there mix
-// their colours in the wrong shares.
-#define FOV_LAYERS 8
+// Bodies seen one past another in a texel: past so many the farthest two go on as one. Twice as many took the
+// headset half as long again: the more of its memory a tile takes, the fewer tiles a core has at once.
+#define FOV_LAYERS 4
 shared uvec4 s_hits[64 * FOV_LAYERS];      // the way there (m), its rays, its colour (three half floats)
+// hit b behind hit a as one with it: its colour by the rays each of them takes
+uvec4 fov_both(uvec4 a, uvec4 b) {
+	float na = float(bitCount(a.y)), nb = float(bitCount(b.y & ~a.y));
+	if (nb == 0.0) return a;
+	vec3 c = (na * vec3(unpackHalf2x16(a.z), unpackHalf2x16(a.w).x) + nb * vec3(unpackHalf2x16(b.z), unpackHalf2x16(b.w).x)) / (na + nb);
+	return uvec4(a.x, a.y | b.y, packHalf2x16(c.rg), packHalf2x16(vec2(c.b, 0.0)));
+}
 // What the texel's rays show of the tile's bodies before back: the mean colour, and the way to what most of
 // them show, -1 where none meets any
 vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) {
@@ -377,13 +384,17 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uvec4 tile, vec4 e, vec3 tr, vec4 back) 
 		if (!zone_meet(z, zone_body(cube, C, E[0], E[1], E[2], N, look.x, zo.bodies[7u * rank + 6u].x, e.yzw, tr), f, may, h)) continue;
 		vec3 col = fov_body(h, e.yzw, tr, cube, C, E, look.x, look.yzw);
 		if (!geo_finite(col.r + col.g + col.b)) continue;
-		uint at = n;
-		while (at > 0u && uintBitsToFloat(s_hits[mine + at - 1u].x) > h.len) at--;
-		if (at == uint(FOV_LAYERS)) continue;
-		n = min(n + 1u, uint(FOV_LAYERS));
-		for (uint j = n - 1u; j > at; j--) s_hits[mine + j] = s_hits[mine + j - 1u];
 		col = min(col, vec3(1.0));
-		s_hits[mine + at] = uvec4(floatBitsToUint(h.len), h.rays, packHalf2x16(col.rg), packHalf2x16(vec2(col.b, 0.0)));
+		uvec4 hit = uvec4(floatBitsToUint(h.len), h.rays, packHalf2x16(col.rg), packHalf2x16(vec2(col.b, 0.0)));
+		for (uint j = 0u; j < n; j++) {
+			uvec4 other = s_hits[mine + j];
+			if (uintBitsToFloat(other.x) > uintBitsToFloat(hit.x)) {
+				s_hits[mine + j] = hit;
+				hit = other;
+			}
+		}
+		if (n < uint(FOV_LAYERS)) s_hits[mine + n++] = hit;
+		else s_hits[mine + n - 1u] = fov_both(s_hits[mine + n - 1u], hit);
 		uint taken = 0u;
 		for (uint j = 0u; j < n; j++) {
 			taken |= s_hits[mine + j].y;

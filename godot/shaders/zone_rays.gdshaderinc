@@ -776,7 +776,8 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 			if ((abs(s) < 1.0 && sqrt(dot(m, m) + q.off * q.off) > reach + wider + s * s / min(g_prof.y, g_prof2.z)) || way.y + s - reach >= h.len) return false;
 		}
 		float to = clamp(X + s / a.speed, lo, hi);
-		if (i == 3 || abs(to - X) * a.speed < 0.01 * reach) break;
+		// (a ball's edges are taken here, a cube's at the way in)
+		if (i == 3 || abs(to - X) * a.speed < (q.cube ? 0.15 : 0.04) * reach) break;
 		way += zone_leg_between(z.g, X, to);
 		X = to;
 	}
@@ -793,7 +794,7 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		ZONE_SLABS v = q.slab * a.p - q.offset, vd = q.slab * a.dp;
 		v = mix(v, -v, lessThan(vd, ZONE_SLABS(0.0)));
 		ZONE_SLABS w = 1.0 / max(abs(vd), ZONE_SLABS(1e-6));
-		float wide = 1.1 * q.size + half_;
+		float wide = 1.15 * q.size + half_;
 		to = zone_most((-wide - v) * w);
 		if (to > zone_least((wide - v) * w)) return false;
 	} else {
@@ -804,7 +805,7 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 	bool middle = false;
 	float side = 0.0;
 	uint rays = 0u;
-	for (int i = 0; i < 8 && (i < 1 || abs(to) > 0.004 * reach); i++) {
+	for (int i = 0; i < 8 && (i < 1 || abs(to) > 0.02 * reach); i++) {
 #ifdef COUNT_STEPS
 		count_step();
 #endif
@@ -823,7 +824,7 @@ bool zone_fillet(ZonePath z, inout ZoneBody q, ZoneFoot f, int k, float A, float
 		if (band.x > band.y) return false;
 		to = zone_in(q, a.p, a.dp, a.e, side);
 	}
-	if (abs(to) > 0.1 * reach) return false;
+	if (abs(to) > 0.03 * reach) return false;
 	rays = f.a == 0.0 ? (middle ? ~0u : 0u) : zone_bits(band / half_);
 	X += to / a.speed;
 	if (rays == 0u || X < X0 - (eye ? 0.0 : 1e-4 / a.speed) || X > X1 + 1e-4 / a.speed) return false;
@@ -857,7 +858,7 @@ bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float psi_c, 
 	}
 	if (band.x >= band.y) return false;
 	// straight edges are off by some of a cube's corners' way round
-	float loose = q.cube ? 0.1 * q.size * r.around * r.around / (g_prof.x * g_prof.x) : 0.0;
+	float loose = q.cube ? 0.2 * q.size * r.around * r.around / (g_prof.x * g_prof.x) : 0.0;
 	near = zone_near(r, band, f.a == 0.0 ? vec2(loose, 0.0) : r.half_ + vec2(loose, 0.0), n0, n1);
 	vec2 mid = zone_near(r, band, vec2(loose, 0.0), n0, n1);
 	uint rays = 0u;
@@ -1089,16 +1090,24 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 	float eye = -1.1 * reach / min(max(c, g_prof2.z), z0.eye.x);
 #define ZONE_COPY(lo, hi) (psi.x + ZONE_PI2 * ceil((max(lo, eye) - psi.y) / ZONE_PI2) <= hi)
 	int first = z0.first;
-	// the fillets, inward and outward
-	float side = w < 0.0 ? -1.0 : 1.0, half_ = reach / g_prof.y;
-	bool in_ = first < 2 && z0.side == side, out_ = z0.away == side && first < 4;
-	if ((in_ || out_) && z0.g.span > 0.0 && z1.g.span > 0.0) {
-		float th = geo_atan2(side * w - (g_prof.z - g_prof.y * geo_sin(g_prof2.w)), g_prof2.x - c);
-		if (th > g_prof2.w - half_ && th < 0.5 * GEO_PI + half_) {
-			vec3 a = zone_leg_window(z0, th, half_, reach), b = zone_leg_window(z1, th, half_, reach);
-			if (in_ && ZONE_COPY(min(z0.at2.x - a.x - a.y, z1.at2.x - b.x - b.y), max(z0.at2.x - a.x + a.z, z1.at2.x - b.x + b.z))) may |= 2u;
-			if (out_ && ZONE_COPY(min(z0.at3.x + a.x - a.z, z1.at3.x + b.x - b.z), max(z0.at3.x + a.x + a.y, z1.at3.x + b.x + b.y))) may |= 8u;
+	// the fillets, inward and outward: on either side of the throat, or one a ray turns back on
+	float half_ = reach / g_prof.y;
+	vec3 a = vec3(0.0), b = vec3(0.0);
+	bool near = false;
+	for (int j = 0; j < 2; j++) {
+		if (j == 0 ? first > 1 : first > 3) continue;
+		if (j == 0 || first > 1 || z0.passes) {
+			float th = geo_atan2((j == 0 ? z0.side : z0.away) * w - (g_prof.z - g_prof.y * geo_sin(g_prof2.w)), g_prof2.x - c);
+			near = z0.g.span > 0.0 && z1.g.span > 0.0 && th > g_prof2.w - half_ && th < 0.5 * GEO_PI + half_;
+			if (near) {
+				a = zone_leg_window(z0, th, half_, reach);
+				b = zone_leg_window(z1, th, half_, reach);
+			}
 		}
+		if (!near) continue;
+		if (j == 0) {
+			if (ZONE_COPY(min(z0.at2.x - a.x - a.y, z1.at2.x - b.x - b.y), max(z0.at2.x - a.x + a.z, z1.at2.x - b.x + b.z))) may |= 2u;
+		} else if (ZONE_COPY(min(z0.at3.x + a.x - a.z, z1.at3.x + b.x - b.z), max(z0.at3.x + a.x + a.y, z1.at3.x + b.x + b.y))) may |= 8u;
 	}
 	// the cylinder: straight lines past copies that stand evenly
 	float h2 = reach * reach - (g_prof.x - c) * (g_prof.x - c), y = (w - z0.l2) * z0.dl2;
