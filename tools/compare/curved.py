@@ -205,7 +205,7 @@ def normal4(C):
 
 def load(scene):
     """One scene per process. repeats.py shares the float64 rays across renderers."""
-    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES
+    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, ZONED
     D = scene
     FOVEA = D.get('fovea') or None
     rho0, h, R = D['profile']
@@ -224,6 +224,12 @@ def load(scene):
         M = np.array([e1, e2, N])
         e3 = np.linalg.svd(M)[2][-1]          # orthogonal to the other three
         CUBES.append((C, np.array([e1, e2, e3, N]), c['half']))
+    # which bodies are drawn as the curved zone's (Renderer._zone_bodies): meshes, up to ZONE_IMAGES images of
+    # each. The app says which: not what they look like, but by the pixel or by the texel of foveation
+    ZONED = D.get('zone')
+    if ZONED is None:
+        ZONED = [np.linalg.norm(C[:3]) < Rout + size for C, size in BALLS + [(C, np.sqrt(3.0) * half) for C, _, half in CUBES]]
+    ZONED = np.array(ZONED, bool)
 
 
 def seg_ball(P0, P1, C, rad):
@@ -451,7 +457,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                     u = seg(P0[j], P1[j], *body)
                     if texture is not None:
                         ray = idx[k[j]]
-                        there = turn[ray] >= (ZONE_IMAGES - 1) * np.pi if in_zone(code, body) else (s[k[j]] > 0) | (abs(l0) < L) | texture[ray]
+                        there = turn[ray] >= (ZONE_IMAGES - 1) * np.pi if ZONED[number] else (s[k[j]] > 0) | (abs(l0) < L) | texture[ray]
                         u = np.where(there, u, 2.0)
                     first = u < best[j]
                     what[j[first]] = code
@@ -534,14 +540,6 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     if gap:
         return kind, hit_l, hit_n, way, g
     return kind, hit_l, hit_n, way
-
-
-def in_zone(code, body):
-    """Whether a body reaches into the curved zone's ball: the app draws those as the zone's meshes,
-    up to ZONE_IMAGES images of each (Renderer.out_of_zone)."""
-    C, size = body[0], body[-1]
-    reach = size if code == 1 else np.sqrt(3.0) * size
-    return abs(abs(C[3]) - h) > 1e-6 or np.linalg.norm(C[:3]) < Rout + reach
 
 
 def to_tangent(n0, d, axes):
@@ -679,7 +677,7 @@ class Texels:
         the flat universes are met on its straight stretches in closed form, and those in the zone are
         traced once for all pictures of a place that have no others there."""
         bodies = [(1, b) for b in BALLS] + [(2, b) for b in CUBES]
-        zone = np.array([in_zone(*b) for b in bodies], bool)
+        zone = ZONED
         u, more = self.used, self.more
         kind, l, way, m = self.kind[u], self.l[u], self.way[u], len(u)
         body, far, turn, direct = np.full(m, -1), np.full(m, np.inf), np.zeros(m), np.zeros(m, bool)
@@ -941,7 +939,7 @@ class Bodies:
         self.lit = np.zeros(back.px.size, int)      # the kind each of foveation's texels shows
         self.mesh, self.steady, self.tint = np.ones(H * W, bool), np.zeros((H, W), bool), np.zeros((H, W), bool)
         if FOVEA:
-            zone = np.array([in_zone(1, q) for q in BALLS] + [in_zone(2, q) for q in CUBES] + [False])
+            zone = np.r_[ZONED, False]
             self.mesh = (body >= 0) & np.where(zone[body], image < ZONE_IMAGES, direct)
             self.texture(e, body, image, way)
         self.body, self.image, self.way = (np.where(self.want > 0, q, none).reshape(H, W)

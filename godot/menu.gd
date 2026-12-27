@@ -80,6 +80,10 @@ var cursor := 0                 # the row picked
 var pending := -1               # the picked row's value stepped to, not yet in effect; -1 none
 var pending_t := 0.0
 var rows: Array[Row] = []       # those shown, top to bottom
+var drawn := {}                 # the rows and the speed check's line as they are on the screen (refresh)
+var sized := []                 # what _place last placed
+var labels: Array = []          # [name, value], Label3D: a line of the menu each
+var controlled := false         # MCP shows a recorded frame (show_recorded), not the settings
 var rate_options: Array = []
 var bench_text := ""            # the speed check's line: how it goes, what came out
 var bench_unseen := false       # the line below shows it until the menu is opened
@@ -105,9 +109,8 @@ var strip_label: Label3D
 var strip_plate: MeshInstance3D
 var strip_mat: StandardMaterial3D
 var menu_w := 0.5               # m
-var name_x := 0.0               # the names' left edge, the values' column: centre and half width
-var value_x := 0.0
-var value_half := 0.0
+var value_half := 0.0           # the values' column, half its width
+var rows_y := 0.0               # the first row's middle
 
 
 func _ready() -> void:
@@ -146,7 +149,7 @@ func _ready() -> void:
 		set_render_scale(float(cfg.get_value("render", "eye", 1.0)))
 		_set_foveation(int(cfg.get_value("render", "foveation_level", DEFAULT_FOVEATION)))
 		var eye := eye_size(render_scale)
-		print("refresh: foveation %d (%s) at the start; eye gaze (XR_EXT_eye_gaze_interaction) %s; eye %dx%d (%.0f%%), %s recommends %dx%d"
+		Journal.line("refresh: foveation %d (%s) at the start; eye gaze (XR_EXT_eye_gaze_interaction) %s; eye %dx%d (%.0f%%), %s recommends %dx%d"
 				% [foveation, FOV_LOG[foveation], xr.is_eye_gaze_interaction_supported(), eye.x, eye.y,
 				render_scale * 100.0, runtime, int(runtime_eye.x), int(runtime_eye.y)])
 	rate.changed.connect(_on_rate)
@@ -315,7 +318,7 @@ func set_open(on: bool) -> void:
 		refresh()
 	_show()
 	_update_strip()
-	print("menu: %s" % ("open" if open else "closed"))
+	Journal.line("menu: %s" % ("open" if open else "closed"))
 
 
 ## The picked row up (step -1) or down (+1), round at the ends. What was stepped to on the row
@@ -388,11 +391,8 @@ func _apply_pending() -> void:
 	refresh()
 
 
-## Built again when the rate choices change.
+## Made again when the rate choices change.
 func _layout() -> void:
-	for r in rows:
-		r.name_label.queue_free()
-		r.value_label.queue_free()
 	rows.clear()
 	rate_options = rate.options()
 	for r in _make_rows():
@@ -406,74 +406,99 @@ func _layout() -> void:
 		for i in r.count():
 			val_w = maxf(val_w, _width(r.text(i), FONT_ROW))
 	val_w = maxf(val_w, _width("100% (8888×8888)", FONT_ROW) if xr else 0.0)
-	var arrow_w := ARROW
-	menu_w = 2.0 * PAD + name_w + 2.0 * GAP + 2.0 * (arrow_w + GAP) + val_w
+	menu_w = 2.0 * PAD + name_w + 2.0 * GAP + 2.0 * (ARROW + GAP) + val_w
 	for s: String in [HINT] + FrameRate.widest_lines():
 		menu_w = maxf(menu_w, 2.0 * PAD + _width(s, FONT_STATUS))
-	name_x = -0.5 * menu_w + PAD
 	value_half = 0.5 * val_w
-	value_x = 0.5 * menu_w - PAD - arrow_w - GAP - value_half
-	arrows[0].position.x = value_x - value_half - GAP - 0.5 * arrow_w
-	arrows[1].position.x = value_x + value_half + GAP + 0.5 * arrow_w
-	for r in rows:
-		r.name_label = _text(menu, r.name_text(), FONT_ROW, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER)
-		r.value_label = _text(menu, "", FONT_ROW, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER)
 	cursor = clampi(cursor, 0, maxi(rows.size() - 1, 0))
 	pending = -1
-	bench_label.width = (menu_w - 2.0 * PAD) / PIXEL
-	_place()
-
-
-## Where everything in the menu goes, top to bottom: the head's lines on their plate, the rows,
-## the speed check's result, the hint. Again when the head or the result grows.
-func _place() -> void:
-	if rows.is_empty():
-		return
-	var head_h := maxi(STATUS_LINES, status_label.text.count("\n") + 1) * _line(FONT_STATUS) + 2.0 * GAP
-	var bench_h := 0.0
-	bench_label.visible = bench_text != ""
-	if bench_label.visible:
-		bench_h = _font().get_multiline_string_size(bench_text, HORIZONTAL_ALIGNMENT_LEFT,
-				bench_label.width, FONT_SMALL).y * PIXEL + GAP
-	var hint_h := (HINT.count("\n") + 1) * _line(FONT_SMALL)
-	var h := head_h + GAP + rows.size() * ROW_H + bench_h + GAP + hint_h + PAD
-	var top := 0.5 * h
-	(back_quad.mesh as QuadMesh).size = Vector2(menu_w, h)
-	back_quad.position = Vector3(0.0, 0.0, -0.003)
-	(plate.mesh as QuadMesh).size = Vector2(menu_w, head_h)
-	plate.position = Vector3(0.0, top - 0.5 * head_h, -0.002)
-	status_label.position = Vector3(name_x, top - GAP, 0.0)
-	var y := top - head_h - GAP
-	for r in rows:
-		r.y = y - 0.5 * ROW_H
-		r.name_label.position = Vector3(name_x, r.y, 0.0)
-		r.value_label.position = Vector3(value_x, r.y, 0.0)
-		y -= ROW_H
-	bench_label.position = Vector3(name_x, y - 0.5 * GAP, 0.0)
-	y -= bench_h
-	hint_label.position = Vector3(name_x, y - GAP, 0.0)
-	(cursor_quad.mesh as QuadMesh).size = Vector2(menu_w - GAP, ROW_H * 0.96)
 	refresh()
 
 
+## Where everything in the menu goes, top to bottom: the head's lines on their plate, the rows,
+## the speed check's result, the hint.
+func _place() -> void:
+	var w: float = drawn.width
+	var name_x := -0.5 * w + PAD
+	var value_x: float = 0.5 * w - PAD - ARROW - GAP - drawn.value_half
+	for i in 2:
+		arrows[i].position.x = value_x + (2 * i - 1) * (drawn.value_half + GAP + 0.5 * ARROW)
+	bench_label.width = (w - 2.0 * PAD) / PIXEL
+	var head_h := maxi(STATUS_LINES, status_label.text.count("\n") + 1) * _line(FONT_STATUS) + 2.0 * GAP
+	var bench_h := 0.0
+	bench_label.visible = bench_label.text != ""
+	if bench_label.visible:
+		bench_h = _font().get_multiline_string_size(bench_label.text, HORIZONTAL_ALIGNMENT_LEFT,
+				bench_label.width, FONT_SMALL).y * PIXEL + GAP
+	var hint_h := (HINT.count("\n") + 1) * _line(FONT_SMALL)
+	var h: float = head_h + GAP + drawn.lines.size() * ROW_H + bench_h + GAP + hint_h + PAD
+	var top := 0.5 * h
+	(back_quad.mesh as QuadMesh).size = Vector2(w, h)
+	back_quad.position = Vector3(0.0, 0.0, -0.003)
+	(plate.mesh as QuadMesh).size = Vector2(w, head_h)
+	plate.position = Vector3(0.0, top - 0.5 * head_h, -0.002)
+	status_label.position = Vector3(name_x, top - GAP, 0.0)
+	var y := top - head_h - GAP
+	rows_y = y - 0.5 * ROW_H
+	while labels.size() < drawn.lines.size():
+		labels.append([_text(menu, "", FONT_ROW, HORIZONTAL_ALIGNMENT_LEFT, VERTICAL_ALIGNMENT_CENTER),
+				_text(menu, "", FONT_ROW, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER)])
+	for i in labels.size():
+		labels[i][0].position = Vector3(name_x, rows_y - i * ROW_H, 0.0)
+		labels[i][1].position = Vector3(value_x, rows_y - i * ROW_H, 0.0)
+		for l: Label3D in labels[i]:
+			l.visible = i < drawn.lines.size()
+	y -= drawn.lines.size() * ROW_H
+	bench_label.position = Vector3(name_x, y - 0.5 * GAP, 0.0)
+	y -= bench_h
+	hint_label.position = Vector3(name_x, y - GAP, 0.0)
+	(cursor_quad.mesh as QuadMesh).size = Vector2(w - GAP, ROW_H * 0.96)
+
+
+## Draw the settings as they are now. drawn is a new value every time: a recorded frame keeps it.
 func refresh() -> void:
-	if rows.is_empty():
+	if rows.is_empty() or controlled:
 		return
+	var lines := []
 	for i in rows.size():
 		var r := rows[i]
 		var here := i == cursor and pending >= 0
-		r.value_label.text = r.text(pending if here else r.current())
-		r.value_label.modulate = COLOR_OFF if not r.enabled() else (COLOR_PENDING if here or r.waiting() else COLOR_TEXT)
-		r.name_label.text = r.name_text()
-		r.name_label.modulate = COLOR_TEXT if r.enabled() else COLOR_OFF
+		lines.append([r.name_text(), COLOR_TEXT if r.enabled() else COLOR_OFF, r.text(pending if here else r.current()),
+				COLOR_OFF if not r.enabled() else (COLOR_PENDING if here or r.waiting() else COLOR_TEXT)])
 	var r := rows[cursor]
-	cursor_quad.position = Vector3(0.0, r.y, -0.001)
 	var at := pending if pending >= 0 else r.current()
 	var movable := r.enabled() and r.count() > 1
-	for a: MeshInstance3D in arrows:
-		a.position.y = r.y
-	arrows[0].visible = movable and at > 0 or r.enabled() and r.slides()
-	arrows[1].visible = movable and at < r.count() - 1 or r.enabled() and r.slides()
+	var slides := r.enabled() and r.slides()
+	drawn = {"lines": lines, "picked": cursor, "arrows": [movable and at > 0 or slides, movable and at < r.count() - 1 or slides],
+			"bench": bench_text, "width": menu_w, "value_half": value_half}
+	_draw_rows()
+
+
+func _draw_rows() -> void:
+	bench_label.text = drawn.bench
+	var sizes := [drawn.lines.size(), drawn.bench, drawn.width, drawn.value_half, status_label.text.count("\n")]
+	if sizes != sized:      # measuring the result's text is not free, and a sliding row draws every frame
+		sized = sizes
+		_place()
+	for i in drawn.lines.size():
+		for k in 2:
+			labels[i][k].text = drawn.lines[i][2 * k]
+			labels[i][k].modulate = drawn.lines[i][2 * k + 1]
+	cursor_quad.position = Vector3(0.0, rows_y - drawn.picked * ROW_H, -0.001)
+	for i in 2:
+		arrows[i].position.y = cursor_quad.position.y
+		arrows[i].visible = drawn.arrows[i]
+
+
+## MCP replays a frame (scene/frame.gd). It shows what was on the screen then, because the settings
+## behind it (the display's rate, the picture's size) are the headset's now, not the frame's.
+func show_recorded(status: String, frame_rows: Dictionary, colour: Color) -> void:
+	text = status
+	status_label.text = status
+	plate_mat.albedo_color = colour
+	strip_mat.albedo_color = colour
+	drawn = frame_rows
+	_draw_rows()
 
 
 func _show() -> void:
@@ -538,14 +563,14 @@ func choose_scale(v: float) -> void:
 	scale_chosen = true
 	_save()
 	var eye := eye_size(render_scale)
-	print("refresh: eye %dx%d (%.0f%%), foveation %d" % [eye.x, eye.y, render_scale * 100.0, foveation])
+	Journal.line("refresh: eye %dx%d (%.0f%%), foveation %d" % [eye.x, eye.y, render_scale * 100.0, foveation])
 	_set_text(_compose())
 
 
 ## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
 func _slid() -> void:
 	_save()
-	print("menu: throat ", main.length_text())
+	Journal.line("menu: throat ", main.length_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
@@ -560,7 +585,7 @@ func choose_foveation(level: int) -> void:
 	_set_foveation(level)
 	foveation_chosen = true
 	_save()
-	print("refresh: foveation %d (%s), eye at %.0f%%" % [foveation, FOV_LOG[foveation], render_scale * 100.0])
+	Journal.line("refresh: foveation %d (%s), eye at %.0f%%" % [foveation, FOV_LOG[foveation], render_scale * 100.0])
 	_set_text(_compose())
 
 
@@ -568,7 +593,7 @@ func show_gaze(on: bool) -> void:
 	if main.gaze_dot == null:
 		return
 	main.gaze_dot.visible = on
-	print("refresh: gaze dot %s, gaze %s" % ["on" if on else "off", main.gaze_text()])
+	Journal.line("refresh: gaze dot %s, gaze %s" % ["on" if on else "off", main.gaze_text()])
 	refresh()
 
 
@@ -576,7 +601,7 @@ func show_gaze(on: bool) -> void:
 func show_beam(on: bool) -> void:
 	main.hands.beam = on
 	_save()
-	print("menu: the pointing beams %s" % ("on" if on else "off"))
+	Journal.line("menu: the pointing beams %s" % ("on" if on else "off"))
 	refresh()
 
 
@@ -584,7 +609,7 @@ func show_beam(on: bool) -> void:
 func set_strip(on: bool) -> void:
 	strip_on = on
 	_save()
-	print("menu: the line below %s" % ("on" if on else "off"))
+	Journal.line("menu: the line below %s" % ("on" if on else "off"))
 	_show()
 	refresh()
 
@@ -598,7 +623,7 @@ func _save() -> void:
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
-	cfg.save(SETTINGS)
+	_write(cfg)
 
 
 static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) -> void:
@@ -608,10 +633,31 @@ static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) ->
 		cfg.erase_section_key("render", key)
 
 
+static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 none
+
+## Never on the main thread: on the Frame a write can keep it asleep for 4 ms, and the frame in
+## which the throat's length is let go was late.
+static func _write(cfg: ConfigFile) -> void:
+	_written()
+	_writing = WorkerThreadPool.add_task(func() -> void: cfg.save(SETTINGS), true, "settings")
+
+
+## Returns once the file is whole: before it is read or written again, and before the app quits.
+static func _written() -> void:
+	if _writing >= 0:
+		WorkerThreadPool.wait_for_task_completion(_writing)
+		_writing = -1
+
+
+func _exit_tree() -> void:
+	_written()
+
+
 ## The settings file, as written now. One with render/scale is from before the eye's size was the
 ## app's own: its scale was a share of the runtime's size; render/foveation and render/own_order
 ## chose among foveations there are no more (SteamVR's density map, our former warps): they go.
 static func _load() -> ConfigFile:
+	_written()
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS)
 	for k in ["scale", "foveation", "own_order"]:
@@ -633,7 +679,7 @@ func foveation_source() -> String:
 ## The foveation's coarse texels tinted by their size (Foveation.show), or not; not kept.
 func show_foveation(on: bool) -> void:
 	main.foveation.show = on
-	print("menu: the foveation's zones %s" % ("shown" if on else "hidden"))
+	Journal.line("menu: the foveation's zones %s" % ("shown" if on else "hidden"))
 	refresh()
 
 
@@ -679,13 +725,14 @@ func _multiplier(s: float) -> float:
 func bench_status(s: String) -> void:
 	bench_text = s
 	bench_unseen = not open
-	bench_label.text = s
 	_show()
 	_set_text(text)
 
 
 ## The frame rate's lines or verdict changed.
 func _on_rate() -> void:
+	if controlled:
+		return              # FrameRate.resume says so again on release
 	if xr:
 		var ok: Variant = rate.verdict()
 		plate_mat.albedo_color = COLOR_WAIT if ok == null else (COLOR_OK if ok else COLOR_BAD)
@@ -717,13 +764,10 @@ func _compose_line() -> String:
 
 func _set_text(s: String) -> void:
 	text = s
-	var lines_before := status_label.text.count("\n")
 	status_label.text = s
 	_update_strip()
 	if rate.options() != rate_options or rows.is_empty():
 		_layout()
-	elif s.count("\n") != lines_before or bench_text != "" or bench_label.visible:
-		_place()
 	else:
 		refresh()
 
@@ -759,9 +803,6 @@ class Row:
 	var menu: Menu
 	var key: String                 # its name for the tests and the log
 	var title: String               # and in the menu
-	var name_label: Label3D
-	var value_label: Label3D
-	var y := 0.0                    # m: its line in the menu
 
 	func _init(p_menu: Menu, p_key: String, p_title: String) -> void:
 		menu = p_menu
