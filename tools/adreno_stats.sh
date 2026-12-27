@@ -14,14 +14,12 @@
 #   constants        vec4 of uniforms and numbers the program has at hand
 #   code             the start of the machine code's hash: it differs if anything in the code does
 # Code size is not what runs: a pixel runs one way through the branches, and as many rounds of a loop
-# as it needs. The compute programs come last, by the names foveation.gd and zone_sections.gd build
-# them under: under foveation, the headset's default, they work out the floor and the tail, and the
-# floor's quad only samples their texture (floor_sample.gdshader).
-# --paths: instead, the floor's fragment program for each path of a pixel's ray.
-# --paths=name: only the named path from godot/tests/floor_paths.json.
+# as it needs. The compute programs come last, by the names foveation.gd and field_lines.gd build
+# them under: foveation's work out the floor, the sky, the lens and the bodies in the curved zone, and
+# the floor's quad only samples their texture (floor_sample.gdshader).
 # --full: also ir3's own lines, and Godot's generic "ubershader" programs, which draw while the
 # specialised one is still compiling.
-#   tools/adreno_stats.sh [--full] [--paths[=name]]
+#   tools/adreno_stats.sh [--full]
 # It fails if a program Godot asked for is not in the log. KEEP_LOG=file keeps the compiler's whole
 # log (on the Frame a file in the repository, which the host sees too). Needs the driver from
 # tools/setup.sh (mesa-fd next to Godot). Timings are not measured: there is no GPU; the speed check
@@ -30,14 +28,10 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 FULL=""
-MODE=app
-FLOOR_PATH=""
 for a in "$@"; do
 	case $a in
 		--full) FULL=1 ;;
-		--paths) MODE=paths; FLOOR_PATH="" ;;
-		--paths=?*) MODE=paths; FLOOR_PATH=${a#--paths=} ;;
-		*) echo "unknown option '$a'. Usage: tools/adreno_stats.sh [--full] [--paths[=name]]" >&2; exit 2 ;;
+		*) echo "unknown option '$a'. Usage: tools/adreno_stats.sh [--full]" >&2; exit 2 ;;
 	esac
 done
 [ -z "${KEEP_LOG:-}" ] || KEEP_LOG=$(realpath -m "$KEEP_LOG")
@@ -45,10 +39,6 @@ test_tmp || exit 2
 LOG=$TEST_TMP/log
 DATA=$TEST_TMP/data    # a fresh user:// each run: Godot's pipeline cache would skip the compiler
 mkdir "$DATA"
-case $MODE in
-	app) SCENE=res://tests/shader_programs.gd; ARGS=() ;;
-	paths) SCENE=res://tests/floor_paths.gd; ARGS=(${FLOOR_PATH:+"$FLOOR_PATH"}) ;;
-esac
 turnip "$DATA" || exit 2
 cd "$ROOT/godot"
 import_scripts || exit 2
@@ -59,7 +49,7 @@ import_scripts || exit 2
 ( on_exit
   export XDG_DATA_HOME=$DATA "${TURNIP[@]}" MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
   export IR3_SHADER_DEBUG=fs,vs,cs,nocache
-  godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s "$SCENE" -- "${ARGS[@]}" ) &
+  godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s res://tests/shader_programs.gd ) &
 wait "$!"
 code=$?
 [ -z "${KEEP_LOG:-}" ] || cp "$LOG" "$KEEP_LOG"
@@ -71,4 +61,4 @@ if [ "$code" != 0 ]; then
 	exit "$code"
 fi >&2
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; } >&2
-python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"
+python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$FULL"

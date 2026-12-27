@@ -5,10 +5,10 @@
 # chat that the headset is not on them, or let it run (CLAUDE.md).
 #   tools/frame.sh put [--check] <build>     a local ZIP from tools/export.sh --verify, or
 #                                            a commit or branch for CI (--check for one eye)
-#   tools/frame.sh run [--bench [--angles|--copies]] [[--check] <build>]   install and start it;
+#   tools/frame.sh run [--bench [--angles]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat) and --copies counts instead of timing it
+#                                            repeat)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
@@ -165,10 +165,6 @@ EOF
 				echo "the build did not complete the angle comparison" >&2
 				exit 1
 			fi
-			if [ "${3:-}" = --copies ] && ! grep -q '^copies: ' "$LOGS/godot.log"; then
-				echo "the build did not count copies" >&2
-				exit 1
-			fi
 			grep -E '^(bench: (start|compared)|angles: done|steam: (done|step )|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
 			;;
 		stop) stop; rm -f "$HOME/$DATA/bench_at_start"; awake off ;;
@@ -240,7 +236,7 @@ case ${1:-} in
 			bench+=(--bench)
 			shift
 			case ${1:-} in
-				--angles|--copies) bench+=("$1"); shift ;;
+				--angles) bench+=("$1"); shift ;;
 				--angles=*)
 					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
 					bench+=("$1")

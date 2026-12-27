@@ -144,6 +144,7 @@ func _live_throw() -> void:
 	hmd.size = Vector2i(304, 288)
 	main.menu._set_foveation(2)
 	main.set_length(74.0)
+	main.set_lift(1.0)
 	right.invalidate_pose(&"grip")
 	right.set_input(&"ax_button", true)
 	for i in 6:
@@ -153,12 +154,13 @@ func _live_throw() -> void:
 	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _state("take_control")
-	U.check("scene and device changed", live.settings.eye_size != plain.structuredContent.settings.eye_size
+	U.check("scene and device changed", live.settings.shape_m[3] == 1.0 and live.settings.eye_size != plain.structuredContent.settings.eye_size
 			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
 	for pair in [warped, plain]:
 		var f: Dictionary = pair.structuredContent
 		var recalled := await _state("replay", {"first": held.frame, "last": f.frame})
 		var shot := await _call("eyes", {"width": 0})
+		U.check("the cut is restored for replay", main.space.sizes() == f.settings.shape_m)
 		for key in ["head", "gaze", "viewer", "controllers", "objects", "settings", "eyes", "us", "dt"]:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
 		for i in 2:
@@ -231,6 +233,36 @@ func _live_throw() -> void:
 			and not back.has("recorded") and not back.controlled)
 	U.check("back to live views and settings", XRServer.primary_interface == hmd and main.rate.is_processing()
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
+
+
+## The menu slides the throat's height and length while a ball rests where the floor bends and
+## another falls. A simulated episode has to slide them in the same frames.
+func _slide_episode() -> void:
+	main.hands.empty()
+	main.toys.world.reset()
+	var throat := [main.space.lift, 2.0 * main.space.Lc]
+	main.set_lift(1.0)
+	main.place(Vector3(6.0, 0.0, 0.0), Main.START_FORWARD)
+	main.toys.ball_on_floor(1.0, Vector2(3.1, 0.4), 0.2, Color.WHITE)
+	main.toys.drop()
+	for i in 3:
+		await process_frame
+	var first := server.last
+	for i in 12:
+		if i % 3 == 0:
+			main.set_length(2.0 * main.space.Lc + 0.3)
+		else:
+			main.set_lift(main.space.lift + (0.02 if i < 6 else -0.05))
+		await process_frame
+	var last := server.last
+	await _state("take_control")
+	var clip := await _state("save_episode", {"first": first, "last": last})
+	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("the throat slides in a simulated episode as it did live", replayed.difference.is_empty()
+			and is_equal_approx(replayed.settings.shape_m[3], 0.88), str(replayed.difference).left(200))
+	await _state("release")
+	main.set_lift(throat[0])
+	main.set_length(throat[1])
 
 
 # Start inside a pull. Force a machine which can try only one trajectory
@@ -409,5 +441,6 @@ func _run() -> void:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	await _live_throw()
+	await _slide_episode()
 	await _pull_episode()
 	_finish()

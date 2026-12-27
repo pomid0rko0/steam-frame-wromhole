@@ -1,53 +1,23 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
+## A ray can meet the floor on its way into the zone, in the zone or past it, so the floor's
+## quad and the meshes compare depths, each the length of the light's path from the eye.
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
 
-# the floor's shaders: plain, coloured by gravity (both gravity views), each in a material of its own:
-# a ShaderMaterial keeps only the uniforms its shader has, so one material switched between them
-# would lose the gravity table
-const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader")]
-# under foveation the quad only samples its texture (either gravity view's: it works both out)
-const FLOOR_SAMPLE_SHADER := preload("res://shaders/floor_sample.gdshader")
+const FLOOR_SHADER := preload("res://shaders/floor_sample.gdshader")
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
-const ZONE_BALL_SHADER := preload("res://shaders/zone_ball.gdshader")
-const ZONE_CUBE_SHADER := preload("res://shaders/zone_cube.gdshader")
-const CYLINDER_BALL_SHADER := preload("res://shaders/zone_cylinder_ball.gdshader")
-const CYLINDER_CUBE_SHADER := preload("res://shaders/zone_cylinder_cube.gdshader")
-const ZONE_TAIL_SHADER := preload("res://shaders/zone_tail.gdshader")
 # One pool per frame. A hand, a toy and a benchmark body cost the same slot.
 # Reserve the entire pool in the lens too: all of them may be flat at once.
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
-# a body in the curved zone: each of its images in the picture (ZONE_IMAGES at most) on the mesh its
-# place there needs (zone_sections.gdshaderinc's SIZES): the fine one for one of the first ZS_FINE
-# when large, a ball's thin ones (ZONE_LODS: the coarse one's nodes, fewer) and a cube's ribbon when
-# thin, else the coarse one (body.gdshaderinc, ZONE: azimuths about the eye's axis, points round
-# each section);
-# each mesh a MultiMesh drawn indirect, its instances the list ZoneSections' LISTS makes and their
-# count written by it. An instance spans one part across the mesh, with both end columns, so the
-# triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
-# turn round it is a ring as long as its first image that thins only as 1 / k
-const ZONE_IMAGES := int(LAYOUT.ZONE_IMAGES)
-const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
-const ZONE_ROUND := 48
-const ZONE_ROUND_COARSE := 12
-# the zone's meshes, in ZoneSections' lists' order: [kind (0 balls, 1 cubes), azimuths, points round a
-# section]: the fine one's nodes, or the coarse one's (each mesh's azimuths and points a divisor of
-# theirs); a cube's last, the ribbon: each column's three nodes of the coarse one that ZoneSections'
-# RIBBONS chose (ZONE_RIBBON)
-const ZONE_LODS := [[0, 64, 48], [0, 64, 12], [0, 64, 6], [0, 32, 6], [0, 16, 4], [1, 64, 48], [1, 64, 12], [1, 64, 2]]
-const ZONE_RIBBON := 7
-const TAIL_SEGMENTS := int(LAYOUT.TAIL_SEGMENTS)   # quads across a sector of the view
-const TAIL_PER := ZoneSections.TAIL_STRIPS + 1   # its instances a body slot and side: the strips and the band
-const LINE_IMAGES := 6          # images drawn of the field lines and the beams
+const BEAM_IMAGES := 6          # images drawn of the beams
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
-const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
@@ -65,62 +35,25 @@ const SPHERE_COLORS := [Color(0.62, 0.27, 0.22), Color(0.25, 0.45, 0.62), Color(
 		Color(0.3, 0.55, 0.35), Color(0.5, 0.3, 0.6), Color(0.65, 0.45, 0.2)]
 const PILLAR_COLOR := Color(0.55, 0.45, 0.38)
 const BOX_COLOR := Color(0.42, 0.48, 0.58)
-# Field lines (docs/gravity.md, «Показ»). Leave room in each chunk for arrows
-# as well as the strip. A line crossing a chunk boundary must keep its outline.
-const LINE_TOP := 2.0           # m over the curved zone's top
-const LINE_REACH := 3.0         # m beyond the zone radius along chart y
-const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
-const LINE_DS := 0.2            # m: the steps a line is traced and drawn in
-const LINE_MAX_STEPS := 300
-const LINE_WIDTH := 0.03        # half a line's width, m
-const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
-const LINE_ARROWS := 2
-const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
-const LINE_CHUNKS := 1024       # chunks at most (the 80 m throat's lines: about half)
-const ARROW_GAP := 1.0          # m along a line between its arrows
-const ARROW_LENGTH := 0.24      # m
-const ARROW_HALF := 0.12        # half an arrow's width, m
-const ARROW_RIM := 0.008        # the outline's width, m
-const ARROW_RIM_COLOR := Color(0.02, 0.02, 0.02)
-const ARROW_GLOW := 1.15        # an arrow is its g's colour this much brighter (_gravity_color)
 
 var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
-var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
-var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own foveation
-var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
+var floor_mat := ShaderMaterial.new()   # the quad's: the texture foveation works out
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
-var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
 var scene_mats: Array[ShaderMaterial] = []
-var arrow_mat := ShaderMaterial.new()
 var beam_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # each hand's
 var balls: MultiMeshInstance3D          # out in a flat universe: seen straight and through the lens
 var cubes: MultiMeshInstance3D
-# in the curved zone (or reaching into it): ZONE_LODS' meshes, MultiMeshes drawn indirect, and their
-# instances (the RenderingServer's: a MultiMesh node has no indirect drawing); the meshes kept
-var _zone_mm: Array[RID] = []
-var _zone_inst: Array[RID] = []
-var _zone_meshes: Array[Mesh] = []
-var _zone_cmds := false         # their draw commands handed to zone_sections
-var tail_mat := ShaderMaterial.new()   # and their images past ZONE_IMAGES' (zone_tail.gdshader)
-var tail: MultiMeshInstance3D   # an instance per body slot and side (zone_tail.gdshader)
 var statics: Array[MeshInstance3D] = []
-# the field lines: their chunks (line_mesh) as a MultiMesh drawn indirect (the RenderingServer's: a
-# MultiMesh node has no indirect drawing), an instance a chunk's image ZoneSections' LINE_LISTS found
-# drawn (body.gdshaderinc, ARROWS)
-var _line_mm: RID
-var _line_inst: RID
-var _line_mesh: ArrayMesh
-var arrows_shown := false
-var _lines_pending := {}        # chunks waiting for their draw command (_lines_commands)
 var beams: Array[MultiMeshInstance3D] = []
 var floor_quad: MeshInstance3D
-var foveation := Foveation.new()   # the floor coarser away from the gaze (on the camera's compositor: Main)
-var zone_sections := ZoneSections.new()   # the zone bodies' meshes (on the camera's compositor too)
+var foveation := Foveation.new()   # the floor, the sky, the lens and the bodies in the zone (on the camera's compositor: Main)
+var field_lines := FieldLines.new()   # the gravity view's lines over them (there too)
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
+var head := Vector4.ZERO         # the last frame's place of the head (R^4)
 var zone_count := Vector2i.ZERO  # of them in the curved zone (or reaching into it): balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
@@ -135,57 +68,14 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 
 
 func _setup_materials() -> void:
-	for sh in FLOOR_SHADERS:
-		var m := ShaderMaterial.new()
-		m.shader = sh
-		m.render_priority = FLOOR_PRIORITY
-		floor_mats.append(m)
-	floor_mat = floor_mats[0]
-	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
-	floor_sample_mat.render_priority = FLOOR_PRIORITY
-	foveation.sample_mat = floor_sample_mat
+	floor_mat.shader = FLOOR_SHADER
+	floor_mat.render_priority = FLOOR_PRIORITY
+	floor_mat.set_shader_parameter("view_far", Main.FAR)
+	foveation.sample_mat = floor_mat
 	foveation.xr = xr
+	field_lines.fov = foveation
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
-	# the meshes' nodes: ZoneSections' slots, balls' first, then cubes', each the fine mesh's rows,
-	# then the coarse one's (both kinds' meshes alike: one grid for its compute shader)
-	assert(ZONE_AZIMUTHS[0] == ZONE_AZIMUTHS[1])
-	zone_sections.setup(ZONE_AZIMUTHS[0], ZONE_ROUND, ZONE_ROUND_COARSE)
-	# Both programs read the same list. LISTS gives one of them no instances.
-	for draw in 2 * ZONE_LODS.size():
-		var k := draw % ZONE_LODS.size()
-		var kind: int = ZONE_LODS[k][0]
-		var fine: bool = ZONE_LODS[k][2] == ZONE_ROUND
-		assert(ZONE_AZIMUTHS[kind] % ZONE_LODS[k][1] == 0 and (ZONE_ROUND if fine else ZONE_ROUND_COARSE) % ZONE_LODS[k][2] == 0)
-		var pieces := ZoneSections.pieces(k)
-		assert(ZONE_LODS[k][1] % pieces == 0)
-		var m := ShaderMaterial.new()
-		if draw < ZONE_LODS.size():
-			m.shader = ZONE_BALL_SHADER if kind == 0 else ZONE_CUBE_SHADER
-		else:
-			m.shader = CYLINDER_BALL_SHADER if kind == 0 else CYLINDER_CUBE_SHADER
-		# the nodes the mesh's VERTEX.xy span: the fine mesh's, else the coarse one's
-		m.set_shader_parameter("zone_round", float(ZONE_ROUND if fine else ZONE_ROUND_COARSE))
-		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]) / pieces)
-		m.set_shader_parameter("zone_nodes", zone_sections.tex)
-		m.set_shader_parameter("zone_cull", zone_sections.cull_tex)
-		m.set_shader_parameter("zone_paths", zone_sections.path_tex)
-		m.set_shader_parameter("zone_list", zone_sections.list_tex)
-		m.set_shader_parameter("zone_list_row", k)
-		m.set_shader_parameter("zone_row", 0 if fine else ZONE_ROUND + 1)
-		m.set_shader_parameter("zone_slot_rows", ZONE_ROUND + ZONE_ROUND_COARSE + 2)
-		if k == ZONE_RIBBON:
-			m.set_shader_parameter("zone_ribbon", true)
-			m.set_shader_parameter("zone_ribbons", zone_sections.ribbon_tex)
-		zone_mats.append(m)
-	tail_mat.shader = ZONE_TAIL_SHADER
-	tail_mat.set_shader_parameter("tail_far", Main.FAR)
-	tail_mat.set_shader_parameter("zone_cull", zone_sections.cull_tex)
-	# under foveation the tail goes into its texture per texel instead (Foveation.render_tail, from
-	# zone_sections' passes)
-	zone_sections.foveation = foveation
-	arrow_mat.shader = ARROW_SHADER
-	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
 		m.shader = BEAM_SHADER
 
@@ -203,40 +93,12 @@ func _ready() -> void:
 	var q := QuadMesh.new()
 	q.size = Vector2(2.0, 2.0)
 	floor_quad.mesh = q
-	_floor_material()
-	foveation.toggled.connect(_floor_material)
-	foveation.toggled.connect(_tail_visible)
+	floor_quad.material_override = floor_mat
 	floor_quad.extra_cull_margin = 16384.0
 	floor_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(floor_quad)
-	# under the camera too: sectors of each eye's view round its radial direction, per body and side
-	# its strips and band (zone_tail.gdshader); those of the bodies in the zone drawn (set_objects)
-	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * BODY_SLOTS * TAIL_PER)
-	for i in tail.multimesh.instance_count:
-		tail.multimesh.set_instance_transform(i, Transform3D.IDENTITY)
-	tail.multimesh.visible_instance_count = tail.multimesh.instance_count
-	tail.visible = false
-	add_child(tail)
 	balls = _multimesh(_ball_mesh(), ball_mat, BODY_SLOTS)
 	cubes = _multimesh(_cube_mesh(), cube_mat, BODY_SLOTS)
-	for draw in zone_mats.size():
-		var k := draw % ZONE_LODS.size()
-		var pieces := ZoneSections.pieces(k)
-		if draw < ZONE_LODS.size():
-			_zone_meshes.append(_zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2]))
-		var grid := _zone_meshes[k]
-		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, BODY_SLOTS * ZONE_IMAGES * pieces,
-				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
-		RenderingServer.multimesh_set_mesh(mm, grid.get_rid())
-		var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)
-		RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
-		RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
-		RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-		RenderingServer.instance_geometry_set_material_override(inst, zone_mats[draw].get_rid())
-		_zone_mm.append(mm)
-		_zone_inst.append(inst)
-	_zone_commands()
 	for mm in [balls, cubes]:
 		play.add_child(mm)
 	_upload_lens(PackedVector4Array(), PackedVector4Array())
@@ -244,21 +106,6 @@ func _ready() -> void:
 		var mi := _body(_scene_mesh(1.0 if k == 0 else -1.0), scene_mats[k])
 		statics.append(mi)
 		play.add_child(mi)
-	_line_mesh = line_mesh()
-	_line_mm = RenderingServer.multimesh_create()
-	_line_inst = RenderingServer.instance_create2(_line_mm, play.get_world_3d().scenario)
-	RenderingServer.instance_set_custom_aabb(_line_inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
-	RenderingServer.instance_set_extra_visibility_margin(_line_inst, 16384.0)
-	RenderingServer.instance_geometry_set_cast_shadows_setting(_line_inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mat.get_rid())
-	# its data once, for the most chunks (its draw command stays the same), before its mesh (else it has none)
-	RenderingServer.multimesh_allocate_data(_line_mm, LINE_CHUNKS * LINE_IMAGES, RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
-	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
-	_lines_set(line_chunks(space))
-	arrow_mat.set_shader_parameter("line_view", zone_sections.line_tex)
-	arrow_mat.set_shader_parameter("line_data", zone_sections.line_data_tex)
-	arrow_mat.set_shader_parameter("line_list", zone_sections.line_list_tex)
-	_arrows_shown(false)
 	var tube := _beam_mesh()
 	for m in beam_mats:
 		var b := _images(tube, m)
@@ -271,190 +118,69 @@ func _ready() -> void:
 		play.add_child(b)
 
 
-## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
+## Warm up the beams at startup. Compiling a pipeline at first use can
 ## stall a frame and leave SteamVR running at half rate.
 func _process(_delta: float) -> void:
-	_lines_ready()
-	_lines_commands()
-	_zone_commands()
 	if _warm > 0:
 		_warm -= 1
-		_arrows_shown(_warm > 0 or (gravity_view == 2 and _lines_task < 0))
-		_tail_visible()
 		if _warm == 0:
 			for k in beams.size():
 				beams[k].visible = _beam_on[k]
-		_floor_material()
 
 
-func _tail_visible() -> void:
-	tail.visible = _warm > 0 or (_tail_on and tail_shown and not foveation.enabled)
-	zone_sections.tail_on = _tail_on and tail_shown
-	for k in _zone_inst.size():
-		RenderingServer.instance_set_visible(_zone_inst[k], _warm > 0 or zone_count[ZONE_LODS[k % ZONE_LODS.size()][0]] > 0)
-
-
-## The zone meshes' draw commands to zone_sections, once they are there.
-func _zone_commands() -> void:
-	if _zone_cmds:
-		return
-	var cmds: Array[RID] = []
-	for mm in _zone_mm:
-		cmds.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	if cmds.size() == zone_mats.size() and cmds.all(func(r: RID) -> bool: return r.is_valid()):
-		zone_sections.set_commands(cmds)
-		_zone_cmds = true
-
-
-## The floor's quad's material: foveation's while it is on (it samples its texture),
-## else the gravity view's per-pixel floor (the warm frames: the gravity floor's, to compile it).
-func _floor_material() -> void:
-	floor_quad.material_override = floor_mats[1] if _warm > 0 else (floor_sample_mat if foveation.enabled else floor_mat)
-
-
-var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
-var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
-# the tail's strips drawn (zone_tail.gdshader), else one band; the speed check compares (bench.gd)
-var tail_strips := true:
-	set(v):
-		tail_strips = v
-		tail_mat.set_shader_parameter("tail_strips_on", v)
-		zone_sections.tail_strips = v
-# the tail drawn where it is on; the speed check takes it away to time it (bench.gd's VARIANTS)
-var tail_shown := true:
-	set(v):
-		tail_shown = v
-		if tail:
-			_tail_visible()
+var _warm := 3                  # frames left drawing the beams (_process)
 var _beam_on: Array[bool] = [false, false]
 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
-func materials(include_cylinder := true) -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
-	if include_cylinder:
-		out.append_array(zone_mats)
-	else:
-		out.append_array(zone_mats.slice(0, ZONE_LODS.size()))
-	out.append(tail_mat)
+func materials() -> Array[ShaderMaterial]:
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat]
 	out.append_array(beam_mats)
-	out.append_array(floor_mats)
 	out.append_array(scene_mats)
 	return out
 
 
-## The throat's shape and what is built for it (WormholeSpace.set_profile's list): the profile,
-## the sweep table, the floor's lift and gravity there. Slow in GDScript: not per frame.
+## The throat's shape and height in the shaders, and gravity there: each time they change.
 func upload_space() -> void:
-	var tab := space.sweep_table()
-	_sweep_tex = ImageTexture.create_from_image(tab.image)
-	_sweep_axes = tab.axes
-	_profile()
-
-
-func _profile() -> void:
+	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
+	var gt := space.gravity_table()
+	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
+	if _grav_tex == null:
+		_grav_tex = ImageTexture.create_from_image(img)
+	else:
+		_grav_tex.update(img)
+	var g := Vector2(space.grav_log, space.grav_k)
 	for m in materials():
 		_space_params(m)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	for fx in [foveation, zone_sections]:
-		fx.set_space(Vector4(space.rho0, space.fillet, space.Lc, space.L),
-				Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0), _sweep_axes, _sweep_tex,
-				Vector2(space.lift, space.grav_beta))
+	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
+	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
+	foveation.set_space(prof, prof2, _tabx(),
+			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
+	field_lines.set_space(space)
 
 
-## The sweep table stays valid as the cylinder stretches. Rebuilding field lines on
-## the main thread would stall the slider. Hide stale lines until _lines_ready has a
-## result for the latest length.
-func set_length() -> void:
-	_profile()
-	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
-	_tail_visible()
-	_lines_want = true
-	_arrows_shown(false)
-	if _lines_task < 0:
-		_lines_start()
+## The throat's shape or height changed.
+func space_changed() -> void:
+	upload_space()
+	_lens_statics()
+	_upload_lens(_lens_toys[0], _lens_toys[1])
 
 
-var _lines_task := -1           # WorkerThreadPool's task building the field lines, -1 none
-var _lines_want := false        # they are stale: built (again) once the task is free
-var _lines_built := []          # what it built: [line_chunks']
+var _grav_tex: ImageTexture
 
 
-func _lines_start() -> void:
-	_lines_want = false
-	var shape := Vector4(space.rho0, space.h, space.fillet, space.lift)
-	_lines_built = []
-	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(shape), false, "field lines")
-
-
-## On a worker thread: reads nothing of the app's, only makes new things.
-func _lines_build(shape: Vector4) -> void:
-	_lines_built = [line_chunks(WormholeSpace.new(shape.x, shape.y, shape.z, shape.w))]
-
-
-func _exit_tree() -> void:
-	if _lines_task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_lines_task)
-		_lines_task = -1
-	# the zone meshes' and the field lines' instances and MultiMeshes (the RenderingServer's: no node
-	# frees them)
-	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
-		RenderingServer.free_rid(r)
-	_zone_inst.clear()
-	_zone_mm.clear()
-
-
-## The field lines, built: in place, and shown if their view is on and they are not stale again.
-func _lines_ready() -> void:
-	if _lines_task < 0 or not WorkerThreadPool.is_task_completed(_lines_task):
-		return
-	WorkerThreadPool.wait_for_task_completion(_lines_task)
-	_lines_task = -1
-	if _lines_want:
-		_lines_start()
-		return
-	_lines_set(_lines_built[0])
-	_arrows_shown(gravity_view == 2)
-
-
-## The field lines' chunks (line_chunks, LINE_CHUNKS at most) to ZoneSections, with their MultiMesh's
-## draw command.
-func _lines_set(chunks: Dictionary) -> void:
-	assert(chunks.n <= LINE_CHUNKS)
-	chunks.n = mini(chunks.n, LINE_CHUNKS)
-	_lines_pending = chunks
-	_lines_commands()
-
-
-## The field lines' chunks to ZoneSections once their MultiMesh's draw command is there (it is made
-## with the frame after its data).
-func _lines_commands() -> void:
-	if _lines_pending.is_empty():
-		return
-	var cmd := RenderingServer.multimesh_get_command_buffer_rd_rid(_line_mm)
-	if not cmd.is_valid():
-		return
-	zone_sections.set_lines(_lines_pending, LINE_IMAGES, cmd)
-	_lines_pending = {}
-
-
-## The field lines shown or not, and their places in the view worked out (ZoneSections' LINES) or not.
-func _arrows_shown(on: bool) -> void:
-	arrows_shown = on
-	RenderingServer.instance_set_visible(_line_inst, on)
-	zone_sections.set_lines_shown(on)
-
-
-var _sweep_tex: ImageTexture
-var _sweep_axes := Vector4.ZERO
+## The sweep table's axes (geo_G_column): how sigma scales on either side of r_min.
+func _tabx() -> Vector4:
+	return Vector4(2.0 * space.fillet / space.r(0.0), 1.0 / (0.5 - sin(0.5 * space.th0) ** 2), 0.0, 0.0)
 
 
 func _space_params(m: ShaderMaterial) -> void:
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
 	m.set_shader_parameter("g_prof", Vector4(space.rho0, space.fillet, space.Lc, space.L))
 	m.set_shader_parameter("g_prof2", Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0))
-	m.set_shader_parameter("g_tabx", _sweep_axes)
-	m.set_shader_parameter("g_tab", _sweep_tex)
+	m.set_shader_parameter("g_tabx", _tabx())
+	m.set_shader_parameter("g_tab", foveation.tab_tex)
 	m.set_shader_parameter("g_lift", space.lift)
 	m.set_shader_parameter("g_beta", space.grav_beta)
 
@@ -462,9 +188,9 @@ func _space_params(m: ShaderMaterial) -> void:
 ## Each frame: the head in the curved space (l, n), its frame [right, up, back] there (the play
 ## space's axes) and its place in the room; the shaders put each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
+	head = space.embed(l, n)
 	var f := PackedVector4Array(hf)
-	# Only the cylinder programs take the eye and axes straight from IMAGES.
-	for m in materials(false):
+	for m in materials():
 		var k := beam_mats.find(m)
 		if k >= 0 and not beams[k].visible:
 			continue                    # a beam not drawn: set_beam's frame sets it before this
@@ -473,7 +199,6 @@ func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 		m.set_shader_parameter("head_f", f)
 		m.set_shader_parameter("head_pos", head_pos)
 	foveation.set_head(l, n, f, head_pos)
-	zone_sections.set_head(l, n, f, head_pos)
 	# the bodies seen straight (body.gdshaderinc, DIRECT: the scene's objects, the toys out in a flat
 	# universe) only from an eye out of the curved zone in their own universe, from anywhere else their
 	# vertices only go off the picture: not drawn then (the eyes within DIRECT_MARGIN of the head)
@@ -501,7 +226,7 @@ func capacity_error(required: int) -> String:
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
 ## size). Colours as Godot's Color takes them (sRGB). Each is drawn
 ## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
-## curved zone, as one in it (out_of_zone; its meshes' nodes by ZoneSections, this frame's).
+## curved zone, as one in it (out_of_zone; foveation.gdshaderinc's ZONE_BODIES).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
@@ -526,18 +251,13 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zone_rows := PackedVector4Array()       # dense: cubes start at this frame's zone ball count
-	zone_rows.resize(4 * BODY_SLOTS)
+	var in_zone := []                           # [how far from the head, the body's rows]
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
 		if not out_of_zone(C, col[i].w):
 			var e := _tangent_pair(C)
-			var k: int = 4 * inz.x
-			zone_rows[k] = C
-			zone_rows[k + 1] = e[0]
-			zone_rows[k + 2] = e[1]
-			zone_rows[k + 3] = Vector4(col[i].w, c.r, c.g, c.b)
+			in_zone.append([C.distance_squared_to(head), PackedVector4Array([C, e[0], e[1], Vector4(col[i].w, c.r, c.g, c.b)])])
 			inz.x += 1
 		else:
 			# The x and y axes already span a tangent pair on either flat sheet.
@@ -556,11 +276,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
 		if not out_of_zone(C, half * sqrt(3.0)):
-			var k: int = 4 * (inz.x + inz.y)
-			zone_rows[k] = C
-			zone_rows[k + 1] = E1
-			zone_rows[k + 2] = E2
-			zone_rows[k + 3] = Vector4(half, c.r, c.g, c.b)
+			in_zone.append([C.distance_squared_to(head), PackedVector4Array([C, E1, E2, Vector4(-half, c.r, c.g, c.b)])])
 			inz.y += 1
 		else:
 			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
@@ -573,16 +289,14 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	zone_sections.set_bodies(zone_rows, inz)
-	tail_mat.set_shader_parameter("tail_rows", zone_rows)
-	tail_mat.set_shader_parameter("tail_count", inz)
-	# the zone's bodies' (its balls', then its cubes'); while warming, all
-	if tail and _warm == 0:
-		tail.multimesh.visible_instance_count = 2 * TAIL_PER * (inz.x + inz.y)
-	_tail_on = inz.x + inz.y > 0 and space.Lc > 0.0
+	# the nearest first: a ray that meets one need not look behind it (zone_rays.gdshaderinc, zone_meet)
+	in_zone.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var zone_rows := PackedVector4Array()
+	for z: Array in in_zone:
+		zone_rows.append_array(z[1])
+	zone_rows.resize(4 * BODY_SLOTS)
+	foveation.set_zone(zone_rows, inz)
 	zone_count = inz
-	if tail:
-		_tail_visible()
 	_upload_lens(lens_a, lens_b)
 	toy_count = n + nc
 	ball_col = col
@@ -601,9 +315,9 @@ static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 
 
 ## A body round C (a point of R^4) reaching reach (chord) stays out of the curved zone's ball, in a
-## flat universe.
+## flat universe (its w single precision: on a long throat that is worlds apart by many metres).
 func out_of_zone(C: Vector4, reach: float) -> bool:
-	return absf(absf(C.w) - space.h) < 1e-6 and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
+	return absf(absf(C.w) - space.h) < 1e-6 + 1.2e-7 * space.h and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
@@ -663,10 +377,6 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 			var row := cull[g + j]
 			row[k] = c[j]
 			cull[g + j] = row
-	for m in floor_mats:
-		m.set_shader_parameter("lens_body", rows)
-		m.set_shader_parameter("lens_cull", cull)
-		m.set_shader_parameter("lens_n", Vector2(ca, cb))
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
 
 
@@ -736,10 +446,8 @@ func _tangent_pair(C: Vector4) -> Array:
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).
 func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
-	floor_mat = floor_mats[mini(gravity_view, 1)]
-	_floor_material()
 	foveation.gravity = gravity_view > 0
-	_arrows_shown(gravity_view == 2 and _lines_task < 0)
+	field_lines.enabled = gravity_view == 2
 	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
 
@@ -779,12 +487,12 @@ static func _multimesh(mesh: Mesh, mat: ShaderMaterial, count: int) -> MultiMesh
 	return mi
 
 
-## A mesh drawn once per image (LINE_IMAGES instances; its shader puts them).
+## A mesh drawn once per image (BEAM_IMAGES instances; its shader puts them).
 static func _images(mesh: Mesh, mat: ShaderMaterial) -> MultiMeshInstance3D:
-	var mi := _multimesh(mesh, mat, LINE_IMAGES)
-	for j in LINE_IMAGES:
+	var mi := _multimesh(mesh, mat, BEAM_IMAGES)
+	for j in BEAM_IMAGES:
 		mi.multimesh.set_instance_transform(j, Transform3D.IDENTITY)
-	mi.multimesh.visible_instance_count = LINE_IMAGES
+	mi.multimesh.visible_instance_count = BEAM_IMAGES
 	return mi
 
 
@@ -810,28 +518,6 @@ static func _beam_mesh() -> ArrayMesh:
 			var a := i * BEAM_SIDES + j
 			var b := i * BEAM_SIDES + (j + 1) % BEAM_SIDES
 			idx.append_array([a, b, a + BEAM_SIDES, b, b + BEAM_SIDES, a + BEAM_SIDES])
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = v
-	arrays[Mesh.ARRAY_INDEX] = idx
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
-
-
-## A body in the curved zone's mesh (body.gdshaderinc, ZONE): a grid of azimuths x round squares,
-## VERTEX.xy in [0, 1]^2.
-static func _zone_mesh(azimuths: int, round: int) -> ArrayMesh:
-	var v := PackedVector3Array()
-	for i in azimuths + 1:
-		for j in round + 1:
-			v.append(Vector3(float(i) / azimuths, float(j) / round, 0.0))
-	var idx := PackedInt32Array()
-	var w := round + 1
-	for i in azimuths:
-		for j in round:
-			var a := i * w + j
-			idx.append_array([a, a + w, a + 1, a + 1, a + w, a + w + 1])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v
@@ -904,191 +590,3 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 		st.set_color(color)
 		st.set_normal(xf.basis * nv[k])
 		st.add_vertex(xf * v[k])
-
-
-## The gravity view's field lines with their arrows (docs/gravity.md, «Показ»; the constants
-## LINE_* and ARROW_*) of the space sp, in chunks (nothing but sp is read, so they are built off the
-## main thread when the throat's length changes: main.set_length): LINE_STEPS steps of a line, LINE_CV
-## vertices each (line_mesh: its strip, then up to LINE_ARROWS arrows; a chunk's last ones repeated
-## where it has fewer). Each with its outline (_line_chunks). Returns n: the chunks; in: a vertex's
-## point (l, n.y, n.z) and 1 for an arrow's, 0 for the line's (ZoneSections' LINES works out where it
-## is in the view); data: three texels a vertex for the vertex shader (body.gdshaderinc, ARROWS):
-## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's).
-## Points of the surface n.x = 0 are (l, beta), n = (0, cos beta, sin beta).
-static func line_chunks(sp: WormholeSpace) -> Dictionary:
-	var out := {"n": 0, "in": PackedFloat32Array(), "data": PackedFloat32Array()}
-	var top := sp.Rout + LINE_TOP
-	var reach := sp.Rout + LINE_REACH
-	var k := int(reach / LINE_STEP)
-	for side in [1.0, -1.0]:
-		for i in range(-k, k + 1):
-			var y := i * LINE_STEP
-			var rr := Vector2(y, top).length()
-			var pts := _field_line(sp, side * (rr - sp.Rout + sp.L), atan2(top, y), Vector2(rr, top).length() + 1.0)
-			if pts.size() < 2:
-				continue
-			_line_chunks(sp, pts, out)
-	return out
-
-
-## The chunks' mesh: LINE_CV vertices, VERTEX.x the vertex's place in the chunk: the strip's, two a
-## point (k = 2 i + side), its quads between each two points, then each arrow's triangle.
-static func line_mesh() -> ArrayMesh:
-	var v := PackedVector3Array()
-	for k in LINE_CV:
-		v.append(Vector3(k, 0.0, 0.0))
-	var idx := PackedInt32Array()
-	for i in LINE_STEPS:
-		idx.append_array([2 * i, 2 * i + 2, 2 * i + 1, 2 * i + 1, 2 * i + 2, 2 * i + 3])
-	for a in LINE_ARROWS:
-		var k0 := 2 * (LINE_STEPS + 1) + 3 * a
-		idx.append_array([k0, k0 + 1, k0 + 2])
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = v
-	arrays[Mesh.ARRAY_INDEX] = idx
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	m.custom_aabb = AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4)
-	return m
-
-
-## The force at (l, beta) of the surface n.x = 0 (metric dl^2 + r^2 dbeta^2): its parts along l and
-## along beta (per metre), in g.
-static func _force(sp: WormholeSpace, l: float, beta: float) -> Vector2:
-	var F := -sp.potential_grad(l, Vector3(0.0, cos(beta), sin(beta)))
-	return Vector2(F.x, Vector3(F.y, F.z, F.w).dot(Vector3(0.0, -sin(beta), cos(beta))))
-
-
-## A field line from (l, beta) along the force (RK4 in steps of LINE_DS), to the floor (where the
-## height goes through 0) or out past rmax from the throat's centre: its points [l, beta, g].
-static func _field_line(sp: WormholeSpace, l: float, beta: float, rmax: float) -> Array:
-	var dir := func(ll: float, bb: float) -> Vector2:
-		var f := _force(sp, ll, bb)
-		var g := f.length()
-		return Vector2(f.x, f.y / sp.r(ll)) / g if g > 1e-6 else Vector2.ZERO
-	var pts := [[l, beta, _force(sp, l, beta).length()]]
-	for i in LINE_MAX_STEPS:
-		var p := Vector2(l, beta)
-		var k1: Vector2 = dir.call(p.x, p.y)
-		if k1 == Vector2.ZERO:
-			break
-		var k2: Vector2 = dir.call(p.x + 0.5 * LINE_DS * k1.x, p.y + 0.5 * LINE_DS * k1.y)
-		var k3: Vector2 = dir.call(p.x + 0.5 * LINE_DS * k2.x, p.y + 0.5 * LINE_DS * k2.y)
-		var k4: Vector2 = dir.call(p.x + LINE_DS * k3.x, p.y + LINE_DS * k3.y)
-		var q := p + LINE_DS / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-		var h0 := sp.height(p.x, Vector3(0.0, cos(p.y), sin(p.y)))
-		var h1 := sp.height(q.x, Vector3(0.0, cos(q.y), sin(q.y)))
-		if h1 <= 0.0:
-			# onto the floor: the step's part that gets there
-			q = p.lerp(q, h0 / (h0 - h1))
-			pts.append([q.x, q.y, _force(sp, q.x, q.y).length()])
-			break
-		if sp.r(q.x) > rmax:
-			break
-		l = q.x
-		beta = q.y
-		pts.append([l, beta, _force(sp, l, beta).length()])
-	return pts
-
-
-## A line through pts ([l, beta, g]) LINE_WIDTH to each side, with an arrow every ARROW_GAP along
-## it, in the colour of g where each point is, and its dark outline ARROW_RIM wide all round: the
-## outline's outer edge, each vertex with how far it is inside the coloured part (a strip's way in
-## from its two edges, LINE_WIDTH - x and LINE_WIDTH + x at x across it, and 1; an arrow's place in
-## its coloured triangle's barycentric coordinates) and inside the line's (the same way in, for an
-## arrow too, which is coloured over its line), so the outline is the pixels where none of them is
-## all positive (body.gdshaderinc, ARROWS), not a mesh of its own. An arrow a hair nearer the eye
-## than its line. Into out (line_chunks), a chunk each LINE_STEPS steps.
-static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void:
-	var w := LINE_WIDTH + ARROW_RIM
-	# each point's two vertices: [(l, beta), x across, colour]
-	var pairs := []
-	for i in pts.size():
-		var a: Array = pts[maxi(i - 1, 0)]
-		var b: Array = pts[mini(i + 1, pts.size() - 1)]
-		var p: Array = pts[i]
-		var rr := sp.r(p[0])
-		var t := Vector2(b[0] - a[0], (b[1] - a[1]) * rr).normalized()
-		var side := Vector2(-t.y, t.x)
-		var c := _gravity_color(p[2])
-		pairs.append([[Vector2(p[0] + w * side.x, p[1] + w * side.y / rr), w, c], [Vector2(p[0] - w * side.x, p[1] - w * side.y / rr), -w, c]])
-	# the arrows, each along the line where it stands: [its step, its three vertices: [(l, beta), colour,
-	# barycentric, x across the line]]
-	var arrows := []
-	var s := 0.0
-	var next := 0.5 * ARROW_GAP
-	for i in range(1, pts.size()):
-		var a: Array = pts[i - 1]
-		var b: Array = pts[i]
-		var rr := sp.r(0.5 * (a[0] + b[0]))
-		var d := Vector2(b[0] - a[0], (b[1] - a[1]) * rr)
-		var len := d.length()
-		while len > 0.0 and next <= s + len:
-			var f := (next - s) / len
-			var at := Vector2(lerpf(a[0], b[0], f), lerpf(a[1], b[1], f))
-			var t := d / len
-			var side := Vector2(-t.y, t.x)
-			var c := _gravity_color(lerpf(a[2], b[2], f))
-			# the coloured triangle, and the outline's round it: (along t, across) from where it stands
-			var tip := 0.5 * ARROW_LENGTH * t
-			var inner := [tip, -tip + ARROW_HALF * side, -tip - ARROW_HALF * side]
-			var back := -(0.5 * ARROW_LENGTH + ARROW_RIM) * t
-			var outer := [tip + 2.0 * ARROW_RIM * t, back + (ARROW_HALF + 2.0 * ARROW_RIM) * side, back - (ARROW_HALF + 2.0 * ARROW_RIM) * side]
-			var vs := []
-			for o: Vector2 in outer:
-				vs.append([Vector2(at.x + o.x, at.y + o.y / rr), c, _barycentric(o, inner), o.dot(side)])
-			arrows.append([i, vs])
-			next += ARROW_GAP
-		s += len
-	var steps := pts.size() - 1
-	for ch in ceili(float(steps) / LINE_STEPS):
-		var last: Array = pairs[mini(LINE_STEPS * ch + LINE_STEPS, steps)][1]
-		for i in LINE_STEPS + 1:
-			for v: Array in pairs[mini(LINE_STEPS * ch + i, steps)]:
-				var x: float = v[1]
-				var across := Vector2(LINE_WIDTH - x, LINE_WIDTH + x)
-				_line_vertex(out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
-		var mine := arrows.filter(func(ar: Array) -> bool: return (ar[0] - 1) / LINE_STEPS == ch)
-		for a in LINE_ARROWS:
-			for k in 3:
-				if a < mine.size():
-					var v: Array = mine[a][1][k]
-					var x: float = v[3]
-					_line_vertex(out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
-				else:
-					var x: float = last[1]
-					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
-		out.n += 1
-
-
-## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks).
-static func _line_vertex(out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
-	var a := 1.0 if arrow else 0.0
-	out.in.append_array([q.x, cos(q.y), sin(q.y), a])
-	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, 0.0, 0.0])
-
-
-## Point o's barycentric coordinates in the triangle tri (three Vector2), as a Color's r, g, b.
-static func _barycentric(o: Vector2, tri: Array) -> Color:
-	var e1: Vector2 = tri[1] - tri[0]
-	var e2: Vector2 = tri[2] - tri[0]
-	var q: Vector2 = o - tri[0]
-	var den := e1.cross(e2)
-	var u := q.cross(e2) / den
-	var v := e1.cross(q) / den
-	return Color(1.0 - u - v, u, v, 0.0)
-
-
-## An arrow's colour at g (in g): look.gdshaderinc's look_grav_colour, brighter by ARROW_GLOW.
-static func _gravity_color(g: float) -> Color:
-	var t := 10.0 * g if g < 1.0 else 10.0 + 4.342944819 * log(g)
-	var u := clampf(t / 10.0, 0.0, 1.0)
-	var c := Color(0.03, 0.03, 0.10).lerp(Color(0.45, 0.08, 0.50), u * 2.0) if u < 0.5 \
-			else Color(0.45, 0.08, 0.50).lerp(Color(0.95, 0.40, 0.12), u * 2.0 - 1.0)
-	c = c.lerp(Color(0.95, 0.80, 0.18), smoothstep(0.85, 1.0, u))
-	if t > 10.0:
-		var v := clampf((t - 10.0) / 10.0, 0.0, 1.0)
-		c = Color(0.95, 0.80, 0.18).lerp(Color(0.95, 0.12, 0.05), v * 2.0) if v < 0.5 \
-				else Color(0.95, 0.12, 0.05).lerp(Color.WHITE, v * 2.0 - 1.0)
-	return Color(c.r * ARROW_GLOW, c.g * ARROW_GLOW, c.b * ARROW_GLOW)

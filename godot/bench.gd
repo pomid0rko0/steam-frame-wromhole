@@ -14,7 +14,7 @@ const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh 
 # Where a pose is (_put): START, standing at main.START_POS facing the wormhole; Vector3(x, y, side),
 # standing on universe side's floor at chart (x, y), facing the point under the throat's centre;
 # a float, the head at that l on the axis through the throat's centre (main.place_on_axis: flying,
-# main.LIFT over the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the
+# at the centre's height over the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the
 # right and up are from there. Distances are in metres for the initial profile. On a
 # different throat _axis_l keeps noncentral poses at the same distance from the mouth.
 const MOUTH := 4.0 + PI / 2.0
@@ -22,8 +22,14 @@ const START := INF
 const UNDER_A := Vector3(2.5, 0.0, 1.0)     # on A's floor under the mouth, the head just below the curved zone
 const UNDER_A_IN := Vector3(0.5, 0.0, 1.0)  # right under the throat's centre: the head in the curved zone
 const UNDER_B := Vector3(-2.5, 0.0, -1.0)   # on B's floor under its mouth
-const LONG := 80.0              # m: a long throat's cylinder (the menu's longest)
-const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, and the throat's cylinder's length if not the menu's]
+const ON_BEND := Vector3(3.2, 0.0, 1.0)     # with the centre FLOOR_ABOVE the floor on A's fillet, the throat a step ahead
+const LONG := 80.0              # m: a long throat's cylinder
+# the floor in the curved zone: across the fillets, through the throat at a height to stand in it,
+# and over the throat's centre
+const FLOOR_FILLET := 3.5
+const FLOOR_THROAT := 1.6
+const FLOOR_ABOVE := -1.5
+const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length (null: the menu's), its height if not main.LIFT]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
 	[UNDER_A_IN, 0.0, 80.0],
@@ -39,10 +45,18 @@ const PLACES := [   # the comparison's poses: [where, degrees to the right, degr
 	[-6.2, 180.0, 0.0],     # world B, just outside the curved zone, facing the throat
 	[UNDER_B, 0.0, 60.0],   # on B's floor, looking up into its mouth
 	[0.0, 90.0, 0.0, LONG],  # in the middle of a long throat, looking sideways round it
-	[-0.5, 90.0, 0.0, LONG], # 5 m in from its mouth B, sideways: the throat's ball 55 m along, its tail across the view
+	[-0.5, 90.0, 0.0, LONG], # 5 m in from its mouth B, sideways: the throat's ball 55 m along, its later images across the view
 	[0.0, 0.0, 0.0, LONG],   # and along it
 	[START, 0.0, 0.0, LONG], # the start, the long throat's mouth ahead
 	[5.0, 0.0, 0.0, LONG],   # inside at its edge, facing the throat: the field lines through the mouth all round
+	# most rays here meet the floor in the curved zone
+	[START, 0.0, 0.0, null, FLOOR_FILLET],
+	[START, 0.0, 0.0, null, FLOOR_THROAT],
+	[5.0, 0.0, -35.0, null, FLOOR_FILLET],
+	[5.0, 0.0, -20.0, null, FLOOR_THROAT],
+	[0.0, 90.0, -35.0, null, FLOOR_THROAT],
+	[ON_BEND, 0.0, -20.0, null, FLOOR_ABOVE],
+	[0.0, 0.0, -20.0, LONG, FLOOR_THROAT],
 ]
 const RATE := 72.0
 const RATE_WAIT := 6.0          # s for the headset to follow a rate request
@@ -51,33 +65,28 @@ const TOUR_RATE := 144.0
 const TOUR_AT := [START, UNDER_A, 8.0, 6.2, 5.0, 4.0, 2.5, 0.0, -2.5, -5.0, -6.2, UNDER_B]   # sweeping round
 const TOUR_FLY := 12.0          # l: the tour's flight from here along the axis, through the throat to -6.2
 const TOUR_PITCH := [-60.0, -30.0, 0.0, 30.0, 60.0]
+# [what, the throat's shape (Main.set_shape's), and what it changes to over the step]: from the start, which
+# is inside the widest
+const TOUR_SHAPES := [["the radius sliding", [0.5, 8.0, 1.0, 5.0], [8.0, 8.0, 1.0, 5.0]],
+		["the bend sliding", [3.0, 8.0, 0.2, 5.0], [3.0, 8.0, 6.0, 5.0]],
+		["the length sliding", [3.0, 0.0, 1.0, 5.0], [3.0, 80.0, 1.0, 5.0]],
+		["the height sliding", [3.0, 8.0, 1.0, 5.0], [3.0, 8.0, 1.0, -3.5]],
+		["a narrow throat", [0.6, 4.0, 0.2, 0.5]],
+		["in the bend of a wide throat", [12.0, 20.0, 8.0, 3.0]]]
 const SWEEP := 2.0              # s for a row: 180 degrees
 const TOUR_RECOVER := 1.5       # s at the start before each place, not counted
 const NOD_PERIOD := 3.0         # s: the tour's nods
 const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # the comparison's variants, each what it changes from the first (Setup's defaults: without foveation,
-# the tail drawn with its strips, timed at every place): foveation (its level,
+# timed at every place): foveation (its level,
 # Foveation.set_level), near (the cube before the eyes), throat (the bodies in the throat), hands
-# (two balls of a hand's size before the chest: HAND_BALLS), tail (Renderer.tail_shown), strips
-# (Renderer.tail_strips: else one band from the first copy past the meshes'), lines (the gravity view
+# (two balls of a hand's size before the chest: HAND_BALLS), lines (the gravity view
 # with the field lines, Renderer.GRAVITY_VIEWS' last; else the menu's), long (at the long throat's
 # places only); the first is the reference the others are compared with
-const VARIANTS := [{"label": "plain"},
-	{"label": "foveation weak", "foveation": 1},
-	{"label": "foveation medium", "foveation": 2},
-	{"label": "foveation strong", "foveation": 3},
-	{"label": "foveation stronger", "foveation": 4},
-	{"label": "foveation strongest", "foveation": 5},
-	{"label": "the same with the hands' balls", "foveation": 5, "hands": true},
-	{"label": "a cube at the eyes", "near": true},
-	{"label": "a ball and a cube in the throat", "throat": true},
-	{"label": "the same without the tail", "throat": true, "tail": false},
-	{"label": "the same, the tail without strips", "throat": true, "strips": false},
-	{"label": "a ball and a cube in the throat, foveation strongest", "foveation": 5, "throat": true, "long": true},
-	{"label": "the same without the tail, foveation strongest", "foveation": 5, "throat": true, "tail": false, "long": true},
-	{"label": "the field lines, foveation strongest", "foveation": 5, "lines": true, "long": true},
-	{"label": "all at once: the hands' balls, the ball and the cube in the throat, the cube at the eyes, foveation strongest",
-			"foveation": 5, "hands": true, "throat": true, "near": true, "long": true}]
+const VARIANTS := [{"label": "plain", "foveation": 5},
+	{"label": "the field lines", "foveation": 5, "lines": true},
+	{"label": "the hands' balls, a ball and a cube in the throat", "foveation": 5, "hands": true, "throat": true},
+	{"label": "the same and the field lines", "foveation": 5, "hands": true, "throat": true, "lines": true}]
 # the bodies in the throat: [share of the cylinder's half length along l from its middle, angle
 # round the throat from the head's way forward, radius or half size]: a ball on A's side, a cube on
 # B's, both in view from inside the cylinder looking round it and from out at the mouth
@@ -129,7 +138,8 @@ var throat_fixed := false:
 		throat_fixed = v
 		if main and main.toys.enabled:
 			main.draw_toys()
-var saved_length := 0.0         # the throat's cylinder's length before (a place sets its own)
+var saved_shape: Array = Main.SHAPE   # the throat's before (Main.set_shape's): the check has its own radius,
+                                # bend and height, and a place may have its own length
 var saved_gravity := 0          # the gravity view before (the field lines' variant sets its own)
 var plan: Array[Vector2i] = []  # segments: (place index, variant index)
 var step := -1                  # the segment or tour step running
@@ -137,13 +147,11 @@ var phase_t := 0.0
 var gpu_ms: Array = []          # this segment's frames
 var part_ms: Array = []         # and their GPU time by part (FrameRate.PARTS), as read
 var segment_start := 0          # discard late queries from the preceding pose
-var zone_ms: Array = []         # and their zone's passes' (ZoneSections.TS_PASS), as read
 var clock_lo := 0
 var clock_hi := 0
 var results: Array = []         # per place: per variant, the segments' GPU ms (the median frame:
                                 # a hitch of the system does not move it)
 var part_results: Array = []    # the same by part: per place, per variant, per segment its medians
-var zone_results: Array = []    # the zone's passes': per place, per variant, per segment {pass: median}
 var _zone_counts: Array[Vector2i] = []   # per place: the balls and cubes in the zone with the cube there
 var tour: Array[Step] = []      # the tour's steps (_make_tour)
 var steam := SteamFrames.new()
@@ -157,13 +165,6 @@ var saved_toys: Array = []      # the toys before (start): their balls, cubes, t
 var saved_rate := 0.0           # the rate to go back to
 var preparing := 0              # variants left to run untimed before the first segment
 var verdict := ""               # the comparison's line
-
-
-## Before the menu sets the level and builds the compute programs. Only an explicit request
-## on startup gets the instrumented ones, and that run quits when it finishes.
-func _ready() -> void:
-	if FileAccess.file_exists(ASKED) and FileAccess.get_file_as_string(ASKED) == "--copies":
-		main.foveation.count_copies = true
 
 
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
@@ -210,7 +211,8 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 			else:
 				var a1 := n.cross(t).normalized()
 				var e1 := sp.embed_vector(l, n, Vector4(0.0, a1.x, a1.y, a1.z)).normalized()
-				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * t.x, 0.8 * t.y, 0.8 * t.z)).normalized()
+				var a2 := a1.cross(n)       # along the sweep, tangent at n
+				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * a2.x, 0.8 * a2.y, 0.8 * a2.z)).normalized()
 				e2 = (e2 - e2.dot(e1) * e1).normalized()
 				out.cubes.append([C, e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, d[2])])
 	return out
@@ -228,7 +230,6 @@ func _near_cube(hp: Array, basis: Basis) -> Array:
 	var e2: Vector4 = sp.embed_vector(g[0], g[1], g[2][1])
 	e2 = (e2 - e2.dot(e1) * e1).normalized()
 	return [sp.embed(g[0], g[1]), e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, NEAR_CUBE[1])]
-
 
 
 ## The tour's steps.
@@ -250,15 +251,44 @@ func _make_tour() -> Array[Step]:
 		var st := _st(l, l, 0.0, 360.0, 0.0, 4.0, "%s, a cube at the eyes, turning round and nodding" % _name(l), true, 40.0)
 		st.near = true
 		t.append(st)
+	# the floor in the curved zone: from the start, along the axis through the throat, and the worst
+	# case again. Over the throat's centre the axis is under the floor: stand on it
+	for lift: float in [FLOOR_FILLET, FLOOR_THROAT, FLOOR_ABOVE]:
+		var steps: Array[Step] = []
+		for up in [-30.0, 0.0]:
+			steps.append(_st(START, START, 0.0, 180.0, up, SWEEP, "%s, %.0f deg up, sweeping round" % [_name(START), up], up < 0.0))
+		var stands: Array = [ON_BEND]
+		if lift > 0.0:
+			steps.append(_st(TOUR_FLY, -6.2, 0.0, 360.0, -10.0, 8.0, "flying along the axis through the throat, turning and nodding", true, 30.0))
+			stands = [5.0, 0.0]
+		for at: Variant in stands:
+			var st := _st(at, at, 0.0, 360.0, -10.0, 4.0, "%s, a cube at the eyes, turning round and nodding" % _name(at), true, 40.0)
+			st.near = true
+			steps.append(st)
+		for st in steps:
+			st.shape = [[Main.THROAT_RADIUS, Main.LENGTH, Main.FILLET, lift]]
+			st.what += ", the centre %.1f m over the floor" % lift
+		t.append_array(steps)
+	# the throat's sizes changing under the menu's rows, and throats far from the video's
+	for s: Array in TOUR_SHAPES:
+		var st := _st(START, START, -30.0, 30.0, 0.0, 4.0, "%s, %s" % [_name(START), s[0]], true)
+		st.shape = s.slice(1)
+		t.append(st)
 	return t
 
 
-## A place of PLACES: the throat its length (its own, or the one before the check), then the viewer.
+## A place of PLACES: the throat its length and height, then the viewer.
 func _put_place(place: Array) -> void:
-	var cyl: float = place[3] if place.size() > 3 else saved_length
-	if not is_equal_approx(2.0 * main.space.Lc, cyl):
-		main.set_length(cyl)
+	main.set_shape(Main.THROAT_RADIUS, _length_of(place), Main.FILLET, _lift_of(place))
 	_put(place[0], place[1], place[2])
+
+
+func _length_of(place: Array) -> float:
+	return place[3] if place.size() > 3 and place[3] != null else saved_shape[1]
+
+
+static func _lift_of(place: Array) -> float:
+	return place[4] if place.size() > 4 else Main.LIFT
 
 
 ## The viewer at a pose (where: PLACES' top), turned yaw degrees right, the view pitch degrees up
@@ -322,11 +352,7 @@ func start_if_asked() -> void:
 		return
 	var mode := FileAccess.get_file_as_string(ASKED)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
-	if (mode == "--copies") != main.foveation.count_copies:
-		push_error("The copy counter has to be requested before startup.")
-		get_tree().quit(1)
-		return
-	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
+	if mode == "--angles" or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
 			get_tree().quit(1)
@@ -351,11 +377,14 @@ func start() -> void:
 	saved_pose = main.get_pose()
 	var toys: Toys = main.toys
 	saved_toys = [toys.world.balls.duplicate(), toys.world.cubes.duplicate(), toys.launch_in, toys.drop_in]
+	saved_shape = main.space.sizes()
+	toys.world.balls.clear()
+	toys.world.cubes.clear()
+	main.set_shape(Main.THROAT_RADIUS, saved_shape[1], Main.FILLET, Main.LIFT)
 	if toys.enabled:
 		toys.spawn()
 		toys.launch_in = -1.0
 		toys.drop_in = -1.0
-	saved_length = 2.0 * main.space.Lc
 	saved_gravity = main.renderer.gravity_view
 	main.hold = true
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
@@ -363,7 +392,7 @@ func start() -> void:
 	var rate: FrameRate = main.rate
 	saved_rate = rate.chosen() if rate.steam_key != "" else rate.rate
 	if angles:
-		print("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
+		print("bench: start, fixed angles")
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
 		return
@@ -375,21 +404,17 @@ func start() -> void:
 	plan.clear()
 	results.clear()
 	part_results.clear()
-	zone_results.clear()
 	_zone_counts.clear()
 	tour = _make_tour()
 	verdict = ""
 	for i in PLACES.size():
 		var r := []
 		var pr := []
-		var zr := []
 		for v in variants:
 			r.append([])
 			pr.append([])
-			zr.append([])
 		results.append(r)
 		part_results.append(pr)
-		zone_results.append(zr)
 		_zone_counts.append(Vector2i.ZERO)
 		for v: int in order:
 			if not variants[v].long or _long(PLACES[i]):
@@ -434,6 +459,8 @@ func _enter(p: String) -> void:
 		steam = SteamFrames.new()
 		steam.start(main.rate.xr)
 	elif p == "tour":
+		if main and main.renderer:
+			main.set_gravity_view(Renderer.GRAVITY_VIEWS.size() - 1)
 		throat_fixed = true
 		throat = true
 		print("tour: start at %.0f Hz (requested %d), foveation %d, %d steps, the ball and the cube held in the throat; \"tf\" lines: s, l m (the head's on the axis, the feet's standing), deg right, deg up, deg roll, refreshes between OpenXR predictions, then timing of the draw at the start of the interval (FrameTrace)"
@@ -501,13 +528,11 @@ static func _long(place: Array) -> bool:
 	return place.size() > 3 and place[3] == LONG
 
 
-## A variant's foveation, cube, hands' balls, bodies in the throat and tail.
+## A variant's foveation, cube, hands' balls and bodies in the throat.
 func _use(v: Setup) -> void:
 	near = v.near
 	hand_balls = v.hands
 	throat = v.throat
-	main.renderer.tail_shown = v.tail
-	main.renderer.tail_strips = v.strips
 	var view := Renderer.GRAVITY_VIEWS.size() - 1 if v.lines else saved_gravity
 	if main.renderer.gravity_view != view:
 		main.set_gravity_view(view)
@@ -526,7 +551,6 @@ func _segment() -> void:
 	if s and s.sim > segment_start:
 		gpu_ms.append(s.gpu_ms)
 		part_ms.append(s.parts)
-		zone_ms.append(s.zone)
 	if phase_t >= warm + time:
 		if gpu_ms.is_empty():
 			print("bench: no matched viewport timings at segment ", step)
@@ -556,7 +580,6 @@ func _begin(i: int) -> void:
 	phase_t = 0.0
 	gpu_ms.clear()
 	part_ms.clear()
-	zone_ms.clear()
 	segment_start = Engine.get_process_frames()
 	if i == 0 or plan[i].x != plan[i - 1].x:
 		clock_lo = 0
@@ -576,15 +599,6 @@ func _end_segment() -> void:
 		xs.sort()
 		med.append(xs[xs.size() / 2] if not xs.is_empty() else 0.0)
 	part_results[plan[step].x][plan[step].y].append(med)
-	var zmed := {}
-	for z: Dictionary in zone_ms:
-		for k: String in z:
-			zmed[k] = []
-	for k: String in zmed:
-		var xs := zone_ms.map(func(z: Dictionary) -> float: return z.get(k, 0.0))
-		xs.sort()
-		zmed[k] = xs[xs.size() / 2]
-	zone_results[plan[step].x][plan[step].y].append(zmed)
 	var last := step + 1 >= plan.size() or plan[step + 1].x != plan[step].x
 	if not last:
 		return
@@ -614,18 +628,6 @@ func _end_segment() -> void:
 	var zc: Vector2i = _zone_counts[plan[step].x]
 	print("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
 			% [_name(place[0]), place[1], place[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
-	# the zone's nodes, paths and lines by pass (ZoneSections.TS_PASS): each variant's mean over its segments
-	var zby := []
-	for v in variants.size():
-		var segs_z: Array = zone_results[plan[step].x][v]
-		var sums := {}
-		for z: Dictionary in segs_z:
-			for k: String in z:
-				sums[k] = sums.get(k, 0.0) + z[k]
-		if not sums.is_empty():
-			zby.append("%d: %s" % [v + 1, FrameRate.zone_text(sums, segs_z.size())])
-	if not zby.is_empty():
-		print("bench zone passes: %s, %.0f deg right, %.0f deg up: %s" % [_name(place[0]), place[1], place[2], "; ".join(zby)])
 
 
 func _compared() -> void:
@@ -640,32 +642,10 @@ func _compared() -> void:
 			pcts.append("%s %+d%%" % [Menu.FOVEATIONS[variants[v].foveation], roundi(100.0 * (_ratio(v, 0) - 1.0))])
 	print("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)],
 			", " + report.conditions(false) if _headset() else "")
-	# for the menu: the slowest place without and with the cube before the eyes, and the foveation
-	# and the tail's cost: the most the bodies in the throat cost more with it than without, at a place
-	var cube := _variant(true, false, true)
-	var bodies := _variant(false, true, true)
-	var bare := _variant(false, true, false)
-	var one_band := _variant(false, true, true, false)
-	var tail_ms := 0.0
-	var band_ms := 0.0
-	for r in results:
-		tail_ms = maxf(tail_ms, _mean(r[bodies]) - _mean(r[bare]))
-		band_ms = maxf(band_ms, _mean(r[one_band]) - _mean(r[bare]))
-	# and at foveation's strongest (the long throat's places): the most its tail costs there
-	var fov_ms := 0.0
-	var fov_tail := -1
-	var fov_bare := -1
-	for v in variants.size():
-		var f := variants[v]
-		if f.foveation == 5 and f.throat and not f.hands and not f.near:
-			if f.tail:
-				fov_tail = v
-			else:
-				fov_bare = v
-	if fov_tail >= 0 and fov_bare >= 0:
-		for r in results:
-			if not r[fov_tail].is_empty() and not r[fov_bare].is_empty():
-				fov_ms = maxf(fov_ms, _mean(r[fov_tail]) - _mean(r[fov_bare]))
+	# for the menu: the slowest place without and with the cube before the eyes, and with the bodies in
+	# the throat
+	var cube := _variant(true, false)
+	var bodies := _variant(false, true)
 	var with_hands := -1
 	var fov5 := -1
 	for v in variants.size():
@@ -695,7 +675,6 @@ func _compared() -> void:
 	var parts := [
 		"Максимум, мс · без фовеации %.1f · с кубом у глаз %.1f · с телами в горле %.1f" \
 				% [_worst(0), _worst(cube), _worst(bodies)],
-		"хвост, до %.1f мс · без полосок %.1f · при сильнейшей фовеации %.1f" % [tail_ms, band_ms, fov_ms],
 		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле 80 м %.1f" \
 				% [hands_ms, lines_ms, all_ms],
 		"фовеация · " + ", ".join(pcts),
@@ -754,6 +733,7 @@ func _tour_step(i: int) -> void:
 	counting = not tour[i].recover
 	if tour[i].recover:
 		_put_place(PLACES[0])     # recover at the start
+		main.set_shape.callv(tour[i].shape[0])
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
@@ -763,6 +743,8 @@ func _tour_step(i: int) -> void:
 
 func _tour_pose(s: Step, t: float) -> void:
 	var k := clampf(t / s.secs, 0.0, 1.0)
+	if s.shape.size() > 1:
+		main.set_shape.callv(range(4).map(func(i: int) -> float: return lerpf(s.shape[0][i], s.shape[1][i], k)))
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale))]
@@ -886,13 +868,15 @@ func _finish(tour_line: String) -> void:
 	counting = false
 	phase = ""
 	_restore()
-	# the toys as they were: at the length they were at (_restore)
+	# the toys as they were, in the throat they were in
 	var toys: Toys = main.toys
-	if toys.enabled and not saved_toys.is_empty():
+	main.set_shape.callv(saved_shape)
+	if not saved_toys.is_empty():
 		toys.world.balls.assign(saved_toys[0])
 		toys.world.cubes.assign(saved_toys[1])
 		toys.launch_in = saved_toys[2]
 		toys.drop_in = saved_toys[3]
+	if toys.enabled:
 		main.draw_toys()
 	main.hold = false
 	main.set_pose(saved_pose)
@@ -944,20 +928,18 @@ func _restore() -> void:
 	hand_balls = false
 	throat_fixed = false
 	throat = false
-	main.renderer.tail_shown = true
-	main.renderer.tail_strips = true
 	if main.renderer.gravity_view != saved_gravity:
 		main.set_gravity_view(saved_gravity)
-	if not is_equal_approx(2.0 * main.space.Lc, saved_length):
-		main.set_length(saved_length)
+	main.set_shape(Main.THROAT_RADIUS, saved_shape[1], Main.FILLET, Main.LIFT)
 	main.foveation.set_level(menu.foveation)
 
 
-## The first variant without foveation, with this build's tail, timed at every place, with the cube before the eyes, the bodies in the throat, the tail and its strips as asked.
-func _variant(p_near: bool, p_throat: bool, p_tail: bool, p_strips := true) -> int:
+## The first variant without foveation, timed at every place, with the cube before the eyes and the
+## bodies in the throat as asked.
+func _variant(p_near: bool, p_throat: bool) -> int:
 	for v in variants.size():
 		var f := variants[v]
-		if f.foveation == 0 and not f.long and not f.hands and f.near == p_near and f.throat == p_throat and f.tail == p_tail and f.strips == p_strips:
+		if f.foveation == 0 and not f.long and not f.hands and f.near == p_near and f.throat == p_throat:
 			return v
 	return 0
 
@@ -985,8 +967,6 @@ class Setup:
 	var foveation: int              # Foveation.set_level's level
 	var near: bool                  # the cube before the eyes
 	var throat: bool                # the ball and the cube in the throat
-	var tail: bool                  # the tail drawn (Renderer.tail_shown)
-	var strips: bool                # its strips (Renderer.tail_strips)
 	var long: bool                  # timed at the long throat's places only
 	var hands: bool                 # the two balls of a hand's size before the chest (HAND_BALLS)
 	var lines: bool                 # the gravity view with the field lines
@@ -997,8 +977,6 @@ class Setup:
 		foveation = d.get("foveation", 0)
 		near = d.get("near", false)
 		throat = d.get("throat", false)
-		tail = d.get("tail", true)
-		strips = d.get("strips", true)
 		long = d.get("long", false)
 		hands = d.get("hands", false)
 		lines = d.get("lines", false)
@@ -1017,3 +995,4 @@ class Step:
 	var recover: bool
 	var what: String
 	var near := false               # the cube before the eyes
+	var shape := [Main.SHAPE]       # the throat's (Main.set_shape's), and where it goes over the step. One that differs recovers first

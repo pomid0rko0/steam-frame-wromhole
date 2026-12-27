@@ -7,7 +7,7 @@ extends SceneTree
 ## by walking from the feet along their play-space offset, a cube's axes carried along; a beam's
 ## points so). In each eye the silhouettes must coincide where light goes straight: Godot draws no
 ## image of them through the curved zone. Mode "lens" is "app" with blue where the floor's quad
-## draws what comes through the zone (floor.gdshaderinc's lens_mark), for
+## draws what comes through the zone (Foveation.mark), for
 ## tools/compare/silhouettes.py to leave out.
 ## One case in one run: every kind's "mesh" first, the app drawing nothing, then each kind's "app"
 ## and "lens"; each picture SETTLE frames after its state is set (the first FIRST frames in), saved
@@ -167,7 +167,7 @@ func _build(kind: String) -> void:
 	meshes[kind] = nodes
 
 
-## What picture s draws: Godot's nodes of its kind (mesh) or the app's (app, lens), and lens_mark.
+## What picture s draws: Godot's nodes of its kind (mesh) or the app's (app, lens), and Foveation.mark.
 func _show(s: Array) -> void:
 	var kind: String = s[0]
 	var mode: String = s[2]
@@ -185,5 +185,4 @@ func _show(s: Array) -> void:
 			elif drawn == "beams":
 				main.renderer.set_beam(i, none, PackedFloat32Array(), Color(1.0, 0.0, 0.0))
 		drawn = want
-	for m in main.renderer.floor_mats:
-		m.set_shader_parameter("lens_mark", mode == "lens")
+	main.foveation.mark = mode == "lens"

@@ -2,7 +2,7 @@
 Reference maths of the renderer, float64 (NumPy): the sweep of a ray round the throat, where a
 ray leaves the curved zone. The renderer's method: docs/geometry.md,
 «Как рисуется кадр». The shaders (godot/shaders/geo.gdshaderinc) do the same in float32 with the
-table WormholeSpace.sweep_table builds. No table is built here: G_nodes has what each of its nodes
+table sweep.gdshaderinc builds. No table is built here: G_nodes has what each of its nodes
 should hold (test_app.py), and the shaders are checked with the app's own (app.py).
 
 Profile helpers (r, dr, w, dw) are also what ref/gravity.py and ref/test_gravity.py use.
@@ -17,9 +17,8 @@ in l), l = 0 if b < r_min (then odd in l). On the cylinder and in the flat unive
 closed forms; on the fillet, in u = sin^2(theta/2), the integrand is F(u) du / sqrt(u (u - sigma)),
 sigma = (b - rho0) / 2R, with a smooth F. The weight integrates in closed form (W below), so
     int F dW = F(u_lo) (W(u) - W(u_lo)) + int (F - F(u_lo)) dW
-and of the rest the part linear in u - u_lo has a closed form too (F_u(u_lo) times
-int (u - u_lo) dW); what is left, G(b, u), small and smooth, comes from a table (over the whole
-fillet, its last row).
+The table stores the remainder. For the reference quadrature below we also extract the linear
+term in u - u_lo so the adaptive integrator only sees a quadratic remainder at the lower end.
 """
 import math
 import numpy as np
@@ -143,30 +142,22 @@ class Space:
         return np.array([integrate.quad(g, 0, v1, args=(k,), epsabs=1e-14, epsrel=1e-12, limit=200)[0]
                          for k in (0, 1)])
 
-    # ---------- the table ----------
-    # b's axis: t = sign(sigma - u0) sqrt(|sigma - u0|), even steps; u's axis: v = sqrt((u - u_lo) / (1/2 - u_lo))
-    def t_of_b(self, b):
-        s = self.sigma(b) - self.u0
-        return np.sign(s) * np.sqrt(np.abs(s))
-
-    def b_of_t(self, t):
-        return self.rho0 + 2 * self.R * (np.sign(t) * t * t + self.u0)
-
     def G_nodes(self, b, v):
-        """G_exact at every impact of b for every v, [b, v, (psi, length)]: one quadrature for all, over
-        each node's own share of v from 0 to 1."""
+        """What the app's table holds (sweep.gdshaderinc), int (F - F(u_lo)) dW, at every impact of
+        b for every v, [b, v, (psi, length)]: one quadrature for all, over each node's own share of v
+        from 0 to 1. (G_exact takes the linear term out too.)"""
         b = np.asarray(b, float)[:, None]
         sig = self.sigma(b)
         ul = np.maximum(sig, self.u0)
         span = np.maximum(0.5 - ul, 0.0)
-        f0, f1 = np.array(self.F(b, ul)), self.Fu(b, ul)
+        f0 = np.array(self.F(b, ul))
 
         def g(share):
             x = share * v
             du = span * x * x
             q = (ul + du) * (ul - sig + du)
             dW = np.divide(2 * span * x, np.sqrt(q), out=np.zeros_like(q), where=q > 0)
-            return (np.array(self.F(b, ul + du)) - f0 - f1 * du) * dW * v
+            return (np.array(self.F(b, ul + du)) - f0) * dW * v
         return np.moveaxis(integrate.quad_vec(g, 0, 1, epsabs=1e-12, epsrel=0, norm='max')[0], 0, -1)
 
     # ---------- sweep and length ----------

@@ -48,7 +48,7 @@ static func list() -> Dictionary:
 	add.call("take_control", "ONLY with explicit permission and an unworn headset. Pause the live scene for this connection. The saved scene returns on release, disconnect or inactivity.", {}, true)
 	var changes := _object({
 		"foveation": _int(0, Menu.FOVEATIONS.size() - 1), "gravity_view": _int(0, Renderer.GRAVITY_VIEWS.size() - 1),
-		"tail": BOOL, "tail_strips": BOOL, "fall": BOOL,
+		"fall": BOOL,
 		"color": _object({"object": ID, "rgb": _vector(3, 0, 1, "Linear RGB for visibility comparisons")}, ["object", "rgb"])})
 	add.call("replay", "Under control, restore first and pause, or play through last, one recorded state per draw. Includes hands, motion and objects. Optional changes apply to each frame. The recording stays intact.", {
 		"first": FRAME, "last": FRAME, "changes": changes}, true, ["first"])

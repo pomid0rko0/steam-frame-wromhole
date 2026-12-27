@@ -157,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     container:
@@ -245,18 +245,18 @@ jobs:
       - run: tools/test_faults.sh
       - run: python3 tools/test_adreno_stats.py
       - run: |
-          for a in "" --paths; do
-            echo "### tools/adreno_stats.sh $a"
+          {
+            echo "### tools/adreno_stats.sh"
             echo '```'
-            tools/adreno_stats.sh $a | tee "$RUNNER_TEMP/adreno$a.txt" || exit 1
+            tools/adreno_stats.sh | tee "$RUNNER_TEMP/adreno.txt" || exit 1
             echo '```'
-          done | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 
-  # ref/test_gpu.py in two: the bodies in the zone and every image (its checks zone, tail and
-  # images), and all the others with the gravity's
-  ref-zone:
+  # the shaders' accuracy in two: the bodies in the zone (ref/test_bodies.py), the field lines and every image, and all
+  # the others with the gravity's
+  ref-bodies:
     name: Точность шейдеров, тела в зоне
     needs: [changes, image]
     if: needs.changes.outputs.full == 'true'
@@ -272,7 +272,9 @@ jobs:
       - uses: ./.github/actions/shaders
         with:
           programs: ref
-      - run: python3 ref/test_gpu.py zone tail images
+      - run: python3 ref/test_bodies.py --seed "$GITHUB_RUN_NUMBER"
+      - run: python3 ref/test_lines.py --seed "$GITHUB_RUN_NUMBER"
+      - run: python3 ref/test_gpu.py images
 
   ref:
     name: Точность шейдеров и гравитации
@@ -292,12 +294,11 @@ jobs:
           programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
-      - run: python3 tools/compare/test_repeats.py
       # side by side: the first compiles its programs one after another, on one core
       - run: |
           python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &
           failed=0
-          python3 ref/test_gpu.py -zone -tail -images || failed=1
+          python3 ref/test_gpu.py -images || failed=1
           wait $! || failed=1
           cat "$RUNNER_TEMP/diagnostics.txt"
           exit $failed
@@ -309,7 +310,7 @@ jobs:
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
     name: Сборки для шлема и ПК
-    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
+    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-bodies, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
     timeout-minutes: 40

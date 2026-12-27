@@ -10,7 +10,7 @@ extends SceneTree
 ## Modes: "app" hides Godot's green overlay, "zones" is "app" with foveation's coarse texels tinted
 ## (Foveation.show), "probe" with foveation's probe (each floor pixel blue, red by how far from its
 ## place it took its colour: foveation.gd), "lens" is "app" with blue where the floor's quad draws
-## what comes through the curved zone (floor.gdshaderinc's lens_mark: the app's images of the balls
+## what comes through the curved zone (Foveation.mark: the app's images of the balls
 ## and the cube there have no green, tools/compare/check_scene.py leaves them out), "floor" shows
 ## only its floor lines, "domain" fills the area where it may draw floor lines, "balls" shows only
 ## its ball grids, "cube" only the cube's edges, "both" all of it. Comparing them shows whether
@@ -161,12 +161,11 @@ func _show(s: Array) -> void:
 	if level != main.foveation.level:
 		main.foveation.set_level(level)
 		print("foveation ", main.foveation.level)
-	if main.renderer.gravity_view != s[3] or main.foveation.enabled != s[4]:
+	if main.renderer.gravity_view != s[3] or (main.foveation.level > 0) != s[4]:
 		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
 	main.foveation.show = mode == "zones"
 	main.foveation.probe = mode == "probe"
-	main.renderer.floor_sample_mat.set_shader_parameter("fov_probe", mode == "probe")
-	for m in main.renderer.floor_mats:
-		m.set_shader_parameter("lens_mark", mode == "lens")
+	main.renderer.floor_mat.set_shader_parameter("fov_probe", mode == "probe")
+	main.foveation.mark = mode == "lens"
 	CheckScene.show_only(main.overlay, SHOWN[mode])
 	main.overlay.get_node("Grid").material_override.set_shader_parameter("solid", mode == "domain")

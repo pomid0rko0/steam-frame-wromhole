@@ -56,9 +56,8 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts): with our own foveation off its two are nought, and the nodes'
-# with no body in the zone
-const PARTS := ["before ours", "the eyes and the way out's table", "our floor", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
+# the GPU time's parts (_read_parts)
+const PARTS := ["before ours", "the eyes and the way out's table", "the floor, the sky and the lens", "the bodies in the zone", "the field lines", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -186,10 +185,6 @@ func _process(delta: float) -> void:
 		if measured.gpu_ms > now.gpu_max:
 			now.gpu_max = measured.gpu_ms
 			now.parts_max = measured.parts
-		if not measured.zone.is_empty():
-			now.zone_n += 1
-			for k: String in measured.zone:
-				now.zone[k] = now.zone.get(k, 0.0) + measured.zone[k]
 	if requested > 0.0:
 		if absf(meter.rate() - requested) < 0.5:
 			_answer_request()
@@ -430,38 +425,17 @@ func _read_parts() -> FrameTrace.Sample:
 		at[marker] = rd.get_captured_timestamp_gpu_time(i)
 	if begin_us < 0 or end_us < begin_us or at[ve] < at[vb]:
 		return null
-	var zone := {}
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0])
-	var first: int = -1             # the first of our passes' marks
-	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_TABLE) and at.has(Foveation.TS_END):
-		parts[1] = (at[Foveation.TS_TABLE] - at[Foveation.TS_BEGIN]) / 1e6
-		parts[2] = (at[Foveation.TS_END] - at[Foveation.TS_TABLE]) / 1e6
-		first = at[Foveation.TS_BEGIN]
-	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
-		parts[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
-		first = at[ZoneSections.TS_BEGIN] if first < 0 else mini(first, at[ZoneSections.TS_BEGIN])
-		# each pass from the mark before it
-		var marks := []
-		for k: String in at:
-			if k.begins_with(ZoneSections.TS_PASS):
-				marks.append([at[k], k.substr(ZoneSections.TS_PASS.length())])
-		marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-		var t0: int = at[ZoneSections.TS_BEGIN]
-		for m: Array in marks:
-			zone[m[1]] = (m[0] - t0) / 1e6
-			t0 = m[0]
-	parts[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
+	var marks := [Foveation.TS_BEGIN, Foveation.TS_TABLE, Foveation.TS_FLOOR, Foveation.TS_END]
+	if at.has_all(marks):
+		parts[0] = (at[marks[0]] - at[vb]) / 1e6
+		for k in 3:
+			parts[1 + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
+	if at.has(FieldLines.TS_BEGIN) and at.has(FieldLines.TS_END):
+		parts[4] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
 	var gpu: float = (at[ve] - at[vb]) / 1e6
-	parts[4] = gpu - parts[0] - parts[1] - parts[2] - parts[3]
-	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
-
-
-## The zone's passes' GPU ms (name -> ms summed over n frames), in the order they ran.
-static func zone_text(sums: Dictionary, n: int) -> String:
-	var out := []
-	for k: String in sums:
-		out.append("%s %.3f" % [k, sums[k] / maxi(n, 1)])
-	return ", ".join(out) + " ms"
+	parts[5] = gpu - parts[0] - parts[1] - parts[2] - parts[3] - parts[4]
+	return trace.attach(id, begin_us, end_us, gpu, parts)
 
 
 func _parts_text(p: PackedFloat32Array) -> String:
@@ -565,7 +539,6 @@ func _log() -> void:
 			rad_to_deg(atan(f.z)), rad_to_deg(atan(f.w)), keeps_up(seconds), main.gaze_text(),
 			n - compiled, n, main.view_text()] + "; GPU by part, the second's average: "
 			+ _parts_text(s.parts_mean()) + "; the dearest frame's: " + _parts_text(s.parts_max)
-			+ ("; the zone's passes, the average where they ran: " + zone_text(s.zone, s.zone_n) if s.zone_n > 0 else "")
 			+ "; the main thread's longest frame %.2f ms from main's start to drawn (main's script %.2f, the drawing %.2f), then %.2f ms till the next" % [
 			s.main_max.x, s.main_max.y, s.main_max.w, s.main_max.z])
 	compiled = n
@@ -578,12 +551,10 @@ class Second:
 	var drawn := 0                  # frames Godot drew
 	var gpu := 0.0                  # their GPU ms, summed
 	var gpu_max := 0.0
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
 	var parts_n := 0                # frames in parts
 	var parts_max := PackedFloat32Array()   # the GPU time by part of the dearest of them
 	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameTrace.Sample.cpu)
-	var zone := {}                  # the zone's passes' GPU ms (ZoneSections.TS_PASS), summed over zone_n frames
-	var zone_n := 0
 
 	## The GPU time by part per frame, ms (empty: none read).
 	func parts_mean() -> PackedFloat32Array:

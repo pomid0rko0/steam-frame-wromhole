@@ -12,8 +12,14 @@ extends RefCounted
 ## E4 = the hypersurface normal at C, half size `half` along each. In a flat universe this is
 ## an ordinary cube. The body axes are parallel-transported with the centre and turn with the
 ## angular velocity w (body coordinates). Contacts are solved in the tangent space at the
-## cube's centre: corners against the floor, with sliding friction, so a cube slides and stops
+## cube's centre: the exposed part of its cut against the floor, with sliding friction, so a cube slides and stops
 ## instead of rolling; boxes against balls, other cubes and the static objects.
+##
+## The floor (WormholeSpace's top: the points of height 0, bent where it runs through the curved
+## zone) holds a ball where its centre is its radius from it (WormholeSpace.floor_distance: the
+## chord to the nearest point of the cut), and pushes it along that distance's gradient.
+## A cube can touch at a corner or between corners. Use the same height function on its
+## whole cut for placement and contact impulses. tests/floor_test.gd checks both.
 
 const GRAVITY := 9.81                # m/s²
 const DT := 1.0 / 180.0              # s per physics substep
@@ -35,7 +41,6 @@ const DRAG_CUBE := 1.05
 # evict a toy. Main checks that a full world and both hands can be drawn.
 const MAX_BALLS := 8
 const MAX_CUBES := 6
-const WORLD_RADIUS := 40.0           # m from the throat's centre: an invisible wall that keeps balls and cubes nearby
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
@@ -191,7 +196,7 @@ func step(delta: float, hands: Array[Ball]) -> void:
 				continue
 			var before: Array = [b.l, b.n, b.U, b.still]
 			var k := drag(b)
-			var s := space.dynamics_step(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
+			var s := space.free_motion(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
 			b.l = s[0]
 			b.n = s[1]
 			b.U = _air(s[2], k, 0.5 * DT)
@@ -237,8 +242,9 @@ func drag(b: Body) -> float:
 
 
 ## Predict a pull in free flight with gravity and drag, without resolving contacts.
-## Return [l, n, velocity, transported vectors, lowest sampled clearance above the floor]
-## after T seconds. Negative clearance in metres penalizes throws through the floor.
+## Return [l, n, velocity, transported vectors, depth] after T seconds. depth in metres is
+## how far the inscribed ball went into the floor at the end of any step. For a cube it is
+## a lower bound whatever its spin. A positive depth penalizes throws through the floor.
 ##
 ## Longer steps than step() allow several trials per frame. Limit their length where
 ## the space bends, and use RK4 between half steps of drag. In a flat chart the axes
@@ -248,7 +254,7 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 	var k := drag(b)
 	var t := 0.0
 	var size: float = (b as Cube).half if b is Cube else (b as Ball).radius
-	var low := space.height(l, n) - size
+	var depth := space.sphere_depth(l, n, size)
 	for _k in 100000:              # a bound against a hang
 		if t >= T - 1e-9:
 			break
@@ -278,7 +284,9 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 				v /= 1.0 + k * v.length() * 0.5 * h
 				t += h
 				went = true
-				low = minf(low, x.z - size)
+				if x.z < size:
+					var q := space.point_from_chart(side, x)
+					depth = maxf(depth, space.sphere_depth(q[0], q[1], size))
 			if went:
 				var p := space.point_from_chart(side, x)
 				l = p[0]
@@ -296,8 +304,8 @@ func flight(b: Body, l: float, n: Vector3, U: Vector4, T: float, vecs: Array) ->
 		vecs = s[3]
 		U = _air(s[2], k, 0.5 * h)
 		t += h
-		low = minf(low, space.height(l, n) - size)
-	return [l, n, U, vecs, low]
+		depth = maxf(depth, space.sphere_depth(l, n, size))
+	return [l, n, U, vecs, depth]
 
 
 ## Acceleration in a flat chart, m/s². The dipole term uses coordinates relative
@@ -312,40 +320,62 @@ func _chart_gravity(x: Vector3) -> Vector3:
 	return -GRAVITY * (fp * nn.z * nn + f / r * (Vector3(0.0, 0.0, 1.0) - nn.z * nn))
 
 
-## Bounce, rolling friction and the floor's push; a ball the friction holds counts toward its sleep.
-## before: [l, n, U, still] before this step's motion.
+## The space has another shape or height (old: WormholeSpace.shape before it). Carry each centre and its
+## frame onto the surface before resolving contacts of the whole body.
+func shifted(old: WormholeSpace) -> void:
+	for b: Body in balls + cubes:
+		_place(b, space.moved(b.l, b.n, _carried(b), old))
+		b.still = 0.0
+		settle(b)
+
+
+## Bring the entire toy above the floor, carrying its velocity and axes.
+func settle(b: Body) -> void:
+	if b is Ball:
+		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius))
+	else:
+		var fits := func(at: Array) -> bool:
+			var box := _box_at(at[0], at[1], at[2].slice(1))
+			return _floor_support(b.half, box).is_empty()
+		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits))
+
+
+## Contact after a free step from before = [l, n, U, still]. Friction
+## holds a resting ball along the floor. In that case project the start
+## of the step onto the contact surface, otherwise project the end.
 func _floor(b: Ball, before: Array) -> void:
-	var H := space.height(b.l, b.n)
-	var rad: float = b.radius
 	b.still = 0.0
-	if H >= rad:
+	if space.height(b.l, b.n) >= b.radius:
 		return
-	var g := space.height_grad(b.l, b.n)
-	var gl := g.length()
-	var N := g / gl
-	var U: Vector4 = b.U
-	var vn := U.dot(N)
-	if vn < 0.0:
-		U -= (1.0 + RESTITUTION_FLOOR) * vn * N
-		if absf(vn) < 0.6:
-			U -= U.dot(N) * N               # settle instead of micro-bouncing
-	var Ut := U - U.dot(N) * N
-	var speed := Ut.length()
-	if speed > 0.0:
-		# rolling friction follows the weight on the floor, which changes under the mouth
-		var weight := GRAVITY * maxf(space.potential_grad(b.l, b.n).dot(N), 0.0)
-		var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * DT
-		if speed <= stop and before[2].length() < 1e-6:
-			# at rest and held by friction: gravity pulls slightly along the floor under the
-			# mouth, so undo this step's motion instead of letting the ball creep
-			b.l = before[0]
-			b.n = before[1]
-			b.U = Vector4.ZERO
-			b.still = before[3] + DT
-			return
-		U -= Ut * (minf(stop, speed) / speed)
-	b.U = U
-	_move(b, N, (rad - H) / gl)
+	var contact := space.floor_contact(b.l, b.n)
+	if contact[0] >= b.radius:
+		return
+	var N: Vector4 = contact[1].normalized()
+	var vn := b.U.dot(N)
+	var tangent := b.U - vn * N
+	var speed := tangent.length()
+	var weight := GRAVITY * maxf(space.potential_grad(b.l, b.n).dot(N), 0.0)
+	var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * DT
+	var still := 0.0
+	if vn <= 0.0 and speed <= stop and before[2].length() < 1e-6:
+		b.l = before[0]
+		b.n = before[1]
+		b.U = Vector4.ZERO
+		still = before[3] + DT
+		contact = space.floor_contact(b.l, b.n)
+	else:
+		if vn < 0.0:
+			vn = -RESTITUTION_FLOOR * vn if vn <= -0.6 else 0.0
+		b.U = vn * N + (tangent * (1.0 - stop / speed) if speed > stop else Vector4.ZERO)
+
+	# The chord's gradient g gives the normal displacement for either sign
+	# of the gap. A hand can have left the centre less than a radius up.
+	var g: Vector4 = contact[1]
+	var scale := g.length()
+	if scale >= 1e-6:
+		var shift: float = (b.radius - contact[0]) / scale
+		_move(b, signf(shift) * g, absf(shift))
+	b.still = still
 
 
 func _statics(b: Ball) -> void:
@@ -384,10 +414,10 @@ func _statics(b: Ball) -> void:
 			if pen > depth and d.length() > 1e-6:
 				depth = pen
 				normal = d.normalized()
-	var cx := x - Vector3(0.0, 0.0, space.lift)      # from the throat's centre
+	var cx := space.wall_offset(x)
 	var cr := cx.length()
-	if cr > WORLD_RADIUS - rad:
-		var pen := cr - (WORLD_RADIUS - rad)
+	if cr > space.wall() - rad:
+		var pen := cr - (space.wall() - rad)
 		if pen > depth:
 			depth = pen
 			normal = -cx / cr
@@ -468,20 +498,25 @@ func _move(b: Body, dir: Vector4, dist: float) -> void:
 		return
 	if b is Ball:
 		b.still = 0.0
-	var c := b as Cube
-	var carried: Array = [b.U]
-	if c:
-		carried.append_array(c.F)
+	var carried := _carried(b)
 	var res: Array
 	if dist < 0.005:
 		res = space.nudge(b.l, b.n, dir.normalized() * dist, carried)
 	else:
 		res = space.geodesic(b.l, b.n, dir.normalized(), dist, carried)
+	_place(b, res)
+
+
+static func _carried(b: Body) -> Array:
+	return [b.U] + b.F if b is Cube else [b.U]
+
+
+func _place(b: Body, res: Array) -> void:
 	b.l = res[0]
 	b.n = res[1]
 	b.U = res[2][0]
-	if c:
-		c.F = WormholeSpace.orthonormalize(res[2].slice(1))
+	if b is Cube:
+		b.F = WormholeSpace.orthonormalize(res[2].slice(1))
 
 
 # ---------------------------------------------------------------- cubes
@@ -520,9 +555,10 @@ static func from_body(F: Array, v: Vector3) -> Vector4:
 
 ## The cube's box in R^4: [centre, E1, E2, E3, E4].
 func box4(c: Cube) -> Array:
-	var l: float = c.l
-	var n: Vector3 = c.n
-	var F: Array = c.F
+	return _box_at(c.l, c.n, c.F)
+
+
+func _box_at(l: float, n: Vector3, F: Array) -> Array:
 	return [space.embed(l, n), space.embed_vector(l, n, F[0]), space.embed_vector(l, n, F[1]),
 			space.embed_vector(l, n, F[2]), space.normal4(l, n)]
 
@@ -530,7 +566,7 @@ func box4(c: Cube) -> Array:
 ## Free motion: the centre moves as a ball does, the axes are transported along and turn by w.
 func _integrate_cube(c: Cube) -> void:
 	var k := drag(c)
-	var s := space.dynamics_step(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
+	var s := space.free_motion(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
 	c.l = s[0]
 	c.n = s[1]
 	c.U = _air(s[2], k, 0.5 * DT)
@@ -647,6 +683,15 @@ func _contact(a: Cube, ra: Vector3, na: Vector4, b: Body, rb: Vector3, nb: Vecto
 	return ct
 
 
+## One displacement per contact group (the floor under a cube, a pair of bodies).
+static func _deepest(contacts: Array[Contact]) -> Array:
+	var deepest := {}
+	for ct in contacts:
+		if not deepest.has(ct.group) or ct.pen > deepest[ct.group].pen:
+			deepest[ct.group] = ct
+	return deepest.values()
+
+
 ## Contacts of every cube, then sequential impulses on them, then the overlaps are pushed apart.
 func _solve_cubes(hands: Array[Ball]) -> void:
 	var contacts: Array[Contact] = []
@@ -657,7 +702,7 @@ func _solve_cubes(hands: Array[Ball]) -> void:
 		var c := cubes[i]
 		var free: bool = c.held == &""
 		if free and c.still <= SLEEP_TIME:
-			_floor_contacts(c, "f%d" % i, contacts)
+			_floor_contacts(c, boxes[i], "f%d" % i, contacts)
 			_static_contacts(c, "s%d" % i, contacts)
 		for j in balls.size():
 			if (free or balls[j].held == &"") and not (asleep(c) and asleep(balls[j])):
@@ -688,12 +733,7 @@ func _solve_cubes(hands: Array[Ball]) -> void:
 			ct.push(1, jt.x - ct.jt.x)
 			ct.push(2, jt.y - ct.jt.y)
 			ct.jt = jt
-	# overlaps: per group (the floor under one cube, one pair of bodies) the deepest one
-	var deepest := {}
-	for ct in contacts:
-		if not deepest.has(ct.group) or ct.pen > deepest[ct.group].pen:
-			deepest[ct.group] = ct
-	for ct: Contact in deepest.values():
+	for ct: Contact in _deepest(contacts):
 		var depth: float = ct.pen - SLOP
 		var mass_sum := ct.ima + ct.imb
 		if depth <= 0.0 or mass_sum <= 0.0:
@@ -730,27 +770,108 @@ func _wake(c: Cube, b: Body) -> void:
 		c.still = 0.0
 
 
-## Corners below the floor. Heights to first order at the centre: H + grad H . r, which is the
-## chart z of the box corner (exact in the flat universes, where the floor is).
-func _floor_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
-	var H := space.height(c.l, c.n)
-	var a: float = c.half
-	if H > 1.8 * a:
-		return
-	var g4 := space.height_grad(c.l, c.n)
-	var gl := g4.length()
-	var gb := to_body(c.F, g4)
-	var dirs := []
+## The cut of the box is a graph in body coordinates p. Follow the
+## fourth axis N from C + E p to hit the space at X = C + E p + t N.
+## If M is the normal at X then M·dX = 0, so the height's derivative
+## on the box is Eᵀ (vertical - M N.z/(M·N)).
+## The box ends at half size a along N too. In a throat narrower than the box a line may turn along the
+## space or miss it, and the point is then the box's own nearest it.
+func _on_box(box: Array, p: Vector3, a: float) -> Array:
+	var N: Vector4 = box[4]
+	var P: Vector4 = box[0] + p.x * box[1] + p.y * box[2] + p.z * box[3]
+	var t := 0.0
+	var D := Vector4(0.0, 0.0, 1.0, 0.0)
+	if N.z != 0.0:
+		# Newton along N. The derivative of signed distance is M·N.
+		for _it in 4:
+			var X := P + t * N
+			var q := space.point_of(X)
+			var M := space.normal4(q[0], q[1])
+			var off := space.off_surface(X)
+			var den := maxf(N.dot(M), 0.1)
+			t = clampf(t - off / den, -a, a)
+			D = Vector4(0.0, 0.0, 1.0, 0.0) - M * (N.z / den)
+			if absf(off) < 1e-6:
+				break
+	return [p, P.z + space.lift + t * N.z, t, D]
+
+
+## Minimise the actual height over the box, starting from each corner.
+## Its linear part attains its minimum at a corner. The curved part can
+## put the support inside an edge or face. Descend on the box, taking
+## the reciprocal positive curvature as the first step scale. Halving
+## gives descent across a join or when the graph is steep. Coincident
+## supports give one impulse, separated supports can resist a torque.
+func _floor_support(a: float, box: Array) -> Array:
+	var points := []
+	var N: Vector4 = box[4]
+	var H: float = box[0].z + space.lift
+	if H >= 2.0 * a:
+		return points
+	var curve := absf(N.z) / (space.rho0 if N.z > 0.0 else space.fillet)
+	var extent := Vector3.ONE * a
+	var z := Vector3(box[1].z, box[2].z, box[3].z)
+	# The normal turns by at most asin(|p| / R), R the least
+	# curvature radius. Thus if |E.z| exceeds |N.z| tan(turn), the
+	# derivative along E cannot change sign. Only the downhill face
+	# can minimise height. Keep all penetrating corners for impulses.
+	var R := minf(space.rho0, space.fillet)
+	var span := R * R - 3.0 * a * a
+	var tilt := 3.0 * a * a * N.z * N.z
 	for s: Vector3 in CORNERS:
-		var pen := -(H + gb.dot(a * s)) / gl
-		if pen > 0.0:
-			if dirs.is_empty():
-				dirs = _directions(c, g4 / gl)      # shared by all corners
-			contacts.append(_contact(c, a * s, g4 / gl, null, Vector3.ZERO, Vector4.ZERO, pen,
-					FRICTION_CUBE, RESTITUTION_CUBE, group, dirs))
+		var p := a * s
+		if H + z.dot(p) >= a * absf(N.z):
+			var uphill := (s * z).max(Vector3.ZERO)
+			var peak := uphill[uphill.max_axis_index()]
+			if curve == 0.0 or peak * peak * span > tilt:
+				continue
+		var at := _on_box(box, p, a)
+		var scale := 1.0 / curve if curve > 0.0 else 0.0
+		var least := 1e-6 * scale
+		while scale > least:
+			var D: Vector4 = at[3]
+			var g := Vector3(D.dot(box[1]), D.dot(box[2]), D.dot(box[3]))
+			var q := (p - scale * g).clamp(-extent, extent)
+			var gain := g.dot(p - q)
+			if gain <= SLOP * 0.01:
+				break
+			var trial := _on_box(box, q, a)
+			if not trial[1] <= at[1] - 0.25 * gain:
+				scale *= 0.5
+				continue
+			p = q
+			at = trial
+		if at[1] < 0.0:
+			var unique := true
+			for other: Array in points:
+				if p.distance_to(other[0]) < SLOP:
+					unique = false
+					break
+			if unique:
+				points.append(at)
+	return points
 
 
-## The static objects of the flat universes and the world's wall (round the throat's centre), in
+## For a displacement d of the centre its parallel-transported arm
+## changes only along N. The support moves by d + t*dN plus the multiple
+## of N which keeps it tangent at the contact. Thus apply I + t*dN to
+## the projected vertical. The principal rates of N are 1/R on the arc
+## (zero elsewhere) and -w'/r on the angular sphere.
+func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
+	var k := -space.dw(c.l) / space.r(c.l)
+	var kl := 1.0 / space.fillet if space.Lc < absf(c.l) and absf(c.l) < space.L else 0.0
+	for pt: Array in _floor_support(c.half, box):
+		var g := space.project(c.l, c.n, pt[3])
+		var t: float = pt[2]
+		var angular := 1.0 + t * k
+		g *= Vector4(1.0 + t * kl, angular, angular, angular)
+		var gl := g.length()
+		if gl > 0.0:
+			contacts.append(_contact(c, pt[0], g / gl, null, Vector3.ZERO, Vector4.ZERO, -pt[1] / gl,
+					FRICTION_CUBE, RESTITUTION_CUBE, group))
+
+
+## The static objects of the flat universes and the world's wall, in
 ## chart coordinates.
 func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 	var l: float = c.l
@@ -811,12 +932,12 @@ func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 				if o.x > 0.0 and o.y > 0.0 and o.z > 0.0:
 					var k := o.min_axis_index()
 					found.append([q, -signf(q[k]) * f[k], o[k]])
-	var cx := x - Vector3(0.0, 0.0, space.lift)      # from the throat's centre
-	if cx.length() > WORLD_RADIUS - reach:
+	var cx := space.wall_offset(x)
+	if cx.length() > space.wall() - reach:
 		for s: Vector3 in CORNERS:
-			var P: Vector3 = cx + a * (s.x * f[0] + s.y * f[1] + s.z * f[2])
-			if P.length() > WORLD_RADIUS:
-				found.append([a * s, -P.normalized(), P.length() - WORLD_RADIUS])
+			var P := space.wall_offset(x + a * (s.x * f[0] + s.y * f[1] + s.z * f[2]))
+			if P.length() > space.wall():
+				found.append([a * s, -P.normalized(), P.length() - space.wall()])
 	for h in found:
 		contacts.append(_contact(c, h[0], WormholeSpace.vector_from_chart(side, n, h[1]), null,
 				Vector3.ZERO, Vector4.ZERO, h[2], FRICTION_CUBE, RESTITUTION_CUBE, group))

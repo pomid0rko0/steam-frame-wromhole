@@ -8,16 +8,10 @@ LAYOUT = APP['layout']
 
 
 def check_layout(layout):
-    # foveation.gdshaderinc: a tile has a 5-bit count and one uint per
-    # body (index above the range mask). A pick is a 9-bit range index.
-    slots = layout['BODY_SLOTS']
-    ranges = 2 * (layout['TAIL_STRIPS'] + 1)
-    if slots >= 1 << 5 or slots * ranges > 1 << 9 or (slots - 1).bit_length() + ranges > 32:
-        raise ValueError(f'{slots} bodies × {ranges} ranges do not fit the tail masks and picks')
+    if layout['BODY_SLOTS'] > 32:
+        raise ValueError('a tile lists its bodies in the bits of a uint (foveation.gdshaderinc)')
     if layout['LENS_MAX'] % 4:
         raise ValueError('lens_cull needs whole groups of four bodies')
-    if layout['ZC_ITEMS'] % 4 or layout['ZC_ITEMS'] >= 1 << 5:
-        raise ValueError('cube section items need whole texels and 5-bit links')
 
 
 if __name__ == '__main__':

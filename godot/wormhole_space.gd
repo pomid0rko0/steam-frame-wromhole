@@ -1,14 +1,17 @@
 class_name WormholeSpace
 extends RefCounted
 ## CPU geometry. See docs/geometry.md, «Пространство» for (l, n), the profile and charts,
-## and docs/gravity.md for the field. Store tangent vectors as Vector4(U_l, u.x, u.y, u.z)
-## with u perpendicular to n, so Vector4.dot gives the metric.
+## «Пол» for the cut that is the floor, and docs/gravity.md for the field. Store tangent
+## vectors as Vector4(U_l, u.x, u.y, u.z) with u perpendicular to n, so Vector4.dot gives the metric.
 ## GDScript vectors use single precision. Keep the gravity ODE and its table in double
 ## precision with scalar floats and PackedFloat64Array.
+##
+## A chart forgets w. Use it to place things from outside, never to recover where a body
+## stands inside the cylinder. floor_point places a point from a chart, to_floor projects
+## from the space, floor_distance measures an R⁴ chord as the ball and box definitions do.
 
-const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in fillet radii (it takes none elsewhere)
-const GRAV_NODES := 256  # spans of the gravity table on the fillet (GRAV_NODES + 1 nodes, (L - Lc) / GRAV_NODES apart)
-const GRAV_SUB := 2      # RK4 steps between nodes
+const STEP := 0.1  # the longest RK4 step geodesic takes on a fillet, in units of min(fillet, r) there (it takes none elsewhere)
+const GRAV_NODES := 64  # spans of gravity's table on the fillet, even in asinh(s to its outer end) (_build_gravity)
 
 var rho0: float
 var h: float
@@ -18,57 +21,56 @@ var Lc: float
 var th0: float
 var L: float
 var Rout: float
-# gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_a,
-# grav_k) and in the flat universes (grav_beta); on the fillet a table
-var grav_a := 1.0
+# gravity (gravity_f, docs/gravity.md): ln f where the cylinder ends and f's rate on it (ch(grav_k l)),
+# its dipole in the flat universes, and on the fillet a table of ln f and its first two derivatives in s
+var grav_log := 0.0
 var grav_k := 1.0
 var grav_beta := 0.0
-var _grav_tab := PackedFloat64Array()   # f, f' at |l| = Lc + i (L - Lc) / GRAV_NODES, interleaved
+var _grav_tab := PackedFloat64Array()
+var _grav_end := 0.0            # s where the fillet ends, and asinh of all its length in s
+var _grav_span := 1.0
 
 
-func _init(throat_radius: float, half_length: float, fillet_radius: float, p_lift: float) -> void:
-	set_profile(throat_radius, half_length, fillet_radius)
+func _init(throat_radius := 0.0, half_length := 0.0, fillet_radius := 0.0, p_lift := 0.0) -> void:
+	if throat_radius > 0.0:
+		set_profile(throat_radius, half_length, fillet_radius)
 	lift = p_lift
-	assert(lift > Rout, "the floor must stay out of the curved zone")
 
 
-## A new profile invalidates the sweep table (Renderer.upload_space) and field lines.
-## Keep lift above Rout and chart objects, including scene.json obstacles, outside the
-## curved zone. For the menu's cylinder adjustment alone, use set_length.
+## The intrinsic geometry, in metres. Translating the floor changes only lift.
 func set_profile(throat_radius: float, half_length: float, fillet_radius: float) -> void:
+	_set_profile(throat_radius, half_length, fillet_radius, maxf(half_length - fillet_radius, 0.0))
+
+
+## The menu's sizes (sizes), as they are given: a cylinder's length out of a sum and a difference would
+## drift by its last digits.
+func set_sizes(radius: float, cylinder: float, fillet_radius: float, p_lift: float) -> void:
+	lift = p_lift
+	_set_profile(radius, 0.5 * cylinder + fillet_radius, fillet_radius, 0.5 * cylinder)
+
+
+func _set_profile(throat_radius: float, half_length: float, fillet_radius: float, half_cylinder: float) -> void:
 	rho0 = throat_radius
 	h = half_length
 	fillet = fillet_radius
-	Lc = maxf(h - fillet, 0.0)
-	th0 = asin(maxf(1.0 - h / fillet, 0.0))
+	Lc = half_cylinder
+	th0 = asin(maxf(1.0 - h / fillet, 0.0)) if Lc == 0.0 else 0.0
 	L = Lc + fillet * (PI / 2.0 - th0)
 	Rout = rho0 + fillet
 	_build_gravity()
 
 
-# the throat's cylinder's longest length set_length takes, m: ref/test_gpu.py checks the method on
-# a throat this long (its PROFILES' «long»)
-const LENGTH_MAX := 80.0
+## The shape as it is now, to carry things from once it has changed (moved, moved_foot): without gravity.
+func shape() -> WormholeSpace:
+	var s: WormholeSpace = get_script().new()
+	for k in ["rho0", "h", "fillet", "Lc", "th0", "L", "Rout", "lift"]:
+		s.set(k, get(k))
+	return s
 
 
-## Cylinder length in metres. Only smooth profiles allow this change. The fillets
-## keep their shape, so the sweep table stays valid and gravity needs only _grav_sum.
-func set_length(cylinder: float) -> void:
-	assert(h >= fillet, "a length is a throat's without a crease")
-	Lc = clampf(cylinder, 0.0, LENGTH_MAX) * 0.5
-	h = Lc + fillet
-	L = Lc + fillet * PI / 2.0
-	_grav_sum()
-
-
-## Where a point at l before a change of the cylinder's length (it was 2 Lc0) is now, n the same: in
-## a universe or its fillet it goes with its mouth, in the cylinder with its length (at the same
-## share of the way from its middle): the floor's places stay, and so do a vector's parts (U_l, u).
-func carried_l(l: float, Lc0: float) -> float:
-	var al := absf(l)
-	if al >= Lc0:
-		return signf(l) * (al - Lc0 + Lc)
-	return l * Lc / Lc0
+## [radius, cylinder's length, fillet, lift], m (Main.set_shape's).
+func sizes() -> Array:
+	return [rho0, 2.0 * Lc, fillet, lift]
 
 
 func _theta(al: float) -> float:
@@ -89,6 +91,22 @@ func dr(l: float) -> float:
 	return signf(l) * sin(_theta(al))
 
 
+## r''(l): cos(theta) / fillet on a fillet, 0 on the cylinder and in the flat universes.
+func ddr(l: float) -> float:
+	var al := absf(l)
+	if al >= L or al < Lc:
+		return 0.0
+	return cos(_theta(al)) / fillet
+
+
+## |l| where the sphere's radius is rr, in a universe or on its fillet: r's inverse there (rr below
+## r_min: the cylinder's end, Lc).
+func l_of_r(rr: float) -> float:
+	if rr >= Rout:
+		return rr - Rout + L
+	return Lc + fillet * (acos(clampf(1.0 - (rr - rho0) / fillet, 0.0, cos(th0))) - th0)
+
+
 ## Follow the geodesic from (l, n) with initial direction dir (a unit vector) for length dist,
 ## transporting frame (Array of Vector4). Returns [l, n, frame].
 ## The geodesic lies in the plane through the centre spanned by n and dir's tangential part e
@@ -101,7 +119,7 @@ func dr(l: float) -> float:
 ## keeps its angle to the geodesic's direction, which is (vl, b / r) there.
 ## With trace ([points of R^4, their lengths along], Arrays: ray's), it also notes points of the path
 ## (_trace), stops where it goes through the floor and finds a fillet's end coarser (_cross); step: a
-## fillet's RK4 steps, in fillet radii.
+## fillet's RK4 steps, in units of min(fillet, r).
 func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, trace = null, step := STEP) -> Array:
 	if dist <= 0.0:
 		return [l, n, frame.duplicate()]
@@ -120,6 +138,7 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 	var vl := dir.x / size
 	var r0 := r(l)
 	var b := r0 * un
+	var floor_cut := RayFloor.new(self, n, e, b) if trace != null else null
 	var chi0 := atan2(un, vl)
 	var psi := 0.0
 	var left := dist
@@ -154,28 +173,26 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 				s_out = (Lc - l) / vl
 			elif vl < 0.0:
 				s_out = (Lc + l) / -vl
-			var s := minf(left, s_out)
+			var rate := b / (rho0 * rho0)
+			var stop := floor_cut.cylinder(psi, rate) if floor_cut else INF
+			var s := minf(minf(left, s_out), stop)
 			if trace != null:
-				# a helix in R^4, of curvature b^2 / rho0^3: points RAY_TOL off its chords at most
+				# Chords approximate the visible helix only. Its end on the
+				# floor comes from the angle itself, even at tangency.
 				var parts := ceili(s * b / sqrt(8.0 * RAY_TOL * rho0 * rho0 * rho0) - 1e-9)
-				var hit := false
 				for k in range(1, parts):
-					var f := float(k) / parts
-					if _trace(trace, l + vl * s * f, psi + b / (rho0 * rho0) * s * f, n, e, dist - left + s * f):
-						hit = true
-						break
-				if hit:
-					break
+					var ds := s * k / parts
+					_trace(trace, l + vl * ds, psi + rate * ds, n, e, dist - left + ds)
 			l = (Lc if vl > 0.0 else -Lc) if s == s_out else l + vl * s
-			psi += b / (rho0 * rho0) * s
+			psi += rate * s
 			left -= s
-			if trace != null and _trace(trace, l, psi, n, e, dist - left):
+			if trace != null and (_trace(trace, l, psi, n, e, dist - left) or s == stop):
 				break
 		else:
 			# a fillet, on side sg (at l = 0, where fillets meet with no cylinder: the side it goes to)
 			if sg == 0.0:
 				sg = signf(vl)
-			var hs := minf(left, step * fillet)
+			var hs := minf(left, step * minf(fillet, r(l)))
 			var y1 := _fillet_step(l, vl, psi, b, hs, sg)
 			# Past a crease (h < fillet: the fillets meet at l = 0 at an angle) the circle's
 			# continuation narrows below r_min, down to rho0: a path with rho0 < b < r_min, which
@@ -196,26 +213,39 @@ func geodesic(l: float, n: Vector3, dir: Vector4, dist: float, frame: Array, tra
 				var bt := b / r(target)
 				y1[0] = target
 				y1[1] = (sg if out else -sg) * sqrt(maxf(1.0 - bt * bt, 0.0))
+			var stop := INF
+			if floor_cut and _plane_height(l, psi, n, e) <= hs:
+				# |grad H| <= 1: a more distant floor cannot be reached.
+				var at := func(t: float) -> PackedFloat64Array: return _fillet_step(l, vl, psi, b, t, sg)
+				stop = floor_cut.fillet(at, hs, y1)
+				if stop <= hs:
+					hs = stop
+					y1 = at.call(hs)
 			l = y1[0]
 			vl = y1[1]
 			psi = y1[2]
 			left -= hs
-			if trace != null and _trace(trace, l, psi, n, e, dist - left):
+			if trace != null and (_trace(trace, l, psi, n, e, dist - left) or hs == stop):
 				break
 	var d := atan2(b / r(l), vl) - chi0       # the in-plane turn of the direction
 	var c := cos(d)
 	var s := sin(d)
 	var cp := cos(psi)
 	var sp := sin(psi)
-	var t1 := -sp * n + cp * e
-	var m := n.cross(e)
+	# Replace the components in the ray plane, keeping the component
+	# normal to it. Accumulate in double precision like the impact above:
+	# a roll should leave the direction of sight unchanged.
 	var out_frame := []
 	for U: Vector4 in frame:
-		var uu := Vector3(U.y, U.z, U.w)
-		var ct := uu.dot(e)
-		var tu := (U.x * s + ct * c) * t1 + uu.dot(m) * m
-		out_frame.append(Vector4(U.x * c - ct * s, tu.x, tu.y, tu.z))
-	return [l, (cp * n + sp * e).normalized(), out_frame]
+		var ct := U.y * e.x + U.z * e.y + U.w * e.z
+		var cn := U.y * n.x + U.z * n.y + U.w * n.z
+		var end := U.x * s + ct * c
+		var dn := -end * sp - cn
+		var de := end * cp - ct
+		out_frame.append(Vector4(U.x * c - ct * s, U.y + dn * n.x + de * e.x,
+				U.z + dn * n.y + de * e.y, U.w + dn * n.z + de * e.z))
+	var at := Vector3(cp * n.x + sp * e.x, cp * n.y + sp * e.y, cp * n.z + sp * e.z)
+	return [l, at.normalized(), out_frame]
 
 
 ## One RK4 step of (l, vl, psi) on the fillet of side sg: l'' = r' b^2 / r^3, psi' = b / r^2, with
@@ -244,9 +274,125 @@ func _fillet_rate(l: float, b: float, sg: float) -> PackedFloat64Array:
 	return PackedFloat64Array([sg * sin(th) * b * b * ip2 / p, b * ip2])
 
 
-## A point of a traced geodesic (ray): at (l, psi) of the plane of n and e, s along, appended to
-## trace; true if the path went through the floor on its way there, where it is cut instead (on a
-## straight piece exactly).
+## The height over the floor at (l, psi) of the plane of n and e.
+func _plane_height(l: float, psi: float, n: Vector3, e: Vector3) -> float:
+	return r(l) * (cos(psi) * n.z + sin(psi) * e.z) + lift
+
+
+## The floor in a ray plane. Above it the unwrapped angle from the
+## highest direction stays between -acos(d/r) and acos(d/r). See
+## docs/geometry.md and geo.gdshaderinc for the two margins' extrema.
+class RayFloor:
+	# The axes of the ray plane are float32. At a stationary contact
+	# one ulp in the input can change the number of roots by two.
+	const EPS := 1.1920928955078125e-7
+	var space: WormholeSpace
+	var d: float
+	var phi: float
+	var extremum := INF
+
+	func _init(sp: WormholeSpace, n: Vector3, e: Vector3, b: float) -> void:
+		space = sp
+		# Normalise the vertical in the ray frame. In a vertical plane
+		# A is exactly one, also when the float32 axes are a bit long.
+		var a2 := n.z * n.z + e.z * e.z
+		var m := n.x * e.y - n.y * e.x
+		var A := sqrt(a2 / (a2 + m * m))
+		phi = atan2(e.z, n.z)
+		d = -sp.lift / A if A > 0.0 else -INF
+		var r0 := maxf(b, sp.r(0.0))
+		if absf(absf(d) - r0) <= EPS * r0:
+			d = signf(d) * r0
+		if b >= absf(d) or absf(d) >= sp.Rout:
+			return
+		# Equality of the rates of turn of the ray and of the boundary:
+		# (Rout-r)² (1-b²/r²) = R² (1-b²/d²). The left side peaks at rc.
+		var rc := pow(b * b * sp.Rout, 1.0 / 3.0)
+		var k := sp.fillet * sp.fillet * (1.0 - b * b / (d * d))
+		if (d < 0.0 and rc <= absf(d)) or pow(sp.Rout - rc, 3) <= k * sp.Rout:
+			return
+		var a := rc
+		var z := absf(d) if d < 0.0 else sp.Rout
+		for _i in 28:
+			var r := 0.5 * (a + z)
+			if (sp.Rout - r) * (sp.Rout - r) * (1.0 - b * b / (r * r)) > k:
+				a = r
+			else:
+				z = r
+		extremum = 0.5 * (a + z)
+
+	func cylinder(psi: float, rate: float) -> float:
+		if absf(d) > space.rho0 or rate == 0.0:
+			return INF
+		var delta := wrapf(psi - phi, -PI, PI)
+		return maxf(acos(d / space.rho0) - delta, 0.0) / rate
+
+	## Divide a step at the radial turn, and each leg at the first possible
+	## contact radius |d| and at the one possible interior minimum.
+	func fillet(at: Callable, end: float, last: PackedFloat64Array) -> float:
+		if absf(d) > space.Rout:
+			return INF
+		var first: PackedFloat64Array = at.call(0.0)
+		var stops := [end]
+		if first[1] * last[1] < 0.0:
+			var a := 0.0
+			var z := end
+			for _i in 24:
+				var m := 0.5 * (a + z)
+				if at.call(m)[1] * first[1] > 0.0:
+					a = m
+				else:
+					z = m
+			stops.push_front(z)
+		var start := 0.0
+		for stop: float in stops:
+			var r0 := space.r(at.call(start)[0])
+			var r1 := space.r(at.call(stop)[0])
+			var cuts := [start, stop]
+			for radius: float in [absf(d), extremum]:
+				if radius <= minf(r0, r1) or radius >= maxf(r0, r1):
+					continue
+				var a := start
+				var z := stop
+				for _i in 24:
+					var m := 0.5 * (a + z)
+					if (space.r(at.call(m)[0]) < radius) == (r1 > r0):
+						a = m
+					else:
+						z = m
+				cuts.append(z)
+			cuts.sort()
+			for i in range(1, cuts.size()):
+				var a: float = cuts[i - 1]
+				var z: float = cuts[i]
+				if space.r(at.call(0.5 * (a + z))[0]) < absf(d):
+					continue
+				var phase: float = phi + TAU * roundf((at.call(a)[2] - phi) / TAU)
+				var limit: PackedFloat64Array = at.call(z)
+				var margin := _margin(limit, phase)
+				var r := space.r(limit[0])
+				var q := sqrt(maxf((r - d) * (r + d), 0.0))
+				var da := absf(margin)
+				if da * (q + 0.5 * r * da) <= EPS * r:
+					return z
+				if margin > 0.0:
+					continue
+				for _i in 24:
+					var m := 0.5 * (a + z)
+					if _margin(at.call(m), phase) > 0.0:
+						a = m
+					else:
+						z = m
+				return z
+			start = stop
+		return INF
+
+	func _margin(y: PackedFloat64Array, phase: float) -> float:
+		return acos(clampf(d / space.r(y[0]), -1.0, 1.0)) - absf(y[2] - phase)
+
+
+## Record a ray point. A straight segment crossing the floor ends at the
+## linear interpolation. On curved segments RayFloor has located the hit.
 func _trace(trace: Array, l: float, psi: float, n: Vector3, e: Vector3, s: float) -> bool:
 	var pts: Array = trace[0]
 	var lens: Array = trace[1]
@@ -363,40 +509,47 @@ func toward(l: float, n: Vector3, tl: float, tn: Vector3) -> Vector4:
 ## floor (height 0): as points of R^4 and their lengths along it, [Array of Vector4, Array
 ## of float], the first at (l, n). In a flat universe a geodesic is a straight line of R^4, given by
 ## its ends; on the cylinder a helix, by points RAY_TOL off its chords at most; on a fillet by the
-## ends of RK4 steps of RAY_STEP fillet radii. What a hand points at (hands.gd).
+## ends of the same RK4 steps as for the viewer. The floor is wherever the throat's height puts it
+## (this file's top), in the curved zone too. What a hand points at (hands.gd).
 func ray(l: float, n: Vector3, dir: Vector4, dist: float) -> Array:
 	var trace := [[embed(l, n)], [0.0]]
 	if trace[0][0].z > -lift:
-		geodesic(l, n, dir, dist, [], trace, RAY_STEP)
+		geodesic(l, n, dir, dist, [], trace)
 	return trace
 
 
-const RAY_STEP := 0.5           # fillet radii: ray's RK4 steps on a fillet
+const RAY_STEP := 0.5           # units of min(fillet, r): a fillet's RK4 steps where a guess is enough (Hands)
 const RAY_TOL := 0.01           # m: how far a ray's helix on the cylinder strays from its points' chords
 
 
-## The length the space bends over at l: r(l) in a flat universe, the throat's radius on its
-## cylinder, the fillet's radius on a fillet (BallWorld.flight's steps).
+## The length the space bends over at l: r(l), or a fillet's radius on it if less (free_motion's steps).
 func bend(l: float) -> float:
 	var al := absf(l)
-	if al >= L:
-		return r(l)
-	return rho0 if al <= Lc else fillet
+	return minf(r(l), fillet) if al > Lc and al < L else r(l)
 
 
-## A chart position of the flat region on one side to a manifold point. Chart A is R^4's xyz in
-## sheet A raised by lift (the floor at z = 0); chart B is sheet B's, mirrored in x (a frame
-## right-handed in either chart has the same orientation in the space).
+## A chart position on one side (+1: chart A, -1: chart B) to the point of the space there. A chart
+## is R^4's xyz in that side's half of the space (l > 0 or l < 0) raised by lift (the floor at
+## z = 0), chart B's mirrored in x (a frame right-handed in either chart has the same orientation in
+## the space): the point at x is the one on that side whose sphere has the radius of x from the
+## throat's centre (0, 0, lift), in x's direction from it: in the flat universe from Rout on, on the
+## fillet below it. Nearer the centre than r_min no point is: there it gives the cylinder's end in
+## that direction.
 func point_from_chart(side: float, x: Vector3) -> Array:
 	var c := Vector3(x.x, x.y, x.z - lift)
 	var rr := c.length()
-	var n := c / rr
+	var n := c / rr if rr > 1e-9 else Vector3(0.0, 0.0, -1.0)
 	if side < 0.0:
 		n.x = -n.x
-	return [side * (rr - Rout + L), n]
+	if rr >= Rout:
+		return [side * (rr - Rout + L), n]
+	return [side * l_of_r(rr), n]
 
 
-## Chart direction d at manifold point (l, n), l on that side's flat region.
+## Chart direction d at the point (l, n) of that side as a tangent vector: the chart's radial
+## direction is the space's l, away from the throat. In a flat universe that is the vector itself;
+## on a fillet and the cylinder it is the one of the same length and angles to n's sphere and to l (not
+## R^4's xyz of it, which is shorter along l there).
 static func vector_from_chart(side: float, n: Vector3, d: Vector3) -> Vector4:
 	var md := d
 	if side < 0.0:
@@ -431,19 +584,36 @@ func embed(l: float, n: Vector3) -> Vector4:
 	return Vector4(p.x, p.y, p.z, w(l))
 
 
-## The point (l, n) of the space at its point P of R^4 (the inverse of embed): [l, n].
+## The closest point on the profile in the (radius, |w|) plane.
+## Beyond both straight segments' ends, compare their distances.
+func _profile_l(rho: float, a: float) -> float:
+	var ka := h - fillet
+	if rho >= Rout and (a >= ka or h - a <= rho - rho0):
+		return L + rho - Rout
+	if a <= ka:
+		return a
+	return Lc + fillet * (atan2(a - ka, Rout - rho) - th0)
+
+
+## Inverse of embed for a point P on the hypersurface.
 func point_of(P: Vector4) -> Array:
 	var x := Vector3(P.x, P.y, P.z)
-	var rho := x.length()
-	var n := x / rho
+	var side := -1.0 if P.w < 0.0 else 1.0
+	return [side * _profile_l(x.length(), absf(P.w)), x.normalized()]
+
+
+## How far the point P of R^4 is from the space, along the space's normal there (normal4; 0 on it):
+## in the plane of (distance from the w axis, |w|) the profile is the line w = h from Rout on, the
+## line of radius rho0 up to the fillet's start, and the fillet's circle between them.
+func off_surface(P: Vector4) -> float:
+	var rho := sqrt(P.x * P.x + P.y * P.y + P.z * P.z)
 	var a := absf(P.w)
-	var sg := -1.0 if P.w < 0.0 else 1.0
 	var ka := Lc - fillet * sin(th0)
 	if rho >= Rout:
-		return [sg * (L + rho - Rout), n]
+		return a - h
 	if a <= ka:
-		return [P.w, n]
-	return [sg * (Lc + fillet * (atan2(a - ka, Rout - rho) - th0)), n]
+		return rho0 - rho
+	return sqrt((Rout - rho) * (Rout - rho) + (a - ka) * (a - ka)) - fillet
 
 
 ## A vector of R^4 projected onto the tangent space at (l, n), in the (U_l, u) representation.
@@ -467,10 +637,10 @@ func normal4(l: float, n: Vector3) -> Vector4:
 	return Vector4(p.x, p.y, p.z, dr(l))
 
 
-## Height above the floor, H = r(l) n_z + lift: exactly the chart height z in both flat universes,
-## extended smoothly through the throat, where it is at least lift - Rout > 0. Its gradient
-## (r' n_z, e_z - n_z n) has length 1 in the flat universes: where a body touches the floor and
-## which way the floor pushes it.
+## Height above the floor, H = r(l) n_z + lift: R^4's z from the floor's hyperplane, the chart
+## height z in either chart. Its gradient (r' n_z, e_z - n_z n) is no longer than 1 (the floor is no
+## nearer than H), 1 in the flat universes and shorter in the curved zone; it is zero on the
+## cylinder's top and bottom lines (n = +-z).
 func height(l: float, n: Vector3) -> float:
 	return r(l) * n.z + lift
 
@@ -480,97 +650,368 @@ func height_grad(l: float, n: Vector3) -> Vector4:
 	return Vector4(dr(l) * n.z, u.x, u.y, u.z)
 
 
+## The height's second derivative (its Hessian) at (l, n) applied to the tangent vector X: the
+## gradient changes by this along X, per metre. Hess(X, Y) = n_z (r'' X_l Y_l - (1 - r'^2) / r x . y):
+## zero in the flat universes.
+func height_hess(l: float, n: Vector3, X: Vector4) -> Vector4:
+	if absf(l) >= L:
+		return Vector4.ZERO
+	var rp := dr(l)
+	var k := -n.z * (1.0 - rp * rp) / r(l)
+	return Vector4(n.z * ddr(l) * X.x, k * X.y, k * X.z, k * X.w)
+
+
+# ---------------------------------------------------------------- the floor
+
+## The floor runs through the curved zone (bent there); else it is the charts' planes alone.
+func floor_in_zone() -> bool:
+	return absf(lift) < Rout
+
+
+## The floor runs through the throat: one surface from universe A to B.
+func floor_through() -> bool:
+	return absf(lift) < r(0.0)
+
+
+## The chart radius (from the point under or over the throat's centre) from which the floor is the
+## chart's flat plane: inside it the floor is in the curved zone. 0: flat everywhere.
+func floor_edge() -> float:
+	return sqrt(maxf(Rout * Rout - lift * lift, 0.0))
+
+
+## The chart radius of the floor's hole, the circle where it meets the throat's cylinder
+## (floor_through); 0: no hole.
+func floor_hole() -> float:
+	var rm := r(0.0)
+	return sqrt(maxf(rm * rm - lift * lift, 0.0))
+
+
+## The floor's point at chart (x, y) of universe side: [l, n]. In the charts the floor is the plane
+## z = 0 down to its hole (point_from_chart); a place inside the hole, where no floor is, gives the
+## hole's rim in the same direction from the axis (toward +x from the axis itself): the floor's
+## circle on the cylinder's end of that side.
+func floor_point(side: float, xy: Vector2) -> Array:
+	var rho := xy.length()
+	if rho >= floor_hole():
+		return point_from_chart(side, Vector3(xy.x, xy.y, 0.0))
+	var nz := clampf(-lift / r(0.0), -1.0, 1.0)
+	var d := xy / rho if rho > 1e-9 else Vector2(1.0, 0.0)
+	var s := sqrt(1.0 - nz * nz)
+	return [side * Lc, Vector3(side * s * d.x, s * d.y, nz)]
+
+
+## Up on the floor at (l, n): the height's unit gradient (a tangent vector); zero where the height
+## has none (height's comment), which the floor reaches only at lift = +-r_min.
+func floor_normal(l: float, n: Vector3) -> Vector4:
+	var g := height_grad(l, n)
+	var gl := g.length()
+	return g / gl if gl > 1e-6 else Vector4.ZERO
+
+
+## An orthonormal frame on the cut, in the order chart x, chart y, up.
+## The azimuth is unchanged. Rotate the meridian and its normal together:
+## projecting chart axes individually would lose one axis at a vertical rim.
+func floor_frame(side: float, l: float, n: Vector3) -> Array:
+	var xy := Vector2(side * n.x, n.y)
+	var p := xy.length()
+	var d := xy / p if p > 0.0 else Vector2.RIGHT
+	var g := Vector2(dr(l) * n.z, p)
+	if g == Vector2.ZERO:
+		# At a tangency only one principal direction has increasing
+		# height: round the bottom of the tube or out over its top.
+		g = Vector2(side * maxf(n.z, 0.0), maxf(-n.z, 0.0))
+	g = g.normalized()
+	var along := Vector4(1, 0, 0, 0)
+	var mer := Vector4(0.0, -side * n.z * d.x, -n.z * d.y, p)
+	var az := Vector4(0.0, -side * d.y, d.x, 0.0)
+	var radial := side * (g.y * along - g.x * mer)
+	return [d.x * radial - d.y * az, d.y * radial + d.x * az, g.x * along + g.y * mer]
+
+
+## Nearest point of the cut z = constant, in a meridian. p and u are the
+## point's horizontal radius and |w|. The opposite meridian and the opposite
+## sheet cannot be closer. On the sheet and the cylinder just project onto
+## their straight parts. On the arc minimise (q-p)² + (y-U)² over r, where
+## q² = r²-z², y² = R²-(Rout-r)² and U is u from the arc's centre.
+func _cut_l(p: float, u: float, z: float) -> float:
+	var z2 := z * z
+	var edge := sqrt(maxf(Rout * Rout - z2, 0.0))
+	var U := u - (h - fillet)
+	var outer := maxf(edge, p)
+	var best := L + sqrt(outer * outer + z2) - Rout
+	if absf(z) >= Rout or (U >= 0.0 and p >= edge):
+		return best
+	var d2 := (outer - p) * (outer - p) + (h - u) * (h - u)
+	var low := maxf(absf(z), r(0.0))
+	var inner := minf(u, Lc) if absf(z) <= r(0.0) else l_of_r(low)
+	var q0 := sqrt(maxf(low * low - z2, 0.0))
+	var dw0 := w(inner) - u
+	var d0 := (q0 - p) * (q0 - p) + dw0 * dw0
+	if d0 < d2:
+		d2 = d0
+		best = inner
+	var high := Rout
+	# Half the derivative is g = Rout - p*r/q - U*(Rout-r)/y.
+	# A minimum can only lie where g increases. For U >= 0 this is
+	# the entire arc. Otherwise g' >= 0 iff y² >= k*q², a single interval.
+	if U < 0.0:
+		if p * z2 == 0.0 or p * low <= Rout * q0:
+			return best
+		var k := pow(-U * fillet * fillet / (p * z2), 2.0 / 3.0)
+		var a := fillet - k * rho0
+		var disc := a * a - (1.0 + k) * k * (rho0 * rho0 - z2)
+		if disc <= 0.0:
+			return best
+		low = maxf(low, rho0 + (a - sqrt(disc)) / (1.0 + k))
+		high = minf(high, rho0 + (a + sqrt(disc)) / (1.0 + k))
+		if high <= low:
+			return best
+	# Bisect in angle to resolve both ends, including the cylinder's tangent.
+	# Use g*q*y, which stays finite at the axis and at the cylinder. Next to the
+	# axis p changes by r / p times as much as r, and a wide arc needs more digits.
+	var lo := acos(clampf((Rout - low) / fillet, 0.0, 1.0))
+	var hi := acos(clampf((Rout - high) / fillet, 0.0, 1.0))
+	for _it in 30 + ceili(3.0 * log(maxf(fillet, 1.0))):
+		var mid := 0.5 * (lo + hi)
+		var x := fillet * cos(mid)
+		var rr := Rout - x
+		var q := sqrt(maxf(rr * rr - z2, 0.0))
+		if (Rout * q - p * rr) * fillet * sin(mid) > U * x * q:
+			hi = mid
+		else:
+			lo = mid
+	var angle := 0.5 * (lo + hi)
+	var rr := Rout - fillet * cos(angle)
+	var dq := sqrt(maxf(rr * rr - z2, 0.0)) - p
+	var dy := fillet * sin(angle) - U
+	return Lc + fillet * (angle - th0) if dq * dq + dy * dy < d2 else best
+
+
+## Project onto a height level, preserving the azimuth.
+func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
+	return _on_cut(l, n, vecs, r(l) * Vector2(n.x, n.y).length(), level - lift)
+
+
+## Where the place (l, n) of the shape old (shape) is in this one. The floor and all that stands on it
+## stay where they are, so do the flat universes, and a place comes as near its old one as the new
+## surface allows: on its cut for feet, anywhere on it for free bodies. Only w, how far through the
+## throat a place is, has no place outside to keep: the cylinder stretches with its length, and the
+## fillets go along with their universes.
+func moved_foot(l: float, n: Vector3, vecs: Array, old: WormholeSpace) -> Array:
+	var rr := old.r(l)
+	var p := sqrt(maxf((rr - old.lift) * (rr + old.lift), 0.0))
+	return _meridian(l, n, vecs, old, _cut_l(p, _moved_w(old, l), -lift), -lift)
+
+
+func moved(l: float, n: Vector3, vecs: Array, old: WormholeSpace) -> Array:
+	var rr := old.r(l)
+	var dz := old.lift - lift
+	var rho := sqrt(maxf(rr * rr + dz * (2.0 * rr * n.z + dz), 0.0))
+	var al := _profile_l(rho, _moved_w(old, l))
+	return _meridian(l, n, vecs, old, al, (rr * n.z + dz) / rho * r(al) if rho > 0.0 else n.z * r(al))
+
+
+func _moved_w(old: WormholeSpace, l: float) -> float:
+	var a := absf(old.w(l))
+	if a < old.Lc:
+		return a * Lc / old.Lc
+	return Lc + (a - old.Lc) * (h - Lc) / (old.h - old.Lc)
+
+
+func _on_cut(l: float, n: Vector3, vecs: Array, p: float, z: float) -> Array:
+	return _meridian(l, n, vecs, self, _cut_l(p, absf(w(l)), z), z)
+
+
+## Along a meridian the frame rotates by -integral r'(l) d(latitude).
+## The trapezoidal rule is exact on a sheet and on the cylinder. From (l, n) of the shape old to |l| = al
+## here, z over the centre.
+func _meridian(l: float, n: Vector3, vecs: Array, old: WormholeSpace, al: float, z: float) -> Array:
+	var p := sqrt(n.x * n.x + n.y * n.y)
+	var foot := -al if l < 0.0 else al
+	var nz := clampf(z / r(al), -1.0, 1.0)
+	var radial := sqrt(maxf((1.0 - nz) * (1.0 + nz), 0.0))
+	var d := Vector2(n.x / p, n.y / p) if p > 0.0 else Vector2.RIGHT
+	var xy := radial * d
+	var nn := Vector3(xy.x, xy.y, nz)
+	var out := []
+	if not vecs.is_empty():
+		var a := 0.5 * (old.dr(l) + dr(foot)) * (atan2(nz, radial) - atan2(n.z, p))
+		var mer := Vector3(-n.z * d.x, -n.z * d.y, p)
+		var end := Vector3(-nz * d.x, -nz * d.y, radial)
+		var az := Vector3(-d.y, d.x, 0.0)
+		for v: Vector4 in vecs:
+			var u := Vector3(v.y, v.z, v.w)
+			var m := u.dot(mer)
+			var t := az * u.dot(az) + end * (m * cos(a) - v.x * sin(a))
+			out.append(Vector4(v.x * cos(a) + m * sin(a), t.x, t.y, t.z))
+	return [foot, nn, out]
+
+
+## Signed chord distance from a point to the floor.
+func floor_distance(l: float, n: Vector3) -> float:
+	var f := to_floor(l, n)
+	return signf(height(l, n)) * embed(l, n).distance_to(embed(f[0], f[1]))
+
+
+## Centre of a round body, e.g. the head. H is only a lower bound when
+## positive. Every chord is at most as long as a path on the hypersurface,
+## so a clear chord ball contains a clear geodesic ball of the same radius.
+func sphere_depth(l: float, n: Vector3, radius: float) -> float:
+	return 0.0 if height(l, n) >= radius else maxf(radius - floor_distance(l, n), 0.0)
+
+
+## Signed chord and its gradient. The closest point's motion is
+## perpendicular to the chord. At the surface take the limit from above.
+func floor_contact(l: float, n: Vector3) -> Array:
+	var f := to_floor(l, n)
+	var d := embed(l, n) - embed(f[0], f[1])
+	var gap := signf(height(l, n)) * d.length()
+	var g := project(l, n, d / gap) if absf(gap) > 1e-5 else floor_normal(l, n)
+	return [gap, g]
+
+
+## Project a whole body onto the accessible region. Its bounding radius is
+## a clear upper level, even when a closing cap swallows the centre and the
+## height gradient vanishes. At each level test the same transported pose.
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable) -> Array:
+	var here := [l, n, vecs]
+	var lo := maxf(height(l, n), 0.0)
+	if lo >= bound or fits.call(here):
+		return here
+	var hi := bound
+	while hi - lo > 1e-7:
+		var mid := 0.5 * (lo + hi)
+		if fits.call(to_floor(l, n, vecs, mid)):
+			hi = mid
+		else:
+			lo = mid
+	return to_floor(l, n, vecs, hi)
+
+
+func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float) -> Array:
+	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
+		return sphere_depth(at[0], at[1], radius) == 0.0)
+
+
+
 # ---------------------------------------------------------------- gravity
 # Gravity through the wormhole: docs/gravity.md.
 
-## Solve the ODE for the current profile: closed form on the cylinder, RK4 over the fillet into
-## a table, then scale so that f = r + beta / r^2 outside. The ODE is linear: over the fillet its
-## solutions from (f, p) = (1, 0) and (0, 1) at its start (p = r^2 f' the flux, continuous even across
-## the crease of h < fillet), kept (_grav_one), are summed with the cylinder's f and p there (_grav_sum).
+## The rate of f, r f' / f, in place of f: far down a long or narrow throat f itself is out of a
+## number's range. In s = int dl / r, the throat's own measure of its length, that rate g obeys
+##   dg/ds = 2 - g^2 - sin(theta) g,      d ln f / ds = g,
+## and never leaves 0 .. sqrt 2. On the cylinder g = sqrt 2 th(grav_k l). Out in the flat universe
+## f = r + beta / r^2 has one g where the fillet ends, which gives beta, and with it ln f there and all
+## the way back. Over a step f'' + sin(theta) f' = 2 f is linear: by Magnus's fourth-order rule, exact for a
+## constant sin(theta). A neck a hundred thousand times narrower than its bend is hundreds of units of s
+## long, all but uniform: the nodes, a unit apart or less near the outer end, where the bend is done in a
+## few, spread along it, and are as many for any shape.
 func _build_gravity() -> void:
 	grav_k = sqrt(2.0) / rho0
-	var d := (L - Lc) / GRAV_NODES
-	var hs := d / GRAV_SUB
-	_grav_one = []
-	for k in 2:
-		var f := 1.0 if k == 0 else 0.0
-		var p := 1.0 - f
-		var raw := PackedFloat64Array()
-		for i in GRAV_NODES + 1:
-			var x := i * d                  # from the fillet's start: its shape there is the same at any Lc
-			var ri := r(Lc + x)
-			raw.append(f)
-			raw.append(p / (ri * ri))
-			if i == GRAV_NODES:
-				break
-			for _s in GRAV_SUB:               # RK4 for f' = p / r^2, p' = 2 f
-				var r0 := r(Lc + x)
-				var rm := r(Lc + x + 0.5 * hs)
-				var r1 := r(Lc + x + hs)
-				var f1 := p / (r0 * r0)
-				var p1 := 2.0 * f
-				var f2 := (p + 0.5 * hs * p1) / (rm * rm)
-				var p2 := 2.0 * (f + 0.5 * hs * f1)
-				var f3 := (p + 0.5 * hs * p2) / (rm * rm)
-				var p3 := 2.0 * (f + 0.5 * hs * f2)
-				var f4 := (p + hs * p3) / (r1 * r1)
-				var p4 := 2.0 * (f + hs * f3)
-				f += hs / 6.0 * (f1 + 2.0 * f2 + 2.0 * f3 + f4)
-				p += hs / 6.0 * (p1 + 2.0 * p2 + 2.0 * p3 + p4)
-				x += hs
-		_grav_one.append(raw)
-	_grav_sum()
+	_grav_end = _conformal(0.5 * PI)
+	_grav_span = asinh(_grav_end - _conformal(th0))
+	var g := sqrt(2.0) * tanh(grav_k * Lc)
+	var log_f := 0.0
+	var from := sinh(_grav_span)          # from the outer end
+	_grav_tab.resize(3 * GRAV_NODES + 3)
+	_grav_tab[0] = 0.0
+	_grav_tab[1] = g
+	_grav_tab[2] = 2.0 - g * (g + _sin_at(_grav_end - from))
+	for i in GRAV_NODES:
+		var to := sinh(_grav_span * (GRAV_NODES - 1 - i) / GRAV_NODES)
+		var ds := from - to
+		var gauss := 0.5 * ds / sqrt(3.0)
+		var s := _grav_end - 0.5 * (from + to)
+		var a := _sin_at(s - gauss)
+		var b := _sin_at(s + gauss)
+		var c := 0.5 * gauss * ds * (b - a)
+		# (f, f') times the exponential of [[0, u], [v, 2 m]]: e^m (ch d + (matrix - m) sh d / d)
+		var u := ds + c
+		var v := 2.0 * (ds - c)
+		var m := -0.25 * ds * (a + b)
+		var d := sqrt(m * m + u * v)
+		var e := exp(-2.0 * d)
+		var ch := 0.5 * (1.0 + e)
+		var sh := 0.5 * (1.0 - e) / d
+		var f := ch + sh * (u * g - m)
+		g = (ch * g + sh * (v + m * g)) / f
+		log_f += m + d + log(f)
+		var k := 3 * i + 3
+		_grav_tab[k] = log_f
+		_grav_tab[k + 1] = g
+		_grav_tab[k + 2] = 2.0 - g * (g + _sin_at(_grav_end - to))
+		from = to
+	var x := (1.0 - g) / (2.0 + g)
+	grav_beta = x * Rout * Rout * Rout
+	grav_log = log(Rout * (1.0 + x)) - log_f
+	for i in GRAV_NODES + 1:
+		_grav_tab[3 * i] += grav_log
 
 
-var _grav_one: Array = []       # the fillet's two solutions, as _grav_tab (_build_gravity)
+## s at the fillet's angle theta from theta = 0, and sin(theta) at s.
+func _conformal(theta: float) -> float:
+	return 2.0 * fillet / sqrt(rho0 * (rho0 + 2.0 * fillet)) * atan(sqrt((rho0 + 2.0 * fillet) / rho0) * tan(0.5 * theta))
 
 
-## The fillet's table for the cylinder's f and p at its end (cosh and its flux: 1, 0 without one), and
-## the numbers outside.
-func _grav_sum() -> void:
-	var f := 1.0
-	var p := 0.0
-	if Lc > 0.0:
-		f = cosh(grav_k * Lc)
-		p = rho0 * rho0 * grav_k * sinh(grav_k * Lc)
-	var s0: PackedFloat64Array = _grav_one[0]
-	var s1: PackedFloat64Array = _grav_one[1]
-	var fe := f * s0[2 * GRAV_NODES] + p * s1[2 * GRAV_NODES]           # at l = L, where r = Rout
-	var fpe := f * s0[2 * GRAV_NODES + 1] + p * s1[2 * GRAV_NODES + 1]
-	var a := (2.0 * fe + Rout * fpe) / (3.0 * Rout)
-	grav_beta = Rout * Rout * (fe - Rout * fpe) / (3.0 * a)
-	grav_a = 1.0 / a
-	_grav_tab.resize(s0.size())
-	for i in s0.size():
-		_grav_tab[i] = (f * s0[i] + p * s1[i]) / a
+func _sin_at(s: float) -> float:
+	var t := tan(s * sqrt(rho0 * (rho0 + 2.0 * fillet)) / (2.0 * fillet)) / sqrt((rho0 + 2.0 * fillet) / rho0)
+	return 2.0 * t / (1.0 + t * t)
 
 
-## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet a cubic Hermite
-## interpolant of the table, and f' is its derivative, so the force is exactly minus the
+## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): ln f and its rate in s
+## at its GRAV_NODES + 1 nodes from the fillet's start to its end, interleaved, single precision.
+func gravity_table() -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for i in GRAV_NODES + 1:
+		out.append(_grav_tab[3 * i])
+		out.append(_grav_tab[3 * i + 1])
+	return out
+
+
+## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet ln f is the quintic
+## with the table's value and first two derivatives at both nodes, and f' is its derivative, so the force is exactly minus the
 ## gradient of the potential (energy is conserved). Plain floats, not a Vector2.
 func gravity_f(l: float) -> PackedFloat64Array:
+	var g := gravity_rate(l)
+	var f := exp(g[0])
+	return PackedFloat64Array([f, f * g[1] / r(l)])
+
+
+## [ln f, r f' / f] at l: numbers however little of the field is left there (_build_gravity).
+func gravity_rate(l: float) -> PackedFloat64Array:
 	var al := absf(l)
 	var sg := -1.0 if l < 0.0 else 1.0
 	if al >= L:
 		var rr := al - L + Rout
-		return PackedFloat64Array([rr + grav_beta / (rr * rr), sg * (1.0 - 2.0 * grav_beta / (rr * rr * rr))])
+		var x := grav_beta / (rr * rr * rr)
+		return PackedFloat64Array([log(rr * (1.0 + x)), sg * (1.0 - 2.0 * x) / (1.0 + x)])
 	if al <= Lc:
-		return PackedFloat64Array([grav_a * cosh(grav_k * al), sg * grav_a * grav_k * sinh(grav_k * al)])
-	var d := (L - Lc) / GRAV_NODES
-	var x := (al - Lc) / d
-	var i := mini(int(x), GRAV_NODES - 1)
+		var e := exp(-2.0 * grav_k * al)
+		return PackedFloat64Array([grav_log + grav_k * (al - Lc) + log((1.0 + e) / (1.0 + exp(-2.0 * grav_k * Lc))), sg * sqrt(2.0) * (1.0 - e) / (1.0 + e)])
+	# x along the nodes: s = _grav_end - sinh((GRAV_NODES - x) d)
+	var d := _grav_span / GRAV_NODES
+	var x := GRAV_NODES - asinh(_grav_end - _conformal(_theta(al))) / d
+	var i := clampi(int(x), 0, GRAV_NODES - 1)
 	var t := x - i
-	var f0 := _grav_tab[2 * i]
-	var m0 := _grav_tab[2 * i + 1]
-	var f1 := _grav_tab[2 * i + 2]
-	var m1 := _grav_tab[2 * i + 3]
-	var t2 := t * t
-	var t3 := t2 * t
-	var f := (2.0 * t3 - 3.0 * t2 + 1.0) * f0 + (t3 - 2.0 * t2 + t) * d * m0 \
-			+ (3.0 * t2 - 2.0 * t3) * f1 + (t3 - t2) * d * m1
-	var fp := ((6.0 * t2 - 6.0 * t) * (f0 - f1)) / d + (3.0 * t2 - 4.0 * t + 1.0) * m0 \
-			+ (3.0 * t2 - 2.0 * t) * m1
-	return PackedFloat64Array([f, sg * fp])
+	var y0 := (GRAV_NODES - i) * d
+	var s0 := d * cosh(y0)
+	var s1 := d * cosh(y0 - d)
+	var g0 := _grav_tab[3 * i + 1]
+	var g1 := _grav_tab[3 * i + 4]
+	var f0 := _grav_tab[3 * i]
+	var m0 := s0 * g0
+	var c0 := 0.5 * (s0 * s0 * _grav_tab[3 * i + 2] - d * d * sinh(y0) * g0)
+	var m1 := s1 * g1
+	var c1 := 0.5 * (s1 * s1 * _grav_tab[3 * i + 5] - d * d * sinh(y0 - d) * g1)
+	# what the parabola from the first node leaves at the second, of the value and the derivatives
+	var a := _grav_tab[3 * i + 3] - f0 - m0 - c0
+	var b := m1 - m0 - 2.0 * c0
+	var c := c1 - c0
+	var p := 10.0 * a - 4.0 * b + c
+	var q := -15.0 * a + 7.0 * b - 2.0 * c
+	var o := 6.0 * a - 3.0 * b + c
+	var g := (m0 + t * (2.0 * c0 + t * (3.0 * p + t * (4.0 * q + t * 5.0 * o)))) / (d * cosh(y0 - t * d))
+	return PackedFloat64Array([f0 + t * (m0 + t * (c0 + t * (p + t * (q + t * o)))), sg * g])
 
 
 ## The potential divided by g, in metres: the chart height z far from the wormhole (lift added:
@@ -586,15 +1027,40 @@ func potential_grad(l: float, n: Vector3) -> Vector4:
 	return Vector4(F[1] * n.z, u.x, u.y, u.z)
 
 
-## Field strength in units of g at horizontal distance rho (metres) from the point
-## below the centre. Keep in sync with look_grav_floor (docs/gravity.md, «Уравнение»).
+## Field strength in units of g at chart radius rho (metres, docs/gravity.md, «Уравнение»).
+## On the flat floor keep it in sync with look_grav_floor. In the curved zone take the
+## field at the floor's point there. Inside the floor's hole use its rim.
 func floor_gravity(rho: float) -> float:
 	var r2 := rho * rho + lift * lift
+	if r2 < Rout * Rout:
+		var p := floor_point(1.0, Vector2(rho, 0.0))
+		return potential_grad(p[0], p[1]).length()
 	var r1 := sqrt(r2)
 	var r5 := r2 * r2 * r1
 	var along := 3.0 * grav_beta * lift * rho / r5
 	var up := 1.0 + grav_beta / (r2 * r1) - 3.0 * grav_beta * lift * lift / r5
 	return sqrt(along * along + up * up)
+
+
+## Free motion under gravity for dt: dynamics_step's steps, none longer than FREE_STEP of what the space
+## bends over there: through a throat of centimetres a toy's or the head's own step would leap.
+func free_motion(l: float, n: Vector3, U: Vector4, dt: float, grav: float, frame: Array = []) -> Array:
+	var left := dt
+	var out := [l, n, U, frame]
+	while left > 0.0:
+		var near := FREE_STEP * bend(out[0])
+		var h := left
+		if (out[2] as Vector4).length() * h > near:
+			h = maxf(near / (out[2] as Vector4).length(), dt / FREE_STEPS)
+			if h > left - 1e-9:
+				h = left
+		out = dynamics_step(out[0], out[1], out[2], h, grav, out[3])
+		left -= h
+	return out
+
+
+const FREE_STEP := 0.3
+const FREE_STEPS := 200         # of them at most
 
 
 ## One RK4 step of free motion under gravity, -grav * potential_grad (geodesic + force).
@@ -657,15 +1123,15 @@ static func _transport_rate(A: Vector4, nn: Vector3, UU: Vector4, rr: float, k: 
 	return Vector4(k * v.dot(au), da.x, da.y, da.z)
 
 
-## Chart direction of a tangent vector at (l, n) in a flat region (the inverse of vector_from_chart).
+## Chart direction of a tangent vector at (l, n) of that side (the inverse of vector_from_chart).
 static func vector_to_chart(side: float, n: Vector3, U: Vector4) -> Vector3:
-	var d := side * U.x * n + Vector3(U.y, U.z, U.w)
-	if side < 0.0:
-		d.x = -d.x
-	return d
+	# Accumulate the radial and tangential parts before rounding to Vector3.
+	var rad := side * U.x
+	return Vector3(side * (rad * n.x + U.y), rad * n.y + U.z, rad * n.z + U.w)
 
 
-## The chart position of a point in a flat region (its side: the sign of l).
+## The chart position of a point (its side: the sign of l; point_from_chart's inverse off the
+## cylinder, whose every point is r = rho0 from the centre in both charts).
 func chart_position(l: float, n: Vector3) -> Vector3:
 	var x := r(l) * n
 	if l < 0.0:
@@ -673,78 +1139,13 @@ func chart_position(l: float, n: Vector3) -> Vector3:
 	return Vector3(x.x, x.y, x.z + lift)
 
 
-# ---------------------------------------------------------------- the sweep table
-## The renderer's table (shaders/geo.gdshaderinc, ref/geo.py's top): G(b, v), the part of a ray's
-## sweep (r) and length (g) over the fillet that the closed forms leave, on SWEEP_NB x SWEEP_NV
-## nodes, both ends included: b by t = sign(s) sqrt(|s|), s = sigma - u0, evenly from b = 0 to
-## b = Rout (fine where the weight is singular, at b = r_min); v = sqrt((u - u_lo) / (1/2 - u_lo))
-## evenly from the fillet's start (or the turning point) to its end. Cumulative Gauss-Legendre,
-## four points (_GAUSS_X) per span; the last row (v = 1) is the whole fillet's. ref/geo.py builds
-## it the same way. {image (RGF), axes: the shader's g_tabx}.
-const SWEEP_NB := int(preload("res://inputs.json").data.sweep_nb)
-const SWEEP_NV := int(preload("res://inputs.json").data.sweep_nv)
-const _GAUSS_X := [-0.8611363115940526, -0.33998104358485626, 0.33998104358485626, 0.8611363115940526]
-const _GAUSS_W := [0.34785484513745385, 0.6521451548625461, 0.6521451548625461, 0.34785484513745385]
+## How far out an invisible wall keeps the player and the toys nearby, m: well past the curved zone,
+## however big it is.
+func wall() -> float:
+	return maxf(40.0, Rout + 20.0)
 
 
-func sweep_table() -> Dictionary:
-	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
-	var t0 := _t_of_b(0.0, u0)
-	var t1 := _t_of_b(Rout, u0)
-	var data := PackedFloat32Array()
-	data.resize(SWEEP_NB * SWEEP_NV * 2)
-	for i in SWEEP_NB:
-		var col := _sweep_rest(_b_of_t(t0 + (t1 - t0) * i / (SWEEP_NB - 1), u0), u0)
-		for j in SWEEP_NV:
-			data[(j * SWEEP_NB + i) * 2] = col[j].x
-			data[(j * SWEEP_NB + i) * 2 + 1] = col[j].y
-	var img := Image.create_from_data(SWEEP_NB, SWEEP_NV, false, Image.FORMAT_RGF, data.to_byte_array())
-	return {"image": img, "axes": Vector4(t0, 1.0 / (t1 - t0), SWEEP_NB, SWEEP_NV)}
-
-
-func _t_of_b(b: float, u0: float) -> float:
-	var s := (b - rho0) / (2.0 * fillet) - u0
-	return signf(s) * sqrt(absf(s))
-
-
-func _b_of_t(t: float, u0: float) -> float:
-	return clampf(rho0 + 2.0 * fillet * (signf(t) * t * t + u0), 0.0, Rout)
-
-
-## The table's column at impact b: G at v = j / (SWEEP_NV - 1), cumulative over the spans.
-func _sweep_rest(b: float, u0: float) -> Array[Vector2]:
-	var col: Array[Vector2] = []
-	col.resize(SWEEP_NV)
-	col[0] = Vector2.ZERO
-	var sig := (b - rho0) / (2.0 * fillet)
-	var ul := maxf(sig, u0)
-	var span := 0.5 - ul
-	var acc := Vector2.ZERO
-	var f0 := _sweep_F(b, ul)
-	var f1 := _sweep_Fu(b, ul, f0)
-	for j in range(1, SWEEP_NV):
-		if span > 1e-12:
-			var va := (j - 1.0) / (SWEEP_NV - 1)
-			var vb := float(j) / (SWEEP_NV - 1)
-			for k in 4:
-				var v: float = 0.5 * (va + vb) + 0.5 * (vb - va) * _GAUSS_X[k]
-				var u := ul + span * v * v
-				var jac := 2.0 * span * v / sqrt(u * (u - sig))
-				acc += 0.5 * (vb - va) * _GAUSS_W[k] * jac * (_sweep_F(b, u) - f0 - f1 * (u - ul))
-		col[j] = acc
-	return col
-
-
-## The fillet's integrands of psi and length without the weight 1 / sqrt(u (u - sigma)), and their
-## derivatives in u (the shader's geo_F, geo_Fu).
-func _sweep_F(b: float, u: float) -> Vector2:
-	var rr := rho0 + 2.0 * fillet * u
-	var c := sqrt(0.5 * fillet) / (sqrt(1.0 - u) * sqrt(rr + b))
-	return Vector2(b / rr, rr) * c
-
-
-func _sweep_Fu(b: float, u: float, f: Vector2) -> Vector2:
-	var rr := rho0 + 2.0 * fillet * u
-	var a := 0.5 / (1.0 - u) - fillet / (rr + b)
-	var k := 2.0 * fillet / rr
-	return f * Vector2(a - k, a + k)
+## Displacement from the segment joining the floor's centre to the throat's.
+## A wall at a fixed distance (wall) from this segment leaves room around both.
+func wall_offset(x: Vector3) -> Vector3:
+	return Vector3(x.x, x.y, x.z - clampf(x.z, minf(0.0, lift), maxf(0.0, lift)))

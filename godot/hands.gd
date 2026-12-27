@@ -275,13 +275,14 @@ func empty() -> void:
 		h.pull = null
 
 
-## The space changed under them (the throat's length, main.set_length): a toy being pulled stays
+## The space changed under them (the throat's shape, main.set_shape): a toy being pulled stays
 ## where it is, its flight worked out in the space before.
 func drop_pulls() -> void:
 	for h in list:
 		h.aimed = null
 		h.locked = false
 		h.pull = null
+		h.ray = []
 
 
 ## Call whenever a pose jumps (placement, snap turn, landing, recentering or a change
@@ -834,7 +835,7 @@ func _solve(p: Pull) -> bool:
 	var m := BallWorld.to_body(res[3], M)
 	if m.length() > 1e-9:
 		m *= chord / m.length()
-	var miss := chord + maxf(-res[4], 0.0)
+	var miss: float = chord + res[4]
 	p.tries += 1
 	if miss < p.miss:
 		p.best = p.U

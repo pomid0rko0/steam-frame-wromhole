@@ -3,13 +3,11 @@ each, with the lines of Turnip's compiler (ir3) in them.
 
 A program is named by its shader, stage and variant. The numbers ir3 gives programs only pair a
 section's lines up and never reach the report: they count everything compiled before."""
-import json
 from pathlib import Path
 import re
 import sys
 
 GODOT = Path(__file__).resolve().parents[1] / 'godot'
-PATHS = json.loads((GODOT / 'tests/floor_paths.json').read_text())
 FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
@@ -99,13 +97,9 @@ def show(name, stats, full):
             print('    ' + re.sub(r' prog \d+/\d+', '', raw))
 
 
-def report(log, path=None, full=False):
-    """path: None for the app's shaders, '' for all the floor's paths, or one of them."""
+def report(log, full=False):
     found = sections(log.replace('MESA: info: ', ''))
-    if path is None:
-        expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
-    else:
-        expected = [path] if path else list(PATHS)
+    expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
     if [name for name in found if not name.endswith('.gd')] != expected:
         raise ValueError(f'expected the shaders {expected}, got {list(found)}')
     for shader, (asked, programs) in found.items():
@@ -121,15 +115,12 @@ def report(log, path=None, full=False):
                 continue
             picks = runs(vertex, fragment)
             for stage, variants in {**fragment, **vertex}.items():
-                if path is None:
-                    name = f'{shader} {STAGES[stage]}' + (f', ubershader {use}' if use else '')
-                    show(name, variants[picks[stage]], full)
-                elif stage == 'FRAG' and not use:
-                    show(PATHS[shader]['label'], variants[picks[stage]], full)
+                name = f'{shader} {STAGES[stage]}' + (f', ubershader {use}' if use else '')
+                show(name, variants[picks[stage]], full)
 
 
 if __name__ == '__main__':
     try:
-        report(Path(sys.argv[1]).read_text(errors='replace'), None if sys.argv[2] == 'app' else sys.argv[3], bool(sys.argv[4]))
+        report(Path(sys.argv[1]).read_text(errors='replace'), bool(sys.argv[2]))
     except ValueError as e:
         sys.exit(f'adreno_stats.py: {e}')

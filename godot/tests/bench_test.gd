@@ -2,12 +2,14 @@ extends SceneTree
 ## The speed check (bench.gd) on the desktop, with short timings: it goes through every place each
 ## way of VARIANTS (the viewer there: standing on the floor, or flying with the head on the axis; the
 ## cube before the eyes drawn in its own; the long throat's ways at its places only), the toys at their
-## start throughout, logs a line per place, and gives back the foveation, the cube, the tail, the
+## start throughout, logs a line per place, and gives back the foveation, the cube, the
 ## toys and where the viewer stood. The menu has its row; the file Bench.ASKED starts it, once. In a small window: nothing here looks at
 ## the picture, and what is timed is the speed check's own flow (a frame costs by its pixels).
 ##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_test.gd
 
 const U := preload("res://tests/util.gd")
+
+const LIFT := 4.6               # m: the throat's height before the check
 
 var main: Main
 var frames := 0
@@ -52,6 +54,7 @@ func _process(_d: float) -> bool:
 		for r in main.menu.rows:
 			has_row = has_row or r.key == "bench"
 		check("the menu has the speed check's row", has_row)
+		main.set_lift(LIFT)
 		main.place(Vector3(9.0, 1.0, 0.0), Vector3(-1.0, 0.2, 0.0))
 		pose_before = main.get_pose()
 		# a ball let go in the throat, as the demo's drop does: the check takes it away while it runs
@@ -83,9 +86,9 @@ func _process(_d: float) -> bool:
 			if not miss <= 1e-3:      # also NaN
 				check("at the place being timed", false, "%s: %.4f m off" % [b._name(place[0]), miss])
 				started = false
-			var cyl: float = place[3] if place.size() > 3 else b.saved_length
-			if not is_equal_approx(2.0 * main.space.Lc, cyl):
-				check("the place's throat", false, "%.2f m, not %.2f" % [2.0 * main.space.Lc, cyl])
+			if not is_equal_approx(2.0 * main.space.Lc, b._length_of(place)) or main.space.lift != b._lift_of(place):
+				check("the place's throat", false, "%.2f m, not %.2f, the centre at %.2f m, not %.2f"
+						% [2.0 * main.space.Lc, b._length_of(place), main.space.lift, b._lift_of(place)])
 				started = false
 			var v := b.variants[b.plan[b.step].y]
 			var count := main.toys.world.balls.size() + main.toys.world.cubes.size()
@@ -100,9 +103,6 @@ func _process(_d: float) -> bool:
 			if b.throat != v.throat or (b.throat and main.renderer.zone_count.y < 1):
 				check("the segment's ball and cube in the throat", false, b.plan[b.step].y)
 				started = false
-			if main.renderer.tail_shown != v.tail or main.renderer.tail_strips != v.strips:
-				check("the segment's tail and its strips", false, b.plan[b.step].y)
-				started = false
 			if b.hand_balls != v.hands:
 				check("the segment's hands' balls", false, b.plan[b.step].y)
 				started = false
@@ -112,8 +112,8 @@ func _process(_d: float) -> bool:
 			if main.toys.world.balls.size() != main.toys.BALLS_A.size() + 1 or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
 				check("the toys at their start, without the throw and the drop", false, main.toys.world.balls.size())
 				started = false
-			if main.foveation.level != v.foveation or main.foveation.enabled != (v.foveation > 0):
-				check("the segment's foveation", false, "%d %s" % [main.foveation.level, main.foveation.enabled])
+			if main.foveation.level != v.foveation:
+				check("the segment's foveation", false, main.foveation.level)
 				started = false
 		if not b.running:
 			check("finished", true, "%d frames" % frames)
@@ -130,15 +130,14 @@ func _process(_d: float) -> bool:
 					and p[2][2].is_equal_approx(pose_before[2][2]), "l %.3f" % p[0])
 			check("no cube before the eyes after it, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 			check("no bodies in the throat after it", not b.throat and not b.throat_fixed)
-			check("the throat's length back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH), "%.2f m" % (2.0 * main.space.Lc))
-			check("the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
-			check("the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
+			check("the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT,
+					main.throat_text())
+			check("the foveation back (off)", main.foveation.level == 0)
 			var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
 			check("the full world back as it was", toys_after == toys_before and main.renderer.bodies.size() == toys_before.size(),
 					"%d of %d" % [toys_after.size(), toys_before.size()])
-			check("the menu shows the foveation's result and the tail's", main.menu.bench_text.contains("фовеация")
-					and main.menu.bench_text.contains("хвост") and main.menu.bench_text.contains("при сильнейшей фовеации")
-					and main.menu.bench_text.contains("без полосок") and main.menu.bench_text.contains("мячи рук")
+			check("the menu shows the foveation's result and the bodies'", main.menu.bench_text.contains("фовеация")
+					and main.menu.bench_text.contains("с телами в горле") and main.menu.bench_text.contains("мячи рук")
 					and main.menu.bench_text.contains("силовые линии") and main.menu.bench_text.contains("всё сразу"), main.menu.bench_text)
 			U.finish(self)
 			return true
