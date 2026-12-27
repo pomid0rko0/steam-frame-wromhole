@@ -259,7 +259,14 @@ class Unworn extends RefCounted:
 
 func _control() -> void:
 	controlling = true
-	var server: Server = main.get_children().filter(func(n: Node) -> bool: return n is Server)[0]
+	var servers := main.get_children().filter(func(n: Node) -> bool: return n is Server)
+	if servers.is_empty():
+		# The game's port is one per machine. The test's other run (SHARES) has it.
+		servers = [Server.new(main, "test", 0)]
+		main.add_child(servers[0])
+	var server: Server = servers[0]
+	for i in 3:
+		await process_frame     # to have drawn a frame of its own
 	var client := Client.new(self)
 	await client.open(server.server.get_local_port())
 	var reply: Dictionary = await client.call_tool("take_control")
