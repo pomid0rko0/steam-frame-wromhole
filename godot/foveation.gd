@@ -21,6 +21,8 @@ const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
 const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
+# within the last: after each of the bodies' passes but the last
+const TS_ZONE := ["foveation zone tiles", "foveation zone probe", "foveation zone along"]
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
 const ZONE_AXES := Renderer.BODY_SLOTS * (2 * 16 + 4)  # ZoneTiles' bytes before its dispatch
@@ -468,8 +470,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_tiles"), 0)
 		_rd.compute_list_dispatch(cl, ceili(ceili(_n.x / 8.0) * ceili(_n.y / 8.0) / 64.0), 1, views)
 		_rd.compute_list_end()
+		_rd.capture_timestamp(TS_ZONE[0])
 		_dispatch("zone_probe", _zone_tiles, ZONE_AXES + 32)
+		_rd.capture_timestamp(TS_ZONE[1])
 		_dispatch("zone_bodies_along", _zone_tiles, ZONE_AXES)
+		_rd.capture_timestamp(TS_ZONE[2])
 		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 16)
 	_rd.capture_timestamp(TS_END)
 

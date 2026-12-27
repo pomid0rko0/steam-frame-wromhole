@@ -27,7 +27,8 @@ extends RefCounted
 ## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
 ## "af": step, timed (0 during warm-up), refreshes to next prediction (0 unknown), viewport
 ## GPU ms, the zone's bodies' ms, the remaining 3D pass ms, then the simulation, draw and query
-## IDs and the floor's ms. Missing GPU timestamps have -1.
+## IDs, the floor's ms and the ms of each of the bodies' passes (Foveation.TS_ZONE: the tiles, their first
+## rays, the tiles along the cylinder, the rest). Missing GPU timestamps have -1.
 
 const YAW := [0, 45, 60, 68, 72, 76, 78, 80, 84, 86, 88, 90, 92, 96, 102, 108, 116, 135, 180]
 const POLAR := [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 15.0, 20.0, 30.0, 60.0, 90.0, 150.0, 175.0, 180.0]
@@ -364,8 +365,9 @@ func advance(b: Bench, delta: float) -> bool:
 
 static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool) -> void:
 	var ok := s.rd >= 0
-	print("af %d %d %d %.3f %.3f %.3f sim=%d draw=%d rd=%d floor=%.3f" % [angle, int(timed), s.span, s.gpu_ms if ok else -1.0,
-			s.parts[3] if ok else -1.0, s.parts[5] if ok else -1.0, s.sim, s.draw, s.rd, s.parts[2] if ok else -1.0])
+	print("af %d %d %d %.3f %.3f %.3f sim=%d draw=%d rd=%d floor=%.3f bodies=%s" % [angle, int(timed), s.span, s.gpu_ms if ok else -1.0,
+			s.parts[3] if ok else -1.0, s.parts[5] if ok else -1.0, s.sim, s.draw, s.rd, s.parts[2] if ok else -1.0,
+			",".join(Array(s.bodies).map(func(ms: float) -> String: return "%.3f" % ms))])
 
 
 func _error(main: Main, p: Dictionary) -> float:

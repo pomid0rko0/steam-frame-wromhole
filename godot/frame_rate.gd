@@ -435,7 +435,13 @@ func _read_parts() -> FrameTrace.Sample:
 		parts[4] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
 	var gpu: float = (at[ve] - at[vb]) / 1e6
 	parts[5] = gpu - parts[0] - parts[1] - parts[2] - parts[3] - parts[4]
-	return trace.attach(id, begin_us, end_us, gpu, parts)
+	var sample := trace.attach(id, begin_us, end_us, gpu, parts)
+	if sample and at.has_all(Foveation.TS_ZONE):
+		var last: int = at[Foveation.TS_FLOOR]
+		for mark: String in Foveation.TS_ZONE + [Foveation.TS_END]:
+			sample.bodies.append((at[mark] - last) / 1e6)
+			last = at[mark]
+	return sample
 
 
 func _parts_text(p: PackedFloat32Array) -> String:

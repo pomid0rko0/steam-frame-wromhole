@@ -30,6 +30,7 @@ class Sample:
 	var render_ms: float
 	var gpu_ms: float
 	var parts: PackedFloat32Array
+	var bodies: PackedFloat32Array   # the passes the part of the bodies in the zone is made of, ms
 	var show := false
 	var report: Callable    # optional benchmark output once per measured draw
 
