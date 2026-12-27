@@ -268,6 +268,16 @@ func _add_controllers() -> void:
 	origin.add_child(gaze_dot)
 
 
+## The app exits, the last frame is drawn and everything below has let go. Godot 4.7.2 never ends its
+## process if a low-priority task still waits its turn then, such as a pipeline to compile after a
+## new view: its worker threads fall asleep beside the queue and nothing wakes them once it is empty
+## (WorkerThreadPool::exit_languages_threads, github.com/godotengine/godot/issues/126038). They are
+## taken in turn, so once this one is done none waits.
+func _exit_tree() -> void:
+	RenderingServer.force_sync()
+	WorkerThreadPool.wait_for_task_completion(WorkerThreadPool.add_task(func() -> void: pass, false, "exit"))
+
+
 func _process(delta: float) -> void:
 	started_us = Time.get_ticks_usec()
 	parts_ms.fill(0.0)
