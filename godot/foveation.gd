@@ -234,6 +234,7 @@ func _make(n: Vector2i) -> void:
 ## The compute pipelines: the eyes, the way out's rows, then the floor, plain or coloured by gravity,
 ## everywhere and then in the tiles where it may be met in the curved zone, and the bodies there.
 func _build() -> void:
+	assert(Renderer.BODY_SLOTS <= 16)   # 16 bits a piece of the way in a tile (foveation.gdshaderinc, ZoneTiles)
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
 	var look: String = (load("res://shaders/look.gdshaderinc") as ShaderInclude).code
 	var lens: String = (load("res://shaders/lens.gdshaderinc") as ShaderInclude).code

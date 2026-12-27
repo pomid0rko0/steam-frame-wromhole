@@ -91,10 +91,10 @@ def runs(vertex, fragment):
     return {'VERT': pick['VERT'], 'BVERT': pick['VERT'], 'FRAG': pick['FRAG']}
 
 
-# Which programs may keep some registers in memory, and how many loads and stores: the search for a body by steps runs
-# only in the tiles with one as wide as the throat's bends (foveation.gdshaderinc, ZoneTiles' last list), and takes
-# all the registers there are.
-IN_MEMORY = {'foveation.gd zone_bodies': 100}
+# Which programs may keep some registers in memory, and how many loads and stores. Both take all the registers there
+# are and run in few tiles (foveation.gdshaderinc, ZoneTiles' lists): the search for a body by steps where one is as
+# wide as the throat's bends, and the one along the rays that wind round the throat for ever.
+IN_MEMORY = {'foveation.gd zone_bodies': 100, 'foveation.gd zone_bodies_limit': 20}
 
 
 def show(name, stats, full):
