@@ -36,7 +36,8 @@ Checks per eye:
     the picture is spoiled each way a wrong eye may look, and each must fail that very check, or the eye
     does. The background (spoiled): black, the other eye's, moved by a pixel, whole or a view of it. The
     bodies (Bodies.spoiled): each gone, each of its images gone, each moved by a pixel each way, a pixel
-    larger and smaller, each drawn over one of the other kind that hides it, all of the texture's gone.
+    larger and smaller, each drawn over one of the other kind that hides it; all of the texture's gone, and
+    moved by a pixel.
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
                                                           an eye named: that eye alone)
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
@@ -63,7 +64,7 @@ MIN_THERE = 0.6         # of an image's pixels that must show its kind within RE
 MAX_OFFSET = 0.5        # px between the centres of a patch of one kind, as it must be and as it shows,
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
 MIN_TINT = 10           # of 255: where foveation's texture has a body in a pixel's colour by as much,
-MAX_TINTED = 0.15       # that many of them may be of another colour: right ones up to 0.06
+MAX_TINTED = 0.08       # that many of them may be of another colour: right ones up to 0.06
 MAX_LOOSE = 0.25        # and as much of it at most by texels the eye's last digits decide
 MIN_CHANGED = 100       # px: a body moved or of another size is tried where that changes as many, and
 MIN_ROUND = 0.6         # as much of its outline
@@ -886,9 +887,11 @@ def check_bodies(of, bodies, img, show, fine):
         return False
     if len(bodies.names) == 1:
         return True
-    tried = [(name, bodies.wrong(bad, fine & (bad == show))[0]) for name, bad in bodies.spoiled(show)]
+    tried = [(name, bodies.wrong(bad, fine & (bad == show), any=True)[0]) for name, bad in bodies.spoiled(show)]
     if tinted >= MIN_CHANGED:
-        tried.append(("all the texture's gone", off(np.where(bodies.tint[..., None], bodies.back.seen, img))))
+        way = bodies.tint[..., None]
+        tried.append(("all the texture's gone", off(np.where(way, bodies.back.seen, img))))
+        tried += [(f"all the texture's {name}", off(np.where(way, np.roll(img, by, axis), img))) for name, by, axis in MOVES]
     blind = [name for name, found in tried if not found]
     print(f'{of}, the bodies spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed'))
     return bool(tried) and not blind
@@ -1059,15 +1062,17 @@ class Bodies:
         grown = np.bincount(self.whose, (show[self.near] == kind).astype(int) - (want == kind), minlength=n)
         return off[len(off) // 2] - off.min(0), grown @ self.of_body
 
-    def wrong(self, show, fine=None):
+    def wrong(self, show, fine=None, any=False):
         """What is wrong with the kinds a picture shows, a line a fault, and how near it is to one (the
         pixels astray and lacking, the least share of an image there is, how much of what they may the
         worst outline fits better moved, the worst body is larger or smaller, how far aside the worst
-        patch's centre is). fine: pixels astray that are right."""
+        patch's centre is). fine: pixels astray that are right; any: one fault is enough."""
         astray, lacking = self.far(show)
         if fine is not None:
             astray &= ~fine
         astray, lacking = int(astray.sum()), int(lacking.sum())
+        if any and max(astray, lacking) > MAX_FAR:
+            return ['far'], None
         there = np.zeros((H, W), bool)
         for k in (1, 2):
             there |= (self.want == k) & ndimage.binary_dilation(show == k, np.ones((2 * REACH + 1, 2 * REACH + 1)))

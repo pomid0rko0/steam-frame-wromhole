@@ -79,7 +79,7 @@ sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd
 OUT=$copy/pictures UNITS="desktop check0" tools/test_stereo.sh --lavapipe > out 2>&1
 code=$?
 check "stereo renders without a verdict fail the suite, although every picture is right" \
-	'[ $code = 1 ] && [ "$(grep -c "without a verdict" out)" = 3 ] && [ "$(grep -c "^    PASS$" out)" = 7 ]'
+	'[ $code = 1 ] && [ "$(grep -c "without a verdict" out)" = 3 ] && [ "$(grep -c "^    PASS$" out)" = 8 ]'
 cp "$ROOT/$tests/util.gd" $tests/
 clean "a failed stereo run"
 python3 tools/compare/test_comparisons.py pictures > out 2>&1

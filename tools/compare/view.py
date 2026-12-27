@@ -57,10 +57,12 @@ HIDDEN = 0.2            # of the pixels where something hides a line or the beam
 MIN_HIDDEN = 40         # px: fewer say nothing
 STRAY = 3               # px off the beam's place and more: another beam
 MAX_STRAY = 10          # px
-MIN_PIECE = 30          # px: of a line in a square, of the arrows, of an object, as many must be there:
-MIN_THERE = 0.5         # that much of them. Right ones have 0.59 and more, a missing one up to 0.01
+MIN_PIECE = 30          # px: of a line in a square, of the arrows, as many must be there:
+MIN_THERE = 0.35        # that much of them. Right ones have 0.5 and more, a missing one up to 0.01
+MIN_INNER = 12          # px: and of an object as many, clear of its edges
 MIN_LINE = 120          # px: and of a whole line of as many
-MIN_IN_PLACE = 0.3      # that much on the very pixel: right ones have 0.51 and more, a missing one none
+MIN_IN_PLACE = 0.3      # that much on the very pixel: right ones have 0.5 and more, a missing one none
+MAX_SHADE = 60          # of 255: a line's pixel may be as far off its colour there: it changes along it
 MIN_FIT = 150           # px: one of as many must fit best where it is, or be no more than
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
@@ -411,22 +413,35 @@ class Expected:
         self.head = arrow & ~strip
         self.pieces, self.whole = (pieces, names), (whole, [f'field line {q}' for q in range(whole.max() + 1)])
         self.straight_object, solids = thing, [f'object {q}' for q in range(len(scenery()[0]))]
-        self.objects = self.in_texture(thing, solids)
+        self.objects = self.seen_whole(thing), solids
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
 
 
-    def in_texture(self, thing, names):
-        """The objects by the pixel, those of foveation's texture by the texel that gives a pixel most of
-        its colour, if that is a quarter and more."""
+    def seen_whole(self, thing):
+        """The objects by the pixel, those of foveation's texture by the texel that gives a pixel most of its
+        colour, if that is a quarter and more; of what is seen through the zone only what has the same
+        object on every side of it: a thinner image comes and goes with the last digits of the ray."""
         b = self.back
+        through = np.where(self.straight, -1, thing)
         if rays.FOVEA:
             at, w = (np.stack([q[i] for q in b.four]) for i in (0, 1))
-            w = w * (b.thing[at] >= 0)
-            top = np.argmax(w, 0)[None]
-            of, share = np.take_along_axis(b.thing[at], top, 0)[0], np.take_along_axis(w, top, 0)[0]
-            thing = np.where(self.straight, thing, np.where(share >= 0.25, of, -1))
-        return thing, names
+            texel = inner(b.thing.reshape(b.shape)).ravel()[at]
+            top = np.argmax(np.where(texel >= 0, w, 0.0), 0)[None]
+            of, share = (np.take_along_axis(q, top, 0)[0] for q in (texel, w))
+            through = np.where(share >= 0.25, of, -1)
+        else:
+            through = inner(through)
+        return np.where(self.straight, thing, through)
+
+
+def inner(which):
+    """A map of which thing is where, but for the places next to another or none."""
+    same = np.ones(which.shape, bool)
+    for axis in (0, 1):
+        for by in (1, -1):
+            same &= np.roll(which, by, axis) == which
+    return np.where(same, which, -1)
 
 
 def grown(a, by=1):
@@ -497,7 +512,7 @@ class Judge:
         self.sought = {'piece of a line': (np.where(lone, piece, -1), pieces, SHIFT, MIN_PIECE, MIN_THERE),
                        'line': (np.where(visible, line, -1), lines, 0, MIN_LINE, MIN_IN_PLACE),
                        'arrows': (np.where(visible & e.head, 0, -1), ['the arrows'], 0, MIN_PIECE, MIN_THERE),
-                       'object': (np.where(solid, thing, -1), objects, 0, MIN_PIECE, MIN_THERE)}
+                       'object': (np.where(solid, thing, -1), objects, 0, MIN_INNER, MIN_THERE)}
         # and what must fit best where it is
         self.placed = {'line': (np.where(shown & e.any_line, line, -1), lines, e.line),
                        'object': (np.where(self.plain & e.object, e.straight_object, -1), objects, e.seen)}
@@ -578,14 +593,14 @@ class Judge:
         return faults, f'no {kind} better by over {worst} px moved'
 
     def drawn(self, img, where, reach):
-        """At which of the pixels where a line must be a picture has it, up to reach px off: a pixel nearer
-        the line's colour there than its own without one."""
+        """At which of the pixels where a line must be a picture has it, up to reach px off: a pixel of about
+        the line's colour there, and nearer that than its own without one."""
         y, x = np.nonzero(where)
         got = np.zeros(len(y), bool)
         for dy in range(-reach, reach + 1):
             for dx in range(-reach, reach + 1):
                 at = np.clip(y + dy, 0, rays.H - 1), np.clip(x + dx, 0, rays.W - 1)
-                got |= np.abs(img[at] - self.e.line[y, x]).max(-1) < np.abs(img[at] - self.bare[at]).max(-1)
+                got |= np.abs(img[at] - self.e.line[y, x]).max(-1) < np.minimum(np.abs(img[at] - self.bare[at]).max(-1), MAX_SHADE)
         out = np.zeros_like(where)
         out[y, x] = got
         return out
