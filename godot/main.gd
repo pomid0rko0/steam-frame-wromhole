@@ -4,6 +4,7 @@ extends Node3D
 
 signal submitted                # the frame is with the runtime, the scene still as it was drawn
 
+const Wear := preload("res://scene/wear.gd")
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
 # Resetting the menu row restores the cylinder length LENGTH.
 const INPUTS := preload("res://inputs.json")
@@ -59,6 +60,7 @@ var controls := Controls.new()
 var controls_from: Callable = Controls.devices   # or the scripted play of the speed check (BenchPlay)
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
+var wear: Wear                  # whether someone uses the headset (OpenXR only)
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
 var gaze_dot: MeshInstance3D    # drawn where they look, if the menu says so
 var vis_mask: VisualInstance3D  # the runtime's hidden area of each eye (OpenXR only)
@@ -136,6 +138,7 @@ func _ready() -> void:
 		if oxr:
 			# methods, not lambdas: a lambda left connected to the interface corrupts memory at exit (Monado)
 			oxr.pose_recentered.connect(_on_recentered)
+			wear = Wear.new(oxr)
 			# for godot.log: input reaches the app only while the session is focused (an open
 			# SteamVR dashboard takes the focus away)
 			oxr.session_visible.connect(_on_session_visible)
@@ -277,6 +280,8 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if wear:
+		wear.poll()
 	started_us = Time.get_ticks_usec()
 	parts_ms.fill(0.0)
 	drive.call(delta)
@@ -589,10 +594,7 @@ func set_length(cylinder: float) -> void:
 	if space.Lc == Lc0:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
-	for b in toys.world.balls:
-		b.l = space.carried_l(b.l, Lc0)
-	for c in toys.world.cubes:
-		c.l = space.carried_l(c.l, Lc0)
+	toys.world.carry(Lc0)
 	hands.drop_pulls()
 	hands.forget_motion()
 	renderer.set_length()

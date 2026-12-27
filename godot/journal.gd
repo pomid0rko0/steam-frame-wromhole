@@ -87,6 +87,16 @@ static func remove_logger(logger: Logger) -> void:
 	_printing.unlock()
 
 
+## Between hush(true) and hush(false) Godot drops whatever is printed on any thread. Our lines
+## wait for the end of it. Call both on the same thread, and never twice in a row.
+static func hush(on: bool) -> void:
+	if on:
+		_printing.lock()
+	Engine.print_to_stdout = not on
+	if not on:
+		_printing.unlock()
+
+
 static func _add(entry: Array) -> void:
 	_mutex.lock()
 	_lines.append(entry)

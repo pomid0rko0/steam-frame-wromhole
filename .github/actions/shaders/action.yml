@@ -15,8 +15,9 @@ runs:
     - id: key
       shell: bash
       run: |
-        grep -m1 '^model name' /proc/cpuinfo
-        cpu=$(sed '/^$/q' /proc/cpuinfo | grep -E '^(vendor_id|cpu family|model|model name|stepping|flags)\s' | sha1sum | cut -c1-8)
+        grep -m1 -E '^(model name|CPU part)' /proc/cpuinfo   # x86, arm64
+        cpu=$(sed '/^$/q' /proc/cpuinfo \
+          | grep -E '^(vendor_id|cpu family|model|model name|stepping|flags|CPU [a-z]+|Features)\s*:' | sha1sum | cut -c1-8)
         image=$(cat tools/Containerfile tools/setup.sh | sha1sum | cut -c1-8)
         # Mesa's part is machine code, compiled for the very model of processor, but its hash tells
         # models apart only by family and some of their instructions: an Emerald Rapids' programs
