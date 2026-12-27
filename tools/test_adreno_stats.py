@@ -3,7 +3,9 @@ if a log that doesn't hold every program is refused."""
 from contextlib import redirect_stdout
 from io import StringIO
 import unittest
+from unittest import mock
 
+import adreno_stats
 from adreno_stats import GODOT, report
 
 SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
@@ -96,6 +98,10 @@ class CompilerTests(unittest.TestCase):
     def test_registers_kept_in_memory_are_an_error(self):
         body = variant('CL', '7/1', 405) + variant('CL', '8/1', 1672).replace(f'{1672:040x}:\n', f'{1672:040x}:\n(sy)(ss)ldp.f32 r5.x, p[r0.w+8], 1\nstp.u32 p[r0.w], r1.x, 1\n', 1)
         with self.assertRaisesRegex(ValueError, '^foveation.gd floor: 2 loads'):
+            run(app() + COMPUTE.format(body))
+        with mock.patch.dict(adreno_stats.IN_MEMORY, {'foveation.gd floor': 2}):
+            run(app() + COMPUTE.format(body))
+        with mock.patch.dict(adreno_stats.IN_MEMORY, {'foveation.gd floor': 1}), self.assertRaisesRegex(ValueError, ': 2 loads'):
             run(app() + COMPUTE.format(body))
 
     def test_a_program_missing_is_an_error(self):

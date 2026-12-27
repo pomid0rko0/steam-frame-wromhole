@@ -243,7 +243,7 @@ func _build() -> void:
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
-			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n#define ZONE_FAST\n", "zone_fill": "#define ZONE_FILL\n#define ZONE_FAST\n", "zone_bodies": "#define ZONE_BODIES\n",
+			"zone_tiles": "#define ZONE_TILES\n", "zone_probe": "#define ZONE_PROBE\n#define ZONE_FAST\n", "zone_fill": "#define ZONE_FILL\n#define ZONE_FAST\n", "zone_bodies": "#define ZONE_BODIES\n#define ZONE_STEPPED\n",
 			"zone_bodies_small": "#define ZONE_BODIES\n#define ZONE_FAST\n",
 			"zone_bodies_limit": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_LIMIT\n",
 			"zone_bodies_along": "#define ZONE_BODIES\n#define ZONE_FAST\n#define ZONE_CYLINDER\n"}

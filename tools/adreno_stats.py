@@ -91,11 +91,17 @@ def runs(vertex, fragment):
     return {'VERT': pick['VERT'], 'BVERT': pick['VERT'], 'FRAG': pick['FRAG']}
 
 
+# Which programs may keep some registers in memory, and how many loads and stores: the search for a body by steps runs
+# only in the tiles with one as wide as the throat's bends (foveation.gdshaderinc, ZoneTiles' last list), and takes
+# all the registers there are.
+IN_MEMORY = {'foveation.gd zone_bodies': 100}
+
+
 def show(name, stats, full):
     waves = 128 if stats['double_threadsize'] else 64
     print(f'{name}: ' + ('{instr} instr ({nops} nops), {full} full regs, {max_waves} waves of ' + str(waves)
           + ', {cat4} cat4, {cat5} cat5, {loops} loops, {constlen} constants, code {code:.8}').format_map(stats))
-    if stats['memory']:
+    if stats['memory'] > IN_MEMORY.get(name, 0):
         raise ValueError(f'{name}: {stats["memory"]} loads and stores of registers kept in memory')
     if full:
         for raw in stats['lines']:

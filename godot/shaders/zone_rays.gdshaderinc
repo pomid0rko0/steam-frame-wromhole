@@ -654,7 +654,13 @@ bool zone_wide(ZonePath z, ZoneBody q, float A, float q2, float psi_c, float dma
 }
 
 bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float psi_c, float dmax, bool eye, inout ZoneHit h) {
-	if (dmax > ZONE_WIDE) return zone_wide(z, q, A, q2, psi_c, dmax, eye, h);
+	ZoneHit g = h;
+	bool wide = dmax > ZONE_SMALL;       // its edges tell shares, not whether a ray meets it
+	bool middle = wide && zone_wide(z, q, A, q2, psi_c, dmax, eye, g);
+	if (dmax > ZONE_WIDE) {
+		if (middle) h = g;
+		return middle;
+	}
 	float rho = g_prof.x;
 	float n0 = ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
 	if (n0 > n1) return false;
@@ -664,14 +670,11 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float 
 	r.eye = eye;
 	// none behind where the ray starts there
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
-	ZoneHit g = h;
 	vec2 band = zone_edges(r, q);
-	bool wide = dmax > ZONE_SMALL;       // its edges tell shares, not whether a ray meets it
 	if (band.x >= band.y && !wide) return false;
 	// the middle ray, else another of the texel's
 	vec2 near = zone_near(r, band, r.half_, n0, n1);
-	bool middle = wide ? zone_wide(z, q, A, q2, psi_c, dmax, eye, g)
-			: zone_first(z, q, r, band, zone_near(r, band, vec2(0.1 * q.size * dmax * dmax, 0.0), n0, n1), false, g);
+	if (!wide) middle = zone_first(z, q, r, band, zone_near(r, band, vec2(0.1 * q.size * dmax * dmax, 0.0), n0, n1), false, g);
 	if (!middle && (f.a == 0.0 || !zone_first(z, q, r, band, near, true, g))) return false;
 	if (wide) g.rays = 0u;
 	if (g.len >= h.len) return false;
@@ -1075,8 +1078,11 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, uint may, inout ZoneHit h) {
 	float R = g_prof.y;
 	// past the throat they part by its turns too, up to a whole one
 	float winds = min(f.past, GEO_PI);
-#ifdef ZONE_FAST
+#if defined(ZONE_FAST)
 	const bool small = true;
+#elif defined(ZONE_STEPPED)
+	// (a tile with one such takes the small ones by steps too: with both searches the program has no registers left)
+	const bool small = false;
 #else
 	bool small = zone_small(reach, dmax);
 #endif
