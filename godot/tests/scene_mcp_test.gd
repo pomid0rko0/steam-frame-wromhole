@@ -585,6 +585,104 @@ func _lifetimes() -> void:
 	await _reject("save_episode", {"first": start.frame, "last": branch.frame}, "branch")
 
 
+class Drawn extends CompositorEffect:
+	var n := 0
+
+	func _init() -> void:
+		effect_callback_type = CompositorEffect.EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
+
+	func _render_callback(_type: int, _data: RenderData) -> void:
+		n += 1
+
+
+## While the picture stands still the kernel lowers the GPU's clock. The headset must not get its
+## frames before the clock is back, and the GPU gets work meanwhile, or the clock would stay (#195).
+func _clock() -> void:
+	if client.socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		await client.open(server.server.get_local_port())
+	var dir := "user://gpu"
+	DirAccess.make_dir_recursive_absolute(dir)
+	var run_at := func(mhz: int) -> void:
+		var f := FileAccess.open(dir + "/cur_freq", FileAccess.WRITE)
+		f.store_line(str(mhz * 1_000_000))
+	main.rate.gpu_clock = dir
+	var effect := Drawn.new()
+	var compositor := main.camera.compositor
+	compositor.compositor_effects = compositor.compositor_effects + [effect]
+	for fall in [422, 834]:
+		run_at.call(834)
+		await _take()
+		var original := server.control.original
+		run_at.call(fall)
+		var reply := []
+		(func() -> void: reply.append(await _state("release"))).call()
+		while server.controller:
+			await process_frame
+		if fall == 834:
+			U.check("a clock that never fell delays nothing", server.control == null and XRServer.primary_interface == hmd)
+		else:
+			if server.control:
+				server.control.ended += 60_000    # not the time limit
+			var before := effect.n
+			for i in 8:
+				await process_frame
+			U.check("a lowered GPU clock: the headset waits, so does the answer", server.control != null
+					and XRServer.primary_interface == server.views and not main.rate.is_processing() and reply.is_empty())
+			U.check("... and every frame is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
+			run_at.call(903)
+			for i in 3:
+				await process_frame
+			U.check("the clock is back: so is the picture", server.control == null and XRServer.primary_interface == hmd
+					and main.rate.is_processing())
+		while reply.is_empty():
+			await process_frame
+		U.check("the answer names the saved frame", reply[0].released and reply[0].restored == original.number)
+	# The clock never comes back. README.md promises the picture after 0.2 s all the same. Set the
+	# time of release instead of measuring the wait: a loaded machine draws slowly.
+	for late in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		var reply := []
+		(func() -> void: reply.append(await _state("release"))).call()
+		while server.controller:
+			await process_frame
+		if server.control:
+			server.control.ended = Time.get_ticks_msec() + (-200 if late else 60_000)
+		for i in 3:
+			await process_frame
+		U.check("0.2 s are over: the picture is back at any clock" if late else "a clock that stays low: the headset still waits",
+				(server.control == null) == late)
+		if server.control:
+			server.control.ended = 1
+		while reply.is_empty():
+			await process_frame
+	# wear.gd promises a wearer the picture within one listening frame. No waiting for the clock then.
+	for waiting in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		if waiting:
+			client.begin("tools/call", {"name": "release", "arguments": {}})
+			while server.controller:
+				await process_frame
+			server.control.ended += 60_000
+			for i in 3:
+				await process_frame
+		var held := server.control != null
+		hmd.sensor = true
+		while main.wear.busy == "":
+			await process_frame
+		U.check("%s, the GPU still slow, the headset is put on: its picture is back in the same frame"
+				% ("control is ending" if waiting else "under control"), held and server.control == null
+				and XRServer.primary_interface == hmd)
+		if waiting:
+			await client.reply("tools/call")
+		hmd.sensor = false
+	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
+	main.rate.gpu_clock = ""
+
+
 func _run() -> void:
 	await main.ready
 	main.wear = Main.Wear.new(hmd)
@@ -686,4 +784,5 @@ func _run() -> void:
 	await _open_menu()
 	await _pull_episode()
 	await _support_episode()
+	await _clock()
 	_finish()

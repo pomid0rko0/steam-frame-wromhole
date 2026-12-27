@@ -287,6 +287,12 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+		if kind.trim_suffix("_clear").trim_suffix("_in_zone") in ["floor", "gravity"]:
+			# with show and probe (the shader's MARKS): made now, or turning them on would stop a frame
+			var on := RDPipelineSpecializationConstant.new()
+			on.constant_id = 0
+			on.value = true
+			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on])
 	var s := RDSamplerState.new()
 	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -458,21 +464,25 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# leaves no tile to the passes after it
 	var clear := floor_.x >= _space[4]
 	var first := kind + "_clear" if clear else kind
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first])
+	var marks := "_marks" if show or probe else ""
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first + marks])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(first), 0)
-	_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), views)
+	for v in views:
+		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
+		_rd.compute_list_set_push_constant(cl, eye, eye.size())
+		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
 	if not clear:
 		_dispatch(kind + "_probe", 0)
-		_dispatch(kind + "_in_zone", 16)
+		_dispatch(kind + "_in_zone", 16, marks)
 		_dispatch(kind + "_fill", 32)
 	_rd.capture_timestamp(TS_END)
 
 
 ## A pass over the tiles another listed (foveation.gdshaderinc's CutTiles).
-func _dispatch(kind: String, offset: int) -> void:
+func _dispatch(kind: String, offset: int, marks := "") -> void:
 	var cl := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + marks])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
 	_rd.compute_list_end()
