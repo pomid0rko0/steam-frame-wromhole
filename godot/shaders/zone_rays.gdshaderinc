@@ -931,8 +931,9 @@ bool zone_along(ZonePath z, inout ZoneBody q, ZoneFoot f, float A, float over, f
 		vec2 b = band + a;
 		side = b.x < 0.0 && b.y > 0.0 ? 0.0 : zone_beside(b);
 		vec2 at = zone_in(q, p, dp, e, side - a) * r.along + (side - a) * r.across;
-		// (looked at again where the last look moved it far)
-		float to = 1.0;
+		// (looked at again where the last look moved it far, and not at all where the straight edges are off by less
+		// than a tenth of a texel)
+		float to = half_ > 10.0 * loose + 0.004 ? 0.0 : 1.0;
 		for (int i = 0; i < 4 && abs(to) > 0.01; i++) {
 			vec3 p1, dp1, e1;
 			zone_unrolled(r, q.c.z, at, p1, dp1, e1);
@@ -1169,7 +1170,10 @@ vec3 zone_leg_window(ZonePath z, float th, float half_, float reach) {
 // (c = |C_xyz|, w) stands at a turn between psi.x and psi.y, may meet a body within reach of it: how far a ray has
 // turned where it passes the body's place along the throat only grows with its impact, or only falls. The straight
 // approach is left to the caller.
-uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi) {
+bool zone_covers;                  // and if they pass no further apart there than inner: it may be all there is to see
+bool zone_fits(vec2 m, vec2 psi, float in_) { return abs(m.x - m.y) + psi.y - psi.x < in_; }
+uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, float inner, vec2 psi) {
+	zone_covers = false;
 	if (z0.first != z1.first || z0.passes != z1.passes) return ZONE_ANY;
 	uint may = 0u;
 	// (none before the eye itself)
@@ -1193,7 +1197,11 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 		if (!near) continue;
 		if (j == 0) {
 			if (ZONE_COPY(min(z0.at2.x - a.x - a.y, z1.at2.x - b.x - b.y), max(z0.at2.x - a.x + a.z, z1.at2.x - b.x + b.z))) may |= 2u;
-		} else if (ZONE_COPY(min(z0.at3.x + a.x - a.z, z1.at3.x + b.x - b.z), max(z0.at3.x + a.x + a.y, z1.at3.x + b.x + b.y))) may |= 8u;
+			zone_covers = zone_covers || zone_fits(vec2(z0.at2.x - a.x, z1.at2.x - b.x), psi, inner / c);
+		} else {
+			if (ZONE_COPY(min(z0.at3.x + a.x - a.z, z1.at3.x + b.x - b.z), max(z0.at3.x + a.x + a.y, z1.at3.x + b.x + b.y))) may |= 8u;
+			zone_covers = zone_covers || zone_fits(vec2(z0.at3.x + a.x, z1.at3.x + b.x), psi, inner / c);
+		}
 	}
 	// the cylinder: straight lines past copies that stand evenly
 	float h2 = reach * reach - (g_prof.x - c) * (g_prof.x - c), y = (w - z0.l2) * z0.dl2;
@@ -1201,6 +1209,7 @@ uint zone_may(ZonePath z0, ZonePath z1, float c, float w, float reach, vec2 psi)
 		vec2 at = vec2(z0.at2.x + y * z0.cyl.x, z1.at2.x + y * z1.cyl.x);
 		float wide = 1.02 * reach * max(z0.cyl.y, z1.cyl.y) / g_prof.x + 1e-3;
 		if (ZONE_COPY(min(at.x, at.y) - wide, max(at.x, at.y) + wide)) may |= 4u;
+		zone_covers = zone_covers || zone_fits(at, psi, inner * min(z0.cyl.y, z1.cyl.y) / g_prof.x);
 	}
 	// out in the flat world: from where they come nearest to the zone's edge on
 	h2 = reach * reach - (z0.away * zone_h() - w) * (z0.away * zone_h() - w);

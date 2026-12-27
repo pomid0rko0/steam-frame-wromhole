@@ -295,7 +295,8 @@ void main() {
 	}
 	float limit = zone_limit(EYE(0, v).x, EYE(4, v).xyz);
 	uint near[5] = uint[5](0u, 0u, 0u, 0u, 0u);
-	bool wide = false, winds = limit > lo - 0.3 * rad && limit < hi + 0.3 * rad;
+	// covered: one body may be all a tile shows, or not in it at all (a guess: ZONE_PROBE sees)
+	bool covered = false, wide = false, winds = limit > lo - 0.3 * rad && limit < hi + 0.3 * rad;
 	// how far a ray turns only grows or only falls between those with the largest impact and those that wind for ever
 	float cut0 = min(limit, 0.5 * GEO_PI), cut1 = max(limit, 0.5 * GEO_PI);
 	for (int part = 0; part < 3; part++) {
@@ -314,15 +315,19 @@ void main() {
 			float c0 = cos(max(az - dphi, 0.0)), c1 = cos(min(az + dphi, GEO_PI));
 			vec2 psi = vec2(geo_atan2(side * c1, along), geo_atan2(side * c0, along));
 			if (along < 0.0 && psi.x < 0.0 && psi.y >= 0.0) psi = vec2(psi.y, psi.x + ZONE_PI2);
-			uint may = zone_may(z0, z1, length(C.xyz), C.w, reach, psi);
+			float inner = 1.2 * zo.bodies[7 * rank + 5].x;
+			uint may = zone_may(z0, z1, length(C.xyz), C.w, reach, inner, psi);
+			bool covers = zone_covers;
 			// before the zone the rays are straight
 			if (z0.first == 0 || z0.first == 4) {
 				vec3 o = C.xyz - EYE(4, v).x * en;
 				vec3 d = ca * en + T;
-				float far = length(o);
-				if (abs(z0.side * zone_h() - C.w) <= reach && (far <= reach || geo_acos(clamp(dot(o, d) / (far * length(d)), -1.0, 1.0)) <= asin(reach / far) + rad)) may |= 1u << z0.first;
+				float far = length(o), aside_ = geo_acos(clamp(dot(o, d) / (far * length(d)), -1.0, 1.0));
+				if (abs(z0.side * zone_h() - C.w) <= reach && (far <= reach || aside_ <= asin(reach / far) + rad)) may |= 1u << z0.first;
+				covers = covers || 2.0 * rad * far < inner;
 			}
 			if (may == 0u) continue;
+			covered = covered || covers;
 			for (int k = 0; k < 5; k++) near[k] |= (may >> k & 1u) << rank;
 			wide = wide || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)));
 			if ((may & 10u) != 0u && !winds) {
@@ -332,7 +337,7 @@ void main() {
 		}
 	}
 	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), near[0] | (near[1] << 16), near[2] | (near[3] << 16), near[4]);
-	if (wide || winds) fov_list(tile, wide, winds);
+	if (wide || winds || !covered) fov_list(tile, wide, winds);
 	else if ((tile.y | tile.z | tile.w) != 0u) {
 		uint n = atomicAdd(zt.groups[19], 1u);
 		if (n % PROBE_TILES == 0u) atomicAdd(zt.groups[16], 1u);
