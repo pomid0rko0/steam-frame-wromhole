@@ -47,7 +47,7 @@ func set_profile(throat_radius: float, half_length: float, fillet_radius: float)
 
 
 # the throat's cylinder's longest length set_length takes, m: ref/test_gpu.py checks the method on
-# a throat this long (its PROFILES' «long»)
+# a throat nearly this long (its PROFILES' «long»)
 const LENGTH_MAX := 80.0
 
 
