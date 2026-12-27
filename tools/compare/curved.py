@@ -24,7 +24,8 @@ Checks per eye:
         image thinner than a pixel, which the ray at its centre passes by: thin), and no more lack one
         deeper than MAX_DEEP px inside it, or show the kind behind it there;
       - each body, and each image light makes of it round the throat, is there: MIN_THERE of its pixels
-        that have no other of its kind next to them show it within REACH px;
+        that have no other of its kind next to them show it within REACH px, and so do all but MAX_BARE of
+        the pixels a body covers all across (sure);
       - each stands where it must: moved by up to REACH px it fits its outline no better (by MAX_GAIN of
         the outline's pixels and FEW more), its patch's centre is within MAX_OFFSET px, and it covers no
         more and no less (by MAX_GROWN of its outline and FEW). A pixel each way is less than a mesh may
@@ -35,7 +36,7 @@ Checks per eye:
   the check itself: a limit loosened too far or a view nobody looks at would show in no right picture, so
     the picture is spoiled each way a wrong eye may look, and each must fail that very check, or the eye
     does. The background (spoiled): black, the other eye's, moved by a pixel, whole or a view of it. The
-    bodies (Bodies.spoiled): each gone, each of its images gone, each moved by a pixel each way, a pixel
+    bodies (Bodies.spoiled): each gone, each of its images gone, each patch of them gone, each moved by a pixel each way, a pixel
     larger and smaller, each drawn over one of the other kind that hides it; all of the texture's gone, and
     moved by a pixel.
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
@@ -55,6 +56,8 @@ from scipy.spatial.distance import cdist
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
 MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
+MAX_BARE = 3            # px a body must cover all across, with none of its kind within REACH: right eyes have none
+MIN_BARE = 10           # px of a patch of one kind clear of others, from which it is tried missing
 MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner than a pixel for
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
@@ -87,6 +90,7 @@ BODY_LIGHT = 0.2, 1.5   # the darkest a body's channel is in foveation's texture
 MIN_VIEW = 0.01         # of the picture: a view of the background as large is spoiled apart too
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
+QUARTERS = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]   # px off a centre
 THIN_STEPS = 8          # Newton's steps towards an image thinner than a pixel at most
 THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of their gap
 THIN_OVER = 1.1         # a step goes this much past where the gap's line crosses 0 (into the body)
@@ -947,6 +951,14 @@ class Bodies:
         self.deep = sum(np.where(ndimage.distance_transform_edt(self.want == k) > MAX_DEEP, k, 0) for k in (1, 2))
         if FOVEA:
             self.tint = self.known & ~self.mesh & (np.abs(self.dark - back.seen).max(-1) > MIN_TINT)
+        # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
+        inner = sum(ndimage.binary_erosion(self.want == k, np.ones((3, 3)), border_value=1) for k in (1, 2)) > 0
+        self.sure = np.where(self.mesh, inner, self.steady) & (self.want > 0)
+        y, x = np.nonzero(self.mesh & (self.want > 0) & ~inner & self.known)
+        dx, dy = QUARTERS
+        off = to_tangent(back.n0, pixel_rays(e, (x + dx).ravel(), (y + dy).ravel()), back.axes)
+        self.sure[y, x] = (trace(back.l0, back.n0, off)[0].reshape(4, -1) == self.want[y, x]).all(0)
+        self.sure &= self.known
         # each image a number, its pixels
         named, number = np.unique(self.body * 10 ** 6 + self.image, return_inverse=True)
         self.names = [(int(q) // 10 ** 6, int(q) % 10 ** 6) for q in named]
@@ -959,8 +971,8 @@ class Bodies:
         self.lone = [(self.number[q], q) for q in [seen & apart(self.number, self.want)]]
         self.lone += [(len(self.names) + whose[q], q) for q in [seen & apart(whose, self.want)]]
         self.sizes = sum(np.bincount(which, minlength=len(self.long)) for which, _ in self.lone)
-        # the patches of each kind whose centres say where they are
-        self.patches = []
+        # the patches of each kind, and those whose centres say where they are
+        self.patches, self.patch = [], np.full((H, W), -1)
         for k in (1, 2):
             here = (self.want == k) & self.known
             lab, n = ndimage.label(ndimage.binary_dilation(here, iterations=REACH))
@@ -970,6 +982,7 @@ class Bodies:
             whole = (size >= FEW) & (size >= MIN_THICK * rim) & (loose <= MAX_LOOSE * size)
             whole[np.r_[0, cut]] = False
             self.patches.append((np.where(whole[lab], lab, 0), n + 1))
+            self.patch = np.where(here, lab + self.patch.max() + 1, self.patch)
         self.centres = self.centred(self.want)
 
     def kinds(self, body):
@@ -994,7 +1007,7 @@ class Bodies:
         # the texels all across which the rays meet the kind (a quarter of a pixel off too): an image
         # thinner than that comes and goes with the last digits of the eye's place
         i = np.flatnonzero(self.lit[back.used])
-        dx, dy = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]
+        dx, dy = QUARTERS
         off = to_tangent(back.n0, pixel_rays(e, (px[i] + dx).ravel(), (py[i] + dy).ravel()), back.axes)
         same = trace(back.l0, back.n0, off, texture=np.tile(beside[i], 4))[0].reshape(4, -1) == self.lit[back.used[i]]
         steady = np.zeros(back.px.size, bool)
@@ -1076,13 +1089,17 @@ class Bodies:
         there = np.zeros((H, W), bool)
         for k in (1, 2):
             there |= (self.want == k) & ndimage.binary_dilation(show == k, np.ones((2 * REACH + 1, 2 * REACH + 1)))
+        bare = int((self.sure & ~there).sum())
+        if any and bare > MAX_BARE:
+            return ['bare'], None
         share = sum(np.bincount(which[there[where]], minlength=len(self.long)) for which, where in self.lone)
         share = np.where(self.sizes >= FEW, share / np.maximum(self.sizes, 1), 1.0)
         gain, grown = self.fits(show)
         gain = gain / (FEW + MAX_GAIN * self.long)
         grown = np.abs(np.r_[np.zeros(len(self.names)), grown]) / (FEW + MAX_GROWN * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
-        faults = [f'{n} px {what}' for n, what in ((astray, 'show a body where none is near'), (lacking, 'inside a body lack it')) if n > MAX_FAR]
+        faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
+                                                    (bare, 'of a body show none near', MAX_BARE)) if n > most]
         for bad, what in ((share < MIN_THERE, 'missing'), (gain > 1, 'moved'), (grown > 1, 'of another size')):
             faults += [f'{self.name(i)} {what}' for i in np.nonzero(bad)[0]]
         faults += [f'a patch {aside[i]:.2f} px aside, at ({self.centres[1, i]:.0f}, {self.centres[0, i]:.0f})' for i in np.nonzero(aside > MAX_OFFSET)[0]]
@@ -1199,8 +1216,16 @@ class Bodies:
         n = len(BALLS) + len(CUBES)
         long, code = self.long[len(self.names):], self.kinds(np.arange(n))
         whose = np.where(self.number >= 0, self.body, -1)
+
+        def gone(here):
+            # with what of it a picture has a pixel or two past where it must be
+            return np.where(here | (ndimage.binary_dilation(here, np.ones((3, 3)), REACH) & (self.want == 0)), 0, show)
         for i in np.nonzero(self.sizes >= FEW)[0]:
-            yield f'{self.name(i)} gone', np.where(self.number == i if i < len(self.names) else whose == i - len(self.names), 0, show)
+            yield f'{self.name(i)} gone', gone(self.number == i if i < len(self.names) else whose == i - len(self.names))
+        clear = self.sure & apart(self.patch, self.want)
+        for i in np.nonzero(np.bincount(self.patch[clear], minlength=1) >= MIN_BARE)[0]:
+            y, x = np.nonzero(self.patch == i)
+            yield f'a patch of {len(y)} px at ({x[0]}, {y[0]}) gone', gone(self.patch == i)
         for b in np.nonzero(long >= FEW)[0]:
             here = whose == b
             way = np.where(here, self.way, np.inf)
