@@ -928,6 +928,17 @@ int geo_floor_plane(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, flo
 		float T = geo_floor_angle(d, Rout);
 		float a = geo_relative(path.x, phi);
 		if (a > -T && a + turn - path.x < T) return 0;
+		// Past both the throat's narrowest place and the ray's turning point the floor can only be met from r = D out,
+		// after as many turns as it takes to get there and before. From there to the zone's edge the ray turns by
+		// at most over: b / (r^2 r' sqrt(1 - b^2 / r^2)) a metre of r, all of it falling with r.
+		float D = -d;
+		bool outside = abs(el) >= g_prof.w;
+		if (D > max(b, g_prof2.z) && (outside || eye.x <= D)) {
+			float c = (Rout - D) / g_prof.y;
+			float over = (Rout - D) * b / (D * sqrt(max((1.0 - c) * (1.0 + c) * (D - b) * (D + b), GEO_TINY20)));
+			float out_ = geo_relative(turn, phi);     // (turn: from the eye on)
+			if (out_ < T && out_ - over > -T && (!outside || (a > -T && a + over < T))) return 0;
+		}
 	}
 	return 1;
 }
