@@ -1,12 +1,6 @@
 // What the worlds look like: the floor, the sky and the light on bodies. Colours are linear (Godot
 // shows them through its sRGB output). Universe A is warm, B cool; the light of the throat is
 // blended between the two along l, so a ball in the middle is lit half by each sky.
-//
-// mediump is for the floor's and the sky's colours and the shares they are mixed in: the headset
-// works those out in 16 bits, two for the time of one in a wave of 128 (foveation.gdshaderinc). Their
-// 11 bits are finer than the picture's 8. A place on the floor, its footprint and the way to the
-// sun's edge need all 32: 14 m away 11 bits are 8 mm. Mesa's software renderer, the tests', works
-// everything out in 32, so no test sees a place that was left with too few.
 
 const vec3 LOOK_FLOOR_A[2] = vec3[2](vec3(0.7874, 0.6038, 0.4064), vec3(0.6559, 0.4624, 0.2846));
 const vec3 LOOK_FLOOR_B[2] = vec3[2](vec3(0.6383, 0.7106, 0.7874), vec3(0.4624, 0.5542, 0.6739));
@@ -23,50 +17,44 @@ const float LOOK_HAZE = 70.0;            // m: the floor fades to the horizon's 
 const float LOOK_LINE = 0.6;             // px: half the width of the floor's white lines
 
 // a box-filtered checker of unit cells at p, iw the inverse of its footprint (1 / fwidth)
-mediump float look_checker(vec2 p, vec2 w, vec2 iw) {
-	mediump vec2 i = 2.0 * (abs(fract((p - 0.5 * w) * 0.5) - 0.5) - abs(fract((p + 0.5 * w) * 0.5) - 0.5)) * iw;
+float look_checker(vec2 p, vec2 w, vec2 iw) {
+	vec2 i = 2.0 * (abs(fract((p - 0.5 * w) * 0.5) - 0.5) - abs(fract((p + 0.5 * w) * 0.5) - 0.5)) * iw;
 	return 0.5 - 0.5 * i.x * i.y;
 }
 
 // the floor's colour from its pattern coordinates q (a chart's x, y: a checker of metre cells with
 // white lines) and their footprints fw (per pixel), the pixel px of the picture's pixels across (1
 // but in foveation's coarser texels); base: the checker's two colours
-mediump vec3 look_floor(vec2 q, vec2 fw, mediump float px, mediump vec3 lightc, mediump vec3 darkc) {
+vec3 look_floor(vec2 q, vec2 fw, float px, vec3 lightc, vec3 darkc) {
 	fw = max(fw, vec2(1e-4));
-	mediump vec2 iw = 1.0 / fw;
-	mediump float wide = min(max(fw.x, fw.y), 1.0);
+	vec2 iw = 1.0 / fw;
 	// in a coarser pixel the cells' edges filtered wider: a pixel's box alone leaves steps once the
 	// coarse pixels are spread over the picture's
-	mediump float soft = 1.0 + 0.5 * smoothstep(1.0, 2.0, px);
-	vec2 fc = fw * soft;
-	mediump float chk = look_checker(q, fc, 1.0 / fc);
-	mediump vec3 col = mix(darkc, lightc, mix(0.5, chk, 1.0 - smoothstep(0.35, 0.8, wide)));
+	vec2 fc = fw * (1.0 + 0.5 * smoothstep(1.0, 2.0, px));
+	float chk = look_checker(q, fc, 1.0 / fc);
+	vec3 col = mix(darkc, lightc, mix(0.5, chk, 1.0 - smoothstep(0.35, 0.8, max(fw.x, fw.y))));
 	// white lines a picture's pixel wide (in a coarser pixel thinner than it: then they cover their
 	// share of it), both kinds fading where either crowds: far off and at a grazing angle the rings
 	// crowd first, and the radial lines left alone there stood out (check_grid.gdshader stops where
 	// either crowds too)
-	mediump float h = LOOK_LINE / px;
-	mediump vec2 off = abs(fract(q + 0.5) - 0.5);
-	mediump vec2 cov = clamp(min(h + 0.5 - off * iw, 2.0 * h), 0.0, 1.0);
-	mediump float line = max(cov.x, cov.y) * (1.0 - smoothstep(0.15, 0.35, wide));
+	float h = LOOK_LINE / px;
+	vec2 cov = clamp(min(h + 0.5 - abs(fract(q + 0.5) - 0.5) * iw, 2.0 * h), 0.0, 1.0);
+	float line = max(cov.x, cov.y) * (1.0 - smoothstep(0.15, 0.35, max(fw.x, fw.y)));
 	return mix(col, vec3(1.0), 0.75 * line);
 }
 
 // the sky of universe side (+1 A, -1 B) toward its chart direction d
-mediump vec3 look_sky(vec3 d, float side) {
-	mediump vec3 zen = side > 0.0 ? LOOK_ZENITH_A : LOOK_ZENITH_B;
-	mediump vec3 hor = side > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
-	mediump vec3 light = LOOK_SUN;
+vec3 look_sky(vec3 d, float side) {
+	vec3 zen = side > 0.0 ? LOOK_ZENITH_A : LOOK_ZENITH_B;
+	vec3 hor = side > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
 	vec3 sun = side > 0.0 ? LOOK_SUN_A : LOOK_SUN_B;
-	mediump float up = clamp(d.z, 0.0, 1.0);
-	mediump vec3 col = mix(hor, zen, pow(up, 0.6));
+	float up = clamp(d.z, 0.0, 1.0);
+	vec3 col = mix(hor, zen, pow(up, 0.6));
 	float cs = dot(d, sun);
 	float c2 = max(cs, 0.0);
 	c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2;     // ^64
-	mediump float glow = 0.25 * c2;
-	mediump float disc = smoothstep(LOOK_SUN_COS - 0.00004, LOOK_SUN_COS + 0.00004, cs);
-	col += light * glow;
-	col = mix(col, light * 1.2, disc);
+	col += LOOK_SUN * (0.25 * c2);
+	col = mix(col, LOOK_SUN * 1.2, smoothstep(LOOK_SUN_COS - 0.00004, LOOK_SUN_COS + 0.00004, cs));
 	return col;
 }
 
@@ -149,17 +137,15 @@ vec3 look_ground_at(vec2 xy) {
 // The floor's colour at a = look_ground_at(...) in universe sheet (+1 A, -1 B), way metres away,
 // from its differences to the next pixel along x and along y (dx, dy: what dFdx and dFdy give); the
 // pixel px of the picture's pixels across (look_floor)
-mediump vec3 look_ground(vec3 a, vec3 dx, vec3 dy, float px, float sheet, float way) {
+vec3 look_ground(vec3 a, vec3 dx, vec3 dy, float px, float sheet, float way) {
 	vec3 fw = abs(dx) + abs(dy);
 #ifdef GRAVITY
-	mediump vec3 base = look_grav_colour(a.z);
-	mediump vec3 col = look_grav_contours(look_floor(a.xy, fw.xy, px, base, base * 0.85), a.z, fw.z, px);   // the checker as brightness
+	vec3 base = look_grav_colour(a.z);
+	vec3 col = look_grav_contours(look_floor(a.xy, fw.xy, px, base, base * 0.85), a.z, fw.z, px);   // the checker as brightness
 #else
-	mediump vec3 col = look_floor(a.xy, fw.xy, px, sheet > 0.0 ? LOOK_FLOOR_A[0] : LOOK_FLOOR_B[0], sheet > 0.0 ? LOOK_FLOOR_A[1] : LOOK_FLOOR_B[1]);
+	vec3 col = look_floor(a.xy, fw.xy, px, sheet > 0.0 ? LOOK_FLOOR_A[0] : LOOK_FLOOR_B[0], sheet > 0.0 ? LOOK_FLOOR_A[1] : LOOK_FLOOR_B[1]);
 #endif
-	mediump vec3 hor = sheet > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
-	mediump float haze = min(way / LOOK_HAZE, 20.0);
-	return mix(col, hor, 1.0 - exp(-haze));
+	return mix(col, sheet > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B, 1.0 - exp(-way / LOOK_HAZE));
 }
 
 // a toy cube's point in its own [-1, 1]^3 to 1 - its distance to the face's nearest edge (the

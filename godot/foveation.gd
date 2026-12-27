@@ -395,7 +395,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	for v in views:
 		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
 		_rd.compute_list_set_push_constant(cl, eye, eye.size())
-		_rd.compute_list_dispatch(cl, ceili(_n.x / 16.0), ceili(_n.y / 8.0), 1)
+		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 

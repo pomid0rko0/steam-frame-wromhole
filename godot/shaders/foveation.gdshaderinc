@@ -755,10 +755,8 @@ layout(push_constant, std430) uniform Eye {
 	ivec4 eye;
 } fove;
 
-// 128 texels to a workgroup, as the headset's 16-bit operations (look.gdshaderinc's mediump) go at
-// twice the rate only in a wave of 128, and a wave never holds more than one workgroup.
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-shared vec4 s_a[128];
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+shared vec4 s_a[64];
 void main() {
 	uint v = uint(fove.eye.x);
 	uvec3 id = uvec3(gl_GlobalInvocationID.xy, v);
@@ -810,12 +808,12 @@ void main() {
 	}
 	// a fragment shader's dFdxFine and dFdyFine: the differences within each 2 x 2 square of texels
 	uvec2 lq = gl_LocalInvocationID.xy;
-	s_a[lq.y * 16u + lq.x] = vec4(a, edge);
+	s_a[lq.y * 8u + lq.x] = vec4(a, edge);
 	barrier();
 	if (!used) return;
-	uint row = lq.y * 16u + (lq.x & ~1u), col = (lq.y & ~1u) * 16u + lq.x;
+	uint row = lq.y * 8u + (lq.x & ~1u), col = (lq.y & ~1u) * 8u + lq.x;
 	vec4 dx = s_a[row + 1u] - s_a[row];
-	vec4 dy = s_a[col + 16u] - s_a[col];
+	vec4 dy = s_a[col + 8u] - s_a[col];
 	vec3 c = lens_colour(sn, a, dx.xyz, dy.xyz, vec2(edge, abs(dx.w) + abs(dy.w)), sqrt(s * k));
 	if (MARKS && fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
 	vec4 o = vec4(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
