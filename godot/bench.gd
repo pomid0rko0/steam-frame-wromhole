@@ -62,7 +62,7 @@ const PLACES := [   # the comparison's poses: [where, degrees to the right, degr
 ]
 const RATE := 72.0
 const RATE_WAIT := 6.0          # s for the headset to follow a rate request
-const PREPARE := 2.0            # s each variant runs before the timing (its pipelines are compiled)
+const PREPARE := 2.0            # s for each of _preparations
 const TOUR_RATE := 144.0
 const TOUR_AT := [START, UNDER_A, 8.0, 6.2, 5.0, 4.0, 2.5, 0.0, -2.5, -5.0, -6.2, UNDER_B]   # sweeping round
 const TOUR_FLY := 12.0          # l: the tour's flight from here along the axis, through the throat to -6.2
@@ -174,7 +174,7 @@ var tour_t := 0.0               # s since the tour began counting (the "tf" line
 var pose: Array = [START, 0.0, 0.0, 0.0]     # the tour's pose now: where, degrees right, up, roll
 var saved_pose: Array
 var saved_toys: Array = []      # the toys before (start): their balls, cubes, throw's and drop's delays
-var preparing := 0              # variants left to run untimed before the first segment
+var preparing: Array[Vector2i] = []   # left to run untimed before the first segment: as plan
 var verdict := ""               # the comparison's line
 
 
@@ -471,7 +471,7 @@ func start() -> void:
 			if not variants[v].long or _long(PLACES[i]):
 				plan.append(Vector2i(i, v))
 	step = -1
-	preparing = variants.size()
+	preparing = _preparations()
 	var names := []
 	for i in variants.size():
 		names.append("%d = %s" % [i + 1, variants[i].label])
@@ -480,7 +480,7 @@ func start() -> void:
 	var tour_s := 0.0
 	for s in tour:
 		tour_s += s.secs + (TOUR_RECOVER * tour_scale if s.recover else 0.0)
-	var total := plan.size() * (warm + time) + preparing * PREPARE + (tour_s if _headset() else 0.0)
+	var total := plan.size() * (warm + time) + preparing.size() * PREPARE + (tour_s if _headset() else 0.0)
 	_show("замер: закрой глаза, не двигай головой, ~%d мин" % ceili(total / 60.0))
 	_rate(RATE, "prepare")
 
@@ -542,8 +542,8 @@ func _process(delta: float) -> void:
 				_enter(_next)
 		"prepare":
 			if phase_t >= PREPARE:
-				preparing -= 1
-				if preparing > 0:
+				preparing.pop_front()
+				if not preparing.is_empty():
 					_prepare()
 				else:
 					phase = "segments"
@@ -570,16 +570,28 @@ func _process(delta: float) -> void:
 
 # ---------------------------------------------------------------- the comparison
 
-## Run a variant untimed at the first place it is timed at, so its pipelines are compiled before
-## the timing.
+## What runs untimed before the first segment, or that one would time the compilation of its pipelines:
+## each variant at its first place, and each of the floor's programs that look for it in the curved zone
+## where they first have to.
+func _preparations() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var floors := {}
+	for v in variants.size():
+		var s := variants[v]
+		var mine := range(PLACES.size()).filter(func(i: int) -> bool: return not s.long or _long(PLACES[i]))
+		out.append(Vector2i(mine[0], v))
+		if not floors.has([s.foveation > 0, s.lines]):
+			floors[[s.foveation > 0, s.lines]] = true
+			mine = mine.filter(func(i: int) -> bool: return _lift_of(PLACES[i]) != Main.LIFT)
+			if not mine.is_empty():
+				out.append(Vector2i(mine[0], v))
+	return out
+
+
 func _prepare() -> void:
 	phase_t = 0.0
-	var v := variants[variants.size() - preparing]
-	for place: Array in PLACES:
-		if not v.long or _long(place):
-			_put_place(place)
-			break
-	_use(v)
+	_put_place(PLACES[preparing[0].x])
+	_use(variants[preparing[0].y])
 
 
 ## A place of the long throat (PLACES' fourth).

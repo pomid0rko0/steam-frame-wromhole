@@ -89,7 +89,10 @@ func _stopping(f: int) -> void:
 			check("running, the menu closed, the line below says how to stop it", b.running and main.hold and not m.open
 					and m.strip_label.text.contains(Menu.BENCH_STOP), m.strip_label.text)
 			# the comparison at its dearest: the long throat, everything drawn, the field lines
-			b.preparing = 0
+			var low := b.preparing.filter(func(p: Vector2i) -> bool: return b._lift_of(b.PLACES[p.x]) != Main.LIFT)
+			check("each floor's program for the lowered throat runs before the timing", low.map(func(p: Vector2i) -> Array:
+					return [b.variants[p.y].foveation > 0, b.variants[p.y].lines]) == [[false, false], [true, false], [true, true]], str(low))
+			b.preparing.clear()
 			b.phase = "segments"
 			for i in b.plan.size():
 				if b._long(b.PLACES[b.plan[i].x]) and b.variants[b.plan[i].y].lines:
