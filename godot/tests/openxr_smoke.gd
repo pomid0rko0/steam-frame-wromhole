@@ -145,6 +145,7 @@ func _process(_delta: float) -> bool:
 				and _value(p, "scale") == _shown(p, 1.1) and _color(p, "scale") == p.COLOR_PENDING)
 		p.move(1)       # another row: what was picked takes effect
 		var cfg := ConfigFile.new()
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("on to the next row: 110% chosen, kept, the foveation as it was; the size from the next frame on",
 				p.render_scale == 1.1 and cfg.get_value("render", "eye", 0.0) == 1.1 and p.picked() == "fov"
@@ -320,6 +321,7 @@ func _foveation(p: Menu, step: int) -> void:
 		p.change(1)
 		p.change(1)
 		p.press()
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("the foveation row, right twice, A: средняя, foveation 2, the floor from its texture", fov.level == 2
 				and fov.enabled and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat and _value(p, "fov") == "средняя")
@@ -328,6 +330,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 1:
 		U.check("... the images at 80%", _eye() == _at(p, 0.8) and main.xr_view.size == _at(p, 0.8), str(_eye()))
 		p.choose_scale(0.9)
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("another size: the foveation stays, kept", fov.level == 2 and fov.enabled
 				and cfg.get_value("render", "foveation_level", -1) == 2)
