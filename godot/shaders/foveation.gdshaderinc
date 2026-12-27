@@ -389,7 +389,7 @@ int zone_seen(uint v, vec2 p, uvec4 tile, bool grown, inout float far, out vec3 
 				zb.body[4 * i + 3].x, e.yzw, tr);
 #ifdef ZONE_PROBE
 		if (grown) {
-			q.size += exp2(0.25 * float(tile.x >> 25) - 20.0);
+			q = zone_grown(q, exp2(0.25 * float(tile.x >> 25) - 20.0));
 			h.len = 1e9;
 			if (zone_within(z, q)) {
 				key |= 1u << i;

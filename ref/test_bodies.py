@@ -111,7 +111,7 @@ void main() {
 			vec3 g = normalize(d + at.x * x + at.y * y), t;
 			ZonePath z = way(a, eye, vec4(g.x, g.y * p + g.z * q3), t);
 			ZoneBody q = zone_body(cube, C, inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
-			if (n == 1) q.size += grow;
+			if (n == 1) q = zone_grown(q, grow);
 			ZoneHit h;
 			h.len = 1e9;
 					bool hit = zone_meet(z, q, ZONE_ANY, h);
