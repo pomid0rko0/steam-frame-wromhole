@@ -890,6 +890,11 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     for code, shown in ((1, red), (2, green)):
         near = ndimage.binary_dilation(shown, iterations=int(MAX_EDGE) + 1)
         lack |= (gk == code) & ~near[gy, gx] & (must[code][gy, gx] if FOVEA else True)
+        if FOVEA:
+            # must knows nothing of an image under two texels wide, nor of one a mesh draws: of any image
+            # the picture has to show something within the widest texel's reach
+            wide = ndimage.binary_dilation(shown, iterations=int(np.ceil(MAX_EDGE * texel.max())) + 1)
+            lack |= (gk == code) & ~wide[gy, gx]
     li = np.nonzero(lack)[0]
     lack[li] = steady(gx[li].astype(float), gy[li].astype(float), gk[li], True)
     lacking = int(lack.sum())

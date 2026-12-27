@@ -91,7 +91,11 @@ for i, eye in enumerate(('left', 'right')):
     tile = lambda a: np.add.reduceat(np.add.reduceat(a.astype(int), np.arange(0, a.shape[0], TILE), 0), np.arange(0, a.shape[1], TILE), 1)
     lines = tile(G & dom & clear)
     share = np.min(tile(wl)[lines >= TILE_GREEN] / lines[lines >= TILE_GREEN], initial=1.0)
-    ok &= wl.sum() > MIN_WHITE and share > WHITE_SHARE and u0 < UNCOVERED and abs(off) <= MAX_ASIDE < moved
+    # over the whole picture also next to what is dark, and with green 2 px off, the least noticed way: lines
+    # drawn black would else drop out of both sides
+    u2 = min(unc(np.roll(G, by, axis)) for axis in axes for by in (2, -2))
+    ok &= (wl.sum() > max(MIN_WHITE, WHITE_SHARE * (G & dom).sum()) and share > WHITE_SHARE and u0 < UNCOVERED < u2
+           and abs(off) <= MAX_ASIDE < moved)
     floor = (f'{eye}: floor white px checked {wl.sum()} (to the green {share:.2f} at least), uncovered {100*u0:.2f}%, {abs(off):.2f} px off the green '
              f'(moved by a pixel: {moved:.2f} px or more)')
     if floor_only:
