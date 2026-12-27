@@ -59,7 +59,7 @@ func _process(_delta: float) -> bool:
 				U.check(way + ": the bad picture is kept: " + BenchPixels.PROOF[part], there, str(pair))
 			U.check(way + ": every picture watched", f.drawn >= PICTURES and f.watched >= f.drawn - 2, "%d of %d" % [f.watched, f.drawn])
 			U.check(way + ": every picture's vertices checked", f.checked >= f.drawn - 2 and f.bodies > 10 * f.drawn, "%d of %d, %d bodies by eye, %d vertices" % [f.checked, f.drawn, f.bodies, f.vertices])
-			U.check(way + ": every vertex where its body is seen", f.off_frames == 0, "off in %d pictures, the farthest node %.4f of the size off the surface" % [f.off_frames, f.farthest])
+			U.check(way + ": every vertex where its body is seen", f.off_frames == 0 and f.farthest < 0.005, "off in %d pictures, the farthest node %.4f of the size off the surface" % [f.off_frames, f.farthest])
 			U.check(way + ": every vertex judged", f.doubts == 0, str(f.doubts))
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))

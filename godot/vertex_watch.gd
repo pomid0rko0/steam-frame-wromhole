@@ -19,10 +19,10 @@ extends CompositorEffect
 ## Not judged: which vertices a triangle joins, the bodies in the flat universes, the tail of the images
 ## (zone_tail.gdshader), the beams and the field lines.
 
-# Off the body's surface at most, of its radius or half size. A ball's node and nearly every cube's is within 0.001;
-# where a column's half-surface just misses a face, zc_between takes the face's nearest point instead, a dent of up
-# to 0.036 (over 0.005 in 6 pictures of 68 thousand in the headset): a few pixels, no shape
-const SURFACE := 0.05
+# Off the body's surface at most, of its radius or half size. Nearly every node is within 0.001. Where a column's
+# half-surface runs along a cube's face, just beside it, zc_between puts the node as near as the half-surface
+# comes: up to 0.054 seen, over 0.005 in 7 pictures of 68 thousand in the headset. A bump of some pixels, no shape
+const SURFACE := 0.1
 const ANGLE := 5e-4             # rad: under half a pixel at the middle of the headset's picture (ref/test_gpu.py, DIRECTION)
 const PLACE := 0.002            # or as far aside at the body, of its radius or half size: beside a near one the angle is nothing
 const LENGTH := 0.01            # of the length
@@ -142,11 +142,16 @@ bool judge_ray(float q, out vec3 way) {
 // length is len. By Clairaut a ray's length to a sphere grows by b for each radian its turn does.
 bool judge_between(float q, float target, float slack, float len) {
 	vec3 lo, hi;
-	if (!judge_ray(q - p.angle, lo) || lo.x - slack > target) return false;
-	bool bounded = judge_ray(q + p.angle, hi);
+	bool bounded = true, under = false, over_ = false;
+	// one of them that grazes the zone's edge by float32's last digit has a turn off by a thousandth: then one nearer
+	for (int i = 0; i < 3 && !under; i++) under = judge_ray(q - p.angle / float(1 << i), lo) && lo.x - slack <= target;
+	for (int i = 0; i < 3 && !over_; i++) {
+		bounded = judge_ray(q + p.angle / float(1 << i), hi);
+		over_ = !bounded || hi.x + slack >= target;
+	}
 	j_turn = vec4(lo.x, target, bounded ? hi.x : -1.0, q);
 	j_len = vec4(lo.y, len, hi.y, slack);
-	if (bounded && hi.x + slack < target) return false;
+	if (!under || !over_) return false;
 	float more = max(target - lo.x, 0.0), over = p.length_ * len + slack * rp;
 	float b1 = bounded ? hi.z : g_prof2.z;
 	float top = outward && abs(q - 0.5 * GEO_PI) < p.angle ? re : max(lo.z, b1);
