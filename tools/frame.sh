@@ -7,12 +7,14 @@
 #                                            a commit or branch for CI (--check for one eye)
 #   tools/frame.sh put --pc-linux [--check] <build>   the same for the PC build that streams to
 #                                            the headset: into ~/wormhole-vr on this PC
-#   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
+#   tools/frame.sh run [--bench [--tour|--play|--angles|--copies|--pixels]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
 #                                            repeat, --angles=crowd a group) and --copies counts instead of timing it;
 #                                            --tour and --play (=3: laps) skip the comparison and
 #                                            fly the tour or play a scripted game (BenchPlay)
+#                                            --pixels (--pixels=30: minutes) times nothing, but flies
+#                                            BenchPixels and looks for pixels of nothing in each frame
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
 #   tools/frame.sh log [lines]               the last start's log (the running one's)
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
@@ -274,6 +276,10 @@ EOF
 			running && { echo "the speed check did not end within an hour"; stop; }
 			give_back || true
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
+			if [[ ${3:-} == --pixels* ]]; then
+				grep -E '^pixels: (one pass|split pass|bad|clean|BAD|FAILED)' "$LOGS/godot.log" | cut -c1-400 | tail -40
+				exit 0   # judged once the whole log is on the other side
+			fi
 			if [[ ${3:-} = --angles* || ${3:-} = --copies ]] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
 				echo "the build did not complete the angle comparison" >&2
 				exit 1
@@ -372,7 +378,12 @@ case ${1:-} in
 			bench+=(--bench)
 			shift
 			case ${1:-} in
-				--angles|--copies) bench+=("$1"); shift ;;
+				--angles|--copies|--pixels) bench+=("$1"); shift ;;
+				--pixels=*)
+					[[ $1 =~ ^--pixels=[0-9]+(\.[0-9]+)?$ ]] || { echo "expected --pixels=30, minutes" >&2; exit 2; }
+					bench+=("$1")
+					shift
+					;;
 				--tour|--play) bench+=("$1=1"); shift ;;
 				--tour=*|--play=*)
 					[[ $1 =~ =[1-9][0-9]*$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }
@@ -394,6 +405,7 @@ case ${1:-} in
 			log=$OUTS/frame_bench_$(date +%Y%m%d_%H%M%S).log
 			frame cat > "$log"
 			echo "the whole log: $log"
+			[[ ${bench[1]:-} != --pixels* ]] || grep -qx 'pixels: clean' "$log" || exit 1
 		fi
 		;;
 	stop) frame stop ;;
