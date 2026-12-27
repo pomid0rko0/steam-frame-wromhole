@@ -753,7 +753,7 @@ func set_gravity_view(view: int) -> void:
 	_floor_material()
 	foveation.gravity = gravity_view > 0
 	_arrows_shown(gravity_view == 2 and _lines_task < 0)
-	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
+	Journal.line("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
 
 ## The scene's static objects shown or not (the stereo check scene takes them away).

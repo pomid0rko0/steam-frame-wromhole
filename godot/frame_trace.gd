@@ -26,6 +26,7 @@ class Sample:
 	var pre_us := 0
 	var post_us := 0
 	var next_us := 0
+	var ahead_ms := 0.0          # of the wait: the toys' physics for the next step (Main._drawn)
 	var rd := -1
 	var render_ms: float
 	var gpu_ms: float
@@ -46,6 +47,7 @@ class Sample:
 		return {"sim": sim, "draw": draw if post_us else null,
 			"pre_us": pre_us if post_us else null, "post_us": post_us if post_us else null,
 			"script_ms": script_ms, "scripts_ms": Array(scripts), "next_us": next_us if next_us else null,
+			"ahead_ms": ahead_ms if post_us else null,
 			"xr_ns": xr_ns if xr_ns else null, "paced_ns": paced_ns if paced_ns else null,
 			"period_ns": period_ns if period_ns else null, "to_next": span if span else null,
 			"repeated": repeated, "rd": rd if rd >= 0 else null,
@@ -69,7 +71,7 @@ class Sample:
 		if post_us:
 			timing += " to_post_ms=%.3f draw_ms=%.3f" % [(post_us - us) / 1000.0, (post_us - pre_us) / 1000.0]
 			if next_us:
-				timing += " wait_ms=%.3f" % ((next_us - post_us) / 1000.0)
+				timing += " wait_ms=%.3f ahead_ms=%.3f" % [(next_us - post_us) / 1000.0, ahead_ms]
 		if rd >= 0:
 			timing += " rd=%d render_ms=%.3f gpu_ms=%.3f parts_ms=%s" % [rd, render_ms, gpu_ms, _ms(parts)]
 		else:
@@ -81,7 +83,7 @@ class Sample:
 			report.call(self)
 			report = Callable()
 		elif show:
-			print("refresh: timing ", text())
+			Journal.line("refresh: timing ", text())
 
 
 func begin(sim: int, us: int, script_ms: float, scripts: PackedFloat32Array,
