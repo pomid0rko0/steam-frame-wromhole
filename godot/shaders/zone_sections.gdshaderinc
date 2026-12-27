@@ -67,7 +67,7 @@
 // eye, a node a texel at (k, slot * ZONE_PL + i), the body's frame at (ZONE_PQ, slot * ZONE_PL). Its
 // invocation x = 0 also: how many of the body's tail's strips are drawn (tail_apart), from IMAGES'.
 
-layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc names it; not read here
+layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc's sweep table, linear: PATHS
 layout(set = 0, binding = 1, std140) uniform Params {
 	vec4 prof;          // g_prof
 	vec4 prof2;         // g_prof2

@@ -25,10 +25,10 @@ const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
 # The scratch image holds one more per 2×2 quad. Even a tile reached by
 # every body must fit, so keep any excess in the list too.
 const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
-# Byte offsets in TailArgs. Both ball lists precede either cube list in execution: the
-# cubes read the depth left by the balls. Each list has three dispatch words and a count.
+# Byte offsets in TailArgs: each list of quads has three dispatch words and a count. First the bodies
+# along the cylinder, which are cheap and hide some of what is behind them.
 const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
-		"tail": 16, "tail_cyl": 48, "tail_cubes": 32, "tail_cubes_cyl": 64}
+		"tail_cyl": 16, "tail_cubes_cyl": 32, "tail": 48, "tail_cubes": 64}
 const TAIL_ARGS := 20
 # --copies only. TailArgs after the dispatches: a row per kind of body,
 # then a bit per image order per eye and slot. Only the rows need reading back.
@@ -85,7 +85,7 @@ var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cu
 var _tail_key := []                 # what it was made with
 var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
 var _tail_data: RID                 # the bodies' views, the tiles and the quads listed (its TailData)
-var _tail_picks: RID                # each texel's ranges for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
+var _tail_picks: RID                # each texel's bodies for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
 var _tail_tiles := Vector2i.ZERO    # the tiles across and down they were made for
 var _mutex := Mutex.new()
 
@@ -264,7 +264,6 @@ func _build() -> void:
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
-	# TAIL_TILES picks one program per kind per tile, using that eye and all candidate bodies.
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_clear": "#define FLOOR_CLEAR\n", "gravity_clear": "#define GRAVITY\n#define FLOOR_CLEAR\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
@@ -455,7 +454,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there
+	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there and
+	# leaves no tile to the passes after it
 	var clear := floor_.x >= _space[4]
 	var first := kind + "_clear" if clear else kind
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first])
@@ -464,8 +464,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_end()
 	if not clear:
 		_dispatch(kind + "_probe", 0)
-	_dispatch(kind + "_in_zone", 16)
-	if not clear:
+		_dispatch(kind + "_in_zone", 16)
 		_dispatch(kind + "_fill", 32)
 	_rd.capture_timestamp(TS_END)
 
@@ -493,12 +492,14 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 			if r.is_valid():
 				_rd.free_rid(r)
 		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES each),
-		# then a header and the first masks per tile (FOV_TILE_WORDS), and all quads for each kind.
-		# The first texel of each quad holds another mask until TAIL_QUADS writes its picks.
+		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES vec2
+		# each), their order (three words a body and two), then a header and the first masks per tile
+		# (FOV_TILE_WORDS), and all quads for each of TAIL's four passes. The first texel of each quad
+		# holds another mask until TAIL_QUADS writes its bodies.
 		var words := COPY_HEADER + 2 * Renderer.BODY_SLOTS * ORDER_WORDS if count_copies else TAIL_ARGS
 		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(16 * 2 * Renderer.BODY_SLOTS * (3 + TAIL_RANGES) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 2 * 16))
+		_tail_data = _rd.storage_buffer_create(8 * 2 * Renderer.BODY_SLOTS * (2 * 3 + TAIL_RANGES)
+				+ 4 * (3 * Renderer.BODY_SLOTS + 2) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 4 * 16))
 		var f := RDTextureFormat.new()
 		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
@@ -508,6 +509,7 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 		f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 		_tail_picks = _rd.texture_create(f, RDTextureView.new())
 		_tail_tiles = tiles
+	assert(Renderer.BODY_SLOTS <= 32)   # a bit a body of a kind in a texel's word
 	var key := [cull, bodies, _tail_args, _tail_data, _tail_picks]
 	if _tail_key != key or not _tail_set.is_valid() or not _rd.uniform_set_is_valid(_tail_set):
 		var us: Array[RDUniform] = []
@@ -540,6 +542,7 @@ func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: b
 			_:
 				_rd.compute_list_dispatch_indirect(cl, _tail_args, TAIL_PASSES[pipe])
 		_rd.compute_list_end()
+		_rd.capture_timestamp(ZoneSections.TS_PASS + pipe)
 
 
 ## On the render thread, after a frame with the tail on. A readback stalls the GPU.

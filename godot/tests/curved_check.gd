@@ -68,6 +68,11 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
 		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172]
+# After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
+# its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
+# were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
+# texels a third of the picture away.
+const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)]]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -99,12 +104,22 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
+var crowd := {}                 # the scene of CROWDS, if it is one
+var gaze := Vector3.ZERO        # and its gaze
+var angles := BenchAngles.new()
 
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	place = PLACES[int(args[1])]
-	hmd = U.headset(1, place[4], Vector2i(640, 640))
+	var k := int(args[1])
+	if k < PLACES.size():
+		place = PLACES[k]
+	else:
+		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
+		crowd = scenes[CROWDS[k - PLACES.size()][0]]
+		gaze = CROWDS[k - PLACES.size()][1].normalized()
+	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
+	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
@@ -119,6 +134,13 @@ func _process(_delta: float) -> bool:
 	if frames == 3:
 		main.menu.visible = false
 		main.renderer.show_scene(false)
+		if crowd:
+			angles._place(main, crowd)
+			hmd.gaze = gaze
+			main.hold = true
+			var l: float = main.viewer.head(hmd.head.origin.y)[0]
+			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
+			return false
 		main.set_length(_asked_length())
 		if place.size() > 6:
 			main.set_lift(place[6])
@@ -149,7 +171,7 @@ func _process(_delta: float) -> bool:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
-		print("saved place ", place)
+		print("saved place ", crowd if crowd else place)
 		U.finish(self, hmd)
 		return true
 	return false
@@ -172,6 +194,16 @@ func _bodies() -> void:
 	var cpos := PackedVector4Array()
 	var axes := PackedVector4Array()
 	var ccol := PackedVector4Array()
+	if crowd:
+		for b: Array in angles.bodies.balls:
+			pos.append(b[0])
+			col.append(Vector4(4.0, 0.0, 0.0, b[1].w))
+		for c: Array in angles.bodies.cubes:
+			cpos.append(c[0])
+			axes.append_array([c[1], c[2]])
+			ccol.append(Vector4(0.0, 4.0, 0.0, c[3].w))
+		_submit(pos, col, cpos, axes, ccol)
+		return
 	for b: Array in BALLS:
 		var g := _walk(sp, hp, head.basis * b[0])
 		pos.append(sp.embed(g[0], g[1]))
@@ -219,6 +251,11 @@ func _bodies() -> void:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
 		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
+	_submit(pos, col, cpos, axes, ccol)
+
+
+func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array, axes: PackedVector4Array,
+		ccol: PackedVector4Array) -> void:
 	main.toys.enabled = false
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	U.check("all bodies in the ray reference were submitted", main.renderer.bodies.size() == pos.size() + cpos.size())

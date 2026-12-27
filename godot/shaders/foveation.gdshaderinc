@@ -28,13 +28,14 @@
 // zone_tail.gdshader's top):
 // TAIL_VIEW: each body's sector and ranges for each eye, once (an invocation a body and side), into
 // a buffer; TAIL_TILES: the tiles of 8 x 8 texels that reach into one of them, listed (an invocation
-// a tile, keeping the ranges its cone meets); TAIL_QUADS: in those, each texel's strips and bands its ray lies in, into an image, and the
-// quads of 2 x 2 texels one of whose rays lies in one listed (an invocation a quad, a workgroup four
-// tiles, dispatched by the tiles' count), separate lists for balls and cubes, each split into
-// the cylinder alone (TAIL_CYLINDER) and general rays through the fillets; TAIL: those
-// quads only, sixteen to a workgroup, packed as a rasterizer packs a primitive's quads, the balls'
-// and then the cubes' (TAIL_CUBES). A texel looks into the copies of each body whose strip or
-// band its ray lies in (TAIL_QUADS' list of them, not looked for again), as
+// a tile, keeping the ranges its cone meets); TAIL_QUADS: in those, the bodies each texel's ray can
+// meet, a bit a body, into an image, and the quads of 2 x 2 texels with any, listed (an invocation a
+// quad, a workgroup four tiles, dispatched by the tiles' count); TAIL: those quads only, sixteen to a
+// workgroup, packed as a rasterizer packs a primitive's quads. It runs four times, each over a list of
+// its own and only for its own bodies: the balls and the cubes (TAIL_CUBES) wholly along the throat's
+// cylinder (TAIL_CYLINDER), where a body is met by closed forms, then those that reach a fillet, which
+// take a search. So a body at a mouth costs its own texels, not those of the rest. A texel looks
+// through its bodies from the nearest along its ray on, as
 // zone_tail.gdshader's fragment does; where it meets one nearer than what the texel shows, the texel
 // takes the body's colour there, lit as zone_tail.gdshader lights it. The meshes' images are drawn
 // over the floor's quad, so the tail stays behind them as their depth kept it (along a ray the turn
@@ -283,28 +284,28 @@ void count_texel(uint ranges, uint v, int hit, uint order) {
 
 // each eye's view of each body's tail, the same for all its texels: per eye and body, (b1, the
 // sector's half width round the axis with its margins; nought: no tail this frame), (ax x b1, the
-// half width's cosine, -2 for all the way round: fov_tail_ranges), per body its axes E3 and N
-// (tail_body_of's: once a frame, not each texel's), and per side and
-// strip k (TAIL_STRIPS: the band) the angles off the eye's inward radial it spans and the copies it
-// looks into, as zone_tail.gdshader's vertices take them: (least, greatest, first, last), past the
-// zone too where first is -1e9 (the band of a body without strips), none where least > greatest;
-// then for each listed tile of 8 x 8 texels a header (x | y << 12 | eye << 24 | body count << 25 |
-// general passes << 30) and the first TILE_INLINE body masks. Then the quads of 2 x 2 texels (x | y << 12 |
-// eye << 24) for the balls and the cubes. Each kind lists a quad only once: the two programs
-// fill the same space from opposite ends, with no overlap, even for a full texture.
+// half width's cosine, -2 for all the way round: fov_tail_bodies), per body its axes E3 and N
+// (tail_body_of's: once a frame, not each texel's), and per side and strip k (TAIL_STRIPS: the band)
+// the angles off the eye's inward radial it spans, as zone_tail.gdshader's vertices take them: (least,
+// greatest), none where least > greatest. Then the bodies in order along the throat, each kind on its
+// own: a body's rank (at its slot), the slots by rank (the balls', the cubes'), and per kind the ranks'
+// bits of those wholly along the cylinder. Then for each listed tile of 8 x 8 texels a header (x | y <<
+// 12 | eye << 24 | body count << 25) and the first TILE_INLINE body masks, and the quads of 2 x 2
+// texels (x | y << 12 | eye << 24) of each of TAIL's four passes.
 #define FOV_TAIL_RANGES (2 * (TAIL_STRIPS + 1))
 #define FOV_TILE_WORDS (1u + TILE_INLINE)
 layout(set = 1, binding = 3, std430) restrict buffer TailData {
 	vec4 sec[2 * BODY_SLOTS];
 	vec4 sec2[2 * BODY_SLOTS];
 	vec4 bod[2 * BODY_SLOTS];
-	vec4 rng[2 * BODY_SLOTS * FOV_TAIL_RANGES];
+	vec2 rng[2 * BODY_SLOTS * FOV_TAIL_RANGES];
+	uint rank[BODY_SLOTS];
+	uint slots[2 * BODY_SLOTS];
+	uint along[2];
 	uint lists[];
 } td;
-// each texel's ranges its ray lies in, as TAIL_QUADS found them for TAIL (texels of the quads it
-// listed only): the balls' in x, the cubes' in y, each FOV_TAIL_PICK (body b's range r: b
-// FOV_TAIL_RANGES + r) in 9 bits, the first three in the order fov_tail_pick takes them, how many
-// (up to 3) from bit 27 on, and bit 29 if there are more (then TAIL looks for them past the third)
+// the bodies whose strip or band each texel's ray lies in, a bit a rank, as TAIL_QUADS found them for
+// TAIL (texels of the quads it listed only): the balls' in x, the cubes' in y
 layout(set = 1, binding = 4, rg32ui) uniform restrict uimage2DArray pick_img;
 layout(push_constant, std430) uniform TailKind {
 	ivec4 n;            // balls, cubes, strips enabled, 0
@@ -333,12 +334,11 @@ float fov_tail_azimuth(vec3 d, vec3 ax, vec3 b1, int side) {
 	return side == 0 ? phi : (phi > 0.0 ? phi - GEO_PI : phi + GEO_PI);
 }
 
-// Index in td.lists for quad i of one of the two lists for this kind.
-uint fov_tail_quad(uint kind, bool cylinder, uint i) {
+// Index in td.lists for quad i of a pass's list, which can hold every quad.
+uint fov_tail_quad(uint pass_, uint i) {
 	uvec2 nt = (uvec2(fovp.warp1[0].zw) + 7u) / 8u;
 	uint tiles = 2u * nt.x * nt.y;
-	uint base = tiles * (FOV_TILE_WORDS + 16u * kind);
-	return base + (cylinder ? 16u * tiles - 1u - i : i);
+	return tiles * (FOV_TILE_WORDS + 16u * pass_) + i;
 }
 
 // TAIL_TILES puts the extra masks in pick_img, one per quad. Use the first
@@ -350,12 +350,12 @@ uvec2 fov_tail_xy(uvec2 tile, uint lane) {
 
 #ifdef TAIL_QUADS
 shared uint s_items[4 * BODY_SLOTS];
-// the ranges of the bodies whose strip or band, within its sector, the ray d of eye v (off its
-// inward radial ax) lies in, as pick_img holds them (the balls', the cubes'). Round the axis by the
-// cosine of its way off b1 rather than its angle: the same sector, without an arctangent per body;
-// and a cube's only where the ray's plane through the centre (normal nu) meets its 4D box, which its
-// sector, by the box's bounding ball, takes wider (a hair wider: the sector's margin round the axis)
-uvec2 fov_tail_ranges(vec3 d, uint v, vec3 ax, uint base, uint bodies) {
+// the bodies whose strip or band, within its sector, the ray d of eye v (off its inward radial ax)
+// lies in, as pick_img holds them (the balls', the cubes'). Round the axis by the cosine of its way off
+// b1 rather than its angle: the same sector, without an arctangent per body; and a cube's only where the
+// ray's plane through the centre (normal nu) meets its 4D box, which its sector, by the box's bounding
+// ball, takes wider (a hair wider: the sector's margin round the axis)
+uvec2 fov_tail_bodies(vec3 d, uint v, vec3 ax, uint base, uint bodies) {
 	float chi = geo_acos(clamp(dot(d, ax), -1.0, 1.0));
 	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
 	vec3 nu = cross(eyes[6u * v].yzw, D.yzw);
@@ -380,11 +380,10 @@ uvec2 fov_tail_ranges(vec3 d, uint v, vec3 ax, uint base, uint bodies) {
 			int r = findLSB(mask);
 			mask &= mask - 1u;
 			if ((r <= TAIL_STRIPS ? x : -x) < rc) continue;
-			vec4 rg = td.rng[ob * FOV_TAIL_RANGES + r];
+			vec2 rg = td.rng[ob * FOV_TAIL_RANGES + r];
 			if (chi < rg.x || chi > rg.y) continue;
-			uint n = (w[kind] >> 27) & 3u;
-			if (n < 3u) w[kind] = (w[kind] & ~(3u << 27)) | (uint(b * FOV_TAIL_RANGES + r) << (9u * n)) | ((n + 1u) << 27);
-			else w[kind] |= 1u << 29;
+			w[kind] |= 1u << td.rank[b];
+			break;
 		}
 	}
 	return w;
@@ -411,6 +410,9 @@ void main() {
 #ifdef COPY_STRIDE
 	if (v == 0u) for (int j = i; j < ta.counts.length(); j += 64) ta.counts[j] = 0u;
 #endif
+	if (i < 2 && v == 0u) td.along[i] = 0u;
+	memoryBarrierBuffer();
+	barrier();
 	if (i == 0 && v == 0u) {
 		ta.args[0] = 0u;
 		ta.args[1] = 1u;
@@ -426,7 +428,7 @@ void main() {
 	int b = i >> 1, side = i & 1;
 	if (b >= tk.n.x + tk.n.y) return;
 	int o = int(v) * BODY_SLOTS + b;
-	for (int k = 0; k <= TAIL_STRIPS; k++) td.rng[o * FOV_TAIL_RANGES + side * (TAIL_STRIPS + 1) + k] = vec4(1.0, 0.0, 0.0, 0.0);
+	for (int k = 0; k <= TAIL_STRIPS; k++) td.rng[o * FOV_TAIL_RANGES + side * (TAIL_STRIPS + 1) + k] = vec2(1.0, 0.0);
 	if (side == 0) {
 		td.sec[o] = vec4(0.0);
 		td.sec2[o] = vec4(0.0);
@@ -436,6 +438,18 @@ void main() {
 		TailBody q = tail_body(b >= tk.n.x, tb.body[4 * b], tb.body[4 * b + 1], tb.body[4 * b + 2], tb.body[4 * b + 3].x);
 		td.bod[2 * b] = q.E[2];
 		td.bod[2 * b + 1] = q.E[3];
+		// its place among its kind along the throat (a ray passes them in this order, or the other way)
+		int first = q.cube ? tk.n.x : 0, last = q.cube ? tk.n.x + tk.n.y : tk.n.x;
+		uint rank = 0u;
+		for (int j = first; j < last; j++) {
+			float w = tb.body[4 * j].w;
+			if (w < q.C.w || (w == q.C.w && j < b)) rank++;
+		}
+		uint kind = q.cube ? 1u : 0u;
+		td.rank[b] = rank;
+		td.slots[kind * uint(BODY_SLOTS) + rank] = uint(b);
+		// a tilted cube can extend along w by at most its bounding radius
+		if (abs(q.C.w) + q.reach < g_prof.z - 1e-4) atomicOr(td.along[kind], 1u << rank);
 	}
 	vec4 at = imageLoad(zone_cull, ivec3(i0, b, v));
 	if (at.w < 0.5 || any(notEqual(at.xyz, tb.body[4 * b].xyz))) return;
@@ -457,10 +471,8 @@ void main() {
 	bool strips = tk.n.z != 0 && hd.z > 0.5;
 	vec2 kk = imageLoad(zone_cull, ivec3(i0 + 4, b, v)).xy;
 	int K = int((side == 1 ? kk.y : kk.x) + 0.5);
-	float n0 = side == 1 ? hd.y : hd.x;
 	for (int k = 0; k <= TAIL_STRIPS; k++) {
 		vec2 range = vec2(1.0, 0.0);
-		vec2 copies = vec2(-1e9, 1e9);
 		if (strips) {
 			if (k < TAIL_STRIPS && k >= K) continue;
 			int j = k == TAIL_STRIPS ? K : k;
@@ -468,10 +480,8 @@ void main() {
 			vec2 sj = side == 1 ? tj.zw : tj.xy;
 			if (k == TAIL_STRIPS) {
 				range = hd.w > 0.5 ? vec2(bw.x, sj.y) : vec2(sj.x, bw.y);
-				copies = vec2(n0 + float(K), 1e9);
 			} else {
 				range = sj;
-				copies = vec2(n0 + float(k));
 			}
 			range += vec2(-tail_margin(range.x, half_w), tail_margin(range.y, half_w));
 		} else if (k == TAIL_STRIPS) {
@@ -480,7 +490,7 @@ void main() {
 		} else {
 			continue;
 		}
-		td.rng[o * FOV_TAIL_RANGES + side * (TAIL_STRIPS + 1) + k] = vec4(clamp(range, 0.0, GEO_PI), copies);
+		td.rng[o * FOV_TAIL_RANGES + side * (TAIL_STRIPS + 1) + k] = clamp(range, 0.0, GEO_PI);
 	}
 }
 #elif defined(TAIL_TILES)
@@ -521,7 +531,7 @@ void main() {
 	float dphi = chi > rad && GEO_PI - chi > rad ? asin(min(sin(rad) / sc, 1.0)) : GEO_PI;
 	// Keep the ranges the cone meets, in body order. Texels then test just those exact sectors
 	// and intervals. A tile has at most one mask per body, with one bit per range.
-	uint base = 0u, bodies = 0u, general = 0u;
+	uint base = 0u, bodies = 0u;
 	int nb = tk.n.x + tk.n.y;
 	for (int b = 0; b < nb; b++) {
 		int ob = int(v) * BODY_SLOTS + b;
@@ -533,7 +543,7 @@ void main() {
 			if ((side == 0 ? phi : GEO_PI - phi) > sec.w + dphi) continue;
 			for (int k = 0; k <= TAIL_STRIPS; k++) {
 				int r = side * (TAIL_STRIPS + 1) + k;
-				vec4 rg = td.rng[ob * FOV_TAIL_RANGES + r];
+				vec2 rg = td.rng[ob * FOV_TAIL_RANGES + r];
 				if (rg.x <= rg.y && chi + rad >= rg.x && chi - rad <= rg.y) mask |= 1u << r;
 			}
 		}
@@ -547,23 +557,15 @@ void main() {
 		if (bodies < TILE_INLINE) td.lists[base + 1u + bodies] = item;
 		else imageStore(pick_img, ivec3(2u * fov_tail_xy(xy, bodies - TILE_INLINE), v), uvec4(item, 0u, 0u, 0u));
 		bodies++;
-		// A tilted cube can extend along w by at most its bounding radius. Test the actual
-		// eye of this tile. A single body reaching either fillet keeps the general program
-		// for the whole kind. TAIL_QUADS also sends any pick_img overflow there.
-		bool cube = b >= tk.n.x;
-		float reach = (cube ? 2.0 : TAIL_REACH) * tb.body[4 * b + 3].x;
-		if (max(abs(eyes[6u * v].x), abs(tb.body[4 * b].w) + reach) >= g_prof.z - 1e-4)
-			general |= cube ? 2u : 1u;
 	}
-	if (bodies > 0u) td.lists[base] = xy.x | (xy.y << 12) | (v << 24) | (bodies << 25) | (general << 30);
+	if (bodies > 0u) td.lists[base] = xy.x | (xy.y << 12) | (v << 24) | (bodies << 25);
 }
 #elif defined(TAIL_QUADS)
 // A workgroup four tiles TAIL_TILES listed (a wave of sixteen would leave the most of the headset's
-// wave idle), an invocation a quad of 2 x 2 texels of one: each texel's ranges into pick_img
-// (fov_tail_ranges), and the quad listed for TAIL's balls if one of its texels' rays lies in a ball's
-// strip or band, for its cubes if in a cube's, so that TAIL's waves hold only quads where the tail
-// can be, and of one kind of body, as a rasterizer's hold only those a primitive covers (a wave of
-// both would go through both searches).
+// wave idle), an invocation a quad of 2 x 2 texels of one: each texel's bodies into pick_img
+// (fov_tail_bodies), and the quad listed for each of TAIL's passes that has one of them, so that TAIL's
+// waves hold only quads where the tail can be, and of one kind of body, as a rasterizer's hold only
+// those a primitive covers (a wave of two kinds would go through both searches).
 // Reserve a contiguous run for these four tiles. One bit per lane in each list:
 // two masks cover all 64 lanes. Nearby texels then tend to execute their search
 // together, including those close to the limit with many candidate turns.
@@ -577,7 +579,7 @@ void main() {
 	bool valid = t < ta.args[3];
 	uint start = t * FOV_TILE_WORDS, tile = valid ? td.lists[start] : 0u;
 	uint v = (tile >> 24) & 1u, l = lane & 15u;
-	uint bodies = (tile >> 25) & 31u, base = (lane >> 4) * uint(BODY_SLOTS);
+	uint bodies = tile >> 25, base = (lane >> 4) * uint(BODY_SLOTS);
 	uvec2 q = fov_tail_xy(uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu), l);
 	if (l < TILE_INLINE && l < bodies) s_items[base + l] = td.lists[start + 1u + l];
 	if (TILE_INLINE + l < bodies) s_items[base + TILE_INLINE + l] = imageLoad(pick_img, ivec3(2u * q, v)).x;
@@ -590,19 +592,19 @@ void main() {
 		float rho, s;
 		uvec3 id = uvec3(2u * q + uvec2(j & 1u, j >> 1), v);
 		if (!fov_tail_texel(id, d, p, rho, s)) continue;
-		uvec2 w = fov_tail_ranges(d, v, ax, base, bodies);
+		uvec2 w = fov_tail_bodies(d, v, ax, base, bodies);
 		imageStore(pick_img, ivec3(id), uvec4(w, 0u, 0u));
 		picks |= w;
 	}
 	uint bit = 1u << (lane & 31u);
 	uint lists = 0u;
 	for (uint kind = 0u; kind < 2u; kind++) {
-		if (picks[kind] == 0u) continue;
-		// Past three picks fov_tail_pick resumes over all bodies, not only this tile's masks.
-		bool cylinder = (picks[kind] >> 29) == 0u && (tile & (1u << (30u + kind))) == 0u;
-		uint slot = (cylinder ? 2u : 0u) + kind;
-		atomicOr(s_mask[2u * slot + (lane >> 5)], bit);
-		lists |= 1u << slot;
+		for (uint c = 0u; c < 2u; c++) {
+			if ((picks[kind] & (c == 0u ? td.along[kind] : ~td.along[kind])) == 0u) continue;
+			uint slot = 2u * c + kind;
+			atomicOr(s_mask[2u * slot + (lane >> 5)], bit);
+			lists |= 1u << slot;
+		}
 	}
 	barrier();
 	if (lane < 4u) {
@@ -620,13 +622,13 @@ void main() {
 		lists &= lists - 1u;
 		uint i = s_base[slot] + bitCount(s_mask[2u * slot + (lane >> 5)] & (bit - 1u));
 		if (lane >= 32u) i += bitCount(s_mask[2u * slot]);
-		td.lists[fov_tail_quad(slot & 1u, slot >= 2u, i)] = q.x | (q.y << 12) | (v << 24);
+		td.lists[fov_tail_quad(slot, i)] = q.x | (q.y << 12) | (v << 24);
 	}
 }
 #else
-// TAIL: a workgroup 16 quads TAIL_QUADS listed for its kind (TAIL_CUBES: the balls, then in a pass of its
-// own the cubes, over what the balls' left: the texture's alpha the way to what a texel shows), an
-// invocation a texel of one: the 2 x 2 texels of a quad side by side, as a fragment shader's.
+// TAIL: a workgroup 16 quads TAIL_QUADS listed for its pass, each over what the passes before left (the
+// texture's alpha the way to what a texel shows), an invocation a texel of one: the 2 x 2 texels of a
+// quad side by side, as a fragment shader's.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_e[64];
 // the texel of invocation lq of a workgroup in quad (as TAIL_QUADS lists it)
@@ -643,130 +645,80 @@ vec3 fov_tail_dir(uint quad, uint lq) {
 	return normalize((fovp.ray[id.z] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
 }
 
-// the first range from the from-th on (body b's range r: b FOV_TAIL_RANGES + r) of the sectors of
-// the bodies of TAIL's kind that its ray lies in (fov_tail_ranges'), -1 past the last: past the
-// three pick_img holds of a texel in more
-int fov_tail_pick(uint quad, uint lq, int from) {
-	uint v = quad >> 24;
-	vec3 d = fov_tail_dir(quad, lq), ax = fov_tail_axis(v);
-	float chi = geo_acos(clamp(dot(d, ax), -1.0, 1.0));
-	bool cubes = TAIL_CUBES == 1;
-	int nb = tk.n.x + tk.n.y;
-	int b0 = from / FOV_TAIL_RANGES;
-	for (int b = max(b0, cubes ? tk.n.x : 0); b < (cubes ? nb : tk.n.x); b++) {
-		int ob = int(v) * BODY_SLOTS + b;
-		vec4 sec = td.sec[ob];
-		if (sec.w <= 0.0) continue;
-		for (int r = b == b0 ? from - b0 * FOV_TAIL_RANGES : 0; r < FOV_TAIL_RANGES; r++) {
-			vec4 rg = td.rng[ob * FOV_TAIL_RANGES + r];
-			if (rg.x > rg.y || chi < rg.x || chi > rg.y) continue;
-			if (abs(fov_tail_azimuth(d, ax, sec.xyz, r / (TAIL_STRIPS + 1))) > sec.w) continue;
-			return b * FOV_TAIL_RANGES + r;
-		}
-	}
-	return -1;
-}
-#if defined(TAIL_CYLINDER) && TAIL_CUBES == 0
-// Bubble the closest interval to the front. Cross only disjoint slabs, so equal
-// depths (including two strips of one body) are still decided in body order.
-vec2 fov_tail_depth(uint pick, TailRay z) {
-	int b = int(pick) / FOV_TAIL_RANGES;
-	float d = (tb.body[4 * b].w - z.el) * z.dl;
-	float h = TAIL_REACH * tb.body[4 * b + 3].x + 1e-3;
-	return vec2(d - h, d + h);
-}
-uint fov_tail_front(uint word, TailRay z) {
-	if ((word >> 27) < 2u) return word;
-	uint a = word & 511u, b = (word >> 9) & 511u, c = (word >> 18) & 511u;
-	vec2 db = fov_tail_depth(b, z);
-	if ((word >> 27) == 3u) {
-		vec2 dc = fov_tail_depth(c, z);
-		if (dc.y < db.x) {
-			uint old = b;
-			b = c;
-			c = old;
-			db = dc;
-		}
-	}
-	if (db.y < fov_tail_depth(a, z).x) {
-		uint old = a;
-		a = b;
-		b = old;
-	}
-	return (word & (3u << 27)) | a | (b << 9) | (c << 18);
-}
-#endif
 void main() {
 	uint lq = gl_LocalInvocationIndex;
 	uint qi = 16u * gl_WorkGroupID.x + (lq >> 2);
-	uint kind = uint(TAIL_CUBES);
+	const uint kind = uint(TAIL_CUBES);
 #ifdef TAIL_CYLINDER
-	const bool cylinder = true;
+	const uint pass_ = kind;
 #else
-	const bool cylinder = false;
+	const uint pass_ = 2u + kind;
 #endif
-	bool listed = qi < ta.args[(cylinder ? 15u : 7u) + 4u * kind];
-	uint quad = listed ? td.lists[fov_tail_quad(kind, cylinder, qi)] : 0u;
+	bool listed = qi < ta.args[7u + 4u * pass_];
+	uint quad = listed ? td.lists[fov_tail_quad(pass_, qi)] : 0u;
 	uint v = quad >> 24;
 	vec3 d = vec3(0.0);
 	vec2 p;
 	float rho, s;
 	bool used = listed && fov_tail_texel(fov_tail_id(quad, lq), d, p, rho, s);
-	// the nearest way into a body among the texel's sectors' ranges: its body slot (-1: none), its
-	// colour there as zone_tail.gdshader lights it, and for a cube its dark edges' measure
-	// (look_box_edge), whose differences within the quad stand for a fragment shader's fwidth. Range
-	// after range (pick_img's, then fov_tail_pick's past them), each shaded at once. On the
-	// cylinder the ray is the same for every pick. Else a band can ask for the way out too.
+	// The nearest way into a body: its slot (-1: none) and what tail_hit takes. The bodies in the order
+	// the ray passes them, so that the first met as a rule hides the rest: those that start past it cost
+	// no search.
 	int hit = -1;
-#ifdef COUNT_COPIES
-	uint ranges = 0u, order = 0u;
-#endif
-	bool cube = false;
-	vec3 col = vec3(0.0);
-	float edge = -1.0;
 	float best = used ? imageLoad(out_img, ivec3(fov_tail_id(quad, lq))).a : FOV_SKY;
-	uvec2 pw = used ? imageLoad(pick_img, ivec3(fov_tail_id(quad, lq))).xy : uvec2(0u);
-	uint word = kind == 1u ? pw.y : pw.x;
+	uint mask = used ? imageLoad(pick_img, ivec3(fov_tail_id(quad, lq)))[kind] : 0u;
+#ifdef TAIL_CYLINDER
+	const bool far = false;
+	mask &= td.along[kind];
+#else
+	const bool far = true;
+	mask &= ~td.along[kind];
+#endif
+#ifdef COUNT_COPIES
+	uint ranges = uint(bitCount(mask));
+#endif
 	TailRay z;
 	vec4 ev = eyes[6u * v];
 	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-	bool through = !cylinder || tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, TAIL_PSI_MIN, false, z);
-#if defined(TAIL_CYLINDER) && TAIL_CUBES == 0
-	word = fov_tail_front(word, z);
-#endif
-	int pick = -1;
-	for (int n = 0; used && n < BODY_SLOTS * FOV_TAIL_RANGES; n++) {
-		if (uint(n) < ((word >> 27) & 3u)) {
-			pick = int((word >> (9u * uint(n))) & 511u);
-		} else {
-			if (cylinder || (word >> 29) == 0u) break;
-			pick = fov_tail_pick(quad, lq, pick + 1);
-			if (pick < 0) break;
-		}
-		int b = pick / FOV_TAIL_RANGES;
-		int ob = int(v) * BODY_SLOTS + b;
-		vec4 rg = td.rng[ob * FOV_TAIL_RANGES + pick % FOV_TAIL_RANGES];
-		bool far = !cylinder && rg.z < -5e8;
-		TailBody q = fov_tail_body(b);
-		float y, ang, psi;
-		int on;
-#ifdef COUNT_COPIES
-		ranges++;
-#endif
-		if (!through || (!cylinder && !tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, TAIL_PSI_MIN, far, z))) continue;
+	if (mask != 0u && !tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, TAIL_PSI_MIN, far, z)) mask = 0u;
+	float y = 0.0, ang = 0.0, psi = 0.0;
+	int on = 0;
+	while (mask != 0u) {
+		int r = z.dl > 0.0 ? findLSB(mask) : findMSB(mask);
+		mask &= ~(1u << uint(r));
+		int b = int(td.slots[kind * uint(BODY_SLOTS) + uint(r)]);
+		// Nothing of it nearer than its bounding ball's near end along the throat. Leave room for
+		// rounding and for the entry's tolerance.
+		float near = (tb.body[4 * b].w - z.el) * z.dl - (TAIL_CUBES == 1 ? 2.0 : TAIL_REACH) * tb.body[4 * b + 3].x - 1e-3;
 #ifdef TAIL_CYLINDER
-		// y is monotone here and len = y * z.cyl.y. Even the near end of the
-		// body's bounding ball may be behind a hit from an earlier range or pass.
-		// Leave room for rounding y and for the entry tolerance.
-		float first = (q.C.w - z.el) * z.dl - q.reach;
-		if ((first - 1e-3) * z.cyl.y > best) continue;
+		if (near > z.y0) near = z.at0.y + (near - z.y0) * z.cyl.y;
 #endif
-		if (!tail_meet(z, q, TAIL_PSI_MIN, rg.z, rg.w, far, y, ang, psi, on)) continue;
+		if (near > best) continue;
+		TailBody q = fov_tail_body(b);
+		float y1, ang1, psi1;
+		int on1;
+		if (!tail_meet(z, q, TAIL_PSI_MIN, -1e9, 1e9, far, y1, ang1, psi1, on1)) continue;
+		float len = tail_len(z, y1, on1);
+		if (!geo_finite(len) || len >= best) continue;
+		best = len;
+		hit = b;
+		y = y1;
+		ang = ang1;
+		psi = psi1;
+		on = on1;
+	}
+#ifdef COUNT_COPIES
+	count_texel(ranges, v, hit, uint(floor(psi / GEO_PI)));
+#endif
+	// lit as zone_tail.gdshader lights it, and for a cube its dark edges' measure (look_box_edge), whose
+	// differences within the quad stand for a fragment shader's fwidth
+	vec3 col = vec3(0.0);
+	float edge = -1.0;
+	if (hit >= 0) {
+		TailBody q = fov_tail_body(hit);
 		vec4 P, arrive;
 		float len;
 		tail_hit(z, y, ang, on, P, arrive, len);
-		if (!geo_finite(len) || len >= best || P.z + g_lift < 0.0) continue;
-		// lit as zone_tail.gdshader lights it
 		float l = on == 2 ? z.dl * (g_prof.w + length(P.xyz) - g_prof2.x) : tail_l(z, y);
 #ifdef TAIL_CYLINDER
 		// The whole bounding sphere is within the cylinder: geo_sdf's gradient is (1, 0).
@@ -780,40 +732,30 @@ void main() {
 		vec4 sh = sun * inversesqrt(max(dot(sun, sun), 1e-12));
 		vec4 uh = up4 * inversesqrt(max(dot(up4, up4), 1e-12));
 		vec4 qd = P - q.C;
-		vec3 albedo = tb.body[4 * b + 3].yzw;
 		vec4 nn;
-		float ed = -1.0;
 		if (q.cube) {
 			vec3 box = vec3(dot(qd, q.E[0]), dot(qd, q.E[1]), dot(qd, q.E[2])) / q.size;
 			vec3 ab = abs(box);
 			int f = ab.x >= ab.y && ab.x >= ab.z ? 0 : (ab.y >= ab.z ? 1 : 2);
 			nn = q.E[f] - dot(q.E[f], Np) * Np;
 			nn *= box[f] < 0.0 ? -1.0 : 1.0;
-			ed = look_box_edge(box);
+			edge = look_box_edge(box);
 		} else {
 			nn = qd - dot(qd, Np) * Np;
 		}
 		nn *= inversesqrt(max(dot(nn, nn), 1e-12));
-		vec3 c = look_body(albedo, dot(nn, sh), dot(nn, uh), -dot(nn, arrive), l);
-		if (!geo_finite(c.r + c.g + c.b)) continue;
-		best = len;
-		hit = b;
-#ifdef COUNT_COPIES
-		order = uint(floor(psi / GEO_PI));
-#endif
-		cube = q.cube;
-		col = c;
-		edge = ed;
+		col = look_body(tb.body[4 * hit + 3].yzw, dot(nn, sh), dot(nn, uh), -dot(nn, arrive), l);
+		// The floor hides what is under it by the way to it, but where a body stands on it the two
+		// ways differ by rounding alone.
+		if (!geo_finite(col.r + col.g + col.b) || P.z + g_lift < 0.0) hit = -1;
 	}
-#ifdef COUNT_COPIES
-	count_texel(ranges, v, hit, order);
-#endif
 #if TAIL_CUBES == 1
 	s_e[lq] = vec4(edge, float(hit), 0.0, 0.0);
 	barrier();
 #endif
 	if (hit < 0) return;
-	if (cube) {
+#if TAIL_CUBES == 1
+	{
 		// the quad's texels: 0 (x, y), 1 (x + 1, y), 2 (x, y + 1), 3 (x + 1, y + 1)
 		uint qb = lq & ~3u, row = qb + (lq & 2u), cl = qb + (lq & 1u);
 		float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
@@ -821,6 +763,7 @@ void main() {
 		float fw = max(abs(dx) + abs(dy), 1e-5);
 		col *= mix(0.45, 1.0, clamp((edge - 0.04) / fw + 0.5, 0.0, 1.0));
 	}
+#endif
 	uvec3 id = fov_tail_id(quad, lq);
 	if (fovp.pic.z > 0.5) {
 		vec2 p;
@@ -982,9 +925,9 @@ void main() {
 			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
 			hard = xa.w < 0.5;
 			w = geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, b, sigma, outward);
-#ifdef FLOOR_IN_ZONE
+#if defined(FLOOR_IN_ZONE) || defined(FLOOR_CLEAR)
 			if (hard) w = geo_exit_way(ale, eye, b, sigma, gap, outward);
-#elif !defined(FLOOR_CLEAR)
+#else
 			float dc, phi;
 			vec2 path;
 			int met = geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path);
@@ -994,20 +937,14 @@ void main() {
 #endif
 		}
 	}
-#ifndef FLOOR_IN_ZONE
+#if !defined(FLOOR_IN_ZONE) && !defined(FLOOR_CLEAR)
 	barrier();
 	if (hard) atomicOr(s_cut, 1u);
 	barrier();
 	if (s_cut != 0u) {
 		if (gl_LocalInvocationIndex == 0u) {
-			uint tile = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
-#ifdef FLOOR_CLEAR
-			LIST_ADD(cut.rest, 1u, n);
-			cut.tiles[uint(fovp.room.x) + n] = tile;
-#else
 			LIST_ADD(cut.probe, PROBE_TILES, n);
-			cut.tiles[n] = tile;
-#endif
+			cut.tiles[n] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
 		}
 		used = false;
 	}

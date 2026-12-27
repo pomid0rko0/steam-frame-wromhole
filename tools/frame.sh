@@ -8,7 +8,8 @@
 #   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat) and --copies counts instead of timing it;
+#                                            repeat, --angles=crowd a group) and --copies counts
+#                                            instead of timing it;
 #                                            --tour and --play (=3: laps) skip the comparison and
 #                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
@@ -16,7 +17,8 @@
 #   tools/frame.sh mcp                       local tool list, SSH to the game on first use
 # A local ZIP needs its own full stereo result. A commit/branch selects a successful
 # CI run and its exact artifact. Even a bare run rechecks the installed executable.
-# put and run leave alone an app in the middle of a speed check (one the owner started from the menu).
+# put and run leave alone an app in the middle of a speed check (one the owner started from the menu)
+# and one in a headset that is worn or has just been moved.
 # Nobody wearing it, the Frame stands by after 5 s (vrserver.txt: "entering standby"): SteamVR
 # pauses its compositor, the session never gets visible and Godot draws nothing (the log's
 # "refresh:" lines: gpu 0.00 ms, no "XR session visible"). run sets power.pauseCompositorOnStandby
@@ -25,7 +27,7 @@
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
 set -euo pipefail
-usage() { sed -n '6,18s/^# //p' "$0"; }
+usage() { sed -n '6,19s/^# //p' "$0"; }
 case ${1:-} in
 	--help|-h) usage; exit 0 ;;
 	--here|run|put|log|stop|mcp|--mcp-transport) ;;
@@ -46,8 +48,13 @@ if [ "${1:-}" = --here ]; then
 	vrcmd() { env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "$@"; }
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
-		running && [ "$(grep -E '^bench: (start|done)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
+		running && [ "$(grep -E '^bench: (start|done|stopped)' "$LOGS/godot.log" | tail -1 | cut -c1-12)" = "bench: start" ] \
 			&& echo "a speed check runs in the app now: not touching it (tools/frame.sh stop ends it)"
+	}
+	worn() {   # by the running app's own journal (godot/scene/wear.gd). Other apps leave none.
+		local said
+		running && said=$(grep '^headset: ' "$LOGS/godot.log" | tail -1) && [ "$said" != "headset: free" ] \
+			&& echo "the headset may be in use (${said#headset: }): not replacing the app in it"
 	}
 	awake() {   # on: the headset draws unworn; off: SteamVR's defaults
 		if [ "$1" = on ]; then
@@ -107,7 +114,7 @@ EOF
 	if [ "$1" = put ]; then
 		shift 2
 		verified "$upload" "$1"
-		busy && exit 1
+		if busy || worn; then exit 1; fi
 		printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" > "$upload.verified"
 		echo "verified $2 ($3, $5) inputs $4 executable $1"
 		shift 5
@@ -130,7 +137,7 @@ EOF
 			echo "on the Frame: $label ($variant, $origin) executable $digest"
 			id=$(game_id)
 			[ -n "$id" ] || { echo "$EXE is not in the Steam library: steamos-add-to-steam $EXE adds it (once)"; exit 1; }
-			busy && exit 1
+			if busy || worn; then exit 1; fi
 			stop
 			ASK=$HOME/$DATA/bench_at_start   # bench.gd's ASKED
 			if [ "${2:-}" = --bench ]; then
@@ -255,7 +262,7 @@ case ${1:-} in
 					shift
 					;;
 				--angles=*)
-					[[ $1 =~ ^--angles=[0-9]+(,[0-9]+)*$ ]] || { echo "expected --angles=3,0 or similar" >&2; exit 2; }
+					[[ $1 =~ ^--angles=[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "expected --angles=3,0 or --angles=crowd" >&2; exit 2; }
 					bench+=("$1")
 					shift
 					;;
