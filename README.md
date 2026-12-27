@@ -92,7 +92,7 @@ tools/export.sh            # только экспорт
 
 Собранную для ПК игру NixOS сама не запустит: в ней нет обычных путей к библиотекам. `nix develop -c ordinary-linux <файл>` запускает её как на обычном Linux, так же её проверяет CI.
 
-В настройках облачной сессии скрипт подготовки такой. Он берёт окружение из `main`, поэтому при изменениях flake менять его не нужно:
+В настройках облачной сессии скрипт подготовки такой. Он берёт окружение из `main`, поэтому при изменениях flake менять его не нужно. Облако запоминает его результат для следующих сессий, только если он уложился [примерно в пять минут](https://code.claude.com/docs/en/cloud-environments#script-requirements), поэтому драйвер шлема сюда не входит: `tools/adreno_stats.sh` соберёт его сам при первом запуске.
 
 ```
 set -e
@@ -104,7 +104,9 @@ if ! command -v nix; then
 	sh /tmp/install-nix --no-daemon --no-channel-add   # сам сверяет архив, который скачивает
 	ln -s ~/.nix-profile/bin/nix /usr/local/bin/nix
 fi
-nix --extra-experimental-features 'nix-command flakes' develop --profile /nix/var/nix/profiles/wormhole github:pomid0rko0/steam-frame-wromhole -c true
+cd "$(mktemp -d)"
+curl -fsSL --remote-name-all https://raw.githubusercontent.com/pomid0rko0/steam-frame-wromhole/main/{flake.nix,flake.lock}
+nix --extra-experimental-features 'nix-command flakes' develop --profile /nix/var/nix/profiles/wormhole path:. -c true
 ```
 
 Короткий хеш коммита виден в строке `build:` при запуске любой сборки, а также в имени ZIP при локальном экспорте и в Actions. Знак `+` после него означает, что исходники для выбранного пресета отличаются от коммита. Учитываются и новые ресурсы до `git add`, даже если Git их игнорирует. Кеш импорта, предыдущие сборки и исключённые пресетом тесты сами по себе метку не меняют.
@@ -125,7 +127,7 @@ nix --extra-experimental-features 'nix-command flakes' develop --profile /nix/va
 
 После передачи установщик проверяет файл на Frame и сохраняет результат в `~/.local/state/wormhole-vr/installed` за пределами каталога игры. Каждый `run` заново сверяет исполняемый файл **до** остановки игры и изменения настроек SteamVR. Для повтора достаточно `tools/frame.sh run` без аргументов. Если файл заменили вручную, установи проверенную сборку заново.
 
-Сборку ставь с ПК. `put` и `run` со сборкой читают её метку через Godot из flake, поэтому на самом шлеме, где Nix нет, они откажут. `run` без сборки, `stop` и `log` работают и там.
+Ставить и запускать можно и с самого шлема, из копии репозитория на нём: `tools/frame.sh` там те же команды, Nix и Godot для них не нужны. Локальный ZIP принимает только та машина, где он прошёл стереотест, поэтому на шлеме давай `put` коммит или ветку.
 
 Для команд с ПК, передачи сборки и [MCP](#разбор-сцены-через-mcp) нужен доступ по SSH к `steamos@frame.local`. При первом подключении сверь отпечаток ключа шлема и настрой вход по ключу через `ssh-copy-id steamos@frame.local`. Другой адрес или имя из конфигурации SSH задай через `WH_FRAME`, например `WH_FRAME=steamos@spare.local tools/frame.sh log`.
 

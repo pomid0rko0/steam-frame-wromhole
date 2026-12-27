@@ -36,6 +36,7 @@ runs:
         sh "$RUNNER_TEMP/install-nix" --no-daemon --no-channel-add --no-modify-profile
         ln -s "$(dirname "$(readlink -f ~/.nix-profile/bin/nix)")" /nix/bin
         nix develop --profile /nix/var/nix/profiles/wormhole -c true
+        nix build --profile /nix/var/nix/profiles/turnip .#turnip     # tools/adreno_stats.sh
         # without what only the building took; the second entry brings back what entering takes
         nix store gc
         nix develop -c true

@@ -1,5 +1,6 @@
 # The environment of every tool, test and export: Godot, its export templates, ref/'s Python, software
-# Vulkan and EGL, xvfb, Monado, and Mesa's Turnip with its noop drm-shim (for tools/adreno_stats.sh).
+# Vulkan and EGL, xvfb and Monado. Apart from it, as a package: Mesa's Turnip with its noop drm-shim,
+# which takes minutes to make and only tools/adreno_stats.sh needs.
 # The PC, CI and a cloud session all take it from here, so what passes on one passes on the others.
 # The tools enter it by themselves (tools/repo.sh); by hand: direnv (.envrc) or nix develop -c COMMAND.
 # It holds also on a PC that runs SteamVR and has GPUs: in this shell Godot finds Monado as its
@@ -7,7 +8,8 @@
 # implicit layers (including Steam's overlay) disabled, EGL uses software Mesa. The two rendering
 # suites select Vulkan for their own processes in tools/env.sh. The headset app runs from Steam.
 {
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # Not from GitHub, whose archives of other people's repositories a cloud session can't download.
+  inputs.nixpkgs.url = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz";
 
   outputs =
     { self, nixpkgs }:
@@ -208,9 +210,6 @@
             WORMHOLE_SHELL = "nix";
             # tools/export.sh: the export templates, which Godot takes from its user data
             GODOT_TEMPLATES = "${p.templates}";
-            # tools/adreno_stats.sh
-            TURNIP_ICD = "${p.turnip}/share/vulkan/icd.d/freedreno_icd.${cpu}.json";
-            DRM_SHIM = "${p.turnip}/lib/libfreedreno_noop_drm_shim.so";
             VK_ICD_FILENAMES = "${icds}/lvp_icd.${cpu}.json";
             RADV_ICD = "${icds}/radeon_icd.${cpu}.json";
             VK_LOADER_LAYERS_DISABLE = "~implicit~";

@@ -2,10 +2,10 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -115,19 +115,40 @@ def local_proof(records, archive, name):
     return proof
 
 
-def marker(tmp, binary):
-    # The flake's Godot, which can't reach SteamVR.
-    project = tmp / "inspect"
-    project.mkdir()
-    (project / "project.godot").write_text("config_version=5\n")
-    godot = os.getenv("GODOT") or "godot"
-    require(shutil.which(godot), "no Godot to read the build with: install Nix, which brings it (README)")
-    cmd = [godot, "--headless", "--path", project]
-    subprocess.run([*cmd, "--import"], stdout=subprocess.DEVNULL, check=True)
-    data = subprocess.check_output([*cmd, "-s", ROOT / "tools/read_build.gd", "--", binary, "--json"], text=True)
-    lines = [s for s in data.splitlines() if s.startswith("metadata: ")]
-    require(len(lines) == 1, "cannot read embedded build metadata")
-    return json.loads(lines[0].removeprefix("metadata: "))
+def marker(binary):
+    """build.json from the pack Godot embeds in the executable. Read here, so that an installation
+    needs only Python: the Frame has neither Godot nor Nix. The layout is that of Godot's own reader
+    (core/io/file_access_pack.cpp, PackedSourcePCK::try_open_pack), and test_export.sh compares the
+    two on every kind of build. Whatever an export of ours does not have is refused."""
+    data = binary.read_bytes()
+    # The executable ends with the pack's length and, once more, its signature.
+    end = len(data) - 12
+    require(end >= 0, "no pack embedded in the executable")
+    length, signature = struct.unpack_from("<Q4s", data, end)
+    pack = data[max(end - length, 0):end]
+    require(signature == b"GDPC" and len(pack) == length and pack.startswith(b"GDPC"),
+            "no pack embedded in the executable")
+    version, flags, files, at = struct.unpack_from("<I12xIQQ", pack, 4)     # 12x: the engine's version
+    # The flag: offsets count from the pack's start. Others are of encrypted or divided packs.
+    require(version in (3, 4) and flags == 2, f"unknown pack format {version}, flags {flags}")
+    count, = struct.unpack_from("<I", pack, at)
+    at += 4
+    found = []
+    for _ in range(count):
+        length, = struct.unpack_from("<I", pack, at)
+        entry = struct.Struct(f"<{length}sQQ16sI")
+        name, *rest = entry.unpack_from(pack, at + 4)
+        at += 4 + entry.size
+        if name.rstrip(b"\0").removeprefix(b"res://") == b"build.json":
+            found.append(rest)
+    require(len(found) == 1, f"expected one build.json in the executable, found {len(found)}")
+    offset, size, md5, flags = found[0]
+    require(not flags, f"build.json is not a plain file: flags {flags}")
+    content = pack[files + offset:files + offset + size]
+    require(hashlib.md5(content).digest() == md5, "damaged build.json in the executable")
+    build = json.loads(content)
+    require(isinstance(build, dict) and isinstance(build.get("commit"), str), "invalid build.json in the executable")
+    return build
 
 
 def prepare(records, tmp, build, check):
@@ -155,7 +176,7 @@ def prepare(records, tmp, build, check):
     digest = sha256(binary)
     if local:
         require(proof["executable"] == digest, "executable differs from the verified export")
-    meta = marker(tmp, binary)
+    meta = marker(binary)
     require(meta["commit"] == short, "embedded label does not match the verified build")
     if local:
         require(all(meta[k] == proof[k] for k in ("variant", "inputs", "attempt")),
@@ -175,5 +196,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         prepare(args.records, args.tmp, args.build, args.check)
-    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, struct.error, zipfile.BadZipFile,
+            subprocess.CalledProcessError) as error:
         raise SystemExit(f"cannot verify Frame build: {error}") from error

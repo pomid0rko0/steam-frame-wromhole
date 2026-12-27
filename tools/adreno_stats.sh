@@ -39,6 +39,9 @@ for a in "$@"; do
 	esac
 done
 [ -z "${KEEP_LOG:-}" ] || KEEP_LOG=$(realpath -m "$KEEP_LOG")
+# The driver this tree's flake.nix names, whatever shell the tool was started from.
+TURNIP=$(nix --extra-experimental-features "nix-command flakes" build --option warn-dirty false \
+	--no-link --print-out-paths "$ROOT#turnip") || exit 2
 test_tmp || exit 2
 LOG=$TEST_TMP/log
 DATA=$TEST_TMP/data    # a fresh user:// each run: Godot's pipeline cache would skip the compiler
@@ -55,7 +58,8 @@ import_scripts || exit 2
 # for every program by then.
 ( on_exit
   export XDG_DATA_HOME=$DATA MESA_SHADER_CACHE_DISABLE=true VK_ENABLE_PIPELINE_CACHE=false
-  export VK_ICD_FILENAMES=$TURNIP_ICD LD_PRELOAD=$DRM_SHIM FD_GPU_ID=750 MESA_VK_WSI_DEBUG=sw
+  export FD_GPU_ID=750 MESA_VK_WSI_DEBUG=sw
+  export VK_ICD_FILENAMES=$(echo "$TURNIP"/share/vulkan/icd.d/*.json) LD_PRELOAD=$TURNIP/lib/libfreedreno_noop_drm_shim.so
   export IR3_SHADER_DEBUG=fs,vs,cs,nocache
   godot_x "$LOG" 300 --path . --resolution 320x180 --render-thread safe -s "$SCENE" -- "${ARGS[@]}" ) &
 wait "$!"

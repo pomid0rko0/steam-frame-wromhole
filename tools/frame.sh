@@ -22,8 +22,7 @@
 # and the end of --bench set SteamVR's defaults back (true, 5 s).
 # Where: WH_FRAME (default steamos@frame.local; .local names through avahi where the system's
 # resolver has no mDNS), by an SSH key (ssh-copy-id once); on the Frame itself, right here.
-# There put, and run with a build, refuse: frame_build.py reads the build with the flake's Godot, and
-# the Frame has no Nix.
+# So it and frame_build.py need no more than SteamOS has, and gh for a build from CI.
 set -euo pipefail
 usage() { sed -n '6,16s/^# //p' "$0"; }
 case ${1:-} in
