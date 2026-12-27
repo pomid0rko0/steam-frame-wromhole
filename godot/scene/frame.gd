@@ -21,7 +21,7 @@ var strip: String
 var strip_visible: bool
 var plate: Color
 var status: String
-var cursor: int
+var rows: Dictionary    # Menu.drawn: the same value in every frame until the menu draws again
 var notice: String
 var notice_left: float
 var snap: bool
@@ -134,7 +134,7 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	strip_visible = m.menu.strip.visible
 	plate = m.menu.plate_mat.albedo_color
 	status = m.menu.text
-	cursor = m.menu.cursor
+	rows = m.menu.drawn
 	notice = m.menu.notice_text
 	notice_left = m.menu.notice_left
 	snap = m.snap_armed
@@ -216,13 +216,9 @@ func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.menu.visible = m.menu.open
 	m.menu.strip_on = settings.strip
 	m.menu.strip.visible = strip_visible
-	m.menu.plate_mat.albedo_color = plate
-	m.menu.strip_mat.albedo_color = plate
 	m.menu.notice_text = notice
 	m.menu.notice_left = notice_left
-	m.menu.cursor = cursor
-	if m.menu.open:
-		m.menu._set_text(status)
+	m.menu.show_recorded(status, rows, plate)
 	if m.menu.strip_label.text != strip:
 		m.menu.display_line(strip)
 	m.foveation.show = settings.show_foveation

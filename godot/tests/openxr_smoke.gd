@@ -15,7 +15,8 @@ extends SceneTree
 ## and keeps it, at any size, its fovea ahead without eye tracking (Monado has none); the zones row
 ## tints its coarse texels; the gaze dot shows and hides; the gravity row
 ## switches the gravity view (the floor, the arrows, off: A steps round);
-## frames made too slow for the display turn the head and the line below red; and the speed
+## frames made too slow for the display turn the head and the line below red; a recorded frame
+## replayed after changes to the rate, the size and the foveation shows the menu as it was; and the speed
 ## check's row runs it through (bench.gd: the comparison, then the tour, at rates Monado does not
 ## offer: it stays at 20; the tour all the way with the ball and the cube held in the throat),
 ## closing the menu, the line below saying how it goes and what came out, and puts the rate, the
@@ -27,6 +28,7 @@ extends SceneTree
 ##   tools/test_openxr.sh
 
 const U := preload("res://tests/util.gd")
+const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
 
@@ -38,6 +40,10 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
 var shares := 1
+var server: Server              # of the replay
+var recorded := 0               # its frame, with the menu open
+var look: Array                 # Util.menu_look then
+var rows: Dictionary            # Menu.drawn before the replay
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 
@@ -62,7 +68,7 @@ func _initialize() -> void:
 func _process(_delta: float) -> bool:
 	frames += 1
 	# the frame before was drawn at these sizes (Menu.set_eye changes them at a frame's start)
-	if frames > 2 and main.in_xr and Vector2i(main.xr.get_render_target_size()) != main.xr_view.size:
+	if frames > 2 and main.in_xr and not (server and server.control) and Vector2i(main.xr.get_render_target_size()) != main.xr_view.size:
 		mismatched.append([frames - 1, Vector2i(main.xr.get_render_target_size()), main.xr_view.size])
 	var p: Menu = main.menu
 	var r: FrameRate = main.rate
@@ -173,6 +179,8 @@ func _process(_delta: float) -> bool:
 				slow_draw.text())
 		print("slow frames: ", p.text.replace("\n", " | "), "  seconds ", r.seconds)
 		U.check("too slow: judged, red", _indicator(false), str(r.seconds))
+	if j > 60 and j < 70:
+		_replay(p, j - 61)
 	var b: Bench = main.bench
 	if j == 70:
 		b.warm = 0.1
@@ -300,7 +308,7 @@ func _foveation(p: Menu, step: int) -> void:
 		U.check("выкл: the floor per pixel", fov.level == 0 and _value(p, "fov") == "выкл" and not fov.enabled
 				and main.renderer.floor_quad.material_override == main.renderer.floor_mat)
 		U.check("Monado: no eye tracking, the fovea ahead", not fov.gaze_on
-				and _row(p, "fov").name_label.text == "фовеация · по центру")
+				and _labels(p, "fov")[0].text == "фовеация · по центру")
 		p.choose_scale(0.8)
 		p.select("fov")
 		p.change(1)
@@ -370,6 +378,51 @@ func _gravity(p: Menu) -> void:
 		print("  ", seen)
 
 
+## What only a real runtime's menu has: the rate, the size, the foveation. All of them change after
+## the frame is recorded, one of them (110%, yellow) before it has taken effect. scene_mcp_test.gd has the rest.
+func _replay(p: Menu, step: int) -> void:
+	if step == 0:
+		server = Server.new(main, "test", 0)
+		main.add_child(server)
+		p.set_open(true)
+		p.bench_status("замер: 3,1 мс")
+		p.select("scale")
+		p.change(1)
+	elif step == 1:
+		recorded = server.last
+		look = U.menu_look(p)
+		U.check("a frame recorded with 110% picked, 144 Hz chosen, the foveation off", recorded > 0 and _value(p, "scale") == _shown(p, 1.1)
+				and _color(p, "scale") == p.COLOR_PENDING and _value(p, "rate") == "144 Гц" and _value(p, "fov") == "выкл")
+		p.move(1)
+		p.choose_scale(0.9)
+		p.choose_foveation(2)
+		p.show_foveation(true)
+		main.rate.choose(90.0)
+		p.bench_status("замер: другой\nпропусков 0")
+	elif step == 3:
+		rows = p.drawn
+		U.check("other settings since", _value(p, "scale") == _shown(p, 0.9) and _value(p, "rate") == "90 Гц"
+				and _value(p, "fov") == "средняя" and _value(p, "zones") == "вкл" and _eye() == _at(p, 0.9))
+		server.control = Server.ControlSession.new(main, server.current, server.views)
+		main.drive = server._play
+		server.control.show(server._frame(recorded), {})
+	elif step == 4:
+		main.rate.changed.emit()        # as when vrcmd has written the rate
+	elif step == 5:
+		U.check("replay: the rate, the size, the foveation and the result as they were", U.menu_look(p) == look,
+				str(look.filter(func(s: String) -> bool: return not U.menu_look(p).has(s))).left(300))
+		server._release()
+	elif step == 7:
+		U.check("release: the menu of now, the images at 90%", p.drawn.lines == rows.lines and p.drawn.bench == rows.bench
+				and _eye() == _at(p, 0.9) and main.xr_view.size == _at(p, 0.9), str(_eye()))
+		server.queue_free()
+		p.show_foveation(false)
+		p.choose_foveation(0)
+		p.choose_scale(1.0)
+		p.bench_status("")
+		p.set_open(false)
+
+
 ## The images OpenXR takes for each eye, as Godot makes them (truncated).
 func _eye() -> Vector2i:
 	return Vector2i(main.xr.get_render_target_size())
@@ -389,20 +442,21 @@ func _shown(p: Menu, s: float) -> String:
 	return "%d%% (%d×%d)" % [roundi(s * 100.0), e.x, e.y]
 
 
-func _row(p: Menu, key: String) -> Menu.Row:
-	for r in p.rows:
-		if r.key == key:
-			return r
-	return null
+## The menu row's two labels: its name, its value.
+func _labels(p: Menu, key: String) -> Array:
+	for i in p.rows.size():
+		if p.rows[i].key == key:
+			return p.labels[i]
+	return []
 
 
 ## The menu row's value as shown, and its colour.
 func _value(p: Menu, key: String) -> String:
-	return _row(p, key).value_label.text
+	return _labels(p, key)[1].text
 
 
 func _color(p: Menu, key: String) -> Color:
-	return _row(p, key).value_label.modulate
+	return _labels(p, key)[1].modulate
 
 
 ## A stand-in for SteamVR: its settings file with this app at 90 Hz, and a vrcmd that keeps the
