@@ -39,8 +39,9 @@ const SPHERE_COLORS := [Color(0.62, 0.27, 0.22), Color(0.25, 0.45, 0.62), Color(
 		Color(0.3, 0.55, 0.35), Color(0.5, 0.3, 0.6), Color(0.65, 0.45, 0.2)]
 const PILLAR_COLOR := Color(0.55, 0.45, 0.38)
 const BOX_COLOR := Color(0.42, 0.48, 0.58)
-# Field lines (docs/gravity.md, «Показ»). Leave room in each chunk for arrows
-# as well as the strip. A line crossing a chunk boundary must keep its outline.
+# Field lines (docs/gravity.md, «Показ»), sizes for the video's throat: on a wider one all of them grow
+# with it (_line_unit). Leave room in each chunk for arrows as well as the strip. A line crossing a
+# chunk boundary must keep its outline.
 const LINE_TOP := 2.0           # m over the curved zone's top
 const LINE_REACH := 3.0         # m beyond the zone radius along chart y
 const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
@@ -105,6 +106,7 @@ func _setup_materials() -> void:
 	floor_mat.set_shader_parameter("view_far", Main.FAR)
 	foveation.sample_mat = floor_mat
 	foveation.xr = xr
+	field_lines.tab = foveation.tab_tex
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
 	first_mats[0].shader = FIRST_BALL_SHADER
@@ -191,16 +193,8 @@ func materials() -> Array[ShaderMaterial]:
 	return out
 
 
-## The throat's shape and what is built for it (WormholeSpace.set_profile's list): the profile,
-## the sweep table, the floor's lift and gravity there. Slow in GDScript: not per frame.
+## The throat's shape and height in the shaders, and gravity there: each time they change.
 func upload_space() -> void:
-	var tab := space.sweep_table()
-	_sweep_tex = ImageTexture.create_from_image(tab.image)
-	_sweep_axes = tab.axes
-	_profile()
-
-
-func _profile() -> void:
 	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
 	var gt := space.gravity_table()
 	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
@@ -208,27 +202,27 @@ func _profile() -> void:
 		_grav_tex = ImageTexture.create_from_image(img)
 	else:
 		_grav_tex.update(img)
-	var g := Vector2(space.grav_a, space.grav_k)
+	var g := Vector2(space.grav_log, space.grav_k)
 	for m in materials():
 		_space_params(m)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
 	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
 	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
-	foveation.set_space(prof, prof2, _sweep_axes, _sweep_tex,
+	foveation.set_space(prof, prof2, _tabx(),
 			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
-	field_lines.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
+	field_lines.set_space(prof, prof2, _tabx(), Vector2(space.lift, space.grav_beta))
 
 
-## The throat's length or height changed. The sweep table stays valid. Rebuilding field lines
+## The throat's shape or height changed. Rebuilding field lines
 ## on the main thread would stall the slider. Hide stale lines until _lines_ready has a
 ## result for the latest shape.
 func space_changed() -> void:
-	_profile()
+	upload_space()
 	_lens_statics()
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_lines_want = true
 	_arrows_shown(false)
-	if _lines_task < 0:
+	if _lines_task < 0 and gravity_view == 2:
 		_lines_start()
 
 
@@ -239,14 +233,13 @@ var _lines_built := []          # what it built: [line_chunks']
 
 func _lines_start() -> void:
 	_lines_want = false
-	var shape := Vector4(space.rho0, space.h, space.fillet, space.lift)
 	_lines_built = []
-	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(shape), false, "field lines")
+	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.shape()), false, "field lines")
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
-func _lines_build(shape: Vector4) -> void:
-	_lines_built = [line_chunks(WormholeSpace.new(shape.x, shape.y, shape.z, shape.w))]
+func _lines_build(shape: WormholeSpace) -> void:
+	_lines_built = [line_chunks(WormholeSpace.new(shape.rho0, shape.h, shape.fillet, shape.lift))]
 
 
 func _exit_tree() -> void:
@@ -308,16 +301,19 @@ func _arrows_shown(on: bool) -> void:
 
 
 var _grav_tex: ImageTexture
-var _sweep_tex: ImageTexture
-var _sweep_axes := Vector4.ZERO
+
+
+## The sweep table's axes (geo_G_column): how sigma scales on either side of r_min.
+func _tabx() -> Vector4:
+	return Vector4(2.0 * space.fillet / space.r(0.0), 1.0 / (0.5 - sin(0.5 * space.th0) ** 2), 0.0, 0.0)
 
 
 func _space_params(m: ShaderMaterial) -> void:
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
 	m.set_shader_parameter("g_prof", Vector4(space.rho0, space.fillet, space.Lc, space.L))
 	m.set_shader_parameter("g_prof2", Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0))
-	m.set_shader_parameter("g_tabx", _sweep_axes)
-	m.set_shader_parameter("g_tab", _sweep_tex)
+	m.set_shader_parameter("g_tabx", _tabx())
+	m.set_shader_parameter("g_tab", foveation.tab_tex)
 	m.set_shader_parameter("g_lift", space.lift)
 	m.set_shader_parameter("g_beta", space.grav_beta)
 
@@ -482,9 +478,9 @@ static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 
 
 ## A body round C (a point of R^4) reaching reach (chord) stays out of the curved zone's ball, in a
-## flat universe.
+## flat universe (its w single precision: on a long throat that is worlds apart by many metres).
 func out_of_zone(C: Vector4, reach: float) -> bool:
-	return absf(absf(C.w) - space.h) < 1e-6 and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
+	return absf(absf(C.w) - space.h) < 1e-6 + 1.2e-7 * space.h and Vector3(C.x, C.y, C.z).length() >= space.Rout + reach
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
@@ -614,6 +610,8 @@ func _tangent_pair(C: Vector4) -> Array:
 func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
 	foveation.gravity = gravity_view > 0
+	if gravity_view == 2 and _lines_want and _lines_task < 0:
+		_lines_start()
 	_arrows_shown(gravity_view == 2 and _lines_task < 0)
 	print("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
@@ -769,11 +767,12 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 ## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's).
 ## On the vertical surface x = 0 take the polar angle from +z, n = (0, sin a, cos a).
 static func line_chunks(sp: WormholeSpace) -> Dictionary:
-	var k := int((sp.Rout + LINE_REACH) / LINE_STEP)
+	var unit := _line_unit(sp)
+	var k := int((sp.Rout / unit + LINE_REACH) / LINE_STEP)
 	var out := {"n": 0, "in": PackedFloat32Array(), "data": PackedFloat32Array()}
 	for side in [1.0, -1.0]:
 		for i in range(-k, k + 1):
-			var pts := _field_line(sp, side, i * LINE_STEP)
+			var pts := _field_line(sp, side, i * LINE_STEP * unit)
 			if pts.size() >= 2:
 				_line_chunks(sp, pts, out)
 	return out
@@ -801,6 +800,11 @@ static func line_mesh() -> ArrayMesh:
 	return m
 
 
+## How much bigger the lines are than on the video's throat.
+static func _line_unit(sp: WormholeSpace) -> float:
+	return maxf(1.0, sp.Rout / (Main.THROAT_RADIUS + Main.FILLET))
+
+
 ## In the orthonormal frame of the meridian (dl, r da), the negative
 ## gradient of the potential f(l) cos a. On the vertical axis a = 0
 ## exactly, including where both components vanish at the middle.
@@ -809,8 +813,10 @@ static func _force(sp: WormholeSpace, p: Vector2) -> Vector2:
 	return Vector2(-f[1] * cos(p.y), f[0] * sin(p.y) / sp.r(p.x))
 
 
+## The force's direction by the potential's rate: deep in a narrow throat the force itself is too weak
+## for a number.
 static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
-	var t := _force(sp, p).normalized()
+	var t := Vector2(-sp.gravity_rate(p.x)[1] * cos(p.y), sin(p.y)).normalized()
 	return Vector2(t.x, t.y / sp.r(p.x))
 
 
@@ -818,15 +824,20 @@ static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
 ## has the sign of -(r' f' cos² a + f/r sin² a). Stop at the floor or at
 ## a zero of the field. The latter are at l = sin a = 0: a step no longer
 ## than the distance to them in the cylinder metric, with all its stages
-## inside it (third-order Runge-Kutta), reaches one without stepping past it.
+## inside it (third-order Runge-Kutta), reaches one without stepping past it. Nor longer than a share of the way round the throat, nor than the way
+## to a fillet and, on it, a quarter of its radius. The line down the axis is straight.
 static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
-	var top := sp.Rout + LINE_TOP
+	var unit := _line_unit(sp)
+	var top := sp.Rout + LINE_TOP * unit
 	if top + sp.lift <= 0.0:
 		return []
 	var p := Vector2(side * (Vector2(y, top).length() - sp.Rout + sp.L), atan2(y, top))
 	var pts := [[p.x, p.y, _force(sp, p).length()]]
 	while true:
-		var ds := minf(LINE_DS, Vector2(p.x, sp.rho0 * sin(p.y)).length())
+		var ds := minf(LINE_DS * unit, Vector2(p.x, sp.rho0 * sin(p.y)).length())
+		if y != 0.0:
+			ds = minf(ds, 0.06 * sp.r(p.x))
+			ds = minf(ds, maxf(maxf(absf(p.x) - sp.L, sp.Lc - absf(p.x)), 0.0) + 0.25 * sp.fillet)
 		if ds == 0.0:
 			break
 		var k1 := _field_dir(sp, p)
@@ -861,7 +872,13 @@ static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
 ## all positive (body.gdshaderinc, ARROWS), not a mesh of its own. An arrow a hair nearer the eye
 ## than its line. Into out (line_chunks), a chunk each LINE_STEPS steps.
 static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void:
-	var w := LINE_WIDTH + ARROW_RIM
+	var unit := _line_unit(sp)
+	var half_width := LINE_WIDTH * unit
+	var rim := ARROW_RIM * unit
+	var gap := ARROW_GAP * unit
+	var length := 0.5 * ARROW_LENGTH * unit
+	var half_arrow := ARROW_HALF * unit
+	var w := half_width + rim
 	# each point's two vertices: [(l, a), x across, colour]
 	var pairs := []
 	for i in pts.size():
@@ -877,7 +894,7 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 	# barycentric, x across the line]]
 	var arrows := []
 	var s := 0.0
-	var next := 0.5 * ARROW_GAP
+	var next := 0.5 * gap
 	for i in range(1, pts.size()):
 		var a: Array = pts[i - 1]
 		var b: Array = pts[i]
@@ -891,15 +908,15 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 			var side := Vector2(-t.y, t.x)
 			var c := _gravity_color(lerpf(a[2], b[2], f))
 			# the coloured triangle, and the outline's round it: (along t, across) from where it stands
-			var tip := 0.5 * ARROW_LENGTH * t
-			var inner := [tip, -tip + ARROW_HALF * side, -tip - ARROW_HALF * side]
-			var back := -(0.5 * ARROW_LENGTH + ARROW_RIM) * t
-			var outer := [tip + 2.0 * ARROW_RIM * t, back + (ARROW_HALF + 2.0 * ARROW_RIM) * side, back - (ARROW_HALF + 2.0 * ARROW_RIM) * side]
+			var tip := length * t
+			var inner := [tip, -tip + half_arrow * side, -tip - half_arrow * side]
+			var back := -(length + rim) * t
+			var outer := [tip + 2.0 * rim * t, back + (half_arrow + 2.0 * rim) * side, back - (half_arrow + 2.0 * rim) * side]
 			var vs := []
 			for o: Vector2 in outer:
 				vs.append([Vector2(at.x + o.x, at.y + o.y / rr), c, _barycentric(o, inner), o.dot(side)])
 			arrows.append([(i - 1) / LINE_STEPS, vs])
-			next += ARROW_GAP
+			next += gap
 		s += len
 	var steps := pts.size() - 1
 	var first := 0
@@ -908,7 +925,7 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 		for i in LINE_STEPS + 1:
 			for v: Array in pairs[mini(LINE_STEPS * ch + i, steps)]:
 				var x: float = v[1]
-				var across := Vector2(LINE_WIDTH - x, LINE_WIDTH + x)
+				var across := Vector2(half_width - x, half_width + x)
 				_line_vertex(out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
 		for a in LINE_ARROWS:
 			var has_arrow: bool = first < arrows.size() and arrows[first][0] == ch
@@ -916,10 +933,10 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 				if has_arrow:
 					var v: Array = arrows[first][1][k]
 					var x: float = v[3]
-					_line_vertex(out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(out, v[0], v[1], true, v[2], Vector2(half_width - x, half_width + x))
 				else:
 					var x: float = last[1]
-					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(half_width - x, half_width + x))
 			if has_arrow:
 				first += 1
 		out.n += 1

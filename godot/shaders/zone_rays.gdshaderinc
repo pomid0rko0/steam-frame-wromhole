@@ -19,11 +19,13 @@
 // only how many: two rings side by side in a texel leave nothing of what is behind them.
 
 const float ZONE_PI2 = 6.28318530717959;
+const int ZONE_TRIES = 64;        // blocks of copies of a wide body tried there (1 or 2 on average)
 const int ZONE_COPIES = 40;       // copies tried on the cylinder at most (one as a rule: zone_first)
 const int ZONE_APART = 8;         // copies in one texel told apart
-const float ZONE_SMALL = 0.6;     // rad: a body that spans less of the throat has edges to take straight
-const int ZONE_STEPS = 48;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
-const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it
+const float ZONE_SMALL = 0.6;     // rad: a body that spans less of the throat has edges to take straight (zone_wide)
+const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
+const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
+const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
 
 // How far from its centre in R^4 a body reaches: the 4D box [-s, s]^4 lies within 2 s of its centre; a
@@ -160,23 +162,24 @@ ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float s
 // four slabs') changes at some rate, and that rate by no more than bend per unit (the way's
 // curvature: a slab is flat and a ball's distance only curves up), so the part is not reached
 // before g + dg s - bend s^2 / 2 = 0: the furthest of the parts' roots. No shape of the throat or the
-// body lets a step pass a way in, and near one the steps are Newton's.
-float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend) {
+// body lets a step pass a way in, and near one the steps are Newton's. along: the body and all it
+// covers moved by up to that much along w either way. tol: a point so near a surface is on it.
+float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol) {
 	vec4 g, dg;
 	if (q.cube) {
 		vec4 v = q.slab * p - q.offset;
 		dg = q.slab * dp;
 		dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
-		g = abs(v) - q.size;
+		g = abs(v) - q.size - along * abs(q.slab[2]);
 	} else {
 		vec3 d = p - q.c;
 		float D = sqrt(dot(d, d) + q.off * q.off);
-		g = vec4(D - q.size, -1.0, -1.0, -1.0);
+		g = vec4(D - q.size - along, -1.0, -1.0, -1.0);
 		dg = vec4(dot(d, dp) / max(D, GEO_TINY20), 0.0, 0.0, 0.0);
 	}
 	vec4 r = sqrt(dg * dg + 2.0 * bend * max(g, vec4(0.0)));
 	vec4 s = mix((dg + r) / max(bend, GEO_TINY20), 2.0 * g / max(r - dg, vec4(GEO_TINY20)), lessThan(dg, vec4(0.0)));
-	s = mix(vec4(0.0), s, greaterThan(g, vec4(ZONE_TOL)));
+	s = mix(vec4(0.0), s, greaterThan(g, vec4(tol)));
 	return max(max(s.x, s.y), max(s.z, s.w));
 }
 
@@ -187,10 +190,11 @@ vec2 zone_slab_theta(float A, float w, float q2) {
 	float R = g_prof.y, th0 = g_prof2.w;
 	float dx = g_prof2.x - A, dw = w - (g_prof.z - R * geo_sin(th0));
 	float d = sqrt(dx * dx + dw * dw);
-	float c = (R * R + d * d - q2) / max(2.0 * R * d, GEO_TINY20);
-	if (c >= 1.0) return vec2(1.0, 0.0);
-	if (c <= -1.0) return vec2(th0, 0.5 * GEO_PI);
-	float at = geo_atan2(dw, dx), al = geo_acos(c);
+	// by the half angle: the cosine of a body's on a wide bend is 1 in float32
+	float s2 = (q2 - (R - d) * (R - d)) / max(4.0 * R * d, GEO_TINY20);
+	if (s2 <= 0.0) return vec2(1.0, 0.0);
+	if (s2 >= 1.0) return vec2(th0, 0.5 * GEO_PI);
+	float at = geo_atan2(dw, dx), al = 2.0 * geo_asin(sqrt(s2));
 	vec2 s = vec2(1e9, -1e9);
 	for (int k = -1; k <= 1; k++) {
 		float a1 = max(at - al + ZONE_PI2 * float(k), th0), a2 = min(at + al + ZONE_PI2 * float(k), 0.5 * GEO_PI);
@@ -456,7 +460,7 @@ bool zone_copy(ZonePath z, ZoneBody q, ZoneRow r, float n, float side, inout Zon
 #endif
 		vec3 p, dp, e;
 		zone_unrolled(r, q.c.z, s * r.along - a * r.across, p, dp, e);
-		float step = zone_step(q, p, dp, r.along.x * r.along.x / g_prof.x);
+		float step = zone_step(q, p, dp, r.along.x * r.along.x / g_prof.x, 0.0, ZONE_TOL + ZONE_ULPS * g_prof.x);
 		if (step == 0.0) {
 			if (i == 0 && cut && r.eye) return false;
 			float half_ = zone_half(r, n);
@@ -488,7 +492,67 @@ bool zone_first(ZonePath z, ZoneBody q, ZoneRow r, vec2 band, vec2 near, bool be
 	return met <= last;
 }
 
-bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float psi_c, float dmax, float first, bool eye, inout ZoneHit h) {
+// A body that takes more of the throat's girth than that, where the throat is hardly wider than it: no two edges,
+// and its copies run into one another. By the middle ray alone.
+bool zone_wide(ZonePath z, ZoneBody q, float A, float q2, float psi_c, float dmax, float first, bool eye, inout ZoneHit h) {
+	// the copies whose window (the ray goes along l by lam dmax across it) reaches into the slab
+	// (l within hw of the centre's), a run of whole numbers (l moves by 2 pi lam a copy)
+	float c2 = q2 - (g_prof.x - A) * (g_prof.x - A);
+	if (!z.passes || z.m2 <= 0.0 || c2 <= 0.0 || !(z.cyl.x > 0.0)) return false;
+	float hw = sqrt(c2);
+	float ya = (q.c.z - z.l2) * z.dl2;
+	vec2 sl = vec2(max(ya - hw, 0.0), min(ya + hw, z.m2));
+	if (sl.x > sl.y) return false;
+	// copy n's window: from the angle dmax before the body's, psi_c, to dmax past it, where the
+	// ray is in the slab. x: the angle off psi_c. It passes that at yc metres of the cylinder
+	// from its start, at l = lc
+	float lam = z.dl2 / z.cyl.x;       // dl / dpsi
+	float n0 = max(ceil((z.at2.x + max(sl.x * z.cyl.x, 0.0) - psi_c - dmax) / ZONE_PI2), first);
+	float n1 = floor((z.at2.x + min(sl.y, z.m2) * z.cyl.x - psi_c + dmax) / ZONE_PI2);
+	// The first copy the ray goes into. A ray that hardly moves along l has as many to try as
+	// turns, so they are tried in blocks: the middle one of a block against the body and all it
+	// covers moved along by the block's reach. What misses that has none. What meets it is halved,
+	// down to a copy.
+	float block = 1.0;
+	for (int i = 0; i < ZONE_TRIES && n0 <= n1; i++) {
+		float half_ = 0.5 * (block - 1.0);
+		float y1 = ZONE_PI2 / z.cyl.x;     // metres of the cylinder a turn
+		float yc = (ZONE_PI2 * n0 + (psi_c - z.at2.x)) / z.cyl.x + half_ * y1;
+		float lc = z.l2 + z.dl2 * yc;
+		float x0 = -yc * z.cyl.x;
+		float x = max(-dmax, max((sl.x - yc - half_ * y1) * z.cyl.x, x0 - half_ * ZONE_PI2));
+		float xb = min(dmax, (min(sl.y, z.m2) - yc + half_ * y1) * z.cyl.x);
+		bool in_ = false;
+		for (int j = 0; j < ZONE_STEPS && x <= xb; j++) {
+#ifdef COUNT_STEPS
+			count_step();
+#endif
+			vec2 sc = geo_sincos(psi_c + x);
+			float step = zone_step(q, vec3(g_prof.x * sc.yx, lc + lam * x), vec3(g_prof.x * vec2(-sc.x, sc.y), lam), g_prof.x, half_ * y1, ZONE_TOL + ZONE_ULPS * g_prof.x);
+			if (step == 0.0) {
+				in_ = block > 1.0 || j > 0 || !eye || x != x0;
+				break;
+			}
+			x += step;
+		}
+		if (!in_) {
+			n0 += block;
+			block *= 2.0;
+		} else if (block > 1.0) {
+			block *= 0.5;
+		} else {
+			float y = yc + x / z.cyl.x;
+			float len = z.at2.y + y * z.cyl.y;
+			if (len >= h.len) return false;
+			h = ZoneHit(len, 2, y, 0.0, ~0u, 1e-7);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float A, float q2, float psi_c, float dmax, float first, bool eye, inout ZoneHit h) {
+	if (dmax > ZONE_SMALL) return zone_wide(z, q, A, q2, psi_c, dmax, first, eye, h);
 	float rho = g_prof.x;
 	float n0 = max(ceil((z.at2.x - psi_c - dmax) / ZONE_PI2), first), n1 = floor((z.at3.x - psi_c + dmax) / ZONE_PI2);
 	if (n0 > n1) return false;
@@ -499,13 +563,6 @@ bool zone_cylinder(ZonePath z, ZoneBody q, ZoneFoot f, float psi_c, float dmax, 
 	// none behind where the ray starts there
 	n0 = max(n0, ceil(-(r.s0 + r.around) / max(r.ds, GEO_TINY20)));
 	ZoneHit g = h;
-	if (dmax > ZONE_SMALL) {
-		vec2 band = vec2(-r.around, r.around);
-		if (!zone_first(z, q, r, band, zone_near(r, band, vec2(0.0), n0, n1), false, g) || g.len >= h.len) return false;
-		g.rays = ~0u;
-		h = g;
-		return true;
-	}
 	vec2 band = zone_edges(r, q);
 	if (band.x >= band.y) return false;
 	// the middle ray, else another of the texel's
@@ -543,12 +600,11 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 	float q2 = reach * reach - q.off * q.off;
 	if (q2 <= 0.0) return false;
 	float psi_c = geo_atan2(q.c.y, q.c.x);
-	// the angle the bounding ball spans from the axis: 1 - cos dmax = q^2 / (2 r A), r >= r_min
-	float cd = 1.0 - q2 / max(2.0 * g_prof2.z * A, GEO_TINY20);
-	float dmax = cd > -1.0 ? geo_acos(cd) : GEO_PI;
+	// the angle the bounding ball spans from the axis: sin^2(dmax / 2) = q^2 / (4 r A), r >= r_min
+	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
 #ifdef ZONE_CYLINDER
 	// the bodies wholly along the cylinder (foveation.gdshaderinc's tiles)
-	return z.passes && z.m2 > 0.0 && zone_cylinder(z, q, f, psi_c, dmax, direct ? -1e9 : 1.0, z.first == 2, h);
+	return z.passes && z.m2 > 0.0 && zone_cylinder(z, q, f, A, q2, psi_c, dmax, direct ? -1e9 : 1.0, z.first == 2, h);
 #else
 	float R = g_prof.y;
 	// past the throat they part by its turns too, up to a whole one
@@ -569,7 +625,10 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 			eye = eye && x == z.eye.y;
 			float c = z.g.b / g_prof2.x;
 			float bend = max((1.0 - c * c) / R, 1.0 / g_prof2.z);
-			bool middle = f.a == 0.0;       // on the middle ray's own way in
+			float turn = 2.0 * geo_F(z.g.b, z.g.ul).x;
+			// the middle ray alone: a body as wide as the throat where it is (zone_wide, by its own r there)
+			bool one = f.a == 0.0 || q2 > 4.0 * sqrt(A * A + q.off * q.off) * A * pow(sin(0.5 * ZONE_SMALL), 2.0);
+			bool middle = one;              // on its own way in
 			for (int i = 0; i < ZONE_STEPS && go * (xb - x) > 0.0; i++) {
 #ifdef COUNT_STEPS
 				count_step();
@@ -585,10 +644,10 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 				if (k == 3) half_ = max(half_, winds * abs(p.x * e.y - p.y * e.x));
 				ZoneBody near = q;
 				if (!middle) near.size += half_;
-				float step = zone_step(near, p, dp, bend);
-				// the body's angle again no sooner than the turn's rate allows, at most sqrt(2) times this
-				// one from here on (geo_F's 1 - u, a half at the edge)
-				float window = dmax + wider / g_prof2.z;
+				float step = zone_step(near, p, dp, bend, 0.0, ZONE_TOL + ZONE_ULPS * speed * max(x, 1.0));
+				// the body's angle again no sooner than the turn's rate allows: from here on at most sqrt(2)
+				// times (geo_F's 1 - u, a half at the edge) this one outward and the leg's innermost inward
+				float window = min(dmax + wider / g_prof2.z, GEO_PI);
 				float rel = way.x - psi_c + window;
 				float ahead = rel < 0.0 ? -rel : 0.0;
 				if (!direct && rel < ZONE_PI2) ahead = ZONE_PI2 - rel;      // past copy 0
@@ -599,7 +658,7 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 				if (step == 0.0 && ahead == 0.0) {
 					if (i == 0 && eye) break;
 					vec2 band = zone_band(q, p, dp, e);
-					uint rays = f.a > 0.0 ? zone_bits(band / half_) : ~0u;
+					uint rays = one ? ~0u : zone_bits(band / half_);
 					if (rays != 0u) {
 						if (!middle && band.x < 0.0 && band.y > 0.0) {
 							middle = true;
@@ -616,12 +675,12 @@ bool zone_meet(ZonePath z, ZoneBody q, ZoneFoot f, bool direct, inout ZoneHit h)
 				}
 				// the way per x grows with x (geo_F): outward no faster than at the step's far end
 				float dx = step / (k == 1 ? speed : zone_leg_speed(z, min(x + step / speed, xb)));
-				if (ahead > 0.0) dx = max(dx, 0.7 * ahead * dot(p.xy, p.xy) / (z.g.b * speed));
+				if (ahead > 0.0) dx = max(dx, 0.7 * ahead / (k == 1 ? turn : z.g.b * speed / dot(p.xy, p.xy)));
 				x += go * dx;
 			}
 		} else if (k == 2) {
 			if (z.passes && z.m2 > 0.0 && q2 > (g_prof.x - A) * (g_prof.x - A)
-					&& zone_cylinder(z, q, f, psi_c, dmax, direct ? -1e9 : 1.0, eye, h)) return true;
+					&& zone_cylinder(z, q, f, A, q2, psi_c, dmax, direct ? -1e9 : 1.0, eye, h)) return true;
 		} else {
 			// straight: from the eye, or out of the zone for good
 			vec2 p = vec2(z.eye.x, 0.0), dp = z.dir, sc = vec2(0.0, 1.0);

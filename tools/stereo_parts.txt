@@ -1,15 +1,8 @@
 # CI's share of tools/test_stereo.sh among its machines: line n is the parts (UNITS) PART=n runs.
 # Shared out by each part's cost as tools/test_stereo.sh's own timings give it (its last lines: a
-# part's renders' seconds and its traces'), so that every machine ends at about the same time: the
-# first three run theirs after other checks (ci.yml: export tests, the longest of all, the Godot
-# tests, the headset's compiler) and so take a few renders and short traces; the longest traces, of
-# the places in the curved zone and at its edge, are spread over the others. Every part exactly once
-# (the test checks).
-desktop headset spoiled check4 crv12
-crv19 crv23 crf10 crv0 crf20 check2 gravity2
-crf26 crv3 crv11 crf22 crv10 crf21 crf15 check0 check5
-crv9 crf3 crf19 crf23 crv1 crf0 crf18 crf7
-crf9 crv8 crf11 crv4 crf1 crv14 crv18 check3 gravity3
-crv26 crv5 crv25 crv16 crf17 crv6 crf24 crv20 check1 crv7 crf12
-crf5 crf25 crf16 crv22 crf6 crv21 crv15 crf13 gravity1
-crv2 crf2 crf8 crv17 crf4 crv24 crf14 crv13 gravity0
+# part's renders' seconds and its traces'), so that the machines end at about the same time. Every
+# part exactly once (the test checks).
+crv9 crv5 crf23 crf11 crv23 crv22 crv16 crf6 crv17 crv0 crf13 crf10 crv10 check3 crv18 gravity3 desktop check4
+crv27 crv28 crv25 crf3 crf8 crv26 crf26 crf17 crf1 crf12 crv14 crv13 headset crv15 check0 check2 crv20
+crf27 crf5 crv11 crv2 crv4 crv8 crv12 crf22 crf16 crf19 crf0 crf21 crv7 crf24 gravity0 check1 gravity2 crf20
+crf28 crv3 crf2 crf9 crf25 crf4 crv24 spoiled crv6 crv19 crv1 crf14 crv21 crf7 crf15 gravity1 crf18 check5

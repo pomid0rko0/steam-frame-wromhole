@@ -40,6 +40,9 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
+#ifdef DIRECT
+#define GEO_EYE_FLAT
+#endif
 #if defined(ARROWS) || defined(BEAM)
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #else
@@ -101,6 +104,20 @@ varying vec2 v_line;
 #endif
 
 
+#ifdef FIRST
+// the point of the space on the line Q0 + c N nearest c = 0 (N about normal there): Newton on c
+vec4 geo_onto(vec4 Q0, vec4 N) {
+	float c = 0.0;
+	for (int i = 0; i < 4; i++) {
+		vec4 Q = Q0 + c * N;
+		float rho = length(Q.xyz);
+		vec3 s = geo_sdf(rho, Q.w);
+		c -= s.x / (s.y * dot(Q.xyz, N.xyz) / rho + s.z * N.w);
+	}
+	return Q0 + c * N;
+}
+#endif
+
 void vertex() {
 	vec4 P;
 #ifndef CUBE
@@ -149,7 +166,7 @@ void vertex() {
 	}
 	e1 = normalize(e1);
 	vec4 e2 = geo_cross4(T, e1, N);
-	P = geo_onto(C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2), N);
+	P = C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2);      // off the space by its bend over a finger's width: geo_l_of puts it there
 	nrm = vec4(0.0);
 #else
 	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);
@@ -264,8 +281,7 @@ void vertex() {
 	v_l = pl;
 	v_h = P.z + g_lift;
 	// to find where the headset's GPU makes a ray of the search not finite (the PC's never do):
-	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex (ZONE: in a
-	// node of the table about it)
+	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex
 	if (fell > 0.0) v_col = mix(v_col, fell > 0.75 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 1.0), 0.7);
 }
 

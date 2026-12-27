@@ -41,7 +41,6 @@ const DRAG_CUBE := 1.05
 # evict a toy. Main checks that a full world and both hands can be drawn.
 const MAX_BALLS := 8
 const MAX_CUBES := 6
-const WORLD_RADIUS := 40.0           # m: an invisible wall that keeps balls and cubes nearby (WormholeSpace.wall_offset)
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
@@ -197,7 +196,7 @@ func step(delta: float, hands: Array[Ball]) -> void:
 				continue
 			var before: Array = [b.l, b.n, b.U, b.still]
 			var k := drag(b)
-			var s := space.dynamics_step(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
+			var s := space.free_motion(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
 			b.l = s[0]
 			b.n = s[1]
 			b.U = _air(s[2], k, 0.5 * DT)
@@ -321,11 +320,11 @@ func _chart_gravity(x: Vector3) -> Vector3:
 	return -GRAVITY * (fp * nn.z * nn + f / r * (Vector3(0.0, 0.0, 1.0) - nn.z * nn))
 
 
-## The space moved vertically. Carry each centre and its frame, projecting
-## onto the accessible surface before resolving contacts of the whole body.
-func shifted(old_lift: float) -> void:
+## The space has another shape or height (old: WormholeSpace.shape before it). Carry each centre and its
+## frame onto the surface before resolving contacts of the whole body.
+func shifted(old: WormholeSpace) -> void:
 	for b: Body in balls + cubes:
-		_place(b, space.shifted(b.l, b.n, _carried(b), old_lift))
+		_place(b, space.moved(b.l, b.n, _carried(b), old))
 		b.still = 0.0
 		settle(b)
 
@@ -417,8 +416,8 @@ func _statics(b: Ball) -> void:
 				normal = d.normalized()
 	var cx := space.wall_offset(x)
 	var cr := cx.length()
-	if cr > WORLD_RADIUS - rad:
-		var pen := cr - (WORLD_RADIUS - rad)
+	if cr > space.wall() - rad:
+		var pen := cr - (space.wall() - rad)
 		if pen > depth:
 			depth = pen
 			normal = -cx / cr
@@ -567,7 +566,7 @@ func _box_at(l: float, n: Vector3, F: Array) -> Array:
 ## Free motion: the centre moves as a ball does, the axes are transported along and turn by w.
 func _integrate_cube(c: Cube) -> void:
 	var k := drag(c)
-	var s := space.dynamics_step(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
+	var s := space.free_motion(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
 	c.l = s[0]
 	c.n = s[1]
 	c.U = _air(s[2], k, 0.5 * DT)
@@ -775,7 +774,9 @@ func _wake(c: Cube, b: Body) -> void:
 ## fourth axis N from C + E p to hit the space at X = C + E p + t N.
 ## If M is the normal at X then M·dX = 0, so the height's derivative
 ## on the box is Eᵀ (vertical - M N.z/(M·N)).
-func _on_box(box: Array, p: Vector3) -> Array:
+## The box ends at half size a along N too. In a throat narrower than the box a line may turn along the
+## space or miss it, and the point is then the box's own nearest it.
+func _on_box(box: Array, p: Vector3, a: float) -> Array:
 	var N: Vector4 = box[4]
 	var P: Vector4 = box[0] + p.x * box[1] + p.y * box[2] + p.z * box[3]
 	var t := 0.0
@@ -787,8 +788,8 @@ func _on_box(box: Array, p: Vector3) -> Array:
 			var q := space.point_of(X)
 			var M := space.normal4(q[0], q[1])
 			var off := space.off_surface(X)
-			var den := N.dot(M)
-			t -= off / den
+			var den := maxf(N.dot(M), 0.1)
+			t = clampf(t - off / den, -a, a)
 			D = Vector4(0.0, 0.0, 1.0, 0.0) - M * (N.z / den)
 			if absf(off) < 1e-6:
 				break
@@ -824,17 +825,18 @@ func _floor_support(a: float, box: Array) -> Array:
 			var peak := uphill[uphill.max_axis_index()]
 			if curve == 0.0 or peak * peak * span > tilt:
 				continue
-		var at := _on_box(box, p)
+		var at := _on_box(box, p, a)
 		var scale := 1.0 / curve if curve > 0.0 else 0.0
-		while scale > 0.0:
+		var least := 1e-6 * scale
+		while scale > least:
 			var D: Vector4 = at[3]
 			var g := Vector3(D.dot(box[1]), D.dot(box[2]), D.dot(box[3]))
 			var q := (p - scale * g).clamp(-extent, extent)
 			var gain := g.dot(p - q)
 			if gain <= SLOP * 0.01:
 				break
-			var trial := _on_box(box, q)
-			if trial[1] > at[1] - 0.25 * gain:
+			var trial := _on_box(box, q, a)
+			if not trial[1] <= at[1] - 0.25 * gain:
 				scale *= 0.5
 				continue
 			p = q
@@ -931,11 +933,11 @@ func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 					var k := o.min_axis_index()
 					found.append([q, -signf(q[k]) * f[k], o[k]])
 	var cx := space.wall_offset(x)
-	if cx.length() > WORLD_RADIUS - reach:
+	if cx.length() > space.wall() - reach:
 		for s: Vector3 in CORNERS:
 			var P := space.wall_offset(x + a * (s.x * f[0] + s.y * f[1] + s.z * f[2]))
-			if P.length() > WORLD_RADIUS:
-				found.append([a * s, -P.normalized(), P.length() - WORLD_RADIUS])
+			if P.length() > space.wall():
+				found.append([a * s, -P.normalized(), P.length() - space.wall()])
 	for h in found:
 		contacts.append(_contact(c, h[0], WormholeSpace.vector_from_chart(side, n, h[1]), null,
 				Vector3.ZERO, Vector4.ZERO, h[2], FRICTION_CUBE, RESTITUTION_CUBE, group))

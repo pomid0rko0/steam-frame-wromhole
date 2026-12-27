@@ -7,7 +7,7 @@
 // zone_rays.gdshaderinc finds). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
 // zone before following the ray into either flat world. Without it the includer gives it only rays
 // clear of the floor in the zone: the search even unused takes twice the registers on the headset
-// and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares
+// and halves the pixels it works on at once (tools/adreno_stats.sh). The includer declares
 // in its buffers:
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright

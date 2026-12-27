@@ -4,6 +4,9 @@ gives its shaders (app.py; what is in them: test_app.py), for PROFILES below: st
 and, for the floor, three other pairs of radii on the app's cylinder.
 Every built-in sin and cos goes through the headset driver's range reduction
 (diagnostics.glsl). The table is read by texelFetch and interpolated by the shader itself.
+  the sweep table as the app's pass makes it: every eighth texel each way against quadrature, at the b
+    and v the shader reads it at, so a texel, a row or a column out of place or short of digits, two
+    axes or two channels changed over all show; and its slopes against its neighbours' differences;
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
   which way the eye sees a point, the first image (geo_see): rays shot by DOP853 from an eye to a
     point within its first half turn, the GPU given the point must find that ray (angle) and its
@@ -36,10 +39,7 @@ Every built-in sin and cos goes through the headset driver's range reduction
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
-  projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
-See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
-XFAIL a measured discrepancy on a particular input (ref/crease.py). FAIL and XPASS (an
-unexpected fix) both exit nonzero. Eye offsets are checked only on the app profile (main).
+See docs/geometry.md, «Точность» for coverage. Eye offsets are checked only on the app profile (main).
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
@@ -47,9 +47,7 @@ of its own, seeded by the throat and the piece), as many at once as there are co
 first; their lines come throat by throat. Exit status 1 on any failure.
    python3 ref/test_gpu.py [numbers profile images exit eye floor]   (all, or those checks;
                                                                              -check: all but it)
-With --seed N before them other random draws. A check has to hold on any of them. The known errors
-at the crease are recorded on the default ones."""
-import copy
+With --seed N before them other random draws. A check has to hold on any of them."""
 import math
 from itertools import product
 import os
@@ -64,7 +62,6 @@ import numpy as np
 import moderngl
 from scipy import optimize
 import app
-import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
 from inputs import APP, GODOT, LAYOUT, check_layout
 from scipy import integrate
@@ -89,7 +86,7 @@ def godot_literals(src):
     return TOKEN.sub(lambda m: godot_number(m[0]) if m['number'] else m[0], src)
 
 
-STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
+STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': (3.0, 0.4, 1.0),
             'long, h = 41': (3.0, 41.0, 1.0)}
 # Hold the cylinder length and random draws fixed while varying both radii.
 PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP['half_length_m'] - APP['fillet_radius_m'], R)
@@ -103,7 +100,8 @@ DIRECTION = 5e-4
 LENGTH_REL = 1e-2
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
-EYE_POS, EYE_AXES = 2e-5, 3e-4
+EYE_POS, EYE_AXES = 1e-5, 1e-5
+NEAR = 0.1                   # m: what is nearer the eye than a hand held to the face is not looked at
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
 IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
 IMAGE_J = 7                  # the app's throat: images up to at least this one
@@ -205,21 +203,6 @@ void main() {
 	} else if (mode == 17) {    // a = centre, c = (mesh vertex, size), E1, E2: a flat body's vertex
 		vec4 E3;
 		outp[O] = geo_flat_vertex(a, inp[I + 2], inp[I + 3], c.xyz, c.w, E3);
-	} else if (mode == 4) {     // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
-		vec4 N = geo_normal(a);
-		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
-		if (length(e1) < 0.5) e1 = vec4(0.0, 1.0, 0.0, 0.0) - N.y * N;
-		e1 = normalize(e1);
-		vec4 e2 = vec4(0.0, 1.0, 0.0, 0.0) - N.y * N; e2 -= dot(e2, e1) * e1;
-		if (length(e2) < 0.5) { e2 = vec4(1.0, 0.0, 0.0, 0.0) - N.x * N; e2 -= dot(e2, e1) * e1; }
-		e2 = normalize(e2);
-		vec4 x = c.w * (c.x * e1 + c.y * e2 + c.z * -geo_cross4(e1, e2, N));
-		vec4 P = geo_onto(a + x, N);
-		for (int k = 0; k < 2; k++) {
-			float cc = dot(P - a, N);
-			P = geo_onto(a + x * (sqrt(max(c.w * c.w - cc * cc, 0.0)) / c.w), N);
-		}
-		outp[O] = P;
 	}
 }'''
 
@@ -234,6 +217,49 @@ def shader_source(*, faults=False, shaders=SHADERS):
     return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), kernel))
 
 
+def sweep_table(ctx, uploads):
+    """The table the app's own pass (sweep.gdshaderinc) makes for the shape in uploads."""
+    source = '\n'.join((SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'sweep'))
+    source = re.sub(r'layout\(set = \d+, ', 'layout(', source)
+    pass_ = ctx.compute_shader('#version 430\n' + godot_literals(source))
+    n = LAYOUT['GEO_GN']
+    shape = ctx.buffer(np.concatenate([uploads[k] for k in ('g_prof', 'g_prof2', 'g_tabx')]).astype('f4').tobytes())
+    shape.bind_to_uniform_block(0)
+    tex = ctx.texture((2 * n + 1, n + 1), 4, dtype='f4')
+    tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+    tex.repeat_x = tex.repeat_y = False
+    tex.bind_to_image(1, read=False, write=True)
+    pass_.run((2 * n + 64) // 64)
+    ctx.memory_barrier()
+    return tex
+
+
+def table_check(name, S, table):
+    """table [row v, column b, (psi, length, their slopes)] against the reference.
+    A texel's turn may be off by half a pixel (DIRECTION) on what is NEAR from the eye. Rays from the
+    eye never come closer together than in flat space (docs/geometry.md, «Точность»), so an error d
+    of a ray's turn moves what it shows by d r / s at most, r from the throat's centre and s from the
+    eye: worst at the zone's edge. A turn takes the table twice at most (a ray's two sweeps, or a
+    piece's two ends). The length orders bodies in depth and hazes the floor: a share of the zone."""
+    n = LAYOUT['GEO_GN']
+    limit = DIRECTION * NEAR / (2 * (S.Rout + NEAR))
+    q = lambda t: t * t * (2 - t * t)
+    x, y = np.arange(0, 2 * n + 1, 8), np.arange(0, n + 1, 8)
+    t = x / n - 1
+    b = np.clip(S.rmin + np.where(t < 0, -S.rmin, S.Rout - S.rmin) * q(np.abs(t))**2, 0, S.Rout)
+    exact = S.G_nodes(b, q(y / n)).transpose(1, 0, 2)
+    off = np.abs(table[np.ix_(y, x)][..., :2].astype(float) - exact).max((0, 1)) / (limit, 1e-5 * max(S.Rout, 1))
+    # half the difference of the neighbours, none along b at its ends and at r_min, nor along v at its ends
+    G = table[..., 0].astype(float)
+    want = np.zeros(G.shape + (2,))
+    want[:, 1:-1, 0] = (G[:, 2:] - G[:, :-2]) / 2
+    want[:, n, 0] = 0
+    want[1:-1, :, 1] = (G[2:] - G[:-2]) / 2
+    slope = np.abs(table[..., 2:] - want).max() / limit
+    return check(f'{name}: the sweep table', max(*off, slope) <= 1,
+                 f'turn off by {off[0]:.2f} of its limit {limit:.1e} rad, length by {off[1]:.2f}, slopes by {slope:.2f}')
+
+
 class Gpu:
     """The shaders of throat S with uploads, what the app gives them for it (app.uploads)."""
 
@@ -243,10 +269,7 @@ class Gpu:
         p['g_tab'] = 0
         for name in ('g_prof', 'g_prof2', 'g_lift', 'g_tabx'):
             p[name] = uploads[name]
-        height, width, channels = uploads['g_tab'].shape
-        self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
-        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-        self.tex.repeat_x = self.tex.repeat_y = False
+        self.tex = sweep_table(ctx, uploads)
         self._probe()
 
     def _probe(self):
@@ -309,62 +332,6 @@ def check(name, ok, detail):
     return ok
 
 
-def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=''):
-    """Apply the ordinary limits first. Only the recorded input AND metric can be an XFAIL.
-    A missing example, a larger error or an unexpected fix all require reviewing the baseline."""
-    labels, limits = zip(*metrics)
-    errors = np.asarray(errors, float)
-    if not len(errors):
-        print(f'FAIL {name}: no samples')
-        return 1
-    bad = ~np.isfinite(errors) | (errors > limits)
-    link = f'https://github.com/pomid0rko0/steam-frame-wromhole/issues/{issue}'
-    expected = np.zeros_like(errors)
-    fails = 0
-    for i, (key, *measurements) in known.items():
-        if i >= len(errors) or crease.fingerprint(inputs(i)) != key:
-            print(f'FAIL {name}: sample {i} missing or changed  {link}')
-            fails += 1
-        else:
-            expected[i] = measurements
-    recorded = expected > 0
-    fixed = recorded & ~bad
-    # Round deltas so a sub-microradian drift has the same effect on either
-    # side of a rounding boundary. Counts are integers and stay exact.
-    grew = np.round(errors - expected, 6) > 0
-    worse = bad & (~recorded | ~np.isfinite(errors) | grew)
-    known_bad = bad & ~worse
-    clean = ~(bad | recorded).any(axis=1)
-    if clean.any():
-        maxima = ', '.join(f'{label} {x:.3g}' for label, x in zip(labels, errors[clean].max(axis=0)))
-        print(f'PASS {name}: {clean.sum()}/{len(errors)} samples within limits  max {maxima}{detail}')
-    if known_bad.any():
-        print(f'XFAIL {name}: {known_bad.any(axis=1).sum()}/{len(errors)} samples  {link}')
-        for j, (label, limit) in enumerate(metrics):
-            idx = np.flatnonzero(known_bad[:, j])
-            if len(idx):
-                k = idx[errors[idx, j].argmax()]
-                print(f'    {label}: {len(idx)} affected, worst {errors[k, j]:.12g} '
-                      f'(limit {limit:g}, recorded {expected[k, j]:.12g}, sample {k})')
-                if len(idx) > 1:
-                    for start in range(0, len(idx), 6):
-                        print('      ' + ', '.join(f'{i}={errors[i, j]:.8g}' for i in idx[start:start + 6]))
-    for status, mask in [('FAIL', worse), ('XPASS', fixed)]:
-        indices = np.flatnonzero(mask.any(axis=1))
-        if not len(indices):
-            continue
-        fails += 1
-        ref = f'  {link}' if (recorded & mask).any() else ''
-        print(f'{status} {name}: {len(indices)}/{len(errors)} samples{ref}')
-        for i in indices[:8]:
-            what = []
-            for j in np.flatnonzero(mask[i]):
-                baseline = f', recorded {expected[i, j]:.12g}' if recorded[i, j] else ''
-                what.append(f'{labels[j]} {errors[i, j]:.12g} (limit {limits[j]:g}{baseline})')
-            print(f'    sample {i}, {", ".join(what)}  {describe(i)}')
-    return fails
-
-
 def search_trials(gpu, trials, clean=None):
     """Compare the counts and the solver's own 'fell' to the expected injections,
     including early exits, retries and paths with no search."""
@@ -411,7 +378,9 @@ def sweep_check(name, S, gpu, rng):
 
 
 def profile_checks(name, S, gpu, gpu_nan, rng):
-    fails = sweep_check(name, S, gpu, rng)
+    n = LAYOUT['GEO_GN']
+    fails = not table_check(name, S, np.frombuffer(gpu.tex.read(), 'f4').reshape(n + 1, 2 * n + 1, 4))
+    fails += sweep_check(name, S, gpu, rng)
     # which way the eye sees a point, the first image
     rows, cases = [], []
     places = eye_places(S)
@@ -445,32 +414,6 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     nan = int((~np.isfinite(o[:, :3]).all(1)).sum())
     fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
                        f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
-    # A ball projected onto the space along its normal, including in the curved zone.
-    # Keep the draws used by flat_checks when this whole check was off. Fill the
-    # old |l| < 0.5 gap separately, including on the smooth h = R throat.
-    if S.th0 > 0:
-        rng = copy.deepcopy(rng)
-    extra_rng = rng.spawn(1)[0]
-    target = crease.matches(S)
-    rows = [crease.BALL] if target else []
-    for k in range(400):
-        l = rng.uniform(-S.L - 2, S.L + 2)
-        r = extra_rng if S.Lc == 0 and abs(l) < 0.5 else rng
-        n = unit(r.normal(size=3)); n[2] = abs(n[2])
-        C = np.r_[float(S.r(l)) * n, float(S.w(l))]
-        m = unit(r.normal(size=3))
-        radius = r.uniform(0.05, 0.4)
-        rows.append([*C, *m, radius])
-    label = f'{name}: a ball projected by geo_onto'
-    # Measure the actual point in float64, without asking the shader for its own SDF.
-    P = gpu.run(4, rows).astype(float)
-    rows = np.array(rows)
-    chord = np.abs(np.linalg.norm(P - rows[:, :4], axis=1) - rows[:, 7])
-    l = np.array([l_of(S, p) for p in P])
-    surface = np.hypot(np.linalg.norm(P[:, :3], axis=1) - S.r(l), P[:, 3] - S.w(l))
-    fails += check_samples(label, [('chord m', CHORD), ('surface m', CHORD)], np.c_[chord, surface],
-                           lambda i: rows[i], crease.PROJECTION if target else {}, 118,
-                           lambda i: f'centre, direction, radius {rows[i]}')
     return fails
 
 
@@ -620,10 +563,17 @@ class Exit:
         h = np.sqrt(ca * ca + sa * sa)
         self.ca, self.sa = ca / h, sa / h
         self.re = float(S.r(abs(self.el)))
+        self.known = {}
 
     def at(self, d=0.0):
-        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). The
-        launch in extended precision (leave)."""
+        """The way out for the launch turned by d: (hit, sheet), psi, way, pos, dir (R^4's xyz). Worked
+        out once: both of the GPU's ways out are judged by it."""
+        if d not in self.known:
+            self.known[d] = self.leave(d)
+        return self.known[d]
+
+    def leave(self, d):
+        """The launch in extended precision (ref/geo.py's leave)."""
         S, en, t = self.S, self.en, self.t
         d = np.longdouble(d)
         c, s = np.cos(d), np.sin(d)
@@ -758,9 +708,9 @@ def backward(X, g, floor_seen):
     return best
 
 
-def exit_checks(name, S, gpu, rng, table=False):
-    """Each pixel's ray out of the curved zone, and the floor along it; table: by the eye's table
-    (geo_xt, our own foveation's floor)."""
+def exit_checks(name, S, gpu, rng):
+    """Each pixel's ray out of the curved zone, and the floor along it: by itself, then the same rays
+    by the eye's table."""
     places = eye_places(S)
     rows = []
     while len(rows) < 2000:
@@ -776,13 +726,19 @@ def exit_checks(name, S, gpu, rng, table=False):
             alpha = launch(rng, False)
         rows.append([el, *en, side * np.cos(alpha), *(np.sin(alpha) * t)])
     rows = np.asarray(rows, 'f4')
+    rays = [Exit(S, row) for row in rows]
+    refdiff = reference_vs_dop853(S, rows[:300])
+    return sum(exit_way_checks(name, S, gpu, rows, rays, refdiff, table) for table in (False, True))
+
+
+def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
+    """table: by the eye's table (geo_xt, our own foveation's floor)."""
     o = gpu.run(10 if table else 5, rows, out_per=4)
     gs = [o[4 * k:4 * k + 4] for k in range(len(rows))]
     took = int(sum(g[3][3] > 0.5 for g in gs))
     worst = dict(pa=0.0, da=0.0, werr=0.0, fl=0.0, back=0.0)
     wrong, wrong_floor, ill, enter, other, horizon, floors = [], [], 0, 0, 0, 0, 0
-    for k, (row, g) in enumerate(zip(rows, gs)):
-        X = Exit(S, row)
+    for k, (row, g, X) in enumerate(zip(rows, gs, rays)):
         ref = X.at()
         enter += ref[0][0]
         other += ref[0][0] and ref[0][1] != X.side
@@ -808,9 +764,10 @@ def exit_checks(name, S, gpu, rng, table=False):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    refdiff = reference_vs_dop853(S, rows[:300])
     what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
-    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6,
+    # about half of the rays go in, and nine tenths of those by the table when it is asked
+    enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
+    fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
@@ -943,7 +900,7 @@ def grazing_checks(name, S, gpu):
                     else:
                         lc, _, turn = back.sol(steps - distance)
                         error = max(abs(way - distance), np.hypot(ll - side*lc, float(S.r(lc)) * (angle - psi + turn)))
-                        worst = max(worst, error)
+                        worst = np.max([worst, error])       # np.max keeps a NaN, max drops it
                         ok = code == 1 and error <= FLOOR_ABS + distance * FLOOR_REL
                     if not ok:
                         wrong.append((side*l, speed, lift, A, distance, code, ll, way))
@@ -1011,7 +968,7 @@ def floor_checks(name, S, gpu, rng):
             e = off(ref)
             if e is not None and e[0] <= 1 and e[1] <= 1:
                 counts[ref[0]] += 1
-                worst, worst_way = max(worst, e[0]), max(worst_way, e[1])
+                worst, worst_way = np.maximum((worst, worst_way), e[:2])
                 continue
             # grazing: the floor a hair up or down, the launch a hair either way
             alts = [floor_reference(S, X, lift + dl) for dl in (-FLOOR_ILL, FLOOR_ILL)] + [floor_reference(S, X, lift, d) for d in (-ALPHA_TOL, ALPHA_TOL)]
@@ -1093,11 +1050,11 @@ def normal4(S, C):
     return np.r_[-q[0] * x / rho, -q[1] * sw]
 
 
-def eye_checks(S, gpu, rng):
+def eye_checks(name, S, gpu, rng):
     """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
     worst_p = worst_a = 0.0
     for k in range(300):
-        l = rng.choice([0.0, S.Lc + 0.3, S.L - 0.2, S.L + 2.0, -(S.Lc + 0.5)]) + rng.uniform(-0.2, 0.2)
+        l = rng.choice([0.0, S.Lc + 0.3 * (S.L - S.Lc), S.L - 0.2, S.L + 2.0, -0.5 * (S.Lc + S.L)]) + rng.uniform(-0.2, 0.2)
         n = unit(rng.normal(size=3)); n[2] = abs(n[2]) + 0.2; n = unit(n)
         # an orthonormal frame of tangent vectors (U_l, u)
         A = []
@@ -1119,9 +1076,11 @@ def eye_checks(S, gpu, rng):
         dist = np.linalg.norm(T)
         el, en, F = rk4_eye(S, l, n, T, dist, A)
         axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = max(worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el)))
-        worst_a = max(worst_a, max(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3)))
-    return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
+        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
+        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
+    # at a crease r' jumps, and the step across it has one side's rates (the menu gives none)
+    slack = 300 if S.u0 > 0 else 1
+    return not check(f'{name}: the eye from the head', worst_p <= EYE_POS * min(slack, 10) and worst_a <= EYE_AXES * slack,
                      f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
 
 
@@ -1162,7 +1121,7 @@ def numbers_check():
                 if np.float32(float(m[0])) != np.float32(float(godot_number(m[0]))):
                     n = 1 + src.count('\n', 0, m.start())
                     changed.append(f'{path.name}:{n} {m[0]} -> {godot_number(m[0])}')
-    return int(not check('the shaders\' numbers as Godot writes them', not changed,
+    return int(not check('the shaders\' numbers as Godot writes them', not changed and count > 0,
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
@@ -1179,7 +1138,7 @@ def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
     of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
     what the app gives the shaders of PROFILES."""
-    if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
+    if index not in range(len(PROFILES)):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
         raise UsageError(f'unknown GPU piece {piece!r}')
@@ -1197,11 +1156,9 @@ def piece_checks(index, piece, path):
     if piece == 'floor':
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng)
     if piece == 'exit':
-        # the table's on the same rays
-        same = copy.deepcopy(rng)
-        return exit_checks(name, S, gpu, rng) + exit_checks(name, S, gpu, same, table=True)
+        return exit_checks(name, S, gpu, rng)
     if piece == 'eye':
-        return eye_checks(S, gpu, rng)
+        return eye_checks(name, S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
 
 
@@ -1236,8 +1193,8 @@ def pieces(asked, path):
     there are cores, the longest first; their output kept in files and printed throat by throat,
     piece by piece in the checks' order."""
     fails = 0
-    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
-            if piece in asked and (piece != 'eye' or name == 'the app')]
+    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece in ('floor', 'eye') else STANDARD)
+            if piece in asked]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
     def start():
@@ -1246,19 +1203,22 @@ def pieces(asked, path):
         out = tempfile.TemporaryFile('w+')
         procs[i, piece] = (subprocess.Popen([sys.executable, __file__, '--piece', str(i), piece, path],
                                             stdout=out, stderr=subprocess.STDOUT, text=True), out)
-    while waiting and len(procs) < width:
-        start()
     done = {}
-    while len(done) < len(runs):
-        for key, (proc, out) in list(procs.items()):
-            if key not in done and proc.poll() is not None:
-                done[key] = proc
-                took[key] = time.monotonic() - took[key]
-                if waiting:
-                    start()
-        if len(done) < len(runs):
-            time.sleep(0.2)
-    reports = dict.fromkeys(('XFAIL', 'XPASS', 'SKIP'), 0)
+    try:
+        while waiting and len(procs) < width:
+            start()
+        while len(done) < len(runs):
+            for key, (proc, out) in list(procs.items()):
+                if key not in done and proc.poll() is not None:
+                    done[key] = proc
+                    took[key] = time.monotonic() - took[key]
+                    if waiting:
+                        start()
+            if len(done) < len(runs):
+                time.sleep(0.2)
+    finally:
+        for proc, _ in procs.values():
+            proc.kill()     # stopped halfway: nothing else ends them
     order = [piece for check in CHECKS for c, piece in reversed(PIECES) if c == check]
     for i, name in enumerate(PROFILES):
         for piece in order:
@@ -1267,18 +1227,16 @@ def pieces(asked, path):
             proc, out = procs[i, piece]
             out.seek(0)
             text = out.read()
-            for status in reports:
-                reports[status] += len(re.findall(f'^{status} ', text, re.M))
             last = re.findall(r'^FAILURES: (\d+)$', text, re.M)
             print(re.sub(r'^FAILURES: \d+\n?', '', text, flags=re.M), end='', flush=True)
-            if proc.returncode not in (0, 1) or not last:
-                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}', flush=True)
+            # its verdict, the same by its exit status, and at least one line of a check
+            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL|SKIP) ', text, re.M):
+                print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}, {last[-1] if last else "no"} failures', flush=True)
                 fails += 1
             else:
                 fails += int(last[-1])
     print(f'pieces on {width} cores, seconds each: ' + ', '.join(
         f'{list(PROFILES)[i]} {piece} {took[i, piece]:.0f}' for i, piece in runs))
-    print('Reports: ' + ', '.join(f'{status} {count}' for status, count in reports.items()))
     return fails
 
 

@@ -56,7 +56,10 @@ layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray ou
 // the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel)
 layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
-// The tiles the first pass left to the second: its dispatch (their count, 1, 1), then each x | y << 12 | eye << 24
+// The tiles the first pass left to the second: its dispatch, LIST_ROW groups a row (one direction takes
+// 65535 at most on the headset, and a picture without foveation has more tiles) and their count, then
+// each tile x | y << 12 | eye << 24
+#define LIST_ROW 256u
 layout(set = 0, binding = 7, std430) buffer CutTiles {
 	uint groups[4];
 	uint tiles[];
@@ -262,7 +265,9 @@ void main() {
 	}
 	if (near != 0u) {
 		uint list = fillets;
-		zt.tiles[fov_zone_tile(list, atomicAdd(zt.groups[4u * list], 1u))] = uvec2(xy.x | (xy.y << 12) | (v << 24), near);
+		uint n = atomicAdd(zt.groups[4u * list + 3u], 1u);
+		if (n % LIST_ROW == 0u) atomicAdd(zt.groups[4u * list + 1u], 1u);
+		zt.tiles[fov_zone_tile(list, n)] = uvec2(xy.x | (xy.y << 12) | (v << 24), near);
 	}
 }
 #elif defined(ZONE_BODIES)
@@ -366,10 +371,13 @@ vec4 fov_bodies(ZonePath z, ZoneFoot f, uint near, vec4 e, vec3 tr, vec4 back) {
 }
 void main() {
 #ifdef ZONE_CYLINDER
-	uvec2 tile = zt.tiles[fov_zone_tile(0u, gl_WorkGroupID.x)];
+	const uint list = 0u;
 #else
-	uvec2 tile = zt.tiles[fov_zone_tile(1u, gl_WorkGroupID.x)];
+	const uint list = 1u;
 #endif
+	uint listed = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x;
+	if (listed >= zt.groups[4u * list + 3u]) return;
+	uvec2 tile = zt.tiles[fov_zone_tile(list, listed)];
 	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, (tile.x >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24);
 	uint v = id.z, me = gl_LocalInvocationIndex;
 	vec2 p;
@@ -429,7 +437,9 @@ shared float s_edge[64];
 shared uint s_cut;
 void main() {
 #ifdef FLOOR_IN_ZONE
-	uint tile = cut.tiles[gl_WorkGroupID.x];
+	uint listed = gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x;
+	if (listed >= cut.groups[3]) return;
+	uint tile = cut.tiles[listed];
 	uvec3 id = uvec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + gl_LocalInvocationID.xy, tile >> 24);
 #else
 	uvec3 id = gl_GlobalInvocationID;
@@ -480,7 +490,9 @@ void main() {
 	barrier();
 	if (s_cut != 0u) {
 		if (gl_LocalInvocationIndex == 0u) {
-			cut.tiles[atomicAdd(cut.groups[0], 1u)] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
+			uint n = atomicAdd(cut.groups[3], 1u);
+			if (n % LIST_ROW == 0u) atomicAdd(cut.groups[1], 1u);
+			cut.tiles[n] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
 		}
 		used = false;
 	}

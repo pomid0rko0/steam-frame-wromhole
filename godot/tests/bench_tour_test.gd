@@ -261,7 +261,7 @@ func _initialize() -> void:
 			and b.summary.contains("144 Гц, 2160×2000") and b.summary.contains("90 Гц, 2160×2160")
 			and b.report.incomplete and b.report.total.frames == 2 and b.summary.contains("не проверен"), b.summary)
 
-	b.main.space.set_length(Bench.LONG)
+	b.main.space.set_profile(Main.THROAT_RADIUS, 0.5 * Bench.LONG + Main.FILLET, Main.FILLET)
 	U.check("the reported location follows the long throat's actual edge", b._ru(6.2, 0, 0).contains("снаружи")
 			and b._ru(5.0, 0, 0).contains("на краю зоны") and b._ru(2.5, 0, 0).contains("в горле"))
 

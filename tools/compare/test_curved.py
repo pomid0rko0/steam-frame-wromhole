@@ -131,6 +131,20 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(Path(tmp, f's{k}'), ('left',))
                     self.assertEqual(verdicts, [verdict], text)
 
+    def test_a_moved_sliver_is_told_from_a_frayed_one(self):
+        y, x = np.mgrid[0:120, 0:120]
+        def sliver(dy, dx):       # a crescent 12 px thick at most, 100 px long
+            return (np.hypot(y - 60 - dy, x + 20 - dx) < 80) & (np.hypot(y - 60 - dy, x + 40 - dx) > 88)
+        traced = sliver(0, 0)
+        middle = lambda m: np.argwhere(m).mean(0)
+        for by in ((0.0, 0.7), (0.0, -0.8), (0.9, 0.0), (0.5, 0.6), (2.0, -1.0)):
+            seen = sliver(*by)
+            self.assertTrue(curved.moved(seen, traced, middle(seen) - middle(traced)), by)
+        frayed = traced | sliver(0, 1) & (y < 40)
+        by = middle(frayed) - middle(traced)
+        self.assertGreater(np.hypot(*by), curved.MAX_OFFSET)
+        self.assertFalse(curved.moved(frayed, traced, by))
+
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
@@ -140,6 +154,24 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
                 self.assertIn('NOT NOTICED', text)
+
+    def test_bodies_left_out_change_nothing(self):
+        # trace() skips the bodies a ray's step is too far from. With SPARE 0 it tests every body at
+        # every step.
+        data = scene(False)
+        curved.load(data)
+        l, n, axes = curved.eye_of(data['eyes'][0])
+        x, y = np.random.default_rng(1).uniform(0, SIZE, (2, 2000))
+        rays = curved.to_tangent(n, curved.pixel_rays(data['eyes'][0], x, y), axes)
+        for gap in (0, 1, 2):
+            with self.subTest(gap=gap):
+                got = curved.trace(l, n, rays, gap=gap)
+                with patch.object(curved, 'SPARE', 0.0):
+                    every = curved.trace(l, n, rays, gap=gap)
+                self.assertTrue({1, 2} <= set(every[0]))
+                np.testing.assert_array_equal(got[0], every[0])
+                for a, b in zip(got[1:], every[1:]):
+                    np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
 
     def test_no_background_to_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

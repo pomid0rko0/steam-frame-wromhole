@@ -27,8 +27,14 @@ const OFF_ON := ["выкл", "вкл"]
 const ON_OFF := ["вкл", "выкл"]
 const HINT := "крестовина или левый стик: выбрать, менять\nA — нажать · B — закрыть"
 const SETTLE := 0.5             # s a value stepped to waits before it takes effect
-const LENGTH_RATE := 0.5        # the throat's length held: its (length + LENGTH_PAD) grows or shrinks so much a second
-const LENGTH_PAD := 2.0         # m (so 0 to 80 m in about 7 s, the video's 8 m from 0 in 3)
+const SHAPE_KEYS := ["radius", "length", "fillet", "lift"]   # the settings' names of Main.set_shape's arguments
+const SIZE_RATE := 0.5          # the throat's length, radius or bend held: it grows or shrinks so much a second
+const LENGTH_PAD := 2.0         # m more of the length to it (so the video's 8 m from 0 in 3 s, 80 m in 7)
+# The shape itself sets no limits but nought. Nearer than SIZE_MIN an eye sees nothing (Main.NEAR), and
+# the row's last digit is a centimetre. SIZE_MAX is float32's on the GPU: what is at hand is drawn off by
+# 1e-6 of the throat's size times sqrt(bend / radius) (ref/test_bodies.py), which there is a pixel or two.
+const SIZE_MIN := 0.01          # m
+const SIZE_MAX := 100.0         # m
 const NOTICE_TIME := 2.0        # s a notice stays on the line below (notice)
 const REPEAT_AFTER := 0.4       # s a direction is held before it repeats
 const REPEAT := 0.12            # s between repeats
@@ -551,13 +557,10 @@ func _slid() -> void:
 	print("menu: throat ", main.throat_text())
 
 
-## The throat's length kept (main.set_length), or by default (main.LENGTH).
-static func saved_length(default: float) -> float:
-	return float(_load().get_value("throat", "length", default))
-
-
-static func saved_lift(default: float) -> float:
-	return float(_load().get_value("throat", "lift", default))
+## The throat's shape kept (main.set_shape's radius, length, bend and height), or by default.
+static func saved_shape(shape: Array) -> Array:
+	var cfg := _load()
+	return range(4).map(func(i: int) -> float: return float(cfg.get_value("throat", SHAPE_KEYS[i], shape[i])))
 
 
 ## A foveation choice; kept for the next start.
@@ -601,8 +604,10 @@ func _save() -> void:
 	var cfg := _load()
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
-	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
-	cfg.set_value("throat", "lift", main.space.lift)
+	# the speed check's own throats are not the wearer's choice
+	var shape: Array = main.bench.saved_shape if main.bench.running else main.space.sizes()
+	for i in 4:
+		cfg.set_value("throat", SHAPE_KEYS[i], shape[i])
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
@@ -755,7 +760,8 @@ func _make_rows() -> Array[Row]:
 	return [RateRow.new(self, "rate", "частота"), ScaleRow.new(self, "scale", "разрешение"),
 			FovRow.new(self, "fov", "фовеация"), ZonesRow.new(self, "zones", "зоны фовеации"),
 			GazeRow.new(self, "gaze", "точка взгляда"), BeamRow.new(self, "beam", "луч прицела"),
-			LengthRow.new(self, "length", "длина горла"), LiftRow.new(self, "lift", "высота центра"),
+			LiftRow.new(self, "lift", "высота центра"), SizeRow.new(self, "radius", "радиус горла"),
+			SizeRow.new(self, "fillet", "изгиб горла"), SizeRow.new(self, "length", "длина горла"),
 			GravRow.new(self, "grav", "гравитация"), FlyRow.new(self, "fly", "полёт"),
 			TurnRow.new(self, "turn", "поворот"),
 			StripRow.new(self, "strip", "строка частоты"),
@@ -842,23 +848,35 @@ class ThroatRow extends Row:
 		pass
 
 
-class LengthRow extends ThroatRow:
+## Its radius, the radius of its bend, or its cylinder's length: each held, it changes by its own share.
+class SizeRow extends ThroatRow:
+	func which() -> int:
+		return SHAPE_KEYS.find(key)
+
+	func value() -> float:
+		return menu.main.space.sizes()[which()]
+
+	func set_to(m: float) -> void:
+		var shape: Array = menu.main.space.sizes()
+		shape[which()] = m
+		menu.main.set_shape.callv(shape)
+
 	func text(_i: int) -> String:
-		var m := 2.0 * menu.main.space.Lc
-		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
+		var m := value()
+		return ("%.2f м" % m if m < 9.995 else ("%.1f м" % m if m < 99.95 else "%d м" % roundi(m))).replace(".", ",")
 
 	func slide(dir: int, dt: float) -> void:
-		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
-		m *= exp(dir * LENGTH_RATE * dt)
-		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
+		var pad := LENGTH_PAD if key == "length" else 0.0
+		var least := 0.0 if key == "length" else SIZE_MIN
+		set_to(clampf((value() + pad) * exp(dir * SIZE_RATE * dt) - pad, least, SIZE_MAX))
 
 	func reset() -> void:
-		menu.main.set_length(menu.main.LENGTH)
+		set_to(Main.SHAPE[which()])
 
 
 class LiftRow extends ThroatRow:
-	# A tap moves one division. Holding moves one metre per second,
-	# counting whole divisions so the printed height is the actual cut.
+	# A tap moves one division. Holding moves one metre per second, on a wide throat by more, so that
+	# it passes any in the same time, counting whole divisions so the printed height is the actual cut.
 	const DIVISIONS := 50
 
 	func text(_i: int) -> String:
@@ -867,6 +885,7 @@ class LiftRow extends ThroatRow:
 	func slide(dir: int, dt: float) -> void:
 		var t := menu.held_for
 		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
+		steps *= maxi(1, roundi(menu.main.space.Rout / (Main.THROAT_RADIUS + Main.FILLET)))
 		var tick := roundi(menu.main.space.lift * DIVISIONS) + steps * dir
 		menu.main.set_lift(float(tick) / DIVISIONS)
 
