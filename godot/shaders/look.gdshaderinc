@@ -10,11 +10,11 @@
 
 const vec3 LOOK_FLOOR_A[2] = vec3[2](vec3(0.7874, 0.6038, 0.4064), vec3(0.6559, 0.4624, 0.2846));
 const vec3 LOOK_FLOOR_B[2] = vec3[2](vec3(0.6383, 0.7106, 0.7874), vec3(0.4624, 0.5542, 0.6739));
-const mediump vec3 LOOK_ZENITH_A = vec3(0.2957, 0.1873, 0.3672);
-const mediump vec3 LOOK_HORIZON_A = vec3(1.0, 0.6739, 0.3931);
-const mediump vec3 LOOK_ZENITH_B = vec3(0.0397, 0.1626, 0.7106);
-const mediump vec3 LOOK_HORIZON_B = vec3(0.5071, 0.7293, 1.0);
-const mediump vec3 LOOK_SUN = vec3(1.0, 0.9551, 0.8276);
+const vec3 LOOK_ZENITH_A = vec3(0.2957, 0.1873, 0.3672);
+const vec3 LOOK_HORIZON_A = vec3(1.0, 0.6739, 0.3931);
+const vec3 LOOK_ZENITH_B = vec3(0.0397, 0.1626, 0.7106);
+const vec3 LOOK_HORIZON_B = vec3(0.5071, 0.7293, 1.0);
+const vec3 LOOK_SUN = vec3(1.0, 0.9551, 0.8276);
 // each universe's sun, in its own chart
 const vec3 LOOK_SUN_A = vec3(0.4472, -0.5367, 0.7155);
 const vec3 LOOK_SUN_B = vec3(-0.5345, 0.2673, 0.8018);
@@ -56,6 +56,7 @@ mediump vec3 look_floor(vec2 q, vec2 fw, mediump float px, mediump vec3 lightc, 
 mediump vec3 look_sky(vec3 d, float side) {
 	mediump vec3 zen = side > 0.0 ? LOOK_ZENITH_A : LOOK_ZENITH_B;
 	mediump vec3 hor = side > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
+	mediump vec3 light = LOOK_SUN;
 	vec3 sun = side > 0.0 ? LOOK_SUN_A : LOOK_SUN_B;
 	mediump float up = clamp(d.z, 0.0, 1.0);
 	mediump vec3 col = mix(hor, zen, pow(up, 0.6));
@@ -64,8 +65,8 @@ mediump vec3 look_sky(vec3 d, float side) {
 	c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2;     // ^64
 	mediump float glow = 0.25 * c2;
 	mediump float disc = smoothstep(LOOK_SUN_COS - 0.00004, LOOK_SUN_COS + 0.00004, cs);
-	col += LOOK_SUN * glow;
-	col = mix(col, LOOK_SUN * 1.2, disc);
+	col += light * glow;
+	col = mix(col, light * 1.2, disc);
 	return col;
 }
 
@@ -156,8 +157,9 @@ mediump vec3 look_ground(vec3 a, vec3 dx, vec3 dy, float px, float sheet, float 
 #else
 	mediump vec3 col = look_floor(a.xy, fw.xy, px, sheet > 0.0 ? LOOK_FLOOR_A[0] : LOOK_FLOOR_B[0], sheet > 0.0 ? LOOK_FLOOR_A[1] : LOOK_FLOOR_B[1]);
 #endif
+	mediump vec3 hor = sheet > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
 	mediump float haze = min(way / LOOK_HAZE, 20.0);
-	return mix(col, sheet > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B, 1.0 - exp(-haze));
+	return mix(col, hor, 1.0 - exp(-haze));
 }
 
 // a toy cube's point in its own [-1, 1]^3 to 1 - its distance to the face's nearest edge (the
