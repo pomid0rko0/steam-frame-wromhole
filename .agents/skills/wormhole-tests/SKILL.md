@@ -53,8 +53,7 @@ successfully before installing it. A partial suite or a separate run in a changi
 cannot authorize this ZIP.
 
 Use `tools/export.sh --pc-linux` for streaming from the PC, with `--check` for its
-one-eye variant. Plain `tools/export.sh` on Frame itself directly replaces the installed
-executable and clears launch verification. For CI, push the exact commit.
+one-eye variant. For CI, push the exact commit.
 
 Hand off local builds promptly using [the device instructions](../wormhole-frame/SKILL.md).
 For CI distribution, offer only [the successful attempt's ZIP](../../../README.md#проверки).

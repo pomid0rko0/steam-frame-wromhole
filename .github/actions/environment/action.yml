@@ -31,6 +31,8 @@ runs:
       shell: bash
       run: |
         curl -fsSL https://releases.nixos.org/nix/nix-2.35.6/install -o "$RUNNER_TEMP/install-nix"
+        # the script itself checks the archive it takes; README's cloud script has the same two lines
+        echo "6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e  $RUNNER_TEMP/install-nix" | sha256sum -c
         sh "$RUNNER_TEMP/install-nix" --no-daemon --no-channel-add --no-modify-profile
         ln -s "$(dirname "$(readlink -f ~/.nix-profile/bin/nix)")" /nix/bin
         nix develop --profile /nix/var/nix/profiles/wormhole -c true
