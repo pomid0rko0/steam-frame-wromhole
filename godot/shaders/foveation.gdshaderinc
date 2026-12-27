@@ -324,8 +324,11 @@ void main() {
 			}
 			if (may == 0u) continue;
 			for (int k = 0; k < 5; k++) near[k] |= (may >> k & 1u) << rank;
-			wide = wide || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)))
-					|| (z0.first != 4 && (zone_lingers(z0, length(C.xyz), C.w, reach) || zone_lingers(z1, length(C.xyz), C.w, reach)));
+			wide = wide || !zone_small(reach, 2.0 * geo_asin(min(reach / sqrt(4.0 * g_prof2.z * length(C.xyz)), 1.0)));
+			if ((may & 10u) != 0u && !winds) {
+				vec2 a = zone_within(z0, length(C.xyz), abs(C.w), reach), b = zone_within(z1, length(C.xyz), abs(C.w), reach);
+				winds = max(a.y - a.x, b.y - b.x) > ZONE_LINGER;
+			}
 		}
 	}
 	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), near[0] | (near[1] << 16), near[2] | (near[3] << 16), near[4]);
