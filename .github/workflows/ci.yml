@@ -48,11 +48,29 @@ jobs:
     name: Что изменилось
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # to delete caches
     outputs:
       full: ${{ steps.diff.outputs.full }}
       attempt: ${{ steps.diff.outputs.attempt }}
       tag: ${{ steps.tag.outputs.tag }}
     steps:
+      # A spoiled cache of compiled shaders would fail every later run: a job that failed saves none,
+      # and one that passed can't replace what is under its key. So "Re-run all jobs" deletes them,
+      # every branch's, before any test takes one, and compiles anew.
+      - if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          caches=repos/$GITHUB_REPOSITORY/actions/caches
+          # the whole list first: a deletion moves what its next page holds
+          list=$(gh api --paginate "$caches?key=compiled-&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"')
+          while read -r id key; do
+            [ -n "$id" ] || continue   # there are none
+            echo "$key"
+            gh api -X DELETE "$caches/$id"
+          done <<<"$list"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
