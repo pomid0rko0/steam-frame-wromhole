@@ -11,8 +11,8 @@ import numpy as np
 import curved as rays
 
 OUT = 60.0              # m from the throat's centre: past the lines' ends (Renderer.LINE_REACH) a ray is straight
-CULL = 0.25             # px: the app leaves out a chunk's image no triangle of which is as thick for either eye
-SURE = 1.1              # (zone_sections.gdshaderinc, LINE_LISTS): times as thick one is sure to be there, and as thin not
+CULL = rays.CULL        # px: the app leaves out a chunk's image no triangle of which is as thick for either eye
+SURE = rays.SURE        # (zone_sections.gdshaderinc, LINE_LISTS): times as thick one is sure to be there, and as thin not
 OVER = 1e-3             # an arrow is that much nearer the eye than its line, to lie over it
 BEHIND = 0.02           # m before the eye: a corner nearer has no place in the picture
 

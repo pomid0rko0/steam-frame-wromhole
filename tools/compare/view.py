@@ -18,9 +18,11 @@ Checks per eye:
     the way it must; no line and no object fits better moved (by MAX_BETTER px);
   the lines' flat pieces are at most MAX_BOW px off the curves they stand for;
   the bodies, as curved.py has them (Bodies), where nothing else is drawn over them;
-  no line shows through a body in front of it (HIDDEN), and the beam nowhere but in its place (MAX_STRAY);
+  no line shows through a body, the floor or an object in front of it (HIDDEN), and the beam nowhere but in its place
+    (MAX_STRAY);
   all of it is there to see, but for what the test says is not (the json's unseen): a picture with nothing
-    to compare would pass.
+    to compare would pass;
+  a fault the test says the app has here (the json's known) must be found, and nothing else.
 And as in curved.py the check itself: the picture spoiled each way a wrong eye may look (Judge.spoiled)
 must fail, every way, or the eye does:
   all but the lines, the objects, the beam and the bodies: black, the other eye's, moved by a pixel;
@@ -29,7 +31,8 @@ must fail, every way, or the eye does:
   each line, each piece of one, each arrow and each object: gone; each line and each object: moved by a
     pixel, where that shows, and once more next to itself; each arrow the other way round; half of each object gone;
   the bodies, as in curved.py;
-  a black square here and there, a second beam, the other eye's beam besides its own, the lines drawn through the bodies.
+  a black square here and there, a second beam, the other eye's beam besides its own, the lines drawn through the bodies
+    and through the floor, the beam through what hides it.
 A spoiled picture that changes less than a right one may be off is not tried (the MIN_ numbers).
    python3 tools/compare/view.py prefix [left|right]
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture, what
@@ -41,6 +44,9 @@ from scipy import ndimage
 
 import curved as rays
 import lines
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../ref'))
+import geo
+import gravity
 
 APART = 2               # px
 SHIFT = 2               # px
@@ -60,6 +66,7 @@ MAX_BOW = 7.0           # px the middle of a flat piece of a line may be off the
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
                         # sphere, here nothing does, and right eyes lack up to 7 px of one
 HIDDEN = 0.2            # of the pixels where something hides a line or the beam, at most this may show it (its edge)
+CLEAR = 0.05            # m past what hides it, and a hundredth of the way: a line ends on the floor, no nearer is behind it
 MIN_HIDDEN = 40         # px: fewer say nothing
 STRAY = 3               # px off the beam's place and more: another beam
 MAX_STRAY = 10          # px
@@ -75,7 +82,6 @@ MIN_FIT = 150           # px: one of as many must fit best where it is, or be no
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_HALF = 0.3          # of an object's pixels: it is tried without a half of it where that changes as many
 MIN_TURNED = 0.45       # of an arrow's pixels: the other way round it is tried where that changes as many
-FIELD_STEP = 0.005      # m: of RK4 for gravity's potential, and of its table
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
 # docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
 PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
@@ -85,37 +91,15 @@ def dot(a, b):
     return np.sum(a * b, -1)
 
 
-def field():
-    """The potential's f(l) (docs/gravity.md, «Уравнение»: (r^2 f')' = 2 f, even), l from the throat's middle to
-    the curved zone's end, and f'; then beta of r + beta / r^2, what it is out in a flat universe. The equation is linear:
-    from f = 1 and f' = 0 by RK4, then as many times that as makes the ends meet."""
-    key = 'field', rays.rho0, rays.h, rays.R
-    if key not in rays.TRACED:
-        n = int(np.ceil(rays.L / FIELD_STEP))
-        s, l = rays.L / n, np.linspace(0, rays.L, 2 * n + 1)
-        area = (rays.r_of(l)**2).tolist()
-        f, F, rows = 1.0, 0.0, [(1.0, 0.0)]         # F: r^2 f'
-        for i in range(n):
-            a, b, c = area[2 * i:2 * i + 3]
-            k1, K1 = F / a, 2 * f
-            k2, K2 = (F + s / 2 * K1) / b, 2 * (f + s / 2 * k1)
-            k3, K3 = (F + s / 2 * K2) / b, 2 * (f + s / 2 * k2)
-            k4, K4 = (F + s * K3) / c, 2 * (f + s * k3)
-            f, F = f + s / 6 * (k1 + 2 * (k2 + k3) + k4), F + s / 6 * (K1 + 2 * (K2 + K3) + K4)
-            rows.append((f, F / c))
-        f, slope = np.array(rows).T
-        times = 3 / (2 * f[-1] / rays.Rout + slope[-1])
-        rays.TRACED[key] = l[::2], f * times, slope * times, (f[-1] * times - rays.Rout) * rays.Rout**2
-    return rays.TRACED[key]
-
-
 def level(l, n):
     """Gravity at the places (l, n) as the contours' coordinate: 10 g / g0 up to 1 g, then ten for each
-    tenfold."""
-    (at, f, slope, beta), al, r = field(), np.abs(l), rays.r_of(l)
-    f, slope = (np.where(al < rays.L, np.interp(al, at, q), out) for q, out in ((f, r + beta / r**2), (slope, 1 - 2 * beta / r**3)))
+    tenfold. The potential's f(l) is ref/gravity.py's."""
+    key = 'gravity', rays.rho0, rays.h, rays.R
+    if key not in rays.TRACED:
+        rays.TRACED[key] = gravity.Gravity(geo.Space(rays.rho0, rays.h, rays.R))
+    f, slope = rays.TRACED[key].f(l)
     # how long the gradient of f(l) n_z is
-    g = np.hypot(slope * n[:, 2], f / r * np.sqrt(np.maximum(1 - n[:, 2]**2, 0)))
+    g = np.hypot(slope * n[:, 2], f / rays.r_of(l) * np.sqrt(np.maximum(1 - n[:, 2]**2, 0)))
     return np.where(g < 1, 10 * g, 10 + 10 * np.log10(np.maximum(g, 1e-9)))
 
 
@@ -331,7 +315,7 @@ class Expected:
     pixels; maybe: where the app may draw one besides or not (lines.CULL), other [H, W, 3] in what colour.
     whole, pieces, heads, objects: which line, which piece of it, which arrow and which object each pixel
     shows (-1 none), and their names; head: where an arrow stands out beside its line; straight_object: which object a
-    pixel's own ray meets."""
+    pixel's own ray meets. veiled: where the floor or an object hides a line and none is before it, veil its colours."""
 
     def __init__(self, side):
         W, H = rays.W, rays.H
@@ -384,6 +368,12 @@ class Expected:
         self.any_line, self.line_way = (sure >= 0).reshape(H, W), of(q.way, np.inf)
         self.line, self.other = (rays.srgb(of(q.colour, np.zeros(3), row).reshape(-1, 3)).reshape(H, W, 3) for row in (sure, first))
         self.maybe = (first != sure).reshape(H, W)
+        under = np.flatnonzero(q.sure & (q.way > 1.01 * reach[q.pixel] + CLEAR))
+        under = under[np.argsort(-q.way[under], kind='stable')]
+        last = np.full(H * W, -1)
+        last[q.pixel[under]] = under
+        self.veil = rays.srgb(of(q.colour, np.zeros(3), last).reshape(-1, 3)).reshape(H, W, 3)
+        self.veiled = (last >= 0).reshape(H, W) & ~self.any_line & ~self.maybe
         image, line, arrow = of(q.image, -1), of(q.line, -1), of(q.arrow, -1)
         self.lines = {'lines': image == 0, 'lines round the throat': image > 0}
         # by pieces: a line has images all over the picture, and one may lie over another for half its way
@@ -508,6 +498,8 @@ class Judge:
         # the lines behind a body, whole in front of them
         whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
+        # and those behind the floor or an object, where that is of another colour
+        self.veiled = e.veiled & self.plain & differs(e.veil, e.seen)
         # every pixel's colours: what is nearest there, and with a line that may be there or not
         low, high = self.solid.colours()
         first = np.where(seen, self.solid.way, np.inf)
@@ -550,11 +542,12 @@ class Judge:
             said['another beam'] = f'{stray} px of the beam elsewhere'
             if stray > MAX_STRAY:
                 bad.append('another beam')
-        if only is None or 'lines through bodies' in only:
-            n, through = int(self.behind.sum()), int((self.behind & ~differs(img, self.e.line)).sum())
-            said['lines through bodies'] = f'{through} of {n} px of the lines show through a body'
-            if n >= MIN_HIDDEN and through > HIDDEN * n:
-                bad.append('lines through bodies')
+        for name, of, where, line in (('lines through bodies', 'a body', self.behind, self.e.line), ('lines through the floor', 'the floor or an object', self.veiled, self.e.veil)):
+            if only is None or name in only:
+                n, through = int(where.sum()), int((where & ~differs(img, line)).sum())
+                said[name] = f'{through} of {n} px of the lines show through {of}'
+                if n >= MIN_HIDDEN and through > HIDDEN * n:
+                    bad.append(name)
         return bad, said
 
     def wrong_rest(self, img, said, bad):
@@ -578,7 +571,8 @@ class Judge:
             said[name] = f'{name}: {n} px, too few'
             return
         said[name] = f'{name}: {n} px, {100 * share:.1f}% off' + ('' if gain <= MAX_GAIN else f', {100 * gain:.1f}% less moved by {move}')
-        if gain > MAX_GAIN or share > MAX_OFF[name]:
+        # (of large objects a pixel aside changes few of their pixels: each by itself says more)
+        if gain > MAX_GAIN or share > MAX_OFF[name] or name == 'objects' and self.moved('object', img)[0]:
             bad.append(name)
 
     def missing(self, kind, img, one=None):
@@ -663,8 +657,13 @@ class Judge:
         for name, second in beams.items():
             if (second & ~grown(e.beam_place, STRAY)).sum() >= MIN_HIDDEN:
                 yield name, np.where(second[..., None], (255, 0, 255), img), 'another beam'
-        if self.behind.sum() >= MIN_HIDDEN:
-            yield 'lines through bodies', np.where(self.behind[..., None], e.line, img), 'lines through bodies'
+        for name, where, line in (('lines through bodies', self.behind, e.line), ('lines through the floor', self.veiled, e.veil)):
+            if where.sum() >= MIN_HIDDEN:
+                yield name, np.where(where[..., None], line, img), name
+        through = e.beam_place & ~e.beam
+        beyond = np.where(through[..., None], (255, 0, 255), img)
+        if rays.Near(img, img, e.back).foreign(beyond):
+            yield 'the beam through what hides it', beyond, 'strangers'
 
     def twice(self, img, solid):
         """The picture with something too many: an object or a line once more next to itself, a black square."""
@@ -713,6 +712,10 @@ def check_eye(pre, side, eye):
         ref = np.where(e.any_line[..., None], e.line, e.seen)
         ref[e.beam & (e.beam_way < e.line_way)] = 255, 0, 255
         Image.fromarray(np.concatenate([img, ref, np.minimum(8 * np.abs(img - ref), 255)], 1).astype(np.uint8)).save(f'{pre}_diff_{eye}.png')
+    known = rays.D['view']['known']
+    if known:
+        print(f'{eye}, a fault of the app known here: ' + ', '.join(known))
+        bad = [q for q in bad if q not in known] + [f'{q}: not found, and it was known (curved_check.gd, KNOWN)' for q in known if q not in bad]
     ok = rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
     if bad:
         # spoiling it more may mend it

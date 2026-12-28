@@ -71,9 +71,15 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
 		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
-# picture with nothing to compare, so all else must be in it (tools/compare/view.py)
+# picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
+# throat or the way round it, the lines' images round it end on the floor.
+const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
-		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]]}
+		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
+		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN]}
+# What is wrong in the other picture without foveation until the app is mended, view.py's parts by the place: that must be
+# found there, and nothing else. 20: issue #335.
+const KNOWN := {20: ["lines through the floor"]}
 # After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
 # its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
 # were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
@@ -111,9 +117,15 @@ const NEAR_AXIS_CUBES := [[0, 1.7, 0.2, 0, 0.003], [1, 2.4, 0.15, 1, -0.003], [0
 # (R^4's x, y, z), radius]
 const LINE_BALLS := [[1.0, Vector3(0.6, 4.7, -0.7), 0.4], [1.0, Vector3(-0.6, -4.7, -0.7), 0.4],
 		[-1.0, Vector3(0.6, -4.7, -0.7), 0.4], [-1.0, Vector3(-0.6, 4.7, -0.7), 0.4]]
+# round the head there, at the places with the throat lowered: the floor hides most of the others from them
+const VIEW_BALLS := [[Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
+const VIEW_CUBES := [[Vector3(-0.4, -0.25, -2.6), 0.28, Vector3(-0.2, 0.9, 0.3)]]
+const PIT_VIEW_BALLS := [[Vector3(-0.5, 0.45, -1.2), 0.15]]
+const PIT_VIEW_CUBES := [[Vector3(0.1, 0.9, -1.5), 0.12, Vector3(-0.2, 0.9, 0.3)]]
 # the hand's beam in the other picture: from where (the head's coordinates), which way, in steps
 const BEAM_FROM := Vector3(0.25, -0.3, -0.5)
 const BEAM_ALONG := Vector3(-0.12, 0.12, -1.0)
+const PIT_BEAM := Vector3(-0.12, 0.9, -1.0)    # over the hole, not into the floor under the hand
 const BEAM_STEP := 0.25         # m
 const BEAM_STEPS := 24
 const SETTLE := 6               # frames drawn with that picture's state before it is saved
@@ -208,10 +220,15 @@ func _process(_delta: float) -> bool:
 
 
 ## The other picture from the same place: the floor coloured by gravity, the field lines, the scene's
-## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it.
+## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it. With the throat
+## lowered some round the head too (VIEW_BALLS).
 func _view() -> void:
 	var sp: WormholeSpace = main.space
 	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
+	if PLACES.find(place) == PIT:
+		_head_bodies(_objects, PIT_VIEW_BALLS, PIT_VIEW_CUBES)
+	elif place.size() > 6:
+		_head_bodies(_objects, VIEW_BALLS, VIEW_CUBES)
 	_world_bodies(_objects)
 	for b: Array in LINE_BALLS:
 		var P: Vector3 = b[1]
@@ -222,7 +239,7 @@ func _view() -> void:
 	main.set_gravity_view(2)
 	var head: Transform3D = hmd.head
 	var g := _walk(sp, main._head_pose, head.basis * BEAM_FROM)
-	var d: Vector3 = head.basis * BEAM_ALONG.normalized()
+	var d: Vector3 = head.basis * (PIT_BEAM if PLACES.find(place) == PIT else BEAM_ALONG).normalized()
 	var T := WormholeSpace.combine(g[2], d)
 	var pts := PackedVector4Array()
 	var radii := PackedFloat32Array()
@@ -240,17 +257,19 @@ func _asked_length() -> float:
 	return place[5] if place.size() > 5 else main.LENGTH
 
 
-## The bodies at their places round the head: walk from the head along the play-space offset,
-## carrying the play-space axes (the head as main has it now).
+## The bodies round the head, on its axis and next to it, then those that stand in the space.
 func _bodies() -> void:
 	var sp: WormholeSpace = main.space
 	var hp: Array = main._head_pose
 	var head: Transform3D = hmd.head
-	var pos := PackedVector4Array()
-	var col := PackedVector4Array()
-	var cpos := PackedVector4Array()
-	var axes := PackedVector4Array()
-	var ccol := PackedVector4Array()
+	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
+	if not crowd:
+		_head_bodies(_objects, BALLS, CUBES)
+	var pos: PackedVector4Array = _objects[0]
+	var col: PackedVector4Array = _objects[1]
+	var cpos: PackedVector4Array = _objects[2]
+	var axes: PackedVector4Array = _objects[3]
+	var ccol: PackedVector4Array = _objects[4]
 	if crowd:
 		for b: Array in angles.bodies.balls:
 			pos.append(b[0])
@@ -261,18 +280,6 @@ func _bodies() -> void:
 			ccol.append(Vector4(0.0, 4.0, 0.0, c[3].w))
 		_submit(pos, col, cpos, axes, ccol)
 		return
-	for b: Array in BALLS:
-		var g := _walk(sp, hp, head.basis * b[0])
-		pos.append(sp.embed(g[0], g[1]))
-		col.append(Vector4(4.0, 0.0, 0.0, b[1]))    # saturated: shading and the rim stay red
-	for c: Array in CUBES:
-		var turn: Basis = head.basis * Basis.from_euler(c[2])
-		var g := _walk(sp, hp, head.basis * c[0])
-		cpos.append(sp.embed(g[0], g[1]))
-		for ax in [turn.x, turn.y]:
-			var A: Vector4 = ax.x * g[2][0] + ax.y * g[2][1] + ax.z * g[2][2]
-			axes.append(sp.embed_vector(g[0], g[1], A).normalized())
-		ccol.append(Vector4(0.0, 4.0, 0.0, c[1]))
 	# on the axis, a little off it (the line still through them)
 	var hl: float = hp[0]
 	var hn: Vector3 = hp[1]
@@ -295,6 +302,26 @@ func _bodies() -> void:
 	_objects = [pos, col, cpos, axes, ccol]
 	_world_bodies(_objects)
 	_submit(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4])
+
+
+## Bodies at their places round the head, after those in out (set_objects' arguments): walk from the head along
+## the play-space offset, carrying the play-space axes (the head as main has it now).
+func _head_bodies(out: Array, balls: Array, cubes: Array) -> void:
+	var sp: WormholeSpace = main.space
+	var hp: Array = main._head_pose
+	var head: Transform3D = hmd.head
+	for b: Array in balls:
+		var g := _walk(sp, hp, head.basis * b[0])
+		out[0].append(sp.embed(g[0], g[1]))
+		out[1].append(Vector4(4.0, 0.0, 0.0, b[1]))    # saturated: shading and the rim stay red
+	for c: Array in cubes:
+		var turn: Basis = head.basis * Basis.from_euler(c[2])
+		var g := _walk(sp, hp, head.basis * c[0])
+		out[2].append(sp.embed(g[0], g[1]))
+		for ax in [turn.x, turn.y]:
+			var A: Vector4 = ax.x * g[2][0] + ax.y * g[2][1] + ax.z * g[2][2]
+			out[3].append(sp.embed_vector(g[0], g[1], A).normalized())
+		out[4].append(Vector4(0.0, 4.0, 0.0, c[1]))
 
 
 ## The bodies at points of the space, after those in out (set_objects' arguments): they stand where
@@ -398,6 +425,8 @@ func _dump(path: String, view := false) -> void:
 	d.zone = Array(main.renderer._zone_bodies(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4]))
 	if view:
 		d.view = U.seen(main)
-		d.view.unseen = UNSEEN.get(int(OS.get_cmdline_user_args()[1]), [[], []])
+		var k := int(OS.get_cmdline_user_args()[1])
+		d.view.unseen = UNSEEN.get(k, [[], []])
+		d.view.known = [] if _fov() else KNOWN.get(k, [])
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	U.save_json(d, path)

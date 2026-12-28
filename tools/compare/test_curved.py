@@ -94,7 +94,7 @@ def gravity_shown(data):
     data['view'] = {'gravity': True, 'statics': [[-7.0, 1.0, 1.0, 0.0], [1, 0, 0, 2.5], [0, 1, 0, 0], [0.3, 0.4, 0.5, 0]], 'statics_a': 0,
                     'lines': {'vertices': strip, 'data': colour, 'steps': steps, 'arrows': 2, 'images': 6, 'rim': 0.02},
                     'beam': {'points': points, 'radii': [0.02] * len(points)},
-                    'unseen': [['lines round the throat', 'balls', 'cubes']] * 2}
+                    'unseen': [['lines round the throat', 'balls', 'cubes']] * 2, 'known': []}
     return data
 
 
@@ -237,6 +237,29 @@ class Curved(unittest.TestCase):
                 for a, b in zip(got[1:], every[1:]):
                     np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
 
+    def test_floor_in_the_curved_zone(self):
+        # wherever the throat stands a ray is over the floor all the way, and ends on it if it meets it: followed again
+        # by places on its way, not by what crosses the floor
+        data = scene(False)
+        rng = np.random.default_rng(1)
+        for lift in (3.5, 3.0, 1.0, 0.0, -2.0, -3.0, -4.0):
+            curved.load({**data, 'lift': lift})
+            for l0 in (1.0, 4.5, 7.0):
+                up = min((1.0 - lift) / float(curved.r_of(l0)), 1.0)        # a metre over the floor
+                if up * curved.r_of(l0) + lift < 0.1:
+                    continue        # no room there
+                n0 = np.array([np.sqrt(1 - up * up), 0.0, up])
+                T = curved.to_tangent(n0, rng.normal(size=(1500, 3)), np.array([[1.0, 0, 0, 0], [0, 0, 1, 0], [0, -up, 0, n0[0]]]))
+                kind, l, n, way = curved.trace(l0, n0, T, bodies=())
+                on = kind == 3
+                with self.subTest(lift=lift, l=l0):
+                    self.assertTrue(on.any())
+                    self.assertLess(np.abs(curved.r_of(l[on]) * n[on, 2] + lift).max(), 1e-3)
+                    start = np.vstack([np.full(1500, l0), np.tile(n0, (1500, 1)).T, T.T])
+                    ends = np.where(kind == 0, np.minimum(way, 100.0), way)
+                    for part in np.linspace(0.04, 1, 25):
+                        self.assertGreater((view.march(start, ends * part)[:, 2] + lift).min(), -2e-3)
+
     def test_gravity_shown(self):
         for fovea in (False, True):
             with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
@@ -268,6 +291,28 @@ class Curved(unittest.TestCase):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
+
+    def test_a_known_fault(self):
+        # must be there, and excuses nothing else
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
+            pre = Path(tmp) / 'crv-view'
+            data = gravity_shown(scene(False))
+            data['view']['known'] = ['another beam']
+            draw_view(pre, data)
+            verdicts, text = self.judge(pre, view, ['right'])
+            self.assertEqual(verdicts, ['FAIL'], text)
+            self.assertIn('another beam: not found', text)
+            right = Path(f'{pre}_app_right.png')
+            img = np.asarray(Image.open(right)).astype(int)
+            bad = {name: picture for name, picture, _ in view.Judge(img, view.Expected(1)).spoiled(img, img)}
+            # (a few pixels of it: more are a spot nothing explains besides)
+            beam = np.argwhere((bad['a second beam 40 px right'] != img).any(-1))[:view.MAX_STRAY + 5]
+            for picture, verdict in ((img, 'PASS'), (bad['object 0 gone'], 'FAIL')):
+                picture = picture.copy()
+                picture[beam[:, 0], beam[:, 1]] = 255, 0, 255
+                Image.fromarray(picture.astype(np.uint8)).save(right)
+                verdicts, text = self.judge(pre, view, ['right'])
+                self.assertEqual(verdicts, [verdict], text)
 
     def test_nothing_shown_fails(self):
         # what the picture and the json both lack, a comparison of the two does not see
