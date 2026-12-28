@@ -25,7 +25,8 @@ extends RefCounted
 ## Before each the watch learns the area the lenses never show, which is black on purpose, and has to
 ## prove itself on this GPU (PROOF): see a patch whose colour is not a number, a picture without its floor,
 ## bodies of no colour; and for the balls and the cubes, in the left eye and in the right, each by itself: their nodes
-## spoiled, the ways to them spoiled, the bodies gone, and good nodes joined wrong.
+## spoiled, the ways to them spoiled, the bodies gone, and good nodes joined wrong. These last are VertexWatch's, the same
+## whichever way the pixels are read: proven once.
 ## Log lines: "pixels: ...", a bad picture as PNG in base64.
 
 const WAYS := ["one pass", "split pass"]    # by PixelWatch.WHOLE, SPLIT
@@ -255,13 +256,16 @@ func _prove() -> void:
 		return
 	_frame = 0
 	_proof += 1
+	if _proof == SPOIL.keys()[0] and _flight.way > 0:
+		_flight.proof = flights[0].proof
+		_proof += SPOIL.size()
 	if _proof < PROOF.size():
 		return
 	spoil.kinds = []
 	var seen := _flight.seen
 	Journal.line("pixels: %s, proof, most in a picture [black left, right, undrawn left, right, dropped left, right]: " % WAYS[_flight.way],
 			", ".join(range(NODES).map(func(i: int) -> String: return "%s %s" % [PROOF[i], seen[i]])))
-	for part: int in SPOIL:
+	for part: int in SPOIL if _flight.way == 0 else {}:
 		for g in GROUPS.size():
 			Journal.line("pixels: %s, proof, %s: %s [vertices, off, images, gone, each %s]: %s" % [WAYS[_flight.way], PROOF[part], GROUPS[g],
 					", ".join(GROUPS), _flight.proof.get([part, g], [])])

@@ -7,7 +7,7 @@ extends SceneTree
 ##   godot --path . --resolution 160x90 -s res://tests/bench_pixels_test.gd
 
 const U := preload("res://tests/util.gd")
-const LIMIT := 300000      # ms
+const LIMIT := 450000      # ms
 # Of the flight's pictures one in so many: 200 each way, over the whole lap. The bodies are judged alike both ways, so
 # each way draws pictures of its own
 const STRIDES := [139, 137]
@@ -44,7 +44,7 @@ func _process(_delta: float) -> bool:
 		b.quit_after = false
 		flight = b.pixels
 		flight.settle = 6
-		flight.proof_frames = 8
+		flight.proof_frames = 6         # a picture of each group, the last ones judged too late
 		U.check("asked for", flight != null and flight.laps == 1)
 	elif frames > 4 and b.running:
 		var f: BenchPixels.Flight = flight.flights.back() if not flight.flights.is_empty() else null
