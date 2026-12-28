@@ -4,9 +4,10 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import GODOT, PATHS, report
+from adreno_stats import GODOT, PATHS, WRONG, report
 
 SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
+COMPLAINT = 'ir3: an array read, its index not loaded again\n'
 COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 
 
@@ -38,18 +39,24 @@ def section(name, prog=50, size=1000, body=None, asked='1 ubershader, 1 speciali
     return f'compiling {name}\n{body}compiled {name}: {asked}\n'
 
 
+def complain(body, stage, times=3):
+    """The compiler complains of the stage's programs, a line for each place, before their code."""
+    start = f'Native code for unnamed {stage} '
+    return body.replace(start, COMPLAINT * times + start)
+
+
 def app(changed='', **kwargs):
     """A log of every shader; changed: the one that gets the arguments."""
     log = 'the app starts\n' + pipeline(1, 9000)
     for i, name in enumerate(SHADERS):
         log += section(name, **kwargs) if name == changed else section(name, prog=50 + 4 * i)
-    return log
+    return log + section(WRONG, body=complain(pipeline(1000, 70) + pipeline(1002, 60), 'FRAG'))
 
 
 def run(log, *args):
     output = StringIO()
     with redirect_stdout(output):
-        report(''.join('MESA: info: ' + s if s.startswith((';', 'N')) else s for s in log.splitlines(True)), *args)
+        report(''.join('MESA: info: ' + s if s.startswith((';', 'N', 'ir3')) else s for s in log.splitlines(True)), *args)
     return output.getvalue().splitlines()
 
 
@@ -103,6 +110,41 @@ class CompilerTests(unittest.TestCase):
         for body in ('', variant('CL', '7/1', 405)):
             with self.subTest(compute=body), self.assertRaisesRegex(ValueError, '^foveation.gd: '):
                 run(app() + COMPUTE.format(body))
+
+    def test_a_wrong_index_is_an_error(self):
+        pair = pipeline(50, 2000), pipeline(52, 1000)
+        uber, own = 'floor.gdshader {}, ubershader for one eye', 'floor.gdshader {}'
+        for body, names in [(pair[0] + complain(pair[1], 'FRAG'), [own.format('fragment')]),
+                            (complain(pair[0], 'BVERT') + pair[1], [uber.format('vertex for binning')]),
+                            (complain(''.join(pair), 'VERT'), [uber.format('vertex'), own.format('vertex')])]:
+            with self.subTest(names), self.assertRaisesRegex(ValueError, f'^{"; ".join(names)}: the compiler'):
+                run(app('floor.gdshader', body=body))
+        compute = COMPUTE.format(variant('CL', '7/1', 405) + complain(variant('CL', '8/1', 1672), 'CL'))
+        with self.assertRaisesRegex(ValueError, '^foveation.gd floor: the compiler'):
+            run(app() + compute)
+        with self.assertRaisesRegex(ValueError, '^flat_sky fragment: the compiler'):
+            run(section('flat_sky', body=pair[0] + complain(pair[1], 'FRAG')), 'flat_sky')
+
+    def test_a_wrong_index_outside_the_sections_is_an_error(self):
+        # Godot's own shaders are compiled as the app starts, and never again
+        for log in (COMPLAINT + app(), app() + COMPLAINT):
+            with self.assertRaisesRegex(ValueError, '^a shader that has no section'):
+                run(log)
+        # the app's are compiled again, with their names
+        with self.assertRaisesRegex(ValueError, '^floor.gdshader fragment: '):
+            run(COMPLAINT + app('floor.gdshader', body=pipeline(50, 2000) + complain(pipeline(52, 1000), 'FRAG')))
+
+    def test_a_wrong_index_in_the_shader_the_wrong_one_is_made_of(self):
+        log = app('check_grid.gdshader', body=complain(pipeline(50, 2000) + pipeline(52, 1000), 'VERT'))
+        before, broken = log.split(f'compiling {WRONG}')
+        with self.assertRaisesRegex(ValueError, '^check_grid.gdshader vertex, ubershader for one eye; check_grid.gdshader vertex: '):
+            run(before + f'compiling {WRONG}' + complain(broken, 'VERT'))
+
+    def test_the_compiler_has_to_complain_of_the_wrong_one(self):
+        before, broken = app().split(f'compiling {WRONG}')
+        for changed in (broken.replace(COMPLAINT, ''), broken.replace(COMPLAINT, '', 3), complain(broken, 'VERT')):
+            with self.assertRaisesRegex(ValueError, f'^{WRONG}: '):
+                run(before + f'compiling {WRONG}' + changed)
 
     def test_mixed_threads_are_an_error(self):
         a, b = (variant('FRAG', key, 1000).splitlines(True) for key in ('53/1', '55/1'))
