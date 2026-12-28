@@ -18,7 +18,7 @@ Checks per eye:
     the way it must; no line and no object fits better moved (by MAX_BETTER px);
   the lines' flat pieces are at most MAX_BOW px off the curves they stand for;
   the bodies, as curved.py has them (Bodies), where nothing else is drawn over them;
-  no line shows through a body, the floor or an object in front of it (HIDDEN), and the beam nowhere but in its place
+  no line shows through a body, the floor or an object in front of it (HIDDEN, MAX_SHOWN), and the beam nowhere but in its place
     (MAX_STRAY);
   all of it is there to see, but for what the test says is not (the json's unseen): a picture with nothing
     to compare would pass;
@@ -65,7 +65,8 @@ MAX_BOW = 7.0           # px the middle of a flat piece of a line may be off the
                         # mouth, where one piece goes a quarter of the way round next to the photon sphere, and 0.3 elsewhere
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
                         # sphere, here nothing does, and right eyes lack up to 7 px of one
-HIDDEN = 0.2            # of the pixels where something hides a line or the beam, at most this may show it (its edge)
+HIDDEN = 0.2            # of the pixels where a body hides a line, at most this may show it (its edge)
+MAX_SHOWN = 5           # px of the lines where the floor or an object hides them: right eyes have up to 1
 CLEAR = 0.05            # m past what hides it, and a hundredth of the way: a line ends on the floor, no nearer is behind it
 MIN_HIDDEN = 40         # px: fewer say nothing
 STRAY = 3               # px off the beam's place and more: another beam
@@ -542,11 +543,12 @@ class Judge:
             said['another beam'] = f'{stray} px of the beam elsewhere'
             if stray > MAX_STRAY:
                 bad.append('another beam')
-        for name, of, where, line in (('lines through bodies', 'a body', self.behind, self.e.line), ('lines through the floor', 'the floor or an object', self.veiled, self.e.veil)):
+        for name, of, where, line, most in (('lines through bodies', 'a body', self.behind, self.e.line, HIDDEN * max(int(self.behind.sum()), MIN_HIDDEN)),
+                                            ('lines through the floor', 'the floor or an object', self.veiled, self.e.veil, MAX_SHOWN)):
             if only is None or name in only:
                 n, through = int(where.sum()), int((where & ~differs(img, line)).sum())
                 said[name] = f'{through} of {n} px of the lines show through {of}'
-                if n >= MIN_HIDDEN and through > HIDDEN * n:
+                if through > most:
                     bad.append(name)
         return bad, said
 
@@ -657,8 +659,8 @@ class Judge:
         for name, second in beams.items():
             if (second & ~grown(e.beam_place, STRAY)).sum() >= MIN_HIDDEN:
                 yield name, np.where(second[..., None], (255, 0, 255), img), 'another beam'
-        for name, where, line in (('lines through bodies', self.behind, e.line), ('lines through the floor', self.veiled, e.veil)):
-            if where.sum() >= MIN_HIDDEN:
+        for name, where, line, least in (('lines through bodies', self.behind, e.line, MIN_HIDDEN), ('lines through the floor', self.veiled, e.veil, 2 * MAX_SHOWN)):
+            if where.sum() >= least:
                 yield name, np.where(where[..., None], line, img), name
         through = e.beam_place & ~e.beam
         beyond = np.where(through[..., None], (255, 0, 255), img)
