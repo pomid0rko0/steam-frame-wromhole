@@ -25,6 +25,7 @@ trap 'kill -9 $(on_device) 2>/dev/null || true; rm -rf "$box"' EXIT
 mkdir -p "$box"/{bin,tools} "$DEVICE/wormhole-vr" "$state" "$data/logs" "$DEVICE/.local/share/Steam/userdata/1/config"
 git init -q "$box"   # or frame.sh would keep its logs in this repository
 cp "$ROOT/tools/repo.sh" "$box/tools/"
+cp "$ROOT/flake.nix" "$box/"
 sed 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' "$ROOT/tools/frame.sh" > "$box/tools/frame.sh"
 grep -q 'VRCMD=$DEVICE/vrcmd' "$box/tools/frame.sh"
 chmod +x "$box/tools/frame.sh"
