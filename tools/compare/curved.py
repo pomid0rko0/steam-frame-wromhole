@@ -30,8 +30,7 @@ Checks per eye:
         the pixels a body covers all across (sure);
       - each stands where it must: moved by up to REACH px it fits its outline no better (by MAX_GAIN of
         the outline's pixels and FEW more), its patch's centre is within MAX_OFFSET px, and it covers no
-        more and no less (by MAX_GROWN of its outline and FEW; but for the ends of a mesh, MAX_ENDS, and where an image is
-        too thin to be drawn, CULL). A pixel each way is less
+        more and no less (by MAX_GROWN of its outline and FEW; but for the ends of a mesh, MAX_ENDS). A pixel each way is less
         than a mesh may be off here and there, so an image is judged by its whole outline: the part of it
         where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
@@ -73,8 +72,6 @@ COLUMNS = 64            # at the two ends of a ball's image in the curved zone: 
                         # and the last is a triangle where the outline goes as a root: a quarter of it is bare
 LAST_COLUMNS = 2        # so of the pixels of as many there,
 MAX_ENDS = 0.4          # this much may be: only there
-CULL = 0.25             # px, by a pixel's angle at the middle of the picture: the app leaves out an image not as thick
-SURE = 1.1              # (ZoneSections.CULL_PX), and times as thick one is sure to be there
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
 MAX_OFFSET = 0.47       # px between the centres of a patch of one kind, as it must be and as it shows (right ones up to 0.43),
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
@@ -113,6 +110,7 @@ MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can 
 MAX_GOING = 5e-4        # of the picture
 ROUND = np.add.outer(np.abs(np.arange(-2, 3)), np.abs(np.arange(-2, 3))) < 4         # within 2 px and a bit
 QUARTERS = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]   # px off a centre
+CLOSE = np.array(np.meshgrid(*[np.linspace(-0.25, 0.25, 9)] * 2)).reshape(2, -1, 1)      # and all between them
 THIN_STEPS = 8          # Newton's steps towards an image thinner than a pixel at most
 THIN_H = 0.01           # px: the rays off a pixel's centre for the gradient of their gap
 THIN_OVER = 1.1         # a step goes this much past where the gap's line crosses 0 (into the body)
@@ -1055,15 +1053,9 @@ class Bodies:
         grid = np.zeros((H, W), bool)
         grid[::GRID, ::GRID] = True
         y, x = np.nonzero((own > 0) & np.where(self.mesh, ~inner, grid) & self.known)
-        dx, dy = QUARTERS
-        off = to_tangent(back.n0, pixel_rays(e, (x + dx).ravel(), (y + dy).ravel()), back.axes)
-        all_across, one = np.zeros((2, H, W), bool)
-        turned = np.zeros(len(off))
-        all_across[y, x] = (trace(back.l0, back.n0, off, turn=turned)[0].reshape(4, -1) == own[y, x]).all(0)
-        # (by one image: next to the photon sphere five rays of a pixel may meet a body after as many turns, and what is
-        # between those images is not it)
-        one[y, x] = (np.abs(turned.reshape(4, -1) - turn.reshape(H, W)[y, x]) < np.pi).all(0)
-        self.sure = (self.sure | (self.mesh & all_across & one)) & self.known
+        all_across, filled = np.zeros((2, H, W), bool)
+        all_across[y, x], filled[y, x] = self.fills(x, y, own[y, x], turn.reshape(H, W)[y, x])
+        self.sure = (self.sure | (self.mesh & filled)) & self.known
         # and, whatever its texels' centres meet, somewhere within the widest texel's reach (on a grid: an
         # image the texels pass by comes up at a lone pixel of a right eye too)
         self.crossed = np.where(~self.mesh & all_across, own, 0)
@@ -1078,7 +1070,7 @@ class Bodies:
         self.outlines(number)
         # what each image, and each body, has to itself: the pixels with no other of the kind next to them,
         # by which it is seen to be missing
-        seen, whose = self.mesh & ~self.slight | self.steady, np.where(self.number >= 0, self.body, -1)
+        seen, whose = self.mesh | self.steady, np.where(self.number >= 0, self.body, -1)
         self.lone = [(self.number[q], q) for q in [seen & apart(self.number, self.want)]]
         self.lone += [(len(self.names) + whose[q], q) for q in [seen & apart(whose, self.want)]]
         self.sizes = sum(np.bincount(which, minlength=len(self.long)) for which, _ in self.lone)
@@ -1095,6 +1087,24 @@ class Bodies:
             self.patches.append((np.where(whole[lab], lab, 0), n + 1))
             self.patch = np.where(here, lab + self.patch.max() + 1, self.patch)
         self.centres = self.centred(self.want)
+
+    def fills(self, x, y, kind, turn, beside=None):
+        """Of the pixels (x, y) whose rays meet a kind after so much of a turn: whether the rays a quarter of a pixel off
+        meet it too, and whether it is all that there is so near. The four say that as well, if they meet the same image; but
+        next to the photon sphere each may meet another, with gaps between them: there by the rays of a grid. beside: as
+        trace's texture."""
+        back = self.back
+
+        def meet(at, i):
+            T = to_tangent(back.n0, pixel_rays(D['eyes'][back.side], (x[i] + at[0]).ravel(), (y[i] + at[1]).ravel()), back.axes)
+            turned, n = np.zeros(len(T)), at.shape[1]
+            met = trace(back.l0, back.n0, T, turn=turned, texture=None if beside is None else np.tile(beside[i], n))[0]
+            return (met.reshape(n, -1) == kind[i]).all(0), (np.abs(turned.reshape(n, -1) - turn[i]) < np.pi).all(0)
+        across, one = meet(QUARTERS, np.arange(len(x)))
+        filled, several = across.copy(), np.flatnonzero(across & ~one)
+        if len(several):
+            filled[several] = meet(CLOSE, several)[0]
+        return across, filled
 
     def numbered(self, rays, body, turn):
         """Which image of its body (-1 none) each ray meets: twice the whole turns it has made round the throat on its
@@ -1126,16 +1136,11 @@ class Bodies:
         for to, what in zip(texel, (lit, self.numbered(rays, lit, turn), far)):
             to[back.used] = what
         self.lit = self.kinds(texel[0])
-        # the texels all across which the rays meet the kind (a quarter of a pixel off too), by one image as in
-        # __init__: one thinner than that comes and goes with the last digits of the eye's place
+        # the texels all across which the rays meet the kind (a quarter of a pixel off too): an image
+        # thinner than that comes and goes with the last digits of the eye's place
         i = np.flatnonzero(self.lit[back.used])
-        dx, dy = QUARTERS
-        off = to_tangent(back.n0, pixel_rays(e, (px[i] + dx).ravel(), (py[i] + dy).ravel()), back.axes)
-        turned = np.zeros(len(off))
-        same = trace(back.l0, back.n0, off, texture=np.tile(beside[i], 4), turn=turned)[0].reshape(4, -1) == self.lit[back.used[i]]
-        same &= np.abs(turned.reshape(4, -1) - turn[i]) < np.pi
         steady = np.zeros(back.px.size, bool)
-        steady[back.used[i[same.all(0)]]] = True
+        steady[back.used[i[self.fills(px[i], py[i], self.lit[back.used[i]], turn[i], beside[i])[1]]]] = True
         self.dark, lit = (back.mix(np.where(self.lit[:, None] > 0, light * np.eye(3)[self.lit - 1], back.colour))
                           for light in BODY_LIGHT)
         self.own = np.stack([back.share(self.lit == k) > MIN_SHARE for k in (1, 2, 3)], -1)
@@ -1207,38 +1212,13 @@ class Bodies:
                 a = np.mod(angle[here] - a[(np.argmax(gap) + 1) % len(a)], 2 * np.pi)
                 here = here[(a < a.max() * LAST_COLUMNS / COLUMNS) | (a > a.max() * (1 - LAST_COLUMNS / COLUMNS))]
                 ends[y[here], x[here]] = True
-        self.slight = self.too_thin(number)
-        self.ends = (ends & ~self.slight)[self.near]
+        self.ends = ends[self.near]
         self.spare = MAX_ENDS * np.bincount(number[ends], minlength=len(self.names))
-
-    def too_thin(self, number):
-        """Where the image a pixel shows is too thin for the app to draw it. Its thickness, of a strip that crosses the pixel, by
-        what it takes of the lines through the pixel's middle along x and along y; asked of the images too thin to cover a
-        pixel all across."""
-        back, mesh = self.back, self.mesh & (self.want > 0) & self.known & np.r_[ZONED, False][self.body]
-        broad = np.zeros(len(self.names), bool)
-        broad[number[mesh & self.sure]] = True
-        y, x = np.nonzero(mesh & ~broad[number])
-        out, e = np.zeros((H, W), bool), D['eyes'][back.side]
-        n = 32
-        t, still = (np.arange(n) + 0.5) / n - 0.5, np.zeros(n)
-        width = []
-        for dx, dy in ((t, still), (still, t)):
-            d = pixel_rays(e, (x[:, None] + dx).ravel(), (y[:, None] + dy).ravel())
-            more, turn, T = {}, np.zeros(len(d)), to_tangent(back.n0, d, back.axes)
-            trace(back.l0, back.n0, T, turn=turn, more=more)
-            image = self.numbered(T, more['body'], turn)
-            mine = (more['body'] == np.repeat(self.body[y, x], n)) & (image == np.repeat(self.image[y, x], n))
-            d = d.reshape(-1, n, 3)
-            width.append(mine.reshape(-1, n).mean(1) * np.linalg.norm(d[:, -1] - d[:, 0], axis=1) * n / (n - 1))
-        left, right = e['frustum'][:2]
-        out[y, x] = width[0] * width[1] < CULL * SURE * (right - left) / W * np.hypot(*width)
-        return out
 
     def fits(self, show):
         """How a picture fits each image's outline, and each body's, all its images taken as one: how many
         fewer pixels near it show another kind than they must if it is moved by up to REACH px; and how
-        many more there show the body's kind than must, but for what a mesh may lack at its ends and where it is too thin."""
+        many more there show the body's kind than must, but for what a mesh may lack at its ends."""
         y, x = self.near
         want, n = self.want[self.near], len(self.names)
         off = np.stack([np.bincount(self.whose[show[y + dy, x + dx] != want], minlength=n)
@@ -1247,8 +1227,7 @@ class Bodies:
         kind = np.r_[self.code, 0][self.whose]
         there = show[self.near] == kind
         grown = np.bincount(self.whose, there.astype(int) - (want == kind), minlength=n)
-        lack = ~there & (want == kind)
-        grown = grown + np.minimum(self.spare, np.bincount(self.whose[self.ends & lack], minlength=n)) + np.bincount(self.whose[self.slight[self.near] & lack], minlength=n)
+        grown = grown + np.minimum(self.spare, np.bincount(self.whose[self.ends & ~there & (want == kind)], minlength=n))
         return off[len(off) // 2] - off.min(0), grown @ self.of_body
 
     def wrong(self, show, fine=None, any=False):
