@@ -76,7 +76,7 @@ MAX_ENDS = 0.4          # this much may be: only there
 CULL = 0.25             # px, by a pixel's angle at the middle of the picture: the app leaves out an image not as thick
 SURE = 1.1              # (ZoneSections.CULL_PX), and times as thick one is sure to be there
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
-MAX_OFFSET = 0.5        # px between the centres of a patch of one kind, as it must be and as it shows,
+MAX_OFFSET = 0.47       # px between the centres of a patch of one kind, as it must be and as it shows (right ones up to 0.43),
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
 MIN_TINT = 10           # of 255: where foveation's texture has a body in a pixel's colour by as much,
 MAX_TINTED = 0.08       # that many of them may be of another colour: right ones up to 0.06
@@ -503,7 +503,8 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                     if gap == code:
                         to = idx[k[j]]
                         g[to] = np.minimum(g[to], off(P0[j], P1[j], *body))
-                clear[k] = s[k] + far.min(1) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
+                # (one that jumps onto the floor ends there)
+                clear[k] = s[k] + np.where(jumped[k], 0.0, far.min(1)) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
             h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
             u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
             u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u) if floor else np.full(len(k), 2.0)
@@ -1358,7 +1359,8 @@ class Bodies:
                 m = len(i)
                 gp = gaps(np.r_[x[i], x[i] + THIN_H, x[i]], np.r_[y[i], y[i], y[i] + THIN_H])
                 g0 = gp[:m]
-                gx, gy = (gp[m:2 * m] - g0) / THIN_H, (gp[2 * m:] - g0) / THIN_H
+                with np.errstate(invalid='ignore'):     # (a ray that ends before it is near any body: no gap)
+                    gx, gy = (gp[m:2 * m] - g0) / THIN_H, (gp[2 * m:] - g0) / THIN_H
                 met = g0 <= 0
                 if met.any():
                     ok[i[met]] = meets(j[i[met]], x[i[met]], y[i[met]])
