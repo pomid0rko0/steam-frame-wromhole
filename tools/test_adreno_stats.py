@@ -13,7 +13,7 @@ COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 def variant(stage, prog, size, constants=80):
     p = f'; {stage} prog {prog}:'
     return f"""NIR (final form) for {stage} shader (null):
-Native code for unnamed {stage} shader (null) with sha1 {size:040x}:
+Native code for unnamed {stage} shader (null) with blake3 {size:064x}:
 ; {stage}: inputs: r1.z
 {p} {size} instr, 5 nops, 7 non-nops
 {p} 0 last-baryf, 0 half, 12 full, {constants} constlen
@@ -67,8 +67,8 @@ class CompilerTests(unittest.TestCase):
 
     def test_code_shows_a_change_the_statistics_miss(self):
         log = app()
-        sha = f'{1000:040x}'
-        self.assertNotEqual(run(log), run(log.replace(sha, 'f' + sha[1:])))
+        code = f'{1000:064x}'
+        self.assertNotEqual(run(log), run(log.replace(code, 'f' + code[1:])))
 
     def test_specialised_programs_and_ubershaders_with_full(self):
         fragments = [s for s in run(app(), None, True) if s.startswith('floor.gdshader fragment')]

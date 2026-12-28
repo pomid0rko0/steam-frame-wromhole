@@ -23,6 +23,7 @@ varying flat vec4 v_w1;
 #define BEHIND(way) (texelFetch(fov_tex, ivec3(ivec2(fov_place(FRAGCOORD.xy - v_w0.xy, v_w0, v_w1)), int(VIEW_INDEX)), 0).a \
 	< (way) * (1.0 - BEHIND_NEARER))
 #else
+#include "res://shaders/view.gdshaderinc"
 #include "res://shaders/lens_uniforms.gdshaderinc"
 #define LENS_PLANE_CULL
 #include "res://shaders/lens.gdshaderinc"
@@ -39,10 +40,12 @@ varying flat vec4 v_d0;
 	v_dy = rays[1].x * ex + rays[1].y * ey + rays[1].z * ez; \
 	v_d0 = rays[2].x * ex + rays[2].y * ey + rays[2].z * ez;
 bool behind_body(float way, float el, vec3 eye, vec3 en, vec4 D) {
-	vec3 pos, dir;
-	float sheet, out_way;
-	if (!geo_exit(el, eye, en, D, pos, dir, sheet, out_way)) return false;
-	LensSeen s = lens_trace(pos, dir, sheet, out_way, true);
+	vec3 t, pos, dir;
+	float ca, sa, b, gap, sigma;
+	if (!geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)) return false;
+	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
+	geo_exit_at(en, t, b, w.x, pos, dir);
+	LensSeen s = lens_trace(pos, dir, (el < 0.0) == (w.z > 0.5) ? 1.0 : -1.0, w.y, true);
 	return s.kind == 2 && s.way < way;
 }
 #define BEHIND(way) behind_body(way, v_be.w, v_eye_r, v_be.xyz, \

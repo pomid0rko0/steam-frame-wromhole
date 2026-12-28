@@ -11,6 +11,8 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 
+const LIFT := 4.6               # m: the throat's height before the check
+
 var main: Main
 var frames := 0
 var pose_before: Array
@@ -61,7 +63,7 @@ func _back(when: String) -> void:
 			and p[2][2].is_equal_approx(pose_before[2][2]) and not main.hold and main.view_pitch == 0.0 and main.view_roll == 0.0, "l %.3f" % p[0])
 	check(when + ": no cube before the eyes, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 	check(when + ": no bodies in the throat", not b.throat and not b.throat_fixed)
-	check(when + ": the throat's length back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH), "%.2f m" % (2.0 * main.space.Lc))
+	check(when + ": the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT, main.throat_text())
 	check(when + ": the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
 	check(when + ": the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
 	var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
@@ -87,7 +89,10 @@ func _stopping(f: int) -> void:
 			check("running, the menu closed, the line below says how to stop it", b.running and main.hold and not m.open
 					and m.strip_label.text.contains(Menu.BENCH_STOP), m.strip_label.text)
 			# the comparison at its dearest: the long throat, everything drawn, the field lines
-			b.preparing = 0
+			var low := b.preparing.filter(func(p: Vector2i) -> bool: return b._lift_of(b.PLACES[p.x]) != Main.LIFT)
+			check("each floor's program for the lowered throat runs before the timing", low.map(func(p: Vector2i) -> Array:
+					return [b.variants[p.y].foveation > 0, b.variants[p.y].lines]) == [[false, false], [true, false], [true, true]], str(low))
+			b.preparing.clear()
 			b.phase = "segments"
 			for i in b.plan.size():
 				if b._long(b.PLACES[b.plan[i].x]) and b.variants[b.plan[i].y].lines:
@@ -125,6 +130,7 @@ func _process(_d: float) -> bool:
 		check("the menu has the speed check's row", _row("bench") != "")
 		check("the file asking for a check is gone before it starts: a start cut short leaves none to the next",
 				b.asked == "" and not b.running and not FileAccess.file_exists(Bench.ASKED))
+		main.set_lift(LIFT)
 		main.place(Vector3(9.0, 1.0, 0.0), Vector3(-1.0, 0.2, 0.0))
 		pose_before = main.get_pose()
 		# a ball let go in the throat, as the demo's drop does: the check takes it away while it runs
@@ -155,9 +161,9 @@ func _process(_d: float) -> bool:
 			if not miss <= 1e-3:      # also NaN
 				check("at the place being timed", false, "%s: %.4f m off" % [b._name(place[0]), miss])
 				started = false
-			var cyl: float = place[3] if place.size() > 3 else b.saved_length
-			if not is_equal_approx(2.0 * main.space.Lc, cyl):
-				check("the place's throat", false, "%.2f m, not %.2f" % [2.0 * main.space.Lc, cyl])
+			if not is_equal_approx(2.0 * main.space.Lc, b._length_of(place)) or main.space.lift != b._lift_of(place):
+				check("the place's throat", false, "%.2f m, not %.2f, the centre at %.2f m, not %.2f"
+						% [2.0 * main.space.Lc, b._length_of(place), main.space.lift, b._lift_of(place)])
 				started = false
 			var v := b.variants[b.plan[b.step].y]
 			var count := main.toys.world.balls.size() + main.toys.world.cubes.size()

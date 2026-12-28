@@ -300,7 +300,7 @@ func empty() -> void:
 		h.pull = null
 
 
-## The space changed (the throat's length, main.set_length): every frame while the menu's stick is held,
+## The space changed (the throat's length or height, main.set_length, main.set_lift): every frame while the menu's stick is held,
 ## or at once. hp: the head's place now for its pose at the last update (seen). Nothing is let go: a hand
 ## holds, throws, locks on and flicks on meanwhile. Each goes where the same pose puts it now, and
 ## its recent places and its toy's go along, so that a still hand gets no velocity from the change.
@@ -977,7 +977,7 @@ func _solve(p: Pull) -> bool:
 	var m := BallWorld.to_body(res[3], M)
 	if m.length() > 1e-9:
 		m *= chord / m.length()
-	var miss := chord + maxf(-res[4], 0.0)
+	var miss: float = chord + res[4]
 	p.tries += 1
 	if miss < p.miss:
 		p.best = p.U

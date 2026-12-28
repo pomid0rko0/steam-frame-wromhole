@@ -29,7 +29,7 @@ extends SceneTree
 ##    lowered slower than cubes that fall asleep move; a cube pushed as slowly; a hand that props a cube
 ##    and loses its tracking; a counterweight taken off; the toys put back; the throat's length changed,
 ##    with a cube floating in it, a ball asleep near the mouth, a cube over another's edge. Held from
-##    end to end it wakes nothing that stays where it is. After each, and in random piles,
+##    end to end it wakes nothing that stays where it is; nor does the height of the throat's centre. After each, and in random piles,
 ##    whatever is asleep stays where it is when woken (_hanging). A cube whose support stays sleeps on, a
 ##    hit goes through sleeping cubes, stacks and piles fall asleep whole (it prints what their frames
 ##    cost awake and asleep)
@@ -154,6 +154,7 @@ func _process(_delta: float) -> bool:
 		_gravity_checks(sp, w)
 		_support_checks(sp, w)
 		_length_checks(sp, w)
+		_lift_checks(sp, w)
 		_sleep_checks(sp, w)
 		# a ball inside the throat for the screenshot
 		w.balls.clear()
@@ -976,6 +977,116 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			"asleep before %d of 18 changes; asleep they would move %.4f m at most" % [dozing, far])
 	main.set_length(Main.LENGTH)
 	_empty(w)
+
+
+## The height of the throat's centre held from the menu's down under the floor and back (Menu.LiftRow: 0.02 m at a time).
+func _lift_checks(sp: WormholeSpace, w: BallWorld) -> void:
+	_empty(w)
+	var stack := _stack(SITE, [NEW, NEW, NEW])
+	var calm := [_cube(Vector3(12.0, 3.0, 0.3), 0.4, Vector3.ZERO, Vector3.ZERO, 0.3), _ball(Vector3(14.0, 2.0, 0.2), 0.2),
+			main.toys.cube_on_floor(-1.0, Vector2(12.0, 1.0), 0.25, 0.3, Color.WHITE)]
+	var slept := _frames(w, 600, func() -> bool: return _all_asleep(w) and calm.all(BallWorld.asleep))
+	var seat := func(b: BallWorld.Body) -> Vector3: return sp.chart_position(b.l, b.n)
+	var places := calm.map(seat)
+	var top := _height(stack[-1])
+	var woke := {}
+	var unsure := 0
+	var changes := 0
+	for end: float in [-1.5, Main.LIFT]:
+		while not is_equal_approx(sp.lift, end):
+			main.set_lift(move_toward(sp.lift, end, 0.02))
+			changes += 1
+			_frames(w, 1)
+			unsure += int(not stack.all(BallWorld.asleep))
+			for i in calm.size():
+				if not BallWorld.asleep(calm[i]):
+					woke[i] = snappedf(sp.lift, 0.1)
+	var off := 0.0
+	for i in calm.size():
+		off = maxf(off, seat.call(calm[i]).distance_to(places[i]))
+	U.check("the throat's centre taken under the floor and back wakes no cube or ball at rest away from it", slept and woke.is_empty() and off < 1e-5,
+			"slept %s, %d changes, woken (at m): %s, moved %.6f m" % [slept, changes, woke, off])
+	U.check("... and a stack there seldom", 10 * unsure < changes and absf(_height(stack[-1]) - top) < 0.002 and _hanging(w) < 0.01,
+			"awake after %d of %d changes, the top one moved %.4f m" % [unsure, changes, absf(_height(stack[-1]) - top)])
+
+	# the random piles round it, the height changed under them again and again
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 326
+	var far := 0.0
+	var deep := 0.0
+	var dozing := 0
+	for k in 6:
+		_empty(w)
+		main.set_lift(rng.randf_range(-3.0, 5.0))
+		_pile(rng, Vector2(rng.randf_range(4.0, 9.0), rng.randf_range(-2.0, 2.0)))
+		for m in 3:
+			dozing += int(_frames(w, 480, _all_asleep.bind(w)))
+			main.set_lift(sp.lift + [0.02, -0.3, rng.randf_range(-2.0, 2.0)][m])
+			_frames(w, 1)
+			far = maxf(far, _hanging(w, 12))
+			for b: BallWorld.Body in w.balls + w.cubes:
+				deep = maxf(deep, -sp.height(b.l, b.n))
+	U.check("random piles round the throat, its height changed: nothing asleep hangs, nothing is under the floor", far < 0.01 and deep <= 0.0 and dozing >= 15,
+			"asleep before %d of 18 changes; asleep they would move %.4f m at most; %.3f m deep" % [dozing, far, deep])
+
+	# asleep on the floor inside the throat, a stack and a cube and a ball that touch nothing else: as the centre rises that
+	# floor goes away from them
+	far = 0.0
+	var naps := 0
+	for level: float in [0.0, -1.5, -2.5]:
+		_empty(w)
+		main.set_lift(level)
+		var up := sqrt(1.0 - pow(level / sp.rho0, 2.0))
+		for i in 3:
+			_inside(w, 0.5, Vector3(up, 0.0, (0.15 + 0.3 * i - level) / sp.rho0), 0.15, 0.3)
+		_inside(w, -1.0, Vector3(up, 0.0, -level / sp.rho0), 0.15, 0.3)
+		_inside(w, -2.0, Vector3(up, 0.0, -level / sp.rho0), 0.15, 0.0, true)
+		for m in 6:
+			naps += int(_frames(w, 480, _all_asleep.bind(w)))
+			main.set_lift(sp.lift + 0.1)
+			_frames(w, 1)
+			far = maxf(far, _hanging(w, 12))
+	U.check("a stack, a cube and a ball asleep on the floor in the throat, its centre raised: none hangs", far < 0.01 and naps >= 15,
+			"asleep before %d of 18 changes; asleep they would move %.4f m at most" % [naps, far])
+
+	# as the floor closes the throat, all the toys on it come to one place
+	var stuck := []
+	naps = 0
+	for k in 6:
+		_empty(w)
+		main.set_lift(0.0)
+		for i in 6:
+			var n := Vector3(1.0 if rng.randf() < 0.5 else -1.0, rng.randf_range(-0.2, 0.2), 0.1)
+			_inside(w, rng.randf_range(-0.8, 0.8) * sp.Lc, n, rng.randf_range(0.1, 0.15), rng.randf_range(-PI, PI), i % 2 == 1)
+		_frames(w, 240)
+		while sp.lift > -4.6:
+			main.set_lift(maxf(sp.lift - 0.02, -4.6))
+			_frames(w, 1)
+		naps += int(_frames(w, 600, _all_asleep.bind(w)))
+		for ball in w.balls:
+			for c in w.cubes:
+				var box := w.box4(c)
+				var d := sp.embed(ball.l, ball.n) - (box[0] as Vector4)
+				if range(1, 5).all(func(i: int) -> bool: return absf(d.dot(box[i])) < c.half):
+					stuck.append(k)
+	U.check("toys on the floor of a throat that closes: no ball ends inside a cube, and they come to rest", stuck.is_empty() and naps == 6,
+			"rounds with one: %s, at rest in %d of 6" % [stuck, naps])
+	main.set_lift(Main.LIFT)
+	_empty(w)
+
+
+## A new cube, or ball, on the floor inside the curved zone at (l, n).
+func _inside(w: BallWorld, l: float, n: Vector3, size: float, yaw: float, ball := false) -> void:
+	n = n.normalized()
+	if ball:
+		w.settle(w.add(l, n, Vector4.ZERO, size, Color.WHITE))
+		return
+	var up := w.space.height_grad(l, n).normalized()
+	var side := Vector3(0.0, 0.0, 1.0).cross(n).normalized()
+	var across := Vector4(0.0, side.x, side.y, side.z)
+	var along := Vector4(1.0, 0.0, 0.0, 0.0)
+	var F := WormholeSpace.orthonormalize([cos(yaw) * along + sin(yaw) * across, up, cos(yaw) * across - sin(yaw) * along])
+	w.settle(w.add_cube(l, n, Vector4.ZERO, F, Vector3.ZERO, size, Color.WHITE))
 
 
 ## Where a toy is against its mouth, the same at every length outside the throat.

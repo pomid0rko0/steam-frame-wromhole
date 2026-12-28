@@ -14,7 +14,7 @@ FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_wav
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
-                  r'|Native code for unnamed (?P<starts>\w+) shader .* with sha1 (?P<code>\w+):'
+                  r'|Native code for unnamed (?P<starts>\w+) shader .* with blake3 (?P<code>\w+):'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
 # The programs Godot asks for when a mesh gets its material, in its order (RenderForwardMobile::
 # _mesh_compile_pipelines_for_surface): they draw until the specialised one is compiled. The app has

@@ -46,7 +46,7 @@ JOBS=${JOBS:-$(nproc)}
 # (crvN; crfN with foveation, as the headset has it by default), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
-PLACES=$(seq 0 13)
+PLACES=$(seq 0 27)
 ALL_UNITS="desktop headset $(for p in $PLACES; do echo crv$p crf$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then

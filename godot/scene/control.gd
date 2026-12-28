@@ -95,6 +95,7 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.set_gravity_view(input.gravity_view)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
+	m.set_lift(frame.settings.lift_m)
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam

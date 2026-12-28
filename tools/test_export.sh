@@ -22,6 +22,7 @@ git -C "$ROOT" archive HEAD godot .gitignore | tar -xf -
 mkdir tools
 cp "$ROOT"/tools/{*.sh,*.py,*.gd,stereo_parts.txt} tools/
 cp -r "$ROOT/tools/compare" tools/
+cp "$ROOT/flake.nix" .     # frame.sh reads in it which driver the headset has
 resource() {
 	printf '[gd_resource type="Resource" format=3]\n\n[resource]\nresource_name = "%s"\n' "$2" > "$1"
 }
@@ -157,8 +158,12 @@ export PATH="$PWD/bin:$PATH" WH_FRAME=frame.invalid DEVICE=$PWD/device CALLS=$PW
 export EXE=$DEVICE/wormhole-vr/wormhole_vr.arm64
 receipt=$DEVICE/.local/state/wormhole-vr/installed
 export LOG="$DEVICE/.local/share/godot/app_userdata/Wormhole VR/logs/godot.log"
-sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|' tools/frame.sh
+sed -i 's|VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd|VRCMD=$DEVICE/vrcmd|; s|DRIVER=/usr/lib/libvulkan_freedreno.so|DRIVER=$DEVICE/driver.so|' tools/frame.sh
 grep -q 'VRCMD=$DEVICE/vrcmd' tools/frame.sh
+grep -q 'DRIVER=$DEVICE/driver.so' tools/frame.sh
+known=$(sed -n 's/^ *FRAME_DRIVER = "\(.*\)";$/\1/p' flake.nix)
+[ -n "$known" ]
+printf '\0libdrm\0%s\0ELF\0' "$known" > device/driver.so
 sed -i 's|/etc/os-release|"$DEVICE/os-release"|' tools/frame.sh     # there is none yet: this is a PC
 grep -q '"$DEVICE/os-release"' tools/frame.sh
 mkdir -p "${LOG%/*}" "$DEVICE/.local/share/Steam/userdata/1/config"
@@ -223,6 +228,9 @@ elif [[ -n $forward ]]; then
 	[[ $forward == 127.0.0.1:47653 ]]
 	if [[ -n ${NO_GAME:-} ]]; then echo 'channel 0: open failed: connect failed: Connection refused' >&2; exit 255; fi
 	cat
+elif [[ -n ${NO_DRIVER:-} && ${!#} == driver ]]; then
+	echo "Connection to $name closed by remote host." >&2
+	exit 255
 elif [[ $2 != true ]]; then
 	shift
 	export HOME=$DEVICE
@@ -556,6 +564,30 @@ tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 contents "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
+# SteamOS brings another driver: each launch and installation says so, and only then. It succeeds
+# with any driver, also when the headset goes off before it can be asked.
+says() {   # what the last line must say of the driver ("": nothing), the command
+	local want=$1 code=0 last
+	shift
+	"$@" > said.log 2>&1 || code=$?
+	last=$(tail -1 said.log)
+	if [ $code != 0 ] || { [ -n "$want" ] && [[ $last != *"$want"* ]]; } || { [ -z "$want" ] && [[ $last == *driver* ]]; }; then
+		echo "expected success and \"$want\" of the driver, not exit $code: $*"
+		cat said.log
+		exit 1
+	fi
+}
+says "" tools/frame.sh run
+says "could not ask the headset" env NO_DRIVER=1 tools/frame.sh run
+says "could not ask the headset" env NO_DRIVER=1 tools/frame.sh put "$offline"
+printf '\0Mesa 28.1.0 (git-0123456789)\0' > device/driver.so
+says "another driver now, Mesa 28.1.0 (git-0123456789):" tools/frame.sh run
+says "another driver now, Mesa 28.1.0 (git-0123456789):" tools/frame.sh put "$offline"
+rm device/driver.so
+says "another driver now, unknown:" tools/frame.sh run
+printf '\0%s\0' "$known" > device/driver.so
+says "" tools/frame.sh put "$offline"
+echo "PASS a driver the tools do not know"
 echo bench: start > "$LOG"
 reject "speed check" env BUSY=1 tools/frame.sh put "$offline"
 # Stopped from the menu, it is over and the app is free. As the result of --bench it is no success.
@@ -608,6 +640,7 @@ unzip -p "$stream" wormhole_vr.x86_64 | cmp - "$pc"
 RESULT=ok tools/export.sh --pc-linux --check one_eye
 one_eye=$(ls godot/build/wormhole_vr_one_eye_*_pc_linux.zip)
 put_pc --check "$one_eye" | grep -F "(pc_linux_check, local), full stereo passed"
+says "" put_pc --check "$one_eye"     # nothing of the headset, which it does not touch
 # Two at once, one caught in the middle of its copy: what Steam starts is a whole program all along.
 cat > bin/install <<'EOF'
 #!/usr/bin/env bash
