@@ -1033,6 +1033,7 @@ static func _cube_mesh() -> Mesh:
 func _scene_mesh(side: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_custom_format(0, SurfaceTool.CUSTOM_RGBA_FLOAT)      # what an eye is inside of (body.gdshaderinc, STATIC)
 	var key := "A" if side > 0.0 else "B"
 	var up := Basis(Vector3(1, 0, 0), PI / 2.0)      # Godot's meshes are y up: y -> z
 	var spheres: Array = scene["spheres_" + key]
@@ -1043,7 +1044,8 @@ func _scene_mesh(side: float) -> ArrayMesh:
 		m.height = 2.0 * s[3]
 		m.radial_segments = 64 if s[3] >= 2.0 else 48
 		m.rings = m.radial_segments / 2
-		_append(st, m, Transform3D(up, Vector3(s[0], s[1], s[2])), SPHERE_COLORS[(i + (0 if side > 0.0 else spheres.size())) % SPHERE_COLORS.size()])
+		_append(st, m, Transform3D(up, Vector3(s[0], s[1], s[2])), SPHERE_COLORS[(i + (0 if side > 0.0 else spheres.size())) % SPHERE_COLORS.size()],
+				s[3], Vector2(0.0, 0.0))
 	for p: Array in scene.get("pillars_" + key, []):
 		var c := CylinderMesh.new()
 		c.top_radius = p[2]
@@ -1051,26 +1053,28 @@ func _scene_mesh(side: float) -> ArrayMesh:
 		c.height = p[3]
 		c.radial_segments = 48
 		c.rings = 8
-		_append(st, c, Transform3D(up, Vector3(p[0], p[1], 0.5 * p[3])), PILLAR_COLOR)
+		_append(st, c, Transform3D(up, Vector3(p[0], p[1], 0.5 * p[3])), PILLAR_COLOR, p[2], Vector2(0.5 * p[3], 1.0))
 	for bx: Array in scene.get("boxes_" + key, []):
 		var m := BoxMesh.new()
 		m.size = Vector3.ONE * 2.0 * bx[3]
 		m.subdivide_width = 3
 		m.subdivide_height = 3
 		m.subdivide_depth = 3
-		_append(st, m, Transform3D(up, Vector3(bx[0], bx[1], bx[2])), BOX_COLOR)
+		_append(st, m, Transform3D(up, Vector3(bx[0], bx[1], bx[2])), BOX_COLOR, bx[3], Vector2(0.0, 2.0))
 	# shared corners once: each vertex costs the GPU a geodesic (body.gdshaderinc), and without an
 	# index every triangle would have its own three
 	st.index()
 	return st.commit()
 
 
-static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color: Color) -> void:
+static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color: Color, size: float, kind: Vector2) -> void:
 	var arr := mesh.get_mesh_arrays()
 	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var nv: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
 	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
 	for k in idx:
+		st.set_custom(0, Color(xf.origin.x, xf.origin.y, xf.origin.z, size))
+		st.set_uv2(kind)
 		st.set_color(color)
 		st.set_normal(xf.basis * nv[k])
 		st.add_vertex(xf * v[k])
