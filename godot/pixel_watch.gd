@@ -17,7 +17,7 @@ extends CompositorEffect
 ##
 ## What the lenses never show is black on purpose (main.vis_mask). learn takes the pixels black now for that:
 ## from then on they are not counted, nor are those within EDGE of them: the area's edge falls a pixel aside
-## as the head's pose trembles.
+## as the head's pose trembles. Nor is a mark looked for there.
 ##
 ## The first bad picture is kept on the GPU (every SHRINK-th pixel) until it is read back, whatever is
 ## drawn meanwhile: a flash that lasts one frame is seen, not only counted.
@@ -45,13 +45,22 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2DArray eyes;
 layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], dropped[2], asked[2], missing[2], x0[2], y0[2], x1[2], y1[2]; } c;
 layout(set = 0, binding = 2, std430) buffer Kept { uint id, w, h, pad; uint rgba[]; } k;
-#ifdef GATE
+#ifndef KEEP
 layout(set = 0, binding = 3, std430) buffer Args { uint x, y, z, held; } a;
-#endif
-#ifdef COUNT
-layout(set = 0, binding = 3, std430) buffer Known { uint bits[]; } known;
+layout(set = 0, binding = 4, std430) buffer Known { uint bits[]; } known;
 #endif
 layout(push_constant, std430) uniform Push { ivec2 size; uint id, enough; float dark, light; int learn; float pure; vec2 marks[2 * MARKS]; } p;
+#ifndef KEEP
+// whether the lenses hide pixel at of eye z, or one within EDGE of it
+bool hidden(ivec2 at, int z) {
+	for (int i = -EDGE; i <= EDGE; i++) for (int j = -EDGE; j <= EDGE; j++) {
+		ivec2 q = clamp(at + ivec2(i, j), ivec2(0), p.size - 1);
+		int pixel = (z * p.size.y + q.y) * p.size.x + q.x;
+		if ((known.bits[pixel >> 5] & (1u << (pixel & 31))) != 0u) return true;
+	}
+	return false;
+}
+#endif
 void main() {
 	ivec3 at = ivec3(gl_GlobalInvocationID);
 #if defined(COUNT)
@@ -65,12 +74,8 @@ void main() {
 		if (p.learn == 1) {
 			int pixel = (at.z * p.size.y + at.y) * p.size.x + at.x;
 			atomicOr(known.bits[pixel >> 5], 1u << (pixel & 31));
-		} else {
-			for (int i = -EDGE; i <= EDGE; i++) for (int j = -EDGE; j <= EDGE; j++) {
-				ivec2 q = clamp(at.xy + ivec2(i, j), ivec2(0), p.size - 1);
-				int pixel = (at.z * p.size.y + q.y) * p.size.x + q.x;
-				if ((known.bits[pixel >> 5] & (1u << (pixel & 31))) != 0u) return;
-			}
+		} else if (hidden(at.xy, at.z)) {
+			return;
 		}
 		atomicAdd(c.black[at.z], 1u);
 		atomicMin(c.x0[at.z], uint(at.x));
@@ -88,7 +93,9 @@ void main() {
 		vec2 uv = p.marks[i];
 		if (uv.x < 0.0) continue;
 		int z = i / MARKS;
-		vec3 v = p.light * texelFetch(eyes, ivec3(min(ivec2(uv * vec2(p.size)), p.size - 1), z), 0).rgb;
+		ivec2 q = min(ivec2(uv * vec2(p.size)), p.size - 1);
+		if (hidden(q, z)) continue;
+		vec3 v = p.light * texelFetch(eyes, ivec3(q, z), 0).rgb;
 		c.asked[z]++;
 		if (!(v.r > p.dark && v.r > p.pure * max(v.g, v.b))) c.missing[z]++;
 	}
@@ -282,8 +289,8 @@ func _render_callback(_type: int, data: RenderData) -> void:
 	while points.size() < 2 * MARKS:
 		points.append(NO_MARK)
 	push.append_array(points.to_byte_array())
-	_pass("COUNT", tex, push, [_counts, _kept, _known], Vector3i(ceili(size.x / 8.0), ceili(size.y / 8.0), 2))
-	_pass("GATE", tex, push, [_counts, _kept, _args], Vector3i.ONE)
+	_pass("COUNT", tex, push, [_counts, _kept, _args, _known], Vector3i(ceili(size.x / 8.0), ceili(size.y / 8.0), 2))
+	_pass("GATE", tex, push, [_counts, _kept, _args, _known], Vector3i.ONE)
 	_pass("KEEP", tex, push, [_counts, _kept], Vector3i.ZERO)
 	_rd.buffer_get_data_async(_counts, _read)
 	if _wanted:

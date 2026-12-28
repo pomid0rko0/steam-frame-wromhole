@@ -38,6 +38,21 @@ func _process(_delta: float) -> bool:
 	var b := main.bench
 	if stopping > 0:
 		return _stop(b)
+	if frames == 3:
+		# what the lenses hide: the top of either eye's picture, black over everything
+		var mask := MeshInstance3D.new()
+		mask.mesh = QuadMesh.new()
+		mask.mesh.size = Vector2(8.0, 1.0)
+		var black := StandardMaterial3D.new()
+		black.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		black.albedo_color = Color.BLACK
+		black.no_depth_test = true
+		black.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		black.render_priority = 127
+		mask.material_override = black
+		mask.position = Vector3(0.0, 0.6 * main.renderer.frustum(0).w + 0.5, -1.0)
+		main.camera.add_child(mask)
+		main.vis_mask = mask
 	if frames == 4:
 		effects = main.camera.compositor.compositor_effects.duplicate()
 		b.start_if_asked()
