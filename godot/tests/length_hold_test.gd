@@ -247,9 +247,9 @@ func _run() -> void:
 ## The measurement notices BUSY more in the scripts, whether they sleep or work.
 func _delays() -> void:
 	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed([frames])[-1] * 1000.0))
-	# twice BUSY: one after another the loops go faster than the first after a frame
+	# three times BUSY: one after another the loops go faster than the first after a frame
 	var work := func() -> void:
-		for i in ceili(2.0 * BUSY / LOOP):
+		for i in ceili(3.0 * BUSY / LOOP):
 			_loop()
 	for d: Array in [["asleep", sleep], ["at work", work]]:
 		main.drive = func(delta: float) -> void:
