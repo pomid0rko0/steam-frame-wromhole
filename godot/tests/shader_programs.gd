@@ -7,7 +7,7 @@ extends SceneTree
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
 ## tools/adreno_stats.py checks that exactly those came out, and that the compiler complained of
-## the last one alone (WRONG_INDEX).
+## wrong_index alone (WRONG_INDEX).
 ##
 ## Godot compiles in a pool of threads. Two compiling at once mix their lines, and nothing in the
 ## compiler's lines names the shader. So _freeze occupies every thread but one, which then takes
@@ -18,23 +18,18 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const SHADERS := "res://shaders/"
-## The compiler gets this one wrong (tools/ir3_wrong_index.patch): there are four registers for what
-## the branches go by. The fifth comparison is made at its branch, where the index in the address
-## register is already the other one, i % 16: it is u.a[i % 16u].x that is compared with 4.
-const WRONG_INDEX := """#version 450
-layout(local_size_x = 16) in;
-layout(set = 0, binding = 0, std140) uniform U { vec4 a[16]; } u;
-layout(set = 0, binding = 1, std430) buffer Out { float v[]; } o;
-void main() {
-	uint i = gl_GlobalInvocationID.x;
-	float x = u.a[i / 16u].x;
-	bool b0 = x > 0.0, b1 = x > 1.0, b2 = x > 2.0, b3 = x > 3.0, b4 = x > 4.0;
-	if (b0) o.v[i] += u.a[i % 16u].y;
-	if (b1) o.v[i + 16u] += 1.0;
-	if (b2) o.v[i + 32u] += 1.0;
-	if (b3) o.v[i + 48u] += 1.0;
-	if (b4) o.v[i + 64u] += 1.0;
-}
+## A section of its own: check_grid.gdshader with this at the start of fragment(). The compiler gets it
+## wrong (tools/ir3_wrong_index.patch): there are four registers for what the branches go by. The fifth
+## comparison is made at its branch, where the index in the address register is already the other one:
+## it is balls[k.y].x that is compared with 4.
+const WRONG_INDEX := """
+	ivec2 k = ivec2(FRAGCOORD.xy) % 3;
+	float x = balls[k.x].x;
+	if (x > 0.0 && balls[k.y].y > 0.0) discard;
+	if (x > 1.0) discard;
+	if (x > 2.0) discard;
+	if (x > 3.0) discard;
+	if (x > 4.0) discard;
 """
 
 var main: Main
@@ -149,6 +144,8 @@ func _sections() -> Array:
 		if file.get_extension() == "gdshader":
 			var sh: Shader = load(SHADERS + file)
 			out.append([file, sh.code, materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)])
+	var grid: Array = out.filter(func(s: Array) -> bool: return s[0] == "check_grid.gdshader")[0]
+	out.append(["wrong_index", grid[1].replace("void fragment() {", "void fragment() {" + WRONG_INDEX), grid[2]])
 	return out
 
 
@@ -163,10 +160,3 @@ func _compute() -> void:
 		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
 		effect.release()
-	var rd := RenderingServer.get_rendering_device()
-	var src := RDShaderSource.new()
-	src.source_compute = WRONG_INDEX
-	print("compiling wrong_index")
-	var shader := rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-	print("compiled wrong_index: %s" % rd.compute_pipeline_create(shader).is_valid())
-	rd.free_rid(shader)

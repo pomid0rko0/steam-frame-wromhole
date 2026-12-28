@@ -1,8 +1,10 @@
-Makes the headset's shader compiler say when it gets an array's index wrong (tools/adreno_stats.py
-fails the report on that line). It holds four comparisons at once for the branches they decide. One
-over that it works out anew where its branch is (reload_into), maybe blocks later, but doesn't load
-the array's index into a0.x again: "a[i].x > 4.0" then compares a[j].x, by the j loaded last. Only
-the message is added: the programs stay those the headset runs.
+Makes the headset's shader compiler say where it reads an array and hasn't loaded the index again
+(tools/adreno_stats.py fails the report on that line). It holds four comparisons at once for the
+branches they decide. One over that it works out anew where its branch is (reload_into), maybe blocks
+later, but doesn't load the array's index into a0.x again. If another read has loaded its own since,
+"a[i].x > 4.0" compares a[j].x. If none has, the program is right and the message is a false alarm:
+the check looks for a load in the same block only. Nothing but the message is added: the programs stay
+those the headset runs.
 
 --- a/src/freedreno/ir3/ir3_ra_predicates.c
 +++ b/src/freedreno/ir3/ir3_ra_predicates.c
@@ -22,7 +24,7 @@ the message is added: the programs stay those the headset runs.
 +      struct ir3_instruction *mova = NULL;
 +      foreach_instr (instr, &block->instr_list) {
 +         if (reads_addr0(instr) && instr->address->def->instr != mova)
-+            mesa_logi("ir3: an array read at another read's index");
++            mesa_logi("ir3: an array read, its index not loaded again");
 +         if (writes_addr0(instr))
 +            mova = instr;
 +      }

@@ -22,9 +22,9 @@
 # --full: also ir3's own lines, and Godot's generic "ubershader" programs, which draw while the
 # specialised one is still compiling.
 #   tools/adreno_stats.sh [--full] [--paths[=name]]
-# It fails if a program Godot asked for is not in the log, or if the compiler got an array's index wrong
-# in one, as it does (ir3_wrong_index.patch, which makes it say so). KEEP_LOG=file keeps the compiler's whole
-# log. Timings are not measured: there is no GPU; the speed check in the headset (bench.gd) measures.
+# It fails if a program Godot asked for is not in the log, or if one may read an array at a wrong index
+# (ir3_wrong_index.patch: a mistake of the compiler). KEEP_LOG=file keeps the compiler's whole log.
+# Timings are not measured: there is no GPU; the speed check in the headset (bench.gd) measures.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
