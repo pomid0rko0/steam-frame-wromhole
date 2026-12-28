@@ -511,7 +511,7 @@ class Judge:
                              (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array([255.0, 0.0, 255.0]))):
             low, high = (np.where(here[..., None], colour, q) for q in (low, high))
         may = e.maybe[..., None]
-        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b)
+        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn, 2))
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
         nearest = ndimage.distance_transform_edt(grown(e.object | (e.objects[0] >= 0), 2), return_distances=False, return_indices=True)

@@ -98,7 +98,8 @@ MAX_SPOT_TEXELS = 4     # texels, as much as one of foveation's texture spreads 
                         # hair may decide; or
 MAX_SPOT_LONG = 4       # texels from end to end (a line too many is long and thin)
 MAX_STRANGE = 0.004     # of the picture: all of them together. Right ones up to 0.0027,
-MAX_DECIDED = 0.0006    # and but for those a hair decides 0.0004
+MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00012,
+MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00037
 HAIR = 0.5              # rad: light that has turned so much more or less a quarter of a pixel off shows another thing
 SQUARE = 12             # px: a black square as wide, or three texels, must be noticed, tried
 SQUARES = 160           # px apart
@@ -998,12 +999,13 @@ def check_bodies(of, bodies, img, show, fine):
 class Near:
     """A picture's every pixel explained by what must be seen there or in a pixel next to it: its colour in the range
     of theirs (low, high [H, W, 3]). Where a hair decides (Backdrop.undecided), single pixels are not, and with foveation
-    what a texel or two give; a thing too many, or a part of one that is missing, is a larger spot of them."""
+    what a texel or two give; a thing too many, or a part of one that is missing, is a larger spot of them. lines: the pixels
+    next to field lines."""
 
-    def __init__(self, low, high, back, judged=True):
+    def __init__(self, low, high, back, judged=True, lines=False):
         size = (2 * NEXT + 1, 2 * NEXT + 1, 1)
         self.low, self.high = ndimage.minimum_filter(low, size) - MAX_COLOUR, ndimage.maximum_filter(high, size) + MAX_COLOUR
-        self.known = back.ends & judged
+        self.known, self.lines = back.ends & judged, lines
         self.texel, self.along, self.back = back.share(back.size ** 2), back.share(back.along.ravel()), back
 
     def strange(self, img, box=np.s_[:, :]):
@@ -1051,14 +1053,16 @@ class Near:
         off = np.zeros((H, W), bool) if rest is None else rest.copy()
         off[box] = self.strange(img, box)
         spots, n = self.spots(off), int(off.sum())
-        large, left = self.large(spots), 0
+        large, left, by_lines = self.large(spots), 0, 0
         if n and not large and n <= MAX_STRANGE * W * H:
             # and those no hair decides
             rest = self.decided(off)
-            left = int(rest.sum())
+            by_lines = int((rest & self.lines).sum())
+            left = int(rest.sum()) - by_lines
             large = [q for q in self.spots(rest) if q[0] > MAX_SPOT]
         size, texels, long, at = (large or spots or [(0, 0.0, 0.0, None)])[0]
-        return bool(large) or n > MAX_STRANGE * W * H or left > MAX_DECIDED * W * H, f'{n} px nothing explains, {left} of them no hair decides, {len(large)} spots too large' + (
+        many = n > MAX_STRANGE * W * H or left > MAX_DECIDED * W * H or by_lines > MAX_BY_LINES * W * H
+        return bool(large) or many, f'{n} px nothing explains, {left} of them no hair decides, nor {by_lines} by the lines, {len(large)} spots too large' + (
             f' (the largest{"" if large else " other"} {size} px, {texels:.1f} texels, {long:.1f} long, at {at})' if at else '')
 
 

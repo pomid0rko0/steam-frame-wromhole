@@ -165,7 +165,7 @@ class Curved(unittest.TestCase):
     def setUp(self):
         # in so small a picture fewer pixels say as much
         # and the lines drawn here are not the field's (test_field_lines has those)
-        for part in (patch.multiple(curved, FEW=8, MIN_CHANGED=40), patch.object(view.field, 'check', return_value=True)):
+        for part in (patch.multiple(curved, FEW=8, MIN_CHANGED=40, MAX_DECIDED=0.0006), patch.object(view.field, 'check', return_value=True)):
             part.start()
             self.addCleanup(part.stop)
 
