@@ -10,7 +10,7 @@ extends SceneTree
 ##    pointing 20 degrees past it, neither; pointing through two balls, at the nearer one (the
 ##    balls behind the start, where the floor holds them: under the mouth its push rolls them)
 ##    A hand may point as far under a ball on the floor as over it or past its side, whatever way off it
-##    lies (SLOPPY): within AIM_ANGLE of its surface it is aimed at, and comes; farther off it is not
+##    lies (SLOPPY): within 8 degrees of its surface (EDGE) it is aimed at, and comes; farther off it is not
 ## 3. the grip locks on it; a slow move pulls nothing, and the grip let go, nothing flies
 ## 4. a flick of the wrist throws the ball to the hand: it flies in the frame of the flick, along a
 ##    throw's parabola, is caught by the closed hand before the planned arrival and drawn in until
@@ -258,6 +258,7 @@ func _aim() -> void:
 
 # 2
 const SLOPPY := [3.4, 5.0, 8.0, 12.0, 20.0, 27.0]     # m from the hand to a ball on the floor, on open ground behind the start
+const EDGE := deg_to_rad(8.0)            # off its surface: in numbers, for a hand allowed to miss by less or more must fail here
 const SLOP := deg_to_rad(0.4)            # how close to the edge of what counts as pointing at it the hand is tried
 
 
@@ -273,7 +274,7 @@ func _sloppy() -> void:
 				var ball := _ball_at(Vector3(Main.START_POS.x + p.z + 0.8 * far, p.x + 0.6 * far, 0.25), 0.25)
 				var to := _play(Vector3(Main.START_POS.x + p.z + 0.8 * far, p.x + 0.6 * far, 0.25)) - p
 				var b := _toward(to)
-				var off := Hands.AIM_ANGLE + atan(0.25 / to.length()) + by
+				var off := EDGE + atan(0.25 / to.length()) + by
 				b = _toward(b * (cos(off) * Vector3.FORWARD + sin(off) * (way[1] as Vector3)))
 				_pose(right, p, b)
 				await _step(AIM)

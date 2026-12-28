@@ -8,12 +8,12 @@ extends SceneTree
 ## 1. toys on universe B's floor in front of the throat and beside it (PLACES), balls and cubes, each at
 ##    its first image: aimed at, pulled and caught;
 ##    A hand may miss the image, as small as the throat makes it, by as much as a toy seen straight:
-##    almost AIM_ANGLE too low, so that its geodesic mostly ends at the floor, it takes the toy all the same;
+##    7.4 degrees too low (LOW), so that its geodesic mostly ends at the floor, it takes the toy all the same;
 ## 2. on the start's throat every image of one ball, those that the light makes going round the throat
 ##    too: it comes the way it is seen, by the turn of that image round the throat's centre;
 ## 3. the hand drawn back half a metre and the head walked on by a metre while the toy flies: caught
 ## 5. a toy behind the throat, seen round it on every side (behind): at whichever side the hand points, and
-##    past that by almost AIM_ANGLE too, it takes the toy, and the toy comes
+##    7.4 degrees past that too, it takes the toy, and the toy comes
 ## 4. a hand that points into the throat takes no toy of its own universe that it sees elsewhere, though
 ##    the geodesic passes metres from it as it winds round the rim
 ## 6. the floor hides what is behind it: where a toy in universe B would be seen but for the floor that rises
@@ -34,7 +34,7 @@ const SHAPES := [["the start's throat", 3.0, 8.0, 1.0, 5.0], ["one with its cent
 const PLACES := [Vector2(-1.0, 0.0), Vector2(-1.5, -0.4), Vector2(-2.0, 1.0), Vector2(0.5, 1.3)]    # chart B, times Rout + 2 m
 const HAND := Vector3(0.2, 1.3, -0.3)     # the room: the right hand that pulls
 const FRAMES := 300
-const LOW := Hands.AIM_ANGLE - 0.01       # rad
+const LOW := deg_to_rad(7.4)              # rad: in numbers, for a hand allowed to miss by less must fail here
 const INTO := 60                          # directions into the throat's mouth (4)
 const DIRECTIONS := 360                   # _images looks along so many first,
 const PART := 0.15                        # rad: and between them until neighbours part by no more than this
