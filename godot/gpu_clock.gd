@@ -61,7 +61,10 @@ var _pipe := {}
 func hold(gpu: String) -> void:
 	_pipe.clear()
 	if gpu != "" and FileAccess.file_exists(ctl):
-		_pipe = OS.execute_with_pipe("/usr/bin/env", ["LD_PRELOAD=", "sh", "-c", HOLD, "sh", ctl, gpu], false)
+		# Steam preloads its overlay into everything it starts: the loader's complaints would come
+		# where answer reads what the script says
+		OS.unset_environment("LD_PRELOAD")
+		_pipe = OS.execute_with_pipe("sh", ["-c", HOLD, "sh", ctl, gpu], false)
 
 
 func let_go() -> void:

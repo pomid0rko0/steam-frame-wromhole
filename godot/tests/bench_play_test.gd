@@ -21,6 +21,18 @@ class Blocking extends Logger:
 			lines.append(message.strip_edges())
 
 
+## SteamVR's record of the lap takes a second to come, and the game runs on for as long.
+class SlowReader extends SteamFrames:
+	var left := 30
+
+	func finish() -> bool:
+		return true
+
+	func poll(_timeout: bool) -> bool:
+		left -= 1
+		return left <= 0
+
+
 func _initialize() -> void:
 	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
@@ -48,6 +60,12 @@ func _submitted() -> void:
 			seen[at + "field lines"] = true
 		if main.hold:
 			seen["held"] = true
+	elif b.phase == "presentations":
+		var v := main.viewer
+		seen["waited"] = seen.get("waited", 0) + 1
+		if not v.standing or (v.frame[1] as Vector4).dot(main.space.floor_normal(v.l, v.n)) < 1.0 - 1e-6 \
+				or main.space.chart_position(v.l, v.n).distance_to(Main.START_POS) > 1e-3:
+			seen["fell"] = seen.get("fell", 0) + 1
 
 
 func _process(_delta: float) -> bool:
@@ -61,6 +79,8 @@ func _process(_delta: float) -> bool:
 		main.submitted.connect(_submitted)
 		b.start()
 		return false
+	if b.phase == "tour" and b.steam is not SlowReader:
+		b.steam = SlowReader.new()
 	if b.running:
 		return false
 	OS.remove_logger(blocking)
@@ -70,6 +90,8 @@ func _process(_delta: float) -> bool:
 		for what in ["demo_throw", "demo_drop", "throw", "catch of a pull", "in the cylinder", "toys in the zone",
 				"world B side", "field lines", "capacity"]:
 			U.check(length + what, seen.has(length + what))
+	U.check("after the lap the player stands at the start on a level floor", seen.get("waited", 0) > 20 and not seen.has("fell"),
+			"%d frames, not so in %d" % [seen.get("waited", 0), seen.get("fell", 0)])
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
 	U.finish(self, hmd, [])

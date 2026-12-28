@@ -2,7 +2,7 @@ extends SceneTree
 ## Bodies at the eye's own l (desktop), exit status 1 on any failure:
 ##   godot --path . --resolution 640x360 -s res://tests/throat_test.gd [-- shots_prefix]
 ## A pink cube hangs in front of a white ball round the throat, the eye at their l (flying on the
-## axis through the throat's centre: main.place_on_axis) looking along the throat's round at them;
+## axis through the throat's centre: Main.ON_AXIS) looking along the throat's round at them;
 ## the eye steps 0.3 mm along l at a time across them, in the cylinder and at its end (where the
 ## fillet starts). The geodesic to a vertex at about the eye's l is launched nearly tangent: where
 ## its length came out short, the ball's vertices there came in front of the cube and the ball showed
@@ -70,7 +70,7 @@ func _process(_delta: float) -> bool:
 		_bodies(places[pi_])
 		k = 0
 		seen.clear()
-	main.place_on_axis(places[pi_] + _off(), 90.0, 30.0)
+	main.place_head(places[pi_] + _off(), Vector3.RIGHT, Main.ON_AXIS, 90.0, 30.0)
 	main.draw_toys()
 	wait = 2
 	return false

@@ -10,7 +10,7 @@ extends SceneTree
 ## 5. Shift + W for six seconds runs 24 m along universe A's floor, under the wormhole's mouth
 ##    (it hangs over the floor: no way through it on foot), from chart x 10 to -14, on the floor,
 ##    still walking straight; put on universe B's floor, W walks 1.5 m a second there too
-## 6. the speed check's view tilt turns about the head's own axes, whichever way it faces
+## 6. the tilt in flight turns about the head's own axes, whichever way it faces
 ## Controllers: tests/walking_xr_test.gd.
 
 const U := preload("res://tests/util.gd")
@@ -52,7 +52,7 @@ func _check_feet_kept(name: String) -> void:
 	U.check(name, absf(p.x - 8.5) < 0.03 and absf(p.y) < 0.01, "feet at (%.3f, %.3f), expected (8.5, 0)" % [p.x, p.y])
 
 
-## The speed check's view tilt (Viewer.tilt) turns about the head's own axes, whichever way the head
+## The wearer's tilt in flight (Viewer.tilt) turns about the head's own axes, whichever way the head
 ## faces in the room: the look goes pitch up, the head's right turns roll about the look.
 func _check_tilt() -> void:
 	var f := [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0)]     # play x, up, z
@@ -71,7 +71,7 @@ func _check_tilt() -> void:
 		var up_p: Vector4 = cos(pitch) * f[1] - sin(pitch) * flat
 		var want_right: Vector4 = cos(roll) * flat_r + sin(roll) * up_p
 		worst = U.worst(worst, U.worst((look - want_look).length(), (right - want_right).length()))
-	U.check("the speed check's tilt turns about the head's own axes", worst < 1e-6, "off by %.9f" % worst)
+	U.check("the tilt in flight turns about the head's own axes", worst < 1e-6, "off by %.9f" % worst)
 
 
 func _process(_delta: float) -> bool:
