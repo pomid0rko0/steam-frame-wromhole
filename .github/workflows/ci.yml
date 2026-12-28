@@ -1,10 +1,10 @@
 # On every push to a branch: the builds and every test, in flake.nix's environment, as on the PC
-# (.github/actions/environment), shared out over nine machines, so that two pushes fit into the
+# (.github/actions/environment), shared out over ten machines, so that two pushes fit into the
 # twenty GitHub gives an account at once: the export tests; the OpenXR test alone (as
 # tools/test_openxr.sh needs); the Godot tests; the suites on deliberate faults
 # (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two, as
-# ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
-# (tools/stereo_parts.txt: the shares, PART=n). Those three done, two make the headset's builds, each
+# ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on four
+# (tools/stereo_parts.txt: the shares, PART=n). Those four done, two make the headset's builds, each
 # for its own kind of machine, and start them there (builds).
 # Each starts with the shaders its last run compiled (.github/actions/shaders). GitHub's machines
 # differ up to twice in speed, so what counts here is the job's time on the slow ones. A branch that
@@ -150,7 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

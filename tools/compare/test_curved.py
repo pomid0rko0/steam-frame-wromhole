@@ -15,9 +15,11 @@ from PIL import Image
 from scipy import ndimage
 
 import curved
+import lines
 import view
 
 SIZE = 128
+ARROW = 0.4             # where round the throat gravity_shown's arrow stands
 
 
 def scene(fovea):
@@ -74,8 +76,8 @@ def fovea_of(data):
 
 
 def gravity_shown(data):
-    """The same place with a strip of a field line round the throat's end out in B, broad enough for so
-    small a picture, a ball further out, and a beam."""
+    """The same place with a strip of a field line round the throat's end out in B with an arrow on it, broad enough for
+    so small a picture, a ball further out, and a beam."""
     steps, corners, strip = 5, 18, []
     colour = []
     for k in range(corners):
@@ -84,11 +86,15 @@ def gravity_shown(data):
         strip += [-6.5 + 0.4 * side, float(np.cos(beta)), float(np.sin(beta)), 0.0]
         across = [0.1 + side * 0.1, 0.1 - side * 0.1]
         colour += [0.5, 0.1, 0.6, 0.0, *across, 1.0, 0.0, *across, 0.0, 0.0]
+    for k, (l, beta) in enumerate(((-6.5, ARROW + 0.5), (-5.3, ARROW), (-7.7, ARROW))):
+        strip[4 * (12 + k):4 * (13 + k)] = [l, float(np.cos(beta)), float(np.sin(beta)), 1.0]
+        colour[12 * (12 + k):12 * (13 + k)] = [0.5, 0.1, 0.6, 1.0, *np.eye(3)[k].tolist(), 0.0, -1.0, -1.0, 0.0, 0.0]
     points = [[3.0 * float(np.cos(0.1 + 0.02 * k)), -0.3, 3.0 * float(np.sin(-0.1 - 0.02 * k)), 0.5 - 0.25 * k] for k in range(8)]
     data['balls'], data['cubes'] = [], []
     data['view'] = {'gravity': True, 'beta': 10.0, 'statics': [[-7.0, 1.0, 1.0, 0.0], [1, 0, 0, 2.5], [0, 1, 0, 0], [0.3, 0.4, 0.5, 0]], 'statics_a': 0,
                     'lines': {'vertices': strip, 'data': colour, 'steps': steps, 'arrows': 2, 'images': 6, 'rim': 0.02},
-                    'beam': {'points': points, 'radii': [0.02] * len(points)}}
+                    'beam': {'points': points, 'radii': [0.02] * len(points)},
+                    'unseen': [['lines round the throat', 'balls', 'cubes']] * 2}
     return data
 
 
@@ -189,8 +195,8 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(True))
-            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_SHRUNK': 2.0},
-                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_SHRUNK': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
+            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0},
+                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertIn('FAIL', verdicts, text)
@@ -233,7 +239,7 @@ class Curved(unittest.TestCase):
 
     def test_gravity_shown(self):
         for fovea in (False, True):
-            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.object(view, 'MIN_SEEN', 60):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
                 pre = Path(tmp) / 'crv-view'
                 draw_view(pre, gravity_shown(scene(fovea)))
                 verdicts, text = self.judge(pre, view)
@@ -241,7 +247,8 @@ class Curved(unittest.TestCase):
                 for part in ('objects', 'lines', 'the beam'):
                     self.assertRegex(text, f'{part}: \\d+ px, [\\d.]+% off')
                 # limits that let a part through, one after another
-                for limits in ({'MAX_GAIN': 1.0, 'MAX_OFF': dict.fromkeys(view.MAX_OFF, 1.0)}, {'MAX_WRONG': 1.0, 'MAX_VIEW': 1.0}):
+                for limits in ({'MAX_GAIN': 1.0, 'MAX_OFF': dict.fromkeys(view.MAX_OFF, 1.0)}, {'MAX_WRONG': 1.0, 'MAX_VIEW': 1.0},
+                               {'MAX_LOST': 1.0}):
                     with patch.multiple(view, **limits):
                         verdicts, blind = self.judge(pre, view)
                     self.assertEqual(verdicts, ['FAIL', 'FAIL'], blind)
@@ -253,11 +260,42 @@ class Curved(unittest.TestCase):
                 judge = view.Judge(img, view.Expected(1))
                 spoils = {name: picture for name, picture, _ in judge.spoiled(img, other)}
                 alone = [name for name in spoils if 'field line' in name or name.startswith('object 0') or 'beam' in name]
-                self.assertTrue({'field line 0 gone', 'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too"} <= set(alone), alone)
-                for name in ['lines a pixel right', 'objects gone', "the other eye's", *alone]:
+                alone += [name for name in spoils if name.startswith(('arrow', 'half', 'a black square'))]
+                self.assertTrue({'field line 0 gone', 'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too",
+                                 'field line 0 twice', 'half of object 0 gone', 'arrow 0 gone', 'arrow 0 backwards'} <= set(alone), alone)
+                self.assertTrue(any(name.startswith('a black square') for name in alone), alone)
+                for name in ['lines a pixel right', 'objects gone', 'lines in dashes', "the other eye's", *alone]:
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
+
+    def test_nothing_shown_fails(self):
+        # what the picture and the json both lack, a comparison of the two does not see
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
+            pre = Path(tmp) / 'crv-view'
+            data = gravity_shown(scene(False))
+            data['view'].update(statics=[], lines={**data['view']['lines'], 'vertices': [], 'data': []})
+            draw_view(pre, data)
+            verdicts, text = self.judge(pre, view)
+            self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
+            self.assertIn('objects: seen or not', text)
+            self.assertIn('lines: seen or not', text)
+
+    def test_lines_corners_are_where_light_shows_them(self):
+        # light sent from the eye where lines.places() says a point is seen gets there, about as far as it says (that
+        # orders what hides what)
+        curved.load(scene(False))
+        rng = np.random.default_rng(1)
+        l, n = rng.uniform(-20, 20, 200), rng.normal(size=(200, 3))
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        for side in (0, 1):
+            l0, n0, axes = curved.eye_of(curved.D['eyes'][side])
+            for image, X in enumerate(lines.places(side, l, n, 3)):
+                way = np.linalg.norm(X, axis=1)
+                T = X / way[:, None] @ np.array(axes)
+                start = np.vstack([np.full(200, l0), np.tile(n0, (200, 1)).T, T.T])
+                off = np.min([np.linalg.norm(view.march(start, way * part) - curved.embed(l, n), axis=1) / way for part in np.linspace(0.99, 1.01, 41)], 0)
+                self.assertLess(off.max(), 2e-3, f'eye {side}, image {image}')        # rad: a pixel of the suite's pictures
 
     def test_no_background_to_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

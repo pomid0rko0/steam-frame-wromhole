@@ -50,6 +50,10 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473]
+# What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
+# picture with nothing to compare, so all else must be in it (tools/compare/view.py)
+const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
+		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]]}
 # After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
 # its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
 # were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
@@ -368,5 +372,6 @@ func _dump(path: String, view := false) -> void:
 	d.zone = Array(main.renderer._zone_bodies(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4]))
 	if view:
 		d.view = U.seen(main)
+		d.view.unseen = UNSEEN.get(int(OS.get_cmdline_user_args()[1]), [[], []])
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	U.save_json(d, path)

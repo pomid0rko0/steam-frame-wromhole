@@ -17,15 +17,9 @@ def main(eye, *prefixes):
     side = ('left', 'right').index(eye)
     for prefix in prefixes:
         print(f'{os.path.basename(prefix)}:')
-        scenes = {}
-        for pre in (prefix, prefix + '-view'):
-            with open(pre + '.json') as f:
-                scenes[pre] = json.load(f)
-        # the rays at once with what the second picture needs of them besides
-        curved.load(scenes[prefix])
-        curved.texels_of(side, None, scenes[prefix + '-view']['view']['lines']['images'])
         for check, pre in ((curved, prefix), (view, prefix + '-view')):
-            curved.load(scenes[pre])
+            with open(pre + '.json') as f:
+                curved.load(json.load(f))
             ok &= check.check_eye(pre, side, eye)
     print('PASS' if ok else 'FAIL')
 
