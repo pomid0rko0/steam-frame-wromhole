@@ -122,6 +122,9 @@ varying vec4 v_ray;     // the light's way in (R^4)
 #endif
 varying float v_l;
 varying float v_h;      // upper bound on the lowest height on the way here
+#ifdef ZONE
+varying float v_clear;  // lower bound on it: above the floor there is nothing to ask the foveation texture (floor_hides)
+#endif
 #if defined(ZONE) && defined(CUBE)
 // 1 at a node no part of the surface (a cube's rows between two parts of its section,
 // zone_cube.gdshaderinc's zc_node): a triangle of three such is dropped, one with fewer has no area
@@ -236,10 +239,13 @@ void vertex() {
 		// This bound also holds when adjacent pixels see sky through
 		// different turns, so their filtered depth cannot hide this image.
 		bool dips = t.z <= 0.0 && sca.y * t.z >= sca.x * en.z;
+		float re = geo_r(abs(el)), least = max(g_prof2.z, re * length(dir.yzw)), nz = min(en.z, pn.z);
 		if (image >= 2 || (image == 0 ? dips : !dips)) {
-			float b = geo_r(abs(el)) * length(dir.yzw);
-			low = -max(g_prof2.z, b) * length(vec2(en.z, t.z));
+			nz = -length(vec2(en.z, t.z));
+			low = least * nz;
 		}
+		// (and nowhere is it farther from the axis than at its ends)
+		v_clear = nz * (nz < 0.0 ? max(re, length(P.xyz)) : least) + g_lift;
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		v_way = pv - EYE_OFFSET;
@@ -264,6 +270,7 @@ void vertex() {
 #endif
 	} else {
 		v_way = vec3(0.0);
+		v_clear = 0.0;
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -447,7 +454,7 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off || (floor_hides && floor_before(FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
+	if (off || (floor_hides && v_clear < 0.02 && floor_before(FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
 #endif
 	ALBEDO = col;
 #endif

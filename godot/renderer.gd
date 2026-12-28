@@ -26,6 +26,9 @@ const ZONE_TAIL_SHADER := preload("res://shaders/zone_tail.gdshader")
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
+const EYES_OFF := 0.05          # m: an eye from the head's middle, at most
+const HIDE_REACH := 1.0         # m from the head, and the size over the distance, of a body worth asking what it hides (hiders)
+const HIDE_SHARE := 0.12
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
 # a body in the curved zone: each of its images in the picture (ZONE_IMAGES at most) on the mesh its
 # place there needs (zone_sections.gdshaderinc's SIZES): the fine one for one of the first ZS_FINE
@@ -571,6 +574,7 @@ func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
 		m.set_shader_parameter("head_f", f)
 		m.set_shader_parameter("head_pos", head_pos)
 	foveation.set_head(l, n, f, head_pos)
+	foveation.set_hiders(hiders(l, n, hf))
 	zone_sections.set_head(l, n, f, head_pos)
 	# the bodies seen straight (body.gdshaderinc, DIRECT: the scene's objects, the toys out in a flat
 	# universe) only from an eye out of the curved zone in their own universe, from anywhere else their
@@ -687,10 +691,66 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	ball_col = col
 	bodies.clear()
 	for i in n:
-		bodies.append(["ball", pos[i], col[i].w])
+		bodies.append(["ball", pos[i], col[i].w, zoned[i] != 0])
 	for i in nc:
-		bodies.append(["cube", cpos[i], ccol[i].w])
+		bodies.append(["cube", cpos[i], ccol[i].w, zoned[n + i] != 0, cube_axes[2 * i], cube_axes[2 * i + 1]])
+	# till the next head: set_head finds them anew
+	foveation.set_hiders([])
 	return ""
+
+
+## The bodies right before the head at (l, n) (its frame hf) that hide a good part of the view for sure, for Foveation.set_hiders:
+## each seen straight, a mesh, with neither the zone's lens nor the floor before it. A body in the curved zone is put where the
+## geodesic to its centre leads, with the axes carried back along it, as in a flat space, and made less by all that the space's
+## bend moves its outline there (tests/hide_test.gd).
+func hiders(l: float, n: Vector3, hf: Array) -> Array:
+	var E := space.embed(l, n)
+	var found := []
+	for b in bodies:
+		var C: Vector4 = b[1]
+		var size: float = b[2]
+		var d := (C - E).length()
+		if d > HIDE_REACH or size < HIDE_SHARE * d or size > d:
+			continue
+		var reach := size if b[0] == "ball" else sqrt(3.0) * size
+		var low := minf(E.z - EYES_OFF, C.z - reach) + space.lift
+		if b[3]:
+			# how far a geodesic between them dips below both
+			low -= (d + reach) * (d + reach) / (8.0 * minf(space.rho0, space.fillet))
+		else:
+			var from := Vector3(E.x, E.y, E.z)
+			var to := Vector3(C.x, C.y, C.z)
+			if absf(l) < space.L + EYES_OFF or l * C.w < 0.0 \
+					or Geometry3D.get_closest_point_to_segment(Vector3.ZERO, from, to).length() < space.Rout + reach + EYES_OFF:
+				continue
+		if low < 0.0:
+			continue
+		# by Jacobi's equation, a point q off the centre c away is seen aside by at most K (c^2 q / 6 + c q^2 / 3 + q^3 / 6)
+		# to the third order; half as much again for the rest
+		var c := d + EYES_OFF
+		var q := reach + EYES_OFF
+		var bent := 1.5 / (space.rho0 * minf(space.rho0, space.fillet)) * q * (c * c / 6.0 + c * q / 3.0 + q * q / 6.0) if b[3] else 0.0
+		if bent < 0.3 * size:
+			found.append([size / d, b, size - bent - 0.001])
+	found.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	var out := []
+	for f: Array in found.slice(0, Foveation.HIDERS):
+		var b: Array = f[1]
+		var at := space.point_of(b[1])
+		var T := space.toward(l, n, at[0], at[1])
+		var axes := [Vector3.RIGHT, Vector3.UP, Vector3.BACK]
+		if b[0] == "cube":
+			var there := space.geodesic(l, n, T.normalized(), T.length(), hf)
+			for k in 2:
+				var e := Vector3.ZERO
+				for j in 3:
+					e[j] = b[4 + k].dot(space.embed_vector(there[0], there[1], there[2][j]))
+				axes[k] = e
+			axes[0] = axes[0].normalized()
+			axes[2] = axes[0].cross(axes[1]).normalized()
+			axes[1] = axes[2].cross(axes[0])
+		out.append([Vector3(T.dot(hf[0]), T.dot(hf[1]), T.dot(hf[2])), axes[0], axes[1], axes[2], f[2], b[0] == "ball"])
+	return out
 
 
 ## One instance of a ball or cube in a flat world.

@@ -64,6 +64,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, probe (-1: alone)
 	vec4 room;          // tiles, parabolas, texels at outlines: as many as the buffers have room for; tiles across
+	vec4 hide[16];      // each eye's two bodies right before it (fov_hidden), four rows each
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {
@@ -119,7 +120,7 @@ layout(set = 0, binding = 8, std430) buffer FloorFills {
 	uvec4 floors[];
 };
 // What each texel's ray meets after the zone, for the passes that follow the outlines of what is seen through it: 0 if it
-// does not get there (the floor hides it), else the body's number in the lens list and 1 (the low 6 bits,
+// does not get there (the floor or a body before the eyes hides it), else the body's number in the lens list and 1 (the low 6 bits,
 // LENS_SUN for the sun's disc with its soft edge, 0 for neither); for a
 // ray that passes the zone by LENS_BESIDE too, for one through it how far it is
 // turned from the eye's radius, and the sign of its universe. The turn is a float's bits less the constant ones and the last
@@ -219,6 +220,28 @@ bool fov_texel(vec2 id, uint v, out vec2 p, out float rho, out float s, out floa
 	p = w0.xy + k * q;
 	return all(lessThan(id, w1.zw)) && all(greaterThan(p, vec2(-2.0 * s)))
 			&& all(lessThan(p, fovp.pic.xy + 2.0 * s));
+}
+
+// Whether a body right before the eyes hides the texel at clip, s pixels in size, from eye v: what is seen through all the
+// rest is not worked out there (a cube held up to the eyes covers a third of the texels). Its rows: the ray's direction in the
+// camera's space to the body's own axes, in units of its half size or radius, and the eye there; then how much less a texel
+// of a pixel leaves of the body, so that all the filter reads at its outline is worked out, 1 for a ball, 1 if it is there.
+// The eye is outside and all of the body before it (foveation.gd): a line that meets it does so ahead.
+#define FOV_HIDE(k, v) ((v) == 0u ? fovp.hide[k] : fovp.hide[8u + (k)])
+bool fov_hidden(vec2 clip, uint v, float s) {
+	if (FOV_HIDE(3u, v).z == 0.0) return false;
+	bool hidden = false;
+	vec3 d = fov_ray(clip, v);
+	for (uint j = 0u; j < 8u; j += 4u) {
+		vec4 a0 = FOV_HIDE(j, v), a1 = FOV_HIDE(j + 1u, v), a2 = FOV_HIDE(j + 2u, v), how = FOV_HIDE(j + 3u, v);
+		vec3 q = vec3(dot(a0.xyz, d), dot(a1.xyz, d), dot(a2.xyz, d)), side = abs(q);
+		// a line's moment about the centre: against the ball's radius, or the cube's reach across each axis and the line
+		vec3 m = abs(cross(vec3(a0.w, a1.w, a2.w), q));
+		float left = how.z - how.x * s;
+		bool ball = dot(m, m) < left * left * dot(q, q), cube = all(lessThan(m, left * (side.yzx + side.zxy)));
+		hidden = hidden || (left > 0.0 && (how.y > 0.5 ? ball : cube));
+	}
+	return hidden;
 }
 
 // where in its tile ray k of the first ones is, 0..1 across
@@ -480,8 +503,9 @@ uvec2 fov_tail_bodies(vec3 d, uint v, vec3 ax, uint base, uint bodies) {
 bool fov_tail_texel(uvec3 id, out vec3 d, out vec2 p, out float rho, out float s) {
 	float k;
 	bool used = fov_texel(vec2(id.xy), id.z, p, rho, s, k) && fovp.pic.w < 0.5;
-	d = normalize((fovp.ray[id.z] * vec4(p / fovp.pic.xy * 2.0 - 1.0, 1.0, 0.0)).xyz);
-	return used;
+	vec2 clip = p / fovp.pic.xy * 2.0 - 1.0;
+	d = normalize((fovp.ray[id.z] * vec4(clip, 1.0, 0.0)).xyz);
+	return used && !fov_hidden(clip, id.z, s);
 }
 
 #if defined(TAIL_VIEW)
@@ -1597,6 +1621,11 @@ void main() {
 	vec2 p;
 	float rho, s, k;
 	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k);
+	if (used && fov_hidden(p * (2.0 / fovp.pic.xy) - 1.0, v, s)) {
+		used = false;
+		// (nothing there is before what the meshes draw)
+		imageStore(out_img, ivec3(id), vec4(vec3(0.0), FOV_SKY));
+	}
 	float r0 = EYE_OF(fovp.warp1, v).x;
 	vec4 a = vec4(0.0);
 	float edge = -1.0;
