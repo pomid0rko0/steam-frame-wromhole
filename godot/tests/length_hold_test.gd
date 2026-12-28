@@ -46,7 +46,7 @@ const EVER := 1000.0 / RATE - DRAWING
 const LOOP := 0.39
 const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
-const SHARE := 0.005            # GitHub's machines stalled in 0.003 of a pass's frames at most (80 passes)
+const SHARE := 0.015            # GitHub's machines stalled in 0.003 of a pass's frames at most (80 passes), a loaded PC in 0.006
 const ONCE := 5.5               # ms: they stalled longer in one pass of 15 (164 passes)
 const AGAIN := "LENGTH_HOLD_AGAIN"     # set in the process that plays the scene again, and before what it found
 
