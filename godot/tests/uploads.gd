@@ -56,11 +56,11 @@ func _throat(name: String) -> Dictionary:
 	var x: Vector4 = got.g_tabx
 	var space := PackedFloat32Array([a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, x.x, x.y, x.z, x.w])
 	for fx in [main.renderer.foveation, main.renderer.zone_sections]:
-		if fx._space != space or fx._floor != Vector2(got.g_lift, got.g_beta):
+		if fx._space != space or Vector2(fx._floor.x, fx._floor.y) != Vector2(got.g_lift, got.g_beta):
 			other.append(fx.get_script().resource_path.get_file())
 	U.check("%s: every material and pass has the same space" % name, other.is_empty(), ", ".join(other))
 	var tab: Image = (got.g_tab as Texture2D).get_image()
-	U.check("%s: the table keeps float32" % name, tab.get_format() == Image.FORMAT_RGF, "image format %d" % tab.get_format())
+	U.check("%s: the table keeps float32" % name, tab.get_format() == Image.FORMAT_RGBAF, "image format %d" % tab.get_format())
 	# gravity at every node of its table and halfway between, over the zone and 3 m beyond, on either side
 	var field := PackedFloat64Array()
 	var d := 0.5 * (sp.L - sp.Lc) / WormholeSpace.GRAV_NODES

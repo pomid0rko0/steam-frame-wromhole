@@ -79,7 +79,7 @@ TailBody tail_body(bool cube, vec4 C, vec4 E1, vec4 E2, float size) {
 	return tail_body_of(cube, C, E1, E2, -geo_cross4(E1, E2, N), N, size);
 }
 
-// The ray D (as geo_exit takes it) of the eye at (el, en), eye = (r, the root of u, r - rho0): true
+// The ray D (as geo_exit_ray takes it) of the eye at (el, en), eye = (r, the root of u, r - rho0): true
 // if it goes through the throat's cylinder (from the eye in it, or inward through it) and, with far
 // (the way out past the zone wanted: tail_meet's far), turns by psi_min at least before it leaves the
 // zone (a hair less: the straight way on adds less than pi); without far at2 is at1, not worked out.
@@ -591,8 +591,6 @@ bool tail_meet(TailRay z, TailBody q, float psi_min, float n_lo, float n_hi, boo
 	// in it already where the ray leaves the zone: it went in before
 	if (t0 > t1 || t0 <= 0.0) return false;
 	vec3 hp = pos + t0 * dir;
-	// below the floor: hidden
-	if (hp.z + g_lift < 0.0) return false;
 	ang = z.at2.x + geo_atan2(length(cross(pos, hp)), dot(pos, hp));
 	psi = ang;
 	y = z.y2 + (length(hp) - g_prof2.x);
@@ -648,15 +646,14 @@ void tail_hit(TailRay z, float y, float ang, int on, out vec4 P, out vec4 arrive
 }
 
 // The turn by y (metres of l from the eye along the way it goes) of the ray launched m off the radial
-// along that way from the eye at le (eye as geo_exit takes it), the cylinder's start and end on that
+// along that way from the eye at le (eye as geo_exit_ray takes it), the cylinder's start and end on that
 // way at y0 and y1: from the eye (its near fillet, the cylinder, the far fillet up to the zone's
 // edge); nought for a ray that doesn't pass the throat. Growing with m (toward the limit) and y.
 float tail_turn(float le, vec3 eye, float y0, float y1, float y, float m) {
 	float Lc = g_prof.z, L = g_prof.w, R2 = 2.0 * g_prof.y;
 	vec2 sc = geo_sincos(m);
-	float b = eye.x * sc.x;
-	float gap = eye.x * (sc.y * sc.y / (1.0 + sc.x));
-	float sigma = geo_sigma(eye.z - gap);
+	float b, gap, sigma;
+	geo_impact(eye, sc.y, sc.x, b, gap, sigma);
 	if (sigma >= g_prof2.y) return 0.0;
 	float gc = -R2 * sigma;
 	float turn = le > Lc ? geo_between(b, sigma, Lc, gc, le, gap, false).x : 0.0;
@@ -679,7 +676,7 @@ vec2 tail_launch(float le, vec3 eye, float y0, float y1, float y, float target, 
 	return vec2(lo, hi);
 }
 
-// The view's directions in which body q's tail can be met from the eye at el (eye as geo_exit takes
+// The view's directions in which body q's tail can be met from the eye at el (eye as geo_exit_ray takes
 // it): (the least and greatest angle off the inward radial direction; least past greatest: none).
 // Its rays pass the throat through the cylinder (from the eye in it, either way along it, or inward
 // from outside) and reach the body's far end along that way (its centre's l and the reach a hair
@@ -710,7 +707,7 @@ vec2 tail_band(float el, vec3 eye, TailBody q, float psi_min) {
 	return band;
 }
 
-// The tail's strips of body q from the eye at el (eye as geo_exit takes it), its sector's half width
+// The tail's strips of body q from the eye at el (eye as geo_exit_ray takes it), its sector's half width
 // half_w round u (tail_sector), psi_min as tail_meet's. Strips only where every way into the body
 // past psi_min is a copy on the cylinder or the far fillet along one way from the eye: the body
 // within the zone, all of it past the cylinder's start along that way (past the eye, from in the
