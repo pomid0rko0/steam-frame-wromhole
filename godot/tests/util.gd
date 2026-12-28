@@ -221,6 +221,52 @@ static func from_steam(r: FrameRate, app: String) -> void:
 	OS.set_environment("HOME", home)     # user:// may follow HOME
 
 
+## A stand-in for SteamOS' steamosctl, the file it returns, and for the GPU's devfreq directory, <it>.gpu.
+## fixed: the clock SteamOS is set to, MHz; 0: the governor's choice between the limits, a low one.
+## Its answers are the Frame's (steamos-manager 26.4): the level "auto" whatever is set, for the clock
+## set the one of the moment. A clock set under "auto" changes nothing. Every change is in <it>.log.
+## With a file <it>.broken there it fails, with <it>.deaf it says yes and does nothing, with <it>.slow
+## it takes the seconds in it.
+static func fake_steamosctl(fixed := 0) -> String:
+	var ctl := ProjectSettings.globalize_path("user://fake_steamosctl")
+	var gpu := ctl + ".gpu"
+	DirAccess.make_dir_recursive_absolute(gpu)
+	store(gpu + "/available_frequencies", "231000000 500000000 578000000 680000000 903000000\n")
+	store(gpu + "/min_freq", "%d000000\n" % (fixed if fixed else 231))
+	store(gpu + "/max_freq", "%d000000\n" % (fixed if fixed else 903))
+	store(gpu + "/cur_freq", "%d000000\n" % (fixed if fixed else 629))
+	store(ctl + ".level", "manual\n" if fixed else "auto\n")
+	store(ctl + ".log", "")
+	store(ctl, """#!/bin/sh
+gpu=$0.gpu
+freq() { echo "$2"000000 > "$gpu/new"; mv "$gpu/new" "$gpu/$1_freq"; }
+limits() { freq min "$1"; freq max "$2"; freq cur "$3"; }
+read -r level < "$0.level"
+case $1 in
+get-gpu-performance-level) echo 'GPU performance level: auto'; exit ;;
+get-manual-gpu-clock-max) echo 'Manual GPU Clock Max: 903'; exit ;;
+get-manual-gpu-clock) read -r hz < "$gpu/cur_freq"; echo "Manual GPU Clock: $((hz / 1000000))"; exit ;;
+esac
+[ ! -e "$0.slow" ] || sleep "$(cat "$0.slow")"
+[ ! -e "$0.broken" ] || exit 1
+if [ ! -e "$0.deaf" ]; then case "$1 $2" in
+'set-gpu-performance-level auto') echo auto > "$0.level"; limits 231 903 629 ;;
+'set-gpu-performance-level manual') echo manual > "$0.level"; limits 567 567 567 ;;
+set-manual-gpu-clock*) [ "$level" = auto ] || limits "$2" "$2" "$2" ;;
+*) exit 2 ;;
+esac; fi
+echo "$1 $2" >> "$0.log"
+""")
+	OS.execute("chmod", ["+x", ctl])
+	return ctl
+
+
+## Where that GPU's clock is kept: "231..903" is the governor's range, "903..903" a clock held.
+static func gpu_limits(ctl: String) -> String:
+	return "%d..%d" % ["min", "max"].map(func(k: String) -> int:
+		return FrameRate.read_line(ctl + ".gpu/%s_freq" % k).to_int() / 1_000_000)
+
+
 static func store(path: String, s: String) -> void:
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_string(s)
