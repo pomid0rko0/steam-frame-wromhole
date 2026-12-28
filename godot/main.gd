@@ -296,6 +296,56 @@ func _process(delta: float) -> void:
 	scripts_ms = (Time.get_ticks_usec() - started_us) / 1000.0
 
 
+## The trial's faults: HOLD_FAULT=<kind>:<ms>.
+var _fault := OS.get_environment("HOLD_FAULT").get_slice(":", 0)
+var _fault_ms := OS.get_environment("HOLD_FAULT").get_slice(":", 1).to_float()
+var _fault_left := -1
+var _fault_way := 0.0
+var _fault_at := 0
+
+
+func _fault_clock() -> int:
+	return Time.get_ticks_usec() - FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ).get_line().get_slice(" ", 1).to_int() / 1000
+
+
+## So long with a processor
+func _fault_work() -> void:
+	var from := _fault_clock()
+	while _fault_clock() - from < _fault_ms * 1000.0:
+		pass
+
+
+func _fault_submitted() -> void:
+	if not menu.open:
+		return
+	match _fault:
+		"rare":
+			if randf() < 0.01:
+				OS.delay_usec(int(_fault_ms * 1000.0))
+		"second":        # of the game's time, give or take
+			_fault_left -= 1
+			if _fault_left == 0:
+				_fault_work()
+			if _fault_left <= 0:
+				_fault_left = randi_range(100, 188)
+		"clock":         # once a second by the clock
+			if Time.get_ticks_msec() >= _fault_at:
+				_fault_at = Time.get_ticks_msec() + 1000
+				_fault_work()
+
+
+func _fault_slid(Lc0: float) -> void:
+	if not menu.open or _fault != "once" and _fault != "perhold":
+		return
+	var way := signf(space.Lc - Lc0)
+	if _fault_way == 0.0 or _fault == "perhold" and way != _fault_way:
+		_fault_left = randi_range(1, 700)
+	_fault_way = way
+	_fault_left -= 1
+	if _fault_left == 0:
+		OS.delay_usec(int(_fault_ms * 1000.0))
+
+
 func live_frame(delta: float) -> void:
 	if await_pose and not camera.transform.is_equal_approx(Transform3D.IDENTITY):
 		# the first tracked pose: face the start direction from where the head actually is
@@ -420,6 +470,7 @@ func advance(delta: float, input: Controls) -> void:
 func _drawn() -> void:
 	submitted.emit()
 	rate.submitted()
+	_fault_submitted()
 	var drawn := rate.trace.current
 	if not live or not toys.enabled or await_pose or hold or drawn == null or drawn.paced_ns <= 0:
 		return
@@ -603,6 +654,7 @@ func set_length(cylinder: float) -> void:
 	if space.Lc == Lc0:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
+	_fault_slid(Lc0)
 	toys.world.carry(Lc0)
 	_space_changed()
 

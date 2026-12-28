@@ -146,7 +146,7 @@ func _count() -> void:
 func _after() -> void:
 	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
 			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "stale": main.renderer.lines_stale(),
-			"in_zone": main.renderer.zone_count, "toys": _toys()}
+			"in_zone": main.renderer.zone_count, "toys": _toys(), "at": Time.get_ticks_usec()}
 	_count()
 	_start()
 	_loop()
@@ -216,6 +216,13 @@ func _scene() -> void:
 
 func _run() -> void:
 	await _wait(0.2)
+	match OS.get_environment("HOLD_DARK"):
+		"3d": main.xr_view.disable_3d = true
+		"view": main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		"mask": main.camera.cull_mask = 0
+		"both":
+			main.camera.cull_mask = 0
+			main.camera.compositor.compositor_effects = []
 	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
 	await _wait(0.2)
 	await _delays()
@@ -226,6 +233,7 @@ func _run() -> void:
 		await _hold(&"dpad_right", WormholeSpace.LENGTH_MAX)
 		await _hold(&"dpad_left", 0.0)
 		passes.append(frames)
+		printerr("PASS_DONE ", Time.get_ticks_msec() / 1000, " s, ", OS.get_static_memory_usage() / 1000000, " MB")
 		frames = []
 		var until := Time.get_ticks_msec() + 10000
 		while main.renderer.lines_stale() and Time.get_ticks_msec() < until:
@@ -237,6 +245,8 @@ func _run() -> void:
 
 ## Whether the scene has to be played once more.
 func _more() -> bool:
+	if OS.has_environment("HOLD_PASSES"):
+		return passes.size() < int(OS.get_environment("HOLD_PASSES"))
 	return passes.size() < FEW or \
 			not OS.has_environment(AGAIN) and passes.size() < MOST and _least()[0][0] >= BUSY
 
@@ -354,6 +364,13 @@ func _again() -> Array:
 
 
 func _report() -> void:
+	if OS.has_environment("HOLD_DUMP"):
+		var f := FileAccess.open(OS.get_environment("HOLD_DUMP") + ("" if not OS.has_environment(AGAIN) else ".%d" % OS.get_process_id()), FileAccess.WRITE)
+		for k in passes.size():
+			for i in passes[k].size():
+				var one: Dictionary = passes[k][i]
+				f.store_line("%d %d %.3f %.3f %.3f %.2f %d %d %s" % [k, i, one.own, one.waited, one.loop, one.length, one.in_zone.x + one.in_zone.y, one.at, " ".join(Array(one.parts).map(func(x: float) -> String: return "%.3f" % x))])
+		f.close()
 	var long := _long()
 	if OS.has_environment(AGAIN):
 		print(AGAIN, JSON.stringify(long))
@@ -380,7 +397,7 @@ func _report() -> void:
 	var fits: bool = all[0][0] < BUSY
 	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, fits,
 			"in %d passes, of %d frames half take %.1f ms, the longest %s" % [passes.size(), n, all[all.size() / 2][0], _text(all[0])])
-	if not fits:
+	if not fits or OS.has_environment("HOLD_PASSES"):
 		return      # it fails already, and playing on takes minutes
 	var tries := [long]
 	while long and tries.size() < 3:
