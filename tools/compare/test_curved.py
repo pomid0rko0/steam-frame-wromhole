@@ -15,10 +15,12 @@ from PIL import Image
 from scipy import ndimage
 
 import curved
+import field
 import lines
 import view
 
 SIZE = 128
+CHECK = field.check     # (setUp puts another in its place)
 ARROW = 0.4             # where round the throat gravity_shown's arrow stands
 
 
@@ -94,8 +96,59 @@ def gravity_shown(data):
     data['view'] = {'gravity': True, 'statics': [[-7.0, 1.0, 1.0, 0.0], [1, 0, 0, 2.5], [0, 1, 0, 0], [0.3, 0.4, 0.5, 0]], 'statics_a': 0,
                     'lines': {'vertices': strip, 'data': colour, 'steps': steps, 'arrows': 2, 'images': 6, 'rim': 0.02},
                     'beam': {'points': points, 'radii': [0.02] * len(points)},
-                    'unseen': [['lines round the throat', 'balls', 'cubes']] * 2, 'known': []}
+                    'unseen': [['lines round the throat', 'balls', 'cubes']] * 2, 'known': {}}
     return data
+
+
+def field_lines():
+    """The json's lines as a right app makes them (Renderer.line_chunks), of the throat loaded: traced here."""
+    v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'vertices': [], 'data': []}
+    top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
+
+    def way(p):
+        t = field.force(*p)
+        t = t / max(np.linalg.norm(t), 1e-300)
+        return np.array([t[0], t[1] / curved.r_of(p[0])])
+
+    def corners(p, out, across, up):
+        # points (out, across) metres off p, along the direction up and across it
+        r = curved.r_of(p[0])
+        return [(p[0] + o * up[0] - q * up[1], p[1] + (o * up[1] + q * up[0]) / r) for o, q in zip(out, across)]
+    for side in (1, -1):
+        for i in range(-reach, reach + 1):
+            points = [np.array([side * (np.hypot(i, top) - curved.Rout + curved.L), np.arctan2(i, top)])]
+            while curved.r_of(points[-1][0]) * np.cos(points[-1][1]) + curved.lift > 1e-9:
+                p = points[-1]
+                step = min(0.2, np.hypot(p[0], curved.rho0 * np.sin(p[1])))
+                if step < 1e-6:
+                    break
+                a = way(p)
+                b = way(p + step / 2 * a)
+                to = p + step * way(p + step / 2 * b)
+                low, high = 0.0, 1.0
+                for _ in range(40 if curved.r_of(to[0]) * np.cos(to[1]) + curved.lift < 0 else 0):
+                    middle = (low + high) / 2
+                    q = p + middle * (to - p)
+                    low, high = (middle, high) if curved.r_of(q[0]) * np.cos(q[1]) + curved.lift > 0 else (low, middle)
+                points.append(p + high * (to - p))
+            points = np.array(points)
+            d = np.diff(points, axis=0) * np.c_[np.ones(len(points) - 1), curved.r_of(points[1:, 0] / 2 + points[:-1, 0] / 2)]
+            along = np.r_[0, np.cumsum(np.linalg.norm(d, axis=1))]
+            places = np.arange(0.5, along[-1])
+            for k in range(0, len(points) - 1, 5):
+                rows, some = [], points[np.minimum(np.arange(k, k + 6), len(points) - 1)]
+                for p in some:
+                    rows += [(*q, p, 0) for q in corners(p, (0, 0), (0.038, -0.038), way(p) * (1, curved.r_of(p[0])))]
+                for s in places[(places > along[k]) & (places <= along[min(k + 5, len(points) - 1)])]:
+                    m = np.searchsorted(along, s) - 1
+                    p = points[m] + (s - along[m]) / (along[m + 1] - along[m]) * (points[m + 1] - points[m])
+                    rows += [(*q, p, 1) for q in corners(p, (0.136, -0.128, -0.128), (0, 0.136, -0.136), d[m] / np.linalg.norm(d[m]))]
+                rows += [rows[11]] * (18 - len(rows))
+                for l, a, p, arrow in rows:
+                    shade = 1.15 * field.palette(field.level(p[:1], np.array([[0, np.sin(p[1]), np.cos(p[1])]])))[0]
+                    v['vertices'] += [l, np.sin(a), np.cos(a), arrow]
+                    v['data'] += [*shade, arrow] + [0.0] * 8
+    return v
 
 
 def draw_view(pre, data):
@@ -111,9 +164,10 @@ def draw_view(pre, data):
 class Curved(unittest.TestCase):
     def setUp(self):
         # in so small a picture fewer pixels say as much
-        smaller = patch.multiple(curved, FEW=8, MIN_CHANGED=40)
-        smaller.start()
-        self.addCleanup(smaller.stop)
+        # and the lines drawn here are not the field's (test_field_lines has those)
+        for part in (patch.multiple(curved, FEW=8, MIN_CHANGED=40), patch.object(view.field, 'check', return_value=True)):
+            part.start()
+            self.addCleanup(part.stop)
 
     def judge(self, pre, script=curved, eyes=('left', 'right')):
         """What the suite reads: the script's verdict on the files, one eye at a time."""
@@ -195,8 +249,8 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(True))
-            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0},
-                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
+            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
+                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertIn('FAIL', verdicts, text)
@@ -236,6 +290,25 @@ class Curved(unittest.TestCase):
                 np.testing.assert_array_equal(got[0], every[0])
                 for a, b in zip(got[1:], every[1:]):
                     np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9)
+
+    def test_field_lines(self):
+        check = patch.object(view.field, 'check', CHECK)
+        for lift in (5.0, 1.0, -2.0):
+            data = scene(False)
+            data['lift'] = lift
+            curved.load(data)
+            data['view'] = {'lines': field_lines()}
+            for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
+                                  ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False)):
+                text = io.StringIO()
+                with self.subTest(lift=lift, limits=limits), check, patch.multiple(field, **limits), contextlib.redirect_stdout(text):
+                    ok = field.check('here')
+                self.assertEqual(ok, right, text.getvalue())
+                self.assertEqual('NOT NOTICED' in text.getvalue(), not right, text.getvalue())
+            # (and the lines of another throat are not this one's)
+            curved.load({**data, 'profile': [3.0, 5.2, 1.0]})
+            with check, contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(field.check('here'))
 
     def test_floor_in_the_curved_zone(self):
         # wherever the throat stands a ray is over the floor all the way, and ends on it if it meets it: followed again
@@ -281,7 +354,7 @@ class Curved(unittest.TestCase):
                 img = np.asarray(Image.open(right)).astype(int)
                 other = np.asarray(Image.open(f'{pre}_app_left.png')).astype(int)
                 judge = view.Judge(img, view.Expected(1))
-                spoils = {name: picture for name, picture, _ in judge.spoiled(img, other)}
+                spoils = {name: view.whole(img, picture) for name, picture, _ in judge.spoiled(img, other)}
                 alone = [name for name in spoils if 'field line' in name or name.startswith('object 0') or 'beam' in name]
                 alone += [name for name in spoils if name.startswith(('arrow', 'half', 'a black square'))]
                 self.assertTrue({'field line 0 gone', 'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too",
@@ -293,23 +366,23 @@ class Curved(unittest.TestCase):
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
 
     def test_a_known_fault(self):
-        # must be there, and excuses nothing else
-        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
+        # must be there, no more of it than was known, and excuses nothing else
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60, MAX_STRAY=3):
             pre = Path(tmp) / 'crv-view'
             data = gravity_shown(scene(False))
-            data['view']['known'] = ['another beam']
+            data['view']['known'] = {'another beam': [0, 8]}
             draw_view(pre, data)
             verdicts, text = self.judge(pre, view, ['right'])
             self.assertEqual(verdicts, ['FAIL'], text)
             self.assertIn('another beam: not found', text)
             right = Path(f'{pre}_app_right.png')
             img = np.asarray(Image.open(right)).astype(int)
-            bad = {name: picture for name, picture, _ in view.Judge(img, view.Expected(1)).spoiled(img, img)}
+            bad = {name: view.whole(img, picture) for name, picture, _ in view.Judge(img, view.Expected(1)).spoiled(img, img)}
             # (a few pixels of it: more are a spot nothing explains besides)
-            beam = np.argwhere((bad['a second beam 40 px right'] != img).any(-1))[:view.MAX_STRAY + 5]
-            for picture, verdict in ((img, 'PASS'), (bad['object 0 gone'], 'FAIL')):
+            beam = np.argwhere((bad['a second beam 40 px right'] != img).any(-1))
+            for picture, much, verdict in ((img, 8, 'PASS'), (img, 9, 'FAIL'), (bad['object 0 gone'], 8, 'FAIL')):
                 picture = picture.copy()
-                picture[beam[:, 0], beam[:, 1]] = 255, 0, 255
+                picture[beam[:much, 0], beam[:much, 1]] = 255, 0, 255
                 Image.fromarray(picture.astype(np.uint8)).save(right)
                 verdicts, text = self.judge(pre, view, ['right'])
                 self.assertEqual(verdicts, [verdict], text)

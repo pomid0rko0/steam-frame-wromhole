@@ -1,7 +1,7 @@
 """Stereo with gravity shown (tests/curved_check.gd's other picture of a place, prefix <unit>-view):
 the floor coloured by gravity, the field lines with their arrows, the scene's objects, a hand's beam,
 each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, and
-so is the light from each corner of the lines' flat pieces (lines.py);
+so is the light from each corner of the lines' flat pieces (lines.py); whether the lines are the field's, field.py says;
 from the app come only what is to be seen (the json's view: the lines' chunks, the objects, the
 beam's points) and the head.
 Checks per eye:
@@ -22,7 +22,8 @@ Checks per eye:
     (MAX_STRAY);
   all of it is there to see, but for what the test says is not (the json's unseen): a picture with nothing
     to compare would pass;
-  a fault the test says the app has here (the json's known) must be found, and nothing else.
+  a fault the test says the app has here (the json's known: Judge.through's name, how many px at most for each eye) must be found,
+    no larger, and nothing else.
 And as in curved.py the check itself: the picture spoiled each way a wrong eye may look (Judge.spoiled)
 must fail, every way, or the eye does:
   all but the lines, the objects, the beam and the bodies: black, the other eye's, moved by a pixel;
@@ -43,10 +44,8 @@ from PIL import Image
 from scipy import ndimage
 
 import curved as rays
+import field
 import lines
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../ref'))
-import geo
-import gravity
 
 APART = 2               # px
 SHIFT = 2               # px
@@ -84,34 +83,10 @@ MAX_BETTER = 5          # px better moved: right ones are none, a line moved by 
 MIN_HALF = 0.3          # of an object's pixels: it is tried without a half of it where that changes as many
 MIN_TURNED = 0.45       # of an arrow's pixels: the other way round it is tried where that changes as many
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
-# docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
-PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
 
 
 def dot(a, b):
     return np.sum(a * b, -1)
-
-
-def level(l, n):
-    """Gravity at the places (l, n) as the contours' coordinate: 10 g / g0 up to 1 g, then ten for each
-    tenfold. The potential's f(l) is ref/gravity.py's."""
-    key = 'gravity', rays.rho0, rays.h, rays.R
-    if key not in rays.TRACED:
-        rays.TRACED[key] = gravity.Gravity(geo.Space(rays.rho0, rays.h, rays.R))
-    f, slope = rays.TRACED[key].f(l)
-    # how long the gradient of f(l) n_z is
-    g = np.hypot(slope * n[:, 2], f / rays.r_of(l) * np.sqrt(np.maximum(1 - n[:, 2]**2, 0)))
-    return np.where(g < 1, 10 * g, 10 + 10 * np.log10(np.maximum(g, 1e-9)))
-
-
-def palette(t):
-    low, high = np.clip(t / 10, 0, 1)[:, None], np.clip((t - 10) / 10, 0, 1)[:, None]
-
-    def between(i, k):
-        return PALETTE[i] + (PALETTE[i + 1] - PALETTE[i]) * k
-    under = np.where(low < 0.5, between(0, 2 * low), between(1, 2 * low - 1))
-    under = under + (PALETTE[3] - under) * rays.smoothstep(0.85, 1.0, low)
-    return np.where(t[:, None] > 10, np.where(high < 0.5, between(3, 2 * high), between(4, 2 * high - 1)), under)
 
 
 def contours(t, fw, px):
@@ -189,11 +164,19 @@ class Backdrop(rays.Backdrop):
     But next to the zone's disc, within two texels, the texture has those too, or the pixels that mix
     texels on either side of its edge would show a seam (docs/geometry.md, «Фовеация»)."""
 
+    def further(self, kind, l, way, more, colour):
+        thing = super().further(kind, l, way, more, colour)
+        i = np.flatnonzero(more['flat'] & ~more['straight'] & (kind >= 0) & (more['body'] < 0))
+        _, which, x, d = beyond(more, i, l, way)
+        met = which >= 0
+        thing[i[met]], colour[i[met]] = which[met], lit(which[met], x[met], d[met])
+        return thing
+
     def colours(self):
         col = super().colours()
         if rays.D['view']['gravity']:
-            q, t = rays.cells(self.l, self.n), level(self.l, self.n)
-            hue = palette(t)
+            q, t = rays.cells(self.l, self.n), field.level(self.l, self.n)
+            hue = field.palette(t)
             floor = rays.pattern(hue, 0.85 * hue, q, self.footprint(q), self.size) * contours(t, self.footprint(t)[:, 0], self.size)
             col = np.where((self.kind == 3)[:, None], rays.hazed(floor, self.l, self.way), col)
         more = dict(self.more)
@@ -316,7 +299,8 @@ class Expected:
     pixels; maybe: where the app may draw one besides or not (lines.CULL), other [H, W, 3] in what colour.
     whole, pieces, heads, objects: which line, which piece of it, which arrow and which object each pixel
     shows (-1 none), and their names; head: where an arrow stands out beside its line; straight_object: which object a
-    pixel's own ray meets. veiled: where the floor or an object hides a line and none is before it, veil its colours."""
+    pixel's own ray meets. veiled: where the floor or an object hides a line and none is before it, veil its colours,
+    other_side: where the floor hides a line of the other universe."""
 
     def __init__(self, side):
         W, H = rays.W, rays.H
@@ -375,6 +359,7 @@ class Expected:
         last[q.pixel[under]] = under
         self.veil = rays.srgb(of(q.colour, np.zeros(3), last).reshape(-1, 3)).reshape(H, W, 3)
         self.veiled = (last >= 0).reshape(H, W) & ~self.any_line & ~self.maybe
+        self.other_side = self.veiled & (of(q.universe, 0, last) == -np.sign(b.l0)) & ~self.object
         image, line, arrow = of(q.image, -1), of(q.line, -1), of(q.arrow, -1)
         self.lines = {'lines': image == 0, 'lines round the throat': image > 0}
         # by pieces: a line has images all over the picture, and one may lie over another for half its way
@@ -431,7 +416,7 @@ def beam_mask(img):
 
 
 def differs(img, ref):
-    return np.abs(img - ref).max(-1) > rays.MAX_COLOUR
+    return rays.any_channel(np.abs(img - ref) > rays.MAX_COLOUR)
 
 
 def fit(img, ref, where):
@@ -446,16 +431,33 @@ def fit(img, ref, where):
     y, x = np.nonzero(inner)
     want = ref[y, x]
     moves = [(dx, dy) for dx in range(-SHIFT, SHIFT + 1) for dy in range(-SHIFT, SHIFT + 1)]
-    off = {m: float((np.abs(img[y + m[1], x + m[0]] - want).max(-1) > rays.MAX_COLOUR).mean()) for m in moves}
+    off = {m: float(rays.any_channel(np.abs(img[y + m[1], x + m[0]] - want) > rays.MAX_COLOUR).mean()) for m in moves}
     best = min(moves, key=lambda m: (off[m], m != (0, 0)))
     return off[0, 0], off[0, 0] - off[best], best, n
 
 
+def boxes(which):
+    """Of things by numbers (-1 none) the box each is in (None: it is not there)."""
+    return ndimage.find_objects(which + 1)
+
+
+def wider(box, by):
+    return tuple(np.s_[max(s.start - by, 0):min(s.stop + by, size)] for s, size in zip(box, (rays.H, rays.W)))
+
+
+def aside(a, by, axis):
+    """np.roll, but that nothing comes round from the other edge (a mask)."""
+    a = np.roll(a, by, axis)
+    np.moveaxis(a, axis, 0)[np.s_[:by] if by > 0 else np.s_[by:]] = False
+    return a
+
+
 class Judge:
-    """An eye's picture against Expected; and the same picture spoiled."""
+    """An eye's picture against Expected; and the same picture spoiled. What changes one thing alone is made and judged
+    in the box it is in: (box, the pixels there), all else as it was."""
 
     def __init__(self, img, e):
-        self.e = e
+        self.e, self.through = e, {}        # how many pixels show what is through something, or stray
         b, over = e.back, np.where(e.beam, e.beam_way, np.inf)
         drawn = e.any_line | e.maybe
         # what is drawn over a body, and what of the rest has its colours, say nothing of it
@@ -500,7 +502,8 @@ class Judge:
         whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
         # and those behind the floor or an object, where that is of another colour
-        self.veiled = e.veiled & self.plain & differs(e.veil, e.seen)
+        veiled = e.veiled & self.plain & differs(e.veil, e.seen)
+        self.veiled = {'lines through the floor': veiled & ~e.other_side, "the other universe's lines through the floor": veiled & e.other_side}
         # every pixel's colours: what is nearest there, and with a line that may be there or not
         low, high = self.solid.colours()
         first = np.where(seen, self.solid.way, np.inf)
@@ -509,6 +512,10 @@ class Judge:
             low, high = (np.where(here[..., None], colour, q) for q in (low, high))
         may = e.maybe[..., None]
         self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b)
+        self.strange = self.near.strange(img)
+        # the picture without the objects: the colour next to them, at hand all round their edges
+        nearest = ndimage.distance_transform_edt(grown(e.object | (e.objects[0] >= 0), 2), return_distances=False, return_indices=True)
+        self.cleared = e.seen[tuple(nearest)]
         # what of all this is there to see at all
         self.kinds = {'objects': e.object, **e.lines, 'the beam': e.beam, 'balls': seen & (self.solid.want == 1), 'cubes': seen & (self.solid.want == 2)}
 
@@ -539,16 +546,16 @@ class Judge:
             if strange:
                 bad.append(said['strangers'])
         if only is None or 'another beam' in only:
-            stray = int((beam_mask(img) & ~grown(self.e.beam_place, STRAY)).sum())
+            stray = self.through['another beam'] = int((beam_mask(img) & ~grown(self.e.beam_place, STRAY)).sum())
             said['another beam'] = f'{stray} px of the beam elsewhere'
             if stray > MAX_STRAY:
                 bad.append('another beam')
-        for name, of, where, line, most in (('lines through bodies', 'a body', self.behind, self.e.line, HIDDEN * max(int(self.behind.sum()), MIN_HIDDEN)),
-                                            ('lines through the floor', 'the floor or an object', self.veiled, self.e.veil, MAX_SHOWN)):
+        for name, where, line, most in (('lines through bodies', self.behind, self.e.line, HIDDEN * max(int(self.behind.sum()), MIN_HIDDEN)),
+                                        *((name, where, self.e.veil, MAX_SHOWN) for name, where in self.veiled.items())):
             if only is None or name in only:
-                n, through = int(where.sum()), int((where & ~differs(img, line)).sum())
-                said[name] = f'{through} of {n} px of the lines show through {of}'
-                if through > most:
+                n, self.through[name] = int(where.sum()), int((where & ~differs(img, line)).sum())
+                said[name] = f'{name}: {self.through[name]} of {n} px'
+                if self.through[name] > most:
                     bad.append(name)
         return bad, said
 
@@ -577,18 +584,30 @@ class Judge:
         if gain > MAX_GAIN or share > MAX_OFF[name] or name == 'objects' and self.moved('object', img)[0]:
             bad.append(name)
 
-    def missing(self, kind, img, one=None):
-        """Which things of a kind (or whether one) a picture lacks, and a line to print."""
+    def finds(self, picture, part):
+        """Whether a picture spoiled (spoiled's) is found wrong by the part it must be."""
+        box, img = picture if isinstance(picture, tuple) else (np.s_[:, :], picture)
+        if part == 'strangers':
+            return self.near.wrong(img, box, self.strange)[0]
+        if isinstance(part, str):
+            return bool(self.wrong(img, [part])[0])
+        look, kind, one = part
+        return bool(look(kind, img, one, box)[0])
+
+    def missing(self, kind, img, one=None, box=np.s_[:, :]):
+        """Which things of a kind (or whether one, in the part box of a picture) a picture lacks, and a line to print."""
         which, names, ref, least, few = self.sought[kind]
+        which, ref = which[box], ref[box]
         where = which >= 0 if one is None else which == one
         n, lost = (np.bincount(which[q], minlength=len(names)) for q in (where, where & differs(img, ref)))
         over = np.where(n >= least, lost - MAX_LOST * n, 0)
         faults = over > np.minimum(few, (MOST_LOST - MAX_LOST) * n)
         return [names[i] for i in np.nonzero(faults)[0]], f'{kind}: {int((n >= least).sum())}, {over.max(initial=0):.0f} px over {100 * MAX_LOST:.0f}% of one lost at most'
 
-    def moved(self, kind, img, one=None):
-        """Which things of a kind (or whether one) fit better moved, and a line to print."""
+    def moved(self, kind, img, one=None, box=np.s_[:, :]):
+        """Which things of a kind (or whether one, in the part box) fit better moved, and a line to print."""
         which, names, ref = self.placed[kind]
+        which, ref = which[box], ref[box]
         faults, worst = [], 0
         for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0] if one is None else [one]:
             _, gain, _, n = fit(img, ref, which == i)
@@ -598,8 +617,8 @@ class Judge:
         return faults, f'no {kind} better by over {worst} px moved'
 
     def spoiled(self, img, other):
-        """The picture spoiled each way, with the part that must be found wrong (of a thing by itself: by
-        what, of what kind, which one)."""
+        """The picture spoiled each way (or the part of it that is), with the part that must be found wrong (of a thing by
+        itself: by what, of what kind, which one)."""
         e = self.e
         for name, picture in rays.spoiled(img, other, e.back):
             yield name, picture, 'the rest'
@@ -618,32 +637,35 @@ class Judge:
                 yield f'{part} {way}', np.where(np.roll(mask, by, axis)[..., None], np.roll(img, by, axis), without), part
         near_beam = grown(beam_mask(img))
         for kind, (which, names, _, least, _) in self.sought.items():
+            there = e.objects[0] if kind == 'object' else np.where(near_beam, -1, which)
+            at = boxes(np.maximum(there, which))
             for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= least)[0]:
-                if kind == 'object':
-                    gone = self.without(img, e.objects[0] == i, True)
-                else:
-                    gone = self.without(img, (which == i) & ~near_beam, False)
-                yield f'{names[i]} gone', gone, (self.missing, kind, i)
+                box = at[i]
+                yield f'{names[i]} gone', (box, self.without(img[box], there[box] == i, kind == 'object', box)), (self.missing, kind, i)
         for kind, (which, names, _) in self.placed.items():
             all_drawn = drawn['objects'] if kind == 'object' else np.logical_or.reduce([drawn[k] for k in e.lines])
             of = e.straight_object if kind == 'object' else e.whole[0]
             whose = of[tuple(ndimage.distance_transform_edt(of < 0, return_distances=False, return_indices=True))]
+            at = boxes(np.where(all_drawn | (which >= 0), whose, -1))
             for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0]:
-                mask = all_drawn & (whose == i)
-                without = self.without(img, mask, kind == 'object')
+                box = wider(at[i], SHIFT + 2)
+                part, mask, mine = img[box], (all_drawn & (whose == i))[box], which[box] == i
+                without = self.without(part, mask, kind == 'object', box)
                 for way, by, axis in rays.MOVES:
-                    there = np.roll(mask, by, axis) & (all_drawn | (of < 0))
-                    moved = np.where(there[..., None], np.roll(img, by, axis), without)
-                    if (differs(moved, img) & (which == i)).sum() >= MIN_MOVED:
-                        yield f'{names[i]} {way}', moved, (self.moved, kind, i)
+                    there = aside(mask, by, axis) & (all_drawn | (of < 0))[box]
+                    moved = np.where(there[..., None], np.roll(part, by, axis), without)
+                    if (differs(moved, part) & mine).sum() >= MIN_MOVED:
+                        yield f'{names[i]} {way}', (box, moved), (self.moved, kind, i)
         for name, picture in self.twice(img, drawn['objects']):
             yield name, picture, 'strangers'
+        at = boxes(e.objects[0])
         for i in np.nonzero(np.bincount(e.objects[0][drawn['objects'] & (e.objects[0] >= 0)], minlength=1) >= MIN_MOVED)[0]:
-            mine = drawn['objects'] & (e.objects[0] == i)
-            half = self.without(img, mine & (np.arange(rays.W) < np.median(np.nonzero(mine)[1])), True)
-            here = self.sought['object'][0] == i
-            if (differs(half, e.seen) & here).sum() >= max(rays.MIN_CHANGED, MIN_HALF * here.sum(), 2 * self.sought['object'][4][i]):
-                yield f'half of {e.objects[1][i]} gone', half, (self.missing, 'object', i)
+            box = at[i]
+            mine = (drawn['objects'] & (e.objects[0] == i))[box]
+            half = self.without(img[box], mine & (np.arange(mine.shape[1]) < np.median(np.nonzero(mine)[1])), True, box)
+            here = self.sought['object'][0][box] == i
+            if (differs(half, e.seen[box]) & here).sum() >= max(rays.MIN_CHANGED, MIN_HALF * here.sum(), 2 * self.sought['object'][4][i]):
+                yield f'half of {e.objects[1][i]} gone', (box, half), (self.missing, 'object', i)
         for part, whole in e.lines.items():
             if self.parts[part][1].sum() >= MIN_SEEN:
                 dashes = np.add.outer(np.arange(rays.H), np.arange(rays.W)) // 4 % 2 == 0
@@ -651,15 +673,16 @@ class Judge:
         back = self.backwards(img, near_beam)
         which, names, _, least, _ = self.sought['arrow']
         n, lost = (np.bincount(which[q], minlength=len(names)) for q in (which >= 0, (which >= 0) & differs(back, img)))
+        at = boxes(which)
         for i in np.nonzero((n >= least) & (lost >= MIN_TURNED * n))[0]:
-            yield f'{names[i]} backwards', back, (self.missing, 'arrow', i)
+            yield f'{names[i]} backwards', (at[i], back[at[i]]), (self.missing, 'arrow', i)
         beam = beam_mask(img)
         beams = {f'a second beam {abs(by)} px {way}': np.roll(beam, by, axis) for by, axis, way in ((40, 1, 'right'), (-40, 1, 'left'), (30, 0, 'down'))}
         beams["the other eye's beam too"] = beam_mask(other)
         for name, second in beams.items():
             if (second & ~grown(e.beam_place, STRAY)).sum() >= MIN_HIDDEN:
                 yield name, np.where(second[..., None], (255, 0, 255), img), 'another beam'
-        for name, where, line, least in (('lines through bodies', self.behind, e.line, MIN_HIDDEN), ('lines through the floor', self.veiled, e.veil, 2 * MAX_SHOWN)):
+        for name, where, line, least in (('lines through bodies', self.behind, e.line, MIN_HIDDEN), *((name, where, e.veil, 2 * MAX_SHOWN) for name, where in self.veiled.items())):
             if where.sum() >= least:
                 yield name, np.where(where[..., None], line, img), name
         through = e.beam_place & ~e.beam
@@ -670,15 +693,17 @@ class Judge:
     def twice(self, img, solid):
         """The picture with something too many: an object or a line once more next to itself, a black square."""
         e, own = self.e, rays.Near(img, img, self.e.back)
-        x = np.arange(rays.W)
         for what, (which, names), mask in (('object', e.objects, solid), ('line', e.whole, e.any_line)):
+            at = boxes(np.where(mask, which, -1))
             for i in np.nonzero(np.bincount(which[mask & (which >= 0)], minlength=1) >= MIN_MOVED)[0]:
-                mine = mask & (which == i)
-                by = 12 if what == 'line' else np.ptp(np.nonzero(mine.any(0))[0]) + 8
-                again = [np.where((np.roll(mine, way, 1) & (x >= way) & (x < rays.W + way))[..., None], np.roll(img, way, 1), img) for way in (by, -by)]
-                bad = again[np.argmax([differs(picture, img).sum() for picture in again])]
-                if own.foreign(bad):
-                    yield f'{names[i]} twice', bad
+                rows, columns = at[i]
+                by = 12 if what == 'line' else columns.stop - columns.start + 7
+                box = rows, np.s_[max(columns.start - by, 0):columns.stop + by]
+                part, mine = img[box], (mask & (which == i))[box]
+                again = [np.where(aside(mine, way, 1)[..., None], np.roll(part, way, 1), part) for way in (by, -by)]
+                bad = again[np.argmax([differs(picture, part).sum() for picture in again])]
+                if own.foreign(bad, box):
+                    yield f'{names[i]} twice', (box, bad)
         for name, bad in rays.squares(img, self.near.texel):
             if own.foreign(bad):
                 yield name, bad
@@ -693,14 +718,19 @@ class Judge:
         out.reshape(-1, 3)[q.pixel[on]] = rays.srgb(q.colour[on])
         return out
 
-    def without(self, img, mask, solid):
-        """The picture without what is at mask: what is behind it, or for an object (solid) the colour next
-        to it, at hand all round its edge."""
-        if not solid:
-            return np.where(mask[..., None], self.bare, img)
-        near = grown(self.e.object | (self.e.objects[0] >= 0), 2)
-        nearest = ndimage.distance_transform_edt(near, return_distances=False, return_indices=True)
-        return np.where(mask[..., None], self.e.seen[tuple(nearest)], img)
+    def without(self, img, mask, solid, box=np.s_[:, :]):
+        """The part box of a picture without what is at mask: what is behind it, or for an object (solid) the colour next
+        to it."""
+        return np.where(mask[..., None], (self.cleared if solid else self.bare)[box], img)
+
+
+def whole(img, picture):
+    """A picture spoiled as spoiled gives it, all of it."""
+    if not isinstance(picture, tuple):
+        return picture
+    out = np.array(img, float)
+    out[picture[0]] = picture[1]
+    return out
 
 
 def check_eye(pre, side, eye):
@@ -716,16 +746,17 @@ def check_eye(pre, side, eye):
         Image.fromarray(np.concatenate([img, ref, np.minimum(8 * np.abs(img - ref), 255)], 1).astype(np.uint8)).save(f'{pre}_diff_{eye}.png')
     known = rays.D['view']['known']
     if known:
-        print(f'{eye}, a fault of the app known here: ' + ', '.join(known))
-        bad = [q for q in bad if q not in known] + [f'{q}: not found, and it was known (curved_check.gd, KNOWN)' for q in known if q not in bad]
-    ok = rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
+        print(f'{eye}, a fault of the app known here: ' + ', '.join(f'{q}, {judge.through[q]} px of at most {most[side]}' for q, most in known.items()))
+        bad = ([q for q in bad if q not in known] + [f'{q}: not found, and it was known (curved_check.gd, KNOWN)' for q in known if q not in bad]
+               + [f'{q}: more than was known' for q, most in known.items() if judge.through[q] > most[side]])
+    ok = field.check(f'{eye}, gravity shown')
+    ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
     if bad:
         # spoiling it more may mend it
         print(f'{eye}: wrong: {", ".join(bad)}')
         return False
     # the spoiled ones must fail by the very part that is spoiled
-    tried = [(name, judge.wrong(picture, [part])[0] if isinstance(part, str) else part[0](part[1], picture, part[2])[0])
-             for name, picture, part in judge.spoiled(img, other)]
+    tried = [(name, judge.finds(picture, part)) for name, picture, part in judge.spoiled(img, other)]
     blind = [name for name, found in tried if not found]
     print(f'{eye}, gravity shown, spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed'))
     return ok and not blind
