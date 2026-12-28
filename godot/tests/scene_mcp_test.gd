@@ -156,12 +156,19 @@ func _in_use() -> void:
 			Journal.line("meanwhile ", said.size(), ", ", sign)
 			said.append("meanwhile %d, %s" % [said.size(), sign])
 			OS.delay_msec(5)      # time enough for the log's thread
+		# Asked as it is drawn: before ControlSession.hold such a frame has the headset's camera.
+		var follows := []
+		var look := func() -> void:
+			if server.views._listening:
+				follows.append(main.recentered or main.camera.transform == hmd.head)
+		RenderingServer.frame_pre_draw.connect(look)
 		U.check("listening to the headset", await _listen(3) == 3)
+		RenderingServer.frame_pre_draw.disconnect(look)
 		hmd.at_end = Callable()
 		var shot := await _call("eyes")
 		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
 				and shot.structuredContent.head == live.head and shot.structuredContent.eyes == live.eyes
-				and not main.recentered and main.camera.transform != hmd.head)
+				and follows.size() > 1 and true not in follows, "%s" % [follows])
 		var kept := server.logbook.recent(4096, 0, 0).map(func(l: Dictionary) -> String: return l.text)
 		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
 				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
