@@ -21,7 +21,8 @@ extends SceneTree
 ## has two limits of its own: no more than SHARE of its frames may be longer than a frame may ever be,
 ## and none longer than ONCE. A stall breaks them too, so then the scene is played again in a process of
 ## its own, and only what is there again counts: another pass as full of long frames, or the very same
-## frame. A stall does not come back to its frame, what the app does once after a start does.
+## frame. A stall does not come back to its frame, what the app does once after a start does. On a
+## loaded machine two may meet by chance, so what is there again has to be there a third time.
 ## What is left unseen is a delay in a few single frames, never the same ones. The new field lines come
 ## so, as a worker builds them: the frames that take them in are compared with each other too. A disk is
 ## fast here and slow on the Frame, where the settings written as the row was let go took 4 ms more of
@@ -40,10 +41,10 @@ const LEFT := 1.1
 const BUSY := LONGEST + LEFT
 const DRAWING := 2.5            # the drawing at most: what it leaves of a frame is too long in any one pass
 const EVER := 1000.0 / RATE - DRAWING
-# What _loop counts for: with it half the frames take 1.7 ms in five passes on eight of GitHub's
-# machines, as they did on the Frame. The loop itself took 0.27 there. That is no measure for the app:
-# next to the loop its scripts are half as dear again on the Frame as on those machines.
-const LOOP := 0.39
+# What _loop counts for: with it the longest frame, the least of FEW passes, takes LONGEST on the
+# middle one of eight of GitHub's machines too. The loop itself took 0.27 on the Frame. That is no
+# measure for the app: next to the loop its scripts are half as dear again there as on those machines.
+const LOOP := 0.37
 const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
 const SHARE := 0.015            # GitHub's machines stalled in 0.003 of a pass's frames at most (80 passes), a loaded PC in 0.006
@@ -372,8 +373,8 @@ static func _command() -> PackedStringArray:
 	return words.slice(0, -1)
 
 
-## The same of the scene played from the start in a process of its own.
-func _again() -> Dictionary:
+## What of found the scene shows again, played from the start in a process of its own.
+func _again(found: Dictionary) -> Dictionary:
 	Menu._written()
 	DirAccess.remove_absolute(Menu.SETTINGS)
 	OS.set_environment(AGAIN, "1")
@@ -382,17 +383,23 @@ func _again() -> Dictionary:
 	var code := OS.execute(args[0], args.slice(1), out, true)
 	for line: String in out[0].split("\n"):
 		if line.begins_with(AGAIN):
-			return JSON.parse_string(line.trim_prefix(AGAIN))
+			var there: Dictionary = JSON.parse_string(line.trim_prefix(AGAIN))
+			print("played again, passes too full: %s, frames too long: %s" % [there.full, there.single])
+			return {"full": found.full if there.full else [], "single": found.single.filter(func(a: Array) -> bool:
+					return there.single.any(func(b: Array) -> bool: return a[0] == b[0] and absi(a[1] - b[1]) <= 1))}
 	U.check("the scene is played again", false, "exit status %d, %s" % [code, out[0].right(1000)])
-	return _singly()
+	return found
 
 
 func _report() -> void:
-	var here := _singly()
+	var found := _singly()
 	if OS.has_environment(AGAIN):
-		print(AGAIN, JSON.stringify(here))
+		print(AGAIN, JSON.stringify(found))
 		return
-	var there := _again() if here.full or here.single else here
+	print("passes too full: %s, frames too long: %s" % [found.full, found.single])
+	for k in 2:
+		if found.full or found.single:
+			found = _again(found)
 	var n: int = passes[0].size()
 	U.check("every pass is the same scene", passes.all(func(p: Array) -> bool: return p.size() == n and range(n).all(
 			func(i: int) -> bool: return p[i].length == passes[0][i].length and p[i].toys == passes[0][i].toys)), "%d frames" % n)
@@ -410,12 +417,10 @@ func _report() -> void:
 	# a build started then is of no use, its length gone before it is done, and it can hold up the
 	# main thread (Renderer._lines_ready)
 	U.check("no field lines are built while the length changes", slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
-	U.check("no pass, here and played again, has %.1f%% of its frames' scripts take %.1f ms" % [100.0 * SHARE, EVER],
-			here.full.is_empty() or there.full.is_empty(), "[pass, frames of %d] here %s, again %s" % [n, here.full, there.full])
-	var both: Array = here.single.filter(func(a: Array) -> bool: return there.single.any(
-			func(b: Array) -> bool: return a[0] == b[0] and absi(a[1] - b[1]) <= 1))
-	U.check("no single frame's scripts, here and played again, take %.1f ms" % ONCE, both.is_empty(),
-			"[pass, frame, ms] here %s, again %s" % [here.single.slice(0, 9), there.single.slice(0, 9)])
+	U.check("no pass has %.1f%% of its frames' scripts take %.1f ms, whenever it is played" % [100.0 * SHARE, EVER],
+			found.full.is_empty(), "[pass, frames of %d]: %s" % [n, found.full])
+	U.check("no single frame's scripts take %.1f ms, whenever it is played" % ONCE, found.single.is_empty(),
+			"[pass, frame, ms]: %s" % [found.single.slice(0, 9)])
 	U.check("3 ms more in the same frame of every pass would be noticed", _least(3.0)[0][0] >= BUSY)
 	var all := _least()
 	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, all[0][0] < BUSY,
