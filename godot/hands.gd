@@ -95,7 +95,7 @@ class Hand:
 	var aim_s := 0.0                   # m: the way it is seen by (WormholeSpace.sight),
 	var aim_turn := 0.0                # how far that turns round the throat's centre
 	var aim_side := Vector3.ZERO       # and to which side from the hand
-	var aim_y: Array[float] = []       # where the last search for each toy's three images ended (_seen_from)
+	var aim_y: Array[float] = []       # where the last search for each toy's first images ended (_seen_from)
 	var locked := false                # the grip closed on the toy aimed at: a flick pulls it
 	var locked_at := 0.0               # s (clock): when
 	var pull: Pull                     # the toy it throws to itself, or null
@@ -537,7 +537,7 @@ func _pulled(b: BallWorld.Body) -> bool:
 func _aim(h: Hand) -> void:
 	var way := _pointing(h)
 	var P: Vector4 = way[1]
-	h.aim_y.resize(3 * (world.balls.size() + world.cubes.size()))
+	h.aim_y.resize(2 * (world.balls.size() + world.cubes.size()))
 	var found := []                        # [how far off it is seen, how far it is, toy, size, sight's]
 	for c: Array in _candidates():
 		var b: BallWorld.Body = c[0]
@@ -612,15 +612,15 @@ func _seen_from(h: Hand, way: Array, c: Array) -> Array:
 	var turn := fposmod(atan2(b.n.dot(to), b.n.dot(n)), TAU)
 	if not straight:
 		if absf(u.dot(n.cross(b.n))) <= sin(minf(most, 0.5 * PI)) * across.length():
-			var seen := space.sight(l, n, b.l, b.n, 0.0, Vector3.ZERO, h.aim_y[3 * c[4]], AIM_TOL)
-			h.aim_y[3 * c[4]] = seen[4]
+			var seen := space.sight(l, n, b.l, b.n, 0.0, Vector3.ZERO, h.aim_y[2 * c[4]], AIM_TOL)
+			h.aim_y[2 * c[4]] = seen[4]
 			if seen[1] > _range():
 				return out
 			out.append([tangent.call(D.dot(seen[0]), seen[1], size), seen[1], seen])
 		if first > 0.5 * PI and (not other or spans >= 1.0):
 			var half := minf(turn, PI)
-			var seen := space.sight(l, n, b.l, cos(half) * n + sin(half) * to, half, to, h.aim_y[3 * c[4] + 1], AIM_TOL)
-			h.aim_y[3 * c[4] + 1] = seen[4]
+			var seen := space.sight(l, n, b.l, cos(half) * n + sin(half) * to, half, to, h.aim_y[2 * c[4] + 1], AIM_TOL)
+			h.aim_y[2 * c[4] + 1] = seen[4]
 			if seen[1] > _range():
 				return out
 			out.append([tangent.call(D.dot(seen[0]), seen[1], cut), seen[1], seen])
@@ -634,8 +634,8 @@ func _seen_from(h: Hand, way: Array, c: Array) -> Array:
 			and rb * b.n.distance_to(cos(at[0]) * n + sin(at[0]) * e) < size + miss
 	if not meets:
 		return out
-	var seen := space.sight(l, n, b.l, cos(least) * n + sin(least) * to, maxf(at[0], least), to, h.aim_y[3 * c[4] + 2], AIM_TOL)
-	h.aim_y[3 * c[4] + 2] = seen[4]
+	var seen := space.sight(l, n, b.l, cos(least) * n + sin(least) * to, maxf(at[0], least), to,
+			space.way_y(l, b.l, space.r(l) * u.length()), AIM_TOL)
 	if seen[1] <= _range():
 		out.append([tangent.call(D.dot(seen[0]), seen[1], cut), seen[1], seen])
 	return out

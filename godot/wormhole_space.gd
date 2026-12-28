@@ -452,6 +452,15 @@ func _way(l: float, tl: float, psi: float, y: float, tol: float) -> Array:
 const WAY_Y := 17.0             # beyond it b is r_min to the last digit
 
 
+## _way's y of a path from l to tl with impact b: where to look from for one that turns about as much.
+func way_y(l: float, tl: float, b: float) -> float:
+	var low := r(0.0)
+	var inner := minf(absf(l), absf(tl))
+	if l * tl > 0.0 and inner > Lc:
+		return acosh(sqrt(maxf((r(inner) - low) / maxf(b - low, 1e-15 * low), 1.0)))
+	return atanh(minf(b / low, 1.0 - 1e-15))
+
+
 ## How far the geodesic from l with impact b, setting off along l at the rate vl, has turned round the
 ## throat's centre where it comes to tl for the last time, and how far it is there; INF: it never does.
 func turn_at(l: float, vl: float, b: float, tl: float) -> PackedFloat64Array:
