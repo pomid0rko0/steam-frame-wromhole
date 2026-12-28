@@ -99,6 +99,7 @@ set -e
 if ! command -v nix; then
 	mkdir -p /nix /etc/nix
 	echo 'build-users-group =' > /etc/nix/nix.conf   # ставим от root, без отдельных пользователей для сборки
+	echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf   # для nix develop
 	curl -fsSL https://releases.nixos.org/nix/nix-2.35.6/install -o /tmp/install-nix
 	echo '6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e  /tmp/install-nix' | sha256sum -c
 	sh /tmp/install-nix --no-daemon --no-channel-add   # сам сверяет архив, который скачивает
@@ -106,7 +107,7 @@ if ! command -v nix; then
 fi
 cd "$(mktemp -d)"
 curl -fsSL --remote-name-all https://raw.githubusercontent.com/pomid0rko0/steam-frame-wromhole/main/{flake.nix,flake.lock}
-nix --extra-experimental-features 'nix-command flakes' develop --profile /nix/var/nix/profiles/wormhole path:. -c true
+nix develop --profile /nix/var/nix/profiles/wormhole path:. -c true
 ```
 
 Короткий хеш коммита виден в строке `build:` при запуске любой сборки, а также в имени ZIP при локальном экспорте и в Actions. Знак `+` после него означает, что исходники для выбранного пресета отличаются от коммита. Учитываются и новые ресурсы до `git add`, даже если Git их игнорирует. Кеш импорта, предыдущие сборки и исключённые пресетом тесты сами по себе метку не меняют.
@@ -214,7 +215,7 @@ tools/frame.sh put --pc-linux <ZIP | коммит | ветка>      # посл�
 
 ## Проверки
 
-Эти команды работают и без шлема, и без видеокарты. OpenXR даёт Monado, компилятор шейдеров шлема взят из Mesa. Назначение каждой проверки описано в начале её файла.
+Эти команды работают и без шлема, и без видеокарты. OpenXR даёт Monado, компилятор шейдеров шлема собирается из исходников Mesa. Назначение каждой проверки описано в начале её файла.
 
 ```
 tools/test_stereo.sh    # стерео: каждый глаз против того, что рисует сам Godot, а в кривой зоне весь фон, мячи и кубы — против лучей, посчитанных независимо
@@ -232,7 +233,7 @@ tools/adreno_stats.sh   # что делает компилятор шлема и
 tools/adreno_stats.sh --paths  # шейдер пола отдельно для каждого пути луча
 ```
 
-Отчёт `tools/adreno_stats.sh` зависит только от исходников и от версий Godot и драйвера из [flake.nix](flake.nix). Каждая строка — программа, которой шлем рисует оба глаза, под именем шейдера и стадии. Программы фовеации идут под именем `foveation.gd`, в шлеме она включена по умолчанию. Чтобы увидеть, что изменила правка, сравни отчёты двух деревьев, до и после неё:
+Отчёт `tools/adreno_stats.sh` зависит только от исходников и от версий Godot и драйвера из [flake.nix](flake.nix). Драйвер там той же версии, что стоит в шлеме, и назван в первой строке отчёта. SteamOS обновляет его сама. Если в шлеме уже другой, `tools/frame.sh put` и `run` напишут об этом последней строкой. Каждая следующая строка отчёта — программа, которой шлем рисует оба глаза, под именем шейдера и стадии. Программы фовеации идут под именем `foveation.gd`, в шлеме она включена по умолчанию. Чтобы увидеть, что изменила правка, сравни отчёты двух деревьев, до и после неё:
 
 ```
 tools/adreno_stats.sh > до.txt        # в дереве без правки
