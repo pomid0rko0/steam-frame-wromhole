@@ -71,4 +71,7 @@ if [ "$code" != 0 ]; then
 	exit "$code"
 fi >&2
 grep -q "Turnip Adreno" "$LOG" || { echo "Godot did not run on Turnip:"; tail -20 "$LOG"; exit 1; } >&2
+# What the driver calls itself, version and commit. tools/frame.sh reads the headset's alike.
+name=$(grep -aom1 'Mesa [0-9][^(]*(git-[0-9a-f]*)' "$TURNIP/lib/libvulkan_freedreno.so")
+echo "compiler: $name, for the headset's $(sed -n 's/^ *FRAME_DRIVER = "\(.*\)";$/\1/p' "$ROOT/flake.nix")"
 python3 "$ROOT/tools/adreno_stats.py" "$LOG" "$MODE" "$FLOOR_PATH" "$FULL"

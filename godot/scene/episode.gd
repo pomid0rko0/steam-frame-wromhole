@@ -6,7 +6,7 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const DIRECTORY := "user://episodes"
-const FORMAT := 1
+const FORMAT := 2
 const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
 
 var id: String

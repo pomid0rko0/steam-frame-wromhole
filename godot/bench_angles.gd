@@ -187,7 +187,7 @@ func begin(b: Bench) -> void:
 	# Three balls and four cubes stay on the flat floors in every case.
 	main.toys.world.balls.remove_at(2)
 	flat = [main.toys.world.balls.duplicate(), main.toys.world.cubes.duplicate()]
-	Journal.line("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.length_text()])
+	Journal.line("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.throat_text()])
 	# Exercise both kinds of mesh and tail before the first sample.
 	for p: Dictionary in plan:
 		if p.balls and p.cube == HELD and p.tail:

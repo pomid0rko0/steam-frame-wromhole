@@ -6,13 +6,13 @@ signal submitted                # the frame is with the runtime, the scene still
 
 const Wear := preload("res://scene/wear.gd")
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
-# Resetting the menu row restores the cylinder length LENGTH.
+# Resetting a menu row restores the cylinder length LENGTH or the starting height LIFT.
 const INPUTS := preload("res://inputs.json")
 const THROAT_RADIUS: float = INPUTS.data.throat_radius_m
 const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
-const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre. Keep the floor outside the zone.
+const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -92,6 +92,11 @@ var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
+const BLINK := 0.12               # s for the view to go black, and to come back
+const THROWN := 0.25             # m and radians: the head's jump that hides
+const THROWN_TURN := 0.26
+var _dark := 0.0                 # how much of the view is black
+var _dark_lift := NAN            # the height that waits for it (lift_to)
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
 var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
@@ -166,7 +171,8 @@ func _ready() -> void:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
 	space.set_length(Menu.saved_length(LENGTH))
-	Journal.line("throat: ", length_text())
+	space.lift = Menu.saved_lift(space.lift)
+	Journal.line("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -300,6 +306,7 @@ func live_frame(delta: float) -> void:
 		if warm <= WARM_FOVEATION.size():
 			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
 			warm += 1
+	_blink(delta)
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -459,8 +466,8 @@ func place(pos: Vector3, forward: Vector3, side := 1.0) -> void:
 	hands.forget_motion()
 
 
-# On the axis through the throat's centre (n = +x: in chart A the line (x, 0, LIFT), in chart B
-# (-x, 0, LIFT)): right, up, back as (U_l, u). Back is +l, so it looks toward falling l (toward the
+# On the axis through the throat's centre (n = +x: in chart A the line (x, 0, space.lift), in chart B
+# (-x, 0, space.lift)): right, up, back as (U_l, u). Back is +l, so it looks toward falling l (toward the
 # throat at l > 0, away from it at l < 0), right is +y of chart A. A radial path carries every
 # vector as it is, so they are upright in chart B too.
 const ON_AXIS: Array[Vector4] = [Vector4(0.0, 0.0, 1.0, 0.0), Vector4(0.0, 0.0, 0.0, 1.0), Vector4(1.0, 0.0, 0.0, 0.0)]
@@ -597,8 +604,79 @@ func set_length(cylinder: float) -> void:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
 	toys.world.carry(Lc0)
+	_space_changed()
+
+
+## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
+## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
+## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+func lift_to(lift: float) -> void:
+	if is_nan(_dark_lift) and not _throws(lift):
+		_put_lift(lift)
+	else:
+		_dark_lift = lift
+
+
+## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
+## going on from the present one, a held stick would call the waiting one back in every frame.
+func chosen_lift() -> float:
+	return space.lift if is_nan(_dark_lift) else _dark_lift
+
+
+## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
+## by so much moves the head by some 0.1 m and 3 degrees at most.
+func _throws(lift: float) -> bool:
+	var was := viewer.get_state()
+	var old := space.lift
+	var pose := func() -> Array:
+		var hp := viewer.head(camera.transform.origin.y)
+		return [space.embed(hp[0], hp[1]), space.embed_vector(hp[0], hp[1], hp[2][1])]
+	var here: Array = pose.call()
+	space.lift = lift
+	viewer.shifted(old)
+	var there: Array = pose.call()
+	space.lift = old
+	viewer.set_state(was)
+	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
+
+
+## The black before a throw and after it, in live frames.
+func _blink(delta: float) -> void:
+	if not is_nan(_dark_lift):
+		if _dark >= 1.0:           # the frame before was black
+			_put_lift(_dark_lift)
+			_dark_lift = NAN
+		else:
+			_dark = minf(_dark + delta / BLINK, 1.0)
+	elif _dark > 0.0:
+		_dark = maxf(_dark - delta / BLINK, 0.0)
+	else:
+		return
+	renderer.set_dark(_dark)
+
+
+## Height of the shared centre above the floor, in metres in either world.
+func set_lift(lift: float) -> void:
+	_dark_lift = NAN
+	if _dark > 0.0:
+		_dark = 0.0
+		renderer.set_dark(0.0)
+	_put_lift(lift)
+
+
+func _put_lift(lift: float) -> void:
+	var old := space.lift
+	if old == lift:
+		return
+	space.lift = lift
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
+
+
+func _space_changed() -> void:
 	hands.space_changed(viewer.head(hands.seen.origin.y))
-	renderer.set_length()
+	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
@@ -608,9 +686,9 @@ func set_length(cylinder: float) -> void:
 	_update_chart_map()
 
 
-func length_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h]
+func throat_text() -> String:
+	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, chosen_lift()]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -808,8 +886,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	if absf(climb) > STICK_DEAD_ZONE:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
-	if viewer.standing and v.y > 0.0:
-		viewer.take_off()
+	if v.y > 0.0 and viewer.take_off(height):
 		Journal.line("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)

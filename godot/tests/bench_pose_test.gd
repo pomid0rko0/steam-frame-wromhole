@@ -60,8 +60,10 @@ func _run() -> void:
 	var poses := []
 	for place: Array in Bench.PLACES:
 		poses.append([b._name(place[0]), b._put_place.bind(place)])
-	poses.append(["the tour, tilted", func() -> void: b._put(6.2, 45.0, 30.0, 20.0)])
-	poses.append(["the tour on B's floor, tilted", func() -> void: b._put(Bench.UNDER_B, 100.0, -30.0, -20.0)])
+	for tilted: Array in [["the tour, tilted", 6.2, 45.0, 30.0, 20.0], ["the tour on B's floor, tilted", Bench.UNDER_B, 100.0, -30.0, -20.0]]:
+		poses.append([tilted[0], func() -> void:
+			b._put_place(Bench.PLACES[0])       # the throat as at the start
+			b._put(tilted[1], tilted[2], tilted[3], tilted[4])])
 	var shots := OS.get_cmdline_user_args()
 	for level in [0, 5]:
 		main.foveation.set_level(level)
@@ -94,6 +96,18 @@ func _run() -> void:
 			var now := _eyes()
 			var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
 			U.check("%s, foveation %d, a head that moves: the same picture" % [poses[i][0], level], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+	# The tour recovers at the start, over a throat of another height: the floor has moved against it.
+	for lift: float in [Bench.FLOOR_ABOVE, Bench.FLOOR_FILLET]:
+		var st := b._st(Bench.START, Bench.START, 0.0, 0.0, 0.0, 1.0, "the start", true)
+		st.lift = lift
+		b.tour.assign([st])
+		b.report = BenchReport.new(144)
+		b._tour_step(0)
+		await process_frame
+		await process_frame
+		var hp: Array = main.viewer.head(main.camera.transform.origin.y)
+		U.check("the tour's start, the centre %.1f m over the floor: the head %.1f m over it" % [lift, Bench.HEAD],
+				main.space.lift == lift and absf(main.space.height(hp[0], hp[1]) - Bench.HEAD) < 1e-3, "%.3f m" % main.space.height(hp[0], hp[1]))
 	# Opened, the menu is for a wearer who looks: the world stays in the room, and the head turns in it.
 	poses[0][1].call()
 	main.menu.set_open(true)

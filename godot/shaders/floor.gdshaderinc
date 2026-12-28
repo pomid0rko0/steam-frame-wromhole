@@ -1,15 +1,16 @@
-// The floor, the sky and what is seen through the curved zone, per pixel (floor.gdshader;
-// floor_gravity.gdshader defines GRAVITY: the floor coloured by gravity, docs/gravity.md «Показ»).
-// A quad over the whole view behind everything: the bodies seen straight and those in the curved
-// zone (body.gdshaderinc) are drawn first, and where they are this never runs. Nothing it draws hides
-// one of them: a body seen straight is before the zone along its ray, a body in the zone before the
-// way out of it (one that sticks out of it has the bodies before that part drawn as the zone's too:
-// Renderer._zone_bodies), and the floor never hides what stands on it. So its depth is the far plane's: it
-// writes nothing new. Opaque (Godot puts depth_draw_never into the transparent pass, after the
-// stereo check's overlay), drawn after the bodies (Renderer.FLOOR_PRIORITY).
+// The floor, the sky and what is seen through the curved zone, per pixel (floor.gdshader and its
+// variants: GRAVITY colours the floor by gravity, docs/gravity.md «Показ», FLOOR_IN_ZONE looks for
+// it in the curved zone too, lens.gdshaderinc).
+// An opaque quad drawn after the bodies (Renderer.FLOOR_PRIORITY). In the zone a ray can meet the
+// floor before a body even when that body is entirely above the floor. There both use the depth of
+// the light's path from this eye (view.gdshaderinc). With the floor out of the zone nothing the
+// quad draws hides a body: one seen straight is before the zone along its ray, one in the zone
+// before the way out of it (one that sticks out of it has the bodies before that part drawn as the
+// zone's too: Renderer._zone_bodies), and the floor never hides what stands on it. Then it stays on
+// the far plane and keeps the early depth test.
 //
-// Per pixel: the ray's way out of the zone (geo_exit, geo.gdshaderinc), then along the straight line
-// what it meets (lens_trace, lens.gdshaderinc) and its colour. Each eye (geo_eye) is worked out per
+// Per pixel: the ray's way across the zone (geo_exit_ray, geo_exit_way: geo.gdshaderinc), then what
+// it meets (lens_seen, lens.gdshaderinc) and its colour. Each eye (geo_eye) is worked out per
 // corner in vertex() and handed on flat. Under foveation (foveation.gd) the same per texel of its
 // texture (foveation.gdshaderinc), and the quad is drawn with floor_sample.gdshader instead.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
@@ -29,9 +30,10 @@ varying flat vec4 v_dy;
 varying flat vec4 v_d0;
 varying vec3 v_ray;        // interpolated camera ray, only for the angular margin at the lens
 uniform bool lens_mark = false;    // tests: blue where the ray goes through the curved zone, else black
+#include "res://shaders/view.gdshaderinc"
 
 void vertex() {
-	// a quad over the whole view at the far plane (reversed depth: 0), so that any body's depth wins;
+	// a quad over the whole view at the far plane (reversed depth: 0);
 	// each corner's ray from the eye (geo_eye: in multiview not from the camera's origin)
 	POSITION = vec4(VERTEX.xy, 0.0, 1.0);
 	mat3 rays = geo_view_rays(PROJECTION_MATRIX);
@@ -51,20 +53,32 @@ void vertex() {
 
 void fragment() {
 	// Evaluate at the pixel centre as in foveation.gdshaderinc. Interpolation can
-	// lose low bits that change the turn near a critical ray. geo_exit normalizes D.
+	// lose low bits that change the turn near a critical ray. geo_exit_ray normalizes D.
 	vec2 clip = FRAGCOORD.xy / VIEWPORT_SIZE * 2.0 - 1.0;
 	vec4 D = clip.x * v_dx + clip.y * v_dy + v_d0;
+	vec3 d = normalize(v_ray);
 	// Two pixels' turn (lens_near) only needs the change between neighbours.
-	float ang = 2.0 * length(fwidth(normalize(v_ray)));
-	vec3 pos, dir;
-	float sheet, way;
-	bool lensed = geo_exit(v_el, v_eye, v_en, D, pos, dir, sheet, way);
-	LensSeen s = lens_trace(pos, dir, sheet, way, lensed || lens_near(v_el, v_eye.x, D, ang));
+	float ang = 2.0 * length(fwidth(d));
+	float ca, sa, b, gap, sigma;
+	vec3 t;
+	bool lensed = geo_exit_ray(v_el, v_eye, v_en, D, ca, sa, t, b, gap, sigma);
+	vec3 w = vec3(0.0);
+	if (lensed) w = geo_exit_way(abs(v_el), v_eye, b, sigma, gap, ca >= 0.0);
+#ifdef FLOOR_IN_ZONE
+	bool through = lensed;
+#else
+	// a zone wholly under the floor: a ray to it meets the floor first
+	bool through = lensed && g_lift > 0.0;
+#endif
+	LensSeen s = lens_seen(v_el, v_eye, v_en, t, ca, sa, b, gap, sigma, through, w, lens_near(v_el, v_eye.x, D, ang));
 	// the floor's pattern and a cube's edges from their neighbours' (outside any branch)
-	vec3 a = look_ground_at(lens_floor_xy(pos, dir, sheet));
+	vec4 a = s.a;
 	float e = dot(s.box, s.box) > 0.0 ? look_box_edge(s.box) : -1.0;
 	// Match the compute pass's differences within each row and column of a 2x2 square.
 	// Coarse derivatives can share one row's or column's footprint with the other.
-	ALBEDO = lens_colour(s, a, dFdxFine(a), dFdyFine(a), vec2(e, fwidthFine(e)), 1.0);
+	ALBEDO = lens_colour(s, dFdxFine(a), dFdyFine(a), vec2(e, fwidthFine(e)), 1.0);
 	if (lens_mark) ALBEDO = lensed ? vec3(0.0, 0.0, 1.0) : vec3(0.0);
+#ifdef FLOOR_IN_ZONE
+	DEPTH = s.kind == 0 ? 0.0 : view_depth(PROJECTION_MATRIX, EYE_OFFSET, d, s.way);
+#endif
 }

@@ -50,6 +50,7 @@ if [ "${1:-}" = --here ]; then
 	RECEIPT=$HOME/.local/state/wormhole-vr/installed
 	LOGS=$HOME/$DATA/logs
 	VRCMD=/opt/steamvr/bin/linuxarm64/vrcmd
+	DRIVER=/usr/lib/libvulkan_freedreno.so
 	vrcmd() { timeout "$1" env LD_PRELOAD= LD_LIBRARY_PATH="${VRCMD%/*}" "$VRCMD" "${@:2}" </dev/null; }   # seconds, arguments
 	running() { pgrep -f "^$EXE" >/dev/null; }
 	busy() {   # the running app is in a speed check (the menu's, or another run's): left alone
@@ -298,6 +299,7 @@ EOF
 			frames=$(sed -n 's/^every frame: \(frames_[0-9]*\.log\)$/\1/p' "$LOGS/godot.log" | tail -1)
 			[ -z "$frames" ] || cat "$LOGS/$frames"
 			;;
+		driver) grep -aom1 'Mesa [0-9][^(]*(git-[0-9a-f]*)' "$DRIVER" || echo unknown ;;   # as tools/adreno_stats.sh reads its own
 	esac
 	exit 0
 fi
@@ -367,9 +369,19 @@ put() (
 	frame put "$upload" "${fields[@]}" "${launch[@]}"
 )
 
+# The compiler's report (tools/adreno_stats.sh) is made with the driver the headset has, and SteamOS
+# updates it without a word: the last line of put and run says when it has. They have done their work
+# by then, so a headset that no longer answers is no failure of theirs.
+known_driver() {
+	local known now
+	known=$(sed -n 's/^ *FRAME_DRIVER = "\(.*\)";$/\1/p' "$ROOT/flake.nix")   # as text: the Frame has no Nix
+	now=$(frame driver) || { echo "could not ask the headset which driver it has" >&2; return 0; }
+	[ "$now" = "$known" ] || echo "the headset has another driver now, $now: tools/adreno_stats.sh tells of $known until FRAME_DRIVER and MESA_COMMIT in flake.nix are brought up to it" >&2
+}
+
 launch=()
 case ${1:-} in
-	put) shift; put "$@" ;;
+	put) shift; put "$@"; [ "${1:-}" = --pc-linux ] || known_driver ;;
 	run)
 		shift
 		bench=()
@@ -400,6 +412,7 @@ case ${1:-} in
 			frame cat > "$log"
 			echo "the whole log: $log"
 		fi
+		known_driver
 		;;
 	stop) frame stop ;;
 	log) frame log "${2:-60}" ;;

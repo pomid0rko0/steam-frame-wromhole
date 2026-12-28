@@ -1,14 +1,17 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
+## A ray can meet the floor on its way into the zone, in the zone or past it, so the floor's
+## quad and the meshes compare depths, each the length of the light's path from the eye.
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
 
-# the floor's shaders: plain, coloured by gravity (both gravity views), each in a material of its own:
-# a ShaderMaterial keeps only the uniforms its shader has, so one material switched between them
-# would lose the gravity table
-const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader")]
+# the floor's shaders: plain, coloured by gravity (both gravity views), then the same with the floor
+# in the curved zone too (_floor_material), each in a material of its own: a ShaderMaterial keeps
+# only the uniforms its shader has, so one material switched between them would lose the gravity table
+const FLOOR_SHADERS := [preload("res://shaders/floor.gdshader"), preload("res://shaders/floor_gravity.gdshader"),
+		preload("res://shaders/floor_in_zone.gdshader"), preload("res://shaders/floor_gravity_in_zone.gdshader")]
 # under foveation the quad only samples its texture (either gravity view's: it works both out)
 const FLOOR_SAMPLE_SHADER := preload("res://shaders/floor_sample.gdshader")
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
@@ -72,12 +75,10 @@ const LINE_TOP := 2.0           # m over the curved zone's top
 const LINE_REACH := 3.0         # m beyond the zone radius along chart y
 const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
 const LINE_DS := 0.2            # m: the steps a line is traced and drawn in
-const LINE_MAX_STEPS := 300
 const LINE_WIDTH := 0.03        # half a line's width, m
 const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
 const LINE_ARROWS := 2
 const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
-const LINE_CHUNKS := 1024       # chunks at most (the 80 m throat's lines: about half)
 const ARROW_GAP := 1.0          # m along a line between its arrows
 const ARROW_LENGTH := 0.24      # m
 const ARROW_HALF := 0.12        # half an arrow's width, m
@@ -89,8 +90,8 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mats: Array[ShaderMaterial] = []   # FLOOR_SHADERS' materials
-var floor_mat: ShaderMaterial   # the one drawn (gravity_view) without our own foveation
-var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it (FLOOR_SAMPLE_SHADER)
+var floor_mat: ShaderMaterial   # the one drawn (_floor_material) without our own foveation
+var floor_sample_mat := ShaderMaterial.new()   # the one drawn with it
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
@@ -115,6 +116,7 @@ var _line_mm: RID
 var _line_inst: RID
 var _line_mesh: ArrayMesh
 var arrows_shown := false
+var _line_commands_old: Array[RID] = []     # draw commands of the field lines' MultiMeshes before this one, not freed yet (_lines_set)
 var _lines_pending := {}        # chunks waiting for their draw command (_lines_commands)
 var beams: Array[MeshInstance3D] = []
 var floor_quad: MeshInstance3D
@@ -140,8 +142,8 @@ func _setup_materials() -> void:
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		m.render_priority = FLOOR_PRIORITY
+		m.set_shader_parameter("view_far", Main.FAR)
 		floor_mats.append(m)
-	floor_mat = floor_mats[0]
 	floor_sample_mat.shader = FLOOR_SAMPLE_SHADER
 	floor_sample_mat.render_priority = FLOOR_PRIORITY
 	foveation.xr = xr
@@ -179,7 +181,7 @@ func _setup_materials() -> void:
 			m.set_shader_parameter("zone_ribbons", zone_sections.ribbon_tex)
 		zone_mats.append(m)
 	tail_mat.shader = ZONE_TAIL_SHADER
-	tail_mat.set_shader_parameter("tail_far", Main.FAR)
+	tail_mat.set_shader_parameter("view_far", Main.FAR)
 	tail_mat.set_shader_parameter("zone_cull", zone_sections.cull_tex)
 	# under foveation the tail goes into its texture per texel instead (Foveation.render_tail, from
 	# zone_sections' passes)
@@ -195,6 +197,7 @@ func _setup_materials() -> void:
 			m.shader = sh
 			beam_mats.append(m)
 	foveation.sample_mats = [floor_sample_mat, arrow_mats[1], beam_mats[2], beam_mats[3]]
+	foveation.sample_mats.append_array(zone_mats)       # what the floor in the zone can hide (floor_hides.gdshaderinc)
 
 
 func _ready() -> void:
@@ -217,6 +220,27 @@ func _ready() -> void:
 	floor_quad.extra_cull_margin = 16384.0
 	floor_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(floor_quad)
+	# every material the floor's quad may take, in a corner's few pixels for the warm frames (_process)
+	var corner := QuadMesh.new()
+	corner.size = Vector2(0.01, 0.01)
+	corner.center_offset = Vector3(-0.99, -0.99, 0.0)
+	for m in floor_mats + [floor_sample_mat]:
+		var c := MeshInstance3D.new()
+		c.mesh = corner
+		c.material_override = m
+		c.extra_cull_margin = floor_quad.extra_cull_margin
+		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(c)
+		_warm_quads.append(c)
+	_dark = MeshInstance3D.new()
+	_dark.mesh = q
+	var black := ShaderMaterial.new()
+	black.shader = DARK_SHADER
+	black.render_priority = RenderingServer.MATERIAL_RENDER_PRIORITY_MAX
+	_dark.material_override = black
+	_dark.extra_cull_margin = floor_quad.extra_cull_margin
+	_dark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_dark)
 	# under the camera too: sectors of each eye's view round its radial direction, per body and side
 	# its strips and band (zone_tail.gdshader); those of the bodies in the zone drawn (set_objects)
 	tail = _multimesh(_zone_mesh(TAIL_SEGMENTS, 1), tail_mat, 2 * BODY_SLOTS * TAIL_PER)
@@ -253,15 +277,11 @@ func _ready() -> void:
 		statics.append(mi)
 		play.add_child(mi)
 	_line_mesh = line_mesh()
-	_line_mm = RenderingServer.multimesh_create()
+	_lines_set(line_chunks(space))
 	_line_inst = RenderingServer.instance_create2(_line_mm, play.get_world_3d().scenario)
 	RenderingServer.instance_set_custom_aabb(_line_inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
 	RenderingServer.instance_set_extra_visibility_margin(_line_inst, 16384.0)
 	RenderingServer.instance_geometry_set_cast_shadows_setting(_line_inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-	# its data once, for the most chunks (its draw command stays the same), before its mesh (else it has none)
-	RenderingServer.multimesh_allocate_data(_line_mm, LINE_CHUNKS * LINE_IMAGES, RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
-	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
-	_lines_set(line_chunks(space))
 	for m in arrow_mats:
 		m.set_shader_parameter("line_view", zone_sections.line_tex)
 		m.set_shader_parameter("line_data", zone_sections.line_data_tex)
@@ -291,7 +311,10 @@ func _process(_delta: float) -> void:
 		if _warm == 0:
 			for k in beams.size():
 				beams[k].visible = _beam_on[k]
-		_floor_material()
+			set_dark(0.0)
+			for c in _warm_quads:
+				c.queue_free()
+			_warm_quads.clear()
 
 
 func _tail_visible() -> void:
@@ -313,10 +336,14 @@ func _zone_commands() -> void:
 		_zone_cmds = true
 
 
-## The floor's quad's material: foveation's while it is on (it samples its texture),
-## else the gravity view's per-pixel floor (the warm frames: the gravity floor's, to compile it).
+## The floor's quad's material: foveation's while it is on (it samples its texture), else the gravity
+## view's per-pixel floor, each for a floor in the curved zone or out of it.
 func _floor_material() -> void:
-	floor_quad.material_override = floor_mats[1] if _warm > 0 else (floor_sample_mat if foveation.enabled else floor_mat)
+	var in_zone := int(space.floor_in_zone())
+	floor_mat = floor_mats[2 * in_zone + mini(gravity_view, 1)]
+	floor_quad.material_override = floor_sample_mat if foveation.enabled else floor_mat
+	for m in zone_mats:
+		m.set_shader_parameter("floor_hides", in_zone == 1 and foveation.enabled)
 
 
 ## The field lines' and the beams' materials, for foveation on or off.
@@ -328,7 +355,11 @@ func _line_materials() -> void:
 		_beam_params(hand)
 
 
+# Black over the view (dark.gdshader), over everything: the menu too
+const DARK_SHADER := preload("res://shaders/dark.gdshader")
+var _dark: MeshInstance3D
 var _warm := 3                  # frames left drawing the gravity views, the beams and the tail (_process)
+var _warm_quads: Array[MeshInstance3D] = []
 var _tail_on := false           # a body in the zone, and a throat with a cylinder: the tail drawn
 # the tail's strips drawn (zone_tail.gdshader), else one band; the speed check compares (bench.gd)
 var tail_strips := true:
@@ -371,19 +402,35 @@ func upload_space() -> void:
 
 
 func _profile() -> void:
+	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
+	var gt := space.gravity_table()
+	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
+	if _grav_tex == null:
+		_grav_tex = ImageTexture.create_from_image(img)
+	else:
+		_grav_tex.update(img)
+	var g := Vector2(space.grav_a, space.grav_k)
+	for m in floor_mats:
+		if m.shader in [FLOOR_SHADERS[1], FLOOR_SHADERS[3]]:
+			m.set_shader_parameter("g_grav", g)
+			m.set_shader_parameter("g_gravtab", _grav_tex)
 	for m in materials():
 		_space_params(m)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	for fx in [foveation, zone_sections]:
-		fx.set_space(Vector4(space.rho0, space.fillet, space.Lc, space.L),
-				Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0), _sweep_axes, _sweep_tex,
-				Vector2(space.lift, space.grav_beta))
+	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
+	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
+	foveation.set_space(prof, prof2, _sweep_axes, _sweep_tex,
+			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
+	zone_sections.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
 
 
-## The sweep table stays valid as the cylinder stretches. Hide the field lines, stale now, until
-## _lines_ready has them for the latest length.
-func set_length() -> void:
+## The throat's length or height changed. The sweep table stays valid. Hide the field lines, stale now, until
+## _lines_ready has them for the latest shape.
+func space_changed() -> void:
 	_profile()
+	_floor_material()
+	_lens_statics()
+	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
 	_lines_want = Engine.get_process_frames()
@@ -419,7 +466,7 @@ func _exit_tree() -> void:
 	# the zone meshes' and the field lines' instances and MultiMeshes (the RenderingServer's: no node
 	# frees them), and the MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest
 	# (MeshStorage::_multimesh_allocate_data)
-	var commands: Array[RID] = []
+	var commands := _line_commands_old
 	for mm in _zone_mm + [_line_mm]:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
 	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
@@ -455,11 +502,21 @@ func _lines_ready() -> void:
 		_lines_start()
 
 
-## The field lines' chunks (line_chunks, LINE_CHUNKS at most) to ZoneSections, with their MultiMesh's
+## The field lines' chunks (line_chunks) to ZoneSections, with their MultiMesh's
 ## draw command.
 func _lines_set(chunks: Dictionary) -> void:
-	assert(chunks.n <= LINE_CHUNKS)
-	chunks.n = mini(chunks.n, LINE_CHUNKS)
+	# Each field has its own number of instances. The indirect command
+	# belongs to that allocation and its mesh. Replace the two together.
+	var old := _line_mm
+	_line_mm = RenderingServer.multimesh_create()
+	RenderingServer.multimesh_allocate_data(_line_mm, maxi(chunks.n, 1) * LINE_IMAGES,
+			RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
+	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
+	if old.is_valid():
+		RenderingServer.instance_set_base(_line_inst, _line_mm)
+		# Godot forgets its draw command (_exit_tree). ZoneSections writes it until it has the new one's.
+		_line_commands_old.append(RenderingServer.multimesh_get_command_buffer_rd_rid(old))
+		RenderingServer.free_rid(old)
 	_lines_pending = chunks
 	_lines_commands()
 
@@ -474,6 +531,8 @@ func _lines_commands() -> void:
 		return
 	zone_sections.set_lines(_lines_pending, LINE_IMAGES, cmd)
 	_lines_pending = {}
+	RenderingServer.call_on_render_thread(_free_commands.bind(_line_commands_old.duplicate()))
+	_line_commands_old.clear()
 
 
 ## The field lines shown or not, and their places in the view worked out (ZoneSections' LINES) or not.
@@ -483,6 +542,7 @@ func _arrows_shown(on: bool) -> void:
 	zone_sections.set_lines_shown(on)
 
 
+var _grav_tex: ImageTexture
 var _sweep_tex: ImageTexture
 var _sweep_axes := Vector4.ZERO
 
@@ -815,6 +875,12 @@ func set_beam(i: int, pts: PackedVector4Array, radii: PackedFloat32Array, col: C
 	_beam_params(i)
 
 
+## How much of the view is black, 0 to 1 (Main.lift_to).
+func set_dark(x: float) -> void:
+	_dark.visible = x > 0.0 or _warm > 0
+	(_dark.material_override as ShaderMaterial).set_shader_parameter("dark", x)
+
+
 ## Hand i's beam to the material it is drawn with.
 func _beam_params(i: int) -> void:
 	var m: ShaderMaterial = beams[i].material_override
@@ -852,7 +918,6 @@ func _tangent_pair(C: Vector4) -> Array:
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).
 func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
-	floor_mat = floor_mats[mini(gravity_view, 1)]
 	_floor_material()
 	foveation.gravity = gravity_view > 0
 	_arrows_shown(gravity_view == 2 and not lines_stale())
@@ -1013,26 +1078,21 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 
 ## The gravity view's field lines with their arrows (docs/gravity.md, «Показ»; the constants
 ## LINE_* and ARROW_*) of the space sp, in chunks (nothing but sp is read, so they are built off the
-## main thread when the throat's length changes: main.set_length): LINE_STEPS steps of a line, LINE_CV
+## main thread when the throat changes: Main._space_changed): LINE_STEPS steps of a line, LINE_CV
 ## vertices each (line_mesh: its strip, then up to LINE_ARROWS arrows; a chunk's last ones repeated
 ## where it has fewer). Each with its outline (_line_chunks). Returns n: the chunks; in: a vertex's
 ## point (l, n.y, n.z) and 1 for an arrow's, 0 for the line's (ZoneSections' LINES works out where it
 ## is in the view); data: three texels a vertex for the vertex shader (body.gdshaderinc, ARROWS):
 ## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's).
-## Points of the surface n.x = 0 are (l, beta), n = (0, cos beta, sin beta).
+## On the vertical surface x = 0 take the polar angle from +z, n = (0, sin a, cos a).
 static func line_chunks(sp: WormholeSpace) -> Dictionary:
+	var k := int((sp.Rout + LINE_REACH) / LINE_STEP)
 	var out := {"n": 0, "in": PackedFloat32Array(), "data": PackedFloat32Array()}
-	var top := sp.Rout + LINE_TOP
-	var reach := sp.Rout + LINE_REACH
-	var k := int(reach / LINE_STEP)
 	for side in [1.0, -1.0]:
 		for i in range(-k, k + 1):
-			var y := i * LINE_STEP
-			var rr := Vector2(y, top).length()
-			var pts := _field_line(sp, side * (rr - sp.Rout + sp.L), atan2(top, y), Vector2(rr, top).length() + 1.0)
-			if pts.size() < 2:
-				continue
-			_line_chunks(sp, pts, out)
+			var pts := _field_line(sp, side, i * LINE_STEP)
+			if pts.size() >= 2:
+				_line_chunks(sp, pts, out)
 	return out
 
 
@@ -1058,42 +1118,54 @@ static func line_mesh() -> ArrayMesh:
 	return m
 
 
-## The force at (l, beta) of the surface n.x = 0 (metric dl^2 + r^2 dbeta^2): its parts along l and
-## along beta (per metre), in g.
-static func _force(sp: WormholeSpace, l: float, beta: float) -> Vector2:
-	var F := -sp.potential_grad(l, Vector3(0.0, cos(beta), sin(beta)))
-	return Vector2(F.x, Vector3(F.y, F.z, F.w).dot(Vector3(0.0, -sin(beta), cos(beta))))
+## In the orthonormal frame of the meridian (dl, r da), the negative
+## gradient of the potential f(l) cos a. On the vertical axis a = 0
+## exactly, including where both components vanish at the middle.
+static func _force(sp: WormholeSpace, p: Vector2) -> Vector2:
+	var f := sp.gravity_f(p.x)
+	return Vector2(-f[1] * cos(p.y), f[0] * sin(p.y) / sp.r(p.x))
 
 
-## A field line from (l, beta) along the force (RK4 in steps of LINE_DS), to the floor (where the
-## height goes through 0) or out past rmax from the throat's centre: its points [l, beta, g].
-static func _field_line(sp: WormholeSpace, l: float, beta: float, rmax: float) -> Array:
-	var dir := func(ll: float, bb: float) -> Vector2:
-		var f := _force(sp, ll, bb)
-		var g := f.length()
-		return Vector2(f.x, f.y / sp.r(ll)) / g if g > 1e-6 else Vector2.ZERO
-	var pts := [[l, beta, _force(sp, l, beta).length()]]
-	for i in LINE_MAX_STEPS:
-		var p := Vector2(l, beta)
-		var k1: Vector2 = dir.call(p.x, p.y)
-		if k1 == Vector2.ZERO:
+static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
+	var t := _force(sp, p).normalized()
+	return Vector2(t.x, t.y / sp.r(p.x))
+
+
+## Along the field by arc length. r cos a is non-increasing: its derivative
+## has the sign of -(r' f' cos² a + f/r sin² a). Stop at the floor or at
+## a zero of the field. The latter are at l = sin a = 0: a step no longer
+## than the distance to them in the cylinder metric, with all its stages
+## inside it (third-order Runge-Kutta), reaches one without stepping past it.
+static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
+	var top := sp.Rout + LINE_TOP
+	if top + sp.lift <= 0.0:
+		return []
+	var p := Vector2(side * (Vector2(y, top).length() - sp.Rout + sp.L), atan2(y, top))
+	var pts := [[p.x, p.y, _force(sp, p).length()]]
+	while true:
+		var ds := minf(LINE_DS, Vector2(p.x, sp.rho0 * sin(p.y)).length())
+		if ds == 0.0:
 			break
-		var k2: Vector2 = dir.call(p.x + 0.5 * LINE_DS * k1.x, p.y + 0.5 * LINE_DS * k1.y)
-		var k3: Vector2 = dir.call(p.x + 0.5 * LINE_DS * k2.x, p.y + 0.5 * LINE_DS * k2.y)
-		var k4: Vector2 = dir.call(p.x + LINE_DS * k3.x, p.y + LINE_DS * k3.y)
-		var q := p + LINE_DS / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-		var h0 := sp.height(p.x, Vector3(0.0, cos(p.y), sin(p.y)))
-		var h1 := sp.height(q.x, Vector3(0.0, cos(q.y), sin(q.y)))
-		if h1 <= 0.0:
-			# onto the floor: the step's part that gets there
-			q = p.lerp(q, h0 / (h0 - h1))
-			pts.append([q.x, q.y, _force(sp, q.x, q.y).length()])
+		var k1 := _field_dir(sp, p)
+		var k2 := _field_dir(sp, p + 0.5 * ds * k1)
+		var k3 := _field_dir(sp, p + 0.75 * ds * k2)
+		var q := p + ds * ((2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0)
+		var hit := sp.r(q.x) * cos(q.y) + sp.lift <= 0.0
+		if hit:
+			var a := 0.0
+			var z := 1.0
+			for _it in 16:
+				var m := 0.5 * (a + z)
+				var v := p.lerp(q, m)
+				if sp.r(v.x) * cos(v.y) + sp.lift > 0.0:
+					a = m
+				else:
+					z = m
+			q = p.lerp(q, a)
+		pts.append([q.x, q.y, _force(sp, q).length()])
+		if hit:
 			break
-		if sp.r(q.x) > rmax:
-			break
-		l = q.x
-		beta = q.y
-		pts.append([l, beta, _force(sp, l, beta).length()])
+		p = q
 	return pts
 
 
@@ -1107,7 +1179,7 @@ static func _field_line(sp: WormholeSpace, l: float, beta: float, rmax: float) -
 ## than its line. Into out (line_chunks), a chunk each LINE_STEPS steps.
 static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void:
 	var w := LINE_WIDTH + ARROW_RIM
-	# each point's two vertices: [(l, beta), x across, colour]
+	# each point's two vertices: [(l, a), x across, colour]
 	var pairs := []
 	for i in pts.size():
 		var a: Array = pts[maxi(i - 1, 0)]
@@ -1118,7 +1190,7 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 		var side := Vector2(-t.y, t.x)
 		var c := _gravity_color(p[2])
 		pairs.append([[Vector2(p[0] + w * side.x, p[1] + w * side.y / rr), w, c], [Vector2(p[0] - w * side.x, p[1] - w * side.y / rr), -w, c]])
-	# the arrows, each along the line where it stands: [its step, its three vertices: [(l, beta), colour,
+	# the arrows, each along the line where it stands: [its step, its three vertices: [(l, a), colour,
 	# barycentric, x across the line]]
 	var arrows := []
 	var s := 0.0
@@ -1143,10 +1215,11 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 			var vs := []
 			for o: Vector2 in outer:
 				vs.append([Vector2(at.x + o.x, at.y + o.y / rr), c, _barycentric(o, inner), o.dot(side)])
-			arrows.append([i, vs])
+			arrows.append([(i - 1) / LINE_STEPS, vs])
 			next += ARROW_GAP
 		s += len
 	var steps := pts.size() - 1
+	var first := 0
 	for ch in ceili(float(steps) / LINE_STEPS):
 		var last: Array = pairs[mini(LINE_STEPS * ch + LINE_STEPS, steps)][1]
 		for i in LINE_STEPS + 1:
@@ -1154,23 +1227,25 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 				var x: float = v[1]
 				var across := Vector2(LINE_WIDTH - x, LINE_WIDTH + x)
 				_line_vertex(out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
-		var mine := arrows.filter(func(ar: Array) -> bool: return (ar[0] - 1) / LINE_STEPS == ch)
 		for a in LINE_ARROWS:
+			var has_arrow: bool = first < arrows.size() and arrows[first][0] == ch
 			for k in 3:
-				if a < mine.size():
-					var v: Array = mine[a][1][k]
+				if has_arrow:
+					var v: Array = arrows[first][1][k]
 					var x: float = v[3]
 					_line_vertex(out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
 				else:
 					var x: float = last[1]
 					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+			if has_arrow:
+				first += 1
 		out.n += 1
 
 
 ## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks).
 static func _line_vertex(out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
 	var a := 1.0 if arrow else 0.0
-	out.in.append_array([q.x, cos(q.y), sin(q.y), a])
+	out.in.append_array([q.x, sin(q.y), cos(q.y), a])
 	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, 0.0, 0.0])
 
 
