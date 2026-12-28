@@ -156,15 +156,19 @@ vec2 geo_between(float b, float sigma, float a1, float gap1, float a2, float gap
 	if (a2 > Lc && a1 < L) {
 		// u at either end: a ray that turns on the fillet (sigma >= u0) has u = sigma + gap / 2R
 		// there (r - b = 2R (u - sigma)), exact by the gap; from |l| u keeps only |l|'s float32 digits,
-		// which on a long throat (|l| tens of metres) are fewer than a point next to the turn needs
+		// which on a long throat (|l| tens of metres) are fewer than a point next to the turn needs.
+		// The fillet's own ends, u_lo and 1/2, come out of the same two formulas (d is theirs there, geo_u
+		// clamps |l|). Asking for them first, "whole ? 0.5 : turns ? ... : geo_u(a2)", is wrong on the Steam Frame's
+		// Adreno 750 in some of the programs this is compiled into: for the eye, |l| the same in a whole group of
+		// threads, it took "turns ? ..." though whole was true, and the ray's turn came out up to 0.19 rad off (#77)
 		float ul = max(sigma, g_prof2.y);
 		bool turns = sigma >= g_prof2.y;
 		bool lo = origin || a1 <= Lc;
 		float d1 = lo ? ul - sigma : gap1 / R2;
-		float u1 = lo ? ul : (turns ? sigma + d1 : geo_u(a1));
+		float u1 = turns ? sigma + d1 : geo_u(a1);
 		bool whole = a2 >= L;
 		float d2 = whole ? (g_prof2.x - b) / R2 : gap2 / R2;
-		float u2 = whole ? 0.5 : (turns ? sigma + d2 : geo_u(a2));
+		float u2 = turns ? sigma + d2 : geo_u(a2);
 		out_ += geo_fillet(b, sigma, u1, d1, u2, d2, lo, whole);
 	}
 	if (a2 > L) {
