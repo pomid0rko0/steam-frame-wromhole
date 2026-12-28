@@ -307,7 +307,9 @@ static func seen(main: Main) -> Dictionary:
 	return {"gravity": ren.gravity_view > 0,
 		"statics": Array(ren.lens_static).map(v4) if shown else [], "statics_a": int(ren.lens_static_n.x) if shown else 0,
 		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
-			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r}}
+			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
+			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
+			"glow": Renderer.ARROW_GLOW}}
 
 
 static func save_json(d: Dictionary, path: String) -> void:

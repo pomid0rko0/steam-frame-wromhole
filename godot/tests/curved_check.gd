@@ -77,9 +77,9 @@ const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN]}
-# What is wrong in the other picture without foveation until the app is mended, view.py's parts by the place: that must be
-# found there, and nothing else. 20: issue #335.
-const KNOWN := {20: ["lines through the floor"]}
+# What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
+# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. 20: issue #335.
+const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
 # After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
 # its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
 # were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
@@ -427,6 +427,6 @@ func _dump(path: String, view := false) -> void:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
 		d.view.unseen = UNSEEN.get(k, [[], []])
-		d.view.known = [] if _fov() else KNOWN.get(k, [])
+		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	U.save_json(d, path)
