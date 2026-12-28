@@ -1028,8 +1028,65 @@ func _lift_checks(sp: WormholeSpace, w: BallWorld) -> void:
 				deep = maxf(deep, -sp.height(b.l, b.n))
 	U.check("random piles round the throat, its height changed: nothing asleep hangs, nothing is under the floor", far < 0.01 and deep <= 0.0 and dozing >= 15,
 			"asleep before %d of 18 changes; asleep they would move %.4f m at most; %.3f m deep" % [dozing, far, deep])
+
+	# asleep on the floor inside the throat, a stack and a cube and a ball that touch nothing else: as the centre rises that
+	# floor goes away from them
+	far = 0.0
+	var naps := 0
+	for level: float in [0.0, -1.5, -2.5]:
+		_empty(w)
+		main.set_lift(level)
+		var up := sqrt(1.0 - pow(level / sp.rho0, 2.0))
+		for i in 3:
+			_inside(w, 0.5, Vector3(up, 0.0, (0.15 + 0.3 * i - level) / sp.rho0), 0.15, 0.3)
+		_inside(w, -1.0, Vector3(up, 0.0, -level / sp.rho0), 0.15, 0.3)
+		_inside(w, -2.0, Vector3(up, 0.0, -level / sp.rho0), 0.15, 0.0, true)
+		for m in 6:
+			naps += int(_frames(w, 480, _all_asleep.bind(w)))
+			main.set_lift(sp.lift + 0.1)
+			_frames(w, 1)
+			far = maxf(far, _hanging(w, 12))
+	U.check("a stack, a cube and a ball asleep on the floor in the throat, its centre raised: none hangs", far < 0.01 and naps >= 15,
+			"asleep before %d of 18 changes; asleep they would move %.4f m at most" % [naps, far])
+
+	# as the floor closes the throat, all the toys on it come to one place
+	var stuck := []
+	naps = 0
+	for k in 6:
+		_empty(w)
+		main.set_lift(0.0)
+		for i in 6:
+			var n := Vector3(1.0 if rng.randf() < 0.5 else -1.0, rng.randf_range(-0.2, 0.2), 0.1)
+			_inside(w, rng.randf_range(-0.8, 0.8) * sp.Lc, n, rng.randf_range(0.1, 0.15), rng.randf_range(-PI, PI), i % 2 == 1)
+		_frames(w, 240)
+		while sp.lift > -4.6:
+			main.set_lift(maxf(sp.lift - 0.02, -4.6))
+			_frames(w, 1)
+		naps += int(_frames(w, 600, _all_asleep.bind(w)))
+		for ball in w.balls:
+			for c in w.cubes:
+				var box := w.box4(c)
+				var d := sp.embed(ball.l, ball.n) - (box[0] as Vector4)
+				if range(1, 5).all(func(i: int) -> bool: return absf(d.dot(box[i])) < c.half):
+					stuck.append(k)
+	U.check("toys on the floor of a throat that closes: no ball ends inside a cube, and they come to rest", stuck.is_empty() and naps == 6,
+			"rounds with one: %s, at rest in %d of 6" % [stuck, naps])
 	main.set_lift(Main.LIFT)
 	_empty(w)
+
+
+## A new cube, or ball, on the floor inside the curved zone at (l, n).
+func _inside(w: BallWorld, l: float, n: Vector3, size: float, yaw: float, ball := false) -> void:
+	n = n.normalized()
+	if ball:
+		w.settle(w.add(l, n, Vector4.ZERO, size, Color.WHITE))
+		return
+	var up := w.space.height_grad(l, n).normalized()
+	var side := Vector3(0.0, 0.0, 1.0).cross(n).normalized()
+	var across := Vector4(0.0, side.x, side.y, side.z)
+	var along := Vector4(1.0, 0.0, 0.0, 0.0)
+	var F := WormholeSpace.orthonormalize([cos(yaw) * along + sin(yaw) * across, up, cos(yaw) * across - sin(yaw) * along])
+	w.settle(w.add_cube(l, n, Vector4.ZERO, F, Vector3.ZERO, size, Color.WHITE))
 
 
 ## Where a toy is against its mouth, the same at every length outside the throat.

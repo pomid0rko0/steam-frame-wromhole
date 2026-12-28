@@ -1263,7 +1263,9 @@ func _static_contacts(c: Cube, group: String, contacts: Array[Contact]) -> void:
 				Vector3.ZERO, Vector4.ZERO, h[2], FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 
-## A ball (or a hand) against the cube: the point of the box closest to the ball's centre, in R^4.
+## A ball (or a hand) against the cube: the point of the box closest to the ball's centre, in R^4. A free ball
+## whose centre is inside goes out by the nearest face: as a floor closes the throat, it takes all the toys that lie there
+## to one place. (Not one that a hand places: there the cube alone would have to leave, by as much at a stroke.)
 func _ball_contacts(c: Cube, box: Array, b: Ball, e: float, group: String, contacts: Array[Contact]) -> void:
 	var B := space.embed(b.l, b.n)
 	var C: Vector4 = box[0]
@@ -1276,10 +1278,19 @@ func _ball_contacts(c: Cube, box: Array, b: Ball, e: float, group: String, conta
 			clampf(d.dot(box[3]), -a, a), clampf(d.dot(box[4]), -a, a))
 	var D: Vector4 = B - (C + q.x * box[1] + q.y * box[2] + q.z * box[3] + q.w * box[4])
 	var dist := D.length()
-	if dist >= rad or dist < 1e-6:
+	var at := Vector3(q.x, q.y, q.z)
+	if dist < 1e-6:
+		if b.held != &"":
+			return
+		var k := at.abs().max_axis_index()
+		var side := -1.0 if at[k] < 0.0 else 1.0
+		dist = side * at[k] - a
+		at[k] = side * a
+		D = side * box[1 + k]
+	if dist >= rad:
 		return
 	_wake(c, b)
-	contacts.append(_contact(c, Vector3(q.x, q.y, q.z), space.project(c.l, c.n, -D).normalized(),
+	contacts.append(_contact(c, at, space.project(c.l, c.n, -D).normalized(),
 			b, Vector3.ZERO, space.project(b.l, b.n, D).normalized(), rad - dist, 0.0, e, group))
 
 
