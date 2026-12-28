@@ -23,8 +23,6 @@ const FLOOR_BINS := 2048            # and its spans of the rays' angle off the e
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
 const TS_END := "foveation end"
-const HIDERS := 2                   # bodies right before the eyes, at most: what they hide is not worked out (foveation.gdshaderinc's fov_hidden)
-const HIDE_TEXELS := 3.0            # the texels inside such a body's outline worked out all the same: the filter's and their neighbours
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
 # Keeping the first four masks with the tile saves image traffic on Frame.
@@ -48,8 +46,6 @@ var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var alone := false                  # tests: a ray for every texel of the floor in the zone, none taken from a tile's first
-var hiding := true                  # tests: false works out what the bodies before the eyes hide too
-var readable := false               # tests: the texture can be read back; set before the level
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
@@ -82,7 +78,6 @@ var _floor := Vector4.ZERO          # (lift, beta, gravity's a, k)
 var _gravtab: RID                   # gravity on the fillet
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
-var _hiders: Array = []             # set_hiders'
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
@@ -141,14 +136,6 @@ func set_head(l: float, n: Vector3, hf: PackedVector4Array, head_pos: Vector3) -
 		h.append_array([v.x, v.y, v.z, v.w])
 	_mutex.lock()
 	_head = h
-	_mutex.unlock()
-
-
-## Each frame: the bodies right before the eyes, HIDERS at most, each [from the head to its centre, its three axes (the room's
-## axes), half size or radius, whether it is a ball], drawn by a mesh over the floor's quad and hidden by nothing the quad shows.
-func set_hiders(bodies: Array) -> void:
-	_mutex.lock()
-	_hiders = bodies
 	_mutex.unlock()
 
 
@@ -233,8 +220,6 @@ func _make(n: Vector2i) -> void:
 	f.height = n.y
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	if readable:
-		f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 	_tex = _rd.texture_create(f, RDTextureView.new())
 	f.format = RenderingDevice.DATA_FORMAT_R32_UINT
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
@@ -328,7 +313,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(464 + 2 * HIDERS * 64)
+	_ubo = _rd.uniform_buffer_create(464)
 	_eyes = _rd.storage_buffer_create(192)
 	_eyes_in = _rd.uniform_buffer_create(192)
 	var x := RDTextureFormat.new()
@@ -411,8 +396,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var floor_ := _floor
 	var in_zone := absf(floor_.x) < _space[4]    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
 	var gaze := _gaze
-	var hiders := _hiders if hiding and not probe else []
-	var head_pos := Vector3(_head[4], _head[5], _head[6])
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
 	var r0 := _r0
@@ -434,7 +417,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var w1 := PackedFloat32Array()
 	var rows := PackedFloat32Array()
 	var used := PackedFloat32Array()
-	var hide := PackedFloat32Array()
 	for v in 2:
 		var vv := mini(v, views - 1)
 		var proj := corr * data.get_view_projection(vv)
@@ -446,7 +428,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		p.append_array([0.0, 0.0, 0.0, 1.0])
 		var eo := data.get_view_eye_offset(vv)
 		off.append_array([eo.x, eo.y, eo.z, 0.0])
-		hide.append_array(_hide_rows(hiders, head_pos, cam, eo, ray, pic))
 		# where the eye looks, in pixels from the picture's corner at clip (-1, -1): the gaze's
 		# direction (a point at infinity), or the middle if that is not before the eye
 		var cg := proj * Vector4(gaze.x, gaze.y, gaze.z, 0.0)
@@ -474,7 +455,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, 1.0 if probe else (-1.0 if alone else 0.0)])
 	p.append_array([_room.x, _room.y, _room.z, _room.w])
-	p.append_array(hide)
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
@@ -540,29 +520,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_dispatch_indirect(cl, _lens_edges, 16 * (i + 1))
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
-
-
-## fov_hidden's rows for an eye: ray from clip to its direction, as the shader has it.
-func _hide_rows(hiders: Array, head_pos: Vector3, cam: Transform3D, eye: Vector3, ray: Basis, pic: Vector2) -> PackedFloat32Array:
-	var rows := PackedFloat32Array()
-	var pixel := 2.0 * maxf(ray.x.length() / pic.x, ray.y.length() / pic.y)     # at most, in radians
-	for h: Array in hiders:
-		var c: Vector3 = (head_pos + h[0] - cam * eye) * cam.basis      # (its transpose: the camera's axes)
-		var size: float = h[4]
-		var deep := size                # how far the body reaches along the camera's axis, and at most
-		var reach := size
-		if not h[5]:
-			deep = size * (absf(h[1].dot(cam.basis.z)) + absf(h[2].dot(cam.basis.z)) + absf(h[3].dot(cam.basis.z)))
-			reach = sqrt(3.0) * size
-		# one that the near plane cuts shows what is behind it
-		if -c.z - deep < 1.5 * Main.NEAR:
-			continue
-		for k in 3:
-			var a: Vector3 = h[1 + k] * cam.basis / size
-			rows.append_array([a.x, a.y, a.z, -a.dot(c)])
-		rows.append_array([HIDE_TEXELS * pixel * (c.length() + reach) / size, 1.0 if h[5] else 0.0, 1.0, 0.0])
-	rows.resize(HIDERS * 16)
-	return rows
 
 
 ## A pass over the tiles or texels another listed.
