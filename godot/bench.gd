@@ -120,8 +120,9 @@ var tour_scale := 1.0           # the tour's durations, scaled (tests)
 var running := false
 var quit_after := false         # asked by ASKED: the app quits when it is done
 var asked: Variant = null       # what ASKED said, till the headset shows the app (start_if_asked)
-var phase := ""                 # settling, rate, prepare, segments, recorder, tour, presentations, angles
+var phase := ""                 # settling, rate, prepare, segments, recorder, tour, presentations, angles, pixels
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
+var pixels: BenchPixels          # or a flight with every picture watched
 var laps := 0                    # of the tour without the comparison, at the menu's cylinder and at LONG
 var play: BenchPlay              # those laps are the ordinary game with scripted input
 var _next := ""                 # the phase after a rate request
@@ -202,6 +203,8 @@ func _ready() -> void:
 func extras(hp: Array, basis: Basis) -> Dictionary:
 	if angles:
 		return angles.bodies
+	if pixels:
+		return pixels.bodies
 	var out := {"balls": [], "cubes": []}
 	if near:
 		out.cubes.append(_near_cube(hp, basis))
@@ -401,6 +404,10 @@ func start_if_asked() -> void:
 		return
 	var mode: String = asked
 	asked = null
+	if mode == "--pixels" or mode.begins_with("--pixels="):
+		pixels = BenchPixels.new()
+		if mode != "--pixels":
+			pixels.laps = maxi(mode.trim_prefix("--pixels=").to_int(), 1)
 	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
@@ -453,6 +460,12 @@ func start() -> void:
 		Journal.line("bench: start, %d laps of %s" % [laps, "the ordinary game" if play else "the tour"])
 		_show("замер: %s, глаза закрыты" % ("игра" if play else "облёт"))
 		_rate(TOUR_RATE, "recorder")
+		return
+	if pixels:
+		Journal.line("bench: start, the pixels' watch")
+		_show("проверка картинки, глаза закрыты")
+		phase = "pixels"
+		pixels.begin(self)
 		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
@@ -578,6 +591,14 @@ func _process(delta: float) -> void:
 		"angles":
 			if angles.advance(self, delta):
 				phase = "angle_results"
+		"pixels":
+			if main.wear and main.wear.worn == true:
+				# half of the flight gives the headset no pictures at all
+				Journal.line("pixels: the headset is worn")
+				stop()
+			elif pixels.advance():
+				pixels = null
+				_finish("")
 	if phase == "angle_results" and not main.rate.trace.pending():
 		if angles.step == angles.plan.size():
 			Journal.line("angles: done %d steps" % angles.step)
@@ -1015,6 +1036,9 @@ func stop() -> void:
 	if not running:
 		return
 	angles = null
+	if pixels:
+		pixels.stop()
+		pixels = null
 	steam.stop()
 	_finish("Замер остановлен", false)
 

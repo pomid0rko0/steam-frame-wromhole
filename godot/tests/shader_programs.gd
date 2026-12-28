@@ -160,3 +160,9 @@ func _compute() -> void:
 		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
 		effect.release()
+	# the check of the picture in flight (BenchPixels): a wrong index there told of bodies missing that were not
+	for watch: CompositorEffect in [VertexWatch.new(), PixelWatch.new()]:
+		var name: String = watch.get_script().resource_path.get_file()
+		print("compiling ", name)
+		U.check("%s builds them all" % name, watch._build())
+		print("compiled %s: %s" % [name, " ".join(watch._pipes.keys())])
