@@ -20,7 +20,7 @@ cd "$ROOT/godot"
 names=("$@")
 if [ ${#names[@]} = 0 ]; then
 	# the longest first, or one of them is left running alone at the end
-	names=(length_hold bench capacity tail_cost grab scene_mcp)
+	names=(bench capacity tail_cost grab scene_mcp)
 	names+=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##' | grep -vxF "$(printf '%s\n' "${names[@]}")"))
 fi
 [ ${#names[@]} -gt 0 ] || { echo "no tests in godot/tests"; exit 2; }
