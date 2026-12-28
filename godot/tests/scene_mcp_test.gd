@@ -746,6 +746,7 @@ func _run() -> void:
 	await main.ready
 	main.wear = Main.Wear.new(hmd)
 	server = Server.new(main, "test", 0)
+	client.progress = func() -> int: return server.job.get("index", 0)
 	main.add_child(server)
 	for i in 12:
 		await process_frame

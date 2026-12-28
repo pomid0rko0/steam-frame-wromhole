@@ -13,6 +13,10 @@ const MARGIN := 2                   # texels round the picture's warp: the filte
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 4 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
+const LENS_WORDS := 3               # its LENS_WORDS
+const LENS_WINDOWS := Renderer.LENS_MAX + 2   # its LENS_ALL: the bodies and the two suns
+const LENS_WINDOW_BYTES := 32 + 8 * 128       # its LensWindow
+const LENS_ROOM := 131072           # texels at the outlines of the bodies seen through the lens, in each of three lists at most (5 MB)
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture
@@ -80,7 +84,10 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles left to the floor's later passes (foveation.gdshaderinc's CutTiles)
 var _floors: RID                    # what the first rays met of the floor there (its FloorFills)
-var _room := Vector4.ZERO           # tiles, parabolas: what the two hold
+var _lines: RID                     # what each texel's ray meets past the zone (its line_img), as big as _tex
+var _lens_edges: RID                # the tiles and texels where the bodies seen through the lens end (its LensEdges)
+var _windows: RID                   # where the eyes see the bodies past the zone (its LensWindows)
+var _room := Vector4.ZERO           # tiles, parabolas, texels there: what they hold; tiles across
 var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
 var _tail_key := []                 # what it was made with
 var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
@@ -194,14 +201,15 @@ func _make(n: Vector2i) -> void:
 	fov_tex.texture_rd_rid = RID()
 	warp_tex.texture_rd_rid = RID()
 	_mutex.lock()
-	for r in [_tex, _warp]:
+	for r in [_tex, _warp, _lines]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
-	for r in [_cut, _floors]:
+	for r in [_cut, _floors, _lens_edges]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), 0.0, 0.0)
+	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), LENS_ROOM, ceili(n.x / 8.0))
+	_lens_edges = _rd.storage_buffer_create(64 + 4 * (LENS_WORDS * tiles + 9 * LENS_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n
@@ -213,6 +221,9 @@ func _make(n: Vector2i) -> void:
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_tex = _rd.texture_create(f, RDTextureView.new())
+	f.format = RenderingDevice.DATA_FORMAT_R32_UINT
+	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
+	_lines = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	w.width = 3
@@ -242,7 +253,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _lens, _cut, _floors, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _lens, _cut, _floors, _lens_edges, _lines, _windows, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -269,6 +280,9 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n", "zone_floor": "#define ZONE_FLOOR\n",
+			"lens_windows": "#define LENS_WINDOWS\n", "lens_tiles": "#define LENS_TILES\n", "lens_pairs": "#define LENS_PAIRS\n", "lens_rings": "#define LENS_RINGS\n", "lens_sides": "#define LENS_SIDES\n",
+			"floor_edges": "#define LENS_EDGES\n", "gravity_edges": "#define GRAVITY\n#define LENS_EDGES\n",
+			"floor_edges_in_zone": "#define LENS_EDGES\n#define FLOOR_IN_ZONE\n", "gravity_edges_in_zone": "#define GRAVITY\n#define LENS_EDGES\n#define FLOOR_IN_ZONE\n",
 			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 	for kind: String in ["tail", "tail_cubes"]:
@@ -309,13 +323,14 @@ func _build() -> void:
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
+	_windows = _rd.storage_buffer_create(2 * LENS_WINDOWS * LENS_WINDOW_BYTES)
 
 
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 9:
+	for b in 12:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -348,6 +363,15 @@ func _uniform_set(kind: String) -> RID:
 			8:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_floors)
+			9:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_lens_edges)
+			10:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+				u.add_id(_lines)
+			11:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_windows)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -436,6 +460,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# the shader's lists: LIST_ROW groups a row, no rows
 	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
+	_rd.buffer_update(_lens_edges, 0, 64, none + none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -456,6 +481,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes["zone_floor"])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_floor"), 0)
 		_rd.compute_list_dispatch(cl, ceili(FLOOR_BINS / 63.0), 1, views)
+	# (along with them, as nothing here waits for it)
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes["lens_windows"])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set("lens_windows"), 0)
+	_rd.compute_list_dispatch(cl, LENS_WINDOWS, views, 1)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
 	cl = _rd.compute_list_begin()
@@ -473,18 +502,32 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
 	if not clear:
-		_dispatch(kind + "_probe", 0)
-		_dispatch(kind + "_in_zone", 16, marks)
-		_dispatch(kind + "_fill", 32)
+		_dispatch(kind + "_probe", _cut, 0)
+		_dispatch(kind + "_in_zone", _cut, 16, marks)
+		_dispatch(kind + "_fill", _cut, 32)
+	cl = _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes["lens_tiles"])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set("lens_tiles"), 0)
+	_rd.compute_list_dispatch(cl, ceili(_room.x / 128.0), 1, views)
+	_rd.compute_list_end()
+	_dispatch("lens_pairs", _lens_edges, 0)
+	# at once: each writes texels of its own
+	cl = _rd.compute_list_begin()
+	var lists := ["lens_rings", "lens_sides", kind + ("_edges" if clear else "_edges_in_zone")]
+	for i in lists.size():
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes[lists[i]])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set(lists[i]), 0)
+		_rd.compute_list_dispatch_indirect(cl, _lens_edges, 16 * (i + 1))
+	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 
 
-## A pass over the tiles another listed (foveation.gdshaderinc's CutTiles).
-func _dispatch(kind: String, offset: int, marks := "") -> void:
+## A pass over the tiles or texels another listed.
+func _dispatch(kind: String, args: RID, offset: int, marks := "") -> void:
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + marks])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
+	_rd.compute_list_dispatch_indirect(cl, args, offset)
 	_rd.compute_list_end()
 
 

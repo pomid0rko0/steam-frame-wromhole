@@ -63,7 +63,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, probe (-1: alone)
-	vec4 room;          // tiles, parabolas: as many as the buffers have room for
+	vec4 room;          // tiles, parabolas, texels at outlines: as many as the buffers have room for; tiles across
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {
@@ -81,7 +81,7 @@ layout(set = 0, binding = 3, std140) uniform Eyes {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
+#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS) || defined(LENS_PAIRS) || defined(LENS_RINGS) || defined(LENS_SIDES) || defined(LENS_EDGES)
 layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
@@ -118,6 +118,60 @@ layout(set = 0, binding = 7, std430) buffer CutTiles {
 layout(set = 0, binding = 8, std430) buffer FloorFills {
 	uvec4 floors[];
 };
+// What each texel's ray meets after the zone, for the passes that follow the outlines of what is seen through it: 0 if it
+// does not get there (the floor hides it), else the body's number in the lens list and 1 (the low 6 bits,
+// LENS_SUN for the sun's disc with its soft edge, 0 for neither); for a
+// ray that passes the zone by LENS_BESIDE too, for one through it how far it is
+// turned from the eye's radius, and the sign of its universe. The turn is a float's bits less the constant ones and the last
+// two: near the photon sphere it is hundreds of radians, and a hundredth less there shows another part of the sky
+#if defined(LENS_WINDOWS) || defined(LENS_TILES) || defined(LENS_PAIRS) || defined(LENS_RINGS) || defined(LENS_SIDES)
+layout(set = 0, binding = 10, r32ui) uniform restrict readonly uimage2DArray line_img;
+#else
+layout(set = 0, binding = 10, r32ui) uniform restrict writeonly uimage2DArray line_img;
+#endif
+#define LENS_BESIDE 64u
+#define LENS_SUN 63u
+#define LENS_BODY_OF(w) ((w) & 63u)
+#define LENS_LINE(turn, sheet) (((floatBitsToUint(min((turn), 60000.0) + 2.0) - 0x3f800000u) << 4 & 0x7fffffc0u) | ((sheet) < 0.0 ? 0x80000000u : 0u))
+#define LENS_TURN(w) (uintBitsToFloat(((w) >> 4 & 0x07fffffcu) + 0x3f800000u) - 2.0)
+#define LENS_THROUGH(w) (((w) & 0x7fffff80u) != 0u)
+// Where the bodies and the suns seen through the lens end: LENS_TILES' list of the tiles that may hold such an outline,
+// LENS_WORDS each in data (the tile as CutTiles has it, a bit for each of the bodies near its rays, 1 and 2 for A's sun and
+// B's); after them LENS_PAIRS' three lists of the texels there, for LENS_RINGS, LENS_SIDES and LENS_EDGES
+layout(set = 0, binding = 9, std430) buffer LensEdges {
+	uint tiles[4];
+	uint rings[4];
+	uint sides[4];
+	uint edges[4];
+	uint data[];
+} le;
+#define LENS_WORDS 3u
+#define LENS_ROOM uint(fovp.room.z)                 // texels a list has room for
+#define LENS_RINGS_AT(m) (LENS_WORDS * uint(fovp.room.x) + 5u * (m))      // the texel x | y << 12 | eye << 24 | suns << 25, its bodies, what is behind, ahead, back
+#define LENS_SIDES_AT(m) (LENS_RINGS_AT(LENS_ROOM) + 3u * (m))            // the texel, its bodies, what is behind
+#define LENS_EDGES_AT(m) (LENS_SIDES_AT(LENS_ROOM) + (m))                 // the texel
+// How each body of the lens list, and after them A's sun and B's, looks from the eye by the lines past the zone (LENS_WINDOWS).
+// Such a line is known by three numbers: the turn of its plane round the eye's radius (chi), that of its direction in the
+// plane off that radius (omega) and how far from the throat's middle it passes (b). A plane chi shows the body between two omegas:
+//   at     = the middle chi and how far on each side of it the planes meet the body (half pi: all do); the omega of its centre and
+//            1 / its distance, as lines through the middle see it: one of impact b sees it asin(b / distance) farther on
+//   more   = (the least and the most omega past that anywhere on it, 1 if there is such a body, 0)
+//   cut    = by LENS_CHIS planes, their chis' sines even, and LENS_BENDS impacts from -Rout to Rout: the two omegas past that
+//            (two halves) and the colour between them (lens_packed)
+#define LENS_CHIS 18
+#define LENS_BENDS 7
+#define LENS_CUTS 128              // room for them all: a group of LENS_WINDOWS
+#define LENS_ALL 34u
+#define LENS_QUARTER 1.57079       // half pi and a hair less: every plane
+struct LensWindow {
+	vec4 at, more;
+	uvec2 cut[LENS_CUTS];
+};
+layout(set = 0, binding = 11, std430) buffer LensWindows {
+	LensWindow windows[];
+} lw;
+// the rays of a texel at an outline
+#define LENS_RAYS 16u
 
 #define g_prof fovp.prof
 #define g_prof2 fovp.prof2
@@ -173,6 +227,34 @@ vec2 probe_at(uint k) {
 	float h = (k & 1u) == 0u ? 0.25 : 0.75;
 	return k < 6u ? vec2(h, 0.5) : vec2(0.5, h);
 }
+
+#if defined(LENS_SIDES) || defined(LENS_EDGES)
+// Where in its texel ray j of LENS_RAYS goes.
+// Far images are rings about the eye's line to the throat's middle: the rays part the texel into strips of one area across
+// the rings, one ray in each, somewhere along it. (As many spread evenly both ways stray several times as far.)
+// g: how the rays' angle to that line changes along the texel's sides, which are 1 long; own: the texel's own part of a
+// strip and place along it, or a thin line that lies in many texels alike would be wrong in all of them alike
+vec2 lens_ray_at(vec2 g, uint j, vec2 own) {
+	bool turned = abs(g.y) > abs(g.x);
+	if (turned) g = g.yx;
+	float A = max(abs(g.x), 1e-12), B = max(abs(g.y), 1e-6 * A);
+	// of a point (x, y) anywhere in the texel A x + B y has a trapezoid's density: its place for a share u of the area
+	float u = (float(j) + own.x) / float(LENS_RAYS), low = min(u, 1.0 - u);
+	float across = (low < B / (2.0 * A) ? sqrt(2.0 * A * B * low) - 0.5 * (A + B) : A * (low - 0.5)) * (u < 0.5 ? 1.0 : -1.0);
+	float lo = max(-0.5, (across - 0.5 * A) / B), hi = min(0.5, (across + 0.5 * A) / B);
+	float y = mix(lo, hi, fract(own.y + float(j) * 0.6180340)), x = (across - B * y) / A;
+	vec2 f = vec2(g.x < 0.0 ? -x : x, g.y < 0.0 ? -y : y);
+	return turned ? f.yx : f;
+}
+// (at random: any even steps from texel to texel fall into step with some thin line)
+vec2 lens_own(ivec2 at, uint v) {
+	uvec2 q = uvec2(at - ivec2(EYE_OF(fovp.warp0, v).zw));
+	uint h = (q.x * 0x9E3779B1u ^ q.y * 0x85EBCA77u) * 0xC2B2AE3Du;
+	h = (h ^ h >> 15) * 0x27D4EB2Fu;
+	h ^= h >> 13;
+	return (vec2(h & 0xffffu, h >> 16) + 0.5) / 65536.0;
+}
+#endif
 
 // The parabola nearest to eight values there (the least squares), of u and v, -1..1 across the tile:
 // q[0] + q[1] u + q[2] v + q[3] u v + q[4] u^2 + q[5] v^2. The share of the value at u in q[k]:
@@ -885,6 +967,606 @@ void main() {
 	LIST_ADD(cut.rest, 1u, n);
 	cut.tiles[uint(fovp.room.x) + n] = tile;
 }
+#elif defined(LENS_WINDOWS) || defined(LENS_TILES) || defined(LENS_PAIRS) || defined(LENS_RINGS) || defined(LENS_SIDES)
+// the suns as bodies: so far off that every line of their direction meets them
+#define LENS_FAR 1e6
+#define LENS_SUN_REACH (LENS_FAR * sqrt(1.0 - LOOK_SUN_COS * LOOK_SUN_COS))
+#define LENS_SUN_AT(in_a) (LENS_FAR * ((in_a) ? LOOK_SUN_A : vec3(-LOOK_SUN_B.x, LOOK_SUN_B.yz)))
+
+// A texel's ray past the zone, a straight line in a plane through the throat's middle (its turns there are the first pass's:
+// next to the photon sphere the same ray worked out by another program goes elsewhere)
+struct LensLine {
+	vec3 n;             // the plane's normal
+	vec3 d, e;          // the line's direction, and across it in the plane (n x d)
+	float b;            // how far from the middle it passes, at -b e
+	float turn;         // how far d is turned from the eye's radius, whole turns too
+	float chi;          // the plane's turn round that (LensWindows)
+	float sheet;        // its universe
+	float s;            // the texel's size (fov_texel)
+	float step_;        // how far the next texel's ray is from this one at the eye, and its plane from this one's (radians, no less)
+	float wide;
+};
+// across the eye's radius: chi from the first to the second
+void lens_axes(uint v, out vec3 a1, out vec3 a2) {
+	vec3 en = EYE(0, v).yzw;
+	a1 = normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+	a2 = cross(en, a1);
+}
+LensLine lens_line(vec2 at, uint v, uint w) {
+	LensLine l;
+	vec2 p;
+	float rho, k, ca, sa, gap, sigma;
+	fov_texel(at, v, p, rho, l.s, k);
+	mat3x4 rays = mat3x4(EYE(1, v), EYE(2, v), EYE(3, v)) * mat3(EYE_OF(fovp.ray, v));
+	vec4 e = EYE(0, v), D = rays * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
+	vec3 t;
+	geo_exit_ray(e.x, EYE(4, v).xyz, e.yzw, D, ca, sa, t, l.b, gap, sigma);
+	l.step_ = 2.0 * max(l.s, k) / fovp.pic.x * sqrt(dot(rays[0], rays[0]) / dot(D, D));
+	l.wide = l.step_ / max(sa, 1e-6);
+	if (LENS_THROUGH(w)) {
+		l.turn = LENS_TURN(w);
+		l.sheet = (w >> 31) != 0u ? -1.0 : 1.0;
+	} else {
+		l.turn = geo_atan2(sa, ca);
+		l.sheet = e.x < 0.0 ? -1.0 : 1.0;
+	}
+	vec2 sc = geo_sincos(l.turn);
+	vec3 a1, a2;
+	lens_axes(v, a1, a2);
+	l.chi = geo_atan2(dot(t, a2), dot(t, a1));
+	l.n = cross(e.yzw, t);
+	l.d = sc.y * e.yzw + sc.x * t;
+	l.e = sc.y * t - sc.x * e.yzw;
+	return l;
+}
+uint lens_at(ivec2 at, uint v) {
+	return imageLoad(line_img, ivec3(at, v)).r;
+}
+uint lens_packed(vec3 col) {
+	uvec3 c = uvec3(sqrt(min(col, vec3(1.0))) * vec3(2047.0, 2047.0, 1023.0) + 0.5);
+	return c.r | (c.g << 11) | (c.b << 22);
+}
+vec3 lens_unpacked(uint c) {
+	vec3 col = vec3(c & 0x7ffu, (c >> 11) & 0x7ffu, c >> 22) / vec3(2047.0, 2047.0, 1023.0);
+	return col * col;
+}
+// a body's colour way along that line, sun4 its universe's sun and l (look_sun4)
+vec3 lens_shade(LensBody o, vec3 from, vec3 dir, float way, vec4 sun4) {
+	vec3 box, n = lens_normal(o, from + way * dir, box);
+	vec3 col = look_body(o.r3.rgb, dot(n, sun4.xyz), n.z, -dot(n, dir), sun4.w);
+	if (o.r0.w > 1.5 && o.r0.w < 2.5 && look_box_edge(box) < 0.04) col *= 0.45;
+	return min(col, vec3(1.0));
+}
+// the difference of two angles, the short way
+float lens_wrap(float a) {
+	return a - 2.0 * GEO_PI * round(a / (2.0 * GEO_PI));
+}
+#ifdef LENS_WINDOWS
+// Which way the lines of impact b that meet that ball go, past the direction d of one in the same plane (e across it):
+// between these two turns. off: the ball's middle off the plane
+bool lens_span(vec3 c, float r, float off, vec3 d, vec3 e, float b, out float t1, out float t2) {
+	if (abs(off) >= r) return false;
+	float rr = sqrt(r * r - off * off);
+	vec2 at = vec2(dot(c, d), dot(c, e));
+	float far = length(at), mid = geo_atan2(at.y, at.x);
+	t1 = mid - geo_asin(clamp((b + rr) / far, -1.0, 1.0));
+	t2 = mid - geo_asin(clamp((b - rr) / far, -1.0, 1.0));
+	return true;
+}
+// The directions of the lines of impact b through four points of the plane, X along mid and Y across it: the least and the most
+// of their sines off mid. on: the points that count
+void lens_ends(vec4 X, vec4 Y, bvec4 on, float b, inout vec2 ends) {
+	vec4 inv = inversesqrt(X * X + Y * Y), sb = clamp(b * inv, -1.0, 1.0);
+	vec4 t = (Y * sqrt(1.0 - sb * sb) - X * sb) * inv;
+	vec4 lo = mix(vec4(2.0), t, on), hi = mix(vec4(-2.0), t, on);
+	ends = vec2(min(ends.x, min(min(lo.x, lo.y), min(lo.z, lo.w))), max(ends.y, max(max(hi.x, hi.y), max(hi.z, hi.w))));
+}
+// The same as lens_span for a box or a pillar cut by the plane nn . x = at: by the corners of the cut. A box's are where the
+// plane crosses its edges; a pillar has two at each end, and between the ends eight round it stand for the ellipse.
+bool lens_cut_span(LensBody o, vec3 nn, float at, vec3 d, vec3 e, float b, out float t1, out float t2) {
+	vec3 c = o.r0.xyz, e3 = cross(o.r1.xyz, o.r2.xyz);
+	vec2 C = vec2(dot(c, d), dot(c, e)), mid = normalize(C), ends = vec2(2.0, -2.0);
+	vec3 u = mid.x * d + mid.y * e, w = mid.x * e - mid.y * d;
+	// the plane by the body's own axes, and those by the plane's
+	vec3 m = vec3(dot(nn, o.r1.xyz), dot(nn, o.r2.xyz), dot(nn, e3)), U = vec3(dot(u, o.r1.xyz), dot(u, o.r2.xyz), dot(u, e3));
+	vec3 W = vec3(dot(w, o.r1.xyz), dot(w, o.r2.xyz), dot(w, e3)), s = vec3(o.r1.w, o.r2.w, o.r3.w);
+	float off = at - dot(nn, c), far = length(C);
+	vec3 safe = mix(m, vec3(1e-6), lessThan(abs(m), vec3(1e-6)));
+	const vec4 A = vec4(1.0, 1.0, -1.0, -1.0), B = vec4(1.0, -1.0, 1.0, -1.0);
+	vec4 x, y, z;
+	if (o.r0.w < 2.5) {
+		y = s.y * A;
+		z = s.z * B;
+		x = (off - m.y * y - m.z * z) / safe.x;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(x), vec4(s.x)), b, ends);
+		x = s.x * A;
+		y = (off - m.x * x - m.z * z) / safe.y;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(y), vec4(s.y)), b, ends);
+		y = s.y * B;
+		z = (off - m.x * x - m.y * y) / safe.z;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(z), vec4(s.z)), b, ends);
+	} else {
+		// (1.04: as far out of the ellipse at the corners as inside between them)
+		float r = 1.04 * s.x, flat_ = 1.0 / max(length(m.xy), 1e-6);
+		x = r * vec4(1.0, 0.0, -1.0, 0.0);
+		y = r * vec4(0.0, 1.0, 0.0, -1.0);
+		z = (off - m.x * x - m.y * y) / safe.z;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(z), vec4(s.z)), b, ends);
+		x = 0.70710678 * r * A;
+		y = 0.70710678 * r * B;
+		z = (off - m.x * x - m.y * y) / safe.z;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(z), vec4(s.z)), b, ends);
+		// where an end's rim meets the plane: along its trace there and across that
+		z = s.z * A;
+		vec4 across = (off - m.z * z) * flat_, along = sqrt(max(s.x * s.x - across * across, vec4(0.0))) * B;
+		x = (across * m.x - along * m.y) * flat_;
+		y = (across * m.y + along * m.x) * flat_;
+		lens_ends(far + U.x * x + U.y * y + U.z * z, W.x * x + W.y * y + W.z * z, lessThanEqual(abs(across), vec4(s.x)), b, ends);
+	}
+	float turn = geo_atan2(mid.y, mid.x);
+	t1 = turn + geo_asin(clamp(ends.x, -1.0, 1.0));
+	t2 = turn + geo_asin(clamp(ends.y, -1.0, 1.0));
+	return ends.x < 1.5;
+}
+// An invocation a cut of a body, a group a body: by eye v the j-th of the list, or a sun
+layout(local_size_x = LENS_CUTS, local_size_y = 1, local_size_z = 1) in;
+shared vec2 s_cut[LENS_CUTS];
+void main() {
+	uint j = gl_WorkGroupID.x, v = gl_WorkGroupID.y, i = gl_LocalInvocationIndex, k = LENS_ALL * v + j;
+	bool sun = j >= 32u;
+	if (!sun && j >= uint(lens_n.x + lens_n.y)) {
+		if (i == 0u) lw.windows[k].more = vec4(0.0);
+		return;
+	}
+	bool in_a = sun ? j == 32u : float(j) < lens_n.x;
+	LensBody o = lens_rows(sun ? 0 : int(j));
+	if (sun) o.r0 = vec4(LENS_SUN_AT(in_a), 0.0);
+	vec3 en = EYE(0, v).yzw, c = o.r0.xyz, a1, a2;
+	lens_axes(v, a1, a2);
+	bool ball = o.r0.w < 0.5, box = o.r0.w < 2.5;
+	float r = sun ? LENS_SUN_REACH : o.r1.w, along = dot(c, en), off = length(c - along * en), chi = geo_atan2(dot(c, a2), dot(c, a1)), half_;
+	if (ball) half_ = r < off ? geo_asin(r / off) : 0.5 * GEO_PI;
+	else {
+		// by a box's corners, or a pillar's at its ends, eight round each and as far out as its sides are
+		vec3 e3 = cross(o.r1.xyz, o.r2.xyz);
+		vec2 ends = vec2(0.0);
+		for (int m = 0; m < (box ? 8 : 16); m++) {
+			vec2 rim = box ? vec2((m & 1) == 0 ? o.r1.w : -o.r1.w, (m & 2) == 0 ? o.r2.w : -o.r2.w) : 1.0823922 * r * geo_sincos(0.25 * GEO_PI * float(m & 7));
+			vec3 q = c + rim.x * o.r1.xyz + rim.y * o.r2.xyz + ((box ? m & 4 : m & 8) == 0 ? o.r3.w : -o.r3.w) * e3;
+			float x = lens_wrap(geo_atan2(dot(q, a2), dot(q, a1)) - chi);
+			ends = vec2(min(ends.x, x), max(ends.y, x));
+		}
+		chi += 0.5 * (ends.x + ends.y);
+		half_ = 0.5 * (ends.y - ends.x);
+		// the eye's radius goes through it, one way or the other
+		if (half_ > 0.5 * GEO_PI || lens_meet(o, 0.0 * en, en, 1e30) < 1e30 || lens_meet(o, 0.0 * en, -en, 1e30) < 1e30) half_ = 0.5 * GEO_PI;
+	}
+	float far = length(c), omega = geo_atan2(off, along), B = g_prof2.x;
+	bool all_ = half_ >= LENS_QUARTER;
+	int a = int(i) / LENS_BENDS;
+	float b = B * (2.0 * float(int(i) % LENS_BENDS) / float(LENS_BENDS - 1) - 1.0), u = float(a) / float(LENS_CHIS - 1), x = geo_sincos(GEO_PI * (u - 0.5)).x * half_;
+	vec2 seen = vec2(0.0);
+	vec3 col = vec3(0.0);
+	float ref = omega + geo_asin(clamp(b / far, -1.0, 1.0));
+	// (the outermost planes only touch it)
+	for (int m = 0; m < 3; m++) {
+		vec2 sc = geo_sincos(chi + x * (all_ ? 1.0 : 1.0 - 0.0005 * float(1 + 40 * m)));
+		vec3 t = sc.y * a1 + sc.x * a2, nn = cross(en, t);
+		float t1, t2;
+		if (!(ball ? lens_span(c, r, dot(c, nn), en, t, -b, t1, t2) : lens_cut_span(o, nn, 0.0, en, t, -b, t1, t2))) continue;
+		float mid = lens_wrap(0.5 * (t1 + t2) - ref);
+		seen = mid + 0.5 * (t2 - t1) * vec2(-1.0, 1.0);
+		vec4 sun4 = vec4(look_sun4(in_a ? 100.0 : -100.0).xyz, in_a ? 100.0 : -100.0), sum = vec4(0.0);
+		if (sun) sum = vec4(min(LOOK_SUN * 1.2, vec3(1.0)), 1.0);
+		else for (int h = 0; h < 2; h++) {
+			// (two lines where Gauss would have them)
+			vec2 w = geo_sincos(mix(t1, t2, h == 0 ? 0.2113249 : 0.7886751));
+			vec3 dir = w.y * en + w.x * t, from = -b * (w.y * t - w.x * en);
+			float way = lens_meet(o, from, dir, 1e30);
+			if (way < 1e30) sum += vec4(lens_shade(o, from, dir, way, sun4), 1.0);
+		}
+		col = sum.rgb / max(sum.w, 1.0);
+		if (sum.w > 0.0) break;
+	}
+	if (i < uint(LENS_CHIS * LENS_BENDS)) lw.windows[k].cut[i] = uvec2(packHalf2x16(seen), lens_packed(col));
+	s_cut[i] = i < uint(LENS_CHIS * LENS_BENDS) ? seen : vec2(1e9, -1e9);
+	barrier();
+	if (i != 0u) return;
+	vec2 most = vec2(1e9, -1e9);
+	for (int m = 0; m < LENS_CUTS; m++) most = vec2(min(most.x, s_cut[m].x), max(most.y, s_cut[m].y));
+	lw.windows[k].at = vec4(chi, half_, omega, 1.0 / far);
+	lw.windows[k].more = vec4(most, 1.0, in_a ? 1.0 : -1.0);
+}
+#else
+// Body j's window at a plane chi and the planes half_ on each side of it, for lines of impact b: which part of those planes meet
+// the body (0: none) and between which omegas the middle one of the part sees it; lean: how much each of the two changes half_ on
+float lens_window(uint j, uint v, float chi, float half_, float b, out vec2 seen, out vec2 lean, out vec3 col) {
+	uint k = LENS_ALL * v + j;
+	vec4 at = lw.windows[k].at;
+	float x = lens_wrap(chi - at.x), flip = 1.0;
+	bool all_ = at.y >= LENS_QUARTER;
+	// the same plane from the eye's other side
+	if (abs(x) > 0.5 * GEO_PI) {
+		x -= x > 0.0 ? GEO_PI : -GEO_PI;
+		flip = -1.0;
+	}
+	float from = max(x - half_, -at.y), to = min(x + half_, at.y);
+	seen = lean = vec2(0.0);
+	col = vec3(0.0);
+	if (!all_ && to <= from) return 0.0;
+	float part = all_ ? 1.0 : (to - from) / (2.0 * half_), u = (all_ ? x : 0.5 * (from + to)) / at.y;
+	float f = (geo_asin(clamp(u, -1.0, 1.0)) / GEO_PI + 0.5) * float(LENS_CHIS - 1), g = clamp((0.5 * flip * b / g_prof2.x + 0.5) * float(LENS_BENDS - 1), 0.0, float(LENS_BENDS - 1) - 0.0001);
+	int a = min(int(f), LENS_CHIS - 2), m = int(g), i = LENS_BENDS * a + m, near = g - float(m) > 0.5 ? 1 : 0;
+	g -= float(m);
+	f -= float(a);
+	uvec2 c0 = lw.windows[k].cut[i + near], c1 = lw.windows[k].cut[i + LENS_BENDS + near];
+	vec2 s0 = mix(unpackHalf2x16(lw.windows[k].cut[i].x), unpackHalf2x16(lw.windows[k].cut[i + 1].x), g);
+	vec2 s1 = mix(unpackHalf2x16(lw.windows[k].cut[i + LENS_BENDS].x), unpackHalf2x16(lw.windows[k].cut[i + LENS_BENDS + 1].x), g);
+	seen = mix(s0, s1, f) + at.z + geo_asin(clamp(flip * b * at.w, -1.0, 1.0));
+	lean = abs(s1 - s0) * (half_ / at.y) * float(LENS_CHIS - 1) / (GEO_PI * sqrt(max(1.0 - u * u, 1e-4)));
+	if (flip < 0.0) {
+		seen = -seen.yx;
+		lean = lean.yx;
+	}
+	col = mix(lens_unpacked(c0.y), lens_unpacked(c1.y), f);
+	return part;
+}
+#ifdef LENS_TILES
+// The tiles that an image of a body out in a flat universe, or of a sun, seen through the zone may be in. By five rays of
+// a tile, its corners' and its middle's: most tiles have none, and LENS_PAIRS need not ask 64 texels about every body. An
+// invocation a tile.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint k = gl_GlobalInvocationID.x, v = gl_GlobalInvocationID.z, across = uint(fovp.room.w);
+	if (k >= uint(fovp.room.x) / 2u || fovp.pic.w > 0.5) return;      // (nor in the tests' picture of places)
+	uvec2 at = uvec2(k % across, k / across);
+	uint w[5], any_ = 0u;
+	ivec2 q[5];
+	for (int m = 0; m < 5; m++) {
+		q[m] = 8 * ivec2(at) + (m == 4 ? ivec2(4) : 7 * ivec2(m & 1, m >> 1));
+		w[m] = lens_at(q[m], v);
+		any_ |= w[m];
+	}
+	if (!LENS_THROUGH(any_)) return;
+	uint sheets = 0u;           // 1 A's, 2 B's
+	int there = 0;
+	bool coarse = false;
+	vec2 omega = vec2(1e30, -1e30), chi = vec2(0.0), b = vec2(1e30, -1e30);      // the least and the most
+	float mid = 0.0, wide = 0.0;
+	for (int m = 4; m >= 0; m--) {
+		LensLine l = lens_line(vec2(q[m]), v, w[m]);
+		coarse = coarse || l.s > 1.0;
+		if (m == 4) mid = l.chi;
+		float x = lens_wrap(l.chi - mid);
+		chi = vec2(min(chi.x, x), max(chi.y, x));
+		wide = max(wide, l.wide);
+		if (w[m] == 0u) continue;
+		there++;
+		sheets |= l.sheet > 0.0 ? 1u : 2u;
+		b = vec2(min(b.x, l.b), max(b.y, l.b));
+		omega = vec2(min(omega.x, l.turn), max(omega.y, l.turn));
+	}
+	if (!coarse) return;
+	// A quarter of the way over: past the tile's side to the next texels, and as nothing here is straight. All the way where some
+	// of the five rays are missing, at the picture's edge or before the floor. Next to the photon sphere the rays go every way
+	// in their planes, in both universes; next to the eye's radius their planes go every way
+	float over = there < 5 ? 1.0 : 0.25;
+	bool any_way = omega.y - omega.x > 2.5 || sheets == 3u || there < 3, round_ = chi.y - chi.x > 2.0 || wide > 0.5;
+	omega += over * (omega.y - omega.x) * vec2(-1.0, 1.0);
+	chi += over * (chi.y - chi.x) * vec2(-1.0, 1.0);
+	uint bodies = 0u, suns = 0u;
+	float len = omega.y - omega.x;
+	uint count = uint(lens_n.x + lens_n.y);
+	for (uint m = 0u; m < count + 2u; m++) {
+		uint j = m < count ? m : 32u + m - count;
+		vec4 where_ = lw.windows[LENS_ALL * v + j].at, more = lw.windows[LENS_ALL * v + j].more;
+		if (more.z == 0.0 || !any_way && (more.w > 0.0) != (sheets == 1u)) continue;
+		bool near = false;
+		for (int side = 0; side < 2; side++) {
+			// its own side, and the planes from the eye's other side
+			float x = lens_wrap(mid + 0.5 * (chi.x + chi.y) - where_.x + float(side) * GEO_PI);
+			bool on = round_ || abs(x) < where_.y + 0.5 * (chi.y - chi.x);
+			vec2 bend = vec2(side == 0 ? b.x : -b.y, side == 0 ? b.y : -b.x) * where_.w;
+			float from = where_.z + more.x + min(bend.x, 1.2 * bend.x), to = where_.z + more.y + max(bend.y, 1.2 * bend.y);
+			float start = side == 0 ? omega.x : -omega.y, past = mod(from - start, 2.0 * GEO_PI);
+			on = on && (any_way || past < len || past + to - from > 2.0 * GEO_PI);
+			near = near || on;
+		}
+		if (near) {
+			if (j < 32u) bodies |= 1u << j;
+			else suns |= j == 32u ? 1u : 2u;
+		}
+	}
+	if ((bodies | suns) == 0u) return;
+	LIST_ADD(le.tiles, 1u, m);
+	le.data[LENS_WORDS * m] = at.x | (at.y << 12) | (v << 24);
+	le.data[LENS_WORDS * m + 1u] = bodies;
+	le.data[LENS_WORDS * m + 2u] = suns;
+}
+#else
+// the next of a texel's bodies and suns, by a bit of each: its window's number
+uint lens_next(inout uint bodies, inout uint suns) {
+	if (bodies != 0u) {
+		uint j = uint(findLSB(bodies));
+		bodies &= bodies - 1u;
+		return j;
+	}
+	uint j = 32u + uint(findLSB(suns));
+	suns &= suns - 1u;
+	return j;
+}
+// How much of a texel is within t >= 0 radians of turn past its middle ray's, a radian and time round spread evenly
+// across and down it: a is how far the neighbours on that side are. In all 0.5
+vec2 lens_sides(vec2 a) {
+	float most = max(max(a.x, a.y), 1e-6);
+	return vec2(most, max(min(a.x, a.y), 0.02 * most));
+}
+vec4 lens_within(vec4 t, vec2 a) {
+	vec2 m = lens_sides(a);
+	float flat_ = 0.5 * (m.x - m.y);
+	vec4 u = clamp(t - flat_, 0.0, m.y);
+	return (clamp(t, 0.0, flat_) + u - 0.5 * u * u / m.y) / m.x;
+}
+// the texel's share between the turns t1 and t2 past its middle ray's, whole turns on and back too. They are less than half a
+// turn apart and a side is no longer than three quarters of one, so of all those turns two may count on each side
+float lens_share(float t1, float t2, vec2 ahead, vec2 back) {
+	const float TURN = 2.0 * GEO_PI;
+	float len = t2 - t1;
+	t1 -= TURN * round(t1 / TURN);
+	vec4 on = lens_within(vec4(t1 + len, t1, t1 + len + TURN, t1 + TURN), ahead), off = lens_within(vec4(-t1, -t1 - len, TURN - t1, TURN - t1 - len), back);
+	bvec2 round_ = greaterThan(vec2(dot(lens_sides(ahead), vec2(1.0)), dot(lens_sides(back), vec2(1.0))), vec2(1.5 * TURN));     // all the way
+	vec2 share = mix(vec2(on.x - on.y + on.z - on.w, off.x - off.y + off.z - off.w), vec2(0.5 * len / TURN), round_);
+	return share.x + share.y;
+}
+// the texels beside one
+const ivec2 LENS_SIDE[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+#ifdef LENS_PAIRS
+// The texels of a listed tile that such an outline is in. An invocation a texel.
+// Far images are rings about the eye's line to the throat's middle, thinner than a texel: by its middle ray alone one
+// would be a row of dots, that run along it as the head turns. Across them the rays' directions sweep a wide angle in one
+// plane, so where the rays beside a texel's differ enough its share of each body follows from the angles there
+// (LENS_RINGS) and no more rays are needed. Else it goes on another list if an outline passes through it.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define LENS_SWEEP 0.1          // radians across a texel: a body's image there is a few texels thick at most
+void main() {
+	uint n = LIST_GROUP, i = gl_LocalInvocationIndex;
+	if (n >= le.tiles[3]) return;
+	uint tile = le.data[LENS_WORDS * n], bodies = le.data[LENS_WORDS * n + 1u], suns = le.data[LENS_WORDS * n + 2u], v = tile >> 24;
+	ivec2 at = 8 * ivec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + ivec2(i & 7u, i >> 3);
+	uint w = lens_at(at, v);
+	if (w == 0u) return;
+	LensLine l = lens_line(vec2(at), v, w);
+	if (l.s <= 1.0) return;
+	// how much farther the rays beside it turn, to the right and left, below and above. One of the other universe is past
+	// any number of turns; one that isn't there or doesn't go through the zone: as the one at the other side
+	uint beside[4];
+	for (int m = 0; m < 4; m++) beside[m] = lens_at(at + LENS_SIDE[m], v);
+	bool wide = LENS_THROUGH(w), both = false, all_ = true;
+	vec4 turn = vec4(0.0);
+	for (int m = 0; m < 4; m++) {
+		uint o = beside[m], o1 = beside[m ^ 1];
+		all_ = all_ && o != 0u;
+		if (LENS_THROUGH(o) && wide) {
+			bool same = (o ^ w) >> 31 == 0u;
+			both = both || !same;
+			turn[m] = same ? LENS_TURN(o) - l.turn : 20.0;
+		} else if (LENS_THROUGH(o1) && wide && (o1 ^ w) >> 31 == 0u) turn[m] = l.turn - LENS_TURN(o1);
+	}
+	vec2 ahead = max(max(turn.xz, turn.yw), vec2(0.0)), back = max(-min(turn.xz, turn.yw), vec2(0.0));
+	float on_ = ahead.x + ahead.y, off = back.x + back.y;
+	// beside the photon sphere itself the turn grows without bound within the texel: rays tell more there
+	bool even = max(on_, off) < 2.0 * min(on_, off) || min(on_, off) > 3.0 * GEO_PI;
+	bool ring = wide && even && max(on_, off) > LENS_SWEEP;
+	// how far on each side the texel's lines go, and a little more
+	vec2 far1 = lens_sides(ahead), far0 = lens_sides(back);
+	float reach = max(0.55 * max(on_, off), 0.8 * l.step_);
+	float from = ring ? 0.5 * (far0.x + far0.y) : reach, to = ring ? 0.5 * (far1.x + far1.y) : reach, half_ = min(0.635 * l.wide, GEO_PI);
+	uint left = bodies, dots = suns, here = 0u, suns_ = 0u;
+	bool edge = false;
+	while ((left | dots) != 0u) {
+		uint j = lens_next(left, dots);
+		vec4 more = lw.windows[LENS_ALL * v + j].more;
+		// (rays that part to both universes may meet any body of either in their planes)
+		bool other = both && !ring;
+		if (!other && (more.w > 0.0) != (l.sheet > 0.0)) continue;
+		vec2 seen, lean;
+		vec3 col;
+		float part = lens_window(j, v, l.chi, half_, l.b, seen, lean, col);
+		if (part <= 0.0) continue;
+		// (an outline that leans crosses a texel whose own plane shows it farther off)
+		if (ring) lean = vec2(0.0);
+		seen += 1.2 * lean * vec2(-1.0, 1.0);
+		float len = seen.y - seen.x, over = mod(seen.x - l.turn + from, 2.0 * GEO_PI);
+		if (!other && over > from + to && over + len < 2.0 * GEO_PI) continue;
+		if (j < 32u) here |= 1u << j;
+		else suns_ |= j == 32u ? 1u : 2u;
+		// whether it ends in the texel, or all of the texel is on it
+		edge = edge || ring || other || part < 1.0 || abs(lens_wrap(seen.x + 1.2 * lean.x - l.turn)) < from + 1.2 * lean.x || abs(lens_wrap(seen.y - 1.2 * lean.y - l.turn)) < to + 1.2 * lean.y;
+	}
+	// a thick image has another body, or none, beside its outline: of one near the zone the windows tell that less well
+	for (int m = 0; m < 5 && !ring; m++) {
+		uint id = LENS_BODY_OF(m < 4 ? beside[m] : w);
+		edge = edge || id != LENS_BODY_OF(w);
+		if (id != 0u && id != LENS_SUN) here |= 1u << (id - 1u);
+	}
+	// (a ray that just grazes one, as the soft edge of the sun's disc does, may have no share of it)
+	if (!edge && !(ring && LENS_BODY_OF(w) != 0u)) return;
+	// what is behind: the texel's own, or, if that is a body or the sun, one's beside it
+	vec3 behind = vec3(-1.0);
+	if (LENS_BODY_OF(w) == 0u) behind = imageLoad(out_img, ivec3(at, v)).rgb;
+	for (int m = 0; m < 9 && behind.x < 0.0; m++) {
+		ivec2 b = at + ivec2(m % 3, m / 3) - 1;
+		uint o = lens_at(b, v);
+		if (LENS_THROUGH(o) == wide && (o ^ w) >> 31 == 0u && LENS_BODY_OF(o) == 0u && o != 0u) behind = imageLoad(out_img, ivec3(b, v)).rgb;
+	}
+	uint texel = uint(at.x) | (uint(at.y) << 12) | (v << 24);
+	if (ring && behind.x >= 0.0) {
+		LIST_ADD(le.rings, 64u, m);
+		if (m < LENS_ROOM) {
+			uint a = LENS_RINGS_AT(m);
+			le.data[a] = texel | (suns_ << 25);
+			le.data[a + 1u] = here;
+			le.data[a + 2u] = lens_packed(behind);
+			le.data[a + 3u] = packHalf2x16(ahead);
+			le.data[a + 4u] = packHalf2x16(back);
+		}
+		return;
+	}
+	// Where the lines of the texels round it turn little and evenly from one to the next, those between them are known
+	if (all_ && !both && !ring && max(on_, off) < 4.0 * LENS_SWEEP) {
+		LIST_ADD(le.sides, 64u, m);
+		if (m < LENS_ROOM) {
+			uint a = LENS_SIDES_AT(m);
+			le.data[a] = texel;
+			le.data[a + 1u] = here;
+			le.data[a + 2u] = lens_packed(behind.x < 0.0 ? imageLoad(out_img, ivec3(at, v)).rgb : behind);
+		}
+		return;
+	}
+	LIST_ADD(le.edges, 64u / LENS_RAYS, m);
+	if (m < LENS_ROOM) le.data[LENS_EDGES_AT(m)] = texel;
+}
+#elif defined(LENS_RINGS)
+// A listed texel at thin images: its share of each of them, from the turns there and the bodies' windows, and their colours over
+// what is behind. The texel's rays go evenly from one neighbour's direction to the other's. An invocation a texel.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint n = 64u * LIST_GROUP + gl_LocalInvocationIndex;
+	if (n >= min(le.rings[3], LENS_ROOM)) return;
+	n = LENS_RINGS_AT(n);
+	uint texel = le.data[n], bodies = le.data[n + 1u], v = (texel >> 24) & 1u, suns = texel >> 25;
+	vec3 behind = lens_unpacked(le.data[n + 2u]);
+	vec2 ahead = unpackHalf2x16(le.data[n + 3u]), back = unpackHalf2x16(le.data[n + 4u]);
+	ivec2 at = ivec2(texel & 0xfffu, (texel >> 12) & 0xfffu);
+	LensLine l = lens_line(vec2(at), v, lens_at(at, v));
+	// (its planes, across and down it together, turn by 1.27 of l.wide on the average)
+	float half_ = min(0.635 * l.wide, GEO_PI);
+	vec4 sum = vec4(0.0);
+	while ((bodies | suns) != 0u) {
+		vec2 seen, lean;
+		vec3 col;
+		float part = lens_window(lens_next(bodies, suns), v, l.chi, half_, l.b, seen, lean, col);
+		sum += part * lens_share(seen.x - l.turn, seen.y - l.turn, ahead, back) * vec4(col, 1.0);
+	}
+	sum /= max(sum.w, 1.0);
+	imageStore(out_img, ivec3(at, v), fov_pixel(fov_shown(sum.rgb + (1.0 - sum.w) * behind, l.s), imageLoad(out_img, ivec3(at, v)).a));
+}
+#else
+// A listed texel at the outline of an image as thick as a texel or more: the mean of LENS_RAYS lines all over it. Its
+// neighbours' lines are at hand, and it is a small part of the way from its own to theirs, so none is worked out through the
+// zone again. An invocation a texel.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint n = 64u * LIST_GROUP + gl_LocalInvocationIndex;
+	if (n >= min(le.sides[3], LENS_ROOM)) return;
+	n = LENS_SIDES_AT(n);
+	uint texel = le.data[n], bodies = le.data[n + 1u], v = texel >> 24;
+	vec3 behind = lens_unpacked(le.data[n + 2u]);
+	ivec2 at = ivec2(texel & 0xfffu, (texel >> 12) & 0xfffu);
+	LensLine l = lens_line(vec2(at), v, lens_at(at, v));
+	vec3 p0 = -l.b * l.e, p[4], d[4];
+	vec4 turn;
+	for (int m = 0; m < 4; m++) {
+		ivec2 b = at + LENS_SIDE[m];
+		LensLine o = lens_line(vec2(b), v, lens_at(b, v));
+		p[m] = -o.b * o.e - p0;
+		d[m] = o.d - l.d;
+		turn[m] = o.turn;
+	}
+	vec4 sun4 = vec4(look_sun4(100.0 * l.sheet).xyz, 100.0 * l.sheet);
+	vec2 own = lens_own(at, v), g = vec2(turn.x - turn.y, turn.z - turn.w);
+	vec3 sum = vec3(0.0), sun = LENS_SUN_AT(l.sheet > 0.0) / LENS_FAR, colour = vec3(0.0);
+	// how many lines meet a body, and of how many of them the colour is taken: of each fourth line, or, if none of those does,
+	// in one more round of the last that does
+	float met = 0.0, shaded = 0.0;
+	uint last = LENS_RAYS;
+	for (uint m = 0u; m <= LENS_RAYS; m++) {
+		uint k = m < LENS_RAYS ? m : last;
+		if (m == LENS_RAYS && (shaded > 0.0 || last == LENS_RAYS)) break;
+		vec2 f = lens_ray_at(g, k, own);
+		int a = f.x > 0.0 ? 0 : 1, b = f.y > 0.0 ? 2 : 3;
+		vec3 from = p0 + abs(f.x) * p[a] + abs(f.y) * p[b], to = normalize(l.d + abs(f.x) * d[a] + abs(f.y) * d[b]);
+		float near = to.z < 0.0 ? (-g_lift - from.z) / to.z : 1e30;
+		int hit = -1;
+		for (uint left = bodies; left != 0u; left &= left - 1u) {
+			int j = findLSB(left);
+			float way = float(j) < lens_n.x == l.sheet > 0.0 ? lens_meet(lens_rows(j), from, to, 1e30) : 1e30;
+			if (way < near) {
+				near = way;
+				hit = j;
+			}
+		}
+		if (hit >= 0) {
+			met += m < LENS_RAYS ? 1.0 : 0.0;
+			last = k;
+		} else sum += dot(to, sun) > LOOK_SUN_COS ? min(LOOK_SUN * 1.2, vec3(1.0)) : behind;
+		if (hit >= 0 && ((m & 3u) == 1u || m == LENS_RAYS)) {
+			colour += lens_shade(lens_rows(hit), from, to, near, sun4);
+			shaded += 1.0;
+		}
+	}
+	sum += met * colour / max(shaded, 1.0);
+	imageStore(out_img, ivec3(at, v), fov_pixel(fov_shown(sum / float(LENS_RAYS), l.s), imageLoad(out_img, ivec3(at, v)).a));
+}
+#endif
+#endif
+#endif
+#elif defined(LENS_EDGES)
+// The listed texels where only rays through the zone tell: next to the photon sphere, or where the floor hides a part. Such a
+// texel takes the mean of LENS_RAYS rays all over it.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared vec4 s_a[64];        // the floor's pattern where a ray meets it
+shared vec3 s_c[64];
+shared bool s_floor[64];
+void main() {
+	uint i = gl_LocalInvocationIndex, j = i % LENS_RAYS, at = 64u / LENS_RAYS * LIST_GROUP + i / LENS_RAYS;
+	bool on = at < min(le.edges[3], LENS_ROOM);
+	uint texel = on ? le.data[LENS_EDGES_AT(at)] : 0u, v = texel >> 24;
+	uvec2 id = uvec2(texel & 0xfffu, (texel >> 12) & 0xfffu);
+	vec2 p;
+	float rho, s, k;
+	fov_texel(vec2(id), v, p, rho, s, k);
+	LensSeen sn;
+	sn.kind = 0;
+	if (on) {
+		vec2 along = p - EYE_OF(fovp.warp0, v).xy;
+		along *= inversesqrt(max(dot(along, along), 1e-6));
+		vec2 own = lens_own(ivec2(id), v);
+		vec2 side = s * along, down = k * vec2(-along.y, along.x);
+		vec3 up = vec3(EYE(1, v).x, EYE(2, v).x, EYE(3, v).x);        // toward or from the middle, along the camera's axes
+		#define LENS_COS(at) dot(normalize(fov_ray((at) / fovp.pic.xy * 2.0 - 1.0, v)), up)
+		vec2 f = lens_ray_at(vec2(LENS_COS(p + 0.5 * side) - LENS_COS(p - 0.5 * side), LENS_COS(p + 0.5 * down) - LENS_COS(p - 0.5 * down)), j, own);
+		vec2 clip = (p + f.x * side + f.y * down) / fovp.pic.xy * 2.0 - 1.0;
+		vec3 d = normalize(fov_ray(clip, v)), eye = EYE(4, v).xyz, tr, w = vec3(0.0);
+		vec4 e = EYE(0, v), D = d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
+		float ca, sa, b, gap, sigma;
+		bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma), bodies = lensed;
+		if (lensed) {
+			int xk, xrow = 2 * int(v) + (ca >= 0.0 ? 0 : 1);
+			float x = geo_xt_place(abs(e.x), b, gap, sigma, EYE(5, v).xy, xk);
+			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
+			w = xa.w < 0.5 ? geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0)
+					: geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, abs(e.x), b, sigma, ca >= 0.0);
+		} else bodies = lens_near(e.x, eye.x, D, length(normalize(fov_ray(clip + vec2(4.0 * s / fovp.pic.x, 0.0), v)) - d));
+		sn = lens_seen(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, lensed, w, bodies);
+	}
+	s_floor[i] = sn.kind == 1;
+	s_a[i] = sn.a;
+	barrier();
+	// the texel's share of the floor by all its rays there: how far its pattern changes over them
+	vec4 lo = vec4(1e9), hi = vec4(-1e9);
+	for (uint m = i - j; m < i - j + LENS_RAYS; m++) if (s_floor[m]) {
+		lo = min(lo, s_a[m]);
+		hi = max(hi, s_a[m]);
+	}
+	float edge = sn.kind >= 2 && dot(sn.box, sn.box) > 0.0 ? look_box_edge(sn.box) : -1.0;
+	s_c[i] = !on ? vec3(0.0) : min(lens_colour(sn, max(hi - lo, vec4(0.0)), vec4(0.0), vec2(edge, 0.0), sqrt(s * k)), vec3(1.0));
+	barrier();
+	if (!on || j != 0u) return;
+	vec3 sum = vec3(0.0);
+	for (uint m = 0u; m < LENS_RAYS; m++) sum += s_c[i + m];
+	imageStore(out_img, ivec3(id, v), fov_pixel(fov_shown(sum / float(LENS_RAYS), s), imageLoad(out_img, ivec3(id, v)).a));
+}
 #else
 // show and probe are in a program of their own (foveation.gd, "floor_marks"): even switched off they
 // would cost every texel of every frame.
@@ -963,7 +1645,11 @@ void main() {
 		used = false;
 	}
 #endif
+	uint line = 0u;
 	if (used) {
+		// (it leaves at the arcsine off the radius there)
+		if (!lensed) line = LENS_BESIDE;
+		else if (clear) line = LENS_LINE(w.x + geo_asin(min(b / g_prof2.x, 1.0)), (w.z > 0.5) == (e.x < 0.0) ? 1.0 : -1.0);
 		// a ray that misses the zone: two texels' turn, as the quad filters between neighbouring
 		// texels (lens_near); one through it looks for the bodies anyway
 		bool bodies = lensed;
@@ -983,6 +1669,15 @@ void main() {
 	uvec2 lq = gl_LocalInvocationID.xy;
 	s_a[lq.y * 8u + lq.x] = a;
 	s_edge[lq.y * 8u + lq.x] = edge;
+#ifdef FLOOR_IN_ZONE
+	if (lensed && sn.kind == 1 && sn.way <= w.y) line = 0u;
+#endif
+	if (line != 0u && sn.kind > 1) line |= uint(sn.kind - 1);
+	if (line != 0u && sn.kind == 0) {
+		vec3 sky = normalize(sn.d);
+		if (dot(vec3(sn.sheet * sky.x, sky.yz), sn.sheet > 0.0 ? LOOK_SUN_A : LOOK_SUN_B) > LOOK_SUN_COS - 0.00005) line |= LENS_SUN;
+	}
+	imageStore(line_img, ivec3(id), uvec4(line));
 	barrier();
 	if (!used) return;
 	uint row = lq.y * 8u + (lq.x & ~1u), col = (lq.y & ~1u) * 8u + lq.x;
