@@ -42,9 +42,9 @@ const BUSY := LONGEST + LEFT
 const DRAWING := 2.5            # the drawing at most: what it leaves of a frame is too long in any one pass
 const EVER := 1000.0 / RATE - DRAWING
 # What _loop counts for: with it the longest frame, the least of FEW passes, takes LONGEST on the
-# middle one of eight of GitHub's machines too. The loop itself took 0.27 on the Frame. That is no
-# measure for the app: next to the loop its scripts are half as dear again there as on those machines.
-const LOOP := 0.37
+# middle one of eight of GitHub's machines too. That is found by the scene and not by timing the loop on
+# the Frame: next to a loop the app's scripts are half as dear again there as on those machines.
+const LOOP := 0.22
 const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
 const SHARE := 0.015            # GitHub's machines stalled in 0.003 of a pass's frames at most (80 passes), a loaded PC in 0.006
@@ -57,8 +57,6 @@ var left: XRControllerTracker
 var right: XRControllerTracker
 var before := PackedInt64Array([0, 0])     # when what is measured now began (_start)
 var wrote := 0                  # this thread's writes by then (_writes)
-static var things: Array[Thing] = []    # _loop's
-static var thing := 0
 var last := {}                  # the last frame (_after)
 var frames: Array[Dictionary] = []   # this pass's, since the row was first held
 var passes: Array[Array] = []
@@ -77,35 +75,11 @@ class Stamp:
 		note.call()
 
 
-## What _loop works on, much like a toy.
-class Thing:
-	var id: String
-	var l := 1.0
-	var n := Vector3.RIGHT
-	var U := Vector4(0.1, 0.2, 0.3, 0.4)
-	var F: Array = [Vector4.ZERO, Vector4.ONE, Vector4.ZERO]
-
-	func go(dt: float) -> float:
-		l += U.x * dt
-		n = (n + n.cross(Vector3(0.0, 0.0, 1.0)).normalized() * (U.y * dt)).normalized()
-		var f := sqrt(1.0 + l * l)
-		F[0] = Vector4(f, n.x, n.y, n.z)
-		return f * U.dot(F[1])
-
-
-## The same work every time and of the same kinds as the app's, or it would not slow down with it:
-## methods and fields of objects gone from the processor's caches since the last frames, then
-## strings, arrays and dictionaries made and thrown away.
+## The same work every time: strings, arrays and dictionaries made and thrown away. Of five kinds tried on
+## GitHub's machines and a loaded PC this one slows down most as the scene's longest frame does, to a
+## tenth. Arithmetic, the engine's own functions and a walk over many objects stray further (issue #222).
 static func _loop() -> void:
-	if things.is_empty():
-		for i in 4000:
-			things.append(Thing.new())
-			things[i].id = "#%d" % i
 	var by := {}
-	for i in 50:
-		thing = (thing + 1237) % things.size()
-		var t := things[thing]
-		by[t.id] = [t.go(0.01), t.l, t.n]
 	for i in 100:
 		by["part %d" % i] = [i, Vector3(i, 0.0, 0.0), {"l": 0.5 * i}]
 
@@ -273,7 +247,7 @@ func _run() -> void:
 ## The measurement notices BUSY more in the scripts, whether they sleep or work.
 func _delays() -> void:
 	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed([frames])[-1] * 1000.0))
-	# twice BUSY: one after another the loops find their objects still in the processor's caches
+	# twice BUSY: one after another the loops go faster than the first after a frame
 	var work := func() -> void:
 		for i in ceili(2.0 * BUSY / LOOP):
 			_loop()
