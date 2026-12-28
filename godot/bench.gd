@@ -335,13 +335,17 @@ static func _lift_of(place: Array) -> float:
 ## The viewer at a pose (where: PLACES' top), turned yaw degrees right, the view pitch degrees up
 ## and roll degrees about the line of sight.
 func _put(where: Variant, yaw: float, pitch: float, roll := 0.0) -> void:
+	if play:
+		# Only ever back to the start, on the feet: the game goes on, and place_head's tilted room is for a still scene.
+		play.step = {}
+		main.place(main.START_POS, main.START_FORWARD)
+		return
 	if where is float and not is_inf(where):
 		main.place_head(_axis_l(where), Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
 		return
 	var stand: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
 	var xy := Vector2(stand.x, stand.y)
 	var fwd: Vector3 = main.START_FORWARD if where is float else -Vector3(xy.x, xy.y, 0.0).normalized()
-	main.viewer.head(HEAD)      # stand_at looks for room for a head at the height last asked for
 	main.viewer.stand_at(stand.z, xy, Vector3.BACK.cross(-fwd), -fwd)
 	var hp := main.viewer.head(HEAD)
 	main.place_head(hp[0], hp[1], hp[2], yaw, pitch, roll)
@@ -870,13 +874,8 @@ func _tour_step(i: int) -> void:
 		Journal.line("tour: ", main.throat_text())
 	if tour[i].recover:
 		# recover at the start
-		if play:
-			play.step = {}
-			main.place(main.START_POS, main.START_FORWARD)      # in a level room: things fall in the game
-			main.set_lift(tour[i].lift)
-		else:
-			main.set_lift(tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
-			_put(START, 0.0, 0.0)
+		main.set_lift(tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
+		_put(START, 0.0, 0.0)
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
