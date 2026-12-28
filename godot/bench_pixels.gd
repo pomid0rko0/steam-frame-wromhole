@@ -640,7 +640,7 @@ static func _any_gaze(rng: RandomNumberGenerator) -> Vector3:
 
 
 ## Picture k by itself: one body out in a flat universe, in MARK's colour, seen from the curved zone's last metres,
-## from just out of it, or with the zone's edge about at the eyes, so that it runs between them. A body that reaches into the
+## from just out of it, or with the zone's edge about at the eyes, so that it runs between them or through one. A body that reaches into the
 ## zone is drawn as the zone's (Renderer._zone_bodies) and looked for all the same. Where the light from it comes in at each
 ## eye goes to the watch. Others stand about, none before it: the ray has to find it among all.
 func _out_there(main: Main, k: int) -> void:
@@ -653,6 +653,8 @@ func _out_there(main: Main, k: int) -> void:
 	main.place_head(side * maxf(l, 0.0), Vector3.RIGHT, Main.ON_AXIS, (180.0 if side > 0.0 else 0.0) + rng.randf_range(-60.0, 60.0),
 			rng.randf_range(-30.0, 30.0), rng.randf_range(-25.0, 25.0))
 	_aside(main, rng.randf_range(0.0, 1.5), rng.randf_range(0.0, TAU))
+	if kind == 2 and rng.randf() < 0.5:
+		to_edge(main, rng.randi() % 2, side, rng.randi_range(-16, 16))
 	_gaze = _any_gaze(rng)
 	bodies = {"balls": [], "cubes": []}
 	var head := main.camera.transform
@@ -699,6 +701,18 @@ func _out_there(main: Main, k: int) -> void:
 		else:
 			bodies.balls.insert(rng.randi() % (bodies.balls.size() + 1), [C, _colour(PixelWatch.MARK, half)])
 		return
+
+
+## The viewer moved along l, so that eye v is on the curved zone's very edge on that side, or halves of l's last digit (float32's,
+## there) farther out.
+static func to_edge(main: Main, v: int, side: float, halves: int) -> void:
+	var sp: WormholeSpace = main.space
+	var l := sp.L + halves * pow(2.0, floorf(log(sp.L) / log(2.0)) - 24.0)
+	var head := main.camera.transform
+	var off := XRServer.primary_interface.get_transform_for_view(v, Transform3D.IDENTITY).origin - head.origin
+	for _i in 4:
+		var hp := main.viewer.head(head.origin.y)
+		main.viewer.move(Vector4(side * l - _from_head(sp, hp, hp[2], off)[0], 0.0, 0.0, 0.0))
 
 
 ## Whether the ball of radius size round c in the universe side is off the way path (of _sight): out there it is straight.

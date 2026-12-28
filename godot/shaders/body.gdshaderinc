@@ -312,7 +312,9 @@ void vertex() {
 	vec4 arrive;
 #ifdef DIRECT
 	// straight from an eye out in the same flat universe; from anywhere else not at all (all its
-	// corners off the view's right edge)
+	// corners off the view's right edge). An eye EDGE inside the zone counts as out: here and in the floor's
+	// pass its l may differ by the last digits, and where that pass takes it for out it draws no bodies
+	const float EDGE = 2e-5;         // m: five of l's last digits at the longest throat
 	float side = el < 0.0 ? -1.0 : 1.0;
 	vec3 xe = geo_r(abs(el)) * en;
 	vec3 d3 = P.xyz - xe;
@@ -320,7 +322,7 @@ void vertex() {
 	v_eye = xe;
 	float fell = 0.0;
 	arrive = vec4(normalize(d3), 0.0);
-	if (abs(el) >= g_prof.w && P.w * side > 0.0) {
+	if (abs(el) >= g_prof.w - EDGE && P.w * side > 0.0) {
 		vec4 Dv = vec4(side * dot(d3, en), d3 - dot(d3, en) * en);
 		POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + vec3(dot(Dv, ex), dot(Dv, ey), dot(Dv, ez)), 1.0);
 	} else {
@@ -409,11 +411,12 @@ void fragment() {
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
-	// the line of sight through the curved zone's ball: the lens's
+	// the line of sight through the curved zone's ball: the lens's. Only one toward it (geo_exit_ray): an eye
+	// on the ball's very edge may itself come out within it, rounded
 	vec3 d = v_p - v_eye;
-	float t = clamp(-dot(v_eye, d) / dot(d, d), 0.0, 1.0);
-	vec3 m = v_eye + t * d;
-	if (dot(m, m) < g_prof2.x * g_prof2.x) discard;
+	float ahead = -dot(v_eye, d);
+	vec3 m = v_eye + min(ahead / dot(d, d), 1.0) * d;
+	if (ahead > 0.0 && dot(m, m) < g_prof2.x * g_prof2.x) discard;
 #endif
 #ifdef ARROWS
 	if (BEHIND(v_way)) discard;
