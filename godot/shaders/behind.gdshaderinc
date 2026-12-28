@@ -46,7 +46,7 @@ bool behind_body(float way, float el, vec3 eye, vec3 en, vec4 D) {
 	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
 	geo_exit_at(en, t, b, w.x, pos, dir);
 	LensSeen s = lens_trace(pos, dir, (el < 0.0) == (w.z > 0.5) ? 1.0 : -1.0, w.y, true);
-	return s.kind == 2 && s.way < way;
+	return s.kind >= 2 && s.way < way;
 }
 #define BEHIND(way) behind_body(way, v_be.w, v_eye_r, v_be.xyz, \
 	(FRAGCOORD.x / VIEWPORT_SIZE.x * 2.0 - 1.0) * v_dx + (FRAGCOORD.y / VIEWPORT_SIZE.y * 2.0 - 1.0) * v_dy + v_d0)

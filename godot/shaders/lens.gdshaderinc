@@ -28,7 +28,7 @@
 #define LENS_BODY(test) (test)
 #endif
 
-// what a ray meets: kind 0 the sky, 1 the floor, 2 a body
+// what a ray meets: kind 0 the sky, 1 the floor, 2 and on a body, by its number in the list
 struct LensSeen {
 	int kind;
 	float sheet;     // the universe: +1 A, -1 B
@@ -90,11 +90,31 @@ float lens_cylinder(vec3 o, vec3 d, vec3 c, vec3 e1, vec3 e2, float r, float hh,
 	return best;
 }
 
-// the outward normal at a point p on body i of the lens list (lens_trace found it there), and a
+// a body's rows of the lens list, loaded once for all that is asked about it
+struct LensBody {
+	vec4 r0, r1, r2, r3;
+};
+LensBody lens_rows(int i) {
+	LensBody o;
+	o.r0 = lens_body[4 * i];
+	o.r1 = lens_body[4 * i + 1];
+	o.r2 = lens_body[4 * i + 2];
+	o.r3 = lens_body[4 * i + 3];
+	return o;
+}
+// its crossing, as lens_sphere's
+float lens_meet(LensBody o, vec3 pos, vec3 dir, float tmax) {
+	int kind = int(o.r0.w + 0.5);
+	if (kind == 0) return lens_sphere(pos, dir, o.r0.xyz, o.r1.w, tmax);
+	if (kind == 3) return lens_cylinder(pos, dir, o.r0.xyz, o.r1.xyz, o.r2.xyz, o.r1.w, o.r3.w, tmax);
+	return lens_box(pos, dir, o.r0.xyz, o.r1.xyz, o.r2.xyz, vec3(o.r1.w, o.r2.w, o.r3.w), tmax);
+}
+
+// the outward normal at a point p on a body of the lens list (lens_trace found it there), and a
 // toy cube's point in its own [-1, 1]^3 (else 0): a box's face and a cylinder's side or cap are
 // the ones p is on, the nearest by its own coordinates
-vec3 lens_normal(int i, vec3 p, out vec3 box) {
-	vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
+vec3 lens_normal(LensBody o, vec3 p, out vec3 box) {
+	vec4 r0 = o.r0, r1 = o.r1, r2 = o.r2, r3 = o.r3;
 	int kind = int(r0.w + 0.5);
 	box = vec3(0.0);
 	vec3 q = p - r0.xyz;
@@ -169,12 +189,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 			while (near != 0u) {
 				int i = 4 * g + int(findLSB(near));
 				near &= near - 1u;
-				vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
-				int kind = int(r0.w + 0.5);
-				float t;
-				if (kind == 0) t = lens_sphere(pos, dir, r0.xyz, r1.w, tmax);
-				else if (kind == 3) t = lens_cylinder(pos, dir, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
-				else t = lens_box(pos, dir, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
+				float t = lens_meet(lens_rows(i), pos, dir, tmax);
 				if (LENS_BODY(t < tmax)) {
 					tmax = t;
 					hit = i;
@@ -187,9 +202,10 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 		s.way = way + tmax;
 	}
 	if (hit >= 0) {
-		s.kind = 2;
-		s.n = lens_normal(hit, s.p, s.box);
-		s.albedo = lens_body[4 * hit + 3].rgb;
+		s.kind = 2 + hit;
+		LensBody o = lens_rows(hit);
+		s.n = lens_normal(o, s.p, s.box);
+		s.albedo = o.r3.rgb;
 	}
 	// the floor's pattern on the line, whether or not something is in front: its neighbours' are smooth
 	// across a body's edge. Far off (no floor ahead) the point under the horizon's haze.
