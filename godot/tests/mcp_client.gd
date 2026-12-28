@@ -5,6 +5,7 @@ const U := preload("res://tests/util.gd")
 var tree: SceneTree
 var socket: StreamPeerTCP
 var serial := 0
+var progress := Callable()   # which frame of a run the server is at (step, play_episode), 0 without one
 
 
 func _init(scene_tree: SceneTree) -> void:
@@ -40,9 +41,15 @@ func reply(method: String) -> Dictionary:
 	var bytes := PackedByteArray()
 	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
 	# worker encodes the pictures. The server itself gives up on them after 10 s.
+	# A run of frames takes as long as they do, on a CI machine shared by four tests too:
+	# the wait is for the next of them.
 	var until := Time.get_ticks_msec() + 15000
+	var at := 0
 	while Time.get_ticks_msec() < until:
 		await tree.process_frame
+		if progress.is_valid() and progress.call() != at:
+			at = progress.call()
+			until = Time.get_ticks_msec() + 15000
 		socket.poll()
 		var n := socket.get_available_bytes()
 		if n:
