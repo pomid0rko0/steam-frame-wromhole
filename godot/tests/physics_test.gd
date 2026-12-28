@@ -1057,7 +1057,7 @@ func _lift_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		main.set_lift(0.0)
 		for i in 6:
 			var n := Vector3(1.0 if rng.randf() < 0.5 else -1.0, rng.randf_range(-0.2, 0.2), 0.1)
-			_inside(w, rng.randf_range(-0.8, 0.8) * sp.Lc, n, rng.randf_range(0.1, 0.15), rng.randf_range(-PI, PI), i % 2 == 1)
+			_inside(w, rng.randf_range(-0.8, 0.8) * sp.Lc, n, rng.randf_range(0.12, 0.3), rng.randf_range(-PI, PI), i % 2 == 1)
 		_frames(w, 240)
 		while sp.lift > -4.6:
 			main.set_lift(maxf(sp.lift - 0.02, -4.6))
@@ -1072,6 +1072,24 @@ func _lift_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	U.check("toys on the floor of a throat that closes: no ball ends inside a cube, and they come to rest", stuck.is_empty() and naps == 6,
 			"rounds with one: %s, at rest in %d of 6" % [stuck, naps])
 	main.set_lift(Main.LIFT)
+
+	# one put inside goes out by the face that is nearest to it, both in free fall
+	var astray := []
+	for half: float in [0.12, 0.2, 0.3]:
+		for radius: float in [0.12, 0.2, 0.3]:
+			for face in 6:
+				_empty(w)
+				var c := _cube(Vector3(SITE.x, SITE.y, 3.0), 0.4, Vector3.ZERO, Vector3.ZERO, half)
+				var way := (1.0 if face < 3 else -1.0) * (c.F[face % 3] as Vector4)
+				var aside: Vector4 = c.F[(face + 1) % 3]
+				var at := sp.geodesic(c.l, c.n, (0.5 * way + 0.2 * aside).normalized(), (0.5 * way + 0.2 * aside).length() * half, [])
+				var b := w.add(at[0], at[1], Vector4.ZERO, radius, Color.WHITE)
+				_frames(w, 1)
+				var box := w.box4(c)
+				var out := (sp.embed(b.l, b.n) - (box[0] as Vector4)).dot(box[1 + face % 3]) * (1.0 if face < 3 else -1.0)
+				if absf(out - half - radius) > 0.01:
+					astray.append("half %.2f, radius %.2f, face %d: %.3f m that way" % [half, radius, face, out])
+	U.check("a ball put inside a cube goes out by the nearest face", astray.is_empty(), "%d of 54 did not: %s" % [astray.size(), astray.slice(0, 3)])
 	_empty(w)
 
 
