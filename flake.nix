@@ -31,7 +31,15 @@
           hash = "sha256-XdDYZAXPforfeftjd7OLpoKihGyzeP/lNk84wBrSm50=";
         };
       };
-      MESA_V = "25.2.8";
+      # The headset's driver, as it calls itself. tools/frame.sh put and run compare it with the headset's
+      # and say when SteamOS has brought another (they read this line as text). Then both of these are due,
+      # and the source's hash.
+      FRAME_DRIVER = "Mesa 27.0.0-devel (git-4e819fcaa2)";
+      # It is Valve's own build, of a commit they don't publish. MESA_COMMIT is where theirs left Mesa's
+      # repository: it has the Vulkan version and the texts of the headset's library, and none that came
+      # later. That library itself, run on a PC, makes the same instructions of every program in the
+      # report as this commit does. How to find the next one and check it: issue #290.
+      MESA_COMMIT = "f11a048b36244143d39ac380e2c02799b34e3cfa";
       forSystems = f: lib.genAttrs (lib.attrNames editors) (s: f nixpkgs.legacyPackages.${s});
       packages = pkgs: {
         godot = pkgs.stdenvNoCC.mkDerivation {
@@ -96,17 +104,22 @@
           openvr = null;
           SDL2 = null;
         };
-        turnip = pkgs.stdenv.mkDerivation {
+        # clang: C leaves open which argument of a call is worked out first. In Mesa these calls add a
+        # shader's instructions, and gcc on x86_64 goes the other way round than on arm64, as the headset's
+        # driver was built: a third of the programs came out different. clang goes the headset's way on both.
+        turnip = pkgs.clangStdenv.mkDerivation {
           pname = "mesa-turnip-drm-shim";
-          version = MESA_V;
-          src = pkgs.fetchurl {
+          version = lib.substring 0 10 MESA_COMMIT;
+          src = pkgs.fetchzip {
             urls = [
-              "https://archive.mesa3d.org/mesa-${MESA_V}.tar.xz"
-              # the same file, where a cloud session's network lets only the known archives through
-              "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa_${MESA_V}.orig.tar.xz"
+              "https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa/repository/archive.tar.gz?sha=${MESA_COMMIT}"
+              # its mirror, where a cloud session's network lets only the known hosts through
+              "https://gitlab.com/api/v4/projects/freedesktop-sdk%2Fmirrors%2Ffreedesktop%2Fmesa%2Fmesa/repository/archive.tar.gz?sha=${MESA_COMMIT}"
             ];
-            hash = "sha256-CXhC8+SdmWhos4aI24ewBvfUVB6TzobS80HYs+e+fJM=";
+            extension = "tar.gz";
+            hash = "sha256-14lPzin09nyuBK+2VsIAt6FTBg6ecdlJFe6SQXwmm3Y=";
           };
+          MESA_GIT_SHA1_OVERRIDE = MESA_COMMIT;
           nativeBuildInputs = with pkgs; [
             meson
             ninja
@@ -216,6 +229,9 @@
             XR_RUNTIME_JSON = "${p.monado}/share/openxr/1/openxr_monado.json";
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             LIBGL_ALWAYS_SOFTWARE = "1";
+            # llvmpipe and lavapipe of Mesa 26.3.0 without LLVM's optimiser. On processors with AVX-512 it makes wrong code of
+            # some of our shaders: loops that never end, meshes torn apart. The checks take as long without it.
+            GALLIVM_PERF = "nopt";
             # what the system or Steam sets that would pick other drivers, layers or a runtime than
             # these. VK_DRIVER_FILES would override VK_ICD_FILENAMES here and in tools/adreno_stats.sh.
             # Every entry also leaves two empty folders in the caller's TMPDIR, which Nix never deletes, and

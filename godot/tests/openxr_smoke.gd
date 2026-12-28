@@ -51,6 +51,7 @@ var gpu := ""                   # SteamOS' stand-in for the GPU's clock (U.fake_
 var held := {}                  # what it was at while the comparison was timed, and in the tour
 var stop_at := "prepare"        # the phase the next speed check is stopped in; "": none, it runs through
 var stopped := 0                # frames since the last stop; 0: none waited for
+var last_ms := 0                # when the last frame of the speed check was
 
 
 func _initialize() -> void:
@@ -210,8 +211,13 @@ func _process(_delta: float) -> bool:
 	# for each variant to compile before its timing.
 	if j > 70 and b.running and b.phase in ["rate", "prepare"]:
 		b.phase_t += 0.25
-	if Time.get_ticks_msec() > 500_000:
-		U.check("speed check: finished", false, "%s, %s" % [stop_at, b.phase])
+	var now := Time.get_ticks_msec()
+	if j > 70 and b.running and last_ms > 0 and now - last_ms > 3000:
+		print("a frame took %.1f s: %s, segment %d of %d, place %s, %s" % [(now - last_ms) / 1000.0, b.phase, b.step, b.plan.size(),
+				Bench.PLACES[b.plan[b.step].x] if b.phase == "segments" else "-", b.variants[b.plan[b.step].y].label if b.phase == "segments" else "-"])
+	last_ms = now
+	if now > 500_000:
+		U.check("speed check: finished", false, "%s, %s, step %d" % [stop_at, b.phase, b.step])
 		U.finish(self)
 		return true
 	if j > 70 and stop_at != "":

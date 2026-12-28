@@ -158,6 +158,7 @@ func _run() -> void:
 	await _beam()
 	await _far_side()
 	await _length_changed()
+	await _height_changed()
 	await _stretching()
 	await _stretching_through()
 	await _speed_check()
@@ -772,6 +773,17 @@ func _length_changed() -> void:
 
 
 # 13
+func _height_changed() -> void:
+	for lifts: Array in [[Main.LIFT, 3.0], [3.0, 1.0], [1.0, -1.5], [-1.5, Main.LIFT]]:
+		for flying in [false, true]:
+			main.set_lift(lifts[0])
+			var ball: BallWorld.Ball = await _pulled(flying)
+			main.set_lift(lifts[1])
+			await _check_caught("the throat's centre from %.1f to %.1f m over the floor %s" % (lifts + [_stage(flying)]), ball)
+	main.set_lift(Main.LIFT)
+
+
+# 13
 ## The stick held from before the hand aims until it has the ball. The search starts over each frame,
 ## so with one flight a frame it is PULL_FLIGHTS that ends it.
 func _stretching() -> void:
@@ -845,7 +857,7 @@ func _speed_check() -> void:
 		var b := main.bench
 		b.start()
 		await _step(2)
-		b.preparing = 2
+		b.preparing = b.preparing.slice(-2)
 		b.phase_t = Bench.PREPARE
 		await _step(2)
 		var long := is_equal_approx(2.0 * main.space.Lc, Bench.LONG) and not main.toys.world.balls.has(ball)

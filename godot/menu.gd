@@ -10,7 +10,7 @@ extends Node3D
 ## next start also in SETTINGS: loaded in _ready, written by _save. A value stepped to takes effect
 ## only after SETTLE (or with A, another row, closing): stepping through the rates must not switch
 ## the headset at every step, nor the foveations make their textures again. A row that slides (the
-## throat's length) changes instead every frame its direction is held, by its rate, at once.
+## throat's length or height) changes instead every frame its direction is held, by its rate, at once.
 
 # shares of the full size (full_eye) each eye's picture can be, left to right in the menu
 const SCALES := [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
@@ -247,7 +247,10 @@ func handle_input(dt: float, input: Controls) -> bool:
 		if not armed:
 			armed = dir == Vector2i.ZERO
 		elif dir.x != 0 and slides:
+			if dir != dir_held:
+				held_for = 0.0
 			rows[cursor].slide(dir.x, dt)
+			held_for += dt
 			slid = true
 			refresh()
 		elif dir != Vector2i.ZERO:
@@ -570,18 +573,23 @@ func choose_scale(v: float) -> void:
 	_set_text(_compose())
 
 
-## The throat's length let go of (its row slid to it): kept for the next start, and in the log. Only
-## here: _save also runs during the speed check, whose places have lengths of their own.
+## The throat's setting let go of (its row slid to it): kept for the next start, and in the log. Only
+## here: _save also runs during the speed check, whose places have throats of their own.
 func _slid() -> void:
 	var cfg := _load()
 	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	cfg.set_value("throat", "lift", main.chosen_lift())
 	_write(cfg)
-	Journal.line("menu: throat ", main.length_text())
+	Journal.line("menu: throat ", main.throat_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
 static func saved_length(default: float) -> float:
 	return float(_load().get_value("throat", "length", default))
+
+
+static func saved_lift(default: float) -> float:
+	return float(_load().get_value("throat", "lift", default))
 
 
 ## What FrameRate has to put back at the next start, by the app's key in SteamVR's settings, while
@@ -657,7 +665,20 @@ static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 n
 ## which the throat's length is let go was late.
 static func _write(cfg: ConfigFile) -> void:
 	_written()
-	_writing = WorkerThreadPool.add_task(func() -> void: cfg.save(SETTINGS), true, "settings")
+	_writing = WorkerThreadPool.add_task(_replace.bind(cfg), true, "settings")
+
+
+## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
+## empty for a while, and an app killed right then (a crash, tools/frame.sh stop, SteamVR's panel)
+## loses every setting, with the rate to put back. The new one is read back first: on a full disk
+## ConfigFile.save says OK and leaves it empty. A power cut is another matter: only the kernel decides
+## what of it is on the disk by then, and Godot has no fsync.
+static func _replace(cfg: ConfigFile) -> void:
+	const NEW := SETTINGS + ".new"
+	cfg.save(NEW)
+	if FileAccess.get_file_as_string(NEW) != cfg.encode_to_text() or DirAccess.rename_absolute(NEW, SETTINGS) != OK:
+		DirAccess.remove_absolute(NEW)
+		Journal.line("settings: not written, the ones before stay. No room on the disk?")
 
 
 ## Returns once the file is whole: before it is read or written again, and before the app quits.
@@ -811,7 +832,7 @@ func _make_rows() -> Array[Row]:
 	return [RateRow.new(self, "rate", "частота"), ScaleRow.new(self, "scale", "разрешение"),
 			FovRow.new(self, "fov", "фовеация"), ZonesRow.new(self, "zones", "зоны фовеации"),
 			GazeRow.new(self, "gaze", "точка взгляда"), BeamRow.new(self, "beam", "луч прицела"),
-			LengthRow.new(self, "length", "длина горла"),
+			LengthRow.new(self, "length", "длина горла"), LiftRow.new(self, "lift", "высота центра"),
 			GravRow.new(self, "grav", "гравитация"), FlyRow.new(self, "fly", "полёт"),
 			TurnRow.new(self, "turn", "поворот"),
 			StripRow.new(self, "strip", "строка частоты"),
@@ -874,15 +895,10 @@ class Row:
 		pass
 
 
-## The throat's cylinder's length (main.set_length): held left or right it shortens or stretches as
-## it is held, from nought to WormholeSpace.LENGTH_MAX; A: the video's.
-class LengthRow extends Row:
+## The throat's dimensions. A restores the video's value for this row.
+class ThroatRow extends Row:
 	func count() -> int:
 		return 1
-
-	func text(_i: int) -> String:
-		var m := 2.0 * menu.main.space.Lc
-		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
 
 	func enabled() -> bool:
 		return not menu.main.hold
@@ -890,16 +906,46 @@ class LengthRow extends Row:
 	func slides() -> bool:
 		return true
 
+	func act() -> bool:
+		reset()
+		menu._slid()
+		menu.refresh()
+		return true
+
+	func reset() -> void:
+		pass
+
+
+class LengthRow extends ThroatRow:
+	func text(_i: int) -> String:
+		var m := 2.0 * menu.main.space.Lc
+		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
+
 	func slide(dir: int, dt: float) -> void:
 		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
 		m *= exp(dir * LENGTH_RATE * dt)
 		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
 
-	func act() -> bool:
+	func reset() -> void:
 		menu.main.set_length(menu.main.LENGTH)
-		menu._slid()
-		menu.refresh()
-		return true
+
+
+class LiftRow extends ThroatRow:
+	# A tap moves one division. Holding moves one metre per second,
+	# counting whole divisions so the printed height is the actual cut.
+	const DIVISIONS := 50
+
+	func text(_i: int) -> String:
+		return ("%.2f м" % menu.main.chosen_lift()).replace(".", ",")
+
+	func slide(dir: int, dt: float) -> void:
+		var t := menu.held_for
+		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
+		var tick := roundi(menu.main.chosen_lift() * DIVISIONS) + steps * dir
+		menu.main.lift_to(float(tick) / DIVISIONS)
+
+	func reset() -> void:
+		menu.main.lift_to(menu.main.LIFT)
 
 
 ## The refresh rate (frame_rate.gd).

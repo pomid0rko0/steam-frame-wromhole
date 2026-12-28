@@ -840,6 +840,19 @@ func _length_changes() -> void:
 			U.check("%s, the throat smoothly %s: a still hand stays slower than a set-down" % [PLACES[place],
 					"from 0 to 5 m" if dir > 0 else "from 3 to 0 m"], fastest < 0.15
 					and (is_zero_approx(main.space.Lc) if dir < 0 else main.space.Lc > 2.0), "%.3f m/s at most, now %.2f m" % [fastest, 2.0 * main.space.Lc])
+		for lifts: Array in [[Main.LIFT, 1.0], [1.0, -1.5], [-1.5, Main.LIFT]]:
+			U.set_length(main, 3.0)
+			main.set_lift(lifts[0])
+			_stand(place)
+			await _step(10)
+			var fastest := 0.0
+			for k in 150:
+				main.set_lift(lerpf(lifts[0], lifts[1], (k + 1) / 150.0))
+				await _step(1)
+				fastest = U.worst(fastest, _hand(1).ball.U.length())
+			U.check("%s, the throat's centre from %.1f to %.1f m over the floor: a still hand stays slower than a set-down" % ([PLACES[place]]
+					+ lifts), fastest < 0.15, "%.3f m/s at most" % fastest)
+	main.set_lift(Main.LIFT)
 	U.set_length(main, Main.LENGTH)
 	main.place(Main.START_POS, Main.START_FORWARD)
 	main.set_fall(true)
