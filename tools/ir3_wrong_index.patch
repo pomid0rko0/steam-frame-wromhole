@@ -1,0 +1,32 @@
+Makes the headset's shader compiler say when it gets an array's index wrong (tools/adreno_stats.py
+fails the report on that line). It holds four comparisons at once for the branches they decide. One
+over that it works out anew where its branch is (reload_into), maybe blocks later, but doesn't load
+the array's index into a0.x again: "a[i].x > 4.0" then compares a[j].x, by the j loaded last. Only
+the message is added: the programs stay those the headset runs.
+
+--- a/src/freedreno/ir3/ir3_ra_predicates.c
++++ b/src/freedreno/ir3/ir3_ra_predicates.c
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/log.h"
+ #include "ir3.h"
+ #include "ir3_ra.h"
+ #include "ir3_shader.h"
+@@ -545,5 +546,15 @@
+          list_delinit(&def->instr->node);
+    }
+ 
++   foreach_block (block, &v->ir->block_list) {
++      struct ir3_instruction *mova = NULL;
++      foreach_instr (instr, &block->instr_list) {
++         if (reads_addr0(instr) && instr->address->def->instr != mova)
++            mesa_logi("ir3: an array read at another read's index");
++         if (writes_addr0(instr))
++            mova = instr;
++      }
++   }
++
+    ralloc_free(ctx);
+ }

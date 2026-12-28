@@ -14,8 +14,11 @@ FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_wav
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
+                  r"|(?P<wrong>ir3: an array read at another read's index)"
                   r'|Native code for unnamed (?P<starts>\w+) shader .* with blake3 (?P<code>\w+):'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
+# shader_programs.gd's last program: the compiler gets an array's index wrong there, and has to say so
+WRONG = 'wrong_index'
 # The programs Godot asks for when a mesh gets its material, in its order (RenderForwardMobile::
 # _mesh_compile_pipelines_for_surface): they draw until the specialised one is compiled. The app has
 # no shadows, and only the shaders that write depth get the last two.
@@ -34,7 +37,7 @@ def sections(text):
         if m['edge'] == 'ing':
             if shader or m['shader'] in result:
                 raise ValueError(f'{m["shader"]}: begins inside {shader} or for the second time')
-            shader, programs, block = m['shader'], {}, None
+            shader, programs, block, wrong = m['shader'], {}, None, []
         elif shader is None:
             pass                                    # the app's start
         elif m['edge']:
@@ -45,8 +48,17 @@ def sections(text):
                     if len(variant['fields']) != len(FIELDS) or {n for _, n in variant['fields']} != set(FIELDS):
                         raise ValueError(f'{shader}: incomplete or duplicate statistics of program {number}')
                     variant.update({name: int(n) for n, name in variant.pop('fields')})
+            if wrong and shader != WRONG:
+                raise ValueError(f'{shader}: of its programs ({m["asked"]}) these would read an array at a wrong index '
+                                 f'in the headset: {sorted(set(wrong))}. tools/ir3_wrong_index.patch says how. Pick '
+                                 'the element without an index there, as in "i == 0 ? a[0] : a[1]"')
+            if shader == WRONG and not wrong:
+                raise ValueError(f'{shader}: the compiler gets the index right now, and tools/ir3_wrong_index.patch can go, '
+                                 'or it no longer says that it does not')
             result[shader] = m['asked'], list(programs.values())
             shader = None
+        elif m['wrong']:                            # it comes before the program's own lines
+            wrong.append(len(programs) + 1)
         elif m['starts']:
             block = dict(stage=m['starts'], code=m['code'], fields=[], lines=[])
         else:
@@ -103,11 +115,12 @@ def report(log, path=None, full=False):
     """path: None for the app's shaders, '' for all the floor's paths, or one of them."""
     found = sections(log.replace('MESA: info: ', ''))
     if path is None:
-        expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
+        expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader')) + [WRONG]
     else:
         expected = [path] if path else list(PATHS)
     if [name for name in found if not name.endswith('.gd')] != expected:
         raise ValueError(f'expected the shaders {expected}, got {list(found)}')
+    found.pop(WRONG, None)
     for shader, (asked, programs) in found.items():
         if shader.endswith('.gd'):                  # compute: the names in the order of compiling
             names = asked.split()

@@ -4,9 +4,10 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import GODOT, PATHS, report
+from adreno_stats import GODOT, PATHS, WRONG, report
 
 SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
+COMPLAINT = "ir3: an array read at another read's index\n"
 COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 
 
@@ -43,13 +44,13 @@ def app(changed='', **kwargs):
     log = 'the app starts\n' + pipeline(1, 9000)
     for i, name in enumerate(SHADERS):
         log += section(name, **kwargs) if name == changed else section(name, prog=50 + 4 * i)
-    return log
+    return log + section(WRONG, body=COMPLAINT + variant('CL', '9/1', 40), asked='true')
 
 
 def run(log, *args):
     output = StringIO()
     with redirect_stdout(output):
-        report(''.join('MESA: info: ' + s if s.startswith((';', 'N')) else s for s in log.splitlines(True)), *args)
+        report(''.join('MESA: info: ' + s if s.startswith((';', 'N', 'ir3')) else s for s in log.splitlines(True)), *args)
     return output.getvalue().splitlines()
 
 
@@ -103,6 +104,15 @@ class CompilerTests(unittest.TestCase):
         for body in ('', variant('CL', '7/1', 405)):
             with self.subTest(compute=body), self.assertRaisesRegex(ValueError, '^foveation.gd: '):
                 run(app() + COMPUTE.format(body))
+
+    def test_a_wrong_index_is_an_error(self):
+        body = pipeline(50, 2000) + COMPLAINT + pipeline(52, 1000)
+        with self.assertRaisesRegex(ValueError, r'^floor.gdshader: .* wrong index .*\[3\]'):
+            run(app('floor.gdshader', body=body))
+        # the app's start: its threads mix their lines, and each of its shaders comes again on its own
+        self.assertEqual(run(COMPLAINT + app()), run(app()))
+        with self.assertRaisesRegex(ValueError, f'^{WRONG}: '):
+            run(app().replace(COMPLAINT, ''))
 
     def test_mixed_threads_are_an_error(self):
         a, b = (variant('FRAG', key, 1000).splitlines(True) for key in ('53/1', '55/1'))
