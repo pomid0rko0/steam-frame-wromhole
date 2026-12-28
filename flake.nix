@@ -119,6 +119,7 @@
             extension = "tar.gz";
             hash = "sha256-14lPzin09nyuBK+2VsIAt6FTBg6ecdlJFe6SQXwmm3Y=";
           };
+          patches = [ ./tools/ir3_wrong_index.patch ]; # it only adds a message
           MESA_GIT_SHA1_OVERRIDE = MESA_COMMIT;
           nativeBuildInputs = with pkgs; [
             meson
