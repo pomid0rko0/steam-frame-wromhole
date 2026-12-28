@@ -1,6 +1,6 @@
 extends SceneTree
 ## The speed check (bench.gd) on the desktop, with short timings: it goes through every place each
-## way of VARIANTS (the viewer there: standing on the floor, or flying with the head on the axis; the
+## way of VARIANTS (the head there: over the floor as high as standing, or on the axis; the
 ## cube before the eyes drawn in its own; the long throat's ways at its places only), the toys at their
 ## start throughout, logs a line per place, and gives back the foveation, the cube, the tail, the
 ## toys and where the viewer stood. The menu has its row; the file Bench.ASKED starts it, once. Before
@@ -24,17 +24,17 @@ func check(name: String, good: bool, got: Variant = "") -> void:
 	U.check(name, good, str(got))
 
 
-## How far the viewer is from a place of Bench.PLACES: on the axis, the head from
-## (l, +x); standing, the feet from the chart point, on the floor.
+## How far the head is from a place of Bench.PLACES: on the axis, from (l, +x); standing, from
+## Bench.HEAD straight up from the floor's chart point.
 func _off_place(where: Variant) -> float:
 	var sp: WormholeSpace = main.space
-	var v := main.viewer
-	if where is float and not is_inf(where):
-		var hp := v.head(main.camera.transform.origin.y)
-		return 1e9 if v.standing else (sp.embed(hp[0], hp[1]) - sp.embed(main.bench._axis_l(where), Vector3(1.0, 0.0, 0.0))).length()
-	var at: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
-	var p := sp.point_from_chart(at.z, Vector3(at.x, at.y, 0.0))
-	return 1e9 if not v.standing else (sp.embed(v.l, v.n) - sp.embed(p[0], p[1])).length()
+	var hp := main.viewer.head(main.camera.transform.origin.y)
+	var there := [main.bench._axis_l(where), Vector3(1.0, 0.0, 0.0)] if where is float and not is_inf(where) else []
+	if there.is_empty():
+		var at: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
+		var p := sp.floor_point(at.z, Vector2(at.x, at.y))
+		there = sp.geodesic(p[0], p[1], sp.floor_normal(p[0], p[1]), Bench.HEAD, [])
+	return (sp.embed(hp[0], hp[1]) - sp.embed(there[0], there[1])).length()
 
 
 ## The cubes the renderer draws (out in a flat universe or in the curved zone).
@@ -60,7 +60,7 @@ func _back(when: String) -> void:
 	var b := main.bench
 	var p := main.get_pose()
 	check(when + ": back where it stood, free to move", absf(p[0] - pose_before[0]) < 1e-4 and p[1].is_equal_approx(pose_before[1])
-			and p[2][2].is_equal_approx(pose_before[2][2]) and not main.hold and main.view_pitch == 0.0 and main.view_roll == 0.0, "l %.3f" % p[0])
+			and p[2][2].is_equal_approx(pose_before[2][2]) and not main.hold and main.held_head.is_empty(), "l %.3f" % p[0])
 	check(when + ": no cube before the eyes, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 	check(when + ": no bodies in the throat", not b.throat and not b.throat_fixed)
 	check(when + ": the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT, main.throat_text())

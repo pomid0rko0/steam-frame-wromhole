@@ -128,6 +128,7 @@ func _steamos(fixed := 0) -> void:
 func _held() -> GpuClock:
 	var c := GpuClock.new()
 	c.ctl = ctl
+	OS.set_environment("LD_PRELOAD", "/nonexistent/overlay.so")    # as Steam sets it
 	c.hold(ctl + ".gpu")
 	return c
 
