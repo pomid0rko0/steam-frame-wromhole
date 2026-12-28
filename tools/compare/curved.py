@@ -30,7 +30,7 @@ Checks per eye:
         the pixels a body covers all across (sure);
       - each stands where it must: moved by up to REACH px it fits its outline no better (by MAX_GAIN of
         the outline's pixels and FEW more), its patch's centre is within MAX_OFFSET px, and it covers no
-        more and no less (by MAX_GROWN of its outline and FEW; less by the ends of a mesh besides, LAST_COLUMN). A pixel each way is less
+        more and no less (by MAX_GROWN of its outline and FEW; but for the ends of a mesh, MAX_ENDS). A pixel each way is less
         than a mesh may be off here and there, so an image is judged by its whole outline: the part of it
         where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
@@ -69,7 +69,9 @@ FEW = 20                # px: fewer say nothing: what an image or an outline may
 MAX_GAIN = 0.08         # of an outline's pixels, how much better it may fit moved, and
 MAX_GROWN = 0.3         # how many more or fewer of its kind there may be; fewer besides
 COLUMNS = 64            # at the two ends of a ball's image in the curved zone: its mesh has as many columns (Renderer.ZONE_LODS),
-LAST_COLUMN = 0.4       # and the last is a triangle where the outline goes as a root: a quarter of it, and some of the next
+                        # and the last is a triangle where the outline goes as a root: a quarter of it is bare
+LAST_COLUMNS = 2        # so of the pixels of as many there,
+MAX_ENDS = 0.4          # this much may be: only there
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
 MAX_OFFSET = 0.5        # px between the centres of a patch of one kind, as it must be and as it shows,
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
@@ -1120,32 +1122,36 @@ class Bodies:
         self.of_body = (np.array([b for b, _ in self.names])[:, None] == np.arange(len(BALLS) + len(CUBES))).astype(int)
         long = np.bincount(line[line >= 0], minlength=len(self.names)) / 2
         self.long = np.r_[long, long @ self.of_body]
-        # the last columns' pixels: those next to the ends of the angles round the eye's axis an image takes
-        last = np.zeros(len(self.names))
+        # the last columns of the balls' meshes: next to the ends of the angles round the eye's axis an image takes
         y, x = np.nonzero(self.mesh & (self.want == 1))
         T = to_tangent(self.back.n0, pixel_rays(D['eyes'][self.back.side], x.astype(float), y.astype(float)), self.back.axes)[:, 1:]
         across = np.cross(self.back.n0, np.eye(3)[np.argmin(np.abs(self.back.n0))])
         angle, of = np.arctan2(T @ np.cross(self.back.n0, across), T @ across), number[y, x]
+        ends = np.zeros((H, W), bool)
         for i in np.unique(of):
             if ZONED[self.names[i][0]]:
-                a = np.sort(angle[of == i])
-                gap = np.diff(np.r_[a, a[0] + 2 * np.pi])
-                k = np.argmax(gap)                      # what it takes is the rest of the circle
-                a = np.mod(a - a[(k + 1) % len(a)], 2 * np.pi)
-                last[i] = ((a < a.max() / COLUMNS) | (a > a.max() * (1 - 1 / COLUMNS))).sum()
-        self.last = np.r_[last, last @ self.of_body]
+                here = np.flatnonzero(of == i)
+                a = np.sort(angle[here])
+                gap = np.diff(np.r_[a, a[0] + 2 * np.pi])       # what it takes is the circle but for the largest
+                a = np.mod(angle[here] - a[(np.argmax(gap) + 1) % len(a)], 2 * np.pi)
+                here = here[(a < a.max() * LAST_COLUMNS / COLUMNS) | (a > a.max() * (1 - LAST_COLUMNS / COLUMNS))]
+                ends[y[here], x[here]] = True
+        self.ends = ends[self.near]
+        self.spare = MAX_ENDS * np.bincount(number[ends], minlength=len(self.names))
 
     def fits(self, show):
         """How a picture fits each image's outline, and each body's, all its images taken as one: how many
         fewer pixels near it show another kind than they must if it is moved by up to REACH px; and how
-        many more there show the body's kind than must."""
+        many more there show the body's kind than must, but for what a mesh may lack at its ends."""
         y, x = self.near
         want, n = self.want[self.near], len(self.names)
         off = np.stack([np.bincount(self.whose[show[y + dy, x + dx] != want], minlength=n)
                         for dy in range(-REACH, REACH + 1) for dx in range(-REACH, REACH + 1)])
         off = np.hstack([off, off @ self.of_body])
         kind = np.r_[self.code, 0][self.whose]
-        grown = np.bincount(self.whose, (show[self.near] == kind).astype(int) - (want == kind), minlength=n)
+        there = show[self.near] == kind
+        grown = np.bincount(self.whose, there.astype(int) - (want == kind), minlength=n)
+        grown = grown + np.minimum(self.spare, np.bincount(self.whose[self.ends & ~there & (want == kind)], minlength=n))
         return off[len(off) // 2] - off.min(0), grown @ self.of_body
 
     def wrong(self, show, fine=None, any=False):
@@ -1176,7 +1182,7 @@ class Bodies:
         # (moved by a pixel, an outline shorter than FEW changes fewer than that)
         gain = np.where(self.long < FEW, 0, gain / (FEW + MAX_GAIN * self.long))
         grown = np.r_[np.zeros(len(self.names)), grown]
-        grown = np.abs(grown) / (FEW + MAX_GROWN * self.long + np.where(grown > 0, 0, LAST_COLUMN * self.last))
+        grown = np.abs(grown) / (FEW + MAX_GROWN * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
         faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
                                                     (bare, 'of a body show none near', self.most_bare)) if n > most]
