@@ -12,35 +12,39 @@ extends SceneTree
 ##  - time the thread was ready to run but had no processor is taken off: the kernel counts it
 ##    (schedstat below). Work, sleep and waits for locks stay in;
 ##  - the rest is given in the Frame's time, by a loop run after every frame (_loop);
-##  - the same scene is played several times and each of its frames has the least time of them all: a
-##    machine shared with others stalls for milliseconds that the kernel does not see.
-## The least hides what comes at another frame in each pass, or once after a start. So no frame may take
-## ONCE longer in one pass than in another either. A machine's stall does, now and then: only if the
-## scene, played twice more in processes of its own, has such a frame each time, anywhere, is it the app's.
+##  - the same scene is played several times and each of its frames has the second least time of them
+##    all: a machine shared with others stalls for milliseconds that the kernel does not see, and at
+##    times runs the loop slower than the scene.
+## That hides what comes at another frame in each pass, or once after a start. So no frame may take ONCE
+## longer in one pass than in another either, nor SHARE of them all OFTEN longer. A machine's stalls do
+## that now and then: only if the scene has such frames in each of STARTS processes are they the app's.
+## Nothing here looks at the eyes' pictures, and drawing them took nine tenths of the test: they are not
+## drawn. The scripts do the same work without that.
 ## A disk is fast here and slow on the Frame, where the settings written as the row was let go took 4 ms
 ## more of that frame: the main thread may write no file at all then (the kernel's count, io below).
 ## The rest is for the headset: tools/frame.sh run --bench --play.
 
 const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
-const FEW := 2                  # passes, and up to MOST while a frame is still too long: more of the machine's
+const FEW := 5                  # passes, and up to MOST while a frame is still too long: more of the machine's
 const MOST := 7                 # stalls go, and nothing of what the scripts do every time
 # Of the Frame, ms, from ten passes of this scene in the game there (4a82adf, 144 Hz, issue #222).
-# The longest frame of its scripts, the least of FEW passes, took LONGEST, and in the busiest frame of
-# all the main thread had LEFT to spare, scripts and drawing done. So much longer they may get.
-const LONGEST := 3.0
+# The longest frame of its scripts, the second least of FEW passes, took LONGEST, and in the busiest
+# frame of all the main thread had LEFT to spare, scripts and drawing done. So much longer they may get.
+const LONGEST := 2.9
 const LEFT := 0.8
 const BUSY := LONGEST + LEFT
-# What _loop counts for: with it the longest frame, the least of FEW passes, takes LONGEST on the
-# middle one of eight of GitHub's machines too. That is found by the scene: by the loop's own time on
-# the Frame, 0.16, all would come out shorter than it is there. Next to the loop the scene is cheaper on
-# some processors than on others. There physics twice as dear can pass, three times as dear does not.
-const LOOP := 0.19
-const PAUSE := 1.0              # s let go, so that the field lines are there before the row is held again
+# What _loop counts for: with it the longest frame takes LONGEST on the middle one of eight of GitHub's
+# machines too. On the Frame the loop itself took from 0.18 to 0.25.
+const LOOP := 0.21
+const PAUSE := 1.0              # s let go, before the row is held again
 const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
-# ms by this machine's clock, as a delay is no shorter on a faster one. GitHub's stalled so long in one
-# pair of passes of 128, and a frame so much longer is late on the Frame whatever it is.
-const ONCE := 6.0
+# ms by this machine's clock, as a delay is no shorter on a faster one. Of 128 healthy processes on
+# GitHub's machines four had a frame ONCE longer, and none more than 0.13% of them OFTEN longer.
+const ONCE := 4.5
+const OFTEN := 3.0
+const SHARE := 0.002
+const STARTS := 4
 const AGAIN := "LENGTH_HOLD_AGAIN"     # set in a process that plays the scene again, and before what it found
 
 var main: Main
@@ -145,7 +149,7 @@ func _count() -> void:
 
 func _after() -> void:
 	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
-			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "stale": main.renderer.lines_stale(),
+			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0,
 			"in_zone": main.renderer.zone_count, "toys": _toys()}
 	_count()
 	_start()
@@ -161,9 +165,14 @@ func _toys() -> int:
 	return hash(at)
 
 
+## The field lines are built meanwhile, by a worker, once the length is let go. It takes Godot's lock on
+## its objects again and again, and where another test takes the processor from it then, the main thread
+## waits: up to 60 ms on GitHub's machines. So it has its time between two frames here.
 func _wait(seconds: float) -> void:
 	for i in roundi(seconds * RATE):
 		await process_frame
+		while main.renderer._lines_task >= 0 and not WorkerThreadPool.is_task_completed(main.renderer._lines_task):
+			OS.delay_usec(100)
 
 
 ## The D-pad held that way until the length is end and a little on, then let go.
@@ -216,6 +225,7 @@ func _scene() -> void:
 
 func _run() -> void:
 	await _wait(0.2)
+	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
 	await _wait(0.2)
 	await _delays()
@@ -227,9 +237,6 @@ func _run() -> void:
 		await _hold(&"dpad_left", 0.0)
 		passes.append(frames)
 		frames = []
-		var until := Time.get_ticks_msec() + 10000
-		while main.renderer.lines_stale() and Time.get_ticks_msec() < until:
-			await process_frame
 		U.check("let go, the field lines are there for the new length", main.renderer.arrows_shown and not main.renderer.lines_stale())
 	_report()
 	U.finish(self, hmd, [left, right])
@@ -238,12 +245,12 @@ func _run() -> void:
 ## Whether the scene has to be played once more.
 func _more() -> bool:
 	return passes.size() < FEW or \
-			not OS.has_environment(AGAIN) and passes.size() < MOST and _least()[0][0] >= BUSY
+			not OS.has_environment(AGAIN) and passes.size() < MOST and _usual()[0][0] >= BUSY
 
 
 ## The measurement notices BUSY more in the scripts, whether they sleep or work.
 func _delays() -> void:
-	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed([frames])[-1] * 1000.0))
+	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed(frames)[-1] * 1000.0))
 	# three times BUSY: one after another the loops go faster than the first after a frame
 	var work := func() -> void:
 		for i in ceili(3.0 * BUSY / LOOP):
@@ -267,16 +274,13 @@ func _delays() -> void:
 
 
 func _notices(what: String) -> void:
-	var took := last.own * _speed([frames])[-1] as float
+	var took := last.own * _speed(frames)[-1] as float
 	U.check("the measurement notices %.1f ms %s" % [BUSY, what], took >= BUSY, _text([took, last]))
 
 
-## How many times as long the Frame takes for the same work, for every frame of the passes.
+## How many times as long the Frame takes for the same work, for every frame of a pass.
 static func _speed(of: Array) -> Array[float]:
-	var loops := of[0].map(func(f: Dictionary) -> float: return f.loop) as Array
-	for p in of:
-		for i in mini(p.size(), loops.size()):
-			loops[i] = minf(loops[i], p[i].loop)
+	var loops := of.map(func(f: Dictionary) -> float: return f.loop)
 	var out: Array[float] = []
 	for i in loops.size():
 		var near := loops.slice(maxi(i - NEAR, 0), i + NEAR + 1)
@@ -295,36 +299,39 @@ func _text(one: Array) -> String:
 			% [one[0], f.own, f.waited, f.length, ", ".join(parts)]
 
 
-## The scene's frames, the longest first, each [the Frame's ms, the frame] of the pass where it took
-## least. more: ms of the Frame's added to the middle one in every pass.
-func _least(more := 0.0) -> Array:
-	var speed := _speed(passes)
-	var alike := {}            # by the frame's place in its pass, then those that take in new field lines, whenever a worker has them
-	for p in passes:
-		var taken := speed.size()
-		for i in mini(p.size(), speed.size()):
-			var one := [p[i].own * speed[i] + (more if i == speed.size() / 2 else 0.0), p[i]]
-			var places := [i]
-			if i > 0 and p[i - 1].stale and not p[i].stale:
-				places.append(taken)
-				taken += 1
-			for k: int in places:
-				if not alike.has(k) or one[0] < alike[k][0]:
-					alike[k] = one
-	var all := alike.values()
-	all.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+## The scene's frames, the longest first, each [the Frame's ms, the frame] of the pass where it took the
+## second least. more: ms of the Frame's added to the middle one in every pass.
+func _usual(more := 0.0) -> Array:
+	var speeds := passes.map(_speed)
+	var by_time := func(a: Array, b: Array) -> bool: return a[0] < b[0]
+	var all := []
+	for i in _length():
+		var took := []
+		for k in passes.size():
+			took.append([passes[k][i].own * speeds[k][i] + (more if i == _length() / 2 else 0.0), passes[k][i]])
+		took.sort_custom(by_time)
+		all.append(took[1])
+	all.sort_custom(by_time)
+	all.reverse()
 	return all
 
 
-## The frames that took ONCE longer than in another pass, as [pass, frame, ms longer].
-func _long() -> Array:
+## Frames that every pass has.
+func _length() -> int:
+	return passes.map(func(p: Array) -> int: return p.size()).min()
+
+
+## The frames that took OFTEN longer than in another pass, as [pass, frame, ms longer], the longest
+## first, if one took ONCE longer or they are SHARE of all.
+func _strays() -> Array:
 	var out := []
-	for i in passes.map(func(p: Array) -> int: return p.size()).min() as int:
+	for i in _length():
 		var own := passes.map(func(p: Array) -> float: return p[i].own)
 		for k in own.size():
-			if own[k] - own.min() >= ONCE:
+			if own[k] - own.min() >= OFTEN:
 				out.append([k, i, snappedf(own[k] - own.min(), 0.1)])
-	return out
+	out.sort_custom(func(a: Array, b: Array) -> bool: return a[2] > b[2])
+	return out if out and (out[0][2] >= ONCE or out.size() >= SHARE * _length() * passes.size()) else []
 
 
 ## This process's command. OS.get_cmdline_args leaves out what Godot has taken itself, as --fixed-fps.
@@ -354,9 +361,9 @@ func _again() -> Array:
 
 
 func _report() -> void:
-	var long := _long()
+	var strays := _strays()
 	if OS.has_environment(AGAIN):
-		print(AGAIN, JSON.stringify(long))
+		print(AGAIN, JSON.stringify(strays))
 		return
 	var n: int = passes[0].size()
 	U.check("every pass is the same scene", passes.all(func(p: Array) -> bool: return p.size() == n and range(n).all(
@@ -375,16 +382,15 @@ func _report() -> void:
 	# a build started then is of no use, its length gone before it is done, and it can hold up the
 	# main thread (Renderer._lines_ready)
 	U.check("no field lines are built while the length changes", slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
-	U.check("3 ms more in the same frame of every pass would be noticed", _least(3.0)[0][0] >= BUSY)
-	var all := _least()
+	U.check("3 ms more in the same frame of every pass would be noticed", _usual(3.0)[0][0] >= BUSY)
+	var all := _usual()
 	var fits: bool = all[0][0] < BUSY
 	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, fits,
 			"in %d passes, of %d frames half take %.1f ms, the longest %s" % [passes.size(), n, all[all.size() / 2][0], _text(all[0])])
 	if not fits:
 		return      # it fails already, and playing on takes minutes
-	var tries := [long]
-	while long and tries.size() < 3:
-		long = _again()
-		tries.append(long)
-	U.check("not every time the scene is played a frame's scripts take %.1f ms longer than in another pass" % ONCE, long.is_empty(),
-			"[pass, frame, ms longer] by process: %s" % [tries.map(func(of: Array) -> Array: return of.slice(0, 9))])
+	var starts := [strays]
+	while starts[-1] and starts.size() < STARTS:
+		starts.append(_again())
+	U.check("not every time the scene is played frames' scripts take longer than in another pass, one %.1f ms or %.1f%% of them %.1f" % [ONCE, 100.0 * SHARE, OFTEN],
+			starts[-1].is_empty(), "by process, [pass, frame, ms longer]: %s" % [starts.map(func(of: Array) -> String: return "%d, %s" % [of.size(), of.slice(0, 5)])])
