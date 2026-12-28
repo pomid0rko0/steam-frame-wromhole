@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import in_box  # noqa: F401
+import in_flake  # noqa: F401
 import moderngl
 import numpy as np
 import app
@@ -46,8 +46,9 @@ class DiagnosticTests(unittest.TestCase):
 
         table = self.uploads['g_tab']
         faults = {'every column one on': moved(table, 1), 'every row one on': moved(table, 0),
-                  'one column': moved(table, 1, 77), 'one row': moved(table, 0, 20),
-                  'turn and length changed over': table[..., ::-1], 'half floats': table.astype('f2').astype('f4')}
+                  'one column': moved(table, 1, 77), 'one row': moved(table, 0, 40),
+                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * np.float32([1, 1, 0, 0]),
+                  'half floats': table.astype('f2').astype('f4')}
         self.assertTrue(table_check('as it is', Space(), self.uploads))
         for name, fault in faults.items():
             with self.subTest(fault=name), redirect_stdout(StringIO()):
@@ -71,7 +72,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_missing_counter_and_no_op_faults(self):
         gpu = Gpu(self.ctx, Space(), self.uploads)
         with self.assertRaisesRegex(ValueError, 'unknown GPU mode'):
-            gpu.run(19, [])
+            gpu.run(99, [])
         with self.assertRaisesRegex(RuntimeError, 'counter'):
             search_trials(gpu, np.zeros((16, 3)))
         with self.assertRaisesRegex(RuntimeError, 'NaN'):
@@ -99,9 +100,8 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(measure(shaders), baseline)
             geo = shaders / 'geo.gdshaderinc'
             source = geo.read_text()
-            # The compiler accepts all three mutations. The probes must catch
-            # disabled emulation even on hardware that already rounds the weights.
-            for flag, error in [('REF_GEOMETRY', '1/256'), ('sin', 'Turnip'), ('cos', 'Turnip')]:
+            # The compiler accepts both mutations. The probe must catch disabled emulation.
+            for flag, error in [('sin', 'Turnip'), ('cos', 'Turnip')]:
                 geo.write_text(f'#undef {flag}\n' + source)
                 with self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, error):
                     Gpu(self.ctx, Space(), self.uploads, shaders=shaders)
@@ -119,10 +119,10 @@ class DiagnosticTests(unittest.TestCase):
             'vec4 lens_body[4], lens_cull[4]; vec2 lens_n;', *sources, kernel)))
         # A fixed fixture, independent of changes to the initial scene.
         for k, v in dict(g_prof=(3, 1, 4, 4 + np.pi/2), g_prof2=(4, 0, 3, 0),
-                         g_lift=5, g_tabx=(0, 1, 2, 2)).items():
+                         g_lift=5, g_tabx=(2/3, 2, 1, 1)).items():
             if k in program:
                 program[k] = v
-        texture = self.ctx.texture((2, 2), 2, dtype='f4', data=bytes(32))
+        texture = self.ctx.texture((3, 2), 4, dtype='f4', data=bytes(3 * 2 * 16))
         texture.use(0)
         out = self.ctx.buffer(reserve=4 * 16)
         out.bind_to_storage_buffer(1)

@@ -6,9 +6,10 @@ void main() {
 	if (i >= 4) return;
 	float l = i == 1 ? 4.5 : (i == 2 ? 1.0 : 6.0);
 	vec4 D = vec4((i == 3 ? 1.0 : -1.0) * sqrt(1.0 - 0.75 * 0.75), 0.0, 0.75, 0.0);
-	vec3 pos, dir;
-	float sheet, way;
-	bool enters = geo_exit(l, vec3(4.5, 0.5, 1.5), vec3(1, 0, 0), D, pos, dir, sheet, way);
+	vec3 eye = vec3(4.5, 0.5, 1.5), t;
+	float ca, sa, b, gap, sigma;
+	bool enters = geo_exit_ray(l, eye, vec3(1, 0, 0), D, ca, sa, t, b, gap, sigma);
+	float way = enters ? geo_exit_way(l, eye, b, sigma, gap, false).y : 0.0;
 
 	// Down to the floor through a sphere, or up to the sky away from it. The
 	// loose culling sphere admits both rays to the exact intersection test.

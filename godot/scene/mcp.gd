@@ -39,6 +39,7 @@ var _shot: Peer
 var _width := 0
 var _requested := 0
 var _since_release := -1
+var _releasing: Peer       # to answer once the picture is back
 
 
 func _init(m: Main, version: String, listen_port := 47653) -> void:
@@ -102,11 +103,17 @@ func _exit_tree() -> void:
 ## Poll between complete draws. A client may replace the input to the next
 ## frame, including the two projections and the size of the XR viewport.
 func _poll() -> void:
+	# Whoever took the headset needs a picture sooner than a full frame rate in its first third of a second.
 	if control and main.wear.busy != "":
-		controller.ended = "Control has ended and the live scene is back. %s " % main.wear.busy
-		if not job.is_empty():
-			controller.fail(controller.ended)
-		_release()
+		if not control.ended:
+			controller.ended = "Control has ended and the live scene is back. %s " % main.wear.busy
+			if not job.is_empty():
+				controller.fail(controller.ended)
+			_release(true)
+		else:
+			_return(true)
+	elif control and control.ended:
+		_return()
 	if server.is_connection_available():
 		var socket := server.take_connection()
 		if clients.size() < 8:
@@ -118,6 +125,8 @@ func _poll() -> void:
 		if not c.poll(build, tools, _call):
 			if c == controller:
 				_release()
+			if c == _releasing:
+				_releasing = null
 			if c == _shot:
 				_shot = null
 			c.close()
@@ -183,10 +192,12 @@ func _before_draw() -> void:
 	if _shot and _width >= 0:
 		eyes.request(_width, _draw, _captured.bind(_shot, _requested, _draw))
 		_width = -1
+	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
+	var drawn := Frame.new() if not _draw and control and control.ended else _draw
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
 	var size := main.xr_view.size
-	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, size, main.camera.near, main.camera.far))
+	RenderingServer.call_on_render_thread(views.prepare.bind(drawn, size, main.camera.near, main.camera.far))
 
 
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
@@ -246,14 +257,27 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	peer.answer(data, [pair[0].png, pair[1].png])
 
 
-func _release() -> void:
+## Nobody controls the scene from here on. The headset's picture follows once the GPU is ready for it.
+func _release(at_once := false) -> void:
 	current = control.original
+	controller = null
+	job = {}
+	control.end()
+	_return(at_once)
+
+
+func _return(at_once := false) -> void:
+	if not at_once and not control.warm():
+		return
 	_since_release = 0
 	main.drive = main.live_frame
 	control.release()
+	Journal.line("Scene MCP: control has ended, the headset has its picture back after %d ms (%s)" % [
+			Time.get_ticks_msec() - control.ended, control.clocks()])
 	control = null
-	controller = null
-	job = {}
+	if _releasing:
+		_releasing.answer({"released": true, "restored": current.number})
+		_releasing = null
 
 
 func _first() -> int:
@@ -270,7 +294,7 @@ func _state(f: Frame) -> Dictionary:
 		data.recorded = f.recorded
 		data.marker = main.build_info
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
-		"controlled": control != null, "headset": main.wear.status(), "radius_m": Main.THROAT_RADIUS, "lift_m": Main.LIFT, "fillet_m": Main.FILLET})
+		"controlled": control != null, "headset": main.wear.status(), "radius_m": Main.THROAT_RADIUS, "fillet_m": Main.FILLET})
 	return data
 
 
@@ -319,7 +343,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 			_width = int(args.width)
 			_requested = Time.get_ticks_msec()
 		"take_control":
-			if controller:
+			if control:
 				c.fail("Scene already controlled")
 			elif main.wear.busy != "":
 				c.fail(main.wear.busy + " Someone may be using it, so the scene stays live.")
@@ -333,8 +357,8 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 			if c != controller:
 				c.fail(c.ended + "This connection needs take_control first. Only with permission and nobody wearing the headset.")
 			elif tool == "release":
+				_releasing = c
 				_release()
-				c.answer({"released": true, "restored": current.number})
 			else:
 				_start(c, tool, args)
 

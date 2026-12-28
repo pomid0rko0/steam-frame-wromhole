@@ -11,6 +11,7 @@ const Server := preload("res://scene/mcp.gd")
 var main: Main
 var hmd
 var right: XRControllerTracker
+var left: XRControllerTracker     # _support_episode's
 var server: Server
 var client := Client.new(self)
 var paces := 0
@@ -269,12 +270,19 @@ func _in_use() -> void:
 			Journal.line("meanwhile ", said.size(), ", ", sign)
 			said.append("meanwhile %d, %s" % [said.size(), sign])
 			OS.delay_msec(5)      # time enough for the log's thread
+		# Asked as it is drawn: before ControlSession.hold such a frame has the headset's camera.
+		var follows := []
+		var look := func() -> void:
+			if server.views._listening:
+				follows.append(main.recentered or main.camera.transform == hmd.head)
+		RenderingServer.frame_pre_draw.connect(look)
 		U.check("listening to the headset", await _listen(3) == 3)
+		RenderingServer.frame_pre_draw.disconnect(look)
 		hmd.at_end = Callable()
 		var shot := await _call("eyes")
 		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
 				and shot.data.head == live.head and shot.data.eyes == live.eyes
-				and not main.recentered and main.camera.transform != hmd.head)
+				and follows.size() > 1 and true not in follows, "%s" % [follows])
 		var kept: Array = server.logbook.recent(4096, 0, 0).lines.map(func(l: Dictionary) -> String: return l.text)
 		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
 				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
@@ -309,7 +317,7 @@ func _in_use() -> void:
 
 func _finish() -> void:
 	client.close()
-	U.finish(self, hmd, [right])
+	U.finish(self, hmd, [left, right] if left else [right])
 
 
 ## In flight the feet follow the head. Returning via the feet alone and calculating
@@ -354,9 +362,10 @@ func _live_throw() -> void:
 		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 		await process_frame
 		right.set_input(&"by_button", false)
-	# Release before waiting for a network reply. Holding the last pose
-	# for a few extra draws can turn a throw into a gentle set-down.
+	# Release before waiting for a network reply, with the hand still on its way.
+	# Holding the last pose for one more draw turns a throw into a set-down.
 	var held_at := server.last
+	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0.1, 1.5, -0.5 - 0.022 * 12)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	right.set_input(&"grip", 0.0)
 	for i in 6:
 		hmd.head.basis = Basis(Vector3.UP, 0.06 * i)
@@ -373,6 +382,7 @@ func _live_throw() -> void:
 	hmd.size = Vector2i(304, 288)
 	main.menu._set_foveation(2)
 	main.set_length(74.0)
+	main.set_lift(1.0)
 	right.invalidate_pose(&"grip")
 	right.set_input(&"ax_button", true)
 	for i in 6:
@@ -382,12 +392,13 @@ func _live_throw() -> void:
 	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _take()
-	U.check("scene and device changed", live.settings.eye_size != plain.data.settings.eye_size
+	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.data.settings.eye_size
 			and live.eyes != plain.data.eyes and live.objects != plain.data.objects)
 	for pair in [warped, plain]:
 		var f: Dictionary = pair.data
 		var recalled := await _state("replay", {"first": held.frame, "last": f.frame})
 		var shot := await _call("eyes", {"width": 0})
+		U.check("the cut is restored for replay", main.space.lift == f.settings.lift_m)
 		for key in ["head", "gaze", "viewer", "controllers", "objects", "settings", "eyes", "us", "dt"]:
 			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.data[key])
 		for i in 2:
@@ -463,6 +474,36 @@ func _live_throw() -> void:
 			and back.eyes == live.eyes and back.settings == live.settings and not back.controllers[1].tracked)
 
 
+## The menu slides the throat's height and length while a ball rests where the floor bends and
+## another falls. A simulated episode has to slide them in the same frames.
+func _slide_episode() -> void:
+	main.hands.empty()
+	main.toys.world.reset()
+	var throat := [main.space.lift, 2.0 * main.space.Lc]
+	main.set_lift(1.0)
+	main.place(Vector3(6.0, 0.0, 0.0), Main.START_FORWARD)
+	main.toys.ball_on_floor(1.0, Vector2(3.1, 0.4), 0.2, Color.WHITE)
+	main.toys.drop()
+	for i in 3:
+		await process_frame
+	var first := server.last
+	for i in 12:
+		if i % 3 == 0:
+			main.set_length(2.0 * main.space.Lc + 0.3)
+		else:
+			main.set_lift(main.space.lift + (0.02 if i < 6 else -0.05))
+		await process_frame
+	var last := server.last
+	await _state("take_control")
+	var clip := await _state("save_episode", {"first": first, "last": last})
+	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("the throat slides in a simulated episode as it did live", replayed.difference.is_empty()
+			and is_equal_approx(replayed.settings.lift_m, 0.88), str(replayed.difference).left(200))
+	await _state("release")
+	main.set_lift(throat[0])
+	main.set_length(throat[1])
+
+
 ## The menu open in a recorded frame: a value stepped to and not yet in effect, the speed check's
 ## result, every row. By the time of the replay all of it is different, and release brings that back.
 func _open_menu() -> void:
@@ -534,9 +575,8 @@ func _missing(want: Array, got: Array) -> String:
 	return str(want.filter(func(s: String) -> bool: return not got.has(s))).left(300)
 
 
-# Start inside a pull. Force a machine which can try only one trajectory
-# per frame while recording, then replay on our ordinary fast machine.
-func _pull_episode() -> void:
+# A pull up to the frame after the flick, the ball on its way. Returns null if the hand pulled nothing.
+func _begin_pull() -> BallWorld.Body:
 	hmd.head = Transform3D(Basis.IDENTITY, Vector3(0, 1.6, 0))
 	for i in 4:
 		await process_frame
@@ -546,11 +586,8 @@ func _pull_episode() -> void:
 	var toy := main.toys.ball_on_floor(1.0, Vector2(13, 0.4), 0.25, Color.WHITE)
 	var at := Vector3(0.2, 1.2, -0.3)
 	var b := Basis.looking_at(Vector3(0.4, 0.25, 3.0) - at)
-	main.drive = func(dt: float) -> void:
-		var input := Controls.new()
-		input.read(main)
-		input.right.flights = 1
-		main.advance(dt, input)
+	right.set_input(&"grip", 0.0)
+	main.drive = main.live_frame
 	for name in [&"grip", &"aim"]:
 		right.set_pose(name, Transform3D(b, at), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	for i in Hands.AIM_EVERY + 1:
@@ -558,16 +595,26 @@ func _pull_episode() -> void:
 	right.set_input(&"grip", 1.0)
 	await process_frame
 	var hand := main.hands.list[1]
-	var first := 0
-	for i in 90:
-		var grip := Transform3D(b * Basis(Vector3.RIGHT, min(i + 1, 8) * 10.0 / 60.0), at)
+	for i in 8:
+		var grip := Transform3D(b * Basis(Vector3.RIGHT, (i + 1) * 10.0 / 60.0), at)
 		right.set_pose(&"grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 		await process_frame
-		if hand.pull and hand.pull.tries == 1:
-			first = server.last
+		if hand.pull:
+			await process_frame
+			return toy
+	return null
+
+
+# Start before the flick and replay the pull to its catch.
+func _pull_episode() -> void:
+	var toy := await _begin_pull()
+	var hand := main.hands.list[1]
+	var first := server.last - 3
+	for i in 90:
 		if hand.held:
 			break
-	if not U.check("recorded a pull from its first iteration to a catch", first > 0 and hand.held == toy):
+		await process_frame
+	if not U.check("recorded a pull from before its flick to a catch", toy != null and hand.held == toy):
 		return
 	var end := server.last
 	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
@@ -575,9 +622,9 @@ func _pull_episode() -> void:
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var args := {"episode": clip.episode, "mode": "simulate"}
 	var replayed := await _state("play_episode", args)
-	U.check("same trials per step, launch and catch", replayed.difference.is_empty()
+	U.check("the same flick, flight and catch", replayed.difference.is_empty()
 			and replayed.timeline == clip.events and replayed.controllers[1].held == toy.id
-			and clip.events[0].reason == "pull" and clip.events[0].frame > first + 1, str(replayed.difference))
+			and clip.events[0].reason == "pull" and clip.events[0].frame > first, str(replayed.difference))
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
 	client.begin("tools/call", {"name": "play_episode", "arguments": args})
@@ -592,6 +639,102 @@ func _pull_episode() -> void:
 	U.check("disconnect in a saved episode returns the original hand, toy and views",
 			not server.control and server.job.is_empty() and main.hands.list[1] == hand and hand.held == toy
 			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
+
+
+# A pulled ball on its way. Control, a replay and the return each put back both the pull and the ball,
+# also when the replayed frame has another throat length than the live scene.
+func _pull_control() -> void:
+	await _connect()
+	var hand := main.hands.list[1]
+	for stretched in [false, true]:
+		var what := "the length changed since" if stretched else "taken over in its flight"
+		var toy := await _begin_pull()
+		var still := func(_dt: float) -> void: pass    # wait here for the request to arrive
+		main.drive = still
+		await process_frame
+		if not U.check("a ball is on its way (%s)" % what, toy != null and hand.pull != null and toy.held == &""):
+			return
+		var flying := server.last
+		if stretched:
+			main.set_length(2.0 * main.space.Lc - 10.0)
+			main.drive = main.live_frame
+			for i in 60:
+				await process_frame
+			U.check("%s: the ball was caught meanwhile" % what, hand.held == toy and hand.pull == null)
+			right.set_input(&"grip", 0.0)
+			for i in 5:
+				await process_frame
+		var live := await _take()
+		var seen := await _state("replay", {"first": flying})
+		U.check("%s: the replayed ball flies again" % what, _object(seen, toy.id).held == ""
+				and seen.controllers[1].pull == toy.id and seen.controllers[1].held == null)
+		var caught := await _state("step", {"frames": 90, "seconds_per_frame": 1.0 / 60.0})
+		U.check("%s: under control it comes and is caught" % what, caught.controllers[1].held == toy.id
+				and caught.controllers[1].pull == null and _object(caught, toy.id).held == "right_hand")
+		await _state("replay", {"first": flying})
+		var missed := await _state("step", {"frames": 150, "seconds_per_frame": 1.0 / 60.0, "right": {"grip": 0}})
+		U.check("%s: the grip opened, it is free" % what, missed.controllers[1].held == null
+				and missed.controllers[1].pull == null and _object(missed, toy.id).held == "")
+		await _state("replay", {"first": flying})
+		await _state("release")
+		U.check("%s: back in the scene before control" % what, 2.0 * main.space.Lc == live.settings.length_m
+				and seen.settings.length_m == live.settings.length_m + (10.0 if stretched else 0.0))
+		for i in 90:
+			await process_frame
+		if stretched:
+			U.check("%s: the ball stays free" % what, toy.held == &"" and hand.held == null and hand.pull == null)
+		else:
+			U.check("%s: the live pull goes on to the catch" % what, hand.held == toy and toy.held == &"right_hand"
+					and hand.pull == null)
+	right.set_input(&"grip", 0.0)
+
+
+static func _object(state: Dictionary, id: String) -> Dictionary:
+	return state.objects.filter(func(b: Dictionary) -> bool: return b.id == id)[0]
+
+
+# A stack settles, sleeps, and comes down when a new cube takes the place of the oldest, its bottom
+# one. The impulses the contacts go on from (BallWorld.pushes) and what a sleeping cube rests on
+# belong to the scene as much as the toys' places: without either a replay parts from the recording.
+func _support_episode() -> void:
+	await _connect()
+	main.drive = main.live_frame
+	right.set_input(&"grip", 0.0)
+	left = U.controller(&"left_hand")
+	left.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(-0.3, 1.2, -0.4)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+	main.hands.empty()
+	main.toys.world.reset()
+	var half := Hands.NEW_CUBE_HALF
+	var cubes: Array[BallWorld.Cube] = []
+	for i in BallWorld.MAX_CUBES:
+		var x := Vector3(13.0 + 0.02 * (i % 2), 0.4, half + (2.0 * half + 0.01) * i) if i < 3 else Vector3(11.0 + i, -2.0, half)
+		var p := main.space.point_from_chart(1.0, x)
+		var axes := []
+		for ax: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
+			axes.append(WormholeSpace.vector_from_chart(1.0, p[1], ax))
+		cubes.append(main.toys.world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, Color.WHITE))
+	for i in 8:
+		await process_frame
+	var first := server.last
+	var awake := not BallWorld.asleep(cubes[2]) and not main.toys.world.pushes.is_empty()
+	for i in 72:
+		await process_frame
+	var slept := cubes.all(BallWorld.asleep)
+	var up := main.space.height(cubes[2].l, cubes[2].n)
+	left.set_input(&"ax_button", true)
+	await process_frame
+	left.set_input(&"ax_button", false)
+	for i in 20:
+		await process_frame
+	var fell := up - main.space.height(cubes[2].l, cubes[2].n)
+	var end := server.last
+	await _take()
+	var clip := await _state("save_episode", {"first": first, "last": end})
+	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("same stack settling and same fall without its bottom cube", awake and slept and fell > 0.2 and replayed.difference.is_empty()
+			and clip.events.any(func(e): return e.id == cubes[0].id and e.reason == "capacity"),
+			"slept %s, fell %.2f m, %s" % [slept, fell, replayed.difference])
+	await _state("release")
 
 
 func _lifetimes() -> void:
@@ -620,6 +763,104 @@ func _lifetimes() -> void:
 	await _state("replay", {"first": start.frame})
 	var branch := await _state("step")
 	await _reject("save_episode", {"first": start.frame, "last": branch.frame}, "branch")
+
+
+class Drawn extends CompositorEffect:
+	var n := 0
+
+	func _init() -> void:
+		effect_callback_type = CompositorEffect.EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
+
+	func _render_callback(_type: int, _data: RenderData) -> void:
+		n += 1
+
+
+## While the picture stands still the kernel lowers the GPU's clock. The headset must not get its
+## frames before the clock is back, and the GPU gets work meanwhile, or the clock would stay (#195).
+func _clock() -> void:
+	if client.socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		await client.open(server.server.get_local_port())
+	var dir := "user://gpu"
+	DirAccess.make_dir_recursive_absolute(dir)
+	var run_at := func(mhz: int) -> void:
+		var f := FileAccess.open(dir + "/cur_freq", FileAccess.WRITE)
+		f.store_line(str(mhz * 1_000_000))
+	main.rate.gpu_clock = dir
+	var effect := Drawn.new()
+	var compositor := main.camera.compositor
+	compositor.compositor_effects = compositor.compositor_effects + [effect]
+	for fall in [422, 834]:
+		run_at.call(834)
+		await _take()
+		var original := server.control.original
+		run_at.call(fall)
+		var reply := []
+		(func() -> void: reply.append(await _state("release"))).call()
+		while server.controller:
+			await process_frame
+		if fall == 834:
+			U.check("a clock that never fell delays nothing", server.control == null and XRServer.primary_interface == hmd)
+		else:
+			if server.control:
+				server.control.ended += 60_000    # not the time limit
+			var before := effect.n
+			for i in 8:
+				await process_frame
+			U.check("a lowered GPU clock: the headset waits, so does the answer", server.control != null
+					and XRServer.primary_interface == server.views and not main.rate.is_processing() and reply.is_empty())
+			U.check("... and every frame is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
+			run_at.call(903)
+			for i in 3:
+				await process_frame
+			U.check("the clock is back: so is the picture", server.control == null and XRServer.primary_interface == hmd
+					and main.rate.is_processing())
+		while reply.is_empty():
+			await process_frame
+		U.check("the answer names the saved frame", reply[0].released and reply[0].restored == original.number)
+	# The clock never comes back. README.md promises the picture after 0.2 s all the same. Set the
+	# time of release instead of measuring the wait: a loaded machine draws slowly.
+	for late in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		var reply := []
+		(func() -> void: reply.append(await _state("release"))).call()
+		while server.controller:
+			await process_frame
+		if server.control:
+			server.control.ended = Time.get_ticks_msec() + (-200 if late else 60_000)
+		for i in 3:
+			await process_frame
+		U.check("0.2 s are over: the picture is back at any clock" if late else "a clock that stays low: the headset still waits",
+				(server.control == null) == late)
+		if server.control:
+			server.control.ended = 1
+		while reply.is_empty():
+			await process_frame
+	# wear.gd promises a wearer the picture within one listening frame. No waiting for the clock then.
+	for waiting in [false, true]:
+		run_at.call(834)
+		await _take()
+		run_at.call(231)
+		if waiting:
+			client.begin("tools/call", {"name": "release", "arguments": {}})
+			while server.controller:
+				await process_frame
+			server.control.ended += 60_000
+			for i in 3:
+				await process_frame
+		var held := server.control != null
+		hmd.sensor = true
+		while main.wear.busy == "":
+			await process_frame
+		U.check("%s, the GPU still slow, the headset is put on: its picture is back in the same frame"
+				% ("control is ending" if waiting else "under control"), held and server.control == null
+				and XRServer.primary_interface == hmd)
+		if waiting:
+			await client.reply("tools/call")
+		hmd.sensor = false
+	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
+	main.rate.gpu_clock = ""
 
 
 func _run() -> void:
@@ -738,6 +979,7 @@ func _run() -> void:
 	await _state("step", {"changes": {"foveation": 1}})
 	U.check("the next step keeps the change", (await _state("step")).settings.foveation == 1)
 	main._on_session_visible()      # put on under control
+	main._on_session_focussed()
 	U.check("control keeps its own pace", Engine.max_fps > 0)
 	client.close()
 	for i in 30:
@@ -748,6 +990,10 @@ func _run() -> void:
 	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _gone()
 	await _live_throw()
+	await _slide_episode()
 	await _open_menu()
 	await _pull_episode()
+	await _pull_control()
+	await _support_episode()
+	await _clock()
 	_finish()

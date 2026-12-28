@@ -17,7 +17,8 @@ const BODY_ROWS := 4 * Renderer.BODY_SLOTS
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
 # and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
-# cube's passes, "cube", "paths", "sizes", "ribbons", "lists"): what each costs (frame_rate.gd, bench.gd)
+# cube's passes, "cube", "paths", "sizes", "ribbons", "lists", Foveation.TAIL_PASSES): what each costs
+# (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
 const CULL_PX := 0.25               # an image thinner across than this share of a pixel is not drawn
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -36,7 +37,7 @@ var path_tex := Texture2DArrayRD.new()   # the bodies' tables of the ways from t
 var list_tex := Texture2DRD.new()   # the zone meshes' lists and the bodies' rows (LISTS' out), for them too
 const PIECES := 8                   # subdivisions across the full set of columns (SIZES)
 var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: row indices for both ends and the nearest node (RIBBONS)
-var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row an image's eye), for their material
+var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
 var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
 var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
 
@@ -52,7 +53,7 @@ var _path: RID                      # (PATH_N.y + 1) x slots * PATH_N.x, a layer
 var _plan: RID                      # the cube passes' plan (PLAN_ROWS rows a cube, a layer per eye)
 var _col: RID                       # the cubes' columns' corners (COL_W x cubes * (columns + 1), a layer per eye)
 var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture (named by geo.gdshaderinc, not read)
+var _tab: RID                       # the sweep table's RD texture (geo.gdshaderinc's g_tab, for PATHS)
 var _grid := Vector4.ZERO           # columns, the fine mesh's rows, the coarse mesh's, a slot's rows
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
@@ -72,7 +73,7 @@ var _line_data: RID                 # line_data_tex's
 var _line_list: RID                 # line_list_tex's
 var _line_cmd: RID                  # the lines' draw command (Renderer's MultiMesh)
 var _line_list_set: RID             # LINE_LISTS' set 1: _line_out, _line_list, _line_cmd
-var _line_n := 0                    # their vertices
+var _line_n := 0                    # their chunks
 var _line_images := 0               # their images
 var _lines_on := false              # shown: LINES runs
 var _mutex := Mutex.new()
@@ -200,25 +201,26 @@ func set_lines(chunks: Dictionary, images: int, cmd: RID) -> void:
 		return
 	var n: int = chunks.n
 	var cv: int = Renderer.LINE_CV
-	var verts := maxi(n * cv, 1)
+	var rows := maxi(n, 1)     # one row per chunk, including storage for an empty list
+	var verts := rows * cv
 	var fin: PackedFloat32Array = chunks.in
 	fin.resize(4 * verts)
 	var fdata: PackedFloat32Array = chunks.data
 	fdata.resize(12 * verts)
 	var t := RDTextureFormat.new()
 	t.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	t.width = verts
-	t.height = 2 * images
+	t.width = 2 * images * cv
+	t.height = rows
 	t.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var d := RDTextureFormat.new()
 	d.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	d.width = 3 * cv
-	d.height = maxi(n, 1)
+	d.height = rows
 	d.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var li := RDTextureFormat.new()
 	li.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	li.width = maxi(n * images, 1)
-	li.height = 1
+	li.width = images
+	li.height = rows
 	li.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	var bytes := fin.to_byte_array()
 	var line_in := _rd.storage_buffer_create(bytes.size(), bytes)
@@ -299,7 +301,13 @@ func _build() -> void:
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+	# PATHS reads the sweep table between its texels, as the materials do (geo_uniforms.gdshaderinc): by the
+	# nearest one the ways to a body near the zone's edge are off by over 2 mrad, two pixels in the headset
 	var s := RDSamplerState.new()
+	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
 	_ubo = _rd.uniform_buffer_create(400)
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
@@ -460,7 +468,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_bodies_bytes = PackedByteArray()
 	var p := PackedFloat32Array(_space)
 	p.append_array(_head)
-	var lines := _lines_on and _line_n > 0 and _line_out.is_valid() and _line_cmd.is_valid()
+	var lines := _lines_on and _line_out.is_valid() and _line_cmd.is_valid()
 	var line_n := _line_n
 	var line_images := _line_images
 	_mutex.unlock()
@@ -499,9 +507,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_BEGIN)
 	var pcb := PackedFloat32Array([_grid.x, _grid.y, _grid.z, _grid.w]).to_byte_array()
 	if lines:
-		var npc := pcb.duplicate()
-		npc.append_array(PackedInt32Array([line_n * Renderer.LINE_CV, 0, 0, 0]).to_byte_array())
-		_pass("lines", npc, int(ceil(line_n * Renderer.LINE_CV / 64.0)), line_images, views)
+		# An empty field still writes zero to the indirect draw count.
+		if line_n > 0:
+			var npc := pcb.duplicate()
+			npc.append_array(PackedInt32Array([line_n * Renderer.LINE_CV, 0, 0, 0]).to_byte_array())
+			_pass("lines", npc, int(ceil(line_n * Renderer.LINE_CV / 64.0)), line_images, views)
 		var mpc := PackedFloat32Array([views, 0.0, 0.0, 0.0]).to_byte_array()
 		mpc.append_array(PackedInt32Array([line_n, line_images, 0, 0]).to_byte_array())
 		_pass("line_lists", mpc, 1, 1, 1)
@@ -532,7 +542,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# the tail, per texel of foveation's texture while it is on (Renderer draws it per pixel while off)
 	if foveation and tail_on and foveation.level > 0:
 		foveation.render_tail(_cull, _bodies, counts, views, tail_strips)
-		_rd.capture_timestamp(TS_PASS + "tail")
 	_rd.capture_timestamp(TS_END)
 
 

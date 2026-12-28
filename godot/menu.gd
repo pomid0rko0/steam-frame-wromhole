@@ -10,7 +10,7 @@ extends Node3D
 ## next start also in SETTINGS: loaded in _ready, written by _save. A value stepped to takes effect
 ## only after SETTLE (or with A, another row, closing): stepping through the rates must not switch
 ## the headset at every step, nor the foveations make their textures again. A row that slides (the
-## throat's length) changes instead every frame its direction is held, by its rate, at once.
+## throat's length or height) changes instead every frame its direction is held, by its rate, at once.
 
 # shares of the full size (full_eye) each eye's picture can be, left to right in the menu
 const SCALES := [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
@@ -26,6 +26,7 @@ const FALLS := ["с гравитацией", "без гравитации"]  # m
 const OFF_ON := ["выкл", "вкл"]
 const ON_OFF := ["вкл", "выкл"]
 const HINT := "крестовина или левый стик: выбрать, менять\nA — нажать · B — закрыть"
+const BENCH_STOP := "остановить: открой меню, нажми A"
 const SETTLE := 0.5             # s a value stepped to waits before it takes effect
 const LENGTH_RATE := 0.5        # the throat's length held: its (length + LENGTH_PAD) grows or shrinks so much a second
 const LENGTH_PAD := 2.0         # m (so 0 to 80 m in about 7 s, the video's 8 m from 0 in 3)
@@ -246,7 +247,10 @@ func handle_input(dt: float, input: Controls) -> bool:
 		if not armed:
 			armed = dir == Vector2i.ZERO
 		elif dir.x != 0 and slides:
+			if dir != dir_held:
+				held_for = 0.0
 			rows[cursor].slide(dir.x, dt)
+			held_for += dt
 			slid = true
 			refresh()
 		elif dir != Vector2i.ZERO:
@@ -314,6 +318,8 @@ func set_open(on: bool) -> void:
 	open = on
 	if open:
 		bench_unseen = false    # it is under its row now
+		if main.bench.running:
+			select("bench")     # A stops it
 		_follow(0.0, true)      # in front of where the head looks now
 		refresh()
 	_show()
@@ -539,6 +545,9 @@ func _process(delta: float) -> void:
 ## its steps quickly, and its turns once it has turned TURN away (or at once: snap).
 func _follow(delta: float, snap := false) -> void:
 	var h := head.transform
+	if main.bench.running and not open:
+		transform = h           # the line is in the timed picture: in one place of it, as all the rest (main.place_head)
+		return
 	var f := -h.basis.z
 	var head_yaw := atan2(-f.x, -f.z) if Vector2(f.x, f.z).length() > 0.2 else yaw
 	var d := wrapf(head_yaw - yaw, -PI, PI)
@@ -567,15 +576,35 @@ func choose_scale(v: float) -> void:
 	_set_text(_compose())
 
 
-## The throat's length let go of (its row slid to it): kept for the next start, and in the log.
+## The throat's setting let go of (its row slid to it): kept for the next start, and in the log. Only
+## here: _save also runs during the speed check, whose places have throats of their own.
 func _slid() -> void:
-	_save()
-	Journal.line("menu: throat ", main.length_text())
+	var cfg := _load()
+	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	cfg.set_value("throat", "lift", main.chosen_lift())
+	_write(cfg)
+	Journal.line("menu: throat ", main.throat_text())
 
 
 ## The throat's length kept (main.set_length), or by default (main.LENGTH).
 static func saved_length(default: float) -> float:
 	return float(_load().get_value("throat", "length", default))
+
+
+static func saved_lift(default: float) -> float:
+	return float(_load().get_value("throat", "lift", default))
+
+
+## What FrameRate has to put back at the next start, by the app's key in SteamVR's settings, while
+## a speed check holds another rate: [the app's own rate, then FrameRate.left]. Empty: nothing.
+static func kept_rate(key: String) -> Array:
+	return _load().get_value("rate_back", key, [])
+
+
+static func keep_rate(key: String, rates: Array) -> void:
+	var cfg := _load()
+	cfg.set_value("rate_back", key, null if rates.is_empty() else rates)    # null: no such key
+	_write(cfg)
 
 
 ## A foveation choice; kept for the next start.
@@ -615,15 +644,15 @@ func set_strip(on: bool) -> void:
 
 
 ## The settings kept: a setting is written once chosen, so one never chosen follows the default.
+## As chosen, not as the speed check has them now: some rows work while it runs.
 func _save() -> void:
 	var cfg := _load()
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
-	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
-	cfg.save(SETTINGS)
+	_write(cfg)
 
 
 static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) -> void:
@@ -633,10 +662,44 @@ static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) ->
 		cfg.erase_section_key("render", key)
 
 
+static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 none
+
+## Never on the main thread: on the Frame a write can keep it asleep for 4 ms, and the frame in
+## which the throat's length is let go was late.
+static func _write(cfg: ConfigFile) -> void:
+	_written()
+	_writing = WorkerThreadPool.add_task(_replace.bind(cfg), true, "settings")
+
+
+## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
+## empty for a while, and an app killed right then (a crash, tools/frame.sh stop, SteamVR's panel)
+## loses every setting, with the rate to put back. The new one is read back first: on a full disk
+## ConfigFile.save says OK and leaves it empty. A power cut is another matter: only the kernel decides
+## what of it is on the disk by then, and Godot has no fsync.
+static func _replace(cfg: ConfigFile) -> void:
+	const NEW := SETTINGS + ".new"
+	cfg.save(NEW)
+	if FileAccess.get_file_as_string(NEW) != cfg.encode_to_text() or DirAccess.rename_absolute(NEW, SETTINGS) != OK:
+		DirAccess.remove_absolute(NEW)
+		Journal.line("settings: not written, the ones before stay. No room on the disk?")
+
+
+## Returns once the file is whole: before it is read or written again, and before the app quits.
+static func _written() -> void:
+	if _writing >= 0:
+		WorkerThreadPool.wait_for_task_completion(_writing)
+		_writing = -1
+
+
+func _exit_tree() -> void:
+	_written()
+
+
 ## The settings file, as written now. One with render/scale is from before the eye's size was the
 ## app's own: its scale was a share of the runtime's size; render/foveation and render/own_order
 ## chose among foveations there are no more (SteamVR's density map, our former warps): they go.
 static func _load() -> ConfigFile:
+	_written()
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS)
 	for k in ["scale", "foveation", "own_order"]:
@@ -738,6 +801,8 @@ func _compose_line() -> String:
 		lines.push_front(notice_text)
 	if _bench_below():
 		lines.append(bench_text)
+		if main.bench.running:
+			lines.append(BENCH_STOP)
 	return "\n".join(lines)
 
 
@@ -770,7 +835,7 @@ func _make_rows() -> Array[Row]:
 	return [RateRow.new(self, "rate", "частота"), ScaleRow.new(self, "scale", "разрешение"),
 			FovRow.new(self, "fov", "фовеация"), ZonesRow.new(self, "zones", "зоны фовеации"),
 			GazeRow.new(self, "gaze", "точка взгляда"), BeamRow.new(self, "beam", "луч прицела"),
-			LengthRow.new(self, "length", "длина горла"),
+			LengthRow.new(self, "length", "длина горла"), LiftRow.new(self, "lift", "высота центра"),
 			GravRow.new(self, "grav", "гравитация"), FlyRow.new(self, "fly", "полёт"),
 			TurnRow.new(self, "turn", "поворот"),
 			StripRow.new(self, "strip", "строка частоты"),
@@ -833,15 +898,10 @@ class Row:
 		pass
 
 
-## The throat's cylinder's length (main.set_length): held left or right it shortens or stretches as
-## it is held, from nought to WormholeSpace.LENGTH_MAX; A: the video's.
-class LengthRow extends Row:
+## The throat's dimensions. A restores the video's value for this row.
+class ThroatRow extends Row:
 	func count() -> int:
 		return 1
-
-	func text(_i: int) -> String:
-		var m := 2.0 * menu.main.space.Lc
-		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
 
 	func enabled() -> bool:
 		return not menu.main.hold
@@ -849,16 +909,46 @@ class LengthRow extends Row:
 	func slides() -> bool:
 		return true
 
+	func act() -> bool:
+		reset()
+		menu._slid()
+		menu.refresh()
+		return true
+
+	func reset() -> void:
+		pass
+
+
+class LengthRow extends ThroatRow:
+	func text(_i: int) -> String:
+		var m := 2.0 * menu.main.space.Lc
+		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
+
 	func slide(dir: int, dt: float) -> void:
 		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
 		m *= exp(dir * LENGTH_RATE * dt)
 		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
 
-	func act() -> bool:
+	func reset() -> void:
 		menu.main.set_length(menu.main.LENGTH)
-		menu._slid()
-		menu.refresh()
-		return true
+
+
+class LiftRow extends ThroatRow:
+	# A tap moves one division. Holding moves one metre per second,
+	# counting whole divisions so the printed height is the actual cut.
+	const DIVISIONS := 50
+
+	func text(_i: int) -> String:
+		return ("%.2f м" % menu.main.chosen_lift()).replace(".", ",")
+
+	func slide(dir: int, dt: float) -> void:
+		var t := menu.held_for
+		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
+		var tick := roundi(menu.main.chosen_lift() * DIVISIONS) + steps * dir
+		menu.main.lift_to(float(tick) / DIVISIONS)
+
+	func reset() -> void:
+		menu.main.lift_to(menu.main.LIFT)
 
 
 ## The refresh rate (frame_rate.gd).
@@ -1052,20 +1142,23 @@ class StripRow extends Row:
 		return ON_OFF[i]
 
 
-## The speed check (bench.gd); its result goes under this row.
+## The speed check (bench.gd): starts it, and stops it while it runs. Its result goes under this row.
 class BenchRow extends Row:
 	func count() -> int:
 		return 1
 
 	func text(_i: int) -> String:
 		if menu.main.bench.running:
-			return "идёт"
+			return "остановить"
 		return "замерить"
 
 	func enabled() -> bool:
-		return not menu.main.bench.running and not menu.main.hold
+		return menu.main.bench.running or not menu.main.hold
 
 	func act() -> bool:
-		menu.main.bench.start()
-		menu.set_open(false)        # eyes closed now: the line below says how it goes
+		if menu.main.bench.running:
+			menu.main.bench.stop()
+		else:
+			menu.main.bench.start()
+			menu.set_open(false)    # eyes closed now: the line below says how it goes
 		return true

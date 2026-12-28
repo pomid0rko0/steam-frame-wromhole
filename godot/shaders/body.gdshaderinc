@@ -40,17 +40,12 @@
 //     once a frame too.
 //   STATIC (scene.gdshader): the scene's objects, vertices in chart coordinates of universe
 //     sheet (A +1, B -1), all in the flat sheets.
-//   BEAM: one instance per image, each vertex by its own plane through the centre.
 //   ARROWS (arrows.gdshader): the gravity view's field lines with their arrows, in chunks (below,
 //     line_view), unlit, in their colour, but for their outline (arrow_rim): the pixels neither
 //     inside the coloured part (three numbers all at least 0) nor inside the line's (two; Renderer.
 //     _line_chunks); an arrow, coloured over its line, a hair nearer the eye in depth; each vertex's
-//     place in the view of each eye and image worked out by ZoneSections.
-//   BEAM (beam.gdshader): a hand's pointing beam (Renderer.set_beam), a tube round a line of up to
-//     BEAM_POINTS points of R^4 (beam_p, beam_n of them), beam_r[i] in radius at point i; its mesh
-//     (Renderer._beam_mesh) a ring a point, VERTEX.x the point, VERTEX.y the angle round it from
-//     up (R^4's z, else x, made orthogonal to the line and the space's normal). Unlit, in beam_col;
-//     below the floor hidden.
+//     place in the view of each eye and image worked out by ZoneSections. Hidden by what the floor's
+//     quad shows in front of them (behind.gdshaderinc; arrows_sample.gdshader under foveation).
 // Lit in R^4: the normal of the surface and the sun (look_sun4) as tangent vectors at the point. A
 // cube is lit by the face each pixel is on (its largest box coordinate): a vertex on an edge is on
 // two faces, and a normal of either in it would be spread over the other's triangles (along every
@@ -59,7 +54,7 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
-#if defined(ARROWS) || defined(BEAM) || defined(ZONE)
+#if defined(ARROWS) || defined(ZONE)
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #else
 render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
@@ -100,19 +95,12 @@ uniform sampler2DArray zone_ribbons : filter_nearest, repeat_disable;
 // rounding of a vertex (a 256th of a pixel)
 const float ZONE_KNOT_PX = 1.0 / 64.0;
 #endif
-#ifdef BEAM
-#define BEAM_POINTS 48           // Renderer.BEAM_POINTS
-uniform vec4 beam_p[BEAM_POINTS];
-uniform float beam_r[BEAM_POINTS];
-uniform int beam_n = 0;
-uniform vec3 beam_col : source_color = vec3(1.0);
-#endif
 #ifdef ARROWS
 uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
 // drawn in chunks (Renderer.line_chunks, line_mesh: VERTEX.x the vertex's place in its chunk), an
-// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at (instance, 0)
-// of line_list; each vertex in the view of each eye, image by image (ZoneSections' LINES): at (chunk *
-// LINE_CV + its place, 2 image + eye) of line_view the point (EYE_OFFSET + len dir) and fell; its
+// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at texel
+// INSTANCE_ID of line_list in row-major order. In line_view, one row per chunk containing
+// LINE_CV vertices for each image and eye: (EYE_OFFSET + len dir, fell). Each vertex's
 // colour and ways inside the coloured parts at (3 its place + 0, 1, 2, chunk) of line_data
 const int LINE_CV = 18;          // Renderer.LINE_CV
 uniform sampler2D line_view : filter_nearest, repeat_disable;
@@ -133,7 +121,7 @@ varying vec4 v_up;      // up (R^4, tangent there)
 varying vec4 v_ray;     // the light's way in (R^4)
 #endif
 varying float v_l;
-varying float v_h;      // height above the floor
+varying float v_h;      // upper bound on the lowest height on the way here
 #if defined(ZONE) && defined(CUBE)
 // 1 at a node no part of the surface (a cube's rows between two parts of its section,
 // zone_cube.gdshaderinc's zc_node): a triangle of three such is dropped, one with fewer has no area
@@ -154,10 +142,13 @@ varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #ifdef ARROWS
 varying vec3 v_inner;   // how far inside the coloured part (CUSTOM0), and inside its line's (UV2)
 varying vec2 v_line;
+varying float v_way;    // the light's way to the eye
+#include "res://shaders/behind.gdshaderinc"
 #endif
 
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
+#include "res://shaders/floor_hides.gdshaderinc"
 #endif
 
 void vertex() {
@@ -196,6 +187,7 @@ void vertex() {
 #endif
 	float pl = 0.0;
 	float len = 0.0, fell = 0.0;
+	float low = 0.0;
 	vec4 arrive = vec4(0.0);
 	bool none = false;            // the node came out not a number (zone_sections.gdshaderinc)
 #ifdef CUBE
@@ -238,8 +230,19 @@ void vertex() {
 		else P = vec4(geo_r(abs(pl)) * pn, zone_w(pl));
 #endif
 		vec4 dir = zone_path_see(zone_paths, slot * ZONE_PL, int(VIEW_INDEX), el, en, pl, pn, t, alpha, image, len, arrive, fell);
+		// A complete turn visits the lowest direction in the ray plane.
+		// The short arc visits it iff n.z first decreases then increases,
+		// the complementary arc otherwise. There r >= max(r_min, b).
+		// This bound also holds when adjacent pixels see sky through
+		// different turns, so their filtered depth cannot hide this image.
+		bool dips = t.z <= 0.0 && sca.y * t.z >= sca.x * en.z;
+		if (image >= 2 || (image == 0 ? dips : !dips)) {
+			float b = geo_r(abs(el)) * length(dir.yzw);
+			low = -max(g_prof2.z, b) * length(vec2(en.z, t.z));
+		}
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
+		v_way = pv - EYE_OFFSET;
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
@@ -260,6 +263,7 @@ void vertex() {
 		}
 #endif
 	} else {
+		v_way = vec3(0.0);
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -280,23 +284,6 @@ void vertex() {
 #endif
 #elif defined(ARROWS)
 	P = vec4(0.0);
-	nrm = vec4(0.0);
-#elif defined(BEAM)
-	int last = max(beam_n - 1, 0);
-	int i = clamp(int(VERTEX.x + 0.5), 0, last);
-	vec4 C = beam_p[i];
-	vec4 N = geo_normal(C);
-	vec4 T = beam_p[min(i + 1, last)] - beam_p[max(i - 1, 0)];
-	T = normalize(T - dot(T, N) * N);
-	vec4 up = vec4(0.0, 0.0, 1.0, 0.0);
-	vec4 e1 = up - dot(up, N) * N - dot(up, T) * T;
-	if (dot(e1, e1) < 1e-4) {
-		up = vec4(1.0, 0.0, 0.0, 0.0);
-		e1 = up - dot(up, N) * N - dot(up, T) * T;
-	}
-	e1 = normalize(e1);
-	vec4 e2 = geo_cross4(T, e1, N);
-	P = geo_onto(C + beam_r[i] * (cos(VERTEX.y) * e1 + sin(VERTEX.y) * e2), N);
 	nrm = vec4(0.0);
 #else
 	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);
@@ -340,21 +327,15 @@ void vertex() {
 #else
 #ifdef ARROWS
 	// worked out once a frame for each eye and image (ZoneSections' LINES, as below)
-	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID, 0), 0);
+	int cols = textureSize(line_list, 0).x;
+	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
 	int chunk = int(lc.x + 0.5), image = int(lc.y + 0.5), place = int(VERTEX.x + 0.5);
-	vec4 lv = texelFetch(line_view, ivec2(chunk * LINE_CV + place, 2 * image + int(VIEW_INDEX)), 0);
+	vec4 lv = texelFetch(line_view, ivec2((2 * image + int(VIEW_INDEX)) * LINE_CV + place, chunk), 0);
 	float fell = lv.w;
 	arrive = vec4(0.0);
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
-#else
-	// image INSTANCE_ID of each vertex, by its own plane (a triangle across the axis
-	// through the eye and the centre would join two images: a long thin line or tube there does)
-	float c = dot(en, pn);
-	float sd = length(cross(en, pn));
-	vec3 t = sd > 1e-9 ? (pn - c * en) / sd : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-	float len, fell;
-	vec4 dir = geo_see_image(el, en, pl, pn, t, geo_atan2(sd, c), INSTANCE_ID, len, arrive, fell);
-	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez)), 1.0);
+	v_way = length(lv.xyz - EYE_OFFSET);
+	BEHIND_VERTEX(el, en, ex, ey, ez)
 #endif
 #endif
 #endif
@@ -363,9 +344,6 @@ void vertex() {
 	v_col = texelFetch(line_data, ivec2(3 * place, chunk), 0).rgb;
 	v_inner = texelFetch(line_data, ivec2(3 * place + 1, chunk), 0).xyz;
 	v_line = texelFetch(line_data, ivec2(3 * place + 2, chunk), 0).xy;
-#elif defined(BEAM)
-	vec4 Np = N;
-	v_col = beam_col;
 #else
 #ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
@@ -411,6 +389,9 @@ void vertex() {
 #endif
 	v_l = pl;
 	v_h = P.z + g_lift;
+#ifdef ZONE
+	if (low < 0.0) v_h = min(P.z, low) + g_lift;
+#endif
 	// to find where the headset's GPU makes a ray of the search not finite (the PC's never do):
 	// cyan where one was passed over, magenta where geo_see's stand-in took the vertex (ZONE: in a
 	// node of the table about it)
@@ -422,7 +403,7 @@ void vertex() {
 }
 
 void fragment() {
-#if defined(TOY) || defined(BEAM)
+#ifdef TOY
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
@@ -433,10 +414,9 @@ void fragment() {
 	if (dot(m, m) < g_prof2.x * g_prof2.x) discard;
 #endif
 #ifdef ARROWS
+	if (BEHIND(v_way)) discard;
 	bool inside = min(v_inner.x, min(v_inner.y, v_inner.z)) >= 0.0 || min(v_line.x, v_line.y) >= 0.0;
 	ALBEDO = inside ? v_col : arrow_rim;
-#elif defined(BEAM)
-	ALBEDO = v_col;
 #else
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate
@@ -460,12 +440,14 @@ void fragment() {
 	// section's parts (v_kill), nor of the strip between a knot's two columns (v_knot the same at
 	// its vertices: none across it, while across any other triangle it changes by 2 to 6 over a
 	// column, a few thousand pixels at most). Dropped after the derivatives, which take its
-	// neighbours; by the bits (geo_finite): a compiler may take a comparison as if no number were NaN
-	bool off = !geo_finite(col.r + col.g + col.b);
+	// neighbours; by the bits (geo_finite): a compiler may take a comparison as if no number were NaN.
+	// Numbers may come out finite and still be no surface's, carried on past the edge of such a triangle or to
+	// a vertex an absurd way off: a colour below nought, which would show black too
+	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off) discard;
+	if (off || (floor_hides && floor_before(FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
 #endif
 	ALBEDO = col;
 #endif

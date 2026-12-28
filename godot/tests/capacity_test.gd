@@ -151,7 +151,7 @@ func _changed(before: Image, after: Image, kind: String, mesh_red: Image, mesh_g
 func _visible(balls: int, curved: bool) -> void:
 	var label := "%d balls, %d cubes, foveation %d" % [balls, FULL - balls, main.foveation.level]
 	if curved:
-		main.place_on_axis(27.4, 78, -15)
+		main.place_head(27.4, Vector3.RIGHT, Main.ON_AXIS, 78, -15)
 	var shots := []
 	# A truncated tile list can still find the last body through the fallback
 	# search on a few rays. Move it to the first slot of its kind, keeping the

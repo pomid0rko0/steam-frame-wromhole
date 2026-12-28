@@ -6,13 +6,13 @@ signal submitted                # the frame is with the runtime, the scene still
 
 const Wear := preload("res://scene/wear.gd")
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
-# Resetting the menu row restores the cylinder length LENGTH.
+# Resetting a menu row restores the cylinder length LENGTH or the starting height LIFT.
 const INPUTS := preload("res://inputs.json")
 const THROAT_RADIUS: float = INPUTS.data.throat_radius_m
 const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
-const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre. Keep the floor outside the zone.
+const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -57,6 +57,8 @@ var left_hand: XRController3D   # at their aim pose: the buttons and sticks (XR 
 var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
+var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
+var hearing := [Controls.Hearing.new(), Controls.Hearing.new()]   # the live controllers, left and right
 var controls_from: Callable = Controls.devices   # or the scripted play of the speed check (BenchPlay)
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
@@ -73,8 +75,7 @@ var await_pose := false         # XR: place the viewer once head tracking delive
 # Bench owns the pose and test scene. Keep sampling the headset, but ignore player motion,
 # resets and gravity view changes, and suspend toy physics and tracked hands (advance).
 var hold := false
-var view_pitch := 0.0           # degrees: the view turned up and about the line of sight on top of
-var view_roll := 0.0            # the head's own (the speed check; the head stays where it is)
+var held_head := []             # the head's pose meanwhile, whatever the headset does (place_head)
 var desktop_yaw := 0.0
 var desktop_pitch := 0.0
 var smooth_turn := true         # false: snaps of SNAP_ANGLE
@@ -91,6 +92,11 @@ var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
+const BLINK := 0.12               # s for the view to go black, and to come back
+const THROWN := 0.25             # m and radians: the head's jump that hides
+const THROWN_TURN := 0.26
+var _dark := 0.0                 # how much of the view is black
+var _dark_lift := NAN            # the height that waits for it (lift_to)
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
 var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
@@ -165,7 +171,8 @@ func _ready() -> void:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
 	space.set_length(Menu.saved_length(LENGTH))
-	Journal.line("throat: ", length_text())
+	space.lift = Menu.saved_lift(space.lift)
+	Journal.line("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -299,6 +306,7 @@ func live_frame(delta: float) -> void:
 		if warm <= WARM_FOVEATION.size():
 			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
 			warm += 1
+	_blink(delta)
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -346,15 +354,20 @@ func advance(delta: float, input: Controls) -> void:
 		hands.forget_motion()
 	var step := hz - prev_head
 	prev_head = hz
-	if not hold and _locomotion(step, dt, head.origin.y):
+	if hold:
+		# with the menu open the wearer's eyes are too: the world stays put in the room then
+		if not held_head.is_empty() and not menu_active:
+			_keep_head()
+	elif _locomotion(step, dt, head.origin.y):
 		moved = true
 	if moved:
 		# the controls or a recentre moved the world against the room; physical walking does not
 		_update_chart_map()
 	if gaze_dot and gaze_dot.visible and controls.gaze != null:
 		gaze_dot.position = controls.gaze.origin - controls.gaze.basis.z * GAZE_DOT_DIST
-	# the foveation's fovea where the eyes look, in the head's space; without eye tracking ahead
-	if controls.gaze != null:
+	# the foveation's fovea where the eyes look, in the head's space. Without eye tracking and in the
+	# speed check, whose cost would follow the eyes, ahead
+	if controls.gaze != null and not hold:
 		gaze_dir = camera.transform.basis.inverse() * -controls.gaze.basis.z
 		gaze_lost = 0.0
 	else:
@@ -375,10 +388,7 @@ func advance(delta: float, input: Controls) -> void:
 		elif chart_map_stale:
 			_update_chart_map()
 		overlay.visible = shown
-	var hf: Array = hp[2]
-	if view_pitch != 0.0 or view_roll != 0.0:
-		hf = Viewer.tilt(hf, deg_to_rad(view_pitch), deg_to_rad(view_roll), _head_forward_xz())
-	_head_pose = [hp[0], hp[1], hf]
+	_head_pose = hp
 	# Free toys collide with the hands at their previous poses. Releasing after this step
 	# leaves a toy at the current hand pose for this draw. Its free flight starts next step.
 	var active := toys.enabled and not await_pose and not hold
@@ -396,7 +406,7 @@ func advance(delta: float, input: Controls) -> void:
 	if toys.enabled:
 		draw_toys()
 	var t5 := Time.get_ticks_usec()
-	renderer.set_head(hp[0], hp[1], hf, head.origin)
+	renderer.set_head(hp[0], hp[1], hp[2], head.origin)
 	var t6 := Time.get_ticks_usec()
 	var stamps := [t0, t1, t2, t3, t4, t5, t6]
 	for i in PARTS.size():
@@ -447,33 +457,52 @@ func draw_toys() -> void:
 
 
 ## Stand on the floor of universe side (+1 A, -1 B) at chart position pos (its z ignored), looking
-## along forward (its part along the floor), the view turned pitch degrees up and roll degrees about
-## the line of sight (right side up) on top of the head's own (the speed check).
-func place(pos: Vector3, forward: Vector3, side := 1.0, pitch := 0.0, roll := 0.0) -> void:
+## along forward (its part along the floor). The head's own pitch and roll stay: the room is level.
+func place(pos: Vector3, forward: Vector3, side := 1.0) -> void:
 	var f := Vector3(forward.x, forward.y, 0.0).normalized()
 	viewer.stand_at(side, Vector2(pos.x, pos.y), Vector3(0.0, 0.0, 1.0).cross(-f), -f)
+	held_head = []
 	_face_head()
 	hands.forget_motion()
-	view_pitch = pitch
-	view_roll = roll
 
 
-## Fly, at rest, with the head at l on the axis through the throat's centre (n = +x: in chart A the
-## line (x, 0, LIFT), in chart B (-x, 0, LIFT)), the room upright in chart A's axes, looking yaw
-## degrees to the right of the direction of falling l (toward the throat at l > 0, away from it at
-## l < 0; the head's own yaw is taken out); the view turned pitch degrees up and roll degrees about
-## the line of sight (right side up) on top of the head's own: the speed check. Along the axis the
-## room's axes stay as they are (a radial path carries every vector as it is, in (U_l, u)), so it
-## is upright in chart B too.
-func place_on_axis(l: float, yaw := 0.0, pitch := 0.0, roll := 0.0) -> void:
-	# right, up, back as (U_l, u): back is +l (facing the throat at l > 0), right is +y of chart A
-	viewer.fly_at(l, Vector3(1.0, 0.0, 0.0),
-			[Vector4(0.0, 0.0, 1.0, 0.0), Vector4(0.0, 0.0, 0.0, 1.0), Vector4(1.0, 0.0, 0.0, 0.0)], camera.transform.origin.y)
+# On the axis through the throat's centre (n = +x: in chart A the line (x, 0, space.lift), in chart B
+# (-x, 0, space.lift)): right, up, back as (U_l, u). Back is +l, so it looks toward falling l (toward the
+# throat at l > 0, away from it at l < 0), right is +y of chart A. A radial path carries every
+# vector as it is, so they are upright in chart B too.
+const ON_AXIS: Array[Vector4] = [Vector4(0.0, 0.0, 1.0, 0.0), Vector4(0.0, 0.0, 0.0, 1.0), Vector4(1.0, 0.0, 0.0, 0.0)]
+
+## Fly, at rest, with the head at l on the axis, the room upright, looking yaw degrees to the right
+## of the way ahead (the head's own yaw is taken out, its pitch and roll stay).
+func place_on_axis(l: float, yaw := 0.0) -> void:
+	viewer.fly_at(l, Vector3.RIGHT, ON_AXIS, camera.transform.origin.y)
 	viewer.turn(deg_to_rad(yaw))
+	held_head = []
 	_face_head()
 	hands.forget_motion()
-	view_pitch = pitch
-	view_roll = roll
+
+
+## The whole pose of the head: at (l, n), yaw degrees right, pitch up and roll (right side up) of
+## looking along the axes there [right, up, back]. The room takes the headset's own turn and height
+## out, during hold in every frame. For the speed check: a headset at rest lies differently every
+## time, one on a head sways, and the picture's cost changes with the direction of the view. The room
+## is left tilted, so nothing may fall (hold).
+func place_head(l: float, n: Vector3, axes: Array, yaw := 0.0, pitch := 0.0, roll := 0.0) -> void:
+	var look := Basis(Vector3.UP, -deg_to_rad(yaw)) * Basis(Vector3.RIGHT, deg_to_rad(pitch)) * Basis(Vector3.BACK, deg_to_rad(roll))
+	held_head = [l, n, _turned(axes, look)]
+	_keep_head()
+	hands.forget_motion()
+
+
+func _keep_head() -> void:
+	var head := camera.transform
+	viewer.fly_at(held_head[0], held_head[1], _turned(held_head[2], head.basis.inverse()), head.origin.y)
+	prev_head = Vector2(head.origin.x, head.origin.z)
+	_update_chart_map()
+
+
+static func _turned(axes: Array, by: Basis) -> Array:
+	return [WormholeSpace.combine(axes, by.x), WormholeSpace.combine(axes, by.y), WormholeSpace.combine(axes, by.z)]
 
 
 ## Where the body is (Viewer.get_state: the feet, the frame there, ...), to come back to (set_pose).
@@ -483,8 +512,7 @@ func get_pose() -> Array:
 
 func set_pose(p: Array) -> void:
 	viewer.set_state(p)
-	view_pitch = 0.0
-	view_roll = 0.0
+	held_head = []
 	prev_head = Vector2(camera.position.x, camera.position.z)
 	_update_chart_map()
 	hands.forget_motion()
@@ -566,8 +594,8 @@ func set_fall(on: bool, say := false) -> void:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l).
-## A pull planned in the old geometry can miss. CheckScene stores embedded points in R^4,
+## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l),
+## and the hands stay with the head (Hands.space_changed). CheckScene stores embedded points in R^4,
 ## so even objects fixed in chart coordinates need new positions.
 func set_length(cylinder: float) -> void:
 	var Lc0 := space.Lc
@@ -575,13 +603,80 @@ func set_length(cylinder: float) -> void:
 	if space.Lc == Lc0:
 		return
 	viewer.l = space.carried_l(viewer.l, Lc0)
-	for b in toys.world.balls:
-		b.l = space.carried_l(b.l, Lc0)
-	for c in toys.world.cubes:
-		c.l = space.carried_l(c.l, Lc0)
-	hands.drop_pulls()
-	hands.forget_motion()
-	renderer.set_length()
+	toys.world.carry(Lc0)
+	_space_changed()
+
+
+## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
+## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
+## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+func lift_to(lift: float) -> void:
+	if is_nan(_dark_lift) and not _throws(lift):
+		_put_lift(lift)
+	else:
+		_dark_lift = lift
+
+
+## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
+## going on from the present one, a held stick would call the waiting one back in every frame.
+func chosen_lift() -> float:
+	return space.lift if is_nan(_dark_lift) else _dark_lift
+
+
+## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
+## by so much moves the head by some 0.1 m and 3 degrees at most.
+func _throws(lift: float) -> bool:
+	var was := viewer.get_state()
+	var old := space.lift
+	var pose := func() -> Array:
+		var hp := viewer.head(camera.transform.origin.y)
+		return [space.embed(hp[0], hp[1]), space.embed_vector(hp[0], hp[1], hp[2][1])]
+	var here: Array = pose.call()
+	space.lift = lift
+	viewer.shifted(old)
+	var there: Array = pose.call()
+	space.lift = old
+	viewer.set_state(was)
+	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
+
+
+## The black before a throw and after it, in live frames.
+func _blink(delta: float) -> void:
+	if not is_nan(_dark_lift):
+		if _dark >= 1.0:           # the frame before was black
+			_put_lift(_dark_lift)
+			_dark_lift = NAN
+		else:
+			_dark = minf(_dark + delta / BLINK, 1.0)
+	elif _dark > 0.0:
+		_dark = maxf(_dark - delta / BLINK, 0.0)
+	else:
+		return
+	renderer.set_dark(_dark)
+
+
+## Height of the shared centre above the floor, in metres in either world.
+func set_lift(lift: float) -> void:
+	_dark_lift = NAN
+	if _dark > 0.0:
+		_dark = 0.0
+		renderer.set_dark(0.0)
+	_put_lift(lift)
+
+
+func _put_lift(lift: float) -> void:
+	var old := space.lift
+	if old == lift:
+		return
+	space.lift = lift
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
+
+
+func _space_changed() -> void:
+	hands.space_changed(viewer.head(hands.seen.origin.y))
+	renderer.space_changed()
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
@@ -591,9 +686,9 @@ func set_length(cylinder: float) -> void:
 	_update_chart_map()
 
 
-func length_text() -> String:
-	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4" \
-			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h]
+func throat_text() -> String:
+	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, chosen_lift()]
 
 
 func set_smooth_turn(on: bool) -> void:
@@ -643,9 +738,10 @@ func _on_session_hidden() -> void:
 
 
 func _on_session_visible() -> void:
+	focused = false
 	shown = true
 	pace()
-	Journal.line("XR session visible (no input focus: dashboard open?)")
+	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_draw_window()
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
@@ -663,7 +759,8 @@ func _log_vis_mask() -> void:
 
 
 func _on_session_focussed() -> void:
-	Journal.line("XR session focused: controller input active")
+	focused = true
+	Journal.line("XR session focused: controller input active at %.3f s" % (Time.get_ticks_usec() / 1e6))
 
 
 ## Log the profile actually selected for each hand. A fallback can change which physical
@@ -789,8 +886,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	if absf(climb) > STICK_DEAD_ZONE:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
-	if viewer.standing and v.y > 0.0:
-		viewer.take_off()
+	if v.y > 0.0 and viewer.take_off(height):
 		Journal.line("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)

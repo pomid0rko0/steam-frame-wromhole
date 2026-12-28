@@ -6,7 +6,8 @@ extends SceneTree
 ##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
-## tools/adreno_stats.py checks that exactly those came out.
+## tools/adreno_stats.py checks that exactly those came out, and that the compiler complained of
+## wrong_index alone (WRONG_INDEX).
 ##
 ## Godot compiles in a pool of threads. Two compiling at once mix their lines, and nothing in the
 ## compiler's lines names the shader. So _freeze occupies every thread but one, which then takes
@@ -17,11 +18,25 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const SHADERS := "res://shaders/"
+## A section of its own: check_grid.gdshader with this at the start of fragment(). The compiler gets it
+## wrong (tools/ir3_wrong_index.patch): there are four registers for what the branches go by. The fifth
+## comparison is made at its branch, where the index in the address register is already the other one:
+## it is balls[k.y].x that is compared with 4.
+const WRONG_INDEX := """
+	ivec2 k = ivec2(FRAGCOORD.xy) % 3;
+	float x = balls[k.x].x;
+	if (x > 0.0 && balls[k.y].y > 0.0) discard;
+	if (x > 1.0) discard;
+	if (x > 2.0) discard;
+	if (x > 3.0) discard;
+	if (x > 4.0) discard;
+"""
 
 var main: Main
 var hmd
 var sections: Array = []        # [name, code, the app's materials that draw it] still to compile
 var kept: Array[Shader] = []    # the ones compiled: a material must not lose its shader
+var line_instances: Array[RID] = []   # the field lines', one a material (_freeze)
 var asked := Vector2i.ZERO      # programs asked for (_asked) by the end of the last section
 var before := Vector2i.ZERO     # and by the frame before
 var drawing := false            # sections[0] is on the materials
@@ -63,6 +78,8 @@ func _process(_delta: float) -> bool:
 		_compute()
 		for i in OS.get_processor_count():
 			release.post()
+		for inst in line_instances:
+			RenderingServer.free_rid(inst)
 		U.finish(self, hmd)
 		return true
 	print("compiling ", sections[0][0])
@@ -97,6 +114,17 @@ func _freeze() -> void:
 		var quad: MeshInstance3D = r.floor_quad.duplicate()
 		quad.material_override = m
 		r.add_child(quad)
+	# and so have the beams and the field lines, for foveation off and on
+	for m: ShaderMaterial in r.beam_mats:
+		var beam: MeshInstance3D = r.beams[0].duplicate()
+		beam.material_override = m
+		r.beams[0].get_parent().add_child(beam)
+	for m: ShaderMaterial in r.arrow_mats:
+		var lines := RenderingServer.instance_create2(r._line_mm, r.get_world_3d().scenario)
+		RenderingServer.instance_set_custom_aabb(lines, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
+		RenderingServer.instance_geometry_set_cast_shadows_setting(lines, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+		RenderingServer.instance_geometry_set_material_override(lines, m.get_rid())
+		line_instances.append(lines)
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
 			n.visible = true
@@ -116,6 +144,8 @@ func _sections() -> Array:
 		if file.get_extension() == "gdshader":
 			var sh: Shader = load(SHADERS + file)
 			out.append([file, sh.code, materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)])
+	var grid: Array = out.filter(func(s: Array) -> bool: return s[0] == "check_grid.gdshader")[0]
+	out.append(["wrong_index", grid[1].replace("void fragment() {", "void fragment() {" + WRONG_INDEX), grid[2]])
 	return out
 
 

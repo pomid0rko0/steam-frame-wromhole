@@ -35,6 +35,7 @@ var recorded: Dictionary    # only a playback result, never serialized into the 
 var recolor: Variant
 var since_release := -1
 var acc: float
+var pushes: Dictionary
 var ahead: float     # Main.stepped and lead: how the toys came to this frame
 var lead: float
 var clock: float
@@ -57,8 +58,8 @@ var fovea := PackedFloat32Array()
 
 
 # Body, Hand and Pull form a small graph. Save each once by identity, including a hand's
-# rolling history and the iterations of a pull in progress. Only these simulation objects
-# are visited, never nodes. An unchanged row is shared with the last frame.
+# rolling history. Only these simulation objects are visited, never nodes. An unchanged row is
+# shared with the last frame.
 static var _fields := {}
 
 
@@ -77,15 +78,14 @@ func _remember(obj: RefCounted, previous: Dictionary) -> void:
 	if previous.has(obj) and values == previous[obj]:
 		state[obj] = previous[obj]
 	else:
-		state[obj] = _frozen(obj, values)
+		state[obj] = _frozen(values)
 
 
-# Array windows change in place. The entries themselves (samples, axes, ray segments)
-# are immutable. Only the pull solver edits its nested arrays.
-static func _frozen(obj: RefCounted, values: Array) -> Array:
+# Array windows change in place. The entries themselves (samples, axes) are immutable.
+static func _frozen(values: Array) -> Array:
 	for i in values.size():
 		if values[i] is Array:
-			values[i] = values[i].duplicate(obj is Hands.Pull)
+			values[i] = values[i].duplicate()
 	return values
 
 
@@ -111,7 +111,7 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	head = m.camera.transform
 	pose = m.get_pose()
 	head_pose = m._head_pose
-	settings = {"length_m": m.space.Lc * 2.0, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
+	settings = {"length_m": m.space.Lc * 2.0, "lift_m": m.space.lift, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
 		"gravity_view": m.renderer.gravity_view, "tail": m.renderer.tail_shown, "tail_strips": m.renderer.tail_strips,
 		"foveation": m.foveation.level, "show_foveation": m.foveation.show, "beam": m.hands.beam,
 		"gaze_dot": m.gaze_dot.visible, "menu_open": m.menu.open, "strip": m.menu.strip_on,
@@ -146,6 +146,7 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	births = m.toys.world.births
 	events = m.toys.world.events
 	acc = m.toys.world._acc
+	pushes = m.toys.world.pushes
 	ahead = m.stepped
 	lead = m.lead
 	clock = m.hands.clock
@@ -171,6 +172,7 @@ func body(id: String) -> BallWorld.Body:
 func restore(m: Main, changes := {}) -> void:
 	if m.space.Lc * 2.0 != settings.length_m:
 		m.set_length(settings.length_m)
+	m.set_lift(settings.lift_m)
 	m.camera.transform = head
 	m.set_pose(pose)
 	m._head_pose = head_pose
@@ -187,7 +189,7 @@ func restore(m: Main, changes := {}) -> void:
 			m.toys.world.balls.append(b)
 	for obj: RefCounted in state:
 		var names: Array = _fields[obj.get_script()]
-		var values := _frozen(obj, state[obj].duplicate())
+		var values := _frozen(state[obj].duplicate())
 		for i in names.size():
 			obj.set(names[i], values[i])
 	m.hands.list.assign(hands)
@@ -200,10 +202,12 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.launch_in = launch
 	m.toys.drop_in = drop
 	m.toys.world._acc = acc
+	m.toys.world.pushes = pushes
 	m.ahead = -1.0
 	m.lead = lead
 	m.hands.clock = clock
 	m.hands.frames = updates
+	m.hands.seen = head
 	m.hands.colors.state = colors
 	m.gaze_dir = gaze
 	m.gaze_lost = lost

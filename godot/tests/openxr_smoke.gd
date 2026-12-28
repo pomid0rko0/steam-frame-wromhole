@@ -22,7 +22,8 @@ extends SceneTree
 ## check's row runs it through (bench.gd: the comparison, then the tour, at rates Monado does not
 ## offer: it stays at 20; the tour all the way with the ball and the cube held in the throat),
 ## closing the menu, the line below saying how it goes and what came out, and puts the rate, the
-## foveation, the bodies and the viewer back.
+## foveation, the bodies and the viewer back; and so does its row again, stopping it at the comparison's
+## rate or in the tour.
 ## (The menu's buttons themselves: tests/walking_xr_test.gd; Monado's simulated controllers bind
 ## to none of our profiles, so here the menu's own calls stand for them.)
 ## With "share shares" after "--" the speed check goes only through its share of the places and of the
@@ -46,6 +47,11 @@ var shares := 1
 var controlling := false        # an agent's turn (_agent): the frames below wait
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
+var gpu := ""                   # SteamOS' stand-in for the GPU's clock (U.fake_steamosctl)
+var held := {}                  # what it was at while the comparison was timed, and in the tour
+var stop_at := "prepare"        # the phase the next speed check is stopped in; "": none, it runs through
+var stopped := 0                # frames since the last stop; 0: none waited for
+var last_ms := 0                # when the last frame of the speed check was
 
 
 func _initialize() -> void:
@@ -77,11 +83,11 @@ func _process(_delta: float) -> bool:
 	if frames == 1:
 		U.check("before the headset shows anything the frames are held back", Engine.max_fps == Main.HIDDEN_FPS)
 	if frames == 2:
-		var home := OS.get_environment("HOME")
-		_fake_steamvr()
-		r.vrcmd = fake + "/vrcmd"
-		r.find_app_setting()
-		OS.set_environment("HOME", home)     # user:// follows HOME
+		fake = U.fake_steamvr(APP_ID, 90.0)
+		U.from_steam(r, APP_ID)
+		gpu = U.fake_steamosctl()
+		r.gpu_clock = gpu + ".gpu"
+		main.bench.clock.ctl = gpu
 		U.check("app setting found: steam.app.%s, 90 Hz" % APP_ID, r.steam_key == "steam.app." + APP_ID and r.stored == 90.0)
 	if frames == 100:
 		U.check("the menu says the setting and the display differ", p.text.contains("в SteamVR задано 90 Гц, а шлем на 20"))
@@ -128,6 +134,8 @@ func _process(_delta: float) -> bool:
 		U.check("only the runtime paces the frames it shows", oxr.get_session_state() < OpenXRInterface.SESSION_STATE_VISIBLE
 				or Engine.max_fps == 0, "at most %d a second" % Engine.max_fps)
 		if oxr:
+			U.check("the session has the input focus, and main knows", main.focused
+					and oxr.get_session_state() == OpenXRInterface.SESSION_STATE_FOCUSED)
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
 		_check_indicators()
@@ -145,6 +153,7 @@ func _process(_delta: float) -> bool:
 				and _value(p, "scale") == _shown(p, 1.1) and _color(p, "scale") == p.COLOR_PENDING)
 		p.move(1)       # another row: what was picked takes effect
 		var cfg := ConfigFile.new()
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("on to the next row: 110% chosen, kept, the foveation as it was; the size from the next frame on",
 				p.render_scale == 1.1 and cfg.get_value("render", "eye", 0.0) == 1.1 and p.picked() == "fov"
@@ -193,19 +202,29 @@ func _process(_delta: float) -> bool:
 		b.time = 0.2
 		b.tour_scale = 0.15
 		r.choose(BEFORE_BENCH)   # start before SteamVR has confirmed the new setting
-		p.set_open(true)
-		p.select("bench")
-		p.press()
-		U.check("speed check: keeps the pending choice", b.saved_rate == BEFORE_BENCH)
+		_press_bench()
+		U.check("speed check: keeps the pending choice", r.own == BEFORE_BENCH)
 		U.check("speed check: its row and A start it, ask for 72 Hz, close the menu", b.running and r.desired == 72.0
 				and not p.open)
-		b.plan.assign(b.plan.filter(func(s: Vector2i) -> bool: return s.x % shares == share))
-		b.tour.assign(b.tour.slice(b.tour.size() * share / shares, b.tour.size() * (share + 1) / shares))
 		U.check("speed check: the line below says how it goes", p.strip.visible and p.strip_label.text.contains("замер:"))
 	# Waits for what a headset alone does pass quickly: for a rate to follow (Monado's never does),
 	# for each variant to compile before its timing.
 	if j > 70 and b.running and b.phase in ["rate", "prepare"]:
 		b.phase_t += 0.25
+	var now := Time.get_ticks_msec()
+	if j > 70 and b.running and last_ms > 0 and now - last_ms > 3000:
+		print("a frame took %.1f s: %s, segment %d of %d, place %s, %s" % [(now - last_ms) / 1000.0, b.phase, b.step, b.plan.size(),
+				Bench.PLACES[b.plan[b.step].x] if b.phase == "segments" else "-", b.variants[b.plan[b.step].y].label if b.phase == "segments" else "-"])
+	last_ms = now
+	if now > 500_000:
+		U.check("speed check: finished", false, "%s, %s, step %d" % [stop_at, b.phase, b.step])
+		U.finish(self)
+		return true
+	if j > 70 and stop_at != "":
+		_stop(b, p, r)
+		return false
+	if j > 70 and b.running and b.phase in ["segments", "tour"]:
+		held[b.phase + " at " + U.gpu_limits(gpu)] = true
 	if j > 70 and b.running and b.phase == "tour":
 		tour_frames += 1
 		if b.throat_fixed and b.throat and main.renderer.zone_count.x >= 1 and main.renderer.zone_count.y >= 1:
@@ -222,6 +241,10 @@ func _process(_delta: float) -> bool:
 				var want: int = 0 if i % shares != share or b.variants[k].long and not Bench._long(b.PLACES[i]) else segs
 				timed = timed and b.results[i][k].size() == want
 		U.check("speed check: every place timed", timed)
+		U.check("speed check: compared at the GPU's held clock, the tour at the one play gets",
+				held.keys() == ["segments at 903..903", "tour at 231..903"], str(held.keys()))
+		U.check("speed check: ... and the result names it, for the comparison only", p.bench_text.count("видеокарта") == 1
+				and p.bench_text.contains("на глаз · видеокарта 903 МГц"), p.bench_text)
 		U.check("speed check: the tour went round, frames counted", b.report.steps.size() == b.tour.size()
 				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
@@ -242,14 +265,61 @@ func _process(_delta: float) -> bool:
 		U.check("... and in the menu, under its row", p.bench_label.visible and p.bench_label.text == p.bench_text
 				and not p.strip_label.text.contains(p.bench_text))
 		U.check("every frame: the XR viewport as big as the images OpenXR takes", mismatched.is_empty(), str(mismatched))
-		# Like --bench, quit immediately. tree_exiting runs after FrameRate._exit_tree.
-		r.tree_exiting.connect(_check_restored)
-		return true
-	if Time.get_ticks_msec() > 500_000:
-		U.check("speed check: finished", false)
-		U.finish(self)
-		return true
+		p.set_open(false)
+		stop_at = "tour"
+		_press_bench()
 	return false
+
+
+## The menu's row and A, wherever the menu was.
+func _press_bench() -> void:
+	main.menu.set_open(true)
+	main.menu.select("bench")
+	main.menu.press()
+
+
+## Stopped by its row at the comparison's 72 Hz, then in the tour's 144, once SteamVR has that rate.
+func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
+	if stopped == 0:
+		if stop_at == "tour" and b.phase == "prepare":
+			b._rate(Bench.TOUR_RATE, "recorder")     # the comparison ran through already
+		if b.phase != stop_at or r.writing or b.phase_t < 0.2:
+			return
+		var lent := Bench.RATE if stop_at == "prepare" else Bench.TOUR_RATE
+		U.check("stopping in %s: SteamVR has the check's rate, the way back is on disk" % stop_at,
+				_in_steamvr() == lent and Menu.kept_rate(r.steam_key)[0] == BEFORE_BENCH and main.hold)
+		p.set_open(true)
+		p.press()
+		U.check("... stopped, the menu says so and which rate it goes back to", not b.running and not main.hold and p.open
+				and p.bench_text.begins_with("Замер остановлен") and p.text.contains("переключаю на 120 Гц"), p.bench_text + p.text)
+		U.check("... the picture as chosen", main.foveation.level == p.foveation and p.eye_share == p.render_scale
+				and is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and not b.throat and not b.near)
+		stopped = 1
+		return
+	stopped += 1
+	var clock := U.gpu_limits(gpu)
+	if r.writing or stopped < 5 or (clock != "231..903" and stopped < 100):
+		return
+	U.check("... the GPU's clock is the governor's again", clock == "231..903", clock)
+	U.check("... and SteamVR has it, nothing left for the next start", _in_steamvr() == BEFORE_BENCH and r.stored == BEFORE_BENCH
+			and Menu.kept_rate(r.steam_key) == [])
+	stopped = 0
+	if stop_at == "prepare":
+		stop_at = ""
+		_press_bench()              # now all the way through
+		b.plan.assign(b.plan.filter(func(s: Vector2i) -> bool: return s.x % shares == share))
+		b.tour.assign(b.tour.slice(b.tour.size() * share / shares, b.tour.size() * (share + 1) / shares))
+		return
+	# Like --bench, quit immediately, and with a check under way. tree_exiting runs after FrameRate._exit_tree.
+	_press_bench()
+	U.check("quitting in the middle of a check", b.running and r.lent)
+	r.tree_exiting.connect(_check_restored)
+	stop_at = "quit"
+	quit()
+
+
+func _in_steamvr() -> float:
+	return FileAccess.get_file_as_string(fake + "/value").to_float()
 
 
 class Unworn extends RefCounted:
@@ -331,7 +401,7 @@ func _check_restored() -> void:
 	U.finish(self)
 
 
-## Monado and software Vulkan share one CPU in the Frame container. Even a healthy
+## Monado and software Vulkan share the cores of one machine. Even a healthy
 ## run can miss a refresh every second. Check what the menu says about the live
 ## window, then drive it from red to green with known counts at the same rate.
 func _check_indicators() -> void:
@@ -391,6 +461,7 @@ func _foveation(p: Menu, step: int) -> void:
 		p.change(1)
 		p.change(1)
 		p.press()
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("the foveation row, right twice, A: средняя, foveation 2, the floor from its texture", fov.level == 2
 				and fov.enabled and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat and _value(p, "fov") == "средняя")
@@ -399,6 +470,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 1:
 		U.check("... the images at 80%", _eye() == _at(p, 0.8) and main.xr_view.size == _at(p, 0.8), str(_eye()))
 		p.choose_scale(0.9)
+		Menu._written()
 		cfg.load("user://settings.cfg")
 		U.check("another size: the foveation stays, kept", fov.level == 2 and fov.enabled
 				and cfg.get_value("render", "foveation_level", -1) == 2)
@@ -527,7 +599,7 @@ func _eye() -> Vector2i:
 
 ## Each eye's picture at share s of the runtime's own size, worked out here as the menu should make
 ## it (Menu._multiplier): s of its width rounded, the height in proportion, Godot truncating both.
-## Monado's simulated eye is square in some versions (Ubuntu's, CI's), not in others (nixpkgs').
+## The runtime's eye need not be square: Monado's simulated one is in some of its versions.
 func _at(p: Menu, s: float) -> Vector2i:
 	var w := roundf(p.runtime_eye.x * s)
 	return Vector2i(int(w), int(p.runtime_eye.y * (w + 0.25) / p.runtime_eye.x))
@@ -554,22 +626,3 @@ func _value(p: Menu, key: String) -> String:
 
 func _color(p: Menu, key: String) -> Color:
 	return _labels(p, key)[1].modulate
-
-
-## A stand-in for SteamVR: its settings file with this app at 90 Hz, and a vrcmd that keeps the
-## value in a file and notes the library path and preload it was given.
-func _fake_steamvr() -> void:
-	fake = ProjectSettings.globalize_path("user://fake_steamvr")
-	DirAccess.make_dir_recursive_absolute(fake + "/.config/openvr/config")
-	var f := FileAccess.open(fake + "/.config/openvr/config/steamvr.vrsettings", FileAccess.WRITE)
-	f.store_string(JSON.stringify({"steam.app." + APP_ID: {"preferredRefreshRate": 90}, "steamvr": {}}))
-	f.close()
-	f = FileAccess.open(fake + "/vrcmd", FileAccess.WRITE)
-	f.store_string("#!/bin/sh\nd=$(dirname \"$0\")\necho \"$LD_LIBRARY_PATH\" > \"$d/lib\"\necho \"$LD_PRELOAD\" > \"$d/preload\"\n"
-			+ "case \"$1\" in\n--set-settings-float) echo \"$3\" > \"$d/value\";;\n"
-			+ "--settings-float) echo \"$2: $(cat \"$d/value\")\";;\nesac\n")
-	f.close()
-	OS.execute("chmod", ["+x", fake + "/vrcmd"])
-	DirAccess.remove_absolute(fake + "/value")
-	OS.set_environment("HOME", fake)
-	OS.set_environment("SteamAppId", APP_ID)

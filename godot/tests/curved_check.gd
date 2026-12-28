@@ -19,15 +19,22 @@ const U := preload("res://tests/util.gd")
 # flights from there (main.viewer: off the floor, then each a geodesic along the head's x right, y
 # up, -z ahead, the room's axes carried along), a turn of the room to the right after, in degrees,
 # the head's pitch in degrees (util.gd's headset), and the throat's cylinder's length if not the
-# video's (main.set_length)]: standing at the start looking up at the mouth; level with the throat's
+# video's (main.set_length), then height, throat radius and bend radius if changed]:
+# standing at the start looking up at the mouth; level with the throat's
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
-# up into it; on the menu's longest throat (the bodies of the space carried with it, as stretching
+# up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
 # zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
-# throat looking along it into B, the flight shorter by what the cylinder was
-const LONG := WormholeSpace.LENGTH_MAX
+# throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
+# over the buried centre, on a fillet, at each tangency and right at zero.
+# Vary the profile itself: tangency by a wider bend, the floor through
+# a wide cylinder, above a narrow one, and on a large mouth. Last, stooping over the hole the floor
+# leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
+# LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
+# what others lose to rounding is not seen on it (issue #252).
+const LONG := 79.37
 const MID := 40.0
 const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0)], 0.0, 0.0],
@@ -41,9 +48,31 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 90.0, -10.0, LONG],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
-		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0]]
-# the head's l at each: on what side of the curved zone and the throat its picture is taken
-const HEAD_L := [12.166, 10.571, 5.982, 4.959, 1.616, 1.616, -8.580, 27.441, 5.144, 27.466, 48.166, 20.959, 0.473]
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -6.0)], 0.0, -10.0, 0.0],
+		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, 1.0],
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 0.3, 0.0), Vector3(0.0, 0.0, -9.0)], 0.0, -10.0, Main.LENGTH, 1.0],
+		[Vector2(8.0, 1.0), Vector2(-1.0, 0.0), [], 0.0, -5.0, Main.LENGTH, -2.0],
+		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, 10.0, Main.LENGTH, 3.5],
+		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, 3.0],
+		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -20.0, Main.LENGTH, -3.0],
+		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 10.0, Main.LENGTH, 4.0],
+		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -20.0, Main.LENGTH, -4.0],
+		[Vector2(3.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -25.0, Main.LENGTH, 0.0],
+		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 12.0, Main.LENGTH, Main.LIFT, 3.0, 2.0],
+		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -12.0, Main.LENGTH, 2.0, 4.0, 0.5],
+		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
+		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
+		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5]]
+# the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
+# curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
+# far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
+const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172]
+# After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
+# its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
+# were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
+# texels a third of the picture away.
+const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)]]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -53,6 +82,8 @@ const CUBES := [[Vector3(0.35, 0.15, -0.6), 0.1, Vector3(0.4, 0.6, 0.1)], [Vecto
 # out in B through the throat from the start, out in A behind the mouth
 const WORLD_BALLS := [[0.3, Vector3(-1.0, 0.05, 0.1), 0.4], [1.5, Vector3(0.1, -0.2, 1.0), 0.3],
 		[-9.0, Vector3(1.0, 0.25, -0.35), 0.45]]
+const PIT := 26                 # the place with these instead
+const PIT_BALLS := [[-4.6, Vector3(0.35, -0.1, 0.93), 0.25], [1.0, Vector3(0.25, 0.25, 1.0), 0.25], [-4.6, Vector3(0.0, -0.5, 0.85), 0.25], [-1.0, Vector3(0.25, 0.0, 1.0), 0.25]]
 # with fov: out in A behind the mouth across the edge of the zone's disc in the picture from the
 # start (part of it seen straight, part through the lens); its images near the photon sphere, thin
 # rings, are left to the places without
@@ -73,13 +104,25 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
+var crowd := {}                 # the scene of CROWDS, if it is one
+var gaze := Vector3.ZERO        # and its gaze
+var angles := BenchAngles.new()
 
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	place = PLACES[int(args[1])]
-	hmd = U.headset(1, place[4], Vector2i(640, 640))
+	var k := int(args[1])
+	if k < PLACES.size():
+		place = PLACES[k]
+	else:
+		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
+		crowd = scenes[CROWDS[k - PLACES.size()][0]]
+		gaze = CROWDS[k - PLACES.size()][1].normalized()
+	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
+	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
 	main = load("res://main.tscn").instantiate() as Main
+	if place.size() > 7:
+		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
 	main.xr_name = "FakeHMD"
 	main.show_check = false
 	main.toys.enabled = false            # this test draws its own
@@ -91,8 +134,16 @@ func _process(_delta: float) -> bool:
 	if frames == 3:
 		main.menu.visible = false
 		main.renderer.show_scene(false)
-		if place.size() > 5:
-			main.set_length(place[5])
+		if crowd:
+			angles._place(main, crowd)
+			hmd.gaze = gaze
+			main.hold = true
+			var l: float = main.viewer.head(hmd.head.origin.y)[0]
+			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
+			return false
+		main.set_length(_asked_length())
+		if place.size() > 6:
+			main.set_lift(place[6])
 		main.place(Vector3(place[0].x, place[0].y, 0.0), Vector3(place[1].x, place[1].y, 0.0))
 		var v: Viewer = main.viewer
 		var fwd := main._head_forward_xz()
@@ -105,7 +156,7 @@ func _process(_delta: float) -> bool:
 			print("flying: the head at l %.2f, %.2f m over the floor" % [hp[0], main.space.height(hp[0], hp[1])])
 		main.hold = true
 		var at: float = v.head(hmd.head.origin.y)[0]
-		var want: float = HEAD_L[int(OS.get_cmdline_user_args()[1])]
+		var want: float = 0.5 * _asked_length() + HEAD_FROM_END[int(OS.get_cmdline_user_args()[1])]
 		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
 	if frames == 5:
 		_bodies()
@@ -120,10 +171,16 @@ func _process(_delta: float) -> bool:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
-		print("saved place ", place)
+		print("saved place ", crowd if crowd else place)
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
+## has, or a throat left at another length would move the head's expected place along with the head.
+func _asked_length() -> float:
+	return place[5] if place.size() > 5 else main.LENGTH
 
 
 ## The bodies at their places round the head: walk from the head along the play-space offset,
@@ -137,6 +194,16 @@ func _bodies() -> void:
 	var cpos := PackedVector4Array()
 	var axes := PackedVector4Array()
 	var ccol := PackedVector4Array()
+	if crowd:
+		for b: Array in angles.bodies.balls:
+			pos.append(b[0])
+			col.append(Vector4(4.0, 0.0, 0.0, b[1].w))
+		for c: Array in angles.bodies.cubes:
+			cpos.append(c[0])
+			axes.append_array([c[1], c[2]])
+			ccol.append(Vector4(0.0, 4.0, 0.0, c[3].w))
+		_submit(pos, col, cpos, axes, ccol)
+		return
 	for b: Array in BALLS:
 		var g := _walk(sp, hp, head.basis * b[0])
 		pos.append(sp.embed(g[0], g[1]))
@@ -170,7 +237,7 @@ func _bodies() -> void:
 		_near_axis_cube(sp, hp, head, c, cpos, axes, ccol)
 	# the space's bodies stand where they would on the video's throat stretched to this one
 	var lc0 := 0.5 * main.LENGTH
-	for b: Array in WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
+	for b: Array in PIT_BALLS if PLACES.find(place) == PIT else WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
 		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
 		col.append(Vector4(4.0, 0.0, 0.0, b[2]))
 	for c: Array in WORLD_CUBES:
@@ -184,6 +251,11 @@ func _bodies() -> void:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
 		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
+	_submit(pos, col, cpos, axes, ccol)
+
+
+func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array, axes: PackedVector4Array,
+		ccol: PackedVector4Array) -> void:
 	main.toys.enabled = false
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	U.check("all bodies in the ray reference were submitted", main.renderer.bodies.size() == pos.size() + cpos.size())

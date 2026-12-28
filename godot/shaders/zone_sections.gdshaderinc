@@ -67,7 +67,7 @@
 // eye, a node a texel at (k, slot * ZONE_PL + i), the body's frame at (ZONE_PQ, slot * ZONE_PL). Its
 // invocation x = 0 also: how many of the body's tail's strips are drawn (tail_apart), from IMAGES'.
 
-layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc names it; not read here
+layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc's sweep table, linear: PATHS
 layout(set = 0, binding = 1, std140) uniform Params {
 	vec4 prof;          // g_prof
 	vec4 prof2;         // g_prof2
@@ -102,6 +102,15 @@ layout(set = 1, binding = 0) uniform sampler2DArray s_paths;   // PATHS' out, as
 // picture and of the nearest (RIBBONS' out, the cubes' vertex shader's in: body.gdshaderinc, zone_ribbons): texel
 // (column, image + ZONE_IMAGES * slot), a layer per eye
 layout(set = 1, binding = 1, rgba16f) uniform restrict writeonly image2DArray ribbon_img;
+#endif
+#if defined(LINES) || defined(LINE_LISTS)
+const int LINE_STEPS = 5;           // Renderer.LINE_STEPS, LINE_ARROWS, LINE_CV
+const int LINE_ARROWS = 2;
+const int LINE_CV = 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS;
+// A row per chunk. More metres add rows, not vertices to a row.
+ivec2 zs_line_texel(int v, int j, int z) {
+	return ivec2((2 * j + z) * LINE_CV + v % LINE_CV, v / LINE_CV);
+}
 #endif
 #ifdef LINES
 // the field lines' vertices (Renderer.line_chunks: l, n.y, n.z, 1 for an arrow's) and where each is in
@@ -157,21 +166,22 @@ layout(set = 1, binding = 16, std430) buffer Cyl7 { uint v[]; } cyl7;
 // section's curve by a share 1 - cos(pi / n) of its half. Its columns, N uniform in azimuth, are off
 // the outline at its tips, where the section shrinks to a point as the root of the way to it, by at
 // most 0.354 sqrt(2 / N) of its half thickness, and where it bends, by an eighth of the second
-// difference over a column's step. The fine mesh (48 round) for the first ZS_FINE images thicker
-// than ZS_COARSE_PX, else the coarse one (12; 64 azimuths); a ball's thin ones (the coarse one's
+// difference over a column's step. Both chords can cut inside the outline, so their errors add.
+// The fine mesh (48 round) for the first ZS_FINE images where the coarse one (12; 64 azimuths)
+// exceeds the budget. A ball's thin ones (the coarse one's
 // nodes: 64 by 6, every 2nd point; 32 by 6, every 2nd azimuth too; 16 by 4, every 4th and 3rd) where
 // they keep to that: codes 1 to 5 in that order (cull_img's .w), each mesh keeping to what the next
 // keeps to. A cube's rows are its sections' corners and the points between, on rows of their own
-// in each span: its thin image (ZS_THIN_PX.x) takes the ribbon (code 3), each column's two nodes at
+// in each span: its thin image takes the ribbon (code 3), each column's two nodes at
 // the ends of its line in the picture and the nearest between (RIBBONS), its outline the coarse
 // mesh's, its inside two strips. A turn round the throat's sphere is a ring as long as the body's first image and
 // thinner only as 1 / k: those take the thin ones.
 const int ZS_FINE = 4;
-const float ZS_COARSE_PX = 15.0;    // 12 round: 0.034 of the half, a quarter of a pixel at 15 across
-const vec2 ZS_THIN_PX = vec2(3.7, 1.7);   // 6 round: 0.134 of the half; 4: 0.293
-// the second difference over 8 columns, pixels, for 64, 32 and 16 of them: D / 512, D / 128, D / 32 a
-// quarter of a pixel (the tips: 0.0625, 0.088, 0.125 of the half; up to 8, 5.7, 4 across)
-const vec3 ZS_BEND_PX = vec3(128.0, 32.0, 8.0);
+const float ZS_ERROR = 0.25;    // pixels
+// A polygon's sagitta per diameter. The second difference is measured over
+// 1/8 of the azimuths, so at N columns the sagitta is D * (8/N)^2 / 8.
+const vec3 ZS_ROUND = 0.5 * (1.0 - cos(GEO_PI / vec3(12.0, 6.0, 4.0)));
+const vec3 ZS_BEND = 8.0 / (vec3(64.0, 32.0, 16.0) * vec3(64.0, 32.0, 16.0));
 
 // IMAGES publishes one transported frame for the mesh passes and vertex shaders.
 vec4 zs_eye(int z) {
@@ -661,14 +671,15 @@ void main() {
 	vec2 across = hi - lo;
 	vec2 edge = 0.5 * zp.view.xy + 0.25 * max(across.x, across.y) + 2.0;
 	bool out_ = behind == 63u || any(greaterThan(lo, edge)) || any(lessThan(hi, -edge));
+	vec3 section = ZS_ROUND * thick, arc = ZS_BEND * bend;
 	float mesh = cull.w;
 	if (bad == 0u) {
 		if (out_) mesh = 0.0;
-		else if (j < ZS_FINE && thick > ZS_COARSE_PX) mesh = 1.0;
-		else if (cube) mesh = thick <= ZS_THIN_PX.x ? 3.0 : 2.0;
-		else if (thick <= ZS_THIN_PX.y && bend <= ZS_BEND_PX.z) mesh = 5.0;
-		else if (thick <= ZS_THIN_PX.x && bend <= ZS_BEND_PX.y) mesh = 4.0;
-		else if (thick <= ZS_THIN_PX.x && bend <= ZS_BEND_PX.x) mesh = 3.0;
+		else if (j < ZS_FINE && section.x + arc.x > ZS_ERROR) mesh = 1.0;
+		else if (cube) mesh = section.y + arc.x <= ZS_ERROR ? 3.0 : 2.0;
+		else if (section.z + arc.z <= ZS_ERROR) mesh = 5.0;
+		else if (section.y + arc.y <= ZS_ERROR) mesh = 4.0;
+		else if (section.y + arc.x <= ZS_ERROR) mesh = 3.0;
 		else mesh = 2.0;
 	} else if (behind == 63u) {
 		mesh = 0.0;
@@ -821,14 +832,11 @@ void main() {
 // line_mesh's) is in the picture (its corners' box, 2 pixels past the edges) and at least
 // ZoneSections.CULL_PX of a pixel across (its shortest height), or has a corner behind the eye and
 // another before it (its rest may show); one with a corner not a number is not drawn at all.
-const int LINE_STEPS = 5;           // Renderer.LINE_STEPS, LINE_ARROWS, LINE_CV
-const int LINE_ARROWS = 2;
-const int LINE_CV = 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS;
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared uint s_count;
 // vertex v of image j in eye z: its place in pixels from the picture's middle, and its clip w
 vec3 zs_line_px(int v, int j, int z) {
-	vec4 p = imageLoad(line_view_img, ivec2(v, 2 * j + z));
+	vec4 p = imageLoad(line_view_img, zs_line_texel(v, j, z));
 	vec4 c = zp.proj[z] * vec4(p.xyz, 1.0);
 	return vec3(0.5 * zp.view.xy * c.xy / c.w, c.w);
 }
@@ -870,7 +878,7 @@ void main() {
 		}
 		if (seen) {
 			uint k = atomicAdd(s_count, 1u);
-			imageStore(line_list_img, ivec2(int(k), 0), vec4(float(ch), float(j), 0.0, 0.0));
+			imageStore(line_list_img, ivec2(int(k) % images, int(k) / images), vec4(float(ch), float(j), 0.0, 0.0));
 		}
 	}
 	barrier();
@@ -881,7 +889,7 @@ void main() {
 // invocation each: x the vertex, y the image, z the eye; pc.counts.x the vertices), as the vertex
 // shader would put it (geo_see_image, the point at EYE_OFFSET + len dir; an arrow's a hair nearer,
 // over its line): a search a vertex, image and eye once a frame here, not in each vertex shader the
-// GPU runs on it. Out at (vertex, 2 image + eye): that point, and fell (body.gdshaderinc's colours).
+// GPU runs on it. Out at zs_line_texel: that point, and fell (body.gdshaderinc's colours).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uvec3 id = gl_GlobalInvocationID;
@@ -902,7 +910,7 @@ void main() {
 	vec4 dir = geo_see_image(el, en, q.x, pn, t, geo_atan2(sd, c), int(id.y), len, arrive, fell);
 	len *= 1.0 - 1e-3 * q.w;
 	vec3 pv = zp.eye_off[id.z].xyz + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
-	imageStore(line_out, ivec2(id.x, 2 * id.y + id.z), vec4(pv, fell));
+	imageStore(line_out, zs_line_texel(int(id.x), int(id.y), int(id.z)), vec4(pv, fell));
 }
 #elif defined(IMAGES)
 // image j's direction (a tangent vector at the eye) of the point at l, alpha off the eye's axis
@@ -1029,11 +1037,13 @@ void main() {
 	vec3 t;
 	bool none, kill = false;
 	float side = 0.0;
+	vec3 own;                       // the node's half-surface: its column's, or next to it
 #ifdef BALL
 	int cy = imageSize(out_img).y - 2 - 2 * s;
 	vec3 en = zs_eye(int(id.z)).yzw;
 	vec4 data = imageLoad(out_img, ivec3(2 * col, cy, id.z));
 	t = imageLoad(out_img, ivec3(2 * col + 1, cy, id.z)).xyz;
+	own = t;
 	vec2 pe = zone_ball_vertex(float(row) / rows, data, en, t, zb.body[4 * s], zb.body[4 * s + 3].x);
 	none = false;
 #else
@@ -1043,6 +1053,7 @@ void main() {
 	vec4 ts = imageLoad(plan_img, ivec3(2 * int(col), ci * PLAN_ROWS, z));
 	vec4 ms = imageLoad(plan_img, ivec3(2 * int(col) + 1, ci * PLAN_ROWS, z));
 	t = ts.xyz;
+	own = t;
 	side = ts.w;
 	ivec3 at = zs_section(ci, z, int(ms.w));
 	float f;
@@ -1052,6 +1063,7 @@ void main() {
 	int yc = ci * (int(columns) + 1) + int(col);
 	vec2 pe = zc_between(q, zs_item(yc, z, i), zs_item(yc, z, i + 1), f, face, t, ms.xyz);
 	none = !geo_finite(pe.x + pe.y);
+	if (!none) pe = zc_on_cube(q, pe, t, own);
 #endif
 	// Both grids have the same t at a column, whatever the row. Bound every vertex SIZES
 	// may select, including those not sampled when it chooses the level of detail.
@@ -1073,7 +1085,7 @@ void main() {
 	}
 	if (!valid) return;
 	int y = s * int(pc.grid.w) + int(m);
-	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, t.xy));
-	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(t.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
+	imageStore(out_img, ivec3(2 * int(col), y, int(id.z)), vec4(pe, own.xy));
+	imageStore(out_img, ivec3(2 * int(col) + 1, y, int(id.z)), vec4(own.z, none ? 1.0 : 0.0, kill ? 1.0 : 0.0, side));
 }
 #endif

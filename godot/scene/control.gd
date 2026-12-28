@@ -5,20 +5,41 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const Views := preload("res://scene/views.gd")
+const WARM_MS := 200     # the picture returns by then whatever the clock is (README.md)
 var m: Main
 var original: Frame
 var views: Views
+var clock: int           # the GPU's before control, MHz (0: the kernel does not show it)
+var ended := 0           # Time.get_ticks_msec() when its client let go, 0: it has not (end)
 
 
 func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m = main
 	m.live = false
 	original = live
+	clock = m.rate.gpu_mhz()
 	m.menu.set_process(false)
 	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
 	views.take(live)
+
+
+## The kernel lowers the GPU's clock while the picture stands still, within a second to a quarter on
+## Frame. It looks at the load again only every 50 ms, so the headset's first frames would take up
+## to four times as long, and SteamVR answers a few of those in a row with half the frame rate for
+## the next 23 (#195). Draw the saved scene for nobody until the clock is back, then release.
+func end() -> void:
+	ended = Time.get_ticks_msec()
+	show(original, {})
+
+
+func warm() -> bool:
+	return m.rate.gpu_mhz() >= clock or Time.get_ticks_msec() - ended >= WARM_MS
+
+
+func clocks() -> String:
+	return "GPU clock %d MHz, %d before control" % [m.rate.gpu_mhz(), clock] if clock else "no GPU clock"
 
 
 func release() -> void:
@@ -60,10 +81,6 @@ func simulate(frame: Frame, previous: Frame) -> void:
 	views.select(frame)
 	m.camera.transform = frame.head
 	var input := frame.controls
-	# If the new build starts solving where the source did not, still
-	# advance deterministically by the minimum one flight per step.
-	for hand: Controls.Hand in input.hands:
-		hand.flights = maxi(1, hand.flights)
 	m.menu_active = input.menu_active
 	m.recentered = input.recentered
 	if input.fall != previous.settings.fall:
@@ -74,6 +91,7 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.set_gravity_view(input.gravity_view)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
+	m.set_lift(frame.settings.lift_m)
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam

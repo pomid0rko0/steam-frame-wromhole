@@ -1,17 +1,19 @@
-# On every push to a branch: the builds and every test, in the tests' environment (image.yml: its
-# amd64 image; the arm64 one, for the Frame's tools/box.sh, is made beside it), shared out over
-# nine machines, so that two pushes fit into the twenty GitHub gives an account at once: the export
-# tests; the OpenXR test alone (as tools/test_openxr.sh needs); the Godot tests; the suites on
-# deliberate faults (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two,
-# as ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
-# (tools/stereo_parts.txt: the shares, PART=n).
+# On every push to a branch: the builds and every test, in flake.nix's environment, as on the PC
+# (.github/actions/environment), shared out over nine machines, so that two pushes fit into the
+# twenty GitHub gives an account at once: the export tests; the OpenXR test alone (as
+# tools/test_openxr.sh needs); the Godot tests; the suites on deliberate faults
+# (tools/test_faults.sh) and the headset's compiler; the shaders' accuracy on two, as
+# ref/test_gpu.py's pieces take all of a machine's cores; the stereo test on three
+# (tools/stereo_parts.txt: the shares, PART=n). Those three done, two make the headset's builds, each
+# for its own kind of machine, and start them there (builds).
 # Each starts with the shaders its last run compiled (.github/actions/shaders). GitHub's machines
 # differ up to twice in speed, so what counts here is the job's time on the slow ones. A branch that
 # differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
 # («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
 # links and the sections the code names are checked every time (docs), on a bare machine in seconds.
-# Only publish runs the distributable exports. It keeps all four ZIPs on one runner until both
-# PC builds have run. The intervening jobs upload only diagnostics. See README, «Проверки».
+# Artifacts are public: only publish uploads the builds, once every test here has passed. Until then
+# they wait in the cache, which the run's last job (all) clears of them, and the other jobs upload
+# only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
 # newest version tag's last or middle number up by one), or a version tag, or a release published
 # with GitHub's form (its tag comes with it: one run takes both). The same, then, once every job
@@ -37,7 +39,6 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
-  packages: read
 defaults:
   run:
     shell: bash
@@ -116,58 +117,45 @@ jobs:
       - run: python3 tools/test_check_docs.py
       - run: python3 tools/check_docs.py
 
-  image:
-    name: Образ окружения (amd64)
-    uses: ./.github/workflows/image.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      arch: amd64
-
-  image-arm64:
-    name: Образ окружения для Фрейма (arm64)
-    uses: ./.github/workflows/image.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      arch: arm64
+  # Each kind of machine has its own; arm64 only makes and starts the headset's builds.
+  environment:
+    name: Окружение ${{ matrix.machine }}
+    strategy:
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+        with:
+          make: true
 
   export-tests:
     name: Проверка экспорта и установки
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
+      - run: tools/test_frame.sh
       - run: tools/test_export.sh
 
   stereo:
     name: Стерео-тест ${{ matrix.part }}
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           part: ${{ matrix.part }}
@@ -182,18 +170,13 @@ jobs:
   # display)
   openxr:
     name: Приложение через OpenXR
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: SHARES=2 tools/test_openxr.sh
       - if: failure()
@@ -205,18 +188,13 @@ jobs:
 
   tests:
     name: Тесты в Godot
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: OUT="$PWD/test-logs" tools/test.sh
       - if: failure()
@@ -226,24 +204,19 @@ jobs:
           path: test-logs/
 
   # what the headset's shader compiler makes of the shaders goes into the job's summary; it fails on
-  # a shader the compiler refuses
+  # a shader the compiler refuses or may have got wrong
   adreno:
     name: Проверка самих тестов, компилятор шлема
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: tools/test_faults.sh
-      - run: python3 tools/test_adreno_stats.py
+      - run: nix develop -c python3 tools/test_adreno_stats.py
       - run: |
           for a in "" --paths; do
             echo "### tools/adreno_stats.sh $a"
@@ -258,17 +231,13 @@ jobs:
   # images), and all the others with the gravity's
   ref-zone:
     name: Точность шейдеров, тела в зоне
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           programs: ref
@@ -276,23 +245,19 @@ jobs:
 
   ref:
     name: Точность шейдеров и гравитации
-    needs: [changes, image]
+    needs: [changes, environment]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
         with:
           programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
-      - run: python3 tools/compare/test_repeats.py
+      - run: nix develop -c python3 tools/compare/test_repeats.py
       # side by side: the first compiles its programs one after another, on one core
       - run: |
           python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &
@@ -304,87 +269,93 @@ jobs:
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
 
+  # The headset's builds, exported and started on their kind of machine: the Frame's on arm64, the
+  # PC's on x86_64 (tools/test_build.sh). publish uploads these very files.
+  builds:
+    name: Сборки ${{ matrix.target == 'steam_frame' && 'для шлема на arm64' || 'для ПК на x86_64' }}
+    needs: [changes, environment, stereo]
+    if: needs.changes.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [steam_frame, pc_linux]
+    runs-on: ${{ matrix.target == 'steam_frame' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+        with:
+          part: ${{ matrix.target }}
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          for check in "" _check; do
+            tools/export.sh --export-only ${check:+--check} $([ "$TARGET" = steam_frame ] || echo --pc-linux) "$label"
+            mkdir -p "builds/$TARGET$check"
+            mv godot/build/wormhole_vr_*.zip "builds/$TARGET$check/"
+          done
+          tools/test_build.sh builds/*/*.zip
+      - uses: actions/cache/save@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+
   # A retry of a job also reruns its descendants. Since all checks descend from changes,
   # its original attempt survives precisely when a retry reused earlier results. Keep
   # the implicit success() on both publish and release, including the whole stereo matrix.
   publish:
-    name: Сборки для шлема и ПК
-    needs: [changes, docs, image, image-arm64, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
+    name: Публикация сборок для шлема и ПК
+    needs: [changes, docs, environment, builds, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    container:
-      image: ${{ needs.image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 10
     outputs:
-      frame: ${{ steps.export.outputs.frame }}
-      linux: ${{ steps.export.outputs.linux }}
+      frame: ${{ steps.files.outputs.steam_frame }}
+      linux: ${{ steps.files.outputs.pc_linux }}
       frame_id: ${{ steps.frame.outputs.artifact-id }}
       linux_id: ${{ steps.linux.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/shaders
-      - id: export
+      - uses: actions/cache/restore@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-steam_frame
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v6
+        with:
+          path: builds
+          key: builds-${{ github.run_id }}-${{ github.run_attempt }}-pc_linux
+          fail-on-cache-miss: true
+      - id: files
         run: |
-          label="${GITHUB_REF_NAME//\//-}_ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          short=$(git rev-parse --short HEAD)
-          export_zip() {
-            local name=$1 target=$2 check=$3
-            shift 3
-            tools/export.sh "$@" "$label"
-            file="wormhole_vr_${label}${check}_${short}_${target}.zip"
-            [ -s "godot/build/$file" ] || { echo "missing clean export: $file"; exit 1; }
-            echo "$name=$file" >> "$GITHUB_OUTPUT"
-          }
-          export_zip frame steam_frame ""
-          export_zip frame_check steam_frame _check --check
-          export_zip linux pc_linux "" --pc-linux
-          export_zip linux_check pc_linux _check --check --pc-linux
-      # the tests run the project's files: what the export leaves out only an exported build shows.
-      # The PC's Linux ones, this machine's, on the desktop (software Vulkan): each starts, prints
-      # its commit (main.gd), runs 300 frames without an error line and ends
-      - name: The PC's Linux builds run
-        env:
-          LINUX: ${{ steps.export.outputs.linux }}
-          LINUX_CHECK: ${{ steps.export.outputs.linux_check }}
-        run: |
-          for z in "$LINUX" "$LINUX_CHECK"; do
-            d=$(mktemp -d)
-            unzip -q "godot/build/$z" -d "$d"
-            echo "$z:"
-            # no sound card here, and the app has no sounds
-            XDG_DATA_HOME=$d timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
-              "$d/wormhole_vr.x86_64" --xr-mode off --audio-driver Dummy --quit-after 300 > "$d/log" 2>&1 || { tail -20 "$d/log"; exit 1; }
-            grep -Fx "build: $(git rev-parse --short HEAD)" "$d/log"
-            # also a compute shader that did not compile, or what is left on the video card
-            # (tools/run_godot.py)
-            if grep -A3 -E "ERROR:|RIDs? of type .* leaked" "$d/log"; then exit 1; fi
+          for variant in steam_frame steam_frame_check pc_linux pc_linux_check; do
+            files=(builds/$variant/wormhole_vr_*.zip)
+            [ "${#files[@]}" = 1 ] && [ -s "${files[0]}" ] || { echo "$variant: expected one ZIP: ${files[*]}"; exit 1; }
+            echo "$variant=${files[0]##*/}" >> "$GITHUB_OUTPUT"
           done
       - id: frame
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.frame }}
+          path: builds/steam_frame/${{ steps.files.outputs.steam_frame }}
           archive: false
           if-no-files-found: error
       - id: frame_check
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.frame_check }}
+          path: builds/steam_frame_check/${{ steps.files.outputs.steam_frame_check }}
           archive: false
           if-no-files-found: error
       - id: linux
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.linux }}
+          path: builds/pc_linux/${{ steps.files.outputs.pc_linux }}
           archive: false
           if-no-files-found: error
       - id: linux_check
         uses: actions/upload-artifact@v7
         with:
-          path: godot/build/${{ steps.export.outputs.linux_check }}
+          path: builds/pc_linux_check/${{ steps.files.outputs.pc_linux_check }}
           archive: false
           if-no-files-found: error
 
@@ -447,7 +418,18 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: write   # to delete caches
     steps:
+      # Published by now, or not to be. Left in, 110 MB a run would push the compiled shaders out of the
+      # 10 GB GitHub keeps for the repository.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          caches=repos/$GITHUB_REPOSITORY/actions/caches
+          for id in $(gh api "$caches?key=builds-$GITHUB_RUN_ID-" --jq '.actions_caches[].id'); do
+            gh api -X DELETE "$caches/$id" || echo "::warning::cache $id stays"
+          done
       - env:
           CHANGES: ${{ needs.changes.result }}
           DOCS: ${{ needs.docs.result }}
