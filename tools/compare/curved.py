@@ -10,7 +10,7 @@ the angle round the throat the body spans) and in one jump to the next such plac
 end elsewhere, so a ray goes round the throat thousands of times (the images converging next to the
 line across it, seen from inside the cylinder); the balls and cubes as BallWorld defines them (chord
 distance in R^4; the 4D box cut by the space), met by each step's chord of R^4; the floor where the
-height r(l) n_z + lift goes through 0.
+height r(l) n_z + lift goes through 0, on the cylinder by the closed form (cyl_floor).
 Checks per eye:
   background: every pixel no body's colour is in or next to, against the colour its ray brings: the
     floor's lines and cells after the haze, or the sky and its sun, of the universe it ends in
@@ -81,7 +81,8 @@ MAX_LOOSE = 0.25        # and as much of it at most by texels the eye's last dig
 MIN_CHANGED = 100       # px: a body moved or of another size is tried where that changes as many, and
 MIN_ROUND = 0.6         # as much of its outline
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
-STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact
+STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
+                        # smaller than the video's takes them in proportion (load)
 BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
 SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
                         # is for the steps' error and the boxes' axes, rounded to float32
@@ -222,17 +223,16 @@ def normal4(C):
 
 def load(scene):
     """One scene per process. repeats.py shares the float64 rays across renderers."""
-    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, ZONED
+    global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, ZONED, step, step_cyl
     D = scene
     FOVEA = D.get('fovea') or None
     rho0, h, R = D['profile']
     lift = D['lift']
+    step, step_cyl = (x * min(1.0, R, rho0 / 3.0) for x in (STEP, STEP_CYL))
     Lc = max(h - R, 0.0)
     th0 = float(np.arcsin(max(1.0 - h / R, 0.0)))
     L = Lc + R * (np.pi / 2 - th0)
     Rout = rho0 + R
-    if lift <= Rout + STEP:     # a fillet's last step ends so far out
-        raise ValueError('the floor reaches the curved zone: trace() and Backdrop look for it outside alone')
     W, H = D['size']
     BALLS = [(np.array(b['c'], float), b['r']) for b in D['balls']]
     CUBES = []
@@ -349,6 +349,19 @@ def cyl_jump(S, centres, reach, left):
     return np.maximum(np.minimum(left, np.min(t, 0, initial=np.inf)), 0.0)
 
 
+def cyl_floor(S):
+    """How far a ray in the cylinder goes to the floor (inf: it stays over it), a single touching point
+    counted: by the great circle it goes round, whose height is a sinusoid."""
+    n, v = S[1:4], S[5:8]
+    speed = np.linalg.norm(v, axis=0)
+    vz = v[2] / np.maximum(speed, 1e-300)
+    z = n[2]
+    amp = np.minimum(np.hypot(z, vz), 1.0)
+    c = -lift / np.maximum(rho0 * amp, 1e-300)
+    angle = np.arctan2(vz, z) + np.arccos(np.clip(c, -1.0, 1.0))
+    return np.where((np.abs(c) <= 1.0) & (speed > 0), rho0 * np.maximum(angle, 0.0) / np.maximum(speed, 1e-300), np.inf)
+
+
 def flat_go(S):
     """Rays out in a flat universe, each along its straight line to the curved zone or, passing it
     by, FAR out: the length, the state there, whether it passes by."""
@@ -371,17 +384,17 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
-    body kinds in bodies are there. With gap a kind (1, 2), also how near each ray's steps come to
+    body kinds in bodies are there, and the floor if floor. With gap a kind (1, 2), also how near each ray's steps come to
     a body of that kind on its way (gap_ball, gap_box: the least; negative where it meets one).
     Optional output turn[m]: unwrapped angle (rad) to the hit, including whole cylinder jumps.
     only[body]: of the bodies (the balls first, then the cubes) those there.
     more, a dict for more of each ray: its last straight stretch, out in a flat universe, if it ends
-    on one: from where (start, R^4's xyz), which way (aim), the way there (before) and its turn so far
+    on one (flat): from where (start, R^4's xyz), which way (aim), the way there (before) and its turn so far
     (turned); straight, whether that is the way from the eye, not from the curved zone.
     And of what it meets which body it is (body: the balls first, then the cubes; -1 none).
-    texture[m]: only the bodies foveation's texture has count (drawn_by): the ones out in a flat
-    universe seen through the zone, or by these rays that pass it near, and of those in the zone the
-    images past the meshes'."""
+    texture[m]: only the bodies foveation's texture has count: the ones out in a flat universe seen
+    through the zone, or by these rays that pass it near from where they are nearest to it on, and of
+    those in the zone the images past the meshes'."""
     m = D4.shape[0]
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     g = np.full(m, np.inf)
@@ -395,7 +408,8 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     if turn is None and not (texture is None and more is None):
         turn = np.zeros(m)
     turned_to = np.zeros(m)
-    start, aim, before, straight = np.zeros((m, 3)), np.zeros((m, 3)), np.zeros(m), np.zeros(m, bool)
+    start, aim, before = np.zeros((m, 3)), np.zeros((m, 3)), np.zeros(m)
+    on_flat, straight = np.zeros((2, m), bool)
     # the rays on their way: which, how far, how far they go for sure without meeting a body, where
     begun = 0
     idx, s, clear, now = np.zeros(0, int), np.zeros(0), np.zeros(0), np.zeros((8, 0))
@@ -419,28 +433,33 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
         order = np.concatenate(order)
         idx, s, clear, now = idx[order], s[order], clear[order], now.take(order, 1)
         new = np.empty_like(now)
-        hs = np.full(len(idx), STEP)
+        hs = np.full(len(idx), step)
         # in the cylinder: by the closed form, a step where a body may be met, else a jump to the
         # next such place (just short of it) or the cylinder's end
-        jumped = np.zeros(len(idx), bool)
+        jumped, grounded = np.zeros((2, len(idx)), bool)
         if a:
             at = now[:, cyl]
             end = cyl_end(at[0], at[4])
             jmp = cyl_jump(at, centres, reach, np.minimum(smax - s[cyl], end))
-            jumped[cyl] = big = jmp > STEP_CYL
-            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(STEP_CYL, np.maximum(end, 1e-9)))
-            hs[cyl] = np.maximum(hc, 1e-9)
+            jumped[cyl] = big = jmp > step_cyl
+            hc = np.where(big, jmp * (1 - 1e-9) - 1e-6, np.minimum(step_cyl, np.maximum(end, 1e-9)))
+            floor_at = cyl_floor(at)
+            hs[cyl] = np.minimum(np.maximum(hc, 1e-9), floor_at)
+            grounded[cyl] = hs[cyl] == floor_at
             new[:, cyl] = cyl_go(at, hs[cyl])
         # out in a flat universe light goes straight: one chord, exact however long, and the bodies
         # and the floor on it are met by it as by any step's
         if b > a:
             hs[flat], new[:, flat], past = flat_go(now[:, flat])
         if len(idx) > b:
-            new[:, b:] = rk4(now[:, b:], STEP)
-        # what the step meets first, how far along it (over 1: nothing). The floor is out in the
-        # flat universes, clear of the zone, and a jump goes nowhere near a body
+            new[:, b:] = rk4(now[:, b:], step)
+        # what the step meets first, how far along it (over 1: nothing). A jump goes nowhere near a
+        # body, in the cylinder a step ends on the floor, and on a fillet it may cross the floor if that
+        # comes so near
         may = ~jumped & (s + hs > clear) if solid else np.zeros(len(idx), bool)
         may[flat] = True
+        may[cyl] |= grounded[cyl]
+        may[b:] |= abs(lift) <= Rout + step
         k = np.flatnonzero(may)
         on = s + hs < smax
         if len(k):
@@ -453,6 +472,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                 # none to meet; and a body can be on the chord, or nearer it than any yet (gap: in a
                 # box's measure half the distance at least), only if the chord comes so near its sphere
                 far = SPARE * cdist(P0, centres) - reach            # [rays, bodies]
+                far[jumped[k]] = np.inf
                 least = 2 * np.maximum(g[idx[k]], 0.0) if gap else np.zeros(len(k))
                 i, c = np.nonzero(far < (hs[k] + least)[:, None])
                 q, d = P0[i] - centres[c], P1[i] - P0[i]
@@ -466,7 +486,12 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                     if texture is not None:
                         ray = idx[k[j]]
                         # (the zone's: not a body the ray is in already as its images past the meshes' begin; zone_tail.gdshaderinc)
-                        there = (turn[ray] >= (ZONE_IMAGES - 1) * np.pi) & (u > 0) if ZONED[number] else (s[k[j]] > 0) | (abs(l0) < L) | texture[ray]
+                        if ZONED[number]:
+                            there = (turn[ray] >= (ZONE_IMAGES - 1) * np.pi) & (u > 0)
+                        else:
+                            p, d = P0[j, :3], P1[j, :3] - P0[j, :3]
+                            nearest = u * np.sum(d * d, -1) > -np.sum(p * d, -1)
+                            there = (s[k[j]] > 0) | (abs(l0) < L) | (texture[ray] & nearest)
                         u = np.where(there, u, 2.0)
                     first = u < best[j]
                     what[j[first]] = code
@@ -478,6 +503,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                 clear[k] = s[k] + far.min(1) - (2 * np.maximum(g[idx[k]], 0.0) if gap else 0.0)
             h0, h1 = P0[:, 2] + lift, P1[:, 2] + lift
             u = np.where((h0 > 0) & (h1 <= 0), h0 / np.where(h0 > h1, h0 - h1, 1.0), 2.0)
+            u = np.where(k < a, np.where(grounded[k], 1.0, 2.0), u)
             first = u < best
             what[first] = 3
             met_body[first] = -1
@@ -506,6 +532,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                 aim[to] = (P1[w, :3] - P0[w, :3]) / hs[k[w], None]
                 before[to] = s[k[w]]
                 turned_to[to] = turn[to]
+                on_flat[to] = True
                 straight[to] = s[k[w]] == 0
         if turn is not None:
             # A jump can span thousands of complete turns. Only the other steps can use the angle
@@ -519,7 +546,7 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
             turn[idx] += angle
         s, now = s + hs, new
     if more is not None:
-        more.update(start=start, aim=aim, before=before, straight=straight, body=which, turned=turned_to, turn=turn)
+        more.update(start=start, aim=aim, before=before, flat=on_flat, straight=straight, body=which, turned=turned_to, turn=turn)
     if gap:
         return kind, hit_l, hit_n, way, g
     return kind, hit_l, hit_n, way
@@ -552,6 +579,10 @@ def smoothstep(a, b, x):
     return t * t * (3 - 2 * t)
 
 
+def between(a, b, k):
+    return a + (b - a) * k
+
+
 def chart(l, x):
     """A direction or place of R^4's xyz in its universe's chart (B's mirrored in x)."""
     return np.c_[np.where(l < 0, -x[:, 0], x[:, 0]), x[:, 1:]]
@@ -567,8 +598,21 @@ def look_sky(l, d):
     return (horizon + (zenith - horizon) * up + LOOK['SUN'] * 0.25 * np.maximum(cs, 0.0) ** 64) * (1 - disc) + LOOK['SUN'] * 1.2 * disc
 
 
-def pattern(light, dark, xy, fw, px):
-    """The floor's pattern (linear) at the chart place xy: a checker of metre cells, light and dark,
+def side_a(l):
+    """How much of universe A's colours the floor has at l: they turn to B's through the throat."""
+    wide = min(1.5, L)
+    return smoothstep(-wide, wide, l)[:, None]
+
+
+def cells(l, n):
+    """The floor's places (l, n) in its pattern: R^4's x, y and h - |w| + 1/2 (out in a flat universe the last
+    is 1/2)."""
+    at = embed(l, n)
+    return np.c_[at[:, :2], h - np.abs(at[:, 3]) + 0.5]
+
+
+def pattern(light, dark, q, fw, px):
+    """The floor's pattern (linear) at the places q of it (cells): a checker of metre cells, light and dark,
     averaged over the footprint fw, white lines between them. px: how many of the picture's pixels
     across what is coloured is (a texel of foveation's), over which the cells' edges are wider and
     the lines, a pixel wide, cover less."""
@@ -577,25 +621,24 @@ def pattern(light, dark, xy, fw, px):
     # the mean of a square wave of period 2 over a box, along each axis: +1 on even cells
     box = fw * (1 + 0.5 * smoothstep(1.0, 2.0, px))[:, None]
     area = lambda x: np.abs(np.mod(x, 2.0) - 1.0)            # its integral, up to sign and a constant
-    wave = (area(xy - box / 2) - area(xy + box / 2)) / box
+    wave = (area(q - box / 2) - area(q + box / 2)) / box
     odd = 0.5 - 0.5 * np.prod(wave, -1, keepdims=True) * (1 - smoothstep(0.35, 0.8, crowded))
     col = dark * (1 - odd) + light * odd
     half = (LOOK['LINE'] / px)[:, None]
-    line = np.clip(np.minimum(half + 0.5 - np.abs(xy - np.round(xy)) / fw, 2 * half), 0.0, 1.0)
+    line = np.clip(np.minimum(half + 0.5 - np.abs(q - np.round(q)) / fw, 2 * half), 0.0, 1.0)
     return col + (1 - col) * 0.75 * line.max(-1, keepdims=True) * (1 - smoothstep(0.15, 0.35, crowded))
 
 
 def hazed(col, l, way):
     """The floor's colour through the haze: it fades to the horizon's."""
     haze = 1 - np.exp(-way / LOOK['HAZE'])[:, None]
-    return col * (1 - haze) + np.where((l > 0)[:, None], LOOK['HORIZON_A'], LOOK['HORIZON_B']) * haze
+    return col * (1 - haze) + between(LOOK['HORIZON_B'], LOOK['HORIZON_A'], side_a(l)) * haze
 
 
-def look_floor(l, way, xy, fw, px):
-    """The floor's colour (linear), way metres off at the chart place xy of l's universe."""
-    A = (l > 0)[:, None]
+def look_floor(l, way, q, fw, px):
+    """The floor's colour (linear), way metres off at the place q of its pattern, at l."""
     a, b = LOOK['FLOOR_A'].reshape(2, 3), LOOK['FLOOR_B'].reshape(2, 3)
-    return hazed(pattern(np.where(A, a[0], b[0]), np.where(A, a[1], b[1]), xy, fw, px), l, way)
+    return hazed(pattern(*(between(b[i], a[i], side_a(l)) for i in (0, 1)), q, fw, px), l, way)
 
 
 def srgb(x):
@@ -688,7 +731,7 @@ class Texels:
             body[ask], far[ask] = -1, np.inf
         # the others: before the zone, then on the ray's last way out
         ends, side = kind >= 0, np.sign(self.l0)
-        stretches = [(np.flatnonzero(ends & ~more['straight']), None)]
+        stretches = [(np.flatnonzero(ends & more['flat'] & ~more['straight']), None)]
         if abs(self.l0) >= L:
             T = self.rays[u]
             first = np.flatnonzero(beside) if beside is not None else np.arange(m)
@@ -700,6 +743,10 @@ class Texels:
                 P, d, before, sides = np.tile(start[0], (len(i), 1)), start[1], np.zeros(len(i)), np.full(len(i), side)
                 S = np.vstack([np.full(len(i), self.l0), np.tile(self.n0, (len(i), 1)).T, self.rays[u[i]].T])
                 reach = np.where(more['straight'][i], way[i], flat_go(S)[0])
+                if beside is not None:
+                    # the texture has them from where the ray is nearest to the zone
+                    before = -np.sum(P * d, 1)
+                    P, reach = P + before[:, None] * d, reach - before
             reach = np.minimum(reach, NEAR_BY)
             for b in np.flatnonzero(~zone):
                 code, (C, *shape) = bodies[b]
@@ -708,7 +755,7 @@ class Texels:
                 z = a + np.c_[reach[on, None] * d[on], np.zeros(len(on))]
                 q = (seg_ball if code == 1 else seg_box)(a, z, C, *shape)
                 t = before[on] + q * reach[on]
-                near = np.flatnonzero((q <= 1) & (t < far[i[on]]))
+                near = np.flatnonzero((q <= 1) & (t < far[i[on]]) & ((q > 0) | (beside is None)))
                 j = i[on[near]]
                 body[j], far[j], direct[j] = b, t[near], start is not None
                 x, y = P[on[near]], a[near, :3] + (q[near] * reach[on[near]])[:, None] * d[on[near]]
@@ -728,8 +775,9 @@ class Texels:
         return d.reshape(-1, x.shape[-1])
 
     def mix(self, colour):
-        """The picture (sRGB) of these texels' colours (linear)."""
-        return srgb(sum(w[..., None] * colour[at] for at, w in self.four))
+        """The picture (sRGB) of these texels' colours (linear). A texel is a finished pixel: what is brighter than
+        white is white before it is mixed."""
+        return srgb(sum(w[..., None] * np.minimum(colour[at], 1.0) for at, w in self.four))
 
     def share(self, texels):
         """How much of each pixel's colour comes from these texels, 0..1."""
@@ -768,8 +816,8 @@ class Backdrop(Texels):
 
     def colours(self):
         """Each texel's colour (linear)."""
-        xy = chart(self.l, r_of(self.l)[:, None] * self.n)[:, :2]
-        return np.where((self.kind == 3)[:, None], look_floor(self.l, self.way, xy, self.footprint(xy), self.size),
+        q = cells(self.l, self.n)
+        return np.where((self.kind == 3)[:, None], look_floor(self.l, self.way, q, self.footprint(q), self.size),
                         look_sky(self.l, chart(self.l, self.n)))
 
 
@@ -1047,11 +1095,14 @@ class Bodies:
         rays, px, py = back.rays[back.used], back.px.ravel()[back.used], back.py.ravel()[back.used]
         beside = np.zeros(len(rays), bool)
         if abs(back.l0) >= L:
-            # next to the zone's disc, within two texels, the texture has what is seen straight too
+            # next to the zone's disc, within two texels, the texture has what is seen straight too, but where the
+            # ray meets the floor before it is nearest to the zone
             aside = np.linalg.norm(pixel_rays(e, px + 2 * back.along.ravel()[back.used], py) - pixel_rays(e, px, py), axis=1)
             r = r_of(back.l0)
             b = r * np.linalg.norm(rays[:, 1:], axis=1)
-            beside = (np.sign(back.l0) * rays[:, 0] < 0) & (b > Rout) & (b < Rout + aside * np.sqrt(np.maximum(r * r - b * b, 0.0)))
+            along = -np.sign(back.l0) * rays[:, 0]
+            nearest = r * back.n0[2] + r * along * (rays[:, 3] - along * back.n0[2])
+            beside = (along > 0) & (b > Rout) & (b < Rout + aside * np.sqrt(np.maximum(r * r - b * b, 0.0))) & (nearest >= -lift)
         lit, far, turn, _ = back.meet(beside)
         texel = [np.full(back.px.size, none) for none in (-1, -1, np.inf)]
         for to, what in zip(texel, (lit, (turn / np.pi).astype(int), far)):

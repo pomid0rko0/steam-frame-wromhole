@@ -258,7 +258,7 @@ static func seen(main: Main) -> Dictionary:
 	var ren: Renderer = main.renderer
 	var chunks := Renderer.line_chunks(main.space) if ren.gravity_view == 2 else {"in": [], "data": []}
 	var shown: bool = ren.statics[0].visible          # show_scene
-	return {"gravity": ren.gravity_view > 0, "beta": main.space.grav_beta,
+	return {"gravity": ren.gravity_view > 0,
 		"statics": Array(ren.lens_static).map(v4) if shown else [], "statics_a": int(ren.lens_static_n.x) if shown else 0,
 		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
 			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r}}

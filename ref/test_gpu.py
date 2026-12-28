@@ -1,8 +1,9 @@
 """The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the uniforms and the table the app itself
-gives its shaders (app.py; what is in them: test_app.py), for PROFILES below.
-Every built-in sin and cos goes through the headset driver's range reduction, and the
-table is filtered with weights rounded to 1/256, as on the headset (diagnostics.glsl).
+gives its shaders (app.py; what is in them: test_app.py), for PROFILES below: standard throats
+and, for the floor, three other pairs of radii on the app's cylinder.
+Every built-in sin and cos goes through the headset driver's range reduction
+(diagnostics.glsl). The table is read by texelFetch and interpolated by the shader itself.
   sweep and length from a ray's origin: against quadrature of the integrals (ref/geo.py, exact);
   which way the eye sees a point, the first image (geo_see): rays shot by DOP853 from an eye to a
     point within its first half turn, the GPU given the point must find that ray (angle) and its
@@ -23,7 +24,7 @@ table is filtered with weights rounded to 1/256, as on the headset (diagnostics.
     zone_path_node); points along shot rays within the body's l, every image up to the last
     Renderer.ZONE_IMAGES draws: the direction within PATH_DIRECTION, the length as above, the
     direction the light comes in at the point (the lighting's) within PATH_ARRIVE;
-  a ray's way out of the curved zone (geo_exit, each pixel's): rays from eyes in the flat universes
+  a ray's way out of the curved zone (geo_exit_way, each pixel's): rays from eyes in the flat universes
     and in the zone, half near the tangent and a quarter with b next to r_min on either side, against
     ref/geo.py's leave (the sweeps by quadrature; itself checked against DOP853 on some of them):
     whether it enters the zone, the universe it leaves into, where (the exit point's direction from
@@ -52,6 +53,9 @@ table is filtered with weights rounded to 1/256, as on the headset (diagnostics.
     radian, and exactly), issue #147's four and issue #77's four; and that its axis is found to go through
     a cube wherever it does (zone_cube_axis);
     for all section part lengths, each row's two items, its fraction between them and its gap flag;
+  the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
+    shooting backwards from known tangencies on sharp and broad fillets; and no ray that meets it is one of those
+    an eye's row (zone_way.gdshaderinc) tells to be clear of it;
   the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
@@ -64,11 +68,14 @@ float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye]   (all, or those checks;
-                                                                             -check: all but it)"""
+   python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye floor]   (all, or those checks;
+                                                                             -check: all but it)
+With --seed N before them other random draws. A check has to hold on any of them. The known errors
+at the crease are recorded on the default ones."""
 from concurrent.futures import ProcessPoolExecutor
 import copy
 from functools import partial
+import math
 from itertools import product
 import multiprocessing
 import os
@@ -85,7 +92,7 @@ from scipy import optimize
 import app
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
-from inputs import GODOT, LAYOUT, check_layout
+from inputs import APP, GODOT, LAYOUT, check_layout
 from scipy import integrate
 
 SHADERS = GODOT / 'shaders'
@@ -110,9 +117,12 @@ def godot_literals(src):
 
 # The long one is no whole number: float32 holds 41 itself, and what other lengths lose to rounding
 # would not show.
-PROFILES = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
+STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
             'long, h = 40.685': (3.0, 40.685, 1.0)}
-LIFT = app_lift()           # the floor at z = -LIFT (every profile's zone, radius Rout = 4 m, above it)
+# Hold the cylinder length and random draws fixed while varying both radii.
+PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP['half_length_m'] - APP['fillet_radius_m'], R)
+                       for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}
+LIFT = app_lift()           # the floor at z = -LIFT
 # the limits: radians of sweep (with a share of the sweep for long rays round the photon sphere),
 # radians of direction (the headset's pixel is about 1e-3: half a pixel 5e-4), metres; a ray's length
 # only orders bodies in depth and hazes the floor: a share of it
@@ -155,7 +165,7 @@ void main() {
 	vec4 a = inp[I], c = inp[I + 1];
 	if (mode == 0) {            // a = (b, |l|, b - rho0, r - b): (psi, len) from the origin
 		vec2 sweep = geo_from_origin(a.x, geo_sigma(a.z), a.y, a.w);
-		outp[O] = vec4(sweep, ref_samples, 0.0);
+		outp[O] = vec4(sweep, 0.0, 0.0);
 	} else if (mode == 1) {     // Read constants from the compiled shader, including constant expressions.
 		outp[O] = vec4(LOOK_HAZE, ZC_PUSH, ZC_ITEMS, ZC_PARTS);
 		outp[O + 1] = vec4(sin (a.x), cos /* built-in */ (a.y), GEO_ITERS, GEO_SPARE);
@@ -170,21 +180,11 @@ void main() {
 		float el; vec3 en; vec4 ex, ey, ez;
 		geo_eye(iv, vec3(0.0), el, en, ex, ey, ez);
 		outp[O] = vec4(el, en); outp[O + 1] = ex; outp[O + 2] = ey; outp[O + 3] = ez;
-	} else if (mode == 5) {     // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
+	} else if (mode == 5 || mode == 10) {   // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as floor.gdshaderinc
-		// works them out, the floor along the line out as lens.gdshaderinc finds it
-		float al = abs(a.x);
-		vec3 pos, dir;
-		float sheet, way;
-		bool hit = geo_exit(a.x, vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al)), a.yzw, c, pos, dir, sheet, way);
-		float ft = dir.z < 0.0 ? (-g_lift - pos.z) / dir.z : -1.0;
-		outp[O] = vec4(hit ? 1.0 : 0.0, sheet, way, ft < 0.0 ? -1.0 : way + ft);
-		outp[O + 1] = vec4(pos, 0.0);
-		outp[O + 2] = vec4(dir, 0.0);
-		outp[O + 3] = vec4(pos.xy + max(ft, 0.0) * dir.xy, 0.0, 0.0);
-	} else if (mode == 10) {    // as 5, the way across by the eye's table (geo_xt): its texels k and k + 1
-		// worked out here as foveation's table pass works them out; and 1 in the floor's point's .w if
-		// the ray took the table's line, not geo_exit_way
+		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
+		// by the eye's table (geo_xt), its texels k and k + 1 worked out here as foveation's table pass
+		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way
 		float al = abs(a.x);
 		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
 		float ca, sa, b, gap, sigma;
@@ -193,13 +193,18 @@ void main() {
 		float sheet = a.x < 0.0 ? -1.0 : 1.0, way = 0.0, took = 0.0;
 		vec3 pos = eye.x * a.yzw, dir = ca * a.yzw + sa * t;
 		if (hit) {
-			vec2 xr = geo_xt_range(al, eye);
 			bool outw = ca >= 0.0;
-			int k;
-			float x = geo_xt_place(al, b, gap, sigma, xr, k);
-			vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
-			took = ta.w;
-			vec3 w = geo_xt_way(ta, tc, x, al, eye, b, sigma, gap, outw);
+			vec3 w;
+			if (mode == 5) {
+				w = geo_exit_way(al, eye, b, sigma, gap, outw);
+			} else {
+				vec2 xr = geo_xt_range(al, eye);
+				int k;
+				float x = geo_xt_place(al, b, gap, sigma, xr, k);
+				vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
+				took = ta.w;
+				w = took > 0.5 ? geo_xt_way(ta, tc, x, al, b, sigma, outw) : geo_exit_way(al, eye, b, sigma, gap, outw);
+			}
 			if (w.z > 0.5) sheet = -sheet;
 			geo_exit_at(a.yzw, t, b, w.x, pos, dir);
 			way = w.y;
@@ -280,6 +285,39 @@ void main() {
 			sb[k] = v.zw;
 		}
 		outp[O + 2] = vec4(half_w, float(tail_apart(sa, half_w)), float(tail_apart(sb, half_w)), 0.0);
+	} else if (mode == 19) {    // a = (eye l, n), c = a ray there: the floor before the ray leaves the zone
+		// (geo_floor): (0 none, 1 in the zone, 2 before it; psi, l, way), (r, wd, exit sheet or 0, turn)
+		float al = abs(a.x);
+		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
+		float ca, sa, b, gap, sigma;
+		vec3 t;
+		bool hit = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
+		GeoFloor f;
+		f.psi = 0.0; f.l = 0.0; f.way = 0.0; f.r = 0.0; f.wd = 0.0;
+		int code = 0;
+		float turn = 0.0, sheet = 0.0;
+		if (hit) {
+			vec3 way = geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0);
+			turn = way.x;
+			sheet = (a.x < 0.0 ? -1.0 : 1.0) * (way.z > 0.5 ? -1.0 : 1.0);
+			code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, turn, f);
+		}
+		outp[O] = vec4(float(code), f.psi, f.l, f.way);
+		outp[O + 1] = vec4(f.r, f.wd, sheet, turn);
+	} else if (mode == 20) {    // a = (eye l, n), c = a ray there: (geo_floor's code, 1 if the eye's row (foveation's
+		// ZONE_FLOOR) has it clear of the floor all through the zone; the way, the ray's plane's z)
+		float al = abs(a.x);
+		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
+		float ca, sa, b, gap, sigma;
+		vec3 t;
+		outp[O] = vec4(-1.0);
+		if (geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma)) {
+			GeoFloor f;
+			int code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0).x, f);
+			float wide = GEO_PI / FLOOR_BINS.0, k = floor(geo_atan2(sa, ca) / wide);
+			vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI)));
+			outp[O] = vec4(float(code), t.z > clear.x && t.z < clear.y ? 1.0 : 0.0, f.way, t.z);
+		}
 	} else if (mode == 9) {     // a = (u, v), c = (en, size), C: a ball's node (l, alpha), t
 		vec3 t;
 		vec4 col = zone_ball_column(a.x, c.xyz, inp[I + 2], c.w, t);
@@ -350,7 +388,7 @@ void main() {
 		bool kill;
 		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
 		outp[O] = vec4(float(j), f, float(kill), 0.0);
-	} else if (mode == 19) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it and where it goes in and
+	} else if (mode == 21) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it and where it goes in and
 		// out, as zc_axis asks for them
 		vec3 nn, a1 = normalize(cross(c.xyz, abs(c.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 		float ce = dot(a.xyz, c.xyz);
@@ -378,12 +416,13 @@ void main() {
 
 
 def shader_source(*, faults=False, shaders=SHADERS):
-    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail')
+    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail', 'zone_way')
     geometry = '\n'.join((shaders / f'{name}.gdshaderinc').read_text() for name in files)
     diagnostic = Path(__file__).with_name('diagnostics.glsl').read_text()
     # Ask for every name in the CPU layout. Only the shader supplies the values.
     probe = '\n'.join(f'outp[O + {2 + i // 4}][{i % 4}] = float({name});' for i, name in enumerate(LAYOUT))
-    kernel = KERNEL.replace('#include_layout_probe', probe)
+    bins = re.search(r'#define FLOOR_BINS (\d+)', (SHADERS / 'foveation.gdshaderinc').read_text())[1]
+    kernel = KERNEL.replace('#include_layout_probe', probe).replace('FLOOR_BINS', bins)
     return '\n'.join((HEADER, '#define REF_NAN' if faults else '', diagnostic, godot_literals(geometry), kernel))
 
 
@@ -394,32 +433,19 @@ class Gpu:
         p = self.prog = ctx.compute_shader(shader_source(faults=faults, shaders=shaders))
         p['g_tab'] = 0
         p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
-        for name in ('g_prof', 'g_prof2', 'g_lift'):
+        for name in ('g_prof', 'g_prof2', 'g_lift', 'g_tabx'):
             p[name] = uploads[name]
-        self._probe(S)
         height, width, channels = uploads['g_tab'].shape
         self.tex = ctx.texture((width, height), channels, dtype='f4', data=uploads['g_tab'].tobytes())
-        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self.tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
         self.tex.repeat_x = self.tex.repeat_y = False
-        p['g_tabx'] = uploads['g_tabx']
+        self._probe()
 
-    def _probe(self, S):
-        # A radial ray has zero analytic turn. A 2x2 ramp makes its turn exactly x + 2y,
-        # with x three quarters and y one quarter of a step past a 1/256 grid line.
-        # This checks the actual sample in the integrator, including rounding up AND down.
-        x, y = 0.25 + 0.75 / 256, 0.5 + 0.25 / 256
-        l = S.l_of_u(S.u0 + (0.5 - S.u0) * y**2)
-        self.prog['g_tabx'] = (S.t_of_b(0) - x, 1, 2, 2)
-        self.tex = self.ctx.texture((2, 2), 2, dtype='f4', data=np.array([0, 0, 1, 0, 2, 0, 3, 0], 'f4'))
-        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
-        turn, _, samples, _ = self.run(0, [[0, l, -S.rho0, S.r(l), 0, 0, 0, 0]])[0]
-        if not samples or turn != 1.25 + 1 / 256:
-            raise RuntimeError(f'1/256 table filter inactive: {samples} samples, radial sweep {turn}, expected {1.25 + 1 / 256}')
+    def _probe(self):
         # For Turnip, 1e-8 rad disappears on adding 1/2, and 2^26 / (2 pi)
         # has no fractional bits left, so the two reduced angles are 0 and -pi.
         values = self.run(1, [[1e-8, 2**26, 0, 0, 0, 0, 0, 0]], out_per=2 + (len(LAYOUT) + 3) // 4)
         limits, trig = values[:2]
-        self.tex.release()
         if not np.array_equal(trig[:2], [0, -1]):
             raise RuntimeError(f'Turnip sin/cos reduction inactive: got {trig[:2]}, expected [0, -1]')
         compiled = dict(zip(LAYOUT, values[2:].ravel().tolist()))
@@ -434,7 +460,7 @@ class Gpu:
 
     def run(self, mode, rows, in_per=2, out_per=1, paths=None):
         """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
-        if mode not in range(20):
+        if mode not in range(22):
             raise ValueError(f'unknown GPU mode {mode!r}')
         if paths is not None:
             self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
@@ -926,6 +952,8 @@ def floor_of(pos, dir_, way):
     if dir_[2] >= 0:
         return None
     t = (-LIFT - pos[2]) / dir_[2]
+    if t < 0:
+        return None
     return pos[:2] + t * dir_[:2], way + t
 
 
@@ -962,12 +990,8 @@ def passes(c):
     return exit_ok(c) and floor_ok(c)
 
 
-def backward(X, g, floor_seen):
-    """An ill-posed ray: the launch within ALPHA_TOL whose way out is the GPU's (its universe, then
-    its turn: the GPU's exit point's angle in the plane plus whole turns, bisected on each stretch of
-    launches into that universe, where the turn is monotonic; the whole turns picked by the way when
-    there are many). Returns (|d|, the comparison) or None."""
-    gkey = (g[0][0] > 0.5, float(g[0][1]))
+def launch_intervals(X, gkey):
+    """Intervals of launch into a given universe. The turn is continuous and monotone on each."""
     grid = np.linspace(-ALPHA_TOL, ALPHA_TOL, 17)
     keys = [X.at(d)[0] for d in grid]
     # the stretches of launches into the GPU's universe, their ends bisected to where it changes
@@ -1001,6 +1025,16 @@ def backward(X, g, floor_seen):
             ends.append(a)
         stretches.append(ends)
         k = m + 1
+    return stretches
+
+
+def backward(X, g, floor_seen):
+    """An ill-posed ray: the launch within ALPHA_TOL whose way out is the GPU's (its universe, then
+    its turn: the GPU's exit point's angle in the plane plus whole turns, bisected on each stretch of
+    launches into that universe, where the turn is monotonic; the whole turns picked by the way when
+    there are many). Returns (|d|, the comparison) or None."""
+    gkey = (g[0][0] > 0.5, float(g[0][1]))
+    stretches = launch_intervals(X, gkey)
     psig = np.arctan2(g[1][:3] @ X.t, g[1][:3] @ X.en) % (2 * np.pi)
     best = None
     for d0, d1 in stretches:
@@ -1087,7 +1121,7 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit)'
+    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
     # about half of the rays go in, and nine tenths of those by the table when it is asked
     enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
     fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
@@ -1102,6 +1136,284 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
     fails += not check(f'{name}: where the way out {"by the table " if table else ""}meets the floor', not wrong and not wrong_floor,
                        f'{worst["fl"]:.2f} of the limit at most ({floors} rays onto the floor within {gpu.floor_seen:.0f} m, where it shows; {len(wrong_floor)} wrong; '
                        f'{horizon} floor for sky or back within the direction\'s error of the horizon)')
+    return fails
+
+
+def floor_lifts(S):
+    """The floor's places against the throat the floor's checks take: through each fillet below the
+    throat, through the throat's lower half, its middle and its upper half, through the fillets above
+    it (the throat's centre under the floor)."""
+    return (S.rho0 + 0.5 * S.R, 0.6 * S.rho0, 0.0, -0.5 * S.rho0, -(S.rho0 + 0.4 * S.R))
+
+
+def floor_reference(S, X, lift, d=0.0):
+    """What the ray X (an Exit), its launch turned by d, meets before it leaves the zone, the floor at
+    z = -lift: (0, ...) nothing, (1, psi, l, way) the floor in the zone, (2, ...) the flat floor on its
+    straight way to the zone; None if it never enters the zone. By DOP853 in the ray's plane with the
+    floor as an event, up to where leave says it goes out, FLOOR_RAY at most: (-1, ...) for a ray
+    still over the floor in the zone that far (many turns round the throat, next to the photon sphere);
+    and FLOOR_PAST on from there: (0, psi, l, way) with way > 0 for the flat floor met that soon after
+    the zone (which side of the zone's edge the floor is met on is nothing seen: floor_checks)."""
+    c, s = np.cos(d), np.sin(d)
+    ca, sa = float(X.ca * c - X.sa * s), float(X.sa * c + X.ca * s)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        res = leave(S, X.el, ca, sa)
+    if res is None:
+        return None
+    far = not np.isfinite(res[2]) or res[2] > FLOOR_RAY
+    zc, zs = X.en[2], X.t[2]
+
+    def under(_s, y):
+        l = y[0]
+        return float(S.r(l)) * (zc * math.cos(y[2]) + zs * math.sin(y[2])) + lift
+    under.terminal = True
+    under.direction = -1
+    sol = shoot(S, X.el, math.atan2(sa, ca), FLOOR_RAY if far else float(res[2]) + FLOOR_PAST, events=[under])
+    if sol.t_events[0].size == 0:
+        return (-1 if far else 0, 0.0, 0.0, 0.0)
+    l, _, phi = sol.y_events[0][0]
+    way = float(sol.t_events[0][0])
+    if abs(l) >= S.L:
+        # out in a flat universe: on the straight way to the zone (from an eye outside, sqrt(re^2 -
+        # b^2) - sqrt(Rout^2 - b^2) long), or past the zone, within FLOOR_PAST of where it left it
+        bb = X.re * sa
+        before = abs(X.el) >= S.L and way <= np.sqrt(X.re ** 2 - bb ** 2) - np.sqrt(S.Rout ** 2 - bb ** 2)
+        return (2 if before else 0, phi, l, way)
+    return (1, phi, l, way)
+
+
+def floor_after_turns(S, X, lift, d):
+    """floor_reference's for a ray still over the floor in the zone FLOOR_RAY on, that goes round the cylinder many
+    times: there its height is a sine wave of l, so if the floor is lower than its whole turn it is met on
+    the fillets alone. The last leg by DOP853 back from where the ray leaves the zone (leave, by
+    quadrature). None if this does not tell: no cylinder, the floor in it, or met on the first leg."""
+    (hit, sheet), turn, way = X.at(d)[:3]
+    zc, zs = X.en[2], X.t[2]
+    if not hit or S.Lc <= 0 or S.rho0 * math.hypot(zc, zs) >= lift:
+        return None
+    c, s_ = np.cos(d), np.sin(d)
+    ca, sa = float(X.ca * c - X.sa * s_), float(X.sa * c + X.ca * s_)
+
+    def height(l, phi):
+        return S.r(l) * (zc * np.cos(phi) + zs * np.sin(phi)) + lift
+
+    def cylinder(_s, y):
+        return abs(y[0]) - S.Lc
+    cylinder.terminal, cylinder.direction = True, -1
+    legs = []
+    for l0, alpha in ((X.el, math.atan2(sa, ca)), (sheet * S.L, math.pi - math.asin(X.re * sa / S.Rout))):
+        leg = shoot(S, l0, alpha, FLOOR_RAY, events=[cylinder])
+        s = np.linspace(0.0, leg.t[-1], 4000)
+        legs.append((leg, s, leg.sol(s)))
+    if abs(X.el) > S.Lc and (height(legs[0][2][0], legs[0][2][2]) < 0).any():
+        return None
+    leg, s, (l, _, phi) = legs[1]
+    under = np.flatnonzero(height(l, turn - phi) < 0)
+    if len(under) == 0:
+        return (0, 0.0, 0.0, 0.0)
+    k = under[-1]               # the last back from the exit is the first on the way there
+    at = s[k] if k + 1 == len(s) else optimize.brentq(lambda t: height(leg.sol(t)[0], turn - leg.sol(t)[2]), s[k], s[k + 1])
+    l, _, phi = leg.sol(at)
+    return (1, turn - phi, l, way - at)
+
+
+def floor_backward(X, lift, off, sheet, turn):
+    """At the photon sphere use the same test as for exits. Invert the
+    unwrapped turn on each continuous interval within ALPHA_TOL, then
+    integrate that launch to the floor independently of the shader."""
+    for a, b in launch_intervals(X, (True, sheet)):
+        def error(d):
+            return X.at(d)[1] - turn
+        if error(a) * error(b) > 0:
+            continue
+        d = optimize.brentq(error, a, b, xtol=1e-18, rtol=1e-15)
+        ref = floor_reference(X.S, X, lift, d)
+        if ref is not None and ref[0] < 0:
+            ref = floor_after_turns(X.S, X, lift, d)
+        if ref is not None and ref[0] >= 0:
+            e = off(ref)
+            if e is not None and e[0] <= 1 and e[1] <= 1:
+                return True
+    return False
+
+
+FLOOR_RAY = 400.0            # m: a ray still in the zone and over the floor this far is left out
+FLOOR_PAST = 2.0             # m: the reference's ray goes on this far out of the zone, for the floor met at its edge
+FLOOR_ILL = 2e-4             # m: a ray whose answer changes as the floor moves by this grazes it
+
+
+def grazing_checks(name, S, gpu):
+    """Start at a known minimum of z and shoot backwards. A double
+    root gives no change of sign for a DOP853 event detector to find.
+    A millimetre either side gives two simple roots or none nearby."""
+    steps = 0.573
+    mid = 0.5 * (S.L + S.Lc)
+    # z'' changes sign at sin(alpha)^2 = r / Rout. Pick a ray
+    # halfway to each end of that interval, in both directions.
+    split = float(S.r(mid)) / S.Rout
+    low, high = np.sqrt((1 - split) / 2), np.sqrt(1 - split / 2)
+    places = [(mid, v) for v in (0., -low, low, -high, high)]
+    if S.Lc > 0:
+        places.append((S.Lc / 2, 0.))
+    wrong = []
+    total = 0
+    worst = 0.0
+    for l, speed in places:
+        # A minimum on either half of the bend. The radial and angular
+        # velocities cancel vertically, z'' changes sign at r³ = b² Rout.
+        r = float(S.r(l))
+        sa = np.sqrt(1 - speed * speed)
+        b = r * sa
+        dr = float(S.dr(l)) * speed
+        x, y = np.sign(sa * sa * S.Rout - r) * np.array([sa, dr]) / np.hypot(sa, dr)
+        back = shoot(S, l, np.arccos(-speed), steps)
+        el, vl, psi = back.y[:, -1]
+        tangent = b / S.r(el)
+        for A in [1.0, 0.8]:
+            up = np.array([0, np.sqrt(1 - A*A), A])
+            axis = np.array([1, 0, 0])
+            cn, ct = -x * up - y * axis, y * up - x * axis
+            en = np.cos(psi) * cn - np.sin(psi) * ct
+            t = np.sin(psi) * cn + np.cos(psi) * ct
+            rows = [[side*el, *en, -side*vl, *(tangent * t)] for side in [1, -1]]
+            for delta in [-0.001, 0.0, 0.001]:
+                lift = A*r*x + delta
+                gpu.prog['g_lift'] = lift
+                result = gpu.run(19, rows, out_per=2)[::2]
+                if delta < 0:
+                    def height(s):
+                        ll, _, phi = back.sol(s)
+                        return lift - A*S.r(ll)*(x*np.cos(phi) + y*np.sin(phi))
+                    distance = steps - optimize.brentq(height, 0.0, steps)
+                else:
+                    distance = steps
+                for side, (code, angle, ll, way) in zip([1, -1], result):
+                    total += 1
+                    if delta > 0:
+                        ok = code == 0 or way > steps
+                    else:
+                        lc, _, turn = back.sol(steps - distance)
+                        error = max(abs(way - distance), np.hypot(ll - side*lc, float(S.r(lc)) * (angle - psi + turn)))
+                        worst = max(worst, error)
+                        ok = code == 1 and error <= FLOOR_ABS + distance * FLOOR_REL
+                    if not ok:
+                        wrong.append((side*l, speed, lift, A, distance, code, ll, way))
+    gpu.prog['g_lift'] = LIFT
+    return not check(f'{name}: grazing the floor and a millimetre either way', not wrong,
+                     f'{total} rays, worst error {worst:.3g} m' + (f', wrong (l, speed, lift, A, expected way, code, l, way): {wrong}' if wrong else ''))
+
+
+def clear_checks(name, S, gpu, rng):
+    """Rays an eye's row of angles (zone_way.gdshaderinc) tells to be clear of the floor all through the zone, which
+    foveation then does not look for: geo_floor must meet none there, and few others are left to it. At floors anywhere through the throat."""
+    places = eye_places(S)
+    n, lifts, wrong, clear, none = 6000, S.Rout * rng.uniform(-0.98, 0.98, 4), [], 0, 0
+    for lift in lifts:
+        lift = float(np.float32(lift))
+        rows = []
+        while len(rows) < n:
+            el, en = float(np.float32(eye_at(places, rng))), unit(rng.normal(size=3))
+            if float(S.r(abs(el))) * en[2] <= -lift + 1e-3:        # an eye under the floor: none
+                continue
+            d = unit(rng.normal(size=3)) if rng.uniform() < 0.5 else unit(np.r_[-np.sign(el) or 1.0, 0.4 * rng.normal(size=2)])
+            p = unit(np.cross(en, rng.normal(size=3)))
+            rows.append(np.r_[el, en, d[0], d[1] * p + d[2] * np.cross(en, p)])
+        gpu.prog['g_lift'] = lift
+        o = gpu.run(20, rows)
+        gpu.prog['g_lift'] = LIFT
+        wrong += [(lift, rows[k], o[k]) for k in np.nonzero((o[:, 0] == 1) & (o[:, 1] == 1))[0]]
+        clear += int((o[:, 1] == 1).sum())
+        none += int((o[:, 0] == 0).sum())
+    ok = check(f'{name}: rays clear of the floor by their angles', not wrong and clear > 0.7 * none,
+               f'{4 * n} rays, {none} do not meet it in the zone, {clear} told so, {len(wrong)} of them wrongly')
+    for lift, row, g in wrong[:4]:
+        print(f'    lift {lift!r}, eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: {tuple(g)}')
+    return int(not ok)
+
+
+def floor_checks(name, S, gpu, rng):
+    """The floor in the curved zone (geo_floor): rays from eyes over the floor, the floor at each of
+    floor_lifts' heights: whether the ray meets it before it leaves the zone, and where (its point on
+    the floor within the floor's limit, its way); met at the zone's edge, the point alone is held to
+    (inside or just past the edge is the same floor's point). A ray whose way across the zone is
+    ill-posed (next to the photon sphere) must have the reference's answer for a launch within
+    ALPHA_TOL (floor_backward). A ray that grazes the floor (the reference's answer
+    changes as the floor is moved FLOOR_ILL up or down, or as the launch turns by ALPHA_TOL) must be
+    one of those answers."""
+    places = eye_places(S)
+    fails = 0
+    for lift in floor_lifts(S):
+        rows = []
+        while len(rows) < 400:
+            el = eye_at(places, rng)
+            side = 1.0 if el >= 0 else -1.0
+            re = float(S.r(el))
+            en, t = frame(rng)
+            if re * en[2] + lift < 0.05:        # an eye under the floor: none
+                continue
+            kind = len(rows) % 4
+            alpha = launch_rmin(S, re, rng) if kind == 3 else launch(rng, kind == 0)
+            if alpha is None:
+                alpha = launch(rng, False)
+            rows.append([el, *en, side * np.cos(alpha), *(np.sin(alpha) * t)])
+        rows = np.asarray(rows, 'f4')
+        gpu.prog['g_lift'] = lift
+        o = gpu.run(19, rows, out_per=2)
+        gpu.prog['g_lift'] = LIFT
+        counts = {0: 0, 1: 0, 2: 0}
+        wrong, ill, turned, left, worst, worst_way = [], 0, 0, 0, 0.0, 0.0
+        for k, row in enumerate(rows):
+            g = o[2 * k:2 * k + 2]
+            X = Exit(S, row)
+            ref = floor_reference(S, X, lift)
+            if ref is None or ref[0] < 0:
+                left += ref is not None
+                if ref is None and g[1][2] != 0.0:
+                    wrong.append((k, row, g, ref, 'enters'))
+                continue
+
+            def off(r):
+                """The GPU's answer against the reference's r: None if another, else its error's share of the limit."""
+                code = int(round(float(g[0][0])))
+                lim = FLOOR_ABS + FLOOR_REL * r[3]
+                if code == 0 and r[0] == 1 and S.L - abs(r[2]) <= lim:
+                    return 0.0, 0.0     # the floor met at the zone's edge, a hair inside: the GPU's meets it past it
+                if not (code == r[0] or (code == 1 and r[0] == 0 and r[3] > 0)):
+                    return None
+                if code != 1:
+                    return 0.0, 0.0
+                # the floor's point in the zone, or the reference's a hair past the zone's edge
+                rr = float(S.r(r[2]))
+                dpsi = (float(g[0][1]) - r[1] + np.pi) % (2 * np.pi) - np.pi
+                dist = np.hypot(float(g[0][2]) - r[2], rr * dpsi)
+                return dist / (FLOOR_ABS + FLOOR_REL * r[3]), abs(float(g[0][3]) - r[3]) / (1e-3 + LENGTH_REL * r[3])
+            e = off(ref)
+            if e is not None and e[0] <= 1 and e[1] <= 1:
+                counts[ref[0]] += 1
+                worst, worst_way = max(worst, e[0]), max(worst_way, e[1])
+                continue
+            # grazing: the floor a hair up or down, the launch a hair either way
+            alts = [floor_reference(S, X, lift + dl) for dl in (-FLOOR_ILL, FLOOR_ILL)] + [floor_reference(S, X, lift, d) for d in (-ALPHA_TOL, ALPHA_TOL)]
+            alts = [a for a in alts if a is not None and a[0] >= 0]
+            if any(a[0] != ref[0] or (a[0] == 1 and np.hypot(a[2] - ref[2], float(S.r(ref[2])) * (a[1] - ref[1])) > 0.5 * (FLOOR_ABS + FLOOR_REL * ref[3])) for a in alts):
+                es = [off(a) for a in alts]
+                if any(x is not None and x[0] <= 1 and x[1] <= 1 for x in es):
+                    ill += 1
+                    continue
+            # next to the photon sphere a ray's way across the zone moves with a hair of its launch (as
+            # its way out: exit_checks): the GPU's answer must be the reference's for a launch within
+            # ALPHA_TOL
+            if floor_backward(X, lift, off, float(g[1][2]), float(g[1][3])):
+                turned += 1
+                continue
+            wrong.append((k, row, g, ref, e))
+        fails += not check(f'{name}: the floor in the zone at lift {lift:.2f} (geo_floor)', not wrong,
+                           f'its point off by {worst:.2f} of the limit, the way by {worst_way:.2f} at most; {len(wrong)} wrong '
+                           f'({len(rows)} rays: {counts[1]} meet it in the zone, {counts[2]} before the zone, {counts[0]} leave the zone; '
+                           f'{ill} grazing it, {turned} the reference\'s for a launch within {ALPHA_TOL:.0e} rad, {left} still over it in the zone {FLOOR_RAY:.0f} m on left out)')
+        for k, row, g, ref, e in wrong[:8]:
+            print(f'    ray {k}: eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: GPU (code, psi, l, way) {tuple(g[0])}, (r, wd, sheet, turn) {tuple(g[1])}; '
+                  f'reference {ref}; {e}')
     return fails
 
 
@@ -1463,7 +1775,7 @@ def cube_axis_checks(name, S, gpu, rng, n=40000):
         l = at[:, None] + reach[:, None] * np.linspace(-1, 1, 81)
         at, reach = l[np.arange(n), out(l).argmin(1)], reach / 40
     deepest = out(at[:, None])[:, 0]
-    got = gpu.run(19, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5).astype(float)
+    got = gpu.run(21, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5).astype(float)
     there = out(got[:, :1])[:, 0]
     # deeper than a corner is let near the axis (ZC_PUSH, seen along a slab)
     missed = (deepest < -2e-5) & ~(got[:, 1] < 0)
@@ -2377,10 +2689,10 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'eye')
+CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'eye', 'floor')
 # the pieces run apart: (the check that asks for it, its name), the longest first
 PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths'), ('tail', 'tail'),
-          ('profile', 'profile'), ('images', 'images'), ('eye', 'eye'))
+          ('profile', 'profile'), ('images', 'images'), ('eye', 'eye'), ('floor', 'floor'))
 
 
 class UsageError(ValueError):
@@ -2389,14 +2701,16 @@ class UsageError(ValueError):
 
 def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
-    of its own (seeded by the throat and the piece); path: what the app gives the shaders of PROFILES."""
+    of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
+    what the app gives the shaders of PROFILES."""
     if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
         raise UsageError(f'unknown GPU piece {piece!r}')
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
-    rng = np.random.default_rng([index, [p for _, p in PIECES].index(piece)])
     name, prof = list(PROFILES.items())[index]
+    seed = int(os.environ.get('REF_SEED', 0))
+    rng = np.random.default_rng([index if name in STANDARD else 0, [p for _, p in PIECES].index(piece)] + [seed] * (seed > 0))
     S = Space(*prof)
     uploads = app.load(path)[index]
     gpu = Gpu(ctx, S, uploads)
@@ -2406,6 +2720,8 @@ def piece_checks(index, piece, path):
         return image_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng)
     if piece == 'paths':
         return path_checks(name, S, gpu, rng)
+    if piece == 'floor':
+        return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng) + clear_checks(name, S, gpu, rng)
     if piece == 'exit':
         return exit_checks(name, S, gpu, rng)
     if piece == 'zone':
@@ -2450,7 +2766,7 @@ def pieces(asked, path):
     there are cores, the longest first; their output kept in files and printed throat by throat,
     piece by piece in the checks' order."""
     fails = 0
-    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES)
+    runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
             if piece in asked and (piece != 'eye' or name == 'the app')]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
@@ -2502,6 +2818,11 @@ def pieces(asked, path):
 
 
 def cli(args):
+    if args[:1] == ['--seed']:
+        if len(args) < 2 or not args[1].isdecimal():
+            raise UsageError('expected --seed N')
+        os.environ['REF_SEED'] = args[1]
+        args = args[2:]
     if args[:1] == ['--piece']:
         if len(args) != 4 or not args[1].isdecimal():
             raise UsageError('expected --piece PROFILE_INDEX PIECE UPLOADS')

@@ -46,7 +46,7 @@ class Sights:
         rows, going = [(turn, way, ending(l))], np.ones(len(b), bool)
         while going.any():
             al, r = np.abs(l), rays.r_of(l)
-            step = np.where(al < rays.Lc, np.maximum(rays.STEP, 0.5 * (rays.Lc - al)), rays.STEP * (1 + np.maximum(r - rays.Rout, 0.0)))
+            step = np.where(al < rays.Lc, np.maximum(rays.step, 0.5 * (rays.Lc - al)), rays.step * (1 + np.maximum(r - rays.Rout, 0.0)))
             step = np.where(going, np.minimum(step, 0.02 + 0.1 * way), 0.0)
             k1 = rate(l, vl)
             k2 = rate(l + step / 2 * k1[0], vl + step / 2 * k1[2])
@@ -141,6 +141,24 @@ def outlines(side, X):
     return np.maximum(low, 0).astype(int), np.minimum(high, end).astype(int), inside, thick
 
 
+def covers(side, X, low, high):
+    """The pixels of a triangle X in an eye's axes [corner, 3], of those of the columns and rows low to high: y, x,
+    each corner's share in the point there, how far away it is. A line of sight d passes inside if it is a sum of the
+    corners with no weight below 0."""
+    left, right, down, up = rays.D['eyes'][side]['frustum']
+    try:
+        M = np.linalg.inv(X.T)
+    except np.linalg.LinAlgError:
+        M = np.full((3, 3), np.nan)
+    (x0, y0), (x1, y1) = low, high + 1
+    px, py = left + (np.arange(x0, x1) + 0.5) / rays.W * (right - left), up - (np.arange(y0, y1)[:, None] + 0.5) / rays.H * (up - down)
+    w = M[:, 0, None, None] * px + M[:, 1, None, None] * py - M[:, 2, None, None]
+    y, x = np.nonzero((w >= 0).all(0))
+    w = w[:, y, x]
+    depth = 1 / w.sum(0)
+    return y0 + y, x0 + x, w * depth, depth * np.sqrt(1 + px[x]**2 + py[y, 0]**2)
+
+
 class Pieces:
     """The lines' triangles as an eye sees them, whatever may hide them: a row a pixel of one: pixel (its
     number in the picture), way (how far away it is), colour (linear), line, step (of all the lines'), arrow
@@ -185,9 +203,6 @@ class Pieces:
         middles[:, 1:] /= np.linalg.norm(middles[:, 1:], axis=1)[:, None]
         at = {eye: seen_at(eye, np.r_[q[:, :3], middles], images) for eye in (side, 1 - side)}
         middles, at = at[side][:, len(q):], {eye: X[:, :len(q)] * (1 - OVER * q[:, 3:]) for eye, X in at.items()}
-        left, right, down, up = rays.D['eyes'][side]['frustum']
-        px, py = left + (np.arange(W) + 0.5) / W * (right - left), up - (np.arange(H) + 0.5) / H * (up - down)
-        long = np.sqrt(1 + px[None] ** 2 + py[:, None] ** 2)
         out = []
         for image in range(images):
             X = at[side][image][T]
@@ -198,22 +213,13 @@ class Pieces:
             _, _, there, thick = outlines(1 - side, at[1 - side][image][T])
             np.maximum.at(thickest, chunk[there], thick[there])
             for t in np.flatnonzero(inside & (low <= high).all(1) & (thickest[chunk] > CULL / SURE)):
-                # a line of sight d passes inside if it is a sum of the corners with no weight below 0
-                try:
-                    M = np.linalg.inv(X[t].T)
-                except np.linalg.LinAlgError:
-                    continue
-                (x0, y0), (x1, y1) = low[t], high[t] + 1
-                w = M[:, 0, None, None] * px[None, None, x0:x1] + M[:, 1, None, None] * py[None, y0:y1, None] - M[:, 2, None, None]
-                y, x = np.nonzero((w >= 0).all(0))
+                y, x, share, way = covers(side, X[t], low[t], high[t])
                 if not len(y):
                     continue
-                w = w[:, y, x]
-                depth = 1 / w.sum(0)
-                given = np.einsum('ki,kjm->ijm', w * depth, data[T[t]])
+                given = np.einsum('ki,kjm->ijm', share, data[T[t]])
                 coloured = (given[:, 1, :3].min(1) >= 0) | (given[:, 2, :2].min(1) >= 0)
                 n = np.ones(len(y), int)
-                out.append(((y0 + y) * W + x0 + x, depth * long[y0 + y, x0 + x], np.where(coloured[:, None], given[:, 0, :3], v['rim']),
+                out.append((y * W + x, way, np.where(coloured[:, None], given[:, 0, :3], v['rim']),
                             n * line[chunk[t]], n * step[t], n * arrow[t], n * image, n * thickest[chunk[t]] > CULL * SURE))
             # how far each side's middle is off the straight line between its ends
             A, m = at[side][image].reshape(chunks, size, 3)[:, :2 * (steps + 1)], middles[image].reshape(chunks, 2 * steps, 3)

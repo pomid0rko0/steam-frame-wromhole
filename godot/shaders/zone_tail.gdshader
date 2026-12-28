@@ -21,6 +21,7 @@ shader_type spatial;
 // (geo_eye: flat varyings), which in the headset costs less than each fragment's own.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
+#include "res://shaders/view.gdshaderinc"
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
@@ -29,7 +30,6 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
 uniform vec4 tail_rows[4 * BODY_SLOTS]; // per slot: C, E1, E2, (size, colour)
 uniform ivec2 tail_count = ivec2(0);   // balls, cubes in the zone
-uniform float tail_far = 4000.0;       // m: the camera's far plane (Main.FAR)
 uniform sampler2DArray zone_cull : filter_nearest, repeat_disable;   // ZoneSections.cull_tex
 uniform int tail_probe = 0;            // tests (tail_cost_test.gd): 1, each fragment green where its ray meets the body, else red
 uniform int tail_only = -1;            // tests: only this body slot's side drawn (2 slot + side)
@@ -144,6 +144,7 @@ void fragment() {
 		vec4 P, arrive;
 		float len;
 		tail_hit(z, y, ang, on, P, arrive, len);
+		if (P.z + g_lift < 0.0) discard;
 		float l = on == 2 ? z.dl * (g_prof.w + length(P.xyz) - g_prof2.x) : tail_l(z, y);
 		// lit as body.gdshaderinc lights the zone's balls and cubes
 		vec4 Np = geo_normal(P);
@@ -172,10 +173,6 @@ void fragment() {
 		}
 		if (!geo_finite(col.r + col.g + col.b + len)) discard;
 		ALBEDO = col;
-		// the light's way deep in the tail is kilometres: past half the far plane its depth there shrunk
-		// as 1 / len, still ordered by the way and before the floor's (0)
-		float lc = min(len, 0.5 * tail_far);
-		vec4 c = PROJECTION_MATRIX * vec4(EYE_OFFSET + lc * d, 1.0);
-		DEPTH = c.z / c.w * (lc / len);
+		DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, d, len);
 	}
 }

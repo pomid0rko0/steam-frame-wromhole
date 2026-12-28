@@ -3,7 +3,7 @@ the floor coloured by gravity, the field lines with their arrows, the scene's ob
 each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, and
 so is the light from each corner of the lines' flat pieces (lines.py);
 from the app come only what is to be seen (the json's view: the lines' chunks, the objects, the
-beam's points, gravity's beta) and the head.
+beam's points) and the head.
 Checks per eye:
   every pixel is explained (curved.py's Near): its colour is one that must be there or next to it. So
     nothing is there that must not be, a second line, an object in the sky, and no part of a thing is missing;
@@ -75,6 +75,7 @@ MIN_FIT = 150           # px: one of as many must fit best where it is, or be no
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_HALF = 0.3          # of an object's pixels: it is tried without a half of it where that changes as many
 MIN_TURNED = 0.45       # of an arrow's pixels: the other way round it is tried where that changes as many
+FIELD_STEP = 0.005      # m: of RK4 for gravity's potential, and of its table
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried
 # docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
 PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
@@ -84,13 +85,37 @@ def dot(a, b):
     return np.sum(a * b, -1)
 
 
-def level(xy, beta):
-    """Gravity on the floor at the chart place xy as the contours' coordinate: 10 g / g0 up to 1 g, then
-    ten for each tenfold."""
-    along = np.linalg.norm(xy, axis=-1)
-    r = np.hypot(along, rays.lift)
-    # the gradient of z (1 + beta / r^3)
-    g = np.hypot(3 * beta * rays.lift * along / r**5, 1 + beta / r**3 - 3 * beta * rays.lift**2 / r**5)
+def field():
+    """The potential's f(l) (docs/gravity.md, «Уравнение»: (r^2 f')' = 2 f, even), l from the throat's middle to
+    the curved zone's end, and f'; then beta of r + beta / r^2, what it is out in a flat universe. The equation is linear:
+    from f = 1 and f' = 0 by RK4, then as many times that as makes the ends meet."""
+    key = 'field', rays.rho0, rays.h, rays.R
+    if key not in rays.TRACED:
+        n = int(np.ceil(rays.L / FIELD_STEP))
+        s, l = rays.L / n, np.linspace(0, rays.L, 2 * n + 1)
+        area = (rays.r_of(l)**2).tolist()
+        f, F, rows = 1.0, 0.0, [(1.0, 0.0)]         # F: r^2 f'
+        for i in range(n):
+            a, b, c = area[2 * i:2 * i + 3]
+            k1, K1 = F / a, 2 * f
+            k2, K2 = (F + s / 2 * K1) / b, 2 * (f + s / 2 * k1)
+            k3, K3 = (F + s / 2 * K2) / b, 2 * (f + s / 2 * k2)
+            k4, K4 = (F + s * K3) / c, 2 * (f + s * k3)
+            f, F = f + s / 6 * (k1 + 2 * (k2 + k3) + k4), F + s / 6 * (K1 + 2 * (K2 + K3) + K4)
+            rows.append((f, F / c))
+        f, slope = np.array(rows).T
+        times = 3 / (2 * f[-1] / rays.Rout + slope[-1])
+        rays.TRACED[key] = l[::2], f * times, slope * times, (f[-1] * times - rays.Rout) * rays.Rout**2
+    return rays.TRACED[key]
+
+
+def level(l, n):
+    """Gravity at the places (l, n) as the contours' coordinate: 10 g / g0 up to 1 g, then ten for each
+    tenfold."""
+    (at, f, slope, beta), al, r = field(), np.abs(l), rays.r_of(l)
+    f, slope = (np.where(al < rays.L, np.interp(al, at, q), out) for q, out in ((f, r + beta / r**2), (slope, 1 - 2 * beta / r**3)))
+    # how long the gradient of f(l) n_z is
+    g = np.hypot(slope * n[:, 2], f / r * np.sqrt(np.maximum(1 - n[:, 2]**2, 0)))
     return np.where(g < 1, 10 * g, 10 + 10 * np.log10(np.maximum(g, 1e-9)))
 
 
@@ -143,7 +168,7 @@ def objects(P, d, side, reach):
             u = np.minimum(u, np.where(np.linalg.norm((o + v[:, None] * w)[:, :2], axis=1) <= size[0], v, 2.0))
         else:
             u = rays.seg_box(a, b, C, np.eye(3), size)
-        near = (u <= 1) & (u * far[on] < t[on])
+        near = (u > 0) & (u <= 1) & (u * far[on] < t[on])
         t[on[near]], which[on[near]] = (u * far[on])[near], i
     return t, which
 
@@ -182,23 +207,27 @@ class Backdrop(rays.Backdrop):
     def colours(self):
         col = super().colours()
         if rays.D['view']['gravity']:
-            xy = rays.chart(self.l, rays.r_of(self.l)[:, None] * self.n)[:, :2]
-            t = level(xy, rays.D['view']['beta'])
+            q, t = rays.cells(self.l, self.n), level(self.l, self.n)
             hue = palette(t)
-            floor = rays.pattern(hue, 0.85 * hue, xy, self.footprint(xy), self.size) * contours(t, self.footprint(t)[:, 0], self.size)
+            floor = rays.pattern(hue, 0.85 * hue, q, self.footprint(q), self.size) * contours(t, self.footprint(t)[:, 0], self.size)
             col = np.where((self.kind == 3)[:, None], rays.hazed(floor, self.l, self.way), col)
-        wanted = ~self.more['straight']
+        more = dict(self.more)
+        wanted = more['flat'] & ~more['straight']
         if rays.FOVEA and abs(self.l0) >= rays.L:
-            P, d = self.more['start'], self.more['aim']
+            P, d = more['start'], more['aim']
             along = np.maximum(-dot(P, d), 0.0)
-            b = np.linalg.norm(P + along[:, None] * d, axis=1)
+            near = P + along[:, None] * d
+            b = np.linalg.norm(near, axis=1)
             e = rays.D['eyes'][self.side]
             px, py = self.px.ravel()[self.used], self.py.ravel()[self.used]
             aside = rays.pixel_rays(e, px + 2 * self.along.ravel()[self.used], py)
             angle = np.linalg.norm(aside - rays.pixel_rays(e, px, py), axis=1)
-            wanted |= (along > 0) & (b < rays.Rout + angle * along)
+            # from where the ray is nearest to the zone on, if it does not meet the floor before
+            beside = more['straight'] & (along > 0) & (b < rays.Rout + angle * along) & (near[:, 2] >= -rays.lift)
+            more['start'], more['before'] = np.where(beside[:, None], near, P), np.where(beside, along, more['before'])
+            wanted |= beside
         i = np.nonzero(wanted & (self.kind[self.used] >= 0))[0]
-        t, which, x, d = beyond(self.more, i, self.l[self.used], self.way[self.used])
+        t, which, x, d = beyond(more, i, self.l[self.used], self.way[self.used])
         met = which >= 0
         col[self.used[i[met]]] = lit(which[met], x[met], d[met])
         self.far = np.where(self.kind == 0, np.inf, self.way)       # how far away what a texel shows is
@@ -233,11 +262,11 @@ def march(S, s):
         S[:, i], s[i] = to, np.where(short, 0.0, s[i] - t)
         # a step of one length for all, and the last its own
         i = np.flatnonzero(~cylinder & ~flat & (s > 0))
-        whole = i[s[i] >= rays.STEP]
-        S[:, whole] = rays.rk4(S[:, whole], rays.STEP)
-        for k in i[s[i] < rays.STEP]:
+        whole = i[s[i] >= rays.step]
+        S[:, whole] = rays.rk4(S[:, whole], rays.step)
+        for k in i[s[i] < rays.step]:
             S[:, [k]] = rays.rk4(S[:, [k]], s[k])
-        s[i] = np.maximum(s[i] - rays.STEP, 0.0)
+        s[i] = np.maximum(s[i] - rays.step, 0.0)
     return rays.embed(S[0], S[1:4].T)
 
 
@@ -251,7 +280,7 @@ def stop_short(S, s):
 
 def beam(side):
     """Where an eye sees the hand's beam (its first image, the one that goes on from the hand): which
-    pixels, and the light's way there. Each point's direction is sought by Newton's steps from the one before."""
+    pixels, and the light's way to it at each. Each point's direction is sought by Newton's steps from the one before."""
     b, e = rays.D['view']['beam'], rays.D['eyes'][side]
     points, radii = np.array(b['points'], float), np.array(b['radii'], float)
     l0, n0, axes = rays.eye_of(e)
@@ -284,28 +313,15 @@ def beam(side):
     way = np.gradient(seen, axis=0)
     across = np.cross(seen, way)
     across *= (radii / np.linalg.norm(across, axis=1))[:, None]
-    lt, rt, bt, tp = e['frustum']
-
-    def pixel(X):
-        return np.stack([(X[:, 0] / -X[:, 2] - lt) / (rt - lt) * rays.W - 0.5, (tp - X[:, 1] / -X[:, 2]) / (tp - bt) * rays.H - 0.5], 1)
-    near, side_a, side_b = seen[:, 2] < -0.05, pixel(seen + across), pixel(seen - across)
-    length = np.linalg.norm(seen, axis=1)
-    y, x = np.mgrid[:rays.H, :rays.W]
-    on, far = np.zeros((rays.H, rays.W), bool), np.full((rays.H, rays.W), np.inf)
-    for i in range(len(seen) - 1):
-        if not (near[i] and near[i + 1]):
-            continue
-        q = np.array([side_a[i], side_a[i + 1], side_b[i + 1], side_b[i]])
-        x0, y0 = np.maximum(np.floor(q.min(0)).astype(int), 0)
-        x1, y1 = np.minimum(np.ceil(q.max(0)).astype(int) + 1, (rays.W, rays.H))
-        if x1 <= x0 or y1 <= y0:
-            continue
-        box = np.s_[y0:y1, x0:x1]
-        turns = [(b[0] - a[0]) * (y[box] - a[1]) - (b[1] - a[1]) * (x[box] - a[0]) for a, b in zip(q, np.roll(q, -1, 0))]
-        inside = np.all([t >= 0 for t in turns], 0) | np.all([t <= 0 for t in turns], 0)
-        on[box] |= inside
-        far[box] = np.where(inside, np.minimum(far[box], 0.5 * (length[i] + length[i + 1])), far[box])
-    return on, far
+    near, a, b = seen[:, 2] < -0.05, seen + across, seen - across
+    far = np.full((rays.H, rays.W), np.inf)
+    for i in np.flatnonzero(near[:-1] & near[1:]):
+        corners = np.array([[a[i], a[i + 1], b[i]], [a[i + 1], b[i + 1], b[i]]])
+        low, high, inside, _ = lines.outlines(side, corners)
+        for k in np.flatnonzero(inside & (low <= high).all(1)):
+            y, x, _, way = lines.covers(side, corners[k], low[k], high[k])
+            far[y, x] = np.minimum(far[y, x], way)
+    return np.isfinite(far), far
 
 
 class Expected:
@@ -331,7 +347,7 @@ class Expected:
         reach = np.where(kind == 0, np.inf, way)
         thing = np.full(H * W, -1)
         i = np.nonzero(kind >= 0)[0]
-        i = i[~more['straight'][i]]
+        i = i[more['flat'][i] & ~more['straight'][i]]
         there, which, _, _ = beyond(more, i, l, way)
         met = which >= 0
         reach[i[met]] = there[met]
