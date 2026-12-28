@@ -59,7 +59,7 @@ static func lifts(s: WormholeSpace) -> Array:
 func _initialize() -> void:
 	_cuts()
 	_edge_support()
-	_flight_clearance()
+	_pinched_clearance()
 	_moving_floor()
 	_grazing()
 	for cyl: float in LENGTHS:
@@ -569,19 +569,17 @@ func _edge_support() -> void:
 
 
 ## A ball well clear of the line of tangency despite its small H,
-## and a ball intersecting it. Compare the pull predictor with the
-## exact chords on the cross section, during a short fall.
-func _flight_clearance() -> void:
+## and a ball intersecting it. Compare WormholeSpace.sphere_depth with
+## the exact chords on the cross section, after a short fall.
+func _pinched_clearance() -> void:
 	var s := WormholeSpace.new(3.0, 5.0, 1.0, 3.0)
-	var world := BallWorld.new(s, scene)
 	var worst := 0.0
 	for angle: float in [0.1, 0.02]:
 		var n := Vector3(sin(angle), 0.0, -cos(angle))
-		var ball := world.add(0.0, n, Vector4.ZERO, 0.2, Color.WHITE)
-		var end := world.flight(ball, 0.0, n, Vector4.ZERO, 0.04, [])
+		var end := s.dynamics_step(0.0, n, Vector4.ZERO, 0.04, BallWorld.GRAVITY)
 		var dist := s.rho0 * (end[1] as Vector3).distance_to(Vector3.FORWARD)
-		worst = maxf(worst, absf(maxf(0.0, ball.radius - dist) - end[4]))
-	U.check("planning a pull measures the chord to the pinched floor", worst < 1e-5, "within %s m" % _e(worst))
+		worst = U.worst(worst, absf(maxf(0.0, 0.2 - dist) - s.sphere_depth(end[0], end[1], 0.2)))
+	U.check("a ball's depth in the pinched floor is measured by the chord to it", worst < 1e-5, "within %s m" % _e(worst))
 
 
 func _bodies() -> void:

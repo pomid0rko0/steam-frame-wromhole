@@ -9,8 +9,8 @@ extends SceneTree
 ##    all along the curve there is a pixel of it: at the toy it aims at through the throat, past the
 ##    mouth, along the throat, round it and across it, for hands beside, under and in front of the head
 ##    A hand that turns slowly takes it along every frame, not in jumps
-## 2. it ends at the toy it aims at, else at the floor, PULL_RANGE or where rays that leave the hand
-##    side by side meet again, and up to there it runs to its vanishing point, never back from it.
+## 2. it ends at the toy it aims at, else at the floor, as far as a hand aims (PULL_RANGE, the way through the
+##    curved zone not counted) or where rays that leave the hand side by side meet again, and up to there it runs to its vanishing point, never back from it.
 ##    At the toy it ends where, seen from the hand, it passes nearest it, at every frame: also when the
 ##    hand that locked on it turns, the toy rolls away or the throat changes under them
 ## 3. a ball in universe B before the beam, seen through the throat's end, hides it; the same ball
@@ -42,7 +42,7 @@ const CASES := [
 	["across the throat", 0.0, 60.0, Vector3(0.25, -0.35, -0.35), Vector3(0.0, -0.1, -1.0), "focus"],
 	["across it, the left hand's side", 1.0, -50.0, Vector3(-0.3, -0.3, -0.4), Vector3(0.1, 0.1, -1.0), "focus"],
 	["from the mouth's edge into it", 5.0, 0.0, Vector3(0.25, -0.35, -0.35), Vector3(0.0, 0.12, -1.0), "sky"],
-	["from universe B back at the mouth", -9.0, 180.0, Vector3(0.25, -0.35, -0.35), Vector3(-0.12, 0.15, -1.0), "range"]]
+	["from universe B back at the mouth", -9.0, 180.0, Vector3(0.25, -0.35, -0.35), Vector3(-0.12, 0.15, -1.0), "range past the zone"]]
 
 var main: Main
 var hmd
@@ -169,8 +169,14 @@ func _seen(eye: Array, C: Vector4, D: Vector4) -> Variant:
 	return null
 
 
+## Three orthonormal tangent vectors at the point of direction n: along l, up the sphere of directions and across.
 static func _tangents(n: Vector3) -> Array:
-	return Hands._axes(n)
+	var u := Vector3(0.0, 0.0, 1.0) - n.z * n
+	if u.length() < 0.1:
+		u = Vector3(1.0, 0.0, 0.0) - n.x * n
+	u = u.normalized()
+	var w := n.cross(u)
+	return [Vector4(1.0, 0.0, 0.0, 0.0), Vector4(0.0, u.x, u.y, u.z), Vector4(0.0, w.x, w.y, w.z)]
 
 
 ## Where a direction D at the eye is in its picture, in pixels; null behind it.
@@ -278,6 +284,8 @@ func _to_ring(h: Hands.Hand) -> Vector3:
 
 func _line(c: Array, suffix: String) -> void:
 	_bare()
+	if c[5] != "toy":
+		main.toys.world.balls.clear()
 	_stand(c)
 	await _step(2)
 	var head := main.camera.transform.origin
@@ -303,10 +311,12 @@ func _line(c: Array, suffix: String) -> void:
 	var astray := _astray(h, dir, pts)
 	U.check(name + ": along the hand's geodesic", astray < ASTRAY, "%.4f m off it at most" % astray)
 	var ok := false
+	var through := Hands.PULL_RANGE + 2.0 * main.space.L
 	match c[5]:
 		"toy": ok = h.aimed == main.toys.world.balls[0] and (last - main.space.embed(h.aimed.l, h.aimed.n)).length() < 0.1
-		"sky": ok = h.aimed == null and last.w < 0.0 and length > Hands.PULL_RANGE - 0.4    # its chords fall short of it
+		"sky": ok = h.aimed == null and last.w < 0.0 and length > through - 0.4    # its chords fall short of it
 		"range": ok = h.aimed == null and absf(length - Hands.PULL_RANGE) < 0.2
+		"range past the zone": ok = h.aimed == null and absf(length - through) < 0.2
 		"floor": ok = h.aimed == null and absf(last.z + main.space.lift) < 1e-3
 		"focus": ok = h.aimed == null and length < Hands.PULL_RANGE - 1.0 and last.z > -main.space.lift + 0.01
 	U.check("%s: ends at the %s" % [name, c[5]], ok, "%.2f m long, %.2f m over the floor, aimed %s" % [length, last.z + main.space.lift, h.aimed])

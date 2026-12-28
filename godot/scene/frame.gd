@@ -58,8 +58,8 @@ var fovea := PackedFloat32Array()
 
 
 # Body, Hand and Pull form a small graph. Save each once by identity, including a hand's
-# rolling history and the iterations of a pull in progress. Only these simulation objects
-# are visited, never nodes. An unchanged row is shared with the last frame.
+# rolling history. Only these simulation objects are visited, never nodes. An unchanged row is
+# shared with the last frame.
 static var _fields := {}
 
 
@@ -78,15 +78,14 @@ func _remember(obj: RefCounted, previous: Dictionary) -> void:
 	if previous.has(obj) and values == previous[obj]:
 		state[obj] = previous[obj]
 	else:
-		state[obj] = _frozen(obj, values)
+		state[obj] = _frozen(values)
 
 
-# Array windows change in place. The entries themselves (samples, axes, ray segments)
-# are immutable. Only the pull solver edits its nested arrays.
-static func _frozen(obj: RefCounted, values: Array) -> Array:
+# Array windows change in place. The entries themselves (samples, axes) are immutable.
+static func _frozen(values: Array) -> Array:
 	for i in values.size():
 		if values[i] is Array:
-			values[i] = values[i].duplicate(obj is Hands.Pull)
+			values[i] = values[i].duplicate()
 	return values
 
 
@@ -190,7 +189,7 @@ func restore(m: Main, changes := {}) -> void:
 			m.toys.world.balls.append(b)
 	for obj: RefCounted in state:
 		var names: Array = _fields[obj.get_script()]
-		var values := _frozen(obj, state[obj].duplicate())
+		var values := _frozen(state[obj].duplicate())
 		for i in names.size():
 			obj.set(names[i], values[i])
 	m.hands.list.assign(hands)

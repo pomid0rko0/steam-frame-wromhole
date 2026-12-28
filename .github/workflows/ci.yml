@@ -204,7 +204,7 @@ jobs:
           path: test-logs/
 
   # what the headset's shader compiler makes of the shaders goes into the job's summary; it fails on
-  # a shader the compiler refuses
+  # a shader the compiler refuses or may have got wrong
   adreno:
     name: Проверка самих тестов, компилятор шлема
     needs: [changes, environment]

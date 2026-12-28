@@ -6,7 +6,8 @@ extends SceneTree
 ##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
-## tools/adreno_stats.py checks that exactly those came out.
+## tools/adreno_stats.py checks that exactly those came out, and that the compiler complained of
+## wrong_index alone (WRONG_INDEX).
 ##
 ## Godot compiles in a pool of threads. Two compiling at once mix their lines, and nothing in the
 ## compiler's lines names the shader. So _freeze occupies every thread but one, which then takes
@@ -17,6 +18,19 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const SHADERS := "res://shaders/"
+## A section of its own: check_grid.gdshader with this at the start of fragment(). The compiler gets it
+## wrong (tools/ir3_wrong_index.patch): there are four registers for what the branches go by. The fifth
+## comparison is made at its branch, where the index in the address register is already the other one:
+## it is balls[k.y].x that is compared with 4.
+const WRONG_INDEX := """
+	ivec2 k = ivec2(FRAGCOORD.xy) % 3;
+	float x = balls[k.x].x;
+	if (x > 0.0 && balls[k.y].y > 0.0) discard;
+	if (x > 1.0) discard;
+	if (x > 2.0) discard;
+	if (x > 3.0) discard;
+	if (x > 4.0) discard;
+"""
 
 var main: Main
 var hmd
@@ -130,6 +144,8 @@ func _sections() -> Array:
 		if file.get_extension() == "gdshader":
 			var sh: Shader = load(SHADERS + file)
 			out.append([file, sh.code, materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)])
+	var grid: Array = out.filter(func(s: Array) -> bool: return s[0] == "check_grid.gdshader")[0]
+	out.append(["wrong_index", grid[1].replace("void fragment() {", "void fragment() {" + WRONG_INDEX), grid[2]])
 	return out
 
 
