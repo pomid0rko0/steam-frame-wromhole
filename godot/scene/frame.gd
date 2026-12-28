@@ -21,7 +21,7 @@ var strip: String
 var strip_visible: bool
 var plate: Color
 var status: String
-var cursor: int
+var rows: Dictionary    # Menu.drawn: the same value in every frame until the menu draws again
 var notice: String
 var notice_left: float
 var snap: bool
@@ -35,6 +35,9 @@ var recorded: Dictionary    # only a playback result, never serialized into the 
 var recolor: Variant
 var since_release := -1
 var acc: float
+var pushes: Dictionary
+var ahead: float     # Main.stepped and lead: how the toys came to this frame
+var lead: float
 var clock: float
 var updates: int
 var colors: int
@@ -96,11 +99,11 @@ func _read(obj: RefCounted) -> Dictionary:
 	return result
 
 
-func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) -> void:
-	if not m:    # the episode reader fills a detached frame
-		return
+## The scene as Main left it for the draw. The views (views.gd) and mcp.gd fill in the rest.
+func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) -> void:
 	number = id
-	us = m.started_us
+	if us == 0:
+		us = m.started_us
 	if m.rate.trace.current and m.rate.trace.current.us == us:
 		timing = m.rate.trace.current
 	parent = previous
@@ -108,8 +111,8 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	head = m.camera.transform
 	pose = m.get_pose()
 	head_pose = m._head_pose
-	settings = {"shape_m": m.space.sizes(), "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
-		"gravity_view": m.renderer.gravity_view,
+	settings = {"length_m": m.space.Lc * 2.0, "lift_m": m.space.lift, "fall": m.viewer.gravity, "smooth_turn": m.smooth_turn,
+		"gravity_view": m.renderer.gravity_view, "tail": m.renderer.tail_shown, "tail_strips": m.renderer.tail_strips,
 		"foveation": m.foveation.level, "show_foveation": m.foveation.show, "beam": m.hands.beam,
 		"gaze_dot": m.gaze_dot.visible, "menu_open": m.menu.open, "strip": m.menu.strip_on,
 		"demo": m.toys.demo, "eye_size": [m.xr_view.size.x, m.xr_view.size.y]}
@@ -133,7 +136,7 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	strip_visible = m.menu.strip.visible
 	plate = m.menu.plate_mat.albedo_color
 	status = m.menu.text
-	cursor = m.menu.cursor
+	rows = m.menu.drawn
 	notice = m.menu.notice_text
 	notice_left = m.menu.notice_left
 	snap = m.snap_armed
@@ -143,6 +146,9 @@ func _init(m: Main = null, id := 0, previous := 0, delta := 0.0, prior := {}) ->
 	births = m.toys.world.births
 	events = m.toys.world.events
 	acc = m.toys.world._acc
+	pushes = m.toys.world.pushes
+	ahead = m.stepped
+	lead = m.lead
 	clock = m.hands.clock
 	updates = m.hands.frames
 	colors = m.hands.colors.state
@@ -164,7 +170,9 @@ func body(id: String) -> BallWorld.Body:
 
 
 func restore(m: Main, changes := {}) -> void:
-	m.set_shape.callv(settings.shape_m)
+	if m.space.Lc * 2.0 != settings.length_m:
+		m.set_length(settings.length_m)
+	m.set_lift(settings.lift_m)
 	m.camera.transform = head
 	m.set_pose(pose)
 	m._head_pose = head_pose
@@ -194,6 +202,9 @@ func restore(m: Main, changes := {}) -> void:
 	m.toys.launch_in = launch
 	m.toys.drop_in = drop
 	m.toys.world._acc = acc
+	m.toys.world.pushes = pushes
+	m.ahead = -1.0
+	m.lead = lead
 	m.hands.clock = clock
 	m.hands.frames = updates
 	m.hands.seen = head
@@ -215,13 +226,9 @@ func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.menu.visible = m.menu.open
 	m.menu.strip_on = settings.strip
 	m.menu.strip.visible = strip_visible
-	m.menu.plate_mat.albedo_color = plate
-	m.menu.strip_mat.albedo_color = plate
 	m.menu.notice_text = notice
 	m.menu.notice_left = notice_left
-	m.menu.cursor = cursor
-	if m.menu.open:
-		m.menu._set_text(status)
+	m.menu.show_recorded(status, rows, plate)
 	if m.menu.strip_label.text != strip:
 		m.menu.display_line(strip)
 	m.foveation.show = settings.show_foveation
@@ -243,6 +250,10 @@ static func configure(m: Main, values: Dictionary) -> void:
 		m.foveation.resize()
 	if values.has("gravity_view") and values.gravity_view != r.gravity_view:
 		m.set_gravity_view(int(values.gravity_view))
+	if values.has("tail"):
+		r.tail_shown = values.tail
+	if values.has("tail_strips"):
+		r.tail_strips = values.tail_strips
 	if values.has("fall"):
 		m.viewer.gravity = values.fall
 	if values.has("color"):

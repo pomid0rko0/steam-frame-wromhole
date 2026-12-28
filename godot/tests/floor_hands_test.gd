@@ -121,7 +121,7 @@ func _pull(p: Vector3, b0: Basis, ball: BallWorld.Ball) -> Array:
 		if flew < 0 and pull:
 			flew = k
 		lo = minf(lo, ball.l)
-		hi = U.worst(hi, ball.l)
+		hi = maxf(hi, ball.l)
 		if h.held == ball:
 			caught = k
 			break
@@ -264,6 +264,6 @@ func _set_down(offset: float) -> void:
 	for lift: float in [-2.78, -2.80, -2.82]:
 		main.set_lift(lift)
 		await _step(2)
-		drift = U.worst(drift, at.distance_to(sp.chart_position(ball.l, ball.n)))
+		drift = maxf(drift, at.distance_to(sp.chart_position(ball.l, ball.n)))
 	U.check("changing the throat height leaves the ball at rest on flat ground",
 			drift < 1e-5 and ball.U == Vector4.ZERO, "moved %.6f m" % drift)

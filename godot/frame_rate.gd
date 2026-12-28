@@ -7,11 +7,14 @@ extends Node
 ## SteamVR on Frame can accept XR_FB_display_refresh_rate yet ignore the request
 ## (ValveSoftware/SteamVR-for-Linux#1020). Prefer the per-app setting when available
 ## and check the measured rate because a change may take effect only at the next launch.
+## That setting also outlives the app. The speed check only borrows the rate (borrow), and what
+## to go back to is on disk before SteamVR hears of the other one: a check cut short, however the
+## app ended, is made good by the next start (find_app_setting).
 ## A missed frame can leave SteamVR filling alternate refreshes on the same GPU,
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
 ## project.godot keeps application/run/flush_stdout_on_print on: an export otherwise buffers
-## print(), and an abort at exit loses the log's end.
+## print(), and an abort at exit loses the log's end (Journal).
 
 signal changed                  # the lines (status, notes) or the verdict changed
 
@@ -56,8 +59,9 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts)
-const PARTS := ["before ours", "the eyes and the way out's table", "the floor, the sky and the lens", "the bodies in the zone", "the field lines' places", "the rest (the 3D pass)"]
+# the GPU time's parts (_read_parts): with our own foveation off its two are nought, and the nodes'
+# with no body in the zone
+const PARTS := ["before ours", "the eyes and the way out's table", "our floor", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -71,6 +75,9 @@ var writing: bool:
 	get: return _write_job != null
 var desired := 0.0              # the rate last chosen; written after the one being written, if it differs
 var requested := 0.0            # a rate the display has not followed yet
+var lent := false               # the speed check has the display at a rate of its own (borrow)
+var own := 0.0                  # the rate this app's setting has to go back to; 0: it is there already
+var left := []                  # the rates SteamVR may have meanwhile: the last known to be there, then those asked for
 var request_from := 0.0
 var request_age := 0.0
 var trace := FrameTrace.new()
@@ -78,6 +85,7 @@ var note := ""                  # what came of the last choice
 var note_failed := false
 var note_left := 0
 var late_lines := 0             # late frames logged this second (LATE_LINES: none more)
+var gap := 0                    # refreshes missed before this step, to log once it is submitted
 var devfreq := DEVFREQ
 var gpu_clock := ""             # the GPU's devfreq directory, if the kernel shows one
 var clock_mhz := 0              # read once a second: a kernel file each frame is not free
@@ -137,16 +145,42 @@ func find_app_setting() -> void:
 		steam_key = "steam.app." + app_id
 		stored = _stored_rate()
 		stored_at_start = stored
-	print("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
+	Journal.line("refresh: SteamAppId '%s', vrcmd %s, %s.%s = %.1f"
 			% [app_id, FileAccess.file_exists(vrcmd), steam_key, SETTING, stored])
+	if steam_key != "":
+		_make_good()
+
+
+## Put back the rate a speed check cut short had borrowed from, if SteamVR still has one the check left
+## it with. Any other, or none, was chosen in SteamVR since: that stays. SteamVR's file may lag behind,
+## so SteamVR itself is asked, right here: nothing is drawn yet.
+func _make_good() -> void:
+	var kept := Menu.kept_rate(steam_key)
+	if kept.is_empty():
+		return
+	own = kept[0]
+	left = kept.slice(1)
+	var job := RateWrite.new()
+	job.run(vrcmd, steam_key + "." + SETTING)
+	if job.code == 0:
+		stored = job.answer(steam_key + "." + SETTING)
+	if job.code != 0 or left.any(func(r: float) -> bool: return absf(r - stored) < 0.5):
+		Journal.line("refresh: the last speed check was cut short, putting %.0f back" % own)
+		give_back()
+	else:
+		Journal.line("refresh: the last speed check was cut short, %.0f chosen in SteamVR since" % stored)
+		_returned()
 
 
 func _exit_tree() -> void:
 	trace.flush()
+	if lent:
+		give_back()         # quitting in the middle of a speed check
 	# The benchmark can restore the rate and quit in the same frame. Finish the
 	# in-flight write and any newer choice without waiting for another frame.
 	while writing:
 		_finish_write()
+	Menu._written()         # the record too: the menu, which waits for its writes, may be gone already
 
 
 func _process(delta: float) -> void:
@@ -156,8 +190,6 @@ func _process(delta: float) -> void:
 	if api and api.is_running():
 		stamp = api.get_predicted_display_time()
 		period = api.get_next_frame_time() - stamp
-	# Read before retiring the oldest draw.
-	measured = _read_parts()
 	if meter.last_time and (stamp < meter.last_time or stamp - meter.last_time >= RateMeter.PAUSE_NS or period <= 0):
 		trace.flush()
 	var span := meter.add(stamp, period, reported)
@@ -170,13 +202,31 @@ func _process(delta: float) -> void:
 	if span > 1 and late_lines < LATE_LINES and not bench.running:
 		late_lines += 1
 		trace.highlight()
-		var look: Vector2 = main.look_angles()
-		print("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
-				% [trace.current.sim, span - 1, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+		gap = span - 1
 	if xr:
 		bench.frame_timing(stamp, period, reported, prev)
 	t += delta
 	now.drawn += 1
+	if requested > 0.0:
+		if absf(meter.rate() - requested) < 0.5:
+			_answer_request()
+		elif not writing:
+			request_age += delta
+			if request_age >= REQUEST_WAIT:
+				_answer_request()
+
+
+## The bookkeeping and the log's text wait until the frame is submitted (Main._drawn). A second's
+## line alone takes the Frame over a millisecond.
+func submitted() -> void:
+	if not is_processing():
+		return
+	if gap > 0 and trace.current:
+		var look: Vector2 = main.look_angles()
+		Journal.line("refresh: OpenXR prediction gap to sim=%d, estimated missed=%d, feet l %.2f m, looking %.0f deg from the throat, %.0f deg up, pipelines compiled %d, %s"
+				% [trace.current.sim, gap, main.viewer.l, look.x, look.y, compilations(), main.view_text()])
+	gap = 0
+	measured = _read_parts()
 	if measured:
 		now.parts_n += 1
 		for i in measured.parts.size():
@@ -185,22 +235,69 @@ func _process(delta: float) -> void:
 		if measured.gpu_ms > now.gpu_max:
 			now.gpu_max = measured.gpu_ms
 			now.parts_max = measured.parts
-	if requested > 0.0:
-		if absf(meter.rate() - requested) < 0.5:
-			_answer_request()
-		elif not writing:
-			request_age += delta
-			if request_age >= REQUEST_WAIT:
-				_answer_request()
+		if not measured.zone.is_empty():
+			now.zone_n += 1
+			for k: String in measured.zone:
+				now.zone[k] = now.zone.get(k, 0.0) + measured.zone[k]
 	if t >= 1.0:
 		_second()
 		t = 0.0
 		now = Second.new()
 
 
+## The wearer's choice, kept by SteamVR.
 func choose(r: float) -> void:
 	if xr == null:
 		return
+	if own > 0.0:
+		own = r
+		_keep()             # also if this write fails: the older choice must not come back
+	_ask(r)
+
+
+## Another rate for a while, the speed check's, until give_back or the app's end.
+func borrow(r: float) -> void:
+	if xr == null:
+		return
+	if own <= 0.0:
+		# a choice still on its way to SteamVR counts; no rate is measured yet right after the start
+		own = chosen() if chosen() > 0.0 else xr.display_refresh_rate
+		left = [stored] if stored > 0.0 else []
+	left.append(r)
+	lent = true
+	_keep()
+	Menu._written()         # on disk before SteamVR hears of it
+	_ask(r)
+
+
+## No other rate is on its way: the display has followed the last request, or is not going to, and rate
+## has caught up with it.
+func settled() -> bool:
+	return requested == 0.0 and not writing and absf(meter.rate() - rate) <= 0.5
+
+
+func give_back() -> void:
+	lent = false
+	if own <= 0.0:
+		return
+	_ask(own)
+	if steam_key == "":
+		_returned()         # the runtime forgets the request with the app: nothing to wait for
+
+
+func _returned() -> void:
+	own = 0.0
+	left = []
+	_keep()
+
+
+## Kept from before SteamVR is asked for another rate till it has taken this one back.
+func _keep() -> void:
+	if steam_key != "":
+		Menu.keep_rate(steam_key, [own] + left if own > 0.0 else [])
+
+
+func _ask(r: float) -> void:
 	note = ""
 	desired = r
 	requested = r
@@ -210,7 +307,7 @@ func choose(r: float) -> void:
 		if not writing:
 			_write()
 	else:
-		print("refresh: asking for %.1f Hz (measured %.1f, runtime says %.1f, offers %s)"
+		Journal.line("refresh: asking for %.1f Hz (measured %.1f, runtime says %.1f, offers %s)"
 				% [r, rate, xr.display_refresh_rate, xr.get_available_display_refresh_rates()])
 		xr.display_refresh_rate = r
 	changed.emit()
@@ -220,7 +317,7 @@ func _write() -> void:
 	# Steam preloads its overlay into everything it starts; vrcmd needs none of it, and the
 	# loader would only fill the log with complaints
 	OS.unset_environment("LD_PRELOAD")
-	print("refresh: setting %s.%s to %.0f" % [steam_key, SETTING, desired])
+	Journal.line("refresh: setting %s.%s to %.0f" % [steam_key, SETTING, desired])
 	_write_job = RateWrite.new()
 	_write_job.hz = desired
 	_write_job.task = WorkerThreadPool.add_task(_write_job.run.bind(vrcmd, steam_key + "." + SETTING))
@@ -234,14 +331,14 @@ func _stored_rate() -> float:
 		return 0.0
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(vrsettings))
 	if data is Dictionary and data.get(steam_key) is Dictionary:
-		print("refresh: SteamVR settings for this app: ", data[steam_key])
+		Journal.line("refresh: SteamVR settings for this app: ", data[steam_key])
 		return float(data[steam_key].get(SETTING, 0.0))
 	return 0.0
 
 
 ## The worker owns just the command and its result, never a scene node.
 class RateWrite:
-	var hz: float
+	var hz := 0.0           # 0: ask what it is
 	var task: int
 	var code := -1
 	var output := []
@@ -250,7 +347,12 @@ class RateWrite:
 		# Bound shutdown even if SteamVR stops responding. Allow the command
 		# three seconds, leaving the other half of Bench.RATE_WAIT for the display.
 		code = OS.execute("/usr/bin/env", ["LD_PRELOAD=", "LD_LIBRARY_PATH=" + cmd.get_base_dir(),
-				"timeout", "-k", "1", "3", cmd, "--set-settings-float", key, "%.0f" % hz], output, true)
+				"timeout", "-k", "1", "3", cmd] + (["--set-settings-float", key, "%.0f" % hz] if hz > 0.0
+				else ["--settings-float", key]), output, true)
+
+	## "<key>=72.000000", or nothing if it is not set.
+	func answer(key: String) -> float:
+		return "".join(output).get_slice(key + "=", 1).to_float()
 
 
 func _poll_write() -> void:
@@ -265,9 +367,14 @@ func _finish_write() -> void:
 	WorkerThreadPool.wait_for_task_completion(job.task)
 	_write_job = null
 	var text_out := "".join(job.output).strip_edges().replace("\n", " | ")
-	print("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
+	Journal.line("refresh: vrcmd set %.0f: exit %d [%s]" % [job.hz, job.code, text_out])
 	if job.code == 0:
 		stored = job.hz
+		if own > 0.0 and not lent and absf(own - job.hz) < 0.5:
+			_returned()
+		elif left.rfind(job.hz) > 0:
+			left = left.slice(left.rfind(job.hz))
+			_keep()
 	if absf(desired - job.hz) > 0.5:
 		_write()            # chosen again meanwhile
 	elif job.code != 0:
@@ -284,7 +391,7 @@ func _answer_request() -> void:
 		_set_note(NOTE_FOLLOWED % now, false)
 	elif steam_key == "":
 		_set_note(NOTE_STAYED % now, true)
-	print("refresh: asked for %.1f Hz, the display runs at %.1f Hz (was %.1f), runtime says %.1f"
+	Journal.line("refresh: asked for %.1f Hz, the display runs at %.1f Hz (was %.1f), runtime says %.1f"
 			% [requested, now, request_from, xr.display_refresh_rate])
 	requested = 0.0
 	changed.emit()
@@ -297,7 +404,7 @@ func _set_note(s: String, failed: bool) -> void:
 
 
 func _on_runtime_rate(r: float) -> void:
-	print("refresh: runtime event, rate %.1f Hz" % r)
+	Journal.line("refresh: runtime event, rate %.1f Hz" % r)
 
 
 ## Up to the last JUDGE_SECONDS seconds: true if at most MISSED_OK of the refreshes went without
@@ -323,18 +430,18 @@ func verdict() -> Variant:
 ## The GPU's clock-scaling device: its name has "gpu" in it (on msm: <address>.gpu).
 func _find_gpu_clock() -> void:
 	if not DirAccess.dir_exists_absolute(devfreq):
-		print("refresh: no %s, no GPU clock" % devfreq)
+		Journal.line("refresh: no %s, no GPU clock" % devfreq)
 		return
 	var names := DirAccess.get_directories_at(devfreq) + DirAccess.get_files_at(devfreq)
 	for n in names:
 		var dir := devfreq + "/" + n
 		if n.to_lower().contains("gpu") and FileAccess.file_exists(dir + "/cur_freq"):
 			gpu_clock = dir
-			print("refresh: GPU clock %s: governor %s, %s..%s Hz, steps %s"
+			Journal.line("refresh: GPU clock %s: governor %s, %s..%s Hz, steps %s"
 					% [dir, read_line(dir + "/governor"), read_line(dir + "/min_freq"),
 					read_line(dir + "/max_freq"), read_line(dir + "/available_frequencies")])
 			return
-	print("refresh: no GPU among %s: %s" % [devfreq, names])
+	Journal.line("refresh: no GPU among %s: %s" % [devfreq, names])
 
 
 ## The GPU's clock now, MHz; 0 where the kernel does not show it.
@@ -359,7 +466,7 @@ func _second() -> void:
 	var r := meter.rate()
 	if absf(r - rate) > 0.5:
 		if rate > 0.0:
-			print("refresh: the display went from %.1f to %.1f Hz" % [rate, r])
+			Journal.line("refresh: the display went from %.1f to %.1f Hz" % [rate, r])
 		rate = r
 		seconds.clear()
 	else:
@@ -425,17 +532,38 @@ func _read_parts() -> FrameTrace.Sample:
 		at[marker] = rd.get_captured_timestamp_gpu_time(i)
 	if begin_us < 0 or end_us < begin_us or at[ve] < at[vb]:
 		return null
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
-	var marks := [Foveation.TS_BEGIN, Foveation.TS_TABLE, Foveation.TS_FLOOR, Foveation.TS_END]
-	if at.has_all(marks):
-		parts[0] = (at[marks[0]] - at[vb]) / 1e6
-		for k in 3:
-			parts[1 + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
-	if at.has(FieldLines.TS_BEGIN) and at.has(FieldLines.TS_END):
-		parts[4] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
+	var zone := {}
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0])
+	var first: int = -1             # the first of our passes' marks
+	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_TABLE) and at.has(Foveation.TS_END):
+		parts[1] = (at[Foveation.TS_TABLE] - at[Foveation.TS_BEGIN]) / 1e6
+		parts[2] = (at[Foveation.TS_END] - at[Foveation.TS_TABLE]) / 1e6
+		first = at[Foveation.TS_BEGIN]
+	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
+		parts[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
+		first = at[ZoneSections.TS_BEGIN] if first < 0 else mini(first, at[ZoneSections.TS_BEGIN])
+		# each pass from the mark before it
+		var marks := []
+		for k: String in at:
+			if k.begins_with(ZoneSections.TS_PASS):
+				marks.append([at[k], k.substr(ZoneSections.TS_PASS.length())])
+		marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		var t0: int = at[ZoneSections.TS_BEGIN]
+		for m: Array in marks:
+			zone[m[1]] = (m[0] - t0) / 1e6
+			t0 = m[0]
+	parts[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
 	var gpu: float = (at[ve] - at[vb]) / 1e6
-	parts[5] = gpu - parts[0] - parts[1] - parts[2] - parts[3] - parts[4]
-	return trace.attach(id, begin_us, end_us, gpu, parts)
+	parts[4] = gpu - parts[0] - parts[1] - parts[2] - parts[3]
+	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
+
+
+## The zone's passes' GPU ms (name -> ms summed over n frames), in the order they ran.
+static func zone_text(sums: Dictionary, n: int) -> String:
+	var out := []
+	for k: String in sums:
+		out.append("%s %.3f" % [k, sums[k] / maxi(n, 1)])
+	return ", ".join(out) + " ms"
 
 
 func _parts_text(p: PackedFloat32Array) -> String:
@@ -532,13 +660,14 @@ func _log() -> void:
 	var f: Vector4 = main.renderer.frustum(0)
 	var n := compilations()
 	var cost := "%.2f ms avg %.2f max" % [s.gpu / s.parts_n, s.gpu_max] if s.parts_n else "unknown"
-	print("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s by OpenXR predictions, gpu %s of %.2f ms (%d results received), gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
+	Journal.line("refresh: " + where + "display %.2f Hz, paced %.2f Hz, %d frames of %d refreshes (%d missed) in 1 s by OpenXR predictions, gpu %s of %.2f ms (%d results received), gpu clock %d MHz, runtime says %.1f of %s, stored %.0f, eye %dx%d (the runtime's own %dx%d), its frustum %.1f..%.1f deg up, keeps up %s, gaze %s, pipelines compiled %d in 1 s (%d in all); %s"
 			% [rate, meter.paced_rate(), s.shown, s.refreshes, s.refreshes - s.shown, cost,
 			1000.0 / rate if rate > 0.0 else 0.0, s.parts_n, clock_mhz, reported,
 			xr.get_available_display_refresh_rates(), stored, int(eye.x), int(eye.y), int(main.menu.runtime_eye.x), int(main.menu.runtime_eye.y),
 			rad_to_deg(atan(f.z)), rad_to_deg(atan(f.w)), keeps_up(seconds), main.gaze_text(),
 			n - compiled, n, main.view_text()] + "; GPU by part, the second's average: "
 			+ _parts_text(s.parts_mean()) + "; the dearest frame's: " + _parts_text(s.parts_max)
+			+ ("; the zone's passes, the average where they ran: " + zone_text(s.zone, s.zone_n) if s.zone_n > 0 else "")
 			+ "; the main thread's longest frame %.2f ms from main's start to drawn (main's script %.2f, the drawing %.2f), then %.2f ms till the next" % [
 			s.main_max.x, s.main_max.y, s.main_max.w, s.main_max.z])
 	compiled = n
@@ -551,10 +680,12 @@ class Second:
 	var drawn := 0                  # frames Godot drew
 	var gpu := 0.0                  # their GPU ms, summed
 	var gpu_max := 0.0
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
 	var parts_n := 0                # frames in parts
 	var parts_max := PackedFloat32Array()   # the GPU time by part of the dearest of them
 	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameTrace.Sample.cpu)
+	var zone := {}                  # the zone's passes' GPU ms (ZoneSections.TS_PASS), summed over zone_n frames
+	var zone_n := 0
 
 	## The GPU time by part per frame, ms (empty: none read).
 	func parts_mean() -> PackedFloat32Array:

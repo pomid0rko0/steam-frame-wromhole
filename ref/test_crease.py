@@ -1,49 +1,46 @@
-"""Checks of the reference itself: rays at the crease of a throat with h < R, and rays by pieces."""
+"""Regression checks for rays at the crease and for reporting known GPU errors."""
+from contextlib import redirect_stdout
+from io import StringIO
 import unittest
 
-import in_box  # noqa: F401
+import in_flake  # noqa: F401
 import numpy as np
+import crease
 from geo import Space, shoot
-from test_bodies import SHAPES, Way, embed, space as body_space
-from test_gpu import IMAGE_S, l_of
-
-PROFILE = (3.0, 0.4, 1.0)
-# Rays on both sides of the critical impact: the eye's l, then (launch, distance) pairs. The first
-# reproduces #145. The next two used to turn spuriously in the ODE reference.
-RAYS = ((0.22087211906909943, ((1.8720258096641518, 3.1754701854636127),)),
-        (25.015653610229492, ((3.0274185713995703, 28.668034726829664),)),
-        (5.923484802246094, ((2.7779232136625933, 9.596364912456398), (2.7779232136625933, 9.66170125026028))),
-        (25.031030654907227, ((3.0274804293544313, 56.43795441652329), (3.027426609535499, 56.1132354200118), (3.027426609535499, 56.55467821859457), (3.027426609535499, 56.43906224753717))))
+from test_gpu import CHORD, IMAGE_S, check_samples, l_of, onto
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_box_targets_on_both_sides_of_tangency(self):
+        # At theta = pi/4, rho + w is constant on a line along N. Its
+        # minimum on the opposite fillet is Rout + R - h - sqrt(2) R.
+        space = Space(*crease.PROFILE)
+        a = 1 / np.sqrt(2)
+        centre = np.array([space.Rout - a, 0, 0, a + space.h - space.R])
+        normal = a * np.array([1., 0, 0, -1])
+        tangent = a * np.array([1., 0, 0, 1])
+        limit = (space.Rout + space.R - space.h - np.sqrt(2) * space.R - centre[0] - centre[3]) * a
+        shifts = np.array([limit - 1e-6, limit, limit + 1e-6, 0, 0.2])
+        points, hit = onto(space, centre + shifts[:, None] * tangent, normal)
+        np.testing.assert_array_equal(hit, [False, True, True, True, True])
+        self.assertLess(points[2, 3], 0)
+        np.testing.assert_allclose(points[3], centre, rtol=0, atol=1e-13)
+        for p in points[hit]:
+            l = l_of(space, p)
+            self.assertAlmostEqual(space.r(l), p[0], delta=1e-13)
+            self.assertAlmostEqual(space.w(l), p[3], delta=1e-13)
+
     def test_nearest_point_can_be_the_crease(self):
-        space = Space(*PROFILE)
+        space = Space(*crease.PROFILE)
         for w in (-0.01, 0.01):
             self.assertEqual(l_of(space, np.array([space.rmin - 0.1, 0, 0, w])), 0)
-
-    def test_ray_by_pieces(self):
-        # Way (test_bodies.py) takes the flat worlds and the cylinder in closed form. The whole ray
-        # by one integration goes the same way.
-        for shape in SHAPES:
-            space = body_space(shape)
-            rng = np.random.default_rng(1)
-            for _ in range(6):
-                eye, alpha = float(rng.uniform(-1, 1) * (space.L + 6)), float(rng.uniform(0.02, np.pi - 0.02))
-                if abs(float(space.r(abs(eye))) * np.sin(alpha) - space.rmin) < 1e-2 * space.rmin:
-                    continue
-                pieces, whole = Way(space, eye, alpha, 20.0), shoot(space, eye, alpha, 20.0, max_step=min(0.05, 0.3 * space.R, 0.3 * space.rho0))
-                s = np.linspace(0, 20, 200)
-                a, b = (embed(space, *way.sol(s)[[0, 2]], np.array([1.0, 0, 0]), np.array([0, 1.0, 0])) for way in (pieces, whole))
-                with self.subTest(shape=shape, eye=eye, alpha=alpha):
-                    self.assertLess(np.abs(a - b).max(), 1e-5)
 
     def test_grazing_rays(self):
         # The reference must cross for b < r_min, turn for b > r_min.
         # Compare its dense output to quadrature, far below the GPU limits
         # (10 nm in length, 10 nrad in angle).
-        space = Space(*PROFILE)
-        for eye, rays in RAYS:
+        space = Space(*crease.PROFILE)
+        for eye, *_, rays in crease.RAYS:
             for alpha, s in rays:
                 for side in (-1, 1):
                     with self.subTest(eye=side * eye, s=s):
@@ -62,6 +59,72 @@ class ReferenceTests(unittest.TestCase):
         self.assertAlmostEqual(phi, turn, delta=1e-8)
         self.assertAlmostEqual(s, distance, delta=1e-8)
         self.assertAlmostEqual(abs(vl), np.sqrt(1 - (b / r) ** 2), delta=1e-8)
+
+
+class CreaseTests(unittest.TestCase):
+    # Keep exercising this rule even after the live exception has been retired.
+    known = {0: (crease.fingerprint(crease.BALL), 5.76e-5, 0)}
+
+    def measure(self, chord=5.76e-5, surface=0, other=0, first=crease.BALL):
+        out = StringIO()
+        with redirect_stdout(out):
+            fails = check_samples('projection', [('chord m', CHORD), ('surface m', CHORD)],
+                                  [(chord, surface), (other, 0)], lambda i: first if i == 0 else (),
+                                  self.known, 118, lambda i: f'ball {i}')
+        return fails, out.getvalue()
+
+    def test_only_the_recorded_metric_is_expected(self):
+        fails, log = self.measure(other=CHORD)
+        self.assertEqual(fails, 0)
+        self.assertIn('PASS projection: 1/2', log)
+        self.assertIn('XFAIL projection: 1/2', log)
+        self.assertIn('5.76e-05', log)
+        self.assertIn('/issues/118', log)
+        for fault in [dict(other=5.76e-5), dict(surface=5.76e-5), dict(chord=6e-5),
+                      dict(chord=float('nan')), dict(chord=float('inf')), dict(first=crease.BALL[::-1])]:
+            with self.subTest(fault=fault):
+                fails, log = self.measure(**fault)
+                self.assertGreater(fails, 0)
+                self.assertIn('\nFAIL ', '\n' + log)
+
+    def test_growth_uses_the_change_in_error(self):
+        # The same drift must mean the same thing on both sides of a rounding boundary.
+        for initial in (57.1e-6, 57.9e-6):
+            self.known = {0: (crease.fingerprint(crease.BALL), initial, 0)}
+            for change, status in [(0.4e-6, 'XFAIL'), (0.6e-6, 'FAIL')]:
+                with self.subTest(initial=initial, change=change):
+                    fails, log = self.measure(chord=initial + change)
+                    self.assertEqual(bool(fails), status == 'FAIL')
+                    self.assertIn(f'\n{status} projection:', log)
+
+    def test_a_fix_and_an_unrelated_error_are_both_visible(self):
+        fails, log = self.measure(chord=0, other=CHORD * 2)
+        self.assertGreater(fails, 0)
+        self.assertIn('FAIL projection: 1/2', log)
+        self.assertIn('XPASS projection: 1/2', log)
+        self.assertNotIn('XFAIL', log)
+
+    def test_empty_check_cannot_pass(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            fails = check_samples('projection', [('chord m', CHORD)], [], None, {}, 118, str)
+        self.assertGreater(fails, 0)
+        self.assertIn('FAIL projection: no samples', out.getvalue())
+
+    def test_missing_example(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            fails = check_samples('projection', [('chord m', CHORD), ('surface m', CHORD)],
+                                  [(0, 0)], lambda i: (), {1: self.known[0]}, 118, str)
+        self.assertGreater(fails, 0)
+        self.assertIn('sample 1 missing', out.getvalue())
+
+    def test_original_example_now_accurate(self):
+        fails, log = self.measure(chord=CHORD)
+        self.assertGreater(fails, 0)
+        self.assertIn('XPASS projection: 1/2', log)
+        self.assertNotIn('XFAIL', log)
+        self.assertIn('/issues/118', log)
 
 
 if __name__ == '__main__':

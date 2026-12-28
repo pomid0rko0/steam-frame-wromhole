@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import GODOT, report
+from adreno_stats import GODOT, PATHS, report
 
 SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
 COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
@@ -13,7 +13,7 @@ COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 def variant(stage, prog, size, constants=80):
     p = f'; {stage} prog {prog}:'
     return f"""NIR (final form) for {stage} shader (null):
-Native code for unnamed {stage} shader (null) with sha1 {size:040x}:
+Native code for unnamed {stage} shader (null) with blake3 {size:064x}:
 ; {stage}: inputs: r1.z
 {p} {size} instr, 5 nops, 7 non-nops
 {p} 0 last-baryf, 0 half, 12 full, {constants} constlen
@@ -57,24 +57,24 @@ class CompilerTests(unittest.TestCase):
     def test_a_change_shows_in_its_shader_only(self):
         before = run(app())
         self.assertEqual(len(before), 3 * len(SHADERS))
-        after = run(app('floor_sample.gdshader', size=1001))
+        after = run(app('floor.gdshader', size=1001))
         changed = [b.split(':')[0] for a, b in zip(before, after, strict=True) if a != b]
-        self.assertEqual(changed, ['floor_sample.gdshader fragment', 'floor_sample.gdshader vertex', 'floor_sample.gdshader vertex for binning'])
+        self.assertEqual(changed, ['floor.gdshader fragment', 'floor.gdshader vertex', 'floor.gdshader vertex for binning'])
 
     def test_the_numbers_of_programs_are_not_reported(self):
         for full in (False, True):
-            self.assertEqual(run(app(), full), run(app('floor_sample.gdshader', prog=700), full))
+            self.assertEqual(run(app(), None, full), run(app('floor.gdshader', prog=700), None, full))
 
     def test_code_shows_a_change_the_statistics_miss(self):
         log = app()
-        sha = f'{1000:040x}'
-        self.assertNotEqual(run(log), run(log.replace(sha, 'f' + sha[1:])))
+        code = f'{1000:064x}'
+        self.assertNotEqual(run(log), run(log.replace(code, 'f' + code[1:])))
 
     def test_specialised_programs_and_ubershaders_with_full(self):
-        fragments = [s for s in run(app(), True) if s.startswith('floor_sample.gdshader fragment')]
+        fragments = [s for s in run(app(), None, True) if s.startswith('floor.gdshader fragment')]
         self.assertEqual([s.split(' instr')[0] for s in fragments],
-                         ['floor_sample.gdshader fragment, ubershader for one eye: 2000', 'floor_sample.gdshader fragment: 1000'])
-        self.assertIn('floor_sample.gdshader fragment: 1000 instr (5 nops), 12 full regs, 8 waves of 128, '
+                         ['floor.gdshader fragment, ubershader for one eye: 2000', 'floor.gdshader fragment: 1000'])
+        self.assertIn('floor.gdshader fragment: 1000 instr (5 nops), 12 full regs, 8 waves of 128, '
                       '3 cat4, 2 cat5, 2 loops, 80 constants', '\n'.join(run(app())))
 
     def test_the_variant_the_driver_runs(self):
@@ -84,8 +84,8 @@ class CompilerTests(unittest.TestCase):
                                         ((316, 90), (200, 88), [1000, 1101, 1051]),
                                         ((440, 90), (450, 88), [1001, 1101, 1051])]:
             body = pipeline(5, 1000, vertex, fragment)
-            lines = run(app('floor_sample.gdshader', body=body, asked='0 ubershader, 1 specialised'))
-            got = [int(s.split(': ')[1].split()[0]) for s in lines if s.startswith('floor_sample.gdshader')]
+            lines = run(app('floor.gdshader', body=body, asked='0 ubershader, 1 specialised'))
+            got = [int(s.split(': ')[1].split()[0]) for s in lines if s.startswith('floor.gdshader')]
             with self.subTest(vertex=vertex, fragment=fragment):
                 self.assertEqual(got, sizes)
 
@@ -98,8 +98,8 @@ class CompilerTests(unittest.TestCase):
         for name, body in dict(nothing='', specialised=pipeline(50, 2000), fragment=pair[:pair.rindex('NIR')],
                                extra=pair + pipeline(54, 30), statistics=pair[:pair.rindex('; FRAG')],
                                twice=pair + pair[pair.rindex('; FRAG'):]).items():
-            with self.subTest(name), self.assertRaisesRegex(ValueError, '^floor_sample.gdshader: '):
-                run(app('floor_sample.gdshader', body=body))
+            with self.subTest(name), self.assertRaisesRegex(ValueError, '^floor.gdshader: '):
+                run(app('floor.gdshader', body=body))
         for body in ('', variant('CL', '7/1', 405)):
             with self.subTest(compute=body), self.assertRaisesRegex(ValueError, '^foveation.gd: '):
                 run(app() + COMPUTE.format(body))
@@ -108,7 +108,7 @@ class CompilerTests(unittest.TestCase):
         a, b = (variant('FRAG', key, 1000).splitlines(True) for key in ('53/1', '55/1'))
         body = pipeline(50, 2000) + variant('VERT', '52/1', 1100) + variant('BVERT', '52/2', 1050)
         with self.assertRaisesRegex(ValueError, 'mixed lines'):
-            run(app('floor_sample.gdshader', body=body + ''.join(x + y for x, y in zip(a, b))))
+            run(app('floor.gdshader', body=body + ''.join(x + y for x, y in zip(a, b))))
 
     def test_an_unfinished_log_is_an_error(self):
         log = app()
@@ -119,6 +119,13 @@ class CompilerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected the shaders'):
             run('')
 
+    def test_floor_paths(self):
+        log = ''.join(section(name) for name in PATHS)
+        self.assertEqual([s.split(': 1000 instr')[0] for s in run(log, '')], [p['label'] for p in PATHS.values()])
+        self.assertEqual(len(run(section('flat_sky'), 'flat_sky')), 1)
+        for text, path in [(log, 'flat_sky'), (section('flat_sky'), ''), (section('flat_sky'), 'flat_floor')]:
+            with self.assertRaisesRegex(ValueError, 'expected the shaders'):
+                run(text, path)
 
 
 if __name__ == '__main__':

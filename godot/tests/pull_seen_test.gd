@@ -16,6 +16,10 @@ extends SceneTree
 ##    past that by almost AIM_ANGLE too, it takes the toy, and the toy comes
 ## 4. a hand that points into the throat takes no toy of its own universe that it sees elsewhere, though
 ##    the geodesic passes metres from it as it winds round the rim
+## 6. the floor hides what is behind it: where a toy in universe B would be seen but for the floor that rises
+##    into the throat, or has it all under it (HIDDEN), a hand takes nothing. A hand itself a little under
+##    the floor (UNDER) takes a toy that lies on it all the same, straight and through the throat, and its
+##    beam goes to it
 
 const U := preload("res://tests/util.gd")
 const SIZE := 96
@@ -65,6 +69,22 @@ func _step(n := 1) -> void:
 		await process_frame
 
 
+## The throat of these sizes, m (SHAPES), and the head at the start, as far from it as from the app's.
+func _shape(radius: float, length: float, fillet: float, lift: float) -> void:
+	main.toys.world.balls.clear()
+	main.toys.world.cubes.clear()
+	main.hands.empty()
+	main.space.set_profile(radius, 0.5 * length + fillet, fillet)
+	main.renderer.upload_space()
+	_stand()
+	main.set_lift(lift)
+	_stand()
+
+
+func _stand() -> void:
+	main.place(Main.START_POS + Vector3(maxf(main.space.Rout - Main.THROAT_RADIUS - Main.FILLET, 0.0), 0.0, 0.0), Main.START_FORWARD)
+
+
 ## The hand's grip and aim poses in the room, the same.
 func _pose(t: XRControllerTracker, p: Vector3, b := Basis.IDENTITY) -> void:
 	for pose in [&"grip", &"aim"]:
@@ -79,10 +99,10 @@ static func _xyz(P: Vector4) -> Vector3:
 	return Vector3(P.x, P.y, P.z)
 
 
-## Where the geodesic from hand h along D, down to the floor, passes nearest C: [m from it, m along,
-## how far it has turned round the throat's centre].
-func _near(h: Hands.Hand, D: Vector4, C: Vector4) -> Array:
-	var r := main.space.ray(h.ball.l, h.ball.n, D, 150.0)
+## Where the geodesic from hand h along D, down to the floor (to_floor) or on through it, passes nearest C:
+## [m from it, m along, how far it has turned round the throat's centre].
+func _near(h: Hands.Hand, D: Vector4, C: Vector4, to_floor := true) -> Array:
+	var r := main.space.ray(h.ball.l, h.ball.n, D, 150.0, to_floor)
 	var out := [INF, 0.0, 0.0]
 	var turn := 0.0
 	for j in r[0].size() - 1:
@@ -109,8 +129,8 @@ func _turn(h: Hands.Hand, D: Vector4) -> float:
 ## The images hand h sees the toy in, the nearest first: [direction in the room, m along, turn]. All lie
 ## in the plane of the hand, the toy and the throat's centre (docs/geometry.md, «Луч и линза»). With side,
 ## only what it sees to that side of the centre (a unit vector across h.ball.n): paths there that come within
-## near m of the toy's centre.
-func _images(h: Hands.Hand, toy: BallWorld.Body, side := Vector3.ZERO, near := 0.05) -> Array:
+## near m of the toy's centre. Without to_floor also those that the floor hides.
+func _images(h: Hands.Hand, toy: BallWorld.Body, side := Vector3.ZERO, near := 0.05, to_floor := true) -> Array:
 	var C := main.space.embed(toy.l, toy.n)
 	var n := h.ball.n
 	var e := side if side != Vector3.ZERO else (toy.n - toy.n.dot(n) * n).normalized()
@@ -126,7 +146,7 @@ func _images(h: Hands.Hand, toy: BallWorld.Body, side := Vector3.ZERO, near := 0
 			_between(func(x: float) -> float: return _turn(h, along.call(x)), angles[-1], turn[0], a, here, angles)
 		angles.append(a)
 		turn[0] = here
-	var gaps := angles.map(func(a: float) -> float: return _near(h, along.call(a), C)[0])
+	var gaps := angles.map(func(a: float) -> float: return _near(h, along.call(a), C, to_floor)[0])
 	var out := []
 	for k in range(1, angles.size() - 1):
 		if gaps[k] > gaps[k + 1] or gaps[k] >= gaps[k - 1] or gaps[k] > 3.0:
@@ -136,12 +156,12 @@ func _images(h: Hands.Hand, toy: BallWorld.Body, side := Vector3.ZERO, near := 0
 		for _i in 30:
 			var p := lerpf(a, z, 0.382)
 			var q := lerpf(a, z, 0.618)
-			if _near(h, along.call(p), C)[0] < _near(h, along.call(q), C)[0]:
+			if _near(h, along.call(p), C, to_floor)[0] < _near(h, along.call(q), C, to_floor)[0]:
 				z = q
 			else:
 				a = p
 		var D: Vector4 = along.call(0.5 * (a + z))
-		var got := _near(h, D, C)
+		var got := _near(h, D, C, to_floor)
 		if got[0] < near:
 			out.append([BallWorld.to_body(h.room, D), got[1], got[2]])
 	out.sort_custom(func(x: Array, y: Array) -> bool: return x[1] < y[1])
@@ -166,7 +186,7 @@ func _set_up(at: Vector2, cube: bool) -> BallWorld.Body:
 	main.toys.world.cubes.clear()
 	main.hands.empty()
 	right.set_input(&"grip", 0.0)
-	main.place(Main.start_pos(main.space), Main.START_FORWARD)
+	_stand()
 	_pose(right, HAND)
 	await _step(2)
 	var toy: BallWorld.Body
@@ -211,7 +231,7 @@ func _run() -> void:
 	var h: Hands.Hand = main.hands.list[1]
 	var short := 0
 	for s: Array in SHAPES:
-		main.set_shape(s[1], s[2], s[3], s[4])
+		_shape(s[1], s[2], s[3], s[4])
 		var seen := 0
 		for i in PLACES.size():
 			var toy: BallWorld.Body = await _set_up(PLACES[i] * (main.space.Rout + 2.0), i % 2 == 1)
@@ -235,7 +255,7 @@ func _run() -> void:
 	U.check("hands that point too low mostly have the floor in the way", short >= 2 * SHAPES.size(), "%d times" % short)
 
 	# 2
-	main.set_shape.callv(Main.SHAPE)
+	_shape.callv(SHAPES[0].slice(1))
 	var at: Vector2 = PLACES[1] * (main.space.Rout + 2.0)
 	var ball: BallWorld.Body = await _set_up(at, false)
 	var all := _images(h, ball).filter(func(im: Array) -> bool: return im[1] < Hands.PULL_RANGE + 2.0 * main.space.L)
@@ -259,7 +279,7 @@ func _run() -> void:
 	main.toys.world.balls.clear()
 	main.hands.empty()
 	right.set_input(&"grip", 0.0)
-	main.place(Main.start_pos(main.space), Main.START_FORWARD)
+	_stand()
 	_pose(right, HAND)
 	await _step(2)
 	for own: Vector2 in [Vector2(0.0, 0.0), Vector2(5.5, 2.4), Vector2(3.0, -2.2), Vector2(-2.0, 1.8)]:
@@ -288,6 +308,7 @@ func _run() -> void:
 	U.check("pointing into the throat, past the toys before it: at none of them", tried > INTO / 2 and wrong.is_empty(),
 			"%d directions; %s" % [tried, ", ".join(wrong)])
 	await _behind()
+	await _under_the_floor()
 	U.finish(self, hmd, [left, right])
 
 
@@ -295,8 +316,7 @@ func _run() -> void:
 func _behind() -> void:
 	var h: Hands.Hand = main.hands.list[1]
 	for s: Array in BEHIND:
-		main.set_shape.callv(s[1])
-		main.place(Main.start_pos(main.space), Main.START_FORWARD)
+		_shape.callv(s[1])
 		main.hands.empty()
 		right.set_input(&"grip", 0.0)
 		var at := Vector3(HAND.x, s[2], HAND.z)
@@ -349,3 +369,50 @@ func _behind() -> void:
 				"seen on %s of 12, not aimed at on %s" % [seen, missed])
 		U.check("... and %.1f degrees outside it" % rad_to_deg(LOW), past.is_empty(), "not on %s" % [past])
 		U.check("... pulled and caught", lost.is_empty(), "not from %s" % [lost])
+
+
+# 6
+# the lifts, m: the throat's centre under the floor, room left over it in the throat, none, and none in the fillet
+const HIDDEN := [-1.0, -2.5, -3.5, -4.5]
+const UNDER := 0.15          # m
+
+
+func _under_the_floor() -> void:
+	var h: Hands.Hand = main.hands.list[1]
+	for lift: float in HIDDEN:
+		_shape(3.0, 8.0, 1.0, lift)
+		var tried := 0
+		var wrong := []
+		for at: Vector2 in PLACES:
+			var toy: BallWorld.Ball = await _set_up(at * (main.space.Rout + 2.0), false)
+			for im: Array in _images(h, toy, Vector3.ZERO, 0.05, false):
+				var low := INF
+				var D := WormholeSpace.combine(h.room, im[0])
+				for P: Vector4 in main.space.ray(h.ball.l, h.ball.n, D, im[1], false)[0]:
+					low = minf(low, P.z + lift)
+				if im[1] > main.hands._range() or low > -1.5 * toy.radius:
+					continue
+				tried += 1
+				_pose(right, HAND, _toward(im[0]))
+				await _step(AIM)
+				if h.aimed == toy:
+					wrong.append("%s, %.1f m off, %.2f m under the floor on the way" % [at, im[1], -low])
+		U.check("the throat's centre %.1f m under the floor: no toy taken that the floor hides" % -lift, tried >= PLACES.size() and wrong.is_empty(),
+				"%d tried; %s" % [tried, "; ".join(wrong)])
+	for c: Array in [["on open ground", 5.0, 1.0, Vector2(14.0, 1.5)], ["through a low throat", 0.0, -1.0, Vector2(-8.0, 3.0)]]:
+		_shape(3.0, 8.0, 1.0, c[1])
+		var at := Vector3(HAND.x, -UNDER, HAND.z)
+		_pose(right, at)
+		right.set_input(&"grip", 0.0)
+		await _step(2)
+		var ball := main.toys.ball_on_floor(c[2], c[3], 0.3, Color.WHITE)
+		await _step(1)
+		var images := _images(h, ball, Vector3.ZERO, 0.05, false)
+		_pose(right, at, _toward(images[0][0]) if images else Basis.IDENTITY)
+		main.menu.show_beam(true)
+		await _step(AIM)
+		var off: float = (h.beam_pts[-1] - main.space.embed(ball.l, ball.n)).length() if h.beam_pts else INF
+		main.menu.show_beam(false)
+		var got: Array = await _pull(ball, images[0], Vector3.ZERO, Vector2.ZERO, at) if images else [false, -1]
+		U.check("a hand %.0f cm under the floor takes a ball %s" % [100.0 * UNDER, c[0]], images and main.space.height(h.ball.l, h.ball.n) < 0.0
+				and off < ball.radius and got[0] and got[1] >= 0, "its beam ends %.2f m from the ball, aimed %s, caught %s" % [off, got[0], got[1] >= 0])

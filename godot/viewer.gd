@@ -20,9 +20,9 @@ const HEAD_MIN := 0.05          # m: the head at least this far above the feet a
 const HEAD_CLEAR := 0.04        # m: chord distance to the nearest point of the floor
 const CLEAR_EPS := 1e-6         # m: the precision of the head and the floor's points in R^4
 const FIT_EVERY := 0.1          # m: a walk over a bent floor looks for the head's room this often (_walk)
-const PIECE := 0.02             # m: a walk's longest piece where the floor bends by 1 m or more, shorter
-const PIECE_MIN := 0.0015       # on a sharper bend, down to this (_walk)
+const PIECE := 0.02             # m: a walk's longest piece where the floor bends (_walk)
 const FALL_DT := 1.0 / 120.0    # s: a free fall's longest RK4 step
+const LIMIT := BallWorld.WORLD_RADIUS   # m: distance to the wall on the floor
 const RIGHT_TIME := 0.35        # s: turning upright with gravity (right_up)
 const RIGHT_MAX := deg_to_rad(120.0)    # per second
 const RIGHT_G := 0.15           # g: weaker gravity turns it slower, in proportion
@@ -138,7 +138,7 @@ func coast(dt: float, height: float) -> bool:
 	var steps := maxi(ceili(dt / FALL_DT - 1e-9), 1)
 	var h := dt / steps
 	for _i in steps:
-		var s := space.free_motion(hl, hn, V, h, GRAVITY, fh)
+		var s := space.dynamics_step(hl, hn, V, h, GRAVITY, fh)
 		hl = s[0]
 		hn = s[1]
 		V = s[2]
@@ -165,7 +165,7 @@ func move(T: Vector4) -> void:
 
 ## Standing: the feet moved along the floor by T's part along it (this file's top). Where the floor
 ## is flat (a flat universe, out of the curved zone's ball) a straight line of the chart, up to the
-## zone's ball or the wall; where it bends, pieces up to PIECE long (_piece), back to the last place where the
+## zone's ball or LIMIT; where it bends, pieces of PIECE (_piece), back to the last place where the
 ## head had room if it has none (_fits).
 func _walk(T: Vector4) -> void:
 	var c := Vector2(T.dot(frame[0]), T.dot(frame[2]))      # the way in the room's x and z: kept as the axes turn
@@ -187,7 +187,7 @@ func _walk(T: Vector4) -> void:
 			var fx := WormholeSpace.vector_to_chart(side, n, frame[0])
 			var fz := WormholeSpace.vector_to_chart(side, n, frame[2])
 			if s_in >= 1.0:
-				stand_at(side, (at + d2).limit_length(space.wall()), fx, fz)
+				stand_at(side, (at + d2).limit_length(LIMIT), fx, fz)
 				return
 			if s_in * left > 1e-6:
 				stand_at(side, at + d2 * s_in, fx, fz)
@@ -195,7 +195,7 @@ func _walk(T: Vector4) -> void:
 		first = false
 		if ok.is_empty():
 			ok = [l, n, frame]
-		var ds := minf(left, clampf(PIECE * space.bend(l), PIECE_MIN, PIECE))
+		var ds := minf(left, PIECE)
 		_piece(c, ds)
 		left -= ds
 		since += ds
@@ -457,10 +457,10 @@ func set_state(p: Array) -> void:
 ## the cylinder that support can disappear altogether when the bottom lifts
 ## off the floor. Then the body is in free flight, just as on losing room
 ## to stand. Keep the head above the floor even as the passage closes.
-func shifted(old: WormholeSpace) -> void:
+func shifted(old_lift: float) -> void:
 	if standing:
-		if absf(l) >= old.Lc or space.lift <= space.rho0:
-			var foot := space.moved_foot(l, n, frame, old)
+		if absf(l) >= space.Lc or space.lift <= space.rho0:
+			var foot := space.shifted_foot(l, n, frame, old_lift)
 			l = foot[0]
 			n = foot[1]
 			frame = _stood(foot[2])
@@ -468,12 +468,8 @@ func shifted(old: WormholeSpace) -> void:
 				return
 		standing = false
 	else:
-		# where the head was in the old shape, not over these feet in the new one
-		var now := space
-		space = old
 		var hp := head(_height)
-		space = now
-		var q := space.moved(hp[0], hp[1], hp[2] + [V], old)
+		var q := space.shifted(hp[0], hp[1], hp[2] + [V], old_lift)
 		V = q[2][3]
 		_set_head(q[0], q[1], q[2].slice(0, 3), _height)
 	keep_head_up(_height)
@@ -486,10 +482,10 @@ func _keep_in() -> void:
 		return
 	var x := space.chart_position(l, n)
 	var off := space.wall_offset(x)
-	if off.length() <= space.wall():
+	if off.length() <= LIMIT:
 		return
 	var side := signf(l)
-	var p := space.point_from_chart(side, x - off + off.limit_length(space.wall()))
+	var p := space.point_from_chart(side, x - off + off.limit_length(LIMIT))
 	var normal := off.normalized()
 	var u := WormholeSpace.vector_to_chart(side, n, V)
 	V = WormholeSpace.vector_from_chart(side, p[1], u - maxf(u.dot(normal), 0.0) * normal)

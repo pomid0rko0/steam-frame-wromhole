@@ -3,6 +3,7 @@ extends Node
 ## and the menu has followed the head. Publish only after the actual views of that draw
 ## are known. Replaying a range never writes it back into the ring. A step branches from
 ## the viewed frame and runs the normal simulation with the supplied controller inputs.
+## Control stops the picture in the headset. wear.gd decides when that harms nobody.
 
 const Peer := preload("res://scene/peer.gd")
 const Frame := preload("res://scene/frame.gd")
@@ -13,6 +14,7 @@ const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Log := preload("res://scene/log.gd")
 const CAPACITY := 8192
+const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
 var server := TCPServer.new()
 var clients: Array[Peer] = []
@@ -24,24 +26,27 @@ var main: Main
 var build: String
 var port: int
 var history: Array[Frame] = []
+var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
 var controller: Peer
 var job := {}
 var _draw: Frame
+var _record: Callable      # fills _draw once it is submitted
 var _store := false
 var _shot: Peer
 var _width := 0
 var _requested := 0
 var _since_release := -1
+var _releasing: Peer       # to answer once the picture is back
 
 
 func _init(m: Main, version: String, listen_port := 47653) -> void:
 	main = m
 	build = version
 	port = listen_port
-	OS.add_logger(logbook)
+	Journal.add_logger(logbook)
 
 
 func _ready() -> void:
@@ -50,18 +55,38 @@ func _ready() -> void:
 		queue_free()
 		return
 	history.resize(CAPACITY)
+	_reserve(CAPACITY * FRAME_BYTES)
 	views.xr = main.xr
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
 	var compositor := main.camera.compositor
 	compositor.compositor_effects = compositor.compositor_effects + [eyes]
 	RenderingServer.frame_pre_draw.connect(_before_draw)
-	RenderingServer.frame_post_draw.connect(_drawn)
-	print("Scene MCP: ", build, " on loopback port ", server.get_local_port())
+	main.submitted.connect(_drawn)
+	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
+
+
+## Take the memory of a full history now, while the app starts. Otherwise the heap grows for the
+## first minute of play, 2 MB at a time. SteamOS backs each such step with one huge page, and to
+## find it the kernel may first have to move other pages, in the middle of a frame: up to 12 ms
+## of the main thread, twice a second.
+## glibc keeps freed memory unless it is at the top of the heap, so the last block stays. It takes
+## a block from the heap only below its mmap threshold, which rises to the size of the largest
+## one freed (mallopt(3)). Another allocator would just lose the effect.
+func _reserve(bytes: int) -> void:
+	var block := 6 << 20
+	var larger := PackedByteArray()
+	larger.resize(2 * block)
+	larger = PackedByteArray()
+	var blocks: Array[PackedByteArray] = []
+	for i in ceili(float(bytes) / block) + 1:
+		blocks.append(PackedByteArray())
+		blocks[-1].resize(block)      # writes zeros, so every page is really there
+	_top = blocks[-1]
 
 
 func _exit_tree() -> void:
-	OS.remove_logger(logbook)
+	Journal.remove_logger(logbook)
 	if not server.is_listening():
 		return
 	server.stop()
@@ -70,7 +95,7 @@ func _exit_tree() -> void:
 	if control:
 		views.release()
 	RenderingServer.frame_pre_draw.disconnect(_before_draw)
-	RenderingServer.frame_post_draw.disconnect(_drawn)
+	main.submitted.disconnect(_drawn)
 	XRServer.remove_interface(views)
 	eyes.release()
 
@@ -78,6 +103,17 @@ func _exit_tree() -> void:
 ## Poll between complete draws. A client may replace the input to the next
 ## frame, including the two projections and the size of the XR viewport.
 func _poll() -> void:
+	# Whoever took the headset needs a picture sooner than a full frame rate in its first third of a second.
+	if control and main.wear.busy != "":
+		if not control.ended:
+			controller.ended = "Control has ended and the live scene is back. %s " % main.wear.busy
+			if not job.is_empty():
+				controller.fail(controller.ended)
+			_release(true)
+		else:
+			_return(true)
+	elif control and control.ended:
+		_return()
 	if server.is_connection_available():
 		var socket := server.take_connection()
 		if clients.size() < 8:
@@ -89,6 +125,8 @@ func _poll() -> void:
 		if not c.poll(build, tools, _call):
 			if c == controller:
 				_release()
+			if c == _releasing:
+				_releasing = null
 			if c == _shot:
 				_shot = null
 			c.close()
@@ -120,6 +158,7 @@ func _poll() -> void:
 
 
 func _play(_delta: float) -> void:
+	control.hold()
 	if job.get("step", false):
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
@@ -127,13 +166,15 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
-	if main.bench.running or main.await_pose:
+	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
+	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
 		return
 	_store = not control or job.get("step", false)
 	if _store:
 		var dt: float = job.dt if control else main.get_process_delta_time()
 		var parent := current.number if current and current.recorded.is_empty() else 0
-		_draw = Frame.new(main, last + 1, parent, dt, current.state if current else {})
+		_draw = Frame.new()
+		_record = _draw.record.bind(main, last + 1, parent, dt, current.state if current else {})
 		_draw.activity = "step" if control else ("eyes" if _shot else "live")
 		if control and job.index == 1:
 			_draw.recolor = job.args.get("changes", {}).get("color")
@@ -142,23 +183,33 @@ func _before_draw() -> void:
 			_since_release += 1
 	elif not job.is_empty() or (_shot and _width >= 0):
 		var f: Frame = current if job.is_empty() else job.reference
-		_draw = Frame.new(main, f.number, f.parent, f.dt, f.state)
+		_draw = Frame.new()
+		_record = _draw.record.bind(main, f.number, f.parent, f.dt, f.state)
 		_draw.us = f.us
 		_draw.recorded = f.recorded
 		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
 	if _shot and _width >= 0:
 		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
 		_width = -1
+	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
+	var drawn := Frame.new() if not _draw and control and control.ended else _draw
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
-	RenderingServer.call_on_render_thread(views.prepare.bind(_draw, main.camera.near, main.camera.far))
+	var size := main.xr_view.size
+	RenderingServer.call_on_render_thread(views.prepare.bind(drawn, size, main.camera.near, main.camera.far))
 
 
+## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
+## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
+	views.rest()
 	if _draw:
+		_record.call()
 		_publish(_draw)
 		_draw = null
 	_poll()
+	if control:
+		views.listen()
 
 
 func _publish(f: Frame) -> void:
@@ -205,14 +256,27 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	peer.answer(data, [pair[0].png, pair[1].png])
 
 
-func _release() -> void:
+## Nobody controls the scene from here on. The headset's picture follows once the GPU is ready for it.
+func _release(at_once := false) -> void:
 	current = control.original
+	controller = null
+	job = {}
+	control.end()
+	_return(at_once)
+
+
+func _return(at_once := false) -> void:
+	if not at_once and not control.warm():
+		return
 	_since_release = 0
 	main.drive = main.live_frame
 	control.release()
+	Journal.line("Scene MCP: control has ended, the headset has its picture back after %d ms (%s)" % [
+			Time.get_ticks_msec() - control.ended, control.clocks()])
 	control = null
-	controller = null
-	job = {}
+	if _releasing:
+		_releasing.answer({"released": true, "restored": current.number})
+		_releasing = null
 
 
 func _first() -> int:
@@ -229,7 +293,7 @@ func _state(f: Frame) -> Dictionary:
 		data.recorded = f.recorded
 		data.marker = main.build_info
 	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
-		"controlled": control != null, "radius_m": main.space.rho0, "fillet_m": main.space.fillet})
+		"controlled": control != null, "headset": main.wear.status(), "radius_m": Main.THROAT_RADIUS, "fillet_m": Main.FILLET})
 	return data
 
 
@@ -277,19 +341,22 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 			_width = int(args.get("width", 640))
 			_requested = Time.get_ticks_msec()
 		"take_control":
-			if controller:
+			if control:
 				c.fail("Scene already controlled")
+			elif main.wear.busy != "":
+				c.fail(main.wear.busy + " Someone may be using it, so the scene stays live.")
 			else:
 				controller = c
+				c.ended = ""
 				control = ControlSession.new(main, current, views)
 				main.drive = _play
 				c.answer(_state(current))
 		_:
 			if c != controller:
-				c.fail("This connection needs take_control first. Only with permission and nobody wearing the headset.")
+				c.fail(c.ended + "This connection needs take_control first. Only with permission and nobody wearing the headset.")
 			elif tool == "release":
+				_releasing = c
 				_release()
-				c.answer({"released": true, "restored": current.number})
 			else:
 				_start(c, tool, args)
 

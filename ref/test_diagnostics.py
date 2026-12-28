@@ -1,18 +1,20 @@
 """Exercise the compiled shader paths, including ordinary shaders without the diagnostic preamble."""
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import in_box  # noqa: F401
+import in_flake  # noqa: F401
 import moderngl
 import numpy as np
 import app
 from geo import Space, app_profile
 from inputs import GODOT, LAYOUT, check_layout
-from test_gpu import SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check, sweep_table, table_check
+from test_app import table_check
+from test_gpu import HEADER, SHADERS, Gpu, UsageError, cli, godot_literals, search_trials, sweep_check
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -42,16 +44,15 @@ class DiagnosticTests(unittest.TestCase):
             out[at] = np.roll(out, 1, 0)[at]
             return out.swapaxes(0, axis)
 
-        n = LAYOUT['GEO_GN']
-        table = np.frombuffer(sweep_table(self.ctx, self.uploads).read(), 'f4').reshape(n + 1, 2 * n + 1, 4)
+        table = self.uploads['g_tab']
         faults = {'every column one on': moved(table, 1), 'every row one on': moved(table, 0),
                   'one column': moved(table, 1, 77), 'one row': moved(table, 0, 40),
-                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * [1, 1, 0, 0],
+                  'turn and length changed over': table[..., [1, 0, 2, 3]], 'no slopes': table * np.float32([1, 1, 0, 0]),
                   'half floats': table.astype('f2').astype('f4')}
-        self.assertTrue(table_check('as it is', Space(), table))
+        self.assertTrue(table_check('as it is', Space(), self.uploads))
         for name, fault in faults.items():
             with self.subTest(fault=name), redirect_stdout(StringIO()):
-                self.assertFalse(table_check(name, Space(), fault))
+                self.assertFalse(table_check(name, Space(), dict(self.uploads, g_tab=fault)))
 
     def test_stale_compiled_layout(self):
         for key in ('GEO_XN', 'BODY_SLOTS', 'LENS_MAX'):
@@ -60,15 +61,18 @@ class DiagnosticTests(unittest.TestCase):
                 Gpu(self.ctx, Space(), self.uploads)
 
     def test_packed_body_limits(self):
-        check_layout(dict(LAYOUT, BODY_SLOTS=32))
-        for changes in (dict(BODY_SLOTS=33), dict(LENS_MAX=31)):
+        # 18 ranges per body. The last of 28 fits in nine bits, the 29th spills.
+        check_layout(dict(LAYOUT, BODY_SLOTS=28, TAIL_STRIPS=8))
+        for changes in (dict(BODY_SLOTS=29, TAIL_STRIPS=8), dict(BODY_SLOTS=32, TAIL_STRIPS=1),
+                        dict(BODY_SLOTS=16, TAIL_STRIPS=14), dict(LENS_MAX=31),
+                        dict(ZC_ITEMS=15), dict(ZC_ITEMS=32)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_layout(dict(LAYOUT, **changes))
 
     def test_missing_counter_and_no_op_faults(self):
         gpu = Gpu(self.ctx, Space(), self.uploads)
         with self.assertRaisesRegex(ValueError, 'unknown GPU mode'):
-            gpu.run(20, [])
+            gpu.run(99, [])
         with self.assertRaisesRegex(RuntimeError, 'counter'):
             search_trials(gpu, np.zeros((16, 3)))
         with self.assertRaisesRegex(RuntimeError, 'NaN'):
@@ -107,6 +111,44 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(failed, 1, output)
             self.assertIn('FAIL app: sweep from the origin', output)
 
+    def floor(self, force):
+        prefix = '\n'.join(f'#define {k}(test) {str(v).lower()}' for k, v in force.items())
+        sources = [(SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look', 'lens')]
+        kernel = (Path(__file__).with_name('floor_probe.glsl')).read_text()
+        program = self.ctx.compute_shader('\n'.join((HEADER, prefix, '#define LENS_PLANE_CULL',
+            'vec4 lens_body[4], lens_cull[4]; vec2 lens_n;', *sources, kernel)))
+        # A fixed fixture, independent of changes to the initial scene.
+        for k, v in dict(g_prof=(3, 1, 4, 4 + np.pi/2), g_prof2=(4, 0, 3, 0),
+                         g_lift=5, g_tabx=(2/3, 2, 1, 1)).items():
+            if k in program:
+                program[k] = v
+        texture = self.ctx.texture((3, 2), 4, dtype='f4', data=bytes(3 * 2 * 16))
+        texture.use(0)
+        out = self.ctx.buffer(reserve=4 * 16)
+        out.bind_to_storage_buffer(1)
+        program.run()
+        return np.frombuffer(out.read(), 'f4').reshape(4, 4).T
+
+    def test_floor_paths(self):
+        paths = json.loads((GODOT / 'tests/floor_paths.json').read_text())
+        self.assertEqual(set(paths), {'straight_floor', 'straight_sky', 'flat_floor', 'flat_sky',
+                                      'flat_body', 'fillet_floor', 'cylinder_floor'})
+        enters, way, bare, body = self.floor({})
+        np.testing.assert_array_equal(enters, [1, 1, 1, 0])
+        np.testing.assert_array_equal(bare, [1, 0, 1, 0])
+        np.testing.assert_array_equal(body, [2, 0, 2, 0])
+        self.assertEqual(len(set(way)), 4)  # distinguish the three eye positions and the miss
+        for name, path in paths.items():
+            with self.subTest(path=name):
+                eye, target = name.split('_')
+                hit, distance, floor, sphere = self.floor(path['force'])
+                np.testing.assert_array_equal(hit, int(eye != 'straight'))
+                expected = dict(flat=way[0], fillet=way[1], cylinder=way[2], straight=0)
+                np.testing.assert_array_equal(distance[:3], expected[eye])
+                kind = int(target == 'floor')
+                np.testing.assert_array_equal(floor, bare if target == 'body' else kind)
+                with_body = [2, kind, 2, kind] if eye == 'straight' else (2 if target == 'body' else kind)
+                np.testing.assert_array_equal(sphere, with_body)
 
 
 if __name__ == '__main__':

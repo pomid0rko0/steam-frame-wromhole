@@ -1,14 +1,14 @@
-// What a pixel's ray meets out of the bodies in the zone, and its colour (after look.gdshaderinc), for
-// foveation.gdshaderinc: docs/geometry.md, «Как рисуется кадр». After its way
+// What a pixel's ray meets, and its colour (after look.gdshaderinc), for the floor's quad (floor.gdshaderinc) and foveation's
+// compute shader (foveation.gdshaderinc): docs/geometry.md, «Как рисуется кадр». After its way
 // across the zone (geo.gdshaderinc: geo_exit_ray, geo_exit_way or the eye's table, geo_exit_at) the
 // ray is a straight line in universe A or B; along it the floor (R^4's z = -lift), the sky, and, if
 // it came through the curved zone, the bodies out in the flat universes (Renderer's lens list: those
-// seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone
-// zone_rays.gdshaderinc finds). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
+// seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone are
+// meshes too). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
 // zone before following the ray into either flat world. Without it the includer gives it only rays
 // clear of the floor in the zone: the search even unused takes twice the registers on the headset
-// and halves the pixels it works on at once (tools/adreno_stats.sh). The includer declares
-// in its buffers:
+// and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares
+// (lens_uniforms.gdshaderinc, or the compute shader's buffer):
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright
 //      cylinder), (E1, s1), (E2, s2), (colour, s3): a box's axes E1, E2 (E3 = E1 x E2) and half
@@ -16,7 +16,17 @@
 //   lens_cull[LENS_MAX]: the bodies' centres and reaches (the distance from the centre within
 //     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
 //     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
+//     The full-resolution fragment program uses two dot products per body (LENS_PLANE_CULL).
+//     In the foveated compute program the tighter ray test skips more exact intersections.
 //   lens_n = (A's count, B's count)
+
+// Only tests/floor_paths.gd overrides these decisions for compiler statistics.
+#ifndef LENS_FLOOR
+#define LENS_FLOOR(test) (test)
+#endif
+#ifndef LENS_BODY
+#define LENS_BODY(test) (test)
+#endif
 
 // what a ray meets: kind 0 the sky, 1 the floor, 2 a body
 struct LensSeen {
@@ -120,26 +130,40 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	s.box = vec3(0.0);
 	float lift = g_lift;
 	float tmax = 1e30;
-	if (dir.z < 0.0) {
+	if (LENS_FLOOR(dir.z < 0.0)) {
 		tmax = (-lift - pos.z) / dir.z;
 		s.kind = 1;
 	}
 	int hit = -1;
 	if (bodies) {
+#ifdef LENS_PLANE_CULL
+		// A ray lies in its plane through the centre. For a radial ray skip the plane test.
+		vec3 m = cross(pos, dir);
+		float ml = length(m);
+		m = ml > 1e-6 ? m / ml : vec3(0.0);
+		float pd = dot(pos, dir);
+#else
 		// Keep a body only if the forward ray reaches its bounding sphere.
 		// For v = centre - pos and h = max(v . dir, 0), the nearest point
 		// has squared distance v.v - h*h / (dir.dir). Also admit lens_sphere's
 		// unit-dir estimate. Leave room for roundoff in both dot products.
 		float a = max(0.0, min(dot(dir, dir), 1.0) - 4e-6);
+#endif
 		int i0 = sheet > 0.0 ? 0 : int(lens_n.x);
 		int i1 = i0 + int(sheet > 0.0 ? lens_n.x : lens_n.y);
 		for (int g = i0 >> 2; 4 * g < i1; g++) {
 			vec4 x = lens_cull[4 * g], y = lens_cull[4 * g + 1], z = lens_cull[4 * g + 2], r = lens_cull[4 * g + 3];
+#ifdef LENS_PLANE_CULL
+			// The sphere must meet the plane and cannot lie wholly behind the ray's start.
+			uvec4 on = uvec4(lessThanEqual(abs(x * m.x + y * m.y + z * m.z), r))
+					* uvec4(greaterThanEqual(x * dir.x + y * dir.y + z * dir.z + r, vec4(pd)));
+#else
 			x -= pos.x;
 			y -= pos.y;
 			z -= pos.z;
 			vec4 h = max(x * dir.x + y * dir.y + z * dir.z, vec4(0.0));
 			uvec4 on = uvec4(greaterThanEqual(h * h, a * (x * x + y * y + z * z - r * r)));
+#endif
 			uint lo = uint(clamp(i0 - 4 * g, 0, 4)), hi = uint(clamp(i1 - 4 * g, 0, 4));
 			uint near = (on.x | (on.y * 2u) | (on.z * 4u) | (on.w * 8u)) & ((1u << hi) - 1u) & ~((1u << lo) - 1u);
 			while (near != 0u) {
@@ -151,7 +175,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 				if (kind == 0) t = lens_sphere(pos, dir, r0.xyz, r1.w, tmax);
 				else if (kind == 3) t = lens_cylinder(pos, dir, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
 				else t = lens_box(pos, dir, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
-				if (t < tmax) {
+				if (LENS_BODY(t < tmax)) {
 					tmax = t;
 					hit = i;
 				}
@@ -190,6 +214,32 @@ bool lens_near(float el, float re, vec4 D, float ang) {
 	return ca < 0.0 && b < g_prof2.x + ang * sqrt(max(re * re - b * b, 0.0));
 }
 
+#ifdef FLOOR_IN_ZONE
+// The floor that ray meets before it leaves the zone (geo_floor's result: 1 in the zone, then s; turn: how far it
+// has turned there)
+int lens_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, float over, out LensSeen s, out float turn) {
+	GeoFloor f;
+	int met = geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, over, f);
+	vec2 sc = geo_sincos(f.psi);
+	vec3 n = sc.y * en + sc.x * t;
+	turn = f.psi;
+	s.kind = 1;
+	s.sheet = f.l < 0.0 ? -1.0 : 1.0;
+	s.ab = look_side(f.l);
+	s.way = f.way;
+	s.d = ca * en + sa * t;
+	s.p = f.r * n;
+	s.n = vec3(0.0, 0.0, 1.0);
+	s.albedo = vec3(0.0);
+	s.box = vec3(0.0);
+	s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
+#ifdef GRAVITY
+	if (met == 1) s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
+#endif
+	return met;
+}
+#endif
+
 // What the ray of the eye at (el, en) meets: the ray as geo_exit_ray gives it (lensed: its result;
 // ca, sa, t, b, gap, sigma), eye as geo_exit_ray has it, w its way across the zone if lensed (geo_exit_way's,
 // or by the eye's table: geo_xt_way), near: a ray that misses the zone looks for the bodies on its
@@ -202,29 +252,13 @@ LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, floa
 	vec3 pos = eye.x * en, dir = ca * en + sa * t;
 	LensSeen s;
 #ifdef FLOOR_IN_ZONE
-	GeoFloor f;
-	int met = lensed ? geo_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, f) : 0;
+	float turn;
+	int met = lensed ? lens_floor(el, eye, en, t, ca, sa, b, gap, sigma, w.x, s, turn) : 0;
 	if (met == 2) {
 		lensed = false;
 		near = false;
 	}
-	if (met == 1) {
-		vec2 sc = geo_sincos(f.psi);
-		vec3 n = sc.y * en + sc.x * t;
-		s.kind = 1;
-		s.sheet = f.l < 0.0 ? -1.0 : 1.0;
-		s.ab = look_side(f.l);
-		s.way = f.way;
-		s.d = dir;
-		s.p = f.r * n;
-		s.n = vec3(0.0, 0.0, 1.0);
-		s.albedo = vec3(0.0);
-		s.box = vec3(0.0);
-		s.a = vec4(s.p.xy, f.wd + 0.5, 0.0);
-#ifdef GRAVITY
-		s.a.w = look_grav_level(look_grav_at(f.l, f.r, n.z));
-#endif
-	} else
+	if (met != 1)
 #endif
 	{
 		float way = 0.0;

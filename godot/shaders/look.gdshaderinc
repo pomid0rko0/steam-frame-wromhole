@@ -142,28 +142,21 @@ float look_grav_floor(float rho) {
 #ifdef GRAVITY
 // Gravity's strength (in g) at the space's point (l, n), r = r(l), nz = n.z: the length of the
 // potential's gradient (f' n_z, (f / r) (e_z - n_z n)), f docs/gravity.md's (WormholeSpace.gravity_f):
-// out in a flat universe r + beta / r^2, on the throat's cylinder a rising exponential and its image
-// (g_grav: ln f at its end, its rate), on a fillet from g_gravtab (ln f and its rate in s = int dl / r at
-// its nodes, even in asinh of s to the fillet's outer end: WormholeSpace._build_gravity). On the flat floor it is look_grav_floor.
+// out in a flat universe r + beta / r^2, on the throat's cylinder a cosh(k l) (g_grav = (a, k)), on a
+// fillet from g_gravtab (f, f' at its nodes from the fillet's start to its end: Renderer's). On the
+// flat floor it is look_grav_floor.
 float look_grav_at(float l, float r, float nz) {
 	float al = abs(l);
 	vec2 f;
 	if (al >= g_prof.w) {
 		f = vec2(r + g_beta / (r * r), 1.0 - 2.0 * g_beta / (r * r * r));
 	} else if (al <= g_prof.z) {
-		float e = exp(-2.0 * g_grav.y * al);
-		f = exp(g_grav.x + g_grav.y * (al - g_prof.z)) / (1.0 + exp(-2.0 * g_grav.y * g_prof.z)) * vec2(1.0 + e, g_grav.y * (1.0 - e));
+		float e = exp(g_grav.y * al);
+		f = 0.5 * g_grav.x * vec2(e + 1.0 / e, g_grav.y * (e - 1.0 / e));
 	} else {
 		float n = float(textureSize(g_gravtab, 0).x);
-		float m = sqrt((g_prof.x + 2.0 * g_prof.y) / g_prof.x);
-		float half_ = 0.5 * (g_prof2.w + (al - g_prof.z) / g_prof.y);
-		// s at the fillet's end less s at theta and at its start
-		float end = geo_atan2(m, 1.0);
-		vec2 y = 2.0 * g_prof.y / (g_prof.x * m) * (end - vec2(geo_atan2(m * geo_sin(half_), geo_cos(half_)), geo_atan2(m * geo_sin(0.5 * g_prof2.w), geo_cos(0.5 * g_prof2.w))));
-		y = log(max(y, vec2(0.0)) + sqrt(y * y + 1.0));
-		float x = 1.0 - y.x / y.y;
-		vec2 t = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
-		f = exp(t.x) * vec2(1.0, t.y / r);
+		float x = (al - g_prof.z) / (g_prof.w - g_prof.z);
+		f = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
 	}
 	return length(vec2(f.y * nz, f.x / r * sqrt(max(1.0 - nz * nz, 0.0))));
 }

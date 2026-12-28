@@ -26,11 +26,13 @@ class Sample:
 	var pre_us := 0
 	var post_us := 0
 	var next_us := 0
+	var ahead_ms := 0.0          # of the wait: the toys' physics for the next step (Main._drawn)
 	var rd := -1
 	var render_ms: float
 	var gpu_ms: float
 	var parts: PackedFloat32Array
 	var show := false
+	var zone: Dictionary
 	var report: Callable    # optional benchmark output once per measured draw
 
 	func cpu() -> Vector4:
@@ -45,6 +47,7 @@ class Sample:
 		return {"sim": sim, "draw": draw if post_us else null,
 			"pre_us": pre_us if post_us else null, "post_us": post_us if post_us else null,
 			"script_ms": script_ms, "scripts_ms": Array(scripts), "next_us": next_us if next_us else null,
+			"ahead_ms": ahead_ms if post_us else null,
 			"xr_ns": xr_ns if xr_ns else null, "paced_ns": paced_ns if paced_ns else null,
 			"period_ns": period_ns if period_ns else null, "to_next": span if span else null,
 			"repeated": repeated, "rd": rd if rd >= 0 else null,
@@ -68,7 +71,7 @@ class Sample:
 		if post_us:
 			timing += " to_post_ms=%.3f draw_ms=%.3f" % [(post_us - us) / 1000.0, (post_us - pre_us) / 1000.0]
 			if next_us:
-				timing += " wait_ms=%.3f" % ((next_us - post_us) / 1000.0)
+				timing += " wait_ms=%.3f ahead_ms=%.3f" % [(next_us - post_us) / 1000.0, ahead_ms]
 		if rd >= 0:
 			timing += " rd=%d render_ms=%.3f gpu_ms=%.3f parts_ms=%s" % [rd, render_ms, gpu_ms, _ms(parts)]
 		else:
@@ -80,7 +83,7 @@ class Sample:
 			report.call(self)
 			report = Callable()
 		elif show:
-			print("refresh: timing ", text())
+			Journal.line("refresh: timing ", text())
 
 
 func begin(sim: int, us: int, script_ms: float, scripts: PackedFloat32Array,
@@ -137,7 +140,7 @@ func flush() -> void:
 ## Godot records both clock readings for each viewport marker. Its CPU
 ## ticks are on the same timeline as frame_pre_draw and frame_post_draw.
 ## Match both ends of a query to one complete draw, never the nearest one.
-func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFloat32Array) -> Sample:
+func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFloat32Array, zone := {}) -> Sample:
 	if id < 0 or begin_us <= 0 or end_us < begin_us or gpu_ms < 0:
 		return null
 	var match_draw: Sample
@@ -154,4 +157,5 @@ func attach(id: int, begin_us: int, end_us: int, gpu_ms: float, parts: PackedFlo
 	match_draw.render_ms = (end_us - begin_us) / 1000.0
 	match_draw.gpu_ms = gpu_ms
 	match_draw.parts = parts
+	match_draw.zone = zone
 	return match_draw

@@ -3,15 +3,15 @@
 # in /tmp or processes behind. Everything runs on a private copy of the project, broken on purpose:
 # a test that ends before its verdict, one without a check, an error line, compute shaders that do
 # not compile, stereo renders without a verdict beside perfect pictures, a run stopped halfway.
-# (The rules for one Godot run, one by one: tools/test_run_godot.py.)
+# (The rules for one Godot run, one by one: tools/test_run_godot.py. That the tail's test notices a
+# more expensive tail: godot/tests/tail_cost_test.gd, its last check.)
 # Always on software Vulkan: broken shaders are no load for the video card that also draws a PC's desktop.
 #   tools/test_faults.sh        (exit status 0 only if every check passes)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
-[ -x "$GODOT" ] || { echo "no Godot: run tools/setup.sh"; exit 2; }
-# Others use a PC's /tmp at the same time, so there take a private one. CI's container has its own
-# and may not mount.
+# Others use a PC's /tmp at the same time, so take a private one. Where that is not allowed (a cloud
+# session), the machine is this run's alone.
 private=(unshare --map-current-user --keep-caps --mount)
 if [ -z "${PRIVATE_TMP:-}" ] && "${private[@]}" mount -t tmpfs tmpfs /tmp 2>/dev/null; then
 	PRIVATE_TMP=1 exec "${private[@]}" sh -c \
@@ -53,9 +53,11 @@ fixture early "$off" $'\tU.check("a check", true)\n\tquit(0)\n\treturn true'
 fixture idle "$off" $'\tU.finish(self)\n\treturn true'
 fixture error "$off" $'\tU.check("a check", true)\n\tpush_error("something broke")\n\tU.finish(self)\n\treturn true'
 fixture nan "$off" $'\tU.check("a worst error", U.worst(U.worst(0.0, NAN), 0.1) < 1.0)\n\tU.finish(self)\n\treturn true'
+fixture stuck "$off" $'\tU.check("a check", true)\n\tfor i in 64:\n\t\tWorkerThreadPool.add_task(OS.delay_msec.bind(20))\n\tU.finish(self)\n\treturn true'
+fixture leak "--resolution 160x90" $'\tU.check("a check", true)\n\tRenderingServer.get_rendering_device().storage_buffer_create(64)\n\tU.finish(self)\n\treturn true'
 fixture hang "--resolution 160x90" $'\treturn false'
 
-tools/test.sh --lavapipe sound early idle error nan > out 2>&1
+EXIT_GRACE=5 tools/test.sh --lavapipe sound early idle error nan stuck leak > out 2>&1
 code=$?
 check "a sound test passes" 'grep -q "^PASS sound (" out'
 check "a test that exits with 0 before its verdict fails" \
@@ -63,14 +65,16 @@ check "a test that exits with 0 before its verdict fails" \
 check "a test that made no check fails" 'grep -A3 "^FAIL idle" out | grep -q "without a check"'
 check "a test with an error line fails" 'grep -A3 "^FAIL error" out | grep -q "ERROR: something broke"'
 check "a result that is no number fails" 'grep -A3 "^FAIL nan" out | grep -q "FAIL a worst error"'
+check "a process that never ends after its verdict fails" 'grep -A4 "^FAIL stuck" out | grep -q "still in Godot.s exit"'
+check "a resource left on the video card fails" 'grep -A5 "^FAIL leak" out | grep -q "1 RID of type .StorageBuffer. was leaked"'
 clean "a failed run"
 
 # The game reports these with push_error and goes on without them.
-for shader in foveation field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
+for shader in foveation zone_sections; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh --lavapipe walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: field_lines (lines)" out'
-cp "$ROOT"/godot/shaders/{foveation,field_lines}.gdshaderinc godot/shaders/
+	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: zone_sections (ball)" out'
+cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
 sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd
@@ -109,7 +113,7 @@ stopped "a stereo run" 'grep -qs "test_curved.py" $(running | sed "s/environ$/cm
 # ref/'s checks are Python's unittest, which takes most exceptions for the failure of one test
 cat > ref/stopped.py <<'PY'
 import tempfile, time, unittest
-import in_box
+import in_flake
 class Checks(unittest.TestCase):
     def test_1(self):
         with tempfile.TemporaryDirectory():
@@ -124,12 +128,10 @@ stopped "a check in ref/" 'grep -q "the first" out' 130 env TMPDIR="$copy/unit" 
 check "it leaves no folder and does not go on to the next test" '[ -z "$(ls -A unit)" ] && ! grep -q "the second" out'
 
 # Each entry into the flake's shell, by hand or by a tool.
-if [ -f /etc/NIXOS ]; then
-	mkdir nix
-	env -u WORMHOLE_SHELL TMPDIR="$copy/nix" nix develop --option warn-dirty false "path:$copy" --command true > out 2>&1
-	code=$?
-	check "entering the flake leaves no folder" '[ $code = 0 ] && [ -z "$(ls -A nix)" ]'
-fi
+mkdir nix
+env -u WORMHOLE_SHELL TMPDIR="$copy/nix" nix develop --option warn-dirty false "path:$copy" --command true > out 2>&1
+code=$?
+check "entering the flake leaves no folder" '[ $code = 0 ] && [ -z "$(ls -A nix)" ]'
 # A check CI never runs, or one whose failure does not reach the check a merge requires.
 python3 - "$ROOT" > out 2>&1 <<'PY'
 import re, sys

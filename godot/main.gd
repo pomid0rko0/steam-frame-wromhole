@@ -2,6 +2,9 @@ class_name Main
 extends Node3D
 ## Scene root. See README.md, «Устройство» for the project map and «Управление» for controls.
 
+signal submitted                # the frame is with the runtime, the scene still as it was drawn
+
+const Wear := preload("res://scene/wear.gd")
 # The video's profile in metres (docs/geometry.md, «Пространство»). HALF_LENGTH is h in R^4.
 # Resetting a menu row restores the cylinder length LENGTH or the starting height LIFT.
 const INPUTS := preload("res://inputs.json")
@@ -10,7 +13,6 @@ const HALF_LENGTH: float = INPUTS.data.half_length_m
 const FILLET: float = INPUTS.data.fillet_radius_m
 const LENGTH := 2.0 * (HALF_LENGTH - FILLET)
 const LIFT: float = INPUTS.data.lift_m   # from the floor to the centre at the start
-const SHAPE := [THROAT_RADIUS, LENGTH, FILLET, LIFT]   # set_shape's
 const WALK_SPEED := 1.5             # metres per second at full stick
 const RUN_SPEED := 4.0              # m/s
 const FLY_SPEED := 4.0              # flying: metres per second at full stick or trigger
@@ -22,9 +24,10 @@ const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, metres on the floor
 const START_FORWARD := Vector3(-1.0, 0.0, 0.0)
 const NEAR := 0.01                  # m: the camera's near plane: what comes closer to an eye is cut
 const FAR := 4000.0                 # m: the far plane (far over near well under float32's 1e7, or Godot can't
-                                    # read it back from the projection)
+                                    # read it back from the projection); the tail's deeper images: zone_tail
 const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
+const HIDDEN_FPS := 60              # frames a second while the headset shows none of them
 const GAZE_DOT_DIST := 1.5          # m along the gaze: where the gaze dot is drawn
 const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the eyes last looked while they are not tracked (a blink)
 # Reserve a sphere per grip before XR starts. hands.list is still empty then.
@@ -55,8 +58,11 @@ var right_hand: XRController3D
 var grips: Array[XRController3D] = []
 var controls := Controls.new()
 var focused := true             # the controllers' input comes here, not to the SteamVR dashboard
+var hearing := [Controls.Hearing.new(), Controls.Hearing.new()]   # the live controllers, left and right
+var controls_from: Callable = Controls.devices   # or the scripted play of the speed check (BenchPlay)
 var build_info := {}
 var drive: Callable = live_frame     # the running scene, or a control session in scene/mcp.gd
+var wear: Wear                  # whether someone uses the headset (OpenXR only)
 var gaze: XRNode3D              # where the eyes look (XR_EXT_eye_gaze_interaction), XR only
 var gaze_dot: MeshInstance3D    # drawn where they look, if the menu says so
 var vis_mask: VisualInstance3D  # the runtime's hidden area of each eye (OpenXR only)
@@ -81,11 +87,32 @@ var tilting := false            # flying, pitched or rolled this frame (_turns_a
 var was := {}                   # buttons down last frame (_pressed)
 var logged_profiles := {}
 # FrameTrace uses the start time in microseconds and durations in milliseconds.
-# Keep PARTS in the order of the intervals measured in advance.
+# Keep PARTS in the order of the intervals measured in advance. "toys" is only what their
+# physics could not do ahead (_step_toys).
 var scripts_ms := 0.0
 const PARTS := ["input and motion", "head", "toys", "hands", "drawing", "to the shaders"]
 var parts_ms := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 var started_us := 0
+const BLINK := 0.12               # s for the view to go black, and to come back
+const THROWN := 0.25             # m and radians: the head's jump that hides
+const THROWN_TURN := 0.26
+var _dark := 0.0                 # how much of the view is black
+var _dark_lift := NAN            # the height that waits for it (lift_to)
+var live := true                # the scene follows the clock, not a control session (scene/control.gd)
+var shown := true               # the runtime shows our frames, or there is no runtime (pace)
+# The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
+# SteamVR on Frame lets a frame begin about 8 ms before it must be ready, and the GPU starts only
+# once the main thread has recorded it. All the main thread does first is taken from the GPU's
+# time, but after submitting it would just sleep until the next frame. The physics needs no pose
+# of the next frame: the toys meet the hands where the last one drew them, as they always did.
+var ahead := -1.0               # s the toys were stepped for the next frame, -1: they were not
+var stepped := -1.0             # the same for the frame being drawn (the scene history)
+var lead := 0.0                 # s the toys are ahead of the simulation (the frames' real lengths differ)
+# the first frames are drawn without foveation and with it (Foveation.set_level), then with the
+# menu's: its pipelines compile while the app starts, not at the first switch in the menu (a stall
+# on the Frame, and SteamVR at half rate after it); Renderer does the same for the gravity views
+const WARM_FOVEATION := [0, 1]
+var warm := 0                   # frames of it done
 var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n, frame] (the speed check's cube)
 
 
@@ -96,9 +123,6 @@ func _ready() -> void:
 	if build is Dictionary:
 		build_info = build
 	var version: String = build_info.get("commit", "the source, not an export")
-	# before the renderer, which puts the scene's objects by it. The one-eye check's stand at the video's
-	var shape: Array = SHAPE if show_check else Menu.saved_shape(space.sizes())
-	space.set_sizes.callv(shape)
 	# Validate before connecting XR signals or allocating the zone's buffers.
 	# SceneTree.quit still lets this frame run, including _process.
 	renderer = Renderer.new(space, scene)
@@ -109,12 +133,12 @@ func _ready() -> void:
 		renderer.free()
 		get_tree().quit(1)
 		return
+	Journal.start()
 	xr = XRServer.find_interface(xr_name)
 	var monitor: Node
 	if xr is OpenXRInterface and xr.is_initialized() and not show_check:
 		monitor = preload("res://scene/mcp.gd").new(self, version)
-	print("build: ", version)
-	print("throat: ", throat_text())
+	Journal.line("build: ", version)
 	var host: Node = self
 	if xr and xr.is_initialized():
 		in_xr = true
@@ -122,10 +146,16 @@ func _ready() -> void:
 		if oxr:
 			# methods, not lambdas: a lambda left connected to the interface corrupts memory at exit (Monado)
 			oxr.pose_recentered.connect(_on_recentered)
+			wear = Wear.new(oxr)
 			# for godot.log: input reaches the app only while the session is focused (an open
 			# SteamVR dashboard takes the focus away)
 			oxr.session_visible.connect(_on_session_visible)
 			oxr.session_focussed.connect(_on_session_focussed)
+			oxr.session_synchronized.connect(_on_session_hidden)
+			oxr.session_stopping.connect(_on_session_hidden)
+			oxr.session_loss_pending.connect(_on_session_hidden)
+			oxr.instance_exiting.connect(_on_session_hidden)
+			_on_session_hidden()
 		await_pose = true
 		# Render XR from a SubViewport. With XR on the root viewport Godot also mirrors the left
 		# eye into the desktop window, and SteamVR may show that window on a virtual screen
@@ -136,9 +166,14 @@ func _ready() -> void:
 		add_child(xr_view)
 		host = xr_view
 		_add_window_notice()
+		get_tree().root.size_changed.connect(_draw_window)
+		_draw_window()
 	else:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
+	space.set_length(Menu.saved_length(LENGTH))
+	space.lift = Menu.saved_lift(space.lift)
+	Journal.line("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
 	host.add_child(origin)
@@ -161,10 +196,7 @@ func _ready() -> void:
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
-	if not in_xr:
-		target.size_changed.connect(foveation.resize)
-	foveation.resize()
-	camera.compositor.compositor_effects = [foveation, renderer.field_lines]
+	camera.compositor.compositor_effects = [foveation, renderer.zone_sections]
 
 	rate = FrameRate.new()
 	rate.main = self
@@ -182,7 +214,7 @@ func _ready() -> void:
 	add_child(bench)                # first: the menu asks it what it compares
 	origin.add_child(menu)
 
-	place(start_pos(space), START_FORWARD)
+	place(START_POS, START_FORWARD)
 	if show_check:
 		toys.enabled = false            # the check's red balls take the shader's ball slots
 		overlay = Node3D.new()
@@ -195,6 +227,16 @@ func _ready() -> void:
 
 	if monitor:
 		add_child(monitor)
+	RenderingServer.frame_post_draw.connect(_drawn)
+	tree_exiting.connect(_leave)
+
+
+## The children have left by now, with their last lines.
+func _leave() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_drawn):
+		RenderingServer.frame_post_draw.disconnect(_drawn)
+	Engine.max_fps = 0
+	Journal.stop()
 
 
 ## The controllers, at their aim pose (the buttons and sticks) and at their grip pose (the hands),
@@ -236,7 +278,19 @@ func _add_controllers() -> void:
 	origin.add_child(gaze_dot)
 
 
+## The app exits, the last frame is drawn and everything below has let go. Godot 4.7.2 never ends its
+## process if a low-priority task still waits its turn then, such as a pipeline to compile after a
+## new view: its worker threads fall asleep beside the queue and nothing wakes them once it is empty
+## (WorkerThreadPool::exit_languages_threads, github.com/godotengine/godot/issues/126038). They are
+## taken in turn, so once this one is done none waits.
+func _exit_tree() -> void:
+	RenderingServer.force_sync()
+	WorkerThreadPool.wait_for_task_completion(WorkerThreadPool.add_task(func() -> void: pass, false, "exit"))
+
+
 func _process(delta: float) -> void:
+	if wear:
+		wear.poll()
 	started_us = Time.get_ticks_usec()
 	parts_ms.fill(0.0)
 	drive.call(delta)
@@ -247,11 +301,14 @@ func live_frame(delta: float) -> void:
 	if await_pose and not camera.transform.is_equal_approx(Transform3D.IDENTITY):
 		# the first tracked pose: face the start direction from where the head actually is
 		await_pose = false
-		place(start_pos(space), START_FORWARD)
+		place(START_POS, START_FORWARD)
 	if in_xr:
 		_log_profiles()
-	var input := Controls.new()
-	input.read(self)
+		if warm <= WARM_FOVEATION.size():
+			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
+			warm += 1
+	_blink(delta)
+	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
 	if in_xr:
@@ -269,8 +326,11 @@ func advance(delta: float, input: Controls) -> void:
 	input.gravity_view = renderer.gravity_view
 	input.fall = viewer.gravity
 	input.smooth_turn = smooth_turn
-	# Even an empty list may belong to a frame in history.
-	toys.world.events = []
+	stepped = ahead
+	ahead = -1.0
+	if stepped < 0.0:
+		# Even an empty list may belong to a frame in history.
+		toys.world.events = []
 	controls = input
 	var t0 := started_us
 	# Bound stick travel after a long frame, e.g. when returning from the SteamVR dashboard.
@@ -333,7 +393,9 @@ func advance(delta: float, input: Controls) -> void:
 	var active := toys.enabled and not await_pose and not hold
 	var t2 := Time.get_ticks_usec()
 	if active:
-		toys.step(delta, hands.balls())
+		_step_toys(delta)
+	else:
+		lead = 0.0
 	var t3 := Time.get_ticks_usec()
 	var new_ball := in_xr and _pressed("new_ball", controls.right.down.has(&"by_button")) and not menu_active
 	var new_cube := in_xr and _pressed("new_cube", controls.left.down.has(&"ax_button")
@@ -350,16 +412,47 @@ func advance(delta: float, input: Controls) -> void:
 		parts_ms[i] = (stamps[i + 1] - stamps[i]) / 1000.0
 
 
+## Step the toys for the next frame, which OpenXR paces. The scene history records this one
+## first, and a client may take control there. The second's figures reach the menu after that too.
+## Nobody paces the frames on a desktop. A guess from the last one would throw the toys ahead
+## after every slow frame, so there each frame steps them itself.
+func _drawn() -> void:
+	submitted.emit()
+	rate.submitted()
+	var drawn := rate.trace.current
+	if not live or not toys.enabled or await_pose or hold or drawn == null or drawn.paced_ns <= 0:
+		return
+	var t := Time.get_ticks_usec()
+	step_ahead(maxf(drawn.paced_ns / 1e9 - lead, 0.0))
+	drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
+
+
+## The toys' next step, before the frame it belongs to (seconds of it). advance settles the rest.
+func step_ahead(seconds: float) -> void:
+	toys.world.events = []
+	ahead = seconds
+	if seconds > 0.0:
+		toys.step(seconds, hands.balls())
+
+
+## What is left of the toys' step in a frame that took delta seconds. A few tenths of a
+## millisecond either way go into the next step ahead. A late frame lasted longer than foreseen,
+## and what it lacks of a physics step or more is made up now.
+func _step_toys(delta: float) -> void:
+	if stepped < 0.0:
+		toys.step(delta, hands.balls())
+		return
+	lead += stepped - delta
+	if lead <= -BallWorld.DT:
+		toys.step(-lead, hands.balls())
+		lead = 0.0
+
+
 func draw_toys() -> void:
 	toys.draw(renderer, hands.drawn(), bench.extras(_head_pose, camera.transform.basis), hands.lit())
 	var b := hands.beams()
 	for i in b.size():
 		renderer.set_beam(i, b[i][0], b[i][1], b[i][2])
-
-
-## The start, as far from the curved zone as on the video's throat if this one has grown toward it.
-static func start_pos(sp: WormholeSpace) -> Vector3:
-	return START_POS + Vector3(maxf(sp.Rout - THROAT_RADIUS - FILLET, 0.0), 0.0, 0.0)
 
 
 ## Stand on the floor of universe side (+1 A, -1 B) at chart position pos (its z ignored), looking
@@ -476,32 +569,90 @@ func set_gravity_view(view: int) -> void:
 ## below (a button, not the menu).
 func set_fall(on: bool, say := false) -> void:
 	viewer.gravity = on
-	print("flying, nothing pushed: ", "falls" if on else "hovers")
+	Journal.line("flying, nothing pushed: ", "falls" if on else "hovers")
 	menu.refresh()
 	if say:
 		menu.notice("полёт: " + Menu.FALLS[0 if on else 1])
 
 
-## The throat's shape, in metres: its radius, the length of its cylinder, the radius of its fillets, and
-## the height of its centre over the floor. The floor and all outside the curved zone stay in place
-## (WormholeSpace.moved), and the hands stay with the head (Hands.space_changed). CheckScene stores
-## embedded points in R^4, so even objects fixed in chart coordinates need new positions.
-func set_shape(radius: float, cylinder: float, fillet: float, lift: float) -> void:
-	var old := space.shape()
-	space.set_sizes(radius, cylinder, fillet, lift)
-	if [space.rho0, space.h, space.fillet, space.lift] == [old.rho0, old.h, old.fillet, old.lift]:
+## Change the cylinder length in metres. Only l changes for the viewer and toys (WormholeSpace.carried_l),
+## and the hands stay with the head (Hands.space_changed). CheckScene stores embedded points in R^4,
+## so even objects fixed in chart coordinates need new positions.
+func set_length(cylinder: float) -> void:
+	var Lc0 := space.Lc
+	space.set_length(cylinder)
+	if space.Lc == Lc0:
 		return
-	viewer.shifted(old)
-	toys.world.shifted(old)
+	viewer.l = space.carried_l(viewer.l, Lc0)
+	toys.world.carry(Lc0)
 	_space_changed()
 
 
-func set_length(cylinder: float) -> void:
-	set_shape(space.rho0, cylinder, space.fillet, space.lift)
+## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
+## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
+## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+func lift_to(lift: float) -> void:
+	if is_nan(_dark_lift) and not _throws(lift):
+		_put_lift(lift)
+	else:
+		_dark_lift = lift
 
 
+## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
+## going on from the present one, a held stick would call the waiting one back in every frame.
+func chosen_lift() -> float:
+	return space.lift if is_nan(_dark_lift) else _dark_lift
+
+
+## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
+## by so much moves the head by some 0.1 m and 3 degrees at most.
+func _throws(lift: float) -> bool:
+	var was := viewer.get_state()
+	var old := space.lift
+	var pose := func() -> Array:
+		var hp := viewer.head(camera.transform.origin.y)
+		return [space.embed(hp[0], hp[1]), space.embed_vector(hp[0], hp[1], hp[2][1])]
+	var here: Array = pose.call()
+	space.lift = lift
+	viewer.shifted(old)
+	var there: Array = pose.call()
+	space.lift = old
+	viewer.set_state(was)
+	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
+
+
+## The black before a throw and after it, in live frames.
+func _blink(delta: float) -> void:
+	if not is_nan(_dark_lift):
+		if _dark >= 1.0:           # the frame before was black
+			_put_lift(_dark_lift)
+			_dark_lift = NAN
+		else:
+			_dark = minf(_dark + delta / BLINK, 1.0)
+	elif _dark > 0.0:
+		_dark = maxf(_dark - delta / BLINK, 0.0)
+	else:
+		return
+	renderer.set_dark(_dark)
+
+
+## Height of the shared centre above the floor, in metres in either world.
 func set_lift(lift: float) -> void:
-	set_shape(space.rho0, 2.0 * space.Lc, space.fillet, lift)
+	_dark_lift = NAN
+	if _dark > 0.0:
+		_dark = 0.0
+		renderer.set_dark(0.0)
+	_put_lift(lift)
+
+
+func _put_lift(lift: float) -> void:
+	var old := space.lift
+	if old == lift:
+		return
+	space.lift = lift
+	viewer.shifted(old)
+	toys.world.shifted(old)
+	_space_changed()
 
 
 func _space_changed() -> void:
@@ -517,13 +668,13 @@ func _space_changed() -> void:
 
 
 func throat_text() -> String:
-	return "radius %.2f m, bend %.2f m, cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
-			% [space.rho0, space.fillet, 2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, space.lift]
+	return "cylinder %.2f m, the curved zone %.2f m through, worlds %.2f m apart in R^4, centre height %.2f m" \
+			% [2.0 * space.Lc, 2.0 * space.L, 2.0 * space.h, chosen_lift()]
 
 
 func set_smooth_turn(on: bool) -> void:
 	smooth_turn = on
-	print("right stick turns ", "smoothly" if smooth_turn else "in %d-degree snaps" % roundi(rad_to_deg(SNAP_ANGLE)))
+	Journal.line("right stick turns ", "smoothly" if smooth_turn else "in %d-degree snaps" % roundi(rad_to_deg(SNAP_ANGLE)))
 	menu.refresh()
 
 
@@ -553,9 +704,26 @@ func _on_recentered() -> void:
 	recentered = true
 
 
+## The runtime paces the frames it shows. While it shows none, before and after a session or on an
+## unworn headset, nothing else would hold the main loop back: the window no longer does (_draw_window).
+## A control session paces its own (Views.take). The headset may be put on meanwhile, so that
+## session's end asks here again and does not bring back what was right at its start.
+func pace() -> void:
+	if live:
+		Engine.max_fps = 0 if shown else HIDDEN_FPS
+
+
+func _on_session_hidden() -> void:
+	shown = false
+	pace()
+
+
 func _on_session_visible() -> void:
 	focused = false
-	print("XR session visible (no input focus: dashboard open?)")
+	shown = true
+	pace()
+	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
+	_draw_window()
 	_log_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
@@ -568,12 +736,12 @@ func _log_vis_mask() -> void:
 	logged_mask = true
 	var m := vis_mask.get_base()
 	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
-	print("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
+	Journal.line("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
 
 
 func _on_session_focussed() -> void:
 	focused = true
-	print("XR session focused: controller input active")
+	Journal.line("XR session focused: controller input active at %.3f s" % (Time.get_ticks_usec() / 1e6))
 
 
 ## Log the profile actually selected for each hand. A fallback can change which physical
@@ -584,7 +752,7 @@ func _log_profiles() -> void:
 		var profile: String = tracker.profile if tracker else "(no tracker)"
 		if logged_profiles.get(hand.tracker, "") != profile:
 			logged_profiles[hand.tracker] = profile
-			print(hand.tracker, " interaction profile: ", profile)
+			Journal.line(hand.tracker, " interaction profile: ", profile)
 
 
 func _pressed(key: String, down: bool) -> bool:
@@ -677,11 +845,11 @@ func _turns_and_reset(delta: float, height: float) -> bool:
 		elif roll == 0.0:
 			roll_armed = true
 	if _pressed("reset", controls.keys.has(KEY_R) or (in_xr and controls.right.down.has(&"ax_button"))) and not menu_active:
-		place(start_pos(space), START_FORWARD)    # also redoes the chart -> play map
+		place(START_POS, START_FORWARD)    # also redoes the chart -> play map
 		if toys.enabled:
 			hands.empty()
 			toys.spawn()
-			print("toys: back in place", ", throwing again" if toys.demo else "")
+			Journal.line("toys: back in place", ", throwing again" if toys.demo else "")
 	return moved
 
 
@@ -700,7 +868,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 		v.y += climb * FLY_SPEED
 	var moved := not viewer.standing
 	if v.y > 0.0 and viewer.take_off(height):
-		print("flying: off the floor at l %.2f" % viewer.l)
+		Journal.line("flying: off the floor at l %.2f" % viewer.l)
 	if v != Vector3.ZERO:
 		viewer.push(v, dt, height)
 		moved = true
@@ -712,7 +880,7 @@ func _locomotion(step: Vector2, dt: float, height: float) -> bool:
 	viewer.keep_head_up(height)
 	if viewer.touch_down():
 		hands.forget_motion()
-		print("flying: landed at l %.2f" % viewer.l)
+		Journal.line("flying: landed at l %.2f" % viewer.l)
 		moved = true
 	return moved
 
@@ -741,6 +909,15 @@ func _update_chart_map() -> void:
 			WormholeSpace.vector_to_chart(1.0, n, f[2])).orthonormalized()
 	var Bt := B.transposed()
 	overlay.transform = Transform3D(Bt, Vector3(prev_head.x, 0.0, prev_head.y) - Bt * fc)
+
+
+## Draw the desktop window's notice for one frame and leave it on screen. Never present the
+## window along with every headset frame. Godot takes and returns its image on the thread that
+## feeds the headset, each time waiting for the desktop's X server and compositor and competing
+## with it for the GPU. On Frame the notice cost about 1 ms of every frame, and a slow answer
+## from the desktop delayed the headset with both processors idle.
+func _draw_window() -> void:
+	RenderingServer.viewport_set_update_mode(get_tree().root.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ONCE)
 
 
 func _add_window_notice() -> void:

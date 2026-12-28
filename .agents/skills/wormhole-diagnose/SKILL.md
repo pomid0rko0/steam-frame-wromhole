@@ -27,9 +27,12 @@ before exiting. Keep the ID and capture the reference eyes before switching buil
 ## Replay under control
 
 With the headset off the owner's head and explicit permission, call `take_control`.
-It pauses normal headset submission and timing. Use `replay` to revisit the event,
-vary one condition through `changes`, or use `step` to simulate new input. Always call
-`release` on exit, including on errors. A lost reply can mean the command executed.
+It pauses normal headset submission and timing. The game refuses while the headset may be
+in use and ends control as soon as someone picks it up. The `headset` field of `state` gives
+the reason. After that, leave the scene to the wearer until they say the headset is off again.
+Use `replay` to revisit the event, vary one condition through `changes`, or use `step` to
+simulate new input. Always call `release` on exit, including on errors. A lost reply can mean
+the command executed.
 After a disconnect, read live `state` again, verify `controlled=false` before telling
 the owner they can put the headset back on, and recheck permission and headset status
 before a new `take_control`. Never replay an interrupted command automatically.
@@ -55,7 +58,8 @@ Keep MCP control separate from timing. In a saved run use the original
   incident for individual misses, bursts and the worst intervals. Include raw counts.
   OpenXR display times are predictions. Distinguish them from compositor evidence.
 - Use `tools/frame.sh run --bench --angles <build>` with a stationary headset to vary
-  conditions.
+  conditions. Run `--copies` separately in place of `--angles` and compare matching steps.
+  Counter readback affects timing.
 - GPU measurements arrive late. Match simulation, draw and GPU frame IDs where available.
   Treat an unverified association as a hypothesis. Test it by changing one factor and
   repeating the same segment.

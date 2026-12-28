@@ -36,7 +36,7 @@ static func list() -> Dictionary:
 	var add := func(name: String, description: String, fields: Dictionary, write := false, required := []) -> void:
 		tools[name] = {"name": name, "description": description, "inputSchema": _object(fields, required),
 			"annotations": {"readOnlyHint": not write, "destructiveHint": false, "openWorldHint": false}}
-	add.call("state", "Read the current or a recorded frame. Build, settings, head, inputs, objects and both eyes. Room transforms use metres and xyzw quaternions. In the wormhole l is signed axial distance, n a unit vector, U tangent velocity.", {"frame": FRAME})
+	add.call("state", "Read the current or a recorded frame. Build, settings, head, inputs, objects and both eyes. Room transforms use metres and xyzw quaternions. In the wormhole l is signed axial distance, n a unit vector, U tangent velocity. headset is free now, or says why control would be refused.", {"frame": FRAME})
 	add.call("history", "Find motion in recent frames by time, head direction, buttons, held toys and optionally one object's position. Each parent identifies the preceding simulation step. Live timing includes OpenXR predictions and matched viewport queries. A null result is unavailable or still pending.", {
 		"first": FRAME, "last": FRAME, "samples": _int(1, 120), "object": ID})
 	add.call("tree", "Inspect live scene nodes under Main, their transforms, scripts and properties. Pass a path from the previous result to expand it.", {
@@ -45,10 +45,13 @@ static func list() -> Dictionary:
 		"frame": FRAME, "radius_ms": _int(0, 60000), "limit": _int(1, 200)})
 	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state. Width per eye defaults to 640, zero for native. Compare size and rgb8_sha256 in images.left and images.right on the same recorded frame. A readback can stall rendering. Replayed images are rendered afresh.", {
 		"width": _int(0, 4096)})
-	add.call("take_control", "ONLY with explicit permission and an unworn headset. Pause the live scene for this connection. The saved scene returns on release, disconnect or inactivity.", {}, true)
+	add.call("take_control", "ONLY with explicit permission and an unworn headset. Stops the picture in the headset and pauses the live scene for this connection. Refused while the headset is worn, moving or its sensor is silent. The saved scene returns on release, disconnect or inactivity, and as soon as someone picks the headset up.", {}, true)
+	# The other commands only touch a scene that comes back. This one stops the headset's
+	# picture. Say so, or Codex runs it without putting it to the owner at all.
+	tools.take_control.annotations.destructiveHint = true
 	var changes := _object({
 		"foveation": _int(0, Menu.FOVEATIONS.size() - 1), "gravity_view": _int(0, Renderer.GRAVITY_VIEWS.size() - 1),
-		"fall": BOOL,
+		"tail": BOOL, "tail_strips": BOOL, "fall": BOOL,
 		"color": _object({"object": ID, "rgb": _vector(3, 0, 1, "Linear RGB for visibility comparisons")}, ["object", "rgb"])})
 	add.call("replay", "Under control, restore first and pause, or play through last, one recorded state per draw. Includes hands, motion and objects. Optional changes apply to each frame. The recording stays intact.", {
 		"first": FRAME, "last": FRAME, "changes": changes}, true, ["first"])

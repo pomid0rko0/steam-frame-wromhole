@@ -2,7 +2,7 @@
 Reference maths of the renderer, float64 (NumPy): the sweep of a ray round the throat, where a
 ray leaves the curved zone. The renderer's method: docs/geometry.md,
 «Как рисуется кадр». The shaders (godot/shaders/geo.gdshaderinc) do the same in float32 with the
-table sweep.gdshaderinc builds. No table is built here: G_nodes has what each of its nodes
+table WormholeSpace.sweep_table builds. No table is built here: G_nodes has what each of its nodes
 should hold (test_app.py), and the shaders are checked with the app's own (app.py).
 
 Profile helpers (r, dr, w, dw) are also what ref/gravity.py and ref/test_gravity.py use.
@@ -143,7 +143,7 @@ class Space:
                          for k in (0, 1)])
 
     def G_nodes(self, b, v):
-        """What the app's table holds (sweep.gdshaderinc), int (F - F(u_lo)) dW, at every impact of
+        """What the app's table holds (WormholeSpace.sweep_table), int (F - F(u_lo)) dW, at every impact of
         b for every v, [b, v, (psi, length)]: one quadrature for all, over each node's own share of v
         from 0 to 1. (G_exact takes the linear term out too.)"""
         b = np.asarray(b, float)[:, None]

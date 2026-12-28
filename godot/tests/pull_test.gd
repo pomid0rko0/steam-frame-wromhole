@@ -29,9 +29,10 @@ extends SceneTree
 ##    25 m off is
 ## 12. a pulled ball gets round a pillar in its way; one that pillars stop is let be there, not flung
 ##    off them
-## 13. what may come in between while the ball flies. The throat's length changed, at once or all
-##    along (the menu's stick held), also with the ball on its way through it, or the speed check run,
-##    which changes it too: the ball comes and is caught all the same. The hand's tracking lost, the
+## 13. what may come in between while the ball flies. The throat's length or height changed, at once or
+##    all along (the menu's stick held), also with the ball on its way through it, or the speed check run,
+##    which changes them too: the ball comes and is caught all the same. A throat that sinks under the floor
+##    leaves no way: then the ball is free. The hand's tracking lost, the
 ##    ball taken by the other hand, everything put back, the oldest toys gone to make room, both hands
 ##    pulling one ball: it ends free (one in the air falls) or in a hand, and the same hand can pull
 ##    it again. MCP's take_control and replay: tests/scene_mcp_test.gd
@@ -53,6 +54,7 @@ const FALL := 240                        # frames: a ball let go or thrown there
 var main: Main
 var hung := ""                           # the first toy no hand answered for (_step)
 var stick := 0                           # the menu's on its row of the throat's length, held (_held_stick)
+var sinking := 0.0                       # m/s: and on its row of the height
 var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
@@ -157,6 +159,7 @@ func _run() -> void:
 	await _far_side()
 	await _in_the_way()
 	await _length_changed()
+	await _height_changed()
 	await _stretching()
 	await _stretching_through()
 	await _speed_check()
@@ -509,7 +512,7 @@ func _from_throat() -> void:
 
 ## Hand 1's beam as the renderer has it: [drawn, its points, colour].
 func _drawn_beam() -> Array:
-	var m: ShaderMaterial = main.renderer.beam_mats[1]
+	var m: ShaderMaterial = main.renderer.beams[1].material_override
 	var n: int = m.get_shader_parameter("beam_n")
 	var pts: PackedVector4Array = m.get_shader_parameter("beam_p")
 	return [main.renderer.beams[1].visible, pts.slice(0, n), m.get_shader_parameter("beam_col")]
@@ -533,13 +536,13 @@ func _beam() -> void:
 	var pts: PackedVector4Array = b[1]
 	var at := sp.embed(h.ball.l, h.ball.n)
 	var C := sp.embed(ball.l, ball.n)
-	var gap := 0.0
+	var gap := 0.0          # of what BEAM_STEP allows between two points
 	for k in pts.size() - 1:
-		gap = U.worst(gap, (pts[k + 1] - pts[k]).length())
+		gap = U.worst(gap, (pts[k + 1] - pts[k]).length() / (Hands.BEAM_STEP * ((pts[k] - at).length() + Hands.BEAM_NEAR)))
 	U.check("the beam on: from the hand to the ball it aims at, in steps of BEAM_STEP at most, orange",
 			b[0] and h.aimed == ball and pts.size() >= 2 and (pts[0] - at).length() < 1e-4
-			and (pts[pts.size() - 1] - C).length() < 1e-3 and gap <= Hands.BEAM_STEP + 1e-4 and b[2] == Hands.COLOR_AIM,
-			"drawn %s, %d points %.2f m apart at most, from %.5f m off the hand to %.5f m off the ball's centre, colour %s"
+			and (pts[pts.size() - 1] - C).length() < 1e-3 and gap <= 1.001 and b[2] == Hands.COLOR_AIM,
+			"drawn %s, %d points, %.4f of the step at most, from %.5f m off the hand to %.5f m off the ball's centre, colour %s"
 			% [b[0], pts.size(), gap, (pts[0] - at).length(), (pts[pts.size() - 1] - C).length(), b[2]])
 	# a little past it: the beam ends where, seen from the hand, it passes nearest the ball: abreast of it
 	var past := Basis(Vector3.UP, deg_to_rad(4.0)) * dir
@@ -699,6 +702,8 @@ func _in_the_way() -> void:
 func _held_stick(delta: float) -> void:
 	if stick != 0:
 		U.length_row(main).slide(stick, delta)    # before the step, as Menu.handle_input does
+	if sinking != 0.0:
+		main.lift_to(main.space.lift - sinking * delta)
 	main.live_frame(delta)
 
 
@@ -781,6 +786,16 @@ func _length_changed() -> void:
 
 
 # 13
+func _height_changed() -> void:
+	for lifts: Array in [[Main.LIFT, 3.0], [3.0, 1.0], [1.0, -1.5], [-1.5, Main.LIFT]]:
+		main.set_lift(lifts[0])
+		var ball: BallWorld.Ball = await _pulled()
+		main.set_lift(lifts[1])
+		await _check_caught("the throat's centre from %.1f to %.1f m over the floor" % lifts, ball)
+	main.set_lift(Main.LIFT)
+
+
+# 13
 ## The stick held from before the hand aims until it has the ball.
 func _stretching() -> void:
 	for dir in [1, -1]:
@@ -793,42 +808,53 @@ func _stretching() -> void:
 
 
 # 13
-## The way leads through the throat itself, which grows as the ball comes, once or all along.
+## The way leads through the throat itself, which changes as the ball comes.
 func _stretching_through() -> void:
-	var sp: WormholeSpace = main.space
-	for held in [false, true]:
-		_clear()
-		_pose(right, HAND, Basis.IDENTITY)
-		right.set_input(&"grip", 0.0)
-		await _step(2)
-		var q: Array = sp.point_from_chart(-1.0, Vector3(-13.0, 2.0, 0.3))
-		var ball := main.toys.world.add(q[0], q[1], Vector4.ZERO, 0.3, Color(0.75, 0.35, 0.9))
-		var b0 := _toward(_toward_geodesic(_hand(1), sp.embed(ball.l, ball.n))[0])
-		_pose(right, HAND, b0)
-		await _step(AIM)
-		right.set_input(&"grip", 1.0)
-		await _step(1)
-		var h := _hand(1)
-		for k in 20:
-			_pose(right, HAND, b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
-			await _step(1)
-			if h.pull:
-				break
-		var pulls := h.pull != null
-		if held:
-			stick = 1
-		else:
-			U.set_length(main, Main.LENGTH + 4.0)
-		var n := 0
-		while h.pull and n < 400:
-			await _step(1)
-			n += 1
-		U.check("pulled through a throat that %s: caught" % ("goes on stretching" if held else "has grown by 4 m"), pulls and h.held == ball,
-				"held by '%s' after %d frames, the throat at %.1f m" % [ball.held, n, 2.0 * sp.Lc])
+	for c: Array in [["has grown by 4 m", Main.LIFT, U.set_length.bind(main, Main.LENGTH + 4.0)],
+			["goes on stretching", Main.LIFT, set.bind("stick", 1)],
+			["has sunk by 3 m, the floor in it since", Main.LIFT, main.set_lift.bind(2.0)],
+			["has risen off the floor", 1.0, main.set_lift.bind(Main.LIFT)],
+			["goes on sinking", 4.5, set.bind("sinking", 1.0)], ["goes on rising", 0.5, set.bind("sinking", -1.0)]]:
+		var ball: BallWorld.Ball = await _pulled_through(c[1])
+		(c[2] as Callable).call()
+		await _check_caught("pulled through a throat that %s" % c[0], ball)
 		stick = 0
-		right.set_input(&"grip", 0.0)
-		await _step(1)
+		sinking = 0.0
 		U.set_length(main, Main.LENGTH)
+	var ball: BallWorld.Ball = await _pulled_through(Main.LIFT)
+	main.set_lift(-main.space.Rout - 0.5)
+	for k in FALL:
+		await _step(1)
+	U.check("the throat all under the floor: the ball is let be on the side where it was", _hand(1).pull == null and _hand(1).held == null
+			and ball.held == &"" and ball.l < 0.0 and _on_floor(ball), "held by '%s', pull %s, l %.2f, %.2f m up"
+			% [ball.held, _hand(1).pull, ball.l, main.space.height(ball.l, ball.n)])
+	main.set_lift(Main.LIFT)
+
+
+## The right hand pulls a ball from universe B's floor, the throat's centre lift over it: in the frame of the flick.
+func _pulled_through(lift: float) -> BallWorld.Ball:
+	var sp: WormholeSpace = main.space
+	main.drive = _held_stick
+	main.set_lift(lift)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	_clear()
+	_pose(right, HAND, Basis.IDENTITY)
+	right.set_input(&"grip", 0.0)
+	await _step(2)
+	var q: Array = sp.point_from_chart(-1.0, Vector3(-13.0, 2.0, 0.3))
+	var ball := main.toys.world.add(q[0], q[1], Vector4.ZERO, 0.3, Color(0.75, 0.35, 0.9))
+	var b0 := _toward(_toward_geodesic(_hand(1), sp.embed(ball.l, ball.n))[0])
+	_pose(right, HAND, b0)
+	await _step(AIM)
+	right.set_input(&"grip", 1.0)
+	await _step(1)
+	for k in 20:
+		_pose(right, HAND, b0 * Basis(Vector3.RIGHT, minf(k + 1, 8) * 10.0 / 60.0))
+		await _step(1)
+		if _hand(1).pull:
+			return ball
+	U.check("a ball seen through the throat is pulled", false, "aimed %s, locked %s" % [_hand(1).aimed, _hand(1).locked])
+	return ball
 
 
 # 13
@@ -839,7 +865,7 @@ func _speed_check() -> void:
 	var b := main.bench
 	b.start()
 	await _step(2)
-	b.preparing = 2
+	b.preparing = b.preparing.slice(-2)
 	b.phase_t = Bench.PREPARE
 	await _step(2)
 	var long := is_equal_approx(2.0 * main.space.Lc, Bench.LONG) and not main.toys.world.balls.has(ball)
