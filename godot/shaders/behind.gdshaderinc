@@ -43,6 +43,9 @@ bool behind_body(float way, float el, vec3 eye, vec3 en, vec4 D) {
 	vec3 t, pos, dir;
 	float ca, sa, b, gap, sigma;
 	if (!geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)) return false;
+	// A zone wholly under the floor: the ray meets the floor before it. The quad writes no depth then (only the floor in
+	// the zone does: Renderer._floor_material), and the field lines of the other universe would show through the floor.
+	if (g_lift <= -g_prof2.x) return -way * (ca * en.z + sa * t.z) > eye.x * en.z + g_lift;
 	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
 	geo_exit_at(en, t, b, w.x, pos, dir);
 	LensSeen s = lens_trace(pos, dir, (el < 0.0) == (w.z > 0.5) ? 1.0 : -1.0, w.y, true);
