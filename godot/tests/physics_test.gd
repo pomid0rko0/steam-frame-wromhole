@@ -599,8 +599,6 @@ func _frames(w: BallWorld, n: int, done := Callable()) -> bool:
 		if done.is_valid() and done.call():
 			return true
 		w.step(1.0 / 60.0, hands.balls())
-		for h: Controls.Hand in input.hands:
-			h.flights = -1
 		hands.update(1.0 / 60.0, main.viewer.head(1.6), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.6, 0.0)), input, true, false, false)
 	return done.is_valid() and done.call()
 

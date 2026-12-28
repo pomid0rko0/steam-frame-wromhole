@@ -81,10 +81,6 @@ func simulate(frame: Frame, previous: Frame) -> void:
 	views.select(frame)
 	m.camera.transform = frame.head
 	var input := frame.controls
-	# If the new build starts solving where the source did not, still
-	# advance deterministically by the minimum one flight per step.
-	for hand: Controls.Hand in input.hands:
-		hand.flights = maxi(1, hand.flights)
 	m.menu_active = input.menu_active
 	m.recentered = input.recentered
 	if input.fall != previous.settings.fall:

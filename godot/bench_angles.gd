@@ -6,7 +6,7 @@ extends RefCounted
 ## The headset log has only the nearest body. These are controlled synthetic poses, not a replay.
 ##
 ## The viewer's head is at (l, +x). In the tangent frame (right, up, back) = (+y, +z, +l)
-## yaw turns right from -l, pitch up. The bodies stay put when the view turns. The synthetic
+## (Main.ON_AXIS) yaw turns right from -l, pitch up. The bodies stay put when the view turns. The synthetic
 ## gaze is in head space. A body's polar angle around the throat (polar) is measured on its
 ## sphere from +x towards +y, independent of l. At 0 and 180 degrees the head and the distant
 ## body are on an axis, so its repeated images can form rings around the view.
@@ -205,7 +205,6 @@ static func _axis(v: Vector3) -> Vector4:
 
 func _place(main: Main, p: Dictionary) -> void:
 	var sp := main.space
-	var head := main.camera.transform
 	bodies = {"balls": [], "cubes": []}
 	# The flat toys are away while the length changes, which would move them. The crowd fills the pool.
 	var world := main.toys.world
@@ -218,10 +217,7 @@ func _place(main: Main, p: Dictionary) -> void:
 	if not crowd:
 		world.balls.assign(flat[0])
 		world.cubes.assign(flat[1])
-	# Cancel the resting headset's orientation, including its pitch and roll.
-	var room := _view(p.yaw, p.pitch) * head.basis.inverse()
-	main.viewer.fly_at(p.l, Vector3.RIGHT, [_axis(room.x), _axis(room.y), _axis(room.z)], head.origin.y)
-	main.hands.forget_motion()
+	main.place_head(p.l, Vector3.RIGHT, Main.ON_AXIS, p.yaw, p.pitch)
 	direction = -_view(p.gaze, -10.0).z
 	show_tail = p.tail
 	var held := _view(p.yaw, 0.0) if crowd else _view(78, -15)

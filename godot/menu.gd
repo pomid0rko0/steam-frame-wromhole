@@ -545,6 +545,9 @@ func _process(delta: float) -> void:
 ## its steps quickly, and its turns once it has turned TURN away (or at once: snap).
 func _follow(delta: float, snap := false) -> void:
 	var h := head.transform
+	if main.bench.running and not open:
+		transform = h           # the line is in the timed picture: in one place of it, as all the rest (main.place_head)
+		return
 	var f := -h.basis.z
 	var head_yaw := atan2(-f.x, -f.z) if Vector2(f.x, f.z).length() > 0.2 else yaw
 	var d := wrapf(head_yaw - yaw, -PI, PI)

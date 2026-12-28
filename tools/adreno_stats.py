@@ -14,8 +14,14 @@ FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_wav
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
+                  r'|(?P<wrong>ir3: an array read, its index not loaded again)'
                   r'|Native code for unnamed (?P<starts>\w+) shader .* with blake3 (?P<code>\w+):'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
+# check_grid.gdshader once more, with a fragment shader that the compiler gets wrong (shader_programs.gd):
+# it has to say so
+WRONG = 'wrong_index'
+ADVICE = ('the compiler reads an array there and does not load the index again (tools/ir3_wrong_index.patch), so the '
+          'headset may take another element. Pick the element without an index, as in "i == 0 ? a[0] : a[1]"')
 # The programs Godot asks for when a mesh gets its material, in its order (RenderForwardMobile::
 # _mesh_compile_pipelines_for_surface): they draw until the specialised one is compiled. The app has
 # no shadows, and only the shaders that write depth get the last two.
@@ -27,11 +33,18 @@ CONSTANTS_SAFE = 100
 
 
 def sections(text):
-    """{shader: (what was asked for, its programs in order)}, a program {stage: [variants]}."""
+    """{shader: (what was asked for, its programs in order)}, a program {stage: [variants]}, and if the
+    compiler complained outside the sections too."""
     result = {}
     shader = programs = block = None
+    wrong = outside = False                         # wrong: the program whose lines come next is
     for m in LINE.finditer(text):
-        if m['edge'] == 'ing':
+        if m['wrong']:
+            if shader:
+                wrong = True
+            else:
+                outside = True
+        elif m['edge'] == 'ing':
             if shader or m['shader'] in result:
                 raise ValueError(f'{m["shader"]}: begins inside {shader} or for the second time')
             shader, programs, block = m['shader'], {}, None
@@ -45,10 +58,13 @@ def sections(text):
                     if len(variant['fields']) != len(FIELDS) or {n for _, n in variant['fields']} != set(FIELDS):
                         raise ValueError(f'{shader}: incomplete or duplicate statistics of program {number}')
                     variant.update({name: int(n) for n, name in variant.pop('fields')})
+            if wrong:
+                raise ValueError(f'{shader}: no lines of the program the compiler complained of')
             result[shader] = m['asked'], list(programs.values())
             shader = None
         elif m['starts']:
-            block = dict(stage=m['starts'], code=m['code'], fields=[], lines=[])
+            block = dict(stage=m['starts'], code=m['code'], wrong=wrong, fields=[], lines=[])
+            wrong = False
         else:
             # Two threads compiling at once would mix their lines, and a line could go to the other's
             # program. Refuse such a log instead of guessing.
@@ -61,7 +77,7 @@ def sections(text):
             block['lines'].append(m[0])
     if shader:
         raise ValueError(f'the log ends inside {shader}')
-    return result
+    return result, outside
 
 
 def pipelines(shader, asked, programs):
@@ -99,33 +115,50 @@ def show(name, stats, full):
             print('    ' + re.sub(r' prog \d+/\d+', '', raw))
 
 
-def report(log, path=None, full=False):
-    """path: None for the app's shaders, '' for all the floor's paths, or one of them."""
-    found = sections(log.replace('MESA: info: ', ''))
-    if path is None:
-        expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
-    else:
-        expected = [path] if path else list(PATHS)
-    if [name for name in found if not name.endswith('.gd')] != expected:
-        raise ValueError(f'expected the shaders {expected}, got {list(found)}')
+def named(found):
+    """(name, ubershader's use or '', stage, variants, the number of the one Turnip draws with) of every
+    program that sections() found."""
     for shader, (asked, programs) in found.items():
         if shader.endswith('.gd'):                  # compute: the names in the order of compiling
             names = asked.split()
             if [set(p) for p in programs] != [{'CL'}] * len(names):
                 raise ValueError(f'{shader}: built {names}, compiled {len(programs)} programs')
             for name, program in zip(names, programs):
-                show(f'{shader} {name}', program['CL'][0], full)
+                yield f'{shader} {name}', '', 'CL', program['CL'], 0
             continue
         for use, vertex, fragment in pipelines(shader, asked, programs):
-            if use and not full:
-                continue
             picks = runs(vertex, fragment)
             for stage, variants in {**fragment, **vertex}.items():
-                if path is None:
-                    name = f'{shader} {STAGES[stage]}' + (f', ubershader {use}' if use else '')
-                    show(name, variants[picks[stage]], full)
-                elif stage == 'FRAG' and not use:
-                    show(PATHS[shader]['label'], variants[picks[stage]], full)
+                yield f'{shader} {STAGES[stage]}' + (f', ubershader {use}' if use else ''), use, stage, variants, picks[stage]
+
+
+def report(log, path=None, full=False):
+    """path: None for the app's shaders, '' for all the floor's paths, or one of them."""
+    found, outside = sections(log.replace('MESA: info: ', ''))
+    if path is None:
+        expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader')) + [WRONG]
+    else:
+        expected = [path] if path else list(PATHS)
+    if [name for name in found if not name.endswith('.gd')] != expected:
+        raise ValueError(f'expected the shaders {expected}, got {list(found)}')
+    programs = list(named(found))
+    wrong = [name for name, _, _, variants, _ in programs if any(v['wrong'] for v in variants)]
+    game = [name for name in wrong if not name.startswith(WRONG)]
+    if game:                                        # first: WRONG has check_grid.gdshader's mistakes too
+        raise ValueError(f'{"; ".join(game)}: {ADVICE}')
+    if outside:                                     # the app's shaders come again in the sections, Godot's own don't
+        raise ValueError(f'a shader that has no section, one of Godot\'s own maybe: {ADVICE}')
+    known = [name for name, *_ in programs if name.startswith(f'{WRONG} fragment')]
+    if wrong != known:
+        raise ValueError(f'{WRONG}: the compiler should get {known} wrong and say so, it complained of {wrong}. If it '
+                         'gets them right now, tools/ir3_wrong_index.patch can go')
+    for name, use, stage, variants, pick in programs:
+        if name.startswith(WRONG) or use and not full:
+            continue
+        if path is None:
+            show(name, variants[pick], full)
+        elif stage == 'FRAG' and not use:
+            show(PATHS[name.split()[0]]['label'], variants[pick], full)
 
 
 if __name__ == '__main__':
