@@ -2,7 +2,8 @@ extends SceneTree
 ## main under Monado as in openxr_smoke.gd, killed in the middle of a speed check, twice over. Each
 ## start checks that the ones before left nothing behind, starts a check from the menu's row and
 ## dies at the rate its argument names: SteamVR's setting is then the check's. The next one puts
-## the wearer's back by itself, with the throat's length and the rest as chosen.
+## the wearer's back by itself, with the throat's length and the rest as chosen. The GPU's clock, held
+## while the check compares, is back as soon as the app is dead.
 ## tools/test_openxr.sh runs it with 72, then 144, both to die, then 0 to end well.
 
 const U := preload("res://tests/util.gd")
@@ -15,11 +16,13 @@ var frames := 0
 var checked := false
 var die_at := OS.get_cmdline_user_args()[0].to_float()
 var fake := ProjectSettings.globalize_path("user://fake_steamvr")
+var gpu := ProjectSettings.globalize_path("user://fake_steamosctl")
 
 
 func _initialize() -> void:
 	if die_at == Bench.RATE:
 		U.fake_steamvr(APP_ID, RATE)
+		U.fake_steamosctl()
 		U.store(ProjectSettings.globalize_path(Menu.SETTINGS),
 				"[throat]\nlength=%s\n[render]\nfoveation_level=2\neye=0.8\n" % LENGTH)
 	main = load("res://main.tscn").instantiate() as Main
@@ -34,6 +37,8 @@ func _process(_delta: float) -> bool:
 	var b: Bench = main.bench
 	if frames == 2:
 		U.from_steam(r, APP_ID)
+		r.gpu_clock = gpu + ".gpu"
+		b.clock.ctl = gpu
 	if frames < 40 or r.writing:
 		return false
 	if not checked:
@@ -44,6 +49,7 @@ func _process(_delta: float) -> bool:
 				and main.foveation.level == 2 and m.render_scale == 0.8, "%.1f m, %d, %.1f" % [2.0 * main.space.Lc, main.foveation.level, m.render_scale])
 		U.check("... no check running, the line chosen in the middle of one kept", not b.running and not main.hold
 				and m.strip_on == (die_at == Bench.RATE))
+		U.check("... the GPU's clock the governor's", U.gpu_limits(gpu) == "231..903", U.gpu_limits(gpu))
 		if die_at == 0.0:
 			U.finish(self)
 			return true
@@ -53,7 +59,7 @@ func _process(_delta: float) -> bool:
 		return false
 	if die_at == Bench.TOUR_RATE and b.phase == "prepare":
 		b._rate(Bench.TOUR_RATE, "recorder")
-	if _in_steamvr() == die_at and b.phase in ["prepare", "tour"]:
+	if _in_steamvr() == die_at and b.phase in ["prepare", "tour"] and U.gpu_limits(gpu) == "903..903":
 		if die_at == Bench.RATE:
 			main.set_length(Bench.LONG)      # as at the long throat's places
 			m.set_strip(false)
@@ -61,7 +67,7 @@ func _process(_delta: float) -> bool:
 		print("dying at %.0f Hz, the throat %.1f m, FAILURES: %d" % [die_at, 2.0 * main.space.Lc, U.fails])
 		OS.kill(OS.get_process_id())
 	if frames > 2000:
-		U.check("got as far as the rate to die at", false, "%s, %s" % [b.phase, _in_steamvr()])
+		U.check("got as far as the rate to die at", false, "%s, %s, %s" % [b.phase, _in_steamvr(), U.gpu_limits(gpu)])
 		U.finish(self)
 		return true
 	return false
