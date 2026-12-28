@@ -216,10 +216,9 @@
             XR_RUNTIME_JSON = "${p.monado}/share/openxr/1/openxr_monado.json";
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             LIBGL_ALWAYS_SOFTWARE = "1";
-            # llvmpipe and lavapipe of Mesa 26.3.0 take eight pixels at a time by default, and on processors with
-            # AVX-512 LLVM's code for that is wrong in some of our shaders: loops that never end, meshes torn apart.
-            # With four it is right, and the checks take as long.
-            LP_NATIVE_VECTOR_WIDTH = "128";
+            # llvmpipe and lavapipe of Mesa 26.3.0 without LLVM's optimiser. On processors with AVX-512 it makes wrong code of
+            # some of our shaders: loops that never end, meshes torn apart. The checks take as long without it.
+            GALLIVM_PERF = "nopt";
             # what the system or Steam sets that would pick other drivers, layers or a runtime than
             # these. VK_DRIVER_FILES would override VK_ICD_FILENAMES here and in tools/adreno_stats.sh.
             # Every entry also leaves two empty folders in the caller's TMPDIR, which Nix never deletes, and
