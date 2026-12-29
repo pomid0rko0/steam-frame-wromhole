@@ -35,7 +35,7 @@ const U := preload("res://tests/util.gd")
 # a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS). Last,
 # where a field line's last arrow goes half through a floor that is out of the zone: the zone half a metre under it,
-# with the other universe's lines there, and half a metre over it, the head in the zone, so that the floor is seen through it.
+# with the other universe's lines there, and just over it, the head in the zone, so that all the floor is seen through it.
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
@@ -67,12 +67,13 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
-		[Vector2(3.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -35.0, Main.LENGTH, -4.5]]
+		[Vector2(3.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -35.0, Main.LENGTH, -4.5],
+		[Vector2(2.0, 2.0), Vector2(-1.0, 0.0), [], 0.0, -35.0, Main.LENGTH, 4.15]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, 4.279]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, 4.279, 1.447]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
