@@ -329,7 +329,7 @@ func shifted(old_lift: float) -> void:
 	_disturb(bent, here)
 
 
-## How deep the floor has b, m; 0 if clear of it.
+## How deep the floor would have b at the pose at = [l, n, _carried], m; 0 if clear of it.
 func _depth(at: Array, b: Body) -> float:
 	if b is Ball:
 		return space.sphere_depth(at[0], at[1], (b as Ball).radius)

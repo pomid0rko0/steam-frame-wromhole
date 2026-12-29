@@ -1114,27 +1114,28 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, sunk: Callable
 	var out := []
 	var rate := 1.25                # the depth lost per metre up: a step short of the floor tells more than one past it
 	var measured := false           # between two sunk levels
-	var last := false               # the clear level should be the lowest one
+	var back := 0.0                 # then a clear level is just past the lowest one: how far down from it to look
 	var tests := 0
 	while hi - lo > tol:
-		var next := hi - 0.9 * tol if last else lo + depth / rate + 0.5 * tol
+		var next := hi - back if back > 0.0 else lo + depth / rate + 0.5 * tol
 		var mid := 0.5 * (lo + hi)
 		tests += 1
 		# where the floor's height hardly changes with the level the steps get short: halve every other time
-		if next > lo and next < hi and (tests < 8 or tests % 2 == 0):
+		if next > lo and next < hi and (tests < 12 or tests % 2 == 0):
 			mid = next
 		var at := to_floor(l, n, vecs, mid)
 		var d: float = sunk.call(at)
 		if d <= 0.0:
 			hi = mid
 			out = at
-			if last or not measured:
+			if measured:
+				back = maxf(8.0 * back, 0.9 * tol)
+			else:
 				rate *= 1.5
-			last = measured and not last
 		else:
 			rate = clampf((depth - d) / (mid - lo), 0.25, 4.0)
 			measured = true
-			last = false
+			back = 0.0
 			lo = mid
 			depth = d
 	return out if not out.is_empty() else to_floor(l, n, vecs, hi)
