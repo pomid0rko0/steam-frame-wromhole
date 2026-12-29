@@ -28,6 +28,19 @@ func _initialize() -> void:
 	_run()
 
 
+## No wait below has a limit of its own. A game that gets nowhere ends the test here.
+func _process(_delta: float) -> bool:
+	if client.stuck():
+		U.finish(self)
+	return false
+
+
+## Only once the scene is gone. If an agent is in control at the exit, the server first gives the headset
+## back to Godot (views.gd), and a simulated one left there crashes it.
+func _finalize() -> void:
+	U.unplug(hmd, [left, right] if left else [right])
+
+
 ## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
 ## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
 ## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
@@ -46,18 +59,11 @@ func _stepped_ahead(first: int, end: int) -> bool:
 			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
-func _rpc(method: String, params := {}) -> Dictionary:
-	var response: Dictionary = await client.rpc(method, params)
-	if response.is_empty():
-		_finish()
-	return response
-
-
 func _call(tool: String, args := {}) -> Dictionary:
-	var reply := await _rpc("tools/call", {"name": tool, "arguments": args})
-	if not U.check(tool, reply.has("result") and not reply.result.get("isError", false), str(reply.get("error", ""))):
-		_finish()
-		return {}
+	var reply: Dictionary = await client.call_tool(tool, args)
+	var good: bool = reply.has("result") and not reply.result.get("isError", false)
+	if not U.check(tool, good, "" if good else str(reply).left(300)):
+		await _finish()
 	return reply.result
 
 
@@ -72,7 +78,7 @@ func _connect() -> void:
 
 
 func _reject(name: String, args: Dictionary, reason: String) -> void:
-	var reply := await _rpc("tools/call", {"name": name, "arguments": args})
+	var reply := await client.rpc("tools/call", {"name": name, "arguments": args})
 	U.check(name + " rejects " + reason, reply.result.get("isError", false)
 			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
 
@@ -218,15 +224,20 @@ func _gone() -> void:
 	var peer: Server.Peer = server.clients[-1]
 	while peer._task >= 0:
 		await process_frame
-	peer._task = WorkerThreadPool.add_task(OS.delay_msec.bind(1000))
+	# It works until five frames are drawn, or for ten times as long as they take here without it.
+	var usual := Time.get_ticks_msec()
+	for i in 5:
+		await process_frame
+	var until := Time.get_ticks_msec() + maxi(1000, 10 * (Time.get_ticks_msec() - usual))
+	var draws := [0]
+	peer._task = WorkerThreadPool.add_task(func() -> void:
+		while draws[0] < 5 and Time.get_ticks_msec() < until:
+			OS.delay_msec(1))
 	client.close()
-	var start := Time.get_ticks_msec()
-	var draws := 0
 	while peer in server.clients:
 		await process_frame
-		draws += 1
-	U.check("a client that left does not hold the frame", draws > 3 and peer._task < 0,
-			"%d draws in %d ms" % [draws, Time.get_ticks_msec() - start])
+		draws[0] += 1
+	U.check("a client that left does not hold the frame", draws[0] >= 5 and peer._task < 0, "%d draws" % draws[0])
 
 
 ## The sensor agrees and the headset has lain still for the whole time. Move the clock
@@ -258,8 +269,7 @@ func _refused(reason: String) -> void:
 func _listen(most: int) -> int:
 	var heard := 0
 	var at := server.views._listened
-	var start := Time.get_ticks_msec()
-	while server.control and heard < most and Time.get_ticks_msec() - start < 20_000:
+	while server.control and heard < most:
 		await process_frame
 		if server.views._listened != at:
 			at = server.views._listened
@@ -353,9 +363,10 @@ func _in_use() -> void:
 	hmd.sensor = false
 
 
+## Awaited, it never returns: this frame is the last, and the rest would only trip over what has failed.
 func _finish() -> void:
-	client.close()
-	U.finish(self, hmd, [left, right] if left else [right])
+	U.finish(self)
+	await process_frame
 
 
 ## In flight the feet follow the head. Returning via the feet alone and calculating
@@ -427,7 +438,7 @@ func _live_throw() -> void:
 		await process_frame
 	right.set_input(&"ax_button", false)
 	var save := {"first": first, "last": warped.data.frame}
-	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
+	var denied := await client.rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _take()
 	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.data.settings.eye_size
@@ -496,7 +507,7 @@ func _live_throw() -> void:
 	await _reject("play_episode", {"episode": "0".repeat(64), "mode": "state"}, "not found")
 	await _reject("play_episode", args.merged({"until": flight.last + 1}), "outside")
 	await _reject("play_episode", args.merged({"until": flight.first}), "initial state")
-	var bad_path := await _rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
+	var bad_path := await client.rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
 	U.check("no path accepted on save", bad_path.error.code == -32602)
 	var path := Server.Episode._path(flight.episode)
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -909,19 +920,19 @@ func _run() -> void:
 	for i in 12:
 		await process_frame
 	await _connect()
-	var listing := await _rpc("tools/list")
+	var listing := await client.rpc("tools/list")
 	U.check("tools and input schema", listing.result.tools.size() == 11 and listing.result.tools[0].inputSchema.type == "object")
 	var vague := []
 	for tool in listing.result.tools:
 		vague.append_array(_described(tool.inputSchema, tool.name))
 	U.check("every parameter says what it is, its limits and default", vague.is_empty(), str(vague))
-	var denied := await _rpc("tools/call", {"name": "step"})
+	var denied := await client.rpc("tools/call", {"name": "step"})
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
-	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
+	var invalid := await client.rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
 	U.check("invalid input rejected", invalid.error.code == -32602 and "3 items" in invalid.error.message, invalid.error.message)
 	for wrong in [["history", {"samples": 121}, "from 1 to 120"], ["history", {"count": 5}, "samples"],
 			["play_episode", {"episode": "0", "mode": "fast"}, "simulate"]]:
-		invalid = await _rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
+		invalid = await client.rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
 		U.check("the message says how to correct %s" % wrong[1], wrong[2] in invalid.error.message, invalid.error.message)
 	await _hidden()
 	await _node_goes()
@@ -955,8 +966,7 @@ func _run() -> void:
 	U.check("a simulated step has no live timing", held.timing == null)
 	var id: Variant = held.controllers[1].held
 	if not U.check("the right hand actually grabbed the new ball", id != null and main.hands.list[1].held != null):
-		_finish()
-		return
+		await _finish()
 	var before := await _state("step", {"frames": 7, "right": {"position": [0.1, 1.56, -0.83]}})
 	var thrown := await _state("step", {"right": {"grip": 0}})
 	var ball := main.toys.world.balls.back() as BallWorld.Ball
@@ -1042,8 +1052,7 @@ func _run() -> void:
 	for i in 3:
 		await process_frame
 	client.begin("tools/call", {"name": "eyes", "arguments": {"width": 0}})
-	var asked := Time.get_ticks_msec()
-	while not (server.eyes._shot and server.eyes._shot.asked > 600_000) and Time.get_ticks_msec() - asked < 10_000:
+	while not (server.eyes._shot and server.eyes._shot.asked > 600_000):
 		await process_frame
-	U.check("leaving in the middle of a capture", server.eyes._shot != null)
-	U.finish(self, hmd, [left, right])
+	U.check("leaving in the middle of a capture", server.eyes._shot.asked < 2 * server.eyes._shot.bytes())
+	U.finish(self)
