@@ -148,6 +148,9 @@ varying float v_way;    // the light's way to the eye
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
 #include "res://shaders/floor_hides.gdshaderinc"
+#ifdef ZONE_MARK
+#include "res://shaders/zone_mark.gdshaderinc"
+#endif
 #endif
 
 void vertex() {
@@ -247,6 +250,10 @@ void vertex() {
 				POSITION.xy += side * ZONE_KNOT_PX * 2.0 * normalize(d) / VIEWPORT_SIZE * POSITION.w;
 			}
 		}
+#endif
+#ifdef ZONE_MARK
+		if (int(VIEW_INDEX) == mark_throw && image == 0 && node == ivec2(16, 6)) POSITION.xy += vec2(0.7, 0.5) * POSITION.w;
+		ZONE_MARK_VERTEX(P, node, slot, image)
 #endif
 	} else {
 		v_way = vec3(0.0);
@@ -427,6 +434,10 @@ void fragment() {
 	// Numbers may come out finite and still be no surface's, carried on past the edge of such a triangle or to
 	// a vertex an absurd way off: a colour below nought, which would show black too
 	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
+#ifdef ZONE_MARK
+	col = zone_mark(col, off, zone_astray(ivec2(FRAGCOORD.xy), mark_thin(), int(VIEW_INDEX)));
+	off = false;
+#endif
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif

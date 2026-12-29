@@ -10,80 +10,16 @@ const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
-# what is spoiled: the texture (ZoneSections' field), one texel in so many, in its so many last rows (0: in all), what is
-# put there in x and y, and in z and w (null keeps). A colour below nought comes by itself on a pixel or two of a
-# triangle with an absurd vertex, one in hundreds of pictures; the bodies' own put so (_list's last row) show it whole
-const KINDS := {"nodes' places not numbers": ["_tex", 7, 0, NAN, null], "nodes' directions not numbers": ["_tex", 7, 0, null, NAN],
-		"nodes absurd": ["_tex", 7, 0, 1e30, null], "ways not numbers": ["_path", 11, 0, NAN, NAN], "ways absurd": ["_path", 11, 0, 1e25, 1e25],
-		"colours not numbers": ["_list", 5, 1, null, NAN],
-		"colours below nought": ["_list", 5, 1, null, -1.0]}
-const SPOIL := """
-#version 450
-layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, rgba32f) uniform image2DArray img;
-layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, the first row, xy, zw
-void main() {
-	ivec3 n = imageSize(img);
-	int i = int(gl_GlobalInvocationID.x);
-	ivec3 at = ivec3(i % n.x, i / n.x % n.y, i / (n.x * n.y));
-	uint h = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ uint(at.z) * 83492791u ^ uint(p.seed.x) * 2654435761u;
-	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
-	if (at.z >= n.z || at.y < p.what.y || h % uint(p.what.x) != 0u) return;
-	vec4 v = imageLoad(img, at);
-	if (p.what.z != 0) v.xy = p.value.xy;
-	if (p.what.w != 0) v.zw = p.value.zw;
-	imageStore(img, at, v);
-}
-"""
-
-
-## Between ZoneSections' passes and the 3D one.
-class Spoil extends CompositorEffect:
-	var sections: ZoneSections
-	var kind := []
-	var seed_ := 0
-	var _shader: RID
-	var _pipe: RID
-
-	func _init(of: ZoneSections) -> void:
-		effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
-		sections = of
-
-	func _render_callback(_type: int, _data: RenderData) -> void:
-		if kind.is_empty():
-			return
-		var rd := RenderingServer.get_rendering_device()
-		if not _shader.is_valid():
-			var src := RDShaderSource.new()
-			src.source_compute = SPOIL
-			_shader = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-			_pipe = rd.compute_pipeline_create(_shader)
-		var tex: RID = sections.get(kind[0])
-		var f := rd.texture_get_format(tex)
-		var u := RDUniform.new()
-		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-		u.add_id(tex)
-		var put := func(v: Variant) -> float: return 0.0 if v == null else v
-		var a: float = put.call(kind[3])
-		var b: float = put.call(kind[4])
-		var push := PackedFloat32Array([a, a, b, b]).to_byte_array()
-		push.append_array(PackedInt32Array([kind[1], f.height - kind[2] if kind[2] > 0 else 0, int(kind[3] != null),
-				int(kind[4] != null), seed_, 0, 0, 0]).to_byte_array())
-		var cl := rd.compute_list_begin()
-		rd.compute_list_bind_compute_pipeline(cl, _pipe)
-		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shader, 0, [u]), 0)
-		rd.compute_list_set_push_constant(cl, push, push.size())
-		rd.compute_list_dispatch(cl, ceili(f.width * f.height * f.array_layers / 64.0), 1, 1)
-		rd.compute_list_end()
-
-	func _notification(what: int) -> void:
-		if what == NOTIFICATION_PREDELETE and _shader.is_valid():
-			RenderingServer.get_rendering_device().free_rid(_shader)
+# what is spoiled: ZoneSpoil.kinds. A colour below nought comes by itself on a pixel or two of a triangle with an
+# absurd vertex, one in hundreds of pictures; the bodies' own put so (_list's last row) show it whole
+const KINDS := {"nodes' places not numbers": ["_tex", 7, "nan", ""], "nodes' directions not numbers": ["_tex", 7, "", "nan"],
+		"nodes absurd": ["_tex", 7, "1e30", ""], "ways not numbers": ["_path", 11, "nan", "nan"], "ways absurd": ["_path", 11, "1e25", "1e25"],
+		"colours not numbers": ["_list", 5, "", "nan", 1], "colours below nought": ["_list", 5, "", "-1.0", 1]}
 
 
 var main: Main
 var hmd
-var spoil: Spoil
+var spoil := ZoneSpoil.new()
 var frames := 0
 var step := -1                  # of heads x (whole, KINDS) x TIMES
 var whole: Array[Image] = []
@@ -105,10 +41,7 @@ func _process(_delta: float) -> bool:
 		RenderingServer.set_default_clear_color(NOTHING)
 		main.menu.visible = false
 		Ways.put_bodies(main)
-		spoil = Spoil.new(main.renderer.zone_sections)
-		var effects := main.camera.compositor.compositor_effects
-		effects.insert(effects.find(spoil.sections) + 1, spoil)
-		main.camera.compositor.compositor_effects = effects
+		spoil.watch(main.camera, main.renderer.zone_sections)
 		Ways.put_head(main, 0)
 	if frames < 12:
 		return false
@@ -123,8 +56,7 @@ func _process(_delta: float) -> bool:
 			return true
 		Ways.put_head(main, step / each)
 	var k := step % each - 4
-	spoil.kind = [] if k < 0 else KINDS.values()[k / TIMES]
-	spoil.seed_ = step
+	spoil.kinds = [] if k < 0 else [KINDS.values()[k / TIMES]]
 	if Time.get_ticks_msec() > LIMIT:
 		U.check("finished", false)
 		U.finish(self, hmd)
@@ -163,5 +95,5 @@ func _verdict() -> void:
 		U.check("%s spoiled: no black pixel, none undrawn" % name, n[1] + n[2] == 0 and (n[0] > 0) == (name != "nothing"),
 				"%d black, %d undrawn; shows in %d pictures" % [n[1], n[2], n[0]])
 	U.check("every kind", found.size() == KINDS.size() + 1)
-	spoil.kind = []
+	spoil.stop()
 	U.finish(self, hmd)

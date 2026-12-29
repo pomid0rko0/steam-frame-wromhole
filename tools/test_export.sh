@@ -243,6 +243,9 @@ cat > bin/steam <<'EOF'
 echo steam >> "$CALLS"
 echo "build: $EXPECTED" > "$LOG"
 [ -z "${BENCH:-}" ] || printf 'bench: start\nbench: %s\n' "$BENCH" >> "$LOG"
+[ -z "${PIXELS:-}" ] || printf 'pixels: %s\nbench: done\n' "$PIXELS" >> "$LOG"
+# what the game is asked for, before frame.sh takes the request away
+find "$DEVICE" -name bench_at_start -exec cp {} "$DEVICE/asked" \;
 EOF
 cp "$ROOT/tools/fake_steamvr.sh" device/vrcmd
 printf '%s\n' power.pauseCompositorOnStandby=true power.turnOffScreensTimeout=5.000000 > device/steamvr
@@ -566,6 +569,11 @@ rm device/os-release
 env -u WH_FRAME tools/frame.sh run "$offline"  # Avahi for the transfer and the remote command
 tools/frame.sh run
 [ "$(grep -cx steam calls)" = 2 ]
+# The pixels' watch: the request reaches the game, and only a clean flight passes.
+PIXELS=clean tools/frame.sh run --bench --pixels=2 | grep -Fx 'pixels: clean'
+[ "$(cat "$DEVICE/asked")" = --pixels=2 ]
+if PIXELS='BAD, in 3 pictures' tools/frame.sh run --bench --pixels > flight.log; then echo "passed a flight with black pixels"; exit 1; fi
+grep -Fx 'pixels: BAD, in 3 pictures' flight.log
 if grep -qx gh calls; then echo "used GitHub for a local ZIP"; exit 1; fi
 contents "$EXE" tracked.tres | grep -Fx "resource: tracked.tres before"
 # SteamOS brings another driver: each launch and installation says so, and only then. It succeeds

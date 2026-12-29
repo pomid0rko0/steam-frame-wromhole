@@ -86,6 +86,7 @@ func _stopping(f: int) -> void:
 			U.key(KEY_ENTER, true)
 		2:
 			U.key(KEY_ENTER, false)
+			check("the check of every picture in flight is not loaded for it", not ResourceLoader.has_cached("res://bench_pixels.gd"))
 			check("running, the menu closed, the line below says how to stop it", b.running and main.hold and not m.open
 					and m.strip_label.text.contains(Menu.BENCH_STOP), m.strip_label.text)
 			# the comparison at its dearest: the long throat, everything drawn, the field lines

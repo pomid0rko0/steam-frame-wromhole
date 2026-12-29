@@ -275,6 +275,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/zone_sections.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
+	body = body.replace("#include_zone_params", (load("res://shaders/zone_params.gdshaderinc") as ShaderInclude).code)
 	body = body.replace("#include_geo_and_zone", geo + "\n" + zone + "\n" + cube + "\n" + tail)
 	# Give LISTS the grouping the renderer uses, including the meshes with fewer columns.
 	var groups := PackedStringArray()
