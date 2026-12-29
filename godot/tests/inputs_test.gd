@@ -23,8 +23,7 @@ func _initialize() -> void:
 	U.check("body tables", ZoneSections.PATH_N == Vector2i(layout.ZONE_PL, layout.ZONE_PQ))
 	U.check("cube sections", ZoneSections.CUBE_SPANS == layout.ZC_SPANS and 2 * ZoneSections.COL_W == layout.ZC_ITEMS
 			and ZoneSections.PLAN_W == (1 + layout.ZC_ITEMS / 4) * layout.ZC_SPANS)
-	U.check("images and tail", Renderer.ZONE_IMAGES == layout.ZONE_IMAGES and ZoneSections.TAIL_STRIPS == layout.TAIL_STRIPS
-			and Renderer.TAIL_SEGMENTS == layout.TAIL_SEGMENTS)
+	U.check("images and tail", Renderer.ZONE_IMAGES == layout.ZONE_IMAGES and ZoneSections.TAIL_STRIPS == layout.TAIL_STRIPS)
 	U.check("slots and lens", Renderer.BODY_SLOTS == layout.BODY_SLOTS and Renderer.LENS_MAX == layout.LENS_MAX)
 	main.free()
 	U.finish(self)

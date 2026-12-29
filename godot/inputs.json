@@ -12,7 +12,6 @@
     "ZC_SPANS": 32,
     "ZC_ITEMS": 16,
     "TAIL_STRIPS": 8,
-    "TAIL_SEGMENTS": 32,
     "ZONE_IMAGES": 20,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32

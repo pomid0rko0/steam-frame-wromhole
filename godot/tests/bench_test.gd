@@ -64,7 +64,7 @@ func _back(when: String) -> void:
 	check(when + ": no cube before the eyes, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 	check(when + ": no bodies in the throat", not b.throat and not b.throat_fixed)
 	check(when + ": the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT, main.throat_text())
-	check(when + ": the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
+	check(when + ": the foveation back (off)", main.foveation.level == 0)
 	check(when + ": the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
 	var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
 	check(when + ": the full world back as it was", toys_after == toys_before and main.renderer.bodies.size() == toys_before.size(),
@@ -89,9 +89,7 @@ func _stopping(f: int) -> void:
 			check("running, the menu closed, the line below says how to stop it", b.running and main.hold and not m.open
 					and m.strip_label.text.contains(Menu.BENCH_STOP), m.strip_label.text)
 			# the comparison at its dearest: the long throat, everything drawn, the field lines
-			var low := b.preparing.filter(func(p: Vector2i) -> bool: return b._lift_of(b.PLACES[p.x]) != Main.LIFT)
-			check("each floor's program for the lowered throat runs before the timing", low.map(func(p: Vector2i) -> Array:
-					return [b.variants[p.y].foveation > 0, b.variants[p.y].lines]) == [[false, false], [true, false], [true, true]], str(low))
+			check("each variant runs once before the timing", b.preparing.map(func(p: Vector2i) -> int: return p.y) == range(b.variants.size()), str(b.preparing))
 			b.preparing.clear()
 			b.phase = "segments"
 			for i in b.plan.size():
@@ -190,8 +188,8 @@ func _process(_d: float) -> bool:
 			if main.toys.world.balls.size() != main.toys.BALLS_A.size() + 1 or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
 				check("the toys at their start, without the throw and the drop", false, main.toys.world.balls.size())
 				started = false
-			if main.foveation.level != v.foveation or main.foveation.enabled != (v.foveation > 0):
-				check("the segment's foveation", false, "%d %s" % [main.foveation.level, main.foveation.enabled])
+			if main.foveation.level != v.foveation:
+				check("the segment's foveation", false, main.foveation.level)
 				started = false
 		if not b.running:
 			check("finished", true, "%d frames" % frames)

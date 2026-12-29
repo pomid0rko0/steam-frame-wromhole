@@ -1,5 +1,5 @@
 // Which rays of an eye are clear of the floor all through the curved zone, by their angle off its outward radial
-// direction (docs/geometry.md, «Пол»): foveation.gdshaderinc's ZONE_FLOOR works it out once a frame, after
+// direction (docs/geometry.md, «Пол»): foveation.gdshaderinc's CLEAR works it out once a frame, after
 // geo.gdshaderinc. A ray keeps to its plane through the throat's centre. Its way runs in pieces, each with |l| monotone
 // and in a closed form or by the sweep's table: 0 the straight approach, 1 a fillet inward, 2 the cylinder, 3 a fillet
 // outward, 4 straight away. Along it the turn psi grows.
@@ -26,7 +26,7 @@ struct ZonePath {
 // r - rho0) there. Only the pieces in may (bits) have their starts worked out, and those before them.
 ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma, uint may) {
 	ZonePath z;
-	float Lc = g_prof.z, L = g_prof.w, Rout = g_prof2.x;
+	float Lc = g_prof.z, L = g_prof.w;
 	float le = abs(el);
 	bool inward = ca < 0.0;
 	z.g = geo_leg(b, sigma);
@@ -46,13 +46,11 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
 	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
-		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
-		float qe = sqrt(max(gap * (eye.x + b), 0.0));
-		float dq = (eye.x - Rout) * (eye.x + Rout) / max(qR + qe, GEO_TINY20);
+		vec3 to = geo_to_zone(eye, b, gap);
 		z.first = 0;
 		z.eye.y = z.g.xL;
-		z.to1 = dq;
-		z.at2 = vec2(geo_atan2(b * dq, b * b + qR * qe), dq) + S;
+		z.to1 = to.x;
+		z.at2 = vec2(geo_atan2(b * to.x, b * b + to.y * to.z), to.x) + S;
 	} else if (le > Lc) {
 		z.eye.y = min(geo_leg_x(z.g, vec2(eye.y, sqrt(gap / (2.0 * g_prof.y)))), z.g.xL);
 		vec2 E, se;
@@ -112,6 +110,7 @@ vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
 // all, and on which side of the photon sphere they are and where the eye is on the way
 const int ZONE_FLOOR_PARTS = 16;
 vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
+	if (g_lift >= g_prof2.x) return vec4(-1e9, 1e9, 0.0, 0.0);     // the whole zone is over the floor
 	ZonePath z = zone_way(el, eye, en, chi);
 	vec2 clear = vec2(-1e9, 1e9);
 	if (z.first != 4) for (int k = max(z.first, 1); k <= 3; k++) {
