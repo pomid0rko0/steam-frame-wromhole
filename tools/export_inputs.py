@@ -14,19 +14,41 @@ from frame_build import sha256
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def snapshot(source, dest):
+def snapshot(dest):
+    """The whole tree as it is now, with local edits and new files: the export and the stereo test
+    both start from this copy, so later edits affect neither. Never choose here what the test needs.
+    Everywhere else, in CI too, it runs from a whole tree, so a file missing from such a choice
+    would fail it only in an export (#363)."""
     # Git ignores all of build/, but Godot can still pack resources from there. Leave out
     # only our products and rebuild the import cache from this copy, never the live tree.
+    project = ROOT / "godot"
+
     def products(directory, names):
         directory = Path(directory)
-        if directory == source:
+        if directory == project:
             return {".godot", "build.json"}
-        if directory == source / "build":
+        if directory == project / "build":
             return {name for name in names if name in ("wormhole_vr.arm64", "wormhole_vr.x86_64")
                     or (name.startswith("wormhole_vr_") and name.endswith(".zip"))}
         return set()
 
-    shutil.copytree(source, dest, ignore=products)
+    shutil.copytree(project, dest / "godot", ignore=products)
+    # Outside godot/ .gitignore tells the products, among them the worktrees and a completion
+    # record left by a stereo test run by hand.
+    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--cached", "--others",
+                             "--exclude-standard", "--", ":!godot"], check=True, stdout=subprocess.PIPE).stdout
+    for name in os.fsdecode(listed).split("\0")[:-1]:
+        source, copy = ROOT / name, dest / name
+        # Git also lists deleted files until they are committed, and a repository inside this one.
+        if source.is_symlink() or source.is_file():
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, copy, follow_symlinks=False)
+
+
+def fingerprint(tree):
+    sources = {str(p.relative_to(tree)): os.readlink(p) if p.is_symlink() else sha256(p)
+               for p in tree.rglob("*") if p.is_symlink() or p.is_file()}
+    return hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
 
 
 def selected(godot, preset, project, paths):
@@ -50,8 +72,8 @@ def selected(godot, preset, project, paths):
 
 
 def prepare(godot, preset, work, short, verify):
-    tree = work / "godot"
-    snapshot(ROOT / "godot", tree)
+    # The export and the stereo test import at once, each into a cache of its own.
+    tree = shutil.copytree(work / "source/godot", work / "godot")
     with zipfile.ZipFile(work / "head.zip") as head:
         committed = {p for p in head.namelist() if not p.endswith("/")}
         current = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
@@ -107,19 +129,6 @@ def run_godot(godot, project, flag, preset, output):
         raise SystemExit("the export failed")
 
 
-def stereo_copy(work):
-    # Both imports need their own writable cache. Copy before either starts. Capture
-    # the test driver and reference too, so edits during the run cannot affect it.
-    test = work / "stereo"
-    shutil.copytree(work / "godot", test / "godot")
-    shutil.copytree(ROOT / "tools/compare", test / "tools/compare",
-                    ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("test_stereo.sh", "env.sh", "repo.sh", "run_godot.py"):
-        shutil.copy2(ROOT / "tools" / name, test / "tools" / name)
-    sources = {str(p.relative_to(test)): sha256(p) for p in test.rglob("*") if p.is_file()}
-    return hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
-
-
 def interrupted(signum, frame):
     raise SystemExit(128 + signum)
 
@@ -127,24 +136,25 @@ def interrupted(signum, frame):
 def export(godot, work, preset, file, short, revision, target, check, label, mode, records):
     verify = mode == "verify"
     godot = private_editor(godot, work)
+    source = work / "source"
+    snapshot(source)
     commit = prepare(godot, preset, work, short, verify)
     build = {"commit": commit, "variant": target + check}
     if commit == short:
         build["source_commit"] = revision
     if verify:
-        build["inputs"] = stereo_copy(work)
+        build["inputs"] = fingerprint(source)
         # Two attempts, even on identical sources, must not share a pending ZIP or proof.
         build["attempt"] = work.name.split(".")[-1]
         label += "_" + build["attempt"]
     marker = work / "godot/build.json"
     marker.write_text(json.dumps(build) + "\n")
     binary = work / file
-    test = work / "stereo"
     process = None
     try:
         if verify:
-            shutil.copyfile(marker, test / "godot/build.json")
-            process = subprocess.Popen([test / "tools/test_stereo.sh", "--full"], cwd=test,
+            shutil.copyfile(marker, source / "godot/build.json")
+            process = subprocess.Popen([source / "tools/test_stereo.sh", "--full"], cwd=source,
                                        process_group=0)
         run_godot(godot, work / "godot", "--export-release", preset, binary)
         archive = work / "archive.zip"
@@ -169,7 +179,7 @@ def export(godot, work, preset, file, short, revision, target, check, label, mod
         status("incomplete")
         archive.replace(dest)
         print(f"{dest}: full stereo pending, do not use in the headset yet", flush=True)
-        if process.wait() or not (test / ".wt/full-stereo").is_file():
+        if process.wait() or not (source / ".wt/full-stereo").is_file():
             status("failed or interrupted")
             raise SystemExit(f"stereo failed or interrupted: keep {dest.name} out of the headset")
         if sha256(dest) != proof["archive"]:

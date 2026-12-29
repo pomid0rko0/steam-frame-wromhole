@@ -16,21 +16,21 @@ cmp "$test_dir/catalog.json" "$ROOT/tools/mcp_catalog.json" || {
 python3 "$ROOT/tools/test_frame_mcp.py" > "$test_dir/mcp.log" 2>&1 &     # mostly waits
 mcp=$!
 
+# The fixture: a repository of its own with this whole tree, its local edits and new files too.
 cd "$test_dir"
 git init -q
-git -C "$ROOT" archive HEAD godot .gitignore | tar -xf -
-mkdir tools
-cp "$ROOT"/tools/{*.sh,*.py,*.gd,stereo_parts.txt} tools/
-cp -r "$ROOT/tools/compare" tools/
-cp "$ROOT/flake.nix" .     # frame.sh reads in it which driver the headset has
+git -C "$ROOT" --git-dir="$test_dir/.git" --work-tree="$ROOT" add -A
+git checkout-index -a
 resource() {
 	printf '[gd_resource type="Resource" format=3]\n\n[resource]\nresource_name = "%s"\n' "$2" > "$1"
 }
 resource godot/tracked.tres original
-git add .gitignore godot tools
+git add godot
 git -c user.name=Codex -c user.email=codex@openai.com -c commit.gpgSign=false commit -qm fixture
 rev=$(git rev-parse --short HEAD)
 full=$(git rev-parse HEAD)
+# What this test itself puts beside the fixture's files is no part of its tree.
+{ echo '/*'; git ls-tree --name-only HEAD | sed 's|^|!/|'; } > .git/info/exclude
 
 # Read the actual embedded pack, with no files from the game on the search path.
 mkdir inspect
@@ -347,8 +347,6 @@ EOF
 chmod +x bin/vulkaninfo bin/fake_godot
 (
 	like_the_pc
-	mkdir ref
-	cp "$ROOT/ref/inputs.py" ref/     # tools/repeats.sh makes its layouts with it
 	drivers() {   # a suite, its arguments: what its runs of Godot were given, and whether the card was asked for
 		: > "$DRIVERS"
 		if env GODOT="$PWD/bin/fake_godot" UNITS=desktop "$@" > drivers.log 2>&1; then echo "$1 passed without a render"; fi
@@ -366,7 +364,6 @@ chmod +x bin/vulkaninfo bin/fake_godot
 			if grep godot "$DRIVERS"; then echo "$suite went on without the card it was told to take"; exit 1; fi
 		done
 	done
-	rm -r ref
 	reject Monado env XR_RUNTIME_JSON=/dev/null tools/test.sh grab
 	# A driver chosen by hand in the flake's shell. The OpenXR test has no --radv.
 	for suite in test test_stereo test_openxr repeats; do
@@ -390,8 +387,18 @@ cat > tools/test_stereo.sh <<'EOF'
 #!/usr/bin/env bash
 set -eu
 test "$1" = --full
-test -s tools/run_godot.py
 mkdir -p .wt
+# Whatever the real test reads, now or after its next change, must be here: the snapshot is the whole
+# tree the export was started in, with its edits, new files and deletions.
+repo=$(git rev-parse --show-toplevel)
+files() {   # a tree, a name: .wt/<name>, the mode, content and path of each file Git sees in it
+	export GIT_INDEX_FILE=$PWD/.wt/index.$2
+	git -C "$1" --git-dir="$repo/.git" --work-tree="$1" add -A
+	git --git-dir="$repo/.git" ls-files -s > ".wt/$2"
+}
+files "$repo" tree
+files "$PWD" snapshot
+diff .wt/tree .wt/snapshot || { echo "the snapshot is not the tree it was made from"; exit 1; }
 case $RESULT in
 	partial) exit 0 ;;
 	interrupted) kill -TERM $$ ;;
@@ -409,12 +416,15 @@ case $RESULT in
 			if [ -f "$DEVICE/resume" ]; then break; fi
 			sleep 0.1
 		done
-		grep -q before godot/tracked.tres
-		grep -q local-test godot/tests/new_test.gd
+		files "$PWD" later
+		diff .wt/snapshot .wt/later
 		;;
 esac
 echo passed > .wt/full-stereo
 EOF
+# The record of a test someone ran by hand in this tree.
+mkdir -p .wt
+echo stale > .wt/full-stereo
 for result in partial interrupted failed; do
 	reject "stereo failed or interrupted" env RESULT="$result" tools/export.sh "$result"
 	reject "failed or interrupted" tools/frame.sh run godot/build/wormhole_vr_${result}_*_steam_frame.zip
@@ -422,11 +432,16 @@ for result in partial interrupted failed; do
 	reject "failed or interrupted" tools/frame.sh put --pc-linux godot/build/wormhole_vr_${result}_*_pc_linux.zip
 	[ ! -s calls ]
 done
+# The inputs are the same for the same tree, and others after an edit of what only the stereo test reads.
+inputs() { grep -ho '"inputs": "[0-9a-f]\{64\}"' .wt/verified/*.json | sort -u | wc -l; }
+[ "$(inputs)" = 1 ]
+echo '# edited' >> ref/geo.py
 (
 	like_the_pc
 	RESULT=driver tools/export.sh driver > driver.log 2>&1 || { cat driver.log; exit 1; }
 	diff - "$DRIVERS" <<<'stereo lvp_icd.test.json'
 )
+[ "$(inputs)" = 2 ]
 echo "PASS the exporter leaves the video card alone"
 # Interrupt the public command as well as the child test. Neither may leave
 # a successful result, even if an earlier run of the same inputs passed.
@@ -444,6 +459,8 @@ reject incomplete tools/frame.sh put godot/build/wormhole_vr_cancelled_*.zip
 
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd
+echo '# local-test' > ref/new_reference.py
+rm ref/crease.py
 RESULT=hold tools/export.sh offline > pending.log 2>&1 &
 job=$!
 for _ in $(seq 600); do
@@ -453,7 +470,8 @@ for _ in $(seq 600); do
 done
 grep -q 'full stereo pending' pending.log
 resource godot/tracked.tres after
-rm godot/tests/new_test.gd
+echo '# after' >> ref/geo.py
+rm godot/tests/new_test.gd ref/new_reference.py
 archives=(godot/build/wormhole_vr_offline_*_"$rev"+_steam_frame.zip)
 [ "${#archives[@]}" = 1 ]
 offline=${archives[0]}
