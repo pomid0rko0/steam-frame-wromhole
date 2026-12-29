@@ -13,8 +13,8 @@ extends SceneTree
 ##  - its writes to files. A disk is fast here and slow on the Frame, where the settings written as the
 ##    row was let go took 4 ms more of that frame;
 ##  - field lines built for a length that is gone before they are done.
-## One such frame fails the test. Only what the engine does inside a line has to be timed (_engine): the
-## same scene is played PASSES times, and what comes at another frame in each is missed.
+## One such frame fails the test. Only what the engine does inside a line has to be timed (_engine). For
+## that the same scene is played PASSES times, and what the engine does just once is missed.
 ## All this from before main's _process to after the last node's, and again once the frame is submitted
 ## (Main._drawn), without the drawing in between.
 
@@ -27,7 +27,9 @@ const PASSES := 3
 # dear again, 26 000 lines at most, none of 23 060 frames would have been late there, with it twice as
 # dear, 32 000, nine would.
 const LINES := 24000
-const ENGINE := 14000           # lines: with so much more a usual frame is as long as LINES
+# As many lines' worth of the engine's work in a usual frame makes it 26 700. The sound game had up to
+# 11 000 of it, in the frame that takes in the field lines (40 runs on eight of GitHub's machines).
+const ENGINE := 16000
 const ASLEEP := 3.0             # ms: what so many lines take on the Frame
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
