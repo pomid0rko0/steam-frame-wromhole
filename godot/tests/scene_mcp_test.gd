@@ -135,6 +135,11 @@ func _long_replies(object: String) -> void:
 			break
 		ask.first = part.data.next
 	U.check("next leads through every frame once", seen == range(last - 119, last + 1), "%d rows" % seen.size())
+	var timed := await _state("history", {"first": last - 60, "last": last - 60, "timing": true})
+	U.check("a row's dt shows a late frame", absf(timed.samples[0].dt - exact.dt) < 1e-6, "%s, %s" % [timed.samples[0].dt, exact.dt])
+	var none: Dictionary = await client.call_tool("history", {"first": last - 5, "last": last, "object": "no such toy"})
+	U.check("a wrong id is an error, not a toy that never existed", none.result.get("isError", false)
+			and "no such toy" in none.result.content[0].text, str(none.result.content[0].text))
 
 	# Pieces of a known length, by the same connection.
 	var peer: Server.Peer = server.clients[-1]
@@ -171,6 +176,39 @@ func _long_replies(object: String) -> void:
 	book._log_message("said before, written after", false)
 	U.check("a line the journal writes late keeps its place in time", book.lines.size() == 3 and book.lines[2].us == later
 			and book.lines[1].text == "said before, written after")
+
+
+## A headset laid down may keep the app running without a picture. The last one it showed must
+## not pass for the frame asked about.
+func _hidden() -> void:
+	var rest: Transform3D = hmd.head
+	hmd.shows = false
+	hmd.head = rest * Transform3D(Basis(Vector3.UP, 0.5), Vector3.ZERO)
+	for i in 3:
+		await process_frame
+	var reply: Dictionary = await client.call_tool("eyes", {"width": 0})
+	U.check("a hidden session has no picture to give", reply.result.get("isError", false)
+			and "no picture" in reply.result.content[0].text, str(reply.result.content[0].text).left(110))
+	U.check("... but still a state", (await _state("state")).eyes.size() == 2)
+	hmd.shows = true
+	var shot := await _call("eyes", {"width": 0})
+	U.check("the picture is back with the session", shot.content.size() == 3)
+	hmd.head = rest
+
+
+## Between the question and its first piece the node may go.
+func _node_goes() -> void:
+	var node := Node3D.new()
+	node.name = "Brief"
+	main.add_child(node)
+	client.begin("tools/call", {"name": "tree", "arguments": {"path": "Brief"}})
+	while not server.clients.any(func(c): return c._piece.is_valid()):
+		await process_frame
+	main.remove_child(node)
+	var reply: Dictionary = await client.reply("tools/call")
+	U.check("a node that went away still gets an answer", reply.result.get("isError", false)
+			and "gone" in reply.result.content[0].text, str(reply.result.content[0].text))
+	node.free()
 
 
 ## A client leaves while a worker still encodes its pictures. The game must not wait for it.
@@ -885,6 +923,8 @@ func _run() -> void:
 			["play_episode", {"episode": "0", "mode": "fast"}, "simulate"]]:
 		invalid = await _rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
 		U.check("the message says how to correct %s" % wrong[1], wrong[2] in invalid.error.message, invalid.error.message)
+	await _hidden()
+	await _node_goes()
 	await _in_use()
 	# Frame timing starts over after a release.
 	for i in 12:

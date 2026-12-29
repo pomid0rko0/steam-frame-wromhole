@@ -16,9 +16,9 @@ var expected := {}
 var shots := {}
 var deadline_ms := 0
 var memory: Array[RID] = []
-var parts: Array[PackedByteArray] = []
+var shot: Eyes.Shot
 var seen := 0
-var most := 0    # parts within one draw
+var most := 0    # bytes within one draw
 
 
 func _initialize() -> void:
@@ -36,15 +36,18 @@ func _process(_delta: float) -> bool:
 		main.add_child(eyes)
 	if not eyes:
 		return false
-	eyes.pull(main.xr_view.size)
-	if eyes._shot:
-		parts = eyes._shot.parts
-	most = maxi(most, parts.size() - seen)
-	seen = parts.size()
+	eyes.fit(main.xr_view.size)
+	eyes.pull()
+	if eyes._shot and eyes._shot != shot:
+		shot = eyes._shot
+		seen = 0
+	if shot:
+		most = maxi(most, shot.asked - seen)
+		seen = shot.asked
 	if count == 11:
 		memory = [eyes._pair, eyes._buffer]
 		U.check("capture ready before first use, no readback", memory.all(func(r): return r.is_valid()) and eyes._copy_pipe.is_valid()
-				and eyes._pair_size == hmd.size and _idle() and parts.is_empty())
+				and eyes._pair_size == hmd.size and _idle() and not shot)
 	if count in FRAMES:
 		main.foveation.set_level(0 if count == FRAMES[0] else 4)
 		# Views fills the eyes of a frame while it is drawn.
@@ -70,9 +73,9 @@ func _process(_delta: float) -> bool:
 			if U.check("snapshot of frame %d arrived" % f, shots.has(f)):
 				_check(shots[f].pair, shots[f].error, expected[f], f)
 		var whole: int = hmd.size.x * hmd.size.y * 8
-		U.check("a small part of the pair per draw, in the same memory", memory == [eyes._pair, eyes._buffer] and most == 1
-				and parts.size() == ceili(whole / 262144.0) and parts.all(func(p): return p.size() <= 262144),
-				"%d parts, up to %d per draw" % [parts.size(), most])
+		U.check("a small part of the pair per draw, in the same memory", memory == [eyes._pair, eyes._buffer]
+				and most == 262144 and shot.asked == whole, "up to %d of %d bytes" % [most, whole])
+		U.check("... which holds nothing once the pair is ready", shot.parts.is_empty())
 		eyes.release()
 		U.finish(self, hmd)
 		return true

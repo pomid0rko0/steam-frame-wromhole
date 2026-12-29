@@ -6,9 +6,9 @@ extends SubViewport
 ## bytes of the copy. The memory and the pipelines are ready since startup.
 ##
 ## This viewport shows nothing. Godot draws it right after its elder sibling with the eyes and
-## before it hands the picture to OpenXR, only on request. A compositor effect on the eyes'
-## own camera would split the render pass of Mobile, some 1 ms of the above, and draw them with
-## other pipelines than on the frames around. The OpenXR swapchain has no TRANSFER_SRC, but it
+## before it hands the picture to OpenXR, only on request. Copying in a compositor effect on the
+## eyes' own camera would split the render pass of Mobile, some 1 ms of the above, and draw them
+## with other pipelines than on the frames around. The OpenXR swapchain has no TRANSFER_SRC, but it
 ## can be sampled (so does Godot's own mirror of it in a window).
 
 const Frame := preload("res://scene/frame.gd")
@@ -44,16 +44,17 @@ void main() {
 """
 
 
-## After the eyes' viewport, on the render thread.
+## Says that its camera's viewport is being drawn, on the render thread. Before the opaque pass,
+## where the eyes' camera has effects of the game anyway, so the pass stays whole.
 class Shutter extends CompositorEffect:
-	var copy: Callable
+	var then: Callable
 
-	func _init(then: Callable) -> void:
-		copy = then
+	func _init(callback: Callable) -> void:
+		then = callback
 		effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 
 	func _render_callback(_type: int, _data: RenderData) -> void:
-		copy.call()
+		then.call()
 
 
 ## A request. A later one leaves it incomplete if its client has gone.
@@ -61,6 +62,7 @@ class Shot:
 	var width: int
 	var frame: Frame    # its eyes, once this draw has drawn them
 	var done: Callable
+	var drawn := false  # the eyes, in the draw of the request
 	var size: Vector2i
 	var asked := 0      # bytes
 	var parts: Array[PackedByteArray] = []
@@ -74,6 +76,7 @@ class Shot:
 
 var last_ms := 0        # when a part last arrived
 var _source: RID        # the viewport with the eyes
+var _witness := Shutter.new(func() -> void: _waiting.drawn = true)    # on their camera
 var _targets := XRInterfaceExtension.new()    # only asked for the texture behind a render target
 var _waiting: Shot
 var _shot: Shot         # copied, not read to its end
@@ -91,6 +94,8 @@ var _layers: Array[RID] = []    # framebuffers
 
 func _init(eyes: Viewport) -> void:
 	_source = eyes.get_viewport_rid()
+	_witness.enabled = false
+	eyes.get_camera_3d().compositor.compositor_effects += [_witness] as Array[CompositorEffect]
 	size = Vector2i(2, 2)
 	own_world_3d = true
 	gui_disable_input = true
@@ -125,12 +130,15 @@ func _compile(rd: RenderingDevice, stages: Dictionary) -> RID:
 	return rd.shader_create_from_spirv(spirv)
 
 
-## Before each draw. Memory for the copy, at startup and when the eyes change their size, and
-## the next part of the pair under way.
-func pull(eyes: Vector2i) -> void:
+## Before each draw. Memory for the copy, at startup and when the eyes change their size.
+func fit(eyes: Vector2i) -> void:
 	if eyes != _pair_size:
 		_pair_size = eyes
 		RenderingServer.call_on_render_thread(_allocate.bind(eyes))
+
+
+## After each draw, once the headset has its frame: the next part of the pair under way.
+func pull() -> void:
 	if _shot:
 		RenderingServer.call_on_render_thread(_read)
 
@@ -170,6 +178,7 @@ func request(width: int, frame: Frame, done: Callable) -> void:
 	_waiting.width = width
 	_waiting.frame = frame
 	_waiting.done = done
+	_witness.enabled = true
 	render_target_update_mode = UPDATE_ONCE
 
 
@@ -178,9 +187,14 @@ func _take() -> void:
 	_waiting = null
 	if not shot:
 		return
+	_witness.enabled = false
+	# In a hidden session Godot leaves the eyes out of the draw, and only them. Their texture is
+	# then the last one shown, which belongs to the runtime.
+	if not shot.drawn:
+		shot.fail("The headset shows no picture now: its session is hidden or it stands by. state and history still work.")
+		return
 	var rd := RenderingServer.get_rendering_device()
 	var eyes := _targets.get_render_target_texture(RenderingServer.viewport_get_render_target(_source))
-	# Without a visible session the texture is an old one, and belongs to the runtime.
 	if shot.frame.eyes.size() != 2 or not eyes.is_valid() or rd.texture_get_format(eyes).array_layers != 2:
 		shot.fail("No stereo picture in this frame")
 		return
@@ -248,6 +262,7 @@ static func _pngs(parts: Array[PackedByteArray], eye: Vector2i, done: Callable) 
 	var bytes := PackedByteArray()
 	for part in parts:
 		bytes.append_array(part)
+	parts.clear()    # or the 37 MB stay until the next request
 	var pair := []
 	var n := eye.x * eye.y * 4
 	if bytes.size() != 2 * n:

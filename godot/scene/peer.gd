@@ -57,8 +57,9 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 		_at += w[1]
 		if _at < _out.size():
 			return true
-		_out = PackedByteArray()
 		_at = 0
+		_task = WorkerThreadPool.add_task(_forget, false, "scene: MCP sent")
+		return true
 	if _piece.is_valid():
 		_advance()
 		return true
@@ -224,3 +225,11 @@ func _encode(reply: Dictionary, data: Variant, pair: Array) -> void:
 			content.append({"type": "image", "mimeType": "image/png", "data": png})
 		reply.result = {"content": content}
 	_out = (JSON.stringify(reply, "", false) + "\n").to_utf8_buffer()
+	pair.clear()
+	reply.clear()
+
+
+## On a worker, as what a worker allocated must not be freed by the main thread: for a pair of
+## pictures glibc then returns megabytes to the kernel, which took up to 20 ms on a PC.
+func _forget() -> void:
+	_out = PackedByteArray()

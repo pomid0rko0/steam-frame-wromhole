@@ -311,8 +311,11 @@ func sample(id: String, timed: bool) -> Dictionary:
 		var b := body(id)
 		row.object = {"l": _field(b, &"l"), "n": xyz(_field(b, &"n")), "U": xyzw(_field(b, &"U"))} if b else null
 	if timed:
-		row.merge({"dt": dt, "frames_since_release": since_release, "timing": timing.data() if timing else null})
-	return _rounded(row)
+		row.merge({"frames_since_release": since_release, "timing": timing.data() if timing else null})
+	row = _rounded(row)
+	if timed:
+		row.dt = snappedf(dt, 0.000001)    # seconds: three digits would hide a late frame
+	return row
 
 
 func describe() -> Dictionary:

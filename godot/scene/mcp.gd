@@ -166,7 +166,7 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
-	eyes.pull(main.xr_view.size)
+	eyes.fit(main.xr_view.size)
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
 	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
 		return
@@ -204,6 +204,7 @@ func _before_draw() -> void:
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
 	views.rest()
+	eyes.pull()
 	if _draw:
 		_record.call()
 		_publish(_draw)
@@ -428,7 +429,12 @@ func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary)
 			return true
 	else:
 		reply.next = f.number
-	c.answer(reply)
+	# A wrong id must not read as a toy that did not exist yet.
+	if args.has("object") and reply.samples.all(func(r: Dictionary) -> bool: return r.object == null):
+		c.fail("No object %s in frames %d to %d. state.objects has the ids of a frame." % [
+				args.object, frames[0].number, reply.samples[-1].frame])
+	else:
+		c.answer(reply)
 	return false
 
 
@@ -453,10 +459,13 @@ func _line(c: Peer, found: Dictionary, reply: Dictionary) -> bool:
 ## Add the next node of todo to its parent's list. Between two draws it may have gone.
 func _grow(c: Peer, root: Dictionary, todo: Array) -> bool:
 	if todo.is_empty():
-		c.answer(root.nodes[0])
+		if root.nodes.is_empty():
+			c.fail("The node has just gone")
+		else:
+			c.answer(root.nodes[0])
 		return false
 	var next: Array = todo.pop_front()
-	if is_instance_valid(next[0]):
+	if is_instance_valid(next[0]) and next[0].is_inside_tree():
 		var d := _node(next[0], is_same(next[1], root))
 		next[1].nodes.append(d)
 		if next[2] > 0:
