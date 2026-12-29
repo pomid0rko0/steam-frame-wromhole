@@ -2,10 +2,10 @@
 // the pointing beams. The bodies out in the flat universes, seen through the curved zone, are only
 // colour on that quad (floor.gdshaderinc), drawn last and on the far plane: the depth buffer never
 // holds them, so a line far behind one would be drawn over it. Nor does it hold the floor, but for one
-// that goes through the zone, without foveation (floor.gdshaderinc). With the zone wholly under the floor
-// the other universe's lines would show through it, and at any height the tip of an arrow at the end of
-// a line, which is under it. Bodies seen straight and those in the zone are meshes, and the depth test
-// orders them.
+// that goes through the zone, without foveation (floor.gdshaderinc). What is itself under the floor the
+// includer drops by its height (v_h): the ways to a line's end and to the floor there are all but the
+// same, and a flat piece of a much bent image is off by more. Here only the light that goes under the
+// floor on its way. Bodies seen straight and those in the zone are meshes, and the depth test orders them.
 // The includer writes BEHIND_VERTEX(el, en, ex, ey, ez) in vertex(), this eye as geo_eye gives it,
 // and in fragment() discards where BEHIND(way) is true, way the light's way to what it draws there
 // (macros: Godot lets only vertex() write a varying). After geo.gdshaderinc and look.gdshaderinc.
@@ -43,16 +43,16 @@ varying flat vec4 v_d0;
 	v_dy = rays[1].x * ex + rays[1].y * ey + rays[1].z * ez; \
 	v_d0 = rays[2].x * ex + rays[2].y * ey + rays[2].z * ez;
 bool behind_quad(float way, float el, vec3 eye, vec3 en, vec4 D) {
-	vec3 t, w = vec3(0.0);
+	vec3 t, pos, dir;
 	float ca, sa, b, gap, sigma;
 	vec2 path;
-	bool lensed = geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)
-			&& !geo_floor_before(el, eye, en, t, ca, sa, b, gap, path);
-	if (lensed) w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
-	LensSeen s = lens_seen(el, eye, en, t, ca, sa, b, gap, sigma, lensed, w, false);
-	// This does not look for the floor in the zone: the depth buffer has it. A ray that comes out of the zone under the
-	// floor would meet it before the way out (s.way < w.y): it is under it since a place the depth buffer has.
-	return s.kind > 0 && s.way > w.y && s.way < way;
+	if (!geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)) return false;
+	// under the floor before the zone: nothing shows past the way into it
+	if (geo_floor_before(el, eye, en, t, ca, sa, b, gap, path)) return way > path.y;
+	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
+	geo_exit_at(en, t, b, w.x, pos, dir);
+	LensSeen s = lens_trace(pos, dir, (el < 0.0) == (w.z > 0.5) ? 1.0 : -1.0, w.y, true);
+	return s.kind == 2 && s.way < way;
 }
 #define BEHIND(way) behind_quad(way, v_be.w, v_eye_r, v_be.xyz, \
 	(FRAGCOORD.x / VIEWPORT_SIZE.x * 2.0 - 1.0) * v_dx + (FRAGCOORD.y / VIEWPORT_SIZE.y * 2.0 - 1.0) * v_dy + v_d0)
