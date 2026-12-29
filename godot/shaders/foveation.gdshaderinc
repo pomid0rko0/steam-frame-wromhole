@@ -870,8 +870,8 @@ void main() {
 		vec4 place = vec4(0.0);     // x, y and wd (GeoFloor) of the floor, or the sky's direction; and 1 over the way there
 		if (lensed) {
 			vec3 w;
+			bool told = fov_way(v, e, b, gap, sigma, ca >= 0.0, w);
 #ifdef FLOOR_IN_ZONE
-			w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
 			GeoFloor f;
 			met = uint(geo_floor(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, w.x, f));
 			if (f.low < 1e8) lows = vec2(min(lows.x, f.low), max(lows.y, f.low));
@@ -884,11 +884,9 @@ void main() {
 				deep = true;
 			}
 #else
-			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x))) {
-				met = 0u;
-				if (!fov_way(v, e, b, gap, sigma, ca >= 0.0, w)) one = false;
-			}
+			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x))) met = 0u;
 #endif
+			if (met != 2u && !told) one = false;
 			if (met == 0u) {
 				if (w.z > 0.5) side = -side;
 				geo_exit_at(e.yzw, t, b, w.x, from, dir);
@@ -1073,13 +1071,11 @@ void main() {
 	float ca, sa, b, gap, sigma;
 	lensed = used && geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
 	bool through = lensed;      // it comes out of the zone, or may
-#ifdef FLOOR_IN_ZONE
-	if (lensed) w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
-#else
+	if (lensed && !fov_way(id.z, e, b, gap, sigma, ca >= 0.0, w)) w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
+#ifndef FLOOR_IN_ZONE
 	if (i == 0u) s_deep = false;
 	barrier();
 	if (lensed) {
-		if (!fov_way(id.z, e, b, gap, sigma, ca >= 0.0, w)) w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
 		float d, phi, low;
 		vec2 path, clear = imageLoad(xt_img, ivec2(min(int(geo_atan2(sa, ca) * float(CLEAR_BINS) / GEO_PI), CLEAR_BINS - 1), 4 + int(id.z))).xy;
 		int met = geo_floor_may(e.x, eye, e.yzw, t, ca, sa, b, gap, w.x, d, phi, path, low);
