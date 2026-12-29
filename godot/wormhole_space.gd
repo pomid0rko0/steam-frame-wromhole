@@ -1114,13 +1114,13 @@ func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
 
 
 ## In fixed world coordinates a change of lift translates the hypersurface
-## vertically. Keep the old point as close as possible, on the new cut for
-## feet and on the whole hypersurface for free bodies. On the cylinder w,
+## vertically. Keep the old point as close as possible: with the floor, on the cut at its old height over it (a foot's 0,
+## a toy's, which so lies on as it lay), or on the whole hypersurface (who flies). On the cylinder w,
 ## not the (many-to-one) chart, says how far through the throat we are.
-func shifted_foot(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
+func with_floor(l: float, n: Vector3, vecs: Array, old_lift: float, over: float) -> Array:
 	var rr := r(l)
-	var p := sqrt(maxf((rr - old_lift) * (rr + old_lift), 0.0))
-	return _on_cut(l, n, vecs, p, -lift)
+	var z := over - old_lift
+	return _on_cut(l, n, vecs, sqrt(maxf((rr - z) * (rr + z), 0.0)), over - lift)
 
 
 func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:

@@ -193,14 +193,14 @@ func carry(Lc0: float) -> void:
 			var end := space.Lc - absf(c.l) if absf(c.l) < space.Lc else space.Lc + absf(c.l)
 			if end <= 1.7321 * c.half:
 				c.slack = -1.0           # another floor under it: what held it need not
-	_disturb({})
+	_disturb()
 	_met()
 
 
-## Wakes those of the toys asleep that are among bent, or that gravity would move now (_holds).
-func _disturb(bent: Dictionary) -> void:
+## Wakes those of the toys asleep that gravity would move now (_holds).
+func _disturb() -> void:
 	for b: Body in balls + cubes:
-		if asleep(b) and (bent.has(b) or not _holds(b)):
+		if asleep(b) and not _holds(b):
 			_rouse(b)
 
 
@@ -333,28 +333,39 @@ func drag(b: Body) -> float:
 	return 3.0 * AIR_DENSITY * DRAG_BALL / (8.0 * TOY_DENSITY * (b as Ball).radius)
 
 
-## The throat's centre moved vertically, it was old_lift over the floor (main.set_lift). Each toy keeps its place in the room as
-## near as the space allows. Away from the curved zone it does not move at all, and sleeps on if gravity lets it
-## (_holds), as in carry: the menu's row held calls this many times a second. In the zone, its floor too, all that
-## is new, and the whole toy has to be over it.
+## The throat's centre moved vertically, it was old_lift over the floor (main.set_lift). Each toy keeps its height over the
+## floor, and over the floor its place in the room, as near as the space allows: away from the curved zone it does not move at
+## all. So one that lies goes with the floor and stays on it but for what the floor bends between the two places, some
+## tenths of a millimetre a step of the menu's row, which calls this in every frame it is held. It sleeps on if gravity
+## lets it (_holds), as in carry. Kept at its place in the room it would be centimetres in the floor or over it.
+## Only at one asleep the floor is looked for here: the physics of this same frame does so at the others, and twice a frame
+## is more than there is time for with all the toys in the throat. What the floor bends is made good to the first order, as
+## the gap grows over a flat floor. A tenth is wrong at the most, and the next step looks again. One that this does not
+## bring within SLOP did not go with the floor but was thrown somewhere by it, and wakes.
 func shifted(old_lift: float) -> void:
-	var bent := {}
+	var with_floor := func(l: float, n: Vector3, vecs: Array) -> Array:
+		return space.with_floor(l, n, vecs, old_lift, space.r(l) * n.z + old_lift)
 	for b: Body in balls + cubes:
-		var least := absf(b.l)
 		# (which way was up goes along: by the radius and across it, which turn, it is not the same numbers)
 		var vecs := _carried(b) + ([(b as Cube).up] if b is Cube else [])
-		var at := space.shifted(b.l, b.n, vecs, old_lift)
+		var at: Array = with_floor.call(b.l, b.n, vecs)
 		if b is Cube:
 			(b as Cube).up = at[2].pop_back()
-		_place(b, at)
-		least = minf(least, absf(b.l))
-		if least < space.L + 2.0 * _size(b):
-			bent[b] = true
-			settle(b, 0.02 * SLOP, SLOP)
-		elif b is Cube:
 			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
-				return [r[0]] + space.shifted(r[1], r[2], r[3], old_lift))
-	_disturb(bent)
+				return [r[0]] + with_floor.call(r[1], r[2], r[3]))
+		var least := minf(absf(b.l), absf(at[0]))
+		_place(b, at)
+		if not asleep(b) or least >= space.L + 2.0 * _size(b):
+			continue
+		var gap := _gap([b.l, b.n, _carried(b)], b)
+		if gap > SLOP and b is Cube and not (b as Cube).rest.is_empty():
+			continue                         # it may lie on another
+		if absf(gap) > 10.0 * SLOP:
+			_rouse(b)
+		elif absf(gap) > SLOP:
+			_place(b, space.to_floor(b.l, b.n, _carried(b), space.height(b.l, b.n) - gap))
+	_disturb()
+	_met()
 
 
 ## How far over the floor b's lowest place would be at the pose at = [l, n, _carried], m; negative: how deep in it.
@@ -362,8 +373,11 @@ func _gap(at: Array, b: Body) -> float:
 	if b is Ball:
 		return space.floor_distance(at[0], at[1]) - (b as Ball).radius
 	var half := (b as Cube).half
-	return _floor_support(half, _box_at(at[0], at[1], at[2].slice(1)), INF).reduce(
-			func(least: float, pt: Array) -> float: return minf(least, pt[1]), INF)
+	var box := _box_at(at[0], at[1], at[2].slice(1))
+	var places := _floor_support(half, box, half)       # the corners under it, as a rule: half of them
+	if places.is_empty():
+		places = _floor_support(half, box, INF)
+	return places.reduce(func(least: float, pt: Array) -> float: return minf(least, pt[1]), INF)
 
 
 ## Bring the entire toy above the floor, carrying its velocity and axes, no higher than it has to be by more than tol.

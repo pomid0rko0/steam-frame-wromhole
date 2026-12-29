@@ -79,6 +79,7 @@ const LINE_WIDTH := 0.03        # half a line's width, m
 const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
 const LINE_ARROWS := 2
 const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
+const LINES_CALM := 0.04        # s: the height's row held changes the throat every 0.02 s (Menu.LiftRow), not in every frame
 const ARROW_GAP := 1.0          # m along a line between its arrows
 const ARROW_LENGTH := 0.24      # m
 const ARROW_HALF := 0.12        # half an arrow's width, m
@@ -307,7 +308,9 @@ func _ready() -> void:
 
 ## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
 ## stall a frame and leave SteamVR running at half rate.
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _lines_want >= 0.0:
+		_lines_want += delta
 	_lines_ready()
 	_lines_commands()
 	_zone_commands()
@@ -429,24 +432,24 @@ func space_changed() -> void:
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
-	_lines_want = Engine.get_process_frames()
+	_lines_want = 0.0
 	_arrows_shown(false)
 
 
 var _lines_task := -1           # WorkerThreadPool's task building the field lines, -1 none
-var _lines_want := -1           # the frame that last made them stale, -1: built or being built
+var _lines_want := -1.0         # s since the throat changed last and made them stale, -1: built or being built
 var _lines_built := []          # what it built: [line_chunks']
 
 
 func _lines_start() -> void:
-	_lines_want = -1
+	_lines_want = -1.0
 	_lines_built = []
 	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.rho0, space.h, space.fillet, space.lift), false, "field lines")
 
 
 ## Built for another length than the throat's now, or not built yet.
 func lines_stale() -> bool:
-	return _lines_want >= 0 or _lines_task >= 0
+	return _lines_want >= 0.0 or _lines_task >= 0
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
@@ -480,20 +483,21 @@ static func _free_commands(commands: Array[RID]) -> void:
 
 
 ## The field lines, built: in place, and shown if their view is on and they are not stale again.
-## Building them takes many frames, so while the length slides every result would be stale: start
-## once a frame has left the length alone. Off the main thread is not free for it either: both
-## threads take Godot's one lock on its table of objects, and the main thread spins on it for
-## milliseconds if the builder loses its processor holding it (issue #222).
+## Building them takes many frames, so while the menu's row slides every result would be stale: start
+## once the throat has been left alone for longer than the row held ever leaves it (LINES_CALM). Off
+## the main thread is not free for it either: both threads take Godot's one lock on its table of
+## objects, and the main thread spins on it for milliseconds if the builder loses its processor
+## holding it (issue #222).
 func _lines_ready() -> void:
 	if _lines_task >= 0:
 		if not WorkerThreadPool.is_task_completed(_lines_task):
 			return
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
-		if _lines_want < 0:
+		if _lines_want < 0.0:
 			_lines_set(_lines_built[0])
 			_arrows_shown(gravity_view == 2)
-	if _lines_want >= 0 and _lines_want < Engine.get_process_frames():
+	if _lines_want > LINES_CALM:
 		_lines_start()
 
 

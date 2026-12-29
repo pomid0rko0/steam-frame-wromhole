@@ -62,6 +62,7 @@ func _initialize() -> void:
 	_cuts()
 	_edge_support()
 	_settling()
+	_riding()
 	_supports()
 	_pinched_clearance()
 	_moving_floor()
@@ -121,12 +122,17 @@ func _moving_floor() -> void:
 				var start := v.l
 				var world := BallWorld.new(sp, scene)
 				var ball := world.add(v.l, v.n, Vector4.ZERO, 0.12, Color.WHITE)
-				var cube := world.add_cube(-v.l, v.n, Vector4.ZERO, v.frame, Vector3.ZERO, 0.1, Color.WHITE)
+				# on the throat's other side: in the shortest it would lie in the ball
+				var round_ := func(u: Vector4) -> Vector4: return Vector4(u.x, -u.y, -u.z, u.w)
+				var cube := world.add_cube(-v.l, Vector3(-v.n.x, -v.n.y, v.n.z), Vector4.ZERO, v.frame.map(round_), Vector3.ZERO, 0.1, Color.WHITE)
+				world.settle(ball)
+				world.settle(cube)
 				for k in range(1, 251):
 					var old := sp.lift
 					sp.lift = dir * k / 50.0
 					v.shifted(old)
 					world.shifted(old)
+					world.step(1.0 / 144.0, [])         # as in every frame drawn
 					clearance = minf(clearance, _head_clearance(v))
 					if v.standing:
 						pose = maxf(pose, _upright(v))
@@ -142,7 +148,9 @@ func _moving_floor() -> void:
 	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
 	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
 	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
-	U.check("the moving floor gets no deeper into a ball and a box than a resting contact leaves them", gap >= -BallWorld.SLOP - 1e-5, detail)
+	# after the physics, as they are drawn: it leaves a cube that slides over a bent floor at rest 0.75 mm in it as well, and
+	# takes one no deeper than this for lying (BallWorld._stands)
+	U.check("the moving floor gets no deeper into a ball and a box than one at rest", gap >= -2.0 * BallWorld.SLOP, detail)
 
 
 func _cuts() -> void:
@@ -686,6 +694,58 @@ func _supports() -> void:
 	U.check("the supports of a cube on the bent floor are its deepest places", missed < 5e-5 and wrong < 1e-5 and touching > 300,
 			"%d cubes in it, up to %s m deeper elsewhere (%s), a support up to %s m from its height" % [touching, _e(missed), where, _e(wrong)])
 	U.check("... found in a few looks", most <= 32 and looks > 0 and looks <= 10 * touching, "%.1f a cube, %d at most" % [float(looks) / touching, most])
+
+
+## The game's full set of toys asleep on the floor of a lowered throat, and the menu's row held. Every toy takes its time of
+## every frame, so count the looks at a toy's floor (_floor_support, by _gap and _stands). Lying ones have to go with the
+## floor: neither sink into it nor hang over it, and sleep on till gravity would move them.
+func _riding() -> void:
+	var looks := 0
+	var frames := 0
+	var off := 0.0
+	var early := []
+	var slept := 0
+	for cyl: float in [0.0, 10.0, 20.0]:
+		var s := WormholeSpace.new(3.0, 0.5 * cyl + 1.0, 1.0, 0.8)
+		var world := Looked.new(s, scene)
+		for i in BallWorld.MAX_CUBES:
+			var f := s.to_floor((s.Lc + 0.8) * (i - 2.5) / 2.5, Vector3(cos(i), sin(i), 0.0))        # none by another
+			var F := []
+			for v: Vector4 in [Vector4(1, 0, 0, 0), Vector4(0, 0, 0, 1), Vector4(0, 0, 1, 0)]:
+				F.append(WormholeSpace.tangent(f[1], v))
+			world.settle(world.add_cube(f[0], f[1], Vector4.ZERO, WormholeSpace.orthonormalize(F), Vector3.ZERO, 0.1 + 0.02 * i, Color.WHITE))
+		for i in 400:
+			world.step(1.0 / 144.0, [])
+		slept += world.cubes.filter(BallWorld.asleep).size()
+		var held := world.cubes.map(func(c: BallWorld.Cube) -> float: return c.slack)
+		for k in 140:
+			var old := s.lift
+			s.lift = old - 0.02
+			var was := world.cubes.filter(BallWorld.asleep)
+			world.looks = 0
+			world.shifted(old)
+			looks = maxi(looks, world.looks)
+			frames += 1
+			for c: BallWorld.Cube in was:
+				var gap := world._gap([c.l, c.n, BallWorld._carried(c)], c)
+				off = maxf(off, absf(gap))
+				# (_holds puts another up and slack in place of these while the cube stands)
+				if not BallWorld.asleep(c) and world._stands(c, [], {}) > (world._up(c) - c.up).length():
+					early.append(snappedf(s.lift, 0.01))
+			world.step(1.0 / 144.0, [])
+	U.check("the toys lie on the floor of a lowered throat, asleep, to begin with", slept == 3 * BallWorld.MAX_CUBES, "%d cubes" % slept)
+	U.check("the menu's height held: they go with the floor", off <= 1.01 * BallWorld.SLOP, "%d steps, at most %s m off it" % [frames, _e(off)])
+	U.check("... and sleep on as long as they would stand", early.is_empty(), "woken for nothing at %s m" % [early])
+	# a search for the place of each took four, and a cube awake after it as many a substep
+	U.check("... for two looks at a cube's floor a step at the most", looks <= 2 * BallWorld.MAX_CUBES, "%d for %d cubes" % [looks, BallWorld.MAX_CUBES])
+
+
+class Looked extends BallWorld:
+	var looks := 0
+
+	func _floor_support(a: float, box: Array, near := 0.0) -> Array:
+		looks += 1
+		return super(a, box, near)
 
 
 ## A ball well clear of the line of tangency despite its small H,

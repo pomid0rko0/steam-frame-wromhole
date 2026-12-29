@@ -1,7 +1,9 @@
 extends SceneTree
-## The menu's row «длина горла» held in the headset with toys in the throat, in the air and, the throat
-## lowered, on its floor: no frame may be late for its scripts at 144 Hz. The left controller's D-pad right to the longest throat, then left to the
-## shortest, through the headset's code path (tests/fake_hmd.gd). Exit status 1 on any failure:
+## The menu's rows «длина горла» and «высота центра» held in the headset with toys in the throat: no frame may be late for
+## its scripts at 144 Hz. The left controller's D-pad, through the headset's code path (tests/fake_hmd.gd). The length to
+## the longest throat, then to the shortest, the toys in the air and, the throat lowered, on its floor. The height from 15 m
+## down onto all the toys the game keeps, lying under the throat, and on till it is closed (BenchPlay.HIGH, CLOSED). Exit
+## status 1 on any failure:
 ##   godot -d --path . --resolution 64x64 --fixed-fps 144 -s res://tests/length_hold_test.gd
 ## This machine is not the headset, and it is busy with other tests: on GitHub's the same frame took from
 ## 2 to 8 ms, and nothing told its time on the Frame from that (issue #222). So the test counts what
@@ -45,6 +47,7 @@ var last := {}                  # the last frame (_after)
 var frames: Array[Dictionary] = []   # this pass's, since the row was first held
 var passes: Array[Array] = []
 var low: Array[Array] = []      # the same with the throat lowered, a pass for each of LOW
+var lowering: Array = []        # and the height's
 
 
 ## A node processed before all the others or after them.
@@ -147,7 +150,7 @@ func _count() -> void:
 
 func _after() -> void:
 	last = {"lines": 0, "took": 0.0, "asleep": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
-			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
+			"length": 2.0 * main.space.Lc, "lift": main.space.lift, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
 	_count()
 	frames.append(last)
 
@@ -232,6 +235,34 @@ func _pass(lift: float) -> Array:
 	return frames.duplicate()
 
 
+## The height held from BenchPlay.HIGH down onto the toys, all that the game keeps, and on till the throat is closed: its frames.
+func _lower() -> Array:
+	main.menu.set_open(false)
+	main.set_length(Main.LENGTH)
+	main.set_lift(BenchPlay.HIGH)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	main.rate.t = 0.0
+	BenchPlay.new(main).full_set()
+	var world := main.toys.world
+	world.pushes = {}
+	await _wait(1.3)
+	U.check("all the game's toys lie under the throat, the cubes asleep", world.balls.size() == BallWorld.MAX_BALLS and world.cubes.size() == BallWorld.MAX_CUBES
+			and world.cubes.all(BallWorld.asleep), "%d balls, %d cubes" % [world.balls.size(), world.cubes.size()])
+	main.menu.set_open(true)
+	U.check("the menu has the throat's height", main.menu.select("lift"))
+	await _wait(0.2)
+	frames.clear()
+	left.set_input(&"dpad_left", true)
+	for i in roundi((BenchPlay.HIGH - BenchPlay.CLOSED + 1.0) * RATE):       # a metre a second (Menu.LiftRow)
+		await process_frame
+		if main.space.lift < BenchPlay.CLOSED + 0.01:
+			break
+	left.set_input(&"dpad_left", false)
+	U.check("held, the height gets to %.1f m" % BenchPlay.CLOSED, main.space.lift < BenchPlay.CLOSED + 0.01, "%.2f m" % main.space.lift)
+	await _wait(PAUSE)
+	return frames.duplicate()
+
+
 func _run() -> void:
 	await _wait(0.2)
 	# nothing here looks at the eyes' pictures, and drawing them would take nine tenths of the test
@@ -244,6 +275,7 @@ func _run() -> void:
 		passes.append(await _pass(Main.LIFT))
 	for lift in LOW:
 		low.append(await _pass(lift))
+	lowering = await _lower()
 	_report()
 	U.finish(self, hmd, [left, right])
 
@@ -281,8 +313,8 @@ func _text(f: Dictionary) -> String:
 	var parts := PackedStringArray()
 	for i in Main.PARTS.size():
 		parts.append("%s %.1f" % [Main.PARTS[i], f.parts[i]])
-	return "%d lines, %.1f ms asleep, %d writes, at %.1f m; this machine's ms: %.1f, main's parts by the clock: %s" \
-			% [f.lines, f.asleep, f.writes, f.length, f.took, ", ".join(parts)]
+	return "%d lines, %.1f ms asleep, %d writes, %.1f m long, its centre at %.2f m; this machine's ms: %.1f, main's parts by the clock: %s" \
+			% [f.lines, f.asleep, f.writes, f.length, f.lift, f.took, ", ".join(parts)]
 
 
 ## What a line of script takes on this machine in that pass, ms. Of two frames in a row one often has a
@@ -317,6 +349,11 @@ func _report() -> void:
 	_counted("", passes, 3)
 	for i in LOW.size():
 		_counted("the throat's centre at %.1f m: " % LOW[i], [low[i]], 0)      # the balls roll out down its floor
+	# (between the floor's first touch and its closing the throat has them all, then they are at its mouth)
+	var on := lowering.filter(func(f: Dictionary) -> bool: return f.lift < 2.5 and f.lift > -2.0)
+	U.check("lowered: the cubes are all in the throat", on.size() > 4.0 * RATE and on.all(func(f: Dictionary) -> bool:
+			return f.in_zone.y == BallWorld.MAX_CUBES), "%d frames" % on.size())
+	_late("lowered: ", lowering, "lift")
 	if same:
 		var engine := _engine()
 		U.check("the engine's work in no frame takes as long as %d lines in every pass" % ENGINE, engine[0][0] < ENGINE,
@@ -327,7 +364,6 @@ func _report() -> void:
 ## three stay in the throat. The cubes all do.
 func _counted(scene: String, of: Array, balls: int) -> void:
 	var slid := 0
-	var built := 0
 	var emptied := 0
 	var all := []
 	for p: Array in of:
@@ -335,13 +371,23 @@ func _counted(scene: String, of: Array, balls: int) -> void:
 		for i in range(1, p.size()):
 			if p[i].length != p[i - 1].length:
 				slid += 1
-				built += int(p[i].building)
 				# the shortest throats let them out
 				emptied += int(p[i].length > Main.LENGTH and (p[i].in_zone.x < balls or p[i].in_zone.y < 3))
 	U.check(scene + "the toys are in the throat while its length changes", slid > 0 and emptied == 0, "%d of %d frames without them" % [emptied, slid])
-	# a build started then is of no use, its length gone before it is done, and it can hold up the
+	_late(scene, all, "length")
+
+
+## No frame of these does what makes one late. row: what the menu's row held changes.
+func _late(scene: String, all: Array, row: String) -> void:
+	var slid := 0
+	var built := 0
+	for i in range(1, all.size()):
+		if all[i][row] != all[i - 1][row]:
+			slid += 1
+			built += int(all[i].building)
+	# a build started then is of no use, its throat gone before it is done, and it can hold up the
 	# main thread (Renderer._lines_ready)
-	U.check(scene + "no field lines are built while the length changes", slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
+	U.check(scene + "no field lines are built while the %s changes" % row, slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
 	for rule: Array in [["runs %d lines of script" % LINES, "lines", LINES], ["sleeps %.0f ms" % ASLEEP, "asleep", ASLEEP],
 			["writes to a file", "writes", 1]]:
 		all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a[rule[1]] > b[rule[1]])
