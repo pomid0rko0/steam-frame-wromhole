@@ -2,8 +2,9 @@ extends RefCounted
 ## One simulation frame. Keep the identities of the toys so a hand, its aim and its pull all
 ## refer to the same body after a rewind, even across a reset. All mutable values are saved
 ## separately. Nothing here retains GPU resources or pixels from past frames.
-## Only the last frames are kept like this. The history has the others as plain values (codec.gd),
-## and gives them back with toys and hands of their own, again one body for all that refer to it.
+## Only the last frame is kept like this, and the live one under control. The history has all of them as
+## plain values (codec.gd) and gives them back with toys and hands of their own, again one body for all
+## that refer to it.
 
 var number: int
 var parent: int

@@ -72,7 +72,8 @@ var _rows := []                 # the newest frames (Codec.encode)
 var _blocks: Array[Block] = []  # those before them
 var _spent := []                # rows that are in a block now. Freed one by one: all at once they would take a frame's time
 var _trace: FrameTrace
-var _task := -1                 # the worker's, packs the first BLOCK of _rows into _made
+var _task := -1                 # the worker's, makes _made of _packing
+var _packing := []              # the first BLOCK of _rows. Held here, so that the worker is never the last to let one go
 var _made: PackedByteArray
 var _made_size := 0
 var _top: PackedByteArray       # _reserve
@@ -146,16 +147,18 @@ func _pack() -> void:
 		data.append_array(_made)
 		_made = PackedByteArray()
 		_blocks.append(Block.new(last - _rows.size() + 1, data, _made_size))
-		_spent.append_array(_rows.slice(0, BLOCK))
 		_rows = _rows.slice(BLOCK)
+		_spent.append_array(_packing)
+		_packing = []
 	if _task < 0 and _rows.size() >= BLOCK and not _trace.recent.has(_rows[BLOCK - 1][6]):
-		_task = WorkerThreadPool.add_task(_compress.bind(_rows.slice(0, BLOCK)), false, "scene: history")
+		_packing = _rows.slice(0, BLOCK)
+		_task = WorkerThreadPool.add_task(_compress, false, "scene: history")
 
 
 ## On a worker.
-func _compress(rows: Array) -> void:
+func _compress() -> void:
 	var all := PackedByteArray()
-	for row: Array in rows:
+	for row: Array in _packing:
 		all.append_array(Codec.pack(row))
 	_made_size = all.size()
 	_made = all.compress(FileAccess.COMPRESSION_ZSTD)
