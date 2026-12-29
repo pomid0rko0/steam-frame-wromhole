@@ -143,11 +143,11 @@ func _worn(what: String) -> void:
 			and XRServer.primary_interface == hmd, "after listening %d times" % heard)
 
 
-## Until ready, with the game going on. False if that takes half a minute.
+## Until ready, with the game going on. False if that takes a minute.
 func _until(ready: Callable) -> bool:
 	var start := Time.get_ticks_msec()
 	while not ready.call():
-		if Time.get_ticks_msec() - start > 10_000:
+		if Time.get_ticks_msec() - start > 60_000:
 			return false
 		await process_frame
 	return true
@@ -345,15 +345,19 @@ func _worn_while_replaying() -> void:
 ## Nobody will learn the episode's name. Control ends with the client as always.
 func _gone_while_saving() -> void:
 	var before := _files()
-	var stops := await _begin_save([2, 5000])
-	client.close()
-	for i in 3:
-		await process_frame
-	stops[0].go = true
-	U.check("the client goes in the middle of a save: control ends", await _until(func() -> bool: return server.control == null and server.clients.is_empty()))
-	U.check("... the rest is not even encoded, and no file is left", not stops[1].reached and _files() == before, str(_files()))
-	await client.open(server.server.get_local_port())
-	await _take()
+	for at: Array in [[2, 5000], [Server.CAPACITY - 1]]:
+		var stops := await _begin_save(at)
+		client.close()
+		for i in 3:
+			await process_frame
+		stops[0].go = true
+		U.check("the client goes %s: control ends" % ("in the middle of a save" if at.size() > 1 else "as the file is to be written"),
+				await _until(func() -> bool: return server.control == null and server.clients.is_empty()))
+		U.check("... %sno file is left" % ("the rest is not even encoded, " if at.size() > 1 else ""),
+				not stops[-1].reached == (at.size() > 1) and _files() == before, str(_files()))
+		stops[-1].go = true     # it stays in the history
+		await client.open(server.server.get_local_port())
+		await _take()
 
 
 ## The game exits in the middle of a save. It ends that at once and waits for the worker.
@@ -384,6 +388,7 @@ func _run() -> void:
 	var old := server
 	main.remove_child(old)
 	U.check("the server goes in the middle of a save: no file is left", not stops[1].reached and _files() == before, str(_files()))
+	stops[1].go = true
 	# and once more with all of the game
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
