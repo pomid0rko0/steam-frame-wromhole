@@ -176,7 +176,8 @@ func _hold(button: StringName, end: float) -> void:
 	await _wait(PAUSE)
 	left.set_input(button, false)
 	await _wait(PAUSE)
-	U.check("let go, the length is kept", is_equal_approx(Menu.saved_length(-1.0), end), "%.3f m" % Menu.saved_length(-1.0))
+	var kept: float = U.kept(main, "throat", "length", -1.0)
+	U.check("let go, the length is kept", is_equal_approx(kept, end), "%.3f m" % kept)
 	U.check("and the field lines are there for it", main.renderer.arrows_shown and not main.renderer.lines_stale())
 
 
