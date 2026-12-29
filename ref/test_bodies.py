@@ -245,9 +245,9 @@ class Stretches:
         self.eye = ctx.compute_shader('\n'.join((tg.HEADER, diagnostic, tg.godot_literals('\n'.join(code[name] for name in ('layout', 'geo', 'zone_body'))), EYE)))
         for name in ('g_prof', 'g_prof2'):
             self.eye[name] = uploads[name]
-        params = np.zeros((30, 4), 'f4')
-        params[:3] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
-        params[28] = 1, 1, 1, self.NEARS
+        params = np.zeros((31, 4), 'f4')
+        params[:2], params[4] = (uploads['g_prof'], uploads['g_prof2']), uploads['g_tabx']
+        params[29] = 1, 1, 1, self.NEARS
         self.params = ctx.buffer(params.tobytes())
         self.eyes, self.bodies = ctx.buffer(reserve=224), ctx.buffer(reserve=16 * (4 * LAYOUT['BODY_SLOTS'] + 1))
         self.tiles = ctx.buffer(reserve=5 * 16 * LAYOUT['BODY_SLOTS'] + 112 + 80)
