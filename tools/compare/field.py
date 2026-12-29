@@ -28,7 +28,7 @@ MAX_SHADE = 1e-4        # of the colour, linear: single precision
 MAX_SIZE = 5e-3         # m a strip's width or a side of an arrow may be off (0.0025, where the space bends the most),
 MAX_TILT = 0.2          # a cosine: a strip's way across from the line's, an arrow's base from its axis (0.07),
 MAX_HUE = 0.04          # of an arrow's colour (0.02), and
-MAX_TOLD = 1e-3         # of what a corner says of its colour against its other corners', and of where the outline is
+MAX_TOLD = 1e-3         # of what a corner says of its colour against its other corners', of where the outline is, and of its height (m)
 MAX_END = 1e-3          # m over the floor, or g left where a line ends in the air
 # docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
 PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
@@ -101,8 +101,8 @@ def corners(v):
 
 def shape(parts, data, v):
     """How far strips and arrows are from the size they must have (m), and what their corners say from what they must: the colour
-    of an arrow's or a strip's other corners, how far each corner is in the coloured part and in the line's (Renderer._line_chunks), and
-    whether it is an arrow's."""
+    of an arrow's or a strip's other corners, how far each corner is in the coloured part and in the line's (Renderer._line_chunks), its
+    height over the throat's centre, and whether it is an arrow's."""
     split, wide, rim, (length, half) = 2 * (v['steps'] + 1), v['wide'], v['edge'], v['arrow']
     places = np.stack([parts[..., 0], np.arctan2(parts[..., 1], parts[..., 2])], -1)
 
@@ -122,7 +122,8 @@ def shape(parts, data, v):
     along = middle[:, np.minimum(np.arange(1, middle.shape[1] + 1), middle.shape[1] - 1)] - middle[:, np.maximum(np.arange(middle.shape[1]) - 1, 0)]
     turned = [tilt(strip[:, 0] - strip[:, 1], along.reshape(-1, 2), strip.mean(1))[on]]
     across = np.array([[-rim, 2 * wide + rim], [2 * wide + rim, -rim]])
-    told = [says[:, 0, 0] - says[:, 1, 0], says[:, :, 1] - np.c_[across, [1, 1], [0, 0]], says[:, :, 2] - np.c_[across, np.zeros((2, 2))]]
+    told = [says[:, 0, 0] - says[:, 1, 0], says[:, :, 1] - np.c_[across, [1, 1], [0, 0]], says[:, :, 2, :2] - across]
+    told += [data[:, :, 2, 2] - rays.r_of(parts[..., 0]) * parts[..., 2], data[:, :, 2, 3]]
     arrow, says = places[:, split:].reshape(-1, 3, 2), data[:, split:].reshape(-1, 3, 3, 4)
     some = np.abs(arrow - arrow[:, :1]).max((1, 2)) > 0
     arrow, says, flat = arrow[some], says[some], says[~some]
@@ -168,6 +169,9 @@ def shaped(parts, data, v):
     b = data.copy()
     b[:, split:, 0, :3] *= 0.9
     yield 'arrows darker', parts, b
+    b = data.copy()
+    b[:, :, 2, 2] += 0.01
+    yield 'a centimetre higher', parts, b
 
 
 def wrong(lines, v):
