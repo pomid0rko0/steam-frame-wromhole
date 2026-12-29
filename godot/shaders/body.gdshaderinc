@@ -54,11 +54,10 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
-#if defined(ARROWS) || defined(ZONE)
+// No face is culled. With a body at the face one eye may be inside it, or so near that the near plane cuts its near side
+// open: all that eye has of the body are the faces turned away, and with cull_back the body would be gone from it and stay
+// in the other eye.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
-#else
-render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
-#endif
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
