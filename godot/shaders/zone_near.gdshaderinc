@@ -101,27 +101,25 @@ struct NearHit {
 
 // Where along a stretch, by its polynomial at a ray, that ray is on the stretch's piece, piece as its head has it: a turn at a
 // mouth of the cylinder is on it for one ray and past it for the next, so there the piece is carried on past its end
-float near_w(vec4 c[6], float t) { return c[0].z + t * (c[1].z + t * (c[2].z + t * (c[3].z + t * (c[4].z + t * c[5].z)))); }
 vec2 near_real(vec4 c[6], float piece) {
 	float mouth = g_prof.z, side = piece < 0.0 ? -1.0 : 1.0;
 	bool tube = abs(piece) == 2.0;
-	vec2 w = vec2(near_w(c, -1.0), near_w(c, 1.0)), ends = vec2(-1.0, 1.0);
+	// both ends at once
+	vec2 t = vec2(-1.0, 1.0), w = c[0].z + t * (c[1].z + t * (c[2].z + t * (c[3].z + t * (c[4].z + t * c[5].z))));
 	if (tube ? min(w.x, w.y) > mouth || max(w.x, w.y) < -mouth : max(side * w.x, side * w.y) < mouth) return vec2(1.0, -1.0);
-	for (int i = 0; i < 2; i++) {
-		float at = i == 0 ? w.x : w.y;
-		if (tube ? abs(at) <= mouth : side * at >= mouth) continue;
-		float edge = tube ? (at < 0.0 ? -mouth : mouth) : side * mouth, t = 0.0;
-		vec2 a = vec2(-1.0, w.x - edge), b = vec2(1.0, w.y - edge);
-		for (int k = 0; k < 4; k++) {
-			t = a.x - a.y * (b.x - a.x) / (b.y - a.y);
-			vec2 m = vec2(t, near_w(c, t) - edge);
-			if (m.y * a.y > 0.0) a = m;
-			else b = m;
-		}
-		if (i == 0) ends.x = t;
-		else ends.y = t;
+	bvec2 out_ = tube ? greaterThan(abs(w), vec2(mouth)) : lessThan(side * w, vec2(mouth));
+	vec2 edge = mouth * (tube ? mix(vec2(1.0), vec2(-1.0), lessThan(w, vec2(0.0))) : vec2(side));
+	vec2 at0 = vec2(-1.0), at1 = vec2(1.0), off0 = w.x - edge, off1 = w.y - edge, to = t;
+	for (int i = 0; i < 4; i++) {
+		to = at0 - off0 * (at1 - at0) / (off1 - off0);
+		vec2 off = c[0].z + to * (c[1].z + to * (c[2].z + to * (c[3].z + to * (c[4].z + to * c[5].z)))) - edge;
+		bvec2 low = greaterThan(off * off0, vec2(0.0));
+		at0 = mix(at0, to, low);
+		off0 = mix(off0, off, low);
+		at1 = mix(to, at1, low);
+		off1 = mix(off, off1, low);
 	}
-	return ends;
+	return mix(t, to, out_);
 }
 
 // The rays of a span differ the most in how far they have turned round the throat on the way: by radians, next to the ray that
@@ -136,67 +134,44 @@ vec2 near_turn(uint n, float f, inout ZoneBody q) {
 	q.slab[1] = sc.y * q.slab[1] - sc.x * across;
 	return sc;
 }
-NearHit near_hit(vec4 p, vec3 d, float piece, vec2 sc) {
-	return NearHit(p.w, int(abs(piece)) & 7, vec3(sc.y * p.x - sc.x * p.y, sc.y * p.y + sc.x * p.x, p.z), vec3(sc.y * d.x - sc.x * d.y, sc.y * d.y + sc.x * d.x, d.z));
-}
 
-// The way in to the body along stretch n, f (-1..1) across its span: 2 if it is nearer than h.len, then h is that. Else 1 if
-// a ray may be in there that is off this one by no more than wide.x (halves of the span) across it, or wide.y metres round
-// the eye's direction; 0 none is.
-int near_meet(uint n, float f, ZoneBody q, vec2 wide, inout NearHit h) {
+// The way in to the body along stretch n, f (-1..1) across its span, or if the eye is in it (within) the way out: 2 if it is
+// nearer than h.len, then h is that. Else 1 if a ray may be in there that is off this one by no more than wide.x (halves of
+// the span) across it, or wide.y metres round the eye's direction; 0 none is.
+int near_meet(uint n, float f, ZoneBody q, vec2 wide, bool within, inout NearHit h) {
 	// the way's bend there at most, half its metres, the piece (and 8, or if some of it is past a mouth, the sign of the fillet's
 	// side), and how many metres apart rays half a span apart are
 	vec4 head = NEAR_ROW(n, 0), c[6];
 	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 1 + 4 * i) + f * (NEAR_ROW(n, 2 + 4 * i) + f * (NEAR_ROW(n, 3 + 4 * i) + f * NEAR_ROW(n, 4 + 4 * i)));
 	vec2 ends = head.z < 7.5 ? near_real(c, head.z) : vec2(-1.0, 1.0), sc = near_turn(n, f, q);
 	// first a body that much bigger
-	float size = q.size, ball = q.ball, by = wide.x * head.w + wide.y, t = by > 0.0 ? -1.0 : ends.x, last = by > 0.0 ? 1.0 : ends.y;
+	float by = wide.x * head.w + wide.y, t = by > 0.0 ? -1.0 : ends.x;
+	vec2 last = by > 0.0 ? vec2(1.0, ends.y) : ends.yy;
 	q.size += by;
 	q.ball += 2.0 * by;
 	int met = by > 0.0 ? 0 : 1;
-	for (int i = 0; i < ZONE_STEPS && t <= last; i++) {
+	for (int i = 0; i < (within ? 4 : 1) * ZONE_STEPS && t <= last.x; i++) {
 #ifdef COUNT_STEPS
 		count_step();
 #endif
 		vec4 p = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))));
 		if (p.w >= h.len) break;
 		vec3 d = normalize(c[1].xyz + t * (2.0 * c[2].xyz + t * (3.0 * c[3].xyz + t * (4.0 * c[4].xyz + t * 5.0 * c[5].xyz))));
-		float step = zone_step(q, p.xyz, d, head.x, 0.0, ZONE_TOL + ZONE_SEEN * p.w);
-		if (step == 0.0) {
+		float step = within ? zone_step_out(q, p.xyz, d, head.x) : zone_step(q, p.xyz, d, head.x, 0.0, ZONE_TOL + ZONE_SEEN * p.w);
+		if (within ? step < ZONE_OUT * q.size : step == 0.0) {
 			if (met == 1) {
-				h = near_hit(p, d, head.z, sc);
+				h = NearHit(p.w, int(abs(head.z)) & 7, vec3(sc.y * p.x - sc.x * p.y, sc.y * p.y + sc.x * p.x, p.z), vec3(sc.y * d.x - sc.x * d.y, sc.y * d.y + sc.x * d.x, d.z));
 				return 2;
 			}
 			met = 1;
-			q.size = size;
-			q.ball = ball;
+			q.size -= by;
+			q.ball -= 2.0 * by;
 			t = max(t, ends.x);
-			last = ends.y;
+			last.x = last.y;
 			continue;
 		}
 		t += step / head.y;
 	}
 	return by > 0.0 ? met : 0;
-}
-
-// The way out of a body the eye is in along stretch n, one of those from the eye on: true if it ends on it nearer than
-// h.len, then h is that
-bool near_leave(uint n, float f, ZoneBody q, inout NearHit h) {
-	vec4 head = NEAR_ROW(n, 0), c[6];
-	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 1 + 4 * i) + f * (NEAR_ROW(n, 2 + 4 * i) + f * (NEAR_ROW(n, 3 + 4 * i) + f * NEAR_ROW(n, 4 + 4 * i)));
-	vec2 ends = head.z < 7.5 ? near_real(c, head.z) : vec2(-1.0, 1.0), sc = near_turn(n, f, q);
-	float t = ends.x;
-	for (int i = 0; i < 4 * ZONE_STEPS && t <= ends.y; i++) {
-		vec4 p = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))));
-		if (p.w >= h.len) return false;
-		vec3 d = normalize(c[1].xyz + t * (2.0 * c[2].xyz + t * (3.0 * c[3].xyz + t * (4.0 * c[4].xyz + t * 5.0 * c[5].xyz))));
-		float step = zone_step_out(q, p.xyz, d, head.x);
-		if (step < ZONE_OUT * q.size) {
-			h = near_hit(p, d, head.z, sc);
-			return true;
-		}
-		t += step / head.y;
-	}
-	return false;
 }
 #endif
