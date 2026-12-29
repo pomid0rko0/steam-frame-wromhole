@@ -56,19 +56,18 @@ Every built-in sin and cos goes through the headset driver's range reduction
   the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
     shooting backwards from known tangencies on sharp and broad fillets; and no ray that meets it is one of those
     an eye's row (zone_way.gdshaderinc) tells to be clear of it;
-  the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
   projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
 See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
 XFAIL a measured discrepancy on a particular input (ref/crease.py). FAIL and XPASS (an
-unexpected fix) both exit nonzero. Eye offsets are checked only on the app profile (main).
+unexpected fix) both exit nonzero.
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images paths exit zone tail eye floor]   (all, or those checks;
+   python3 ref/test_gpu.py [numbers profile images paths exit zone tail floor]   (all, or those checks;
                                                                              -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them. The known errors
 at the crease are recorded on the default ones."""
@@ -131,7 +130,6 @@ DIRECTION = 5e-4
 LENGTH_REL = 1e-2
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
-EYE_POS, EYE_AXES = 2e-5, 3e-4
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
 IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
 IMAGE_J = 7                  # the app's throat: images up to at least this one
@@ -149,8 +147,6 @@ layout(local_size_x=64) in;
 uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
 uniform float g_beta;
 uniform sampler2DArray g_paths;     // a body's table (mode 12), slot 0, one eye
-uniform float head_l; uniform vec3 head_n; uniform vec4 head_f[3]; uniform vec3 head_pos;
-uniform vec3 vb0; uniform vec3 vb1; uniform vec3 vb2;
 layout(std430, binding=0) buffer In { vec4 inp[]; };
 layout(std430, binding=1) buffer Out { vec4 outp[]; };
 uniform int mode;
@@ -175,11 +171,6 @@ void main() {
 		vec4 d = geo_see(a.x, a.yzw, c.x, c.yzw, len, arr, fell);
 		outp[O] = vec4(d.x, length(d.yzw), len, 0.0);
 		outp[O + 1] = vec4(0.0, fell, ref_rays, ref_injected);
-	} else if (mode == 3) {     // a = the eye's place in the room: (l, n), then ex, ey, ez
-		mat4 iv = mat4(vec4(vb0, 0.0), vec4(vb1, 0.0), vec4(vb2, 0.0), vec4(a.xyz, 1.0));
-		float el; vec3 en; vec4 ex, ey, ez;
-		geo_eye(iv, vec3(0.0), el, en, ex, ey, ez);
-		outp[O] = vec4(el, en); outp[O + 1] = ex; outp[O + 2] = ey; outp[O + 3] = ez;
 	} else if (mode == 5 || mode == 10) {   // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as floor.gdshaderinc
 		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
@@ -2616,61 +2607,6 @@ def unrolled_checks(name, S, gpu, rng):
     return fails
 
 
-def eye_checks(S, gpu, rng):
-    """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
-    worst_p = worst_a = 0.0
-    for k in range(300):
-        l = rng.choice([0.0, S.Lc + 0.3, S.L - 0.2, S.L + 2.0, -(S.Lc + 0.5)]) + rng.uniform(-0.2, 0.2)
-        n = unit(rng.normal(size=3)); n[2] = abs(n[2]) + 0.2; n = unit(n)
-        # an orthonormal frame of tangent vectors (U_l, u)
-        A = []
-        for v in rng.normal(size=(3, 4)):
-            v[1:] -= np.dot(v[1:], n) * n
-            for a in A:
-                v -= np.dot(v, a) * a
-            A.append(unit(v))
-        head_pos = rng.uniform(-1, 1, 3)
-        off = unit(rng.normal(size=3)) * rng.uniform(0, 0.06)
-        basis = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-        p = gpu.prog
-        p['head_l'] = l; p['head_n'] = tuple(n); p['head_pos'] = tuple(head_pos)
-        p['head_f'].write(np.array(A, 'f4').tobytes())
-        p['vb0'] = tuple(basis[:, 0]); p['vb1'] = tuple(basis[:, 1]); p['vb2'] = tuple(basis[:, 2])
-        o = gpu.run(3, [[*(head_pos + off), 0, 0, 0, 0, 0]], out_per=4)
-        # RK4 along the offset, the frame carried
-        T = off[0] * A[0] + off[1] * A[1] + off[2] * A[2]
-        dist = np.linalg.norm(T)
-        el, en, F = rk4_eye(S, l, n, T, dist, A)
-        axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
-        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
-    return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
-                     f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
-
-
-def rk4_eye(S, l, n, T, dist, A):
-    if dist == 0:
-        return l, n, A
-
-    def f(y):
-        l, n, vl, v = y[0], y[1:4], y[4], y[5:8]
-        r = float(S.r(l)); k = float(S.dr(l)) / r
-        vv = v @ v
-        out = [vl, *(v / r), k * vv, *(-k * vl * v - vv / r * n)]
-        for j in range(3):
-            Ul, u = y[8 + 4 * j], y[9 + 4 * j:12 + 4 * j]
-            uv = u @ v
-            out += [k * uv, *(-k * Ul * v - uv / r * n)]
-        return np.array(out)
-    y = np.r_[l, n, T[0] / dist, T[1:] / dist, np.concatenate(A)]
-    steps = 200
-    hs = dist / steps
-    for _ in range(steps):
-        k1 = f(y); k2 = f(y + hs / 2 * k1); k3 = f(y + hs / 2 * k2); k4 = f(y + hs * k3)
-        y = y + hs / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-    return y[0], unit(y[1:4]), [y[8 + 4 * j:12 + 4 * j] for j in range(3)]
-
-
 def numbers_check():
     """Every number of the shaders the same float32 as Godot writes it into GLSL."""
     changed, count, files = [], 0, 0
@@ -2689,10 +2625,10 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'eye', 'floor')
+CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'floor')
 # the pieces run apart: (the check that asks for it, its name), the longest first
 PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths'), ('tail', 'tail'),
-          ('profile', 'profile'), ('images', 'images'), ('eye', 'eye'), ('floor', 'floor'))
+          ('profile', 'profile'), ('images', 'images'), ('floor', 'floor'))
 
 
 class UsageError(ValueError):
@@ -2703,7 +2639,7 @@ def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
     of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
     what the app gives the shaders of PROFILES."""
-    if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
+    if index not in range(len(PROFILES)):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
         raise UsageError(f'unknown GPU piece {piece!r}')
@@ -2730,8 +2666,6 @@ def piece_checks(index, piece, path):
         return zone_mesh_checks(name, S, gpu, rng)
     if piece == 'tail':
         return tail_checks(name, S, gpu, rng) + (unrolled_checks(name, S, gpu, rng) if S.Lc > 0 else 0)
-    if piece == 'eye':
-        return eye_checks(S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
 
 
@@ -2767,7 +2701,7 @@ def pieces(asked, path):
     piece by piece in the checks' order."""
     fails = 0
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
-            if piece in asked and (piece != 'eye' or name == 'the app')]
+            if piece in asked]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
     def start():

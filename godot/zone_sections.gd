@@ -6,7 +6,6 @@ extends CompositorEffect
 ## See docs/geometry.md, «Предметы в кривой зоне» for the method and
 ## shaders/zone_sections.gdshaderinc for the pass inputs and texture layouts.
 ##
-## Keep the eyes in sync with the vertex shaders by using the render camera (geo_eye).
 ## The indirect draw lists split meshes into runs of columns so the front of a ring can
 ## fill the view without paying to draw the back. Precomputing field-line vertices
 ## also avoids repeating their path search during tile binning.
@@ -57,7 +56,6 @@ var _tab: RID                       # the sweep table's RD texture (geo.gdshader
 var _grid := Vector4.ZERO           # columns, the fine mesh's rows, the coarse mesh's, a slot's rows
 var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
 var _floor := Vector2.ZERO          # (lift, beta)
-var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _bodies_bytes := PackedByteArray()   # set_bodies' rows as the buffer takes them; empty: sent
 var _counts := Vector2i.ZERO        # balls and cubes in the zone
 var _list: RID                      # list_tex's (a row a list, then the bodies' rows)
@@ -80,6 +78,7 @@ var _mutex := Mutex.new()
 # the tail of the bodies' images under foveation (Foveation.render_tail): Renderer's foveation, whether
 # the tail is drawn (Renderer.tail_shown) and how (tail_strips)
 var foveation: Foveation
+var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 var tail_on := true
 var tail_strips := true
 
@@ -119,8 +118,8 @@ func setup(columns: int, fine_rows: int, coarse_rows: int) -> void:
 	var c := RDTextureFormat.new()
 	c.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
 	c.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	c.width = maxi(2 * Renderer.ZONE_IMAGES + TAIL_TEXELS, 4 + Renderer.BODY_SLOTS)
-	c.height = Renderer.BODY_SLOTS + 1   # last row: eye, view axes, then the cubes' third axes
+	c.width = maxi(2 * Renderer.ZONE_IMAGES + TAIL_TEXELS, Renderer.BODY_SLOTS)
+	c.height = Renderer.BODY_SLOTS + 1   # last row: the cubes' third axes, a texel a slot
 	c.array_layers = 2
 	c.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
 	var zero := PackedByteArray()
@@ -178,16 +177,6 @@ func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, flo
 		_tab = t
 		_sets.clear()
 	_floor = floor_
-	_mutex.unlock()
-
-
-## Each frame: the head as Renderer.set_head has it.
-func set_head(l: float, n: Vector3, hf: PackedVector4Array, head_pos: Vector3) -> void:
-	var h := PackedFloat32Array([n.x, n.y, n.z, l, head_pos.x, head_pos.y, head_pos.z, 0.0])
-	for v in hf:
-		h.append_array([v.x, v.y, v.z, v.w])
-	_mutex.lock()
-	_head = h
 	_mutex.unlock()
 
 
@@ -309,7 +298,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(400)
+	_ubo = _rd.uniform_buffer_create(416)
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
 
 
@@ -467,7 +456,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var bodies := _bodies_bytes
 	_bodies_bytes = PackedByteArray()
 	var p := PackedFloat32Array(_space)
-	p.append_array(_head)
 	var lines := _lines_on and _line_out.is_valid() and _line_cmd.is_valid()
 	var line_n := _line_n
 	var line_images := _line_images
@@ -481,11 +469,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if buffers == null or data == null:
 		return
 	var views := mini(buffers.get_view_count(), 2)
-	var cam := data.get_cam_transform()
 	p.append_array([_floor.x, _floor.y, 0.0, 0.0])
-	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
-		p.append_array([c.x, c.y, c.z, 0.0])
-	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
+	p.append_array(eyes.rows)
 	for v in 2:
 		var eo := data.get_view_eye_offset(mini(v, views - 1))
 		p.append_array([eo.x, eo.y, eo.z, 0.0])
