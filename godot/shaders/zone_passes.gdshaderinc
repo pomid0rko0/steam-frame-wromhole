@@ -477,8 +477,8 @@ void main() {
 		zt.axes[5u * i + 4u] = vec4(second.xyz, N.w);
 	}
 	uint n = ZONE_BINS, bin = gl_GlobalInvocationID.x;
-	vec4 e = EYE(0, v), places = EYE(6, v);
-	vec2 parts = EYE(5, v).zw;
+	vec4 e = EYE(0, v), places = EYE_ENDS(1, v);
+	vec2 parts = EYE_ENDS(0, v).zw;
 	float from = zone_chi(float(bin), bin, parts, places), to = zone_chi(float(bin + 1u), bin, parts, places);
 	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, from, to, zb.body[4u * i], zone_reach(zone_cube(int(i)), zone_size(int(i))));
 	if (from >= to || (u.az.x < 0.0 && u.az.y > GEO_PI) || !zone_shown(v, zb.body[4u * i], u.az, from, to)) u = ZoneSpan(0u, vec2(-1.0, 4.0), 1e9);
@@ -553,7 +553,7 @@ void near_ray(uint listed) {
 	e = EYE(0, v);
 	C = zb.body[4u * i0];
 	eye = EYE(4, v).xyz;
-	z = zone_way(e.x, eye, e.yzw, zone_chi(float(bin) + 0.5 + 0.4999 * near_f(j), bin, EYE(5, v).zw, EYE(6, v)));
+	z = zone_way(e.x, eye, e.yzw, zone_chi(float(bin) + 0.5 + 0.4999 * near_f(j), bin, EYE_ENDS(0, v).zw, EYE_ENDS(1, v)));
 	cube = zone_cube(int(i0));
 	size = zone_size(int(i0));
 	reach = 1.02 * zone_reach(cube, size);
@@ -1036,7 +1036,7 @@ void main() {
 		aside = cos(mid) * aside + sin(mid) * cross(e.yzw, aside);
 	}
 	uint at;
-	vec3 bins = zone_bins(chi, rad, EYE(5, v).zw, EYE(6, v), at);
+	vec3 bins = zone_bins(chi, rad, EYE_ENDS(0, v).zw, EYE_ENDS(1, v), at);
 	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), 0u, floatBitsToUint(cone), 0u);
 	for (uint left = known & (1u << (zb.n.x + zb.n.y)) - 1u; left != 0u; left &= left - 1u) {
 		int b = findLSB(left);
@@ -1324,10 +1324,10 @@ void main() {
 	float wide = 0.6 * s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * length(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v)));
 	uint may = 0u, first;
 	float sa = length(D.yzw), sr = sin(min(wide, 1.5));
-	vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
+	vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE_ENDS(0, v).zw, EYE_ENDS(1, v), first);
 	uint others = tile.y;
 	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);
-	vec2 parts = EYE(5, v).zw, ends = vec2(zone_place(max(chi - wide, 0.0), parts, EYE(6, v)), zone_place(min(chi + wide, GEO_PI), parts, EYE(6, v)));
+	vec2 parts = EYE_ENDS(0, v).zw, ends = vec2(zone_place(max(chi - wide, 0.0), parts, EYE_ENDS(1, v)), zone_place(min(chi + wide, GEO_PI), parts, EYE_ENDS(1, v)));
 	// (over a body, only of one that may be before it)
 	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), whole ? far : 1.05 * abs(imageLoad(out_img, ivec3(q, v)).a));
 	for (; others != 0u; others &= others - 1u) {
@@ -1356,8 +1356,8 @@ void main() {
 	uvec2 at = zl.texels[uint(fovp.room.z) + listed];
 	uint v = at.x >> 24 & 1u;
 	ivec2 low = ivec2(at.x & 0xfffu, at.x >> 12 & 0xfffu) - 1;
-	vec4 e = EYE(0, v), places = EYE(6, v);
-	vec2 parts = EYE(5, v).zw, p;
+	vec4 e = EYE(0, v), places = EYE_ENDS(1, v);
+	vec2 parts = EYE_ENDS(0, v).zw, p;
 	float rho, s, k;
 	fov_texel(vec2(low) + 0.5, v, p, rho, s, k);
 	vec4 D = zone_ray(v, p);
@@ -1521,8 +1521,8 @@ void main() {
 	far = 1.01 * intBitsToFloat(min(most, floatBitsToInt(1e9)));
 #endif
 #endif
-	vec4 e = EYE(0, v), places = EYE(6, v);
-	vec2 parts = EYE(5, v).zw;
+	vec4 e = EYE(0, v), places = EYE_ENDS(1, v);
+	vec2 parts = EYE_ENDS(0, v).zw;
 	ZoneAsk ask = ZoneAsk(ZONE_NONE, ZONE_NONE, vec3(1e9), 1e9, 0u, 1e9);
 	if (on) {
 		ZoneRay r = zone_ray_of(e, parts, places, zone_ray(v, p));
@@ -1614,7 +1614,7 @@ void main() {
 	if (met) {
 		zone_through(a, v, p, s);
 		vec4 e = EYE(0, v);
-		ZoneRay r = zone_ray_of(e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p));
+		ZoneRay r = zone_ray_of(e, EYE_ENDS(0, v).zw, EYE_ENDS(1, v), zone_ray(v, p));
 		met = near_meet(a.y & 0x3fffu, zone_across(r), i, e.yzw, r.t, (a.x >> 26 & 1u) != 0u, way, h);
 	}
 #if ZONE_OF == 1
@@ -1674,7 +1674,7 @@ void main() {
 	float rho, s, k;
 	if (!fov_texel(vec2(at_), v, p, rho, s, k)) return;
 	vec4 e = EYE(0, v);
-	ZoneSeen seen = zone_seen(int(v), e, zone_ray_of(e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p)), tile.y, abs(imageLoad(out_img, id).a));
+	ZoneSeen seen = zone_seen(int(v), e, zone_ray_of(e, EYE_ENDS(0, v).zw, EYE_ENDS(1, v), zone_ray(v, p)), tile.y, abs(imageLoad(out_img, id).a));
 	if (seen.body >= 0) {
 		float edge;
 		int face;

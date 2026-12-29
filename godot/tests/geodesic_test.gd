@@ -20,6 +20,9 @@ extends SceneTree
 ##    (SIGHTS): given how far the path turned and to which side, it finds that one of all the geodesics
 ##    between the two points, its length and direction, within SIGHT_TOL of the way (of 1 m if it is shorter).
 ##    WormholeSpace.ray's points lie on those paths, as near, and its chords stray CHORD from them at most.
+## 5. SpaceEyes.row, an eye up to 0.12 m from the head, the camera turned any way: the eye and the camera's axes
+##    there, within EYE_TOL, and what goes with r there. An eye at the last float32 before the zone's edge, on it and after it has
+##    r on the same side of Rout, as the shaders tell the sides by (geo.gdshaderinc: el >= g_prof.w, b >= Rout).
 ## Each of 1 to 3: where the path ends (in the same universe as the reference's, 2 and 3) and where three
 ## transported vectors point, within TOL (the vectors' own single precision is about 1e-6 at these
 ## distances). Near r_min a path is so sensitive to its direction that a change in its last stored
@@ -36,6 +39,8 @@ const CASES := 60               # per profile: 1
 const GRAZING := 20             # per profile: 2, and 3
 const REF_STEP := 0.002         # m
 const TOL := 2e-5               # m, and for unit vectors
+const EYES := 60                # per profile: 5
+const EYE_TOL := 2e-6           # m, and for unit vectors: a few of float32's last digits, which the shaders get them in
 
 var sp: WormholeSpace
 
@@ -87,9 +92,56 @@ func _initialize() -> void:
 			var s_in := sqrt(rr * rr - b * b) - sqrt(sp.Rout * sp.Rout - b * b)
 			paths.append(_inward(rng, sg * (rr - sp.Rout + sp.L), b, s_in + rng.randf_range(0.1, 2.0)))
 		_check_sensitive("geodesic grazing the shell, throat %s" % [pr], paths)
+		_eyes(rng, pr)
 	for pr in SIGHTS:
 		_sight(rng, pr)
 	U.finish(self)
+
+
+# 5
+func _eyes(rng: RandomNumberGenerator, pr: Array) -> void:
+	var worst_p := 0.0
+	var worst_f := 0.0
+	var worst_r := 0.0
+	for i in EYES:
+		# at the zone's edge, the fillet's other end, the middle, and anywhere
+		var l: float = [sp.L, sp.Lc, 0.0, rng.randf_range(0.0, sp.L + 3.0)][i % 4] * (1.0 if i % 8 < 4 else -1.0) + rng.randf_range(-0.1, 0.1)
+		var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		var e := WormholeSpace._normal_to(n)
+		var f := n.cross(e)
+		var turn := Basis.from_euler(TAU * Vector3(rng.randf(), rng.randf(), rng.randf()))
+		var axes := [turn.x, turn.y, turn.z].map(func(a: Vector3) -> Vector4:
+			var u := a.y * e + a.z * f
+			return Vector4(a.x, u.x, u.y, u.z))
+		var room := Vector3(rng.randf_range(-2.0, 2.0), rng.randf_range(0.5, 2.0), rng.randf_range(-2.0, 2.0))
+		var cam := Transform3D(Basis.from_euler(TAU * Vector3(rng.randf(), rng.randf(), rng.randf())), room + 0.05 * _random_tangent(rng, n).x * Vector3.ONE)
+		var off := cam.affine_inverse() * (room + rng.randf_range(0.0, 0.12) * Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized())
+		var got := SpaceEyes.row(sp, [l, n, axes, room], cam, off)
+		var way := cam * off - room
+		var T: Vector4 = way.x * axes[0] + way.y * axes[1] + way.z * axes[2]
+		var want := _reference(l, n, T.normalized(), T.length(), axes)
+		var en := Vector3(got[1], got[2], got[3])
+		worst_p = U.worst(worst_p, (sp.embed(got[0], en) - sp.embed(want[0], want[1])).length())
+		# r, r - rho0, and the root of u = (r - rho0) / 2R, which stops at the fillet's end
+		var far := _prof(want[0], signf(want[0]))[0] - sp.rho0
+		worst_r = U.worst(worst_r, maxf(absf(got[16] - sp.rho0 - far), maxf(absf(got[18] - far), absf(got[17] - sqrt(minf(far / sp.fillet, 1.0) / 2.0)))))
+		for k in 3:
+			var axis: Vector3 = cam.basis[k]
+			var A := Vector4(got[4 + 4 * k], got[5 + 4 * k], got[6 + 4 * k], got[7 + 4 * k])
+			worst_f = U.worst(worst_f, (sp.embed_vector(got[0], en, A)
+					- sp.embed_vector(want[0], want[1], axis.x * want[2][0] + axis.y * want[2][1] + axis.z * want[2][2])).length())
+	U.check("the eyes, throat %s" % [pr], worst_p < EYE_TOL and worst_f < EYE_TOL and worst_r < EYE_TOL,
+			"%d: place off by %s m at most, r there by %s, the camera's axes by %s" % [EYES,
+			String.num_scientific(worst_p), String.num_scientific(worst_r), String.num_scientific(worst_f)])
+	# float32's numbers next to the edge, by their bits
+	var edge := PackedFloat32Array([sp.L, sp.Rout]).to_byte_array().to_int32_array()
+	var wrong := []
+	for by in range(-3, 4):
+		var at := PackedInt32Array([edge[0] + by, edge[1]]).to_byte_array().to_float32_array()
+		var r_eye := SpaceEyes.row(sp, [at[0], Vector3.RIGHT, [Vector4.ZERO, Vector4.ZERO, Vector4.ZERO], Vector3.ZERO], Transform3D.IDENTITY, Vector3.ZERO)[16]
+		if (by >= 0 and r_eye < at[1]) or (by < 0 and r_eye > at[1]):
+			wrong.append(by)
+	U.check("an eye next to the zone's edge has r on its side, throat %s" % [pr], wrong.is_empty(), "wrong %s last digits off it" % [wrong] if wrong else "")
 
 
 # 4

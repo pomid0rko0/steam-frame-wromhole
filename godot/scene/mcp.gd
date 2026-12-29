@@ -16,6 +16,7 @@ const Log := preload("res://scene/log.gd")
 const CAPACITY := Tools.HISTORY
 const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
+const NO_CONTROL := "This connection needs take_control first. Only with permission and nobody wearing the headset."
 var server := TCPServer.new()
 var clients: Array[Peer] = []
 var tools := Tools.list()
@@ -30,6 +31,9 @@ var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
+## For a long call in a draw under control, instead of Peer.SLICE_US. No frame goes to the headset then,
+## but whoever puts it on waits for this one to end.
+var control_us := 3000
 var controller: Peer
 var job := {}
 var _draw: Frame
@@ -122,7 +126,7 @@ func _poll() -> void:
 			socket.disconnect_from_host()
 	for i in range(clients.size() - 1, -1, -1):
 		var c := clients[i]
-		if not c.poll(build, tools, _call):
+		if not c.poll(build, tools, _call, control_us if control else Peer.SLICE_US):
 			if c == controller:
 				_release()
 			if c == _releasing:
@@ -356,7 +360,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				c.answer(_state(current))
 		_:
 			if c != controller:
-				c.fail(c.ended + "This connection needs take_control first. Only with permission and nobody wearing the headset.")
+				c.fail(c.ended + NO_CONTROL)
 			elif tool == "release":
 				_releasing = c
 				_release()
@@ -366,25 +370,12 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if tool == "play_episode":
-		var clip := Episode.new(main.scene)
-		var error := clip.open(args.episode)
-		if error != "":
-			c.fail(error)
-			return
-		var until := int(args.get("until", clip.info.last))
-		if until < clip.info.first or until > clip.info.last:
-			c.fail("Requested frame outside episode [%d, %d]" % [clip.info.first, clip.info.last])
-			return
-		if until == clip.info.first and args.mode == "simulate":
-			c.fail("Simulation needs input after the initial state. For one frame use mode state.")
-			return
-		job = {"step": false, "args": args, "first": clip.info.first, "index": clip.info.first,
-				"end": until, "clip": clip}
+		var opened := Episode.new(main.scene)
+		c.work(opened.open.bind(args.episode), _show.bind(c, args, opened))
 		return
-	var changes: Dictionary = args.get("changes", {})
-	var color: Dictionary = changes.get("color", {})
 	if tool == "step":
-		if not color.is_empty() and not current.body(color.object):
+		var changes: Dictionary = args.get("changes", {})
+		if changes.has("color") and not current.body(changes.color.object):
 			c.fail("Unknown object in current frame")
 			return
 		Frame.configure(main, changes)
@@ -396,28 +387,72 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if not _frame(first) or not _frame(end) or first > end:
 		c.fail("Invalid range in [%d, %d]" % [_first(), last])
 		return
-	var frames: Array[Frame] = []
-	for i in range(first, end + 1):
-		var f := _frame(i)
-		if i > first and f.parent != i - 1:
-			c.fail("Range crosses a branch at frame %d" % i)
-			return
-		if tool == "save_episode" and i > first and f.updates != frames[-1].updates + 1:
-			c.fail("Missing simulation step before frame %d" % i)
-			return
-		if not color.is_empty() and not f.body(color.object):
-			c.fail("Object absent at frame %d" % i)
-			return
-		frames.append(f)
+	# Hold the frames themselves, the first of them last. The game may be recording again before all are taken.
+	var at := first % CAPACITY
+	var beyond := at + end - first + 1
+	var frames := history.slice(at, beyond)
+	frames.append_array(history.slice(0, maxi(beyond - CAPACITY, 0)))
+	frames.reverse()
+	var clip: Episode
 	if tool == "save_episode":
-		var clip := Episode.new(main.scene)
-		var error := clip.save(frames, build, main.build_info)
-		if error != "":
-			c.fail(error)
-		else:
-			c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+		clip = Episode.new(main.scene, c)
+		clip.begin(first, end, build, main.build_info)
+	c.gather(_walk.bind(c, args, frames, clip))
+
+
+## Take the next frame to replay or, with a clip, to save. They have to be one recording.
+func _walk(c: Peer, args: Dictionary, frames: Array[Frame], clip: Episode) -> bool:
+	var f: Frame = frames.pop_back()
+	var next: Frame = frames[-1] if frames else null
+	var object: String = args.get("changes", {}).get("color", {}).get("object", "")
+	var error := ""
+	if object != "" and not f.body(object):
+		error = "Object absent at frame %d" % f.number
+	elif next and next.parent != f.number:
+		error = "Range crosses a branch at frame %d" % next.number
+	elif next and clip and next.updates != f.updates + 1:
+		error = "Missing simulation step before frame %d" % next.number
+	elif clip:
+		error = clip.add(f)
+	if error != "":
+		c.fail(error)
+	elif next:
+		if clip and clip.full():
+			c.work(clip.pack)
+		return true
+	elif clip:
+		c.work(clip.write, _saved.bind(c, clip))
+	else:
+		_show("", c, args, null)
+	return false
+
+
+## Whether or not control has ended meanwhile: the episode is of recorded frames, not of the scene.
+func _saved(error: String, c: Peer, clip: Episode) -> void:
+	if error != "":
+		c.fail(error)
+	else:
+		c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+
+
+## Begin with the frames of the history or of the opened clip.
+func _show(error: String, c: Peer, args: Dictionary, clip: Episode) -> void:
+	if error == "" and c != controller:
+		error = c.ended + NO_CONTROL    # someone may have put the headset on meanwhile
+	if error != "":
+		c.fail(error)
+		return
+	var first: int = clip.info.first if clip else int(args.first)
+	var end := int(args.get("until", clip.info.last) if clip else args.get("last", first))
+	if clip and (end < first or end > clip.info.last):
+		c.fail("Requested frame outside episode [%d, %d]" % [first, clip.info.last])
+		return
+	if clip and end == first and args.mode == "simulate":
+		c.fail("Simulation needs input after the initial state. For one frame use mode state.")
 		return
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
+	if clip:
+		job.clip = clip
 
 
 func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:

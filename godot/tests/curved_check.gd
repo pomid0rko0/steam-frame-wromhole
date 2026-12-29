@@ -89,17 +89,25 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 const KNOWN := {}
 # These places have no other picture. They are here for the bodies, and on so long a throat the lens loses images of the scene's objects thinner
 # than its texels, and the texels next to the photon sphere show more of another turn's floor and sky than view.py lets pass.
-const ALONE := [28, 30]
-# After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
-# its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
-# were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
-# texels a third of the picture away. In the next, with the scene's own gaze (nought), a ball level with the eyes had a slit
-# across it, where the images after many turns meet (issue #322).
-const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)], [140, Vector3.ZERO]]
+const ALONE := [28, 31]
+# After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
+# place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
+# eye does not see all, "unseen" is what bodies it does not in the first picture (both see both kinds at every place
+# above), "unseen_in_view" what of all there is in the other, as UNSEEN has it.
+# In the first pieces of a cube's far images were missing, at no place above, and the eyes look at them: a few pixels
+# wide, they are lost in foveation's texels a third of the picture away. In the second the eyes are in the bend at
+# the end of the long throat, side by side aslant to it, and the right one looks along its edge, where there are many
+# images to a pixel: turned by a fiftieth of a pixel it shows other bodies and another sky. A step from the head to the
+# eye that was only nearly right turned it so, and the places above all passed: in the throat's cylinder, where nothing
+# bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323). In the third a ball level
+# with the eyes had a slit across it, where the images after many turns meet (issue #322).
+const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
+		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]},
+		{"scene": 140}]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
 # tolerance. And at this place with foveation they show less than half as much across, at the outer edge of what each eye sees (the tangents
-# of the left eye's: left, right, bottom, top; the right one's the other way round), by pixels as fine as the headset's, where one ray draws two of an outline each way
-# (zone_passes.gdshaderinc, cell_step) and the far images are thinner than a texel. There the flat worlds' bodies are left out: the lens shows them
+# of the left eye's: left, right, bottom, top; the right one's the other way round), by pixels as fine as the headset's, where the far images
+# are thinner than foveation's texels. There the flat worlds' bodies are left out: the lens shows them
 # by its own texels, many times as long as these pixels, and loses an image thinner than one (issue #309). The place's other picture shows all
 const FINE_PLACE := 8
 const FINE_VIEW := Vector4(-1.142, -0.209, -0.583, 0.373)
@@ -153,8 +161,8 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
-var crowd := {}                 # the scene of CROWDS, if it is one
-var gaze := Vector3.ZERO        # and its gaze
+var asked := {}                 # the line of CROWDS, if it is one,
+var crowd := {}                 # and its scene
 var whole_view: Array[Vector4] = []  # the frusta the eyes had before FINE_VIEW
 var angles := BenchAngles.new()
 
@@ -166,8 +174,8 @@ func _initialize() -> void:
 		place = PLACES[k]
 	else:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
-		crowd = scenes[CROWDS[k - PLACES.size()][0]]
-		gaze = CROWDS[k - PLACES.size()][1].normalized()
+		asked = CROWDS[k - PLACES.size()]
+		crowd = scenes[asked.scene]
 	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
 	U.keep_throat(_asked_length(), _asked_lift())
 	if k == FINE_PLACE and _fov():
@@ -189,7 +197,8 @@ func _process(_delta: float) -> bool:
 		main.renderer.show_scene(false)
 		if crowd:
 			angles._place(main, crowd)
-			hmd.gaze = angles.direction if gaze == Vector3.ZERO else gaze
+			var gaze: Vector3 = asked.get("gaze", angles.direction).normalized()
+			hmd.gaze = gaze
 			main.hold = true
 			# (a held scene does not follow the eyes: Main._process)
 			main.gaze_dir = hmd.gaze
@@ -477,7 +486,9 @@ func _dump(path: String, view := false) -> void:
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
-		d.view.unseen = UNSEEN.get(k, [[], []])
+		d.view.unseen = asked.get("unseen_in_view", UNSEEN.get(k, [[], []]))
 		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
+	else:
+		d.unseen = asked.get("unseen", [[], []])
 	U.save_json(d, path)

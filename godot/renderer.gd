@@ -16,7 +16,7 @@ const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
-const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
+const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's as set_head has it, at most (with room to spare)
 const LINE_IMAGES := 6          # images drawn of the field lines
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
@@ -83,13 +83,14 @@ var _line_commands_old: Array[RID] = []     # draw commands of the field lines' 
 var _lines_pending := {}        # chunks waiting for their draw command (_lines_commands)
 var beams: Array[MeshInstance3D] = []
 var floor_quad: MeshInstance3D
-var foveation := Foveation.new()   # the floor, the sky, the lens and the bodies in the zone (on the camera's compositor: Main)
-var field_lines := FieldLines.new()   # the gravity view's lines in the views (there too)
+# on the camera's compositor (Main), in this order
+var space_eyes: SpaceEyes            # where the eyes are, for the two below and every material
+var foveation := Foveation.new()     # the floor, the sky, the lens and the bodies in the zone
+var field_lines := FieldLines.new()  # the gravity view's lines in the views
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
 var zone_count := Vector2i.ZERO  # of them in the curved zone or reaching into it: balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
-var _head: Array = [0.0, Vector3.RIGHT]     # set_head's (l, n)
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
 var lens_static := PackedVector4Array()   # the scene's static objects for the lens list, A's then B's, z from the floor
 var lens_static_n := Vector2.ZERO
@@ -98,6 +99,9 @@ var lens_static_n := Vector2.ZERO
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	space = p_space
 	scene = p_scene
+	space_eyes = SpaceEyes.new(space)
+	foveation.eyes = space_eyes
+	field_lines.eyes = space_eyes
 	_lens_statics()
 
 
@@ -130,6 +134,8 @@ func _setup_materials() -> void:
 func _ready() -> void:
 	_setup_materials()
 	var play: Node3D = get_parent().get_parent()
+	for m in materials():
+		m.set_shader_parameter("space_eyes", space_eyes.tex)
 	upload_space()
 	floor_quad = MeshInstance3D.new()
 	var q := QuadMesh.new()
@@ -279,7 +285,7 @@ func _exit_tree() -> void:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
 	for r in [_line_inst, _line_mm, _outline_inst, _outline_mm]:
 		RenderingServer.free_rid(r)
-	for fx in [foveation, field_lines]:
+	for fx in [space_eyes, foveation, field_lines]:
 		fx.release()
 	RenderingServer.call_on_render_thread(_free_commands.bind(commands))
 
@@ -349,23 +355,14 @@ func _arrows_shown(on: bool) -> void:
 
 
 ## Each frame: the head in the curved space (l, n), its frame [right, up, back] there (the play
-## space's axes) and its place in the room; the shaders put each view's eye there.
+## space's axes) and its place in the room. SpaceEyes puts each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
-	var f := PackedVector4Array(hf)
-	_head = [l, n]
-	for m in materials():
-		var k := beam_mats.find(m)
-		if k >= 0 and not beams[k].visible:
-			continue                    # a beam not drawn: set_beam's frame sets it before this
-		m.set_shader_parameter("head_l", l)
-		m.set_shader_parameter("head_n", n)
-		m.set_shader_parameter("head_f", f)
-		m.set_shader_parameter("head_pos", head_pos)
-	foveation.set_head(l, n, f, head_pos)
-	field_lines.set_head(l, n, f, head_pos)
+	space_eyes.set_head(l, n, hf, head_pos)
 	# the bodies seen straight (body.gdshaderinc, DIRECT: the scene's objects, the toys out in a flat
 	# universe) only from an eye out of the curved zone in their own universe, from anywhere else their
-	# vertices only go off the picture: not drawn then (the eyes within DIRECT_MARGIN of the head)
+	# vertices only go off the picture. Which eyes are out there SpaceEyes finds as the frame is drawn,
+	# the headset's pose read again. Here the GPU is only spared those that no eye can be out for: the
+	# head is DIRECT_MARGIN or more within the zone
 	var outside := absf(l) >= space.L - DIRECT_MARGIN
 	for k in statics.size():
 		RenderingServer.instance_set_visible(statics[k].get_instance(), statics[k].visible and outside and (l > 0.0) == (k == 0))
@@ -416,7 +413,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
 	var zoned: Array = []       # their rows (zone_passes.gdshaderinc's ZoneBodies), each with how far it is from the head
-	var head := space.embed(_head[0], _head[1])
+	var head := space_eyes.head()
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])

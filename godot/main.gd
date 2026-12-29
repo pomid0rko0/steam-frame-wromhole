@@ -199,7 +199,7 @@ func _ready() -> void:
 	if not in_xr:
 		target.size_changed.connect(foveation.resize)
 	foveation.resize()
-	camera.compositor.compositor_effects = [foveation, renderer.field_lines]
+	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.field_lines]
 
 	rate = FrameRate.new()
 	rate.main = self

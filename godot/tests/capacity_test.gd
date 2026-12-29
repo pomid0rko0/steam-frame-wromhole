@@ -96,7 +96,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
 	# the nearest to the head first: a ray that meets one need not look behind it
-	var head := main.space.embed(r._head[0], r._head[1])
+	var head := r.space_eyes.head()
 	var near := Array(centres)
 	near.sort_custom(func(a: Vector4, b: Vector4) -> bool: return a.distance_squared_to(head) < b.distance_squared_to(head))
 	zone_c = PackedVector4Array(near)

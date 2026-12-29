@@ -111,17 +111,22 @@ static func set_length(main: Node, m: float) -> void:
 		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
 
 
-## The last line and the exit status. A simulated headset and controller trackers are taken down
-## first: left up at exit, they abort Godot, and the exit status would say nothing.
+## The last line and the exit status.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
 	print("FAILURES: ", fails)
+	unplug(hmd, trackers)
+	tree.quit(1 if fails > 0 else 0)
+
+
+## Take down a simulated headset and controller trackers: left up at exit, they abort Godot, and the
+## exit status would say nothing.
+static func unplug(hmd: XRInterface, trackers: Array) -> void:
 	for t: XRTracker in trackers:
 		XRServer.remove_tracker(t)
 	if hmd:
 		XRServer.primary_interface = null
 		hmd.uninitialize()
 		XRServer.remove_interface(hmd)
-	tree.quit(1 if fails > 0 else 0)
 
 
 ## A key press or release, as the desktop's input: seen from the next frame on, or at once with

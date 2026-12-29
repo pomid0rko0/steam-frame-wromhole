@@ -84,8 +84,8 @@ layout(std430, binding = 1) buffer Out { vec4 outp[]; };
 uniform vec4 ray;
 void main() {
 	if (gl_GlobalInvocationID.x > 0u) return;
-	vec4 e = EYE(0, 0u), places = EYE(6, 0u);
-	vec2 parts = EYE(5, 0u).zw;
+	vec4 e = EYE(0, 0u), places = EYE_ENDS(1, 0u);
+	vec2 parts = EYE_ENDS(0, 0u).zw;
 	ZoneRay r = zone_ray_of(e, parts, places, ray);
 	uint near;
 	ZoneAsk k = zone_ask(0, e, parts, places, r, 1u, 1e9, vec2(0.0), near);

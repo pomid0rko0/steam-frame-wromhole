@@ -671,9 +671,8 @@ func _throat() -> void:
 		return
 	# hand and head: the geodesic between them is as long as the hand is from the head in the room
 	var h := _hand(1)
-	var head_l: float = main.renderer.ball_mat.get_shader_parameter("head_l")
-	var head_n: Vector3 = main.renderer.ball_mat.get_shader_parameter("head_n")
-	var gap := sp.toward(head_l, head_n, h.ball.l, h.ball.n).length()
+	var head: Array = main.renderer.space_eyes._head
+	var gap := sp.toward(head[0], head[1], h.ball.l, h.ball.n).length()
 	U.check("in the throat the hand is the room's distance from the head along the space", absf(gap - (p - HEAD).length()) < 1e-3,
 			"%.4f m (%.4f)" % [gap, (p - HEAD).length()])
 	# round and turning, 30 frames: the ball keeps its offset in the hand's axes
@@ -1210,12 +1209,13 @@ func _log() -> void:
 			if k == order[4]:
 				right.set_input(&"grip", order[5])
 			await _step(1)
-			at[k] = main.started_us / 1e6
+			at[k] = main.started_us     # whole us, as the log subtracts them: seconds would round otherwise at half a ms
 		OS.delay_msec(100)              # the journal's thread
-		var want := ["at %.3f s: .*grip %.2f to 0" % [at[order[2]], order[5]],
-				"at %.3f s: .*grip %.2f back after %.3f s" % [at[order[4]], order[5], at[order[4]] - at[order[2]]]]
+		var want := ["at %.3f s: .*grip %.2f to 0" % [at[order[2]] / 1e6, order[5]],
+				"at %.3f s: .*grip %.2f back after %.3f s" % [at[order[4]] / 1e6, order[5], (at[order[4]] - at[order[2]]) / 1e6]]
 		if order[1] >= 0:
-			want += ["at %.3f s: .*pose lost" % at[order[1]], "at %.3f s: .*pose back after %.3f s" % [at[order[3]], at[order[3]] - at[order[1]]]]
+			want += ["at %.3f s: .*pose lost" % (at[order[1]] / 1e6),
+					"at %.3f s: .*pose back after %.3f s" % [at[order[3]] / 1e6, (at[order[3]] - at[order[1]]) / 1e6]]
 		var missing := want.filter(func(w: String) -> bool:
 				return not lines.got.any(func(line: String) -> bool: return RegEx.create_from_string(w).search(line) != null))
 		U.check("%s goes: the log has when, and for how long" % order[0], missing.is_empty(), "missing %s in %s" % [missing, lines.got])
