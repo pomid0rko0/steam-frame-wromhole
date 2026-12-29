@@ -70,7 +70,7 @@ func stop() -> void:
 	main.hold = true
 
 
-## Where the feet are and the head looks (Bench._axis_l).
+## Where the feet are and the head looks (Bench.pose).
 func pose() -> Array:
 	var look := main.look_angles()
 	return [main.viewer.l, look.x, look.y, 0.0]
