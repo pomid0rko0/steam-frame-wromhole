@@ -74,56 +74,69 @@ void main() {
 '''
 
 
-# The same by the stretches: slot 0 for eye 0's ray by a workgroup's queue (zone_ask); zone_seen of a ray alone has to say the same. The first output's second number is 1 if the ray may meet
-# the body past them, for ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body
-# where zone_seen says that none of them is near it, and how many have none and are told so
+# The same by the stretches, as ZONE_ASK and ZONE_MEET have it: along the one that may show the body the soonest, the next, then all. zone_seen,
+# which goes along all at once, has to say the same. The first output's second number is 1 if the ray may meet the body past them, for
+# ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body where zone_ask says that
+# none of them is near it, and how many have none and are told so; 1 if zone_seen says something else; 1 if near_past was sure of a body
+# the ray does not meet (once in fifty is enough for what asks that)
 STRETCHES = '''
 layout(local_size_x = 64) in;
 layout(std430, binding = 1) buffer Out { vec4 outp[]; };
 uniform vec4 ray;
 void main() {
-	uint me = gl_LocalInvocationIndex;
-	float off = 0.0;
-	zone_queue(me);
-	barrier();
-	uint more = me == 0u ? zone_ask(0u, 0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, off) : 0u;
-	barrier();
-	zone_answer(me);
-	barrier();
-	zone_answered(me);
-	barrier();
 	if (gl_GlobalInvocationID.x > 0u) return;
-	ZoneSeen s = zone_seen_of(0u, 0, more, off), alone = zone_seen(0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, vec2(0.0), ZONE_TURNS);
-	vec3 n;
+	vec4 e = EYE(0, 0u), places = EYE(6, 0u);
+	vec2 parts = EYE(5, 0u).zw;
+	ZoneRay r = zone_ray_of(e, parts, places, ray);
+	uint near;
+	ZoneAsk k = zone_ask(0, e, parts, places, r, 1u, 1e9, vec2(0.0), near);
+	NearHit h, one;
+	h.len = 1e9;
+	h.on = 0;
+	h.at = h.dp = vec4(0.0);
+	bool met = false;
+	for (int i = 0; i < 2; i++) {
+		uint of = i == 0 ? k.first : k.second;
+		if (of == ZONE_NONE || k.soon[i] >= h.len) continue;
+		if (!near_meet(of & 0x3fffu, zone_across(r), 0, e.yzw, r.t, (of >> 18 & 1u) != 0u, h.len, one)) continue;
+		h = one;
+		met = true;
+	}
+	if (k.soon.z < h.len) {
+		ZoneSeen more = zone_seen(0, e, r, 1u, h.len);
+		if (more.body == 0) {
+			h = more.h;
+			met = true;
+		}
+	}
+	uint left = met ? 0u : k.more;
+	ZoneSeen alone = zone_seen(0, e, r, 1u, 1e9);
+	vec3 n, t;
 	float ca, sa, b, gap, sigma;
-	vec3 t;
-	geo_exit_ray(EYE(0, 0u).x, EYE(4, 0u).xyz, EYE(0, 0u).yzw, ray, ca, sa, t, b, gap, sigma);
-	vec4 P = vec4(s.at.x * EYE(0, 0u).yzw + s.at.y * s.t, s.at.z);
-	outp[0] = vec4(float(s.body == 0), float(s.left), s.way, float(s.on));
-	outp[1] = P;
-	vec4 e = EYE(0, 0u);
-	float sa_ = length(ray.yzw), chi = geo_atan2(sa_, e.x < 0.0 ? -ray.x : ray.x), missed = 0.0, told = 0.0;
-	vec3 aside = cross(e.yzw, s.t);
-	for (int k = 0; k < 12; k++) {
-		vec2 wide = vec2(k < 4 ? 0.002 : (k < 8 ? 0.02 : 0.1), 0.0), by = 1.3 * vec2((k & 2) == 0 ? 1 - (k & 1) * 2 : 0, (k & 2) == 0 ? 0 : 1 - (k & 1) * 2);
+	geo_exit_ray(e.x, EYE(4, 0u).xyz, e.yzw, ray, ca, sa, t, b, gap, sigma);
+	outp[0] = vec4(float(met), float(left), h.len, float(h.on));
+	outp[1] = h.at;
+	float sa_ = length(ray.yzw), missed = 0.0, told = 0.0;
+	for (int m = 0; m < 12; m++) {
+		vec2 wide = vec2(m < 4 ? 0.002 : (m < 8 ? 0.02 : 0.1), 0.0), by = 1.3 * vec2((m & 2) == 0 ? 1 - (m & 1) * 2 : 0, (m & 2) == 0 ? 0 : 1 - (m & 1) * 2);
 		wide.y = min(wide.x / max(sa_, 1e-3), GEO_PI);
-		float cm = chi + by.x * wide.x, am = by.y * wide.y;
+		float cm = r.chi + by.x * wide.x, am = by.y * wide.y;
 		if (cm <= 0.01 || cm >= GEO_PI - 0.01) continue;
-		vec4 Dm = vec4(e.x < 0.0 ? -cos(cm) : cos(cm), sin(cm) * (cos(am) * s.t + sin(am) * aside));
-		uint near = zone_seen(0, e, EYE(5, 0u).zw, EYE(6, 0u), Dm, 1u, 1e9, wide, ZONE_FEW).near;
-		float met = 0.0;
+		vec4 Dm = vec4(e.x < 0.0 ? -cos(cm) : cos(cm), sin(cm) * (cos(am) * r.t + sin(am) * r.aside));
+		zone_ask(0, e, parts, places, zone_ray_of(e, parts, places, Dm), 1u, 1e9, wide, near);
+		float hits = 0.0;
 		for (int i = 0; i < 32; i++) {
 			vec2 at = 2.0 * fract(vec2(0.5, 0.5) + float(i) * vec2(0.7548777, 0.5698403)) - 1.0;
 			float c = cm + at.x * wide.x, a = am + at.y * wide.y;
 			if (c <= 0.0 || c >= GEO_PI) continue;
-			vec4 D = vec4(e.x < 0.0 ? -cos(c) : cos(c), sin(c) * (cos(a) * s.t + sin(a) * aside));
-			met += float(zone_seen(0, e, EYE(5, 0u).zw, EYE(6, 0u), D, 1u, 1e9, vec2(0.0), ZONE_TURNS).body == 0);
+			vec4 D = vec4(e.x < 0.0 ? -cos(c) : cos(c), sin(c) * (cos(a) * r.t + sin(a) * r.aside));
+			hits += float(zone_seen(0, e, zone_ray_of(e, parts, places, D), 1u, 1e9).body == 0);
 		}
-		if (near == 0u && met > 0.0) missed++;
-		if (near == 0u && met == 0.0) told++;
+		if (near == 0u && hits > 0.0) missed++;
+		if (near == 0u && hits == 0.0) told++;
 	}
-	outp[2] = vec4(missed, told, float(alone.body != s.body || alone.left != s.left || abs(alone.way - s.way) > 1e-4 * s.way), 0.0);
-	outp[3] = vec4(s.body == 0 ? geo_l_of(P, n) : 0.0, sigma, 0.0, 0.0);
+	outp[2] = vec4(missed, told, float((alone.body == 0) != met || alone.left != left || (met && abs(alone.h.len - h.len) > 1e-4 * h.len)), float(k.sure != 0u && !met));
+	outp[3] = vec4(met ? geo_l_of(h.at, n) : 0.0, sigma, 0.0, 0.0);
 }
 '''
 
@@ -212,7 +225,7 @@ def sweep_table(ctx, uploads):
 
 class Stretches:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them."""
-    SPANS, NEARS = (640, 2 * LAYOUT['BODY_SLOTS']), (27 * 64, 256)
+    SPANS, NEARS = (640, 2 * LAYOUT['BODY_SLOTS']), 16384
 
     def __init__(self, ctx, uploads):
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
@@ -228,22 +241,21 @@ class Stretches:
             text = text.replace('#include_geo_and_look', code['geo'] + '\n' + code['look'])
             src = '\n'.join(('#version 450', '#define ZONE_PASS', defines, code['layout'], '#define REF_PASSES', diagnostic, text))
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
-        self.angles, self.near = program('#define ZONE_ANGLES'), program('#define ZONE_NEAR')
-        self.seen = program('#define NEAR_SEARCH\n#define ZONE_QUEUE\n#define ZONE_TEXELS', STRETCHES)
+        self.angles, self.near, self.rows = program('#define ZONE_ANGLES'), program('#define ZONE_NEAR 1'), program('#define ZONE_NEAR 2')
+        self.seen = program('#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_ASK\n#define ZONE_AGAIN\n#define ZONE_OF 2\n#define ZONE_PROBE 1', STRETCHES)
         self.eye = ctx.compute_shader('\n'.join((tg.HEADER, diagnostic, tg.godot_literals('\n'.join(code[name] for name in ('layout', 'geo', 'zone_body'))), EYE)))
         for name in ('g_prof', 'g_prof2'):
             self.eye[name] = uploads[name]
         params = np.zeros((30, 4), 'f4')
         params[:3] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
-        params[28] = 1, 1, 1, 64 * 256
+        params[28] = 1, 1, 1, self.NEARS
         self.params = ctx.buffer(params.tobytes())
         self.eyes, self.bodies = ctx.buffer(reserve=224), ctx.buffer(reserve=16 * (4 * LAYOUT['BODY_SLOTS'] + 1))
-        self.tiles = ctx.buffer(reserve=2 * 16 * LAYOUT['BODY_SLOTS'] + 112 + 80)
+        self.tiles = ctx.buffer(reserve=5 * 16 * LAYOUT['BODY_SLOTS'] + 112 + 80)
         self.asked = ctx.buffer(np.zeros(4 + 2 * 32, 'u4').tobytes())      # (what the outlines take: none here)
         self.todo, self.out = ctx.buffer(reserve=32 + 4 * self.SPANS[0] // 2 * self.SPANS[1]), ctx.buffer(reserve=64)
-        self.spans, self.nears = ctx.texture(self.SPANS, 4, dtype='f2'), ctx.texture(self.NEARS, 4, dtype='f4')
-        for tex in (self.spans, self.nears):
-            tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.spans, self.nears = ctx.texture(self.SPANS, 4, dtype='f2'), ctx.buffer(reserve=16 * 40 * self.NEARS)
+        self.spans.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
     def ask(self, row):
         """A row of Rays.ask."""
@@ -251,7 +263,7 @@ class Stretches:
         size, cube = float(row[20]), row[21] > 0.5
         self.bodies.write(np.r_[row[8:20], -size if cube else size, 1, 1, 1].astype('f4').tobytes())
         self.bodies.write(np.array([0 if cube else 1, 1 if cube else 0, 0, 0], 'i4').tobytes(), offset=16 * 4 * LAYOUT['BODY_SLOTS'])
-        self.todo.write(np.array([256, 0, 1, 0, 0, 0, 0, 0], 'u4').tobytes())
+        self.todo.write(np.array([256, 0, 1, 0] * 2, 'u4').tobytes())
         self.tex.use(0)
         self.eyes.bind_to_storage_buffer(3)
         self.eye['eye'] = tuple(row[:4])
@@ -259,16 +271,16 @@ class Stretches:
         self.ctx.memory_barrier()
         self.params.bind_to_uniform_block(2)
         self.eyes.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 9), (self.tiles, 10), (self.todo, 13), (self.asked, 19), (self.out, 1)):
+        for buffer, at in ((self.bodies, 9), (self.tiles, 10), (self.todo, 13), (self.nears, 14), (self.asked, 19), (self.out, 1)):
             buffer.bind_to_storage_buffer(at)
         self.spans.bind_to_image(12, True, True)
-        self.nears.bind_to_image(14, False, True)
         self.angles.run(self.SPANS[0] // 128, 1, 1)
         self.ctx.memory_barrier()
         self.near.run_indirect(self.todo)
         self.ctx.memory_barrier()
+        self.rows.run_indirect(self.todo, offset=16)
+        self.ctx.memory_barrier()
         self.spans.use(12)
-        self.nears.use(14)
         self.seen['ray'] = tuple(row[4:8])
         self.seen.run(1)
         self.ctx.memory_barrier()
@@ -593,21 +605,22 @@ def shape_checks(i, shape, cases, seed, uploads):
                    f'; steps {steps.mean():.1f} on average, {np.percentile(steps, 99):.0f} in 99%, {steps.max()} at most')
     # By the stretches, and by the way itself where they do not know (ZONE_LEFT)
     passes, left = Stretches(ctx, uploads), 0
-    near, spreads = [], np.zeros((0, 3))
+    near, spreads = [], np.zeros((0, 4))
     for d, whole in zip(data, out):
         o = passes.ask(d[0]).astype(float)
-        spreads = np.r_[spreads, o[2:3, :3]]
+        spreads = np.r_[spreads, o[2:3]]
         if o[0, 1] > 0:
             left += 1
             if whole[0, 0] > 0.5 and (o[0, 0] < 0.5 or whole[0, 2] < o[0, 2]):
                 o = np.r_[whole[:1] * [1, 0, 1, 1] + [0, 1, 0, 0], whole[1:]]
         near.append(o)
     fails += judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
-    missed, told, apart = spreads.sum(0).astype(int)
+    missed, told, apart, unsure = spreads.sum(0).astype(int)
     print(f'{"FAIL" if missed else "PASS"} {name}: what is near a ray  {12 * cases} spreads of 32 rays beside these, {told} told to be clear of the body; '
           f'{missed} wrongly' + ''.join(f'\n    round ray {k}' for k in np.nonzero(spreads[:, 0])[0][:12]), flush=True)
-    print(f'{"FAIL" if apart else "PASS"} {name}: a ray in a group and alone  {cases} rays, {apart} see otherwise', flush=True)
-    return fails + missed + apart
+    print(f'{"FAIL" if apart or 50 * unsure > cases else "PASS"} {name}: along the likeliest stretch first and along all  {cases} rays, {apart} see otherwise, '
+          f'{unsure} pass a body they were said to meet', flush=True)
+    return fails + missed + apart + (unsure if 50 * unsure > cases else 0)
 
 
 def bundle_checks(i, shape, cases, seed, uploads):

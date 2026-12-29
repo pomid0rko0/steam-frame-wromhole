@@ -42,7 +42,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
 	vec4 room;          // tiles, parabolas, texels for ZONE_LEFT, stretches: as many as the buffers have room for
-	vec4 frame;         // the frame's stamp for the squares at the bodies' outlines, 0 without foveation: there are none
+	vec4 frame;         // the frame's stamp for the squares at the bodies' outlines, 0 without foveation: there are none; how many ZoneAsks has room for
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {

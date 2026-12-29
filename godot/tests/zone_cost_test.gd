@@ -70,5 +70,5 @@ func _count() -> void:
 	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, Foveation.ZONE_HEADS).to_int32_array()
 	var left := rd.buffer_get_data(f._left, 0, 32).to_int32_array()
 	var cells := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()
-	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[4], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
+	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[7], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
 			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0]))

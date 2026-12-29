@@ -115,7 +115,7 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 // the centre. The first: there a ray at f across the span passes it at x + f (y + f z), give or take the rest of w, and never nearer.
 // w has before that, by thousands, how that is meant: 0 it is not known; 1 on the centre's side of the eye's direction; 2 on the
 // other; 3 on that direction itself; 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is
-// near; and 8 more, it may be nearer than that, for a stretch that ends before its nearest place (good enough for zone_aim).
+// near; and 8 more, it may be nearer than that, for a stretch by two copies of the body (good enough for zone_aim).
 // The second: that nearest place is x + f y metres on, or a little further; z, two half floats, at what angle the way goes there, from the space's
 // meridian round to where the ways turn, at the middle of the span and per f (NEAR_ASKEW, it is not known); w, between which
 // metres from that place on its stretch is, at most.
@@ -140,13 +140,15 @@ struct NearBody {
 	float az;
 	float out_;         // and its plane so far from the centre
 	float least;        // within that of the centre's projection a ray may be in it, one turned round by as much as asked too:
-	float fat;          // they are off this one by so many metres there
+	float fat;          // they are off this one by so many metres there, across its plane
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
-	vec3 off;           // how far the ray's plane is off the centre by the cube's axes; those along the meridian there, and round
+	vec3 across;        // the plane's normal by the cube's axes, and how far the plane is off the centre; those along the meridian there, and round
+	vec3 off;
 	vec3 along;
 	vec3 round_;
 };
-// Whether near_past is sure, if it is false, that the ray meets the body on this stretch, whatever it leaves out
+// Whether near_past, if it is false, as good as knows that the ray meets the body on this stretch. (In a narrow throat it may be wrong once in
+// some hundred: enough for a square of an outline)
 bool near_sure;
 // and whether the ray has to go by its way itself from here on (NEAR_BAD)
 bool near_bad;
@@ -161,7 +163,12 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 	if (kind == 0 || near_bad) return near_bad;
 	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
-	float by = abs(q.in_plane - at) + a.w - NEAR_KIND * float(kind) + wide * (abs(a.y) + 2.0 * abs(a.z)), least = q.least + by, d = a.x + f * (a.y + f * a.z);
+	float by = abs(q.in_plane - at), spread = wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z);
+	// (as far as that is for the plane turned the furthest)
+	if (turned > 0.0 && (kind & 3) != 3) by = clamp(q.side * (1.0 - geo_sincos(min(((kind & 3) == 1 ? q.az : GEO_PI - q.az) + turned, GEO_PI)).y), by, by + q.fat);
+	else if (turned > 0.0) by = q.side;
+	by += a.w - NEAR_KIND * float(kind);
+	float least = q.least + by + spread;
 	bool sure = kind < 8 && least < 2.0 * q.reach;
 	if (sure && abs(d) > least) return true;
 	vec4 b = NEAR_ROW(n, NEAR_ROWS - 1);
@@ -175,14 +182,15 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 		vec2 sc = geo_sincos(way.x + f * way.y);
 		vec3 o = q.off + d * (sc.y * q.round_ - sc.x * q.along), g = sc.y * q.along + sc.x * q.round_;
 		g = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(g, vec3(0.0))) / max(abs(g), vec3(1e-6));
-		vec3 far = (q.size + by + q.fat + wide * abs(way.y) * q.reach) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
+		vec3 far = (q.size + by + wide * abs(way.y) * q.reach + q.fat * abs(q.across) + spread * abs(sc.y * q.round_ - sc.x * q.along)) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
 		in_ = vec2(max(in_.x, max(t0.x, max(t0.y, t0.z))), min(in_.y, min(t1.x, min(t1.y, t1.z))));
 		if (in_.x > in_.y) return true;
 		vec3 less = max(q.size - by, 0.0) * abs(g), l0 = -o * g - less, l1 = -o * g + less;
 		near_sure = max(l0.x, max(l0.y, l0.z)) < min(l1.x, min(l1.y, l1.z));
 	}
 	soon = b.x + f * b.y + in_.x;
-	near_sure = near_sure && in_.x > ends.x + half_ && in_.x + half_ < ends.y;
+	// (at a crease the way bends all at once)
+	near_sure = near_sure && g_prof2.w == 0.0 && in_.x > ends.x + half_ && in_.x + half_ < ends.y;
 	return in_.x > ends.y || in_.y < ends.x;
 }
 

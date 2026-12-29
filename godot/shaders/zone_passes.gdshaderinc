@@ -47,7 +47,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_WHOLES (6u * uint(fovp.room.x))        // (and those ZONE_ASK had no room for)
 #define ZONE_EYE(v) vec4(EYE(4, v).x * EYE(0, v).yzw, zone_eye_w(EYE(0, v).x, EYE(4, v).y))
 #define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[5 * (i) + (k) - 4])
-// The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
+// The texels ZONE_LEFT is for: x | y << 12 | eye << 24 | 1 << 25 if of the body too that it shows, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
 // x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
 layout(set = 0, binding = 11, std430) buffer ZoneLeft {
 	uint list[4];
@@ -133,16 +133,16 @@ vec2 fov_at(vec2 p, uint v) {
 // Rays with a body they may meet, for ZONE_MEET: first by the stretch of the ways that may show one the soonest, second those that have
 // another that may be nearer yet; again, the few for ZONE_AGAIN, and whole, quarters of tiles for it whose rays had no room here.
 // Each: x | y << 12 of its texel or pixel | eye << 24 | 1 << 25 if it is for two pixels each way | 1 << 26 if the eye is in the body |
-// 1 << 29 if it has a second; the stretch | body << 14 | the bodies (bits) it is to look for << 18, the last two << 27 in the first number; two half floats, how far what is behind it is and how far the next one may be at the least; where what it shows
+// 1 << 29 if it has a second; the stretch | body << 14 | the bodies (bits) it is to look for << 18, the last two << 27 in the first number; two half floats, how far what is behind it is and how far at the least, of a first one, another body may be, of a second one, the third; where what it shows
 // goes (ZONE_OF 1: the place in outline_img, 2: in zone_probes), or of a texel the bodies (bits) it may meet past their stretches | how far on the stretch's may be at the least, a half float's upper bits << 20
-#define ZONE_ASKS uint(fovp.frame.y)
-#define ZONE_SECONDS uint(fovp.frame.z)
+#define ZONE_ASKS uint(fovp.frame.y)            // so many of the first and of the second,
+#define ZONE_AGAINS uint(fovp.frame.z)          // and of the rest
 layout(set = 0, binding = 22, std430) buffer ZoneAsks {
 	uint first[4];
 	uint second[4];
 	uint again[4];
 	uint whole[4];
-	uvec4 asks[];       // ZONE_ASKS of the first, ZONE_SECONDS of the second, as many for ZONE_AGAIN
+	uvec4 asks[];       // the first, the second, for ZONE_AGAIN
 } za;
 // What the rays of ZONE_PROBE saw: the colour and a cube's look_box_edge, four half floats; the bodies (bits) that a ray nearer
 // to this one than to the others may meet | ZONE_KNOWN and which face of what body on what piece of the way << 16, 0 none; how far on that is
@@ -477,7 +477,7 @@ shared vec2 s_head[64];
 shared float s_angle[64];
 shared vec2 s_off[64];      // how far off the body's centre it passes, that on this side of the eye's direction and on the other (near_past),
 shared vec4 s_there[64];    // and how many metres on; at what angle
-shared uint s_ends[16];     // whether nearest at the stretch's own end | 4 if no polynomial will do for it
+shared uint s_ends[16];     // whether nearest at the stretch's own end | 4 if no polynomial will do for it | 8 if it is by two copies of the body
 #endif
 
 // The span in hand and ray j of it
@@ -830,7 +830,7 @@ void main() {
 				// shorter than it, for one no longer than twice the reach (near_past asks no more)
 				float r = g_prof.x, k = r * own.y, x = geo_asin(min(reach / r, 1.0));
 				off_ = (dot(N.xy, p.xy) > 0.0 ? -1.0 : 1.0) * ((r * (centre - own.x)) * z.dl2 - (C.w - z.l2) * k) / sqrt(1.0 + k * k) * geo_sin(x) / max(x, 1e-6);
-				if (sides == 4u) atomicOr(s_ends[q], 1u << o);
+				if (sides == 4u) atomicOr(s_ends[q], 8u);
 			} else if ((mine & 1) == 1 && !(abs(u) < 1.0)) atomicOr(s_ends[q], 1u << o);
 			if (o == 0) past_.x = off_;
 			else past_.y = off_;
@@ -853,8 +853,10 @@ void main() {
 			float near_ = g_prof2.w > 0.0 ? 0.0 : min(g_prof.y, g_prof2.z), bend = 0.5 * most.x * reach * reach * min(reach / max(near_, GEO_TINY20), 1.0);
 			float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0);
 			float rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 1e-5 * g_prof2.x + (one ? c - abs(along) : 0.0) + (cube ? bend : 0.0);
-			bool ends_ = (s_ends[q] >> (other ? 1u : 0u) & 1u) != 0u;
-			if (ends_) kind = mod(kind, 4.0) + 8.0;
+			// A stretch that ends before its nearest place comes no nearer than the line that goes on from its end, but for how far it
+			// bends off that within reach
+			if ((s_ends[q] >> (other ? 1u : 0u) & 1u) != 0u) rest += 0.5 * most.x * reach * reach;
+			if ((s_ends[q] & 8u) != 0u) kind = mod(kind, 4.0) + 8.0;
 			if (!(dot(abs(o0), vec4(1.0)) + rest < 0.4 * NEAR_KIND)) kind = rest = 0.0;
 			if ((s_ends[q] & 4u) != 0u) kind = NEAR_BAD;
 			nears[near_at(to, NEAR_ROWS - 2)] = vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest);
@@ -1136,7 +1138,7 @@ void main() {
 	float way, edge;
 	// (nor one that it shows by an earlier stretch: they are in turn along the way)
 	uint here = fovp.frame.x == 0.0 ? 0u : zm.marks[ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(uint(id.x) >> 3, uint(id.y) >> 3, id.z)] - 1u) + 4u * uint(id.y & 7) + uint(id.x & 7) / 2u] >> (16 * (id.x & 1)) & 31u;
-	if (here != 0u) at.y &= ~(1u << (here - 1u));
+	if (here != 0u && (at.x >> 25 & 1u) == 0u) at.y &= ~(1u << (here - 1u));
 	int face, hit = zone_exact(id, p, at.y, way, col, edge, face);
 	if (hit >= 0) zone_put(id, s, hit, face, col * zone_edges(hit, edge, way, s, uint(id.z)), way);
 }
@@ -1264,8 +1266,8 @@ void main() {
 	uint shown = at.x >> 25;
 	if (ask.sure == 0u) {
 		LIST_ADD(za.again, 64u, m);
-		if (m < ZONE_SECONDS) {
-			za.asks[ZONE_ASKS + ZONE_SECONDS + m] = uvec4(at.x & 0x1ffffffu | (at.y >> 14) << 27, at.y << 18, packHalf2x16(vec2(intBitsToFloat(min(most, floatBitsToInt(6e4))), 0.0)) | shown << 16, packSnorm2x16(aim.xy));
+		if (m < ZONE_AGAINS) {
+			za.asks[2u * ZONE_ASKS + m] = uvec4(at.x & 0x1ffffffu | (at.y >> 14) << 27, at.y << 18, packHalf2x16(vec2(intBitsToFloat(min(most, floatBitsToInt(6e4))), 0.0)) | shown << 16, packSnorm2x16(aim.xy));
 			return;
 		}
 	}
@@ -1404,7 +1406,7 @@ void main() {
 #endif
 	vec4 e = EYE(0, v), places = EYE(6, v);
 	vec2 parts = EYE(5, v).zw;
-	ZoneAsk ask = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 0u);
+	ZoneAsk ask = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 1e9, 0u);
 	if (on) {
 		ZoneRay r = zone_ray_of(e, parts, places, zone_ray(v, p));
 #if ZONE_OF == 1
@@ -1432,7 +1434,7 @@ void main() {
 	if (send.x) mine.x = atomicAdd(s_many.x, 1u);
 	if (send.y) mine.y = atomicAdd(s_many.y, 1u);
 	barrier();
-	uvec2 room = uvec2(ZONE_ASKS, ZONE_SECONDS);
+	uvec2 room = uvec2(ZONE_ASKS);
 	if (i == 0u) {
 		s_from = uvec2(s_many.x > 0u ? atomicAdd(za.first[3], s_many.x) : 0u, s_many.y > 0u ? atomicAdd(za.second[3], s_many.y) : 0u);
 		if (s_many.x > 0u) atomicAdd(za.first[1], zone_rows(s_from.x, s_many.x));
@@ -1445,7 +1447,7 @@ void main() {
 	a.x |= (bodies >> 14) << 27 | uint(send.y) << 29;
 	uint far_ = packHalf2x16(vec2(far, 0.0));
 	if (send.x && mine.x < room.x) za.asks[mine.x] = s_full ? none : uvec4(a.x | (ask.first >> 18) << 26, ask.first & 0x3ffffu | bodies << 18,
-			far_ | half_below(ask.soon.y) << 16, a.w | half_below(ask.soon.x) >> 3 << 20);
+			far_ | half_below(ask.other) << 16, a.w | half_below(ask.soon.x) >> 3 << 20);
 	if (send.y && mine.y < room.y) za.asks[room.x + mine.y] = s_full ? none : uvec4(a.x | (ask.second >> 18) << 26, ask.second & 0x3ffffu | bodies << 18,
 			far_ | half_below(ask.soon.z) << 16, a.w | half_below(ask.soon.y) >> 3 << 20);
 #if ZONE_OF == 0
@@ -1468,7 +1470,7 @@ void main() {
 	if (listed >= min(za.first[3], ZONE_ASKS)) return;
 	uvec4 a = za.asks[listed];
 #else
-	if (listed >= min(za.second[3], ZONE_SECONDS)) return;
+	if (listed >= min(za.second[3], ZONE_ASKS)) return;
 	uvec4 a = za.asks[ZONE_ASKS + listed];
 #endif
 	if (a.z == ZONE_NONE) return;
@@ -1500,7 +1502,7 @@ void main() {
 		int face;
 		vec3 col = zone_shade(i, h.at, h.dp, h.on, edge, face);
 #if ZONE_OF == 2
-		// (nearer than any other of its stretches may show one)
+		// (nearer than any other body may be)
 		if (h.len <= by.y) {
 			zone_probes[place].xyw = uvec3(packHalf2x16(min(col.rg, vec2(1.0))), packHalf2x16(vec2(min(col.b, 1.0), edge)), floatBitsToUint(h.len));
 			atomicOr(zone_probes[place].z, (ZONE_KNOWN | uint(i + 1) | uint(face) << 5 | uint(h.on) << 8) << 16);
@@ -1512,17 +1514,29 @@ void main() {
 #endif
 	}
 #if ZONE_OF == 0
+	uint all_ = 0u;
 	// what it may meet past the stretches: not of a body it meets by one, for they are in turn along the way
 	if (met) place &= ~(1u << uint(i));
-	if (place != 0u && (ZONE_MEET == 2 || (a.x >> 29 & 1u) == 0u)) {
-		LIST_ADD(zl.list, 64u, l);
-		if (l < uint(fovp.room.z)) zl.texels[l] = uvec2(a.x & 0x1ffffffu, place);
-	}
+	if (place != 0u && (ZONE_MEET == 2 || (a.x >> 29 & 1u) == 0u)) place = zone_left(int(v), place, h.len);
+	else place = 0u;
 #endif
 #if ZONE_MEET == 2
-	if (by.y >= h.len) return;
-	LIST_ADD(za.again, 64u, m);
-	if (m < ZONE_SECONDS) za.asks[ZONE_ASKS + ZONE_SECONDS + m] = a;
+	if (by.y < h.len) {
+		LIST_ADD(za.again, 64u, m);
+		if (m < ZONE_AGAINS) za.asks[2u * ZONE_ASKS + m] = a;
+#if ZONE_OF == 0
+		else {
+			// (no room there either: every body, the one it shows too)
+			place = a.y >> 18 | (a.x >> 27 & 3u) << 14;
+			all_ = 1u << 25;
+		}
+#endif
+	}
+#endif
+#if ZONE_OF == 0
+	if (place == 0u) return;
+	LIST_ADD(zl.list, 64u, l);
+	if (l < uint(fovp.room.z)) zl.texels[l] = uvec2(a.x & 0x1ffffffu | all_, place);
 #endif
 }
 #else
@@ -1541,8 +1555,8 @@ void main() {
 	if (!fov_texel(vec2(at_), tile.x >> 24 & 1u, used, rho, s_, k_)) return;
 #else
 	uint listed = 64u * LIST_GROUP + i;
-	if (listed >= min(za.again[3], ZONE_SECONDS)) return;
-	a = za.asks[ZONE_ASKS + ZONE_SECONDS + listed];
+	if (listed >= min(za.again[3], ZONE_AGAINS)) return;
+	a = za.asks[2u * ZONE_ASKS + listed];
 	if (a.z == ZONE_NONE) return;
 #endif
 	uint v = a.x >> 24 & 1u, place = a.w & 0xfffffu, bodies = a.y >> 18 | (a.x >> 27 & 3u) << 14;

@@ -30,7 +30,7 @@ const ZONE_HEADS := 112             # and its lists' heads'
 const ZONE_SPANS := 640            # zone_rays.gdshaderinc's
 const ZONE_NEARS := 16384           # stretches of the ways near the bodies, at most: zone_near.gdshaderinc's NEAR_ROOM,
 const NEAR_ROWS := 40               # and its vectors for each, by near_at and NEAR_LEFT
-const ZONE_ASKS := 1 << 19          # rays with a body they may meet that wait for the pass that meets them, at most (16 bytes each)
+const ZONE_ASKS := 1 << 19          # rays with a body they may meet that wait for the pass that meets them, at most (36 bytes each)
 const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -91,7 +91,7 @@ var _tiles: RID                     # the tiles that may show them (its ZoneTile
 var _fills: RID                     # the parabolas of those a face fills (its ZoneFills)
 var _marks: RID                     # what each texel shows of them (its ZoneMarks)
 var _left: RID                      # the texels left to the ways themselves (its ZoneLeft)
-var _asks: RID                      # the rays that wait for a body to be met (its ZoneAsks), so many with their first one, half as many with another
+var _asks: RID                      # the rays that wait for a body to be met (its ZoneAsks), so many with their first one, as many with a second
 var _ask_room := 0
 var _probes: RID                    # what the tiles' first rays saw (its ZoneProbes)
 var _cells: RID                     # the squares at their outlines, a texture (cells_img)
@@ -231,9 +231,9 @@ func _make(n: Vector2i) -> void:
 	_marks = _rd.storage_buffer_create(4 * tiles * (33 if level > 0 else 1))
 	# (and half as many texels again that a thin image may pass by)
 	_left = _rd.storage_buffer_create(32 + 8 * (int(_room.z) + int(_room.z) / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	# (half as many for a ray's second: as many as all the outlines' pixels at least, which have no other way)
-	_ask_room = clampi(64 * tiles, 2 * int(LAYOUT.OUTLINE_PIXELS), ZONE_ASKS)
-	_asks = _rd.storage_buffer_create(64 + 2 * 16 * _ask_room, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	# (as many as all the outlines' pixels at least, which have no other way)
+	_ask_room = clampi(64 * tiles, int(LAYOUT.OUTLINE_PIXELS), ZONE_ASKS)
+	_asks = _rd.storage_buffer_create(64 + 16 * (2 * _ask_room + _ask_room / 4), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_probes = _rd.storage_buffer_create(8 * 16 * tiles)
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
@@ -531,7 +531,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array([_room.x, _room.y, _room.z, _room.w])
 	var cells := outlines and level > 0 and not alone and bodies > 0 and _cells_cmd.is_valid()
 	_stamp = _stamp % (1 << 20) + 1
-	p.append_array([float(_stamp) if level > 0 else 0.0, _ask_room, _ask_room / 2, 0.0])
+	p.append_array([float(_stamp) if level > 0 else 0.0, _ask_room, _ask_room / 4, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows

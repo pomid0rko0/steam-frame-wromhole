@@ -10,11 +10,13 @@ const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
-# what is spoiled: the texture (Foveation's field), one texel in so many, in its so many last rows (0: in all), what is
-# put there in x and y, and in z and w (null keeps)
+# what is spoiled: the texture or buffer (Foveation's field), one texel or vector in so many, in its so many last rows (0: in all; of a
+# buffer the vectors before so many), what is put there in x and y, and in z and w (null keeps)
 const KINDS := {"ways' places not numbers": ["_nears", 7, 0, NAN, null], "ways' lengths not numbers": ["_nears", 7, 0, null, NAN],
 		"ways absurd": ["_nears", 7, 0, 1e30, null], "their lengths absurd": ["_nears", 7, 0, null, 1e25], "their lengths below nought": ["_nears", 7, 0, null, -1.0],
+		"what a ray asks first not numbers": ["_nears", 3, PASTS, NAN, NAN], "what it asks first absurd": ["_nears", 3, PASTS, 1e30, null],
 		"which ways not numbers": ["_spans", 11, 0, NAN, NAN], "which ways absurd": ["_spans", 11, 0, null, 2000.0]}
+const PASTS := 2 * Foveation.ZONE_NEARS     # where near_past's rows end (zone_near.gdshaderinc's near_at)
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;
@@ -33,6 +35,20 @@ void main() {
 	imageStore(img, at, v);
 }
 """
+const SPOIL_BUFFER := """
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Vectors { vec4 v[]; };
+layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, those before so many (0: all), xy, zw
+void main() {
+	uint i = gl_WorkGroupID.y * 65536u + gl_GlobalInvocationID.x;
+	uint h = i * 73856093u ^ uint(p.seed.x) * 2654435761u;
+	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
+	if (i >= uint(v.length()) || (p.what.y > 0 && i >= uint(p.what.y)) || h % uint(p.what.x) != 0u) return;
+	if (p.what.z != 0) v[i].xy = p.value.xy;
+	if (p.what.w != 0) v[i].zw = p.value.zw;
+}
+"""
 
 
 ## Between Foveation's passes that work the ways near the bodies out and those that read them (its worked_out).
@@ -40,7 +56,7 @@ class Spoil extends RefCounted:
 	var foveation: Foveation
 	var kind := []
 	var seed_ := 0
-	var _shaders := {}              # by the texture's format
+	var _shaders := {}              # of a texture and of a buffer
 	var _pipes := {}
 
 	func _init(of: Foveation) -> void:
@@ -50,27 +66,33 @@ class Spoil extends RefCounted:
 		if kind.is_empty():
 			return
 		var rd := RenderingServer.get_rendering_device()
-		var tex: RID = foveation.get(kind[0])
-		var f := rd.texture_get_format(tex)
-		if not _shaders.has(f.format):
+		var what: RID = foveation.get(kind[0])
+		var buffer: bool = kind[0] == "_nears"
+		var rows := 0
+		var groups := Vector2i(1024, ceili(Foveation.NEAR_ROWS * Foveation.ZONE_NEARS / 65536.0))
+		if not buffer:
+			var f := rd.texture_get_format(what)
+			rows = f.height
+			groups = Vector2i(ceili(f.width * f.height / 64.0), 1)
+		if not _shaders.has(buffer):
 			var src := RDShaderSource.new()
-			src.source_compute = SPOIL.replace("FORMAT", "rgba16f" if f.format == RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT else "rgba32f")
-			_shaders[f.format] = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-			_pipes[f.format] = rd.compute_pipeline_create(_shaders[f.format])
+			src.source_compute = SPOIL_BUFFER if buffer else SPOIL.replace("FORMAT", "rgba16f")
+			_shaders[buffer] = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
+			_pipes[buffer] = rd.compute_pipeline_create(_shaders[buffer])
 		var u := RDUniform.new()
-		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-		u.add_id(tex)
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if buffer else RenderingDevice.UNIFORM_TYPE_IMAGE
+		u.add_id(what)
 		var put := func(v: Variant) -> float: return 0.0 if v == null else v
 		var a: float = put.call(kind[3])
 		var b: float = put.call(kind[4])
 		var push := PackedFloat32Array([a, a, b, b]).to_byte_array()
-		push.append_array(PackedInt32Array([kind[1], f.height - kind[2] if kind[2] > 0 else 0, int(kind[3] != null),
+		push.append_array(PackedInt32Array([kind[1], kind[2] if buffer else (rows - kind[2] if kind[2] > 0 else 0), int(kind[3] != null),
 				int(kind[4] != null), seed_, 0, 0, 0]).to_byte_array())
 		var cl := rd.compute_list_begin()
-		rd.compute_list_bind_compute_pipeline(cl, _pipes[f.format])
-		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[f.format], 0, [u]), 0)
+		rd.compute_list_bind_compute_pipeline(cl, _pipes[buffer])
+		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[buffer], 0, [u]), 0)
 		rd.compute_list_set_push_constant(cl, push, push.size())
-		rd.compute_list_dispatch(cl, ceili(f.width * f.height / 64.0), 1, 1)
+		rd.compute_list_dispatch(cl, groups.x, groups.y, 1)
 		rd.compute_list_end()
 
 	func free_shaders() -> void:

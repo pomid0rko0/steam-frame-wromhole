@@ -56,9 +56,9 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.fat = turned * (q.side + q.reach);
 	q.out_ = min(abs(off), q.reach);
 	float past = max(abs(off) - q.fat, 0.0);
-	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0)) + q.fat;
+	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0));
 	q.size = 0.0;
-	q.off = q.along = q.round_ = vec3(0.0);
+	q.across = q.off = q.along = q.round_ = vec3(0.0);
 	if (body.w < 0.0) {
 		// the meridian at its centre and where the ways turn there, by its axes: three vectors of the space's (zone_tangent), of which the plane's
 		// own direction to the centre is a little off the centre's
@@ -70,7 +70,8 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 		// zone_tangent of (-w out_, sqrt(r2)) and of (aside, 0)
 		vec3 up = -w * (out_ - on * c) + side * (r2 + w * w * on) * c, by = aside - (1.0 + side * w) * gone * c;
 		q.size = E1.w;
-		q.off = -off * vec3(dot(E1.xyz, by), dot(E2.xyz, by), dot(E3, by));
+		q.across = vec3(dot(E1.xyz, by), dot(E2.xyz, by), dot(E3, by));
+		q.off = -off * q.across;
 		q.along = vec3(dot(E1.xyz, up), dot(E2.xyz, up), dot(E3, up));
 		q.round_ = vec3(dot(E1.xyz, turn), dot(E2.xyz, turn), dot(E3, turn));
 	}
@@ -116,12 +117,13 @@ struct ZoneAsk {
 	uint second;
 	uint sure;          // the bodies (bits) the ray meets, by near_sure
 	vec3 soon;
+	float other;        // the least any may be on but the first one's own body after that
 	uint more;
 };
 #if defined(ZONE_ASK) || defined(ZONE_THIN)
 // near: with wide (in chi and round the eye's direction, rad) also the bodies that rays may meet that are off this one by no more
 ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 wide, out uint near) {
-	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 0u);
+	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 1e9, 0u);
 	near = 0u;
 	int bin = zone_bin(r), first = bin, last = bin;
 	float from = r.place, to = r.place;
@@ -175,6 +177,8 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 				if (within || near_sure) k.sure |= 1u << uint(i);
 				uint one = n | uint(i) << 14 | uint(within) << 18;
 				soon = max(soon, 0.0);
+				// (a body's stretches are in turn along the way: once it is met by one the later ones are of no use)
+				if (k.first != ZONE_NONE && (soon < k.soon.x || (k.first >> 14 & 15u) != uint(i))) k.other = min(k.other, max(soon, k.soon.x));
 				if (soon < k.soon.x) {
 					k.soon = vec3(soon, k.soon.xy);
 					k.second = k.first;
