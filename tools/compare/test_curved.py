@@ -23,6 +23,9 @@ import view
 SIZE = 128
 CHECK = field.check     # (setUp puts another in its place)
 ARROW = 0.4             # where round the throat gravity_shown's arrow stands
+# m: the throat's centre so high over the floor that this cuts gravity_shown's line: a pixel is right on the cut, and with
+# foveation one is under the floor and yet nearer than what its texel shows
+LOW = {False: 1.52, True: 1.4}
 SMALL = {'MIN_SEEN': 60, 'MIN_KIND': 60, 'MIN_EDGE': 40, 'MIN_WIDER': 20, 'MIN_MOVED': 100, 'MIN_FIT': 100, 'MAX_BOW': 3.0}        # view.py's in so small a picture; its line's pieces are broad
 
 
@@ -397,6 +400,30 @@ class Curved(unittest.TestCase):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
+
+    def test_a_line_under_the_floor(self):
+        # one pixel of it is a fault, right next to the rest of the line; where the floor cuts the line either is right
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
+                pre = Path(tmp) / 'crv-view'
+                draw_view(pre, {**gravity_shown(scene(fovea)), 'lift': LOW[fovea]})
+                e, left = view.Expected(0), Path(f'{pre}_app_left.png')
+                img = np.asarray(Image.open(left)).astype(int)
+                # (of all under the floor the pixel nearest to it, that the way of the light would not hide)
+                q = lines.Pieces(0)
+                low = np.flatnonzero((q.high < -q.hair) & ((not fovea) | (q.way <= e.reach.ravel()[q.pixel])))
+                k = low[np.argmax(q.high[low])]
+                y, x = divmod(q.pixel[k], SIZE)
+                self.assertTrue(view.grown(e.any_line)[y, x])
+                one = img.copy()
+                one[y, x] = curved.srgb(q.colour[k:k + 1]).round()
+                self.assertTrue(fovea or e.maybe.any())
+                either = np.where(e.maybe[..., None], e.other, img).round()
+                for picture, verdict in ((img, 'PASS'), (either, 'PASS'), (one, 'FAIL')):
+                    Image.fromarray(picture.astype(np.uint8)).save(left)
+                    verdicts, text = self.judge(pre, view, ('left',))
+                    self.assertEqual(verdicts, [verdict], text)
+                self.assertIn('wrong: lines under the floor', text)
 
     def test_a_body_the_app_took_for_a_flat_one(self):
         # its rays are followed all the same: what is not in the picture is missing

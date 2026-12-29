@@ -14,6 +14,8 @@ from sights import BEHIND, Sights, covers, outlines, pixels
 CULL = 0.25             # px: the app leaves out a chunk's image no triangle of which is as thick for either eye
 SURE = 1.1              # (zone_sections.gdshaderinc, LINE_LISTS): times as thick one is sure to be there, and as thin not
 OVER = 1e-3             # an arrow is that much nearer the eye than its line, to lie over it
+NUDGE = 0.05            # px: the video card has a corner on a grid of 1/256, and so a point of a triangle a little aside,
+HAIR = 1e-4             # m: and its height in single precision
 
 
 def places(side, l, n, images):
@@ -44,11 +46,21 @@ def seen_at(side, points, images):
     return rays.TRACED[key]
 
 
+def heights(side, X, tall, y, x, share):
+    """How high over the floor a triangle X is at its pixels (covers), and how far off that may be (NUDGE, HAIR). tall: its corners'."""
+    left, right, down, up = rays.D['eyes'][side]['frustum']
+    M = np.linalg.inv(X.T)
+    high, depth = share.T @ tall, 1 / (M[:, 0].sum() * (left + (x + 0.5) / rays.W * (right - left))
+                                       + M[:, 1].sum() * (up - (y + 0.5) / rays.H * (up - down)) - M[:, 2].sum())
+    slope = [np.abs((M[:, k] @ tall - high * M[:, k].sum()) * depth) * step for k, step in enumerate(((right - left) / rays.W, (up - down) / rays.H))]
+    return high, NUDGE * (slope[0] + slope[1]) + HAIR
+
+
 class Pieces:
     """The lines' triangles as an eye sees them, whatever may hide them: a row a pixel of one: pixel (its
-    number in the picture), way (how far away it is), high (m over the floor), colour (linear), line, step (of all the lines'), arrow
+    number in the picture), way (how far away it is), colour (linear), line, step (of all the lines'), arrow
     (which; -1 on a strip), image, sure (whether the app is sure to draw it, not on the verge of leaving it
-    out: CULL), universe (1 or -1, as l). arrows: how many there are; bow [image, step]: how many
+    out: CULL), universe (1 or -1, as l), high (m over the floor) and hair (how far off that may be: heights). arrows: how many there are; bow [image, step]: how many
     px the middle of a flat piece is off the curve it stands for. backwards: with each arrow the other way round."""
 
     def __init__(self, side, backwards=False):
@@ -58,7 +70,7 @@ class Pieces:
         steps, each, images = v['steps'], v['arrows'], v['images']
         size = 2 * (steps + 1) + 3 * each
         chunks = len(q) // size
-        kinds = {'pixel': int, 'way': float, 'high': float, 'colour': float, 'line': int, 'step': int, 'arrow': int, 'image': int, 'sure': bool, 'universe': int}
+        kinds = {'pixel': int, 'way': float, 'colour': float, 'line': int, 'step': int, 'arrow': int, 'image': int, 'sure': bool, 'universe': int, 'high': float, 'hair': float}
         for name, kind in kinds.items():
             setattr(self, name, np.zeros((0, 3) if name == 'colour' else 0, kind))
         self.arrows, self.bow = chunks * each, np.zeros((images, chunks * steps))
@@ -75,8 +87,7 @@ class Pieces:
             heads[:, 0], heads[:, 1:] = base, heads[:, 1:] + (tip - base)[:, None]
             parts = np.concatenate([parts[:, :2 * (steps + 1)], heads.reshape(chunks, 3 * each, 4)], 1)
             q = parts.reshape(-1, 4)
-        # (from where the corners are: what the app says of their height field.py checks)
-        above = rays.r_of(q[:, 0]) * q[:, 2] + rays.lift
+        tall = rays.r_of(q[:, 0]) * q[:, 2] + rays.lift
         corners = [(2 * i + a, 2 * i + 2, 2 * i + 1 + 2 * a) for i in range(steps) for a in (0, 1)]
         corners += [tuple(2 * (steps + 1) + 3 * a + k for k in range(3)) for a in range(each)]
         T = (np.arange(chunks)[:, None, None] * size + np.array(corners)[None]).reshape(-1, 3)
@@ -107,8 +118,9 @@ class Pieces:
                 given = np.einsum('ki,kjm->ijm', share, data[T[t]])
                 coloured = (given[:, 1, :3].min(1) >= 0) | (given[:, 2, :2].min(1) >= 0)
                 n = np.ones(len(y), int)
-                out.append((y * W + x, way, above[T[t]] @ share, np.where(coloured[:, None], given[:, 0, :3], v['rim']),
-                            n * line[chunk[t]], n * step[t], n * arrow[t], n * image, n * thickest[chunk[t]] > CULL * SURE, n * universe[chunk[t]]))
+                out.append((y * W + x, way, np.where(coloured[:, None], given[:, 0, :3], v['rim']),
+                            n * line[chunk[t]], n * step[t], n * arrow[t], n * image, n * thickest[chunk[t]] > CULL * SURE, n * universe[chunk[t]],
+                            *heights(side, X[t], tall[T[t]], y, x, share)))
             # how far each side's middle is off the straight line between its ends
             A, m = at[side][image].reshape(chunks, size, 3)[:, :2 * (steps + 1)], middles[image].reshape(chunks, 2 * steps, 3)
             before = (A[:, :-2, 2] < -BEHIND) & (A[:, 2:, 2] < -BEHIND) & (m[..., 2] < -BEHIND)
