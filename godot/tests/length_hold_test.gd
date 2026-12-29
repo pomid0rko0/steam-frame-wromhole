@@ -3,56 +3,38 @@ extends SceneTree
 ## its scripts at 144 Hz. The left controller's D-pad right to the longest throat, then left to the
 ## shortest, through the headset's code path (tests/fake_hmd.gd). Exit status 1 on any failure:
 ##   godot -d --path . --resolution 64x64 --fixed-fps 144 -s res://tests/length_hold_test.gd
-## The time is everything the app's scripts do in a frame: from before main's _process to after the
-## last node's, and again once the frame is submitted (Main._drawn), without the drawing in between.
-## Nothing paces these frames, so the toys' physics is in the first part.
-##
-## What matters is how long it takes on the Frame. This machine is another one, and busy with other
-## tests: on GitHub's the same frame took from 2 to 8 ms (issue #222). So
-##  - time the thread was ready to run but had no processor is taken off: the kernel counts it
-##    (schedstat below). Work, sleep and waits for locks stay in;
-##  - the rest is given in the Frame's time, by a loop run after every frame (_loop);
-##  - the same scene is played several times and each of its frames has the second least time of them
-##    all: a machine shared with others stalls for milliseconds that the kernel does not see, and at
-##    times runs the loop slower than the scene.
-## That hides what comes at another frame in each pass, or once after a start. So no frame may take ONCE
-## longer in one pass than in another either, nor SHARE of them all OFTEN longer. A machine's stalls do
-## that now and then: only if the scene has such frames in each of STARTS processes are they the app's.
-## Nothing here looks at the eyes' pictures, and drawing them took nine tenths of the test: they are not
-## drawn. The scripts do the same work without that.
-## A disk is fast here and slow on the Frame, where the settings written as the row was let go took 4 ms
-## more of that frame: the main thread may write no file at all then (the kernel's count, io below).
-## The rest is for the headset: tools/frame.sh run --bench --play.
+## This machine is not the headset, and it is busy with other tests: on GitHub's the same frame took from
+## 2 to 8 ms, and nothing told its time on the Frame from that (issue #222). So the test counts what
+## makes a frame late, the same on any machine:
+##  - the lines of script the main thread runs, the toys' physics with them. Godot's debugger counts
+##    them, for each thread its own, to stop after so many (hence -d). The frame's time follows them;
+##  - its sleep, for a lock, a worker or a disk: the kernel tells that from work and from waiting for a
+##    processor;
+##  - its writes to files. A disk is fast here and slow on the Frame, where the settings written as the
+##    row was let go took 4 ms more of that frame;
+##  - field lines built for a length that is gone before they are done.
+## One such frame fails the test. Only what the engine does inside a line has to be timed (_engine): the
+## same scene is played PASSES times, and what comes at another frame in each is missed.
+## All this from before main's _process to after the last node's, and again once the frame is submitted
+## (Main._drawn), without the drawing in between.
 
 const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
-const FEW := 3                  # passes, and up to MOST while a frame is still too long: more of the machine's
-const MOST := 7                 # stalls go, and nothing of what the scripts do every time
-# Of the Frame, ms, from ten passes of this scene in the game there (4a82adf, 144 Hz, issue #222).
-# The longest frame of its scripts, the second least of FEW passes, took LONGEST, and in the busiest
-# frame of all the main thread had LEFT to spare, scripts and drawing done. So much longer they may get.
-const LONGEST := 2.9
-const LEFT := 0.8
-const BUSY := LONGEST + LEFT
-# What _loop counts for: with it the longest frame takes LONGEST on the middle one of eight of GitHub's
-# machines too. On the Frame the loop itself took from 0.18 to 0.25.
-const LOOP := 0.21
-const PAUSE := 1.0              # s let go, before the row is held again
-const NEAR := 40                # frames either way: the machine's speed at a frame is their loops' median
-# ms by this machine's clock, as a delay is no shorter on a faster one. Of 128 healthy processes on
-# GitHub's machines four had a frame ONCE longer, and none more than 0.13% of them OFTEN longer.
-const ONCE := 4.5
-const OFTEN := 3.0
-const SHARE := 0.002
-const STARTS := 4
-const AGAIN := "LENGTH_HOLD_AGAIN"     # set in a process that plays the scene again, and before what it found
+const PAUSE := 1.0              # s held on at either end, and let go after it
+const PASSES := 3
+# The longest frame here is 20 126 lines, most are 10 000. On the Frame (4a82adf, 144 Hz, ten passes of
+# this scene, issue #222) those took 2.2 ms. With the physics half as dear again, 26 000 lines, none of
+# 23 060 frames would have been late there, with it twice as dear, 32 000, nine would.
+const LINES := 24000
+const ENGINE := 14000           # lines' worth of work: that much more, and a usual frame is as long as LINES
+const ASLEEP := 3.0             # ms: as much again
+const MANY := 1 << 30           # lines, for the debugger never to stop
 
 var main: Main
 var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
-var before := PackedInt64Array([0, 0])     # when what is measured now began (_start)
-var wrote := 0                  # this thread's writes by then (_writes)
+var before := {}                # when what is counted now began (_mark)
 var last := {}                  # the last frame (_after)
 var frames: Array[Dictionary] = []   # this pass's, since the row was first held
 var passes: Array[Array] = []
@@ -69,15 +51,6 @@ class Stamp:
 
 	func _process(_delta: float) -> void:
 		note.call()
-
-
-## The same work every time: strings, arrays and dictionaries made and thrown away. Of five kinds tried on
-## GitHub's machines and a loaded PC this one slows down most as the scene's longest frame does, to a
-## tenth. Arithmetic, the engine's own functions and a walk over many objects stray further (issue #222).
-static func _loop() -> void:
-	var by := {}
-	for i in 100:
-		by["part %d" % i] = [i, Vector3(i, 0.0, 0.0), {"l": 0.5 * i}]
 
 
 func _initialize() -> void:
@@ -98,106 +71,67 @@ func _initialize() -> void:
 	_run()
 
 
-## The time and how long this thread has been ready to run without a processor, us.
-static func _clock() -> PackedInt64Array:
-	var waited := _waited()
-	while true:
-		var now := Time.get_ticks_usec()
-		var again := _waited()
-		if again == waited:
-			return PackedInt64Array([now, waited])
-		waited = again          # it lost the processor in between: the two do not belong together
-	return PackedInt64Array()
+## This thread so far. ends: what follows is not counted, else what came before.
+static func _mark(ends: bool) -> Dictionary:
+	var now := _now()
+	OS.delay_usec(1)        # the kernel brings the time it ran up to date only as it leaves its processor
+	var ran := _kernel("schedstat", "").to_float() / 1e6
+	if not ends:
+		now = _now()
+	now.ran = ran
+	return now
 
 
-## The kernel's second number, ns. 0 without its file (no CONFIG_SCHED_INFO): the machine's delays
-## count too then.
-static func _waited() -> int:
-	var f := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ)
-	return f.get_line().get_slice(" ", 1).to_int() / 1000 if f else 0
+## awake: ms, less those it was ready to run but had no processor. left: how many times it left its
+## processor by itself. faults: how many times it had to wait for a page of memory. writes: its calls
+## that write to a file.
+static func _now() -> Dictionary:
+	var stat := _kernel("stat", "").get_slice(") ", 1).split(" ")
+	return {"faults": stat[7].to_int() + stat[9].to_int(), "awake": Time.get_ticks_usec() / 1e3 - _kernel("schedstat", "").get_slice(" ", 1).to_float() / 1e6,
+			"left": _kernel("status", "voluntary_ctxt_switches:").to_int(), "writes": _kernel("io", "syscw:").to_int()}
 
 
-## This thread's calls that write to a file so far.
-static func _writes() -> int:
-	var f := FileAccess.open("/proc/thread-self/io", FileAccess.READ)
+## What the kernel says of this thread: the line of that file that begins so. (Read whole, such a file is
+## empty: its size is 0.)
+static func _kernel(file: String, begins: String) -> String:
+	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
 	while f:
 		var line := f.get_line()
-		if line.begins_with("syscw: ") or line == "":
-			return line.to_int()
-	return 0
+		if line.begins_with(begins) or line == "":
+			return line.trim_prefix(begins)
+	return ""
 
-
-const MANY := 1 << 30
-var mark := []
-
-## [us, waited us, ran us, voluntary switches, minor faults, major faults]
-## end: the times as they are now, before the sleep that brings what the thread ran up to date. Else after it.
-static func _mark(end: bool) -> Array:
-	var now := _clock()
-	OS.delay_usec(1)
-	var sw := 0
-	var f := FileAccess.open("/proc/thread-self/status", FileAccess.READ)
-	while true:
-		var line := f.get_line()
-		if line.begins_with("voluntary_ctxt_switches:"):
-			sw = line.get_slice(":", 1).strip_edges().to_int()
-			break
-	var st := FileAccess.open("/proc/thread-self/stat", FileAccess.READ).get_line()
-	st = st.substr(st.rfind(")") + 2)
-	var sc := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ).get_line()
-	if not end:
-		now = _clock()
-	return [now[0], now[1], sc.get_slice(" ", 0).to_int() / 1000, sw, st.get_slice(" ", 7).to_int(), st.get_slice(" ", 9).to_int()]
 
 func _start() -> void:
-	wrote = _writes()
-	before = _clock()
-	mark = _mark(false)
-	EngineDebugger.set_depth(-1)
+	before = _mark(false)
+	EngineDebugger.set_depth(-1)        # in all functions
 	EngineDebugger.set_lines_left(MANY)
-
-
-## The time since _start with a processor, ms, and without one.
-func _spent() -> Vector2:
-	var now := _clock()
-	var waited := (now[1] - before[1]) / 1000.0
-	return Vector2((now[0] - before[0]) / 1000.0 - waited, waited)
 
 
 ## What the scripts did since _start, to the last frame's.
 func _count() -> void:
-	var ran := MANY - EngineDebugger.get_lines_left()
+	last.lines += MANY - EngineDebugger.get_lines_left()
 	var now := _mark(true)
-	last.ran = last.get("ran", 0) + ran
-	var d: Array = last.get("m", [0, 0, 0, 0, 0, 0])
-	last.m = range(6).map(func(i: int) -> int: return d[i] + now[i] - mark[i])
-	var s := _spent()
-	last.own += s.x
-	last.waited += s.y
-	last.writes += _writes() - wrote
+	var ran: float = now.ran - before.ran
+	last.ran += ran
+	# What it neither ran nor waited without leaving its processor went to interrupts. And a machine short
+	# of memory moves its pages about: the thread that needs one meanwhile sleeps, up to 11 ms on a PC.
+	# Without that hardly any frame here needs a page it has not got (1 of 4000).
+	if now.left > before.left and now.faults == before.faults:
+		last.asleep += now.awake - before.awake - ran
+	last.writes += now.writes - before.writes
 
 
 func _after() -> void:
-	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
-			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0,
-			"in_zone": main.renderer.zone_count, "toys": _toys()}
+	last = {"lines": 0, "ran": 0.0, "asleep": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
+			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
 	_count()
-	_start()
-	_loop()
-	last.loop = _spent().x
 	frames.append(last)
 
 
-func _toys() -> int:
-	var at := []
-	for b: BallWorld.Body in main.toys.world.balls + main.toys.world.cubes:
-		at.append([b.l, b.n, b.U])
-	return hash(at)
-
-
-## The field lines are built meanwhile, by a worker, once the length is let go. It takes Godot's lock on
-## its objects again and again, and where another test takes the processor from it then, the main thread
-## waits: up to 60 ms on GitHub's machines. So it has its time between two frames here.
+## The field lines are built meanwhile, by a worker, once the length is let go. It takes Godot's locks
+## again and again, and where another test takes the processor from it then, the main thread waits: up
+## to 60 ms on GitHub's machines. So it has its time between two frames here.
 func _wait(seconds: float) -> void:
 	for i in roundi(seconds * RATE):
 		await process_frame
@@ -205,7 +139,7 @@ func _wait(seconds: float) -> void:
 			OS.delay_usec(100)
 
 
-## The D-pad held that way until the length is end and a little on, then let go.
+## The D-pad held that way until the length is end, and on for PAUSE, then let go.
 func _hold(button: StringName, end: float) -> void:
 	left.set_input(button, true)
 	for i in roundi(8.0 * RATE):        # more than it takes from end to end (Menu.LENGTH_RATE)
@@ -213,20 +147,15 @@ func _hold(button: StringName, end: float) -> void:
 		if is_equal_approx(2.0 * main.space.Lc, end):
 			break
 	U.check("held, the length gets to %.0f m" % end, is_equal_approx(2.0 * main.space.Lc, end), "%.3f m" % (2.0 * main.space.Lc))
-	await _wait(0.1)
-	var from := frames.size()
+	await _wait(PAUSE)
 	left.set_input(button, false)
 	await _wait(PAUSE)
-	var writes := 0
-	for f in frames.slice(from):
-		writes += f.writes
-	U.check("let go, the main thread writes to no file", writes == 0, "%d writes" % writes)
-	U.check("and the length is kept", is_equal_approx(Menu.saved_length(-1.0), end), "%.3f m" % Menu.saved_length(-1.0))
+	U.check("let go, the length is kept", is_equal_approx(Menu.saved_length(-1.0), end), "%.3f m" % Menu.saved_length(-1.0))
+	U.check("and the field lines are there for it", main.renderer.arrows_shown and not main.renderer.lines_stale())
 
 
 ## The start of a pass: the room's own toys, asleep as they are in play, then six more in the throat.
-## The same down to what would come at another frame than in the last pass: the physics' fraction of a
-## step and the frame rate's line once a second.
+## The same down to the physics' fraction of a step and the frame rate's line once a second.
 func _scene() -> void:
 	main.menu.set_open(false)
 	main.set_length(Main.LENGTH)
@@ -255,159 +184,82 @@ func _scene() -> void:
 
 func _run() -> void:
 	await _wait(0.2)
+	# nothing here looks at the eyes' pictures, and drawing them would take nine tenths of the test
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
 	await _wait(0.2)
-	await _delays()
+	await _notices()
 	main.set_gravity_view(2)
-	while _more():
+	for k in PASSES:
 		await _scene()
 		frames.clear()
 		await _hold(&"dpad_right", WormholeSpace.LENGTH_MAX)
 		await _hold(&"dpad_left", 0.0)
-		passes.append(frames)
-		frames = []
-		U.check("let go, the field lines are there for the new length", main.renderer.arrows_shown and not main.renderer.lines_stale())
+		passes.append(frames.duplicate())
 	_report()
 	U.finish(self, hmd, [left, right])
 
 
-## Whether the scene has to be played once more.
-func _more() -> bool:
-	return passes.size() < FEW
-
-
-## The measurement notices BUSY more in the scripts, whether they sleep or work.
-func _delays() -> void:
-	var sleep := func() -> void: OS.delay_usec(int(BUSY / _speed(frames)[-1] * 1000.0))
-	# three times BUSY: one after another the loops go faster than the first after a frame
-	var work := func() -> void:
-		for i in ceili(3.0 * BUSY / LOOP):
-			_loop()
-	for d: Array in [["asleep", sleep], ["at work", work]]:
+## The count notices what it is there for, in a frame's scripts and once the frame is submitted.
+func _notices() -> void:
+	var lines := func() -> void:
+		for i in LINES:
+			pass
+	# (a little longer than asked for: _mark misses some 0.1 ms)
+	var sleep := func() -> void: OS.delay_usec(int(1.3 * ASLEEP * 1000.0))
+	var write := func() -> void: FileAccess.open("user://length_hold", FileAccess.WRITE).store_string("written")
+	var image := Image.create(256, 256, false, Image.FORMAT_RGBA8)
+	var engine := func() -> void:
+		var from: float = _now().awake
+		while _now().awake - from < 1.3 * ASLEEP:
+			image.rotate_90(CLOCKWISE)
+	for fault: Array in [["%d lines of script" % LINES, lines, "lines", LINES], ["%.0f ms asleep" % ASLEEP, sleep, "asleep", ASLEEP],
+			["a file written", write, "writes", 1], ["%.0f ms of the engine's work" % ASLEEP, engine, "ran", ASLEEP]]:
 		main.drive = func(delta: float) -> void:
 			main.live_frame(delta)
-			d[1].call()
+			fault[1].call()
 		await process_frame
 		main.drive = main.live_frame
-		_notices(d[0])
-	main.submitted.connect(sleep, CONNECT_ONE_SHOT)
-	await process_frame
-	_notices("asleep once the frame is submitted")
-	main.drive = func(delta: float) -> void:
-		main.live_frame(delta)
-		FileAccess.open("user://length_hold", FileAccess.WRITE).store_string("written")
-	await process_frame
-	main.drive = main.live_frame
-	U.check("the measurement notices a file written", last.writes > 0, "%d writes" % last.writes)
+		U.check("the count notices " + fault[0], last[fault[2]] >= fault[3], _text(last))
+		main.submitted.connect(fault[1], CONNECT_ONE_SHOT)
+		await process_frame
+		U.check("and once the frame is submitted", last[fault[2]] >= fault[3], _text(last))
 
 
-func _notices(what: String) -> void:
-	var took := last.own * _speed(frames)[-1] as float
-	U.check("the measurement notices %.1f ms %s" % [BUSY, what], took >= BUSY, _text([took, last]))
-
-
-## How many times as long the Frame takes for the same work, for every frame of a pass.
-static func _speed(of: Array) -> Array[float]:
-	var loops := of.map(func(f: Dictionary) -> float: return f.loop)
-	var out: Array[float] = []
-	for i in loops.size():
-		var near := loops.slice(maxi(i - NEAR, 0), i + NEAR + 1)
-		near.sort()
-		out.append(LOOP / near[near.size() / 2])
-	return out
-
-
-## one: [the Frame's ms, the frame here]
-func _text(one: Array) -> String:
-	var f: Dictionary = one[1]
+func _text(f: Dictionary) -> String:
 	var parts := PackedStringArray()
 	for i in Main.PARTS.size():
 		parts.append("%s %.1f" % [Main.PARTS[i], f.parts[i]])
-	return "%.1f ms, here %.1f and %.1f without a processor, at %.1f m, main's parts by the clock: %s" \
-			% [one[0], f.own, f.waited, f.length, ", ".join(parts)]
+	return "%d lines, %.1f ms asleep, %d writes, at %.1f m; this machine's ms: %.1f, main's parts by the clock: %s" \
+			% [f.lines, f.asleep, f.writes, f.length, f.ran, ", ".join(parts)]
 
 
-## The scene's frames, the longest first, each [the Frame's ms, the frame] of the pass where it took the
-## second least. more: ms of the Frame's added to the middle one in every pass.
-func _usual(more := 0.0) -> Array:
-	var speeds := passes.map(_speed)
-	var by_time := func(a: Array, b: Array) -> bool: return a[0] < b[0]
-	var all := []
-	for i in _length():
-		var took := []
-		for k in passes.size():
-			took.append([passes[k][i].own * speeds[k][i] + (more if i == _length() / 2 else 0.0), passes[k][i]])
-		took.sort_custom(by_time)
-		all.append(took[1])
-	all.sort_custom(by_time)
-	all.reverse()
-	return all
-
-
-## Frames that every pass has.
-func _length() -> int:
-	return passes.map(func(p: Array) -> int: return p.size()).min()
-
-
-## The frames that took OFTEN longer than in another pass, as [pass, frame, ms longer], the longest
-## first, if one took ONCE longer or they are SHARE of all.
-func _strays() -> Array:
+## Every frame's work beyond its lines, in lines at its pass's usual time for one: [[that, the frame]],
+## the most first. A machine shared with others stalls for milliseconds that the kernel takes for work,
+## so each frame has the least of all passes. On eight of GitHub's machines it was up to 5500 (40 runs).
+func _engine() -> Array:
+	var usual := passes.map(func(p: Array) -> float:
+		var a := p.map(func(f: Dictionary) -> float: return f.ran / f.lines)
+		a.sort()
+		return a[a.size() / 2])
 	var out := []
-	for i in _length():
-		var own := passes.map(func(p: Array) -> float: return p[i].own)
-		for k in own.size():
-			if own[k] - own.min() >= OFTEN:
-				out.append([k, i, snappedf(own[k] - own.min(), 0.1)])
-	out.sort_custom(func(a: Array, b: Array) -> bool: return a[2] > b[2])
-	return out if out and (out[0][2] >= ONCE or out.size() >= SHARE * _length() * passes.size()) else []
-
-
-## This process's command. OS.get_cmdline_args leaves out what Godot has taken itself, as --fixed-fps.
-static func _command() -> PackedStringArray:
-	var words := PackedStringArray([""])
-	for b in FileAccess.open("/proc/self/cmdline", FileAccess.READ).get_buffer(1 << 16):     # its length reads 0
-		if b:
-			words[-1] += char(b)
-		else:
-			words.append("")
-	return words.slice(0, -1)
-
-
-## Those that the scene has, played from the start in a process of its own.
-func _again() -> Array:
-	Menu._written()
-	DirAccess.remove_absolute(Menu.SETTINGS)
-	OS.set_environment(AGAIN, "1")
-	var args := _command()
-	var out := []
-	var code := OS.execute(args[0], args.slice(1), out, true)
-	for line: String in out[0].split("\n"):
-		if line.begins_with(AGAIN):
-			return JSON.parse_string(line.trim_prefix(AGAIN))
-	U.check("the scene is played again", false, "exit status %d, %s" % [code, out[0].right(1000)])
-	return []
+	for i in passes[0].size():
+		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].ran / usual[k] - passes[k][i].lines)
+		out.append([beyond.min(), passes[beyond.find(beyond.min())][i]])
+	out.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	return out
 
 
 func _report() -> void:
-	var f := FileAccess.open(OS.get_environment("HOLD_DUMP"), FileAccess.WRITE)
-	for k in passes.size():
-		for i in passes[k].size():
-			var one: Dictionary = passes[k][i]
-			f.store_line("%d %d %d %s %d %.2f" % [k, i, one.ran, " ".join(one.m.map(str)), one.writes, one.length])
-	f.close()
-	return
-	var strays := _strays()
-	if OS.has_environment(AGAIN):
-		print(AGAIN, JSON.stringify(strays))
-		return
-	var n: int = passes[0].size()
-	U.check("every pass is the same scene", passes.all(func(p: Array) -> bool: return p.size() == n and range(n).all(
-			func(i: int) -> bool: return p[i].length == passes[0][i].length and p[i].toys == passes[0][i].toys)), "%d frames" % n)
+	var lengths := passes.map(func(p: Array) -> Array: return p.map(func(f: Dictionary) -> float: return f.length))
+	var same := lengths.all(func(l: Array) -> bool: return l == lengths[0])
+	U.check("every pass is the same scene", same, "%s frames" % [passes.map(func(p: Array) -> int: return p.size())])
 	var slid := 0
 	var built := 0
 	var emptied := 0
+	var all := []
 	for p in passes:
+		all.append_array(p)
 		for i in range(1, p.size()):
 			if p[i].length != p[i - 1].length:
 				slid += 1
@@ -418,15 +270,11 @@ func _report() -> void:
 	# a build started then is of no use, its length gone before it is done, and it can hold up the
 	# main thread (Renderer._lines_ready)
 	U.check("no field lines are built while the length changes", slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
-	U.check("3 ms more in the same frame of every pass would be noticed", _usual(3.0)[0][0] >= BUSY)
-	var all := _usual()
-	var fits: bool = all[0][0] < BUSY
-	U.check("no frame's scripts take %.1f ms on the Frame" % BUSY, fits,
-			"in %d passes, of %d frames half take %.1f ms, the longest %s" % [passes.size(), n, all[all.size() / 2][0], _text(all[0])])
-	if not fits:
-		return      # it fails already, and playing on takes minutes
-	var starts := [strays]
-	while starts[-1] and starts.size() < STARTS:
-		starts.append(_again())
-	U.check("not every time the scene is played frames' scripts take longer than in another pass, one %.1f ms or %.1f%% of them %.1f" % [ONCE, 100.0 * SHARE, OFTEN],
-			starts[-1].is_empty(), "by process, [pass, frame, ms longer]: %s" % [starts.map(func(of: Array) -> String: return "%d, %s" % [of.size(), of.slice(0, 5)])])
+	for rule: Array in [["runs %d lines of script" % LINES, "lines", LINES], ["sleeps %.0f ms" % ASLEEP, "asleep", ASLEEP],
+			["writes to a file", "writes", 1]]:
+		all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a[rule[1]] > b[rule[1]])
+		U.check("no frame's main thread " + rule[0], all[0][rule[1]] < rule[2], "of %d frames the most %s" % [all.size(), _text(all[0])])
+	if same:
+		var engine := _engine()
+		U.check("the engine never works for %d lines more than usual in every pass" % ENGINE, engine[0][0] < ENGINE,
+				"the most %d, %s" % [engine[0][0], _text(engine[0][1])])

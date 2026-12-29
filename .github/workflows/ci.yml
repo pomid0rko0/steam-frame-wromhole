@@ -1,5 +1,5 @@
 # A control of length_hold (issue #222), not for main: beside other tests on eight of GitHub's machines, the game
-# as it is: script lines, sleeps, CPU time a frame.
+# as it is and with faults (tools/hold_fault.py), half of them on each machine.
 name: CI
 on:
   push:
@@ -38,7 +38,13 @@ jobs:
           grep -m1 '^model name' /proc/cpuinfo | tee "$H/cpu.txt"
           tools/test.sh bench > /dev/null 2>&1 || true
           (while [ ! -e "$H/stop" ]; do JOBS=3 tools/test.sh bench tail_cost capacity; done > "$H/beside.log" 2>&1) &
-          for i in 1 2 3 4 5; do HOLD_DUMP=$H/good$i.txt OUT=$H/good$i JOBS=1 tools/test.sh length_hold 2>&1 | tee "$H/good$i.log" || true; done
+          run() { OUT=$H/$1 JOBS=1 tools/test.sh length_hold 2>&1 | tee "$H/$1.log" || true; }
+          for i in 1 2 3; do run good$i; done
+          all=(twice second_work second_sleep once_work once_sleep plus3 after engine5 engine8 settings journal lines no330 thrice)
+          for k in "${!all[@]}"; do
+            [ $(((k + ${{ matrix.part }}) % 2)) = 0 ] || continue
+            f=${all[k]}; python3 tools/hold_fault.py $f; git diff --stat -- godot; run $f; git checkout -- godot
+          done
           touch "$H/stop"; wait
       - if: always()
         uses: actions/upload-artifact@v7
