@@ -26,6 +26,7 @@ const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
 const ZONE_AXES := 2 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before its lists
+const ZONE_HEADS := 112             # and its lists' heads'
 const ZONE_SPANS := 640            # zone_rays.gdshaderinc's
 const ZONE_NEARS := Vector2i(64, 256)   # stretches of the ways near the bodies in a row of their texture, and the rows
 const NEAR_ROWS := 26               # and each one's texels, zone_near.gdshaderinc's
@@ -220,7 +221,7 @@ func _make(n: Vector2i) -> void:
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), mini(64 * tiles, LEFT), ZONE_NEARS.x * ZONE_NEARS.y)
-	_tiles = _rd.storage_buffer_create(ZONE_AXES + 96 + 5 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_tiles = _rd.storage_buffer_create(ZONE_AXES + ZONE_HEADS + 6 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(FILL_ROWS * 16 * int(_room.y))
 	# without foveation no texel is coarse, and nothing asks what they show
 	_marks = _rd.storage_buffer_create(4 * tiles * (33 if level > 0 else 1))
@@ -522,7 +523,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	if bodies > 0:
-		_rd.buffer_update(_tiles, ZONE_AXES, 96, none + none.slice(0, 32) + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
+		_rd.buffer_update(_tiles, ZONE_AXES, ZONE_HEADS, none + none + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
 		_rd.buffer_update(_left, 0, 32, none)
 		_rd.buffer_update(_todo, 0, 32, none.slice(0, 16) + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
 		_rd.buffer_clear(_marks, 0, 4 * int(_room.x))
@@ -582,7 +583,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_probe", Vector3i.ZERO, _tiles, ZONE_AXES + 32)
 		if alone and not _pipes.has("bodies_alone"):
 			_compile("bodies_alone", "#define ZONE_ALONE\n")
-		_bodies("bodies_alone" if alone else "bodies", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
+		if alone:
+			_bodies("bodies_alone", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
+		else:
+			_bodies("bodies", Vector3i.ZERO, _tiles, ZONE_AXES + 80)
 		_bodies("bodies_fill", Vector3i.ZERO, _tiles, ZONE_AXES + 64)
 		_bodies("bodies_left", Vector3i.ZERO, _left, 0)
 		if cells:

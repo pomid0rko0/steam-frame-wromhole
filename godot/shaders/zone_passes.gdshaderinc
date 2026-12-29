@@ -32,8 +32,9 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 	uint blocks[4];     // the list for ZONE_PROBE of blocks,
 	uint split_[4];     // ZONE_TILES of tiles,
 	uint probe[4];      // ZONE_PROBE of tiles,
-	uint rest[4];       // ZONE_TEXELS and ZONE_CELLS,
-	uint fill[4];       // and ZONE_FILL
+	uint rest[4];       // ZONE_CELLS,
+	uint fill[4];       // ZONE_FILL
+	uint quarters[4];   // and of quarters of the rest, 4 x 4 texels each, for ZONE_TEXELS: the tile's place there | which << 24
 	uint parabolas[4];  // how many, the first
 	uvec4 tiles[];
 } zt;
@@ -41,6 +42,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_FILLS (2u * uint(fovp.room.x))
 #define ZONE_BLOCKS (3u * uint(fovp.room.x))
 #define ZONE_SPLITS (4u * uint(fovp.room.x))
+#define ZONE_QUARTERS (5u * uint(fovp.room.x))      // (four of them a row)
 #define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[2 * (i) + (k) - 4])
 // The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
 // x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
@@ -70,10 +72,12 @@ layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D near_i
 layout(set = 0, binding = 14) uniform sampler2D near_tab;
 #define NEAR_ROW(n, row) texelFetch(near_tab, near_texel(n, row), 0)
 #endif
-// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5), of the tiles in the rest's list, 32 words each.
+// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5; ZONE_FAR, no body comes near it), of the tiles in
+// the rest's list, 32 words each.
 // at: of every tile, 0 if none may show in it, its place there
 // + 1, or with the highest bit what all of it shows
 #define ZONE_WHOLE 0x80000000u
+#define ZONE_FAR 0x8000u
 // Pixels a texel spans where the squares begin
 #define ZONE_COARSE 1.25
 layout(set = 0, binding = 15, std430) buffer ZoneMarks {
@@ -800,6 +804,15 @@ void main() {
 	LIST_ADD(zt.rest, 1u, n);
 	zt.tiles[ZONE_REST + n] = tile;
 	zm.marks[ZONE_TILE_AT(tile.x & 0xfffu, tile.x >> 12 & 0xfffu, v)] = n + 1u;
+	// Every texel of a quarter is within 2.5 of one of three of these rays: the corner's and the two next to it (probe_at)
+	for (uint j = 0u; j < 4u; j++) {
+		if (s_key[i + j] == 0u && s_key[i + 4u + (j & 1u)] == 0u && s_key[i + 6u + (j >> 1)] == 0u) {
+			if (fovp.frame.x != 0.0) for (uint t = 0u; t < 8u; t++) zm.marks[ZONE_MARKS + 32u * n + 16u * (j >> 1) + 2u * (j & 1u) + 4u * (t >> 1) + (t & 1u)] = ZONE_FAR | ZONE_FAR << 16;
+			continue;
+		}
+		LIST_ADD(zt.quarters, 4u, m);
+		zt.tiles[ZONE_QUARTERS + m / 4u][m % 4u] = n | j << 24;
+	}
 #else
 	LIST_ADD(zt.split_, 64u / (ZONE_BLOCK * ZONE_BLOCK), n);
 	zt.tiles[ZONE_SPLITS + n] = tile;
@@ -861,9 +874,10 @@ layout(local_size_x = 81, local_size_y = 1, local_size_z = 1) in;
 uint cell_mark(ivec2 q, uint v, out bool own) {
 	own = false;
 	ivec2 n = ivec2(EYE_OF(fovp.warp1, v).zw);
-	if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, n))) return 0u;
+	if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, n))) return ZONE_FAR;
 	uint at = zm.marks[ZONE_TILE_AT(uint(q.x) >> 3, uint(q.y) >> 3, v)];
-	if (at == 0u || (at & ZONE_WHOLE) != 0u) return at & ~ZONE_WHOLE;
+	if (at == 0u) return ZONE_FAR;
+	if ((at & ZONE_WHOLE) != 0u) return at & ~ZONE_WHOLE;
 	own = true;
 	uint k = uint(q.y & 7) * 8u + uint(q.x & 7);
 	return zm.marks[ZONE_MARKS + 32u * (at - 1u) + k / 2u] >> (16u * (k & 1u)) & 0xffffu;
@@ -878,6 +892,11 @@ void main() {
 	uint a = cell_mark(q, v, own);
 	if (min(lq.x, lq.y) < 0 && own) return;
 	uint b = cell_mark(q + ivec2(1, 0), v, any_), c = cell_mark(q + ivec2(0, 1), v, any_), d = cell_mark(q + ivec2(1), v, any_);
+	if ((a & b & c & d & ZONE_FAR) != 0u) return;
+	a &= ~ZONE_FAR;
+	b &= ~ZONE_FAR;
+	c &= ~ZONE_FAR;
+	d &= ~ZONE_FAR;
 	// where the texels are as fine as the pixels, they are the pixels
 	vec2 p;
 	float rho, s, k;
@@ -974,20 +993,22 @@ void main() {
 	imageStore(outline_img, ivec2(to % uint(OUTLINE_ACROSS), to / uint(OUTLINE_ACROSS)), seen);
 }
 #else
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec2 s_e[64];        // a cube's dark edges' measure (look_box_edge) and which body, -1 none
 shared uint s_mark[64];
 
-// A ray a texel
+// A ray a texel, of four quarters of tiles
 void main() {
-	uint listed = LIST_GROUP;
-	if (listed >= zt.rest[3]) return;
-	uvec4 tile = zt.tiles[ZONE_REST + listed];
-	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24 & 1u);
-	uint v = id.z, i = gl_LocalInvocationIndex, mark = 0u;
+	uint i = gl_LocalInvocationIndex, listed = 4u * LIST_GROUP + i / 16u, mark = 0u;
+	bool on = listed < zt.quarters[3];
+	uint of = on ? zt.tiles[ZONE_QUARTERS + listed / 4u][listed % 4u] : 0u, n = of & 0xffffffu;
+	uvec4 tile = zt.tiles[ZONE_REST + n];
+	uvec2 lq = uvec2(i & 3u, i >> 2 & 3u) + 4u * uvec2(of >> 24 & 1u, of >> 25);
+	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + lq, tile.x >> 24 & 1u);
+	uint v = id.z;
 	vec2 p;
 	float rho, s, k;
-	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k), coarse = s >= ZONE_COARSE - 0.1;     // (a square's texels too, a bit nearer the gaze)
+	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k) && on, coarse = s >= ZONE_COARSE - 0.1;     // (a square's texels too, a bit nearer the gaze)
 	vec4 back = used ? imageLoad(out_img, ivec3(id)) : vec4(0.0), e = EYE(0, v);
 	float edge = -1.0;
 	vec3 col = vec3(0.0);
@@ -1002,21 +1023,20 @@ void main() {
 			mark = uint(seen.body + 1) | uint(face) << 5;
 		}
 		if (seen.left != 0u) {
-			LIST_ADD(zl.list, 64u, n);
-			if (n < uint(fovp.room.z)) zl.texels[n] = uvec2(id.x | id.y << 12 | v << 24, seen.left);
+			LIST_ADD(zl.list, 64u, m);
+			if (m < uint(fovp.room.z)) zl.texels[m] = uvec2(id.x | id.y << 12 | v << 24, seen.left);
 		}
 	}
 	s_e[i] = vec2(edge, float(seen.body));
 	s_mark[i] = mark;
 	barrier();
-	if (fovp.frame.x != 0.0 && (i & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * listed + i / 2u] = s_mark[i] | s_mark[i + 1u] << 16;
+	if (on && fovp.frame.x != 0.0 && (i & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * n + 4u * lq.y + lq.x / 2u] = s_mark[i] | s_mark[i + 1u] << 16;
 	if (seen.body < 0) return;
 	if (edge >= 0.0) {
 		// a fragment shader's fwidth within each 2 x 2 square of texels
-		uvec2 lq = gl_LocalInvocationID.xy;
-		uint row = lq.y * 8u + (lq.x & ~1u), cl = (lq.y & ~1u) * 8u + lq.x;
+		uint row = i & ~1u, cl = i & ~4u;
 		float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
-		float dy = s_e[cl + 8u].y == s_e[cl].y ? s_e[cl + 8u].x - s_e[cl].x : 0.0;
+		float dy = s_e[cl + 4u].y == s_e[cl].y ? s_e[cl + 4u].x - s_e[cl].x : 0.0;
 		col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
 	}
 	imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), -seen.way));

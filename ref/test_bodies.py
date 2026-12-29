@@ -206,7 +206,7 @@ class Stretches:
         params[28] = 1, 1, 1, 64 * 256
         self.params = ctx.buffer(params.tobytes())
         self.eyes, self.bodies = ctx.buffer(reserve=224), ctx.buffer(reserve=16 * (4 * LAYOUT['BODY_SLOTS'] + 1))
-        self.tiles = ctx.buffer(reserve=2 * 16 * LAYOUT['BODY_SLOTS'] + 96 + 80)
+        self.tiles = ctx.buffer(reserve=2 * 16 * LAYOUT['BODY_SLOTS'] + 112 + 80)
         self.asked = ctx.buffer(np.zeros(4 + 2 * 32, 'u4').tobytes())      # (what the outlines take: none here)
         self.todo, self.out = ctx.buffer(reserve=32 + 4 * self.SPANS[0] // 2 * self.SPANS[1]), ctx.buffer(reserve=64)
         self.spans, self.nears = ctx.texture(self.SPANS, 4, dtype='f2'), ctx.texture(self.NEARS, 4, dtype='f4')

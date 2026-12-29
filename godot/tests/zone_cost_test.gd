@@ -9,7 +9,7 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
-const KINDS := ["spans of angle worked out", "stretches of the ways", "tiles by the texel", "tiles filled", "texels left to the ways themselves",
+const KINDS := ["spans of angle worked out", "stretches of the ways", "quarters of tiles by the texel", "tiles filled", "texels left to the ways themselves",
 		"squares asked about thin images", "squares drawn by the pixel",
 		"their pixels"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
@@ -67,8 +67,8 @@ func _count() -> void:
 	var f := main.foveation
 	var rd := RenderingServer.get_rendering_device()
 	var todo := rd.buffer_get_data(f._todo, 0, 32).to_int32_array()
-	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, 96).to_int32_array()
+	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, Foveation.ZONE_HEADS).to_int32_array()
 	var left := rd.buffer_get_data(f._left, 0, 32).to_int32_array()
 	var cells := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()
-	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[4], tiles[15], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
+	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[4], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
 			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0]))

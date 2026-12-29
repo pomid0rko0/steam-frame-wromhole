@@ -110,7 +110,7 @@ func _freeze() -> void:
 
 
 func _sections() -> Array:
-	var materials: Array = main.renderer.materials()
+	var materials: Array = main.renderer.materials() + [main.renderer.outline_mat]
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
 			materials.append(n.material_override)
