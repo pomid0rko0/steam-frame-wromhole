@@ -122,7 +122,7 @@ var quit_after := false         # asked by ASKED: the app quits when it is done
 var asked: Variant = null       # what ASKED said, till the headset shows the app (start_if_asked)
 var phase := ""                 # settling, rate, prepare, segments, recorder, tour, presentations, angles, pixels
 var angles: BenchAngles          # optional fixed views with controlled gaze and bodies
-var pixels: BenchPixels          # or a flight with every picture watched
+var pixels: RefCounted           # or a flight with every picture watched (BenchPixels, loaded for it alone)
 var laps := 0                    # of the tour without the comparison, at the menu's cylinder and at LONG
 var play: BenchPlay              # those laps are the ordinary game with scripted input
 var _next := ""                 # the phase after a rate request
@@ -409,7 +409,7 @@ func start_if_asked() -> void:
 			push_error("The flight that watches the picture needs the ordinary build: the check's bodies would be in its way.")
 			get_tree().quit(1)
 			return
-		pixels = BenchPixels.new()
+		pixels = load("res://bench_pixels.gd").new()
 		if mode != "--pixels":
 			pixels.laps = maxi(mode.trim_prefix("--pixels=").to_int(), 1)
 	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
