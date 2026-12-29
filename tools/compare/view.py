@@ -21,7 +21,7 @@ Checks per eye:
     pixel, or drawn once more a pixel aside, a thing is right but there, and of the colours Near allows;
   the lines' flat pieces are at most MAX_BOW px off the curves they stand for;
   the bodies, as curved.py has them (Bodies), where nothing else is drawn over them;
-  no line shows through a body, the floor or an object in front of it (HIDDEN, MAX_SHOWN), and the beam nowhere but in its place
+  no line shows through a body, the floor or an object in front of it (HIDDEN, MAX_SHOWN), nor what of it is under the floor, and the beam nowhere but in its place
     (MAX_STRAY);
   all of it is there to see, but for what the test says is not (the json's unseen): a picture with nothing
     to compare would pass;
@@ -373,9 +373,10 @@ class Expected:
             self.straight.ravel()[met] = True
         thing = thing.reshape(H, W)
         self.seen, self.object, self.reach = seen.reshape(H, W, 3), thing >= 0, reach.reshape(H, W)
-        # the lines: at each pixel the nearest that is not hidden
+        # the lines: at each pixel the nearest that is not hidden. What of one is under the floor is so by its height: by the ways next to the
+        # floor its fringe there would pass for a line over it
         q = lines.Pieces(side)
-        on = np.flatnonzero(q.way <= reach[q.pixel])
+        on = np.flatnonzero((q.way <= reach[q.pixel]) & (q.high >= 0))
         on = on[np.argsort(-q.way[on], kind='stable')]
         first, sure = np.full(H * W, -1), np.full(H * W, -1)
         first[q.pixel[on]] = on
@@ -386,12 +387,15 @@ class Expected:
         self.any_line, self.line_way = (sure >= 0).reshape(H, W), of(q.way, np.inf)
         self.line, self.other = (rays.srgb(of(q.colour, np.zeros(3), row).reshape(-1, 3)).reshape(H, W, 3) for row in (sure, first))
         self.maybe = (first != sure).reshape(H, W)
-        under = np.flatnonzero(q.sure & (q.way > 1.01 * reach[q.pixel] + CLEAR))
-        under = under[np.argsort(-q.way[under], kind='stable')]
-        last = np.full(H * W, -1)
-        last[q.pixel[under]] = under
-        self.veil = rays.srgb(of(q.colour, np.zeros(3), last).reshape(-1, 3)).reshape(H, W, 3)
-        self.veiled = (last >= 0).reshape(H, W) & ~self.any_line & ~self.maybe
+        def hidden(these):
+            """The nearest of these at each pixel without a line to be seen: which, whether there is one, its colour."""
+            these = np.flatnonzero(q.sure & these)
+            these = these[np.argsort(-q.way[these], kind='stable')]
+            last = np.full(H * W, -1)
+            last[q.pixel[these]] = these
+            return last, (last >= 0).reshape(H, W) & ~self.any_line & ~self.maybe, rays.srgb(of(q.colour, np.zeros(3), last).reshape(-1, 3)).reshape(H, W, 3)
+        last, self.veiled, self.veil = hidden(q.way > 1.01 * reach[q.pixel] + CLEAR)
+        _, self.sunk, self.sunk_line = hidden(q.high < 0)
         self.other_side = self.veiled & (of(q.universe, 0, last) == -np.sign(b.l0)) & ~self.object
         image, line, arrow = of(q.image, -1), of(q.line, -1), of(q.arrow, -1)
         self.lines = {'lines': image == 0, 'lines round the throat': image > 0}
@@ -596,7 +600,9 @@ class Judge:
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
         # and those behind the floor or an object, where that is of another colour
         veiled = e.veiled & self.plain & differs(e.veil, e.seen)
-        self.veiled = {'lines through the floor': veiled & ~e.other_side, "the other universe's lines through the floor": veiled & e.other_side}
+        self.veiled = {'lines through the floor': (veiled & ~e.other_side, e.veil), "the other universe's lines through the floor": (veiled & e.other_side, e.veil),
+                       # (what a line has under the floor is next to what it has over it, and told from that by its height to the pixel)
+                       'lines under the floor': (e.sunk & clear & differs(e.sunk_line, e.seen), e.sunk_line)}
         # every pixel's colours: what is nearest there, and with a line that may be there or not
         low, high = self.solid.colours()
         first = np.where(seen, self.solid.way, np.inf)
@@ -649,7 +655,7 @@ class Judge:
         """The pixels of a picture that show what is through something, or a beam where there is none."""
         if name == 'another beam':
             return beam_mask(img) & ~grown(self.e.beam_place, STRAY)
-        where, line = (self.behind, self.e.line) if name == 'lines through bodies' else (self.veiled[name], self.e.veil)
+        where, line = (self.behind, self.e.line) if name == 'lines through bodies' else self.veiled[name]
         return where & ~differs(img, line)
 
     def wrong_rest(self, img, said, bad):
@@ -789,7 +795,7 @@ class Judge:
         for name, second in beams.items():
             if (second & ~grown(e.beam_place, STRAY)).sum() >= MIN_HIDDEN:
                 yield name, np.where(second[..., None], (255, 0, 255), img), 'another beam'
-        for name, where, line, least in (('lines through bodies', self.behind, e.line, MIN_HIDDEN), *((name, where, e.veil, 2 * MAX_SHOWN) for name, where in self.veiled.items())):
+        for name, where, line, least in (('lines through bodies', self.behind, e.line, MIN_HIDDEN), *((name, *veiled, 2 * MAX_SHOWN) for name, veiled in self.veiled.items())):
             if where.sum() >= least:
                 yield name, np.where(where[..., None], line, img), name
         through = e.beam_place & ~e.beam
