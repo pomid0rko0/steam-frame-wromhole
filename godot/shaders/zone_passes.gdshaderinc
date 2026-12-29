@@ -209,6 +209,21 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 // A workgroup for ZONE_BINS / 8 bins of body y's and eye z's, and what they make of the wider ones
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared ZoneSpan s_u[64];
+// Whether the picture has rays between from and to that may meet the body at C in planes az apart (ZoneSpan's): by a cone round
+// its middle's ray with its corners' in it and, of the coarsest texels, a tile more
+bool zone_shown(uint v, vec4 C, vec2 az, float from, float to) {
+	vec4 e = EYE(0, v), D = zone_ray(v, 0.5 * fovp.pic.xy);
+	float c = 1.0;
+	for (int i = 0; i < 4; i++) c = min(c, dot(D, zone_ray(v, vec2(i & 1, i >> 1) * fovp.pic.xy)));
+	vec3 T = D.yzw, off = C.xyz - dot(C.xyz, e.yzw) * e.yzw;
+	float turned = geo_acos(clamp(dot(T, off) / max(length(T) * length(off), GEO_TINY20), -1.0, 1.0));
+	// the nearest of the span's rays to the middle's: in the plane nearest its
+	float by = min(max(turned - az.x, 0.0), max(az.y - turned, 0.0));
+	if (length(T) < 1e-3 || length(off) < 1e-3) by = 0.0;
+	vec2 m = vec2(e.x < 0.0 ? -D.x : D.x, length(T) * cos(by));
+	float chi = clamp(m.y < 0.0 ? (m.x < 0.0 ? GEO_PI : 0.0) : geo_atan2(m.y, m.x), from, to);
+	return max(dot(m, vec2(cos(chi), sin(chi))), max(dot(m, vec2(cos(from), sin(from))), dot(m, vec2(cos(to), sin(to))))) >= cos(min(geo_acos(clamp(c, -1.0, 1.0)) + 0.12, GEO_PI));
+}
 void main() {
 	uint k = gl_LocalInvocationIndex, v = gl_WorkGroupID.z, i = gl_WorkGroupID.y;
 	if (int(i) >= zb.n.x + zb.n.y) return;
@@ -232,7 +247,7 @@ void main() {
 	vec2 parts = EYE(5, v).zw;
 	float from = zone_chi(float(bin), bin, parts, places), to = zone_chi(float(bin + 1u), bin, parts, places);
 	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, from, to, zb.body[4u * i], zone_reach(zone_cube(int(i)), zone_size(int(i))));
-	if (from >= to || (u.az.x < 0.0 && u.az.y > GEO_PI)) u = ZoneSpan(0u, vec2(-1.0, 4.0), 1e9);
+	if (from >= to || (u.az.x < 0.0 && u.az.y > GEO_PI) || !zone_shown(v, zb.body[4u * i], u.az, from, to)) u = ZoneSpan(0u, vec2(-1.0, 4.0), 1e9);
 	if (u.on != 0u) {
 		LIST_ADD(td.list, 1u, listed);
 		td.spans[listed] = bin | i << 16 | v << 20 | u.on << 21;
@@ -639,7 +654,8 @@ shared uint s_key[64];      // ZONE_KNOWN and which face of what body on what pi
 #define ZONE_KNOWN 0x10000u
 shared bool s_on[64];       // the parabola is so there
 #if ZONE_PROBE == 1
-shared float s_far[64];     // how far the tile's background is at most, or a body it hides would leave the tile to its texels
+shared int s_far[64];       // how far the tile's background is at most, or a body it hides would leave the tile to its texels:
+							// a float's bits, for the texels past the picture's edge are never written, and may be no numbers
 #endif
 
 void main() {
@@ -650,11 +666,12 @@ void main() {
 	vec4 mine = vec4(0.0, 0.0, 0.0, 1e9);
 	float edge = -1.0, far = 1e9;
 #if ZONE_PROBE == 1
-	s_far[i] = 0.0;
-	for (uint j = 0u; j < 8u && on; j++) s_far[i] = max(s_far[i], imageLoad(out_img, ivec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + uvec2(j, k), v)).a);
+	int most = 0;
+	for (uint j = 0u; j < 8u && on; j++) most = max(most, floatBitsToInt(imageLoad(out_img, ivec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + uvec2(j, k), v)).a));
+	s_far[i] = most;
 	barrier();
-	far = 0.0;
-	for (uint j = 0u; j < PROBES; j++) far = max(far, 1.01 * s_far[i - k + j]);
+	for (uint j = 0u; j < PROBES; j++) most = max(most, s_far[i - k + j]);
+	far = 1.01 * intBitsToFloat(min(most, floatBitsToInt(1e9)));
 #endif
 	if (on) {
 		vec2 p;
