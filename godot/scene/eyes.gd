@@ -2,8 +2,8 @@ extends SubViewport
 ## The pair of pictures the headset gets, before the runtime's distortion and reprojection, as PNG.
 ## Someone may be wearing it, and a full pair is 28 MB. Taken all at once, it held the main thread
 ## for 16 ms in one frame on the Frame, and cost the GPU 6.2 ms instead of 2.3 (at 578 MHz). So a
-## request only copies the picture within its frame. Each later draw takes PART bytes of the copy,
-## and a worker compresses them before the next ones come. Putting the pair together first, on a
+## request only copies the picture within its frame. Each later draw takes PART bytes of the copy
+## while a worker compresses the ones before, and waits if it falls behind. Putting the pair together first, on a
 ## worker too, still cost the headset frames: the kernel and the memory bus are everybody's, and
 ## tens of megabytes of new memory at once made the frame later by up to 14 ms and its GPU part
 ## longer. The GPU's memory and the pipelines are ready since startup.
@@ -112,15 +112,17 @@ class Shot:
 				pair.append({"png": [] as Array[PackedByteArray], "size": [size.x, size.y]})
 				_png = PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10])
 				_chunk("IHDR", _big(size.x) + _big(size.y) + PackedByteArray([8, 2, 0, 0, 0]))
-			_deflate.put_data(part)
+			_left -= part.size()
+			if part.size() == bytes():
+				# finish() has no more room than the largest part had, too little for one this small.
+				_chunk("IDAT", part.compress(FileAccess.COMPRESSION_DEFLATE))
+			elif _deflate.put_data(part) != OK or (_left == 0 and _deflate.finish() != OK):
+				fail("Could not compress the picture")
+				return
+			elif _deflate.get_available_bytes() > 0:
+				_chunk("IDAT", _deflate.get_data(_deflate.get_available_bytes())[1])
 			# The scanlines follow from the pixels alone, whatever the compression.
 			_digest.update(part)
-			_left -= part.size()
-			if _left == 0:
-				_deflate.finish()
-			var n := _deflate.get_available_bytes()
-			if n > 0:
-				_chunk("IDAT", _deflate.get_data(n)[1])
 			if _left == 0:
 				_chunk("IEND", PackedByteArray())
 				pair[-1].pixels_sha256 = _digest.finish().hex_encode()
@@ -147,6 +149,9 @@ var _targets := XRInterfaceExtension.new()    # only asked for the texture behin
 var _waiting: Shot
 var _shot: Shot         # the last one copied
 var _task := -1         # compresses its parts, or those of the one before
+## Whose the readbacks under way are, in order. Not bound to their callback: at exit Godot frees
+## that after GDScript, and a Shot in it would crash.
+var _due: Array[Shot] = []
 var _copy: RID
 var _copy_pipe: RID
 var _pack: RID
@@ -205,7 +210,7 @@ func fit(eyes: Vector2i) -> void:
 
 ## After each draw, once the headset has its frame: the next part of the pair under way.
 func pull() -> void:
-	if _shot and _shot.asked < 2 * _shot.bytes():
+	if _shot and _shot.asked < 2 * _shot.bytes() and _shot.parts.size() < 2:
 		RenderingServer.call_on_render_thread(_read)
 	if not _shot:
 		return
@@ -314,14 +319,16 @@ func _read() -> void:
 	rd.compute_list_dispatch(list, ceili(n / 256.0), 1, 1)
 	rd.compute_list_end()
 	_shot.asked += n
-	if rd.buffer_get_data_async(_buffer, _arrived.bind(_shot), 0, n) != OK:
+	if rd.buffer_get_data_async(_buffer, _arrived, 0, n) == OK:
+		_due.append(_shot)
+	else:
 		_shot.fail("Could not read the picture")
 		_shot = null
 
 
-func _arrived(part: PackedByteArray, shot: Shot) -> void:
+func _arrived(part: PackedByteArray) -> void:
 	last_ms = Time.get_ticks_msec()
-	shot.parts.append(part)
+	_due.pop_front().parts.append(part)
 
 
 func release() -> void:

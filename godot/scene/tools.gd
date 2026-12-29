@@ -67,7 +67,7 @@ static func _hand(left: bool) -> Dictionary:
 	action.position.description += " Turns tracking on."
 	action.merge({
 		"grip": _num(0.0, 1.0, "Squeeze: above %s takes a toy, below %s lets go. Omit to keep." % [Hands.GRIP_ON, Hands.GRIP_OFF]),
-		"trigger": _num(0.0, 1.0, ("Above 0.5 runs while walking. In flight goes down, up to %s m/s." if left else "Takes off and goes up, up to %s m/s.") % Main.FLY_SPEED),
+		"trigger": _num(0.0, 1.0, ("Above 0.5 runs while walking. In flight goes down, up to %s m/s, below %s nothing." if left else "Takes off and goes up, up to %s m/s, below %s nothing.") % [Main.FLY_SPEED, Main.STICK_DEAD_ZONE]),
 		"stick": _vector(2, -1.0, 1.0, "[right, forward]. Moves, forward is where the head looks: up to %s m/s, running %s, in flight %s. Below %s nothing." % [Main.WALK_SPEED, Main.RUN_SPEED, Main.FLY_SPEED, Main.STICK_DEAD_ZONE] if left
 				else "[right, up]. Turns at up to %d degrees/s and in flight pitches up at up to %d. If settings.smooth_turn is false, by %d degrees per push past 0.7, centre it between pushes. Below %s nothing." % [
 				roundi(rad_to_deg(Main.SMOOTH_TURN_SPEED)), roundi(rad_to_deg(Main.TILT_SPEED)), roundi(rad_to_deg(Main.SNAP_ANGLE)), Main.STICK_DEAD_ZONE]),

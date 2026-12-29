@@ -430,9 +430,8 @@ func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary)
 	else:
 		reply.next = f.number
 	# A wrong id must not read as a toy that did not exist yet.
-	if args.has("object") and reply.samples.all(func(r: Dictionary) -> bool: return r.object == null):
-		c.fail("No object %s in frames %d to %d. state.objects has the ids of a frame." % [
-				args.object, frames[0].number, reply.samples[-1].frame])
+	if args.has("object") and reply.next == null and reply.samples.all(func(r: Dictionary) -> bool: return r.object == null):
+		c.fail("No object %s in any of the %d sampled frames. state.objects has the ids of a frame." % [args.object, reply.samples.size()])
 	else:
 		c.answer(reply)
 	return false

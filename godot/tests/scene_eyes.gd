@@ -7,7 +7,7 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Frame := preload("res://scene/frame.gd")
-const FRAMES := [12, 45]
+var asked: Array[int] = []    # the frames of the requests
 var eyes: Eyes
 var hmd
 var main: Main
@@ -19,6 +19,8 @@ var memory: Array[RID] = []
 var shot: Eyes.Shot
 var seen := 0
 var most := 0    # bytes within one draw
+var waiting := 0    # parts at most, with the worker held up
+var held := false
 
 
 func _initialize() -> void:
@@ -34,22 +36,31 @@ func _process(_delta: float) -> bool:
 		main.menu.visible = false
 		eyes = Eyes.new(main.xr_view)
 		main.add_child(eyes)
+		# As scene/mcp.gd does.
+		RenderingServer.frame_post_draw.connect(eyes.pull)
+		eyes.tree_exiting.connect(eyes.release)
 	if not eyes:
 		return false
 	eyes.fit(main.xr_view.size)
-	eyes.pull()
 	if eyes._shot and eyes._shot != shot:
 		shot = eyes._shot
 		seen = 0
 	if shot:
 		most = maxi(most, shot.asked - seen)
 		seen = shot.asked
+		waiting = maxi(waiting, shot.parts.size())
 	if count == 11:
 		memory = [eyes._pair, eyes._buffer]
 		U.check("capture ready before first use, no readback", memory.all(func(r): return r.is_valid()) and eyes._copy_pipe.is_valid()
 				and eyes._pair_size == hmd.size and _idle() and not shot)
-	if count in FRAMES:
-		main.foveation.set_level(0 if count == FRAMES[0] else 4)
+	# A second request drops an unfinished first one.
+	if (count == 12 and asked.is_empty()) or (count >= 45 and asked.size() == 1 and (shots.size() == 1 or Time.get_ticks_msec() >= deadline_ms)):
+		main.foveation.set_level(4 if asked else 0)
+		if asked and eyes._task < 0:
+			# The worker is busy elsewhere for a while. The parts must not pile up meanwhile.
+			eyes._task = WorkerThreadPool.add_task(OS.delay_msec.bind(1000))
+			held = true
+		asked.append(count)
 		# Views fills the eyes of a frame while it is drawn.
 		var frame_drawn := Frame.new()
 		frame_drawn.eyes = [Transform3D(), Transform3D()]
@@ -58,7 +69,7 @@ func _process(_delta: float) -> bool:
 		# Allow real time for the response, as in scene/mcp.gd's capture timeout.
 		deadline_ms = Time.get_ticks_msec() + 10_000
 	var frame := count - 1
-	if frame in FRAMES:
+	if frame in asked:
 		U.check("ordinary draws copy nothing", _idle())
 		expected[frame] = []
 		for i in 2:
@@ -68,18 +79,48 @@ func _process(_delta: float) -> bool:
 		hmd.head.basis = Basis(Vector3.UP, -0.5)
 	# Compare only after both reference draws. The first reply can arrive
 	# after the pose change, so match by request frame, never by arrival order.
-	if frame >= FRAMES[-1] and (shots.size() == FRAMES.size() or Time.get_ticks_msec() >= deadline_ms):
-		for f: int in FRAMES:
+	if asked.size() == 2 and frame >= asked[1] and ((shots.size() == 2 and not eyes._shot) or Time.get_ticks_msec() >= deadline_ms):
+		for f: int in asked:
 			if U.check("snapshot of frame %d arrived" % f, shots.has(f)):
 				_check(shots[f].pair, shots[f].error, expected[f], f)
 		var whole: int = 2 * hmd.size.y * (3 * hmd.size.x + 1)
 		U.check("a small part of the pair per draw, in the same memory", memory == [eyes._pair, eyes._buffer]
 				and most == 262144 and shot.asked == whole, "up to %d of %d bytes" % [most, whole])
 		U.check("... which holds nothing once the pair is ready", shot.parts.is_empty() and not eyes._shot)
-		eyes.release()
+		U.check("the reading waits for a slow worker", held and waiting in [2, 3], "%d of 4 parts at most" % waiting)
+		_noise()
 		U.finish(self, hmd)
 		return true
 	return false
+
+
+## Noise takes more room compressed. In one part, in several, with rows that part in the middle.
+func _noise() -> void:
+	for size: Vector2i in [Vector2i(1, 1), Vector2i(20, 18), Vector2i(64, 70), Vector2i(701, 640)]:
+		var noise := RandomNumberGenerator.new()
+		noise.seed = 1
+		var rgb := PackedByteArray()
+		var lines := PackedByteArray()
+		for y in size.y:
+			var row := PackedByteArray()
+			for i in ceili(size.x * 0.75):
+				row.resize(row.size() + 4)
+				row.encode_u32(row.size() - 4, noise.randi())
+			row = row.slice(0, 3 * size.x)
+			rgb.append_array(row)
+			lines.append(0)    # no filter
+			lines.append_array(row)
+		var own := Eyes.Shot.new()
+		own.size = size
+		own.done = func(_pair: Array, _error: String) -> void: pass
+		var some: Array[PackedByteArray] = []
+		for eye in 2:
+			for at in range(0, lines.size(), Eyes.PART):
+				some.append(lines.slice(at, at + Eyes.PART))
+		own.compress(some)
+		for eye in own.pair:
+			var img := Image.new()
+			U.check("noise %s" % size, img.load_png_from_buffer(_png(eye)) == OK and img.get_size() == size and img.get_data() == rgb)
 
 
 func _idle() -> bool:
@@ -89,6 +130,13 @@ func _idle() -> bool:
 func _captured(pair: Array, error: String, frame: int) -> void:
 	if U.check("one response for frame %d" % frame, not shots.has(frame)):
 		shots[frame] = {"pair": pair, "error": error}
+
+
+func _png(eye: Dictionary) -> PackedByteArray:
+	var text := PackedByteArray()
+	for piece: PackedByteArray in eye.png:
+		text.append_array(piece)
+	return Marshalls.base64_to_raw(text.get_string_from_ascii())
 
 
 ## What the PNG's compressed chunks hold.
@@ -108,10 +156,7 @@ func _check(pair: Array, error: String, reference: Array, frame: int) -> void:
 		return
 	for i in 2:
 		var got := Image.new()
-		var png := PackedByteArray()
-		for piece: PackedByteArray in pair[i].png:
-			png.append_array(piece)
-		png = Marshalls.base64_to_raw(png.get_string_from_ascii())
+		var png := _png(pair[i])
 		U.check("a PNG by libpng's strict reading", got.load_png_from_buffer(png) == OK and got.get_format() == Image.FORMAT_RGB8)
 		var lines := _scanlines(png)
 		var digest := HashingContext.new()

@@ -1036,4 +1036,14 @@ func _run() -> void:
 	await _pull_control()
 	await _support_episode()
 	await _clock()
-	_finish()
+	# The wearer may leave in the middle of a capture. Godot drops the readbacks under way late in
+	# its exit, after the scripts. Large eyes, so that it is far from its end.
+	hmd.size = Vector2i(700, 700)
+	for i in 3:
+		await process_frame
+	client.begin("tools/call", {"name": "eyes", "arguments": {"width": 0}})
+	var asked := Time.get_ticks_msec()
+	while not (server.eyes._shot and server.eyes._shot.asked > 600_000) and Time.get_ticks_msec() - asked < 10_000:
+		await process_frame
+	U.check("leaving in the middle of a capture", server.eyes._shot != null)
+	U.finish(self, hmd, [left, right])
