@@ -276,17 +276,41 @@ static func object_id(b: BallWorld.Body) -> Variant:
 	return b.id if b else null
 
 
-func sample(id: String) -> Dictionary:
-	var row := {"frame": number, "parent": parent, "us": us, "dt": dt,
-		"events": events, "activity": activity, "frames_since_release": since_release, "timing": timing.data() if timing else null, "head": xyz(head.origin),
-		"forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
+## One recorded field of an object. The others would cost most of a history row's time.
+func _field(obj: RefCounted, name: StringName) -> Variant:
+	return state[obj][_fields[obj.get_script()].find(name)]
+
+
+## Digits are most of a history row. describe() keeps them all.
+static func _rounded(v: Variant) -> Variant:
+	if v is float:
+		return snappedf(v, 0.001)
+	if v is Array:
+		return v.map(_rounded)
+	if v is Dictionary:
+		var out := {}
+		for key in v:
+			out[key] = _rounded(v[key])
+		return out
+	return v
+
+
+## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE).
+func sample(id: String, timed: bool) -> Dictionary:
+	var row := {"frame": number, "parent": parent, "us": us, "events": events, "activity": activity,
+		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
 	for i in hands.size():
-		row.held.append(object_id(_read(hands[i]).held))
+		row.held.append(object_id(_field(hands[i], &"held")))
 		row.buttons.append(controls.hands[i].down)
 		row.grips.append(controls.hands[i].squeeze)
 	if id != "":
-		var b := _read(body(id))
-		row.object = {"l": b.l, "n": xyz(b.n), "U": xyzw(b.U)} if b else null
+		var b := body(id)
+		row.object = {"l": _field(b, &"l"), "n": xyz(_field(b, &"n")), "U": xyzw(_field(b, &"U"))} if b else null
+	if timed:
+		row.merge({"frames_since_release": since_release, "timing": timing.data() if timing else null})
+	row = _rounded(row)
+	if timed:
+		row.dt = snappedf(dt, 0.000001)    # seconds: three digits would hide a late frame
 	return row
 
 

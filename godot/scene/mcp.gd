@@ -13,14 +13,14 @@ const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Log := preload("res://scene/log.gd")
-const CAPACITY := 8192
+const CAPACITY := Tools.HISTORY
 const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
 var server := TCPServer.new()
 var clients: Array[Peer] = []
 var tools := Tools.list()
 var views := Views.new()
-var eyes := Eyes.new()
+var eyes: Eyes
 var logbook := Log.new()
 var main: Main
 var build: String
@@ -59,8 +59,8 @@ func _ready() -> void:
 	views.xr = main.xr
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
-	var compositor := main.camera.compositor
-	compositor.compositor_effects = compositor.compositor_effects + [eyes]
+	eyes = Eyes.new(main.xr_view)
+	add_child(eyes)
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	main.submitted.connect(_drawn)
 	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
@@ -136,7 +136,7 @@ func _poll() -> void:
 		if not job.is_empty():
 			controller.fail("No frames drawn for two minutes")
 		_release()
-	if _shot and now - _requested > 10000:
+	if _shot and now - maxi(_requested, eyes.last_ms) > 10000:
 		_shot.fail("No stereo image within 10 seconds")
 		_shot = null
 	if not job.is_empty() and not job.step:
@@ -166,6 +166,7 @@ func _play(_delta: float) -> void:
 
 
 func _before_draw() -> void:
+	eyes.fit(main.xr_view.size)
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
 	if main.hold or main.await_pose:
 		return
@@ -189,7 +190,7 @@ func _before_draw() -> void:
 		_draw.recorded = f.recorded
 		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
 	if _shot and _width >= 0:
-		eyes.request(_width, _captured.bind(_shot, _requested, _draw))
+		eyes.request(_width, _draw, _captured.bind(_shot, _requested, _draw))
 		_width = -1
 	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
 	var drawn := Frame.new() if not _draw and control and control.ended else _draw
@@ -203,6 +204,7 @@ func _before_draw() -> void:
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
 	views.rest()
+	eyes.pull()
 	if _draw:
 		_record.call()
 		_publish(_draw)
@@ -246,13 +248,13 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	if _shot != peer or _requested != token:
 		return
 	_shot = null
-	if error != "" or not f or f.eyes.size() != 2:
-		peer.fail(error if error != "" else "Missing poses for the captured pair")
+	if error != "":
+		peer.fail(error)
 		return
 	var data := _state(f)
 	data.images = {}
 	for i in 2:
-		data.images[data.eyes[i].eye] = {"rgb8_sha256": pair[i].rgb8_sha256, "size": pair[i].size}
+		data.images[data.eyes[i].eye] = {"pixels_sha256": pair[i].pixels_sha256, "size": pair[i].size}
 	peer.answer(data, [pair[0].png, pair[1].png])
 
 
@@ -299,15 +301,16 @@ func _state(f: Frame) -> Dictionary:
 
 func _call(c: Peer, tool: String, args: Dictionary) -> void:
 	if tool == "tree":
-		var path: String = args.get("path", ".")
+		var path: String = args.path
 		var n := main.get_node_or_null(NodePath(path)) if not (":" in path or ".." in path or path.begins_with("/")) else null
 		if n and (n == main or main.is_ancestor_of(n)):
-			c.answer(_node(n, int(args.get("depth", 2)), true))
+			var root := {"nodes": []}
+			c.gather(_grow.bind(c, root, [[n, root, int(args.depth)]]))
 		else:
 			c.fail("Unknown path under Main")
 		return
 	if tool == "logs" and not args.has("frame"):
-		c.answer({"lines": logbook.recent(int(args.get("limit", 40)), 0, 0)})
+		_lines(c, args, 0, 0)
 		return
 	if not current or main.bench.running:
 		c.fail("Waiting for a tracked stereo scene or the end of the benchmark")
@@ -320,25 +323,25 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 		"state":
 			c.answer(_state(f))
 		"logs":
-			c.answer({"lines": logbook.recent(int(args.get("limit", 40)), f.us, int(args.get("radius_ms", 1000)) * 1000)})
+			_lines(c, args, f.us, int(args.radius_ms) * 1000)
 		"history":
 			var end := int(args.get("last", last))
-			var first := int(args.get("first", maxi(_first(), end - 299)))
+			var first := int(args.get("first", maxi(_first(), end - Tools.WINDOW + 1)))
 			if not _frame(first) or not _frame(end) or first > end:
 				c.fail("Invalid range in [%d, %d]" % [_first(), last])
 				return
-			var n := mini(int(args.get("samples", 20)), end - first + 1)
-			var rows := []
+			# Hold the frames themselves. The ring may drop the first before the last row is ready.
+			var frames: Array[Frame] = []
+			var n := mini(int(args.samples), end - first + 1)
 			for i in n:
-				var at := end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))
-				rows.append(_frame(at).sample(args.get("object", "")))
-			c.answer({"oldest": _first(), "latest": last, "samples": rows})
+				frames.append(_frame(end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))))
+			c.gather(_sample.bind(c, args, frames, {"oldest": _first(), "latest": last, "next": null, "samples": []}))
 		"eyes":
 			if _shot:
 				c.fail("A stereo capture is already in progress")
 				return
 			_shot = c
-			_width = int(args.get("width", 640))
+			_width = int(args.width)
 			_requested = Time.get_ticks_msec()
 		"take_control":
 			if control:
@@ -386,7 +389,7 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 			return
 		Frame.configure(main, changes)
 		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1,
-				"end": int(args.get("frames", 1)), "dt": args.get("seconds_per_frame", BallWorld.DT)}
+				"end": int(args.frames), "dt": args.seconds_per_frame}
 		return
 	var first := int(args.first)
 	var end := int(args.get("last", first))
@@ -417,7 +420,61 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
 
 
-func _node(n: Node, depth: int, details: bool) -> Dictionary:
+func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:
+	var f := frames[reply.samples.size()]
+	var row := f.sample(args.get("object", ""), args.timing)
+	if c.fits(row):
+		reply.samples.append(row)
+		if reply.samples.size() < frames.size():
+			return true
+	else:
+		reply.next = f.number
+	# A wrong id must not read as a toy that did not exist yet.
+	if args.has("object") and reply.next == null and reply.samples.all(func(r: Dictionary) -> bool: return r.object == null):
+		c.fail("No object %s in any of the %d sampled frames. state.objects has the ids of a frame." % [args.object, reply.samples.size()])
+	else:
+		c.answer(reply)
+	return false
+
+
+func _lines(c: Peer, args: Dictionary, us: int, radius: int) -> void:
+	c.gather(_line.bind(c, logbook.recent(int(args.limit), us, radius), {"older": false, "lines": []}))
+
+
+## Newest first, so that the older ones are left out.
+func _line(c: Peer, found: Dictionary, reply: Dictionary) -> bool:
+	if found.lines.is_empty():
+		reply.older = found.older
+	elif c.fits(found.lines[-1]):
+		reply.lines.append(found.lines.pop_back())
+		return true
+	else:
+		reply.older = true
+	reply.lines.reverse()
+	c.answer(reply)
+	return false
+
+
+## Add the next node of todo to its parent's list. Between two draws it may have gone.
+func _grow(c: Peer, root: Dictionary, todo: Array) -> bool:
+	if todo.is_empty():
+		if root.nodes.is_empty():
+			c.fail("The node has just gone")
+		else:
+			c.answer(root.nodes[0])
+		return false
+	var next: Array = todo.pop_front()
+	if is_instance_valid(next[0]) and next[0].is_inside_tree():
+		var d := _node(next[0], is_same(next[1], root))
+		next[1].nodes.append(d)
+		if next[2] > 0:
+			d.nodes = []
+			for child in next[0].get_children():
+				todo.append([child, d, next[2] - 1])
+	return true
+
+
+func _node(n: Node, details: bool) -> Dictionary:
 	var d := {"path": str(main.get_path_to(n)), "class": n.get_class(), "children": n.get_child_count()}
 	if n.get_script():
 		d.script = n.get_script().resource_path
@@ -431,8 +488,4 @@ func _node(n: Node, depth: int, details: bool) -> Dictionary:
 					TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME, TYPE_VECTOR2,
 					TYPE_VECTOR3, TYPE_VECTOR2I, TYPE_VECTOR4, TYPE_COLOR]:
 				d.properties[p.name] = str(n.get(p.name)).left(256)
-	if depth > 0:
-		d.nodes = []
-		for child in n.get_children():
-			d.nodes.append(_node(child, depth - 1, false))
 	return d
