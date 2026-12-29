@@ -23,13 +23,14 @@ func _init(scene_tree: SceneTree) -> void:
 ## or a time, such as the quarter of a second between two looks at the headset (views.gd). So count
 ## the frames, but no more of them than a headset shows: a slow machine gets as many as elsewhere,
 ## and a fast one as much time. (Frames that are paced need only U.stuck: openxr_smoke.gd.)
-func stuck() -> bool:
+## progress: how far the game is, where one question takes long. whole: for a test that asks for more.
+func stuck(progress := "", whole := WHOLE) -> bool:
 	var now := Time.get_ticks_msec()
 	if now - ticked < 1000.0 / 60.0:
 		return false
 	ticked = now
 	ticks += 1
-	return U.stuck(ticks, asked, SAME, WHOLE)
+	return U.stuck(ticks, asked + progress, SAME, whole)
 
 
 func open(port: int) -> Dictionary:
