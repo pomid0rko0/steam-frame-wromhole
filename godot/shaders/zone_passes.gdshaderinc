@@ -41,10 +41,10 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_BLOCKS (3u * uint(fovp.room.x))
 #define ZONE_SPLITS (4u * uint(fovp.room.x))
 #define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[2 * (i) + (k) - 4])
-// The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits), its tile's place among the rest
+// The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits)
 layout(set = 0, binding = 11, std430) buffer ZoneLeft {
 	uint list[4];
-	uvec4 texels[];
+	uvec2 texels[];
 } zl;
 // What an eye's rays may meet of each body by their angle off its radial direction (zone_span): ZONE_SPANS a row, a row
 // a body of eye 0 and then of eye 1 (near_span)
@@ -111,8 +111,8 @@ void zone_behind(ivec3 id, vec4 back) {
 }
 #endif
 #if defined(ZONE_LEFT) || defined(ZONE_ALONE)
-// Texel id's ray, through pixel p, by its way itself to these bodies (bits). place: its mark's, 64 a tile of the rest
-void zone_exact(ivec3 id, vec2 p, float s, uint bodies, uint place) {
+// Texel id's ray, through pixel p, by its way itself to these bodies (bits)
+void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
 	uint v = uint(id.z);
 	vec4 e = EYE(0, v), shown = imageLoad(out_img, id);
 	vec3 eye = EYE(4, v).xyz, t, at, dp;
@@ -139,8 +139,9 @@ void zone_exact(ivec3 id, vec2 p, float s, uint bodies, uint place) {
 	if (edge >= 0.0 && edge < 0.04) col *= 0.45;
 	if (shown.a >= 0.0) zone_behind(id, shown);
 	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -h.len));
-	if (place != 0xffffffffu && fovp.frame.x != 0.0) {
-		uint to = ZONE_MARKS + 32u * (place / 64u) + (place % 64u) / 2u, by = 16u * (place & 1u);
+	if (fovp.pic.w == 0.0 && fovp.frame.x != 0.0) {
+		uvec2 at_ = uvec2(id.xy);
+		uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(at_.x >> 3, at_.y >> 3, v)] - 1u) + 4u * (at_.y & 7u) + (at_.x & 7u) / 2u, by = 16u * (at_.x & 1u);
 		atomicAnd(zm.marks[to], ~(0xffu << by));
 		atomicOr(zm.marks[to], (uint(hit + 1) | uint(face) << 5) << by);
 	}
@@ -264,11 +265,10 @@ void main() {
 	barrier();
 	if (w == 0) for (int k = 0; k <= 4; k += 4) if (k >= z.first) s_piece[4 * k + j].zw = s_all[4 * (k >> 2) + j];
 	barrier();
-	// Not of an eye within the body, nor of rays from pieces apart. Rays that part on the way there have it in common up to
-	// where they do.
+	// Not of rays from pieces apart. Rays that part on the way there have it in common up to where they do.
 	uvec4 kind = uvec4(s_kind[0], s_kind[1], s_kind[2], s_kind[3]);
-	bool bad = any(notEqual(kind & 7u, kind.yzwx & 7u))
-			|| zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[2u * i0], zt.axes[2u * i0 + 1u]), cube, size);
+	bool bad = any(notEqual(kind & 7u, kind.yzwx & 7u)), in_ =
+			zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[2u * i0], zt.axes[2u * i0 + 1u]), cube, size);
 	bool part = any(notEqual(kind, kind.yzwx));
 	if (!bad && w == 0) for (int k = 1; k <= 3; k += 2) {
 		if (k < z.first) continue;
@@ -381,7 +381,7 @@ void main() {
 		s_kind[1] = first + many > uint(fovp.room.w) ? 0u : many;
 		s_kind[0] = first;
 		more = more || s_kind[1] < uint(found);
-		imageStore(spans_img, slot, near_span(imageLoad(spans_img, slot).xy, near_code(on, s_kind[1], first) | (more ? NEAR_MORE : 0u)));
+		imageStore(spans_img, slot, near_span(imageLoad(spans_img, slot).xy, near_code(in_ ? NEAR_IN : 0u, s_kind[1], first) | (more ? NEAR_MORE : 0u)));
 	}
 	barrier();
 	if (mine < 0 || uint(w) >= s_kind[1]) return;
@@ -618,12 +618,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
 	if (listed >= min(zl.list[3], uint(fovp.room.z))) return;
-	uvec4 at = zl.texels[listed];
+	uvec2 at = zl.texels[listed];
 	ivec3 id = ivec3(at.x & 0xfffu, at.x >> 12 & 0xfffu, at.x >> 24 & 1u);
 	vec2 p;
 	float rho, s, k;
 	fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k);
-	zone_exact(id, p, s, at.y, at.z);
+	zone_exact(id, p, s, at.y);
 }
 #elif defined(ZONE_ALONE)
 // Tests: every texel's ray by its own way to every body
@@ -635,7 +635,7 @@ void main() {
 	ivec3 id = ivec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24 & 1u);
 	vec2 p;
 	float rho, s, k;
-	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) zone_exact(id, p, s, tile.y, 0xffffffffu);
+	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) zone_exact(id, p, s, tile.y);
 }
 #elif defined(ZONE_CELLS)
 // A workgroup a tile of the rest, an invocation a square by its lowest texel: the tile's own, and those of the texels to its
@@ -704,7 +704,7 @@ void main() {
 		if (seen.near) mark |= ZONE_NEAR_BY;
 		if (seen.left != 0u) {
 			LIST_ADD(zl.list, 64u, n);
-			if (n < uint(fovp.room.z)) zl.texels[n] = uvec4(id.x | id.y << 12 | v << 24, seen.left, 64u * listed + i, 0u);
+			if (n < uint(fovp.room.z)) zl.texels[n] = uvec2(id.x | id.y << 12 | v << 24, seen.left);
 		}
 	}
 	s_e[i] = vec2(edge, float(seen.body));

@@ -12,9 +12,11 @@ const CASES := 200
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SPECK := 0.1                         # a pixel this far off shows something else
-# Shares of a picture's pixels so, at most. A tile's 64 are 3e-4 of it. Through the pixels' own grid only float32's noise
-# in a line's place is left; where texels are coarse, also the outlines just inside a tile that its first rays miss.
-const SPECKS := [3e-4, 4e-3]
+# So many of a picture's pixels may, and so great a share of those at its outlines: these are looked for to ZONE_SEEN
+# (zone_body.gdshaderinc), a two hundredth of this picture's pixel either way, on ways worked out as nearly again, and
+# where texels are coarse the first rays of a tile may miss one just inside it.
+const SPECKS := 70
+const OUTLINES := [0.02, 0.04]
 
 var main: Main
 var hmd
@@ -126,6 +128,20 @@ func _eyes() -> Array[Image]:
 	return out
 
 
+## How many pixels of a picture show something else than the next one across or down.
+func _outlines(img: Image) -> int:
+	var a := img.get_data()
+	var n := 0
+	for y in SIZE - 1:
+		for x in SIZE - 1:
+			var k := 3 * (y * SIZE + x)
+			var d := 0
+			for to: int in [k + 3, k + 3 * SIZE]:
+				d = maxi(d, maxi(absi(a[k] - a[to]), maxi(absi(a[k + 1] - a[to + 1]), absi(a[k + 2] - a[to + 2]))))
+			n += int(d > SPECK * 255.0)
+	return n
+
+
 func _process(_delta: float) -> bool:
 	frames += 1
 	if case < 0:
@@ -149,13 +165,13 @@ func _process(_delta: float) -> bool:
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
-		if specks > SPECKS[int(main.foveation.level > 0)] * SIZE * SIZE:
+		var coarse := int(main.foveation.level > 0)
+		if specks > SPECKS and specks > OUTLINES[coarse] * _outlines(whole[i]):
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
-		var coarse := int(main.foveation.level > 0)
 		worst[coarse] = maxi(worst[coarse], specks)
 	_next()
 	if case < cases:

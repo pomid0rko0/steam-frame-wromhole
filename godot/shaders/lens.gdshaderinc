@@ -130,7 +130,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	float lift = g_lift;
 	float tmax = 1e30;
 	if (LENS_FLOOR(dir.z < 0.0)) {
-		tmax = (-lift - pos.z) / dir.z;
+		tmax = max((-lift - pos.z) / dir.z, 0.0);     // (under it at once from an eye that is)
 		s.kind = 1;
 	}
 	int hit = -1;

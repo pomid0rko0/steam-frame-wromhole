@@ -19,8 +19,9 @@ const int NEAR_MANY = 4;                    // stretches of a body in a span, at
 const uint NEAR_ACROSS = 64u;               // stretches in a row of their texture
 ivec2 near_texel(uint n, int row) { return ivec2(NEAR_ROWS * int(n % NEAR_ACROSS) + row, int(n / NEAR_ACROSS)); }
 
-// What a span has of a body: the pieces where rays may meet it (ZoneSpan's on, 5 bits), how many stretches (3 bits), whether
-// it goes on past them, and which is the first
+// What a span has of a body: the pieces where rays may meet it (ZoneSpan's on, 5 bits; after ZONE_NEAR instead NEAR_IN if the
+// eye is in it), how many stretches (3 bits), whether it goes on past them, and which is the first
+const uint NEAR_IN = 1u;
 const uint NEAR_MORE = 1u << 8u;
 uint near_code(uint on, uint many, uint first) { return on | many << 5u | first << 9u; }
 uint near_many(uint code) { return code >> 5u & 7u; }
@@ -119,5 +120,25 @@ int near_meet(uint n, float f, ZoneBody q, vec2 wide, inout NearHit h) {
 		if (t > 1.0) return met;
 	}
 	return met;
+}
+
+// The way out of a body the eye is in along stretch n, one of those from the eye on: true if it ends on it nearer than
+// h.len, then h is that
+bool near_leave(uint n, float f, ZoneBody q, inout NearHit h) {
+	vec4 head = NEAR_ROW(n, 0), c[6];
+	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 1 + 4 * i) + f * (NEAR_ROW(n, 2 + 4 * i) + f * (NEAR_ROW(n, 3 + 4 * i) + f * NEAR_ROW(n, 4 + 4 * i)));
+	float t = -1.0;
+	for (int i = 0; i < ZONE_STEPS && t <= 1.0; i++) {
+		vec4 p = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))));
+		if (p.w >= h.len) return false;
+		vec3 d = normalize(c[1].xyz + t * (2.0 * c[2].xyz + t * (3.0 * c[3].xyz + t * (4.0 * c[4].xyz + t * 5.0 * c[5].xyz))));
+		float step = zone_step_out(q, p.xyz, d, head.x);
+		if (step < ZONE_OUT * q.size) {
+			h = NearHit(p.w, int(head.z), p.xyz, d);
+			return true;
+		}
+		t += step / head.y;
+	}
+	return false;
 }
 #endif

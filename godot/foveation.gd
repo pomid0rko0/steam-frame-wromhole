@@ -29,7 +29,7 @@ const ZONE_AXES := 2 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before
 const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
 const ZONE_NEARS := Vector2i(64, 128)   # stretches of the ways near the bodies in a row of their texture, and the rows
 const NEAR_ROWS := 25               # and each one's texels, zone_near.gdshaderinc's
-const LEFT := 65536                 # texels whose rays go past them, at most
+const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
@@ -217,12 +217,12 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), LEFT, ZONE_NEARS.x * ZONE_NEARS.y)
+	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), mini(64 * tiles, LEFT), ZONE_NEARS.x * ZONE_NEARS.y)
 	_tiles = _rd.storage_buffer_create(ZONE_AXES + 96 + 5 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(FILL_ROWS * 16 * int(_room.y))
 	# without foveation no texel is coarse, and nothing asks what they show
 	_marks = _rd.storage_buffer_create(4 * tiles * (33 if level > 0 else 1))
-	_left = _rd.storage_buffer_create(16 + 16 * LEFT, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_left = _rd.storage_buffer_create(16 + 8 * int(_room.z), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n

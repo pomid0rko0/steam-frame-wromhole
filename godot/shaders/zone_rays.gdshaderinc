@@ -133,8 +133,7 @@ bool zone_within(vec4 eye, mat4 axes, bool cube, float size) {
 	return cube ? all(lessThan(abs(eye * axes), vec4(in_))) : dot(eye, eye) < in_ * in_;
 }
 
-// The way out of a body an eye is in (zone_within): that eye sees it from within. By steps as zone_step's, no longer
-// than to where the way may leave it at the soonest.
+// The way out of a body an eye is in (zone_within): that eye sees it from within.
 bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 	for (int k = z.first; k <= 4; k++) {
 		if (((k == 1 || k == 3) && z.g.span <= 0.0) || (k == 2 && (!z.passes || z.m2 <= 0.0))) continue;
@@ -145,19 +144,8 @@ bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 			vec3 p, dp;
 			float len;
 			zone_point(z, k, s, p, dp, len);
-			float speed = length(dp), step;
-			dp /= speed;
-			if (q.cube) {
-				vec4 v = q.slab * vec4(p, 0.0) - q.offset, g = q.size - abs(v), dg = q.slab * vec4(dp, 0.0);
-				dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
-				vec4 t = 2.0 * max(g, vec4(0.0)) / max(dg + sqrt(dg * dg + 2.0 * bend * max(g, vec4(0.0))), vec4(1e-6));
-				step = min(min(t.x, t.y), min(t.z, t.w));
-			} else {
-				vec3 d = p - q.c;
-				float left = max(q.size * q.size - dot(d, d) - q.off * q.off, 0.0), on = dot(d, dp);
-				step = left / max(on + sqrt(on * on + (1.0 + q.size * bend) * left), 1e-6 * q.size);
-			}
-			if (step < 1e-4 * q.size) {
+			float speed = length(dp), step = zone_step_out(q, p, dp / speed, bend);
+			if (step < ZONE_OUT * q.size) {
 				if (len >= h.len) return false;
 				h = ZoneHit(len, k, s);
 				return true;

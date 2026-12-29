@@ -84,3 +84,17 @@ float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol)
 	float slabs = max(max(t.x, t.y), max(t.z, t.w));
 	return max(s, by ? min(slabs, near_ - far) : slabs);
 }
+
+// The same from within the body to its surface: how far on from p the way stays in it at the least
+float zone_step_out(ZoneBody q, vec3 p, vec3 dp, float bend) {
+	if (q.cube) {
+		// to either side of each slab
+		vec4 v = q.slab * vec4(p, 0.0) - q.offset, dv = q.slab * vec4(dp, 0.0), g = max(q.size - v, vec4(0.0)), o = max(q.size + v, vec4(0.0));
+		vec4 t = 2.0 * min(g / max(dv + sqrt(dv * dv + 2.0 * bend * g), vec4(1e-6)), o / max(sqrt(dv * dv + 2.0 * bend * o) - dv, vec4(1e-6)));
+		return min(min(t.x, t.y), min(t.z, t.w));
+	}
+	vec3 d = p - q.c;
+	float left = max(q.size * q.size - dot(d, d) - q.off * q.off, 0.0), on = dot(d, dp);
+	return left / max(on + sqrt(on * on + (1.0 + q.size * bend) * left), 1e-6 * q.size);
+}
+const float ZONE_OUT = 1e-4;       // of the body's size: a step out no longer is there
