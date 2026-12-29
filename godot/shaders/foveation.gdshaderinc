@@ -112,6 +112,8 @@ layout(set = 0, binding = 7, std430) buffer Tiles {
 #define TILE_WIDE (1u << 21)
 // a wide tile's cone at most, radians round its first quarter's middle ray: wider ones the nine rays seldom fit, and the time is lost
 #define WIDE_CONE 0.015
+// and as many tiles in all at least: probing the wide ones is one more pass to wait for, and it saves less than that in a small texture
+#define WIDE_ROOM 28000u
 // What fills a tile, FILL_ROWS rows: what its nine rays met, as parabolas (tile_value) of its place off the middle one's, over the way there, and of
 // 1 over the way (w); then the middle one's place, and the tile with FILL_FLOOR and FILL_A; then its texels' size in pixels, linear across it. The wide
 // tiles' from the start, the others' from the end back: a texel is in one of them at most.
@@ -208,16 +210,23 @@ void main() {
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, EYE(4, v).xyz, outward, EYE_OF(ends, v).xy, k));
 }
 #elif defined(CLEAR)
-// An invocation for each of the ends of 63 of the CLEAR_BINS spans of 0..pi of eye z's
+// Four invocations for each of the ends of 15 of the CLEAR_BINS spans of 0..pi of eye z's, a quarter of its way's parts each: there are few rays here,
+// and every tile waits for the longest
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_ray[64];
+vec4 clear_ray(uint i) {
+	vec4 a = s_ray[4u * i];
+	for (uint j = 1u; j < 4u; j++) a.xy = vec2(max(a.x, s_ray[4u * i + j].x), min(a.y, s_ray[4u * i + j].y));
+	return a;
+}
 void main() {
-	int k = int(63u * gl_WorkGroupID.x + gl_LocalInvocationIndex);
 	uint v = gl_GlobalInvocationID.z, i = gl_LocalInvocationIndex;
+	int k = 15 * int(gl_WorkGroupID.x);
 	vec4 e = EYE(0, v);
-	s_ray[i] = zone_chi_clear(e.x, EYE(4, v).xyz, e.yzw, GEO_PI * min(float(k) / float(CLEAR_BINS), 1.0));
+	s_ray[i] = zone_chi_clear(e.x, EYE(4, v).xyz, e.yzw, GEO_PI * min(float(k + int(i >> 2)) / float(CLEAR_BINS), 1.0), int(i & 3u), 4);
 	barrier();
-	if (i < 63u && k < CLEAR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(s_ray[i], s_ray[i + 1u]), 0.0, 0.0));
+	k += int(i);
+	if (i < 15u && k < CLEAR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(clear_ray(i), clear_ray(i + 1u)), 0.0, 0.0));
 }
 #elif defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
 // The IMAGES pass in zone_sections.gdshaderinc stores tail data after each body's image
@@ -815,7 +824,7 @@ void main() {
 	uint may = above || before ? 0u : 1u;
 	uint l = none ? NONE : (rim && !before) || fovp.pic.w >= ALONE ? LEFT : NARROW + may;
 	// four of a kind that are narrow go as one: the narrower, the more often the nine rays do
-	uint first = i & ~9u, narrow = rad < WIDE_CONE ? 16u : 0u;
+	uint first = i & ~9u, narrow = rad < WIDE_CONE && ROOM >= WIDE_ROOM ? 16u : 0u;
 	s_list[i] = l + narrow;
 	barrier();
 	bool one = narrow != 0u && (l & ~1u) == NARROW && s_list[first] == s_list[i] && s_list[first + 1u] == s_list[i] && s_list[first + 8u] == s_list[i]

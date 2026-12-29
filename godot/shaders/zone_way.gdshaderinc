@@ -107,9 +107,10 @@ vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
 }
 
 // The two for the rays of an eye chi off its outward radial direction, by parts of their way; and how far they turn in
-// all, and on which side of the photon sphere they are and where the eye is on the way
+// all, and on which side of the photon sphere they are and where the eye is on the way. Of the parts every step-th from `from` on: those of the
+// others may be worked out side by side (foveation.gdshaderinc's CLEAR), the rest of the four numbers is the same
 const int ZONE_FLOOR_PARTS = 16;
-vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
+vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi, int from, int step_) {
 	if (g_lift >= g_prof2.x) return vec4(-1e9, 1e9, 0.0, 0.0);     // the whole zone is over the floor
 	ZonePath z = zone_way(el, eye, en, chi);
 	vec2 clear = vec2(-1e9, 1e9);
@@ -121,15 +122,14 @@ vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
 		if (eye_on && k == 1) st.y = z.eye.y;
 		if (eye_on && k == 3) st.x = z.eye.y;
 		if (eye_on && k == 2) st = z.dl2 > 0.0 ? vec2(z.l2, st.y) : vec2(st.x, z.l2);
-		vec2 a = zone_floor_at(z, k, st.x);
-		for (int j = 0; j < ZONE_FLOOR_PARTS; j++) {
+		for (int j = from; j < ZONE_FLOOR_PARTS; j += step_) {
+			vec2 a = zone_floor_at(z, k, mix(st.x, st.y, float(j) / float(ZONE_FLOOR_PARTS)));
 			vec2 m = zone_floor_at(z, k, mix(st.x, st.y, (float(j) + 0.5) / float(ZONE_FLOOR_PARTS)));
 			vec2 b = zone_floor_at(z, k, mix(st.x, st.y, float(j + 1) / float(ZONE_FLOOR_PARTS)));
 			if (g_lift < max(max(a.y, b.y), m.y)) {
 				vec2 c = zone_part_clear(a, m, b, en.z);
 				clear = vec2(max(clear.x, c.x), min(clear.y, c.y));
 			}
-			a = b;
 		}
 	}
 	return vec4(clear, z.at4.x, float(z.first) + (z.passes ? 8.0 : 0.0));

@@ -440,7 +440,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_copy(_ends, _ends_in, 0, 0, 32)
 	cl = _rd.compute_list_begin()
 	_dispatch(cl, "table", Vector3i(ceili(XT_N / 64.0), 2 * views, 1))
-	_dispatch(cl, "clear", Vector3i(ceili(CLEAR_BINS / 63.0), 1, views))
+	_dispatch(cl, "clear", Vector3i(ceili(CLEAR_BINS / 15.0), 1, views))
 	_rd.compute_list_end()
 	cl = _rd.compute_list_begin()
 	_dispatch(cl, "sort", Vector3i(ceili(_n.x / 64.0), ceili(_n.y / 64.0), views))
