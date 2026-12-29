@@ -34,7 +34,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
-	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
+	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: Foveation.alone)
 	vec4 room;          // tiles, parabolas, stretches: as many as the buffers have room for
 	vec4 frame;         // the frame's stamp, for the bodies' cells
 } fovp;

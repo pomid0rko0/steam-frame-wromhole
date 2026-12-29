@@ -166,6 +166,9 @@ func _judge() -> void:
 				continue
 			var at := Vector2i(i % SIZE, i / SIZE)
 			var way := STEP * (_parts[0][n] | _parts[1][n] << 12)
+			if way > 1e3:           # (what is shown ends there)
+				wild += 1
+				continue
 			var p := (Vector2(at) + Vector2(0.5, 0.5)) / SIZE
 			var ray := turn * Vector3(lerpf(lrbt.x, lrbt.y, p.x), lerpf(lrbt.w, lrbt.z, p.y), -1.0)
 			var limit := OFF + OFF_WAY * way
