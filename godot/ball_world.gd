@@ -342,6 +342,8 @@ func drag(b: Body) -> float:
 ## is more than there is time for with all the toys in the throat. What the floor bends is made good to the first order, as
 ## the gap grows over a flat floor. A tenth is wrong at the most, and the next step looks again. One that this does not
 ## bring within SLOP did not go with the floor but was thrown somewhere by it, and wakes.
+## Where the floor closes the throat it takes all that lay there to one place, and the physics of a frame does not get them
+## out of it and of each other: they are centimetres in the floor for some frames then (issue #333).
 func shifted(old_lift: float) -> void:
 	var with_floor := func(l: float, n: Vector3, vecs: Array) -> Array:
 		return space.with_floor(l, n, vecs, old_lift, space.r(l) * n.z + old_lift)
