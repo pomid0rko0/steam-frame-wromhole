@@ -18,9 +18,12 @@ dependencies. Before editing a file, read its opening comments and understand th
 constraints and reasons behind the code.
 
 When a case fails, check the experiment, implementation and measurement. Fix a flawed
-attempt and retry it. If the design itself fails, trace the assumption that broke and
-rethink the design from first principles so the case follows from the same rules as the
-rest. Let evidence guide the choice, regardless of past effort or the size of the change.
+attempt and retry it. Otherwise the design is wrong: stop and re-derive it from first
+principles until the case follows from the same rules as the rest. Never patch around it
+with a flag, a special case, a conversion shim, a second channel, a parallel path or a test
+rewritten to dodge the rule, regardless of past effort. If the result diverges from the
+owner's words, show them where and why. An honestly reported blocker is a good outcome.
+A "working" result built on patches is a failure.
 
 You can revise the mathematics as freely as the code. Make slow frames cheaper while preserving
 features and image quality. Update all affected consumers in the same branch. Compatibility
