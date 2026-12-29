@@ -700,6 +700,8 @@ echo "PASS PC build for streaming"
 
 # Two pushes of the same commit, with different attempts and both presets.
 # The latest push must win for a SHA, the requested branch for a branch name.
+# UNTESTED: main's run left the tests out, the merged pull request's (43) passed them. What else can be
+# wrong with that proof: test_ci_proof.py.
 export REV=$rev FULL=$full EXPECTED=$rev
 cat > bin/gh <<'EOF'
 #!/usr/bin/env python3
@@ -717,13 +719,23 @@ runs = [
     dict(id=45, run_attempt=2, head_branch="main",
          conclusion=fault if fault in ("failure", "cancelled") else "success"),
     dict(id=44, run_attempt=1, head_branch="fix/clean", conclusion="success"),
+    dict(id=43, run_attempt=1, head_branch="fix/merged", conclusion="success"),
 ]
+head = "d" * 40     # the pull request's
 for run in runs:
-    run.update(head_sha=full, event="push", path=".github/workflows/ci.yml", status="completed")
-if path.startswith("commits/"):
+    run.update(head_sha=head if run["id"] == 43 else full, event="push", path=".github/workflows/ci.yml",
+               status="completed", run_started_at="2026-01-02T09:00:00Z")
+if path == f"commits/{full}/pulls":
+    pull = dict(number=1, merged_at="2026-01-02T09:30:00Z", merge_commit_sha=full,
+                base=dict(ref="main"), head=dict(ref="fix/merged", sha=head))
+    print(json.dumps([] if fault == "pushed" else [pull]))
+elif path.startswith("git/commits/"):
+    print(json.dumps(dict(tree=dict(sha=("e" if fault == "files" and path.endswith(head) else "f") * 40))))
+elif path.startswith("commits/"):
     print(json.dumps(dict(sha=full)))
 elif path == "actions/workflows/ci.yml/runs":
-    assert query["event"] == ["push"] and query["head_sha"] == [full]
+    assert query["event"] == ["push"]
+    runs = [r for r in runs if [r["head_sha"]] == query["head_sha"]]
     if "branch" in query and fault != "branch":
         runs = [r for r in runs if r["head_branch"] in query["branch"]]
     print(json.dumps(dict(total_count=len(runs), workflow_runs=runs[:int(query["per_page"][0])])))
@@ -741,6 +753,11 @@ else:
         if fault == "retry":
             run["run_attempt"] += 1
         print(json.dumps(run))
+        sys.exit()
+    if path == f"actions/runs/{number}/attempts/{run['run_attempt']}/jobs":
+        skipped = number == 45 and "UNTESTED" in os.environ or number == 43 and fault == "skipped"
+        jobs = [dict(conclusion=c, started_at="2026-01-02T09:00:05Z") for c in ("success", "skipped" if skipped else "success")]
+        print(json.dumps(dict(total_count=len(jobs), jobs=jobs)))
         sys.exit()
     assert path == f"actions/runs/{number}/artifacts"
     label = run["head_branch"].replace("/", "-")
@@ -781,7 +798,13 @@ reject "ZIP digest" env FAULT=digest tools/frame.sh put "$rev"
 for fault in source variant; do
 	reject "embedded source or preset" env FAULT="$fault" tools/frame.sh put "$rev"
 done
-FAULT=pages stock tools/frame.sh run "$rev"
+for fault in files pushed skipped; do
+	reject "$(case $fault in files) echo "has other files" ;; pushed) echo "not a merged pull request" ;; *) echo "did not pass every test" ;; esac)" \
+		env UNTESTED=1 FAULT="$fault" tools/frame.sh put "$rev"
+done
+UNTESTED=1 tools/frame.sh put "$rev" 2>&1 | grep -F "ci-43-1: passed stereo"
+grep -q ' steam_frame .* ci-45-2-10$' "$receipt"
+FAULT=pages stock tools/frame.sh run "$rev" 2>&1 | grep -F "ci-45-2: passed stereo"
 grep -q ' steam_frame .* ci-45-2-10$' "$receipt"
 tools/frame.sh run --check fix/clean
 grep -q ' steam_frame_check .* ci-44-1-21$' "$receipt"
