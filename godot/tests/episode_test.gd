@@ -21,7 +21,6 @@ const BYTES := 10000            # in all. Reading the counters is up to 800 of t
 ## What the engine does inside a line nothing here counts, so that is timed: the best of PASSES, as a
 ## machine shared with others stalls.
 const PASSES := 3
-const PATIENCE := 150          # s for a reply: one frame a draw takes long on a slow machine
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
 var main: Main
@@ -107,7 +106,7 @@ func _call(tool: String, args := {}) -> Dictionary:
 
 
 func _reply(tool: String) -> Dictionary:
-	var reply: Dictionary = await client.reply("tools/call", PATIENCE)
+	var reply: Dictionary = await client.reply("tools/call")
 	var ok: bool = reply.has("result") and not reply.result.get("isError", false)
 	if not U.check(tool, ok, "" if ok else str(reply).left(200)):
 		return {}
@@ -115,7 +114,7 @@ func _reply(tool: String) -> Dictionary:
 
 
 func _no(what: String, reason: String) -> void:
-	var reply: Dictionary = await client.reply("tools/call", PATIENCE)
+	var reply: Dictionary = await client.reply("tools/call")
 	U.check(what, reply.result.get("isError", false) and reason in reply.result.content[0].text, reply.result.content[0].text.left(160))
 
 

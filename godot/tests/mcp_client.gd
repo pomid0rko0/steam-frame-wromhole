@@ -2,6 +2,7 @@ extends RefCounted
 ## An MCP client on the stream that tools/frame.sh forwards, for tests in the same process.
 
 const U := preload("res://tests/util.gd")
+const PATIENCE_MS := 150_000
 var tree: SceneTree
 var socket: StreamPeerTCP
 var serial := 0
@@ -36,11 +37,12 @@ func begin(method: String, params := {}) -> void:
 
 
 ## {} if nothing comes.
-func reply(method: String, seconds := 15) -> Dictionary:
+func reply(method: String) -> Dictionary:
 	var bytes := PackedByteArray()
 	# Frames are not a clock here. With nothing to draw or present, hundreds pass while a
-	# worker encodes the pictures. The server itself gives up on them after 10 s.
-	var until := Time.get_ticks_msec() + 1000 * seconds
+	# worker encodes the pictures. Nor is the time: a step of 150 frames took over 15 s on one of
+	# GitHub's machines. This only ends a test whose answer is lost.
+	var until := Time.get_ticks_msec() + PATIENCE_MS
 	while Time.get_ticks_msec() < until:
 		await tree.process_frame
 		socket.poll()
