@@ -38,7 +38,7 @@ const KEPT := "[throat]\n\nlength=8.0\nlift=4.5\n"
 
 
 func _initialize() -> void:
-	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), KEPT)
+	U.store(ProjectSettings.globalize_path(Settings.FILE), KEPT)
 	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
@@ -117,9 +117,9 @@ func _process(_delta: float) -> bool:
 			"%d frames, not so in %d" % [seen.get("waited", 0), seen.get("fell", 0)])
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
-	Menu._written()
+	main.settings.written()
 	U.check("the script slid the menu's rows, and the wearer's settings are as they were", FileAccess.file_exists(BenchPlay.CHOICES)
-			and FileAccess.get_file_as_string(Menu.SETTINGS) == KEPT and main.menu.choices == Menu.SETTINGS,
-			FileAccess.get_file_as_string(Menu.SETTINGS).replace("\n", " "))
+			and FileAccess.get_file_as_string(Settings.FILE) == KEPT and main.menu.choices == main.settings,
+			FileAccess.get_file_as_string(Settings.FILE).replace("\n", " "))
 	U.finish(self, hmd, [])
 	return true

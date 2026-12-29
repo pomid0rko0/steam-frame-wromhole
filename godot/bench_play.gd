@@ -19,6 +19,7 @@ const HIGHEST := 1.0     # and up again: the floor goes through the throat all t
 const CLOSED := -3.4     # and until it is closed, the toys squeezed out of it (_close)
 
 var main: Main
+var choices := Settings.new(CHOICES)
 var step := {}           # the one running, {} between steps
 var t := 0.0
 var _smooth: bool
@@ -60,13 +61,14 @@ func start() -> void:
 		main.set_gravity_view(0)
 	main.hold = false
 	main.controls_from = _controls
-	main.menu.choices = CHOICES
+	main.menu.choices = choices
 
 
 func stop() -> void:
 	step = {}
 	main.controls_from = Controls.devices
-	main.menu.choices = Menu.SETTINGS
+	main.menu.choices = main.settings
+	choices.close()
 	main.smooth_turn = _smooth
 	main.viewer.gravity = _fall
 	main.hands.empty()
