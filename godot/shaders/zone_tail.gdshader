@@ -36,7 +36,7 @@ uniform int tail_only = -1;            // tests: only this body slot's side draw
 uniform bool tail_strips_on = true;    // the strips drawn (Renderer.tail_strips), else one band from the first copy
 
 varying flat float v_slot;      // the body's slot
-varying flat float v_el;        // the eye as the vertices found it (geo_eye)
+varying flat float v_el;        // the eye (geo_eye)
 varying flat vec3 v_eye;
 varying flat vec3 v_en;
 varying flat vec4 v_ex;
@@ -99,7 +99,7 @@ void vertex() {
 		float el;
 		vec3 en;
 		vec4 ex, ey, ez;
-		geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+		geo_eye(layer, el, en, ex, ey, ez);
 		vec3 u = texelFetch(zone_cull, ivec3(i0 + 2, s, layer), 0).xyz;
 		float half_w = bw.z;
 		float sd = el < 0.0 ? -1.0 : 1.0;
@@ -114,7 +114,7 @@ void vertex() {
 		vec3 d = sc.y * ax + sc.x * (sp.y * b1 + sp.x * b2);
 		v_ray = d;
 		v_el = el;
-		v_eye = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el)));
+		v_eye = geo_eye_r(layer);
 		v_en = en;
 		v_ex = ex;
 		v_ey = ey;

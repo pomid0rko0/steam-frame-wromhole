@@ -25,7 +25,7 @@ func _initialize() -> void:
 func _process(_delta: float) -> bool:
 	count += 1
 	if count == 2:
-		main.camera.compositor.compositor_effects = [main.foveation, main.renderer.zone_sections, eyes]
+		main.camera.compositor.compositor_effects = main.camera.compositor.compositor_effects + [eyes]
 		main.menu.visible = false
 	if count == 11:
 		U.check("capture ready before first use, no readback", eyes._pipe.is_valid() and not eyes._buffer.is_valid() and not eyes.enabled)

@@ -671,9 +671,8 @@ func _throat() -> void:
 		return
 	# hand and head: the geodesic between them is as long as the hand is from the head in the room
 	var h := _hand(1)
-	var head_l: float = main.renderer.floor_mat.get_shader_parameter("head_l")
-	var head_n: Vector3 = main.renderer.floor_mat.get_shader_parameter("head_n")
-	var gap := sp.toward(head_l, head_n, h.ball.l, h.ball.n).length()
+	var head: Array = main.renderer.space_eyes._head
+	var gap := sp.toward(head[0], head[1], h.ball.l, h.ball.n).length()
 	U.check("in the throat the hand is the room's distance from the head along the space", absf(gap - (p - HEAD).length()) < 1e-3,
 			"%.4f m (%.4f)" % [gap, (p - HEAD).length()])
 	# round and turning, 30 frames: the ball keeps its offset in the hand's axes
