@@ -72,6 +72,14 @@ static func length_row(main: Node) -> Menu.Row:
 	return null
 
 
+## The settings with the throat as a wearer left it, for the next start of the app (Menu._slid).
+static func keep_throat(length: float, lift: float) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("throat", "length", length)
+	cfg.set_value("throat", "lift", lift)
+	cfg.save(Menu.SETTINGS)
+
+
 ## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
 ## Set past the menu, a later slide of the row could start from another length than the test thinks.
 static func set_length(main: Node, m: float) -> void:
@@ -299,14 +307,15 @@ static func rays(main: Main, hmd: XRInterface) -> Dictionary:
 		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
 
 
-## And what tools/compare/view.py needs of everything else there is to see: the scene's objects, the
-## floor's look, the field lines if they are shown.
+## And what tools/compare/view.py needs of everything else there is to see: the scene's objects as the scene has
+## them (not as the renderer sends them: that is what is checked), the floor's look, the field lines if they are shown.
 static func seen(main: Main) -> Dictionary:
 	var ren: Renderer = main.renderer
 	var chunks := Renderer.line_chunks(main.space) if ren.gravity_view == 2 else {"in": [], "data": []}
 	var shown: bool = ren.statics[0].visible          # show_scene
 	return {"gravity": ren.gravity_view > 0,
-		"statics": Array(ren.lens_static).map(v4) if shown else [], "statics_a": int(ren.lens_static_n.x) if shown else 0,
+		"scene": main.scene if shown else {}, "colours": {"spheres": Renderer.SPHERE_COLORS.map(rgb), "pillars": rgb(Renderer.PILLAR_COLOR),
+			"boxes": rgb(Renderer.BOX_COLOR)},
 		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
 			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
 			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
@@ -324,6 +333,10 @@ static func v3(v: Vector3) -> Array:
 
 static func v4(v: Vector4) -> Array:
 	return [v.x, v.y, v.z, v.w]
+
+
+static func rgb(c: Color) -> Array:
+	return [c.r, c.g, c.b]
 
 
 ## Everything the menu and the line below draw: the visible texts and quads, their colours and places.

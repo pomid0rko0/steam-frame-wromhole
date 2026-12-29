@@ -95,7 +95,8 @@ def gravity_shown(data):
         colour[12 * (12 + k):12 * (13 + k)] = [0.5, 0.1, 0.6, 1.0, *np.eye(3)[k].tolist(), 0.0, -1.0, -1.0, 0.0, 0.0]
     points = [[3.0 * float(np.cos(0.1 + 0.02 * k)), -0.3, 3.0 * float(np.sin(-0.1 - 0.02 * k)), 0.5 - 0.25 * k] for k in range(8)]
     data['balls'], data['cubes'] = [], []
-    data['view'] = {'gravity': True, 'statics': [[-7.0, 1.0, 1.0, 0.0], [1, 0, 0, 2.5], [0, 1, 0, 0], [0.3, 0.4, 0.5, 0]], 'statics_a': 0,
+    data['view'] = {'gravity': True, 'scene': {'spheres_B': [[7.0, 1.0, 1.0 + data['lift'], 2.5]]},
+                    'colours': {'spheres': [[0.3, 0.4, 0.5]], 'pillars': [0, 0, 0], 'boxes': [0, 0, 0]},
                     'lines': {'vertices': strip, 'data': colour, 'steps': steps, 'arrows': 2, 'images': 6, 'rim': 0.02},
                     'beam': {'points': points, 'radii': [0.02] * len(points)},
                     'unseen': [['lines round the throat', 'balls', 'cubes']] * 2, 'known': {}}
@@ -433,7 +434,7 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
             pre = Path(tmp) / 'crv-view'
             data = gravity_shown(scene(False))
-            data['view'].update(statics=[], lines={**data['view']['lines'], 'vertices': [], 'data': []})
+            data['view'].update(scene={}, lines={**data['view']['lines'], 'vertices': [], 'data': []})
             draw_view(pre, data)
             verdicts, text = self.judge(pre, view)
             self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
