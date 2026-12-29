@@ -612,7 +612,8 @@ func _settling() -> void:
 					s.lift = lift
 	U.check("a cube the floor rises into ends on it", moves > 40 and into <= 1e-6 and over == 0.0,
 			"%d moves, at most %s m in it, %s m too high" % [moves, _e(into), _e(over)])
-	U.check("... after a few searches of its box", most <= 5, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
+	# halving the bracket took 15 for each: half of that at worst
+	U.check("... after a few searches of its box", most <= 7 and tests <= 4.5 * moves, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
 
 
 ## A ball well clear of the line of tangency despite its small H,

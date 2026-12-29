@@ -1117,11 +1117,11 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, sunk: Callable
 	var back := 0.0                 # then a clear level is just past the lowest one: how far down from it to look
 	var tests := 0
 	while hi - lo > tol:
-		var next := hi - back if back > 0.0 else lo + depth / rate + 0.5 * tol
+		var next := hi - back if back > 0.0 else minf(lo + depth / rate + 0.5 * tol, hi - 0.9 * tol)
 		var mid := 0.5 * (lo + hi)
 		tests += 1
 		# where the floor's height hardly changes with the level the steps get short: halve every other time
-		if next > lo and next < hi and (tests < 12 or tests % 2 == 0):
+		if next > lo and (tests < 12 or tests % 2 == 0):
 			mid = next
 		var at := to_floor(l, n, vecs, mid)
 		var d: float = sunk.call(at)
