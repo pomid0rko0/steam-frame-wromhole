@@ -254,7 +254,7 @@ func _captured(pair: Array, error: String, peer: Peer, token: int, f: Frame) -> 
 	var data := _state(f)
 	data.images = {}
 	for i in 2:
-		data.images[data.eyes[i].eye] = {"rgb8_sha256": pair[i].rgb8_sha256, "size": pair[i].size}
+		data.images[data.eyes[i].eye] = {"pixels_sha256": pair[i].pixels_sha256, "size": pair[i].size}
 	peer.answer(data, [pair[0].png, pair[1].png])
 
 

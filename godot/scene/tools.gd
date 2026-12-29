@@ -109,7 +109,7 @@ static func list() -> Dictionary:
 		"frame": _frame("Look around the time of this recorded frame. Omit for the newest lines."),
 		"radius_ms": _int(0, 60000, "How far from frame to look either way, in milliseconds. Only with frame.", 1000),
 		"limit": _int(1, 200, "At most this many of the matching lines, the latest.", 40)})
-	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state, before the lens correction. Delays nobody's frames. Fails while the headset shows no picture, unless under control. A full-size pair takes a second or two. To compare two captures of one recorded frame, compare rgb8_sha256 in images.left, then in images.right, at equal size. Replayed images are rendered afresh.", {
+	add.call("eyes", "Capture the next rendered stereo pair (left PNG then right PNG) with its state, before the lens correction. Delays nobody's frames. Fails while the headset shows no picture, unless under control. A full-size pair takes about a second. To compare two captures of one recorded frame, compare pixels_sha256 in images.left, then in images.right, at equal size. Replayed images are rendered afresh.", {
 		"width": _int(0, 4096, "Pixels across each picture, scaled down. 0, or more than the eye has, for the rendered size.", 640)})
 	add.call("take_control", "ONLY with explicit permission and an unworn headset. Stops the picture in the headset and pauses the live scene for this connection. Refused while the headset is worn, moving or its sensor is silent. The saved scene returns on release, disconnect or two minutes without a command, and as soon as someone picks the headset up.", {}, true)
 	# The other commands only touch a scene that comes back. This one stops the headset's

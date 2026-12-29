@@ -72,10 +72,10 @@ func _process(_delta: float) -> bool:
 		for f: int in FRAMES:
 			if U.check("snapshot of frame %d arrived" % f, shots.has(f)):
 				_check(shots[f].pair, shots[f].error, expected[f], f)
-		var whole: int = hmd.size.x * hmd.size.y * 8
+		var whole: int = 2 * hmd.size.y * (3 * hmd.size.x + 1)
 		U.check("a small part of the pair per draw, in the same memory", memory == [eyes._pair, eyes._buffer]
 				and most == 262144 and shot.asked == whole, "up to %d of %d bytes" % [most, whole])
-		U.check("... which holds nothing once the pair is ready", shot.parts.is_empty())
+		U.check("... which holds nothing once the pair is ready", shot.parts.is_empty() and not eyes._shot)
 		eyes.release()
 		U.finish(self, hmd)
 		return true
@@ -91,17 +91,34 @@ func _captured(pair: Array, error: String, frame: int) -> void:
 		shots[frame] = {"pair": pair, "error": error}
 
 
+## What the PNG's compressed chunks hold.
+func _scanlines(png: PackedByteArray) -> PackedByteArray:
+	var data := PackedByteArray()
+	var at := 8
+	while at < png.size():
+		var n := png[at] << 24 | png[at + 1] << 16 | png[at + 2] << 8 | png[at + 3]
+		if png.slice(at + 4, at + 8).get_string_from_ascii() == "IDAT":
+			data.append_array(png.slice(at + 8, at + 8 + n))
+		at += 12 + n
+	return data.decompress(hmd.size.y * (3 * hmd.size.x + 1), FileAccess.COMPRESSION_DEFLATE)
+
+
 func _check(pair: Array, error: String, reference: Array, frame: int) -> void:
 	if not U.check("both eyes returned", pair.size() == 2 and error == "", error):
 		return
 	for i in 2:
 		var got := Image.new()
-		got.load_png_from_buffer(Marshalls.base64_to_raw(pair[i].png))
-		got.convert(Image.FORMAT_RGB8)
+		var png := PackedByteArray()
+		for piece: PackedByteArray in pair[i].png:
+			png.append_array(piece)
+		png = Marshalls.base64_to_raw(png.get_string_from_ascii())
+		U.check("a PNG by libpng's strict reading", got.load_png_from_buffer(png) == OK and got.get_format() == Image.FORMAT_RGB8)
+		var lines := _scanlines(png)
 		var digest := HashingContext.new()
 		digest.start(HashingContext.HASH_SHA256)
-		digest.update(got.get_data())
-		U.check("RGB digest of eye %d" % i, digest.finish().hex_encode() == pair[i].rgb8_sha256)
+		digest.update(lines)
+		U.check("digest of eye %d's scanlines" % i, lines.size() == hmd.size.y * (3 * hmd.size.x + 1)
+				and digest.finish().hex_encode() == pair[i].pixels_sha256)
 		if not U.check("native size", got.get_size() == hmd.size and pair[i].size == [hmd.size.x, hmd.size.y]):
 			continue
 		var own: Dictionary = reference[i].compute_image_metrics(got, false)

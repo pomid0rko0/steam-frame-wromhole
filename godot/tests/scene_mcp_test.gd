@@ -66,25 +66,6 @@ func _state(tool: String, args := {}) -> Dictionary:
 	return result.data
 
 
-## A command has drawn so many of its frames. It begins once a worker has cleared away the reply
-## before, and how soon that is depends on the machine.
-func _under_way(frames: int) -> bool:
-	var start := Time.get_ticks_msec()
-	while server.job.is_empty() and Time.get_ticks_msec() - start < 20_000:
-		await process_frame
-	for i in frames:
-		await process_frame
-	return not server.job.is_empty()
-
-
-## Until the game has noticed, no sooner than its worker is done.
-func _disconnect() -> void:
-	client.close()
-	var start := Time.get_ticks_msec()
-	while server.control and Time.get_ticks_msec() - start < 20_000:
-		await process_frame
-
-
 func _connect() -> void:
 	var init: Dictionary = await client.open(server.server.get_local_port())
 	U.check("initialized", init.result.serverInfo.version == "test" and init.result.capabilities.has("tools"))
@@ -358,7 +339,9 @@ func _in_use() -> void:
 		hmd.sensor = false
 	await _take()
 	client.begin("tools/call", {"name": "step", "arguments": {"frames": 360}})
-	U.check("a long step is under way", await _under_way(3))
+	for i in 5:
+		await process_frame
+	U.check("a long step is under way", not server.job.is_empty())
 	hmd.sensor = true
 	await _listen(3)
 	var cut: Dictionary = await client.reply("tools/call")
@@ -490,7 +473,7 @@ func _live_throw() -> void:
 			var expected: Dictionary = warped.data.images[eye]
 			var got: Dictionary = shot.data.images[eye]
 			U.check("episode %s: identical eye %d" % [mode, i], shot.content[i+1].data == warped.content[i+1].data
-					and expected.rgb8_sha256 == got.rgb8_sha256 and got.size == expected.size
+					and expected.pixels_sha256 == got.pixels_sha256 and got.size == expected.size
 					and shot.data.recorded.episode == clip.episode)
 	# Change only the free-flight law. State replay must remain identical,
 	# simulation must catch the first free step even when seeded mid-grip.
@@ -683,8 +666,14 @@ func _pull_episode() -> void:
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
 	client.begin("tools/call", {"name": "play_episode", "arguments": args})
-	U.check("episode under way", await _under_way(5) and main.hands.list[1] != hand)
-	await _disconnect()
+	for i in 8:
+		await process_frame
+	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
+	client.close()
+	for i in 30:
+		await process_frame
+		if not server.control:
+			break
 	U.check("disconnect in a saved episode returns the original hand, toy and views",
 			not server.control and server.job.is_empty() and main.hands.list[1] == hand and hand.held == toy
 			and server.current.number == live.frame and XRServer.primary_interface == hmd and main.rate.is_processing())
@@ -1032,7 +1021,11 @@ func _run() -> void:
 	main._on_session_visible()      # put on under control
 	main._on_session_focussed()
 	U.check("control keeps its own pace", Engine.max_fps > 0)
-	await _disconnect()
+	client.close()
+	for i in 30:
+		await process_frame
+		if not server.control:
+			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
 	await _gone()

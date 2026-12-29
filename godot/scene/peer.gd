@@ -15,8 +15,8 @@ const SLICE_US := 200
 const WHOLE := 36000
 var socket: StreamPeerTCP
 var _in := PackedByteArray()
-var _out := PackedByteArray()
-var _at := 0
+var _out: Array[PackedByteArray] = []    # small pieces: freeing one of several megabytes took up to 20 ms on a PC
+var _at := 0            # sent of the first one
 var _task := -1
 var _initialized := false
 var _id: Variant
@@ -50,16 +50,16 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 	socket.poll()
 	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return false
-	if _at < _out.size():
-		var w := socket.put_partial_data(_out.slice(_at, _at + 262144))
+	if not _out.is_empty():
+		var w := socket.put_partial_data(_out[0].slice(_at, _at + 262144))
 		if w[0] != OK:
 			return false
 		_at += w[1]
-		if _at < _out.size():
+		if _at == _out[0].size():
+			_out.pop_front()
+			_at = 0
+		if not _out.is_empty():
 			return true
-		_at = 0
-		_task = WorkerThreadPool.add_task(_forget, false, "scene: MCP sent")
-		return true
 	if _piece.is_valid():
 		_advance()
 		return true
@@ -201,6 +201,7 @@ func fits(entry: Dictionary) -> bool:
 
 
 ## No structuredContent: Codex 0.177 then drops content, the pictures of eyes included.
+## pair: each picture's PNG as pieces of base64.
 func answer(data: Dictionary, pair := []) -> void:
 	_send({"jsonrpc": "2.0", "id": _id}, data, pair)
 
@@ -220,16 +221,16 @@ func _send(reply: Dictionary, data: Variant = null, pair := []) -> void:
 
 func _encode(reply: Dictionary, data: Variant, pair: Array) -> void:
 	if data != null:
-		var content := [{"type": "text", "text": JSON.stringify(data, "", false)}]
-		for png in pair:
-			content.append({"type": "image", "mimeType": "image/png", "data": png})
-		reply.result = {"content": content}
-	_out = (JSON.stringify(reply, "", false) + "\n").to_utf8_buffer()
-	pair.clear()
-	reply.clear()
-
-
-## On a worker, as what a worker allocated must not be freed by the main thread: for a pair of
-## pictures glibc then returns megabytes to the kernel, which took up to 20 ms on a PC.
-func _forget() -> void:
-	_out = PackedByteArray()
+		reply.result = {"content": [{"type": "text", "text": JSON.stringify(data, "", false)}]}
+	var json := JSON.stringify(reply, "", false) + "\n"
+	if pair.is_empty():
+		_out = [json.to_utf8_buffer()]
+		return
+	# The pictures go behind the text, before "]}}\n". A string of them would take four bytes a character.
+	var out: Array[PackedByteArray] = [json.left(-4).to_utf8_buffer()]
+	for png: Array[PackedByteArray] in pair:
+		out[-1].append_array(',{"type":"image","mimeType":"image/png","data":"'.to_ascii_buffer())
+		out.append_array(png)
+		out.append('"}'.to_ascii_buffer())
+	out[-1].append_array("]}}\n".to_ascii_buffer())
+	_out = out
