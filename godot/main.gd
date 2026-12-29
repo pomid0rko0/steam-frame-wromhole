@@ -449,6 +449,8 @@ func _step_toys(delta: float) -> void:
 		lead = 0.0
 
 
+## Each frame does it once, as its last step (advance): the menu's row held changes the space in every frame.
+## Who changes the space or the toys after that draws them anew (Bench._draw_toys).
 func draw_toys() -> void:
 	toys.draw(renderer, hands.drawn(), bench.extras(_head_pose, camera.transform.basis), hands.lit())
 	var b := hands.beams()
@@ -674,8 +676,6 @@ func _put_lift(lift: float) -> void:
 	_space_changed()
 
 
-## Each frame draws the toys once, as its last step (advance): the menu's row held changes the space in every
-## one. Who changes it after that draws them anew (Bench._draw_toys).
 func _space_changed() -> void:
 	hands.space_changed(viewer.head(hands.seen.origin.y))
 	renderer.space_changed()

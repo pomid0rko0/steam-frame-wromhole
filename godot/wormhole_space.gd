@@ -1026,7 +1026,8 @@ func floor_frame(side: float, l: float, n: Vector3) -> Array:
 	return [d.x * radial - d.y * az, d.y * radial + d.x * az, g.x * along + g.y * mer]
 
 
-## _cut_l's g*q*y at an angle on the arc, and its derivative: twice that much would be the squared distance's.
+## Which way the cut comes nearer at that angle of the arc: _cut_l's g, times q and y (it stays finite at the axis
+## and at the cylinder), and the derivative of that by the angle.
 func _foot_slope(angle: float, p: float, U: float, z2: float) -> PackedFloat64Array:
 	var y := fillet * sin(angle)
 	var x := fillet * cos(angle)
