@@ -151,7 +151,7 @@ while time.monotonic() < end:
         # Exit status 0 is not enough. A script that ended before its verdict, a verdict with
         # failures and any error line fail the run, also after the verdict.
         no_runtime = "ERROR: Failed to create XR instance [Error code -2]."
-        compute = "ERROR: foveation (eyes): Failed parse:"
+        compute = "ERROR: foveation (ends): Failed parse:"
         for text, passes, says in (
                 (SOUND, True, ""),
                 ("", False, "without a verdict"),
