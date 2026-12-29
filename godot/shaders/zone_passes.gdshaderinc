@@ -261,15 +261,15 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 #endif
 
 #if defined(ZONE_CELLS) || defined(ZONE_THIN)
-// How many pixels a ray of a square is for, each way: two where a texel is so long. An outline is then off by a pixel at most, there
-// where the eye tells apart three
-int cell_step(float s) { return s >= 2.5 ? 2 : 1; }
+// How many pixels a ray of a square is for, each way: two where a texel is so long, if they are as fine as the headset's (1.3e-3 of
+// the distance across, at the picture's middle). An outline is then off by one of them at most, there where the eye tells apart three
+int cell_step(float s, uint v) { return s >= 2.5 && length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / fovp.pic.x < 1.5e-3 ? 2 : 1; }
 // Lists the square whose lowest texel is q, and its pixels, which may show these bodies (bits)
 void cell_add(ivec2 q, uint v, uint bodies) {
 	vec2 p;
 	float rho, s, k;
 	fov_texel(vec2(q) + 0.5, v, p, rho, s, k);
-	int by = cell_step(s);
+	int by = cell_step(s, v);
 	// a hair past its sides, and as far as a ray is from the pixels it is for: half a pixel each way, in texels, one of which is s
 	// pixels long away from the gaze and k across that
 	vec2 u = vec2(q) + 1.0 - EYE_OF(fovp.warp0, v).zw;
@@ -1070,7 +1070,8 @@ void main() {
 	}
 	if (may == 0u) return;
 	vec3 aim = zone_aim(int(v), e, EYE(5, v).zw, EYE(6, v), D, zone_slopes(v, vec2(q) + 0.5, e, D), may);
-	if (aim.z > 1.0) return;
+	// (within half a reach that estimate may be wrong)
+	if (aim.z > 1.5) return;
 	LIST_ADD(zl.thin, 64u, n);
 	uvec2 to = uvec2(round((aim.xy + 0.5) * 255.0));
 	if (n < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + n] = uvec2(uint(q.x + 1) | uint(q.y + 1) << 12 | v << 24 | (a & 31u) << 25, may | to.x << 16 | to.y << 24);

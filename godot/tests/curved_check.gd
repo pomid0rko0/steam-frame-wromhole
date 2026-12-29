@@ -76,6 +76,11 @@ const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.
 # texels a third of the picture away. In the next, with the scene's own gaze (nought), a ball level with the eyes had a slit
 # across it, where the images after many turns meet (issue #322).
 const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787), true], [140, Vector3.ZERO, false]]
+# The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
+# tolerance. And at this place with foveation the pixels are as fine as the headset's, where one ray draws two of an outline each way
+# (zone_passes.gdshaderinc, cell_step)
+const FINE_PLACE := 8
+const FINE := 1440
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -123,8 +128,7 @@ func _initialize() -> void:
 		crowd = scenes[CROWDS[k - PLACES.size()][0]]
 		gaze = CROWDS[k - PLACES.size()][1].normalized()
 		whole = CROWDS[k - PLACES.size()][2]
-	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
-	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
+	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i.ONE * (FINE if k == FINE_PLACE and _fov() else 640))
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])

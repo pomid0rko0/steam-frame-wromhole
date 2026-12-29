@@ -204,23 +204,27 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 		n++;
 		int kind = int(a.w / NEAR_KIND + 0.5);
 		if (kind == 0) continue;
-		// by the place in the span next to the middle's: how far off there, and the change of that with chi
-		float f0 = 2.0 * (place - float(k)) - 1.0, f = clamp(f0, -1.0, 1.0), slope = a.y + 2.0 * f * a.z;
-		float off = a.x + f * (a.y + f * a.z) + (f0 - f) * slope;
-		slope *= 2.0 * rate;
-		// (thinner than that no image is looked for)
-		if (2.0 * reach < ZONE_THIN_LEAST * abs(slope)) continue;
-		float round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : (turn > 0.0 ? turn - GEO_PI : turn + GEO_PI));
-		// |m o - to_| least for o in the square
-		mat2 m_ = mat2(slope * at[0].x, side * at[0].y, slope * at[1].x, side * at[1].y);
-		vec2 to_ = vec2(-off, side * round_), size_ = max(vec2(dot(m_[0], m_[0]), dot(m_[1], m_[1])), vec2(1e-18)), o = vec2(0.0);
-		float det = m_[0].x * m_[1].y - m_[1].x * m_[0].y;
-		if (abs(det) > 1e-6 * sqrt(size_.x * size_.y)) o = clamp(vec2(m_[1].y * to_.x - m_[1].x * to_.y, m_[0].x * to_.y - m_[0].y * to_.x) / det, -0.5, 0.5);
-		for (int j = 0; j < 2; j++) {
-			o.x = clamp(dot(to_ - m_[1] * o.y, m_[0]) / size_.x, -0.5, 0.5);
-			o.y = clamp(dot(to_ - m_[0] * o.x, m_[1]) / size_.y, -0.5, 0.5);
+		float round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : (turn > 0.0 ? turn - GEO_PI : turn + GEO_PI)), far = 1e9;
+		vec2 o = vec2(0.0);
+		// by how that changes at the middle, then at the place that gives
+		for (int step = 0; step < 2; step++) {
+			float to_chi = at[0].x * o.x + at[1].x * o.y, f = 2.0 * (zone_place(clamp(chi + to_chi, 0.0, GEO_PI), parts, places) - float(k)) - 1.0;
+			// (past the span's ends a line)
+			float g = clamp(f, -1.0, 1.0), slope = a.y + 2.0 * g * a.z, off = a.x + g * (a.y + g * a.z) + (f - g) * slope;
+			slope *= 2.0 * rate;
+			// (thinner than that no image is looked for)
+			if (2.0 * reach < ZONE_THIN_LEAST * abs(slope)) break;
+			// |m o - to_| least for o in the square
+			mat2 m_ = mat2(slope * at[0].x, side * at[0].y, slope * at[1].x, side * at[1].y);
+			vec2 to_ = vec2(slope * to_chi - off, side * round_), size_ = max(vec2(dot(m_[0], m_[0]), dot(m_[1], m_[1])), vec2(1e-18));
+			float det = m_[0].x * m_[1].y - m_[1].x * m_[0].y;
+			if (abs(det) > 1e-6 * sqrt(size_.x * size_.y)) o = clamp(vec2(m_[1].y * to_.x - m_[1].x * to_.y, m_[0].x * to_.y - m_[0].y * to_.x) / det, -0.5, 0.5);
+			for (int j = 0; j < 2; j++) {
+				o.x = clamp(dot(to_ - m_[1] * o.y, m_[0]) / size_.x, -0.5, 0.5);
+				o.y = clamp(dot(to_ - m_[0] * o.x, m_[1]) / size_.y, -0.5, 0.5);
+			}
+			far = length(m_ * o - to_) / reach;
 		}
-		float far = length(m_ * o - to_) / reach;
 		if (far < best.z) best = vec3(o, far);
 	}
 	return best;
