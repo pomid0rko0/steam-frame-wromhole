@@ -20,6 +20,13 @@ def error(code, message):
     return {"error": {"code": code, "message": message}}
 
 
+def shape(schema):
+    """Without the texts. Rewording one must not cut every other checkout off from the scene."""
+    if isinstance(schema, dict):
+        return {key: shape(value) for key, value in schema.items() if key != "description"}
+    return [shape(value) for value in schema] if isinstance(schema, list) else schema
+
+
 def failed(message):
     return {"result": {"isError": True, "content": [{"type": "text", "text": message}]}}
 
@@ -128,7 +135,7 @@ class Scene:
                 if not self.ssh:
                     self.connect()
                 tool = self.tools.get(name, {})
-                if (tool.get("inputSchema") != TOOLS[name]["inputSchema"]
+                if (shape(tool.get("inputSchema")) != shape(TOOLS[name]["inputSchema"])
                         or tool.get("annotations") != TOOLS[name]["annotations"]):
                     raise ValueError(f"Incompatible {name} schema. Check the game build and local catalog.")
                 # Leave room for setup and cleanup within Codex's 180 s tool timeout.

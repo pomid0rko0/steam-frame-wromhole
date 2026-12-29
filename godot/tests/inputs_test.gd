@@ -1,5 +1,6 @@
 extends SceneTree
-## The initial space and the table sizes that reach the renderer, before saved settings.
+## The initial space and the table sizes that reach the renderer, with no throat kept in the settings (tools/test.sh
+## gives each test settings of its own, none at first).
 ##   godot --path . --headless -s res://tests/inputs_test.gd
 
 const U := preload("res://tests/util.gd")
