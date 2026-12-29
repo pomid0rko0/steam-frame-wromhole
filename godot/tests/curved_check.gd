@@ -21,7 +21,8 @@ const U := preload("res://tests/util.gd")
 # flights from there (main.viewer: off the floor, then each a geodesic along the head's x right, y
 # up, -z ahead, the room's axes carried along), a turn of the room to the right after, in degrees,
 # the head's pitch in degrees (util.gd's headset), and the throat's cylinder's length if not the
-# video's (main.set_length), then height, throat radius and bend radius if changed]:
+# video's, then height, throat radius and bend radius if changed; the app starts with that length and height
+# kept in its settings, as the headset does: tests/start_test.gd has the running app come to them]:
 # standing at the start looking up at the mouth; level with the throat's
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
@@ -32,8 +33,10 @@ const U := preload("res://tests/util.gd")
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
-# a wide cylinder, above a narrow one, and on a large mouth. Last, stooping over the hole the floor
-# leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS); and a throat of 63.13 m,
+# a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
+# leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
+# Then looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
+# one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350). Last, a throat of 63.13 m,
 # where one of a ball's thin rings was most of a pixel off (issue #288).
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
@@ -66,25 +69,27 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, 63.13]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, 0.959]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 0.959]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
 const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
-		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN]}
+		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
+		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. Now nothing.
 const KNOWN := {}
 # These places have no other picture. They are here for the bodies, and on so long a throat the lens loses images of the scene's objects thinner
 # than its texels, and the texels next to the photon sphere show more of another turn's floor and sky than view.py lets pass.
-const ALONE := [27, 29]
+const ALONE := [28, 30]
 # After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
 # its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
 # were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
@@ -164,6 +169,7 @@ func _initialize() -> void:
 		crowd = scenes[CROWDS[k - PLACES.size()][0]]
 		gaze = CROWDS[k - PLACES.size()][1].normalized()
 	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
+	U.keep_throat(_asked_length(), _asked_lift())
 	if k == FINE_PLACE and _fov():
 		whole_view = hmd.frusta
 		hmd.frusta = [FINE_VIEW, Vector4(-FINE_VIEW.y, -FINE_VIEW.x, FINE_VIEW.z, FINE_VIEW.w)] as Array[Vector4]
@@ -191,9 +197,6 @@ func _process(_delta: float) -> bool:
 			var l: float = main.viewer.head(hmd.head.origin.y)[0]
 			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
 			return false
-		main.set_length(_asked_length())
-		if place.size() > 6:
-			main.set_lift(place[6])
 		main.place(Vector3(place[0].x, place[0].y, 0.0), Vector3(place[1].x, place[1].y, 0.0))
 		var v: Viewer = main.viewer
 		var fwd := main._head_forward_xz()
@@ -208,6 +211,7 @@ func _process(_delta: float) -> bool:
 		var at: float = v.head(hmd.head.origin.y)[0]
 		var want: float = 0.5 * _asked_length() + HEAD_FROM_END[int(OS.get_cmdline_user_args()[1])]
 		U.check("the head at its place", absf(at - want) < 0.01, "l %.3f, expected %.3f" % [at, want])
+		U.check("started with the throat kept", is_equal_approx(2.0 * main.space.Lc, _asked_length()) and main.space.lift == _asked_lift(), main.throat_text())
 	if frames == 5:
 		_bodies()
 	if frames == 6 and _fov():
@@ -278,7 +282,11 @@ func _view() -> void:
 ## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
 ## has, or a throat left at another length would move the head's expected place along with the head.
 func _asked_length() -> float:
-	return place[5] if place.size() > 5 else main.LENGTH
+	return place[5] if place.size() > 5 else Main.LENGTH
+
+
+func _asked_lift() -> float:
+	return place[6] if place.size() > 6 else Main.LIFT
 
 
 ## The bodies round the head, on its axis and next to it, then those that stand in the space.
