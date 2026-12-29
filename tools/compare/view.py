@@ -179,13 +179,9 @@ def lit(which, x, d):
     k = np.nonzero(kind == 1)[0]
     face = np.argmax(np.abs(o[k]) / q[k, 1:, 3], 1)
     N[k, face] = np.sign(o[k, face])
-    A = (side > 0)[:, None]
     look = rays.LOOK
-    sun = np.where(A, look['SUN_A'], look['SUN_B'] * (-1.0, 1.0, 1.0))
-    zenith, horizon = (np.where(A, look[k + '_A'], look[k + '_B']) for k in ('ZENITH', 'HORIZON'))
-    ambient = 0.45 * (horizon + (zenith - horizon) * (0.5 + 0.5 * N[:, 2:]))
-    rim = 1 - np.clip(-dot(N, d), 0, 1)[:, None]
-    return q[:, 3, :3] * (ambient + 0.75 * look['SUN'] * np.maximum(dot(N, sun), 0)[:, None] + 0.25 * rim**3)
+    sun = np.where(side[:, None] > 0, look['SUN_A'], look['SUN_B'] * (-1.0, 1.0, 1.0))
+    return q[:, 3, :3] * rays.light(dot(N, sun), N[:, 2], -dot(N, d), side[:, None] > 0)
 
 
 class Backdrop(rays.Backdrop):
@@ -538,9 +534,9 @@ class Judge:
         self.untried = 0                    # the spoiled pictures left out, that change less than a right one may be off
         b, over = e.back, np.where(e.beam, e.beam_way, np.inf)
         drawn = e.any_line | e.maybe
-        # what is drawn over a body, and what of the rest has its colours, say nothing of it
-        other = grown(drawn, 2) | grown(e.beam_place, STRAY) | grown(rays.shown(e.seen) > 0, 2)
-        self.solid = rays.Bodies(b, ignore=other, reach=e.reach, most_bare=MAX_BARE)
+        # what is drawn over a body says nothing of it
+        other = grown(drawn, 2) | grown(e.beam_place, STRAY)
+        self.solid = rays.Bodies(b, ignore=other, reach=e.reach, most_bare=MAX_BARE, straight=e.straight, seen=e.seen)
         self.show = self.solid.shows(img)
         self.fine = self.solid.fine(self.show)
         mixed = b.covered()
@@ -605,7 +601,7 @@ class Judge:
                        'object': (at, names, e.seen),
                        'object, every image': (np.where(self.plain, e.own, -1), e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
-        self.bare = np.where(self.solid.want[..., None] > 0, 255 * np.eye(3)[self.solid.want - 1], e.seen)
+        self.bare = np.where(self.solid.want[..., None] > 0, self.solid.high, e.seen)
         # the lines behind a body, whole in front of them
         whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
@@ -615,13 +611,12 @@ class Judge:
         # and what is under the floor, right next to the rest of its line too
         self.sunk = e.sunk & clear & ~grown(e.beam_place, SHIFT) & differs(e.sunk_line, e.seen)
         # every pixel's colours: what is nearest there, and with a line that may be there or not
-        low, high = self.solid.colours()
+        low, high = self.solid.least, self.solid.most
         first = np.where(seen, self.solid.way, np.inf)
-        for here, colour in ((e.straight & ~(self.solid.mesh & seen), e.seen), (e.any_line & (e.line_way < first), e.line),
-                             (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
+        for here, colour in ((e.any_line & (e.line_way < first), e.line), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
             low, high = (np.where(here[..., None], colour, q) for q in (low, high))
         may = e.maybe[..., None]
-        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn))
+        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn), bodies=self.solid)
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]

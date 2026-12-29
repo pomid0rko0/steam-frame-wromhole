@@ -1,6 +1,7 @@
 extends "res://tests/curved_check.gd"
 ## tools/repeats.sh runs one private project per mesh limit. Use the same
-## multiview camera, scene dump and body colours as the independent stereo check.
+## multiview camera and scene dump as the independent stereo check. The bodies are of its hues, but so bright
+## that light and shade do not show: here only the kind a pixel shows is counted.
 ## Time complete draws before reading back either eye. No OpenXR or real headset.
 
 const CASES := ["held", "middle", "rings", "aligned", "far", "fillet", "outside"]
