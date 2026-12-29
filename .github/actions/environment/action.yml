@@ -25,7 +25,7 @@ runs:
         path: |
           /nix
           ~/.cache/nix
-        key: nix-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'tools/ir3_wrong_index.patch', '.github/actions/environment/action.yml') }}
+        key: nix-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'tools/ir3_wrong_index.patch', 'tools/monado_shm.patch', '.github/actions/environment/action.yml') }}
         lookup-only: ${{ inputs.make }}
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash

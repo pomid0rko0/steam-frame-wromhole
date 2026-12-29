@@ -34,7 +34,7 @@ const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the ey
 const HAND_TRACKERS := [&"left_hand", &"right_hand"]
 const PLAY_BODIES := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + len(HAND_TRACKERS)
 
-var space := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, LIFT)
+var space := _kept_space()
 var viewer := Viewer.new(space)
 var scene: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://scene.json"))
 var toys := Toys.new(space, scene)
@@ -115,6 +115,14 @@ var warm := 0                   # frames of it done
 var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n, frame] (the speed check's cube)
 
 
+## The throat as the wearer left it. Read before anything is built by the space: read later, all that was built by then
+## would have to be told, and what was forgotten would stay with a throat nobody is in (issue #350).
+static func _kept_space() -> WormholeSpace:
+	var kept := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, Menu.saved_lift(LIFT))
+	kept.set_length(Menu.saved_length(LENGTH))
+	return kept
+
+
 func _ready() -> void:
 	# which build this is (tools/export.sh writes it into the export)
 	var build: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://build.json")) \
@@ -170,8 +178,6 @@ func _ready() -> void:
 	else:
 		xr = null
 	var target: Viewport = xr_view if in_xr else get_viewport()
-	space.set_length(Menu.saved_length(LENGTH))
-	space.lift = Menu.saved_lift(space.lift)
 	Journal.line("throat: ", throat_text())
 
 	origin = XROrigin3D.new()
@@ -195,7 +201,7 @@ func _ready() -> void:
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
-	camera.compositor.compositor_effects = [foveation, renderer.zone_sections]
+	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
 
 	rate = FrameRate.new()
 	rate.main = self

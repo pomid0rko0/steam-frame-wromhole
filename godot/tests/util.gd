@@ -59,6 +59,24 @@ static func check(name: String, ok: bool, detail := "") -> bool:
 	return ok
 
 
+static var _place := ""
+static var _since := 0
+
+## For a test whose frames take as long as the machine makes them: whether it is stuck, by its frames.
+## First in every _process, before any return and before what may fail there, or it could go on for
+## ever. n: how many frames there have been; place: the step it is at. Stuck: more than `same` frames
+## at one step, or `whole` in all, when the steps go round and round. Says that the test is alive once
+## in a second of Monado's frames: when they stop coming, tools/run_godot.py ends the run.
+static func stuck(n: int, place: String, same: int, whole: int) -> bool:
+	if place != _place:
+		_place = place
+		_since = n
+	if n % 20 == 0:
+		print("alive: frame %d, %s" % [n, place])
+	return (n - _since > same or n > whole) and not check("the test gets to its end", false,
+			"%d frames in all, %d of them here: %s" % [n, n - _since, place])
+
+
 ## The larger error of two, for a loop's worst one. NaN counts as the largest and stays: maxf drops it,
 ## and a check that the worst is small would pass on a result that is no number.
 static func worst(a: float, b: float) -> float:
@@ -70,6 +88,14 @@ static func length_row(main: Node) -> Menu.Row:
 		if row.key == "length":
 			return row
 	return null
+
+
+## The settings with the throat as a wearer left it, for the next start of the app (Menu._slid).
+static func keep_throat(length: float, lift: float) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("throat", "length", length)
+	cfg.set_value("throat", "lift", lift)
+	cfg.save(Menu.SETTINGS)
 
 
 ## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
@@ -85,17 +111,22 @@ static func set_length(main: Node, m: float) -> void:
 		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
 
 
-## The last line and the exit status. A simulated headset and controller trackers are taken down
-## first: left up at exit, they abort Godot, and the exit status would say nothing.
+## The last line and the exit status.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
 	print("FAILURES: ", fails)
+	unplug(hmd, trackers)
+	tree.quit(1 if fails > 0 else 0)
+
+
+## Take down a simulated headset and controller trackers: left up at exit, they abort Godot, and the
+## exit status would say nothing.
+static func unplug(hmd: XRInterface, trackers: Array) -> void:
 	for t: XRTracker in trackers:
 		XRServer.remove_tracker(t)
 	if hmd:
 		XRServer.primary_interface = null
 		hmd.uninitialize()
 		XRServer.remove_interface(hmd)
-	tree.quit(1 if fails > 0 else 0)
 
 
 ## A key press or release, as the desktop's input: seen from the next frame on, or at once with
@@ -299,14 +330,15 @@ static func rays(main: Main, hmd: XRInterface) -> Dictionary:
 		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
 
 
-## And what tools/compare/view.py needs of everything else there is to see: the scene's objects, the
-## floor's look, the field lines if they are shown.
+## And what tools/compare/view.py needs of everything else there is to see: the scene's objects as the scene has
+## them (not as the renderer sends them: that is what is checked), the floor's look, the field lines if they are shown.
 static func seen(main: Main) -> Dictionary:
 	var ren: Renderer = main.renderer
 	var chunks := Renderer.line_chunks(main.space) if ren.gravity_view == 2 else {"in": [], "data": []}
 	var shown: bool = ren.statics[0].visible          # show_scene
 	return {"gravity": ren.gravity_view > 0,
-		"statics": Array(ren.lens_static).map(v4) if shown else [], "statics_a": int(ren.lens_static_n.x) if shown else 0,
+		"scene": main.scene if shown else {}, "colours": {"spheres": Renderer.SPHERE_COLORS.map(rgb), "pillars": rgb(Renderer.PILLAR_COLOR),
+			"boxes": rgb(Renderer.BOX_COLOR)},
 		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
 			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
 			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
@@ -324,6 +356,10 @@ static func v3(v: Vector3) -> Array:
 
 static func v4(v: Vector4) -> Array:
 	return [v.x, v.y, v.z, v.w]
+
+
+static func rgb(c: Color) -> Array:
+	return [c.r, c.g, c.b]
 
 
 ## Everything the menu and the line below draw: the visible texts and quads, their colours and places.

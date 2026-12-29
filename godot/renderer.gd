@@ -26,7 +26,7 @@ const ZONE_TAIL_SHADER := preload("res://shaders/zone_tail.gdshader")
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
-const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's, at most (with room to spare)
+const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's as set_head has it, at most (with room to spare)
 # a body in the curved zone: each of its images in the picture (ZONE_IMAGES at most) on the mesh its
 # place there needs (zone_sections.gdshaderinc's SIZES): the fine one for one of the first ZS_FINE
 # when large, a ball's thin ones (ZONE_LODS: the coarse one's nodes, fewer) and a cube's ribbon when
@@ -120,20 +120,25 @@ var _line_commands_old: Array[RID] = []     # draw commands of the field lines' 
 var _lines_pending := {}        # chunks waiting for their draw command (_lines_commands)
 var beams: Array[MeshInstance3D] = []
 var floor_quad: MeshInstance3D
-var foveation := Foveation.new()   # the floor coarser away from the gaze (on the camera's compositor: Main)
-var zone_sections := ZoneSections.new()   # the zone bodies' meshes (on the camera's compositor too)
+# on the camera's compositor (Main), in this order
+var space_eyes: SpaceEyes            # where the eyes are, for the two below and every material
+var foveation := Foveation.new()     # the floor coarser away from the gaze
+var zone_sections := ZoneSections.new()   # the zone bodies' meshes
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also arrows of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
 var zone_count := Vector2i.ZERO  # of them drawn as the curved zone's (_zone_bodies): balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
-var lens_static := PackedVector4Array()   # the scene's static objects in the lens list, A's then B's
+var lens_static := PackedVector4Array()   # the scene's static objects for the lens list, A's then B's, z from the floor
 var lens_static_n := Vector2.ZERO
 
 
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	space = p_space
 	scene = p_scene
+	space_eyes = SpaceEyes.new(space)
+	foveation.eyes = space_eyes
+	zone_sections.eyes = space_eyes
 	_lens_statics()
 
 
@@ -208,6 +213,8 @@ func _ready() -> void:
 		m.shader = SCENE_SHADER
 		m.set_shader_parameter("sheet", side)
 		scene_mats.append(m)
+	for m in materials():
+		m.set_shader_parameter("space_eyes", space_eyes.tex)
 	upload_space()
 	floor_quad = MeshInstance3D.new()
 	var q := QuadMesh.new()
@@ -378,13 +385,10 @@ var _beam_set := []             # each hand's beam: its points, half widths and 
 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
-func materials(include_cylinder := true) -> Array[ShaderMaterial]:
+func materials() -> Array[ShaderMaterial]:
 	var out: Array[ShaderMaterial] = [ball_mat, cube_mat]
 	out.append_array(arrow_mats)
-	if include_cylinder:
-		out.append_array(zone_mats)
-	else:
-		out.append_array(zone_mats.slice(0, ZONE_LODS.size()))
+	out.append_array(zone_mats)
 	out.append(tail_mat)
 	out.append_array(beam_mats)
 	out.append_array(floor_mats)
@@ -392,44 +396,36 @@ func materials(include_cylinder := true) -> Array[ShaderMaterial]:
 	return out
 
 
-## The throat's shape and what is built for it (WormholeSpace.set_profile's list): the profile,
-## the sweep table, the floor's lift and gravity there. Slow in GDScript: not per frame.
+## The throat's tables, which only its radii change (WormholeSpace.set_profile), and its numbers. Slow in GDScript: not per frame.
 func upload_space() -> void:
 	var tab := space.sweep_table()
-	_sweep_tex = ImageTexture.create_from_image(tab.image)
-	_sweep_axes = tab.axes
-	_profile()
-
-
-func _profile() -> void:
-	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
-	var gt := space.gravity_table()
-	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
-	if _grav_tex == null:
-		_grav_tex = ImageTexture.create_from_image(img)
-	else:
-		_grav_tex.update(img)
-	var g := Vector2(space.grav_a, space.grav_k)
+	var sweep := ImageTexture.create_from_image(tab.image)
+	var gravity := ImageTexture.create_from_image(space.gravity_table())
+	for m in materials():
+		m.set_shader_parameter("g_tabx", tab.axes)
+		m.set_shader_parameter("g_tab", sweep)
 	for m in floor_mats:
 		if m.shader in [FLOOR_SHADERS[1], FLOOR_SHADERS[3]]:
-			m.set_shader_parameter("g_grav", g)
-			m.set_shader_parameter("g_gravtab", _grav_tex)
+			m.set_shader_parameter("g_gravtab", gravity)
+	foveation.set_tables(tab.axes, sweep, gravity)
+	zone_sections.set_tables(tab.axes, sweep)
+	_numbers()
+
+
+## The throat's numbers to all that draws it: the menu's rows held change them in every frame.
+func _numbers() -> void:
+	var numbers := space.numbers()
 	for m in materials():
-		_space_params(m)
-	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
-	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
-	foveation.set_space(prof, prof2, _sweep_axes, _sweep_tex,
-			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
-	zone_sections.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
+		m.set_shader_parameter("g_space", numbers)
+	foveation.set_space(numbers)
+	zone_sections.set_space(numbers)
 
 
-## The throat's length or height changed. The sweep table stays valid. Hide the field lines, stale now, until
-## _lines_ready has them for the latest shape.
+## The throat's length or height changed. Hide the field lines, stale now, until _lines_ready has them for the
+## latest shape.
 func space_changed() -> void:
-	_profile()
+	_numbers()
 	_floor_material()
-	_lens_statics()
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
@@ -444,9 +440,8 @@ var _lines_built := []          # what it built: [line_chunks']
 
 func _lines_start() -> void:
 	_lines_want = -1
-	var shape := Vector4(space.rho0, space.h, space.fillet, space.lift)
 	_lines_built = []
-	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(shape), false, "field lines")
+	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.rho0, space.h, space.fillet, space.lift), false, "field lines")
 
 
 ## Built for another length than the throat's now, or not built yet.
@@ -455,8 +450,8 @@ func lines_stale() -> bool:
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
-func _lines_build(shape: Vector4) -> void:
-	_lines_built = [line_chunks(WormholeSpace.new(shape.x, shape.y, shape.z, shape.w))]
+func _lines_build(rho0: float, h: float, fillet: float, lift: float) -> void:
+	_lines_built = [line_chunks(WormholeSpace.new(rho0, h, fillet, lift))]
 
 
 func _exit_tree() -> void:
@@ -471,7 +466,7 @@ func _exit_tree() -> void:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
 	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
 		RenderingServer.free_rid(r)
-	for fx in [foveation, zone_sections]:
+	for fx in [space_eyes, foveation, zone_sections]:
 		fx.release()
 	RenderingServer.call_on_render_thread(_free_commands.bind(commands))
 	_zone_inst.clear()
@@ -542,39 +537,15 @@ func _arrows_shown(on: bool) -> void:
 	zone_sections.set_lines_shown(on)
 
 
-var _grav_tex: ImageTexture
-var _sweep_tex: ImageTexture
-var _sweep_axes := Vector4.ZERO
-
-
-func _space_params(m: ShaderMaterial) -> void:
-	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	m.set_shader_parameter("g_prof", Vector4(space.rho0, space.fillet, space.Lc, space.L))
-	m.set_shader_parameter("g_prof2", Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0))
-	m.set_shader_parameter("g_tabx", _sweep_axes)
-	m.set_shader_parameter("g_tab", _sweep_tex)
-	m.set_shader_parameter("g_lift", space.lift)
-	m.set_shader_parameter("g_beta", space.grav_beta)
-
-
 ## Each frame: the head in the curved space (l, n), its frame [right, up, back] there (the play
-## space's axes) and its place in the room; the shaders put each view's eye there.
+## space's axes) and its place in the room. SpaceEyes puts each view's eye there.
 func set_head(l: float, n: Vector3, hf: Array, head_pos: Vector3) -> void:
-	var f := PackedVector4Array(hf)
-	# Only the cylinder programs take the eye and axes straight from IMAGES.
-	for m in materials(false):
-		var k := beam_mats.find(m)
-		if k >= 0 and not (beams[k % 2].visible and beams[k % 2].material_override == m):
-			continue                    # a beam not drawn: set_beam's frame sets it before this
-		m.set_shader_parameter("head_l", l)
-		m.set_shader_parameter("head_n", n)
-		m.set_shader_parameter("head_f", f)
-		m.set_shader_parameter("head_pos", head_pos)
-	foveation.set_head(l, n, f, head_pos)
-	zone_sections.set_head(l, n, f, head_pos)
+	space_eyes.set_head(l, n, hf, head_pos)
 	# the bodies seen straight (body.gdshaderinc, DIRECT: the scene's objects, the toys out in a flat
 	# universe) only from an eye out of the curved zone in their own universe, from anywhere else their
-	# vertices only go off the picture: not drawn then (the eyes within DIRECT_MARGIN of the head)
+	# vertices only go off the picture. Which eyes are out there SpaceEyes finds as the frame is drawn,
+	# the headset's pose read again. Here the GPU is only spared those that no eye can be out for: the
+	# head is DIRECT_MARGIN or more within the zone
 	var outside := absf(l) >= space.L - DIRECT_MARGIN
 	for k in statics.size():
 		RenderingServer.instance_set_visible(statics[k].get_instance(), statics[k].visible and outside and (l > 0.0) == (k == 0))
@@ -777,7 +748,9 @@ func _before(c: Vector3, r: float, z: Vector3, s: float) -> bool:
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
-## xyz of their universe (chart B is mirrored in x).
+## xyz of their universe (chart B is mirrored in x), but with z still from the floor. _upload_lens takes
+## the height of the throat's centre off as it sends them: kept without it, they would hold a height of
+## their own, right only until the throat has another.
 func _lens_statics() -> void:
 	var counts := [0, 0]
 	lens_static = PackedVector4Array()
@@ -788,17 +761,17 @@ func _lens_statics() -> void:
 		for i in spheres.size():
 			var p: Array = spheres[i]
 			var c: Color = SPHERE_COLORS[(i + (0 if k == 0 else spheres.size())) % SPHERE_COLORS.size()]
-			lens_static.append_array([Vector4(mx * p[0], p[1], p[2] - space.lift, 0.0), Vector4(1, 0, 0, p[3]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], p[2], 0.0), Vector4(1, 0, 0, p[3]),
 					Vector4(0, 1, 0, 0), Vector4(c.r, c.g, c.b, 0)])
 			counts[k] += 1
 		for p: Array in scene.get("pillars_" + key, []):
 			var c := PILLAR_COLOR
-			lens_static.append_array([Vector4(mx * p[0], p[1], 0.5 * p[3] - space.lift, 3.0), Vector4(1, 0, 0, p[2]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], 0.5 * p[3], 3.0), Vector4(1, 0, 0, p[2]),
 					Vector4(0, 1, 0, 0), Vector4(c.r, c.g, c.b, 0.5 * p[3])])
 			counts[k] += 1
 		for p: Array in scene.get("boxes_" + key, []):
 			var c := BOX_COLOR
-			lens_static.append_array([Vector4(mx * p[0], p[1], p[2] - space.lift, 1.0), Vector4(1, 0, 0, p[3]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], p[2], 1.0), Vector4(1, 0, 0, p[3]),
 					Vector4(0, 1, 0, p[3]), Vector4(c.r, c.g, c.b, p[3])])
 			counts[k] += 1
 	lens_static_n = Vector2(counts[0], counts[1])
@@ -808,14 +781,13 @@ func _lens_statics() -> void:
 ## four as lens.gdshaderinc takes them), A's then B's.
 func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> void:
 	var na := int(lens_static_n.x)
-	var on := statics.is_empty() or statics[0].visible
-	var rows := PackedVector4Array()
-	if on:
-		rows.append_array(lens_static.slice(0, 4 * na))
+	var shown := lens_static.duplicate() if statics.is_empty() or statics[0].visible else PackedVector4Array()
+	for i in range(0, shown.size(), 4):
+		shown[i].z -= space.lift
+	var rows := shown.slice(0, 4 * na)
 	rows.append_array(toys_a)
 	var ca := rows.size() / 4
-	if on:
-		rows.append_array(lens_static.slice(4 * na))
+	rows.append_array(shown.slice(4 * na))
 	rows.append_array(toys_b)
 	var total := rows.size() / 4
 	var cb := total - ca

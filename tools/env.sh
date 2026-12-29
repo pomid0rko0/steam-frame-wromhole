@@ -8,6 +8,14 @@
 }
 GODOT=${GODOT:-$(command -v godot)}
 [ -x "$GODOT" ] || { echo "no Godot at $GODOT" >&2; exit 2; }
+# All that draws here draws in software, on the PC as in CI: a driver someone chose by hand in the
+# flake's shell goes no further. Only --radv (test_session) takes the PC's video card, which also draws
+# the desktop: on 2026-12-26 both hung while tests ran on it, why is unknown (#354).
+unset VK_DRIVER_FILES
+[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
+	echo "the tools need the flake's lavapipe, not VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-}" >&2
+	exit 2
+}
 OUTS=$REPO/.wt/.out
 mkdir -p "$OUTS"
 # runs' folders a day old go: nothing else deletes them (the tools' timeouts end a run sooner)
@@ -85,34 +93,29 @@ shaders_out() {
 		cp "$c/$f" "$1/$f.$BASHPID" && mv -f "$1/$f.$BASHPID" "$1/$f"
 	done
 }
-# Choose once per suite, before any render starts. The RADV manifest alone
-# proves nothing: an inaccessible render node or just an integrated GPU is
-# common. Probe with the same ICD and disabled layers that Godot will use.
+# The PC's discrete Radeon, by its number among RADV's devices: an integrated one can be there too, or
+# the manifest alone with no card behind it. Asked of the same ICD, and with the same layers disabled,
+# as Godot will have.
 radv_device() {
 	local info
-	[[ -z ${CI:-} && -r ${RADV_ICD:-} ]] || return 1
-	# Run tests only on a free PC. Guard against the usual VR, game and
-	# streaming processes as well. A failed process check is not an all-clear.
-	local status=0
-	pgrep -ix 'vrserver|vrmonitor|vrcompositor|vrstartup|steamstreaming|streaming_clien|steam_link|wineserver(64)?|gamescope|reaper|obs' >/dev/null || status=$?
-	[ "$status" = 1 ] || return 1
+	[ -r "${RADV_ICD:-}" ] || return 1
 	info=$(VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw timeout 5 vulkaninfo --summary 2>/dev/null) || return 1
-	# Even one AMD PC can have two RADV devices. Keep the index within
-	# this ICD and pass it to Godot instead of assuming device zero.
 	awk '
 		/^GPU[0-9]+:$/ { gpu = substr($1, 4, length($1)-4); discrete = radv = 0 }
 		$1 == "deviceType" { discrete = $3 == "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU" }
 		$1 == "driverID" { radv = $3 == "DRIVER_ID_MESA_RADV" }
-		discrete && radv { print gpu; exit }
+		discrete && radv { print gpu; found = 1; exit }
+		END { exit !found }
 	' <<<"$info"
 }
 
-# test.sh and test_stereo.sh get separate data and logs in TEST_TMP.
+# Before any render of a suite: its own data and logs in TEST_TMP, and the device godot_x is to find in
+# Godot's log.
 radv_gpu=
 test_device=    # adreno_stats.sh uses godot_x separately with Turnip
-test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (including --full)
-	# Selecting lavapipe cannot isolate OpenXR. Require the flake's
-	# independent runtime and layer settings even on the software path.
+test_session() {   # [--radv]
+	# Neither driver isolates OpenXR. Require the flake's
+	# independent runtime and layer settings with both.
 	if [[ ${XR_RUNTIME_JSON:-} != */openxr_monado.json || ! -r $XR_RUNTIME_JSON ||
 			${VK_LOADER_LAYERS_DISABLE:-} != '~implicit~' ]]; then
 		echo "tests need the isolated flake with Monado and implicit Vulkan layers disabled" >&2
@@ -120,23 +123,13 @@ test_session() {   # --radv or --lavapipe for comparisons, otherwise automatic (
 	fi
 	test_tmp || return 2
 	SHADERS=${SHADERS:-$TEST_TMP/shaders}
-	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
-	if [[ ${1:-} != --lavapipe ]] && radv_gpu=$(radv_device) && [[ $radv_gpu =~ ^[0-9]+$ ]]; then
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY
+	test_device=".*llvmpipe"
+	if [[ ${1:-} == --radv ]]; then
+		radv_gpu=$(radv_device) || { echo "--radv needs a discrete AMD GPU" >&2; return 2; }
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
 		test_device="#$radv_gpu: .*RADV"
-		return 0
 	fi
-	radv_gpu=
-	if [[ ${1:-} == --radv ]]; then
-		echo "--radv needs the isolated flake on a free PC with an accessible discrete AMD GPU" >&2
-		return 2
-	fi
-	test_device=".*llvmpipe"
-	# the flake's own choice
-	[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
-		echo "tests need the flake's lavapipe, not VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-}" >&2
-		return 2
-	}
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
 # script made a check and reached its verdict with no failure and no unexpected error line

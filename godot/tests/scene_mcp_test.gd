@@ -28,6 +28,19 @@ func _initialize() -> void:
 	_run()
 
 
+## No wait below has a limit of its own. A game that gets nowhere ends the test here.
+func _process(_delta: float) -> bool:
+	if client.stuck():
+		U.finish(self)
+	return false
+
+
+## Only once the scene is gone. If an agent is in control at the exit, the server first gives the headset
+## back to Godot (views.gd), and a simulated one left there crashes it.
+func _finalize() -> void:
+	U.unplug(hmd, [left, right] if left else [right])
+
+
 ## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
 ## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
 ## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
@@ -46,24 +59,17 @@ func _stepped_ahead(first: int, end: int) -> bool:
 			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
-func _rpc(method: String, params := {}) -> Dictionary:
-	var response: Dictionary = await client.rpc(method, params)
-	if response.is_empty():
-		_finish()
-	return response
-
-
 func _call(tool: String, args := {}) -> Dictionary:
-	var reply := await _rpc("tools/call", {"name": tool, "arguments": args})
-	if not U.check(tool, reply.has("result") and not reply.result.get("isError", false), str(reply.get("error", ""))):
-		_finish()
-		return {}
+	var reply: Dictionary = await client.call_tool(tool, args)
+	var good: bool = reply.has("result") and not reply.result.get("isError", false)
+	if not U.check(tool, good, "" if good else str(reply).left(300)):
+		await _finish()
 	return reply.result
 
 
 func _state(tool: String, args := {}) -> Dictionary:
 	var result := await _call(tool, args)
-	return result.structuredContent
+	return result.data
 
 
 func _connect() -> void:
@@ -72,9 +78,166 @@ func _connect() -> void:
 
 
 func _reject(name: String, args: Dictionary, reason: String) -> void:
-	var reply := await _rpc("tools/call", {"name": name, "arguments": args})
+	var reply := await client.rpc("tools/call", {"name": name, "arguments": args})
 	U.check(name + " rejects " + reason, reply.result.get("isError", false)
 			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
+
+
+## What a client shows its model has to be enough to call a tool. Codex passes on the
+## descriptions alone, without the limits and defaults beside them.
+func _described(schema: Dictionary, path: String) -> Array:
+	var missing := []
+	for key in schema.get("properties", {}):
+		var field: Dictionary = schema.properties[key]
+		var text: String = field.get("description", "")
+		var needs := []
+		if field.get("maximum", 0) and field.maximum < 2147483647:
+			needs = [field.minimum, field.maximum]
+		elif field.type == "array" and field.items.has("maximum"):
+			needs = [field.items.minimum, field.items.maximum]
+		if field.has("default"):
+			needs.append(field.default)
+		if text == "" or needs.any(func(v): return not text.contains(JSON.stringify(v).trim_suffix(".0"))):
+			missing.append(path + "." + key)
+		missing.append_array(_described(field, path + "." + key))
+	return missing
+
+
+## Every row reaches the agent, however many there are: Codex silently cuts the middle out
+## of a reply over 48 000 bytes.
+func _whole(result: Dictionary) -> bool:
+	return not result.has("structuredContent") and result.content[0].text.to_utf8_buffer().size() < 48000
+
+
+## A long reply comes together over several draws. One that fits into a single draw's wait
+## on this machine can still cost the wearer a frame on the headset.
+func _long_replies(object: String) -> void:
+	var from := server.last
+	while server.last < from + Server.Tools.WINDOW:
+		await process_frame
+	var last := server.last
+	var ask := {"first": last - 119, "last": last, "samples": 120, "object": object}
+	client.begin("tools/call", {"name": "history", "arguments": ask})
+	var draws := [0]
+	var count := func() -> void: draws[0] += int(server.clients.any(func(c): return c.get("_piece") and c._piece.is_valid()))
+	process_frame.connect(count)
+	var reply: Dictionary = await client.reply("tools/call")
+	process_frame.disconnect(count)
+	var rows: Array = reply.result.data.samples
+	U.check("every one of 120 frames in one reply", rows.size() == 120 and rows[0].frame == last - 119 and rows[-1].frame == last
+			and reply.result.data.get("next") == null and _whole(reply.result), "%d bytes" % reply.result.content[0].text.length())
+	U.check("the reply took several draws", draws[0] > 1, "%d" % draws[0])
+	var exact := await _state("state", {"frame": last - 60})
+	var ball: Dictionary = exact.objects.filter(func(o): return o.id == object)[0]
+	U.check("a row agrees with the state of its frame", rows[59].us == exact.us and absf(rows[59].object.l - ball.l) < 0.001
+			and absf(rows[59].head[1] - exact.head.position[1]) < 0.001, str(rows[59]))
+	ask.timing = true
+	var seen := []
+	for i in 4:
+		var part := await _call("history", ask)
+		U.check("part %d of the timed rows is whole" % i, _whole(part))
+		seen.append_array(part.data.samples.map(func(row): return int(row.frame)))
+		if part.data.next == null:
+			break
+		ask.first = part.data.next
+	U.check("next leads through every frame once", seen == range(last - 119, last + 1), "%d rows" % seen.size())
+	var timed := await _state("history", {"first": last - 60, "last": last - 60, "timing": true})
+	U.check("a row's dt shows a late frame", absf(timed.samples[0].dt - exact.dt) < 1e-6, "%s, %s" % [timed.samples[0].dt, exact.dt])
+	var none: Dictionary = await client.call_tool("history", {"first": last - 5, "last": last, "object": "no such toy"})
+	U.check("a wrong id is an error, not a toy that never existed", none.result.get("isError", false)
+			and "no such toy" in none.result.content[0].text, str(none.result.content[0].text))
+
+	# Pieces of a known length, by the same connection.
+	var peer: Server.Peer = server.clients[-1]
+	var pieces := [0]
+	peer.gather(func() -> bool:
+		OS.delay_usec(Server.Peer.SLICE_US / 2 + 1)
+		pieces[0] += 1
+		return pieces[0] < 10)
+	var most := 0
+	while peer._piece.is_valid():
+		var before: int = pieces[0]
+		await process_frame
+		most = maxi(most, pieces[0] - before)
+	U.check("no more than its time between two draws", pieces[0] == 10 and most <= 2, "%d pieces at once" % most)
+
+	var few := await _state("history")
+	U.check("defaults as described", few.samples.size() == 20 and few.samples[-1].frame - few.samples[0].frame == 299
+			and not few.samples[0].has("timing"))
+	for i in 200:
+		server.logbook._log_message("%d %s" % [i, "я".repeat(1000)], false)
+	var logs := await _call("logs", {"limit": 200})
+	var lines: Array = logs.data.lines
+	U.check("the newest messages that fit, and a sign of the others", _whole(logs) and lines[-1].text.begins_with("199 ")
+			and lines[0].text.begins_with("%d " % (200 - lines.size())) and logs.data.older, "%d lines" % lines.size())
+	var book := Server.Log.new()
+	book.lines = [10, 20, 20, 30, 40].map(func(us): return {"us": us})
+	var times := func(limit: int, us: int, radius: int) -> Array:
+		var found := book.recent(limit, us, radius)
+		return [found.older, found.lines.map(func(line): return line.us)]
+	U.check("messages near a frame", times.call(9, 25, 5) == [false, [20, 20, 30]] and times.call(2, 25, 5) == [true, [20, 30]]
+			and times.call(9, 100, 5) == [false, []] and times.call(2, 0, 0) == [true, [30, 40]])
+	var later := Time.get_ticks_usec() + 1_000_000
+	book.lines = [{"us": 1}, {"us": later}]
+	book._log_message("said before, written after", false)
+	U.check("a line the journal writes late keeps its place in time", book.lines.size() == 3 and book.lines[2].us == later
+			and book.lines[1].text == "said before, written after")
+
+
+## A headset laid down may keep the app running without a picture. The last one it showed must
+## not pass for the frame asked about.
+func _hidden() -> void:
+	var rest: Transform3D = hmd.head
+	hmd.shows = false
+	hmd.head = rest * Transform3D(Basis(Vector3.UP, 0.5), Vector3.ZERO)
+	for i in 3:
+		await process_frame
+	var reply: Dictionary = await client.call_tool("eyes", {"width": 0})
+	U.check("a hidden session has no picture to give", reply.result.get("isError", false)
+			and "no picture" in reply.result.content[0].text, str(reply.result.content[0].text).left(110))
+	U.check("... but still a state", (await _state("state")).eyes.size() == 2)
+	hmd.shows = true
+	var shot := await _call("eyes", {"width": 0})
+	U.check("the picture is back with the session", shot.content.size() == 3)
+	hmd.head = rest
+
+
+## Between the question and its first piece the node may go.
+func _node_goes() -> void:
+	var node := Node3D.new()
+	node.name = "Brief"
+	main.add_child(node)
+	client.begin("tools/call", {"name": "tree", "arguments": {"path": "Brief"}})
+	while not server.clients.any(func(c): return c._piece.is_valid()):
+		await process_frame
+	main.remove_child(node)
+	var reply: Dictionary = await client.reply("tools/call")
+	U.check("a node that went away still gets an answer", reply.result.get("isError", false)
+			and "gone" in reply.result.content[0].text, str(reply.result.content[0].text))
+	node.free()
+
+
+## A client leaves while a worker still encodes its pictures. The game must not wait for it.
+func _gone() -> void:
+	await _connect()
+	await _state("state")    # nothing left to read: the game sees at once that the client has gone
+	var peer: Server.Peer = server.clients[-1]
+	while peer._task >= 0:
+		await process_frame
+	# It works until five frames are drawn, or for ten times as long as they take here without it.
+	var usual := Time.get_ticks_msec()
+	for i in 5:
+		await process_frame
+	var until := Time.get_ticks_msec() + maxi(1000, 10 * (Time.get_ticks_msec() - usual))
+	var draws := [0]
+	peer._task = WorkerThreadPool.add_task(func() -> void:
+		while draws[0] < 5 and Time.get_ticks_msec() < until:
+			OS.delay_msec(1))
+	client.close()
+	while peer in server.clients:
+		await process_frame
+		draws[0] += 1
+	U.check("a client that left does not hold the frame", draws[0] >= 5 and peer._task < 0, "%d draws" % draws[0])
 
 
 ## The sensor agrees and the headset has lain still for the whole time. Move the clock
@@ -106,8 +269,7 @@ func _refused(reason: String) -> void:
 func _listen(most: int) -> int:
 	var heard := 0
 	var at := server.views._listened
-	var start := Time.get_ticks_msec()
-	while server.control and heard < most and Time.get_ticks_msec() - start < 20_000:
+	while server.control and heard < most:
 		await process_frame
 		if server.views._listened != at:
 			at = server.views._listened
@@ -167,9 +329,9 @@ func _in_use() -> void:
 		hmd.at_end = Callable()
 		var shot := await _call("eyes")
 		U.check("control outlasts a headset at rest, the scene stays put", server.control != null
-				and shot.structuredContent.head == live.head and shot.structuredContent.eyes == live.eyes
+				and shot.data.head == live.head and shot.data.eyes == live.eyes
 				and follows.size() > 1 and true not in follows, "%s" % [follows])
-		var kept := server.logbook.recent(4096, 0, 0).map(func(l: Dictionary) -> String: return l.text)
+		var kept: Array = server.logbook.recent(4096, 0, 0).lines.map(func(l: Dictionary) -> String: return l.text)
 		U.check("no complaint in the log, and no line lost", said.size() > 1 and said.all(func(t: String) -> bool: return t in kept)
 				and not "no picture, " + sign in kept, "%s of %s" % [said.filter(func(t: String) -> bool: return t in kept), said])
 		if sign == "worn":
@@ -201,9 +363,10 @@ func _in_use() -> void:
 	hmd.sensor = false
 
 
+## Awaited, it never returns: this frame is the last, and the rest would only trip over what has failed.
 func _finish() -> void:
-	client.close()
-	U.finish(self, hmd, [left, right] if left else [right])
+	U.finish(self)
+	await process_frame
 
 
 ## In flight the feet follow the head. Returning via the feet alone and calculating
@@ -261,7 +424,7 @@ func _live_throw() -> void:
 	var plain := await _call("eyes", {"width": 0})
 	main.menu._set_foveation(4)
 	var warped := await _call("eyes", {"width": 0})
-	U.check("live release with gaze", plain.structuredContent.controllers[1].held == null and warped.structuredContent.gaze_tracked_or_held)
+	U.check("live release with gaze", plain.data.controllers[1].held == null and warped.data.gaze_tracked_or_held)
 	hmd.setup(Transform3D(Basis(Vector3.UP, -1.2), Vector3(-0.2, 1.5, 0.3)),
 			0.07, 0, Vector4(-0.96, 1.08, -0.94, 1.07))
 	hmd.gaze = Vector3(-0.2, 0.1, -1).normalized()
@@ -274,19 +437,19 @@ func _live_throw() -> void:
 	for i in 6:
 		await process_frame
 	right.set_input(&"ax_button", false)
-	var save := {"first": first, "last": warped.structuredContent.frame}
-	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
+	var save := {"first": first, "last": warped.data.frame}
+	var denied := await client.rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _take()
-	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.structuredContent.settings.eye_size
-			and live.eyes != plain.structuredContent.eyes and live.objects != plain.structuredContent.objects)
+	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.data.settings.eye_size
+			and live.eyes != plain.data.eyes and live.objects != plain.data.objects)
 	for pair in [warped, plain]:
-		var f: Dictionary = pair.structuredContent
+		var f: Dictionary = pair.data
 		var recalled := await _state("replay", {"first": held.frame, "last": f.frame})
 		var shot := await _call("eyes", {"width": 0})
 		U.check("the cut is restored for replay", main.space.lift == f.settings.lift_m)
 		for key in ["head", "gaze", "viewer", "controllers", "objects", "settings", "eyes", "us", "dt"]:
-			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.structuredContent[key])
+			U.check("live frame %d: %s" % [f.frame, key], f[key] == recalled[key] and f[key] == shot.data[key])
 		for i in 2:
 			U.check("live frame %d: same PNG for eye %d" % [f.frame, i], pair.content[i+1].data == shot.content[i+1].data)
 	U.check("the throw was recorded with the physics after submission", _stepped_ahead(save.first, save.last))
@@ -311,18 +474,18 @@ func _live_throw() -> void:
 	for mode in ["state", "simulate"]:
 		var playback := await _state("play_episode", {"episode": clip.episode, "mode": mode})
 		U.check("same %s across the throw" % mode, playback.difference.is_empty() and playback.timeline == clip.events
-				and playback.objects == warped.structuredContent.objects
-				and playback.controllers == warped.structuredContent.controllers and playback.eyes == warped.structuredContent.eyes,
+				and playback.objects == warped.data.objects
+				and playback.controllers == warped.data.controllers and playback.eyes == warped.data.eyes,
 				str(playback.get("difference")))
 		U.check("replay and source timings are separate", playback.timing == null and playback.recorded.timing != null)
 		var shot := await _call("eyes", {"width": 0})
 		for i in 2:
 			var eye := "left" if i == 0 else "right"
-			var expected: Dictionary = warped.structuredContent.images[eye]
-			var got: Dictionary = shot.structuredContent.images[eye]
+			var expected: Dictionary = warped.data.images[eye]
+			var got: Dictionary = shot.data.images[eye]
 			U.check("episode %s: identical eye %d" % [mode, i], shot.content[i+1].data == warped.content[i+1].data
-					and expected.rgb8_sha256 == got.rgb8_sha256 and got.size == expected.size
-					and shot.structuredContent.recorded.episode == clip.episode)
+					and expected.pixels_sha256 == got.pixels_sha256 and got.size == expected.size
+					and shot.data.recorded.episode == clip.episode)
 	# Change only the free-flight law. State replay must remain identical,
 	# simulation must catch the first free step even when seeded mid-grip.
 	var flight := await _state("save_episode", {"first": held.frame, "last": save.last})
@@ -337,14 +500,14 @@ func _live_throw() -> void:
 			original.difference.is_empty() and changed.difference.get("field") == "objects"
 			and changed.difference.frame == flight.events[0].frame + 1 and changed.difference.actual.id == id
 			and changed.objects != original.objects, str(changed.difference))
-	var part := await _state("play_episode", args.merged({"until": plain.structuredContent.frame}))
+	var part := await _state("play_episode", args.merged({"until": plain.data.frame}))
 	U.check("stop at the chosen frame before the change of foveation",
-			part.difference.is_empty() and part.eyes == plain.structuredContent.eyes and part.frame == plain.structuredContent.frame)
+			part.difference.is_empty() and part.eyes == plain.data.eyes and part.frame == plain.data.frame)
 	await _reject("play_episode", {"episode": "../settings.cfg", "mode": "state"}, "hex")
 	await _reject("play_episode", {"episode": "0".repeat(64), "mode": "state"}, "not found")
 	await _reject("play_episode", args.merged({"until": flight.last + 1}), "outside")
 	await _reject("play_episode", args.merged({"until": flight.first}), "initial state")
-	var bad_path := await _rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
+	var bad_path := await client.rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
 	U.check("no path accepted on save", bad_path.error.code == -32602)
 	var path := Server.Episode._path(flight.episode)
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -757,28 +920,44 @@ func _run() -> void:
 	for i in 12:
 		await process_frame
 	await _connect()
-	var listing := await _rpc("tools/list")
+	var listing := await client.rpc("tools/list")
 	U.check("tools and input schema", listing.result.tools.size() == 11 and listing.result.tools[0].inputSchema.type == "object")
-	var denied := await _rpc("tools/call", {"name": "step"})
+	var vague := []
+	for tool in listing.result.tools:
+		vague.append_array(_described(tool.inputSchema, tool.name))
+	U.check("every parameter says what it is, its limits and default", vague.is_empty(), str(vague))
+	var denied := await client.rpc("tools/call", {"name": "step"})
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
-	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
-	U.check("invalid input rejected", invalid.error.code == -32602)
+	var invalid := await client.rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
+	U.check("invalid input rejected", invalid.error.code == -32602 and "3 items" in invalid.error.message, invalid.error.message)
+	for wrong in [["history", {"samples": 121}, "from 1 to 120"], ["history", {"count": 5}, "samples"],
+			["play_episode", {"episode": "0", "mode": "fast"}, "simulate"]]:
+		invalid = await client.rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
+		U.check("the message says how to correct %s" % wrong[1], wrong[2] in invalid.error.message, invalid.error.message)
+	await _hidden()
+	await _node_goes()
 	await _in_use()
 	# Frame timing starts over after a release.
 	for i in 12:
 		await process_frame
 	var tree := await _state("tree", {"depth": 2})
-	U.check("running scene", tree.path == "." and tree.script == "res://main.gd" and tree.children > 0)
+	U.check("running scene", tree.path == "." and tree.script == "res://main.gd" and tree.children > 0 and tree.has("properties"))
+	var inner: Array = tree.nodes.filter(func(n): return n.children > 0)
+	U.check("the tree to its depth", tree.nodes.size() == tree.children and inner.size() > 0 and inner.all(func(n):
+			return n.nodes.size() == n.children and n.nodes.all(func(x): return x.path.begins_with(n.path + "/") and not x.has("nodes"))))
+	var node := await _state("tree", {"path": inner[0].nodes[0].path, "depth": 0})
+	U.check("one node and its properties", node.path == inner[0].nodes[0].path and node.has("properties") and not node.has("nodes"))
 	var live := await _state("state")
 	U.check("live stereo data", live.build == "test" and live.eyes.size() == 2 and live.eyes[0].eye == "left" and live.eyes[1].eye == "right")
-	var sample := await _state("history", {"first": live.frame - 6, "last": live.frame - 5, "samples": 2})
+	var sample := await _state("history", {"first": live.frame - 6, "last": live.frame - 5, "samples": 2, "timing": true})
 	var previous: Dictionary = sample.samples[0]
 	var t: Dictionary = previous.timing
 	var snapshot := await _state("state", {"frame": previous.frame})
-	U.check("delayed viewport queries belong to the recorded live draw", t == snapshot.timing
+	U.check("delayed viewport queries belong to the recorded live draw", t == JSON.parse_string(JSON.stringify(Server.Frame._rounded(snapshot.timing)))
 			and t.rd != null and t.gpu_ms > 0 and t.render_ms >= 0 and t.sim < sample.samples[1].timing.sim
 			and t.draw < sample.samples[1].timing.draw and t.pre_us >= previous.us
 			and t.post_us > t.pre_us and t.next_us == sample.samples[1].us, str(t))
+	await _long_replies(live.objects[0].id)
 	var start := await _take()
 	U.check("no headset frame spans control", not main.rate.is_processing() and main.rate.trace.current == null and main.rate.trace.recent.is_empty())
 	var colors := main.hands.colors.state
@@ -787,8 +966,7 @@ func _run() -> void:
 	U.check("a simulated step has no live timing", held.timing == null)
 	var id: Variant = held.controllers[1].held
 	if not U.check("the right hand actually grabbed the new ball", id != null and main.hands.list[1].held != null):
-		_finish()
-		return
+		await _finish()
 	var before := await _state("step", {"frames": 7, "right": {"position": [0.1, 1.56, -0.83]}})
 	var thrown := await _state("step", {"right": {"grip": 0}})
 	var ball := main.toys.world.balls.back() as BallWorld.Ball
@@ -815,6 +993,19 @@ func _run() -> void:
 		var a: Dictionary = first.content[1 + i]
 		U.check("PNG for eye %d actually turned" % i, a.mimeType == "image/png" and a.data != after.content[1 + i].data)
 		U.check("the whole frame of eye %d on returning" % i, a.data == replay.content[1 + i].data)
+	var made: Dictionary = thrown.objects.filter(func(o): return o.id == id)[0]
+	await _state("replay", {"first": thrown.frame, "changes": {"color": {"object": id, "rgb": made.color}}})
+	var painted := await _call("eyes", {"width": 0})
+	U.check("the object's own colour from state changes no pixel", painted.data.images == first.data.images)
+	await _state("replay", {"first": thrown.frame, "changes": {"color": {"object": id, "rgb": [0.5, 0.5, 0.5]}}})
+	painted = await _call("eyes", {"width": 0})
+	var paint := Color(0.5, 0.5, 0.5).srgb_to_linear()
+	var balls: MultiMesh = main.renderer.balls.multimesh
+	U.check("rgb is sRGB, and the pictures show it", painted.data.images != first.data.images
+			and range(balls.visible_instance_count).any(func(i):
+				var c := balls.get_instance_custom_data(i)
+				return Vector3(c.r - paint.r, c.g - paint.g, c.b - paint.b).length() < 0.001))
+	await _state("replay", {"first": thrown.frame})
 	# Another eye calibration, and as far as a headset at rest may wander (wear.gd).
 	hmd.setup(hmd.head * Transform3D(Basis(Vector3.UP, -0.06), Vector3(0.02, -0.02, 0.02)), 0.06, 4.0, Vector4(-1.1, 1.0, -1.0, 1.05))
 	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0, 1, -1)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
@@ -836,6 +1027,7 @@ func _run() -> void:
 	U.check("an unworn headset holds the frames back", Engine.max_fps == Main.HIDDEN_FPS)
 	await _take()
 	await _state("step", {"changes": {"foveation": 1}})
+	U.check("the next step keeps the change", (await _state("step")).settings.foveation == 1)
 	main._on_session_visible()      # put on under control
 	main._on_session_focussed()
 	U.check("control keeps its own pace", Engine.max_fps > 0)
@@ -846,6 +1038,7 @@ func _run() -> void:
 			break
 	U.check("disconnect restores control and settings", not server.control and main.is_processing() and main.menu.is_processing() and main.foveation.level == start.settings.foveation)
 	U.check("the headset put on meanwhile sets the pace", Engine.max_fps == 0)
+	await _gone()
 	await _live_throw()
 	await _slide_episode()
 	await _open_menu()
@@ -853,4 +1046,13 @@ func _run() -> void:
 	await _pull_control()
 	await _support_episode()
 	await _clock()
-	_finish()
+	# The wearer may leave in the middle of a capture. Godot drops the readbacks under way late in
+	# its exit, after the scripts. Large eyes, so that it is far from its end.
+	hmd.size = Vector2i(700, 700)
+	for i in 3:
+		await process_frame
+	client.begin("tools/call", {"name": "eyes", "arguments": {"width": 0}})
+	while not (server.eyes._shot and server.eyes._shot.asked > 600_000):
+		await process_frame
+	U.check("leaving in the middle of a capture", server.eyes._shot.asked < 2 * server.eyes._shot.bytes())
+	U.finish(self)

@@ -53,7 +53,7 @@ def check():
         env = dict(os.environ, DISPLAY=":unused", XAUTHORITY="/unused", WAYLAND_DISPLAY="unused",
                    WAYLAND_SOCKET="unused", PATH=folder + os.pathsep + os.environ["PATH"], TMPDIR=folder)
 
-        def run(name, args, expected, limit=10, grace=1, cancel=False, runtime="none"):
+        def run(name, args, expected, limit=10, grace=1, cancel=False, runtime="none", wait=5):
             log = root / (name + ".log")
             cmd = [sys.executable, RUN, log, str(limit), str(grace), runtime, sys.executable, *args]
             with log.open("wb") as stream, subprocess.Popen(
@@ -65,7 +65,7 @@ def check():
                             assert time.monotonic() < deadline, log.read_text()
                             time.sleep(0.01)
                         launcher.terminate()
-                    code = launcher.wait(timeout=limit + 5)
+                    code = launcher.wait(timeout=limit + wait)
                 finally:
                     if launcher.poll() is None:
                         launcher.kill()
@@ -122,6 +122,19 @@ def check():
         assert not Path("/proc", (root / "pid").read_text().strip()).exists()
         assert not any(p.is_dir() for p in root.iterdir())
 
+        # One that says how far it has got may take as long as it does. Once it stops saying so it is
+        # over within the limit, however much it does or logs, and the last it said is shown.
+        steps = "import time\nfor i in range({}): print('alive: step', i, flush=True); time.sleep(0.5)\n"
+        run("slow", ["-c", steps.format(8) + f"print({SOUND!r})", "--headless"], 0, limit=2, wait=10)
+        for stops in ("time.sleep(30)", "while True: print('not alive: busy', flush=True); time.sleep(0.01)"):
+            start = time.monotonic()
+            log = run("stops", ["-c", steps.format(6) + stops, "--headless"], 124, limit=2, wait=10)
+            assert 'no sign of life for 2 s after "step 5"' in log and time.monotonic() - start < 9, log
+        # Saying it for ever does not help. After the verdict it is no sign.
+        log = run("for ever", ["-c", steps.format(1000), "--headless"], 124, limit=1, wait=15)
+        assert 'still running after 10 s, "step ' in log, log[-300:]
+        over = f"print({SOUND!r}, flush=True)\nwhile True: print('alive: still', flush=True)"
+        assert "FAILURES: 0, at work as the 1 s ended" in run("over", ["-c", over, "--headless"], 124, limit=1)[-300:]
         # A run that says its verdict and then sleeps for good fails, long before the whole limit. A
         # failure stays the reason.
         for n, runtime, expected in ((0, "none", 124), (0, "openxr", 124), (1, "none", 1)):
@@ -151,7 +164,7 @@ while time.monotonic() < end:
         # Exit status 0 is not enough. A script that ended before its verdict, a verdict with
         # failures and any error line fail the run, also after the verdict.
         no_runtime = "ERROR: Failed to create XR instance [Error code -2]."
-        compute = "ERROR: foveation (eyes): Failed parse:"
+        compute = "ERROR: foveation (ends): Failed parse:"
         for text, passes, says in (
                 (SOUND, True, ""),
                 ("", False, "without a verdict"),

@@ -10,7 +10,7 @@
 #                                    JOBS=n renders at once; UNITS="..." only those of the suite's
 #                                    parts, ALL_UNITS below; PART=n the parts of tools/stereo_parts.txt's
 #                                    line n, CI's share of them among its machines)
-#   tools/test_stereo.sh [--radv | --lavapipe]   compare drivers (default: automatic)
+#   tools/test_stereo.sh --radv     on the PC's video card (default: software Vulkan, env.sh)
 # --full is the exporter's contract: no selectors, fresh results and an explicit
 # completion record in its private tree. A partial CI run must never create one.
 # Exit status 0 only if every check passes.
@@ -18,8 +18,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 case "$#:${1:-}" in
-	0:|1:--radv|1:--lavapipe|1:--full) ;;
-	*) echo "usage: tools/test_stereo.sh [--radv | --lavapipe | --full]" >&2; exit 2 ;;
+	0:|1:--radv|1:--full) ;;
+	*) echo "usage: tools/test_stereo.sh [--radv | --full]" >&2; exit 2 ;;
 esac
 if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
@@ -46,7 +46,7 @@ JOBS=${JOBS:-$(nproc)}
 # without foveation (crvN's pictures) and with it, as the headset has it by default (crfN's: placeN), each
 # case of the stereo check scene with its floor lines and foveation (checkN), each case of the
 # gravity view (gravityN), and whether curved.py fails the eyes it must (spoiled)
-PLACES=$(seq 0 28)
+PLACES=$(seq 0 29)
 ALL_UNITS="desktop headset $(for p in $PLACES; do echo place$p; done) check0
 check1 check2 check3 check4 check5 gravity0 gravity1 gravity2 gravity3 spoiled"
 if [ -n "${PART:-}" ]; then

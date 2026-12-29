@@ -38,23 +38,19 @@ float geo_atan2(float y, float x) {
 float geo_asin(float x) { return geo_atan2(x, sqrt(max((1.0 - x) * (1.0 + x), 0.0))); }
 float geo_acos(float x) { return geo_atan2(sqrt(max((1.0 - x) * (1.0 + x), 0.0)), x); }
 
-// (sin r, cos r) for r in [-pi/4, pi/4]: Cephes' polynomials
-vec2 geo_sincos_octant(float r) {
-	float s = r * r;
-	return vec2(r + r * s * (-0.166666546 + s * (0.00833216087 + s * -0.000195152959)),
-			1.0 - 0.5 * s + s * s * (0.0416666418 + s * (-0.00138873165 + s * 2.44331571e-5)));
-}
-
 // (sin x, cos x), not the GPU's own: Turnip (the headset's driver) takes every sin and cos through
 // 2 pi fract(x / 2 pi + 1/2) - pi, which puts x on a grid of 4e-7 rad, so a small angle keeps none of
 // its digits (ref/test_gpu.py takes the shaders' every sin and cos the same way). Here x less its
-// nearest multiple of pi/2 (pi/2 in three parts, each product with it exact), then the
-// polynomials above: a float32 step of the result off, at any x up to thousands.
+// nearest multiple of pi/2 (pi/2 in three parts, each product with it exact), then Cephes'
+// polynomials on [-pi/4, pi/4]: a float32 step of the result off, at any x up to thousands.
 vec2 geo_sincos(float x) {
 	float k = round(x * 0.636619772);
-	vec2 v = geo_sincos_octant(((x - k * 1.5703125) - k * 4.83751297e-4) - k * 7.54978995e-8);
+	float r = ((x - k * 1.5703125) - k * 4.83751297e-4) - k * 7.54978995e-8;
+	float s = r * r;
+	float sn = r + r * s * (-0.166666546 + s * (0.00833216087 + s * -0.000195152959));
+	float cs = 1.0 - 0.5 * s + s * s * (0.0416666418 + s * (-0.00138873165 + s * 2.44331571e-5));
 	int q = int(k) & 3;
-	v = (q & 1) == 0 ? v : vec2(v.y, -v.x);
+	vec2 v = (q & 1) == 0 ? vec2(sn, cs) : vec2(cs, -sn);
 	return q >= 2 ? -v : v;
 }
 float geo_sin(float x) { return geo_sincos(x).x; }
@@ -83,13 +79,6 @@ vec2 geo_drdw(float l) {
 	float th = g_prof2.w + (al - g_prof.z) / g_prof.y;
 	vec2 sc = geo_sincos(th);
 	return vec2(sign(l) * sc.x, sc.y);
-}
-
-// r and dr/dl at l by one sine and cosine: geo_r and geo_drdw take one each
-vec2 geo_r_slope(float l) {
-	float al = abs(l);
-	vec2 sc = geo_sincos_octant(0.5 * (g_prof2.w + (clamp(al, g_prof.z, g_prof.w) - g_prof.z) / g_prof.y));
-	return vec2(g_prof.x + 2.0 * g_prof.y * sc.x * sc.x + max(al - g_prof.w, 0.0), sign(l) * 2.0 * sc.x * sc.y);
 }
 
 // u = sin^2(theta / 2) on the fillet
@@ -228,46 +217,6 @@ vec2 geo_from_origin(float b, float sigma, float a, float gap) {
 	return geo_between(b, sigma, geo_origin(b, sigma), 0.0, a, gap, true);
 }
 
-// ---------------------------------------------------------------- the eyes
-// The eye of the current view: the head (head_l, head_n, its frame head_f = play x, y, z as
-// tangent vectors) and its place in the room (head_pos), and the view's camera as Godot gives it.
-// Under multiview INV_VIEW_MATRIX is one camera for both eyes, set back so that its frustum holds
-// both; each eye sits at EYE_OFFSET in that camera's space (its own turn is in its projection).
-// the eye at inv_view * eye_offset, the camera's axes (right, up, back) carried there; a point's
-// place in the camera's space is eye_offset plus its direction from the eye along those axes.
-// The eye is the head moved by the play-space offset O along its geodesic. That stays in the plane of
-// head_n and t (the way O goes round the throat's centre), and there r times the speed round the centre is
-// constant (Clairaut): n turns toward t by psi, and a vector carried along turns by omega, dr/dl times as
-// much. Both, and l, are integrals along O by Gauss's two points: for the 3 cm to an eye the axes are off by
-// a few millionths of a radian. The derivatives at the head alone leave ten times that where the cylinder
-// ends and r'' jumps, and an axis a fiftieth of a pixel off shows another thing where the light's images
-// crowd round a long throat (issue #323).
-void geo_eye(mat4 inv_view, vec3 eye_offset, out float el, out vec3 en, out vec4 ex, out vec4 ey, out vec4 ez) {
-	vec3 o = (inv_view * vec4(eye_offset, 1.0)).xyz - head_pos;
-	vec4 O = o.x * head_f[0] + o.y * head_f[1] + o.z * head_f[2];
-	float across = length(O.yzw);
-	vec3 t = O.yzw / max(across, GEO_TINY20);
-	vec2 at = vec2(0.211324865, 0.788675135);
-	vec2 p1 = geo_r_slope(head_l + at.x * O.x), p2 = geo_r_slope(head_l + at.y * O.x);
-	vec2 k = 1.0 / vec2(p1.x, p2.x);
-	float c = geo_r(abs(head_l)) * across;
-	vec2 psi = 0.5 * c * k * k;
-	vec2 omega = psi * vec2(p1.y, p2.y);
-	el = head_l + O.x + c * dot(omega * k, at.yx);
-	vec2 turn = geo_sincos_octant(psi.x + psi.y), carry = geo_sincos_octant(omega.x + omega.y);
-	en = turn.y * head_n + turn.x * t;
-	vec3 te = turn.y * t - turn.x * head_n;
-	vec4 f[3];
-	for (int j = 0; j < 3; j++) {
-		vec4 A = inv_view[j].x * head_f[0] + inv_view[j].y * head_f[1] + inv_view[j].z * head_f[2];
-		float ahead = dot(A.yzw, t);
-		f[j] = vec4(carry.y * A.x + carry.x * ahead, A.yzw - ahead * t + (carry.y * ahead - carry.x * A.x) * te);
-	}
-	ex = f[0];
-	ey = f[1];
-	ez = f[2];
-}
-
 // ---------------------------------------------------------------- seeing a point
 // The geodesics along which the eye at (el, en) sees the point (pl, pn). Every one lies in a plane
 // through the centre, and in it turns from en to pn by alpha + 2 pi k on one side or 2 pi (k + 1) -
@@ -302,17 +251,23 @@ vec4 geo_see_unrolled(float side, float le, float lp, float re, vec3 en, vec3 t,
 	return vec4(side * cl0, sl0 * t);
 }
 
+// Whether the segment from x, a point of a flat universe (R^4's xyz), by d goes through the curved
+// zone's ball. One that sets out away from the centre never does (as geo_exit_ray has it): x is out of
+// the ball, though on its very edge these numbers may put it within.
+bool geo_through_ball(vec3 x, vec3 d) {
+	float ahead = -dot(x, d);
+	vec3 m = x + min(ahead / max(dot(d, d), GEO_TINY20), 1.0) * d;
+	return ahead > 0.0 && dot(m, m) < g_prof2.x * g_prof2.x;
+}
+
 // The eye (side, r = re, direction en) and the point (r = rp, pn) in the same flat universe: the
-// segment between them (in R^4's xyz there) if it stays out of the curved zone (its nearest point to
-// the centre at least Rout from it), its direction at the eye, its length and the direction it comes
+// segment between them (in R^4's xyz there) if it stays out of the curved zone, its direction at the eye, its length and the direction it comes
 // in at (dir, len, arrive); else false.
 bool geo_see_segment(float side, float re, vec3 en, float rp, vec3 pn, inout vec4 dir, inout float len, inout vec4 arrive) {
 	vec3 xe = re * en;
 	vec3 dv = rp * pn - xe;
-	float d2 = max(dot(dv, dv), GEO_TINY20);
-	vec3 m = xe + clamp(-dot(xe, dv) / d2, 0.0, 1.0) * dv;
-	if (dot(m, m) < g_prof2.x * g_prof2.x) return false;
-	len = sqrt(d2);
+	if (geo_through_ball(xe, dv)) return false;
+	len = sqrt(max(dot(dv, dv), GEO_TINY20));
 	vec3 u = dv / len;
 	arrive = vec4(u, 0.0);
 	float cu = dot(u, en);
@@ -327,7 +282,8 @@ vec4 geo_see_to(float el, vec3 en, float pl, vec3 pn, vec3 t, float target, bool
 	float le = abs(el);
 	float lp = side * pl;           // the eye's side is +
 	float alp = abs(lp);
-	float dre = geo_dr(le), drp = geo_dr(alp);       // r - rho0 at each
+	// r - rho0 at each, the eye's as the point's: their difference, which decides here, keeps its digits
+	float dre = geo_dr(le), drp = geo_dr(alp);
 	float re = g_prof.x + dre, rp = g_prof.x + drp;
 	// Taken at once: with straight, both in the eye's flat universe and the segment between them
 	// clear of the curved zone, the segment (geo_see_segment); both in the throat's cylinder, the line
