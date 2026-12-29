@@ -34,8 +34,8 @@ const U := preload("res://tests/util.gd")
 # Vary the profile itself: tangency by a wider bend, the floor through
 # a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS). Last,
-# half a metre over a zone wholly under the floor: a field line's last arrow there goes half through the floor,
-# seen past the zone and against it, and the other universe's lines are behind it.
+# where a field line's last arrow goes half through a floor that is out of the zone: the zone half a metre under it,
+# with the other universe's lines there, and half a metre over it, the head in the zone, so that the floor is seen through it.
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
