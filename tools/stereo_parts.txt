@@ -2,9 +2,9 @@
 # Shared out by each part's cost as tools/test_stereo.sh's own timings give it (its last lines: a
 # part's renders' seconds and its traces'), so that the machines end at about the same time. Every
 # part exactly once (the test checks).
-place27 place12 place10 place6 gravity3 check5 place15
-place5 spoiled place13 place16 place24 place26
-place9 check0 gravity0 place22 place0 place21 headset
-place11 place25 check1 place23 gravity2 place7 place20
-place3 place4 check2 place1 place17 place14 place18
-place2 place8 check3 gravity1 place19 check4 desktop
+place27 place23 place19 spoiled check1 gravity1
+place5 place2 place6 place13 place0 place20 headset desktop
+place9 place12 place17 place1 place21 gravity0 check4
+place3 place28 place8 place14 place26 gravity2 check5
+place11 place22 place24 place10 check3 gravity3 check2
+place25 place4 place16 place15 place18 check0 place7

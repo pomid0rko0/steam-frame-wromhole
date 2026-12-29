@@ -38,19 +38,23 @@ float geo_atan2(float y, float x) {
 float geo_asin(float x) { return geo_atan2(x, sqrt(max((1.0 - x) * (1.0 + x), 0.0))); }
 float geo_acos(float x) { return geo_atan2(sqrt(max((1.0 - x) * (1.0 + x), 0.0)), x); }
 
+// (sin r, cos r) for r in [-pi/4, pi/4]: Cephes' polynomials
+vec2 geo_sincos_octant(float r) {
+	float s = r * r;
+	return vec2(r + r * s * (-0.166666546 + s * (0.00833216087 + s * -0.000195152959)),
+			1.0 - 0.5 * s + s * s * (0.0416666418 + s * (-0.00138873165 + s * 2.44331571e-5)));
+}
+
 // (sin x, cos x), not the GPU's own: Turnip (the headset's driver) takes every sin and cos through
 // 2 pi fract(x / 2 pi + 1/2) - pi, which puts x on a grid of 4e-7 rad, so a small angle keeps none of
 // its digits (ref/test_gpu.py takes the shaders' every sin and cos the same way). Here x less its
-// nearest multiple of pi/2 (pi/2 in three parts, each product with it exact), then Cephes'
-// polynomials on [-pi/4, pi/4]: a float32 step of the result off, at any x up to thousands.
+// nearest multiple of pi/2 (pi/2 in three parts, each product with it exact), then the
+// polynomials above: a float32 step of the result off, at any x up to thousands.
 vec2 geo_sincos(float x) {
 	float k = round(x * 0.636619772);
-	float r = ((x - k * 1.5703125) - k * 4.83751297e-4) - k * 7.54978995e-8;
-	float s = r * r;
-	float sn = r + r * s * (-0.166666546 + s * (0.00833216087 + s * -0.000195152959));
-	float cs = 1.0 - 0.5 * s + s * s * (0.0416666418 + s * (-0.00138873165 + s * 2.44331571e-5));
+	vec2 v = geo_sincos_octant(((x - k * 1.5703125) - k * 4.83751297e-4) - k * 7.54978995e-8);
 	int q = int(k) & 3;
-	vec2 v = (q & 1) == 0 ? vec2(sn, cs) : vec2(cs, -sn);
+	v = (q & 1) == 0 ? v : vec2(v.y, -v.x);
 	return q >= 2 ? -v : v;
 }
 float geo_sin(float x) { return geo_sincos(x).x; }
@@ -79,6 +83,13 @@ vec2 geo_drdw(float l) {
 	float th = g_prof2.w + (al - g_prof.z) / g_prof.y;
 	vec2 sc = geo_sincos(th);
 	return vec2(sign(l) * sc.x, sc.y);
+}
+
+// r and dr/dl at l by one sine and cosine: geo_r and geo_drdw take one each
+vec2 geo_r_slope(float l) {
+	float al = abs(l);
+	vec2 sc = geo_sincos_octant(0.5 * (g_prof2.w + (clamp(al, g_prof.z, g_prof.w) - g_prof.z) / g_prof.y));
+	return vec2(g_prof.x + 2.0 * g_prof.y * sc.x * sc.x + max(al - g_prof.w, 0.0), sign(l) * 2.0 * sc.x * sc.y);
 }
 
 // u = sin^2(theta / 2) on the fillet
@@ -223,30 +234,38 @@ vec2 geo_from_origin(float b, float sigma, float a, float gap) {
 // Under multiview INV_VIEW_MATRIX is one camera for both eyes, set back so that its frustum holds
 // both; each eye sits at EYE_OFFSET in that camera's space (its own turn is in its projection).
 // the eye at inv_view * eye_offset, the camera's axes (right, up, back) carried there; a point's
-// place in the camera's space is eye_offset plus its direction from the eye along those axes. The
-// eye is the head moved by the play-space offset, to second order along the geodesic
-// (|offset| ~ 5 cm: below 1e-4 rad at 20 cm), the frame carried to first order.
+// place in the camera's space is eye_offset plus its direction from the eye along those axes.
+// The eye is the head moved by the play-space offset O along its geodesic. That stays in the plane of
+// head_n and t (the way O goes round the throat's centre), and there r times the speed round the centre is
+// constant (Clairaut): n turns toward t by psi, and a vector carried along turns by omega, dr/dl times as
+// much. Both, and l, are integrals along O by Gauss's two points: for the 3 cm to an eye the axes are off by
+// a few millionths of a radian. The derivatives at the head alone leave ten times that where the cylinder
+// ends and r'' jumps, and an axis a fiftieth of a pixel off shows another thing where the light's images
+// crowd round a long throat (issue #323).
 void geo_eye(mat4 inv_view, vec3 eye_offset, out float el, out vec3 en, out vec4 ex, out vec4 ey, out vec4 ez) {
 	vec3 o = (inv_view * vec4(eye_offset, 1.0)).xyz - head_pos;
 	vec4 O = o.x * head_f[0] + o.y * head_f[1] + o.z * head_f[2];
-	float r = geo_r(abs(head_l));
-	float k = geo_drdw(head_l).x / r;
-	vec3 v = O.yzw;
-	float vv = dot(v, v);
-	el = head_l + O.x + 0.5 * k * vv;
-	en = normalize(head_n + v / r - k * O.x * v / r - 0.5 * vv / (r * r) * head_n);
+	float across = length(O.yzw);
+	vec3 t = O.yzw / max(across, GEO_TINY20);
+	vec2 at = vec2(0.211324865, 0.788675135);
+	vec2 p1 = geo_r_slope(head_l + at.x * O.x), p2 = geo_r_slope(head_l + at.y * O.x);
+	vec2 k = 1.0 / vec2(p1.x, p2.x);
+	float c = geo_r(abs(head_l)) * across;
+	vec2 psi = 0.5 * c * k * k;
+	vec2 omega = psi * vec2(p1.y, p2.y);
+	el = head_l + O.x + c * dot(omega * k, at.yx);
+	vec2 turn = geo_sincos_octant(psi.x + psi.y), carry = geo_sincos_octant(omega.x + omega.y);
+	en = turn.y * head_n + turn.x * t;
+	vec3 te = turn.y * t - turn.x * head_n;
 	vec4 f[3];
 	for (int j = 0; j < 3; j++) {
-		vec4 A = head_f[j];
-		vec3 au = A.yzw;
-		vec3 du = -k * A.x * v - (dot(au, v) / r) * head_n;
-		vec3 nu = au + du;
-		nu -= dot(nu, en) * en;
-		f[j] = vec4(A.x + k * dot(v, au), nu);
+		vec4 A = inv_view[j].x * head_f[0] + inv_view[j].y * head_f[1] + inv_view[j].z * head_f[2];
+		float ahead = dot(A.yzw, t);
+		f[j] = vec4(carry.y * A.x + carry.x * ahead, A.yzw - ahead * t + (carry.y * ahead - carry.x * A.x) * te);
 	}
-	ex = inv_view[0].x * f[0] + inv_view[0].y * f[1] + inv_view[0].z * f[2];
-	ey = inv_view[1].x * f[0] + inv_view[1].y * f[1] + inv_view[1].z * f[2];
-	ez = inv_view[2].x * f[0] + inv_view[2].y * f[1] + inv_view[2].z * f[2];
+	ex = f[0];
+	ey = f[1];
+	ez = f[2];
 }
 
 // ---------------------------------------------------------------- seeing a point

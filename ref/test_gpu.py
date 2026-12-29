@@ -56,13 +56,14 @@ Every built-in sin and cos goes through the headset driver's range reduction
   the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
     shooting backwards from known tangencies on sharp and broad fillets; and no ray that meets it is one of those
     an eye's row (zone_way.gdshaderinc) tells to be clear of it;
-  the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
+  the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along; on
+    EYE_THROATS: over a crease light bends at once;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
   projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
 See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
 XFAIL a measured discrepancy on a particular input (ref/crease.py). FAIL and XPASS (an
-unexpected fix) both exit nonzero. Eye offsets are checked only on the app profile (main).
+unexpected fix) both exit nonzero.
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
@@ -122,6 +123,7 @@ STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R':
 # Hold the cylinder length and random draws fixed while varying both radii.
 PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP['half_length_m'] - APP['fillet_radius_m'], R)
                        for r, R in [(4, 0.5), (1.5, 3.5), (0.8, 8)]}
+EYE_THROATS = [name for name, (_, h, R) in STANDARD.items() if h >= R]
 LIFT = app_lift()           # the floor at z = -LIFT
 # the limits: radians of sweep (with a share of the sweep for long rays round the photon sphere),
 # radians of direction (the headset's pixel is about 1e-3: half a pixel 5e-4), metres; a ray's length
@@ -131,7 +133,9 @@ DIRECTION = 5e-4
 LENGTH_REL = 1e-2
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
-EYE_POS, EYE_AXES = 2e-5, 3e-4
+# metres and radians, up to 6 cm from the head: twice as far as an eye is, where the step is off by four times as
+# much. Axes 4.5e-5 off at an eye's own 3 cm put other things in the rings at a long throat's edge (issue #323)
+EYE_POS, EYE_AXES = 1e-5, 2e-5
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
 IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
 IMAGE_J = 7                  # the app's throat: images up to at least this one
@@ -2616,59 +2620,58 @@ def unrolled_checks(name, S, gpu, rng):
     return fails
 
 
-def eye_checks(S, gpu, rng):
-    """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
-    worst_p = worst_a = 0.0
-    for k in range(300):
-        l = rng.choice([0.0, S.Lc + 0.3, S.L - 0.2, S.L + 2.0, -(S.Lc + 0.5)]) + rng.uniform(-0.2, 0.2)
-        n = unit(rng.normal(size=3)); n[2] = abs(n[2]) + 0.2; n = unit(n)
-        # an orthonormal frame of tangent vectors (U_l, u)
-        A = []
-        for v in rng.normal(size=(3, 4)):
-            v[1:] -= np.dot(v[1:], n) * n
-            for a in A:
+def eye_checks(name, S, gpu, rng, heads=600):
+    """The eye from the head: heads (places, frames, offsets up to 6 cm) against RK4."""
+    # the cylinder's end by itself: there r'' jumps
+    end = 0.06
+    spots = np.array([(0.0, 0.2), (S.Lc + 0.3, 0.2), (S.L - 0.2, 0.2), (S.L + 2.0, 0.2), (-S.Lc - 0.5, 0.2), (S.Lc, end), (-S.Lc, end), (-S.L, end)])
+    at, wide = spots[np.arange(heads) % len(spots)].T
+    l = at + wide * rng.uniform(-1, 1, heads)
+    n = np.array([unit(v) for v in rng.normal(size=(heads, 3))])
+    # an orthonormal frame of tangent vectors (U_l, u) for each
+    A = np.empty((heads, 3, 4))
+    for i in range(heads):
+        for j, v in enumerate(rng.normal(size=(3, 4))):
+            v[1:] -= np.dot(v[1:], n[i]) * n[i]
+            for a in A[i, :j]:
                 v -= np.dot(v, a) * a
-            A.append(unit(v))
-        head_pos = rng.uniform(-1, 1, 3)
-        off = unit(rng.normal(size=3)) * rng.uniform(0, 0.06)
-        basis = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-        p = gpu.prog
-        p['head_l'] = l; p['head_n'] = tuple(n); p['head_pos'] = tuple(head_pos)
-        p['head_f'].write(np.array(A, 'f4').tobytes())
-        p['vb0'] = tuple(basis[:, 0]); p['vb1'] = tuple(basis[:, 1]); p['vb2'] = tuple(basis[:, 2])
-        o = gpu.run(3, [[*(head_pos + off), 0, 0, 0, 0, 0]], out_per=4)
-        # RK4 along the offset, the frame carried
-        T = off[0] * A[0] + off[1] * A[1] + off[2] * A[2]
-        dist = np.linalg.norm(T)
-        el, en, F = rk4_eye(S, l, n, T, dist, A)
-        axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
-        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
-    return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
-                     f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
-
-
-def rk4_eye(S, l, n, T, dist, A):
-    if dist == 0:
-        return l, n, A
-
-    def f(y):
-        l, n, vl, v = y[0], y[1:4], y[4], y[5:8]
-        r = float(S.r(l)); k = float(S.dr(l)) / r
-        vv = v @ v
-        out = [vl, *(v / r), k * vv, *(-k * vl * v - vv / r * n)]
+            A[i, j] = unit(v)
+    head_pos = rng.uniform(-1, 1, (heads, 3))
+    off = np.array([unit(v) for v in rng.normal(size=(heads, 3))]) * rng.uniform(0, 0.06, (heads, 1))
+    basis = np.array([np.linalg.qr(m)[0] for m in rng.normal(size=(heads, 3, 3))])
+    p, o = gpu.prog, np.empty((heads, 4, 4))
+    for i in range(heads):
+        p['head_l'] = l[i]; p['head_n'] = tuple(n[i]); p['head_pos'] = tuple(head_pos[i])
+        p['head_f'].write(A[i].astype('f4').tobytes())
         for j in range(3):
-            Ul, u = y[8 + 4 * j], y[9 + 4 * j:12 + 4 * j]
-            uv = u @ v
-            out += [k * uv, *(-k * Ul * v - uv / r * n)]
-        return np.array(out)
-    y = np.r_[l, n, T[0] / dist, T[1:] / dist, np.concatenate(A)]
-    steps = 200
-    hs = dist / steps
+            p[f'vb{j}'] = tuple(basis[i, :, j])
+        o[i] = gpu.run(3, [[*(head_pos[i] + off[i]), 0, 0, 0, 0, 0]], out_per=4)
+    el, en, F = rk4_eyes(S, l, n, np.einsum('ij,ijk->ik', off, A), A)
+    axes = np.einsum('iaj,iak->ijk', basis, F)
+    place = np.maximum(np.abs(o[:, 0, 0] - el), np.linalg.norm(o[:, 0, 1:] - en, axis=1) * S.r(el))
+    aside = np.linalg.norm(o[:, 1:] - axes, axis=2).max(1)
+    worst = np.argmax(aside)
+    return not check(f'{name}: the eye from the head (geo_eye)', place.max() <= EYE_POS and aside.max() <= EYE_AXES,
+                     f'place off by {place.max():.1e} m, axes by {aside.max():.1e} at most ({heads} heads, offsets to 6 cm; '
+                     f'the axes the most with the head at l {l[worst]:.3f}, the eye at {el[worst]:.3f})')
+
+
+def rk4_eyes(S, l, n, O, A, steps=200):
+    """Heads at (l, n) moved along their geodesics by their offsets O (tangent vectors as long as the way), their
+    frames A [., 3, 4] carried along: l, n, A there."""
+    def slope(y):
+        l, n, V = y[:, 0], y[:, 1:4], y[:, 4:].reshape(-1, 4, 4)       # the way's tangent and the frame, all carried alike
+        r = S.r(l)[:, None]; k = S.dr(l)[:, None] / r
+        v = V[:, 0, 1:]
+        uv = np.einsum('ijk,ik->ij', V[..., 1:], v)
+        dV = np.concatenate([(k * uv)[..., None], -(k * V[..., 0])[..., None] * v[:, None] - (uv / r)[..., None] * n[:, None]], -1)
+        return np.concatenate([V[:, 0, :1], v / r, dV.reshape(-1, 16)], 1)
+    y = np.concatenate([l[:, None], n, O, A.reshape(-1, 12)], 1)
+    h = 1.0 / steps
     for _ in range(steps):
-        k1 = f(y); k2 = f(y + hs / 2 * k1); k3 = f(y + hs / 2 * k2); k4 = f(y + hs * k3)
-        y = y + hs / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-    return y[0], unit(y[1:4]), [y[8 + 4 * j:12 + 4 * j] for j in range(3)]
+        k1 = slope(y); k2 = slope(y + h / 2 * k1); k3 = slope(y + h / 2 * k2); k4 = slope(y + h * k3)
+        y = y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    return y[:, 0], y[:, 1:4] / np.linalg.norm(y[:, 1:4], axis=1, keepdims=True), y[:, 8:].reshape(-1, 3, 4)
 
 
 def numbers_check():
@@ -2703,7 +2706,7 @@ def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
     of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
     what the app gives the shaders of PROFILES."""
-    if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
+    if index not in range(len(PROFILES)) or (piece == 'eye' and list(PROFILES)[index] not in EYE_THROATS):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
         raise UsageError(f'unknown GPU piece {piece!r}')
@@ -2731,7 +2734,7 @@ def piece_checks(index, piece, path):
     if piece == 'tail':
         return tail_checks(name, S, gpu, rng) + (unrolled_checks(name, S, gpu, rng) if S.Lc > 0 else 0)
     if piece == 'eye':
-        return eye_checks(S, gpu, rng)
+        return eye_checks(name, S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
 
 
@@ -2767,7 +2770,7 @@ def pieces(asked, path):
     piece by piece in the checks' order."""
     fails = 0
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
-            if piece in asked and (piece != 'eye' or name == 'the app')]
+            if piece in asked and (piece != 'eye' or name in EYE_THROATS)]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
     def start():

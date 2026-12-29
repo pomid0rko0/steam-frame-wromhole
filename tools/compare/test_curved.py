@@ -266,6 +266,19 @@ class Curved(unittest.TestCase):
                     self.assertEqual(verdicts.count('FAIL'), 2 if i < 5 else max(1, verdicts.count('FAIL')), text)
                     self.assertIn('NOT NOTICED', text)
 
+    def test_a_kind_nobody_sees_fails(self):
+        # the cubes behind the eyes, whose light all goes on away from them; and what the place says of it
+        right = scene(False)
+        behind = {**right, 'cubes': [{'c': [float(np.sqrt(8.75)), 0.5, 0.0, 2.5], 'half': 0.2, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}]}
+        for data, unseen, verdict in ((right, [[], []], ['PASS', 'PASS']), (right, [['cubes'], []], ['FAIL', 'PASS']), (behind, None, ['FAIL', 'FAIL']),
+                                      (behind, [['cubes'], []], ['PASS', 'FAIL']), (behind, [['cubes'], ['balls']], ['PASS', 'FAIL'])):
+            with self.subTest(cubes=len(data['cubes']), unseen=unseen), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, {**data, 'unseen': unseen} if unseen else data)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, verdict, text)
+                self.assertEqual(text.count('against what the test says'), verdict.count('FAIL'), text)
+
     def test_bodies_met_the_cheap_way(self):
         # Texels.meet() takes what is out in the flat universes in closed form and traces the zone's bodies once
         # for every picture of a place: it must meet what trace() does, ray by ray
