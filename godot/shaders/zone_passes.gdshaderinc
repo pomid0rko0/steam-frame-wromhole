@@ -583,16 +583,18 @@ void main() {
 				if (each || !any_) continue;
 				parts = clamp(int(ceil((k == 2 ? own : max(max(s_bend[16 * span_ + 4 * k], s_bend[16 * span_ + 4 * k + 1]), max(s_bend[16 * span_ + 4 * k + 2], s_bend[16 * span_ + 4 * k + 3]))) / NEAR_BEND)), 1, NEAR_MANY);
 			}
-			for (int i = 0; i < parts && found < NEAR_MANY; i++) {
+			more = more || found + parts > NEAR_MANY;
+		for (int i = 0; i < parts && found < NEAR_MANY; i++) {
 				s_copy[NEAR_MANY * span_ + found] = vec3(0.0, 0.0, centre_);
 				s_what[NEAR_MANY * span_ + found] = uint(k) | on_ << 3 | uint(i) << 9 | uint(parts) << 12;
 				found++;
-				more = more || (found == NEAR_MANY && i + 1 < parts);
-			}
+				}
 		}
 		uint first = found > 0 ? atomicAdd(td.many, uint(found)) : 0u;
+		// (no room, no stretches: and no place, which a span's code has 14 bits for)
 		if (first + uint(found) > uint(fovp.room.w)) {
 			found = 0;
+			first = 0u;
 			more = true;
 		}
 		bool in_ = zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[2u * i0], zt.axes[2u * i0 + 1u]), cube, size);
