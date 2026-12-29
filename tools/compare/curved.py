@@ -23,8 +23,8 @@ Checks per eye:
   bodies: which body each pixel shows is worked out from the rays too (Bodies), the front one of all,
     whether a mesh of the app's draws it, by the pixel, or the picture's quad or foveation's texture, by
     the texel. The picture's red (balls) and green (cubes) are held against that:
-      - no more than MAX_FAR pixels show a body farther than MAX_EDGE px from where one must be (but an
-        image thinner than a pixel, which the ray at its centre passes by: thin), and no more lack one
+      - no more than MAX_FAR pixels in all show a body farther than MAX_EDGE px from where one must be (but an
+        image thinner than a pixel, which the ray at its centre passes by: thin), or lack one
         deeper than MAX_DEEP px inside it, or show the kind behind it there;
       - each body, and each image light makes of it round the throat, is there: MIN_THERE of its pixels
         that have no other of its kind next to them show it within REACH px, and so do all but MAX_BARE of
@@ -59,7 +59,7 @@ from scipy.spatial.distance import cdist
 
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
-MAX_FAR = 10            # px of either: right eyes have up to 5 and 8
+MAX_FAR = 10            # px of both together: right eyes have up to 8
 MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
                         # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
 MAX_GAP = 3             # px: nor, along the rows and the columns, one of a grid (GRID) all rays of which meet it, but each another
@@ -1366,7 +1366,7 @@ class Bodies:
         if fine is not None:
             astray &= ~fine
         astray, lacking = int(astray.sum()), int(lacking.sum())
-        if any and max(astray, lacking) > MAX_FAR:
+        if any and astray + lacking > MAX_FAR:
             return ['far'], None
         there = np.zeros((H, W), bool)
         for k in (1, 2):
@@ -1390,8 +1390,8 @@ class Bodies:
         ball = np.r_[self.code == 1, np.arange(len(BALLS) + len(CUBES)) < len(BALLS)]
         grown = np.abs(grown) / (FEW + np.where(ball, MAX_GROWN_BALL, MAX_GROWN) * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
-        faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
-                                                    (bare, 'of a body show none near', self.most_bare)) if n > most]
+        faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR - lacking), (lacking, 'inside a body lack it', MAX_FAR - astray),
+                                                    (bare, 'of a body show none near', self.most_bare)) if n > max(most, 0)]
         for bad, what in ((share < MIN_THERE, 'missing'), (gain > 1, 'moved'), (grown > 1, 'of another size')):
             faults += [f'{self.name(i)} {what}' for i in np.nonzero(bad)[0]]
         faults += [f'a patch {aside[i]:.2f} px aside, at ({self.centres[1, i]:.0f}, {self.centres[0, i]:.0f})' for i in np.nonzero(aside > MAX_OFFSET)[0]]

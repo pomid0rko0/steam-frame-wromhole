@@ -14,8 +14,8 @@ Checks per eye:
     picture is laid over what must be seen, moved by up to SHIFT px each way: no move may fit it
     better (by MAX_GAIN: moved along itself a straight line fits as well), and unmoved at most
     MAX_OFF of the pixels may be of another colour;
-  each line, each piece of one, each arrow, each image of an object round the throat and each piece of the beam by itself,
-    or one missing would be lost among hundreds: at most MAX_LOST of its pixels, and a few more (LOST), are of another colour,
+  each line, each piece of one, each arrow, each object, each image of one round the throat (the small ones by squares) and each
+    piece of the beam by itself, or one missing would be lost among hundreds: at most MAX_LOST of its pixels, and a few more (LOST), are of another colour,
     so an arrow points the way it must; no line and no object fits better moved (by MAX_BETTER px);
   so are the pixels next to each line and at the edge of each object and of each view of what is behind them: wider by a
     pixel, or drawn once more a pixel aside, a thing is right but there, and of the colours Near allows;
@@ -79,9 +79,9 @@ MIN_OBJECT = 30         # px: and of an object;
 MIN_EDGE = 60           # px: of the edge of one, or of the edges in a square;
 MIN_HEAD = 20           # px: and of an arrow, beside its line; the smaller ones of a square of the picture count as one
 MAX_LOST = 0.1          # that much of one may be of another colour, and as many pixels more: right ones have up to 8, 2, 2, 53
-LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'beam': 5, 'edge': 15, 'beside': 25}      # (with foveation), 0,
-                        # 7, 20 (next to a line's image by the photon sphere); and an object's and an edge's MAX_SPOT_TEXELS
-                        # of foveation's texture, if that is more
+LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'small objects': 20, 'beam': 5, 'edge': 15, 'beside': 25}
+                        # (with foveation), 14, 0, 7, 20 (next to a line's image by the photon sphere); and an object's and an
+                        # edge's MAX_SPOT_TEXELS of foveation's texture, if that is more
 STEP = 20               # of 255: what must be seen changes by as much from a pixel to the next: an edge
 MOST_LOST = 0.65        # but no more than that of it
 MIN_TEXELS = 4          # and of an object in foveation's texture there must be as many texels
@@ -321,7 +321,7 @@ class Expected:
     lines' colours at any_line, the pixels where one is next to the eye, line_way far off; lines: a kind's name to its
     pixels; maybe: where the app may draw one besides or not (lines.CULL), other [H, W, 3] in what colour.
     whole, images, pieces, heads, objects, solids: which line, which image of it, which piece of it, which arrow, which image of which
-    object and which object each pixel shows (-1 none), and their names; head: where an arrow stands out beside its line. veiled: where the floor or an object hides a line and none is before it, veil its colours,
+    object and which object each pixel shows (-1 none), and their names; own: which object a pixel's own ray meets; head: where an arrow stands out beside its line. veiled: where the floor or an object hides a line and none is before it, veil its colours,
     other_side: where the floor hides a line of the other universe."""
 
     def __init__(self, side):
@@ -397,10 +397,11 @@ class Expected:
         few = np.bincount(arrow[arrow >= 0], minlength=1)[arrow] < MIN_HEAD
         self.heads = named(np.where(few, -1, arrow), 0, 'arrow')
         self.small = named(np.where(few & self.head, 0, -1), square, 'small arrows', place)
+        self.own = np.where(thing < 0, -1, thing // IMAGES)
         thing = self.in_texture(thing)
         which = np.where(thing < 0, -1, thing // IMAGES)
         self.objects = named(which, thing % IMAGES, 'object', lambda q: f', image {q}' if q else '')
-        self.solids = named(which, 0, 'every image of object')
+        self.solids = which, [f'every image of object {k}' for k in range(len(scenery()[0]))]
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
         # the flat pieces against the curves they stand for
@@ -540,6 +541,10 @@ class Judge:
         # (its images by themselves, and all as one: many are too small to say anything apart)
         at, every, texel = np.where(solid, number, -1), np.where(solid, e.solids[0], -1), b.share(b.size ** 2)
 
+        # (and those too small to say how they stand, by squares)
+        size = np.bincount(at[at >= 0], minlength=1)
+        tiny = named(np.where((at >= 0) & (size[at] < MIN_FIT), 0, -1), e.square, 'small images of objects', place)
+
         def few(kind, which, names):
             """How many of each one's pixels more: LOST, or as many of its texels as a hair may decide (curved.py's Near)."""
             here = which >= 0
@@ -563,6 +568,7 @@ class Judge:
                        'square of small arrows': (np.where(visible, e.small[0], -1), e.small[1], e.line, MIN_HEAD, LOST['small arrows']),
                        'object': (at, names, e.seen, MIN_OBJECT, few('object', at, names)),
                        'object, every image': (every, e.solids[1], e.seen, MIN_OBJECT, few('object', every, e.solids[1])),
+                       'square of small objects': (*tiny, e.seen, MIN_EDGE, few('small objects', *tiny)),
                        'piece of the beam': (*named(np.where(beam, 0, -1), e.square, 'the beam', place), np.broadcast_to(np.array(BEAM), e.seen.shape), MIN_PIECE, LOST['beam']),
                        'edge of a line': (by_line, e.images[1], e.seen, MIN_PIECE, LOST['beside']),
                        'edge of an object': (by_object, names, e.seen, MIN_EDGE, few('edge', by_object, names)),
@@ -571,7 +577,7 @@ class Judge:
         # and what must fit best where it is
         self.placed = {'line': (np.where(shown & e.any_line, e.whole[0], -1), e.whole[1], e.line),
                        'object': (at, names, e.seen),
-                       'object, every image': (every, e.solids[1], e.seen)}
+                       'object, every image': (np.where(self.plain, e.own, -1), e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
         self.bare = np.where(self.solid.want[..., None] > 0, 255 * np.eye(3)[self.solid.want - 1], e.seen)
         # the lines behind a body, whole in front of them
@@ -720,7 +726,7 @@ class Judge:
             if 'edge' in kind:
                 continue
             solid = 'object' in kind
-            there = (e.objects if kind == 'object' else e.solids)[0] if solid else which if 'beam' in kind else np.where(near_beam, -1, which)
+            there = which if 'square' in kind else (e.objects if kind == 'object' else e.solids)[0] if solid else which if 'beam' in kind else np.where(near_beam, -1, which)
             at, n = boxes(np.maximum(there, which)), np.bincount(which[which >= 0], minlength=1)
             self.untried += len(np.unique(there[there >= 0])) - int((n >= least).sum())
             for i in np.nonzero(n >= least)[0]:
@@ -729,7 +735,7 @@ class Judge:
         for kind, (which, names, _) in self.placed.items():
             solid = 'object' in kind
             all_drawn = drawn['objects'] if solid else np.logical_or.reduce([drawn[k] for k in e.lines])
-            of = (e.objects if kind == 'object' else e.solids if solid else e.whole)[0]
+            of = e.objects[0] if kind == 'object' else e.own if solid else e.whole[0]
             whose = of[nearest(of >= 0)]
             at = boxes(np.where(all_drawn | (which >= 0), whose, -1))
             for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0]:
