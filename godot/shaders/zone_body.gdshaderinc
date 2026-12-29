@@ -16,8 +16,8 @@ const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zon
 // next to it the turn grows as the logarithm of the distance off it, so there each span has no more than the same share of that
 // distance, ZONE_FINE, down to ZONE_LEAST radians, past which no image is as wide as a twentieth of a pixel. The place of chi
 // among them is smooth, and a whole number where the rays part by the piece of the way they start on, and at pi.
-const uint ZONE_BINS = 576u;
-const float ZONE_WIDE = 8.1e-3;
+const uint ZONE_BINS = 320u;
+const float ZONE_WIDE = 2.4e-2;
 const float ZONE_FINE = 0.115;
 const float ZONE_LEAST = 4e-5;
 float zone_fold(float d) {

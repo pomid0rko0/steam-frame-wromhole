@@ -180,7 +180,7 @@ def sweep_table(ctx, uploads):
 
 class Stretches:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them."""
-    SPANS, NEARS = (1152, 2 * LAYOUT['BODY_SLOTS']), (26 * 64, 256)
+    SPANS, NEARS = (640, 2 * LAYOUT['BODY_SLOTS']), (26 * 64, 256)
 
     def __init__(self, ctx, uploads):
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
