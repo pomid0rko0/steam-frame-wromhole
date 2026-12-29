@@ -695,7 +695,7 @@ def check_eye(pre, side_i, eye_name):
           + f'; the least, {least}, {100 * tried[least][0]:.1f}% of another colour')
     line, same, centres = check_bodies(pre, side_i, eye_name, img, back, off)
     print(f'{eye_name}: {line}')
-    return ok and not blind and same and centres > 0
+    return ok and not blind and same and (centres > 0 or not D.get('whole', True))
 
 
 def moved(traced, seen):

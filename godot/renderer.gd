@@ -177,6 +177,7 @@ func _ready() -> void:
 		var b := _body(ribbon, beam_mats[hand])
 		beams.append(b)
 		_beam_set.append([under, PackedFloat32Array([0.01, 0.01]), Color.BLACK])
+		_beam_params(_beam_set.size() - 1)
 		play.add_child(b)
 
 
