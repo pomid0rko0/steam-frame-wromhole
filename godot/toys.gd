@@ -23,7 +23,6 @@ const RING_RADIUS := 0.4        # m: the ball on that line in universe B
 const RING_CUBE_Y := 1.3        # m: the cube beside it, along chart B's y,
 const RING_CUBE_HALF := 0.3     # and its half size
 
-var _dearer := OS.get_environment("HOLD_DEARER").to_float()
 var space: WormholeSpace
 var world: BallWorld
 var enabled := true             # simulate and draw them
@@ -72,12 +71,7 @@ func step(delta: float, hands: Array[BallWorld.Ball]) -> void:
 		drop_in -= delta
 		if drop_in < 0.0:
 			drop()
-	var t := Time.get_ticks_usec()
 	world.step(delta, hands)
-	if _dearer:              # the trial's: physics so many times as dear
-		var until := t + int(_dearer * (Time.get_ticks_usec() - t))
-		while Time.get_ticks_usec() < until:
-			pass
 
 
 ## Aim the ball through the mouth and let the tumbling cube slide to a stop in front of it.

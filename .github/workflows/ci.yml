@@ -1,5 +1,5 @@
 # A control of length_hold (issue #222), not for main: beside other tests on eight of GitHub's machines, the game
-# as it is, with rare delays (HOLD_FAULT, main.gd) and with dearer physics (HOLD_DEARER, toys.gd).
+# as it is: script lines, sleeps, CPU time a frame.
 name: CI
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
   tests:
     needs: environment
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -38,12 +38,7 @@ jobs:
           grep -m1 '^model name' /proc/cpuinfo | tee "$H/cpu.txt"
           tools/test.sh bench > /dev/null 2>&1 || true
           (while [ ! -e "$H/stop" ]; do JOBS=3 tools/test.sh bench tail_cost capacity; done > "$H/beside.log" 2>&1) &
-          run() { n=$1; shift; env "$@" HOLD_DUMP=$H/$n OUT=$H/$n JOBS=1 tools/test.sh length_hold 2>&1 | tee "$H/$n.log" || true; }
-          for i in 1 2 3 4 5 6; do run good$i; done
-          for i in 7 8 9; do run good$i HOLD_FORCE=1; done
-          run double HOLD_DEARER=2; run double2 HOLD_DEARER=2; run triple HOLD_DEARER=3
-          for f in second:4 second:5 rare:4 rare:5 once:5 once:6 once:12 perhold:12 clock:8; do run ${f/:/} HOLD_FAULT=$f; done
-          grep -hE "on the Frame|not every time" "$H"/*/length_hold.log | cut -c1-400
+          for i in 1 2 3 4 5; do HOLD_DUMP=$H/good$i.txt OUT=$H/good$i JOBS=1 tools/test.sh length_hold 2>&1 | tee "$H/good$i.log" || true; done
           touch "$H/stop"; wait
       - if: always()
         uses: actions/upload-artifact@v7

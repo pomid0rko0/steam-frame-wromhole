@@ -2,7 +2,7 @@ extends SceneTree
 ## The menu's row «длина горла» held in the headset with toys in the throat: no frame may be late for
 ## its scripts at 144 Hz. The left controller's D-pad right to the longest throat, then left to the
 ## shortest, through the headset's code path (tests/fake_hmd.gd). Exit status 1 on any failure:
-##   godot --path . --resolution 64x64 --fixed-fps 144 -s res://tests/length_hold_test.gd
+##   godot -d --path . --resolution 64x64 --fixed-fps 144 -s res://tests/length_hold_test.gd
 ## The time is everything the app's scripts do in a frame: from before main's _process to after the
 ## last node's, and again once the frame is submitted (Main._drawn), without the drawing in between.
 ## Nothing paces these frames, so the toys' physics is in the first part.
@@ -19,14 +19,14 @@ extends SceneTree
 ## longer in one pass than in another either, nor SHARE of them all OFTEN longer. A machine's stalls do
 ## that now and then: only if the scene has such frames in each of STARTS processes are they the app's.
 ## Nothing here looks at the eyes' pictures, and drawing them took nine tenths of the test: they are not
-## drawn, and the main thread gets ready what it would send to them all the same.
+## drawn. The scripts do the same work without that.
 ## A disk is fast here and slow on the Frame, where the settings written as the row was let go took 4 ms
 ## more of that frame: the main thread may write no file at all then (the kernel's count, io below).
 ## The rest is for the headset: tools/frame.sh run --bench --play.
 
 const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
-const FEW := 5                  # passes, and up to MOST while a frame is still too long: more of the machine's
+const FEW := 3                  # passes, and up to MOST while a frame is still too long: more of the machine's
 const MOST := 7                 # stalls go, and nothing of what the scripts do every time
 # Of the Frame, ms, from ten passes of this scene in the game there (4a82adf, 144 Hz, issue #222).
 # The longest frame of its scripts, the second least of FEW passes, took LONGEST, and in the busiest
@@ -127,9 +127,34 @@ static func _writes() -> int:
 	return 0
 
 
+const MANY := 1 << 30
+var mark := []
+
+## [us, waited us, ran us, voluntary switches, minor faults, major faults]
+## end: the times as they are now, before the sleep that brings what the thread ran up to date. Else after it.
+static func _mark(end: bool) -> Array:
+	var now := _clock()
+	OS.delay_usec(1)
+	var sw := 0
+	var f := FileAccess.open("/proc/thread-self/status", FileAccess.READ)
+	while true:
+		var line := f.get_line()
+		if line.begins_with("voluntary_ctxt_switches:"):
+			sw = line.get_slice(":", 1).strip_edges().to_int()
+			break
+	var st := FileAccess.open("/proc/thread-self/stat", FileAccess.READ).get_line()
+	st = st.substr(st.rfind(")") + 2)
+	var sc := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ).get_line()
+	if not end:
+		now = _clock()
+	return [now[0], now[1], sc.get_slice(" ", 0).to_int() / 1000, sw, st.get_slice(" ", 7).to_int(), st.get_slice(" ", 9).to_int()]
+
 func _start() -> void:
 	wrote = _writes()
 	before = _clock()
+	mark = _mark(false)
+	EngineDebugger.set_depth(-1)
+	EngineDebugger.set_lines_left(MANY)
 
 
 ## The time since _start with a processor, ms, and without one.
@@ -141,6 +166,11 @@ func _spent() -> Vector2:
 
 ## What the scripts did since _start, to the last frame's.
 func _count() -> void:
+	var ran := MANY - EngineDebugger.get_lines_left()
+	var now := _mark(true)
+	last.ran = last.get("ran", 0) + ran
+	var d: Array = last.get("m", [0, 0, 0, 0, 0, 0])
+	last.m = range(6).map(func(i: int) -> int: return d[i] + now[i] - mark[i])
 	var s := _spent()
 	last.own += s.x
 	last.waited += s.y
@@ -150,7 +180,7 @@ func _count() -> void:
 func _after() -> void:
 	last = {"own": 0.0, "waited": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
 			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0,
-			"in_zone": main.renderer.zone_count, "toys": _toys(), "at": Time.get_ticks_usec()}
+			"in_zone": main.renderer.zone_count, "toys": _toys()}
 	_count()
 	_start()
 	_loop()
@@ -244,8 +274,7 @@ func _run() -> void:
 
 ## Whether the scene has to be played once more.
 func _more() -> bool:
-	return passes.size() < FEW or \
-			not OS.has_environment(AGAIN) and passes.size() < MOST and _usual()[0][0] >= BUSY
+	return passes.size() < FEW
 
 
 ## The measurement notices BUSY more in the scripts, whether they sleep or work.
@@ -361,13 +390,13 @@ func _again() -> Array:
 
 
 func _report() -> void:
-	if OS.has_environment("HOLD_DUMP"):
-		var f := FileAccess.open(OS.get_environment("HOLD_DUMP") + (".txt" if not OS.has_environment(AGAIN) else ".%d.txt" % OS.get_process_id()), FileAccess.WRITE)
-		for k in passes.size():
-			for i in passes[k].size():
-				var one: Dictionary = passes[k][i]
-				f.store_line("%d %d %.3f %.3f %.3f %.2f %d %d %s" % [k, i, one.own, one.waited, one.loop, one.length, one.in_zone.x + one.in_zone.y, one.at, " ".join(Array(one.parts).map(func(x: float) -> String: return "%.3f" % x))])
-		f.close()
+	var f := FileAccess.open(OS.get_environment("HOLD_DUMP"), FileAccess.WRITE)
+	for k in passes.size():
+		for i in passes[k].size():
+			var one: Dictionary = passes[k][i]
+			f.store_line("%d %d %d %s %d %.2f" % [k, i, one.ran, " ".join(one.m.map(str)), one.writes, one.length])
+	f.close()
+	return
 	var strays := _strays()
 	if OS.has_environment(AGAIN):
 		print(AGAIN, JSON.stringify(strays))
@@ -397,7 +426,7 @@ func _report() -> void:
 	if not fits:
 		return      # it fails already, and playing on takes minutes
 	var starts := [strays]
-	while (starts[-1] or OS.has_environment("HOLD_FORCE")) and starts.size() < STARTS:
+	while starts[-1] and starts.size() < STARTS:
 		starts.append(_again())
 	U.check("not every time the scene is played frames' scripts take longer than in another pass, one %.1f ms or %.1f%% of them %.1f" % [ONCE, 100.0 * SHARE, OFTEN],
 			starts[-1].is_empty(), "by process, [pass, frame, ms longer]: %s" % [starts.map(func(of: Array) -> String: return "%d, %s" % [of.size(), of.slice(0, 5)])])
