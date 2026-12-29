@@ -21,6 +21,7 @@ const BYTES := 10000            # in all. Reading the counters is up to 800 of t
 ## What the engine does inside a line nothing here counts, so that is timed: the best of PASSES, as a
 ## machine shared with others stalls.
 const PASSES := 3
+const WHOLE := 100_000          # ticks of the test (mcp_client.gd): each of its long calls takes a draw a frame
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
 var main: Main
@@ -35,8 +36,9 @@ var _ran := 0.0
 var _bytes := 0
 
 
-## Keeps workers for as long as the test wants.
+## Keeps workers for as long as the test wants, or until the main thread is stuck itself, waiting for them.
 class Hold:
+	static var beat := 0    # when it was last seen
 	var holds := false
 	var go := false
 	var tasks := []
@@ -53,8 +55,7 @@ class Hold:
 
 	func run() -> void:
 		holds = true
-		var until := Time.get_ticks_msec() + 20_000
-		while not go and Time.get_ticks_msec() < until:
+		while not go and Time.get_ticks_msec() - beat < 20_000:
 			OS.delay_usec(100)
 		holds = false
 
@@ -68,6 +69,24 @@ func _initialize() -> void:
 	main.toys.demo = false
 	root.add_child(main)
 	_run()
+
+
+## No wait below has a limit of its own. A game that gets nowhere ends the test here. A call for the
+## whole history gets somewhere as long as fewer of its frames are left.
+func _process(_delta: float) -> bool:
+	Hold.beat = Time.get_ticks_msec()
+	var left := ""
+	for c in server.clients if server else []:
+		if c._piece.is_valid():
+			left += ", %d left" % (c._piece.get_bound_arguments()[2].size() / 100)
+	if client.stuck(left, WHOLE):
+		U.finish(self)
+	return false
+
+
+## Only once the scene is gone, as in scene_mcp_test.gd.
+func _finalize() -> void:
+	U.unplug(hmd, [left, right])
 
 
 ## This thread's file of the kernel, from what begins so. (Read whole, such a file is empty: its size is 0.)
@@ -135,8 +154,7 @@ func _put_on() -> int:
 	hmd.sensor = true
 	var heard := 0
 	var at := server.views._listened
-	var start := Time.get_ticks_msec()
-	while server.control and Time.get_ticks_msec() - start < 20_000:
+	while server.control:
 		await process_frame
 		if server.views._listened != at:
 			at = server.views._listened
@@ -151,14 +169,9 @@ func _worn(what: String) -> void:
 			and XRServer.primary_interface == hmd, "after listening %d times" % heard)
 
 
-## Until ready, with the game going on. False if that takes a minute.
-func _until(ready: Callable) -> bool:
-	var start := Time.get_ticks_msec()
+func _until(ready: Callable) -> void:
 	while not ready.call():
-		if Time.get_ticks_msec() - start > 60_000:
-			return false
 		await process_frame
-	return true
 
 
 ## The history as after a long play: all its places taken by one recording, with every toy there may be
@@ -202,13 +215,21 @@ func _fill() -> int:
 	return first
 
 
+## An episode of these frames, with as much time in a draw as it likes.
+func _saved(range_: Dictionary) -> Dictionary:
+	server.set("control_us", 1 << 40)
+	var clip := await _call("save_episode", range_)
+	server.set("control_us", 0)
+	return clip
+
+
 ## The most the main thread does in a frame of such a call for the last count frames, or of an episode of them.
 func _cost(tool: String, count: int) -> Dictionary:
 	var args := {"first": server.last - count + 1, "last": server.last}
 	if tool == "replay":
 		args.changes = {"color": {"object": server.current.bodies[0].id, "rgb": [1, 0, 0]}}
 	elif tool == "play_episode":
-		var clip := await _call("save_episode", args)
+		var clip := await _saved(args)
 		args = {"episode": clip.episode, "mode": "state", "until": clip.first}
 	await _watch()
 	var start := Time.get_ticks_usec()
@@ -217,8 +238,7 @@ func _cost(tool: String, count: int) -> Dictionary:
 	else:
 		# until its third frame, or it would go on through all the history
 		client.begin("tools/call", {"name": tool, "arguments": args})
-		if not U.check("the replay begins", await _until(func() -> bool: return not server.job.is_empty() and server.job.index > args.first + 2)):
-			await _reply(tool)
+		await _until(func() -> bool: return not server.job.is_empty() and server.job.index > args.first + 2)
 	var cost := most.duplicate()
 	cost.all = (Time.get_ticks_usec() - start) / 1000.0
 	if tool == "replay":
@@ -232,7 +252,7 @@ func _cost(tool: String, count: int) -> Dictionary:
 ## A recording as long as the whole history costs the main thread no more in any frame than a short one.
 func _light() -> void:
 	U.check("the kernel tells what this thread does", _ran > 0.0 and _bytes > 0)
-	var clip := await _call("save_episode", {"first": server._first(), "last": server.last})
+	var clip := await _saved({"first": server._first(), "last": server.last})
 	var ran := _kernel("schedstat", "").to_float()
 	FileAccess.get_sha256(Episode._path(clip.get("episode", "")))
 	# the quickest of all that is the worker's to do
@@ -287,7 +307,8 @@ func _begin_save(taken := 3) -> Array:
 	var peer = server.clients[-1]
 	await _until(func() -> bool: return peer._piece.is_valid())
 	var left: Array = peer._piece.get_bound_arguments()[2]
-	U.check("a save is under way", await _until(func() -> bool: return left.size() <= Server.CAPACITY - taken) and peer._piece.is_valid())
+	await _until(func() -> bool: return left.size() <= Server.CAPACITY - taken)
+	U.check("a save is under way", peer._piece.is_valid())
 	return left
 
 
@@ -358,7 +379,7 @@ func _worn_while_opening() -> void:
 
 
 func _worn_while_replaying() -> void:
-	var clip := await _call("save_episode", {"first": server._first(), "last": server.last})
+	var clip := await _saved({"first": server._first(), "last": server.last})
 	for mode in ["state", "simulate"]:
 		client.begin("tools/call", {"name": "play_episode", "arguments": {"episode": clip.get("episode", ""), "mode": mode}})
 		await _until(func() -> bool: return not server.job.is_empty() and server.job.index > clip.first + 5)
@@ -394,9 +415,8 @@ func _gone_while_saving() -> void:
 		if says_so:
 			client.send({"method": "notifications/cancelled", "params": {"requestId": client.serial}})
 		client.close()
-		U.check("the client goes in the middle of a save%s: control ends" % (" and says so" if says_so else ""),
-				await _until(func() -> bool: return server.control == null and server.clients.is_empty()))
-		U.check("... at once, and no file is left", left.size() > Server.CAPACITY - 100 and _files() == before, "%d frames left" % left.size())
+		await _until(func() -> bool: return server.control == null and server.clients.is_empty())
+		U.check("the client goes in the middle of a save%s: control ends at once, and no file is left" % (" and says so" if says_so else ""), left.size() > Server.CAPACITY - 100 and _files() == before, "%d frames left" % left.size())
 		await client.open(server.server.get_local_port())
 		await _take()
 	var clip := Episode.new(main.scene, server.clients[-1])
@@ -469,4 +489,4 @@ func _run() -> void:
 	await _take()
 	await _begin_save()
 	await _put_on()
-	U.finish(self, hmd, [left, right])
+	U.finish(self)
