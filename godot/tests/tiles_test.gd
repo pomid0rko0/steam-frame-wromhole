@@ -18,6 +18,9 @@ const FLOOR := 69                          # of a picture's pixels so where no b
 # where texels are coarse the first rays of a tile may miss one just inside it: by a texel or two, of up to 120 pixels.
 const SPECKS := [70, 250]
 const OUTLINES := [0.02, 0.04]
+# And a body's surface is found to 0.01 mm (its ZONE_TOL), both ways alike: a share of a pixel for one right before the eyes
+const TOLERANCE := 2.0 * 1e-5
+const PIXEL := 2.0 / SIZE                  # rad, in the middle of the picture
 
 var main: Main
 var hmd
@@ -29,6 +32,7 @@ var frames := 0
 var shown: Array[Image] = []
 var name := ""
 var worst := [0, 0]                        # pixels that show something else, of a picture without foveation and with it
+var closest := INF                         # m from the eyes to the nearest body
 var worst_floor := 0                       # and of one with no body in the zone
 var drawn := 0                             # cases with a body on some pixel
 
@@ -108,6 +112,13 @@ func _arrange() -> void:
 		axes.append_array([e1, (e2 - e2.dot(e1) * e1).normalized()])
 		ccol.append(c)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
+	closest = INF
+	var head := sp.embed(at[0], at[1])
+	for i in pos.size():
+		closest = minf(closest, absf((pos[i] - head).length() - col[i].w))
+	for i in cpos.size():
+		closest = minf(closest, maxf((cpos[i] - head).length() - sqrt(3.0) * ccol[i].w, 0.05))
+	closest = maxf(closest, 0.05)
 	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, at[0],
 			main.renderer.zone_count, main.foveation.level]
 	drawn += int(main.renderer.zone_count != Vector2i.ZERO)
@@ -171,7 +182,7 @@ func _process(_delta: float) -> bool:
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
 		var coarse := int(main.foveation.level > 0)
 		var empty := main.renderer.zone_count == Vector2i.ZERO
-		if specks > FLOOR and (empty or specks > SPECKS[coarse] and specks > OUTLINES[coarse] * _outlines(whole[i])):
+		if specks > FLOOR and (empty or specks > SPECKS[coarse] and specks > (OUTLINES[coarse] + TOLERANCE / (closest * PIXEL)) * _outlines(whole[i])):
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])

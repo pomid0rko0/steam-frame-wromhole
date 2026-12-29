@@ -223,7 +223,8 @@ func _make(n: Vector2i) -> void:
 	_fills = _rd.storage_buffer_create(FILL_ROWS * 16 * int(_room.y))
 	# without foveation no texel is coarse, and nothing asks what they show
 	_marks = _rd.storage_buffer_create(4 * tiles * (33 if level > 0 else 1))
-	_left = _rd.storage_buffer_create(16 + 8 * int(_room.z), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	# (and half as many texels again that a thin image may pass by)
+	_left = _rd.storage_buffer_create(32 + 8 * (int(_room.z) + int(_room.z) / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n
@@ -287,7 +288,7 @@ func _build() -> void:
 			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_probe_blocks": "#define NEAR_SEARCH\n#define ZONE_PROBE 4\n",
 			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_probe": "#define NEAR_SEARCH\n#define ZONE_PROBE 1\n",
 			"bodies_fill": "#define ZONE_FILL\n", "bodies": "#define NEAR_SEARCH\n#define ZONE_TEXELS\n", "bodies_left": "#define ZONE_LEFT\n",
-			"bodies_cells": "#define ZONE_CELLS\n"}
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n", "bodies_cells": "#define ZONE_CELLS\n"}
 	for kind: String in defs:
 		if not _compile(kind, defs[kind]):
 			return
@@ -513,7 +514,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	if bodies > 0:
 		_rd.buffer_update(_tiles, ZONE_AXES, 96, none + none.slice(0, 32) + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
-		_rd.buffer_update(_left, 0, 16, none)
+		_rd.buffer_update(_left, 0, 32, none)
 		_rd.buffer_update(_todo, 0, 32, none.slice(0, 16) + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
 		_rd.buffer_clear(_marks, 0, 4 * int(_room.x))
 	if _cells_cmd.is_valid():
@@ -575,6 +576,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_fill", Vector3i.ZERO, _tiles, ZONE_AXES + 64)
 		_bodies("bodies_left", Vector3i.ZERO, _left, 0)
 		if cells:
+			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
 			_bodies("bodies_cells", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
 	_rd.capture_timestamp(TS_END)
 
