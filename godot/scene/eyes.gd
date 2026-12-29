@@ -2,11 +2,11 @@ extends SubViewport
 ## The pair of pictures the headset gets, before the runtime's distortion and reprojection, as PNG.
 ## Someone may be wearing it, and a full pair is 28 MB. Taken all at once, it held the main thread
 ## for 16 ms in one frame on the Frame, and cost the GPU 6.2 ms instead of 2.3 (at 578 MHz). So a
-## request only copies the picture within its frame. Each later draw takes PART bytes of the copy
-## while a worker compresses the ones before, and waits if it falls behind. Putting the pair together first, on a
-## worker too, still cost the headset frames: the kernel and the memory bus are everybody's, and
-## tens of megabytes of new memory at once made the frame later by up to 14 ms and its GPU part
-## longer. The GPU's memory and the pipelines are ready since startup.
+## request only copies the picture within its frame. Each later draw takes PART bytes of the copy to
+## a worker, which compresses an eye once it is whole. The draws wait for a worker that falls
+## behind: joining what piled up, on a worker too, cost the headset frames. The kernel and the
+## memory bus are everybody's, and tens of megabytes of new memory at once made the frame later by
+## up to 14 ms and its GPU part longer. The GPU's memory and the pipelines are ready since startup.
 ##
 ## This viewport shows nothing. Godot draws it right after its elder sibling with the eyes and
 ## before it hands the picture to OpenXR, only on request. Copying in a compositor effect on the
@@ -15,7 +15,7 @@ extends SubViewport
 ## can be sampled (so does Godot's own mirror of it in a window).
 
 const Frame := preload("res://scene/frame.gd")
-## Per draw, one block of Godot's staging memory. A full pair takes 108 draws, 0.75 s at 144 Hz.
+## Per draw, one block of Godot's staging memory. A full pair takes 108 of them.
 const PART := 262144
 const CORNERS := """
 #version 450
@@ -79,19 +79,16 @@ class Shutter extends CompositorEffect:
 
 ## A request. A later one leaves it incomplete if its client has gone.
 class Shot:
-	const TEXT := 196608    # bytes of PNG in a piece of the answer. A multiple of 3: base64 goes on after it
+	const TEXT := 196608    # bytes of an eye's PNG in a piece of the answer
 	var width: int
 	var frame: Frame    # its eyes, once this draw has drawn them
 	var done: Callable
 	var drawn := false  # the eyes, in the draw of the request
 	var size: Vector2i
 	var asked := 0      # bytes of both eyes' scanlines
-	var parts: Array[PackedByteArray] = []    # of them, arrived and not compressed
+	var parts: Array[PackedByteArray] = []    # of them, arrived and not with the worker
 	var pair := []      # what done gets
-	var _left := 0      # bytes to come for the last of the pair
-	var _deflate: StreamPeerGZIP
-	var _digest: HashingContext
-	var _png: PackedByteArray    # not in the answer yet
+	var _lines := PackedByteArray()    # of the eye under way, so far
 
 	## Of one eye.
 	func bytes() -> int:
@@ -103,40 +100,39 @@ class Shot:
 	## On a worker, one call at a time.
 	func compress(some: Array[PackedByteArray]) -> void:
 		for part in some:
-			if _left == 0:
-				_left = bytes()
-				_deflate = StreamPeerGZIP.new()
-				_deflate.start_compression(true, 2 * PART)
-				_digest = HashingContext.new()
-				_digest.start(HashingContext.HASH_SHA256)
-				pair.append({"png": [] as Array[PackedByteArray], "size": [size.x, size.y]})
-				_png = PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10])
-				_chunk("IHDR", _big(size.x) + _big(size.y) + PackedByteArray([8, 2, 0, 0, 0]))
-			_left -= part.size()
-			if part.size() == bytes():
-				# finish() has no more room than the largest part had, too little for one this small.
-				_chunk("IDAT", part.compress(FileAccess.COMPRESSION_DEFLATE))
-			elif _deflate.put_data(part) != OK or (_left == 0 and _deflate.finish() != OK):
-				fail("Could not compress the picture")
-				return
-			elif _deflate.get_available_bytes() > 0:
-				_chunk("IDAT", _deflate.get_data(_deflate.get_available_bytes())[1])
-			# The scanlines follow from the pixels alone, whatever the compression.
-			_digest.update(part)
-			if _left == 0:
-				_chunk("IEND", PackedByteArray())
-				pair[-1].pixels_sha256 = _digest.finish().hex_encode()
-			while _png.size() >= TEXT or (_left == 0 and not _png.is_empty()):
-				pair[-1].png.append(Marshalls.raw_to_base64(_png.slice(0, TEXT)).to_ascii_buffer())
-				_png = _png.slice(TEXT)
-			if _left == 0 and pair.size() == 2:
-				done.call_deferred(pair, "")
+			_lines.append_array(part)
+			if _lines.size() == bytes():
+				pair.append(_encode())
+				if pair.size() == 2:
+					done.call_deferred(pair, "")
 
-	func _chunk(type: String, data: PackedByteArray) -> void:
+	func _encode() -> Dictionary:
+		# The scanlines follow from the pixels alone, whatever the compression.
+		var digest := HashingContext.new()
+		digest.start(HashingContext.HASH_SHA256)
+		digest.update(_lines)
+		# In one call, which takes as much room as the worst picture can need. StreamPeerGZIP would do
+		# without the whole eye, but has no room to finish 1 to 17 KB of noise.
+		var data := _lines.compress(FileAccess.COMPRESSION_DEFLATE)
+		_lines = PackedByteArray()
+		# Each piece but the last is a multiple of 3 bytes: base64 goes on after it.
+		var png: Array[PackedByteArray] = [_base64(PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10])
+				+ _chunk("IHDR", _big(size.x) + _big(size.y) + PackedByteArray([8, 2, 0, 0, 0])))]
+		for at in range(0, data.size(), TEXT):
+			var piece := _chunk("IDAT", data.slice(at, at + TEXT))
+			if at + TEXT >= data.size():
+				piece.append_array(_chunk("IEND", PackedByteArray()))
+			png.append(_base64(piece))
+		return {"png": png, "pixels_sha256": digest.finish().hex_encode(), "size": [size.x, size.y]}
+
+	static func _base64(piece: PackedByteArray) -> PackedByteArray:
+		return Marshalls.raw_to_base64(piece).to_ascii_buffer()
+
+	static func _chunk(type: String, data: PackedByteArray) -> PackedByteArray:
 		var body := type.to_ascii_buffer() + data
 		# Godot has no CRC32 of its own, but gzip ends with one.
 		var gz := body.compress(FileAccess.COMPRESSION_GZIP)
-		_png.append_array(_big(data.size()) + body + _big(gz.decode_u32(gz.size() - 8)))
+		return _big(data.size()) + body + _big(gz.decode_u32(gz.size() - 8))
 
 	static func _big(v: int) -> PackedByteArray:
 		return PackedByteArray([v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255])
@@ -223,7 +219,7 @@ func pull() -> void:
 	if not _shot.parts.is_empty():
 		_task = WorkerThreadPool.add_task(_shot.compress.bind(_shot.parts), false, "scene: encode eyes")
 		_shot.parts = []
-	elif _shot.pair.size() == 2 and _shot._left == 0:
+	elif _shot.pair.size() == 2:
 		_shot = null
 
 

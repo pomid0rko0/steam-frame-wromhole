@@ -39,7 +39,7 @@ the owner they can put the headset back on, and recheck permission and headset s
 before a new `take_control`. Never replay an interrupted command automatically.
 
 `eyes` works without taking control, also while the owner is wearing the headset. A full-size
-pair takes about a second longer. During replay the game renders the eyes again, before
+pair takes one to two seconds longer. During replay the game renders the eyes again, before
 SteamVR reprojection and optics.
 To test visibility, compare the same poses per eye with only the object's color changed.
 
