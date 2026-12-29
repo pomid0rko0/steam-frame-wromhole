@@ -106,7 +106,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
 	// (the edge goes past the ring; and float32 has no more digits of an angle)
-	if (abs(x) > 1.0002 + 3e-7 * span.z) return false;
+	if (abs(x) > 1.0002 + 1e-7 * span.z) return false;
 	float longer = 0.0;
 	if (h3.w > 0.0) {
 		// how far its ray has turned past the stretch's part of the turn, less whole turns; and the way is of the span's middle ray: what it turned less than this one

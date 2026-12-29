@@ -22,6 +22,7 @@ extends SceneTree
 ## With a prefix, saves the pictures of 4 and 5.
 
 const U := preload("res://tests/util.gd")
+const Curved := preload("res://tests/curved_check.gd")
 # m: the menu's ends, the video's, both sides of 62 m (from there on half the length, about 32 m and
 # up, takes float32 steps of 3.8e-6 m), issue #252's two
 const LENGTHS := [0.0, 8.0, 61.99, 62.01, 79.37, 79.9, 80.0]
@@ -160,8 +161,10 @@ func _anywhere(kind: int) -> Array:
 	var gap := 0.0
 	var what := rng.randi_range(0, 9)
 	if what == 0:                  # anywhere in the zone
-		var C := sp.embed(rng.randf_range(-sp.L, sp.L), _direction())
-		b = [C] + main.renderer._tangent_pair(C)
+		var l := rng.randf_range(-sp.L, sp.L)
+		var n := _direction()
+		var e := Curved._normal_to(n)
+		b = [sp.embed(l, n), sp.embed_vector(l, n, Vector4(0.0, e.x, e.y, e.z)).normalized(), sp.embed_vector(l, n, Vector4(1.0, 0.0, 0.0, 0.0)).normalized()]
 		gap = -INF
 	else:
 		gap = rng.randf_range(0.0, 20.0) if what == 1 else GAP_MIN * pow(size / GAP_MIN, rng.randf())
@@ -400,8 +403,35 @@ func _crossing() -> void:
 				for eye in 2:
 					var a := _outline(pictures[0][eye], pictures[1][eye])
 					U.check("%s: no jump, eye %d" % [name, eye], a.x == 0 and a.y > 200, "%d of %d pixels off" % [a.x, a.y])
+					var c := _shades(pictures[0][eye], pictures[1][eye])
+					U.check("%s: lit the same, eye %d" % [name, eye], c.x <= (0.01 if kind == 1 else 0.0) * c.y and c.y > 200, "%d of %d pixels another colour" % [c.x, c.y])
 	main.renderer.show_scene(true)
 	main.set_length(Main.LENGTH)
+
+
+## Of the pixels well within the body in both pictures how many are of another colour in the second, and how many there are: by more than two of 255 darker or lighter
+## than any of the first's next to it, in one of the channels. (A pixel that a cube's edge goes through may be of either face: a hundredth of all may.)
+static func _shades(a: Image, b: Image) -> Vector2i:
+	var size := a.get_size()
+	var out := Vector2i.ZERO
+	for y in range(1, size.y - 1):
+		for x in range(1, size.x - 1):
+			if not _red(b.get_pixel(x, y)):
+				continue
+			var least := Color(1.0, 1.0, 1.0)
+			var most := Color(0.0, 0.0, 0.0)
+			var within := true
+			for k in 9:
+				var c := a.get_pixel(x + k % 3 - 1, y + k / 3 - 1)
+				within = within and _red(c)
+				least = Color(minf(least.r, c.r), minf(least.g, c.g), minf(least.b, c.b))
+				most = Color(maxf(most.r, c.r), maxf(most.g, c.g), maxf(most.b, c.b))
+			if not within:
+				continue
+			var c := b.get_pixel(x, y)
+			out.y += 1
+			out.x += int(maxf(maxf(maxf(least.r - c.r, c.r - most.r), maxf(least.g - c.g, c.g - most.g)), maxf(least.b - c.b, c.b - most.b)) > 2.5 / 255.0)
+	return out
 
 
 ## The body's pixels of either picture with none of it round them in the other, and of both: those at
