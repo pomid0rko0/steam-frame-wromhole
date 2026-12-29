@@ -50,6 +50,8 @@ func reply(method: String) -> Dictionary:
 			if bytes[-1] == 10:
 				var response: Dictionary = JSON.parse_string(bytes.get_string_from_utf8())
 				U.check("response to %s" % method, response.id == serial and response.jsonrpc == "2.0")
+				if method == "tools/call" and response.has("result") and not response.result.get("isError", false):
+					response.result.data = JSON.parse_string(response.result.content[0].text)
 				return response
 	U.check("reply to " + method, false)
 	return {}

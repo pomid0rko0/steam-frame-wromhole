@@ -111,10 +111,21 @@ def contours(t, fw, px):
 
 
 def scenery():
-    """The scene's objects, rows as lens.gdshaderinc has them: [centre, kind (0 a sphere, 1 a box, 3 an
-    upright cylinder)], [., s1], [., s2], [colour, s3]; and which universe each is in."""
-    q = np.array(rays.D['view']['statics'], float).reshape(-1, 4, 4)
-    return q, np.where(np.arange(len(q)) < rays.D['view']['statics_a'], 1, -1)
+    """The scene's objects (scene.json: in each universe's chart, z from the floor), rows as lens.gdshaderinc has
+    them: [centre (R^4's xyz: chart B is mirrored in x), kind (0 a sphere, 1 a box, 3 an upright cylinder)], [., s1],
+    [., s2], [colour, s3]; and which universe each is in."""
+    scene, colours = (rays.D['view'][k] for k in ('scene', 'colours'))
+    rows, universes = [], []
+    for key, mirror in (('A', 1), ('B', -1)):
+        spheres = scene.get('spheres_' + key, [])
+        things = [((x, y, z), 0, (r, 0, 0), colours['spheres'][(i + (0 if key == 'A' else len(spheres))) % len(colours['spheres'])])
+                  for i, (x, y, z, r) in enumerate(spheres)]
+        things += [((x, y, tall / 2), 3, (r, 0, tall / 2), colours['pillars']) for x, y, r, tall in scene.get('pillars_' + key, [])]
+        things += [((x, y, z), 1, (half, half, half), colours['boxes']) for x, y, z, half in scene.get('boxes_' + key, [])]
+        for (x, y, z), kind, size, colour in things:
+            rows.append([[mirror * x, y, z - rays.lift, kind], [1, 0, 0, size[0]], [0, 1, 0, size[1]], [*colour, size[2]]])
+            universes.append(mirror)
+    return np.array(rows, float).reshape(-1, 4, 4), np.array(universes, int)
 
 
 def objects(P, d, side, reach):
