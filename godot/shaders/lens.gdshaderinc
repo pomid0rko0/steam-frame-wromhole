@@ -2,12 +2,11 @@
 // across the zone (geo.gdshaderinc: geo_exit_ray, geo_exit_way or the eye's table, geo_exit_at) the
 // ray is a straight line in universe A or B; along it the floor (R^4's z = -lift), the sky, and, if
 // it came through the curved zone, the bodies out in the flat universes (Renderer's lens list: those
-// seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone are
-// meshes too). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
+// seen straight from an eye outside are drawn as meshes, in front of this, and those in the zone by
+// passes of their own, zone_passes.gdshaderinc). With FLOOR_IN_ZONE lens_seen looks for the floor on the approach and inside the
 // zone before following the ray into either flat world. Without it the includer gives it only rays
 // clear of the floor in the zone: the search even unused takes twice the registers on the headset
-// and halves the pixels it works on at once (tools/adreno_stats.sh --fov). The includer declares
-// (lens_uniforms.gdshaderinc, or the compute shader's buffer):
+// and halves the pixels it works on at once (tools/adreno_stats.sh). The includer declares:
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright
 //      cylinder), (E1, s1), (E2, s2), (colour, s3): a box's axes E1, E2 (E3 = E1 x E2) and half
@@ -15,17 +14,7 @@
 //   lens_cull[LENS_MAX]: the bodies' centres and reaches (the distance from the centre within
 //     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
 //     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
-//     The full-resolution fragment program uses two dot products per body (LENS_PLANE_CULL).
-//     In the foveated compute program the tighter ray test skips more exact intersections.
 //   lens_n = (A's count, B's count)
-
-// Only tests/floor_paths.gd overrides these decisions for compiler statistics.
-#ifndef LENS_FLOOR
-#define LENS_FLOOR(test) (test)
-#endif
-#ifndef LENS_BODY
-#define LENS_BODY(test) (test)
-#endif
 
 // what a ray meets: kind 0 the sky, 1 the floor, 2 a body
 struct LensSeen {
@@ -129,40 +118,26 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	s.box = vec3(0.0);
 	float lift = g_lift;
 	float tmax = 1e30;
-	if (LENS_FLOOR(dir.z < 0.0)) {
+	if (dir.z < 0.0) {
 		tmax = max((-lift - pos.z) / dir.z, 0.0);     // (under it at once from an eye that is)
 		s.kind = 1;
 	}
 	int hit = -1;
 	if (bodies) {
-#ifdef LENS_PLANE_CULL
-		// A ray lies in its plane through the centre. For a radial ray skip the plane test.
-		vec3 m = cross(pos, dir);
-		float ml = length(m);
-		m = ml > 1e-6 ? m / ml : vec3(0.0);
-		float pd = dot(pos, dir);
-#else
 		// Keep a body only if the forward ray reaches its bounding sphere.
 		// For v = centre - pos and h = max(v . dir, 0), the nearest point
 		// has squared distance v.v - h*h / (dir.dir). Also admit lens_sphere's
 		// unit-dir estimate. Leave room for roundoff in both dot products.
 		float a = max(0.0, min(dot(dir, dir), 1.0) - 4e-6);
-#endif
 		int i0 = sheet > 0.0 ? 0 : int(lens_n.x);
 		int i1 = i0 + int(sheet > 0.0 ? lens_n.x : lens_n.y);
 		for (int g = i0 >> 2; 4 * g < i1; g++) {
 			vec4 x = lens_cull[4 * g], y = lens_cull[4 * g + 1], z = lens_cull[4 * g + 2], r = lens_cull[4 * g + 3];
-#ifdef LENS_PLANE_CULL
-			// The sphere must meet the plane and cannot lie wholly behind the ray's start.
-			uvec4 on = uvec4(lessThanEqual(abs(x * m.x + y * m.y + z * m.z), r))
-					* uvec4(greaterThanEqual(x * dir.x + y * dir.y + z * dir.z + r, vec4(pd)));
-#else
 			x -= pos.x;
 			y -= pos.y;
 			z -= pos.z;
 			vec4 h = max(x * dir.x + y * dir.y + z * dir.z, vec4(0.0));
 			uvec4 on = uvec4(greaterThanEqual(h * h, a * (x * x + y * y + z * z - r * r)));
-#endif
 			uint lo = uint(clamp(i0 - 4 * g, 0, 4)), hi = uint(clamp(i1 - 4 * g, 0, 4));
 			uint near = (on.x | (on.y * 2u) | (on.z * 4u) | (on.w * 8u)) & ((1u << hi) - 1u) & ~((1u << lo) - 1u);
 			while (near != 0u) {
@@ -174,7 +149,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 				if (kind == 0) t = lens_sphere(pos, dir, r0.xyz, r1.w, tmax);
 				else if (kind == 3) t = lens_cylinder(pos, dir, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
 				else t = lens_box(pos, dir, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
-				if (LENS_BODY(t < tmax)) {
+				if (t < tmax) {
 					tmax = t;
 					hit = i;
 				}

@@ -7,9 +7,55 @@ const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on
 const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer, or
 const float ZONE_SEEN = 2e-5;     // so many radians from the eye, a fortieth of the headset's pixel
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
-// The spans of an eye: ZONE_BINS equal ones of 0..pi, then half as many twice as wide and so on, ZONE_LEVELS times.
-const uint ZONE_BINS = 512u;
 
+// ---------------------------------------------------------------- the spans of the rays' angles
+// All that an eye's rays meet of a body goes by their angle chi off its outward radial direction (zone_near.gdshaderinc),
+// so chi is cut into ZONE_BINS spans, for each of which the ways near a body are worked out once a frame. They are
+// ZONE_WIDE radians wide, but the nearer to the ray that winds round the throat's narrowest place for ever, at crit, the narrower:
+// next to it the turn grows as the logarithm of the distance off it, so there each span has the same share of that distance,
+// ZONE_FINE of it, down to ZONE_LEAST radians, past which no image is as wide as a hundredth of a pixel. The place
+// of chi among them is smooth but for its second derivative, and a whole number where the rays part by the piece of the way they
+// start on (zone_parts), and at pi.
+const uint ZONE_BINS = 576u;
+const float ZONE_WIDE = 7.2e-3;
+const float ZONE_FINE = 0.115;
+const float ZONE_LEAST = 1e-5;
+const float ZONE_FOLD = 76.0180379;    // where the two meet: ln(ZONE_WIDE / (ZONE_FINE ZONE_LEAST)) / ZONE_FINE spans from crit
+const float ZONE_APART = 0.06259870;   // and ZONE_WIDE / ZONE_FINE - ZONE_LEAST radians
+float zone_fold(float d) {
+	float a = abs(d);
+	return (d < 0.0 ? -1.0 : 1.0) * (a < ZONE_APART ? log(1.0 + a / ZONE_LEAST) / ZONE_FINE : ZONE_FOLD + (a - ZONE_APART) / ZONE_WIDE);
+}
+
+// The angles of an eye r off the centre: crit, and where the rays that start on one piece of the way part from those that start on
+// another: outward from inward, or out of the zone those that miss it from those that enter
+vec2 zone_parts(float r) {
+	return GEO_PI - vec2(geo_asin(min(g_prof2.z / r, 1.0)), r > g_prof2.x ? geo_asin(g_prof2.x / r) : 0.5 * GEO_PI);
+}
+
+// Where the places of the rays before that parting begin and how many there are to one of zone_fold's; the same of
+// those past it
+vec4 zone_places(vec2 parts) {
+	float f0 = zone_fold(-parts.x), f1 = zone_fold(parts.y - parts.x), f2 = zone_fold(GEO_PI - parts.x);
+	float many = ceil(f1 - f0), k0 = many / (f1 - f0), k1 = ceil(f2 - f1) / (f2 - f1);
+	return vec4(-k0 * f0, k0, many - k1 * f1, k1);
+}
+
+float zone_place(float chi, vec2 parts, vec4 k) {
+	vec2 a = chi <= parts.y ? k.xy : k.zw;
+	return clamp(a.x + a.y * zone_fold(chi - parts.x), 0.0, float(ZONE_BINS) - 0.5);
+}
+
+// chi at a place of span bin
+float zone_chi(float place, uint bin, vec2 parts, vec4 k) {
+	bool before = float(bin) + 0.5 < k.x + k.y * zone_fold(parts.y - parts.x);
+	vec2 at = before ? k.xy : k.zw;
+	float f = (place - at.x) / at.y, a = abs(f);
+	a = a < ZONE_FOLD ? ZONE_LEAST * (exp(ZONE_FINE * a) - 1.0) : ZONE_APART + (a - ZONE_FOLD) * ZONE_WIDE;
+	return clamp(parts.x + (f < 0.0 ? -a : a), before ? 0.0 : parts.y, before ? parts.y : GEO_PI);
+}
+
+// ---------------------------------------------------------------- a body
 // How far from its centre in R^4 a body reaches: of a cube's 4D box [-s, s]^4 the space's points along the
 // normal are no further off than it bends over the corners' sqrt(3) s; a ball's bounding ball is a hair wider than itself, so that a window's edge (where the ray leaves the
 // bounding ball) is never on its surface, where float32 would put the window's start inside it (no way

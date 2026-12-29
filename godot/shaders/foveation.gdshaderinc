@@ -46,17 +46,17 @@ layout(set = 0, binding = 2, std140) uniform Params {
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {
-	vec4 eyes[12];      // each eye: (el, en), ex, ey, ez, (r, the root of u, r - rho0), (its rows' ends)
+	vec4 eyes[14];      // each eye: (el, en), ex, ey, ez, (r, the root of u, r - rho0), (its rows' ends; zone_parts), zone_places
 };
 #else
 layout(set = 0, binding = 3, std140) uniform Eyes {
-	vec4 eyes[12];
+	vec4 eyes[14];
 };
 #endif
 // A uniform buffer's constant places are in the headset's registers before a shader starts: an eye's numbers are
 // chosen of the two there, not loaded by the eye, for which the rays would wait.
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
-#define EYE(k, v) ((v) == 0u ? eyes[k] : eyes[6 + k])
+#define EYE(k, v) ((v) == 0u ? eyes[k] : eyes[7 + k])
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
@@ -178,12 +178,14 @@ void main() {
 	geo_eye(fovp.inv_view, fovp.eye_off[v].xyz, el, en, ex, ey, ez);
 	float ale = abs(el);
 	vec3 eye = vec3(geo_r(ale), sqrt(geo_u(ale)), geo_dr(ale));
-	eyes[6u * v] = vec4(el, en);
-	eyes[6u * v + 1u] = ex;
-	eyes[6u * v + 2u] = ey;
-	eyes[6u * v + 3u] = ez;
-	eyes[6u * v + 4u] = vec4(eye, 0.0);
-	eyes[6u * v + 5u] = vec4(geo_xt_range(ale, eye), 0.0, 0.0);
+	eyes[7u * v] = vec4(el, en);
+	eyes[7u * v + 1u] = ex;
+	eyes[7u * v + 2u] = ey;
+	eyes[7u * v + 3u] = ez;
+	vec2 parts = zone_parts(eye.x);
+	eyes[7u * v + 4u] = vec4(eye, 0.0);
+	eyes[7u * v + 5u] = vec4(geo_xt_range(ale, eye), parts);
+	eyes[7u * v + 6u] = zone_places(parts);
 }
 #elif defined(TABLE)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -191,12 +193,12 @@ void main() {
 	int k = int(gl_GlobalInvocationID.x);
 	int row = int(gl_GlobalInvocationID.y);
 	uint v = uint(row >> 1);
-	float ale = abs(eyes[6u * v].x);
+	float ale = abs(eyes[7u * v].x);
 	bool outward = (row & 1) == 0;
 	// out of the zone the rays going outward never enter it (geo_exit_ray): nothing reads their row
 	if (k >= GEO_XN || (outward && ale >= g_prof.w)) return;
-	vec3 eye = eyes[6u * v + 4u].xyz;
-	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[6u * v + 5u].xy, k));
+	vec3 eye = eyes[7u * v + 4u].xyz;
+	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[7u * v + 5u].xy, k));
 }
 #elif defined(ZONE_FLOOR)
 // An invocation for each of the ends of 63 of the FLOOR_BINS spans of 0..pi of eye z's

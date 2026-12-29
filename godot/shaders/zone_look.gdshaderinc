@@ -35,6 +35,7 @@ vec3 zone_shade(int i, vec3 en, vec3 t, vec3 at, vec3 dp, int on, out float edge
 }
 
 #ifdef NEAR_SEARCH
+const int ZONE_ASKED = 6;
 struct ZoneSeen {
 	int body;          // the nearest one on the ray's way, -1 none
 	float way;         // the way there
@@ -47,9 +48,9 @@ struct ZoneSeen {
 	uint left;         // the bodies (bits) it may meet yet, past their stretches
 };
 
-// D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; bodies: those to look for (bits), if nearer than far
+// D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places; bodies: those to look for (bits), if nearer than far
 // metres; wide: radians
-ZoneSeen zone_seen(int v, vec4 e, vec4 D, uint bodies, float far, float wide) {
+ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, float far, float wide) {
 	ZoneSeen s;
 	s.body = -1;
 	s.near = false;
@@ -58,9 +59,15 @@ ZoneSeen zone_seen(int v, vec4 e, vec4 D, uint bodies, float far, float wide) {
 	float sa = length(D.yzw);
 	s.t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	vec3 aside = cross(e.yzw, s.t);
-	const float a_bin = float(ZONE_BINS) / GEO_PI;
-	float place = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x) * a_bin, reach_bins = wide * a_bin;
-	int bin = min(int(place), int(ZONE_BINS) - 1), first = max(int(place - reach_bins), 0), last = min(int(place + reach_bins), int(ZONE_BINS) - 1);
+	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), place = zone_place(chi, parts, places), from = place, to = place;
+	if (wide > 0.0) {
+		from = zone_place(max(chi - wide, 0.0), parts, places);
+		to = zone_place(min(chi + wide, GEO_PI), parts, places);
+	}
+	float reach_bins = max(to - place, place - from);
+	int bin = int(place), first = int(from), last = int(to);
+	// next to crit so many spans are that near that none is asked by itself: a body that this ray's plane comes near may be there
+	bool many = last - first > ZONE_ASKED;
 	// how far round the eye's direction such a ray's plane may be turned
 	float turned = wide > 0.0 ? min(wide * length(D) / max(sa, 1e-6 * length(D)), GEO_PI) : 0.0;
 	NearHit h;
@@ -95,6 +102,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec4 D, uint bodies, float far, float wide) {
 			if (off < reach) s.left |= 1u << uint(i);
 		}
 		// the spans next to its own, where only they have a stretch
+		if (many) met = 1;
 		for (int k = first; k <= last && met == 0; k++) {
 			if (k == bin) continue;
 			code = near_span_code(ZONE_SPAN_AT(v, i, k));

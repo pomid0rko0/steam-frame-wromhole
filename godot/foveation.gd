@@ -26,9 +26,9 @@ const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, counts
 const ZONE_AXES := 2 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before its lists
-const ZONE_SPANS := 1024            # zone_rays.gdshaderinc's
+const ZONE_SPANS := 1152            # zone_rays.gdshaderinc's
 const ZONE_NEARS := Vector2i(64, 128)   # stretches of the ways near the bodies in a row of their texture, and the rows
-const NEAR_ROWS := 25               # and each one's texels, zone_near.gdshaderinc's
+const NEAR_ROWS := 26               # and each one's texels, zone_near.gdshaderinc's
 const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -298,8 +298,8 @@ func _build() -> void:
 	_sampler = _rd.sampler_create(s)
 	_nearest = _rd.sampler_create(RDSamplerState.new())
 	_ubo = _rd.uniform_buffer_create(480)
-	_eyes = _rd.storage_buffer_create(192)
-	_eyes_in = _rd.uniform_buffer_create(192)
+	_eyes = _rd.storage_buffer_create(224)
+	_eyes_in = _rd.uniform_buffer_create(224)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
@@ -339,7 +339,7 @@ func _compile(kind: String, defs: String) -> bool:
 		var zone: String = code.call("zone_way") + code.call("zone_body") + code.call("zone_rays") + code.call("zone_near") + code.call("zone_look")
 		body = body.replace("#include_zone_passes\n", code.call("zone_passes").replace("#include_zone\n", zone))
 	else:
-		inc += code.call("zone_way" if kind == "zone_floor" else "lens")
+		inc += code.call({"zone_floor": "zone_way", "eyes": "zone_body"}.get(kind, "lens"))
 	var src := RDShaderSource.new()
 	src.source_compute = "#version 450\n" + defs + code.call("layout") + body.replace("#include_geo_and_look", inc)
 	var spirv := _rd.shader_compile_spirv_from_source(src)
@@ -529,7 +529,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("eyes"), 0)
 	_rd.compute_list_dispatch(cl, 1, 1, 1)
 	_rd.compute_list_end()
-	_rd.buffer_copy(_eyes, _eyes_in, 0, 0, 192)
+	_rd.buffer_copy(_eyes, _eyes_in, 0, 0, 224)
 	cl = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["table"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("table"), 0)

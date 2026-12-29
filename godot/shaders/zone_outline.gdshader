@@ -25,7 +25,9 @@ uniform sampler2D zone_nears : filter_nearest, repeat_disable;
 
 varying vec4 v_D;               // the pixel's ray, a tangent vector at the eye, and in the camera's space
 varying vec3 v_ray;
-varying flat vec4 v_e;          // the eye: l, n
+varying flat vec4 v_e;          // the eye: l, n; its zone_parts and zone_places
+varying flat vec2 v_parts;
+varying flat vec4 v_places;
 varying vec2 v_q;               // the pixel's place from g, in pixels
 varying flat vec4 v_w0;         // this eye's first two texels of fov_warp
 varying flat vec4 v_w1;
@@ -52,6 +54,8 @@ void vertex() {
 		vec4 ex, ey, ez;
 		geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
 		v_e = vec4(el, en);
+		v_parts = zone_parts(geo_r(abs(el)));
+		v_places = zone_places(v_parts);
 		v_ray = geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1.0);
 		v_D = v_ray.x * ex + v_ray.y * ey + v_ray.z * ez;
 	}
@@ -60,7 +64,7 @@ void vertex() {
 void fragment() {
 	int v = int(VIEW_INDEX);
 	vec2 at = fov_place(v_q, v_w0, v_w1);
-	ZoneSeen s = zone_seen(v, v_e, v_D, v_bodies, 1e9, 0.0);
+	ZoneSeen s = zone_seen(v, v_e, v_parts, v_places, v_D, v_bodies, 1e9, 0.0);
 	// the background of the four, and the way there of the nearest of them: not mixed, or the sky's would carry an edge away
 	vec2 f = at - 0.5, share = fract(f);
 	ivec2 low = ivec2(floor(f));

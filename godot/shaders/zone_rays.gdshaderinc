@@ -13,13 +13,22 @@
 
 const int ZONE_TRIES = 64;        // blocks of copies tried on the cylinder (1 or 2 on average)
 
+// geo_leg_at also for x below 0: past its start a leg goes on as the other one, which is as smooth as the way is there if the ray
+// turns back, or if a fillet goes right over into the other
+void zone_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 se) {
+	geo_leg_at(g, abs(x), pl, se);
+	if (x >= 0.0) return;
+	pl = -pl;
+	se *= g.ul == g.sigma ? vec2(1.0, -1.0) : vec2(-1.0, 1.0);
+}
+
 // Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
 // and (psi, len) from the eye.
 void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec2 way) {
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
 	vec2 pl, se;
-	geo_leg_at(z.g, x, pl, se);
+	zone_leg_at(z.g, x, pl, se);
 	way = (k == 1 ? z.at2 : zone_at3(z)) + go * pl;
 	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
 	float cu = sqrt(max(1.0 - u, 0.0));
@@ -140,7 +149,8 @@ bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 		bool leg = k == 1 || k == 3;
 		float s = k == 1 ? z.eye.y : (k == 3 && k == z.first ? z.eye.y : 0.0), end = k == 0 ? z.to1 : (k == 1 ? 0.0 : (k == 2 ? z.m2 : (k == 3 ? z.g.xL : 1e9)));
 		float bend = leg ? max(1.0 / g_prof.y, 1.0 / g_prof2.z) : (k == 2 ? 1.0 / g_prof.x : 0.0);
-		for (int i = 0; i < ZONE_STEPS; i++) {
+		bool past = false;
+		for (int i = 0; i < 4 * ZONE_STEPS && !past; i++) {
 			vec3 p, dp;
 			float len;
 			zone_point(z, k, s, p, dp, len);
@@ -151,8 +161,9 @@ bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 				return true;
 			}
 			s += (k == 1 ? -1.0 : 1.0) * step / (k == 3 ? zone_leg_speed(z, min(s + step / speed, end)) : speed);
-			if (k == 1 ? s <= end : s >= end) break;
+			past = k == 1 ? s <= end : s >= end;
 		}
+		if (!past) return false;
 	}
 	return false;
 }
@@ -414,15 +425,14 @@ ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, 
 	return u;
 }
 
+// The spans, then half as many of two each and so on, ZONE_LEVELS times
 const uint ZONE_LEVELS = 7u;
 const uint ZONE_SPANS = 2u * ZONE_BINS;    // room for them all
-
-// Those the rays within rad of chi are in, from .x to .y, of the bin .z radians wide; a few of a fitting width. at: the
-// place of their width's first
-vec3 zone_bins(float chi, float rad, out uint at) {
-	float level = clamp(ceil(log2(2.0 * rad * float(ZONE_BINS) / (3.0 * GEO_PI))), 0.0, float(ZONE_LEVELS - 1u));
-	uint n = ZONE_BINS >> uint(level);
-	at = ZONE_SPANS - 2u * n;
-	float bin = GEO_PI / float(n);
-	return vec3(floor(max(chi - rad, 0.0) / bin), min(floor((chi + rad) / bin), float(n - 1u)), bin);
+// Those the rays within rad of chi are in, from .x to .y, each of .z spans, the few such as reach that far. at: the
+// place of the first such
+vec3 zone_bins(float chi, float rad, vec2 parts, vec4 k, out uint at) {
+	float p0 = zone_place(max(chi - rad, 0.0), parts, k), p1 = zone_place(min(chi + rad, GEO_PI), parts, k);
+	float wide = exp2(clamp(ceil(log2(max(p1 - p0, 1.0) / 3.0)), 0.0, float(ZONE_LEVELS - 1u)));
+	at = ZONE_SPANS - 2u * uint(float(ZONE_BINS) / wide + 0.5);
+	return vec3(floor(p0 / wide), floor(p1 / wide), wide);
 }
