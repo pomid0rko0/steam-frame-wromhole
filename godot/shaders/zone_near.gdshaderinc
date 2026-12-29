@@ -142,10 +142,10 @@ vec2 near_turn(uint n, float f) {
 
 // The powers of a stretch's polynomial for the ray f across its span
 void near_curve(uint n, float f, out vec4 c[6]) {
-	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 4 + 4 * i);
-	for (int a = 3; a > 0; a--) {
-		int after = floatBitsToInt(c[0].x) & NEAR_ZERO;
-		for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, a + 4 * i + after) + f * c[i];
+	int row = 0;
+	for (int i = 0; i < 6; i++) {
+		c[i] = NEAR_ROW(n, 1 + row) + f * (NEAR_ROW(n, 2 + row) + f * (NEAR_ROW(n, 3 + row) + f * NEAR_ROW(n, 4 + row)));
+		row = 4 * i + 4 + (floatBitsToInt(c[i].x) & NEAR_ZERO);
 	}
 }
 
@@ -176,7 +176,9 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 	vec4 head = NEAR_ROW(n, 0), c[6];
 	near_curve(n, f, c);
 	vec2 ends = head.z < 7.5 ? near_real(c, head.z) : vec2(-1.0, 1.0);
-	float size = ZONE_ROW(i, 3).x, len[6];
+	// (the places along a stretch are by the metres: near_point)
+	vec2 len = vec2(c[0].w + c[2].w + c[4].w, c[1].w + c[3].w + c[5].w);
+	float size = ZONE_ROW(i, 3).x;
 	bool cube = size < 0.0;
 	size = abs(size);
 	{
@@ -191,10 +193,7 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 					vec4(dot(E1.xyz, a1), dot(E2.xyz, a1), dot(E3.xyz, a1), dot(N.xyz, a1)), vec4(E1.w, E2.w, E3.w, N.w), vec4(0.0));
 			o = vec4(dot(E1, C), dot(E2, C), dot(E3, C), dot(N, C));
 		}
-		for (int k = 0; k < 6; k++) {
-			len[k] = c[k].w;
-			c[k] = m * vec4(c[k].xyz, 0.0);
-		}
+		for (int k = 0; k < 6; k++) c[k] = m * vec4(c[k].xyz, 0.0);
 		c[0] -= o;
 	}
 	float ball = cube ? zone_reach(true, size) : size;
@@ -208,7 +207,7 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 #ifdef COUNT_STEPS
 		count_step();
 #endif
-		float way = len[0] + at * (len[1] + at * (len[2] + at * (len[3] + at * (len[4] + at * len[5]))));
+		float way = len.x + at * len.y;
 		if (way >= (met == 0 ? far.x : far.y)) break;
 		vec4 v = c[0] + at * (c[1] + at * (c[2] + at * (c[3] + at * (c[4] + at * c[5]))));
 		vec4 dv = normalize(c[1] + at * (2.0 * c[2] + at * (3.0 * c[3] + at * (4.0 * c[4] + at * 5.0 * c[5]))));
