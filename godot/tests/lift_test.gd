@@ -92,15 +92,15 @@ func _process(_delta: float) -> bool:
 		3:
 			if frames - since == 60:
 				U.check("let go before it is black: the height goes on to the one chosen, kept for the next start", main.space.lift < -3.0
-						and is_equal_approx(main.space.lift, Menu.saved_lift(INF)) and _row() == _shown(main.space.lift),
-						"%.2f m, the row %s, kept %.2f" % [main.space.lift, _row(), Menu.saved_lift(INF)])
+						and is_equal_approx(main.space.lift, U.kept(main, "throat", "lift", INF)) and _row() == _shown(main.space.lift),
+						"%.2f m, the row %s, kept %.2f" % [main.space.lift, _row(), U.kept(main, "throat", "lift", INF)])
 				_press_everywhere()
 				_next(4)
 		4:
 			# the last of those places: a second later
 			if frames - since == 144:
 				U.check("... and the throat has it soon after", main.space.lift == Main.LIFT and main._dark == 0.0 and _row() == _shown(Main.LIFT)
-						and Menu.saved_lift(INF) == Main.LIFT, "%.2f m, the row %s, kept %.2f" % [main.space.lift, _row(), Menu.saved_lift(INF)])
+						and U.kept(main, "throat", "lift", INF) == Main.LIFT, "%.2f m, the row %s, kept %.2f" % [main.space.lift, _row(), U.kept(main, "throat", "lift", INF)])
 				U.finish(self)
 	return false
 
@@ -128,8 +128,8 @@ func _press_everywhere() -> void:
 			thrown += 1
 			main.menu._slid()
 			main.menu.press()
-			if _row() != _shown(Main.LIFT) or Menu.saved_lift(INF) != Main.LIFT:
-				wrong.append("%.1f m, %.1f m on: the row %s, kept %.2f" % [lift, 0.2 * i, _row(), Menu.saved_lift(INF)])
+			if _row() != _shown(Main.LIFT) or U.kept(main, "throat", "lift", INF) != Main.LIFT:
+				wrong.append("%.1f m, %.1f m on: the row %s, kept %.2f" % [lift, 0.2 * i, _row(), U.kept(main, "throat", "lift", INF)])
 	U.check("A where it takes the head away: the row and the next start have 5 m at once", thrown > 0 and wrong.is_empty(),
 			"%d places, wrong at %d: %s" % [thrown, wrong.size(), wrong.slice(0, 3)])
 	# and once more, to see it through

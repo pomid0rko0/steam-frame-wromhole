@@ -17,10 +17,9 @@ func _initialize() -> void:
 	if args.is_empty():
 		_run.call_deferred()
 	elif args[0] == "full":
-		var cfg := ConfigFile.new()
-		cfg.set_value("throat", "length", 8.0)
-		Menu._write(cfg)
-		Menu._written()
+		var s := Settings.new()
+		s.put("throat", {"length": 8.0})
+		s.close()
 		quit()
 	else:
 		_check_running.call_deferred(args)
@@ -32,7 +31,7 @@ func _check_running(rates: PackedStringArray) -> void:
 	var r := _start()
 	for hz in rates:
 		if hz == "written":
-			Menu._written()
+			r.settings.written()
 			break
 		r.borrow(hz.to_float())
 		await _settle(r)
@@ -79,11 +78,11 @@ func _run() -> void:
 	r = _start()
 	r.choose(120.0)
 	r.borrow(Bench.RATE)
-	var record := _kept()
+	var record: Array = r.settings.value(FrameRate.RATE_BACK, KEY, [])
 	await _settle(r)
 	_kill(r)
 	_steamvr(90.0)
-	Menu.keep_rate(KEY, record)
+	_keep(record)
 	await _next_start("cut before SteamVR heard of the choice", 120.0)
 
 	# In SteamVR's own settings after the cut, also the check's other rate or none (0).
@@ -162,21 +161,19 @@ func _run() -> void:
 
 ## An app killed while it writes the settings leaves the file as it is then: it is whole all the while.
 func _whole() -> void:
-	var texts := []
-	for length: float in [8.0, 40.0]:
-		var cfg := ConfigFile.new()
-		cfg.set_value("throat", "length", length)
-		texts.append(cfg.encode_to_text())
-	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), texts[0])
+	var lengths := [8.0, 40.0]
+	var texts := lengths.map(func(m: float) -> String: return "[throat]\n\nlength=%s\n" % m)
+	U.store(ProjectSettings.globalize_path(Settings.FILE), texts[1])
+	var s := Settings.new()
 	var seen := {}
+	var until := Time.get_ticks_msec() + 60000
 	for i in 400:
-		var cfg := ConfigFile.new()
-		cfg.parse(texts[i % 2])
-		Menu._write(cfg)
-		while not WorkerThreadPool.is_task_completed(Menu._writing):
-			var now := FileAccess.get_file_as_string(Menu.SETTINGS)
+		s.put("throat", {"length": lengths[i % 2]})
+		var now := ""
+		while now != texts[i % 2] and Time.get_ticks_msec() < until:
+			now = FileAccess.get_file_as_string(Settings.FILE)
 			seen[now] = seen.get(now, 0) + 1
-	Menu._written()
+	s.close()
 	var broken := seen.keys().filter(func(s: String) -> bool: return not texts.has(s))
 	U.check("the settings file is whole in the middle of a write", seen.size() >= 2 and broken.is_empty(),
 			"read %d times, broken %d" % [seen.values().reduce(func(a: int, b: int) -> int: return a + b, 0),
@@ -189,25 +186,26 @@ func _no_room() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("throat", "length", 40.0)
 	cfg.set_value("rate_back", KEY, [120.0, 72.0])
-	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), cfg.encode_to_text())
+	U.store(ProjectSettings.globalize_path(Settings.FILE), cfg.encode_to_text())
 	var full := ProjectSettings.globalize_path("user://full_disk.sh")
 	U.store(full, "trap '' XFSZ\nulimit -f 0\nexec \"$@\"\n")
 	var out := []
 	OS.execute("sh", [full, OS.get_executable_path(), "--headless", "--xr-mode", "off",
 			"--path", ProjectSettings.globalize_path("res://"), "-s", get_script().resource_path, "--", "full"], out, true)
 	U.check("no room for the settings: the old ones stay, and the log says so",
-			FileAccess.get_file_as_string(Menu.SETTINGS) == cfg.encode_to_text()
-			and "".join(out).contains("settings: not written") and not FileAccess.file_exists(Menu.SETTINGS + ".new"),
-			"%d bytes; %s" % [FileAccess.get_file_as_string(Menu.SETTINGS).length(), "".join(out).right(300).replace("\n", " | ")])
+			FileAccess.get_file_as_string(Settings.FILE) == cfg.encode_to_text()
+			and "".join(out).contains("settings: not written") and not FileAccess.file_exists(Settings.FILE + ".new"),
+			"%d bytes; %s" % [FileAccess.get_file_as_string(Settings.FILE).length(), "".join(out).right(300).replace("\n", " | ")])
 
 
 ## SteamVR with this rate for the app (0: none), nothing to put back.
 func _steamvr(hz: float) -> void:
 	U.fake_steamvr(APP, hz)
-	var cfg := Menu._load()
+	var cfg := ConfigFile.new()
+	cfg.load(Settings.FILE)
 	if cfg.has_section("rate_back"):
 		cfg.erase_section("rate_back")
-	cfg.save(Menu.SETTINGS)
+	cfg.save(Settings.FILE)
 
 
 func _value() -> float:
@@ -218,8 +216,15 @@ func _log() -> String:
 	return FileAccess.get_file_as_string(fake + "/log")
 
 
+## As the next start finds it: what a FrameRate keeps now is on the disk once it has settled, or is gone.
 func _kept() -> Array:
-	return Menu.kept_rate(KEY)
+	return Settings.new().value(FrameRate.RATE_BACK, KEY, [])
+
+
+func _keep(record: Array) -> void:
+	var s := Settings.new()
+	s.put(FrameRate.RATE_BACK, {KEY: record})
+	s.close()
 
 
 ## A second app at these rates, killed once SteamVR has the last.
@@ -254,6 +259,7 @@ func _next_start(name: String, own: float) -> void:
 func _start(app := APP) -> FrameRate:
 	var r := FrameRate.new()
 	r.target = root
+	r.settings = Settings.new()
 	root.add_child(r)
 	r.pause()
 	r.xr = OpenXRInterface.new()     # no session: only the setting's side of FrameRate is at work
@@ -271,3 +277,4 @@ func _settle(r: FrameRate) -> void:
 	var until := Time.get_ticks_msec() + 8000
 	while r.writing and Time.get_ticks_msec() < until:
 		await process_frame
+	r.settings.written()
