@@ -366,6 +366,7 @@ func set_outlines(cmd: RID) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
 	_sets.erase("bodies_cells")
+	_sets.erase("bodies_thin")
 	_sets.erase("bodies_outline")
 	_mutex.unlock()
 
@@ -378,7 +379,7 @@ func _uniform_set(kind: String) -> RID:
 	var bindings := range(17 if kind.begins_with("bodies") else 9)
 	if kind == "bodies_angles":
 		bindings.append(19)
-	elif kind in ["bodies_cells", "bodies_outline"]:
+	elif kind in ["bodies_cells", "bodies_thin", "bodies_outline"]:
 		bindings = range(22)
 	for b: int in bindings:
 		var u := RDUniform.new()
@@ -585,8 +586,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_fill", Vector3i.ZERO, _tiles, ZONE_AXES + 64)
 		_bodies("bodies_left", Vector3i.ZERO, _left, 0)
 		if cells:
-			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
 			_bodies("bodies_cells", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
+			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
 			_bodies("bodies_outline", Vector3i.ZERO, _pixels, 0)
 	_rd.capture_timestamp(TS_END)
 

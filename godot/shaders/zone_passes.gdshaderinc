@@ -42,7 +42,8 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_BLOCKS (3u * uint(fovp.room.x))
 #define ZONE_SPLITS (4u * uint(fovp.room.x))
 #define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[2 * (i) + (k) - 4])
-// The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on those of ZONE_THIN, half as many at most
+// The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
+// x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
 layout(set = 0, binding = 11, std430) buffer ZoneLeft {
 	uint list[4];
 	uint thin[4];
@@ -69,10 +70,9 @@ layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D near_i
 layout(set = 0, binding = 14) uniform sampler2D near_tab;
 #define NEAR_ROW(n, row) texelFetch(near_tab, near_texel(n, row), 0)
 #endif
-// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5), and ZONE_NEAR_BY where a ray of it may see
-// another: of the tiles in the rest's list, 32 words each. at: of every tile, 0 if none may show in it, its place there
+// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5), of the tiles in the rest's list, 32 words each.
+// at: of every tile, 0 if none may show in it, its place there
 // + 1, or with the highest bit what all of it shows
-#define ZONE_NEAR_BY 0x8000u
 #define ZONE_WHOLE 0x80000000u
 // Pixels a texel spans where the squares begin
 #define ZONE_COARSE 1.25
@@ -86,7 +86,7 @@ layout(set = 0, binding = 15, std430) buffer ZoneMarks {
 layout(set = 0, binding = 16, std430) buffer ZoneFills {
 	uvec4 fills[];
 };
-#ifdef ZONE_CELLS
+#if defined(ZONE_CELLS) || defined(ZONE_THIN)
 // The squares listed: x + 4096 y of the lowest of its four texels; its eye + 2 (how many pixels it is across + 32 the place in
 // outline_img of its first one, by eights); x + 4096 y of that pixel; the frame's stamp. And the draw command of the mesh that has uint(OUTLINE_QUADS) of them an instance (Renderer.outlines)
 layout(set = 0, binding = 17, rgba32f) uniform restrict writeonly image2D cells_img;
@@ -94,7 +94,7 @@ layout(set = 0, binding = 18, std430) buffer ZoneCommand {
 	uint cmd[];
 };
 #endif
-#if defined(ZONE_CELLS) || defined(ZONE_ANGLES)
+#if defined(ZONE_CELLS) || defined(ZONE_THIN) || defined(ZONE_ANGLES)
 // Where there are more squares or pixels than OUTLINE_ROOM and OUTLINE_PIXELS, the outlines furthest from the gaze stay as coarse
 // as the texels: whole rings of the picture, by what each asked for a frame ago, or which of them did not get room would be
 // another in every frame
@@ -106,7 +106,7 @@ layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 	uvec2 want[OUTLINE_RINGS];      // squares, pixels
 };
 #endif
-#if defined(ZONE_CELLS) || defined(ZONE_OUTLINE)
+#if defined(ZONE_CELLS) || defined(ZONE_THIN) || defined(ZONE_OUTLINE)
 // The squares' pixels for ZONE_OUTLINE, three numbers each: x | y << 12 | eye << 24; its place in outline_img; the bodies (bits)
 layout(set = 0, binding = 20, std430) buffer ZonePixels {
 	uint list[4];
@@ -180,7 +180,7 @@ void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
 }
 #endif
 
-#if defined(ZONE_TILES) || defined(ZONE_TEXELS)
+#if defined(ZONE_TILES) || defined(ZONE_CELLS)
 // Whether of the rays in these bins (zone_bins) whose planes are turned by no more than turn from the one across aside one
 // may meet body b in an image thinner than gap (rad)
 bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at, float gap) {
@@ -204,6 +204,57 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 		if ((at == 0u ? near_any(code) : (code & NEAR_THICK) != 0u) && near_least(code) < gap && (max(az - turn, 0.0) <= u.x || min(az + turn, GEO_PI) >= u.y)) return true;
 	}
 	return false;
+}
+#endif
+
+#if defined(ZONE_CELLS) || defined(ZONE_THIN)
+// Lists the square whose lowest texel is q, rho texels from the gaze, and its pixels, which may show these bodies (bits)
+void cell_add(ivec2 q, uint v, float rho, uint bodies) {
+	vec2 p;
+	float s, k;
+	uint ring = min(uint(rho * 1.4 * float(OUTLINE_RINGS) / EYE_OF(fovp.warp1, v).z), OUTLINE_RINGS - 1u);
+	// its pixels, and a hair past its sides: these are a hair straighter on the screen
+	vec2 low = vec2(1e9), high = vec2(0.0);
+	for (int i = 0; i < 4; i++) {
+		fov_texel(vec2(q + ivec2(i & 1, i >> 1)), v, p, rho, s, k);
+		low = min(low, p);
+		high = max(high, p);
+	}
+	ivec2 from = ivec2(max(floor(low - 0.5), vec2(0.0))), to = min(ivec2(min(ceil(high), fovp.pic.xy)), from + 31), many = to - from;
+	if (min(many.x, many.y) <= 0) return;
+	// (a texel is some 17 pixels long in the picture's corners)
+	uint take = uint(many.x * many.y + 7) / 8u, place = 0u, mine = 0u, m = 0u;
+	for (int turn = 0; turn < 2; turn++) {
+		uint i = 0u;
+		for (int y = from.y; y < to.y; y++) for (int x = from.x; x < to.x; x++) {
+			vec2 off = abs(fov_at(vec2(x, y) + 0.5, v) - vec2(q) - 1.0);
+			if (max(off.x, off.y) > 0.55) continue;
+			if (turn == 1) {
+				zp.at[3u * (m + i)] = uint(x) | uint(y) << 12 | v << 24;
+				zp.at[3u * (m + i) + 1u] = 8u * place + uint((y - from.y) * many.x + x - from.x);
+				zp.at[3u * (m + i) + 2u] = bodies;
+			}
+			i++;
+		}
+		if (turn == 1) break;
+		if (i == 0u) return;
+		atomicAdd(want[ring].x, 1u);
+		atomicAdd(want[ring].y, i);
+		if (ring >= rings) return;
+		// room for all of them, or the square stays as coarse as its texels
+		mine = i;
+		place = atomicAdd(eights, take);
+		if (8u * (place + take) > uint(OUTLINE_ACROSS * OUTLINE_ACROSS)) return;
+		m = atomicAdd(zp.list[3], mine);
+		if (m + mine > uint(OUTLINE_PIXELS)) return;
+		const uint row = 64u * LIST_ROW;
+		uint rows = (m + mine + row - 1u) / row - (m + row - 1u) / row;
+		if (rows > 0u) atomicAdd(zp.list[1], rows);
+	}
+	uint n = atomicAdd(cells, 1u);
+	if (n >= uint(OUTLINE_ROOM)) return;
+	if (n % uint(OUTLINE_QUADS) == 0u) atomicAdd(cmd[1], 1u);
+	imageStore(cells_img, ivec2(n % 256u, n / 256u), vec4(float(q.x + 4096 * q.y), float(v + 2u * (uint(many.x) + 32u * place)), float(from.x + 4096 * from.y), fovp.frame.x));
 }
 #endif
 
@@ -803,33 +854,6 @@ void main() {
 	float rho, s, k;
 	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) zone_exact(id, p, s, tile.y);
 }
-#elif defined(ZONE_THIN)
-// Whether an image thinner than a texel passes it by: rays a pixel apart across it, aside by turns, to the bodies its own did
-// not meet and the spans' bounds leave
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-void main() {
-	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= min(zl.thin[3], uint(fovp.room.z) / 2u)) return;
-	uvec2 at = zl.texels[uint(fovp.room.z) + listed];
-	uvec3 id = uvec3(at.x & 0xfffu, at.x >> 12 & 0xfffu, at.x >> 24 & 1u);
-	uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(id.x >> 3, id.y >> 3, id.z)] - 1u) + 4u * (id.y & 7u) + (id.x & 7u) / 2u, by = 16u * (id.x & 1u);
-	int own = int(zm.marks[to] >> by & 31u) - 1;
-	float far = abs(imageLoad(out_img, ivec3(id)).a), rho, s, k;
-	vec4 e = EYE(0, id.z);
-	vec2 p, out_ = vec2(id.xy) + 0.5 - EYE_OF(fovp.warp0, id.z).zw;
-	out_ /= max(length(out_), 1e-3);
-	fov_texel(vec2(id.xy), id.z, p, rho, s, k);
-	int n = clamp(int(ceil(s)), 2, 6);
-	for (int i = 0; i < n; i++) {
-		vec2 off = ((float(i) + 0.5) / float(n) - 0.5) * out_ + ((i & 1) == 0 ? 0.25 : -0.25) * vec2(-out_.y, out_.x);
-		fov_texel(vec2(id.xy) + off, id.z, p, rho, s, k);
-		ZoneSeen seen = zone_seen(int(id.z), e, EYE(5, id.z).zw, EYE(6, id.z), zone_ray(id.z, p), at.y, far, 0.0);
-		if (seen.body >= 0 && seen.body != own) {
-			atomicOr(zm.marks[to], ZONE_NEAR_BY << by);
-			return;
-		}
-	}
-}
 #elif defined(ZONE_CELLS)
 // A workgroup a tile of the rest, an invocation a square by its lowest texel: the tile's own, and those of the texels to its
 // left and below that no such tile has
@@ -854,54 +878,56 @@ void main() {
 	uint a = cell_mark(q, v, own);
 	if (min(lq.x, lq.y) < 0 && own) return;
 	uint b = cell_mark(q + ivec2(1, 0), v, any_), c = cell_mark(q + ivec2(0, 1), v, any_), d = cell_mark(q + ivec2(1), v, any_);
-	if (a == b && b == c && c == d && (a & ZONE_NEAR_BY) == 0u) return;
 	// where the texels are as fine as the pixels, they are the pixels
 	vec2 p;
 	float rho, s, k;
 	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
-	uint ring = min(uint(rho * 1.4 * float(OUTLINE_RINGS) / EYE_OF(fovp.warp1, v).z), OUTLINE_RINGS - 1u);
-	// its pixels, and a hair past its sides: these are a hair straighter on the screen
-	vec2 low = vec2(1e9), high = vec2(0.0);
-	for (int i = 0; i < 4; i++) {
-		fov_texel(vec2(q + ivec2(i & 1, i >> 1)), v, p, rho, s, k);
-		low = min(low, p);
-		high = max(high, p);
+	if (a != b || b != c || c != d) {
+		cell_add(q, v, rho, tile.y);
+		return;
 	}
-	ivec2 from = ivec2(max(floor(low - 0.5), vec2(0.0))), to = min(ivec2(min(ceil(high), fovp.pic.xy)), from + 31), many = to - from;
-	if (min(many.x, many.y) <= 0) return;
-	// (a texel is some 17 pixels long in the picture's corners)
-	uint take = uint(many.x * many.y + 7) / 8u, place = 0u, mine = 0u, m = 0u;
-	for (int turn = 0; turn < 2; turn++) {
-		uint i = 0u;
-		for (int y = from.y; y < to.y; y++) for (int x = from.x; x < to.x; x++) {
-			vec2 off = abs(fov_at(vec2(x, y) + 0.5, v) - vec2(q) - 1.0);
-			if (max(off.x, off.y) > 0.55) continue;
-			if (turn == 1) {
-				zp.at[3u * (m + i)] = uint(x) | uint(y) << 12 | v << 24;
-				zp.at[3u * (m + i) + 1u] = 8u * place + uint((y - from.y) * many.x + x - from.x);
-				zp.at[3u * (m + i) + 2u] = tile.y;
-			}
-			i++;
+	// one body or none at its corners: may an image thinner than it pass between them? (its middle's ray, and as far as ZONE_THIN's go)
+	vec4 e = EYE(0, v), D = zone_ray(v, p);
+	float wide = 0.6 * s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * length(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v)));
+	uint may = 0u, first;
+	float sa = length(D.yzw), sr = sin(min(wide, 1.5));
+	vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
+	for (uint others = (a & 31u) != 0u ? tile.y & ~(1u << ((a & 31u) - 1u)) : tile.y; others != 0u; others &= others - 1u) {
+		int i = findLSB(others);
+		if (zone_may(v, i, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(i);
+	}
+	if (may == 0u) return;
+	LIST_ADD(zl.thin, 64u, n);
+	if (n < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + n] = uvec2(uint(q.x + 1) | uint(q.y + 1) << 12 | v << 24 | (a & 31u) << 25, may);
+}
+#elif defined(ZONE_THIN)
+// Whether an image thinner than it passes through a square: rays a pixel apart across it, aside by turns, to the bodies that its corners do
+// not show and the spans' bounds leave
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
+	if (listed >= min(zl.thin[3], uint(fovp.room.z) / 2u)) return;
+	uvec2 at = zl.texels[uint(fovp.room.z) + listed];
+	uint v = at.x >> 24 & 1u;
+	ivec2 q = ivec2(at.x & 0xfffu, at.x >> 12 & 0xfffu) - 1;
+	int own = int(at.x >> 25) - 1, most = 0;
+	// as far as the furthest its corners show (by the bits: past the picture's edge there may be no number)
+	for (int k = 0; k < 4; k++) most = max(most, floatBitsToInt(abs(imageLoad(out_img, ivec3(q + ivec2(k & 1, k >> 1), v)).a)));
+	float far = intBitsToFloat(min(most, floatBitsToInt(1e9))), rho, mid, s, k;
+	vec4 e = EYE(0, v);
+	vec2 p, out_ = vec2(q) + 1.0 - EYE_OF(fovp.warp0, v).zw;
+	out_ /= max(length(out_), 1e-3);
+	fov_texel(vec2(q) + 0.5, v, p, mid, s, k);
+	int n = clamp(int(ceil(s)), 2, 6);
+	for (int i = 0; i < n; i++) {
+		vec2 off = ((float(i) + 0.5) / float(n) - 0.5) * out_ + ((i & 1) == 0 ? 0.25 : -0.25) * vec2(-out_.y, out_.x);
+		fov_texel(vec2(q) + 0.5 + off, v, p, rho, s, k);
+		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), at.y, far, 0.0);
+		if (seen.body >= 0 && seen.body != own) {
+			cell_add(q, v, mid, at.y | (own >= 0 ? 1u << uint(own) : 0u));
+			return;
 		}
-		if (turn == 1) break;
-		if (i == 0u) return;
-		atomicAdd(want[ring].x, 1u);
-		atomicAdd(want[ring].y, i);
-		if (ring >= rings) return;
-		// room for all of them, or the square stays as coarse as its texels
-		mine = i;
-		place = atomicAdd(eights, take);
-		if (8u * (place + take) > uint(OUTLINE_ACROSS * OUTLINE_ACROSS)) return;
-		m = atomicAdd(zp.list[3], mine);
-		if (m + mine > uint(OUTLINE_PIXELS)) return;
-		const uint row = 64u * LIST_ROW;
-		uint rows = (m + mine + row - 1u) / row - (m + row - 1u) / row;
-		if (rows > 0u) atomicAdd(zp.list[1], rows);
 	}
-	uint n = atomicAdd(cells, 1u);
-	if (n >= uint(OUTLINE_ROOM)) return;
-	if (n % uint(OUTLINE_QUADS) == 0u) atomicAdd(cmd[1], 1u);
-	imageStore(cells_img, ivec2(n % 256u, n / 256u), vec4(float(q.x + 4096 * q.y), float(v + 2u * (uint(many.x) + 32u * place)), float(from.x + 4096 * from.y), fovp.frame.x));
 }
 #elif defined(ZONE_OUTLINE)
 // A ray a pixel of the squares. Beside a body the background the texture has there, not mixed with the body's own texels: what
@@ -974,21 +1000,6 @@ void main() {
 			int face;
 			col = zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face);
 			mark = uint(seen.body + 1) | uint(face) << 5;
-		}
-		if (coarse && fovp.frame.x != 0.0) {
-			// (its own square, and a bit: ZONE_THIN's rays go no further)
-			float wide = 0.6 * s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * length(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v)));
-			uint others = seen.body >= 0 ? tile.y & ~(1u << uint(seen.body)) : tile.y, may = 0u, first;
-			float sa = length(D.yzw), sr = sin(min(wide, 1.5));
-			vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
-			for (; others != 0u; others &= others - 1u) {
-				int b = findLSB(others);
-				if (zone_may(v, b, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(b);
-			}
-			if (may != 0u) {
-				LIST_ADD(zl.thin, 64u, n);
-				if (n < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + n] = uvec2(id.x | id.y << 12 | v << 24, may);
-			}
 		}
 		if (seen.left != 0u) {
 			LIST_ADD(zl.list, 64u, n);

@@ -10,11 +10,11 @@ const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
 const KINDS := ["spans of angle worked out", "stretches of the ways", "tiles by the texel", "tiles filled", "texels left to the ways themselves",
-		"texels asked about thin images", "squares drawn by the pixel",
+		"squares asked about thin images", "squares drawn by the pixel",
 		"their pixels"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[14375, 1287], [24713, 3531], [17114, 1247], [27529, 1507], [29085, 13998], [37022, 10464], [56531, 5690], [501013, 51445]]
+const WORK := [[14375, 1287], [24713, 3531], [17114, 1247], [27529, 1507], [29085, 13998], [31387, 8442], [53148, 4551], [455381, 38660]]
 const SPREAD := 0.03                    # another driver's rounding moves a tile's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
