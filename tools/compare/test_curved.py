@@ -106,10 +106,11 @@ def field_lines():
     """The json's lines as a right app makes them (Renderer.line_chunks), of the throat loaded: traced here."""
     v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'wide': 0.03, 'edge': 0.008, 'arrow': [0.24, 0.12],
          'vertices': [], 'data': []}
-    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow
-    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068, 0, 0], [0.068, -0.008, 1, 0, 0.068, -0.008, 0, 0]]
-    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03, 0, 0], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166, 0, 0], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106, 0, 0]]
-    none = [-1, -1, -1, 0, 0, 0, 0, 0]
+    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow; each corner's
+    # height over the throat's centre goes after them
+    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068], [0.068, -0.008, 1, 0, 0.068, -0.008]]
+    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106]]
+    none = [-1, -1, -1, 0, 0, 0]
     top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
 
     def way(p):
@@ -156,7 +157,7 @@ def field_lines():
                 for l, a, p, arrow, said in rows:
                     shade = 1.15 * field.palette(field.level(p[:1], np.array([[0, np.sin(p[1]), np.cos(p[1])]])))[0]
                     v['vertices'] += [l, np.sin(a), np.cos(a), arrow]
-                    v['data'] += [*shade, arrow, *said]
+                    v['data'] += [*shade, arrow, *said, curved.r_of(l) * np.cos(a), 0]
     return v
 
 

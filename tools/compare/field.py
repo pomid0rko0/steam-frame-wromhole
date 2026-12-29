@@ -99,6 +99,11 @@ def corners(v):
     return np.array(v['vertices'], float).reshape(-1, size, 4), np.array(v['data'], float).reshape(-1, size, 3, 4)
 
 
+def high(parts):
+    """The corners' heights over the throat's centre, m."""
+    return rays.r_of(parts[..., 0]) * np.cos(np.arctan2(parts[..., 1], parts[..., 2]))
+
+
 def shape(parts, data, v):
     """How far strips and arrows are from the size they must have (m), and what their corners say from what they must: the colour
     of an arrow's or a strip's other corners, how far each corner is in the coloured part and in the line's (Renderer._line_chunks), its
@@ -123,7 +128,7 @@ def shape(parts, data, v):
     turned = [tilt(strip[:, 0] - strip[:, 1], along.reshape(-1, 2), strip.mean(1))[on]]
     across = np.array([[-rim, 2 * wide + rim], [2 * wide + rim, -rim]])
     told = [says[:, 0, 0] - says[:, 1, 0], says[:, :, 1] - np.c_[across, [1, 1], [0, 0]], says[:, :, 2, :2] - across]
-    told += [data[:, :, 2, 2] - rays.r_of(parts[..., 0]) * parts[..., 2], data[:, :, 2, 3]]
+    told += [data[:, :, 2, 2] - high(parts), data[:, :, 2, 3]]
     arrow, says = places[:, split:].reshape(-1, 3, 2), data[:, split:].reshape(-1, 3, 3, 4)
     some = np.abs(arrow - arrow[:, :1]).max((1, 2)) > 0
     arrow, says, flat = arrow[some], says[some], says[~some]
@@ -144,11 +149,17 @@ def shape(parts, data, v):
 def shaped(parts, data, v):
     """The strips and the arrows wrong in each way they may be."""
     split = 2 * (v['steps'] + 1)
+
+    def moved(a):
+        # (each corner's height is right for where it is, or that alone would tell)
+        b = data.copy()
+        b[:, :, 2, 2] = high(a)
+        return a, b
     for what, part in (('strips', np.s_[:, :split]), ('arrows', np.s_[:, split:])):
         a, b = parts.copy(), data.copy()
         middle = a[part].reshape(len(a), -1, 2 if what == 'strips' else 3, 4)
         a[part] = (middle + 0.1 * (middle - middle.mean(2, keepdims=True))).reshape(a[part].shape)
-        yield f'{what} a tenth wider', a, data
+        yield f'{what} a tenth wider', *moved(a)
         # (turned round their middles, each as long as it was)
         a = parts.copy()
         middle = a[part].reshape(len(a), -1, 2 if what == 'strips' else 3, 4)
@@ -160,7 +171,7 @@ def shaped(parts, data, v):
         q = at + d / np.stack([np.ones_like(r), r], -1)
         middle[:, :, -2:, :3] = np.stack([q[..., 0], np.sin(q[..., 1]), np.cos(q[..., 1])], -1)
         a[part] = middle.reshape(a[part].shape)
-        yield f'{what} askew', a, data
+        yield f'{what} askew', *moved(a)
         b[part][:, 0, 0, :3] *= 0.9
         yield f'{what} with a corner darker', parts, b
         b = data.copy()
