@@ -10,7 +10,7 @@
 #                                    JOBS=n renders at once; UNITS="..." only those of the suite's
 #                                    parts, ALL_UNITS below; PART=n the parts of tools/stereo_parts.txt's
 #                                    line n, CI's share of them among its machines)
-#   tools/test_stereo.sh [--radv | --lavapipe]   compare drivers (default: automatic)
+#   tools/test_stereo.sh --radv     on the PC's video card (default: software Vulkan, env.sh)
 # --full is the exporter's contract: no selectors, fresh results and an explicit
 # completion record in its private tree. A partial CI run must never create one.
 # Exit status 0 only if every check passes.
@@ -18,8 +18,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 case "$#:${1:-}" in
-	0:|1:--radv|1:--lavapipe|1:--full) ;;
-	*) echo "usage: tools/test_stereo.sh [--radv | --lavapipe | --full]" >&2; exit 2 ;;
+	0:|1:--radv|1:--full) ;;
+	*) echo "usage: tools/test_stereo.sh [--radv | --full]" >&2; exit 2 ;;
 esac
 if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
