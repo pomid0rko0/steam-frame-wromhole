@@ -20,6 +20,7 @@ Checks per eye:
   every pixel, the bodies' too: its colour is one that must be there or next to it, but for single pixels, and
     small spots where a hair of the ray's direction decides (Near): nothing is there that must not be;
   with foveation, that its texture is the sharpest where the eye looks (check_gaze);
+  both kinds of bodies are there to see, but for what the test says is not (the json's unseen);
   bodies: which body each pixel shows is worked out from the rays too (Bodies), the front one of all,
     whether a mesh of the app's draws it, by the pixel, or the picture's quad or foveation's texture, by
     the texel. The picture's red (balls) and green (cubes) are held against that:
@@ -989,11 +990,15 @@ def check_eye(pre, side_i, eye_name):
         out[bodies.known & (bodies.want == 0) & (show > 0)] = 0, 255, 255
         out[off] = 255, 0, 255
         Image.fromarray(out).save(f'{pre}_diff_{eye_name}.png')
-    none = [what for what, group, k in (('ball', BALLS, 1), ('cube', CUBES, 2)) if group and not (bodies.want == k).any()]
+    # a check with nothing to look at would pass everything
+    none = {what for what, group, k in (('balls', BALLS, 1), ('cubes', CUBES, 2)) if group and not (bodies.want == k).any()}
+    amiss = sorted(none ^ set(D.get('unseen', [[], []])[side_i]))
     if none:
-        print(f'{eye_name}: no {" and no ".join(none)} to see from here')
+        print(f'{eye_name}: not to see: {", ".join(sorted(none))}')
+    if amiss:
+        print(f'{eye_name}: {", ".join(amiss)}: seen or not, against what the test says of this place')
     ok &= check_gaze(eye_name, side_i)
-    return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not none
+    return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not amiss
 
 
 def check_bodies(of, bodies, img, show, fine):

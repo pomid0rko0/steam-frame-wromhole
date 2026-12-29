@@ -85,11 +85,18 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. 20: issue #335.
 const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
-# After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
-# its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
-# were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
-# texels a third of the picture away.
-const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)]]
+# After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
+# place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
+# eye does not see all, "unseen" is what bodies it does not in the first picture (both see both kinds at every place
+# above), "unseen_in_view" what of all there is in the other, as UNSEEN has it.
+# In the first pieces of a cube's far images were missing, at no place above, and the eyes look at them: a few pixels
+# wide, they are lost in foveation's texels a third of the picture away. In the second the eyes are in the bend at
+# the end of the long throat, side by side aslant to it, and the right one looks along its edge, where there are many
+# images to a pixel: turned by a fiftieth of a pixel it shows other bodies and another sky. A step from the head to the
+# eye that was only nearly right turned it so, and the places above all passed: in the throat's cylinder, where nothing
+# bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323).
+const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
+		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]}]
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -140,8 +147,8 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
-var crowd := {}                 # the scene of CROWDS, if it is one
-var gaze := Vector3.ZERO        # and its gaze
+var asked := {}                 # the line of CROWDS, if it is one,
+var crowd := {}                 # and its scene
 var angles := BenchAngles.new()
 
 
@@ -152,8 +159,8 @@ func _initialize() -> void:
 		place = PLACES[k]
 	else:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
-		crowd = scenes[CROWDS[k - PLACES.size()][0]]
-		gaze = CROWDS[k - PLACES.size()][1].normalized()
+		asked = CROWDS[k - PLACES.size()]
+		crowd = scenes[asked.scene]
 	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
 	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
 	U.keep_throat(_asked_length(), _asked_lift())
@@ -173,6 +180,7 @@ func _process(_delta: float) -> bool:
 		main.renderer.show_scene(false)
 		if crowd:
 			angles._place(main, crowd)
+			var gaze: Vector3 = asked.get("gaze", angles.direction).normalized()
 			hmd.gaze = gaze
 			main.hold = true
 			# (a held scene does not follow the eyes: Main._process)
@@ -437,7 +445,9 @@ func _dump(path: String, view := false) -> void:
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
-		d.view.unseen = UNSEEN.get(k, [[], []])
+		d.view.unseen = asked.get("unseen_in_view", UNSEEN.get(k, [[], []]))
 		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
+	else:
+		d.unseen = asked.get("unseen", [[], []])
 	U.save_json(d, path)
