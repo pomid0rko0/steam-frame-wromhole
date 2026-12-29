@@ -34,7 +34,8 @@ const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the ey
 const HAND_TRACKERS := [&"left_hand", &"right_hand"]
 const PLAY_BODIES := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + len(HAND_TRACKERS)
 
-var space := _kept_space()
+var settings := Settings.new()    # what the wearer chose, here and at the starts before
+var space := _kept_space(settings)
 var viewer := Viewer.new(space)
 var scene: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://scene.json"))
 var toys := Toys.new(space, scene)
@@ -112,9 +113,9 @@ var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n,
 
 ## The throat as the wearer left it. Read before anything is built by the space: read later, all that was built by then
 ## would have to be told, and what was forgotten would stay with a throat nobody is in (issue #350).
-static func _kept_space() -> WormholeSpace:
-	var kept := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, Menu.saved_lift(LIFT))
-	kept.set_length(Menu.saved_length(LENGTH))
+static func _kept_space(from: Settings) -> WormholeSpace:
+	var kept := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, float(from.value("throat", "lift", LIFT)))
+	kept.set_length(float(from.value("throat", "length", LENGTH)))
 	return kept
 
 
@@ -203,6 +204,7 @@ func _ready() -> void:
 	rate.main = self
 	rate.target = target
 	rate.xr = xr as OpenXRInterface
+	rate.settings = settings
 	add_child(rate)
 	bench = Bench.new()
 	bench.main = self
@@ -211,6 +213,7 @@ func _ready() -> void:
 	menu.rate = rate
 	menu.xr = xr as OpenXRInterface
 	menu.head = camera
+	menu.choices = settings
 	bench.menu = menu
 	add_child(bench)                # first: the menu asks it what it compares
 	origin.add_child(menu)          # it has the level kept, in a headset
