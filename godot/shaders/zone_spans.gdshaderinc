@@ -7,7 +7,7 @@
 // twentieth of a pixel. The place of chi among them is smooth, and a whole number where the rays part by the piece of the way
 // they start on, and at pi.
 const uint ZONE_BINS = 192u;
-const float ZONE_WIDE = 2.8e-2;
+const float ZONE_WIDE = 0.028;
 const float ZONE_FINE = 0.3;
 const float ZONE_LEAST = 4e-5;
 float zone_fold(float d) {

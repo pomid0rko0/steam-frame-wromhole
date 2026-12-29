@@ -1,14 +1,12 @@
-"""What rays meet of balls and cubes in the curved zone, by their ways themselves (godot/shaders/zone_rays.gdshaderinc)
-and by the stretches foveation works out of them once a frame (its own ZONE_ANGLES and ZONE_NEAR passes and zone_seen:
-zone_passes.gdshaderinc, zone_look.gdshaderinc), on a GPU, float32, against rays integrated by DOP853 (ref/geo.py) in float64 and the bodies' own definition:
-a ball's points by their distance from its centre in R^4, a cube's by its 4D box (BallWorld).
+"""What a pixel shows of balls and cubes in the curved zone: foveation's own passes for them (godot/shaders/zone_passes.gdshaderinc) and the
+calculation of its pixels (zone_cell.gdshaderinc), on a GPU, float32, against rays integrated by DOP853 (ref/geo.py) in float64 and the
+bodies' own definition: a ball's points by their distance from its centre in R^4, a cube's by its 4D box (BallWorld).
 
 Each case shoots a ray from an eye anywhere, on the cylinder, on a fillet, at a join or out in a flat
 world, takes a point of it, and puts a body near that point: so the body can stand on any piece of the
 way or across two of them, and the image can be any the ray makes on its way. The reference samples
-the whole way and takes the first way in, or the way out of a body the eye is in, as one in ten is. A ray that grazes a body (the least distance to it within
-GRAZE, and a hundredth of a pixel seen from the eye) may meet it or not. And bundles of rays (a tile's): no body is
-met on a piece of the way they were told it is not on (zone_span).
+the whole way and takes the first way in, or the way out of a body the eye is in, as one in ten is. The app's answer is of the cells the ray's
+pixel is in, as the GPU would draw them. It may be that of a ray up to APART off, a third of a pixel, and what grazes a body so may meet it or not.
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -20,7 +18,7 @@ import numpy as np
 import moderngl
 import app
 from scipy import integrate, optimize
-from geo import Space, plane_rhs, shoot
+from geo import Space, plane_rhs
 from inputs import APP, LAYOUT
 import test_gpu as tg
 
@@ -32,184 +30,58 @@ GRAZE = 1e-4                 # m
 ULPS = 3e-6                  # of the throat's size: float32's last digits of a place there, and as many times more as a
                              # ray may wind round a neck narrower than its bend (sqrt(R / rho0) or so), which it sums
 TURN = 4e-7                  # and of a ray's whole turn round the throat
-SEEN = 4e-5                  # rad: a twentieth of the headset's pixel, by which a ray's way out may be off, and
-FITTED = 4e-5                # m, and a share of the way: a polynomial off it (ZONE_NEAR takes one off by half as much where it asks)
+APART = 2.5e-4               # rad: a third of the headset's pixel
+ON_BODY = 1e-3               # m: what a pixel shows is on the body to that
 POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the length to the way in
 RAY = 80.0                   # m: the reference follows a ray this far
 STEP = 4e-3                  # m: its samples
 
-COUNTER = '''
-#define COUNT_STEPS
-int n_steps = 0;
-void count_step() { n_steps++; }
-'''
-KERNEL = '''
-void main() {
-	int i = int(gl_GlobalInvocationID.x);
-	int I = in_per * i, O = out_per * i;
-	vec4 a = inp[I], c = inp[I + 1], C = inp[I + 2], e = inp[I + 5];
-	float al = abs(a.x);
-	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
-	float ca, sa, b, gap, sigma;
-	vec3 t;
-	bool lensed = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
-	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
-	vec4 N = geo_normal(C), E1 = inp[I + 3], E2 = inp[I + 4], E3 = -geo_cross4(E1, E2, N);
-	bool cube = e.y > 0.5;
-	ZoneBody q = zone_body(cube, C, E1, E2, E3, N, e.x, a.yzw, t);
-	ZoneHit h;
-	h.len = 1e9;
-	bool met = zone_within(vec4(eye.x * a.yzw, z.eye.z) - C, mat4(E1, E2, E3, N), cube, e.x) ? zone_leave(z, q, h) : zone_meet(z, q, ZONE_ANY, h);
-	vec3 p = vec3(0.0), dp, n;
-	float len, l = 0.0;
-	if (met) {
-		zone_point(z, h.on, h.s, p, dp, len);
-		l = geo_l_of(vec4(p.x * a.yzw + p.y * t, p.z), n);
-	}
-	outp[O] = vec4(met ? 1.0 : 0.0, 0.0, h.len, float(h.on));
-	outp[O + 1] = vec4(p.x * a.yzw + p.y * t, p.z);
-	outp[O + 2] = vec4(0.0);
-	outp[O + 3] = vec4(l, sigma, float(z.first) + 10.0 * float(n_steps), z.passes ? 1.0 : 0.0);
-}
-'''
-
-
-# The same by the stretches, as ZONE_ASK and ZONE_MEET have it: along the one that may show the body the soonest, the next, then all. zone_seen,
-# which goes along all at once, has to say the same. The first output's second number is 1 if the ray may meet the body past them, for
-# ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body where zone_ask says that
-# none of them is near it, and how many have none and are told so; 1 if zone_seen says something else
-STRETCHES = '''
+# The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
+# evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where (R^4)
+PIXEL = '''
 layout(local_size_x = 64) in;
-layout(std430, binding = 1) buffer Out { vec4 outp[]; };
-uniform vec4 ray;
+layout(binding = 12) uniform sampler2D ways_tex;
+layout(binding = 13) uniform sampler2D halves_tex;
+layout(binding = 14) uniform sampler2D cells_tex;
+layout(binding = 1, std430) writeonly buffer Out { vec4 o[]; };
+uniform vec4 ray;       // along the eye's outward direction, then across (R^3)
+uniform int cells;
+vec4 row(int k) { return texelFetch(ways_tex, ivec2(ZONE_WAY * (k >> 8 & 0xffffff) % (ZONE_WAY * ZONE_ROW) + (k & 255), (k >> 8) / ZONE_ROW), 0); }
+vec4 half_row(int k) { return texelFetch(halves_tex, ivec2(ZONE_WAY_HALF * (k >> 8 & 0xffffff) % (ZONE_WAY_HALF * ZONE_ROW) + (k & 255), (k >> 8) / ZONE_ROW), 0); }
 void main() {
-	if (gl_GlobalInvocationID.x > 0u) return;
-	vec4 e = EYE(0, 0u), places = EYE_ENDS(1, 0u);
-	vec2 parts = EYE_ENDS(0, 0u).zw;
-	ZoneRay r = zone_ray_of(e, parts, places, ray);
-	uint near;
-	ZoneAsk k = zone_ask(0, e, parts, places, r, 1u, 1e9, vec2(0.0), near);
-	NearHit h, one;
-	h.len = 1e9;
-	h.on = 0;
-	h.at = h.dp = vec4(0.0);
-	bool met = false;
-	for (int i = 0; i < 2; i++) {
-		uint of = i == 0 ? k.first : k.second;
-		if (of == ZONE_NONE || k.soon[i] >= h.len) continue;
-		if (!near_meet(of & 0x3fffu, zone_across(r), 0, e.yzw, r.t, (of >> 18 & 1u) != 0u, h.len, one)) continue;
-		h = one;
-		met = true;
+	int m = int(gl_GlobalInvocationID.x);
+	if (m >= cells) return;
+	o[2 * m] = o[2 * m + 1] = vec4(0.0);
+	vec4 cell = texelFetch(cells_tex, ivec2(m % CELL_ROW, m / CELL_ROW), 0);
+	int n = int(cell.x) << 8, which = int(row(n + 3).z);
+	if ((which >> 4 & 1) != 0) return;
+	int i = ZONE_BODY * (which & 15);
+	vec3 en = EYE(0, 0u).yzw, off = zb.body[i].xyz - dot(zb.body[i].xyz, en) * en;
+	float side = length(off), other = which > 31 ? -1.0 : 1.0;
+	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
+	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
+	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell.y, row(n + 3), row(n + 4));
+	mat4 axes = mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]);
+	float size = zb.body[i + 1].x;
+	vec4 eye = vec4(EYE(4, 0u).x * en, geo_eye_w(EYE(0, 0u).x, EYE(4, 0u).y)) - zb.body[i];
+	bool within = size > 0.0 ? dot(eye, eye) < size * size : all(lessThan(abs(eye * axes), vec4(-size)));
+	for (int k = 0; k < 2; k++) {
+		mat3 at = k == 0 ? mat3(d[0], d[1], d[2]) : mat3(d[2], d[1], d[3]);         // (Renderer._cells_mesh)
+		if (!(abs(determinant(dmat3(at))) > 1e-30LF)) continue;
+		vec3 b = vec3(inverse(dmat3(at)) * dvec3(to));
+		float sum = b.x + b.y + b.z;
+		// (a thousandth of a pixel past its edge is in it: float32 has not more digits of an angle)
+		if (!(sum > 0.0) || any(lessThan(b, vec3(-sum * (1e-5 + 1e-6 / (row(n + 3).y * (row(n + 4).y - row(n + 4).x))))))) continue;
+		vec3 D = at * (b / sum);
+		vec4 p, dp;
+		float way;
+		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), row(n + 5), row(n), row(n + 1), row(n + 2),
+				half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5), half_row(n + 6), half_row(n + 7),
+				zb.body[i + 1].x, within, vec4(en, 0.0) * axes, vec4(side * t, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), p, dp, way)) return;
+		o[2 * m] = vec4(1.0, way, 0.0, 0.0);
+		o[2 * m + 1] = zb.body[i] + axes * p;
+		return;
 	}
-	if (k.soon.z < h.len) {
-		ZoneSeen more = zone_seen(0, e, r, 1u, h.len);
-		if (more.body == 0) {
-			h = more.h;
-			met = true;
-		}
-	}
-	uint left = met ? 0u : k.more;
-	ZoneSeen alone = zone_seen(0, e, r, 1u, 1e9);
-	vec3 n, t;
-	float ca, sa, b, gap, sigma;
-	geo_exit_ray(e.x, EYE(4, 0u).xyz, e.yzw, ray, ca, sa, t, b, gap, sigma);
-	outp[0] = vec4(float(met), float(left), h.len, float(h.on));
-	outp[1] = h.at;
-	float sa_ = length(ray.yzw), missed = 0.0, told = 0.0;
-	for (int m = 0; m < 12; m++) {
-		vec2 wide = vec2(m < 4 ? 0.002 : (m < 8 ? 0.02 : 0.1), 0.0), by = 1.3 * vec2((m & 2) == 0 ? 1 - (m & 1) * 2 : 0, (m & 2) == 0 ? 0 : 1 - (m & 1) * 2);
-		wide.y = min(wide.x / max(sa_, 1e-3), GEO_PI);
-		float cm = r.chi + by.x * wide.x, am = by.y * wide.y;
-		if (cm <= 0.01 || cm >= GEO_PI - 0.01) continue;
-		vec4 Dm = vec4(e.x < 0.0 ? -cos(cm) : cos(cm), sin(cm) * (cos(am) * r.t + sin(am) * r.aside));
-		zone_ask(0, e, parts, places, zone_ray_of(e, parts, places, Dm), 1u, 1e9, wide, near);
-		float hits = 0.0;
-		for (int i = 0; i < 32; i++) {
-			vec2 at = 2.0 * fract(vec2(0.5, 0.5) + float(i) * vec2(0.7548777, 0.5698403)) - 1.0;
-			float c = cm + at.x * wide.x, a = am + at.y * wide.y;
-			if (c <= 0.0 || c >= GEO_PI) continue;
-			vec4 D = vec4(e.x < 0.0 ? -cos(c) : cos(c), sin(c) * (cos(a) * r.t + sin(a) * r.aside));
-			hits += float(zone_seen(0, e, zone_ray_of(e, parts, places, D), 1u, 1e9).body == 0);
-		}
-		if (near == 0u && hits > 0.0) missed++;
-		if (near == 0u && hits == 0.0) told++;
-	}
-	outp[2] = vec4(missed, told, float((alone.body == 0) != met || alone.left != left || (met && abs(alone.h.len - h.len) > 1e-4 * h.len)), 0.0);
-	outp[3] = vec4(met ? geo_l_of(h.at, n) : 0.0, sigma, 0.0, 0.0);
-}
-'''
-
-
-# The eye as foveation's EYES pass has it for them
-EYE = '''
-layout(std430, binding = 3) buffer Eyes { vec4 eyes[14]; };
-uniform vec4 eye;
-void main() {
-	if (gl_GlobalInvocationID.x > 0u) return;
-	float al = abs(eye.x), r = geo_r(al);
-	vec2 parts = zone_parts(r);
-	eyes[0] = eye;
-	eyes[4] = vec4(r, sqrt(geo_u(al)), geo_dr(al), 0.0);
-	eyes[5] = vec4(0.0, 0.0, parts);
-	eyes[6] = zone_places(parts);
-}
-'''
-
-
-# A bundle of rays (foveation.gdshaderinc's tile): the eye, its middle ray, rad and a body. Its rays, RAYS of them all
-# over it, tell of zone_span: is a body met on a piece it left out?
-BUNDLES = '''
-const int RAYS = 96;
-ZonePath way(vec4 a, vec3 eye, vec4 D, out vec3 t) {
-	float ca, sa, b, gap, sigma;
-	bool lensed = geo_exit_ray(a.x, eye, a.yzw, D, ca, sa, t, b, gap, sigma);
-	return zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
-}
-void main() {
-	int i = int(gl_GlobalInvocationID.x);
-	int I = in_per * i, O = out_per * i;
-	vec4 a = inp[I], D = inp[I + 1], C = inp[I + 2], e = inp[I + 5], N = geo_normal(C);
-	float al = abs(a.x), rad = e.z;
-	bool cube = e.y > 0.5;
-	vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
-	// as foveation.gdshaderinc's ZONE_TILES has them
-	float sa_ = length(D.yzw), ca_ = a.x < 0.0 ? -D.x : D.x;
-	uint may = 0u, at_;
-	float chi = geo_atan2(sa_, ca_);
-	vec2 parts = zone_parts(eye.x);
-	vec4 places = zone_places(parts);
-	vec3 bins = zone_bins(chi, rad, parts, places, at_), off = C.xyz - dot(C.xyz, a.yzw) * a.yzw;
-	float az = geo_acos(clamp(dot(off, D.yzw) / max(length(off) * sa_, GEO_TINY20), -1.0, 1.0)), turn = geo_sin(rad) < sa_ ? geo_asin(geo_sin(rad) / sa_) : GEO_PI;
-	for (uint k = uint(bins.x * bins.z); k < min(uint((bins.y + 1.0) * bins.z), ZONE_BINS); k++) {
-		float from = zone_chi(float(k), k, parts, places), to = zone_chi(float(k + 1u), k, parts, places);
-		if (from >= to) continue;
-		ZoneSpan u = zone_span(a.x, eye, a.yzw, from, to, C, zone_reach(cube, e.x));
-		if (max(az - turn, 0.0) > u.az.x && min(az + turn, GEO_PI) < u.az.y) continue;
-		may |= u.on;
-	}
-	// two directions across D
-	vec3 p = normalize(cross(a.yzw, abs(a.y) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), q3 = cross(a.yzw, p);
-	vec3 d = vec3(D.x, dot(D.yzw, p), dot(D.yzw, q3));
-	vec3 x = normalize(cross(d, abs(d.x) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), y = cross(d, x);
-	float left_out = 0.0, met = 0.0, on = -1.0;
-	for (int k = 0; k < RAYS; k++) {
-		float r = rad / 1.25 * sqrt((float(k) + 0.5) / float(RAYS)), f = 2.39996 * float(k);
-		vec2 at = r * vec2(cos(f), sin(f));
-		vec3 g = normalize(d + at.x * x + at.y * y), t;
-		ZonePath z = way(a, eye, vec4(g.x, g.y * p + g.z * q3), t);
-		ZoneBody q = zone_body(cube, C, inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
-		ZoneHit h;
-		h.len = 1e9;
-		if (!zone_meet(z, q, ZONE_ANY, h)) continue;
-		met++;
-		if ((may >> uint(h.on) & 1u) == 0u) {
-			left_out++;
-			on = float(h.on);
-		}
-	}
-	outp[O] = vec4(met, left_out, 0.0, on);
-	outp[O + 1] = vec4(float(may), 0.0, 0.0, 0.0);
-	outp[O + 2] = outp[O + 3] = vec4(0.0);
 }
 '''
 
@@ -222,97 +94,113 @@ def sweep_table(ctx, uploads):
     return tex
 
 
-class Stretches:
-    """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them."""
-    SPANS, NEARS = (640, 2 * LAYOUT['BODY_SLOTS']), 16384
+class Pixels:
+    """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them, and what a pixel shows of that."""
+    BINS, STRETCHES = 192, 32768
 
     def __init__(self, ctx, uploads):
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
-        code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in
-                ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_body', 'zone_rays', 'zone_near', 'zone_look', 'zone_passes')}
-        zone = '\n'.join(code[name] for name in ('zone_way', 'zone_body', 'zone_rays', 'zone_near', 'zone_look'))
+        code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_spans', 'zone_passes', 'zone_cell')}
+        assert f'ZONE_BINS = {self.BINS}u' in code['zone_spans']
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
+
         def program(defines, main=None):
             passes = code['zone_passes']
             if main:
-                passes = passes[:passes.index('#if defined(ZONE_ANGLES)\n')] + main
-            text = code['foveation'].replace('#include_zone_passes', passes.replace('#include_zone\n', zone + '\n'))
-            text = text.replace('#include_geo_and_look', code['geo'] + '\n' + code['look'])
-            src = '\n'.join(('#version 450', '#define ZONE_PASS', defines, code['layout'], '#define REF_PASSES', diagnostic, text))
+                passes = passes[:passes.index('#if defined(ZONE_RAYS)\nlayout')] + code['zone_cell'] + main
+            text = code['foveation'].replace('#include_zone_passes', passes.replace('#include_zone\n', code['zone_way'] + '\n' + code['zone_spans'] + '\n'))
+            text = text.replace('#include_geo_and_look', code['geo'] + '\n' + code['look'] + ('\n' + code['zone_spans'] if 'ENDS' in defines else ''))
+            src = '\n'.join(('#version 450', defines, code['layout'], '#define REF_PASSES', diagnostic, text))
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
-        self.angles, self.near, self.rows = program('#define ZONE_ANGLES'), program('#define ZONE_NEAR 1'), program('#define ZONE_NEAR 2')
-        self.seen = program('#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_ASK\n#define ZONE_AGAIN\n#define ZONE_OF 2\n#define ZONE_PROBE 1', STRETCHES)
-        self.eye = ctx.compute_shader('\n'.join((tg.HEADER, diagnostic, tg.godot_literals('\n'.join(code[name] for name in ('layout', 'geo', 'zone_body'))), EYE)))
-        for name in ('g_prof', 'g_prof2'):
-            self.eye[name] = uploads[name]
-        params = np.zeros((31, 4), 'f4')
-        params[:2], params[4] = (uploads['g_prof'], uploads['g_prof2']), uploads['g_tabx']
-        params[29] = 1, 1, 1, self.NEARS
-        self.params = ctx.buffer(params.tobytes())
-        self.eyes, self.bodies = ctx.buffer(reserve=224), ctx.buffer(reserve=16 * (4 * LAYOUT['BODY_SLOTS'] + 1))
-        self.tiles = ctx.buffer(reserve=5 * 16 * LAYOUT['BODY_SLOTS'] + 112 + 80)
-        self.asked = ctx.buffer(np.zeros(4 + 2 * 32, 'u4').tobytes())      # (what the outlines take: none here)
-        self.todo, self.out = ctx.buffer(reserve=32 + 4 * self.SPANS[0] // 2 * self.SPANS[1]), ctx.buffer(reserve=64)
-        self.spans, self.nears = ctx.texture(self.SPANS, 4, dtype='f2'), ctx.buffer(reserve=16 * 40 * self.NEARS)
-        self.spans.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.ends_of = program('#define ENDS')
+        self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
+        self.pixel = program('#define ZONE_PASS', PIXEL)
+        self.space = np.zeros((5, 4), 'f4')
+        self.space[0], self.space[1], self.space[4] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
+        slots = LAYOUT['BODY_SLOTS']
+        self.params = ctx.buffer(reserve=30 * 16)
+        self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (6 * slots + 1))
+        self.of_rays, self.nears = ctx.buffer(reserve=16 * 6 * 6 * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
+        self.cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=4), ctx.buffer(reserve=16 * 15 * self.STRETCHES)
+        self.out = ctx.buffer(reserve=32 * LAYOUT['CELL_ROOM'])
+        rows, across = LAYOUT['WAY_ROOM'] // LAYOUT['ZONE_ROW'], LAYOUT['ZONE_ROW']
+        self.tables = [ctx.texture(size, 4, dtype=to) for size, to in (((LAYOUT['ZONE_WAY'] * across, rows), 'f4'), ((LAYOUT['ZONE_WAY_HALF'] * across, rows), 'f2'),
+                                                                        ((LAYOUT['CELL_ROW'], LAYOUT['CELL_ROOM'] // LAYOUT['CELL_ROW']), 'f4'))]
+        for t in self.tables:
+            t.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
-    def ask(self, row):
-        """A row of Rays.ask."""
+    def ask(self, S, row, rng):
+        """The case's (el, en), its ray, C, a cube's two axes, size, is it a cube: (met, 0, the way, 0), the point; and how many cells there are."""
         row = np.asarray(row, 'f4')
-        size, cube = float(row[20]), row[21] > 0.5
-        self.bodies.write(np.r_[row[8:20], -size if cube else size, 1, 1, 1].astype('f4').tobytes())
-        self.bodies.write(np.array([0 if cube else 1, 1 if cube else 0, 0, 0], 'i4').tobytes(), offset=16 * 4 * LAYOUT['BODY_SLOTS'])
-        self.todo.write(np.array([256, 0, 1, 0] * 2, 'u4').tobytes())
+        el, en, D, C, E, size, cube = float(row[0]), row[1:4], row[4:8].astype(float), row[8:12], row[12:20].reshape(2, 4), float(row[20]), row[21] > 0.5
+        if cube:
+            N = tg.normal4(S, C.astype(float))
+            axes = np.r_[E, [cross4(E[0].astype(float), E[1].astype(float), N), N]]
+        else:
+            axes = np.eye(4)
+        self.bodies.write(np.r_[C, [-size if cube else size, 1, 1, 1], axes.ravel()].astype('f4').tobytes())
+        self.bodies.write(np.array([0 if cube else 1, 1 if cube else 0, 0, 0], 'i4').tobytes(), offset=16 * 6 * LAYOUT['BODY_SLOTS'])
+        # a camera that has the ray somewhere in its picture
+        a, b = tg.frame_of(en.astype(float))
+        T = np.array([[1, 0, 0, 0], np.r_[0, a], np.r_[0, b]], float)
+        d = T @ D / np.linalg.norm(D)
+        wide = 1.4
+        to = tg.unit(np.r_[rng.uniform(-0.98, 0.98, 2) * wide, -1.0])
+        turned = lambda v, w: np.array([w, np.cross(v, w), v])
+        cam = turned(to, tg.frame_of(to)[0]).T @ turned(d, tg.unit(np.cross(rng.normal(size=3), d)))
+        ray = np.array([[wide, 0, 0, 0], [0, wide, 0, 0], [0, 0, -1, 0], [0, 0, 0, 1]], float)
+        ale = abs(el)
+        root = math.sin(0.5 * float(S.theta(ale)))
+        eye = np.r_[[np.r_[el, en]], cam @ T, [[float(S.r(ale)), root, float(S.r(ale)) - S.rho0, 0]]]
+        params = np.zeros((30, 4), 'f4')
+        params[:5] = self.space
+        params[5:15] = np.r_[eye, eye]
+        params[15:23] = np.r_[ray, ray]
+        params[27] = 100, 100, 0, 0
+        params[28] = 1, 1, self.STRETCHES, 0
+        params[29] = 1, 0, 0, 0
+        self.params.write(params.tobytes())
+        self.nears.write(np.array([256, 0, 1, 0], 'u4').tobytes())
+        self.count.write(np.zeros(1, 'u4').tobytes())
+        self.cmd.write(np.array([192, 0, 0, 0, 0], 'u4').tobytes())
         self.tex.use(0)
-        self.eyes.bind_to_storage_buffer(3)
-        self.eye['eye'] = tuple(row[:4])
-        self.eye.run(1)
-        self.ctx.memory_barrier()
         self.params.bind_to_uniform_block(2)
-        self.eyes.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 9), (self.tiles, 10), (self.todo, 13), (self.nears, 14), (self.asked, 19), (self.out, 1)):
+        self.ends.bind_to_storage_buffer(3)
+        self.ends_of.run(1)
+        self.ctx.memory_barrier()
+        self.ends.bind_to_uniform_block(3)
+        for buffer, at in ((self.bodies, 9), (self.of_rays, 10), (self.nears, 11), (self.cmd, 15), (self.count, 16), (self.near_ways, 17), (self.out, 1)):
             buffer.bind_to_storage_buffer(at)
-        self.spans.bind_to_image(12, True, True)
-        self.angles.run(self.SPANS[0] // 128, 1, 1)
+        for t, at in zip(self.tables, (12, 13, 14)):
+            t.bind_to_image(at, False, True)
+        self.rays.run(math.ceil(3 * self.BINS / 64), 1, 1)
         self.ctx.memory_barrier()
-        self.near.run_indirect(self.todo)
+        self.near.run(math.ceil(self.BINS / 64), 1, 5)
+        for p in (self.ways, self.cells):
+            self.ctx.memory_barrier()
+            p.run_indirect(self.nears)
         self.ctx.memory_barrier()
-        self.rows.run_indirect(self.todo, offset=16)
-        self.ctx.memory_barrier()
-        self.spans.use(12)
-        self.seen['ray'] = tuple(row[4:8])
-        self.seen.run(1)
-        self.ctx.memory_barrier()
-        return np.frombuffer(self.out.read(), 'f4').reshape(4, 4)
+        n = int(np.frombuffer(self.count.read(), 'u4')[0])
+        self.most = max(getattr(self, 'most', 0), n)
+        n = min(n, LAYOUT['CELL_ROOM'])
+        for t, at in zip(self.tables, (12, 13, 14)):
+            t.use(at)
+        self.pixel['ray'], self.pixel['cells'] = (math.copysign(1.0, el) * D[0], *D[1:]), n
+        out = np.zeros((4, 4))
+        if n:
+            self.pixel.run(math.ceil(n / 64))
+            self.ctx.memory_barrier()
+            o = np.frombuffer(self.out.read(32 * n), 'f4').reshape(n, 2, 4)
+            o = o[o[:, 0, 0] > 0.5]
+            if len(o):
+                o = o[np.argmin(o[:, 0, 1])]
+                out[0], out[1] = [1, 0, o[0, 1], 0], o[1]
+        return out, n
 
 
-class Rays(tg.Gpu):
-    def __init__(self, ctx, uploads, kernel=KERNEL):
-        self.ctx = ctx
-        files = ('layout', 'geo', 'zone_way', 'zone_body', 'zone_rays')
-        geometry = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in files)
-        diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
-        src = '\n'.join((tg.HEADER, diagnostic, COUNTER, tg.godot_literals(geometry), kernel))
-        p = self.prog = ctx.compute_shader(src)
-        self.tex = sweep_table(ctx, uploads)
-        p['g_tab'] = 0
-        for name in ('g_prof', 'g_prof2', 'g_tabx', 'g_lift'):
-            if name in p:
-                p[name] = uploads[name]
-
-    def ask(self, rows):
-        rows = np.asarray(rows, 'f4').reshape(-1, 24)
-        n = len(rows)
-        rows = np.vstack([rows, np.zeros(((-n) % 64, 24), 'f4')])
-        bi = self.ctx.buffer(rows.tobytes())
-        bo = self.ctx.buffer(reserve=len(rows) * 64)
-        bi.bind_to_storage_buffer(0)
-        bo.bind_to_storage_buffer(1)
-        self.tex.use(0)
-        self.prog['in_per'] = 6
-        self.prog['out_per'] = 4
-        self.prog.run(len(rows) // 64)
-        return np.frombuffer(bo.read(), 'f4').reshape(-1, 4, 4)[:n]
+def cross4(a, b, c):
+    """Orthogonal to the three."""
+    return np.array([(-1) ** i * np.linalg.det(np.delete([a, b, c], i, 1)) for i in range(4)])
 
 
 def any_shape(rng):
@@ -437,9 +325,6 @@ def case(S, rng):
         t = D[1:] / np.linalg.norm(D[1:])
         t = tg.unit(t - (t @ en) * en)
         alpha = math.atan2(sa, side * D[0] / n_)
-        # next to the photon sphere float32's launch does not say where the ray goes
-        if S.u0 == 0 and abs(re * sa - S.rmin) < 2e-6 * S.rmin:
-            continue
         sol, s, l, phi, X = way_of(S, el, alpha, en, t)
         s1 = float(s[-1])
         # the body near a point of the way
@@ -471,14 +356,24 @@ def case(S, rng):
         return row, sol, s, g, (en, t, ball, C, E, size, el, alpha)
 
 
-def judge(S, sol, s, g, body, o, fitted=0.0):
+def aside(S, el, alpha, en, t, s, y, X):
+    """How far off the ray's points those are of the rays APART from it, at the same places of the way."""
+    out = S.r(y[0]) * np.abs(np.sin(y[2])) * APART / max(math.sin(alpha), 1e-3)          # turned round the radial direction
+    for d in (-APART, APART):
+        sol = Way(S, el, float(np.clip(alpha + d, 0, np.pi)), RAY)
+        yd = sol.sol(np.minimum(s, sol.t[-1]))
+        out = np.maximum(out, np.linalg.norm(embed(S, yd[0], yd[2], en, t) - X, axis=1))
+    return out
+
+
+def judge(S, sol, s, g, body, o, loose):
     """What is wrong with the GPU's answer o, or None; whether it met; how far off its ray and its body its
-    point is, and its length off that point's. The point must be on the ray and on the body within the
-    slack, with no place before it where the reference's ray is deeper in the body than the two together.
+    point is, and its length off that point's. The point must be on the ray and on the body within loose (at each of s) and float32's
+    last digits, with no place before it where the reference's ray is deeper in the body than the two together.
     Its length only orders bodies in depth: a share of it, or of the throat (geo_G's linear part)."""
     en, t, ball, C, E, size = body[:6]
     y = sol.sol(s)
-    slack = GRAZE + ULPS * S.Rout * max(math.sqrt(S.R / S.rho0), 1.0) + SEEN * s + TURN * np.abs(y[2]) * S.r(y[0]) + fitted * (1 + s)
+    slack = GRAZE + ULPS * S.Rout * max(math.sqrt(S.R / S.rho0), 1.0) + TURN * np.abs(y[2]) * S.r(y[0]) + loose
     if g[0] < 0:            # from within it is the way out
         g = -g
     deep = np.nonzero(g < -2 * slack)[0]
@@ -487,58 +382,26 @@ def judge(S, sol, s, g, body, o, fitted=0.0):
     if o[0, 0] < 0.5 or way > s[-1]:          # past the reference's end nothing is known
         return (f'missed, met at {entry:.5f} m, {-g[deep].min():.2e} m deep' if len(deep) else None), False, None
     # the ray's place nearest the point
-    far = POINT + LENGTH * max(way, S.Rout)
+    far = POINT + LENGTH * max(way, S.Rout) + float(np.interp(way, s, slack))
     for _ in range(4):
         x = np.linspace(max(way - far, 0.0), min(way + far, s[-1]), 65)
         y = sol.sol(x)
         d = np.linalg.norm(o[1] - embed(S, y[0], y[2], en, t), axis=1)
         k = int(np.argmin(d))
         way, far = x[k], far / 16
+    near = float(np.interp(way, s, slack))
     ep, el = float(d[k]), abs(float(o[0, 2]) - way)
     off = abs(float(outside(ball, o[1].astype(float), C, E, size)))
     if way > entry + STEP:
-        return f'met at {way:.5f} m on {int(o[0, 3])}, should be {entry:.5f}', True, None
-    near = np.interp(way, s, slack)
-    if not (ep <= near and off <= near and el <= POINT + LENGTH * max(way, S.Rout)):      # nor a NaN
-        return f'met at {way:.5f} m on {int(o[0, 3])}, {ep:.2e} m off the ray, {off:.2e} m off the body, {el:.2e} m in length', True, (ep, off, el)
-    return None, True, (ep, off, el)
-
-
-def launched_to(S, el, alpha, en, t, o):
-    """The launch near alpha whose ray turns as far as the GPU's point where it is as far out as that, by secants."""
-    psi = math.atan2(o[1, :3] @ t, o[1, :3] @ en)
-
-    def off(a):
-        sol, s, _, _, X = way_of(S, el, a, en, t)
-        x = np.linspace(max(o[0, 2] - 0.1, 0.0), min(o[0, 2] + 0.1, s[-1]), 4001)
-        y = sol.sol(x)
-        k = int(np.argmin(np.abs(y[0] - o[3, 0])))
-        return math.remainder(float(y[2][k]) - psi, 2 * math.pi)
-
-    a0, a1 = alpha, alpha + 1e-10
-    f0, f1 = off(a0), off(a1)
-    for _ in range(8):
-        if f1 == f0 or abs(f1) < 1e-8:
-            break
-        a0, f0, a1 = a1, f1, a1 - f1 * (a1 - a0) / (f1 - f0)
-        if abs(a1 - alpha) > tg.ALPHA_TOL:
-            break
-        f1 = off(a1)
-    return a1
+        return f'met at {way:.5f} m, should be {entry:.5f}', True, None
+    if not (ep <= near and off <= ON_BODY + ULPS * S.Rout and el <= POINT + LENGTH * max(way, S.Rout) + near):      # nor a NaN
+        return f'met at {way:.5f} m, {ep:.2e} m off the ray ({near:.1e} may be), {off:.2e} m off the body, {el:.2e} m in length', True, (ep / near, off, el)
+    return None, True, (ep / near, off, el)
 
 
 def launches(S, el, alpha, en, t, o):
-    """Rays launched within a hundredth of a pixel of alpha, the likeliest first: of the impact the GPU took; the one that
-    comes to its point; else some all over that, or if it met something the one of them nearest to that."""
-    bg = min((S.rho0 + 2 * S.R * o[3, 1]) / float(S.r(abs(el))), 1.0)
-    took = np.arcsin(bg) if alpha < 0.5 * np.pi else np.pi - np.arcsin(bg)
-    if abs(took - alpha) <= tg.ALPHA_TOL:
-        yield took
-        if o[0, 0] > 0.5:
-            to = launched_to(S, el, took, en, t, o)
-            if abs(to - alpha) <= tg.ALPHA_TOL:
-                yield to
-    near = alpha + np.r_[0.0, np.outer([1.0, -1.0], tg.ALPHA_TOL * np.geomspace(1e-3, 1.0, 16)).ravel()]
+    """Rays launched up to APART from alpha: all over that, or if it met something the one of them that comes the nearest to that."""
+    near = np.clip(alpha + np.r_[0.0, np.outer([1.0, -1.0], APART * np.geomspace(1e-3, 1.0, 16)).ravel()], 0, np.pi)
     if o[0, 0] < 0.5:
         yield from near
         return
@@ -557,117 +420,40 @@ def launches(S, el, alpha, en, t, o):
     yield near[order[k]]
 
 
-def judged(S, name, data, out, note='', fitted=0.0):
-    """judge() of all the cases' answers, and the line about them."""
-    t0 = time.time()
-    wrong, met, err = [], 0, np.zeros(3)
-    pieces = np.zeros(5, int)
-    ill = 0
-    for k, (d, o) in enumerate(zip(data, out)):
-        why, m, e = judge(S, *d[1:], o, fitted)
-        if why:
-            # next to the photon sphere the way hangs on the last digits of the launch, which float32 has not: the GPU's ray
-            # is one launched within a hundredth of a pixel, if any such is right. The reference's own error grows there
-            # too, so it goes in finer steps
-            en, t, ball, C, E, size, el, alpha = d[4]
-            for ag in launches(S, el, alpha, en, t, o):
-                sol, s, _, _, X = way_of(S, el, ag, en, t, 8)
-                again = judge(S, sol, s, outside(ball, X, C, E, size), d[4], o, fitted)
-                if not again[0]:
-                    ill += 1
-                    why, m, e = again
-                    break
-        met += m
-        if m:
-            pieces[int(o[0, 3])] += 1
-        if e:
-            err = np.maximum(err, e)
-        if why:
-            row = d[0]
-            wrong.append(f'{k} {"ball" if row[21] < 0.5 else "cube"} size {row[20]:.3f} eye l {row[0]:.4f} body l {tg.l_of(S, row[8:12]):.4f} '
-                         f'{"from within " if d[3][0] < 0 else ""}{o[0, 1]:g}: {why}')
-    print(('FAIL ' if wrong else 'PASS ') + f'{name}  {len(data)} rays, {met} meet one, on the pieces {pieces.tolist()}, '
-          f'{err[0]:.1e} m off the ray, {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} by the launch the GPU took{note}; '
-          f'{len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
-    return len(wrong)
-
-
 def shape_checks(i, shape, cases, seed, uploads):
     S = space(shape)
     rng = np.random.default_rng([i, seed])
     data = [case(S, rng) for _ in range(cases)]
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
-    out = Rays(ctx, uploads).ask([d[0] for d in data]).astype(float)
-    steps = out[:, 3, 2].astype(int) // 10
-    name = f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m'
-    fails = judged(S, f'{name}: bodies met by rays', data, out,
-                   f'; steps {steps.mean():.1f} on average, {np.percentile(steps, 99):.0f} in 99%, {steps.max()} at most')
-    # By the stretches, and by the way itself where they do not know (ZONE_LEFT)
-    passes, left = Stretches(ctx, uploads), 0
-    near, spreads = [], np.zeros((0, 4))
-    for d, whole in zip(data, out):
-        o = passes.ask(d[0]).astype(float)
-        spreads = np.r_[spreads, o[2:3]]
-        if o[0, 1] > 0:
-            left += 1
-            if whole[0, 0] > 0.5 and (o[0, 0] < 0.5 or whole[0, 2] < o[0, 2]):
-                o = np.r_[whole[:1] * [1, 0, 1, 1] + [0, 1, 0, 0], whole[1:]]
-        near.append(o)
-    fails += judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
-    missed, told, apart = spreads.sum(0).astype(int)[:3]
-    print(f'{"FAIL" if missed else "PASS"} {name}: what is near a ray  {12 * cases} spreads of 32 rays beside these, {told} told to be clear of the body; '
-          f'{missed} wrongly' + ''.join(f'\n    round ray {k}' for k in np.nonzero(spreads[:, 0])[0][:12]), flush=True)
-    print(f'{"FAIL" if apart else "PASS"} {name}: along the likeliest stretch first and along all  {cases} rays, {apart} see otherwise', flush=True)
-    return fails + missed + apart
-
-
-def bundle_checks(i, shape, cases, seed, uploads):
-    S = space(shape)
-    rng = np.random.default_rng([i, seed, 1])
+    passes = Pixels(ctx, uploads)
     t0 = time.time()
-    units = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)
-    f32 = lambda v: np.asarray(v, 'f4').astype(float)
-    n = cases
-    places = eye_places(S)
-    el = f32([tg.eye_at(places, rng) for _ in range(n)])
-    en = f32(units(rng.normal(size=(n, 3))))
-    d = units(rng.normal(size=(n, 3)))
-    # half of them look within some degrees of the radial direction, where the throat is
-    d[::2] = units(np.c_[rng.choice([-1.0, 1.0], n), 0.5 * rng.normal(size=(n, 2))])[::2]
-    p = units(np.cross(en, rng.normal(size=(n, 3))))
-    D = np.c_[d[:, :1], d[:, 1:2] * p + d[:, 2:] * np.cross(en, p)]
-    rad = np.exp(rng.uniform(np.log(2e-3), np.log(0.15), n))
-    size = np.exp(rng.uniform(np.log(0.01), np.log(0.6), n))
-    # the body anywhere in the zone, or near the eye
-    lb = rng.uniform(-1, 1, n) * (S.L + 0.3)
-    nb = units(rng.normal(size=(n, 3)))
-    by = rng.uniform(size=n) < 0.6
-    off = np.exp(rng.uniform(np.log(0.05), np.log(4.0), n))
-    lb[by] = (el + off * rng.uniform(-1, 1, n))[by]
-    nb[by] = units(en + (off / S.r(np.abs(el)))[:, None] * rng.normal(size=(n, 3)))[by]
-    # and most of the bundles look about where a body near the eye is
-    to = nb - np.sum(nb * en, 1, keepdims=True) * en
-    at = units(np.c_[lb - el, S.r(np.abs(el))[:, None] * to] + 1e-9)
-    at = np.c_[at[:, :1], at[:, 1:]] + (0.7 * size / np.maximum(off, size))[:, None] * np.c_[rng.normal(size=n), rng.normal(size=(n, 1)) * p + rng.normal(size=(n, 1)) * np.cross(en, p)]
-    look = by & (rng.uniform(size=n) < 0.8)
-    D[look] = units(at)[look]
-    rows = []
-    for k in range(n):
-        l, m = float(lb[k]), nb[k]
-        C = f32(np.r_[float(S.r(abs(l))) * m, float(S.w(l))])
-        dr, dw = float(S.dr(l)), float(S.dw(l))
-        a1 = tg.unit(np.cross(m, rng.normal(size=3)))
-        T = np.array([np.r_[dr * m, dw], np.r_[a1, 0.0], np.r_[np.cross(m, a1), 0.0]])
-        Q = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-        rows.append(np.r_[el[k], en[k], D[k], C, Q[0] @ T, Q[1] @ T, size[k], float(k % 2), rad[k], 0.0])
-    out = Rays(moderngl.create_standalone_context(backend='egl', require=430), uploads, BUNDLES).ask(rows).astype(float)
-    met, left, _, on = out[:, 0].T
-    wrong = np.nonzero(left > 0)[0]
-    empty = met == 0
-    print(('FAIL ' if len(wrong) else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m: bundles of rays  {n}, {(~empty).sum()} with a body met; '
-          f'of the others {np.mean(out[empty, 1, 0] == 0):.0%} told so; {len(wrong)} wrong; {time.time() - t0:.0f} s'
-          + ''.join(f'\n    {k} {"cube" if k % 2 else "ball"} size {size[k]:.3f} at l {lb[k]:.4f} eye l {el[k]:.4f} outward {D[k, 0]:.4f} rad {rad[k]:.4f}: '
-                    f'met by {met[k]:.0f}, on a piece left out {left[k]:.0f} (piece {on[k]:.0f} of {int(out[k, 1, 0]):05b})' for k in wrong[:12]), flush=True)
+    wrong, met, err, ill, most, share = [], 0, np.zeros(3), 0, 0, []
+    for k, (row, sol, s, g, body) in enumerate(data):
+        o, n = passes.ask(S, row, rng)
+        most = max(most, passes.most)
+        en, t, ball, C, E, size, el, alpha = body
+        y = sol.sol(s)
+        loose = np.minimum(aside(S, el, alpha, en, t, s, y, embed(S, y[0], y[2], en, t)), 0.3 * size)
+        why, m, e = judge(S, sol, s, g, body, o, loose)
+        if why:
+            # Next to the photon sphere the rays that near go far apart: then it may be the answer of any of them, and has to be of one. The reference's own error grows there
+            # too, so it goes in finer steps
+            for ag in launches(S, el, alpha, en, t, o):
+                sol, s, _, _, X = way_of(S, el, ag, en, t, 8)
+                again = judge(S, sol, s, outside(ball, X, C, E, size), body, o, np.minimum(S.r(sol.sol(s)[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+                if not again[0]:
+                    ill += 1
+                    why, m, e = again
+                    break
+        met += m
+        if e:
+            err = np.maximum(err, e)
+            share.append(e[0])
+        if why:
+            wrong.append(f'{k} {"ball" if ball else "cube"} size {size:.3f} eye l {el:.4f} body l {tg.l_of(S, row[8:12]):.4f} {"from within " if g[0] < 0 else ""}alpha {alpha:.5f}: {why}')
+    print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
+          f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near; '
+          f'up to {most} cells a body; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 
@@ -687,7 +473,6 @@ def main(args):
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         n = len(shapes)
         fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads))
-        fails += sum(pool.map(bundle_checks, range(n), shapes, [20 * cases] * n, [seed] * n, uploads))
     print(f'FAILURES: {fails}')
     return fails
 

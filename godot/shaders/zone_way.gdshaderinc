@@ -5,18 +5,6 @@
 // and in a closed form or by the sweep's table: 0 the straight approach, 1 a fillet inward, 2 the cylinder, 3 a fillet
 // outward, 4 straight away. Along it the turn psi grows.
 
-// the embedding's fourth coordinate out in the flat worlds
-float zone_h() {
-	return g_prof.z + g_prof.y * (1.0 - geo_sin(g_prof2.w));
-}
-
-// and an eye's at l = el, whose root of u is su
-float zone_eye_w(float el, float su) {
-	float le = abs(el);
-	if (le <= g_prof.z) return el;
-	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : zone_h());
-}
-
 // ---------------------------------------------------------------- a ray's way in pieces
 struct ZonePath {
 	GeoLeg g;          // both fillets, x from the origin (the turning point, or the cylinder's end)
@@ -43,7 +31,7 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	float le = abs(el);
 	bool inward = ca < 0.0;
 	z.g = geo_leg(b, sigma);
-	z.eye = vec3(eye.x, 0.0, zone_eye_w(el, eye.y));
+	z.eye = vec3(eye.x, 0.0, geo_eye_w(el, eye.y));
 	z.dir = vec2(ca, sa);
 	z.side = el < 0.0 ? -1.0 : 1.0;
 	z.passes = in_ && sigma < g_prof2.y;
@@ -133,7 +121,7 @@ void zone_point(ZonePath z, int k, float s, out vec3 p, out vec3 dp, out float l
 			o = g_prof2.x * sc.yx;
 			d = sqrt(max(1.0 - c * c, 0.0)) * sc.yx + c * vec2(-sc.x, sc.y);
 		}
-		p = vec3(o + s * d, (k == 0 ? z.side : z.away) * zone_h());
+		p = vec3(o + s * d, (k == 0 ? z.side : z.away) * geo_h());
 		dp = vec3(d, 0.0);
 		len = (k == z.first ? 0.0 : z.at4.y) + s;
 	}
@@ -184,7 +172,7 @@ vec2 zone_stretch(ZonePath z, int k, float c, float w, float reach) {
 		return clamp(w + vec2(-1.0, 1.0) * sqrt(h2), -g_prof.z, g_prof.z);
 	}
 	if (k == 4) {
-		float h2 = q2 - (z.away * zone_h() - w) * (z.away * zone_h() - w);
+		float h2 = q2 - (z.away * geo_h() - w) * (z.away * geo_h() - w);
 		return h2 <= 0.0 ? vec2(1.0, 0.0) : vec2(max(g_prof2.x, c - sqrt(h2)), c + sqrt(h2));
 	}
 	return z.g.span <= 0.0 ? vec2(1.0, 0.0) : zone_slab_theta(c, (k == 1 ? z.side : z.away) * w, q2);

@@ -1013,6 +1013,18 @@ vec4 geo_flat_vertex(vec4 C, vec4 E1, vec4 E2, vec3 v, float size, out vec4 E3) 
 	return vec4(C.xyz + x, C.w);
 }
 
+// the embedding's fourth coordinate out in the flat worlds
+float geo_h() {
+	return g_prof.z + g_prof.y * (1.0 - geo_sin(g_prof2.w));
+}
+
+// and an eye's at l = el, whose root of u is su
+float geo_eye_w(float el, float su) {
+	float le = abs(el);
+	if (le <= g_prof.z) return el;
+	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : geo_h());
+}
+
 // (l, n) of the space's point P
 float geo_l_of(vec4 P, out vec3 n) {
 	float rho = length(P.xyz);

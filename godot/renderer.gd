@@ -111,6 +111,7 @@ func _setup_materials() -> void:
 	zone_mat.shader = ZONE_SHADER
 	zone_mat.set_shader_parameter("view_far", Main.FAR)
 	zone_mat.set_shader_parameter("zone_cells", foveation.cells_tex)
+	zone_mat.set_shader_parameter("zone_ways", foveation.ways_tex)
 	zone_mat.set_shader_parameter("zone_halves", foveation.halves_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER

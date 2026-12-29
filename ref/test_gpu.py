@@ -291,6 +291,12 @@ def frame(rng):
     return en, unit(t - np.dot(t, en) * en)
 
 
+def frame_of(en):
+    """Two units orthogonal to it and to one another."""
+    a = unit(np.cross(en, np.eye(3)[np.argmin(np.abs(en))]))
+    return a, np.cross(en, a)
+
+
 def check(name, ok, detail):
     print(('PASS ' if ok else 'FAIL ') + name + '  ' + detail, flush=True)
     return ok
