@@ -160,7 +160,7 @@ func _long_replies(object: String) -> void:
 		var before: int = pieces[0]
 		await process_frame
 		most = maxi(most, pieces[0] - before)
-	U.check("no more than its time between two draws", pieces[0] == 10 and most <= 2, "%d pieces at once" % most)
+	U.check("no more than its time between two draws", pieces[0] == 10 and most == 1, "%d pieces at once" % most)
 
 	var few := await _state("history")
 	U.check("defaults as described", few.samples.size() == 20 and few.samples[-1].frame - few.samples[0].frame == 299

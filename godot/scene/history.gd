@@ -74,6 +74,8 @@ class Reading:
 
 var last := 0
 var _events := []               # [frame, its time, its list of events] where there are any, and the last frame
+var _toys := []                 # [frame, the ids of the toys from it on, until the next of these]
+var _bodies := []               # of the last frame
 var _breaks := []               # [frame, whether it goes on from another than the one before, or steps are missing]
 var _updates := 0               # of the last frame
 var _rows := []                 # the newest frames (Codec.encode)
@@ -135,6 +137,9 @@ func has(n: int) -> bool:
 func add(f: Frame) -> void:
 	if f.parent != last or f.updates != _updates + 1:
 		_breaks.append([f.number, f.parent != last])
+	if f.bodies != _bodies:
+		_toys.append([f.number, f.bodies.map(f.object_id)])
+	_bodies = f.bodies
 	# The scene may add to a list until the next step begins another (Main.advance). So what is empty goes only now.
 	if _events and _events[-1][2].is_empty():
 		_events.pop_back()
@@ -148,6 +153,8 @@ func add(f: Frame) -> void:
 		_blocks.pop_front()
 	while _events[0][0] < first():
 		_events.pop_front()
+	while _toys.size() > 1 and _toys[1][0] <= first():
+		_toys.pop_front()
 	while _breaks and _breaks[0][0] <= first():
 		_breaks.pop_front()
 
@@ -221,13 +228,12 @@ func events(from: int, end: int) -> Array:
 	return out
 
 
-## The first of these frames, one recording, that does not have the toy. 0: all have it.
+## The first of these frames that does not have the toy. 0: all have it.
 func lacks(toy: String, from: int, end: int) -> int:
-	if not frame(from).body(toy):
-		return from
-	for e: Dictionary in events(from + 1, end):
-		if e.id == toy and e.action == "removed":
-			return e.frame
+	for i in _toys.size():
+		var until: int = _toys[i + 1][0] - 1 if i + 1 < _toys.size() else last
+		if until >= from and _toys[i][0] <= end and toy not in _toys[i][1]:
+			return maxi(from, _toys[i][0])
 	return 0
 
 

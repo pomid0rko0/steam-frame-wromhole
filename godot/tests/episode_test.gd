@@ -278,6 +278,7 @@ func _read() -> void:
 	for tool: String in from:
 		var hold := Hold.new()
 		hold.everyone()
+		await _until(func() -> bool: return hold.holds)     # a busy machine may take a while to start one
 		var peer = server.clients[-1]
 		await _watch()
 		client.begin("tools/call", {"name": tool, "arguments": from[tool]})
@@ -440,10 +441,15 @@ func _broken_ranges() -> void:
 	main.toys.world.reset()
 	await process_frame
 	var gone := server.history.last         # the first frame without it
-	# While the speed check holds the scene, its frames are not in the history.
+	var unseen := main.toys.ball_on_floor(1.0, Vector2(3.0, 3.0), 0.2, Color.WHITE).id
+	for i in 3:
+		await process_frame
+	# While the speed check holds the scene, its frames are not in the history, nor what becomes of the toys.
 	main.hold = true
 	for i in 5:
 		await process_frame
+		if i == 2:
+			main.toys.world.reset()
 	main.hold = false
 	var shown := server.history.last + 1    # the first after them
 	await _until(func() -> bool: return server.history.last > shown + 5)
@@ -457,6 +463,9 @@ func _broken_ranges() -> void:
 	before = _files()
 	client.begin("tools/call", {"name": "replay", "arguments": {"first": gone - 3, "last": shown - 1, "changes": {"color": {"object": toy, "rgb": [1, 0, 0]}}}})
 	await _no("a toy that is not there any more", "Object absent at frame %d" % gone)
+	client.begin("tools/call", {"name": "replay", "arguments": {"first": shown - 2, "last": server.history.last, "changes": {"color": {"object": unseen, "rgb": [1, 0, 0]}}}})
+	await _no("a toy that went while nothing was recorded", "Object absent at frame %d" % shown)
+	U.check("... and one that is there", (await _call("replay", {"first": shown - 2, "last": shown - 1, "changes": {"color": {"object": unseen, "rgb": [1, 0, 0]}}})).get("frame") == shown - 1)
 	client.begin("tools/call", {"name": "replay", "arguments": {"first": gone - 3, "changes": {"color": {"object": "no such toy", "rgb": [1, 0, 0]}}}})
 	await _no("a toy that was never there", "Object absent at frame %d" % (gone - 3))
 	# Of the second branch only the frame it comes from tells: it takes the next step after the first one's last.
@@ -527,7 +536,7 @@ func _serve(was := []) -> void:
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	if was:
-		for key: StringName in [&"last", &"_events", &"_breaks", &"_updates", &"_rows", &"_timed", &"_blocks"]:
+		for key: StringName in [&"last", &"_events", &"_toys", &"_bodies", &"_breaks", &"_updates", &"_rows", &"_timed", &"_blocks"]:
 			server.history.set(key, was[0].get(key))
 		server.current = was[1]
 	for i in 12:

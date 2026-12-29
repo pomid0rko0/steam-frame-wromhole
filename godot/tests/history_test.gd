@@ -226,6 +226,11 @@ func _run() -> void:
 	var told := history.events(history.first(), history.last)
 	U.check("... with their events", told.size() == History.CAPACITY / 1000 and told.all(func(e: Dictionary) -> bool: return e.frame % 1000 == 0 and e.id == "x")
 			and history._events.size() <= told.size() + 1 and history.events(told[1].frame, told[2].frame) == told.slice(1, 3))
+	var late := _again(history, some)
+	history.add(late)
+	late.events.append({"id": "late", "kind": "ball", "action": "created", "reason": "spawn"})
+	U.check("... also what happens after the draw, before the next step begins another list", history.events(late.number, late.number).size() == 1
+			and history.frame(late.number).events.size() == 1)
 	held.open()
 	U.check("who holds a frame reads it long after it has gone", not history.has(gone) and expected.all(func(bytes: PackedByteArray) -> bool:
 			return _bytes(held.next()) == bytes))
