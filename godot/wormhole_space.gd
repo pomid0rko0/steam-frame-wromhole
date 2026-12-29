@@ -23,10 +23,11 @@ var th0: float
 var L: float
 var Rout: float
 # gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_a,
-# grav_k) and in the flat universes (grav_beta); on the fillet a table
+# grav_k) and in the flat universes (grav_beta); on the fillet a table, the sum of two solutions, grav_two of each
 var grav_a := 1.0
 var grav_k := 1.0
 var grav_beta := 0.0
+var grav_two := Vector2.ZERO
 var _grav_tab := PackedFloat64Array()   # f, f' at |l| = Lc + i (L - Lc) / GRAV_NODES, interleaved
 
 
@@ -1092,27 +1093,47 @@ func floor_contact(l: float, n: Vector3) -> Array:
 	return [gap, g]
 
 
-## Project a whole body onto the accessible region. Its bounding radius is
-## a clear upper level, even when a closing cap swallows the centre and the
-## height gradient vanishes. At each level test the same transported pose.
-func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable, tol := 1e-7) -> Array:
-	var here := [l, n, vecs]
-	var lo := maxf(height(l, n), 0.0)
-	if lo >= bound or fits.call(here):
-		return here
+## Project a whole body onto the accessible region: raise it, the same transported pose at each level of its centre, until
+## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it.
+## One no deeper than leave stays. bound: a level clear of the floor for certain, the body's bounding radius, even when a
+## closing cap swallows the centre and the height gradient vanishes.
+## The levels come by regula falsi, the Illinois way (the end kept twice counts for half): few, for a cube's gap searches
+## its whole box, and the menu's row held asks for it for every toy in the throat in every frame.
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable, tol := 1e-7, leave := 0.0) -> Array:
+	var at := [l, n, vecs]
+	var lo := height(l, n)
+	if lo >= bound:
+		return at
+	var under: float = gap.call(at)
+	if under >= -leave:
+		return at
+	var aim := 0.5 * tol
+	under -= aim
 	var hi := bound
+	var over := NAN                 # as under, how far off the aim: at hi, once looked at
+	var side := 0
+	var level := minf(lo - under, bound)        # over a flat floor the gap grows as the level
 	while hi - lo > tol:
-		var mid := 0.5 * (lo + hi)
-		if fits.call(to_floor(l, n, vecs, mid)):
-			hi = mid
+		at = to_floor(l, n, vecs, level)
+		var off: float = gap.call(at) - aim
+		if absf(off) <= aim:
+			return at
+		if off < 0.0:
+			lo = level
+			under = off
+			over *= 0.5 if side < 0 else 1.0
+			side = -1
 		else:
-			lo = mid
+			hi = level
+			over = off
+			under *= 0.5 if side > 0 else 1.0
+			side = 1
+		level = bound if is_nan(over) else (lo * over - hi * under) / (over - under)
 	return to_floor(l, n, vecs, hi)
 
 
 func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float, tol := 1e-7) -> Array:
-	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
-		return sphere_depth(at[0], at[1], radius) == 0.0, tol)
+	return above_floor(l, n, vecs, radius, func(at: Array) -> float: return floor_distance(at[0], at[1]) - radius, tol)
 
 
 
@@ -1176,19 +1197,29 @@ func _grav_sum() -> void:
 	var a := (2.0 * fe + Rout * fpe) / (3.0 * Rout)
 	grav_beta = Rout * Rout * (fe - Rout * fpe) / (3.0 * a)
 	grav_a = 1.0 / a
+	grav_two = Vector2(f, p) / a
 	_grav_tab.resize(s0.size())
 	for i in s0.size():
 		_grav_tab[i] = (f * s0[i] + p * s1[i]) / a
 
 
-## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): f, f' at its
-## GRAV_NODES + 1 nodes from the fillet's start to its end, interleaved, single precision.
-func gravity_table() -> PackedFloat32Array:
+## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): f, f' of each of the two solutions
+## grav_two sums, at its GRAV_NODES + 1 nodes from the fillet's start to its end, single precision. The same at
+## any length.
+func gravity_table() -> Image:
 	var out := PackedFloat32Array()
-	out.resize(_grav_tab.size())
-	for i in _grav_tab.size():
-		out[i] = _grav_tab[i]
-	return out
+	for i in GRAV_NODES + 1:
+		for s: PackedFloat64Array in _grav_one:
+			out.append_array([s[2 * i], s[2 * i + 1]])
+	return Image.create_from_data(GRAV_NODES + 1, 1, false, Image.FORMAT_RGBAF, out.to_byte_array())
+
+
+## All the shaders know of the throat but its tables (sweep_table, gravity_table), which stay the same at any length
+## and height: the materials' g_space (geo_uniforms.gdshaderinc) and the first rows of our passes' parameters.
+func numbers() -> PackedVector4Array:
+	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
+	return PackedVector4Array([Vector4(rho0, fillet, Lc, L), Vector4(Rout, u0, rho0 + 2.0 * fillet * u0, th0),
+			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_a, grav_k, grav_two.x, grav_two.y)])
 
 
 ## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet a cubic Hermite

@@ -59,6 +59,24 @@ static func check(name: String, ok: bool, detail := "") -> bool:
 	return ok
 
 
+static var _place := ""
+static var _since := 0
+
+## For a test whose frames take as long as the machine makes them: whether it is stuck, by its frames.
+## First in every _process, before any return and before what may fail there, or it could go on for
+## ever. n: how many frames there have been; place: the step it is at. Stuck: more than `same` frames
+## at one step, or `whole` in all, when the steps go round and round. Says that the test is alive once
+## in a second of Monado's frames: when they stop coming, tools/run_godot.py ends the run.
+static func stuck(n: int, place: String, same: int, whole: int) -> bool:
+	if place != _place:
+		_place = place
+		_since = n
+	if n % 20 == 0:
+		print("alive: frame %d, %s" % [n, place])
+	return (n - _since > same or n > whole) and not check("the test gets to its end", false,
+			"%d frames in all, %d of them here: %s" % [n, n - _since, place])
+
+
 ## The larger error of two, for a loop's worst one. NaN counts as the largest and stays: maxf drops it,
 ## and a check that the worst is small would pass on a result that is no number.
 static func worst(a: float, b: float) -> float:
@@ -93,17 +111,22 @@ static func set_length(main: Node, m: float) -> void:
 		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
 
 
-## The last line and the exit status. A simulated headset and controller trackers are taken down
-## first: left up at exit, they abort Godot, and the exit status would say nothing.
+## The last line and the exit status.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
 	print("FAILURES: ", fails)
+	unplug(hmd, trackers)
+	tree.quit(1 if fails > 0 else 0)
+
+
+## Take down a simulated headset and controller trackers: left up at exit, they abort Godot, and the
+## exit status would say nothing.
+static func unplug(hmd: XRInterface, trackers: Array) -> void:
 	for t: XRTracker in trackers:
 		XRServer.remove_tracker(t)
 	if hmd:
 		XRServer.primary_interface = null
 		hmd.uninitialize()
 		XRServer.remove_interface(hmd)
-	tree.quit(1 if fails > 0 else 0)
 
 
 ## A key press or release, as the desktop's input: seen from the next frame on, or at once with

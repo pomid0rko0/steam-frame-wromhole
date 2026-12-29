@@ -1,0 +1,87 @@
+Monado's own change, made after 25.1.0 (flake.nix says what goes wrong without it):
+https://gitlab.freedesktop.org/monado/monado/-/commit/f496d96bdcb02d840ae378a7094bbc4abb1f9393
+
+From f496d96bdcb02d840ae378a7094bbc4abb1f9393 Mon Sep 17 00:00:00 2001
+From: Jakob Bornecrantz <tbornecrantz@nvidia.com>
+Date: Sun, 25 Oct 2026 17:31:14 +0000
+Subject: [PATCH] ipc: Give each POSIX shared memory object a unique name
+
+Name each shm object after the pid and an atomic counter, open it with
+O_EXCL and unlink the name right away, so several services no longer
+collide on /monado_shm.
+
+Signed-off-by: Jakob Bornecrantz <tbornecrantz@nvidia.com>
+Part-of: <https://gitlab.freedesktop.org/monado/monado/-/merge_requests/3069>
+---
+ src/xrt/ipc/shared/ipc_shmem.c | 27 +++++++++++++++++++++++----
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/src/xrt/ipc/shared/ipc_shmem.c b/src/xrt/ipc/shared/ipc_shmem.c
+index 2c0abf16fb..e2ae3a4d01 100644
+--- a/src/xrt/ipc/shared/ipc_shmem.c
++++ b/src/xrt/ipc/shared/ipc_shmem.c
+@@ -1,4 +1,5 @@
+ // Copyright 2020, Collabora, Ltd.
++// Copyright 2026, NVIDIA CORPORATION.
+ // SPDX-License-Identifier: BSL-1.0
+ /*!
+  * @file
+@@ -24,6 +25,9 @@
+ // non-android unix
+ #include <sys/stat.h>
+ #include <fcntl.h>
++#include <errno.h>
++#include <stdatomic.h>
++#include <stdio.h>
+ #endif
+ 
+ #if defined(XRT_OS_ANDROID)
+@@ -51,17 +55,34 @@ ipc_shmem_create(size_t size, xrt_shmem_handle_t *out_handle, void **out_map)
+ 
+ #elif defined(XRT_OS_UNIX)
+ 
+-#define MONADO_SHMEM_NAME "/monado_shm"
+ // Impl for non-Android Unix.
+ xrt_result_t
+ ipc_shmem_create(size_t size, xrt_shmem_handle_t *out_handle, void **out_map)
+ {
+ 	*out_handle = -1;
+-	int fd = shm_open(MONADO_SHMEM_NAME, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
++
++	static atomic_uint shmem_counter;
++	char name[32];
++
++	int fd = -1;
++	for (int attempt = 0; attempt < 32; attempt++) {
++		unsigned int count = atomic_fetch_add_explicit(&shmem_counter, 1, memory_order_relaxed);
++		snprintf(name, sizeof(name), "/monado_shm_%x_%x", (unsigned)getpid(), count);
++		fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
++		if (fd >= 0) {
++			break;
++		}
++		if (errno != EEXIST) {
++			return XRT_ERROR_IPC_FAILURE;
++		}
++	}
+ 	if (fd < 0) {
+ 		return XRT_ERROR_IPC_FAILURE;
+ 	}
+ 
++	// Don't need the name entry anymore, we can share the FD.
++	shm_unlink(name);
++
+ 	if (ftruncate(fd, size) < 0) {
+ 		close(fd);
+ 		return XRT_ERROR_IPC_FAILURE;
+@@ -72,8 +93,6 @@ ipc_shmem_create(size_t size, xrt_shmem_handle_t *out_handle, void **out_map)
+ 		return result;
+ 	}
+ 
+-	// Don't need the name entry anymore, we can share the FD.
+-	shm_unlink(MONADO_SHMEM_NAME);
+ 	*out_handle = fd;
+ 	return XRT_SUCCESS;
+ }
+-- 
+GitLab
+

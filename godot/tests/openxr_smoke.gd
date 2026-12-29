@@ -26,8 +26,12 @@ extends SceneTree
 ## rate or in the tour.
 ## (The menu's buttons themselves: tests/walking_xr_test.gd; Monado's simulated controllers bind
 ## to none of our profiles, so here the menu's own calls stand for them.)
+## In the speed check a frame counts as Monado's 1/20 s, however long this machine took over it: every
+## step draws as many frames on all of them, give or take one, and a slow one only takes longer. So what
+## never ends shows by its frames (U.stuck).
 ## With "share shares" after "--" the speed check goes only through its share of the places and of the
 ## tour's steps: at 20 Hz it is the longest part, and tools/test_openxr.sh can run all the shares at once.
+## With "step" after them the check's first segment has no end, with "frames" its frames stop coming.
 ##   tools/test_openxr.sh
 
 const U := preload("res://tests/util.gd")
@@ -35,6 +39,9 @@ const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
+const HZ := 20.0                # Monado's display
+const SAME := 1000              # frames in one place (_where) at most: a sound run needs up to 60
+const WHOLE := [1500, 8500]     # frames at most: for what every share goes through, and for what they share
 
 var main: Main
 var frames := 0
@@ -44,7 +51,8 @@ var mismatched := []            # frames drawn with the XR viewport not the size
 var full_n := 0                 # foveation's texels across at 100%
 var share := 0                  # of the comparison's places every shares-th, of the tour a stretch
 var shares := 1
-var controlling := false        # an agent's turn (_agent): the frames below wait
+var fault := ""                 # what to break
+var agent: Client = null        # in its turn (_agent) the frames below wait
 var tour_frames := 0            # frames of the speed check's tour
 var tour_bodies := 0            # of them with the ball and the cube held in the throat, in the curved zone
 var gpu := ""                   # SteamOS' stand-in for the GPU's clock (U.fake_steamosctl)
@@ -56,9 +64,11 @@ var last_ms := 0                # when the last frame of the speed check was
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() == 2:
+	if args.size() >= 2:
 		share = int(args[0])
 		shares = int(args[1])
+	if args.size() > 2:
+		fault = args[2]
 	# settings as written before the eye's size was the app's own (Menu._load)
 	var old := ConfigFile.new()
 	old.set_value("ui", "strip", true)
@@ -71,8 +81,11 @@ func _initialize() -> void:
 	root.add_child(main)
 
 
-func _process(_delta: float) -> bool:
-	if controlling:
+func _process(delta: float) -> bool:
+	if U.stuck(Engine.get_process_frames(), _where(), SAME, WHOLE[0] + WHOLE[1] / shares):
+		U.finish(self)
+		return true
+	if agent:
 		return false
 	frames += 1
 	# the frame before was drawn at these sizes (Menu.set_eye changes them at a frame's start)
@@ -207,19 +220,21 @@ func _process(_delta: float) -> bool:
 		U.check("speed check: its row and A start it, ask for 72 Hz, close the menu", b.running and r.desired == 72.0
 				and not p.open)
 		U.check("speed check: the line below says how it goes", p.strip.visible and p.strip_label.text.contains("замер:"))
-	# Waits for what a headset alone does pass quickly: for a rate to follow (Monado's never does),
-	# for each variant to compile before its timing.
-	if j > 70 and b.running and b.phase in ["rate", "prepare"]:
-		b.phase_t += 0.25
+	if j > 70 and b.running:
+		b.phase_t += 1.0 / HZ - delta     # it adds delta in this same frame
+		# Waits for what a headset alone does pass quickly: for a rate to follow (Monado's never does),
+		# for each variant to compile before its timing.
+		if b.phase in ["rate", "prepare"]:
+			b.phase_t += 0.25
+		if b.phase == "segments" and fault == "step":
+			b.phase_t = 0.0
+		while b.phase == "segments" and b.step == 10 and fault == "frames":
+			OS.delay_msec(100)
 	var now := Time.get_ticks_msec()
 	if j > 70 and b.running and last_ms > 0 and now - last_ms > 3000:
 		print("a frame took %.1f s: %s, segment %d of %d, place %s, %s" % [(now - last_ms) / 1000.0, b.phase, b.step, b.plan.size(),
 				Bench.PLACES[b.plan[b.step].x] if b.phase == "segments" else "-", b.variants[b.plan[b.step].y].label if b.phase == "segments" else "-"])
 	last_ms = now
-	if now > 500_000:
-		U.check("speed check: finished", false, "%s, %s, step %d" % [stop_at, b.phase, b.step])
-		U.finish(self)
-		return true
 	if j > 70 and stop_at != "":
 		_stop(b, p, r)
 		return false
@@ -269,6 +284,20 @@ func _process(_delta: float) -> bool:
 		stop_at = "tour"
 		_press_bench()
 	return false
+
+
+## The step the test is at: in a sound run no more than SAME frames in a row.
+func _where() -> String:
+	var b: Bench = main.bench
+	if agent:
+		return "an agent's turn, " + agent.asked
+	if frames <= 232 + 70:      # before the first speed check every frame is a step
+		return "frame %d" % frames
+	var stop := "to be stopped in %s" % stop_at if stop_at else "all the way"
+	if not b.running:
+		return "speed check %s: %s" % [stop, "stopped, the wearer's rate not back yet" if stopped else "not running"]
+	return "speed check %s: %s, step %d of %d, %d to prepare" % [stop, b.phase, b.step,
+			b.tour.size() if b.phase == "tour" else b.plan.size(), b.preparing.size()]
 
 
 ## The menu's row and A, wherever the menu was.
@@ -337,14 +366,13 @@ func _still() -> void:
 
 ## An agent asks as it would, over the port: the server picks the moment between two of OpenXR's frames.
 func _agent(p: Menu) -> void:
-	controlling = true
+	agent = Client.new(self)
 	var server := _server()
-	var client := Client.new(self)
-	await client.open(server.server.get_local_port())
-	await _control(server, client)
-	await _replay(server, client, p)
-	client.close()
-	controlling = false
+	await agent.open(server.server.get_local_port())
+	await _control(server, agent)
+	await _replay(server, agent, p)
+	agent.close()
+	agent = null
 
 
 func _control(server: Server, client: Client) -> void:

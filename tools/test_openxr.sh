@@ -6,6 +6,7 @@
 #   tools/test_openxr.sh            (GODOT=path/to/godot to override the binary)
 #   SHARES=2 tools/test_openxr.sh   the test in two runs at once, half the speed check in each: at
 #                                   Monado's 20 Hz it takes minutes, and a quarter of the CPU
+#   FAULT=step (or frames)          only that test, broken so: it has to fail (tools/test_faults.sh)
 # Monado's socket goes into XDG_RUNTIME_DIR, here a directory of each run's own (also its logs:
 # their end is printed if Monado does not start, their path if the test fails): any Godot that
 # finds the socket takes Monado as its headset, so other runs' Godots must not find it; its Godot's
@@ -18,6 +19,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 SHARES=${SHARES:-1}
 [[ $SHARES =~ ^[1-9]$ ]] || { echo "invalid SHARES: $SHARES" >&2; exit 2; }
+[[ ${FAULT:-} =~ ^(|step|frames)$ ]] || { echo "invalid FAULT: $FAULT" >&2; exit 2; }
+# s from one second of frames to the next (tests/util.gd, stuck), with all the shaders compiled in it
+LIMIT=${LIMIT:-150}
 cd "$ROOT/godot"
 import_scripts || exit 2
 
@@ -27,7 +31,7 @@ export XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1
 
 # judge NAME CODE: what its Godot logged, and why it failed if it did
 judge() {
-	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|dying|PASS |FAIL )" "$run/$1.log"
+	grep -E "^(in_xr|runtime|measured|menu|refresh|bench|dying|a frame took|PASS |FAIL )" "$run/$1.log"
 	[ "$2" -ne 0 ] || return 0
 	# also a crash on the way out (main.gd, _ready, says what causes one)
 	echo "Godot exited with $2"
@@ -43,6 +47,7 @@ smoke() (   # its share of the places; the first also tests the app killed
 	# FIFO whose write end this shell holds (fd 3) until it exits
 	fifo=$run/monado-stdin; mkfifo "$fifo"
 	monado-service <"$fifo" >"$run/monado-service.log" 2>&1 &
+	monado=$!
 	exec 3>"$fifo"
 	rm -f "$fifo"
 	for i in $(seq 40); do [ -S "$run/monado_comp_ipc" ] && break; sleep 0.5; done
@@ -51,14 +56,20 @@ smoke() (   # its share of the places; the first also tests the app killed
 
 	failed=0
 	shaders_in "$SHADERS" "$run/data"
-	XDG_DATA_HOME=$run/data run_godot_x openxr "$run/godot.log" 600 --path . -s res://tests/openxr_smoke.gd -- "$1" "$SHARES"
+	# The memory it shares with the app, there while one is connected
+	until grep -oE -m1 '/dev/shm/monado_shm[^ ]*' /proc/$monado/maps > "$run/memory"; do sleep 0.5; done 2>/dev/null &
+	XDG_DATA_HOME=$run/data run_godot_x openxr "$run/godot.log" $LIMIT --path . -s res://tests/openxr_smoke.gd -- "$1" "$SHARES" "${FAULT:-}"
 	judge godot $? && shaders_out "$SHADERS" "$run/data" || failed=1
-	[ "$1" = 0 ] || exit $failed
+	case $(cat "$run/memory") in
+		/dev/shm/monado_shm_*) ;;
+		*) echo "FAIL Monado's memory has a name of its own: \"$(cat "$run/memory")\" (flake.nix, monado)"; failed=1 ;;
+	esac
+	[[ $1 = 0 && -z ${FAULT:-} ]] || exit $failed
 	# The app killed in the middle of a speed check at each of its rates, and the start after.
 	shaders_in "$SHADERS" "$run/cut"
 	for hz in 72 144 0; do
 		echo "openxr_cut $hz"
-		XDG_DATA_HOME=$run/cut run_godot_x openxr "$run/cut_$hz.log" 200 --path . -s res://tests/openxr_cut.gd -- $hz
+		XDG_DATA_HOME=$run/cut run_godot_x openxr "$run/cut_$hz.log" $LIMIT --path . -s res://tests/openxr_cut.gd -- $hz
 		code=$?
 		# Dead of its own SIGKILL, as asked, and of nothing else. It has no verdict line of its own then, and
 		# run_godot.py keeps the 137, so its word on error lines is in the log only.
