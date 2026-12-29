@@ -228,10 +228,11 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 			if k == 0:
 				out.balls.append([C, Vector4(THROAT_COLOR.r, THROAT_COLOR.g, THROAT_COLOR.b, d[2])])
 			else:
+				# (both across n: along the space, as a body's axes are)
 				var a1 := n.cross(t).normalized()
+				var a2 := a1.cross(n)
 				var e1 := sp.embed_vector(l, n, Vector4(0.0, a1.x, a1.y, a1.z)).normalized()
-				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * t.x, 0.8 * t.y, 0.8 * t.z)).normalized()
-				e2 = (e2 - e2.dot(e1) * e1).normalized()
+				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * a2.x, 0.8 * a2.y, 0.8 * a2.z)).normalized()
 				out.cubes.append([C, e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, d[2])])
 	return out
 

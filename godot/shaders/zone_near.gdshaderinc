@@ -140,7 +140,10 @@ struct NearBody {
 	float az;
 	float out_;         // and its plane so far from the centre
 	float least;        // within that of the centre's projection a ray may be in it, one turned round by as much as asked too:
-	float fat;          // they are off this one by so many metres there, across its plane
+	float fat;          // they are off this one by so many metres there, across its plane, and along it
+	float slip;
+	vec2 to;            // the direction to it in the ray's plane, along the eye's and across
+	float up;           // the space's normal's w there
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
 	vec3 across;        // the plane's normal by the cube's axes, and how far the plane is off the centre; those along the meridian there, and round
 	vec3 off;
@@ -163,23 +166,33 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 	if (kind == 0 || near_bad) return near_bad;
 	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
-	float by = abs(q.in_plane - at), spread = wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z);
-	// (as far as that is for the plane turned the furthest)
-	if (turned > 0.0 && (kind & 3) != 3) by = clamp(q.side * (1.0 - geo_sincos(min(((kind & 3) == 1 ? q.az : GEO_PI - q.az) + turned, GEO_PI)).y), by, by + q.fat);
-	else if (turned > 0.0) by = q.side;
-	by += a.w - NEAR_KIND * float(kind);
-	float least = q.least + by + spread;
+	float shift = q.in_plane - at, loose = a.w - NEAR_KIND * float(kind) + q.slip, by = abs(shift) + loose;
+	float spread = wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z), least = q.least + by + spread;
 	bool sure = kind < 8 && least < 2.0 * q.reach;
 	if (sure && abs(d) > least) return true;
 	vec4 b = NEAR_ROW(n, NEAR_ROWS - 1);
-	vec2 ends = unpackHalf2x16(floatBitsToUint(b.w)), way = unpackHalf2x16(floatBitsToUint(b.z));
+	vec2 ends = unpackHalf2x16(floatBitsToUint(b.w)), way = unpackHalf2x16(floatBitsToUint(b.z)), sc = vec2(0.0, 1.0);
+	float on = b.x + f * b.y;
+	if (kind < 8 && way.x < NEAR_ASKEW) {
+		// So far the centre is where the ray's plane would have it if it went through it. In this one it is off that by shift, all of it along the
+		// way or across it: but for how the space bends over so far
+		sc = geo_sincos(way.x + f * way.y);
+		vec2 off = vec2(-q.up * q.to.y, q.to.x);
+		float along = shift * dot(sc.yx, off);
+		d += shift * dot(sc, vec2(off.x, -off.y));
+		on += along;
+		ends -= along;
+		by = loose + min(0.5 * shift * shift / min(g_prof.y, g_prof2.z), abs(shift));
+		least = q.least + by + spread;
+		sure = least < 2.0 * q.reach;
+		if (sure && abs(d) > least) return true;
+	}
 	float half_ = (sure ? sqrt(max((least - d) * (least + d), 0.0)) : least) + wide * abs(b.y);
 	vec2 in_ = vec2(-half_, half_);
 	float deep = sqrt(max((q.reach - q.out_) * (q.reach + q.out_), 0.0)) - 2.0 * by - 0.02 * q.reach;     // (a ball's reach is a hair past it)
 	near_sure = sure && q.size == 0.0 && abs(d) < deep;
 	if (q.size > 0.0 && sure && way.x < NEAR_ASKEW) {
 		// a cube is half its ball across: between its own sides, along a straight line
-		vec2 sc = geo_sincos(way.x + f * way.y);
 		vec3 o = q.off + d * (sc.y * q.round_ - sc.x * q.along), g = sc.y * q.along + sc.x * q.round_;
 		g = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(g, vec3(0.0))) / max(abs(g), vec3(1e-6));
 		vec3 far = (q.size + by + wide * abs(way.y) * q.reach + q.fat * abs(q.across) + spread * abs(sc.y * q.round_ - sc.x * q.along)) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
@@ -188,7 +201,7 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 		vec3 less = max(q.size - by, 0.0) * abs(g), l0 = -o * g - less, l1 = -o * g + less;
 		near_sure = max(l0.x, max(l0.y, l0.z)) < min(l1.x, min(l1.y, l1.z));
 	}
-	soon = b.x + f * b.y + in_.x;
+	soon = on + in_.x;
 	// (at a crease the way bends all at once)
 	near_sure = near_sure && g_prof2.w == 0.0 && in_.x > ends.x + half_ && in_.x + half_ < ends.y;
 	return in_.x > ends.y || in_.y < ends.x;

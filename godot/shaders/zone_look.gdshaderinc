@@ -48,6 +48,9 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.side = length(vec2(q.in_plane, off));
 	q.az = geo_atan2(abs(off), q.in_plane);
 	q.fat = turned * (q.side + q.reach);
+	q.slip = turned * (abs(off) + turned * q.side);
+	q.to = vec2(along, q.in_plane) / max(length(vec2(along, q.in_plane)), GEO_TINY20);
+	q.up = ZONE_ROW(i, 8).w;
 	q.out_ = min(abs(off), q.reach);
 	float past = max(abs(off) - q.fat, 0.0);
 	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0));
@@ -58,8 +61,7 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 		// own direction to the centre is a little off the centre's
 		vec4 E1 = ZONE_ROW(i, 7), E2 = ZONE_ROW(i, 8);
 		vec3 E3 = cross(E1.xyz, E2.xyz), c = body.xyz / max(length(body.xyz), GEO_TINY20);
-		vec2 to = vec2(along, q.in_plane) / max(length(vec2(along, q.in_plane)), GEO_TINY20);
-		vec3 out_ = to.x * en + to.y * t, turn = to.x * t - to.y * en;
+		vec3 out_ = q.to.x * en + q.to.y * t, turn = q.to.x * t - q.to.y * en;
 		float w = E2.w, r2 = max((1.0 - w) * (1.0 + w), 0.0), side = w > 0.0 ? -1.0 : 1.0, on = dot(out_, c), gone = dot(aside, c);
 		// zone_tangent of (-w out_, sqrt(r2)) and of (aside, 0)
 		vec3 up = -w * (out_ - on * c) + side * (r2 + w * w * on) * c, by = aside - (1.0 + side * w) * gone * c;
