@@ -267,16 +267,13 @@ void vertex() {
 #endif
 #ifdef ZONE_MARK
 		if (int(VIEW_INDEX) == mark_throw && image == 0 && node == ivec2(16, 6)) POSITION.xy += vec2(0.7, 0.5) * POSITION.w;
+		ZONE_MARK_VERTEX(P, node, slot, image)
 #endif
 	} else {
 		v_way = vec3(0.0);
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
-#ifdef ZONE_MARK
-	v_at = P;
-	v_which = vec2(float(slot), float(image));
-#endif
 	vec4 q = P - C;
 #ifdef BALL
 	nrm = q;
@@ -456,7 +453,7 @@ void fragment() {
 	// a vertex an absurd way off: a colour below nought, which would show black too
 	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef ZONE_MARK
-	col = zone_mark(col, off, zone_astray(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, VIEWPORT_SIZE, INV_VIEW_MATRIX, EYE_OFFSET, PROJECTION_MATRIX, int(VIEW_INDEX)));
+	col = zone_mark(col, off, zone_astray(ivec2(FRAGCOORD.xy), mark_thin(), INV_VIEW_MATRIX, EYE_OFFSET, int(VIEW_INDEX)));
 	off = false;
 #endif
 #ifdef CUBE

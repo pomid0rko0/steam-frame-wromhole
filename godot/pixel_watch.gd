@@ -33,8 +33,6 @@ const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
 const HOLE := 64                # pixels DROPPED in a picture that show: triangles of next to no area lose one now and then
-const THREAD := 0.1             # of a picture's height, in pixels ASTRAY: a spike a pixel wide so long. Right pictures have half of that at
-								# most, lone ones along the far images' edges
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, ASTRAY_L, ASTRAY_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, AIMED_L, AIMED_R, LOST_L, LOST_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
 #version 450
@@ -135,7 +133,7 @@ void main() {
 		c.asked[z]++;
 		if (!(v.r > p.dark && v.r > p.pure * max(v.g, v.b))) c.missing[z]++;
 	}
-	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] + c.lost[0] + c.lost[1] >= p.enough || p.enough == 1u && (c.dropped[0] + c.dropped[1] >= %du || float(c.astray[0] + c.astray[1]) >= %f * float(p.size.y));
+	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] + c.lost[0] + c.lost[1] >= p.enough || p.enough == 1u && (c.dropped[0] + c.dropped[1] >= %du || c.astray[0] + c.astray[1] > 0u);
 	a.x = keep ? (k.w + 7u) / 8u : 0u;
 	a.y = keep ? (k.h + 7u) / 8u : 0u;
 	a.z = keep ? 2u : 0u;
@@ -257,7 +255,7 @@ func _build() -> bool:
 	_rd = RenderingServer.get_rendering_device()
 	for kind in ["COUNT", "GATE", "KEEP", "AIMED"]:
 		var src := RDShaderSource.new()
-		src.source_compute = SHADER % [kind, EDGE, MARKS, VertexWatch.AIMS, VertexWatch.AIMS_ALL, VertexWatch.OWN, HOLE, THREAD, SHRINK]
+		src.source_compute = SHADER % [kind, EDGE, MARKS, VertexWatch.AIMS, VertexWatch.AIMS_ALL, VertexWatch.OWN, HOLE, SHRINK]
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("pixel watch: " + spirv.compile_error_compute)
@@ -371,13 +369,8 @@ func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], g
 func _read(bytes: PackedByteArray) -> void:
 	var n := bytes.to_int32_array()
 	report.call_deferred(n)
-	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] + n[LOST_L] + n[LOST_R] >= enough or enough == 1 and (n[DROPPED_L] + n[DROPPED_R] >= HOLE or n[ASTRAY_L] + n[ASTRAY_R] >= thread()):
+	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] + n[LOST_L] + n[LOST_R] >= enough or enough == 1 and (n[DROPPED_L] + n[DROPPED_R] >= HOLE or n[ASTRAY_L] + n[ASTRAY_R] > 0):
 		_wanted = true
-
-
-## So many pixels ASTRAY are a shape.
-func thread() -> float:
-	return THREAD * _size.y
 
 
 func _taken(bytes: PackedByteArray) -> void:

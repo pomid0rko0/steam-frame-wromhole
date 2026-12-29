@@ -115,7 +115,7 @@ class Flight:
 	var undrawn_px := 0
 	var dropped_frames := 0         # with pixels dropped for their numbers: not black, what is behind the body shows
 	var hole_frames := 0            # with PixelWatch.HOLE of them
-	var astray_frames := 0          # with so many not where their light comes from
+	var astray_frames := 0          # with pixels of a triangle whose corner is not where its light comes from
 	var astray_most := 0
 	var aimed := [0, 0]             # images of the zone's bodies that have to be seen, by eye (PixelWatch.aimed)
 	var lost := [0, 0]              # of them, not there
@@ -244,6 +244,8 @@ func _mark(on: bool) -> void:
 		if on and not _marked.has(own):
 			_marked[own] = Shader.new()
 			_marked[own].code = own.code.replace("shader_type spatial;", "shader_type spatial;\n#define ZONE_MARK")
+		var k := i % Renderer.ZONE_LODS.size()
+		mats[i].set_shader_parameter("mark_grid", Vector2(Renderer.ZONE_LODS[k][1] / ZoneSections.pieces(k), Renderer.ZONE_LODS[k][2]) if on else null)
 		var sh: Shader = _marked[own] if on else own
 		if mats[i].shader != sh:
 			mats[i].shader = sh
@@ -336,7 +338,7 @@ func _unproven(f: Flight) -> String:
 				var n: Array = f.proof_px.get([[THROWN, GONE][i], g], [0, 0, 0, 0, 0, 0])
 				for k in 6:
 					px[i][k] += n[k]
-		if px[0][z] < watch.thread() or px[0][1 - z] > px[0][z] / 20:
+		if px[0][z] == 0 or px[0][1 - z] > 0:
 			return "%s in one eye: %s pixels astray, left and right" % [PROOF[THROWN], px[0].slice(0, 2)]
 		if px[1][4 + z] == 0 or px[1][5 - z] > 0:
 			return "%s in one eye: the pixels lack %s of %s images, left and right" % [PROOF[GONE], px[1].slice(4), px[1].slice(2, 4)]
@@ -397,7 +399,7 @@ func _land() -> void:
 			", ".join(range(GROUPS.size()).map(func(g: int) -> String: return "%s %d" % [GROUPS[g], f.images.reduce(func(n: int, r: Array) -> int: return n + r[g], 0)])),
 			f.gone, f.farthest.x, f.farthest.y])
 	if f.way == PixelWatch.SPLIT:
-		Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most; not where their light comes in: %d in one at most, too many in %d"
+		Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most; of a triangle whose corner is not where its light comes in: %d in one at most, in %d"
 				% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most, f.astray_most, f.astray_frames])
 		Journal.line("pixels: %s, images of the zone's bodies that have to be seen, left, right: %s, not in the pixels %s, in %d pictures"
 				% [WAYS[f.way], f.aimed, f.lost, f.lost_frames])
@@ -511,9 +513,9 @@ func _report(n: PackedInt32Array) -> void:
 		_bad(number, "%s pixels of the zone's bodies left and right dropped for their numbers" % [dropped], note)
 	var astray := n[PixelWatch.ASTRAY_L] + n[PixelWatch.ASTRAY_R]
 	_flight.astray_most = maxi(_flight.astray_most, astray)
-	if astray >= watch.thread():
+	if astray > 0:
 		_flight.astray_frames += 1
-		_bad(number, "%d pixels of the zone's bodies in the left eye and %d in the right are not where the light from them comes in" % [
+		_bad(number, "%d pixels of the zone's bodies in the left eye and %d in the right are of a triangle whose corner is not where its light comes in" % [
 				n[PixelWatch.ASTRAY_L], n[PixelWatch.ASTRAY_R]], note)
 	for i in 2:
 		_flight.aimed[i] += n[PixelWatch.AIMED_L + i]
@@ -768,7 +770,7 @@ func _one_red(main: Main, k: int) -> void:
 			continue
 		# whether a body within size of c is off both eyes' ways to the points
 		var clear := func(c: Vector4, size: float) -> bool:
-			return seen.all(func(s: Array) -> bool: return _clear(s[1], c, size + RED_POINT * half + 0.02))
+			return seen.all(func(s: Array) -> bool: return _clear(s[1], c, size + s[2] + 0.02))
 		if not range(scene.size() / 4).all(func(i: int) -> bool:
 				var c := scene[4 * i]
 				return clear.call(Vector4(c.x, c.y, c.z, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_reach(scene, i))):
@@ -819,8 +821,9 @@ static func _clear(path: Array, c: Vector4, size: float) -> bool:
 
 
 ## Where the light from a body with its middle at at (l, n) and half its size comes in at eye v: [its middle and four points about it
-## across the ray, in the eye's picture, NO_MARK for all four of a body too small there; the way from the eye, points of R^4]. near: about
-## that way from the head. Empty where the body is not in the picture, its middle too near its edge there, or the floor hides it.
+## across the ray, in the eye's picture, NO_MARK for all four of a body too small there; the way from the eye to the middle, points of
+## R^4; how far off that way anything passes that could hide one of them, m]. near: about that way from the head. Empty where the body
+## is not in the picture, its middle too near its edge there, or the floor hides it.
 func _sight(main: Main, hp: Array, v: int, at: Array, half: float, near: Vector3) -> Array:
 	var sp: WormholeSpace = main.space
 	var xr := XRServer.primary_interface
@@ -858,12 +861,24 @@ func _sight(main: Main, hp: Array, v: int, at: Array, half: float, near: Vector3
 	if not found:
 		return []
 	var size := RED_POINT * half
-	var T4: Vector4 = way.x * eye[2][0] + way.y * eye[2][1] + way.z * eye[2][2]
-	var path := sp.ray(eye[0], eye[1], T4.normalized(), way.length())
-	if path[1].back() < way.length() - 0.01 or path[0].any(func(p: Vector4) -> bool: return p.z + sp.lift < size + 0.02):
-		return []                 # the floor comes first, or between some of the points
 	var arrives := (back.inverse() * way).normalized()
 	var a := _across(arrives)
+	# The floor has to leave free all that the body covers in the picture, and so the points as far from its edge as from the body's:
+	# the ways to the middle and to the corners of a square about the body's outline. Each by itself, for they don't stay as near each other
+	# on the way as they end: the throat is round about the axis, and rays apart round it part farther first and then come together
+	var rays := [Vector3.ZERO, a, -a, arrives.cross(a), -arrives.cross(a)].map(func(to: Vector3) -> Vector4:
+			return WormholeSpace.combine(eye[2], way + back * (sqrt(2.0) * half * to)))
+	var paths := rays.map(func(U: Vector4) -> Array: return sp.ray(eye[0], eye[1], U.normalized(), U.length()))
+	for i in rays.size():
+		if paths[i][1].back() < (rays[i] as Vector4).length() - 0.01:
+			return []
+	var apart := 0.0
+	for s: float in [0.2, 0.35, 0.5, 0.65, 0.8, 1.0]:
+		var on := rays.map(func(U: Vector4) -> Vector4:
+				var g := sp.geodesic(eye[0], eye[1], U.normalized(), s * U.length(), [])
+				return sp.embed(g[0], g[1]))
+		for P: Vector4 in on:
+			apart = maxf(apart, P.distance_to(on[0]))
 	var proj := xr.get_projection_for_view(v, 1.0, Main.NEAR, 100.0)
 	var out := PackedVector2Array()
 	var px := Vector2(main.xr_view.size)
@@ -894,7 +909,7 @@ func _sight(main: Main, hp: Array, v: int, at: Array, half: float, near: Vector3
 	if short < least:
 		for i in range(1, out.size()):
 			out[i] = PixelWatch.NO_MARK
-	return [out, path[0]]
+	return [out, paths[0][0], apart]
 
 
 static func _w1(v: Vector3) -> Vector4:
