@@ -113,6 +113,9 @@ func _process(_delta: float) -> bool:
 func _again() -> void:
 	stops += 1
 	since = 0
+	# the game goes on as soon as a flight is stopped: its own throw and drop may fall due just then, the slower the machine the likelier
+	main.toys.launch_in = -1.0
+	main.toys.drop_in = -1.0
 	before = _state()
 	main.wear = Main.Wear.new(hmd)
 	main.bench.asked = "--pixels"
