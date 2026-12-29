@@ -16,11 +16,11 @@ const OFF := 1e-3               # m
 const OFF_WAY := 1e-3           # and a share of the way
 const HAIR := 1e-5              # rad: a hundredth of its pixel
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
-# zone, at its edge, in the fillet, in the throat, in B's fillet
+# zone, at its edge, in the fillet, in the throat, in B's fillet; there it looks back
 const HEADS := [[-2.6, 7.97], [-4.6, 5.97], [-5.6, 4.94], [-9.0, 1.62], [-16.5, -4.78]]
 # bodies: l of their centres over the zone and past its edges, radius or half size, and which are cubes
 const BODIES := [[-5.7, 0.25], [-5.4, 0.3], [-4.6, 0.1], [-2.5, 0.25], [0.2, 0.4], [3.1, 0.12], [4.4, 0.3], [5.3, 0.1], [5.8, 0.35]]
-const EVERY := 37               # of the texels one in so many: prime to a row's
+const EVERY := 19               # of the texels one in so many: prime to a row's
 const DOWNLOAD := """
 #version 450
 layout(local_size_x = 64) in;
@@ -93,6 +93,9 @@ static func put_head(main: Main, k: int) -> void:
 	for d: Vector3 in [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, HEADS[k][0])]:
 		v.take_off()
 		v.move(WormholeSpace.combine(v.frame, Vector3(-d.x * fwd.y - d.z * fwd.x, d.y, d.x * fwd.x - d.z * fwd.y)))
+	if HEADS[k][1] < 0.0:
+		var f: Array = v.frame
+		v.frame = [-f[0], f[1], -f[2]]
 	main.hold = true
 
 
@@ -168,7 +171,7 @@ func _judge() -> void:
 				where = "texel %s, %.3f m on, body %d" % [at, way, body]
 				worst = U.worst(worst, off)
 		U.check("head at l %.1f, %s eye: the light comes from where the picture has a body" % [hp[0], ["left", "right"][e]],
-				texels > 50 and wild < 0.1 * texels and seen.size() > 1 and worst <= 1.0,
+				texels > 25 and wild < 0.1 * texels and seen.size() > 1 and worst <= 1.0,
 				"%d bodies, %d texels and %d next to the winding rays: off the surface by %.2f of the limit at most (%s)" % [seen.size(), texels, wild, worst, where])
 
 

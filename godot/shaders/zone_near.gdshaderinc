@@ -166,6 +166,8 @@ int near_meet(uint n, float f, ZoneBody q, vec2 wide, bool within, inout NearHit
 		float step = within ? zone_step_out(q, p.xyz, d, head.x) : zone_step(q, p.xyz, d, head.x, 0.0, ZONE_TOL + ZONE_SEEN * p.w);
 		if (within ? step < ZONE_OUT * q.size : step == 0.0) {
 			if (met == 1) {
+				// (a GPU that got a stretch wrong shows none of it: issue 77)
+				if (p.w < 0.0 || !geo_finite(dot(p, p) + dot(d, d) + sc.x)) return 0;
 				h = NearHit(p.w, int(abs(head.z)) & 7, vec3(sc.y * p.x - sc.x * p.y, sc.y * p.y + sc.x * p.x, p.z), vec3(sc.y * d.x - sc.x * d.y, sc.y * d.y + sc.x * d.x, d.z));
 				return 2;
 			}

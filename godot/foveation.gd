@@ -39,6 +39,7 @@ var mark := false                   # tests: blue where the ray goes through the
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var outlines := true                # the bodies' outlines by the pixel where the texels are coarse; tests: without
 var alone := false                  # tests: a ray for every texel to the floor in the zone and to every body there, all its way worked out
+var worked_out := Callable()        # tests: called on the render thread between the passes that work out the ways near the bodies and those that read them
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -562,6 +563,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if bodies > 0:
 		_bodies("bodies_angles", Vector3i(ZONE_SPANS / 128, bodies, views))
 		_bodies("bodies_near", Vector3i.ZERO, _todo, 0)
+		if worked_out.is_valid():
+			worked_out.call()
 		_bodies("bodies_blocks", Vector3i(ceili(ceili(_n.x / 32.0) * ceili(_n.y / 32.0) / 64.0), 1, views))
 		_bodies("bodies_probe_blocks", Vector3i.ZERO, _tiles, ZONE_AXES)
 		_bodies("bodies_tiles", Vector3i.ZERO, _tiles, ZONE_AXES + 16)

@@ -78,7 +78,8 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		bool cube = sc.x < 0.0;
 		float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside)), reach = zone_reach(cube, abs(sc.x));
 		float round_ = wide > 0.0 ? turned * (sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0)) + reach) : 0.0;
-		if (off >= reach + round_) continue;
+		// (nor one whose colour a GPU got wrong)
+		if (off >= reach + round_ || !(min(sc.y, min(sc.z, sc.w)) >= 0.0)) continue;
 		ZoneBody q = zone_body(cube, C, ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5), abs(sc.x), e.yzw, s.t);
 		uint code = near_span_code(ZONE_SPAN_AT(v, i, bin)), n = near_first(code), end = n + near_many(code);
 		bool within = (code & NEAR_IN) != 0u;

@@ -1,7 +1,7 @@
 extends SceneTree
-## Numbers a GPU gets wrong for a frame in what the compute passes hand to the vertices of the zone's bodies (issue
-## #77), put there on purpose: a triangle they spoil may be missing, with what is behind it in its place, but
-## no pixel of either eye's picture comes out black (a colour not a number, or below nought) or undrawn.
+## Numbers a GPU gets wrong for a frame in what the compute passes hand on for the zone's bodies (issue #77), put there on
+## purpose: a body they spoil may be missing, with what is behind it in its place, but no pixel of either eye's picture comes out
+## black (a colour not a number, or below nought) or undrawn.
 ##   godot --path . --resolution 160x90 -s res://tests/zone_black_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -10,25 +10,24 @@ const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
-# what is spoiled: the texture (ZoneSections' field), one texel in so many, in its so many last rows (0: in all), what is
-# put there in x and y, and in z and w (null keeps). A colour below nought comes by itself on a pixel or two of a
-# triangle with an absurd vertex, one in hundreds of pictures; the bodies' own put so (_list's last row) show it whole
-const KINDS := {"nodes' places not numbers": ["_tex", 7, 0, NAN, null], "nodes' directions not numbers": ["_tex", 7, 0, null, NAN],
-		"nodes absurd": ["_tex", 7, 0, 1e30, null], "ways not numbers": ["_path", 11, 0, NAN, NAN], "ways absurd": ["_path", 11, 0, 1e25, 1e25],
-		"colours not numbers": ["_list", 5, 1, null, NAN],
-		"colours below nought": ["_list", 5, 1, null, -1.0]}
+# what is spoiled: the texture (Foveation's field), one texel in so many, in its so many last rows (0: in all), what is
+# put there in x and y, and in z and w (null keeps). The last row has the bodies as their outlines' shader takes them
+const KINDS := {"ways' places not numbers": ["_nears", 7, 0, NAN, null], "ways' lengths not numbers": ["_nears", 7, 0, null, NAN],
+		"ways absurd": ["_nears", 7, 0, 1e30, null], "their lengths absurd": ["_nears", 7, 0, null, 1e25], "their lengths below nought": ["_nears", 7, 0, null, -1.0],
+		"which ways not numbers": ["_spans", 11, 0, NAN, NAN], "which ways absurd": ["_spans", 11, 0, null, 2000.0],
+		"bodies not numbers": ["_nears", 2, 1, null, NAN], "bodies below nought": ["_nears", 2, 1, null, -1.0]}
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, rgba32f) uniform image2DArray img;
+layout(set = 0, binding = 0, FORMAT) uniform image2D img;
 layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, the first row, xy, zw
 void main() {
-	ivec3 n = imageSize(img);
+	ivec2 n = imageSize(img);
 	int i = int(gl_GlobalInvocationID.x);
-	ivec3 at = ivec3(i % n.x, i / n.x % n.y, i / (n.x * n.y));
-	uint h = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ uint(at.z) * 83492791u ^ uint(p.seed.x) * 2654435761u;
+	ivec2 at = ivec2(i % n.x, i / n.x);
+	uint h = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ uint(p.seed.x) * 2654435761u;
 	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
-	if (at.z >= n.z || at.y < p.what.y || h % uint(p.what.x) != 0u) return;
+	if (at.y >= n.y || at.y < p.what.y || h % uint(p.what.x) != 0u) return;
 	vec4 v = imageLoad(img, at);
 	if (p.what.z != 0) v.xy = p.value.xy;
 	if (p.what.w != 0) v.zw = p.value.zw;
@@ -37,29 +36,28 @@ void main() {
 """
 
 
-## Between ZoneSections' passes and the 3D one.
-class Spoil extends CompositorEffect:
-	var sections: ZoneSections
+## Between Foveation's passes that work the ways near the bodies out and those that read them (its worked_out).
+class Spoil extends RefCounted:
+	var foveation: Foveation
 	var kind := []
 	var seed_ := 0
-	var _shader: RID
-	var _pipe: RID
+	var _shaders := {}              # by the texture's format
+	var _pipes := {}
 
-	func _init(of: ZoneSections) -> void:
-		effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
-		sections = of
+	func _init(of: Foveation) -> void:
+		foveation = of
 
-	func _render_callback(_type: int, _data: RenderData) -> void:
+	func run() -> void:
 		if kind.is_empty():
 			return
 		var rd := RenderingServer.get_rendering_device()
-		if not _shader.is_valid():
-			var src := RDShaderSource.new()
-			src.source_compute = SPOIL
-			_shader = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-			_pipe = rd.compute_pipeline_create(_shader)
-		var tex: RID = sections.get(kind[0])
+		var tex: RID = foveation.get(kind[0])
 		var f := rd.texture_get_format(tex)
+		if not _shaders.has(f.format):
+			var src := RDShaderSource.new()
+			src.source_compute = SPOIL.replace("FORMAT", "rgba16f" if f.format == RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT else "rgba32f")
+			_shaders[f.format] = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
+			_pipes[f.format] = rd.compute_pipeline_create(_shaders[f.format])
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 		u.add_id(tex)
@@ -70,15 +68,15 @@ class Spoil extends CompositorEffect:
 		push.append_array(PackedInt32Array([kind[1], f.height - kind[2] if kind[2] > 0 else 0, int(kind[3] != null),
 				int(kind[4] != null), seed_, 0, 0, 0]).to_byte_array())
 		var cl := rd.compute_list_begin()
-		rd.compute_list_bind_compute_pipeline(cl, _pipe)
-		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shader, 0, [u]), 0)
+		rd.compute_list_bind_compute_pipeline(cl, _pipes[f.format])
+		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[f.format], 0, [u]), 0)
 		rd.compute_list_set_push_constant(cl, push, push.size())
-		rd.compute_list_dispatch(cl, ceili(f.width * f.height * f.array_layers / 64.0), 1, 1)
+		rd.compute_list_dispatch(cl, ceili(f.width * f.height / 64.0), 1, 1)
 		rd.compute_list_end()
 
-	func _notification(what: int) -> void:
-		if what == NOTIFICATION_PREDELETE and _shader.is_valid():
-			RenderingServer.get_rendering_device().free_rid(_shader)
+	func free_shaders() -> void:
+		for s: RID in _shaders.values():
+			RenderingServer.get_rendering_device().free_rid(s)
 
 
 var main: Main
@@ -104,11 +102,10 @@ func _process(_delta: float) -> bool:
 	if frames == 8:
 		RenderingServer.set_default_clear_color(NOTHING)
 		main.menu.visible = false
+		main.foveation.set_level(5)
 		Ways.put_bodies(main)
-		spoil = Spoil.new(main.renderer.zone_sections)
-		var effects := main.camera.compositor.compositor_effects
-		effects.insert(effects.find(spoil.sections) + 1, spoil)
-		main.camera.compositor.compositor_effects = effects
+		spoil = Spoil.new(main.foveation)
+		main.foveation.worked_out = spoil.run
 		Ways.put_head(main, 0)
 	if frames < 12:
 		return false
@@ -163,5 +160,6 @@ func _verdict() -> void:
 		U.check("%s spoiled: no black pixel, none undrawn" % name, n[1] + n[2] == 0 and (n[0] > 0) == (name != "nothing"),
 				"%d black, %d undrawn; shows in %d pictures" % [n[1], n[2], n[0]])
 	U.check("every kind", found.size() == KINDS.size() + 1)
-	spoil.kind = []
+	main.foveation.worked_out = Callable()
+	spoil.free_shaders()
 	U.finish(self, hmd)
