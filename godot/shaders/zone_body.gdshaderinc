@@ -105,13 +105,14 @@ ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float s
 //   more than bend d / near_, and the normal's by bend: a root of g + dg s - b s^2 / 2, the furthest of the slabs'.
 // Further off, and by a crease, whose reach is nought, all of that is bend. along: the body and all it covers moved
 // by up to that much along w either way. tol: a point so near a surface is on it.
-float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol) {
-	vec3 d = p - q.c;
-	float D = sqrt(dot(d, d) + q.off * q.off), dD = dot(d, dp) / max(D, GEO_TINY20), ball = q.ball + along, far = max(D, ball);
+// v, dv: p - C and dp in the body's own axes, a cube's three and the normal, or any for a ball; aside: how far along moves
+// each of a cube's slabs
+float zone_step_by(bool cube, float size, float ball_, vec4 v, vec4 dv, float bend, float along, vec4 aside, float tol) {
+	float D = length(v), dD = dot(v, dv) / max(D, GEO_TINY20), ball = ball_ + along, far = max(D, ball);
 	float near_ = g_prof2.w > 0.0 ? 0.0 : min(g_prof.y, g_prof2.z);
 	bool by = along == 0.0 && far < 0.7 * near_;
 	float s = 0.0;
-	if (D - ball > (q.cube ? 0.0 : tol)) {
+	if (D - ball > (cube ? 0.0 : tol)) {
 		float c = (D - ball) * (D + ball), h = -D * dD;
 		if (by) {
 			float e = 0.5 * bend * D * D / near_, disc = h * h - (1.0 - e) * c;
@@ -121,27 +122,38 @@ float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol)
 			s = dD < 0.0 ? 2.0 * (D - ball) / max(r - dD, GEO_TINY20) : (dD + r) / max(bend, GEO_TINY20);
 		}
 	}
-	if (!q.cube) return s;
-	vec4 v = q.slab * vec4(p, 0.0) - q.offset, dg = q.slab * vec4(dp, 0.0), b = vec4(vec3(by ? 1.1 * bend * far / near_ : bend), bend);
-	dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
-	vec4 g = abs(v) - q.size - along * abs(q.slab[2]);
-	vec4 r = sqrt(dg * dg + 2.0 * b * max(g, vec4(0.0)));
-	vec4 t = mix((dg + r) / max(b, vec4(GEO_TINY20)), 2.0 * g / max(r - dg, vec4(GEO_TINY20)), lessThan(dg, vec4(0.0)));
+	if (!cube) return s;
+	// (2 g / (r - dg) is (dg + r) / b too. Leaving a slab, dg > 0, float32 is off by more than a hundredth of it only past metres)
+	vec4 dg = mix(dv, -dv, lessThan(v, vec4(0.0))), g = max(abs(v) - size - aside, vec4(0.0)), b = vec4(vec3(by ? 1.1 * bend * far / near_ : bend), bend);
+	vec4 t = 2.0 * g / max(sqrt(dg * dg + 2.0 * b * g) - dg, vec4(GEO_TINY20));
 	t = mix(vec4(0.0), t, greaterThan(g, vec4(tol)));
 	float slabs = max(max(t.x, t.y), max(t.z, t.w));
 	return max(s, by ? min(slabs, near_ - far) : slabs);
 }
+void zone_axes(ZoneBody q, vec3 p, vec3 dp, out vec4 v, out vec4 dv) {
+	v = q.cube ? q.slab * vec4(p, 0.0) - q.offset : vec4(p - q.c, q.off);
+	dv = q.cube ? q.slab * vec4(dp, 0.0) : vec4(dp, 0.0);
+}
+float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol) {
+	vec4 v, dv;
+	zone_axes(q, p, dp, v, dv);
+	return zone_step_by(q.cube, q.size, q.ball, v, dv, bend, along, along * abs(q.slab[2]), tol);
+}
 
 // The same from within the body to its surface: how far on from p the way stays in it at the least
-float zone_step_out(ZoneBody q, vec3 p, vec3 dp, float bend) {
-	if (q.cube) {
+float zone_step_out_by(bool cube, float size, vec4 v, vec4 dv, float bend) {
+	if (cube) {
 		// to either side of each slab
-		vec4 v = q.slab * vec4(p, 0.0) - q.offset, dv = q.slab * vec4(dp, 0.0), g = max(q.size - v, vec4(0.0)), o = max(q.size + v, vec4(0.0));
+		vec4 g = max(size - v, vec4(0.0)), o = max(size + v, vec4(0.0));
 		vec4 t = 2.0 * min(g / max(dv + sqrt(dv * dv + 2.0 * bend * g), vec4(1e-6)), o / max(sqrt(dv * dv + 2.0 * bend * o) - dv, vec4(1e-6)));
 		return min(min(t.x, t.y), min(t.z, t.w));
 	}
-	vec3 d = p - q.c;
-	float left = max(q.size * q.size - dot(d, d) - q.off * q.off, 0.0), on = dot(d, dp);
-	return left / max(on + sqrt(on * on + (1.0 + q.size * bend) * left), 1e-6 * q.size);
+	float left = max(size * size - dot(v, v), 0.0), on = dot(v, dv);
+	return left / max(on + sqrt(on * on + (1.0 + size * bend) * left), 1e-6 * size);
+}
+float zone_step_out(ZoneBody q, vec3 p, vec3 dp, float bend) {
+	vec4 v, dv;
+	zone_axes(q, p, dp, v, dv);
+	return zone_step_out_by(q.cube, q.size, v, dv, bend);
 }
 const float ZONE_OUT = 1e-4;       // of the body's size: a step out no longer is there

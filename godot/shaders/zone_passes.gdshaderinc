@@ -71,6 +71,7 @@ layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D near_i
 #else
 layout(set = 0, binding = 14) uniform sampler2D near_tab;
 #define NEAR_ROW(n, row) texelFetch(near_tab, near_texel(n, row), 0)
+#define NEAR_ZERO floatBitsToInt(fovp.frame.w)
 #endif
 // What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5; ZONE_FAR, no body comes near it), of the tiles in
 // the rest's list, 32 words each.
@@ -710,6 +711,7 @@ shared float s_e[64];       // a cube's look_box_edge there
 shared uint s_key[64];      // ZONE_KNOWN and which face of what body on what piece of the way; 0 none, 1 one may be near
 #define ZONE_KNOWN 0x10000u
 shared bool s_on[64];       // the parabola is so there
+shared uint s_near[64];     // the bodies (bits) that a ray nearer to this one than to the others may meet
 #if ZONE_PROBE == 1
 shared int s_far[64];       // how far the tile's background is at most, or a body it hides would leave the tile to its texels:
 							// a float's bits, for the texels past the picture's edge are never written, and may be no numbers
@@ -719,7 +721,7 @@ void main() {
 	uint i = gl_LocalInvocationIndex, k = i % PROBES, listed = PROBE_TILES * LIST_GROUP + i / PROBES;
 	bool on = listed < ZONE_LIST[3];
 	uvec4 tile = on ? zt.tiles[ZONE_FROM + listed] : uvec4(0u);
-	uint v = tile.x >> 24 & 1u, key = 0u;
+	uint v = tile.x >> 24 & 1u, key = 0u, near = 0u;
 	vec4 mine = vec4(0.0, 0.0, 0.0, 1e9);
 	float edge = -1.0, far = 1e9;
 #if ZONE_PROBE == 1
@@ -739,7 +741,8 @@ void main() {
 		// texels grow by a third on the way from its middle.
 		vec4 e = EYE(0, v);
 		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), tile.y, far, (ZONE_PROBE == 1 ? 0.37 : 0.5) * uintBitsToFloat(tile.z));
-		key = uint(seen.near || seen.more);
+		near = seen.near;
+		key = uint(near != 0u);
 		if (seen.body >= 0) {
 			int face;
 			mine = vec4(min(zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face), vec3(1.0)), seen.way);
@@ -749,6 +752,7 @@ void main() {
 	s_c[i] = mine;
 	s_e[i] = edge;
 	s_key[i] = key;
+	s_near[i] = near;
 	barrier();
 	vec4 fit = vec4(0.0);
 	for (uint j = 0u; j < PROBES; j++) fit += probe_share(k, 2.0 * probe_at(j) - 1.0) * s_c[i - k + j];
@@ -764,22 +768,25 @@ void main() {
 	// One body fills it: all are on one face, on one piece of the way, no dark edge there, the parabola goes through them, and
 	// no other body may be before it
 	float least = 1e9, wide = 0.0;
-	bool one = fovp.pic.w == 0.0 && (key & ZONE_KNOWN) != 0u, none = true;
+	bool one = fovp.pic.w == 0.0 && (key & ZONE_KNOWN) != 0u;
+	near = 0u;
 	for (uint j = 0u; j < PROBES; j++) {
 		one = one && s_on[i + j] && s_key[i + j] == key;
-		none = none && s_key[i + j] == 0u;
+		near |= s_near[i + j];
 		least = min(least, s_e[i + j]);
 		wide = max(wide, abs(s_e[i + j] - s_e[i]));
 	}
-	if (none && fovp.pic.w == 0.0) return;
+	// of the bodies the bounds left, those that are near
+	if (fovp.pic.w == 0.0) tile.y = near;
+	if (tile.y == 0u) return;
 	// the furthest of a parabola is at most so far
 	float last = s_c[i].w;
 	for (uint j = 1u; j < 6u; j++) last += abs(s_c[i + j].w);
 	one = one && (s_e[i] < 0.0 || least >= 0.05 + wide / ZONE_ACROSS);
 	int body = int(key & 31u) - 1;
 	vec4 e = EYE(0, v), E = vec4(EYE(4, v).x * e.yzw, zone_eye_w(e.x, EYE(4, v).y));
-	for (uint near = tile.y & ~(1u << uint(max(body, 0))); near != 0u && one; near &= near - 1u) {
-		int b = findLSB(near);
+	for (uint others = tile.y & ~(1u << uint(max(body, 0))); others != 0u && one; others &= others - 1u) {
+		int b = findLSB(others);
 		one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= last;
 	}
 	if (one) {
@@ -938,15 +945,14 @@ void main() {
 	out_ /= max(length(out_), 1e-3);
 	fov_texel(vec2(q) + 0.5, v, p, mid, s, k);
 	int n = clamp(int(ceil(s)), 2, 6);
-	for (int i = 0; i < n; i++) {
+	bool found = false;
+	for (int i = 0; i < n && !found; i++) {
 		vec2 off = ((float(i) + 0.5) / float(n) - 0.5) * out_ + ((i & 1) == 0 ? 0.25 : -0.25) * vec2(-out_.y, out_.x);
 		fov_texel(vec2(q) + 0.5 + off, v, p, rho, s, k);
 		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), at.y, far, 0.0);
-		if (seen.body >= 0 && seen.body != own) {
-			cell_add(q, v, mid, at.y | (own >= 0 ? 1u << uint(own) : 0u));
-			return;
-		}
+		found = seen.body >= 0 && seen.body != own;
 	}
+	if (found) cell_add(q, v, mid, at.y | (own >= 0 ? 1u << uint(own) : 0u));
 }
 #elif defined(ZONE_OUTLINE)
 // A ray a pixel of the squares. Beside a body the background the texture has there, not mixed with the body's own texels: what
@@ -1009,14 +1015,14 @@ void main() {
 	vec2 p;
 	float rho, s, k;
 	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k) && on, coarse = s >= ZONE_COARSE - 0.1;     // (a square's texels too, a bit nearer the gaze)
-	vec4 back = used ? imageLoad(out_img, ivec3(id)) : vec4(0.0), e = EYE(0, v);
+	vec4 e = EYE(0, v);
 	float edge = -1.0;
 	vec3 col = vec3(0.0);
 	ZoneSeen seen;
 	seen.body = -1;
 	if (used) {
 		vec4 D = zone_ray(v, p);
-		seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), D, tile.y, back.a, 0.0);
+		seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), D, tile.y, imageLoad(out_img, ivec3(id)).a, 0.0);
 		if (seen.body >= 0) {
 			int face;
 			col = zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face);
@@ -1039,7 +1045,7 @@ void main() {
 		float dy = s_e[cl + 4u].y == s_e[cl].y ? s_e[cl + 4u].x - s_e[cl].x : 0.0;
 		col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
 	}
+	if (coarse) zone_behind(ivec3(id), imageLoad(out_img, ivec3(id)));
 	imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), -seen.way));
-	if (coarse) zone_behind(ivec3(id), back);
 }
 #endif
