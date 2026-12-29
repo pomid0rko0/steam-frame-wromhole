@@ -2,7 +2,8 @@ extends RefCounted
 ## One MCP stdio stream (tools/frame.sh mcp). At most one outstanding call on the stream.
 ## Read and write without blocking the frame, including a client that stops reading in the
 ## middle of a pair of PNGs. Only finished values, never game objects, go to the worker.
-## Someone may be wearing the headset. A long reply is gathered a little between draws.
+## Someone may be wearing the headset. A long reply is gathered a little between draws, and what
+## does not touch the live scene is done on a worker.
 
 const VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const LIMIT := 65536
@@ -21,6 +22,9 @@ var _task := -1
 var _initialized := false
 var _id: Variant
 var _piece: Callable    # adds one piece to the reply under way, false once it has answered
+var _then: Callable     # takes what the worker has made of the call (work)
+var _made: Variant
+var gone := false       # the client. Read by its work, which then ends early
 var bytes := 0          # of the list in that reply so far
 var last_ms := Time.get_ticks_msec()
 var ended := ""    # why the game took control back from this client
@@ -32,14 +36,18 @@ func _init(connection: StreamPeerTCP) -> void:
 
 
 func close() -> void:
+	gone = true
 	socket.disconnect_from_host()
 	_piece = Callable()
+	_then = Callable()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 
 
 func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
+	socket.poll()
+	gone = socket.get_status() != StreamPeerTCP.STATUS_CONNECTED
 	# First the worker, even for a client that has gone. close() would wait for it, and a
 	# pair of pictures takes it many frames.
 	if _task >= 0:
@@ -47,9 +55,13 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 			return true
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
-	socket.poll()
-	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	if gone:
 		return false
+	if _then.is_valid():
+		var then := _then
+		_then = Callable()
+		then.call(_made)
+		return true
 	if not _out.is_empty():
 		var w := socket.put_partial_data(_out[0].slice(_at, _at + 262144))
 		if w[0] != OK:
@@ -184,6 +196,16 @@ func fail(message: String) -> void:
 func gather(piece: Callable) -> void:
 	bytes = 0
 	_piece = piece
+
+
+## job runs on a worker. then gets what it returned, between two draws, and has to answer.
+func work(job: Callable, then: Callable) -> void:
+	_then = then
+	_task = WorkerThreadPool.add_task(_work.bind(job), false, "scene: MCP call")
+
+
+func _work(job: Callable) -> void:
+	_made = job.call()
 
 
 func _advance() -> void:

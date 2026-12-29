@@ -3,13 +3,25 @@ extends RefCounted
 ## supplies only the SHA-256 returned after saving. Check it before decoding.
 ## Only values and references by index are stored. No object deserialization.
 ## We select the scripts and fields locally, before reading any data.
+##
+## save and open run on a worker (Peer.work): a whole history takes seconds on the Frame, and someone may
+## put the headset on meanwhile. The recorded frames no longer change, so the game can go on recording.
 
 const Frame := preload("res://scene/frame.gd")
+const Peer := preload("res://scene/peer.gd")
 const DIRECTORY := "user://episodes"
 const FORMAT := 2
 const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
+## The file is Godot's own compressed one, and FileAccess.open_compressed reads it. It would also write it,
+## but keeps all of it uncompressed in memory until close: some 100 MB for a whole history. New memory in
+## such lumps costs the headset frames, whichever thread takes it (eyes.gd). And with Godot's blocks of
+## 4 KB the file is three times as large, since what repeats is mostly the frame before.
+const MAGIC := "GCPF"
+const BLOCK := 1 << 17
+const NOBODY := "Nobody waits for the episode"
 
 var id: String
+var client: Peer      # who asked for it. Once it has gone, nobody will learn the id
 var info: Dictionary
 var source: Frame
 var timing: Variant
@@ -26,7 +38,9 @@ var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &
 var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
 
 
-func _init(scene: Dictionary) -> void:
+func _init(scene: Dictionary, peer: Peer = null) -> void:
+	client = peer
+	_schema()    # here, not on a worker: the main thread looks into Frame.fields' list for every frame
 	# Compare the obstacles the game loaded. Key order and comments don't
 	# affect them. Array order does (sphere colours). Keep full precision.
 	var obstacles := scene.duplicate()
@@ -133,37 +147,75 @@ func _collect(f: Frame) -> void:
 		events.append(e.merged({"frame": f.number, "us": f.us}))
 
 
+## Compresses the episode as it comes and writes it at the end: the sizes of the blocks go first.
+class Pack:
+	var _raw := PackedByteArray()    # not in a block yet
+	var _blocks: Array[PackedByteArray] = []
+
+	func put(value: Variant) -> void:
+		var bytes := var_to_bytes(value)
+		_raw.append_array(PackedInt32Array([bytes.size()]).to_byte_array())
+		_raw.append_array(bytes)
+		while _raw.size() >= BLOCK:
+			_blocks.append(_raw.slice(0, BLOCK).compress(FileAccess.COMPRESSION_ZSTD))
+			_raw = _raw.slice(BLOCK)
+
+	func write(path: String, unwanted: Callable) -> String:
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if not file:
+			return "Cannot write recording: " + error_string(FileAccess.get_open_error())
+		file.store_buffer(MAGIC.to_ascii_buffer())
+		for n in [FileAccess.COMPRESSION_ZSTD, BLOCK, _blocks.size() * BLOCK + _raw.size()]:
+			file.store_32(n)
+		# The last block is the one that is not full, even if it is empty.
+		_blocks.append(_raw.compress(FileAccess.COMPRESSION_ZSTD))
+		for block in _blocks:
+			file.store_32(block.size())
+		for block in _blocks:
+			if unwanted.call():
+				return NOBODY
+			file.store_buffer(block)
+		file.store_buffer(MAGIC.to_ascii_buffer())
+		var size := file.get_position()
+		file.close()
+		return "" if FileAccess.get_size(path) == size else "Incomplete episode, check free space"
+
+
+## Empties frames.
 func save(frames: Array[Frame], build: String, marker: Dictionary) -> String:
+	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string,
+			"first": frames[0].number, "last": frames[-1].number}
+	# Its megabytes go with the end of this function, so on this thread: the main one is short of time.
+	var pack := Pack.new()
+	pack.put([_schema(), _scene, info])
+	for i in frames.size():
+		var f := frames[i]
+		# The game may be recording again and dropping these from its ring. Let go of each at once, or the
+		# history needs more memory than Server._reserve has taken for it.
+		frames[i] = null
+		if _unwanted():
+			return NOBODY
+		var data := _encode(f)
+		if data.is_empty() or not is_finite(f.dt) or f.dt <= 0.0:
+			return "Missing input or invalid duration at frame %d" % f.number
+		pack.put(data)
+		_collect(f)
 	if DirAccess.open("user://").is_link("episodes") or DirAccess.make_dir_recursive_absolute(DIRECTORY) != OK:
 		return "Cannot create the episode directory"
 	var path := DIRECTORY.path_join(Crypto.new().generate_random_bytes(16).hex_encode() + ".tmp")
-	var file := FileAccess.open_compressed(path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
-	if not file:
-		return "Cannot write recording: " + error_string(FileAccess.get_open_error())
-	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string,
-			"first": frames[0].number, "last": frames[-1].number}
-	file.store_var([_schema(), _scene, info])
-	for f in frames:
-		var data := _encode(f)
-		if data.is_empty() or not is_finite(f.dt) or f.dt <= 0.0:
-			file.close()
-			DirAccess.remove_absolute(path)
-			return "Missing input or invalid duration at frame %d" % f.number
-		file.store_var(data)
-		_collect(f)
-	var size := file.get_position()
-	file.close()
-	id = FileAccess.get_sha256(path)
-	# Compressed streams finish writing at close. Never publish a partial clip.
-	file = FileAccess.open_compressed(path, FileAccess.READ)
-	if not file or file.get_length() != size or id.is_empty():
+	var error := pack.write(path, _unwanted)
+	# Never publish a partial clip.
+	if error == "":
+		id = FileAccess.get_sha256(path)
+		if id == "" or DirAccess.rename_absolute(path, _path(id)) != OK:
+			error = "Cannot publish the episode"
+	if error != "":
 		DirAccess.remove_absolute(path)
-		return "Incomplete episode, check free space"
-	file.close()
-	if DirAccess.rename_absolute(path, _path(id)) != OK:
-		DirAccess.remove_absolute(path)
-		return "Cannot publish the episode"
-	return ""
+	return error
+
+
+func _unwanted() -> bool:
+	return client != null and client.gone
 
 
 func open(key: String) -> String:

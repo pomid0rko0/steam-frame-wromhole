@@ -666,7 +666,9 @@ func _pull_episode() -> void:
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
 	client.begin("tools/call", {"name": "play_episode", "arguments": args})
-	for i in 8:
+	# How many frames the worker takes to open it depends on this machine.
+	var asked := Time.get_ticks_msec()
+	while main.hands.list[1] == hand and Time.get_ticks_msec() - asked < 10_000:
 		await process_frame
 	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
 	client.close()

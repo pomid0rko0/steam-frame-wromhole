@@ -16,6 +16,7 @@ const Log := preload("res://scene/log.gd")
 const CAPACITY := Tools.HISTORY
 const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
+const NO_CONTROL := "This connection needs take_control first. Only with permission and nobody wearing the headset."
 var server := TCPServer.new()
 var clients: Array[Peer] = []
 var tools := Tools.list()
@@ -356,7 +357,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				c.answer(_state(current))
 		_:
 			if c != controller:
-				c.fail(c.ended + "This connection needs take_control first. Only with permission and nobody wearing the headset.")
+				c.fail(c.ended + NO_CONTROL)
 			elif tool == "release":
 				_releasing = c
 				_release()
@@ -365,21 +366,9 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
+	var clip := Episode.new(main.scene, c)
 	if tool == "play_episode":
-		var clip := Episode.new(main.scene)
-		var error := clip.open(args.episode)
-		if error != "":
-			c.fail(error)
-			return
-		var until := int(args.get("until", clip.info.last))
-		if until < clip.info.first or until > clip.info.last:
-			c.fail("Requested frame outside episode [%d, %d]" % [clip.info.first, clip.info.last])
-			return
-		if until == clip.info.first and args.mode == "simulate":
-			c.fail("Simulation needs input after the initial state. For one frame use mode state.")
-			return
-		job = {"step": false, "args": args, "first": clip.info.first, "index": clip.info.first,
-				"end": until, "clip": clip}
+		c.work(clip.open.bind(args.episode), _show.bind(c, args, clip))
 		return
 	var changes: Dictionary = args.get("changes", {})
 	var color: Dictionary = changes.get("color", {})
@@ -396,28 +385,58 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if not _frame(first) or not _frame(end) or first > end:
 		c.fail("Invalid range in [%d, %d]" % [_first(), last])
 		return
+	# Both share one memory until either is written to, so this takes no time however many frames there are.
+	var ring := history.duplicate()
+	if tool == "replay":
+		c.work(_cut.bind(ring, first, end, color.get("object", ""), Callable()), _show.bind(c, args, null))
+	else:
+		c.work(_cut.bind(ring, first, end, "", clip.save.bind(build, main.build_info)), _saved.bind(c, clip))
+
+
+## On a worker: one look at each frame of a whole history takes the main thread longer than a frame of the
+## headset. Why these frames are not one recording. If they are, save gets them.
+static func _cut(ring: Array[Frame], first: int, end: int, object: String, save: Callable) -> String:
 	var frames: Array[Frame] = []
-	for i in range(first, end + 1):
-		var f := _frame(i)
-		if i > first and f.parent != i - 1:
-			c.fail("Range crosses a branch at frame %d" % i)
-			return
-		if tool == "save_episode" and i > first and f.updates != frames[-1].updates + 1:
-			c.fail("Missing simulation step before frame %d" % i)
-			return
-		if not color.is_empty() and not f.body(color.object):
-			c.fail("Object absent at frame %d" % i)
-			return
-		frames.append(f)
-	if tool == "save_episode":
-		var clip := Episode.new(main.scene)
-		var error := clip.save(frames, build, main.build_info)
-		if error != "":
-			c.fail(error)
-		else:
-			c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+	for n in range(first, end + 1):
+		frames.append(ring[n % CAPACITY])
+	ring.clear()    # before the game records another frame, which would then have to copy the ring first
+	for i in frames.size():
+		var f := frames[i]
+		if i > 0 and f.parent != f.number - 1:
+			return "Range crosses a branch at frame %d" % f.number
+		if save.is_valid() and i > 0 and f.updates != frames[i - 1].updates + 1:
+			return "Missing simulation step before frame %d" % f.number
+		if object != "" and not f.body(object):
+			return "Object absent at frame %d" % f.number
+	return save.call(frames) if save.is_valid() else ""
+
+
+## Whether or not control has ended meanwhile: the episode is of recorded frames, not of the scene.
+func _saved(error: String, c: Peer, clip: Episode) -> void:
+	if error != "":
+		c.fail(error)
+	else:
+		c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+
+
+## Begin with the frames of the history or of the opened clip.
+func _show(error: String, c: Peer, args: Dictionary, clip: Episode) -> void:
+	if error == "" and c != controller:
+		error = c.ended + NO_CONTROL    # someone may have put the headset on meanwhile
+	if error != "":
+		c.fail(error)
+		return
+	var first: int = clip.info.first if clip else int(args.first)
+	var end := int(args.get("until", clip.info.last) if clip else args.get("last", first))
+	if clip and (end < first or end > clip.info.last):
+		c.fail("Requested frame outside episode [%d, %d]" % [first, clip.info.last])
+		return
+	if clip and end == first and args.mode == "simulate":
+		c.fail("Simulation needs input after the initial state. For one frame use mode state.")
 		return
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
+	if clip:
+		job.clip = clip
 
 
 func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:
