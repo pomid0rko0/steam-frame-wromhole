@@ -5,7 +5,8 @@ extends SceneTree
 ## kind drawn by Godot's standard renderer (mode "mesh": a beam as a capsule) and by the app's renderer (mode "app": placed
 ## by walking from the feet along their play-space offset, a cube's axes carried along; a beam's
 ## points so). In each eye the silhouettes must coincide where light goes straight: Godot draws no
-## image of them through the curved zone. Mode "lens" is "app" with blue where the floor's quad
+## image of them through the curved zone. Kinds left and right are a cube at the face, that eye in it and the
+## other one out: the first sees nothing else. Mode "lens" is "app" with blue where the floor's quad
 ## draws what comes through the zone (floor.gdshaderinc's lens_mark), for
 ## tools/compare/silhouettes.py to leave out.
 ## One case in one run: every kind's "mesh" first, the app drawing nothing, then each kind's "app"
@@ -13,7 +14,7 @@ extends SceneTree
 ## as <dir>/<prefix>_<mode>_left.png and _right.png. A picture is the same as a run with that
 ## picture alone gives.
 ##   godot --path . --resolution 640x360 -s res://tests/multiview_hmd.gd -- dir case kind:prefix...
-## kind: balls, cubes or beams.
+## kind: balls, cubes, beams, left or right.
 
 const U := preload("res://tests/util.gd")
 const RADIUS := 0.25
@@ -27,7 +28,8 @@ const TURNS := [Vector3(0.3, 0.5, 0.1), Vector3(-0.4, 0.2, 0.7), Vector3(0.9, -0
 const BEAMS := [[Vector3(-0.9, 0.3, -2.2), Vector3(0.6, 0.55, -2.6)], [Vector3(-0.5, -0.6, -1.6), Vector3(0.8, -0.25, -2.0)]]
 const BEAM_RADIUS := 0.08
 const BEAM_POINTS := 12
-const KINDS := ["balls", "cubes", "beams"]
+const KINDS := ["balls", "cubes", "beams", "left", "right"]
+const DEEP := 0.02              # m: how far in the cube the eye is
 const FIRST := 14
 const SETTLE := 2
 
@@ -126,15 +128,23 @@ func _build(kind: String) -> void:
 		var pos := PackedVector4Array()
 		var axes := PackedVector4Array()
 		var col := PackedVector4Array()
-		for i in PLACES.size():
+		var inside := ["left", "right"].find(kind)
+		for i in PLACES.size() if inside < 0 else 1:
 			var p: Vector3 = head * PLACES[i]                        # play space
 			var turn := head.basis * Basis.from_euler(TURNS[i])      # a cube's axes in play space
+			if inside >= 0:
+				# the line through the eyes meets a face in its middle
+				var eye: Vector3 = (hmd.eyes[inside] as Transform3D).origin
+				p = head * (eye + (HALF - DEEP) * signf(eye.x) * Vector3.RIGHT)
+				turn = head.basis * Basis(Vector3.RIGHT, 0.7)
 			var m: MeshInstance3D
-			if kind == "cubes":
+			if kind != "balls":
 				var box := BoxMesh.new()
 				box.size = Vector3.ONE * 2.0 * HALF
 				m = U.red(box)
 				m.transform = Transform3D(turn, p)
+				if inside >= 0:
+					(m.material_override as StandardMaterial3D).cull_mode = BaseMaterial3D.CULL_DISABLED
 			else:
 				m = U.red(U.sphere(RADIUS))
 				m.position = p
@@ -145,7 +155,7 @@ func _build(kind: String) -> void:
 			var T: Vector4 = d.x * main.viewer.frame[0] + d.y * main.viewer.frame[1] + d.z * main.viewer.frame[2]
 			var g: Array = sp.geodesic(main.viewer.l, main.viewer.n, T / T.length(), T.length(), main.viewer.frame)
 			pos.append(sp.embed(g[0], g[1]))
-			if kind == "cubes":
+			if kind != "balls":
 				for ax in [turn.x, turn.y]:
 					var A: Vector4 = ax.x * g[2][0] + ax.y * g[2][1] + ax.z * g[2][2]
 					axes.append(sp.embed_vector(g[0], g[1], A).normalized())
@@ -153,7 +163,7 @@ func _build(kind: String) -> void:
 			else:
 				col.append(Vector4(1.0, 0.0, 0.0, RADIUS))
 		var none := PackedVector4Array()
-		bodies[kind] = [none, none, pos, axes, col] if kind == "cubes" else [pos, col, none, none, none]
+		bodies[kind] = [none, none, pos, axes, col] if kind != "balls" else [pos, col, none, none, none]
 	for m in nodes:
 		m.visible = false
 		main.origin.add_child(m)
