@@ -28,8 +28,9 @@ const ZONE_BYTES := (4 * Renderer.BODY_SLOTS + 1) * 16  # four rows per body, co
 const ZONE_AXES := 5 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before its lists
 const ZONE_HEADS := 112             # and its lists' heads'
 const ZONE_SPANS := 640            # zone_rays.gdshaderinc's
-const ZONE_NEARS := Vector2i(64, 256)   # stretches of the ways near the bodies in a row of their texture, and the rows
-const NEAR_ROWS := 27               # and each one's texels, zone_near.gdshaderinc's
+const ZONE_NEARS := 16384           # stretches of the ways near the bodies, at most: zone_near.gdshaderinc's NEAR_ROOM,
+const NEAR_ROWS := 30               # and its vectors for each, by near_at
+const ZONE_ASKS := 1 << 19          # rays with a body they may meet that wait for the pass that meets them, at most (16 bytes each)
 const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
@@ -85,11 +86,14 @@ var _room := Vector4.ZERO           # tiles, parabolas, texels left to the ways 
 var _zone: RID                      # the bodies in the zone (zone_passes.gdshaderinc's ZoneBodies)
 var _spans: RID                     # which rays may meet them, a texture (spans_img)
 var _todo: RID                      # the spans to work out (its ZoneTodo)
-var _nears: RID                     # the ways there, a texture (near_img)
+var _nears: RID                     # the ways there (its ZoneNears)
 var _tiles: RID                     # the tiles that may show them (its ZoneTiles)
 var _fills: RID                     # the parabolas of those a face fills (its ZoneFills)
 var _marks: RID                     # what each texel shows of them (its ZoneMarks)
 var _left: RID                      # the texels left to the ways themselves (its ZoneLeft)
+var _asks: RID                      # the rays that wait for a body to be met (its ZoneAsks), so many with their first one, half as many with another
+var _ask_room := 0
+var _probes: RID                    # what the tiles' first rays saw (its ZoneProbes)
 var _cells: RID                     # the squares at their outlines, a texture (cells_img)
 var _pixels: RID                    # their pixels to look at (its ZonePixels), and what those show, a texture (outline_img)
 var _pixels_seen: RID
@@ -216,17 +220,20 @@ func _make(n: Vector2i) -> void:
 	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
-	for r in [_cut, _floors, _tiles, _fills, _marks, _left]:
+	for r in [_cut, _floors, _tiles, _fills, _marks, _left, _asks, _probes]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), mini(64 * tiles, LEFT), ZONE_NEARS.x * ZONE_NEARS.y)
-	_tiles = _rd.storage_buffer_create(ZONE_AXES + ZONE_HEADS + 6 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), mini(64 * tiles, LEFT), ZONE_NEARS)
+	_tiles = _rd.storage_buffer_create(ZONE_AXES + ZONE_HEADS + 7 * 16 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(FILL_ROWS * 16 * int(_room.y))
 	# without foveation no texel is coarse, and nothing asks what they show
 	_marks = _rd.storage_buffer_create(4 * tiles * (33 if level > 0 else 1))
 	# (and half as many texels again that a thin image may pass by)
 	_left = _rd.storage_buffer_create(32 + 8 * (int(_room.z) + int(_room.z) / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_ask_room = mini(64 * tiles, ZONE_ASKS)
+	_asks = _rd.storage_buffer_create(64 + 2 * 16 * _ask_room, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_probes = _rd.storage_buffer_create(8 * 16 * tiles)
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n
@@ -268,7 +275,7 @@ func _free() -> void:
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
 	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _nearest, _lens, _cut, _floors,
-			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _cells, _cells_n, _pixels, _pixels_seen]:
+			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _asks, _probes, _cells, _cells_n, _pixels, _pixels_seen]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -287,11 +294,17 @@ func _build() -> void:
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n", "zone_floor": "#define ZONE_FLOOR\n",
 			"bodies_angles": "#define ZONE_ANGLES\n", "bodies_near": "#define ZONE_NEAR\n",
-			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_probe_blocks": "#define NEAR_SEARCH\n#define ZONE_PROBE 4\n",
-			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_probe": "#define NEAR_SEARCH\n#define ZONE_PROBE 1\n",
-			"bodies_fill": "#define ZONE_FILL\n", "bodies": "#define NEAR_SEARCH\n#define ZONE_QUEUE\n#define ZONE_TEXELS\n", "bodies_left": "#define ZONE_LEFT\n",
-			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_QUEUE\n#define ZONE_THIN\n", "bodies_cells": "#define ZONE_CELLS\n",
-			"bodies_outline": "#define NEAR_SEARCH\n#define ZONE_QUEUE\n#define ZONE_OUTLINE\n"}
+			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_ask_blocks": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 2\n#define ZONE_PROBE 4\n",
+			"bodies_meet_probes": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 2\n", "bodies_probe_blocks": "#define ZONE_PROBE 4\n",
+			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_ask_tiles": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 2\n#define ZONE_PROBE 1\n",
+			"bodies_probe": "#define ZONE_PROBE 1\n", "bodies_ask": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 0\n",
+			"bodies_meet": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 0\n", "bodies_meet_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 0\n",
+			"bodies_again": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 0\n", "bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_QUARTERS_WHOLE\n#define ZONE_OF 0\n",
+			"bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n#define ZONE_OF 3\n", "bodies_again_thin": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 3\n",
+			"bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
+			"bodies_meet_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 1\n", "bodies_meet_outline_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 1\n",
+			"bodies_again_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 1\n"}
 	for kind: String in defs:
 		if not _compile(kind, defs[kind]):
 			return
@@ -315,7 +328,7 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_spans = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i(ZONE_SPANS, 2 * Renderer.BODY_SLOTS))
 	_todo = _rd.storage_buffer_create(32 + 4 * 2 * Renderer.BODY_SLOTS * (ZONE_SPANS / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_nears = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(NEAR_ROWS * ZONE_NEARS.x, ZONE_NEARS.y))
+	_nears = _rd.storage_buffer_create(16 * NEAR_ROWS * ZONE_NEARS)
 	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(256, int(LAYOUT.OUTLINE_ROOM) / 256))
 	_cells_n = _rd.storage_buffer_create(16 + 8 * 32)
 	_pixels = _rd.storage_buffer_create(16 + 12 * int(LAYOUT.OUTLINE_PIXELS), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
@@ -366,9 +379,8 @@ func _compile(kind: String, defs: String) -> bool:
 func set_outlines(cmd: RID) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
-	_sets.erase("bodies_cells")
-	_sets.erase("bodies_thin")
-	_sets.erase("bodies_outline")
+	for kind in ["bodies_cells", "bodies_thin", "bodies_again_thin", "bodies_ask_outline", "bodies_meet_outline", "bodies_meet_outline_next", "bodies_again_outline"]:
+		_sets.erase(kind)
 	_mutex.unlock()
 
 
@@ -380,8 +392,10 @@ func _uniform_set(kind: String) -> RID:
 	var bindings := range(17 if kind.begins_with("bodies") else 9)
 	if kind == "bodies_angles":
 		bindings.append(19)
-	elif kind in ["bodies_cells", "bodies_thin", "bodies_outline"]:
+	elif kind in ["bodies_cells", "bodies_thin", "bodies_again_thin"] or kind.contains("outline"):
 		bindings = range(22)
+	if kind.begins_with("bodies"):
+		bindings.append_array([22, 23])
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -415,17 +429,17 @@ func _uniform_set(kind: String) -> RID:
 			8:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_floors)
-			12, 14:
+			12:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if writes else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				if not writes:
 					u.add_id(_nearest)
-				u.add_id(_spans if b == 12 else _nears)
+				u.add_id(_spans)
 			17, 21:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 				u.add_id(_cells if b == 17 else _pixels_seen)
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({9: _zone, 10: _tiles, 11: _left, 13: _todo, 15: _marks, 16: _fills, 18: _cells_cmd, 19: _cells_n, 20: _pixels}[b])
+				u.add_id({9: _zone, 10: _tiles, 11: _left, 13: _todo, 14: _nears, 15: _marks, 16: _fills, 18: _cells_cmd, 19: _cells_n, 20: _pixels, 22: _asks, 23: _probes}[b])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -434,7 +448,7 @@ func _uniform_set(kind: String) -> RID:
 func _render_callback(type: int, render_data: RenderData) -> void:
 	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("bodies_outline"):
+	if not _pipes.has("bodies_again_outline"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
@@ -516,7 +530,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array([_room.x, _room.y, _room.z, _room.w])
 	var cells := outlines and level > 0 and not alone and bodies > 0 and _cells_cmd.is_valid()
 	_stamp = _stamp % (1 << 20) + 1
-	p.append_array([float(_stamp) if level > 0 else 0.0, 0.0, 0.0, 0.0])
+	p.append_array([float(_stamp) if level > 0 else 0.0, _ask_room, _ask_room / 2, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
@@ -578,21 +592,25 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		if worked_out.is_valid():
 			worked_out.call()
 		_bodies("bodies_blocks", Vector3i(ceili(ceili(_n.x / 32.0) * ceili(_n.y / 32.0) / 64.0), 1, views))
+		_ask("bodies_ask_blocks", _tiles, ZONE_AXES, ["bodies_meet_probes"])
 		_bodies("bodies_probe_blocks", Vector3i.ZERO, _tiles, ZONE_AXES)
 		_bodies("bodies_tiles", Vector3i.ZERO, _tiles, ZONE_AXES + 16)
+		_ask("bodies_ask_tiles", _tiles, ZONE_AXES + 32, ["bodies_meet_probes"])
 		_bodies("bodies_probe", Vector3i.ZERO, _tiles, ZONE_AXES + 32)
 		if alone and not _pipes.has("bodies_alone"):
 			_compile("bodies_alone", "#define ZONE_ALONE\n")
 		if alone:
 			_bodies("bodies_alone", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
 		else:
-			_bodies("bodies", Vector3i.ZERO, _tiles, ZONE_AXES + 80)
+			_ask("bodies_ask", _tiles, ZONE_AXES + 80, ["bodies_meet", "bodies_meet_next", "bodies_again", "bodies_whole"])
 		_bodies("bodies_fill", Vector3i.ZERO, _tiles, ZONE_AXES + 64)
 		_bodies("bodies_left", Vector3i.ZERO, _left, 0)
 		if cells:
 			_bodies("bodies_cells", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
+			_empty_asks()
 			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
-			_bodies("bodies_outline", Vector3i.ZERO, _pixels, 0)
+			_bodies("bodies_again_thin", Vector3i.ZERO, _asks, 32)
+			_ask("bodies_ask_outline", _pixels, 0, ["bodies_meet_outline", "bodies_meet_outline_next", "bodies_again_outline"])
 	_rd.capture_timestamp(TS_END)
 
 
@@ -603,6 +621,19 @@ func _dispatch(kind: String, offset: int, marks := "") -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
 	_rd.compute_list_end()
+
+
+## The lists of those rays (LIST_ROW groups a row, no rows).
+func _empty_asks() -> void:
+	_rd.buffer_update(_asks, 0, 64, PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array())
+
+
+## A pass that lists the rays which may meet a body, as many groups as list has at offset, and those that work through its lists.
+func _ask(kind: String, list: RID, offset: int, then: Array) -> void:
+	_empty_asks()
+	_bodies(kind, Vector3i.ZERO, list, offset)
+	for k in then.size():
+		_bodies(then[k], Vector3i.ZERO, _asks, 16 * k)
 
 
 ## A pass of the bodies in the zone (zone_passes.gdshaderinc), so many groups or as many as a list there has.

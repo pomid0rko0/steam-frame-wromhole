@@ -131,22 +131,26 @@ struct NearBody {
 	float side;         // its centre is so far from the eye's direction, in_plane of that in the ray's plane, which is az round from it
 	float in_plane;
 	float az;
-	float least;        // within that of the centre's projection a ray may be in it
+	float least;        // within that of the centre's projection a ray may be in it, one turned round by as much as asked too:
+	float fat;          // they are off this one by so many metres there
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
 	vec3 off;           // how far the ray's plane is off the centre by the cube's axes; those along the meridian there, and round
 	vec3 along;
 	vec3 round_;
 };
+// Whether near_past is sure, if it is false, that the ray meets the body, but for a hair past its sides
+bool near_sure;
 // Whether by that all the rays pass the body, or are not on the stretch by it, which are off the one at f by no more than wide
 // across the span and turned round the eye's direction. Else soon: it is in there no sooner than so many metres on
 bool near_past(uint n, float f, float wide, float turned, NearBody q, out float soon) {
 	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 	int kind = int(a.w / NEAR_KIND + 0.5);
 	soon = 0.0;
+	near_sure = false;
 	if (kind == 0) return false;
 	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
-	float by = abs(q.in_plane - at) + a.w - NEAR_KIND * float(kind), least = q.least + by + wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z);
+	float by = abs(q.in_plane - at) + a.w - NEAR_KIND * float(kind) + wide * (abs(a.y) + 2.0 * abs(a.z)), least = q.least + by, d = a.x + f * (a.y + f * a.z);
 	bool sure = kind < 8 && least < 2.0 * q.reach;
 	if (sure && abs(d) > least) return true;
 	vec4 b = NEAR_ROW(n, NEAR_ROWS - 1);
@@ -158,11 +162,12 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 		vec2 sc = geo_sincos(way.x + f * way.y);
 		vec3 o = q.off + d * (sc.y * q.round_ - sc.x * q.along), g = sc.y * q.along + sc.x * q.round_;
 		g = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(g, vec3(0.0))) / max(abs(g), vec3(1e-6));
-		vec3 far = (q.size + by) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
+		vec3 far = (q.size + by + q.fat + wide * abs(way.y) * q.reach) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
 		in_ = vec2(max(in_.x, max(t0.x, max(t0.y, t0.z))), min(in_.y, min(t1.x, min(t1.y, t1.z))));
 		if (in_.x > in_.y) return true;
 	}
 	soon = b.x + f * b.y + in_.x;
+	near_sure = sure && (q.size == 0.0 || way.x < NEAR_ASKEW) && in_.x > ends.x && in_.x < ends.y;
 	return in_.x > ends.y || in_.y < ends.x;
 }
 
@@ -213,14 +218,15 @@ void near_curve(uint n, float f, out vec4 c[6]) {
 	}
 }
 
+#ifdef NEAR_MEET
 // The way in to body i, of the ray in the plane of en and t, along stretch n, f (-1..1) across its span, or if the eye is in it
-// (within) the way out: 2 if it is nearer than far.y, at that place along it. Else 1 if a ray may be in there, nearer than far.x,
-// that is off this one by no more than wide.x (halves of the span) across it, or wide.y metres round the eye's direction; 0 none is.
+// (within) the way out, if it is nearer than far.
 // The polynomial is of the point from the body's centre by the body's own axes: so the steps need neither them nor the plane.
-int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, vec2 far, out NearHit h) {
-	h.len = -1.0;
-	// the way's bend there at most, half its metres, the piece (and 8, or if some of it is past a mouth, the sign of the fillet's
-	// side), and how many metres apart rays half a span apart are
+bool near_meet(uint n, float f, int i, vec3 en, vec3 t, bool within, float far, out NearHit h) {
+	h.len = far;
+	h.on = 0;
+	h.at = h.dp = vec4(0.0);
+	// the way's bend there at most, half its metres, the piece (and 8, or if some of it is past a mouth, the sign of the fillet's side)
 	vec4 head = NEAR_ROW(n, 0), c[6];
 	near_curve(n, f, c);
 	vec2 ends = head.z < 7.5 ? near_real(c, head.z) : vec2(-1.0, 1.0);
@@ -229,64 +235,40 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 	float size = ZONE_ROW(i, 3).x;
 	bool cube = size < 0.0;
 	size = abs(size);
-	// the turned plane's two axes
+	// the turned plane's two axes and the way's own, by the body's; a ball's are the plane's and the one across it
 	vec2 sc = near_turn(n, f);
 	vec3 a0 = sc.y * en + sc.x * t, a1 = sc.y * t - sc.x * en;
-	{
-		// and the way's own, by the body's; a ball's are the plane's and the one across it
-		vec4 C = ZONE_ROW(i, 0), o = vec4(dot(C.xyz, a0), dot(C.xyz, a1), C.w, dot(C.xyz, cross(a0, a1)));
-		mat4 m = mat4(1.0);
-		if (cube) {
-			vec4 E1 = ZONE_ROW(i, 1), E2 = ZONE_ROW(i, 2), E3 = ZONE_ROW(i, 4), N = ZONE_ROW(i, 5);
-			m = mat4(vec4(dot(E1.xyz, a0), dot(E2.xyz, a0), dot(E3.xyz, a0), dot(N.xyz, a0)),
-					vec4(dot(E1.xyz, a1), dot(E2.xyz, a1), dot(E3.xyz, a1), dot(N.xyz, a1)), vec4(E1.w, E2.w, E3.w, N.w), vec4(0.0));
-			o = vec4(dot(E1, C), dot(E2, C), dot(E3, C), dot(N, C));
-		}
-		for (int k = 0; k < 6; k++) c[k] = m * vec4(c[k].xyz, 0.0);
-		c[0] -= o;
+	vec4 C = ZONE_ROW(i, 0), o = vec4(dot(C.xyz, a0), dot(C.xyz, a1), C.w, dot(C.xyz, cross(a0, a1)));
+	mat4 axes, m = mat4(1.0);
+	if (cube) {
+		axes = mat4(ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5));
+		m = transpose(axes) * mat4(vec4(a0, 0.0), vec4(a1, 0.0), vec4(0.0, 0.0, 0.0, 1.0), vec4(0.0));
+		o = C * axes;
 	}
-	float ball = cube ? zone_reach(true, size) : size;
-	// first a body that much bigger
-	float by = length(vec2(wide.x * head.w, wide.y)), at = by > 0.0 ? -1.0 : ends.x;
-	vec2 last = by > 0.0 ? vec2(1.0, ends.y) : ends.yy;
-	size += by;
-	ball += 2.0 * by;
-	int met = by > 0.0 ? 0 : 1;
-	for (int k = 0; k < (within ? 4 : 1) * ZONE_STEPS && at <= last.x; k++) {
+	for (int k = 0; k < 6; k++) c[k] = m * vec4(c[k].xyz, 0.0);
+	c[0] -= o;
+	float ball = cube ? zone_reach(true, size) : size, at = ends.x;
+	for (int k = 0; k < (within ? 4 : 1) * ZONE_STEPS && at <= ends.y; k++) {
 #ifdef COUNT_STEPS
 		count_step();
 #endif
 		float way = len.x + at * len.y;
-		if (way >= (met == 0 ? far.x : far.y)) break;
+		if (way >= far) return false;
 		vec4 v = c[0] + at * (c[1] + at * (c[2] + at * (c[3] + at * (c[4] + at * c[5]))));
 		vec4 dv = normalize(c[1] + at * (2.0 * c[2] + at * (3.0 * c[3] + at * (4.0 * c[4] + at * 5.0 * c[5]))));
 		float step = within ? zone_step_out_by(cube, size, v, dv, head.x) : zone_step_by(cube, size, ball, v, dv, head.x, 0.0, vec4(0.0), ZONE_TOL + ZONE_SEEN * way);
 		if (within ? step < ZONE_OUT * size : step == 0.0) {
-			if (met == 1) {
-				// (a GPU that got a stretch wrong shows none of it: issue 77)
-				if (way < 0.0 || !geo_finite(way + dot(v, v) + dot(dv, dv))) return 0;
-				h.len = way;
-				h.on = int(abs(head.z)) & 7;
-				vec4 C = ZONE_ROW(i, 0);
-				if (cube) {
-					mat4 m = mat4(ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5));
-					h.at = C + m * v;
-					h.dp = m * dv;
-				} else {
-					h.at = vec4((v.x + dot(C.xyz, a0)) * a0 + (v.y + dot(C.xyz, a1)) * a1, v.z + C.w);
-					h.dp = vec4(dv.x * a0 + dv.y * a1, dv.z);
-				}
-				return 2;
-			}
-			met = 1;
-			size -= by;
-			ball -= 2.0 * by;
-			at = max(at, ends.x);
-			last.x = last.y;
-			continue;
+			// (a GPU that got a stretch wrong shows none of it: issue 77)
+			if (way < 0.0 || !geo_finite(way + dot(v, v) + dot(dv, dv))) return false;
+			h.len = way;
+			h.on = int(abs(head.z)) & 7;
+			h.at = cube ? C + axes * v : vec4((v.x + o.x) * a0 + (v.y + o.y) * a1, v.z + C.w);
+			h.dp = cube ? axes * dv : vec4(dv.x * a0 + dv.y * a1, dv.z);
+			return true;
 		}
 		at += step / head.y;
 	}
-	return by > 0.0 ? met : 0;
+	return false;
 }
+#endif
 #endif
