@@ -136,6 +136,12 @@ ZoneBody zone_body(uint i, vec3 en) {
 	q.slack = q.side <= q.reach ? q.side : q.side - sqrt((q.side - q.reach) * (q.side + q.reach));
 	return q;
 }
+// How far before and after the place next to its centre a way may enter a body (metres): a ball before it, and a cube at the most half its side past it, by a face
+// along the way; if the eye is within it, it leaves it, and that is as far after
+vec2 zone_window(uint i, ZoneBody q, uint v) {
+	vec4 off = vec4(EYE(4, v).x * EYE(0, v).yzw, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - q.C;
+	return q.reach * vec2(1.05, dot(off, off) < q.reach * q.reach ? 1.05 : (zone_cube(i) ? 0.62 : 0.05));
+}
 #endif
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide
 ZonePath zone_launch(uint v, float chi, vec2 span) {
@@ -265,10 +271,12 @@ void main() {
 	const float each = 2.0 * GEO_PI;
 	float turns = max(abs(from.z - from.x), abs(to.z - to.x)), near = wide + 0.1, reach = near + 0.01 * min(turns, 30.0);
 	vec2 ends = vec2(min(min(from.x, from.y), from.z), max(max(to.x, to.y), to.z));
-	// A cubic is through a way that bends by a third of a radian to each side by a tenth of a pixel: one that bends more next to the body goes in parts. The space
-	// bends it by no more than one over the fillet's radius or the throat's, and the whole fillet by a quarter of a turn besides that round the throat
-	float half_ = 1.15 * q.reach + q.slack, round_ = half_ / g_prof.x;
-	uint bent = uint(clamp(ceil(3.0 * (k == 2 ? round_ : (k == 4 ? 0.0 : min(max(round_, half_ * max(1.0 / g_prof.y, 1.0 / g_prof2.z)), 0.25 * GEO_PI + round_)))), 1.0, 12.0));
+	// A cubic through a way that turns by h radians to each side round a circle of radius r is r h^4 / 192 off it: 4e-5 m at the most is a sixth of a pixel at arm's
+	// length. A way that bends more next to the body goes in parts. The space bends it by no more than one over the fillet's radius or the throat's, and
+	// the whole fillet by a quarter of a turn besides that round the throat
+	vec2 window = zone_window(i, q, v);
+	float half_ = 0.5 * (window.x + window.y + q.slack), round_ = half_ / g_prof.x, least = min(min(g_prof.y, g_prof2.z), g_prof.x);
+	uint bent = uint(clamp(ceil(k == 2 ? min(round_, 1.1 * GEO_PI) * sqrt(sqrt(124.0 * g_prof.x)) : (k == 4 ? 0.0 : min(half_ / least, 0.25 * GEO_PI + round_) * sqrt(sqrt(124.0 * least)))), 1.0, 12.0));
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
@@ -360,12 +368,16 @@ void main() {
 	}
 	vec3 beside = normalize(cross(geo_normal(vec4(p.xy, 0.0, p.z)).xyw, dp));
 	float passes = dot(to - p, beside), short_ = more > 0.0 ? 0.0 : abs(dot(to - p, dp)) / length(dp);
-	// the body is no further along the way from there, whatever the plane: that is t = -1..1
-	float per = 1.0 / length(dp), half_ = (1.15 * q.reach + q.slack + more) * per, bent = 0.0, part = float(code >> 18 & 31u), parts = float(code >> 23);
-	vec2 w = vec2(s - half_, s + half_);
+	// Where the body may be entered from there (zone_window). In the planes to the sides its centre comes nearer to the eye's direction, and so the place next to it is
+	// further on, or further back: that is t = -1..1
+	float per = 1.0 / length(dp), nearer = -dp.y * go * per * ((code >> 8 & 1u) != 0u ? -q.slack : q.slack), bent = 0.0, part = float(code >> 18 & 31u), parts = float(code >> 23);
+	vec2 window = per * (zone_window(i, q, v) + more + vec2(max(-nearer, 0.0), max(nearer, 0.0)));
+	// (on the cylinder half a turn: what is further round is another turn's)
+	if (k == 2) window = min(window, 1.1 * GEO_PI / max(z.cyl.x, 1e-6));
+	vec2 w = go > 0.0 ? vec2(s - window.x, s + window.y) : vec2(s - window.y, s + window.x);
 	if (leg) w = clamp(w, 0.0, z.g.xL);
 	s = mix(w.x, w.y, (part + 0.5) / parts);
-	half_ = max(0.5 * (w.y - w.x) / parts, 1e-6 * per);
+	float half_ = max(0.5 * (w.y - w.x) / parts, 1e-6 * per);
 	if (leg) {
 		// so that the metres go evenly with t
 		bent = -0.5 * half_ * (zone_leg_speed(z, s + 0.5 * half_) - zone_leg_speed(z, s - 0.5 * half_)) / zone_leg_speed(z, s);
@@ -460,10 +472,12 @@ void main() {
 	atomicAdd(cmd[1], (min(first + many, room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
 	NEAR_LOOP for (uint m = first; m < min(first + many, room); m++) imageStore(cells_img, ivec2(m % uint(CELL_ROW), m / uint(CELL_ROW)), vec4(float(n), float(m - first), fovp.frame.x, 0.0));
 	ivec2 to = ivec2(ZONE_WAY * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW)), half_to = ivec2(ZONE_WAY_HALF * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW));
-	vec4 side = vec4(1.0, other, 1.0, 1.0), lo = vec4(a.x, b.x, c.x, spins ? 0.0 : ways[15u * n + 4u].w), hi = vec4(a.y, b.y, c.y, spins ? 0.0 : ways[15u * n + 14u].w);
+	vec4 side = vec4(1.0, other, 1.0, 1.0);
+	// (half floats have no more than 65504, and past 15 km a body is not to be seen)
+	vec2 e0 = clamp(ways[15u * n + 4u].xy - ways[15u * n].w, -15e3, 15e3), e1 = clamp(ways[15u * n + 9u].xy - ways[15u * n + 5u].w, -15e3, 15e3);
+	vec2 e2 = clamp(ways[15u * n + 14u].xy - ways[15u * n + 10u].w, -15e3, 15e3), eb = 0.5 * (e2 - e0), ec = 0.5 * (e0 + e2) - e1;
+	vec4 lo = vec4(e1.x, eb.x, ec.x, spins ? 0.0 : ways[15u * n + 4u].w), hi = vec4(e1.y, eb.y, ec.y, spins ? 0.0 : ways[15u * n + 14u].w);
 	zone_across(n, 0u, a, b, c);
-	lo.xyz -= vec3(a.w, b.w, c.w);
-	hi.xyz -= vec3(a.w, b.w, c.w);
 	a = side * a - vec4(q.along, q.side, q.C.w, 0.0);
 	imageStore(ways_img, to, a);
 	vec3 from = a.xyz;
@@ -472,8 +486,8 @@ void main() {
 	imageStore(ways_img, to + ivec2(3, 0), vec4(middle, half_, float(i + 16u * v + (other < 0.0 ? 32u : 0u)), float(many)));
 	imageStore(ways_img, to + ivec2(4, 0), vec4(spins ? vec2(-1.0, 1.0) : xs, wide, 0.0));
 	imageStore(ways_img, to + ivec2(5, 0), spin);
-	imageStore(halves_img, half_to + ivec2(5, 0), clamp(lo, -6e4, 6e4));
-	imageStore(halves_img, half_to + ivec2(6, 0), clamp(hi, -6e4, 6e4));
+	imageStore(halves_img, half_to + ivec2(5, 0), lo);
+	imageStore(halves_img, half_to + ivec2(6, 0), hi);
 	zone_across(n, 1u, a, b, c);
 	imageStore(ways_img, to + ivec2(6, 0), side * a);
 	// about where the ways that meet the body enter it (zone_meets), whichever turn it is
