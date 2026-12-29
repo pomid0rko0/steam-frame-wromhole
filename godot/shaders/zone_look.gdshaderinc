@@ -34,6 +34,12 @@ vec3 zone_shade(int i, vec3 en, vec3 t, vec3 at, vec3 dp, int on, out float edge
 	return look_body(sc.yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
 }
 
+// Half a cube's width along a: its ball reaches up to 1.73 of the half size, and a ray whose plane passes the cube itself by
+// need not look for it
+float zone_width(int i, float size, vec3 a) {
+	return 1.02 * size * (abs(dot(ZONE_ROW(i, 1).xyz, a)) + abs(dot(ZONE_ROW(i, 2).xyz, a)) + abs(dot(ZONE_ROW(i, 4).xyz, a)) + abs(dot(ZONE_ROW(i, 5).xyz, a)));
+}
+
 #ifdef NEAR_SEARCH
 const int ZONE_ASKED = 6;
 struct ZoneSeen {
@@ -80,8 +86,16 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		float round_ = wide > 0.0 ? turned * (sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0)) + reach) : 0.0;
 		// (nor one whose colour a GPU got wrong)
 		if (off >= reach + round_ || !(min(sc.y, min(sc.z, sc.w)) >= 0.0)) continue;
+		if (cube && off >= round_ + zone_width(i, abs(sc.x), aside)) continue;
 		ZoneBody q = zone_body(cube, C, ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5), abs(sc.x), e.yzw, s.t);
-		uint code = near_span_code(ZONE_SPAN_AT(v, i, bin)), n = near_first(code), end = n + near_many(code);
+		vec4 span = ZONE_SPAN_AT(v, i, bin);
+		uint code = near_span_code(span), n = near_first(code), end = n + near_many(code);
+		// how far this ray's plane is turned from that of the body's centre, for the span's bounds
+		float az = geo_acos(clamp(dot(C.xyz - along * e.yzw, s.t) / sqrt(max(dot(C.xyz, C.xyz) - along * along, GEO_TINY20)), -1.0, 1.0));
+		if (az - turned > span.x && az + turned < span.y) {
+			code = 0u;
+			end = n;
+		}
 		bool within = (code & NEAR_IN) != 0u;
 		int met = 0;
 		for (; n < end && met < 2; n++) met = max(met, near_meet(n, 2.0 * (place - float(bin)) - 1.0, q, within ? vec2(0.0) : vec2(2.0 * reach_bins, round_), within, h));
@@ -96,7 +110,6 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		// The spans next to its own: a body that this ray's plane comes as near as some of theirs meet it in (zone_span) may be there.
 		// Next to the ray that winds for ever there are so many that none is asked
 		if (met == 0 && first < last && !within) {
-			float az = geo_acos(clamp(dot(C.xyz - along * e.yzw, s.t) / sqrt(max(dot(C.xyz, C.xyz) - along * along, GEO_TINY20)), -1.0, 1.0));
 			bool may = last - first > ZONE_ASKED;
 			for (int k = first; k <= last && !may; k++) {
 				vec4 u = ZONE_SPAN_AT(v, i, k);

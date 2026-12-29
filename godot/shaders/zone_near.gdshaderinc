@@ -26,7 +26,11 @@ const uint NEAR_MORE = 16u;
 uint near_code(bool within, uint many, bool more, uint first) { return (within ? NEAR_IN : 0u) | many << 1u | (more ? NEAR_MORE : 0u) | first << 5u; }
 uint near_many(uint code) { return code >> 1u & 7u; }
 bool near_any(uint code) { return (code & 30u) != 0u; }
-uint near_first(uint code) { return code >> 5u; }
+uint near_first(uint code) { return code >> 5u & 0x3fffu; }
+// Over them how thick the thinnest image there is (ZoneSpan's), by powers of two from ZONE_THIN_LEAST on: at least so much
+const uint NEAR_THICK = 0x7ffffu;           // all but that
+uint near_thick(float thick) { return uint(clamp(floor(log2(thick / ZONE_THIN_LEAST)), 0.0, 7.0)) << 19u; }
+float near_least(uint code) { return ZONE_THIN_LEAST * exp2(float(code >> 19u)); }
 // A span's texel (rgba16f: Godot makes no texture of whole numbers for a material): the planes, and that code by 11 bits, as
 // a half float has them
 vec4 near_span(vec2 planes, uint code) { return vec4(planes, float(code & 0x7ffu), float(code >> 11u)); }
@@ -151,7 +155,7 @@ int near_meet(uint n, float f, ZoneBody q, vec2 wide, bool within, inout NearHit
 	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 1 + 4 * i) + f * (NEAR_ROW(n, 2 + 4 * i) + f * (NEAR_ROW(n, 3 + 4 * i) + f * NEAR_ROW(n, 4 + 4 * i)));
 	vec2 ends = head.z < 7.5 ? near_real(c, head.z) : vec2(-1.0, 1.0), sc = near_turn(n, f, q);
 	// first a body that much bigger
-	float by = wide.x * head.w + wide.y, t = by > 0.0 ? -1.0 : ends.x;
+	float by = length(vec2(wide.x * head.w, wide.y)), t = by > 0.0 ? -1.0 : ends.x;
 	vec2 last = by > 0.0 ? vec2(1.0, ends.y) : ends.yy;
 	q.size += by;
 	q.ball += 2.0 * by;

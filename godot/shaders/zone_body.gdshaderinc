@@ -5,6 +5,7 @@ const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
 const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
 const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer, or
+const float ZONE_THIN_LEAST = 2e-4; // rad: a quarter of the headset's pixel. A thinner image is not looked for between the texels
 const float ZONE_SEEN = 2e-5;     // so many radians from the eye, a fortieth of the headset's pixel
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
 

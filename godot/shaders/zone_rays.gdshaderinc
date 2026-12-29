@@ -361,6 +361,7 @@ float zone_round(float a, float b, float th, float sin2) {
 struct ZoneSpan {
 	uint on;           // the pieces of their ways (bits) where some of them may meet the body,
 	vec2 az;           // in planes no further than x from the centre's, and from y on (0..pi): -1 and 4, none
+	float thick;       // and across, rad, the thinnest image of it there of those no thinner than ZONE_THIN_LEAST: 1e9, none
 };
 
 // The span between chi0 and chi1 of the eye's (l = el, eye as zone_path has it, en) for a body within reach of C (R^4),
@@ -368,11 +369,11 @@ struct ZoneSpan {
 // its impact, or only falls
 const int ZONE_PARTS = 4;
 ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, float reach) {
-	ZoneSpan u = ZoneSpan(0u, vec2(-1.0, 4.0));
+	ZoneSpan u = ZoneSpan(0u, vec2(-1.0, 4.0), 1e9);
 	ZonePath z0 = zone_way(el, eye, en, chi0), z1 = zone_way(el, eye, en, chi1);
 	float c = length(C.xyz), w = C.w, along = dot(C.xyz, en), side = length(C.xyz - along * en), th = geo_atan2(side, along);
 	const vec2 every = vec2(GEO_PI, 0.0);
-	if (z0.first != z1.first || z0.passes != z1.passes) u = ZoneSpan(ZONE_ANY, every);
+	if (z0.first != z1.first || z0.passes != z1.passes) u = ZoneSpan(ZONE_ANY, every, chi1 - chi0 > ZONE_THIN_LEAST ? ZONE_THIN_LEAST : 1e9);
 	else for (int k = max(z0.first, 1); k <= (z0.first == 4 ? 0 : 4); k++) {
 		vec2 st = zone_stretch(z0, k, c, w, reach);
 		if (st.x > st.y) continue;
@@ -407,6 +408,11 @@ ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, 
 				if (az.x >= 0.0 || az.y <= GEO_PI) {
 					u.on |= 1u << k;
 					u.az = vec2(max(u.az.x, az.x), min(u.az.y, az.y));
+					// the span's two sides come to one place turned by so much: that far apart, across the way
+					float ra = at.x + c, rb = bt.x + c, bb = z0.g.b * z0.g.b;
+					float apart = max(abs(a0.x - a1.x) * sqrt(max(ra * ra - bb, 0.0)), abs(b0.x - b1.x) * sqrt(max(rb * rb - bb, 0.0)));
+					float thick = 1.15 * reach * (chi1 - chi0) / max(apart, 1e-9);     // (a cube is 1.15 of its ball's radius thick)
+					if (thick >= ZONE_THIN_LEAST) u.thick = min(u.thick, thick);
 				}
 			}
 			a0 = b0;
@@ -422,6 +428,7 @@ ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, 
 			if (az >= 0.0) {
 				u.on |= 1u << z0.first;
 				u.az.x = max(u.az.x, az);
+				u.thick = min(u.thick, 1.15 * reach / far);
 			}
 		}
 	}

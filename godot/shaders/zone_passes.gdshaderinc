@@ -153,14 +153,26 @@ void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
 
 #if defined(ZONE_TILES) || defined(ZONE_TEXELS)
 // Whether of the rays in these bins (zone_bins) whose planes are turned by no more than turn from the one across aside one
-// may meet body b
-bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at) {
+// may meet body b in an image thinner than gap (rad)
+bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at, float gap) {
 	vec3 off = zb.body[4 * b].xyz;
 	off -= dot(off, en) * en;
 	float az = geo_acos(clamp(dot(off, aside) / max(length(off), GEO_TINY20), -1.0, 1.0));
+	if (zone_cube(b)) {
+		// the plane of theirs nearest its centre, on this side of the radial direction and on the other: past its width on both?
+		vec3 to = cross(en, aside) * (dot(off, cross(en, aside)) < 0.0 ? -1.0 : 1.0);
+		bool past = true;
+		for (int m = 0; m < 2; m++) {
+			vec2 sc = geo_sincos(min(turn, m == 0 ? az : GEO_PI - az));
+			vec3 a = cross(en, sc.y * aside + (m == 0 ? sc.x : -sc.x) * to);
+			past = past && abs(dot(off, a)) >= zone_width(b, zone_size(b), a);
+		}
+		if (past) return false;
+	}
 	for (float k = bins.x; k <= bins.y; k++) {
 		vec4 u = ZONE_SPAN_AT(v, b, at + uint(k));
-		if ((at == 0u ? near_any(near_span_code(u)) : near_span_code(u) != 0u) && (max(az - turn, 0.0) <= u.x || min(az + turn, GEO_PI) >= u.y)) return true;
+		uint code = near_span_code(u);
+		if ((at == 0u ? near_any(code) : (code & NEAR_THICK) != 0u) && near_least(code) < gap && (max(az - turn, 0.0) <= u.x || min(az + turn, GEO_PI) >= u.y)) return true;
 	}
 	return false;
 }
@@ -188,7 +200,7 @@ void main() {
 	vec2 parts = EYE(5, v).zw;
 	float from = zone_chi(float(bin), bin, parts, places), to = zone_chi(float(bin + 1u), bin, parts, places);
 	ZoneSpan u = zone_span(e.x, EYE(4, v).xyz, e.yzw, from, to, zb.body[4u * i], zone_reach(zone_cube(int(i)), zone_size(int(i))));
-	if (from >= to || (u.az.x < 0.0 && u.az.y > GEO_PI)) u = ZoneSpan(0u, vec2(-1.0, 4.0));
+	if (from >= to || (u.az.x < 0.0 && u.az.y > GEO_PI)) u = ZoneSpan(0u, vec2(-1.0, 4.0), 1e9);
 	if (u.on != 0u) {
 		LIST_ADD(td.list, 1u, listed);
 		td.spans[listed] = bin | i << 16 | v << 20 | u.on << 21;
@@ -198,12 +210,12 @@ void main() {
 			s_u[k] = u;
 			// a hair more than the half floats lose
 			imageStore(spans_img, ivec2(2u * (ZONE_BINS - n) + gl_WorkGroupID.x * m + k, uint(BODY_SLOTS) * v + i),
-					near_span(u.az + vec2(3e-3, -3e-3), u.on));
+					near_span(u.az + vec2(3e-3, -3e-3), u.on | near_thick(u.thick)));
 		}
 		barrier();
 		if (2u * k + 1u < m) {
 			ZoneSpan a = s_u[2u * k], b = s_u[2u * k + 1u];
-			u = ZoneSpan(a.on | b.on, vec2(max(a.az.x, b.az.x), min(a.az.y, b.az.y)));
+			u = ZoneSpan(a.on | b.on, vec2(max(a.az.x, b.az.x), min(a.az.y, b.az.y)), min(a.thick, b.thick));
 		}
 		barrier();
 		n /= 2u;
@@ -458,7 +470,8 @@ void main() {
 		s_kind[1] = first + many > uint(fovp.room.w) ? 0u : many;
 		s_kind[0] = first;
 		more = more || s_kind[1] < uint(found);
-		imageStore(spans_img, slot, near_span(imageLoad(spans_img, slot).xy, near_code(in_, s_kind[1], more, first)));
+		vec4 span = imageLoad(spans_img, slot);
+		imageStore(spans_img, slot, near_span(span.xy, near_code(in_, s_kind[1], more, first) | near_span_code(span) & ~NEAR_THICK));
 	}
 	barrier();
 	if (mine < 0 || uint(w) >= s_kind[1]) return;
@@ -530,7 +543,7 @@ void main() {
 	float c = min(min(dot(dc, fov_tile_ray(o, v, any_used)), dot(dc, fov_tile_ray(o + vec2(side, 0.0), v, any_used))),
 			min(dot(dc, fov_tile_ray(o + vec2(0.0, side), v, any_used)), dot(dc, fov_tile_ray(o + side, v, any_used))));
 	if (!any_used) return;
-	float rad = 1.25 * geo_acos(clamp(c, -1.0, 1.0)) + 1e-4;
+	float rad = 1.25 * geo_acos(clamp(c, -1.0, 1.0)) + 1e-4, cone = rad;
 	vec4 e = EYE(0, v);
 	vec4 D = dc.x * EYE(1, v) + dc.y * EYE(2, v) + dc.z * EYE(3, v);
 	vec3 T = D.yzw - dot(D.yzw, e.yzw) * e.yzw;
@@ -539,12 +552,33 @@ void main() {
 	// how far each way round the radial direction from the middle one's plane theirs are
 	float turn = sr < sa ? asin(sr / sa) : GEO_PI;
 	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);
+	// The tile's corners and the middles of its sides, by their own two angles: a tile is a square, and round it a cone has half as
+	// much again to look at. (Not round the radial direction itself, where the planes come together.) Between them the sides
+	// bend by less than a sixteenth of the tile
+	if (sr < 0.7 * sa) {
+		vec2 low = vec2(chi, 0.0), high = low;
+		for (int k = 0; k < 8; k++) {
+			vec2 to = vec2(k == 0 || k == 3 || k == 5 ? 0.0 : (k == 1 || k == 6 ? 0.5 : 1.0), k < 3 ? 0.0 : (k < 5 ? 0.5 : 1.0));
+			vec3 d = fov_tile_ray(o + side * to, v, any_used);
+			vec4 Dk = d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
+			vec3 Tk = Dk.yzw - dot(Dk.yzw, e.yzw) * e.yzw;
+			vec2 q = vec2(geo_atan2(length(Tk), e.x < 0.0 ? -Dk.x : Dk.x), geo_atan2(dot(cross(e.yzw, aside), Tk), dot(aside, Tk)));
+			low = min(low, q);
+			high = max(high, q);
+		}
+		vec2 half_ = 0.5625 * (high - low) + 1e-4;
+		chi = 0.5 * (low.x + high.x);
+		rad = half_.x;
+		turn = half_.y;
+		float mid = 0.5 * (low.y + high.y);
+		aside = cos(mid) * aside + sin(mid) * cross(e.yzw, aside);
+	}
 	uint at;
 	vec3 bins = zone_bins(chi, rad, EYE(5, v).zw, EYE(6, v), at);
-	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), 0u, floatBitsToUint(rad), 0u);
+	uvec4 tile = uvec4(xy.x | (xy.y << 12) | (v << 24), 0u, floatBitsToUint(cone), 0u);
 	for (uint left = known & (1u << (zb.n.x + zb.n.y)) - 1u; left != 0u; left &= left - 1u) {
 		int b = findLSB(left);
-		if (fovp.pic.w < 0.0 || zone_may(v, b, e.yzw, aside, turn, bins, at)) tile.y |= 1u << b;
+		if (fovp.pic.w < 0.0 || zone_may(v, b, e.yzw, aside, turn, bins, at, 1e9)) tile.y |= 1u << b;
 	}
 	if (tile.y == 0u) return;
 #if ZONE_TILES == 1
@@ -588,7 +622,7 @@ void main() {
 		// No ray of a tile is further than 2.5 texels from one of these, and the farthest from the middle's 7. Over a block the
 		// texels grow by a third on the way from its middle.
 		vec4 e = EYE(0, v);
-		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), tile.y, 1e9, (ZONE_PROBE == 1 ? 0.45 : 0.6) * uintBitsToFloat(tile.z));
+		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), tile.y, 1e9, (ZONE_PROBE == 1 ? 0.37 : 0.5) * uintBitsToFloat(tile.z));
 		key = uint(seen.near || seen.more);
 		if (seen.body >= 0) {
 			int face;
@@ -798,14 +832,14 @@ void main() {
 			mark = uint(seen.body + 1) | uint(face) << 5;
 		}
 		if (coarse && fovp.frame.x != 0.0) {
-			// an image that passes between this texel's middle and the next one's is no further from one of them than some 0.7 of them
-			float wide = 0.75 * s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * length(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v)));
+			// (its own square, and a bit: ZONE_THIN's rays go no further)
+			float wide = 0.6 * s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / (fovp.pic.x * length(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v)));
 			uint others = seen.body >= 0 ? tile.y & ~(1u << uint(seen.body)) : tile.y, may = 0u, first;
 			float sa = length(D.yzw), sr = sin(min(wide, 1.5));
 			vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
 			for (; others != 0u; others &= others - 1u) {
 				int b = findLSB(others);
-				if (zone_may(v, b, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first)) may |= 1u << uint(b);
+				if (zone_may(v, b, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(b);
 			}
 			if (may != 0u) {
 				LIST_ADD(zl.thin, 64u, n);
