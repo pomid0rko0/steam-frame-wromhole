@@ -76,14 +76,14 @@ func _frames(n: int) -> void:
 
 
 ## What each material and compute pass has of the throat. One the change leaves out may spoil none of the pictures here:
-## the tail's height, where the floor hides the images it would cut.
+## the field lines' height, where the floor hides them.
 func _told() -> Dictionary:
 	var out := {}
 	var materials := main.renderer.materials()
 	for i in materials.size():
 		var has := ["g_prof", "g_prof2", "g_tabx", "g_lift", "g_beta"].map(materials[i].get_shader_parameter)
 		out["%s %d" % [materials[i].shader.resource_path.get_file(), i]] = has
-	for pass_: CompositorEffect in [main.foveation, main.renderer.zone_sections]:
+	for pass_: CompositorEffect in [main.foveation, main.renderer.field_lines]:
 		out[pass_.get_script().resource_path.get_file()] = [pass_._space, pass_._floor]
 	return out
 
