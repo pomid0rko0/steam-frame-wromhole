@@ -574,9 +574,9 @@ func _edge_support() -> void:
 class Counted extends WormholeSpace:
 	var looks := 0
 
-	func along(P: Vector4, N: Vector4) -> Array:
+	func along(P: Vector4, N: Vector4, t := 0.0) -> Array:
 		looks += 1
-		return super(P, N)
+		return super(P, N, t)
 
 
 ## Cubes any way round against the bent floor: no place of their faces, sampled, is deeper in it than the

@@ -126,31 +126,26 @@ var laps := 0                    # of the tour without the comparison, at the me
 var play: BenchPlay              # those laps are the ordinary game with scripted input
 var _next := ""                 # the phase after a rate request
 var variants: Array[Setup] = []   # this run's (start)
-# the cube before the eyes is drawn (extras); set, the toys go to the renderer again at once:
-# main drew them before this node's _process, and the frame a variant starts in must have its cube
+# the cube before the eyes is drawn (extras); set, the toys are drawn anew (_draw_toys)
 var near := false:
 	set(v):
 		near = v
-		if main and main.toys.enabled:
-			main.draw_toys()
+		_draw_toys()
 # the hands' balls are drawn (extras), likewise
 var hand_balls := false:
 	set(v):
 		hand_balls = v
-		if main and main.toys.enabled:
-			main.draw_toys()
+		_draw_toys()
 # the bodies in the throat are drawn (extras), likewise
 var throat := false:
 	set(v):
 		throat = v
-		if main and main.toys.enabled:
-			main.draw_toys()
+		_draw_toys()
 # and stand where the space has them, round the axis (the tour), not round the head (the comparison)
 var throat_fixed := false:
 	set(v):
 		throat_fixed = v
-		if main and main.toys.enabled:
-			main.draw_toys()
+		_draw_toys()
 var saved_lift := Main.LIFT     # before the check, which has its own poses relative to the floor
 var saved_length := 0.0         # the throat's cylinder's length before (a place sets its own)
 var saved_gravity := 0          # the gravity view before (the field lines' variant sets its own)
@@ -316,11 +311,19 @@ func _make_laps() -> Array[Step]:
 	return out
 
 
+## The toys go to the renderer again at once, after a change of what is drawn or of the space: main drew them
+## before this node's _process, and the frame a variant or a step starts in must have them right.
+func _draw_toys() -> void:
+	if main and main.toys.enabled:
+		main.draw_toys()
+
+
 ## A place of PLACES: the throat its length and height, then the viewer.
 func _put_place(place: Array) -> void:
 	if not is_equal_approx(2.0 * main.space.Lc, _length_of(place)):
 		main.set_length(_length_of(place))
 	main.set_lift(_lift_of(place))
+	_draw_toys()
 	_put(place[0], place[1], place[2])
 
 
@@ -875,6 +878,7 @@ func _tour_step(i: int) -> void:
 	if tour[i].recover:
 		# recover at the start
 		main.set_lift(tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
+		_draw_toys()
 		_put(START, 0.0, 0.0)
 	else:
 		# No recovery between adjacent sweeps. Put the next pose now so
@@ -1038,8 +1042,7 @@ func _finish(tour_line: String, whole := true) -> void:
 		toys.world.cubes.assign(saved_toys[1])
 		toys.launch_in = saved_toys[2]
 		toys.drop_in = saved_toys[3]
-	if toys.enabled:
-		main.draw_toys()
+	_draw_toys()
 	main.hold = false
 	main.set_pose(saved_pose)
 	menu.set_render_scale(menu.render_scale)
