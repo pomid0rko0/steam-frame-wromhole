@@ -4,16 +4,22 @@
 // What a ray meets of a body hangs on two angles (zone_span). ZONE_ANGLES works out for every body and span of the rays'
 // angle off the eye's radial direction in what planes they may meet it, and ZONE_NEAR the ways near it in the spans listed
 // (zone_near.gdshaderinc). By that ZONE_TILES lists the tiles of 8 x 8 texels that may show a body, blocks of them first.
-// ZONE_PROBE looks along PROBES rays of each block, then of each tile left: ZONE_FILL takes one that a single face fills from
-// a parabola through them, one that no body comes near is let go, and in the rest ZONE_TEXELS looks along a ray of
-// every texel (zone_look.gdshaderinc). The few that may meet a body past the stretches of its ways ZONE_LEFT looks along by
-// the ways themselves (zone_rays.gdshaderinc). Over the nearest body, if nearer than what it shows, a texel takes its colour
-// and, below nought, the way there (behind.gdshaderinc).
+// ZONE_PROBE has PROBES rays of each block, then of each tile left: ZONE_FILL takes one that a single face fills from
+// a parabola through them, one that no body comes near is let go, and in the rest there is a ray for every texel. What rays see
+// (zone_look.gdshaderinc) three programs find: ZONE_ASK lists for each the stretches of the ways that may show it a body the
+// soonest, ZONE_MEET goes along those, and ZONE_AGAIN along all for the few that need more. The few that may meet a body past the
+// stretches of its ways ZONE_LEFT looks along by the ways themselves (zone_rays.gdshaderinc). Over the nearest body, if nearer
+// than what it shows, a texel takes its colour and, below nought, the way there (behind.gdshaderinc).
 //
 // That is all for texels as fine as the pixels. Where they are wider, a body's outline would be as coarse as they are, and
 // an image thinner than one a row of dots. So ZONE_CELLS lists the squares between four texels' middles where these do
-// not all show the same face, or where ZONE_THIN found by a few more rays that a thin image passes between them. ZONE_OUTLINE
-// looks along a ray of each of their pixels, and zone_outline.gdshader draws what those saw.
+// not all show the same face, or where ZONE_THIN found by a few more rays that a thin image passes between them. ZONE_SQUARES
+// lists their pixels, each has a ray by the same three programs, and zone_outline.gdshader draws what those saw.
+//
+// Why so many small programs, and what the headset's GPU takes its time for, measured on it: past some three thousand instructions a
+// core fetches a program over and over, and it takes twice as long; it takes 64 rays through together, so each goes through all that
+// any of them needs; and a vector read, from a buffer, a texture or a workgroup's memory alike, costs a ray as much as a hundred
+// multiplications.
 
 // the bodies (Renderer.set_objects), per slot: C, E1, E2, (size, a cube's below 0; colour); the nearest first. No uniform
 // buffer: the headset's compiler may take another body's row from one (tools/ir3_wrong_index.patch)
@@ -35,7 +41,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 	uint probe[4];      // ZONE_PROBE of tiles,
 	uint rest[4];       // ZONE_CELLS,
 	uint fill[4];       // ZONE_FILL
-	uint quarters[4];   // and of quarters of the rest, 4 x 4 texels each, for ZONE_TEXELS: the tile's place there | which << 24
+	uint quarters[4];   // and of quarters of the rest, 4 x 4 texels each, for a ray a texel: the tile's place there | which << 24
 	uint parabolas[4];  // how many, the first
 	uvec4 tiles[];
 } zt;
@@ -115,7 +121,7 @@ layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 };
 #endif
 #if defined(ZONE_SQUARES) || (defined(ZONE_OF) && ZONE_OF == 1)
-// The squares' rays for ZONE_OUTLINE, three numbers each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits)
+// The squares' rays, three numbers each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits)
 layout(set = 0, binding = 20, std430) buffer ZonePixels {
 	uint list[4];
 	uint at[];
@@ -1277,8 +1283,6 @@ void main() {
 // What rays see of the bodies, in three small programs: one that asks the last rows of the stretches which may show one, one that goes along
 // the first of them, or along the second, and one for the few rays that need more, which goes along all. ZONE_OF, what rays: 0 the texels of
 // the quarters listed, 1 the pixels of the squares, 2 a tile's (ZONE_PROBE its side in tiles) or block's first ones.
-// (By one program they took the headset twice as long: past some three thousand instructions a core has to fetch them over and over,
-// and it takes 64 rays through together, of which one may want no stretch, another four.)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // ray at (ZoneAsks' x) of eye v through pixel p, s pixels long

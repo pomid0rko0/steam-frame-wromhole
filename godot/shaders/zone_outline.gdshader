@@ -1,7 +1,7 @@
 shader_type spatial;
 // Where the foveation texture's texels are wider than the pixels, the outlines of the bodies in the curved zone and images
 // thinner than a texel: over the floor's quad, in the squares between four texels' middles that foveation's ZONE_CELLS listed,
-// the colours ZONE_OUTLINE found by a ray a pixel (zone_passes.gdshaderinc). At the depth of the light's way to the body, so
+// the colours found by a ray a pixel (zone_passes.gdshaderinc). At the depth of the light's way to the body, so
 // that it and the bodies seen straight hide one another by the pixel.
 // The mesh (Renderer._outline_mesh): OUTLINE_QUADS squares an instance, VERTEX.xy the corner, VERTEX.z which of them.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
