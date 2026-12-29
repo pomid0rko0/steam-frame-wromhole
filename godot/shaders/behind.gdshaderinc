@@ -44,12 +44,13 @@ varying flat vec4 v_d0;
 bool behind_quad(float way, float el, vec3 eye, vec3 en, vec4 D) {
 	vec3 t, w = vec3(0.0);
 	float ca, sa, b, gap, sigma;
-	// a zone wholly under the floor: a ray to it meets the floor first
-	bool through = geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma) && g_lift > -g_prof2.x;
-	if (through) w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
-	LensSeen s = lens_seen(el, eye, en, t, ca, sa, b, gap, sigma, through, w, false);
-	// a floor in the zone is not looked for here: the quad then writes its depth
-	return s.kind > (abs(g_lift) < g_prof2.x ? 1 : 0) && s.way < way;
+	vec2 path;
+	bool lensed = geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)
+			&& !geo_floor_before(el, eye, en, t, ca, sa, b, gap, path);
+	if (lensed) w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
+	LensSeen s = lens_seen(el, eye, en, t, ca, sa, b, gap, sigma, lensed, w, false);
+	// past the zone: the floor in it is in the depth buffer, and a ray that went under it there meets none after
+	return s.kind > 0 && s.way > w.y && s.way < way;
 }
 #define BEHIND(way) behind_quad(way, v_be.w, v_eye_r, v_be.xyz, \
 	(FRAGCOORD.x / VIEWPORT_SIZE.x * 2.0 - 1.0) * v_dx + (FRAGCOORD.y / VIEWPORT_SIZE.y * 2.0 - 1.0) * v_dy + v_d0)

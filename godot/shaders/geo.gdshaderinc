@@ -902,24 +902,31 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	return met;
 }
 
+// Whether a ray to the zone (geo_exit_ray) meets the floor on its straight way there. path: (unwrapped sweep, distance)
+// where it enters the zone, noughts for an eye in it.
+bool geo_floor_before(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, out vec2 path) {
+	path = vec2(0.0);
+	if (abs(el) < g_prof.w) return false;
+	float Rout = g_prof2.x;
+	float qR = sqrt(max((Rout-b)*(Rout+b), 0.0));
+	float qe = sqrt(max(gap*(eye.x+b), 0.0));
+	float dq = (eye.x-Rout)*(eye.x+Rout) / max(qR + qe, GEO_TINY20);
+	path = vec2(geo_atan2(b*dq, b*b + qR*qe), dq);
+	return eye.x*en.z + dq*(ca*en.z + sa*t.z) + g_lift <= 0.0;
+}
+
 // The floor in the plane of a ray that enters the zone (geo_exit_ray) and turns by turn on its way
-// across: the part of the ray above it has r cos(psi - phi) > d. path: (unwrapped sweep, distance)
-// where the ray enters the zone. 0: the ray leaves the zone clear of the floor. 2: it meets the
-// floor before the zone. 1: it may meet it in the zone, for d <= b it does. No search, so that
-// foveation's first pass tells by it which tiles need one.
+// across: the part of the ray above it has r cos(psi - phi) > d. path as geo_floor_before gives it.
+// 0: the ray leaves the zone clear of the floor. 2: it meets the floor before the zone. 1: it may meet
+// it in the zone, for d <= b it does. No search, so that foveation's first pass tells by it which
+// tiles need one.
 int geo_floor_plane(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float turn, out float d, out float phi, out vec2 path) {
 	float Rout = g_prof2.x;
 	d = 0.0;
 	phi = 0.0;
 	path = vec2(0.0);
 	if (g_lift > Rout) return 0;
-	if (abs(el) >= g_prof.w) {
-		float qR = sqrt(max((Rout-b)*(Rout+b), 0.0));
-		float qe = sqrt(max(gap*(eye.x+b), 0.0));
-		float dq = (eye.x-Rout)*(eye.x+Rout) / max(qR + qe, GEO_TINY20);
-		if (eye.x*en.z + dq*(ca*en.z + sa*t.z) + g_lift <= 0.0) return 2;
-		path = vec2(geo_atan2(b*dq, b*b + qR*qe), dq);
-	}
+	if (geo_floor_before(el, eye, en, t, ca, sa, b, gap, path)) return 2;
 	vec2 z = vec2(en.z, t.z);
 	float m = en.x * t.y - en.y * t.x;
 	float A = sqrt(dot(z,z) / max(dot(z,z) + m*m, GEO_TINY20));
