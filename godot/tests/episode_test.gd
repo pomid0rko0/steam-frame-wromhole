@@ -287,32 +287,24 @@ func _begin_save(taken := 3) -> Array:
 	return left
 
 
-## From now on the worker is busy for this client.
-func _hold() -> Hold:
-	var hold := Hold.new()
-	var peer = server.clients[-1]
-	await _until(func() -> bool: return peer._task < 0)
-	peer._task = WorkerThreadPool.add_task(hold.run)
-	await _until(func() -> bool: return hold.holds)
-	return hold
-
-
 ## The game records again and its ring drops the first frames of the episode before they are taken.
 func _worn_while_saving() -> void:
 	var first := server._first()
 	var end := server.last
 	var expected := _expected(first, end)
-	var left := await _begin_save()
-	var hold := await _hold()
+	var hold := Hold.new()
+	hold.everyone()
+	var taken := Episode.ROWS - 1       # the first row says what the episode is
+	var left := await _begin_save(taken)
 	await _worn("in the middle of a save")
-	U.check("... while the worker is still at it", hold.holds)
-	var tenth: WeakRef = weakref(server._frame(first + 10))
-	await _until(func() -> bool: return server.last > end + 20)
-	U.check("the game records and drops the first frames", server.last > end + 20 and server._frame(first + 10) == null
-			and left.size() > Server.CAPACITY - 10)
-	hold.go = true
-	await _until(func() -> bool: return left.size() < Server.CAPACITY - 20)
-	U.check("the save keeps none of them longer than it needs it", tenth.get_ref() == null)
+	var dropped: WeakRef = weakref(server._frame(first + taken + 5))
+	await _until(func() -> bool: return server.last > end + taken + 20)
+	U.check("the game records and drops frames before they are taken", server._frame(first + taken + 5) == null)
+	U.check("... while the save waits for the worker, whose part the main thread does not do", hold.holds and left.size() == Server.CAPACITY - taken,
+			"%d frames left" % left.size())
+	hold.let_go()
+	await _until(func() -> bool: return left.size() < Server.CAPACITY - taken - 20)
+	U.check("the save keeps no frame longer than it needs it", dropped.get_ref() == null)
 	# The rest without regard to the wearer. That it goes slowly otherwise is up to scene_mcp_test.gd (_long_replies).
 	var peer = server.clients[-1]
 	while peer._piece.is_valid():
