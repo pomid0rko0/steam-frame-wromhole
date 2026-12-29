@@ -12,7 +12,8 @@ const CASES := 200
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SPECK := 0.1                         # a pixel this far off shows something else
-# So many of a picture's pixels may, and so great a share of those at its outlines: these are looked for to ZONE_SEEN
+const FLOOR := 69                          # of a picture's pixels so where no body is in the zone, at most: a tile's 64
+# With bodies there so many of a picture's pixels may, and so great a share of those at its outlines: these are looked for to ZONE_SEEN
 # (zone_body.gdshaderinc), a two hundredth of this picture's pixel either way, on ways worked out as nearly again, and
 # where texels are coarse the first rays of a tile may miss one just inside it: by a texel or two, of up to 120 pixels.
 const SPECKS := [70, 250]
@@ -28,6 +29,7 @@ var frames := 0
 var shown: Array[Image] = []
 var name := ""
 var worst := [0, 0]                        # pixels that show something else, of a picture without foveation and with it
+var worst_floor := 0                       # and of one with no body in the zone
 var drawn := 0                             # cases with a body on some pixel
 
 
@@ -66,17 +68,19 @@ func _place() -> Array:
 
 func _arrange() -> void:
 	var sp := main.space
-	var radius := _size()
+	# a third of them the app's own throat, at any length
+	var own := rng.randf() < 0.33
+	var radius := Main.THROAT_RADIUS if own else _size()
 	var length := _size() if rng.randf() < 0.8 else 0.0
-	var fillet := _size()
+	var fillet := Main.FILLET if own else _size()
 	sp.set_profile(radius, 0.5 * length + fillet, fillet)
-	sp.lift = rng.randf_range(-3.0, 4.0)
+	sp.lift = rng.randf_range(-3.0, 4.0) if rng.randf() < 0.5 else rng.randf_range(-1.0, 1.0) * sp.Rout
 	main.renderer.upload_space()
 	main.menu.visible = false
 	main.hold = true
 	main.foveation.outlines = false        # both by the texel: the outlines by the pixel are zone_test's
 	main.set_gravity_view(rng.randi_range(0, 1))
-	main.foveation.set_level(0 if rng.randf() < 0.2 else 5)
+	main.foveation.set_level([0, 1, 5, 5, 5][rng.randi_range(0, 4)])
 	var at := _place()
 	var f := WormholeSpace.orthonormalize([_unit4(at[0], at[1]), _unit4(at[0], at[1]), _unit4(at[0], at[1])])
 	main.viewer.fly_at(at[0], at[1], f, main.camera.transform.origin.y)
@@ -86,7 +90,7 @@ func _arrange() -> void:
 	var cpos := PackedVector4Array()
 	var axes := PackedVector4Array()
 	var ccol := PackedVector4Array()
-	for i in rng.randi_range(1, 6):
+	for i in rng.randi_range(1, 6) if rng.randf() < 0.75 else 0:
 		# half of them near the eyes, along some way from there
 		var p := _place()
 		if i % 2 == 0:
@@ -166,17 +170,21 @@ func _process(_delta: float) -> bool:
 			for k in range(0, a.size(), 3):
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
 		var coarse := int(main.foveation.level > 0)
-		if specks > SPECKS[coarse] and specks > OUTLINES[coarse] * _outlines(whole[i]):
+		var empty := main.renderer.zone_count == Vector2i.ZERO
+		if specks > FLOOR and (empty or specks > SPECKS[coarse] and specks > OUTLINES[coarse] * _outlines(whole[i])):
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
-		worst[coarse] = maxi(worst[coarse], specks)
+		if empty:
+			worst_floor = maxi(worst_floor, specks)
+		else:
+			worst[coarse] = maxi(worst[coarse], specks)
 	_next()
 	if case < cases:
 		return false
-	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it" % [cases, drawn, worst[0], worst[1]])
+	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
 	U.check("there were bodies to see", drawn > cases / 2)
 	U.finish(self, hmd)
 	return true

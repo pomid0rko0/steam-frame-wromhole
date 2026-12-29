@@ -81,7 +81,7 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles left to the floor's later passes (foveation.gdshaderinc's CutTiles)
 var _floors: RID                    # what the first rays met of the floor there (its FloorFills)
-var _room := Vector4.ZERO           # tiles, parabolas, texels at outlines a list, stretches: what the buffers hold
+var _room := Vector4.ZERO           # tiles, parabolas, texels left to the ways themselves, stretches: what the buffers hold
 var _zone: RID                      # the bodies in the zone (zone_passes.gdshaderinc's ZoneBodies)
 var _spans: RID                     # which rays may meet them, a texture (spans_img)
 var _todo: RID                      # the spans to work out (its ZoneTodo)

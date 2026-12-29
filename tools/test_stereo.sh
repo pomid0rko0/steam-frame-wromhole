@@ -112,7 +112,7 @@ verdict() {   # name, comparison command...
 # can have (its CROWDS); first, as their rays, traced
 # after each (tools/compare/curved.py, each eye on a core of its own), take longer than the other
 # renders. The same with foveation (foveation.gd): another program draws the background, the bodies
-# seen through the lens and the tail of the images (foveation.gdshaderinc), so every place again
+# seen through the lens and those in the zone (foveation.gdshaderinc), so every place again
 for p in $PLACES; do
 	want crv$p && TRACE=1 render crv$p -s res://tests/curved_check.gd -- "$OUT/crv$p" $p
 	want crf$p && TRACE=1 render crf$p -s res://tests/curved_check.gd -- "$OUT/crf$p" $p fov

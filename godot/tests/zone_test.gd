@@ -13,7 +13,9 @@ extends SceneTree
 ## 3. The scene's obstacles, which are seen straight only by their meshes, all stand farther out than a body of
 ##    the zone sticks out of it.
 ## 4. Out of the throat, in each eye: a body behind an obstacle is hidden by it, and is seen with the
-##    obstacle taken away; a small one in front of a big one that touches the zone hides it.
+##    obstacle taken away; a small one in front of a big one that touches the zone hides it. From
+##    outside: a body that touches the zone, sticking out of it, hides an obstacle straight behind it,
+##    where the eyes look and away from there.
 ## 5. A body that starts to touch the zone goes over from one way of drawing to the other with no
 ##    jump in the picture: straight and through the lens, from outside and out of the throat. Without
 ##    foveation: away from the gaze it softens what the lens shows, the flat bodies too, not the zone's.
@@ -65,6 +67,7 @@ func _run() -> void:
 		main.foveation.set_level(level)
 		await _behind(level)
 		await _in_front(level)
+		await _over_obstacle(level)
 	main.foveation.set_level(0)
 	await _crossing()
 	U.finish(self, hmd)
@@ -270,6 +273,44 @@ func _behind(level: int) -> void:
 			main.renderer.show_scene(true)
 			U.check("%s: hidden by it" % name, seen[0] == [0, 0], "%s pixels, left and right" % [seen[0]])
 			U.check("%s: seen without it" % name, seen[1].min() > 20, "%s pixels" % [seen[1]])
+
+
+## 4: a body on the zone's edge, seen from outside past the zone, with a pillar straight behind it.
+func _over_obstacle(level: int) -> void:
+	main.set_length(Main.LENGTH)
+	var sp := main.space
+	var centre := Vector3(0.0, 0.0, sp.lift)
+	var pillar: Array = main.scene.pillars_A[0]
+	var far := Vector3(pillar[0], pillar[1], 0.75 * pillar[3])
+	# the line from the pillar touches a ball round the throat 0.3 m past the zone, and the body is where it does
+	var out := sp.Rout + 0.3
+	var to := (far - centre).normalized()
+	var side := Vector3(0.0, 0.0, 1.0).cross(to).normalized()
+	var c := out / (far - centre).length()
+	var at := centre + out * (c * to + sqrt(1.0 - c * c) * side)
+	var back := (at - far).normalized()
+	var eye := at + 2.0 * back
+	var right := Vector3(0.0, 0.0, 1.0).cross(back).normalized()
+	var place := sp.point_from_chart(1.0, eye)
+	main.viewer.fly_at(place[0], place[1], [right, back.cross(right), back].map(func(v: Vector3) -> Vector4:
+		return WormholeSpace.vector_from_chart(1.0, place[1], v)), main.camera.transform.origin.y)
+	for aside in [false, true] if level > 0 else [false]:
+		hmd.gaze = Vector3(0.7, 0.0, -0.7) if aside else Vector3.ZERO
+		for kind in 2:
+			var bodies := [[], []]
+			var p := sp.point_from_chart(1.0, at)
+			bodies[kind].append([sp.embed(p[0], p[1]), Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), 0.4])
+			var seen := []
+			for obstacles in [true, false]:
+				main.renderer.show_scene(obstacles)
+				_draw(bodies)
+				var pair := await _eyes("over_%d_%d_%d_%s" % [level, int(aside), kind, "both" if obstacles else "alone"])
+				seen.append(pair.map(_middle))
+			main.renderer.show_scene(true)
+			var name := "foveation %d%s, %s on the zone's edge before a pillar" % [level, ", the eyes elsewhere" if aside else "", ["a ball", "a cube"][kind]]
+			U.check("%s: one of the zone's" % name, main.renderer.zone_count.x + main.renderer.zone_count.y == 1)
+			U.check("%s: hides it" % name, seen[0].min() > 3000 and seen[0] == seen[1], "%s pixels, without the pillar %s" % [seen[0], seen[1]])
+	hmd.gaze = Vector3.ZERO
 
 
 ## 4: from just inside the zone's edge, looking out and nearly along it, at a hand's ball before the

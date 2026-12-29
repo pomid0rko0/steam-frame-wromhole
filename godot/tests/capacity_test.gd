@@ -15,6 +15,7 @@ var main: Main
 var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
 var lens_n := Vector2.ZERO        # the lens list the last _fill should give: A's and B's
+var sent := [PackedByteArray(), PackedByteArray()]   # what the renderer handed the compute passes last: the zone's bodies, the lens list
 var zone_c := PackedVector4Array()   # and the centres in the zone, the balls' first
 
 
@@ -88,6 +89,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 		U.check("overflow rejects the whole frame", err.contains("BODY_SLOTS") and old == r.bodies
 				and r.cubes.multimesh.visible_instance_count == 0 and r.balls.multimesh.visible_instance_count == FULL, err)
 		return
+	sent = [r.foveation._zone_bytes.duplicate(), r.foveation._lens_bytes.duplicate()]
 	var flat := Vector2i(r.balls.multimesh.visible_instance_count, r.cubes.multimesh.visible_instance_count)
 	var n := Vector2i(balls, cubes)
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
@@ -105,14 +107,16 @@ func _read(zone: RID, lens: RID) -> void:
 	emit_signal.call_deferred(&"uploaded", rd.buffer_get_data(zone), rd.buffer_get_data(lens))
 
 
-## What the compute passes really read, after a shrink too: their buffers' counts, and the
-## bodies' centres in the order they take them.
+## What the compute passes really read, after a shrink too: their buffers to the last byte (sizes, axes, colours, cull
+## groups, padding), their counts, and the bodies' centres in the order they take them.
 func _buffers() -> void:
 	for i in 3:
 		await process_frame
 	var fov := main.foveation
 	RenderingServer.call_on_render_thread(_read.bind(fov._zone, fov._lens))
 	var buffers: Array = await uploaded
+	U.check("the buffers on GPU are what was sent", sent[0].size() == Foveation.ZONE_BYTES and sent[1].size() == Foveation.LENS_BYTES
+			and buffers == sent, "%d and %d bytes" % [sent[0].size(), sent[1].size()])
 	var zone: PackedByteArray = buffers[0]
 	var rows := zone.to_float32_array()
 	var n := zone.slice(-16).to_int32_array()
@@ -209,8 +213,10 @@ func _run() -> void:
 	# only the static bodies go, then come back
 	lens_n -= r.lens_static_n
 	r.show_scene(false)
+	sent[1] = r.foveation._lens_bytes.duplicate()
 	await _buffers()
 	lens_n += r.lens_static_n
 	r.show_scene(true)
+	sent[1] = r.foveation._lens_bytes.duplicate()
 	await _buffers()
 	U.finish(self, hmd)

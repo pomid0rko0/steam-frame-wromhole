@@ -1,8 +1,9 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
-## A ray can meet the floor on its way into the zone, in the zone or past it, so the floor's
-## quad and the meshes compare depths, each the length of the light's path from the eye.
+## The floor, the bodies in the curved zone and what is seen through it are one texture on the floor's
+## quad, drawn last with no depth of its own. The meshes compare depths among themselves, each the length
+## of the light's path from the eye, and ask the texture what of it stands before them (behind.gdshaderinc).
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
@@ -27,7 +28,7 @@ const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 const BALL_SEGMENTS := 48
 const BALL_RINGS := 24
 const CUBE_STEPS := 8
-const BEAM_POINTS := 80         # a beam's points at most (beam.gdshaderinc's BEAM_POINTS)
+const BEAM_POINTS := 80         # a beam's points at most (beam.gdshader's BEAM_POINTS)
 const FLOOR_PRIORITY := 100     # opaque draws go by render_priority, lower first: the floor last
 # Both _scene_mesh and _lens_statics must pick the same linear colour for a sphere.
 # The palette wraps. B starts at the size of its own sphere list, so equal counts
@@ -116,6 +117,11 @@ func _setup_materials() -> void:
 	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
 		m.shader = BEAM_SHADER
+	for side in [1.0, -1.0]:
+		var m := ShaderMaterial.new()
+		m.shader = SCENE_SHADER
+		m.set_shader_parameter("sheet", side)
+		scene_mats.append(m)
 	# what stands before or behind what the texture shows asks it (behind.gdshaderinc)
 	foveation.sample_mats = [floor_mat, outline_mat, arrow_mat, ball_mat, cube_mat]
 	foveation.sample_mats.append_array(scene_mats)
@@ -125,11 +131,6 @@ func _setup_materials() -> void:
 func _ready() -> void:
 	_setup_materials()
 	var play: Node3D = get_parent().get_parent()
-	for side in [1.0, -1.0]:
-		var m := ShaderMaterial.new()
-		m.shader = SCENE_SHADER
-		m.set_shader_parameter("sheet", side)
-		scene_mats.append(m)
 	upload_space()
 	floor_quad = MeshInstance3D.new()
 	var q := QuadMesh.new()
@@ -413,7 +414,7 @@ func capacity_error(required: int) -> String:
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
 ## size). Colours as Godot's Color takes them (sRGB). Each is drawn
 ## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
-## curved zone, as one in it (foveation.gdshaderinc's ZONE_BODIES).
+## curved zone, as one in it (zone_passes.gdshaderinc).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
@@ -438,7 +439,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zoned: Array = []       # their rows (foveation.gdshaderinc's ZoneBodies), each with how far it is from the head
+	var zoned: Array = []       # their rows (zone_passes.gdshaderinc's ZoneBodies), each with how far it is from the head
 	var head := space.embed(_head[0], _head[1])
 	for i in n:
 		var C := pos[i]
@@ -522,22 +523,6 @@ func cube_in_zone(C: Vector4, E1: Vector4, E2: Vector4, half: float) -> bool:
 	# the throat's centre in the cube's own axes, and how far past its faces along each
 	var past := Vector3(c.dot(e1), c.dot(e2), c.dot(e1.cross(e2))).abs() - half * Vector3.ONE
 	return past.max(Vector3.ZERO).length() < space.Rout
-
-
-## Whether a flat body in the ball round c of radius r can stand between the zone and the ball round
-## z of radius s in its sheet: light goes straight there, so only if it meets the convex hull of that
-## ball and the zone's (round 0, of radius Rout), and only if that ball sticks out of the zone's.
-## The hull is the balls round t z / |z|, t from 0 to |z|, of radii that go evenly from Rout to s:
-## which of them comes nearest c is known in closed form.
-func _before(c: Vector3, r: float, z: Vector3, s: float) -> bool:
-	var d := z.length()
-	if d + s <= space.Rout:
-		return false
-	var k := (s - space.Rout) / d
-	var along := c.dot(z) / d
-	var off := sqrt(maxf(c.length_squared() - along * along, 0.0))
-	var t := d if k >= 1.0 else clampf(along + k * off / sqrt(1.0 - k * k), 0.0, d)
-	return Vector2(off, along - t).length() < space.Rout + k * t + r
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
@@ -728,8 +713,6 @@ static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 
-## A beam's ribbon (beam.gdshaderinc): two vertices a point and two past either end: (the point, the
-## side, -1 or 1 past the first or the last).
 ## OUTLINE_QUADS squares, VERTEX.xy the corner, VERTEX.z which (zone_outline.gdshader).
 static func _outline_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
@@ -757,6 +740,8 @@ func _indirect(mm: RID, mat: ShaderMaterial) -> RID:
 	return inst
 
 
+## A beam's ribbon (beam.gdshader): two vertices a point and two past either end: (the point, the
+## side, -1 or 1 past the first or the last).
 static func _beam_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
 	var idx := PackedInt32Array()

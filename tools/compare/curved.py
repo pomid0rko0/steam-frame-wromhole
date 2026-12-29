@@ -45,7 +45,7 @@ Checks per eye:
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
                                                           an eye named: that eye alone)
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
-background, what is seen through the lens and the tail come from a texture whose texel at r pixels
+background, what is seen through the lens and the bodies in the zone come from a texture whose texel at r pixels
 from g spans sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within. The
 background is worked out by the same texels. For the bodies MAX_EDGE, MAX_OFFSET and the grid's reach
 are that many times the larger, and a body's pixel is right if the ray of a texel it mixes, or one a
@@ -64,7 +64,7 @@ MAX_EDGE = 2.0
 MAX_FAR = 10
 MAX_OFFSET = 0.5
 BAND = 4
-MIN_IMAGE = 30          # samples (pixels, under foveation texels): an image's centre is checked if it has this many
+MIN_IMAGE = 30          # px: an image's centre is checked if it has this many
 MIN_THICK = 2.0         # and its pixels are this many times its outline's (a disc of radius 4 px: 2)
 STEP = 0.05             # m: RK4 steps on the fillets (a chord strays 0.3 mm from the path), and
 STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe a chord is exact. A throat
@@ -617,7 +617,7 @@ class Backdrop:
     def body(self, pixels, bodies=(1, 2), but=None):
         """The pixels that mix one of these pixels' texels whose ray meets a body of these kinds
         (but: and whose centre is not on these). Foveation's texture has bodies too
-        (docs/geometry.md, the tail and what is seen through the lens), a texel's all over the
+        (docs/geometry.md, «Фовеация»), a texel's all over the
         pixels that mix it."""
         if not FOVEA or not pixels.any():
             return np.zeros_like(pixels)
@@ -723,14 +723,11 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
     gy = gy.ravel(); gx = gx.ravel()
     gk, _, _, _ = trace(l0, n0, to_tangent(n0, pixel_rays(e, gx.astype(float), gy.astype(float)), axes))
     # each pixel's texel size (foveation, FOVEA: along r, the larger), 1 without
-    # and its share of its texel
-    texel, share = np.ones((H, W)), np.ones((H, W))
+    texel = np.ones((H, W))
     if FOVEA:
         fgx, fgy, fr0, fm = FOVEA[4 * side_i:4 * side_i + 4]
         r = np.hypot(np.arange(W)[None, :] + 0.5 - fgx, np.arange(H)[:, None] + 0.5 - fgy)
-        t = fm * np.maximum(r - fr0, 0)
-        texel = np.sqrt(1 + t ** 2)
-        share = np.where(r > fr0, (fr0 + np.arcsinh(t) / fm) / np.maximum(r, 1), 1.0) / texel
+        texel = np.where(r > fr0, np.sqrt(1 + (fm * (r - fr0)) ** 2), 1.0)
     reach = int(np.ceil(MAX_EDGE * texel.max())) + 1
     near_red = ndimage.binary_dilation(red, iterations=reach)
     near_green = ndimage.binary_dilation(green, iterations=reach)
@@ -860,7 +857,7 @@ def check_bodies(pre, side_i, eye_name, img, back, wrong_background):
             ry, rx = np.nonzero(Rf & reg); gy2, gx2 = np.nonzero(A & reg & ~spread)
             img_k = Rf & reg
             outline = img_k & ~ndimage.binary_erosion(img_k)
-            if share[Rf & reg].sum() < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
+            if len(rx) < MIN_IMAGE or len(rx) < MIN_THICK * outline.sum():
                 continue
             if len(gx2) == 0:
                 worst = 99.0; continue
