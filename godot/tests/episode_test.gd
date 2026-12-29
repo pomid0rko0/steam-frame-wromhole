@@ -278,9 +278,9 @@ func _read() -> void:
 	for tool: String in from:
 		var hold := Hold.new()
 		hold.everyone()
-		client.begin("tools/call", {"name": tool, "arguments": from[tool]})
 		var peer = server.clients[-1]
 		await _watch()
+		client.begin("tools/call", {"name": tool, "arguments": from[tool]})
 		await _until(func() -> bool: return peer._task >= 0)
 		for i in 5:
 			await process_frame

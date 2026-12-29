@@ -27,7 +27,7 @@ class Slow extends History:
 	var held := true
 
 	func _compress() -> void:
-		while held:
+		while held and OS.get_thread_caller_id() != OS.get_main_thread_id():
 			OS.delay_usec(100)
 		super()
 
@@ -213,9 +213,9 @@ func _run() -> void:
 	var most := 0
 	var at_once := 0        # rows freed in one frame
 	for i in 2 * History.CAPACITY:
+		var rows := history._rows.size() + history._spent.size()
 		if i % History.BLOCK == 0:
 			_wait_for(history)
-		var rows := history._rows.size() + history._spent.size()
 		history.add(_again(history, some))
 		at_once = maxi(at_once, rows + 1 - history._rows.size() - history._spent.size())
 		most = maxi(most, OS.get_static_memory_usage() - before)
