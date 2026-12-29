@@ -47,7 +47,7 @@ class Stuck extends FrameTrace.Sample:
 	func data() -> Dictionary:
 		by_main = OS.get_thread_caller_id() == OS.get_main_thread_id()
 		reached = true
-		var until := Time.get_ticks_msec() + 60_000
+		var until := Time.get_ticks_msec() + 20_000
 		while not go and not by_main and Time.get_ticks_msec() < until:
 			OS.delay_usec(100)
 		return was.data()
