@@ -32,7 +32,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(godot_literals(comments + 'vec2(.5, 1E-20)'), comments + 'vec2(0.5, 0.0)')
 
     def test_unknown_modes_and_empty_selections(self):
-        for args in (['missing'], ['-missing'], ['profile', 'missing'], ['eye', '-eye'],
+        for args in (['missing'], ['-missing'], ['profile', 'missing'], ['tail', '-tail'],
                      ['--piece', '0', 'missing', ''], ['--piece', '0', 'eye']):
             with self.subTest(args=args), self.assertRaises(UsageError):
                 cli(args)

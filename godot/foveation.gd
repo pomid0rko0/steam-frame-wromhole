@@ -14,7 +14,7 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 4 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
-# the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
+# the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
 # way out's table, after the floor's texture
 const TS_BEGIN := "foveation begin"
 const TS_TABLE := "foveation table"
@@ -45,6 +45,7 @@ var alone := false                  # tests: a ray for every texel of the floor 
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (floor_gravity.gdshader)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
+var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
 var target: Viewport
 var gaze_on := false                # the eyes tracked (set_gaze)
@@ -53,12 +54,12 @@ var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
 
 var _rd: RenderingDevice
-var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
+var _shaders := {}                  # "ends", "table", "floor", "gravity" -> RID
 var _pipes := {}
 var _sets := {}
 var _ubo: RID
-var _eyes: RID                      # the eyes in the space, as their pass writes them, and as the others read them
-var _eyes_in: RID
+var _ends: RID                      # the ends of each eye's rows of the way out, as their pass writes them, and as the others read them
+var _ends_in: RID
 var _tex: RID                       # the colours, rgba16f, a layer per eye
 var _xt: RID                        # the way out's rows (foveation.gdshaderinc, xt_img): XT_N x 6, rgba32f
 var _warp: RID                      # a row per eye: (g, c), (r0, m, the texels across, down), (the picture's pixels across, down)
@@ -73,7 +74,6 @@ var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof,
 var _floor := Vector4.ZERO          # (lift, beta, gravity's a, k)
 var _gravtab: RID                   # gravity on the fillet
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
-var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
@@ -119,16 +119,6 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 	bytes.append_array(PackedFloat32Array([counts.x, counts.y, 0.0, 0.0]).to_byte_array())
 	_mutex.lock()
 	_lens_bytes = bytes
-	_mutex.unlock()
-
-
-## Each frame: the head as Renderer.set_head has it.
-func set_head(l: float, n: Vector3, hf: PackedVector4Array, head_pos: Vector3) -> void:
-	var h := PackedFloat32Array([n.x, n.y, n.z, l, head_pos.x, head_pos.y, head_pos.z, 0.0])
-	for v in hf:
-		h.append_array([v.x, v.y, v.z, v.w])
-	_mutex.lock()
-	_head = h
 	_mutex.unlock()
 
 
@@ -242,7 +232,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _lens, _cut, _floors, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _cut, _floors, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -252,7 +242,7 @@ func _free() -> void:
 	_mutex.unlock()
 
 
-## The compute pipelines: the eyes, the way out's rows and the rays clear of the floor in the zone, then the floor,
+## The compute pipelines: the way out's rows and the rays clear of the floor in the zone, then the floor,
 ## plain or coloured by gravity, everywhere and then in the tiles where it may be met in the curved zone.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
@@ -264,7 +254,7 @@ func _build() -> void:
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
-	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
+	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_clear": "#define FLOOR_CLEAR\n", "gravity_clear": "#define GRAVITY\n#define FLOOR_CLEAR\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
@@ -299,9 +289,9 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(464)
-	_eyes = _rd.storage_buffer_create(192)
-	_eyes_in = _rd.uniform_buffer_create(192)
+	_ubo = _rd.uniform_buffer_create(448)
+	_ends = _rd.storage_buffer_create(32)
+	_ends_in = _rd.uniform_buffer_create(32)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
@@ -330,8 +320,8 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 				u.add_id(_ubo)
 			3:
-				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if kind == "eyes" else RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-				u.add_id(_eyes if kind == "eyes" else _eyes_in)
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if kind == "ends" else RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+				u.add_id(_ends if kind == "ends" else _ends_in)
 			4:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 				u.add_id(_tex)
@@ -364,11 +354,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		return
 	var views := mini(buffers.get_view_count(), 2)
 	var pic := Vector2(buffers.get_internal_size())
-	var cam := data.get_cam_transform()
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
 	var p := PackedFloat32Array(_space)
-	p.append_array(_head)
 	var floor_ := _floor
 	var in_zone := absf(floor_.x) < _space[4]    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
 	var gaze := _gaze
@@ -385,10 +373,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
 	p.append_array([floor_.x, floor_.y, floor_.z, floor_.w])
-	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
-		p.append_array([c.x, c.y, c.z, 0.0])
-	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
-	var off := PackedFloat32Array()
+	p.append_array(eyes.rows)
 	var w0 := PackedFloat32Array()
 	var w1 := PackedFloat32Array()
 	var rows := PackedFloat32Array()
@@ -402,8 +387,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		for c in [ray.x, ray.y, ray.z]:
 			p.append_array([c.x, c.y, c.z, 0.0])
 		p.append_array([0.0, 0.0, 0.0, 1.0])
-		var eo := data.get_view_eye_offset(vv)
-		off.append_array([eo.x, eo.y, eo.z, 0.0])
 		# where the eye looks, in pixels from the picture's corner at clip (-1, -1): the gaze's
 		# direction (a point at infinity), or the middle if that is not before the eye
 		var cg := proj * Vector4(gaze.x, gaze.y, gaze.z, 0.0)
@@ -426,7 +409,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		w0.append_array([g.x, g.y, c.x, c.y])
 		w1.append_array([r0, m, _n.x, _n.y])
 		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, 0.0, 0.0])
-	p.append_array(off)
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, 1.0 if probe else (-1.0 if alone else 0.0)])
@@ -443,11 +425,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	# a timestamp orders the GPU's work: what was recorded before it runs before it, what after, after
 	_rd.capture_timestamp(TS_BEGIN)
 	var cl := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes["eyes"])
-	_rd.compute_list_bind_uniform_set(cl, _uniform_set("eyes"), 0)
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes["ends"])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set("ends"), 0)
 	_rd.compute_list_dispatch(cl, 1, 1, 1)
 	_rd.compute_list_end()
-	_rd.buffer_copy(_eyes, _eyes_in, 0, 0, 192)
+	_rd.buffer_copy(_ends, _ends_in, 0, 0, 32)
 	cl = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes["table"])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("table"), 0)
