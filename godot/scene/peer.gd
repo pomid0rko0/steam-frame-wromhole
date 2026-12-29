@@ -1,9 +1,9 @@
 extends RefCounted
 ## One MCP stdio stream (tools/frame.sh mcp). At most one outstanding call on the stream.
 ## Read and write without blocking the frame, including a client that stops reading in the
-## middle of a pair of PNGs. Only finished values, never game objects, go to the worker.
-## Someone may be wearing the headset. A long reply is gathered a little between draws, and what
-## does not touch the live scene is done on a worker.
+## middle of a pair of PNGs. The worker gets finished values and recorded frames, which no longer
+## change, never the live game. Someone may be wearing the headset: what has to look at the live
+## game for long is gathered a little between draws.
 
 const VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const LIMIT := 65536
