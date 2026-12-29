@@ -336,17 +336,20 @@ func drag(b: Body) -> float:
 ## The throat's centre moved vertically, it was old_lift over the floor (main.set_lift). Each toy keeps its height over the
 ## floor, and over the floor its place in the room, as near as the space allows: away from the curved zone it does not move at
 ## all. So one that lies goes with the floor and stays on it but for what the floor bends between the two places, some
-## tenths of a millimetre a step of the menu's row, which calls this in every frame it is held. It sleeps on if gravity
-## lets it (_holds), as in carry. Kept at its place in the room it would be centimetres in the floor or over it.
-## Only at one asleep the floor is looked for here: the physics of this same frame does so at the others, and twice a frame
-## is more than there is time for with all the toys in the throat. What the floor bends is made good to the first order, as
-## the gap grows over a flat floor. A tenth is wrong at the most, and the next step looks again. One that this does not
-## bring within SLOP did not go with the floor but was thrown somewhere by it, and wakes.
+## tenths of a millimetre a step of the menu's row as a rule. It sleeps on if gravity lets it (_holds), as in carry. Kept at
+## its place in the room it would be centimetres in the floor or over it.
+## What the floor bends under one asleep is made good to the first order, as the gap grows over a flat floor: up to LEFT a
+## tenth is wrong at the most, within SLOP, and the next step looks again. One farther off did not go with the floor but was
+## thrown somewhere by it, and wakes.
+## An awake one is brought above the floor at a jump of the height (ROW_STEP): the speed check's scene is held, and no
+## physics would do it there. In a step of the row held the physics of this same frame looks for the floor under it, and
+## twice a frame is more than there is time for with all the toys in the throat.
 ## Where the floor closes the throat it takes all that lay there to one place, and the physics of a frame does not get them
 ## out of it and of each other: they are centimetres in the floor for some frames then (issue #333).
 func shifted(old_lift: float) -> void:
 	var with_floor := func(l: float, n: Vector3, vecs: Array) -> Array:
 		return space.with_floor(l, n, vecs, old_lift, space.r(l) * n.z + old_lift)
+	var jump := absf(space.lift - old_lift) > ROW_STEP
 	for b: Body in balls + cubes:
 		# (which way was up goes along: by the radius and across it, which turn, it is not the same numbers)
 		var vecs := _carried(b) + ([(b as Cube).up] if b is Cube else [])
@@ -357,13 +360,19 @@ func shifted(old_lift: float) -> void:
 				return [r[0]] + with_floor.call(r[1], r[2], r[3]))
 		var least := minf(absf(b.l), absf(at[0]))
 		_place(b, at)
-		if not asleep(b) or least >= space.L + 2.0 * _size(b):
+		if least >= space.L + 2.0 * _size(b):
+			continue
+		if not asleep(b):
+			if jump:
+				settle(b)
 			continue
 		var gap := _gap([b.l, b.n, _carried(b)], b)
 		if gap > SLOP and b is Cube and not (b as Cube).rest.is_empty():
 			continue                         # it may lie on another
-		if absf(gap) > 10.0 * SLOP:
+		if absf(gap) > LEFT:
 			_rouse(b)
+			if gap < 0.0:
+				settle(b)
 		elif absf(gap) > SLOP:
 			_place(b, space.to_floor(b.l, b.n, _carried(b), space.height(b.l, b.n) - gap))
 	_disturb()
@@ -610,6 +619,8 @@ func _place(b: Body, res: Array) -> void:
 # ---------------------------------------------------------------- cubes
 
 const SLOP := 0.0005                 # overlap left after the position correction (m), and what no sleeping cube notices (_moved)
+const LEFT := 10.0 * SLOP            # m off the floor its change may leave a toy asleep that goes with it (shifted)
+const ROW_STEP := 0.025              # m: more than the menu's row held changes the height by at a time (Menu.LiftRow, 1 / 50)
 # below this speed (m/s) and spin (rad/s) for SLEEP_TIME (s) a cube falls asleep. At three times as
 # much one that starts to tip over an edge may stop halfway.
 const SLEEP_SPEED := 0.01

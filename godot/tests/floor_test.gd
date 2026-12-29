@@ -63,6 +63,7 @@ func _initialize() -> void:
 	_edge_support()
 	_settling()
 	_riding()
+	_jumping()
 	_supports()
 	_pinched_clearance()
 	_moving_floor()
@@ -738,6 +739,37 @@ func _riding() -> void:
 	U.check("... and sleep on as long as they would stand", early.is_empty(), "woken for nothing at %s m" % [early])
 	# a search for the place of each took four, and a cube awake after it as many a substep
 	U.check("... for two looks at a cube's floor a step at the most", looks <= 2 * BallWorld.MAX_CUBES, "%d for %d cubes" % [looks, BallWorld.MAX_CUBES])
+
+
+## The height changed at a stroke in a scene that is held, as the speed check does (Bench._put_place): no physics brings the
+## toys out of the floor there, neither those just put down nor those asleep.
+func _jumping() -> void:
+	var deep := 0.0
+	var where := ""
+	var slept := 0
+	for cyl: float in [8.0, 30.0]:
+		for rest: bool in [false, true]:
+			var s := WormholeSpace.new(3.0, 0.5 * cyl + 1.0, 1.0, 5.0)
+			for from: float in [5.0, 3.5, 1.6, -1.5]:
+				s.lift = from
+				var toys := Toys.new(s, scene)
+				toys.spawn()
+				var world := toys.world
+				for i in (400 if rest else 0):
+					world.step(1.0 / 144.0, [])
+				var bodies: Array = world.balls + world.cubes
+				slept += bodies.filter(BallWorld.asleep).size()
+				for to: float in [5.0, 3.5, 1.6, -1.5, -2.04, 5.0]:
+					var old := s.lift
+					s.lift = to
+					world.shifted(old)
+					for b: BallWorld.Body in bodies:
+						var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
+						if d > deep:
+							deep = d
+							where = "%.2f to %.2f m, cylinder %d m, %s" % [old, to, roundi(cyl), "lying" if rest else "just put down"]
+	U.check("the height at a stroke, the scene held: no toy is left in the floor", slept > 0 and deep <= 1.01 * BallWorld.SLOP,
+			"%s m at the most: %s; %d asleep before it" % [_e(deep), where, slept])
 
 
 class Looked extends BallWorld:

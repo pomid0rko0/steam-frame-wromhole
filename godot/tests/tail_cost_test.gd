@@ -20,12 +20,12 @@ const SETTLE := 3                       # frames after a change before a picture
 const FRAMES := 40                      # frames timed each way ("time")
 const ROUND := 5                        # frames timed one way before the other's
 # Per pose of Bench.PLACES, each eye's tail fragments. RADV (RX 9070 XT) and lavapipe gave the same
-# numbers to a fragment, run after run (the poses of Bench.LONG: lavapipe only). A pose, the throat,
+# numbers to a fragment, run after run (the poses of Bench.LONG and [549, 550]: lavapipe only). A pose, the throat,
 # the scene's ball and cube or the tail itself changed on purpose: check that the new number is what
 # the change should cost, then put it here (a failed check prints it).
 const FRAGMENTS := [[154, 154], [398, 398], [0, 0], [746, 752], [206, 178], [0, 0], [426, 434], [0, 0],
 		[392, 392], [0, 0], [2682, 2682], [0, 0], [686, 672], [356, 356], [19482, 19346], [22424, 22308],
-		[0, 0], [1439, 1439], [0, 0], [152, 152], [535, 535], [392, 392], [603, 603], [7345, 7298], [226, 226], [0, 0]]
+		[0, 0], [1439, 1439], [0, 0], [152, 152], [549, 550], [392, 392], [603, 603], [7345, 7298], [226, 226], [0, 0]]
 # Another driver's rounding may move a sector's edge over a few pixels' centres. Two percent of the
 # largest is 450 fragments of the eye's 1.1 million. Fewer than measured fails too: a tail that is
 # not drawn costs nothing.
