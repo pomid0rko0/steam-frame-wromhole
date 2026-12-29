@@ -14,7 +14,7 @@ const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # foveation.gdshaderinc's (_build gives it them): the spans of its CLEAR's rows, the rows that fill a tile, its lists of tiles
-const CLEAR_BINS := 2048
+const CLEAR_BINS := 512
 const FILL_ROWS := 8
 const LISTS := 8
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the

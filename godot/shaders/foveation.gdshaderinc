@@ -91,7 +91,7 @@ layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 #define LIST_ROW 256u
 #define LIST_ROWS(n, per) (((n) + LIST_ROW * (per) - 1u) / (LIST_ROW * (per)))     // the rows for n of a pass that takes `per` a group
 #define LIST_GROUP (gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x)
-// For PROBE, seven a group: tiles of 16 x 16 texels and of 8 x 8, each first the ones whose rays are clear of the floor in the zone, then those that
+// For PROBE, 64 a group: tiles of 16 x 16 texels and of 8 x 8, each first the ones whose rays are clear of the floor in the zone, then those that
 // may meet it. For RAYS a group each, those left to it, then the ones of them where a ray needs the search for that floor. For FILL a group of 8 x 8
 // texels each: the quarters of wide tiles, and tiles
 #define WIDE 0u
@@ -764,7 +764,7 @@ uint list_join(uint l, uint many) {
 	if (l < NONE) at = atomicAdd(s_many[l], many);
 	barrier();
 	if (i < NONE && s_many[i] > 0u) {
-		uint n = atomicAdd(cut.list[i][3], s_many[i]), per = i < LEFT ? 7u : 1u;
+		uint n = atomicAdd(cut.list[i][3], s_many[i]), per = i < LEFT ? 64u : 1u;
 		s_first[i] = n;
 		n += s_many[i];
 		atomicMax(cut.list[i][0], min((n + per - 1u) / per, LIST_ROW));
@@ -829,159 +829,152 @@ void main() {
 // edge, no nearer floor, no body, no image after another turn round the throat. A plane seen in perspective, and so the flat floor, has its place over
 // the way and 1 over the way linear across the picture: such ratios of parabolas fit it at any slant. In the zone they fit it where it bends little
 // over the tile. It is the place that is smooth, w too, not the pattern (|w| has a crease in the middle of the throat).
-// An invocation a ray, seven tiles a group.
-layout(local_size_x = 63, local_size_y = 1, local_size_z = 1) in;
-#define TILE_RAYS 9u
+// An invocation a tile. (An invocation a ray, the nine put together through shared memory, takes the headset three times as long where no floor is
+// searched for, and no less where it is.)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // what a ray came to
 #define MET_WHERE 3u        // geo_floor's: 0 past the zone, 1 in it, 2 before it or without it
 #define MET_FLOOR 4u        // the floor, else the sky
 #define MET_A 8u            // on universe A's side
-#define MET_UNKNOWN 16u     // the row of the way out does not hold it (geo_xt_good)
-shared vec4 s_place[63];    // where the ray came to, over the way there and as it is off the middle one's (PROBE's q); then the nine moments
-shared vec4 s_from[63];     // its straight way past the zone, or from the eye; the turn. Then how far off the middle one's, and the texel's size
-shared vec4 s_dir[63];
-shared uint s_met[63];
-shared bool s_one[63];
-// the middle, the corners, half way from the middle to the edges
-vec2 probe_at(uint k) {
-	return k == 0u ? vec2(0.0) : k < 5u ? vec2(float(k & 1u) * 2.0 - 1.0, k < 3u ? -1.0 : 1.0) : k < 7u ? vec2(float(k) - 5.5, 0.0) : vec2(0.0, float(k) - 7.5);
-}
 void main() {
-	uint i = gl_LocalInvocationIndex, k = i % TILE_RAYS, middle = i - k, listed = 7u * LIST_GROUP + i / TILE_RAYS, from_list = work.list.x;
+	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex, from_list = work.list.x;
 	bool on = listed < cut.list[from_list][3];
 	uint tile = on ? cut.tiles[from_list * ROOM + listed] : 0u, v = TILE_EYE(tile);
 	bool wide = (tile & TILE_WIDE) != 0u;
 	float half_ = wide ? 7.5 : 3.5, h = geo_h();
-	vec2 p;
-	float rho, s, across;
-	fov_texel(vec2(8u * TILE_AT(tile)) + half_ * (1.0 + probe_at(k)), v, p, rho, s, across);
-	vec4 e = EYE(0, v), D = fov_rays(v) * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
-	vec3 eye = EYE(4, v).xyz, t;
-	float ca, sa, b, gap, sigma;
-	bool lensed = on && geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
-	vec3 from = eye.x * e.yzw, dir = ca * e.yzw + sa * t;
-	float side = e.x < 0.0 ? -1.0 : 1.0, way = 0.0, turn = 0.0, low = 1e9;
-	uint met = 2u;
-	vec4 place = vec4(0.0);     // x, y and wd (GeoFloor) of the floor, or the sky's direction; and 1 over the way there
-	if (lensed) {
-		vec3 w;
+	mat3x4 rays = fov_rays(v);
+	vec4 e = EYE(0, v);
+	vec3 eye = EYE(4, v).xyz;
+	// the nine's sums for the least squares: over the corners, of the place by 1, u, v and u v; over the two half way along u by 1 and u's sign; along v
+	vec4 middle = vec4(0.0), c1 = vec4(0.0), cu = vec4(0.0), cv = vec4(0.0), cuv = vec4(0.0), a1 = vec4(0.0), au = vec4(0.0), b1 = vec4(0.0), bv = vec4(0.0);
+	vec3 px = vec3(0.0);        // the texels' size by the corners': in the middle, its change to the right edge and to the lower one
+	vec3 first = vec3(0.0), from0 = vec3(0.0), dir0 = vec3(0.0);
+	float side0 = 1.0, turn0 = 0.0;
+	vec2 far = vec2(0.0), lows = vec2(1e9, -1e9);
+	uint met0 = 0u;
+	bool one = true, deep = false;
+	for (int k = 0; k < 9; k++) {
+		// the middle, the corners, half way from the middle to the edges
+		vec2 u = k == 0 ? vec2(0.0) : k < 5 ? vec2((k & 1) * 2 - 1, k < 3 ? -1 : 1) : k < 7 ? vec2(float(k) - 5.5, 0.0) : vec2(0.0, float(k) - 7.5);
+		vec2 p;
+		float rho, s, across;
+		fov_texel(vec2(8u * TILE_AT(tile)) + half_ * (1.0 + u), v, p, rho, s, across);
+		vec4 D = rays * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
+		vec3 t;
+		float ca, sa, b, gap, sigma;
+		bool lensed = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
+		// its straight way past the zone, or from the eye
+		vec3 from = eye.x * e.yzw, dir = ca * e.yzw + sa * t;
+		float side = e.x < 0.0 ? -1.0 : 1.0, way = 0.0, turn = 0.0;
+		uint met = 2u;
+		vec4 place = vec4(0.0);     // x, y and wd (GeoFloor) of the floor, or the sky's direction; and 1 over the way there
+		if (lensed) {
+			vec3 w;
 #ifdef FLOOR_IN_ZONE
-		w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
-		GeoFloor f;
-		met = uint(geo_floor(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, w.x, f));
-		low = f.low;
-		if (met == 1u) {
-			vec2 sc = geo_sincos(f.psi);
-			side = f.l < 0.0 ? -1.0 : 1.0;
-			place = vec4(f.r * (sc.y * e.yz + sc.x * t.xy), f.wd, 1.0 / max(f.way, 1e-4));
-			turn = f.psi;
-			met |= MET_FLOOR;
-		}
+			w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
+			GeoFloor f;
+			met = uint(geo_floor(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, w.x, f));
+			if (f.low < 1e8) lows = vec2(min(lows.x, f.low), max(lows.y, f.low));
+			if (met == 1u) {
+				vec2 sc = geo_sincos(f.psi);
+				side = f.l < 0.0 ? -1.0 : 1.0;
+				place = vec4(f.r * (sc.y * e.yz + sc.x * t.xy), f.wd, 1.0 / max(f.way, 1e-4));
+				turn = f.psi;
+				met |= MET_FLOOR;
+				deep = true;
+			}
 #else
-		if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x)))
-			met = fov_way(v, e, b, gap, sigma, ca >= 0.0, w) ? 0u : MET_UNKNOWN;
+			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x))) {
+				met = 0u;
+				if (!fov_way(v, e, b, gap, sigma, ca >= 0.0, w)) one = false;
+			}
 #endif
-		if ((met & MET_WHERE) == 0u) {
-			if (w.z > 0.5) side = -side;
-			geo_exit_at(e.yzw, t, b, w.x, from, dir);
-			way = w.y;
-			turn = w.x;
+			if (met == 0u) {
+				if (w.z > 0.5) side = -side;
+				geo_exit_at(e.yzw, t, b, w.x, from, dir);
+				way = w.y;
+				turn = w.x;
+			}
+		}
+		if ((met & MET_WHERE) != 1u) {
+			if (dir.z < 0.0) {
+				float to = (-g_lift - from.z) / dir.z;
+				place = vec4(from.xy + to * dir.xy, 0.0, 1.0 / max(way + to, 1e-4));
+				met |= MET_FLOOR;
+			} else place = vec4(dir, 1.0);
+			// in the zone a tile may show both halves of the throat, past it but one universe
+			if (side > 0.0) met |= MET_A;
+		}
+		if (k == 0) {
+			met0 = met;
+			turn0 = turn;
+			side0 = side;
+			first = place.xyz;
+			from0 = from;
+			dir0 = dir;
+		}
+		one = one && met == met0 && abs(turn - turn0) <= 0.5;
+		far = max(far, vec2(length(from - from0), length(dir - dir0)));
+		// w off the middle one's, by how far each is from its own sheet's: far from the middle of a long throat w itself has not the digits
+		vec3 off = place.xyz - first;
+		if ((met0 & MET_FLOOR) != 0u) off.z = side == side0 ? side * (first.z - place.z) : side * (h - place.z) - side0 * (h - first.z);
+		vec4 q = vec4(off * place.w, place.w);
+		if (k == 0) middle = q;
+		else if (k < 5) {
+			c1 += q;
+			cu += u.x * q;
+			cv += u.y * q;
+			cuv += u.x * u.y * q;
+			px += 0.25 * sqrt(s * across) * vec3(1.0, u);
+		} else if (k < 7) {
+			a1 += q;
+			au += sign(u.x) * q;
+		} else {
+			b1 += q;
+			bv += sign(u.y) * q;
 		}
 	}
-	if ((met & MET_WHERE) != 1u) {
-		if (dir.z < 0.0) {
-			float to = (-g_lift - from.z) / dir.z;
-			place = vec4(from.xy + to * dir.xy, 0.0, 1.0 / max(way + to, 1e-4));
-			met |= MET_FLOOR;
-		} else place = vec4(dir, 1.0);
-	}
-	if (side > 0.0) met |= MET_A;
-	s_place[i] = place;
-	s_from[i] = vec4(from, turn);
-	s_dir[i] = vec4(dir, 0.0);
-	s_met[i] = met;
-	barrier();
-	vec3 first = s_place[middle].xyz, from0 = s_from[middle].xyz, dir0 = s_dir[middle].xyz;
-	uint met0 = s_met[middle];
 	bool ground = (met0 & MET_FLOOR) != 0u;
-	float side0 = (met0 & MET_A) != 0u ? 1.0 : -1.0;
-	// in the zone a tile may show both halves of the throat, past it but one universe
-	bool one = ((met ^ met0) & ((met0 & MET_WHERE) == 1u ? ~MET_A : ~0u)) == 0u && (met & MET_UNKNOWN) == 0u && abs(turn - s_from[middle].w) <= 0.5;
-	// w off the middle one's, by how far each is from its own sheet's: far from the middle of a long throat w itself has not the digits
-	vec3 off = place.xyz - first;
-	if (ground) off.z = side == side0 ? side * (first.z - place.z) : side * (h - place.z) - side0 * (h - first.z);
-	barrier();
-	s_place[i] = vec4(off * place.w, place.w);
-	s_from[i] = vec4(length(from - from0), length(dir - dir0), low, sqrt(s * across));
-	s_one[i] = one;
-	barrier();
-	// The nine moments: of u^(k % 3) v^(k / 3), u and v the rays' places, -1..1 across the tile
-	uint a = k % 3u, c = k / 3u;
-	vec4 moment = vec4(0.0);
-	vec2 far = vec2(0.0);
-	for (uint j = 0u; j < TILE_RAYS; j++) {
-		vec2 u = probe_at(j);
-		moment += (a == 0u ? 1.0 : a == 1u ? u.x : u.x * u.x) * (c == 0u ? 1.0 : c == 1u ? u.y : u.y * u.y) * s_place[middle + j];
-		far = max(far, s_from[middle + j].xy);
-	}
-	// No body may be in the light's way past the zone: a ninth of them each, four at a time (lens_cull)
-	if ((met0 & MET_WHERE) == 0u) {
+	vec4 sum = c1 + a1 + b1 + middle, uu = c1 + 0.25 * a1, vv = c1 + 0.25 * b1;
+	vec4 fit[6];
+	fit[0] = (65.0 / 261.0) * sum - (4.0 / 29.0) * (uu + vv);
+	fit[1] = (cu + 0.5 * au) / 4.5;
+	fit[2] = (cv + 0.5 * bv) / 4.5;
+	fit[3] = 0.25 * cuv;
+	fit[4] = (120.0 * uu - 112.0 * vv - 4.0 * sum) / 29.0;
+	fit[5] = (120.0 * vv - 112.0 * uu - 4.0 * sum) / 29.0;
+	// Nine values and six numbers: what the parabola misses has three parts, one the most at the middle and one along each of u and v, the most half
+	// way to the edge, where the first has 8/28 of its own. Each coordinate has to go through the nine within a hundredth of its own change over a
+	// texel: the floor's pattern changes by up to 90 of 255 across an edge a texel wide, so that is less than one. It shows by
+	// exp(-way / LOOK_HAZE) of itself through the haze, and so do its errors. The sky
+	// changes so slowly that a twentieth shows nowhere but at the edge of the sun.
+	vec4 most = abs(c1 - 8.0 * (a1 + b1) + 28.0 * middle) * (28.0 / 1044.0);
+	vec4 miss = max(most, (8.0 / 28.0) * most + max(abs(cu - 4.0 * au), abs(cv - 4.0 * bv)) / 9.0);
+	vec3 reach = (abs(fit[1].xyz) + abs(fit[2].xyz)) / middle.w;       // half its change over the tile
+	float haze = ground ? exp(min(1.0 / (middle.w * LOOK_HAZE), 20.0)) : 1.0;
+	bool fine = ground || dot(vec3(side0 * first.x, first.yz), side0 > 0.0 ? LOOK_SUN_A : LOOK_SUN_B) > 0.9;
+	vec3 may = (fine ? 0.01 : 0.05) * max(reach / half_, vec3(1e-4)) * haze + 1e-6 * abs(first);
+	one = one && all(lessThanEqual((miss.xyz + 0.5 * reach * miss.w) / middle.w, may)) && miss.w <= 2e-3 * middle.w * (ground ? 1.0 + 0.02 * haze : 1.0);
+	// Not where another ray of the tile may meet the floor first: these pass over it on their way by no more than they differ. (Where only some of
+	// them come over it at all, the nearer floor and what is past it run together: a slip there shows nowhere)
+	one = one && (lows.x > 1e8 || lows.x > 0.5 * (lows.y - lows.x) + 1e-3);
+	// Nor where a body may be in the light's way past the zone, four at a time (lens_cull)
+	if (one && (met0 & MET_WHERE) == 0u) {
 		far *= 1.25;
 		int i0 = side0 > 0.0 ? 0 : int(lens_n.x), i1 = i0 + int(side0 > 0.0 ? lens_n.x : lens_n.y);
-		for (int g = (i0 & ~3) + 4 * int(k); g < i1; g += 36) {
+		for (int g = i0 & ~3; one && g < i1; g += 4) {
 			vec4 x = lens_cull[g] - from0.x, y = lens_cull[g + 1] - from0.y, z = lens_cull[g + 2] - from0.z, r = lens_cull[g + 3];
 			vec4 to = max(x * dir0.x + y * dir0.y + z * dir0.z, vec4(0.0));
 			x -= to * dir0.x;
 			y -= to * dir0.y;
 			z -= to * dir0.z;
 			vec4 near = r + far.x + far.y * (to + r);
-			ivec4 n = g + ivec4(0, 1, 2, 3);
-			one = one && uvec4(lessThan(x * x + y * y + z * z, near * near)) * uvec4(greaterThanEqual(n, ivec4(i0))) * uvec4(lessThan(n, ivec4(i1))) == uvec4(0u);
+			ivec4 b = g + ivec4(0, 1, 2, 3);
+			one = uvec4(lessThan(x * x + y * y + z * z, near * near)) * uvec4(greaterThanEqual(b, ivec4(i0))) * uvec4(lessThan(b, ivec4(i1))) == uvec4(0u);
 		}
 	}
-	barrier();
-	s_place[i] = moment;
-	s_one[i] = one;
-	barrier();
-	uint l = NONE, many = wide ? 4u : 1u;
-	vec4 fit[6];
-	vec3 px = vec3(0.0);        // the texels' size by the corners': in the middle, its change to the right edge and to the lower one
-	if (on && k == 0u) {
-		vec4 m1 = s_place[i], mu = s_place[i + 1u], muu = s_place[i + 2u], mv = s_place[i + 3u], muv = s_place[i + 4u], muuv = s_place[i + 5u];
-		vec4 mvv = s_place[i + 6u], muvv = s_place[i + 7u], muuvv = s_place[i + 8u];
-		// their least squares
-		fit[0] = (65.0 / 261.0) * m1 - (4.0 / 29.0) * (muu + mvv);
-		fit[1] = mu / 4.5;
-		fit[2] = mv / 4.5;
-		fit[3] = 0.25 * muv;
-		fit[4] = (120.0 * muu - 112.0 * mvv - 4.0 * m1) / 29.0;
-		fit[5] = (120.0 * mvv - 112.0 * muu - 4.0 * m1) / 29.0;
-		// Nine values and six numbers: what the parabola misses has three parts, one the most at the middle and one along each of u and v, the most half
-		// way to the edge, where the first has 8/28 of its own. Each coordinate has to go through the nine within a two-hundredth of its own change over a texel (the least
-		// look_floor tells). The floor's pattern shows by exp(-way / LOOK_HAZE) of itself through the haze, and so do its errors. The sky
-		// changes so slowly that a twentieth shows nowhere but at the edge of the sun.
-		vec4 most = abs(28.0 * m1 - 144.0 * (muu + mvv) + 261.0 * muuvv) * (28.0 / 1044.0);
-		vec4 miss = max(most, (8.0 / 28.0) * most + max(abs(9.0 * muvv - 8.0 * mu), abs(9.0 * muuv - 8.0 * mv)) / 9.0);
-		vec3 reach = (abs(fit[1].xyz) + abs(fit[2].xyz)) / place.w;       // half its change over the tile
-		float haze = ground ? exp(min(1.0 / (place.w * LOOK_HAZE), 20.0)) : 1.0;
-		bool fine = ground || dot(vec3(side0 * first.x, first.yz), side0 > 0.0 ? LOOK_SUN_A : LOOK_SUN_B) > 0.9;
-		vec3 may = (fine ? 0.005 : 0.05) * max(reach / half_, vec3(1e-4)) * haze + 1e-6 * abs(first);
-		one = all(lessThanEqual((miss.xyz + 0.5 * reach * miss.w) / place.w, may)) && miss.w <= 2e-3 * place.w * (ground ? 1.0 + 0.02 * haze : 1.0);
-		vec2 lows = vec2(1e9, -1e9);
-		bool deep = false;
-		for (uint j = 0u; j < TILE_RAYS; j++) {
-			one = one && s_one[i + j];
-			vec4 o = s_from[i + j];
-			if (o.z < 1e8) lows = vec2(min(lows.x, o.z), max(lows.y, o.z));
-			if (j > 0u && j < 5u) px += 0.25 * o.w * vec3(1.0, probe_at(j));
-			deep = deep || (s_met[i + j] & MET_WHERE) == 1u;
-		}
-		// Not where another ray of the tile may meet the floor first: these pass over it on their way by no more than they differ. (Where only some of
-		// them come over it at all, the nearer floor and what is past it run together: a slip there shows nowhere)
-		one = one && (lows.x > 1e8 || lows.x > 0.5 * (lows.y - lows.x) + 1e-3);
-		// A wide tile's quarters are tried by themselves. A narrow one's texels take a ray each, with the search if one of the nine met the floor in the zone
-		l = one ? (wide ? FILLS_WIDE : FILLS) : wide ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR : LEFT;
-	}
+	// A wide tile's quarters are tried by themselves. A narrow one's texels take a ray each, with the search if one of the nine met the floor in the zone
+	uint many = wide ? 4u : 1u, l = !on ? NONE : one ? (wide ? FILLS_WIDE : FILLS) : wide ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR : LEFT;
 	uint n = list_join(l, many);
 	if (l < FILLS_WIDE) for (uint j = 0u; j < many; j++) cut.tiles[l * ROOM + n + j] = (tile & ~TILE_WIDE) + (j & 1u) + ((j >> 1) << 10);
 	if (l != FILLS_WIDE && l != FILLS) return;
