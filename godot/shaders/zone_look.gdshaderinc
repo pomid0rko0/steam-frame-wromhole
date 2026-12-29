@@ -194,7 +194,7 @@ void zone_queue(uint ray) {
 	s_far[ray] = 0u;
 }
 
-// Returns the bodies (bits) it may meet past their stretches; off: ZoneSeen's
+// Returns the bodies (bits) it may meet past their stretches, and from bit 16 on those that had no room on the list; off: ZoneSeen's
 uint zone_ask(uint ray, int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, float far, out float off_limit) {
 	float sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), place = zone_place(chi, parts, places);
 	vec3 t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), aside = cross(e.yzw, t);
@@ -210,9 +210,8 @@ uint zone_ask(uint ray, int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bod
 		if (n < end) {
 			if ((code & NEAR_IN) != 0u || !near_past(n, f, 0.0, side, in_plane, az, 0.0, least, reach)) {
 				uint at = atomicAdd(s_asked, 1u);
-				// (past the list's end it is for the exact search)
 				if (at < ZONE_QUEUE_ROOM) s_ask[at] = uvec2(n | ray << 14 | uint(i) << 20 | (code & NEAR_IN) << 24, floatBitsToUint(f));
-				else more |= 1u << uint(i);
+				else more |= 65536u << uint(i);
 			}
 			n++;
 			continue;
@@ -272,7 +271,8 @@ ZoneSeen zone_seen_of(uint ray, int v, uint more, float off) {
 	s.off = off;
 	s.t = s_plane[ray].xyz;
 	s.way = uintBitsToFloat(s_far[ray]);
-	s.left = more & ~s_met[ray];
+	// (of one without room the nearest stretch may be missing, met or not)
+	s.left = more & 0xffffu & ~s_met[ray] | more >> 16;
 	s.body = -1;
 	if (s_met[ray] != 0u) {
 		vec4 h = s_hit[ray];
