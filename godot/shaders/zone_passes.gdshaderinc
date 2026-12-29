@@ -73,6 +73,8 @@ layout(set = 0, binding = 14) uniform sampler2D near_tab;
 // + 1, or with the highest bit what all of it shows
 #define ZONE_NEAR_BY 0x8000u
 #define ZONE_WHOLE 0x80000000u
+// Pixels a texel spans where the squares begin
+#define ZONE_COARSE 1.25
 layout(set = 0, binding = 15, std430) buffer ZoneMarks {
 	uint marks[];
 } zm;
@@ -724,7 +726,7 @@ void main() {
 	// where the texels are as fine as the pixels, they are the pixels
 	vec2 p;
 	float rho, s, k;
-	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < 1.25) return;
+	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
 	uint n = atomicAdd(cells, 1u);
 	if (n >= uint(OUTLINE_ROOM)) return;
 	if (n % uint(OUTLINE_QUADS) == 0u) atomicAdd(cmd[1], 1u);
@@ -744,7 +746,7 @@ void main() {
 	uint v = id.z, i = gl_LocalInvocationIndex, mark = 0u;
 	vec2 p;
 	float rho, s, k;
-	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k), coarse = s >= 1.25;
+	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k), coarse = s >= ZONE_COARSE - 0.1;     // (a square's texels too, a bit nearer the gaze)
 	vec4 back = used ? imageLoad(out_img, ivec3(id)) : vec4(0.0), e = EYE(0, v);
 	float edge = -1.0;
 	vec3 col = vec3(0.0);

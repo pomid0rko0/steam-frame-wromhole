@@ -65,19 +65,25 @@ void fragment() {
 	int v = int(VIEW_INDEX);
 	vec2 at = fov_place(v_q, v_w0, v_w1);
 	ZoneSeen s = zone_seen(v, v_e, v_parts, v_places, v_D, v_bodies, 1e9, 0.0);
-	// the background of the four, and the way there of the nearest of them: not mixed, or the sky's would carry an edge away
+	// the background of the four, and the way there: by its inverse, which over a flat floor is a line across the picture
 	vec2 f = at - 0.5, share = fract(f);
 	ivec2 low = ivec2(floor(f));
 	vec3 back = vec3(0.0);
-	float way = 0.0;
+	float near = 0.0, nearest = 0.0;
 	for (int k = 0; k < 4; k++) {
 		ivec2 o = ivec2(k & 1, k >> 1);
 		vec4 t = texelFetch(fov_tex, ivec3(low + o, v), 0);
 		if (t.a < 0.0) t = texelFetch(fov_tex, ivec3(low + o, v + 2), 0);
 		vec2 w = mix(1.0 - share, share, vec2(o));
 		back += w.x * w.y * t.rgb;
-		if (max(w.x, 0.5) * max(w.y, 0.5) > 0.0 && w.x >= 0.5 && w.y >= 0.5) way = t.a;
+		if (t.a > 0.0) {
+			near += w.x * w.y / t.a;
+			nearest = max(nearest, 1.0 / t.a);
+		}
 	}
+	// within a texel or two of the ray that winds for ever the ways of four texels are of different turns: there by the least
+	float px = 2.0 / (VIEWPORT_SIZE.x * PROJECTION_MATRIX[0][0]);
+	if (s.off < 2.0 * px * (1.0 + v_w1.y * length(v_q))) near = nearest;
 	ALBEDO = back;
 	DEPTH = 0.0;
 	if (s.left != 0u) {
@@ -85,12 +91,11 @@ void fragment() {
 		ALBEDO = textureLod(fov_tex, vec3(at / v_w1.zw, float(v)), 0.0).rgb;
 		float seen = texelFetch(fov_tex, ivec3(ivec2(at), v), 0).a;
 		if (seen < 0.0) DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(v_ray), -seen);
-	} else if (s.body >= 0 && s.way < way) {
+	} else if (s.body >= 0 && s.way * near < 1.0) {
 		float edge;
 		int face;
 		vec3 col = zone_shade(s.body, v_e.yzw, s.t, s.at, s.dp, s.on, edge, face);
 		// a cube's dark edges, over a pixel
-		float px = 2.0 / (VIEWPORT_SIZE.x * PROJECTION_MATRIX[0][0]);
 		if (edge >= 0.0) col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(s.way * px / abs(ZONE_ROW(s.body, 3).x), 1e-5) + 0.5, 0.0, 1.0));
 		ALBEDO = min(col, vec3(1.0));
 		DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(v_ray), s.way);

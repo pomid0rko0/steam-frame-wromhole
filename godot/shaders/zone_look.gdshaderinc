@@ -46,6 +46,7 @@ struct ZoneSeen {
 	bool near;         // a ray no more than wide off this one may see another by the stretches
 	bool more;         // or past them
 	uint left;         // the bodies (bits) it may meet yet, past their stretches
+	float off;         // how far it is off the ray that winds round the throat for ever, rad
 };
 
 // D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places; bodies: those to look for (bits), if nearer than far
@@ -67,6 +68,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	float reach_bins = max(to - place, place - from);
 	int bin = int(place), first = int(from), last = int(to);
 	// how far round the eye's direction such a ray's plane may be turned
+	s.off = abs(chi - parts.x);
 	float turned = wide > 0.0 ? min(wide * length(D) / max(sa, 1e-6 * length(D)), GEO_PI) : 0.0;
 	NearHit h;
 	h.len = far;
