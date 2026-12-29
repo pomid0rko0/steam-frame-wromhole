@@ -1285,9 +1285,21 @@ class Bodies:
     def shows(self, img):
         """The kind each pixel of a picture shows. How a body is lit is not worked out, but the test's
         have one channel each: where the texture shows one, in part or whole, the other channels are
-        known, and its own is not under the darkest."""
+        known, and its own is not under the darkest.
+        Where the app has a ray for two pixels each way along the outlines (the json's each), it goes through a
+        corner of each of the four: a pixel that shows the kind a corner's ray meets shows what it must."""
         show = shown(img)
-        return np.where(self.right(img) & ~self.mesh, self.want, show) if FOVEA else show
+        if FOVEA:
+            show = np.where(self.right(img) & ~self.mesh, self.want, show)
+        if D.get('each', 1) == 2:
+            y, x = np.nonzero(self.known & (show != self.want))
+            met = np.zeros(len(x), bool)
+            for dx, dy in 2 * QUARTERS[..., 0].T:
+                rays = to_tangent(self.back.n0, pixel_rays(D['eyes'][self.back.side], x + dx, y + dy), self.back.axes)
+                kind = trace(self.back.l0, self.back.n0, rays)[0]
+                met |= np.where((kind == 1) | (kind == 2), kind, 0) == show[y, x]
+            show[y[met], x[met]] = self.want[y[met], x[met]]
+        return show
 
     def right(self, img):
         return np.where(self.own, img >= self.dark - MAX_COLOUR, np.abs(img - self.dark) <= MAX_COLOUR).all(-1)

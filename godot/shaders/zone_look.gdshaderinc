@@ -46,7 +46,7 @@ uint zone_left(int v, uint bodies, float far) {
 #ifdef NEAR_SEARCH
 const int ZONE_TURNS = 512;     // of each body the spans asked and their stretches, at most
 const int ZONE_ASKED = 3;       // spans asked for the rays beside a tile's at most, or it may be there
-const int ZONE_AIMED = 6;       // spans at most, for a thin image
+const int ZONE_AIMED = 6;       // spans a square may be over, for zone_aim to find a place in it
 
 // Body i as near_past asks for it, of the ray in the plane of en and t, off of whose normal, aside, its centre is, and those turned from
 // it by no more than turned; body: its ZONE_ROW 6
@@ -268,14 +268,18 @@ ZoneSeen zone_seen(int v, vec4 e, ZoneRay r, uint bodies, float far) {
 // Where in a square of texels an image of one of these bodies (bits) is, for one too thin for its corners to show. D: the ray of its
 // middle, at: how chi and the angle round the eye's direction change across it and down. The stretches' last rows say how far off
 // the bodies' centres the rays pass, and that changes evenly over a square: so the place in it that is nearest to an image's middle
-// is that of the least squares. x and y, -0.5..0.5, and how far off it is there still by the body's reach; over 1, none is in it
+// is that of the least squares. x and y, -0.5..0.5, and how far off it is there still by the body's reach; over 1, none is in it.
+// Next to the ray that winds for ever a square is over dozens of spans, each a tenth narrower than the one before, and nothing changes evenly
+// over it: there below nought if in one of them an image passes the square, by the pixel then, and 1e9 if none does
 vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodies) {
 	vec3 best = vec3(0.0, 0.0, 1e9);
 	float sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide = 0.5 * (abs(at[0].x) + abs(at[1].x));
 	vec3 t = D.yzw / max(sa, 1e-9), aside = cross(e.yzw, t);
 	float place = zone_place(chi, parts, places), from = zone_place(max(chi - wide, 0.0), parts, places), to = zone_place(min(chi + wide, GEO_PI), parts, places);
 	float rate = (to - from) / max(2.0 * wide, 1e-9);
-	int first = int(from), last = min(int(to), int(from) + ZONE_AIMED - 1), i = -1, k = last;
+	int first = int(from), last = int(to), i = -1, k = last;
+	bool winds = last - first >= ZONE_AIMED;
+	float half_turn = 0.5 * (abs(at[0].y) + abs(at[1].y));
 	vec4 C = vec4(0.0);
 	float side = 0.0, reach = 1.0, turn = 0.0;
 	uint left = bodies, n = 0u, end = 0u;
@@ -297,13 +301,29 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 			k++;
 			uint code = near_span_code(ZONE_SPAN_AT(v, i, k));
 			n = near_first(code);
-			end = n + ((code & NEAR_IN) != 0u ? 0u : near_many(code));
+			// (its thinnest image is none, or thicker than a square is long)
+			bool none = (code & NEAR_IN) != 0u || winds && near_least(code) > 100.0 * ZONE_THIN_LEAST;
+			end = n + (none ? 0u : near_many(code));
 			continue;
 		}
 		vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 		n++;
 		int kind = int(a.w / NEAR_KIND + 0.5);
-		if (kind == 0 || kind == int(NEAR_BAD)) continue;
+		if (kind == 0 || kind == int(NEAR_BAD)) {
+			if (winds) return vec3(0.0, 0.0, -1.0);
+			continue;
+		}
+		if (winds) {
+			// how near any ray of the span passes it, by that parabola, and how far aside of the square's planes it is
+			float lo = a.x - a.y + a.z, hi = a.x + a.y + a.z, gap = lo * hi <= 0.0 ? 0.0 : min(abs(lo), abs(hi));
+			if (abs(a.y) < 2.0 * abs(a.z)) {
+				float mid = a.x - 0.25 * a.y * a.y / a.z;
+				gap = mid * lo <= 0.0 ? 0.0 : min(gap, abs(mid));
+			}
+			float off = side * max(((kind & 3) == 3 ? 0.0 : (kind & 3) == 1 ? abs(turn) : GEO_PI - abs(turn)) - half_turn, 0.0);
+			if (gap * gap + off * off < 1.5 * reach * reach) return vec3(0.0, 0.0, -1.0);
+			continue;
+		}
 		float round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : (turn > 0.0 ? turn - GEO_PI : turn + GEO_PI)), far = 1e9;
 		vec2 o = vec2(0.0);
 		// by how that changes at the middle, then at the place that gives

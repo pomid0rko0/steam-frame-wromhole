@@ -9,9 +9,11 @@
 // beams, and BEHIND_ZONE(way) behind a body in the zone, for the bodies seen straight: such a one may stick out of
 // it. Theirs is below nought in the texture. The floor would eat into what stands on it, as its texels are coarse.
 #include "res://shaders/fov_sample.gdshaderinc"
-// how much nearer, as a share of the way: the texture's half floats are off by 0.05 %, and what
-// stands on the floor must not go under it by that
+// how much nearer, as a share of the way. A body: the texture's half floats are off by 0.05 %. The floor: what stands on it
+// must not go under it, and a field line's flat piece has its way straight between its corners, up to 0.8 % more than the
+// light's next to the photon sphere (a row of a line's pixels was gone there)
 const float BEHIND_NEARER = 0.002;
+const float BEHIND_FLOOR_NEARER = 0.01;
 varying flat vec4 v_w0;         // this eye's first two texels of fov_warp
 varying flat vec4 v_w1;
 #define BEHIND_VERTEX \
@@ -22,8 +24,8 @@ varying flat vec4 v_w1;
 bool behind_shown(vec2 q, vec4 w0, vec4 w1, int v, float way, bool zone_only) {
 	vec2 at = fov_place(q, w0, w1);
 	float a = texelFetch(fov_tex, ivec3(ivec2(at), v), 0).a;
+	if (a >= 0.0) return !zone_only && a < way * (1.0 - BEHIND_FLOOR_NEARER);
 	way *= 1.0 - BEHIND_NEARER;
-	if (a >= 0.0) return !zone_only && a < way;
 	if (-a >= way || w1.y * (length(q) - w1.x) < 0.75) return -a < way;
 	ivec3 low = ivec3(ivec2(floor(at - 0.5)), v);
 	for (int k = 0; k < 4; k++) if (texelFetch(fov_tex, low + ivec3(k & 1, k >> 1, 0), 0).a >= 0.0) return false;

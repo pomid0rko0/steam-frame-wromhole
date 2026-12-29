@@ -89,11 +89,12 @@ const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
 # across it, where the images after many turns meet (issue #322).
 const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)], [140, Vector3.ZERO]]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
-# tolerance. And at this place with foveation the pixels are as fine as the headset's, where one ray draws two of an outline each way
-# (zone_passes.gdshaderinc, cell_step). There the flat worlds' bodies are left out: the lens shows them by its own texels, five times as
-# long as these pixels, and loses an image thinner than one (issue #309)
+# tolerance. And at this place with foveation they show less than half as much across, at the outer edge of what each eye sees (the tangents
+# of the left eye's: left, right, bottom, top; the right one's the other way round), by pixels as fine as the headset's, where one ray draws two of an outline each way
+# (zone_passes.gdshaderinc, cell_step) and the far images are thinner than a texel. There the flat worlds' bodies are left out: the lens shows them
+# by its own texels, many times as long as these pixels, and loses an image thinner than one (issue #309). The place's other picture shows all
 const FINE_PLACE := 8
-const FINE := 1440
+const FINE_VIEW := Vector4(-1.142, -0.209, -0.583, 0.373)
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -146,6 +147,7 @@ var frames := 0
 var place: Array
 var crowd := {}                 # the scene of CROWDS, if it is one
 var gaze := Vector3.ZERO        # and its gaze
+var whole_view: Array[Vector4] = []  # the frusta the eyes had before FINE_VIEW
 var angles := BenchAngles.new()
 
 
@@ -158,7 +160,10 @@ func _initialize() -> void:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
 		crowd = scenes[CROWDS[k - PLACES.size()][0]]
 		gaze = CROWDS[k - PLACES.size()][1].normalized()
-	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i.ONE * (FINE if k == FINE_PLACE and _fov() else 640))
+	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
+	if k == FINE_PLACE and _fov():
+		whole_view = hmd.frusta
+		hmd.frusta = [FINE_VIEW, Vector4(-FINE_VIEW.y, -FINE_VIEW.x, FINE_VIEW.z, FINE_VIEW.w)] as Array[Vector4]
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
@@ -234,6 +239,8 @@ func _process(_delta: float) -> bool:
 ## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it. With the throat
 ## lowered some round the head too (VIEW_BALLS).
 func _view() -> void:
+	if whole_view:
+		hmd.frusta = whole_view
 	var sp: WormholeSpace = main.space
 	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
 	if PLACES.find(place) == PIT:
@@ -446,6 +453,7 @@ func _dump(path: String, view := false) -> void:
 		d.zone.append(main.renderer.cube_in_zone(_objects[2][i], _objects[3][2 * i], _objects[3][2 * i + 1], _objects[4][i].w))
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
+	d.each = 2 if whole_view and not view else 1        # of the pixels a ray along the outlines is for so many each way
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
