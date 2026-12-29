@@ -707,7 +707,7 @@ void main() {
 		vec4 o1 = vec4(s_off[two][4 * w].y, s_off[two][4 * w + 1].y, s_off[two][4 * w + 2].y, s_off[two][4 * w + 3].y);
 		bool other = sides == 2u || (sides != 1u && !one && dot(abs(o1), vec4(1.0)) < dot(abs(o0), vec4(1.0)));
 		if (other) o0 = o1;
-		float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0), rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 2e-6 * g_prof2.x + (one ? c - abs(along) : 0.0);
+		float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0), rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 1e-5 * g_prof2.x + (one ? c - abs(along) : 0.0);
 		if ((s_ends[two][w] >> (other ? 1u : 0u) & 1u) != 0u) kind = mod(kind, 4.0) + 8.0;
 		if (!(dot(abs(o0), vec4(1.0)) + rest < 0.4 * NEAR_KIND)) kind = rest = 0.0;
 		imageStore(near_img, to + ivec2(NEAR_ROWS - 1, 0), vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest));
