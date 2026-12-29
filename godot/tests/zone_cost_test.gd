@@ -14,7 +14,7 @@ const KINDS := ["spans of angle worked out", "stretches of the ways", "quarters 
 		"rays of their pixels", "of these left to the ways themselves"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[14375, 1287], [25014, 3531], [87054, 6802], [27139, 1507], [7031, 1726], [28088, 5366], [54741, 4874], [474613, 40762], [7261, 1436]]
+const WORK := [[14375, 1287], [25014, 3531], [87054, 6802], [27139, 1507], [7031, 1726], [28123, 5366], [56071, 5000], [487439, 41804], [7402, 1498]]
 const SPREAD := 0.03                    # another driver's rounding moves a tile's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 

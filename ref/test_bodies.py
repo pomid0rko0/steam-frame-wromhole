@@ -77,8 +77,7 @@ void main() {
 # The same by the stretches, as ZONE_ASK and ZONE_MEET have it: along the one that may show the body the soonest, the next, then all. zone_seen,
 # which goes along all at once, has to say the same. The first output's second number is 1 if the ray may meet the body past them, for
 # ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body where zone_ask says that
-# none of them is near it, and how many have none and are told so; 1 if zone_seen says something else; 1 if near_past was sure of a body
-# the ray does not meet (once in fifty is enough for what asks that)
+# none of them is near it, and how many have none and are told so; 1 if zone_seen says something else
 STRETCHES = '''
 layout(local_size_x = 64) in;
 layout(std430, binding = 1) buffer Out { vec4 outp[]; };
@@ -135,7 +134,7 @@ void main() {
 		if (near == 0u && hits > 0.0) missed++;
 		if (near == 0u && hits == 0.0) told++;
 	}
-	outp[2] = vec4(missed, told, float((alone.body == 0) != met || alone.left != left || (met && abs(alone.h.len - h.len) > 1e-4 * h.len)), float(k.sure != 0u && !met));
+	outp[2] = vec4(missed, told, float((alone.body == 0) != met || alone.left != left || (met && abs(alone.h.len - h.len) > 1e-4 * h.len)), 0.0);
 	outp[3] = vec4(met ? geo_l_of(h.at, n) : 0.0, sigma, 0.0, 0.0);
 }
 '''
@@ -615,12 +614,11 @@ def shape_checks(i, shape, cases, seed, uploads):
                 o = np.r_[whole[:1] * [1, 0, 1, 1] + [0, 1, 0, 0], whole[1:]]
         near.append(o)
     fails += judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
-    missed, told, apart, unsure = spreads.sum(0).astype(int)
+    missed, told, apart = spreads.sum(0).astype(int)[:3]
     print(f'{"FAIL" if missed else "PASS"} {name}: what is near a ray  {12 * cases} spreads of 32 rays beside these, {told} told to be clear of the body; '
           f'{missed} wrongly' + ''.join(f'\n    round ray {k}' for k in np.nonzero(spreads[:, 0])[0][:12]), flush=True)
-    print(f'{"FAIL" if apart or 50 * unsure > cases else "PASS"} {name}: along the likeliest stretch first and along all  {cases} rays, {apart} see otherwise, '
-          f'{unsure} pass a body they were said to meet', flush=True)
-    return fails + missed + apart + (unsure if 50 * unsure > cases else 0)
+    print(f'{"FAIL" if apart else "PASS"} {name}: along the likeliest stretch first and along all  {cases} rays, {apart} see otherwise', flush=True)
+    return fails + missed + apart
 
 
 def bundle_checks(i, shape, cases, seed, uploads):

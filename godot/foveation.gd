@@ -300,9 +300,9 @@ func _build() -> void:
 			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_ask_tiles": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 2\n#define ZONE_PROBE 1\n",
 			"bodies_probe": "#define ZONE_PROBE 1\n", "bodies_ask": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 0\n",
 			"bodies_meet": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 0\n", "bodies_meet_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 0\n",
-			"bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_QUARTERS_WHOLE\n#define ZONE_OF 0\n",
+			"bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 0\n",
 			"bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n#define ZONE_OF 0\n", "bodies_cells": "#define ZONE_CELLS\n",
-			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n#define ZONE_OF 3\n", "bodies_again_thin": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 3\n",
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n#define ZONE_OF 3\n",
 			"bodies_squares": "#define ZONE_SQUARES\n", "bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
 			"bodies_meet_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 1\n", "bodies_meet_outline_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 1\n",
 			"bodies_left_outline": "#define ZONE_LEFT\n#define ZONE_OF 1\n"}
@@ -621,7 +621,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_empty_asks()
 			_bodies([["bodies_cells", _tiles, ZONE_AXES + 48]])
 			_bodies([["bodies_thin", _left, 16]])
-			_bodies([["bodies_again_thin", _asks, 32]])
 			_bodies([["bodies_squares", _asks, 0]])
 			_empty_asks()
 			_bodies([["bodies_ask_outline", _pixels, 0]])

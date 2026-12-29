@@ -63,7 +63,6 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.to = vec2(along, q.in_plane) / max(length(vec2(along, q.in_plane)), GEO_TINY20);
 	q.along_ = along;
 	q.up = ZONE_ROW(i, 8).w;
-	q.out_ = min(abs(off), q.reach);
 	float past = max(abs(off) - q.fat, 0.0);
 	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0));
 	q.size = 0.0;
@@ -112,7 +111,6 @@ const uint ZONE_NONE = 0xffffffffu;
 struct ZoneAsk {
 	uint first;         // stretch | body << 14 | whether the eye is in it << 18, or ZONE_NONE
 	uint second;
-	uint sure;          // the bodies (bits) the ray meets, by near_sure
 	vec3 soon;
 	float other;        // the least any may be on but the first one's own body after that
 	uint more;
@@ -121,7 +119,7 @@ struct ZoneAsk {
 #if defined(ZONE_ASK) || defined(ZONE_THIN)
 // near: with wide (in chi and round the eye's direction, rad) also the bodies that rays may meet that are off this one by no more
 ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 wide, out uint near) {
-	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 1e9, 0u, 1e9);
+	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, vec3(1e9), 1e9, 0u, 1e9);
 	near = 0u;
 	int bin = zone_bin(r), first = bin, last = bin;
 	float from = r.place, to = r.place;
@@ -173,7 +171,6 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 				if (!within && (past || soon >= far)) continue;
 				near |= 1u << uint(i);
 				if (j > 0) break;
-				if (within || near_sure) k.sure |= 1u << uint(i);
 				uint one = n | uint(i) << 14 | uint(within) << 18;
 				soon = max(soon, 0.0);
 				// A body's stretches are in turn along the way: once it is met by one the later ones are of no use. So they never go before it
@@ -274,14 +271,14 @@ ZoneSeen zone_seen(int v, vec4 e, ZoneRay r, uint bodies, float far) {
 #endif
 
 #ifdef ZONE_THIN
-// Where in a square of texels an image of one of these bodies (bits) is, for one too thin for its corners to show. D: the ray of its
+// Where in a square of texels an image of one of these bodies (bits), nearer than most, is, for one too thin for its corners to show. D: the ray of its
 // middle, at: how chi and the angle round the eye's direction change across it and down. The stretches' last rows say how far off
 // the bodies' centres the rays pass, and that changes evenly over a square: so the place in it that is nearest to an image's middle
 // is that of the least squares. x and y, -0.5..0.5, and how far off it is there still by the body's reach; over 1, none is in it.
 // Next to the ray that winds for ever a square is over dozens of spans, each a tenth narrower than the one before, and nothing changes evenly
 // over it: there below nought if in one of them an image passes the square, by the pixel then, and 1e9 if none does. Below nought too if one passes
 // it by a stretch of two copies of the body, whose parabola is no closer than how near either may be
-vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodies) {
+vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodies, float most) {
 	vec3 best = vec3(0.0, 0.0, 1e9);
 	float sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide = 0.5 * (abs(at[0].x) + abs(at[1].x));
 	vec3 t = D.yzw / max(sa, 1e-9), aside = cross(e.yzw, t);
@@ -332,7 +329,7 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 			}
 			float away = (kind & 3) == 3 ? 0.0 : (kind & 3) == 1 ? abs(turn) : GEO_PI - abs(turn);
 			float off = side * max((kind > 7 ? min(away, GEO_PI - away) : away) - half_turn, 0.0);
-			if (gap * gap + off * off < 1.5 * reach * reach) return vec3(0.0, 0.0, -1.0);
+			if (gap * gap + off * off < 1.5 * reach * reach && NEAR_ROW(n - 1u, NEAR_ROWS - 1).x < most + 2.0 * reach) return vec3(0.0, 0.0, -1.0);
 			continue;
 		}
 		float other = turn > 0.0 ? turn - GEO_PI : turn + GEO_PI, round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : other), far = 1e9;
@@ -357,8 +354,10 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 			}
 			far = length(m_ * o - to_) / reach;
 		}
-		if (kind > 7 && far < 1.5) return vec3(0.0, 0.0, -1.0);
-		if (far < best.z) best = vec3(o, far);
+		// (how far on its middle is there)
+		if (far >= min(best.z, 1.5) || NEAR_ROW(n - 1u, NEAR_ROWS - 1).x >= most + 2.0 * reach) continue;
+		if (kind > 7) return vec3(0.0, 0.0, -1.0);
+		best = vec3(o, far);
 	}
 	return best;
 }
