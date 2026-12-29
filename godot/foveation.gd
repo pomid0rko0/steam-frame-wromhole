@@ -472,6 +472,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_set_push_constant(cl, eye, eye.size())
 		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 	_rd.compute_list_end()
+	_rd.capture_timestamp(ZoneSections.TS_PASS + first)
 	if not clear:
 		_dispatch(kind + "_probe", 0)
 		_dispatch(kind + "_in_zone", 16, marks)
@@ -486,6 +487,7 @@ func _dispatch(kind: String, offset: int, marks := "") -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
 	_rd.compute_list_end()
+	_rd.capture_timestamp(ZoneSections.TS_PASS + kind)
 
 
 ## The tail of the zone's bodies' images into the texture (foveation.gdshaderinc: TAIL_VIEW, TAIL_TILES,

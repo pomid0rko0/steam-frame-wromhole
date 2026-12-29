@@ -580,8 +580,10 @@ func choose_scale(v: float) -> void:
 ## here: _save also runs during the speed check, whose places have throats of their own.
 func _slid() -> void:
 	var cfg := _load()
-	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
-	cfg.set_value("throat", "lift", main.chosen_lift())
+	# a scripted game slides the rows too (BenchPlay), and the wearer's own stay kept
+	var bench := main.bench
+	cfg.set_value("throat", "length", bench.saved_length if bench.running else 2.0 * main.space.Lc)
+	cfg.set_value("throat", "lift", bench.saved_lift if bench.running else main.chosen_lift())
 	_write(cfg)
 	Journal.line("menu: throat ", main.throat_text())
 
