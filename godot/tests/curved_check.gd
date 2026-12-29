@@ -210,6 +210,8 @@ func _process(_delta: float) -> bool:
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	elif frames == 6:
+		main.foveation.probe_room = 0       # as in the headset's picture, that is so much larger
 	if frames == 14:
 		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)

@@ -17,11 +17,14 @@
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
+// In a small texture the tiles that none may are not probed (foveation.gd's probe_room), and if there are no others there is nothing to sort.
 // PROBE: where nine rays of each tile come to, and whether the whole tile sees one smooth piece of the floor or the sky. Such
 // tiles' texels take their places from the nine (FILL), the others are split or go to RAYS.
-// PROBE and RAYS are each built twice: with FLOOR_IN_ZONE they search for the floor in the zone (geo_floor). That search, even unused, takes
+// PROBE and RAYS are each built with FLOOR_IN_ZONE too: then they search for the floor in the zone (geo_floor). That search, even unused, takes
 // twice the registers on the headset and does not fit its cache of instructions: a ray through such a program costs it six times as much. So
-// a tile takes it only if one of its rays may need it, at any height of the throat.
+// a tile takes it only if one of its rays may need it, at any height of the throat. RAYS with FLOOR_MAY does not search but finds that out by
+// the tile's own rays. What SORT knows to need neither goes to a RAYS that does not ask: a program half as long again, though it skips what it has
+// more, takes a third longer on the headset.
 // The tail of the zone's bodies' images (zone_tail.gdshaderinc), per texel instead of per pixel, in
 // a sequence of passes after the texture and after ZoneSections' IMAGES pass, which works out where each
 // body's tail can be seen (its sectors round the eye's axis and its strips and band off it:
@@ -56,7 +59,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (ALONE and on)
-	vec4 room;          // tiles of 8 x 8 texels the buffers have room for
+	vec4 room;          // tiles of 8 x 8 texels the buffers have room for, foveation.gd's probe_room
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {
@@ -89,15 +92,16 @@ layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 #define LIST_ROW 256u
 #define LIST_ROWS(n, per) (((n) + LIST_ROW * (per) - 1u) / (LIST_ROW * (per)))     // the rows for n of a pass that takes `per` a group
 #define LIST_GROUP (gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x)
-// For PROBE, 64 a group: tiles of 16 x 16 texels and of 8 x 8, each first the ones whose rays are clear of the floor in the zone, then those that
-// may meet it. For RAYS a group each, those left to it, then the ones of them where a ray needs the search for that floor. For FILL a group of 8 x 8
-// texels each: the quarters of wide tiles, and tiles
+// For PROBE, 64 a group: tiles of 16 x 16 texels and of 8 x 8, each first the ones whose rays need no search for the floor in the zone, then those that
+// may. For RAYS a group each, those left to it: without the search, a list an eye; those of which it is not known; those where a ray needs it. For FILL a
+// group of 8 x 8 texels each: the quarters of wide tiles, and tiles
 #define WIDE 0u
 #define NARROW 2u
-#define LEFT 4u
-#define LEFT_FLOOR 5u
-#define FILLS_WIDE 6u
-#define FILLS 7u
+#define LEFT 4u             // and the other eye's
+#define LEFT_MAY 6u
+#define LEFT_FLOOR 7u
+#define FILLS_WIDE 8u
+#define FILLS 9u
 #define NONE uint(LISTS)
 layout(set = 0, binding = 7, std430) buffer Tiles {
 	uint list[LISTS][4];
@@ -110,8 +114,6 @@ layout(set = 0, binding = 7, std430) buffer Tiles {
 #define TILE_WIDE (1u << 21)
 // a wide tile's cone at most, radians round its first quarter's middle ray: wider ones the nine rays seldom fit, and the time is lost
 #define WIDE_CONE 0.015
-// and as many tiles in all at least: probing the wide ones is one more pass to wait for, and it saves less than that in a small texture
-#define WIDE_ROOM 28000u
 // What fills a tile, FILL_ROWS rows: what its nine rays met, as parabolas (tile_value) of its place off the middle one's, over the way there, and of
 // 1 over the way (w); then the middle one's place, and the tile with FILL_FLOOR and FILL_A; then its texels' size in pixels, linear across it. The wide
 // tiles' from the start, the others' from the end back: a texel is in one of them at most.
@@ -123,7 +125,7 @@ layout(set = 0, binding = 8, std430) buffer Fills {
 #define FILL_A (1u << 23)       // the middle ray meets it on universe A's side, else on B's
 #if defined(PROBE) || defined(RAYS) || defined(FILL)
 layout(push_constant, std430) uniform Work {
-	uvec4 list;         // the list the pass takes
+	uvec4 list;         // the list the pass takes, and for RAYS without the search the eye
 } work;
 #endif
 // (pic.w, what the tests ask for: foveation.gd's Shows)
@@ -807,7 +809,7 @@ void main() {
 	// up to turn from the middle one's, and that z is up at most, times the cosine of the plane's angle from there.
 	int k0 = clamp(int((chi - rad) * float(CLEAR_BINS) / GEO_PI), 0, CLEAR_BINS - 1), k1 = clamp(int((chi + rad) * float(CLEAR_BINS) / GEO_PI), 0, CLEAR_BINS - 1);
 	vec2 clear = vec2(-1e9, 1e9);
-	for (int k = k0; k <= k1; k++) {
+	if (g_lift < g_prof2.x) for (int k = k0; k <= k1; k++) {       // (else the whole zone is over the floor, and CLEAR is not run)
 		vec2 c = imageLoad(xt_img, ivec2(k, 4 + int(v))).xy;
 		clear = vec2(max(clear.x, c.x), min(clear.y, c.y));
 	}
@@ -819,10 +821,11 @@ void main() {
 	float in_ = max(GEO_PI - chi - rad, 0.0), s_ = re * geo_sincos(in_).x;
 	float to = re * geo_sincos(in_).y - sqrt(max((g_prof2.x - s_) * (g_prof2.x + s_), 0.0));
 	bool before = abs(e.x) >= g_prof.w && s_ < g_prof2.x && re * e.w + g_lift + to * min((e.x < 0.0 ? -D.x : D.x) * e.w + D.w + rad, 0.0) < 0.0;
-	uint may = above || before ? 0u : 1u;
-	uint l = none ? NONE : (rim && !before) || fovp.pic.w >= ALONE ? LEFT : NARROW + may;
+	uint may = (above || before) && fovp.pic.w < ALONE ? 0u : 1u;
+	bool many = fovp.room.x >= fovp.room.y;
+	uint l = none ? NONE : (rim && !before) || fovp.pic.w >= ALONE || !many && may == 0u ? (may == 0u ? LEFT + v : LEFT_MAY) : NARROW + may;
 	// four of a kind that are narrow go as one: the narrower, the more often the nine rays do
-	uint first = i & ~9u, narrow = rad < WIDE_CONE && ROOM >= WIDE_ROOM ? 16u : 0u;
+	uint first = i & ~9u, narrow = rad < WIDE_CONE && many ? 16u : 0u;
 	s_list[i] = l + narrow;
 	barrier();
 	bool one = narrow != 0u && (l & ~1u) == NARROW && s_list[first] == s_list[i] && s_list[first + 1u] == s_list[i] && s_list[first + 8u] == s_list[i]
@@ -979,7 +982,7 @@ void main() {
 		}
 	}
 	// A wide tile's quarters are tried by themselves. A narrow one's texels take a ray each, with the search if one of the nine met the floor in the zone
-	uint many = wide ? 4u : 1u, l = !on ? NONE : one ? (wide ? FILLS_WIDE : FILLS) : wide ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR : LEFT;
+	uint many = wide ? 4u : 1u, l = !on ? NONE : one ? (wide ? FILLS_WIDE : FILLS) : wide ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR : (from_list & 1u) != 0u ? LEFT_MAY : LEFT + v;
 	uint n = list_join(l, many);
 	if (l < FILLS_WIDE) for (uint j = 0u; j < many; j++) cut.tiles[l * ROOM + n + j] = (tile & ~TILE_WIDE) + (j & 1u) + ((j >> 1) << 10);
 	if (l != FILLS_WIDE && l != FILLS) return;
@@ -992,6 +995,8 @@ void main() {
 // show and what the tests ask for are in programs of their own (foveation.gd, "_marks"): even switched off they
 // would cost every texel of every frame.
 layout(constant_id = 0) const bool MARKS = false;
+// RAYS over every tile there is, no list
+layout(constant_id = 1) const bool ALL = false;
 #define FOV_PROBE 256.0         // PLACES: the pixel's place as phases over this many pixels (floor_sample.gdshader): long beside a
                                 // texel, so that the filter's mix of two neighbours' phases is the phase between them
 
@@ -1059,14 +1064,25 @@ void main() {
 #else
 shared vec4 s_a[64];
 shared float s_edge[64];
-#ifndef FLOOR_IN_ZONE
+#ifdef FLOOR_MAY
 shared bool s_deep;         // one of the tile's rays may meet the floor in the zone
 #endif
 void main() {
 	uint n = LIST_GROUP, l = work.list.x, i = gl_LocalInvocationIndex;
-	if (n >= cut.list[l][3]) return;
-	uint tile = subgroupBroadcastFirst(subgroupElect() ? cut.tiles[l * ROOM + n] : 0u);
-	uvec3 id = uvec3(8u * TILE_AT(tile) + gl_LocalInvocationID.xy, TILE_EYE(tile));
+	uint tile;
+	if (ALL) tile = gl_WorkGroupID.x | (gl_WorkGroupID.y << 10);
+	else {
+		if (n >= cut.list[l][3]) return;
+		tile = subgroupBroadcastFirst(subgroupElect() ? cut.tiles[l * ROOM + n] : 0u);
+	}
+#if defined(FLOOR_MAY) || defined(FLOOR_IN_ZONE)
+	uint v = TILE_EYE(tile);
+#else
+	// Pushed, not read from the tile: known to be the same for all the pass's rays it spares each of them the choice between the eyes' numbers, a sixth
+	// of its time on the headset. (The passes over few tiles have both eyes' in one: two take longer to run out than that spares)
+	uint v = work.list.y;
+#endif
+	uvec3 id = uvec3(8u * TILE_AT(tile) + gl_LocalInvocationID.xy, v);
 	vec2 p;
 	float rho, s, k, edge = -1.0;
 	bool used = fov_texel(vec2(id.xy), id.z, p, rho, s, k), lensed = false;
@@ -1079,7 +1095,7 @@ void main() {
 	lensed = used && geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
 	bool through = lensed;      // it comes out of the zone, or may
 	if (lensed && !fov_way(id.z, e, b, gap, sigma, ca >= 0.0, w)) w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
-#ifndef FLOOR_IN_ZONE
+#if defined(FLOOR_MAY)
 	if (i == 0u) s_deep = false;
 	barrier();
 	if (lensed) {
@@ -1100,6 +1116,9 @@ void main() {
 		}
 		return;
 	}
+#elif !defined(FLOOR_IN_ZONE)
+	// of the floor it asks only on its straight way to the zone: this program is short, and that is most of its speed
+	if (lensed && abs(e.x) >= g_prof.w && g_lift < g_prof2.x) through = !geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x);
 #endif
 	if (used) {
 		bool near = false;

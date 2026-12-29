@@ -16,7 +16,7 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # foveation.gdshaderinc's (_build gives it them): the spans of its CLEAR's rows, the rows that fill a tile, its lists of tiles
 const CLEAR_BINS := 512
 const FILL_ROWS := 8
-const LISTS := 8
+const LISTS := 10
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
 # tiles' first rays, after the whole texture
 const TS_BEGIN := "foveation begin"
@@ -45,6 +45,10 @@ var show := false                   # the coarse texels tinted by their size
 # instead of the colours where each texel's pixel is, or blue where its ray goes through the curved zone and black elsewhere
 enum Shows {PICTURE, ALONE, PLACES, LENS}
 var shows := Shows.PICTURE
+# The tiles of 8 x 8 texels there are, both eyes', from which on SORT has wide ones probed, and those whose rays need no search for the floor in the zone.
+# Such a ray is so cheap that in a small texture the probes, and the passes that wait for them, take longer than all of its rays. The headset's has 19602
+# under the strongest foveation and 146882 without. A test's small picture has it set, or the headset's way without foveation would go unseen.
+var probe_room := 28000
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
@@ -196,7 +200,7 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + 6 * tiles))
+	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + 8 * tiles))
 	_fills = _rd.storage_buffer_create(16 * FILL_ROWS * tiles)
 	_n = n
 	_tiles = tiles
@@ -268,7 +272,8 @@ func _build() -> void:
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 	for kind: String in ["probe", "rays"]:
 		defs[kind + "_floor"] = defs[kind] + "#define FLOOR_IN_ZONE\n"
-	for kind: String in ["rays", "rays_floor", "fill"]:
+	defs.rays_may = defs.rays + "#define FLOOR_MAY\n"
+	for kind: String in ["rays", "rays_may", "rays_floor", "fill"]:
 		defs["gravity_" + kind] = defs[kind] + "#define GRAVITY\n"
 	for kind: String in ["tail", "tail_cubes"]:
 		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
@@ -287,11 +292,15 @@ func _build() -> void:
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
 		if "rays" in kind or "fill" in kind:
-			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame
-			var on := RDPipelineSpecializationConstant.new()
-			on.constant_id = 0
-			on.value = true
-			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on])
+			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame. And over all the tiles (its ALL)
+			var on: Array[RDPipelineSpecializationConstant] = [RDPipelineSpecializationConstant.new(), RDPipelineSpecializationConstant.new()]
+			for k in 2:
+				on[k].constant_id = k
+				on[k].value = true
+			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on[0]])
+			if kind.ends_with("rays"):
+				_pipes[kind + "_all"] = _rd.compute_pipeline_create(_shaders[kind], [on[1]])
+				_pipes[kind + "_all_marks"] = _rd.compute_pipeline_create(_shaders[kind], on)
 	var s := RDSamplerState.new()
 	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -367,6 +376,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
 	var p := _space.to_byte_array().to_float32_array()
+	var asks := _space[2].x < _space[1].x    # the floor reaches the zone, or is over it: else no tile asks for CLEAR's rows
 	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
 	var gaze := _gaze
 	var lens := _lens_bytes
@@ -420,7 +430,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
-	p.append_array([_tiles, 0.0, 0.0, 0.0])
+	p.append_array([_tiles, probe_room, 0.0, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -442,33 +452,44 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_copy(_ends, _ends_in, 0, 0, 32)
 	cl = _rd.compute_list_begin()
 	_dispatch(cl, "table", Vector3i(ceili(XT_N / 64.0), 2 * views, 1))
-	_dispatch(cl, "clear", Vector3i(ceili(CLEAR_BINS / 15.0), 1, views))
+	if asks:
+		_dispatch(cl, "clear", Vector3i(ceili(CLEAR_BINS / 15.0), 1, views))
 	_rd.compute_list_end()
-	cl = _rd.compute_list_begin()
-	_dispatch(cl, "sort", Vector3i(ceili(_n.x / 64.0), ceili(_n.y / 64.0), views))
-	_rd.compute_list_end()
-	_stage({0: "probe", 1: "probe_floor"})
-	_stage({2: "probe", 3: "probe_floor"})
-	_rd.capture_timestamp(TS_PROBE)
 	var kind := "gravity_" if gravity else ""
 	var marks := "_marks" if show or shows > Shows.ALONE else ""
-	_stage({4: kind + "rays", 6: kind + "fill", 7: kind + "fill"}, marks)
-	_stage({5: kind + "rays_floor"}, marks)
+	if asks or _tiles >= probe_room:
+		cl = _rd.compute_list_begin()
+		_dispatch(cl, "sort", Vector3i(ceili(_n.x / 64.0), ceili(_n.y / 64.0), views))
+		_rd.compute_list_end()
+		_stage([[0, "probe"], [1, "probe_floor"]])
+		_stage([[2, "probe"], [3, "probe_floor"]])
+		_rd.capture_timestamp(TS_PROBE)
+		_stage([[4, kind + "rays"], [5, kind + "rays"], [6, kind + "rays_may"], [8, kind + "fill"], [9, kind + "fill"]], marks)
+		_stage([[7, kind + "rays_floor"]], marks)
+	else:
+		# SORT would only find that no ray asks about the floor in the zone, and leave every tile to RAYS
+		_rd.capture_timestamp(TS_PROBE)
+		cl = _rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + "rays_all" + marks])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind + "rays"), 0)
+		for v in views:
+			_rd.compute_list_set_push_constant(cl, PackedInt32Array([0, v, 0, 0]).to_byte_array(), 16)
+			_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
+		_rd.compute_list_end()
 	_rd.capture_timestamp(TS_END)
 
 
-## Passes over the tiles that do not wait for each other, by the list each takes (foveation.gdshaderinc's WIDE and on)
-func _stage(passes: Dictionary, marks := "") -> void:
+## Passes over the tiles that do not wait for each other: [the list each takes, its name] (foveation.gdshaderinc's WIDE and on)
+func _stage(passes: Array, marks := "") -> void:
 	# The passes write the lists' counts for those after them. Godot orders a buffer's use within a compute list by one kind of it alone, so the
 	# groups are dispatched by a copy.
 	_rd.buffer_copy(_cut, _groups, 0, 0, 16 * LISTS)
 	var cl := _rd.compute_list_begin()
-	for list: int in passes:
-		var pass_: String = passes[list]
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes[pass_ + marks])
-		_rd.compute_list_bind_uniform_set(cl, _uniform_set(pass_), 0)
-		_rd.compute_list_set_push_constant(cl, PackedInt32Array([list, 0, 0, 0]).to_byte_array(), 16)
-		_rd.compute_list_dispatch_indirect(cl, _groups, 16 * list)
+	for p: Array in passes:
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes[p[1] + marks])
+		_rd.compute_list_bind_uniform_set(cl, _uniform_set(p[1]), 0)
+		_rd.compute_list_set_push_constant(cl, PackedInt32Array([p[0], int(p[0] == 5), 0, 0]).to_byte_array(), 16)     # (5: the other eye's LEFT)
+		_rd.compute_list_dispatch_indirect(cl, _groups, 16 * p[0])
 	_rd.compute_list_end()
 
 

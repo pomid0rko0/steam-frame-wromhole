@@ -69,6 +69,7 @@ func _arrange() -> void:
 	main.hold = true
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
+	main.foveation.probe_room = [0, 1 << 24][rng.randi_range(0, 1)]
 	var l := 0.0
 	var n := Vector3.ZERO
 	for attempt in 1000:
@@ -88,8 +89,8 @@ func _arrange() -> void:
 	main.renderer.set_objects(pos, col)
 	main.viewer.fly_at(l, n, f, main.camera.transform.origin.y)
 	main._face_head()
-	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
-			main.foveation.level]
+	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d, probes from %d tiles" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
+			main.foveation.level, main.foveation.probe_room]
 
 
 func _next() -> void:
