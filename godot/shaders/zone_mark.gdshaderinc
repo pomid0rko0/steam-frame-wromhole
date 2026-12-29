@@ -3,9 +3,11 @@
 // made of the same numbers. Here every pixel drawn is asked. Green: one the game drops for its numbers. Cyan: one whose place in the picture is
 // not where the light from its point comes in, as all of a triangle with a vertex thrown aside. Else plain blue, by which PixelWatch finds
 // whether a body is where VertexWatch says one has to be; the red body (PixelWatch.MARK) stays red.
+uniform int mark_throw = -1;        // an eye whose bodies each get a vertex thrown aside, one of issue #77's: the watch has to see it
 #include "res://shaders/view.gdshaderinc"
 const float MARK_SURFACE = 0.15;    // of the size: so far out of its surface a point is no longer the body's
 const float MARK_PX = 6.0;          // pixels: a flat triangle's inside is that far off its point's own place at most
+const float MARK_TURN = 0.35;       // rad: 20 degrees, the widest step round the axis between two columns of a mesh (zone_mark's aside)
 const float MARK_ASIDE = 0.03;      // or as far aside at the body, of its size: beside the axis a point's direction round it is nothing
 varying vec4 v_at;                  // the point (R^4)
 varying flat vec2 v_which;          // the body's slot, the image
@@ -52,8 +54,10 @@ bool zone_astray(vec2 clip, vec2 viewport, mat4 inv_view, vec3 eye_off, mat4 pro
 	vec4 to = zone_path_see(zone_paths, slot * ZONE_PL, v, el, en, l, sc.y * en + sc.x * t, t, alpha, image, len, arrive, fell);
 	vec4 c = proj * vec4(eye_off + len * vec3(dot(to, ex), dot(to, ey), dot(to, ez)), 1.0);
 	float px = length((c.xy / c.w - clip) * 0.5 * viewport);
-	// and out of the plane: the turn round the axis, as far as it goes in the picture
-	float aside = beside * r < MARK_ASIDE * size ? 0.0 : geo_atan2(beside, along) * length(u_) / length(d) * 0.5 * viewport.y * abs(proj[1].y);
+	// and out of the plane: the turn round the axis, as far as it goes in the picture. An image past the first is a ring, and of a
+	// triangle along it, one of whose corners is near the axis on the body and the others far, the inside is turned by up to its own width
+	float turn = geo_atan2(beside, along);
+	float aside = beside * r < MARK_ASIDE * size || image > 0 && turn < MARK_TURN ? 0.0 : turn * length(u_) / length(d) * 0.5 * viewport.y * abs(proj[1].y);
 	return !(c.w > 0.0 && max(px, aside) < MARK_PX);
 }
 

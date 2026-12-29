@@ -49,8 +49,8 @@ const RED_OTHERS := 5           # bodies about it, at most
 const LOW := 1.5
 const ROUNDS := [[8.0, -1, 0, Main.LIFT], [20.19, -1, 0, Main.LIFT], [80.0, -1, 0, Main.LIFT], [8.0, 0, 0, Main.LIFT], [0.0, -1, 0, Main.LIFT],
 		[8.0, -1, 0, Main.LIFT], [80.0, 0, 0, Main.LIFT], [8.0, -1, 2, Main.LIFT], [20.19, -1, 0, LOW], [8.0, 0, 0, LOW], [8.0, -1, 1, LOW]]
-const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "nodes spoiled", "ways spoiled", "bodies gone", "joined wrong", "red body gone"]
-enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS, GONE, JOINED, RED_GONE }
+const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "vertex thrown", "nodes spoiled", "ways spoiled", "bodies gone", "joined wrong", "red body gone"]
+enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, THROWN, NODES, PATHS, GONE, JOINED, RED_GONE }
 # ZoneSpoil's, every texel of one of VertexWatch.GROUPS at a time
 const SPOIL := {NODES: ["_tex", 1, "0.5", "0.5"], PATHS: ["_path", 1, "0.5", "0.5"], GONE: ["_cull", 1, "", "0.0"], JOINED: ["_tex", 3, "other column", ""]}
 const GROUPS := VertexWatch.GROUPS
@@ -222,6 +222,8 @@ func stop() -> void:
 	vertices.stop()
 	spoil.stop()
 	_mark(false)
+	for m in _bench.main.renderer.zone_mats:
+		m.set_shader_parameter("mark_throw", null)
 	bodies = {"balls": [], "cubes": []}
 	_patch.queue_free()
 	var main := _bench.main
@@ -247,6 +249,12 @@ func _mark(on: bool) -> void:
 			mats[i].shader = sh
 
 
+## A vertex of each body thrown aside in an eye (the marked programs only), -1: in none.
+func _throw(eye: int) -> void:
+	for m in _bench.main.renderer.zone_mats:
+		m.set_shader_parameter("mark_throw", eye)
+
+
 ## PROOF's parts are numbered down from -1, four to a part, the flight's pictures up from 0: counts come frames later.
 func _number(part: int, group: int) -> void:
 	watch.id = -1 - GROUPS.size() * part - group
@@ -269,6 +277,7 @@ func _prove() -> void:
 		for b: Array in bodies.balls + bodies.cubes:
 			b[-1] = Vector4(-1.0, -1.0, -1.0, b[-1].w)
 	_draw()
+	_throw(group % 2 if _proof == THROWN else -1)
 	spoil.kinds = []
 	if SPOIL.has(_proof):
 		var balls := main.renderer.zone_count.x
@@ -286,7 +295,7 @@ func _prove() -> void:
 	_proof += 1
 	if _proof == SPOIL.keys()[0] and _flight.way > 0:
 		_flight.proof = flights[0].proof
-		_flight.proof_px.merge(flights[0].proof_px)
+		_flight.proof_px.merge(flights[0].proof_px)     # keeps its own
 		_proof += SPOIL.size()
 	_mark(_flight.way == PixelWatch.SPLIT or _proof >= DROPPED and _proof < RED_GONE)
 	if _proof < PROOF.size():
@@ -320,15 +329,15 @@ func _unproven(f: Flight) -> String:
 	if mini(seen[UNDRAWN][2], seen[UNDRAWN][3]) == 0:
 		return "an undrawn picture went unseen"
 	for z in 2:
-		# in each eye's, balls and cubes together (the cubes hide most of the balls there): what is wrong with it and nothing in the other
+		# in each eye's, balls and cubes together (the cubes hide most of the balls there): what is wrong with it, and nothing in the other
 		var px := [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]
 		for i in 2:
 			for g in [z, z + 2]:
-				var n: Array = f.proof_px.get([[JOINED, GONE][i], g], [0, 0, 0, 0, 0, 0])
+				var n: Array = f.proof_px.get([[THROWN, GONE][i], g], [0, 0, 0, 0, 0, 0])
 				for k in 6:
 					px[i][k] += n[k]
-		if px[0][z] < PixelWatch.HOLE or px[0][1 - z] > px[0][z] / 100:
-			return "%s in one eye: %s pixels astray, left and right" % [PROOF[JOINED], px[0].slice(0, 2)]
+		if px[0][z] < watch.thread() or px[0][1 - z] > px[0][z] / 20:
+			return "%s in one eye: %s pixels astray, left and right" % [PROOF[THROWN], px[0].slice(0, 2)]
 		if px[1][4 + z] == 0 or px[1][5 - z] > 0:
 			return "%s in one eye: the pixels lack %s of %s images, left and right" % [PROOF[GONE], px[1].slice(4), px[1].slice(2, 4)]
 	if mini(seen[DROPPED][4], seen[DROPPED][5]) == 0:
@@ -502,7 +511,7 @@ func _report(n: PackedInt32Array) -> void:
 		_bad(number, "%s pixels of the zone's bodies left and right dropped for their numbers" % [dropped], note)
 	var astray := n[PixelWatch.ASTRAY_L] + n[PixelWatch.ASTRAY_R]
 	_flight.astray_most = maxi(_flight.astray_most, astray)
-	if astray >= PixelWatch.HOLE:
+	if astray >= watch.thread():
 		_flight.astray_frames += 1
 		_bad(number, "%d pixels of the zone's bodies in the left eye and %d in the right are not where the light from them comes in" % [
 				n[PixelWatch.ASTRAY_L], n[PixelWatch.ASTRAY_R]], note)

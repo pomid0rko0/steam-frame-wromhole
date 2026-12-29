@@ -32,16 +32,15 @@ const NO_MARK := Vector2(-1.0, -1.0)
 const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
-const HOLE := 64                # pixels DROPPED or ASTRAY in a picture that show: triangles of next to no area lose one now and then
-const SOLID := 2                # pixels: ASTRAY is only one with others so far off on all four sides, a shape and no thread: along the far
-								# images, turned many times round the throat, lone ones of a flat triangle are a few pixels off
+const HOLE := 64                # pixels DROPPED in a picture that show: triangles of next to no area lose one now and then
+const THREAD := 0.1             # of a picture's height, in pixels ASTRAY: a spike a pixel wide so long. Right pictures have a quarter of that at
+								# most, lone ones along the far images' edges
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, ASTRAY_L, ASTRAY_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, AIMED_L, AIMED_R, LOST_L, LOST_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
 #version 450
 #define %s
 const int EDGE = %d;
 const int MARKS = %d;
-const int SOLID = %d;
 #ifdef GATE
 layout(local_size_x = 1) in;
 #elif defined(AIMED)
@@ -99,13 +98,7 @@ void main() {
 	} else if (v.r < 0.01 && v.g > 0.99 && v.b < 0.01) {
 		atomicAdd(c.dropped[at.z], 1u);
 	} else if (v.r < 0.01 && v.g > 0.99 && v.b > 0.99) {
-		bool solid = true;
-		for (int i = 0; i < 4 && solid; i++) {
-			ivec2 q = clamp(at.xy + SOLID * ivec2(ivec4(1, -1, 0, 0)[i], ivec4(0, 0, 1, -1)[i]), ivec2(0), p.size - 1);
-			vec3 w = p.light * texelFetch(eyes, ivec3(q, at.z), 0).rgb;
-			solid = w.r < 0.01 && w.g > 0.99 && w.b > 0.99;
-		}
-		if (solid) atomicAdd(c.astray[at.z], 1u);
+		atomicAdd(c.astray[at.z], 1u);
 	}
 #elif defined(AIMED)
 	int first = AIMS * int(gl_GlobalInvocationID.x);       // an image of a body in an eye
@@ -142,7 +135,7 @@ void main() {
 		c.asked[z]++;
 		if (!(v.r > p.dark && v.r > p.pure * max(v.g, v.b))) c.missing[z]++;
 	}
-	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] + c.lost[0] + c.lost[1] >= p.enough || p.enough == 1u && max(c.dropped[0] + c.dropped[1], c.astray[0] + c.astray[1]) >= %du;
+	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] + c.lost[0] + c.lost[1] >= p.enough || p.enough == 1u && (c.dropped[0] + c.dropped[1] >= %du || float(c.astray[0] + c.astray[1]) >= %f * float(p.size.y));
 	a.x = keep ? (k.w + 7u) / 8u : 0u;
 	a.y = keep ? (k.h + 7u) / 8u : 0u;
 	a.z = keep ? 2u : 0u;
@@ -264,7 +257,7 @@ func _build() -> bool:
 	_rd = RenderingServer.get_rendering_device()
 	for kind in ["COUNT", "GATE", "KEEP", "AIMED"]:
 		var src := RDShaderSource.new()
-		src.source_compute = SHADER % [kind, EDGE, MARKS, SOLID, VertexWatch.AIMS, VertexWatch.AIMS_ALL, VertexWatch.OWN, HOLE, SHRINK]
+		src.source_compute = SHADER % [kind, EDGE, MARKS, VertexWatch.AIMS, VertexWatch.AIMS_ALL, VertexWatch.OWN, HOLE, THREAD, SHRINK]
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("pixel watch: " + spirv.compile_error_compute)
@@ -378,8 +371,13 @@ func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], g
 func _read(bytes: PackedByteArray) -> void:
 	var n := bytes.to_int32_array()
 	report.call_deferred(n)
-	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] + n[LOST_L] + n[LOST_R] >= enough or enough == 1 and maxi(n[DROPPED_L] + n[DROPPED_R], n[ASTRAY_L] + n[ASTRAY_R]) >= HOLE:
+	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] + n[LOST_L] + n[LOST_R] >= enough or enough == 1 and (n[DROPPED_L] + n[DROPPED_R] >= HOLE or n[ASTRAY_L] + n[ASTRAY_R] >= thread()):
 		_wanted = true
+
+
+## So many pixels ASTRAY are a shape.
+func thread() -> float:
+	return THREAD * _size.y
 
 
 func _taken(bytes: PackedByteArray) -> void:

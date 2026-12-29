@@ -265,6 +265,9 @@ void vertex() {
 			}
 		}
 #endif
+#ifdef ZONE_MARK
+		if (int(VIEW_INDEX) == mark_throw && image == 0 && node == ivec2(16, 6)) POSITION.xy += vec2(0.7, 0.5) * POSITION.w;
+#endif
 	} else {
 		v_way = vec3(0.0);
 		P = C;
