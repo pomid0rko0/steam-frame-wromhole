@@ -247,6 +247,18 @@ func _run() -> void:
 		slow.add(_again(slow, some))
 	U.check("... and then it catches up", slow._rows.size() + slow._spent.size() < 3 * History.BLOCK and slow.frame(1).number == 1,
 			"%d rows, %d to free" % [slow._rows.size(), slow._spent.size()])
+	var bare := _again(slow, some)
+	bare.bodies = []
+	slow.add(bare)
+	slow.add(_again(slow, some))
+	U.check("who had which toy", slow.lacks("none", 1, slow.last) == 1 and slow.lacks(live[heaviest].bodies[0].id, 1, slow.last) == slow.last - 1
+			and slow.lacks(live[heaviest].bodies[0].id, 1, slow.last - 2) == 0 and slow.lacks(live[heaviest].bodies[0].id, slow.last, slow.last) == 0)
+	var empty := Slow.new(main.rate.trace)
+	bare = _again(empty, some)
+	bare.bodies = []
+	empty.add(bare)
+	U.check("... in a scene without toys nobody", empty.lacks("none", 1, 1) == 1)
+	empty.close()
 	var newest: History.Reading = slow.read(range(slow.last - 19, slow.last + 1))
 	var rows := newest.rows.duplicate()
 	newest.open()

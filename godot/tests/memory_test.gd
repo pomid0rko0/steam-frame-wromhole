@@ -1,14 +1,14 @@
 extends SceneTree
 ## The scene history keeps a minute of frames, up to 4 KB each. Its memory has to be there before the
 ## game starts (History._reserve). A heap that grows in play makes the kernel find huge pages in the middle
-## of a frame. Without the reservation it grows here by 20 MB.
+## of a frame. Without the reservation it grows here by 22 MB.
 ##   godot --path . --fixed-fps 60 -s res://tests/memory_test.gd
 
 const U := preload("res://tests/util.gd")
 const Server := preload("res://scene/mcp.gd")
 const History := Server.History
 const SETTLE := 600         # frames until the shaders are compiled and the thrown toys are in the scene
-const FRAMES := 900         # as they come, the heaviest known, as in history_test.gd
+const FRAMES := 900         # as they come, the scene of the heaviest in history_test.gd
 const HEAP := 1.0           # MB the main thread's heap may grow
 const GROWTH := 8.0         # and all of the process
 var main: Main

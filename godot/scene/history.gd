@@ -137,7 +137,7 @@ func has(n: int) -> bool:
 func add(f: Frame) -> void:
 	if f.parent != last or f.updates != _updates + 1:
 		_breaks.append([f.number, f.parent != last])
-	if f.bodies != _bodies:
+	if f.bodies != _bodies or _toys.is_empty():
 		_toys.append([f.number, f.bodies.map(f.object_id)])
 	_bodies = f.bodies
 	# The scene may add to a list until the next step begins another (Main.advance). So what is empty goes only now.
