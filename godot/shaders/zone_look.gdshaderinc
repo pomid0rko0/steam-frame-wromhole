@@ -32,12 +32,6 @@ vec3 zone_shade(int i, vec4 P, vec4 arrive, int on, out float edge, out int face
 	return look_body(sc.yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
 }
 
-// Half a cube's width along a: its ball reaches up to 1.73 of the half size, and a ray whose plane passes the cube itself by
-// need not look for it
-float zone_width(int i, float size, vec3 a) {
-	return 1.02 * size * (abs(dot(ZONE_ROW(i, 1).xyz, a)) + abs(dot(ZONE_ROW(i, 2).xyz, a)) + abs(dot(ZONE_ROW(i, 4).xyz, a)) + abs(dot(ZONE_ROW(i, 5).xyz, a)));
-}
-
 #ifdef NEAR_SEARCH
 const int ZONE_TURNS = 512;     // of each body the spans asked and their stretches, at most
 const int ZONE_ASKED = 3;       // spans asked for the rays beside a tile's at most, or it may be there

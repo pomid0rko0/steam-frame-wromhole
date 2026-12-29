@@ -4,17 +4,17 @@
 // What a ray meets of a body hangs on two angles (zone_span). ZONE_ANGLES works out for every body and span of the rays'
 // angle off the eye's radial direction in what planes they may meet it, and ZONE_NEAR the ways near it in the spans listed
 // (zone_near.gdshaderinc). By that ZONE_TILES lists the tiles of 8 x 8 texels that may show a body, blocks of them first.
-// ZONE_PROBE has PROBES rays of each block, then of each tile left: ZONE_FILL takes one that a single face fills from
+// ZONE_PROBE has PROBES rays of each block where a body is as large, then of each tile left: ZONE_FILL takes one that a single face fills from
 // a parabola through them, one that no body comes near is let go, and in the rest there is a ray for every texel. What rays see
-// (zone_look.gdshaderinc) three programs find: ZONE_ASK lists for each the stretches of the ways that may show it a body the
-// soonest, ZONE_MEET goes along those, and ZONE_AGAIN along all for the few that need more. The few that may meet a body past the
+// (zone_look.gdshaderinc) two programs find: ZONE_ASK lists for each the stretches of the ways that may show it a body the
+// soonest, ZONE_MEET goes along those. The few that need more, or may meet a body past the
 // stretches of its ways ZONE_LEFT looks along by the ways themselves (zone_rays.gdshaderinc). Over the nearest body, if nearer
 // than what it shows, a texel takes its colour and, below nought, the way there (behind.gdshaderinc).
 //
 // That is all for texels as fine as the pixels. Where they are wider, a body's outline would be as coarse as they are, and
 // an image thinner than one a row of dots. So ZONE_CELLS lists the squares between four texels' middles where these do
 // not all show the same face, or where ZONE_THIN found by a few more rays that a thin image passes between them. ZONE_SQUARES
-// lists their pixels, each has a ray by the same three programs, and zone_outline.gdshader draws what those saw.
+// lists their pixels, each has a ray by the same two programs, and zone_outline.gdshader draws what those saw.
 //
 // Why so many small programs, and what the headset's GPU takes its time for, measured on it: past some three thousand instructions a
 // core fetches a program over and over, and it takes twice as long; it takes 64 rays through together, so each goes through all that
@@ -121,10 +121,10 @@ layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 };
 #endif
 #if defined(ZONE_SQUARES) || (defined(ZONE_OF) && ZONE_OF == 1)
-// The squares' rays, three numbers each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits)
+// The squares' rays, each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits)
 layout(set = 0, binding = 20, std430) buffer ZonePixels {
 	uint list[4];
-	uint at[];
+	uvec4 at[];
 } zp;
 // where in the texture, in texels, eye v's pixel p is (fov_sample.gdshaderinc's fov_place)
 vec2 fov_at(vec2 p, uint v) {
@@ -137,7 +137,7 @@ vec2 fov_at(vec2 p, uint v) {
 #define ZONE_KNOWN 0x8000u
 #if defined(ZONE_OF) || defined(ZONE_PROBE) || defined(ZONE_CELLS) || defined(ZONE_SQUARES)
 // Rays with a body they may meet, for ZONE_MEET: first by the stretch of the ways that may show one the soonest, second those that have
-// another that may be nearer yet; again, the few for ZONE_AGAIN, and whole, quarters of tiles for it whose rays had no room here.
+// another that may be nearer yet; again, those of ZONE_THIN for ZONE_AGAIN, and whole, quarters of tiles for it whose rays had no room here.
 // Each: x | y << 12 of its texel or pixel | eye << 24 | 1 << 25 if it is for two pixels each way | 1 << 26 if the eye is in the body |
 // 1 << 29 if it has a second; the stretch | body << 14 | the bodies (bits) it is to look for << 18, the last two << 27 in the first number; two half floats, how far what is behind it is and how far at the least, of a first one, another body may be, of a second one, the third; where what it shows
 // goes (ZONE_OF 1: the place in outline_img, 2: in zone_probes), or of a texel the bodies (bits) it may meet past their stretches | how far on the stretch's may be at the least, a half float's upper bits << 20
@@ -288,17 +288,23 @@ mat2 zone_slopes(uint v, vec2 t, vec4 e, vec4 D) {
 // Whether of the rays in these bins (zone_bins) whose planes are turned by no more than turn from the one across aside one
 // may meet body b in an image thinner than gap (rad)
 bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at, float gap) {
-	vec3 off = zb.body[4 * b].xyz;
-	off -= dot(off, en) * en;
+	vec4 body = ZONE_ROW(b, 6);
+	vec3 off = body.xyz - dot(body.xyz, en) * en;
 	float az = geo_acos(clamp(dot(off, aside) / max(length(off), GEO_TINY20), -1.0, 1.0));
-	if (zone_cube(b)) {
+	if (body.w < 0.0) {
 		// the plane of theirs nearest its centre, on this side of the radial direction and on the other: past its width on both?
 		vec3 to = cross(en, aside) * (dot(off, cross(en, aside)) < 0.0 ? -1.0 : 1.0);
+		vec4 E1 = ZONE_ROW(b, 7), E2 = ZONE_ROW(b, 8);
+		vec3 E3 = cross(E1.xyz, E2.xyz), c = body.xyz / max(length(body.xyz), GEO_TINY20);
+		float side = E2.w > 0.0 ? -1.0 : 1.0, r = sqrt(max((1.0 - E2.w) * (1.0 + E2.w), 0.0));
 		bool past = true;
 		for (int m = 0; m < 2; m++) {
 			vec2 sc = geo_sincos(min(turn, m == 0 ? az : GEO_PI - az));
 			vec3 a = cross(en, sc.y * aside + (m == 0 ? sc.x : -sc.x) * to);
-			past = past && abs(dot(off, a)) >= zone_width(b, zone_size(b), a);
+			// (its axes are as the space at its centre has them, zone_tangent of (a, 0), and the normal)
+			float up = dot(a, c);
+			vec3 by = a - (1.0 + side * E2.w) * up * c;
+			past = past && abs(dot(off, a)) >= 1.02 * E1.w * (abs(dot(E1.xyz, by)) + abs(dot(E2.xyz, by)) + abs(dot(E3, by)) + r * abs(up));
 		}
 		if (past) return false;
 	}
@@ -356,9 +362,7 @@ void square_add(ivec2 q, uint v, uint bodies) {
 			vec2 off = abs(to_texels * (vec2(at) + 0.5 * float(by) - mid));
 			if (any(greaterThan(off, side))) continue;
 			if (turn == 1) {
-				zp.at[3u * (m + i)] = uint(at.x) | uint(at.y) << 12 | v << 24 | uint(by - 1) << 25;
-				zp.at[3u * (m + i) + 1u] = 8u * place + uint(y * many.x + x);
-				zp.at[3u * (m + i) + 2u] = bodies;
+				zp.at[m + i] = uvec4(uint(at.x) | uint(at.y) << 12 | v << 24 | uint(by - 1) << 25, 8u * place + uint(y * many.x + x), bodies, 0u);
 			}
 			i++;
 		}
@@ -998,8 +1002,20 @@ void main() {
 	LIST_ADD(zt.probe, PROBE_TILES, n);
 	zt.tiles[n] = tile;
 #else
-	LIST_ADD(zt.blocks, PROBE_TILES, n);
-	zt.tiles[ZONE_BLOCKS + n] = tile;
+	// One face may fill the block if a body is as large there. Else its rays would only be the dearer
+	bool large = false;
+	vec4 E = ZONE_EYE(v);
+	for (uint left = tile.y; left != 0u && !large; left &= left - 1u) {
+		int b = findLSB(left);
+		large = zone_size(b) >= cone * distance(E, zb.body[4 * b]);
+	}
+	if (large) {
+		LIST_ADD(zt.blocks, PROBE_TILES, n);
+		zt.tiles[ZONE_BLOCKS + n] = tile;
+	} else {
+		LIST_ADD(zt.split_, 64u / (ZONE_BLOCK * ZONE_BLOCK), n);
+		zt.tiles[ZONE_SPLITS + n] = tile;
+	}
 #endif
 }
 #elif defined(ZONE_PROBE) && !defined(ZONE_OF)
@@ -1186,12 +1202,16 @@ void main() {
 	uvec4 tile = zt.tiles[ZONE_REST + listed];
 	uint v = tile.x >> 24 & 1u;
 	ivec2 lq = ivec2(gl_LocalInvocationIndex % 9u, gl_LocalInvocationIndex / 9u) - 1, q = 8 * ivec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + lq;
+	// where the texels are as fine as the pixels, they are the pixels
+	vec2 p;
+	float rho, s, k;
+	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
 	bool own, any_;
 	uint a, b, c, d;
 	if (min(lq.x, lq.y) >= 0 && max(lq.x, lq.y) < 7) {
 		// (all four are the tile's)
-		uint k = ZONE_MARKS + 32u * listed + 4u * uint(lq.y) + uint(lq.x) / 2u;
-		uvec2 low = uvec2(zm.marks[k], zm.marks[k + 4u]);
+		uint at = ZONE_MARKS + 32u * listed + 4u * uint(lq.y) + uint(lq.x) / 2u;
+		uvec2 low = uvec2(zm.marks[at], zm.marks[at + 4u]);
 		if ((lq.x & 1) == 0) {
 			a = low.x & 0xffffu;
 			b = low.x >> 16;
@@ -1199,9 +1219,9 @@ void main() {
 			d = low.y >> 16;
 		} else {
 			a = low.x >> 16;
-			b = zm.marks[k + 1u] & 0xffffu;
+			b = zm.marks[at + 1u] & 0xffffu;
 			c = low.y >> 16;
-			d = zm.marks[k + 5u] & 0xffffu;
+			d = zm.marks[at + 5u] & 0xffffu;
 		}
 	} else {
 		a = cell_mark(q, v, own);
@@ -1215,10 +1235,6 @@ void main() {
 	b &= ~ZONE_FAR;
 	c &= ~ZONE_FAR;
 	d &= ~ZONE_FAR;
-	// where the texels are as fine as the pixels, they are the pixels
-	vec2 p;
-	float rho, s, k;
-	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
 	if (a != b || b != c || c != d) {
 		cell_add(q, v, tile.y);
 		return;
@@ -1280,9 +1296,10 @@ void main() {
 	cell_add(low, v, at.y | (shown != 0u ? 1u << (shown - 1u) : 0u));
 }
 #elif defined(ZONE_ASK) || defined(ZONE_MEET) || defined(ZONE_AGAIN)
-// What rays see of the bodies, in three small programs: one that asks the last rows of the stretches which may show one, one that goes along
-// the first of them, or along the second, and one for the few rays that need more, which goes along all. ZONE_OF, what rays: 0 the texels of
-// the quarters listed, 1 the pixels of the squares, 2 a tile's (ZONE_PROBE its side in tiles) or block's first ones.
+// What rays see of the bodies, in small programs: one that asks the last rows of the stretches which may show one, one that goes along
+// the first of them, or along the second. ZONE_OF, what rays: 0 the texels of the quarters listed, 1 the pixels of the squares, 2 a
+// tile's (ZONE_PROBE its side in tiles) or block's first ones, 3 those of ZONE_THIN. ZONE_AGAIN goes along all the stretches at once: of
+// the quarters that had no room in the lists, and of ZONE_THIN's rays that near_past is not sure of.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // ray at (ZoneAsks' x) of eye v through pixel p, s pixels long
@@ -1386,9 +1403,10 @@ void main() {
 	uint listed = 64u * LIST_GROUP + i;
 	on = listed < min(zp.list[3], uint(OUTLINE_PIXELS));
 	if (on) {
-		a.x = zp.at[3u * listed];
-		a.w = zp.at[3u * listed + 1u];
-		bodies = zp.at[3u * listed + 2u];
+		uvec4 of = zp.at[listed];
+		a.x = of.x;
+		a.w = of.y;
+		bodies = of.z;
 		v = a.x >> 24 & 1u;
 		zone_through(a, v, p, s);
 	}
