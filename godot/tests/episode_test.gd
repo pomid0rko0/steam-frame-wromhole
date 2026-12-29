@@ -41,6 +41,7 @@ class Hold:
 	static var beat := 0    # when it was last seen
 	var holds := false
 	var go := false
+	var closing: Object     # or once this peer closes and has got as far as to wait for its own worker
 	var tasks := []
 
 	## All that may take what has no hurry. What is asked of them now has to wait.
@@ -55,8 +56,10 @@ class Hold:
 
 	func run() -> void:
 		holds = true
-		while not go and Time.get_ticks_msec() - beat < 20_000:
+		while not go and not (closing and closing.gone) and Time.get_ticks_msec() - beat < 20_000:
 			OS.delay_usec(100)
+		if closing:
+			OS.delay_msec(50)
 		holds = false
 
 
@@ -442,7 +445,7 @@ func _exit_while_opening(id: String) -> void:
 	var peer = server.clients[-1]
 	await _until(func() -> bool: return peer._then.is_valid())
 	await _put_on()
-	hold.go = true
+	hold.closing = peer
 	server.free()
 	hold.let_go()
 	U.check("the server goes before an episode is open", peer._task < 0)
