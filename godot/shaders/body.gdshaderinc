@@ -5,8 +5,7 @@
 //     straight: only from an eye out in the same universe, by the straight line from it (an
 //     ordinary camera); a fragment whose line of sight goes through the curved zone's ball is
 //     dropped: that part of the view is the lens's (floor.gdshaderinc, which draws these bodies
-//     there along the rays that come out of the zone). An eye inside such a body sees it from within
-//     (FACES).
+//     there along the rays that come out of the zone).
 //   Else: each vertex along its geodesics (geo_see_image; ZONE: a table's, zone_path_see), every image.
 //   TOY: balls (BALL) and cubes (CUBE) of the physics (ball_world.gd), one MultiMesh each. An
 //     instance: its centre C (a point of R^4) and body axes E1, E2 packed in the transform's 12
@@ -40,8 +39,7 @@
 //     table of the ways from the eye (zone_paths, zone.gdshaderinc's zone_path_see), worked out
 //     once a frame too.
 //   STATIC (scene.gdshader): the scene's objects, vertices in chart coordinates of universe
-//     sheet (A +1, B -1), all in the flat sheets. Each vertex has its object's centre and radius or
-//     half size (CUSTOM0), half height and kind (UV2: 0 a sphere, 1 a cylinder, 2 a box).
+//     sheet (A +1, B -1), all in the flat sheets.
 //   ARROWS (arrows.gdshader): the gravity view's field lines with their arrows, in chunks (below,
 //     line_view), unlit, in their colour, but for their outline (arrow_rim): the pixels neither
 //     inside the coloured part (three numbers all at least 0) nor inside the line's (two; Renderer.
@@ -56,11 +54,10 @@
 #if defined(STATIC) && !defined(DIRECT)
 #define DIRECT
 #endif
-#if defined(ARROWS) || defined(ZONE)
+// No face is culled. With a body at the face one eye may be inside it, or so near that the near plane cuts its near side
+// open: all that eye has of the body are the faces turned away, and with cull_back the body would be gone from it and stay
+// in the other eye.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
-#else
-render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
-#endif
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
@@ -68,15 +65,6 @@ render_mode unshaded, cull_back, fog_disabled, shadows_disabled;
 
 #ifdef STATIC
 uniform float sheet = 1.0;       // the universe: A +1, B -1
-#endif
-#ifdef DIRECT
-// Which way a body's faces are turned, by how far outside it the eye is (m, along the axis it is farthest out on). Inside
-// it every face is turned away: cull_back would take the whole body from that eye and leave it to the other, while in
-// the curved zone, where no face is culled, both see it. All these bodies are symmetric about their centres, so
-// the mesh with each vertex put across the centre is the same surface with its faces turned in. So too a hair outside,
-// where the near plane cuts the nearest face open: what is behind the cut is the body's far side.
-const float EYE_IN = 0.03;       // m: the near plane's farthest corner is nearer the eye (Main.NEAR, 60 deg each way)
-#define FACES(outside) ((outside) < EYE_IN ? -1.0 : 1.0)
 #endif
 #ifdef ZONE
 // instance i draws the body slot, image and first column at texel (i, zone_list_row) of zone_list; the bodies' rows
@@ -166,16 +154,6 @@ void vertex() {
 	vec4 P;
 #ifndef CUBE
 	vec4 nrm;
-#endif
-#ifndef ZONE
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
-#ifdef DIRECT
-	vec3 xe = geo_r(abs(el)) * en;
-	vec3 at = VERTEX;            // the vertex, across the centre for an eye inside
-#endif
 #endif
 #ifdef ZONE
 	int row_eye = textureSize(zone_cull, 0).y - 1;
@@ -299,14 +277,7 @@ void vertex() {
 	vec4 E1 = vec4(MODEL_MATRIX[1].yz, MODEL_MATRIX[2].xy);
 	vec4 E2 = vec4(MODEL_MATRIX[2].z, MODEL_MATRIX[3].xyz);
 	vec4 E3;
-	vec3 off = xe - C.xyz;
-#ifdef BALL
-	at *= FACES(length(off) - INSTANCE_CUSTOM.a);
-#else
-	vec3 past = abs(vec3(dot(off, E1.xyz), dot(off, E2.xyz), dot(off, cross(E1.xyz, E2.xyz)))) - INSTANCE_CUSTOM.a;
-	at *= FACES(max(past.x, max(past.y, past.z)));
-#endif
-	P = geo_flat_vertex(C, E1, E2, at, INSTANCE_CUSTOM.a, E3);
+	P = geo_flat_vertex(C, E1, E2, VERTEX, INSTANCE_CUSTOM.a, E3);
 #ifdef BALL
 	nrm = P - C;
 #endif
@@ -314,17 +285,10 @@ void vertex() {
 	P = vec4(0.0);
 	nrm = vec4(0.0);
 #else
-	vec3 mirror = vec3(sheet, 1.0, 1.0);        // chart B to R^4
-	vec3 off = mirror * xe + vec3(0.0, 0.0, g_lift) - CUSTOM0.xyz;
-	vec3 past = abs(off) - CUSTOM0.w;
-	float outside = max(past.x, max(past.y, past.z));
-	if (UV2.y < 0.5) outside = length(off) - CUSTOM0.w;
-	else if (UV2.y < 1.5) outside = max(length(off.xy) - CUSTOM0.w, abs(off.z) - UV2.x);
-	float faces = FACES(outside);
-	at = CUSTOM0.xyz + faces * (at - CUSTOM0.xyz);
+	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);
 	float h = g_prof.z - g_prof.y * geo_sin(g_prof2.w) + g_prof.y;
-	P = vec4(mirror * (at - vec3(0.0, 0.0, g_lift)), sheet * h);
-	nrm = vec4(faces * mirror * NORMAL, 0.0);
+	P = sheet > 0.0 ? vec4(xc, h) : vec4(-xc.x, xc.yz, -h);
+	nrm = vec4(sheet > 0.0 ? NORMAL.x : -NORMAL.x, NORMAL.yz, 0.0);
 #endif
 #ifndef ZONE
 	vec3 pn;
@@ -336,11 +300,18 @@ void vertex() {
 #else
 	float pl = geo_l_of(P, pn);
 #endif
+	// the place in the view first: what only the shading needs is worked out after the search,
+	// not held through it
+	float el;
+	vec3 en;
+	vec4 ex, ey, ez;
+	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
 	vec4 arrive;
 #ifdef DIRECT
 	// straight from an eye out in the same flat universe; from anywhere else not at all (all its
 	// corners off the view's right edge)
 	float side = el < 0.0 ? -1.0 : 1.0;
+	vec3 xe = geo_r(abs(el)) * en;
 	vec3 d3 = P.xyz - xe;
 	v_p = P.xyz;
 	v_eye = xe;
@@ -388,7 +359,7 @@ void vertex() {
 #endif
 #ifdef TOY
 #if defined(CUBE) && !defined(ZONE)
-	v_box = at;
+	v_box = VERTEX;
 #endif
 #else
 	v_col = COLOR.rgb;

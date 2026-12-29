@@ -1,20 +1,22 @@
 extends SceneTree
 ## A body right at the face, one eye in it: that eye sees nothing but the body, and the other sees it from outside.
-## Out in a flat universe a body once vanished from the eye inside it (issue #340).
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/eye_inside_test.gd
 ## Balls and turned cubes, in each eye, in the curved zone, across its edge and out in universes A and B, with foveation and
 ## without: every pixel of each eye against its ray, straight past the body's surface (in the zone, where rays bend, how
-## much of the view the body takes). The eye inside sees a small green ball that is in there too, the one outside does not:
-## the body's near side hides it. Then the eye outside, but nearer to the face than the near plane. Then the scene's objects.
+## much of the view the body takes). The eye inside sees a small green ball that is in there too, the one outside does not,
+## however near: the body's near side hides it. But within the near plane's reach of that side the plane cuts it open, and then
+## the eye sees the body's far side there, not what is behind the body. Then the scene's objects.
 
 const U := preload("res://tests/util.gd")
 const SIZE := 320                       # an eye's pixels across
 const WAIT := 4                         # frames until a picture shows what was set
 const HALF := 0.3                       # m, the largest cube at the start, or the ball's radius
 const DEEP := 0.02                      # m: how far in the eye is, the other one 44 mm out
+const BEFORE := [0.005, 0.012, 0.02, 0.029]   # m: how far before it the eye is that is out of it
+const CUT := 0.011                      # m: the near plane (Main.NEAR, 45 deg sideways) cuts nothing from here on
 const CORE := 0.02                      # m: the green ball's radius,
 const CORE_IN := Vector3(0.16, 0.0, -0.2)   # and its place from the body's centre: x toward the eyes, both could see it
-const TURN := Vector3(0.0, 0.0, 0.7)    # about the line through the eyes: it goes through a face's middle
+const TURN := 0.7                       # radians about the line through the eyes: it goes through a face's middle
 
 var main: Main
 var hmd
@@ -36,7 +38,9 @@ func _initialize() -> void:
 				for side in [1.0, -1.0]:
 					for out in [-0.6, 0.05, 0.6]:
 						cases.append([body, fov, side, out, eye, DEEP])
-			cases.append([body, 0, -1.0, 0.6, eye, -0.005])
+			for before: float in BEFORE:
+				for out in [-0.6, 0.6]:
+					cases.append([body, 0, -1.0, out, eye, -before])
 
 
 func _objects() -> void:
@@ -91,7 +95,7 @@ func _arrange() -> void:
 	if c[0] == "ball":
 		main.renderer.set_objects(centre + core, red + green)
 		return
-	var turn := _turn(c)
+	var turn := _turn()
 	var axes := PackedVector4Array()
 	for k in 2:
 		axes.append(sp.embed_vector(g[0], g[1], WormholeSpace.combine(g[2], turn[k])).normalized())
@@ -99,8 +103,8 @@ func _arrange() -> void:
 
 
 ## The cube's axes in the room. The first is the line through the eyes.
-static func _turn(_c: Array) -> Basis:
-	return Basis(Vector3.RIGHT, TURN.z)
+static func _turn() -> Basis:
+	return Basis(Vector3.RIGHT, TURN)
 
 
 ## Whether the ray from the eye along d meets the body, straight.
@@ -109,7 +113,7 @@ static func _meets(c: Array, eye: Vector3, d: Vector3) -> bool:
 	if c[0] == "ball":
 		var along := maxf(-o.dot(d) / d.length_squared(), 0.0)
 		return (o + along * d).length() < HALF
-	var turn := _turn(c)
+	var turn := _turn()
 	o = o * turn
 	d = d * turn
 	var first := 0.0
@@ -161,7 +165,9 @@ func _check_body(eyes: Array[Image]) -> void:
 		# A pixel along the outline may go either way. The ball's mesh has flat faces, up to 0.6 mm inside the ball:
 		# some pixels this near it
 		var few := 0.005 * all if c[0] == "ball" else 0.0015 * all
-		ok = ok and (absi(seen - want) <= 0.02 * all if bent else wrong <= few) and (seen == all or i != c[4] or c[5] < 0.0) and (core > 0) == (i == c[4])
+		var inside: bool = i == c[4] and c[5] > 0.0
+		var cut: bool = i == c[4] and c[5] < 0.0 and -c[5] < CUT
+		ok = ok and (absi(seen - want) <= 0.02 * all if bent else wrong <= few) and (seen == all or not inside) and (cut or (core > 0) == inside)
 		said.append("%s eye %.1f %% of the view, by its rays %.1f %%, %d pixels differ, %d of the ball in it" % [["left", "right"][i],
 				100.0 * seen / all, 100.0 * want / all, wrong, core])
 	U.check("%s, universe %s, the head %.2f m %s the curved zone, foveation %d, the %s eye %.0f mm %s" % [c[0], "A" if c[2] > 0.0 else "B",
