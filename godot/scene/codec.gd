@@ -6,7 +6,7 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const FORMAT := 2
-const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
+const TYPES := Frame.TYPES
 # Reject a changed layout before restoring anything. Only the two input samples and the small
 # simulation graph need links. Other fields are ordinary values, including matrices, 64-bit clocks
 # and the random generator state (lossy through JSON).
@@ -14,26 +14,48 @@ static var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"stat
 static var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
 static var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
 static var schema := [FORMAT, _frame, _input, _hand, TYPES.map(Frame.fields)]
+static var _links := TYPES.map(_places_of_links)
 
 
-## These are the frame's own values, no copies. Hands.update gives each hand one of the inputs, and
-## Frame.record saves every toy a hand refers to, so each link has its place.
+## Which of its fields refer to another object.
+static func _places_of_links(script: Script) -> Array:
+	var objects := script.get_script_property_list().filter(func(p): return p.type == TYPE_OBJECT).map(func(p): return p.name)
+	var names := Frame.fields(script)
+	return range(names.size()).filter(func(i): return names[i] in objects)
+
+
+## The frame as an array of its own values, no copies, and with a FrameTrace.Sample as it is, whose last
+## numbers come some draws late. Hands.update gives each hand one of the inputs, and Frame.record saves
+## every toy a hand refers to, so each link has its place.
 static func encode(f: Frame) -> Array:
 	var nodes := f.state.keys()
 	var links := nodes + f.controls.hands
 	var graph := []
 	for obj: RefCounted in nodes:
+		var type := TYPES.find(obj.get_script())
 		var row: Array = f.state[obj]
 		var refs := []
-		for i: int in Frame.shape(obj.get_script()).links:
-			if row[i]:
-				if refs.is_empty():
-					row = row.duplicate()
-				refs.append(i)
-				row[i] = links.find(row[i])
-		graph.append([TYPES.find(obj.get_script()), row, refs])
-	return [_frame.map(f.get), _input.map(f.controls.get), _hand.map(f.controls.left.get),
-		_hand.map(f.controls.right.get), f.bodies.size(), graph, f.measured()]
+		if _links[type]:
+			row = row.duplicate()
+			for i: int in _links[type]:
+				if row[i]:
+					refs.append(i)
+					row[i] = links.find(row[i])
+		graph.append([type, row, refs])
+	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, f.timing]
+
+
+## An encoded frame's length and bytes, as FileAccess.store_var writes them. Only reads what it gets, so a
+## worker may do it (history.gd).
+static func pack(row: Array) -> PackedByteArray:
+	var whole := row.slice(0, 6)
+	whole.append(Frame.measured(row[6]))
+	var bytes := var_to_bytes(whole)
+	return PackedInt32Array([bytes.size()]).to_byte_array() + bytes
+
+
+static func unpack(bytes: PackedByteArray) -> Frame:
+	return decode(bytes_to_var(bytes.slice(4)))
 
 
 static func _fill(obj: RefCounted, names: Array, values: Array) -> void:

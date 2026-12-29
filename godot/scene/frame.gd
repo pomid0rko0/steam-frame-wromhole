@@ -61,51 +61,35 @@ var fovea := PackedFloat32Array()
 
 # Body, Hand and Pull form a small graph. Save each once by identity, including a hand's
 # rolling history. Only these simulation objects are visited, never nodes.
-static var _shapes := {}
+const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
+static var _fields := {}   # script -> the names of what its values() has
 
 
-## The script's fields, and the places among them of the lists and of the references to objects.
-class Shape:
-	var names: Array[StringName] = []
-	var lists: Array[int] = []
-	var links: Array[int] = []
-
-	func _init(script: Script) -> void:
-		for p in script.get_script_property_list():
-			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
-				if p.type == TYPE_ARRAY:
-					lists.append(names.size())
-				elif p.type == TYPE_OBJECT:
-					links.append(names.size())
-				names.append(p.name)
-
-
-static func shape(script: Script) -> Shape:
-	if not _shapes.has(script):
-		_shapes[script] = Shape.new(script)
-	return _shapes[script]
+static func _static_init() -> void:
+	for script in TYPES:
+		_fields[script] = fields(script)
 
 
 static func fields(script: Script) -> Array:
-	return shape(script).names
+	var names: Array[StringName] = []
+	for p in script.get_script_property_list():
+		if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			names.append(p.name)
+	return names
 
 
-func _remember(obj: RefCounted) -> void:
-	var s := shape(obj.get_script())
-	state[obj] = _frozen(s, s.names.map(obj.get))
-
-
-# Array windows change in place. The entries themselves (samples, axes) are immutable.
-static func _frozen(s: Shape, values: Array) -> Array:
-	for i in s.lists:
-		values[i] = values[i].duplicate()
-	return values
+## All but what refers to objects, as BallWorld.Ball.values.
+func values() -> Array:
+	return [number, parent, us, draw_us, dt, head, pose, head_pose, settings, buttons, strip, strip_visible, plate, status,
+		rows, notice, notice_left, snap, roll, launch, drop, births, events, activity, recolor, since_release, acc,
+		pushes, ahead, lead, clock, updates, colors, gaze, lost, dot, menu_transform, menu_yaw, turning, script_ms, hz,
+		eyes, projections, centres, fovea]
 
 
 func _read(obj: RefCounted) -> Dictionary:
 	if not obj:
 		return {}
-	var names := fields(obj.get_script())
+	var names: Array = _fields[obj.get_script()]
 	var result := {}
 	for i in names.size():
 		result[names[i]] = state[obj][i]
@@ -131,17 +115,17 @@ func record(m: Main, id: int, previous: int, delta: float) -> void:
 		"demo": m.toys.demo, "eye_size": [m.xr_view.size.x, m.xr_view.size.y]}
 	bodies = m.toys.world.balls + m.toys.world.cubes
 	for b in bodies:
-		_remember(b)
+		state[b] = b.values()
 	hands = m.hands.list.duplicate()
 	for h in hands:
-		_remember(h)
-		_remember(h.ball)
+		state[h] = h.values()
+		state[h.ball] = h.ball.values()
 		if h.pull:
-			_remember(h.pull)
+			state[h.pull] = h.pull.values()
 		# The other hand may just have evicted an aimed or flying toy.
 		for toy: BallWorld.Body in [h.held, h.aimed, h.pull.toy if h.pull else null]:
 			if toy and not state.has(toy):
-				_remember(toy)
+				state[toy] = toy.values()
 	controls = m.controls
 	buttons = m.was.duplicate()
 	strip = m.menu.strip_label.text
@@ -200,10 +184,11 @@ func restore(m: Main, changes := {}) -> void:
 		else:
 			m.toys.world.balls.append(b)
 	for obj: RefCounted in state:
-		var s := shape(obj.get_script())
-		var values := _frozen(s, state[obj].duplicate())
-		for i in values.size():
-			obj.set(s.names[i], values[i])
+		var names: Array = _fields[obj.get_script()]
+		for i in names.size():
+			# The scene changes its lists in place, their entries (samples, axes) it replaces.
+			var value: Variant = state[obj][i]
+			obj.set(names[i], value.duplicate() if value is Array else value)
 	m.hands.list.assign(hands)
 	m.toys.world.births = births
 	m.toys.world.events = events
@@ -292,14 +277,14 @@ func object_id(b: BallWorld.Body) -> Variant:
 	return _field(b, &"id") if b else null
 
 
-## What the original live draw took so far, null for any other.
-func measured() -> Variant:
-	return timing.data() if timing is FrameTrace.Sample else timing
+## What the original live draw took, as far as it is known, null for any other.
+static func measured(time: Variant) -> Variant:
+	return time.data() if time is FrameTrace.Sample else time
 
 
 ## One recorded field of an object. The others would cost most of a history row's time.
 func _field(obj: RefCounted, name: StringName) -> Variant:
-	return state[obj][fields(obj.get_script()).find(name)]
+	return state[obj][_fields[obj.get_script()].find(name)]
 
 
 ## Digits are most of a history row. describe() keeps them all.
@@ -328,7 +313,7 @@ func sample(id: String, timed: bool) -> Dictionary:
 		var b := body(id)
 		row.object = {"l": _field(b, &"l"), "n": xyz(_field(b, &"n")), "U": xyzw(_field(b, &"U"))} if b else null
 	if timed:
-		row.merge({"frames_since_release": since_release, "timing": measured()})
+		row.merge({"frames_since_release": since_release, "timing": measured(timing)})
 	row = _rounded(row)
 	if timed:
 		row.dt = snappedf(dt, 0.000001)    # seconds: three digits would hide a late frame
@@ -368,5 +353,5 @@ func describe() -> Dictionary:
 		"viewer": {"l": pose[0], "n": xyz(pose[1]), "axes": pose[2].map(xyzw), "standing": pose[3],
 			"velocity": xyzw(pose[4]), "head_l": head_pose[0], "head_n": xyz(head_pose[1]), "head_axes": head_pose[2].map(xyzw)},
 		"controllers": controllers, "objects": objects, "eyes": views, "main_ms": script_ms if timing else null, "refresh_hz": hz if timing else null,
-		"timing": measured(),
+		"timing": measured(timing),
 		"strip_text": strip if strip_visible else "", "menu_status": status if settings.menu_open else ""}

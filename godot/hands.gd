@@ -103,6 +103,13 @@ class Hand:
 	var beam_r := PackedFloat32Array()
 	var beam_col := Color.WHITE
 
+	## As BallWorld.Ball.values.
+	func values() -> Array:
+		return [input, ball, F.duplicate(), on, tracked, closed, ready, held, off, rel.duplicate(), hist.duplicate(),
+			thist.duplicate(), parting.duplicate(), grip, whole, motion.duplicate(), glide, snug, room.duplicate(),
+			moves.duplicate(), aimed, aim_room, aim_s, aim_turn, aim_side, aim_y.duplicate(), locked, locked_at, pull,
+			beam_pts, beam_r, beam_col]
+
 
 ## A toy a hand pulls, in flight.
 class Pull extends RefCounted:
@@ -115,6 +122,10 @@ class Pull extends RefCounted:
 	var turn := 0.0                    # the geodesic it comes by (WormholeSpace.sight, from the toy): how far
 	var side := Vector3.ZERO           # that turns round the throat's centre, to which side, and its y
 	var y := 0.5
+
+	## As BallWorld.Ball.values.
+	func values() -> Array:
+		return [toy, T, t, near, near_t, fast, turn, side, y]
 
 
 func _init(p_space: WormholeSpace, p_world: BallWorld) -> void:

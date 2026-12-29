@@ -370,14 +370,13 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 		var clip := Episode.new(main.scene, c)
 		clip.begin(first, end, build, main.build_info,
 				history.events.filter(func(e: Dictionary) -> bool: return e.frame >= first and e.frame <= end))
-		c.gather(_save.bind(c, clip, history.blocks(first, end)))
+		c.gather(_save.bind(c, clip, history.read(range(first, end + 1))))
 
 
-## These recorded frames for a call that may be of someone who does not control the scene: first a worker
-## unpacks them, then gets them between two draws.
+## These recorded frames for a call that needs no control. A worker unpacks them, then gets them between two draws.
 func _read(c: Peer, numbers: Array, then: Callable) -> void:
-	var frames := history.hold(numbers)
-	c.work(frames.unpack, func(_made: Variant) -> void: then.call(frames))
+	var frames := history.read(numbers)
+	c.work(frames.open, func(_made: Variant) -> void: then.call(frames))
 
 
 func _recalled(frames: History.Reading, c: Peer, tool: String, args: Dictionary) -> void:
@@ -389,11 +388,12 @@ func _recalled(frames: History.Reading, c: Peer, tool: String, args: Dictionary)
 
 
 ## Give the next block to a worker. The game may be recording again before the last of them.
-func _save(c: Peer, clip: Episode, blocks: Array[History.Block]) -> bool:
-	if blocks.is_empty():
+func _save(c: Peer, clip: Episode, frames: History.Reading) -> bool:
+	if frames.blocks.is_empty():
+		clip.rest = frames.rows
 		c.work(clip.write, _saved.bind(c, clip))
 		return false
-	c.work(clip.add.bind(blocks.pop_front().part(clip.info.first, clip.info.last)))
+	c.work(clip.add.bind(frames.blocks.pop_front(), frames.numbers))
 	return true
 
 

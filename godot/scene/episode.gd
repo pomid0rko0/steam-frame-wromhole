@@ -25,6 +25,7 @@ var info: Dictionary
 var source: Frame
 var difference := {}
 var events := []
+var rest := []        # the last frames of a save, which the history had not packed yet
 var _file: FileAccess
 var _raw := PackedByteArray()               # of a save, what is not in _blocks yet
 var _blocks: Array[PackedByteArray] = []    # compressed
@@ -58,15 +59,18 @@ func _collect(f: Frame) -> void:
 func begin(first: int, last: int, build: String, marker: Dictionary, toys: Array) -> void:
 	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string, "first": first, "last": last}
 	events = toys
-	var head := StreamPeerBuffer.new()
-	head.put_var([Codec.schema, _scene, info])
-	_raw = head.data_array
+	var head := var_to_bytes([Codec.schema, _scene, info])
+	_raw = PackedInt32Array([head.size()]).to_byte_array() + head
 
 
-## The next frames. On a worker.
-func add(part: History.Part) -> void:
-	for row in part.rows():
-		_raw.append_array(row)
+## The next frames, those of the block with these numbers. On a worker.
+func add(block: History.Block, numbers: Array) -> void:
+	for frame in block.read(numbers):
+		_raw.append_array(frame)
+	_compress()
+
+
+func _compress() -> void:
 	while _raw.size() >= BLOCK:
 		_blocks.append(_raw.slice(0, BLOCK).compress(FileAccess.COMPRESSION_ZSTD))
 		_raw = _raw.slice(BLOCK)
@@ -74,6 +78,9 @@ func add(part: History.Part) -> void:
 
 ## On a worker, after the last frame. Never leaves a partial file under an episode's name.
 func write() -> String:
+	for row: Array in rest:
+		_raw.append_array(Codec.pack(row))
+	_compress()
 	if DirAccess.open("user://").is_link("episodes") or DirAccess.make_dir_recursive_absolute(DIRECTORY) != OK:
 		return "Cannot create the episode directory"
 	var path := DIRECTORY.path_join(Crypto.new().generate_random_bytes(16).hex_encode() + ".tmp")
