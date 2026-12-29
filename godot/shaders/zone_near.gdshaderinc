@@ -14,12 +14,12 @@
 // body on none of them has to look by its way itself (zone_meet).
 const int NEAR_S = 6;
 const int NEAR_D = 4;
-const int NEAR_ROWS = 3 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), its powers, its turn's (near_turn) and near_past's
+const int NEAR_ROWS = 4 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), its powers, its turn's (near_turn) and near_past's two
 const int NEAR_MANY = 7;                    // stretches of a body in a span, at most
 // Where a stretch's rows are in their buffer. A ray asks near_past of every stretch of a body in its span and reads the others of
-// one or two: so the last rows come first, side by side, for the headset's cache has several of them in a line then
+// one or two: so the last two come first, side by side, for the headset's cache has several stretches' in a line then
 const uint NEAR_ROOM = 16384u;              // stretches, at most
-uint near_at(uint n, int row) { return row == NEAR_ROWS - 1 ? n : NEAR_ROOM + 28u * n + uint(row); }
+uint near_at(uint n, int row) { return row >= NEAR_ROWS - 2 ? 2u * n + uint(row - NEAR_ROWS + 2) : 2u * NEAR_ROOM + 28u * n + uint(row); }
 
 // What a span has of a body: if the eye is in it, how many stretches (3 bits), whether it goes on past them, and which is the
 // first. (Until ZONE_NEAR has worked that out, and for the wider spans, the pieces where rays may meet it: ZoneSpan's on)
@@ -52,6 +52,8 @@ void near_powers(int i, out vec3 even, out vec3 odd) {
 	even = k == 0 ? vec3(0.1, -1.2, 1.6) : (k == 1 ? vec3(-0.247213595, 2.836067977, -2.588854382) : vec3(0.647213595, -1.636067977, 0.988854382));
 	odd = (i < 3 ? 1.0 : -1.0) * (k == 0 ? vec3(-0.1, 1.2, -1.6) : (k == 1 ? vec3(0.305572809, -3.505572809, 3.2) : vec3(-2.094427191, 5.294427191, -3.2)));
 }
+float near_min(vec4 a) { return min(min(a.x, a.y), min(a.z, a.w)); }
+float near_max(vec4 a) { return max(max(a.x, a.y), max(a.z, a.w)); }
 vec4 near_across(int a) {
 	return a == 0 ? vec4(-0.125, 0.625, 0.625, -0.125) : (a == 1 ? vec4(0.125, -1.397542486, 1.397542486, -0.125)
 			: (a == 2 ? vec4(0.625, -0.625, -0.625, 0.625) : vec4(-0.625, 1.397542486, -1.397542486, 0.625)));
@@ -103,25 +105,65 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 }
 #endif
 
-// How far off the body's centre the rays of a stretch pass, by the last of its rows. All in the plane of the eye's direction and
-// the centre: there a ray at f across the span passes it at x + f (y + f z), give or take the rest of w, and never nearer. w has
-// before that, by thousands, how that is meant: 0 it is not known; 1 on the centre's side of the eye's direction; 2 on the other;
-// 3 on that direction itself; 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is near;
-// and 8 more, it may be nearer than that, for a stretch that ends before its nearest place (good enough for zone_aim)
+// How far off the body's centre the rays of a stretch pass, by the last two of its rows. All in the plane of the eye's direction and
+// the centre. The first: there a ray at f across the span passes it at x + f (y + f z), give or take the rest of w, and never nearer.
+// w has before that, by thousands, how that is meant: 0 it is not known; 1 on the centre's side of the eye's direction; 2 on the
+// other; 3 on that direction itself; 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is
+// near; and 8 more, it may be nearer than that, for a stretch that ends before its nearest place (good enough for zone_aim).
+// The second: that nearest place is x + f y metres on, or a little further; z, two half floats, at what angle the way goes there, from the space's
+// meridian round to where the ways turn, at the middle of the span and per f (NEAR_ASKEW, it is not known); w, between which
+// metres from that place on its stretch is, at most.
 const float NEAR_KIND = 1e3;
+const float NEAR_ASKEW = 100.0;
+
+// A vector X at the space's point C, where its normal is N, as one of R^3 round C.xyz's direction: turned so that the space's own
+// directions there lose nothing by it, and what is along the normal is left out. The meridian goes over to that direction
+vec4 zone_tangent(vec4 C, vec4 N, vec4 X) {
+	vec3 c = C.xyz / length(C.xyz);
+	float on = dot(X.xyz, c), up = length(N.xyz) * X.w - N.w * on;
+	return vec4(X.xyz + ((N.w > 0.0 ? -up : up) - on) * c, 0.0);
+}
 
 #ifdef NEAR_SEARCH
-// Whether by that all the rays pass the body by which are off the one at f by no more than wide across the span and turned round the
-// eye's direction. The centre is side metres from that direction, in_plane of them in the ray's plane, which is az round from it. least: within that of the centre's
-// projection a ray may be in the body
-bool near_past(uint n, float f, float wide, float side, float in_plane, float az, float turned, float least, float reach) {
-	vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
+// A body as near_past asks for it
+struct NearBody {
+	float reach;
+	float side;         // its centre is so far from the eye's direction, in_plane of that in the ray's plane, which is az round from it
+	float in_plane;
+	float az;
+	float least;        // within that of the centre's projection a ray may be in it
+	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
+	vec3 off;           // how far the ray's plane is off the centre by the cube's axes; those along the meridian there, and round
+	vec3 along;
+	vec3 round_;
+};
+// Whether by that all the rays pass the body, or are not on the stretch by it, which are off the one at f by no more than wide
+// across the span and turned round the eye's direction. Else soon: it is in there no sooner than so many metres on
+bool near_past(uint n, float f, float wide, float turned, NearBody q, out float soon) {
+	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 	int kind = int(a.w / NEAR_KIND + 0.5);
-	if (kind == 0 || kind >= 8) return false;
-	if (kind == 5 && az - turned > 0.5 * GEO_PI || kind == 6 && az + turned < 0.5 * GEO_PI) return true;
-	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? side : -side);
-	least += abs(in_plane - at) + wide * (abs(a.y) + 2.0 * abs(a.z)) + a.w - NEAR_KIND * float(kind);
-	return least < 2.0 * reach && abs(a.x + f * (a.y + f * a.z)) > least;
+	soon = 0.0;
+	if (kind == 0) return false;
+	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
+	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
+	float by = abs(q.in_plane - at) + a.w - NEAR_KIND * float(kind), least = q.least + by + wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z);
+	bool sure = kind < 8 && least < 2.0 * q.reach;
+	if (sure && abs(d) > least) return true;
+	vec4 b = NEAR_ROW(n, NEAR_ROWS - 1);
+	vec2 ends = unpackHalf2x16(floatBitsToUint(b.w)), way = unpackHalf2x16(floatBitsToUint(b.z));
+	float half_ = (sure ? sqrt(max((least - d) * (least + d), 0.0)) : least) + wide * abs(b.y);
+	vec2 in_ = vec2(-half_, half_);
+	if (q.size > 0.0 && sure && way.x < NEAR_ASKEW) {
+		// a cube is half its ball across: between its own sides, along a straight line
+		vec2 sc = geo_sincos(way.x + f * way.y);
+		vec3 o = q.off + d * (sc.y * q.round_ - sc.x * q.along), g = sc.y * q.along + sc.x * q.round_;
+		g = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(g, vec3(0.0))) / max(abs(g), vec3(1e-6));
+		vec3 far = (q.size + by) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
+		in_ = vec2(max(in_.x, max(t0.x, max(t0.y, t0.z))), min(in_.y, min(t1.x, min(t1.y, t1.z))));
+		if (in_.x > in_.y) return true;
+	}
+	soon = b.x + f * b.y + in_.x;
+	return in_.x > ends.y || in_.y < ends.x;
 }
 
 // Where a ray meets a body: how far on, the point and the way there, and the piece of the way
@@ -158,7 +200,7 @@ vec2 near_real(vec4 c[6], float piece) {
 // The rays of a span differ the most in how far they have turned round the throat on the way: by radians, next to the ray that
 // winds for ever. So a stretch's points are turned back by that, by a polynomial of its own: here its sine and cosine
 vec2 near_turn(uint n, float f) {
-	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
+	vec4 a = NEAR_ROW(n, NEAR_ROWS - 3);
 	return a == vec4(0.0) ? vec2(0.0, 1.0) : geo_sincos(a.x + f * (a.y + f * (a.z + f * a.w)));
 }
 

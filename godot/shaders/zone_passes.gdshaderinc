@@ -23,12 +23,13 @@ layout(set = 0, binding = 9, std430) readonly buffer ZoneBodies {
 } zb;
 bool zone_cube(int i) { return zb.body[4 * i + 3].x < 0.0; }
 float zone_size(int i) { return abs(zb.body[4 * i + 3].x); }
-// Their other axes E3 and N, and the tiles that may show them: x | y << 12 | eye << 24, the bodies (bits), the angle from the
+// Their other axes E3 and N, and what near_past asks of them (zone_near_body): (C.xyz, zone_reach, a cube's below 0), (a cube's first axis as the
+// space at its centre has it, zone_tangent; half its size), (the second; N.w). And the tiles that may show them: x | y << 12 | eye << 24, the bodies (bits), the angle from the
 // middle's ray to the farthest (a float's bits). In tiles the tiles' own places come first, then the rest's, then
 // ZONE_FILL's, room.x of each, then the blocks' of ZONE_BLOCK x ZONE_BLOCK and those of them to be looked at by tiles, as many.
 #define ZONE_BLOCK 4u
 layout(set = 0, binding = 10, std430) buffer ZoneTiles {
-	vec4 axes[2 * BODY_SLOTS];
+	vec4 axes[5 * BODY_SLOTS];
 	uint blocks[4];     // the list for ZONE_PROBE of blocks,
 	uint split_[4];     // ZONE_TILES of tiles,
 	uint probe[4];      // ZONE_PROBE of tiles,
@@ -44,7 +45,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_SPLITS (4u * uint(fovp.room.x))
 #define ZONE_QUARTERS (5u * uint(fovp.room.x))      // (four of them a row)
 #define ZONE_EYE(v) vec4(EYE(4, v).x * EYE(0, v).yzw, zone_eye_w(EYE(0, v).x, EYE(4, v).y))
-#define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[2 * (i) + (k) - 4])
+#define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[5 * (i) + (k) - 4])
 // The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
 // x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
 layout(set = 0, binding = 11, std430) buffer ZoneLeft {
@@ -360,8 +361,14 @@ void main() {
 	if (gl_GlobalInvocationID.x == 0u && v == 0u) {
 		vec4 N = geo_normal(zb.body[4u * i]);
 		vec4 E3 = -geo_cross4(zb.body[4u * i + 1u], zb.body[4u * i + 2u], N);
-		zt.axes[2u * i] = E3;
-		zt.axes[2u * i + 1u] = N;
+		vec4 C = zb.body[4u * i], first = zone_tangent(C, N, zb.body[4u * i + 1u]), second = zone_tangent(C, N, zb.body[4u * i + 2u]);
+		float size = zone_size(int(i));
+		bool cube = zone_cube(int(i));
+		zt.axes[5u * i] = E3;
+		zt.axes[5u * i + 1u] = N;
+		zt.axes[5u * i + 2u] = vec4(C.xyz, (cube ? -1.0 : 1.0) * zone_reach(cube, size));
+		zt.axes[5u * i + 3u] = vec4(first.xyz, size);
+		zt.axes[5u * i + 4u] = vec4(second.xyz, N.w);
 	}
 	uint n = ZONE_BINS, bin = gl_GlobalInvocationID.x;
 	vec4 e = EYE(0, v), places = EYE(6, v);
@@ -413,7 +420,8 @@ shared vec2 s_cut[64];      // where it comes to the copy's bounds
 shared vec4 s_p[384];       // the points along it
 shared vec3 s_head[64];
 shared float s_angle[64];
-shared vec2 s_off[64];      // how far off the body's centre it passes, that on this side of the eye's direction and on the other (near_past)
+shared vec2 s_off[64];      // how far off the body's centre it passes, that on this side of the eye's direction and on the other (near_past),
+shared vec4 s_there[64];    // and how many metres on; at what angle
 shared uint s_ends[16];     // and whether nearest at the stretch's own end
 
 // The span in hand and ray j of it
@@ -597,7 +605,7 @@ void main() {
 			first = 0u;
 			more = true;
 		}
-		bool in_ = zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[2u * i0], zt.axes[2u * i0 + 1u]), cube, size);
+		bool in_ = zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[5u * i0], zt.axes[5u * i0 + 1u]), cube, size);
 		s_found[span_] = uint(found) | (more ? 16u : 0u) | (in_ ? 32u : 0u);
 		s_first[span_] = first;
 		s_bad[span_] = 99u;
@@ -716,6 +724,8 @@ void main() {
 				p_[5] += odd.z * q;
 			}
 			vec2 past_ = vec2(0.0);
+			vec4 there = vec4(0.0), Nc = geo_normal(C);
+			vec2 metres = 0.5 * vec2(s_p[24 * q + 6 * j + 5].w + s_p[24 * q + 6 * j].w, s_p[24 * q + 6 * j + 5].w - s_p[24 * q + 6 * j].w);
 			for (int o = 0; o < 2; o++) {
 				vec3 to = (back * vec4(along, one ? 0.0 : (o == 0 ? 1.0 : -1.0) * length(C.xyz - along * e.yzw), C.w, 0.0)).xyz, p, d;
 				float u = 0.0;
@@ -726,17 +736,25 @@ void main() {
 				}
 				vec4 N = geo_normal(vec4(p.xy, 0.0, p.z));
 				float off_ = dot(to - p, normalize(cross(N.xyw, d)));
+				// (past the stretch's end on straight ahead; the angle from the meridian at the body)
+				vec3 ahead = normalize(d);
+				vec2 out_ = to.xy / max(length(to.xy), GEO_TINY20);
+				float on_ = metres.x + u * metres.y + dot(to - p, ahead);
+				float angle_ = geo_atan2(dot(ahead.xy, vec2(-out_.y, out_.x)), dot(ahead, vec3(-Nc.w * out_, dot(Nc.xyz, C.xyz) / max(c, GEO_TINY20))));
+				if (o == 0) there.xz = vec2(on_, angle_);
+				else there.yw = vec2(on_, angle_);
 				if (mine == 2) {
 					// The cylinder unrolls: there the way is a straight line, wherever its stretch ends. An arc's chord is that much
 					// shorter than it, for one no longer than twice the reach (near_past asks no more)
 					float r = g_prof.x, k = r * s_turn[20 * span_ + 8 + j].y, x = geo_asin(min(reach / r, 1.0));
-					off_ = ((r * (centre - s_turn[20 * span_ + 8 + j].x)) * z.dl2 - (C.w - z.l2) * k) / sqrt(1.0 + k * k) * geo_sin(x) / max(x, 1e-6);
+					off_ = (dot(N.xy, p.xy) > 0.0 ? -1.0 : 1.0) * ((r * (centre - s_turn[20 * span_ + 8 + j].x)) * z.dl2 - (C.w - z.l2) * k) / sqrt(1.0 + k * k) * geo_sin(x) / max(x, 1e-6);
 					if (sides == 4u) atomicOr(s_ends[q], 1u << o);
 				} else if ((mine & 1) == 1 && !(abs(u) < 1.0)) atomicOr(s_ends[q], 1u << o);
 				if (o == 0) past_.x = off_;
 				else past_.y = off_;
 			}
 			s_off[4 * q + j] = past_;
+			s_there[4 * q + j] = there;
 			// how many metres apart, across the way, the rays half a span apart are at most
 			float apart = 0.0;
 			if (j < 3) for (int i = 0; i < NEAR_S; i++) {
@@ -757,10 +775,40 @@ void main() {
 				vec4 o1 = vec4(s_off[4 * q].y, s_off[4 * q + 1].y, s_off[4 * q + 2].y, s_off[4 * q + 3].y);
 				bool other = sides == 2u || (sides != 1u && !one && dot(abs(o1), vec4(1.0)) < dot(abs(o0), vec4(1.0)));
 				if (other) o0 = o1;
-				float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0), rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 1e-5 * g_prof2.x + (one ? c - abs(along) : 0.0);
-				if ((s_ends[q] >> (other ? 1u : 0u) & 1u) != 0u) kind = mod(kind, 4.0) + 8.0;
+				// a cube's axes are the space's at its centre: how far the way bends from them within its reach
+				float near_ = g_prof2.w > 0.0 ? 0.0 : min(g_prof.y, g_prof2.z), bend = 0.5 * most.x * reach * reach * min(reach / max(near_, GEO_TINY20), 1.0);
+				float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0);
+				float rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 1e-5 * g_prof2.x + (one ? c - abs(along) : 0.0) + (cube ? bend : 0.0);
+				bool ends_ = (s_ends[q] >> (other ? 1u : 0u) & 1u) != 0u;
+				if (ends_) kind = mod(kind, 4.0) + 8.0;
 				if (!(dot(abs(o0), vec4(1.0)) + rest < 0.4 * NEAR_KIND)) kind = rest = 0.0;
-				nears[near_at(to, NEAR_ROWS - 1)] = vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest);
+				nears[near_at(to, NEAR_ROWS - 2)] = vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest);
+				// The metres to that place by a line across the span, and the stretch's ends from there, further out by all that is off:
+				// what the line leaves, a tenth of their own change across the span, and where the way does not come by that
+				// place itself how far it may bend till there
+				vec4 a0 = s_there[4 * q], a1 = s_there[4 * q + 1], a2 = s_there[4 * q + 2], a3 = s_there[4 * q + 3];
+				if (other) {
+					a0 = a0.yxwz;
+					a1 = a1.yxwz;
+					a2 = a2.yxwz;
+					a3 = a3.yxwz;
+				}
+				vec4 fs = vec4(near_f(0), near_f(1), near_f(2), near_f(3)), on0 = vec4(a0.x, a1.x, a2.x, a3.x), angle0 = vec4(a0.z, a1.z, a2.z, a3.z);
+				angle0 -= ZONE_PI2 * floor((angle0 - a0.z) / ZONE_PI2 + 0.5);
+				vec2 on1 = vec2(dot(on0, near_across(0)), dot(on0, near_across(1))), angle1 = vec2(dot(angle0, near_across(0)), dot(angle0, near_across(1)));
+				vec4 left_ = on0 - on1.x - on1.y * fs, start_ = vec4(s_p[24 * q].w, s_p[24 * q + 6].w, s_p[24 * q + 12].w, s_p[24 * q + 18].w) - on0;
+				vec4 end_ = vec4(s_p[24 * q + 5].w, s_p[24 * q + 11].w, s_p[24 * q + 17].w, s_p[24 * q + 23].w) - on0;
+				vec2 ends = vec2(near_min(start_), near_max(end_));
+				float slack = 2.0 * near_max(abs(left_)) + 0.02 * reach + 0.5 * most.x * reach * reach;
+				ends += vec2(-1.0, 1.0) * (vec2(slack) + 0.1 * vec2(near_max(start_) - ends.x, ends.y - near_min(end_)));
+				// (beyond an end on straight ahead: off by that much of the bend)
+				vec2 out_ = max(vec2(near_max(start_), -near_min(end_)), vec2(0.0));
+				ends += vec2(-1.0, 1.0) * most.x * out_ * out_;
+				ends = clamp(ends, vec2(-6e4), vec2(6e4));
+				vec4 bent = abs(angle0 - angle1.x - angle1.y * fs);
+				bool straight = near_ > 0.0 && near_max(bent) < 0.02 && abs(angle1.y) < 50.0;
+				on1.x -= slack;
+				nears[near_at(to, NEAR_ROWS - 1)] = vec4(on1, uintBitsToFloat(packHalf2x16(straight ? angle1 : vec2(NEAR_ASKEW, 0.0))), uintBitsToFloat(packHalf2x16(ends)));
 			}
 			vec4 e0 = vec4(0.0), e1 = vec4(0.0), e2 = vec4(0.0), o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), across = near_across(j);
 			for (int i = 0; i < NEAR_S; i++) {
@@ -774,7 +822,7 @@ void main() {
 				e2 += even.z * p;
 				o2 += odd.z * p;
 			}
-			if (j == 1) nears[near_at(to, NEAR_ROWS - 2)] = angles;
+			if (j == 1) nears[near_at(to, NEAR_ROWS - 3)] = angles;
 			nears[near_at(to, 1 + j)] = e0;
 			nears[near_at(to, 5 + j)] = o0;
 			nears[near_at(to, 9 + j)] = e1;
