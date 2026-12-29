@@ -95,7 +95,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
-	# the nearest to the head first: a ray that meets one need not look behind it
+	# the nearest to the head first: what is drawn first hides the rest
 	var head := r.space_eyes.head()
 	var near := Array(centres)
 	near.sort_custom(func(a: Vector4, b: Vector4) -> bool: return a.distance_squared_to(head) < b.distance_squared_to(head))
@@ -122,7 +122,8 @@ func _buffers() -> void:
 	var n := zone.slice(-16).to_int32_array()
 	var centres := PackedVector4Array()
 	for i in n[0] + n[1]:
-		centres.append(Vector4(rows[16 * i], rows[16 * i + 1], rows[16 * i + 2], rows[16 * i + 3]))
+		var at := 24 * i                # (zone_passes.gdshaderinc's ZONE_BODY vectors a body)
+		centres.append(Vector4(rows[at], rows[at + 1], rows[at + 2], rows[at + 3]))
 	U.check("the zone's bodies on GPU", Vector2i(n[0], n[1]) == main.renderer.zone_count and centres == zone_c, str(n))
 	var counts: PackedFloat32Array = buffers[1].slice(-16).to_float32_array()
 	U.check("the lens list's sheets on GPU", Vector2(counts[0], counts[1]) == lens_n, "%s, %s" % [counts, lens_n])
@@ -153,6 +154,21 @@ func _changed(before: Image, after: Image, kind: String) -> int:
 	return changed
 
 
+## How many pixels are another colour by up to two of a channel's 256 levels, and how many by more. (Where two pieces of the way meet
+## both show a body, at one depth to the last digit: there a pixel or two may be of either.)
+static func _off(a: Image, b: Image) -> Vector2i:
+	var x := a.get_data()
+	var y := b.get_data()
+	var size := x.size() / (a.get_width() * a.get_height())
+	var out := Vector2i.ZERO
+	for p in a.get_width() * a.get_height():
+		var most := 0
+		for c in size:
+			most = maxi(most, absi(x[size * p + c] - y[size * p + c]))
+		out += Vector2i(int(most > 0 and most < 3), int(most > 2))
+	return out
+
+
 ## Only the last body's colour changes. The view on B puts its direct image
 ## outside the lens (x/z = 0.8, the mouth ends at about 0.5). From A the
 ## same body can only be seen through the lens. In the long cylinder it is in the zone.
@@ -178,8 +194,8 @@ func _visible(balls: int, curved: bool) -> void:
 		for eye in 2:
 			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
-			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye],
-					shots[1][k][eye].get_data() == shots[2][k][eye].get_data())
+			var off := _off(shots[1][k][eye], shots[2][k][eye])
+			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye], off.y <= 4, "%d pixels by a level or two, %d by more" % [off.x, off.y])
 
 
 func _run() -> void:

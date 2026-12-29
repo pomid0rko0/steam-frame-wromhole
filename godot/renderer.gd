@@ -112,6 +112,9 @@ func _setup_materials() -> void:
 	zone_mat.set_shader_parameter("view_far", Main.FAR)
 	zone_mat.set_shader_parameter("zone_cells", foveation.cells_tex)
 	zone_mat.set_shader_parameter("zone_halves", foveation.halves_tex)
+	foveation.xr = xr
+	ball_mat.shader = BALL_SHADER
+	cube_mat.shader = CUBE_SHADER
 	arrow_mat.shader = ARROW_SHADER
 	arrow_mat.set_shader_parameter("arrow_rim", Vector3(ARROW_RIM_COLOR.r, ARROW_RIM_COLOR.g, ARROW_RIM_COLOR.b))
 	for m in beam_mats:
