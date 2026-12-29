@@ -37,7 +37,8 @@ layout(set = 0, binding = 11, std430) buffer ZoneNears {
 // ZONE_WAYS' rows, 15 a stretch: for each ray the powers of the place t next to the body, -1..1, of the point (along the
 // eye's direction, across it, w) and the metres on; then the metres its piece starts and ends at, how far off the body it passes, and
 // on the cylinder how far along that it goes each turn, else 0. (Of the metres the powers 2 and 3 are nought: there is how much further that is off for a metre the centre is further off the
-// eye's direction, and by how much the piece ends short of the body)
+// eye's direction, and by how much the piece ends short of the body, or on the cylinder, which has no end
+// there, the share of a step along it that the way is further off by)
 layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
 #ifdef ZONE_CELLS
 // What zone_bodies.gdshader reads of a stretch, ZONE_WAY texels, ZONE_ROW stretches a row: the powers 0, 1 and 2 of the ray's place across its span, x = -1..1,
@@ -367,7 +368,7 @@ void main() {
 		if (m < 5 && k != 2) s = clamp(s + go * dot(to - p, dp) / max(dot(dp, dp), GEO_TINY20), least, most);
 	}
 	vec3 beside = normalize(cross(geo_normal(vec4(p.xy, 0.0, p.z)).xyw, dp));
-	float passes = dot(to - p, beside), short_ = more > 0.0 ? 0.0 : abs(dot(to - p, dp)) / length(dp);
+	float passes = dot(to - p, beside), short_ = k == 2 ? beside.z : abs(dot(to - p, dp)) / length(dp);
 	// Where the body may be entered from there (zone_window). In the planes to the sides its centre comes nearer to the eye's direction, and so the place next to it is
 	// further on, or further back: that is t = -1..1
 	float per = 1.0 / length(dp), nearer = -dp.y * go * per * ((code >> 8 & 1u) != 0u ? -q.slack : q.slack), bent = 0.0, part = float(code >> 18 & 31u), parts = float(code >> 23);
@@ -416,6 +417,21 @@ void zone_across(uint n, uint of, out vec4 a, out vec4 b, out vec4 c) {
 	b = 0.5 * (w - u);
 	c = 0.5 * (u + w) - v;
 }
+// Between which places x = -1..1 the parabola a + x (b + x c) is within r of nought: x > y if nowhere
+vec2 zone_within(float a, float b, float c, float r) {
+	vec2 at = vec2(2.0, -2.0);
+	if (abs(a - b + c) < r) at = vec2(-1.0);
+	if (abs(a + b + c) < r) at = vec2(min(at.x, 1.0), 1.0);
+	for (int i = 0; i < 2; i++) {
+		float e = a + (i == 0 ? r : -r), d = b * b - 4.0 * c * e;
+		if (d < 0.0) continue;
+		float q = -0.5 * (b + (b < 0.0 ? -sqrt(d) : sqrt(d)));
+		vec2 x = vec2(q / (abs(c) > 1e-12 ? c : 1e-12), e / (abs(q) > 1e-20 ? q : 1e-20));
+		if (abs(x.x) < 1.0) at = vec2(min(at.x, x.x), max(at.y, x.x));
+		if (abs(x.y) < 1.0) at = vec2(min(at.x, x.y), max(at.y, x.y));
+	}
+	return at;
+}
 void main() {
 	uint n = 64u * LIST_GROUP + gl_LocalInvocationIndex;
 	if (n >= min(zn.list[3], uint(fovp.room.z))) return;
@@ -435,42 +451,42 @@ void main() {
 		vec3 over = 1.0 / uintBitsToFloat(zn.at[2u * n + 1u].xyz);
 		spin = vec4(over.y, 0.5 * (over.z - over.x), 0.5 * (over.x + over.z) - over.y, part.z + part.x);
 	}
-	float turns = spins ? 0.0 : min(abs(ways[15u * n + 4u].w), min(abs(a.w), abs(ways[15u * n + 14u].w)));
-	bool any_ = turns > 0.0 && 0.25 * (abs(b.z) + 2.0 * abs(c.z)) > turns;
+	// (how much further off the way each turn is)
+	bool winds = (code >> 4 & 7u) == 2u;
+	vec3 further = winds ? vec3(ways[15u * n + 4u].w * ways[15u * n + 3u].w, a.w * ways[15u * n + 8u].w, ways[15u * n + 14u].w * ways[15u * n + 13u].w) : vec3(0.0);
+	a.w = further.y;
+	b.w = 0.5 * (further.z - further.x);
+	c.w = 0.5 * (further.x + further.z) - further.y;
+	float turns = min(abs(further.x), min(abs(further.y), abs(further.z)));
 	// (the piece may end short of the body)
-	float short_ = max(min(ways[15u * n + 3u].w, min(ways[15u * n + 8u].w, ways[15u * n + 13u].w)) - q.slack, 0.0);
+	float short_ = winds ? 0.0 : max(min(ways[15u * n + 3u].w, min(ways[15u * n + 8u].w, ways[15u * n + 13u].w)) - q.slack, 0.0);
 	if (short_ >= q.reach) return;
 	// Its middle is side sn off a plane turned round by an angle of sine sn and cosine cs, and in that plane side (1 - cs) nearer to the eye's direction: so much
 	// further off the way by its share of that, but for what the way bends
 	float moved = min(q.side, q.reach * q.reach / max(q.side, GEO_TINY20)), reach = sqrt((q.reach - short_) * (q.reach + short_)) + min(0.5 * moved * moved * max(1.0 / g_prof.y, 1.0 / g_prof2.z), moved);
-	vec2 xs = vec2(2.0, -2.0);
-	float wide = 0.0;
 	vec4 l0, l1, l2;
 	zone_across(n, 2u, l0, l1, l2);
+	// (whichever turn it is)
+	float base = turns > 0.0 ? floor(a.z / a.w + 0.5) : 0.0, bow = 0.03 * (abs(b.z - base * b.w) + abs(c.z - base * c.w));
+	bool any_ = turns > 0.0 && abs(b.z - base * b.w) + abs(c.z - base * c.w) + reach > 0.5 * turns;
+	vec2 xs = any_ ? vec2(-1.0, 1.0) : zone_within(a.z - base * a.w, b.z - base * b.w, c.z - base * c.w, reach + bow);
+	float wide = 0.0;
 	for (int m = 0; m < 9; m++) {
-		float x = 0.25 * float(m) - 1.0, off = a.z + x * (b.z + x * c.z), each = abs(a.w + x * (b.w + x * c.w)), share = clamp(l0.w + x * (l1.w + x * l2.w), -1.0, 1.0) * q.side;
-		// (whichever turn it is; and between the places asked it may be nearer)
-		if (each > 0.0) off -= each * floor(off / each + 0.5);
-		float more = reach + 0.13 * (abs(b.z) + 2.0 * abs(c.z * x)), right = off - share, d = right * right + (q.side - more) * (q.side + more);
+		float x = 0.25 * float(m) - 1.0, off = a.z - base * a.w + x * (b.z - base * b.w + x * (c.z - base * c.w)), share = clamp(l0.w + x * (l1.w + x * l2.w), -1.0, 1.0) * q.side;
+		// (between the places asked it may be nearer)
+		float more = reach + bow + 0.13 * (abs(b.z - base * b.w) + 2.0 * abs((c.z - base * c.w) * x)), right = off - share, d = right * right + (q.side - more) * (q.side + more);
 		bool there = abs(off) < more;
 		// in the plane at a right angle it is right off, in that of the centre off
 		if (any_ || there || d < 0.0) {
-			xs = vec2(min(xs.x, x), max(xs.y, x));
+			// (one that no ray of the span has near in its own plane it may have in those round)
+			if (!any_ && d < 0.0) xs = vec2(min(xs.x, max(x - 0.25, -1.0)), max(xs.y, min(x + 0.25, 1.0)));
 			float e = share * right, cs = there && d > 0.0 && !any_ ? d / max(sqrt(e * e + (q.side - share) * (q.side + share) * d) - e, GEO_TINY20) : 0.0;
 			wide = max(wide, geo_acos(clamp(cs, 0.0, 1.0)));
 		}
 	}
 	if (xs.x > xs.y) return;
-	xs = clamp(xs + vec2(-0.25, 0.25), -1.0, 1.0);
+	xs = clamp(xs + vec2(-0.01, 0.01), -1.0, 1.0);
 	wide = min(wide + 0.01, q.round_);
-	// The cells' edges round are straight, and go past the ring they are of by no more than it is wide or some five pixels: what a pixel there costs, which is
-	// let go at once, and what a cell does balance about there
-	vec2 sc = geo_sincos(middle);
-	float each = sqrt(8.0 * max(half_ * (spins ? 2.0 : xs.y - xs.x), 4e-3) / max(abs(sc.x * sc.y), 0.05));
-	uint many = uint(clamp(ceil(2.0 * wide / min(each, 0.8)), 1.0, 64.0)), first = atomicAdd(cells, many);
-	const uint per = uint(ZONE_QUADS), room = uint(CELL_ROOM);
-	atomicAdd(cmd[1], (min(first + many, room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
-	NEAR_LOOP for (uint m = first; m < min(first + many, room); m++) imageStore(cells_img, ivec2(m % uint(CELL_ROW), m / uint(CELL_ROW)), vec4(float(n), float(m - first), fovp.frame.x, 0.0));
 	ivec2 to = ivec2(ZONE_WAY * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW)), half_to = ivec2(ZONE_WAY_HALF * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW));
 	vec4 side = vec4(1.0, other, 1.0, 1.0);
 	// (half floats have no more than 65504, and past 15 km a body is not to be seen)
@@ -479,27 +495,97 @@ void main() {
 	vec4 lo = vec4(e1.x, eb.x, ec.x, spins ? 0.0 : ways[15u * n + 4u].w), hi = vec4(e1.y, eb.y, ec.y, spins ? 0.0 : ways[15u * n + 14u].w);
 	zone_across(n, 0u, a, b, c);
 	a = side * a - vec4(q.along, q.side, q.C.w, 0.0);
-	imageStore(ways_img, to, a);
+	b *= side;
+	c *= side;
+	vec4 a1, b1, c1, a2, b2, c2, a3, b3, c3;
+	zone_across(n, 1u, a1, b1, c1);
+	zone_across(n, 2u, a2, b2, c2);
+	zone_across(n, 3u, a3, b3, c3);
+	a1 *= side;
+	b1 *= side;
+	c1 *= side;
+	// about where the ways that meet the body enter it (zone_meets), whichever turn it is
 	vec3 from = a.xyz;
-	imageStore(ways_img, to + ivec2(1, 0), side * b);
-	imageStore(ways_img, to + ivec2(2, 0), side * c);
+	if (lo.w != 0.0) from.z -= lo.w * floor(from.z / lo.w + 0.5);
+	float enters = clamp(-(dot(from, a1.xyz) + 0.6 * q.reach * length(a1.xyz)) / dot(a1.xyz, a1.xyz), -0.7, 0.7);
+	// The cells' edges round are straight: the outer one goes past the ring it is of by no more than a fifth of what that is wide, or some three pixels
+	if (spins) xs = vec2(-1.0, 1.0);
+	vec2 sc = geo_sincos(middle);
+	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.2 * half_ * (xs.y - xs.x), 2e-3) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
+	if (zone_cube(i)) {
+		// Which of them a cube may be in: by its own axes, about the way of a cell's middle ray, at the place next to its centre, what the cell's rays are off that way is
+		// between two edges to each side, and the cube three. Seen along the way these are two shapes without hollows, and those that do not meet lie to two sides
+		// of a line along an edge of one of them
+		mat4 axes = mat4(zb.body[ZONE_BODY * i + 2u], zb.body[ZONE_BODY * i + 3u], zb.body[ZONE_BODY * i + 4u], zb.body[ZONE_BODY * i + 5u]);
+		vec3 en = EYE(0, v).yzw, t = q.side > 1e-6 ? (q.C.xyz - q.along * en) / q.side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = other * cross(en, t);
+		vec3 to_en = (vec4(en, 0.0) * axes).xyz, to_t = (vec4(t, 0.0) * axes).xyz, to_u = (vec4(u, 0.0) * axes).xyz, to_w = vec3(axes[0].w, axes[1].w, axes[2].w);
+		float size = zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0, h = wide / float(many);
+		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
+		vec3 p2 = side.xyz * (a2.xyz + x * b2.xyz), p3 = side.xyz * a3.xyz;
+		// (the cylinder's other turns that may meet it are along that)
+		float free = 0.0;
+		if (lo.w != 0.0) {
+			p0.z += turn * mix(lo.w, hi.w, 0.5 * x + 0.5);
+			x0.z += turn * 0.5 * hx * (hi.w - lo.w);
+			free = turns < 4.0 * q.reach ? 2.0 * q.reach : 0.0;
+		}
+		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * (abs(lo.y) + abs(lo.z)), hi.x + x * (hi.y + x * hi.z) + hx * (abs(hi.y) + abs(hi.z))) + vec2(-0.01, 0.01);
+		ends = lo.w != 0.0 ? vec2(-1.2, 1.2) : clamp(ends / max(p1.w, 1e-6), -1.2, 1.2);
+		for (uint m = 0u; m < many; m++) {
+			vec2 at = geo_sincos(wide * (2.0 * (float(m) + 0.5) / float(many) - 1.0));
+			vec3 T = at.y * to_t + at.x * to_u, F = at.y * to_u - at.x * to_t;
+			vec3 o = p0.x * to_en + p0.y * T + q.side * (T - to_t) + p0.z * to_w, o1 = p1.x * to_en + p1.y * T + p1.z * to_w, o2 = p2.x * to_en + p2.y * T + p2.z * to_w, o3 = p3.x * to_en + p3.y * T + p3.z * to_w;
+			float s = clamp(-dot(o, o1) / dot(o1, o1), -1.5, 1.5);
+			vec3 P = o + s * (o1 + s * (o2 + s * o3)), d = o1 + s * (2.0 * o2 + 3.0 * s * o3);
+			float off = q.side + p0.y + s * (p1.y + s * p2.y), per = 1.0 / dot(d, d), over = 1.7320508 * size * sqrt(per);
+			// the edges of what the rays are off, and how much more that may be to the cube's ends: the ways part there, and bend
+			vec3 g[7];
+			g[0] = (x0.x + s * x1.x) * to_en + (x0.y + s * x1.y) * T + (x0.z + s * x1.z) * to_w;
+			g[1] = h * off * F;
+			g[2] = over * (x1.x * to_en + x1.y * T + x1.z * to_w);
+			g[3] = over * h * (p1.y + 2.0 * s * p2.y) * F;
+			g[4] = over * over * (o2 + 3.0 * s * o3);
+			g[5] = 0.5 * h * h * off * T;
+			g[6] = free * to_w;
+			vec3 lines[5];
+			lines[0] = vec3(0.0, d.z, -d.y);
+			lines[1] = vec3(-d.z, 0.0, d.x);
+			lines[2] = vec3(d.y, -d.x, 0.0);
+			lines[3] = cross(d, g[0]);
+			lines[4] = cross(d, g[1]);
+			bool apart = false;
+			for (int j = 0; j < 6; j++) {
+				vec3 line = j < 5 ? lines[j] : d;
+				float r = 1.01 * size * (abs(line.x) + abs(line.y) + abs(line.z));
+				for (int l = 0; l < 7; l++) r += abs(dot(g[l], line));
+				// along the way it is on the piece, or not
+				if (j == 5) apart = apart || s + r * per < ends.x || s - r * per > ends.y;
+				else apart = apart || abs(dot(P, line)) > r;
+			}
+			if (apart) lit &= ~(1u << m);
+		}
+		if (lit == 0u) return;
+	}
+	const uint per = uint(ZONE_QUADS), room = uint(CELL_ROOM);
+	uint first = atomicAdd(cells, uint(bitCount(lit))), at = first;
+	atomicAdd(cmd[1], (min(first + uint(bitCount(lit)), room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
+	NEAR_LOOP for (uint m = 0u; m < many; m++) if ((lit >> m & 1u) != 0u) {
+		if (at < room) imageStore(cells_img, ivec2(at % uint(CELL_ROW), at / uint(CELL_ROW)), vec4(float(n), float(m), fovp.frame.x, 0.0));
+		at++;
+	}
+	imageStore(ways_img, to, a);
+	imageStore(ways_img, to + ivec2(1, 0), b);
+	imageStore(ways_img, to + ivec2(2, 0), c);
 	imageStore(ways_img, to + ivec2(3, 0), vec4(middle, half_, float(i + 16u * v + (other < 0.0 ? 32u : 0u)), float(many)));
-	imageStore(ways_img, to + ivec2(4, 0), vec4(spins ? vec2(-1.0, 1.0) : xs, wide, 0.0));
+	imageStore(ways_img, to + ivec2(4, 0), vec4(xs, wide, 0.0));
 	imageStore(ways_img, to + ivec2(5, 0), spin);
+	imageStore(ways_img, to + ivec2(6, 0), a1);
+	imageStore(halves_img, half_to, b1);
+	imageStore(halves_img, half_to + ivec2(1, 0), c1);
+	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : 0.0));
+	imageStore(halves_img, half_to + ivec2(3, 0), side * b2);
+	imageStore(halves_img, half_to + ivec2(4, 0), vec4(side.xyz * a3.xyz, enters));
 	imageStore(halves_img, half_to + ivec2(5, 0), lo);
 	imageStore(halves_img, half_to + ivec2(6, 0), hi);
-	zone_across(n, 1u, a, b, c);
-	imageStore(ways_img, to + ivec2(6, 0), side * a);
-	// about where the ways that meet the body enter it (zone_meets), whichever turn it is
-	vec3 on = side.xyz * a.xyz;
-	if (lo.w != 0.0) from.z -= lo.w * floor(from.z / lo.w + 0.5);
-	float enters = clamp(-(dot(from, on) + 0.6 * q.reach * length(on)) / dot(on, on), -0.7, 0.7);
-	imageStore(halves_img, half_to, side * b);
-	imageStore(halves_img, half_to + ivec2(1, 0), side * c);
-	zone_across(n, 2u, a, b, c);
-	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a.xyz, spins ? 1.0 / part.y : 0.0));
-	imageStore(halves_img, half_to + ivec2(3, 0), side * b);
-	zone_across(n, 3u, a, b, c);
-	imageStore(halves_img, half_to + ivec2(4, 0), vec4(side.xyz * a.xyz, enters));
 }
 #endif
