@@ -166,7 +166,9 @@ void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
 	float edge;
 	int face;
 	vec3 col = zone_shade(hit, e.yzw, t, at, dp, h.on, edge, face);
-	if (edge >= 0.0 && edge < 0.04) col *= 0.45;
+	// a cube's dark edges, over a texel
+	float wide = s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / fovp.pic.x;
+	if (edge >= 0.0) col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(h.len * wide / zone_size(hit), 1e-5) + 0.5, 0.0, 1.0));
 	if (shown.a >= 0.0) zone_behind(id, shown);
 	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -h.len));
 	if (fovp.pic.w == 0.0 && fovp.frame.x != 0.0) {
