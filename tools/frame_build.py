@@ -12,7 +12,8 @@ import time
 from urllib.parse import quote
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from ci_proof import api, listed, push_run, require, succeeded, tested_by, title
+
 EXE = {"steam_frame": "wormhole_vr.arm64", "pc_linux": "wormhole_vr.x86_64"}   # by export.sh's target
 
 
@@ -24,68 +25,35 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def require(ok, message):
-    if not ok:
-        raise SystemExit(message)
-
-
-def api(path, output=subprocess.PIPE):
-    result = subprocess.run(["gh", "api", "repos/{owner}/{repo}/" + path], cwd=ROOT, stdout=output)
-    require(not result.returncode, "GitHub unavailable: cannot verify CI for " + path)
-    if output == subprocess.PIPE:
-        return json.loads(result.stdout)
-
-
-def run_artifacts(path):
-    page = 1
-    while True:
-        items = api(f"{path}/artifacts?per_page=100&page={page}")["artifacts"]
-        yield from items
-        if len(items) < 100:
-            return
-        page += 1
-
-
 def ci_archive(ref, target, check, archive):
-    # Choose one push, then poll that run only. A commit's check-runs can mix
-    # several pushes. The workflow's final success covers all the stereo shares.
     encoded = quote(ref, safe="")
     commit = api("commits/" + encoded)["sha"]
     require(re.fullmatch("[0-9a-f]{40}", commit), "expected a full commit from GitHub")
     by_sha = len(ref) >= 4 and commit.startswith(ref.lower())
-    query = f"event=push&head_sha={commit}&per_page=1"
-    if not by_sha:
-        query += "&branch=" + encoded
-    runs = api("actions/workflows/ci.yml/runs?" + query)["workflow_runs"]
-    require(runs, f"no CI push run for {ref} ({commit})")
-    run = runs[0]
+    # Choose one push, then poll that run only.
+    run = push_run(commit, None if by_sha else ref)
     branch = run["head_branch"] if by_sha else ref
-    number, attempt = int(run["id"]), int(run["run_attempt"])
+    number, origin = int(run["id"]), title(run)
     path = f"actions/runs/{number}"
-    origin = f"ci-{number}-{attempt}"
     deadline = time.monotonic() + 3600
 
     def validate(run):
-        require(run["id"] == number and run["run_attempt"] == attempt and run["head_sha"] == commit
-                and run["head_branch"] == branch and run["event"] == "push"
-                and run["path"] == ".github/workflows/ci.yml",
-                f"{origin}: different CI run, attempt or commit")
-        if run["status"] != "completed":
-            return False
-        require(run["conclusion"] == "success", f"{origin}: CI ended with {run['conclusion']}")
-        return True
+        require(title(run) == origin, f"{origin}: different CI run, attempt or commit")
+        return succeeded(run, commit, branch)
 
     while not validate(run):
         require(time.monotonic() < deadline, f"{origin}: CI still running after one hour")
         print(f"{origin}: waiting for all CI tests", file=sys.stderr)
         time.sleep(30)
         run = api(path)
+    # The run's success is not the stereo test's: on main it can stand for the builds alone.
+    print(f"{title(tested_by(run, commit))}: passed stereo and every other test on these files", file=sys.stderr)
     # All attempts share one artifact list, even after a partial rerun.
     label = branch.replace("/", "-") + "_" + origin + ("_check" if check else "")
     prefix = f"wormhole_vr_{label}_"
     suffix = f"_{target}.zip"
     matches = []
-    for item in run_artifacts(path):
+    for item in listed(path + "/artifacts", "artifacts"):
         name = item["name"]
         if name.startswith(prefix) and name.endswith(suffix):
             short = name[len(prefix):-len(suffix)]
