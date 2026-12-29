@@ -89,7 +89,7 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer ZoneNears { vec4 
 #define ZONE_WHOLE 0x80000000u
 #define ZONE_FAR 0x8000u
 // Pixels a texel spans where the squares begin
-#define ZONE_COARSE 1.25
+#define ZONE_COARSE 1.02
 layout(set = 0, binding = 15, std430) buffer ZoneMarks {
 	uint marks[];
 } zm;
@@ -237,7 +237,7 @@ void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	vec4 back = imageLoad(out_img, id);
 	if (way >= abs(back.a)) return;
 	// (a square's texels too, a bit nearer the gaze)
-	if (back.a >= 0.0 && s >= ZONE_COARSE - 0.1) zone_behind(id, back);
+	if (back.a >= 0.0 && s >= 0.99 * ZONE_COARSE) zone_behind(id, back);
 	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -way));
 	if (fovp.frame.x == 0.0) return;
 	uvec2 lq = uvec2(id.xy) & 7u;
@@ -1139,7 +1139,7 @@ void main() {
 				uvec2 at = uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + uvec2(j % side, j / side);
 				if (any(greaterThanEqual(8.0 * vec2(at), EYE_OF(fovp.warp1, v).zw))) continue;
 				LIST_ADD(zt.fill, 1u, m);
-				zt.tiles[ZONE_FILLS + m] = uvec4(at.x | at.y << 12 | v << 24, ZONE_FILL_ROWS * n, tile.x & 0xffffffu | side << 24, 0u);
+				zt.tiles[ZONE_FILLS + m] = uvec4(at.x | at.y << 12 | v << 24, ZONE_FILL_ROWS * n, tile.x & 0xffffffu | side << 24, tile.y);
 				zm.marks[ZONE_TILE_AT(at.x, at.y, v)] = ZONE_WHOLE | (key & 0xffu);
 			}
 			return;
@@ -1164,10 +1164,19 @@ void main() {
 #endif
 }
 #elif defined(ZONE_FILL)
-// The tiles one face fills, by ZONE_PROBE's rays
+// The tiles one face fills, by ZONE_PROBE's rays. Between those the floor may cut the body: such a tile goes to ZONE_CELLS too, with its marks
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+shared uint s_some;         // 1 a texel shows the body, 2 another does not
+shared uint s_marks[32];
+shared uint s_rest;
 void main() {
-	uint n = LIST_GROUP;
+	uint n = LIST_GROUP, i = gl_LocalInvocationIndex;
+	if (i == 0u) {
+		s_some = 0u;
+		s_rest = 0u;
+	}
+	if (i < 32u) s_marks[i] = 0u;
+	barrier();
 	if (n >= zt.fill[3]) return;
 	// the tile, its parabola, and the tile or block that is for: x | y << 12 of its first tile, its side from the 24th bit
 	uvec4 at = zt.tiles[ZONE_FILLS + n];
@@ -1180,12 +1189,28 @@ void main() {
 	vec2 u = vec2(id.xy) - 8.0 * vec2(at.z & 0xfffu, at.z >> 12 & 0xfffu), p;
 	vec4 c = probe_value(q, 2.0 * u / (8.0 * float(at.z >> 24) - 1.0) - 1.0);
 	float rho, s, k;
-	if (!fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) return;
+	bool used = fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k);
 	vec4 back = imageLoad(out_img, id);
-	if (c.w >= back.a) return;
+	bool shows = c.w < back.a;
+	if (used) atomicOr(s_some, shows ? 1u : 2u);
+	uint tile = ZONE_TILE_AT(at.x & 0xfffu, at.x >> 12 & 0xfffu, uint(id.z));
+	if (shows && fovp.frame.x != 0.0) atomicOr(s_marks[i / 2u], (zm.marks[tile] & 0xffu) << (16u * (i & 1u)));
+	barrier();
+	bool cut = s_some == 3u && fovp.frame.x != 0.0;
+	if (cut) {
+		if (i == 0u) {
+			LIST_ADD(zt.rest, 1u, m);
+			s_rest = m;
+			zt.tiles[ZONE_REST + m] = uvec4(at.x, at.w, 0u, 0u);
+		}
+		barrier();
+		if (i < 32u) zm.marks[ZONE_MARKS + 32u * s_rest + i] = s_marks[i];
+		if (i == 0u) zm.marks[tile] = s_rest + 1u;
+	}
+	if (!used || !shows) return;
 	imageStore(out_img, id, fov_pixel(fov_shown(c.rgb, s), -c.w));
 	// (a square of ZONE_CELLS' may reach into the tile)
-	if (any(equal(lq, uvec2(0u))) || any(equal(lq, uvec2(7u)))) zone_behind(id, back);
+	if (cut || any(equal(lq, uvec2(0u))) || any(equal(lq, uvec2(7u)))) zone_behind(id, back);
 }
 #elif defined(ZONE_LEFT)
 // A ray by its own way: ZONE_OF 0 a texel's, 1 a pixel's of the squares

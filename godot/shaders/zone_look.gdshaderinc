@@ -345,7 +345,7 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 			if (2.0 * reach < ZONE_THIN_LEAST * abs(slope)) break;
 			// |m o - to_| least for o in the square
 			mat2 m_ = mat2(slope * at[0].x, side * at[0].y, slope * at[1].x, side * at[1].y);
-			vec2 to_ = vec2(slope * to_chi - off, side * round_), size_ = max(vec2(dot(m_[0], m_[0]), dot(m_[1], m_[1])), vec2(1e-18));
+			vec2 to_ = vec2(slope * to_chi - off, side * round_), size_ = max(vec2(dot(m_[0], m_[0]), dot(m_[1], m_[1])), vec2(GEO_TINY20));
 			float det = m_[0].x * m_[1].y - m_[1].x * m_[0].y;
 			if (abs(det) > 1e-6 * sqrt(size_.x * size_.y)) o = clamp(vec2(m_[1].y * to_.x - m_[1].x * to_.y, m_[0].x * to_.y - m_[0].y * to_.x) / det, -0.5, 0.5);
 			for (int j = 0; j < 2; j++) {
