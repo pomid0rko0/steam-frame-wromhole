@@ -86,7 +86,7 @@ func _process(_delta: float) -> bool:
 	Hold.beat = Time.get_ticks_msec()
 	var left := ""
 	for c in server.clients if server else []:
-		if c._piece.is_valid():
+		if c._piece.is_valid() and c._piece.get_method() == &"_save":
 			left += ", %d left" % (c._piece.get_bound_arguments()[2].blocks.size() / 4)
 	if client.stuck(left, WHOLE):
 		U.finish(self)
@@ -266,6 +266,25 @@ func _cost(tool: String, count: int) -> Dictionary:
 		await client.open(server.server.get_local_port())
 		await _take()
 	return cost
+
+
+## Whoever wears the headset must not notice that an agent reads the history: a worker unpacks it, and
+## the frames of the game go on until it has the time.
+func _read() -> void:
+	var from := {"history": {"first": server.history.first(), "last": server.history.last, "samples": 120}, "state": {"frame": server.history.first() + 50},
+			"logs": {"frame": server.history.first() + 50, "limit": 1}}
+	for tool: String in from:
+		var hold := Hold.new()
+		hold.everyone()
+		client.begin("tools/call", {"name": tool, "arguments": from[tool]})
+		var peer = server.clients[-1]
+		await _until(func() -> bool: return peer._task >= 0)
+		await _watch()
+		for i in 5:
+			await process_frame
+		U.check("%s of old frames waits for a worker, the main thread does not" % tool, hold.holds and peer._then.is_valid() and most.lines < LINES, "%d lines" % most.lines)
+		hold.let_go()
+		await _reply(tool)
 
 
 ## A recording as long as the whole history costs the main thread no more in any frame than a short one.
@@ -504,6 +523,7 @@ func _run() -> void:
 	await _broken_ranges()
 	await _serve()
 	await _fill()
+	await _read()
 	await _light()
 	await _worn_while_saving()
 	await _worn_while_opening()

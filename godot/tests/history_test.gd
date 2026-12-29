@@ -16,7 +16,8 @@ var hmd
 var hands: Array[XRControllerTracker] = []
 var server: Server
 var history: History
-var live := {}          # number -> the frame itself, as it was recorded
+var live := {}          # number -> the frame itself
+var was := {}           # and its bytes when it was recorded, all but the timing
 
 
 func _initialize() -> void:
@@ -75,6 +76,11 @@ func _noise() -> Vector3:
 	return Vector3(randfn(0.0, NOISE), randfn(0.0, NOISE), randfn(0.0, NOISE))
 
 
+func _keep(f: Frame) -> void:
+	live[f.number] = f
+	was[f.number] = var_to_bytes(Codec.encode(f).slice(0, 6))
+
+
 ## Record so many frames. A look at any of them meanwhile finds it as it was.
 func _record(count: int, busy: bool) -> void:
 	var wrong := []
@@ -91,17 +97,17 @@ func _record(count: int, busy: bool) -> void:
 					b.U += Vector4(0.0, 0.5, 0.5, 0.0)
 					b.still = 0.0
 		await process_frame
-		live[server.current.number] = server.current
+		_keep(server.current)
 		for n: int in [randi_range(live.keys()[0], history.last), randi_range(maxi(live.keys()[0], history.last - 60), history.last)]:
-			if not _same(history.frame(n), live[n]):
+			if not _same(history.frame(n), n):
 				wrong.append(n)
 	U.check("any frame while recording, %s" % ("all on the move" if busy else "at rest"), wrong.is_empty(), "wrong: %s" % [wrong.slice(0, 5)])
 
 
-## To the last bit, with what state tells of it.
-func _same(f: Frame, as_it_was: Frame) -> bool:
-	return var_to_bytes(Codec.timed(Codec.encode(f))) == var_to_bytes(Codec.timed(Codec.encode(as_it_was))) \
-			and JSON.stringify(f.describe(), "", false, true) == JSON.stringify(as_it_was.describe(), "", false, true)
+## Whether f is frame n to the last bit, with what state tells of it.
+func _same(f: Frame, n: int) -> bool:
+	return var_to_bytes(Codec.encode(f).slice(0, 6)) == was[n] \
+			and JSON.stringify(f.describe(), "", false, true) == JSON.stringify(live[n].describe(), "", false, true)
 
 
 func _wait_for_worker() -> void:
@@ -141,7 +147,7 @@ func _run() -> void:
 		hands[1].set_input(&"by_button", i % 2 == 0)
 		hands[0].set_input(&"ax_button", i % 2 == 0)
 		await process_frame
-		live[server.current.number] = server.current
+		_keep(server.current)
 	var busy := history.last + 1
 	await _record(BUSY, true)
 	U.check("every toy there may be", live[history.last].bodies.size() == BallWorld.MAX_BALLS + BallWorld.MAX_CUBES)
@@ -150,7 +156,7 @@ func _run() -> void:
 	var numbers := range(calm, history.last + 1)
 	var reading := history.read(numbers)
 	WorkerThreadPool.wait_for_task_completion(WorkerThreadPool.add_task(reading.open))
-	var wrong := numbers.filter(func(n: int) -> bool: return not _same(reading.next(), live[n]))
+	var wrong := numbers.filter(func(n: int) -> bool: return not _same(reading.next(), n))
 	U.check("every frame, packed and not", wrong.is_empty() and reading.blocks.size() > 10 and reading.rows.size() > FrameTrace.WAIT,
 			"%d blocks, %d rows, wrong: %s" % [reading.blocks.size(), reading.rows.size(), wrong.slice(0, 5)])
 	var timed: Array = range(busy, history._blocks[-1].first).map(history.frame)
@@ -159,7 +165,7 @@ func _run() -> void:
 	kept.restore(main)
 	main.hands.list[1].hist.append("changed")
 	main.toys.world.balls[0].l += 1.0
-	U.check("what is made of a restored frame does not change it", _same(kept, live[calm]) and _same(history.frame(calm), live[calm]))
+	U.check("what is made of a restored frame does not change it", _same(kept, calm) and _same(history.frame(calm), calm))
 
 	var rest := _packed(calm, calm + REST - 1)
 	var moving := _packed(busy, busy + BUSY - 1)
