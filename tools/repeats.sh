@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Compare actual, compiled mesh/tail splits in private Godot projects. No exports.
-# tools/repeats.sh [--radv|--lavapipe]   OUT: new directory, JOBS: CPU traces at once.
+# tools/repeats.sh [--radv]   OUT: new directory, JOBS: CPU traces at once. Times on the GPU: only
+# with --radv, on the PC's video card (default: software Vulkan, env.sh).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 case "$#:${1:-}" in
-	0:|1:--radv|1:--lavapipe) ;;
-	*) echo "usage: tools/repeats.sh [--radv|--lavapipe]" >&2; exit 2 ;;
+	0:|1:--radv) ;;
+	*) echo "usage: tools/repeats.sh [--radv]" >&2; exit 2 ;;
 esac
 test_session "${1:-}"
 if [[ -n ${OUT:-} ]]; then mkdir "$OUT"; else OUT=$(mktemp -d "$OUTS/repeats.XXXXXX"); fi

@@ -313,27 +313,24 @@ for selector in PART=1 UNITS=headset; do
 	reject "unset PART and UNITS" env "$selector" tools/test_stereo.sh --full
 done
 
-# The exporter's --full has exactly the same automatic choice as an
-# ordinary run, but accepts neither a selector nor an extra driver option.
-for driver in --radv --lavapipe; do
-	reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --full "$driver"
-	reject "usage: tools/test_stereo.sh" tools/test_stereo.sh "$driver" --full
-done
-# Exercise the PC path even on a CPU-only CI worker. Never open a real device.
+# The exporter's --full takes neither a selector nor a driver.
+reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --full --radv
+reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --radv --full
+# What draws in the tests, on a PC with a discrete AMD card and an integrated one. Never open a real
+# device: vulkaninfo and Godot are stubs that note who asked for which driver, and draw nothing.
 like_the_pc() {
 	unset CI
 	export WORMHOLE_SHELL=nix XR_RUNTIME_JSON=$PWD/openxr_monado.json VK_LOADER_LAYERS_DISABLE='~implicit~'
-	export VK_ICD_FILENAMES=$PWD/lvp_icd.test.json RADV_ICD=$PWD/radeon.json
-	touch "$VK_ICD_FILENAMES" "$RADV_ICD" "$XR_RUNTIME_JSON"
-}
-(
-	like_the_pc
+	export VK_ICD_FILENAMES=$PWD/lvp_icd.test.json RADV_ICD=$PWD/radeon.json DRIVERS=$PWD/drivers
 	export DISPLAY=:unused WAYLAND_DISPLAY=unused VK_DRIVER_FILES=/unused
-	cat > bin/vulkaninfo <<'EOF'
+	touch "$VK_ICD_FILENAMES" "$RADV_ICD" "$XR_RUNTIME_JSON"
+	: > "$DRIVERS"
+}
+cat > bin/vulkaninfo <<'EOF'
 #!/usr/bin/env bash
 set -eu
-[ "$1" = --summary ] && [ "$VK_ICD_FILENAMES" = "$RADV_ICD" ] || exit 1
-[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}${VK_DRIVER_FILES:-}" ] || exit 1
+[ "$1" = --summary ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}${VK_DRIVER_FILES:-}" ] || exit 1
+echo "vulkaninfo ${VK_ICD_FILENAMES##*/}" >> "$DRIVERS"
 echo 'GPU0:
 	deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
 	driverID = DRIVER_ID_MESA_RADV'
@@ -341,35 +338,50 @@ echo 'GPU0:
 	deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
 	driverID = DRIVER_ID_MESA_RADV'
 EOF
-	chmod +x bin/vulkaninfo
-	check_device() (
-		test_session "$1" || exit 2
-		if [ "$2" = cpu ]; then
-			[[ -z $radv_gpu && $VK_ICD_FILENAMES == */lvp_icd.test.json ]]
-		else
-			[[ $radv_gpu == 1 && $VK_ICD_FILENAMES == "$RADV_ICD" && $MESA_VK_WSI_DEBUG == sw ]]
-		fi
-	)
-	check_device "" gpu
-	check_device --full gpu
-	check_device --radv gpu
-	check_device --lavapipe cpu
-	CI=true check_device --full cpu
-	BUSY=1 check_device "" cpu
-	INTEGRATED_ONLY=1 check_device "" cpu
-	RADV_ICD=/nonexistent check_device --full cpu
-	if INTEGRATED_ONLY=1 check_device --radv cpu > rejection.log 2>&1; then exit 1; fi
-	grep -q -- '--radv needs' rejection.log
-	if XR_RUNTIME_JSON=/dev/null check_device "" cpu > rejection.log 2>&1; then exit 1; fi
-	grep -q 'Monado' rejection.log
+cat > bin/fake_godot <<'EOF'
+#!/usr/bin/env bash
+[[ " $* " != *" --import "* ]] || exit 0
+driver=${VK_DRIVER_FILES:-$VK_ICD_FILENAMES}     # as the Vulkan loader takes them
+echo "godot ${driver##*/}${MESA_VK_WSI_DEBUG:+ $MESA_VK_WSI_DEBUG}$(grep -o -- ' --gpu-index [0-9]*' <<<"$*")" >> "$DRIVERS"
+EOF
+chmod +x bin/vulkaninfo bin/fake_godot
+(
+	like_the_pc
+	mkdir ref
+	cp "$ROOT/ref/inputs.py" ref/     # tools/repeats.sh makes its layouts with it
+	drivers() {   # a suite, its arguments: what its runs of Godot were given, and whether the card was asked for
+		: > "$DRIVERS"
+		if env GODOT="$PWD/bin/fake_godot" UNITS=desktop "$@" > drivers.log 2>&1; then echo "$1 passed without a render"; fi
+		sort -u "$DRIVERS"
+	}
+	for suite in tools/test.sh tools/test_stereo.sh tools/repeats.sh; do
+		names=()
+		[ "$suite" != tools/test.sh ] || names=(grab)
+		diff - <(drivers "$suite" "${names[@]}") <<<'godot lvp_icd.test.json' || { cat drivers.log; exit 1; }
+		diff - <(drivers "$suite" --radv "${names[@]}") <<<$'godot radeon.json sw --gpu-index 1\nvulkaninfo radeon.json' \
+			|| { cat drivers.log; exit 1; }
+		for no_card in INTEGRATED_ONLY=1 RADV_ICD= RADV_ICD=/nonexistent; do
+			: > "$DRIVERS"
+			reject "needs a discrete AMD GPU" env "$no_card" GODOT="$PWD/bin/fake_godot" "$suite" --radv "${names[@]}"
+			if grep godot "$DRIVERS"; then echo "$suite went on without the card it was told to take"; exit 1; fi
+		done
+	done
+	rm -r ref
+	reject Monado env XR_RUNTIME_JSON=/dev/null tools/test.sh grab
+	# A driver chosen by hand in the flake's shell. The OpenXR test has no --radv.
+	for suite in test test_stereo test_openxr repeats; do
+		reject "need the flake's lavapipe" env VK_ICD_FILENAMES="$RADV_ICD" GODOT="$PWD/bin/fake_godot" "tools/$suite.sh"
+	done
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
-		test_session --full
+		ROOT=$PWD
+		. tools/env.sh
+		test_session --radv
 		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
 		grep -q 'godot_x: expected Vulkan device' wrong.log
 	)
-	echo 'PASS automatic and explicit Vulkan selection'
+	echo "PASS only --radv takes the PC's video card"
 )
 
 # Replace only the *fixture's* expensive renders. Model partial success, interruption,
@@ -389,7 +401,7 @@ case $RESULT in
 		ROOT=$PWD
 		. tools/env.sh
 		test_session "$1"
-		echo "${radv_gpu:-lavapipe}" > "$DEVICE/driver"
+		echo "stereo ${VK_ICD_FILENAMES##*/}" >> "$DRIVERS"
 		;;
 	hold)
 		touch "$DEVICE/waiting"
@@ -410,20 +422,12 @@ for result in partial interrupted failed; do
 	reject "failed or interrupted" tools/frame.sh put --pc-linux godot/build/wormhole_vr_${result}_*_pc_linux.zip
 	[ ! -s calls ]
 done
-# The stereo test inside the exporter chooses its driver as the one run by hand: it leaves the video
-# card alone when the PC is busy or an empty RADV_ICD forbids it.
 (
 	like_the_pc
-	driver() {
-		rm -f device/driver
-		env RESULT=driver "$@" tools/export.sh driver > driver.log 2>&1 || cat driver.log >&2
-		cat device/driver
-	}
-	[ "$(driver)" = 1 ]
-	[ "$(driver RADV_ICD=)" = lavapipe ]
-	[ "$(driver BUSY=1)" = lavapipe ]
+	RESULT=driver tools/export.sh driver > driver.log 2>&1 || { cat driver.log; exit 1; }
+	diff - "$DRIVERS" <<<'stereo lvp_icd.test.json'
 )
-echo "PASS the exporter's choice of a driver"
+echo "PASS the exporter leaves the video card alone"
 # Interrupt the public command as well as the child test. Neither may leave
 # a successful result, even if an earlier run of the same inputs passed.
 RESULT=cancel tools/export.sh cancelled > cancel.log 2>&1 &
