@@ -182,7 +182,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
+      # less than the job's, whose end would leave no time for the logs
       - run: SHARES=2 tools/test_openxr.sh
+        timeout-minutes: 35
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
