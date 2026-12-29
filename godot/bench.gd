@@ -351,7 +351,7 @@ func _make_tour() -> Array[Step]:
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
 	for lap in laps:
-		for length: float in [saved_length, LONG]:
+		for length: float in ([saved_length] if play else [saved_length, LONG]):
 			var one: Array[Step] = []
 			if play:
 				for d in play.steps():
@@ -1030,6 +1030,10 @@ func _tour_summary() -> String:
 
 
 func _toured() -> void:
+	Journal.line('history: whole process ', FileAccess.open('/proc/self/status', FileAccess.READ).get_buffer(8192).get_string_from_ascii().get_slice('VmRSS:', 1).get_slice('kB', 0).strip_edges(), ' kB, ', main.sched.size(), ' frames')
+	for line: String in main.sched:
+		Journal.frame(line)
+	main.sched.clear()
 	var observed := steam.summary(false)
 	if steam.reason == "":
 		for n in steam.steps:
