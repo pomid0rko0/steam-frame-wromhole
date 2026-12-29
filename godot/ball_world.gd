@@ -99,7 +99,7 @@ class Cube extends Body:
 	# scene/episode.gd stores a body's fields as plain data
 	var rest: Array = []
 	var up := Vector4.ZERO           # which way was up when it came to rest (_up)
-	var slack := 0.0                 # and how far that may turn till it could move, rad (_holds)
+	var slack := 0.0                 # and how far that may turn till it could move, rad, < 0 if not known (_holds)
 
 
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
@@ -182,8 +182,13 @@ func carry(Lc0: float) -> void:
 	for b: Body in balls + cubes:
 		var l := b.l
 		b.l = space.carried_l(l, Lc0)
-		if b is Cube:
-			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array: return [r[0], r[1] + b.l - l, r[2], r[3]])
+		var c := b as Cube
+		if c:
+			c.rest = c.rest.map(func(r: Array) -> Array: return [r[0], r[1] + b.l - l, r[2], r[3]])
+			# (the end beside one that lies on a fillet goes along with it)
+			var end := space.Lc - absf(c.l) if absf(c.l) < space.Lc else space.Lc + absf(c.l)
+			if end <= 1.7321 * c.half:
+				c.slack = -1.0           # another floor under it: what held it need not
 	_disturb({})
 	_met()
 
@@ -196,10 +201,10 @@ func _disturb(bent: Dictionary) -> void:
 
 
 ## Whether b, asleep, stays where it is in the gravity of a new length. Friction holds a ball as in
-## _floor. A cube does until up has turned by its slack, or (stretched) the end of the cylinder it lies in
-## moves under it. Then it has to stand on the floor by itself (_stands), which gives the next slack. If each
-## of those that touch does, they need nothing of each other. A stack does not: only the solver can tell.
-func _holds(b: Body, stretched := true) -> bool:
+## _floor. A cube does until up has turned by its slack. Then it has to stand on the floor by itself (_stands),
+## which gives the next slack. If each of those that touch does, they need nothing of each other. A stack does
+## not: only the solver can tell.
+func _holds(b: Body) -> bool:
 	var c := b as Cube
 	if not c:
 		var g := space.potential_grad(b.l, b.n)
@@ -207,9 +212,7 @@ func _holds(b: Body, stretched := true) -> bool:
 		var weight := g.dot(N)
 		return (g - weight * N).length() <= ROLLING_RESISTANCE * weight
 	var up := _up(c)
-	# (the end beside one that lies on a fillet goes along with it)
-	var end := space.Lc - absf(c.l) if absf(c.l) < space.Lc else space.Lc + absf(c.l)
-	if (up - c.up).length() <= c.slack and (end > 1.7321 * c.half or not stretched):
+	if (up - c.up).length() <= c.slack:
 		return true
 	var turn := _stands(c, [], {})
 	if turn <= 0.0:
@@ -933,7 +936,7 @@ func _fall_asleep(contacts: Array[Contact]) -> void:
 				c.slack = SLOP / c.half
 			if c.still > SLEEP_TIME:
 				# gravity may have turned meanwhile (carry), and what it only starts to move is slow
-				if _holds(c, false):
+				if _holds(c):
 					c.still = SLEEP_TIME   # ready, but awake until the others are too
 					touching[c] = {}
 				else:

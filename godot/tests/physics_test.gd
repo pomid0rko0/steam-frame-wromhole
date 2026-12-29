@@ -344,6 +344,62 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			"closest approach of the centre to the axis %.3f m (pillar %.2f + half 0.25)" % [closest, pil[2]])
 	w.cubes.clear()
 
+	# 5i: a cube hits another or a ball, any way round and turning: what one gains the other loses, friction too
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 336
+	var hits := 0
+	var lost := Vector2.ZERO             # of the momentum that changed hands, and of its moment
+	for k in 300:
+		w.balls.clear()
+		w.cubes.clear()
+		w.pushes = {}
+		var any := func() -> Vector3: return Vector3(rng.randfn(), rng.randfn(), rng.randfn())
+		var x := Vector3(14.0, 4.0, 12.0)
+		var way: Vector3 = any.call().normalized()
+		_cube(x, rng.randf_range(-PI, PI), 2.0 * way + 0.5 * any.call(), 2.0 * any.call(), 0.25, any.call())
+		if k % 3 == 0:
+			_ball(x + 0.42 * way, 0.25, 0.5 * any.call())
+		else:
+			_cube(x + 0.42 * way, rng.randf_range(-PI, PI), 0.5 * any.call(), 2.0 * any.call(), 0.2, any.call())
+		var contacts := w._find_contacts([] as Array[BallWorld.Ball])
+		if contacts.is_empty():
+			continue
+		var bodies: Array = w.cubes + w.balls
+		var from := bodies.map(func(b: BallWorld.Body) -> Vector3: return sp.chart_position(b.l, b.n) - x)
+		var before := bodies.map(_momentum)
+		w._solve(contacts)
+		var gained := bodies.map(_momentum)
+		for i in 2:
+			for j in 2:
+				gained[i][j] -= before[i][j]
+			gained[i][1] += (from[i] as Vector3).cross(gained[i][0])
+		var passed: float = gained[0][0].length()
+		if passed > 1e-3:
+			hits += 1
+			lost = Vector2(maxf(lost.x, (gained[0][0] + gained[1][0]).length() / passed), maxf(lost.y, (gained[0][1] + gained[1][1]).length() / passed))
+	U.check("a cube that hits a cube or a ball passes on what it loses, turning too", hits > 150 and lost.x < 1e-3 and lost.y < 1e-3,
+			"%d hits, %s of the momentum lost, %s m of its moment" % [hits, lost.x, lost.y])
+	w.balls.clear()
+	w.cubes.clear()
+
+	# 5j: a cube that falls flat bounces a little
+	var fallen := _cube(Vector3(12.0, -3.0, 0.201), 0.3, Vector3(0.0, 0.0, -2.0), Vector3.ZERO, 0.2)
+	var up := 0.0
+	for i in 12:
+		w.step(BallWorld.DT, [])
+		up = maxf(up, _chart_vel(fallen).z)
+	U.check("a cube that falls flat bounces a little", absf(up - 2.0 * BallWorld.RESTITUTION_CUBE) < 0.05, "%.3f m/s up after 2 m/s down" % up)
+	w.cubes.clear()
+
+
+## A toy's momentum and the moment of its turning, in chart A.
+func _momentum(b: BallWorld.Body) -> Array:
+	var c := b as BallWorld.Cube
+	if not c:
+		return [pow((b as BallWorld.Ball).radius, 3.0) * _chart_vel(b), Vector3.ZERO]
+	return [BallWorld.cube_mass(c) * _chart_vel(c),
+			BallWorld.cube_inertia(c) * WormholeSpace.vector_to_chart(1.0, c.n, BallWorld.from_body(c.F, c.w))]
+
 
 ## How deep the corners and edge midpoints of cube P are inside cube Q's box (0: not at all).
 func _depth_in(P: BallWorld.Cube, Q: BallWorld.Cube) -> float:
