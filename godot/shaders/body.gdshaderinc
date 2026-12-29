@@ -159,23 +159,10 @@ void vertex() {
 	vec4 nrm;
 #endif
 #ifdef ZONE
-	int row_eye = textureSize(zone_cull, 0).y - 1;
-#ifdef ZONE_CYLINDER
-	// IMAGES kept this eye and its transported frame in the last row.
-	vec4 eye = texelFetch(zone_cull, ivec3(0, row_eye, int(VIEW_INDEX)), 0);
-	float el = eye.x;
-	vec3 en = eye.yzw;
-	vec4 ex = texelFetch(zone_cull, ivec3(1, row_eye, int(VIEW_INDEX)), 0);
-	vec4 ey = texelFetch(zone_cull, ivec3(2, row_eye, int(VIEW_INDEX)), 0);
-	vec4 ez = texelFetch(zone_cull, ivec3(3, row_eye, int(VIEW_INDEX)), 0);
-#else
-	// Near a mouth, rounding the eye differently from the floor's vertices can
-	// move a mesh edge across a pixel centre. Use the same view matrix here.
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
-#endif
+	geo_eye(int(VIEW_INDEX), el, en, ex, ey, ez);
 	vec4 li = texelFetch(zone_list, ivec2(INSTANCE_ID, zone_list_row), 0);
 	int slot = int(li.x + 0.5), image = int(li.y + 0.5);
 	int body_row = textureSize(zone_list, 0).y - 1;
@@ -184,7 +171,7 @@ void vertex() {
 #ifdef CUBE
 	vec4 E1 = texelFetch(zone_list, ivec2(4 * slot + 1, body_row), 0);
 	vec4 E2 = texelFetch(zone_list, ivec2(4 * slot + 2, body_row), 0);
-	vec4 E3 = texelFetch(zone_cull, ivec3(4 + slot, row_eye, int(VIEW_INDEX)), 0);
+	vec4 E3 = texelFetch(zone_cull, ivec3(slot, textureSize(zone_cull, 0).y - 1, int(VIEW_INDEX)), 0);
 	float size = sc.x;
 #endif
 	float pl = 0.0;
@@ -239,7 +226,7 @@ void vertex() {
 		// different turns, so their filtered depth cannot hide this image.
 		bool dips = t.z <= 0.0 && sca.y * t.z >= sca.x * en.z;
 		if (image >= 2 || (image == 0 ? dips : !dips)) {
-			float b = geo_r(abs(el)) * length(dir.yzw);
+			float b = geo_eye_r(int(VIEW_INDEX)).x * length(dir.yzw);
 			low = -max(g_prof2.z, b) * length(vec2(en.z, t.z));
 		}
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
@@ -312,13 +299,13 @@ void vertex() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+	geo_eye(int(VIEW_INDEX), el, en, ex, ey, ez);
 	vec4 arrive;
 #ifdef DIRECT
 	// straight from an eye out in the same flat universe; from anywhere else not at all (all its
-	// corners off the view's right edge)
+	// corners off the view's right edge): the floor's pass draws them then, by the same l of the eye
 	float side = el < 0.0 ? -1.0 : 1.0;
-	vec3 xe = geo_r(abs(el)) * en;
+	vec3 xe = geo_eye_r(int(VIEW_INDEX)).x * en;
 	vec3 d3 = P.xyz - xe;
 	v_p = P.xyz;
 	v_eye = xe;
@@ -413,12 +400,8 @@ void fragment() {
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
-	// the line of sight through the curved zone's ball: the lens's. Only one toward it (geo_exit_ray): an eye
-	// on the ball's very edge may itself come out within it, rounded
-	vec3 d = v_p - v_eye;
-	float ahead = -dot(v_eye, d);
-	vec3 m = v_eye + min(ahead / dot(d, d), 1.0) * d;
-	if (ahead > 0.0 && dot(m, m) < g_prof2.x * g_prof2.x) discard;
+	// the line of sight through the curved zone's ball: the lens's
+	if (geo_through_ball(v_eye, v_p - v_eye)) discard;
 #endif
 #ifdef ARROWS
 	if (BEHIND(v_way)) discard;
@@ -452,7 +435,7 @@ void fragment() {
 	// a vertex an absurd way off: a colour below nought, which would show black too
 	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef ZONE_MARK
-	col = zone_mark(col, off, zone_astray(ivec2(FRAGCOORD.xy), mark_thin(), INV_VIEW_MATRIX, EYE_OFFSET, int(VIEW_INDEX)));
+	col = zone_mark(col, off, zone_astray(ivec2(FRAGCOORD.xy), mark_thin(), int(VIEW_INDEX)));
 	off = false;
 #endif
 #ifdef CUBE

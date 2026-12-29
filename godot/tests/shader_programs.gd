@@ -151,7 +151,7 @@ func _sections() -> Array:
 
 ## The compute programs, built the way the app builds them.
 func _compute() -> void:
-	for own: CompositorEffect in main.camera.compositor.compositor_effects:
+	for own: CompositorEffect in main.camera.compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e.has_method("_build")):
 		var effect = own.get_script().new()
 		var name: String = effect.get_script().resource_path.get_file()
 		print("compiling ", name)

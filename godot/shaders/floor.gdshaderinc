@@ -10,9 +10,9 @@
 // the far plane and keeps the early depth test.
 //
 // Per pixel: the ray's way across the zone (geo_exit_ray, geo_exit_way: geo.gdshaderinc), then what
-// it meets (lens_seen, lens.gdshaderinc) and its colour. Each eye (geo_eye) is worked out per
-// corner in vertex() and handed on flat. Under foveation (foveation.gd) the same per texel of its
-// texture (foveation.gdshaderinc), and the quad is drawn with floor_sample.gdshader instead.
+// it meets (lens_seen, lens.gdshaderinc) and its colour. vertex() hands the eye (geo_eye) on flat.
+// Under foveation (foveation.gd) the same per texel of its texture (foveation.gdshaderinc), and the
+// quad is drawn with floor_sample.gdshader instead.
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
@@ -23,7 +23,7 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/lens.gdshaderinc"
 
 varying flat float v_el;
-varying flat vec3 v_eye;      // the eye's r, the root of its u on the fillet, r - rho0 (geo_r, geo_u, geo_dr)
+varying flat vec3 v_eye;      // geo_eye_r
 varying flat vec3 v_en;
 varying flat vec4 v_dx;     // clip to tangent space at this eye: x, y and constant columns
 varying flat vec4 v_dy;
@@ -41,9 +41,9 @@ void vertex() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+	geo_eye(int(VIEW_INDEX), el, en, ex, ey, ez);
 	v_el = el;
-	v_eye = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el)));
+	v_eye = geo_eye_r(int(VIEW_INDEX));
 	v_en = en;
 	// Compose with the eye frame here so the fragment needs only two multiply-adds.
 	v_dx = rays[0].x * ex + rays[0].y * ey + rays[0].z * ez;

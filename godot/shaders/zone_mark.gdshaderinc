@@ -39,22 +39,11 @@ float mark_thin() {
 			length(dFdx(v_to2.xyz)) + length(dFdy(v_to2.xyz))));
 }
 
-bool zone_astray(ivec2 pixel, float thin, mat4 inv_view, vec3 eye_off, int v) {
+bool zone_astray(ivec2 pixel, float thin, int v) {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez, arrive;
-#ifdef ZONE_CYLINDER
-	// its materials have no head's pose (Renderer.materials), as in vertex()
-	int last = textureSize(zone_cull, 0).y - 1;
-	vec4 eye = texelFetch(zone_cull, ivec3(0, last, v), 0);
-	el = eye.x;
-	en = eye.yzw;
-	ex = texelFetch(zone_cull, ivec3(1, last, v), 0);
-	ey = texelFetch(zone_cull, ivec3(2, last, v), 0);
-	ez = texelFetch(zone_cull, ivec3(3, last, v), 0);
-#else
-	geo_eye(inv_view, eye_off, el, en, ex, ey, ez);
-#endif
+	geo_eye(v, el, en, ex, ey, ez);
 	float most = MARK_OFF;
 	vec3 d = v_there.xyz;
 	int whole = int(v_there.w + 0.5), image = whole / 8192 % ZONE_IMAGES, slot = whole / 8192 / ZONE_IMAGES;

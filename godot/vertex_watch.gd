@@ -34,7 +34,6 @@ const ANGLE := 5e-4             # rad: under half a pixel at the middle of the h
 const OWN := """
 	vec4 eye[2];            // l, n
 	vec4 axes[6];           // the camera's right, up, back carried to each eye
-	mat4 inv_view;
 	vec4 eye_off[2];
 	mat4 proj[2];
 	vec4 px;                // a pixel's angle at the middle of each eye's picture
@@ -89,6 +88,7 @@ layout(set = 0, binding = 4) uniform sampler2DArray zone_nodes;
 layout(set = 0, binding = 5) uniform sampler2DArray zone_cull;
 layout(set = 0, binding = 6) uniform sampler2DArray zone_paths;
 layout(set = 0, binding = 7) uniform sampler2DArray zone_ribbons;
+layout(set = 0, binding = 12) uniform sampler2D space_eyes;             // (geo_uniforms.gdshaderinc)
 layout(push_constant, std430) uniform Push { int slot_rows; float angle, place, length_, surface[2], pad0, pad1; } p;
 %s
 %s
@@ -371,21 +371,18 @@ void main() {
 	list %= LISTS_N;
 	int vertices = (COLUMNS[list] + 1) * (ROWS[list] + 1);
 	bool cube = list >= CUBES_FROM;
-	int eye_row = textureSize(zone_cull, 0).y - 1, body_row = textureSize(zone_list, 0).y - 1;
+	int body_row = textureSize(zone_list, 0).y - 1;
 	// the eye as the judge has it, and as the vertex shader does
 	float el = own_eye(z).x, vel;
 	vec3 en = own_eye(z).yzw, ven;
 	vec4 ex = own.axes[3 * z], ey = own.axes[3 * z + 1], ez = own.axes[3 * z + 2], vx, vy, vz;
 	judge_eye(z);
-	geo_eye(own.inv_view, own.eye_off[z].xyz, vel, ven, vx, vy, vz);
-	if (cylinder) {
-		vec4 e = texelFetch(zone_cull, ivec3(0, eye_row, z), 0);
-		vel = e.x;
-		ven = e.yzw;
-		vx = texelFetch(zone_cull, ivec3(1, eye_row, z), 0);
-		vy = texelFetch(zone_cull, ivec3(2, eye_row, z), 0);
-		vz = texelFetch(zone_cull, ivec3(3, eye_row, z), 0);
-	}
+	vec4 veye = texelFetch(space_eyes, ivec2(0, z), 0);
+	vel = veye.x;
+	ven = veye.yzw;
+	vx = texelFetch(space_eyes, ivec2(1, z), 0);
+	vy = texelFetch(space_eyes, ivec2(2, z), 0);
+	vz = texelFetch(space_eyes, ivec2(3, z), 0);
 	vec4 li = texelFetch(zone_list, ivec2(int(i), list), 0);
 	int slot = int(li.x + 0.5), image = int(li.y + 0.5);
 	bool known = slot >= (cube ? int(own.count.x) : 0) && slot < int(own.count.x + (cube ? own.count.y : 0.0)) && image >= 0 && image < ZONE_IMAGES && geo_finite(li.x + li.y + li.z);
@@ -400,7 +397,7 @@ void main() {
 	vec4 b3 = cube ? -geo_cross4(b1, b2, geo_normal(centre)) : vec4(0.0);
 	// and as the vertex shader has it
 	vec4 e1 = texelFetch(zone_list, ivec2(4 * slot + 1, body_row), 0), e2 = texelFetch(zone_list, ivec2(4 * slot + 2, body_row), 0);
-	vec4 e3 = texelFetch(zone_cull, ivec3(4 + slot, eye_row, z), 0);
+	vec4 e3 = texelFetch(zone_cull, ivec3(slot, textureSize(zone_cull, 0).y - 1, z), 0);
 	float vsize = texelFetch(zone_list, ivec2(4 * slot + 3, body_row), 0).x;
 	uint seen = 0u, nan = 0u, off = 0u, doubts = 0u;
 	float worst = 0.0;
@@ -700,10 +697,10 @@ func _build() -> bool:
 	return true
 
 
-const OWN_ROWS := 2 + 6 + 4 + 2 + 8 + 2 + 4 * Renderer.BODY_SLOTS    # vec4s of Own (JUDGE)
+const OWN_ROWS := 2 + 6 + 2 + 8 + 2 + 4 * Renderer.BODY_SLOTS    # vec4s of Own (JUDGE)
 
 ## Own's: the eyes as Godot draws this frame, each carried from the head along the geodesic of its place in the
-## room, in float64 (the shaders go by geo_eye's second order), and what expect was told.
+## room, and what expect was told.
 func _tell(data: RenderSceneData, size: Vector2) -> float:
 	var cam := data.get_cam_transform()
 	var eyes := PackedFloat32Array()
@@ -726,11 +723,7 @@ func _tell(data: RenderSceneData, size: Vector2) -> float:
 		for c: Vector4 in [p.x, p.y, p.z, p.w]:
 			projs.append_array([c.x, c.y, c.z, c.w])
 		px.append(minf(absf(2.0 / (p.x.x * size.x)), absf(2.0 / (p.y.y * size.y))))
-	var view := PackedFloat32Array()
-	for c: Vector3 in [cam.basis.x, cam.basis.y, cam.basis.z]:
-		view.append_array([c.x, c.y, c.z, 0.0])
-	view.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
-	var own := eyes + axes + view + offs + projs
+	var own := eyes + axes + offs + projs
 	own.append_array([px[0], px[1], 0.0, 0.0, _count.x, _count.y, 0.0, 0.0])
 	own.append_array(_bodies)
 	own.resize(4 * OWN_ROWS)
@@ -785,6 +778,7 @@ func _pass(kind: String, groups := Vector3i.ZERO) -> void:
 		var textures: Array[RID] = [s._list, s._tex, s._cull, s._path, s._ribbon]
 		for k in textures.size():
 			add.call(3 + k, RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, [_nearest, textures[k]])
+		add.call(12, RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, [_nearest, s.eyes._tex])
 		add.call(10, RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, [_aims])
 		add.call(11, RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, [_covers])
 	var cl := _rd.compute_list_begin()
