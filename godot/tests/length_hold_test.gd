@@ -27,7 +27,7 @@ const PASSES := 3
 # dear again, 26 000 lines at most, none of 23 060 frames would have been late there, with it twice as
 # dear, 32 000, nine would.
 const LINES := 24000
-const ENGINE := 14000           # lines' worth of work: with so much more a usual frame is as long as LINES
+const ENGINE := 14000           # lines: with so much more a usual frame is as long as LINES
 const ASLEEP := 3.0             # ms: what so many lines take on the Frame
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
@@ -254,17 +254,26 @@ func _text(f: Dictionary) -> String:
 			% [f.lines, f.asleep, f.writes, f.length, f.took, ", ".join(parts)]
 
 
-## Every frame's work beyond its lines, in lines at its pass's usual time for one: [[that, the frame]],
-## the most first. A machine shared with others stalls for milliseconds that the kernel takes for work,
-## so each frame has the least of all passes.
+## What a line of script takes on this machine in that pass, ms. Of two frames in a row one often has a
+## step of the physics more: that tells it, and all that the engine does in every frame cancels out.
+static func _price(p: Array) -> float:
+	var out := []
+	for i in range(1, p.size()):
+		var more: int = p[i].lines - p[i - 1].lines
+		if absi(more) > 1000:
+			out.append((p[i].took - p[i - 1].took) / more)
+	out.sort()
+	return out[out.size() / 2]
+
+
+## What each frame takes beyond its lines, in lines: [[that, the frame]], the most first. A machine
+## shared with others stalls for milliseconds that the kernel takes for work, so each frame has the
+## least of all passes.
 func _engine() -> Array:
-	var usual := passes.map(func(p: Array) -> float:
-		var a := p.map(func(f: Dictionary) -> float: return f.took / f.lines)
-		a.sort()
-		return a[a.size() / 2])
+	var prices := passes.map(_price)
 	var out := []
 	for i in passes[0].size():
-		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].took / usual[k] - passes[k][i].lines)
+		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].took / prices[k] - passes[k][i].lines)
 		out.append([beyond.min(), passes[beyond.find(beyond.min())][i]])
 	out.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
 	return out
@@ -296,5 +305,5 @@ func _report() -> void:
 		U.check("no frame's main thread " + rule[0], all[0][rule[1]] < rule[2], "of %d frames the most %s" % [all.size(), _text(all[0])])
 	if same:
 		var engine := _engine()
-		U.check("the engine never works for %d lines more than usual in every pass" % ENGINE, engine[0][0] < ENGINE,
-				"the most %d, %s" % [engine[0][0], _text(engine[0][1])])
+		U.check("the engine's work in no frame takes as long as %d lines in every pass" % ENGINE, engine[0][0] < ENGINE,
+				"half as %d, the most as %d, %s" % [engine[engine.size() / 2][0], engine[0][0], _text(engine[0][1])])
