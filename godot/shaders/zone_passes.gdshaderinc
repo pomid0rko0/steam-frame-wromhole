@@ -89,7 +89,7 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer ZoneNears { vec4 
 #define ZONE_WHOLE 0x80000000u
 #define ZONE_FAR 0x8000u
 // Pixels a texel spans where the squares begin
-#define ZONE_COARSE 1.02
+#define ZONE_COARSE 1.0002
 layout(set = 0, binding = 15, std430) buffer ZoneMarks {
 	uint marks[];
 } zm;
@@ -237,7 +237,7 @@ void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	vec4 back = imageLoad(out_img, id);
 	if (way >= abs(back.a)) return;
 	// (a square's texels too, a bit nearer the gaze)
-	if (back.a >= 0.0 && s >= 0.99 * ZONE_COARSE) zone_behind(id, back);
+	if (back.a >= 0.0) zone_behind(id, back);
 	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -way));
 	if (fovp.frame.x == 0.0) return;
 	uvec2 lq = uvec2(id.xy) & 7u;
@@ -1439,11 +1439,10 @@ vec4 zone_backdrop(vec2 p, uint v, ZoneRay r, out float sure) {
 			farthest = min(farthest, 1.0 / t.a);
 		}
 	}
-	// within a texel or two of the ray that winds for ever the ways of four texels are of different turns, and the pixel's may be of
-	// another: a body further on than the least of them is ZONE_LEFT's, which asks the ray itself where it meets the floor
+	// Near the ray that winds for ever the ways of four texels are of different turns, and the pixel's may be of another: a body further
+	// on than the least of them is ZONE_LEFT's, which asks the ray itself where it meets the floor
 	sure = 1e9;
-	float px = length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / fovp.pic.x;
-	if (abs(r.chi - EYE(5, v).z) < 2.0 * px * (1.0 + EYE_OF(fovp.warp1, v).y * length(p - EYE_OF(fovp.warp0, v).xy)) && nearest > farthest) {
+	if (nearest > 1.5 * farthest) {
 		near = farthest;
 		sure = 1.0 / nearest;
 	}

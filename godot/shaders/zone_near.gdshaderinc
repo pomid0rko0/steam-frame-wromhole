@@ -284,7 +284,7 @@ bool near_meet(uint n, float f, int i, vec3 en, vec3 t, bool within, float far, 
 		if (way >= far) return false;
 		vec4 v = c[0] + at * (c[1] + at * (c[2] + at * (c[3] + at * (c[4] + at * c[5]))));
 		vec4 dv = normalize(c[1] + at * (2.0 * c[2] + at * (3.0 * c[3] + at * (4.0 * c[4] + at * 5.0 * c[5]))));
-		float step = within ? zone_step_out_by(cube, size, v, dv, head.x) : zone_step_by(cube, size, ball, v, dv, head.x, 0.0, vec4(0.0), ZONE_TOL + ZONE_SEEN * way);
+		float step = within ? zone_step_out_by(cube, size, v, dv, head.x) : zone_step_by(cube, size, ball, v, dv, head.x, 0.0, vec4(0.0), ZONE_TOL + zone_seen_by(way));
 		if (within ? step < ZONE_OUT * size : step == 0.0) {
 			// (a GPU that got a stretch wrong shows none of it: issue 77)
 			if (way < 0.0 || !geo_finite(way + dot(v, v) + dot(dv, dv))) return false;

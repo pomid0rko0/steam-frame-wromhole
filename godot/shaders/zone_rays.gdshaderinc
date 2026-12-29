@@ -211,7 +211,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 				vec2 way;
 				zone_leg_point(z, k, x, p, dp, way);
 				float speed = length(dp);
-				float step = zone_step(q, p, dp / speed, bend, 0.0, ZONE_TOL + max(ZONE_SEEN * way.y, ZONE_ULPS * speed * max(x, 1.0)));
+				float step = zone_step(q, p, dp / speed, bend, 0.0, ZONE_TOL + max(zone_seen_by(way.y), ZONE_ULPS * speed * max(x, 1.0)));
 				if (step == 0.0) {
 					if (i == 0 && eye) break;
 					if (way.y >= h.len) return false;

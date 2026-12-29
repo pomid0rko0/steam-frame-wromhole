@@ -7,6 +7,11 @@ const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on
 const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer, or
 const float ZONE_THIN_LEAST = 2e-4; // rad: a quarter of the headset's pixel. A thinner image is not looked for between the texels
 const float ZONE_SEEN = 2e-5;     // so many radians from the eye, a fortieth of the headset's pixel
+// How many metres that is, way metres on: rays that turn round the throat's centre come together again every half turn, and are apart by its
+// radius a radian at most (after 300 turns a cube was seen 25 mm past its side)
+float zone_seen_by(float way) {
+	return ZONE_SEEN * min(way, 10.0 * g_prof2.x);
+}
 const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
 
 // ---------------------------------------------------------------- the spans of the rays' angles

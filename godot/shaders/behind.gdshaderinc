@@ -26,7 +26,7 @@ bool behind_shown(vec2 q, vec4 w0, vec4 w1, int v, float way, bool zone_only) {
 	float a = texelFetch(fov_tex, ivec3(ivec2(at), v), 0).a;
 	if (a >= 0.0) return !zone_only && a < way * (1.0 - BEHIND_FLOOR_NEARER);
 	way *= 1.0 - BEHIND_NEARER;
-	if (-a >= way || w1.y * (length(q) - w1.x) < 0.2) return -a < way;        // (zone_passes.gdshaderinc, ZONE_COARSE)
+	if (-a >= way || w1.y * (length(q) - w1.x) < 0.02) return -a < way;        // (zone_passes.gdshaderinc, ZONE_COARSE)
 	ivec3 low = ivec3(ivec2(floor(at - 0.5)), v);
 	for (int k = 0; k < 4; k++) if (texelFetch(fov_tex, low + ivec3(k & 1, k >> 1, 0), 0).a >= 0.0) return false;
 	return true;
