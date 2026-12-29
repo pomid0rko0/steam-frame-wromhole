@@ -180,12 +180,12 @@ int zone_exact(ivec3 id, vec2 p, uint bodies, out float way, out vec3 col, out f
 #if defined(ZONE_TEXELS) || defined(ZONE_ALONE)
 // A cube's dark edges over a texel, as by a fragment shader's fwidth: the measure's change to the next texel across and down in
 // its square of 2 x 2, if that shows the same body. down: from a texel to the one under it here
-shared vec2 s_e[64];        // the measure (look_box_edge) and which body, -1 none
+shared uvec4 s_own[64];     // in x the measure (look_box_edge, a float's bits) and in y which body, 0 none. (Till then a ray's own: ZONE_TEXELS)
 float zone_edges(uint i, uint down, float edge) {
-	uint row = i & ~1u, cl = i & ~down;
-	float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
-	float dy = s_e[cl + down].y == s_e[cl].y ? s_e[cl + down].x - s_e[cl].x : 0.0;
-	return edge < 0.0 ? 1.0 : mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
+	if (edge < 0.0) return 1.0;
+	uvec2 mine = s_own[i].xy, next = s_own[i ^ 1u].xy, under = s_own[i ^ down].xy;
+	float dx = next.y == mine.y ? uintBitsToFloat(next.x) - edge : 0.0, dy = under.y == mine.y ? uintBitsToFloat(under.x) - edge : 0.0;
+	return mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
 }
 #endif
 
@@ -211,7 +211,7 @@ vec2 zone_spread(uint v, vec2 t, float r, vec4 e, vec4 D) {
 }
 #endif
 
-#ifdef ZONE_CELLS
+#ifdef ZONE_THIN
 // How chi and the angle round the eye's direction change from D, the ray of eye v (e) at place t (texels), with each of its two
 mat2 zone_slopes(uint v, vec2 t, vec4 e, vec4 D) {
 	vec3 aside = D.yzw / max(length(D.yzw), 1e-9);
@@ -278,12 +278,15 @@ void cell_add(ivec2 q, uint v, uint bodies) {
 	vec2 side = 0.55 + (by == 2 ? 0.5 * (vec2(cross_) + u * u / s + u.yx * u.yx / k) : vec2(0.0));
 	uint ring = min(uint(rho * 1.4 * float(OUTLINE_RINGS) / EYE_OF(fovp.warp1, v).z), OUTLINE_RINGS - 1u);
 	// its pixels, and a hair past its sides: these are a hair straighter on the screen
-	vec2 low = vec2(1e9), high = vec2(0.0);
+	vec2 mid = p, low = vec2(1e9), high = vec2(0.0), corner[4];
 	for (int i = 0; i < 4; i++) {
 		fov_texel(vec2(q + ivec2(i & 1, i >> 1)), v, p, rho, s, k);
+		corner[i] = p;
 		low = min(low, p);
 		high = max(high, p);
 	}
+	// (over a square the warp is even, to a hundredth: how many texels a pixel across and one down are)
+	mat2 to_texels = inverse(mat2(0.5 * (corner[1] - corner[0] + corner[3] - corner[2]), 0.5 * (corner[2] - corner[0] + corner[3] - corner[1])));
 	ivec2 from = ivec2(max(floor(low - 0.5), vec2(0.0))), to = min(ivec2(min(ceil(high), fovp.pic.xy)), from + 31), many = (to - from + by - 1) / by;
 	if (min(many.x, many.y) <= 0) return;
 	// (a texel is some 17 pixels long in the picture's corners)
@@ -292,7 +295,7 @@ void cell_add(ivec2 q, uint v, uint bodies) {
 		uint i = 0u;
 		for (int y = 0; y < many.y; y++) for (int x = 0; x < many.x; x++) {
 			ivec2 at = from + by * ivec2(x, y);
-			vec2 off = abs(fov_at(vec2(at) + 0.5 * float(by), v) - vec2(q) - 1.0);
+			vec2 off = abs(to_texels * (vec2(at) + 0.5 * float(by) - mid));
 			if (any(greaterThan(off, side))) continue;
 			if (turn == 1) {
 				zp.at[3u * (m + i)] = uint(at.x) | uint(at.y) << 12 | v << 24 | uint(by - 1) << 25;
@@ -1014,7 +1017,7 @@ void main() {
 	int face, hit = -1;
 	vec3 col = vec3(0.0);
 	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) hit = zone_exact(id, p, tile.y, way, col, edge, face);
-	s_e[gl_LocalInvocationIndex] = vec2(edge, float(hit));
+	s_own[gl_LocalInvocationIndex] = uvec4(floatBitsToUint(edge), hit + 1, 0u, 0u);
 	barrier();
 	if (hit < 0) return;
 	zone_behind(id, imageLoad(out_img, id));
@@ -1069,44 +1072,89 @@ void main() {
 		if (zone_may(v, i, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(i);
 	}
 	if (may == 0u) return;
-	vec3 aim = zone_aim(int(v), e, EYE(5, v).zw, EYE(6, v), D, zone_slopes(v, vec2(q) + 0.5, e, D), may);
-	// (within half a reach that estimate may be wrong)
-	if (aim.z > 1.5) return;
 	LIST_ADD(zl.thin, 64u, n);
-	uvec2 to = uvec2(round((aim.xy + 0.5) * 255.0));
-	if (n < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + n] = uvec2(uint(q.x + 1) | uint(q.y + 1) << 12 | v << 24 | (a & 31u) << 25, may | to.x << 16 | to.y << 24);
+	if (n < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + n] = uvec2(uint(q.x + 1) | uint(q.y + 1) << 12 | v << 24 | (a & 31u) << 25, may);
 }
 #elif defined(ZONE_THIN)
 // Whether an image thinner than it passes through a square: by the ray where zone_aim has it the nearest
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+shared uvec4 s_own[64];     // the squares of the list that have such a ray, one after another, and where in the square it is
+shared uint s_aimed;
 void main() {
-	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= min(zl.thin[3], uint(fovp.room.z) / 2u)) return;
-	uvec2 at = zl.texels[uint(fovp.room.z) + listed];
-	uint v = at.x >> 24 & 1u;
-	ivec2 q = ivec2(at.x & 0xfffu, at.x >> 12 & 0xfffu) - 1;
-	uint bodies = at.y & 0xffffu;
-	int own = int(at.x >> 25) - 1, most = 0;
-	// as far as the furthest its corners show (by the bits: past the picture's edge there may be no number)
-	for (int k = 0; k < 4; k++) most = max(most, floatBitsToInt(abs(imageLoad(out_img, ivec3(q + ivec2(k & 1, k >> 1), v)).a)));
+	uint i = gl_LocalInvocationIndex;
+	if (i == 0u) s_aimed = 0u;
+	zone_queue(i);
+	barrier();
+	uint listed = 64u * LIST_GROUP + i;
 	float rho, s, k;
 	vec2 p;
-	fov_texel(vec2(q) + vec2(at.y >> 16 & 0xffu, at.y >> 24) / 255.0, v, p, rho, s, k);
-	ZoneSeen seen = zone_seen(int(v), EYE(0, v), EYE(5, v).zw, EYE(6, v), zone_ray(v, p), bodies, intBitsToFloat(min(most, floatBitsToInt(1e9))), vec2(0.0), ZONE_TURNS);
-	if (seen.body >= 0 && seen.body != own) cell_add(q, v, bodies | (own >= 0 ? 1u << uint(own) : 0u));
+	if (listed < min(zl.thin[3], uint(fovp.room.z) / 2u)) {
+		uvec2 at = zl.texels[uint(fovp.room.z) + listed];
+		uint v = at.x >> 24 & 1u;
+		vec2 mid = vec2(at.x & 0xfffu, at.x >> 12 & 0xfffu) - 0.5;
+		vec4 e = EYE(0, v);
+		fov_texel(mid, v, p, rho, s, k);
+		vec4 D = zone_ray(v, p);
+		vec3 aim = zone_aim(int(v), e, EYE(5, v).zw, EYE(6, v), D, zone_slopes(v, mid, e, D), at.y);
+		// (within half a reach that estimate may be wrong)
+		if (aim.z <= 1.5) s_own[atomicAdd(s_aimed, 1u)] = uvec4(at, floatBitsToUint(aim.xy));
+	}
+	barrier();
+	if (i < s_aimed) {
+		uvec4 own = s_own[i];
+		uint v = own.x >> 24 & 1u;
+		vec2 low = vec2(own.x & 0xfffu, own.x >> 12 & 0xfffu) - 1.0;
+		// as far as the furthest its corners show (by the bits: past the picture's edge there may be no number)
+		int most = 0;
+		for (int j = 0; j < 4; j++) most = max(most, floatBitsToInt(abs(imageLoad(out_img, ivec3(ivec2(low) + ivec2(j & 1, j >> 1), v)).a)));
+		fov_texel(low + 0.5 + uintBitsToFloat(own.zw), v, p, rho, s, k);
+		float off;
+		zone_ask(i, int(v), EYE(0, v), EYE(5, v).zw, EYE(6, v), zone_ray(v, p), own.y, intBitsToFloat(min(most, floatBitsToInt(1e9))), off);
+	}
+	barrier();
+	zone_answer(i);
+	barrier();
+	zone_answered(i);
+	barrier();
+	if (i >= s_aimed || s_met[i] == 0u) return;
+	uvec4 own = s_own[i];
+	uint shown = own.x >> 25;
+	if (uint(s_hit[i].w) + 1u != shown) cell_add(ivec2(own.x & 0xfffu, own.x >> 12 & 0xfffu) - 1, own.x >> 24 & 1u, own.y | (shown != 0u ? 1u << (shown - 1u) : 0u));
 }
 #elif defined(ZONE_OUTLINE)
 // A ray a pixel of the squares. Beside a body the background the texture has there, not mixed with the body's own texels: what
 // they hide is in its layers past the eyes'. (Here, not where the squares are drawn: the headset draws the picture a part at a
 // time, and each would wait for the longest of these)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// What a ray is and has asked, kept here while the group searches: of what it holds in registers meanwhile, the headset has the fewer
+// rays at once
+shared uvec4 s_own[64];
+vec2 outline_at(uint of) { return vec2(of & 0xfffu, of >> 12 & 0xfffu) + ((of >> 25 & 1u) != 0u ? 1.0 : 0.5); }
 void main() {
-	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= min(zp.list[3], uint(OUTLINE_PIXELS))) return;
-	uint of = zp.at[3u * listed], to = zp.at[3u * listed + 1u], v = of >> 24 & 1u;
-	vec2 p = vec2(of & 0xfffu, of >> 12 & 0xfffu) + ((of >> 25 & 1u) != 0u ? 1.0 : 0.5), at = fov_at(p, v);
+	uint ray = gl_LocalInvocationIndex;
+	zone_queue(ray);
+	barrier();
+	{
+		uint listed = 64u * LIST_GROUP + ray;
+		s_own[ray] = uvec4(0u);
+		if (listed < min(zp.list[3], uint(OUTLINE_PIXELS))) {
+			uint of = zp.at[3u * listed], v = of >> 24 & 1u;
+			float off;
+			uint more = zone_ask(ray, int(v), EYE(0, v), EYE(5, v).zw, EYE(6, v), zone_ray(v, outline_at(of)), zp.at[3u * listed + 2u], 1e9, off);
+			s_own[ray] = uvec4(of | 1u << 31, zp.at[3u * listed + 1u] | ray << 20, more, floatBitsToUint(off));
+		}
+	}
+	barrier();
+	zone_answer(ray);
+	barrier();
+	zone_answered(ray);
+	barrier();
+	uvec4 own = s_own[ray];
+	if (own.x == 0u) return;
+	uint to = own.y & 0xfffffu, v = own.x >> 24 & 1u;
+	vec2 p = outline_at(own.x), at = fov_at(p, v);
 	vec4 e = EYE(0, v);
-	ZoneSeen s = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), zp.at[3u * listed + 2u], 1e9, vec2(0.0), ZONE_TURNS);
+	ZoneSeen s = zone_seen_of(own.y >> 20, int(v), own.z, uintBitsToFloat(own.w));
 	// the background of the four, and the way there: by its inverse, which over a flat floor is a line across the picture
 	vec2 share = fract(at - 0.5);
 	ivec2 low = ivec2(floor(at - 0.5));
@@ -1141,31 +1189,49 @@ void main() {
 }
 #else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-shared uint s_mark[64];
+// What a ray is and has asked, kept here while the group searches: of what it holds in registers meanwhile, the headset has the fewer
+// rays at once
+// (s_own: the texel x | y << 12 | eye << 24, 1 << 25 if it has a ray, 1 << 26 if it is a texel of the list's; its tile's place in the rest's | its own here << 24; zone_ask's; its size)
 
 // A ray a texel, of four quarters of tiles
 void main() {
-	uint i = gl_LocalInvocationIndex, listed = 4u * LIST_GROUP + i / 16u, mark = 0u;
-	bool on = listed < zt.quarters[3];
-	uint of = on ? zt.tiles[ZONE_QUARTERS + listed / 4u][listed % 4u] : 0u, n = of & 0xffffffu;
-	uvec4 tile = zt.tiles[ZONE_REST + n];
-	uvec2 lq = uvec2(i & 3u, i >> 2 & 3u) + 4u * uvec2(of >> 24 & 1u, of >> 25);
-	uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + lq, tile.x >> 24 & 1u);
-	uint v = id.z;
-	vec2 p;
-	float rho, s, k;
-	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k) && on, coarse = s >= ZONE_COARSE - 0.1;     // (a square's texels too, a bit nearer the gaze)
-	vec4 e = EYE(0, v);
-	float edge = -1.0;
+	uint i = gl_LocalInvocationIndex;
+	zone_queue(i);
+	barrier();
+	{
+		uint listed = 4u * LIST_GROUP + i / 16u;
+		s_own[i] = uvec4(0u, i << 24, 0u, 0u);
+		if (listed < zt.quarters[3]) {
+			uint of = zt.tiles[ZONE_QUARTERS + listed / 4u][listed % 4u], n = of & 0xffffffu;
+			uvec4 tile = zt.tiles[ZONE_REST + n];
+			uvec2 lq = uvec2(i & 3u, i >> 2 & 3u) + 4u * uvec2(of >> 24 & 1u, of >> 25);
+			uvec3 id = uvec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + lq, tile.x >> 24 & 1u);
+			vec2 p;
+			float rho, s, k, off;
+			bool used = fov_texel(vec2(id.xy), id.z, p, rho, s, k);
+			uint more = 0u;
+			if (used) more = zone_ask(i, int(id.z), EYE(0, id.z), EYE(5, id.z).zw, EYE(6, id.z), zone_ray(id.z, p), tile.y, imageLoad(out_img, ivec3(id)).a, off);
+			s_own[i] = uvec4(id.x | id.y << 12 | id.z << 24 | uint(used) << 25 | 1u << 26, n | i << 24, more, floatBitsToUint(s));
+		}
+	}
+	barrier();
+	zone_answer(i);
+	barrier();
+	zone_answered(i);
+	barrier();
+	uvec4 own = s_own[i];
+	uint me = own.y >> 24;      // (i, but not one to work anything out by before the search)
+	uvec3 id = uvec3(own.x & 0xfffu, own.x >> 12 & 0xfffu, own.x >> 24 & 1u);
+	uint v = id.z, mark = 0u;
+	float edge = -1.0, s = uintBitsToFloat(own.w);
 	vec3 col = vec3(0.0);
 	ZoneSeen seen;
 	seen.body = -1;
-	if (used) {
-		vec4 D = zone_ray(v, p);
-		seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), D, tile.y, imageLoad(out_img, ivec3(id)).a, vec2(0.0), ZONE_TURNS);
+	if ((own.x >> 25 & 1u) != 0u) {
+		seen = zone_seen_of(me, int(v), own.z, 0.0);
 		if (seen.body >= 0) {
 			int face;
-			col = zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face);
+			col = zone_shade(seen.body, EYE(0, v).yzw, seen.t, seen.at, seen.dp, seen.on, edge, face);
 			mark = uint(seen.body + 1) | uint(face) << 5;
 		}
 		if (seen.left != 0u) {
@@ -1173,13 +1239,13 @@ void main() {
 			if (m < uint(fovp.room.z)) zl.texels[m] = uvec2(id.x | id.y << 12 | v << 24, seen.left);
 		}
 	}
-	s_e[i] = vec2(edge, float(seen.body));
-	s_mark[i] = mark;
+	s_own[me] = uvec4(floatBitsToUint(edge), seen.body + 1, mark, 0u);
 	barrier();
-	if (on && fovp.frame.x != 0.0 && (i & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * n + 4u * lq.y + lq.x / 2u] = s_mark[i] | s_mark[i + 1u] << 16;
+	if (own.x != 0u && fovp.frame.x != 0.0 && (me & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * (own.y & 0xffffffu) + 4u * (id.y & 7u) + (id.x & 7u) / 2u] = mark | s_own[me + 1u].z << 16;
 	if (seen.body < 0) return;
-	col *= zone_edges(i, 4u, edge);
-	if (coarse) zone_behind(ivec3(id), imageLoad(out_img, ivec3(id)));
+	col *= zone_edges(me, 4u, edge);
+	// (a square's texels too, a bit nearer the gaze)
+	if (s >= ZONE_COARSE - 0.1) zone_behind(ivec3(id), imageLoad(out_img, ivec3(id)));
 	imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), -seen.way));
 }
 #endif

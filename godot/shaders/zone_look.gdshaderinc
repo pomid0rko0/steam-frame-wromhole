@@ -57,6 +57,17 @@ struct ZoneSeen {
 	float off;         // how far it is off the ray that winds round the throat for ever, rad
 };
 
+// Those of these bodies that may be nearer than far: what is further off even straight there hides nothing
+uint zone_left(int v, uint bodies, float far) {
+	uint left = 0u;
+	vec4 E = ZONE_EYE(v);
+	for (; bodies != 0u; bodies &= bodies - 1u) {
+		int i = findLSB(bodies);
+		if (distance(E, ZONE_ROW(i, 0)) - zone_reach(ZONE_ROW(i, 3).x < 0.0, abs(ZONE_ROW(i, 3).x)) < far) left |= 1u << uint(i);
+	}
+	return left;
+}
+
 // D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places;
 // bodies: those to look for (bits), if nearer than far metres; wide: how far from it the rays near it are that are asked about
 // too (near), in chi and round the eye's direction, rad; few: stretches it looks along at most
@@ -157,18 +168,123 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		met = max(met, got);
 		n = met == 2 ? end : n + 1u;
 	}
-	// what is further off than the body it met, even straight there, does not hide it
-	vec4 E = ZONE_EYE(v);
-	for (uint b = s.left; b != 0u; b &= b - 1u) {
-		int i = findLSB(b);
-		if (distance(E, ZONE_ROW(i, 0)) - zone_reach(ZONE_ROW(i, 3).x < 0.0, abs(ZONE_ROW(i, 3).x)) >= h.len) s.left &= ~(1u << uint(i));
-	}
+	s.left = zone_left(v, s.left, h.len);
 	s.way = h.len;
 	if (s.body >= 0) near_point_of(h, s.at, s.dp, s.on);
 	return s;
 }
 
-#ifdef ZONE_CELLS
+#ifdef ZONE_QUEUE
+// The same for the 64 rays of a workgroup together, each on its own (no wide). Of the stretches its bodies have for it a ray looks
+// along one or two that near_past leaves, another along seven, and the GPU takes them all through as many as the last needs. So
+// they put theirs on one list (zone_ask), go through that whosever each is (zone_answer), and each ray has the nearest of its own
+// (zone_answered). A barrier between each two.
+const uint ZONE_QUEUE_ROOM = 384u;
+shared uvec2 s_ask[ZONE_QUEUE_ROOM];    // stretch | ray << 14 | body << 20 | whether the eye is in it << 24; the place across its span (a float's bits)
+shared vec2 s_answer[ZONE_QUEUE_ROOM];  // how far on the body is and at what place along the stretch; past far, none
+shared uint s_asked;
+shared vec4 s_plane[64];                // each ray's plane's direction across the eye's, and which eye
+shared uint s_far[64];                  // how far on the nearest is (a float's bits)
+shared uint s_met[64];                  // the bodies (bits) met
+shared vec4 s_hit[64];                  // NearHit's
+
+void zone_queue(uint ray) {
+	if (ray == 0u) s_asked = 0u;
+	s_met[ray] = 0u;
+	s_far[ray] = 0u;
+}
+
+// Returns the bodies (bits) it may meet past their stretches; off: ZoneSeen's
+uint zone_ask(uint ray, int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, float far, out float off_limit) {
+	float sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), place = zone_place(chi, parts, places);
+	vec3 t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), aside = cross(e.yzw, t);
+	int bin = int(place);
+	float f = 2.0 * (place - float(bin)) - 1.0;
+	off_limit = abs(chi - parts.x);
+	s_plane[ray] = vec4(t, float(v));
+	s_far[ray] = floatBitsToUint(max(far, 0.0));
+	uint left = bodies, n = 0u, end = 0u, more = 0u, code = 0u;
+	int i = 0;
+	float az = 0.0, side = 0.0, in_plane = 0.0, reach = 0.0, least = 0.0;
+	for (int turn = 0; turn < ZONE_TURNS; turn++) {
+		if (n < end) {
+			if ((code & NEAR_IN) != 0u || !near_past(n, f, 0.0, side, in_plane, az, 0.0, least, reach)) {
+				uint at = atomicAdd(s_asked, 1u);
+				// (past the list's end it is for the exact search)
+				if (at < ZONE_QUEUE_ROOM) s_ask[at] = uvec2(n | ray << 14 | uint(i) << 20 | (code & NEAR_IN) << 24, floatBitsToUint(f));
+				else more |= 1u << uint(i);
+			}
+			n++;
+			continue;
+		}
+		if (left == 0u) break;
+		i = int(findLSB(left));
+		left &= left - 1u;
+		vec4 C = ZONE_ROW(i, 0), sc = ZONE_ROW(i, 3);
+		bool cube = sc.x < 0.0;
+		float off = abs(dot(C.xyz, aside));
+		in_plane = dot(C.xyz, t);
+		side = length(vec2(in_plane, off));
+		reach = zone_reach(cube, abs(sc.x));
+		if (off >= reach || !(min(sc.y, min(sc.z, sc.w)) >= 0.0) || (cube && off >= zone_width(i, abs(sc.x), aside))) continue;
+		least = sqrt((reach - off) * (reach + off));
+		az = geo_atan2(off, in_plane);
+		vec4 span = ZONE_SPAN_AT(v, i, bin);
+		code = near_span_code(span);
+		if (az > span.x && az < span.y) continue;
+		if ((code & NEAR_MORE) != 0u) more |= 1u << uint(i);
+		n = near_first(code);
+		end = n + near_many(code);
+	}
+	return more;
+}
+
+void zone_answer(uint first) {
+	uint count = min(s_asked, ZONE_QUEUE_ROOM);
+	for (uint a = first; a < count; a += 64u) {
+		uvec2 q = s_ask[a];
+		uint ray = q.x >> 14 & 63u;
+		int i = int(q.x >> 20 & 15u);
+		vec4 plane = s_plane[ray];
+		vec2 there;
+		int got = near_meet(q.x & 0x3fffu, uintBitsToFloat(q.y), i, EYE(0, uint(plane.w)).yzw, plane.xyz, vec2(0.0), (q.x >> 24) != 0u, vec2(uintBitsToFloat(s_far[ray])), there);
+		s_answer[a] = got == 2 ? there : vec2(-1.0, 0.0);
+		if (got != 2) continue;
+		atomicMin(s_far[ray], floatBitsToUint(there.x));
+		atomicOr(s_met[ray], 1u << uint(i));
+	}
+}
+
+void zone_answered(uint first) {
+	uint count = min(s_asked, ZONE_QUEUE_ROOM);
+	for (uint a = first; a < count; a += 64u) {
+		uvec2 q = s_ask[a];
+		uint ray = q.x >> 14 & 63u;
+		if (s_answer[a].x >= 0.0 && floatBitsToUint(s_answer[a].x) == s_far[ray])
+			s_hit[ray] = vec4(float(q.x & 0x3fffu), uintBitsToFloat(q.y), s_answer[a].y, float(q.x >> 20 & 15u));
+	}
+}
+
+// What the ray sees then; more and off: zone_ask's
+ZoneSeen zone_seen_of(uint ray, int v, uint more, float off) {
+	ZoneSeen s;
+	s.near = 0u;
+	s.off = off;
+	s.t = s_plane[ray].xyz;
+	s.way = uintBitsToFloat(s_far[ray]);
+	s.left = more & ~s_met[ray];
+	s.body = -1;
+	if (s_met[ray] != 0u) {
+		vec4 h = s_hit[ray];
+		s.body = int(h.w);
+		near_point_of(NearHit(s.way, uint(h.x), h.yz), s.at, s.dp, s.on);
+	}
+	s.left = zone_left(v, s.left, s.way);
+	return s;
+}
+#endif
+
+#ifdef ZONE_THIN
 // Where in a square of texels an image of one of these bodies (bits) is, for one too thin for its corners to show. D: the ray of its
 // middle, at: how chi and the angle round the eye's direction change across it and down. The stretches' last rows say how far off
 // the bodies' centres the rays pass, and that changes evenly over a square: so the place in it that is nearest to an image's middle

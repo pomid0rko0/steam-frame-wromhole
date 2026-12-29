@@ -74,7 +74,7 @@ void main() {
 '''
 
 
-# The same by the stretches: zone_seen of slot 0 for eye 0's ray c. The first output's second number is 1 if the ray may meet
+# The same by the stretches: slot 0 for eye 0's ray by a workgroup's queue (zone_ask); zone_seen of a ray alone has to say the same. The first output's second number is 1 if the ray may meet
 # the body past them, for ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body
 # where zone_seen says that none of them is near it, and how many have none and are told so
 STRETCHES = '''
@@ -82,8 +82,18 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 1) buffer Out { vec4 outp[]; };
 uniform vec4 ray;
 void main() {
+	uint me = gl_LocalInvocationIndex;
+	float off = 0.0;
+	zone_queue(me);
+	barrier();
+	uint more = me == 0u ? zone_ask(0u, 0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, off) : 0u;
+	barrier();
+	zone_answer(me);
+	barrier();
+	zone_answered(me);
+	barrier();
 	if (gl_GlobalInvocationID.x > 0u) return;
-	ZoneSeen s = zone_seen(0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, vec2(0.0), ZONE_TURNS);
+	ZoneSeen s = zone_seen_of(0u, 0, more, off), alone = zone_seen(0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, vec2(0.0), ZONE_TURNS);
 	vec3 n;
 	float ca, sa, b, gap, sigma;
 	vec3 t;
@@ -112,7 +122,7 @@ void main() {
 		if (near == 0u && met > 0.0) missed++;
 		if (near == 0u && met == 0.0) told++;
 	}
-	outp[2] = vec4(missed, told, 0.0, 0.0);
+	outp[2] = vec4(missed, told, float(alone.body != s.body || alone.left != s.left || abs(alone.way - s.way) > 1e-4 * s.way), 0.0);
 	outp[3] = vec4(s.body == 0 ? geo_l_of(P, n) : 0.0, sigma, 0.0, 0.0);
 }
 '''
@@ -219,7 +229,7 @@ class Stretches:
             src = '\n'.join(('#version 450', '#define ZONE_PASS', defines, code['layout'], '#define REF_PASSES', diagnostic, text))
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
         self.angles, self.near = program('#define ZONE_ANGLES'), program('#define ZONE_NEAR')
-        self.seen = program('#define NEAR_SEARCH\n#define ZONE_TEXELS', STRETCHES)
+        self.seen = program('#define NEAR_SEARCH\n#define ZONE_QUEUE\n#define ZONE_TEXELS', STRETCHES)
         self.eye = ctx.compute_shader('\n'.join((tg.HEADER, diagnostic, tg.godot_literals('\n'.join(code[name] for name in ('layout', 'geo', 'zone_body'))), EYE)))
         for name in ('g_prof', 'g_prof2'):
             self.eye[name] = uploads[name]
@@ -583,20 +593,21 @@ def shape_checks(i, shape, cases, seed, uploads):
                    f'; steps {steps.mean():.1f} on average, {np.percentile(steps, 99):.0f} in 99%, {steps.max()} at most')
     # By the stretches, and by the way itself where they do not know (ZONE_LEFT)
     passes, left = Stretches(ctx, uploads), 0
-    near, spreads = [], np.zeros((0, 2))
+    near, spreads = [], np.zeros((0, 3))
     for d, whole in zip(data, out):
         o = passes.ask(d[0]).astype(float)
-        spreads = np.r_[spreads, o[2:3, :2]]
+        spreads = np.r_[spreads, o[2:3, :3]]
         if o[0, 1] > 0:
             left += 1
             if whole[0, 0] > 0.5 and (o[0, 0] < 0.5 or whole[0, 2] < o[0, 2]):
                 o = np.r_[whole[:1] * [1, 0, 1, 1] + [0, 1, 0, 0], whole[1:]]
         near.append(o)
     fails += judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
-    missed, told = spreads.sum(0).astype(int)
+    missed, told, apart = spreads.sum(0).astype(int)
     print(f'{"FAIL" if missed else "PASS"} {name}: what is near a ray  {12 * cases} spreads of 32 rays beside these, {told} told to be clear of the body; '
           f'{missed} wrongly' + ''.join(f'\n    round ray {k}' for k in np.nonzero(spreads[:, 0])[0][:12]), flush=True)
-    return fails + missed
+    print(f'{"FAIL" if apart else "PASS"} {name}: a ray in a group and alone  {cases} rays, {apart} see otherwise', flush=True)
+    return fails + missed + apart
 
 
 def bundle_checks(i, shape, cases, seed, uploads):
