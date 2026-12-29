@@ -1,13 +1,28 @@
-// Which rays of an eye are clear of the floor all through the curved zone, by their angle off its outward radial
-// direction (docs/geometry.md, «Пол»): foveation.gdshaderinc's ZONE_FLOOR works it out once a frame, after
-// geo.gdshaderinc. A ray keeps to its plane through the throat's centre. Its way runs in pieces, each with |l| monotone
+// A ray's way through the curved zone in pieces, for the bodies there (zone_rays.gdshaderinc, zone_near.gdshaderinc) and
+// for the floor: which rays of an eye are clear of it all through the zone, by their angle off its outward radial
+// direction (docs/geometry.md, «Пол»; foveation.gdshaderinc's ZONE_FLOOR, once a frame). After geo.gdshaderinc.
+// A ray keeps to its plane through the throat's centre. Its way runs in pieces, each with |l| monotone
 // and in a closed form or by the sweep's table: 0 the straight approach, 1 a fillet inward, 2 the cylinder, 3 a fillet
 // outward, 4 straight away. Along it the turn psi grows.
 
+// the embedding's fourth coordinate out in the flat worlds
+float zone_h() {
+	return g_prof.z + g_prof.y * (1.0 - geo_sin(g_prof2.w));
+}
+
+// and an eye's at l = el, whose root of u is su
+float zone_eye_w(float el, float su) {
+	float le = abs(el);
+	if (le <= g_prof.z) return el;
+	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : zone_h());
+}
+
 // ---------------------------------------------------------------- a ray's way in pieces
+const uint ZONE_ANY = 31u;         // all the pieces (bits)
+
 struct ZonePath {
 	GeoLeg g;          // both fillets, x from the origin (the turning point, or the cylinder's end)
-	vec2 eye;          // the eye's r, x of its place on its leg
+	vec3 eye;          // the eye's r, x of its place on its leg, and w
 	vec2 dir;          // the way out of the eye, along en and along t
 	int first;         // the piece the eye is on
 	bool passes;       // through the throat's narrowest place
@@ -30,7 +45,7 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	float le = abs(el);
 	bool inward = ca < 0.0;
 	z.g = geo_leg(b, sigma);
-	z.eye = vec2(eye.x, 0.0);
+	z.eye = vec3(eye.x, 0.0, zone_eye_w(el, eye.y));
 	z.dir = vec2(ca, sa);
 	z.side = el < 0.0 ? -1.0 : 1.0;
 	z.passes = in_ && sigma < g_prof2.y;
@@ -79,7 +94,7 @@ ZonePath zone_way(float el, vec3 eye, vec3 en, float chi) {
 	vec3 tr;
 	vec3 t = normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	bool lensed = geo_exit_ray(el, eye, en, vec4((el < 0.0 ? -1.0 : 1.0) * sc.y, sc.x * t), ca, sa, tr, b, gap, sigma);
-	return zone_path(el, eye, lensed, ca, sa, b, gap, sigma, 31u);
+	return zone_path(el, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
 }
 
 // ---------------------------------------------------------------- a span and the floor

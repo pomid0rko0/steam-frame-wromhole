@@ -1,5 +1,4 @@
-// What a pixel's ray meets, and its colour (after look.gdshaderinc), for the floor's quad (floor.gdshaderinc) and foveation's
-// compute shader (foveation.gdshaderinc): docs/geometry.md, «Как рисуется кадр». After its way
+// What a pixel's ray meets, and its colour (after look.gdshaderinc), for the floor's quad (foveation.gdshaderinc): docs/geometry.md, «Как рисуется кадр». After its way
 // across the zone (geo.gdshaderinc: geo_exit_ray, geo_exit_way or the eye's table, geo_exit_at) the
 // ray is a straight line in universe A or B; along it the floor (R^4's z = -lift), the sky, and, if
 // it came through the curved zone, the bodies out in the flat universes (Renderer's lens list: those

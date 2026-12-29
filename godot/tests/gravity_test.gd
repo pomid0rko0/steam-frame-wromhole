@@ -23,7 +23,7 @@ var step := 0
 var pics := {}
 # [name, where the feet stand on universe A's floor facing -x (chart), degrees up, gravity view]
 # optional last column: centre height. start_lens marks where the floor's quad draws what comes through the curved zone, from the start
-# (floor.gdshaderinc's lens_mark)
+# (Foveation.mark)
 const PICS := [["far", Vector3(20.0, 0.0, 0.0), -70.0, 1], ["under", Vector3(2.5, 0.0, 0.0), -70.0, 1],
 		["under_off", Vector3(2.5, 0.0, 0.0), -70.0, 0], ["start_off", Main.START_POS, 0.0, 0],
 		["start_floor", Main.START_POS, 0.0, 1], ["start_arrows", Main.START_POS, 0.0, 2],
@@ -66,8 +66,7 @@ func _process(_delta: float) -> bool:
 			main.set_gravity_view(p[3])
 			main.place(p[1], Vector3(-1.0, 0.0, 0.0))
 			main.camera.basis = Basis(Vector3.RIGHT, deg_to_rad(p[2]))
-			for m in main.renderer.floor_mats:
-				m.set_shader_parameter("lens_mark", p[0] == "start_lens")
+			main.foveation.mark = p[0] == "start_lens"
 		elif k == 2:
 			var img := root.get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
@@ -188,7 +187,7 @@ func _picture_checks() -> void:
 
 
 ## Between two pictures, over the rows from y0 to y1 (fractions of the height), but where lens (a
-## picture with lens_mark) is blue: (largest difference of a channel, share of pixels that differ by
+## picture with Foveation.mark) is blue: (largest difference of a channel, share of pixels that differ by
 ## more than 4/255, share of the rows' pixels compared).
 static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) -> Vector3:
 	var mx := 0.0
