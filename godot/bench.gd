@@ -192,8 +192,8 @@ var report: BenchReport          # new for each requested rate
 var meter := RateMeter.new()    # fed by main.rate each frame
 var counting := false
 var tour_t := 0.0               # s since the tour began counting (the "tf" lines' time)
-# the pose now: where (START, a floor's point as in PLACES, or the head's l on the axis), degrees right, up,
-# roll, the l's _part. Its place is named from this alone: by the time a line is written the throat may have
+# the pose now: where (START, a floor's point as in PLACES, or the head's l on the axis; BenchPlay's: the feet's
+# l), degrees right, up, roll, the l's _part. Its place is named from this alone: by the time a line is written the throat may have
 # another length (issue #360)
 var pose: Array = [START, 0.0, 0.0, 0.0, ""]
 var saved_pose: Array

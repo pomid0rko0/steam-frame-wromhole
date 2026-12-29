@@ -15,6 +15,7 @@ var log := Lines.new()
 var stamp := 1_000_000_000
 var heads := {}                 # "step at s" of each frame timed: where the head was (_here)
 var last := {}                  # per step: in its last frame
+var frames := []                # per frame on the axis: its "tf" line's l, the head's, _here's third
 var record: Record
 
 
@@ -89,6 +90,10 @@ func _process(_delta: float) -> bool:
 		s.post_us = 1
 		b.frame_timing(stamp, PERIOD, 144.0, s)
 		if s.report.is_valid():
+			var at: Variant = b.tour[b.step].at[0]
+			if at is float and not is_inf(at):
+				var tf: String = s.report.get_bound_arguments()[0]      # it goes to a file of its own
+				frames.append([float(tf.get_slice(" ", 2)), here[0], here[2]])
 			s.report.call(s)
 	if b.running:
 		return false
@@ -97,6 +102,11 @@ func _process(_delta: float) -> bool:
 	U.check("SteamVR's record is whole", record.reason == "", record.reason)
 	U.check("the throat is short again", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH), main.throat_text())
 	_steps()
+	for long: bool in [false, true]:
+		var mine := frames.filter(func(f: Array) -> bool: return f[2] == long)
+		var off := mine.filter(func(f: Array) -> bool: return not absf(f[0] - f[1]) < 0.006)
+		U.check("tf: the l of each frame on the axis, %s throat" % ("the long" if long else "the menu's"),
+				mine.size() > 200 and off.is_empty(), "%d of %d wrong: %s" % [off.size(), mine.size(), off.slice(0, 4)])
 	_misses()
 	_menu()
 	U.finish(self, hmd, [])
