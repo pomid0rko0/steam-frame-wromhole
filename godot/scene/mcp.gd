@@ -143,6 +143,10 @@ func _poll() -> void:
 	if _shot and now - maxi(_requested, eyes.last_ms) > 10000:
 		_shot.fail("No stereo image within 10 seconds")
 		_shot = null
+
+
+## Put the job's next frame into the scene, for the draw that follows.
+func _next() -> void:
 	if not job.is_empty() and not job.step:
 		var clip: Episode = job.get("clip")
 		if clip:
@@ -163,7 +167,7 @@ func _poll() -> void:
 
 func _play(_delta: float) -> void:
 	control.hold()
-	if job.get("step", false):
+	if job.get("step", false) and not views.listening:
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
 		control.step(job.start, job.args, float(job.index) / job.end, job.dt)
@@ -172,7 +176,7 @@ func _play(_delta: float) -> void:
 func _before_draw() -> void:
 	eyes.fit(main.xr_view.size)
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
-	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size():
+	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size() or views.listening:
 		return
 	_store = not control or job.get("step", false)
 	if _store:
@@ -214,8 +218,8 @@ func _drawn() -> void:
 		_publish(_draw)
 		_draw = null
 	_poll()
-	if control:
-		views.listen()
+	if not control or not views.listen():
+		_next()
 
 
 func _publish(f: Frame) -> void:

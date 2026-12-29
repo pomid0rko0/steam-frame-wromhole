@@ -18,7 +18,7 @@ var _far: float
 var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
-var _listening := false
+var listening := false     # this frame is the headset's (listen)
 var _listened := 0
 var _hushed := false
 
@@ -57,19 +57,24 @@ func release() -> void:
 
 ## Between draws. The headset reads its events and pose only as part of a whole frame.
 ## OpenXR's wait without the matching begin and end would block the next wait for good.
-func listen() -> void:
+## True: the next frame is the headset's, and nothing may be drawn in it. SteamVR times that
+## frame like any other of the game. With a replayed scene in it, on a GPU whose clock is down,
+## it comes late. A few of those, and the wearer gets the picture back at half or a third of the
+## frame rate, for up to 1.3 s (#370).
+func listen() -> bool:
 	var now := Time.get_ticks_msec()
-	if _listening or now - _listened < LISTEN_MS:
-		return
+	if now - _listened < LISTEN_MS:
+		return false
 	_listened = now
-	_listening = true
+	listening = true
 	XRServer.add_interface(xr)
+	return true
 
 
 ## After that frame's draw.
 func rest() -> void:
-	if _listening:
-		_listening = false
+	if listening:
+		listening = false
 		if _hushed:
 			_hushed = false
 			Journal.hush(false)
@@ -146,6 +151,6 @@ func _end_frame() -> void:
 	_frame = null
 	# The headset ends its frame next, without a picture on purpose. Godot
 	# would print that as a mistake four times a second.
-	if _listening and not _hushed:
+	if listening and not _hushed:
 		_hushed = true
 		Journal.hush(true)

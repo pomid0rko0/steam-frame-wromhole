@@ -321,7 +321,7 @@ func _in_use() -> void:
 		# Asked as it is drawn: before ControlSession.hold such a frame has the headset's camera.
 		var follows := []
 		var look := func() -> void:
-			if server.views._listening:
+			if server.views.listening:
 				follows.append(main.recentered or main.camera.transform == hmd.head)
 		RenderingServer.frame_pre_draw.connect(look)
 		U.check("listening to the headset", await _listen(3) == 3)
