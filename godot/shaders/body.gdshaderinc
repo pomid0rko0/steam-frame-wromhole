@@ -320,9 +320,7 @@ void vertex() {
 	vec4 arrive;
 #ifdef DIRECT
 	// straight from an eye out in the same flat universe; from anywhere else not at all (all its
-	// corners off the view's right edge). An eye EDGE inside the zone counts as out: here and in the floor's
-	// pass its l may differ by the last digits, and where that pass takes it for out it draws no bodies
-	const float EDGE = 2e-5;         // m: five of l's last digits at the longest throat
+	// corners off the view's right edge)
 	float side = el < 0.0 ? -1.0 : 1.0;
 	vec3 xe = geo_r(abs(el)) * en;
 	vec3 d3 = P.xyz - xe;
@@ -330,7 +328,7 @@ void vertex() {
 	v_eye = xe;
 	float fell = 0.0;
 	arrive = vec4(normalize(d3), 0.0);
-	if (abs(el) >= g_prof.w - EDGE && P.w * side > 0.0) {
+	if (abs(el) >= g_prof.w && P.w * side > 0.0) {
 		vec4 Dv = vec4(side * dot(d3, en), d3 - dot(d3, en) * en);
 		POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + vec3(dot(Dv, ex), dot(Dv, ey), dot(Dv, ez)), 1.0);
 	} else {
