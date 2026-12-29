@@ -45,15 +45,15 @@ static func encode(f: Frame) -> Array:
 	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, f.timing]
 
 
-## An encoded frame with its timing as plain values, too.
+## An encoded frame with its timing as plain values, too, as far as it is known.
 static func timed(row: Array) -> Array:
 	return row.slice(0, 6) + [Frame.measured(row[6])]
 
 
-## Its length and bytes, as FileAccess.store_var writes them. Leaves what it gets as it is, so a worker may
-## do it (history.gd).
+## The length and bytes of an encoded frame with plain timing, as FileAccess.store_var writes them. Leaves
+## what it gets as it is, so a worker may do it (history.gd).
 static func pack(row: Array) -> PackedByteArray:
-	var bytes := var_to_bytes(timed(row))
+	var bytes := var_to_bytes(row)
 	return PackedInt32Array([bytes.size()]).to_byte_array() + bytes
 
 

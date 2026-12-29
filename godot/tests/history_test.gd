@@ -1,7 +1,7 @@
 extends SceneTree
 ## The scene history (scene/history.gd) gives back every frame as it was, whether it is still a row or
 ## packed, and holds all of them in the memory taken for it at the start.
-##   godot --path . --resolution 64x64 --fixed-fps 60 -s res://tests/history_test.gd
+##   godot --path . --resolution 64x64 --fixed-fps 144 -s res://tests/history_test.gd
 
 const U := preload("res://tests/util.gd")
 const Server := preload("res://scene/mcp.gd")
@@ -9,7 +9,8 @@ const History := Server.History
 const Codec := History.Codec
 const Frame := Server.Frame
 const REST := 100       # frames recorded with toys at rest
-const BUSY := 200       # and with every toy there may be on the move
+const BUSY := 100       # and at each of LIFTS with every toy there may be in the throat, its length held
+const LIFTS := [5.0, -1.5, 1.0]    # m
 const NOISE := 0.002    # m and rad of every tracked pose, several times that of a real tracker
 var main: Main
 var hmd
@@ -18,6 +19,17 @@ var server: Server
 var history: History
 var live := {}          # number -> the frame itself
 var was := {}           # and its bytes when it was recorded, all but the timing
+var frames := 0
+
+
+## A history whose thread does not get to its work.
+class Slow extends History:
+	var held := true
+
+	func _compress() -> void:
+		while held:
+			OS.delay_usec(100)
+		super()
 
 
 func _initialize() -> void:
@@ -27,7 +39,22 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.demo = false
 	root.add_child(main)
+	RenderingServer.frame_pre_draw.connect(_pace)
 	_run()
+
+
+## As OpenXR paces them: the toys step for the next frame once this one is recorded (Main._drawn).
+func _pace() -> void:
+	if main.rate.trace.current:
+		main.rate.trace.current.paced_ns = roundi(1e9 / 144.0)
+
+
+## After an error the script goes no further.
+func _process(_delta: float) -> bool:
+	frames += 1
+	if U.stuck(frames, "", 3000, 3000):
+		U.finish(self)
+	return false
 
 
 func _finalize() -> void:
@@ -81,27 +108,25 @@ func _keep(f: Frame) -> void:
 	was[f.number] = var_to_bytes(Codec.encode(f).slice(0, 6))
 
 
-## Record so many frames. A look at any of them meanwhile finds it as it was.
-func _record(count: int, busy: bool) -> void:
+## Record so many frames, with busy the length held. A look at any of them meanwhile finds it as it was.
+func _record(count: int, busy: bool, what: String) -> void:
 	var wrong := []
 	for t in count:
 		if busy:
+			hands[0].set_input(&"dpad_right", true)
 			hmd.head = Transform3D(Basis(Vector3.UP, 0.3 * sin(t * 0.05)) * Basis.from_euler(_noise()), Vector3(0.0, 1.64, 0.0) + _noise())
 			hmd.gaze = (Vector3(0.2 * sin(t * 0.02), 0.0, -1.0) + 5.0 * _noise()).normalized()
 			for h in hands:
 				for pose in [&"grip", &"aim"]:
 					h.set_pose(pose, Transform3D(Basis.from_euler(_noise()), Vector3(0.1, 1.2 + 0.05 * sin(t * 0.03), -0.4) + _noise()),
 							Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
-			if t % 60 == 0:
-				for b in main.toys.world.balls + main.toys.world.cubes:
-					b.U += Vector4(0.0, 0.5, 0.5, 0.0)
-					b.still = 0.0
 		await process_frame
 		_keep(server.current)
 		for n: int in [randi_range(live.keys()[0], history.last), randi_range(maxi(live.keys()[0], history.last - 60), history.last)]:
 			if not _same(history.frame(n), n):
 				wrong.append(n)
-	U.check("any frame while recording, %s" % ("all on the move" if busy else "at rest"), wrong.is_empty(), "wrong: %s" % [wrong.slice(0, 5)])
+	hands[0].set_input(&"dpad_right", false)
+	U.check("any frame while recording, %s" % what, wrong.is_empty(), "wrong: %s" % [wrong.slice(0, 5)])
 
 
 ## Whether f is frame n to the last bit, with what state tells of it.
@@ -110,9 +135,15 @@ func _same(f: Frame, n: int) -> bool:
 			and JSON.stringify(f.describe(), "", false, true) == JSON.stringify(live[n].describe(), "", false, true)
 
 
-func _wait_for_worker() -> void:
-	while history._task >= 0 and not WorkerThreadPool.is_task_completed(history._task):
-		OS.delay_usec(100)
+func _bytes(f: Frame) -> PackedByteArray:
+	return Codec.pack(Codec.timed(Codec.encode(f)))
+
+
+## Until all the frames there may be in blocks are.
+func _wait_for(h: History) -> void:
+	while h._packing:
+		OS.delay_usec(50)
+		h._pack()
 
 
 ## Bytes of the frames that are packed, per frame.
@@ -121,12 +152,13 @@ func _packed(from: int, end: int) -> float:
 	return blocks.reduce(func(sum, b): return sum + b.data.size(), 0.0) / blocks.size() / History.BLOCK
 
 
-## Frame n of a long play made of the busy ones.
-func _again(n: int, some: Array) -> Frame:
+## The next frame of a long play made of the busy ones.
+func _again(h: History, some: Array) -> Frame:
+	var n := h.last + 1
 	var f: Frame = some[n % some.size()]
 	f.number = n
 	f.parent = n - 1
-	f.updates = history._updates + 1
+	f.updates = h._updates + 1
 	f.events = [{"id": "x", "kind": "ball", "action": "created", "reason": "spawn"}] if n % 1000 == 0 else []
 	return f
 
@@ -137,20 +169,18 @@ func _run() -> void:
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	history = server.history
-	while history.last < 60:
+	while history.last < 150:
 		await process_frame
 	var calm := history.last + 1
-	await _record(REST, false)
-	for h in hands:
-		h.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0.1, 1.2, -0.4)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
-	for i in 40:
-		hands[1].set_input(&"by_button", i % 2 == 0)
-		hands[0].set_input(&"ax_button", i % 2 == 0)
-		await process_frame
-		_keep(server.current)
-	var busy := history.last + 1
-	await _record(BUSY, true)
-	U.check("every toy there may be", live[history.last].bodies.size() == BallWorld.MAX_BALLS + BallWorld.MAX_CUBES)
+	await _record(REST, false, "at rest")
+	var busy := []
+	main.hands.beam = true
+	for lift: float in LIFTS:
+		U.fill_throat(main, lift)
+		busy.append(history.last + 1)
+		await _record(BUSY, true, "all toys in the throat at %.1f m, its length held" % lift)
+		U.check("... every toy there may be, the length changing", live[history.last].bodies.size() == BallWorld.MAX_BALLS + BallWorld.MAX_CUBES
+				and live[history.last].settings.length_m > live[busy[-1]].settings.length_m + 0.1)
 
 	# all of them, as a client gets them
 	var numbers := range(calm, history.last + 1)
@@ -159,7 +189,7 @@ func _run() -> void:
 	var wrong := numbers.filter(func(n: int) -> bool: return not _same(reading.next(), n))
 	U.check("every frame, packed and not", wrong.is_empty() and reading.blocks.size() > 10 and reading.rows.size() > FrameTrace.WAIT,
 			"%d blocks, %d rows, wrong: %s" % [reading.blocks.size(), reading.rows.size(), wrong.slice(0, 5)])
-	var timed: Array = range(busy, history._blocks[-1].first).map(history.frame)
+	var timed: Array = range(busy[0], history._blocks[-1].first).map(history.frame)
 	U.check("the GPU's time, some draws late, is in the packed frames", timed.all(func(f: Frame) -> bool: return f.timing.gpu_ms != null and f.timing.next_us != null))
 	var kept := history.frame(calm)
 	kept.restore(main)
@@ -168,49 +198,61 @@ func _run() -> void:
 	U.check("what is made of a restored frame does not change it", _same(kept, calm) and _same(history.frame(calm), calm))
 
 	var rest := _packed(calm, calm + REST - 1)
-	var moving := _packed(busy, busy + BUSY - 1)
-	U.check("a frame takes what is new in it", rest < 0.15 * moving and moving < 0.8 * History.FRAME_BYTES, "%.0f bytes at rest, %.0f all on the move" % [rest, moving])
+	var heavy := busy.map(func(n: int) -> float: return _packed(n, n + BUSY - 1))
+	U.check("a frame takes what is new in it", rest < 0.15 * heavy.min() and heavy.max() < History.FRAME_BYTES,
+			"%.0f bytes at rest; in the throat %s" % [rest, heavy.map(roundi)])
 
 	# As long as a play may be, all of it before the next draw. So no timing is still to come.
 	main.rate.trace.flush()
-	var some := range(busy, busy + BUSY).map(func(n: int) -> Frame: return live[n])
+	var heaviest: int = busy[heavy.find(heavy.max())]
+	var some := range(heaviest, heaviest + BUSY).map(func(n: int) -> Frame: return live[n])
 	var held := history.read([history.last - 100, history.last])
-	var expected := [live[history.last - 100], live[history.last]].map(func(f: Frame) -> PackedByteArray: return Codec.pack(Codec.encode(f)))
+	var expected := [live[history.last - 100], live[history.last]].map(_bytes)
 	var gone := history.last
 	var before := OS.get_static_memory_usage()
 	var most := 0
 	var at_once := 0        # rows freed in one frame
 	for i in 2 * History.CAPACITY:
 		if i % History.BLOCK == 0:
-			_wait_for_worker()
+			_wait_for(history)
 		var rows := history._rows.size() + history._spent.size()
-		history.add(_again(history.last + 1, some))
+		history.add(_again(history, some))
 		at_once = maxi(at_once, rows + 1 - history._rows.size() - history._spent.size())
 		most = maxi(most, OS.get_static_memory_usage() - before)
-	U.check("the memory taken at the start holds the busiest history", most < History.CAPACITY * History.FRAME_BYTES, "%.1f MB of %.1f" % [most / 1048576.0, History.CAPACITY * History.FRAME_BYTES / 1048576.0])
+	U.check("the memory taken at the start holds a history of the heaviest frames", most < History.CAPACITY * History.FRAME_BYTES, "%.1f MB of %.1f" % [most / 1048576.0, History.CAPACITY * History.FRAME_BYTES / 1048576.0])
 	U.check("... and is given back bit by bit", at_once <= 3, "%d rows at once" % at_once)
 	U.check("it has the last of them", history.first() == history.last - History.CAPACITY + 1 and history.has(history.first()) and not history.has(history.first() - 1)
 			and [history.first(), history.last - 5000, history.last].all(func(n: int) -> bool: return history.frame(n).number == n))
-	U.check("... with their events", history.events.size() == History.CAPACITY / 1000 and history.events[0].frame >= history.first())
+	var told := history.events(history.first(), history.last)
+	U.check("... with their events", told.size() == History.CAPACITY / 1000 and told.all(func(e: Dictionary) -> bool: return e.frame % 1000 == 0 and e.id == "x")
+			and history._events.size() <= told.size() + 1 and history.events(told[1].frame, told[2].frame) == told.slice(1, 3))
 	held.open()
 	U.check("who holds a frame reads it long after it has gone", not history.has(gone) and expected.all(func(bytes: PackedByteArray) -> bool:
-			return Codec.pack(Codec.encode(held.next())) == bytes))
+			return _bytes(held.next()) == bytes))
 
-	# No worker has time for the history.
-	var busy_pool := [true]
-	var tasks := range(OS.get_processor_count()).map(func(_i: int) -> int: return WorkerThreadPool.add_task(func() -> void:
-		while busy_pool[0]:
-			OS.delay_usec(200)))
+	# The thread does not get to its work for a while.
+	var slow := Slow.new(main.rate.trace)
 	for i in 200:
-		history.add(_again(history.last + 1, some))
-	var waiting := history._rows.size()
-	var all := range(history.last - 199, history.last + 1)
-	U.check("while no worker has the time, no frame is lost", waiting > 200 - History.BLOCK and all.all(func(n: int) -> bool: return history.frame(n).number == n), "%d rows" % waiting)
-	busy_pool[0] = false
-	tasks.map(WorkerThreadPool.wait_for_task_completion)
+		slow.add(_again(slow, some))
+	U.check("while the thread is held up no frame is lost, and the main thread does not do its work", slow._rows.size() == 200 and slow._made.is_empty()
+			and range(1, 201).all(func(n: int) -> bool: return slow.frame(n).number == n), "%d rows" % slow._rows.size())
+	slow.held = false
 	for i in 200:
-		_wait_for_worker()
-		history.add(_again(history.last + 1, some))
-	U.check("... and then it catches up", history._rows.size() + history._spent.size() < 3 * History.BLOCK and history.frame(all[0]).number == all[0],
-			"%d rows, %d to free" % [history._rows.size(), history._spent.size()])
+		_wait_for(slow)
+		slow.add(_again(slow, some))
+	U.check("... and then it catches up", slow._rows.size() + slow._spent.size() < 3 * History.BLOCK and slow.frame(1).number == 1,
+			"%d rows, %d to free" % [slow._rows.size(), slow._spent.size()])
+	var newest: History.Reading = slow.read(range(slow.last - 19, slow.last + 1))
+	var rows := newest.rows.duplicate()
+	newest.open()
+	U.check("a worker leaves the rows it reads to the main thread", rows.size() >= 10 and newest.rows == rows)
+	var spent := slow._spent.size()
+	newest = null
+	U.check("... which does not free them all at once when the reader goes", slow._spent.size() == spent + rows.size())
+	var row: Array = slow._rows[0]
+	slow._packing = [row]
+	slow._compress()
+	U.check("... nor does the thread that packs them", slow._packing == [row] and row.size() == 7)
+	slow._packing = []
+	slow.close()
 	U.finish(self)

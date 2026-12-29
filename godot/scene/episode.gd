@@ -25,7 +25,7 @@ var info: Dictionary
 var source: Frame
 var difference := {}
 var events := []
-var rest := []        # the last frames of a save, which the history had not packed yet
+var rest: History.Reading    # of a save, with the last frames, which the history had not packed yet
 var _file: FileAccess
 var _raw := PackedByteArray()               # of a save, what is not in _blocks yet
 var _blocks: Array[PackedByteArray] = []    # compressed
@@ -78,7 +78,7 @@ func _compress() -> void:
 
 ## On a worker, after the last frame. Never leaves a partial file under an episode's name.
 func write() -> String:
-	for row: Array in rest:
+	for row: Array in rest.rows:
 		_raw.append_array(Codec.pack(row))
 	_compress()
 	if DirAccess.open("user://").is_link("episodes") or DirAccess.make_dir_recursive_absolute(DIRECTORY) != OK:

@@ -101,7 +101,7 @@ class Cube extends Body:
 	var w := Vector3.ZERO            # angular velocity, body coordinates (rad/s)
 	var half := 0.0                  # half the edge length
 	# what touched it when it fell asleep (_fall_asleep), a _spot each: names and values, as
-	# scene/episode.gd stores a body's fields as plain data
+	# scene/codec.gd stores a body's fields as plain data
 	var rest: Array = []
 	var up := Vector4.ZERO           # which way was up when it came to rest (_up)
 

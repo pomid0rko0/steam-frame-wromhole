@@ -135,12 +135,7 @@ func _poll() -> void:
 				control.simulate(clip.source, previous)
 				return
 		else:
-			var painted: String = job.args.get("changes", {}).get("color", {}).get("object", "")
 			job.reference = history.frame(job.index)
-			if painted != "" and not job.reference.body(painted):
-				controller.fail("Object absent at frame %d" % job.index)
-				job = {}
-				return
 		control.show(job.reference, job.args.get("changes", {}))
 
 
@@ -365,11 +360,15 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if error != "":
 		c.fail(error)
 	elif tool == "replay":
-		_show("", c, args, null)
+		var painted: String = args.get("changes", {}).get("color", {}).get("object", "")
+		var absent := history.lacks(painted, first, end) if painted != "" else 0
+		if absent:
+			c.fail("Object absent at frame %d" % absent)
+		else:
+			_show("", c, args, null)
 	else:
 		var clip := Episode.new(main.scene, c)
-		clip.begin(first, end, build, main.build_info,
-				history.events.filter(func(e: Dictionary) -> bool: return e.frame >= first and e.frame <= end))
+		clip.begin(first, end, build, main.build_info, history.events(first, end))
 		c.gather(_save.bind(c, clip, history.read(range(first, end + 1))))
 
 
@@ -390,7 +389,7 @@ func _recalled(frames: History.Reading, c: Peer, tool: String, args: Dictionary)
 ## Give the next block to a worker. The game may be recording again before the last of them.
 func _save(c: Peer, clip: Episode, frames: History.Reading) -> bool:
 	if frames.blocks.is_empty():
-		clip.rest = frames.rows
+		clip.rest = frames
 		c.work(clip.write, _saved.bind(c, clip))
 		return false
 	c.work(clip.add.bind(frames.blocks.pop_front(), frames.numbers))

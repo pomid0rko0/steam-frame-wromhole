@@ -1,10 +1,12 @@
 extends RefCounted
 ## The last CAPACITY recorded frames. Most of a frame is what the one before had: settings, the menu's
 ## rows, toys at rest, every name and type. As objects they took 20 to 34 KB each. So only the newest stay
-## as they are. A worker turns BLOCK of them at a time into the bytes they have in an episode's file
-## (codec.gd) and compresses these together, where a frame costs what is new in it: 0.2 to 2 KB.
+## as they are. A thread turns BLOCK of them at a time into the bytes they have in an episode's file
+## (codec.gd) and compresses these together, where a frame costs what is new in it: 0.2 to 4 KB.
+## The thread is the history's own. The first block takes over a megabyte that a thread then keeps, and
+## in the pool each of them would come to it sooner or later, in the middle of play.
 ##
-## A worker must not copy or free the game's values, nor ask an object for them. Godot keeps each
+## This thread or a worker must not copy or free the game's values, nor ask an object for them. Godot keeps each
 ## Transform3D and Projection in a pool of all threads and looks up the object of each Callable in a list
 ## of them, behind locks that spin. A worker that loses its core in there holds the main thread up until
 ## it gets it back: 12 ms on a busy PC. So it leaves the rows it gets as they are: var_to_bytes reads them in
@@ -14,7 +16,7 @@ const Codec := preload("res://scene/codec.gd")
 const Frame := preload("res://scene/frame.gd")
 const CAPACITY := preload("res://scene/tools.gd").HISTORY
 const BLOCK := 24               # frames. More hardly take less, but reading one of them unpacks all
-const FRAME_BYTES := 3 << 10    # a frame with every toy on the move and a tracker's noise, 2 KB, and the heap's own needs
+const FRAME_BYTES := 5 << 10    # the heaviest frame known (tests/history_test.gd), 4.2 KB, and the heap's own needs
 
 
 ## Never changes, so a worker may read it while the history drops it.
@@ -49,8 +51,9 @@ class Block:
 class Reading:
 	var numbers: Array              # of the frames, in order
 	var blocks: Array[Block] = []   # with the first of them
-	var rows: Array                 # and the rest, not packed yet. Freed with this, by the main thread
+	var rows: Array                 # and the rest, not packed yet
 	var _packed: Array[PackedByteArray] = []
+	var _spent: Array               # the history's
 
 	## Before the first of them, on a worker if someone may be wearing the headset.
 	func open() -> void:
@@ -63,17 +66,25 @@ class Reading:
 	func next() -> Frame:
 		return Codec.unpack(_packed.pop_back())
 
+	## This may be the last to have the rows, and all of them freed at once would take a frame's time.
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			_spent.append_array(rows)
+
 
 var last := 0
-var events := []                # of its frames, each with their number and time
+var _events := []               # [frame, its time, its list of events] where there are any, and the last frame
 var _breaks := []               # [frame, whether it goes on from another than the one before, or steps are missing]
 var _updates := 0               # of the last frame
 var _rows := []                 # the newest frames (Codec.encode)
+var _timed := 0                 # how many of them, the oldest, have their timing complete and plain
 var _blocks: Array[Block] = []  # those before them
-var _spent := []                # rows that are in a block now. Freed one by one: all at once they would take a frame's time
+var _spent := []                # rows nobody needs, freed bit by bit
 var _trace: FrameTrace
-var _task := -1                 # the worker's, makes _made of _packing
-var _packing := []              # the first BLOCK of _rows. Held here, so that the worker is never the last to let one go
+var _thread := Thread.new()
+var _given := Semaphore.new()   # _packing is the thread's, until
+var _done := Semaphore.new()    # _made has it
+var _packing := []              # the first BLOCK of _rows. Held here, so that the thread is never the last to let one go
 var _made: PackedByteArray
 var _made_size := 0
 var _top: PackedByteArray       # _reserve
@@ -82,6 +93,7 @@ var _top: PackedByteArray       # _reserve
 func _init(trace: FrameTrace) -> void:
 	_trace = trace
 	_reserve(CAPACITY * FRAME_BYTES)
+	_thread.start(_work)
 
 
 ## Take the memory of a full history now, while the app starts. Otherwise the heap grows in play, 2 MB at
@@ -102,11 +114,13 @@ func _reserve(bytes: int) -> void:
 	_top = blocks[-1]
 
 
-## Before it goes: the worker may still be at it.
+## Before it goes, or its thread would never end.
 func close() -> void:
-	if _task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_task)
-		_task = -1
+	if _packing:
+		_done.wait()
+		_packing = []
+	_given.post()
+	_thread.wait_to_finish()
 
 
 func first() -> int:
@@ -121,8 +135,10 @@ func has(n: int) -> bool:
 func add(f: Frame) -> void:
 	if f.parent != last or f.updates != _updates + 1:
 		_breaks.append([f.number, f.parent != last])
-	for e: Dictionary in f.events:
-		events.append(e.merged({"frame": f.number, "us": f.us}))
+	# The scene may add to a list until the next step begins another (Main.advance). So what is empty goes only now.
+	if _events and _events[-1][2].is_empty():
+		_events.pop_back()
+	_events.append([f.number, f.us, f.events])
 	last = f.number
 	_updates = f.updates
 	_rows.append(Codec.encode(f))
@@ -130,32 +146,42 @@ func add(f: Frame) -> void:
 	_pack()
 	while _blocks and _blocks[0].first + BLOCK <= first():
 		_blocks.pop_front()
-	while events and events[0].frame < first():
-		events.pop_front()
+	while _events[0][0] < first():
+		_events.pop_front()
 	while _breaks and _breaks[0][0] <= first():
 		_breaks.pop_front()
 
 
-## The oldest rows, once their timing is complete: the GPU's part of it comes some draws late. While no
-## worker has the time they stay rows.
+## The oldest rows, once their timing is complete: the GPU's part of it comes some draws late. While the
+## thread does not get to it they stay rows.
 func _pack() -> void:
-	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
-		WorkerThreadPool.wait_for_task_completion(_task)
-		_task = -1
-		# A copy, as _reserve has taken the memory for the main thread's heap. Each worker has its own.
+	while _timed < _rows.size() and not _trace.recent.has(_rows[_timed][6]):
+		_rows[_timed][6] = Frame.measured(_rows[_timed][6])
+		_timed += 1
+	if _packing and _done.try_wait():
+		# A copy, as _reserve has taken the memory for the main thread's heap. Each thread has its own.
 		var data := PackedByteArray()
 		data.append_array(_made)
 		_made = PackedByteArray()
 		_blocks.append(Block.new(last - _rows.size() + 1, data, _made_size))
 		_rows = _rows.slice(BLOCK)
+		_timed -= BLOCK
 		_spent.append_array(_packing)
 		_packing = []
-	if _task < 0 and _rows.size() >= BLOCK and not _trace.recent.has(_rows[BLOCK - 1][6]):
+	if _packing.is_empty() and _timed >= BLOCK:
 		_packing = _rows.slice(0, BLOCK)
-		_task = WorkerThreadPool.add_task(_compress, false, "scene: history")
+		_given.post()
 
 
-## On a worker.
+func _work() -> void:
+	while true:
+		_given.wait()
+		if _packing.is_empty():
+			return
+		_compress()
+		_done.post()
+
+
 func _compress() -> void:
 	var all := PackedByteArray()
 	for row: Array in _packing:
@@ -168,10 +194,11 @@ func _compress() -> void:
 func read(numbers: Array) -> Reading:
 	var r := Reading.new()
 	r.numbers = numbers
+	r._spent = _spent
 	var fresh := last - _rows.size() + 1
 	var packed := numbers.bsearch(fresh)      # how many of them are in blocks
-	# The trace may still be writing the timing of the last ones, so no worker may read it.
-	r.rows = numbers.slice(packed).map(func(n: int) -> Array: return Codec.timed(_rows[n - fresh]))
+	r.rows = numbers.slice(packed).map(func(n: int) -> Array:
+		return _rows[n - fresh] if n - fresh < _timed else Codec.timed(_rows[n - fresh]))
 	if packed > 0:
 		var start := _blocks[0].first
 		r.blocks = _blocks.slice((numbers[0] - start) / BLOCK, (numbers[packed - 1] - start) / BLOCK + 1)
@@ -183,6 +210,25 @@ func frame(n: int) -> Frame:
 	var r := read([n])
 	r.open()
 	return r.next()
+
+
+## What happened to the toys in these frames, each with its frame and time.
+func events(from: int, end: int) -> Array:
+	var out := []
+	for entry: Array in _events:
+		if entry[0] >= from and entry[0] <= end:
+			out.append_array(entry[2].map(func(e: Dictionary) -> Dictionary: return e.merged({"frame": entry[0], "us": entry[1]})))
+	return out
+
+
+## The first of these frames, one recording, that does not have the toy. 0: all have it.
+func lacks(toy: String, from: int, end: int) -> int:
+	if not frame(from).body(toy):
+		return from
+	for e: Dictionary in events(from + 1, end):
+		if e.id == toy and e.action == "removed":
+			return e.frame
+	return 0
 
 
 ## Why these frames are not one recording, "" if they are. every_step: no step of the simulation is missing either.

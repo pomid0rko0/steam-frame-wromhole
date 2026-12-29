@@ -20,6 +20,7 @@ const BLOCKS := History.CAPACITY / History.BLOCK - 5    # of a whole history, pa
 ## What a call for the whole history may cost the main thread in one frame beyond one for SHORT. On the
 ## Frame 1000 lines take 0.2 ms, as much as the game spends on a long reply (Peer.SLICE_US).
 const LINES := 1000
+const READ := 2500              # and what one frame read from the history may
 const BYTES := 10000            # in all. Reading the counters is up to 800 of them
 ## What the engine does inside a line nothing here counts, so that is timed: the best of PASSES, as a
 ## machine shared with others stalls.
@@ -213,9 +214,10 @@ func _fill() -> void:
 	var history := server.history
 	for i in History.CAPACITY:
 		history.add(_recorded(whole + i))
-		# These come faster than a worker packs them.
-		while history._rows.size() > 2 * History.BLOCK and not WorkerThreadPool.is_task_completed(history._task):
+		# These come faster than they are packed.
+		while history._rows.size() > 2 * History.BLOCK:
 			OS.delay_usec(50)
+			history._pack()
 	server.current = history.frame(history.last)
 	server.control.original = server.current     # the game goes on from there
 	U.check("a whole history, every toy there may be", server.history.first() == whole and history.frame(whole).number == whole
@@ -268,8 +270,8 @@ func _cost(tool: String, count: int) -> Dictionary:
 	return cost
 
 
-## Whoever wears the headset must not notice that an agent reads the history: a worker unpacks it, and
-## the frames of the game go on until it has the time.
+## Whoever wears the headset must not notice that an agent reads the history: a worker unpacks it, the
+## game goes on until it has the time, and then no draw has to wait for more than one frame to be made of it.
 func _read() -> void:
 	var from := {"history": {"first": server.history.first(), "last": server.history.last, "samples": 120}, "state": {"frame": server.history.first() + 50},
 			"logs": {"frame": server.history.first() + 50, "limit": 1}}
@@ -278,13 +280,16 @@ func _read() -> void:
 		hold.everyone()
 		client.begin("tools/call", {"name": tool, "arguments": from[tool]})
 		var peer = server.clients[-1]
-		await _until(func() -> bool: return peer._task >= 0)
 		await _watch()
+		await _until(func() -> bool: return peer._task >= 0)
 		for i in 5:
 			await process_frame
-		U.check("%s of old frames waits for a worker, the main thread does not" % tool, hold.holds and peer._then.is_valid() and most.lines < LINES, "%d lines" % most.lines)
+		U.check("%s of old frames waits for a worker, the main thread does not" % tool, hold.holds and peer._then.is_valid())
 		hold.let_go()
 		await _reply(tool)
+		for i in 5:
+			await process_frame
+		U.check("... and in no frame runs much script for it", most.lines < READ, "%d lines" % most.lines)
 
 
 ## A recording as long as the whole history costs the main thread no more in any frame than a short one.
@@ -346,7 +351,7 @@ func _begin_save(taken := 3) -> Array:
 	await _until(func() -> bool: return peer._piece.is_valid())
 	var left: Array = peer._piece.get_bound_arguments()[2].blocks
 	await _until(func() -> bool: return left.size() <= server.history._blocks.size() - taken)
-	U.check("a save is under way", peer._piece.is_valid() and left.size() > BLOCKS - 100, "%d blocks left" % left.size())
+	U.check("a save is under way", peer._piece.is_valid() and left.size() > BLOCKS - 20, "%d blocks left" % left.size())
 	return left
 
 
@@ -428,6 +433,7 @@ func _worn_while_replaying() -> void:
 
 ## What is not one recording is neither saved nor replayed.
 func _broken_ranges() -> void:
+	RenderingServer.frame_pre_draw.connect(_pace)
 	for i in 5:
 		await process_frame
 	var toy: String = main.toys.world.balls[0].id
@@ -453,16 +459,27 @@ func _broken_ranges() -> void:
 	await _no("a toy that is not there any more", "Object absent at frame %d" % gone)
 	client.begin("tools/call", {"name": "replay", "arguments": {"first": gone - 3, "changes": {"color": {"object": "no such toy", "rgb": [1, 0, 0]}}}})
 	await _no("a toy that was never there", "Object absent at frame %d" % (gone - 3))
-	await _call("replay", {"first": shown + 1})
-	var branch: int = (await _call("step")).get("frame", 0)
-	await _call("step", {"frames": 3})
-	for tool in ["save_episode", "replay"]:
-		client.begin("tools/call", {"name": tool, "arguments": {"first": shown, "last": server.history.last}})
-		await _no("another branch, %s" % tool, "branch at frame %d" % branch)
+	# Of the second branch only the frame it comes from tells: it takes the next step after the first one's last.
+	for steps in [3, 1]:
+		await _call("replay", {"first": shown + (1 if steps == 3 else 4)})
+		var branch := server.history.last + 1
+		await _call("step", {"frames": steps})
+		for tool in ["save_episode", "replay"]:
+			client.begin("tools/call", {"name": tool, "arguments": {"first": branch - 1, "last": server.history.last}})
+			await _no("another branch, %s" % tool, "branch at frame %d" % branch)
+	U.check("... whose steps would fit", not server.history._breaks.is_empty() and server.history.frame(server.history.last).updates
+			== server.history.frame(server.history.last - 1).updates + 1)
 	U.check("no file is left of them", _files() == before)
+	RenderingServer.frame_pre_draw.disconnect(_pace)
 	await _call("release")
 	client.close()
 	server.free()
+
+
+## As OpenXR does: what happens to the toys after a frame is recorded belongs to the next one (Main._drawn).
+func _pace() -> void:
+	if main.rate.trace.current:
+		main.rate.trace.current.paced_ns = roundi(1e9 / 60.0)
 
 
 ## Nobody will learn the episode's name. Control ends with the client as always.
@@ -474,17 +491,19 @@ func _gone_while_saving() -> void:
 			client.send({"method": "notifications/cancelled", "params": {"requestId": client.serial}})
 		client.close()
 		await _until(func() -> bool: return server.control == null and server.clients.is_empty())
-		U.check("the client goes in the middle of a save%s: control ends at once, and no file is left" % (" and says so" if says_so else ""), left.size() > BLOCKS - 100 and _files() == before, "%d blocks left" % left.size())
+		U.check("the client goes in the middle of a save%s: control ends at once, and no file is left" % (" and says so" if says_so else ""), left.size() > BLOCKS - 20 and _files() == before, "%d blocks left" % left.size())
 		await client.open(server.server.get_local_port())
 		await _take()
 	var clip := Episode.new(main.scene, server.clients[-1])
 	var frames := server.history.read(range(server.history.last - 499, server.history.last + 1))
 	clip.begin(server.history.last - 499, server.history.last, "test", {}, [])
-	clip.rest = frames.rows
+	clip.rest = frames
 	for block in frames.blocks:
 		clip.add(block, frames.numbers)
 	clip.client.gone = true
+	var rows := frames.rows.duplicate()
 	var said := clip.write()
+	U.check("a worker leaves the rows to the main thread", rows.size() > 10 and frames.rows == rows)
 	clip.client.gone = false
 	U.check("it goes while the file is being written: no file is left", said != "" and _files() == before, said)
 
@@ -503,12 +522,13 @@ func _exit_while_opening(id: String) -> void:
 	U.check("the server goes before an episode is open", peer._task < 0)
 
 
-## A server with the history of the last one, or with none.
+## A server with what the history of the last one had, or with none.
 func _serve(was := []) -> void:
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	if was:
-		server.history = was[0]
+		for key: StringName in [&"last", &"_events", &"_breaks", &"_updates", &"_rows", &"_timed", &"_blocks"]:
+			server.history.set(key, was[0].get(key))
 		server.current = was[1]
 	for i in 12:
 		await process_frame

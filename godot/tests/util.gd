@@ -90,6 +90,37 @@ static func length_row(main: Node) -> Menu.Row:
 	return null
 
 
+## Every toy there may be, in the throat, its centre lift metres high, and the menu open at the row of its length.
+## Held there (the D-pad of the left hand), it makes the heaviest frames of the game (issues #336, #375).
+static func fill_throat(main: Node, lift: float) -> void:
+	main.menu.set_open(false)
+	main.set_length(Main.LENGTH)
+	main.set_lift(lift)
+	var sp: WormholeSpace = main.space
+	var world: BallWorld = main.toys.world
+	world.balls.clear()
+	world.cubes.clear()
+	var floored := absf(sp.lift) < sp.rho0      # the floor cuts the throat: they lie on it
+	var low := func(angle: float) -> Vector3:
+		var z := -sp.lift / sp.rho0 - 0.02      # settle brings it up from there
+		return Vector3(sqrt(1.0 - z * z) * cos(angle), sqrt(1.0 - z * z) * sin(angle), z)
+	for i in BallWorld.MAX_BALLS:
+		var n: Vector3 = low.call(0.3 * i) if floored else Vector3(0.75, 0.1 * i - 0.35, 0.66).normalized()
+		var ball := world.add((0.7 - 0.2 * i) * sp.Lc, n, Vector4.ZERO, 0.3, Color.RED)
+		if floored:
+			world.settle(ball)
+	for i in BallWorld.MAX_CUBES:
+		var n: Vector3 = low.call(0.3 * (i + 0.5)) if floored else Vector3(0.6, 0.5 - 0.2 * i, 0.62).normalized()
+		var e := n.cross(Vector3(0.0, 0.0, 1.0)).normalized()
+		var g := n.cross(e)
+		var cube := world.add_cube((0.28 * i - 0.7) * sp.Lc, n, Vector4.ZERO,
+				[Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, g.x, g.y, g.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN)
+		if floored:
+			world.settle(cube)
+	main.menu.set_open(true)
+	main.menu.select("length")
+
+
 ## The settings with the throat as a wearer left it, for the next start of the app (Menu._slid).
 static func keep_throat(length: float, lift: float) -> void:
 	var cfg := ConfigFile.new()
