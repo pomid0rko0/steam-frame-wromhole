@@ -83,13 +83,13 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	// the ray that winds for ever no two need the same.
 	uint left = bodies, n = 0u, end = 0u, code = 0u;
 	int i = -1, j = 0, met = 0;     // the body (-1, the next is to be taken), which of its spans, and what is known of it: near_meet's
-	float az = 0.0, round_ = 0.0, f = 0.0, side = 0.0, reach = 0.0, least = 0.0;
+	float az = 0.0, round_ = 0.0, f = 0.0, side = 0.0, in_plane = 0.0, reach = 0.0, least = 0.0;
 	vec2 by = vec2(0.0);
 	bool plane = false;             // the ray's own plane passes it
 	for (int turn = 0; turn < ZONE_TURNS; turn++) {
 		for (int k = 0; n < end || left != 0u || i >= 0; k++) {
 			if (n < end) {
-				if ((code & NEAR_IN) != 0u || !near_past(n, f, by.x, side, az, turned, least, reach)) break;
+				if ((code & NEAR_IN) != 0u || !near_past(n, f, by.x, side, in_plane, az, turned, least, reach)) break;
 				n++;
 				continue;
 			}
@@ -112,9 +112,12 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 				left &= left - 1u;
 				vec4 C = ZONE_ROW(i, 0), sc = ZONE_ROW(i, 3);
 				bool cube = sc.x < 0.0;
-				float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside));
+				// (its centre beside the eye's direction, in the plane and off it: not by the difference of two squares, of which float32
+				// leaves nothing in a throat a hundred metres wide)
+				float off = abs(dot(C.xyz, aside));
+				in_plane = dot(C.xyz, s.t);
 				reach = zone_reach(cube, abs(sc.x));
-				side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
+				side = length(vec2(in_plane, off));
 				round_ = turned * (side + reach);
 				plane = off < reach;
 				float past = max(off - round_, 0.0);
@@ -125,7 +128,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 					continue;
 				}
 				// how far this ray's plane is turned from that of the body's centre, for the span's bounds
-				az = geo_acos(clamp(dot(C.xyz - along * e.yzw, s.t) / max(side, GEO_TINY20), -1.0, 1.0));
+				az = geo_atan2(off, in_plane);
 				j = 0;
 				met = 0;
 			}
@@ -188,10 +191,11 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 				i = int(findLSB(left));
 				left &= left - 1u;
 				C = ZONE_ROW(i, 0);
-				float along = dot(C.xyz, e.yzw), size = ZONE_ROW(i, 3).x;
-				side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
+				float size = ZONE_ROW(i, 3).x;
+				vec2 beside = vec2(dot(C.xyz, t), dot(C.xyz, aside));
+				side = length(beside);
 				reach = zone_reach(size < 0.0, abs(size));
-				turn = geo_atan2(dot(C.xyz, aside), dot(C.xyz, t));
+				turn = geo_atan2(beside.y, beside.x);
 				k = first - 1;
 			}
 			k++;

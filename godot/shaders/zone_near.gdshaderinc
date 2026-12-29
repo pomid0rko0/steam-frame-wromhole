@@ -109,16 +109,16 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 const float NEAR_KIND = 1e3;
 
 #ifdef NEAR_SEARCH
-// Whether by that all the rays pass the body by which are off the one at f, whose plane has the centre at (side cos az) from the
-// eye's direction, by no more than wide across the span and turned round that direction. least: within that of the centre's
+// Whether by that all the rays pass the body by which are off the one at f by no more than wide across the span and turned round the
+// eye's direction. The centre is side metres from that direction, in_plane of them in the ray's plane, which is az round from it. least: within that of the centre's
 // projection a ray may be in the body
-bool near_past(uint n, float f, float wide, float side, float az, float turned, float least, float reach) {
+bool near_past(uint n, float f, float wide, float side, float in_plane, float az, float turned, float least, float reach) {
 	vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
 	int kind = int(a.w / NEAR_KIND + 0.5);
 	if (kind == 0 || kind >= 8) return false;
 	if (kind == 5 && az - turned > 0.5 * GEO_PI || kind == 6 && az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? side : -side);
-	least += abs(side * cos(az) - at) + wide * (abs(a.y) + 2.0 * abs(a.z)) + a.w - NEAR_KIND * float(kind);
+	least += abs(in_plane - at) + wide * (abs(a.y) + 2.0 * abs(a.z)) + a.w - NEAR_KIND * float(kind);
 	return least < 2.0 * reach && abs(a.x + f * (a.y + f * a.z)) > least;
 }
 
