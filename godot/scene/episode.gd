@@ -78,8 +78,8 @@ func _compress() -> void:
 
 ## On a worker, after the last frame. Never leaves a partial file under an episode's name.
 func write() -> String:
-	for row: Array in rest.rows:
-		_raw.append_array(Codec.pack(row))
+	for frame in rest.loose():
+		_raw.append_array(frame)
 	_compress()
 	if DirAccess.open("user://").is_link("episodes") or DirAccess.make_dir_recursive_absolute(DIRECTORY) != OK:
 		return "Cannot create the episode directory"

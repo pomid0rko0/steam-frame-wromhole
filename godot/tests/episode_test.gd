@@ -215,9 +215,9 @@ func _fill() -> void:
 	for i in History.CAPACITY:
 		history.add(_recorded(whole + i))
 		# These come faster than they are packed.
-		while history._rows.size() > 2 * History.BLOCK:
+		while history._times.size() > 2 * History.BLOCK:
 			OS.delay_usec(50)
-			history._pack()
+			history._hand_over()
 	server.current = history.frame(history.last)
 	server.control.original = server.current     # the game goes on from there
 	U.check("a whole history, every toy there may be", server.history.first() == whole and history.frame(whole).number == whole
@@ -326,7 +326,10 @@ func _expected(first: int, end: int) -> PackedByteArray:
 	out.put_var([Codec.schema, clip._scene, {"build": "test", "marker": main.build_info,
 			"engine": Engine.get_version_info().string, "first": first, "last": end}])
 	for n in range(first, end + 1):
-		out.put_var(Codec.timed(Codec.encode(_recorded(n))))
+		var f := _recorded(n)
+		var row := Codec.encode(f)
+		row[6] = Frame.measured(f.timing)
+		out.put_var(row)
 	return out.data_array
 
 
@@ -510,9 +513,9 @@ func _gone_while_saving() -> void:
 	for block in frames.blocks:
 		clip.add(block, frames.numbers)
 	clip.client.gone = true
-	var rows := frames.rows.duplicate()
+	var rest := frames.rest.duplicate(true)
 	var said := clip.write()
-	U.check("a worker leaves the rows to the main thread", rows.size() > 10 and frames.rows == rows)
+	U.check("a worker leaves the rows to the main thread", rest.size() > 10 and rest.any(func(r: Array) -> bool: return r[0] is Array) and frames.rest == rest)
 	clip.client.gone = false
 	U.check("it goes while the file is being written: no file is left", said != "" and _files() == before, said)
 
@@ -536,7 +539,7 @@ func _serve(was := []) -> void:
 	server = Server.new(main, "test", 0)
 	main.add_child(server)
 	if was:
-		for key: StringName in [&"last", &"_events", &"_toys", &"_bodies", &"_breaks", &"_updates", &"_rows", &"_timed", &"_blocks"]:
+		for key: StringName in [&"last", &"_events", &"_toys", &"_bodies", &"_breaks", &"_updates", &"_rows", &"_bytes", &"_times", &"_timed", &"_blocks"]:
 			server.history.set(key, was[0].get(key))
 		server.current = was[1]
 	for i in 12:

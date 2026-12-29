@@ -24,8 +24,8 @@ static func _places_of_links(script: Script) -> Array:
 	return range(names.size()).filter(func(i): return names[i] in objects)
 
 
-## The frame as an array of its own values, no copies, and with a FrameTrace.Sample as it is, whose last
-## numbers come some draws late. Hands.update gives each hand one of the inputs, and Frame.record saves
+## The frame as an array of its own values, no copies. The last place is its timing's, whose last numbers
+## come some draws late (whole). Hands.update gives each hand one of the inputs, and Frame.record saves
 ## every toy a hand refers to, so each link has its place.
 static func encode(f: Frame) -> Array:
 	var nodes := f.state.keys()
@@ -42,19 +42,15 @@ static func encode(f: Frame) -> Array:
 					refs.append(i)
 					row[i] = links.find(row[i])
 		graph.append([type, row, refs])
-	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, f.timing]
+	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, null]
 
 
-## An encoded frame with its timing as plain values, too, as far as it is known.
-static func timed(row: Array) -> Array:
-	return row.slice(0, 6) + [Frame.measured(row[6])]
-
-
-## The length and bytes of an encoded frame with plain timing, as FileAccess.store_var writes them. Leaves
-## what it gets as it is, so a worker may do it (history.gd).
-static func pack(row: Array) -> PackedByteArray:
-	var bytes := var_to_bytes(row)
-	return PackedInt32Array([bytes.size()]).to_byte_array() + bytes
+## A frame's length and bytes, as FileAccess.store_var writes them, from var_to_bytes of its array and its
+## timing as plain values. An array's bytes are its items' one after another, so the timing's take the
+## place of the last four, which say null.
+static func whole(bytes: PackedByteArray, timing: Variant) -> PackedByteArray:
+	var time := var_to_bytes(timing)
+	return PackedInt32Array([bytes.size() - 4 + time.size()]).to_byte_array() + bytes.slice(0, -4) + time
 
 
 static func unpack(bytes: PackedByteArray) -> Frame:

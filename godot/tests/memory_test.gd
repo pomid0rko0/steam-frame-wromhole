@@ -61,9 +61,9 @@ func _fill() -> void:
 		f.parent = history.last
 		f.number = history.last + 1
 		history.add(f)
-		while history._rows.size() > 2 * History.BLOCK:
+		while history._times.size() > 2 * History.BLOCK:
 			OS.delay_usec(50)
-			history._pack()
+			history._hand_over()
 
 
 func _process(_delta: float) -> bool:
