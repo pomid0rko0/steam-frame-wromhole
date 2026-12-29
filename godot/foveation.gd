@@ -98,10 +98,9 @@ var _probes: RID                    # what the tiles' first rays saw (its ZonePr
 var _cells: RID                     # the squares at their outlines, a texture (cells_img)
 var _pixels: RID                    # their pixels to look at (its ZonePixels), and what those show, a texture (outline_img)
 var _pixels_seen: RID
-var _brinks: RID                    # the outline nearest to each texel (its ZONE_OF 0), a layer per eye
 var _cells_n: RID                   # how many (its ZoneCellCount)
 var _cells_cmd: RID                 # their mesh's draw command (set_outlines)
-var _stamp := 0                     # the frame's, 1 .. 2^17: what a square of an older one has not
+var _stamp := 0                     # the frame's, 1 .. 2^20: what a square of an older one has not
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
 var _zone_n := 0                    # how many
 var _mutex := Mutex.new()
@@ -221,7 +220,7 @@ func _make(n: Vector2i) -> void:
 	fov_tex.texture_rd_rid = RID()
 	warp_tex.texture_rd_rid = RID()
 	_mutex.lock()
-	for r in [_tex, _warp, _brinks]:
+	for r in [_tex, _warp]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
 	for r in [_cut, _floors, _tiles, _fills, _marks, _left, _asks, _probes]:
@@ -250,13 +249,6 @@ func _make(n: Vector2i) -> void:
 	f.array_layers = 4 if level > 0 else 2      # and what the bodies hide (zone_behind)
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	_tex = _rd.texture_create(f, RDTextureView.new())
-	f.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_UINT
-	f.array_layers = 2
-	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
-	if level == 0:
-		f.width = 1
-		f.height = 1
-	_brinks = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	w.width = 3
@@ -287,7 +279,7 @@ func _free() -> void:
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
 	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _nearest, _lens, _cut, _floors,
-			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _asks, _probes, _cells, _cells_n, _pixels, _pixels_seen, _brinks]:
+			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _asks, _probes, _cells, _cells_n, _pixels, _pixels_seen]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -312,7 +304,8 @@ func _build() -> void:
 			"bodies_probe": "#define ZONE_PROBE 1\n", "bodies_ask": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 0\n",
 			"bodies_meet": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 0\n", "bodies_meet_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 0\n",
 			"bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 0\n",
-			"bodies_brinks": "#define NEAR_SEARCH\n#define ZONE_BRINKS\n", "bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n#define ZONE_OF 0\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n#define ZONE_OF 0\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n#define ZONE_OF 3\n",
 			"bodies_squares": "#define ZONE_SQUARES\n", "bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
 			"bodies_meet_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 1\n", "bodies_meet_outline_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 1\n",
 			"bodies_left_outline": "#define ZONE_LEFT\n#define ZONE_OF 1\n"}
@@ -407,8 +400,6 @@ func _uniform_set(kind: String) -> RID:
 		bindings = range(22)
 	if kind.begins_with("bodies"):
 		bindings.append_array([22, 23])
-	if kind in ["bodies_brinks", "bodies_cells", "bodies_squares"]:
-		bindings.append(24)
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -447,9 +438,9 @@ func _uniform_set(kind: String) -> RID:
 				if not writes:
 					u.add_id(_nearest)
 				u.add_id(_spans)
-			17, 21, 24:
+			17, 21:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-				u.add_id({17: _cells, 21: _pixels_seen, 24: _brinks}[b])
+				u.add_id(_cells if b == 17 else _pixels_seen)
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id({9: _zone, 10: _tiles, 11: _left, 13: _todo, 14: _nears, 15: _marks, 16: _fills, 18: _cells_cmd, 19: _cells_n, 20: _pixels, 22: _asks, 23: _probes}[b])
@@ -535,14 +526,14 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		used.append_array([g.x, g.y, r0, m])
 		w0.append_array([g.x, g.y, c.x, c.y])
 		w1.append_array([r0, m, _n.x, _n.y])
-		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, _stamp % (1 << 17) + 1, 0.0])
+		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, _stamp % (1 << 20) + 1, 0.0])
 	p.append_array(off)
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else (-1.0 if alone else 0.0)])
 	p.append_array([_room.x, _room.y, _room.z, _room.w])
 	var cells := outlines and level > 0 and not alone and bodies > 0 and _cells_cmd.is_valid()
-	_stamp = _stamp % (1 << 17) + 1
+	_stamp = _stamp % (1 << 20) + 1
 	p.append_array([float(_stamp) if level > 0 else 0.0, _ask_room, _ask_room / 4, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
@@ -630,10 +621,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_bodies([["bodies_meet_next", _asks, 16]])
 		_bodies([["bodies_left", _left, 0]])
 		if cells:
-			# (by what is shown by then: nothing behind it matters)
-			_bodies([["bodies_brinks", _left, 16]])
 			_empty_asks()
 			_bodies([["bodies_cells", _tiles, ZONE_AXES + 48]])
+			_bodies([["bodies_thin", _left, 16]])
 			_bodies([["bodies_squares", _asks, 0]])
 			_empty_asks()
 			_bodies([["bodies_ask_outline", _pixels, 0]])
