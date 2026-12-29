@@ -31,6 +31,9 @@ var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
+## For a long reply in a draw under control. No frame goes to the headset then, but whoever puts it on
+## waits for this one to end.
+var control_us := 3000
 var controller: Peer
 var job := {}
 var _draw: Frame
@@ -123,7 +126,7 @@ func _poll() -> void:
 			socket.disconnect_from_host()
 	for i in range(clients.size() - 1, -1, -1):
 		var c := clients[i]
-		if not c.poll(build, tools, _call):
+		if not c.poll(build, tools, _call, control_us if control else Peer.SLICE_US):
 			if c == controller:
 				_release()
 			if c == _releasing:
@@ -366,14 +369,13 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
-	var clip := Episode.new(main.scene, c)
 	if tool == "play_episode":
-		c.work(clip.open.bind(args.episode), _show.bind(c, args, clip))
+		var opened := Episode.new(main.scene, c)
+		c.work(opened.open.bind(args.episode), _show.bind(c, args, opened))
 		return
-	var changes: Dictionary = args.get("changes", {})
-	var color: Dictionary = changes.get("color", {})
 	if tool == "step":
-		if not color.is_empty() and not current.body(color.object):
+		var changes: Dictionary = args.get("changes", {})
+		if changes.has("color") and not current.body(changes.color.object):
 			c.fail("Unknown object in current frame")
 			return
 		Frame.configure(main, changes)
@@ -385,30 +387,44 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if not _frame(first) or not _frame(end) or first > end:
 		c.fail("Invalid range in [%d, %d]" % [_first(), last])
 		return
-	# Both share one memory until either is written to, so this takes no time however many frames there are.
-	var ring := history.duplicate()
-	if tool == "replay":
-		c.work(_cut.bind(ring, first, end, color.get("object", ""), Callable()), _show.bind(c, args, null))
+	# Hold the frames themselves, the first of them last. The game may be recording again before all are taken.
+	var at := first % CAPACITY
+	var beyond := at + end - first + 1
+	var frames := history.slice(at, beyond)
+	frames.append_array(history.slice(0, maxi(beyond - CAPACITY, 0)))
+	frames.reverse()
+	var clip: Episode
+	if tool == "save_episode":
+		clip = Episode.new(main.scene, c)
+		clip.begin(first, end, build, main.build_info)
+	c.gather(_walk.bind(c, args, frames, clip))
+
+
+## Take the next frame to replay or, with a clip, to save. They have to be one recording.
+func _walk(c: Peer, args: Dictionary, frames: Array[Frame], clip: Episode) -> bool:
+	var f: Frame = frames.pop_back()
+	var next: Frame = frames[-1] if frames else null
+	var object: String = args.get("changes", {}).get("color", {}).get("object", "")
+	var error := ""
+	if object != "" and not f.body(object):
+		error = "Object absent at frame %d" % f.number
+	elif next and next.parent != f.number:
+		error = "Range crosses a branch at frame %d" % next.number
+	elif next and clip and next.updates != f.updates + 1:
+		error = "Missing simulation step before frame %d" % next.number
+	elif clip:
+		error = clip.add(f)
+	if error != "":
+		c.fail(error)
+	elif next:
+		if clip and clip.full():
+			c.work(clip.pack)
+		return true
+	elif clip:
+		c.work(clip.write, _saved.bind(c, clip))
 	else:
-		c.work(_cut.bind(ring, first, end, "", clip.save.bind(build, main.build_info)), _saved.bind(c, clip))
-
-
-## On a worker: one look at each frame of a whole history takes the main thread longer than a frame of the
-## headset. Why these frames are not one recording. If they are, save gets them.
-static func _cut(ring: Array[Frame], first: int, end: int, object: String, save: Callable) -> String:
-	var frames: Array[Frame] = []
-	for n in range(first, end + 1):
-		frames.append(ring[n % CAPACITY])
-	ring.clear()    # before the game records another frame, which would then have to copy the ring first
-	for i in frames.size():
-		var f := frames[i]
-		if i > 0 and f.parent != f.number - 1:
-			return "Range crosses a branch at frame %d" % f.number
-		if save.is_valid() and i > 0 and f.updates != frames[i - 1].updates + 1:
-			return "Missing simulation step before frame %d" % f.number
-		if object != "" and not f.body(object):
-			return "Object absent at frame %d" % f.number
-	return save.call(frames) if save.is_valid() else ""
+		_show("", c, args, null)
+	return false
 
 
 ## Whether or not control has ended meanwhile: the episode is of recorded frames, not of the scene.

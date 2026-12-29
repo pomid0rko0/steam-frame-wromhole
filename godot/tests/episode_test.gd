@@ -5,7 +5,7 @@ extends SceneTree
 ##   godot -d --path . --resolution 64x64 --fixed-fps 60 -s res://tests/episode_test.gd
 ## How long this machine takes says nothing about the headset. So the test counts what the main thread
 ## does between two frames, as length_hold_test.gd does: lines of script (hence -d) and bytes read from and
-## written to files. For the order of things it stops the worker in the middle of its work (Stuck).
+## written to files. The time for a long reply then is none (_take), so each draw takes one frame.
 
 const U := preload("res://tests/util.gd")
 const Client := preload("res://tests/mcp_client.gd")
@@ -13,14 +13,13 @@ const Server := preload("res://scene/mcp.gd")
 const Frame := Server.Frame
 const Episode := Server.Episode
 const LIVE := 240               # frames recorded, of which the whole history is made
-const SHORT := 10               # frames of a recording that surely delays nobody
+const SHORT := 30               # frames of a recording that surely delays nobody
 ## What a call for the whole history may cost the main thread in one frame beyond one for SHORT. On the
 ## Frame 1000 lines take 0.2 ms, as much as the game spends on a long reply (Peer.SLICE_US).
 const LINES := 1000
 const BYTES := 10000            # in all. Reading the counters is up to 800 of them
-## What the engine does inside a line nothing here counts. It has to be timed: less than so much of what
-## saving the whole history takes here, in the best of PASSES, as a machine shared with others stalls.
-const SHARE := 0.03
+## What the engine does inside a line nothing here counts, so that is timed: the best of PASSES, as a
+## machine shared with others stalls.
 const PASSES := 3
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
@@ -36,21 +35,28 @@ var _ran := 0.0
 var _bytes := 0
 
 
-## The timing of a recorded frame. Whoever encodes it waits here, except the main thread: that would never
-## be told to go on.
-class Stuck extends FrameTrace.Sample:
-	var was: FrameTrace.Sample
-	var reached := false
-	var by_main := false
+## Keeps workers for as long as the test wants.
+class Hold:
+	var holds := false
 	var go := false
+	var tasks := []
 
-	func data() -> Dictionary:
-		by_main = OS.get_thread_caller_id() == OS.get_main_thread_id()
-		reached = true
+	## All that may take what has no hurry. What is asked of them now has to wait.
+	func everyone() -> void:
+		for i in OS.get_processor_count():
+			tasks.append(WorkerThreadPool.add_task(run))
+
+	func let_go() -> void:
+		go = true
+		for task in tasks:
+			WorkerThreadPool.wait_for_task_completion(task)
+
+	func run() -> void:
+		holds = true
 		var until := Time.get_ticks_msec() + 20_000
-		while not go and not by_main and Time.get_ticks_msec() < until:
+		while not go and Time.get_ticks_msec() < until:
 			OS.delay_usec(100)
-		return was.data()
+		holds = false
 
 
 func _initialize() -> void:
@@ -120,6 +126,8 @@ func _take() -> void:
 	main.wear._rested = main.wear._moved
 	await process_frame
 	await _call("take_control")
+	Engine.max_fps = 0
+	server.set("control_us", 0)    # by name: the test also says what a game without it does
 
 
 ## Someone puts the headset on. Returns how many frames listened to it until control had ended.
@@ -151,18 +159,6 @@ func _until(ready: Callable) -> bool:
 			return false
 		await process_frame
 	return true
-
-
-func _stop_at(n: int) -> Stuck:
-	var f := Frame.new()
-	var recorded := server._frame(n)
-	for key in Frame.fields(Frame):
-		f.set(key, recorded.get(key))
-	var stuck := Stuck.new()
-	stuck.was = f.timing
-	f.timing = stuck
-	server.history[n % Server.CAPACITY] = f
-	return stuck
 
 
 ## The history as after a long play: all its places taken by one recording, with every toy there may be
@@ -231,7 +227,12 @@ func _cost(tool: String, count: int) -> Dictionary:
 
 ## A recording as long as the whole history costs the main thread no more in any frame than a short one.
 func _light() -> void:
-	var save := INF     # ms
+	U.check("the kernel tells what this thread does", _ran > 0.0 and _bytes > 0)
+	var clip := await _call("save_episode", {"first": server._first(), "last": server.last})
+	var ran := _kernel("schedstat", "").to_float()
+	FileAccess.get_sha256(Episode._path(clip.get("episode", "")))
+	# the quickest of all that is the worker's to do
+	var hash := (_kernel("schedstat", "").to_float() - ran) / 1e6
 	for tool: String in ["save_episode", "play_episode", "replay"]:
 		var costs := {}
 		for count: int in [SHORT, Server.CAPACITY]:
@@ -241,22 +242,20 @@ func _light() -> void:
 				costs[count].lines = maxf(costs[count].lines, cost.lines)
 				costs[count].bytes = maxf(costs[count].bytes, cost.bytes)
 				costs[count].ms = minf(costs[count].ms, cost.ms)
-				if tool == "save_episode" and count > SHORT:
-					save = minf(save, cost.all)
 		var whole: Dictionary = costs[Server.CAPACITY]
 		var short: Dictionary = costs[SHORT]
 		U.check("%s for the whole history: the main thread runs no more script in a frame than for %d" % [tool, SHORT],
 				whole.lines < short.lines + LINES, "%d lines, %d" % [whole.lines, short.lines])
 		U.check("... reads and writes no file", whole.bytes < BYTES, "%d bytes" % whole.bytes)
-		U.check("... and leaves nothing long to the engine", whole.ms < short.ms + SHARE * save,
-				"%.1f ms in a frame, %.1f, and all of a save takes %.0f" % [whole.ms, short.ms, save])
+		U.check("... and leaves nothing long to the engine", whole.ms < short.ms + 0.5 * hash,
+				"%.1f ms in a frame, %.1f, and the hash of the file takes %.0f" % [whole.ms, short.ms, hash])
 
 
 ## What Godot itself would write of these frames, uncompressed.
 func _expected(first: int, end: int) -> PackedByteArray:
 	var clip := Episode.new(main.scene)
 	var out := StreamPeerBuffer.new()
-	out.put_var([clip._schema(), clip._scene, {"build": "test", "marker": main.build_info,
+	out.put_var([clip._schema, clip._scene, {"build": "test", "marker": main.build_info,
 			"engine": Engine.get_version_info().string, "first": first, "last": end}])
 	for n in range(first, end + 1):
 		out.put_var(clip._encode(server._frame(n)))
@@ -278,29 +277,48 @@ func _files() -> PackedStringArray:
 	return DirAccess.open(Episode.DIRECTORY).get_files()
 
 
-## A save of the whole history, its worker waiting at the first of these frames of it.
-func _begin_save(at: Array) -> Array:
-	var first := server._first()
-	var stops := at.map(func(i: int) -> Stuck: return _stop_at(first + i))
-	client.begin("tools/call", {"name": "save_episode", "arguments": {"first": first, "last": server.last}})
-	U.check("a save is under way, on another thread", await _until(func() -> bool: return stops[0].reached) and not stops[0].by_main)
-	return stops
+## A save of the whole history of which some frames are taken. Returns those left, the next one last.
+func _begin_save(taken := 3) -> Array:
+	client.begin("tools/call", {"name": "save_episode", "arguments": {"first": server._first(), "last": server.last}})
+	var peer = server.clients[-1]
+	await _until(func() -> bool: return peer._piece.is_valid())
+	var left: Array = peer._piece.get_bound_arguments()[2]
+	U.check("a save is under way", await _until(func() -> bool: return left.size() <= Server.CAPACITY - taken) and peer._piece.is_valid())
+	return left
 
 
-## The game records again and its ring drops the first frames of the episode before they are encoded.
+## From now on the worker is busy for this client.
+func _hold() -> Hold:
+	var hold := Hold.new()
+	var peer = server.clients[-1]
+	await _until(func() -> bool: return peer._task < 0)
+	peer._task = WorkerThreadPool.add_task(hold.run)
+	await _until(func() -> bool: return hold.holds)
+	return hold
+
+
+## The game records again and its ring drops the first frames of the episode before they are taken.
 func _worn_while_saving() -> void:
 	var first := server._first()
 	var end := server.last
 	var expected := _expected(first, end)
-	var stops := await _begin_save([2, 5000])
+	var left := await _begin_save()
+	var hold := await _hold()
 	await _worn("in the middle of a save")
+	U.check("... while the worker is still at it", hold.holds)
 	var tenth: WeakRef = weakref(server._frame(first + 10))
 	await _until(func() -> bool: return server.last > end + 20)
-	U.check("the game records and drops the first frames", server.last > end + 20 and server._frame(first + 10) == null)
-	stops[0].go = true
-	await _until(func() -> bool: return stops[1].reached)
+	U.check("the game records and drops the first frames", server.last > end + 20 and server._frame(first + 10) == null
+			and left.size() > Server.CAPACITY - 10)
+	hold.go = true
+	await _until(func() -> bool: return left.size() < Server.CAPACITY - 20)
 	U.check("the save keeps none of them longer than it needs it", tenth.get_ref() == null)
-	stops[1].go = true
+	# The rest without regard to the wearer. That it goes slowly otherwise is up to scene_mcp_test.gd (_long_replies).
+	var peer = server.clients[-1]
+	while peer._piece.is_valid():
+		if peer._task < 0:
+			peer._advance(1 << 40)
+		await process_frame
 	var clip := await _reply("save_episode")
 	U.check("the save goes on to its end", clip.get("first") == first and clip.get("last") == end)
 	var path := Episode._path(clip.get("episode", ""))
@@ -317,16 +335,17 @@ func _worn_while_saving() -> void:
 ## The answer of the worker comes after control has ended.
 func _worn_while_opening() -> void:
 	var clip := await _call("save_episode", {"first": server.last - 5, "last": server.last})
-	for call: Array in [["play_episode", {"episode": clip.get("episode", ""), "mode": "state"}], ["replay", {"first": server.last}]]:
+	for call: Array in [["play_episode", {"episode": clip.get("episode", ""), "mode": "state"}],
+			["replay", {"first": server.last - 5, "last": server.last}]]:
+		var hold := Hold.new()
+		hold.everyone()
 		client.begin("tools/call", {"name": call[0], "arguments": call[1]})
 		var peer = server.clients[-1]
-		await _until(func() -> bool: return peer._then.is_valid())
-		var then: Callable = peer._then
-		var made := []
-		peer._then = made.append
+		await _until(func() -> bool: return peer._then.is_valid() or peer._piece.is_valid())
+		if peer._piece.is_valid():
+			peer._task = hold.tasks.pop_back()    # a replay needs no worker, so let it wait for one
 		await _worn("before %s has begun" % call[0])
-		await _until(func() -> bool: return not made.is_empty())
-		then.call(made[0])
+		hold.let_go()
 		await _no("... which then does not begin", "worn")
 		U.check("... and leaves the scene to the wearer", server.job.is_empty() and main.drive == main.live_frame)
 		await _take()
@@ -345,59 +364,80 @@ func _worn_while_replaying() -> void:
 ## Nobody will learn the episode's name. Control ends with the client as always.
 func _gone_while_saving() -> void:
 	var before := _files()
-	for at: Array in [[2, 5000], [Server.CAPACITY - 1]]:
-		var stops := await _begin_save(at)
+	for says_so in [false, true]:
+		var left := await _begin_save()
+		if says_so:
+			client.send({"method": "notifications/cancelled", "params": {"requestId": client.serial}})
 		client.close()
-		for i in 3:
-			await process_frame
-		stops[0].go = true
-		U.check("the client goes %s: control ends" % ("in the middle of a save" if at.size() > 1 else "as the file is to be written"),
+		U.check("the client goes in the middle of a save%s: control ends" % (" and says so" if says_so else ""),
 				await _until(func() -> bool: return server.control == null and server.clients.is_empty()))
-		U.check("... %sno file is left" % ("the rest is not even encoded, " if at.size() > 1 else ""),
-				not stops[-1].reached == (at.size() > 1) and _files() == before, str(_files()))
-		stops[-1].go = true     # it stays in the history
+		U.check("... at once, and no file is left", left.size() > Server.CAPACITY - 100 and _files() == before, "%d frames left" % left.size())
 		await client.open(server.server.get_local_port())
 		await _take()
+	var clip := Episode.new(main.scene, server.clients[-1])
+	clip.begin(server.last - 499, server.last, "test", {})
+	for n in range(server.last - 499, server.last + 1):
+		clip.add(server._frame(n))
+		if clip.full():
+			clip.pack()
+	clip.client.gone = true
+	var said := clip.write()
+	clip.client.gone = false
+	U.check("it goes while the file is being written: no file is left", said != "" and _files() == before, said)
 
 
-## The game exits in the middle of a save. It ends that at once and waits for the worker.
-func _exit() -> Array:
-	var stops := await _begin_save([2, 5000])
+## The game goes while a worker still opens an episode or has not even begun: the pool is busy.
+func _exit_while_opening(id: String) -> void:
+	var hold := Hold.new()
+	hold.everyone()
+	client.begin("tools/call", {"name": "play_episode", "arguments": {"episode": id, "mode": "state"}})
+	var peer = server.clients[-1]
+	await _until(func() -> bool: return peer._then.is_valid())
 	await _put_on()
-	return stops
+	hold.go = true
+	server.free()
+	hold.let_go()
+	U.check("the server goes before an episode is open", peer._task < 0)
+
+
+## A server with the history of the last one, or with none.
+func _serve(was := []) -> void:
+	server = Server.new(main, "test", 0)
+	main.add_child(server)
+	if was:
+		server.history.assign(was[0])
+		server.last = was[1]
+		server.current = was[2]
+	for i in 12:
+		await process_frame
+	await client.open(server.server.get_local_port())
 
 
 func _run() -> void:
 	await main.ready
 	main.wear = Main.Wear.new(hmd)
 	main.submitted.connect(_count)
-	server = Server.new(main, "test", 0)
-	main.add_child(server)
-	for i in 12:
-		await process_frame
-	await client.open(server.server.get_local_port())
+	await _serve()
 	await _fill()
 	await _light()
 	await _worn_while_saving()
 	await _worn_while_opening()
 	await _worn_while_replaying()
 	await _gone_while_saving()
-	var before := _files()
-	var stops := await _exit()
-	stops[0].go = true
-	var old := server
-	main.remove_child(old)
-	U.check("the server goes in the middle of a save: no file is left", not stops[1].reached and _files() == before, str(_files()))
-	stops[1].go = true
-	# and once more with all of the game
-	server = Server.new(main, "test", 0)
-	main.add_child(server)
-	server.history.assign(old.history)
-	server.last = old.last
-	server.current = old.current
-	old.free()
-	await client.open(server.server.get_local_port())
+	var clip := await _call("save_episode", {"first": server.last - 5, "last": server.last})
+	var was := [server.history.duplicate(), server.last, server.current]
+	await _exit_while_opening(clip.get("episode", ""))
+	await _serve(was)
 	await _take()
-	stops = await _exit()
-	stops[0].go = true
+	var before := _files()
+	var frames := await _begin_save()
+	await _put_on()
+	U.check("the server goes in the middle of a save", frames.size() > 0)
+	server.free()
+	U.check("... and no file is left", _files() == before, str(_files()))
+	# and once more with all of the game
+	await _serve(was)
+	await _take()
+	await _begin_save()
+	await _put_on()
 	U.finish(self, hmd, [left, right])

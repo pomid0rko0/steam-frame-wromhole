@@ -4,8 +4,12 @@ extends RefCounted
 ## Only values and references by index are stored. No object deserialization.
 ## We select the scripts and fields locally, before reading any data.
 ##
-## save and open run on a worker (Peer.work): a whole history takes seconds on the Frame, and someone may
-## put the headset on meanwhile. The recorded frames no longer change, so the game can go on recording.
+## A whole history takes seconds, and someone may put the headset on meanwhile. So the main thread takes a
+## few frames between two draws (add), and a worker does the rest (pack, write, open). Only the main thread
+## may touch the values of the game, even to read them. Godot keeps each Transform3D and Projection in a
+## pool of all threads and looks up the object of each Callable in a list of them, behind locks that spin.
+## A worker that loses its core in there holds the main thread up until it gets it back: 12 ms on a busy PC.
+## The rows it gets, it only turns into bytes, and add frees them.
 
 const Frame := preload("res://scene/frame.gd")
 const Peer := preload("res://scene/peer.gd")
@@ -18,7 +22,8 @@ const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
 ## 4 KB the file is three times as large, since what repeats is mostly the frame before.
 const MAGIC := "GCPF"
 const BLOCK := 1 << 17
-const NOBODY := "Nobody waits for the episode"
+const ROWS := 24        # frames in one job of the worker. It ends before the next draw
+const PORTION := 16     # blocks written at once, some 200 KB. New memory for the disk's cache delays frames, too
 
 var id: String
 var client: Peer      # who asked for it. Once it has gone, nobody will learn the id
@@ -28,6 +33,10 @@ var timing: Variant
 var difference := {}
 var events := []
 var _file: FileAccess
+var _rows := []                             # of a save, encoded
+var _packed := 0                            # of them, in _raw and _blocks
+var _raw := PackedByteArray()
+var _blocks: Array[PackedByteArray] = []    # compressed
 var _scene: Array
 # Use the same order as the history ring. Reject a changed layout before
 # restoring anything. Only the two input samples and the small simulation
@@ -36,11 +45,11 @@ var _scene: Array
 var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"state", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
 var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
 var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
+var _schema := [FORMAT, _frame, _input, _hand, TYPES.map(Frame.fields)]
 
 
 func _init(scene: Dictionary, peer: Peer = null) -> void:
 	client = peer
-	_schema()    # here, not on a worker: the main thread looks into Frame.fields' list for every frame
 	# Compare the obstacles the game loaded. Key order and comments don't
 	# affect them. Array order does (sphere colours). Keep full precision.
 	var obstacles := scene.duplicate()
@@ -51,10 +60,6 @@ func _init(scene: Dictionary, peer: Peer = null) -> void:
 	if layout == "0f6bd1fec70d73f2362f392f9c4b50319565d346a735a442f1bdb32f5fc0dc58":
 		layout = "58f7960d6ce4b65aec4b7aef16568ea0912aea62a53746cb6828febff7780e7b"
 	_scene = [Main.THROAT_RADIUS, Main.LIFT, Main.FILLET, layout]
-
-
-func _schema() -> Array:
-	return [FORMAT, _frame, _input, _hand, TYPES.map(Frame.fields)]
 
 
 func _encode(f: Frame) -> Array:
@@ -147,64 +152,48 @@ func _collect(f: Frame) -> void:
 		events.append(e.merged({"frame": f.number, "us": f.us}))
 
 
-## Compresses the episode as it comes and writes it at the end: the sizes of the blocks go first.
-class Pack:
-	var _raw := PackedByteArray()    # not in a block yet
-	var _blocks: Array[PackedByteArray] = []
+func begin(first: int, last: int, build: String, marker: Dictionary) -> void:
+	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string, "first": first, "last": last}
+	_rows.append([_schema, _scene, info])
 
-	func put(value: Variant) -> void:
-		var bytes := var_to_bytes(value)
+
+## The next frame. When full, pack comes before another.
+func add(f: Frame) -> String:
+	if _packed > 0:
+		_rows.clear()
+		_packed = 0
+	var data := _encode(f)
+	if data.is_empty() or not is_finite(f.dt) or f.dt <= 0.0:
+		return "Missing input or invalid duration at frame %d" % f.number
+	_rows.append(data)
+	_collect(f)
+	return ""
+
+
+func full() -> bool:
+	return _rows.size() >= ROWS
+
+
+## On a worker.
+func pack() -> void:
+	while _packed < _rows.size():
+		var bytes := var_to_bytes(_rows[_packed])
+		_packed += 1
 		_raw.append_array(PackedInt32Array([bytes.size()]).to_byte_array())
 		_raw.append_array(bytes)
 		while _raw.size() >= BLOCK:
 			_blocks.append(_raw.slice(0, BLOCK).compress(FileAccess.COMPRESSION_ZSTD))
 			_raw = _raw.slice(BLOCK)
 
-	func write(path: String, unwanted: Callable) -> String:
-		var file := FileAccess.open(path, FileAccess.WRITE)
-		if not file:
-			return "Cannot write recording: " + error_string(FileAccess.get_open_error())
-		file.store_buffer(MAGIC.to_ascii_buffer())
-		for n in [FileAccess.COMPRESSION_ZSTD, BLOCK, _blocks.size() * BLOCK + _raw.size()]:
-			file.store_32(n)
-		# The last block is the one that is not full, even if it is empty.
-		_blocks.append(_raw.compress(FileAccess.COMPRESSION_ZSTD))
-		for block in _blocks:
-			file.store_32(block.size())
-		for block in _blocks:
-			if unwanted.call():
-				return NOBODY
-			file.store_buffer(block)
-		file.store_buffer(MAGIC.to_ascii_buffer())
-		var size := file.get_position()
-		file.close()
-		return "" if FileAccess.get_size(path) == size else "Incomplete episode, check free space"
 
-
-## Empties frames.
-func save(frames: Array[Frame], build: String, marker: Dictionary) -> String:
-	info = {"build": build, "marker": marker, "engine": Engine.get_version_info().string,
-			"first": frames[0].number, "last": frames[-1].number}
-	# Its megabytes go with the end of this function, so on this thread: the main one is short of time.
-	var pack := Pack.new()
-	pack.put([_schema(), _scene, info])
-	for i in frames.size():
-		var f := frames[i]
-		# The game may be recording again and dropping these from its ring. Let go of each at once, or the
-		# history needs more memory than Server._reserve has taken for it.
-		frames[i] = null
-		if _unwanted():
-			return NOBODY
-		var data := _encode(f)
-		if data.is_empty() or not is_finite(f.dt) or f.dt <= 0.0:
-			return "Missing input or invalid duration at frame %d" % f.number
-		pack.put(data)
-		_collect(f)
+## On a worker, after the last frame. Never leaves a partial file under an episode's name.
+func write() -> String:
+	pack()
 	if DirAccess.open("user://").is_link("episodes") or DirAccess.make_dir_recursive_absolute(DIRECTORY) != OK:
 		return "Cannot create the episode directory"
 	var path := DIRECTORY.path_join(Crypto.new().generate_random_bytes(16).hex_encode() + ".tmp")
-	var error := pack.write(path, _unwanted)
-	# Never publish a partial clip.
+	var error := _store(path)
+	_blocks.clear()
 	if error == "":
 		id = FileAccess.get_sha256(path)
 		if id == "" or DirAccess.rename_absolute(path, _path(id)) != OK:
@@ -214,10 +203,32 @@ func save(frames: Array[Frame], build: String, marker: Dictionary) -> String:
 	return error
 
 
-func _unwanted() -> bool:
-	return client != null and client.gone
+func _store(path: String) -> String:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if not file:
+		return "Cannot write recording: " + error_string(FileAccess.get_open_error())
+	var length := _blocks.size() * BLOCK + _raw.size()
+	_blocks.append(_raw.compress(FileAccess.COMPRESSION_ZSTD))    # the only one that is not full, even if it is empty
+	file.store_buffer(MAGIC.to_ascii_buffer())
+	for n in [FileAccess.COMPRESSION_ZSTD, BLOCK, length]:
+		file.store_32(n)
+	for block in _blocks:
+		file.store_32(block.size())
+	var size := 2 * MAGIC.length() + 12 + 4 * _blocks.size()
+	for i in _blocks.size():
+		file.store_buffer(_blocks[i])
+		size += _blocks[i].size()
+		if i % PORTION == PORTION - 1:
+			if client and client.gone:
+				return "Nobody waits for the episode"
+			OS.delay_msec(5)
+	file.store_buffer(MAGIC.to_ascii_buffer())
+	file.close()
+	# What the disk had no room for is missing in the size, even if there was room again after it.
+	return "" if FileAccess.get_size(path) == size else "Incomplete episode, check free space"
 
 
+## On a worker.
 func open(key: String) -> String:
 	if key.length() != 64 or key != key.to_lower() or not key.is_valid_hex_number(false) or key[0] in ["+", "-"]:
 		return "Expected the 64 lowercase hex digits from save_episode"
@@ -233,7 +244,7 @@ func open(key: String) -> String:
 	if not _file:
 		return "Invalid episode file"
 	var header: Variant = _file.get_var()
-	if not header is Array or header.size() != 3 or header[0] != _schema():
+	if not header is Array or header.size() != 3 or header[0] != _schema:
 		return "Incompatible episode format or simulation fields"
 	if header[1] != _scene:
 		return "The static scene or wormhole geometry differs from the recording"

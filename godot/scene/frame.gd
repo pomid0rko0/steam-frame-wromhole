@@ -162,10 +162,9 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	hz = m.rate.rate
 
 
-## Also asked on a worker, while the toys themselves go on: only what is recorded holds still.
 func body(id: String) -> BallWorld.Body:
 	for b in bodies:
-		if _field(b, &"id") == id:
+		if b.id == id:
 			return b
 	return null
 

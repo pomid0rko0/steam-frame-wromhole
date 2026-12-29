@@ -668,7 +668,7 @@ func _pull_episode() -> void:
 	client.begin("tools/call", {"name": "play_episode", "arguments": args})
 	# How many frames the worker takes to open it depends on this machine.
 	var asked := Time.get_ticks_msec()
-	while main.hands.list[1] == hand and Time.get_ticks_msec() - asked < 10_000:
+	while server.job.get("index", 0) < first + 3 and Time.get_ticks_msec() - asked < 10_000:
 		await process_frame
 	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
 	client.close()
