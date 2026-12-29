@@ -48,10 +48,10 @@ const WORLD_RADIUS := 40.0           # m: an invisible wall that keeps balls and
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
-# The contacts' solver goes round until no speed changes by more than SOLVED (m/s), but solves no more than so many
-# contacts in a substep: that is what a frame of 144 Hz has time for (tests/length_hold_test.gd). A pile of all the
-# toys has some ten rounds then. A stack of four cubes needs more, for its weight to get down through it, and has twenty.
-const SOLVES := 400
+# The contacts' solver goes round until no speed changes by more than SOLVED (m/s), but solves no more contacts than
+# there is time for: so many in a second of the game, 400 in a frame of 144 Hz (tests/length_hold_test.gd). A pile of all
+# the toys has some ten rounds then. A stack of four cubes needs more, for its weight to get down through it, and has twenty.
+const SOLVES := 400.0 * 144.0
 const SOLVED := 1e-4
 const SAME_POINT := 0.01             # of a cube's half size: a contact this near one of the last substep is the same
 const KINEMATIC := 1e9               # a held ball's mass against a free one (_pair; hands push without one: _push)
@@ -884,7 +884,7 @@ func _solve(contacts: Array[Contact]) -> void:
 				ct.push(ct.given)
 				break
 	for island: Array in _islands(live, movers.values()):
-		for _round in SOLVES / live.size():
+		for _round in floori(SOLVES * dt / live.size()):
 			var change := 0.0
 			for ct: Contact in island:
 				change = maxf(change, ct.solve())
