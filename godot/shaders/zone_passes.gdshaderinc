@@ -82,11 +82,13 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer ZoneNears { vec4 
 #define NEAR_ROW(n, row) nears[near_at(n, row)]
 #define NEAR_ZERO floatBitsToInt(fovp.frame.w)
 #endif
-// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5; ZONE_FAR, no body comes near it), of the tiles in
-// the rest's list, 32 words each.
+// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5 | how far on << 8, zone_mark_way; ZONE_FAR, no body comes
+// near it), of the tiles in the rest's list, 32 words each.
 // at: of every tile, 0 if none may show in it, its place there
-// + 1, or with the highest bit what all of it shows
+// + 1, or with the highest bit what all of it shows, without how far on. ZONE_CUT: but where the background is nearer, and the tile is in
+// the rest's list for ZONE_CELLS (its last number is 1)
 #define ZONE_WHOLE 0x80000000u
+#define ZONE_CUT 0x40000000u
 #define ZONE_FAR 0x8000u
 // Pixels a texel spans where the squares begin
 #define ZONE_COARSE 1.0002
@@ -232,6 +234,8 @@ float zone_edges(int i, float edge, float way, float pixels, uint v) {
 }
 #endif
 #if (defined(ZONE_LEFT) && ZONE_OF == 0) || defined(ZONE_ALONE) || ((defined(ZONE_MEET) || defined(ZONE_AGAIN)) && ZONE_OF == 0)
+// How far on in a mark: by a quarter of what the body's ball is across, the last 7 bits of the number
+uint zone_mark_way(int i, float way) { return uint(way / (0.5 * abs(ZONE_ROW(i, 6).w))) & 127u; }
 // Texel id, s pixels long, takes the colour of body i, way metres on, if nearer than what it shows
 void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	vec4 back = imageLoad(out_img, id);
@@ -243,7 +247,7 @@ void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	uvec2 lq = uvec2(id.xy) & 7u;
 	uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(uint(id.x) >> 3, uint(id.y) >> 3, id.z)] - 1u) + 4u * lq.y + lq.x / 2u, by = 16u * (lq.x & 1u);
 	if (back.a < 0.0) atomicAnd(zm.marks[to], ~(0xffffu << by));
-	atomicOr(zm.marks[to], (uint(i + 1) | uint(face) << 5) << by);
+	atomicOr(zm.marks[to], (uint(i + 1) | uint(face) << 5 | zone_mark_way(i, way) << 8) << by);
 }
 #endif
 
@@ -312,22 +316,16 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 		vec3 E3 = cross(E1.xyz, E2.xyz), c = body.xyz / max(length(body.xyz), GEO_TINY20);
 		float side = E2.w > 0.0 ? -1.0 : 1.0, r = sqrt(max((1.0 - E2.w) * (1.0 + E2.w), 0.0));
 		bool past = true;
-#ifdef ZONE_CELLS
-		out_ = 0.0;
-		for (int m = 0; m < 4; m++) {
-			// (the last two: the furthest)
-			vec2 sc = m < 2 ? geo_sincos(min(turn, m == 0 ? az : GEO_PI - az)) : geo_sincos(turn) * vec2(-1.0, 1.0);
-#else
 		for (int m = 0; m < 2; m++) {
 			vec2 sc = geo_sincos(min(turn, m == 0 ? az : GEO_PI - az));
-#endif
-			vec3 a = cross(en, sc.y * aside + ((m & 1) == 0 ? sc.x : -sc.x) * to);
+			vec3 a = cross(en, sc.y * aside + (m == 0 ? sc.x : -sc.x) * to);
 			// (its axes are as the space at its centre has them, zone_tangent of (a, 0), and the normal)
 			float up = dot(a, c);
 			vec3 by = a - (1.0 + side * E2.w) * up * c;
-			float by_ = abs(dot(off, a)) / (E1.w * (abs(dot(E1.xyz, by)) + abs(dot(E2.xyz, by)) + abs(dot(E3, by)) + r * abs(up)));
-			if (m < 2) past = past && by_ >= 1.02;
-			else out_ = max(out_, by_);
+			float across = E1.w * (abs(dot(E1.xyz, by)) + abs(dot(E2.xyz, by)) + abs(dot(E3, by)) + r * abs(up));
+			past = past && abs(dot(off, a)) >= 1.02 * across;
+			// (a cube is not as wide as its ball, and in the furthest plane as in the nearest)
+			if ((m == 0) == (az < 0.5 * GEO_PI)) out_ *= abs(body.w) / across;
 		}
 		if (past) return false;
 	}
@@ -339,8 +337,9 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 #ifdef ZONE_CELLS
 		// An image is a ball's chords: at out_ of its half length sqrt(1 - out_^2) of its width. Its end is where the ray that meets it passes its
 		// centre nearest, in a plane so far aside of it. (A stretch has how near by the plane of the centre itself: in that one the centre is
-		// nearer the eye's direction.) If the square is q of its width long, the last q^2 / 2 is narrower than that: no matter if it is short
-		if (any_ && at == 0u && (code & NEAR_IN) == 0u) {
+		// nearer the eye's direction.) If the square is q of its width long, the last q^2 / 2 is narrower than that: no matter if it is short.
+		// (Before 0.8 an image as narrow is thinner than gap)
+		if (any_ && out_ > 0.8 && at == 0u && (code & NEAR_IN) == 0u) {
 			float reach = abs(body.w), side = length(off), loose = 0.1 * reach + side - sqrt(max((side - reach) * (side + reach), 0.0));
 			vec2 f = clamp(2.0 * (ends - k) - 1.0, -1.0, 1.0);
 			for (uint n = near_first(code), to = n + near_many(code); n < to; n++) {
@@ -1164,19 +1163,10 @@ void main() {
 #endif
 }
 #elif defined(ZONE_FILL)
-// The tiles one face fills, by ZONE_PROBE's rays. Between those the floor may cut the body: such a tile goes to ZONE_CELLS too, with its marks
+// The tiles one face fills, by ZONE_PROBE's rays. Between those the floor may cut the body: such a tile goes to ZONE_CELLS too
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-shared uint s_some;         // 1 a texel shows the body, 2 another does not
-shared uint s_marks[32];
-shared uint s_rest;
 void main() {
-	uint n = LIST_GROUP, i = gl_LocalInvocationIndex;
-	if (i == 0u) {
-		s_some = 0u;
-		s_rest = 0u;
-	}
-	if (i < 32u) s_marks[i] = 0u;
-	barrier();
+	uint n = LIST_GROUP;
 	if (n >= zt.fill[3]) return;
 	// the tile, its parabola, and the tile or block that is for: x | y << 12 of its first tile, its side from the 24th bit
 	uvec4 at = zt.tiles[ZONE_FILLS + n];
@@ -1189,28 +1179,18 @@ void main() {
 	vec2 u = vec2(id.xy) - 8.0 * vec2(at.z & 0xfffu, at.z >> 12 & 0xfffu), p;
 	vec4 c = probe_value(q, 2.0 * u / (8.0 * float(at.z >> 24) - 1.0) - 1.0);
 	float rho, s, k;
-	bool used = fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k);
+	if (!fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) return;
 	vec4 back = imageLoad(out_img, id);
-	bool shows = c.w < back.a;
-	if (used) atomicOr(s_some, shows ? 1u : 2u);
-	uint tile = ZONE_TILE_AT(at.x & 0xfffu, at.x >> 12 & 0xfffu, uint(id.z));
-	if (shows && fovp.frame.x != 0.0) atomicOr(s_marks[i / 2u], (zm.marks[tile] & 0xffu) << (16u * (i & 1u)));
-	barrier();
-	bool cut = s_some == 3u && fovp.frame.x != 0.0;
-	if (cut) {
-		if (i == 0u) {
+	if (c.w >= back.a) {
+		if (fovp.frame.x != 0.0 && (atomicOr(zm.marks[ZONE_TILE_AT(at.x & 0xfffu, at.x >> 12 & 0xfffu, uint(id.z))], ZONE_CUT) & ZONE_CUT) == 0u) {
 			LIST_ADD(zt.rest, 1u, m);
-			s_rest = m;
-			zt.tiles[ZONE_REST + m] = uvec4(at.x, at.w, 0u, 0u);
+			zt.tiles[ZONE_REST + m] = uvec4(at.x, at.w, 0u, 1u);
 		}
-		barrier();
-		if (i < 32u) zm.marks[ZONE_MARKS + 32u * s_rest + i] = s_marks[i];
-		if (i == 0u) zm.marks[tile] = s_rest + 1u;
+		return;
 	}
-	if (!used || !shows) return;
 	imageStore(out_img, id, fov_pixel(fov_shown(c.rgb, s), -c.w));
-	// (a square of ZONE_CELLS' may reach into the tile)
-	if (cut || any(equal(lq, uvec2(0u))) || any(equal(lq, uvec2(7u)))) zone_behind(id, back);
+	// (a square of ZONE_CELLS' may reach into the tile; and where the floor cuts the body it is just behind)
+	if (any(equal(lq, uvec2(0u))) || any(equal(lq, uvec2(7u))) || c.w > 0.8 * back.a) zone_behind(id, back);
 }
 #elif defined(ZONE_LEFT)
 // A ray by its own way: ZONE_OF 0 a texel's, 1 a pixel's of the squares
@@ -1264,13 +1244,17 @@ void main() {
 // A workgroup a tile of the rest, an invocation a square by its lowest texel: the tile's own, and those of the texels to its
 // left and below that no such tile has
 layout(local_size_x = 81, local_size_y = 1, local_size_z = 1) in;
-uint cell_mark(ivec2 q, uint v, out bool own) {
+uint cell_mark(ivec2 q, uint v, out bool own, inout bool whole) {
 	own = false;
 	ivec2 n = ivec2(EYE_OF(fovp.warp1, v).zw);
 	if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, n))) return ZONE_FAR;
 	uint at = zm.marks[ZONE_TILE_AT(uint(q.x) >> 3, uint(q.y) >> 3, v)];
 	if (at == 0u) return ZONE_FAR;
-	if ((at & ZONE_WHOLE) != 0u) return at & ~ZONE_WHOLE;
+	if ((at & ZONE_WHOLE) != 0u) {
+		whole = true;
+		own = (at & ZONE_CUT) != 0u;
+		return own && imageLoad(out_img, ivec3(q, v)).a >= 0.0 ? 0u : at & 0xffu;
+	}
 	own = true;
 	uint k = uint(q.y & 7) * 8u + uint(q.x & 7);
 	return zm.marks[ZONE_MARKS + 32u * (at - 1u) + k / 2u] >> (16u * (k & 1u)) & 0xffffu;
@@ -1285,9 +1269,9 @@ void main() {
 	vec2 p;
 	float rho, s, k;
 	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
-	bool own, any_;
+	bool own, any_, whole = false;
 	uint a, b, c, d;
-	if (min(lq.x, lq.y) >= 0 && max(lq.x, lq.y) < 7) {
+	if (min(lq.x, lq.y) >= 0 && max(lq.x, lq.y) < 7 && tile.w == 0u) {
 		// (all four are the tile's)
 		uint at = ZONE_MARKS + 32u * listed + 4u * uint(lq.y) + uint(lq.x) / 2u;
 		uvec2 low = uvec2(zm.marks[at], zm.marks[at + 4u]);
@@ -1303,21 +1287,26 @@ void main() {
 			d = zm.marks[at + 5u] & 0xffffu;
 		}
 	} else {
-		a = cell_mark(q, v, own);
+		a = cell_mark(q, v, own, whole);
 		if (min(lq.x, lq.y) < 0 && own) return;
-		b = cell_mark(q + ivec2(1, 0), v, any_);
-		c = cell_mark(q + ivec2(0, 1), v, any_);
-		d = cell_mark(q + ivec2(1), v, any_);
+		b = cell_mark(q + ivec2(1, 0), v, any_, whole);
+		c = cell_mark(q + ivec2(0, 1), v, any_, whole);
+		d = cell_mark(q + ivec2(1), v, any_, whole);
 	}
 	if ((a & b & c & d & ZONE_FAR) != 0u) return;
 	a &= ~ZONE_FAR;
 	b &= ~ZONE_FAR;
 	c &= ~ZONE_FAR;
 	d &= ~ZONE_FAR;
-	bool edge = a != b || b != c || c != d;
+	// two images of one body, one a turn further on, have a gap between them, and in it whatever is behind both
+	uvec3 on = (uvec3(b, c, d) >> 8) - (a >> 8) + 4u & 127u;
+	bool edge = any(notEqual(uvec3(b, c, d) & 0xffu, uvec3(a & 0xffu))) || !whole && any(greaterThan(on, uvec3(8u)));
+	a &= 0xffu;
+	b &= 0xffu;
+	c &= 0xffu;
+	d &= 0xffu;
 	float far = 0.0;
-	if (!edge && a != 0u) {
-		// two images of one body, one a turn further on, have a gap between them, and in it whatever is behind both
+	if (!edge && a != 0u && whole) {
 		vec4 ways = abs(vec4(imageLoad(out_img, ivec3(q, v)).a, imageLoad(out_img, ivec3(q + ivec2(1, 0), v)).a, imageLoad(out_img, ivec3(q + ivec2(0, 1), v)).a, imageLoad(out_img, ivec3(q + 1, v)).a));
 		far = max(max(ways.x, ways.y), max(ways.z, ways.w));
 		edge = far - min(min(ways.x, ways.y), min(ways.z, ways.w)) > 2.0 * abs(ZONE_ROW((a & 31u) - 1u, 6).w);
@@ -1336,7 +1325,7 @@ void main() {
 	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);
 	vec2 parts = EYE(5, v).zw, ends = vec2(zone_place(max(chi - wide, 0.0), parts, EYE(6, v)), zone_place(min(chi + wide, GEO_PI), parts, EYE(6, v)));
 	// (over a body, only of one that may be before it)
-	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), far);
+	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), whole ? far : 1.05 * abs(imageLoad(out_img, ivec3(q, v)).a));
 	for (; others != 0u; others &= others - 1u) {
 		int i = findLSB(others);
 		if (zone_may(v, i, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide, ends)) may |= 1u << uint(i);
