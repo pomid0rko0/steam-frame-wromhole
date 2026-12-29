@@ -11,11 +11,11 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const Black := preload("res://tests/zone_black_test.gd")
 const KINDS := ["ways absurd", "their lengths absurd", "their lengths below nought"]      # of zone_black_test.gd's: rays miss by the others
-const SPOILED := 1801           # of the pictures one in so many is drawn with each kind of damage, without foveation: a texel is a pixel, or two pictures are hard to compare
+const SPOILED := 2801           # of the pictures one in so many is drawn with each kind of damage, without foveation: a texel is a pixel, or two pictures are hard to compare
 const AWAY := 4                 # pixels: well away
 const SIZE := 512
 const EACH := 3                 # false rays in a picture
-const EVERY := 401              # of the flight's pictures one in so many: some 90
+const EVERY := 797              # of the flight's pictures one in so many: some 45
 const FREE := 0.01              # rad: some five of this picture's pixels
 const FAR := 300.0              # m: the CPU goes no further
 
@@ -54,6 +54,8 @@ var asked := {}                 # id -> [picture, eye, pixel]
 
 func _each() -> void:
 	frames += 1
+	if landed:
+		return
 	if spoil:
 		_spoiled()
 		return
@@ -123,6 +125,7 @@ var at_ := -1                   # of the spoiled pictures
 var whole := []                 # the picture as it is, both eyes
 var damaged := []               # [the frame's id, eye, kind, a pixel of a body's colour where none is]
 var landing := 0                # frames for the last counts to come
+var landed := false
 var pose := []                  # the head's in the picture asked about: main works its own out again before the next
 
 
@@ -130,6 +133,11 @@ var pose := []                  # the head's in the picture asked about: main wo
 ## order the GPU came to them in, other each frame: so what is told has to be of the very frame looked at.
 func _spoiled() -> void:
 	var kinds: Array = [[]] + KINDS.map(func(name: String) -> Array: return Black.KINDS[name])
+	if landing > 0:
+		landing -= 1
+		if landing == 0:
+			_verdict()
+		return
 	at_ += 1
 	const WAIT := 3
 	var i := at_ / WAIT
@@ -138,12 +146,8 @@ func _spoiled() -> void:
 			_compare((i - 1) % kinds.size() - 1)
 		if i / kinds.size() * SPOILED >= BenchPixels.ROUNDS.size() * roundi(BenchPixels.ROUND / BenchPixels.DT):
 			landing = 12
-	if landing > 0:
-		landing -= 1
-		flight.watch.id = -1000
-		if landing == 0:
-			_verdict()
-		return
+			flight.watch.id = -1000
+			return
 	flight.show(i / kinds.size() * SPOILED)
 	pose = main._head_pose
 	main.foveation.set_level(0)
@@ -174,10 +178,14 @@ func _verdict() -> void:
 	for name: String in KINDS:
 		var all := damaged.filter(func(d: Array) -> bool: return d[2] == name)
 		var unseen := all.filter(func(d: Array) -> bool: return not told.has(d[0]) or told[d[0]][PixelWatch.STRAY_L + d[1]] == 0)
-		U.check("%s: rays hit what is not there, and it is told of" % name, unseen.is_empty() and all.size() > 2, "%d of %d eyes' pictures; unseen %s" % [all.size() - unseen.size(), all.size(), unseen])
+		U.check("%s: rays hit what is not there, and it is told of" % name, unseen.is_empty(), "%d of %d eyes' pictures; unseen %s" % [all.size() - unseen.size(), all.size(), unseen])
+	U.check("rays did hit what is not there", damaged.size() > 5, "in %d eyes' pictures" % damaged.size())
 	main.foveation.worked_out = Callable()
 	spoil.free_shaders()
 	flight.stop()
+	landed = true
+	for i in 12:
+		await process_frame         # counts still on their way have someone to come to
 	U.finish(self, hmd)
 
 

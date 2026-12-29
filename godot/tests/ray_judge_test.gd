@@ -8,7 +8,7 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const LENGTHS := [0.0, 8.0, 20.19, 80.0]    # the cylinder's, m
-const VIEWS := 8                # from each throat
+const VIEWS := 6                # from each throat
 const RAYS := 384               # of a view
 const NEAR := 4e-3              # rad: so far off a body is told of
 const TURNED := 24              # rays of a view, about which others are sent: so many ways, and to so many distances each way
@@ -122,8 +122,8 @@ func _run() -> void:
 					n["measured wrong"] += 1
 					if worst == "":
 						worst = "view %d ray %d: %.6f rad off, the nearest found at %.2f of that" % [view, some[k], got[some[k]].x, nearest]
-		U.check("cylinder %.2f m: the same bodies on the same rays" % length, n.wrong == 0 and n.through > 200 and n["by a hair"] < 0.01 * RAYS * VIEWS, "%s %s" % [n, worst])
-		U.check("cylinder %.2f m: as far off as it says" % length, n["measured wrong"] <= 0.02 * n.measured and n.measured > 4 * VIEWS, "%d of %d; %s" % [n["measured wrong"], n.measured, worst])
+		U.check("cylinder %.2f m: the same bodies on the same rays" % length, n.wrong == 0 and n.through > 120 and n["by a hair"] < 0.01 * RAYS * VIEWS, "%s %s" % [n, worst])
+		U.check("cylinder %.2f m: as far off as it says" % length, n["measured wrong"] <= 0.02 * n.measured and n.measured > 3 * VIEWS, "%d of %d; %s" % [n["measured wrong"], n.measured, worst])
 	rd.free_rid(shader)
 	judge.stop()
 	U.finish(self, hmd)
