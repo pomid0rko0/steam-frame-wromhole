@@ -12,6 +12,7 @@ extends RefCounted
 const REST := [Vector3(-0.22, -0.32, -0.38), Vector3(0.22, -0.32, -0.38)]
 const THROW := 1.2       # s from one throw to the next
 const PULL := 2.0        # s from one pull to the next
+const CHOICES := "user://bench_settings.cfg"    # what the script chooses in the menu, apart from the wearer's
 const LOWEST := -1.0     # m: how far the menu's row takes the throat's centre down (_height)
 const HIGHEST := 1.0     # and up again: the floor goes through the throat all the way
 
@@ -55,11 +56,13 @@ func start() -> void:
 		main.set_gravity_view(0)
 	main.hold = false
 	main.controls_from = _controls
+	main.menu.choices = CHOICES
 
 
 func stop() -> void:
 	step = {}
 	main.controls_from = Controls.devices
+	main.menu.choices = Menu.SETTINGS
 	main.smooth_turn = _smooth
 	main.viewer.gravity = _fall
 	main.hands.empty()

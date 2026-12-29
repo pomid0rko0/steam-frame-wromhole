@@ -329,25 +329,20 @@ func shifted(old_lift: float) -> void:
 	_disturb(bent, here)
 
 
-## How deep the floor would have b at the pose at = [l, n, _carried], m; 0 if clear of it.
-func _depth(at: Array, b: Body) -> float:
+## How far over the floor b's lowest place would be at the pose at = [l, n, _carried], m; negative: how deep in it.
+func _gap(at: Array, b: Body) -> float:
 	if b is Ball:
-		return space.sphere_depth(at[0], at[1], (b as Ball).radius)
-	var c := b as Cube
-	var deepest := 0.0
-	for pt: Array in _floor_support(c.half, _box_at(at[0], at[1], at[2].slice(1))):
-		deepest = maxf(deepest, -pt[1])
-	return deepest
+		return space.floor_distance(at[0], at[1]) - (b as Ball).radius
+	var half := (b as Cube).half
+	return _floor_support(half, _box_at(at[0], at[1], at[2].slice(1)), INF).reduce(
+			func(least: float, pt: Array) -> float: return minf(least, pt[1]), INF)
 
 
 ## Bring the entire toy above the floor, carrying its velocity and axes, no higher than it has to be by more than tol.
 ## One no deeper than leave stays as it is.
 func settle(b: Body, tol := 1e-7, leave := 0.0) -> void:
-	var here := [b.l, b.n, _carried(b)]
-	var sunk := _depth(here, b)
-	if sunk > leave:
-		var bound := (b as Ball).radius if b is Ball else 2.0 * (b as Cube).half
-		_place(b, space.above_floor(b.l, b.n, here[2], bound, _depth.bind(b), tol, sunk))
+	var bound := (b as Ball).radius if b is Ball else 2.0 * (b as Cube).half
+	_place(b, space.above_floor(b.l, b.n, _carried(b), bound, _gap.bind(b), tol, leave))
 
 
 ## Contact after a free step from before = [l, n, U, still]. Friction
@@ -1044,11 +1039,12 @@ func _on_box(box: Array, p: Vector3) -> Array:
 ## the reciprocal positive curvature as the first step scale. Halving
 ## gives descent across a join or when the graph is steep. Coincident
 ## supports give one impulse, separated supports can resist a torque.
-func _floor_support(a: float, box: Array) -> Array:
+## near: also the places over the floor by less.
+func _floor_support(a: float, box: Array, near := 0.0) -> Array:
 	var points := []
 	var N: Vector4 = box[4]
 	var H: float = box[0].z + space.lift
-	if H >= 2.0 * a:
+	if H >= 2.0 * a + near:
 		return points
 	var curve := absf(N.z) / (space.rho0 if N.z > 0.0 else space.fillet)
 	var extent := Vector3.ONE * a
@@ -1062,7 +1058,7 @@ func _floor_support(a: float, box: Array) -> Array:
 	var tilt := 3.0 * a * a * N.z * N.z
 	for s: Vector3 in CORNERS:
 		var p := a * s
-		if H + z.dot(p) >= a * absf(N.z):
+		if H + z.dot(p) >= a * absf(N.z) + near:
 			var uphill := (s * z).max(Vector3.ZERO)
 			var peak := uphill[uphill.max_axis_index()]
 			if curve == 0.0 or peak * peak * span > tilt:
@@ -1082,7 +1078,7 @@ func _floor_support(a: float, box: Array) -> Array:
 				continue
 			p = q
 			at = trial
-		if at[1] < 0.0:
+		if at[1] < near:
 			var unique := true
 			for other: Array in points:
 				if p.distance_to(other[0]) < SLOP:

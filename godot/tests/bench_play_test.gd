@@ -33,7 +33,11 @@ class SlowReader extends SteamFrames:
 		return left <= 0
 
 
+const KEPT := "[throat]\n\nlength=8.0\nlift=4.5\n"
+
+
 func _initialize() -> void:
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), KEPT)
 	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
@@ -102,7 +106,9 @@ func _process(_delta: float) -> bool:
 			"%d frames, not so in %d" % [seen.get("waited", 0), seen.get("fell", 0)])
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
-	U.check("the heights the script slid to are not kept as the wearer's", Menu.saved_lift(Main.LIFT) == Main.LIFT
-			and is_equal_approx(Menu.saved_length(Main.LENGTH), Main.LENGTH), "%s m, %s m" % [Menu.saved_lift(Main.LIFT), Menu.saved_length(Main.LENGTH)])
+	Menu._written()
+	U.check("the script slid the menu's rows, and the wearer's settings are as they were", FileAccess.file_exists(BenchPlay.CHOICES)
+			and FileAccess.get_file_as_string(Menu.SETTINGS) == KEPT and main.menu.choices == Menu.SETTINGS,
+			FileAccess.get_file_as_string(Menu.SETTINGS).replace("\n", " "))
 	U.finish(self, hmd, [])
 	return true

@@ -76,6 +76,7 @@ var full_eye := 0               # pixels a side at 100%: the Frame's screen unde
 var eye_share := 1.0            # the share of full_eye set_eye was last asked for (from the next frame on)
 var text := ""                  # the head's lines
 var open := false               # the menu is shown
+var choices := SETTINGS         # the file what is chosen here is kept in: who holds the controllers has one (BenchPlay)
 var strip_on := true            # the line below is shown while the menu is closed
 var cursor := 0                 # the row picked
 var pending := -1               # the picked row's value stepped to, not yet in effect; -1 none
@@ -579,12 +580,10 @@ func choose_scale(v: float) -> void:
 ## The throat's setting let go of (its row slid to it): kept for the next start, and in the log. Only
 ## here: _save also runs during the speed check, whose places have throats of their own.
 func _slid() -> void:
-	var cfg := _load()
-	# a scripted game slides the rows too (BenchPlay), and the wearer's own stay kept
-	var bench := main.bench
-	cfg.set_value("throat", "length", bench.saved_length if bench.running else 2.0 * main.space.Lc)
-	cfg.set_value("throat", "lift", bench.saved_lift if bench.running else main.chosen_lift())
-	_write(cfg)
+	var cfg := _load(choices)
+	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+	cfg.set_value("throat", "lift", main.chosen_lift())
+	_write(cfg, choices)
 	Journal.line("menu: throat ", main.throat_text())
 
 
@@ -648,13 +647,13 @@ func set_strip(on: bool) -> void:
 ## The settings kept: a setting is written once chosen, so one never chosen follows the default.
 ## As chosen, not as the speed check has them now: some rows work while it runs.
 func _save() -> void:
-	var cfg := _load()
+	var cfg := _load(choices)
 	cfg.set_value("ui", "strip", strip_on)
 	cfg.set_value("ui", "beam", main.hands.beam)
 	if xr:
 		_keep(cfg, "eye", render_scale, scale_chosen)
 		_keep(cfg, "foveation_level", foveation, foveation_chosen)
-	_write(cfg)
+	_write(cfg, choices)
 
 
 static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) -> void:
@@ -664,13 +663,13 @@ static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) ->
 		cfg.erase_section_key("render", key)
 
 
-static var _writing := -1       # WorkerThreadPool's task writing SETTINGS, -1 none
+static var _writing := -1       # WorkerThreadPool's task writing the settings, -1 none
 
 ## Never on the main thread: on the Frame a write can keep it asleep for 4 ms, and the frame in
 ## which the throat's length is let go was late.
-static func _write(cfg: ConfigFile) -> void:
+static func _write(cfg: ConfigFile, path := SETTINGS) -> void:
 	_written()
-	_writing = WorkerThreadPool.add_task(_replace.bind(cfg), true, "settings")
+	_writing = WorkerThreadPool.add_task(_replace.bind(cfg, path), true, "settings")
 
 
 ## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
@@ -678,11 +677,11 @@ static func _write(cfg: ConfigFile) -> void:
 ## loses every setting, with the rate to put back. The new one is read back first: on a full disk
 ## ConfigFile.save says OK and leaves it empty. A power cut is another matter: only the kernel decides
 ## what of it is on the disk by then, and Godot has no fsync.
-static func _replace(cfg: ConfigFile) -> void:
-	const NEW := SETTINGS + ".new"
-	cfg.save(NEW)
-	if FileAccess.get_file_as_string(NEW) != cfg.encode_to_text() or DirAccess.rename_absolute(NEW, SETTINGS) != OK:
-		DirAccess.remove_absolute(NEW)
+static func _replace(cfg: ConfigFile, path: String) -> void:
+	var new := path + ".new"
+	cfg.save(new)
+	if FileAccess.get_file_as_string(new) != cfg.encode_to_text() or DirAccess.rename_absolute(new, path) != OK:
+		DirAccess.remove_absolute(new)
 		Journal.line("settings: not written, the ones before stay. No room on the disk?")
 
 
@@ -700,10 +699,10 @@ func _exit_tree() -> void:
 ## The settings file, as written now. One with render/scale is from before the eye's size was the
 ## app's own: its scale was a share of the runtime's size; render/foveation and render/own_order
 ## chose among foveations there are no more (SteamVR's density map, our former warps): they go.
-static func _load() -> ConfigFile:
+static func _load(path := SETTINGS) -> ConfigFile:
 	_written()
 	var cfg := ConfigFile.new()
-	cfg.load(SETTINGS)
+	cfg.load(path)
 	for k in ["scale", "foveation", "own_order"]:
 		if cfg.has_section_key("render", k):
 			cfg.erase_section_key("render", k)

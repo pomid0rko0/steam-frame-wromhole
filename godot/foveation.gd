@@ -11,9 +11,8 @@ const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.12
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
-const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 5 MB)
-const FLOOR_ROWS := 10              # and each one's rows, foveation.gdshaderinc's
-const CUT_WORDS := 16               # its CutTiles' lists: each its dispatch and how many tiles
+const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 4 MB)
+const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture
@@ -70,8 +69,8 @@ var _n := Vector2i.ZERO             # texels across and down
 var _size := Vector2i.ZERO          # the picture's pixels it was made for
 var _r0 := 0.0                      # pixels
 var _m := 1.0                       # per pixel
-var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
-var _floor := Vector4.ZERO          # (lift, beta, gravity's a, k)
+var _space := PackedVector4Array([Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO])   # WormholeSpace.numbers
+var _tabx := Vector4.ZERO           # the sweep table's axes
 var _gravtab: RID                   # gravity on the fillet
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
@@ -96,19 +95,20 @@ func _init() -> void:
 	enabled = false
 
 
-## The space and its table (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, g_tab,
-## the floor (g_lift, g_beta, g_grav) and gravity's table on the fillet.
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector4, grav: Texture2D) -> void:
+## The throat's tables: g_tabx and g_tab (WormholeSpace.sweep_table), g_gravtab (gravity_table).
+func set_tables(tabx: Vector4, tab: Texture2D, grav: Texture2D) -> void:
 	_mutex.lock()
-	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
-			tabx.x, tabx.y, tabx.z, tabx.w])
-	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
-	var g := RenderingServer.texture_get_rd_texture(grav.get_rid())
-	if t != _tab or g != _gravtab:
-		_tab = t
-		_gravtab = g
-		_sets.clear()
-	_floor = floor_
+	_tabx = tabx
+	_tab = RenderingServer.texture_get_rd_texture(tab.get_rid())
+	_gravtab = RenderingServer.texture_get_rd_texture(grav.get_rid())
+	_sets.clear()
+	_mutex.unlock()
+
+
+## Its numbers (WormholeSpace.numbers).
+func set_space(numbers: PackedVector4Array) -> void:
+	_mutex.lock()
+	_space = numbers
 	_mutex.unlock()
 
 
@@ -203,7 +203,7 @@ func _make(n: Vector2i) -> void:
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), 0.0, 0.0)
-	_cut = _rd.storage_buffer_create(4 * CUT_WORDS + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n
 	var f := RDTextureFormat.new()
@@ -300,7 +300,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(464)
+	_ubo = _rd.uniform_buffer_create(480)
 	_eyes = _rd.storage_buffer_create(192)
 	_eyes_in = _rd.uniform_buffer_create(192)
 	var x := RDTextureFormat.new()
@@ -368,10 +368,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var cam := data.get_cam_transform()
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
-	var p := PackedFloat32Array(_space)
+	var p := _space.to_byte_array().to_float32_array()
+	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
 	p.append_array(_head)
-	var floor_ := _floor
-	var in_zone := absf(floor_.x) < _space[4]    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
+	var lift := _space[2].x
+	var in_zone := absf(lift) < _space[1].x    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
@@ -385,7 +386,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
-	p.append_array([floor_.x, floor_.y, floor_.z, floor_.w])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
 	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
@@ -435,7 +435,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
-	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
+	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
@@ -459,39 +459,34 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_dispatch(cl, ceili(FLOOR_BINS / 63.0), 1, views)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
+	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
+	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there and
+	# leaves no tile to the passes after it
+	var clear := lift >= _space[1].x
+	var first := kind + "_clear" if clear else kind
 	var marks := "_marks" if show or probe else ""
-	var tiles := Vector2i(ceili(_n.x / 8.0), ceili(_n.y / 8.0))
-	if floor_.x >= _space[4]:
-		# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there
-		# and leaves no tile to another
-		_dispatch(kind + "_clear", marks, views, func(cl: int, _v: int) -> void:
-			_rd.compute_list_dispatch(cl, tiles.x, tiles.y, 1))
-	else:
-		_dispatch(kind + "_probe", "", 0, func(cl: int, _v: int) -> void:
-			_rd.compute_list_dispatch(cl, ceili(tiles.x / 8.0), tiles.y, views))
-		# the lists' dispatches (foveation.gdshaderinc's CutTiles)
-		_dispatch(kind, marks, views, func(cl: int, v: int) -> void:
-			_rd.compute_list_dispatch_indirect(cl, _cut, 32 + 16 * v))
-		_dispatch(kind + "_in_zone", marks, 0, func(cl: int, _v: int) -> void:
-			_rd.compute_list_dispatch_indirect(cl, _cut, 16))
-		_dispatch(kind + "_fill", "", 0, func(cl: int, _v: int) -> void:
-			_rd.compute_list_dispatch_indirect(cl, _cut, 0))
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first + marks])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set(first), 0)
+	for v in views:
+		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
+		_rd.compute_list_set_push_constant(cl, eye, eye.size())
+		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
+	_rd.compute_list_end()
+	if not clear:
+		_dispatch(kind + "_probe", 0)
+		_dispatch(kind + "_in_zone", 16, marks)
+		_dispatch(kind + "_fill", 32)
 	_rd.capture_timestamp(TS_END)
 
 
-## A pass of the floor. eyes: of a program that takes an eye a dispatch, how many, else 0.
-func _dispatch(kind: String, marks: String, eyes: int, groups: Callable) -> void:
+## A pass over the tiles another listed (foveation.gdshaderinc's CutTiles).
+func _dispatch(kind: String, offset: int, marks := "") -> void:
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + marks])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	for v in maxi(eyes, 1):
-		if eyes:
-			var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
-			_rd.compute_list_set_push_constant(cl, eye, eye.size())
-		groups.call(cl, v)
+	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
 	_rd.compute_list_end()
-	_rd.capture_timestamp(ZoneSections.TS_PASS + kind)
 
 
 ## The tail of the zone's bodies' images into the texture (foveation.gdshaderinc: TAIL_VIEW, TAIL_TILES,

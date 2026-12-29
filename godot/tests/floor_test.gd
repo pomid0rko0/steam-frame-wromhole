@@ -597,14 +597,14 @@ func _settling() -> void:
 					s.lift = lift + dir
 					var at := s.shifted(l, n, BallWorld._carried(c), lift)
 					var count := [0]
-					var sunk := func(q: Array) -> float:
+					var gap := func(q: Array) -> float:
 						count[0] += 1
-						return world._depth(q, c)
-					if world._depth(at, c) > BallWorld.SLOP:
-						var end := s.above_floor(at[0], at[1], at[2], 2.0 * c.half, sunk, tol)
-						into = maxf(into, world._depth(end, c))
+						return world._gap(q, c)
+					if world._gap(at, c) < -BallWorld.SLOP:
+						var end := s.above_floor(at[0], at[1], at[2], 2.0 * c.half, gap, tol)
+						into = maxf(into, -world._gap(end, c))
 						var under := s.to_floor(at[0], at[1], at[2], s.height(end[0], end[1]) - 2.0 * tol)
-						if world._depth(under, c) == 0.0:
+						if world._gap(under, c) >= 0.0:
 							over = maxf(over, 2.0 * tol)
 						most = maxi(most, count[0])
 						tests += count[0]
@@ -612,8 +612,8 @@ func _settling() -> void:
 					s.lift = lift
 	U.check("a cube the floor rises into ends on it", moves > 40 and into <= 1e-6 and over == 0.0,
 			"%d moves, at most %s m in it, %s m too high" % [moves, _e(into), _e(over)])
-	# halving the bracket took 15 for each: half of that at worst
-	U.check("... after a few searches of its box", most <= 7 and tests <= 4.5 * moves, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
+	# halving the bracket took 15 for each
+	U.check("... after a few searches of its box", most <= 5 and tests <= 4 * moves, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
 
 
 ## A ball well clear of the line of tangency despite its small H,
