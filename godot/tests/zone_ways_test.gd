@@ -1,44 +1,36 @@
 extends SceneTree
-## What each eye sees of the bodies in the curved zone, as the app has just drawn it on this GPU: where in the foveation's
-## texture a texel shows one (foveation.gd), it has the light's way to it. Launched from the eye the headset has, a geodesic of the
+## What each eye sees of the bodies in the curved zone, as the app has just drawn it on this GPU: for each pixel that shows one its shader
+## (zone_bodies.gdshader) has the light's way to it, and shows that here in place of its colour. Launched from the eye the headset has, a geodesic of the
 ## CPU's (WormholeSpace.geodesic: steps in float64, held to the full equations by geodesic_test.gd, nothing of the
-## shaders' sweep table) has to come to the surface of a body there. The shaders' search itself is checked by
-## ref/test_bodies.py: here it is what the app binds to it, the sweep table and how it is read, the eyes, the bodies.
+## shaders' sweep table) has to come to the surface of a body there. The shaders' ways themselves are checked by
+## ref/test_bodies.py: here it is what the app binds to them, the sweep table and how it is read, the eyes, the bodies, the pixels.
 ##   godot --path . --resolution 160x90 -s res://tests/zone_ways_test.gd
 
 const U := preload("res://tests/util.gd")
 const Curved := preload("res://tests/curved_check.gd")
 const LIMIT := 240000           # ms
 const SIZE := 256               # an eye's pixels across
-# how far off the surface that may be: the texture's half floats are off by 0.05 % of the way, and the search by a tenth of the
-# headset's pixel
+const STEP := 1.0 / 16384.0     # m: a way is shown in so many of these, up to a kilometre
+# how far off the surface that may be: a third of the headset's pixel (ref/test_bodies.py, APART), here where a ray comes to it at a slant too
 const OFF := 1e-3               # m
-const OFF_WAY := 1e-3 + 1.0 / 1024.0      # and a share of the way: its own error (ref/test_bodies.py, LENGTH) and a step of the texture's half floats
+const OFF_WAY := 1e-3           # and a share of the way: its own error (ref/test_bodies.py, LENGTH)
 const HAIR := 1e-5              # rad: a hundredth of its pixel
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
 # zone, at its edge, in the fillet, in the throat, in B's fillet; there it looks back
 const HEADS := [[-2.6, 7.97], [-4.6, 5.97], [-5.6, 4.94], [-9.0, 1.62], [-16.5, -4.78]]
 # bodies: l of their centres over the zone and past its edges, radius or half size, and which are cubes
 const BODIES := [[-5.7, 0.25], [-5.4, 0.3], [-4.6, 0.1], [-2.5, 0.25], [0.2, 0.4], [3.1, 0.12], [4.4, 0.3], [5.3, 0.1], [5.8, 0.35]]
-const EVERY := 19               # of the texels one in so many: prime to a row's
-const DOWNLOAD := """
-#version 450
-layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, rgba16f) uniform readonly image2DArray img;
-layout(set = 0, binding = 1, std430) writeonly buffer Out { float v[]; } o;
-void main() {
-	ivec3 n = imageSize(img);
-	int i = int(gl_GlobalInvocationID.x);
-	if (i < n.x * n.y * n.z) o.v[i] = imageLoad(img, ivec3(i % n.x, i / n.x % n.y, i / (n.x * n.y))).a;
-}
-"""
+const EVERY := 19               # of the pixels one in so many: prime to a row's
+# what is shown of them: the lower twelve bits, the higher, and what the lower lack to be all ones, by which a body's pixel is told from others
+const SHOWN := ["steps", "steps >> 12", "~steps"]
 
 var main: Main
 var hmd
 var frames := 0
 var head := -1
 var wait := 8
-var _order := []                # BODIES by the renderer's slots: the balls, then the cubes
+var _parts: Array[PackedInt32Array] = []       # what the pictures of a head have shown of SHOWN
+
 var _shapes := []               # and what each is: its centre in R^4, a cube's four axes there, its size
 
 
@@ -58,6 +50,16 @@ func _process(_delta: float) -> bool:
 		if head < 0:
 			put_bodies(main)
 			main.foveation.set_level(0)
+			main.menu.visible = false
+			var m := main.renderer.zone_mat
+			var code: String = m.shader.code
+			var shown := RegEx.create_from_string("ALBEDO = [^;]*;")
+			U.check("the bodies' shader shows a colour", shown.search_all(code).size() == 1)
+			var instead := Shader.new()
+			var how := "shown == 0 ? %s : (shown == 1 ? %s : %s)" % SHOWN
+			instead.code = shown.sub(code.replace("shader_type spatial;", "shader_type spatial;\nuniform int shown;"),
+					"int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
+			m.shader = instead
 			U.check("all bodies in the zone", main.renderer.zone_count.x + main.renderer.zone_count.y == BODIES.size(), str(main.renderer.zone_count))
 			for k in BODIES.size():
 				var n := _direction(k)
@@ -70,7 +72,13 @@ func _process(_delta: float) -> bool:
 					axes.append(main.space.normal4(BODIES[k][0], n))
 				_shapes.append([main.space.embed(BODIES[k][0], n), axes, BODIES[k][1]])
 		else:
+			_parts.append(_sixteenths())
+			main.renderer.zone_mat.set_shader_parameter("shown", _parts.size() % SHOWN.size())
+			if _parts.size() < SHOWN.size():
+				wait = 3
+				return false
 			_judge()
+			_parts.clear()
 		head += 1
 		if head == HEADS.size():
 			U.finish(self, hmd)
@@ -122,29 +130,43 @@ static func _direction(k: int) -> Vector3:
 	return Vector3(cos(2.4 * k), sin(2.4 * k), 0.3 * cos(5.0 * k)).normalized()
 
 
+## Twelve bits of each pixel, by its three colours' sixteenths, eye after eye.
+func _sixteenths() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for e in 2:
+		var img := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), e)
+		img.convert(Image.FORMAT_RGBF)
+		var v := img.get_data().to_float32_array()
+		for i in range(0, v.size(), 3):
+			var bits := 0
+			for c in 3:
+				var x := v[i + c]
+				bits |= roundi(15.0 * (x / 12.92 if x <= 0.04045 else pow((x + 0.055) / 1.055, 2.4))) << 4 * c
+			out.append(bits)
+	return out
+
+
 func _judge() -> void:
 	var sp := main.space
 	var hp: Array = main._head_pose
 	U.check("the head at its place", absf(hp[0] - HEADS[head][1]) < 0.05, "l %.3f" % hp[0])
-	var f := main.foveation
-	var ways := _download(f._tex)
 	for e in 2:
 		var pose: Transform3D = hmd.eyes[e]
 		var eye := Curved._walk(sp, hp, hmd.head.basis * pose.origin)
 		var turn: Basis = hmd.head.basis * pose.basis
 		var lrbt: Vector4 = hmd.frusta[e]
 		var seen := {}
-		var texels := 0
+		var pixels := 0
 		var wild := 0
 		var worst := 0.0
 		var where := ""
-		for i in range(0, f._n.x * f._n.y, EVERY):
-			var at := Vector2i(i % f._n.x, i / f._n.x)
-			var way := -ways[i + e * f._n.x * f._n.y]
-			# without foveation a texel is a pixel, Foveation.MARGIN past the picture's corner
-			var p := (Vector2(at) + Vector2(0.5, 0.5) - Vector2.ONE * Foveation.MARGIN) / SIZE
-			if way <= 0.0 or p.clamp(Vector2.ZERO, Vector2.ONE) != p:
+		for i in range(0, SIZE * SIZE, EVERY):
+			var n := i + e * SIZE * SIZE
+			if _parts[0][n] + _parts[2][n] != 0xfff:
 				continue
+			var at := Vector2i(i % SIZE, i / SIZE)
+			var way := STEP * (_parts[0][n] | _parts[1][n] << 12)
+			var p := (Vector2(at) + Vector2(0.5, 0.5)) / SIZE
 			var ray := turn * Vector3(lerpf(lrbt.x, lrbt.y, p.x), lerpf(lrbt.w, lrbt.z, p.y), -1.0)
 			var limit := OFF + OFF_WAY * way
 			var ends: Array[Vector4] = []
@@ -165,14 +187,14 @@ func _judge() -> void:
 					off = g
 					body = k
 			seen[body] = true
-			texels += 1
+			pixels += 1
 			off /= limit
 			if not off <= worst:
-				where = "texel %s, %.3f m on, body %d" % [at, way, body]
+				where = "pixel %s, %.3f m on, body %d" % [at, way, body]
 				worst = U.worst(worst, off)
 		U.check("head at l %.1f, %s eye: the light comes from where the picture has a body" % [hp[0], ["left", "right"][e]],
-				texels > 25 and wild < 0.1 * texels and seen.size() > 1 and worst <= 1.0,
-				"%d bodies, %d texels and %d next to the winding rays: off the surface by %.2f of the limit at most (%s)" % [seen.size(), texels, wild, worst, where])
+				pixels > 25 and wild < 0.1 * pixels and seen.size() > 1 and worst <= 1.0,
+				"%d bodies, %d pixels and %d next to the winding rays: off the surface by %.2f of the limit at most (%s)" % [seen.size(), pixels, wild, worst, where])
 
 
 ## How far a point of R^4 is out of a body of _shapes (below nought in it).
@@ -184,32 +206,3 @@ static func _outside(shape: Array, P: Vector4) -> float:
 	for a: Vector4 in shape[1]:
 		most = maxf(most, absf(o.dot(a)))
 	return most - shape[2]
-
-
-## The texels' alpha, a layer after another.
-func _download(tex: RID) -> PackedFloat32Array:
-	var rd := RenderingServer.get_rendering_device()
-	var f := rd.texture_get_format(tex)
-	var src := RDShaderSource.new()
-	src.source_compute = DOWNLOAD
-	var shader := rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-	var pipe := rd.compute_pipeline_create(shader)
-	var texels := f.width * f.height * f.array_layers
-	var buffer := rd.storage_buffer_create(4 * texels)
-	var us: Array[RDUniform] = []
-	for k in 2:
-		var u := RDUniform.new()
-		u.binding = k
-		u.uniform_type = [RenderingDevice.UNIFORM_TYPE_IMAGE, RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER][k]
-		u.add_id([tex, buffer][k])
-		us.append(u)
-	var uniforms := rd.uniform_set_create(us, shader, 0)
-	var cl := rd.compute_list_begin()
-	rd.compute_list_bind_compute_pipeline(cl, pipe)
-	rd.compute_list_bind_uniform_set(cl, uniforms, 0)
-	rd.compute_list_dispatch(cl, ceili(texels / 64.0), 1, 1)
-	rd.compute_list_end()
-	var out := rd.buffer_get_data(buffer).to_float32_array()
-	for r: RID in [uniforms, buffer, pipe, shader]:
-		rd.free_rid(r)
-	return out

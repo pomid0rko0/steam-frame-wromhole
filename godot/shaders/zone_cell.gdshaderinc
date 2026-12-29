@@ -57,7 +57,8 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	way = m.x + t * m.w;
 	// (the next piece goes on from there: a hair past the end the two are one line)
 	float past = min(5e-3, 0.02 * g_prof.y) + 1e-4;
-	return way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1;
+	// (and that a number a GPU got wrong on the way here shows no colour that is none: the point is on the body, its corners twice the half side off)
+	return way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1 && dot(p, p) + 1e-9 * dot(d, d) < 4.5 * half_ * half_;
 }
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that

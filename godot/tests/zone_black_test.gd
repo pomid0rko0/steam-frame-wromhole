@@ -10,28 +10,26 @@ const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
-# what is spoiled: the texture or buffer (Foveation's field), one texel or vector in so many, in its so many last rows (0: in all; of a
-# buffer the vectors before so many), what is put there in x and y, and in z and w (null keeps)
-const KINDS := {"ways' places not numbers": ["_nears", 7, 0, NAN, null], "ways' lengths not numbers": ["_nears", 7, 0, null, NAN],
-		"ways absurd": ["_nears", 7, 0, 1e30, null], "their lengths absurd": ["_nears", 7, 0, null, 1e25], "their lengths below nought": ["_nears", 7, 0, null, -1.0],
-		"what a ray asks first not numbers": ["_nears", 3, PASTS, NAN, NAN], "what it asks first absurd": ["_nears", 3, PASTS, 1e30, null],
-		"which ways not numbers": ["_spans", 11, 0, NAN, NAN], "which ways absurd": ["_spans", 11, 0, null, 2000.0]}
-const PASTS := 2 * Foveation.ZONE_NEARS     # where near_past's rows end (zone_near.gdshaderinc's near_at)
+# what is spoiled: the texture or buffer (Foveation's field), one texel or vector in so many, what is put there in x and y, and in z and w (null keeps)
+const KINDS := {"ways' places not numbers": ["_near_ways", 7, NAN, null], "ways' lengths not numbers": ["_near_ways", 7, null, NAN],
+		"ways absurd": ["_near_ways", 7, 1e30, null], "their lengths absurd": ["_near_ways", 7, null, 1e25], "their lengths below nought": ["_near_ways", 7, null, -1.0],
+		"what the pixels read not numbers": ["_ways", 11, NAN, NAN], "what they read absurd": ["_ways", 11, 1e30, null],
+		"slopes not numbers": ["_halves", 11, NAN, NAN], "slopes absurd": ["_halves", 11, null, 6e4]}
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, FORMAT) uniform image2D img;
-layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, the first row, xy, zw
+layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, xy, zw
 void main() {
 	ivec2 n = imageSize(img);
 	int i = int(gl_GlobalInvocationID.x);
 	ivec2 at = ivec2(i % n.x, i / n.x);
 	uint h = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ uint(p.seed.x) * 2654435761u;
 	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
-	if (at.y >= n.y || at.y < p.what.y || h % uint(p.what.x) != 0u) return;
+	if (at.y >= n.y || h % uint(p.what.x) != 0u) return;
 	vec4 v = imageLoad(img, at);
-	if (p.what.z != 0) v.xy = p.value.xy;
-	if (p.what.w != 0) v.zw = p.value.zw;
+	if (p.what.y != 0) v.xy = p.value.xy;
+	if (p.what.z != 0) v.zw = p.value.zw;
 	imageStore(img, at, v);
 }
 """
@@ -39,58 +37,55 @@ const SPOIL_BUFFER := """
 #version 450
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) buffer Vectors { vec4 v[]; };
-layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, those before so many (0: all), xy, zw
+layout(push_constant, std430) uniform Push { vec4 value; ivec4 what; ivec4 seed; } p;   // what: one in, xy, zw
 void main() {
 	uint i = gl_WorkGroupID.y * 65536u + gl_GlobalInvocationID.x;
 	uint h = i * 73856093u ^ uint(p.seed.x) * 2654435761u;
 	h ^= h >> 13; h *= 1274126177u; h ^= h >> 16;
-	if (i >= uint(v.length()) || (p.what.y > 0 && i >= uint(p.what.y)) || h % uint(p.what.x) != 0u) return;
-	if (p.what.z != 0) v[i].xy = p.value.xy;
-	if (p.what.w != 0) v[i].zw = p.value.zw;
+	if (i >= uint(v.length()) || h % uint(p.what.x) != 0u) return;
+	if (p.what.y != 0) v[i].xy = p.value.xy;
+	if (p.what.z != 0) v[i].zw = p.value.zw;
 }
 """
 
 
-## Between Foveation's passes that work the ways near the bodies out and those that read them (its worked_out).
+## Between Foveation's pass that works the ways next to the bodies out and the one that lists their cells, and after that (its worked_out).
 class Spoil extends RefCounted:
 	var foveation: Foveation
 	var kind := []
 	var seed_ := 0
-	var _shaders := {}              # of a texture and of a buffer
+	var _shaders := {}              # of each
 	var _pipes := {}
 
 	func _init(of: Foveation) -> void:
 		foveation = of
 
-	func run() -> void:
-		if kind.is_empty():
+	func run(done: String) -> void:
+		if kind.is_empty() or (kind[0] == "_near_ways") != (done == "ways"):
 			return
 		var rd := RenderingServer.get_rendering_device()
 		var what: RID = foveation.get(kind[0])
-		var buffer: bool = kind[0] == "_nears"
-		var rows := 0
-		var groups := Vector2i(1024, ceili(Foveation.NEAR_ROWS * Foveation.ZONE_NEARS / 65536.0))
+		var buffer: bool = kind[0] == "_near_ways"
+		var groups := Vector2i(1024, ceili(15.0 * int(Foveation.LAYOUT.WAY_ROOM) / 65536.0))
 		if not buffer:
 			var f := rd.texture_get_format(what)
-			rows = f.height
-			groups = Vector2i(ceili(f.width * f.height / 64.0), 1)
-		if not _shaders.has(buffer):
+			groups = Vector2i(1024, ceili(f.width * f.height / 65536.0))
+		if not _shaders.has(kind[0]):
 			var src := RDShaderSource.new()
-			src.source_compute = SPOIL_BUFFER if buffer else SPOIL.replace("FORMAT", "rgba16f")
-			_shaders[buffer] = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
-			_pipes[buffer] = rd.compute_pipeline_create(_shaders[buffer])
+			src.source_compute = SPOIL_BUFFER if buffer else SPOIL.replace("FORMAT", "rgba16f" if kind[0] == "_halves" else "rgba32f")
+			_shaders[kind[0]] = rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
+			_pipes[kind[0]] = rd.compute_pipeline_create(_shaders[kind[0]])
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if buffer else RenderingDevice.UNIFORM_TYPE_IMAGE
 		u.add_id(what)
 		var put := func(v: Variant) -> float: return 0.0 if v == null else v
-		var a: float = put.call(kind[3])
-		var b: float = put.call(kind[4])
+		var a: float = put.call(kind[2])
+		var b: float = put.call(kind[3])
 		var push := PackedFloat32Array([a, a, b, b]).to_byte_array()
-		push.append_array(PackedInt32Array([kind[1], kind[2] if buffer else (rows - kind[2] if kind[2] > 0 else 0), int(kind[3] != null),
-				int(kind[4] != null), seed_, 0, 0, 0]).to_byte_array())
+		push.append_array(PackedInt32Array([kind[1], int(kind[2] != null), int(kind[3] != null), 0, seed_, 0, 0, 0]).to_byte_array())
 		var cl := rd.compute_list_begin()
-		rd.compute_list_bind_compute_pipeline(cl, _pipes[buffer])
-		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[buffer], 0, [u]), 0)
+		rd.compute_list_bind_compute_pipeline(cl, _pipes[kind[0]])
+		rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shaders[kind[0]], 0, [u]), 0)
 		rd.compute_list_set_push_constant(cl, push, push.size())
 		rd.compute_list_dispatch(cl, groups.x, groups.y, 1)
 		rd.compute_list_end()

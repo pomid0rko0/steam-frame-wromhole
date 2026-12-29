@@ -34,7 +34,7 @@ var show := false                   # the coarse texels tinted by their size
 var mark := false                   # tests: blue where the ray goes through the curved zone, else black
 var probe := false                  # tests: where each texel's pixel is instead of its colour (the top)
 var alone := false                  # tests: a ray for every texel to the floor in the zone
-var worked_out := Callable()        # tests: called on the render thread between the passes that work out the rays' ways and where they come near the bodies, and the one that reads them
+var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
@@ -528,8 +528,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_near", Vector3i(ceili(ZONE_BINS / 64.0), bodies, 5 * views))
 		_bodies("bodies_ways")
 		if worked_out.is_valid():
-			worked_out.call()
+			worked_out.call("ways")
 		_bodies("bodies_cells")
+		if worked_out.is_valid():
+			worked_out.call("cells")
 	_rd.capture_timestamp(TS_END)
 
 
