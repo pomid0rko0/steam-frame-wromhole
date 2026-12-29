@@ -39,6 +39,12 @@ vec4 near_span(vec2 planes, uint code) { return vec4(planes, float(code & 0x7ffu
 uint near_span_code(vec4 t) { return uint(t.z) | uint(t.w) << 11u; }
 
 #ifdef ZONE_NEAR
+// (a loop unrolled may leave a program no room in the GPU's cache)
+#ifdef GL_EXT_control_flow_attributes
+#define NEAR_LOOP [[dont_unroll]]
+#else
+#define NEAR_LOOP
+#endif
 const float NEAR_TURN = 1.0;        // rad: what turns by more within reach of the body goes copy by copy,
 const float NEAR_BEND = 0.9;        // and what bends by more, round the throat or by the fillet, in parts
 // The points' places are Lobatto's. (Elements of small arrays are picked by comparing here: the headset's compiler may
@@ -68,7 +74,7 @@ float near_place(ZonePath z, int k, vec2 s, float t) {
 		zone_leg_at(z.g, s.x, pl0, se);
 		zone_leg_at(z.g, s.y, pl1, se);
 		float want = mix(pl0.y, pl1.y, 0.5 * (t + 1.0));
-		for (int i = 0; i < 5; i++) {
+		NEAR_LOOP for (int i = 0; i < 5; i++) {
 			zone_leg_at(z.g, at, pl, se);
 			at = clamp(at - (pl.y - want) / zone_leg_speed(z, at), min(s.x, s.y), max(s.x, s.y));
 		}
@@ -87,7 +93,7 @@ vec4 near_point(ZonePath z, int k, vec2 s, float t) {
 float near_turned(ZonePath z, int k, float psi, float least) {
 	float to = k == 1 ? z.at2.x - psi : psi - zone_at3(z).x, x = to / (2.0 * z.g.f0.x);
 	vec2 pl, se;
-	for (int i = 0; i < 6; i++) {
+	NEAR_LOOP for (int i = 0; i < 6; i++) {
 		x = clamp(x, least, z.g.xL);
 		zone_leg_at(z.g, x, pl, se);
 		x -= (pl.x - to) / (2.0 * geo_F(z.g.b, min(se.x * se.x, 0.5)).x);
@@ -115,6 +121,7 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 // metres from that place on its stretch is, at most.
 const float NEAR_KIND = 1e3;
 const float NEAR_ASKEW = 100.0;
+const float NEAR_BAD = 15.0;        // a kind: no polynomial will do for the stretch, and a ray goes on past it and all after it by its way itself
 
 // A vector X at the space's point C, where its normal is N, as one of R^3 round C.xyz's direction: turned so that the space's own
 // directions there lose nothing by it, and what is along the normal is left out. The meridian goes over to that direction
@@ -131,6 +138,7 @@ struct NearBody {
 	float side;         // its centre is so far from the eye's direction, in_plane of that in the ray's plane, which is az round from it
 	float in_plane;
 	float az;
+	float out_;         // and its plane so far from the centre
 	float least;        // within that of the centre's projection a ray may be in it, one turned round by as much as asked too:
 	float fat;          // they are off this one by so many metres there
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
@@ -138,8 +146,10 @@ struct NearBody {
 	vec3 along;
 	vec3 round_;
 };
-// Whether near_past is sure, if it is false, that the ray meets the body, but for a hair past its sides
+// Whether near_past is sure, if it is false, that the ray meets the body on this stretch, whatever it leaves out
 bool near_sure;
+// and whether the ray has to go by its way itself from here on (NEAR_BAD)
+bool near_bad;
 // Whether by that all the rays pass the body, or are not on the stretch by it, which are off the one at f by no more than wide
 // across the span and turned round the eye's direction. Else soon: it is in there no sooner than so many metres on
 bool near_past(uint n, float f, float wide, float turned, NearBody q, out float soon) {
@@ -147,7 +157,8 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 	int kind = int(a.w / NEAR_KIND + 0.5);
 	soon = 0.0;
 	near_sure = false;
-	if (kind == 0) return false;
+	near_bad = kind == int(NEAR_BAD);
+	if (kind == 0 || near_bad) return near_bad;
 	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
 	float by = abs(q.in_plane - at) + a.w - NEAR_KIND * float(kind) + wide * (abs(a.y) + 2.0 * abs(a.z)), least = q.least + by, d = a.x + f * (a.y + f * a.z);
@@ -157,6 +168,8 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 	vec2 ends = unpackHalf2x16(floatBitsToUint(b.w)), way = unpackHalf2x16(floatBitsToUint(b.z));
 	float half_ = (sure ? sqrt(max((least - d) * (least + d), 0.0)) : least) + wide * abs(b.y);
 	vec2 in_ = vec2(-half_, half_);
+	float deep = sqrt(max((q.reach - q.out_) * (q.reach + q.out_), 0.0)) - 2.0 * by - 0.02 * q.reach;     // (a ball's reach is a hair past it)
+	near_sure = sure && q.size == 0.0 && abs(d) < deep;
 	if (q.size > 0.0 && sure && way.x < NEAR_ASKEW) {
 		// a cube is half its ball across: between its own sides, along a straight line
 		vec2 sc = geo_sincos(way.x + f * way.y);
@@ -165,9 +178,11 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 		vec3 far = (q.size + by + q.fat + wide * abs(way.y) * q.reach) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
 		in_ = vec2(max(in_.x, max(t0.x, max(t0.y, t0.z))), min(in_.y, min(t1.x, min(t1.y, t1.z))));
 		if (in_.x > in_.y) return true;
+		vec3 less = max(q.size - by, 0.0) * abs(g), l0 = -o * g - less, l1 = -o * g + less;
+		near_sure = max(l0.x, max(l0.y, l0.z)) < min(l1.x, min(l1.y, l1.z));
 	}
 	soon = b.x + f * b.y + in_.x;
-	near_sure = sure && (q.size == 0.0 || way.x < NEAR_ASKEW) && in_.x > ends.x && in_.x < ends.y;
+	near_sure = near_sure && in_.x > ends.x + half_ && in_.x + half_ < ends.y;
 	return in_.x > ends.y || in_.y < ends.x;
 }
 

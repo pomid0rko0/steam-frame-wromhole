@@ -29,7 +29,7 @@ const ZONE_AXES := 5 * Renderer.BODY_SLOTS * 16        # ZoneTiles' bytes before
 const ZONE_HEADS := 112             # and its lists' heads'
 const ZONE_SPANS := 640            # zone_rays.gdshaderinc's
 const ZONE_NEARS := 16384           # stretches of the ways near the bodies, at most: zone_near.gdshaderinc's NEAR_ROOM,
-const NEAR_ROWS := 30               # and its vectors for each, by near_at
+const NEAR_ROWS := 40               # and its vectors for each, by near_at and NEAR_LEFT
 const ZONE_ASKS := 1 << 19          # rays with a body they may meet that wait for the pass that meets them, at most (16 bytes each)
 const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
@@ -293,7 +293,7 @@ func _build() -> void:
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n", "zone_floor": "#define ZONE_FLOOR\n",
-			"bodies_angles": "#define ZONE_ANGLES\n", "bodies_near": "#define ZONE_NEAR\n",
+			"bodies_angles": "#define ZONE_ANGLES\n", "bodies_near": "#define ZONE_NEAR 1\n", "bodies_near_rows": "#define ZONE_NEAR 2\n",
 			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_ask_blocks": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 2\n#define ZONE_PROBE 4\n",
 			"bodies_meet_probes": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 2\n", "bodies_probe_blocks": "#define ZONE_PROBE 4\n",
 			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_ask_tiles": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 2\n#define ZONE_PROBE 1\n",
@@ -302,7 +302,7 @@ func _build() -> void:
 			"bodies_again": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 0\n", "bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_QUARTERS_WHOLE\n#define ZONE_OF 0\n",
 			"bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n", "bodies_cells": "#define ZONE_CELLS\n",
 			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n#define ZONE_OF 3\n", "bodies_again_thin": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 3\n",
-			"bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
+			"bodies_squares": "#define ZONE_SQUARES\n", "bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
 			"bodies_meet_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 1\n", "bodies_meet_outline_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 1\n",
 			"bodies_again_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 1\n"}
 	for kind: String in defs:
@@ -359,7 +359,7 @@ func _compile(kind: String, defs: String) -> bool:
 	else:
 		inc += code.call({"zone_floor": "zone_way", "eyes": "zone_body"}.get(kind, "lens"))
 	var src := RDShaderSource.new()
-	src.source_compute = "#version 450\n" + defs + code.call("layout") + body.replace("#include_geo_and_look", inc)
+	src.source_compute = "#version 450\n#extension GL_EXT_control_flow_attributes : enable\n" + defs + code.call("layout") + body.replace("#include_geo_and_look", inc)
 	var spirv := _rd.shader_compile_spirv_from_source(src)
 	if spirv.compile_error_compute != "":
 		push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
@@ -379,7 +379,7 @@ func _compile(kind: String, defs: String) -> bool:
 func set_outlines(cmd: RID) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
-	for kind in ["bodies_cells", "bodies_thin", "bodies_again_thin", "bodies_ask_outline", "bodies_meet_outline", "bodies_meet_outline_next", "bodies_again_outline"]:
+	for kind in ["bodies_squares", "bodies_ask_outline", "bodies_meet_outline", "bodies_meet_outline_next", "bodies_again_outline"]:
 		_sets.erase(kind)
 	_mutex.unlock()
 
@@ -388,11 +388,11 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	var writes := kind in ["bodies_angles", "bodies_near"]
+	var writes := kind in ["bodies_angles", "bodies_near", "bodies_near_rows"]
 	var bindings := range(17 if kind.begins_with("bodies") else 9)
 	if kind == "bodies_angles":
 		bindings.append(19)
-	elif kind in ["bodies_cells", "bodies_thin", "bodies_again_thin"] or kind.contains("outline"):
+	elif kind == "bodies_squares" or kind.contains("outline"):
 		bindings = range(22)
 	if kind.begins_with("bodies"):
 		bindings.append_array([22, 23])
@@ -539,7 +539,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if bodies > 0:
 		_rd.buffer_update(_tiles, ZONE_AXES, ZONE_HEADS, none + none + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
 		_rd.buffer_update(_left, 0, 32, none)
-		_rd.buffer_update(_todo, 0, 32, none.slice(0, 16) + PackedInt32Array([0, 0, 0, 0]).to_byte_array())
+		_rd.buffer_update(_todo, 0, 32, none)
 		_rd.buffer_clear(_marks, 0, 4 * int(_room.x))
 	if _cells_cmd.is_valid():
 		_rd.buffer_clear(_cells_cmd, 4, 4)
@@ -589,6 +589,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if bodies > 0:
 		_bodies("bodies_angles", Vector3i(ZONE_SPANS / 128, bodies, views))
 		_bodies("bodies_near", Vector3i.ZERO, _todo, 0)
+		_bodies("bodies_near_rows", Vector3i.ZERO, _todo, 16)
 		if worked_out.is_valid():
 			worked_out.call()
 		_bodies("bodies_blocks", Vector3i(ceili(ceili(_n.x / 32.0) * ceili(_n.y / 32.0) / 64.0), 1, views))
@@ -606,10 +607,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_fill", Vector3i.ZERO, _tiles, ZONE_AXES + 64)
 		_bodies("bodies_left", Vector3i.ZERO, _left, 0)
 		if cells:
-			_bodies("bodies_cells", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
-			_empty_asks()
+			_ask("bodies_cells", _tiles, ZONE_AXES + 48, [])
 			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
 			_bodies("bodies_again_thin", Vector3i.ZERO, _asks, 32)
+			_bodies("bodies_squares", Vector3i.ZERO, _asks, 0)
 			_ask("bodies_ask_outline", _pixels, 0, ["bodies_meet_outline", "bodies_meet_outline_next", "bodies_again_outline"])
 	_rd.capture_timestamp(TS_END)
 

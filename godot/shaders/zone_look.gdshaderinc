@@ -54,6 +54,7 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.side = length(vec2(q.in_plane, off));
 	q.az = geo_atan2(abs(off), q.in_plane);
 	q.fat = turned * (q.side + q.reach);
+	q.out_ = min(abs(off), q.reach);
 	float past = max(abs(off) - q.fat, 0.0);
 	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0)) + q.fat;
 	q.size = 0.0;
@@ -113,14 +114,14 @@ const uint ZONE_NONE = 0xffffffffu;
 struct ZoneAsk {
 	uint first;         // stretch | body << 14 | whether the eye is in it << 18, or ZONE_NONE
 	uint second;
-	bool sure;          // (near_sure) that the ray meets one of these bodies
+	uint sure;          // the bodies (bits) the ray meets, by near_sure
 	vec3 soon;
 	uint more;
 };
 #if defined(ZONE_ASK) || defined(ZONE_THIN)
 // near: with wide (in chi and round the eye's direction, rad) also the bodies that rays may meet that are off this one by no more
 ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 wide, out uint near) {
-	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, false, vec3(1e9), 0u);
+	ZoneAsk k = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 0u);
 	near = 0u;
 	int bin = zone_bin(r), first = bin, last = bin;
 	float from = r.place, to = r.place;
@@ -162,10 +163,16 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 			float by = 2.0 * max(min(to, float(at_ + 1)) - at, at - max(from, float(at_)));
 			for (uint n = near_first(code), end = n + near_many(code); n < end; n++) {
 				float soon = 0.0;
-				if (!within && (near_past(n, f, by, wide.y, q, soon) || soon >= far)) continue;
+				bool past = near_past(n, f, by, wide.y, q, soon);
+				if (near_bad) {
+					if (j == 0) k.more |= 1u << uint(i);
+					near |= 1u << uint(i);
+					break;
+				}
+				if (!within && (past || soon >= far)) continue;
 				near |= 1u << uint(i);
 				if (j > 0) break;
-				k.sure = k.sure || within || near_sure;
+				if (within || near_sure) k.sure |= 1u << uint(i);
 				uint one = n | uint(i) << 14 | uint(within) << 18;
 				soon = max(soon, 0.0);
 				if (soon < k.soon.x) {
@@ -211,7 +218,13 @@ ZoneSeen zone_seen(int v, vec4 e, ZoneRay r, uint bodies, float far) {
 		for (int k = 0; n < end || left != 0u; k++) {
 			if (n < end) {
 				float soon = 0.0;
-				if (within || (!near_past(n, f, 0.0, 0.0, q, soon) && soon < s.h.len)) break;
+				bool past = near_past(n, f, 0.0, 0.0, q, soon);
+				if (near_bad) {
+					s.left |= 1u << uint(i);
+					n = end;
+					continue;
+				}
+				if (within || (!past && soon < s.h.len)) break;
 				n++;
 				continue;
 			}
@@ -287,7 +300,7 @@ vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodi
 		vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 		n++;
 		int kind = int(a.w / NEAR_KIND + 0.5);
-		if (kind == 0) continue;
+		if (kind == 0 || kind == int(NEAR_BAD)) continue;
 		float round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : (turn > 0.0 ? turn - GEO_PI : turn + GEO_PI)), far = 1e9;
 		vec2 o = vec2(0.0);
 		// by how that changes at the middle, then at the place that gives
