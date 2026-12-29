@@ -58,8 +58,7 @@ Keep MCP control separate from timing. In a saved run use the original
   incident for individual misses, bursts and the worst intervals. Include raw counts.
   OpenXR display times are predictions. Distinguish them from compositor evidence.
 - Use `tools/frame.sh run --bench --angles <build>` with a stationary headset to vary
-  conditions. Run `--copies` separately in place of `--angles` and compare matching steps.
-  Counter readback affects timing.
+  conditions, and compare matching steps.
 - GPU measurements arrive late. Match simulation, draw and GPU frame IDs where available.
   Treat an unverified association as a hypothesis. Test it by changing one factor and
   repeating the same segment.

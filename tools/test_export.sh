@@ -301,7 +301,7 @@ taken=$(sed -n 's/^\t--here|\(.*\)|--mcp-transport) ;;$/\1/p' tools/frame.sh | t
 for command in $taken; do
 	grep -q "^  tools/frame.sh $command " <<<"$help" || { echo "not in frame.sh's help: $command"; exit 1; }
 done
-for flag in --check --pc-linux --bench --angles --copies --tour --play; do
+for flag in --check --pc-linux --bench --angles --tour --play; do
 	grep -q -- "$flag" <<<"$help" || { echo "not in frame.sh's help: $flag"; exit 1; }
 done
 tail -n 1 <<<"$help" | grep "^CI run and its exact artifact"

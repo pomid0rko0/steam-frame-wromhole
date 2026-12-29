@@ -23,7 +23,7 @@ const float GEO_TINY20 = 1e-10 * 1e-10;            // 1e-20
 
 // atan(y, x) in [-pi, pi]: a minimax polynomial in the octant's ratio (off by 4e-8 rad, 1.2e-7 in
 // float32) and the octants. Mesa's own atan takes about three times the instructions on the
-// headset (tools/adreno_stats.sh --paths), and a floor pixel takes up to five. asin and acos go
+// headset (tools/adreno_stats.sh), and a floor pixel takes up to five. asin and acos go
 // through it: Mesa's are polynomials good to only ~1e-4 rad.
 float geo_atan2(float y, float x) {
 	float ax = abs(x), ay = abs(y);

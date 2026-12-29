@@ -13,7 +13,7 @@ import time
 
 
 # Every error Godot prints has "ERROR:" in its line: its own, push_error's (also a compute shader that
-# did not compile: foveation.gd, zone_sections.gd), "SCRIPT ERROR:", "SHADER ERROR:". Any of them fails
+# did not compile: foveation.gd, field_lines.gd), "SCRIPT ERROR:", "SHADER ERROR:". Any of them fails
 # the run except these whole lines, each once and only where a sound run of Godot 4.7.2 prints it. So
 # does what the app leaves on the video card as it exits: whatever makes it frees it (Renderer._exit_tree).
 LEAK = re.compile(rb'WARNING: \d+ RIDs? of type "\w+" (was|were) leaked\.\n')

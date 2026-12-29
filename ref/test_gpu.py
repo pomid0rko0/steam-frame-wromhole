@@ -141,7 +141,7 @@ void main() {
 		geo_eye(iv, vec3(0.0), el, en, ex, ey, ez);
 		outp[O] = vec4(el, en); outp[O + 1] = ex; outp[O + 2] = ey; outp[O + 3] = ez;
 	} else if (mode == 5 || mode == 10) {   // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
-		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as floor.gdshaderinc
+		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as foveation.gdshaderinc
 		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
 		// by the eye's table (geo_xt), its texels k and k + 1 worked out here as foveation's table pass
 		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way

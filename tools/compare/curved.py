@@ -196,7 +196,7 @@ def normal4(C):
 
 
 def load(scene):
-    """One scene per process. repeats.py shares the float64 rays across renderers."""
+    """One scene per process."""
     global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, step, step_cyl
     D = scene
     FOVEA = D.get('fovea') or None

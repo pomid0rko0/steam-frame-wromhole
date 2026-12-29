@@ -24,9 +24,9 @@ const U := preload("res://tests/util.gd")
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
-# it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
-# fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
+# it carries them: WormholeSpace.carried_l), where a body's images after many turns round the throat
+# are many pixels wide: in it sideways, at the start; on one of MID, in A's
+# fillet looking in; and on one with no cylinder (h = R, the menu's shortest), in the
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through

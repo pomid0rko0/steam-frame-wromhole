@@ -365,7 +365,7 @@ func _crossing() -> void:
 
 ## The body's pixels of either picture with none of it round them in the other, and of both: those at
 ## the corner of a square of four of them. A far ring thinner than a pixel is dots of single ones,
-## not the same in both: the zone's meshes leave it out (ZoneSections.CULL_PX), a pixel's ray may hit it.
+## not the same in both.
 static func _outline(a: Image, b: Image) -> Vector2i:
 	var size := a.get_size()
 	var masks := []
