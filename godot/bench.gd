@@ -17,8 +17,9 @@ const ASKED := "user://bench_at_start"   # one-shot request from tools/frame.sh 
 # a float, the head at that l on the axis through the throat's centre (Main.ON_AXIS: at the centre's height
 # over the floor, facing the throat at l > 0 and away from it at l < 0). Degrees to the right and up are
 # from there, and the head is HEAD over the floor, whichever way the headset lies and however high
-# (main.place_head). Distances are in metres for the initial profile. On a
-# different throat _axis_l keeps noncentral poses at the same distance from the mouth.
+# (main.place_head). Distances are in metres for the initial profile. In a throat of another length a place on
+# the axis is as far from the mouth on its side (_spot). So the tour flies from one to another by l: by the
+# numbers here it would leap from mouth to mouth at 0 (issue #373).
 const MOUTH := 4.0 + PI / 2.0
 const START := INF
 const HEAD := 1.6               # m: standing
@@ -76,7 +77,7 @@ const RATE_WAIT := 6.0          # s for the headset to follow a rate request
 const PREPARE := 2.0            # s for each of _preparations
 const TOUR_RATE := 144.0
 const TOUR_AT := [START, UNDER_A, 8.0, 6.2, 5.0, 4.0, 2.5, 0.0, -2.5, -5.0, -6.2, UNDER_B]   # sweeping round
-const TOUR_FLY := 12.0          # l: the tour's flight from here along the axis, through the throat to -6.2
+const TOUR_FLY := 12.0          # the tour's flight from here along the axis, through the throat to -6.2
 const TOUR_PITCH := [-60.0, -30.0, 0.0, 30.0, 60.0]
 const SWEEP := 2.0              # s for a row: 180 degrees
 const TOUR_RECOVER := 1.5       # s at the start before each place, not counted
@@ -372,7 +373,7 @@ func _put_place(place: Array) -> void:
 		main.set_length(_length_of(place))
 	main.set_lift(_lift_of(place))
 	_draw_toys()
-	_put(place[0], place[1], place[2])
+	_put(_spot(place[0]), place[1], place[2])
 
 
 func _length_of(place: Array) -> float:
@@ -383,9 +384,8 @@ static func _lift_of(place: Array) -> float:
 	return place[4] if place.size() > 4 else Main.LIFT
 
 
-## The viewer at a pose (where: PLACES' top), turned yaw degrees right, the view pitch degrees up
-## and roll degrees about the line of sight. Only here does a place on the axis become an l, and pose
-## keeps the one the head got.
+## The viewer at a pose (where: PLACES' top, on the axis the l itself: _spot), turned yaw degrees right, the
+## view pitch degrees up and roll degrees about the line of sight.
 func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD) -> void:
 	if play:
 		# Only ever back to the start, on the feet: the game goes on, and place_head's tilted room is for a still scene.
@@ -393,9 +393,8 @@ func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD)
 		main.place(main.START_POS, main.START_FORWARD)
 		return
 	if where is float and not is_inf(where):
-		var l := _axis_l(where)
-		main.place_head(l, Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
-		pose = [l, yaw, pitch, roll, _part(l)]
+		main.place_head(where, Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
+		pose = [where, yaw, pitch, roll, _part(where)]
 		return
 	var stand: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
 	var xy := Vector2(stand.x, stand.y)
@@ -432,7 +431,17 @@ func _axis_l(p: float) -> float:
 	return 0.0 if p == 0.0 else signf(p) * maxf(absf(p) + main.space.L - MOUTH, 0.0)
 
 
-## Between two places of a step: along the axis if both are on it, else the first.
+## Where a place (PLACES' top) is in this throat: one on the axis, its l.
+func _spot(p: Variant) -> Variant:
+	return _axis_l(p) if p is float and not is_inf(p) else p
+
+
+## How long a step takes, s: as long as it says, or as play needs for its way at full stick if that is longer.
+func _secs(s: Step) -> float:
+	return maxf(s.secs, absf(_l(_spot(s.at[1])) - _l(_spot(s.at[0]))) / Main.FLY_SPEED * tour_scale)
+
+
+## Between two spots of a step: along the axis if both are on it, else the first.
 static func _between(a: Variant, b: Variant, k: float) -> Variant:
 	if a is float and b is float and not is_inf(a) and not is_inf(b):
 		return lerpf(a, b, k)
@@ -547,7 +556,7 @@ func start() -> void:
 			% [", ".join(names), PLACES.size(), time, Renderer.GRAVITY_VIEWS[main.renderer.gravity_view]])
 	var tour_s := 0.0
 	for s in tour:
-		tour_s += s.secs + (TOUR_RECOVER * tour_scale if s.recover else 0.0)
+		tour_s += _secs(s) + (TOUR_RECOVER * tour_scale if s.recover else 0.0)
 	var total := plan.size() * (warm + time) + preparing.size() * PREPARE + (tour_s if _headset() else 0.0)
 	_show("замер: закрой глаза, не двигай головой, ~%d мин" % ceili(total / 60.0))
 	if _headset():
@@ -931,6 +940,7 @@ func _tour_step(i: int) -> void:
 	if tour[i].length > 0.0 and not is_equal_approx(2.0 * main.space.Lc, tour[i].length):
 		main.set_length(tour[i].length)
 		Journal.line("tour: ", main.throat_text())
+	tour[i].secs = _secs(tour[i])       # in the throat it runs in
 	if tour[i].recover:
 		# recover at the start
 		main.set_lift(tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
@@ -951,7 +961,7 @@ func _tour_pose(s: Step, t: float) -> void:
 		pose.append(_part(pose[0]))
 		return
 	var k := clampf(t / s.secs, 0.0, 1.0)
-	_put(_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
+	_put(_between(_spot(s.at[0]), _spot(s.at[1]), k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale)), s.head)
 
