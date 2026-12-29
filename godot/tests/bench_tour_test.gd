@@ -17,8 +17,8 @@ class Probe extends Bench:
 	func _headset() -> bool:
 		return true
 
-	func _put(_where: Variant, _yaw: float, _pitch: float, _roll := 0.0, _height := HEAD) -> void:
-		pass
+	func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, _height := HEAD) -> void:
+		pose = [where, yaw, pitch, roll, ""]
 
 	func _put_place(_place: Array) -> void:
 		pass
@@ -190,7 +190,7 @@ func _initialize() -> void:
 		while slots < 144:
 			var late := slots >= before and slots < before + 2 * delayed
 			var span := (7 if i == 4 else 2) if late else 1
-			r.frame(span, i + slots / 144.0, [float(i), 0.0, 0.0, 0.0])
+			r.frame(span, i + slots / 144.0, [float(i), 0.0, 0.0, 0.0, ""])
 			slots += span
 		r.end_window()
 	all = r.total
@@ -309,8 +309,9 @@ func _initialize() -> void:
 	b._finish("")
 
 	b.main.space.set_length(Bench.LONG)
-	U.check("the reported location follows the long throat's actual edge", b._ru(6.2, 0, 0).contains("снаружи")
-			and b._ru(5.0, 0, 0).contains("на краю зоны") and b._ru(2.5, 0, 0).contains("в горле"))
+	var parts := [6.2, 5.0, 2.5].map(func(p: float) -> String: return b._part(b._axis_l(p)))
+	U.check("the reported location follows the long throat's actual edge",
+			parts == ["снаружи у края", "на краю зоны", "в горле"], str(parts))
 
 	b.main.xr_view.free()
 	b.main.rate.free()
