@@ -733,7 +733,7 @@ elif path.startswith("git/commits/"):
     print(json.dumps(dict(tree=dict(sha=("e" if fault == "files" and path.endswith(head) else "f") * 40))))
 elif path.startswith("commits/"):
     print(json.dumps(dict(sha=full)))
-elif path == "contents/tools/stereo_parts.txt":
+elif path.startswith("contents/"):     # tools/stereo_parts.txt, and ci.yml, asked only what it does not have
     print(json.dumps(dict(content=base64.b64encode(b"# shares\nplace0\ncheck0\n").decode())))
 elif path == "actions/workflows/ci.yml/runs":
     assert query["event"] == ["push"]

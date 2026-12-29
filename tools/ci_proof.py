@@ -92,6 +92,10 @@ def succeeded(run, commit, branch):
     return True
 
 
+def text(name, commit):
+    return base64.b64decode(api(f"contents/{name}?ref={commit}")["content"]).decode()
+
+
 def doubt(run):
     """Why a finished run does not prove that its commit passed every test, or None if it does."""
     steps = set()
@@ -103,11 +107,14 @@ def doubt(run):
             return f"«{job['name']}» in {title(run)} is of an earlier attempt"
         steps.update(step["name"] for step in job["steps"] if step["conclusion"] == "success")
     # GitHub names a step by its command. A share counts by that: a job's name says nothing of what it runs.
-    parts = base64.b64decode(api("contents/tools/stereo_parts.txt?ref=" + run["head_sha"])["content"]).decode()
-    shares = len([line for line in parts.splitlines() if not line.startswith("#")])
+    parts = text("tools/stereo_parts.txt", run["head_sha"]).splitlines()
+    shares = len([line for line in parts if not line.startswith("#")])
     missing = [n for n in range(1, shares + 1) if f'Run PART={n} OUT="$PWD/stereo" tools/test_stereo.sh' not in steps]
     if missing or not shares:
         return f"{title(run)} did not run the whole stereo test, no shares {missing}"
+    # A step allowed to fail is a success in GitHub's list even after it did (tried: run 52598778796).
+    if "continue-on-error" in text(WORKFLOW, run["head_sha"]):
+        return f"{title(run)} may hide a failure: its ci.yml has continue-on-error"
     return None
 
 
@@ -153,7 +160,7 @@ def changed(commit):
     return [name for name in git("diff", "--no-renames", "--name-only", "-z", base, commit).split("\0") if name]
 
 
-def scope(event, kind, name, commit, attempt=1):
+def scope(event, kind, name, commit, attempt):
     """What CI does and why: all, only the builds, or only the documents' links. No test reads those."""
     if event != "push" or kind != "branch":
         return "all", "a version, a tag, a release or a run by hand"
@@ -174,10 +181,11 @@ def scope(event, kind, name, commit, attempt=1):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="What ci.yml does for an event, and why.",
-                                     epilog="example: python3 tools/ci_proof.py push branch main <full commit>")
+                                     epilog="example: python3 tools/ci_proof.py push branch main <full commit> 1")
     parser.add_argument("event", help="push, release or workflow_dispatch")
     parser.add_argument("kind", help="branch or tag")
     parser.add_argument("name")
     parser.add_argument("commit")
-    parser.add_argument("attempt", type=int, nargs="?", default=1, help="of the run, default 1")
+    # Required: a call that forgot it would take a repeated run for the first.
+    parser.add_argument("attempt", type=int, help="of the run, 1 for the first")
     print(*scope(**vars(parser.parse_args())), sep=": ")

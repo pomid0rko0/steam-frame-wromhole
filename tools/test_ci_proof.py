@@ -44,6 +44,7 @@ class GitHub:
                      9: [job(name, "skipped" if "тест" in name.lower() else "success") for name in JOBS]}
         self.filters = True     # GitHub heeds what the runs are asked for by
         self.shares = "# of the stereo test\nplace0 check1\ndesktop\n"
+        self.workflow = "name: CI\n"
         self.missing = 0        # how many jobs GitHub counts but does not list
         self.asked = []
 
@@ -53,8 +54,9 @@ class GitHub:
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = url.path.split("/")
         if parts[0] == "contents":
-            assert parts[1:] == ["tools", "stereo_parts.txt"] and query["ref"] in self.trees, path
-            return dict(content=base64.encodebytes(self.shares.encode()).decode())
+            assert query["ref"] in self.trees, path
+            files = {"tools/stereo_parts.txt": self.shares, ".github/workflows/ci.yml": self.workflow}
+            return dict(content=base64.encodebytes(files["/".join(parts[1:])].encode()).decode())
         if parts[0] == "commits":
             return copy.deepcopy(self.pulls)
         if parts[:2] == ["git", "commits"]:
@@ -106,6 +108,8 @@ def trial_of_other_steps(g): g.jobs[7][2]["steps"][1]["name"] = 'Run for i in 1 
 def skipped_step(g): g.jobs[7][2]["steps"][1]["conclusion"] = "skipped"
 @wrong("no shares []")
 def no_shares(g): g.shares = "# none\n"
+@wrong("may hide a failure")
+def allowed_to_fail(g): g.workflow += "        continue-on-error: true\n"
 @wrong("6 of 7 listed")
 def unlisted_job(g): g.missing = 1
 @wrong("«last» in ci-7-1 is failure")
@@ -162,7 +166,7 @@ class Proof(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def main(self):
-        return ci_proof.scope("push", "branch", "main", MAIN)
+        return ci_proof.scope("push", "branch", "main", MAIN, 1)
 
     def test_merged_pull_request(self):
         self.assertEqual(self.main(), ("builds", "https://7/attempts/1 passed every test on these very files"))
@@ -227,7 +231,7 @@ class Proof(unittest.TestCase):
     def test_always_everything(self):
         for event, kind, name in (("workflow_dispatch", "branch", "main"), ("push", "tag", "v1.2.3"),
                                   ("push", "tag", "main"), ("release", "tag", "v1.2.3")):
-            self.assertEqual(ci_proof.scope(event, kind, name, MAIN)[0], "all")
+            self.assertEqual(ci_proof.scope(event, kind, name, MAIN, 1)[0], "all")
         self.assertEqual(self.github.asked, [])
 
 
@@ -262,7 +266,8 @@ class Workflow(unittest.TestCase):
         return {name: "skipped" if scope == "builds" and name in self.tests else "success" for name in self.jobs}
 
     def test_stereo_shares(self):
-        """The proof knows the stereo test by these commands."""
+        """The proof knows the stereo test by these commands, and takes no run that may hide a failure."""
+        self.assertNotIn("continue-on-error", (ci_proof.ROOT / ci_proof.WORKFLOW).read_text())
         parts = (ci_proof.ROOT / "tools/stereo_parts.txt").read_text().splitlines()
         shares = [line for line in parts if not line.startswith("#")]
         self.assertIn(f"        part: {list(range(1, len(shares) + 1))}\n", self.jobs["stereo"])
@@ -322,7 +327,7 @@ class Branch(unittest.TestCase):
 
     def scope(self):
         with mock.patch("sys.stderr"):
-            return ci_proof.scope("push", "branch", "docs/1-text", self.git("rev-parse", "HEAD").strip())[0]
+            return ci_proof.scope("push", "branch", "docs/1-text", self.git("rev-parse", "HEAD").strip(), 1)[0]
 
     def test_documents(self):
         self.commit({})

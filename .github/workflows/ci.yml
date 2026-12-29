@@ -11,8 +11,9 @@
 # less, as «Что изменилось» (changes) finds by tools/ci_proof.py: a branch that differs from main only
 # in Markdown (*.md) and docs/, which no test reads, gets no tests and no builds; a pull request merged
 # into main gets the builds alone, as its own run passed every test on the very same files. A version,
-# a tag, a release and a run started again on main always get everything. The documents' links and the
-# sections the code names are checked every time (docs), on a bare machine in seconds.
+# a tag, a release, a run started by hand and "Re-run all jobs" on main always get everything. The
+# documents' links and the sections the code names are checked every time (docs), on a bare machine in
+# seconds.
 # Artifacts are public: only publish uploads the builds, once every test has passed. Until then
 # they wait in the cache, which the run's last job (all) clears of them, and the other jobs upload
 # only diagnostics. See README, «Проверки».
