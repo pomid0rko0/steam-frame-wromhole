@@ -71,10 +71,7 @@ layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc's swe
 layout(set = 0, binding = 1, std140) uniform Params {
 	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 head_nl;       // head_n, head_l
-	vec4 head_p;        // head_pos
-	vec4 head_fr[3];    // head_f
-	mat4 inv_view;      // INV_VIEW_MATRIX
+	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	vec4 px;            // a pixel's angle at the middle of each eye's picture, rad; what share of one is culled
 	mat4 proj[2];       // each eye's PROJECTION_MATRIX
@@ -149,10 +146,6 @@ layout(set = 1, binding = 16, std430) buffer Cyl7 { uint v[]; } cyl7;
 #define g_prof zp.space[0]
 #define g_prof2 zp.space[1]
 #define g_tabx zp.tabx
-#define head_l zp.head_nl.w
-#define head_n zp.head_nl.xyz
-#define head_f zp.head_fr
-#define head_pos zp.head_p.xyz
 #define g_lift zp.space[2].x
 
 #include_geo_and_zone
@@ -181,18 +174,15 @@ const float ZS_ERROR = 0.25;    // pixels
 const vec3 ZS_ROUND = 0.5 * (1.0 - cos(GEO_PI / vec3(12.0, 6.0, 4.0)));
 const vec3 ZS_BEND = 8.0 / (vec3(64.0, 32.0, 16.0) * vec3(64.0, 32.0, 16.0));
 
-// IMAGES publishes one transported frame for the mesh passes and vertex shaders.
-vec4 zs_eye(int z) {
-	return imageLoad(cull_img, ivec3(0, imageSize(cull_img).y - 1, z));
-}
+// Eye z, texel k of its row. Chosen of the two, not loaded by the eye (foveation.gdshaderinc's EYE_OF)
+#define ZS_EYE(k, z) ((z) == 0 ? zp.eyes[k] : zp.eyes[5 + k])
 void zs_view(int z, out float el, out vec3 en, out vec4 ex, out vec4 ey, out vec4 ez) {
-	int row = imageSize(cull_img).y - 1;
-	vec4 eye = zs_eye(z);
+	vec4 eye = ZS_EYE(0, z);
 	el = eye.x;
 	en = eye.yzw;
-	ex = imageLoad(cull_img, ivec3(1, row, z));
-	ey = imageLoad(cull_img, ivec3(2, row, z));
-	ez = imageLoad(cull_img, ivec3(3, row, z));
+	ex = ZS_EYE(1, z);
+	ey = ZS_EYE(2, z);
+	ez = ZS_EYE(3, z);
 }
 
 // a cube's slot s as zone_cube.gdshaderinc takes it, round the axis en (the eye's direction from the
@@ -260,7 +250,7 @@ void main() {
 	for (int j = tid; j < ZONE_IMAGES; j += 64) {
 		if (imageLoad(cull_img, ivec3(j, s, id.z)).w > 0.5) atomicMax(s_last, j);
 	}
-	vec4 eye = zs_eye(int(id.z));
+	vec4 eye = ZS_EYE(0, int(id.z));
 	if (abs(eye.x) < g_prof.z - 1e-4) {
 		int row = imageSize(out_img).y - 1 - 2 * s;
 		for (int col = tid; col <= int(pc.grid.x); col += 64) {
@@ -319,7 +309,7 @@ vec4 zs_near(int e, out vec2 ends) {
 void main() {
 	int tid = int(gl_LocalInvocationID.x), z = int(gl_GlobalInvocationID.z);
 	int s = pc.counts.x + int(gl_GlobalInvocationID.y), ci = int(gl_GlobalInvocationID.y);
-	ZCube q = zs_cube_at(s, zs_eye(z).yzw);
+	ZCube q = zs_cube_at(s, ZS_EYE(0, z).yzw);
 	ZAxis ax;
 	for (int round = 0; round < 2; round++) {
 		if (tid < 12 * 9) s_gh[tid] = zc_edge_sample(q, tid / 9, tid % 9, s_rh[tid]);
@@ -897,7 +887,7 @@ void main() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	zs_view(int(id.z), el, en, ex, ey, ez);
 	// its plane through the centre, as the vertex shader's: a triangle across the axis through the
 	// eye and the centre would join two images
 	float c = dot(en, pn);
@@ -944,21 +934,11 @@ void main() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	zs_view(int(id.z), el, en, ex, ey, ez);
 	if (gl_WorkGroupID.x == 0u) {
 		// Separate waves for the strips and columns on Adreno.
 		int lane = int(gl_LocalInvocationIndex), col = lane - 64;
 		bool column = !cube && col >= 0 && col <= int(pc.grid.x);
-		// The same eye and transported frame put every vertex of this view in place.
-		// Publish them once, in the last row of this eye's layer. The cubes'
-		// third axes follow at x = 4 + slot (from tail_body below).
-		if (s == 0 && lane == 0) {
-			int row = imageSize(cull_img).y - 1;
-			imageStore(cull_img, ivec3(0, row, id.z), vec4(el, en));
-			imageStore(cull_img, ivec3(1, row, id.z), ex);
-			imageStore(cull_img, ivec3(2, row, id.z), ey);
-			imageStore(cull_img, ivec3(3, row, id.z), ez);
-		}
 		if (column) {
 			int y = imageSize(out_img).y - 2 - 2 * s;
 			vec3 across;
@@ -969,14 +949,15 @@ void main() {
 		if (lane <= TAIL_STRIPS + 1) {
 			// the tail's view of the body, from the meshes' last image on
 			TailBody q = tail_body(cube, C, zb.body[4 * s + 1], zb.body[4 * s + 2], size);
-			vec3 eye = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el)));
+			vec3 eye = ZS_EYE(4, int(id.z)).xyz;
 			float psi_min = TAIL_PSI_MIN;
 			vec3 u;
 			float half_w = tail_sector(en, q, u);
 			TailStrips ts = tail_strips(el, eye, en, q, half_w, psi_min);
 			int i0 = ZONE_IMAGES;
 			if (lane == 0) {
-				if (cube) imageStore(cull_img, ivec3(4 + s, imageSize(cull_img).y - 1, id.z), q.E[2]);
+				// the cubes' third axes for the vertices, in the last row
+				if (cube) imageStore(cull_img, ivec3(s, imageSize(cull_img).y - 1, id.z), q.E[2]);
 				vec2 band = tail_band(el, eye, q, psi_min);
 				imageStore(cull_img, ivec3(i0, s, int(id.z)), vec4(C.xyz, 1.0));
 				imageStore(cull_img, ivec3(i0 + 1, s, int(id.z)), vec4(band, half_w, 0.0));
@@ -1038,7 +1019,7 @@ void main() {
 	vec3 own;                       // the node's half-surface: its column's, or next to it
 #ifdef BALL
 	int cy = imageSize(out_img).y - 2 - 2 * s;
-	vec3 en = zs_eye(int(id.z)).yzw;
+	vec3 en = ZS_EYE(0, int(id.z)).yzw;
 	vec4 data = imageLoad(out_img, ivec3(2 * col, cy, id.z));
 	t = imageLoad(out_img, ivec3(2 * col + 1, cy, id.z)).xyz;
 	own = t;

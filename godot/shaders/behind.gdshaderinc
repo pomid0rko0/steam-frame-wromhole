@@ -40,7 +40,7 @@ varying flat vec4 v_d0;
 #define BEHIND_VERTEX(el, en, ex, ey, ez) \
 	mat3 rays = geo_view_rays(PROJECTION_MATRIX); \
 	v_be = vec4(en, el); \
-	v_eye_r = vec3(geo_r(abs(el)), sqrt(geo_u(abs(el))), geo_dr(abs(el))); \
+	v_eye_r = geo_eye_r(int(VIEW_INDEX)); \
 	v_dx = rays[0].x * ex + rays[0].y * ey + rays[0].z * ez; \
 	v_dy = rays[1].x * ex + rays[1].y * ey + rays[1].z * ez; \
 	v_d0 = rays[2].x * ex + rays[2].y * ey + rays[2].z * ez;
