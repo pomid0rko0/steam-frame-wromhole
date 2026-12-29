@@ -35,8 +35,8 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
-	vec4 room;          // tiles, parabolas, texels for ZONE_LEFT, stretches: as many as the buffers have room for
-	vec4 frame;         // the frame's stamp for the squares at the bodies' outlines, 0 without foveation: there are none; how many ZoneAsks has room for
+	vec4 room;          // tiles, parabolas, stretches: as many as the buffers have room for
+	vec4 frame;         // the frame's stamp, for the bodies' cells
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {
@@ -55,9 +55,7 @@ layout(set = 0, binding = 3, std140) uniform Ends {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#ifdef ZONE_PASS
-layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
-#else
+#ifndef ZONE_PASS
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
 #endif
 // the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel); then a row an eye of
@@ -352,7 +350,7 @@ void main() {
 			float ale = abs(e.x);
 			bool outward = ca >= 0.0;
 			int xk;
-			float x = geo_xt_place(ale, b, gap, sigma, EYE_OF(ends, v).xy, xk);
+			float x = geo_xt_place(ale, b, gap, sigma, EYE_ENDS(0, v).xy, xk);
 			int xrow = 2 * int(v) + (outward ? 0 : 1);
 			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
 			hard = xa.w < 0.5;

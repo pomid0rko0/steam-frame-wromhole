@@ -8,13 +8,13 @@ LAYOUT = APP['layout']
 
 
 def check_layout(layout):
-    # zone_passes.gdshaderinc: ZONE_NEAR's jobs name a body by four bits, a tile's list by a bit each.
+    # zone_passes.gdshaderinc: a stretch of the ways near a body names it by four bits.
     if layout['BODY_SLOTS'] > 16:
         raise ValueError(f"{layout['BODY_SLOTS']} bodies do not fit a stretch's four bits")
     if layout['LENS_MAX'] % 4:
         raise ValueError('lens_cull needs whole groups of four bodies')
-    if layout['OUTLINE_ROOM'] % 256 or layout['OUTLINE_ROOM'] % layout['OUTLINE_QUADS']:
-        raise ValueError('the outlines\' squares need whole rows of their table and whole meshes')
+    if layout['CELL_ROOM'] % layout['ZONE_QUADS']:
+        raise ValueError('the bodies\' cells need whole rows of their table')
 
 
 if __name__ == '__main__':

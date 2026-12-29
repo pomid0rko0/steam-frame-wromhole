@@ -209,7 +209,7 @@ void fragment() {
 #endif
 #ifdef DIRECT
 	// the line of sight through the curved zone's ball: the lens's
-	if (geo_through_ball(v_eye, v_p - v_eye) || BEHIND_ZONE(length(v_p - v_eye))) discard;
+	if (geo_through_ball(v_eye, v_p - v_eye)) discard;
 #endif
 #ifdef ARROWS
 	if (BEHIND(v_way)) discard;

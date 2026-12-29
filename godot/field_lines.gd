@@ -13,6 +13,7 @@ const CULL_PX := 0.25               # a triangle thinner than this share of a pi
 var line_tex := Texture2DRD.new()   # the vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
 var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
 var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
+var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "lines", "line_lists" -> RID

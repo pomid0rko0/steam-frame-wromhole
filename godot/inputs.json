@@ -7,10 +7,10 @@
   "sweep_steps": 96,
   "layout": {
     "GEO_XN": 4096,
-    "OUTLINE_QUADS": 32,
-    "OUTLINE_ROOM": 20480,
-    "OUTLINE_PIXELS": 262144,
-    "OUTLINE_ACROSS": 1024,
+    "ZONE_QUADS": 32,
+    "ZONE_CELL": 17,
+    "ZONE_HALVES": 12,
+    "CELL_ROOM": 65536,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }
