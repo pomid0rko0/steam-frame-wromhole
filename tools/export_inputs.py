@@ -35,14 +35,19 @@ def snapshot(dest):
     shutil.copytree(project, dest / "godot", ignore=products)
     # Outside godot/ .gitignore tells the products, among them the worktrees and a completion
     # record left by a stereo test run by hand.
-    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--cached", "--others",
+    listed = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--deduplicate", "--cached", "--others",
                              "--exclude-standard", "--", ":!godot"], check=True, stdout=subprocess.PIPE).stdout
     for name in os.fsdecode(listed).split("\0")[:-1]:
         source, copy = ROOT / name, dest / name
-        # Git also lists deleted files until they are committed, and a repository inside this one.
-        if source.is_symlink() or source.is_file():
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, copy, follow_symlinks=False)
+        if source.is_symlink():
+            target = Path(os.path.normpath(copy.parent / os.readlink(source)))
+            if not target.is_relative_to(dest):
+                raise SystemExit(f"{name} leads out of the tree: an edit there would reach the stereo test "
+                                 "past the snapshot and its hash")
+        elif not source.is_file():
+            continue    # deleted, but still in Git's index, or a repository inside this one
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, copy, follow_symlinks=False)
 
 
 def fingerprint(tree):

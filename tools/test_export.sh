@@ -390,7 +390,7 @@ test "$1" = --full
 mkdir -p .wt
 # Whatever the real test reads, now or after its next change, must be here: the snapshot is the whole
 # tree the export was started in, with its edits, new files and deletions.
-repo=$(git rev-parse --show-toplevel)
+repo=${DEVICE%/device}
 files() {   # a tree, a name: .wt/<name>, the mode, content and path of each file Git sees in it
 	export GIT_INDEX_FILE=$PWD/.wt/index.$2
 	git -C "$1" --git-dir="$repo/.git" --work-tree="$1" add -A
@@ -456,6 +456,10 @@ grep -q 'full stereo pending' cancel.log
 kill -TERM "$job"
 if wait "$job"; then echo "continued after cancellation"; exit 1; fi
 reject incomplete tools/frame.sh put godot/build/wormhole_vr_cancelled_*.zip
+
+ln -s "$PWD/godot" ref/outside
+reject "ref/outside leads out of the tree" tools/export.sh outside
+rm ref/outside
 
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd
