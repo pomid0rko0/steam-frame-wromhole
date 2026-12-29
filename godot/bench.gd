@@ -192,7 +192,10 @@ var report: BenchReport          # new for each requested rate
 var meter := RateMeter.new()    # fed by main.rate each frame
 var counting := false
 var tour_t := 0.0               # s since the tour began counting (the "tf" lines' time)
-var pose: Array = [START, 0.0, 0.0, 0.0]     # the tour's pose now: where, degrees right, up, roll
+# the pose now: where (START, a floor's point as in PLACES, or the head's l on the axis; BenchPlay's: the feet's
+# l), degrees right, up, roll, the l's _part. Its place is named from this alone: by the time a line is written the throat may have
+# another length (issue #360)
+var pose: Array = [START, 0.0, 0.0, 0.0, ""]
 var saved_pose: Array
 var saved_toys: Array = []      # the toys before (start): their balls, cubes, throw's and drop's delays
 var preparing: Array[Vector2i] = []   # left to run untimed before the first segment: as plan
@@ -303,16 +306,16 @@ func _make_tour() -> Array[Step]:
 		for i in TOUR_PITCH.size():
 			var y0 := 0.0 if i % 2 == 0 else 180.0
 			t.append(_st(at, at, y0, 180.0 - y0, TOUR_PITCH[i], SWEEP,
-					"%s, %.0f deg up, sweeping round" % [_name(at), TOUR_PITCH[i]], i == 0))
+					"{at}, %.0f deg up, sweeping round" % TOUR_PITCH[i], i == 0))
 	t.append(_st(TOUR_FLY, -6.2, 0.0, 720.0, 0.0, 15.0, "flying along the axis through the throat, turning and nodding", true, 30.0))
 	t.append(_st(-6.2, TOUR_FLY, 180.0, -540.0, 0.0, 15.0, "flying back, turning, nodding and tilting", true, 30.0, 20.0))
 	for l in [6.2, 5.0, 0.0]:
-		t.append(_st(l, l, 0.0, 360.0, 0.0, 4.0, "%s, turning round (yaw)" % _name(l), true))
-		t.append(_st(l, l, 0.0, 0.0, 0.0, 6.0, "%s, nodding 60 deg (pitch)" % _name(l), false, 60.0))
-		t.append(_st(l, l, 0.0, 0.0, 0.0, 4.0, "%s, tilting 30 deg (roll)" % _name(l), false, 0.0, 30.0))
+		t.append(_st(l, l, 0.0, 360.0, 0.0, 4.0, "{at}, turning round (yaw)", true))
+		t.append(_st(l, l, 0.0, 0.0, 0.0, 6.0, "{at}, nodding 60 deg (pitch)", false, 60.0))
+		t.append(_st(l, l, 0.0, 0.0, 0.0, 4.0, "{at}, tilting 30 deg (roll)", false, 0.0, 30.0))
 	# the worst case: a cube right before the eyes, in the throat and at the curved zone's edge
 	for l in [6.2, 5.0, 4.0, 0.0, -5.0]:
-		var st := _st(l, l, 0.0, 360.0, 0.0, 4.0, "%s, a cube at the eyes, turning round and nodding" % _name(l), true, 40.0)
+		var st := _st(l, l, 0.0, 360.0, 0.0, 4.0, "{at}, a cube at the eyes, turning round and nodding", true, 40.0)
 		st.near = true
 		t.append(st)
 	# the floor in the curved zone: from the start, along the axis through the throat, and the worst
@@ -320,13 +323,13 @@ func _make_tour() -> Array[Step]:
 	for lift: float in [FLOOR_FILLET, FLOOR_THROAT, FLOOR_ABOVE]:
 		var steps: Array[Step] = []
 		for up in [-30.0, 0.0]:
-			steps.append(_st(START, START, 0.0, 180.0, up, SWEEP, "%s, %.0f deg up, sweeping round" % [_name(START), up], up < 0.0))
+			steps.append(_st(START, START, 0.0, 180.0, up, SWEEP, "{at}, %.0f deg up, sweeping round" % up, up < 0.0))
 		var stands: Array = [ON_BEND]
 		if lift > 0.0:
 			steps.append(_st(TOUR_FLY, -6.2, 0.0, 360.0, -10.0, 8.0, "flying along the axis through the throat, turning and nodding", true, 30.0))
 			stands = [5.0, 0.0]
 		for at: Variant in stands:
-			var st := _st(at, at, 0.0, 360.0, -10.0, 4.0, "%s, a cube at the eyes, turning round and nodding" % _name(at), true, 40.0)
+			var st := _st(at, at, 0.0, 360.0, -10.0, 4.0, "{at}, a cube at the eyes, turning round and nodding", true, 40.0)
 			st.near = true
 			steps.append(st)
 		for st in steps:
@@ -336,7 +339,7 @@ func _make_tour() -> Array[Step]:
 	# the hands before the chest and toys on the floor ahead, the head hardly moving
 	for p: Array in LOW_POSES:
 		var st := _st(p[0], p[0], p[1] - 3.0, p[1] + 3.0, p[2], LOW_SECS,
-				"%s, looking into the throat with toys on its floor, the centre %.1f m over the floor" % [_name(p[0]), p[3]], true, 3.0)
+				"{at}, looking into the throat with toys on its floor, the centre %.1f m over the floor" % p[3], true, 3.0)
 		st.lift = p[3]
 		st.head = p[4]
 		st.lying = true
@@ -379,7 +382,8 @@ static func _lift_of(place: Array) -> float:
 
 
 ## The viewer at a pose (where: PLACES' top), turned yaw degrees right, the view pitch degrees up
-## and roll degrees about the line of sight.
+## and roll degrees about the line of sight. Only here does a place on the axis become an l, and pose
+## keeps the one the head got.
 func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD) -> void:
 	if play:
 		# Only ever back to the start, on the feet: the game goes on, and place_head's tilted room is for a still scene.
@@ -387,7 +391,9 @@ func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD)
 		main.place(main.START_POS, main.START_FORWARD)
 		return
 	if where is float and not is_inf(where):
-		main.place_head(_axis_l(where), Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
+		var l := _axis_l(where)
+		main.place_head(l, Vector3.RIGHT, Main.ON_AXIS, yaw, pitch, roll)
+		pose = [l, yaw, pitch, roll, _part(l)]
 		return
 	var stand: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
 	var xy := Vector2(stand.x, stand.y)
@@ -395,28 +401,32 @@ func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD)
 	main.viewer.stand_at(stand.z, xy, Vector3.BACK.cross(-fwd), -fwd)
 	var hp := main.viewer.head(height)
 	main.place_head(hp[0], hp[1], hp[2], yaw, pitch, roll)
+	pose = [where, yaw, pitch, roll, ""]
 
 
-## A pose's place in words, for the log.
-func _name(where: Variant) -> String:
-	if where is float:
-		return "the start" if is_inf(where) else "on the axis at l %.1f m" % _axis_l(where)
-	var v: Vector3 = where
+## A pose's place (pose[0]) in words, for the log.
+static func _name(at: Variant) -> String:
+	if at is float:
+		return "the start" if is_inf(at) else "on the axis at l %.1f m" % at
+	var v: Vector3 = at
 	return "on %s's floor at (%.1f, %.1f)" % ["A" if v.z > 0.0 else "B", v.x, v.y]
 
 
+## The part of the wormhole at l, for the menu.
+func _part(l: float) -> String:
+	return "снаружи у края" if absf(l) >= main.space.L else ("на краю зоны" if absf(l) >= main.space.Lc else "в горле")
+
+
 ## The l of a pose's place: the head's on the axis, the feet's standing (the "tf" lines).
-func _l(where: Variant) -> float:
-	if where is float and not is_inf(where):
-		return _axis_l(where)
-	var v: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if where is float else where
+func _l(at: Variant) -> float:
+	if at is float and not is_inf(at):
+		return at
+	var v: Vector3 = Vector3(main.START_POS.x, main.START_POS.y, 1.0) if at is float else at
 	return main.space.point_from_chart(v.z, Vector3(v.x, v.y, 0.0))[0]
 
 
 ## The l of a place on the axis (PLACES' top): as far from the mouth on its side as from the video's.
 func _axis_l(p: float) -> float:
-	if play:
-		return p
 	return 0.0 if p == 0.0 else signf(p) * maxf(absf(p) + main.space.L - MOUTH, 0.0)
 
 
@@ -750,7 +760,6 @@ func _end_segment() -> void:
 	var last := step + 1 >= plan.size() or plan[step + 1].x != plan[step].x
 	if not last:
 		return
-	var place: Array = PLACES[plan[step].x]
 	var parts := []
 	var segs := []
 	for v in variants.size():
@@ -762,7 +771,7 @@ func _end_segment() -> void:
 		parts.append(s)
 		segs.append(_list(r[v]))
 	Journal.line("bench: %s, %.0f deg right, %.0f deg up, cylinder %.0f m: %s; %.0f Hz, gpu clock %d..%d MHz, segments %s"
-			% [_name(place[0]), place[1], place[2], 2.0 * main.space.Lc, ", ".join(parts), main.rate.rate, clock_lo, clock_hi, " ".join(segs)])
+			% [_name(pose[0]), pose[1], pose[2], 2.0 * main.space.Lc, ", ".join(parts), main.rate.rate, clock_lo, clock_hi, " ".join(segs)])
 	# by part: each variant's mean over its segments of their medians, ms (FrameRate.PARTS)
 	var by := []
 	for v in variants.size():
@@ -775,7 +784,7 @@ func _end_segment() -> void:
 		by.append("%d: %s" % [v + 1, " ".join(m)])
 	var zc: Vector2i = _zone_counts[plan[step].x]
 	Journal.line("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
-			% [_name(place[0]), place[1], place[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
+			% [_name(pose[0]), pose[1], pose[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
 	# the zone's nodes, paths and lines by pass (ZoneSections.TS_PASS): each variant's mean over its segments
 	var zby := []
 	for v in variants.size():
@@ -787,7 +796,7 @@ func _end_segment() -> void:
 		if not sums.is_empty():
 			zby.append("%d: %s" % [v + 1, FrameRate.zone_text(sums, segs_z.size())])
 	if not zby.is_empty():
-		Journal.line("bench zone passes: %s, %.0f deg right, %.0f deg up: %s" % [_name(place[0]), place[1], place[2], "; ".join(zby)])
+		Journal.line("bench zone passes: %s, %.0f deg right, %.0f deg up: %s" % [_name(pose[0]), pose[1], pose[2], "; ".join(zby)])
 
 
 func _compared() -> void:
@@ -936,12 +945,12 @@ func _tour_pose(s: Step, t: float) -> void:
 		play.step = s.play
 		play.t = t
 		pose = play.pose()
+		pose.append(_part(pose[0]))
 		return
 	var k := clampf(t / s.secs, 0.0, 1.0)
-	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
+	_put(_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
-			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale))]
-	_put(pose[0], pose[1], pose[2], pose[3], s.head)
+			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale)), s.head)
 
 
 func _tour(delta: float) -> void:
@@ -965,6 +974,7 @@ func _tour(delta: float) -> void:
 		_tour_pose(s, t)
 		return
 	var r := report.steps[step]
+	s.what = s.what.format({"at": _name(pose[0])})
 	Journal.line("tour: OpenXR step %d, %s: %s%s" % [step + 1, s.what, r.counts(false), _delays(r, false)])
 	if step + 1 < tour.size():
 		_tour_step(step + 1)
@@ -982,7 +992,7 @@ func _tour(delta: float) -> void:
 func _location(m: BenchReport.Miss, for_menu: bool) -> String:
 	var p := m.pose
 	if for_menu:
-		return "на шаге %d (%.2f с) · %s" % [m.step, m.time, _ru(p[0], p[1], p[2])]
+		return "на шаге %d (%.2f с) · %s" % [m.step, m.time, _ru(p)]
 	return "step %d at %.3f s, %s, %.0f deg right, %.0f deg up, %.0f deg roll" \
 			% [m.step, m.time, _name(p[0]), p[1], p[2], p[3]]
 
@@ -1034,25 +1044,25 @@ func _toured() -> void:
 
 
 ## A pose in words for the menu.
-func _ru(at: Variant, yaw: float, pitch: float) -> String:
+func _ru(p: Array) -> String:
+	var at: Variant = p[0]
 	var where := "старт"
 	var b := false
-	var y := fposmod(yaw, 360.0)    # degrees from the throat
+	var y := fposmod(p[1], 360.0)    # degrees from the throat
 	if at is Vector3:
 		where = "на полу под горлом"
 		b = (at as Vector3).z < 0.0
 	elif not is_inf(at):
-		var a := absf(_axis_l(at))
-		where = "в полёте " + ("снаружи у края" if a >= main.space.L else ("на краю зоны" if a >= main.space.Lc else "в горле"))
+		where = "в полёте " + p[4]
 		b = at < 0.0
-		y = fposmod(yaw if at >= 0.0 else 180.0 - yaw, 360.0)
+		y = fposmod(p[1] if at >= 0.0 else 180.0 - p[1], 360.0)
 	if b:
 		where += " (мир B)"
 	y = minf(y, 360.0 - y)
 	var dir := "на горло" if y < 45.0 else ("от горла" if y > 135.0 else "вбок")
-	if pitch > 20.0:
+	if p[2] > 20.0:
 		dir += " и вверх"
-	elif pitch < -20.0:
+	elif p[2] < -20.0:
 		dir += " и вниз"
 	return where + ", взгляд " + dir
 
@@ -1210,7 +1220,7 @@ class Step:
 	var recover: bool
 	var length := 0.0               # the cylinder from here on, m (0: as it is)
 	var play := {}                  # BenchPlay.steps
-	var what: String
+	var what: String                # in the log, {at}: where the head was put, known once it ran (_tour)
 	var near := false               # the cube before the eyes
 	var lying := false              # toys on the throat's floor, the hands' balls before the chest
 	var head := HEAD

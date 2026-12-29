@@ -155,13 +155,13 @@ func _next_shot() -> void:
 		eyes.append("%s %d fragments (%.1f%% of its pixels), %d meet the body" % [["left", "right"][eye], counts[eye][0], 100.0 * share, counts[eye][1]])
 	var p: Array = Bench.PLACES[place]
 	var line := "%s, %.0f deg right, %.0f deg up, cylinder %.0f m, %d balls %d cubes in the zone: %s" % [
-			bench._name(p[0]), p[1], p[2], 2.0 * main.space.Lc, main.renderer.zone_count.x, main.renderer.zone_count.y,
+			bench._name(bench.pose[0]), p[1], p[2], 2.0 * main.space.Lc, main.renderer.zone_count.x, main.renderer.zone_count.y,
 			", ".join(eyes)]
 	if not main.renderer.tail_strips:
 		U.check("with the strips off the same comparison fails", not _as_measured(), "%s, " % [_fragments()] + line)
 		_next_place()
 		return
-	U.check("the tail's fragments are the measured ones: " + bench._name(p[0]), _as_measured(),
+	U.check("the tail's fragments are the measured ones: " + bench._name(bench.pose[0]), _as_measured(),
 			"%s, measured %s" % [_fragments(), FRAGMENTS[place]])
 	if timing:
 		var on := _median(times[true])

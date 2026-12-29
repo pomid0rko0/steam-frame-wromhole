@@ -59,8 +59,8 @@ func _run() -> void:
 	main.menu.bench_status("замер: место 3 из 19, глаза закрыты")
 	var poses := []
 	for place: Array in Bench.PLACES:
-		poses.append([b._name(place[0]), b._put_place.bind(place)])
-	for tilted: Array in [["the tour, tilted", 6.2, 45.0, 30.0, 20.0], ["the tour on B's floor, tilted", Bench.UNDER_B, 100.0, -30.0, -20.0]]:
+		poses.append(["", b._put_place.bind(place)])
+	for tilted: Array in [["the tour, tilted, ", 6.2, 45.0, 30.0, 20.0], ["the tour, tilted, ", Bench.UNDER_B, 100.0, -30.0, -20.0]]:
 		poses.append([tilted[0], func() -> void:
 			b._put_place(Bench.PLACES[0])       # the throat as at the start
 			b._put(tilted[1], tilted[2], tilted[3], tilted[4])])
@@ -69,6 +69,7 @@ func _run() -> void:
 		main.foveation.set_level(level)
 		for i in poses.size():
 			var first: Array[Image] = []
+			var name := ""
 			for k in HEADS.size():
 				var h: Array = HEADS[k]
 				hmd.head = Transform3D(Basis.from_euler(Vector3(deg_to_rad(h[0]), deg_to_rad(h[1]), deg_to_rad(h[2]))), h[3])
@@ -76,6 +77,7 @@ func _run() -> void:
 				await process_frame     # the headset's pose is known from here on
 				await process_frame
 				poses[i][1].call()
+				name = poses[i][0] + b._name(b.pose[0])
 				await process_frame
 				await process_frame
 				var now := _eyes()
@@ -84,10 +86,10 @@ func _run() -> void:
 						now[e].save_png("%s_%d_%d_%d_%d.png" % [shots[0], level, i, k, e])
 				if k == 0:
 					first = now
-					U.check("%s, foveation %d: something to see" % [poses[i][0], level], _differ(now[0], _flat(now[0])) > 0.05)
+					U.check("%s, foveation %d: something to see" % [name, level], _differ(now[0], _flat(now[0])) > 0.05)
 				else:
 					var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
-					U.check("%s, foveation %d, head %d: the same picture" % [poses[i][0], level, k], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+					U.check("%s, foveation %d, head %d: the same picture" % [name, level, k], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
 			# The pose is put once, as for a segment of the comparison.
 			for s in range(1, 5):
 				await RenderingServer.frame_post_draw       # the headset's pose is the next frame's
@@ -95,7 +97,7 @@ func _run() -> void:
 			await RenderingServer.frame_post_draw
 			var now := _eyes()
 			var share := maxf(_differ(first[0], now[0]), _differ(first[1], now[1]))
-			U.check("%s, foveation %d, a head that moves: the same picture" % [poses[i][0], level], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
+			U.check("%s, foveation %d, a head that moves: the same picture" % [name, level], share <= MOVED, "%.4f%% of the pixels" % (100.0 * share))
 	# The tour recovers at the start, over a throat of another height: the floor has moved against it.
 	for lift: float in [Bench.FLOOR_ABOVE, Bench.FLOOR_FILLET]:
 		var st := b._st(Bench.START, Bench.START, 0.0, 0.0, 0.0, 1.0, "the start", true)
