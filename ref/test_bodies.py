@@ -75,14 +75,15 @@ void main() {
 
 
 # The same by the stretches: zone_seen of slot 0 for eye 0's ray c. The first output's second number is 1 if the ray may meet
-# the body past them, for ZONE_LEFT to look
+# the body past them, for ZONE_LEFT to look. The third output: of twelve spreads beside the ray, how many have a ray that meets the body
+# where zone_seen says that none of them is near it, and how many have none and are told so
 STRETCHES = '''
 layout(local_size_x = 64) in;
 layout(std430, binding = 1) buffer Out { vec4 outp[]; };
 uniform vec4 ray;
 void main() {
 	if (gl_GlobalInvocationID.x > 0u) return;
-	ZoneSeen s = zone_seen(0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, 0.0);
+	ZoneSeen s = zone_seen(0, EYE(0, 0u), EYE(5, 0u).zw, EYE(6, 0u), ray, 1u, 1e9, vec2(0.0), ZONE_TURNS);
 	vec3 n;
 	float ca, sa, b, gap, sigma;
 	vec3 t;
@@ -90,7 +91,28 @@ void main() {
 	vec4 P = vec4(s.at.x * EYE(0, 0u).yzw + s.at.y * s.t, s.at.z);
 	outp[0] = vec4(float(s.body == 0), float(s.left), s.way, float(s.on));
 	outp[1] = P;
-	outp[2] = vec4(0.0);
+	vec4 e = EYE(0, 0u);
+	float sa_ = length(ray.yzw), chi = geo_atan2(sa_, e.x < 0.0 ? -ray.x : ray.x), missed = 0.0, told = 0.0;
+	vec3 aside = cross(e.yzw, s.t);
+	for (int k = 0; k < 12; k++) {
+		vec2 wide = vec2(k < 4 ? 0.002 : (k < 8 ? 0.02 : 0.1), 0.0), by = 1.3 * vec2((k & 2) == 0 ? 1 - (k & 1) * 2 : 0, (k & 2) == 0 ? 0 : 1 - (k & 1) * 2);
+		wide.y = min(wide.x / max(sa_, 1e-3), GEO_PI);
+		float cm = chi + by.x * wide.x, am = by.y * wide.y;
+		if (cm <= 0.01 || cm >= GEO_PI - 0.01) continue;
+		vec4 Dm = vec4(e.x < 0.0 ? -cos(cm) : cos(cm), sin(cm) * (cos(am) * s.t + sin(am) * aside));
+		uint near = zone_seen(0, e, EYE(5, 0u).zw, EYE(6, 0u), Dm, 1u, 1e9, wide, ZONE_FEW).near;
+		float met = 0.0;
+		for (int i = 0; i < 32; i++) {
+			vec2 at = 2.0 * fract(vec2(0.5, 0.5) + float(i) * vec2(0.7548777, 0.5698403)) - 1.0;
+			float c = cm + at.x * wide.x, a = am + at.y * wide.y;
+			if (c <= 0.0 || c >= GEO_PI) continue;
+			vec4 D = vec4(e.x < 0.0 ? -cos(c) : cos(c), sin(c) * (cos(a) * s.t + sin(a) * aside));
+			met += float(zone_seen(0, e, EYE(5, 0u).zw, EYE(6, 0u), D, 1u, 1e9, vec2(0.0), ZONE_TURNS).body == 0);
+		}
+		if (near == 0u && met > 0.0) missed++;
+		if (near == 0u && met == 0.0) told++;
+	}
+	outp[2] = vec4(missed, told, 0.0, 0.0);
 	outp[3] = vec4(s.body == 0 ? geo_l_of(P, n) : 0.0, sigma, 0.0, 0.0);
 }
 '''
@@ -561,15 +583,20 @@ def shape_checks(i, shape, cases, seed, uploads):
                    f'; steps {steps.mean():.1f} on average, {np.percentile(steps, 99):.0f} in 99%, {steps.max()} at most')
     # By the stretches, and by the way itself where they do not know (ZONE_LEFT)
     passes, left = Stretches(ctx, uploads), 0
-    near = []
+    near, spreads = [], np.zeros((0, 2))
     for d, whole in zip(data, out):
         o = passes.ask(d[0]).astype(float)
+        spreads = np.r_[spreads, o[2:3, :2]]
         if o[0, 1] > 0:
             left += 1
             if whole[0, 0] > 0.5 and (o[0, 0] < 0.5 or whole[0, 2] < o[0, 2]):
                 o = np.r_[whole[:1] * [1, 0, 1, 1] + [0, 1, 0, 0], whole[1:]]
         near.append(o)
-    return fails + judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
+    fails += judged(S, f'{name}: the same by the stretches of the ways near them', data, near, f'; {left} past them', FITTED)
+    missed, told = spreads.sum(0).astype(int)
+    print(f'{"FAIL" if missed else "PASS"} {name}: what is near a ray  {12 * cases} spreads of 32 rays beside these, {told} told to be clear of the body; '
+          f'{missed} wrongly' + ''.join(f'\n    round ray {k}' for k in np.nonzero(spreads[:, 0])[0][:12]), flush=True)
+    return fails + missed
 
 
 def bundle_checks(i, shape, cases, seed, uploads):
