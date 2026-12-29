@@ -130,13 +130,13 @@ func _read() -> void:
 func _judge() -> void:
 	var p: Array = Bench.PLACES[place]
 	var line := "%s, %.0f deg right, %.0f deg up, cylinder %.0f m, %d balls %d cubes in the zone: %s texels look for the tail (%.1f%% of the pixels)" % [
-			bench._name(p[0]), p[1], p[2], 2.0 * main.space.Lc, main.renderer.zone_count.x, main.renderer.zone_count.y,
+			bench._name(bench.pose[0]), p[1], p[2], 2.0 * main.space.Lc, main.renderer.zone_count.x, main.renderer.zone_count.y,
 			texels, 100.0 * (texels[0] + texels[1]) / (2.0 * SIZE.x * SIZE.y)]
 	if not main.renderer.tail_strips:
 		U.check("with the strips off the same comparison fails", not _as_measured(), line)
 		_next_place()
 		return
-	U.check("the tail's texels are the measured ones: " + bench._name(p[0]), _as_measured(),
+	U.check("the tail's texels are the measured ones: " + bench._name(bench.pose[0]), _as_measured(),
 			"%s, measured %s" % [texels, TEXELS[place] if place < TEXELS.size() else "never"])
 	if timing:
 		var on := _median(times[true])

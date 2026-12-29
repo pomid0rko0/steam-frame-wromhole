@@ -1209,12 +1209,13 @@ func _log() -> void:
 			if k == order[4]:
 				right.set_input(&"grip", order[5])
 			await _step(1)
-			at[k] = main.started_us / 1e6
+			at[k] = main.started_us     # whole us, as the log subtracts them: seconds would round otherwise at half a ms
 		OS.delay_msec(100)              # the journal's thread
-		var want := ["at %.3f s: .*grip %.2f to 0" % [at[order[2]], order[5]],
-				"at %.3f s: .*grip %.2f back after %.3f s" % [at[order[4]], order[5], at[order[4]] - at[order[2]]]]
+		var want := ["at %.3f s: .*grip %.2f to 0" % [at[order[2]] / 1e6, order[5]],
+				"at %.3f s: .*grip %.2f back after %.3f s" % [at[order[4]] / 1e6, order[5], (at[order[4]] - at[order[2]]) / 1e6]]
 		if order[1] >= 0:
-			want += ["at %.3f s: .*pose lost" % at[order[1]], "at %.3f s: .*pose back after %.3f s" % [at[order[3]], at[order[3]] - at[order[1]]]]
+			want += ["at %.3f s: .*pose lost" % (at[order[1]] / 1e6),
+					"at %.3f s: .*pose back after %.3f s" % [at[order[3]] / 1e6, (at[order[3]] - at[order[1]]) / 1e6]]
 		var missing := want.filter(func(w: String) -> bool:
 				return not lines.got.any(func(line: String) -> bool: return RegEx.create_from_string(w).search(line) != null))
 		U.check("%s goes: the log has when, and for how long" % order[0], missing.is_empty(), "missing %s in %s" % [missing, lines.got])
