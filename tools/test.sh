@@ -5,7 +5,7 @@
 # (env.sh, shaders_in). Report a line per test, with what failed.
 #   tools/test.sh                  all of them
 #   tools/test.sh grab walking_xr  those named
-#   tools/test.sh [--radv | --lavapipe] [names...]  compare drivers (default: automatic)
+#   tools/test.sh --radv [names...]  on the PC's video card (default: software Vulkan, env.sh)
 # Exit status 0 only if each one makes a check, reaches its verdict with none failed, prints no
 # unexpected error line and ends by itself (env.sh's godot_x). Whole logs in
 # $OUT/<name>.log (OUT default: a new directory under .wt/.out each run, printed at the end; env.sh
@@ -15,7 +15,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 driver=
-case ${1:-} in --radv|--lavapipe) driver=$1; shift ;; esac
+case ${1:-} in --radv) driver=$1; shift ;; esac
 cd "$ROOT/godot"
 names=("$@")
 if [ ${#names[@]} = 0 ]; then
@@ -27,7 +27,6 @@ fi
 LIMIT=900    # s a test may run
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
-renders=0
 for t in "${names[@]}"; do
 	f=tests/${t}_test.gd
 	[ -f "$f" ] || { echo "no godot/$f"; exit 2; }
@@ -35,10 +34,7 @@ for t in "${names[@]}"; do
 	flags=${line#*godot }
 	flags=${flags%%-s res://*}
 	flags_of[$t]=${flags//--path . /}
-	[[ " $flags " == *" --headless "* ]] || renders=1
 done
-# No Vulkan probe for a purely headless selection.
-if [[ -z $driver && $renders = 0 ]]; then driver=--lavapipe; fi
 test_session "$driver" || exit 2
 DATA=$TEST_TMP
 import_scripts || exit 2

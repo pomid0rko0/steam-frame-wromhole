@@ -10,7 +10,7 @@
 #                                    JOBS=n renders at once; UNITS="..." only those of the suite's
 #                                    parts, ALL_UNITS below; PART=n the parts of tools/stereo_parts.txt's
 #                                    line n, CI's share of them among its machines)
-#   tools/test_stereo.sh [--radv | --lavapipe]   compare drivers (default: automatic)
+#   tools/test_stereo.sh --radv     on the PC's video card (default: software Vulkan, env.sh)
 # --full is the exporter's contract: no selectors, fresh results and an explicit
 # completion record in its private tree. A partial CI run must never create one.
 # Exit status 0 only if every check passes.
@@ -18,8 +18,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 case "$#:${1:-}" in
-	0:|1:--radv|1:--lavapipe|1:--full) ;;
-	*) echo "usage: tools/test_stereo.sh [--radv | --lavapipe | --full]" >&2; exit 2 ;;
+	0:|1:--radv|1:--full) ;;
+	*) echo "usage: tools/test_stereo.sh [--radv | --full]" >&2; exit 2 ;;
 esac
 if [ "${1:-}" = --full ]; then
 	[ -z "${PART:-}${UNITS:-}" ] || { echo "full stereo required: unset PART and UNITS" >&2; exit 2; }
@@ -156,10 +156,11 @@ if want headset; then
 	render headset --resolution 640x360 --fixed-fps 60 -s res://tests/scene_eyes.gd
 fi
 # balls and turned cubes (the toys' kinds; multiview_hmd.gd's PLACES), and the hands' beams, drawn
-# by the app against Godot's own where light goes straight (lens: the rest, left out); a case a run
+# by the app against Godot's own where light goes straight (lens: the rest, left out), and a cube with the
+# left eye in it, then the right (inl, inr); a case a run
 for c in 0 1; do
 	want headset || break
-	render headset --resolution 640x360 -s res://tests/multiview_hmd.gd -- "$OUT" $c balls:hmd$c cubes:cub$c beams:bea$c
+	render headset --resolution 640x360 -s res://tests/multiview_hmd.gd -- "$OUT" $c balls:hmd$c cubes:cub$c beams:bea$c left:inl$c right:inr$c
 done
 # the stereo check scene (multiview_check.gd, a case a run), also flying (cases 4 and 5): chk with the
 # balls and the cube, pln the same floor lines without them; with foveated rendering on (foveation.gd:
@@ -200,6 +201,8 @@ for c in 0 1; do
 	verdict "simulated headset, case $c: balls, each eye" python3 "$CMP/silhouettes.py" "$OUT/hmd$c"
 	verdict "simulated headset, case $c: turned cubes, each eye" python3 "$CMP/silhouettes.py" "$OUT/cub$c"
 	verdict "simulated headset, case $c: the hands' beams, each eye" python3 "$CMP/silhouettes.py" "$OUT/bea$c" 2
+	verdict "simulated headset, case $c: a cube with the left eye in it, each eye" python3 "$CMP/silhouettes.py" "$OUT/inl$c" 0
+	verdict "simulated headset, case $c: a cube with the right eye in it, each eye" python3 "$CMP/silhouettes.py" "$OUT/inr$c" 0
 done
 for p in $PLACES; do
 	want place$p || continue
