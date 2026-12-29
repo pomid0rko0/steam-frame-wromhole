@@ -80,6 +80,8 @@ var _zone: RID                      # the bodies in the zone (foveation.gdshader
 var _edges: RID                     # the texels on their outlines (its ZoneEdges)
 var _fills: RID                     # what their first rays met (its ZoneFills)
 var _room := Vector4.ZERO           # tiles, parabolas, texels at outlines, blocks: what the lists hold
+var _ways: RID                      # their ways near the bodies (its ZoneWays and ZoneWayRows)
+var _way_rows: RID
 var _spans: RID                     # which rays may meet them (its ZoneSpans)
 var _zone_tiles: RID                # and the tiles that may show them (its ZoneTiles)
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
@@ -214,7 +216,7 @@ func _make(n: Vector2i) -> void:
 	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_tiles = _rd.storage_buffer_create(ZONE_AXES + 96 + 16 * (3 * tiles + 2 * int(_room.w)), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_fills = _rd.storage_buffer_create(ZONE_ROWS * 16 * int(_room.y))
-	_edges = _rd.storage_buffer_create(32 + 16 * int(_room.z), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_edges = _rd.storage_buffer_create(64 + 16 * int(_room.z), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_n = n
 	var f := RDTextureFormat.new()
 	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
@@ -245,15 +247,16 @@ func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
 	var look: String = (load("res://shaders/look.gdshaderinc") as ShaderInclude).code
 	var lens: String = (load("res://shaders/lens.gdshaderinc") as ShaderInclude).code
-	var zone: String = (load("res://shaders/zone_rays.gdshaderinc") as ShaderInclude).code
+	var zone: String = (load("res://shaders/zone_rays.gdshaderinc") as ShaderInclude).code + "\n" + (load("res://shaders/zone_ways.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	var defs := {"eyes": "#define EYES\n", "table": "#define TABLE\n", "floor": "", "gravity": "#define GRAVITY\n",
 			"floor_in_zone": "#define FLOOR_IN_ZONE\n", "gravity_in_zone": "#define GRAVITY\n#define FLOOR_IN_ZONE\n",
 			"floor_probe": "#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n", "gravity_probe": "#define GRAVITY\n#define FLOOR_IN_ZONE\n#define FLOOR_PROBE\n",
 			"floor_fill": "#define FLOOR_FILL\n", "gravity_fill": "#define GRAVITY\n#define FLOOR_FILL\n",
-			"zone_floor": "#define ZONE_FLOOR\n", "zone_angles": "#define ZONE_ANGLES\n", "zone_blocks": "#define ZONE_TILES 4\n", "zone_tiles": "#define ZONE_TILES 1\n", "zone_probe_blocks": "#define ZONE_PROBE 4\n", "zone_probe": "#define ZONE_PROBE 1\n", "zone_fill": "#define ZONE_FILL\n", "zone_bodies": "#define ZONE_BODIES\n",
-			"zone_edges": "#define ZONE_EDGES 4\n", "zone_edges_both": "#define ZONE_EDGES 8\n"}
+			"zone_floor": "#define ZONE_FLOOR\n", "zone_angles": "#define ZONE_ANGLES\n", "zone_blocks": "#define ZONE_TILES 4\n", "zone_tiles": "#define ZONE_TILES 1\n", "zone_ways": "#define ZONE_WAYS\n", "zone_bodies": "#define ZONE_BODIES\n#define WAY_SEARCH\n", "zone_bodies_hard": "#define ZONE_BODIES\n",
+			"zone_edges": "#define ZONE_EDGES 4\n#define WAY_SEARCH\n", "zone_edges_both": "#define ZONE_EDGES 8\n#define WAY_SEARCH\n",
+			"zone_edges_hard": "#define ZONE_EDGES 4\n", "zone_edges_hard_both": "#define ZONE_EDGES 8\n"}
 	defs["sweep"] = ""
 	for kind: String in defs:
 		var src := RDShaderSource.new()
@@ -300,13 +303,15 @@ func _build() -> void:
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_zone = _rd.uniform_buffer_create(ZONE_BYTES)
 	_spans = _rd.storage_buffer_create(2 * Renderer.BODY_SLOTS * ZONE_SPANS * 8)
+	_ways = _rd.storage_buffer_create(32 + 2 * 2 * Renderer.BODY_SLOTS * (ZONE_SPANS / 2) * 4, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_way_rows = _rd.storage_buffer_create(8192 * 25 * 16)
 
 
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 14:
+	for b in 16:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -354,6 +359,12 @@ func _uniform_set(kind: String) -> RID:
 			13:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_spans)
+			14:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_ways)
+			15:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id(_way_rows)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -453,7 +464,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.buffer_update(_zone_tiles, ZONE_AXES, 48, none)
 	_rd.buffer_update(_zone_tiles, ZONE_AXES + 48, 32, none)
 	_rd.buffer_clear(_zone_tiles, ZONE_AXES + 80, 16)
-	_rd.buffer_update(_edges, 0, 32, none)
+	_rd.buffer_update(_edges, 0, 48, none)
+	_rd.buffer_update(_edges, 48, 16, none)
+	_rd.buffer_update(_ways, 0, 16, none)
+	_rd.buffer_clear(_ways, 16, 16)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -500,13 +514,14 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set("zone_blocks"), 0)
 		_rd.compute_list_dispatch(cl, ceili(_room.w / 2.0 / 64.0), 1, views)
 		_rd.compute_list_end()
-		_dispatch("zone_probe_blocks", _zone_tiles, ZONE_AXES)
+		_dispatch("zone_ways", _ways, 0)
 		_dispatch("zone_tiles", _zone_tiles, ZONE_AXES + 16)
-		_dispatch("zone_probe", _zone_tiles, ZONE_AXES + 32)
-		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 48)
-		_dispatch("zone_fill", _zone_tiles, ZONE_AXES + 64)
+		_dispatch("zone_bodies", _zone_tiles, ZONE_AXES + 32)
+		_dispatch("zone_bodies_hard", _zone_tiles, ZONE_AXES + 48)
 		_dispatch("zone_edges", _edges, 0)
 		_dispatch("zone_edges_both", _edges, 16)
+		_dispatch("zone_edges_hard", _edges, 32)
+		_dispatch("zone_edges_hard_both", _edges, 48)
 	_rd.capture_timestamp(TS_END)
 
 
