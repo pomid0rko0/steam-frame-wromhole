@@ -55,8 +55,8 @@ var _col: RID                       # the cubes' columns' corners (COL_W x cubes
 var _sampler: RID
 var _tab: RID                       # the sweep table's RD texture (geo.gdshaderinc's g_tab, for PATHS)
 var _grid := Vector4.ZERO           # columns, the fine mesh's rows, the coarse mesh's, a slot's rows
-var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
-var _floor := Vector2.ZERO          # (lift, beta)
+var _space := PackedVector4Array([Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO])   # WormholeSpace.numbers
+var _tabx := Vector4.ZERO           # the sweep table's axes
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _bodies_bytes := PackedByteArray()   # set_bodies' rows as the buffer takes them; empty: sent
 var _counts := Vector2i.ZERO        # balls and cubes in the zone
@@ -168,16 +168,18 @@ func setup(columns: int, fine_rows: int, coarse_rows: int) -> void:
 			_col = rid
 
 
-## The space and its table (Renderer.upload_space), as Foveation.set_space takes them.
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector2) -> void:
+## The throat's sweep table and its numbers, as Foveation takes them.
+func set_tables(tabx: Vector4, tab: Texture2D) -> void:
 	_mutex.lock()
-	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
-			tabx.x, tabx.y, tabx.z, tabx.w])
-	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
-	if t != _tab:
-		_tab = t
-		_sets.clear()
-	_floor = floor_
+	_tabx = tabx
+	_tab = RenderingServer.texture_get_rd_texture(tab.get_rid())
+	_sets.clear()
+	_mutex.unlock()
+
+
+func set_space(numbers: PackedVector4Array) -> void:
+	_mutex.lock()
+	_space = numbers
 	_mutex.unlock()
 
 
@@ -284,6 +286,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/zone_sections.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
+	body = body.replace("#include_zone_params", (load("res://shaders/zone_params.gdshaderinc") as ShaderInclude).code)
 	body = body.replace("#include_geo_and_zone", geo + "\n" + zone + "\n" + cube + "\n" + tail)
 	# Give LISTS the grouping the renderer uses, including the meshes with fewer columns.
 	var groups := PackedStringArray()
@@ -309,7 +312,7 @@ func _build() -> void:
 	s.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
-	_ubo = _rd.uniform_buffer_create(400)
+	_ubo = _rd.uniform_buffer_create(416)
 	_bodies = _rd.uniform_buffer_create(16 * BODY_ROWS)
 
 
@@ -466,7 +469,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var counts := _counts
 	var bodies := _bodies_bytes
 	_bodies_bytes = PackedByteArray()
-	var p := PackedFloat32Array(_space)
+	var p := _space.to_byte_array().to_float32_array()
+	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
 	p.append_array(_head)
 	var lines := _lines_on and _line_out.is_valid() and _line_cmd.is_valid()
 	var line_n := _line_n
@@ -482,7 +486,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		return
 	var views := mini(buffers.get_view_count(), 2)
 	var cam := data.get_cam_transform()
-	p.append_array([_floor.x, _floor.y, 0.0, 0.0])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
 	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])

@@ -68,20 +68,7 @@
 // invocation x = 0 also: how many of the body's tail's strips are drawn (tail_apart), from IMAGES'.
 
 layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc's sweep table, linear: PATHS
-layout(set = 0, binding = 1, std140) uniform Params {
-	vec4 prof;          // g_prof
-	vec4 prof2;         // g_prof2
-	vec4 tabx;          // g_tabx
-	vec4 head_nl;       // head_n, head_l
-	vec4 head_p;        // head_pos
-	vec4 head_fr[3];    // head_f
-	vec4 floor_;        // (g_lift, g_beta)
-	mat4 inv_view;      // INV_VIEW_MATRIX
-	vec4 eye_off[2];    // each eye's EYE_OFFSET
-	vec4 px;            // a pixel's angle at the middle of each eye's picture, rad; what share of one is culled
-	mat4 proj[2];       // each eye's PROJECTION_MATRIX
-	vec4 view;          // the pictures' size in pixels
-} zp;
+#include_zone_params
 layout(set = 0, binding = 2, std140) uniform Bodies {
 	vec4 body[4 * BODY_SLOTS];      // per slot: C, E1, E2, (size, colour)
 } zb;
@@ -147,15 +134,6 @@ layout(set = 1, binding = 14, std430) buffer Cyl5 { uint v[]; } cyl5;
 layout(set = 1, binding = 15, std430) buffer Cyl6 { uint v[]; } cyl6;
 layout(set = 1, binding = 16, std430) buffer Cyl7 { uint v[]; } cyl7;
 #endif
-
-#define g_prof zp.prof
-#define g_prof2 zp.prof2
-#define g_tabx zp.tabx
-#define head_l zp.head_nl.w
-#define head_n zp.head_nl.xyz
-#define head_f zp.head_fr
-#define head_pos zp.head_p.xyz
-#define g_lift zp.floor_.x
 
 #include_geo_and_zone
 

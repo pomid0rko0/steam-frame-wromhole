@@ -74,11 +74,7 @@ void main() {
 # What AIM, CHECK and TALLY share.
 const JUDGE := """
 layout(set = 0, binding = 0) uniform sampler2D g_tab;
-// ZoneSections' Params (zone_sections.gdshaderinc), as far as this reads them: the space, and the head as
-// the materials have it
-layout(set = 0, binding = 1, std140) uniform Params {
-	vec4 prof, prof2, tabx, head_nl, head_p, head_fr[3], floor_;
-} zp;
+%s
 // what the watch was told (expect), and the eyes as Godot draws them
 layout(set = 0, binding = 2, std140) uniform Own { %s	vec4 body[4 * BODY_SLOTS];  // centre, two axes, (size)
 } own;
@@ -94,14 +90,6 @@ layout(set = 0, binding = 5) uniform sampler2DArray zone_cull;
 layout(set = 0, binding = 6) uniform sampler2DArray zone_paths;
 layout(set = 0, binding = 7) uniform sampler2DArray zone_ribbons;
 layout(push_constant, std430) uniform Push { int slot_rows; float angle, place, length_, surface[2], pad0, pad1; } p;
-#define g_prof zp.prof
-#define g_prof2 zp.prof2
-#define g_tabx zp.tabx
-#define head_l zp.head_nl.w
-#define head_n zp.head_nl.xyz
-#define head_f zp.head_fr
-#define head_pos zp.head_p.xyz
-#define g_lift zp.floor_.x
 %s
 %s
 
@@ -683,7 +671,7 @@ func _build() -> bool:
 	var defs := "#version 450\n#define LISTS_N %d\n#define CUBES_FROM %d\n#define RIBBON %d\n#define VERTICES %d\n#define CULL_PX %f\n" % [
 			lods.size(), kinds.find(1), Renderer.ZONE_RIBBON, most, ZoneSections.CULL_PX]
 	tables = tables.replace("#version 450\n", defs + text.call("layout")) + "\n"
-	var judge: String = tables + JUDGE % [OWN, text.call("geo"), text.call("zone")]
+	var judge: String = tables + JUDGE % [text.call("zone_params"), OWN, text.call("geo"), text.call("zone")]
 	var sources := {"count": tables + COUNT, "aim": judge + AIM, "check": judge + CHECK, "tally": judge + TALLY}
 	for kind: String in sources:
 		var src := RDShaderSource.new()
