@@ -11,12 +11,13 @@ extends RefCounted
 ## cube turning before the eyes, while other balls and cubes come into the curved zone and leave it, all on
 ## different frames. That moves every body's slot, its images' meshes and the meshes' lists from frame to
 ## frame. Each round takes other places, and the rounds of a lap take turns with the length of the throat, the
-## foveation and the gravity view (ROUNDS). A round ends with pictures that have nothing to do with one another, by turns:
-## bodies with a corner, an edge, the surface or the centre next to an eye's line to the throat's centre (_by_the_axis),
-## where those flashes came from; and one body with its middle out in a flat universe, the viewer by the edge of the curved zone (_out_there).
-## Such a body has no mesh when seen from the zone: the floor's pass finds it on each pixel's ray, and from outside it is an
-## ordinary mesh, each eye by its own place. VertexWatch knows nothing of it, so PixelWatch looks for its colour where
-## the light from it comes in, in each eye.
+## foveation, the gravity view and the throat's height over the floor (ROUNDS). A round ends with pictures that have nothing to do with
+## one another, by turns: bodies with a corner, an edge, the surface or the centre next to an eye's line to the throat's centre
+## (_by_the_axis), where those flashes came from; and one red body, near or far, before both eyes with nothing in between (_one_red).
+## Every other body may rightly be hidden by something. This one has to show, so PixelWatch looks for its colour where the light from it comes
+## in, in each eye. VertexWatch can't do that: a body out in a flat universe has no mesh when seen from the zone, the floor's pass
+## finds it on each pixel's ray, and from outside it is an ordinary mesh, each eye by its own place; and one in the zone has a good
+## mesh whose pixels may still be dropped, by their numbers or as if the floor hid them (floor_hides.gdshaderinc).
 ##
 ## A picture depends on its number alone (_scene), not on the clock nor on how the headset lies, so a bad one can be drawn
 ## again: number k is the flight at k * DT whatever the rate it was drawn at. The laps are flown twice, watched
@@ -32,18 +33,23 @@ extends RefCounted
 const WAYS := ["one pass", "split pass"]    # by PixelWatch.WHOLE, SPLIT
 const DT := 1.0 / 72.0          # s of the flight a picture
 const ROUND := 48.0             # s of the flight
-const APART := 40.0             # s of a round flown, before the pictures by the axis and of a body out there
+const APART := 40.0             # s of a round flown, before the pictures by the axis and of the red body
 const AXIS_BALLS := 4
 const AXIS_CUBES := 10
-const OUT_POINT := 0.5          # of the size of a body out there: so far from its middle it is looked for, inside a cube too
-const OUT_PX := 6.0             # and at least so far in the picture (pixels), or OUT_TEXELS of foveation's there: its edge is blurred
-const OUT_TEXELS := 1.5
-const OUT_TRIES := 200          # places tried for one that both eyes see whole
-const OUT_OTHERS := 5           # bodies about it, at most
-# a lap, by turns: the cylinder's length (m), foveation's level (-1: the menu's default), the gravity view
-const ROUNDS := [[8.0, -1, 0], [20.19, -1, 0], [80.0, -1, 0], [8.0, 0, 0], [0.0, -1, 0], [8.0, -1, 0], [80.0, 0, 0], [8.0, -1, 2]]
-const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "nodes spoiled", "ways spoiled", "bodies gone", "joined wrong", "none out there"]
-enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS, GONE, JOINED, NONE_OUT }
+const RED_POINT := 0.5          # of the red body's size: so far from its middle it is looked for, inside a cube too
+const RED_PX := 6.0             # and at least so far from its edge in the picture (pixels), or RED_TEXELS of foveation's there: the edge is
+								# blurred. Of a small one only the middle is that far
+const RED_TEXELS := 1.5
+const RED_FAR := 16.0           # m
+const RED_TRIES := 200          # places tried for one that both eyes see whole
+const RED_OTHERS := 5           # bodies about it, at most
+# a lap, by turns: the cylinder's length (m), foveation's level (-1: the menu's default), the gravity view, the centre over the
+# floor (m): at LOW the floor runs through the throat, hides bodies of the zone, and is drawn by other programs
+const LOW := 1.5
+const ROUNDS := [[8.0, -1, 0, Main.LIFT], [20.19, -1, 0, Main.LIFT], [80.0, -1, 0, Main.LIFT], [8.0, 0, 0, Main.LIFT], [0.0, -1, 0, Main.LIFT],
+		[8.0, -1, 0, Main.LIFT], [80.0, 0, 0, Main.LIFT], [8.0, -1, 2, Main.LIFT], [20.19, -1, 0, LOW], [8.0, 0, 0, LOW], [8.0, -1, 1, LOW]]
+const PROOF := ["clean", "hidden area", "not a number", "undrawn", "dropped", "nodes spoiled", "ways spoiled", "bodies gone", "joined wrong", "red body gone"]
+enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS, GONE, JOINED, RED_GONE }
 # ZoneSpoil's, every texel of one of VertexWatch.GROUPS at a time
 const SPOIL := {NODES: ["_tex", 1, "0.5", "0.5"], PATHS: ["_path", 1, "0.5", "0.5"], GONE: ["_cull", 1, "", "0.0"], JOINED: ["_tex", 3, "other column", ""]}
 const GROUPS := VertexWatch.GROUPS
@@ -81,19 +87,22 @@ var _frame := 0                 # in this part
 var _waiting := 0
 var _landed := false            # both ways flown
 var _patch: MeshInstance3D
+var _plain: Array[Shader] = []  # the game's own, of the zone's bodies
+var _marked := {}               # each of them -> the same with ZONE_MARK (_mark)
+var _red_in_zone := false       # in the picture being made
 var _pictures := 0
 var _lines := 0
 var _round := -1
 var _again: Array[int] = []      # pictures with bad bodies, to be drawn once more at the end and kept
 var _gaze := Vector3.FORWARD    # of the picture: where foveation is told the eyes look
-var _awaited := {}              # pictures drawn and not judged yet: number -> [what was drawn, by PixelWatch, by VertexWatch]
+var _awaited := {}              # pictures drawn and not judged yet: number -> [what was drawn, by PixelWatch, by VertexWatch, _red_in_zone]
 
 
 class Flight:
 	var way: int
 	var seen := []                  # [black left, right, undrawn left, right, dropped left, right] of PROOF's parts, the most in a picture
 	var proof_pictures := {}        # PROOF's part -> [left, right]
-	var proof_marks := [0, 0, 0, 0] # of NONE_OUT's pictures: points of the left eye looked at, of the right, those without the body
+	var proof_marks := [0, 0, 0, 0] # of RED_GONE's pictures: points of the left eye looked at, of the right, those without the body
 	var proof := {}                 # [PROOF's part, the group spoiled] -> [vertices, those off or no numbers, images, those gone], each by group
 	var started := 0
 	var seconds := 0.0
@@ -112,8 +121,8 @@ class Flight:
 	var images := []                # looked for, by ROUNDS' round and by group
 	var gone := 0                   # of them
 	var off_frames := 0             # pictures with a body not where it belongs (VertexWatch.Seen.bad)
-	var marks := [0, 0]             # points where a body out there has to be seen, by eye
-	var unseen := [0, 0]            # of them, without it
+	var marks := [0, 0, 0, 0]       # points where the red body has to be seen: out in a flat universe by the left eye, by the right, in the zone likewise
+	var unseen := [0, 0, 0, 0]      # of them, without it
 	var unseen_frames := 0
 	var farthest := Vector2.ZERO    # a node from its body's surface, of its size: balls', cubes'
 
@@ -129,7 +138,8 @@ func begin(b: Bench) -> void:
 	vertices.report = _vertices
 	vertices.watch(main)
 	spoil.watch(main.camera, main.renderer.zone_sections)   # before it
-	_mark(true)
+	for m in main.renderer.zone_mats:
+		_plain.append(m.shader)
 	_patch = MeshInstance3D.new()
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.04, 0.04)
@@ -163,7 +173,9 @@ func _begin(way: int) -> void:
 	_round = -1
 	_awaited.clear()
 	var main := _bench.main
+	_mark(way == PixelWatch.SPLIT)
 	main.set_length(ROUNDS[0][0])
+	main.set_lift(ROUNDS[0][3])
 	main.set_gravity_view(0)
 	main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 	watch.watch(way, main.xr_view, main.camera, main)
@@ -214,9 +226,20 @@ func stop() -> void:
 	done = true
 
 
+## The programs of the zone's bodies: the game's own, or (on) the same but for the pixels they drop for their numbers, which come out green
+## to be counted (body.gdshaderinc, ZONE_MARK). The first way flies with the game's, so what it judges is what the game draws; the
+## second, the same pictures again, with the marked ones, and so do the proofs with something spoiled. A flag in the game's own would cost
+## every pixel of every body for a check.
 func _mark(on: bool) -> void:
-	for m in _bench.main.renderer.zone_mats:
-		m.set_shader_parameter("zone_mark", on)
+	var mats := _bench.main.renderer.zone_mats
+	for i in mats.size():
+		var own := _plain[i]
+		if on and not _marked.has(own):
+			_marked[own] = Shader.new()
+			_marked[own].code = own.code.replace("shader_type spatial;", "shader_type spatial;\n#define ZONE_MARK")
+		var sh: Shader = _marked[own] if on else own
+		if mats[i].shader != sh:
+			mats[i].shader = sh
 
 
 ## PROOF's parts are numbered down from -1, four to a part, the flight's pictures up from 0: counts come frames later.
@@ -232,8 +255,8 @@ func _prove() -> void:
 	bodies = {"balls": [], "cubes": []}
 	main.place_head(PROOF_L, Vector3.RIGHT, Main.ON_AXIS)
 	watch.marks.clear()
-	if _proof == NONE_OUT:
-		_out_there(main, _frame)
+	if _proof == RED_GONE:
+		_one_red(main, _frame)
 		bodies = {"balls": [], "cubes": []}
 	elif _proof >= DROPPED:
 		_by_the_axis(main, _frame, PROOF_L)
@@ -259,17 +282,18 @@ func _prove() -> void:
 	if _proof == SPOIL.keys()[0] and _flight.way > 0:
 		_flight.proof = flights[0].proof
 		_proof += SPOIL.size()
+	_mark(_flight.way == PixelWatch.SPLIT or _proof >= DROPPED and _proof < RED_GONE)
 	if _proof < PROOF.size():
 		return
 	spoil.kinds = []
 	var seen := _flight.seen
 	Journal.line("pixels: %s, proof, most in a picture [black left, right, undrawn left, right, dropped left, right]: " % WAYS[_flight.way],
-			", ".join(range(NODES).map(func(i: int) -> String: return "%s %s" % [PROOF[i], seen[i]])))
+			", ".join(range(NODES if _flight.way > 0 else RED_GONE).map(func(i: int) -> String: return "%s %s" % [PROOF[i], seen[i]])))
 	for part: int in SPOIL if _flight.way == 0 else {}:
 		for g in GROUPS.size():
 			Journal.line("pixels: %s, proof, %s: %s [vertices, off, images, gone, each %s]: %s" % [WAYS[_flight.way], PROOF[part], GROUPS[g],
 					", ".join(GROUPS), _flight.proof.get([part, g], [])])
-	Journal.line("pixels: %s, proof, %s [points left, right, without the body left, right]: %s" % [WAYS[_flight.way], PROOF[NONE_OUT], _flight.proof_marks])
+	Journal.line("pixels: %s, proof, %s [points left, right, without the body left, right]: %s" % [WAYS[_flight.way], PROOF[RED_GONE], _flight.proof_marks])
 	failed = _unproven(_flight)
 	if failed != "":
 		_land()
@@ -293,7 +317,7 @@ func _unproven(f: Flight) -> String:
 		return "dropped pixels went unseen"
 	var out := f.proof_marks
 	if mini(out[0], out[1]) == 0 or out[2] != out[0] or out[3] != out[1]:
-		return "a body missing out there went unseen: %s" % [out]
+		return "the red body missing went unseen: %s" % [out]
 	for part: int in SPOIL:
 		for g in GROUPS.size():
 			# of the group spoiled nearly all (joined wrong: each vertex is right, of the triangles only the large
@@ -324,7 +348,7 @@ func lacks(f: Flight) -> String:
 			if f.images[i][g] == 0:
 				return "no %s in round %d" % [GROUPS[g], i]
 	if f.marks.min() == 0:
-		return "no body out there was looked for"
+		return "no red body was looked for out in a flat universe or in the zone"
 	return ""
 
 
@@ -343,10 +367,11 @@ func _land() -> void:
 			% [WAYS[f.way], f.checked, f.off_frames, f.vertices, f.images.reduce(func(n: int, r: Array) -> int: return n + r[0] + r[1] + r[2] + r[3], 0),
 			", ".join(range(GROUPS.size()).map(func(g: int) -> String: return "%s %d" % [GROUPS[g], f.images.reduce(func(n: int, r: Array) -> int: return n + r[g], 0)])),
 			f.gone, f.farthest.x, f.farthest.y])
-	Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most"
-			% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most])
-	Journal.line("pixels: %s, a body out in a flat universe: looked for at %d points of the left eye's pictures, %d of the right's, not there at %d and %d, in %d pictures"
-			% [WAYS[f.way], f.marks[0], f.marks[1], f.unseen[0], f.unseen[1], f.unseen_frames])
+	if f.way == PixelWatch.SPLIT:
+		Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most"
+				% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most])
+	Journal.line("pixels: %s, the red body, points [out in a flat universe left, right, in the zone left, right]: looked for at %s, not there at %s, in %d pictures"
+			% [WAYS[f.way], f.marks, f.unseen, f.unseen_frames])
 	if failed == "" and f.way + 1 < WAYS.size():
 		watch.stop()
 		_begin(f.way + 1)
@@ -374,15 +399,15 @@ func _once_more() -> void:
 	Journal.line("pixels: ", ("FAILED, " + failed) if failed != "" else ("clean" if bad == 0 else "BAD, in %d pictures" % bad))
 
 
-## A picture judged by one of the two watches: off the list when by both.
-func _judged(number: int, by: int) -> String:
+## A picture judged by one of the two watches, what _awaited has on it: off the list when by both.
+func _judged(number: int, by: int) -> Array:
 	if not _awaited.has(number):
-		return ""
+		return ["", true, true, false]
 	var a: Array = _awaited[number]
 	a[by] = true
 	if a[1] and a[2]:
 		_awaited.erase(number)
-	return a[0]
+	return a
 
 
 func _vertices(seen: VertexWatch.Seen) -> void:
@@ -405,7 +430,7 @@ func _vertices(seen: VertexWatch.Seen) -> void:
 		return
 	if not seen.judged():
 		return                      # stays on the list
-	var note := _judged(seen.id, 2)
+	var note: String = _judged(seen.id, 2)[0]
 	var sum := VertexWatch.Seen.sum
 	_flight.checked += 1
 	_flight.vertices += sum.call(seen.vertices)
@@ -441,20 +466,21 @@ func _report(n: PackedInt32Array) -> void:
 		return
 	if n[PixelWatch.SEEN] <= 0:
 		return                      # stays on the list
-	var note := _judged(number, 1)
+	var drawn := _judged(number, 1)
+	var note: String = drawn[0]
 	_flight.watched += 1
 	_flight.dropped_px += dropped[0] + dropped[1]
 	_flight.dropped_frames += int(dropped.max() > 0)
 	_flight.hole_frames += int(dropped[0] + dropped[1] >= HOLE)
 	_flight.dropped_most = maxi(_flight.dropped_most, dropped[0] + dropped[1])
 	for i in 2:
-		_flight.marks[i] += n[PixelWatch.ASKED_L + i]
-		_flight.unseen[i] += n[PixelWatch.MISSING_L + i]
+		_flight.marks[2 * int(drawn[3]) + i] += n[PixelWatch.ASKED_L + i]
+		_flight.unseen[2 * int(drawn[3]) + i] += n[PixelWatch.MISSING_L + i]
 	if n[PixelWatch.MISSING_L] + n[PixelWatch.MISSING_R] > 0:
 		_flight.unseen_frames += 1
 		if _lines < LINES:
 			_lines += 1
-			Journal.line("pixels: bad %s %d, the body out there is not at %d of %d points of the left eye, %d of %d of the right; %s" % [WAYS[_flight.way], number,
+			Journal.line("pixels: bad %s %d, the red body is not at %d of %d points of the left eye, %d of %d of the right; %s" % [WAYS[_flight.way], number,
 					n[PixelWatch.MISSING_L], n[PixelWatch.ASKED_L], n[PixelWatch.MISSING_R], n[PixelWatch.ASKED_R], note])
 	if bad.max() == 0:
 		return
@@ -501,19 +527,21 @@ func show(k: int) -> void:
 		_round = c
 		var way: Array = ROUNDS[c % ROUNDS.size()]
 		main.set_length(way[0])
+		main.set_lift(way[3])       # before the head: place_head holds it to the throat, not to the floor
 		main.set_gravity_view(way[2])
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION if way[1] < 0 else way[1])
 		if _flight:
 			Journal.line("pixels: round %d, %s, foveation %d, gravity view %d; %d pictures, %d watched, %d black, %d undrawn" % [
 					c, main.throat_text(), main.foveation.level, way[2], _flight.drawn, _flight.watched, _flight.black_frames, _flight.undrawn_frames])
 	_gaze = Vector3.FORWARD
+	_red_in_zone = false
 	_scene(main, t)
 	_draw()
 	main.foveation.set_gaze(_gaze, true)
 	watch.id = k
 	vertices.id = k
 	_awaited[k] = ["round %d, %.2f s, l %.2f m, %.2f m off the axis, in the zone %s" % [c, t, main._head_pose[0],
-			main.space.r(main._head_pose[0]) * (main._head_pose[1] as Vector3).angle_to(Vector3.RIGHT), main.renderer.zone_count], false, false]
+			main.space.r(main._head_pose[0]) * (main._head_pose[1] as Vector3).angle_to(Vector3.RIGHT), main.renderer.zone_count], false, false, _red_in_zone]
 
 
 ## A number in [0, 1) of its own for each round and purpose.
@@ -531,13 +559,13 @@ func _scene(main: Main, t: float) -> void:
 	var c := int(t / ROUND)
 	var s := t - c * ROUND
 	var k := roundi(t / DT)
-	var out_there := s >= APART and k % 2 == 1
+	var low := sp.floor_in_zone()   # then the bodies keep over it, as the viewer does (_aside)
 	watch.marks.clear()
-	if out_there:
-		_out_there(main, k)
-		return
 	if s >= APART:
-		_by_the_axis(main, k)
+		if k % 2 == 1 and main.renderer.gravity_view < 2:
+			_one_red(main, k)       # among the field lines one may rightly be before it
+		else:
+			_by_the_axis(main, k)
 		return
 	var out := sp.L + 3.0
 	var yaw := 360.0 * _any(c, 1) + 40.0 * _wave(t, 5.0, c, 2)
@@ -554,10 +582,10 @@ func _scene(main: Main, t: float) -> void:
 		main.place_head(sp.L + 0.9 * _wave(t, 3.7, c, 7), Vector3.RIGHT, Main.ON_AXIS, 60.0 * _wave(t, 5.0, c, 2), 0.5 * pitch, roll)
 		_aside(main, 1.0 + _wave(t, 4.3, c, 5), TAU * _any(c, 6) + s)
 	else:
-		# on the floor under it, looking up
+		# on the floor under it, looking up; a low throat has a hole in the floor there: by its rim, looking in
 		var a := TAU * _any(c, 6) + 0.4 * s
-		var from := Vector2(cos(a), sin(a)) * (1.5 + 1.2 * _wave(t, 6.3, c, 5))
-		_bench._put(Vector3(from.x, from.y, 1.0 if c % 2 == 0 else -1.0), 0.0, 60.0 + 0.4 * pitch, roll)
+		var from := Vector2(cos(a), sin(a)) * (sp.floor_hole() + 1.5 + 1.2 * _wave(t, 6.3, c, 5))
+		_bench._put(Vector3(from.x, from.y, 1.0 if c % 2 == 0 else -1.0), 0.0, (0.0 if low else 60.0) + 0.4 * pitch, roll)
 
 	var head := main.camera.transform
 	var hp := main.viewer.head(head.origin.y)
@@ -582,6 +610,8 @@ func _scene(main: Main, t: float) -> void:
 		var l := (sp.L + 1.5) * _wave(t, 7.0 + 1.3 * i, c, 21 + i)
 		var a := TAU * _any(c, 27 + i) + (0.5 - _any(c, 33 + i)) * t
 		var up := 0.8 * _wave(t, 11.0, c, 39 + i)
+		if low:
+			up = absf(up)
 		var n := Vector3(cos(a) * cos(up), sin(a) * cos(up), sin(up))
 		if i % 2 == 0:
 			balls.append([sp.embed(l, n), _colour(Toys.BALL_COLORS[i], 0.2 + 0.05 * i)])
@@ -643,57 +673,63 @@ static func _any_gaze(rng: RandomNumberGenerator) -> Vector3:
 	return Vector3(rng.randf_range(-0.4, 0.4), rng.randf_range(-0.4, 0.4), -1.0).normalized()
 
 
-## Picture k by itself: one body out in a flat universe, in MARK's colour, seen from the curved zone's last metres,
-## from just out of it, or with the zone's edge about at the eyes, so that it runs between them or through one. A body that reaches into the
-## zone is drawn as the zone's (Renderer._zone_bodies) and looked for all the same. Where the light from it comes in at each
-## eye goes to the watch. Others stand about, none before it: the ray has to find it among all.
-func _out_there(main: Main, k: int) -> void:
+## Picture k by itself: a body in MARK's colour before both eyes, among others, none of them in between. By turns the body is out in a flat
+## universe and the viewer in the curved zone's last metres, just out of it, or with the zone's edge about at the eyes, so that it runs
+## between them or through one; and both are anywhere, in the zone too. The eyes look at the body or elsewhere: foveation draws it
+## finely or roughly. Where the light from it comes in at each eye goes to the watch.
+func _one_red(main: Main, k: int) -> void:
 	var sp: WormholeSpace = main.space
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7700000 + k
-	var side := 1.0 if rng.randf() < 0.5 else -1.0
-	var kind := rng.randi() % 4
-	var l := sp.L + (rng.randf_range(-1.8, 0.0) if kind < 2 else (rng.randf_range(-0.04, 0.04) if kind == 2 else rng.randf_range(0.0, 1.0)))
-	main.place_head(side * maxf(l, 0.0), Vector3.RIGHT, Main.ON_AXIS, (180.0 if side > 0.0 else 0.0) + rng.randf_range(-60.0, 60.0),
-			rng.randf_range(-30.0, 30.0), rng.randf_range(-25.0, 25.0))
-	_aside(main, rng.randf_range(0.0, 1.5), rng.randf_range(0.0, TAU))
-	if kind == 2 and rng.randf() < 0.5:
-		to_edge(main, rng.randi() % 2, side, rng.randi_range(-16, 16))
-	_gaze = _any_gaze(rng)
+	var by_edge := rng.randf() < 0.5
+	var pitch := rng.randf_range(-30.0, 30.0)
+	var roll := rng.randf_range(-25.0, 25.0)
+	if by_edge:
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		var kind := rng.randi() % 4
+		var l := sp.L + (rng.randf_range(-1.8, 0.0) if kind < 2 else (rng.randf_range(-0.04, 0.04) if kind == 2 else rng.randf_range(0.0, 1.0)))
+		main.place_head(side * maxf(l, 0.0), Vector3.RIGHT, Main.ON_AXIS, (180.0 if side > 0.0 else 0.0) + rng.randf_range(-60.0, 60.0), pitch, roll)
+		_aside(main, rng.randf_range(0.0, 1.5), rng.randf_range(0.0, TAU))
+		if kind == 2 and rng.randf() < 0.5:
+			to_edge(main, rng.randi() % 2, side, rng.randi_range(-16, 16))
+	else:
+		main.place_head(rng.randf_range(-sp.L - 1.0, sp.L + 1.0), Vector3.RIGHT, Main.ON_AXIS, rng.randf_range(-180.0, 180.0), pitch, roll)
+		_aside(main, rng.randf_range(0.0, 2.2), rng.randf_range(0.0, TAU))
 	bodies = {"balls": [], "cubes": []}
 	var head := main.camera.transform
 	var hp := main.viewer.head(head.origin.y)
 	var wide := main.renderer.frustum(0)
 	var scene := main.renderer.lens_static
-	for _try in OUT_TRIES:
+	for _try in RED_TRIES:
 		var cube := rng.randf() < 0.6
 		var half: float = [0.1, 0.15, 0.25, 0.3][rng.randi() % 4]
-		var d := Vector3(rng.randf_range(wide.x, wide.y), rng.randf_range(wide.z, wide.w), -1.0).normalized() * rng.randf_range(0.5, 9.0)
+		var toward := Vector3(rng.randf_range(wide.x, wide.y), rng.randf_range(wide.z, wide.w), -1.0).normalized()
+		var d := toward * (rng.randf_range(0.5, 0.5 * RED_FAR) if rng.randf() < 0.5 else rng.randf_range(0.5 * RED_FAR, RED_FAR))
 		var turn := Basis.from_euler(Vector3(rng.randf_range(-PI, PI), rng.randf_range(-1.5, 1.5), rng.randf_range(-PI, PI)))
+		_gaze = toward if rng.randf() < 0.5 else _any_gaze(rng)
 		var g := _from_head(sp, hp, hp[2], head.basis * d)
 		var reach := half * (sqrt(3.0) if cube else 1.0) + 0.01
-		if absf(g[0]) < sp.L or sp.height(g[0], g[1]) < reach or d.length() < reach + 0.3:
+		if by_edge and absf(g[0]) < sp.L or sp.height(g[0], g[1]) < reach or d.length() < reach + 0.3:
 			continue
-		var C := sp.embed(g[0], g[1])
-		var room := OUT_POINT * half
-		var seen := [_sight(main, hp, 0, C, room, head.basis * d), _sight(main, hp, 1, C, room, head.basis * d)]
+		var seen := [_sight(main, hp, 0, g, half, head.basis * d), _sight(main, hp, 1, g, half, head.basis * d)]
 		if seen[0].is_empty() or seen[1].is_empty():
 			continue
-		# whether a ball round c in the universe side is clear of both eyes' ways to the points
-		var clear := func(c: Vector3, side_: float, size: float) -> bool:
-			return seen.all(func(s: Array) -> bool: return _clear(s[1], sp.h, c, side_, size + room + 0.02))
+		# whether a body within size of c is off both eyes' ways to the points
+		var clear := func(c: Vector4, size: float) -> bool:
+			return seen.all(func(s: Array) -> bool: return _clear(s[1], c, size + RED_POINT * half + 0.02))
 		if not range(scene.size() / 4).all(func(i: int) -> bool:
 				var c := scene[4 * i]
-				return clear.call(Vector3(c.x, c.y, c.z), 1.0 if i < main.renderer.lens_static_n.x else -1.0, Renderer._lens_reach(scene, i))):
+				return clear.call(Vector4(c.x, c.y, c.z, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_reach(scene, i))):
 			continue
 		watch.marks = seen[0][0] + seen[1][0]
-		for i in OUT_OTHERS:
+		_red_in_zone = absf(g[0]) < sp.L
+		for i in RED_OTHERS:
 			var up := rng.randf_range(-0.5, 0.9)
 			var a := rng.randf_range(0.0, TAU)
 			var n := Vector3(sqrt(1.0 - up * up) * cos(a), sqrt(1.0 - up * up) * sin(a), up)
-			var at := (sp.L + 0.7 + rng.randf_range(0.0, 5.0)) * (1.0 if rng.randf() < 0.5 else -1.0)
+			var at: float = (sp.L + 0.7 + rng.randf_range(0.0, 5.0)) * (1.0 if rng.randf() < 0.5 else -1.0) if by_edge else g[0] + rng.randf_range(-4.0, 4.0)
 			var E := sp.embed(at, n)
-			if sp.height(at, n) < 0.5 or not clear.call(Vector3(E.x, E.y, E.z), signf(at), 0.5):
+			if sp.height(at, n) < 0.5 or not clear.call(E, 0.5):
 				continue
 			if i % 2 == 0:
 				bodies.balls.append([E, _colour(Toys.BALL_COLORS[i], 0.25)])
@@ -703,7 +739,7 @@ func _out_there(main: Main, k: int) -> void:
 		if cube:
 			bodies.cubes.insert(rng.randi() % (bodies.cubes.size() + 1), _cube_turned(sp, g[0], g[1], _across(g[1]), (g[1] as Vector3).cross(_across(g[1])), turn, PixelWatch.MARK, half))
 		else:
-			bodies.balls.insert(rng.randi() % (bodies.balls.size() + 1), [C, _colour(PixelWatch.MARK, half)])
+			bodies.balls.insert(rng.randi() % (bodies.balls.size() + 1), [sp.embed(g[0], g[1]), _colour(PixelWatch.MARK, half)])
 		return
 
 
@@ -719,23 +755,21 @@ static func to_edge(main: Main, v: int, side: float, halves: int) -> void:
 		main.viewer.move(Vector4(side * l - _from_head(sp, hp, hp[2], off)[0], 0.0, 0.0, 0.0))
 
 
-## Whether the ball of radius size round c in the universe side is off the way path (of _sight): out there it is straight.
-static func _clear(path: Array, h: float, c: Vector3, side: float, size: float) -> bool:
+## Whether nothing within size of c, a point of R^4, is on the way path (of _sight): a body is what is that near its centre there.
+static func _clear(path: Array, c: Vector4, size: float) -> bool:
 	for i in path.size() - 1:
 		var p: Vector4 = path[i]
-		var q: Vector4 = path[i + 1]
-		if minf(p.w * side, q.w * side) > h - 1e-3:
-			var a := Vector3(p.x, p.y, p.z)
-			var b := Vector3(q.x, q.y, q.z)
-			if Geometry3D.get_closest_point_to_segment(c, a, b).distance_to(c) < size:
-				return false
+		var way: Vector4 = path[i + 1] - p
+		var t := clampf((c - p).dot(way) / maxf(way.length_squared(), 1e-12), 0.0, 1.0)
+		if (p + t * way).distance_to(c) < size:
+			return false
 	return true
 
 
-## Where the light from the points of a ball of radius size round C, out in a flat universe, comes in at eye v: [its middle and
-## four about it across the ray, in the eye's picture; the way there from the eye, points of R^4]. near: about that way from the
-## head. Empty where the body is not in the picture, too small there, or the floor hides it.
-func _sight(main: Main, hp: Array, v: int, C: Vector4, size: float, near: Vector3) -> Array:
+## Where the light from a body with its middle at at (l, n) and half its size comes in at eye v: [its middle and four points about it
+## across the ray, in the eye's picture, NO_MARK for all four of a body too small there; the way from the eye, points of R^4]. near: about
+## that way from the head. Empty where the body is not in the picture, its middle too near its edge there, or the floor hides it.
+func _sight(main: Main, hp: Array, v: int, at: Array, half: float, near: Vector3) -> Array:
 	var sp: WormholeSpace = main.space
 	var xr := XRServer.primary_interface
 	var view := xr.get_transform_for_view(v, Transform3D.IDENTITY)
@@ -743,52 +777,71 @@ func _sight(main: Main, hp: Array, v: int, C: Vector4, size: float, near: Vector
 	var f: Array = hp[2]
 	var T: Vector4 = off.x * f[0] + off.y * f[1] + off.z * f[2]
 	var eye := sp.geodesic(hp[0], hp[1], T.normalized(), T.length(), f)
-	var P := Vector3(C.x, C.y, C.z)
-	# Newton's steps on where the ray launched along way, as long as way, ends
-	var lands := func(way: Vector3) -> Vector3:
+	var C := sp.embed(at[0], at[1])
+	var e1 := _across(at[1])
+	var e2 := (at[1] as Vector3).cross(e1)
+	var axes: Array = [Vector4(1.0, 0.0, 0.0, 0.0), Vector4(0.0, e1.x, e1.y, e1.z), Vector4(0.0, e2.x, e2.y, e2.z)].map(
+			func(u: Vector4) -> Vector4: return sp.embed_vector(at[0], at[1], u))
+	# where the ray launched along way, as long as way, ends: off the middle, by these axes, and how far
+	var lands := func(way: Vector3) -> Array:
 		var g := _from_head(sp, eye, eye[2], way)
-		var E := sp.embed(g[0], g[1])
-		return Vector3(E.x, E.y, E.z) if g[0] * C.w > 0.0 else Vector3.INF
+		var by := sp.embed(g[0], g[1]) - C
+		return [Vector3(by.dot(axes[0]), by.dot(axes[1]), by.dot(axes[2])), by.length()]
+	# Newton's steps on that
 	var way := near - off
 	var back := Basis()             # from a step at the body to the one of way
 	var found := false
 	for _i in 8:
-		var at: Vector3 = lands.call(way)
-		if not at.is_finite():
-			return []
+		var by: Array = lands.call(way)
 		const STEP := 0.01
-		var by := Basis((lands.call(way + STEP * Vector3.RIGHT) - at) / STEP, (lands.call(way + STEP * Vector3.UP) - at) / STEP,
-				(lands.call(way + STEP * Vector3.BACK) - at) / STEP)
-		if not by.is_finite() or absf(by.determinant()) < 1e-9:
+		var to := Basis((lands.call(way + STEP * Vector3.RIGHT)[0] - by[0]) / STEP, (lands.call(way + STEP * Vector3.UP)[0] - by[0]) / STEP,
+				(lands.call(way + STEP * Vector3.BACK)[0] - by[0]) / STEP)
+		if not to.is_finite() or absf(to.determinant()) < 1e-9:
 			return []
-		back = by.inverse()
-		found = at.distance_to(P) < 1e-3
+		back = to.inverse()
+		found = by[1] < 1e-3
 		if found:
 			break
-		way += (back * (P - at)).limit_length(0.5)
+		way -= (back * by[0]).limit_length(0.5)
 	if not found:
 		return []
+	var size := RED_POINT * half
 	var T4: Vector4 = way.x * eye[2][0] + way.y * eye[2][1] + way.z * eye[2][2]
 	var path := sp.ray(eye[0], eye[1], T4.normalized(), way.length())
-	if path[1].back() < way.length() - 0.01:
-		return []                 # the floor comes first
+	if path[1].back() < way.length() - 0.01 or path[0].any(func(p: Vector4) -> bool: return p.z + sp.lift < size + 0.02):
+		return []                 # the floor comes first, or between some of the points
 	var arrives := (back.inverse() * way).normalized()
 	var a := _across(arrives)
 	var proj := xr.get_projection_for_view(v, 1.0, Main.NEAR, 100.0)
 	var out := PackedVector2Array()
 	var px := Vector2(main.xr_view.size)
-	var least := OUT_PX
+	var least := RED_PX
 	for to: Vector3 in [Vector3.ZERO, a, -a, arrives.cross(a), -arrives.cross(a)]:
-		var c: Vector4 = proj * _w1(view.basis.inverse() * (way + back * (size * to)))
-		var at := Vector2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w)
-		if c.w <= 0.0 or at.clamp(Vector2(0.01, 0.01), Vector2(0.99, 0.99)) != at or not out.is_empty() and ((at - out[0]) * px).length() < least:
+		var there := way + back * (size * to)
+		# the light bends: the straight step to a point aside may end elsewhere, and only within the body is a place to look at
+		if to != Vector3.ZERO and (lands.call(there)[0] - size * to).length() > 0.5 * size:
+			return []
+		var c: Vector4 = proj * _w1(view.basis.inverse() * there)
+		var uv := Vector2(0.5 + 0.5 * c.x / c.w, 0.5 - 0.5 * c.y / c.w)
+		if c.w <= 0.0 or uv.clamp(Vector2(0.01, 0.01), Vector2(0.99, 0.99)) != uv:
 			return []
 		if out.is_empty() and main.foveation.enabled:
 			# a texel's length there (foveation.gdshaderinc, fov_texel)
 			var g: Vector4 = proj * _w1(_gaze)
-			var from := ((at - Vector2(0.5 + 0.5 * g.x / g.w, 0.5 - 0.5 * g.y / g.w)) * px).length()
-			least = maxf(least, OUT_TEXELS * Vector2(1.0, main.foveation._m * maxf(from - main.foveation._r0, 0.0)).length())
-		out.append(at)
+			var from := ((uv - Vector2(0.5 + 0.5 * g.x / g.w, 0.5 - 0.5 * g.y / g.w)) * px).length()
+			least = maxf(least, RED_TEXELS * Vector2(1.0, main.foveation._m * maxf(from - main.foveation._r0, 0.0)).length())
+		out.append(uv)
+	# These points are on an ellipse about the middle, and by the throat's edge an image is a sliver: how far they are from the middle
+	# across it, its short half axis. The image's edge is as far again from them
+	var u1 := (out[1] - out[0]) * px
+	var u2 := (out[3] - out[0]) * px
+	var sum := u1.length_squared() + u2.length_squared()
+	var short := sqrt(maxf(0.5 * (sum - sqrt(maxf(sum * sum - 4.0 * pow(u1.cross(u2), 2.0), 0.0))), 0.0))
+	if short < RED_POINT * least:
+		return []
+	if short < least:
+		for i in range(1, out.size()):
+			out[i] = PixelWatch.NO_MARK
 	return [out, path[0]]
 
 
@@ -796,9 +849,12 @@ static func _w1(v: Vector3) -> Vector4:
 	return Vector4(v.x, v.y, v.z, 1.0)
 
 
-## The viewer moved by metres across the throat's axis, toward the angle a round it.
+## The viewer moved from the throat's axis by metres across it, toward the angle a round it. A low throat has the floor LOW under the axis:
+## there only upward, for from under the floor the game never looks.
 func _aside(main: Main, metres: float, a: float) -> void:
 	var hp := main.viewer.head(main.camera.transform.origin.y)
+	if main.space.floor_in_zone():
+		a = pingpong(a, PI)
 	var e1 := _across(hp[1])
 	var e2 := (hp[1] as Vector3).cross(e1)
 	var u := cos(a) * e1 + sin(a) * e2

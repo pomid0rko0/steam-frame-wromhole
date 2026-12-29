@@ -8,7 +8,7 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const LIMIT := 450000      # ms
-# Of the flight's pictures one in so many: 200 each way, over the whole lap. The bodies are judged alike both ways, so
+# Of the flight's pictures one in so many: some 270 each way, over the whole lap. The bodies are judged alike both ways, so
 # each way draws pictures of its own
 const STRIDES := [139, 137]
 var main: Main
@@ -19,6 +19,7 @@ var zone := {}
 var least := INF
 var most := -INF
 var effects := []               # the camera's, before the first flight
+var shaders := []               # and the zone's bodies'
 var stopping := 0               # frames of the second
 
 
@@ -55,6 +56,7 @@ func _process(_delta: float) -> bool:
 		main.vis_mask = mask
 	if frames == 4:
 		effects = main.camera.compositor.compositor_effects.duplicate()
+		shaders = main.renderer.zone_mats.map(func(m: ShaderMaterial) -> Shader: return m.shader)
 		b.start_if_asked()
 		b.quit_after = false
 		flight = b.pixels
@@ -90,7 +92,7 @@ func _process(_delta: float) -> bool:
 			U.check(way + ": every body where its light comes from", f.off_frames == 0, "wrong in %d pictures, %d images gone, the farthest nodes %s of the size off the surface" % [f.off_frames, f.gone, f.farthest])
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
-			U.check(way + ": both eyes see the body out in a flat universe", f.unseen_frames == 0, "%s points looked at, %s without it" % [f.marks, f.unseen])
+			U.check(way + ": both eyes see the red body, near and far", f.unseen_frames == 0, "%s points looked at, %s without it" % [f.marks, f.unseen])
 			U.check(way + ": no hole in a body", f.hole_frames == 0, "%d pixels dropped, %d in a picture at most" % [f.dropped_px, f.dropped_most])
 		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
 		U.check("bodies come and go", zone.size() > 8, str(zone.size()))
@@ -120,7 +122,7 @@ func _stop(b: Bench) -> bool:
 		return false
 	U.check("stopped: nothing of the flight stays", not b.running and b.pixels == null and not main.hold and main.menu.visible
 			and main.camera.compositor.compositor_effects == effects and XRServer.primary_interface == hmd
-			and main.renderer.zone_mats.all(func(m: ShaderMaterial) -> bool: return not m.get_shader_parameter("zone_mark")))
+			and main.renderer.zone_mats.map(func(m: ShaderMaterial) -> Shader: return m.shader) == shaders)
 	U.finish(self, hmd)
 	return true
 
@@ -136,7 +138,7 @@ func _little() -> void:
 		f.checked = f.drawn
 		for i in BenchPixels.ROUNDS.size():
 			f.images.append([1, 1, 1, 1])
-		f.marks = [1, 0 if missing == "marks" else 1]
+		f.marks = [1, 1, 0 if missing == "marks" else 1, 1]
 		if missing == "marks":
 			pass
 		elif missing == "images":

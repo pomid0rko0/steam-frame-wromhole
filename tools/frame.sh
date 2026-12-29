@@ -277,7 +277,7 @@ EOF
 			[ "${2:-}" = --bench ] || exit 0
 			# the check takes minutes; the app quits after it (bench.gd, start_if_asked)
 			hours=1
-			[[ ${3:-} != --pixels=* ]] || hours=${3#--pixels=}   # a lap is half an hour at 30 pictures a second
+			[[ ${3:-} != --pixels=* ]] || hours=${3#--pixels=}   # a lap is 42 minutes at 30 pictures a second
 			for _ in $(seq $((3600 * hours))); do running || break; sleep 1; done
 			running && { echo "the check did not end within $hours h"; stop; }
 			give_back || true

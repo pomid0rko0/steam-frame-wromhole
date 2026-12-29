@@ -5,7 +5,7 @@ extends CompositorEffect
 ## undrawn pixel keeps the clear colour, black in the game: here it is NOTHING, so the two are told
 ## apart. The scene's own darkest colours (a cube's edge in the shade, the arrows' outline) are far over BLACK.
 ## Also those the zone bodies' shader drops, its numbers for them being no colour: in the game what is behind
-## shows there, here they are DROPPED (body.gdshaderinc, zone_mark).
+## shows there, here they are DROPPED (body.gdshaderinc, ZONE_MARK).
 ## And at the points asked for (marks), whether what is there is MARK: a body whoever drives the scene knows is seen there.
 ##
 ## Two ways, for the driver draws them apart (scene/eyes.gd):
