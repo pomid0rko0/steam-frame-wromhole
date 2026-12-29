@@ -6,6 +6,8 @@ extends SceneTree
 ## Random shapes of the throat from a centimetre to a hundred metres, places in and round the curved zone, ways to look and
 ## bodies there, from ones as wide as the throat to ones a few pixels across, by their seed. Both eyes' pictures are
 ## the ones Foveation.alone draws, where every texel has its own ray to every body and to the floor.
+## Last the largest picture there is (Menu's 150 % of the headset's), full of bodies: its tiles are 40 times those above, and every
+## third pixel each way has the same ray as a pixel of one three times smaller, which has to show the same.
 
 const U := preload("res://tests/util.gd")
 const CASES := 200
@@ -21,6 +23,9 @@ const OUTLINES := [0.02, 0.04]
 # And a body's surface is found to 0.01 mm (its ZONE_TOL), both ways alike: a share of a pixel for one right before the eyes
 const TOLERANCE := 2.0 * 1e-5
 const PIXEL := 2.0 / SIZE                  # rad, in the middle of the picture
+const LARGE := 3240
+const LARGE_TILES := 1 << 17               # of them looked at by rays of their own, at least: from there on their rays' places took more than 20 bits
+const LARGE_SPECKS := 10                   # squares of 2 x 2 of the smaller picture's pixels that show something else, at most: a tile is 2.7 across, and an outline off by a hair one
 
 var main: Main
 var hmd
@@ -35,6 +40,8 @@ var worst := [0, 0]                        # pixels that show something else, of
 var closest := INF                         # m from the eyes to the nearest body
 var worst_floor := 0                       # and of one with no body in the zone
 var drawn := 0                             # cases with a body on some pixel
+var small: Array[Image] = []               # the last check's smaller picture
+var tiles := 0                             # and the larger one's tiles with rays of their own
 
 
 func _initialize() -> void:
@@ -157,8 +164,72 @@ func _outlines(img: Image) -> int:
 	return n
 
 
+## The app's throat from its middle, and bodies of all colours close round the head.
+func _surround() -> void:
+	var sp := main.space
+	sp.set_profile(Main.THROAT_RADIUS, 0.5 * Main.LENGTH + Main.FILLET, Main.FILLET)
+	sp.lift = 1000.0                       # the floor's lines, thinner than a pixel, are drawn as wide as one
+	main.renderer.upload_space()
+	main.set_gravity_view(0)
+	main.foveation.set_level(0)
+	var n := Vector3(0.6, 0.0, -0.8)
+	var f := WormholeSpace.orthonormalize([Vector4(0, 0, 1, 0), Vector4(0, 0.8, 0, 0.6), Vector4(1, 0, 0, 0)])
+	main.viewer.fly_at(0.0, n, f, main.camera.transform.origin.y)
+	main._face_head()
+	var hp := main.viewer.head(main.camera.transform.origin.y)
+	var pos := PackedVector4Array()
+	var col := PackedVector4Array()
+	for i in Renderer.BODY_SLOTS - 6:
+		var a := i * PI * (3.0 - sqrt(5.0))
+		var out := 0.75 * sqrt((i + 0.5) / (Renderer.BODY_SLOTS - 6))
+		var to: Vector4 = out * cos(a) * hp[2][0] + out * sin(a) * hp[2][1] - sqrt(1.0 - out * out) * hp[2][2]
+		var g: Array = sp.geodesic(hp[0], hp[1], to, 0.9, [])
+		pos.append(sp.embed(g[0], g[1]))
+		col.append(Vector4(i % 2, i / 2 % 2, i / 4 % 2, 0.3))
+	main.renderer.set_objects(pos, col, PackedVector4Array(), PackedVector4Array(), PackedVector4Array())
+
+
+func _count_tiles() -> void:
+	tiles = RenderingServer.get_rendering_device().buffer_get_data(main.foveation._tiles, Foveation.ZONE_AXES, Foveation.ZONE_HEADS).to_int32_array()[11]
+
+
+func _large() -> bool:
+	if frames == 1:
+		_surround()
+		hmd.size = Vector2i.ONE * LARGE / 3 if small.is_empty() else Vector2i.ONE * LARGE
+		main.foveation.resize()
+	if frames < WAIT:
+		return false
+	frames = 0
+	if small.is_empty():
+		small = _eyes()
+		return false
+	RenderingServer.call_on_render_thread(_count_tiles)
+	RenderingServer.force_sync()
+	var eyes := _eyes()
+	U.check("the largest picture has so many tiles with bodies", tiles > LARGE_TILES and eyes[0].get_width() == LARGE, "%d of a picture %d across" % [tiles, eyes[0].get_width()])
+	for i in 2:
+		eyes[i].resize(LARGE / 3, LARGE / 3, Image.INTERPOLATE_NEAREST)
+		var a := eyes[i].get_data()
+		var b := small[i].get_data()
+		var off := {}
+		for k in range(0, a.size(), 3):
+			if maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0:
+				off[k / 3] = true
+		var row := eyes[i].get_width()
+		var squares := off.keys().filter(func(k: int) -> bool: return off.has(k + 1) and off.has(k + row) and off.has(k + row + 1)).size()
+		if OS.get_environment("OUT") != "":
+			U.save(eyes[i], "%s/tiles_large_%d.png" % [OS.get_environment("OUT"), i])
+			U.save(small[i], "%s/tiles_large_%d_small.png" % [OS.get_environment("OUT"), i])
+		U.check("and shows the same as a smaller one, eye %d" % i, squares <= LARGE_SPECKS, "%d pixels something else, %d of them by four" % [off.size(), squares])
+	U.finish(self, hmd)
+	return true
+
+
 func _process(_delta: float) -> bool:
 	frames += 1
+	if case >= cases:
+		return _large()
 	if case < 0:
 		if frames > 6:
 			_next()
@@ -197,5 +268,4 @@ func _process(_delta: float) -> bool:
 		return false
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
 	U.check("there were bodies to see", drawn > cases / 2)
-	U.finish(self, hmd)
-	return true
+	return false

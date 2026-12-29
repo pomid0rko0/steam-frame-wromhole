@@ -31,7 +31,7 @@ const ZONE_SPANS := 640            # zone_rays.gdshaderinc's
 const ZONE_NEARS := 16384           # stretches of the ways near the bodies, at most: zone_near.gdshaderinc's NEAR_ROOM,
 const NEAR_ROWS := 40               # and its vectors for each, by near_at and NEAR_LEFT
 const ZONE_ASKS := 1 << 19          # rays with a body they may meet that wait for the pass that meets them, at most (36 bytes each)
-const LEFT := 1 << 20                # texels whose rays go past them, at most (8 MB)
+const LEFT := 1 << 20                # texels whose rays go past them, at most (12 MB)
 const FILL_ROWS := 3                # a parabola's rows, zone_passes.gdshaderinc's
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
@@ -452,7 +452,7 @@ func _uniform_set(kind: String) -> RID:
 func _render_callback(type: int, render_data: RenderData) -> void:
 	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("bodies_meet_outline_next"):
+	if not _pipes.has("bodies_left_outline"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()

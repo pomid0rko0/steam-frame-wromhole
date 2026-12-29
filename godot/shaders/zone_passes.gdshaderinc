@@ -124,7 +124,7 @@ layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 };
 #endif
 #if defined(ZONE_SQUARES) || (defined(ZONE_OF) && ZONE_OF == 1)
-// The squares' rays, each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits)
+// The squares' rays, each: x | y << 12 of its first pixel | eye << 24 | 1 << 25 if it is for two each way; its place in outline_img; the bodies (bits), 0: no ray
 layout(set = 0, binding = 20, std430) buffer ZonePixels {
 	uint list[4];
 	uvec4 at[];
@@ -143,7 +143,8 @@ vec2 fov_at(vec2 p, uint v) {
 // another that may be nearer yet; again, the squares' pixels for ZONE_LEFT, and whole, quarters of tiles for ZONE_AGAIN whose rays had no room here.
 // Each: x | y << 12 of its texel or pixel | eye << 24 | 1 << 25 if it is for two pixels each way | 1 << 26 if the eye is in the body |
 // 1 << 29 if it has a second | ZONE_UNSURE if what is behind may be before a body it meets, by what is in outline_img already; the stretch | body << 14 | the bodies (bits) it is to look for << 18, the last two << 27 in the first number; two half floats, how far what is behind it is and how far at the least, of a first one, another body may be, of a second one, the third; where what it shows
-// goes (ZONE_OF 1: the place in outline_img, 2: in zone_probes), or of a texel the bodies (bits) it may meet past their stretches | how far on the stretch's may be at the least, a half float's upper bits << 20
+// goes (ZONE_OF 1: the place in outline_img), or of a texel the bodies (bits) it may meet past their stretches | how far on the stretch's may be at the least, a half float's upper bits << 20;
+// ZONE_OF 2: the place in zone_probes alone, for at the menu's largest pictures these are over 2^20
 #define ZONE_UNSURE (1u << 30)
 #define ZONE_ASKS uint(fovp.frame.y)            // so many of the first and of the second,
 #define ZONE_AGAINS uint(fovp.frame.z)          // and of those for ZONE_LEFT
@@ -417,7 +418,10 @@ void square_add(ivec2 q, uint v, uint bodies, bool clear) {
 		place = atomicAdd(eights, take);
 		if (8u * (place + take) > uint(OUTLINE_ACROSS * OUTLINE_ACROSS)) return;
 		m = atomicAdd(zp.list[3], mine);
-		if (m + mine > uint(OUTLINE_PIXELS)) return;
+		if (m + mine > uint(OUTLINE_PIXELS)) {
+			for (; m < uint(OUTLINE_PIXELS); m++) zp.at[m] = uvec4(0u);
+			return;
+		}
 		const uint row = 64u * LIST_ROW;
 		uint rows = (m + mine + row - 1u) / row - (m + row - 1u) / row;
 		if (rows > 0u) atomicAdd(zp.list[1], rows);
@@ -1393,7 +1397,7 @@ void zone_through(uvec4 a, uint v, out vec2 p, out float s) {
 #else
 	float rho, k;
 #if ZONE_OF == 2
-	at += (by ? 8.0 * float(ZONE_BLOCK) - 1.0 : 7.0) * probe_at((a.w & 0xfffffu) % PROBES);
+	at += (by ? 8.0 * float(ZONE_BLOCK) - 1.0 : 7.0) * probe_at(a.w % PROBES);
 #endif
 	fov_texel(at, v, p, rho, s, k);
 #endif
@@ -1480,9 +1484,9 @@ void main() {
 	}
 #elif ZONE_OF == 1
 	uint listed = 64u * LIST_GROUP + i;
-	on = listed < min(zp.list[3], uint(OUTLINE_PIXELS));
+	uvec4 of = listed < min(zp.list[3], uint(OUTLINE_PIXELS)) ? zp.at[listed] : uvec4(0u);
+	on = of.z != 0u;
 	if (on) {
-		uvec4 of = zp.at[listed];
 		a.x = of.x;
 		a.w = of.y;
 		bodies = of.z;
@@ -1564,7 +1568,7 @@ void main() {
 	a.x |= (bodies >> 14) << 27 | uint(send.y) << 29;
 	uint far_ = packHalf2x16(vec2(far, 0.0));
 	if (send.x && mine.x < room.x) za.asks[mine.x] = s_full ? none : uvec4(a.x | (ask.first >> 18) << 26, ask.first & 0x3ffffu | bodies << 18,
-			far_ | half_below(ask.other) << 16, a.w | half_below(ask.soon.x) >> 3 << 20);
+			far_ | half_below(ask.other) << 16, ZONE_OF == 2 ? a.w : a.w | half_below(ask.soon.x) >> 3 << 20);
 	if (send.y && mine.y < room.y) za.asks[room.x + mine.y] = s_full ? none : uvec4(a.x | (ask.second >> 18) << 26, ask.second & 0x3ffffu | bodies << 18,
 			far_ | half_below(ask.soon.z) << 16, a.w | half_below(ask.soon.y) >> 3 << 20);
 #if ZONE_OF == 0
@@ -1591,7 +1595,7 @@ void main() {
 	uvec4 a = za.asks[ZONE_ASKS + listed];
 #endif
 	if (a.z == ZONE_NONE) return;
-	uint v = a.x >> 24 & 1u, place = a.w & 0xfffffu;
+	uint v = a.x >> 24 & 1u, place = ZONE_OF == 2 ? a.w : a.w & 0xfffffu;
 	int i = int(a.y >> 14 & 15u);
 	vec2 p, by = unpackHalf2x16(a.z);
 	float s, way = by.x;
