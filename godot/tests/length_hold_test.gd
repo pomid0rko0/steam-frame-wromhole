@@ -22,12 +22,13 @@ const U := preload("res://tests/util.gd")
 const RATE := 144.0             # --fixed-fps above
 const PAUSE := 1.0              # s held on at either end, and let go after it
 const PASSES := 3
-# The longest frame here is 20 126 lines, most are 10 000. On the Frame (4a82adf, 144 Hz, ten passes of
-# this scene, issue #222) those took 2.2 ms. With the physics half as dear again, 26 000 lines, none of
-# 23 060 frames would have been late there, with it twice as dear, 32 000, nine would.
+# The longest frame here is 19 432 lines, a usual one while the row is held 10 700. On the Frame
+# (4a82adf, 144 Hz, ten passes of this scene, issue #222) that one took 2.2 ms. With the physics half as
+# dear again, 26 000 lines at most, none of 23 060 frames would have been late there, with it twice as
+# dear, 32 000, nine would.
 const LINES := 24000
-const ENGINE := 14000           # lines' worth of work: that much more, and a usual frame is as long as LINES
-const ASLEEP := 3.0             # ms: as much again
+const ENGINE := 14000           # lines' worth of work: with so much more a usual frame is as long as LINES
+const ASLEEP := 3.0             # ms: what so many lines take on the Frame
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
 var main: Main
@@ -71,24 +72,41 @@ func _initialize() -> void:
 	_run()
 
 
-## This thread so far. ends: what follows is not counted, else what came before.
+## This thread at the end of what is counted (ends) or at its start. began, ended: this takes some time
+## itself. asleep: ms so far.
 static func _mark(ends: bool) -> Dictionary:
+	var began := _awake()
 	var now := _now()
+	var at := _awake()
 	OS.delay_usec(1)        # the kernel brings the time it ran up to date only as it leaves its processor
 	var ran := _kernel("schedstat", "").to_float() / 1e6
 	if not ends:
+		at = _awake()
 		now = _now()
-	now.ran = ran
+	now.asleep = at - ran
+	now.began = began
+	now.ended = _awake()
 	return now
 
 
-## awake: ms, less those it was ready to run but had no processor. left: how many times it left its
-## processor by itself. faults: how many times it had to wait for a page of memory. writes: its calls
-## that write to a file.
+## left: how many times it left its processor by itself. faults: how many times it had to wait for a
+## page of memory. writes: its calls that write to a file.
 static func _now() -> Dictionary:
 	var stat := _kernel("stat", "").get_slice(") ", 1).split(" ")
-	return {"faults": stat[7].to_int() + stat[9].to_int(), "awake": Time.get_ticks_usec() / 1e3 - _kernel("schedstat", "").get_slice(" ", 1).to_float() / 1e6,
-			"left": _kernel("status", "voluntary_ctxt_switches:").to_int(), "writes": _kernel("io", "syscw:").to_int()}
+	return {"left": _kernel("status", "voluntary_ctxt_switches:").to_int(),
+			"faults": stat[7].to_int() + stat[9].to_int(), "writes": _kernel("io", "syscw:").to_int()}
+
+
+## The time, ms, less how long this thread has been ready to run but had no processor.
+static func _awake() -> float:
+	var waited := ""
+	while true:
+		var now := Time.get_ticks_usec() / 1e3
+		var again := _kernel("schedstat", "").get_slice(" ", 1)
+		if again == waited:
+			return now - waited.to_float() / 1e6
+		waited = again          # it may have lost the processor in between: the two do not belong together
+	return 0.0
 
 
 ## What the kernel says of this thread: the line of that file that begins so. (Read whole, such a file is
@@ -112,18 +130,17 @@ func _start() -> void:
 func _count() -> void:
 	last.lines += MANY - EngineDebugger.get_lines_left()
 	var now := _mark(true)
-	var ran: float = now.ran - before.ran
-	last.ran += ran
+	last.took += now.began - before.ended
 	# What it neither ran nor waited without leaving its processor went to interrupts. And a machine short
 	# of memory moves its pages about: the thread that needs one meanwhile sleeps, up to 11 ms on a PC.
 	# Without that hardly any frame here needs a page it has not got (1 of 4000).
 	if now.left > before.left and now.faults == before.faults:
-		last.asleep += now.awake - before.awake - ran
+		last.asleep += now.asleep - before.asleep
 	last.writes += now.writes - before.writes
 
 
 func _after() -> void:
-	last = {"lines": 0, "ran": 0.0, "asleep": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
+	last = {"lines": 0, "took": 0.0, "asleep": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
 			"length": 2.0 * main.space.Lc, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
 	_count()
 	frames.append(last)
@@ -205,25 +222,28 @@ func _notices() -> void:
 	var lines := func() -> void:
 		for i in LINES:
 			pass
-	# (a little longer than asked for: _mark misses some 0.1 ms)
-	var sleep := func() -> void: OS.delay_usec(int(1.3 * ASLEEP * 1000.0))
+	var sleep := func() -> void: OS.delay_usec(int(1.1 * ASLEEP * 1000.0))
 	var write := func() -> void: FileAccess.open("user://length_hold", FileAccess.WRITE).store_string("written")
 	var image := Image.create(256, 256, false, Image.FORMAT_RGBA8)
 	var engine := func() -> void:
-		var from: float = _now().awake
-		while _now().awake - from < 1.3 * ASLEEP:
+		var from := _awake()
+		while _awake() - from < ASLEEP:
 			image.rotate_90(CLOCKWISE)
 	for fault: Array in [["%d lines of script" % LINES, lines, "lines", LINES], ["%.0f ms asleep" % ASLEEP, sleep, "asleep", ASLEEP],
-			["a file written", write, "writes", 1], ["%.0f ms of the engine's work" % ASLEEP, engine, "ran", ASLEEP]]:
-		main.drive = func(delta: float) -> void:
-			main.live_frame(delta)
-			fault[1].call()
-		await process_frame
-		main.drive = main.live_frame
-		U.check("the count notices " + fault[0], last[fault[2]] >= fault[3], _text(last))
-		main.submitted.connect(fault[1], CONNECT_ONE_SHOT)
-		await process_frame
-		U.check("and once the frame is submitted", last[fault[2]] >= fault[3], _text(last))
+			["a file written", write, "writes", 1], ["%.0f ms of the engine's work" % ASLEEP, engine, "took", ASLEEP]]:
+		for submitted: bool in [false, true]:
+			for i in 5:         # no sleep counts in a frame that waits for memory (_count)
+				if submitted:
+					main.submitted.connect(fault[1], CONNECT_ONE_SHOT)
+				else:
+					main.drive = func(delta: float) -> void:
+						main.live_frame(delta)
+						fault[1].call()
+				await process_frame
+				main.drive = main.live_frame
+				if last[fault[2]] >= fault[3]:
+					break
+			U.check("the count notices %s%s" % [fault[0], " once the frame is submitted" if submitted else ""], last[fault[2]] >= fault[3], _text(last))
 
 
 func _text(f: Dictionary) -> String:
@@ -231,20 +251,20 @@ func _text(f: Dictionary) -> String:
 	for i in Main.PARTS.size():
 		parts.append("%s %.1f" % [Main.PARTS[i], f.parts[i]])
 	return "%d lines, %.1f ms asleep, %d writes, at %.1f m; this machine's ms: %.1f, main's parts by the clock: %s" \
-			% [f.lines, f.asleep, f.writes, f.length, f.ran, ", ".join(parts)]
+			% [f.lines, f.asleep, f.writes, f.length, f.took, ", ".join(parts)]
 
 
 ## Every frame's work beyond its lines, in lines at its pass's usual time for one: [[that, the frame]],
 ## the most first. A machine shared with others stalls for milliseconds that the kernel takes for work,
-## so each frame has the least of all passes. On eight of GitHub's machines it was up to 5500 (40 runs).
+## so each frame has the least of all passes.
 func _engine() -> Array:
 	var usual := passes.map(func(p: Array) -> float:
-		var a := p.map(func(f: Dictionary) -> float: return f.ran / f.lines)
+		var a := p.map(func(f: Dictionary) -> float: return f.took / f.lines)
 		a.sort()
 		return a[a.size() / 2])
 	var out := []
 	for i in passes[0].size():
-		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].ran / usual[k] - passes[k][i].lines)
+		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].took / usual[k] - passes[k][i].lines)
 		out.append([beyond.min(), passes[beyond.find(beyond.min())][i]])
 	out.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
 	return out
