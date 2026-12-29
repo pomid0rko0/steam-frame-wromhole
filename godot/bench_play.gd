@@ -27,24 +27,84 @@ func _init(m: Main) -> void:
 	main = m
 
 
-## One lap, from the start through the throat into the other world. In 80 m of cylinder the
-## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+## The trial of issue 336 only: tests/length_hold_test.gd's scene on the headset, again and again.
 func steps() -> Array[Dictionary]:
-	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo},
-		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
-		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
-		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
-		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
-		{"secs": 5.0, "what": "the field lines", "input": _lines},
-		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
-		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
-		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# the demo's toys lie under the throat, and the menu's row brings it down on them
-		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
-		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
-	]
+	var out: Array[Dictionary] = []
+	for once in 1:              # a lap is one round at 5 m (--play=N: N rounds)
+		var n := _rounds
+		_rounds += 1
+		var lift := Main.LIFT
+		var at := " %.1f" % lift
+		out.append({"secs": 1.3, "what": "hold: prepare" + at, "input": _prepare, "n": 2 * n, "lift": lift})
+		out.append({"secs": 1.5, "what": "hold: lay" + at, "input": _lay, "n": 2 * n + 1})
+		out.append({"secs": 5.5, "what": "hold: right" + at, "input": _hold_row.bind(&"dpad_right")})
+		out.append({"secs": 1.0, "what": "hold: let go" + at, "input": _none})
+		out.append({"secs": 8.5, "what": "hold: left" + at, "input": _hold_row.bind(&"dpad_left")})
+		out.append({"secs": 1.0, "what": "hold: let go" + at, "input": _none})
+	return out
+
+
+static var _rounds := 0
+
+
+func _none(_c: Controls) -> void:
+	pass
+
+
+func _hold_row(c: Controls, b: StringName) -> void:
+	c.left.down.append(b)
+
+
+var _prepared := -1
+func _prepare(_c: Controls) -> void:
+	if _prepared == step.n:
+		return
+	_prepared = step.n
+	main.menu.set_open(false)
+	main.set_length(Main.LENGTH)
+	main.set_lift(step.lift)
+	main.set_gravity_view(2)
+	main.place(Main.START_POS, Main.START_FORWARD)
+	main.toys.demo = false
+	main.toys.spawn()
+	main.toys.world.set("_acc", 0.0)
+	main.toys.world.pushes = {}
+
+
+## One toy in a frame: putting them all on the floor in one is no part of what is timed. The room's go to make room.
+var _of := -1
+var _added := 0
+func _lay(_c: Controls) -> void:
+	if _of != step.n:
+		_of = step.n
+		_added = 0
+	var k := _added
+	_added += 1
+	if k == 14:
+		main.menu.set_open(true)
+		main.menu.select("length")
+	if k >= 14:
+		return
+	var sp := main.space
+	var world := main.toys.world
+	var low := absf(sp.lift) < sp.rho0
+	var ball := k < 8
+	var i := k if ball else k - 8
+	var at := Vector3(0.75, 0.1 * i - 0.35, 0.66).normalized() if ball else Vector3(0.6, 0.5 - 0.2 * i, 0.62).normalized()
+	if low:
+		var z := -sp.lift / sp.rho0 - 0.02
+		var a := 0.3 * (i + (0.0 if ball else 0.5))
+		at = Vector3(sqrt(1.0 - z * z) * cos(a), sqrt(1.0 - z * z) * sin(a), z)
+	var l := (0.7 - 0.2 * i) * sp.Lc if ball else (0.28 * i - 0.7) * sp.Lc
+	var toy: BallWorld.Body
+	if ball:
+		toy = world.add(l, at, Vector4.ZERO, 0.3, Color.RED)
+	else:
+		var u := at.cross(Vector3(0.0, 0.0, 1.0)).normalized()
+		var w := at.cross(u)
+		toy = world.add_cube(l, at, Vector4.ZERO, [Vector4(0.0, u.x, u.y, u.z), Vector4(0.0, w.x, w.y, w.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN)
+	if low:
+		world.settle(toy)
 
 
 ## Take over from the wearer's controllers until stop().
@@ -68,6 +128,9 @@ func stop() -> void:
 	main.hands.empty()
 	main.hands.forget_motion()
 	main.hold = true
+	main.menu.set_open(false)
+	main.set_gravity_view(0)
+	main.toys.demo = true
 
 
 ## Where the feet are and the head looks (Bench._axis_l).
