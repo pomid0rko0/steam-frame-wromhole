@@ -132,7 +132,8 @@ const uint OUTLINE_RINGS = 32u;
 layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 	uint cells;
 	uint eights;        // of pixels of outline_img taken
-	uint rings;         // so many from the gaze on are drawn
+	uint rings;         // so many from the gaze on are drawn,
+	uint ray_rings;     // and so many with rays: further off by what the texels tell, however rough, and as coarse as they are where that is nothing
 	uvec4 want[OUTLINE_RINGS];      // squares, pixels, eights
 };
 #endif
@@ -414,8 +415,8 @@ bool square_agrees(SquareImage i, vec4 ways) {
 	vec4 wrong = mix(vec4(lessThan(off, vec4(-SQUARE_WRONG))) * vec4(greaterThan(ways, vec4(i.on))), vec4(greaterThan(off, vec4(SQUARE_WRONG))), greaterThan(i.seen, vec4(0.5)));
 	return dot(wrong, vec4(1.0)) == 0.0 && dot(i.seen, vec4(1.0)) > 0.0;
 }
-// marks: the corners', 8 bits each; none: which of them have no outline (bits). False: the pixels need rays
-bool square_of(ivec2 q, uint v, uint marks, uint none, out Square z) {
+// marks: the corners', 8 bits each; none: which of them have no outline (bits). 0: they do not tell; 1: roughly, the pixels need rays; 2: they do
+uint square_of(ivec2 q, uint v, uint marks, uint none, out Square z) {
 	uvec4 m = uvec4(marks, marks >> 8, marks >> 16, marks >> 24) & 255u;
 	z.shown = z.beside = mat4(0.0);
 	z.body = false;
@@ -450,7 +451,7 @@ bool square_of(ivec2 q, uint v, uint marks, uint none, out Square z) {
 	}
 	vec4 nearer = min(near, near2);
 	float first = min(min(nearer.x, nearer.y), min(nearer.z, nearer.w));
-	if (rough || first >= 1e9) return false;
+	if (first >= 1e9) return 0u;
 	z.shown = mat4(imageLoad(out_img, ivec3(q, v)), imageLoad(out_img, ivec3(q + ivec2(1, 0), v)), imageLoad(out_img, ivec3(q + ivec2(0, 1), v)), imageLoad(out_img, ivec3(q + 1, v)));
 	vec4 ways = abs(vec4(z.shown[0].a, z.shown[1].a, z.shown[2].a, z.shown[3].a));
 	vec4 who = mix(bodies2, bodies, lessThanEqual(near, near2));
@@ -470,15 +471,15 @@ bool square_of(ivec2 q, uint v, uint marks, uint none, out Square z) {
 		near = mix(near, vec4(1e9), greaterThan(vec4(equal(bodies, vec4(float(z.b.body + 1)))) * vec4(lessThan(abs(near - first), vec4(reach))), vec4(0.5)));
 		near2 = mix(near2, vec4(1e9), greaterThan(vec4(equal(bodies2, vec4(float(z.b.body + 1)))) * vec4(lessThan(abs(near2 - first), vec4(reach))), vec4(0.5)));
 		nearer = min(near, near2);
-		if (min(min(nearer.x, nearer.y), min(nearer.z, nearer.w)) < 1e9 || !square_agrees(z.b, ways)) return false;
+		if (min(min(nearer.x, nearer.y), min(nearer.z, nearer.w)) < 1e9 || !square_agrees(z.b, ways)) return 0u;
 	}
-	if (!square_agrees(z.a, ways)) return false;
+	if (!square_agrees(z.a, ways)) return 0u;
 	z.rest = vec4(1.0) - max(z.a.seen, z.b.seen);
 	// beside them all is one thing: another body, or what is behind all bodies
 	uvec4 others = mix(uvec4(0u), m, greaterThan(z.rest, vec4(0.5)));
 	uint other = max(max(others.x, others.y), max(others.z, others.w));
 	z.body = other != 0u;
-	if (z.body && any(notEqual(mix(uvec4(other), m, greaterThan(z.rest, vec4(0.5))) & 31u, uvec4(other & 31u)))) return false;
+	if (z.body && any(notEqual(mix(uvec4(other), m, greaterThan(z.rest, vec4(0.5))) & 31u, uvec4(other & 31u)))) return 0u;
 	z.beside = z.shown;
 	if (!z.body) {
 		if (z.shown[0].a < 0.0) z.beside[0] = imageLoad(out_img, ivec3(q, v + 2u));
@@ -486,7 +487,7 @@ bool square_of(ivec2 q, uint v, uint marks, uint none, out Square z) {
 		if (z.shown[2].a < 0.0) z.beside[2] = imageLoad(out_img, ivec3(q + ivec2(0, 1), v + 2u));
 		if (z.shown[3].a < 0.0) z.beside[3] = imageLoad(out_img, ivec3(q + 1, v + 2u));
 	}
-	return true;
+	return rough ? 1u : 2u;
 }
 // The colour of those corners, mixed, and by the inverse how far on they are
 vec4 square_mix(mat4 of, vec4 w) {
@@ -530,7 +531,8 @@ void square_add(ivec2 q, uint v, uint bodies, uint marks, uint none) {
 	// (a texel is some 17 pixels long in the picture's corners)
 	uint take = uint(many.x * many.y + 7) / 8u, place = 0u, mine = 0u, m = 0u;
 	Square known;
-	bool alone = square_of(q, v, marks, none, known);
+	uint told = square_of(q, v, marks, none, known);
+	bool alone = told == 2u || told == 1u && ring >= ray_rings;
 	for (int turn = 0; turn < 2; turn++) {
 		uint i = 0u;
 		for (int y = 0; y < many.y; y++) for (int x = 0; x < many.x; x++) {
@@ -548,9 +550,9 @@ void square_add(ivec2 q, uint v, uint bodies, uint marks, uint none) {
 		if (turn == 1) break;
 		if (i == 0u) return;
 		atomicAdd(want[ring].x, 1u);
-		if (!alone) atomicAdd(want[ring].y, i);
+		if (told < 2u) atomicAdd(want[ring].y, i);
 		atomicAdd(want[ring].z, take);
-		if (ring >= rings) return;
+		if (ring >= rings || !alone && ring >= ray_rings) return;
 		// room for all of them, or the square stays as coarse as its texels
 		mine = i;
 		place = atomicAdd(eights, take);
@@ -596,10 +598,11 @@ void main() {
 	if (int(i) >= zb.n.x + zb.n.y) return;
 	if (gl_GlobalInvocationID.x == 0u && v == 0u && i == 0u) {
 		uvec3 all = uvec3(0u);
-		rings = OUTLINE_RINGS;
+		rings = ray_rings = OUTLINE_RINGS;
 		for (uint r = 0u; r < OUTLINE_RINGS; r++) {
 			all += want[r].xyz;
-			if (rings == OUTLINE_RINGS && any(greaterThan(all, uvec3(OUTLINE_ROOM, OUTLINE_PIXELS, OUTLINE_ACROSS * OUTLINE_ACROSS / 8)))) rings = r;
+			if (rings == OUTLINE_RINGS && any(greaterThan(all.xz, uvec2(OUTLINE_ROOM, OUTLINE_ACROSS * OUTLINE_ACROSS / 8)))) rings = r;
+			if (ray_rings == OUTLINE_RINGS && all.y > uint(OUTLINE_PIXELS)) ray_rings = r;
 			want[r] = uvec4(0u);
 		}
 	}
@@ -1436,11 +1439,18 @@ void main() {
 	}
 	// or an outline passes between them by what they have of it: into the square from one, and out of it
 	uint near = 0u;
+	float first = 1e9;          // how far on the first such is, less its reach
 	for (int j = 0; j < 4; j++) {
 		if ((none >> j & 1u) != 0u) continue;
 		uvec4 t = imageLoad(brink_img, ivec3(q + ivec2(j & 1, j >> 1), v));
 		vec4 ends = vec4(brink_ends(t.xy, j), brink_ends(t.zw, j));
-		if ((t.y & 31u) != 0u && ends.x < 0.0 && ends.y > 0.0 || (t.w & 31u) != 0u && ends.z < 0.0 && ends.w > 0.0) near |= 1u << j;
+		if ((t.y & 31u) != 0u && ends.x < 0.0 && ends.y > 0.0) first = min(first, unpackHalf2x16(t.x).x - 2.0 * abs(ZONE_ROW((t.y & 31u) - 1u, 6).w));
+		if ((t.w & 31u) != 0u && ends.z < 0.0 && ends.w > 0.0) first = min(first, unpackHalf2x16(t.z).x - 2.0 * abs(ZONE_ROW((t.w & 31u) - 1u, 6).w));
+	}
+	// (unless all that the corners show hides it)
+	if (first < 1e9) {
+		vec4 ways = abs(vec4(imageLoad(out_img, ivec3(q, v)).a, imageLoad(out_img, ivec3(q + ivec2(1, 0), v)).a, imageLoad(out_img, ivec3(q + ivec2(0, 1), v)).a, imageLoad(out_img, ivec3(q + 1, v)).a));
+		near = uint(first < max(max(ways.x, ways.y), max(ways.z, ways.w)));
 	}
 	if (near == 0u && !edge) return;
 	// Two faces of a cube and no outline: the texels mix them, unless it is near
@@ -1521,8 +1531,8 @@ vec4 zone_backdrop(vec2 p, uint v, ZoneRay r, out float sure) {
 #endif
 
 #if defined(ZONE_ASK) && ZONE_OF == 0
-uvec2 brink_code(ZoneBrink b, float next, float most) {
-	if (b.body < 0 || b.on > most + abs(ZONE_ROW(b.body, 6).w)) return uvec2(0u);
+uvec2 brink_code(ZoneBrink b, float next) {
+	if (b.body < 0) return uvec2(0u);
 	return uvec2(packHalf2x16(vec2(b.on, b.off)), uint(b.body + 1) | uint(b.rough) << 5 | uint(next < 1.0) << 6 | uint(2047.5 + 2047.0 * b.to.x) << 7 | uint(2047.5 + 2047.0 * b.to.y) << 19);
 }
 #endif
@@ -1599,8 +1609,9 @@ void main() {
 	if (on) {
 		// (a place past the picture's edge has a ray too)
 		zone_through(a, v, p, s);
-		// No texel of a tile is further than 2.5 from one of these, none of a block than 11, whose texels grow besides
-		wide = zone_spread(v, vec2(a.x & 0xfffu, a.x >> 12 & 0xfffu) + (8.0 * float(ZONE_PROBE) - 1.0) * probe_at(k_), ZONE_PROBE == 1 ? 2.5 : 11.5, EYE(0, v), zone_ray(v, p));
+		// No texel of a tile is further than 2.5 from one of these, none of a block than 11, whose texels grow besides. And an image may pass between
+		// the tile's last texels and the next tile's
+		wide = zone_spread(v, vec2(a.x & 0xfffu, a.x >> 12 & 0xfffu) + (8.0 * float(ZONE_PROBE) - 1.0) * probe_at(k_), ZONE_PROBE == 1 ? 3.3 : 12.3, EYE(0, v), zone_ray(v, p));
 	}
 #if ZONE_PROBE == 1
 	int most = 0;
@@ -1625,9 +1636,7 @@ void main() {
 #if ZONE_OF == 0
 		ZoneBrinks brink;
 		ask = zone_ask(int(v), e, parts, places, r, bodies, far, zone_turns(v, p, texel, long_, wide_, e, D, r), long_, brink);
-		// (of one behind what it is likely to meet nothing is to be seen)
-		float most = ask.first != ZONE_NONE ? ask.soon.x + 2.5 * abs(ZONE_ROW(int(ask.first >> 14 & 15u), 6).w) : 1e9;
-		if (fovp.frame.x != 0.0) imageStore(brink_img, ivec3(a.x & 0xfffu, a.x >> 12 & 0xfffu, v), uvec4(brink_code(brink.a, brink.next, most), brink_code(brink.b, brink.next, most)));
+		if (fovp.frame.x != 0.0) imageStore(brink_img, ivec3(a.x & 0xfffu, a.x >> 12 & 0xfffu, v), uvec4(brink_code(brink.a, brink.next), brink_code(brink.b, brink.next)));
 #else
 		ask = zone_ask(int(v), e, parts, places, r, bodies, far, wide, near);
 #endif

@@ -142,13 +142,26 @@ void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float st
 	vec2 way = unpackHalf2x16(floatBitsToUint(b.z));
 	if (kind == 5 && q.az > 0.5 * GEO_PI || kind == 6 && q.az < 0.5 * GEO_PI) return;
 	if (kind == 0 || kind > 7 || way.x >= NEAR_ASKEW) {
-		// (nothing says where: it may be here)
-		float soon;
-		if (kind == int(NEAR_BAD) || !near_past(n, f, BRINK_FAR * step_, 0.0, q, soon) && soon < far) k.next = 0.0;
+		// Nothing says where its outline is, but how near it may be: the squares on that side are for rays
+		float soon = b.x, g = clamp(f, -1.0, 1.0), d = 0.0, off = 0.0;
+		vec2 to = vec2(0.7);
+		if (kind != int(NEAR_BAD) && near_past(n, f, 0.8 * step_, 0.0, q, soon) || soon >= 1.5 * far) return;
+		if (kind > 7 && kind != int(NEAR_BAD)) {
+			// (by two copies of the body: how near either may be, for a ray on either side)
+			float bent = a.y + 2.0 * g * a.z, reach = sqrt(max((1.05 * q.reach - abs(aside)) * (1.05 * q.reach + abs(aside)), 0.0));
+			d = a.x + g * (a.y + g * a.z) + (f - g) * bent;
+			vec2 by = rate * bent * vec2(turns[0].x, turns[1].x) * (d < 0.0 ? -1.0 : 1.0);
+			off = max(abs(d) - reach, 0.0) / max(length(by), 1e-6);
+			if (off >= 1.0) return;
+			if (off > 0.0) to = by / max(length(by), 1e-6);
+		}
+		k.next = min(k.next, 1.0 + off);
+		if (k.a.body < 0 || !k.a.rough && k.b.body >= 0 || k.a.rough && off < abs(k.a.off)) k.a = ZoneBrink(off, to, soon, i, true);
+		else if (k.b.body < 0) k.b = ZoneBrink(off, to, soon, i, true);
 		return;
 	}
 	// (as near_past has it)
-	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side), shift = q.in_plane - at, d = a.x + f * (a.y + f * a.z), slope = rate * (a.y + 2.0 * f * a.z);
+	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side), shift = q.in_plane - at, g_ = clamp(f, -1.0, 1.0), bent = a.y + 2.0 * g_ * a.z, d = a.x + g_ * (a.y + g_ * a.z) + (f - g_) * bent, slope = rate * bent;     // (past the span's ends a line)
 	vec2 was = vec2(q.along_, at), sc = geo_sincos(way.x + f * way.y + q.up * geo_atan2(q.to.y * was.x - q.to.x * was.y, dot(q.to, was)));
 	d += shift * dot(sc, vec2(-q.up * q.to.y, -q.to.x));
 	float size = zone_size(i), off;
@@ -176,7 +189,7 @@ void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float st
 		off = -dot(at_, to) / max(length(to), 1e-6);
 	}
 	float steep = length(to), on = b.x + f * b.y;
-	if (!(abs(off) < BRINK_FAR) || on - q.reach >= far) return;
+	if (!(abs(off) < BRINK_FAR) || on - 2.0 * q.reach >= 1.5 * far) return;
 	ZoneBrink new_;
 	new_.off = off;
 	new_.to = to / steep;
@@ -208,7 +221,7 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 	const vec2 wide = vec2(0.0);
 	brink.a = brink.b = ZoneBrink(BRINK_FAR, vec2(1.0, 0.0), 0.0, -1, false);
 	brink.next = BRINK_FAR;
-	float step_ = max(0.5 * max(abs(turns[0].x), abs(turns[1].x)), 1e-6);
+	float step_ = max(0.5 * length(vec2(turns[0].x, turns[1].x)), 1e-6);
 	float rate = (zone_place(r.chi + step_, parts, places) - zone_place(r.chi - step_, parts, places)) / step_, round_ = BRINK_FAR * length(vec2(turns[0].y, turns[1].y));
 #else
 ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 wide, out uint near) {
@@ -252,9 +265,19 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 #endif
 			vec4 span = ZONE_SPAN_AT(v, i, at_);
 #if ZONE_OF == 0
-			if (q.az - round_ > span.x && q.az + round_ < span.y) continue;
 			uint code = near_span_code(span);
-			if ((code & NEAR_IN) == 0u) for (uint n = near_first(code), to_ = n + near_many(code); n < to_; n++) zone_brink(brink, i, n, zone_across(r), rate, 2.0 * rate * step_, off, q, turns, s, far);
+			// (a thin image may be all between two rays, on a span between theirs: then this one's has nothing)
+			int low = at_, high = at_;
+			if (near_many(code) == 0u || q.az - round_ > span.x && q.az + round_ < span.y) {
+				low = max(int(r.place - 0.8 * rate * step_), at_ - ZONE_AIMED);
+				high = min(int(r.place + 0.8 * rate * step_), at_ + ZONE_AIMED);
+			}
+			for (int m = max(low, 0); m <= high; m++) {
+				vec4 beside = m == at_ ? span : ZONE_SPAN_AT(v, i, m);
+				if (q.az - round_ > beside.x && q.az + round_ < beside.y) continue;
+				uint near_ = near_span_code(beside);
+				if ((near_ & NEAR_IN) == 0u) for (uint n = near_first(near_), to_ = n + near_many(near_); n < to_; n++) zone_brink(brink, i, n, 2.0 * (r.place - float(m)) - 1.0, rate, 2.0 * rate * step_, off, q, turns, s, far);
+			}
 			if (aside || q.az > span.x && q.az < span.y) continue;
 #else
 			if (q.az - wide.y > span.x && q.az + wide.y < span.y) continue;
