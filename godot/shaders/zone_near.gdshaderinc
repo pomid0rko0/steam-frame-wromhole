@@ -142,6 +142,7 @@ struct NearBody {
 	float least;        // within that of the centre's projection a ray may be in it, one turned round by as much as asked too:
 	float fat;          // they are off this one by so many metres there, across its plane, and along it
 	float slip;
+	float along_;       // its centre so far along the eye's direction
 	vec2 to;            // the direction to it in the ray's plane, along the eye's and across
 	float up;           // the space's normal's w there
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
@@ -175,8 +176,10 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 	float on = b.x + f * b.y;
 	if (kind < 8 && way.x < NEAR_ASKEW) {
 		// So far the centre is where the ray's plane would have it if it went through it. In this one it is off that by shift, all of it along the
-		// way or across it: but for how the space bends over so far
-		sc = geo_sincos(way.x + f * way.y);
+		// way or across it: but for how the space bends over so far. And the meridian there is another one, turned as much as the space's
+		// normal leans off the plane
+		vec2 was = vec2(q.along_, at);
+		sc = geo_sincos(way.x + f * way.y + q.up * geo_atan2(q.to.y * was.x - q.to.x * was.y, dot(q.to, was)));
 		vec2 off = vec2(-q.up * q.to.y, q.to.x);
 		float along = shift * dot(sc.yx, off);
 		d += shift * dot(sc, vec2(off.x, -off.y));

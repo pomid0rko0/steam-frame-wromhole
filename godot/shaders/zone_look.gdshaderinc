@@ -50,6 +50,7 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.fat = turned * (q.side + q.reach);
 	q.slip = turned * (abs(off) + turned * q.side);
 	q.to = vec2(along, q.in_plane) / max(length(vec2(along, q.in_plane)), GEO_TINY20);
+	q.along_ = along;
 	q.up = ZONE_ROW(i, 8).w;
 	q.out_ = min(abs(off), q.reach);
 	float past = max(abs(off) - q.fat, 0.0);
