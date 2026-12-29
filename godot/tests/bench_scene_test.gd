@@ -1,6 +1,6 @@
 extends SceneTree
 ## Each place of the speed check is one scene, whatever ran before it and whatever throat the wearer had in the menu:
-## the throat, the head, every toy and all that is drawn, to the last bit (issue #384: toys pushed off a floor that moved stayed
+## the throat, the head, every toy, the check's own bodies and where each is drawn, to the last bit (issue #384: toys pushed off a floor that moved stayed
 ## there, and two builds that went round the places in another order timed other scenes). So are the steps of the tour,
 ## of --angles and the scenes --play starts from, and a throat has the same toys in all of them. After each run the
 ## wearer's own throat and toys are back where they were.
@@ -28,6 +28,7 @@ func _initialize() -> void:
 	_run()
 
 
+## All of a toy that its picture or its motion depends on.
 static func _toy(b: BallWorld.Body) -> Array:
 	var c := b as BallWorld.Cube
 	return [BallWorld._size(b), b.color, b.l, b.n, b.U, b.still] + ([c.F.duplicate(), c.w] if c else [])
@@ -44,7 +45,8 @@ func _throat() -> Array:
 ## The scene as it is now against the one name had first. whole: the toys are all the start's.
 func _same(name: String, after: String, whole := true) -> void:
 	var now := {"throat": _throat(), "toys": _toys(), "head": main.viewer.head(main.camera.transform.origin.y).duplicate(true),
-			"drawn": main.renderer.bodies.duplicate(true)}
+			"drawn": main.renderer.bodies.duplicate(true),
+			"the bodies of the check": bench.extras(main._head_pose, main.camera.transform.basis).duplicate(true)}
 	seen[name] = seen.get(name, 0) + 1
 	if not first.has(name):
 		first[name] = now
@@ -59,7 +61,7 @@ func _same(name: String, after: String, whole := true) -> void:
 
 
 ## A difference in words: of toys, how far the farthest is from its place.
-func _how(what: String, a: Array, b: Array) -> String:
+func _how(what: String, a: Variant, b: Variant) -> String:
 	if what == "throat":
 		return "the throat %s, was %s" % [b, a]
 	if what == "toys" and a[0].size() == b[0].size() and a[1].size() == b[1].size():
@@ -141,12 +143,14 @@ func _places() -> void:
 	_verdict("place", Bench.PLACES.size())
 
 
-## Each step where it begins, also in a second lap.
+## Each step where it begins, also in a second lap, with the ball and the cube in the throat.
 func _tour() -> void:
 	for menu: Array in MENU:
 		var before := await _begin(menu, func() -> void: bench.laps = 2 if menu == MENU[0] else 1)
 		var steps := bench.tour.size() / bench.laps
 		bench.report = BenchReport.new(144)
+		bench.throat_fixed = true
+		bench.throat = true
 		for i in bench.tour.size():
 			bench._tour_step(i)
 			bench._tour_pose(bench.tour[i], 0.0)
