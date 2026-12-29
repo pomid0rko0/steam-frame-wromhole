@@ -454,7 +454,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	# the nearest first: a ray that meets one need not look behind it (zone_ways.gdshaderinc)
+	# the nearest first: a ray that meets one need not look behind it (zone_near.gdshaderinc)
 	zoned.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 	var zone_rows := PackedVector4Array()
 	for z: Array in zoned:

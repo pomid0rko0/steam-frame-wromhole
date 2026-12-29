@@ -161,7 +161,7 @@ func _show(s: Array) -> void:
 	if level != main.foveation.level:
 		main.foveation.set_level(level)
 		print("foveation ", main.foveation.level)
-	if main.renderer.gravity_view != s[3] or main.foveation.enabled != s[4]:
+	if main.renderer.gravity_view != s[3] or main.foveation.level != level:
 		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
 	main.foveation.show = mode == "zones"
 	main.foveation.probe = mode == "probe"

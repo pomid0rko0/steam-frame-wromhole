@@ -165,7 +165,7 @@ func _process(_delta: float) -> bool:
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
 	if frames == 14:
-		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
+		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)
 	if frames == 14:
 		var prefix: String = OS.get_cmdline_user_args()[0]

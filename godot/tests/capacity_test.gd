@@ -93,7 +93,11 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
-	zone_c = centres
+	# the nearest to the head first: a ray that meets one need not look behind it
+	var head := main.space.embed(r._head[0], r._head[1])
+	var near := Array(centres)
+	near.sort_custom(func(a: Vector4, b: Vector4) -> bool: return a.distance_squared_to(head) < b.distance_squared_to(head))
+	zone_c = PackedVector4Array(near)
 
 
 func _read(zone: RID, lens: RID) -> void:
@@ -101,7 +105,7 @@ func _read(zone: RID, lens: RID) -> void:
 	emit_signal.call_deferred(&"uploaded", rd.buffer_get_data(zone), rd.buffer_get_data(lens))
 
 
-## What the compute passes really read, after a shrink too: their uniform buffers' counts, and the
+## What the compute passes really read, after a shrink too: their buffers' counts, and the
 ## bodies' centres in the order they take them.
 func _buffers() -> void:
 	for i in 3:

@@ -64,7 +64,7 @@ func _back(when: String) -> void:
 	check(when + ": no cube before the eyes, nor the hands' balls", not b.near and not b.hand_balls and _cubes() == main.toys.world.cubes.size())
 	check(when + ": no bodies in the throat", not b.throat and not b.throat_fixed)
 	check(when + ": the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT, main.throat_text())
-	check(when + ": the foveation back (off)", main.foveation.level == 0 and not main.foveation.enabled)
+	check(when + ": the foveation back (off)", main.foveation.level == 0)
 	var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
 	check(when + ": the full world back as it was", toys_after == toys_before and main.renderer.bodies.size() == toys_before.size(),
 			"%d of %d" % [toys_after.size(), toys_before.size()])

@@ -10,9 +10,8 @@ extends SceneTree
 ##    zone's are exactly those that touch it. Each is built from its point nearest the throat's
 ##    centre (_beside), so whether it touches is known without working the distance out.
 ## 2. The demo's toys at rest, all clear of the zone, are none of them its bodies at any length.
-## 3. Two bodies on a ray that comes out of the zone, the farther one touching it: the nearer is
-##    drawn with it, whatever they are, and one before that too. One that cannot be there is not.
-##    The scene's obstacles, which cannot be drawn so, all stand farther out than a body sticks out.
+## 3. The scene's obstacles, which are seen straight only by their meshes, all stand farther out than a body of
+##    the zone sticks out of it.
 ## 4. Out of the throat, in each eye: a body behind an obstacle is hidden by it, and is seen with the
 ##    obstacle taken away; a small one in front of a big one that touches the zone hides it.
 ## 5. A body that starts to touch the zone goes over from one way of drawing to the other with no
@@ -28,7 +27,6 @@ const UNEVEN := 79.37
 const RANDOM_LENGTHS := 150
 const RANDOM_SHAPES := 50
 const LONGEST := 1000.0          # m: past the menu's end, which is not the renderer's
-const PAIRS := 4000
 # m, the least gap to the zone's edge or depth past it: a place 5 m from the centre is float32
 # numbers 5e-7 m apart, a few of them added up. On the picture 1e-5 m is nothing.
 const GAP_MIN := 1e-5
@@ -62,7 +60,7 @@ func _run() -> void:
 	_at_rest()
 	main.toys.enabled = false
 	_split()
-	_before()
+	_obstacles()
 	for level in [0, 5]:
 		main.foveation.set_level(level)
 		await _behind(level)
@@ -203,55 +201,9 @@ func _at_rest() -> void:
 	main.set_length(Main.LENGTH)
 
 
-## 3. A touching body, one on the way from the zone to it, and one on the way to that one, all three
-## drawn together; or the touching body with one that cannot be before it.
-func _before() -> void:
+## 3. The scene's obstacles stand farther out than a body sticks out of the zone.
+func _obstacles() -> void:
 	var sp := main.space
-	var lost := []
-	var extra := []
-	var n := Vector2i.ZERO
-	while n.x < PAIRS or n.y < PAIRS:
-		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		var big := rng.randf_range(0.05, SIZE)
-		var small := rng.randf_range(0.03, 0.4)
-		var kinds := [rng.randi_range(0, 1), rng.randi_range(0, 1), rng.randi_range(0, 1)]
-		var first := _beside(side, kinds[0] == 1, big, _direction(), -big * pow(10.0, rng.randf_range(-3.0, 0.0)), rng.randi_range(1, 3)) + [big]
-		var C := Vector3(first[0].x, first[0].y, first[0].z)
-		var x := _on_the_way(C, big, small)
-		var others := []             # [universe, place, size]
-		var before := n.x < PAIRS and (n.y >= PAIRS or rng.randf() < 0.5)
-		if x == Vector3.INF:
-			continue
-		if before:
-			var y := _on_the_way(x, small, 0.5 * small)
-			if y == Vector3.INF:
-				continue
-			others = [[side, x, small], [side, y, 0.5 * small]]
-		else:
-			match rng.randi_range(0, 2):
-				0:                       # farther out than all of the touching one
-					others = [[side, (C.length() + sqrt(3.0) * (big + small) + 1e-3 + 3.0 * rng.randf()) * _direction(), small]]
-				1:                       # out of the other mouth, where it would be before it
-					others = [[-side, x.normalized() * maxf(x.length(), sp.Rout + sqrt(3.0) * small + 1e-3), small]]
-				2:                       # by the edge, and the first in the zone and not sticking out of it
-					var l := side * rng.randf_range(0.0, sp.Lc)
-					big = rng.randf_range(0.05, (sp.Rout - sp.rho0) / sqrt(3.0) - 1e-3)
-					first = [sp.embed(l, x.normalized())] + main.renderer._tangent_pair(sp.embed(l, x.normalized())) + [big]
-					others = [[side, x.normalized() * (sp.Rout + sqrt(3.0) * small + 1e-3), small]]
-		var bodies := [[], []]
-		bodies[kinds[0]].append(first)
-		for i in others.size():
-			var turn := Basis(_direction(), rng.randf_range(0.0, TAU))
-			bodies[kinds[1 + i]].append(_placed(others[i][0], others[i][1])
-					+ [Vector4(turn.x.x, turn.x.y, turn.x.z, 0.0), Vector4(turn.y.x, turn.y.y, turn.y.z, 0.0), others[i][2]])
-		_draw(bodies)
-		var taken := main.renderer.zone_count.x + main.renderer.zone_count.y - 1
-		n += Vector2i(int(before), int(not before))
-		if taken != (2 if before else 0):
-			(lost if before else extra).append("%d of [universe, place, size] %s by %s at %s, size %.2f" % [
-					taken, others, ["ball", "cube"][kinds[0]], first[0], big])
-	U.check("a body before one that touches the zone is drawn with it, and one before that", lost.is_empty(), "%d of %d lost %s" % [lost.size(), n.x, lost.slice(0, 3)])
-	U.check("one that cannot be before it is not", extra.is_empty(), "%d of %d taken %s" % [extra.size(), n.y, extra.slice(0, 3)])
 	var nearest := INF
 	var centre := Vector3(0.0, 0.0, sp.lift)
 	for key: String in main.scene:
@@ -263,17 +215,6 @@ func _before() -> void:
 				nearest = minf(nearest, Vector3(o[0], o[1], o[2]).distance_to(centre) - o[3] * (sqrt(3.0) if key.begins_with("boxes") else 1.0))
 	U.check("no obstacle can stand before what of a body is out of the zone", nearest > sp.Rout + 2.0 * sqrt(3.0) * SIZE,
 			"the nearest %.2f m from the throat's centre, the zone %.2f m" % [nearest, sp.Rout])
-
-
-## A place for a body of that size (a cube's half size) before the one round C: a point of it is on a
-## straight way out of the zone to a point of that one, both within their sizes of the centres. INF:
-## none found (what was drawn lies in the zone, or the way there goes through it).
-func _on_the_way(C: Vector3, other: float, size: float) -> Vector3:
-	var q := C + other * rng.randf() * _direction()
-	var e := main.space.Rout * _direction()
-	if q.length() < main.space.Rout or e.dot(q - e) < 0.0:
-		return Vector3.INF
-	return e + (q - e) * rng.randf() + 0.99 * size * rng.randf() * _direction()
 
 
 ## Flying with the head at (l, n), looking along the direction of growing (way 1) or falling l, up up.
@@ -360,7 +301,6 @@ func _in_front(level: int) -> void:
 			var alone := (await _eyes("front_%d_%s_%d_alone" % [level, world, kind])).map(_middle.bind(BLUE))
 			bodies[kind].append(_placed(side, far) + [Vector4(turn.x.x, turn.x.y, turn.x.z, 0.0), Vector4(turn.y.x, turn.y.y, turn.y.z, 0.0), [0.35, 0.3][kind]])
 			_draw(bodies)
-			U.check("%s: drawn with it" % name, main.renderer.zone_count.x + main.renderer.zone_count.y == 2, str(main.renderer.zone_count))
 			var both := await _eyes("front_%d_%s_%d_both" % [level, world, kind])
 			var blue := both.map(_middle.bind(BLUE))
 			var red := both.map(_middle)
@@ -369,6 +309,11 @@ func _in_front(level: int) -> void:
 			for eye_i in 2:
 				ok = ok and absi(blue[eye_i] - alone[eye_i]) < 4.0 * sqrt(alone[eye_i])
 			U.check("%s: seen before it as without it" % name, ok, "%s pixels, alone %s, the other %s" % [blue, alone, red])
+			# and past it, as far out of the zone, hidden by it
+			bodies[0][0] = _placed(side, eye + 1.9 * d) + [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Hands.RADIUS, BLUE]
+			_draw(bodies)
+			var past := (await _eyes("front_%d_%s_%d_past" % [level, world, kind])).map(_middle.bind(BLUE))
+			U.check("%s: hidden past it" % name, main.renderer.zone_count.x + main.renderer.zone_count.y == 1 and past.max() == 0, "%s pixels" % [past])
 	main.renderer.show_scene(true)
 
 

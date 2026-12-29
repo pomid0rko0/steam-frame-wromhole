@@ -248,7 +248,7 @@ func _process(_delta: float) -> bool:
 				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
 		U.check("speed check: back where it stood, no cube before the eyes", absf(pose[0] - b.saved_pose[0]) < 1e-3 and not b.near)
-		U.check("speed check: the foveation set back (off)", main.foveation.level == 0 and not main.foveation.enabled)
+		U.check("speed check: the foveation set back (off)", main.foveation.level == 0)
 		var actual := "20 Гц, %d×%d на глаз" % [_eye().x, _eye().y]
 		U.check("speed check: neither requested rate was reached, both measurements kept at the actual mode",
 				b.report.timed_out and not b.report.measured_target() and p.bench_text.count(actual) == 2
