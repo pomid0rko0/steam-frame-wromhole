@@ -457,9 +457,11 @@ kill -TERM "$job"
 if wait "$job"; then echo "continued after cancellation"; exit 1; fi
 reject incomplete tools/frame.sh put godot/build/wormhole_vr_cancelled_*.zip
 
-ln -s "$PWD/godot" ref/outside
-reject "ref/outside leads out of the tree" tools/export.sh outside
-rm ref/outside
+for target in "$PWD/godot" ../../outside; do
+	ln -s "$target" ref/outside
+	reject "ref/outside leads out of the tree" tools/export.sh outside
+	rm ref/outside
+done
 
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd

@@ -6,6 +6,8 @@ godot/build.json
 ref/out/
 __pycache__/
 *.zip
+/result
+/result-*
 # tasks' worktrees, runs' files
 .wt/
 .direnv/
