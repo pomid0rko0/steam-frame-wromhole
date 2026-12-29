@@ -66,10 +66,14 @@ func _submitted() -> void:
 		if main.renderer.gravity_view == 2:
 			seen[at + "field lines"] = true
 		# the balls roll out of the throat, the cubes stay on its floor
-		if "height" in b.tour[b.step].what and main.renderer.zone_count.y > 1:
+		if "height" in b.tour[b.step].what and main.renderer.zone_count.y == BallWorld.MAX_CUBES:
 			for lift: float in [BenchPlay.LOWEST, BenchPlay.HIGHEST]:
 				if absf(main.space.lift - lift) < 0.03:
-					seen[at + "cubes in the throat at %.0f m" % lift] = true
+					seen[at + "all cubes in the throat at %.0f m" % lift] = true
+			if main.space.lift > 2.5 and main.toys.world.balls.size() == BallWorld.MAX_BALLS:
+				seen[at + "the throat coming down on all toys"] = true
+		if main.space.lift < BenchPlay.CLOSED + 0.03:
+			seen[at + "closed"] = true
 		if main.space.lift < 3.0 and absf(main.viewer.l) < main.space.Lc and main.viewer.standing:
 			seen[at + "on the floor in the throat"] = true
 		if main.hold:
@@ -102,7 +106,8 @@ func _process(_delta: float) -> bool:
 	U.check("nothing of the game is written to the log from the drawing thread", blocking.lines.is_empty(), str(blocking.lines.slice(0, 5)))
 	for length: String in ["8 m ", "%.0f m " % Bench.LONG]:
 		for what in ["demo_throw", "demo_drop", "throw", "catch of a pull", "in the cylinder", "toys in the zone",
-				"world B side", "field lines", "capacity", "cubes in the throat at -1 m", "cubes in the throat at 1 m",
+				"world B side", "field lines", "capacity", "the throat coming down on all toys",
+				"all cubes in the throat at -1 m", "all cubes in the throat at 1 m", "closed",
 				"on the floor in the throat"]:
 			U.check(length + what, seen.has(length + what))
 	# a late frame there, as the result tells of it when the throat is short again

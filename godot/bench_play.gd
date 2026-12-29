@@ -13,8 +13,10 @@ const REST := [Vector3(-0.22, -0.32, -0.38), Vector3(0.22, -0.32, -0.38)]
 const THROW := 1.2       # s from one throw to the next
 const PULL := 2.0        # s from one pull to the next
 const CHOICES := "user://bench_settings.cfg"    # what the script chooses in the menu, apart from the wearer's
+const HIGH := 15.0       # m: where the throat's centre comes down from onto all the toys (_lower, tests/length_hold_test.gd)
 const LOWEST := -1.0     # m: how far the menu's row takes the throat's centre down (_height)
 const HIGHEST := 1.0     # and up again: the floor goes through the throat all the way
+const CLOSED := -3.4     # and until it is closed, the toys squeezed out of it (_close)
 
 var main: Main
 var step := {}           # the one running, {} between steps
@@ -40,9 +42,11 @@ func steps() -> Array[Dictionary]:
 		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
 		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
 		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# the demo's toys lie under the throat, and the menu's row brings it down on them
-		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
+		# as many toys as the game keeps lie under the throat, and the menu's row brings it down on them: each takes its time
+		# of every frame the row is held
+		{"secs": 21.0, "what": "the menu's height, down onto all the toys under the throat", "input": _lower, "from_start": true},
+		{"secs": 12.0, "what": "the menu's height, up and down round all the toys in the throat", "input": _height},
+		{"secs": 9.0, "what": "the menu's height, closing the throat on them and up again", "input": _close},
 		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
 	]
 
@@ -182,19 +186,39 @@ func _turn_round(c: Controls) -> void:
 	c.right.stick.x = 1.0 if t < 2.0 else 0.0
 
 
-## The toys come to rest first, those thrown too.
 func _lower(c: Controls) -> void:
 	if t < 0.05:
 		main.viewer.gravity = _fall
-		c.right.down.append(&"ax_button")
+		full_set()
+		main.set_lift(HIGH)
 	if t < 1.5:
 		c.left.stick.y = 1.0
-	elif t > 7.5:
+	elif t > 3.5:
 		_slide_height(c, LOWEST)
+
+
+## All the toys of the game at rest on the floor under the throat, none on another.
+func full_set() -> void:
+	var toys := main.toys
+	toys.launch_in = -1.0
+	toys.drop_in = -1.0
+	toys.world.reset()
+	var all := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES
+	for i in all:
+		var xy := Vector2(1.8 * sqrt((i + 0.5) / all), 0.0).rotated(2.4 * i)
+		var color: Color = Toys.BALL_COLORS[i % Toys.BALL_COLORS.size()]
+		if i % 7 < 4:
+			toys.ball_on_floor(1.0, xy, 0.12, color)
+		else:
+			toys.cube_on_floor(1.0, xy, 0.12, i, color)
 
 
 func _height(c: Controls) -> void:
 	_slide_height(c, HIGHEST if fposmod(t, 6.0) < 3.0 else LOWEST)
+
+
+func _close(c: Controls) -> void:
+	_slide_height(c, CLOSED if t < 4.0 else LOWEST)
 
 
 func _walk_in(c: Controls) -> void:
