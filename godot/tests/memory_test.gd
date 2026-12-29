@@ -39,7 +39,7 @@ func _process(_delta: float) -> bool:
 	if n < SETTLE + FRAMES:
 		return false
 	var grown := _resident() - start
-	U.check("every frame is in the history", server.last > FRAMES and start > 100.0, "%.0f MB resident" % start)
+	U.check("every frame is in the history", server.history.last > FRAMES and start > 100.0, "%.0f MB resident" % start)
 	U.check("the heap does not grow with it", grown < GROWTH, "%.1f MB in %d frames" % [grown, FRAMES])
 	U.finish(self, hmd)
 	return true

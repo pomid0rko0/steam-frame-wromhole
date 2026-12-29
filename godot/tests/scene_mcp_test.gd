@@ -8,6 +8,7 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
+const Codec := Server.History.Codec
 var main: Main
 var hmd
 var right: XRControllerTracker
@@ -53,7 +54,7 @@ func _pace() -> void:
 
 ## A recording says nothing about the headset if the toys were not stepped as in it.
 func _stepped_ahead(first: int, end: int) -> bool:
-	var frames := range(first, end + 1).map(func(n: int) -> Server.Frame: return server.history[n % Server.CAPACITY])
+	var frames := range(first, end + 1).map(server.history.frame)
 	return frames.all(func(f: Server.Frame) -> bool: return f.ahead > 0.0) \
 			and frames.any(func(f: Server.Frame) -> bool: return f.lead > 0.005) \
 			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
@@ -112,10 +113,10 @@ func _whole(result: Dictionary) -> bool:
 ## A long reply comes together over several draws. One that fits into a single draw's wait
 ## on this machine can still cost the wearer a frame on the headset.
 func _long_replies(object: String) -> void:
-	var from := server.last
-	while server.last < from + Server.Tools.WINDOW:
+	var from := server.history.last
+	while server.history.last < from + Server.Tools.WINDOW:
 		await process_frame
-	var last := server.last
+	var last := server.history.last
 	var ask := {"first": last - 119, "last": last, "samples": 120, "object": object}
 	client.begin("tools/call", {"name": "history", "arguments": ask})
 	var draws := [0]
@@ -403,7 +404,7 @@ func _live_throw() -> void:
 	# Let them settle so only the thrown ball tests the change in drag.
 	for i in ceili(60.0 * BallWorld.SLEEP_TIME):
 		await process_frame
-	var first := server.last
+	var first := server.history.last
 	right.set_input(&"grip", 1.0)
 	right.set_input(&"by_button", true)
 	for i in 12:
@@ -413,7 +414,7 @@ func _live_throw() -> void:
 		right.set_input(&"by_button", false)
 	# Release before waiting for a network reply, with the hand still on its way.
 	# Holding the last pose for one more draw turns a throw into a set-down.
-	var held_at := server.last
+	var held_at := server.history.last
 	right.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0.1, 1.5, -0.5 - 0.022 * 12)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	right.set_input(&"grip", 0.0)
 	for i in 6:
@@ -535,14 +536,14 @@ func _slide_episode() -> void:
 	main.toys.drop()
 	for i in 3:
 		await process_frame
-	var first := server.last
+	var first := server.history.last
 	for i in 12:
 		if i % 3 == 0:
 			main.set_length(2.0 * main.space.Lc + 0.3)
 		else:
 			main.set_lift(main.space.lift + (0.02 if i < 6 else -0.05))
 		await process_frame
-	var last := server.last
+	var last := server.history.last
 	await _state("take_control")
 	var clip := await _state("save_episode", {"first": first, "last": last})
 	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
@@ -599,7 +600,7 @@ func _open_menu() -> void:
 		var played := await _state("play_episode", {"episode": clip.episode, "mode": mode})
 		U.check("episode, %s: the menu as it was" % mode, played.difference.is_empty() and U.menu_look(p) == was, _missing(was, U.menu_look(p)))
 	# A recording of a build whose menu had one row less, its columns narrower.
-	var short: Dictionary = server._frame(frame).rows.duplicate(true)
+	var short: Dictionary = server.history.frame(frame).rows
 	short.lines.pop_back()
 	short.width -= 0.05
 	p.show_recorded("", short, Color.BLACK)
@@ -658,14 +659,14 @@ func _begin_pull() -> BallWorld.Body:
 func _pull_episode() -> void:
 	var toy := await _begin_pull()
 	var hand := main.hands.list[1]
-	var first := server.last - 3
+	var first := server.history.last - 3
 	for i in 90:
 		if hand.held:
 			break
 		await process_frame
 	if not U.check("recorded a pull from before its flick to a catch", toy != null and hand.held == toy):
 		return
-	var end := server.last
+	var end := server.history.last
 	U.check("the pull was recorded with the physics after submission", _stepped_ahead(first, end))
 	var live := await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
@@ -704,7 +705,7 @@ func _pull_control() -> void:
 		await process_frame
 		if not U.check("a ball is on its way (%s)" % what, toy != null and hand.pull != null and toy.held == &""):
 			return
-		var flying := server.last
+		var flying := server.history.last
 		if stretched:
 			main.set_length(2.0 * main.space.Lc - 10.0)
 			main.drive = main.live_frame
@@ -765,7 +766,7 @@ func _support_episode() -> void:
 		cubes.append(main.toys.world.add_cube(p[0], p[1], Vector4.ZERO, axes, Vector3.ZERO, half, Color.WHITE))
 	for i in 8:
 		await process_frame
-	var first := server.last
+	var first := server.history.last
 	var awake := not BallWorld.asleep(cubes[2]) and not main.toys.world.pushes.is_empty()
 	for i in 72:
 		await process_frame
@@ -777,7 +778,7 @@ func _support_episode() -> void:
 	for i in 20:
 		await process_frame
 	var fell := up - main.space.height(cubes[2].l, cubes[2].n)
-	var end := server.last
+	var end := server.history.last
 	await _take()
 	var clip := await _state("save_episode", {"first": first, "last": end})
 	var replayed := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
@@ -797,11 +798,10 @@ func _lifetimes() -> void:
 	var born: String = added.events[-1].id
 	# Recordings may come from a build with different toy limits. Keep the
 	# same total and turn just the first cube into one ball too many.
-	var episode := Server.Episode.new(main.scene)
-	var data := episode._encode(server.current)
-	U.check("full ball list decodes", episode._decode(data.duplicate(true)) != null)
+	var data := Codec.encode(server.current)
+	U.check("full ball list decodes", Codec.decode(data.duplicate(true)) != null)
 	data[5][BallWorld.MAX_BALLS] = data[5][0].duplicate(true)
-	U.check("reject a recording over the ball limit", episode._decode(data) == null)
+	U.check("reject a recording over the ball limit", Codec.decode(data) == null)
 	await _state("step", {"changes": {"color": {"object": born, "rgb": [1, 0, 0]}}})
 	var end := await _state("step", {"right": {"buttons": ["ax_button"]}})
 	var clip := await _state("save_episode", {"first": start.frame, "last": end.frame})
@@ -986,7 +986,8 @@ func _run() -> void:
 	U.check("reset removed the ball", not main.toys.world.balls.has(ball))
 	await _state("replay", {"first": before.frame})
 	var again := await _state("step", {"right": {"grip": 0}})
-	U.check("branch from the last held frame gives the same throw", again.parent == before.frame and ball.U == velocity and again.objects == thrown.objects)
+	U.check("branch from the last held frame gives the same throw", again.parent == before.frame
+			and main.toys.world.balls.back().U == velocity and again.objects == thrown.objects)
 	var back := await _state("replay", {"first": thrown.frame})
 	U.check("state restored", back.head == thrown.head and back.objects == thrown.objects and back.controllers == thrown.controllers)
 	var replay := await _call("eyes", {"width": 0})

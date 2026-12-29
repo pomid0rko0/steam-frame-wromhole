@@ -7,14 +7,13 @@ extends Node
 
 const Peer := preload("res://scene/peer.gd")
 const Frame := preload("res://scene/frame.gd")
+const History := preload("res://scene/history.gd")
 const Episode := preload("res://scene/episode.gd")
 const ControlSession := preload("res://scene/control.gd")
 const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
 const Log := preload("res://scene/log.gd")
-const CAPACITY := Tools.HISTORY
-const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
 const IDLE_MS := 120000
 const NO_CONTROL := "This connection needs take_control first. Only with permission and nobody wearing the headset."
 var server := TCPServer.new()
@@ -26,9 +25,7 @@ var logbook := Log.new()
 var main: Main
 var build: String
 var port: int
-var history: Array[Frame] = []
-var _top: PackedByteArray  # _reserve
-var last := 0
+var history: History
 var current: Frame
 var control: ControlSession
 ## For a long call in a draw under control, instead of Peer.SLICE_US. No frame goes to the headset then,
@@ -58,8 +55,7 @@ func _ready() -> void:
 		push_warning("Scene MCP: loopback port unavailable")
 		queue_free()
 		return
-	history.resize(CAPACITY)
-	_reserve(CAPACITY * FRAME_BYTES)
+	history = History.new(main.rate.trace)
 	views.xr = main.xr
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
@@ -70,25 +66,6 @@ func _ready() -> void:
 	Journal.line("Scene MCP: ", build, " on loopback port ", server.get_local_port())
 
 
-## Take the memory of a full history now, while the app starts. Otherwise the heap grows for the
-## first minute of play, 2 MB at a time. SteamOS backs each such step with one huge page, and to
-## find it the kernel may first have to move other pages, in the middle of a frame: up to 12 ms
-## of the main thread, twice a second.
-## glibc keeps freed memory unless it is at the top of the heap, so the last block stays. It takes
-## a block from the heap only below its mmap threshold, which rises to the size of the largest
-## one freed (mallopt(3)). Another allocator would just lose the effect.
-func _reserve(bytes: int) -> void:
-	var block := 6 << 20
-	var larger := PackedByteArray()
-	larger.resize(2 * block)
-	larger = PackedByteArray()
-	var blocks: Array[PackedByteArray] = []
-	for i in ceili(float(bytes) / block) + 1:
-		blocks.append(PackedByteArray())
-		blocks[-1].resize(block)      # writes zeros, so every page is really there
-	_top = blocks[-1]
-
-
 func _exit_tree() -> void:
 	Journal.remove_logger(logbook)
 	if not server.is_listening():
@@ -96,6 +73,7 @@ func _exit_tree() -> void:
 	server.stop()
 	for c in clients:
 		c.close()
+	history.close()
 	if control:
 		views.release()
 	RenderingServer.frame_pre_draw.disconnect(_before_draw)
@@ -157,7 +135,12 @@ func _poll() -> void:
 				control.simulate(clip.source, previous)
 				return
 		else:
-			job.reference = _frame(job.index)
+			var painted: String = job.args.get("changes", {}).get("color", {}).get("object", "")
+			job.reference = history.frame(job.index)
+			if painted != "" and not job.reference.body(painted):
+				controller.fail("Object absent at frame %d" % job.index)
+				job = {}
+				return
 		control.show(job.reference, job.args.get("changes", {}))
 
 
@@ -179,7 +162,7 @@ func _before_draw() -> void:
 		var dt: float = job.dt if control else main.get_process_delta_time()
 		var parent := current.number if current and current.recorded.is_empty() else 0
 		_draw = Frame.new()
-		_record = _draw.record.bind(main, last + 1, parent, dt, current.state if current else {})
+		_record = _draw.record.bind(main, history.last + 1, parent, dt)
 		_draw.activity = "step" if control else ("eyes" if _shot else "live")
 		if control and job.index == 1:
 			_draw.recolor = job.args.get("changes", {}).get("color")
@@ -189,7 +172,7 @@ func _before_draw() -> void:
 	elif not job.is_empty() or (_shot and _width >= 0):
 		var f: Frame = current if job.is_empty() else job.reference
 		_draw = Frame.new()
-		_record = _draw.record.bind(main, f.number, f.parent, f.dt, f.state)
+		_record = _draw.record.bind(main, f.number, f.parent, f.dt)
 		_draw.us = f.us
 		_draw.recorded = f.recorded
 		_draw.activity = "capture" if job.is_empty() else job.args.get("mode", "replay")
@@ -226,16 +209,15 @@ func _publish(f: Frame) -> void:
 		return
 	current = f
 	if _store:
-		last = f.number
-		history[last % CAPACITY] = f
+		history.add(f)
 	if not job.is_empty():
 		controller.last_ms = Time.get_ticks_msec()
 		var clip: Episode = job.get("clip")
 		if clip:
 			clip.compare(f)
 			f.recorded = clip.info.merged({"episode": clip.id, "mode": job.args.mode, "frame": f.number,
-				"timing": clip.timing, "activity": clip.source.activity, "frames_since_release": clip.source.since_release,
-				"us": clip.source.us, "draw_us": clip.source.draw_us, "refresh_hz": clip.source.hz if clip.timing else null})
+				"timing": clip.source.timing, "activity": clip.source.activity, "frames_since_release": clip.source.since_release,
+				"us": clip.source.us, "draw_us": clip.source.draw_us, "refresh_hz": clip.source.hz if clip.source.timing else null})
 		if job.index == job.end:
 			var result := _state(f)
 			result.first = job.first
@@ -285,20 +267,12 @@ func _return(at_once := false) -> void:
 		_releasing = null
 
 
-func _first() -> int:
-	return maxi(1, last - CAPACITY + 1)
-
-
-func _frame(n: int) -> Frame:
-	return history[n % CAPACITY] if n >= _first() and n <= last else null
-
-
 func _state(f: Frame) -> Dictionary:
 	var data := f.describe()
 	if not f.recorded.is_empty():
 		data.recorded = f.recorded
 		data.marker = main.build_info
-	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": _first(), "latest": last,
+	data.merge({"build": build, "pid": OS.get_process_id(), "oldest": history.first(), "latest": history.last,
 		"controlled": control != null, "headset": main.wear.status(), "radius_m": Main.THROAT_RADIUS, "fillet_m": Main.FILLET})
 	return data
 
@@ -319,27 +293,27 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 	if not current or main.bench.running:
 		c.fail("Waiting for a tracked stereo scene or the end of the benchmark")
 		return
-	var f := _frame(int(args.frame)) if args.has("frame") else current
-	if not f:
-		c.fail("Frame outside history [%d, %d]" % [_first(), last])
+	if args.has("frame") and not history.has(int(args.frame)):
+		c.fail("Frame outside history [%d, %d]" % [history.first(), history.last])
 		return
 	match tool:
-		"state":
-			c.answer(_state(f))
-		"logs":
-			_lines(c, args, f.us, int(args.radius_ms) * 1000)
+		"state", "logs":
+			if args.has("frame"):
+				_read(c, [int(args.frame)], _recalled.bind(c, tool, args))
+			else:
+				c.answer(_state(current))
 		"history":
-			var end := int(args.get("last", last))
-			var first := int(args.get("first", maxi(_first(), end - Tools.WINDOW + 1)))
-			if not _frame(first) or not _frame(end) or first > end:
-				c.fail("Invalid range in [%d, %d]" % [_first(), last])
+			var end := int(args.get("last", history.last))
+			var first := int(args.get("first", maxi(history.first(), end - Tools.WINDOW + 1)))
+			if not history.has(first) or not history.has(end) or first > end:
+				c.fail("Invalid range in [%d, %d]" % [history.first(), history.last])
 				return
-			# Hold the frames themselves. The ring may drop the first before the last row is ready.
-			var frames: Array[Frame] = []
+			var numbers := []
 			var n := mini(int(args.samples), end - first + 1)
 			for i in n:
-				frames.append(_frame(end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1))))
-			c.gather(_sample.bind(c, args, frames, {"oldest": _first(), "latest": last, "next": null, "samples": []}))
+				numbers.append(end if n == 1 else first + roundi(float(i) * (end - first) / (n - 1)))
+			var reply := {"oldest": history.first(), "latest": history.last, "next": null, "samples": []}
+			_read(c, numbers, func(frames: History.Reading) -> void: c.gather(_sample.bind(c, args, frames, reply, n)))
 		"eyes":
 			if _shot:
 				c.fail("A stereo capture is already in progress")
@@ -379,52 +353,48 @@ func _start(c: Peer, tool: String, args: Dictionary) -> void:
 			c.fail("Unknown object in current frame")
 			return
 		Frame.configure(main, changes)
-		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1,
+		job = {"step": true, "args": args, "start": current, "first": history.last + 1, "index": 1,
 				"end": int(args.frames), "dt": args.seconds_per_frame}
 		return
 	var first := int(args.first)
 	var end := int(args.get("last", first))
-	if not _frame(first) or not _frame(end) or first > end:
-		c.fail("Invalid range in [%d, %d]" % [_first(), last])
+	if not history.has(first) or not history.has(end) or first > end:
+		c.fail("Invalid range in [%d, %d]" % [history.first(), history.last])
 		return
-	# Hold the frames themselves, the first of them last. The game may be recording again before all are taken.
-	var at := first % CAPACITY
-	var beyond := at + end - first + 1
-	var frames := history.slice(at, beyond)
-	frames.append_array(history.slice(0, maxi(beyond - CAPACITY, 0)))
-	frames.reverse()
-	var clip: Episode
-	if tool == "save_episode":
-		clip = Episode.new(main.scene, c)
-		clip.begin(first, end, build, main.build_info)
-	c.gather(_walk.bind(c, args, frames, clip))
-
-
-## Take the next frame to replay or, with a clip, to save. They have to be one recording.
-func _walk(c: Peer, args: Dictionary, frames: Array[Frame], clip: Episode) -> bool:
-	var f: Frame = frames.pop_back()
-	var next: Frame = frames[-1] if frames else null
-	var object: String = args.get("changes", {}).get("color", {}).get("object", "")
-	var error := ""
-	if object != "" and not f.body(object):
-		error = "Object absent at frame %d" % f.number
-	elif next and next.parent != f.number:
-		error = "Range crosses a branch at frame %d" % next.number
-	elif next and clip and next.updates != f.updates + 1:
-		error = "Missing simulation step before frame %d" % next.number
-	elif clip:
-		error = clip.add(f)
+	var error := history.broken(first, end, tool == "save_episode")
 	if error != "":
 		c.fail(error)
-	elif next:
-		if clip and clip.full():
-			c.work(clip.pack)
-		return true
-	elif clip:
-		c.work(clip.write, _saved.bind(c, clip))
-	else:
+	elif tool == "replay":
 		_show("", c, args, null)
-	return false
+	else:
+		var clip := Episode.new(main.scene, c)
+		clip.begin(first, end, build, main.build_info,
+				history.events.filter(func(e: Dictionary) -> bool: return e.frame >= first and e.frame <= end))
+		c.gather(_save.bind(c, clip, history.blocks(first, end)))
+
+
+## These recorded frames for a call that may be of someone who does not control the scene: first a worker
+## unpacks them, then gets them between two draws.
+func _read(c: Peer, numbers: Array, then: Callable) -> void:
+	var frames := history.hold(numbers)
+	c.work(frames.unpack, func(_made: Variant) -> void: then.call(frames))
+
+
+func _recalled(frames: History.Reading, c: Peer, tool: String, args: Dictionary) -> void:
+	var f := frames.next()
+	if tool == "state":
+		c.answer(_state(f))
+	else:
+		_lines(c, args, f.us, int(args.radius_ms) * 1000)
+
+
+## Give the next block to a worker. The game may be recording again before the last of them.
+func _save(c: Peer, clip: Episode, blocks: Array[History.Block]) -> bool:
+	if blocks.is_empty():
+		c.work(clip.write, _saved.bind(c, clip))
+		return false
+	c.work(clip.add.bind(blocks.pop_front().part(clip.info.first, clip.info.last)))
+	return true
 
 
 ## Whether or not control has ended meanwhile: the episode is of recorded frames, not of the scene.
@@ -455,12 +425,12 @@ func _show(error: String, c: Peer, args: Dictionary, clip: Episode) -> void:
 		job.clip = clip
 
 
-func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:
-	var f := frames[reply.samples.size()]
+func _sample(c: Peer, args: Dictionary, frames: History.Reading, reply: Dictionary, count: int) -> bool:
+	var f := frames.next()
 	var row := f.sample(args.get("object", ""), args.timing)
 	if c.fits(row):
 		reply.samples.append(row)
-		if reply.samples.size() < frames.size():
+		if reply.samples.size() < count:
 			return true
 	else:
 		reply.next = f.number
