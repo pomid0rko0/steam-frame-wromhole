@@ -4,7 +4,7 @@ themselves (Renderer.line_chunks, in the json): strips and arrows of flat triang
 of the surface n.x = 0. Each corner is drawn where the light from it reaches the eye, and a triangle flat
 between them, so a pixel shows one if its line of sight passes inside: that is worked out here by the
 pixel, exactly. (Following each pixel's own ray to the surface instead gives the curve the flat piece
-stands for: up to 5 px from it where one piece is 150 px long, and next to the photon sphere, where a line's
+stands for: off it where a piece is long and seen from near, and next to the photon sphere, where a line's
 image is a hair thick, not one pixel in ten the same. How far the pieces are from the curves is judged on its own: bow.)"""
 import numpy as np
 

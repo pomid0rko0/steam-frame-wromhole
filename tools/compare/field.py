@@ -6,8 +6,10 @@ the field's is judged here, once for each picture (check):
   it keeps to the field: along a line r^2 f' sin^2 a stays the same (docs/gravity.md, «Показ»), so how much that has changed tells
     how far aside it is, at most MAX_ASIDE; each step goes down the field;
   it has the colour of gravity's strength where it is;
-  its arrows stand GAP m apart on it, and point down the field.
-And as everywhere the check itself: the lines spoiled (spoiled) must fail."""
+  its arrows stand GAP m apart on it, and point down the field;
+  its strip and its arrows are as wide and as long as Renderer says (LINE_WIDTH, ARROW_LENGTH, ARROW_HALF and ARROW_RIM round
+    them), each of one colour, their outline where it must be (shape).
+And as everywhere the check itself: the lines spoiled (spoiled, shaped) must fail."""
 import os
 import sys
 
@@ -23,6 +25,10 @@ MAX_TURN = 0.06         # rad between a step and the field at its middle (0.035:
 MAX_ARROW = 0.01        # rad for an arrow (0.004),
 MAX_OFF_LINE = 0.01     # and m it is off its line (0.004), or off its place along it
 MAX_SHADE = 1e-4        # of the colour, linear: single precision
+MAX_SIZE = 5e-3         # m a strip's width or a side of an arrow may be off (0.0025, where the space bends the most),
+MAX_TILT = 0.2          # a cosine: a strip's way across from the line's, an arrow's base from its axis (0.07),
+MAX_HUE = 0.04          # of an arrow's colour (0.02), and
+MAX_TOLD = 1e-3         # of what a corner says of its colour against its other corners', and of where the outline is
 MAX_END = 1e-3          # m over the floor, or g left where a line ends in the air
 # docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
 PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
@@ -68,10 +74,9 @@ def between_ways(d, F):
 
 def read(v):
     """The json's lines: of each its points' l and a, colours, and its arrows, [arrow, corner, (l, a)]."""
-    steps, each = v['steps'], v['arrows']
-    size = 2 * (steps + 1) + 3 * each
-    parts = np.array(v['vertices'], float).reshape(-1, size, 4)
-    colour = np.array(v['data'], float).reshape(-1, size, 3, 4)[:, :, 0, :3]
+    steps = v['steps']
+    parts, data = corners(v)
+    colour = data[:, :, 0, :3]
     if not len(parts):
         return []
     places = np.stack([parts[..., 0], np.arctan2(parts[..., 1], parts[..., 2])], -1)
@@ -86,6 +91,83 @@ def read(v):
         arrows = places[a:b, 2 * (steps + 1):].reshape(-1, 3, 2)
         out.append((points[whole], shade[whole], arrows[np.abs(arrows - arrows[:, :1]).max((1, 2)) > 0]))
     return out
+
+
+def corners(v):
+    """The json's corners by chunks, and what each says: [chunk, corner, 4], [chunk, corner, 3, 4]."""
+    size = 2 * (v['steps'] + 1) + 3 * v['arrows']
+    return np.array(v['vertices'], float).reshape(-1, size, 4), np.array(v['data'], float).reshape(-1, size, 3, 4)
+
+
+def shape(parts, data, v):
+    """How far strips and arrows are from the size they must have (m), and what their corners say from what they must: the colour
+    of an arrow's or a strip's other corners, how far each corner is in the coloured part and in the line's (Renderer._line_chunks), and
+    whether it is an arrow's."""
+    split, wide, rim, (length, half) = 2 * (v['steps'] + 1), v['wide'], v['edge'], v['arrow']
+    places = np.stack([parts[..., 0], np.arctan2(parts[..., 1], parts[..., 2])], -1)
+
+    def far(a, b, at):
+        # (as flat as it is at the place at)
+        return np.hypot(a[:, 0] - b[:, 0], rays.r_of(at[:, 0]) * (a[:, 1] - b[:, 1]))
+    strip, says = places[:, :split].reshape(-1, 2, 2), data[:, :split].reshape(-1, 2, 3, 4)
+    # (but where a chunk repeats its last point, or a line's last step is a hair long and has no way across: nothing is drawn there)
+    middle = strip.mean(1).reshape(len(parts), -1, 2)
+    on = np.pad(np.abs(np.diff(middle, axis=1)).max(-1) > 1e-5, ((0, 0), (1, 0)), constant_values=True).ravel()
+    size = [(far(strip[:, 0], strip[:, 1], strip.mean(1)) - 2 * (wide + rim))[on]]
+
+    def tilt(a, b, at):
+        a, b = (q * np.c_[np.ones(len(q)), rays.r_of(at[:, 0])] for q in (a, b))
+        return np.sum(a * b, 1) / np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-9)
+    # (along the line: from the point before to the one after)
+    along = middle[:, np.minimum(np.arange(1, middle.shape[1] + 1), middle.shape[1] - 1)] - middle[:, np.maximum(np.arange(middle.shape[1]) - 1, 0)]
+    turned = [tilt(strip[:, 0] - strip[:, 1], along.reshape(-1, 2), strip.mean(1))[on]]
+    across = np.array([[-rim, 2 * wide + rim], [2 * wide + rim, -rim]])
+    told = [says[:, 0, 0] - says[:, 1, 0], says[:, :, 1] - np.c_[across, [1, 1], [0, 0]], says[:, :, 2] - np.c_[across, np.zeros((2, 2))]]
+    arrow, says = places[:, split:].reshape(-1, 3, 2), data[:, split:].reshape(-1, 3, 3, 4)
+    some = np.abs(arrow - arrow[:, :1]).max((1, 2)) > 0
+    arrow, says, flat = arrow[some], says[some], says[~some]
+    out = np.array([[length / 2 + 2 * rim, 0], [-length / 2 - rim, half + 2 * rim], [-length / 2 - rim, -half - 2 * rim]])   # along the arrow and across it
+    tip, base = arrow[:, 0], arrow[:, 1:].mean(1)
+    size += [far(arrow[:, 1], arrow[:, 2], (tip + base) / 2) - 2 * out[1, 1], far(tip, base, (tip + base) / 2) - (out[0, 0] - out[1, 0])]
+    turned.append(tilt(arrow[:, 1] - arrow[:, 2], tip - base, (tip + base) / 2))
+    first = out[:, 0] / length + 0.5
+    inner = np.stack([first, (1 - first + out[:, 1] / half) / 2, (1 - first - out[:, 1] / half) / 2, 0 * first], -1)
+    told += [says[:, 1:, 0] - says[:, :1, 0], says[:, :, 1] - inner, says[:, :, 2, :2] - np.stack([wide - out[:, 1], wide + out[:, 1]], -1)]
+    told += [parts[:, :split, 3], parts[:, split:, 3].reshape(-1, 3)[some] - 1, np.maximum(flat[:, :, 1, :3] + 1, 0)]
+    # (an arrow's colour is that between two points of its line: nearly gravity's where it stands)
+    at = (tip + base) / 2
+    hue = says[:, 0, 0, :3] - v['glow'] * palette(level(at[:, 0], np.c_[0 * at[:, 1], np.sin(at[:, 1]), np.cos(at[:, 1])]))
+    return {name: max((float(np.abs(q).max(initial=0)) for q in values)) for name, values in (('size', size), ('tilt', turned), ('told', told), ('hue', [hue]))}
+
+
+def shaped(parts, data, v):
+    """The strips and the arrows wrong in each way they may be."""
+    split = 2 * (v['steps'] + 1)
+    for what, part in (('strips', np.s_[:, :split]), ('arrows', np.s_[:, split:])):
+        a, b = parts.copy(), data.copy()
+        middle = a[part].reshape(len(a), -1, 2 if what == 'strips' else 3, 4)
+        a[part] = (middle + 0.1 * (middle - middle.mean(2, keepdims=True))).reshape(a[part].shape)
+        yield f'{what} a tenth wider', a, data
+        # (turned round their middles, each as long as it was)
+        a = parts.copy()
+        middle = a[part].reshape(len(a), -1, 2 if what == 'strips' else 3, 4)
+        ends = middle[:, :, -2:]
+        q = np.stack([ends[..., 0], np.arctan2(ends[..., 1], ends[..., 2])], -1)
+        at, r = q.mean(2, keepdims=True), rays.r_of(q.mean(2, keepdims=True)[..., 0])
+        d = (q - at) * np.stack([np.ones_like(r), r], -1)
+        d = np.cos(0.5) * d + np.sin(0.5) * np.stack([-d[..., 1], d[..., 0]], -1)
+        q = at + d / np.stack([np.ones_like(r), r], -1)
+        middle[:, :, -2:, :3] = np.stack([q[..., 0], np.sin(q[..., 1]), np.cos(q[..., 1])], -1)
+        a[part] = middle.reshape(a[part].shape)
+        yield f'{what} askew', a, data
+        b[part][:, 0, 0, :3] *= 0.9
+        yield f'{what} with a corner darker', parts, b
+        b = data.copy()
+        b[part][:, :, 1, :3] = 1.0
+        yield f'{what} without an outline', parts, b
+    b = data.copy()
+    b[:, split:, 0, :3] *= 0.9
+    yield 'arrows darker', parts, b
 
 
 def wrong(lines, v):
@@ -162,9 +244,13 @@ def check(of):
     v = rays.D['view']['lines']
     lines = read(v)
     bad, most = wrong(lines, v)
+    limits = {'size': MAX_SIZE, 'tilt': MAX_TILT, 'told': MAX_TOLD, 'hue': MAX_HUE}
+    off = shape(*corners(v), v)
+    bad += [f'{k} {off[k]:.2g}' for k in off if off[k] > limits[k]]
     tried = [(name, wrong(other, v)[0]) for name, other in spoiled(lines)]
+    tried += [(name, any(q > limits[k] for k, q in shape(parts, data, v).items())) for name, parts, data in shaped(*corners(v), v)] if lines else []
     blind = [name for name, found in tried if not found]
     print(f'{of}, the {len(lines)} field lines against the field: {1000 * most["aside"]:.1f} mm aside at most, arrows {most["arrow"]:.3f} rad off it, '
-          f'colours {most["shade"]:.1g}' + (f': WRONG: {"; ".join(sorted(set(bad))[:6])}' if bad else '')
+          f'colours {most["shade"]:.1g}, sizes {1000 * off["size"]:.2f} mm, tilted {off["tilt"]:.2g}, what corners say {off["told"]:.1g}, arrows {off["hue"]:.1g} off the colour of their place' + (f': WRONG: {"; ".join(sorted(set(bad))[:6])}' if bad else '')
           + f'; spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed'))
     return not bad and not blind and bool(tried)

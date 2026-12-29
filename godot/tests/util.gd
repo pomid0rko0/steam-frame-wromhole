@@ -283,7 +283,8 @@ static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 
 
 ## What tools/compare/curved.py traces each eye's rays by: the space, the head as the renderer has it, the
-## eyes' poses and frusta, the foveation; no bodies yet (balls: {c, r}, cubes: {c, e1, e2, half}).
+## eyes' poses and frusta, where the headset says they look (in the room: with no eye tracking, ahead), the
+## foveation; no bodies yet (balls: {c, r}, cubes: {c, e1, e2, half}).
 static func rays(main: Main, hmd: XRInterface) -> Dictionary:
 	var hp: Array = main._head_pose
 	var eyes := []
@@ -294,7 +295,7 @@ static func rays(main: Main, hmd: XRInterface) -> Dictionary:
 	var sp: WormholeSpace = main.space
 	return {"profile": [sp.rho0, sp.h, sp.fillet], "lift": sp.lift, "size": [hmd.size.x, hmd.size.y],
 		"head": {"l": hp[0], "n": v3(hp[1]), "frame": Array(hp[2]).map(v4), "pos": v3(main.camera.transform.origin)},
-		"eyes": eyes, "balls": [], "cubes": [],
+		"eyes": eyes, "gaze": v3(hmd.head.basis * (Vector3.FORWARD if hmd.gaze == Vector3.ZERO else hmd.gaze)), "balls": [], "cubes": [],
 		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
 
 
@@ -309,7 +310,8 @@ static func seen(main: Main) -> Dictionary:
 		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
 			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
 			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
-			"glow": Renderer.ARROW_GLOW}}
+			"glow": Renderer.ARROW_GLOW, "wide": Renderer.LINE_WIDTH, "edge": Renderer.ARROW_RIM,
+			"arrow": [Renderer.ARROW_LENGTH, Renderer.ARROW_HALF]}}
 
 
 static func save_json(d: Dictionary, path: String) -> void:

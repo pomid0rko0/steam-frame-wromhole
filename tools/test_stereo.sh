@@ -173,7 +173,7 @@ for c in 0 1 2 3 4 5; do
 	scene check$c "chk$c pln$c$([ $c -ge 4 ] || echo " fov$c fpl$c")" --resolution 640x360 --fixed-fps 60 -s res://tests/multiview_check.gd -- "$OUT" $c $g
 done
 # the gravity view (main.set_gravity_view): the floor coloured by gravity (gra), then also the arrows
-# (arr); with the balls and the cube, and without them (grp, arp). The lines themselves and foveation are
+# (arr); with the balls and the cube, and without them (grp, arp). Each line apart, and with foveation, is
 # view.py's
 for c in 0 1 2 3; do
 	want gravity$c || continue

@@ -17,13 +17,14 @@ Checks per eye:
     (Backdrop). At most MAX_WRONG of them may be more than MAX_COLOUR off. An eye with less than
     MIN_JUDGED of its background judged, or with background on less than MIN_BACKGROUND of the
     picture, fails: nobody looked at it;
-  every pixel, the bodies' too: its colour is one that must be there or next to it, but for single pixels and
-    small spots, where a hair of the ray's direction decides (Near): nothing is there that must not be;
+  every pixel, the bodies' too: its colour is one that must be there or next to it, but for single pixels, and
+    small spots where a hair of the ray's direction decides (Near): nothing is there that must not be;
+  with foveation, that its texture is the sharpest where the eye looks (check_gaze);
   bodies: which body each pixel shows is worked out from the rays too (Bodies), the front one of all,
     whether a mesh of the app's draws it, by the pixel, or the picture's quad or foveation's texture, by
     the texel. The picture's red (balls) and green (cubes) are held against that:
-      - no more than MAX_FAR pixels show a body farther than MAX_EDGE px from where one must be (but an
-        image thinner than a pixel, which the ray at its centre passes by: thin), and no more lack one
+      - no more than MAX_FAR pixels in all show a body farther than MAX_EDGE px from where one must be (but an
+        image thinner than a pixel, which the ray at its centre passes by: thin), or lack one
         deeper than MAX_DEEP px inside it, or show the kind behind it there;
       - each body, and each image light makes of it round the throat, is there: MIN_THERE of its pixels
         that have no other of its kind next to them show it within REACH px, and so do all but MAX_BARE of
@@ -36,9 +37,9 @@ Checks per eye:
         where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
         their texels;
-  the check itself: a limit loosened too far or a view nobody looks at would show in no right picture, so
+  the check itself: a limit so loose that a wrong eye passes or a view nobody looks at would show in no right picture, so
     the picture is spoiled each way a wrong eye may look, and each must fail that very check, or the eye
-    does. The background (spoiled): black, the other eye's, moved by a pixel, whole or a view of it, a small black square here and there. The
+    does (a spoil so small that a right eye may be as far off is not tried: how many are not is printed). The background (spoiled): black, the other eye's, moved by a pixel, whole or a view of it, a black square here and there. The
     bodies (Bodies.spoiled): each gone, each of its images gone, each patch of them gone, each moved by a
     pixel each way, a pixel larger and smaller, each drawn over one of the other kind that hides it, those the
     floor in the curved zone hides drawn over it; all of the texture's gone, and moved by a pixel.
@@ -58,9 +59,12 @@ from scipy.spatial.distance import cdist
 
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
-MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
+MAX_FAR = 10            # px of both together: right eyes have up to 8
 MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
                         # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
+MAX_GAP = 3             # px: nor, along the rows and the columns, one of a grid (GRID) all rays of which meet it, but each another
+                        # image, with gaps between: those next to the line across the throat, thinner than a pixel
+GAP = 6                 # px: none so far round one is tried
 MAX_WIDE = 2.0          # of the picture's widest texel, across and down together: nor may there be none so far round
                         # where a pixel's own rays meet a body and foveation's texture draws it
 GRID = 4                # px between the pixels asked that
@@ -92,17 +96,20 @@ NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
 RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
 MAX_COLOUR = 3          # of 255, any channel: the GPU's float32 and the picture's 8 bits
 NEXT = 1                # px: a pixel's colour is one of those that must be as near, or between them (Near)
-MAX_SPOT = 35           # px: of a spot no colour near explains, but where a hair decides what a texel shows (Backdrop.undecided):
-                        # right ones up to 28; there
+MAX_SPOT = 35           # px: of a spot no colour near explains, where a hair decides what a texel shows (Backdrop.undecided), or
 MAX_SPOT_TEXELS = 4     # texels, as much as one of foveation's texture spreads over: which of two things it shows a
                         # hair may decide; or
 MAX_SPOT_LONG = 4       # texels from end to end (a line too many is long and thin)
+MAX_SURE = 15           # px, and a texel, but no more than MAX_SPOT: of one no hair decides (9, or 11 of half a texel), but one
+                        # pixel across next to field lines
 MAX_STRANGE = 0.004     # of the picture: all of them together. Right ones up to 0.0027,
-MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00012,
-MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00037
+MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00015,
+MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00033
 HAIR = 0.5              # rad: light that has turned so much more or less a quarter of a pixel off shows another thing
 SQUARE = 12             # px: a black square as wide, or three texels, must be noticed, tried
 SQUARES = 160           # px apart
+SPECK = 5               # px: and one as wide, or two texels in all, where no hair decides what is there
+TRIED = 70, 8, 8        # px, and texels in all or from end to end: a spot of more must be noticed
 MAX_WRONG = 0.002       # of the background: where a hair of the ray's direction decides (the photon
                         # sphere's rings, the sun's rim) a right eye has up to half of this, and the
                         # background moved by one pixel ten times this
@@ -114,6 +121,7 @@ MIN_VIEW = 0.01         # of the picture: a view of the background as large is s
 MIN_WEIGHT = 0.02       # and one whose colour can make it strange
 MIN_SHARE = 1e-3        # a texel's share of a pixel's colour from which it can show in 8 bits
 MAX_GOING = 5e-4        # of the picture
+MAX_GAZE = 0.015        # of its width: foveation follows the gaze no closer (Foveation.GAZE_SLACK of half of it), and by whole pixels
 ROUND = np.add.outer(np.abs(np.arange(-2, 3)), np.abs(np.arange(-2, 3))) < 4         # within 2 px and a bit
 QUARTERS = np.array([(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]).T[..., None]   # px off a centre
 CLOSE = np.linspace(-0.36, 0.36, 17)[:, None]      # and as far off along the way to the throat's centre in the picture
@@ -256,11 +264,12 @@ def load(scene):
         e3 = np.linalg.svd(M)[2][-1]          # orthogonal to the other three
         CUBES.append((C, np.array([e1, e2, e3, N]), c['half']))
     # which bodies are drawn as the curved zone's (Renderer._zone_bodies): meshes, up to ZONE_IMAGES images of
-    # each. The app says which: not what they look like, but by the pixel or by the texel of foveation
-    ZONED = D.get('zone')
-    if ZONED is None:
-        ZONED = [np.linalg.norm(C[:3]) < Rout + size for C, size in BALLS + [(C, np.sqrt(3.0) * half) for C, _, half in CUBES]]
-    ZONED = np.array(ZONED, bool)
+    # each. Those that reach into it, whatever the app says: rays look for the others out in the flat universes alone, and one
+    # wrongly left out would be missing here as well. And those the app draws so besides: that changes not what they look like, but
+    # whether by the pixel or by the texel of foveation
+    ZONED = np.array([np.linalg.norm(C[:3]) < Rout + size for C, size in BALLS + [(C, np.sqrt(3.0) * half) for C, _, half in CUBES]], bool)
+    if D.get('zone') is not None:
+        ZONED |= np.array(D['zone'], bool)
 
 
 def seg_ball(P0, P1, C, rad):
@@ -778,10 +787,15 @@ class Texels:
                 turn[j] = (0 if start is not None else more['turned'][j]) + np.arctan2(np.linalg.norm(np.cross(x, y), axis=1), np.sum(x * y, 1))
         return body, far, turn, direct
 
-    def covered(self):
-        """The pixels that mix a texel whose ray meets a body, whether the texture has that one or a mesh."""
+    def covered(self, pixels=None):
+        """The pixels that mix a texel whose ray meets a body, whether the texture has that one or a mesh. With pixels: with
+        foveation only the texels these mix, and none without it, where a pixel is but its own ray's."""
         body = np.zeros(self.px.size, bool)
         body[self.used] = self.meet()[0] >= 0
+        if pixels is not None:
+            mine = np.zeros_like(body)
+            mine[self.texels(pixels) if FOVEA else []] = True
+            body &= mine
         return self.share(body) > MIN_SHARE
 
     def footprint(self, x):
@@ -928,15 +942,31 @@ def spoiled(img, other, back):
         yield name, np.where((here & np.roll(here, by, axis))[..., None], moved, img)
 
 
+def check_gaze(of, side_i):
+    """Whether foveation's texture is the sharpest where this eye looks (the json's gaze, the headset's), and as sharp for
+    both. The place is the app's (fovea), and all else is worked out by it: with the other eye's a picture is right, and blurred
+    where this one looks."""
+    if not FOVEA:
+        return True
+    lt, rt, bt, tp = D['eyes'][side_i]['frustum']
+    x, y, back = np.array(D['gaze']) @ np.array(D['eyes'][side_i]['basis'], float).T
+    at = np.clip([(x / -back - lt) / (rt - lt) * W, (tp - y / -back) / (tp - bt) * H] if back < 0 else [W / 2, H / 2], 0, [W, H])
+    aside = float(np.hypot(*(at - FOVEA[4 * side_i:4 * side_i + 2])))
+    ok = aside <= MAX_GAZE * W + 1 and FOVEA[2:4] == FOVEA[6:8]
+    print(f'{of}: the picture is the sharpest {aside:.1f} px from where the eye looks' + ('' if ok else ', WRONG'))
+    return ok
+
+
 def check_eye(pre, side_i, eye_name):
     names = ('left', 'right')
     img, other = (np.asarray(Image.open(f'{pre}_app_{name}.png').convert('RGB'), int)
                   for name in (eye_name, names[1 - names.index(eye_name)]))
     back = Backdrop(side_i)
     bodies = Bodies(back)
-    mixed = back.covered()
-    _, ok, line, off = check_background(img, back, mixed)
+    # where the picture shows no body and a ray meets one, it is the background that is wrong
+    mixed = back.covered(~open_background(img))
     near = Near(*bodies.colours(), back)
+    _, ok, line, off = check_background(img, back, mixed)
     strange, more = near.wrong(img)
     print(f'{eye_name}: eye l {back.l0:.3f} | {line} | {more}')
     # The check must notice a spoiled eye here and now, or its PASS says nothing: a limit loosened
@@ -945,7 +975,9 @@ def check_eye(pre, side_i, eye_name):
     blind = [name for name, (_, passes) in tried.items() if passes]
     own = Near(img, img, back)
     spots = {name: near.wrong(bad)[0] for name, bad in squares(img, near.texel) if own.foreign(bad)}
+    spots.update((name, near.wrong(black, box, near.strange(img))[0]) for name, (box, black) in specks(img, own))
     blind += [name for name, noticed in spots.items() if not noticed]
+    blind += [f'no {what}, for none is tried' for what in ('black square', 'black speck') if not any(what in name for name in spots)]
     least = min(tried, key=lambda name: tried[name][0])
     print(f'{eye_name}, its background spoiled {len(tried) + len(spots)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed')
           + f'; the least, {least}, {100 * tried[least][0]:.1f}% of another colour')
@@ -960,6 +992,7 @@ def check_eye(pre, side_i, eye_name):
     none = [what for what, group, k in (('ball', BALLS, 1), ('cube', CUBES, 2)) if group and not (bodies.want == k).any()]
     if none:
         print(f'{eye_name}: no {" and no ".join(none)} to see from here')
+    ok &= check_gaze(eye_name, side_i)
     return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not none
 
 
@@ -992,7 +1025,8 @@ def check_bodies(of, bodies, img, show, fine):
         tried.append(("all the texture's gone", off(np.where(way, bodies.back.seen, img))))
         tried += [(f"all the texture's {name}", off(np.where(way, np.roll(img, by, axis), img))) for name, by, axis in MOVES]
     blind = [name for name, found in tried if not found]
-    print(f'{of}, the bodies spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed'))
+    print(f'{of}, the bodies spoiled {len(tried)} ways: ' + (f'NOT NOTICED: {", ".join(blind)}' if blind else 'each noticed')
+          + f'; {bodies.untried} more change too little to try')
     return bool(tried) and not blind
 
 
@@ -1012,13 +1046,13 @@ class Near:
         """The pixels nothing explains, of the part box of a picture."""
         return any_channel((img < self.low[box]) | (img > self.high[box])) & self.known[box]
 
-    def spots(self, off):
-        """The spots of more than FEW px in a mask, the largest first: how many pixels, how many texels' worth that
+    def spots(self, off, few=FEW):
+        """The spots of more than few px in a mask, the largest first: how many pixels, how many texels' worth that
         is, how many texels long, and where."""
         spot, _ = ndimage.label(ndimage.binary_dilation(off, np.ones((3, 3))), np.ones((3, 3)))
         size, out = np.bincount(spot[off], minlength=1), []
         boxes = ndimage.find_objects(spot)
-        for i in np.flatnonzero(size > FEW):
+        for i in np.flatnonzero(size > few):
             box = boxes[i - 1]
             y, x = np.nonzero(off[box] & (spot[box] == i))
             at = y + box[0].start, x + box[1].start
@@ -1026,8 +1060,8 @@ class Near:
                         (int(at[1].mean()), int(at[0].mean()))))
         return sorted(out, reverse=True)
 
-    def large(self, spots, times=1):
-        return [q for q in spots if q[0] > times * MAX_SPOT and (q[1] > times * MAX_SPOT_TEXELS or q[2] > times * MAX_SPOT_LONG)]
+    def large(self, spots):
+        return [q for q in spots if q[0] > MAX_SPOT and (q[1] > MAX_SPOT_TEXELS or q[2] > MAX_SPOT_LONG)]
 
     def decided(self, off):
         """The pixels of a mask no texel of which a hair decides."""
@@ -1041,11 +1075,12 @@ class Near:
         return out
 
     def foreign(self, img, box=np.s_[:, :]):
-        """Whether another picture, this one but for the part img, has a spot twice as large as may be, and more, of what is
-        not in this one there."""
+        """Whether another picture, this one but for the part img, has so large a spot of what is not in this one there that it must
+        be noticed (TRIED: not by the limits, or those loosened would leave nothing to notice)."""
         off = np.zeros((H, W), bool)
         off[box] = self.strange(img, box)
-        return bool(self.large(self.spots(off), 2))
+        px, texels, long = TRIED
+        return any(q[0] > px and (q[1] > texels or q[2] > long) for q in self.spots(off))
 
     def wrong(self, img, box=np.s_[:, :], rest=None):
         """Whether there is a spot too large, or too many, and a line to print. Of a part of a picture: rest, the strange pixels
@@ -1059,7 +1094,8 @@ class Near:
             rest = self.decided(off)
             by_lines = int((rest & self.lines).sum())
             left = int(rest.sum()) - by_lines
-            large = [q for q in self.spots(rest) if q[0] > MAX_SPOT]
+            # (a line's edge along a row of pixels is another's for many of them, one pixel across)
+            large = [q for q in self.spots(rest & ~(self.lines & ~ndimage.binary_opening(rest, np.ones((2, 2)))), MAX_SURE) if q[1] > 1 or q[0] > MAX_SPOT]
         size, texels, long, at = (large or spots or [(0, 0.0, 0.0, None)])[0]
         many = n > MAX_STRANGE * W * H or left > MAX_DECIDED * W * H or by_lines > MAX_BY_LINES * W * H
         return bool(large) or many, f'{n} px nothing explains, {left} of them no hair decides, nor {by_lines} by the lines, {len(large)} spots too large' + (
@@ -1076,6 +1112,22 @@ def squares(img, texel):
             yield f'a black square at ({x}, {y})', bad
 
 
+def specks(img, own):
+    """The part of a picture that is a smaller one, of SPECK px or two texels and more, where no hair decides what is there (own: the
+    picture's Near of itself)."""
+    boxes, there = {}, np.zeros((H, W), bool)
+    for y in range(SQUARES // 4, H, SQUARES // 2):
+        for x in range(SQUARES // 4, W, SQUARES // 2):
+            wide = max(SPECK, int(np.ceil(1.5 * np.sqrt(own.texel[y, x]))))
+            boxes[f'a black speck at ({x}, {y})'] = box = np.s_[y:y + wide, x:x + wide]
+            there[box] = True
+    sure = own.decided(there)
+    for name, box in boxes.items():
+        black = np.zeros_like(img[box])
+        if (sure[box] & own.strange(black, box)).all():
+            yield name, (box, black)
+
+
 def apart(which, kind):
     """The pixels of things (which: a thing's number, -1 none) round which, a pixel past REACH, there is
     nothing of the same kind but the thing itself: what must show it, or it is missing."""
@@ -1086,6 +1138,14 @@ def apart(which, kind):
             near = np.s_[dy:dy + H, dx:dx + W]
             alone &= (padded[near] == which) | (kinds[near] != kind)
     return alone
+
+
+def image_of(n0, rays, C, turn):
+    """Which image of what stands at C (R^4's xyz) each ray from n0 meets after that turn: twice the whole turns it has made
+    round the throat on its way to C, and one more if it goes the longer way round. (By the half turns to where it meets the
+    thing one image would be two, where they are about a whole number.)"""
+    to = np.mod(np.arctan2(np.sum(C * rays[:, 1:], 1), np.linalg.norm(rays[:, 1:], axis=1) * (C @ n0)), 2 * np.pi)
+    return np.maximum(2 * np.round((turn - to) / (2 * np.pi)).astype(int) + (to > np.pi), 0)
 
 
 class Bodies:
@@ -1137,6 +1197,7 @@ class Bodies:
         all_across, filled = np.zeros((2, H, W), bool)
         all_across[y, x], filled[y, x] = self.fills(x, y, own[y, x], turn.reshape(H, W)[y, x])
         self.sure = (self.sure | (self.mesh & filled)) & self.known
+        self.gaps = np.where(grid & self.mesh & all_across & ~filled, own, 0)
         # and, whatever its texels' centres meet, somewhere within the widest texel's reach (on a grid: an
         # image the texels pass by comes up at a lone pixel of a right eye too)
         self.crossed = np.where(~self.mesh & all_across, own, 0)
@@ -1193,12 +1254,8 @@ class Bodies:
         return across, filled
 
     def numbered(self, rays, body, turn):
-        """Which image of its body (-1 none) each ray meets: twice the whole turns it has made round the throat on its
-        way to the body's centre, and one more if it goes the longer way round. (By the half turns to where it
-        meets the body one image would be two, where they are about a whole number.)"""
-        C = np.array([b[0][:3] for b in BALLS + CUBES] + [np.zeros(3)])[body]
-        to = np.mod(np.arctan2(np.sum(C * rays[:, 1:], 1), np.linalg.norm(rays[:, 1:], axis=1) * (C @ self.back.n0)), 2 * np.pi)
-        return np.maximum(2 * np.round((turn - to) / (2 * np.pi)).astype(int) + (to > np.pi), 0)
+        """Which image of its body (-1 none) each ray meets."""
+        return image_of(self.back.n0, rays, np.array([b[0][:3] for b in BALLS + CUBES] + [np.zeros(3)])[body], turn)
 
     def kinds(self, body):
         return np.where(body < 0, 0, np.where(body < len(BALLS), 1, 2))
@@ -1309,7 +1366,7 @@ class Bodies:
         if fine is not None:
             astray &= ~fine
         astray, lacking = int(astray.sum()), int(lacking.sum())
-        if any and max(astray, lacking) > MAX_FAR:
+        if any and astray + lacking > MAX_FAR:
             return ['far'], None
         there = np.zeros((H, W), bool)
         for k in (1, 2):
@@ -1317,8 +1374,10 @@ class Bodies:
         bare, far = self.sure.copy(), np.zeros((H, W), bool)
         for k in (1, 2):
             bare &= (self.want != k) | ~ndimage.binary_dilation(show == k, ROUND)
-            if (self.crossed == k).any():
-                far |= (self.crossed == k) & (ndimage.distance_transform_cdt(show != k, 'taxicab') > self.wide)
+            here, gaps = self.crossed == k, self.gaps == k
+            if here.any() or gaps.any():
+                off = ndimage.distance_transform_cdt(show != k, 'taxicab')
+                far |= here & (off > self.wide) | gaps & (off > MAX_GAP)
         bare = int((bare | far).sum())
         if any and bare > self.most_bare:
             return ['bare'], None
@@ -1331,8 +1390,8 @@ class Bodies:
         ball = np.r_[self.code == 1, np.arange(len(BALLS) + len(CUBES)) < len(BALLS)]
         grown = np.abs(grown) / (FEW + np.where(ball, MAX_GROWN_BALL, MAX_GROWN) * self.long)
         aside = np.hypot(*(self.centred(show) - self.centres))
-        faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR), (lacking, 'inside a body lack it', MAX_FAR),
-                                                    (bare, 'of a body show none near', self.most_bare)) if n > most]
+        faults = [f'{n} px {what}' for n, what, most in ((astray, 'show a body where none is near', MAX_FAR - lacking), (lacking, 'inside a body lack it', MAX_FAR - astray),
+                                                    (bare, 'of a body show none near', self.most_bare)) if n > max(most, 0)]
         for bad, what in ((share < MIN_THERE, 'missing'), (gain > 1, 'moved'), (grown > 1, 'of another size')):
             faults += [f'{self.name(i)} {what}' for i in np.nonzero(bad)[0]]
         faults += [f'a patch {aside[i]:.2f} px aside, at ({self.centres[1, i]:.0f}, {self.centres[0, i]:.0f})' for i in np.nonzero(aside > MAX_OFFSET)[0]]
@@ -1454,6 +1513,7 @@ class Bodies:
         def gone(here):
             # with what of it a picture has a pixel or two past where it must be
             return np.where(here | (ndimage.binary_dilation(here, np.ones((3, 3)), REACH) & (self.want == 0)), 0, show)
+        self.untried = int((np.bincount(self.number[self.number >= 0], minlength=len(self.names)) >= FEW).sum() - (self.sizes[:len(self.names)] >= FEW).sum())
         for i in np.nonzero(self.sizes >= FEW)[0]:
             yield f'{self.name(i)} gone', gone(self.number == i if i < len(self.names) else whose == i - len(self.names))
         clear = self.sure & apart(self.patch, self.want)
@@ -1477,6 +1537,8 @@ class Bodies:
             for how, kinds in bad.items():
                 if (kinds != show).sum() >= max(MIN_CHANGED, FEW + MIN_ROUND * long[b]):
                     yield f'{self.name(len(self.names) + b)} {how}', kinds
+                else:
+                    self.untried += 1
         for k in (1, 2):
             y, x = np.nonzero((self.want == k) & self.known)
             e, more = D['eyes'][self.back.side], {}
@@ -1490,6 +1552,13 @@ class Bodies:
                     bad = show.copy()
                     bad[y[on], x[on]] = 3 - k
                     yield f'{self.name(len(self.names) + behind)} over {self.name(len(self.names) + front)}', bad
+        for k in (1, 2):
+            y, x = np.nonzero(self.gaps == k)
+            # (where so many may be bare, most_bare, one says nothing)
+            if len(y) and not self.most_bare:
+                i = len(y) // 2
+                here = np.abs(np.arange(H) - y[i])[:, None] + np.abs(np.arange(W) - x[i]) <= GAP
+                yield f'none round ({x[i]}, {y[i]})', np.where(here & (show == k), 0, show)
         if abs(lift) < Rout:
             # (what is behind the floor by every GRID-th pixel)
             y, x = np.nonzero((np.add.outer(np.arange(H) % GRID, np.arange(W) % GRID) == 0) & self.floor)

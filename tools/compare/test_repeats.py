@@ -53,7 +53,9 @@ class Repeats(unittest.TestCase):
         bodies = curved.Bodies(curved.Backdrop(0))
         self.assertEqual((bodies.want.item(), bodies.image.item()), (1, 2000))
         for colour, shown in (([255, 0, 0], 1), ([0, 0, 0], 0)):
-            self.assertEqual(bodies.shows(np.full((1, 1, 3), colour)).item(), shown)
+            show = bodies.shows(np.full((1, 1, 3), colour))
+            self.assertEqual(show.item(), shown)
+            self.assertEqual(bool(bodies.wrong(show)[0]), not shown)
 
     def test_split(self):
         data = scene()
