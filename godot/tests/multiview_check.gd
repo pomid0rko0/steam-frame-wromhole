@@ -176,7 +176,8 @@ func _show(s: Array) -> void:
 		print("foveation ", main.foveation.level)
 	if main.renderer.gravity_view != s[3] or (main.foveation.level > 0) != s[4]:
 		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
-	main.foveation.probe_room = 1 << 24 if s[4] else 0      # as in the headset's picture, that is so much larger
+	# as in the headset's picture, that is so much larger: only the strongest foveation's texture is a small one there
+	main.foveation.probe_room = 1 << 24 if level == Foveation.LEVELS.size() else 0
 	main.foveation.show = mode == "zones"
 	main.foveation.shows = {"probe": Foveation.Shows.PLACES, "lens": Foveation.Shows.LENS}.get(mode, Foveation.Shows.PICTURE)
 	main.renderer.floor_mat.set_shader_parameter("fov_probe", mode == "probe")

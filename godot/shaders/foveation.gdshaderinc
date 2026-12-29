@@ -17,7 +17,7 @@
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
-// In a small texture the tiles that none may are not probed (foveation.gd's probe_room), and if there are no others there is nothing to sort.
+// In a small texture the tiles that none may are not probed (foveation.gd's probe_room); if there are no others, a ray goes from every texel at once.
 // PROBE: where nine rays of each tile come to, and whether the whole tile sees one smooth piece of the floor or the sky. Such
 // tiles' texels take their places from the nine (FILL), the others are split or go to RAYS.
 // PROBE and RAYS are each built with FLOOR_IN_ZONE too: then they search for the floor in the zone (geo_floor). That search, even unused, takes
@@ -794,7 +794,7 @@ bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
 	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
 	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
 	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
-	if (any(greaterThan(i1 - i0, ivec2(3)))) return false;
+	// (one that is seen mostly ends at its first square)
 	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
 		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
 		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;

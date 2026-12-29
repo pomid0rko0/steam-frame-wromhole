@@ -20,6 +20,7 @@ const LISTS := 10
 # what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
 const HIDDEN_SIDE := 96
 const HIDDEN_REACH := 1.8
+const FRAME_MOVED := 2e-3          # m a metre ahead: an eye's picture that far off is another one (a frame's rounding is a thousandth of that)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
 # tiles' first rays, after the whole texture
 const TS_BEGIN := "foveation begin"
@@ -50,7 +51,8 @@ enum Shows {PICTURE, ALONE, PLACES, LENS}
 var shows := Shows.PICTURE
 # The tiles of 8 x 8 texels there are, both eyes', from which on SORT has wide ones probed, and those whose rays need no search for the floor in the zone.
 # Such a ray is so cheap that in a small texture the probes, and the passes that wait for them, take longer than all of its rays. The headset's has 19602
-# under the strongest foveation and 146882 without. A test's small picture has it set, or the headset's way without foveation would go unseen.
+# under the strongest foveation (there they cost more than they save), 34322 (not measured), 48672 (they save a seventh), 69938 (not measured) and 89888 (a quarter)
+# under the weaker ones and 146882 without. A test's small picture has it set, or the headset's way at these would go unseen.
 var probe_room := 28000
 var count_copies := false           # Bench sets this before _build, never when timing
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
@@ -62,6 +64,9 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
+
+## An eye sees another part of the plane ahead than at the last time, or it is the first: what the lenses hide of it may be another too (set_hidden).
+signal picture_moved
 
 var _rd: RenderingDevice
 var _shaders := {}                  # by _build's names -> RID
@@ -92,7 +97,7 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles by what is to be done with them (foveation.gdshaderinc's Tiles)
 var _hidden: RID                    # what the lenses never show (foveation.gdshaderinc's Hidden)
-var _mask := []                     # the mesh that is from (set_hidden)
+var _frames: Array[PackedVector2Array] = []   # each eye's picture: its corners' rays, a metre ahead (picture_moved)
 var _hidden_bits := PackedByteArray()  # as the buffer takes it; empty: sent
 var _groups: RID                    # its lists' dispatches (_stage)
 var _fills: RID                     # and what fills those that show one smooth thing (its Fills)
@@ -128,62 +133,44 @@ func set_space(numbers: PackedVector4Array) -> void:
 
 
 ## What the lenses never show of the two pictures: the arrays of OpenXRVisibilityMask's mesh, triangles of points (x, y) a metre ahead of the eye z,
-## empty for none. SORT leaves out the tiles that are all in there: nothing shows them, and that is a sixth of the picture. A square counts if it is
-## hidden and so are all round it, so what is taken for hidden never reaches what is seen.
+## empty for none. SORT leaves out the tiles that are all in there, nothing shows them: a ninth of all without foveation,
+## fewer the coarser the texels. A square counts if it is hidden or out of the picture and so are all round it, so what is taken for hidden never
+## reaches what is seen.
 func set_hidden(mesh: Array) -> void:
-	if mesh == _mask:
-		return
-	_mask = mesh
+	_mutex.lock()
+	var frames := _frames.duplicate()
+	_mutex.unlock()
 	var bits := PackedInt32Array()
 	bits.resize(2 * HIDDEN_SIDE * HIDDEN_SIDE / 32)
 	var points: PackedVector3Array = mesh[Mesh.ARRAY_VERTEX] if not mesh.is_empty() else PackedVector3Array()
 	var corners: PackedInt32Array = mesh[Mesh.ARRAY_INDEX] if not mesh.is_empty() else PackedInt32Array()
-	for v in 2:
-		var tris := PackedVector2Array()       # in squares from the first one's corner
+	for v in frames.size() if not corners.is_empty() else 0:
+		var picture := PackedVector2Array()
+		for i in [0, 1, 2, 2, 3, 0]:
+			picture.append(_square(frames[v][i]))
+		var tris := PackedVector2Array()
 		for i in corners:
 			if int(points[i].z) == v:
-				tris.append((Vector2(points[i].x, points[i].y) / HIDDEN_REACH * 0.5 + Vector2(0.5, 0.5)) * HIDDEN_SIDE)
-		if not tris.is_empty():
-			_hide_squares(tris, bits, v * HIDDEN_SIDE * HIDDEN_SIDE)
+				tris.append(_square(Vector2(points[i].x, points[i].y)))
+		_hide_squares(picture, tris, bits, v * HIDDEN_SIDE * HIDDEN_SIDE)
 	_mutex.lock()
 	_hidden_bits = bits.to_byte_array()
 	_mutex.unlock()
 
 
-## The bits from first on of the squares the triangles hide.
-static func _hide_squares(tris: PackedVector2Array, bits: PackedInt32Array, first: int) -> void:
-	# the squares' corners in a triangle, row by row, or past them all: out of the picture
+## Where a point of the plane a metre ahead is, in squares from the first one's corner.
+static func _square(at: Vector2) -> Vector2:
+	return (at / HIDDEN_REACH * 0.5 + Vector2(0.5, 0.5)) * HIDDEN_SIDE
+
+
+## The bits from first on of the squares out of the picture or in one of the triangles tris.
+static func _hide_squares(picture: PackedVector2Array, tris: PackedVector2Array, bits: PackedInt32Array, first: int) -> void:
 	var side := HIDDEN_SIDE + 1
-	var on := PackedByteArray()
+	var on := PackedByteArray()        # a square's corner is hidden, row by row
 	on.resize(side * side)
 	on.fill(1)
-	var box := Rect2(tris[0], Vector2.ZERO)
-	for at in tris:
-		box = box.expand(at)
-	var x0 := maxi(ceili(box.position.x), 0)
-	var x1 := mini(floori(box.end.x), side - 1)
-	for y in range(maxi(ceili(box.position.y), 0), mini(floori(box.end.y), side - 1) + 1):
-		for x in range(x0, x1 + 1):
-			on[y * side + x] = 0
-	for k in range(0, tris.size(), 3):
-		var t := [tris[k], tris[k + 1], tris[k + 2]]
-		var low := minf(minf(t[0].y, t[1].y), t[2].y)
-		var high := maxf(maxf(t[0].y, t[1].y), t[2].y)
-		for y in range(maxi(ceili(low), 0), mini(floori(high), side - 1) + 1):
-			var from := INF
-			var to := -INF
-			for e in 3:
-				var a: Vector2 = t[e]
-				var b: Vector2 = t[(e + 1) % 3]
-				if minf(a.y, b.y) <= y and maxf(a.y, b.y) >= y:
-					var x: float = a.x if a.y == b.y else lerpf(a.x, b.x, (y - a.y) / (b.y - a.y))
-					from = minf(from, x)
-					to = maxf(to, x)
-					if a.y == b.y:
-						from = minf(from, b.x)
-						to = maxf(to, b.x)
-			for x in range(maxi(ceili(from - 1e-3), 0), mini(floori(to + 1e-3), side - 1) + 1):
-				on[y * side + x] = 1
+	_fill(picture, on, 0)
+	_fill(tris, on, 1)
 	# a square's four corners and those of all round it: four in a row, then four such rows
 	var rows := PackedByteArray()
 	rows.resize(side * side)
@@ -200,6 +187,27 @@ static func _hide_squares(tris: PackedVector2Array, bits: PackedInt32Array, firs
 			if rows[a + x] & rows[b + x] & rows[c + x] & rows[d + x]:
 				var n := first + y * HIDDEN_SIDE + x
 				bits[n >> 5] |= 1 << (n & 31)
+
+
+## Sets the squares' corners in the triangles to value.
+static func _fill(tris: PackedVector2Array, on: PackedByteArray, value: int) -> void:
+	var side := HIDDEN_SIDE + 1
+	for k in range(0, tris.size(), 3):
+		var t := [tris[k], tris[k + 1], tris[k + 2]]
+		var low := minf(minf(t[0].y, t[1].y), t[2].y)
+		var high := maxf(maxf(t[0].y, t[1].y), t[2].y)
+		for y in range(maxi(ceili(low), 0), mini(floori(high), side - 1) + 1):
+			var from := INF
+			var to := -INF
+			for e in 3:
+				var a: Vector2 = t[e]
+				var b: Vector2 = t[(e + 1) % 3]
+				if minf(a.y, b.y) <= y and maxf(a.y, b.y) >= y:
+					var x: float = a.x if a.y == b.y else lerpf(a.x, b.x, (y - a.y) / (b.y - a.y))
+					from = minf(from, x if a.y != b.y else minf(a.x, b.x))
+					to = maxf(to, x if a.y != b.y else maxf(a.x, b.x))
+			for x in range(maxi(ceili(from - 1e-3), 0), mini(floori(to + 1e-3), side - 1) + 1):
+				on[y * side + x] = value
 
 
 ## The lens list as Renderer has it: lens_body's rows, lens_cull's and lens_n.
@@ -486,6 +494,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var w1 := PackedFloat32Array()
 	var rows := PackedFloat32Array()
 	var used := PackedFloat32Array()
+	var frames: Array[PackedVector2Array] = []
 	for v in 2:
 		var vv := mini(v, views - 1)
 		var proj := corr * data.get_view_projection(vv)
@@ -494,6 +503,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 				Vector3(proj.z.x, proj.z.y, proj.z.w)).inverse()
 		for c in [ray.x, ray.y, ray.z]:
 			p.append_array([c.x, c.y, c.z, 0.0])
+		var frame := PackedVector2Array()
+		for at: Vector3 in [Vector3(-1, -1, 1), Vector3(1, -1, 1), Vector3(1, 1, 1), Vector3(-1, 1, 1)]:
+			var d := ray * at
+			frame.append(Vector2(d.x, d.y) / -d.z)
+		frames.append(frame)
 		p.append_array([0.0, 0.0, 0.0, 1.0])
 		# where the eye looks, in pixels from the picture's corner at clip (-1, -1): the gaze's
 		# direction (a point at infinity), or the middle if that is not before the eye
@@ -517,6 +531,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		w0.append_array([g.x, g.y, c.x, c.y])
 		w1.append_array([r0, m, _n.x, _n.y])
 		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, 0.0, 0.0])
+	if _frames.is_empty() or range(8).any(func(k: int) -> bool: return frames[k >> 2][k & 3].distance_to(_frames[k >> 2][k & 3]) > FRAME_MOVED):
+		_mutex.lock()
+		_frames = frames
+		_mutex.unlock()
+		picture_moved.emit.call_deferred()
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
@@ -554,10 +573,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_stage([[0, "probe"], [1, "probe_floor"]])
 		_stage([[2, "probe"], [3, "probe_floor"]])
 		_rd.capture_timestamp(TS_PROBE)
-		_stage([[4, kind + "rays"], [5, kind + "rays"], [6, kind + "rays_may"], [8, kind + "fill"], [9, kind + "fill"]], marks)
+		_stage([[4, kind + "rays", 0], [5, kind + "rays", 1], [6, kind + "rays_may"], [8, kind + "fill"], [9, kind + "fill"]], marks)
 		_stage([[7, kind + "rays_floor"]], marks)
 	else:
-		# SORT would only find that no ray asks about the floor in the zone, and leave every tile to RAYS
+		# SORT would put every tile on the one list, but for those the lenses hide, and these few big ones are cheaper to draw than to find
 		_rd.capture_timestamp(TS_PROBE)
 		cl = _rd.compute_list_begin()
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + "rays_all" + marks])
@@ -569,7 +588,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_END)
 
 
-## Passes over the tiles that do not wait for each other: [the list each takes, its name] (foveation.gdshaderinc's WIDE and on)
+## Passes over the tiles that do not wait for each other: [the list each takes, its name, the eye if that has a list of its own]
+## (foveation.gdshaderinc's WIDE and on)
 func _stage(passes: Array, marks := "") -> void:
 	# The passes write the lists' counts for those after them. Godot orders a buffer's use within a compute list by one kind of it alone, so the
 	# groups are dispatched by a copy.
@@ -578,7 +598,7 @@ func _stage(passes: Array, marks := "") -> void:
 	for p: Array in passes:
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes[p[1] + marks])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set(p[1]), 0)
-		_rd.compute_list_set_push_constant(cl, PackedInt32Array([p[0], int(p[0] == 5), 0, 0]).to_byte_array(), 16)     # (5: the other eye's LEFT)
+		_rd.compute_list_set_push_constant(cl, PackedInt32Array([p[0], p[2] if p.size() > 2 else 0, 0, 0]).to_byte_array(), 16)
 		_rd.compute_list_dispatch_indirect(cl, _groups, 16 * p[0])
 	_rd.compute_list_end()
 

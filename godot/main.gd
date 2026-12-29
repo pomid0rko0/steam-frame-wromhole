@@ -195,6 +195,7 @@ func _ready() -> void:
 	renderer.xr = xr
 	camera.add_child(renderer)
 	foveation = renderer.foveation
+	foveation.picture_moved.connect(_take_vis_mask)
 	foveation.target = target
 	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
 
@@ -750,6 +751,8 @@ func _on_session_visible() -> void:
 
 
 ## The hidden area as the runtime has it now (vis_mask), for the passes that work the background out; whether it gave one, to godot.log, once.
+## Reading it back stops a frame. The runtime may change it (the lenses moved apart), which Godot tells nobody: then the eyes' pictures change too, so
+## it is taken with every new picture and whenever the headset is put on.
 func _take_vis_mask() -> void:
 	if vis_mask == null:
 		return
