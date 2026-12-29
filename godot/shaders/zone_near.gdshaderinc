@@ -6,22 +6,29 @@
 // span of chi (ZONE_BINS) a polynomial, cubic across and of the fifth power along, through NEAR_D x NEAR_S points of it.
 // foveation's ZONE_NEAR finds the parts of the ways that come within reach of the body, turned round the direction by any
 // plane, and works out a stretch for each: a piece of the way (zone_way.gdshaderinc), on the cylinder by a copy of the
-// body too. A texel then only turns the body into its ray's plane and looks where the polynomial enters it (near_meet): no
+// body too. A ray then only turns the body into its plane and looks where the polynomial enters it (near_meet): no
 // path and no table for each. The throat's shape is only in the stretches.
 //
-// Next to the rays that wind round the throat for ever no polynomial will do, and a body may have more copies in a span
-// than NEAR_MANY. Those spans are hard: their tiles search by the ways themselves (zone_meet).
+// The stretches are the first in turn along the way. Next to the rays that wind round the throat for ever there may be more
+// than NEAR_MANY, or some where no polynomial will do. Such a span goes on past them (NEAR_MORE): a ray that meets the
+// body on none of them has to look by its way itself (zone_meet).
 const int NEAR_S = 6;
 const int NEAR_D = 4;
 const int NEAR_ROWS = 1 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), then its powers
-const int NEAR_MANY = 4;                    // stretches of a body in a span
+const int NEAR_MANY = 4;                    // stretches of a body in a span, at most
+const uint NEAR_ACROSS = 64u;               // stretches in a row of their texture
+ivec2 near_texel(uint n, int row) { return ivec2(NEAR_ROWS * int(n % NEAR_ACROSS) + row, int(n / NEAR_ACROSS)); }
 
 // What a span has of a body: the pieces where rays may meet it (ZoneSpan's on, 5 bits), how many stretches (3 bits), whether
-// it is hard, and which is the first
-const uint NEAR_HARD = 1u << 8;
-uint near_code(uint on, uint many, uint first) { return on | many << 5 | first << 9; }
-uint near_many(uint code) { return code >> 5 & 7u; }
-uint near_first(uint code) { return code >> 9; }
+// it goes on past them, and which is the first
+const uint NEAR_MORE = 1u << 8u;
+uint near_code(uint on, uint many, uint first) { return on | many << 5u | first << 9u; }
+uint near_many(uint code) { return code >> 5u & 7u; }
+uint near_first(uint code) { return code >> 9u; }
+// A span's texel (rgba16f: Godot makes no texture of whole numbers for a material): the planes, and that code by 11 bits, as
+// a half float has them
+vec4 near_span(vec2 planes, uint code) { return vec4(planes, float(code & 0x7ffu), float(code >> 11u)); }
+uint near_span_code(vec4 t) { return uint(t.z) | uint(t.w) << 11u; }
 
 #ifdef ZONE_NEAR
 const float NEAR_TURN = 2.0;        // rad: a stretch of a fillet turns by no more
@@ -78,29 +85,39 @@ struct NearHit {
 	vec3 dp;
 };
 
-// The first way into the body along the stretch in rows at.. , f (-1..1) across its span, if nearer than h.len
-bool near_meet(uint at, float f, ZoneBody q, inout NearHit h) {
-	vec4 head = nears[at], c[6];    // the way's bend there at most, half its metres, the piece
-	for (int i = 0; i < 6; i++) {
-		uint k = at + 1u + 4u * uint(i);
-		c[i] = nears[k] + f * (nears[k + 1u] + f * (nears[k + 2u] + f * nears[k + 3u]));
-	}
-	float t = -1.0;
+// The way in to the body along stretch n, f (-1..1) across its span: 2 if it is nearer than h.len, then h is that. Else 1 if
+// a ray may be in there that is off this one by no more than wide.x (halves of the span) across it, or wide.y metres round
+// the eye's direction; 0 none is.
+int near_meet(uint n, float f, ZoneBody q, vec2 wide, inout NearHit h) {
+	// the way's bend there at most, half its metres, the piece, and how many metres apart rays half a span apart are
+	vec4 head = NEAR_ROW(n, 0), c[6];
+	for (int i = 0; i < 6; i++) c[i] = NEAR_ROW(n, 1 + 4 * i) + f * (NEAR_ROW(n, 2 + 4 * i) + f * (NEAR_ROW(n, 3 + 4 * i) + f * NEAR_ROW(n, 4 + 4 * i)));
+	// first a body that much bigger
+	float size = q.size, ball = q.ball, by = wide.x * head.w + wide.y, t = -1.0;
+	q.size += by;
+	q.ball += 2.0 * by;
+	int met = by > 0.0 ? 0 : 1;
 	for (int i = 0; i < ZONE_STEPS; i++) {
 #ifdef COUNT_STEPS
 		count_step();
 #endif
 		vec4 p = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))));
-		if (p.w >= h.len) return false;
+		if (p.w >= h.len) return met;
 		vec3 d = normalize(c[1].xyz + t * (2.0 * c[2].xyz + t * (3.0 * c[3].xyz + t * (4.0 * c[4].xyz + t * 5.0 * c[5].xyz))));
 		float step = zone_step(q, p.xyz, d, head.x, 0.0, ZONE_TOL + ZONE_SEEN * p.w);
 		if (step == 0.0) {
-			h = NearHit(p.w, int(head.z), p.xyz, d);
-			return true;
+			if (met == 1) {
+				h = NearHit(p.w, int(head.z), p.xyz, d);
+				return 2;
+			}
+			met = 1;
+			q.size = size;
+			q.ball = ball;
+			continue;
 		}
 		t += step / head.y;
-		if (t > 1.0) return false;
+		if (t > 1.0) return met;
 	}
-	return false;
+	return met;
 }
 #endif

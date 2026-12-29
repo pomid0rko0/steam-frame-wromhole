@@ -72,6 +72,7 @@ func _arrange() -> void:
 	main.renderer.upload_space()
 	main.menu.visible = false
 	main.hold = true
+	main.foveation.outlines = false        # both by the texel: the outlines by the pixel are zone_test's
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level(0 if rng.randf() < 0.2 else 5)
 	var at := _place()

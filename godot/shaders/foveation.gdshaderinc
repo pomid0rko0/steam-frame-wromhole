@@ -41,7 +41,8 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
-	vec4 room;          // tiles, parabolas, texels at outlines a list, stretches: as many as the buffers have room for
+	vec4 room;          // tiles, parabolas, texels for ZONE_LEFT, stretches: as many as the buffers have room for
+	vec4 frame;         // the frame's stamp for the squares at the bodies' outlines, 0 without foveation: there are none
 } fovp;
 #ifdef EYES
 layout(set = 0, binding = 3, std430) buffer Eyes {
@@ -59,7 +60,7 @@ layout(set = 0, binding = 3, std140) uniform Eyes {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#if defined(ZONE_BODIES) || defined(ZONE_EDGES)
+#ifdef ZONE_PASS
 layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;

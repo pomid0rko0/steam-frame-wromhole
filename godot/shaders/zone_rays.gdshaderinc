@@ -1,5 +1,5 @@
-// Bodies in the curved zone, met by a ray along its own way (docs/geometry.md, «Предметы в
-// кривой зоне»). Plain GLSL after geo.gdshaderinc and zone_way.gdshaderinc (ref/test_bodies.py takes it too).
+// Bodies in the curved zone, met by a ray along its own way (docs/geometry.md, «Предметы в кривой зоне»). Plain GLSL after
+// geo.gdshaderinc, zone_way.gdshaderinc and zone_body.gdshaderinc (ref/test_bodies.py takes it too).
 //
 // A body is the set of the space's points near its centre C in R^4: a ball by their distance, a cube
 // by its 4D box (BallWorld's bodies). A ray's way is a curve in R^4, so the search asks only where
@@ -11,24 +11,7 @@
 // ray's way, which runs in pieces (zone_way.gdshaderinc). Along it the turn psi grows. The body's centre is at
 // psi_c + 2 pi n in the plane: copy n.
 
-const float ZONE_PI2 = 6.28318530717959;
 const int ZONE_TRIES = 64;        // blocks of copies tried on the cylinder (1 or 2 on average)
-const int ZONE_STEPS = 96;        // steps to a body on a copy of the cylinder or on a fillet (1 or 2 on average)
-const float ZONE_TOL = 1e-5;      // m: a point this near a body's surface is on it, and
-const float ZONE_ULPS = 6e-7;     // the last digits of its place on the way, by which it can step no nearer, or
-const float ZONE_SEEN = 2e-5;     // so many radians from the eye, a fortieth of the headset's pixel
-const float ZONE_REACH = 1.02;    // a ball's bounding ball over its radius (zone_reach)
-
-// How far from its centre in R^4 a body reaches: of a cube's 4D box [-s, s]^4 the space's points along the
-// normal are no further off than it bends over the corners' sqrt(3) s; a ball's bounding ball is a hair wider than itself, so that a window's edge (where the ray leaves the
-// bounding ball) is never on its surface, where float32 would put the window's start inside it (no way
-// in there).
-float zone_reach(bool cube, float size) {
-	if (!cube) return ZONE_REACH * size;
-	float R = min(g_prof.y, g_prof2.z), d = 1.7320508 * size;
-	float t = min(d < R ? d * d / (R + sqrt((R - d) * (R + d))) : size, size);
-	return 1.0001 * sqrt(d * d + t * t);
-}
 
 // Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
 // and (psi, len) from the eye.
@@ -81,70 +64,6 @@ float zone_leg_speed(ZonePath z, float x) {
 }
 
 // ---------------------------------------------------------------- into a body
-// A body as a ray's plane has it: a ball's centre there and how far it is off the plane; a cube's
-// four slabs, |slab p - offset| < size.
-struct ZoneBody {
-	vec3 c;
-	float off;
-	mat3x4 slab;
-	vec4 offset;
-	float size;
-	float ball;        // the radius of a ball round it (a ball's own)
-	bool cube;
-};
-
-// E3, N: the cube's axis -E1 x E2 x N and the space's normal at C
-ZoneBody zone_body(bool cube, vec4 C, vec4 E1, vec4 E2, vec4 E3, vec4 N, float size, vec3 en, vec3 t) {
-	ZoneBody q;
-	q.cube = cube;
-	q.size = size;
-	q.ball = cube ? zone_reach(true, size) : size;
-	q.c = vec3(dot(C.xyz, en), dot(C.xyz, t), C.w);
-	q.off = dot(C.xyz, cross(en, t));
-	q.slab = mat3x4(vec4(dot(E1.xyz, en), dot(E2.xyz, en), dot(E3.xyz, en), dot(N.xyz, en)),
-			vec4(dot(E1.xyz, t), dot(E2.xyz, t), dot(E3.xyz, t), dot(N.xyz, t)), vec4(E1.w, E2.w, E3.w, N.w));
-	q.offset = vec4(dot(E1, C), dot(E2, C), dot(E3, C), dot(N, C));
-	return q;
-}
-
-// How far on from the point p the body may be reached at the soonest, the way going along dp (unit): 0 on it or in
-// it. No shape of the throat or the body lets a step pass a way in, and near one the steps are Newton's. The way is a
-// geodesic, so it bends along the space's normal, by no more than bend; that lies across a point d away by at most
-// d / near_ of itself, near_ the space's reach (the smaller of the fillet's and the throat's radii: Federer), and no
-// further off in d's own direction than half as much. Hence, while d < near_,
-// - the square of the distance from the body's centre changes as s^2 along it, or by a share of bend d^2 / (2 near_)
-//   less. That is where it comes into a ball, or that it passes it, and that having passed it does not come back;
-// - of a cube's four slabs |v| - size, linear in the point, those of its own axes change at a rate that changes by no
-//   more than bend d / near_, and the normal's by bend: a root of g + dg s - b s^2 / 2, the furthest of the slabs'.
-// Further off, and by a crease, whose reach is nought, all of that is bend. along: the body and all it covers moved
-// by up to that much along w either way. tol: a point so near a surface is on it.
-float zone_step(ZoneBody q, vec3 p, vec3 dp, float bend, float along, float tol) {
-	vec3 d = p - q.c;
-	float D = sqrt(dot(d, d) + q.off * q.off), dD = dot(d, dp) / max(D, GEO_TINY20), ball = q.ball + along, far = max(D, ball);
-	float near_ = g_prof2.w > 0.0 ? 0.0 : min(g_prof.y, g_prof2.z);
-	bool by = along == 0.0 && far < 0.7 * near_;
-	float s = 0.0;
-	if (D - ball > (q.cube ? 0.0 : tol)) {
-		float c = (D - ball) * (D + ball), h = -D * dD;
-		if (by) {
-			float e = 0.5 * bend * D * D / near_, disc = h * h - (1.0 - e) * c;
-			s = h <= 0.0 || disc < 0.0 ? max(2.0 * h / (1.0 + e), 0.0) + near_ - D : c / (h + sqrt(disc));
-		} else {
-			float r = sqrt(dD * dD + 2.0 * bend * (D - ball));
-			s = dD < 0.0 ? 2.0 * (D - ball) / max(r - dD, GEO_TINY20) : (dD + r) / max(bend, GEO_TINY20);
-		}
-	}
-	if (!q.cube) return s;
-	vec4 v = q.slab * p - q.offset, dg = q.slab * dp, b = vec4(vec3(by ? 1.1 * bend * far / near_ : bend), bend);
-	dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
-	vec4 g = abs(v) - q.size - along * abs(q.slab[2]);
-	vec4 r = sqrt(dg * dg + 2.0 * b * max(g, vec4(0.0)));
-	vec4 t = mix((dg + r) / max(b, vec4(GEO_TINY20)), 2.0 * g / max(r - dg, vec4(GEO_TINY20)), lessThan(dg, vec4(0.0)));
-	t = mix(vec4(0.0), t, greaterThan(g, vec4(tol)));
-	float slabs = max(max(t.x, t.y), max(t.z, t.w));
-	return max(s, by ? min(slabs, near_ - far) : slabs);
-}
-
 // The stretch of the angle theta of a fillet's profile (its circle's round (rho0 + R, Ka), from th0 at
 // the cylinder to pi / 2 at the flat world) whose points are within sqrt(q2) of (A, w), w on the
 // fillet's side: the cosine rule. Empty with its start past its end.
@@ -196,7 +115,7 @@ bool zone_straight(ZoneBody q, vec3 p, vec2 dp, float far, bool from_eye, out fl
 		t0 = -bb - sqrt(disc);
 		t1 = -bb + sqrt(disc);
 	} else {
-		vec4 v = q.slab * p - q.offset, dv = q.slab * vec3(dp, 0.0);
+		vec4 v = q.slab * vec4(p, 0.0) - q.offset, dv = q.slab * vec4(dp, 0.0, 0.0);
 		dv = mix(dv, vec4(GEO_TINY20), lessThan(abs(dv), vec4(GEO_TINY20)));
 		vec4 a = (-q.size - v) / dv, c = (q.size - v) / dv;
 		vec4 lo = min(a, c), hi = max(a, c);
@@ -229,7 +148,7 @@ bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 			float speed = length(dp), step;
 			dp /= speed;
 			if (q.cube) {
-				vec4 v = q.slab * p - q.offset, g = q.size - abs(v), dg = q.slab * dp;
+				vec4 v = q.slab * vec4(p, 0.0) - q.offset, g = q.size - abs(v), dg = q.slab * vec4(dp, 0.0);
 				dg = mix(dg, -dg, lessThan(v, vec4(0.0)));
 				vec4 t = 2.0 * max(g, vec4(0.0)) / max(dg + sqrt(dg * dg + 2.0 * bend * max(g, vec4(0.0))), vec4(1e-6));
 				step = min(min(t.x, t.y), min(t.z, t.w));
@@ -265,7 +184,7 @@ bool zone_meet(ZonePath z, ZoneBody q, uint may, inout ZoneHit h) {
 	float dmax = 2.0 * geo_asin(min(sqrt(q2 / max(4.0 * g_prof2.z * A, GEO_TINY20)), 1.0));
 	float R = g_prof.y;
 	for (int k = z.first; k <= 4; k++) {
-		if ((may >> k & 1u) == 0u) continue;
+		if ((may >> uint(k) & 1u) == 0u) continue;
 		bool eye = k == z.first;
 		if (k == 1 || k == 3) {
 			// the stretch of the leg within the bounding ball, in the direction of the way
@@ -507,8 +426,6 @@ ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, 
 	return u;
 }
 
-// The spans of an eye: ZONE_BINS equal ones of 0..pi, then half as many twice as wide and so on, ZONE_LEVELS times.
-const uint ZONE_BINS = 512u;
 const uint ZONE_LEVELS = 7u;
 const uint ZONE_SPANS = 2u * ZONE_BINS;    // room for them all
 

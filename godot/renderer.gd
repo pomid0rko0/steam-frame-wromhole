@@ -20,6 +20,7 @@ const LINE_IMAGES := 6          # images drawn of the field lines
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
+const OUTLINE_SHADER := preload("res://shaders/zone_outline.gdshader")
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
@@ -56,6 +57,7 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
+var outline_mat := ShaderMaterial.new()   # over it, the zone's bodies' outlines (zone_outline.gdshader)
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var scene_mats: Array[ShaderMaterial] = []
@@ -68,6 +70,11 @@ var statics: Array[MeshInstance3D] = []
 # MultiMesh node has no indirect drawing), an instance a chunk's image FieldLines' LINE_LISTS found
 # drawn (body.gdshaderinc, ARROWS)
 var _line_mm: RID
+# the squares at the zone's bodies' outlines, drawn so too, as many as foveation's ZONE_CELLS counts
+var _outline_mm: RID
+var _outline_inst: RID
+var _outline_mesh_: ArrayMesh
+var _outline_set := false       # foveation has their draw command
 var _line_inst: RID
 var _line_mesh: ArrayMesh
 var arrows_shown := false
@@ -96,6 +103,12 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 func _setup_materials() -> void:
 	floor_mat.shader = FLOOR_SHADER
 	floor_mat.render_priority = FLOOR_PRIORITY
+	outline_mat.shader = OUTLINE_SHADER
+	outline_mat.render_priority = FLOOR_PRIORITY + 1
+	outline_mat.set_shader_parameter("view_far", Main.FAR)
+	outline_mat.set_shader_parameter("zone_cells", foveation.cells_tex)
+	outline_mat.set_shader_parameter("zone_spans", foveation.spans_tex)
+	outline_mat.set_shader_parameter("zone_nears", foveation.nears_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -104,7 +117,8 @@ func _setup_materials() -> void:
 	for m in beam_mats:
 		m.shader = BEAM_SHADER
 	# what stands before or behind what the texture shows asks it (behind.gdshaderinc)
-	foveation.sample_mats = [floor_mat, arrow_mat, ball_mat, cube_mat]
+	foveation.sample_mats = [floor_mat, outline_mat, arrow_mat, ball_mat, cube_mat]
+	foveation.sample_mats.append_array(scene_mats)
 	foveation.sample_mats.append_array(beam_mats)
 
 
@@ -145,11 +159,13 @@ func _ready() -> void:
 		play.add_child(mi)
 	_line_mesh = line_mesh()
 	_lines_set(line_chunks(space))
-	_line_inst = RenderingServer.instance_create2(_line_mm, play.get_world_3d().scenario)
-	RenderingServer.instance_set_custom_aabb(_line_inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
-	RenderingServer.instance_set_extra_visibility_margin(_line_inst, 16384.0)
-	RenderingServer.instance_geometry_set_cast_shadows_setting(_line_inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mat.get_rid())
+	_line_inst = _indirect(_line_mm, arrow_mat)
+	_outline_mesh_ = _outline_mesh()
+	_outline_mm = RenderingServer.multimesh_create()
+	RenderingServer.multimesh_allocate_data(_outline_mm, int(LAYOUT.OUTLINE_ROOM) / int(LAYOUT.OUTLINE_QUADS),
+			RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
+	RenderingServer.multimesh_set_mesh(_outline_mm, _outline_mesh_.get_rid())
+	_outline_inst = _indirect(_outline_mm, outline_mat)
 	arrow_mat.set_shader_parameter("line_view", field_lines.line_tex)
 	arrow_mat.set_shader_parameter("line_data", field_lines.line_data_tex)
 	arrow_mat.set_shader_parameter("line_list", field_lines.line_list_tex)
@@ -169,6 +185,11 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	_lines_ready()
 	_lines_commands()
+	if not _outline_set:
+		var cmd := RenderingServer.multimesh_get_command_buffer_rd_rid(_outline_mm)
+		if cmd.is_valid():
+			foveation.set_outlines(cmd)
+			_outline_set = true
 	if _warm > 0:
 		_warm -= 1
 		_arrows_shown(_warm > 0 or (gravity_view == 2 and not lines_stale()))
@@ -188,7 +209,7 @@ var _beam_set := []             # each hand's beam: its points, half widths and 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials() -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat, outline_mat]
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out
@@ -258,11 +279,12 @@ func _exit_tree() -> void:
 	if _lines_task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
-	# the field lines' instance and MultiMesh (the RenderingServer's: no node frees them), and the MultiMesh's
-	# draw command: Godot 4.7.2 forgets that as it frees the rest (MeshStorage::_multimesh_allocate_data)
+	# the field lines' and the outlines' instances and MultiMeshes (the RenderingServer's: no node frees them), and the
+	# MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest (MeshStorage::_multimesh_allocate_data)
 	var commands := _line_commands_old
-	commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(_line_mm))
-	for r in [_line_inst, _line_mm]:
+	for mm in [_line_mm, _outline_mm]:
+		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
+	for r in [_line_inst, _line_mm, _outline_inst, _outline_mm]:
 		RenderingServer.free_rid(r)
 	for fx in [foveation, field_lines]:
 		fx.release()
@@ -707,6 +729,33 @@ static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 
 ## A beam's ribbon (beam.gdshaderinc): two vertices a point and two past either end: (the point, the
 ## side, -1 or 1 past the first or the last).
+## OUTLINE_QUADS squares, VERTEX.xy the corner, VERTEX.z which (zone_outline.gdshader).
+static func _outline_mesh() -> ArrayMesh:
+	var v := PackedVector3Array()
+	var idx := PackedInt32Array()
+	for k in int(LAYOUT.OUTLINE_QUADS):
+		v.append_array([Vector3(0.0, 0.0, k), Vector3(1.0, 0.0, k), Vector3(0.0, 1.0, k), Vector3(1.0, 1.0, k)])
+		idx.append_array([4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 2, 4 * k + 1, 4 * k + 3])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = v
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	m.custom_aabb = AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4)
+	return m
+
+
+## A MultiMesh drawn indirect, everywhere in view.
+func _indirect(mm: RID, mat: ShaderMaterial) -> RID:
+	var inst := RenderingServer.instance_create2(mm, get_parent().get_parent().get_world_3d().scenario)
+	RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
+	RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
+	RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+	RenderingServer.instance_geometry_set_material_override(inst, mat.get_rid())
+	return inst
+
+
 static func _beam_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
 	var idx := PackedInt32Array()

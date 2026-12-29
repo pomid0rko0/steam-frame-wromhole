@@ -58,8 +58,8 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	z.to1 = 0.0;
 	z.at2 = z.at4 = vec2(0.0);
 	if (!in_) return z;
-	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
-	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
+	vec2 S = le >= L || may >> 4u != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
+	if (may >> 2u != 0u) z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
 		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
 		float qe = sqrt(max(gap * (eye.x + b), 0.0));
@@ -70,11 +70,11 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 		z.at2 = vec2(geo_atan2(b * dq, b * b + qR * qe), dq) + S;
 	} else if (le > Lc) {
 		z.eye.y = min(geo_leg_x(z.g, vec2(eye.y, sqrt(gap / (2.0 * g_prof.y)))), z.g.xL);
-		vec2 E, se;
-		geo_leg_at(z.g, z.eye.y, E, se);
+		vec2 leg, se;
+		geo_leg_at(z.g, z.eye.y, leg, se);
 		z.first = inward ? 1 : 3;
 		if (!inward) z.m2 = 0.0;
-		z.at2 = inward ? E : -E;
+		z.at2 = inward ? leg : -leg;
 	} else {
 		z.first = 2;
 		z.l2 = el;

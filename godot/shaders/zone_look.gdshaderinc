@@ -1,0 +1,105 @@
+// What a ray of an eye sees of the bodies in the curved zone, by the stretches of the ways near them
+// (zone_near.gdshaderinc): the texels' compute pass (zone_passes.gdshaderinc) and the pixels' shader at the bodies'
+// outlines (zone_outline.gdshader) both take it. The includer has
+//   NEAR_ROW(n, row)       the rows of stretch n,
+//   ZONE_SPAN_AT(v, i, k)  what span k of eye v has of body i (near_span),
+//   ZONE_ROW(i, k)         a body's rows: C, E1, E2, (size, a cube's below 0; colour), E3, N.
+
+// How a body looks where a ray meets it: at in the ray's plane (across en by t), on the way dp there, on piece on. The
+// colour; edge: a cube's look_box_edge, else -1; face: which of a cube's six, else 0
+vec3 zone_shade(int i, vec3 en, vec3 t, vec3 at, vec3 dp, int on, out float edge, out int face) {
+	float out_ = length(at.xy), l = at.z;
+	if (on != 2) l = (at.z < 0.0 ? -1.0 : 1.0) * ((on & 1) == 0 ? g_prof.w + max(out_ - g_prof2.x, 0.0)
+			: g_prof.z + g_prof.y * (2.0 * geo_asin(min(sqrt(max(out_ - g_prof.x, 0.0) / (2.0 * g_prof.y)), 1.0)) - g_prof2.w));
+	vec4 P = vec4(at.x * en + at.y * t, at.z), arrive = normalize(vec4(dp.x * en + dp.y * t, dp.z));
+	vec4 N = geo_normal(P), sun = look_sun4(l), up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N, sc = ZONE_ROW(i, 3);
+	sun -= dot(sun, N) * N;
+	vec4 o = P - ZONE_ROW(i, 0), n = o;
+	edge = -1.0;
+	face = 0;
+	if (sc.x < 0.0) {
+		vec4 E1 = ZONE_ROW(i, 1), E2 = ZONE_ROW(i, 2), E3 = ZONE_ROW(i, 4);
+		vec3 box = vec3(dot(o, E1), dot(o, E2), dot(o, E3)) / -sc.x, a = abs(box);
+		face = a.x >= a.y && a.x >= a.z ? 1 : (a.y >= a.z ? 2 : 3);
+		n = face == 1 ? E1 : (face == 2 ? E2 : E3);
+		if ((face == 1 ? box.x : (face == 2 ? box.y : box.z)) < 0.0) {
+			n = -n;
+			face += 3;
+		}
+		edge = look_box_edge(box);
+	}
+	n = normalize(n - dot(n, N) * N);
+	sun *= inversesqrt(max(dot(sun, sun), 1e-12));
+	up *= inversesqrt(max(dot(up, up), 1e-12));
+	return look_body(sc.yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
+}
+
+#ifdef NEAR_SEARCH
+struct ZoneSeen {
+	int body;          // the nearest one on the ray's way, -1 none
+	float way;         // the way there
+	int on;            // the piece of it, and the point and the way there in the ray's plane
+	vec3 at;
+	vec3 dp;
+	vec3 t;            // the plane's direction across en
+	bool near;         // a ray no more than wide off this one may see another by the stretches
+	bool more;         // or past them
+	uint left;         // the bodies (bits) it may meet yet, past their stretches
+};
+
+// D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; bodies: those to look for (bits), if nearer than far
+// metres; wide: radians
+ZoneSeen zone_seen(int v, vec4 e, vec4 D, uint bodies, float far, float wide) {
+	ZoneSeen s;
+	s.body = -1;
+	s.near = false;
+	s.more = false;
+	s.left = 0u;
+	float sa = length(D.yzw);
+	s.t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+	vec3 aside = cross(e.yzw, s.t);
+	const float a_bin = float(ZONE_BINS) / GEO_PI;
+	float place = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x) * a_bin, reach_bins = wide * a_bin;
+	int bin = min(int(place), int(ZONE_BINS) - 1), first = max(int(place - reach_bins), 0), last = min(int(place + reach_bins), int(ZONE_BINS) - 1);
+	// how far round the eye's direction such a ray's plane may be turned
+	float turned = wide > 0.0 ? min(wide * length(D) / max(sa, 1e-6 * length(D)), GEO_PI) : 0.0;
+	NearHit h;
+	h.len = far;
+	for (uint left = bodies; left != 0u; left &= left - 1u) {
+		int i = int(findLSB(left));
+		vec4 C = ZONE_ROW(i, 0), sc = ZONE_ROW(i, 3);
+		bool cube = sc.x < 0.0;
+		float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside)), reach = zone_reach(cube, abs(sc.x));
+		float round_ = wide > 0.0 ? turned * (sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0)) + reach) : 0.0;
+		if (off >= reach + round_) continue;
+		ZoneBody q = zone_body(cube, C, ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5), abs(sc.x), e.yzw, s.t);
+		uint code = near_span_code(ZONE_SPAN_AT(v, i, bin)), n = near_first(code), end = n + near_many(code);
+		int met = 0;
+		for (; n < end && met < 2; n++) met = max(met, near_meet(n, 2.0 * (place - float(bin)) - 1.0, q, vec2(2.0 * reach_bins, round_), h));
+		if (met == 2) {
+			s.body = i;
+			continue;
+		}
+		if ((code & NEAR_MORE) != 0u) {
+			s.more = true;
+			if (off < reach) s.left |= 1u << uint(i);
+		}
+		// the spans next to its own, where only they have a stretch
+		for (int k = first; k <= last && met == 0; k++) {
+			if (k == bin) continue;
+			code = near_span_code(ZONE_SPAN_AT(v, i, k));
+			s.more = s.more || (code & NEAR_MORE) != 0u;
+			NearHit any_ = h;
+			n = near_first(code);
+			end = n + near_many(code);
+			for (; n < end && met == 0; n++) met = near_meet(n, k < bin ? 1.0 : -1.0, q, vec2(2.0 * reach_bins, round_), any_);
+		}
+		s.near = s.near || met != 0;
+	}
+	s.way = h.len;
+	s.on = h.on;
+	s.at = h.p;
+	s.dp = h.dp;
+	return s;
+}
+#endif
