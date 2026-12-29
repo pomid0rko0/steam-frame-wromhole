@@ -94,22 +94,23 @@ func _process(_delta: float) -> bool:
 	return false
 
 
-## Noise takes more room compressed. In one part, in several, with rows that part in the middle.
+## Noise takes more room compressed, and no picture is too small or too large for it. By the bytes of
+## the scanlines: the fewest, both sides of 1 KB and of 17 KB, one part and a row more, a piece of the
+## answer and a row more, several parts with rows that part in the middle.
 func _noise() -> void:
-	for size: Vector2i in [Vector2i(1, 1), Vector2i(20, 18), Vector2i(64, 70), Vector2i(701, 640)]:
-		var noise := RandomNumberGenerator.new()
-		noise.seed = 1
-		var rgb := PackedByteArray()
+	var random := RandomNumberGenerator.new()
+	random.seed = 1
+	var noise := PackedByteArray()
+	noise.resize(4 * 340_000)
+	for i in 340_000:
+		noise.encode_u32(4 * i, random.randi())
+	for size: Vector2i in [Vector2i(1, 1), Vector2i(1, 2), Vector2i(2, 145), Vector2i(42, 8), Vector2i(64, 70), Vector2i(21, 260),
+			Vector2i(33, 167), Vector2i(85, 767), Vector2i(85, 768), Vector2i(85, 1024), Vector2i(85, 1025), Vector2i(701, 640)]:
+		var rgb := noise.slice(0, 3 * size.x * size.y)
 		var lines := PackedByteArray()
 		for y in size.y:
-			var row := PackedByteArray()
-			for i in ceili(size.x * 0.75):
-				row.resize(row.size() + 4)
-				row.encode_u32(row.size() - 4, noise.randi())
-			row = row.slice(0, 3 * size.x)
-			rgb.append_array(row)
 			lines.append(0)    # no filter
-			lines.append_array(row)
+			lines.append_array(rgb.slice(3 * size.x * y, 3 * size.x * (y + 1)))
 		var own := Eyes.Shot.new()
 		own.size = size
 		own.done = func(_pair: Array, _error: String) -> void: pass
@@ -118,9 +119,11 @@ func _noise() -> void:
 			for at in range(0, lines.size(), Eyes.PART):
 				some.append(lines.slice(at, at + Eyes.PART))
 		own.compress(some)
+		U.check("noise %s: both eyes" % size, own.pair.size() == 2)
 		for eye in own.pair:
 			var img := Image.new()
-			U.check("noise %s" % size, img.load_png_from_buffer(_png(eye)) == OK and img.get_size() == size and img.get_data() == rgb)
+			U.check("noise %s, %d bytes, %d pieces" % [size, lines.size(), eye.png.size()], img.load_png_from_buffer(_png(eye)) == OK
+					and img.get_size() == size and img.get_data() == rgb)
 
 
 func _idle() -> bool:
