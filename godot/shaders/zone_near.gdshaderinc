@@ -25,21 +25,21 @@ uint near_first(uint code) { return code >> 9; }
 
 #ifdef ZONE_NEAR
 const float NEAR_TURN = 2.0;        // rad: a stretch of a fillet turns by no more
-const float near_t[6] = float[6](-1.0, -0.809016994, -0.309016994, 0.309016994, 0.809016994, 1.0);     // the points' places,
-const float near_f[4] = float[4](-1.0, -0.447213595, 0.447213595, 1.0);                               // Lobatto's
-// the powers of the polynomial that goes through values there: power a's share of value i
-const float near_mt[36] = float[36](
-		0.1, -0.247213595, 0.647213595, 0.647213595, -0.247213595, 0.1,
-		-0.1, 0.305572809, -2.094427191, 2.094427191, -0.305572809, 0.1,
-		-1.2, 2.836067977, -1.636067977, -1.636067977, 2.836067977, -1.2,
-		1.2, -3.505572809, 5.294427191, -5.294427191, 3.505572809, -1.2,
-		1.6, -2.588854382, 0.988854382, 0.988854382, -2.588854382, 1.6,
-		-1.6, 3.2, -3.2, 3.2, -3.2, 1.6);
-const float near_mf[16] = float[16](
-		-0.125, 0.625, 0.625, -0.125,
-		0.125, -1.397542486, 1.397542486, -0.125,
-		0.625, -0.625, -0.625, 0.625,
-		-0.625, 1.397542486, -1.397542486, 0.625);
+// The points' places are Lobatto's. (Elements of small arrays are picked by comparing here: the headset's compiler may
+// take another one by an index under so many branches, tools/ir3_wrong_index.patch.)
+float near_t(int i) { return i == 0 ? -1.0 : (i == 1 ? -0.809016994 : (i == 2 ? -0.309016994 : (i == 3 ? 0.309016994 : (i == 4 ? 0.809016994 : 1.0)))); }
+float near_f(int j) { return j == 0 ? -1.0 : (j == 1 ? -0.447213595 : (j == 2 ? 0.447213595 : 1.0)); }
+// The powers of the polynomial that goes through values there: each power's share of value i along, and power a's of the
+// four values across. Of value 5 - i the odd powers have the same with the other sign.
+void near_powers(int i, out vec3 even, out vec3 odd) {
+	int k = min(i, 5 - i);
+	even = k == 0 ? vec3(0.1, -1.2, 1.6) : (k == 1 ? vec3(-0.247213595, 2.836067977, -2.588854382) : vec3(0.647213595, -1.636067977, 0.988854382));
+	odd = (i < 3 ? 1.0 : -1.0) * (k == 0 ? vec3(-0.1, 1.2, -1.6) : (k == 1 ? vec3(0.305572809, -3.505572809, 3.2) : vec3(-2.094427191, 5.294427191, -3.2)));
+}
+vec4 near_across(int a) {
+	return a == 0 ? vec4(-0.125, 0.625, 0.625, -0.125) : (a == 1 ? vec4(0.125, -1.397542486, 1.397542486, -0.125)
+			: (a == 2 ? vec4(0.625, -0.625, -0.625, 0.625) : vec4(-0.625, 1.397542486, -1.397542486, 0.625)));
+}
 
 // A piece's part from s.x to s.y (ZoneHit's s; on the way in x falls): the point at the share t of its metres, and the
 // length of the way there
@@ -60,29 +60,13 @@ vec4 near_point(ZonePath z, int k, vec2 s, float t) {
 	return vec4(p, len);
 }
 
-// What four rays of a span have of a piece: where each comes to it and leaves it, and the places between which it is
-// within reach of the body. The stretch of ray j: between the bounds of the reach, or from or to the piece's own end where
-// that of any ray is past it. So each end is as smooth over the rays as the ways are.
-struct NearPiece {
-	vec2 ends[4];
-	vec2 reach[4];
-};
-vec2 near_part(NearPiece b, int j) {
-	bvec2 whole = bvec2(false);
-	for (int i = 0; i < 4; i++) {
-		float go = b.ends[i].y < b.ends[i].x ? -1.0 : 1.0;
-		vec2 r = go * b.reach[i], e = go * b.ends[i];
-		whole = bvec2(whole.x || r.x <= e.x || r.x >= e.y, whole.y || r.y >= e.y || r.y <= e.x);
-	}
-	return mix(b.reach[j], b.ends[j], whole);
-}
-bool near_none(NearPiece b) {
-	bool none = true;
-	for (int i = 0; i < 4; i++) {
-		float go = b.ends[i].y < b.ends[i].x ? -1.0 : 1.0;
-		none = none && (go * b.reach[i].y <= go * b.ends[i].x || go * b.reach[i].x >= go * b.ends[i].y);
-	}
-	return none;
+// What a ray of a span has of a piece: ends, where it comes to it and leaves it, and reach, the places between which it
+// is within reach of the body. Its stretch is between the bounds of the reach, or from or to the piece's own end where that
+// of any of the four rays is past it (whole): so each end is as smooth over the rays as the ways are.
+bvec4 near_whole(vec2 ends, vec2 reach) {
+	float go = ends.y < ends.x ? -1.0 : 1.0;
+	vec2 r = go * reach, e = go * ends;
+	return bvec4(r.x <= e.x || r.x >= e.y, r.y >= e.y || r.y <= e.x, r.y <= e.x || r.x >= e.y, false);     // z: none of it is
 }
 #endif
 

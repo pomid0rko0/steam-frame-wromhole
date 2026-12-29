@@ -317,7 +317,7 @@ func _build() -> void:
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
-	_zone = _rd.uniform_buffer_create(ZONE_BYTES)
+	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_spans = _rd.storage_buffer_create(2 * Renderer.BODY_SLOTS * ZONE_SPANS * 8)
 	_todo = _rd.storage_buffer_create(32 + 4 * 2 * Renderer.BODY_SLOTS * (ZONE_SPANS / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_nears = _rd.storage_buffer_create(16 * NEAR_ROWS * ZONE_NEARS)
@@ -360,12 +360,9 @@ func _uniform_set(kind: String) -> RID:
 			8:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_floors)
-			9:
-				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-				u.add_id(_zone)
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id([_tiles, _edges, _spans, _todo, _nears][b - 10])
+				u.add_id([_zone, _tiles, _edges, _spans, _todo, _nears][b - 9])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]

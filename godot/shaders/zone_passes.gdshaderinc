@@ -9,8 +9,9 @@
 // texels wider than a pixel at an outline. Both twice: by the stretches (NEAR_SEARCH), and in the tiles with a hard
 // span by the ways themselves.
 
-// the bodies (Renderer.set_objects), per slot: C, E1, E2, (size, a cube's below 0; colour); the nearest first
-layout(set = 0, binding = 9, std140) uniform ZoneBodies {
+// the bodies (Renderer.set_objects), per slot: C, E1, E2, (size, a cube's below 0; colour); the nearest first. No uniform
+// buffer: the headset's compiler may take another body's row from one (tools/ir3_wrong_index.patch)
+layout(set = 0, binding = 9, std430) readonly buffer ZoneBodies {
 	vec4 body[4 * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
@@ -96,19 +97,28 @@ void main() {
 // A workgroup a listed span: four rays of it by the stretches of the body there
 layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_piece[20];    // each piece's, of each ray: where it comes to it and leaves it, and its bounds of the reach
+shared vec2 s_all[8];
 shared vec2 s_turn[20];     // the turns at the stretch's ends; on the cylinder at its start and per metre of it
 shared uint s_kind[4];
 shared vec4 s_p[96];        // each stretch's, of each ray: the points along it
 shared vec2 s_head[16];
 shared uint s_bad;
 
-NearPiece near_piece(int k) {
-	NearPiece b;
+bvec3 near_whole(int k) {
+	uvec2 any_ = uvec2(0u);
+	bool none = true;
 	for (int i = 0; i < 4; i++) {
-		b.ends[i] = s_piece[4 * k + i].xy;
-		b.reach[i] = s_piece[4 * k + i].zw;
+		vec4 b = s_piece[4 * k + i];
+		bvec4 one = near_whole(b.xy, b.zw);
+		any_ |= uvec2(one.xy);
+		none = none && one.z;
 	}
-	return b;
+	return bvec3(any_.x != 0u, any_.y != 0u, none);
+}
+// the stretch of piece k for ray j
+vec2 near_part(int k, int j, bvec2 whole) {
+	vec4 b = s_piece[4 * k + j];
+	return mix(b.zw, b.xy, whole);
 }
 
 void main() {
@@ -120,7 +130,7 @@ void main() {
 	vec4 e = EYE(0, v), C = zb.body[4u * i0];
 	vec3 eye = EYE(4, v).xyz;
 	float wide = GEO_PI / float(ZONE_BINS), mid = (float(bin) + 0.5) * wide;
-	ZonePath z = zone_way(e.x, eye, e.yzw, mid + 0.5 * wide * near_f[j]);
+	ZonePath z = zone_way(e.x, eye, e.yzw, mid + 0.5 * wide * near_f(j));
 	bool cube = zone_cube(int(i0));
 	float size = zone_size(int(i0)), reach = 1.02 * zone_reach(cube, size), c = length(C.xyz);
 	float along = dot(C.xyz, e.yzw), theta = geo_atan2(length(C.xyz - along * e.yzw), along);
@@ -149,60 +159,64 @@ void main() {
 		}
 	}
 	barrier();
+	if (w == 0) for (int k = 0; k <= 4; k += 4) {
+		// the straight ones by the same metres for all four
+		vec2 a = s_piece[4 * k].zw, b = s_piece[4 * k + 1].zw, c1 = s_piece[4 * k + 2].zw, d = s_piece[4 * k + 3].zw;
+		if (k >= z.first) s_all[4 * (k >> 2) + j] = vec2(min(min(a.x, b.x), min(c1.x, d.x)), max(max(a.y, b.y), max(c1.y, d.y)));
+	}
+	barrier();
+	if (w == 0) for (int k = 0; k <= 4; k += 4) if (k >= z.first) s_piece[4 * k + j].zw = s_all[4 * (k >> 2) + j];
+	barrier();
 	// not of rays that part on the way, nor from within the body
 	bool bad = s_kind[0] != s_kind[1] || s_kind[1] != s_kind[2] || s_kind[2] != s_kind[3]
 			|| zone_within(vec4(eye.x * e.yzw, zone_eye_w(e.x, eye.y)) - C, mat4(zb.body[4u * i0 + 1u], zb.body[4u * i0 + 2u], zt.axes[2u * i0], zt.axes[2u * i0 + 1u]), cube, size);
 	if (!bad && w == 0) for (int k = 1; k <= 3; k += 2) {
 		if (k < z.first) continue;
-		vec2 s = near_part(near_piece(k), j), pl0, pl1, se;
+		bvec3 whole = near_whole(k);
+		vec2 s = near_part(k, j, whole.xy), pl0, pl1, se;
 		geo_leg_at(z.g, s.x, pl0, se);
 		geo_leg_at(z.g, s.y, pl1, se);
 		s_turn[4 * k + j] = k == 1 ? z.at2.x - vec2(pl0.x, pl1.x) : zone_at3(z).x + vec2(pl0.x, pl1.x);
 	}
 	barrier();
 	// The stretches in turn, which of them is this one's, and its ends. On the cylinder one for each copy: where the ways have
-	// turned by the body's angle off the eye's direction, or by a whole turn less that; round the direction itself the two are one
-	vec2 copy[2] = vec2[2](vec2(theta, round_), vec2(ZONE_PI2 - theta, round_));
-	int copies = 2;
-	if (min(theta, GEO_PI - theta) < round_) {
-		copy[0] = theta < round_ ? vec2(0.0, theta + round_) : vec2(GEO_PI, GEO_PI - theta + round_);
-		copies = 1;
-	}
+	// turned by the body's angle off the eye's direction, or by a whole turn less that. Round the direction itself the two are one
+	bool one = min(theta, GEO_PI - theta) < round_;
+	vec2 copy = one ? (theta < round_ ? vec2(0.0, theta + round_) : vec2(GEO_PI, GEO_PI - theta + round_)) : vec2(theta, round_);
 	int found = 0, mine = -1;
 	vec2 s = vec2(0.0);
 	for (int k = z.first; k <= 4 && !bad; k++) {
-		NearPiece b = near_piece(k);
-		if ((on >> k & 1u) == 0u || near_none(b)) continue;
-		if (k == 0 || k == 4) {
-			// straight ones: the same metres of all four
-			vec2 all_ = vec2(min(min(b.reach[0].x, b.reach[1].x), min(b.reach[2].x, b.reach[3].x)), max(max(b.reach[0].y, b.reach[1].y), max(b.reach[2].y, b.reach[3].y)));
-			for (int i = 0; i < 4; i++) b.reach[i] = all_;
-		} else {
+		bvec3 whole = near_whole(k);
+		if ((on >> k & 1u) == 0u || whole.z) continue;
+		vec4 b = s_piece[4 * k + j];
+		if (k != 0 && k != 4) {
 			vec2 turns = vec2(1e9, -1e9);
 			for (int i = 0; i < 4; i++) {
-				vec2 t = s_turn[4 * k + i], at = k == 2 ? t.x + t.y * near_part(b, i) : t;
+				vec2 t = s_turn[4 * k + i], at = k == 2 ? t.x + t.y * near_part(k, i, whole.xy) : t;
 				turns = vec2(min(turns.x, at.x), max(turns.y, at.y));
 			}
 			// (nor any that is not a number)
 			bad = !(turns.y - turns.x < (k == 2 ? 100.0 : NEAR_TURN));
 			bool any_ = false;
+			float from = ZONE_PI2 * (floor(turns.x / ZONE_PI2) - 1.0);
 			for (int m = 0; m < 64 && !bad && found <= NEAR_MANY; m++) {
-				vec2 a = copy[m % copies] + vec2(ZONE_PI2 * (floor(turns.x / ZONE_PI2) - 1.0 + float(m / copies)), 0.0);
+				float round_m = from + ZONE_PI2 * float(one ? m : m >> 1);
+				vec2 a = vec2(round_m + (one || (m & 1) == 0 ? copy.x : ZONE_PI2 - copy.x), copy.y);
 				if (a.x - a.y >= turns.y) break;
 				if (a.x + a.y <= turns.x) continue;
 				any_ = true;
 				if (k != 2) break;
 				if (found == w) {
 					// within reach along the throat and round it, each end by the bound that is the nearer for the four together
-					vec2 by[4], less = vec2(0.0);
+					vec2 less = vec2(0.0);
+					for (int i = 0; i < 4; i++) less += (a.x + vec2(-a.y, a.y) - s_turn[8 + i].x) / s_turn[8 + i].y - s_piece[8 + i].zw;
+					bvec2 turned = bvec2(less.x > 0.0, less.y < 0.0), ends = bvec2(false);
 					for (int i = 0; i < 4; i++) {
-						by[i] = (a.x + vec2(-a.y, a.y) - s_turn[8 + i].x) / s_turn[8 + i].y;
-						less += by[i] - b.reach[i];
+						vec4 c = s_piece[8 + i];
+						ends = bvec2(uvec2(ends) | uvec2(near_whole(c.xy, mix(c.zw, (a.x + vec2(-a.y, a.y) - s_turn[8 + i].x) / s_turn[8 + i].y, turned)).xy));
 					}
-					NearPiece one = b;
-					for (int i = 0; i < 4; i++) one.reach[i] = vec2(less.x > 0.0 ? by[i].x : b.reach[i].x, less.y < 0.0 ? by[i].y : b.reach[i].y);
 					mine = 2;
-					s = near_part(one, j);
+					s = mix(mix(b.zw, (a.x + vec2(-a.y, a.y) - s_turn[8 + j].x) / s_turn[8 + j].y, turned), b.xy, ends);
 				}
 				found++;
 			}
@@ -210,7 +224,7 @@ void main() {
 		}
 		if (found == w) {
 			mine = k;
-			s = near_part(b, j);
+			s = mix(b.zw, b.xy, whole.xy);
 		}
 		found++;
 	}
@@ -219,7 +233,7 @@ void main() {
 		return;
 	}
 	if (mine >= 0) {
-		for (int i = 0; i < NEAR_S; i++) s_p[24 * w + 6 * j + i] = near_point(z, mine, s, near_t[i]);
+		for (int i = 0; i < NEAR_S; i++) s_p[24 * w + 6 * j + i] = near_point(z, mine, s, near_t(i));
 		float sn = z.g.b / g_prof2.x, sc = z.g.b / g_prof.x;
 		s_head[4 * w + j] = vec2(mine == 2 ? sc * sc / g_prof.x : ((mine & 1) == 1 ? max((1.0 - sn * sn) / g_prof.y, 1.0 / g_prof2.z) : 0.0),
 				0.5 * (s_p[24 * w + 6 * j + 5].w - s_p[24 * w + 6 * j].w));
@@ -231,11 +245,13 @@ void main() {
 		float t = j == 0 ? -0.58 : (j == 1 ? 0.0 : (j == 2 ? 0.58 : 0.93));
 		vec4 at = vec4(0.0), third = vec4(0.0);
 		for (int i = 0; i < NEAR_S; i++) {
-			float share = 0.0;
-			for (int a = NEAR_S - 1; a >= 0; a--) share = share * t + near_mt[6 * a + i];
-			at += share * s_p[24 * w + 6 * j + i];
+			vec3 even, odd;
+			near_powers(i, even, odd);
+			float t2 = t * t;
+			at += (even.x + t2 * (even.y + t2 * even.z) + t * (odd.x + t2 * (odd.y + t2 * odd.z))) * s_p[24 * w + 6 * j + i];
 		}
-		for (int i = 0; i < 4; i++) third += near_mf[12 + i] * s_p[24 * w + 6 * i + j + 1];
+		vec4 cube_ = near_across(3);
+		third = mat4(s_p[24 * w + j + 1], s_p[24 * w + j + 7], s_p[24 * w + j + 13], s_p[24 * w + j + 19]) * cube_;
 		vec3 off = at.xyz - near_point(z, mine, s, t).xyz;
 		if (!(length(off) <= 2e-5 + 2e-5 * at.w && length(third.xyz) <= 2e-3 + 2e-3 * at.w)) atomicOr(s_bad, 1u);
 	}
@@ -256,11 +272,25 @@ void main() {
 		vec2 most = max(max(s_head[4 * w], s_head[4 * w + 1]), max(s_head[4 * w + 2], s_head[4 * w + 3]));
 		nears[to] = vec4(most, float(mine), 0.0);
 	}
-	for (int a = 0; a < NEAR_S; a++) {
-		vec4 sum = vec4(0.0);
-		for (int i = 0; i < NEAR_S; i++) for (int m = 0; m < NEAR_D; m++) sum += near_mt[6 * a + i] * near_mf[4 * j + m] * s_p[24 * w + 6 * m + i];
-		nears[to + 1u + uint(4 * a + j)] = sum;
+	vec4 e0 = vec4(0.0), e1 = vec4(0.0), e2 = vec4(0.0), o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), across = near_across(j);
+	for (int i = 0; i < NEAR_S; i++) {
+		vec3 even, odd;
+		near_powers(i, even, odd);
+		vec4 p = mat4(s_p[24 * w + i], s_p[24 * w + 6 + i], s_p[24 * w + 12 + i], s_p[24 * w + 18 + i]) * across;
+		e0 += even.x * p;
+		o0 += odd.x * p;
+		e1 += even.y * p;
+		o1 += odd.y * p;
+		e2 += even.z * p;
+		o2 += odd.z * p;
 	}
+	to += 1u + uint(j);
+	nears[to] = e0;
+	nears[to + 4u] = o0;
+	nears[to + 8u] = e1;
+	nears[to + 12u] = o1;
+	nears[to + 16u] = e2;
+	nears[to + 20u] = o2;
 }
 #elif defined(ZONE_TILES)
 // An invocation a block of eye z's (ZONE_TILES its side in tiles), or a tile of the blocks to be looked at so
