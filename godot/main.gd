@@ -744,18 +744,21 @@ func _on_session_visible() -> void:
 	pace()
 	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_draw_window()
-	_log_vis_mask()
+	_take_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
 
 
-## Whether the runtime gave the hidden area (vis_mask), to godot.log, once.
-func _log_vis_mask() -> void:
-	if vis_mask == null or logged_mask:
+## The hidden area as the runtime has it now (vis_mask), for the passes that work the background out; whether it gave one, to godot.log, once.
+func _take_vis_mask() -> void:
+	if vis_mask == null:
 		return
-	logged_mask = true
 	var m := vis_mask.get_base()
 	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
+	foveation.set_hidden(RenderingServer.mesh_surface_get_arrays(m, 0) if on else [])
+	if logged_mask:
+		return
+	logged_mask = true
 	Journal.line("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
 
 

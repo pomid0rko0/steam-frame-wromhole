@@ -17,6 +17,9 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const CLEAR_BINS := 512
 const FILL_ROWS := 8
 const LISTS := 10
+# what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
+const HIDDEN_SIDE := 96
+const HIDDEN_REACH := 1.8
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
 # tiles' first rays, after the whole texture
 const TS_BEGIN := "foveation begin"
@@ -88,6 +91,9 @@ var _recentre := true               # each eye's g where it looks at the next fr
 var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles by what is to be done with them (foveation.gdshaderinc's Tiles)
+var _hidden: RID                    # what the lenses never show (foveation.gdshaderinc's Hidden)
+var _mask := []                     # the mesh that is from (set_hidden)
+var _hidden_bits := PackedByteArray()  # as the buffer takes it; empty: sent
 var _groups: RID                    # its lists' dispatches (_stage)
 var _fills: RID                     # and what fills those that show one smooth thing (its Fills)
 var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
@@ -119,6 +125,81 @@ func set_space(numbers: PackedVector4Array) -> void:
 	_mutex.lock()
 	_space = numbers
 	_mutex.unlock()
+
+
+## What the lenses never show of the two pictures: the arrays of OpenXRVisibilityMask's mesh, triangles of points (x, y) a metre ahead of the eye z,
+## empty for none. SORT leaves out the tiles that are all in there: nothing shows them, and that is a sixth of the picture. A square counts if it is
+## hidden and so are all round it, so what is taken for hidden never reaches what is seen.
+func set_hidden(mesh: Array) -> void:
+	if mesh == _mask:
+		return
+	_mask = mesh
+	var bits := PackedInt32Array()
+	bits.resize(2 * HIDDEN_SIDE * HIDDEN_SIDE / 32)
+	var points: PackedVector3Array = mesh[Mesh.ARRAY_VERTEX] if not mesh.is_empty() else PackedVector3Array()
+	var corners: PackedInt32Array = mesh[Mesh.ARRAY_INDEX] if not mesh.is_empty() else PackedInt32Array()
+	for v in 2:
+		var tris := PackedVector2Array()       # in squares from the first one's corner
+		for i in corners:
+			if int(points[i].z) == v:
+				tris.append((Vector2(points[i].x, points[i].y) / HIDDEN_REACH * 0.5 + Vector2(0.5, 0.5)) * HIDDEN_SIDE)
+		if not tris.is_empty():
+			_hide_squares(tris, bits, v * HIDDEN_SIDE * HIDDEN_SIDE)
+	_mutex.lock()
+	_hidden_bits = bits.to_byte_array()
+	_mutex.unlock()
+
+
+## The bits from first on of the squares the triangles hide.
+static func _hide_squares(tris: PackedVector2Array, bits: PackedInt32Array, first: int) -> void:
+	# the squares' corners in a triangle, row by row, or past them all: out of the picture
+	var side := HIDDEN_SIDE + 1
+	var on := PackedByteArray()
+	on.resize(side * side)
+	on.fill(1)
+	var box := Rect2(tris[0], Vector2.ZERO)
+	for at in tris:
+		box = box.expand(at)
+	var x0 := maxi(ceili(box.position.x), 0)
+	var x1 := mini(floori(box.end.x), side - 1)
+	for y in range(maxi(ceili(box.position.y), 0), mini(floori(box.end.y), side - 1) + 1):
+		for x in range(x0, x1 + 1):
+			on[y * side + x] = 0
+	for k in range(0, tris.size(), 3):
+		var t := [tris[k], tris[k + 1], tris[k + 2]]
+		var low := minf(minf(t[0].y, t[1].y), t[2].y)
+		var high := maxf(maxf(t[0].y, t[1].y), t[2].y)
+		for y in range(maxi(ceili(low), 0), mini(floori(high), side - 1) + 1):
+			var from := INF
+			var to := -INF
+			for e in 3:
+				var a: Vector2 = t[e]
+				var b: Vector2 = t[(e + 1) % 3]
+				if minf(a.y, b.y) <= y and maxf(a.y, b.y) >= y:
+					var x: float = a.x if a.y == b.y else lerpf(a.x, b.x, (y - a.y) / (b.y - a.y))
+					from = minf(from, x)
+					to = maxf(to, x)
+					if a.y == b.y:
+						from = minf(from, b.x)
+						to = maxf(to, b.x)
+			for x in range(maxi(ceili(from - 1e-3), 0), mini(floori(to + 1e-3), side - 1) + 1):
+				on[y * side + x] = 1
+	# a square's four corners and those of all round it: four in a row, then four such rows
+	var rows := PackedByteArray()
+	rows.resize(side * side)
+	for y in side:
+		var k := y * side
+		for x in HIDDEN_SIDE:
+			rows[k + x] = on[k + maxi(x - 1, 0)] & on[k + x] & on[k + x + 1] & on[k + mini(x + 2, HIDDEN_SIDE)]
+	for y in HIDDEN_SIDE:
+		var a := maxi(y - 1, 0) * side
+		var b := y * side
+		var c := b + side
+		var d := mini(y + 2, HIDDEN_SIDE) * side
+		for x in HIDDEN_SIDE:
+			if rows[a + x] & rows[b + x] & rows[c + x] & rows[d + x]:
+				var n := first + y * HIDDEN_SIDE + x
+				bits[n >> 5] |= 1 << (n & 31)
 
 
 ## The lens list as Renderer has it: lens_body's rows, lens_cull's and lens_n.
@@ -242,7 +323,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _cut, _groups, _fills, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -262,7 +343,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS]
+	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH]
 	for what: String in Shows:
 		shared += "#define %s %.1f\n" % [what, Shows[what]]
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
@@ -312,6 +393,8 @@ func _build() -> void:
 	_ends_in = _rd.uniform_buffer_create(32)
 	_groups = _rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
+	_hidden = _rd.uniform_buffer_create(2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
+	_rd.buffer_clear(_hidden, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
@@ -324,7 +407,7 @@ func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 9:
+	for b in 10 if kind == "sort" else 9:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -357,6 +440,9 @@ func _uniform_set(kind: String) -> RID:
 			8:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id(_fills)
+			9:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+				u.add_id(_hidden)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -381,6 +467,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
+	var bits := _hidden_bits
+	_hidden_bits = PackedByteArray()
 	var r0 := _r0
 	var m := _m
 	var slack := GAZE_SLACK * 0.5 * _size.x
@@ -391,6 +479,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	if not lens.is_empty():
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
+	if not bits.is_empty():
+		_rd.buffer_update(_hidden, 0, bits.size(), bits)
 	p.append_array(eyes.rows)
 	var w0 := PackedFloat32Array()
 	var w1 := PackedFloat32Array()

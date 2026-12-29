@@ -1,7 +1,7 @@
 // The floor, the sky, what is seen through the curved zone and the tail of the images of the bodies in it, for the texture the
 // floor's quad shows (foveation.gd): a compute shader's body, not a Godot shader's; foveation.gd puts the header (the version and
 // what pass it is, the names in capitals below) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc or
-// zone_way.gdshaderinc where it says. CLEAR_BINS, FILL_ROWS, LISTS and Shows' names are foveation.gd's, in that header too.
+// zone_way.gdshaderinc where it says. CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH and Shows' names are foveation.gd's, in that header too.
 //
 // Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация». Without foveation a texel is a pixel.
 // The floor filter needs each texel's footprint before floor_sample.gdshader interpolates.
@@ -785,6 +785,23 @@ uint list_join(uint l, uint many) {
 #endif
 
 #if defined(SORT)
+// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
+layout(set = 0, binding = 9, std140) uniform Hidden {
+	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
+} hidden;
+// Whether they hide all of the tile whose corners' rays these are
+bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
+	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
+	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
+	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
+	if (any(greaterThan(i1 - i0, ivec2(3)))) return false;
+	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
+		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
+		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;
+	}
+	return true;
+}
+
 // An invocation a tile of 8 x 8: a cone round its middle's ray that holds two texels past the tile too, as the quad filters between
 // neighbouring texels
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -797,7 +814,7 @@ void main() {
 	vec3 mid = fov_corner(o + 4.0, v, a0);
 	vec3 d1 = fov_corner(o - 2.0, v, a1), d2 = fov_corner(o + vec2(10.0, -2.0), v, a2);
 	vec3 d3 = fov_corner(o + vec2(-2.0, 10.0), v, a3), d4 = fov_corner(o + 10.0, v, a4);
-	bool none = any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5)));
+	bool none = any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5))) || fovp.pic.w < ALONE && hidden_tile(v, d1, d2, d3, d4);
 	float rad = 1.02 * max(max(length(d1 - mid), length(d2 - mid)), max(length(d3 - mid), length(d4 - mid)));
 	vec4 e = EYE(0, v), D = mid.x * EYE(1, v) + mid.y * EYE(2, v) + mid.z * EYE(3, v);
 	float re = EYE(4, v).x, sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);     // off the outward radial

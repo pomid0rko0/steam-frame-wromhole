@@ -5,6 +5,8 @@ extends SceneTree
 ## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
 ## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
+## In half the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
+## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
 
 const U := preload("res://tests/util.gd")
 const CASES := 60
@@ -21,6 +23,8 @@ var case := -1
 var cases := CASES
 var only := -1                             # this case alone
 var frames := 0
+var mask := MeshInstance3D.new()           # the hidden part, drawn before all else, as Godot draws the runtime's
+var left_out := [0, 0]                     # texels of the pictures with it that no pass wrote, and all of theirs
 const WAY := 0.01                          # a way this share of it off: the floor could come before a body that stands on it, or a body show through it
 const HAZE := 70.0                         # m: look.gdshaderinc's LOOK_HAZE, by which the floor and so its place is lost to sight
 const STRIDE := 5                          # of the texels across, those whose ways are compared: every place in a tile comes up
@@ -43,6 +47,22 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.enabled = false
 	root.add_child(main)
+	# Godot's own way to draw it (openxr_visibility_mask_extension.cpp), black
+	var black := Shader.new()
+	black.code = """shader_type spatial;
+render_mode unshaded, shadows_disabled, cull_disabled, fog_disabled;
+void vertex() {
+	POSITION = vec4(2.0, 2.0, 2.0, 1.0);
+	if (int(VERTEX.z) == VIEW_INDEX) {
+		POSITION = PROJECTION_MATRIX * vec4(vec3(VERTEX.xy, -1.0) + EYE_OFFSET, 1.0);
+		POSITION = vec4(POSITION.xy / POSITION.w, 1.0, 1.0);
+	}
+}
+void fragment() { ALBEDO = vec3(0.0); }"""
+	var mat := ShaderMaterial.new()
+	mat.shader = black
+	mask.material_override = mat
+	mask.custom_aabb = AABB(Vector3.ONE * -1e3, Vector3.ONE * 2e3)
 
 
 func _unit4(n: Vector3) -> Vector4:
@@ -70,6 +90,7 @@ func _arrange() -> void:
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
 	main.foveation.probe_room = [0, 1 << 24][rng.randi_range(0, 1)]
+	_mask(rng.randf_range(0.6, 1.1) if rng.randf() < 0.5 else 0.0)
 	var l := 0.0
 	var n := Vector3.ZERO
 	for attempt in 1000:
@@ -87,6 +108,8 @@ func _arrange() -> void:
 		pos.append(Vector4(at.x, at.y, at.z, sp.h * (1.0 if rng.randf() < 0.5 else -1.0)))
 		col.append(Vector4(rng.randf(), rng.randf(), rng.randf(), exp(rng.randf_range(log(0.02), log(0.4)))))
 	main.renderer.set_objects(pos, col)
+	if mask.get_parent() == null:
+		main.camera.add_child(mask)
 	main.viewer.fly_at(l, n, f, main.camera.transform.origin.y)
 	main._face_head()
 	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d, probes from %d tiles" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
@@ -110,6 +133,33 @@ func _eyes() -> Array[Image]:
 		img.convert(Image.FORMAT_RGB8)
 		out.append(img)
 	return out
+
+
+## Hides all but a circle of each picture, reach metres round a point a metre ahead of the eye (0: nothing), off the middle to the nose as the lenses do
+func _mask(reach: float) -> void:
+	var at := PackedVector3Array()
+	var tris := PackedInt32Array()
+	const N := 24
+	for v in 2 if reach > 0.0 else 0:
+		var first := at.size()
+		var middle := Vector2(0.1 if v == 1 else -0.1, 0.05)
+		for i in N:
+			var out := Vector2.from_angle(TAU * i / N)
+			for r: Vector2 in [middle + reach * out, middle + 4.0 * out]:
+				at.append(Vector3(r.x, r.y, v))
+			var j := (i + 1) % N
+			for k: int in [2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1]:
+				tris.append(first + k)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = at
+	arrays[Mesh.ARRAY_INDEX] = tris
+	mask.visible = reach > 0.0
+	main.foveation.set_hidden(arrays if reach > 0.0 else [])
+	if reach > 0.0:
+		var m := ArrayMesh.new()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		mask.mesh = m
 
 
 ## Each eye's texels (Foveation._tex), four floats each, the way last
@@ -167,14 +217,20 @@ func _process(_delta: float) -> bool:
 				U.save(shown[i], "%s/floor_tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/floor_tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
+		worst = maxi(worst, specks)
 		var off := _ways_off(whole_ways[i], ways[i])
+		if mask.visible:
+			# (what a tile left out holds is of an earlier picture)
+			left_out[0] += off
+			left_out[1] += ceili(main.foveation._n.x / float(STRIDE)) * ceili(main.foveation._n.y / float(STRIDE))
+			continue
 		if off > SPECKS:
 			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off)
-		worst = maxi(worst, specks)
 		worst_way = maxi(worst_way, off)
 	_next()
 	if case < cases:
 		return false
+	U.check("tiles under the hidden part are left out", only >= 0 or left_out[0] > 0.1 * left_out[1], "%d of %d texels compared" % left_out)
 	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off" % [cases, worst, worst_way])
 	U.finish(self, hmd)
 	return true
