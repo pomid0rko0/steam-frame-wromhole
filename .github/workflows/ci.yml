@@ -1,5 +1,5 @@
 # A control of length_hold (issue #222), not for main: beside other tests on eight of GitHub's machines, the game
-# as it is and with faults (tools/hold_fault.py), half of them on each machine.
+# as it is and with faults (tools/hold_fault.py), for main's test too, each on two machines.
 name: CI
 on:
   push:
@@ -38,12 +38,13 @@ jobs:
           grep -m1 '^model name' /proc/cpuinfo | tee "$H/cpu.txt"
           tools/test.sh bench > /dev/null 2>&1 || true
           (while [ ! -e "$H/stop" ]; do JOBS=3 tools/test.sh bench tail_cost capacity; done > "$H/beside.log" 2>&1) &
-          run() { OUT=$H/$1 JOBS=1 tools/test.sh length_hold 2>&1 | tee "$H/$1.log" || true; }
-          for i in 1 2 3; do run good$i; done
-          all=(twice second_work second_sleep once_work once_sleep plus3 after engine5 engine8 settings journal lines no330 thrice)
+          run() { OUT=$H/$1 JOBS=1 tools/test.sh $2 2>&1 | tee "$H/$1.log" || true; }
+          for i in 1 2 3 4; do run good$i length_hold; done
+          run main_good length_hold_main
+          all=(twice second_work second_sleep once_work once_sleep plus3 after engine settings journal lines no330)
           for k in "${!all[@]}"; do
-            [ $(((k + ${{ matrix.part }}) % 2)) = 0 ] || continue
-            f=${all[k]}; python3 tools/hold_fault.py $f; git diff --stat -- godot; run $f; git checkout -- godot
+            [ $(((k + ${{ matrix.part }}) % 4)) = 0 ] || continue
+            f=${all[k]}; python3 tools/hold_fault.py $f; git diff --stat -- godot; run $f length_hold; run main_$f length_hold_main; git checkout -- godot
           done
           touch "$H/stop"; wait
       - if: always()

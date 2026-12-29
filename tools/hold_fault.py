@@ -27,8 +27,7 @@ ONCE="\tif menu.open and get_meta(\"n\", 0) == 0:\n\t\tset_meta(\"n\", randi_ran
 F={
  "none": None,
  "twice": again(2), "thrice": again(3),
- "engine8": ("godot/main.gd",SUBMIT,SUBMIT+"\tif 2.0 * space.Lc > 40.0 and 2.0 * space.Lc < 40.2 and menu.open:\n\t\tvar spin := Time.get_ticks_usec()\n\t\tvar img := Image.create(256, 256, false, Image.FORMAT_RGBA8)\n\t\twhile Time.get_ticks_usec() - spin < 8000:\n\t\t\timg.rotate_90(CLOCKWISE)\n"),
- "engine5": ("godot/main.gd",SUBMIT,SUBMIT+"\tif 2.0 * space.Lc > 40.0 and 2.0 * space.Lc < 40.2 and menu.open:\n\t\tvar spin := Time.get_ticks_usec()\n\t\tvar img := Image.create(256, 256, false, Image.FORMAT_RGBA8)\n\t\twhile Time.get_ticks_usec() - spin < 5000:\n\t\t\timg.rotate_90(CLOCKWISE)\n"),
+ "engine": ("godot/main.gd",SUBMIT,SUBMIT+"\tif 2.0 * space.Lc > 40.0 and 2.0 * space.Lc < 40.2 and menu.open:\n\t\tvar img := Image.create(256, 256, false, Image.FORMAT_RGBA8)\n\t\tfor i in 30:\n\t\t\timg.rotate_90(CLOCKWISE)\n"),
  "double": dearer(2), "triple": dearer(3),
  "second_work": ("godot/main.gd",SUBMIT,SUBMIT+SECOND+spin("\t\t",8000)),
  "second_sleep": ("godot/main.gd",SUBMIT,SUBMIT+SECOND+sleep("\t\t",8000)),
