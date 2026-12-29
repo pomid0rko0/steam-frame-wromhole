@@ -79,8 +79,9 @@ MIN_OBJECT = 30         # px: and of an object;
 MIN_EDGE = 60           # px: of the edge of one, or of the edges in a square;
 MIN_HEAD = 20           # px: and of an arrow, beside its line; the smaller ones of a square of the picture count as one
 MAX_LOST = 0.1          # that much of one may be of another colour, and as many pixels more: right ones have up to 8, 2, 2, 53
-LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'beam': 5, 'edge': 15}      # (with foveation), 0, 8; and an object's
-                        # and an edge's MAX_SPOT_TEXELS of foveation's texture, if that is more
+LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'beam': 5, 'edge': 15, 'beside': 25}      # (with foveation), 0,
+                        # 7, 20 (next to a line's image by the photon sphere); and an object's and an edge's MAX_SPOT_TEXELS
+                        # of foveation's texture, if that is more
 STEP = 20               # of 255: what must be seen changes by as much from a pixel to the next: an edge
 MOST_LOST = 0.65        # but no more than that of it
 MIN_TEXELS = 4          # and of an object in foveation's texture there must be as many texels
@@ -563,7 +564,7 @@ class Judge:
                        'object': (at, names, e.seen, MIN_OBJECT, few('object', at, names)),
                        'object, every image': (every, e.solids[1], e.seen, MIN_OBJECT, few('object', every, e.solids[1])),
                        'piece of the beam': (*named(np.where(beam, 0, -1), e.square, 'the beam', place), np.broadcast_to(np.array(BEAM), e.seen.shape), MIN_PIECE, LOST['beam']),
-                       'edge of a line': (by_line, e.images[1], e.seen, MIN_PIECE, LOST['edge']),
+                       'edge of a line': (by_line, e.images[1], e.seen, MIN_PIECE, LOST['beside']),
                        'edge of an object': (by_object, names, e.seen, MIN_EDGE, few('edge', by_object, names)),
                        'edge of a view': (*borders, e.seen, MIN_OBJECT, few('edge', *borders)),
                        'edges in a square': (*by_square, e.seen, MIN_EDGE, few('edge', *by_square))}

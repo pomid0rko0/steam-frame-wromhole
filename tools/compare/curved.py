@@ -64,6 +64,7 @@ MAX_BARE = 0            # px a body covers all across may have none of its kind 
                         # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
 MAX_GAP = 3             # px: nor, along the rows and the columns, one of a grid (GRID) all rays of which meet it, but each another
                         # image, with gaps between: those next to the line across the throat, thinner than a pixel
+GAP = 6                 # px: none so far round one is tried
 MAX_WIDE = 2.0          # of the picture's widest texel, across and down together: nor may there be none so far round
                         # where a pixel's own rays meet a body and foveation's texture draws it
 GRID = 4                # px between the pixels asked that
@@ -99,7 +100,8 @@ MAX_SPOT = 35           # px: of a spot no colour near explains, where a hair de
 MAX_SPOT_TEXELS = 4     # texels, as much as one of foveation's texture spreads over: which of two things it shows a
                         # hair may decide; or
 MAX_SPOT_LONG = 4       # texels from end to end (a line too many is long and thin)
-MAX_SURE = 15           # px, and a texel: of one no hair decides (9, or half a texel), but one pixel across next to field lines
+MAX_SURE = 15           # px, and a texel, but no more than MAX_SPOT: of one no hair decides (9, or 11 of half a texel), but one
+                        # pixel across next to field lines
 MAX_STRANGE = 0.004     # of the picture: all of them together. Right ones up to 0.0027,
 MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00015,
 MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00033
@@ -1093,7 +1095,7 @@ class Near:
             by_lines = int((rest & self.lines).sum())
             left = int(rest.sum()) - by_lines
             # (a line's edge along a row of pixels is another's for many of them, one pixel across)
-            large = [q for q in self.spots(rest & ~(self.lines & ~ndimage.binary_opening(rest, np.ones((2, 2)))), MAX_SURE) if q[1] > 1]
+            large = [q for q in self.spots(rest & ~(self.lines & ~ndimage.binary_opening(rest, np.ones((2, 2)))), MAX_SURE) if q[1] > 1 or q[0] > MAX_SPOT]
         size, texels, long, at = (large or spots or [(0, 0.0, 0.0, None)])[0]
         many = n > MAX_STRANGE * W * H or left > MAX_DECIDED * W * H or by_lines > MAX_BY_LINES * W * H
         return bool(large) or many, f'{n} px nothing explains, {left} of them no hair decides, nor {by_lines} by the lines, {len(large)} spots too large' + (
@@ -1550,6 +1552,13 @@ class Bodies:
                     bad = show.copy()
                     bad[y[on], x[on]] = 3 - k
                     yield f'{self.name(len(self.names) + behind)} over {self.name(len(self.names) + front)}', bad
+        for k in (1, 2):
+            y, x = np.nonzero(self.gaps == k)
+            # (where so many may be bare, most_bare, one says nothing)
+            if len(y) and not self.most_bare:
+                i = len(y) // 2
+                here = np.abs(np.arange(H) - y[i])[:, None] + np.abs(np.arange(W) - x[i]) <= GAP
+                yield f'none round ({x[i]}, {y[i]})', np.where(here & (show == k), 0, show)
         if abs(lift) < Rout:
             # (what is behind the floor by every GRID-th pixel)
             y, x = np.nonzero((np.add.outer(np.arange(H) % GRID, np.arange(W) % GRID) == 0) & self.floor)
