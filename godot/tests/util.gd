@@ -121,12 +121,18 @@ static func fill_throat(main: Node, lift: float) -> void:
 	main.menu.select("length")
 
 
+## What the app's next start will find in its settings.
+static func kept(main: Main, section: String, key: String, default: Variant) -> Variant:
+	main.settings.written()
+	return Settings.new().value(section, key, default)
+
+
 ## The settings with the throat as a wearer left it, for the next start of the app (Menu._slid).
 static func keep_throat(length: float, lift: float) -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("throat", "length", length)
 	cfg.set_value("throat", "lift", lift)
-	cfg.save(Menu.SETTINGS)
+	cfg.save(Settings.FILE)
 
 
 ## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
