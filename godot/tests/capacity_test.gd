@@ -14,6 +14,8 @@ enum Order { LAST, FIRST, SPLIT }
 var main: Main
 var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
+var lens_n := Vector2.ZERO        # the lens list the last _fill should give: A's and B's
+var zone_c := PackedVector4Array()   # and the centres in the zone, the balls' first
 
 
 func _initialize() -> void:
@@ -52,6 +54,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	var axes := PackedVector4Array()
 	var ccol := PackedVector4Array()
 	var zone := Vector2i.ZERO
+	var centres := PackedVector4Array()
 	var lens := main.renderer.lens_static_n
 	var indices := range(balls + cubes)
 	if order == Order.FIRST:
@@ -76,6 +79,8 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 			cpos.append(p)
 			axes.append_array([Y, Z] if inside else [X, Y])
 			ccol.append(color if last else COLOR)
+		if inside:
+			centres.append(p)
 	var r := main.renderer
 	var old := r.bodies.duplicate()
 	var err := r.try_set_objects(pos, col, cpos, axes, ccol)
@@ -87,8 +92,8 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	var n := Vector2i(balls, cubes)
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
-	var counts: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
-	U.check("lens receives both sheets", counts == lens, str(counts))
+	lens_n = lens
+	zone_c = centres
 
 
 func _read(zone: RID, lens: RID) -> void:
@@ -96,25 +101,23 @@ func _read(zone: RID, lens: RID) -> void:
 	emit_signal.call_deferred(&"uploaded", rd.buffer_get_data(zone), rd.buffer_get_data(lens))
 
 
-## Compare the actual uniform buffers of the compute passes with the spatial
-## materials. Include the last cull group, counts and padding after a shrink.
+## What the compute passes really read, after a shrink too: their uniform buffers' counts, and the
+## bodies' centres in the order they take them.
 func _buffers() -> void:
 	for i in 3:
 		await process_frame
-	var r := main.renderer
-	RenderingServer.call_on_render_thread(_read.bind(r.zone_sections._bodies, main.foveation._lens))
+	var fov := main.foveation
+	RenderingServer.call_on_render_thread(_read.bind(fov._zone, fov._lens))
 	var buffers: Array = await uploaded
-	if r.zone_count != Vector2i.ZERO:
-		var zone: PackedVector4Array = r.tail_mat.get_shader_parameter("tail_rows")
-		U.check("mesh and tail rows agree on GPU", zone.size() == 4 * FULL and buffers[0] == zone.to_byte_array())
-	var rows: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_body")
-	var cull: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_cull")
-	var n: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
-	var expected := rows.to_byte_array()
-	expected.append_array(cull.to_byte_array())
-	expected.append_array(PackedVector4Array([Vector4(n.x, n.y, 0, 0)]).to_byte_array())
-	U.check("lens layout agrees on GPU", rows.size() == 4 * Renderer.LENS_MAX and cull.size() == Renderer.LENS_MAX
-			and buffers[1] == expected)
+	var zone: PackedByteArray = buffers[0]
+	var rows := zone.to_float32_array()
+	var n := zone.slice(-16).to_int32_array()
+	var centres := PackedVector4Array()
+	for i in n[0] + n[1]:
+		centres.append(Vector4(rows[16 * i], rows[16 * i + 1], rows[16 * i + 2], rows[16 * i + 3]))
+	U.check("the zone's bodies on GPU", Vector2i(n[0], n[1]) == main.renderer.zone_count and centres == zone_c, str(n))
+	var counts: PackedFloat32Array = buffers[1].slice(-16).to_float32_array()
+	U.check("the lens list's sheets on GPU", Vector2(counts[0], counts[1]) == lens_n, "%s, %s" % [counts, lens_n])
 
 
 func _eyes() -> Array:
@@ -128,7 +131,7 @@ func _eyes() -> Array:
 	return result
 
 
-func _changed(before: Image, after: Image, kind: String, mesh_red: Image, mesh_green: Image) -> int:
+func _changed(before: Image, after: Image, kind: String) -> int:
 	var changed := 0
 	for y in before.get_height():
 		for x in before.get_width():
@@ -138,40 +141,34 @@ func _changed(before: Image, after: Image, kind: String, mesh_red: Image, mesh_g
 			var b := after.get_pixel(x, y)
 			if a.r <= b.r or b.g <= a.g:
 				continue
-			if kind == "tail" and mesh_red.get_pixel(x, y) != mesh_green.get_pixel(x, y):
-				continue
 			changed += 1
 	return changed
 
 
 ## Only the last body's colour changes. The view on B puts its direct image
 ## outside the lens (x/z = 0.8, the mouth ends at about 0.5). From A the
-## same body can only be seen through the lens. In the long cylinder hide the
-## tail to distinguish the first images from the distant repetitions.
+## same body can only be seen through the lens. In the long cylinder it is in the zone.
 func _visible(balls: int, curved: bool) -> void:
 	var label := "%d balls, %d cubes, foveation %d" % [balls, FULL - balls, main.foveation.level]
 	if curved:
 		main.place_head(27.4, Vector3.RIGHT, Main.ON_AXIS, 78, -15)
 	var shots := []
-	# A truncated tile list can still find the last body through the fallback
-	# search on a few rays. Move it to the first slot of its kind, keeping the
-	# geometry and all depths fixed, to catch partially missing images too.
+	# Move it to the first slot of its kind, keeping the geometry and all depths fixed, to catch
+	# partially missing images too.
 	for shot in 3:
 		var color := Vector4(1, 0, 0, 0.35) if shot == 0 else Vector4(0, 1, 0, 0.35)
 		_fill(balls, FULL - balls, curved, color, Order.FIRST if shot == 2 else Order.LAST)
 		var pair := []
-		for second in [false, true]:
-			if curved:
-				main.renderer.tail_shown = second
-			else:
+		for second in ([false] if curved else [false, true]):
+			if not curved:
 				var l := main.space.L + 5.0
 				main.place_on_axis(l if second else -l, 0 if second else 180)
 			pair.append(await _eyes())
 		shots.append(pair)
-	var kinds := ["mesh", "tail"] if curved else ["direct", "lens"]
-	for k in 2:
+	var kinds := ["zone"] if curved else ["direct", "lens"]
+	for k in kinds.size():
 		for eye in 2:
-			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k], shots[0][0][eye], shots[1][0][eye])
+			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
 			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye],
 					shots[1][k][eye].get_data() == shots[2][k][eye].get_data())
@@ -205,11 +202,11 @@ func _run() -> void:
 	# Switch half of each kind back to flat. The cube offset and both lists change.
 	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, Order.SPLIT)
 	await _buffers()
-	var shown: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
+	# only the static bodies go, then come back
+	lens_n -= r.lens_static_n
 	r.show_scene(false)
-	U.check("hide only the static bodies", r.floor_mat.get_shader_parameter("lens_n") == shown - r.lens_static_n)
 	await _buffers()
+	lens_n += r.lens_static_n
 	r.show_scene(true)
-	U.check("restore both sheets", r.floor_mat.get_shader_parameter("lens_n") == shown)
 	await _buffers()
 	U.finish(self, hmd)

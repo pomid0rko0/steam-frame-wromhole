@@ -39,9 +39,6 @@ var _mutex := Mutex.new()
 func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 	enabled = false                  # until they are shown (Renderer._arrows_shown)
-	_rd = RenderingServer.get_rendering_device()
-	if _rd:
-		_build()
 
 
 ## The space and its table (Renderer.upload_space), as Foveation.set_space takes them.
@@ -74,7 +71,10 @@ func set_head(l: float, n: Vector3, hf: PackedVector4Array, head_pos: Vector3) -
 ## built.
 func set_lines(chunks: Dictionary, images: int, cmd: RID) -> void:
 	if _rd == null:
-		return
+		_rd = RenderingServer.get_rendering_device()
+		if _rd == null:
+			return                  # --headless: nothing is drawn
+		_build()
 	var n: int = chunks.n
 	var cv: int = Renderer.LINE_CV
 	var rows := maxi(n, 1)     # one row per chunk, including storage for an empty list

@@ -38,16 +38,13 @@ func _cases(a: BenchAngles) -> void:
 	var same := true
 	var poses := true
 	var valid := true
-	var switches := true
 	var positions := true
 	var placed := {"axial": 0, "hand": 0}    # the cubes whose place was checked
 	var examples: Array[Dictionary] = []
 	var crowded := 0
 	var clear := true
 	for p: Dictionary in plan:
-		var was := main.renderer.tail_shown
 		a._place(main, p)
-		switches = switches and a.show_tail == p.tail and main.renderer.tail_shown == was
 		var hp := main.viewer.head(main.camera.transform.origin.y)
 		var v := WormholeSpace.combine(hp[2], -main.camera.transform.basis.z)
 		var yaw := deg_to_rad(p.yaw)
@@ -90,8 +87,6 @@ func _cases(a: BenchAngles) -> void:
 				first[key] = b
 				examples.append(p)
 			same = same and first[key] == b
-			if not p.tail and examples.all(func(q: Dictionary) -> bool: return q.tail):
-				examples.append(p)
 	U.check("fixed bodies when turning or moving the gaze", same)
 	U.check("view angles independent of resting pose", poses)
 	U.check("counts and orthonormal cube axes", valid)
@@ -101,7 +96,6 @@ func _cases(a: BenchAngles) -> void:
 	var group := BenchAngles.new()
 	U.check("a group by its name", group.select_cases("crowd") and 2 * group.plan.size() == 2 * crowded
 			and group.plan.all(func(q: Dictionary) -> bool: return plan[q.id].seed == q.seed))
-	U.check("preparing new bodies leaves the current frame's tail alone", switches)
 	# Exercise the state changes through real frames, with short segments.
 	a.plan = examples
 
@@ -136,18 +130,16 @@ func _process(_delta: float) -> bool:
 		b.time = 0.0
 		b.start_if_asked()
 		U.check("angle mode from the file", b.running and b.quit_after and b.angles != null and not FileAccess.file_exists(Bench.ASKED))
-		U.check("timing without copy counters", not main.foveation.count_copies)
 		b.quit_after = false
 		_cases(b.angles)
 	elif frames > 3 and b.running and b.angles.sampling:
 		var p := b.angles.plan[b.angles.step]
 		seen += 1
 		U.check("bodies in the zone", BenchAngles.drawn(main, p))
-		U.check("tail selected", main.renderer.tail_shown == p.tail)
 		U.check("synthetic gaze", main.foveation._gaze.is_equal_approx(b.angles.direction))
 	elif frames > 3 and not b.running:
-		U.check("measured empty, near, distant and no tail", seen >= 6)
-		U.check("the run stopped", b.angles == null and not main.hold and main.renderer.tail_shown)
+		U.check("measured empty, near and distant", seen >= 5)
+		U.check("the run stopped", b.angles == null and not main.hold)
 		U.check("toys and pose restored", old_balls == main.toys.world.balls and main.get_pose() == old_pose)
 		U.check("length and level restored", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.foveation.level == main.menu.foveation)
 		U.finish(self)

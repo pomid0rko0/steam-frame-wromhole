@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import GODOT, PATHS, WRONG, report
+from adreno_stats import GODOT, WRONG, report
 
 SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
 COMPLAINT = 'ir3: an array read, its index not loaded again\n'
@@ -160,14 +160,6 @@ class CompilerTests(unittest.TestCase):
                 run(log[:end])
         with self.assertRaisesRegex(ValueError, 'expected the shaders'):
             run('')
-
-    def test_floor_paths(self):
-        log = ''.join(section(name) for name in PATHS)
-        self.assertEqual([s.split(': 1000 instr')[0] for s in run(log, '')], [p['label'] for p in PATHS.values()])
-        self.assertEqual(len(run(section('flat_sky'), 'flat_sky')), 1)
-        for text, path in [(log, 'flat_sky'), (section('flat_sky'), ''), (section('flat_sky'), 'flat_floor')]:
-            with self.assertRaisesRegex(ValueError, 'expected the shaders'):
-                run(text, path)
 
 
 if __name__ == '__main__':

@@ -55,7 +55,7 @@ func _throat(name: String) -> Dictionary:
 	var b: Vector4 = got.g_prof2
 	var x: Vector4 = got.g_tabx
 	var space := PackedFloat32Array([a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, x.x, x.y, x.z, x.w])
-	for fx in [main.renderer.foveation, main.renderer.zone_sections]:
+	for fx in [main.renderer.foveation, main.renderer.field_lines]:
 		if fx._space != space or Vector2(fx._floor.x, fx._floor.y) != Vector2(got.g_lift, got.g_beta):
 			other.append(fx.get_script().resource_path.get_file())
 	U.check("%s: every material and pass has the same space" % name, other.is_empty(), ", ".join(other))

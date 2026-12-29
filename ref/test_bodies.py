@@ -44,14 +44,19 @@ void main() {
 	float ca, sa, b, gap, sigma;
 	vec3 t;
 	bool lensed = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
-	ZonePath z = zone_path(a.x, eye, a.yzw, lensed, ca, sa, t, b, gap, sigma);
-	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], e.x);
+	ZonePath z = zone_path(a.x, eye, lensed, ca, sa, b, gap, sigma);
+	vec4 N = geo_normal(inp[I + 2]);
+	ZoneBody q = zone_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], -geo_cross4(inp[I + 3], inp[I + 4], N), N, e.x, a.yzw, t);
 	ZoneHit h;
+	h.len = 1e9;
 	bool met = zone_meet(z, q, h);
-	outp[O] = vec4(met ? 1.0 : 0.0, h.psi, h.len, float(h.on));
-	outp[O + 1] = h.P;
-	outp[O + 2] = h.arrive;
-	outp[O + 3] = vec4(h.l, sigma, float(z.first) + 10.0 * float(n_steps), z.passes ? 1.0 : 0.0);
+	vec4 P = vec4(0.0), arrive = vec4(0.0);
+	float l = 0.0;
+	if (met) zone_at(z, h, a.yzw, t, P, arrive, l);
+	outp[O] = vec4(met ? 1.0 : 0.0, 0.0, h.len, float(h.on));
+	outp[O + 1] = P;
+	outp[O + 2] = arrive;
+	outp[O + 3] = vec4(l, sigma, float(z.first) + 10.0 * float(n_steps), z.passes ? 1.0 : 0.0);
 }
 '''
 
@@ -206,7 +211,7 @@ def shape_checks(i, shape, cases, seed):
     out = gpu.ask([d[0] for d in data]).astype(float)
     wrong, met, err = [], 0, np.zeros(2)
     pieces = np.zeros(5, int)
-    turns, ill = 0.0, 0
+    ill = 0
     for k, (d, o) in enumerate(zip(data, out)):
         why, m, e = judge(S, *d[1:], o)
         if why:
@@ -225,7 +230,6 @@ def shape_checks(i, shape, cases, seed):
         met += m
         if m:
             pieces[int(o[0, 3])] += 1
-            turns = max(turns, o[0, 1])
         if e:
             err = np.maximum(err, e)
         if why:
@@ -236,7 +240,7 @@ def shape_checks(i, shape, cases, seed):
     st = out[:, 3, 2].astype(int) // 10
     name = f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m'
     print(('FAIL ' if wrong else 'PASS ') + f'{name}: bodies met by rays  {cases} rays, {met} meet one, on the pieces {pieces.tolist()}, '
-          f'after up to {turns:.1f} rad; {err[0]:.1e} m off the ray, {err[1]:.1e} m off the body at most; {ill} by the launch the GPU took; steps {st.mean():.1f} on average, {np.percentile(st, 99):.0f} in 99%, {st.max()} at most; {len(wrong)} wrong; {time.time() - t0:.0f} s'
+          f'{err[0]:.1e} m off the ray, {err[1]:.1e} m off the body at most; {ill} by the launch the GPU took; steps {st.mean():.1f} on average, {np.percentile(st, 99):.0f} in 99%, {st.max()} at most; {len(wrong)} wrong; {time.time() - t0:.0f} s'
           + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
