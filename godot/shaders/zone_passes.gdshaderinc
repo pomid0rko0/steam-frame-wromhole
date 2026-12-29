@@ -180,7 +180,7 @@ void main() {
 			s_u[k] = u;
 			// a hair more than the half floats lose
 			imageStore(spans_img, ivec2(2u * (ZONE_BINS - n) + gl_WorkGroupID.x * m + k, uint(BODY_SLOTS) * v + i),
-					near_span(u.az + vec2(3e-3, -3e-3), near_code(u.on, 0u, 0u)));
+					near_span(u.az + vec2(3e-3, -3e-3), u.on));
 		}
 		barrier();
 		if (2u * k + 1u < m) {
@@ -198,6 +198,7 @@ layout(local_size_x = 28, local_size_y = 1, local_size_z = 1) in;      // NEAR_M
 shared vec4 s_piece[20];    // each piece's, of each ray: where it comes to it and leaves it, and its bounds of the reach
 shared vec2 s_all[8];
 shared vec2 s_turn[20];     // the turns at the stretch's ends; on the cylinder at its start and per metre of it
+shared float s_bend[16];    // each curved piece's, of each ray: how far its part in reach bends, rad
 shared vec2 s_cut[28];      // each stretch's, of each ray: where the ray comes to the copy's bounds
 shared uint s_kind[4];
 shared vec4 s_p[168];       // each stretch's, of each ray: the points along it
@@ -279,6 +280,8 @@ void main() {
 		geo_leg_at(z.g, s.x, pl0, se);
 		geo_leg_at(z.g, s.y, pl1, se);
 		s_turn[4 * k + j] = k == 1 ? z.at2.x - vec2(pl0.x, pl1.x) : zone_at3(z).x + vec2(pl0.x, pl1.x);
+		float sn = z.g.b / g_prof2.x;
+		s_bend[4 * k + j] = max(abs(pl1.y - pl0.y) * (1.0 - sn * sn) / g_prof.y, abs(pl1.x - pl0.x));
 	}
 	if (w == 0) s_turn[16 + j] = vec2(4 == z.first ? 0.0 : z.at4.x);
 	barrier();
@@ -296,6 +299,7 @@ void main() {
 	bool smooth_ = !z.passes || g_prof2.w == 0.0, joined = !z.passes || (g_prof.z == 0.0 && smooth_);
 	bvec2 open = bvec2(false);
 	bool both = false, past = false;    // it is that one; some of it is past a mouth
+	vec2 share = vec2(-1.0, 1.0);       // its part of the piece's in reach (near_place)
 	float over = -1e9;
 	for (int k = z.first; k <= 4 && !more; k++) {
 		bvec3 whole = near_whole(k);
@@ -305,7 +309,7 @@ void main() {
 			break;
 		}
 		if ((on >> k & 1u) == 0u || whole.z) continue;
-		vec4 b = s_piece[4 * k + j];
+		int parts = 1;
 		if (k != 0 && k != 4) {
 			vec2 turns = vec2(1e9, -1e9);
 			float own = 0.0;
@@ -340,13 +344,14 @@ void main() {
 			}
 			if (each && joined && k == 1 && whole.y) over = turns.y;
 			if (each || !any_) continue;
+			parts = clamp(int(ceil((k == 2 ? own : max(max(s_bend[4 * k], s_bend[4 * k + 1]), max(s_bend[4 * k + 2], s_bend[4 * k + 3]))) / NEAR_BEND)), 1, NEAR_MANY);
 		}
-		if (more || found == NEAR_MANY) {
-			more = true;
-			break;
+		if (w >= found && w < found + parts) {
+			mine = k;
+			share = vec2(w - found, w - found + 1) * 2.0 / float(parts) - 1.0;
 		}
-		if (found == w) mine = k;
-		found++;
+		found += parts;
+		more = more || found > NEAR_MANY;
 	}
 	if (mine == 2) s_cut[4 * w + j] = (by - s_turn[8 + j].x) / s_turn[8 + j].y;
 	else if (mine >= 0 && by.x < by.y) {
@@ -380,9 +385,11 @@ void main() {
 			s = mix(turned ? s_cut[4 * w + j] : b.zw, b.xy, bvec2(ends));
 		} else s = mix(b.zw, b.xy, near_whole(mine).xy);
 	}
+	float start = s.x;
+	if (share != vec2(-1.0, 1.0)) s = vec2(near_place(z, mine, s, share.x), near_place(z, mine, s, share.y));
 	// how far the way has turned where the stretch starts: its points are turned back by that (near_turn). Those of a copy
 	// are where it is already
-	float angle = mine <= 0 || by.x < by.y ? 0.0 : (mine == 2 ? s_turn[8 + j].x + s_turn[8 + j].y * s.x : s_turn[4 * mine + j].x);
+	float angle = mine <= 0 || by.x < by.y ? 0.0 : (mine == 2 ? s_turn[8 + j].x + s_turn[8 + j].y * start : s_turn[4 * mine + j].x);
 	vec2 turn = geo_sincos(angle);
 	mat4 back = mat4(vec4(turn.y, -turn.x, 0.0, 0.0), vec4(turn.x, turn.y, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 	if (mine >= 0) {
@@ -425,13 +432,13 @@ void main() {
 	}
 	barrier();
 	// those before the first that no polynomial will do for
-	uint many = min(uint(found), s_bad == 0u ? 32u : uint(findLSB(s_bad)));
+	uint many = min(uint(min(found, NEAR_MANY)), s_bad == 0u ? 32u : uint(findLSB(s_bad)));
 	if (idx == 0u) {
 		uint first = many > 0u ? atomicAdd(td.many, many) : 0u;
 		s_kind[1] = first + many > uint(fovp.room.w) ? 0u : many;
 		s_kind[0] = first;
 		more = more || s_kind[1] < uint(found);
-		imageStore(spans_img, slot, near_span(imageLoad(spans_img, slot).xy, near_code(in_ ? NEAR_IN : 0u, s_kind[1], first) | (more ? NEAR_MORE : 0u)));
+		imageStore(spans_img, slot, near_span(imageLoad(spans_img, slot).xy, near_code(in_, s_kind[1], more, first)));
 	}
 	barrier();
 	if (mine < 0 || uint(w) >= s_kind[1]) return;
@@ -523,7 +530,7 @@ void main() {
 		bool on = fovp.pic.w < 0.0;
 		for (float k = bins.x; k <= bins.y && !on; k++) {
 			vec4 u = ZONE_SPAN_AT(v, b, at + uint(k));
-			on = near_span_code(u) >> (at == 0u ? 5 : 0) != 0u && (max(az - turn, 0.0) <= u.x || min(az + turn, GEO_PI) >= u.y);
+			on = (at == 0u ? near_any(near_span_code(u)) : near_span_code(u) != 0u) && (max(az - turn, 0.0) <= u.x || min(az + turn, GEO_PI) >= u.y);
 		}
 		if (on) tile.y |= 1u << b;
 	}
@@ -550,7 +557,8 @@ const float ZONE_ACROSS = 8.0 * float(ZONE_PROBE) - 1.0;    // texels from its f
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared vec4 s_c[64];        // the colour each ray met and the way there; then the tile's parabola (probe_share)
 shared float s_e[64];       // a cube's look_box_edge there
-shared uint s_key[64];      // which face of what body on what piece of the way; 0 none, 1 one may be near
+shared uint s_key[64];      // ZONE_KNOWN and which face of what body on what piece of the way; 0 none, 1 one may be near
+#define ZONE_KNOWN 0x10000u
 shared bool s_on[64];       // the parabola is so there
 
 void main() {
@@ -573,8 +581,7 @@ void main() {
 		if (seen.body >= 0) {
 			int face;
 			mine = vec4(min(zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face), vec3(1.0)), seen.way);
-			key = seen.left != 0u ? 1u : uint(seen.body + 1) | uint(face) << 5 | uint(seen.on) << 8;
-			if (key == 1u) key = 0x10000u | 1u;
+			key = seen.left != 0u ? 1u : ZONE_KNOWN | uint(seen.body + 1) | uint(face) << 5 | uint(seen.on) << 8;
 		}
 	}
 	s_c[i] = mine;
@@ -595,7 +602,7 @@ void main() {
 	// One body fills it: all are on one face, on one piece of the way, no dark edge there, the parabola goes through them, and
 	// no other body may be before it
 	float least = 1e9, wide = 0.0;
-	bool one = fovp.pic.w == 0.0, none = true;
+	bool one = fovp.pic.w == 0.0 && (key & ZONE_KNOWN) != 0u, none = true;
 	for (uint j = 0u; j < PROBES; j++) {
 		one = one && s_on[i + j] && s_key[i + j] == key;
 		none = none && s_key[i + j] == 0u;

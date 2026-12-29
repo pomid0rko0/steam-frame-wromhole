@@ -19,20 +19,22 @@ const int NEAR_MANY = 7;                    // stretches of a body in a span, at
 const uint NEAR_ACROSS = 64u;               // stretches in a row of their texture
 ivec2 near_texel(uint n, int row) { return ivec2(NEAR_ROWS * int(n % NEAR_ACROSS) + row, int(n / NEAR_ACROSS)); }
 
-// What a span has of a body: the pieces where rays may meet it (ZoneSpan's on, 5 bits; after ZONE_NEAR instead NEAR_IN if the
-// eye is in it), how many stretches (3 bits), whether it goes on past them, and which is the first
+// What a span has of a body: if the eye is in it, how many stretches (3 bits), whether it goes on past them, and which is the
+// first. (Until ZONE_NEAR has worked that out, and for the wider spans, the pieces where rays may meet it: ZoneSpan's on)
 const uint NEAR_IN = 1u;
-const uint NEAR_MORE = 1u << 8u;
-uint near_code(uint on, uint many, uint first) { return on | many << 5u | first << 9u; }
-uint near_many(uint code) { return code >> 5u & 7u; }
-uint near_first(uint code) { return code >> 9u; }
+const uint NEAR_MORE = 16u;
+uint near_code(bool within, uint many, bool more, uint first) { return (within ? NEAR_IN : 0u) | many << 1u | (more ? NEAR_MORE : 0u) | first << 5u; }
+uint near_many(uint code) { return code >> 1u & 7u; }
+bool near_any(uint code) { return (code & 30u) != 0u; }
+uint near_first(uint code) { return code >> 5u; }
 // A span's texel (rgba16f: Godot makes no texture of whole numbers for a material): the planes, and that code by 11 bits, as
 // a half float has them
 vec4 near_span(vec2 planes, uint code) { return vec4(planes, float(code & 0x7ffu), float(code >> 11u)); }
 uint near_span_code(vec4 t) { return uint(t.z) | uint(t.w) << 11u; }
 
 #ifdef ZONE_NEAR
-const float NEAR_TURN = 1.0;        // rad: what turns by more within reach of the body goes copy by copy
+const float NEAR_TURN = 1.0;        // rad: what turns by more within reach of the body goes copy by copy,
+const float NEAR_BEND = 0.9;        // and what bends by more, round the throat or by the fillet, in parts
 // The points' places are Lobatto's. (Elements of small arrays are picked by comparing here: the headset's compiler may
 // take another one by an index under so many branches, tools/ir3_wrong_index.patch.)
 float near_t(int i) { return i == 0 ? -1.0 : (i == 1 ? -0.809016994 : (i == 2 ? -0.309016994 : (i == 3 ? 0.309016994 : (i == 4 ? 0.809016994 : 1.0)))); }
@@ -49,10 +51,10 @@ vec4 near_across(int a) {
 			: (a == 2 ? vec4(0.625, -0.625, -0.625, 0.625) : vec4(-0.625, 1.397542486, -1.397542486, 0.625)));
 }
 
-// A piece's part from s.x to s.y (ZoneHit's s; on the way in x falls): the point at the share t of its metres, and the
-// length of the way there
-vec4 near_point(ZonePath z, int k, vec2 s, float t) {
-	float at = mix(s.x, s.y, 0.5 * (t + 1.0)), len;
+// A piece's part from s.x to s.y (ZoneHit's s; on the way in x falls): the place at the share t (-1..1) of its metres, and the
+// point there and the length of the way to it
+float near_place(ZonePath z, int k, vec2 s, float t) {
+	float at = mix(s.x, s.y, 0.5 * (t + 1.0));
 	if (k == 1 || k == 3) {
 		vec2 pl0, pl1, pl, se;
 		zone_leg_at(z.g, s.x, pl0, se);
@@ -63,8 +65,12 @@ vec4 near_point(ZonePath z, int k, vec2 s, float t) {
 			at = clamp(at - (pl.y - want) / zone_leg_speed(z, at), min(s.x, s.y), max(s.x, s.y));
 		}
 	}
+	return at;
+}
+vec4 near_point(ZonePath z, int k, vec2 s, float t) {
 	vec3 p, dp;
-	zone_point(z, k, at, p, dp, len);
+	float len;
+	zone_point(z, k, near_place(z, k, s, t), p, dp, len);
 	return vec4(p, len);
 }
 

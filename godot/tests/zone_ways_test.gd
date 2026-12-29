@@ -1,35 +1,35 @@
 extends SceneTree
-## The ways by which each eye sees the bodies in the curved zone, as the app has just worked them out on this GPU
-## (ZoneSections' PATHS: the tables that place every vertex of theirs in the picture). A node of a body's table is a point
-## near the body and the direction and length of the light that comes from it. Launched so from the eye the headset has,
-## a geodesic of the CPU's (WormholeSpace.geodesic: steps in float64, held to the full equations by
-## geodesic_test.gd, nothing of the shaders' sweep table) has to end at that point, within DIRECTION and
-## LENGTH. The shaders' own search for a way is checked by ref/test_gpu.py: here it is what
-## the app binds to it, the sweep table and how it is read, the eyes, the bodies.
+## What each eye sees of the bodies in the curved zone, as the app has just drawn it on this GPU: where in the foveation's
+## texture a texel shows one (foveation.gd), it has the light's way to it. Launched from the eye the headset has, a geodesic of the
+## CPU's (WormholeSpace.geodesic: steps in float64, held to the full equations by geodesic_test.gd, nothing of the
+## shaders' sweep table) has to come to the surface of a body there. The shaders' search itself is checked by
+## ref/test_bodies.py: here it is what the app binds to it, the sweep table and how it is read, the eyes, the bodies.
 ##   godot --path . --resolution 160x90 -s res://tests/zone_ways_test.gd
 
 const U := preload("res://tests/util.gd")
 const Curved := preload("res://tests/curved_check.gd")
 const LIMIT := 240000           # ms
-# the limits of ref/test_gpu.py (PATH_DIRECTION, LENGTH_REL): a tenth of the headset's pixel, and the length, by which
-# bodies hide one another, a millimetre and a share of it
-const DIRECTION := 1e-4         # rad
-const LENGTH := 1e-2
+const SIZE := 256               # an eye's pixels across
+# how far off the surface that may be: the texture's half floats are off by 0.05 % of the way, and the search by a tenth of the
+# headset's pixel
+const OFF := 1e-3               # m
+const OFF_WAY := 1e-3           # and a share of the way
+const HAIR := 1e-5              # rad: a hundredth of its pixel
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
 # zone, at its edge, in the fillet, in the throat, in B's fillet
 const HEADS := [[-2.6, 7.97], [-4.6, 5.97], [-5.6, 4.94], [-9.0, 1.62], [-16.5, -4.78]]
 # bodies: l of their centres over the zone and past its edges, radius or half size, and which are cubes
 const BODIES := [[-5.7, 0.25], [-5.4, 0.3], [-4.6, 0.1], [-2.5, 0.25], [0.2, 0.4], [3.1, 0.12], [4.4, 0.3], [5.3, 0.1], [5.8, 0.35]]
-const EVERY := 7                # of the nodes one in so many: prime to a table's rows and columns
+const EVERY := 37               # of the texels one in so many: prime to a row's
 const DOWNLOAD := """
 #version 450
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, rgba32f) uniform readonly image2DArray img;
-layout(set = 0, binding = 1, std430) writeonly buffer Out { vec4 v[]; } o;
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2DArray img;
+layout(set = 0, binding = 1, std430) writeonly buffer Out { float v[]; } o;
 void main() {
 	ivec3 n = imageSize(img);
 	int i = int(gl_GlobalInvocationID.x);
-	if (i < n.x * n.y * n.z) o.v[i] = imageLoad(img, ivec3(i % n.x, i / n.x % n.y, i / (n.x * n.y)));
+	if (i < n.x * n.y * n.z) o.v[i] = imageLoad(img, ivec3(i % n.x, i / n.x % n.y, i / (n.x * n.y))).a;
 }
 """
 
@@ -39,10 +39,11 @@ var frames := 0
 var head := -1
 var wait := 8
 var _order := []                # BODIES by the renderer's slots: the balls, then the cubes
+var _shapes := []               # and what each is: its centre in R^4, a cube's four axes there, its size
 
 
 func _initialize() -> void:
-	hmd = U.headset(1, -12.0, Vector2i(256, 256))
+	hmd = U.headset(1, -12.0, Vector2i(SIZE, SIZE))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
 	main.show_check = false
@@ -56,9 +57,18 @@ func _process(_delta: float) -> bool:
 	if wait == 0:
 		if head < 0:
 			put_bodies(main)
+			main.foveation.set_level(0)
 			U.check("all bodies in the zone", main.renderer.zone_count.x + main.renderer.zone_count.y == BODIES.size(), str(main.renderer.zone_count))
-			_order = range(0, BODIES.size(), 2).map(func(k: int) -> Array: return BODIES[k])
-			_order += range(1, BODIES.size(), 2).map(func(k: int) -> Array: return BODIES[k])
+			for k in BODIES.size():
+				var n := _direction(k)
+				var axes: Array[Vector4] = []
+				if k % 2 == 1:
+					var e := Curved._normal_to(n)
+					var t := n.cross(e)
+					for v: Vector4 in [Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, t.x, t.y, t.z), Vector4(1.0, 0.0, 0.0, 0.0)]:
+						axes.append(main.space.embed_vector(BODIES[k][0], n, v).normalized())
+					axes.append(main.space.normal4(BODIES[k][0], n))
+				_shapes.append([main.space.embed(BODIES[k][0], n), axes, BODIES[k][1]])
 		else:
 			_judge()
 		head += 1
@@ -93,7 +103,7 @@ static func put_bodies(main: Main) -> void:
 	var looks: Array[PackedVector4Array] = [PackedVector4Array(), PackedVector4Array()]
 	for k in BODIES.size():
 		var l: float = BODIES[k][0]
-		var n := Vector3(cos(2.4 * k), sin(2.4 * k), 0.3 * cos(5.0 * k)).normalized()
+		var n := _direction(k)
 		looks[k % 2].append(Vector4(0.0, 0.5, 0.6, BODIES[k][1]))
 		if k % 2 == 0:
 			balls.append(main.space.embed(l, n))
@@ -105,82 +115,76 @@ static func put_bodies(main: Main) -> void:
 	main.renderer.set_objects(balls, looks[0], cubes, axes, looks[1])
 
 
+static func _direction(k: int) -> Vector3:
+	return Vector3(cos(2.4 * k), sin(2.4 * k), 0.3 * cos(5.0 * k)).normalized()
+
+
 func _judge() -> void:
 	var sp := main.space
 	var hp: Array = main._head_pose
 	U.check("the head at its place", absf(hp[0] - HEADS[head][1]) < 0.05, "l %.3f" % hp[0])
-	var s := main.renderer.zone_sections
-	var ways := _download(s._path)
-	var images := _download(s._cull)
-	var nl := ZoneSections.PATH_N.x
-	var nq := ZoneSections.PATH_N.y
+	var f := main.foveation
+	var ways := _download(f._tex)
 	for e in 2:
-		var eye := Curved._walk(sp, hp, hmd.head.basis * (hmd.eyes[e] as Transform3D).origin)
-		var el: float = eye[0]
-		var en: Vector3 = eye[1]
-		var side := signf(el)
-		var t := Curved._normal_to(en)
-		var worst_dir := 0.0
-		var worst_len := 0.0
-		var nodes := 0
-		var bodies := 0
+		var pose: Transform3D = hmd.eyes[e]
+		var eye := Curved._walk(sp, hp, hmd.head.basis * pose.origin)
+		var turn: Basis = hmd.head.basis * pose.basis
+		var lrbt: Vector4 = hmd.frusta[e]
+		var seen := {}
+		var texels := 0
+		var wild := 0
+		var worst := 0.0
 		var where := ""
-		for slot in BODIES.size():
-			# on the cylinder light goes straight, and with the eye there too no table is made
-			if absf(el) < sp.Lc and absf(_order[slot][0]) + sqrt(3.0) * _order[slot][1] < sp.Lc:
+		for i in range(0, f._n.x * f._n.y, EVERY):
+			var at := Vector2i(i % f._n.x, i / f._n.x)
+			var way := -ways[i + e * f._n.x * f._n.y]
+			# without foveation a texel is a pixel, Foveation.MARGIN past the picture's corner
+			var p := (Vector2(at) + Vector2(0.5, 0.5) - Vector2.ONE * Foveation.MARGIN) / SIZE
+			if way <= 0.0 or p.clamp(Vector2.ZERO, Vector2.ONE) != p:
 				continue
-			var last := -1
-			for j in Renderer.ZONE_IMAGES:
-				if images.call(Vector3i(j, slot, e)).w > 0.5:
-					last = j
-			if last < 0:
+			var ray := turn * Vector3(lerpf(lrbt.x, lrbt.y, p.x), lerpf(lrbt.w, lrbt.z, p.y), -1.0)
+			var limit := OFF + OFF_WAY * way
+			var ends: Array[Vector4] = []
+			for d: Vector3 in [Vector3.ZERO, Vector3(HAIR, HAIR, 0.0)]:
+				var D: Vector4 = (ray.x + d.x) * eye[2][0] + (ray.y + d.y) * eye[2][1] + ray.z * eye[2][2]
+				var end := sp.geodesic(eye[0], eye[1], D.normalized(), way, [])
+				ends.append(sp.embed(end[0], end[1]))
+			var P := ends[0]
+			# next to a ray that winds round the throat for ever float32 does not say where it goes
+			if P.distance_to(ends[1]) > 0.3 * limit:
+				wild += 1
 				continue
-			var f: Vector4 = ways.call(Vector3i(nq, slot * nl, e))      # zone_path_frame
-			bodies += 1
-			# the turns the drawn images take (PATHS): the columns past them are an older frame's
-			var columns := mini(nq, int(asinh(PI * (last + 1)) / f.z + 3.0) + 1)
-			for at in range(slot % EVERY, nl * nq, EVERY):
-				var i := at / nq
-				var k := at % nq
-				if k >= columns or k <= 1:      # one: straight along the radius, checked by its neighbours
-					continue
-				# zone_path_at
-				var u := i - f.w
-				var l := f.x + (i - 1) * f.y if f.w < 0.0 else f.x + signf(u) * u * u * f.y * f.y
-				var turn := sinh((k - 1) * f.z)
-				var way: Vector4 = ways.call(Vector3i(k, slot * nl + i, e))
-				nodes += 1
-				var off := _miss(sp, el, en, side, t, Vector2(way.x, way.y), sp.embed(l, cos(turn) * en + sin(turn) * t))
-				if not (off.x <= worst_dir):
-					where = "body %d, node (%d, %d), l %.3f, turned %.3f" % [slot, i, k, l, turn]
-				worst_dir = U.worst(worst_dir, off.x)
-				worst_len = U.worst(worst_len, off.y)
-		U.check("head at l %.1f, %s eye: the light comes from where the table says" % [hp[0], ["left", "right"][e]],
-				nodes > 0 and worst_dir <= DIRECTION and worst_len <= 1.0,
-				"%d bodies, %d nodes: the direction off by %s rad at most (%s), the length by %.3f of its limit" % [bodies, nodes,
-				String.num_scientific(worst_dir), where, worst_len])
+			var off := INF
+			var body := -1
+			for k in _shapes.size():
+				var g := absf(_outside(_shapes[k], P))
+				if g < off:
+					off = g
+					body = k
+			seen[body] = true
+			texels += 1
+			off /= limit
+			if not off <= worst:
+				where = "texel %s, %.3f m on, body %d" % [at, way, body]
+				worst = U.worst(worst, off)
+		U.check("head at l %.1f, %s eye: the light comes from where the picture has a body" % [hp[0], ["left", "right"][e]],
+				texels > 50 and wild < 0.1 * texels and seen.size() > 1 and worst <= 1.0,
+				"%d bodies, %d texels and %d next to the winding rays: off the surface by %.2f of the limit at most (%s)" % [seen.size(), texels, wild, worst, where])
 
 
-## How far the way `way` (its length times the cosine and the sine of its angle from the radius outward, toward t) is from
-## the one to the point P: as an angle at the eye, and in length, of its limit.
-func _miss(sp: WormholeSpace, el: float, en: Vector3, side: float, t: Vector3, way: Vector2, P: Vector4) -> Vector2:
-	var len := way.length()
-	if not (is_finite(len) and len > 0.0):
-		return Vector2(NAN, NAN)
-	var step := 1e-3
-	var ends := []
-	for a in [way.angle(), way.angle() + step]:
-		var end := sp.geodesic(el, en, Vector4(side * cos(a), sin(a) * t.x, sin(a) * t.y, sin(a) * t.z), len, [])
-		ends.append(sp.embed(end[0], end[1]))
-	# an angle more at the eye moves the end straight across the way
-	var across: Vector4 = ends[1] - ends[0]
-	var off: Vector4 = P - ends[0]
-	var angle := off.dot(across) / across.dot(across)
-	return Vector2(absf(angle) * step, (off - angle * across).length() / (1e-3 + LENGTH * len))
+## How far a point of R^4 is out of a body of _shapes (below nought in it).
+static func _outside(shape: Array, P: Vector4) -> float:
+	var o: Vector4 = P - shape[0]
+	if shape[1].is_empty():
+		return o.length() - shape[2]
+	var most := 0.0
+	for a: Vector4 in shape[1]:
+		most = maxf(most, absf(o.dot(a)))
+	return most - shape[2]
 
 
-## A texture of ZoneSections': its texels by (x, y, layer).
-func _download(tex: RID) -> Callable:
+## The texels' alpha, a layer after another.
+func _download(tex: RID) -> PackedFloat32Array:
 	var rd := RenderingServer.get_rendering_device()
 	var f := rd.texture_get_format(tex)
 	var src := RDShaderSource.new()
@@ -188,7 +192,7 @@ func _download(tex: RID) -> Callable:
 	var shader := rd.shader_create_from_spirv(rd.shader_compile_spirv_from_source(src))
 	var pipe := rd.compute_pipeline_create(shader)
 	var texels := f.width * f.height * f.array_layers
-	var buffer := rd.storage_buffer_create(16 * texels)
+	var buffer := rd.storage_buffer_create(4 * texels)
 	var us: Array[RDUniform] = []
 	for k in 2:
 		var u := RDUniform.new()
@@ -202,7 +206,7 @@ func _download(tex: RID) -> Callable:
 	rd.compute_list_bind_uniform_set(cl, uniforms, 0)
 	rd.compute_list_dispatch(cl, ceili(texels / 64.0), 1, 1)
 	rd.compute_list_end()
-	var out := rd.buffer_get_data(buffer).to_vector4_array()
+	var out := rd.buffer_get_data(buffer).to_float32_array()
 	for r: RID in [uniforms, buffer, pipe, shader]:
 		rd.free_rid(r)
-	return func(at: Vector3i) -> Vector4: return out[at.x + f.width * (at.y + f.height * at.z)]
+	return out

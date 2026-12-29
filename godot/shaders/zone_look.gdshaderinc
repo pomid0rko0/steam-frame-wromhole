@@ -97,7 +97,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 			bool may = last - first > ZONE_ASKED;
 			for (int k = first; k <= last && !may; k++) {
 				vec4 u = ZONE_SPAN_AT(v, i, k);
-				may = k != bin && near_span_code(u) >> 5u != 0u && (az - turned <= u.x || az + turned >= u.y);
+				may = k != bin && near_any(near_span_code(u)) && (az - turned <= u.x || az + turned >= u.y);
 			}
 			met = int(may);
 		}

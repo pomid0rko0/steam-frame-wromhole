@@ -14,8 +14,8 @@ const WAIT := 4                            # frames until a picture shows what w
 const SPECK := 0.1                         # a pixel this far off shows something else
 # So many of a picture's pixels may, and so great a share of those at its outlines: these are looked for to ZONE_SEEN
 # (zone_body.gdshaderinc), a two hundredth of this picture's pixel either way, on ways worked out as nearly again, and
-# where texels are coarse the first rays of a tile may miss one just inside it.
-const SPECKS := 70
+# where texels are coarse the first rays of a tile may miss one just inside it: by a texel or two, of up to 120 pixels.
+const SPECKS := [70, 250]
 const OUTLINES := [0.02, 0.04]
 
 var main: Main
@@ -166,7 +166,7 @@ func _process(_delta: float) -> bool:
 			for k in range(0, a.size(), 3):
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
 		var coarse := int(main.foveation.level > 0)
-		if specks > SPECKS and specks > OUTLINES[coarse] * _outlines(whole[i]):
+		if specks > SPECKS[coarse] and specks > OUTLINES[coarse] * _outlines(whole[i]):
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])

@@ -80,7 +80,12 @@ void fragment() {
 	}
 	ALBEDO = back;
 	DEPTH = 0.0;
-	if (s.body >= 0 && s.way < way) {
+	if (s.left != 0u) {
+		// past the stretches the texels know
+		ALBEDO = textureLod(fov_tex, vec3(at / v_w1.zw, float(v)), 0.0).rgb;
+		float seen = texelFetch(fov_tex, ivec3(ivec2(at), v), 0).a;
+		if (seen < 0.0) DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(v_ray), -seen);
+	} else if (s.body >= 0 && s.way < way) {
 		float edge;
 		int face;
 		vec3 col = zone_shade(s.body, v_e.yzw, s.t, s.at, s.dp, s.on, edge, face);
@@ -89,8 +94,5 @@ void fragment() {
 		if (edge >= 0.0) col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(s.way * px / abs(ZONE_ROW(s.body, 3).x), 1e-5) + 0.5, 0.0, 1.0));
 		ALBEDO = min(col, vec3(1.0));
 		DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(v_ray), s.way);
-	} else if (s.left != 0u) {
-		// past the stretches the texels know
-		ALBEDO = textureLod(fov_tex, vec3(at / v_w1.zw, float(v)), 0.0).rgb;
 	}
 }
