@@ -45,12 +45,15 @@ static func encode(f: Frame) -> Array:
 	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, f.timing]
 
 
-## An encoded frame's length and bytes, as FileAccess.store_var writes them. Only reads what it gets, so a
-## worker may do it (history.gd).
+## An encoded frame with its timing as plain values, too.
+static func timed(row: Array) -> Array:
+	return row.slice(0, 6) + [Frame.measured(row[6])]
+
+
+## Its length and bytes, as FileAccess.store_var writes them. Leaves what it gets as it is, so a worker may
+## do it (history.gd).
 static func pack(row: Array) -> PackedByteArray:
-	var whole := row.slice(0, 6)
-	whole.append(Frame.measured(row[6]))
-	var bytes := var_to_bytes(whole)
+	var bytes := var_to_bytes(timed(row))
 	return PackedInt32Array([bytes.size()]).to_byte_array() + bytes
 
 
@@ -85,7 +88,7 @@ static func decode(data: Variant) -> Frame:
 				or not entry[1] is Array or not entry[2] is Array:
 			return null
 		var obj: RefCounted = TYPES[entry[0]].new()
-		if entry[1].size() != Frame.fields(obj.get_script()).size():
+		if entry[1].size() != schema[4][entry[0]].size():
 			return null
 		nodes.append(obj)
 		if obj is Hands.Hand:

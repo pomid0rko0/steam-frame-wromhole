@@ -49,17 +49,19 @@ class Block:
 class Reading:
 	var numbers: Array              # of the frames, in order
 	var blocks: Array[Block] = []   # with the first of them
-	var rows: Array                 # and the rest, not packed yet
+	var rows: Array                 # and the rest, not packed yet. Freed with this, by the main thread
 	var _packed: Array[PackedByteArray] = []
 
 	## Before the first of them, on a worker if someone may be wearing the headset.
 	func open() -> void:
 		for block in blocks:
 			_packed.append_array(block.read(numbers))
+		for row: Array in rows:
+			_packed.append(Codec.pack(row))
 		_packed.reverse()
 
 	func next() -> Frame:
-		return Codec.unpack(Codec.pack(rows.pop_front()) if _packed.is_empty() else _packed.pop_back())
+		return Codec.unpack(_packed.pop_back())
 
 
 var last := 0
@@ -88,7 +90,7 @@ func _init(trace: FrameTrace) -> void:
 ## a block from the heap only below its mmap threshold, which rises to the size of the largest
 ## one freed (mallopt(3)). Another allocator would just lose the effect.
 func _reserve(bytes: int) -> void:
-	var block := 6 << 20
+	var block := 2 << 20
 	var larger := PackedByteArray()
 	larger.resize(2 * block)
 	larger = PackedByteArray()
@@ -165,7 +167,8 @@ func read(numbers: Array) -> Reading:
 	r.numbers = numbers
 	var fresh := last - _rows.size() + 1
 	var packed := numbers.bsearch(fresh)      # how many of them are in blocks
-	r.rows = numbers.slice(packed).map(func(n: int) -> Array: return _rows[n - fresh])
+	# The trace may still be writing the timing of the last ones, so no worker may read it.
+	r.rows = numbers.slice(packed).map(func(n: int) -> Array: return Codec.timed(_rows[n - fresh]))
 	if packed > 0:
 		var start := _blocks[0].first
 		r.blocks = _blocks.slice((numbers[0] - start) / BLOCK, (numbers[packed - 1] - start) / BLOCK + 1)
