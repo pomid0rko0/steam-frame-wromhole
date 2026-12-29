@@ -11,8 +11,8 @@ const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.12
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
-const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 4 MB)
-const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
+const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 5 MB)
+const FLOOR_ROWS := 10              # and each one's rows, foveation.gdshaderinc's
 const CUT_WORDS := 16               # its CutTiles' lists: each its dispatch and how many tiles
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the

@@ -31,6 +31,7 @@ extends SceneTree
 ##    with the throw and the drop, 12 s on, nothing is under the floor or gone
 ## 7. a pointing ray stops at the floor where it bends
 ## 8. floor_gravity is the field on the floor; the field lines end on the floor or in zero field
+## 9. a cube the menu's row moves the floor into is put back on it in a few searches of its box
 ## And where the floor leaves less room over the feet than the body is tall (the throat's top 9 cm
 ## over the floor), the head stays under the floor's other side and there is no taking off; at the
 ## lifts where the floor changes its kind (+-r_min, +-Rout, 0) and a millimetre to each side, walks
@@ -59,6 +60,7 @@ static func lifts(s: WormholeSpace) -> Array:
 func _initialize() -> void:
 	_cuts()
 	_edge_support()
+	_settling()
 	_pinched_clearance()
 	_moving_floor()
 	_grazing()
@@ -566,6 +568,51 @@ func _edge_support() -> void:
 			err = maxf(err, absf(h))
 			assert(absf(v) < a)
 	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
+
+
+## The menu's row held moves the floor under the toys in the throat by 2 cm in every frame, and each has to be put
+## back on it there and then (BallWorld.shifted). A test of a cube's pose searches its whole box: half a millisecond
+## in the headset. So count the tests a cube takes, and see that it ends clear of the floor and no higher than told.
+func _settling() -> void:
+	var most := 0
+	var tests := 0
+	var moves := 0
+	var into := 0.0
+	var over := 0.0
+	var tol := 0.02 * BallWorld.SLOP
+	for cyl: float in [0.0, 10.0, 80.0]:
+		for lift: float in [1.0, 0.0, -1.0, -2.04]:
+			var s := WormholeSpace.new(3.0, 0.5 * cyl + 1.0, 1.0, lift)
+			var world := BallWorld.new(s, scene)
+			for i in 6:
+				var f := s.to_floor((s.Lc + 1.2) * (i - 2.5) / 3.0, Vector3(0.95, 0.35 * (i - 2.5), 0.0).normalized())
+				var F := []
+				for v: Vector4 in [Vector4(1, 0, 0, 0), Vector4(0, 0, 0, 1), Vector4(0, 0, 1, 0)]:
+					F.append(WormholeSpace.tangent(f[1], v))
+				var c := world.add_cube(f[0], f[1], Vector4.ZERO, WormholeSpace.orthonormalize(F), Vector3.ZERO, 0.15 + 0.03 * i, Color.WHITE)
+				world.settle(c)
+				for dir: float in [-0.02, 0.02]:
+					var l := c.l
+					var n := c.n
+					s.lift = lift + dir
+					var at := s.shifted(l, n, BallWorld._carried(c), lift)
+					var count := [0]
+					var sunk := func(q: Array) -> float:
+						count[0] += 1
+						return world._depth(q, c)
+					if world._depth(at, c) > BallWorld.SLOP:
+						var end := s.above_floor(at[0], at[1], at[2], 2.0 * c.half, sunk, tol)
+						into = maxf(into, world._depth(end, c))
+						var under := s.to_floor(at[0], at[1], at[2], s.height(end[0], end[1]) - 2.0 * tol)
+						if world._depth(under, c) == 0.0:
+							over = maxf(over, 2.0 * tol)
+						most = maxi(most, count[0])
+						tests += count[0]
+						moves += 1
+					s.lift = lift
+	U.check("a cube the floor rises into ends on it", moves > 40 and into <= 1e-6 and over == 0.0,
+			"%d moves, at most %s m in it, %s m too high" % [moves, _e(into), _e(over)])
+	U.check("... after a few searches of its box", most <= 5, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
 
 
 ## A ball well clear of the line of tangency despite its small H,

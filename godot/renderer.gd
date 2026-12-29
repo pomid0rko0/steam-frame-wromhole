@@ -416,6 +416,12 @@ func _profile() -> void:
 			m.set_shader_parameter("g_gravtab", _grav_tex)
 	for m in materials():
 		_space_params(m)
+	_passes_space()
+
+
+## The space as our own passes take it.
+func _passes_space() -> void:
+	var g := Vector2(space.grav_a, space.grav_k)
 	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
 	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
 	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
@@ -424,10 +430,16 @@ func _profile() -> void:
 	zone_sections.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
 
 
-## The throat's length or height changed. The sweep table stays valid. Hide the field lines, stale now, until
-## _lines_ready has them for the latest shape.
-func space_changed() -> void:
-	_profile()
+## The throat's length or its height changed. The sweep table stays valid. Hide the field lines, stale now, until
+## _lines_ready has them for the latest shape. only_height: the height is one number to the shaders, and the menu's
+## row held changes it in every frame.
+func space_changed(only_height := false) -> void:
+	if only_height:
+		for m in materials():
+			m.set_shader_parameter("g_lift", space.lift)
+		_passes_space()
+	else:
+		_profile()
 	_floor_material()
 	_lens_statics()
 	_upload_lens(_lens_toys[0], _lens_toys[1])

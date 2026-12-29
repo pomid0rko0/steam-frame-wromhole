@@ -783,13 +783,18 @@ float geo_floor_extremum(float b, float d) {
 	float k = R*R * (abs(d)-b)*(abs(d)+b)/(d*d);
 	float h = Rout - rc;
 	if ((d < 0.0 && rc <= abs(d)) || h*h*h <= k*Rout) return Rout;
-	float a = rc, z = d < 0.0 ? abs(d) : Rout;
-	for (int i = 0; i < 24; i++) {
-		float r = 0.5 * (a + z);
-		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
-		else z = r;
+	// Between rc and the end the other way from the other root (Rout - r) sqrt(r² - b²) = sqrt(k) r has this root alone,
+	// and Newton from that end comes to it without passing it. Next to rc, where the two roots meet, it is slow, but there
+	// the margin hardly changes between them.
+	float s = sqrt(k), r = d < 0.0 ? abs(d) : Rout, was = r;
+	vec2 span = vec2(min(rc, r), max(rc, r));
+	for (int i = 0; i < 8; i++) {
+		float q = sqrt(max((r-b)*(r+b), GEO_TINY20));
+		was = r;
+		r = clamp(r - ((Rout-r)*q - s*r) / ((Rout-r)*r/q - q - s), span.x, span.y);
+		if (abs(r - was) <= 2.0 * GEO_EPS * r) break;
 	}
-	return 0.5 * (a + z);
+	return r;
 }
 
 float geo_leg_radius_x(GeoLeg g, float r) {

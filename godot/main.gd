@@ -671,12 +671,12 @@ func _put_lift(lift: float) -> void:
 	space.lift = lift
 	viewer.shifted(old)
 	toys.world.shifted(old)
-	_space_changed()
+	_space_changed(true)
 
 
-func _space_changed() -> void:
+func _space_changed(only_height := false) -> void:
 	hands.space_changed(viewer.head(hands.seen.origin.y))
-	renderer.space_changed()
+	renderer.space_changed(only_height)
 	if overlay:
 		for c in overlay.get_children():
 			c.free()
