@@ -58,19 +58,23 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       # A spoiled cache of compiled shaders would fail every later run: a job that failed saves none,
-      # and one that passed can't replace what is under its key. So "Re-run all jobs" deletes them,
-      # every branch's, before any test takes one, and compiles anew.
+      # and one that passed can't replace what is under its key. So "Re-run all jobs" deletes all its
+      # tests could take, before any does, and compiles anew. GitHub gives a run the caches of its own
+      # ref and of main, no others: those stay, for the runs that go on there.
       - if: github.run_attempt > 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           caches=repos/$GITHUB_REPOSITORY/actions/caches
           # the whole list first: a deletion moves what its next page holds
-          list=$(gh api --paginate "$caches?key=compiled-&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"')
+          list=$(gh api --paginate "$caches?key=compiled-&per_page=100" --jq '.actions_caches[]
+            | select(.ref == env.GITHUB_REF or .ref == "refs/heads/main") | "\(.id) \(.key)"')
           while read -r id key; do
             [ -n "$id" ] || continue   # there are none
             echo "$key"
-            gh api -X DELETE "$caches/$id"
+            # 404: another re-run or GitHub itself has deleted it since. After any other refusal it
+            # may still be there.
+            answer=$(gh api -X DELETE "$caches/$id" 2>&1) || grep -F '(HTTP 404)' <<<"$answer" || { echo "$answer"; exit 1; }
           done <<<"$list"
       - uses: actions/checkout@v7
         with:
