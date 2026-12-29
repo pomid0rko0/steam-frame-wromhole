@@ -52,6 +52,8 @@ def ssh():
             result = {"tools": CATALOG["tools"] if build != "broken" else [None]}
             if build == "old":
                 next(t for t in result["tools"] if t["name"] == "state")["inputSchema"] = {}
+            if build == "reworded":
+                next(t for t in result["tools"] if t["name"] == "state")["inputSchema"]["properties"]["frame"]["description"] = "?"
         else:
             assert initialized and method == "tools/call"
             name = req["params"]["name"]
@@ -67,8 +69,7 @@ def ssh():
                 return
             if name in ("step", "replay", "save_episode", "play_episode"):
                 assert controlled
-            result = {"structuredContent": {"build": build, "controlled": controlled},
-                      "content": [{"type": "text", "text": build}]}
+            result = {"content": [{"type": "text", "text": json.dumps({"build": build, "controlled": controlled})}]}
             if name == "eyes":
                 result["content"].extend([{"type": "image", "mimeType": "image/png",
                                            "data": "A" * 200000}] * 2)
@@ -119,9 +120,14 @@ def exercise(request):
         result = call(name)
         assert result["isError"] and text in result["content"][0]["text"], result
 
+    def data(name, **args):
+        result = call(name, **args)
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
     def state(build, controlled=False):
-        reply = call("state")
-        assert reply.get("structuredContent") == {"build": build, "controlled": controlled}, reply
+        reply = data("state")
+        assert reply == {"build": build, "controlled": controlled}, reply
 
     def discover():
         version = CATALOG["versions"][-1]
@@ -147,6 +153,8 @@ def exercise(request):
     GAME.write_text("old")
     failure("state", "Incompatible")
     assert "old state" not in EVENTS.read_text()
+    GAME.write_text("reworded")
+    state("reworded")
 
     GAME.write_text("finished")
     state("finished")
@@ -165,7 +173,7 @@ def exercise(request):
     assert EVENTS.read_text().splitlines().count("connect drop") == 1
 
     GAME.write_text("two")
-    assert call("state", frame=1)["structuredContent"]["build"] == "two"
+    assert data("state", frame=1)["build"] == "two"
     failure("take_control", "permission")  # A historical frame cannot authorize takeover.
     state("two")
     for tool in ("replay", "save_episode", "play_episode"):
@@ -189,7 +197,7 @@ def exercise(request):
 
     GAME.write_text("busy")
     state("busy")
-    assert call("take_control")["structuredContent"]["controlled"]
+    assert data("take_control")["controlled"]
     request("tools/call", {"name": "step"}, wait=False)
     deadline = time.monotonic() + 3
     while "busy step" not in EVENTS.read_text():
