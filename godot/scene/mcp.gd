@@ -12,6 +12,11 @@ const ControlSession := preload("res://scene/control.gd")
 const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
+const OldEpisode := preload("res://scene/episode_old.gd")
+var trial_old := false      # TRIAL
+var trial_ms := -1
+var trial_gap := 0
+var trial_last := 0
 const Log := preload("res://scene/log.gd")
 const CAPACITY := Tools.HISTORY
 const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
@@ -64,6 +69,8 @@ func _ready() -> void:
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
 	eyes = Eyes.new(main.xr_view)
+	if main.wear and (FileAccess.file_exists("/opt/steamvr/bin/linuxarm64/vrcmd") or OS.get_environment("WH_TRIAL")):    # not in the tests
+		main.wear.sensor = Main.Wear.Pretend.new(main.wear.sensor, views)
 	add_child(eyes)
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	main.submitted.connect(_drawn)
@@ -207,6 +214,14 @@ func _before_draw() -> void:
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
+	var now := Time.get_ticks_usec()
+	trial_gap = maxi(trial_gap, now - trial_last)
+	trial_last = now
+	var sensor: Main.Wear.Pretend = (main.wear.sensor as Main.Wear.Pretend) if main.wear else null
+	if sensor and sensor.heard and not sensor.told and not control and _since_release == 1:
+		sensor.told = true
+		Journal.line("TRIAL: worn %.1f ms ago, the first live frame is with the runtime, longest wait between two draws %.1f ms" % [
+				(now - sensor.on_us) / 1000.0, trial_gap / 1000.0])
 	views.rest()
 	eyes.pull()
 	if _draw:
@@ -313,6 +328,9 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 		else:
 			c.fail("Unknown path under Main")
 		return
+	if tool == "logs" and int(args.limit) in [198, 199]:
+		trial_old = int(args.limit) == 198
+		trial_ms = int(args.radius_ms)
 	if tool == "logs" and not args.has("frame"):
 		_lines(c, args, 0, 0)
 		return
@@ -365,7 +383,12 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				_releasing = c
 				_release()
 			else:
-				_start(c, tool, args)
+				if trial_ms >= 0 and main.wear.sensor is Main.Wear.Pretend:
+					main.wear.sensor.arm(Time.get_ticks_usec() + 1000 * trial_ms)
+				trial_ms = -1
+				trial_gap = 0
+				trial_last = Time.get_ticks_usec()
+				(_start_old if trial_old else _start).call(c, tool, args)
 
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
@@ -453,6 +476,63 @@ func _show(error: String, c: Peer, args: Dictionary, clip: Episode) -> void:
 	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
 	if clip:
 		job.clip = clip
+
+
+## TRIAL: as before #320.
+func _start_old(c: Peer, tool: String, args: Dictionary) -> void:
+	if tool == "play_episode":
+		var clip := Episode.new(main.scene)
+		var error := clip.open(args.episode)
+		if error != "":
+			c.fail(error)
+			return
+		var until := int(args.get("until", clip.info.last))
+		if until < clip.info.first or until > clip.info.last:
+			c.fail("Requested frame outside episode [%d, %d]" % [clip.info.first, clip.info.last])
+			return
+		if until == clip.info.first and args.mode == "simulate":
+			c.fail("Simulation needs input after the initial state. For one frame use mode state.")
+			return
+		job = {"step": false, "args": args, "first": clip.info.first, "index": clip.info.first,
+				"end": until, "clip": clip}
+		return
+	var changes: Dictionary = args.get("changes", {})
+	var color: Dictionary = changes.get("color", {})
+	if tool == "step":
+		if not color.is_empty() and not current.body(color.object):
+			c.fail("Unknown object in current frame")
+			return
+		Frame.configure(main, changes)
+		job = {"step": true, "args": args, "start": current, "first": last + 1, "index": 1,
+				"end": int(args.frames), "dt": args.seconds_per_frame}
+		return
+	var first := int(args.first)
+	var end := int(args.get("last", first))
+	if not _frame(first) or not _frame(end) or first > end:
+		c.fail("Invalid range in [%d, %d]" % [_first(), last])
+		return
+	var frames: Array[Frame] = []
+	for i in range(first, end + 1):
+		var f := _frame(i)
+		if i > first and f.parent != i - 1:
+			c.fail("Range crosses a branch at frame %d" % i)
+			return
+		if tool == "save_episode" and i > first and f.updates != frames[-1].updates + 1:
+			c.fail("Missing simulation step before frame %d" % i)
+			return
+		if not color.is_empty() and not f.body(color.object):
+			c.fail("Object absent at frame %d" % i)
+			return
+		frames.append(f)
+	if tool == "save_episode":
+		var clip := OldEpisode.new(main.scene)
+		var error := clip.save(frames, build, main.build_info)
+		if error != "":
+			c.fail(error)
+		else:
+			c.answer(clip.info.merged({"episode": clip.id, "events": clip.events}))
+		return
+	job = {"step": false, "args": args, "first": first, "index": first, "end": end}
 
 
 func _sample(c: Peer, args: Dictionary, frames: Array[Frame], reply: Dictionary) -> bool:
