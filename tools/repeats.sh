@@ -20,7 +20,6 @@ cd "$ROOT"
 PYTHONPATH=tools python3 - "$TEST_TMP" "$OUT" <<'PY'
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from export_inputs import snapshot
@@ -33,15 +32,11 @@ if len(set(limits)) != len(limits):
     raise SystemExit("choose distinct mesh limits")
 for k in limits:
     root = work / str(k)
-    project = root / "godot"
-    snapshot(Path("godot"), project)
+    snapshot(root)
     if k != baseline:
         inputs["layout"]["ZONE_IMAGES"] = k
-        (project / "inputs.json").write_text(json.dumps(inputs))
-        (root / "ref").mkdir()
-        generator = root / "ref/inputs.py"
-        shutil.copyfile("ref/inputs.py", generator)
-        subprocess.run([sys.executable, generator], check=True)
+        (root / "godot/inputs.json").write_text(json.dumps(inputs))
+        subprocess.run([sys.executable, root / "ref/inputs.py"], check=True)
 (out / "limits").write_text(" ".join(map(str, limits)) + "\n")
 PY
 read -ra limits < "$OUT/limits"
