@@ -1,10 +1,8 @@
 """Fast checks for the repeat-image experiment, without rendering a frame."""
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -52,16 +50,12 @@ class Repeats(unittest.TestCase):
         data['eyes'][0].update(origin=[0, 0, 0], basis=np.eye(3),
                                frustum=[slope - 1e-8, slope + 1e-8, -1e-8, 1e-8])
         curved.load(data)
-        with tempfile.TemporaryDirectory() as tmp:
-            pre = Path(tmp) / 'ring'
-            back = curved.Backdrop(0)
-            red, black = (np.full((1, 1, 3), colour) for colour in ([255, 0, 0], [0, 0, 0]))
-            check = lambda img: curved.check_bodies(pre, 0, 'left', img, back, np.zeros((1, 1), bool))[1]
-            self.assertTrue(check(red))
-            for diff in ('', '1'):
-                with patch.dict(os.environ, CURVED_DIFF=diff):
-                    self.assertFalse(check(black))
-            self.assertTrue((Path(tmp) / 'ring_diff_left.png').is_file())
+        bodies = curved.Bodies(curved.Backdrop(0))
+        self.assertEqual((bodies.want.item(), bodies.image.item()), (1, 2000))
+        for colour, shown in (([255, 0, 0], 1), ([0, 0, 0], 0)):
+            show = bodies.shows(np.full((1, 1, 3), colour))
+            self.assertEqual(show.item(), shown)
+            self.assertEqual(bool(bodies.wrong(show)[0]), not shown)
 
     def test_split(self):
         data = scene()

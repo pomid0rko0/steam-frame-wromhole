@@ -282,6 +282,50 @@ static func save_eyes(main: Main, prefix: String, mode: String) -> void:
 		save(img, prefix + "_" + mode + ("_left.png" if i == 0 else "_right.png"))
 
 
+## What tools/compare/curved.py traces each eye's rays by: the space, the head as the renderer has it, the
+## eyes' poses and frusta, where the headset says they look (in the room: with no eye tracking, ahead), the
+## foveation; no bodies yet (balls: {c, r}, cubes: {c, e1, e2, half}).
+static func rays(main: Main, hmd: XRInterface) -> Dictionary:
+	var hp: Array = main._head_pose
+	var eyes := []
+	for v in 2:
+		var t: Transform3D = hmd.head * hmd.eyes[v]
+		eyes.append({"basis": [v3(t.basis.x), v3(t.basis.y), v3(t.basis.z)], "origin": v3(t.origin),
+				"frustum": v4(hmd.frusta[v])})
+	var sp: WormholeSpace = main.space
+	return {"profile": [sp.rho0, sp.h, sp.fillet], "lift": sp.lift, "size": [hmd.size.x, hmd.size.y],
+		"head": {"l": hp[0], "n": v3(hp[1]), "frame": Array(hp[2]).map(v4), "pos": v3(main.camera.transform.origin)},
+		"eyes": eyes, "gaze": v3(hmd.head.basis * (Vector3.FORWARD if hmd.gaze == Vector3.ZERO else hmd.gaze)), "balls": [], "cubes": [],
+		"fovea": Array(main.foveation.fovea) if main.foveation.level > 0 else []}
+
+
+## And what tools/compare/view.py needs of everything else there is to see: the scene's objects, the
+## floor's look, the field lines if they are shown.
+static func seen(main: Main) -> Dictionary:
+	var ren: Renderer = main.renderer
+	var chunks := Renderer.line_chunks(main.space) if ren.gravity_view == 2 else {"in": [], "data": []}
+	var shown: bool = ren.statics[0].visible          # show_scene
+	return {"gravity": ren.gravity_view > 0,
+		"statics": Array(ren.lens_static).map(v4) if shown else [], "statics_a": int(ren.lens_static_n.x) if shown else 0,
+		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
+			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
+			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
+			"glow": Renderer.ARROW_GLOW, "wide": Renderer.LINE_WIDTH, "edge": Renderer.ARROW_RIM,
+			"arrow": [Renderer.ARROW_LENGTH, Renderer.ARROW_HALF]}}
+
+
+static func save_json(d: Dictionary, path: String) -> void:
+	FileAccess.open(path, FileAccess.WRITE).store_string(JSON.stringify(d, "\t"))
+
+
+static func v3(v: Vector3) -> Array:
+	return [v.x, v.y, v.z]
+
+
+static func v4(v: Vector4) -> Array:
+	return [v.x, v.y, v.z, v.w]
+
+
 ## Everything the menu and the line below draw: the visible texts and quads, their colours and places.
 static func menu_look(m: Menu) -> Array:
 	var out := []
