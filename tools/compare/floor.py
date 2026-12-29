@@ -42,7 +42,7 @@ class Judge:
         self.seen = np.where(e.any_line[..., None], e.line, e.seen)
         covered = rays.texels_of(side).covered() | back.covered()
         self.plain = back.ends & ~view.grown(covered, APART) & ~view.grown(e.maybe)
-        self.near, self.back = rays.Near(self.seen, self.seen, back, self.plain, lines=view.grown(e.any_line | e.maybe, 2)), back
+        self.near, self.back = rays.Near(self.seen, self.seen, back, self.plain, lines=view.grown(e.any_line | e.maybe)), back
 
     def wrong(self, img, was=None):
         """Whether a picture is wrong, and in what share: whole, of the worst square. Of a part of one, (box, the pixels there): was,

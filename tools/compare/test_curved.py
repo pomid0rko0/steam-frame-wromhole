@@ -310,7 +310,7 @@ class Curved(unittest.TestCase):
             data['view'] = {'lines': field_lines()}
             for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False),
-                                  ({'MAX_SIZE': 1.0}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
+                                  ({'MAX_SIZE': 1.0}, False), ({'MAX_TILT': 1.1}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
                 text = io.StringIO()
                 with self.subTest(lift=lift, limits=limits), check, patch.multiple(field, **limits), contextlib.redirect_stdout(text):
                     ok = field.check('here')

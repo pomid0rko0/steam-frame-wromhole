@@ -319,8 +319,8 @@ class Expected:
     far each pixel's line of sight is clear, before that hides a line or the beam. line [H, W, 3]: the
     lines' colours at any_line, the pixels where one is next to the eye, line_way far off; lines: a kind's name to its
     pixels; maybe: where the app may draw one besides or not (lines.CULL), other [H, W, 3] in what colour.
-    whole, pieces, heads, objects: which line, which piece of it, which arrow and which image of which object each pixel
-    shows (-1 none), and their names; head: where an arrow stands out beside its line. veiled: where the floor or an object hides a line and none is before it, veil its colours,
+    whole, images, pieces, heads, objects, solids: which line, which image of it, which piece of it, which arrow, which image of which
+    object and which object each pixel shows (-1 none), and their names; head: where an arrow stands out beside its line. veiled: where the floor or an object hides a line and none is before it, veil its colours,
     other_side: where the floor hides a line of the other universe."""
 
     def __init__(self, side):
@@ -387,6 +387,7 @@ class Expected:
         self.square = square = np.add.outer(np.arange(H) // PIECE * 1000, np.arange(W) // PIECE)
         self.pieces = named(line, square, 'field line', place)
         self.whole = line, [f'field line {k}' for k in range(line.max() + 1)]
+        self.images = named(line, np.maximum(image, 0), 'field line', lambda q: f', image {q}' if q else '')
         # an arrow is what stands out of its line. Those a few pixels large, all of a square together
         strips = np.zeros(H * W, bool)
         strips[q.pixel[on[(q.arrow[on] < 0)]]] = True
@@ -396,7 +397,9 @@ class Expected:
         self.heads = named(np.where(few, -1, arrow), 0, 'arrow')
         self.small = named(np.where(few & self.head, 0, -1), square, 'small arrows', place)
         thing = self.in_texture(thing)
-        self.objects = named(np.where(thing < 0, -1, thing // IMAGES), thing % IMAGES, 'object', lambda q: f', image {q}' if q else '')
+        which = np.where(thing < 0, -1, thing // IMAGES)
+        self.objects = named(which, thing % IMAGES, 'object', lambda q: f', image {q}' if q else '')
+        self.solids = named(which, 0, 'every image of object')
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
         # the flat pieces against the curves they stand for
@@ -533,7 +536,8 @@ class Judge:
         visible = e.any_line & ~grown(hidden, SHIFT) & ~grown(e.beam, SHIFT) & ~e.maybe
         solid = self.plain & (e.objects[0] >= 0)
         number, names = e.objects
-        at, texel = np.where(solid, number, -1), b.share(b.size ** 2)
+        # (its images by themselves, and all as one: many are too small to say anything apart)
+        at, every, texel = np.where(solid, number, -1), np.where(solid, e.solids[0], -1), b.share(b.size ** 2)
 
         def few(kind, which, names):
             """How many of each one's pixels more: LOST, or as many of its texels as a hair may decide (curved.py's Near)."""
@@ -542,7 +546,7 @@ class Judge:
             return np.maximum(LOST[kind], rays.MAX_SPOT_TEXELS * area / np.maximum(n, 1))
         # next to a line is what is behind it: a pixel wider, or drawn once more a pixel aside, all else of it would be right
         beside = grown(e.any_line) & ~grown(e.maybe) & ~drawn & clear & ~grown(e.beam_place, SHIFT)
-        by_line = np.where(beside, e.whole[0][nearest(e.any_line)] if beside.any() else -1, -1)
+        by_line = np.where(beside, e.images[0][nearest(e.any_line)] if beside.any() else -1, -1)
         # and an object's edge, on both its sides, and the edges of all else by squares: those change first if one is a pixel wider
         edge = edges(e.seen, STEP) & self.plain
         by_object = np.where(edge & grown(number >= 0), number[nearest(number >= 0)] if (number >= 0).any() else -1, -1)
@@ -557,14 +561,16 @@ class Judge:
                        'arrow': (np.where(visible, e.heads[0], -1), e.heads[1], e.line, MIN_HEAD, LOST['arrow']),
                        'square of small arrows': (np.where(visible, e.small[0], -1), e.small[1], e.line, MIN_HEAD, LOST['small arrows']),
                        'object': (at, names, e.seen, MIN_OBJECT, few('object', at, names)),
+                       'object, every image': (every, e.solids[1], e.seen, MIN_OBJECT, few('object', every, e.solids[1])),
                        'piece of the beam': (*named(np.where(beam, 0, -1), e.square, 'the beam', place), np.broadcast_to(np.array(BEAM), e.seen.shape), MIN_PIECE, LOST['beam']),
-                       'edge of a line': (by_line, e.whole[1], e.seen, MIN_PIECE, few('edge', by_line, e.whole[1])),
+                       'edge of a line': (by_line, e.images[1], e.seen, MIN_PIECE, LOST['edge']),
                        'edge of an object': (by_object, names, e.seen, MIN_EDGE, few('edge', by_object, names)),
                        'edge of a view': (*borders, e.seen, MIN_OBJECT, few('edge', *borders)),
                        'edges in a square': (*by_square, e.seen, MIN_EDGE, few('edge', *by_square))}
         # and what must fit best where it is
         self.placed = {'line': (np.where(shown & e.any_line, e.whole[0], -1), e.whole[1], e.line),
-                       'object': (at, names, e.seen)}
+                       'object': (at, names, e.seen),
+                       'object, every image': (every, e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
         self.bare = np.where(self.solid.want[..., None] > 0, 255 * np.eye(3)[self.solid.want - 1], e.seen)
         # the lines behind a body, whole in front of them
@@ -580,7 +586,7 @@ class Judge:
                              (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
             low, high = (np.where(here[..., None], colour, q) for q in (low, high))
         may = e.maybe[..., None]
-        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn, 2))
+        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn))
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]
@@ -650,7 +656,7 @@ class Judge:
             return
         said[name] = f'{name}: {n} px, {100 * share:.1f}% off' + ('' if gain <= MAX_GAIN else f', {100 * gain:.1f}% less moved by {move}')
         # (of large objects a pixel aside changes few of their pixels: each by itself says more)
-        if gain > MAX_GAIN or share > MAX_OFF[name] or name == 'objects' and self.moved('object', img)[0]:
+        if gain > MAX_GAIN or share > MAX_OFF[name] or name == 'objects' and self.moved('object, every image', img)[0]:
             bad.append(name)
 
     def finds(self, picture, part):
@@ -712,20 +718,23 @@ class Judge:
         for kind, (which, names, _, least, _) in self.sought.items():
             if 'edge' in kind:
                 continue
-            there = e.objects[0] if kind == 'object' else which if 'beam' in kind else np.where(near_beam, -1, which)
-            at = boxes(np.maximum(there, which))
-            for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= least)[0]:
+            solid = 'object' in kind
+            there = (e.objects if kind == 'object' else e.solids)[0] if solid else which if 'beam' in kind else np.where(near_beam, -1, which)
+            at, n = boxes(np.maximum(there, which)), np.bincount(which[which >= 0], minlength=1)
+            self.untried += len(np.unique(there[there >= 0])) - int((n >= least).sum())
+            for i in np.nonzero(n >= least)[0]:
                 box = at[i]
-                yield f'{names[i]} gone', (box, self.without(img[box], there[box] == i, kind == 'object', box)), (self.missing, kind, i)
+                yield f'{names[i]} gone', (box, self.without(img[box], there[box] == i, solid, box)), (self.missing, kind, i)
         for kind, (which, names, _) in self.placed.items():
-            all_drawn = drawn['objects'] if kind == 'object' else np.logical_or.reduce([drawn[k] for k in e.lines])
-            of = (e.objects if kind == 'object' else e.whole)[0]
+            solid = 'object' in kind
+            all_drawn = drawn['objects'] if solid else np.logical_or.reduce([drawn[k] for k in e.lines])
+            of = (e.objects if kind == 'object' else e.solids if solid else e.whole)[0]
             whose = of[nearest(of >= 0)]
             at = boxes(np.where(all_drawn | (which >= 0), whose, -1))
             for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= MIN_FIT)[0]:
                 box = wider(at[i], SHIFT + 2)
                 part, mask, mine = img[box], (all_drawn & (whose == i))[box], which[box] == i
-                without = self.without(part, mask, kind == 'object', box)
+                without = self.without(part, mask, solid, box)
                 for way, by, axis in rays.MOVES:
                     there = aside(mask, by, axis) & (all_drawn | (of < 0))[box]
                     moved = np.where(there[..., None], np.roll(part, by, axis), without)
@@ -786,7 +795,9 @@ class Judge:
                         'a pixel smaller': np.where(inner[..., None], self.cleared, img)}
             for way, by, axis in rays.MOVES:
                 pictures[f'once more {way}'] = np.where((aside(drawn, by, axis) & ~drawn)[..., None], own, img)
-            for i in np.nonzero(np.bincount(which[which >= 0], minlength=1) >= least)[0]:
+            n = np.bincount(which[which >= 0], minlength=1)
+            self.untried += int(((n > 0) & (n < least)).sum())
+            for i in np.nonzero(n >= least)[0]:
                 box = at[i]
                 mine = which[box] == i
                 for way in ways:
@@ -801,6 +812,8 @@ class Judge:
             changed = wide & differs(bad, img, tells('edge'))
             if any(self.enough(changed & (which == i), which == i) for i in np.nonzero(np.bincount(which[changed], minlength=1) >= MIN_WIDER)[0]):
                 yield f'{name} a pixel wider', bad, (self.missing, 'edge of a view', None)
+            elif view_.any():
+                self.untried += 1
 
     def enough(self, changed, edge, box=np.s_[:, :]):
         """Whether so many pixels of an edge change that it must be noticed (by numbers of their own, not the limits: those too
