@@ -57,7 +57,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 // x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
 layout(set = 0, binding = 11, std430) buffer ZoneLeft {
 	uint list[4];
-	uint thin[4];
+	uint brinks[4];
 	uvec2 texels[];
 } zl;
 // What an eye's rays may meet of each body by their angle off its radial direction (zone_span): ZONE_SPANS a row, a row
@@ -82,17 +82,18 @@ layout(set = 0, binding = 14, std430) restrict readonly buffer ZoneNears { vec4 
 #define NEAR_ROW(n, row) nears[near_at(n, row)]
 #define NEAR_ZERO floatBitsToInt(fovp.frame.w)
 #endif
-// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5 | how far on << 8, zone_mark_way; ZONE_FAR, no body comes
-// near it), of the tiles in the rest's list, 32 words each.
+// What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5 | how far on << 8, zone_mark_way; ZONE_BRINK, brink_img has an outline
+// near it; ZONE_FAR, no body comes near it), of the tiles in the rest's list, 32 words each.
 // at: of every tile, 0 if none may show in it, its place there
 // + 1, or with the highest bit what all of it shows, without how far on. ZONE_CUT: but where the background is nearer, and the tile is in
 // the rest's list for ZONE_CELLS (its last number is 1)
 #define ZONE_WHOLE 0x80000000u
 #define ZONE_CUT 0x40000000u
 #define ZONE_FAR 0x8000u
+#define ZONE_BRINK 0x4000u
 // The outlines nearest to each texel's ray (zone_brink), of those that are not ZONE_FAR, two of different images. Each: how far on the body is there and how
 // many texels off it is, two half floats; the body + 1, 32 if it is rough, 64 if a third is as near as a texel, and which way it grows, 12 bits each
-#if defined(ZONE_CELLS) || defined(ZONE_SQUARES) || (defined(ZONE_ASK) && ZONE_OF == 0)
+#if defined(ZONE_CELLS) || defined(ZONE_SQUARES) || defined(ZONE_BRINKS)
 layout(set = 0, binding = 24, rgba32ui) uniform restrict uimage2DArray brink_img;
 vec2 brink_way(uvec2 t) { return vec2(uvec2(t.y >> 7 & 4095u, t.y >> 19 & 4095u)) / 2047.0 - 1.0; }
 // How far off the outline that corner j (x, then y) of a square of texels has are the square's least and most
@@ -249,8 +250,8 @@ float zone_edges(int i, float edge, float way, float pixels, uint v) {
 }
 #endif
 #if (defined(ZONE_LEFT) && ZONE_OF == 0) || defined(ZONE_ALONE) || ((defined(ZONE_MEET) || defined(ZONE_AGAIN)) && ZONE_OF == 0)
-// How far on in a mark: by a quarter of what the body's ball is across, the last 7 bits of the number
-uint zone_mark_way(int i, float way) { return uint(way / (0.5 * abs(ZONE_ROW(i, 6).w))) & 127u; }
+// How far on in a mark: by a quarter of what the body's ball is across, the last 6 bits of the number
+uint zone_mark_way(int i, float way) { return uint(way / (0.5 * abs(ZONE_ROW(i, 6).w))) & 63u; }
 // Texel id, s pixels long, takes the colour of body i, way metres on, if nearer than what it shows
 void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	vec4 back = imageLoad(out_img, id);
@@ -261,7 +262,7 @@ void zone_put(ivec3 id, float s, int i, int face, vec3 col, float way) {
 	if (fovp.frame.x == 0.0) return;
 	uvec2 lq = uvec2(id.xy) & 7u;
 	uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(uint(id.x) >> 3, uint(id.y) >> 3, id.z)] - 1u) + 4u * lq.y + lq.x / 2u, by = 16u * (lq.x & 1u);
-	if (back.a < 0.0) atomicAnd(zm.marks[to], ~(0xffffu << by));
+	if (back.a < 0.0) atomicAnd(zm.marks[to], ~(0x3fffu << by));
 	atomicOr(zm.marks[to], (uint(i + 1) | uint(face) << 5 | zone_mark_way(i, way) << 8) << by);
 }
 #endif
@@ -288,7 +289,7 @@ vec2 zone_spread(uint v, vec2 t, float r, vec4 e, vec4 D) {
 }
 #endif
 
-#if defined(ZONE_ASK) && ZONE_OF == 0
+#if defined(ZONE_BRINKS) || (defined(ZONE_ASK) && ZONE_OF == 0)
 // How chi and the angle round the eye's direction change with each side of the texel whose ray r is, of eye v (e), at pixel p, D; u: which way the texel is
 // from the gaze's, s pixels long that way and k across
 mat2 zone_turns(uint v, vec2 p, vec2 u, float s, float k, vec4 e, vec4 D, ZoneRay r) {
@@ -1424,13 +1425,13 @@ void main() {
 	c = cell_mark(q + ivec2(0, 1), v, any_, whole, none, 4u);
 	d = cell_mark(q + ivec2(1), v, any_, whole, none, 8u);
 	if ((a & b & c & d & ZONE_FAR) != 0u) return;
-	none |= a >> 15 | (b >> 15) << 1 | (c >> 15) << 2 | (d >> 15) << 3;
-	a &= ~ZONE_FAR;
-	b &= ~ZONE_FAR;
-	c &= ~ZONE_FAR;
-	d &= ~ZONE_FAR;
+	none |= ~(a >> 14 & 1u | (b >> 14 & 1u) << 1 | (c >> 14 & 1u) << 2 | (d >> 14 & 1u) << 3) & 15u;
+	a &= 0x3fffu;
+	b &= 0x3fffu;
+	c &= 0x3fffu;
+	d &= 0x3fffu;
 	// two images of one body, one a turn further on, have a gap between them, and in it whatever is behind both
-	uvec3 on = (uvec3(b, c, d) >> 8) - (a >> 8) + 4u & 127u;
+	uvec3 on = (uvec3(b, c, d) >> 8) - (a >> 8) + 4u & 63u;
 	uvec4 m = uvec4(a, b, c, d) & 0xffu;
 	bool edge = any(notEqual(m.yzw, m.xxx)) || !whole && any(greaterThan(on, uvec3(8u)));
 	if (!edge && m.x != 0u && whole) {
@@ -1458,6 +1459,32 @@ void main() {
 			&& abs(ZONE_ROW((m.x & 31u) - 1u, 6).w) < 0.06 * abs(imageLoad(out_img, ivec3(q, v)).a)) return;
 	LIST_ADD(za.first, 64u, n);
 	if (n < ZONE_ASKS) za.asks[n] = uvec4(uint(q.x + 1) | uint(q.y + 1) << 12 | v << 24 | none << 25, tile.y, m.x | m.y << 8 | m.z << 16 | m.w << 24, 0u);
+}
+#elif defined(ZONE_BRINKS)
+uvec2 brink_code(ZoneBrink b, float next) {
+	if (b.body < 0) return uvec2(0u);
+	return uvec2(packHalf2x16(vec2(b.on, b.off)), uint(b.body + 1) | uint(b.rough) << 5 | uint(next < 1.0) << 6 | uint(2047.5 + 2047.0 * b.to.x) << 7 | uint(2047.5 + 2047.0 * b.to.y) << 19);
+}
+// The outlines next to the texels ZONE_ASK has some near
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
+	if (listed >= min(zl.brinks[3], uint(fovp.room.z) / 2u)) return;
+	uvec2 at = zl.texels[uint(fovp.room.z) + listed];
+	uvec2 id = uvec2(at.x & 0xfffu, at.x >> 12 & 0xfffu);
+	uint v = at.x >> 24 & 1u;
+	vec2 p, parts = EYE(5, v).zw;
+	float rho, s, k;
+	fov_texel(vec2(id), v, p, rho, s, k);
+	vec4 e = EYE(0, v), places = EYE(6, v), D = zone_ray(v, p);
+	ZoneRay r = zone_ray_of(e, parts, places, D);
+	ZoneBrinks near;
+	// (no outline behind a body it shows. The floor may be cut there, and an image be seen past its edge)
+	float shown = imageLoad(out_img, ivec3(id, v)).a;
+	zone_brinks(int(v), e, parts, places, r, at.y, shown < 0.0 ? -shown : 1e9, zone_turns(v, p, (vec2(id) + 0.5 - EYE_OF(fovp.warp0, v).zw) / max(rho, 1e-3), s, k, e, D, r), s, near);
+	if (near.a.body < 0) return;
+	imageStore(brink_img, ivec3(id, v), uvec4(brink_code(near.a, near.next), brink_code(near.b, near.next)));
+	atomicOr(zm.marks[ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(id.x >> 3, id.y >> 3, v)] - 1u) + 4u * (id.y & 7u) + (id.x & 7u) / 2u], ZONE_BRINK << (16u * (id.x & 1u)));
 }
 #elif defined(ZONE_SQUARES)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -1530,12 +1557,6 @@ vec4 zone_backdrop(vec2 p, uint v, ZoneRay r, out float sure) {
 }
 #endif
 
-#if defined(ZONE_ASK) && ZONE_OF == 0
-uvec2 brink_code(ZoneBrink b, float next) {
-	if (b.body < 0) return uvec2(0u);
-	return uvec2(packHalf2x16(vec2(b.on, b.off)), uint(b.body + 1) | uint(b.rough) << 5 | uint(next < 1.0) << 6 | uint(2047.5 + 2047.0 * b.to.x) << 7 | uint(2047.5 + 2047.0 * b.to.y) << 19);
-}
-#endif
 #ifdef ZONE_ASK
 // A workgroup's places in the lists are taken at once: one by one each ray would wait for all the others' on the GPU
 shared uvec2 s_many;        // of the first and the second
@@ -1555,8 +1576,8 @@ void main() {
 	uvec4 a = uvec4(0u);
 	bool on = false;
 #if ZONE_OF == 0
-	vec2 texel = vec2(0.0);
 	float long_ = 1.0, wide_ = 1.0;
+	vec2 texel = vec2(0.0);
 #endif
 	float far = 1e9;
 	vec2 wide = vec2(0.0), p;
@@ -1576,9 +1597,9 @@ void main() {
 		zone_through(a, v, p, s);
 		float rho, k;
 		on = fov_texel(vec2(id.xy), v, p, rho, s, k);
-		texel = (vec2(id.xy) + 0.5 - EYE_OF(fovp.warp0, v).zw) / max(rho, 1e-3);
 		long_ = s;
 		wide_ = k;
+		texel = (vec2(id.xy) + 0.5 - EYE_OF(fovp.warp0, v).zw) / max(rho, 1e-3);
 		far = imageLoad(out_img, ivec3(id)).a;
 		if (fovp.frame.x != 0.0 && (i & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * n + 4u * lq.y + lq.x / 2u] = 0u;
 	}
@@ -1634,9 +1655,13 @@ void main() {
 		far = back.a;
 #endif
 #if ZONE_OF == 0
-		ZoneBrinks brink;
-		ask = zone_ask(int(v), e, parts, places, r, bodies, far, zone_turns(v, p, texel, long_, wide_, e, D, r), long_, brink);
-		if (fovp.frame.x != 0.0) imageStore(brink_img, ivec3(a.x & 0xfffu, a.x >> 12 & 0xfffu, v), uvec4(brink_code(brink.a, brink.next), brink_code(brink.b, brink.next)));
+		mat2 turns = zone_turns(v, p, texel, long_, wide_, e, D, r);
+		bool brink;
+		ask = zone_ask(int(v), e, parts, places, r, bodies, far, BRINK_FAR * vec2(length(vec2(turns[0].x, turns[1].x)), length(vec2(turns[0].y, turns[1].y))), brink);
+		if (brink && fovp.frame.x != 0.0 && long_ > 1.0) {
+			LIST_ADD(zl.brinks, 64u, m);
+			if (m < uint(fovp.room.z) / 2u) zl.texels[uint(fovp.room.z) + m] = uvec2(a.x, bodies);
+		}
 #else
 		ask = zone_ask(int(v), e, parts, places, r, bodies, far, wide, near);
 #endif

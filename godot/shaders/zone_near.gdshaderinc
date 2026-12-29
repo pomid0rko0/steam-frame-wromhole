@@ -144,6 +144,7 @@ struct NearBody {
 	float along_;       // its centre so far along the eye's direction
 	vec2 to;            // the direction to it in the ray's plane, along the eye's and across
 	float up;           // the space's normal's w there
+	float over;         // the ray's plane is so far off its centre
 	float size;         // a cube's half size, 0 a ball or a cube that is not to be looked at closer
 	vec3 across;        // the plane's normal by the cube's axes, and how far the plane is off the centre; those along the meridian there, and round
 	vec3 off;
@@ -152,20 +153,34 @@ struct NearBody {
 };
 // Whether after near_past the ray has to go by its way itself from here on (NEAR_BAD)
 bool near_bad;
+#if defined(ZONE_ASK) && ZONE_OF == 0
+// And how many metres the ray is off the body's outline there, either way, or no less far; 0 where nothing says that
+float near_brink;
+#define NEAR_BRINK(x) near_brink = x
+#else
+#define NEAR_BRINK(x)
+#endif
 // Whether by that all the rays pass the body, or are not on the stretch by it, which are off the one at f by no more than wide
 // across the span and turned round the eye's direction. Else soon: it is in there no sooner than so many metres on
 bool near_past(uint n, float f, float wide, float turned, NearBody q, out float soon) {
 	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 	int kind = int(a.w / NEAR_KIND + 0.5);
 	soon = 0.0;
+	NEAR_BRINK(0.0);
 	near_bad = kind == int(NEAR_BAD);
 	if (kind == 0 || near_bad) return near_bad;
-	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) return true;
+	if (kind == 5 && q.az - turned > 0.5 * GEO_PI || kind == 6 && q.az + turned < 0.5 * GEO_PI) {
+		NEAR_BRINK(1e9);
+		return true;
+	}
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side);
 	float shift = q.in_plane - at, loose = a.w - NEAR_KIND * float(kind) + q.slip, by = abs(shift) + loose;
 	float spread = wide * (abs(a.y) + 2.0 * abs(a.z)), d = a.x + f * (a.y + f * a.z), least = q.least + by + spread;
 	bool sure = kind < 8 && least < 2.0 * q.reach;
-	if (sure && abs(d) > least) return true;
+	if (sure && abs(d) > least) {
+		NEAR_BRINK(abs(d) - least);
+		return true;
+	}
 	vec4 b = NEAR_ROW(n, NEAR_ROWS - 1);
 	vec2 ends = unpackHalf2x16(floatBitsToUint(b.w)), way = unpackHalf2x16(floatBitsToUint(b.z)), sc = vec2(0.0, 1.0);
 	float on = b.x + f * b.y;
@@ -183,13 +198,21 @@ bool near_past(uint n, float f, float wide, float turned, NearBody q, out float 
 		by = loose + min(0.5 * shift * shift / min(g_prof.y, g_prof2.z), abs(shift));
 		least = q.least + by + spread;
 		sure = least < 2.0 * q.reach;
-		if (sure && abs(d) > least) return true;
+		if (sure && abs(d) > least) {
+			NEAR_BRINK(abs(d) - least);
+			return true;
+		}
+		NEAR_BRINK(q.size > 0.0 ? 0.0 : length(vec2(d, q.over)) - q.reach);
 	}
 	float half_ = (sure ? sqrt(max((least - d) * (least + d), 0.0)) : least) + wide * abs(b.y);
 	vec2 in_ = vec2(-half_, half_);
 	if (q.size > 0.0 && sure && way.x < NEAR_ASKEW) {
 		// a cube is half its ball across: between its own sides, along a straight line
 		vec3 o = q.off + d * (sc.y * q.round_ - sc.x * q.along), g = sc.y * q.along + sc.x * q.round_;
+#if defined(ZONE_ASK) && ZONE_OF == 0
+		vec3 l = abs(g), past = (abs(cross(o, g)) - q.size * (l.yzx + l.zxy)) * inversesqrt(max(l.yzx * l.yzx + l.zxy * l.zxy, vec3(1e-6)));
+		near_brink = max(past.x, max(past.y, past.z));
+#endif
 		g = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(g, vec3(0.0))) / max(abs(g), vec3(1e-6));
 		vec3 far = (q.size + by + wide * abs(way.y) * q.reach + q.fat * abs(q.across) + spread * abs(sc.y * q.round_ - sc.x * q.along)) * abs(g), t0 = -o * g - far, t1 = -o * g + far;
 		in_ = vec2(max(in_.x, max(t0.x, max(t0.y, t0.z))), min(in_.y, min(t1.x, min(t1.y, t1.z))));

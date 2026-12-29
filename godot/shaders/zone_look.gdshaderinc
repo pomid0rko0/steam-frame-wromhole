@@ -65,6 +65,7 @@ NearBody zone_near_body(int i, vec4 body, vec3 en, vec3 t, vec3 aside, float off
 	q.up = ZONE_ROW(i, 8).w;
 	float past = max(abs(off) - q.fat, 0.0);
 	q.least = sqrt(max((q.reach - past) * (q.reach + past), 0.0));
+	q.over = off;
 	q.size = 0.0;
 	q.across = q.off = q.along = q.round_ = vec3(0.0);
 	if (body.w < 0.0) {
@@ -116,7 +117,8 @@ struct ZoneAsk {
 	uint more;
 	float past;         // ZONE_OF 1: the least any of those may be on past its stretches
 };
-#if defined(ZONE_ASK) && ZONE_OF == 0
+const float BRINK_FAR = 1.0;        // texels from an outline to a ray that has it. No place between four is further than 0.71 from one of them
+#ifdef ZONE_BRINKS
 // The outline nearest to a texel's ray: so many texels off, below nought if the ray meets that body, and which way on the texture that grows;
 // how far on the body is there. rough: by more than the squares between the texels may be off
 struct ZoneBrink {
@@ -131,10 +133,8 @@ struct ZoneBrinks {
 	ZoneBrink b;        // that of another image
 	float next;         // and how many texels off the next one's is
 };
-const float BRINK_FAR = 1.5;
 const float BRINK_ROUGH = 0.4;      // pixels, or a tenth of a texel, that the squares' outlines may be off
-// Takes that of body i on stretch n, if nearer. A ray passes a ball by its way's plane and across it, and a cube by its three pairs of sides, as past the
-// hexagon it is seen as: how far that is, by the body's own size, is over 1 if it does not meet it. turns: how chi and the angle round the
+// Takes that of body i on stretch n, if nearer. turns: how chi and the angle round the
 // eye's direction change with each of a texel's sides; rate: the place across the span with chi; s: how many pixels a texel is long
 void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float step_, float aside, NearBody q, mat2 turns, float s, float far) {
 	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2), b = NEAR_ROW(n, NEAR_ROWS - 1);
@@ -164,20 +164,24 @@ void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float st
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? q.side : -q.side), shift = q.in_plane - at, g_ = clamp(f, -1.0, 1.0), bent = a.y + 2.0 * g_ * a.z, d = a.x + g_ * (a.y + g_ * a.z) + (f - g_) * bent, slope = rate * bent;     // (past the span's ends a line)
 	vec2 was = vec2(q.along_, at), sc = geo_sincos(way.x + f * way.y + q.up * geo_atan2(q.to.y * was.x - q.to.x * was.y, dot(q.to, was)));
 	d += shift * dot(sc, vec2(-q.up * q.to.y, -q.to.x));
-	float size = zone_size(i), off;
+	// What a ray turned with its plane by an angle round the eye's direction has changed by that: its way there by as much as it is off that direction, ahead_
+	// of its own direction and aside_ of the one across it; and as chi changes, its own direction
+	float ahead_ = sc.x * q.to.x - sc.y * q.up * q.to.y, out_ = sc.y * q.to.x + sc.x * q.up * q.to.y, bend = rate * way.y, size = zone_size(i), off;
 	vec2 to;
 	if (q.size > 0.0) {
-		vec3 aside_ = sc.y * q.round_ - sc.x * q.along, w = sc.y * q.along + sc.x * q.round_, l = abs(w), wide = 1.0 / (size * (l.yzx + l.zxy));
-		vec3 c = cross(q.off + d * aside_, w) * wide, c0 = slope * cross(aside_, w) * wide, c1 = q.in_plane * cross(q.across, w) * wide;
-		c0 *= mix(vec3(-1.0), vec3(1.0), greaterThanEqual(c, vec3(0.0)));
-		c1 *= mix(vec3(-1.0), vec3(1.0), greaterThanEqual(c, vec3(0.0)));
-		vec3 x = c0 * turns[0].x + c1 * turns[0].y, y = c0 * turns[1].x + c1 * turns[1].y, by = (abs(c) - 1.0) / max(sqrt(x * x + y * y), vec3(1e-6));
+		// The light goes past a cube as past the hexagon it is seen as: |c| of a pair of its sides over wide, and that is a straight line across the picture
+		vec3 aside_ = sc.y * q.round_ - sc.x * q.along, w = sc.y * q.along + sc.x * q.round_, o = q.off + d * aside_, l = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(w, vec3(0.0)));
+		vec3 c = cross(o, w), w0 = bend * aside_, w1 = ahead_ * q.across, wide = size * (abs(w).yzx + abs(w).zxy), side = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(c, vec3(0.0)));
+		vec3 c0 = side * (slope * cross(aside_, w) + cross(o, w0)) - size * ((l * w0).yzx + (l * w0).zxy);
+		vec3 c1 = side * ((q.in_plane + d * out_) * cross(q.across, w) + cross(o, w1)) - size * ((l * w1).yzx + (l * w1).zxy);
+		vec3 x = c0 * turns[0].x + c1 * turns[0].y, y = c0 * turns[1].x + c1 * turns[1].y, by = (abs(c) - wide) / max(sqrt(x * x + y * y), vec3(1e-9));
 		off = max(by.x, max(by.y, by.z));
 		vec3 one = off == by.x ? vec3(1.0, 0.0, 0.0) : (off == by.y ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
-		to = vec2(dot(x, one), dot(y, one));
+		to = vec2(dot(x, one), dot(y, one)) / size;
 	} else {
 		// (the outline is a curve: the line that touches it where it is nearest, found in three steps)
-		vec2 u = vec2(d, aside) / size, x = vec2(slope * turns[0].x, -q.in_plane * turns[0].y) / size, y = vec2(slope * turns[1].x, -q.in_plane * turns[1].y) / size, at_ = vec2(0.0);
+		vec2 u = vec2(d, aside) / size, x = vec2(slope * turns[0].x - aside * out_ * turns[0].y, -q.in_plane * turns[0].y) / size, at_ = vec2(0.0);
+		vec2 y = vec2(slope * turns[1].x - aside * out_ * turns[1].y, -q.in_plane * turns[1].y) / size;
 		for (int step = 0; step < 3; step++) {
 			vec2 v = u + at_.x * x + at_.y * y;
 			float g = max(length(v), 1e-6);
@@ -195,9 +199,9 @@ void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float st
 	new_.to = to / steep;
 	new_.on = on;
 	new_.body = i;
-	// (the row's bound is ten times what it is off, or more. And a cube at hand turns with the rays of one texel)
+	// (the row's bound is ten times what it is off, or more)
 	float wrong = max(a.w - NEAR_KIND * float(kind) - 0.018 * q.reach, 0.0), beside = min(0.5 * shift * shift / min(g_prof.y, g_prof2.z), abs(shift));
-	new_.rough = max(0.1 * wrong, beside) / (size * steep) > max(BRINK_ROUGH / s, 0.1) || q.size > 0.0 && size > 0.15 * on;
+	new_.rough = max(0.1 * wrong, beside) / (size * steep) > max(BRINK_ROUGH / s, 0.1);
 	// (an image is cut in stretches: of those of one the nearest)
 	if (k.a.body == i && abs(on - k.a.on) < 1.5 * q.reach) {
 		if (abs(off) < abs(k.a.off)) k.a = new_;
@@ -212,17 +216,44 @@ void zone_brink(inout ZoneBrinks k, int i, uint n, float f, float rate, float st
 		if (abs(off) < abs(k.b.off)) k.b = new_;
 	}
 }
+// Those nearest to ray r of these bodies (bits)
+void zone_brinks(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, mat2 turns, float s, out ZoneBrinks k) {
+	k.a = k.b = ZoneBrink(BRINK_FAR, vec2(1.0, 0.0), 0.0, -1, false);
+	k.next = BRINK_FAR;
+	float step_ = max(0.5 * length(vec2(turns[0].x, turns[1].x)), 1e-6), round_ = BRINK_FAR * length(vec2(turns[0].y, turns[1].y));
+	float rate = (zone_place(r.chi + step_, parts, places) - zone_place(r.chi - step_, parts, places)) / step_;
+	int bin = zone_bin(r);
+	for (uint left = bodies; left != 0u; left &= left - 1u) {
+		int i = int(findLSB(left));
+		vec4 body = ZONE_ROW(i, 6);
+		float off = dot(body.xyz, r.aside);
+		NearBody q = zone_near_body(i, body, e.yzw, r.t, r.aside, off, 0.0);
+		if (abs(off) >= abs(body.w) + round_ * abs(q.in_plane)) continue;
+		// (a thin image may be all between two rays, on a span between theirs: then this one's has nothing)
+		int low = bin, high = bin;
+		vec4 span = ZONE_SPAN_AT(v, i, bin);
+		if (near_many(near_span_code(span)) == 0u || q.az - round_ > span.x && q.az + round_ < span.y) {
+			low = max(int(r.place - 0.8 * rate * step_), 0);
+			high = min(int(r.place + 0.8 * rate * step_), int(ZONE_BINS) - 1);
+		}
+		for (int m = low; m <= high; m++) {
+			vec4 beside = m == bin ? span : ZONE_SPAN_AT(v, i, m);
+			uint code = near_span_code(beside);
+			if ((code & NEAR_IN) != 0u || q.az - round_ > beside.x && q.az + round_ < beside.y) continue;
+			for (uint n = near_first(code), to = n + near_many(code); n < to; n++) zone_brink(k, i, n, 2.0 * (r.place - float(m)) - 1.0, rate, 2.0 * rate * step_, off, q, turns, s, far);
+		}
+	}
+}
 #endif
 #if defined(ZONE_ASK)
 // near: with wide (in chi and round the eye's direction, rad) also the bodies that rays may meet that are off this one by no more
 #if ZONE_OF == 0
-ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, mat2 turns, float s, out ZoneBrinks brink) {
+// brink: whether an outline may pass within BRINK_FAR, texel, that far in chi and round the eye's direction (ZONE_BRINKS): cheaply, rather too often
+ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 texel, out bool brink) {
 	uint near;
 	const vec2 wide = vec2(0.0);
-	brink.a = brink.b = ZoneBrink(BRINK_FAR, vec2(1.0, 0.0), 0.0, -1, false);
-	brink.next = BRINK_FAR;
-	float step_ = max(0.5 * length(vec2(turns[0].x, turns[1].x)), 1e-6);
-	float rate = (zone_place(r.chi + step_, parts, places) - zone_place(r.chi - step_, parts, places)) / step_, round_ = BRINK_FAR * length(vec2(turns[0].y, turns[1].y));
+	brink = false;
+	float beside = zone_place(r.chi + texel.x, parts, places) - r.place;
 #else
 ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies, float far, vec2 wide, out uint near) {
 #endif
@@ -243,8 +274,8 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 		float off = dot(body.xyz, r.aside);
 		NearBody q = zone_near_body(i, body, e.yzw, r.t, r.aside, off, wide.y);
 #if ZONE_OF == 0
-		bool aside = abs(off) >= abs(body.w);
-		if (abs(off) >= abs(body.w) + round_ * abs(q.in_plane)) continue;
+		float round_ = texel.y * abs(q.in_plane);
+		if (abs(off) >= abs(body.w) + round_) continue;
 #else
 		if (abs(off) >= abs(body.w) + q.fat) continue;
 #endif
@@ -266,19 +297,15 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 			vec4 span = ZONE_SPAN_AT(v, i, at_);
 #if ZONE_OF == 0
 			uint code = near_span_code(span);
-			// (a thin image may be all between two rays, on a span between theirs: then this one's has nothing)
-			int low = at_, high = at_;
-			if (near_many(code) == 0u || q.az - round_ > span.x && q.az + round_ < span.y) {
-				low = max(int(r.place - 0.8 * rate * step_), at_ - ZONE_AIMED);
-				high = min(int(r.place + 0.8 * rate * step_), at_ + ZONE_AIMED);
+			if (near_many(code) == 0u) {
+				// (a thin image may be on a span between two rays')
+				int by_ = fract(r.place) + beside > 1.0 ? 1 : (fract(r.place) < beside ? -1 : 0);
+				brink = brink || beside > 1.0 || by_ != 0 && near_many(near_span_code(ZONE_SPAN_AT(v, i, clamp(at_ + by_, 0, int(ZONE_BINS) - 1)))) != 0u;
 			}
-			for (int m = max(low, 0); m <= high; m++) {
-				vec4 beside = m == at_ ? span : ZONE_SPAN_AT(v, i, m);
-				if (q.az - round_ > beside.x && q.az + round_ < beside.y) continue;
-				uint near_ = near_span_code(beside);
-				if ((near_ & NEAR_IN) == 0u) for (uint n = near_first(near_), to_ = n + near_many(near_); n < to_; n++) zone_brink(brink, i, n, 2.0 * (r.place - float(m)) - 1.0, rate, 2.0 * rate * step_, off, q, turns, s, far);
+			if (abs(off) >= abs(body.w) || q.az > span.x && q.az < span.y) {
+				brink = brink || near_many(code) != 0u && (abs(off) >= abs(body.w) || q.az - texel.y <= span.x || q.az + texel.y >= span.y);
+				continue;
 			}
-			if (aside || q.az > span.x && q.az < span.y) continue;
 #else
 			if (q.az - wide.y > span.x && q.az + wide.y < span.y) continue;
 			uint code = near_span_code(span);
@@ -292,6 +319,11 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 			for (; n < end; n++) {
 				float soon = 0.0;
 				bool past = near_past(n, f, by, wide.y, q, soon);
+#if ZONE_OF == 0
+				// (what the row's bound leaves loose there too)
+				vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
+				brink = brink || !within && abs(near_brink) < length(vec2(2.0 * beside * (a.y + 2.0 * f * a.z), round_)) + 0.02 * q.reach;
+#endif
 				if (near_bad) {
 					if (j == 0) k.more |= 1u << uint(i);
 					near |= 1u << uint(i);

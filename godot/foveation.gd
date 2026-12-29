@@ -312,7 +312,7 @@ func _build() -> void:
 			"bodies_probe": "#define ZONE_PROBE 1\n", "bodies_ask": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 0\n",
 			"bodies_meet": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 0\n", "bodies_meet_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 0\n",
 			"bodies_whole": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_AGAIN\n#define ZONE_OF 0\n",
-			"bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n#define ZONE_OF 0\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_brinks": "#define NEAR_SEARCH\n#define ZONE_BRINKS\n", "bodies_fill": "#define ZONE_FILL\n", "bodies_left": "#define ZONE_LEFT\n#define ZONE_OF 0\n", "bodies_cells": "#define ZONE_CELLS\n",
 			"bodies_squares": "#define ZONE_SQUARES\n", "bodies_ask_outline": "#define NEAR_SEARCH\n#define ZONE_ASK\n#define ZONE_OF 1\n",
 			"bodies_meet_outline": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 1\n#define ZONE_OF 1\n", "bodies_meet_outline_next": "#define NEAR_SEARCH\n#define NEAR_MEET\n#define ZONE_MEET 2\n#define ZONE_OF 1\n",
 			"bodies_left_outline": "#define ZONE_LEFT\n#define ZONE_OF 1\n"}
@@ -407,7 +407,7 @@ func _uniform_set(kind: String) -> RID:
 		bindings = range(22)
 	if kind.begins_with("bodies"):
 		bindings.append_array([22, 23])
-	if kind in ["bodies_ask", "bodies_cells", "bodies_squares"]:
+	if kind in ["bodies_brinks", "bodies_cells", "bodies_squares"]:
 		bindings.append(24)
 	for b: int in bindings:
 		var u := RDUniform.new()
@@ -630,6 +630,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_bodies([["bodies_meet_next", _asks, 16]])
 		_bodies([["bodies_left", _left, 0]])
 		if cells:
+			# (by what is shown by then: nothing behind it matters)
+			_bodies([["bodies_brinks", _left, 16]])
 			_empty_asks()
 			_bodies([["bodies_cells", _tiles, ZONE_AXES + 48]])
 			_bodies([["bodies_squares", _asks, 0]])
