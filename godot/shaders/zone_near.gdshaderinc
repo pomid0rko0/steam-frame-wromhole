@@ -68,10 +68,10 @@ vec4 near_point(ZonePath z, int k, vec2 s, float t) {
 	return vec4(p, len);
 }
 
-// The place on fillet k where the way has turned by psi, between its end and as far past its start if it goes on there (on:
-// zone_leg_at), else its start
-float near_turned(ZonePath z, int k, float psi, bool on) {
-	float to = k == 1 ? z.at2.x - psi : psi - zone_at3(z).x, x = to / (2.0 * z.g.f0.x), least = on ? -z.g.xL : 0.0;
+// The place on fillet k where the way has turned by psi, between its end and least: its start, or past that if it goes on
+// there (zone_leg_at)
+float near_turned(ZonePath z, int k, float psi, float least) {
+	float to = k == 1 ? z.at2.x - psi : psi - zone_at3(z).x, x = to / (2.0 * z.g.f0.x);
 	vec2 pl, se;
 	for (int i = 0; i < 6; i++) {
 		x = clamp(x, least, z.g.xL);

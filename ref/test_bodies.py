@@ -420,6 +420,9 @@ def case(S, rng):
         g = outside(ball, X, C, E, size)
         if g[0] > -0.01 if inside else g[0] < 0.01:
             continue
+        # from within a body wider than the throat a ray may wind for tens of metres: past its steps it sees the body all the same
+        if inside and not (g[s < 20] > 0).any():
+            continue
         row = np.r_[el, en, D, C, E[0], E[1], size, 0.0 if ball else 1.0, 0.0, 0.0]
         return row, sol, s, g, (en, t, ball, C, E, size, el, alpha)
 

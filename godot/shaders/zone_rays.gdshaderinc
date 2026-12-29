@@ -163,7 +163,15 @@ bool zone_leave(ZonePath z, ZoneBody q, inout ZoneHit h) {
 			s += (k == 1 ? -1.0 : 1.0) * step / (k == 3 ? zone_leg_speed(z, min(s + step / speed, end)) : speed);
 			past = k == 1 ? s <= end : s >= end;
 		}
-		if (!past) return false;
+		if (!past) {
+			// that long in it: a body wider than the throat, and a ray that winds there. It sees nothing else
+			vec3 p, dp;
+			float len;
+			zone_point(z, k, s, p, dp, len);
+			if (len >= h.len) return false;
+			h = ZoneHit(len, k, s);
+			return true;
+		}
 	}
 	return false;
 }

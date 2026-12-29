@@ -349,7 +349,11 @@ void main() {
 		found++;
 	}
 	if (mine == 2) s_cut[4 * w + j] = (by - s_turn[8 + j].x) / s_turn[8 + j].y;
-	else if (mine >= 0 && by.x < by.y) s_cut[4 * w + j] = vec2(near_turned(z, mine, by.x, smooth_), near_turned(z, mine, by.y, smooth_));
+	else if (mine >= 0 && by.x < by.y) {
+		// (past the one the eye is on no further than the eye)
+		float least = !smooth_ ? 0.0 : (joined && mine == 3 && z.first == 1 ? -z.eye.y : -z.g.xL);
+		s_cut[4 * w + j] = vec2(near_turned(z, mine, by.x, least), near_turned(z, mine, by.y, least));
+	}
 	barrier();
 	vec2 s = vec2(0.0);
 	if (mine >= 0) {
