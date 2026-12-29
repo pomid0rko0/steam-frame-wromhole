@@ -2,7 +2,8 @@
 // (zone_near.gdshaderinc): for the texels, and for the pixels at the bodies' outlines (zone_passes.gdshaderinc). The includer has
 //   NEAR_ROW(n, row)       the rows of stretch n,
 //   ZONE_SPAN_AT(v, i, k)  what span k of eye v has of body i (near_span),
-//   ZONE_ROW(i, k)         a body's rows: C, E1, E2, (size, a cube's below 0; colour), E3, N.
+//   ZONE_ROW(i, k)         a body's rows: C, E1, E2, (size, a cube's below 0; colour), E3, N,
+//   ZONE_EYE(v)            eye v's point of R^4.
 
 // How a body looks where a ray meets it: at in the ray's plane (across en by t), on the way dp there, on piece on. The
 // colour; edge: a cube's look_box_edge, else -1; face: which of a cube's six, else 0
@@ -141,6 +142,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		// (such a tile is one to be searched by its texels: what else may be there is not asked)
 		if (wide > 0.0 && turn == ZONE_FEW) {
 			s.near |= left | 1u << uint(i);
+			s.left |= left | (j == 0 || met == 0 ? 1u << uint(i) : 0u);
 			break;
 		}
 		vec2 there;
@@ -151,6 +153,12 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		}
 		met = max(met, got);
 		n = met == 2 ? end : n + 1u;
+	}
+	// what is further off than the body it met, even straight there, does not hide it
+	vec4 E = ZONE_EYE(v);
+	for (uint b = s.left; b != 0u; b &= b - 1u) {
+		int i = findLSB(b);
+		if (distance(E, ZONE_ROW(i, 0)) - zone_reach(ZONE_ROW(i, 3).x < 0.0, abs(ZONE_ROW(i, 3).x)) >= h.len) s.left &= ~(1u << uint(i));
 	}
 	s.way = h.len;
 	if (s.body >= 0) near_point_of(h, s.at, s.dp, s.on);

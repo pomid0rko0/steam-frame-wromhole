@@ -43,6 +43,7 @@ layout(set = 0, binding = 10, std430) buffer ZoneTiles {
 #define ZONE_BLOCKS (3u * uint(fovp.room.x))
 #define ZONE_SPLITS (4u * uint(fovp.room.x))
 #define ZONE_QUARTERS (5u * uint(fovp.room.x))      // (four of them a row)
+#define ZONE_EYE(v) vec4(EYE(4, v).x * EYE(0, v).yzw, zone_eye_w(EYE(0, v).x, EYE(4, v).y))
 #define ZONE_ROW(i, k) ((k) < 4 ? zb.body[4 * (i) + (k)] : zt.axes[2 * (i) + (k) - 4])
 // The texels ZONE_LEFT is for: x | y << 12 | eye << 24, the bodies (bits). From room.z on ZONE_THIN's squares, half as many at most:
 // x + 1 | y + 1 << 12 of the lowest texel | eye << 24 | the body its corners show + 1 << 25
@@ -146,8 +147,9 @@ void zone_behind(ivec3 id, vec4 back) {
 }
 #endif
 #if defined(ZONE_LEFT) || defined(ZONE_ALONE)
-// Texel id's ray, through pixel p, by its way itself to these bodies (bits)
-void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
+// What texel id's ray, through pixel p, shows by its way itself of these bodies (bits): which one, -1 none; the way there; its
+// colour but for a cube's dark edges, and their measure (look_box_edge)
+int zone_exact(ivec3 id, vec2 p, uint bodies, out float way, out vec3 col, out float edge, out int face) {
 	uint v = uint(id.z);
 	vec4 e = EYE(0, v), shown = imageLoad(out_img, id);
 	vec3 eye = EYE(4, v).xyz, t, at, dp;
@@ -166,22 +168,24 @@ void zone_exact(ivec3 id, vec2 p, float s, uint bodies) {
 		else met = zone_meet(z, q, ZONE_ANY, h);
 		if (met) hit = i;
 	}
-	if (hit < 0) return;
+	edge = -1.0;
+	face = 0;
+	way = h.len;
+	if (hit < 0) return -1;
 	zone_point(z, h.on, h.s, at, dp, len);
-	float edge;
-	int face;
-	vec3 col = zone_shade(hit, e.yzw, t, at, dp, h.on, edge, face);
-	// a cube's dark edges, over a texel
-	float wide = s * length(EYE_OF(fovp.ray, v)[0].xyz) * 2.0 / fovp.pic.x;
-	if (edge >= 0.0) col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(h.len * wide / zone_size(hit), 1e-5) + 0.5, 0.0, 1.0));
-	if (shown.a >= 0.0) zone_behind(id, shown);
-	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -h.len));
-	if (fovp.pic.w == 0.0 && fovp.frame.x != 0.0) {
-		uvec2 at_ = uvec2(id.xy);
-		uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(at_.x >> 3, at_.y >> 3, v)] - 1u) + 4u * (at_.y & 7u) + (at_.x & 7u) / 2u, by = 16u * (at_.x & 1u);
-		atomicAnd(zm.marks[to], ~(0xffu << by));
-		atomicOr(zm.marks[to], (uint(hit + 1) | uint(face) << 5) << by);
-	}
+	col = zone_shade(hit, e.yzw, t, at, dp, h.on, edge, face);
+	return hit;
+}
+#endif
+#if defined(ZONE_TEXELS) || defined(ZONE_ALONE)
+// A cube's dark edges over a texel, as by a fragment shader's fwidth: the measure's change to the next texel across and down in
+// its square of 2 x 2, if that shows the same body. down: from a texel to the one under it here
+shared vec2 s_e[64];        // the measure (look_box_edge) and which body, -1 none
+float zone_edges(uint i, uint down, float edge) {
+	uint row = i & ~1u, cl = i & ~down;
+	float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
+	float dy = s_e[cl + down].y == s_e[cl].y ? s_e[cl + down].x - s_e[cl].x : 0.0;
+	return edge < 0.0 ? 1.0 : mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
 }
 #endif
 
@@ -844,7 +848,7 @@ void main() {
 	for (uint j = 1u; j < 6u; j++) last += abs(s_c[i + j].w);
 	one = one && (s_e[i] < 0.0 || least >= 0.05 + wide / ZONE_ACROSS);
 	int body = int(key & 31u) - 1;
-	vec4 e = EYE(0, v), E = vec4(EYE(4, v).x * e.yzw, zone_eye_w(e.x, EYE(4, v).y));
+	vec4 E = ZONE_EYE(v);
 	for (uint others = tile.y & ~(1u << uint(max(body, 0))); others != 0u && one; others &= others - 1u) {
 		int b = findLSB(others);
 		one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= last;
@@ -917,10 +921,22 @@ void main() {
 	if (listed >= min(zl.list[3], uint(fovp.room.z))) return;
 	uvec2 at = zl.texels[listed];
 	ivec3 id = ivec3(at.x & 0xfffu, at.x >> 12 & 0xfffu, at.x >> 24 & 1u);
+	vec3 col;
 	vec2 p;
 	float rho, s, k;
 	fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k);
-	zone_exact(id, p, s, at.y);
+	vec4 shown = imageLoad(out_img, id);
+	float way, edge;
+	int face, hit = zone_exact(id, p, at.y, way, col, edge, face);
+	if (hit < 0) return;
+	if (edge >= 0.0 && edge < 0.04) col *= 0.45;
+	if (shown.a >= 0.0) zone_behind(id, shown);
+	imageStore(out_img, id, fov_pixel(fov_shown(col, s), -way));
+	if (fovp.frame.x == 0.0) return;
+	uvec2 lq = uvec2(id.xy) & 7u;
+	uint to = ZONE_MARKS + 32u * (zm.marks[ZONE_TILE_AT(uint(id.x) >> 3, uint(id.y) >> 3, id.z)] - 1u) + 4u * lq.y + lq.x / 2u, by = 16u * (lq.x & 1u);
+	atomicAnd(zm.marks[to], ~(0xffu << by));
+	atomicOr(zm.marks[to], (uint(hit + 1) | uint(face) << 5) << by);
 }
 #elif defined(ZONE_ALONE)
 // Tests: every texel's ray by its own way to every body
@@ -932,7 +948,15 @@ void main() {
 	ivec3 id = ivec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + gl_LocalInvocationID.xy, tile.x >> 24 & 1u);
 	vec2 p;
 	float rho, s, k;
-	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) zone_exact(id, p, s, tile.y);
+	float way, edge = -1.0;
+	int face, hit = -1;
+	vec3 col = vec3(0.0);
+	if (fov_texel(vec2(id.xy), uint(id.z), p, rho, s, k)) hit = zone_exact(id, p, tile.y, way, col, edge, face);
+	s_e[gl_LocalInvocationIndex] = vec2(edge, float(hit));
+	barrier();
+	if (hit < 0) return;
+	zone_behind(id, imageLoad(out_img, id));
+	imageStore(out_img, id, fov_pixel(fov_shown(col * zone_edges(gl_LocalInvocationIndex, 8u, edge), s), -way));
 }
 #elif defined(ZONE_CELLS)
 // A workgroup a tile of the rest, an invocation a square by its lowest texel: the tile's own, and those of the texels to its
@@ -1060,7 +1084,6 @@ void main() {
 }
 #else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-shared vec2 s_e[64];        // a cube's dark edges' measure (look_box_edge) and which body, -1 none
 shared uint s_mark[64];
 
 // A ray a texel, of four quarters of tiles
@@ -1098,13 +1121,7 @@ void main() {
 	barrier();
 	if (on && fovp.frame.x != 0.0 && (i & 1u) == 0u) zm.marks[ZONE_MARKS + 32u * n + 4u * lq.y + lq.x / 2u] = s_mark[i] | s_mark[i + 1u] << 16;
 	if (seen.body < 0) return;
-	if (edge >= 0.0) {
-		// a fragment shader's fwidth within each 2 x 2 square of texels
-		uint row = i & ~1u, cl = i & ~4u;
-		float dx = s_e[row + 1u].y == s_e[row].y ? s_e[row + 1u].x - s_e[row].x : 0.0;
-		float dy = s_e[cl + 4u].y == s_e[cl].y ? s_e[cl + 4u].x - s_e[cl].x : 0.0;
-		col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(abs(dx) + abs(dy), 1e-5) + 0.5, 0.0, 1.0));
-	}
+	col *= zone_edges(i, 4u, edge);
 	if (coarse) zone_behind(ivec3(id), imageLoad(out_img, ivec3(id)));
 	imageStore(out_img, ivec3(id), fov_pixel(fov_shown(col, s), -seen.way));
 }
