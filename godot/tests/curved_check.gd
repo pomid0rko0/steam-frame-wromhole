@@ -169,6 +169,9 @@ func _process(_delta: float) -> bool:
 			angles._place(main, crowd)
 			hmd.gaze = gaze
 			main.hold = true
+			# (a held scene does not follow the eyes: Main._process)
+			main.gaze_dir = gaze
+			main.gaze_lost = -INF
 			var l: float = main.viewer.head(hmd.head.origin.y)[0]
 			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
 			return false

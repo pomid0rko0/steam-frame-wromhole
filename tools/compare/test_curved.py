@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,7 @@ import view
 SIZE = 128
 CHECK = field.check     # (setUp puts another in its place)
 ARROW = 0.4             # where round the throat gravity_shown's arrow stands
+SMALL = {'MIN_SEEN': 60, 'MIN_KIND': 60, 'MIN_EDGE': 40, 'MIN_WIDER': 20, 'MIN_MOVED': 100, 'MIN_FIT': 100, 'MAX_BOW': 3.0}        # view.py's in so small a picture; its line's pieces are broad
 
 
 def scene(fovea):
@@ -40,7 +42,7 @@ def scene(fovea):
             'balls': [{'c': at(-1.0, 0.35, 0.3), 'r': 0.25}, {'c': at(-1.6, -0.6, -0.75), 'r': 0.3}],
             'cubes': [{'c': at(-1.0, -0.35, -0.3), 'half': 0.2, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]},
                       {'c': at(-1.6, 0.6, 0.75), 'half': 0.25, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}],
-            'fovea': [SIZE / 2, SIZE / 2, 12.0, 0.05] * 2 if fovea else []}
+            'gaze': [0, 0, -1], 'fovea': [q for x in (70, 58) for q in (x, SIZE / 2, 12.0, 0.05)] if fovea else []}     # (0.1 rad off the middle)
     curved.load(data)
     more = {}
     l0, n0, axes = curved.eye_of(eyes[0])
@@ -102,7 +104,12 @@ def gravity_shown(data):
 
 def field_lines():
     """The json's lines as a right app makes them (Renderer.line_chunks), of the throat loaded: traced here."""
-    v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'vertices': [], 'data': []}
+    v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'wide': 0.03, 'edge': 0.008, 'arrow': [0.24, 0.12],
+         'vertices': [], 'data': []}
+    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow
+    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068, 0, 0], [0.068, -0.008, 1, 0, 0.068, -0.008, 0, 0]]
+    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03, 0, 0], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166, 0, 0], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106, 0, 0]]
+    none = [-1, -1, -1, 0, 0, 0, 0, 0]
     top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
 
     def way(p):
@@ -136,18 +143,20 @@ def field_lines():
             along = np.r_[0, np.cumsum(np.linalg.norm(d, axis=1))]
             places = np.arange(0.5, along[-1])
             for k in range(0, len(points) - 1, 5):
-                rows, some = [], points[np.minimum(np.arange(k, k + 6), len(points) - 1)]
-                for p in some:
-                    rows += [(*q, p, 0) for q in corners(p, (0, 0), (0.038, -0.038), way(p) * (1, curved.r_of(p[0])))]
+                rows = []
+                for i in np.minimum(np.arange(k, k + 6), len(points) - 1):
+                    # (across the line: where it ends without gravity it has no way but the one it came)
+                    p, last = points[i], d[max(i - 1, 0)]
+                    rows += [(*q, p, 0, said) for q, said in zip(corners(p, (0, 0), (0.038, -0.038), last / np.linalg.norm(last)), says)]
                 for s in places[(places > along[k]) & (places <= along[min(k + 5, len(points) - 1)])]:
                     m = np.searchsorted(along, s) - 1
                     p = points[m] + (s - along[m]) / (along[m + 1] - along[m]) * (points[m + 1] - points[m])
-                    rows += [(*q, p, 1) for q in corners(p, (0.136, -0.128, -0.128), (0, 0.136, -0.136), d[m] / np.linalg.norm(d[m]))]
-                rows += [rows[11]] * (18 - len(rows))
-                for l, a, p, arrow in rows:
+                    rows += [(*q, p, 1, said) for q, said in zip(corners(p, (0.136, -0.128, -0.128), (0, 0.136, -0.136), d[m] / np.linalg.norm(d[m])), heads)]
+                rows += [(*rows[11][:4], none)] * (18 - len(rows))
+                for l, a, p, arrow, said in rows:
                     shade = 1.15 * field.palette(field.level(p[:1], np.array([[0, np.sin(p[1]), np.cos(p[1])]])))[0]
                     v['vertices'] += [l, np.sin(a), np.cos(a), arrow]
-                    v['data'] += [*shade, arrow] + [0.0] * 8
+                    v['data'] += [*shade, arrow, *said]
     return v
 
 
@@ -249,11 +258,12 @@ class Curved(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(True))
-            for limits in ({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
-                           {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0}):
+            for i, limits in enumerate(({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_SPOT': 100000, 'MAX_SURE': 100000, 'MAX_STRANGE': 1.0, 'MAX_DECIDED': 1.0},
+                                        {'MAX_SURE': 100, 'MAX_DECIDED': 1.0}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
+                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0})):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
-                    self.assertIn('FAIL', verdicts, text)
+                    self.assertEqual(verdicts.count('FAIL'), 2 if i < 5 else max(1, verdicts.count('FAIL')), text)
                     self.assertIn('NOT NOTICED', text)
 
     def test_bodies_met_the_cheap_way(self):
@@ -299,7 +309,8 @@ class Curved(unittest.TestCase):
             curved.load(data)
             data['view'] = {'lines': field_lines()}
             for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
-                                  ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False)):
+                                  ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False),
+                                  ({'MAX_SIZE': 1.0}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
                 text = io.StringIO()
                 with self.subTest(lift=lift, limits=limits), check, patch.multiple(field, **limits), contextlib.redirect_stdout(text):
                     ok = field.check('here')
@@ -335,13 +346,15 @@ class Curved(unittest.TestCase):
 
     def test_gravity_shown(self):
         for fovea in (False, True):
-            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
                 pre = Path(tmp) / 'crv-view'
                 draw_view(pre, gravity_shown(scene(fovea)))
                 verdicts, text = self.judge(pre, view)
                 self.assertEqual(verdicts, ['PASS', 'PASS'], text)
                 for part in ('objects', 'lines', 'the beam'):
                     self.assertRegex(text, f'{part}: \\d+ px, [\\d.]+% off')
+                with patch.object(view, 'MAX_BOW', 0.5):
+                    self.assertEqual(self.judge(pre, view)[0], ['FAIL', 'FAIL'])
                 # limits that let a part through, one after another
                 for limits in ({'MAX_GAIN': 1.0, 'MAX_OFF': dict.fromkeys(view.MAX_OFF, 1.0)}, {'MAX_WRONG': 1.0, 'MAX_VIEW': 1.0},
                                {'MAX_LOST': 1.0}):
@@ -356,18 +369,45 @@ class Curved(unittest.TestCase):
                 judge = view.Judge(img, view.Expected(1))
                 spoils = {name: view.whole(img, picture) for name, picture, _ in judge.spoiled(img, other)}
                 alone = [name for name in spoils if 'field line' in name or name.startswith('object 0') or 'beam' in name]
-                alone += [name for name in spoils if name.startswith(('arrow', 'half', 'a black square'))]
+                alone += [name for name in spoils if name.startswith(('arrow', 'half', 'a black s')) or 'wider' in name]
+                tried = {re.sub(r', image \d+', '', name) for name in alone}
                 self.assertTrue({'field line 0 gone', 'field line 0 at (0, 0) gone', 'object 0 gone', 'object 0 a pixel right', 'a second beam 40 px right', "the other eye's beam too",
-                                 'field line 0 twice', 'half of object 0 gone', 'arrow 0 gone', 'arrow 0 backwards'} <= set(alone), alone)
-                self.assertTrue(any(name.startswith('a black square') for name in alone), alone)
+                                 'field line 0 twice', 'half of object 0 gone', 'arrow 0 gone', 'arrow 0 backwards', 'the beam paler',
+                                 'field line 0 a pixel wider'} <= tried, alone)
+                # (in foveation's texture so small a one changes too little)
+                self.assertTrue(fovea or {'object 0 a pixel wider', 'object 0 a pixel smaller'} <= tried, alone)
+                for some in ('a black square', 'a black speck'):
+                    self.assertTrue(any(name.startswith(some) for name in alone), f'{some}: {alone}')
                 for name in ['lines a pixel right', 'objects gone', 'lines in dashes', "the other eye's", *alone]:
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
 
+    def test_a_body_the_app_took_for_a_flat_one(self):
+        # its rays are followed all the same: what is not in the picture is missing
+        with tempfile.TemporaryDirectory() as tmp:
+            pre = Path(tmp) / 'crv'
+            data = scene(False)
+            draw(pre, {**data, 'balls': data['balls'][1:]})
+            for zone, balls, verdict in (([0, 1, 0, 1, 1, 0], data['balls'], 'FAIL'), ([0, 0, 1, 1, 0], data['balls'][1:], 'PASS')):
+                Path(f'{pre}.json').write_text(json.dumps({**data, 'balls': balls, 'zone': zone}))
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, [verdict] * 2, text)
+
+    def test_a_blurred_eye_fails(self):
+        # foveation's texture the sharpest where the other eye looks: every picture worked out by it is right
+        data = scene(True)
+        for fovea, verdicts in ((data['fovea'], ['PASS', 'PASS']), (data['fovea'][4:] + data['fovea'][:4], ['FAIL', 'FAIL']), (data['fovea'][:4] * 2, ['PASS', 'FAIL']),
+                                ([*data['fovea'][:7], 0.06], ['FAIL', 'FAIL'])):
+            with tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, {**data, 'fovea': fovea})
+                got, text = self.judge(pre)
+                self.assertEqual(got, verdicts, text)
+
     def test_a_known_fault(self):
         # must be there, no more of it than was known, and excuses nothing else
-        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60, MAX_STRAY=3):
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL, MAX_STRAY=3):
             pre = Path(tmp) / 'crv-view'
             data = gravity_shown(scene(False))
             data['view']['known'] = {'another beam': [0, 8]}
@@ -389,7 +429,7 @@ class Curved(unittest.TestCase):
 
     def test_nothing_shown_fails(self):
         # what the picture and the json both lack, a comparison of the two does not see
-        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, MIN_SEEN=60, MIN_KIND=60):
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
             pre = Path(tmp) / 'crv-view'
             data = gravity_shown(scene(False))
             data['view'].update(statics=[], lines={**data['view']['lines'], 'vertices': [], 'data': []})

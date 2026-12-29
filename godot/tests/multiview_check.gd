@@ -148,12 +148,16 @@ func _arrived() -> void:
 			"%s, %s, %s" % [feet, "standing" if v.standing else "flying", v.frame[0]])
 
 
-## What the picture is worked out by (tools/compare/floor.py; its fovea for fovea.py too), the balls and
-## the cube as round bodies that hold them: what shows them is left out there.
+## What the picture is worked out by (tools/compare/floor.py; its fovea for fovea.py too), with the balls and
+## the cube (CheckScene's): what shows them is left out there.
 func _dump(prefix: String) -> void:
 	var d := U.rays(main, hmd)
+	var yaw := CheckScene.CUBE_YAW
 	for b: Array in main.renderer.bodies:
-		d.balls.append({"c": U.v4(b[1]), "r": b[2] if b[0] == "ball" else b[2] * sqrt(3.0)})
+		if b[0] == "ball":
+			d.balls.append({"c": U.v4(b[1]), "r": b[2]})
+		else:
+			d.cubes.append({"c": U.v4(b[1]), "half": b[2], "e1": [cos(yaw), sin(yaw), 0.0, 0.0], "e2": [-sin(yaw), cos(yaw), 0.0, 0.0]})
 	d.view = U.seen(main)
 	U.save_json(d, prefix + ".json")
 
