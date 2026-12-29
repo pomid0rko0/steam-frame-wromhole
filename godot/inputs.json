@@ -9,7 +9,7 @@
     "GEO_XN": 4096,
     "ZONE_QUADS": 32,
     "ZONE_WAY": 7,
-    "ZONE_WAY_HALF": 7,
+    "ZONE_WAY_HALF": 6,
     "ZONE_ROW": 64,
     "WAY_ROOM": 65536,
     "CELL_ROW": 256,

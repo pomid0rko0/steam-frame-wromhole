@@ -77,7 +77,7 @@ void main() {
 		vec4 p, dp;
 		float way;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), row(n + 5), row(n), row(n + 1), row(n + 2),
-				zone_slope(slope), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5), half_row(n + 6),
+				zone_slope(slope), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
 				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way)) return;
 		o[2 * m] = vec4(1.0, way, 0.0, 0.0);
 		o[2 * m + 1] = zb.body[i] + axes * p;
@@ -428,13 +428,14 @@ def shape_checks(i, shape, cases, seed, uploads):
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     passes = Pixels(ctx, uploads)
     t0 = time.time()
-    wrong, met, err, ill, most, share = [], 0, np.zeros(3), 0, 0, []
+    wrong, met, err, ill, fine, most, share = [], 0, np.zeros(3), 0, 0, 0, []
     for k, (row, sol, s, g, body) in enumerate(data):
         o, n = passes.ask(S, row, rng)
         most = max(most, passes.most)
         en, t, ball, C, E, size, el, alpha = body
         y = sol.sol(s)
-        loose = np.minimum(aside(S, el, alpha, en, t, s, y, embed(S, y[0], y[2], en, t)), 0.3 * size)
+        apart = aside(S, el, alpha, en, t, s, y, embed(S, y[0], y[2], en, t))
+        loose = np.minimum(apart, 0.3 * size)
         why, m, e = judge(S, sol, s, g, body, o, loose)
         if why:
             # Next to the photon sphere the rays that near go far apart: then it may be the answer of any of them, and has to be of one. The reference's own error grows there
@@ -446,6 +447,12 @@ def shape_checks(i, shape, cases, seed, uploads):
                     ill += 1
                     why, m, e = again
                     break
+            # Images of the body finer than a third of a pixel, one next to another: the rays that near go further apart than it is wide before they come to it. Which
+            # of them a pixel shows, and whether it is one or what is between them, is up to it, but it is the body's surface
+            if why and np.any((np.abs(g) < 2 * loose) & (apart > size)) and np.max(apart[s <= max(o[0, 2], s[np.argmax(np.abs(g) < 2 * loose)])]) > size \
+                    and (o[0, 0] < 0.5 or abs(float(outside(ball, o[1].astype(float), C, E, size))) < ON_BODY + ULPS * S.Rout):
+                fine += 1
+                why, e = None, None
         met += m
         if e:
             err = np.maximum(err, e)
@@ -453,7 +460,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         if why:
             wrong.append(f'{k} {"ball" if ball else "cube"} size {size:.3f} eye l {el:.4f} body l {tg.l_of(S, row[8:12]):.4f} {"from within " if g[0] < 0 else ""}alpha {alpha:.5f}: {why}')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
-          f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near; '
+          f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; '
           f'up to {most} cells a body; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 

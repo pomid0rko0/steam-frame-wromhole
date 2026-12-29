@@ -29,7 +29,7 @@ varying flat vec4 v_q2;
 varying flat uvec4 v_h01;
 varying flat uvec4 v_h23;
 varying flat uvec4 v_h45;
-varying flat uvec4 v_h67;
+varying flat uvec2 v_h6;
 varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
 varying flat vec4 v_c;          // the body's centre
@@ -80,7 +80,8 @@ void vertex() {
 			v_h01 = zone_pack_slope(texelFetch(zone_ways, row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row, 0));
 			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0));
 			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0));
-			v_h67 = zone_pack(texelFetch(zone_halves, half_row + ivec2(5, 0), 0), texelFetch(zone_halves, half_row + ivec2(6, 0), 0));
+			vec4 to_end = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
+			v_h6 = uvec2(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw));
 			v_side = vec4(side * t, 0.0) * axes;
 			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
 			v_c = C * axes;
@@ -95,7 +96,7 @@ void fragment() {
 	bool within = abs(v_along.w) > 0.5 * ZONE_WITHIN;
 	float way, size = v_along.w - (within ? sign(v_along.w) * ZONE_WITHIN : 0.0);
 	if (!zone_pixel(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h67), zone_second(v_h67), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way) || behind(FRAGCOORD.xy, v_warp, v_along.yzyz, int(VIEW_INDEX), way)) discard;
+			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way) || behind(FRAGCOORD.xy, v_warp, v_along.yzyz, int(VIEW_INDEX), way)) discard;
 	// a cube's edges, mixed over a pixel (body.gdshaderinc)
 	float dark = 1.0;
 	vec4 n = p;

@@ -22,38 +22,47 @@ vec3 zone_corner(int j, float m, vec4 of, vec4 reach) {
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));
 }
 
-// The way next to the body goes from its centre, by its own axes, through a0 + t (a1 + t (a2 + t a3)), and is then m.x + t m.w metres on; its
+// The way next to the body goes from its centre, by its own axes, through a0 + t (a1 + t a2), and is then m.x + t m.w metres on; its
 // piece of the way starts m.y metres on and ends m.z. size: a ball's radius, a cube's half side below nought; within: the eye is in it. True if the ray meets
 // the body there: at p, going along d, way metres on; or if it is in the body from the eye on, where it leaves it.
-// The way bends little over a body. So a straight line does at first, touching it at t0, about where it should enter, and then one that touches it where the
-// first enters: that is off by the bend times the square of how far on it goes from there. ZONE_ON of the stretch's half is less than a tenth of a pixel, and
-// but for ways that bend more, or that leave the body, the second is within it
-const float ZONE_ON = 0.03;
-bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, out vec4 p, out vec4 d, out float way) {
+// The way bends little over a body. So where it enters is found from t0, about where it should, by how it goes and bends there: that leaves out only the third power of
+// how far on it is, and all but always the point there is on the body, as near as a pixel shows; else once more from there
+const float ZONE_ON = 1e-4;     // m
+bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, out vec4 p, out vec4 d, out float way) {
 	float t = t0, half_ = abs(size), in_, out_;
 	bool leaves = false;
-	for (int i = 0; i < 5; i++) {
-		p = a0 + t * (a1 + t * (a2 + t * a3));
-		d = a1 + t * (2.0 * a2 + 3.0 * t * a3);
+	for (int i = 0; i < 6; i++) {
+		p = a0 + t * (a1 + t * a2);
+		d = a1 + 2.0 * t * a2;
+		float r2 = dot(p, p);
+		if (i > 0) {
+			vec4 a = abs(p);
+			if (abs(size < 0.0 ? max(max(a.x, a.y), max(a.z, a.w)) - half_ : 0.5 * (r2 - half_ * half_) / half_) < ZONE_ON) break;
+		}
 		if (size < 0.0) {
 			// a cube is between two planes across each of its axes, and so along the normal of the space
-			vec4 g = 1.0 / (d + 1.7e-7), c = -p * g, w = half_ * abs(g), far = c + w;
-			c -= w;
-			in_ = max(max(c.x, c.y), max(c.z, c.w));
+			vec4 g = 1.0 / (d + 1.7e-7), c = -p * g, w = half_ * abs(g), near = c - w, far = c + w;
+			g *= a2;
+			near -= near * clamp(near * g, -0.25, 0.25);
+			far -= far * clamp(far * g, -0.25, 0.25);
+			in_ = max(max(near.x, near.y), max(near.z, near.w));
 			out_ = min(min(far.x, far.y), min(far.z, far.w));
 		} else {
-			float g = 1.0 / dot(d, d), b = -dot(p, d) * g, q = b * b - (dot(p, p) - half_ * half_) * g, r = sqrt(max(q, 0.0));
+			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, a2)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
 			in_ = b - r;
 			out_ = q < 0.0 ? in_ - 1.0 : b + r;
+			if (g < 0.0) {
+				// round a throat narrower than the ball the way bends more than that: it is out of the ball between the two
+				bool first = within && t + in_ > -1.0 && m.x + (t + in_) * m.w > 0.0;
+				out_ = first ? in_ : 1e9;
+				in_ = first ? -1e9 : b + r;
+			}
 		}
-		if (i == 0) leaves = within && in_ <= out_ && t + in_ < 1.0 && (m.x + (t + in_) * m.w < 0.0 || t + in_ < -1.0);
-		if (i > 0 && in_ > out_) return false;
-		if (leaves) in_ = out_;
-		if (i > 0 && (i == 4 || abs(in_) < ZONE_ON)) break;
-		t = clamp(t + in_, -1.2, 1.2);
+		// (far from there it may be a little off)
+		if (in_ > out_ + (abs(in_) < 0.1 ? 0.0 : 0.1)) return false;
+		if (i == 0) leaves = within && t + in_ < 1.0 && (m.x + (t + in_) * m.w < 0.0 || t + in_ < -1.0);
+		t = clamp(t + (leaves ? out_ : in_), -1.2, 1.2);
 	}
-	p += in_ * d;
-	t += in_;
 	way = m.x + t * m.w;
 	// (the next piece goes on from there: a hair past the end the two are one line)
 	float past = min(5e-3, 0.02 * g_prof.y) + 1e-4;
@@ -63,7 +72,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body. 0: it does not wind
-bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way) {
+bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way) {
 	float each = abs(winds), n = 0.0, more = 1.0, apart = 1.0, phase = 0.0, at = 0.0, reach = 1.8 * abs(size) + 1.1 * abs(dot(a1, w)), len = 0.0;
 	if (each > 0.0) {
 		at = dot(a0, w) * sign(winds);
@@ -76,7 +85,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 		phase -= apart * floor(phase / apart);
 	}
 	for (int i = 0; i < 48; i++) {
-		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, p, d, way)) {
+		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, m + vec4(n * len, 0.0, 0.0, 0.0), t0, p, d, way)) {
 			if (more < 2.0) return true;
 			n -= floor(0.5 * more);
 			more = ceil(0.5 * more);
@@ -92,8 +101,8 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 
 // The same for a pixel's ray. t: its direction off the eye's, by the body's axes, and along: along that (in all of any length). span: the cosine and the sine of the
 // span's middle, one over half its width, and how far the body's centre is off the eye's direction. The stretch's records (zone_passes.gdshaderinc) q0, q1, q2 and in half
-// floats h0 to h7, and spin. The body: size, by its axes the eye's direction en, the centre's part off that, side, and w
-bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6, vec4 h7,
+// floats h0 to h6, and spin. The body: size, by its axes the eye's direction en, the centre's part off that, side, and w
+bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6,
 		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
 	// (the edge goes past the ring; and float32 has no more digits of an angle)
@@ -109,7 +118,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 	}
 	t *= 1.0 / max(off, 1e-20);
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
-	float from = at.w + h6.x + x * (h6.y + x * h6.z), to = at.w + h7.x + x * (h7.y + x * h7.z);
+	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, h5.x * en + h5.y * t + h5.z * w, vec4(at.w, from, to, b1.w), h5.w, mix(h6.w, h7.w, 0.5 * x + 0.5), w, p, d, way);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, mix(h5.w, h6.w, 0.5 * x + 0.5), w, p, d, way);
 }
