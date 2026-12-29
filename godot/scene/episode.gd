@@ -5,11 +5,12 @@ extends RefCounted
 ## We select the scripts and fields locally, before reading any data.
 ##
 ## A whole history takes seconds, and someone may put the headset on meanwhile. So the main thread takes a
-## few frames between two draws (add), and a worker does the rest (pack, write, open). Only the main thread
-## may touch the values of the game, even to read them. Godot keeps each Transform3D and Projection in a
-## pool of all threads and looks up the object of each Callable in a list of them, behind locks that spin.
-## A worker that loses its core in there holds the main thread up until it gets it back: 12 ms on a busy PC.
-## The rows it gets, it only turns into bytes, and add frees them.
+## few frames between two draws (add), and a worker does the rest (pack, write, open). A worker must not
+## copy or free the game's values, nor ask an object for them. Godot keeps each Transform3D and Projection
+## in a pool of all threads and looks up the object of each Callable in a list of them, behind locks that
+## spin. A worker that loses its core in there holds the main thread up until it gets it back: 12 ms on a
+## busy PC. So it gets rows and leaves them as they are: var_to_bytes reads them in place, add frees them.
+## They share what the history holds, and the game replaces that, it never changes it.
 
 const Frame := preload("res://scene/frame.gd")
 const Peer := preload("res://scene/peer.gd")

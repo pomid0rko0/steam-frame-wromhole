@@ -20,7 +20,7 @@ var _at := 0            # sent of the first one
 var _task := -1
 var _initialized := false
 var _id: Variant
-var _piece: Callable    # adds one piece to the reply under way, false once it has answered
+var _piece: Callable    # does one piece of the call under way, false after the last
 var _then: Callable     # takes what the worker has made of the call (work)
 var _made: Variant
 var gone := false       # the client. Read by its work, which then ends early
@@ -61,7 +61,7 @@ func _read() -> bool:
 	return true
 
 
-## spare_us: how long this draw may take for the reply under way.
+## spare_us: how long this draw may take for the call under way.
 func poll(build: String, tools: Dictionary, call_tool: Callable, spare_us := SLICE_US) -> bool:
 	gone = gone or not _read()
 	# First the worker, even for a client that has gone. close() would wait for it, and a
@@ -200,14 +200,14 @@ func fail(message: String) -> void:
 	_result({"isError": true, "content": [{"type": "text", "text": message}]})
 
 
-## Call piece between draws until it returns false. By then it has answered.
+## Call piece between draws until it returns false. By then it has answered or left that to others.
 func gather(piece: Callable) -> void:
 	bytes = 0
 	_piece = piece
 
 
-## job runs on a worker, and nothing else for this client meanwhile. then gets what it returned, between
-## two draws, and has to answer. Without it the pieces go on.
+## job runs on a worker, and nothing else for this client meanwhile. Between two draws then gets what it
+## returned. Without it the pieces go on.
 func work(job: Callable, then := Callable()) -> void:
 	_then = then
 	_task = WorkerThreadPool.add_task(_work.bind(job), false, "scene: MCP call")

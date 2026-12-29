@@ -119,7 +119,7 @@ static func list() -> Dictionary:
 		"first": _frame("Frame to restore, from oldest to latest in state."),
 		"last": _frame("Play on to this frame. In between each frame must continue from the one before (parent in history). Default: first alone."),
 		"changes": _changes("Applied on top of every replayed frame, and kept by later steps until replay or release. The rest stays as recorded.")}, true, ["first"])
-	add.call("save_episode", "Under control, persist an inclusive continuous range on this device. Returns its ID, source build and toy events, for a whole history after a few seconds. Delays nobody's frames, and goes on if someone puts the headset on meanwhile. Other builds with the same scene can play it on this device. No images.", {
+	add.call("save_episode", "Under control, persist an inclusive continuous range on this device. Returns its ID, source build and toy events. A whole history takes a few seconds, or up to a minute if someone puts the headset on meanwhile: the save goes on and delays nobody's frames. Other builds with the same scene can play it on this device. No images.", {
 		"first": _frame("First frame to save, before the event."), "last": _frame("Last frame to save.")}, true, ["first", "last"])
 	add.call("play_episode", "Under control, replay a saved episode. Returns the state on show, difference (the first field that came out otherwise, {} if none), timeline (toy events) and recorded (the original timing). Use eyes for new images.", {
 		"episode": _text("ID from save_episode."),

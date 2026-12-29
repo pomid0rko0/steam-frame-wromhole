@@ -13,7 +13,7 @@ const Server := preload("res://scene/mcp.gd")
 const Frame := Server.Frame
 const Episode := Server.Episode
 const LIVE := 240               # frames recorded, of which the whole history is made
-const SHORT := 30               # frames of a recording that surely delays nobody
+const SHORT := 10               # frames of a recording that surely delays nobody, less than one job of the worker
 ## What a call for the whole history may cost the main thread in one frame beyond one for SHORT. On the
 ## Frame 1000 lines take 0.2 ms, as much as the game spends on a long reply (Peer.SLICE_US).
 const LINES := 1000
@@ -21,6 +21,7 @@ const BYTES := 10000            # in all. Reading the counters is up to 800 of t
 ## What the engine does inside a line nothing here counts, so that is timed: the best of PASSES, as a
 ## machine shared with others stalls.
 const PASSES := 3
+const PATIENCE := 150          # s for a reply: one frame a draw takes long on a slow machine
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
 var main: Main
@@ -106,7 +107,7 @@ func _call(tool: String, args := {}) -> Dictionary:
 
 
 func _reply(tool: String) -> Dictionary:
-	var reply: Dictionary = await client.reply("tools/call")
+	var reply: Dictionary = await client.reply("tools/call", PATIENCE)
 	var ok: bool = reply.has("result") and not reply.result.get("isError", false)
 	if not U.check(tool, ok, "" if ok else str(reply).left(200)):
 		return {}
@@ -114,7 +115,7 @@ func _reply(tool: String) -> Dictionary:
 
 
 func _no(what: String, reason: String) -> void:
-	var reply: Dictionary = await client.reply("tools/call")
+	var reply: Dictionary = await client.reply("tools/call", PATIENCE)
 	U.check(what, reply.result.get("isError", false) and reason in reply.result.content[0].text, reply.result.content[0].text.left(160))
 
 
@@ -164,6 +165,8 @@ func _until(ready: Callable) -> bool:
 ## The history as after a long play: all its places taken by one recording, with every toy there may be
 ## on the move. Returns its first frame.
 func _fill() -> int:
+	for h in [left, right]:
+		h.set_pose(&"grip", Transform3D(Basis.IDENTITY, Vector3(0.1, 1.2, -0.4)), Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
 	for i in 40:
 		right.set_input(&"by_button", i % 2 == 0)
 		left.set_input(&"ax_button", i % 2 == 0)
@@ -194,7 +197,9 @@ func _fill() -> int:
 	server.last = first + Server.CAPACITY - 1
 	server.current = server._frame(server.last)
 	server.control.original = server.current
-	U.check("a whole history", server._first() == first and server._frame(first).number == first)
+	U.check("a whole history, every toy there may be", server._first() == first and server._frame(first).number == first
+			and some.all(func(f: Frame) -> bool: return f.bodies.size() == BallWorld.MAX_BALLS + BallWorld.MAX_CUBES),
+			"%d toys" % some[0].bodies.size())
 	return first
 
 
@@ -305,14 +310,24 @@ func _worn_while_saving() -> void:
 	hold.let_go()
 	await _until(func() -> bool: return left.size() < Server.CAPACITY - taken - 20)
 	U.check("the save keeps no frame longer than it needs it", dropped.get_ref() == null)
+	# And someone else's agent takes control of the free headset.
+	var other := Client.new(self)
+	await other.open(server.server.get_local_port())
+	hmd.sensor = false
+	await _until(func() -> bool: return main.wear.busy == "")
+	await other.call_tool("take_control")
+	var peer = server.clients[0]
+	U.check("another client controls the scene", server.control != null and server.controller != peer)
 	# The rest without regard to the wearer. That it goes slowly otherwise is up to scene_mcp_test.gd (_long_replies).
-	var peer = server.clients[-1]
 	while peer._piece.is_valid():
 		if peer._task < 0:
 			peer._advance(1 << 40)
 		await process_frame
 	var clip := await _reply("save_episode")
 	U.check("the save goes on to its end", clip.get("first") == first and clip.get("last") == end)
+	U.check("... and leaves control to whom it belongs", server.control != null and server.controller != peer)
+	await other.call_tool("release")
+	other.close()
 	var path := Episode._path(clip.get("episode", ""))
 	U.check("the file has what Godot itself would write of the frames as they were", _same(clip.get("episode", ""), expected),
 			"%.1f MB of %.1f" % [FileAccess.get_size(path) / 1048576.0, expected.size() / 1048576.0])
@@ -353,6 +368,25 @@ func _worn_while_replaying() -> void:
 		await _take()
 
 
+## What is not one recording is neither saved nor replayed.
+func _broken_ranges() -> void:
+	var before := _files()
+	var range_ := {"first": server.last - 60, "last": server.last}
+	var f := server._frame(server.last - 30)
+	f.updates += 1
+	client.begin("tools/call", {"name": "save_episode", "arguments": range_})
+	await _no("a frame the simulation took without recording", "Missing simulation step before frame %d" % f.number)
+	f.updates -= 1
+	f.parent = 1
+	for tool in ["save_episode", "replay"]:
+		client.begin("tools/call", {"name": tool, "arguments": range_})
+		await _no("another branch, %s" % tool, "branch at frame %d" % f.number)
+	f.parent = f.number - 1
+	client.begin("tools/call", {"name": "replay", "arguments": range_.merged({"changes": {"color": {"object": "no such toy", "rgb": [1, 0, 0]}}})})
+	await _no("a toy that is not there", "Object absent at frame %d" % range_.first)
+	U.check("no file is left of them", _files() == before)
+
+
 ## Nobody will learn the episode's name. Control ends with the client as always.
 func _gone_while_saving() -> void:
 	var before := _files()
@@ -368,10 +402,13 @@ func _gone_while_saving() -> void:
 		await _take()
 	var clip := Episode.new(main.scene, server.clients[-1])
 	clip.begin(server.last - 499, server.last, "test", {})
+	var kept := true
 	for n in range(server.last - 499, server.last + 1):
 		clip.add(server._frame(n))
 		if clip.full():
 			clip.pack()
+			kept = kept and clip._rows.size() == Episode.ROWS
+	U.check("a worker leaves the rows to the main thread", kept)
 	clip.client.gone = true
 	var said := clip.write()
 	clip.client.gone = false
@@ -415,6 +452,7 @@ func _run() -> void:
 	await _worn_while_saving()
 	await _worn_while_opening()
 	await _worn_while_replaying()
+	await _broken_ranges()
 	await _gone_while_saving()
 	var clip := await _call("save_episode", {"first": server.last - 5, "last": server.last})
 	var was := [server.history.duplicate(), server.last, server.current]

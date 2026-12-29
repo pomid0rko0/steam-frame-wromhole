@@ -31,8 +31,8 @@ var _top: PackedByteArray  # _reserve
 var last := 0
 var current: Frame
 var control: ControlSession
-## For a long reply in a draw under control. No frame goes to the headset then, but whoever puts it on
-## waits for this one to end.
+## For a long call in a draw under control, instead of Peer.SLICE_US. No frame goes to the headset then,
+## but whoever puts it on waits for this one to end.
 var control_us := 3000
 var controller: Peer
 var job := {}
@@ -370,7 +370,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 
 func _start(c: Peer, tool: String, args: Dictionary) -> void:
 	if tool == "play_episode":
-		var opened := Episode.new(main.scene, c)
+		var opened := Episode.new(main.scene)
 		c.work(opened.open.bind(args.episode), _show.bind(c, args, opened))
 		return
 	if tool == "step":
