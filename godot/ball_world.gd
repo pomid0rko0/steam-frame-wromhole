@@ -44,7 +44,6 @@ const MAX_CUBES := 6
 const WORLD_RADIUS := 40.0           # m: an invisible wall that keeps balls and cubes nearby (WormholeSpace.wall_offset)
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
-const HOLDS := 1.0 / sqrt(1.0 + FRICTION_CUBE * FRICTION_CUBE)     # and holds one where up is this close to the floor's normal (cosine)
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
 const ITERATIONS := 6                # velocity iterations of the contact solver at most, fewer once
 const SOLVED := 1e-4                 # none changes a contact's speed by this much (m/s): one at rest takes one
@@ -597,15 +596,12 @@ func _place(b: Body, res: Array) -> void:
 
 # ---------------------------------------------------------------- cubes
 
-const SLOP := 0.0005                 # overlap left after the position correction (m)
-const DEEP := 6.0 * SLOP             # more than under the load of all other cubes (1.9 mm): not at rest
-const NEAR := 3.0 * SLOP             # a corner this little over the floor stands on it: no wobble to wake for (_stands)
+const SLOP := 0.0005                 # overlap left after the position correction (m), and what no sleeping cube notices (_moved)
 # below this speed (m/s) and spin (rad/s) for SLEEP_TIME (s) a cube falls asleep. At three times as
 # much one that starts to tip over an edge may stop halfway.
 const SLEEP_SPEED := 0.01
 const SLEEP_SPIN := 0.02
 const SLEEP_TIME := 0.4
-const EDGE := 0.1                    # rad: a cube's centre this near the edge of its supports may tip (_stands)
 const CORNERS := [Vector3(-1, -1, -1), Vector3(1, -1, -1), Vector3(-1, 1, -1), Vector3(1, 1, -1),
 		Vector3(-1, -1, 1), Vector3(1, -1, 1), Vector3(-1, 1, 1), Vector3(1, 1, 1)]
 # corners and edge midpoints of the unit cube: the points tested against other boxes
@@ -650,13 +646,16 @@ func _integrate_cube(c: Cube) -> void:
 	c.l = s[0]
 	c.n = s[1]
 	c.U = _air(s[2], k, 0.5 * DT)
-	var F: Array = s[3]
-	var w: Vector3 = c.w
-	var rate := w.length()
-	if rate > 1e-9:
-		var R := Basis(w / rate, rate * DT)
-		F = [from_body(F, R.x), from_body(F, R.y), from_body(F, R.z)]
-	c.F = WormholeSpace.orthonormalize(F)
+	c.F = WormholeSpace.orthonormalize(_turned(s[3], c.w * DT))
+
+
+## Axes F turned by the angle and about the axis of turn, in their own coordinates.
+static func _turned(F: Array, turn: Vector3) -> Array:
+	var angle := turn.length()
+	if angle < 1e-12:
+		return F
+	var R := Basis(turn / angle, angle)
+	return [from_body(F, R.x), from_body(F, R.y), from_body(F, R.z)]
 
 
 ## What the contacts' solver moves: a body's velocity in its own axes (_axes), its inverse mass and inverse moment
@@ -698,6 +697,7 @@ class Contact:
 	var arm_b: Basis
 	var k: Vector3               # effective inverse mass along each
 	var slips: Vector2           # the tangents' speeds from a unit push along the normal
+	var hit: float               # the speed along the normal before the contacts
 	var target: float
 
 	func ready(p_a: Mover, p_b: Mover) -> void:
@@ -710,7 +710,7 @@ class Contact:
 		k = Vector3.ONE * (ma.im + mb.im) + ma.ii * _squares(arm_a) + mb.ii * _squares(arm_b)
 		slips = Vector2(ma.ii * arm_a.x.dot(arm_a.y) + mb.im * db.x.dot(db.y) + mb.ii * arm_b.x.dot(arm_b.y),
 				ma.ii * arm_a.x.dot(arm_a.z) + mb.im * db.x.dot(db.z) + mb.ii * arm_b.x.dot(arm_b.z))
-		var hit := ma.v.dot(da.x) + ma.w.dot(arm_a.x) + mb.v.dot(db.x) + mb.w.dot(arm_b.x)
+		hit = ma.v.dot(da.x) + ma.w.dot(arm_a.x) + mb.v.dot(db.x) + mb.w.dot(arm_b.x)
 		target = -e * hit if hit < -BOUNCE_SPEED else 0.0
 
 	func push(j: Vector3) -> void:
@@ -884,12 +884,22 @@ func _solve(contacts: Array[Contact]) -> void:
 				change = maxf(change, ct.solve())
 			if change < SOLVED:
 				break
+	# The contacts have pushed all through the step, not at its end: along with a speed each body has got half of it
+	# times DT of way, and of turn. What a cube at rest has fallen in the step it gets back so, on a slope and
+	# under a stack too, and sinks into nothing.
+	for ct in live:
+		ct.pen -= 0.5 * DT * (ct.ma.v.dot(ct.da.x) + ct.ma.w.dot(ct.arm_a.x) + ct.mb.v.dot(ct.db.x) + ct.mb.w.dot(ct.arm_b.x) - ct.hit)
 	for b: Body in movers:
 		var m: Mover = movers[b]
 		if m.im > 0.0:
-			b.U += from_body(m.F, m.v - m.was)
-			if b is Cube:
-				(b as Cube).w = m.w
+			var gained := from_body(m.F, m.v - m.was)
+			b.U += gained
+			var c := b as Cube
+			if c:
+				var turn := 0.5 * DT * (m.w - c.w)
+				c.F = _turned(c.F, turn)
+				c.w = m.w - turn.cross(m.w)      # the same turning, in the axes turned
+			_move(b, gained, 0.5 * DT * gained.length())
 	# What carries more than all the toys weigh is a hit. It is over, and going on from it would throw
 	# the cubes apart.
 	var weight := 0.0
@@ -905,18 +915,11 @@ func _solve(contacts: Array[Contact]) -> void:
 		var depth: float = ct.pen - SLOP
 		if depth <= 0.0:
 			continue
-		var out := from_body(ct.ma.F, ct.na)
-		if ct.b == null:
-			# A step lets a cube at rest fall by g DT^2 / 2 into the floor. Along the normal it would come out
-			# lower on a slope, and creep down by 1 cm/s. What friction holds goes back the way it fell.
-			var up := _up(ct.a)
-			if up.dot(out) > HOLDS:
-				depth /= up.dot(out)
-				out = up
-		for one: Array in [[ct.a, out, ct.ma.im], [ct.b, from_body(ct.mb.F, ct.nb) if ct.b else out, ct.mb.im]]:
-			if one[2] > 0.0:
-				_move(one[0], one[1], depth * one[2] / (ct.ma.im + ct.mb.im))
-				if ct.pen > DEEP:
+		for one: Array in [[ct.a, ct.ma, ct.na], [ct.b, ct.mb, ct.nb]]:
+			var way: float = depth * one[1].im / (ct.ma.im + ct.mb.im)
+			if way > 0.0:
+				_move(one[0], from_body(one[1].F, one[2]), way)
+				if way > SLEEP_SPEED * DT:
 					one[0].still = 0.0       # still coming out of each other
 
 
@@ -1035,10 +1038,11 @@ func _up(b: Body) -> Vector4:
 ## How far up may turn, rad, with cube c surely staying as it is on the floor, static objects and only
 ## these of the bodies that touch it (kept, of its rest): all of them are under it and on every side of
 ## its centre. So a cube taken off it or from beside it does not wake it. 0: with a load, a lean or a
-## round support left, only the solver can tell.
+## round support left, only the solver can tell. At rest a support is up to SLOP deep in the cube. One within
+## SLOP of that still is a support (_moved).
 func _stands(c: Cube, kept: Array, here: Dictionary) -> float:
 	var box := box4(c)
-	var places := _floor_places(c, box, NEAR)
+	var places := _floor_places(c, box, SLOP)
 	var contacts: Array[Contact] = []
 	_static_contacts(c, "", contacts)
 	for r: Array in kept:
@@ -1047,30 +1051,27 @@ func _stands(c: Cube, kept: Array, here: Dictionary) -> float:
 			return 0.0
 		_cube_contacts(c, box, b, box4(b), "", contacts)
 	for ct in contacts:
-		places.append([ct.ra, ct.na, ct.pen, 0] if ct.a == c else [ct.rb, ct.nb, ct.pen, 0])
+		places.append([ct.ra, ct.na, ct.pen] if ct.a == c else [ct.rb, ct.nb, ct.pen])
 	if places.size() < 3:
 		return 0.0
 	var up := to_body(c.F, _up(c))
 	var level := Contact.across(up)
 	var turn := PI
-	var around := []                     # [angle, place, bulge] of each round the centre
+	var around := []                     # [angle, place] of each round the centre
 	for at: Array in places:
-		if at[2] > DEEP:
+		if at[2] > 2.0 * SLOP:
 			return 0.0
 		turn = minf(turn, atan(FRICTION_CUBE) - acos(clampf(at[1].dot(up), -1.0, 1.0)))     # as steep as friction holds
 		var place := Vector2(at[0].dot(level.y), at[0].dot(level.z))
-		around.append([place.angle(), place, at[3]])
+		around.append([place.angle(), place])
 	around.sort_custom(func(p: Array, q: Array) -> bool: return p[0] < q[0])
 	for i in around.size():
 		var p: Vector2 = around[i - 1][1]
 		var q: Vector2 = around[i][1]
 		if p.distance_to(q) < SAME_POINT * c.half:
 			continue
-		# Near the edge between two it may tip. Along the ridge, from one bulge to another, a face only rolls
-		# (_floor_contacts).
-		var ridge: bool = around[i - 1][2] > 0 and around[i][2] > 0 and around[i - 1][2] != around[i][2]
-		var room := p.cross(q) / p.distance_to(q) - (0.0 if ridge else 0.5 * EDGE * c.half)
-		turn = minf(turn, room / (1.7321 * c.half))
+		# from the centre to the edge between two, over which it tips, its height over them at most 1.7321 half
+		turn = minf(turn, p.cross(q) / p.distance_to(q) / (1.7321 * c.half))
 	return maxf(turn, 0.0)
 
 
@@ -1227,10 +1228,9 @@ func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact
 
 
 ## Where the floor holds cube c, if less than near under it: [place and unit normal in body
-## coordinates, how deep in the floor, on which bulge (0: at a corner)] each.
+## coordinates, how deep in the floor] each.
 func _floor_places(c: Cube, box: Array, near := 0.0) -> Array:
 	var out := []
-	var bulges := 0
 	var k := -space.dw(c.l) / space.r(c.l)
 	var kl := 1.0 / space.fillet if space.Lc < absf(c.l) and absf(c.l) < space.L else 0.0
 	for pt: Array in _floor_support(c.half, box, near):
@@ -1244,13 +1244,12 @@ func _floor_places(c: Cube, box: Array, near := 0.0) -> Array:
 		var up := to_body(c.F, g / gl)
 		var i: int = pt[5]
 		if i < 0 or pt[4][i] <= 0.0:
-			out.append([pt[0], up, -pt[1] / gl, 0])
+			out.append([pt[0], up, -pt[1] / gl])
 			continue
-		bulges += 1
 		for way: float in [-1.0, 1.0]:
 			var p: Vector3 = pt[0]
 			p[i] = clampf(p[i] + way * ROLLING_RESISTANCE / pt[4][i], -c.half, c.half)
-			out.append([p, up, -pt[1] / gl, bulges])
+			out.append([p, up, -pt[1] / gl])
 	return out
 
 
