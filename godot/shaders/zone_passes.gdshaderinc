@@ -66,12 +66,12 @@ layout(set = 0, binding = 13, std430) buffer ZoneTodo {
 	uint many, many1, many2, many3;
 	uint spans[];
 } td;
-// The stretches, NEAR_ROWS texels each, room.w of them at most (near_texel)
+// The stretches, NEAR_ROWS vectors each, room.w of them at most (near_at)
 #if defined(ZONE_ANGLES) || defined(ZONE_NEAR)
-layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D near_img;
+layout(set = 0, binding = 14, std430) restrict writeonly buffer ZoneNears { vec4 nears[]; };
 #else
-layout(set = 0, binding = 14) uniform sampler2D near_tab;
-#define NEAR_ROW(n, row) texelFetch(near_tab, near_texel(n, row), 0)
+layout(set = 0, binding = 14, std430) restrict readonly buffer ZoneNears { vec4 nears[]; };
+#define NEAR_ROW(n, row) nears[near_at(n, row)]
 #define NEAR_ZERO floatBitsToInt(fovp.frame.w)
 #endif
 // What each texel shows, 16 bits (0 no body, else its slot + 1 | its face << 5; ZONE_FAR, no body comes near it), of the tiles in
@@ -173,7 +173,7 @@ int zone_exact(ivec3 id, vec2 p, uint bodies, out float way, out vec3 col, out f
 	way = h.len;
 	if (hit < 0) return -1;
 	zone_point(z, h.on, h.s, at, dp, len);
-	col = zone_shade(hit, e.yzw, t, at, dp, h.on, edge, face);
+	col = zone_shade(hit, vec4(at.x * e.yzw + at.y * t, at.z), normalize(vec4(dp.x * e.yzw + dp.y * t, dp.z)), h.on, edge, face);
 	return hit;
 }
 #endif
@@ -584,11 +584,11 @@ void main() {
 				parts = clamp(int(ceil((k == 2 ? own : max(max(s_bend[16 * span_ + 4 * k], s_bend[16 * span_ + 4 * k + 1]), max(s_bend[16 * span_ + 4 * k + 2], s_bend[16 * span_ + 4 * k + 3]))) / NEAR_BEND)), 1, NEAR_MANY);
 			}
 			more = more || found + parts > NEAR_MANY;
-		for (int i = 0; i < parts && found < NEAR_MANY; i++) {
+			for (int i = 0; i < parts && found < NEAR_MANY; i++) {
 				s_copy[NEAR_MANY * span_ + found] = vec3(0.0, 0.0, centre_);
 				s_what[NEAR_MANY * span_ + found] = uint(k) | on_ << 3 | uint(i) << 9 | uint(parts) << 12;
 				found++;
-				}
+			}
 		}
 		uint first = found > 0 ? atomicAdd(td.many, uint(found)) : 0u;
 		// (no room, no stretches: and no place, which a span's code has 14 bits for)
@@ -748,11 +748,11 @@ void main() {
 		}
 		barrier();
 		if (mine >= 0) {
-			ivec2 to = near_texel(s_first[span_] + uint(w), 0);
+			uint to = s_first[span_] + uint(w);
 			if (j == 0) {
 				vec3 most = max(max(s_head[4 * q], s_head[4 * q + 1]), max(s_head[4 * q + 2], s_head[4 * q + 3]));
 				float side = mine == 1 ? z.side : (mine == 3 ? z.away : 1.0);
-				imageStore(near_img, to, vec4(most.xy, past && !smooth_.y ? side * float(mine) : 8.0 + float(mine), most.z));
+				nears[near_at(to, 0)] = vec4(most.xy, past && !smooth_.y ? side * float(mine) : 8.0 + float(mine), most.z);
 				vec4 o0 = vec4(s_off[4 * q].x, s_off[4 * q + 1].x, s_off[4 * q + 2].x, s_off[4 * q + 3].x);
 				vec4 o1 = vec4(s_off[4 * q].y, s_off[4 * q + 1].y, s_off[4 * q + 2].y, s_off[4 * q + 3].y);
 				bool other = sides == 2u || (sides != 1u && !one && dot(abs(o1), vec4(1.0)) < dot(abs(o0), vec4(1.0)));
@@ -760,7 +760,7 @@ void main() {
 				float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0), rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 1e-5 * g_prof2.x + (one ? c - abs(along) : 0.0);
 				if ((s_ends[q] >> (other ? 1u : 0u) & 1u) != 0u) kind = mod(kind, 4.0) + 8.0;
 				if (!(dot(abs(o0), vec4(1.0)) + rest < 0.4 * NEAR_KIND)) kind = rest = 0.0;
-				imageStore(near_img, to + ivec2(NEAR_ROWS - 1, 0), vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest));
+				nears[near_at(to, NEAR_ROWS - 1)] = vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest);
 			}
 			vec4 e0 = vec4(0.0), e1 = vec4(0.0), e2 = vec4(0.0), o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), across = near_across(j);
 			for (int i = 0; i < NEAR_S; i++) {
@@ -774,14 +774,13 @@ void main() {
 				e2 += even.z * p;
 				o2 += odd.z * p;
 			}
-			if (j == 1) imageStore(near_img, to + ivec2(NEAR_ROWS - 2, 0), angles);
-			to.x += 1 + j;
-			imageStore(near_img, to, e0);
-			imageStore(near_img, to + ivec2(4, 0), o0);
-			imageStore(near_img, to + ivec2(8, 0), e1);
-			imageStore(near_img, to + ivec2(12, 0), o1);
-			imageStore(near_img, to + ivec2(16, 0), e2);
-			imageStore(near_img, to + ivec2(20, 0), o2);
+			if (j == 1) nears[near_at(to, NEAR_ROWS - 2)] = angles;
+			nears[near_at(to, 1 + j)] = e0;
+			nears[near_at(to, 5 + j)] = o0;
+			nears[near_at(to, 9 + j)] = e1;
+			nears[near_at(to, 13 + j)] = o1;
+			nears[near_at(to, 17 + j)] = e2;
+			nears[near_at(to, 21 + j)] = o2;
 		}
 		barrier();
 	}
@@ -933,7 +932,7 @@ void main() {
 		key = uint(near != 0u);
 		if (seen.body >= 0) {
 			int face;
-			mine = vec4(min(zone_shade(seen.body, e.yzw, seen.t, seen.at, seen.dp, seen.on, edge, face), vec3(1.0)), seen.way);
+			mine = vec4(min(zone_shade(seen.body, seen.at, seen.dp, seen.on, edge, face), vec3(1.0)), seen.way);
 			key = seen.left != 0u ? 1u : ZONE_KNOWN | uint(seen.body + 1) | uint(face) << 5 | uint(seen.on) << 8;
 		}
 	}
@@ -1172,13 +1171,10 @@ void main() {
 	}
 	barrier();
 	zone_answer(i);
-	barrier();
-	zone_answered(i);
-	barrier();
 	if (i >= s_aimed || s_met[i] == 0u) return;
 	uvec4 own = s_own[i];
 	uint shown = own.x >> 25;
-	if (uint(s_hit[i].w) + 1u != shown) cell_add(ivec2(own.x & 0xfffu, own.x >> 12 & 0xfffu) - 1, own.x >> 24 & 1u, own.y | (shown != 0u ? 1u << (shown - 1u) : 0u));
+	if ((s_hit[i] & 31u) + 1u != shown) cell_add(ivec2(own.x & 0xfffu, own.x >> 12 & 0xfffu) - 1, own.x >> 24 & 1u, own.y | (shown != 0u ? 1u << (shown - 1u) : 0u));
 }
 #elif defined(ZONE_OUTLINE)
 // A ray a pixel of the squares. Beside a body the background the texture has there, not mixed with the body's own texels: what
@@ -1205,9 +1201,6 @@ void main() {
 	}
 	barrier();
 	zone_answer(ray);
-	barrier();
-	zone_answered(ray);
-	barrier();
 	uvec4 own = s_own[ray];
 	if (own.x == 0u) return;
 	uint to = own.y & 0xfffffu, v = own.x >> 24 & 1u;
@@ -1239,7 +1232,7 @@ void main() {
 	else if (s.body >= 0 && s.way * near < 1.0) {
 		float edge;
 		int face;
-		vec3 col = zone_shade(s.body, e.yzw, s.t, s.at, s.dp, s.on, edge, face);
+		vec3 col = zone_shade(s.body, s.at, s.dp, s.on, edge, face);
 		// a cube's dark edges, over a pixel
 		if (edge >= 0.0) col *= mix(0.45, 1.0, clamp((edge - 0.04) / max(s.way * px / zone_size(s.body), 1e-5) + 0.5, 0.0, 1.0));
 		seen = vec4(min(col, vec3(1.0)), s.way);
@@ -1275,9 +1268,6 @@ void main() {
 	}
 	barrier();
 	zone_answer(i);
-	barrier();
-	zone_answered(i);
-	barrier();
 	uvec4 own = s_own[i];
 	uint me = own.y >> 24;      // (i, but not one to work anything out by before the search)
 	uvec3 id = uvec3(own.x & 0xfffu, own.x >> 12 & 0xfffu, own.x >> 24 & 1u);
@@ -1290,7 +1280,7 @@ void main() {
 		seen = zone_seen_of(me, int(v), own.z, 0.0);
 		if (seen.body >= 0) {
 			int face;
-			col = zone_shade(seen.body, EYE(0, v).yzw, seen.t, seen.at, seen.dp, seen.on, edge, face);
+			col = zone_shade(seen.body, seen.at, seen.dp, seen.on, edge, face);
 			mark = uint(seen.body + 1) | uint(face) << 5;
 		}
 		if (seen.left != 0u) {

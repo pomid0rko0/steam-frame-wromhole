@@ -5,13 +5,11 @@
 //   ZONE_ROW(i, k)         a body's rows: C, E1, E2, (size, a cube's below 0; colour), E3, N,
 //   ZONE_EYE(v)            eye v's point of R^4.
 
-// How a body looks where a ray meets it: at in the ray's plane (across en by t), on the way dp there, on piece on. The
-// colour; edge: a cube's look_box_edge, else -1; face: which of a cube's six, else 0
-vec3 zone_shade(int i, vec3 en, vec3 t, vec3 at, vec3 dp, int on, out float edge, out int face) {
-	float out_ = length(at.xy), l = at.z;
-	if (on != 2) l = (at.z < 0.0 ? -1.0 : 1.0) * ((on & 1) == 0 ? g_prof.w + max(out_ - g_prof2.x, 0.0)
+// How a body looks where a ray meets it: at P, on the way arrive there, on piece on. The colour; edge: a cube's look_box_edge, else -1; face: which of a cube's six, else 0
+vec3 zone_shade(int i, vec4 P, vec4 arrive, int on, out float edge, out int face) {
+	float out_ = length(P.xyz), l = P.w;
+	if (on != 2) l = (P.w < 0.0 ? -1.0 : 1.0) * ((on & 1) == 0 ? g_prof.w + max(out_ - g_prof2.x, 0.0)
 			: g_prof.z + g_prof.y * (2.0 * geo_asin(min(sqrt(max(out_ - g_prof.x, 0.0) / (2.0 * g_prof.y)), 1.0)) - g_prof2.w));
-	vec4 P = vec4(at.x * en + at.y * t, at.z), arrive = normalize(vec4(dp.x * en + dp.y * t, dp.z));
 	vec4 N = geo_normal(P), sun = look_sun4(l), up = vec4(0.0, 0.0, 1.0, 0.0) - N.z * N, sc = ZONE_ROW(i, 3);
 	sun -= dot(sun, N) * N;
 	vec4 o = P - ZONE_ROW(i, 0), n = o;
@@ -48,10 +46,9 @@ const int ZONE_AIMED = 6;       // spans at most, for a thin image
 struct ZoneSeen {
 	int body;          // the nearest one on the ray's way, -1 none
 	float way;         // the way there
-	int on;            // the piece of it, and the point and the way there in the ray's plane
-	vec3 at;
-	vec3 dp;
-	vec3 t;            // the plane's direction across en
+	int on;            // the piece of it, and the point and the way there
+	vec4 at;
+	vec4 dp;
 	uint near;         // those (bits) that a ray within wide of this one may meet, be they behind it or not
 	uint left;         // the bodies (bits) it may meet yet, past their stretches
 	float off;         // how far it is off the ray that winds round the throat for ever, rad
@@ -68,6 +65,10 @@ uint zone_left(int v, uint bodies, float far) {
 	return left;
 }
 
+// The nearest point so far of each of a workgroup's rays, and the way there: kept in registers through the search they would leave
+// the headset room for fewer rays at once
+shared vec4 s_best[128];
+
 // D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places;
 // bodies: those to look for (bits), if nearer than far metres; wide: how far from it the rays near it are that are asked about
 // too (near), in chi and round the eye's direction, rad; few: stretches it looks along at most
@@ -77,8 +78,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	s.near = 0u;
 	s.left = 0u;
 	float sa = length(D.yzw);
-	s.t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-	vec3 aside = cross(e.yzw, s.t);
+	vec3 t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), aside = cross(e.yzw, t);
 	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), place = zone_place(chi, parts, places), from = place, to = place;
 	if (wide.x > 0.0) {
 		from = zone_place(max(chi - wide.x, 0.0), parts, places);
@@ -87,8 +87,8 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	int bin = int(place), first = int(from), last = int(to);
 	s.off = abs(chi - parts.x);
 	float turned = wide.y;
-	NearHit h;
-	h.len = far;
+	s.way = far;
+	uint me = gl_LocalInvocationIndex;
 	// Each round looks along one stretch, every ray along its own next one. The GPU takes 64 rays through a program together: by a loop
 	// over the bodies, one over the spans and one over the stretches all would go through what any one of them needs, and next to
 	// the ray that winds for ever no two need the same.
@@ -126,7 +126,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 				// (its centre beside the eye's direction, in the plane and off it: not by the difference of two squares, of which float32
 				// leaves nothing in a throat a hundred metres wide)
 				float off = abs(dot(C.xyz, aside));
-				in_plane = dot(C.xyz, s.t);
+				in_plane = dot(C.xyz, t);
 				reach = zone_reach(cube, abs(sc.x));
 				side = length(vec2(in_plane, off));
 				round_ = turned * (side + reach);
@@ -159,34 +159,37 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 			s.left |= left | (j == 0 || met == 0 ? 1u << uint(i) : 0u);
 			break;
 		}
-		vec2 there;
-		int got = near_meet(n, f, i, e.yzw, s.t, by, (code & NEAR_IN) != 0u, vec2(far, h.len), there);
+		NearHit one;
+		int got = near_meet(n, f, i, e.yzw, t, by, (code & NEAR_IN) != 0u, vec2(far, s.way), one);
 		if (got == 2 && j == 0) {
-			h = NearHit(there.x, n, vec2(f, there.y));
+			s.way = one.len;
+			s.on = one.on;
 			s.body = i;
+			s_best[me] = one.at;
+			s_best[64u + me] = one.dp;
 		}
 		met = max(met, got);
 		n = met == 2 ? end : n + 1u;
 	}
-	s.left = zone_left(v, s.left, h.len);
-	s.way = h.len;
-	if (s.body >= 0) near_point_of(h, s.at, s.dp, s.on);
+	s.left = zone_left(v, s.left, s.way);
+	s.at = s_best[me];
+	s.dp = s_best[64u + me];
 	return s;
 }
 
 #ifdef ZONE_QUEUE
 // The same for the 64 rays of a workgroup together, each on its own (no wide). Of the stretches its bodies have for it a ray looks
 // along one or two that near_past leaves, another along seven, and the GPU takes them all through as many as the last needs. So
-// they put theirs on one list (zone_ask), go through that whosever each is (zone_answer), and each ray has the nearest of its own
-// (zone_answered). A barrier between each two.
+// they put theirs on one list (zone_ask) and go through that whosever each is (zone_answer). A barrier between the two.
 const uint ZONE_QUEUE_ROOM = 384u;
 shared uvec2 s_ask[ZONE_QUEUE_ROOM];    // stretch | ray << 14 | body << 20 | whether the eye is in it << 24; the place across its span (a float's bits)
-shared vec2 s_answer[ZONE_QUEUE_ROOM];  // how far on the body is and at what place along the stretch; past far, none
 shared uint s_asked;
 shared vec4 s_plane[64];                // each ray's plane's direction across the eye's, and which eye
 shared uint s_far[64];                  // how far on the nearest is (a float's bits)
 shared uint s_met[64];                  // the bodies (bits) met
-shared vec4 s_hit[64];                  // NearHit's
+shared uint s_hit[64];                  // that nearest: its body | the piece of the way << 5; the point and the way there
+shared vec4 s_at[64];
+shared vec4 s_dp[64];
 
 void zone_queue(uint ray) {
 	if (ray == 0u) s_asked = 0u;
@@ -238,29 +241,29 @@ uint zone_ask(uint ray, int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bod
 	return more;
 }
 
-void zone_answer(uint first) {
+void zone_answer(uint me) {
 	uint count = min(s_asked, ZONE_QUEUE_ROOM);
-	for (uint a = first; a < count; a += 64u) {
-		uvec2 q = s_ask[a];
-		uint ray = q.x >> 14 & 63u;
-		int i = int(q.x >> 20 & 15u);
-		vec4 plane = s_plane[ray];
-		vec2 there;
-		int got = near_meet(q.x & 0x3fffu, uintBitsToFloat(q.y), i, EYE(0, uint(plane.w)).yzw, plane.xyz, vec2(0.0), (q.x >> 24) != 0u, vec2(uintBitsToFloat(s_far[ray])), there);
-		s_answer[a] = got == 2 ? there : vec2(-1.0, 0.0);
-		if (got != 2) continue;
-		atomicMin(s_far[ray], floatBitsToUint(there.x));
-		atomicOr(s_met[ray], 1u << uint(i));
-	}
-}
-
-void zone_answered(uint first) {
-	uint count = min(s_asked, ZONE_QUEUE_ROOM);
-	for (uint a = first; a < count; a += 64u) {
-		uvec2 q = s_ask[a];
-		uint ray = q.x >> 14 & 63u;
-		if (s_answer[a].x >= 0.0 && floatBitsToUint(s_answer[a].x) == s_far[ray])
-			s_hit[ray] = vec4(float(q.x & 0x3fffu), uintBitsToFloat(q.y), s_answer[a].y, float(q.x >> 20 & 15u));
+	for (uint a = me; a < count + me; a += 64u) {
+		uint ray = 64u;
+		int i = 0;
+		NearHit h;
+		if (a < count) {
+			uvec2 q = s_ask[a];
+			ray = q.x >> 14 & 63u;
+			i = int(q.x >> 20 & 15u);
+			vec4 plane = s_plane[ray];
+			if (near_meet(q.x & 0x3fffu, uintBitsToFloat(q.y), i, EYE(0, uint(plane.w)).yzw, plane.xyz, vec2(0.0), (q.x >> 24) != 0u, vec2(uintBitsToFloat(s_far[ray])), h) == 2) {
+				atomicMin(s_far[ray], floatBitsToUint(h.len));
+				atomicOr(s_met[ray], 1u << uint(i));
+			} else ray = 64u;
+		}
+		barrier();
+		if (ray < 64u && floatBitsToUint(h.len) == s_far[ray]) {
+			s_hit[ray] = uint(i) | uint(h.on) << 5;
+			s_at[ray] = h.at;
+			s_dp[ray] = h.dp;
+		}
+		barrier();
 	}
 }
 
@@ -269,15 +272,15 @@ ZoneSeen zone_seen_of(uint ray, int v, uint more, float off) {
 	ZoneSeen s;
 	s.near = 0u;
 	s.off = off;
-	s.t = s_plane[ray].xyz;
 	s.way = uintBitsToFloat(s_far[ray]);
 	// (of one without room the nearest stretch may be missing, met or not)
 	s.left = more & 0xffffu & ~s_met[ray] | more >> 16;
 	s.body = -1;
 	if (s_met[ray] != 0u) {
-		vec4 h = s_hit[ray];
-		s.body = int(h.w);
-		near_point_of(NearHit(s.way, uint(h.x), h.yz), s.at, s.dp, s.on);
+		s.body = int(s_hit[ray] & 31u);
+		s.at = s_at[ray];
+		s.dp = s_dp[ray];
+		s.on = int(s_hit[ray] >> 5);
 	}
 	s.left = zone_left(v, s.left, s.way);
 	return s;

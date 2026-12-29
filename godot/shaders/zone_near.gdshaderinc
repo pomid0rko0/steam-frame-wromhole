@@ -16,8 +16,10 @@ const int NEAR_S = 6;
 const int NEAR_D = 4;
 const int NEAR_ROWS = 3 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), its powers, its turn's (near_turn) and near_past's
 const int NEAR_MANY = 7;                    // stretches of a body in a span, at most
-const uint NEAR_ACROSS = 64u;               // stretches in a row of their texture
-ivec2 near_texel(uint n, int row) { return ivec2(NEAR_ROWS * int(n % NEAR_ACROSS) + row, int(n / NEAR_ACROSS)); }
+// Where a stretch's rows are in their buffer. A ray asks near_past of every stretch of a body in its span and reads the others of
+// one or two: so the last rows come first, side by side, for the headset's cache has several of them in a line then
+const uint NEAR_ROOM = 16384u;              // stretches, at most
+uint near_at(uint n, int row) { return row == NEAR_ROWS - 1 ? n : NEAR_ROOM + 28u * n + uint(row); }
 
 // What a span has of a body: if the eye is in it, how many stretches (3 bits), whether it goes on past them, and which is the
 // first. (Until ZONE_NEAR has worked that out, and for the wider spans, the pieces where rays may meet it: ZoneSpan's on)
@@ -122,12 +124,12 @@ bool near_past(uint n, float f, float wide, float side, float in_plane, float az
 	return least < 2.0 * reach && abs(a.x + f * (a.y + f * a.z)) > least;
 }
 
-// Where a ray meets a body: how far on, on which stretch, at what place across its span and along it (-1..1). No more: what the
-// search keeps for its whole way the headset has the fewer rays at once for
+// Where a ray meets a body: how far on, the point and the way there, and the piece of the way
 struct NearHit {
 	float len;
-	uint n;
-	vec2 at;
+	vec4 at;
+	vec4 dp;
+	int on;
 };
 
 // Where along a stretch, by its polynomial at a ray, that ray is on the stretch's piece, piece as its head has it: a turn at a
@@ -169,28 +171,12 @@ void near_curve(uint n, float f, out vec4 c[6]) {
 	}
 }
 
-// The point where it meets the body and the way there, in the ray's plane, and the piece of the way
-void near_point_of(NearHit h, out vec3 at, out vec3 dp, out int on) {
-	vec2 sc = near_turn(h.n, h.at.x);
-	vec3 p = vec3(0.0), d = p;
-	for (int i = 5; i >= 0; i--) {
-		int row = 4 * i + (floatBitsToInt(p.x) & NEAR_ZERO);
-		vec3 c = (NEAR_ROW(h.n, 1 + row) + h.at.x * (NEAR_ROW(h.n, 2 + row) + h.at.x * (NEAR_ROW(h.n, 3 + row) + h.at.x * NEAR_ROW(h.n, 4 + row)))).xyz;
-		if (i > 0) d = h.at.y * d + float(i) * c;
-		p = h.at.y * p + c;
-	}
-	d = normalize(d);
-	at = vec3(sc.y * p.x - sc.x * p.y, sc.y * p.y + sc.x * p.x, p.z);
-	dp = vec3(sc.y * d.x - sc.x * d.y, sc.y * d.y + sc.x * d.x, d.z);
-	on = int(abs(NEAR_ROW(h.n, 0).z)) & 7;
-}
-
 // The way in to body i, of the ray in the plane of en and t, along stretch n, f (-1..1) across its span, or if the eye is in it
 // (within) the way out: 2 if it is nearer than far.y, at that place along it. Else 1 if a ray may be in there, nearer than far.x,
 // that is off this one by no more than wide.x (halves of the span) across it, or wide.y metres round the eye's direction; 0 none is.
 // The polynomial is of the point from the body's centre by the body's own axes: so the steps need neither them nor the plane.
-int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, vec2 far, out vec2 met_at) {
-	met_at = vec2(0.0);
+int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, vec2 far, out NearHit h) {
+	h.len = -1.0;
 	// the way's bend there at most, half its metres, the piece (and 8, or if some of it is past a mouth, the sign of the fillet's
 	// side), and how many metres apart rays half a span apart are
 	vec4 head = NEAR_ROW(n, 0), c[6];
@@ -201,10 +187,11 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 	float size = ZONE_ROW(i, 3).x;
 	bool cube = size < 0.0;
 	size = abs(size);
+	// the turned plane's two axes
+	vec2 sc = near_turn(n, f);
+	vec3 a0 = sc.y * en + sc.x * t, a1 = sc.y * t - sc.x * en;
 	{
-		// the turned plane's two axes and the way's own, by the body's; a ball's are the plane's and the one across it
-		vec2 sc = near_turn(n, f);
-		vec3 a0 = sc.y * en + sc.x * t, a1 = sc.y * t - sc.x * en;
+		// and the way's own, by the body's; a ball's are the plane's and the one across it
 		vec4 C = ZONE_ROW(i, 0), o = vec4(dot(C.xyz, a0), dot(C.xyz, a1), C.w, dot(C.xyz, cross(a0, a1)));
 		mat4 m = mat4(1.0);
 		if (cube) {
@@ -236,7 +223,17 @@ int near_meet(uint n, float f, int i, vec3 en, vec3 t, vec2 wide, bool within, v
 			if (met == 1) {
 				// (a GPU that got a stretch wrong shows none of it: issue 77)
 				if (way < 0.0 || !geo_finite(way + dot(v, v) + dot(dv, dv))) return 0;
-				met_at = vec2(way, at);
+				h.len = way;
+				h.on = int(abs(head.z)) & 7;
+				vec4 C = ZONE_ROW(i, 0);
+				if (cube) {
+					mat4 m = mat4(ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5));
+					h.at = C + m * v;
+					h.dp = m * dv;
+				} else {
+					h.at = vec4((v.x + dot(C.xyz, a0)) * a0 + (v.y + dot(C.xyz, a1)) * a1, v.z + C.w);
+					h.dp = vec4(dv.x * a0 + dv.y * a1, dv.z);
+				}
 				return 2;
 			}
 			met = 1;
