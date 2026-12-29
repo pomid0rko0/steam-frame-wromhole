@@ -1185,6 +1185,35 @@ func _low_checks(sp: WormholeSpace, w: BallWorld) -> void:
 				"awake %.1f%% of the time over %d changes, %.4f of the way off their places" % [100.0 * awake / (3.0 * changes), changes, off])
 		U.check("... and none hangs", hang[0] < 0.01, "asleep they would move %.4f m at most" % hang[0])
 
+	# asleep across an end of the cylinder, which moves under them as the length is held: another floor
+	var sunk := 0.0
+	var where := ""
+	var hung := [0.0]
+	var naps := 0
+	for k in 20:
+		main.set_lift(1.0 if k % 2 == 0 else 0.3)
+		main.set_length([8.0, 2.0][k / 2 % 2])
+		_empty(w)
+		var l := (sp.Lc + rng.randf_range(-0.45, 0.45)) * (1.0 if rng.randf() < 0.5 else -1.0)
+		_inside(w, l, _on_floor(sp, l, rng.randf_range(-PI, PI)), rng.randf_range(0.2, 0.3), rng.randf_range(-PI, PI))
+		naps += int(_frames(w, 240, _all_asleep.bind(w)))
+		var most := [0.0, 0]
+		for end: float in [12.0, 1.0]:
+			_slide(w, end, func() -> void:
+				most[1] += 1
+				var c := w.cubes[0]
+				if BallWorld.asleep(c):
+					for at: Array in w._floor_support(c.half, w.box4(c)):
+						most[0] = maxf(most[0], -at[1])
+					if most[1] % 30 == 0:
+						hung[0] = maxf(hung[0], _hanging(w, 12)))
+		if most[0] > sunk:
+			sunk = most[0]
+			where = "lift %.1f, l %.2f, half %.2f" % [sp.lift, l, w.cubes[0].half]
+	U.check("cubes asleep across an end of the cylinder, its length held: the floor gets into none and leaves none in the air",
+			naps >= 18 and sunk < 2.1 * BallWorld.SLOP and hung[0] < 0.003,
+			"%d of 20 slept; asleep the floor is %.4f m in one at most (%s), they would move %.4f m" % [naps, sunk, where, hung[0]])
+
 	# a longer cylinder takes one along to where gravity pulls it harder than friction holds
 	main.set_lift(-1.5)
 	main.set_length(Main.LENGTH)
@@ -1217,7 +1246,7 @@ func _low_checks(sp: WormholeSpace, w: BallWorld) -> void:
 
 	# random heaps there, the length changed under them again and again
 	var far := 0.0
-	var naps := 0
+	naps = 0
 	for k in 6:
 		_empty(w)
 		main.set_lift([1.0, -1.0, 0.3][k % 3])

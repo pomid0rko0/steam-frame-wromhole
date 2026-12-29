@@ -919,8 +919,6 @@ func _solve(contacts: Array[Contact]) -> void:
 			var way: float = depth * one[1].im / (ct.ma.im + ct.mb.im)
 			if way > 0.0:
 				_move(one[0], from_body(one[1].F, one[2]), way)
-				if way > SLEEP_SPEED * DT:
-					one[0].still = 0.0       # still coming out of each other
 
 
 ## Cubes that have hardly moved for SLEEP_TIME stop being simulated, those that touch each other
