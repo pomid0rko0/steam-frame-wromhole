@@ -75,8 +75,8 @@ var _line_n := 0                    # their chunks
 var _line_images := 0               # their images
 var _lines_on := false              # shown: LINES runs
 var _mutex := Mutex.new()
-# the tail of the bodies' images under foveation (Foveation.render_tail): Renderer's foveation, whether
-# the tail is drawn (Renderer.tail_shown) and how (tail_strips)
+# the tail of the bodies' images (Foveation.render_tail): Renderer's foveation, whether
+# there is one to draw (Renderer._zone_visible) and how (tail_strips)
 var foveation: Foveation
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 var tail_on := true
@@ -524,8 +524,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var lpc := PackedFloat32Array([views, _grid.x, 0.0, 0.0]).to_byte_array()
 	lpc.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
 	_pass("lists", lpc, 1, 1, 1)
-	# the tail, per texel of foveation's texture while it is on (Renderer draws it per pixel while off)
-	if foveation and tail_on and foveation.level > 0:
+	if foveation and tail_on:
 		foveation.render_tail(_cull, _bodies, counts, views, tail_strips)
 	_rd.capture_timestamp(TS_END)
 

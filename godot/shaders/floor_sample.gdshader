@@ -1,11 +1,11 @@
 shader_type spatial;
-// The foveation texture holds linear display colour and the path length to the surface at each sample. The quad projects
+// The texture holds linear display colour and the path length to the surface at each sample. The quad projects
 // it with the same camera as the full-resolution meshes, using each eye's warp (foveation.gd). It has no depth of its
-// own: what the floor in the curved zone hides asks the texture itself (floor_hides.gdshaderinc).
+// own: what may be behind what it shows asks the texture itself (behind.gdshaderinc).
 render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
 #include "res://shaders/fov_sample.gdshaderinc"
-uniform bool fov_probe = false;    // tests: how far from its place each pixel took its colour (foveation.gd's probe)
+uniform bool fov_probe = false;    // tests: how far from its place each pixel took its colour (foveation.gd's Shows.PLACES)
 
 varying vec2 v_q;               // the pixel's place from g, in pixels
 varying flat vec4 v_w0;         // this eye's (g, c)

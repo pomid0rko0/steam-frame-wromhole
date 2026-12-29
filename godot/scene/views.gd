@@ -140,7 +140,7 @@ func _pre_render() -> void:
 
 
 func _end_frame() -> void:
-	if _frame and foveation.enabled:
+	if _frame:
 		_frame.centres = foveation._centre.duplicate()
 		_frame.fovea = foveation.fovea
 	_frame = null

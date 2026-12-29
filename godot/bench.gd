@@ -588,20 +588,11 @@ func _process(delta: float) -> void:
 # ---------------------------------------------------------------- the comparison
 
 ## What runs untimed before the first segment, or that one would time the compilation of its pipelines:
-## each variant at its first place, and each of the floor's programs that look for it in the curved zone
-## where they first have to.
+## each variant at its first place.
 func _preparations() -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
-	var floors := {}
 	for v in variants.size():
-		var s := variants[v]
-		var mine := range(PLACES.size()).filter(func(i: int) -> bool: return not s.long or _long(PLACES[i]))
-		out.append(Vector2i(mine[0], v))
-		if not floors.has([s.foveation > 0, s.lines]):
-			floors[[s.foveation > 0, s.lines]] = true
-			mine = mine.filter(func(i: int) -> bool: return _lift_of(PLACES[i]) != Main.LIFT)
-			if not mine.is_empty():
-				out.append(Vector2i(mine[0], v))
+		out.append(Vector2i(range(PLACES.size()).filter(func(i: int) -> bool: return not variants[v].long or _long(PLACES[i]))[0], v))
 	return out
 
 

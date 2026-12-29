@@ -1,4 +1,4 @@
-// The tail of the images of the bodies in the curved zone, per pixel (zone_tail.gdshader; the first
+// The tail of the images of the bodies in the curved zone, per texel (foveation.gdshaderinc's TAIL; the first
 // Renderer.ZONE_IMAGES images of each body are meshes, body.gdshaderinc). Plain GLSL after
 // geo.gdshaderinc and zone.gdshaderinc (ref/test_gpu.py takes it too). docs/geometry.md, «Хвост».
 //
@@ -778,34 +778,19 @@ TailStrips tail_strips(float el, vec3 eye, vec3 en, TailBody q, float half_w, fl
 	return t;
 }
 
-// The margins zone_tail.gdshader draws a sector of half width half_w with: (round the axis, off the
-// inward radial where the body has no strips). Its edges off the radial are chords of circles round
-// it; round the axis the sector a hair wider still.
-vec2 tail_margins(float half_w) {
-	float step = 2.0 * min(half_w, GEO_PI) / float(TAIL_SEGMENTS);
-	float sag = 0.125 * step * step;
-	return vec2(2e-3 + sag, 2e-3 + sag);
-}
-
-// The margin past a strip's edge at angle chi off the radial: half a pixel, and as far as the chords
-// between the edge's vertices (a step apart round the axis, as zone_tail.gdshader puts them) dip off
-// its circle away from the equator (chi pi/2) at their middle: tan chi' = tan chi cos(step / 2), so
-// by up to sin(2 chi) sin^2(step / 4).
-float tail_margin(float chi, float half_w) {
-	float step = 2.0 * min(min(half_w, GEO_PI) + tail_margins(half_w).x, GEO_PI) / float(TAIL_SEGMENTS);
-	float h = geo_sincos(0.25 * step).x;
-	return 5e-4 + abs(geo_sincos(2.0 * chi).x) * h * h * 1.05;
-}
+// How much wider than worked out the sectors and strips are taken, in radians: round the axis, and off the inward radial where the
+// body has no strips; and past a strip's edge, half a pixel.
+const float TAIL_SECTOR_MARGIN = 2e-3;
+const float TAIL_STRIP_MARGIN = 5e-4;
 
 // How many of a side's strips are drawn (st: strip k's least and greatest angle at st[k], k to
-// TAIL_STRIPS, of a sector of half width half_w): those up to the first that comes within the
+// TAIL_STRIPS): those up to the first that comes within the
 // margins of the next, the band from it.
-int tail_apart(vec2 st[TAIL_STRIPS + 1], float half_w) {
+int tail_apart(vec2 st[TAIL_STRIPS + 1]) {
 	int K = 0;
 	while (K < TAIL_STRIPS) {
 		float gap = max(st[K].x, st[K + 1].x) - min(st[K].y, st[K + 1].y);
-		float mg = tail_margin(st[K].x, half_w) + tail_margin(st[K].y, half_w) + tail_margin(st[K + 1].x, half_w) + tail_margin(st[K + 1].y, half_w);
-		if (gap <= mg) break;
+		if (gap <= 4.0 * TAIL_STRIP_MARGIN) break;
 		K++;
 	}
 	return K;

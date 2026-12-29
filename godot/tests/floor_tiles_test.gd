@@ -1,17 +1,18 @@
 extends SceneTree
-## What the tiles of 8 x 8 texels save of the floor's search in the curved zone changes nothing in the picture
-## (foveation.gdshaderinc: ZONE_FLOOR leaves out the rays clear of the floor, FLOOR_PROBE takes a whole tile from its first
-## rays). Exit status 1 on any failure:
+## What a tile of texels takes from nine rays changes nothing in the picture, nor in the light's way each texel holds for what is drawn over it
+## (foveation.gdshaderinc: PROBE and FILL). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
-## Random shapes of the throat, heights of its centre, places in and round the curved zone and ways to look, by their
-## seed. Both eyes' pictures are the ones Foveation.alone draws, where every texel's ray looks for the floor itself.
+## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
+## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
+## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
 
 const U := preload("res://tests/util.gd")
 const CASES := 60
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SPECK := 0.1                         # a pixel this far off shows something else
-const SPECKS := 3e-4                       # of a picture's pixels so, at most: a tile's 64
+const SPECKS := 2                          # pixels so in a picture, at most: none in 640 pictures of other seeds, but an edge finer than a
+                                           # pixel (the sun's) may round to the other side
 
 var main: Main
 var hmd
@@ -20,9 +21,14 @@ var case := -1
 var cases := CASES
 var only := -1                             # this case alone
 var frames := 0
+const WAY := 0.01                          # a way this share of it off: the floor could come before a body that stands on it, or a body show through it
+const HAZE := 70.0                         # m: look.gdshaderinc's LOOK_HAZE, by which the floor and so its place is lost to sight
+const STRIDE := 5                          # of the texels across, those whose ways are compared: every place in a tile comes up
 var shown: Array[Image] = []
+var ways: Array[PackedFloat32Array] = []
 var name := ""
 var worst := 0
+var worst_way := 0
 
 
 func _initialize() -> void:
@@ -58,10 +64,11 @@ func _arrange() -> void:
 	sp.set_profile(radius, 0.5 * length + fillet, fillet)
 	sp.lift = rng.randf_range(-1.0, 1.0) * sp.Rout
 	main.renderer.upload_space()
+	main.renderer._lens_statics()
 	main.menu.visible = false
 	main.hold = true
 	main.set_gravity_view(rng.randi_range(0, 1))
-	main.foveation.set_level(1 if rng.randf() < 0.3 else 5)
+	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
 	var l := 0.0
 	var n := Vector3.ZERO
 	for attempt in 1000:
@@ -71,6 +78,14 @@ func _arrange() -> void:
 		if sp.height(l, n) > 0.1:
 			break
 	var f := WormholeSpace.orthonormalize([_unit4(n), _unit4(n), _unit4(n)])
+	# toys near the throat, down to a texel wide
+	var pos := PackedVector4Array()
+	var col := PackedVector4Array()
+	for i in rng.randi_range(0, 8):
+		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.5 + 4.0 * rng.randf())
+		pos.append(Vector4(at.x, at.y, at.z, sp.h * (1.0 if rng.randf() < 0.5 else -1.0)))
+		col.append(Vector4(rng.randf(), rng.randf(), rng.randf(), exp(rng.randf_range(log(0.02), log(0.4)))))
+	main.renderer.set_objects(pos, col)
 	main.viewer.fly_at(l, n, f, main.camera.transform.origin.y)
 	main._face_head()
 	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
@@ -96,6 +111,30 @@ func _eyes() -> Array[Image]:
 	return out
 
 
+## Each eye's texels (Foveation._tex), four floats each, the way last
+func _ways() -> Array[PackedFloat32Array]:
+	var fov := main.foveation
+	var out: Array[PackedFloat32Array] = []
+	for i in 2:
+		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
+		img.convert(Image.FORMAT_RGBAF)
+		out.append(img.get_data().to_float32_array())
+	return out
+
+
+## How many ways differ between two pictures of an eye, of those compared. (Past the picture's edge the rays write nothing: there the texels keep
+## what the tiles gave them, or what the memory held.)
+func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> int:
+	var n := main.foveation._n
+	var off := 0
+	for y in range(0, n.y, STRIDE):
+		for x in range(0, n.x, STRIDE):
+			var k := 4 * (y * n.x + x) + 3
+			var near := minf(a[k], b[k])
+			off += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
+	return off
+
+
 func _process(_delta: float) -> bool:
 	frames += 1
 	if case < 0:
@@ -105,12 +144,14 @@ func _process(_delta: float) -> bool:
 	if frames < WAIT:
 		return false
 	frames = 0
-	if not main.foveation.alone:
+	if main.foveation.shows == Foveation.Shows.PICTURE:
 		shown = _eyes()
-		main.foveation.alone = true
+		ways = _ways()
+		main.foveation.shows = Foveation.Shows.ALONE
 		return false
 	var whole := _eyes()
-	main.foveation.alone = false
+	var whole_ways := _ways()
+	main.foveation.shows = Foveation.Shows.PICTURE
 	for i in 2:
 		var m := whole[i].compute_image_metrics(shown[i], false)
 		var specks := 0
@@ -119,16 +160,20 @@ func _process(_delta: float) -> bool:
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
 				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
-		if specks > SPECKS * SIZE * SIZE:
+		if specks > SPECKS:
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/floor_tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/floor_tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
+		var off := _ways_off(whole_ways[i], ways[i])
+		if off > SPECKS:
+			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off)
 		worst = maxi(worst, specks)
+		worst_way = maxi(worst_way, off)
 	_next()
 	if case < cases:
 		return false
-	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels off" % [cases, worst])
+	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off" % [cases, worst, worst_way])
 	U.finish(self, hmd)
 	return true

@@ -59,9 +59,8 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts): with our own foveation off its two are nought, and the nodes'
-# with no body in the zone
-const PARTS := ["before ours", "the eyes and the way out's table", "our floor", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
+# the GPU time's parts (_read_parts): the nodes' is nought with no body in the zone
+const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -535,9 +534,9 @@ func _read_parts() -> FrameTrace.Sample:
 	var zone := {}
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0])
 	var first: int = -1             # the first of our passes' marks
-	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_TABLE) and at.has(Foveation.TS_END):
-		parts[1] = (at[Foveation.TS_TABLE] - at[Foveation.TS_BEGIN]) / 1e6
-		parts[2] = (at[Foveation.TS_END] - at[Foveation.TS_TABLE]) / 1e6
+	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_PROBE) and at.has(Foveation.TS_END):
+		parts[1] = (at[Foveation.TS_PROBE] - at[Foveation.TS_BEGIN]) / 1e6
+		parts[2] = (at[Foveation.TS_END] - at[Foveation.TS_PROBE]) / 1e6
 		first = at[Foveation.TS_BEGIN]
 	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
 		parts[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
