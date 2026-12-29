@@ -72,7 +72,7 @@ clean "a failed run"
 for shader in foveation zone_sections; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (eyes)" out && grep -q "ERROR: zone_sections (ball)" out'
+	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (ends)" out && grep -q "ERROR: zone_sections (ball)" out'
 cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
