@@ -54,7 +54,7 @@ class Pieces:
     def __init__(self, side, backwards=False):
         W, H, v = rays.W, rays.H, rays.D['view']['lines']
         q = np.array(v['vertices'], float).reshape(-1, 4)
-        data = np.array(v['data'], float).reshape(-1, 3, 4)       # (colour), (how far in the coloured part), (in the line)
+        data = np.array(v['data'], float).reshape(-1, 3, 4)       # (colour), (how far in the coloured part), (in the line, height)
         steps, each, images = v['steps'], v['arrows'], v['images']
         size = 2 * (steps + 1) + 3 * each
         chunks = len(q) // size

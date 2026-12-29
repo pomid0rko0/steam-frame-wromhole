@@ -4,8 +4,10 @@
 // holds them, so a line far behind one would be drawn over it. Nor does it hold the floor, but for one
 // that goes through the zone, without foveation (floor.gdshaderinc). What is itself under the floor the
 // includer drops by its height (v_h): the ways to a line's end and to the floor there are all but the
-// same, and a flat piece of a much bent image is off by more. Here only the light that goes under the
-// floor on its way. Bodies seen straight and those in the zone are meshes, and the depth test orders them.
+// same, and a flat piece of a much bent image is off by more. Without foveation this then asks only for the
+// light that goes under the floor on its way. Foveation's texture has the way to the floor too, and so a
+// few pixels of a far image's end may go. Bodies seen straight and those in the zone are meshes, and the
+// depth test orders them.
 // The includer writes BEHIND_VERTEX(el, en, ex, ey, ez) in vertex(), this eye as geo_eye gives it,
 // and in fragment() discards where BEHIND(way) is true, way the light's way to what it draws there
 // (macros: Godot lets only vertex() write a varying). After geo.gdshaderinc and look.gdshaderinc.
