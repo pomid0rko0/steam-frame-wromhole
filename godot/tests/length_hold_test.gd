@@ -25,6 +25,7 @@ const PASSES := 3
 # The centre's height, m, with the throat's floor in the room: a hollow under the feet, and the ridge
 # between the room's floor and the throat's, too steep there for a cube to rest (issue #336).
 const LOW: Array[float] = [1.0, -1.5]
+const GAP := 0.3                # rad: from one ball there to the next, round the throat; a cube between two
 # On the Frame (4a82adf, 144 Hz, ten passes of the scene in the air, issue #222) a usual frame while the row is
 # held was 10 700 lines then and took 2.2 ms. With the physics half as dear again, 26 000 lines at most, none of
 # 23 060 frames would have been late there, with it twice as dear, 32 000, nine would.
@@ -176,8 +177,8 @@ func _hold(button: StringName, end: float) -> void:
 	U.check("and the field lines are there for it", main.renderer.arrows_shown and not main.renderer.lines_stale())
 
 
-## The start of a pass: the room's own toys, asleep as they are in play, then six more in the throat, on
-## its floor if it has one. The same down to the physics' fraction of a step and the frame rate's line
+## The start of a pass: the room's own toys, asleep as they are in play, then more in the throat, on its
+## floor if it has one. The same down to the physics' fraction of a step and the frame rate's line
 ## once a second.
 func _scene(lift: float) -> void:
 	main.menu.set_open(false)
@@ -187,7 +188,6 @@ func _scene(lift: float) -> void:
 	main.rate.t = 0.0
 	main.toys.spawn()
 	var world := main.toys.world
-	world._acc = 0.0
 	world.pushes = {}
 	await _wait(1.3)
 	var sp := main.space
@@ -196,19 +196,21 @@ func _scene(lift: float) -> void:
 	# all but the ball right under the throat's centre, which never does, and where the floor slopes into the
 	# throat a cube that slides down it
 	U.check("the room's toys are asleep", room.size() == 8 and room.filter(BallWorld.asleep).size() >= (6 if floored else 7), "%d of %d" % [room.filter(BallWorld.asleep).size(), room.size()])
-	for i in 3:
-		var at := Vector3(0.75, 0.1 * i, 0.66).normalized()
-		var n := Vector3(0.6, 0.5 - 0.4 * i, 0.62).normalized()
-		if floored:
-			at = _low(0.35 * i + 0.2)
-			n = _low(0.35 * i - 0.3)
-		var ball := world.add((0.6 - 0.5 * i) * sp.Lc, at, Vector4.ZERO, 0.3, Color.RED)
-		var e := n.cross(Vector3(0.0, 0.0, 1.0)).normalized()
-		var g := n.cross(e)
-		var cube := world.add_cube((-0.6 + 0.5 * i) * sp.Lc, n, Vector4.ZERO,
-				[Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, g.x, g.y, g.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN)
+	# in the air three balls and three cubes, on the floor all that the world holds: the room's go
+	for i in BallWorld.MAX_BALLS if floored else 3:
+		var share := 0.7 - 0.2 * i if floored else 0.6 - 0.5 * i
+		var ball := world.add(share * sp.Lc, _low(GAP * i) if floored else Vector3(0.75, 0.1 * i, 0.66).normalized(),
+				Vector4.ZERO, 0.3, Color.RED)
 		if floored:
 			world.settle(ball)
+	for i in BallWorld.MAX_CUBES if floored else 3:
+		var share := -0.7 + 0.28 * i if floored else -0.6 + 0.5 * i
+		var n := _low(GAP * (i + 0.5)) if floored else Vector3(0.6, 0.5 - 0.4 * i, 0.62).normalized()
+		var e := n.cross(Vector3(0.0, 0.0, 1.0)).normalized()
+		var g := n.cross(e)
+		var cube := world.add_cube(share * sp.Lc, n, Vector4.ZERO,
+				[Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, g.x, g.y, g.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN)
+		if floored:
 			world.settle(cube)
 	main.menu.set_open(true)
 	U.check("the menu has the throat's length", main.menu.select("length"))

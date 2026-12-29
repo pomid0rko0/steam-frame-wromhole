@@ -17,7 +17,7 @@ class Probe extends Bench:
 	func _headset() -> bool:
 		return true
 
-	func _put(_where: Variant, _yaw: float, _pitch: float, _roll := 0.0) -> void:
+	func _put(_where: Variant, _yaw: float, _pitch: float, _roll := 0.0, _height := HEAD) -> void:
 		pass
 
 	func _put_place(_place: Array) -> void:

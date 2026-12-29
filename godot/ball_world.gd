@@ -22,7 +22,10 @@ extends RefCounted
 ## whole cut for placement and contact impulses. tests/floor_test.gd checks both.
 
 const GRAVITY := 9.81                # m/s²
-const DT := 1.0 / 180.0              # s per physics substep
+# s: a substep, about. Each frame has as many equal ones as come nearest to it, so they end with the frame, and every
+# frame of a rate has the same number: one at 144 Hz. Of a fixed length each fourth frame there had two, moved the
+# toys twice as far and took twice as long. No rate of the headset is near the middle between two numbers.
+const DT := 1.0 / 170.0
 # Limit catch-up work. Dropping excess time lets a single slow frame delay the
 # toys without making the following frame late as well.
 const MAX_SUBSTEPS := 6
@@ -45,8 +48,11 @@ const WORLD_RADIUS := 40.0           # m: an invisible wall that keeps balls and
 const RESTITUTION_CUBE := 0.15       # cubes land with a small bounce
 const FRICTION_CUBE := 0.5           # sliding friction: a sliding cube decelerates by this times the floor's push
 const BOUNCE_SPEED := 0.4            # m/s: slower cube impacts do not bounce (no endless micro-bounces)
-const ITERATIONS := 6                # velocity iterations of the contact solver at most, fewer once
-const SOLVED := 1e-4                 # none changes a contact's speed by this much (m/s): one at rest takes one
+# The contacts' solver goes round until no speed changes by more than SOLVED (m/s), but solves no more than so many
+# contacts in a substep: that is what a frame of 144 Hz has time for (tests/length_hold_test.gd). A pile of all the
+# toys has some ten rounds then. A stack of four cubes needs more, for its weight to get down through it, and has twenty.
+const SOLVES := 400
+const SOLVED := 1e-4
 const SAME_POINT := 0.01             # of a cube's half size: a contact this near one of the last substep is the same
 const KINEMATIC := 1e9               # a held ball's mass against a free one (_pair; hands push without one: _push)
 # a hand or a held ball against a free ball (_push, _pair): it moves on regardless, so with
@@ -60,14 +66,13 @@ var scene: Dictionary
 var air := true                      # air drag (tests of the motion itself turn it off)
 var balls: Array[Ball] = []
 var cubes: Array[Cube] = []
-var _acc := 0.0
+var dt := DT                         # s: this substep
 # Creation order belongs to a simulation branch, unlike Godot instance IDs.
 var births := 0
 var events := []
-# The impulses between the cubes and what they touched in the last substep, by contact group:
-# [a's id, the contact's ra, jn, jt] each. Made anew each time: scene/frame.gd keeps it as it is.
+# The forces between the cubes and what they touched in the last substep, by contact group:
+# [a's id, the contact's ra, the force along its three directions] each. Made anew each time: scene/frame.gd keeps it as it is.
 var pushes := {}
-var _woke := false                   # something touched a sleeping cube in this substep (_wake)
 
 
 ## A ball, a cube or a hand at (l, n), with velocity U = (U_l, u).
@@ -263,15 +268,10 @@ func distance_to(b: Body, P: Vector4) -> float:
 ## A ball the floor's friction has held for SLEEP_TIME, or a cube that has hardly moved for as
 ## long, is asleep (asleep): not moved until something wakes it (_wake_unsupported, _wake).
 func step(delta: float, hands: Array[Ball]) -> void:
-	# counted with a little room: subtracting DT while _acc >= DT would in floating point now and
-	# then leave a whole DT to the next frame
-	_acc += delta
-	var count := floori(_acc / DT + 1e-6)
-	if count > MAX_SUBSTEPS:
-		count = MAX_SUBSTEPS
-		_acc = 0.0
-	else:
-		_acc = maxf(_acc - count * DT, 0.0)
+	if delta <= 0.0:
+		return
+	var count := clampi(roundi(delta / DT), 1, MAX_SUBSTEPS)
+	dt = minf(delta / count, 1.5 * DT)
 	var here := {}
 	for _sub in count:
 		_part(hands)
@@ -284,10 +284,10 @@ func step(delta: float, hands: Array[Ball]) -> void:
 				continue
 			var before: Array = [b.l, b.n, b.U, b.still]
 			var k := drag(b)
-			var s := space.dynamics_step(b.l, b.n, _air(b.U, k, 0.5 * DT), DT, GRAVITY)
+			var s := space.dynamics_step(b.l, b.n, _air(b.U, k, 0.5 * dt), dt, GRAVITY)
 			b.l = s[0]
 			b.n = s[1]
-			b.U = _air(s[2], k, 0.5 * DT)
+			b.U = _air(s[2], k, 0.5 * dt)
 			_floor(b, before)
 			_statics(b)
 		for c in cubes:
@@ -320,8 +320,8 @@ static func asleep(b: Body) -> bool:
 ## A step of air drag, -k |U| U (k: drag / mass per metre, drag), integrated implicitly: stable at
 ## any speed (and exact for drag alone along a line). step takes it in half steps on either side of the
 ## motion's (second order).
-static func _air(U: Vector4, k: float, dt := DT) -> Vector4:
-	return U / (1.0 + k * U.length() * dt)
+static func _air(U: Vector4, k: float, seconds: float) -> Vector4:
+	return U / (1.0 + k * U.length() * seconds)
 
 
 ## The air's k for b (_air): its drag over its mass, per metre; 0 without air.
@@ -350,30 +350,27 @@ func shifted(old_lift: float) -> void:
 		least = minf(least, absf(b.l))
 		if least < space.L + 2.0 * _size(b):
 			bent[b] = true
-			if _sunk(b):
-				settle(b, 0.02 * SLOP)
+			settle(b, 0.02 * SLOP, SLOP)
 		elif b is Cube:
 			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
 				return [r[0]] + space.shifted(r[1], r[2], r[3], old_lift))
 	_disturb(bent)
 
 
-## Whether b is deeper in the floor than resting contacts leave it.
-func _sunk(b: Body) -> bool:
+## How far over the floor b's lowest place would be at the pose at = [l, n, _carried], m; negative: how deep in it.
+func _gap(at: Array, b: Body) -> float:
 	if b is Ball:
-		return space.sphere_depth(b.l, b.n, b.radius) > SLOP
-	return _floor_support(b.half, box4(b)).any(func(at: Array) -> bool: return at[1] < -SLOP)
+		return space.floor_distance(at[0], at[1]) - (b as Ball).radius
+	var half := (b as Cube).half
+	return _floor_support(half, _box_at(at[0], at[1], at[2].slice(1)), INF).reduce(
+			func(least: float, pt: Array) -> float: return minf(least, pt[1]), INF)
 
 
 ## Bring the entire toy above the floor, carrying its velocity and axes, no higher than it has to be by more than tol.
-func settle(b: Body, tol := 1e-7) -> void:
-	if b is Ball:
-		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius, tol))
-	else:
-		var fits := func(at: Array) -> bool:
-			var box := _box_at(at[0], at[1], at[2].slice(1))
-			return _floor_support(b.half, box).is_empty()
-		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits, tol))
+## One no deeper than leave stays as it is.
+func settle(b: Body, tol := 1e-7, leave := 0.0) -> void:
+	var bound := (b as Ball).radius if b is Ball else 2.0 * (b as Cube).half
+	_place(b, space.above_floor(b.l, b.n, _carried(b), bound, _gap.bind(b), tol, leave))
 
 
 ## Contact after a free step from before = [l, n, U, still]. Friction
@@ -391,13 +388,13 @@ func _floor(b: Ball, before: Array) -> void:
 	var tangent := b.U - vn * N
 	var speed := tangent.length()
 	var weight := GRAVITY * maxf(space.potential_grad(b.l, b.n).dot(N), 0.0)
-	var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * DT
+	var stop := (ROLLING_RESISTANCE * weight + ROLLING_DRAG * speed) * dt
 	var still := 0.0
 	if vn <= 0.0 and speed <= stop and before[2].length() < 1e-6:
 		b.l = before[0]
 		b.n = before[1]
 		b.U = Vector4.ZERO
-		still = before[3] + DT
+		still = before[3] + dt
 		contact = space.floor_contact(b.l, b.n)
 	else:
 		if vn < 0.0:
@@ -525,7 +522,7 @@ func _part(hands: Array[Ball]) -> void:
 		for b: Body in list:
 			if b.ghost == &"":
 				continue
-			b.apart += DT
+			b.apart += dt
 			for hand in hands:
 				if hand.held == b.ghost and distance_to(b, space.embed(hand.l, hand.n)) < hand.radius + 0.01:
 					b.apart = 0.0
@@ -642,11 +639,11 @@ func _box_at(l: float, n: Vector3, F: Array) -> Array:
 ## Free motion: the centre moves as a ball does, the axes are transported along and turn by w.
 func _integrate_cube(c: Cube) -> void:
 	var k := drag(c)
-	var s := space.dynamics_step(c.l, c.n, _air(c.U, k, 0.5 * DT), DT, GRAVITY, c.F)
+	var s := space.dynamics_step(c.l, c.n, _air(c.U, k, 0.5 * dt), dt, GRAVITY, c.F)
 	c.l = s[0]
 	c.n = s[1]
-	c.U = _air(s[2], k, 0.5 * DT)
-	c.F = WormholeSpace.orthonormalize(_turned(s[3], c.w * DT))
+	c.U = _air(s[2], k, 0.5 * dt)
+	c.F = WormholeSpace.orthonormalize(_turned(s[3], c.w * dt))
 
 
 ## Axes F turned by the angle and about the axis of turn, in their own coordinates.
@@ -665,6 +662,7 @@ class Mover:
 	var v: Vector3
 	var w: Vector3
 	var was: Vector3             # v before the contacts
+	var way: Vector3             # how far the body is pushed out of what it is in
 	var im: float
 	var ii: float
 	var island: int              # (_islands)
@@ -687,8 +685,7 @@ class Contact:
 	var e: float
 	var group: String
 	var to_b: Basis              # from a's axes to b's, if both are cubes
-	var jn: float
-	var jt: Vector2
+	var given: Vector3           # the push along the three directions so far
 	var ma: Mover
 	var mb: Mover
 	var da: Basis                # the directions at a and at b, and their arms
@@ -696,11 +693,12 @@ class Contact:
 	var arm_a: Basis
 	var arm_b: Basis
 	var k: Vector3               # effective inverse mass along each
+	var whole: Basis             # the push along all three that stops the point, from its speeds
 	var slips: Vector2           # the tangents' speeds from a unit push along the normal
 	var hit: float               # the speed along the normal before the contacts
-	var target: float
+	var aim: Vector3             # the speeds to come to: none, or the bounce, or what closes the gap within the substep
 
-	func ready(p_a: Mover, p_b: Mover) -> void:
+	func ready(p_a: Mover, p_b: Mover, seconds: float) -> void:
 		ma = p_a
 		mb = p_b
 		da = across(na)
@@ -710,8 +708,10 @@ class Contact:
 		k = Vector3.ONE * (ma.im + mb.im) + ma.ii * _squares(arm_a) + mb.ii * _squares(arm_b)
 		slips = Vector2(ma.ii * arm_a.x.dot(arm_a.y) + mb.im * db.x.dot(db.y) + mb.ii * arm_b.x.dot(arm_b.y),
 				ma.ii * arm_a.x.dot(arm_a.z) + mb.im * db.x.dot(db.z) + mb.ii * arm_b.x.dot(arm_b.z))
+		var both := ma.ii * arm_a.y.dot(arm_a.z) + mb.im * db.y.dot(db.z) + mb.ii * arm_b.y.dot(arm_b.z)
+		whole = Basis(Vector3(k.x, slips.x, slips.y), Vector3(slips.x, k.y, both), Vector3(slips.y, both, k.z)).inverse()
 		hit = ma.v.dot(da.x) + ma.w.dot(arm_a.x) + mb.v.dot(db.x) + mb.w.dot(arm_b.x)
-		target = -e * hit if hit < -BOUNCE_SPEED else 0.0
+		aim.x = -e * hit if hit < -BOUNCE_SPEED else minf(pen, 0.0) / seconds
 
 	func push(j: Vector3) -> void:
 		ma.v += ma.im * (da * j)
@@ -719,20 +719,24 @@ class Contact:
 		mb.v += mb.im * (db * j)
 		mb.w += mb.ii * (arm_b * j)
 
-	## One iteration of the solver, the normal and then friction, no more than the push allows: the
-	## greatest change of a speed. push is written out here, without the call.
+	## Once in the solver's rounds: the greatest change of a speed. The point is stopped as a whole. If that takes
+	## more friction than the push allows, or a pull, first the push is found and then the friction it allows. push
+	## is written out here, without the call.
 	func solve() -> float:
-		# the speeds along the three (v * B is B's transpose times v)
-		var v := ma.v * da + ma.w * arm_a + mb.v * db + mb.w * arm_b
-		var n := maxf(jn + (target - v.x) / k.x, 0.0)
-		var t := (jt - (Vector2(v.y, v.z) + (n - jn) * slips) / Vector2(k.y, k.z)).limit_length(mu * n)
-		var j := Vector3(n - jn, t.x - jt.x, t.y - jt.y)
+		# (v * B is B's transpose times v: the speeds along the three)
+		var miss := aim - (ma.v * da + ma.w * arm_a + mb.v * db + mb.w * arm_b)
+		var all := given + whole * miss
+		if all.x < 0.0 or Vector2(all.y, all.z).length() > mu * all.x:
+			var n := maxf(given.x + miss.x / k.x, 0.0)
+			var t := Vector2(given.y, given.z) + (Vector2(miss.y, miss.z) - (n - given.x) * slips) / Vector2(k.y, k.z)
+			t = t.limit_length(mu * n)
+			all = Vector3(n, t.x, t.y)
+		var j := all - given
+		given = all
 		ma.v += ma.im * (da * j)
 		ma.w += ma.ii * (arm_a * j)
 		mb.v += mb.im * (db * j)
 		mb.w += mb.ii * (arm_b * j)
-		jn = n
-		jt = t
 		return maxf(absf(j.x) * k.x, Vector2(j.y, j.z).length() * k.y)
 
 	## A unit normal and two unit tangents orthogonal to it.
@@ -796,43 +800,46 @@ static func _deepest(contacts: Array[Contact]) -> Array:
 	return deepest.values()
 
 
-## Contacts of every cube that is awake or touched.
+## Contacts of every cube that is awake or touched. Two that sleep do not look at each other, nor one at the floor,
+## until something that touches one of them wakes it (_wake).
 func _find_contacts(hands: Array[Ball]) -> Array[Contact]:
 	var contacts: Array[Contact] = []
-	var boxes := []
-	for c in cubes:
-		boxes.append(box4(c))
+	var boxes := cubes.map(box4)
 	var centres := balls.map(func(b: Ball) -> Vector4: return space.embed(b.l, b.n))
+	var looks := []                      # [cube, what it may touch (null: what never moves), how to see] each
 	for i in cubes.size():
 		var c := cubes[i]
+		var box: Array = boxes[i]
 		var free: bool = c.held == &""
-		if free and not asleep(c):
-			_floor_contacts(c, boxes[i], c.id + " floor", contacts)
-			_static_contacts(c, c.id + " statics", contacts)
-		for j in balls.size():
-			if (boxes[i][0] - centres[j]).length() < balls[j].radius + 2.0 * c.half \
-					and (free or balls[j].held == &"") and not (asleep(c) and asleep(balls[j])):
-				_ball_contacts(c, boxes[i], balls[j], RESTITUTION_CUBE, c.id + " " + balls[j].id, contacts)
 		if free:
-			for j in hands.size():
-				if c.ghost == &"" or c.ghost != hands[j].held:
-					_ball_contacts(c, boxes[i], hands[j], RESTITUTION_CUBE, c.id + " " + _name(hands[j]), contacts)
+			looks.append([c, null, _still_contacts.bind(c, box, contacts)])
+		for j in balls.size():
+			if (box[0] - centres[j]).length() < balls[j].radius + 2.0 * c.half and (free or balls[j].held == &""):
+				looks.append([c, balls[j], _ball_contacts.bind(c, box, balls[j], RESTITUTION_CUBE, c.id + " " + balls[j].id, contacts)])
+		if free:
+			for hand in hands:
+				if c.ghost == &"" or c.ghost != hand.held:
+					looks.append([c, hand, _ball_contacts.bind(c, box, hand, RESTITUTION_CUBE, c.id + " " + _name(hand), contacts)])
 		for j in range(i + 1, cubes.size()):
-			if asleep(c) and asleep(cubes[j]):
-				continue
-			if (boxes[i][0] - boxes[j][0]).length() < 2.0 * (c.half + cubes[j].half):
-				_cube_contacts(c, boxes[i], cubes[j], boxes[j], c.id + " " + cubes[j].id, contacts)
+			if (box[0] - boxes[j][0]).length() < 2.0 * (c.half + cubes[j].half):
+				looks.append([c, cubes[j], _cube_contacts.bind(c, box, cubes[j], boxes[j], c.id + " " + cubes[j].id, contacts)])
+	var seen := true
+	while seen:
+		seen = false
+		var left := []
+		for look: Array in looks:
+			if asleep(look[0]) and (look[1] == null or asleep(look[1])):
+				left.append(look)
+			else:
+				look[2].call()
+				seen = true
+		looks = left
 	return contacts
 
 
 ## A substep of the cubes' contacts.
 func _solve_cubes(hands: Array[Ball]) -> void:
-	# those that wake on the way stand on the floor and touch each other too: once more with them
-	var contacts: Array[Contact]
-	_woke = true
-	while _woke:
-		_woke = false
-		contacts = _find_contacts(hands)
+	var contacts := _find_contacts(hands)
 	if not contacts.is_empty():
 		_solve(contacts)
 	else:
@@ -866,59 +873,65 @@ func _solve(contacts: Array[Contact]) -> void:
 			if not movers.has(b):
 				movers[b] = _mover(b)
 		if movers[ct.a].im + movers[ct.b].im > 0.0:     # else both are held (or asleep): nothing to push
-			ct.ready(movers[ct.a], movers[ct.b])
+			ct.ready(movers[ct.a], movers[ct.b], dt)
 			live.append(ct)
 	# Go on from the last substep's impulses. The iterations are too few to carry the weight of a
 	# stack down to the floor from nothing: three cubes trembled, crept and never slept, six fell.
 	for ct in live:
 		for e: Array in pushes.get(ct.group, []):
 			if e[0] == ct.a.id and ct.ra.distance_to(e[1]) < SAME_POINT * ct.a.half:
-				ct.jn = e[2]
-				ct.jt = e[3]
-				ct.push(Vector3(ct.jn, ct.jt.x, ct.jt.y))
+				ct.given = e[2] * dt
+				ct.push(ct.given)
 				break
 	for island: Array in _islands(live, movers.values()):
-		for _it in ITERATIONS:
+		for _round in SOLVES / live.size():
 			var change := 0.0
 			for ct: Contact in island:
 				change = maxf(change, ct.solve())
 			if change < SOLVED:
 				break
+			# There and back: one way a stack's support goes up through it in a round, the other way its weight goes
+			# down. Always the same way the weight went down by a cube a round, and a stack of five rocked itself.
+			island.reverse()
 	# The contacts have pushed all through the step, not at its end: along with a speed each body has got half of it
-	# times DT of way, and of turn. What a cube at rest has fallen in the step it gets back so, on a slope and
+	# times dt of way, and of turn. What a cube at rest has fallen in the step it gets back so, on a slope and
 	# under a stack too, and sinks into nothing.
 	for ct in live:
-		ct.pen -= 0.5 * DT * (ct.ma.v.dot(ct.da.x) + ct.ma.w.dot(ct.arm_a.x) + ct.mb.v.dot(ct.db.x) + ct.mb.w.dot(ct.arm_b.x) - ct.hit)
+		ct.pen -= 0.5 * dt * (ct.ma.v.dot(ct.da.x) + ct.ma.w.dot(ct.arm_a.x) + ct.mb.v.dot(ct.db.x) + ct.mb.w.dot(ct.arm_b.x) - ct.hit)
 	for b: Body in movers:
 		var m: Mover = movers[b]
 		if m.im > 0.0:
-			var gained := from_body(m.F, m.v - m.was)
-			b.U += gained
+			b.U += from_body(m.F, m.v - m.was)
 			var c := b as Cube
 			if c:
-				var turn := 0.5 * DT * (m.w - c.w)
+				var turn := 0.5 * dt * (m.w - c.w)
 				c.F = _turned(c.F, turn)
 				c.w = m.w - turn.cross(m.w)      # the same turning, in the axes turned
-			_move(b, gained, 0.5 * DT * gained.length())
 	# What carries more than all the toys weigh is a hit. It is over, and going on from it would throw
 	# the cubes apart.
 	var weight := 0.0
 	for c in cubes:
-		weight += cube_mass(c) * GRAVITY * DT
+		weight += cube_mass(c) * GRAVITY * dt
 	for b in balls:
-		weight += pow(b.radius, 3.0) * GRAVITY * DT
+		weight += pow(b.radius, 3.0) * GRAVITY * dt
 	pushes = {}
 	for ct in live:
-		if ct.jn > 0.0 and ct.jn < weight:
-			pushes.get_or_add(ct.group, []).append([ct.a.id, ct.ra, ct.jn, ct.jt])
+		if ct.given.x > 0.0 and ct.given.x < weight:
+			pushes.get_or_add(ct.group, []).append([ct.a.id, ct.ra, ct.given / dt])
 	for ct: Contact in _deepest(live):
 		var depth: float = ct.pen - SLOP
 		if depth <= 0.0:
 			continue
-		for one: Array in [[ct.a, ct.ma, ct.na], [ct.b, ct.mb, ct.nb]]:
-			var way: float = depth * one[1].im / (ct.ma.im + ct.mb.im)
-			if way > 0.0:
-				_move(one[0], from_body(one[1].F, one[2]), way)
+		var share := depth / (ct.ma.im + ct.mb.im)
+		ct.ma.way += share * ct.ma.im * ct.na
+		ct.mb.way += share * ct.mb.im * ct.nb
+	for b: Body in movers:
+		var m: Mover = movers[b]
+		if m.im > 0.0:
+			if m.way.length() > SLEEP_SPEED * dt:
+				b.still = 0.0                # moving, though it has no speed
+			var way := m.way + 0.5 * dt * (m.v - m.was)
+			_move(b, from_body(m.F, way), way.length())
 
 
 ## Cubes that have hardly moved for SLEEP_TIME stop being simulated, those that touch each other
@@ -930,8 +943,9 @@ func _fall_asleep(contacts: Array[Contact]) -> void:
 		if c.held != &"":
 			c.still = 0.0                 # let go, it falls at once
 		elif not asleep(c):
-			c.still = c.still + DT if c.U.length() < SLEEP_SPEED and c.w.length() < SLEEP_SPIN else 0.0
-			if c.still == DT:
+			var fresh := c.still == 0.0
+			c.still = c.still + dt if c.U.length() < SLEEP_SPEED and c.w.length() < SLEEP_SPIN else 0.0
+			if fresh and c.still > 0.0:
 				# till its weight presses SLOP beside where it did
 				c.up = _up(c)
 				c.slack = SLOP / c.half
@@ -960,7 +974,7 @@ func _fall_asleep(contacts: Array[Contact]) -> void:
 				touching.erase(c)
 				again = true
 	for c: Cube in touching:
-		c.still += DT
+		c.still += dt
 		c.U = Vector4.ZERO
 		c.w = Vector3.ZERO
 		c.rest = []
@@ -1081,7 +1095,6 @@ func _wake(c: Cube, b: Body) -> void:
 	for r: Array in c.rest:
 		if r[0] == name:
 			return
-	_woke = true
 	_rouse(c)
 
 
@@ -1129,7 +1142,7 @@ func _floor_support(a: float, box: Array, near := 0.0) -> Array:
 	var points := []
 	var N: Vector4 = box[4]
 	var H: float = box[0].z + space.lift
-	if H >= 2.0 * a:
+	if H >= 2.0 * a + near:
 		return points
 	a = (a * Vector3.ONE).x              # as the corners have it, or none would be at the box's end
 	var z := Vector3(box[1].z, box[2].z, box[3].z)
@@ -1221,7 +1234,7 @@ func _top(a: float, box: Array, at: Array, i: int) -> Array:
 ## the load may be ROLLING_RESISTANCE of that radius to either side of the top. On the top alone it
 ## rocked for ever.
 func _floor_contacts(c: Cube, box: Array, group: String, contacts: Array[Contact]) -> void:
-	for at: Array in _floor_places(c, box):
+	for at: Array in _floor_places(c, box, SLOP):
 		contacts.append(_contact(c, at[0], at[1], at[2], FRICTION_CUBE, RESTITUTION_CUBE, group))
 
 
@@ -1249,6 +1262,12 @@ func _floor_places(c: Cube, box: Array, near := 0.0) -> Array:
 			p[i] = clampf(p[i] + way * ROLLING_RESISTANCE / pt[4][i], -c.half, c.half)
 			out.append([p, up, -pt[1] / gl])
 	return out
+
+
+## The floor under cube c and the static objects.
+func _still_contacts(c: Cube, box: Array, contacts: Array[Contact]) -> void:
+	_floor_contacts(c, box, c.id + " floor", contacts)
+	_static_contacts(c, c.id + " statics", contacts)
 
 
 ## The static objects of the flat universes and the world's wall, in
@@ -1347,7 +1366,7 @@ func _ball_contacts(c: Cube, box: Array, b: Ball, e: float, group: String, conta
 		dist = side * at[k] - a
 		at[k] = side * a
 		D = side * box[1 + k]
-	if dist >= rad:
+	if dist >= rad + SLOP:
 		return
 	_wake(c, b)
 	var ct := _contact(c, at, -_in_box(box, D).normalized(), rad - dist, 0.0, e, group)
@@ -1368,16 +1387,22 @@ func _cube_contacts(P: Cube, bp: Array, Q: Cube, bq: Array, group: String, conta
 	var D: Vector4 = bp[0] - bq[0]
 	var way := Vector4.ZERO
 	var least := INF
+	var gaps := []                       # none of the other's points is in a cube that has a gap to it along an axis of its own
 	for box: Array in [bp, bq]:
+		var own := INF
 		for i in [1, 2, 3]:
 			var A: Vector4 = box[i]
 			var deep := P.half * (absf(A.dot(bp[1])) + absf(A.dot(bp[2])) + absf(A.dot(bp[3]))) \
 					+ Q.half * (absf(A.dot(bq[1])) + absf(A.dot(bq[2])) + absf(A.dot(bq[3]))) - absf(A.dot(D))
+			own = minf(own, deep)
 			if deep < least:
 				least = deep
 				way = A if A.dot(D) > 0.0 else -A
-	_points_in_box(P, bp, Q, bq, way, group, contacts)
-	_points_in_box(Q, bq, P, bp, -way, group, contacts)
+		gaps.append(own < -SLOP)
+	if not gaps[1]:
+		_points_in_box(P, bp, Q, bq, way, group, contacts)
+	if not gaps[0]:
+		_points_in_box(Q, bq, P, bp, -way, group, contacts)
 
 
 ## Corners and edge midpoints of cube P inside cube Q's box push P out through the face of Q that
@@ -1398,7 +1423,7 @@ func _points_in_box(P: Cube, bp: Array, Q: Cube, bq: Array, way: Vector4, group:
 	for s: Vector3 in SAMPLES:
 		var p := P.half * s
 		var q := from + to_q * p
-		if maxf(absf(N.dot(D) + off.dot(p)), maxf(absf(q.x), maxf(absf(q.y), absf(q.z)))) >= aq:
+		if maxf(absf(N.dot(D) + off.dot(p)), maxf(absf(q.x), maxf(absf(q.y), absf(q.z)))) >= aq + SLOP:
 			continue
 		_wake(P, Q)
 		_wake(Q, P)

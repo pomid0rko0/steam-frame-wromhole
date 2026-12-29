@@ -23,11 +23,11 @@ var th0: float
 var L: float
 var Rout: float
 # gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_a,
-# grav_k) and in the flat universes (grav_beta); on the fillet a table
+# grav_k) and in the flat universes (grav_beta); on the fillet a table, the sum of two solutions, grav_two of each
 var grav_a := 1.0
 var grav_k := 1.0
 var grav_beta := 0.0
-var _grav_tab := PackedFloat64Array()   # f, f' at |l| = Lc + i (L - Lc) / GRAV_NODES, interleaved
+var grav_two := PackedFloat64Array([1.0, 0.0])
 
 
 func _init(throat_radius: float, half_length: float, fillet_radius: float, p_lift: float) -> void:
@@ -1183,27 +1183,47 @@ func floor_contact(l: float, n: Vector3) -> Array:
 	return [gap, g]
 
 
-## Project a whole body onto the accessible region. Its bounding radius is
-## a clear upper level, even when a closing cap swallows the centre and the
-## height gradient vanishes. At each level test the same transported pose.
-func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable, tol := 1e-7) -> Array:
-	var here := [l, n, vecs]
-	var lo := maxf(height(l, n), 0.0)
-	if lo >= bound or fits.call(here):
-		return here
+## Project a whole body onto the accessible region: raise it, the same transported pose at each level of its centre, until
+## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it.
+## One no deeper than leave stays. bound: a level clear of the floor for certain, the body's bounding radius, even when a
+## closing cap swallows the centre and the height gradient vanishes.
+## The levels come by regula falsi, the Illinois way (the end kept twice counts for half): few, for a cube's gap searches
+## its whole box, and the menu's row held asks for it for every toy in the throat in every frame.
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable, tol := 1e-7, leave := 0.0) -> Array:
+	var at := [l, n, vecs]
+	var lo := height(l, n)
+	if lo >= bound:
+		return at
+	var under: float = gap.call(at)
+	if under >= -leave:
+		return at
+	var aim := 0.5 * tol
+	under -= aim
 	var hi := bound
+	var over := NAN                 # as under, how far off the aim: at hi, once looked at
+	var side := 0
+	var level := minf(lo - under, bound)        # over a flat floor the gap grows as the level
 	while hi - lo > tol:
-		var mid := 0.5 * (lo + hi)
-		if fits.call(to_floor(l, n, vecs, mid)):
-			hi = mid
+		at = to_floor(l, n, vecs, level)
+		var off: float = gap.call(at) - aim
+		if absf(off) <= aim:
+			return at
+		if off < 0.0:
+			lo = level
+			under = off
+			over *= 0.5 if side < 0 else 1.0
+			side = -1
 		else:
-			lo = mid
+			hi = level
+			over = off
+			under *= 0.5 if side > 0 else 1.0
+			side = 1
+		level = bound if is_nan(over) else (lo * over - hi * under) / (over - under)
 	return to_floor(l, n, vecs, hi)
 
 
 func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float, tol := 1e-7) -> Array:
-	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
-		return sphere_depth(at[0], at[1], radius) == 0.0, tol)
+	return above_floor(l, n, vecs, radius, func(at: Array) -> float: return floor_distance(at[0], at[1]) - radius, tol)
 
 
 
@@ -1213,7 +1233,7 @@ func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float, tol :=
 ## Solve the ODE for the current profile: closed form on the cylinder, RK4 over the fillet into
 ## a table, then scale so that f = r + beta / r^2 outside. The ODE is linear: over the fillet its
 ## solutions from (f, p) = (1, 0) and (0, 1) at its start (p = r^2 f' the flux, continuous even across
-## the crease of h < fillet), kept (_grav_one), are summed with the cylinder's f and p there (_grav_sum).
+## the crease of h < fillet), kept (_grav_one), are summed with the cylinder's f and p there (_grav_sum, _pull).
 func _build_gravity() -> void:
 	grav_k = sqrt(2.0) / rho0
 	var d := (L - Lc) / GRAV_NODES
@@ -1249,33 +1269,45 @@ func _build_gravity() -> void:
 	_grav_sum()
 
 
-var _grav_one: Array = []       # the fillet's two solutions, as _grav_tab (_build_gravity)
+# the fillet's two solutions (_build_gravity): f, f' at |l| = Lc + i (L - Lc) / GRAV_NODES, interleaved
+var _grav_one: Array[PackedFloat64Array] = []
 
 
-## The fillet's table for the cylinder's f and p at its end (cosh and its flux: 1, 0 without one), and
-## the numbers outside.
+## The shares of the fillet's two solutions for the cylinder's f and p at its end (cosh and its flux: 1, 0
+## without one), and the numbers outside.
 func _grav_sum() -> void:
 	var f := 1.0
 	var p := 0.0
 	if Lc > 0.0:
 		f = cosh(grav_k * Lc)
 		p = rho0 * rho0 * grav_k * sinh(grav_k * Lc)
-	var s0: PackedFloat64Array = _grav_one[0]
-	var s1: PackedFloat64Array = _grav_one[1]
+	var s0 := _grav_one[0]
+	var s1 := _grav_one[1]
 	var fe := f * s0[2 * GRAV_NODES] + p * s1[2 * GRAV_NODES]           # at l = L, where r = Rout
 	var fpe := f * s0[2 * GRAV_NODES + 1] + p * s1[2 * GRAV_NODES + 1]
 	var a := (2.0 * fe + Rout * fpe) / (3.0 * Rout)
 	grav_beta = Rout * Rout * (fe - Rout * fpe) / (3.0 * a)
 	grav_a = 1.0 / a
-	_grav_tab.resize(s0.size())
-	for i in s0.size():
-		_grav_tab[i] = (f * s0[i] + p * s1[i]) / a
+	grav_two = PackedFloat64Array([f / a, p / a])
 
 
-## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): f, f' at its
-## GRAV_NODES + 1 nodes from the fillet's start to its end, interleaved, single precision.
-func gravity_table() -> PackedFloat32Array:
-	return PackedFloat32Array(Array(_grav_tab))
+## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): f, f' of each of the two solutions
+## grav_two sums, at its GRAV_NODES + 1 nodes from the fillet's start to its end, single precision. The same at
+## any length.
+func gravity_table() -> Image:
+	var out := PackedFloat32Array()
+	for i in GRAV_NODES + 1:
+		for s: PackedFloat64Array in _grav_one:
+			out.append_array([s[2 * i], s[2 * i + 1]])
+	return Image.create_from_data(GRAV_NODES + 1, 1, false, Image.FORMAT_RGBAF, out.to_byte_array())
+
+
+## All the shaders know of the throat but its tables (sweep_table, gravity_table), which stay the same at any length
+## and height: the materials' g_space (geo_uniforms.gdshaderinc) and the first rows of our passes' parameters.
+func numbers() -> PackedVector4Array:
+	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
+	return PackedVector4Array([Vector4(rho0, fillet, Lc, L), Vector4(Rout, u0, rho0 + 2.0 * fillet * u0, th0),
+			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_a, grav_k, grav_two[0], grav_two[1])])
 
 
 ## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet a cubic Hermite
@@ -1303,10 +1335,14 @@ func _pull(l: float) -> PackedFloat64Array:
 	var i := mini(int(x), GRAV_NODES - 1)
 	var t := x - i
 	# f = f0 + t (m0 + t (a + t b)), from f and its slope per span at both ends
-	var f0 := _grav_tab[2 * i]
-	var m0 := _grav_tab[2 * i + 1] * d
-	var m1 := _grav_tab[2 * i + 3] * d
-	var b := 2.0 * (f0 - _grav_tab[2 * i + 2]) + m0 + m1
+	var s0 := _grav_one[0]
+	var s1 := _grav_one[1]
+	var u := grav_two[0]
+	var v := grav_two[1]
+	var f0 := u * s0[2 * i] + v * s1[2 * i]
+	var m0 := (u * s0[2 * i + 1] + v * s1[2 * i + 1]) * d
+	var m1 := (u * s0[2 * i + 3] + v * s1[2 * i + 3]) * d
+	var b := 2.0 * (f0 - u * s0[2 * i + 2] - v * s1[2 * i + 2]) + m0 + m1
 	var a := m1 - m0 - 3.0 * b
 	return PackedFloat64Array([f0 + t * (m0 + t * (0.5 * a + t * b)), sg * (m0 + t * (a + 3.0 * t * b)) / d, rr, slope])
 

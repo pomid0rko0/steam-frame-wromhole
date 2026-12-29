@@ -1370,4 +1370,20 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		if not slept or not _all_asleep(w) or top - _height(cubes[-1]) > 0.01:
 			bad.append("%s: slept %s, the top one %.3f m down" % [halves, slept, top - _height(cubes[-1])])
 	U.check("stacks of 3 and 6 stay up and fall asleep whole", bad.is_empty(), ", ".join(bad))
+
+	# So they do by the substeps of the headset's rates, longer than those of the frames here. A solver short of
+	# rounds lets a stack rock itself, the more the longer a substep is: heavy on light is the hardest.
+	bad = []
+	for one: Array in [[144.0, [NEW, NEW, NEW, NEW, NEW, NEW]], [144.0, [0.25, 0.25, 0.25, 0.25, 0.25, 0.25]], [144.0, [NEW, 0.3, NEW, 0.3]],
+			[120.0, [NEW, NEW, NEW, NEW, NEW, NEW]], [120.0, [0.25, 0.25, 0.25, 0.25, 0.25, 0.25]]]:
+		_empty(w)
+		var cubes := _stack(SITE, one[1])
+		var top := _height(cubes[-1])
+		var after := 0.0
+		while after < 6.0 and not _all_asleep(w):
+			w.step(1.0 / one[0], [])
+			after += 1.0 / one[0]
+		if after >= 6.0 or top - _height(cubes[-1]) > 0.01:
+			bad.append("%s at %.0f Hz: %.1f s, the top one %.3f m down" % [one[1], one[0], after, top - _height(cubes[-1])])
+	U.check("so they do in frames of 144 and 120 Hz", bad.is_empty(), ", ".join(bad))
 	_empty(w)
