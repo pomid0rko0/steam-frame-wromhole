@@ -1,5 +1,5 @@
 // The floor, the sky and what is seen through the curved zone, for foveation (foveation.gd): a
-// compute shader's body, not a Godot shader's; foveation.gd puts the header (the version, EYES,
+// compute shader's body, not a Godot shader's; foveation.gd puts the header (the version, ENDS,
 // TABLE, ZONE_FLOOR, GRAVITY, FLOOR_PROBE, FLOOR_FILL, FLOOR_IN_ZONE, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with
 // TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc or zone_way.gdshaderinc where it
 // says.
@@ -7,9 +7,8 @@
 // Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация».
 // The floor filter needs each texel's footprint before floor_sample.gdshader interpolates.
 
-// EYES: the first pass, one invocation per eye: what floor.gdshaderinc's vertex() works out per
-// eye (geo_eye; r, the root of u and r - rho0 there), from the camera Godot renders with, and the
-// ends of its rows of the way out (geo_xt_range).
+// ENDS: the first pass, one invocation per eye: the ends of its rows of the way out (geo_xt_range), once for the
+// pass that writes them and those that read them.
 // TABLE: the second, one invocation per texel of those rows (geo.gdshaderinc, «the way out by a
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
@@ -52,30 +51,26 @@ layout(set = 0, binding = 1, std140) uniform Lens {
 layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 head_nl;       // head_n, head_l
-	vec4 head_p;        // head_pos
-	vec4 head_fr[3];    // head_f
-	mat4 inv_view;      // INV_VIEW_MATRIX
+	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
-	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, probe (-1: alone)
 	vec4 room;          // tiles, parabolas: as many as the buffers have room for
 } fovp;
-#ifdef EYES
-layout(set = 0, binding = 3, std430) buffer Eyes {
-	vec4 eyes[12];      // each eye: (el, en), ex, ey, ez, (r, the root of u, r - rho0), (its rows' ends)
+#ifdef ENDS
+layout(set = 0, binding = 3, std430) buffer Ends {
+	vec4 ends[2];       // each eye's rows' ends (geo_xt_range)
 };
 #else
-layout(set = 0, binding = 3, std140) uniform Eyes {
-	vec4 eyes[12];
+layout(set = 0, binding = 3, std140) uniform Ends {
+	vec4 ends[2];
 };
 #endif
 // A uniform buffer's constant places are in the headset's registers before a shader starts: an eye's numbers are
 // chosen of the two there, not loaded by the eye, for which the rays would wait.
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
-#define EYE(k, v) ((v) == 0u ? eyes[k] : eyes[6 + k])
+#define EYE(k, v) ((v) == 0u ? fovp.eyes[k] : fovp.eyes[5 + k])
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
@@ -120,10 +115,6 @@ layout(set = 0, binding = 8, std430) buffer FloorFills {
 #define g_prof fovp.space[0]
 #define g_prof2 fovp.space[1]
 #define g_tabx fovp.tabx
-#define head_l fovp.head_nl.w
-#define head_n fovp.head_nl.xyz
-#define head_f fovp.head_fr
-#define head_pos fovp.head_p.xyz
 #define g_lift fovp.space[2].x
 #define g_beta fovp.space[2].y
 #define g_grav fovp.space[3]
@@ -191,23 +182,12 @@ vec3 fov_shown(vec3 col, float s) {
 	return fovp.pic.z > 0.5 && s > 1.0 ? mix(col, fov_tint(s), 0.35) : col;
 }
 
-#ifdef EYES
+#ifdef ENDS
 layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint v = gl_GlobalInvocationID.x;
 	if (v >= 2u) return;
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(fovp.inv_view, fovp.eye_off[v].xyz, el, en, ex, ey, ez);
-	float ale = abs(el);
-	vec3 eye = vec3(geo_r(ale), sqrt(geo_u(ale)), geo_dr(ale));
-	eyes[6u * v] = vec4(el, en);
-	eyes[6u * v + 1u] = ex;
-	eyes[6u * v + 2u] = ey;
-	eyes[6u * v + 3u] = ez;
-	eyes[6u * v + 4u] = vec4(eye, 0.0);
-	eyes[6u * v + 5u] = vec4(geo_xt_range(ale, eye), 0.0, 0.0);
+	ends[v] = vec4(geo_xt_range(abs(EYE(0, v).x), EYE(4, v).xyz), 0.0, 0.0);
 }
 #elif defined(TABLE)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -215,12 +195,11 @@ void main() {
 	int k = int(gl_GlobalInvocationID.x);
 	int row = int(gl_GlobalInvocationID.y);
 	uint v = uint(row >> 1);
-	float ale = abs(eyes[6u * v].x);
+	float ale = abs(EYE(0, v).x);
 	bool outward = (row & 1) == 0;
 	// out of the zone the rays going outward never enter it (geo_exit_ray): nothing reads their row
 	if (k >= GEO_XN || (outward && ale >= g_prof.w)) return;
-	vec3 eye = eyes[6u * v + 4u].xyz;
-	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[6u * v + 5u].xy, k));
+	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, EYE(4, v).xyz, outward, EYE_OF(ends, v).xy, k));
 }
 #elif defined(ZONE_FLOOR)
 // An invocation for each of the ends of 63 of the FLOOR_BINS spans of 0..pi of eye z's
@@ -325,8 +304,8 @@ TailBody fov_tail_body(int b) {
 
 // eye v's inward radial direction in the camera's space
 vec3 fov_tail_axis(uint v) {
-	vec4 ex = eyes[6u * v + 1u], ey = eyes[6u * v + 2u], ez = eyes[6u * v + 3u];
-	return normalize((eyes[6u * v].x < 0.0 ? 1.0 : -1.0) * vec3(ex.x, ey.x, ez.x));
+	vec4 ex = EYE(1, v), ey = EYE(2, v), ez = EYE(3, v);
+	return normalize((EYE(0, v).x < 0.0 ? 1.0 : -1.0) * vec3(ex.x, ey.x, ez.x));
 }
 
 // the azimuth round the axis ax of direction d off b1, of side 1's sector (round -b1) if side
@@ -358,8 +337,8 @@ shared uint s_items[4 * BODY_SLOTS];
 // ball, takes wider (a hair wider: the sector's margin round the axis)
 uvec2 fov_tail_bodies(vec3 d, uint v, vec3 ax, uint base, uint bodies) {
 	float chi = geo_acos(clamp(dot(d, ax), -1.0, 1.0));
-	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-	vec3 nu = cross(eyes[6u * v].yzw, D.yzw);
+	vec4 D = d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
+	vec3 nu = cross(EYE(0, v).yzw, D.yzw);
 	uvec2 w = uvec2(0u);
 	for (uint i = 0u; i < bodies; i++) {
 		uint item = s_items[base + i];
@@ -458,7 +437,7 @@ void main() {
 	vec4 hd = imageLoad(zone_cull, ivec3(i0 + 3, b, v));
 	float half_w = bw.z;
 	if (side == 0) {
-		vec4 ex = eyes[6u * v + 1u], ey = eyes[6u * v + 2u], ez = eyes[6u * v + 3u];
+		vec4 ex = EYE(1, v), ey = EYE(2, v), ez = EYE(3, v);
 		vec3 ax = fov_tail_axis(v);
 		vec3 u = imageLoad(zone_cull, ivec3(i0 + 2, b, v)).xyz;
 		vec3 b1 = vec3(dot(ex.yzw, u), dot(ey.yzw, u), dot(ez.yzw, u));
@@ -679,9 +658,9 @@ void main() {
 	uint ranges = uint(bitCount(mask));
 #endif
 	TailRay z;
-	vec4 ev = eyes[6u * v];
-	vec4 D = d.x * eyes[6u * v + 1u] + d.y * eyes[6u * v + 2u] + d.z * eyes[6u * v + 3u];
-	if (mask != 0u && !tail_ray(ev.x, eyes[6u * v + 4u].xyz, ev.yzw, D, TAIL_PSI_MIN, far, z)) mask = 0u;
+	vec4 ev = EYE(0, v);
+	vec4 D = d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
+	if (mask != 0u && !tail_ray(ev.x, EYE(4, v).xyz, ev.yzw, D, TAIL_PSI_MIN, far, z)) mask = 0u;
 	float y = 0.0, ang = 0.0, psi = 0.0;
 	int on = 0;
 	while (mask != 0u) {
@@ -932,7 +911,7 @@ void main() {
 			float ale = abs(e.x);
 			bool outward = ca >= 0.0;
 			int xk;
-			float x = geo_xt_place(ale, b, gap, sigma, EYE(5, v).xy, xk);
+			float x = geo_xt_place(ale, b, gap, sigma, EYE_OF(ends, v).xy, xk);
 			int xrow = 2 * int(v) + (outward ? 0 : 1);
 			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
 			hard = xa.w < 0.5;

@@ -201,7 +201,7 @@ func _ready() -> void:
 	camera.add_child(renderer)
 	foveation = renderer.foveation
 	foveation.target = target
-	camera.compositor.compositor_effects = [foveation, renderer.zone_sections]
+	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
 
 	rate = FrameRate.new()
 	rate.main = self
