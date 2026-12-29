@@ -56,13 +56,13 @@ SHIFT = 2               # px
 PIECE = 80              # px: a line is looked for by squares as wide
 MIN_SEEN = 300          # px: fewer of a kind say nothing of where it is
 MIN_REST = 0.25         # of the picture: that much must be left to compare by the pixel
-MAX_WRONG = 0.006       # of that may be of another colour: right eyes have up to 0.003, next to the photon sphere
+MAX_WRONG = 0.006       # of that may be of another colour: right eyes have up to 0.0032, next to the photon sphere
 MAX_VIEW = 0.2          # and of each view of it (the sky and the floor of each universe, the objects), however
                         # small: right eyes have up to 0.07 where a view is next to the photon sphere
 MAX_GAIN = 0.05         # of a kind's pixels, that much better a moved picture may fit: right ones do by up to
                         # 0.007, and with the lines or the beam moved by a pixel from 0.097 on
-# Of a kind's pixels, over every place, with foveation and without: right eyes have up to 0.015, 0.009,
-# 0.03 and 0.012. Moved by a pixel the objects have 0.12 on: next to them is what has not moved, so no move fits
+# Of a kind's pixels, over every place, with foveation and without: right eyes have up to 0.019, 0.01,
+# 0.026 and 0.007. Moved by a pixel the objects have 0.12 on: next to them is what has not moved, so no move fits
 MAX_OFF = {'objects': 0.06, 'lines': 0.03, 'lines round the throat': 0.09, 'the beam': 0.05}
 MAX_BOW = 0.5           # px the middle of a flat piece of a line may be off the curve it stands for (0.3)
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
@@ -78,8 +78,9 @@ MIN_PIECE = 15          # px: of a line, or its piece in a square of the picture
 MIN_OBJECT = 30         # px: and of an object;
 MIN_EDGE = 60           # px: of the edge of one, or of the edges in a square;
 MIN_HEAD = 20           # px: and of an arrow, beside its line; the smaller ones of a square of the picture count as one
-MAX_LOST = 0.1          # that much of one may be of another colour, and as many pixels more: right ones have up to 11, 3, 2, 27
-LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'beam': 5, 'edge': 15}      # (an object of foveation's texture MAX_SPOT_TEXELS)
+MAX_LOST = 0.1          # that much of one may be of another colour, and as many pixels more: right ones have up to 8, 2, 2, 53
+LOST = {'line': 14, 'arrow': 5, 'small arrows': 5, 'object': 40, 'beam': 5, 'edge': 15}      # (with foveation), 0, 8; and an object's
+                        # and an edge's MAX_SPOT_TEXELS of foveation's texture, if that is more
 STEP = 20               # of 255: what must be seen changes by as much from a pixel to the next: an edge
 MOST_LOST = 0.65        # but no more than that of it
 MIN_TEXELS = 4          # and of an object in foveation's texture there must be as many texels

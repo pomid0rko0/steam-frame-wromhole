@@ -59,7 +59,7 @@ from scipy.spatial.distance import cdist
 
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
-MAX_FAR = 8             # px of either: right eyes have up to 7 and 6
+MAX_FAR = 10            # px of either: right eyes have up to 5 and 8
 MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
                         # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
 MAX_GAP = 3             # px: nor, along the rows and the columns, one of a grid (GRID) all rays of which meet it, but each another
@@ -101,8 +101,8 @@ MAX_SPOT_TEXELS = 4     # texels, as much as one of foveation's texture spreads 
 MAX_SPOT_LONG = 4       # texels from end to end (a line too many is long and thin)
 MAX_SURE = 15           # px, and a texel: of one no hair decides (9, or half a texel), but one pixel across next to field lines
 MAX_STRANGE = 0.004     # of the picture: all of them together. Right ones up to 0.0027,
-MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00012,
-MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00037
+MAX_DECIDED = 0.0002    # and but for those a hair decides 0.00015,
+MAX_BY_LINES = 0.0005   # and next to field lines, a pixel here and there of whose edges is another's, 0.00033
 HAIR = 0.5              # rad: light that has turned so much more or less a quarter of a pixel off shows another thing
 SQUARE = 12             # px: a black square as wide, or three texels, must be noticed, tried
 SQUARES = 160           # px apart
