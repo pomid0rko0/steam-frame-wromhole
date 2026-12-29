@@ -17,7 +17,7 @@ uniform sampler2D zone_ways : filter_nearest, repeat_disable;
 uniform sampler2D zone_halves : filter_nearest, repeat_disable;
 uniform vec4 zone_body[6 * BODY_SLOTS];     // Renderer.set_objects: C, (size, a cube's below 0; colour), its four axes
 
-// zone_pixel's, by the body's axes. (Those that may, two half floats a number: there is no room for more varyings)
+// zone_pixel's, by the body's axes. (Those that may, packed: there is no room for more varyings)
 varying vec4 v_t;
 varying vec4 v_along;           // along; this eye's second texel of fov_warp, what fov_place takes of it; size, further from nought by ZONE_WITHIN if the eye is in the body
 varying flat vec4 v_warp;       // and its first
@@ -37,10 +37,6 @@ varying flat uvec4 v_suns;      // the directions to the two universes' suns
 varying flat uvec4 v_up_of;     // and up; its colour, w of its centre
 
 const float ZONE_WITHIN = 64.0;
-uvec4 zone_pack(vec4 a, vec4 b) { return uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw)); }
-vec4 zone_first(uvec4 a) { return vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y)); }
-vec4 zone_second(uvec4 a) { return vec4(unpackHalf2x16(a.z), unpackHalf2x16(a.w)); }
-
 void vertex() {
 	int k = int(VERTEX.y + 0.5) + ZONE_QUADS * INSTANCE_ID, v = int(VIEW_INDEX);
 	vec4 cell = texelFetch(zone_cells, ivec2(k % CELL_ROW, k / CELL_ROW), 0);
@@ -81,25 +77,25 @@ void vertex() {
 			v_q0 = texelFetch(zone_ways, row, 0);
 			v_q1 = texelFetch(zone_ways, row + ivec2(1, 0), 0);
 			v_q2 = texelFetch(zone_ways, row + ivec2(2, 0), 0);
-			v_h01 = zone_pack(texelFetch(zone_halves, half_row, 0), texelFetch(zone_halves, half_row + ivec2(1, 0), 0));
-			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(2, 0), 0), texelFetch(zone_halves, half_row + ivec2(3, 0), 0));
-			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(4, 0), 0), texelFetch(zone_halves, half_row + ivec2(5, 0), 0));
-			v_h67 = zone_pack(texelFetch(zone_halves, half_row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row + ivec2(7, 0), 0));
+			v_h01 = zone_pack_slope(texelFetch(zone_ways, row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row, 0));
+			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0));
+			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0));
+			v_h67 = zone_pack(texelFetch(zone_halves, half_row + ivec2(5, 0), 0), texelFetch(zone_halves, half_row + ivec2(6, 0), 0));
 			v_side = vec4(side * t, 0.0) * axes;
-			v_en_w = zone_pack(vec4(en, 0.0) * axes, w);
+			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
 			v_c = C * axes;
-			v_suns = zone_pack(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
+			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
 			v_up_of = zone_pack(vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z), vec4(zone_body[i + 1].yzw, C.w));
 		}
 	}
 }
 
 void fragment() {
-	vec4 p, d, w4 = zone_second(v_en_w), of = zone_second(v_up_of);
+	vec4 p, d, w4 = zone_second_unit(v_en_w), of = zone_second(v_up_of);
 	bool within = abs(v_along.w) > 0.5 * ZONE_WITHIN;
 	float way, size = v_along.w - (within ? sign(v_along.w) * ZONE_WITHIN : 0.0);
-	if (!zone_pixel(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_first(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h67), zone_second(v_h67), size, within, zone_first(v_en_w), v_side, w4, p, d, way) || behind(FRAGCOORD.xy, v_warp, v_along.yzyz, int(VIEW_INDEX), way)) discard;
+	if (!zone_pixel(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
+			zone_first(v_h67), zone_second(v_h67), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way) || behind(FRAGCOORD.xy, v_warp, v_along.yzyz, int(VIEW_INDEX), way)) discard;
 	// a cube's edges, mixed over a pixel (body.gdshaderinc)
 	float dark = 1.0;
 	vec4 n = p;
@@ -117,7 +113,7 @@ void fragment() {
 	bend *= inversesqrt(max(dot(bend, bend), 1e-20));
 	vec4 N = bend.x / rho * (p - w * w4) - (w < 0.0 ? -bend.y : bend.y) * w4;
 	l = w < 0.0 ? -l : l;
-	vec4 sun = mix(zone_second(v_suns), zone_first(v_suns), look_side(l)), up = zone_first(v_up_of);
+	vec4 sun = mix(zone_second_unit(v_suns), zone_first_unit(v_suns), look_side(l)), up = zone_first(v_up_of);
 	up -= dot(up, N) * N;
 	sun -= dot(sun, N) * N;
 	n -= dot(n, N) * N;

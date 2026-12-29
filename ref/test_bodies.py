@@ -62,6 +62,7 @@ void main() {
 	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
 	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell.y, row(n + 3), row(n + 4));
 	mat4 axes = mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]);
+	uvec4 slope = zone_pack_slope(row(n + 6), vec4(0.0)), en_w = zone_pack_unit(vec4(en, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w));
 	float size = zb.body[i + 1].x;
 	vec4 eye = vec4(EYE(4, 0u).x * en, geo_eye_w(EYE(0, 0u).x, EYE(4, 0u).y)) - zb.body[i];
 	bool within = size > 0.0 ? dot(eye, eye) < size * size : all(lessThan(abs(eye * axes), vec4(-size)));
@@ -76,8 +77,8 @@ void main() {
 		vec4 p, dp;
 		float way;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), row(n + 5), row(n), row(n + 1), row(n + 2),
-				half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5), half_row(n + 6), half_row(n + 7),
-				zb.body[i + 1].x, within, vec4(en, 0.0) * axes, vec4(side * t, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), p, dp, way)) return;
+				zone_slope(slope), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5), half_row(n + 6),
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way)) return;
 		o[2 * m] = vec4(1.0, way, 0.0, 0.0);
 		o[2 * m + 1] = zb.body[i] + axes * p;
 		return;
@@ -96,7 +97,7 @@ def sweep_table(ctx, uploads):
 
 class Pixels:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them, and what a pixel shows of that."""
-    BINS, STRETCHES = 192, 32768
+    BINS, STRETCHES = 192, LAYOUT['WAY_ROOM']
 
     def __init__(self, ctx, uploads):
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
