@@ -8,7 +8,7 @@ extends SceneTree
 ##   godot --path . --headless --xr-mode off -s res://tests/uploads.gd -- out.json 3,5,1 3,1,1...
 
 const U := preload("res://tests/util.gd")
-const NAMES := ["g_prof", "g_prof2", "g_tabx", "g_tab", "g_lift", "g_beta"]   # geo_uniforms.gdshaderinc's, of the space
+const NAMES := ["g_space", "g_tabx", "g_tab"]   # geo_uniforms.gdshaderinc's, of the space
 const FLOOR := 40                   # m along the floor its gravity is sampled over
 
 var main: Main
@@ -51,12 +51,11 @@ func _throat(name: String) -> Dictionary:
 				got[k] = v
 			if v == null or v != got[k]:
 				other.append("%s in %s" % [k, m.shader.resource_path.get_file()])
-	var a: Vector4 = got.g_prof
-	var b: Vector4 = got.g_prof2
+	var a: Vector4 = got.g_space[0]
+	var b: Vector4 = got.g_space[1]
 	var x: Vector4 = got.g_tabx
-	var space := PackedFloat32Array([a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, x.x, x.y, x.z, x.w])
 	for fx in [main.renderer.foveation, main.renderer.field_lines]:
-		if fx._space != space or Vector2(fx._floor.x, fx._floor.y) != Vector2(got.g_lift, got.g_beta):
+		if fx._space != got.g_space or fx._tabx != x:
 			other.append(fx.get_script().resource_path.get_file())
 	U.check("%s: every material and pass has the same space" % name, other.is_empty(), ", ".join(other))
 	var tab: Image = (got.g_tab as Texture2D).get_image()
@@ -73,7 +72,7 @@ func _throat(name: String) -> Dictionary:
 	for i in 4 * FLOOR + 1:
 		under.append_array([0.25 * i, sp.floor_gravity(0.25 * i)])
 	return {"near": Main.NEAR, "g_prof": [a.x, a.y, a.z, a.w], "g_prof2": [b.x, b.y, b.z, b.w],
-			"g_tabx": [x.x, x.y, x.z, x.w], "g_lift": got.g_lift, "g_beta": got.g_beta,
+			"g_tabx": [x.x, x.y, x.z, x.w], "g_lift": got.g_space[2].x, "g_beta": got.g_space[2].y,
 			"g_tab": {"size": [tab.get_width(), tab.get_height()], "data": _b64(tab.get_data())},
 			"gravity": _b64(field.to_byte_array()), "floor": _b64(under.to_byte_array())}
 

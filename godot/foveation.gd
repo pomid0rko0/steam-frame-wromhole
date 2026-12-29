@@ -71,9 +71,10 @@ var _n := Vector2i.ZERO             # texels across and down
 var _size := Vector2i.ZERO          # the picture's pixels it was made for
 var _r0 := 0.0                      # pixels
 var _m := 1.0                       # per pixel
-var _space := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # prof, prof2, tabx
-var _floor := Vector4.ZERO          # (lift, beta, gravity's a, k)
+var _space := PackedVector4Array([Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO])   # WormholeSpace.numbers
+var _tabx := Vector4.ZERO           # the sweep table's axes
 var _gravtab: RID                   # gravity on the fillet
+var _grav: Texture2D                # its texture: no material has it, so it would go with set_tables' caller
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
 var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
@@ -109,19 +110,21 @@ func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
 
 
-## The space and its table (Renderer.upload_space): the shaders' g_prof, g_prof2, g_tabx, g_tab,
-## the floor (g_lift, g_beta, g_grav) and gravity's table on the fillet.
-func set_space(prof: Vector4, prof2: Vector4, tabx: Vector4, tab: Texture2D, floor_: Vector4, grav: Texture2D) -> void:
+## The throat's tables: g_tabx and g_tab (WormholeSpace.sweep_table), g_gravtab (gravity_table).
+func set_tables(tabx: Vector4, tab: Texture2D, grav: Texture2D) -> void:
 	_mutex.lock()
-	_space = PackedFloat32Array([prof.x, prof.y, prof.z, prof.w, prof2.x, prof2.y, prof2.z, prof2.w,
-			tabx.x, tabx.y, tabx.z, tabx.w])
-	var t := RenderingServer.texture_get_rd_texture(tab.get_rid())
-	var g := RenderingServer.texture_get_rd_texture(grav.get_rid())
-	if t != _tab or g != _gravtab:
-		_tab = t
-		_gravtab = g
-		_sets.clear()
-	_floor = floor_
+	_tabx = tabx
+	_tab = RenderingServer.texture_get_rd_texture(tab.get_rid())
+	_grav = grav
+	_gravtab = RenderingServer.texture_get_rd_texture(grav.get_rid())
+	_sets.clear()
+	_mutex.unlock()
+
+
+## Its numbers (WormholeSpace.numbers).
+func set_space(numbers: PackedVector4Array) -> void:
+	_mutex.lock()
+	_space = numbers
 	_mutex.unlock()
 
 
@@ -316,7 +319,7 @@ func _build() -> void:
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
 	_nearest = _rd.sampler_create(RDSamplerState.new())
-	_ubo = _rd.uniform_buffer_create(480)
+	_ubo = _rd.uniform_buffer_create(496)
 	_eyes = _rd.storage_buffer_create(224)
 	_eyes_in = _rd.uniform_buffer_create(224)
 	var x := RDTextureFormat.new()
@@ -460,10 +463,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var cam := data.get_cam_transform()
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
-	var p := PackedFloat32Array(_space)
+	var p := _space.to_byte_array().to_float32_array()
+	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
 	p.append_array(_head)
-	var floor_ := _floor
-	var in_zone := absf(floor_.x) < _space[4]    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
+	var lift := _space[2].x
+	var in_zone := absf(lift) < _space[1].x    # the floor reaches the curved zone (WormholeSpace.floor_in_zone)
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
@@ -482,7 +486,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
 	if not zone.is_empty():
 		_rd.buffer_update(_zone, 0, zone.size(), zone)
-	p.append_array([floor_.x, floor_.y, floor_.z, floor_.w])
 	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
 		p.append_array([c.x, c.y, c.z, 0.0])
 	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
@@ -572,7 +575,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var kind := "gravity" if gravity else "floor"
 	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there and
 	# leaves no tile to the passes after it
-	var clear := floor_.x >= _space[4]
+	var clear := lift >= _space[1].x
 	var first := kind + "_clear" if clear else kind
 	var marks := "_marks" if show or probe or mark else ""
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first + marks])

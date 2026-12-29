@@ -322,30 +322,27 @@ func shifted(old_lift: float) -> void:
 		least = minf(least, absf(b.l))
 		if least < space.L + 2.0 * _size(b):
 			bent[b] = true
-			if _sunk(b):
-				settle(b, 0.02 * SLOP)
+			settle(b, 0.02 * SLOP, SLOP)
 		elif b is Cube:
 			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
 				return [r[0]] + space.shifted(r[1], r[2], r[3], old_lift))
 	_disturb(bent, here)
 
 
-## Whether b is deeper in the floor than resting contacts leave it.
-func _sunk(b: Body) -> bool:
+## How far over the floor b's lowest place would be at the pose at = [l, n, _carried], m; negative: how deep in it.
+func _gap(at: Array, b: Body) -> float:
 	if b is Ball:
-		return space.sphere_depth(b.l, b.n, b.radius) > SLOP
-	return _floor_support(b.half, box4(b)).any(func(at: Array) -> bool: return at[1] < -SLOP)
+		return space.floor_distance(at[0], at[1]) - (b as Ball).radius
+	var half := (b as Cube).half
+	return _floor_support(half, _box_at(at[0], at[1], at[2].slice(1)), INF).reduce(
+			func(least: float, pt: Array) -> float: return minf(least, pt[1]), INF)
 
 
 ## Bring the entire toy above the floor, carrying its velocity and axes, no higher than it has to be by more than tol.
-func settle(b: Body, tol := 1e-7) -> void:
-	if b is Ball:
-		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius, tol))
-	else:
-		var fits := func(at: Array) -> bool:
-			var box := _box_at(at[0], at[1], at[2].slice(1))
-			return _floor_support(b.half, box).is_empty()
-		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits, tol))
+## One no deeper than leave stays as it is.
+func settle(b: Body, tol := 1e-7, leave := 0.0) -> void:
+	var bound := (b as Ball).radius if b is Ball else 2.0 * (b as Cube).half
+	_place(b, space.above_floor(b.l, b.n, _carried(b), bound, _gap.bind(b), tol, leave))
 
 
 ## Contact after a free step from before = [l, n, U, still]. Friction
@@ -1042,11 +1039,12 @@ func _on_box(box: Array, p: Vector3) -> Array:
 ## the reciprocal positive curvature as the first step scale. Halving
 ## gives descent across a join or when the graph is steep. Coincident
 ## supports give one impulse, separated supports can resist a torque.
-func _floor_support(a: float, box: Array) -> Array:
+## near: also the places over the floor by less.
+func _floor_support(a: float, box: Array, near := 0.0) -> Array:
 	var points := []
 	var N: Vector4 = box[4]
 	var H: float = box[0].z + space.lift
-	if H >= 2.0 * a:
+	if H >= 2.0 * a + near:
 		return points
 	var curve := absf(N.z) / (space.rho0 if N.z > 0.0 else space.fillet)
 	var extent := Vector3.ONE * a
@@ -1060,7 +1058,7 @@ func _floor_support(a: float, box: Array) -> Array:
 	var tilt := 3.0 * a * a * N.z * N.z
 	for s: Vector3 in CORNERS:
 		var p := a * s
-		if H + z.dot(p) >= a * absf(N.z):
+		if H + z.dot(p) >= a * absf(N.z) + near:
 			var uphill := (s * z).max(Vector3.ZERO)
 			var peak := uphill[uphill.max_axis_index()]
 			if curve == 0.0 or peak * peak * span > tilt:
@@ -1080,7 +1078,7 @@ func _floor_support(a: float, box: Array) -> Array:
 				continue
 			p = q
 			at = trial
-		if at[1] < 0.0:
+		if at[1] < near:
 			var unique := true
 			for other: Array in points:
 				if p.distance_to(other[0]) < SLOP:

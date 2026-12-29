@@ -33,7 +33,11 @@ class SlowReader extends SteamFrames:
 		return left <= 0
 
 
+const KEPT := "[throat]\n\nlength=8.0\nlift=4.5\n"
+
+
 func _initialize() -> void:
+	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), KEPT)
 	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
@@ -58,6 +62,13 @@ func _submitted() -> void:
 			seen[at + "world B side"] = true
 		if main.renderer.gravity_view == 2:
 			seen[at + "field lines"] = true
+		# the balls roll out of the throat, the cubes stay on its floor
+		if "height" in b.tour[b.step].what and main.renderer.zone_count.y > 1:
+			for lift: float in [BenchPlay.LOWEST, BenchPlay.HIGHEST]:
+				if absf(main.space.lift - lift) < 0.03:
+					seen[at + "cubes in the throat at %.0f m" % lift] = true
+		if main.space.lift < 3.0 and absf(main.viewer.l) < main.space.Lc and main.viewer.standing:
+			seen[at + "on the floor in the throat"] = true
 		if main.hold:
 			seen["held"] = true
 	elif b.phase == "presentations":
@@ -88,11 +99,16 @@ func _process(_delta: float) -> bool:
 	U.check("nothing of the game is written to the log from the drawing thread", blocking.lines.is_empty(), str(blocking.lines.slice(0, 5)))
 	for length: String in ["8 m ", "%.0f m " % Bench.LONG]:
 		for what in ["demo_throw", "demo_drop", "throw", "catch of a pull", "in the cylinder", "toys in the zone",
-				"world B side", "field lines", "capacity"]:
+				"world B side", "field lines", "capacity", "cubes in the throat at -1 m", "cubes in the throat at 1 m",
+				"on the floor in the throat"]:
 			U.check(length + what, seen.has(length + what))
 	U.check("after the lap the player stands at the start on a level floor", seen.get("waited", 0) > 20 and not seen.has("fell"),
 			"%d frames, not so in %d" % [seen.get("waited", 0), seen.get("fell", 0)])
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
+	Menu._written()
+	U.check("the script slid the menu's rows, and the wearer's settings are as they were", FileAccess.file_exists(BenchPlay.CHOICES)
+			and FileAccess.get_file_as_string(Menu.SETTINGS) == KEPT and main.menu.choices == Menu.SETTINGS,
+			FileAccess.get_file_as_string(Menu.SETTINGS).replace("\n", " "))
 	U.finish(self, hmd, [])
 	return true

@@ -93,6 +93,12 @@ def display(deadline):
 
 
 VERDICT = b"FAILURES: "
+# A script whose frames take as long as the machine makes them says how far it has got in lines that
+# start so (tests/util.gd, stuck), up to its verdict. Its limit is then for the time from one to the
+# next: a slow machine only needs more of them, and a run that stops for good is over sooner than a
+# limit for the whole of it would be. The whole still has one, LIMITS of them.
+ALIVE = b"alive: "
+LIMITS = 10
 
 
 def godot_args(command):
@@ -100,16 +106,20 @@ def godot_args(command):
     return command[:command.index("--")] if "--" in command else command
 
 
-def latest_verdict(stream, previous):
+def news(stream, verdict):
+    """The last verdict and the last sign of life (None: no new one) in what was logged since."""
     # Turnip can log tens of megabytes. Read each line once, and keep the
     # last complete verdict even if shutdown logs more than one.
+    alive = None
     for line in stream:
         if not line.endswith(b"\n"):
             stream.seek(-len(line), os.SEEK_CUR)
             break
         if line.startswith(VERDICT) and line[len(VERDICT):-1].isdigit():
-            previous = int(line[len(VERDICT):])
-    return previous
+            verdict = int(line[len(VERDICT):])
+        elif line.startswith(ALIVE):
+            alive = line[len(ALIVE):-1].decode(errors="replace")
+    return verdict, alive
 
 
 def expected(command, openxr):
@@ -146,7 +156,7 @@ def judge(log, status, before=(), after=()):
     reached its verdict (tests/util.gd, check and finish) with no failure, and Godot printed no
     unexpected error."""
     with log.open("rb") as output:
-        verdict = latest_verdict(output, None)
+        verdict, _ = news(output, None)
         output.seek(0)
         checked = any(line.startswith(b"PASS ") for line in output)
         output.seek(0)
@@ -183,13 +193,15 @@ def worked(pid):
 
 
 def run(log, limit, grace, command):
-    """grace: how long the process may do nothing after its verdict, s."""
+    """limit: how long it may take, or be without a sign of life after the last one (ALIVE, LIMITS), s.
+    grace: how long the process may do nothing after its verdict, s."""
     for name in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
         os.environ.pop(name, None)
     deadline = time.monotonic() + limit
+    whole = time.monotonic() + LIMITS * limit
     screen = nullcontext((None, None)) if "--headless" in godot_args(command) else display(deadline)
     with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
-        verdict = None
+        verdict, last = None, None
         work, hung = -1.0, float("inf")     # what it had done when last noted, and when no more is a hang
         try:
             while True:
@@ -201,12 +213,18 @@ def run(log, limit, grace, command):
                     raise RuntimeError(f"Xvfb exited unexpectedly with status {server.returncode}")
                 if status is not None:
                     return status
-                verdict = latest_verdict(output, verdict)
+                verdict, alive = news(output, verdict)
                 now = time.monotonic()
+                if alive is not None and verdict is None:
+                    last, deadline = alive, min(now + limit, whole)
                 if verdict is not None and (work < 0 or worked(godot.pid) - work >= IDLE * grace):
                     work, hung = worked(godot.pid), now + grace
                 if now >= min(deadline, hung):
-                    if verdict is None:
+                    if verdict is None and last is not None and now >= whole:
+                        print(f"godot_x: still running after {LIMITS * limit} s, \"{last}\": killed")
+                    elif verdict is None and last is not None:
+                        print(f"godot_x: no sign of life for {limit} s after \"{last}\": killed")
+                    elif verdict is None:
                         print(f"godot_x: still running after {limit} s: killed")
                     elif now >= hung:
                         print(f"godot_x: still in Godot's exit after FAILURES: {verdict}, {grace} s without work: killed")

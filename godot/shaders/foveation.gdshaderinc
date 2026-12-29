@@ -28,13 +28,11 @@ layout(set = 0, binding = 1, std140) uniform Lens {
 	vec4 n;             // lens_n
 } lensp;
 layout(set = 0, binding = 2, std140) uniform Params {
-	vec4 prof;          // g_prof
-	vec4 prof2;         // g_prof2
+	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
 	vec4 head_nl;       // head_n, head_l
 	vec4 head_p;        // head_pos
 	vec4 head_fr[3];    // head_f
-	vec4 floor_;        // (g_lift, g_beta, g_grav)
 	mat4 inv_view;      // INV_VIEW_MATRIX
 	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
 	vec4 eye_off[2];    // each eye's EYE_OFFSET
@@ -98,16 +96,16 @@ layout(set = 0, binding = 8, std430) buffer FloorFills {
 	uvec4 floors[];
 };
 
-#define g_prof fovp.prof
-#define g_prof2 fovp.prof2
+#define g_prof fovp.space[0]
+#define g_prof2 fovp.space[1]
 #define g_tabx fovp.tabx
 #define head_l fovp.head_nl.w
 #define head_n fovp.head_nl.xyz
 #define head_f fovp.head_fr
 #define head_pos fovp.head_p.xyz
-#define g_lift fovp.floor_.x
-#define g_beta fovp.floor_.y
-#define g_grav fovp.floor_.zw
+#define g_lift fovp.space[2].x
+#define g_beta fovp.space[2].y
+#define g_grav fovp.space[3]
 #define lens_body lensp.body
 #define lens_cull lensp.cull
 #define lens_n lensp.n.xy
