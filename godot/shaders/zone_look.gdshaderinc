@@ -177,9 +177,11 @@ ZoneAsk zone_ask(int v, vec4 e, vec2 parts, vec4 places, ZoneRay r, uint bodies,
 				if (within || near_sure) k.sure |= 1u << uint(i);
 				uint one = n | uint(i) << 14 | uint(within) << 18;
 				soon = max(soon, 0.0);
-				// (a body's stretches are in turn along the way: once it is met by one the later ones are of no use)
-				if (k.first != ZONE_NONE && (soon < k.soon.x || (k.first >> 14 & 15u) != uint(i))) k.other = min(k.other, max(soon, k.soon.x));
-				if (soon < k.soon.x) {
+				// A body's stretches are in turn along the way: once it is met by one the later ones are of no use. So they never go before it
+				bool same = k.first != ZONE_NONE && (k.first >> 14 & 15u) == uint(i);
+				if (same) k.soon.x = min(k.soon.x, soon);
+				else if (k.first != ZONE_NONE) k.other = min(k.other, max(soon, k.soon.x));
+				if (!same && soon < k.soon.x) {
 					k.soon = vec3(soon, k.soon.xy);
 					k.second = k.first;
 					k.first = one;
