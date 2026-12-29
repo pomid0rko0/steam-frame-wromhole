@@ -48,9 +48,8 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
-var cells_tex := Texture2DRD.new()  # for zone_outline.gdshader: the squares, the spans and the stretches
-var spans_tex := Texture2DRD.new()
-var nears_tex := Texture2DRD.new()
+var cells_tex := Texture2DRD.new()  # for zone_outline.gdshader: the squares, and what their pixels show
+var pixels_tex := Texture2DRD.new()
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "eyes", "table", "floor", "gravity" -> RID
@@ -91,6 +90,8 @@ var _fills: RID                     # the parabolas of those a face fills (its Z
 var _marks: RID                     # what each texel shows of them (its ZoneMarks)
 var _left: RID                      # the texels left to the ways themselves (its ZoneLeft)
 var _cells: RID                     # the squares at their outlines, a texture (cells_img)
+var _pixels: RID                    # their pixels to look at (its ZonePixels), and what those show, a texture (outline_img)
+var _pixels_seen: RID
 var _cells_n: RID                   # how many (its ZoneCellCount)
 var _cells_cmd: RID                 # their mesh's draw command (set_outlines)
 var _stamp := 0                     # the frame's, 1 .. 2^20: what a square of an older one has not
@@ -255,7 +256,7 @@ func _make(n: Vector2i) -> void:
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex, cells_tex, spans_tex, nears_tex]:
+	for t in [fov_tex, warp_tex, cells_tex, pixels_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -266,7 +267,7 @@ func _free() -> void:
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
 	for r: RID in _shaders.values() + [_ubo, _eyes, _eyes_in, _tex, _xt, _warp, _sampler, _nearest, _lens, _cut, _floors,
-			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _cells, _cells_n]:
+			_zone, _spans, _todo, _nears, _tiles, _fills, _marks, _left, _cells, _cells_n, _pixels, _pixels_seen]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -288,7 +289,8 @@ func _build() -> void:
 			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_probe_blocks": "#define NEAR_SEARCH\n#define ZONE_PROBE 4\n",
 			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_probe": "#define NEAR_SEARCH\n#define ZONE_PROBE 1\n",
 			"bodies_fill": "#define ZONE_FILL\n", "bodies": "#define NEAR_SEARCH\n#define ZONE_TEXELS\n", "bodies_left": "#define ZONE_LEFT\n",
-			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n", "bodies_cells": "#define ZONE_CELLS\n"}
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_outline": "#define NEAR_SEARCH\n#define ZONE_OUTLINE\n"}
 	for kind: String in defs:
 		if not _compile(kind, defs[kind]):
 			return
@@ -312,13 +314,13 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_spans = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i(ZONE_SPANS, 2 * Renderer.BODY_SLOTS))
 	_todo = _rd.storage_buffer_create(32 + 4 * 2 * Renderer.BODY_SLOTS * (ZONE_SPANS / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	# and in the last row the bodies'
-	_nears = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(NEAR_ROWS * ZONE_NEARS.x, ZONE_NEARS.y + 1))
+	_nears = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(NEAR_ROWS * ZONE_NEARS.x, ZONE_NEARS.y))
 	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(256, int(LAYOUT.OUTLINE_ROOM) / 256))
-	_cells_n = _rd.storage_buffer_create(16)
+	_cells_n = _rd.storage_buffer_create(16 + 8 * 32)
+	_pixels = _rd.storage_buffer_create(16 + 12 * int(LAYOUT.OUTLINE_PIXELS), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_pixels_seen = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i.ONE * int(LAYOUT.OUTLINE_ACROSS))
 	cells_tex.texture_rd_rid = _cells
-	spans_tex.texture_rd_rid = _spans
-	nears_tex.texture_rd_rid = _nears
+	pixels_tex.texture_rd_rid = _pixels_seen
 
 
 ## A texture a pass writes and others read.
@@ -364,6 +366,7 @@ func set_outlines(cmd: RID) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
 	_sets.erase("bodies_cells")
+	_sets.erase("bodies_outline")
 	_mutex.unlock()
 
 
@@ -372,7 +375,12 @@ func _uniform_set(kind: String) -> RID:
 		return _sets[kind]
 	var us: Array[RDUniform] = []
 	var writes := kind in ["bodies_angles", "bodies_near"]
-	for b in (20 if kind == "bodies_cells" else 17) if kind.begins_with("bodies") else 9:
+	var bindings := range(17 if kind.begins_with("bodies") else 9)
+	if kind == "bodies_angles":
+		bindings.append(19)
+	elif kind in ["bodies_cells", "bodies_outline"]:
+		bindings = range(22)
+	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -410,12 +418,12 @@ func _uniform_set(kind: String) -> RID:
 				if not writes:
 					u.add_id(_nearest)
 				u.add_id(_spans if b == 12 else _nears)
-			17:
+			17, 21:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-				u.add_id(_cells)
+				u.add_id(_cells if b == 17 else _pixels_seen)
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({9: _zone, 10: _tiles, 11: _left, 13: _todo, 15: _marks, 16: _fills, 18: _cells_cmd, 19: _cells_n}[b])
+				u.add_id({9: _zone, 10: _tiles, 11: _left, 13: _todo, 15: _marks, 16: _fills, 18: _cells_cmd, 19: _cells_n, 20: _pixels}[b])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -424,7 +432,7 @@ func _uniform_set(kind: String) -> RID:
 func _render_callback(type: int, render_data: RenderData) -> void:
 	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("bodies_cells"):
+	if not _pipes.has("bodies_outline"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
@@ -519,7 +527,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.buffer_clear(_marks, 0, 4 * int(_room.x))
 	if _cells_cmd.is_valid():
 		_rd.buffer_clear(_cells_cmd, 4, 4)
-		_rd.buffer_clear(_cells_n, 0, 4)
+		_rd.buffer_clear(_cells_n, 0, 8)
+		_rd.buffer_update(_pixels, 0, 16, none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -578,6 +587,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		if cells:
 			_bodies("bodies_thin", Vector3i.ZERO, _left, 16)
 			_bodies("bodies_cells", Vector3i.ZERO, _tiles, ZONE_AXES + 48)
+			_bodies("bodies_outline", Vector3i.ZERO, _pixels, 0)
 	_rd.capture_timestamp(TS_END)
 
 

@@ -10,10 +10,11 @@ const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
 const KINDS := ["spans of angle worked out", "stretches of the ways", "tiles by the texel", "tiles filled", "texels left to the ways themselves",
-		"texels asked about thin images", "squares drawn by the pixel"]
+		"texels asked about thin images", "squares drawn by the pixel",
+		"their pixels"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[22972, 1782], [39488, 4285], [32950, 2038], [27529, 1507], [26918, 11800], [1148814, 69583], [70132, 6288]]
+const WORK := [[22972, 1782], [39488, 4285], [28824, 1911], [27529, 1507], [22361, 11030], [32702, 7175], [56531, 5690], [501013, 51445]]
 const SPREAD := 0.03                    # another driver's rounding moves a tile's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -69,5 +70,5 @@ func _count() -> void:
 	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, 96).to_int32_array()
 	var left := rd.buffer_get_data(f._left, 0, 32).to_int32_array()
 	var cells := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()
-	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[4], tiles[15], tiles[19], left[3], left[7], cells[0]]) if main.renderer.zone_count != Vector2i.ZERO
-			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0]))
+	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[4], tiles[15], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
+			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0]))

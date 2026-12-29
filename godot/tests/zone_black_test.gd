@@ -11,11 +11,10 @@ const TIMES := 6                # pictures of each kind from each head, other te
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
 # what is spoiled: the texture (Foveation's field), one texel in so many, in its so many last rows (0: in all), what is
-# put there in x and y, and in z and w (null keeps). The last row has the bodies as their outlines' shader takes them
+# put there in x and y, and in z and w (null keeps)
 const KINDS := {"ways' places not numbers": ["_nears", 7, 0, NAN, null], "ways' lengths not numbers": ["_nears", 7, 0, null, NAN],
 		"ways absurd": ["_nears", 7, 0, 1e30, null], "their lengths absurd": ["_nears", 7, 0, null, 1e25], "their lengths below nought": ["_nears", 7, 0, null, -1.0],
-		"which ways not numbers": ["_spans", 11, 0, NAN, NAN], "which ways absurd": ["_spans", 11, 0, null, 2000.0],
-		"bodies not numbers": ["_nears", 2, 1, null, NAN], "bodies below nought": ["_nears", 2, 1, null, -1.0]}
+		"which ways not numbers": ["_spans", 11, 0, NAN, NAN], "which ways absurd": ["_spans", 11, 0, null, 2000.0]}
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;

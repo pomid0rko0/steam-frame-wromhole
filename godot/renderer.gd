@@ -108,8 +108,7 @@ func _setup_materials() -> void:
 	outline_mat.render_priority = FLOOR_PRIORITY + 1
 	outline_mat.set_shader_parameter("view_far", Main.FAR)
 	outline_mat.set_shader_parameter("zone_cells", foveation.cells_tex)
-	outline_mat.set_shader_parameter("zone_spans", foveation.spans_tex)
-	outline_mat.set_shader_parameter("zone_nears", foveation.nears_tex)
+	outline_mat.set_shader_parameter("zone_pixels", foveation.pixels_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -211,7 +210,7 @@ var _beam_set := []             # each hand's beam: its points, half widths and 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials() -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat, outline_mat]
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out

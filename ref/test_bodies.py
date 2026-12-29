@@ -180,7 +180,7 @@ def sweep_table(ctx, uploads):
 
 class Stretches:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them."""
-    SPANS, NEARS = (1152, 2 * LAYOUT['BODY_SLOTS']), (26 * 64, 257)
+    SPANS, NEARS = (1152, 2 * LAYOUT['BODY_SLOTS']), (26 * 64, 256)
 
     def __init__(self, ctx, uploads):
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
@@ -207,6 +207,7 @@ class Stretches:
         self.params = ctx.buffer(params.tobytes())
         self.eyes, self.bodies = ctx.buffer(reserve=224), ctx.buffer(reserve=16 * (4 * LAYOUT['BODY_SLOTS'] + 1))
         self.tiles = ctx.buffer(reserve=2 * 16 * LAYOUT['BODY_SLOTS'] + 96 + 80)
+        self.asked = ctx.buffer(np.zeros(4 + 2 * 32, 'u4').tobytes())      # (what the outlines take: none here)
         self.todo, self.out = ctx.buffer(reserve=32 + 4 * self.SPANS[0] // 2 * self.SPANS[1]), ctx.buffer(reserve=64)
         self.spans, self.nears = ctx.texture(self.SPANS, 4, dtype='f2'), ctx.texture(self.NEARS, 4, dtype='f4')
         for tex in (self.spans, self.nears):
@@ -226,7 +227,7 @@ class Stretches:
         self.ctx.memory_barrier()
         self.params.bind_to_uniform_block(2)
         self.eyes.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 9), (self.tiles, 10), (self.todo, 13), (self.out, 1)):
+        for buffer, at in ((self.bodies, 9), (self.tiles, 10), (self.todo, 13), (self.asked, 19), (self.out, 1)):
             buffer.bind_to_storage_buffer(at)
         self.spans.bind_to_image(12, True, True)
         self.nears.bind_to_image(14, False, True)

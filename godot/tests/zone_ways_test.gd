@@ -13,7 +13,7 @@ const SIZE := 256               # an eye's pixels across
 # how far off the surface that may be: the texture's half floats are off by 0.05 % of the way, and the search by a tenth of the
 # headset's pixel
 const OFF := 1e-3               # m
-const OFF_WAY := 1e-3           # and a share of the way
+const OFF_WAY := 1e-3 + 1.0 / 1024.0      # and a share of the way: its own error (ref/test_bodies.py, LENGTH) and a step of the texture's half floats
 const HAIR := 1e-5              # rad: a hundredth of its pixel
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
 # zone, at its edge, in the fillet, in the throat, in B's fillet; there it looks back
