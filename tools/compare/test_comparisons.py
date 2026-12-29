@@ -16,6 +16,7 @@ source = Path(sys.argv[1])
 EYES = ('left', 'right')
 SCENE = ('check_scene.py', 'chk0')
 FLOOR = ('check_scene.py', 'pln0', '--floor-only')
+COLOURS = ('floor.py', 'chk0', 'fpl0')
 FOVEA = ('fovea.py', '.', 'chk0:fov0:zones', 'pln0:fpl0:probe')
 BALLS = ('one_ball.py', 'sph_app_left.png', 'sph_mesh_left.png', 'sph_app_right.png', 'sph_mesh_right.png')
 
@@ -45,26 +46,36 @@ def copied(old, new): return lambda path: shutil.copy(str(path).replace(new, old
 def black_away(path):
     # only what no eye looks at: the fovea stays as it was
     prefix, eye = path.stem.split('_')[0], EYES.index(path.stem.split('_')[-1])
-    gx, gy, r0 = json.loads((path.parent / f'{prefix}_fovea.json').read_text())[4 * eye:4 * eye + 3]
+    gx, gy, r0 = json.loads((path.parent / f'{prefix}.json').read_text())['fovea'][4 * eye:4 * eye + 3]
     pixels = read(path)
     ys, xs = np.mgrid[0:pixels.shape[0], 0:pixels.shape[1]] + 0.5
     pixels[np.hypot(xs - gx, ys - gy) > r0] = 0
     write(path, pixels)
 
 
-def without_lines(path):
-    pixels = read(path)
-    half = pixels.shape[1] // 2
-    # what is thinner than the opening goes: the white lines
-    pixels[:, :half] = ndimage.grey_opening(pixels[:, :half], size=(9, 9, 1))
-    write(path, pixels)
+def lines(rows, columns, black=False):
+    def change(path):
+        pixels = read(path)
+        part = pixels[rows, columns]
+        # what is thinner than the opening goes: the white lines
+        without = ndimage.grey_opening(part, size=(9, 9, 1))
+        pixels[rows, columns] = np.where((part.mean(-1) - without.mean(-1) > 10)[..., None], 0, part) if black else without
+        write(path, pixels)
+    return change
+
+
+ALL, LEFT, TOP = slice(None), slice(None, 500), slice(None, 550)
 
 
 FAULTS = [
     ('one eye got the other\'s picture', one(copied('left', 'right'), 'chk0_app_right'), SCENE),
     ('no picture', both(black, 'chk0_app'), SCENE),
     ('Godot\'s lines everywhere, so that every white pixel has one', both(copied('domain', 'floor'), 'pln0_floor'), FLOOR),
-    ('the app\'s lines missing from half of the picture', both(without_lines, 'pln0_app'), FLOOR),
+    ('the app\'s lines missing from half of the picture', both(lines(ALL, LEFT), 'pln0_app'), FLOOR),
+    ('the app\'s lines black in half of the picture', both(lines(ALL, LEFT, black=True), 'pln0_app'), FLOOR),
+    ('the lines seen through the throat missing in one eye', one(lines(TOP, ALL), 'chk0_app_right'), COLOURS),
+    ('the lines seen through the throat black in one eye', one(lines(TOP, ALL, black=True), 'chk0_app_left'), COLOURS),
+    ('the scene of another eye with foveation', one(copied('left', 'right'), 'fpl0_app_right'), COLOURS),
     ('the cube\'s pictures missing', both(missing, 'chk0_cube'), SCENE),
     ('no ball', both(copied('pln0', 'chk0'), 'chk0_app'), SCENE),
     ('the floor black away from the fovea', both(black_away, 'fpl0_app'), FOVEA),
@@ -75,13 +86,13 @@ FAULTS = [
     ('no ball in one eye', one(black, 'sph_app_right'), BALLS),
     ('nothing to compare', lambda folder: None, BALLS[:1]),
 ] + [(f'the {eye} eye {by:+d} px {"right" if axis else "down"}', one(shifted(by, axis), f'pln0_app_{eye}'), FLOOR)
-     for eye in EYES for axis in (0, 1) for by in (2, -2)]
+     for eye in EYES for axis in (0, 1) for by in (1, -1)]
 failed = 0
-for name, spoil, (script, *args) in [('sound pictures', lambda folder: None, c) for c in (SCENE, FLOOR, FOVEA, BALLS)] + FAULTS:
+for name, spoil, (script, *args) in [('sound pictures', lambda folder: None, c) for c in (SCENE, FLOOR, COLOURS, FOVEA, BALLS)] + FAULTS:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         for prefix in ('chk0', 'pln0', 'fov0', 'fpl0', 'sph'):
-            for path in source.glob(prefix + '_*'):
+            for path in source.glob(prefix + '[_.]*'):
                 shutil.copy(path, folder)
         spoil(folder)
         run = subprocess.run([sys.executable, HERE.resolve() / script, *args], cwd=folder,

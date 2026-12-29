@@ -28,9 +28,9 @@ extends SceneTree
 ## floor coloured by gravity, also the field lines with their arrows).
 ## fov: foveated rendering on (foveation.gd) at FOV_LEVELS[case], in case 1 with the eyes tracked
 ## looking off the middle (FOV_GAZE: tracked through the whole run if a group has fov; without
-## foveation nothing reads the gaze); with mode "app" each eye's fovea goes into
-## <dir>/<prefix>_fovea.json (Foveation.fovea: [g's pixel x, y, r0, m] per eye), for
-## tools/compare/fovea.py.
+## foveation nothing reads the gaze). With mode "app" what the picture is worked out by goes into
+## <dir>/<prefix>.json, for tools/compare/floor.py, and in it each eye's fovea (Foveation.fovea: [g's
+## pixel x, y, r0, m]), for check_scene.py and fovea.py.
 
 const U := preload("res://tests/util.gd")
 # the overlay's nodes each mode shows (CheckScene.show_only)
@@ -125,9 +125,8 @@ func _process(_delta: float) -> bool:
 	if frames == due:
 		var s: Array = shots[shot]
 		U.save_eyes(main, dir.path_join(s[0]), s[1])
-		if s[4] and s[1] == "app":
-			var f := FileAccess.open(dir.path_join(s[0]) + "_fovea.json", FileAccess.WRITE)
-			f.store_string(JSON.stringify(Array(main.foveation.fovea)))
+		if s[1] == "app":
+			_dump(dir.path_join(s[0]))
 		print("saved ", s[0], " ", s[1])
 		if shot == shots.size() - 1:
 			U.finish(self, hmd)
@@ -147,6 +146,20 @@ func _arrived() -> void:
 	U.check("case %d walked, flew and turned its way" % case, feet.distance_to(want[0]) < 0.01
 			and v.standing == want[1] and (v.frame[0] as Vector4).distance_to(want[2]) < 0.01,
 			"%s, %s, %s" % [feet, "standing" if v.standing else "flying", v.frame[0]])
+
+
+## What the picture is worked out by (tools/compare/floor.py; its fovea for fovea.py too), with the balls and
+## the cube (CheckScene's): what shows them is left out there.
+func _dump(prefix: String) -> void:
+	var d := U.rays(main, hmd)
+	var yaw := CheckScene.CUBE_YAW
+	for b: Array in main.renderer.bodies:
+		if b[0] == "ball":
+			d.balls.append({"c": U.v4(b[1]), "r": b[2]})
+		else:
+			d.cubes.append({"c": U.v4(b[1]), "half": b[2], "e1": [cos(yaw), sin(yaw), 0.0, 0.0], "e2": [-sin(yaw), cos(yaw), 0.0, 0.0]})
+	d.view = U.seen(main)
+	U.save_json(d, prefix + ".json")
 
 
 ## What picture s draws: each setting a picture can differ in, set to its.
