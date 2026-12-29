@@ -8,6 +8,14 @@
 }
 GODOT=${GODOT:-$(command -v godot)}
 [ -x "$GODOT" ] || { echo "no Godot at $GODOT" >&2; exit 2; }
+# All that draws here draws in software, on the PC as in CI: a driver someone chose by hand in the
+# flake's shell goes no further. Only --radv (test_session) takes the PC's video card, which also draws
+# the desktop: on 2026-12-26 both hung while tests ran on it, why is unknown (#354).
+unset VK_DRIVER_FILES
+[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
+	echo "the tools need the flake's lavapipe, not VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-}" >&2
+	exit 2
+}
 OUTS=$REPO/.wt/.out
 mkdir -p "$OUTS"
 # runs' folders a day old go: nothing else deletes them (the tools' timeouts end a run sooner)
@@ -101,9 +109,8 @@ radv_device() {
 	' <<<"$info"
 }
 
-# Before any render of a suite: its own data and logs in TEST_TMP, and what draws. That is the flake's
-# software Vulkan, on the PC as in CI. Only --radv takes the PC's video card, which also draws the
-# desktop: on 2026-12-26 both hung while tests ran on it, why is unknown (#354).
+# Before any render of a suite: its own data and logs in TEST_TMP, and the device godot_x is to find in
+# Godot's log.
 radv_gpu=
 test_device=    # adreno_stats.sh uses godot_x separately with Turnip
 test_session() {   # [--radv]
@@ -116,18 +123,13 @@ test_session() {   # [--radv]
 	fi
 	test_tmp || return 2
 	SHADERS=${SHADERS:-$TEST_TMP/shaders}
-	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY VK_DRIVER_FILES
+	unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY
+	test_device=".*llvmpipe"
 	if [[ ${1:-} == --radv ]]; then
 		radv_gpu=$(radv_device) || { echo "--radv needs a discrete AMD GPU" >&2; return 2; }
 		export VK_ICD_FILENAMES="$RADV_ICD" MESA_VK_WSI_DEBUG=sw
 		test_device="#$radv_gpu: .*RADV"
-		return 0
 	fi
-	test_device=".*llvmpipe"
-	[[ ${VK_ICD_FILENAMES:-} == */lvp_icd*.json && -r $VK_ICD_FILENAMES ]] || {
-		echo "tests need the flake's lavapipe, not VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-}" >&2
-		return 2
-	}
 }
 # godot_x LOG LIMIT [Godot arguments...]: a run without a headset. Its exit status is 0 only if the
 # script made a check and reached its verdict with no failure and no unexpected error line

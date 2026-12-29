@@ -319,6 +319,7 @@ reject "usage: tools/test_stereo.sh" tools/test_stereo.sh --radv --full
 # What draws in the tests, on a PC with a discrete AMD card and an integrated one. Never open a real
 # device: vulkaninfo and Godot are stubs that note who asked for which driver, and draw nothing.
 like_the_pc() {
+	unset CI
 	export WORMHOLE_SHELL=nix XR_RUNTIME_JSON=$PWD/openxr_monado.json VK_LOADER_LAYERS_DISABLE='~implicit~'
 	export VK_ICD_FILENAMES=$PWD/lvp_icd.test.json RADV_ICD=$PWD/radeon.json DRIVERS=$PWD/drivers
 	export DISPLAY=:unused WAYLAND_DISPLAY=unused VK_DRIVER_FILES=/unused
@@ -340,7 +341,8 @@ EOF
 cat > bin/fake_godot <<'EOF'
 #!/usr/bin/env bash
 [[ " $* " != *" --import "* ]] || exit 0
-echo "godot ${VK_ICD_FILENAMES##*/}${MESA_VK_WSI_DEBUG:+ $MESA_VK_WSI_DEBUG}$(grep -o -- ' --gpu-index [0-9]*' <<<"$*")" >> "$DRIVERS"
+driver=${VK_DRIVER_FILES:-$VK_ICD_FILENAMES}     # as the Vulkan loader takes them
+echo "godot ${driver##*/}${MESA_VK_WSI_DEBUG:+ $MESA_VK_WSI_DEBUG}$(grep -o -- ' --gpu-index [0-9]*' <<<"$*")" >> "$DRIVERS"
 EOF
 chmod +x bin/vulkaninfo bin/fake_godot
 (
@@ -366,8 +368,14 @@ chmod +x bin/vulkaninfo bin/fake_godot
 	done
 	rm -r ref
 	reject Monado env XR_RUNTIME_JSON=/dev/null tools/test.sh grab
+	# A driver chosen by hand in the flake's shell. The OpenXR test has no --radv.
+	for suite in test test_stereo test_openxr repeats; do
+		reject "need the flake's lavapipe" env VK_ICD_FILENAMES="$RADV_ICD" GODOT="$PWD/bin/fake_godot" "tools/$suite.sh"
+	done
 	# Both devices use RADV. Success on the integrated one is still wrong.
 	(
+		ROOT=$PWD
+		. tools/env.sh
 		test_session --radv
 		run_godot_x() { echo "Vulkan 1.4 - Using Device #0: AMD - Integrated (RADV)" > "$2"; }
 		if godot_x wrong.log 10; then exit 1; fi
