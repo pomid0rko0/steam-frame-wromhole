@@ -69,10 +69,8 @@
 
 layout(set = 0, binding = 0) uniform sampler2D g_tab;   // geo.gdshaderinc's sweep table, linear: PATHS
 layout(set = 0, binding = 1, std140) uniform Params {
-	vec4 prof;          // g_prof
-	vec4 prof2;         // g_prof2
+	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 floor_;        // (g_lift, g_beta)
 	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	vec4 px;            // a pixel's angle at the middle of each eye's picture, rad; what share of one is culled
@@ -145,10 +143,10 @@ layout(set = 1, binding = 15, std430) buffer Cyl6 { uint v[]; } cyl6;
 layout(set = 1, binding = 16, std430) buffer Cyl7 { uint v[]; } cyl7;
 #endif
 
-#define g_prof zp.prof
-#define g_prof2 zp.prof2
+#define g_prof zp.space[0]
+#define g_prof2 zp.space[1]
 #define g_tabx zp.tabx
-#define g_lift zp.floor_.x
+#define g_lift zp.space[2].x
 
 #include_geo_and_zone
 

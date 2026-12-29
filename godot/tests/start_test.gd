@@ -81,10 +81,10 @@ func _told() -> Dictionary:
 	var out := {}
 	var materials := main.renderer.materials()
 	for i in materials.size():
-		var has := ["g_prof", "g_prof2", "g_tabx", "g_lift", "g_beta"].map(materials[i].get_shader_parameter)
+		var has := ["g_space", "g_tabx"].map(materials[i].get_shader_parameter)
 		out["%s %d" % [materials[i].shader.resource_path.get_file(), i]] = has
 	for pass_: CompositorEffect in [main.foveation, main.renderer.zone_sections]:
-		out[pass_.get_script().resource_path.get_file()] = [pass_._space, pass_._floor]
+		out[pass_.get_script().resource_path.get_file()] = [pass_._space, pass_._tabx]
 	return out
 
 

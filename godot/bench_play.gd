@@ -12,6 +12,9 @@ extends RefCounted
 const REST := [Vector3(-0.22, -0.32, -0.38), Vector3(0.22, -0.32, -0.38)]
 const THROW := 1.2       # s from one throw to the next
 const PULL := 2.0        # s from one pull to the next
+const CHOICES := "user://bench_settings.cfg"    # what the script chooses in the menu, apart from the wearer's
+const LOWEST := -1.0     # m: how far the menu's row takes the throat's centre down (_height)
+const HIGHEST := 1.0     # and up again: the floor goes through the throat all the way
 
 var main: Main
 var step := {}           # the one running, {} between steps
@@ -37,6 +40,10 @@ func steps() -> Array[Dictionary]:
 		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
 		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
 		{"secs": 4.0, "what": "turning round", "input": _turn_round},
+		# the demo's toys lie under the throat, and the menu's row brings it down on them
+		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
+		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
+		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
 	]
 
 
@@ -49,11 +56,13 @@ func start() -> void:
 		main.set_gravity_view(0)
 	main.hold = false
 	main.controls_from = _controls
+	main.menu.choices = CHOICES
 
 
 func stop() -> void:
 	step = {}
 	main.controls_from = Controls.devices
+	main.menu.choices = Menu.SETTINGS
 	main.smooth_turn = _smooth
 	main.viewer.gravity = _fall
 	main.hands.empty()
@@ -171,3 +180,40 @@ func _fly_out(c: Controls) -> void:
 
 func _turn_round(c: Controls) -> void:
 	c.right.stick.x = 1.0 if t < 2.0 else 0.0
+
+
+## The toys come to rest first, those thrown too.
+func _lower(c: Controls) -> void:
+	if t < 0.05:
+		main.viewer.gravity = _fall
+		c.right.down.append(&"ax_button")
+	if t < 1.5:
+		c.left.stick.y = 1.0
+	elif t > 7.5:
+		_slide_height(c, LOWEST)
+
+
+func _height(c: Controls) -> void:
+	_slide_height(c, HIGHEST if fposmod(t, 6.0) < 3.0 else LOWEST)
+
+
+func _walk_in(c: Controls) -> void:
+	if main.menu.open:
+		if fposmod(t, 0.2) < 0.1:
+			c.left.down.append(&"menu_button")
+	else:
+		c.left.stick.y = 1.0
+
+
+## As a wearer does it: the menu opened, its cursor moved to the row, the D-pad held until the centre is at lift.
+func _slide_height(c: Controls, lift: float) -> void:
+	var menu := main.menu
+	var press := fposmod(t, 0.2) < 0.1
+	if not menu.open:
+		if press:
+			c.left.down.append(&"menu_button")
+	elif menu.picked() != "lift":
+		if press:
+			c.left.down.append(&"dpad_down")
+	elif absf(main.chosen_lift() - lift) > 0.011:
+		c.left.down.append(&"dpad_left" if main.chosen_lift() > lift else &"dpad_right")

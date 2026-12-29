@@ -34,6 +34,14 @@ const LONG := 79.37
 const FLOOR_FILLET := 3.5
 const FLOOR_THROAT := 1.6
 const FLOOR_ABOVE := -1.5
+# Where the owner's frames were late on 27 December 2026 (issue #319), on the floor in the curved zone and
+# just out of it: [where, degrees right, up, the throat's height, the head over the feet]. A longer throat
+# has the same floor by its mouths.
+const LOW_POSES := [
+	[Vector3(2.81, 0.0, 1.0), 5.0, -26.0, -2.04, 1.17],
+	[Vector3(-5.38, 0.0, -1.0), 9.0, -15.0, 0.8, 1.22],
+]
+const LOW_SECS := 8.0
 const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length (null: the menu's), its height if not main.LIFT]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
@@ -103,6 +111,9 @@ const VARIANTS := [{"label": "plain"},
 const THROAT_BALL := [0.45, 0.6, 0.3]
 const THROAT_CUBE := [-0.7, 1.4, 0.25]
 const THROAT_COLOR := Color(0.9, 0.4, 0.3)
+# the toys lying on the floor of a lowered throat: [kind, m into the cylinder from the viewer's end of it,
+# radians off the way to the viewer round the vertical axis, radius or half size]
+const LYING := [["ball", 0.7, -0.25, 0.25], ["ball", 4.5, 0.3, 0.35], ["cube", 2.0, 0.2, 0.3], ["cube", 7.0, -0.15, 0.25]]
 # the cube before the eyes: [m ahead of the head, half size]: 20 cm, its near face 30 cm away, as if
 # held, the floor and the sky all round it (one filling the view would be the cheapest frame there
 # is: its pixels only shade)
@@ -149,6 +160,12 @@ var throat := false:
 var throat_fixed := false:
 	set(v):
 		throat_fixed = v
+		if main and main.toys.enabled:
+			main.draw_toys()
+# instead of those two, toys lie on the lowered throat's floor (LYING), likewise
+var lying := false:
+	set(v):
+		lying = v
 		if main and main.toys.enabled:
 			main.draw_toys()
 var saved_lift := Main.LIFT     # before the check, which has its own poses relative to the floor
@@ -212,7 +229,9 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 			var T: Vector4 = v.x * f[0] + v.y * f[1] + v.z * f[2]
 			var g: Array = main.space.geodesic(hp[0], hp[1], T.normalized(), v.length(), [])
 			out.balls.append([main.space.embed(g[0], g[1]), Vector4(THROAT_COLOR.r, THROAT_COLOR.g, THROAT_COLOR.b, HAND_BALLS[3])])
-	if throat:
+	if lying:
+		_lying(out)
+	elif throat:
 		var sp: WormholeSpace = main.space
 		var f: Array = hp[2]
 		var fwd := -basis.z
@@ -241,6 +260,25 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 				e2 = (e2 - e2.dot(e1) * e1).normalized()
 				out.cubes.append([C, e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, d[2])])
 	return out
+
+
+func _lying(out: Dictionary) -> void:
+	var sp: WormholeSpace = main.space
+	var side := -1.0 if main.viewer.l < 0.0 else 1.0
+	var way := atan2(main.viewer.n.y, main.viewer.n.x)
+	for d: Array in LYING:
+		var n := Vector3(cos(way + d[2]), sin(way + d[2]), 0.0)
+		var f := sp.to_floor(side * (sp.Lc - d[1]), n)
+		var axes := sp.floor_frame(side, f[0], f[1])
+		var at := sp.geodesic(f[0], f[1], axes[2], d[3], axes)
+		var C := sp.embed(at[0], at[1])
+		if d[0] == "ball":
+			out.balls.append([C, Vector4(THROAT_COLOR.r, THROAT_COLOR.g, THROAT_COLOR.b, d[3])])
+		else:
+			var e1 := sp.embed_vector(at[0], at[1], at[2][0]).normalized()
+			var e2 := sp.embed_vector(at[0], at[1], at[2][1])
+			e2 = (e2 - e2.dot(e1) * e1).normalized()
+			out.cubes.append([C, e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, d[3])])
 
 
 func _near_cube(hp: Array, basis: Basis) -> Array:
@@ -295,6 +333,14 @@ func _make_tour() -> Array[Step]:
 			st.lift = lift
 			st.what += ", the centre %.1f m over the floor" % lift
 		t.append_array(steps)
+	# the hands before the chest and toys on the floor ahead, the head hardly moving
+	for p: Array in LOW_POSES:
+		var st := _st(p[0], p[0], p[1] - 3.0, p[1] + 3.0, p[2], LOW_SECS,
+				"%s, looking into the throat with toys on its floor, the centre %.1f m over the floor" % [_name(p[0]), p[3]], true, 3.0)
+		st.lift = p[3]
+		st.head = p[4]
+		st.lying = true
+		t.append(st)
 	return t
 
 
@@ -306,7 +352,7 @@ func _make_laps() -> Array[Step]:
 			var one: Array[Step] = []
 			if play:
 				for d in play.steps():
-					var st := _st(START, START, 0.0, 0.0, 0.0, d.secs, d.what, one.is_empty())
+					var st := _st(START, START, 0.0, 0.0, 0.0, d.secs, d.what, one.is_empty() or d.get("from_start", false))
 					st.play = d
 					one.append(st)
 			else:
@@ -334,7 +380,7 @@ static func _lift_of(place: Array) -> float:
 
 ## The viewer at a pose (where: PLACES' top), turned yaw degrees right, the view pitch degrees up
 ## and roll degrees about the line of sight.
-func _put(where: Variant, yaw: float, pitch: float, roll := 0.0) -> void:
+func _put(where: Variant, yaw: float, pitch: float, roll := 0.0, height := HEAD) -> void:
 	if play:
 		# Only ever back to the start, on the feet: the game goes on, and place_head's tilted room is for a still scene.
 		play.step = {}
@@ -347,7 +393,7 @@ func _put(where: Variant, yaw: float, pitch: float, roll := 0.0) -> void:
 	var xy := Vector2(stand.x, stand.y)
 	var fwd: Vector3 = main.START_FORWARD if where is float else -Vector3(xy.x, xy.y, 0.0).normalized()
 	main.viewer.stand_at(stand.z, xy, Vector3.BACK.cross(-fwd), -fwd)
-	var hp := main.viewer.head(HEAD)
+	var hp := main.viewer.head(height)
 	main.place_head(hp[0], hp[1], hp[2], yaw, pitch, roll)
 
 
@@ -858,6 +904,8 @@ func _tour_step(i: int) -> void:
 	step = i
 	phase_t = 0.0
 	near = tour[i].near
+	lying = tour[i].lying
+	hand_balls = lying
 	report.start_step(tour[i].recover)
 	counting = not tour[i].recover
 	if tour[i].length > 0.0 and not is_equal_approx(2.0 * main.space.Lc, tour[i].length):
@@ -884,7 +932,7 @@ func _tour_pose(s: Step, t: float) -> void:
 	pose = [_between(s.at[0], s.at[1], k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale))]
-	_put(pose[0], pose[1], pose[2], pose[3])
+	_put(pose[0], pose[1], pose[2], pose[3], s.head)
 
 
 func _tour(delta: float) -> void:
@@ -1076,6 +1124,7 @@ static func _list(v: Array) -> String:
 ## As it runs: the foveation chosen in the menu, no cube, no bodies in the throat.
 func _restore() -> void:
 	near = false
+	lying = false
 	hand_balls = false
 	throat_fixed = false
 	throat = false
@@ -1154,4 +1203,6 @@ class Step:
 	var play := {}                  # BenchPlay.steps
 	var what: String
 	var near := false               # the cube before the eyes
+	var lying := false              # toys on the throat's floor, the hands' balls before the chest
+	var head := HEAD
 	var lift := Main.LIFT           # the throat's centre over the floor. A step that differs recovers first
