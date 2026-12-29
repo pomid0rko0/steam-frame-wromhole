@@ -348,7 +348,7 @@ func _make_tour() -> Array[Step]:
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
 	for lap in laps:
-		for length: float in [saved_length, LONG]:
+		for length: float in ([saved_length] if play else [saved_length, LONG]):
 			var one: Array[Step] = []
 			if play:
 				for d in play.steps():
@@ -1020,6 +1020,9 @@ func _tour_summary() -> String:
 
 
 func _toured() -> void:
+	for line: String in main.sched:
+		Journal.frame(line)
+	main.sched.clear()
 	var observed := steam.summary(false)
 	if steam.reason == "":
 		for n in steam.steps:
