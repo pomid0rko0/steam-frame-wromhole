@@ -4,8 +4,9 @@ extends CompositorEffect
 ## nothing was drawn on. A colour that is not a number comes out of a unorm target black, and an
 ## undrawn pixel keeps the clear colour, black in the game: here it is NOTHING, so the two are told
 ## apart. The scene's own darkest colours (a cube's edge in the shade, the arrows' outline) are far over BLACK.
-## Also those the zone bodies' shader drops, its numbers for them being no colour: in the game what is behind
-## shows there, here they are DROPPED (body.gdshaderinc, ZONE_MARK).
+## Also, of the zone's bodies drawn by the marked programs (zone_mark.gdshaderinc), those that the game drops, its numbers for them
+## being no colour (DROPPED), and those that are not where the light from their point comes in (ASTRAY). The bodies' other pixels are blue
+## there, and with aimed the watch looks for them where VertexWatch says that a body has to be and nothing else can be before it.
 ## And at the points asked for (marks), whether what is there is MARK: a body whoever drives the scene knows is seen there.
 ##
 ## Two ways, for the driver draws them apart (scene/eyes.gd):
@@ -31,23 +32,34 @@ const NO_MARK := Vector2(-1.0, -1.0)
 const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
-enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
+const HOLE := 64                # pixels DROPPED or ASTRAY in a picture that show: triangles of next to no area lose one now and then
+const SOLID := 2                # pixels: ASTRAY is only one with others so far off on all four sides, a shape and no thread: along the far
+								# images, turned many times round the throat, lone ones of a flat triangle are a few pixels off
+enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, ASTRAY_L, ASTRAY_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, AIMED_L, AIMED_R, LOST_L, LOST_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
 #version 450
 #define %s
 const int EDGE = %d;
 const int MARKS = %d;
+const int SOLID = %d;
 #ifdef GATE
 layout(local_size_x = 1) in;
+#elif defined(AIMED)
+layout(local_size_x = 64) in;
 #else
 layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 layout(set = 0, binding = 0) uniform sampler2DArray eyes;
-layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], dropped[2], asked[2], missing[2], x0[2], y0[2], x1[2], y1[2]; } c;
+layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], dropped[2], astray[2], asked[2], missing[2], aimed[2], lost[2], x0[2], y0[2], x1[2], y1[2]; } c;
 layout(set = 0, binding = 2, std430) buffer Kept { uint id, w, h, pad; uint rgba[]; } k;
 #ifndef KEEP
 layout(set = 0, binding = 3, std430) buffer Args { uint x, y, z, held; } a;
 layout(set = 0, binding = 4, std430) buffer Known { uint bits[]; } known;
+#endif
+#ifdef AIMED
+const int AIMS = %d, AIMS_ALL = %d;
+layout(set = 0, binding = 5, std430) buffer Aims { vec4 aim[]; };       // VertexWatch's
+layout(set = 0, binding = 6, std140) uniform Own { %s } own;
 #endif
 layout(push_constant, std430) uniform Push { ivec2 size; uint id, enough; float dark, light; int learn; float pure; vec2 marks[2 * MARKS]; } p;
 #ifndef KEEP
@@ -86,7 +98,38 @@ void main() {
 		atomicAdd(c.undrawn[at.z], 1u);
 	} else if (v.r < 0.01 && v.g > 0.99 && v.b < 0.01) {
 		atomicAdd(c.dropped[at.z], 1u);
+	} else if (v.r < 0.01 && v.g > 0.99 && v.b > 0.99) {
+		bool solid = true;
+		for (int i = 0; i < 4 && solid; i++) {
+			ivec2 q = clamp(at.xy + SOLID * ivec2(ivec4(1, -1, 0, 0)[i], ivec4(0, 0, 1, -1)[i]), ivec2(0), p.size - 1);
+			vec3 w = p.light * texelFetch(eyes, ivec3(q, at.z), 0).rgb;
+			solid = w.r < 0.01 && w.g > 0.99 && w.b > 0.99;
+		}
+		if (solid) atomicAdd(c.astray[at.z], 1u);
 	}
+#elif defined(AIMED)
+	int first = AIMS * int(gl_GlobalInvocationID.x);       // an image of a body in an eye
+	if (first >= AIMS_ALL) return;
+	int z = first / (AIMS_ALL / 2), asked = 0, found = 0;
+	for (int i = first; i < first + AIMS; i++) {
+		if (aim[i].w < 1.5) continue;
+		vec4 to = own.proj[z] * vec4(own.eye_off[z].xyz + aim[i].xyz, 1.0);
+		ivec2 q = clamp(ivec2((0.5 + 0.5 * to.xy / to.w) * vec2(p.size)), ivec2(1), p.size - 2);
+		if (hidden(q, z)) continue;
+		asked++;
+		// of one colour only: blue, the red body, a pixel dropped
+		bool on = false;
+		for (int k = 0; k < 9 && !on; k++) {
+			vec3 v = p.light * texelFetch(eyes, ivec3(q + ivec2(k %% 3, k / 3) - 1, z), 0).rgb;
+			float most = max(v.r, max(v.g, v.b));
+			on = most > p.dark && most > p.pure * (v.r + v.g + v.b - most);
+		}
+		found += on ? 1 : 0;
+	}
+	if (asked < 2) return;
+	atomicAdd(c.aimed[z], 1u);
+	// one place alone may be beside a sliver that bends
+	if (asked - found > 1) atomicAdd(c.lost[z], 1u);
 #elif defined(GATE)
 	c.id = p.id;
 	for (int i = 0; i < 2 * MARKS; i++) {
@@ -99,7 +142,7 @@ void main() {
 		c.asked[z]++;
 		if (!(v.r > p.dark && v.r > p.pure * max(v.g, v.b))) c.missing[z]++;
 	}
-	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] >= p.enough;
+	bool keep = a.held == 0u && c.black[0] + c.black[1] + c.undrawn[0] + c.undrawn[1] + c.missing[0] + c.missing[1] + c.lost[0] + c.lost[1] >= p.enough || p.enough == 1u && max(c.dropped[0] + c.dropped[1], c.astray[0] + c.astray[1]) >= %du;
 	a.x = keep ? (k.w + 7u) / 8u : 0u;
 	a.y = keep ? (k.h + 7u) / 8u : 0u;
 	a.z = keep ? 2u : 0u;
@@ -120,6 +163,7 @@ var learn := false              # the pixels black now belong to the lenses' hid
 var enough := 1                 # bad pixels in both eyes together that make a picture worth keeping
 var marks := PackedVector2Array()   # the frame's: MARKS points of the left eye's picture, then of the right's, (0, 0) its top
 								# left corner, (1, 1) the other, where MARK has to be; NO_MARK: none. Empty: none at all
+var aimed: VertexWatch          # the frame's: whether its bodies are seen is asked too, null: not. The marked programs have to draw them
 var report: Callable            # (counts: PackedInt32Array, by the enum), on the main thread, each frame watched
 var picture: Callable           # (id: int, [left, right]: Image), on the main thread, each picture kept
 
@@ -218,9 +262,9 @@ func _notification(what: int) -> void:
 
 func _build() -> bool:
 	_rd = RenderingServer.get_rendering_device()
-	for kind in ["COUNT", "GATE", "KEEP"]:
+	for kind in ["COUNT", "GATE", "KEEP", "AIMED"]:
 		var src := RDShaderSource.new()
-		src.source_compute = SHADER % [kind, EDGE, MARKS, SHRINK]
+		src.source_compute = SHADER % [kind, EDGE, MARKS, SOLID, VertexWatch.AIMS, VertexWatch.AIMS_ALL, VertexWatch.OWN, HOLE, SHRINK]
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("pixel watch: " + spirv.compile_error_compute)
@@ -290,6 +334,8 @@ func _render_callback(_type: int, data: RenderData) -> void:
 		points.append(NO_MARK)
 	push.append_array(points.to_byte_array())
 	_pass("COUNT", tex, push, [_counts, _kept, _args, _known], Vector3i(ceili(size.x / 8.0), ceili(size.y / 8.0), 2))
+	if aimed and aimed._count != Vector2i.ZERO and aimed._aims.is_valid():  # with no body it leaves the last places there
+		_pass("AIMED", tex, push, [_counts, _kept, _args, _known, aimed._aims], Vector3i(ceili(VertexWatch.AIMS_ALL / VertexWatch.AIMS / 64.0), 1, 1), aimed._own)
 	_pass("GATE", tex, push, [_counts, _kept, _args, _known], Vector3i.ONE)
 	_pass("KEEP", tex, push, [_counts, _kept], Vector3i.ZERO)
 	_rd.buffer_get_data_async(_counts, _read)
@@ -300,7 +346,7 @@ func _render_callback(_type: int, data: RenderData) -> void:
 
 
 ## groups zero: as many as GATE wrote.
-func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], groups: Vector3i) -> void:
+func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], groups: Vector3i, uniforms := RID()) -> void:
 	var eyes := RDUniform.new()
 	eyes.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 	eyes.add_id(_sampler)
@@ -311,6 +357,12 @@ func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], g
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 		u.binding = us.size()
 		u.add_id(r)
+		us.append(u)
+	if uniforms.is_valid():
+		var u := RDUniform.new()
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+		u.binding = us.size()
+		u.add_id(uniforms)
 		us.append(u)
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
@@ -326,7 +378,7 @@ func _pass(kind: String, tex: RID, push: PackedByteArray, buffers: Array[RID], g
 func _read(bytes: PackedByteArray) -> void:
 	var n := bytes.to_int32_array()
 	report.call_deferred(n)
-	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] >= enough:
+	if n[BLACK_L] + n[BLACK_R] + n[UNDRAWN_L] + n[UNDRAWN_R] + n[MISSING_L] + n[MISSING_R] + n[LOST_L] + n[LOST_R] >= enough or enough == 1 and maxi(n[DROPPED_L] + n[DROPPED_R], n[ASTRAY_L] + n[ASTRAY_R]) >= HOLE:
 		_wanted = true
 
 

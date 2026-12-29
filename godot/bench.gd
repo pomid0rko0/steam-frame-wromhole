@@ -405,6 +405,10 @@ func start_if_asked() -> void:
 	var mode: String = asked
 	asked = null
 	if mode == "--pixels" or mode.begins_with("--pixels="):
+		if not main.toys.enabled:
+			push_error("The flight that watches the picture needs the ordinary build: the check's bodies would be in its way.")
+			get_tree().quit(1)
+			return
 		pixels = BenchPixels.new()
 		if mode != "--pixels":
 			pixels.laps = maxi(mode.trim_prefix("--pixels=").to_int(), 1)

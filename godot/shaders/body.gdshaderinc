@@ -149,6 +149,9 @@ varying float v_way;    // the light's way to the eye
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
 #include "res://shaders/floor_hides.gdshaderinc"
+#ifdef ZONE_MARK
+#include "res://shaders/zone_mark.gdshaderinc"
+#endif
 #endif
 
 void vertex() {
@@ -267,6 +270,10 @@ void vertex() {
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
+#ifdef ZONE_MARK
+	v_at = P;
+	v_which = vec2(float(slot), float(image));
+#endif
 	vec4 q = P - C;
 #ifdef BALL
 	nrm = q;
@@ -448,8 +455,7 @@ void fragment() {
 	// a vertex an absurd way off: a colour below nought, which would show black too
 	bool off = !geo_finite(col.r + col.g + col.b) || min(col.r, min(col.g, col.b)) < 0.0;
 #ifdef ZONE_MARK
-	// not in the game: the check of the picture in flight counts these pixels (BenchPixels), so they come out green
-	if (off) col = vec3(0.0, 1.0, 0.0);
+	col = zone_mark(col, off, zone_astray(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, VIEWPORT_SIZE, INV_VIEW_MATRIX, EYE_OFFSET, PROJECTION_MATRIX, int(VIEW_INDEX)));
 	off = false;
 #endif
 #ifdef CUBE

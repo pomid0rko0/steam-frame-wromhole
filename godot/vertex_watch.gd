@@ -22,6 +22,8 @@ extends CompositorEffect
 ## closed forms), and if that is in the picture and the image is as thick as the game draws them from, a triangle has to be
 ## there.
 ## And the triangles: vertices each in its place and joined wrong draw the same shape, across a ring of an image.
+## What the game's own vertex program then makes of the same numbers it can't tell. That is asked of the pixels: PixelWatch, with the
+## places from here (AIM), and zone_mark.gdshaderinc.
 ## Not judged: the bodies in the flat universes, the tail of the images (zone_tail.gdshader), the beams and the
 ## field lines; nor looked for, a body that peeks into the picture by its edge alone, none of those points in it.
 
@@ -29,9 +31,19 @@ extends CompositorEffect
 # runs just under a cube's face, the nodes beside that line stay on it, up to 3 mm under the face (zc_on_cube says why)
 const SURFACE := [0.005, 0.01]
 const ANGLE := 5e-4             # rad: under half a pixel at the middle of the headset's picture (ref/test_gpu.py, DIRECTION)
+const OWN := """
+	vec4 eye[2];            // l, n
+	vec4 axes[6];           // the camera's right, up, back carried to each eye
+	mat4 inv_view;
+	vec4 eye_off[2];
+	mat4 proj[2];
+	vec4 px;                // a pixel's angle at the middle of each eye's picture
+	vec4 count;             // balls, cubes
+"""                             # then the bodies (JUDGE)
 const PLACE := 0.002            # or as far aside at the body, of its radius or half size: beside a near one the angle is nothing
 const LENGTH := 0.01            # of the length
 const AIMS := 7                 # JUDGE's
+const AIMS_ALL := AIMS * 2 * Renderer.BODY_SLOTS * Renderer.ZONE_IMAGES     # both eyes'
 const TABLES := """
 #version 450
 // counted by group: balls in the left eye, in the right, cubes likewise
@@ -68,17 +80,9 @@ layout(set = 0, binding = 1, std140) uniform Params {
 	vec4 prof, prof2, tabx, head_nl, head_p, head_fr[3], floor_;
 } zp;
 // what the watch was told (expect), and the eyes as Godot draws them
-layout(set = 0, binding = 2, std140) uniform Own {
-	vec4 eye[2];            // l, n
-	vec4 axes[6];           // the camera's right, up, back carried to each eye
-	mat4 inv_view;
-	vec4 eye_off[2];
-	mat4 proj[2];
-	vec4 px;                // a pixel's angle at the middle of each eye's picture
-	vec4 count;             // balls, cubes
-	vec4 body[4 * BODY_SLOTS];  // centre, two axes, (size)
+layout(set = 0, binding = 2, std140) uniform Own { %s	vec4 body[4 * BODY_SLOTS];  // centre, two axes, (size)
 } own;
-layout(set = 0, binding = 10, std430) buffer Aims { vec4 aim[]; };      // AIMS an image: where the light comes in from, by the camera; w: a triangle has to be there
+layout(set = 0, binding = 10, std430) buffer Aims { vec4 aim[]; };      // AIMS an image: where the light comes in from, by the camera; w: a triangle has to be there, 2: and its body has to be seen there
 layout(set = 0, binding = 11, std430) buffer Covers { uint cover[]; };  // a bit an aim, and from PIECES on one an eighth of the mesh drawn
 const int PIECES = 8;
 const int AIMS = 7;
@@ -289,6 +293,7 @@ const AIM := """
 layout(local_size_x = 16) in;
 const float PART = 0.7;         // of the size: this far from the middle a point is still inside, a cube too
 const float ALONG[] = float[](-0.95, -0.5, 0.5, 0.95);      // and these, the way an image is longest: only an end of it may be in the picture
+const float SEEN_PX = 6.0;      // an image so thick shows pixels wherever the points to either side of its middle are
 const float SURE = 1.2;         // of the thickness the game draws an image from (ZoneSections.CULL_PX): by this measure, this much more
 void main() {
 	int s = int(gl_GlobalInvocationID.x) / ZONE_IMAGES, j = int(gl_GlobalInvocationID.x) % ZONE_IMAGES, z = int(gl_GlobalInvocationID.y);
@@ -335,12 +340,16 @@ void main() {
 		atomicAdd(o.doubt[(s >= int(own.count.x) ? 2 : 0) + z], 1u);
 		return;
 	}
-	bool drawn = thick >= SURE * CULL_PX * (z == 0 ? own.px.x : own.px.y) * ahead * ahead;
+	float pixel = (z == 0 ? own.px.x : own.px.y) * ahead * ahead;
+	bool drawn = thick >= SURE * CULL_PX * pixel;
+	// light that leaves the zone never comes back: to an eye in it nothing out in a flat universe is before a body all in it, nor is
+	// the floor where it is not in the zone. So such a body has to be seen, or another of the zone before it
+	bool seen = drawn && thick >= SEEN_PX * pixel && le < g_prof.w && abs(lq) + reach < g_prof.w && g_lift > g_prof2.x;
 	for (int k = 0; k < AIMS; k++) {
 		vec3 d = vec3(dot(D[k], own.axes[3 * z]), dot(D[k], own.axes[3 * z + 1]), dot(D[k], own.axes[3 * z + 2]));
 		vec4 c = own.proj[z] * vec4(own.eye_off[z].xyz + len[k] * d, 1.0);
 		bool there = geo_finite(c.x + c.y + c.w) && c.w > 0.0 && max(abs(c.x), abs(c.y)) < 0.99 * c.w;
-		if (there && drawn) aim[AIMS * at + k] = vec4(d, 1.0);
+		if (there && drawn) aim[AIMS * at + k] = vec4(d, seen && k != 3 && k != AIMS - 1 ? 2.0 : 1.0);     // not those by its ends
 	}
 }
 """
@@ -674,7 +683,7 @@ func _build() -> bool:
 	var defs := "#version 450\n#define LISTS_N %d\n#define CUBES_FROM %d\n#define RIBBON %d\n#define VERTICES %d\n#define CULL_PX %f\n" % [
 			lods.size(), kinds.find(1), Renderer.ZONE_RIBBON, most, ZoneSections.CULL_PX]
 	tables = tables.replace("#version 450\n", defs + text.call("layout")) + "\n"
-	var judge: String = tables + JUDGE % [text.call("geo"), text.call("zone")]
+	var judge: String = tables + JUDGE % [OWN, text.call("geo"), text.call("zone")]
 	var sources := {"count": tables + COUNT, "aim": judge + AIM, "check": judge + CHECK, "tally": judge + TALLY}
 	for kind: String in sources:
 		var src := RDShaderSource.new()
@@ -698,9 +707,8 @@ func _build() -> bool:
 	args.resize(4 * (4 * lods.size() + 4))
 	_args = _rd.storage_buffer_create(args.size(), args, RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_own = _rd.uniform_buffer_create(16 * OWN_ROWS)
-	var images := 2 * Renderer.BODY_SLOTS * Renderer.ZONE_IMAGES
-	_aims = _rd.storage_buffer_create(16 * AIMS * images)
-	_covers = _rd.storage_buffer_create(4 * images)
+	_aims = _rd.storage_buffer_create(16 * AIMS_ALL)
+	_covers = _rd.storage_buffer_create(4 * AIMS_ALL / AIMS)
 	return true
 
 

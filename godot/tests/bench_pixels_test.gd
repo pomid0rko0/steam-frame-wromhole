@@ -18,9 +18,10 @@ var flight: BenchPixels
 var zone := {}
 var least := INF
 var most := -INF
-var effects := []               # the camera's, before the first flight
-var shaders := []               # and the zone's bodies'
-var stopping := 0               # frames of the second
+const STOPS := ["the headset moved aside, in the proof", "without its floor", "in the second way, the throat low"]
+var before := []                # _state before a flight that is stopped
+var stops := -1                 # of STOPS
+var since := 0                  # frames since that one was asked for; below 0: since it was stopped
 
 
 func _initialize() -> void:
@@ -37,7 +38,7 @@ func _initialize() -> void:
 func _process(_delta: float) -> bool:
 	frames += 1
 	var b := main.bench
-	if stopping > 0:
+	if stops >= 0:
 		return _stop(b)
 	if frames == 3:
 		# what the lenses hide: the top of either eye's picture, black over everything
@@ -55,8 +56,6 @@ func _process(_delta: float) -> bool:
 		main.camera.add_child(mask)
 		main.vis_mask = mask
 	if frames == 4:
-		effects = main.camera.compositor.compositor_effects.duplicate()
-		shaders = main.renderer.zone_mats.map(func(m: ShaderMaterial) -> Shader: return m.shader)
 		b.start_if_asked()
 		b.quit_after = false
 		flight = b.pixels
@@ -93,15 +92,17 @@ func _process(_delta: float) -> bool:
 			U.check(way + ": no black pixel", f.black_px == 0, str(f.black_px))
 			U.check(way + ": no undrawn pixel", f.undrawn_px == 0, str(f.undrawn_px))
 			U.check(way + ": both eyes see the red body, near and far", f.unseen_frames == 0, "%s points looked at, %s without it" % [f.marks, f.unseen])
+			U.check(way + ": every pixel of a body where its light comes in, none missing", f.astray_frames + f.lost_frames == 0,
+					"%d astray in a picture at most, %s of %s images lost" % [f.astray_most, f.lost, f.aimed])
 			U.check(way + ": no hole in a body", f.hole_frames == 0, "%d pixels dropped, %d in a picture at most" % [f.dropped_px, f.dropped_most])
 		U.check("through the throat", least < -main.space.L and most > main.space.L, "l %.2f to %.2f" % [least, most])
 		U.check("bodies come and go", zone.size() > 8, str(zone.size()))
 		U.check("the headset gets its pictures back", XRServer.primary_interface == hmd)
-		stopping = 1
-		main.wear = Main.Wear.new(hmd)
-		b.asked = "--pixels"
-		b.start_if_asked()
-		b.quit_after = false
+		main.set_length(12.0)
+		main.set_lift(2.0)
+		main.set_gravity_view(1)
+		main.menu._set_foveation(3)
+		_again()
 	if Time.get_ticks_msec() > LIMIT:
 		U.check("finished", false)
 		U.finish(self, hmd)
@@ -109,22 +110,63 @@ func _process(_delta: float) -> bool:
 	return false
 
 
-## Someone puts the headset on in the middle of a second flight: it stops by itself, as by the menu's row, and all is as
-## before it.
+func _again() -> void:
+	stops += 1
+	since = 0
+	before = _state()
+	main.wear = Main.Wear.new(hmd)
+	main.bench.asked = "--pixels"
+	main.bench.start_if_asked()
+	main.bench.quit_after = false
+
+
+## What a flight changes, by the game's own names.
+func _state() -> Array:
+	var r := main.renderer
+	return [XRServer.primary_interface, main.camera.compositor.compositor_effects.duplicate(), RenderingServer.get_default_clear_color(),
+			main.space.Lc, main.space.lift, r.gravity_view, main.foveation.level, main.menu.visible, main.vis_mask.visible, r.floor_quad.visible,
+			main.camera.get_children().filter(func(n: Node) -> bool: return not n.is_queued_for_deletion()),
+			r.zone_mats.map(func(m: ShaderMaterial) -> Shader: return m.shader), main.toys.world.balls.size(), main.toys.world.cubes.size(), main.hold]
+
+
+## Someone puts the headset on in the middle of a flight: it stops by itself, as by Bench.stop, and all is as before it.
 func _stop(b: Bench) -> bool:
-	stopping += 1
-	if stopping < 40:
+	if since < 0:
+		since -= 1
+		if since > -3:
+			return false
+		hmd.sensor = false          # it takes a frame to be read
+		if since > -6:
+			return false
+		var now := _state()
+		U.check("stopped %s: nothing of the flight stays" % STOPS[stops], not b.running and b.pixels == null and now == before,
+				str(range(now.size()).filter(func(i: int) -> bool: return now[i] != before[i])))
+		if stops + 1 == STOPS.size():
+			U.finish(self, hmd)
+			return true
+		_again()
 		return false
-	if stopping == 40:
-		U.check("flying again, the headset moved aside", b.running and b.pixels != null and not b.pixels.done)
-	hmd.sensor = true
-	if stopping < 44:
-		return false
-	U.check("stopped: nothing of the flight stays", not b.running and b.pixels == null and not main.hold and main.menu.visible
-			and main.camera.compositor.compositor_effects == effects and XRServer.primary_interface == hmd
-			and main.renderer.zone_mats.map(func(m: ShaderMaterial) -> Shader: return m.shader) == shaders)
-	U.finish(self, hmd)
-	return true
+	since += 1
+	var f := b.pixels
+	var there := since == 40
+	if stops == 1:
+		there = f._proof == BenchPixels.UNDRAWN and f._frame > 2
+	elif stops == 2 and since == 20:
+		f._begin(PixelWatch.SPLIT)
+		f._proof = BenchPixels.PROOF.size()
+		f._flight.drawn = 10 * roundi(BenchPixels.ROUND / BenchPixels.DT)
+	if since > 400:
+		U.check("stopped " + STOPS[stops], false, "it never came to that")
+		U.finish(self, hmd)
+		return true
+	if there:
+		U.check("flying, " + STOPS[stops], b.running and not f.done and _state() != before)
+		if stops == 1:
+			b.stop()
+		else:
+			hmd.sensor = true
+		since = -1
+	return false
 
 
 ## A flight that did not draw every picture, or judge it, or had no bodies of some kind in a round, is not clean.

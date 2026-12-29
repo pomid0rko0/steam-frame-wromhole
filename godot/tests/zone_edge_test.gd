@@ -1,19 +1,23 @@
 extends SceneTree
 ## A body out in a flat universe is a mesh for an eye out of the curved zone and the floor's pass draws it for one in it. For an
 ## eye on the very edge, to float32's last digits, one of the two has to draw it: where each left it to the other the
-## eye lost every such body for a frame, and the other eye saw them.
+## eye lost every such body for a frame, and the other eye saw them. Then the same with the mesh's l of the eye SHORT of the
+## pass's: on this GPU the two agree, on another they may not.
 ##   godot --path . --resolution 160x90 -s res://tests/zone_edge_test.gd
 
 const U := preload("res://tests/util.gd")
-const LENGTHS := [0.0, 8.0, 20.19, 80.0]    # m: the longer, the coarser l's last digit
+# the cylinder's length (m): the longer, the coarser l's last digit; whether the mesh's l is SHORT
+const CASES := [[0.0, false], [8.0, false], [20.19, false], [80.0, false], [8.0, true], [80.0, true]]
 const STEPS := 24                           # of half that digit, each way
 const HELD := 3                             # frames each
+const SHORT := "* (1.0 - 2.4e-7)"           # two of float32's last digits
+const EYE_OUT := "if (abs(el) >= g_prof.w - EDGE"   # body.gdshaderinc's, DIRECT
 
 var main: Main
 var hmd
 var frames := 0
 var step := -1
-var lost := {}                              # length -> [[steps the left eye saw no ball at, no cube, not the scene's own], the right's]
+var lost := {}                              # case -> [[steps the left eye saw no ball at, no cube, not the scene's own], the right's]
 
 
 func _initialize() -> void:
@@ -37,18 +41,32 @@ func _process(_delta: float) -> bool:
 	if step >= 0:
 		_judge(step / each, step % each)
 	step += 1
-	if step == LENGTHS.size() * each:
-		for length: float in LENGTHS:
+	if step == CASES.size() * each:
+		for c: Array in CASES:
 			for v in 2:
-				U.check("cylinder %.2f m, the %s eye on the edge: sees the ball and the cube" % [length, ["left", "right"][v]], lost[length][v].is_empty(),
-						"not at %s half digits off it" % [lost[length][v]])
+				U.check("cylinder %.2f m, the %s eye on the edge%s: sees the ball and the cube" % [c[0], ["left", "right"][v], ", nearer for the mesh" if c[1] else ""],
+						lost[c][v].is_empty(), "not at %s half digits off it" % [lost[c][v]])
 		U.finish(self, hmd)
 		return true
 	if step % each == 0:
-		main.set_length(LENGTHS[step / each])
-		lost[LENGTHS[step / each]] = [[], []]
+		var c: Array = CASES[step / each]
+		main.set_length(c[0])
+		lost[c] = [[], []]
+		if c[1] and not main.renderer.ball_mat.shader.code.contains(SHORT):
+			for m: ShaderMaterial in [main.renderer.ball_mat, main.renderer.cube_mat]:
+				_shorten(m)
 	_put(step % each / (2 * STEPS + 1), step % each % (2 * STEPS + 1) - STEPS)
 	return false
+
+
+## The mesh's program, the eye's l SHORT where it tells which side of the edge the eye is on.
+func _shorten(m: ShaderMaterial) -> void:
+	const INCLUDE := '#include "res://shaders/body.gdshaderinc"'
+	var body: String = (load("res://shaders/body.gdshaderinc") as ShaderInclude).code
+	U.check("the mesh tells the side of the edge once", body.count(EYE_OUT) == 1 and m.shader.code.count(INCLUDE) == 1)
+	var sh := Shader.new()
+	sh.code = m.shader.code.replace(INCLUDE, body.replace(EYE_OUT, EYE_OUT.replace("abs(el)", "abs(el) " + SHORT)))
+	m.shader = sh
 
 
 ## Eye v off the edge by so many halves of l's last digit there, looking out, a ball and a cube before it. Off the throat's axis,
@@ -79,4 +97,4 @@ func _judge(length: int, k: int) -> void:
 		red += int(px[i] > 40 and px[i + 1] + px[i + 2] < 10)
 		blue += int(px[i + 2] > 40 and px[i] + px[i + 1] < 10)
 	if mini(red, blue) < 60:
-		lost[LENGTHS[length]][v].append(k % (2 * STEPS + 1) - STEPS)
+		lost[CASES[length]][v].append(k % (2 * STEPS + 1) - STEPS)

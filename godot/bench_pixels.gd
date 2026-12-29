@@ -2,8 +2,9 @@ class_name BenchPixels
 extends RefCounted
 ## tools/frame.sh run --bench --pixels[=laps]: a flight at the throat and through it with nobody in the
 ## headset, every picture of both eyes watched for pixels nothing in the scene can have (PixelWatch), and
-## every body of the zone for being drawn, each vertex where the light from it comes in (VertexWatch). The shapes of
-## issue #77 have their body's own colour, so it is the second that finds them; the first finds what is black.
+## every body of the zone for being drawn, each vertex where the light from it comes in (VertexWatch), then, in the second flight of
+## the same pictures, each pixel (zone_mark.gdshaderinc). The shapes of issue #77 have their body's own colour, so it is these that
+## find them; the first finds what is black.
 ## The flashes of issue #77 lasted a frame and how often they come depends on the GPU, so no still picture
 ## and no other machine can show that they are gone.
 ##
@@ -54,7 +55,6 @@ enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, DROPPED, NODES, PATHS, GONE, JOINED, R
 const SPOIL := {NODES: ["_tex", 1, "0.5", "0.5"], PATHS: ["_path", 1, "0.5", "0.5"], GONE: ["_cull", 1, "", "0.0"], JOINED: ["_tex", 3, "other column", ""]}
 const GROUPS := VertexWatch.GROUPS
 const PROOF_L := 5.0            # m: the head in the fillet, where every way to a body is by its table, none a straight line
-const HOLE := 64                # pixels dropped in a picture that show: triangles of next to no area lose one now and then
 const HIDDEN_MOST := 0.35       # of an eye's picture: more is not the lenses' corners
 const PROOF_FRAMES := 24
 const SETTLE := 12              # frames of each not judged: pipelines being made, reads of the one before
@@ -103,6 +103,7 @@ class Flight:
 	var seen := []                  # [black left, right, undrawn left, right, dropped left, right] of PROOF's parts, the most in a picture
 	var proof_pictures := {}        # PROOF's part -> [left, right]
 	var proof_marks := [0, 0, 0, 0] # of RED_GONE's pictures: points of the left eye looked at, of the right, those without the body
+	var proof_px := {}              # [PROOF's part, the group spoiled] -> pixels astray [left, right], images of bodies that have to be seen, those gone
 	var proof := {}                 # [PROOF's part, the group spoiled] -> [vertices, those off or no numbers, images, those gone], each by group
 	var started := 0
 	var seconds := 0.0
@@ -113,7 +114,12 @@ class Flight:
 	var black_px := 0
 	var undrawn_px := 0
 	var dropped_frames := 0         # with pixels dropped for their numbers: not black, what is behind the body shows
-	var hole_frames := 0            # with HOLE of them
+	var hole_frames := 0            # with PixelWatch.HOLE of them
+	var astray_frames := 0          # with so many not where their light comes from
+	var astray_most := 0
+	var aimed := [0, 0]             # images of the zone's bodies that have to be seen, by eye (PixelWatch.aimed)
+	var lost := [0, 0]              # of them, not there
+	var lost_frames := 0
 	var dropped_px := 0
 	var dropped_most := 0           # in a picture
 	var checked := 0                # pictures whose bodies were, every vertex and every image
@@ -226,10 +232,9 @@ func stop() -> void:
 	done = true
 
 
-## The programs of the zone's bodies: the game's own, or (on) the same but for the pixels they drop for their numbers, which come out green
-## to be counted (body.gdshaderinc, ZONE_MARK). The first way flies with the game's, so what it judges is what the game draws; the
-## second, the same pictures again, with the marked ones, and so do the proofs with something spoiled. A flag in the game's own would cost
-## every pixel of every body for a check.
+## The programs of the zone's bodies: the game's own, or (on) the same but for the colour, by which PixelWatch judges what they have drawn
+## (zone_mark.gdshaderinc). The first way flies with the game's and looks at the game's picture; the second, the same pictures again, with the
+## marked ones, and so do the proofs with something spoiled. A flag in the game's own would cost every pixel of every body for a check.
 func _mark(on: bool) -> void:
 	var mats := _bench.main.renderer.zone_mats
 	for i in mats.size():
@@ -281,6 +286,7 @@ func _prove() -> void:
 	_proof += 1
 	if _proof == SPOIL.keys()[0] and _flight.way > 0:
 		_flight.proof = flights[0].proof
+		_flight.proof_px.merge(flights[0].proof_px)
 		_proof += SPOIL.size()
 	_mark(_flight.way == PixelWatch.SPLIT or _proof >= DROPPED and _proof < RED_GONE)
 	if _proof < PROOF.size():
@@ -313,6 +319,18 @@ func _unproven(f: Flight) -> String:
 		return "a colour that is not a number is not black here"
 	if mini(seen[UNDRAWN][2], seen[UNDRAWN][3]) == 0:
 		return "an undrawn picture went unseen"
+	for z in 2:
+		# in each eye's, balls and cubes together (the cubes hide most of the balls there): what is wrong with it and nothing in the other
+		var px := [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]
+		for i in 2:
+			for g in [z, z + 2]:
+				var n: Array = f.proof_px.get([[JOINED, GONE][i], g], [0, 0, 0, 0, 0, 0])
+				for k in 6:
+					px[i][k] += n[k]
+		if px[0][z] < PixelWatch.HOLE or px[0][1 - z] > px[0][z] / 100:
+			return "%s in one eye: %s pixels astray, left and right" % [PROOF[JOINED], px[0].slice(0, 2)]
+		if px[1][4 + z] == 0 or px[1][5 - z] > 0:
+			return "%s in one eye: the pixels lack %s of %s images, left and right" % [PROOF[GONE], px[1].slice(4), px[1].slice(2, 4)]
 	if mini(seen[DROPPED][4], seen[DROPPED][5]) == 0:
 		return "dropped pixels went unseen"
 	var out := f.proof_marks
@@ -347,6 +365,8 @@ func lacks(f: Flight) -> String:
 		for g in GROUPS.size():
 			if f.images[i][g] == 0:
 				return "no %s in round %d" % [GROUPS[g], i]
+	if f.way == PixelWatch.SPLIT and f.aimed.min() == 0:
+		return "no body of the zone was looked for in the pixels"
 	if f.marks.min() == 0:
 		return "no red body was looked for out in a flat universe or in the zone"
 	return ""
@@ -368,8 +388,10 @@ func _land() -> void:
 			", ".join(range(GROUPS.size()).map(func(g: int) -> String: return "%s %d" % [GROUPS[g], f.images.reduce(func(n: int, r: Array) -> int: return n + r[g], 0)])),
 			f.gone, f.farthest.x, f.farthest.y])
 	if f.way == PixelWatch.SPLIT:
-		Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most"
-				% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most])
+		Journal.line("pixels: %s, pixels of the zone's bodies dropped for their numbers: %d in %d pictures, %d in one at most; not where their light comes in: %d in one at most, too many in %d"
+				% [WAYS[f.way], f.dropped_px, f.dropped_frames, f.dropped_most, f.astray_most, f.astray_frames])
+		Journal.line("pixels: %s, images of the zone's bodies that have to be seen, left, right: %s, not in the pixels %s, in %d pictures"
+				% [WAYS[f.way], f.aimed, f.lost, f.lost_frames])
 	Journal.line("pixels: %s, the red body, points [out in a flat universe left, right, in the zone left, right]: looked for at %s, not there at %s, in %d pictures"
 			% [WAYS[f.way], f.marks, f.unseen, f.unseen_frames])
 	if failed == "" and f.way + 1 < WAYS.size():
@@ -395,7 +417,7 @@ func _once_more() -> void:
 	stop()
 	var bad := 0
 	for x in flights:
-		bad += x.black_frames + x.undrawn_frames + x.hole_frames + x.off_frames + x.unseen_frames
+		bad += x.black_frames + x.undrawn_frames + x.hole_frames + x.off_frames + x.unseen_frames + x.lost_frames + x.astray_frames
 	Journal.line("pixels: ", ("FAILED, " + failed) if failed != "" else ("clean" if bad == 0 else "BAD, in %d pictures" % bad))
 
 
@@ -463,6 +485,9 @@ func _report(n: PackedInt32Array) -> void:
 				_flight.seen[_proof][i] = maxi(_flight.seen[_proof][i], (bad + dropped)[i])
 			for i in 4:
 				_flight.proof_marks[i] += n[PixelWatch.ASKED_L + i]
+			var px: Array = _flight.proof_px.get_or_add([_proof, (-1 - number) % GROUPS.size()], [0, 0, 0, 0, 0, 0])
+			for i in 6:
+				px[i] += n[(PixelWatch.ASTRAY_L if i < 2 else PixelWatch.AIMED_L - 2) + i]
 		return
 	if n[PixelWatch.SEEN] <= 0:
 		return                      # stays on the list
@@ -471,29 +496,45 @@ func _report(n: PackedInt32Array) -> void:
 	_flight.watched += 1
 	_flight.dropped_px += dropped[0] + dropped[1]
 	_flight.dropped_frames += int(dropped.max() > 0)
-	_flight.hole_frames += int(dropped[0] + dropped[1] >= HOLE)
 	_flight.dropped_most = maxi(_flight.dropped_most, dropped[0] + dropped[1])
+	if dropped[0] + dropped[1] >= PixelWatch.HOLE:
+		_flight.hole_frames += 1
+		_bad(number, "%s pixels of the zone's bodies left and right dropped for their numbers" % [dropped], note)
+	var astray := n[PixelWatch.ASTRAY_L] + n[PixelWatch.ASTRAY_R]
+	_flight.astray_most = maxi(_flight.astray_most, astray)
+	if astray >= PixelWatch.HOLE:
+		_flight.astray_frames += 1
+		_bad(number, "%d pixels of the zone's bodies in the left eye and %d in the right are not where the light from them comes in" % [
+				n[PixelWatch.ASTRAY_L], n[PixelWatch.ASTRAY_R]], note)
+	for i in 2:
+		_flight.aimed[i] += n[PixelWatch.AIMED_L + i]
+		_flight.lost[i] += n[PixelWatch.LOST_L + i]
+	if n[PixelWatch.LOST_L] + n[PixelWatch.LOST_R] > 0:
+		_flight.lost_frames += 1
+		_bad(number, "of the zone's bodies' images that have to be seen the pixels lack %d of %d in the left eye, %d of %d in the right" % [
+				n[PixelWatch.LOST_L], n[PixelWatch.AIMED_L], n[PixelWatch.LOST_R], n[PixelWatch.AIMED_R]], note)
 	for i in 2:
 		_flight.marks[2 * int(drawn[3]) + i] += n[PixelWatch.ASKED_L + i]
 		_flight.unseen[2 * int(drawn[3]) + i] += n[PixelWatch.MISSING_L + i]
 	if n[PixelWatch.MISSING_L] + n[PixelWatch.MISSING_R] > 0:
 		_flight.unseen_frames += 1
-		if _lines < LINES:
-			_lines += 1
-			Journal.line("pixels: bad %s %d, the red body is not at %d of %d points of the left eye, %d of %d of the right; %s" % [WAYS[_flight.way], number,
-					n[PixelWatch.MISSING_L], n[PixelWatch.ASKED_L], n[PixelWatch.MISSING_R], n[PixelWatch.ASKED_R], note])
+		_bad(number, "the red body is not at %d of %d points of the left eye, %d of %d of the right" % [
+				n[PixelWatch.MISSING_L], n[PixelWatch.ASKED_L], n[PixelWatch.MISSING_R], n[PixelWatch.ASKED_R]], note)
 	if bad.max() == 0:
 		return
 	_flight.black_px += bad[0] + bad[1]
 	_flight.undrawn_px += bad[2] + bad[3]
 	_flight.black_frames += int(bad[0] + bad[1] > 0)
 	_flight.undrawn_frames += int(bad[2] + bad[3] > 0)
+	_bad(number, "black %d %d, undrawn %d %d, black within left (%d %d)-(%d %d), right (%d %d)-(%d %d)" % [bad[0], bad[1], bad[2], bad[3],
+			n[PixelWatch.X0_L], n[PixelWatch.Y0_L], n[PixelWatch.X1_L], n[PixelWatch.Y1_L],
+			n[PixelWatch.X0_R], n[PixelWatch.Y0_R], n[PixelWatch.X1_R], n[PixelWatch.Y1_R]], note)
+
+
+func _bad(number: int, what: String, note: String) -> void:
 	if _lines < LINES:
 		_lines += 1
-		Journal.line("pixels: bad %s %d, black %d %d, undrawn %d %d, black within left (%d %d)-(%d %d), right (%d %d)-(%d %d); %s" % [
-				WAYS[_flight.way], number, bad[0], bad[1], bad[2], bad[3],
-				n[PixelWatch.X0_L], n[PixelWatch.Y0_L], n[PixelWatch.X1_L], n[PixelWatch.Y1_L],
-				n[PixelWatch.X0_R], n[PixelWatch.Y0_R], n[PixelWatch.X1_R], n[PixelWatch.Y1_R], note])
+		Journal.line("pixels: bad %s %d, %s; %s" % [WAYS[_flight.way], number, what, note])
 
 
 func _picture(number: int, pair: Array[Image]) -> void:
@@ -516,6 +557,8 @@ func _draw() -> void:
 	main.draw_toys()
 	main.renderer.set_head(main._head_pose[0], main._head_pose[1], main._head_pose[2], head.origin)
 	vertices.expect(main._head_pose, head.origin, bodies)
+	# among the field lines one may rightly be before a body
+	watch.aimed = vertices if main.renderer.gravity_view < 2 and main.renderer.zone_mats[0].shader != _plain[0] else null
 
 
 ## Picture k of the flight.
