@@ -31,7 +31,7 @@ uint near_first(uint code) { return code >> 5u & 0x3fffu; }
 const uint NEAR_THICK = 0x7ffffu;           // all but that
 uint near_thick(float thick) { return uint(clamp(floor(log2(thick / ZONE_THIN_LEAST)), 0.0, 7.0)) << 19u; }
 float near_least(uint code) { return ZONE_THIN_LEAST * exp2(float(code >> 19u)); }
-// A span's texel (rgba16f: Godot makes no texture of whole numbers for a material): the planes, and that code by 11 bits, as
+// A span's texel (rgba16f): the planes, and that code by 11 bits, as
 // a half float has them
 vec4 near_span(vec2 planes, uint code) { return vec4(planes, float(code & 0x7ffu), float(code >> 11u)); }
 uint near_span_code(vec4 t) { return uint(t.z) | uint(t.w) << 11u; }

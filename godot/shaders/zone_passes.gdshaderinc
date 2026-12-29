@@ -12,7 +12,8 @@
 //
 // That is all for texels as fine as the pixels. Where they are wider, a body's outline would be as coarse as they are, and
 // an image thinner than one a row of dots. So ZONE_CELLS lists the squares between four texels' middles where these do
-// not all show the same face, or where an image may pass between them: zone_outline.gdshader draws those by a ray a pixel.
+// not all show the same face, or where ZONE_THIN found by a few more rays that a thin image passes between them. ZONE_OUTLINE
+// looks along a ray of each of their pixels, and zone_outline.gdshader draws what those saw.
 
 // the bodies (Renderer.set_objects), per slot: C, E1, E2, (size, a cube's below 0; colour); the nearest first. No uniform
 // buffer: the headset's compiler may take another body's row from one (tools/ir3_wrong_index.patch)

@@ -1,6 +1,5 @@
 // What a ray of an eye sees of the bodies in the curved zone, by the stretches of the ways near them
-// (zone_near.gdshaderinc): the texels' compute pass (zone_passes.gdshaderinc) and the pixels' shader at the bodies'
-// outlines (zone_outline.gdshader) both take it. The includer has
+// (zone_near.gdshaderinc): for the texels, and for the pixels at the bodies' outlines (zone_passes.gdshaderinc). The includer has
 //   NEAR_ROW(n, row)       the rows of stretch n,
 //   ZONE_SPAN_AT(v, i, k)  what span k of eye v has of body i (near_span),
 //   ZONE_ROW(i, k)         a body's rows: C, E1, E2, (size, a cube's below 0; colour), E3, N.
