@@ -1,9 +1,10 @@
 // Whether the floor's quad shows something in front of what is being drawn, for the field lines and
 // the pointing beams. The bodies out in the flat universes, seen through the curved zone, are only
 // colour on that quad (floor.gdshaderinc), drawn last and on the far plane: the depth buffer never
-// holds them, so a line far behind one would be drawn over it. Nor does it hold the floor when the whole
-// zone is under it (Renderer._floor_material), and the other universe's lines would show through. Bodies
-// seen straight and those in the zone are meshes, and the depth test orders them.
+// holds them, so a line far behind one would be drawn over it. Nor does it hold the floor, but where
+// that is in the zone (Renderer._floor_material): with the zone wholly under it the other universe's
+// lines would show through, and anywhere the tip of an arrow at the end of a line, which is under it.
+// Bodies seen straight and those in the zone are meshes, and the depth test orders them.
 // The includer writes BEHIND_VERTEX(el, en, ex, ey, ez) in vertex(), this eye as geo_eye gives it,
 // and in fragment() discards where BEHIND(way) is true, way the light's way to what it draws there
 // (macros: Godot lets only vertex() write a varying). After geo.gdshaderinc and look.gdshaderinc.
@@ -41,15 +42,14 @@ varying flat vec4 v_d0;
 	v_dy = rays[1].x * ex + rays[1].y * ey + rays[1].z * ez; \
 	v_d0 = rays[2].x * ex + rays[2].y * ey + rays[2].z * ez;
 bool behind_quad(float way, float el, vec3 eye, vec3 en, vec4 D) {
-	vec3 t, pos, dir;
+	vec3 t, w = vec3(0.0);
 	float ca, sa, b, gap, sigma;
-	if (!geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma)) return false;
-	// a zone wholly under the floor: the ray meets the floor first, and nothing of the quad's is before that
-	if (g_lift <= -g_prof2.x) return -way * (ca * en.z + sa * t.z) > eye.x * en.z + g_lift;
-	vec3 w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
-	geo_exit_at(en, t, b, w.x, pos, dir);
-	LensSeen s = lens_trace(pos, dir, (el < 0.0) == (w.z > 0.5) ? 1.0 : -1.0, w.y, true);
-	return s.kind == 2 && s.way < way;
+	// a zone wholly under the floor: a ray to it meets the floor first
+	bool through = geo_exit_ray(el, eye, en, D, ca, sa, t, b, gap, sigma) && g_lift > -g_prof2.x;
+	if (through) w = geo_exit_way(abs(el), eye, b, sigma, gap, ca >= 0.0);
+	LensSeen s = lens_seen(el, eye, en, t, ca, sa, b, gap, sigma, through, w, false);
+	// a floor in the zone is not looked for here: the quad then writes its depth
+	return s.kind > (abs(g_lift) < g_prof2.x ? 1 : 0) && s.way < way;
 }
 #define BEHIND(way) behind_quad(way, v_be.w, v_eye_r, v_be.xyz, \
 	(FRAGCOORD.x / VIEWPORT_SIZE.x * 2.0 - 1.0) * v_dx + (FRAGCOORD.y / VIEWPORT_SIZE.y * 2.0 - 1.0) * v_dy + v_d0)
