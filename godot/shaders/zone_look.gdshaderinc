@@ -40,7 +40,7 @@ float zone_width(int i, float size, vec3 a) {
 }
 
 #ifdef NEAR_SEARCH
-const int ZONE_ASKED = 6;
+const int ZONE_ASKED = 20;
 struct ZoneSeen {
 	int body;          // the nearest one on the ray's way, -1 none
 	float way;         // the way there
@@ -70,7 +70,6 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		from = zone_place(max(chi - wide, 0.0), parts, places);
 		to = zone_place(min(chi + wide, GEO_PI), parts, places);
 	}
-	float reach_bins = max(to - place, place - from);
 	int bin = int(place), first = int(from), last = int(to);
 	// how far round the eye's direction such a ray's plane may be turned
 	s.off = abs(chi - parts.x);
@@ -87,34 +86,37 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 		if (off >= reach + round_ || !(min(sc.y, min(sc.z, sc.w)) >= 0.0)) continue;
 		if (cube && off >= round_ + zone_width(i, abs(sc.x), aside)) continue;
 		ZoneBody q = zone_body(cube, C, ZONE_ROW(i, 1), ZONE_ROW(i, 2), ZONE_ROW(i, 4), ZONE_ROW(i, 5), abs(sc.x), e.yzw, s.t);
-		vec4 span = ZONE_SPAN_AT(v, i, bin);
-		uint code = near_span_code(span), n = near_first(code), end = n + near_many(code);
 		// how far this ray's plane is turned from that of the body's centre, for the span's bounds
 		float az = geo_acos(clamp(dot(C.xyz - along * e.yzw, s.t) / sqrt(max(dot(C.xyz, C.xyz) - along * along, GEO_TINY20)), -1.0, 1.0));
-		if (az - turned > span.x && az + turned < span.y) {
-			code = 0u;
-			end = n;
-		}
-		bool within = (code & NEAR_IN) != 0u;
+		// Its own span first, then the others of the rays no more than wide off it, by theirs that is the nearest to it. Next to
+		// the ray that winds for ever there are so many that none is asked
 		int met = 0;
-		for (; n < end && met < 2; n++) met = max(met, near_meet(n, 2.0 * (place - float(bin)) - 1.0, q, within ? vec2(0.0) : vec2(2.0 * reach_bins, round_), within, h));
+		for (int j = 0; j <= last - first && met == 0; j++) {
+			if (j > ZONE_ASKED) {
+				met = 1;
+				break;
+			}
+			int k = j == 0 ? bin : first + j - int(first + j <= bin);
+			vec4 span = ZONE_SPAN_AT(v, i, k);
+			uint code = near_span_code(span);
+			if (az - turned > span.x && az + turned < span.y || !near_any(code)) continue;
+			bool within = (code & NEAR_IN) != 0u;
+			float at = clamp(place, float(k), float(k + 1));
+			vec2 round2 = within ? vec2(0.0) : vec2(2.0 * max(min(to, float(k + 1)) - at, at - max(from, float(k))), round_);
+			NearHit g = h;
+			for (uint n = near_first(code), end = n + near_many(code); n < end && met < 2; n++) met = max(met, near_meet(n, 2.0 * (at - float(k)) - 1.0, q, round2, within, g));
+			if (j > 0) met = min(met, 1);
+			else if (met == 2) h = g;
+			if ((code & NEAR_MORE) != 0u && met < 2) {
+				s.more = true;
+				if (j == 0 && off < reach) s.left |= 1u << uint(i);
+			}
+			// (an eye in the body: its other spans are it too)
+			if (within) break;
+		}
 		if (met == 2) {
 			s.body = i;
 			continue;
-		}
-		if ((code & NEAR_MORE) != 0u) {
-			s.more = true;
-			if (off < reach) s.left |= 1u << uint(i);
-		}
-		// The spans next to its own: a body that this ray's plane comes as near as some of theirs meet it in (zone_span) may be there.
-		// Next to the ray that winds for ever there are so many that none is asked
-		if (met == 0 && first < last && !within) {
-			bool may = last - first > ZONE_ASKED;
-			for (int k = first; k <= last && !may; k++) {
-				vec4 u = ZONE_SPAN_AT(v, i, k);
-				may = k != bin && near_any(near_span_code(u)) && (az - turned <= u.x || az + turned >= u.y);
-			}
-			met = int(may);
 		}
 		s.near = s.near || met != 0;
 	}

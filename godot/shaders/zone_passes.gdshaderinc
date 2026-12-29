@@ -638,6 +638,9 @@ shared float s_e[64];       // a cube's look_box_edge there
 shared uint s_key[64];      // ZONE_KNOWN and which face of what body on what piece of the way; 0 none, 1 one may be near
 #define ZONE_KNOWN 0x10000u
 shared bool s_on[64];       // the parabola is so there
+#if ZONE_PROBE == 1
+shared float s_far[64];     // how far the tile's background is at most, or a body it hides would leave the tile to its texels
+#endif
 
 void main() {
 	uint i = gl_LocalInvocationIndex, k = i % PROBES, listed = PROBE_TILES * LIST_GROUP + i / PROBES;
@@ -645,7 +648,14 @@ void main() {
 	uvec4 tile = on ? zt.tiles[ZONE_FROM + listed] : uvec4(0u);
 	uint v = tile.x >> 24 & 1u, key = 0u;
 	vec4 mine = vec4(0.0, 0.0, 0.0, 1e9);
-	float edge = -1.0;
+	float edge = -1.0, far = 1e9;
+#if ZONE_PROBE == 1
+	s_far[i] = 0.0;
+	for (uint j = 0u; j < 8u && on; j++) s_far[i] = max(s_far[i], imageLoad(out_img, ivec3(8u * uvec2(tile.x & 0xfffu, tile.x >> 12 & 0xfffu) + uvec2(j, k), v)).a);
+	barrier();
+	far = 0.0;
+	for (uint j = 0u; j < PROBES; j++) far = max(far, 1.01 * s_far[i - k + j]);
+#endif
 	if (on) {
 		vec2 p;
 		float rho, s, w;
@@ -654,7 +664,7 @@ void main() {
 		// No ray of a tile is further than 2.5 texels from one of these, and the farthest from the middle's 7. Over a block the
 		// texels grow by a third on the way from its middle.
 		vec4 e = EYE(0, v);
-		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), tile.y, 1e9, (ZONE_PROBE == 1 ? 0.37 : 0.5) * uintBitsToFloat(tile.z));
+		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), tile.y, far, (ZONE_PROBE == 1 ? 0.37 : 0.5) * uintBitsToFloat(tile.z));
 		key = uint(seen.near || seen.more);
 		if (seen.body >= 0) {
 			int face;
@@ -689,14 +699,14 @@ void main() {
 	}
 	if (none && fovp.pic.w == 0.0) return;
 	// the furthest of a parabola is at most so far
-	float far = s_c[i].w;
-	for (uint j = 1u; j < 6u; j++) far += abs(s_c[i + j].w);
+	float last = s_c[i].w;
+	for (uint j = 1u; j < 6u; j++) last += abs(s_c[i + j].w);
 	one = one && (s_e[i] < 0.0 || least >= 0.05 + wide / ZONE_ACROSS);
 	int body = int(key & 31u) - 1;
 	vec4 e = EYE(0, v), E = vec4(EYE(4, v).x * e.yzw, zone_eye_w(e.x, EYE(4, v).y));
 	for (uint near = tile.y & ~(1u << uint(max(body, 0))); near != 0u && one; near &= near - 1u) {
 		int b = findLSB(near);
-		one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= far;
+		one = distance(E, zb.body[4 * b]) - zone_reach(zone_cube(b), zone_size(b)) >= last;
 	}
 	if (one) {
 		uint n = atomicAdd(zt.parabolas[0], 1u);
