@@ -137,3 +137,8 @@ func _compute() -> void:
 		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
 		effect.release()
+	# the check of the picture in flight (BenchPixels): a wrong index there once told of bodies missing that were not
+	var watch := PixelWatch.new()
+	print("compiling pixel_watch.gd")
+	U.check("pixel_watch.gd builds them all", watch._build())
+	print("compiled pixel_watch.gd: ", " ".join(watch._pipes.keys()))
