@@ -78,7 +78,8 @@ const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.
 const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787), true], [140, Vector3.ZERO, false]]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
 # tolerance. And at this place with foveation the pixels are as fine as the headset's, where one ray draws two of an outline each way
-# (zone_passes.gdshaderinc, cell_step)
+# (zone_passes.gdshaderinc, cell_step). There the flat worlds' bodies are left out: the lens shows them by its own texels, five times as
+# long as these pixels, and loses an image thinner than one (issue #309)
 const FINE_PLACE := 8
 const FINE := 1440
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
@@ -266,6 +267,16 @@ func _bodies() -> void:
 func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array, axes: PackedVector4Array,
 		ccol: PackedVector4Array) -> void:
 	main.toys.enabled = false
+	if place == PLACES[FINE_PLACE] and _fov():
+		for i in range(pos.size() - 1, -1, -1):
+			if not main.renderer.ball_in_zone(pos[i], col[i].w):
+				pos.remove_at(i)
+				col.remove_at(i)
+		for i in range(cpos.size() - 1, -1, -1):
+			if not main.renderer.cube_in_zone(cpos[i], axes[2 * i], axes[2 * i + 1], ccol[i].w):
+				cpos.remove_at(i)
+				ccol.remove_at(i)
+				axes = axes.slice(0, 2 * i) + axes.slice(2 * i + 2)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	U.check("all bodies in the ray reference were submitted", main.renderer.bodies.size() == pos.size() + cpos.size())
 	_objects = [pos, col, cpos, axes, ccol]
