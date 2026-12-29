@@ -24,7 +24,7 @@ if [ ${#names[@]} = 0 ]; then
 	names+=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##' | grep -vxF "$(printf '%s\n' "${names[@]}")"))
 fi
 [ ${#names[@]} -gt 0 ] || { echo "no tests in godot/tests"; exit 2; }
-LIMIT=900    # s a test may run
+LIMIT=900    # s a test may run, or go without a sign of life if it gives them (run_godot.py, ALIVE)
 # every test's flags before any starts: a name that is wrong stops the run with none left running
 declare -A flags_of
 for t in "${names[@]}"; do
