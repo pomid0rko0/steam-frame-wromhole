@@ -2,7 +2,7 @@ extends RefCounted
 ## One MCP stdio stream (tools/frame.sh mcp). At most one outstanding call on the stream.
 ## Read and write without blocking the frame, including a client that stops reading in the
 ## middle of a pair of PNGs. Only finished values, never game objects, go to the worker.
-## Someone may be wearing the headset. A long reply is gathered a little between draws.
+## Someone may be wearing the headset. What takes long is gathered a little between draws.
 
 const VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const LIMIT := 65536
@@ -20,7 +20,10 @@ var _at := 0            # sent of the first one
 var _task := -1
 var _initialized := false
 var _id: Variant
-var _piece: Callable    # adds one piece to the reply under way, false once it has answered
+var _piece: Callable    # does one piece of the call under way, false after the last
+var _then: Callable     # takes what the worker has made of the call (work)
+var _made: Variant
+var gone := false       # the client. Read by its work, which then ends early
 var bytes := 0          # of the list in that reply so far
 var last_ms := Time.get_ticks_msec()
 var ended := ""    # why the game took control back from this client
@@ -32,14 +35,35 @@ func _init(connection: StreamPeerTCP) -> void:
 
 
 func close() -> void:
+	gone = true
 	socket.disconnect_from_host()
-	_piece = Callable()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
+	# Only now: they alone may hold the object at whose method the worker was.
+	_piece = Callable()
+	_then = Callable()
 
 
-func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
+## Always, whatever is under way: with anything unread a client that has gone still counts as connected.
+func _read() -> bool:
+	socket.poll()
+	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		return false
+	var n := socket.get_available_bytes()
+	if n > 0:
+		if _in.size() + n > LIMIT:
+			return false
+		var r := socket.get_data(n)
+		if r[0] != OK:
+			return false
+		_in.append_array(r[1])
+	return true
+
+
+## spare_us: how long this draw may take for the call under way.
+func poll(build: String, tools: Dictionary, call_tool: Callable, spare_us := SLICE_US) -> bool:
+	gone = gone or not _read()
 	# First the worker, even for a client that has gone. close() would wait for it, and a
 	# pair of pictures takes it many frames.
 	if _task >= 0:
@@ -47,9 +71,13 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 			return true
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
-	socket.poll()
-	if socket.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	if gone:
 		return false
+	if _then.is_valid():
+		var then := _then
+		_then = Callable()
+		then.call(_made)
+		return true
 	if not _out.is_empty():
 		var w := socket.put_partial_data(_out[0].slice(_at, _at + 262144))
 		if w[0] != OK:
@@ -61,16 +89,8 @@ func poll(build: String, tools: Dictionary, call_tool: Callable) -> bool:
 		if not _out.is_empty():
 			return true
 	if _piece.is_valid():
-		_advance()
+		_advance(spare_us)
 		return true
-	var n := socket.get_available_bytes()
-	if n > 0:
-		if _in.size() + n > LIMIT:
-			return false
-		var r := socket.get_data(n)
-		if r[0] != OK:
-			return false
-		_in.append_array(r[1])
 	if _id == null and not _in.is_empty():
 		var end := _in.find(10)
 		if end >= 0:
@@ -180,16 +200,27 @@ func fail(message: String) -> void:
 	_result({"isError": true, "content": [{"type": "text", "text": message}]})
 
 
-## Call piece between draws until it returns false. By then it has answered.
+## Call piece between draws until it returns false. By then it has answered or left that to others.
 func gather(piece: Callable) -> void:
 	bytes = 0
 	_piece = piece
 
 
-func _advance() -> void:
+## job runs on a worker, and nothing else for this client meanwhile. Between two draws then gets what it
+## returned. Without it the pieces go on.
+func work(job: Callable, then := Callable()) -> void:
+	_then = then
+	_task = WorkerThreadPool.add_task(_work.bind(job), false, "scene: MCP call")
+
+
+func _work(job: Callable) -> void:
+	_made = job.call()
+
+
+func _advance(spare_us: int) -> void:
 	var start := Time.get_ticks_usec()
 	while _piece.call():
-		if Time.get_ticks_usec() - start >= SLICE_US:
+		if _task >= 0 or Time.get_ticks_usec() - start >= spare_us:
 			return
 	_piece = Callable()
 
