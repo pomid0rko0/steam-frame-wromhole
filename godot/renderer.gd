@@ -213,6 +213,8 @@ func _ready() -> void:
 		m.shader = SCENE_SHADER
 		m.set_shader_parameter("sheet", side)
 		scene_mats.append(m)
+	for m in materials():
+		m.set_shader_parameter("space_eyes", space_eyes.tex)
 	upload_space()
 	floor_quad = MeshInstance3D.new()
 	var q := QuadMesh.new()
@@ -394,42 +396,35 @@ func materials() -> Array[ShaderMaterial]:
 	return out
 
 
-## The throat's shape and what is built for it (WormholeSpace.set_profile's list): the profile,
-## the sweep table, the floor's lift and gravity there. Slow in GDScript: not per frame.
+## The throat's tables, which only its radii change (WormholeSpace.set_profile), and its numbers. Slow in GDScript: not per frame.
 func upload_space() -> void:
 	var tab := space.sweep_table()
-	_sweep_tex = ImageTexture.create_from_image(tab.image)
-	_sweep_axes = tab.axes
-	_profile()
-
-
-func _profile() -> void:
-	# gravity on a fillet for the gravity view's floor in the zone (look.gdshaderinc, look_grav_at)
-	var gt := space.gravity_table()
-	var img := Image.create_from_data(gt.size() / 2, 1, false, Image.FORMAT_RGF, gt.to_byte_array())
-	if _grav_tex == null:
-		_grav_tex = ImageTexture.create_from_image(img)
-	else:
-		_grav_tex.update(img)
-	var g := Vector2(space.grav_a, space.grav_k)
+	var sweep := ImageTexture.create_from_image(tab.image)
+	var gravity := ImageTexture.create_from_image(space.gravity_table())
+	for m in materials():
+		m.set_shader_parameter("g_tabx", tab.axes)
+		m.set_shader_parameter("g_tab", sweep)
 	for m in floor_mats:
 		if m.shader in [FLOOR_SHADERS[1], FLOOR_SHADERS[3]]:
-			m.set_shader_parameter("g_grav", g)
-			m.set_shader_parameter("g_gravtab", _grav_tex)
+			m.set_shader_parameter("g_gravtab", gravity)
+	foveation.set_tables(tab.axes, sweep, gravity)
+	zone_sections.set_tables(tab.axes, sweep)
+	_numbers()
+
+
+## The throat's numbers to all that draws it: the menu's rows held change them in every frame.
+func _numbers() -> void:
+	var numbers := space.numbers()
 	for m in materials():
-		_space_params(m)
-	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	var prof := Vector4(space.rho0, space.fillet, space.Lc, space.L)
-	var prof2 := Vector4(space.Rout, u0, space.r(0.0), space.th0)
-	foveation.set_space(prof, prof2, _sweep_axes, _sweep_tex,
-			Vector4(space.lift, space.grav_beta, g.x, g.y), _grav_tex)
-	zone_sections.set_space(prof, prof2, _sweep_axes, _sweep_tex, Vector2(space.lift, space.grav_beta))
+		m.set_shader_parameter("g_space", numbers)
+	foveation.set_space(numbers)
+	zone_sections.set_space(numbers)
 
 
-## The throat's length or height changed. The sweep table stays valid. Hide the field lines, stale now, until
-## _lines_ready has them for the latest shape.
+## The throat's length or height changed. Hide the field lines, stale now, until _lines_ready has them for the
+## latest shape.
 func space_changed() -> void:
-	_profile()
+	_numbers()
 	_floor_material()
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
@@ -540,22 +535,6 @@ func _arrows_shown(on: bool) -> void:
 	arrows_shown = on
 	RenderingServer.instance_set_visible(_line_inst, on)
 	zone_sections.set_lines_shown(on)
-
-
-var _grav_tex: ImageTexture
-var _sweep_tex: ImageTexture
-var _sweep_axes := Vector4.ZERO
-
-
-func _space_params(m: ShaderMaterial) -> void:
-	var u0 := sin(0.5 * space.th0) * sin(0.5 * space.th0)
-	m.set_shader_parameter("g_prof", Vector4(space.rho0, space.fillet, space.Lc, space.L))
-	m.set_shader_parameter("g_prof2", Vector4(space.Rout, u0, space.rho0 + 2.0 * space.fillet * u0, space.th0))
-	m.set_shader_parameter("g_tabx", _sweep_axes)
-	m.set_shader_parameter("g_tab", _sweep_tex)
-	m.set_shader_parameter("g_lift", space.lift)
-	m.set_shader_parameter("g_beta", space.grav_beta)
-	m.set_shader_parameter("space_eyes", space_eyes.tex)
 
 
 ## Each frame: the head in the curved space (l, n), its frame [right, up, back] there (the play

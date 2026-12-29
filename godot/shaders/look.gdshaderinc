@@ -142,8 +142,9 @@ float look_grav_floor(float rho) {
 #ifdef GRAVITY
 // Gravity's strength (in g) at the space's point (l, n), r = r(l), nz = n.z: the length of the
 // potential's gradient (f' n_z, (f / r) (e_z - n_z n)), f docs/gravity.md's (WormholeSpace.gravity_f):
-// out in a flat universe r + beta / r^2, on the throat's cylinder a cosh(k l) (g_grav = (a, k)), on a
-// fillet from g_gravtab (f, f' at its nodes from the fillet's start to its end: Renderer's). On the
+// out in a flat universe r + beta / r^2, on the throat's cylinder a cosh(k l), on a fillet the sum of
+// two solutions, x and y of each: g_gravtab has them (f, f' and f, f' at its nodes from the fillet's start
+// to its end: WormholeSpace.gravity_table), the same at any length and height, and g_grav = (a, k, x, y). On the
 // flat floor it is look_grav_floor.
 float look_grav_at(float l, float r, float nz) {
 	float al = abs(l);
@@ -156,7 +157,8 @@ float look_grav_at(float l, float r, float nz) {
 	} else {
 		float n = float(textureSize(g_gravtab, 0).x);
 		float x = (al - g_prof.z) / (g_prof.w - g_prof.z);
-		f = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0).rg;
+		vec4 two = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0);
+		f = g_grav.z * two.xy + g_grav.w * two.zw;
 	}
 	return length(vec2(f.y * nz, f.x / r * sqrt(max(1.0 - nz * nz, 0.0))));
 }

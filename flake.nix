@@ -89,7 +89,7 @@
             '';
         # Only its simulated headset is used here. Without the libraries for real cameras and trackers
         # the whole environment is 1.4 GB smaller, and every CI job unpacks it.
-        monado = pkgs.monado.override {
+        monado = (pkgs.monado.override {
           bluez = null;
           gst_all_1 = {
             gst-plugins-base = null;
@@ -103,7 +103,12 @@
           opencv4 = null;
           openvr = null;
           SDL2 = null;
-        };
+        }).overrideAttrs (old: {
+          # Every server gave the memory it shares with an app the same name. Two whose apps came at once
+          # (SHARES=2 tools/test_openxr.sh) could get one memory between them, and one then took a frame of
+          # the other's app for its own and held its app's next ones back for minutes (issue #341).
+          patches = (old.patches or [ ]) ++ [ ./tools/monado_shm.patch ];
+        });
         # clang: C leaves open which argument of a call is worked out first. In Mesa these calls add a
         # shader's instructions, and gcc on x86_64 goes the other way round than on arm64, as the headset's
         # driver was built: a third of the programs came out different. clang goes the headset's way on both.

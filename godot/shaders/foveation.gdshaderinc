@@ -49,10 +49,8 @@ layout(set = 0, binding = 1, std140) uniform Lens {
 	vec4 n;             // lens_n
 } lensp;
 layout(set = 0, binding = 2, std140) uniform Params {
-	vec4 prof;          // g_prof
-	vec4 prof2;         // g_prof2
+	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 floor_;        // (g_lift, g_beta, g_grav)
 	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
@@ -114,12 +112,12 @@ layout(set = 0, binding = 8, std430) buffer FloorFills {
 	uvec4 floors[];
 };
 
-#define g_prof fovp.prof
-#define g_prof2 fovp.prof2
+#define g_prof fovp.space[0]
+#define g_prof2 fovp.space[1]
 #define g_tabx fovp.tabx
-#define g_lift fovp.floor_.x
-#define g_beta fovp.floor_.y
-#define g_grav fovp.floor_.zw
+#define g_lift fovp.space[2].x
+#define g_beta fovp.space[2].y
+#define g_grav fovp.space[3]
 #define lens_body lensp.body
 #define lens_cull lensp.cull
 #define lens_n lensp.n.xy
