@@ -455,6 +455,8 @@ func _step_toys(delta: float) -> void:
 		lead = 0.0
 
 
+## Each frame does it once, as its last step (advance): the menu's row held changes the space in every frame.
+## Who changes the space or the toys after that draws them anew (Bench._draw_toys).
 func draw_toys() -> void:
 	toys.draw(renderer, hands.drawn(), bench.extras(_head_pose, camera.transform.basis), hands.lit())
 	var b := hands.beams()
@@ -687,8 +689,6 @@ func _space_changed() -> void:
 		for c in overlay.get_children():
 			c.free()
 		CheckScene.build(overlay, space, renderer)
-	elif toys.enabled:
-		draw_toys()
 	_update_chart_map()
 
 
