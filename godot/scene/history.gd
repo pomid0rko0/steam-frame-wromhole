@@ -72,6 +72,9 @@ class Reading:
 			_spent.append_array(rows)
 
 
+static var dose := 1
+static var notes := []
+var _note := PackedInt64Array()
 var last := 0
 var _events := []               # [frame, its time, its list of events] where there are any, and the last frame
 var _toys := []                 # [frame, the ids of the toys from it on, until the next of these]
@@ -170,6 +173,7 @@ func _pack() -> void:
 		var data := PackedByteArray()
 		data.append_array(_made)
 		_made = PackedByteArray()
+		notes.append(_note)
 		_blocks.append(Block.new(last - _rows.size() + 1, data, _made_size))
 		_rows = _rows.slice(BLOCK)
 		_timed -= BLOCK
@@ -189,12 +193,26 @@ func _work() -> void:
 		_done.post()
 
 
+static func _clock() -> PackedInt64Array:
+	OS.delay_usec(1)        # the kernel brings the time it ran up to date only as it leaves its core
+	var run := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ).get_line().split(" ")
+	var stat := FileAccess.open("/proc/thread-self/stat", FileAccess.READ).get_line().get_slice(") ", 1).split(" ")
+	return PackedInt64Array([Time.get_ticks_usec(), run[0].to_int() / 1000, run[1].to_int() / 1000, stat[36].to_int()])
+
+
 func _compress() -> void:
-	var all := PackedByteArray()
-	for row: Array in _packing:
-		all.append_array(Codec.pack(row))
-	_made_size = all.size()
-	_made = all.compress(FileAccess.COMPRESSION_ZSTD)
+	var a := _clock()
+	if dose == 0:
+		_made_size = 1
+		_made.resize(40000)      # what the main thread does with it stays the same
+	for i in dose:
+		var all := PackedByteArray()
+		for row: Array in _packing:
+			all.append_array(Codec.pack(row))
+		_made_size = all.size()
+		_made = all.compress(FileAccess.COMPRESSION_ZSTD)
+	var b := _clock()
+	_note = PackedInt64Array([a[0], b[0], b[1] - a[1], b[2] - a[2], b[3]])
 
 
 ## These frames, all of which it has. numbers: in order.
