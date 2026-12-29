@@ -27,6 +27,7 @@ extends SceneTree
 ## 5. a ball and a cube dropped onto the floor where it bends (on a flat one too, to compare):
 ##    neither goes into it, the ball is held its radius from it by the chord of R^4 to the floor's
 ##    nearest point, the cube can rest on an edge between its corners
+##    and its supports are the deepest places of its faces, found in a few looks at the space
 ## 6. the toys: nothing starts under the floor, in another toy or in one of the scene's objects;
 ##    with the throw and the drop, 12 s on, nothing is under the floor or gone
 ## 7. a pointing ray stops at the floor where it bends
@@ -59,6 +60,7 @@ static func lifts(s: WormholeSpace) -> Array:
 func _initialize() -> void:
 	_cuts()
 	_edge_support()
+	_supports()
 	_pinched_clearance()
 	_moving_floor()
 	_grazing()
@@ -566,6 +568,76 @@ func _edge_support() -> void:
 			err = maxf(err, absf(h))
 			assert(absf(v) < a)
 	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
+
+
+## A space that counts how often the physics has looked for the floor under a place of a cube.
+class Counted extends WormholeSpace:
+	var looks := 0
+
+	func along(P: Vector4, N: Vector4) -> Array:
+		looks += 1
+		return super(P, N)
+
+
+## Cubes any way round against the bent floor: no place of their faces, sampled, is deeper in it than the
+## supports found, and those are as deep as they say. The headset has the time for some ten looks a cube in a substep.
+## By steps down the slope it took hundreds where a cube lay across a joint of the floor.
+func _supports() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 336
+	var missed := 0.0
+	var wrong := 0.0
+	var most := 0
+	var looks := 0
+	var touching := 0
+	var where := ""
+	for k in 600:
+		var s := Counted.new(THROAT[0], THROAT[1], THROAT[2], [1.0, -1.5, 0.0, 2.9, -2.9, 3.5, -3.5, 0.3, -0.3][k % 9])
+		s.set_length([8.0, 0.0, 0.3, 80.0][k % 4])
+		var world := BallWorld.new(s, scene)
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		# half of them at a joint of the profile
+		var f := s.floor_point(side, Vector2(rng.randf_range(s.floor_hole(), s.floor_edge() + 0.4), 0.0).rotated(rng.randf_range(0.0, TAU)))
+		if k % 2 == 0 and s.floor_through():
+			f[0] = side * maxf(s.Lc + rng.randf_range(-0.5, 0.5), 0.0)
+			var z := -s.lift / s.r(f[0])
+			f[1] = Vector3(sqrt(1.0 - z * z), 0.0, z).rotated(Vector3(0.0, 0.0, 1.0), rng.randf_range(0.0, TAU))
+		var axes := s.floor_frame(side, f[0], f[1])
+		var a := rng.randf_range(0.1, 0.3)
+		# flat on it, leaning a little, any way round
+		var turn := Basis(Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized(), rng.randf_range(0.0, [0.0, 0.05, PI][k / 12 % 3])) \
+				* Basis(Vector3(0.0, 0.0, 1.0), rng.randf_range(-PI, PI))
+		var F := []
+		for i in 3:
+			F.append(turn[i].x * axes[0] + turn[i].y * axes[1] + turn[i].z * axes[2])
+		var up := a * (absf(turn.x.z) + absf(turn.y.z) + absf(turn.z.z))
+		var at := s.geodesic(f[0], f[1], axes[2], maxf(up + rng.randf_range(-0.02, 0.005), 0.01), F)
+		var box := world._box_at(at[0], at[1], WormholeSpace.orthonormalize(at[2]))
+		s.looks = 0
+		var found := world._floor_support(a, box)
+		most = maxi(most, s.looks)
+		if not found.is_empty():
+			looks += s.looks
+			touching += 1
+		var deep := 0.0
+		for support: Array in found:
+			deep = minf(deep, support[1])
+			wrong = maxf(wrong, absf(world._on_box(box, support[0])[1] - support[1]))
+		for i in 3:
+			for end: float in [-a, a]:
+				for u in 9:
+					for v in 9:
+						var p := Vector3.ZERO
+						p[i] = end
+						p[(i + 1) % 3] = a * (u / 4.0 - 1.0)
+						p[(i + 2) % 3] = a * (v / 4.0 - 1.0)
+						var off: float = deep - world._on_box(box, p)[1]
+						if off > missed:
+							missed = off
+							where = "lift %.1f, length %.1f m, l %.2f" % [s.lift, 2.0 * s.Lc, at[0]]
+	U.check("the supports of a cube on the bent floor are its deepest places", missed < 5e-5 and wrong < 1e-5 and touching > 300,
+			"%d cubes in it, up to %s m deeper elsewhere (%s), a support up to %s m from its height" % [touching, _e(missed), where, _e(wrong)])
+	U.check("... found in a few looks", most <= 32 and looks > 0 and looks <= 10 * touching, "%.1f a cube, %d at most" % [float(looks) / touching, most])
 
 
 ## A ball well clear of the line of tangency despite its small H,

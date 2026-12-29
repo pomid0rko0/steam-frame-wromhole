@@ -847,6 +847,43 @@ func off_surface(P: Vector4) -> float:
 	return sqrt((Rout - rho) * (Rout - rho) + (a - ka) * (a - ka)) - fillet
 
 
+## Where the line P + t N meets the space, P near it and N near its normal there: [t, the normal M there,
+## the unit tangent along the profile, how fast the space bends toward M across the profile and along it, 1/m].
+## Newton's steps on the distance (off_surface), its gradient the normal. Each squares the error, so a step
+## from within 0.1 mm ends within what the vectors' single precision can tell. A cube on a bent floor asks
+## for this a dozen times in a step of the physics: hence no calls.
+func along(P: Vector4, N: Vector4) -> Array:
+	var ka := Lc - fillet * sin(th0)
+	var t := 0.0
+	for _it in 6:
+		var X := P + t * N
+		var rho := sqrt(X.x * X.x + X.y * X.y + X.z * X.z)
+		var a := absf(X.w)
+		# M is (-c x / rho, s): on the cylinder, in a flat universe or on the fillet between them
+		var c := 1.0
+		var s := 0.0
+		var off := rho0 - rho
+		var bend := 0.0
+		if rho >= Rout:
+			c = 0.0
+			s = signf(X.w)
+			off = a - h
+		elif a > ka:
+			var out := Rout - rho
+			var d := sqrt(out * out + (a - ka) * (a - ka))
+			c = out / d
+			s = signf(X.w) * (a - ka) / d
+			off = d - fillet
+			bend = -1.0 / fillet
+		var k := -c / rho
+		var M := Vector4(k * X.x, k * X.y, k * X.z, s)
+		t -= off / N.dot(M)
+		if absf(off) < 1e-4:
+			k = s / rho
+			return [t, M, Vector4(k * X.x, k * X.y, k * X.z, c), c / rho, bend]
+	return [t, N, Vector4.ZERO, 0.0, 0.0]
+
+
 ## A vector of R^4 projected onto the tangent space at (l, n), in the (U_l, u) representation.
 func project(l: float, n: Vector3, D: Vector4) -> Vector4:
 	var dx := Vector3(D.x, D.y, D.z)
