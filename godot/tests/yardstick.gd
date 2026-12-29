@@ -1,6 +1,6 @@
 extends RefCounted
 ## A fixed piece of script, to tell the cost of the game's in: what it takes tells how fast this machine is at this moment. It
-## never changes, or the limits measured in it would have to be measured again (physics_cost_test.gd, length_hold_test.gd).
+## never changes, or the limits measured in it would have to be measured again (physics_cost_test.gd).
 ## Of the kinds the physics is made of: bodies moved in small steps, pairs of them looked at, and what
 ## touches gathered in objects and gone over in rounds. As varied as the physics on purpose. A loop of sums speeds up more
 ## than the physics does where the processor is free, and the measure would stretch by a tenth.
