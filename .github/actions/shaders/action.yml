@@ -1,8 +1,8 @@
 # The shaders CI's last runs compiled (the two caches of tools/env.sh, some 10 MB), for this job's
 # Godots or ref/'s checks to start with. After the checkout; the job's end saves them if it passed.
-# A new branch starts with main's, which after a merge only the builds bring up to date: the tests are
-# not repeated there (tools/ci_proof.py). What is missing costs little: with nothing kept at all a job
-# took half a minute more, of some nine (run 52526102987, attempt 3 against 1).
+# A new branch starts with main's. After a merge only the builds bring them up to date, with the game's
+# own programs: the tests are not repeated there (tools/ci_proof.py). The rest costs little: with
+# nothing kept at all the same jobs took some 5 % longer (measured in #293's pull request).
 name: Кеш собранных шейдеров
 description: The programs CI's last runs compiled, kept between runs
 inputs:

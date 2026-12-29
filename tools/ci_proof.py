@@ -6,12 +6,16 @@ main does not repeat the tests: the pull request passed them on the very same fi
 the proof, if nothing about it is in doubt:
 - its commit has the same Git tree as main's: the game, the tests, ci.yml, flake.nix, every byte;
 - it succeeded, and every one of its jobs ran in that very attempt and passed. A skipped job (of a
-  change to the documents alone) and one kept from an earlier attempt prove nothing.
-Whatever is missing or unclear, GitHub's silence too, means that main runs everything itself.
+  change to the documents alone) and one kept from an earlier attempt prove nothing;
+- the whole stereo test is among them, every line of tools/stereo_parts.txt. A branch may have cut
+  ci.yml down for a trial, and what is left of it passes too.
+Whatever is missing or unclear, GitHub's silence too, means that main runs everything itself. So does
+"Re-run all jobs" on main: the attempt before it may have failed the very tests the proof leaves out.
 
 It needs no more than Python and gh, as frame_build.py on the Frame and a bare machine of GitHub's.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -22,7 +26,10 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/ci.yml"
-PAUSES = (1, 3)     # before asking GitHub again, seconds
+# Seconds. An answer takes one. All the questions together, each at its worst, must fit into the five
+# minutes of ci.yml's job: a run it ends is red, not full.
+PATIENCE = 10
+PAUSES = (1, 3)     # before asking again
 
 
 def require(ok, message):
@@ -37,10 +44,9 @@ def api(path, stream=None):
         if stream:
             stream.seek(0)
             stream.truncate()
-        # An answer takes a second. Without a limit a silent GitHub would end ci.yml's job, not the wait.
         try:
             result = subprocess.run(["gh", "api", "repos/{owner}/{repo}/" + path], cwd=ROOT,
-                                    stdout=stream or subprocess.PIPE, timeout=None if stream else 20)
+                                    stdout=stream or subprocess.PIPE, timeout=None if stream else PATIENCE)
         except subprocess.TimeoutExpired:
             result = None
         if result and not result.returncode:
@@ -86,12 +92,23 @@ def succeeded(run, commit, branch):
     return True
 
 
-def complete(run):
-    """Whether every job of a finished run ran in this attempt and passed. GitHub lists the jobs a
-    partial retry kept as this attempt's too, only their start is still the old one."""
-    jobs = listed(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
-    return bool(jobs) and all(job["conclusion"] == "success" and job["started_at"] >= run["run_started_at"]
-                              for job in jobs)
+def doubt(run):
+    """Why a finished run does not prove that its commit passed every test, or None if it does."""
+    steps = set()
+    for job in listed(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs"):
+        if job["conclusion"] != "success":
+            return f"«{job['name']}» in {title(run)} is {job['conclusion']}"
+        # GitHub lists the jobs a partial retry kept as this attempt's too. Only their start is still the old one.
+        if job["started_at"] < run["run_started_at"]:
+            return f"«{job['name']}» in {title(run)} is of an earlier attempt"
+        steps.update(step["name"] for step in job["steps"] if step["conclusion"] == "success")
+    # GitHub names a step by its command. A share counts by that: a job's name says nothing of what it runs.
+    parts = base64.b64decode(api("contents/tools/stereo_parts.txt?ref=" + run["head_sha"])["content"]).decode()
+    shares = len([line for line in parts.splitlines() if not line.startswith("#")])
+    missing = [n for n in range(1, shares + 1) if f'Run PART={n} OUT="$PWD/stereo" tools/test_stereo.sh' not in steps]
+    if missing or not shares:
+        return f"{title(run)} did not run the whole stereo test, no shares {missing}"
+    return None
 
 
 def tree(commit):
@@ -110,14 +127,21 @@ def merged_run(commit):
     require(tree(head["sha"]) == tree(commit), f"{origin} has other files than {commit}")
     run = push_run(head["sha"], head["ref"])
     require(succeeded(run, head["sha"], head["ref"]), f"{title(run)} of {origin} has not ended")
-    require(complete(run), f"{title(run)} of {origin} did not pass every test in one go")
+    why = doubt(run)
+    require(not why, f"{why}, {origin}")
     return run
 
 
 def tested_by(run, commit):
     """The run that passed every test on the files of a successful run: itself, or the one that let it
     leave them out."""
-    return run if complete(run) else merged_run(commit)
+    why = doubt(run)
+    if not why:
+        return run
+    try:
+        return merged_run(commit)
+    except SystemExit as reason:
+        raise SystemExit(f"{why}, and no other run counts: {reason}") from None
 
 
 def changed(commit):
@@ -129,7 +153,7 @@ def changed(commit):
     return [name for name in git("diff", "--no-renames", "--name-only", "-z", base, commit).split("\0") if name]
 
 
-def scope(event, kind, name, commit):
+def scope(event, kind, name, commit, attempt=1):
     """What CI does and why: all, only the builds, or only the documents' links. No test reads those."""
     if event != "push" or kind != "branch":
         return "all", "a version, a tag, a release or a run by hand"
@@ -139,11 +163,13 @@ def scope(event, kind, name, commit):
         if all(file.endswith(".md") or file.startswith("docs/") for file in files):
             return "links", "only Markdown and docs/ differ from main: nothing to build or test"
         return "all", "the branch differs from main"
+    if attempt > 1:
+        return "all", "started again by hand"
     try:
         run = merged_run(commit)
         return "builds", f"{run['html_url']}/attempts/{run['run_attempt']} passed every test on these very files"
-    except (SystemExit, Exception) as doubt:
-        return "all", f"no proof that these files are tested: {doubt or type(doubt).__name__}"
+    except (SystemExit, Exception) as reason:
+        return "all", f"no proof that these files are tested: {reason or type(reason).__name__}"
 
 
 if __name__ == "__main__":
@@ -153,5 +179,5 @@ if __name__ == "__main__":
     parser.add_argument("kind", help="branch or tag")
     parser.add_argument("name")
     parser.add_argument("commit")
-    args = parser.parse_args()
-    print(*scope(args.event, args.kind, args.name, args.commit), sep=": ")
+    parser.add_argument("attempt", type=int, nargs="?", default=1, help="of the run, default 1")
+    print(*scope(**vars(parser.parse_args())), sep=": ")

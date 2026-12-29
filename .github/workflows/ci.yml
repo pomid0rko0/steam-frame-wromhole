@@ -11,9 +11,9 @@
 # less, as «Что изменилось» (changes) finds by tools/ci_proof.py: a branch that differs from main only
 # in Markdown (*.md) and docs/, which no test reads, gets no tests and no builds; a pull request merged
 # into main gets the builds alone, as its own run passed every test on the very same files. A version,
-# a tag, a release and a run by hand always get everything. The documents' links and the sections the
-# code names are checked every time (docs), on a bare machine in seconds.
-# Artifacts are public: only publish uploads the builds, once every test here has passed. Until then
+# a tag, a release and a run started again on main always get everything. The documents' links and the
+# sections the code names are checked every time (docs), on a bare machine in seconds.
+# Artifacts are public: only publish uploads the builds, once every test has passed. Until then
 # they wait in the cache, which the run's last job (all) clears of them, and the other jobs upload
 # only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
@@ -85,7 +85,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          answer=$(python3 tools/ci_proof.py "$GITHUB_EVENT_NAME" "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA")
+          answer=$(python3 tools/ci_proof.py "$GITHUB_EVENT_NAME" "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT")
           echo "$answer" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "scope=${answer%%:*}" >> "$GITHUB_OUTPUT"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
