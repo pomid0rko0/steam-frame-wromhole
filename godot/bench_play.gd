@@ -28,28 +28,47 @@ func _init(m: Main) -> void:
 	main = m
 
 
-## One lap, from the start through the throat into the other world. In 80 m of cylinder the
-## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+## The trial of issue 379 only (trial379.py).
+const EVERY := 3.2
+const LETS := 40
+const WAYS := ["old warm", "old cold", "new warm", "new cold"]
+const OLD := "user://bench_settings_old.cfg"
+const OTHER := "user://bench_settings_other.cfg"
+
+
 func steps() -> Array[Dictionary]:
-	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo},
-		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
-		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
-		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
-		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
-		{"secs": 5.0, "what": "the field lines", "input": _lines},
-		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
-		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
-		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# the demo's toys lie under the throat, and the menu's row brings it down on them
-		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
-		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
-	]
+	return [{"secs": LETS * EVERY, "what": "379: letting the length go", "input": _let_go}]
+
+
+## Out of the kernel's memory, so that the next to read it waits for the disk.
+static func _evict(path: String) -> void:
+	OS.execute("dd", ["if=" + path, "iflag=nocache", "count=0", "status=none"])
+
+
+var _n := -1
+var _dd := -1
+func _let_go(c: Controls) -> void:
+	main.viewer.gravity = false
+	var n := int(t / EVERY)
+	var s := t - n * EVERY
+	if n != _n:
+		_n = n
+		if not main.menu.open:
+			main.menu.set_open(true)
+		main.menu.select("length")
+		Menu.way = WAYS[n % 4]
+		if _dd >= 0:
+			WorkerThreadPool.wait_for_task_completion(_dd)
+		var file := OTHER if Menu.way.ends_with("warm") else (OLD if Menu.way.begins_with("old") else CHOICES)
+		_dd = WorkerThreadPool.add_task(_evict.bind(ProjectSettings.globalize_path(file)))
+	if s > 2.0 and s < 2.3:
+		c.left.down.append(&"dpad_right" if n % 8 < 4 else &"dpad_left")
 
 
 ## Take over from the wearer's controllers until stop().
 func start() -> void:
+	for path: String in [OLD, OTHER]:
+		FileAccess.open(path, FileAccess.WRITE).store_string("[throat]\n\nlength=8.0\nlift=5.0\n\n[ui]\n\nstrip=true\nbeam=false\n")
 	_smooth = main.smooth_turn
 	_fall = main.viewer.gravity
 	main.smooth_turn = true
@@ -70,6 +89,11 @@ func stop() -> void:
 	main.hands.empty()
 	main.hands.forget_motion()
 	main.hold = true
+	main.menu.set_open(false)
+	Menu.way = ""
+	if _dd >= 0:
+		WorkerThreadPool.wait_for_task_completion(_dd)
+		_dd = -1
 
 
 ## Where the feet are and the head looks (Bench.pose).

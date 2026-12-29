@@ -154,6 +154,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_old_written()
 	choices.close()
 
 
@@ -577,7 +578,79 @@ func choose_scale(v: float) -> void:
 
 
 ## The throat's setting let go of (its row slid to it): kept for the next start (Main._kept_space), and in the log.
+static var way := ""
+static var slid_lines := []
+
+
+## [us, waited for a processor; ran; us, waited] of this thread. The kernel brings "ran" up to date as it takes the thread off its processor.
+static func _mark() -> PackedInt64Array:
+	var a := [Time.get_ticks_usec(), _schedstat(1)]
+	OS.delay_usec(1)
+	var ran := _schedstat(0)
+	return PackedInt64Array(a + [ran, Time.get_ticks_usec(), _schedstat(1)])
+
+
+static func _schedstat(i: int) -> int:
+	var f := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ)
+	return f.get_line().get_slice(" ", i).to_int() / 1000 if f else 0
+
+
+static func _faults() -> int:
+	var f := FileAccess.open("/proc/thread-self/stat", FileAccess.READ)
+	var stat := f.get_line().get_slice(") ", 1).split(" ") if f else PackedStringArray()
+	return stat[9].to_int() if stat.size() > 9 else 0
+
+
+static var _writing := -1
+
+static func _old_written() -> void:
+	if _writing >= 0:
+		WorkerThreadPool.wait_for_task_completion(_writing)
+		_writing = -1
+
+
+static func _old_replace(cfg: ConfigFile, path: String) -> void:
+	var new := path + ".new"
+	cfg.save(new)
+	if FileAccess.get_file_as_string(new) != cfg.encode_to_text() or DirAccess.rename_absolute(new, path) != OK:
+		DirAccess.remove_absolute(new)
+
+
+## The trial: the old way or the new one, each stage timed.
+func _slid_timed() -> void:
+	var stages := []
+	var marks := [_mark()]
+	var faults := _faults()
+	if way.begins_with("old"):
+		_old_written()
+		stages.append("wait for the write before"); marks.append(_mark())
+		var cfg := ConfigFile.new()
+		cfg.load(BenchPlay.OLD)
+		stages.append("read"); marks.append(_mark())
+		cfg.set_value("throat", "length", 2.0 * main.space.Lc)
+		cfg.set_value("throat", "lift", main.chosen_lift())
+		_old_written()
+		_writing = WorkerThreadPool.add_task(_old_replace.bind(cfg, BenchPlay.OLD), true, "settings")
+		stages.append("hand over"); marks.append(_mark())
+	else:
+		choices.put("throat", {"length": 2.0 * main.space.Lc, "lift": main.chosen_lift()})
+		stages.append("put"); marks.append(_mark())
+	Journal.line("menu: throat ", main.throat_text())
+	stages.append("log"); marks.append(_mark())
+	var line := "slid %s|sim %d|faults %d" % [way, Engine.get_process_frames(), _faults() - faults]
+	for i in stages.size():
+		var a: PackedInt64Array = marks[i]
+		var b: PackedInt64Array = marks[i + 1]
+		var wall := b[0] - a[3]
+		var waited := b[1] - a[4]
+		line += "|%s %.3f %.3f" % [stages[i], wall / 1000.0, maxi(wall - waited - (b[2] - a[2]), 0) / 1000.0]
+	slid_lines.append(line)
+
+
 func _slid() -> void:
+	if way != "":
+		_slid_timed()
+		return
 	choices.put("throat", {"length": 2.0 * main.space.Lc, "lift": main.chosen_lift()})
 	Journal.line("menu: throat ", main.throat_text())
 
