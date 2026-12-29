@@ -542,16 +542,15 @@ func _read_parts() -> FrameTrace.Sample:
 	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
 		parts[3] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
 		first = at[ZoneSections.TS_BEGIN] if first < 0 else mini(first, at[ZoneSections.TS_BEGIN])
-		# each pass from the mark before it
-		var marks := []
-		for k: String in at:
-			if k.begins_with(ZoneSections.TS_PASS):
-				marks.append([at[k], k.substr(ZoneSections.TS_PASS.length())])
-		marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-		var t0: int = at[ZoneSections.TS_BEGIN]
-		for m: Array in marks:
-			zone[m[1]] = (m[0] - t0) / 1e6
-			t0 = m[0]
+	# each pass of the floor and the zone from the mark of ours before it
+	var marks := []
+	for k: String in at:
+		if k.begins_with(ZoneSections.TS_PASS) or k in [Foveation.TS_TABLE, ZoneSections.TS_BEGIN]:
+			marks.append([at[k], k])
+	marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	for i in range(1, marks.size()):
+		if marks[i][1].begins_with(ZoneSections.TS_PASS):
+			zone[marks[i][1].substr(ZoneSections.TS_PASS.length())] = (marks[i][0] - marks[i - 1][0]) / 1e6
 	parts[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
 	var gpu: float = (at[ve] - at[vb]) / 1e6
 	parts[4] = gpu - parts[0] - parts[1] - parts[2] - parts[3]

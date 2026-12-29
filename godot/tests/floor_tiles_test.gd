@@ -1,7 +1,7 @@
 extends SceneTree
-## What the tiles of 8 x 8 texels save of the floor's search in the curved zone changes nothing in the picture
-## (foveation.gdshaderinc: ZONE_FLOOR leaves out the rays clear of the floor, FLOOR_PROBE takes a whole tile from its first
-## rays). Exit status 1 on any failure:
+## A tile of 8 x 8 texels taken from its first rays shows what a ray a texel does: the floor in the curved zone and out of
+## it, the sky and the bodies out in the flat universes (foveation.gdshaderinc: FLOOR_PROBE, FLOOR_FILL). Exit status 1
+## on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, places in and round the curved zone and ways to look, by their
 ## seed. Both eyes' pictures are the ones Foveation.alone draws, where every texel's ray looks for the floor itself.

@@ -783,13 +783,18 @@ float geo_floor_extremum(float b, float d) {
 	float k = R*R * (abs(d)-b)*(abs(d)+b)/(d*d);
 	float h = Rout - rc;
 	if ((d < 0.0 && rc <= abs(d)) || h*h*h <= k*Rout) return Rout;
-	float a = rc, z = d < 0.0 ? abs(d) : Rout;
-	for (int i = 0; i < 24; i++) {
-		float r = 0.5 * (a + z);
-		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
-		else z = r;
+	// Between rc and the end the other way from the other root (Rout - r) sqrt(r² - b²) = sqrt(k) r has this root alone,
+	// and Newton from that end comes to it without passing it. Next to rc, where the two roots meet, it is slow, but there
+	// the margin hardly changes between them.
+	float s = sqrt(k), r = d < 0.0 ? abs(d) : Rout, was = r;
+	vec2 span = vec2(min(rc, r), max(rc, r));
+	for (int i = 0; i < 8; i++) {
+		float q = sqrt(max((r-b)*(r+b), GEO_TINY20));
+		was = r;
+		r = clamp(r - ((Rout-r)*q - s*r) / ((Rout-r)*r/q - q - s), span.x, span.y);
+		if (abs(r - was) <= 2.0 * GEO_EPS * r) break;
 	}
-	return 0.5 * (a + z);
+	return r;
 }
 
 float geo_leg_radius_x(GeoLeg g, float r) {
@@ -905,8 +910,7 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 // The floor in the plane of a ray that enters the zone (geo_exit_ray) and turns by turn on its way
 // across: the part of the ray above it has r cos(psi - phi) > d. path: (unwrapped sweep, distance)
 // where the ray enters the zone. 0: the ray leaves the zone clear of the floor. 2: it meets the
-// floor before the zone. 1: it may meet it in the zone, for d <= b it does. No search, so that
-// foveation's first pass tells by it which tiles need one.
+// floor before the zone. 1: it may meet it in the zone, for d <= b it does.
 int geo_floor_plane(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float turn, out float d, out float phi, out vec2 path) {
 	float Rout = g_prof2.x;
 	d = 0.0;

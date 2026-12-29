@@ -1,8 +1,7 @@
 // The floor, the sky and what is seen through the curved zone, for foveation (foveation.gd): a
 // compute shader's body, not a Godot shader's; foveation.gd puts the header (the version, EYES,
-// TABLE, ZONE_FLOOR, GRAVITY, FLOOR_PROBE, FLOOR_FILL, FLOOR_IN_ZONE, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with
-// TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc or zone_way.gdshaderinc where it
-// says.
+// TABLE, FLOOR_PROBE, FLOOR_FILL or FLOOR_RAYS with or without GRAVITY, TAIL_VIEW, TAIL_TILES, TAIL_QUADS or TAIL with
+// TAIL_CUBES 0 or 1) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc where it says.
 //
 // Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация».
 // The floor filter needs each texel's footprint before floor_sample.gdshader interpolates.
@@ -13,15 +12,13 @@
 // TABLE: the second, one invocation per texel of those rows (geo.gdshaderinc, «the way out by a
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
-// ZONE_FLOOR, where the floor is in the curved zone: a row an eye by its rays' angle off the outward radial
-// direction: which of them are clear of the floor all through the zone (zone_span_clear).
-// The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for TAIL and the depth test against the meshes. A tile of 8 x 8 texels with
-// a ray that may meet the floor in the curved zone or whose way out the rows don't hold (geo_xt_good)
-// is left to later passes, by the tiles' count: with that search and those integrals in one program with the rest every
-// texel would pay for their registers (lens.gdshaderinc). FLOOR_PROBE first looks along PROBES rays of each. Where the
-// floor lies on a parabola through them FLOOR_FILL takes the tile's texels from that, a small program, of which the
-// headset runs many at once. The others are FLOOR_IN_ZONE's, a ray a texel.
+// The texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY), for TAIL and
+// the depth test against the meshes. A ray that meets the floor in the zone takes a search (lens_floor), and the search's
+// registers cost every ray of its program (lens.gdshaderinc). But most of a picture is smooth, and one rule finds where, at any
+// height of the throat: FLOOR_PROBE looks along PROBES rays of every tile of 8 x 8 texels. If one smooth thing goes
+// through them, the floor in the zone or out of it or the sky (probe_share), FLOOR_FILL takes all the tile's texels from
+// that, a small program of which the headset runs many at once. In the other tiles, where something ends or a body may be,
+// FLOOR_RAYS follows a ray a texel.
 // The tail of the zone's bodies' images (zone_tail.gdshaderinc), per texel instead of per pixel, in
 // a sequence of passes after the texture and after ZoneSections' IMAGES pass, which works out where each
 // body's tail can be seen (its sectors round the eye's axis and its strips and band off it:
@@ -84,10 +81,7 @@ layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
 #endif
-// the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel); then a row an eye of
-// the rays clear of the floor in the zone: FLOOR_BINS spans of 0..pi of their angle off the eye's outward radial
-// direction, and between which two numbers their plane's direction's z has to be (zone_span_clear)
-#define FLOOR_BINS 2048
+// the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel)
 layout(set = 0, binding = 5, rgba32f) uniform restrict image2D xt_img;
 layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 // A list for a later pass: its dispatch, LIST_ROW groups a row (one direction takes 65535 at most on the headset, and
@@ -96,23 +90,23 @@ layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 #define LIST_ROW 256u
 #define LIST_ADD(list, per, n) uint n = atomicAdd(list[3], 1u); if (n % (LIST_ROW * per) == 0u) atomicAdd(list[1], 1u)
 #define LIST_GROUP (gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x)
-// The tiles the first pass left, each x | y << 12 | eye << 24, and in tiles' second half those of
-// them left to a ray a texel
 layout(set = 0, binding = 7, std430) buffer CutTiles {
-	uint probe[4];      // FLOOR_PROBE's list
-	uint rest[4];       // FLOOR_IN_ZONE's
-	uint fill[4];       // FLOOR_FILL's
-	uint tiles[];
+	uint fill[4];       // FLOOR_FILL's list, its tiles in FloorFills
+	uint rays[4];       // FLOOR_RAYS'
+	uint tiles[];       // its tiles, each x | y << 12 | eye << 24
 } cut;
-// A listed tile's first rays, PROBES of them, at its corners and half way to its middle (probe_at). A parabola of both
-// coordinates, six vectors (probe_fit), gives what all its texels show if that is one smooth thing, and then it goes
-// through the eight. PROBE_TILES tiles a group.
+// A tile's first rays, PROBES of them, at its corners and half way to its middle (probe_at). What all its texels show, if
+// that is one smooth thing, is a ratio of two parabolas of both coordinates, six vectors each (probe_share), and then it
+// goes through the eight. Below is 1 / the way there: a plane seen in perspective is such a ratio exactly, at any slant,
+// where a parabola alone would need a ray a texel. PROBE_TILES tiles a group.
 #define PROBES 8u
 #define PROBE_TILES 8u
-// The parabolas of the tiles FLOOR_FILL takes from them, FLOOR_ROWS rows each: the floor's pattern's (lens_seen's a);
-// then universe A's share's and the way's there (two half floats each), and the tile. As many tiles as the buffer
-// has rows for, the others go to the rest.
-#define FLOOR_ROWS 8u
+#define FLOOR_TILES (uvec2(fovp.warp1[0].zw + 7.0) / 8u)
+// The parabolas of the tiles FLOOR_FILL takes from them, FLOOR_ROWS rows each: six of the floor's pattern's (lens_seen's
+// a, off the first ray's) over the way, or of the sky's direction; the first ray's a; 1 / the way's six (the sky's: 1) and
+// universe A's share's (half floats), the tile, and 1 if it is the sky. As many tiles as the buffer has rows for, the
+// others go to FLOOR_RAYS.
+#define FLOOR_ROWS 10u
 layout(set = 0, binding = 8, std430) buffer FloorFills {
 	uvec4 floors[];
 };
@@ -183,6 +177,16 @@ vec4 probe_value(vec4 q[6], vec2 u) {
 	return q[0] + u.x * (q[1] + u.y * q[3] + u.x * q[4]) + u.y * (q[2] + u.y * q[5]);
 }
 
+// The steps from a texel to the next, along x and along y, of the ratio of parabolas q / o.x at u in the tile
+vec4 probe_step_x(vec4 q[6], vec4 o[6], vec2 u) {
+	float w = probe_value(o, u).x;
+	return (q[1] + u.y * q[3] + 2.0 * u.x * q[4] - probe_value(q, u) / w * (o[1].x + u.y * o[3].x + 2.0 * u.x * o[4].x)) / (3.5 * w);
+}
+vec4 probe_step_y(vec4 q[6], vec4 o[6], vec2 u) {
+	float w = probe_value(o, u).x;
+	return (q[2] + u.x * q[3] + 2.0 * u.y * q[5] - probe_value(q, u) / w * (o[2].x + u.x * o[3].x + 2.0 * u.y * o[5].x)) / (3.5 * w);
+}
+
 // show: a coarse texel's tint by its size s in pixels
 vec3 fov_tint(float s) {
 	return s < 2.0 ? vec3(0.1, 0.8, 0.2) : (s < 3.0 ? vec3(0.95, 0.85, 0.1) : (s < 4.0 ? vec3(1.0, 0.45, 0.05) : vec3(0.9, 0.05, 0.05)));
@@ -221,18 +225,6 @@ void main() {
 	if (k >= GEO_XN || (outward && ale >= g_prof.w)) return;
 	vec3 eye = eyes[6u * v + 4u].xyz;
 	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[6u * v + 5u].xy, k));
-}
-#elif defined(ZONE_FLOOR)
-// An invocation for each of the ends of 63 of the FLOOR_BINS spans of 0..pi of eye z's
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-shared vec4 s_ray[64];
-void main() {
-	int k = int(63u * gl_WorkGroupID.x + gl_LocalInvocationIndex);
-	uint v = gl_GlobalInvocationID.z, i = gl_LocalInvocationIndex;
-	vec4 e = EYE(0, v);
-	s_ray[i] = zone_chi_clear(e.x, EYE(4, v).xyz, e.yzw, GEO_PI * min(float(k) / float(FLOOR_BINS), 1.0));
-	barrier();
-	if (i < 63u && k < FLOOR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(s_ray[i], s_ray[i + 1u]), 0.0, 0.0));
 }
 #elif defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
 // The IMAGES pass in zone_sections.gdshaderinc stores tail data after each body's image
@@ -781,15 +773,16 @@ void main() {
 #define FOV_PROBE 256.0
 
 #ifdef FLOOR_FILL
-// The tiles that show the floor in the zone and nothing else, by FLOOR_PROBE's rays: its pattern a, with the changes
-// across the 2 x 2 square of a texel (the parabola's slope half way between them), and universe A's share and the way there
+// The tiles that show one smooth thing, by FLOOR_PROBE's rays: the floor by its pattern a, with the changes across the 2 x 2
+// square of a texel (the parabolas' slope half way between them), universe A's share and the way there, or the sky by its
+// direction
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 void main() {
 	uint n = LIST_GROUP, i = FLOOR_ROWS * n;
 	if (n >= cut.fill[3] || n >= uint(fovp.room.y)) return;
 	uvec4 e[FLOOR_ROWS];
 	for (uint k = 0u; k < FLOOR_ROWS; k++) e[k] = floors[i + k];
-	uint tile = e[7].z;
+	uint tile = e[9].y;
 	uvec2 lq = gl_LocalInvocationID.xy;
 	ivec3 id = ivec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + lq, tile >> 24);
 	vec2 p;
@@ -798,63 +791,134 @@ void main() {
 	vec4 q[6], o6[6];
 	for (uint k = 0u; k < 6u; k++) {
 		q[k] = uintBitsToFloat(e[k]);
-		o6[k] = vec4(unpackHalf2x16(e[6u + k / 4u][k % 4u]), 0.0, 0.0);
+		o6[k] = vec4(uintBitsToFloat(e[7u + k / 4u][k % 4u]), unpackHalf2x16(e[8u + (2u + k / 2u) / 4u][(2u + k / 2u) % 4u])[k % 2u], 0.0, 0.0);
 	}
 	vec2 u = vec2(lq) / 3.5 - 1.0, mid = (vec2(lq & ~1u) + 0.5) / 3.5 - 1.0;
-	vec4 a = probe_value(q, u), dx = (q[1] + u.y * q[3] + 2.0 * mid.x * q[4]) / 3.5, dy = (q[2] + u.x * q[3] + 2.0 * mid.y * q[5]) / 3.5;
 	vec4 o = probe_value(o6, u);
-	vec3 col = look_ground(a, dx, dy, sqrt(s * w), o.x, o.y);
-	imageStore(out_img, id, fov_pixel(fov_shown(col, s), min(o.y, FOV_SKY)));
+	o.x = max(o.x, 1.0 / FOV_SKY);      // the horizon may dip into the tile between two of its rays: the floor there is all haze, as the sky
+	vec4 a = probe_value(q, u) / o.x + uintBitsToFloat(e[6]);
+	if (e[9].z != 0u) {
+		float side = o.y > 0.5 ? 1.0 : -1.0;
+		vec3 d = normalize(a.xyz);
+		imageStore(out_img, id, fov_pixel(fov_shown(look_sky(vec3(side * d.x, d.yz), side), s), FOV_SKY));
+		return;
+	}
+	// as a fragment shader's derivatives: between the two texels of a pair
+	vec4 dx = probe_step_x(q, o6, vec2(mid.x, u.y)), dy = probe_step_y(q, o6, vec2(u.x, mid.y));
+	float way = 1.0 / o.x;
+	vec3 col = look_ground(a, dx, dy, sqrt(s * w), o.y, way);
+	imageStore(out_img, id, fov_pixel(fov_shown(col, s), min(way, FOV_SKY)));
 }
 #elif defined(FLOOR_PROBE)
-// The first rays of each tile left to the second pass, and which of the two lists it goes to next
+// The first rays of every tile, and which of the two lists it goes to
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-shared vec4 s_a[64];        // the floor's pattern where each ray met it; then the tile's parabola (probe_share)
-shared vec4 s_o[64];        // universe A's share there, the way there, the ray's turn, 1 if in the zone (else 0); then so too
-shared bool s_on[64];       // the parabolas are so there
+shared vec4 s_a[64];        // the floor's pattern where each ray met it, or the sky's direction; then the tile's parabolas (probe_share)
+shared vec4 s_o[64];        // 1 / the way there (the sky: 1), universe A's share there, the ray's turn, what it met; then so too
+shared vec3 s_pos[64], s_dir[64];   // the straight line it is on past the zone; then so too
+shared bool s_on[64];       // a body out in the flat universe may be seen along it here; then the parabolas are so there
+shared uint s_out[64];      // the picture's sides the ray is beyond, a bit a side
+
+// Whether a body out in the flat universe sheet may be on a line that starts within dp of pos and whose unit direction is
+// within dd of dir: one that is, is no farther from the middle line than its reach, dp and dd a metre along it.
+bool probe_bodies(vec3 pos, vec3 dir, float dp, float dd, float sheet) {
+	int i0 = sheet > 0.0 ? 0 : int(lens_n.x);
+	int i1 = i0 + int(sheet > 0.0 ? lens_n.x : lens_n.y);
+	for (int g = i0 >> 2; 4 * g < i1; g++) {
+		ivec4 i = 4 * g + ivec4(0, 1, 2, 3);
+		vec4 x = lens_cull[4 * g] - pos.x, y = lens_cull[4 * g + 1] - pos.y, z = lens_cull[4 * g + 2] - pos.z;
+		vec4 h = x * dir.x + y * dir.y + z * dir.z, r = lens_cull[4 * g + 3] + dp, wide = max(r + h * dd, vec4(0.0));
+		uvec4 on = uvec4(greaterThanEqual(i, ivec4(i0))) * uvec4(lessThan(i, ivec4(i1))) * uvec4(greaterThanEqual(h + r, vec4(0.0)))
+				* uvec4(lessThanEqual((1.0 - dd * dd) * (x * x + y * y + z * z - h * h), wide * wide));
+		if (on.x + on.y + on.z + on.w > 0u) return true;
+	}
+	return false;
+}
 
 void main() {
-	uint i = gl_LocalInvocationIndex, k = i % PROBES, listed = PROBE_TILES * LIST_GROUP + i / PROBES;
-	bool on = listed < cut.probe[3];
-	uint tile = on ? cut.tiles[listed] : 0u, v = tile >> 24;
+	uint i = gl_LocalInvocationIndex, k = i % PROBES, v = gl_WorkGroupID.z;
+	uvec2 at = uvec2(PROBE_TILES * gl_WorkGroupID.x + i / PROBES, gl_WorkGroupID.y);
+	bool on = at.x < FLOOR_TILES.x;
+	uint tile = at.x | (at.y << 12) | (v << 24);
 	vec2 p;
 	float rho, s, w;
-	fov_texel(vec2(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu)) + 7.0 * probe_at(k), v, p, rho, s, w);
+	fov_texel(vec2(8u * at) + 7.0 * probe_at(k), v, p, rho, s, w);
+	uvec2 low = uvec2(lessThan(p, vec2(-2.0 * s))), high = uvec2(greaterThan(p, fovp.pic.xy + 2.0 * s));
+	s_out[i] = low.x | (low.y << 1) | (high.x << 2) | (high.y << 3);
 	vec4 a = vec4(0.0), o = vec4(0.0);
-	vec3 d = normalize(fov_ray(p / fovp.pic.xy * 2.0 - 1.0, v));
-	vec4 e = EYE(0, v), D = d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
-	vec3 eye = EYE(4, v).xyz, tr;
-	float ca, sa, b, gap, sigma;
-	if (on && geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma)) {
+	vec3 pos = vec3(0.0), dir = vec3(0.0);
+	bool bodies = false;
+	if (on) {
+		vec4 e = EYE(0, v);
+		mat3x4 rays = mat3x4(EYE(1, v), EYE(2, v), EYE(3, v)) * mat3(EYE_OF(fovp.ray, v));
+		vec4 D = rays * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
+		vec3 eye = EYE(4, v).xyz, tr;
+		float ca, sa, b, gap, sigma, sheet = e.x < 0.0 ? -1.0 : 1.0, way = 0.0, turn = 0.0;
 		LensSeen sn;
-		vec3 way = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
-		float turn;
-		if (lens_floor(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, way.x, sn, turn) == 1) {
-			a = sn.a;
-			// between rays past the photon sphere on its two sides something else shows, however thin
-			o = vec4(sn.ab, sn.way, turn + (sigma < g_prof2.y ? 100.0 : 0.0), 1.0);
+		bool zone = geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, tr, b, gap, sigma), past = false;
+		int met = 0;
+		pos = eye.x * e.yzw;
+		dir = ca * e.yzw + sa * tr;
+		if (zone) {
+			vec3 across = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
+			met = lens_floor(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, across.x, sn, turn);
+			past = met == 0;
+			bodies = past;
+			if (past) {
+				if (across.z > 0.5) sheet = -sheet;
+				geo_exit_at(e.yzw, tr, b, across.x, pos, dir);
+				way = across.y;
+				turn = across.x;
+			}
+		} else {
+			// Next to the zone a body on the line is this picture's (lens_near): within two texels, as FLOOR_RAYS has it, of
+			// any of the tile's, none of which is more than two from a first ray.
+			float DD = dot(D, D);
+			vec4 to = rays[0] * (8.0 / fovp.pic.x), off = to - (dot(to, D) / DD) * D;
+			bodies = lens_near(e.x, eye.x, D, max(s, w) * sqrt(dot(off, off) / DD));
 		}
+		if (met != 1) sn = lens_trace(pos, dir, sheet, way, false);
+		bool sky = sn.kind == 0;
+		if (!past && met != 1 && !sky) turn = geo_atan2(sn.way * sa, eye.x + sn.way * ca);
+		// 1 the sky, else the floor; 2 past the zone out in A, 4 in B, else before it, where the floor in the zone and out of it
+		// are one; 8 past the photon sphere on its throat's side: between it and the other something else shows, however thin
+		o = vec4(sky ? 1.0 : 1.0 / max(sn.way, 1e-4), sn.ab, turn, float((sky ? 1u : 0u)
+				| (past ? (sheet > 0.0 ? 2u : 4u) : 0u) | (zone && met != 2 && sigma < g_prof2.y ? 8u : 0u)));
+		a = sky ? vec4(sn.d, 0.0) : sn.a;
 	}
 	s_a[i] = a;
 	s_o[i] = o;
+	s_pos[i] = pos;
+	s_dir[i] = dir;
+	s_on[i] = bodies;
 	barrier();
-	// The floor in the zone fills the tile if the parabolas go through its eight, within a two-hundredth of a texel, and
-	// no turn round the throat is between any
-	vec4 fa = vec4(0.0), fo = vec4(0.0), lowest = vec4(1e9), highest = vec4(-1e9);
+	// One thing fills the tile if all eight met the same, no turn round the throat is between any, and the parabolas go
+	// through them, within a two-hundredth of a texel. The sky has no lines: a twentieth of a texel there changes its colour
+	// by less than an 8-bit step. Gravity's level has to keep a fiftieth of its step, by which its contours are drawn, or of
+	// the least step they are drawn by (look_grav_contours), and what float32 leaves of it: far off, where it comes to 1 g,
+	// that contour hangs on a hundred-thousandth.
+	vec4 fa = vec4(0.0), fo = vec4(0.0);
+	vec3 fp = vec3(0.0), fd = vec3(0.0);
 	vec2 last = vec2(1e9), most = vec2(-1e9);
+	vec4 a0 = s_a[i - k];
+	uint beyond = 15u;
 	for (uint j = 0u; j < PROBES; j++) {
+		uint n = i - k + j;
 		float share = probe_share(k, 2.0 * probe_at(j) - 1.0);
-		vec4 c = s_a[i - k + j], b = s_o[i - k + j];
-		fa += share * c;
+		vec4 c = s_a[n], b = s_o[n];
+		fa += share * b.x * (c - a0);
 		fo += share * b;
-		lowest = min(lowest, c);
-		highest = max(highest, c);
+		fp += share * s_pos[n];
+		fd += share * s_dir[n];
 		last = min(last, b.zw);
 		most = max(most, b.zw);
+		bodies = bodies || s_on[n];
+		beyond &= s_out[n];
 	}
 	barrier();
 	s_a[i] = fa;
 	s_o[i] = fo;
+	s_pos[i] = fp;
+	s_dir[i] = fd;
 	barrier();
 	vec4 qa[6], qo[6];
 	for (uint j = 0u; j < 6u; j++) {
@@ -862,54 +926,54 @@ void main() {
 		qo[j] = s_o[i - k + j];
 	}
 	vec2 u = 2.0 * probe_at(k) - 1.0;
-	vec4 fw = (highest - lowest) / 7.0, off = abs(probe_value(qo, u) - o);
-	s_on[i] = last.y > 0.5 && most.x - last.x < 1.0 && off.x < 2e-3 && off.y <= 2e-3 * o.y
-			&& all(lessThanEqual(abs(probe_value(qa, u) - a), vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
+	vec4 fit = probe_value(qo, u), off = abs(fit - o), fw = abs(probe_step_x(qa, qo, u)) + abs(probe_step_y(qa, qo, u));
+	uint what = uint(o.w);
+	bool sky = (what & 1u) != 0u;
+	s_on[i] = most.y == last.y && most.x - last.x < 1.0 && off.y < 2e-3 && off.x <= 2e-3 * o.x
+			&& all(lessThanEqual(abs(probe_value(qa, u) / fit.x + a0 - a), vec4(vec3((sky ? 0.05 : 0.005) * max(fw.x, max(fw.y, fw.z))), 0.02 * max(fw.w, 1e-5) + 1e-6)));
 	barrier();
-	if (!on || k != 0u) return;
-	// the tests' picture (probe) is a ray's a texel
+	if (!on || k != 0u || beyond != 0u) return;
+	// the tests' pictures (alone, probe) are a ray's a texel
 	bool one = fovp.pic.w == 0.0;
 	for (uint j = 0u; j < PROBES; j++) one = one && s_on[i + j];
+	if (one && bodies) {
+		// A parabola is nowhere on the tile farther from its middle than its other vectors together
+		float dp = 0.0, dd = 0.0, len = length(s_dir[i]);
+		for (uint j = 1u; j < 6u; j++) {
+			dp += length(s_pos[i + j]);
+			dd += length(s_dir[i + j]);
+		}
+		one = !probe_bodies(s_pos[i], s_dir[i] / len, dp, dd / len, (what & 6u) == 0u ? EYE(0, v).x : ((what & 2u) != 0u ? 1.0 : -1.0));
+	}
 	if (one) {
 		LIST_ADD(cut.fill, 1u, n);
 		uint row = FLOOR_ROWS * n;
 		if (n < uint(fovp.room.y)) {
 			for (uint j = 0u; j < 6u; j++) floors[row + j] = floatBitsToUint(s_a[i + j]);
-			floors[row + 6u] = uvec4(packHalf2x16(s_o[i].xy), packHalf2x16(s_o[i + 1u].xy), packHalf2x16(s_o[i + 2u].xy), packHalf2x16(s_o[i + 3u].xy));
-			floors[row + 7u] = uvec4(packHalf2x16(s_o[i + 4u].xy), packHalf2x16(s_o[i + 5u].xy), tile, 0u);
+			floors[row + 6u] = floatBitsToUint(a0);
+			floors[row + 7u] = floatBitsToUint(vec4(s_o[i].x, s_o[i + 1u].x, s_o[i + 2u].x, s_o[i + 3u].x));
+			floors[row + 8u] = uvec4(floatBitsToUint(vec2(s_o[i + 4u].x, s_o[i + 5u].x)),
+					packHalf2x16(vec2(s_o[i].y, s_o[i + 1u].y)), packHalf2x16(vec2(s_o[i + 2u].y, s_o[i + 3u].y)));
+			floors[row + 9u] = uvec4(packHalf2x16(vec2(s_o[i + 4u].y, s_o[i + 5u].y)), tile, uint(sky), 0u);
 			return;
 		}
 	}
-	LIST_ADD(cut.rest, 1u, n);
-	cut.tiles[uint(fovp.room.x) + n] = tile;
+	LIST_ADD(cut.rays, 1u, n);
+	cut.tiles[n] = tile;
 }
 #else
 // show and probe are in a program of their own (foveation.gd, "floor_marks"): even switched off they
 // would cost every texel of every frame.
 layout(constant_id = 0) const bool MARKS = false;
-#ifndef FLOOR_IN_ZONE
-// The eye, by a dispatch of its own: what is the same all over its picture is then worked out once
-// a dispatch (ir3's preamble), not per texel, and read from no buffer there.
-layout(push_constant, std430) uniform Eye {
-	ivec4 eye;
-} fove;
-#endif
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared vec4 s_a[64];
 shared float s_edge[64];
-shared uint s_cut;
 void main() {
-#ifdef FLOOR_IN_ZONE
 	uint listed = LIST_GROUP;
-	if (listed >= cut.rest[3]) return;
-	uint tile = cut.tiles[uint(fovp.room.x) + listed], v = tile >> 24;
+	if (listed >= cut.rays[3]) return;
+	uint tile = cut.tiles[listed], v = tile >> 24;
 	uvec3 id = uvec3(8u * uvec2(tile & 0xfffu, (tile >> 12) & 0xfffu) + gl_LocalInvocationID.xy, v);
-#else
-	uint v = uint(fove.eye.x);
-	uvec3 id = uvec3(gl_GlobalInvocationID.xy, v);
-	if (gl_LocalInvocationIndex == 0u) s_cut = 0u;
-#endif
 	vec2 p;
 	float rho, s, k;
 	bool used = fov_texel(vec2(id.xy), v, p, rho, s, k);
@@ -923,7 +987,7 @@ void main() {
 	vec4 e = EYE(0, v), D;
 	vec3 eye = EYE(4, v).xyz;
 	float ca, sa, b, gap, sigma;
-	bool lensed = false, clear = true, hard = false;   // clear: not of the floor before the zone
+	bool lensed = false;
 	if (used) {
 		D = rays * vec3(p * (2.0 / fovp.pic.xy) - 1.0, 1.0);
 		// its way out of the zone, the way across from the eye's rows
@@ -935,37 +999,13 @@ void main() {
 			float x = geo_xt_place(ale, b, gap, sigma, EYE(5, v).xy, xk);
 			int xrow = 2 * int(v) + (outward ? 0 : 1);
 			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
-			hard = xa.w < 0.5;
-			w = geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, b, sigma, outward);
-#if defined(FLOOR_IN_ZONE) || defined(FLOOR_CLEAR)
-			if (hard) w = geo_exit_way(ale, eye, b, sigma, gap, outward);
-#else
-			float dc, phi;
-			vec2 path;
-			int met = geo_floor_plane(e.x, eye, e.yzw, tr, ca, sa, b, gap, w.x, dc, phi, path);
-			vec2 above = imageLoad(xt_img, ivec2(min(int(geo_atan2(sa, ca) * float(FLOOR_BINS) / GEO_PI), FLOOR_BINS - 1), 4 + int(v))).xy;
-			hard = hard || met == 1 && !(tr.z > above.x && tr.z < above.y && fovp.pic.w >= 0.0);
-			clear = met != 2;
-#endif
+			w = xa.w < 0.5 ? geo_exit_way(ale, eye, b, sigma, gap, outward)
+					: geo_xt_way(xa, imageLoad(xt_img, ivec2(xk + 1, xrow)), x, ale, b, sigma, outward);
 		}
-	}
-#if !defined(FLOOR_IN_ZONE) && !defined(FLOOR_CLEAR)
-	barrier();
-	if (hard) atomicOr(s_cut, 1u);
-	barrier();
-	if (s_cut != 0u) {
-		if (gl_LocalInvocationIndex == 0u) {
-			LIST_ADD(cut.probe, PROBE_TILES, n);
-			cut.tiles[n] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 12) | (v << 24);
-		}
-		used = false;
-	}
-#endif
-	if (used) {
 		// a ray that misses the zone: two texels' turn, as the quad filters between neighbouring
 		// texels (lens_near); one through it looks for the bodies anyway
 		bool bodies = lensed;
-		if (!lensed || !clear) {
+		if (!lensed) {
 			// how far the ray turns with the point two texels along x: its change there, less what
 			// of it only makes the ray longer
 			vec4 to = rays[0] * (4.0 / fovp.pic.x);
@@ -973,7 +1013,7 @@ void main() {
 			vec4 turn = to - (dot(to, D) / DD) * D;
 			bodies = lens_near(e.x, eye.x, D, s * sqrt(dot(turn, turn) / DD));
 		}
-		sn = lens_seen(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, lensed && clear, w, bodies);
+		sn = lens_seen(e.x, eye, e.yzw, tr, ca, sa, b, gap, sigma, lensed, w, bodies);
 		a = sn.a;
 		edge = dot(sn.box, sn.box) > 0.0 ? look_box_edge(sn.box) : -1.0;
 	}
