@@ -40,8 +40,7 @@ const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
 const HZ := 20.0                # Monado's display
-const SAME := 1000              # frames in one place (_where) at most: the longest wait there is, for the answer to
-                                # an agent, is over after 15 s of 60 (mcp_client.gd, views.gd)
+const SAME := 1000              # frames in one place (_where) at most: a sound run needs up to 60
 const WHOLE := [1500, 8500]     # frames at most: for what every share goes through, and for what they share
 
 var main: Main
@@ -291,7 +290,7 @@ func _process(delta: float) -> bool:
 func _where() -> String:
 	var b: Bench = main.bench
 	if agent:
-		return "an agent's turn, call %d" % agent.serial
+		return "an agent's turn, " + agent.asked
 	if frames <= 232 + 70:      # before the first speed check every frame is a step
 		return "frame %d" % frames
 	var stop := "to be stopped in %s" % stop_at if stop_at else "all the way"
