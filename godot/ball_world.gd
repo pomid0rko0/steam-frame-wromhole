@@ -322,30 +322,32 @@ func shifted(old_lift: float) -> void:
 		least = minf(least, absf(b.l))
 		if least < space.L + 2.0 * _size(b):
 			bent[b] = true
-			if _sunk(b):
-				settle(b, 0.02 * SLOP)
+			settle(b, 0.02 * SLOP, SLOP)
 		elif b is Cube:
 			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
 				return [r[0]] + space.shifted(r[1], r[2], r[3], old_lift))
 	_disturb(bent, here)
 
 
-## Whether b is deeper in the floor than resting contacts leave it.
-func _sunk(b: Body) -> bool:
+## How deep the floor has b, m; 0 if clear of it.
+func _depth(at: Array, b: Body) -> float:
 	if b is Ball:
-		return space.sphere_depth(b.l, b.n, b.radius) > SLOP
-	return _floor_support(b.half, box4(b)).any(func(at: Array) -> bool: return at[1] < -SLOP)
+		return space.sphere_depth(at[0], at[1], (b as Ball).radius)
+	var c := b as Cube
+	var deepest := 0.0
+	for pt: Array in _floor_support(c.half, _box_at(at[0], at[1], at[2].slice(1))):
+		deepest = maxf(deepest, -pt[1])
+	return deepest
 
 
 ## Bring the entire toy above the floor, carrying its velocity and axes, no higher than it has to be by more than tol.
-func settle(b: Body, tol := 1e-7) -> void:
-	if b is Ball:
-		_place(b, space.above_floor_sphere(b.l, b.n, _carried(b), b.radius, tol))
-	else:
-		var fits := func(at: Array) -> bool:
-			var box := _box_at(at[0], at[1], at[2].slice(1))
-			return _floor_support(b.half, box).is_empty()
-		_place(b, space.above_floor(b.l, b.n, _carried(b), 2.0 * b.half, fits, tol))
+## One no deeper than leave stays as it is.
+func settle(b: Body, tol := 1e-7, leave := 0.0) -> void:
+	var here := [b.l, b.n, _carried(b)]
+	var sunk := _depth(here, b)
+	if sunk > leave:
+		var bound := (b as Ball).radius if b is Ball else 2.0 * (b as Cube).half
+		_place(b, space.above_floor(b.l, b.n, here[2], bound, _depth.bind(b), tol, sunk))
 
 
 ## Contact after a free step from before = [l, n, U, still]. Friction

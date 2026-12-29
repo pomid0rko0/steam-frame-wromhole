@@ -1092,27 +1092,56 @@ func floor_contact(l: float, n: Vector3) -> Array:
 	return [gap, g]
 
 
-## Project a whole body onto the accessible region. Its bounding radius is
-## a clear upper level, even when a closing cap swallows the centre and the
-## height gradient vanishes. At each level test the same transported pose.
-func above_floor(l: float, n: Vector3, vecs: Array, bound: float, fits: Callable, tol := 1e-7) -> Array:
+## Project a whole body onto the accessible region, no higher than it has to be by more than tol.
+## sunk: how deep the floor has it at a pose, 0 if clear of it. Its bounding radius is a clear upper level,
+## even when a closing cap swallows the centre and the height gradient vanishes. At each level test
+## the same transported pose. A cube's test searches its whole box, and the menu's row held asks this for every
+## toy in the throat in each frame, and halving the bracket to tol takes 15 tests. The depth falls about as the
+## level rises, so go up by it, faster or slower as the tests show.
+## depth: how deep it is here, if known.
+func above_floor(l: float, n: Vector3, vecs: Array, bound: float, sunk: Callable, tol := 1e-7, depth := NAN) -> Array:
 	var here := [l, n, vecs]
-	var lo := maxf(height(l, n), 0.0)
-	if lo >= bound or fits.call(here):
+	var h0 := height(l, n)
+	var lo := maxf(h0, 0.0)
+	if lo >= bound:
 		return here
+	if is_nan(depth):
+		depth = sunk.call(here)
+	if depth <= 0.0:
+		return here
+	depth -= minf(h0, 0.0)
 	var hi := bound
+	var out := []
+	var rate := 1.25                # the depth lost per metre up: a step short of the floor tells more than one past it
+	var measured := false           # between two sunk levels
+	var last := false               # the clear level should be the lowest one
+	var tests := 0
 	while hi - lo > tol:
+		var next := hi - 0.9 * tol if last else lo + depth / rate + 0.5 * tol
 		var mid := 0.5 * (lo + hi)
-		if fits.call(to_floor(l, n, vecs, mid)):
+		tests += 1
+		# where the floor's height hardly changes with the level the steps get short: halve every other time
+		if next > lo and next < hi and (tests < 8 or tests % 2 == 0):
+			mid = next
+		var at := to_floor(l, n, vecs, mid)
+		var d: float = sunk.call(at)
+		if d <= 0.0:
 			hi = mid
+			out = at
+			if last or not measured:
+				rate *= 1.5
+			last = measured and not last
 		else:
+			rate = clampf((depth - d) / (mid - lo), 0.25, 4.0)
+			measured = true
+			last = false
 			lo = mid
-	return to_floor(l, n, vecs, hi)
+			depth = d
+	return out if not out.is_empty() else to_floor(l, n, vecs, hi)
 
 
 func above_floor_sphere(l: float, n: Vector3, vecs: Array, radius: float, tol := 1e-7) -> Array:
-	return above_floor(l, n, vecs, radius, func(at: Array) -> bool:
-		return sphere_depth(at[0], at[1], radius) == 0.0, tol)
+	return above_floor(l, n, vecs, radius, func(at: Array) -> float: return sphere_depth(at[0], at[1], radius), tol)
 
 
 

@@ -13,6 +13,7 @@ const MARGIN := 2                   # texels round the picture's warp: the filte
 const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 const FLOOR_FILLS := 32768          # tiles of the floor taken from their first rays, at most (some 4 MB)
 const FLOOR_ROWS := 8               # and each one's rows, foveation.gdshaderinc's
+const CUT_WORDS := 16               # its CutTiles' lists: each its dispatch and how many tiles
 const FLOOR_BINS := 2048            # and its spans of the rays' angle off the eye's radial direction
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before the eyes, after the
 # way out's table, after the floor's texture
@@ -202,7 +203,7 @@ func _make(n: Vector2i) -> void:
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
 	_room = Vector4(tiles, mini(tiles, FLOOR_FILLS), 0.0, 0.0)
-	_cut = _rd.storage_buffer_create(48 + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_cut = _rd.storage_buffer_create(4 * CUT_WORDS + 2 * 4 * tiles, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_floors = _rd.storage_buffer_create(FLOOR_ROWS * 16 * int(_room.y))
 	_n = n
 	var f := RDTextureFormat.new()
@@ -434,7 +435,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows
-	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
+	var none := PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array()
 	_rd.buffer_update(_cut, 0, none.size(), none)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
@@ -458,34 +459,37 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.compute_list_dispatch(cl, ceili(FLOOR_BINS / 63.0), 1, views)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_TABLE)
-	cl = _rd.compute_list_begin()
 	var kind := "gravity" if gravity else "floor"
-	# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there and
-	# leaves no tile to the passes after it
-	var clear := floor_.x >= _space[4]
-	var first := kind + "_clear" if clear else kind
 	var marks := "_marks" if show or probe else ""
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[first + marks])
-	_rd.compute_list_bind_uniform_set(cl, _uniform_set(first), 0)
-	for v in views:
-		var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
-		_rd.compute_list_set_push_constant(cl, eye, eye.size())
-		_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
-	_rd.compute_list_end()
-	_rd.capture_timestamp(ZoneSections.TS_PASS + first)
-	if not clear:
-		_dispatch(kind + "_probe", 0)
-		_dispatch(kind + "_in_zone", 16, marks)
-		_dispatch(kind + "_fill", 32)
+	var tiles := Vector2i(ceili(_n.x / 8.0), ceili(_n.y / 8.0))
+	if floor_.x >= _space[4]:
+		# a program of its own for a zone wholly above the floor, as at the start: it asks nothing about the floor there
+		# and leaves no tile to another
+		_dispatch(kind + "_clear", marks, views, func(cl: int, _v: int) -> void:
+			_rd.compute_list_dispatch(cl, tiles.x, tiles.y, 1))
+	else:
+		_dispatch(kind + "_probe", "", 0, func(cl: int, _v: int) -> void:
+			_rd.compute_list_dispatch(cl, ceili(tiles.x / 8.0), tiles.y, views))
+		# the lists' dispatches (foveation.gdshaderinc's CutTiles)
+		_dispatch(kind, marks, views, func(cl: int, v: int) -> void:
+			_rd.compute_list_dispatch_indirect(cl, _cut, 32 + 16 * v))
+		_dispatch(kind + "_in_zone", marks, 0, func(cl: int, _v: int) -> void:
+			_rd.compute_list_dispatch_indirect(cl, _cut, 16))
+		_dispatch(kind + "_fill", "", 0, func(cl: int, _v: int) -> void:
+			_rd.compute_list_dispatch_indirect(cl, _cut, 0))
 	_rd.capture_timestamp(TS_END)
 
 
-## A pass over the tiles another listed (foveation.gdshaderinc's CutTiles).
-func _dispatch(kind: String, offset: int, marks := "") -> void:
+## A pass of the floor. eyes: of a program that takes an eye a dispatch, how many, else 0.
+func _dispatch(kind: String, marks: String, eyes: int, groups: Callable) -> void:
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + marks])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_dispatch_indirect(cl, _cut, offset)
+	for v in maxi(eyes, 1):
+		if eyes:
+			var eye := PackedInt32Array([v, 0, 0, 0]).to_byte_array()
+			_rd.compute_list_set_push_constant(cl, eye, eye.size())
+		groups.call(cl, v)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(ZoneSections.TS_PASS + kind)
 
