@@ -44,7 +44,7 @@ func poll() -> void:
 		busy = "The headset's wear sensor gives no reading."
 	elif worn:
 		busy = "The wear sensor reports the headset worn, or has not answered yet."
-	elif now - _moved < STILL_MS:
+	elif now - _moved < STILL_MS and OS.get_environment("WH_TRIAL") == "":
 		busy = "The headset has moved in the last %d seconds." % (STILL_MS / 1000)
 	if busy != was:
 		Journal.line("headset: ", status())   # tools/frame.sh reads the last such line
@@ -63,6 +63,41 @@ func _read() -> Variant:
 	if state < OpenXRInterface.SESSION_STATE_READY or state > OpenXRInterface.SESSION_STATE_FOCUSED:
 		return null
 	return sensor.is_user_present()
+
+
+## TRIAL (#370), not for main: a sensor that says "worn" from on_us for 4 s. Like a real one it is only read
+## by a frame that polls the headset (views.gd, listen).
+class Pretend extends RefCounted:
+	const LONG_US := 4_000_000
+	var real: Object
+	var views: Object
+	var on_us := 0
+	var heard := false
+	var told := false
+	var dry := OS.get_environment("WH_TRIAL") != ""    # Monado on the PC: it has no sensor
+
+	func _init(sensor: Object, stereo: Object) -> void:
+		real = sensor
+		views = stereo
+
+	func arm(us: int) -> void:
+		on_us = us
+		heard = false
+		told = false
+
+	func is_user_presence_supported() -> bool: return dry or real.is_user_presence_supported()
+	func get_session_state() -> int: return real.get_session_state()
+	func is_user_present() -> bool:
+		var now := Time.get_ticks_usec()
+		if on_us > 0 and not heard and now > on_us and views.listening:
+			heard = true
+		if on_us > 0 and now > on_us + LONG_US:
+			on_us = 0
+			heard = false
+		var really: bool = not dry and real.is_user_present()
+		if really:
+			Journal.line("TRIAL: really worn")
+		return really or heard
 
 
 func _say() -> void:
