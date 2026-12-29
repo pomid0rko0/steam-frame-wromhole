@@ -62,7 +62,7 @@ layout(set = 0, binding = 11, std430) buffer ZoneLeft {
 } zl;
 // What an eye's rays may meet of each body by their angle off its radial direction (zone_span): ZONE_SPANS a row, a row
 // a body of eye 0 and then of eye 1 (near_span)
-#if defined(ZONE_ANGLES) || defined(ZONE_NEAR)
+#if defined(ZONE_ANGLES) || (defined(ZONE_NEAR) && ZONE_NEAR == 1)
 layout(set = 0, binding = 12, rgba16f) uniform restrict image2D spans_img;
 #else
 layout(set = 0, binding = 12) uniform sampler2D spans_tab;
@@ -1303,20 +1303,32 @@ void zone_through(uvec4 a, uint v, out vec2 p, out float s) {
 	fov_texel(at, v, p, rho, s, k);
 #endif
 }
-#if ZONE_OF == 1 && !defined(ZONE_MEET)
+#if ZONE_OF == 1
+// What the texels show at pixel p, bodies and all
+vec4 zone_mixed(vec2 p, uint v) {
+	vec2 at = fov_at(p, v), share = fract(at - 0.5);
+	ivec2 low = ivec2(floor(at - 0.5));
+	vec3 mixed = vec3(0.0);
+	for (int k = 0; k < 4; k++) {
+		ivec2 o = ivec2(k & 1, k >> 1);
+		vec2 w = mix(1.0 - share, share, vec2(o));
+		mixed += w.x * w.y * imageLoad(out_img, ivec3(low + o, v)).rgb;
+	}
+	return vec4(mixed, max(-imageLoad(out_img, ivec3(ivec2(at), v)).a, 0.0));
+}
+#endif
+#if ZONE_OF == 1 && defined(ZONE_ASK)
 // Beside a body the background the texture has there, not mixed with the body's own texels: what they hide is in its layers past the eyes'.
 // And how far on that is: by the inverse, which over a flat floor is a line across the picture
-vec4 zone_backdrop(vec2 p, uint v, ZoneRay r, out vec3 mixed) {
+vec4 zone_backdrop(vec2 p, uint v, ZoneRay r) {
 	vec2 at = fov_at(p, v), share = fract(at - 0.5);
 	ivec2 low = ivec2(floor(at - 0.5));
 	vec3 back = vec3(0.0);
 	float near = 0.0, nearest = 0.0;
-	mixed = back;
 	for (int k = 0; k < 4; k++) {
 		ivec2 o = ivec2(k & 1, k >> 1);
 		vec2 w = mix(1.0 - share, share, vec2(o));
 		vec4 t = imageLoad(out_img, ivec3(low + o, v));
-		mixed += w.x * w.y * t.rgb;
 		if (t.a < 0.0) t = imageLoad(out_img, ivec3(low + o, v + 2u));
 		back += w.x * w.y * t.rgb;
 		if (t.a > 0.0) {
@@ -1414,15 +1426,13 @@ void main() {
 	if (on) {
 		ZoneRay r = zone_ray_of(e, parts, places, zone_ray(v, p));
 #if ZONE_OF == 1
-		vec3 mixed;
-		vec4 back = zone_backdrop(p, v, r, mixed);
+		vec4 back = zone_backdrop(p, v, r);
 		far = back.a;
 #endif
 		ask = zone_ask(int(v), e, parts, places, r, bodies, far, wide, near);
 #if ZONE_OF == 1
 		// (one that may meet a body past the stretches the texels know shows what they do)
-		imageStore(outline_img, ivec2(a.w % uint(OUTLINE_ACROSS), a.w / uint(OUTLINE_ACROSS)), ask.more == 0u ? vec4(back.rgb, 0.0)
-				: vec4(mixed, max(-imageLoad(out_img, ivec3(ivec2(fov_at(p, v)), v)).a, 0.0)));
+		imageStore(outline_img, ivec2(a.w % uint(OUTLINE_ACROSS), a.w / uint(OUTLINE_ACROSS)), ask.more == 0u ? vec4(back.rgb, 0.0) : zone_mixed(p, v));
 #endif
 	}
 	bvec2 send = notEqual(uvec2(ask.first, ask.second), uvec2(ZONE_NONE));
@@ -1524,17 +1534,17 @@ void main() {
 	if (place != 0u && (ZONE_MEET == 2 || (a.x >> 29 & 1u) == 0u)) place = zone_left(int(v), place, h.len);
 	else place = 0u;
 #endif
-#if ZONE_MEET == 2
+	// A third may be nearer yet. A pass of their own for these few would wait for the longest of them: so ZONE_LEFT looks for every body,
+	// the one it shows too, and a pixel shows what the texels do
+#if ZONE_MEET == 2 && ZONE_OF == 0
 	if (by.y < h.len) {
-		LIST_ADD(za.again, 64u, m);
-		if (m < ZONE_AGAINS) za.asks[2u * ZONE_ASKS + m] = a;
-#if ZONE_OF == 0
-		else {
-			// (no room there either: every body, the one it shows too)
-			place = a.y >> 18 | (a.x >> 27 & 3u) << 14;
-			all_ = 1u << 25;
-		}
-#endif
+		place = a.y >> 18 | (a.x >> 27 & 3u) << 14;
+		all_ = 1u << 25;
+	}
+#elif ZONE_MEET == 2
+	if (by.y < h.len) {
+		zone_through(a, v, p, s);
+		imageStore(outline_img, to, zone_mixed(p, v));
 	}
 #endif
 #if ZONE_OF == 0
@@ -1572,10 +1582,6 @@ void main() {
 #if ZONE_OF == 0
 	ivec3 id = ivec3(a.x & 0xfffu, a.x >> 12 & 0xfffu, v);
 	way = abs(imageLoad(out_img, id).a);
-#elif ZONE_OF == 1
-	ivec2 to = ivec2(place % uint(OUTLINE_ACROSS), place / uint(OUTLINE_ACROSS));
-	float shown = imageLoad(outline_img, to).a;
-	if (shown > 0.0) way = shown;
 #endif
 	ZoneSeen seen = zone_seen(int(v), e, r, bodies, way);
 #if ZONE_OF == 3
@@ -1586,11 +1592,7 @@ void main() {
 		float edge;
 		int face;
 		vec3 col = zone_shade(seen.body, seen.h.at, seen.h.dp, seen.h.on, edge, face) * zone_edges(seen.body, edge, seen.h.len, s, v);
-#if ZONE_OF == 0
 		zone_put(id, s, seen.body, face, col, seen.h.len);
-#else
-		imageStore(outline_img, to, vec4(min(col, vec3(1.0)), seen.h.len));
-#endif
 	}
 #endif
 #ifdef ZONE_QUARTERS_WHOLE
