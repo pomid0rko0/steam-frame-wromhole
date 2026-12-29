@@ -64,7 +64,6 @@ var clock := 0
 var pipelines := 0
 var direction := Vector3.FORWARD
 var show_tail := true
-var flat := [[], []]     # the toys on the flat floors (begin), away in the crowd's scenes
 var copy_frame := 0
 var copies := PackedInt32Array()
 
@@ -181,13 +180,9 @@ func _both_orders() -> void:
 
 func begin(b: Bench) -> void:
 	var main := b.main
-	main.set_length(Bench.LONG)
 	main.set_gravity_view(0)
 	main.foveation.set_level(5)
-	# Three balls and four cubes stay on the flat floors in every case.
-	main.toys.world.balls.remove_at(2)
-	flat = [main.toys.world.balls.duplicate(), main.toys.world.cubes.duplicate()]
-	Journal.line("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.throat_text()])
+	Journal.line("angles: start %d steps, %.1f Hz, cylinder %.2f m where a step has no other length" % [plan.size(), main.rate.rate, Bench.LONG])
 	# Exercise both kinds of mesh and tail before the first sample.
 	for p: Dictionary in plan:
 		if p.balls and p.cube == HELD and p.tail:
@@ -206,17 +201,15 @@ static func _axis(v: Vector3) -> Vector4:
 func _place(main: Main, p: Dictionary) -> void:
 	var sp := main.space
 	bodies = {"balls": [], "cubes": []}
-	# The flat toys are away while the length changes, which would move them. The crowd fills the pool.
+	main.bench.put_scene(p.get("length", Bench.LONG), Main.LIFT)
 	var world := main.toys.world
-	world.balls.clear()
-	world.cubes.clear()
-	var length: float = p.get("length", Bench.LONG)
-	if not is_equal_approx(2.0 * sp.Lc, length):
-		main.set_length(length)
 	var crowd: bool = p.group == "crowd"
-	if not crowd:
-		world.balls.assign(flat[0])
-		world.cubes.assign(flat[1])
+	if crowd:
+		# It fills the pool.
+		world.reset()
+	else:
+		# Three balls and four cubes stay on the flat floors in every case.
+		world.balls.remove_at(2)
 	main.place_head(p.l, Vector3.RIGHT, Main.ON_AXIS, p.yaw, p.pitch)
 	direction = -_view(p.gaze, -10.0).z
 	show_tail = p.tail
