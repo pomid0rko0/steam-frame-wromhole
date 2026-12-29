@@ -352,13 +352,15 @@ func _control(server: Server, client: Client) -> void:
 	U.check("Monado has no wear sensor: control refused", reply.result.get("isError", false)
 			and "no reading" in reply.result.content[0].text and not server.control, str(reply.result.content[0].text))
 	reply = await client.call_tool("state")
-	U.check("... the scene can still be read", "no reading" in reply.result.structuredContent.headset)
+	U.check("... the scene can still be read", "no reading" in reply.result.data.headset)
+	var live: Dictionary = (await client.call_tool("eyes", {"width": 0})).result
 	main.wear.sensor = Unworn.new()
 	process_frame.connect(_still)
 	for i in 2:
 		await process_frame
 	await client.call_tool("take_control")
 	U.check("with a sensor that says nobody: control", server.control != null and XRServer.primary_interface != main.xr)
+	await _same_picture(client, live)
 	process_frame.disconnect(_still)
 	var start := Time.get_ticks_msec()
 	while server.control and Time.get_ticks_msec() - start < 10_000:
@@ -370,7 +372,25 @@ func _control(server: Server, client: Client) -> void:
 	for i in 20:
 		await process_frame
 	U.check("... and the session goes on", server.last >= last + 15 and main.rate.trace.current.xr_ns > 0
-			and not server.logbook.recent(4096, 0, 0).any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
+			and not server.logbook.recent(4096, 0, 0).lines.any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
+
+
+## The picture taken from OpenXR's own image against the same frame drawn again by the game.
+## Only here is there such an image. A wrong eye, or the image of the frame before, shows.
+func _same_picture(client: Client, live: Dictionary) -> void:
+	await client.call_tool("replay", {"first": live.data.frame})
+	var again: Dictionary = (await client.call_tool("eyes", {"width": 0})).result
+	for i in 2:
+		var same: Dictionary = _image(live, i).compute_image_metrics(_image(again, i), false)
+		var other: Dictionary = _image(live, 1 - i).compute_image_metrics(_image(again, i), false)
+		U.check("eye %d from OpenXR's image: every pixel of that frame" % i, same.max == 0 and other.max > 0,
+				"max %d/255, mean %f, the other eye %f" % [same.max, same.mean, other.mean])
+
+
+func _image(shot: Dictionary, eye: int) -> Image:
+	var img := Image.new()
+	img.load_png_from_buffer(Marshalls.base64_to_raw(shot.content[1 + eye].data))
+	return img
 
 
 func _check_restored() -> void:
