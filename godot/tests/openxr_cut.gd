@@ -32,6 +32,11 @@ func _initialize() -> void:
 
 func _process(_delta: float) -> bool:
 	frames += 1
+	var at := "to die at %.0f Hz: %s Hz in SteamVR, the check's phase \"%s\", the GPU %s" % [die_at, _in_steamvr(),
+			main.bench.phase, U.gpu_limits(gpu)]
+	if U.stuck(frames, at, 1000, 2000):
+		U.finish(self)
+		return true
 	var r: FrameRate = main.rate
 	var m: Menu = main.menu
 	var b: Bench = main.bench
@@ -66,10 +71,6 @@ func _process(_delta: float) -> bool:
 			Menu._written()                  # the cut comes later than the choice reaches the disk
 		print("dying at %.0f Hz, the throat %.1f m, FAILURES: %d" % [die_at, 2.0 * main.space.Lc, U.fails])
 		OS.kill(OS.get_process_id())
-	if frames > 2000:
-		U.check("got as far as the rate to die at", false, "%s, %s, %s" % [b.phase, _in_steamvr(), U.gpu_limits(gpu)])
-		U.finish(self)
-		return true
 	return false
 
 

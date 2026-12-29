@@ -1,151 +1,343 @@
-extends CompositorEffect
-## A requested pair from the actual XR viewport, after transparent geometry and before the
-## runtime's distortion and reprojection. The OpenXR swapchain doesn't have TRANSFER_SRC.
-## Read the mobile renderer's colour with a sampler and download both layers in ONE buffer.
-## A post-transparent effect splits Mobile's render pass. Prepare that pass and its
-## pipelines during renderer startup. A cold draw can use different shaders while
-## Godot compiles them (visible at the edges of cubes). Only read back on demand.
+extends SubViewport
+## The pair of pictures the headset gets, before the runtime's distortion and reprojection, as PNG.
+## Someone may be wearing it, and a full pair is 28 MB. Taken all at once, it held the main thread
+## for 16 ms in one frame on the Frame, and cost the GPU 6.2 ms instead of 2.3 (at 578 MHz). So a
+## request only copies the picture within its frame. Each later draw takes PART bytes of the copy to
+## a worker, which compresses an eye once it is whole. The draws wait for a worker that falls
+## behind: joining what piled up, on a worker too, cost the headset frames. The kernel and the
+## memory bus are everybody's, and tens of megabytes of new memory at once made the frame later by
+## up to 14 ms and its GPU part longer. The GPU's memory and the pipelines are ready since startup.
+##
+## This viewport shows nothing. Godot draws it right after its elder sibling with the eyes and
+## before it hands the picture to OpenXR, only on request. Copying in a compositor effect on the
+## eyes' own camera would split the render pass of Mobile, some 1 ms of the above, and draw them
+## with other pipelines than on the frames around. The OpenXR swapchain has no TRANSFER_SRC, but it
+## can be sampled (so does Godot's own mirror of it in a window).
 
-const SHADER := """
+const Frame := preload("res://scene/frame.gd")
+## Per draw, one block of Godot's staging memory. A full pair takes 108 of them.
+const PART := 262144
+const CORNERS := """
 #version 450
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 0) uniform sampler2DArray eyes;
-layout(set = 0, binding = 1, std430) writeonly buffer Out { uint rgba[]; };
-layout(push_constant, std430) uniform Size { ivec2 size; float light; float pad; };
 void main() {
-	ivec3 p = ivec3(gl_GlobalInvocationID);
-	if (any(greaterThanEqual(p.xy, size))) return;
-	// Mobile packs 0..2 linear into UNORM. Default linear tonemap, then sRGB.
-	vec3 c = light * textureLod(eyes, vec3((vec2(p.xy) + 0.5) / vec2(size), p.z), 0.0).rgb;
-	vec3 rgb = mix(1.055 * pow(max(c, vec3(0)), vec3(1.0 / 2.4)) - 0.055,
-		12.92 * c, lessThanEqual(c, vec3(0.0031308)));
-	rgba[(p.z * size.y + p.y) * size.x + p.x] = packUnorm4x8(vec4(rgb, 1));
+	gl_Position = vec4(4 * (gl_VertexIndex & 1) - 1, 2 * (gl_VertexIndex & 2) - 1, 0, 1);
+}
+"""
+const COPY := """
+#version 450
+layout(set = 0, binding = 0) uniform sampler2DArray eyes;
+layout(push_constant, std430) uniform Eye { vec2 size; float layer; float pad; };
+layout(location = 0) out vec4 color;
+void main() {
+	color = vec4(textureLod(eyes, vec3(gl_FragCoord.xy / size, layer), 0.0).rgb, 1);
+}
+"""
+## The scanlines of a PNG, each after the number of its filter. 4 is Paeth's: a byte less the
+## likeliest of its neighbours to the left, above and in the corner (www.w3.org/TR/png-3/#9Filters).
+const PACK := """
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2DArray pair;
+layout(set = 0, binding = 1, std430) writeonly buffer Out { uint lines[]; };
+layout(push_constant, std430) uniform Part { ivec2 size; int first; int count; };    // bytes, all of one eye
+ivec3 pixel(ivec2 p) {
+	int eye = first / (size.y * (3 * size.x + 1));
+	return p.x < 0 || p.y < 0 ? ivec3(0) : ivec3(round(texelFetch(pair, ivec3(p, eye), 0).rgb * 255.0));
+}
+int line_byte(int i) {
+	int x = i % (3 * size.x + 1) - 1;
+	ivec2 p = ivec2(x / 3, i / (3 * size.x + 1) % size.y);
+	if (x < 0) return 4;
+	ivec3 left = pixel(p - ivec2(1, 0)), above = pixel(p - ivec2(0, 1)), corner = pixel(p - 1);
+	ivec3 a = abs(above - corner), b = abs(left - corner), c = abs(left + above - 2 * corner);
+	ivec3 near = mix(mix(corner, above, lessThanEqual(b, c)), left, lessThanEqual(a, min(b, c)));
+	ivec3 rest = (pixel(p) - near) & 255;
+	return x % 3 == 0 ? rest.r : x % 3 == 1 ? rest.g : rest.b;
+}
+void main() {
+	int i = 4 * int(gl_GlobalInvocationID.x);
+	if (i >= count) return;
+	uint word = 0u;
+	for (int k = 0; k < 4; k++) word |= uint(line_byte(first + i + k)) << (8 * k);
+	lines[i / 4] = word;
 }
 """
 
-var _shader: RID
-var _pipe: RID
-var _sampler: RID
-var _buffer: RID
-var _bytes := 0
-var _width := 0
-var _done: Callable
+
+## Says that its camera's viewport is being drawn, on the render thread. Before the opaque pass,
+## where the eyes' camera has effects of the game anyway, so the pass stays whole.
+class Shutter extends CompositorEffect:
+	var then: Callable
+
+	func _init(callback: Callable) -> void:
+		then = callback
+		effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
+
+	func _render_callback(_type: int, _data: RenderData) -> void:
+		then.call()
 
 
-func _init() -> void:
-	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
-	enabled = true
+## A request. A later one leaves it incomplete if its client has gone.
+class Shot:
+	const TEXT := 196608    # bytes of an eye's PNG in a piece of the answer
+	var width: int
+	var frame: Frame    # its eyes, once this draw has drawn them
+	var done: Callable
+	var drawn := false  # the eyes, in the draw of the request
+	var size: Vector2i
+	var asked := 0      # bytes of both eyes' scanlines
+	var parts: Array[PackedByteArray] = []    # of them, arrived and not with the worker
+	var pair := []      # what done gets
+	var _lines := PackedByteArray()    # of the eye under way, so far
 
+	## Of one eye.
+	func bytes() -> int:
+		return size.y * (3 * size.x + 1)
 
-## A single frame. A width of zero gives the native pixels.
-func request(width: int, done: Callable) -> void:
-	_width = width
-	_done = done
-	enabled = true
+	func fail(error: String) -> void:
+		done.call_deferred([], error)
 
+	## On a worker, one call at a time.
+	func compress(some: Array[PackedByteArray]) -> void:
+		for part in some:
+			_lines.append_array(part)
+			if _lines.size() == bytes():
+				pair.append(_encode())
+				if pair.size() == 2:
+					done.call_deferred(pair, "")
 
-func _render_callback(_type: int, data: RenderData) -> void:
-	# One draw at startup, then one per request. No split pass on idle frames.
-	enabled = false
-	var done := _done
-	_done = Callable()
-	var rd := RenderingServer.get_rendering_device()
-	if not _shader.is_valid():
-		var src := RDShaderSource.new()
-		src.source_compute = SHADER
-		var spirv := rd.shader_compile_spirv_from_source(src)
-		if spirv.compile_error_compute != "":
-			push_error(spirv.compile_error_compute)
-			if done.is_valid():
-				done.call_deferred([], spirv.compile_error_compute)
-			return
-		_shader = rd.shader_create_from_spirv(spirv)
-		_pipe = rd.compute_pipeline_create(_shader)
-		var s := RDSamplerState.new()
-		s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
-		s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
-		_sampler = rd.sampler_create(s)
-	if not done.is_valid():
-		return
-	var buffers := data.get_render_scene_buffers() as RenderSceneBuffersRD
-	if buffers == null or buffers.get_view_count() != 2:
-		done.call_deferred([], "No stereo viewport")
-		return
-	var size := buffers.get_internal_size()
-	if _width > 0 and _width < size.x:
-		size = Vector2i(_width, maxi(1, roundi(float(_width) * size.y / size.x)))
-	var n := size.x * size.y * 8
-	if n != _bytes:
-		if _buffer.is_valid():
-			rd.free_rid(_buffer)
-		_buffer = rd.storage_buffer_create(n)
-		_bytes = n
-	var tex := buffers.get_color_texture()
-	var source := RDUniform.new()
-	source.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-	source.binding = 0
-	source.add_id(_sampler)
-	source.add_id(tex)
-	var dest := RDUniform.new()
-	dest.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-	dest.binding = 1
-	dest.add_id(_buffer)
-	var set0 := UniformSetCacheRD.get_cache(_shader, 0, [source, dest])
-	var constants := PackedInt32Array([size.x, size.y, 0, 0]).to_byte_array()
-	constants.encode_float(8, 2.0 if rd.texture_get_format(tex).format == RenderingDevice.DATA_FORMAT_A2B10G10R10_UNORM_PACK32 else 1.0)
-	var cl := rd.compute_list_begin()
-	rd.compute_list_bind_compute_pipeline(cl, _pipe)
-	rd.compute_list_bind_uniform_set(cl, set0, 0)
-	rd.compute_list_set_push_constant(cl, constants, 16)
-	rd.compute_list_dispatch(cl, ceili(size.x / 8.0), ceili(size.y / 8.0), 2)
-	rd.compute_list_end()
-	if rd.buffer_get_data_async(_buffer, _read.bind(size, done)) != OK:
-		done.call_deferred([], "Could not read the eye buffer")
-
-
-func _read(bytes: PackedByteArray, size: Vector2i, done: Callable) -> void:
-	if bytes.size() != size.x * size.y * 8:
-		done.call_deferred([], "Short eye buffer")
-		return
-	_encode.call_deferred(bytes, size, done)
-
-
-var task := -1
-
-
-func _encode(bytes: PackedByteArray, size: Vector2i, done: Callable) -> void:
-	join()
-	task = WorkerThreadPool.add_task(_pngs.bind(bytes, size, done), false, "scene: encode eyes")
-
-
-static func _pngs(bytes: PackedByteArray, size: Vector2i, done: Callable) -> void:
-	var pair := []
-	var n := size.x * size.y * 4
-	for i in 2:
-		var img := Image.create_from_data(size.x, size.y, false, Image.FORMAT_RGBA8, bytes.slice(i * n, (i + 1) * n))
-		img.convert(Image.FORMAT_RGB8)
-		# Compare the actual pixels independently of the PNG encoder.
+	func _encode() -> Dictionary:
+		# The scanlines follow from the pixels alone, whatever the compression.
 		var digest := HashingContext.new()
 		digest.start(HashingContext.HASH_SHA256)
-		digest.update(img.get_data())
-		pair.append({"png": Marshalls.raw_to_base64(img.save_png_to_buffer()),
-			"rgb8_sha256": digest.finish().hex_encode(), "size": [size.x, size.y]})
-	done.call_deferred(pair, "")
+		digest.update(_lines)
+		# In one call, which takes as much room as the worst picture can need. StreamPeerGZIP would do
+		# without the whole eye, but has no room to finish 1 to 17 KB of noise.
+		var data := _lines.compress(FileAccess.COMPRESSION_DEFLATE)
+		_lines = PackedByteArray()
+		# Each piece but the last is a multiple of 3 bytes: base64 goes on after it.
+		var png: Array[PackedByteArray] = [_base64(PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10])
+				+ _chunk("IHDR", _big(size.x) + _big(size.y) + PackedByteArray([8, 2, 0, 0, 0])))]
+		for at in range(0, data.size(), TEXT):
+			var piece := _chunk("IDAT", data.slice(at, at + TEXT))
+			if at + TEXT >= data.size():
+				piece.append_array(_chunk("IEND", PackedByteArray()))
+			png.append(_base64(piece))
+		return {"png": png, "pixels_sha256": digest.finish().hex_encode(), "size": [size.x, size.y]}
+
+	static func _base64(piece: PackedByteArray) -> PackedByteArray:
+		return Marshalls.raw_to_base64(piece).to_ascii_buffer()
+
+	static func _chunk(type: String, data: PackedByteArray) -> PackedByteArray:
+		var body := type.to_ascii_buffer() + data
+		# Godot has no CRC32 of its own, but gzip ends with one.
+		var gz := body.compress(FileAccess.COMPRESSION_GZIP)
+		return _big(data.size()) + body + _big(gz.decode_u32(gz.size() - 8))
+
+	static func _big(v: int) -> PackedByteArray:
+		return PackedByteArray([v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255])
 
 
-func join() -> void:
-	if task >= 0:
-		WorkerThreadPool.wait_for_task_completion(task)
-		task = -1
+var last_ms := 0        # when a part last arrived
+var _source: RID        # the viewport with the eyes
+var _witness := Shutter.new(func() -> void: _waiting.drawn = true)    # on their camera
+var _targets := XRInterfaceExtension.new()    # only asked for the texture behind a render target
+var _waiting: Shot
+var _shot: Shot         # the last one copied
+var _task := -1         # compresses its parts, or those of the one before
+## Whose the readbacks under way are, in order. Not bound to their callback: at exit Godot frees
+## that after GDScript, and a Shot in it would crash.
+var _due: Array[Shot] = []
+var _copy: RID
+var _copy_pipe: RID
+var _pack: RID
+var _pack_pipe: RID
+var _sampler: RID
+var _buffer: RID
+var _pair: RID
+var _pair_size: Vector2i
+var _layers: Array[RID] = []    # framebuffers
+
+
+func _init(eyes: Viewport) -> void:
+	_source = eyes.get_viewport_rid()
+	_witness.enabled = false
+	eyes.get_camera_3d().compositor.compositor_effects += [_witness] as Array[CompositorEffect]
+	size = Vector2i(2, 2)
+	own_world_3d = true
+	gui_disable_input = true
+	render_target_update_mode = UPDATE_ONCE    # Godot's own pipelines, too
+	var camera := Camera3D.new()
+	camera.compositor = Compositor.new()
+	camera.compositor.compositor_effects = [Shutter.new(_take)]
+	add_child(camera)
+	RenderingServer.call_on_render_thread(_prepare)
+
+
+func _prepare() -> void:
+	var rd := RenderingServer.get_rendering_device()
+	_copy = _compile(rd, {RenderingDevice.SHADER_STAGE_VERTEX: CORNERS, RenderingDevice.SHADER_STAGE_FRAGMENT: COPY})
+	_pack = _compile(rd, {RenderingDevice.SHADER_STAGE_COMPUTE: PACK})
+	_pack_pipe = rd.compute_pipeline_create(_pack)
+	var s := RDSamplerState.new()
+	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	_sampler = rd.sampler_create(s)
+	_buffer = rd.storage_buffer_create(PART)
+
+
+func _compile(rd: RenderingDevice, stages: Dictionary) -> RID:
+	var src := RDShaderSource.new()
+	for stage in stages:
+		src.set_stage_source(stage, stages[stage])
+	var spirv := rd.shader_compile_spirv_from_source(src)
+	for stage in stages:
+		if spirv.get_stage_compile_error(stage) != "":
+			push_error(spirv.get_stage_compile_error(stage))
+	return rd.shader_create_from_spirv(spirv)
+
+
+## Before each draw. Memory for the copy, at startup and when the eyes change their size.
+func fit(eyes: Vector2i) -> void:
+	if eyes != _pair_size:
+		_pair_size = eyes
+		RenderingServer.call_on_render_thread(_allocate.bind(eyes))
+
+
+## After each draw, once the headset has its frame: the next part of the pair under way.
+func pull() -> void:
+	if _shot and _shot.asked < 2 * _shot.bytes() and _shot.parts.size() < 2:
+		RenderingServer.call_on_render_thread(_read)
+	if not _shot:
+		return
+	if _task >= 0:
+		# Never wait here, not even for the pictures of a client that has gone.
+		if not WorkerThreadPool.is_task_completed(_task):
+			return
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+	if not _shot.parts.is_empty():
+		_task = WorkerThreadPool.add_task(_shot.compress.bind(_shot.parts), false, "scene: encode eyes")
+		_shot.parts = []
+	elif _shot.pair.size() == 2:
+		_shot = null
+
+
+func _allocate(eyes: Vector2i) -> void:
+	var rd := RenderingServer.get_rendering_device()
+	if _shot and _shot.asked < 2 * _shot.bytes():
+		_shot.fail("The eyes have changed their size")
+		_shot = null
+	if _pair.is_valid():
+		rd.free_rid(_pair)    # with its framebuffers
+	var f := RDTextureFormat.new()
+	f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
+	f.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	f.width = eyes.x
+	f.height = eyes.y
+	f.array_layers = 2
+	f.usage_bits = RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	_pair = rd.texture_create(f, RDTextureView.new())
+	_layers.clear()
+	for i in 2:
+		_layers.append(rd.framebuffer_create([rd.texture_create_shared_from_slice(RDTextureView.new(), _pair, i, 0)]))
+		# The kernel finds and clears the memory only when the GPU first needs it.
+		rd.draw_list_begin(_layers[i], RenderingDevice.DRAW_CLEAR_COLOR_0, [Color.BLACK])
+		rd.draw_list_end()
+	if not _copy_pipe.is_valid():
+		var blend := RDPipelineColorBlendState.new()
+		blend.attachments = [RDPipelineColorBlendStateAttachment.new()]
+		_copy_pipe = rd.render_pipeline_create(_copy, rd.framebuffer_get_format(_layers[0]), RenderingDevice.INVALID_FORMAT_ID,
+				RenderingDevice.RENDER_PRIMITIVE_TRIANGLES, RDPipelineRasterizationState.new(), RDPipelineMultisampleState.new(),
+				RDPipelineDepthStencilState.new(), blend)
+
+
+## The picture of the coming draw, whose eyes go into frame. A width of zero gives the native pixels.
+func request(width: int, frame: Frame, done: Callable) -> void:
+	_waiting = Shot.new()
+	_waiting.width = width
+	_waiting.frame = frame
+	_waiting.done = done
+	_witness.enabled = true
+	render_target_update_mode = UPDATE_ONCE
+
+
+func _take() -> void:
+	var shot := _waiting
+	_waiting = null
+	if not shot:
+		return
+	_witness.enabled = false
+	# In a hidden session Godot leaves the eyes out of the draw, and only them. Their texture is
+	# then the last one shown, which belongs to the runtime.
+	if not shot.drawn:
+		shot.fail("The headset shows no picture now: its session is hidden or it stands by. state and history still work.")
+		return
+	var rd := RenderingServer.get_rendering_device()
+	var eyes := _targets.get_render_target_texture(RenderingServer.viewport_get_render_target(_source))
+	if shot.frame.eyes.size() != 2 or not eyes.is_valid() or rd.texture_get_format(eyes).array_layers != 2:
+		shot.fail("No stereo picture in this frame")
+		return
+	shot.size = _pair_size
+	if shot.width > 0 and shot.width < shot.size.x:
+		shot.size = Vector2i(shot.width, maxi(1, roundi(float(shot.width) * shot.size.y / shot.size.x)))
+	var source := UniformSetCacheRD.get_cache(_copy, 0, [_sampled(eyes)])
+	for i in 2:
+		var list := rd.draw_list_begin(_layers[i], RenderingDevice.DRAW_IGNORE_COLOR_0, [], 1.0, 0, Rect2(Vector2.ZERO, shot.size))
+		rd.draw_list_bind_render_pipeline(list, _copy_pipe)
+		rd.draw_list_bind_uniform_set(list, source, 0)
+		rd.draw_list_set_push_constant(list, PackedFloat32Array([shot.size.x, shot.size.y, i, 0]).to_byte_array(), 16)
+		rd.draw_list_draw(list, false, 1, 3)
+		rd.draw_list_end()
+	_shot = shot
+
+
+func _sampled(texture: RID) -> RDUniform:
+	var u := RDUniform.new()
+	u.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	u.binding = 0
+	u.add_id(_sampler)
+	u.add_id(texture)
+	return u
+
+
+func _read() -> void:
+	var n := mini(PART, _shot.bytes() - _shot.asked % _shot.bytes())    # no further than this eye
+	var rd := RenderingServer.get_rendering_device()
+	var out := RDUniform.new()
+	out.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+	out.binding = 1
+	out.add_id(_buffer)
+	var list := rd.compute_list_begin()
+	rd.compute_list_bind_compute_pipeline(list, _pack_pipe)
+	rd.compute_list_bind_uniform_set(list, UniformSetCacheRD.get_cache(_pack, 0, [_sampled(_pair), out]), 0)
+	rd.compute_list_set_push_constant(list, PackedInt32Array([_shot.size.x, _shot.size.y, _shot.asked, n]).to_byte_array(), 16)
+	rd.compute_list_dispatch(list, ceili(n / 256.0), 1, 1)
+	rd.compute_list_end()
+	_shot.asked += n
+	if rd.buffer_get_data_async(_buffer, _arrived, 0, n) == OK:
+		_due.append(_shot)
+	else:
+		_shot.fail("Could not read the picture")
+		_shot = null
+
+
+func _arrived(part: PackedByteArray) -> void:
+	last_ms = Time.get_ticks_msec()
+	_due.pop_front().parts.append(part)
 
 
 func release() -> void:
-	join()
+	_waiting = null
+	_shot = null
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
 	RenderingServer.call_on_render_thread(_free)
 
 
 func _free() -> void:
 	var rd := RenderingServer.get_rendering_device()
-	for r in [_shader, _sampler, _buffer]:
+	for r in [_pair, _buffer, _sampler, _copy, _pack]:
 		if r.is_valid():
 			rd.free_rid(r)
