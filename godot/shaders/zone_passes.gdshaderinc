@@ -1422,10 +1422,6 @@ void main() {
 	bvec2 send = notEqual(uvec2(ask.first, ask.second), uvec2(ZONE_NONE));
 #if ZONE_OF == 0
 	if (ask.more != 0u) ask.more = zone_left(int(v), ask.more, far);
-	if (ask.more != 0u && !send.x) {
-		LIST_ADD(zl.list, 64u, m);
-		if (m < uint(fovp.room.z)) zl.texels[m] = uvec2(a.x, ask.more);
-	}
 	a.w = ask.more;
 #elif ZONE_OF == 2
 	if (on) zone_probes[a.w] = uvec4(0u, 0u, near, 0u);
@@ -1453,6 +1449,11 @@ void main() {
 	if (send.y && mine.y < room.y) za.asks[room.x + mine.y] = s_full ? none : uvec4(a.x | (ask.second >> 18) << 26, ask.second & 0x3ffffu | bodies << 18,
 			far_ | half_below(ask.soon.z) << 16, a.w | half_below(ask.soon.y) >> 3 << 20);
 #if ZONE_OF == 0
+	// (what comes by no stretch that is known here: ZONE_MEET has the others for ZONE_LEFT)
+	if (ask.more != 0u && !send.x && !s_full) {
+		LIST_ADD(zl.list, 64u, m);
+		if (m < uint(fovp.room.z)) zl.texels[m] = uvec2(a.x & 0x1ffffffu, ask.more);
+	}
 	// no room for all of them: ZONE_AGAIN looks along every one of the quarters'
 	if (s_full && listed < zt.quarters[3] && i % 16u == 0u) {
 		LIST_ADD(za.whole, 4u, m);
@@ -1573,6 +1574,11 @@ void main() {
 		imageStore(outline_img, to, vec4(min(col, vec3(1.0)), seen.h.len));
 #endif
 	}
+#endif
+#ifdef ZONE_QUARTERS_WHOLE
+	if (seen.left == 0u) return;
+	LIST_ADD(zl.list, 64u, m);
+	if (m < uint(fovp.room.z)) zl.texels[m] = uvec2(a.x & 0x1ffffffu, seen.left);
 #endif
 }
 #endif
