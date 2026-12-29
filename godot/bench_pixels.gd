@@ -771,9 +771,9 @@ func _one_red(main: Main, k: int) -> void:
 		# whether a body within size of c is off both eyes' ways to the points
 		var clear := func(c: Vector4, size: float) -> bool:
 			return seen.all(func(s: Array) -> bool: return _clear(s[1], c, size + s[2] + 0.02))
-		if not range(scene.size() / 4).all(func(i: int) -> bool:
+		if not range(scene.size() / 4).all(func(i: int) -> bool:      # its height is from the floor
 				var c := scene[4 * i]
-				return clear.call(Vector4(c.x, c.y, c.z, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_reach(scene, i))):
+				return clear.call(Vector4(c.x, c.y, c.z - sp.lift, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_reach(scene, i))):
 			continue
 		watch.marks = seen[0][0] + seen[1][0]
 		_red_in_zone = absf(g[0]) < sp.L
