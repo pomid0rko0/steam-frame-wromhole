@@ -23,7 +23,7 @@ void vertex() {
 	vec4 w1 = texelFetch(fov_warp, ivec2(1, v), 0), pic = texelFetch(fov_warp, ivec2(2, v), 0);
 	// this frame's (its stamp), and this eye's
 	POSITION = vec4(2.0, 2.0, 0.0, 1.0);
-	if (cell.w == pic.z && int(cell.y) % 2 == v) {
+	if (floor(cell.w / 64.0) == pic.z && int(cell.y) % 2 == v) {
 		// the corner is a texel's middle: back through the warp (docs/geometry.md, «Фовеация»)
 		vec2 q = vec2(mod(cell.x, 4096.0), floor(cell.x / 4096.0)) + 0.5 + VERTEX.xy - w0.zw;
 		float rho = length(q), t = w1.y * max(rho - w1.x, 0.0);
@@ -32,8 +32,8 @@ void vertex() {
 		v_ray = geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1.0);
 		v_clear = cell.z < 0.0 ? 1.0 : 0.0;
 		float first = abs(cell.z) - v_clear;
-		v_of = vec4(mod(first, 4096.0), floor(first / 4096.0), float(int(cell.y) / 4 % 32), float(1 + int(cell.y) / 2 % 2));
-		v_to = float(int(cell.y) / 128);
+		v_of = vec4(mod(first, 4096.0), floor(first / 4096.0), float(int(cell.w) / 2 % 32), float(1 + int(cell.w) % 2));
+		v_to = float(int(cell.y) / 2);
 	}
 }
 

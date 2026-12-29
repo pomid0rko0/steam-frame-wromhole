@@ -8,9 +8,9 @@
   "layout": {
     "GEO_XN": 4096,
     "OUTLINE_QUADS": 32,
-    "OUTLINE_ROOM": 20480,
+    "OUTLINE_ROOM": 81920,
     "OUTLINE_PIXELS": 262144,
-    "OUTLINE_ACROSS": 1024,
+    "OUTLINE_ACROSS": 1536,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }
