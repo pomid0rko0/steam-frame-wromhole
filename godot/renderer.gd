@@ -127,7 +127,7 @@ var toy_count := 0              # balls and cubes drawn (set_objects)
 var zone_count := Vector2i.ZERO  # of them drawn as the curved zone's (_zone_bodies): balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
-var lens_static := PackedVector4Array()   # the scene's static objects in the lens list, A's then B's
+var lens_static := PackedVector4Array()   # the scene's static objects for the lens list, A's then B's, z from the floor
 var lens_static_n := Vector2.ZERO
 
 
@@ -422,7 +422,6 @@ func _numbers() -> void:
 func space_changed() -> void:
 	_numbers()
 	_floor_material()
-	_lens_statics()
 	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
@@ -437,9 +436,8 @@ var _lines_built := []          # what it built: [line_chunks']
 
 func _lines_start() -> void:
 	_lines_want = -1
-	var shape := Vector4(space.rho0, space.h, space.fillet, space.lift)
 	_lines_built = []
-	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(shape), false, "field lines")
+	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.rho0, space.h, space.fillet, space.lift), false, "field lines")
 
 
 ## Built for another length than the throat's now, or not built yet.
@@ -448,8 +446,8 @@ func lines_stale() -> bool:
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
-func _lines_build(shape: Vector4) -> void:
-	_lines_built = [line_chunks(WormholeSpace.new(shape.x, shape.y, shape.z, shape.w))]
+func _lines_build(rho0: float, h: float, fillet: float, lift: float) -> void:
+	_lines_built = [line_chunks(WormholeSpace.new(rho0, h, fillet, lift))]
 
 
 func _exit_tree() -> void:
@@ -755,7 +753,9 @@ func _before(c: Vector3, r: float, z: Vector3, s: float) -> bool:
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
-## xyz of their universe (chart B is mirrored in x).
+## xyz of their universe (chart B is mirrored in x), but with z still from the floor. _upload_lens takes
+## the height of the throat's centre off as it sends them: kept without it, they would hold a height of
+## their own, right only until the throat has another.
 func _lens_statics() -> void:
 	var counts := [0, 0]
 	lens_static = PackedVector4Array()
@@ -766,17 +766,17 @@ func _lens_statics() -> void:
 		for i in spheres.size():
 			var p: Array = spheres[i]
 			var c: Color = SPHERE_COLORS[(i + (0 if k == 0 else spheres.size())) % SPHERE_COLORS.size()]
-			lens_static.append_array([Vector4(mx * p[0], p[1], p[2] - space.lift, 0.0), Vector4(1, 0, 0, p[3]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], p[2], 0.0), Vector4(1, 0, 0, p[3]),
 					Vector4(0, 1, 0, 0), Vector4(c.r, c.g, c.b, 0)])
 			counts[k] += 1
 		for p: Array in scene.get("pillars_" + key, []):
 			var c := PILLAR_COLOR
-			lens_static.append_array([Vector4(mx * p[0], p[1], 0.5 * p[3] - space.lift, 3.0), Vector4(1, 0, 0, p[2]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], 0.5 * p[3], 3.0), Vector4(1, 0, 0, p[2]),
 					Vector4(0, 1, 0, 0), Vector4(c.r, c.g, c.b, 0.5 * p[3])])
 			counts[k] += 1
 		for p: Array in scene.get("boxes_" + key, []):
 			var c := BOX_COLOR
-			lens_static.append_array([Vector4(mx * p[0], p[1], p[2] - space.lift, 1.0), Vector4(1, 0, 0, p[3]),
+			lens_static.append_array([Vector4(mx * p[0], p[1], p[2], 1.0), Vector4(1, 0, 0, p[3]),
 					Vector4(0, 1, 0, p[3]), Vector4(c.r, c.g, c.b, p[3])])
 			counts[k] += 1
 	lens_static_n = Vector2(counts[0], counts[1])
@@ -786,14 +786,13 @@ func _lens_statics() -> void:
 ## four as lens.gdshaderinc takes them), A's then B's.
 func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> void:
 	var na := int(lens_static_n.x)
-	var on := statics.is_empty() or statics[0].visible
-	var rows := PackedVector4Array()
-	if on:
-		rows.append_array(lens_static.slice(0, 4 * na))
+	var shown := lens_static.duplicate() if statics.is_empty() or statics[0].visible else PackedVector4Array()
+	for i in range(0, shown.size(), 4):
+		shown[i].z -= space.lift
+	var rows := shown.slice(0, 4 * na)
 	rows.append_array(toys_a)
 	var ca := rows.size() / 4
-	if on:
-		rows.append_array(lens_static.slice(4 * na))
+	rows.append_array(shown.slice(4 * na))
 	rows.append_array(toys_b)
 	var total := rows.size() / 4
 	var cb := total - ca

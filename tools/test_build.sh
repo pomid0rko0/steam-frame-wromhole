@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/tools/env.sh"
 [ $# -gt 0 ] || { echo "usage: tools/test_build.sh ZIP..." >&2; exit 2; }
-test_session --lavapipe
+test_session
 commit=$(git -C "$ROOT" rev-parse --short HEAD)
 for zip; do
 	run=$(mktemp -d "$TEST_TMP/build.XXXXXX")
