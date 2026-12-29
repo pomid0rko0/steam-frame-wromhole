@@ -990,12 +990,12 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	# at any length: a shorter cylinder brings them into each other, a longer one parts them. (Three have
 	# one right in the centre, where no way is up: that one wakes anyway, and the others with it)
 	var bad := []
-	var row := func(count: int, apart: float) -> void:
+	var row := func(count: int, apart: float, at := 0.0) -> void:
 		main.set_length(70.0)
 		_empty(w)
 		for k in count:
 			var x := Vector2.from_angle(0.1 * k)
-			w.add_cube((k - 0.5 * (count - 1)) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
+			w.add_cube(at + (k - 0.5 * (count - 1)) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
 					[Vector4(1, 0, 0, 0), Vector4(0, x.x, x.y, 0), Vector4(0, -x.y, x.x, 0)], Vector3.ZERO, NEW, Color.WHITE)
 	for end: float in [69.0, 71.0, Main.LENGTH]:
 		row.call(2, -0.0002)
@@ -1006,13 +1006,17 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			bad.append("to %.0f m: slept %s" % [end, slept])
 	U.check("cubes asleep against each other in the cylinder wake when its length parts them", bad.is_empty(), ", ".join(bad))
 
-	# parted, they float at rest until a much shorter one puts them halfway into each other
-	row.call(3, 0.04)
-	_frames(w, 120)
-	var idle := not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
-	main.set_length(35.0)
-	_frames(w, 60)
-	var gap := minf(w.cubes[1].l - w.cubes[0].l, w.cubes[2].l - w.cubes[1].l) - 2.0 * NEW
+	# parted, they float at rest until a much shorter one puts them halfway into each other. (Beside the centre too,
+	# where up stays the same for all three and nothing but their way out of each other says that they move)
+	var idle := true
+	var gap := INF
+	for at: float in [0.0, 1.0]:
+		row.call(3, 0.04, at)
+		_frames(w, 120)
+		idle = idle and not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
+		main.set_length(35.0)
+		_frames(w, 60)
+		gap = minf(gap, minf(w.cubes[1].l - w.cubes[0].l, w.cubes[2].l - w.cubes[1].l) - 2.0 * NEW)
 	U.check("... and do not fall asleep one inside another", idle and gap > -0.002, "floated at rest %s, now %.4f m between them" % [idle, gap])
 
 	# the random piles near the mouth, the length changed under them again and again
@@ -1352,6 +1356,22 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		way.append(sp.chart_position(pair[1].l, pair[1].n).x - SITE.x - 2.0 * NEW)
 	U.check("a ball hits two sleeping cubes that touch as hard as waking ones", slept and way[0] > 0.3 and absf(way[1] - way[0]) < 0.1 * way[0],
 			"slept %s, the far one pushed %.3f m awake, %.3f m asleep" % [slept, way[0], way[1]])
+
+	# and what falls on a sleeping cube does not drive it into the floor
+	var driven := 0.0
+	for ball: bool in [true, false]:
+		_empty(w)
+		var under := _cube(Vector3(SITE.x, SITE.y, 0.2), 0.0, Vector3.ZERO, Vector3.ZERO, 0.2)
+		slept = _frames(w, 60, _all_asleep.bind(w)) and slept
+		var over := Vector3(SITE.x + 0.02, SITE.y + 0.01, 0.72)
+		if ball:
+			_ball(over, 0.3, Vector3(0.0, 0.0, -5.0))
+		else:
+			_cube(over, 0.4, Vector3(0.0, 0.0, -5.0), Vector3.ZERO, 0.3)
+		for i in 30:
+			w.step(1.0 / 144.0, [])
+			driven = maxf(driven, -_lowest(under))
+	U.check("what falls on a sleeping cube does not drive it into the floor", slept and driven < 0.003, "%.4f m at most, at 5 m/s" % driven)
 
 	# stacks fall asleep whole and stay up
 	var bad := []
