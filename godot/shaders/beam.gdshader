@@ -1,7 +1,7 @@
 shader_type spatial;
 // A hand's pointing beam (Renderer.set_beam; docs/geometry.md, «Силовые линии и луч прицела»): a line
-// through up to BEAM_POINTS points of R^4 (beam_p, beam_n of them), unlit, in beam_col, hidden by what
-// is nearer (behind.gdshaderinc), the floor too. It is drawn as a flat ribbon that faces the eye, beam_r[i] to either side at point i.
+// through up to BEAM_POINTS points of R^4 (beam_p, beam_n of them), unlit, in beam_col, below the
+// floor hidden. It is drawn as a flat ribbon that faces the eye, beam_r[i] to either side at point i.
 // A tube would not do: seen through the throat its far side can stand round the axis through the eye
 // and the centre, where every point is a ring, and the tube fills the whole throat.
 // Only the first image of each point (geo_see), the one that goes on from the hand: the others are
@@ -23,6 +23,7 @@ uniform float beam_r[BEAM_POINTS];
 uniform int beam_n = 0;
 uniform vec3 beam_col : source_color = vec3(1.0);
 
+varying float v_h;              // m above the floor
 varying float v_way;            // the light's way to the eye
 varying vec2 v_end;             // past an end and across, in half widths
 
@@ -52,11 +53,12 @@ void vertex() {
 	across *= inversesqrt(max(dot(across, across), GEO_TINY20));
 	v_end = VERTEX.zy;
 	POSITION = PROJECTION_MATRIX * vec4(EYE_OFFSET + len * d + beam_r[i] * (VERTEX.y * across + VERTEX.z * cross(across, d)), 1.0);
+	v_h = beam_p[i].z + g_lift;
 	v_way = len;
 	BEHIND_VERTEX
 }
 
 void fragment() {
-	if (dot(v_end, v_end) > 1.0 && v_end.x != 0.0 || BEHIND(v_way)) discard;
+	if (v_h < 0.0 || dot(v_end, v_end) > 1.0 && v_end.x != 0.0 || BEHIND(v_way)) discard;
 	ALBEDO = beam_col;
 }

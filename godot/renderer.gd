@@ -954,7 +954,8 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 ## where it has fewer). Each with its outline (_line_chunks). Returns n: the chunks; in: a vertex's
 ## point (l, n.y, n.z) and 1 for an arrow's, 0 for the line's (ZoneSections' LINES works out where it
 ## is in the view); data: three texels a vertex for the vertex shader (body.gdshaderinc, ARROWS):
-## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's).
+## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's, its height
+## over the throat's centre).
 ## On the vertical surface x = 0 take the polar angle from +z, n = (0, sin a, cos a).
 static func line_chunks(sp: WormholeSpace) -> Dictionary:
 	var k := int((sp.Rout + LINE_REACH) / LINE_STEP)
@@ -1097,27 +1098,28 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 			for v: Array in pairs[mini(LINE_STEPS * ch + i, steps)]:
 				var x: float = v[1]
 				var across := Vector2(LINE_WIDTH - x, LINE_WIDTH + x)
-				_line_vertex(out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
+				_line_vertex(sp, out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
 		for a in LINE_ARROWS:
 			var has_arrow: bool = first < arrows.size() and arrows[first][0] == ch
 			for k in 3:
 				if has_arrow:
 					var v: Array = arrows[first][1][k]
 					var x: float = v[3]
-					_line_vertex(out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(sp, out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
 				else:
 					var x: float = last[1]
-					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(sp, out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
 			if has_arrow:
 				first += 1
 		out.n += 1
 
 
-## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks).
-static func _line_vertex(out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
+## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks), with its height over the
+## throat's centre: what is under the floor is not drawn.
+static func _line_vertex(sp: WormholeSpace, out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
 	var a := 1.0 if arrow else 0.0
 	out.in.append_array([q.x, sin(q.y), cos(q.y), a])
-	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, 0.0, 0.0])
+	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, sp.r(q.x) * cos(q.y), 0.0])
 
 
 ## Point o's barycentric coordinates in the triangle tri (three Vector2), as a Color's r, g, b.
