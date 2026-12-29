@@ -339,6 +339,8 @@ shared uint s_kind[4];
 shared vec4 s_p[168];       // each stretch's, of each ray: the points along it
 shared vec3 s_head[28];
 shared float s_angle[28];
+shared vec2 s_off[28];      // how far off the body's centre the ray passes, that on this side of the eye's direction and on the other (near_past)
+shared uint s_ends[7];      // and whether nearest at the stretch's own end
 shared uint s_bad;
 
 bvec3 near_whole(int k) {
@@ -374,6 +376,7 @@ void main() {
 	float round_ = 2.0 * geo_asin(min(0.5 * reach / sqrt(max(g_prof2.z * c, GEO_TINY20)), 1.0));
 	// each piece's part in reach, turned round the eye's direction by any angle: by the profile alone
 	if (idx == 0u) s_bad = 0u;
+	if (j == 0) s_ends[w] = 0u;
 	if (w == 0) {
 		s_kind[j] = uint(z.first) | (z.passes && z.first < 3 ? 8u : 0u);
 		for (int k = z.first; k <= 4; k++) {
@@ -427,6 +430,8 @@ void main() {
 	int found = 0, mine = -1;
 	bool more = bad;
 	vec2 by = vec2(0.0);        // the turns at this stretch's copy's bounds, if there is one a copy
+	float centre = 0.0;         // and where they are when it passes the body's centre by the turn
+	uint sides = 0u;            // on which side of the eye's direction it may meet the body: bits, 1 the body's, 2 the other
 	// Where the way goes over from one piece to the next a copy is before that for one ray and past it for the next. So there its
 	// stretch goes on past the end of the piece (open): from one fillet right over into the other, one for both, the first one's
 	// (up to so far a turn), if the body is in reach there; at the cylinder's mouths as if there were none (near_real). At a crease
@@ -445,6 +450,8 @@ void main() {
 		}
 		if ((on >> k & 1u) == 0u || whole.z) continue;
 		int parts = 1;
+		uint on_ = 0u;
+		float centre_ = 0.0;
 		if (k != 0 && k != 4) {
 			vec2 turns = vec2(1e9, -1e9);
 			float own = 0.0;
@@ -464,13 +471,20 @@ void main() {
 				if (a.x - a.y >= turns.y) break;
 				if (a.x + a.y <= turns.x || (k == 3 && each && a.x - a.y < over)) continue;
 				any_ = true;
-				if (!each) break;
+				if (!each) {
+					// (of two copies in one stretch neither side is known)
+					on_ = on_ != 0u ? 4u : (one ? 3u : 1u << uint(m & 1));
+					centre_ = a.x;
+					continue;
+				}
 				if (found == NEAR_MANY) {
 					more = true;
 					break;
 				}
 				if (found == w) {
 					mine = k;
+					sides = one ? 3u : 1u << uint(m & 1);
+					centre = a.x;
 					by = a.x + vec2(-a.y, a.y);
 					open = bvec2(k != z.first && (k == 2 || smooth_), k == 2 || (k == 1 && smooth_));
 					both = joined && ((k == 3 && open.x && whole.x) || (k == 1 && whole.y));
@@ -483,6 +497,8 @@ void main() {
 		}
 		if (w >= found && w < found + parts) {
 			mine = k;
+			sides = on_;
+			centre = centre_;
 			share = vec2(w - found, w - found + 1) * 2.0 / float(parts) - 1.0;
 		}
 		found += parts;
@@ -558,6 +574,42 @@ void main() {
 		float fit = 2e-5 + 2e-5 * at.w + 2e-6 * g_prof2.x;
 		if (!(length(off) <= fit && length(third.xyz) <= 1e2 * fit
 				&& (c + reach) * angles.w * angles.w <= fit * max(abs(angles.z), 1e-3))) atomicOr(s_bad, 1u << w);
+		// How far off the body's centre it passes, in the plane through that: across the way in the surface the way is in, so by no
+		// more than the distance
+		vec3 p_[6];
+		for (int i = 0; i < 6; i++) p_[i] = vec3(0.0);
+		for (int i = 0; i < NEAR_S; i++) {
+			vec3 even, odd, q = s_p[24 * w + 6 * j + i].xyz;
+			near_powers(i, even, odd);
+			p_[0] += even.x * q;
+			p_[1] += odd.x * q;
+			p_[2] += even.y * q;
+			p_[3] += odd.y * q;
+			p_[4] += even.z * q;
+			p_[5] += odd.z * q;
+		}
+		vec2 past_ = vec2(0.0);
+		for (int o = 0; o < 2; o++) {
+			vec3 to = (back * vec4(along, one ? 0.0 : (o == 0 ? 1.0 : -1.0) * length(C.xyz - along * e.yzw), C.w, 0.0)).xyz, p, d;
+			float u = 0.0;
+			for (int i = 0; i < 6; i++) {
+				p = p_[0] + u * (p_[1] + u * (p_[2] + u * (p_[3] + u * (p_[4] + u * p_[5]))));
+				d = p_[1] + u * (2.0 * p_[2] + u * (3.0 * p_[3] + u * (4.0 * p_[4] + u * 5.0 * p_[5])));
+				if (i < 5) u = clamp(u + dot(to - p, d) / max(dot(d, d), GEO_TINY20), -1.0, 1.0);
+			}
+			vec4 N = geo_normal(vec4(p.xy, 0.0, p.z));
+			float off_ = dot(to - p, normalize(cross(N.xyw, d)));
+			if (mine == 2) {
+				// The cylinder unrolls: there the way is a straight line, wherever its stretch ends. An arc's chord is that much
+				// shorter than it, for one no longer than twice the reach (near_past asks no more)
+				float r = g_prof.x, k = r * s_turn[8 + j].y, x = geo_asin(min(reach / r, 1.0));
+				off_ = ((r * (centre - s_turn[8 + j].x)) * z.dl2 - (C.w - z.l2) * k) / sqrt(1.0 + k * k) * geo_sin(x) / max(x, 1e-6);
+				if (sides == 4u) atomicOr(s_ends[w], 1u << o);
+			} else if ((mine & 1) == 1 && !(abs(u) < 1.0)) atomicOr(s_ends[w], 1u << o);
+			if (o == 0) past_.x = off_;
+			else past_.y = off_;
+		}
+		s_off[4 * w + j] = past_;
 		// how many metres apart, across the way, the rays half a span apart are at most
 		float apart = 0.0;
 		if (j < 3) for (int i = 0; i < NEAR_S; i++) {
@@ -585,6 +637,13 @@ void main() {
 		vec3 most = max(max(s_head[4 * w], s_head[4 * w + 1]), max(s_head[4 * w + 2], s_head[4 * w + 3]));
 		float side = mine == 1 ? z.side : (mine == 3 ? z.away : 1.0);
 		imageStore(near_img, to, vec4(most.xy, past && !joined ? side * float(mine) : 8.0 + float(mine), most.z));
+		vec4 o0 = vec4(s_off[4 * w].x, s_off[4 * w + 1].x, s_off[4 * w + 2].x, s_off[4 * w + 3].x);
+		vec4 o1 = vec4(s_off[4 * w].y, s_off[4 * w + 1].y, s_off[4 * w + 2].y, s_off[4 * w + 3].y);
+		bool other = sides == 2u || (sides != 1u && !one && dot(abs(o1), vec4(1.0)) < dot(abs(o0), vec4(1.0)));
+		if (other) o0 = o1;
+		float kind = one ? 3.0 : (other ? 2.0 : 1.0) + (sides == 1u || sides == 2u ? 4.0 : 0.0), rest = abs(dot(o0, near_across(3))) + 0.02 * reach + 2e-6 * g_prof2.x + (one ? c - abs(along) : 0.0);
+		if ((s_ends[w] >> (other ? 1u : 0u) & 1u) != 0u || !(dot(abs(o0), vec4(1.0)) + rest < 0.4 * NEAR_KIND)) kind = rest = 0.0;
+		imageStore(near_img, to + ivec2(NEAR_ROWS - 1, 0), vec4(dot(o0, near_across(0)), dot(o0, near_across(1)), dot(o0, near_across(2)), NEAR_KIND * kind + rest));
 	}
 	vec4 e0 = vec4(0.0), e1 = vec4(0.0), e2 = vec4(0.0), o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), across = near_across(j);
 	for (int i = 0; i < NEAR_S; i++) {
@@ -598,7 +657,7 @@ void main() {
 		e2 += even.z * p;
 		o2 += odd.z * p;
 	}
-	if (j == 1) imageStore(near_img, to + ivec2(NEAR_ROWS - 1, 0), angles);
+	if (j == 1) imageStore(near_img, to + ivec2(NEAR_ROWS - 2, 0), angles);
 	to.x += 1 + j;
 	imageStore(near_img, to, e0);
 	imageStore(near_img, to + ivec2(4, 0), o0);

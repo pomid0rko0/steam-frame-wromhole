@@ -80,11 +80,16 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	// the ray that winds for ever no two need the same.
 	uint left = bodies, n = 0u, end = 0u, code = 0u;
 	int i = -1, j = 0, met = 0;     // the body (-1, the next is to be taken), which of its spans, and what is known of it: near_meet's
-	float az = 0.0, round_ = 0.0, f = 0.0;
+	float az = 0.0, round_ = 0.0, f = 0.0, side = 0.0, reach = 0.0, least = 0.0;
 	vec2 by = vec2(0.0);
 	bool plane = false;             // the ray's own plane passes it
 	for (int turn = 0; turn < ZONE_TURNS; turn++) {
-		for (int k = 0; n == end && (left != 0u || i >= 0); k++) {
+		for (int k = 0; n < end || left != 0u || i >= 0; k++) {
+			if (n < end) {
+				if ((code & NEAR_IN) != 0u || !near_past(n, f, by.x, side, az, turned, least, reach)) break;
+				n++;
+				continue;
+			}
 			if (i >= 0) {
 				// that was a span of it: its own first, then the others of the rays no more than wide off it, by theirs that is the
 				// nearest to it. Next to the ray that winds for ever there are so many that few are asked
@@ -104,10 +109,13 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 				left &= left - 1u;
 				vec4 C = ZONE_ROW(i, 0), sc = ZONE_ROW(i, 3);
 				bool cube = sc.x < 0.0;
-				float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside)), reach = zone_reach(cube, abs(sc.x));
-				float side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
+				float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside));
+				reach = zone_reach(cube, abs(sc.x));
+				side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
 				round_ = wide > 0.0 ? turned * (side + reach) : 0.0;
 				plane = off < reach;
+				float past = max(off - round_, 0.0);
+				least = sqrt(max((reach - past) * (reach + past), 0.0)) + round_;
 				// (nor one whose colour a GPU got wrong)
 				if (off >= reach + round_ || !(min(sc.y, min(sc.z, sc.w)) >= 0.0) || (cube && off >= round_ + zone_width(i, abs(sc.x), aside))) {
 					i = -1;

@@ -14,7 +14,7 @@
 // body on none of them has to look by its way itself (zone_meet).
 const int NEAR_S = 6;
 const int NEAR_D = 4;
-const int NEAR_ROWS = 2 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), its powers and its turn's (near_turn)
+const int NEAR_ROWS = 3 + NEAR_S * NEAR_D;  // a stretch's: its head (near_meet), its powers, its turn's (near_turn) and near_past's
 const int NEAR_MANY = 7;                    // stretches of a body in a span, at most
 const uint NEAR_ACROSS = 64u;               // stretches in a row of their texture
 ivec2 near_texel(uint n, int row) { return ivec2(NEAR_ROWS * int(n % NEAR_ACROSS) + row, int(n / NEAR_ACROSS)); }
@@ -101,7 +101,26 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 }
 #endif
 
+// How far off the body's centre the rays of a stretch pass, by the last of its rows. All in the plane of the eye's direction and
+// the centre: there a ray at f across the span passes it at x + f (y + f z), give or take the rest of w, and never nearer. w has
+// before that, by thousands, how that is meant: 0 it is not known; 1 on the centre's side of the eye's direction; 2 on the other;
+// 3 on that direction itself; and 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is near
+const float NEAR_KIND = 1e3;
+
 #ifdef NEAR_SEARCH
+// Whether by that all the rays pass the body by which are off the one at f, whose plane has the centre at (side cos az) from the
+// eye's direction, by no more than wide across the span and turned round that direction. least: within that of the centre's
+// projection a ray may be in the body
+bool near_past(uint n, float f, float wide, float side, float az, float turned, float least, float reach) {
+	vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
+	int kind = int(a.w / NEAR_KIND + 0.5);
+	if (kind == 0) return false;
+	if (kind == 5 && az - turned > 0.5 * GEO_PI || kind == 6 && az + turned < 0.5 * GEO_PI) return true;
+	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? side : -side);
+	least += abs(side * cos(az) - at) + wide * (abs(a.y) + 2.0 * abs(a.z)) + a.w - NEAR_KIND * float(kind);
+	return least < 2.0 * reach && abs(a.x + f * (a.y + f * a.z)) > least;
+}
+
 // Where a ray meets a body: how far on, on which stretch, at what place across its span and along it (-1..1). No more: what the
 // search keeps for its whole way the headset has the fewer rays at once for
 struct NearHit {
@@ -136,7 +155,7 @@ vec2 near_real(vec4 c[6], float piece) {
 // The rays of a span differ the most in how far they have turned round the throat on the way: by radians, next to the ray that
 // winds for ever. So a stretch's points are turned back by that, by a polynomial of its own: here its sine and cosine
 vec2 near_turn(uint n, float f) {
-	vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
+	vec4 a = NEAR_ROW(n, NEAR_ROWS - 2);
 	return a == vec4(0.0) ? vec2(0.0, 1.0) : geo_sincos(a.x + f * (a.y + f * (a.z + f * a.w)));
 }
 
