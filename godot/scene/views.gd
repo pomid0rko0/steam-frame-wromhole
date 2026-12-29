@@ -11,7 +11,7 @@ const Frame := preload("res://scene/frame.gd")
 const LISTEN_MS := 250    # the longest a wearer waits for the picture, plus a frame
 var xr: XRInterface
 var foveation: Foveation
-var _frame: Frame
+var _frame
 var _size: Vector2i
 var _near: float
 var _far: float
@@ -122,7 +122,7 @@ func _pre_draw_viewport(_target: RID) -> bool:
 	return _frame != null
 
 
-func prepare(frame: Frame, size: Vector2i, z_near: float, z_far: float) -> void:
+func prepare(frame, size: Vector2i, z_near: float, z_far: float) -> void:
 	_frame = frame
 	_size = size
 	_near = z_near
