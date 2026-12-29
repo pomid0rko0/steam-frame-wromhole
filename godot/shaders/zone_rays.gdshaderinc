@@ -373,7 +373,8 @@ ZoneSpan zone_span(float el, vec3 eye, vec3 en, float chi0, float chi1, vec4 C, 
 	ZonePath z0 = zone_way(el, eye, en, chi0), z1 = zone_way(el, eye, en, chi1);
 	float c = length(C.xyz), w = C.w, along = dot(C.xyz, en), side = length(C.xyz - along * en), th = geo_atan2(side, along);
 	const vec2 every = vec2(GEO_PI, 0.0);
-	if (z0.first != z1.first || z0.passes != z1.passes) u = ZoneSpan(ZONE_ANY, every, chi1 - chi0 > ZONE_THIN_LEAST ? ZONE_THIN_LEAST : 1e9);
+	// (an eye in the body: every ray leaves it, wherever that is)
+	if (z0.first != z1.first || z0.passes != z1.passes || distance(vec4(eye.x * en, zone_eye_w(el, eye.y)), C) < reach) u = ZoneSpan(ZONE_ANY, every, chi1 - chi0 > ZONE_THIN_LEAST ? ZONE_THIN_LEAST : 1e9);
 	else for (int k = max(z0.first, 1); k <= (z0.first == 4 ? 0 : 4); k++) {
 		vec2 st = zone_stretch(z0, k, c, w, reach);
 		if (st.x > st.y) continue;

@@ -32,6 +32,17 @@ vec3 zone_shade(int i, vec4 P, vec4 arrive, int on, out float edge, out int face
 	return look_body(sc.yzw, dot(n, sun), dot(n, up), -dot(n, arrive), l);
 }
 
+// Those of these bodies that may be nearer than far: what is further off even straight there hides nothing
+uint zone_left(int v, uint bodies, float far) {
+	uint left = 0u;
+	vec4 E = ZONE_EYE(v);
+	for (; bodies != 0u; bodies &= bodies - 1u) {
+		int i = findLSB(bodies);
+		if (distance(E, ZONE_ROW(i, 0)) - abs(ZONE_ROW(i, 6).w) < far) left |= 1u << uint(i);
+	}
+	return left;
+}
+
 #ifdef NEAR_SEARCH
 const int ZONE_TURNS = 512;     // of each body the spans asked and their stretches, at most
 const int ZONE_ASKED = 3;       // spans asked for the rays beside a tile's at most, or it may be there
@@ -94,17 +105,6 @@ ZoneRay zone_ray_of(vec4 e, vec2 parts, vec4 places, vec4 D) {
 // its span and its place across that, -1..1
 int zone_bin(ZoneRay r) { return int(r.place); }
 float zone_across(ZoneRay r) { return 2.0 * (r.place - floor(r.place)) - 1.0; }
-
-// Those of these bodies that may be nearer than far: what is further off even straight there hides nothing
-uint zone_left(int v, uint bodies, float far) {
-	uint left = 0u;
-	vec4 E = ZONE_EYE(v);
-	for (; bodies != 0u; bodies &= bodies - 1u) {
-		int i = findLSB(bodies);
-		if (distance(E, ZONE_ROW(i, 0)) - abs(ZONE_ROW(i, 6).w) < far) left |= 1u << uint(i);
-	}
-	return left;
-}
 
 // What near_past leaves of the stretches of these bodies (bits) for a ray: the two that may show the soonest, the least the
 // others may be on, and the bodies (bits) it may meet past their stretches

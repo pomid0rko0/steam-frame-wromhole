@@ -1245,7 +1245,10 @@ void main() {
 	uint may = 0u, first;
 	float sa = length(D.yzw), sr = sin(min(wide, 1.5));
 	vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
-	for (uint others = (a & 31u) != 0u ? tile.y & ~(1u << ((a & 31u) - 1u)) : tile.y; others != 0u; others &= others - 1u) {
+	uint others = tile.y;
+	// (over a body, only of one that may be before it)
+	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), 1.05 * abs(imageLoad(out_img, ivec3(q, v)).a));
+	for (; others != 0u; others &= others - 1u) {
 		int i = findLSB(others);
 		if (zone_may(v, i, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(i);
 	}
