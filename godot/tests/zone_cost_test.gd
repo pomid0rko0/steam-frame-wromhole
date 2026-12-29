@@ -11,10 +11,10 @@ const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
 const KINDS := ["spans of angle worked out", "stretches of the ways", "quarters of tiles by the texel", "tiles filled", "texels left to the ways themselves",
 		"squares asked about thin images", "squares drawn by the pixel",
-		"rays of their pixels"]
+		"rays of their pixels", "of these left to the ways themselves"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[14375, 1287], [25014, 3531], [87102, 6812], [27139, 1507], [7029, 1726], [33414, 8511], [52661, 4545], [447263, 38816]]
+const WORK := [[14375, 1287], [25014, 3531], [87054, 6802], [27139, 1507], [7031, 1726], [28088, 5366], [54741, 4874], [474613, 40762], [7261, 1436]]
 const SPREAD := 0.03                    # another driver's rounding moves a tile's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -70,5 +70,5 @@ func _count() -> void:
 	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, Foveation.ZONE_HEADS).to_int32_array()
 	var left := rd.buffer_get_data(f._left, 0, 32).to_int32_array()
 	var cells := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()
-	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[7], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
-			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0]))
+	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[7], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3], rd.buffer_get_data(f._asks, 32, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
+			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]))

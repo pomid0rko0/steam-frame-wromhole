@@ -1,5 +1,5 @@
 """One eye's pictures of a place (tests/curved_check.gd), all of them: each prefix (curved.py), then with
-everything the player can have shown (view.py, <prefix>-view). They are taken from one spot, so their
+everything the player can have shown (view.py, <prefix>-view), unless the scene says it has none (the json's other). They are taken from one spot, so their
 rays, most of the work, are traced once (curved.py's texels_of), and what of the curved zone's bodies
 they meet too (Texels.meet), if the picture with the most of them comes first. Its lines, then PASS if
 every picture does.
@@ -19,8 +19,11 @@ def main(eye, *prefixes):
         print(f'{os.path.basename(prefix)}:')
         for check, pre in ((curved, prefix), (view, prefix + '-view')):
             with open(pre + '.json') as f:
-                curved.load(json.load(f))
+                scene = json.load(f)
+            curved.load(scene)
             ok &= check.check_eye(pre, side, eye)
+            if not scene['other']:
+                break
     print('PASS' if ok else 'FAIL')
 
 

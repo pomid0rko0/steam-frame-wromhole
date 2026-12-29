@@ -110,7 +110,7 @@ layout(set = 0, binding = 18, std430) buffer ZoneCommand {
 };
 #endif
 #if defined(ZONE_SQUARES) || defined(ZONE_ANGLES)
-// Where there are more squares or pixels than OUTLINE_ROOM and OUTLINE_PIXELS, the outlines furthest from the gaze stay as coarse
+// Where there are more squares or pixels than OUTLINE_ROOM, OUTLINE_PIXELS and outline_img have room for, the outlines furthest from the gaze stay as coarse
 // as the texels: whole rings of the picture, by what each asked for a frame ago, or which of them did not get room would be
 // another in every frame
 const uint OUTLINE_RINGS = 32u;
@@ -118,7 +118,7 @@ layout(set = 0, binding = 19, std430) buffer ZoneCellCount {
 	uint cells;
 	uint eights;        // of pixels of outline_img taken
 	uint rings;         // so many from the gaze on are drawn
-	uvec2 want[OUTLINE_RINGS];      // squares, pixels
+	uvec4 want[OUTLINE_RINGS];      // squares, pixels, eights
 };
 #endif
 #if defined(ZONE_SQUARES) || (defined(ZONE_OF) && ZONE_OF == 1)
@@ -377,6 +377,7 @@ void square_add(ivec2 q, uint v, uint bodies, bool clear) {
 		if (i == 0u) return;
 		atomicAdd(want[ring].x, 1u);
 		atomicAdd(want[ring].y, i);
+		atomicAdd(want[ring].z, take);
 		if (ring >= rings) return;
 		// room for all of them, or the square stays as coarse as its texels
 		mine = i;
@@ -418,12 +419,12 @@ void main() {
 	uint k = gl_LocalInvocationIndex, v = gl_WorkGroupID.z, i = gl_WorkGroupID.y;
 	if (int(i) >= zb.n.x + zb.n.y) return;
 	if (gl_GlobalInvocationID.x == 0u && v == 0u && i == 0u) {
-		uvec2 all = uvec2(0u);
+		uvec3 all = uvec3(0u);
 		rings = OUTLINE_RINGS;
 		for (uint r = 0u; r < OUTLINE_RINGS; r++) {
-			all += want[r];
-			if (rings == OUTLINE_RINGS && (all.x > uint(OUTLINE_ROOM) || all.y > uint(OUTLINE_PIXELS))) rings = r;
-			want[r] = uvec2(0u);
+			all += want[r].xyz;
+			if (rings == OUTLINE_RINGS && any(greaterThan(all, uvec3(OUTLINE_ROOM, OUTLINE_PIXELS, OUTLINE_ACROSS * OUTLINE_ACROSS / 8)))) rings = r;
+			want[r] = uvec4(0u);
 		}
 	}
 	if (gl_GlobalInvocationID.x == 0u && v == 0u) {
@@ -1254,7 +1255,15 @@ void main() {
 	b &= ~ZONE_FAR;
 	c &= ~ZONE_FAR;
 	d &= ~ZONE_FAR;
-	if (a != b || b != c || c != d) {
+	bool edge = a != b || b != c || c != d;
+	float far = 0.0;
+	if (!edge && a != 0u) {
+		// two images of one body, one a turn further on, have a gap between them, and in it whatever is behind both
+		vec4 ways = abs(vec4(imageLoad(out_img, ivec3(q, v)).a, imageLoad(out_img, ivec3(q + ivec2(1, 0), v)).a, imageLoad(out_img, ivec3(q + ivec2(0, 1), v)).a, imageLoad(out_img, ivec3(q + 1, v)).a));
+		far = max(max(ways.x, ways.y), max(ways.z, ways.w));
+		edge = far - min(min(ways.x, ways.y), min(ways.z, ways.w)) > 2.0 * abs(ZONE_ROW((a & 31u) - 1u, 6).w);
+	}
+	if (edge) {
 		cell_add(q, v, tile.y, max(max(a, b), max(c, d)) & 31u);
 		return;
 	}
@@ -1266,7 +1275,7 @@ void main() {
 	vec3 bins = zone_bins(geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide, EYE(5, v).zw, EYE(6, v), first);
 	uint others = tile.y;
 	// (over a body, only of one that may be before it)
-	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), 1.05 * abs(imageLoad(out_img, ivec3(q, v)).a));
+	if ((a & 31u) != 0u) others = zone_left(int(v), others & ~(1u << ((a & 31u) - 1u)), far);
 	for (; others != 0u; others &= others - 1u) {
 		int i = findLSB(others);
 		if (zone_may(v, i, e.yzw, sa > 1e-6 ? D.yzw / sa : vec3(0.0), sr < sa ? asin(sr / sa) : GEO_PI, bins, first, 1.7 * wide)) may |= 1u << uint(i);
@@ -1284,7 +1293,8 @@ void main() {
 	square_add(ivec2(at.x & 0xfffu, at.x >> 12 & 0xfffu) - 1, at.x >> 24 & 1u, at.y, at.z == 0u);
 }
 #elif defined(ZONE_THIN)
-// Whether an image thinner than it passes through a square: by the ray where zone_aim has it the nearest
+// Whether an image thinner than it passes through a square: by the ray where zone_aim has it the nearest. (One that may meet a body past the
+// stretches cannot tell: by the pixel)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
@@ -1311,7 +1321,7 @@ void main() {
 	fov_texel(vec2(low) + 0.5 + aim.xy, v, p, rho, s, k);
 	uint near;
 	ZoneAsk ask = zone_ask(int(v), e, parts, places, zone_ray_of(e, parts, places, zone_ray(v, p)), at.y, intBitsToFloat(min(most, floatBitsToInt(1e9))), vec2(0.0), near);
-	if (ask.first == ZONE_NONE) return;
+	if (ask.first == ZONE_NONE && ask.more == 0u) return;
 	if (ask.sure == 0u) {
 		LIST_ADD(za.again, 64u, m);
 		if (m < ZONE_AGAINS) {
@@ -1468,7 +1478,7 @@ void main() {
 #endif
 	vec4 e = EYE(0, v), places = EYE(6, v);
 	vec2 parts = EYE(5, v).zw;
-	ZoneAsk ask = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 1e9, 0u);
+	ZoneAsk ask = ZoneAsk(ZONE_NONE, ZONE_NONE, 0u, vec3(1e9), 1e9, 0u, 1e9);
 	if (on) {
 		ZoneRay r = zone_ray_of(e, parts, places, zone_ray(v, p));
 #if ZONE_OF == 1
@@ -1487,8 +1497,10 @@ void main() {
 	if (ask.more != 0u) ask.more = zone_left(int(v), ask.more, far);
 	a.w = ask.more;
 #elif ZONE_OF == 1
-	// (one that may meet a body past the stretches too)
-	if (ask.more != 0u && zone_pixel_left(a.x, a.w, bodies, far)) send = bvec2(false);
+	// (one that may meet a body past the stretches too: not if it meets one before)
+	if (!send.x && ask.past < far) zone_pixel_left(a.x, a.w, bodies, far);
+	ask.other = ask.past;
+	ask.soon.z = min(ask.soon.z, ask.past);
 #elif ZONE_OF == 2
 	if (on) zone_probes[a.w] = uvec4(0u, 0u, near, 0u);
 	send = bvec2(send.x && ask.more == 0u, false);
@@ -1594,8 +1606,8 @@ void main() {
 		place = a.y >> 18 | (a.x >> 27 & 3u) << 14;
 		all_ = 1u << 25;
 	}
-#elif ZONE_MEET == 2
-	if (by.y < h.len) zone_pixel_left(a.x, place, a.y >> 18 | (a.x >> 27 & 3u) << 14, by.x);
+#elif ZONE_OF == 1
+	if ((ZONE_MEET == 2 || (a.x >> 29 & 1u) == 0u) && by.y < h.len) zone_pixel_left(a.x, place, a.y >> 18 | (a.x >> 27 & 3u) << 14, by.x);
 #endif
 #if ZONE_OF == 0
 	if (place == 0u) return;
@@ -1635,7 +1647,7 @@ void main() {
 #endif
 	ZoneSeen seen = zone_seen(int(v), e, r, bodies, way);
 #if ZONE_OF == 3
-	if (seen.body >= 0) cell_add(ivec2(a.x & 0xfffu, a.x >> 12 & 0xfffu) - 1, v, bodies, a.z >> 16);
+	if (seen.body >= 0 || seen.left != 0u) cell_add(ivec2(a.x & 0xfffu, a.x >> 12 & 0xfffu) - 1, v, bodies, a.z >> 16);
 #else
 	if (seen.body >= 0) {
 		float edge;

@@ -331,7 +331,7 @@ func _build() -> void:
 	_todo = _rd.storage_buffer_create(32 + 4 * 2 * Renderer.BODY_SLOTS * (ZONE_SPANS / 2), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_nears = _rd.storage_buffer_create(16 * NEAR_ROWS * ZONE_NEARS)
 	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(256, int(LAYOUT.OUTLINE_ROOM) / 256))
-	_cells_n = _rd.storage_buffer_create(16 + 8 * 32)
+	_cells_n = _rd.storage_buffer_create(16 + 16 * 32)
 	_pixels = _rd.storage_buffer_create(16 + 16 * int(LAYOUT.OUTLINE_PIXELS), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_pixels_seen = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i.ONE * int(LAYOUT.OUTLINE_ACROSS))
 	cells_tex.texture_rd_rid = _cells

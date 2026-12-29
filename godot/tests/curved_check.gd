@@ -80,13 +80,14 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
-# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. 20: issue #335.
-const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
+# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. Now nothing.
+const KNOWN := {}
 # After them, all the bodies the game can have at once in the zone: [one of BenchAngles' crowd scenes, by
 # its place among them, where the eyes look in the head's space]. In this one pieces of a cube's far images
 # were missing, at no place above, and the eyes look at them: a few pixels wide, they are lost in foveation's
 # texels a third of the picture away. In the next, with the scene's own gaze (nought), a ball level with the eyes had a slit
-# across it, where the images after many turns meet (issue #322).
+# across it, where the images after many turns meet (issue #322): that place has no other picture, in which the lens, not the bodies,
+# loses images of an object thinner than its texels.
 const CROWDS := [[101, Vector3(-0.332, 0.520, -0.787)], [140, Vector3.ZERO]]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
 # tolerance. And at this place with foveation they show less than half as much across, at the outer edge of what each eye sees (the tangents
@@ -218,6 +219,9 @@ func _process(_delta: float) -> bool:
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
 		print("saved place ", crowd if crowd else place)
+		if not _other():
+			U.finish(self, hmd)
+			return true
 		_view()
 	if frames > 14 and shown < 0 and main.renderer.arrows_shown:
 		shown = frames
@@ -392,6 +396,11 @@ var _beam := []                 # the beam's points and radii
 var shown := -1                 # the frame the field lines were first drawn in
 
 
+## Whether the place has the other picture too (_view).
+func _other() -> bool:
+	return crowd.is_empty() or gaze != Vector3.ZERO
+
+
 static func _fov() -> bool:
 	return OS.get_cmdline_user_args().has("fov")
 
@@ -453,6 +462,7 @@ func _dump(path: String, view := false) -> void:
 		d.zone.append(main.renderer.cube_in_zone(_objects[2][i], _objects[3][2 * i], _objects[3][2 * i + 1], _objects[4][i].w))
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
+	d.other = _other()
 	d.each = 2 if whole_view and not view else 1        # of the pixels a ray along the outlines is for so many each way
 	if view:
 		d.view = U.seen(main)
