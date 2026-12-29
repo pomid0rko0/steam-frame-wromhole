@@ -69,7 +69,7 @@ func _initialize() -> void:
 		shares = int(args[1])
 	if args.size() > 2:
 		fault = args[2]
-	# settings as written before the eye's size was the app's own (Menu._load)
+	# settings as written before the eye's size was the app's own (Settings)
 	var old := ConfigFile.new()
 	old.set_value("ui", "strip", true)
 	old.set_value("render", "scale", 0.8)
@@ -152,8 +152,8 @@ func _process(delta: float) -> bool:
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
 		_check_indicators()
-		U.check("the old settings' scale and foveation gone: neither chosen", not p.scale_chosen
-				and not p.foveation_chosen)
+		U.check("the old settings' scale and foveation gone: neither chosen", main.settings.value("render", "eye", 0.0) == 0.0
+				and main.settings.value("render", "foveation_level", -1) == -1)
 		U.check("foveation at first: предельная, the default, the floor from its texture", main.foveation.level == p.DEFAULT_FOVEATION
 				and _value(p, "fov") == "предельная" and main.foveation.enabled
 				and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat)
@@ -166,7 +166,7 @@ func _process(delta: float) -> bool:
 				and _value(p, "scale") == _shown(p, 1.1) and _color(p, "scale") == p.COLOR_PENDING)
 		p.move(1)       # another row: what was picked takes effect
 		var cfg := ConfigFile.new()
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("on to the next row: 110% chosen, kept, the foveation as it was; the size from the next frame on",
 				p.render_scale == 1.1 and cfg.get_value("render", "eye", 0.0) == 1.1 and p.picked() == "fov"
@@ -316,7 +316,7 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 			return
 		var lent := Bench.RATE if stop_at == "prepare" else Bench.TOUR_RATE
 		U.check("stopping in %s: SteamVR has the check's rate, the way back is on disk" % stop_at,
-				_in_steamvr() == lent and Menu.kept_rate(r.steam_key)[0] == BEFORE_BENCH and main.hold)
+				_in_steamvr() == lent and Settings.new().value(FrameRate.RATE_BACK, r.steam_key, [0.0])[0] == BEFORE_BENCH and main.hold)
 		p.set_open(true)
 		p.press()
 		U.check("... stopped, the menu says so and which rate it goes back to", not b.running and not main.hold and p.open
@@ -331,7 +331,7 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		return
 	U.check("... the GPU's clock is the governor's again", clock == "231..903", clock)
 	U.check("... and SteamVR has it, nothing left for the next start", _in_steamvr() == BEFORE_BENCH and r.stored == BEFORE_BENCH
-			and Menu.kept_rate(r.steam_key) == [])
+			and U.kept(main, FrameRate.RATE_BACK, r.steam_key, []) == [])
 	stopped = 0
 	if stop_at == "prepare":
 		stop_at = ""
@@ -489,7 +489,7 @@ func _foveation(p: Menu, step: int) -> void:
 		p.change(1)
 		p.change(1)
 		p.press()
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("the foveation row, right twice, A: средняя, foveation 2, the floor from its texture", fov.level == 2
 				and fov.enabled and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat and _value(p, "fov") == "средняя")
@@ -498,7 +498,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 1:
 		U.check("... the images at 80%", _eye() == _at(p, 0.8) and main.xr_view.size == _at(p, 0.8), str(_eye()))
 		p.choose_scale(0.9)
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("another size: the foveation stays, kept", fov.level == 2 and fov.enabled
 				and cfg.get_value("render", "foveation_level", -1) == 2)
