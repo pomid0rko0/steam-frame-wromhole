@@ -213,10 +213,11 @@ bool zone_may(uint v, int b, vec3 en, vec3 aside, float turn, vec3 bins, uint at
 #endif
 
 #if defined(ZONE_CELLS) || defined(ZONE_THIN)
-// Lists the square whose lowest texel is q, rho texels from the gaze, and its pixels, which may show these bodies (bits)
-void cell_add(ivec2 q, uint v, float rho, uint bodies) {
+// Lists the square whose lowest texel is q, and its pixels, which may show these bodies (bits)
+void cell_add(ivec2 q, uint v, uint bodies) {
 	vec2 p;
-	float s, k;
+	float rho, s, k;
+	fov_texel(vec2(q) + 0.5, v, p, rho, s, k);
 	uint ring = min(uint(rho * 1.4 * float(OUTLINE_RINGS) / EYE_OF(fovp.warp1, v).z), OUTLINE_RINGS - 1u);
 	// its pixels, and a hair past its sides: these are a hair straighter on the screen
 	vec2 low = vec2(1e9), high = vec2(0.0);
@@ -968,7 +969,7 @@ void main() {
 	float rho, s, k;
 	if (!fov_texel(vec2(q) + 0.5, v, p, rho, s, k) || s < ZONE_COARSE) return;
 	if (a != b || b != c || c != d) {
-		cell_add(q, v, rho, tile.y);
+		cell_add(q, v, tile.y);
 		return;
 	}
 	// one body or none at its corners: may an image thinner than it pass between them? (its middle's ray, and as far as ZONE_THIN's go)
@@ -998,11 +999,11 @@ void main() {
 	int own = int(at.x >> 25) - 1, most = 0;
 	// as far as the furthest its corners show (by the bits: past the picture's edge there may be no number)
 	for (int k = 0; k < 4; k++) most = max(most, floatBitsToInt(abs(imageLoad(out_img, ivec3(q + ivec2(k & 1, k >> 1), v)).a)));
-	float far = intBitsToFloat(min(most, floatBitsToInt(1e9))), rho, mid, s, k;
+	float far = intBitsToFloat(min(most, floatBitsToInt(1e9))), rho, s, k;
 	vec4 e = EYE(0, v);
 	vec2 p, out_ = vec2(q) + 1.0 - EYE_OF(fovp.warp0, v).zw;
 	out_ /= max(length(out_), 1e-3);
-	fov_texel(vec2(q) + 0.5, v, p, mid, s, k);
+	fov_texel(vec2(q) + 0.5, v, p, rho, s, k);
 	int n = clamp(int(ceil(s)), 2, 6);
 	bool found = false;
 	for (int i = 0; i < n && !found; i++) {
@@ -1011,7 +1012,7 @@ void main() {
 		ZoneSeen seen = zone_seen(int(v), e, EYE(5, v).zw, EYE(6, v), zone_ray(v, p), at.y, far, 0.0);
 		found = seen.body >= 0 && seen.body != own;
 	}
-	if (found) cell_add(q, v, mid, at.y | (own >= 0 ? 1u << uint(own) : 0u));
+	if (found) cell_add(q, v, at.y | (own >= 0 ? 1u << uint(own) : 0u));
 }
 #elif defined(ZONE_OUTLINE)
 // A ray a pixel of the squares. Beside a body the background the texture has there, not mixed with the body's own texels: what

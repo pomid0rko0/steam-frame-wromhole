@@ -40,7 +40,8 @@ float zone_width(int i, float size, vec3 a) {
 }
 
 #ifdef NEAR_SEARCH
-const int ZONE_TURNS = 512;
+const int ZONE_TURNS = 512;      // of each body the spans asked and their stretches, at most
+const int ZONE_FEW = 3;         // stretches a tile's ray looks along
 const int ZONE_ASKED = 3;     // spans at most, or it may be there
 struct ZoneSeen {
 	int body;          // the nearest one on the ray's way, -1 none
@@ -137,6 +138,11 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 			f = 2.0 * (at - float(k_)) - 1.0;
 		}
 		if (n == end) break;
+		// (such a tile is one to be searched by its texels: what else may be there is not asked)
+		if (wide > 0.0 && turn == ZONE_FEW) {
+			s.near |= left | 1u << uint(i);
+			break;
+		}
 		vec2 there;
 		int got = near_meet(n, f, i, e.yzw, s.t, by, (code & NEAR_IN) != 0u, vec2(far, h.len), there);
 		if (got == 2 && j == 0) {
