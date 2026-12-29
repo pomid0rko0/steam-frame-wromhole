@@ -23,7 +23,7 @@ func _initialize() -> void:
 	if die_at == Bench.RATE:
 		U.fake_steamvr(APP_ID, RATE)
 		U.fake_steamosctl()
-		U.store(ProjectSettings.globalize_path(Menu.SETTINGS),
+		U.store(ProjectSettings.globalize_path(Settings.FILE),
 				"[throat]\nlength=%s\n[render]\nfoveation_level=2\neye=0.8\n" % LENGTH)
 	main = load("res://main.tscn").instantiate() as Main
 	main.toys.demo = false
@@ -49,7 +49,7 @@ func _process(_delta: float) -> bool:
 	if not checked:
 		checked = true
 		U.check("start before %.0f: SteamVR has the wearer's rate, nothing left to put back" % die_at,
-				_in_steamvr() == RATE and r.stored == RATE and Menu.kept_rate(r.steam_key) == [], str(_in_steamvr()))
+				_in_steamvr() == RATE and r.stored == RATE and U.kept(main, FrameRate.RATE_BACK, r.steam_key, []) == [], str(_in_steamvr()))
 		U.check("... the throat, the foveation and the eye's size as chosen", is_equal_approx(2.0 * main.space.Lc, LENGTH)
 				and main.foveation.level == 2 and m.render_scale == 0.8, "%.1f m, %d, %.1f" % [2.0 * main.space.Lc, main.foveation.level, m.render_scale])
 		U.check("... no check running, the line chosen in the middle of one kept", not b.running and not main.hold
@@ -68,7 +68,7 @@ func _process(_delta: float) -> bool:
 		if die_at == Bench.RATE:
 			main.set_length(Bench.LONG)      # as at the long throat's places
 			m.set_strip(false)
-			Menu._written()                  # the cut comes later than the choice reaches the disk
+			main.settings.written()             # the cut comes later than the choice reaches the disk
 		print("dying at %.0f Hz, the throat %.1f m, FAILURES: %d" % [die_at, 2.0 * main.space.Lc, U.fails])
 		OS.kill(OS.get_process_id())
 	return false

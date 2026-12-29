@@ -13,7 +13,7 @@ extends SceneTree
 ##    the floor, the sky, the scene's objects, the gravity view's floor and field lines (built again
 ##    off the main thread for the length), and a ball and a cube in the throat's cylinder (_bodies:
 ##    there from before the throat stretches; their meshes and their images' tail), from the start.
-##    The app is started again with the length kept in the settings (Menu.saved_length) for the
+##    The app is started again with the length kept in the settings (Main._kept_space) for the
 ##    second picture.
 
 const U := preload("res://tests/util.gd")
@@ -97,8 +97,8 @@ func _process(delta: float) -> bool:
 			U.check("held right, the throat stretches to its longest and no further",
 					is_equal_approx(2.0 * main.space.Lc, WormholeSpace.LENGTH_MAX),
 					"%.3f m after %d frames" % [2.0 * main.space.Lc, slid_frames])
-			U.check("the length is kept", is_equal_approx(Menu.saved_length(0.0), WormholeSpace.LENGTH_MAX),
-					"%.3f m" % Menu.saved_length(0.0))
+			U.check("the length is kept", is_equal_approx(U.kept(main, "throat", "length", 0.0), WormholeSpace.LENGTH_MAX),
+					"%.3f m" % U.kept(main, "throat", "length", 0.0))
 			var x1 := main.space.chart_position(main.viewer.l, main.viewer.n)
 			var x0: Vector3 = before[0]
 			U.check("standing, the body stays on the same place of the floor", x0.distance_to(x1) < 1e-9 and main.viewer.standing,
