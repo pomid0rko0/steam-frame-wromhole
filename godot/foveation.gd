@@ -290,7 +290,7 @@ func _build() -> void:
 			"bodies_blocks": "#define ZONE_TILES 4\n", "bodies_probe_blocks": "#define NEAR_SEARCH\n#define ZONE_PROBE 4\n",
 			"bodies_tiles": "#define ZONE_TILES 1\n", "bodies_probe": "#define NEAR_SEARCH\n#define ZONE_PROBE 1\n",
 			"bodies_fill": "#define ZONE_FILL\n", "bodies": "#define NEAR_SEARCH\n#define ZONE_TEXELS\n", "bodies_left": "#define ZONE_LEFT\n",
-			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n", "bodies_cells": "#define ZONE_CELLS\n",
+			"bodies_thin": "#define NEAR_SEARCH\n#define ZONE_THIN\n", "bodies_cells": "#define NEAR_SEARCH\n#define ZONE_CELLS\n",
 			"bodies_outline": "#define NEAR_SEARCH\n#define ZONE_OUTLINE\n"}
 	for kind: String in defs:
 		if not _compile(kind, defs[kind]):

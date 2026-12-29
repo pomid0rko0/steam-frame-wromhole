@@ -104,7 +104,8 @@ bvec4 near_whole(vec2 ends, vec2 reach) {
 // How far off the body's centre the rays of a stretch pass, by the last of its rows. All in the plane of the eye's direction and
 // the centre: there a ray at f across the span passes it at x + f (y + f z), give or take the rest of w, and never nearer. w has
 // before that, by thousands, how that is meant: 0 it is not known; 1 on the centre's side of the eye's direction; 2 on the other;
-// 3 on that direction itself; and 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is near
+// 3 on that direction itself; 4 more, the ways have turned so far there that no ray whose plane is nearer the other side is near;
+// and 8 more, it may be nearer than that, for a stretch that ends before its nearest place (good enough for zone_aim)
 const float NEAR_KIND = 1e3;
 
 #ifdef NEAR_SEARCH
@@ -114,7 +115,7 @@ const float NEAR_KIND = 1e3;
 bool near_past(uint n, float f, float wide, float side, float az, float turned, float least, float reach) {
 	vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
 	int kind = int(a.w / NEAR_KIND + 0.5);
-	if (kind == 0) return false;
+	if (kind == 0 || kind >= 8) return false;
 	if (kind == 5 && az - turned > 0.5 * GEO_PI || kind == 6 && az + turned < 0.5 * GEO_PI) return true;
 	float at = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? side : -side);
 	least += abs(side * cos(az) - at) + wide * (abs(a.y) + 2.0 * abs(a.z)) + a.w - NEAR_KIND * float(kind);

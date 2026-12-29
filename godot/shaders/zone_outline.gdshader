@@ -13,7 +13,7 @@ uniform sampler2D zone_cells : filter_nearest, repeat_disable;
 uniform sampler2D zone_pixels : filter_nearest, repeat_disable;
 
 varying vec3 v_ray;             // the pixel's ray in the camera's space
-varying flat vec3 v_of;         // the square's first pixel, how many it is across
+varying flat vec4 v_of;         // the square's first pixel, how many rays it is across, how many pixels a ray is for each way
 varying flat float v_to;        // and the first one's place in zone_pixels, by eights
 
 void vertex() {
@@ -29,13 +29,13 @@ void vertex() {
 		vec2 clip = (q * (rho > w1.x ? (w1.x + sinh(t) / w1.y) / rho : 1.0) + w0.xy) / pic.xy * 2.0 - 1.0;
 		POSITION = vec4(clip, 0.0, 1.0);
 		v_ray = geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1.0);
-		v_of = vec3(mod(cell.z, 4096.0), floor(cell.z / 4096.0), float(int(cell.y) / 2 % 32));
-		v_to = float(int(cell.y) / 64);
+		v_of = vec4(mod(cell.z, 4096.0), floor(cell.z / 4096.0), float(int(cell.y) / 4 % 32), float(1 + int(cell.y) / 2 % 2));
+		v_to = float(int(cell.y) / 128);
 	}
 }
 
 void fragment() {
-	ivec2 p = ivec2(FRAGCOORD.xy) - ivec2(v_of.xy);
+	ivec2 p = (ivec2(FRAGCOORD.xy) - ivec2(v_of.xy)) / int(v_of.w);
 	int at = 8 * int(v_to) + p.y * int(v_of.z) + clamp(p.x, 0, int(v_of.z) - 1);
 	vec4 seen = texelFetch(zone_pixels, ivec2(at % OUTLINE_ACROSS, at / OUTLINE_ACROSS), 0);
 	ALBEDO = seen.rgb;

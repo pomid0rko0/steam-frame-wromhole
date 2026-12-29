@@ -41,9 +41,10 @@ float zone_width(int i, float size, vec3 a) {
 }
 
 #ifdef NEAR_SEARCH
-const int ZONE_TURNS = 512;      // of each body the spans asked and their stretches, at most
-const int ZONE_FEW = 3;         // stretches a tile's ray looks along
-const int ZONE_ASKED = 3;     // spans at most, or it may be there
+const int ZONE_TURNS = 512;     // of each body the spans asked and their stretches, at most
+const int ZONE_FEW = 4;         // stretches a tile's ray looks along
+const int ZONE_ASKED = 3;       // spans at most, or it may be there
+const int ZONE_AIMED = 6;       // spans at most, for a thin image
 struct ZoneSeen {
 	int body;          // the nearest one on the ray's way, -1 none
 	float way;         // the way there
@@ -51,14 +52,15 @@ struct ZoneSeen {
 	vec3 at;
 	vec3 dp;
 	vec3 t;            // the plane's direction across en
-	uint near;         // those (bits) that a ray no more than wide off this one may meet, be they behind it or not
+	uint near;         // those (bits) that a ray within wide of this one may meet, be they behind it or not
 	uint left;         // the bodies (bits) it may meet yet, past their stretches
 	float off;         // how far it is off the ray that winds round the throat for ever, rad
 };
 
-// D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places; bodies: those to look for (bits), if nearer than far
-// metres; wide: radians
-ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, float far, float wide) {
+// D: the ray of eye v at l = e.x, n = e.yzw, a tangent vector there; parts, places: that eye's zone_parts and zone_places;
+// bodies: those to look for (bits), if nearer than far metres; wide: how far from it the rays near it are that are asked about
+// too (near), in chi and round the eye's direction, rad; few: stretches it looks along at most
+ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, float far, vec2 wide, int few) {
 	ZoneSeen s;
 	s.body = -1;
 	s.near = 0u;
@@ -67,14 +69,13 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	s.t = sa > 1e-7 ? D.yzw / sa : normalize(cross(e.yzw, abs(e.w) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	vec3 aside = cross(e.yzw, s.t);
 	float chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), place = zone_place(chi, parts, places), from = place, to = place;
-	if (wide > 0.0) {
-		from = zone_place(max(chi - wide, 0.0), parts, places);
-		to = zone_place(min(chi + wide, GEO_PI), parts, places);
+	if (wide.x > 0.0) {
+		from = zone_place(max(chi - wide.x, 0.0), parts, places);
+		to = zone_place(min(chi + wide.x, GEO_PI), parts, places);
 	}
 	int bin = int(place), first = int(from), last = int(to);
-	// how far round the eye's direction such a ray's plane may be turned
 	s.off = abs(chi - parts.x);
-	float turned = wide > 0.0 ? min(wide * length(D) / max(sa, 1e-6 * length(D)), GEO_PI) : 0.0;
+	float turned = wide.y;
 	NearHit h;
 	h.len = far;
 	// Each round looks along one stretch, every ray along its own next one. The GPU takes 64 rays through a program together: by a loop
@@ -93,7 +94,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 				continue;
 			}
 			if (i >= 0) {
-				// that was a span of it: its own first, then the others of the rays no more than wide off it, by theirs that is the
+				// that was a span of it: its own first, then the others of the rays within wide of it, by theirs that is the
 				// nearest to it. Next to the ray that winds for ever there are so many that few are asked
 				uint bit = 1u << uint(i);
 				if (met != 0 || (code & NEAR_MORE) != 0u) s.near |= bit;
@@ -114,7 +115,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 				float along = dot(C.xyz, e.yzw), off = abs(dot(C.xyz, aside));
 				reach = zone_reach(cube, abs(sc.x));
 				side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
-				round_ = wide > 0.0 ? turned * (side + reach) : 0.0;
+				round_ = turned * (side + reach);
 				plane = off < reach;
 				float past = max(off - round_, 0.0);
 				least = sqrt(max((reach - past) * (reach + past), 0.0)) + round_;
@@ -139,8 +140,7 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 			f = 2.0 * (at - float(k_)) - 1.0;
 		}
 		if (n == end) break;
-		// (such a tile is one to be searched by its texels: what else may be there is not asked)
-		if (wide > 0.0 && turn == ZONE_FEW) {
+		if (turn == few) {
 			s.near |= left | 1u << uint(i);
 			s.left |= left | (j == 0 || met == 0 ? 1u << uint(i) : 0u);
 			break;
@@ -164,4 +164,66 @@ ZoneSeen zone_seen(int v, vec4 e, vec2 parts, vec4 places, vec4 D, uint bodies, 
 	if (s.body >= 0) near_point_of(h, s.at, s.dp, s.on);
 	return s;
 }
+
+#ifdef ZONE_CELLS
+// Where in a square of texels an image of one of these bodies (bits) is, for one too thin for its corners to show. D: the ray of its
+// middle, at: how chi and the angle round the eye's direction change across it and down. The stretches' last rows say how far off
+// the bodies' centres the rays pass, and that changes evenly over a square: so the place in it that is nearest to an image's middle
+// is that of the least squares. x and y, -0.5..0.5, and how far off it is there still by the body's reach; over 1, none is in it
+vec3 zone_aim(int v, vec4 e, vec2 parts, vec4 places, vec4 D, mat2 at, uint bodies) {
+	vec3 best = vec3(0.0, 0.0, 1e9);
+	float sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x), wide = 0.5 * (abs(at[0].x) + abs(at[1].x));
+	vec3 t = D.yzw / max(sa, 1e-9), aside = cross(e.yzw, t);
+	float place = zone_place(chi, parts, places), from = zone_place(max(chi - wide, 0.0), parts, places), to = zone_place(min(chi + wide, GEO_PI), parts, places);
+	float rate = (to - from) / max(2.0 * wide, 1e-9);
+	int first = int(from), last = min(int(to), int(from) + ZONE_AIMED - 1), i = -1, k = last;
+	vec4 C = vec4(0.0);
+	float side = 0.0, reach = 1.0, turn = 0.0;
+	uint left = bodies, n = 0u, end = 0u;
+	for (int m = 0; m < ZONE_TURNS; m++) {
+		if (n == end) {
+			// the next span of the body, or the next body's first
+			if (k == last) {
+				if (left == 0u) break;
+				i = int(findLSB(left));
+				left &= left - 1u;
+				C = ZONE_ROW(i, 0);
+				float along = dot(C.xyz, e.yzw), size = ZONE_ROW(i, 3).x;
+				side = sqrt(max(dot(C.xyz, C.xyz) - along * along, 0.0));
+				reach = zone_reach(size < 0.0, abs(size));
+				turn = geo_atan2(dot(C.xyz, aside), dot(C.xyz, t));
+				k = first - 1;
+			}
+			k++;
+			uint code = near_span_code(ZONE_SPAN_AT(v, i, k));
+			n = near_first(code);
+			end = n + ((code & NEAR_IN) != 0u ? 0u : near_many(code));
+			continue;
+		}
+		vec4 a = NEAR_ROW(n, NEAR_ROWS - 1);
+		n++;
+		int kind = int(a.w / NEAR_KIND + 0.5);
+		if (kind == 0) continue;
+		// by the place in the span next to the middle's: how far off there, and the change of that with chi
+		float f0 = 2.0 * (place - float(k)) - 1.0, f = clamp(f0, -1.0, 1.0), slope = a.y + 2.0 * f * a.z;
+		float off = a.x + f * (a.y + f * a.z) + (f0 - f) * slope;
+		slope *= 2.0 * rate;
+		// (thinner than that no image is looked for)
+		if (2.0 * reach < ZONE_THIN_LEAST * abs(slope)) continue;
+		float round_ = (kind & 3) == 3 ? 0.0 : ((kind & 3) == 1 ? turn : (turn > 0.0 ? turn - GEO_PI : turn + GEO_PI));
+		// |m o - to_| least for o in the square
+		mat2 m_ = mat2(slope * at[0].x, side * at[0].y, slope * at[1].x, side * at[1].y);
+		vec2 to_ = vec2(-off, side * round_), size_ = max(vec2(dot(m_[0], m_[0]), dot(m_[1], m_[1])), vec2(1e-18)), o = vec2(0.0);
+		float det = m_[0].x * m_[1].y - m_[1].x * m_[0].y;
+		if (abs(det) > 1e-6 * sqrt(size_.x * size_.y)) o = clamp(vec2(m_[1].y * to_.x - m_[1].x * to_.y, m_[0].x * to_.y - m_[0].y * to_.x) / det, -0.5, 0.5);
+		for (int j = 0; j < 2; j++) {
+			o.x = clamp(dot(to_ - m_[1] * o.y, m_[0]) / size_.x, -0.5, 0.5);
+			o.y = clamp(dot(to_ - m_[0] * o.x, m_[1]) / size_.y, -0.5, 0.5);
+		}
+		float far = length(m_ * o - to_) / reach;
+		if (far < best.z) best = vec3(o, far);
+	}
+	return best;
+}
+#endif
 #endif
