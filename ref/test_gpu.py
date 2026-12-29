@@ -307,7 +307,7 @@ void main() {
 			GeoFloor f;
 			int code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0).x, f);
 			float wide = GEO_PI / CLEAR_BINS.0, k = floor(geo_atan2(sa, ca) / wide);
-			vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide, 0, 1), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI), 0, 1));
+			vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide, 0, 1), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI), 0, 1), a.w);
 			outp[O] = vec4(float(code), t.z > clear.x && t.z < clear.y ? 1.0 : 0.0, f.way, t.z);
 		}
 	} else if (mode == 22) {    // a = (r, wd): the |l| there (geo_l_at)

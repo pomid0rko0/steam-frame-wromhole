@@ -95,10 +95,17 @@ vec2 zone_floor_at(ZonePath z, int k, float s) {
 	return vec2(k == 1 ? z.at2.x - pl.x : zone_at3(z).x + pl.x, g_prof.x + 2.0 * g_prof.y * se.x * se.x);
 }
 
+// Those that no turn brings to the floor at r or nearer to the middle: the circle of r in the ray's plane stays above it,
+// t.z^2 + en.z^2 < (lift / r)^2
+vec2 zone_round_clear(float r, float up) {
+	float over = g_lift / r;
+	return over > abs(up) ? sqrt((over - up) * (over + up)) * vec2(-1.0, 1.0) : vec2(1e9, -1e9);
+}
+
 // Those of the part of a way with a, m and b (each psi, r) at its start, half way and end, by the least of lift / r +
 // en.z cos(psi) and the sines there; each by the three, a parabola's height over the line of its ends further.
 vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
-	if (abs(b.x - a.x) > 1.5) return vec2(1e9, -1e9);
+	if (abs(b.x - a.x) > 1.5) return zone_round_clear(max(max(a.y, b.y), m.y), up);
 	vec3 over = g_lift / vec3(a.y, m.y, b.y) + up * vec3(geo_cos(a.x), geo_cos(m.x), geo_cos(b.x)), sn = vec3(geo_sin(a.x), geo_sin(m.x), geo_sin(b.x));
 	float least = min(min(over.x, over.y), over.z) - 0.5 * abs(over.x + over.z - 2.0 * over.y), bow = 0.5 * abs(sn.x + sn.z - 2.0 * sn.y);
 	float hi = max(max(sn.x, sn.y), sn.z) + bow, lo = min(min(sn.x, sn.y), sn.z) - bow;
@@ -138,10 +145,10 @@ vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi, int from, int step_)
 // And for all the rays between two such, a and b: past both by a quarter of what they are apart, and as they turn
 // apart by d by its square (next to the photon sphere, down a long throat, between two rays 0.2 apart both bend 3 d^2 / 8
 // past them: twice that). Closer to the photon sphere the turns of the two tell nothing of those between them, so that
-// none is clear for sure (x > y)
-vec2 zone_span_clear(vec4 a, vec4 b) {
+// only those are clear for sure that no turn brings to the floor (x > y: none)
+vec2 zone_span_clear(vec4 a, vec4 b, float up) {
 	float d = abs(a.z - b.z);
-	if (a.w != b.w || d > 0.3) return vec2(1e9, -1e9);
+	if (a.w != b.w || d > 0.3) return zone_round_clear(g_prof2.x, up);
 	vec2 c = vec2(max(a.x, b.x), min(a.y, b.y));
 	// (a plane's t.z is 1 at most: past 10 or so the number bounds none, however far off it is)
 	return c + (0.25 * abs(a.xy - b.xy) + 0.75 * d * d * (1.0 + min(c * c, vec2(100.0))) + 1e-4) * vec2(1.0, -1.0);

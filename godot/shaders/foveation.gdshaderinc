@@ -226,7 +226,7 @@ void main() {
 	s_ray[i] = zone_chi_clear(e.x, EYE(4, v).xyz, e.yzw, GEO_PI * min(float(k + int(i >> 2)) / float(CLEAR_BINS), 1.0), int(i & 3u), 4);
 	barrier();
 	k += int(i);
-	if (i < 15u && k < CLEAR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(clear_ray(i), clear_ray(i + 1u)), 0.0, 0.0));
+	if (i < 15u && k < CLEAR_BINS) imageStore(xt_img, ivec2(k, 4 + int(v)), vec4(zone_span_clear(clear_ray(i), clear_ray(i + 1u), e.w), 0.0, 0.0));
 }
 #elif defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
 // The IMAGES pass in zone_sections.gdshaderinc stores tail data after each body's image
