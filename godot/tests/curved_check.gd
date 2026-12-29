@@ -68,7 +68,7 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
 		[Vector2(3.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -35.0, Main.LENGTH, -4.5],
-		[Vector2(2.0, 2.0), Vector2(-1.0, 0.0), [], 0.0, -35.0, Main.LENGTH, 4.15]]
+		[Vector2(2.0, 2.0), Vector2(-1.0, 0.0), [], 0.0, -60.0, Main.LENGTH, 4.15]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
@@ -80,7 +80,7 @@ const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.
 const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
-		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN], 27: [AGAIN, AGAIN]}
+		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN], 27: [AGAIN, AGAIN], 28: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
 const KNOWN := {}
