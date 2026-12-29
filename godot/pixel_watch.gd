@@ -33,7 +33,7 @@ const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
 const HOLE := 64                # pixels DROPPED in a picture that show: triangles of next to no area lose one now and then
-const THREAD := 0.1             # of a picture's height, in pixels ASTRAY: a spike a pixel wide so long. Right pictures have a quarter of that at
+const THREAD := 0.1             # of a picture's height, in pixels ASTRAY: a spike a pixel wide so long. Right pictures have half of that at
 								# most, lone ones along the far images' edges
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, DROPPED_L, DROPPED_R, ASTRAY_L, ASTRAY_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, AIMED_L, AIMED_R, LOST_L, LOST_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, COUNTS }
 const SHADER := """
