@@ -81,7 +81,7 @@ static func fields(script: Script) -> Array:
 ## All but what refers to objects, as BallWorld.Ball.values.
 func values() -> Array:
 	return [number, parent, us, draw_us, dt, head, pose, head_pose, settings, buttons, strip, strip_visible, plate, status,
-		rows, notice, notice_left, snap, roll, launch, drop, births, events, activity, recolor, since_release, acc,
+		rows, notice, notice_left, snap, roll, launch, drop, births, events, activity, recolor, since_release,
 		pushes, ahead, lead, clock, updates, colors, gaze, lost, dot, menu_transform, menu_yaw, turning, script_ms, hz,
 		eyes, projections, centres, fovea]
 

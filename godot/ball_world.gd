@@ -113,7 +113,7 @@ class Cube extends Body:
 
 	## As Ball.values.
 	func values() -> Array:
-		return [F.duplicate(), w, half, rest.duplicate(), up, id, l, n, U, color, held, ghost, apart, still]
+		return [F.duplicate(), w, half, rest.duplicate(), up, slack, id, l, n, U, color, held, ghost, apart, still]
 
 
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
