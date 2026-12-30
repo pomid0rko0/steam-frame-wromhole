@@ -14,7 +14,7 @@
 //      cylinder), (E1, s1), (E2, s2), (colour, s3): a box's axes E1, E2 (E3 = E1 x E2) and half
 //      sizes; a sphere's radius s1; a cylinder's radius s1 and half height s3 along E3
 //   lens_cull[LENS_MAX]: the bodies' centres and reaches (the distance from the centre within
-//     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
+//     which the body lies: Renderer._lens_ball) four bodies to four rows: bodies 4g .. 4g + 3's x,
 //     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
 //     The full-resolution fragment program uses two dot products per body (LENS_PLANE_CULL).
 //     In the foveated compute program the tighter ray test skips more exact intersections.

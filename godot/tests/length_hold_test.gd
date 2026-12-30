@@ -21,6 +21,7 @@ extends SceneTree
 ## (Main._drawn), without the drawing in between.
 
 const U := preload("res://tests/util.gd")
+const Yardstick := preload("res://tests/yardstick.gd")
 const RATE := 144.0             # --fixed-fps above
 const PAUSE := 1.0              # s held on at either end, and let go after it
 const PASSES := 3
@@ -31,10 +32,12 @@ const GAP := 0.3                # rad: from one ball there to the next, round th
 # On the Frame (4a82adf, 144 Hz, ten passes of the scene in the air, issue #222) a usual frame while the row is
 # held was 10 700 lines then and took 2.2 ms. With the physics half as dear again, 26 000 lines at most, none of
 # 23 060 frames would have been late there, with it twice as dear, 32 000, nine would.
+# (A line of the toys' physics has got cheaper since. That it stays so is for tests/physics_cost_test.gd.)
 const LINES := 24000
-# As many lines' worth of the engine's work in a usual frame of that build makes it 26 700. The sound game had up to
-# 11 000 of it, in the frame that takes in the field lines (40 runs on eight of GitHub's machines).
-const ENGINE := 16000
+# 16 000 lines' worth of the engine's work in a usual frame of that build makes it 26 700. In yardsticks (yardstick.gd), as a
+# line of the game gets cheaper or dearer with its code: one of before issue #386 was 0.00092 of a yardstick. The sound game has
+# up to 10.0 of the engine's work (48 runs on six of GitHub's machines, before that issue and after it).
+const ENGINE := 14.7
 const ASLEEP := 3.0             # ms: what so many lines take on the Frame
 const MANY := 1 << 30           # lines, for the debugger never to stop
 
@@ -88,7 +91,7 @@ static func _mark(ends: bool) -> Dictionary:
 	var now := _now()
 	var at := _awake()
 	OS.delay_usec(1)        # the kernel brings the time it ran up to date only as it leaves its processor
-	var ran := _kernel("schedstat", "").to_float() / 1e6
+	var ran := U.kernel("schedstat", "").to_float() / 1e6
 	if not ends:
 		at = _awake()
 		now = _now()
@@ -101,9 +104,9 @@ static func _mark(ends: bool) -> Dictionary:
 ## left: how many times it left its processor by itself. faults: how many times it had to wait for a
 ## page of memory. writes: its calls that write to a file.
 static func _now() -> Dictionary:
-	var stat := _kernel("stat", "").get_slice(") ", 1).split(" ")
-	return {"left": _kernel("status", "voluntary_ctxt_switches:").to_int(),
-			"faults": stat[7].to_int() + stat[9].to_int(), "writes": _kernel("io", "syscw:").to_int()}
+	var stat := U.kernel("stat", "").get_slice(") ", 1).split(" ")
+	return {"left": U.kernel("status", "voluntary_ctxt_switches:").to_int(),
+			"faults": stat[7].to_int() + stat[9].to_int(), "writes": U.kernel("io", "syscw:").to_int()}
 
 
 ## The time, ms, less how long this thread has been ready to run but had no processor.
@@ -111,22 +114,11 @@ static func _awake() -> float:
 	var waited := ""
 	while true:
 		var now := Time.get_ticks_usec() / 1e3
-		var again := _kernel("schedstat", "").get_slice(" ", 1)
+		var again := U.kernel("schedstat", "").get_slice(" ", 1)
 		if again == waited:
 			return now - waited.to_float() / 1e6
 		waited = again          # it may have lost the processor in between: the two do not belong together
 	return 0.0
-
-
-## What the kernel says of this thread: the line of that file that begins so. (Read whole, such a file is
-## empty: its size is 0.)
-static func _kernel(file: String, begins: String) -> String:
-	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
-	while f:
-		var line := f.get_line()
-		if line.begins_with(begins) or line == "":
-			return line.trim_prefix(begins)
-	return ""
 
 
 func _start() -> void:
@@ -152,6 +144,9 @@ func _after() -> void:
 	last = {"lines": 0, "took": 0.0, "asleep": 0.0, "writes": 0, "parts": main.parts_ms.duplicate(),
 			"length": 2.0 * main.space.Lc, "lift": main.space.lift, "building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count}
 	_count()
+	var began := Time.get_ticks_usec()
+	Yardstick.run(1)
+	last.yard = (Time.get_ticks_usec() - began) / 1e3
 	frames.append(last)
 
 
@@ -330,14 +325,18 @@ static func _price(p: Array) -> float:
 	return out[out.size() / 2]
 
 
-## What each frame takes beyond its lines, in lines: [[that, the frame]], the most first. A machine
-## shared with others stalls for milliseconds that the kernel takes for work, so each frame has the
-## least of all passes.
+## What each frame takes beyond its lines, in yardsticks: [[that, the frame]], the most first. In lines of the game the same
+## work would grow as they get cheaper. A machine shared with others stalls for milliseconds that the kernel takes for work, so
+## each frame has the least of all passes.
 func _engine() -> Array:
 	var prices := passes.map(_price)
+	var yards := passes.map(func(p: Array) -> float:
+			var out := p.map(func(f: Dictionary) -> float: return f.yard)
+			out.sort()
+			return out[out.size() / 2])
 	var out := []
 	for i in passes[0].size():
-		var beyond := range(PASSES).map(func(k: int) -> float: return passes[k][i].took / prices[k] - passes[k][i].lines)
+		var beyond := range(PASSES).map(func(k: int) -> float: return (passes[k][i].took - passes[k][i].lines * prices[k]) / yards[k])
 		out.append([beyond.min(), passes[beyond.find(beyond.min())][i]])
 	out.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
 	return out
@@ -357,8 +356,8 @@ func _report() -> void:
 	_late("lowered: ", lowering, "lift")
 	if same:
 		var engine := _engine()
-		U.check("the engine's work in no frame takes as long as %d lines in every pass" % ENGINE, engine[0][0] < ENGINE,
-				"half as %d, the most as %d, %s" % [engine[engine.size() / 2][0], engine[0][0], _text(engine[0][1])])
+		U.check("the engine's work in no frame takes as long as %.1f yardsticks in every pass" % ENGINE, engine[0][0] < ENGINE,
+				"half as %.2f, the most as %.2f, %s" % [engine[engine.size() / 2][0], engine[0][0], _text(engine[0][1])])
 
 
 ## No frame of these passes does what makes one late, the engine's own work aside. balls: how many of the

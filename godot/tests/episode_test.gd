@@ -92,21 +92,11 @@ func _finalize() -> void:
 	U.unplug(hmd, [left, right])
 
 
-## This thread's file of the kernel, from what begins so. (Read whole, such a file is empty: its size is 0.)
-static func _kernel(file: String, begins: String) -> String:
-	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
-	while f:
-		var line := f.get_line()
-		if line.begins_with(begins) or line == "":
-			return line.trim_prefix(begins)
-	return ""
-
-
 ## Once a frame, always at the same place. EngineDebugger counts the lines of each thread apart.
 func _count() -> void:
 	var lines := MANY - EngineDebugger.get_lines_left()
-	var ran := _kernel("schedstat", "").to_float() / 1e6
-	var bytes := _kernel("io", "rchar:").to_int() + _kernel("io", "wchar:").to_int()
+	var ran := U.kernel("schedstat", "").to_float() / 1e6
+	var bytes := U.kernel("io", "rchar:").to_int() + U.kernel("io", "wchar:").to_int()
 	last = {"lines": lines, "ms": ran - _ran, "bytes": bytes - _bytes}
 	for key in last:
 		most[key] = maxf(most.get(key, 0.0), last[key])
@@ -256,10 +246,10 @@ func _cost(tool: String, count: int) -> Dictionary:
 func _light() -> void:
 	U.check("the kernel tells what this thread does", _ran > 0.0 and _bytes > 0)
 	var clip := await _saved({"first": server._first(), "last": server.last})
-	var ran := _kernel("schedstat", "").to_float()
+	var ran := U.kernel("schedstat", "").to_float()
 	FileAccess.get_sha256(Episode._path(clip.get("episode", "")))
 	# the quickest of all that is the worker's to do
-	var hash := (_kernel("schedstat", "").to_float() - ran) / 1e6
+	var hash := (U.kernel("schedstat", "").to_float() - ran) / 1e6
 	for tool: String in ["save_episode", "play_episode", "replay"]:
 		var costs := {}
 		for count: int in [SHORT, Server.CAPACITY]:
