@@ -90,7 +90,7 @@ ISSUE_118 = (
      0.3, (-0.5864788537320075, 0.645062996044689, -0.48983291565496095)),
 )
 SKEW = 0.5                   # rad: how far askew the pixels lie of the way off the eye's direction
-STILL = 1.05e-5              # rad: a quarter of ZONE_LEAST (zone_launch)
+STILL = 1.05e-5              # rad: a quarter of ZONE_LEAST (zone_launch), and what float32 has of such an angle
 FINE = 2e-7                  # rad: to either side of a ray, for how fast its point goes
 COLOUR = 0.004               # one of 255
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
@@ -142,7 +142,7 @@ void main() {
 		float way, turn;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope, zone_slope_most(row(n + 6))), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
-				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way, turn)) return;
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), PIXEL, p, dp, way, turn)) return;
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
 		// (its colour as zone_bodies.gdshader has it, with the next pixels some way askew)
 		vec4 across, along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, a0 = vec4(0.0), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
@@ -226,7 +226,7 @@ class Pixels:
         params[2, 0] = lift          # (1e9: no floor)
         params[5:15] = np.r_[eye, eye]
         params[15:23] = np.r_[ray, ray]
-        params[27] = 100, 100, 0, -1 if alone else 0
+        params[27] = 2 * wide / (3 * APART), 100, 0, -1 if alone else 0
         params[28] = 1, 1, self.STRETCHES, 0
         params[29] = 1, 0, 0, 0
         self.params.write(params.tobytes())

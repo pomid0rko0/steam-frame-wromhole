@@ -102,7 +102,7 @@ void fragment() {
 	vec2 own_slope = unpackHalf2x16(v_warp.z);
 	float way, turn, size = v_along.w - (within ? sign(v_along.w) * ZONE_WITHIN : 0.0);
 	if (!zone_pixel(v_t, v_along.x, v_span, uintBitsToFloat(v_warp.w), v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01, own_slope.y), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way, turn)) discard;
+			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x), p, d, way, turn)) discard;
 	vec4 up = zone_first_unit(v_light);
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	float high = g_lift + dot(p + v_c, up);

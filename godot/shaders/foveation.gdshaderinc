@@ -52,6 +52,8 @@ layout(set = 0, binding = 3, std140) uniform Ends {
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
 #define EYE(k, v) ((v) == 0u ? fovp.eyes[k] : fovp.eyes[5 + k])
 #define EYE_ENDS(k, v) ((v) == 0u ? ends[k] : ends[2 + k])
+// how wide a pixel of the picture is, radians
+#define FOV_PIXEL (2.0 * fovp.ray[0][0].x / fovp.pic.x)
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }

@@ -5,6 +5,7 @@ const int ZONE_RAY = 6;
 const int ZONE_BODY = 6;
 const int ZONE_WAYS_ROWS = 15;
 const int ZONE_QUADS = 32;
+const int ZONE_RUN = 4;
 const int ZONE_WAY = 7;
 const int ZONE_WAY_HALF = 6;
 const int ZONE_ROW = 64;

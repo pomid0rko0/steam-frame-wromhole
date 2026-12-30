@@ -12,6 +12,7 @@
     "ZONE_BODY": 6,
     "ZONE_WAYS_ROWS": 15,
     "ZONE_QUADS": 32,
+    "ZONE_RUN": 4,
     "ZONE_WAY": 7,
     "ZONE_WAY_HALF": 6,
     "ZONE_ROW": 64,
