@@ -3,6 +3,7 @@ extends SceneTree
 ## foveation's texture at random, sharp or coarse, or a pixel is given a body's colour. The CPU (WormholeSpace.ray, float64) says whether the ray of
 ## that place passes a body, if only behind something; where it passes none by FREE, the watch has to tell of that very place, and of
 ## nothing else in the picture; and it tells of none without it. So is a pixel by the very edge of a body in the zone, wherever the eyes look.
+## The lenses hide a part of each picture, as the headset's do (Util.lens_mask): of a texel that is all under it nobody is told, for nobody sees it.
 ## Then the numbers by which the pixels find the bodies in the zone are spoiled as in zone_black_test.gd, and rays hit and miss by themselves: where that puts
 ## a body's colour well away from the bodies of the whole picture, on a ray that passes none by the CPU's count either (one may be there behind the
 ## floor), the watch has to tell of it.
@@ -17,6 +18,7 @@ const SIZE := 512
 const EACH := 5                 # false rays in a picture: two texels, two pixels, and a pixel by a body's edge
 const BY := Vector2(1.0, 3.0)   # so far off it, in pixels
 const TRIES := 60               # an eye
+const LENS := 1.05              # m a metre ahead: what the lenses show, all but a quarter of the picture hidden
 const EVERY := 1597             # of the flight's pictures one in so many: some 24
 const FREE := 0.01              # rad: some five of this picture's pixels
 const FAR := 300.0              # m: the CPU goes no further
@@ -48,10 +50,10 @@ class Driver extends Node:
 
 var frames := 0
 var k := -1
-var n := {"free": [0, 0, 0], "found": [0, 0, 0], "at a body, or not sure to be judged": 0}      # by FalseRay's kind, by a body's edge last
+var n := {"free": [0, 0, 0], "found": [0, 0, 0], "at a body, or not sure to be judged": 0, "under the lenses": 0, "told of there": 0}      # by FalseRay's kind, by a body's edge last
 var bad := []
 var clean := 0
-var asked := {}                 # id -> [picture, eye, pixel, how far off a body, FalseRay's kind, whether it is by a body's edge, Foveation.fovea]
+var asked := {}                 # id -> [picture, eye, pixel, how far off a body, FalseRay's kind, whether it is by a body's edge, the picture as it is, Foveation.fovea]
 
 
 func _each() -> void:
@@ -62,6 +64,9 @@ func _each() -> void:
 		_spoiled()
 		return
 	if frames == 8:
+		var mask := U.lens_mask()
+		main.camera.add_child(mask)
+		U.lenses_hide(main, mask, LENS)
 		main.hold = true
 		flight = BenchPixels.new()
 		main.bench.pixels = flight
@@ -73,6 +78,7 @@ func _each() -> void:
 		if flight:
 			flight.watch.step()
 			flight.watch.id = -1000
+			flight.watch.learn = frames >= 18 and frames < 21
 		return
 	k += 1
 	if asked.has(k - 1):
@@ -100,7 +106,7 @@ func _each() -> void:
 				var kind := FalseRay.TEXEL if which < 3 else FalseRay.PIXEL
 				flight.astray.put(kind, v, at)
 				var off := _off(v, at, BY.x * pixel if by else FREE)
-				asked[k] = [k / (EACH + 1) * EVERY, v, at, off[0] if off[2] < PixelWatch.WIDE else 0.0, kind, by]
+				asked[k] = [k / (EACH + 1) * EVERY, v, at, off[0] if off[2] < PixelWatch.WIDE else 0.0, kind, by, whole[v]]
 			else:
 				flight.watch.id = -1000
 		return
@@ -126,6 +132,12 @@ func _each() -> void:
 		if a[3] < FREE and not a[5]:
 			n["at a body, or not sure to be judged"] += 1
 			continue
+		if a[4] == FalseRay.TEXEL:
+			var seen := _seen(a)
+			if seen != Seen.YES:
+				n["under the lenses"] += int(seen == Seen.NO)
+				n["told of there"] += int(seen == Seen.NO and stray[0] + stray[1] > 0)
+				continue
 		var of: int = a[4] + int(a[5])
 		n.free[of] += 1
 		if _there(c, a) and stray[1 - a[1]] + c[PixelWatch.HOLE_L] + c[PixelWatch.HOLE_R] == 0 and (a[4] == FalseRay.TEXEL or stray[a[1]] == 1):
@@ -137,17 +149,39 @@ func _each() -> void:
 	for of in 3:
 		U.check("one %s that hits what is not there is found" % ["texel", "pixel", "pixel by a body's edge"][of], n.found[of] == n.free[of] and n.free[of] >= pictures / 2,
 				"%s; %s" % [n, "; ".join(bad.slice(0, 6))])
+	U.check("of a texel under the lenses nothing is told", n["told of there"] == 0 and n["under the lenses"] >= 4, str(n))
 	spoil = Black.Spoil.new(main.foveation)
 	main.foveation.worked_out = spoil.run
 
 
+## How wide a texel is at a pixel, in pixels.
+func _texel(a: Array, on: Vector2) -> float:
+	var fovea: PackedFloat32Array = a[7].slice(4 * a[1], 4 * a[1] + 4)
+	return Vector2(1.0, fovea[3] * maxf(on.distance_to(Vector2(fovea[0], fovea[1])) - fovea[2], 0.0)).length()
+
+
+enum Seen {NO, PART, YES}
+
+
+## Whether the lenses show the texel of the false ray: they do the very pixel it was asked for; or nothing within two texels of there.
+func _seen(a: Array) -> Seen:
+	var img: Image = a[6]
+	var at := Vector2i(a[2])
+	if img.get_pixelv(at) != Color.BLACK:
+		return Seen.YES
+	var far := ceili(2.0 * _texel(a, a[2]))
+	for y in range(maxi(at.y - far, 0), mini(at.y + far + 1, SIZE)):
+		for x in range(maxi(at.x - far, 0), mini(at.x + far + 1, SIZE)):
+			if img.get_pixel(x, y) != Color.BLACK:
+				return Seen.PART
+	return Seen.NO
+
+
 ## Whether the watch tells of one where the false one was put: the pixel itself, or a texel no farther than it is wide.
 func _there(c: PackedInt32Array, a: Array) -> bool:
-	var fovea: PackedFloat32Array = a[6].slice(4 * a[1], 4 * a[1] + 4)
 	for t: Array in BenchPixels._tells(c):
 		var on: Vector2 = t[2]
-		var texel := Vector2(1.0, fovea[3] * maxf(on.distance_to(Vector2(fovea[0], fovea[1])) - fovea[2], 0.0)).length()
-		if on == (a[2] as Vector2).floor() + 0.5 * Vector2.ONE if a[4] == FalseRay.PIXEL else (t[0] as String).ends_with("texel") and on.distance_to(a[2]) <= 1.5 * texel:
+		if on == (a[2] as Vector2).floor() + 0.5 * Vector2.ONE if a[4] == FalseRay.PIXEL else (t[0] as String).ends_with("texel") and on.distance_to(a[2]) <= 1.5 * _texel(a, on):
 			return true
 	return false
 

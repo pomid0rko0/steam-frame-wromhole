@@ -23,7 +23,7 @@ var case := -1
 var cases := CASES
 var only := -1                             # this case alone
 var frames := 0
-var mask := MeshInstance3D.new()           # the hidden part, drawn before all else, as Godot draws the runtime's
+var mask := U.lens_mask()                  # the hidden part
 var left_out := {}                         # by the foveation: texels of the pictures with it that no pass wrote, though a ray a texel does, and all it writes
 const UNWRITTEN := -1.0                    # no way: what the texels are cleared to before each picture
 const WAY := 0.01                          # a way this share of it off: the floor could come before a body that stands on it, or a body show through it
@@ -48,22 +48,6 @@ func _initialize() -> void:
 	main.xr_name = "FakeHMD"
 	main.toys.enabled = false
 	root.add_child(main)
-	# Godot's own way to draw it (openxr_visibility_mask_extension.cpp), black
-	var black := Shader.new()
-	black.code = """shader_type spatial;
-render_mode unshaded, shadows_disabled, cull_disabled, fog_disabled;
-void vertex() {
-	POSITION = vec4(2.0, 2.0, 2.0, 1.0);
-	if (int(VERTEX.z) == VIEW_INDEX) {
-		POSITION = PROJECTION_MATRIX * vec4(vec3(VERTEX.xy, -1.0) + EYE_OFFSET, 1.0);
-		POSITION = vec4(POSITION.xy / POSITION.w, 1.0, 1.0);
-	}
-}
-void fragment() { ALBEDO = vec3(0.0); }"""
-	var mat := ShaderMaterial.new()
-	mat.shader = black
-	mask.material_override = mat
-	mask.custom_aabb = AABB(Vector3.ONE * -1e3, Vector3.ONE * 2e3)
 
 
 func _unit4(n: Vector3) -> Vector4:
@@ -91,7 +75,9 @@ func _arrange() -> void:
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
 	main.foveation.probe_room = [0, 1 << 24][rng.randi_range(0, 1)]
-	_mask(rng.randf_range(0.6, 1.1) if case % 4 == 3 else 0.0)
+	# not all round: a part of the ring may be missing, and there all has to be seen
+	var reach := rng.randf_range(0.6, 1.1) if case % 4 == 3 else 0.0
+	U.lenses_hide(main, mask, reach, rng.randi_range(U.LENS_PARTS / 2, U.LENS_PARTS))
 	var l := 0.0
 	var n := Vector3.ZERO
 	# as long as it takes: under the floor no eye is ever (Viewer.keep_head_up), and the rays are not made for one. Over a throat that is nearly all under
@@ -136,39 +122,6 @@ func _eyes() -> Array[Image]:
 		img.convert(Image.FORMAT_RGB8)
 		out.append(img)
 	return out
-
-
-## Hides all but a circle of each picture, reach metres round a point a metre ahead of the eye (0: nothing), off the middle to the nose as the lenses do. Not all round:
-## a part of the ring may be missing, and there all has to be seen
-func _mask(reach: float) -> void:
-	var at := PackedVector3Array()
-	var tris := PackedInt32Array()
-	const N := 24
-	var many := rng.randi_range(N / 2, N)
-	for v in 2 if reach > 0.0 else 0:
-		var first := at.size()
-		var middle := Vector2(0.1 if v == 1 else -0.1, 0.05)
-		for i in N:
-			var out := Vector2.from_angle(TAU * i / N)
-			for r: Vector2 in [middle + reach * out, middle + 4.0 * out]:
-				at.append(Vector3(r.x, r.y, v))
-			if i >= many:
-				continue
-			var j := (i + 1) % N
-			for k: int in [2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1]:
-				tris.append(first + k)
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = at
-	arrays[Mesh.ARRAY_INDEX] = tris
-	mask.visible = reach > 0.0
-	var m := ArrayMesh.new()
-	if reach > 0.0:
-		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mask.mesh = m
-	# as the app takes the runtime's
-	main.vis_mask = mask
-	main._take_vis_mask()
 
 
 ## Each eye's texels (Foveation._tex), four floats each, the way last

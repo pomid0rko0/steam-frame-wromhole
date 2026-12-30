@@ -76,12 +76,25 @@ layout(set = 0, binding = 6) uniform sampler2D warp;
 #endif
 layout(push_constant, std430) uniform Push { ivec2 size; uint id, enough; float dark, light; int learn; float pure; vec2 marks[2 * MARKS]; } p;   // learn: 2 if a body of MARK is in the picture
 #ifndef KEEP
-// whether the lenses hide pixel at of eye z, or one within EDGE of it
+// whether the lenses hide pixel q of eye z
+bool covered(ivec2 q, int z) {
+	int pixel = (z * p.size.y + q.y) * p.size.x + q.x;
+	return (known.bits[pixel >> 5] & (1u << (pixel & 31))) != 0u;
+}
+// or one within EDGE of it
 bool hidden(ivec2 at, int z) {
-	for (int i = -EDGE; i <= EDGE; i++) for (int j = -EDGE; j <= EDGE; j++) {
-		ivec2 q = clamp(at + ivec2(i, j), ivec2(0), p.size - 1);
-		int pixel = (z * p.size.y + q.y) * p.size.x + q.x;
-		if ((known.bits[pixel >> 5] & (1u << (pixel & 31))) != 0u) return true;
+	for (int i = -EDGE; i <= EDGE; i++) for (int j = -EDGE; j <= EDGE; j++)
+		if (covered(clamp(at + ivec2(i, j), ivec2(0), p.size - 1), z)) return true;
+	return false;
+}
+#endif
+#ifdef TEXELS
+// Whether the picture shows anything of the texel at on, rim pixels wide: it colours the pixels round it up to that far off. The others nobody
+// works out (Foveation.set_hidden): whatever the memory held is still in them
+bool shown(vec2 on, float rim, int z) {
+	for (int i = 0; i < 9; i++) {
+		ivec2 q = ivec2(floor(on + rim * vec2(i %% 3 - 1, i / 3 - 1)));
+		if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, p.size)) && !covered(q, z)) return true;
 	}
 	return false;
 }
@@ -139,9 +152,7 @@ void main() {
 	if (any(greaterThanEqual(vec2(at.xy), n))) return;
 	float rho = length(off_);
 	vec2 on = fovea.xy + off_ * (rho > fovea.z ? (fovea.z + sinh(fovea.w * (rho - fovea.z)) / fovea.w) / rho : 1.0);
-	// (one next to the picture still colours its edge)
-	float far_ = fovea.w * max(distance(on, fovea.xy) - fovea.z, 0.0), rim = sqrt(1.0 + far_ * far_);
-	if (any(lessThan(on, vec2(-rim))) || any(greaterThanEqual(on, vec2(p.size) + rim))) return;
+	float far_ = fovea.w * max(distance(on, fovea.xy) - fovea.z, 0.0);
 	vec3 v = LIGHT * texelFetch(eyes, at, 0).rgb;
 #else
 	if (any(greaterThanEqual(at.xy, p.size))) return;
@@ -150,7 +161,7 @@ void main() {
 #endif
 	bool mine = coloured(v);
 #ifdef TEXELS
-	if (!mine) return;
+	if (!mine || !shown(on, sqrt(1.0 + far_ * far_), z)) return;
 #endif
 	// all along the edges of a colour, and one in EVERY within it and out of it
 	if ((uint(at.x + 5 * at.y) + p.id) %% uint(EVERY) != 0u) {

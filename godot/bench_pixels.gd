@@ -209,10 +209,16 @@ func stop() -> void:
 	_patch.queue_free()
 	var main := _bench.main
 	main.renderer.floor_quad.visible = true
-	if main.vis_mask:
-		main.vis_mask.visible = true
+	_lenses(main, true)
 	main.menu.visible = true
 	done = true
+
+
+## Whether what the lenses never show is left black, and out of foveation's texture too.
+static func _lenses(main: Main, hide: bool) -> void:
+	if main.vis_mask and main.vis_mask.visible != hide:
+		main.vis_mask.visible = hide
+		main._take_vis_mask()
 
 
 ## PROOF's parts are numbered down from -1, TURNS to a part, the flight's pictures up from 0: counts come frames later.
@@ -245,8 +251,7 @@ func _prove() -> void:
 	_frame += 1
 	_patch.visible = _proof == NAN_PATCH
 	main.renderer.floor_quad.visible = _proof != UNDRAWN
-	if main.vis_mask:
-		main.vis_mask.visible = _proof != CLEAN
+	_lenses(main, _proof != CLEAN)
 	watch.learn = _proof == HIDDEN and _frame > settle
 	if _frame < settle + proof_frames:
 		return
@@ -692,7 +697,7 @@ func _one_red(main: Main, k: int) -> void:
 			return seen.all(func(s: Array) -> bool: return _clear(s[1], c, size + s[2] + 0.02))
 		if not range(scene.size() / 4).all(func(i: int) -> bool:      # its height is from the floor
 				var c := scene[4 * i]
-				return clear.call(Vector4(c.x, c.y, c.z - sp.lift, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_reach(scene, i))):
+				return clear.call(Vector4(c.x, c.y, c.z - sp.lift, sp.h if i < main.renderer.lens_static_n.x else -sp.h), Renderer._lens_ball(scene, i).w)):
 			continue
 		watch.marks = seen[0][0] + seen[1][0]
 		_red_in_zone = absf(g[0]) < sp.L

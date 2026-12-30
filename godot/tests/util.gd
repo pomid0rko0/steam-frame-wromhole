@@ -209,6 +209,62 @@ static func headset(case := 0, pitch := -12.0, size := Vector2i.ZERO, hmd: XRInt
 	return hmd
 
 
+const LENS_PARTS := 24          # of the ring that lenses_hide hides
+
+
+## What the lenses never show of the pictures: a black mesh like the runtime's (OpenXRVisibilityMask), drawn before all else as Godot draws that
+## one (openxr_visibility_mask_extension.cpp). For the camera to hold; lenses_hide says what it hides.
+static func lens_mask() -> MeshInstance3D:
+	var mask := MeshInstance3D.new()
+	var black := Shader.new()
+	black.code = """shader_type spatial;
+render_mode unshaded, shadows_disabled, cull_disabled, fog_disabled;
+void vertex() {
+	POSITION = vec4(2.0, 2.0, 2.0, 1.0);
+	if (int(VERTEX.z) == VIEW_INDEX) {
+		POSITION = PROJECTION_MATRIX * vec4(vec3(VERTEX.xy, -1.0) + EYE_OFFSET, 1.0);
+		POSITION = vec4(POSITION.xy / POSITION.w, 1.0, 1.0);
+	}
+}
+void fragment() { ALBEDO = vec3(0.0); }"""
+	var mat := ShaderMaterial.new()
+	mat.shader = black
+	mask.material_override = mat
+	mask.custom_aabb = AABB(Vector3.ONE * -1e3, Vector3.ONE * 2e3)
+	return mask
+
+
+## Hides all but a circle of each picture, reach metres round a point a metre ahead of the eye (0: nothing), most by the nose as the lenses do;
+## only so many of LENS_PARTS of the ring round it.
+static func lenses_hide(main: Main, mask: MeshInstance3D, reach: float, parts := LENS_PARTS) -> void:
+	var at := PackedVector3Array()
+	var tris := PackedInt32Array()
+	for v in 2 if reach > 0.0 else 0:
+		var first := at.size()
+		var middle := Vector2(0.1 if v == 1 else -0.1, 0.05)
+		for i in LENS_PARTS:
+			var out := Vector2.from_angle(TAU * i / LENS_PARTS)
+			for r: Vector2 in [middle + reach * out, middle + 4.0 * out]:
+				at.append(Vector3(r.x, r.y, v))
+			if i >= parts:
+				continue
+			var j := (i + 1) % LENS_PARTS
+			for k: int in [2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1]:
+				tris.append(first + k)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = at
+	arrays[Mesh.ARRAY_INDEX] = tris
+	mask.visible = reach > 0.0
+	var m := ArrayMesh.new()
+	if reach > 0.0:
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mask.mesh = m
+	# as the app takes the runtime's
+	main.vis_mask = mask
+	main._take_vis_mask()
+
+
 ## A controller tracker with the app's inputs at rest.
 static func controller(tracker_name: StringName) -> XRControllerTracker:
 	var t := XRControllerTracker.new()

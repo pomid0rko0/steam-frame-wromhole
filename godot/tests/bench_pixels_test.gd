@@ -9,6 +9,7 @@ const U := preload("res://tests/util.gd")
 const LIMIT := 450000      # ms
 # Of the flight's pictures one in so many: some 270 each way, over the whole lap, each way pictures of its own
 const STRIDES := [139, 137]
+const LENS := 1.05         # m a metre ahead: what the lenses show, all but a quarter of the picture hidden
 var main: Main
 var hmd
 var frames := 0
@@ -39,20 +40,9 @@ func _process(_delta: float) -> bool:
 	if stops >= 0:
 		return _stop(b)
 	if frames == 3:
-		# what the lenses hide: the top of either eye's picture, black over everything
-		var mask := MeshInstance3D.new()
-		mask.mesh = QuadMesh.new()
-		mask.mesh.size = Vector2(8.0, 1.0)
-		var black := StandardMaterial3D.new()
-		black.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		black.albedo_color = Color.BLACK
-		black.no_depth_test = true
-		black.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		black.render_priority = 127
-		mask.material_override = black
-		mask.position = Vector3(0.0, 0.6 * main.renderer.frustum(0).w + 0.5, -1.0)
+		var mask := U.lens_mask()
 		main.camera.add_child(mask)
-		main.vis_mask = mask
+		U.lenses_hide(main, mask, LENS)
 	if frames == 4:
 		b.start_if_asked()
 		b.quit_after = false

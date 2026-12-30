@@ -757,14 +757,14 @@ func _on_session_visible() -> void:
 	bench.start_if_asked()
 
 
-## The hidden area as the runtime has it now (vis_mask), for the passes that work the background out; whether it gave one, to godot.log, once.
+## The hidden area as the runtime has it now (vis_mask), if it is drawn, for the passes that work the background out; whether it gave one, to godot.log, once.
 ## Reading it back stops a frame. The runtime may change it (the lenses moved apart), which Godot tells nobody: then the eyes' pictures change too, so
 ## it is taken with every new picture and whenever the headset is put on.
 func _take_vis_mask() -> void:
 	if vis_mask == null:
 		return
 	var m := vis_mask.get_base()
-	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
+	var on := vis_mask.visible and m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
 	foveation.set_hidden(RenderingServer.mesh_surface_get_arrays(m, 0) if on else [])
 	if logged_mask:
 		return
