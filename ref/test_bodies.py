@@ -168,9 +168,9 @@ class Pixels:
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
-        strides, rounds, last = 'apart = max(floor(', 'i < 160;', 'floor((m.z - m.x'
-        assert strides in code['zone_cell'] and rounds in code['zone_cell'] and last in code['zone_cell']
-        code['zone_cell'] = code['zone_cell'].replace(strides, 'apart = 1.0 + 0.0 * max(floor(').replace(rounds, 'i < 1000000;').replace(last, f'floor((min(m.z, {DEEP:.1f}) - m.x')
+        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('i < 160;', 'i < 1000000;'), ('floor((m.z - m.x', f'floor((min(m.z, {DEEP:.1f}) - m.x')):
+            assert of in code['zone_cell']
+            code['zone_cell'] = code['zone_cell'].replace(of, instead)
         self.every = program('#define ZONE_PASS', PIXEL)
         self.space = np.zeros((5, 4), 'f4')
         self.space[0], self.space[1], self.space[4] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']

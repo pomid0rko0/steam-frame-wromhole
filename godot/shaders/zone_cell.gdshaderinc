@@ -97,6 +97,42 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 	return on && way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1;
 }
 
+// Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body
+// and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows. Its lowest point
+// is found by halves of t, by which way the lower side falls, or if there is nothing between the two sides there, by which way they come together. The metres bound it too
+bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n) {
+	float s = abs(size) * 1.0005 + 1e-4, lo = -1.1, hi = 1.1, low, up, dlow, dup;
+	vec4 per = winds * w;
+	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
+	for (int i = 0; i < 11; i++) {
+		float t = 0.5 * (lo + hi);
+		vec4 q = a0 + t * (a1 + t * a2), dq = a1 + 2.0 * t * a2;
+		dlow = dup = -m.w / len;
+		low = (max(m.y, 0.0) - m.x) / len + t * dlow;
+		up = (m.z - m.x) / len + t * dup;
+		if (size < 0.0) {
+			vec4 c = -q * per, h = s * abs(per), dc = -dq * per;
+			for (int k = 0; k < 4; k++) {
+				if (c[k] - h[k] > low) { low = c[k] - h[k]; dlow = dc[k]; }
+				if (c[k] + h[k] < up) { up = c[k] + h[k]; dup = dc[k]; }
+			}
+		} else {
+			vec4 o = q - dot(q, w) * w;
+			float room = s * s - dot(o, o), goes = -dot(o, dq), h = sqrt(max(room, 1e-10)), c = -dot(q, w) / winds, dc = -dot(dq, w) / winds, dh = goes / (h * abs(winds));
+			h /= abs(winds);
+			if (room < 0.0) { low = -room; dlow = -2.0 * goes; up = dup = 0.0; }
+			else {
+				if (c - h > low) { low = c - h; dlow = dc - dh; }
+				if (c + h < up) { up = c + h; dup = dc + dh; }
+			}
+		}
+		if ((low > up ? dlow - dup : dlow) > 0.0) hi = t;
+		else lo = t;
+	}
+	n = max(n, ceil(low - 0.0011 * abs(dlow) - 0.02));
+	return low - up < 0.0011 * abs(dlow - dup) + 1e-6;
+}
+
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body. 0: it does not wind
 bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way) {
@@ -106,12 +142,16 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 		len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
 		n = max(ceil((-reach - at) / each), ceil((m.y - m.x - m.w) / len));
 		last = min(floor((reach - at) / each), floor((m.z - m.x + m.w) / len));
-		// Next to the ray that winds for ever it hardly moves along: the turns that meet the body are many, one after another. So first some a twentieth of its reach apart are asked,
-		// and then between the one that does and the one before it. Surely asked are the one that comes the nearest to its centre, or if the cylinder ends before that, the
-		// last that is on it with all it has next to the body and the one after; and the first two: the first may be behind the eye yet
-		// (a body that reaches round the throat is entered at a part of the turn that few of them have)
-		apart = max(floor((abs(size) > 0.4 * g_prof.x ? 0.01 : 0.1) * abs(size) / each), 1.0);
-		sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
+		if (within) {
+			// Next to the ray that winds for ever it hardly moves along: it is in the body for many turns. So first some a fifth of its size apart are asked, and then between the one
+			// that leaves it and the one before it. Surely asked are the one that comes the nearest to its centre, or if the cylinder ends before that, the last that is on it with all
+			// it has next to the body and the one after
+			apart = max(floor(0.18 * abs(size) / each), 1.0);
+			sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
+		} else if (last - n > 2.0) {
+			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n)) return false;
+			last = min(last, n + 4.0);
+		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
 	for (int i = 0; i < 160; i++) {
