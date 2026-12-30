@@ -164,8 +164,8 @@ assert waited"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
         run("paging", ["-c", paging.format(4, 4), "--headless"], 0, limit=20)
         # What the launcher did not see is no hang either: the same disk may hold it up too.
-        unseen = busy + "launcher = os.getppid(); os.kill(launcher, signal.SIGSTOP); time.sleep(1.5)\n" \
-                        "os.kill(launcher, signal.SIGCONT); time.sleep(0.5)"
+        unseen = "import os; launcher = os.getppid()\n" + busy + \
+                 "os.kill(launcher, signal.SIGSTOP); time.sleep(1.5); os.kill(launcher, signal.SIGCONT); time.sleep(0.5)"
         run("unseen", ["-c", unseen.format(1.5), "--headless"], 0, limit=20)
         assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override

@@ -218,9 +218,9 @@ def run(log, limit, grace, command):
     with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
         verdict, last = None, None
         # After the verdict: when it was last looked at, how long it was seen to wait for the disk, what it
-        # had done when last noted, and how long it was watched since. Only that time counts: the disk may
-        # hold up this process too, and one look then says nothing of all it has missed.
-        looked, waited, work, idle = None, 0.0, float("-inf"), 0.0
+        # had done when last noted and when that was, and for how long it was watched since. Only that is
+        # its grace: the disk may hold up this process too, and one look says nothing of all it has missed.
+        looked, waited, work, noted, idle = None, 0.0, float("-inf"), 0.0, 0.0
         try:
             while True:
                 try:
@@ -243,8 +243,8 @@ def run(log, limit, grace, command):
                     if waits_for_disk(godot.pid):
                         waited += watched
                     done = processor_time(godot.pid) + waited
-                    if done - work >= IDLE * grace:
-                        work, idle = done, 0.0
+                    if done - work >= IDLE * max(grace, now - noted):
+                        work, noted, idle = done, now, 0.0
                 if now >= deadline or idle >= grace:
                     if verdict is None and last is not None and now >= whole:
                         print(f"godot_x: still running after {LIMITS * limit} s, \"{last}\": killed")
