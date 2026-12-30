@@ -137,6 +137,7 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 	// what f' and f / r have over 1, over b; dr / dl, and what it lacks of 1, over b
 	vec2 over = vec2(-2.0, 1.0);
 	float b = g_beta * s * s * s, rise = 1.0, lack = 0.0;
+	float slant = 1.0;      // a metre of l along the floor, times rho / r
 #ifdef LOOK_IN_ZONE
 	float l = abs(a.w);
 	vec2 f = vec2(1.0);
@@ -160,6 +161,7 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 			rise = sqrt((1.0 - y) * (1.0 + y));
 			lack = y * y / (1.0 + rise);
 		}
+		slant = sqrt(d + rise * rise * c);
 	}
 #endif
 	vec2 sq = over * (2.0 + b * over);
@@ -180,7 +182,7 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 	float crowd = 0.5 * abs(more) * i * i * (g < 1.0 ? t : 4.342944819) * fw;      // levels a pixel
 	float n = t < 10.0 ? clamp(round(t), 1.0, 9.0) : max(round(t), 11.0), h = LOOK_LINE / px;
 	float thin = clamp(min(2.0 * h, h + 0.5 - abs(t - n) / crowd), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, crowd));
-	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(X) / (abs(Y) * fw)), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, 0.5 * fw * s / (px * d)));
+	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(X) / (abs(Y) * fw)), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, 0.5 * fw * slant * s / (px * d)));
 	return vec2(t, (1.0 - 0.4 * thin) * (1.0 - 0.9 * one));
 }
 #endif
