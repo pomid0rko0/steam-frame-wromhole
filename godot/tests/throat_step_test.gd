@@ -137,13 +137,13 @@ func _same(what: String, live: int, stepped: int, count: int) -> void:
 		for key: StringName in Server.Frame.fields(Server.Frame):
 			if key not in OTHER:
 				pairs[key] = [a.get(key), b.get(key)]
-		pairs.objects_kept = [a.state.keys(), b.state.keys()]
-		for obj: RefCounted in a.state:
-			var names := Server.Frame.fields(obj.get_script())
-			for k in names.size() if obj in b.state else 0:
-				if names[k] == &"input":
-					continue
-				pairs["%s.%s" % [obj.get("id") if obj is BallWorld.Body else "hand", names[k]]] = [a.state[obj][k], b.state[obj][k]]
+		var kept: Array = a.state.keys()
+		pairs.kept = [kept, b.state.keys()]
+		for n in kept.size():
+			var names := Server.Frame.fields(kept[n].get_script())
+			for k in names.size() if kept[n] in b.state else 0:
+				if names[k] != &"input":        # the buttons again
+					pairs["%s %d.%s" % [(kept[n].get_script() as Script).get_global_name(), n, names[k]]] = [a.state[kept[n]][k], b.state[kept[n]][k]]
 		for key: String in pairs:
 			if worst == "" and var_to_bytes(pairs[key][0]) != var_to_bytes(pairs[key][1]):
 				worst = "frame %d of %d, %s: %s, by the menu %s" % [i + 1, count, key, str(pairs[key][1]).left(300), str(pairs[key][0]).left(300)]
@@ -227,6 +227,15 @@ func _throw() -> void:
 	played = await _state("play_episode", play.merged({"until": before + shot}))
 	U.check("... and stops in the middle of the black", played.dark == shots[0].data.dark, "%s" % played.dark)
 	await _look("... with its picture", -1, shots[0])
+	clip = await _state("save_episode", {"first": before + shot, "last": before + count})
+	played = await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("... and one that begins there", played.difference.is_empty(), str(played.difference).left(300))
+	await _state("replay", {"first": before})
+	end = await _state("step", STEP.merged({"frames": count, "throat": {"lift_m": -3.3, "length_m": 12}}))
+	clip = await _state("save_episode", {"first": end.first, "last": end.frame})
+	played = await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+	U.check("an episode of a throw while the length changes too", played.difference.is_empty() and end.settings.length_m > Main.LENGTH
+			and absf(end.viewer.l) > absf(from) + 1.0, str(played.difference).left(300))
 	await _state("release")
 
 

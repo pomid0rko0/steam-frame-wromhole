@@ -308,7 +308,8 @@ static func _rounded(v: Variant) -> Variant:
 	return v
 
 
-## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE): keep the names few and short.
+## A row for finding a frame in the history. Keep it short: 120 fit into one reply (Peer.WHOLE), unless large numbers late in a
+## session make it two.
 func sample(id: String, timed: bool) -> Dictionary:
 	var row := {"frame": number, "parent": parent, "us": us, "events": events, "activity": activity,
 		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": [],

@@ -29,6 +29,7 @@ const DT := 1.0 / 170.0
 # Limit catch-up work. Dropping excess time lets a single slow frame delay the
 # toys without making the following frame late as well.
 const MAX_SUBSTEPS := 6
+const LONGEST := 1.5 * DT * MAX_SUBSTEPS    # s: the toys move for no longer than this in a frame
 const RESTITUTION_FLOOR := 0.55
 const RESTITUTION_BALL := 0.85
 # The load-dependent term lets a ball roll out from under the mouth where gravity
@@ -271,7 +272,7 @@ func step(delta: float, hands: Array[Ball]) -> void:
 	if delta <= 0.0:
 		return
 	var count := clampi(roundi(delta / DT), 1, MAX_SUBSTEPS)
-	dt = minf(delta / count, 1.5 * DT)
+	dt = minf(delta, LONGEST) / count
 	var here := {}
 	for _sub in count:
 		_part(hands)

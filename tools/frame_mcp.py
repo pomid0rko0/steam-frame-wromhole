@@ -60,11 +60,10 @@ def outdated(name, game, build):
         advice = "The game is the older one: run a build of this checkout or a later one (tools/frame.sh run <build>)."
     elif order == (False, True):
         advice = "The checkout is the older one: update it."
-        updated = True
     else:
         advice = "Run a build of this checkout (tools/frame.sh run <build>) or open a chat in a checkout of the game's revision."
     return f"{name} differs between the game, build {build}, and the checkout this MCP server runs from, {HERE.parent}. {advice}" \
-        + (f" {restart}" if updated else "")
+        + (f" {restart}" if updated or order == (False, True) else "")
 
 
 def failed(message):

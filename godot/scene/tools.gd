@@ -129,14 +129,14 @@ static func list() -> Dictionary:
 		"until": _frame("Stop after this frame, by its number in the recording. Default: its last.")}, true, ["episode", "mode"])
 	add.call("step", "Under control, advance then pause. Head and hands move evenly to the given poses over the step, everything else holds from its first frame. Omitted poses and grip persist. Sticks, triggers, buttons and the throat's rows return to neutral unless specified. Returns the state on show. Stepped frames join the history with new numbers. While settings.menu_open is true, the left stick and the buttons that make toys, return to the start or switch the gravity view do nothing, as in play.", {
 		"frames": _int(1, STEPS, "Frames to advance, each drawn.", 1),
-		"seconds_per_frame": _num(0.001, 0.1, "Simulated seconds in each frame. The default is one step of the physics. Above %.2f the toys fall behind: they never move for longer than that in a frame." % (1.5 * BallWorld.DT * BallWorld.MAX_SUBSTEPS), BallWorld.DT),
+		"seconds_per_frame": _num(0.001, 0.1, "Simulated seconds in each frame. The default is one step of the physics. Above %.2f the toys fall behind: they never move for longer than that in a frame." % BallWorld.LONGEST, BallWorld.DT),
 		"head": _object(_pose("Head"), "Headset"),
 		"left": _hand(true), "right": _hand(false),
 		"throat": _object({
 			"length_m": _num(0.0, WormholeSpace.LENGTH_MAX, "Length of its cylinder, metres. The longer, the faster: length + %s grows or shrinks %.2f times a second, %.1f s from end to end." % [
 				Menu.LENGTH_PAD, exp(Menu.LENGTH_RATE), log(1.0 + WormholeSpace.LENGTH_MAX / Menu.LENGTH_PAD) / Menu.LENGTH_RATE]),
 			"lift_m": _num(-LIFT_MAX, LIFT_MAX, "Height of its centre above the floor, metres, to the nearest %s. 1 m a second." % (1.0 / Menu.LiftRow.DIVISIONS))},
-			"The throat, as the wearer changes it: its rows of the menu are held towards these values, each until it is there, and the toys and the viewer go with the throat. That takes time, so give the step enough frames * seconds_per_frame. A shorter one leaves the throat on its way, and the next step with the same value goes on. settings says where it is, and while dark is above 0 the new height still waits for the view to go black. The menu need not be open."),
+			"The throat, as the wearer changes it: its rows of the menu are held towards these values, each until it is there, and the toys and the viewer go with the throat. That takes time, so give the step enough frames * seconds_per_frame. A shorter one leaves the throat on its way, and the next step with the same value goes on. settings says where it is. A height that takes the viewer out of the throat first waits %s s for a black view. The menu need not be open." % Main.BLINK),
 		"changes": _changes("Applied before the first frame. Later steps keep what they do not change, until replay or release.")}, true)
 	add.call("release", "End control. Restore the scene from before take_control and give the picture and tracking back to the wearer. Answers once the picture is there, up to 0.2 s.", {}, true)
 	return tools
