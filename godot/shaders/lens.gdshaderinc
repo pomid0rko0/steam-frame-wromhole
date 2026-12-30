@@ -188,7 +188,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 	// the floor's pattern on the line, whether or not something is in front: its neighbours' are smooth
 	// across a body's edge. Far off (no floor ahead) the point under the horizon's haze.
 	float tf = dir.z < -1e-6 ? (-lift - pos.z) / dir.z : 1e5;
-	s.a = look_ground_at(pos.xy + tf * dir.xy);
+	s.a = look_ground_at(pos.xy + tf * dir.xy, sheet);
 	return s;
 }
 
@@ -220,7 +220,7 @@ LensSeen lens_floor(GeoFloor f, vec3 en, vec3 t) {
 	s.n = vec3(0.0, 0.0, 1.0);
 	s.albedo = vec3(0.0);
 	s.box = vec3(0.0);
-	s.a = look_ground_in(s.p.xy, f.wd, f.l, f.r);
+	s.a = look_ground_in(s.p.xy, f.wd, f.l);
 	return s;
 }
 

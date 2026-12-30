@@ -59,6 +59,9 @@ Every built-in sin and cos goes through the headset driver's range reduction
     and where on the throat a point of it is (geo_l_at);
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
+  the gravity view's lines on the floor (look_grav_floor), at lengths from 0 to 80 m, the one where the field outside is 1 g everywhere among
+    them, on every throat here, at heights with the floor under the throat, through it and over it, near and out to the horizon: each is where gravity crosses its level and as wide in
+    pixels as any other, and there is nothing else;
   projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
 See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
 XFAIL a measured discrepancy on a particular input (ref/crease.py). FAIL and XPASS (an
@@ -68,8 +71,8 @@ float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images paths exit zone tail floor]   (all, or those checks;
-                                                                             -check: all but it)
+   python3 ref/test_gpu.py [numbers profile images paths exit zone tail floor gravity]   (all, or those
+                                                                             checks; -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them. The known errors
 at the crease are recorded on the default ones."""
 from concurrent.futures import ProcessPoolExecutor
@@ -92,6 +95,7 @@ from scipy import optimize
 import app
 import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
+from gravity import Gravity
 from inputs import APP, GODOT, LAYOUT, check_layout
 from scipy import integrate
 
@@ -2663,6 +2667,157 @@ def unrolled_checks(name, S, gpu, rng):
     return fails
 
 
+LINES = '''#version 430
+#define GRAVITY
+#define FLOOR_IN_ZONE
+layout(local_size_x=64) in;
+uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
+uniform float g_beta; uniform vec4 g_grav; uniform sampler2D g_gravtab;
+uniform float px;
+layout(std430, binding=0) buffer In { vec4 inp[]; };        // a row of the picture's pixels along the floor: x, y and wd there (GeoFloor), the universe
+layout(std430, binding=1) buffer Out { float outp[]; };     // what the lines leave of the floor's colour
+// (the shaders)
+vec4 place(uint i) {
+	vec4 at = inp[i];
+	float r = length(vec3(at.xy, g_lift));
+	return r >= g_prof2.x ? look_ground_at(at.xy, at.w) : look_ground_in(at.xy, at.z, at.w * geo_l_at(r, at.z));
+}
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	vec4 a = place(i);
+	outp[i] = look_grav_floor(a, abs(place(i ^ 1u).w - a.w), px).y;
+}'''
+LINE_LENGTHS = (0.0, 0.5, 1.0, 2.0, 2.25, 2.5, 3.0, 5.0, 8.0, 20.19, 40.0, 60.0, 79.37, 80.0)     # m, of the cylinder: the menu's from end to end
+LINE_NEAR = (-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2)     # m off the length where the field outside is 1 g everywhere
+LINE_LIFTS = (-5.64, -4.4, -2.0, 0.0, 1.0, 2.9, 2.98, 4.0, 4.4, 5.64, 20.0)      # m
+# a row's pixels: m of l each, or 'out': what an eye over the floor 3 m from the throat's middle sees from there out to the horizon, past which the last is the
+# sky's, or 'back': what one LINE_FROM m away sees of the floor up to the throat; how many of the picture's pixels each is; the universe
+LINE_ROWS = ((0.001, 1.0, 1), (0.001, 3.0, -1), (0.02, 1.0, -1), (0.02, 3.0, 1), (0.04, 1.0, 1), ('out', 1.0, 1), ('out', 3.0, -1), ('back', 1.0, -1), ('back', 2.0, 1))
+LINE_EYE, LINE_ANGLE, LINE_FROM = 1.3, 1.32e-3, 42.0    # m; of a metre ahead a picture's pixel (the headset's); m
+LINE_FAR = 60.0                 # m of the floor past the zone
+LINE_APART = 5                  # pixels: crossings as near to one another run together: a line reaches 1.7 to each side,
+LINE_EDGE = 12                  # and those as near to the zone's edge, where the field may only touch 1 g
+LINE_SPARSE = 0.12              # a line whose fellows are denser than one in so many pixels may begin to fade
+LINE_END = 1.0                  # and nearer than that to its row's end a line is not whole in it (at the throat's middle it has its like on the other side)
+# what a line takes of the floor's colour, in pixels: its darkness times its width (LOOK_LINE to each side, twice that at 1 g)
+LINE_ONE, LINE_THIN = 0.9 * 2.4, 0.4 * 1.2
+LINE_WIDTH = 0.05               # and of that it may be off, and more by half the share a pixel is of the way to the throat's centre: over a wide one the field bends, and the fading begins at its edge,
+LINE_PLACE = 0.5                # and pixels off its place: a pixel that covers several of the picture's is wider than a line, which then has one or two of them
+
+
+def line_throats():
+    """The throats the lines are looked at on: the app's radii at each length, the first of them where the field outside is 1 g everywhere, and PROFILES."""
+    rho0, _, R = app_profile()
+    still = optimize.brentq(lambda length: Gravity(Space(rho0, 0.5 * length + R, R)).beta, 2.0, 3.0, xtol=1e-14)
+    lengths = [still, *(still + d for d in LINE_NEAR), *LINE_LENGTHS]
+    return [(rho0, 0.5 * length + R, R) for length in lengths] + list(PROFILES.values())
+
+
+def line_checks():
+    """The gravity view's lines along the floor, rows of pixels straight away from the throat's middle, against where gravity crosses their levels
+    in float64 (ref/gravity.py): what they take of the floor's colour at each crossing, where, and between them."""
+    ctx = moderngl.create_standalone_context(backend='egl', require=430)
+    geometry = '\n'.join((SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look'))
+    head, kernel = LINES.split('// (the shaders)\n')
+    prog = ctx.compute_shader(head + godot_literals(geometry) + kernel)
+    throats = line_throats()
+    given = app.uploads(throats)
+    cases = [(Space(*t), up, up['g_beta']) for t, up in zip(throats, given)]
+    cases.append((*cases[0][:2], 0.0))              # and with beta nought to the last digit
+    seen, wrong, worst, together, rows, stray = {True: 0, False: 0}, [], [0.0] * 3, 0, 0, 0.0
+    for S, up, beta in cases:
+        G = Gravity(S)
+        G.beta = G.beta if beta else 0.0
+        prog['g_beta'] = beta
+        for name in ('g_prof', 'g_prof2', 'g_grav'):
+            prog[name] = up[name]
+        table = ctx.texture(up['g_gravtab'].shape[1::-1], 4, dtype='f4', data=up['g_gravtab'].tobytes())
+        table.repeat_x = table.repeat_y = False     # (its filter is linear, as the app's sampler)
+        table.use(0)
+        for lift in LINE_LIFTS:
+            prog['g_lift'] = lift
+            one, others = G.crossings(lift)
+            inner = S.rho0 if S.Lc else S.rmin
+            start = 0.0 if abs(lift) <= inner else S.L + abs(lift) - S.Rout if abs(lift) >= S.Rout else S.Lc + S.R * (np.arccos(1 - (abs(lift) - S.rho0) / S.R) - S.th0)
+            for wide, px, sheet in LINE_ROWS:
+                if isinstance(wide, str):
+                    down = np.arange(1, int(1 / (px * LINE_ANGLE)) // 64 * 64 + 1) * px * LINE_ANGLE
+                    if wide == 'out':
+                        # from the zone's edge if that is farther; then the sky, at look_ground_at's 1e5 m
+                        rho = max(3.0, np.sqrt(max(S.Rout**2 - lift**2, 0.0))) + np.r_[LINE_EYE / down[:0:-1], 1e5]
+                        l = S.L + np.hypot(rho, lift) - S.Rout
+                    else:
+                        l = S.L + np.hypot(np.maximum(LINE_FROM - LINE_EYE / down, 0.0), lift) - S.Rout
+                        l = l[l > max(start, S.L)]
+                        l = l[:len(l) // 64 * 64]
+                else:
+                    l = np.arange(start + 0.5 * wide, S.L + LINE_FAR, wide)
+                    l = l[:len(l) // 64 * 64]
+                r = S.r(l)
+                rho = np.sqrt(np.maximum((r - lift) * (r + lift), 0))
+                bi = ctx.buffer(np.c_[0.8 * rho, 0.6 * rho, S.h - S.w(l), 0 * l + sheet].astype('f4').tobytes())
+                bo = ctx.buffer(reserve=4 * len(l))
+                bi.bind_to_storage_buffer(0)
+                bo.bind_to_storage_buffer(1)
+                prog['px'] = px
+                prog.run(len(l) // 64)
+                ink = 1 - np.frombuffer(bo.read(), 'f4').astype(float)
+                if wide == 'out':
+                    ink[-1] = 0.0           # the sky shows no floor
+                bi.release()
+                bo.release()
+                rows += 1
+                what = f'radii {S.rho0}, {S.R} m, length {2 * S.Lc:.6f} m, beta {beta:+.1e}, centre {lift} m, universe {"AB"[sheet < 0]}, ' \
+                    + (f'an eye looking {wide}' if isinstance(wide, str) else f'{1000 * wide:.0f} mm a pixel') + f', a pixel of {px:.0f}'
+                at, worth = np.r_[one, others], np.r_[0 * one + LINE_ONE, 0 * others + LINE_THIN] / px
+                order = np.argsort(at)
+                at, worth = at[order], worth[order]
+                worth, at = worth[(at > l[0]) & (at < l[-2])], at[(at > l[0]) & (at < l[-2])]
+                step, rho = np.interp(at, l, np.gradient(l)), np.sqrt(np.maximum(S.r(at)**2 - lift**2, 1e-12))
+                # how dense a line's fellows are, or for that of 1 g how much of the way across its ring a pixel of the picture is
+                crowd = np.where(worth == LINE_ONE / px, step / px * np.hypot(1, S.dr(at) * lift / rho) / (2 * rho), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
+                bent = 0.5 * step / S.r(at)
+                at = np.interp(at, l, np.arange(len(l)))            # in pixels
+                edge = np.interp(S.L, l, np.arange(len(l)), left=(S.L - l[0]) / (l[1] - l[0]) if abs(lift) < S.Rout else -1e9)        # (over the zone the floor has none)
+                gap = np.diff(np.r_[-np.inf, at, np.inf])
+                alone = (np.minimum(gap[1:], gap[:-1]) > LINE_APART) & (at > (LINE_APART if l[0] < l[1] - l[0] else LINE_END)) & (at < len(l) - 1 - LINE_END) & (np.abs(at - edge) > LINE_EDGE)
+                rest = ink.copy()
+                t0, t3 = G.floor_level(l[[0, 3]], lift)
+                turns = l[0] < l[1] - l[0] and abs(t0 - max(round(t0), 1)) < abs(t3 - t0)
+
+                def taken(x, reach=3):
+                    """What the lines take within reach pixels of the pixel x, and where; only once."""
+                    i = np.arange(max(round(x) - reach, 0), max(min(round(x) + reach + 1, len(l)), 0))
+                    here, rest[i] = rest[i], 0.0
+                    return here.sum(), (here * i).sum() / max(here.sum(), 1e-9)
+                for x, w, apart, dense, bend in zip(at, worth, alone, crowd, bent):
+                    if apart and dense < LINE_SPARSE:         # (else it fades)
+                        took, where = taken(x)
+                        seen[w == LINE_ONE / px] += 1
+                        far = isinstance(wide, str)
+                        worst[far] = max(worst[far], abs(took / w - 1))
+                        worst[2] = max(worst[2], abs(where - x))
+                        if abs(took / w - 1) > LINE_WIDTH + bend or abs(where - x) > LINE_PLACE:
+                            wrong.append(f'{what}: the line at l {np.interp(x, np.arange(len(l)), l):.4f} is {took / w:.2f} as wide as it must be, {where - x:+.2f} px off')
+                # The rest run together, or fade. At the zone's edge the field may come so near to the 1 g outside that it is next to a crossing, and in the
+                # throat's middle, where it turns back, to any level it is as near to as it changes over three pixels
+                for x, w in [*zip(at[~alone], worth[~alone]), (edge, LINE_ONE / px), *[(0.0, LINE_THIN / px)] * int(turns)]:
+                    together += 1
+                    took = taken(x, LINE_EDGE // 2 if x == edge else 3)[0]
+                    if took > 2 * worth[np.abs(at - x) <= LINE_EDGE].sum() + 2 * w:
+                        wrong.append(f'{what}: the lines next to l {np.interp(x, np.arange(len(l)), l):.4f} are {took / w:.2f} as wide as one')
+                for x, w in zip(at[alone & (crowd >= LINE_SPARSE)], worth[alone & (crowd >= LINE_SPARSE)]):
+                    took = taken(x)[0]
+                    if took > (1 + LINE_WIDTH) * w:
+                        wrong.append(f'{what}: the line at l {np.interp(x, np.arange(len(l)), l):.4f} is {took / w:.2f} as wide as it must be')
+                stray = max(stray, rest.sum() * px)
+                if rest.sum() * px > LINE_THIN * LINE_WIDTH:
+                    wrong.append(f'{what}: lines where gravity crosses no level, {(rest > 0.02).sum()} pixels, the first at l {l[np.argmax(rest > 0)]:.4f} (the zone ends at {S.L:.4f})')
+    return int(not check('the gravity view\'s lines on the floor', not wrong and min(seen.values()) > 0,
+                         f'{rows} rows of pixels, {seen[True]} crossings of 1 g and {seen[False]} of other levels, the lines within {100 * worst[0]:.1f}% of their width, '
+                         f'from an eye far off {100 * worst[1]:.0f}%, and {worst[2]:.2f} px of their place, {together} places where they run together or may, {stray:.1e} px elsewhere; {len(wrong)} wrong' + ''.join('\n    ' + w for w in wrong[:20])))
+
+
 def numbers_check():
     """Every number of the shaders the same float32 as Godot writes it into GLSL."""
     changed, count, files = [], 0, 0
@@ -2681,7 +2836,7 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'floor')
+CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'floor', 'gravity')
 # the pieces run apart: (the check that asks for it, its name), the longest first
 PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths'), ('tail', 'tail'),
           ('profile', 'profile'), ('images', 'images'), ('floor', 'floor'))
@@ -2740,8 +2895,10 @@ def selected(args):
 
 
 def main(checks=CHECKS):
-    """The numbers here, then the pieces, all on one run of the app."""
+    """The numbers and gravity's lines here, then the pieces, all on one run of the app."""
     fails = numbers_check() if 'numbers' in checks else 0
+    if 'gravity' in checks:
+        fails += line_checks()
     asked = {piece for check, piece in PIECES if check in checks}
     if asked:
         with tempfile.TemporaryDirectory() as directory:
