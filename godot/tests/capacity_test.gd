@@ -9,6 +9,7 @@ const X := Vector4(1, 0, 0, 0)
 const Y := Vector4(0, 1, 0, 0)
 const Z := Vector4(0, 0, 1, 0)
 const COLOR := Vector4(0.5, 0.6, 0.7, 0.1)
+const SHARED := 4                 # pixels
 enum Order { LAST, FIRST, SPLIT }
 
 var main: Main
@@ -154,7 +155,8 @@ func _changed(before: Image, after: Image, kind: String) -> int:
 
 ## How many pixels are another colour by up to two of a channel's 256 levels, and how many by more. In the curved zone not of those on the line where light
 ## winds round the cylinder for ever: past half a kilometre a depth buffer of 24 bits has two bodies half a metre apart at one depth, and either may stay.
-## (And of what two pieces of a way both show the last digits differ)
+## (And a pixel on the border of two spans of rays, zone_cell.gdshaderinc's ZONE_PAST, is of both, to the last digits: at a cube's edge the two may take another face each.
+## One or two are there: SHARED)
 func _off(a: Image, b: Image, curved: bool, eye: int) -> Vector2i:
 	var size_ := Vector2(a.get_size())
 	var e := main.renderer.space_eyes.rows.slice(20 * eye)
@@ -202,7 +204,7 @@ func _visible(balls: int, curved: bool) -> void:
 			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
 			var off := _off(shots[1][k][eye], shots[2][k][eye], curved, eye)
-			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye], off.y == 0 and (curved or off.x == 0), "%d pixels by a level or two, %d by more" % [off.x, off.y])
+			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye], (curved or off.x == 0) and off.y <= (SHARED if curved else 0), "%d pixels by a level or two, %d by more" % [off.x, off.y])
 
 
 func _run() -> void:

@@ -318,12 +318,14 @@ void main() {
 			// comes within reach, and each pixel takes its own (zone_cell)
 			// But how far along the cylinder a ray is after a turn goes as one over how fast it winds, and next to the one along the axis that is no parabola: so by how
 			// much of itself that changes over the span, and by how far along the body is of all the way there (to a quarter of a pixel). And from one of the span's rays to
-			// another the place next to the body goes round the cylinder: that is a parabola to 0.064 of its radius by the cube of the angle to each side
+			// another the place next to the body goes round the cylinder: that is a parabola to 0.064 of its radius by the cube of the angle to each side. (If one of them comes by
+			// at another turn it is taken by the turn, the same for all: ZONE_WAYS)
 			float turn2 = body_at + each * floor((from.y - body_at) / each + 0.5), uneven = abs(winding.z - winding.x) / max(winding.x + winding.z, 1e-6);
 			float far = max(length(vec2(along, from.y * g_prof.x)), 1e-3);
 			vec3 round3 = (at_l - turn2) / (g_prof.x * g_prof.x * winding * winding + 1.0);
 			float goes = 0.5 * max(abs(round3.z - round3.x), max(abs(round3.y - round3.x), abs(round3.z - round3.y)));
-			float parts = max(uneven * exp2(log2(2000.0 * along / far + 1.0) / 3.0), min(goes, GEO_PI) * exp2(log2(320.0 * g_prof.x / (far + 0.1)) / 3.0));
+			if (any(greaterThanEqual(abs(at_l - turn2) + q.reach * winding, vec3(GEO_PI)))) goes = 0.0;
+			float parts = max(uneven * exp2(log2(2000.0 * along / far + 1.0) / 3.0), goes * exp2(log2(320.0 * g_prof.x / (far + 0.1)) / 3.0));
 			parts = clamp(ceil(parts), round_ > 1.0 ? 2.0 : 1.0, 16.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | (through ? ZONE_THROUGH : 0u),
 					vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, turn2), vec3(0.0), bent);
@@ -465,7 +467,14 @@ void main() {
 	ways[at + 2u] = vec4(a2.xyz, (code >> 8 & 1u) != 0u ? -beside.y : beside.y);
 	// (at the least so far it has turned when it comes to the body)
 	float wide = 2.0 * geo_asin(min(0.5 * q.reach / sqrt(max(g_prof2.z * length(q.C.xyz), GEO_TINY20)), 1.0));
-	float came = k == 2 ? z.at2.x + (z.dl2 * (q.C.w - z.l2) - q.reach) * z.cyl.x : of.z - wide + min((code >> 8 & 1u) != 0u ? -q.slack_round : q.slack_round, 0.0);
+	vec2 comes = of.z + vec2(-wide, wide), more_round = vec2(0.0, (code >> 8 & 1u) != 0u ? -q.slack_round : q.slack_round);
+	comes += vec2(min(more_round.x, more_round.y), max(more_round.x, more_round.y));
+	float came = comes.x;
+	if (k == 2) {
+		// (the first turn that is not before the way comes there along the cylinder)
+		float there = z.at2.x + max(z.dl2 * (q.C.w - z.l2) - q.reach, 0.0) * z.cyl.x;
+		came = max(there, comes.x + 2.0 * GEO_PI * ceil((there - comes.y) / (2.0 * GEO_PI)));
+	}
 	if (spins) came = uintBitsToFloat(zn.at[2u * n + 1u].x) - GEO_PI;
 	if (through) came = 0.0;
 	ways[at + 3u] = vec4(came, 0.0, 0.0, short_);
@@ -575,16 +584,17 @@ void main() {
 	// about where the ways that meet the body enter it (zone_meets), whichever turn it is
 	vec3 from = a.xyz;
 	if (lo.w != 0.0) from.z -= lo.w * floor(from.z / lo.w + 0.5);
-	float enters = clamp(-(dot(from, a1.xyz) + 0.6 * q.reach * length(a1.xyz)) / dot(a1.xyz, a1.xyz), -0.7, 0.7);
+	// (the narrower the throat for the body the nearer to the middle: at an end of a way that bends so much its line passes by a body that it comes back to)
+	float most = min(0.7, 0.35 * g_prof.x / q.reach), enters = clamp(-(dot(from, a1.xyz) + 0.6 * q.reach * length(a1.xyz)) / dot(a1.xyz, a1.xyz), -most, most);
 	// The cells' edges round are straight: the outer one goes past the ring it is of by no more than a twenty-fifth of what that is wide, or a pixel: what a pixel there costs is many times what a cell does
 	if (spins) xs = vec2(-1.0, 1.0);
 	vec2 sc = geo_sincos(middle);
 	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.04 * half_ * (xs.y - xs.x), 6e-4) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
 	vec3 en = EYE(0, v).yzw, t = q.side > 1e-6 ? (q.C.xyz - q.along * en) / q.side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = other * cross(en, t);
 	float came = min(ways[uint(ZONE_WAYS_ROWS) * n + 3u].x, min(ways[uint(ZONE_WAYS_ROWS) * n + 8u].x, ways[uint(ZONE_WAYS_ROWS) * n + 13u].x));
-	if (!alone) NEAR_LOOP for (uint m = 0u; m < many; m++) {
+	if (!alone && g_lift + EYE(4, v).x * en.z > 0.0) NEAR_LOOP for (uint m = 0u; m < many; m++) {
 		// Those whose rays the floor has stopped before: turned by psi and r from the throat's middle, a ray in the plane of T is lift + r (en.z cos(psi) + T.z sin(psi)) high, and r is
-		// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there. (Next to the ray that winds for ever a texel of the
+		// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there and the eye is over it. (Next to the ray that winds for ever a texel of the
 		// floor is as much of what winds less, and would not hide them)
 		float h = wide / float(many);
 		vec2 at = geo_sincos(wide * (2.0 * float(m) + 1.0) / float(many) - wide);

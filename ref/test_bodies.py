@@ -558,8 +558,9 @@ def shape_checks(i, shape, cases, seed, uploads):
                 fine += 1
                 why, e = None, None
         met += m
-        if not why and every[0, 2] < DEEP and (o[0, 0] != every[0, 0] or abs(o[0, 2] - every[0, 2]) > POINT + LENGTH * o[0, 2]):
-            why = f'met at {o[0, 2]:.5f} m, by every turn at {every[0, 2]:.5f}'
+        got, all_ = (a[0, 2] if a[0, 0] > 0.5 and a[0, 2] < DEEP else np.inf for a in (o, every))
+        if not why and got != all_ and not abs(got - all_) < POINT + LENGTH * got:
+            why = f'met at {got:.5f} m, by every turn at {all_:.5f}'
         if m and e and not why:
             off = shades(S, sol, e[3], en, t, o)
             if off[0] > LIGHT:          # rays that near may go there another way each: then it is one of theirs, but for how far those of a third of a pixel differ

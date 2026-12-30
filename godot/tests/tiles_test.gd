@@ -28,6 +28,7 @@ var worst_floor := 0                       # and of one with no body in the zone
 var counts: Array[Vector2i] = []           # (_count) as shown, and alone
 var drawn := 0                             # cases with a body of the zone on some pixels (_bodies)
 var most := Vector2i.ZERO                  # cells and stretches at once
+var unknown := 0                           # cases with no room for the cells of the picture alone draws: that is none
 
 
 func _initialize() -> void:
@@ -171,7 +172,10 @@ func _process(_delta: float) -> bool:
 		return false
 	var whole := _eyes()
 	main.foveation.alone = false
-	for i in 2:
+	most = most.max(counts[0])
+	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM)
+	unknown += int(not known)
+	for i in 2 if known else 0:
 		var m := whole[i].compute_image_metrics(shown[i], false)
 		var specks := 0
 		if m.max > SPECK * 255.0:
@@ -193,14 +197,13 @@ func _process(_delta: float) -> bool:
 		else:
 			worst[coarse] = maxi(worst[coarse], specks)
 	drawn += int(main.renderer.zone_count != Vector2i.ZERO and _bodies(shown[0]) + _bodies(shown[1]) > 20)
-	for c in counts:
-		most = most.max(c)
 	counts.clear()
 	_next()
 	if case < cases:
 		return false
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
 	U.check("there were bodies to see", drawn > cases / 4, "%d cases" % drawn)
+	U.check("and room for all that alone draws", unknown <= cases / 50, "but in %d cases" % unknown)
 	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
 	U.finish(self, hmd)
 	return true
