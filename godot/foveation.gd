@@ -69,6 +69,7 @@ var _tabx := Vector4.ZERO           # the sweep table's axes
 var _gravtab: RID                   # gravity on the fillet
 var _grav: Texture2D                # its texture: no material has it, so it would go with set_tables' caller
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
+var _lens_cull := PackedVector4Array()  # and its bodies, four to four rows: their x, y, z and reaches
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
@@ -121,6 +122,7 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 	bytes.append_array(PackedFloat32Array([counts.x, counts.y, 0.0, 0.0]).to_byte_array())
 	_mutex.lock()
 	_lens_bytes = bytes
+	_lens_cull = cull.slice(0, 4 * ceili((counts.x + counts.y) / 4.0))
 	_mutex.unlock()
 
 
@@ -417,6 +419,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
+	var things := _lens_cull
 	var zone := _zone_bytes
 	_zone_bytes = PackedByteArray()
 	var bodies := 0 if probe else _zone_n
@@ -468,7 +471,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		used.append_array([g.x, g.y, r0, m])
 		w0.append_array([g.x, g.y, c.x, c.y])
 		w1.append_array([r0, m, _n.x, _n.y])
-		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, _stamp, 0.0])
+		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, _stamp, _open(eyes.rows.slice(20 * vv, 20 * vv + 20), lift, things)])
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else (-1.0 if alone else 0.0)])
@@ -557,6 +560,23 @@ func _bodies(kind: String, groups := Vector3i.ZERO) -> void:
 		_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
 	_rd.compute_list_end()
 	_rd.capture_timestamp(TS_PASS + kind.trim_prefix("bodies_"))
+
+
+## From an eye (its row of SpaceEyes) on what the floor's texture shows is all further than this: the floor is as far below it at the
+## least, and a way is no shorter than the straight line in R^4 to a body out of the zone (things, _lens_cull).
+static func _open(eye: PackedFloat32Array, lift: float, things: PackedVector4Array) -> float:
+	var at := eye[16] * Vector3(eye[1], eye[2], eye[3])
+	var near := at.z + lift
+	for g in range(0, things.size(), 4):
+		var x := things[g] - at.x * Vector4.ONE
+		var y := things[g + 1] - at.y * Vector4.ONE
+		var z := things[g + 2] - at.z * Vector4.ONE
+		var reach := things[g + 3] + near * Vector4.ONE
+		var nearer := reach * reach - (x * x + y * y + z * z)
+		if nearer[nearer.max_axis_index()] > 0.0:
+			for k in 4:
+				near = minf(near, Vector3(x[k], y[k], z[k]).length() - things[g + 3][k])
+	return near
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:

@@ -86,7 +86,7 @@ ISSUE_118 = (
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
-# evenly in space. Out: (is the ray in it and meets the body there, the way there, l, 0), where, how the light goes there, the space's normal (R^4)
+# evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
 PIXEL = '''
 layout(local_size_x = 64) in;
 layout(binding = 12) uniform sampler2D ways_tex;
@@ -128,9 +128,8 @@ void main() {
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
 				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way)) return;
-		vec4 N;
-		float l = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w), N);
-		o[4 * m] = vec4(1.0, way, l, 0.0);
+		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
+		o[4 * m] = vec4(1.0, way, 0.0, 0.0);
 		o[4 * m + 1] = zb.body[i] + axes * p;
 		o[4 * m + 2] = axes * dp;
 		o[4 * m + 3] = axes * N;
@@ -189,7 +188,7 @@ class Pixels:
             t.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
     def ask(self, S, row, rng):
-        """The case's (el, en), its ray, C, a cube's two axes, size, is it a cube: (met, l, the way, 0), the point, the light's direction, the normal; the same with every turn asked; and how many cells there are."""
+        """The case's (el, en), its ray, C, a cube's two axes, size, is it a cube: (met, 0, the way, 0), the point, the light's direction, the normal; the same with every turn asked; and how many cells there are."""
         row = np.asarray(row, 'f4')
         el, en, D, C, E, size, cube = float(row[0]), row[1:4], row[4:8].astype(float), row[8:12], row[12:20].reshape(2, 4), float(row[20]), row[21] > 0.5
         if cube:
@@ -488,11 +487,11 @@ def judge(S, sol, s, g, body, o, loose):
 
 
 def shades(S, sol, way, en, t, o):
-    """How far off is what its light is worked out by: the direction there, the normal, l. (At a crease and next to a bend sharper than a step it turns all at once.)"""
+    """How far off is what its light is worked out by: the direction there, the normal. (At a crease and next to a bend sharper than a step it turns all at once.)"""
     y = sol.sol(way + np.array([-1e-4, 0.0, 1e-4]))
     X = embed(S, y[0], y[2], en, t)
     to, N = (tg.unit(o[2]) if S.Lc == 0 and abs(y[0][1]) < 1e-3 else tg.unit(X[2] - X[0])), tg.normal4(S, o[1])
-    return np.array([np.linalg.norm(tg.unit(o[2]) - to), min(np.linalg.norm(o[3] - N), np.linalg.norm(o[3] + N)), abs(o[0, 1] - tg.l_of(S, o[1]))])
+    return np.array([np.linalg.norm(tg.unit(o[2]) - to), min(np.linalg.norm(o[3] - N), np.linalg.norm(o[3] + N))])
 
 
 def nearest(S, sol, o, en, t):
@@ -532,7 +531,7 @@ def shape_checks(i, shape, cases, seed, uploads):
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     passes = Pixels(ctx, uploads)
     t0 = time.time()
-    wrong, met, err, ill, fine, most, share, light = [], 0, np.zeros(3), 0, 0, 0, [], np.zeros(3)
+    wrong, met, err, ill, fine, most, share, light = [], 0, np.zeros(3), 0, 0, 0, [], np.zeros(2)
     for k, (row, sol, s, g, body) in enumerate(data):
         o, every, n = passes.ask(S, row, rng)
         most = max(most, passes.most)
@@ -571,7 +570,7 @@ def shape_checks(i, shape, cases, seed, uploads):
                 off[0] = max(off[0] - max(abs(v[0] - own[0]) for v in others), 0.0)
             light = np.maximum(light, off)
             if not (off <= LIGHT).all():
-                why = f'met at {o[0, 2]:.5f} m, the light there {off[0]:.1e} rad off, the normal {off[1]:.1e}, l {off[2]:.1e} m'
+                why = f'met at {o[0, 2]:.5f} m, the light there {off[0]:.1e} rad off, the normal {off[1]:.1e}'
         if e:
             err = np.maximum(err, e[:3])
             share.append(e[0])

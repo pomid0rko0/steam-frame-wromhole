@@ -20,7 +20,7 @@ uniform vec4 zone_body[ZONE_BODY * BODY_SLOTS];     // Renderer.set_objects: C, 
 // zone_pixel's, by the body's axes. (Those that may, packed: there is no room for more varyings)
 varying vec4 v_t;
 varying vec4 v_along;           // along; this eye's second texel of fov_warp, what fov_place takes of it; size, further from nought by ZONE_WITHIN if the eye is in the body
-varying flat vec4 v_warp;       // and its first
+varying flat uvec4 v_warp;      // and its first, whole numbers two and two; and the last of v_light
 varying flat vec4 v_span;
 varying flat vec4 v_spin;
 varying flat vec4 v_q0;
@@ -29,12 +29,12 @@ varying flat vec4 v_q2;
 varying flat uvec4 v_h01;
 varying flat uvec4 v_h23;
 varying flat uvec4 v_h45;
-varying flat uvec3 v_h6;        // and how far up w the body's centre is
+varying flat uvec4 v_h6;        // and how far up w the body's centre is, and to where nothing of the floor's texture is before it (Foveation._open)
 varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
 varying flat vec4 v_c;          // that off w's axis
-varying flat uvec4 v_suns;      // the directions to the two universes' suns
-varying flat uvec4 v_up_of;     // and up; its colour
+varying flat uvec4 v_sun_up;    // the directions to the sun and up, unit vectors
+varying flat uvec4 v_light;     // its colour by the horizon's light, by the zenith's, and its own, two of the nine numbers each
 
 const float ZONE_WITHIN = 64.0;
 void vertex() {
@@ -71,7 +71,6 @@ void vertex() {
 			vec4 eye = vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C;
 			bool within = size > 0.0 ? dot(eye, eye) < size * size : all(lessThan(abs(eye * axes), vec4(-size)));
 			v_along = vec4(ray.x, warp.xy, size + (within ? (size < 0.0 ? -ZONE_WITHIN : ZONE_WITHIN) : 0.0));
-			v_warp = texelFetch(fov_warp, ivec2(0, v), 0);
 			v_span = vec4(geo_sincos(of.x).yx, 1.0 / of.y, side);
 			v_spin = texelFetch(zone_ways, row + ivec2(5, 0), 0);
 			v_q0 = texelFetch(zone_ways, row, 0);
@@ -81,37 +80,43 @@ void vertex() {
 			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0));
 			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0));
 			vec4 to_end = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
-			v_h6 = uvec3(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw), floatBitsToUint(C.w));
+			v_h6 = uvec4(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw), floatBitsToUint(C.w), floatBitsToUint(texelFetch(fov_warp, ivec2(2, v), 0).w));
 			v_side = vec4(side * t, 0.0) * axes;
 			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
 			v_c = vec4(C.xyz, 0.0) * axes;
-			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
-			v_up_of = zone_pack(vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z), vec4(zone_body[i + 1].yzw, 0.0));
+			// (the light is that at the body's centre: within a body it changes by less than is to be seen)
+			vec3 nc, horizon, zenith, own = zone_body[i + 1].yzw;
+			float l = geo_l_of(C, nc);
+			look_ambient(l, horizon, zenith);
+			horizon *= own;
+			zenith *= own;
+			v_sun_up = zone_pack_unit(normalize(look_sun4(l)) * axes, vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z));
+			v_light = zone_pack(vec4(horizon, zenith.x), vec4(zenith.yz, own.xy));
+			uvec4 place = uvec4(texelFetch(fov_warp, ivec2(0, v), 0));
+			v_warp = uvec4(place.x | place.y << 16u, place.z | place.w << 16u, packHalf2x16(own.zz), 0u);
 		}
 	}
 }
 
 void fragment() {
-	vec4 p, d, w4 = zone_second_unit(v_en_w), of = zone_second(v_up_of);
+	vec4 p, d, w4 = zone_second_unit(v_en_w);
 	bool within = abs(v_along.w) > 0.5 * ZONE_WITHIN;
 	float way, size = v_along.w - (within ? sign(v_along.w) * ZONE_WITHIN : 0.0);
 	if (!zone_pixel(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way) || behind(FRAGCOORD.xy, v_warp, v_along.yzyz, int(VIEW_INDEX), way)) discard;
+			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way)) discard;
+	if (way > uintBitsToFloat(v_h6.w) && behind(FRAGCOORD.xy, vec4(uvec4(v_warp.x & 0xffffu, v_warp.x >> 16u, v_warp.y & 0xffffu, v_warp.y >> 16u)), v_along.yzyz, int(VIEW_INDEX), way)) discard;
 	// a cube's edges, mixed over a pixel (body.gdshaderinc)
 	float dark = 1.0;
-	vec4 n = p;
+	vec4 n = p / size;
 	if (size < 0.0) {
-		vec3 a = abs(p.xyz), box = p.xyz / -size;
-		n = a.x >= a.y && a.x >= a.z ? vec4(p.x, 0.0, 0.0, 0.0) : (a.y >= a.z ? vec4(0.0, p.y, 0.0, 0.0) : vec4(0.0, 0.0, p.z, 0.0));
+		vec3 a = abs(p.xyz), box = p.xyz / -size, to = vec3(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0, p.z < 0.0 ? -1.0 : 1.0);
+		n = vec4(a.x >= a.y && a.x >= a.z ? vec3(to.x, 0.0, 0.0) : (a.y >= a.z ? vec3(0.0, to.y, 0.0) : vec3(0.0, 0.0, to.z)), 0.0);
 		dark = mix(0.45, 1.0, clamp((look_box_edge(box) - 0.04) / max(way * 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x * -size), 1e-5) + 0.5, 0.0, 1.0));
 	}
-	vec4 N;
-	float l = zone_normal(p, v_c, uintBitsToFloat(v_h6.z), w4, N);
-	vec4 sun = mix(zone_second_unit(v_suns), zone_first_unit(v_suns), look_side(l)), up = zone_first(v_up_of);
-	up -= dot(up, N) * N;
-	sun -= dot(sun, N) * N;
-	n -= dot(n, N) * N;
-	n *= inversesqrt(max(dot(n, n), GEO_TINY20));
-	ALBEDO = dark * look_body(of.xyz, dot(n, sun) * inversesqrt(max(dot(sun, sun), 1e-12)), dot(n, up) * inversesqrt(max(dot(up, up), 1e-12)), -dot(n, d) * inversesqrt(dot(d, d)), l);
+	// lit in the space: by what of its normal, of the sun's direction and of up is along that, off its own normal N, each a unit vector
+	vec4 N = zone_normal(p, v_c, uintBitsToFloat(v_h6.z), w4), sun = zone_first_unit(v_sun_up), up = zone_second_unit(v_sun_up), a = zone_first(v_light), b = zone_second(v_light);
+	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
+	ALBEDO = dark * look_lit(a.xyz, vec3(a.w, b.xy), vec3(b.zw, unpackHalf2x16(v_warp.z).x), per * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
+			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d));
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(geo_view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0)), way);
 }

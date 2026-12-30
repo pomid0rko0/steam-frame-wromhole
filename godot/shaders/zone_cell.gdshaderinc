@@ -1,17 +1,15 @@
 // A cell of the picture of a body in the curved zone (zone_passes.gdshaderinc, ZONE_CELLS): its corners, and where the way of a pixel's ray enters the body.
 // For zone_bodies.gdshader; ref/test_bodies.py takes it too.
 
-// The space's normal at its point p from a body's centre, and its l (geo_sdf, geo_l_of), by the body's axes: up is w's direction by them, and the centre is c off
+// The space's normal at its point p from a body's centre (geo_sdf), by the body's axes: up is w's direction by them, and the centre is c off
 // w's axis and high up it. (Apart: far along a narrow throat what is across is the last digits of the whole)
-float zone_normal(vec4 p, vec4 c, float high_, vec4 up, out vec4 N) {
-	float on = dot(p, up), w = high_ + on, high = abs(w);
+vec4 zone_normal(vec4 p, vec4 c, float high, vec4 up) {
+	float on = dot(p, up), w = high + on;
 	vec4 x = c + p - on * up;
 	float rho = sqrt(max(dot(x, x), 1e-12));
-	vec2 bend = max(vec2(g_prof2.x - rho, high - g_prof.z + g_prof.y * geo_sin(g_prof2.w)), vec2(0.0));
-	float l = rho >= g_prof2.x ? g_prof.w + rho - g_prof2.x : (bend.y == 0.0 ? high : g_prof.z + g_prof.y * (geo_atan2(bend.y, bend.x) - g_prof2.w));
+	vec2 bend = max(vec2(g_prof2.x - rho, abs(w) - g_prof.z + g_prof.y * geo_sin(g_prof2.w)), vec2(0.0));
 	bend *= inversesqrt(max(dot(bend, bend), GEO_TINY20));
-	N = bend.x / rho * x - (w < 0.0 ? -bend.y : bend.y) * up;
-	return w < 0.0 ? -l : l;
+	return bend.x / rho * x - (w < 0.0 ? -bend.y : bend.y) * up;
 }
 
 // Between the vertices and the pixels there is room for few numbers: two half floats a number, or two of -1..1 by 3e-5, which is finer from 0.06 on
@@ -88,8 +86,8 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 	way = m.x + t * m.w;
 	// (the next piece goes on from there: a hair past the end the two are one line)
 	float past = min(5e-3, 0.02 * g_prof.y) + 1e-4;
-	// (and that a number a GPU got wrong on the way here shows no colour that is none: the point is on the body, its corners twice the half side off)
-	return on && way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1 && dot(p, p) + 1e-9 * dot(d, d) < 4.5 * half_ * half_;
+	// (a number a GPU got wrong on the way here shows no colour that is none: it is in p too, and so that is not on the body)
+	return on && way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1;
 }
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that

@@ -113,19 +113,25 @@ vec4 look_sun4(float l) {
 	return mix(b, a, look_side(l));
 }
 
-vec3 look_ambient(float l, float up) {
+void look_ambient(float l, out vec3 horizon, out vec3 zenith) {
 	float k = look_side(l);
-	vec3 zen = mix(LOOK_ZENITH_B, LOOK_ZENITH_A, k);
-	vec3 hor = mix(LOOK_HORIZON_B, LOOK_HORIZON_A, k);
-	return mix(hor, zen, 0.5 + 0.5 * up) * 0.45;
+	zenith = 0.45 * mix(LOOK_ZENITH_B, LOOK_ZENITH_A, k);
+	horizon = 0.45 * mix(LOOK_HORIZON_B, LOOK_HORIZON_A, k);
+}
+
+// the same with the ambient light on it worked out: the horizon's, the zenith's
+vec3 look_lit(vec3 horizon, vec3 zenith, vec3 albedo, float nl, float up, float nv) {
+	float rim = 1.0 - clamp(nv, 0.0, 1.0);
+	return mix(horizon, zenith, 0.5 + 0.5 * up) + albedo * (0.75 * LOOK_SUN * max(nl, 0.0) + 0.25 * rim * rim * rim);
 }
 
 // a body's colour: albedo lit by the sun (nl = n . sun), the sky (up = n . up) and a soft rim
 // toward the edge (nv = n . toward the eye). All of it scales the albedo, so a body keeps its hue
 // to the edge (the stereo checks find the balls by it).
 vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
-	float rim = 1.0 - clamp(nv, 0.0, 1.0);
-	return albedo * (look_ambient(l, up) + 0.75 * LOOK_SUN * max(nl, 0.0) + 0.25 * rim * rim * rim);
+	vec3 horizon, zenith;
+	look_ambient(l, horizon, zenith);
+	return look_lit(albedo * horizon, albedo * zenith, albedo, nl, up, nv);
 }
 
 // gravity on the floor (in g) rho metres along it from the point under the throat's centre:
