@@ -147,7 +147,8 @@ def check():
         # busy, or asleep but for a thread that waits for a page, as a process that comes back from swap.
         # The disk may take longer over that page than the grace (#394). A test cannot make it, but the
         # kernel has whoever makes a child with CLONE_VFORK wait in the same way (state D) until it ends.
-        said = ("import ctypes, os, signal, threading, time; print('PASS a check\\nFAILURES: 0', flush=True)\n"
+        said = ("import ctypes, os, signal, threading, time; launcher = os.getppid()\n"
+                "print('PASS a check\\nFAILURES: 0', flush=True)\n"
                 "end = time.monotonic() + {}\n")
         busy = said + "while time.monotonic() < end: pass\n"
         paging = said + """def wait():
@@ -163,10 +164,14 @@ thread.join()
 assert waited"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
         run("paging", ["-c", paging.format(4, 4), "--headless"], 0, limit=20)
-        # What the launcher did not see is no hang either: the same disk may hold it up too.
-        unseen = "import os; launcher = os.getppid()\n" + busy + \
-                 "os.kill(launcher, signal.SIGSTOP); time.sleep(1.5); os.kill(launcher, signal.SIGCONT); time.sleep(0.5)"
-        run("unseen", ["-c", unseen.format(1.5), "--headless"], 0, limit=20)
+        # What the launcher did not see is no hang either: the same disk may hold it up too. That hides no
+        # hang: the moments for which a thread wakes are not much work in all the time between two looks.
+        hold = "os.kill(launcher, signal.SIGSTOP); time.sleep({}); os.kill(launcher, signal.SIGCONT)\n"
+        run("unseen", ["-c", busy.format(1.5) + hold.format(1.5) + "time.sleep(0.5)", "--headless"], 0, limit=20)
+        held = said.format(30) + "while time.monotonic() < end:\n    " + hold.format(0.25) + """    moment = time.monotonic() + 0.0015
+    while time.monotonic() < moment: pass
+    time.sleep(0.02)"""
+        assert "1 s without work" in run("held", ["-c", held, "--headless"], 124, limit=20)
         assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override
         # the initial success without extending the shutdown grace.
