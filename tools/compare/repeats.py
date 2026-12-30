@@ -126,9 +126,6 @@ def quality(args):
         if name == 'rings':
             prefix = out / f'forward-{limits[0]}' / mode
             wrong['off'] = measure(f'{prefix}_no_tail_{eye}.png', x, y, kind, groups)
-        if mode.endswith('-0'):
-            prefix = out / 'forward-1' / mode
-            wrong['unbounded'] = measure(f'{prefix}_unbounded_{eye}.png', x, y, kind, groups)
         wrong['adaptive'] = wrong[choose(scene, limits)]
         result[mode] = wrong
     print(name, eye, 'max image', last, 'repeats', result['counts']['repeat'], flush=True)
@@ -164,7 +161,7 @@ def timings(out, limits):
                 if (data['images'] != k or data['case'] != name or data['level'] != int(level)
                         or not samples or values.shape != (samples, 7) or not np.isfinite(values).all()
                         or np.any(np.diff(values[:, :3], axis=0) <= 0) or np.any(values[:, 3:5] <= 0)
-                        or np.any((values[:, 6] > 0) != bool(int(level)))):
+                        or np.any(values[:, 6] <= 0)):
                     raise ValueError(f'{prefix}: invalid samples')
                 gpu.append(np.median(values[:, 3]))
                 memory.append(data['buffers'] + data['textures'])

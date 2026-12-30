@@ -24,7 +24,7 @@ const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, metres on the floor
 const START_FORWARD := Vector3(-1.0, 0.0, 0.0)
 const NEAR := 0.01                  # m: the camera's near plane: what comes closer to an eye is cut
 const FAR := 4000.0                 # m: the far plane (far over near well under float32's 1e7, or Godot can't
-                                    # read it back from the projection); the tail's deeper images: zone_tail
+                                    # read it back from the projection)
 const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
 const HIDDEN_FPS := 60              # frames a second while the headset shows none of them
@@ -97,7 +97,7 @@ const BLINK := 0.12               # s for the view to go black, and to come back
 const THROWN := 0.25             # m and radians: the head's jump that hides
 const THROWN_TURN := 0.26
 var _dark := 0.0                 # how much of the view is black
-var _dark_lift := NAN            # the height that waits for it (lift_to)
+var _next_lift := NAN            # the menu's height until the throat gets it (_move_throat)
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
 var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
@@ -108,11 +108,6 @@ var shown := true               # the runtime shows our frames, or there is no r
 var ahead := -1.0               # s the toys were stepped for the next frame, -1: they were not
 var stepped := -1.0             # the same for the frame being drawn (the scene history)
 var lead := 0.0                 # s the toys are ahead of the simulation (the frames' real lengths differ)
-# the first frames are drawn without foveation and with it (Foveation.set_level), then with the
-# menu's: its pipelines compile while the app starts, not at the first switch in the menu (a stall
-# on the Frame, and SteamVR at half rate after it); Renderer does the same for the gravity views
-const WARM_FOVEATION := [0, 1]
-var warm := 0                   # frames of it done
 var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n, frame] (the speed check's cube)
 
 
@@ -201,6 +196,7 @@ func _ready() -> void:
 	renderer.xr = xr
 	camera.add_child(renderer)
 	foveation = renderer.foveation
+	foveation.picture_moved.connect(_take_vis_mask)
 	foveation.target = target
 	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
 
@@ -220,7 +216,10 @@ func _ready() -> void:
 	menu.choices = settings
 	bench.menu = menu
 	add_child(bench)                # first: the menu asks it what it compares
-	origin.add_child(menu)
+	origin.add_child(menu)          # it has the level kept, in a headset
+	if not in_xr:
+		target.size_changed.connect(foveation.resize)
+	foveation.resize()
 
 	place(START_POS, START_FORWARD)
 	if show_check:
@@ -312,10 +311,6 @@ func live_frame(delta: float) -> void:
 		place(START_POS, START_FORWARD)
 	if in_xr:
 		_log_profiles()
-		if warm <= WARM_FOVEATION.size():
-			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
-			warm += 1
-	_blink(delta)
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -429,10 +424,12 @@ func advance(delta: float, input: Controls) -> void:
 func _drawn() -> void:
 	submitted.emit()
 	rate.submitted()
+	var t := Time.get_ticks_usec()
+	if live:
+		_move_throat(get_process_delta_time())
 	var drawn := rate.trace.current
 	if not live or not toys.enabled or await_pose or hold or drawn == null or drawn.paced_ns <= 0:
 		return
-	var t := Time.get_ticks_usec()
 	step_ahead(maxf(drawn.paced_ns / 1e9 - lead, 0.0))
 	drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
 
@@ -618,20 +615,15 @@ func set_length(cylinder: float) -> void:
 	_space_changed()
 
 
-## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
-## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
-## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+## The menu's new height of the centre. The throat gets it once the frame is submitted (_move_throat).
 func lift_to(lift: float) -> void:
-	if is_nan(_dark_lift) and not _throws(lift):
-		_put_lift(lift)
-	else:
-		_dark_lift = lift
+	_next_lift = lift
 
 
-## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
-## going on from the present one, a held stick would call the waiting one back in every frame.
+## The height as the wearer has chosen it, also while it waits. The menu shows it, keeps it and goes on from it: going on from
+## the present one, a held stick would call the waiting one back in every frame.
 func chosen_lift() -> float:
-	return space.lift if is_nan(_dark_lift) else _dark_lift
+	return space.lift if is_nan(_next_lift) else _next_lift
 
 
 ## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
@@ -651,25 +643,32 @@ func _throws(lift: float) -> bool:
 	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
 
 
-## The black before a throw and after it, once a frame.
-func _blink(delta: float) -> void:
-	if not is_nan(_dark_lift):
-		if _dark >= 1.0:           # the frame before was black
-			_put_lift(_dark_lift)
-			_dark_lift = NAN
-		else:
-			_dark = minf(_dark + delta / BLINK, 1.0)
-	elif _dark > 0.0:
-		_dark = maxf(_dark - delta / BLINK, 0.0)
+## The menu's height, between a frame and the toys' step to the next (_drawn). A floor that moves leaves the toys in it or over
+## it, and it is that step that puts them on it: after the step they would be drawn as the floor left them, a decimetre in
+## it when A takes the throat back to LIFT.
+## As the centre sinks to the throat's radius under the floor, no room is left over the floor all along the throat's cylinder at
+## once: who stands in the middle has to go to its mouth, up to 40 m, and up turns by most of a right angle there. The view
+## goes black for that, and comes back in the new place.
+func _move_throat(delta: float) -> void:
+	var was := _dark
+	var throws := not is_nan(_next_lift) and _throws(_next_lift)
+	if throws and _dark < 1.0:
+		_dark = minf(_dark + delta / BLINK, 1.0)
 	else:
-		return
-	renderer.set_dark(_dark)
+		if not is_nan(_next_lift):
+			_put_lift(_next_lift)
+			_next_lift = NAN
+		if not throws:              # else the first frame there is black too
+			_dark = maxf(_dark - delta / BLINK, 0.0)
+	if _dark != was:
+		renderer.set_dark(_dark)
 
 
-## Height of the shared centre above the floor, in metres in either world. A recorded frame (scene/frame.gd) also brings
-## back the height that waited in it and how black the view was.
+## Height of the shared centre above the floor, in metres in either world, at once. In a scene that is drawn before the toys'
+## next step they have to be laid out anew after it. A recorded frame (scene/frame.gd) also brings back the height that waited
+## in it and how black the view was.
 func set_lift(lift: float, waiting := NAN, dark := 0.0) -> void:
-	_dark_lift = waiting
+	_next_lift = waiting
 	if _dark != dark:
 		_dark = dark
 		renderer.set_dark(dark)
@@ -753,18 +752,23 @@ func _on_session_visible() -> void:
 	pace()
 	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_draw_window()
-	_log_vis_mask()
+	_take_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
 
 
-## Whether the runtime gave the hidden area (vis_mask), to godot.log, once.
-func _log_vis_mask() -> void:
-	if vis_mask == null or logged_mask:
+## The hidden area as the runtime has it now (vis_mask), for the passes that work the background out; whether it gave one, to godot.log, once.
+## Reading it back stops a frame. The runtime may change it (the lenses moved apart), which Godot tells nobody: then the eyes' pictures change too, so
+## it is taken with every new picture and whenever the headset is put on.
+func _take_vis_mask() -> void:
+	if vis_mask == null:
 		return
-	logged_mask = true
 	var m := vis_mask.get_base()
 	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
+	foveation.set_hidden(RenderingServer.mesh_surface_get_arrays(m, 0) if on else [])
+	if logged_mask:
+		return
+	logged_mask = true
 	Journal.line("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
 
 

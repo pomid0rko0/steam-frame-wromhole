@@ -42,6 +42,11 @@ func _save_meshes(step: int, n: Vector2i) -> void:
 	draws[step] = n
 
 
+## The rows of 256 groups of a list's dispatch (foveation.gdshaderinc's LIST_ROW), sixteen quads a group
+func _groups(data: PackedInt32Array, at: int) -> int:
+	return data[at + 1] if data[at] == 256 and data[at + 2] == 1 else -1
+
+
 func _check(p: Dictionary, data: PackedInt32Array) -> void:
 	var n: Vector2i = draws.get(seen.back(), Vector2i.ZERO)
 	var route := int(p.l < main.space.Lc and not p.has("along"))
@@ -50,7 +55,7 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 		var cylinder := data[7 + 4 * kind]
 		var general := data[15 + 4 * kind]
 		U.check("a quad once in a list", maxi(general, cylinder) <= 16 * data[3])
-		U.check("dispatch sizes", data[4 + 4 * kind] == ceili(cylinder / 16.0) and data[12 + 4 * kind] == ceili(general / 16.0))
+		U.check("dispatch sizes", _groups(data, 4 + 4 * kind) == ceili(cylinder / 4096.0) and _groups(data, 12 + 4 * kind) == ceili(general / 4096.0))
 		var start := Foveation.TAIL_ARGS + kind * Foveation.COPY_STRIDE
 		var row := data.slice(start, start + Foveation.COPY_STRIDE)
 		var present: bool = p.cube != 0 if kind == 1 else p.balls != 0
@@ -88,9 +93,9 @@ func _check(p: Dictionary, data: PackedInt32Array) -> void:
 		for i in range(16, row.size()):
 			texels += row[i]
 			attempts += row[i] * (i - 16)
-		U.check("both eyes have images", row[4] > 0 and row[5] > 0 and row[4] + row[5] <= row[2])
+		U.check("both eyes have images", row[4] > 0 and row[5] > 0 and row[4] + row[5] <= row[2], str(row.slice(0, 8)))
 		U.check("no overflow in this view", row[3] < 31 and row[6] == 0)
-		U.check("attempts by turn and texel", turns > 0 and turns == row[1] and attempts == turns)
+		U.check("attempts by turn and texel", turns > 0 and turns == row[1] and attempts == turns, str(row))
 		U.check("active texels", row[2] <= texels and texels == row[7] and texels <= row[0] and texels <= 4 * (general + cylinder))
 
 

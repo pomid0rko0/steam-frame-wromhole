@@ -28,15 +28,18 @@ const U := preload("res://tests/util.gd")
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
+# zone_tail.gdshaderinc) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
 # a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
-# Last, looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
+# Then looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
 # one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350).
+# Then at a length where gravity outside is within a few millionths of 1 g, the floor through the zone: the line of 1 g is there twice, and where
+# it is can't be told by how much gravity changes from a pixel to the next (issue #400).
+# Last, with the whole curved zone under the floor, where only the field lines tell of it (issue #401).
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
@@ -68,12 +71,14 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
-		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5]]
+		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5],
+		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -15.0, 2.513, 2.9],
+		[Vector2(6.0, 0.3), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, -5.64]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 5.692, 6.902]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
@@ -81,10 +86,10 @@ const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
-		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]]}
+		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]], 29: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
-# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. 20: issue #335.
-const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
+# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
+const KNOWN := {}
 # After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
 # place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
 # eye does not see all, "unseen" is what bodies it does not in the first picture (both see both kinds at every place
@@ -210,8 +215,10 @@ func _process(_delta: float) -> bool:
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	elif frames == 6:
+		main.foveation.probe_room = 0       # as in the headset's picture, that is so much larger
 	if frames == 14:
-		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
+		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
@@ -222,7 +229,7 @@ func _process(_delta: float) -> bool:
 		shown = frames
 	if shown >= 0 and frames == shown + SETTLE:
 		var prefix: String = OS.get_cmdline_user_args()[0] + "-view"
-		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and main.foveation.enabled == _fov())
+		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and (main.foveation.level > 0) == _fov())
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json", true)
 		U.finish(self, hmd)

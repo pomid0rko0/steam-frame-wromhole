@@ -47,7 +47,7 @@ var menu_transform: Transform3D
 var menu_yaw: float
 var turning: bool
 var lift_held: float     # Menu's: a step from here goes on with the same press
-var lift_waiting: float  # Main._dark_lift and _dark: a height that throws the viewer waits for a black view
+var lift_waiting: float  # Main._next_lift and _dark: the menu's height waits, for a black view if it throws the viewer
 var dark: float
 var timing: FrameTrace.Sample   # original live draw only, updated when its GPU queries return
 var script_ms: float
@@ -160,7 +160,7 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	menu_yaw = m.menu.yaw
 	turning = m.menu.turning
 	lift_held = m.menu.lift_held
-	lift_waiting = m._dark_lift
+	lift_waiting = m._next_lift
 	dark = m._dark
 	script_ms = m.scripts_ms
 	hz = m.rate.rate

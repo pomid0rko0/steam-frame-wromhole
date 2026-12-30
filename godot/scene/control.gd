@@ -77,6 +77,7 @@ func show(frame: Frame, changes: Dictionary) -> void:
 # menu actions between steps, leaving the buttons in Main.advance to affect
 # the *simulated* state. Never send haptics, save settings or start a benchmark.
 func simulate(frame: Frame, previous: Frame) -> void:
+	m._move_throat(previous.dt)       # before the toys' step, as in Main._drawn
 	if frame.ahead >= 0.0:
 		m.step_ahead(frame.ahead)
 	views.select(frame)
@@ -90,7 +91,6 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.smooth_turn = input.smooth_turn
 	if input.gravity_view != previous.settings.gravity_view:
 		m.set_gravity_view(input.gravity_view)
-	m._blink(frame.dt)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
 	# The height chosen, not the one the throat has got to: on its way there it may stop at others, and the view go black.
@@ -116,9 +116,10 @@ static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Tr
 	return pose
 
 
-## In the order of a frame in the headset: the toys' physics since the last one (Main._drawn), the menu, then the rest. The
+## In the order of a frame in the headset: the throat and the toys' physics since the last one (Main._drawn), the menu, then the rest. The
 ## throat moves by the menu's own rows, so all that depends on it comes out as when the wearer holds the stick.
-func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
+func step(start: Frame, args: Dictionary, fraction: float, dt: float, before: float) -> void:
+	m._move_throat(before)
 	m.step_ahead(maxf(dt - m.lead, 0.0))
 	var head := _move(start.head, args.get("head", {}), fraction)
 	views.move(head)
@@ -139,7 +140,6 @@ func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
 		var stick: Array = action.get("stick", [0, 0])
 		hand.stick = Vector2(stick[0], stick[1])
 		hand.down = action.get("buttons", [])
-	m._blink(dt)
 	m.menu.hold_throat(args.get("throat", {}), dt)
 	m.menu_active = m.menu.open
 	m.advance(dt, input)

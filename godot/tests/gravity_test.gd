@@ -10,8 +10,9 @@ extends SceneTree
 ##    the speed check
 ## 5. the pictures: the floor yellow (1 g) far out and under the mouth (1.03 g), the sky
 ##    untouched (but for what comes through the throat); arrows drawn over the view with view 2
-## 7. After moving the centre, field-line images reach a distant floor, are
-##    absent below it, and return as the floor cuts through the throat.
+## 7. After moving the centre, field-line images reach a distant floor, stand over the floor
+##    with the whole throat under it, none seen through it, and stand in the throat as the floor cuts through it.
+## 8. a window made larger is filled to its corners with the same view
 ## With a prefix, saves the pictures it checks.
 
 const U := preload("res://tests/util.gd")
@@ -23,7 +24,7 @@ var step := 0
 var pics := {}
 # [name, where the feet stand on universe A's floor facing -x (chart), degrees up, gravity view]
 # optional last column: centre height. start_lens marks where the floor's quad draws what comes through the curved zone, from the start
-# (floor.gdshaderinc's lens_mark)
+# (Foveation.Shows.LENS)
 const PICS := [["far", Vector3(20.0, 0.0, 0.0), -70.0, 1], ["under", Vector3(2.5, 0.0, 0.0), -70.0, 1],
 		["under_off", Vector3(2.5, 0.0, 0.0), -70.0, 0], ["start_off", Main.START_POS, 0.0, 0],
 		["start_floor", Main.START_POS, 0.0, 1], ["start_arrows", Main.START_POS, 0.0, 2],
@@ -54,11 +55,24 @@ func _process(_delta: float) -> bool:
 	if frames >= 4:
 		var k := (frames - 4) % 3
 		var i := (frames - 4) / 3
-		if i >= PICS.size():
+		if i == PICS.size() and k == 0:
 			_picture_checks()
 			main.set_gravity_view(0)
+			main.set_lift(Main.LIFT)
+			main.place(Main.START_POS, Main.START_FORWARD)
+			main.camera.basis = Basis.IDENTITY
+			root.size = 2 * pics.start_off.get_size()
+		if i == PICS.size() + 1:
+			var large := root.get_texture().get_image()
+			large.convert(Image.FORMAT_RGB8)
+			var size := large.get_size()
+			large.resize(pics.start_off.get_width(), pics.start_off.get_height(), Image.INTERPOLATE_BILINEAR)
+			var far: float = large.compute_image_metrics(pics.start_off, false).mean / 255.0
+			U.check("a larger window is filled with the same view", size == 2 * pics.start_off.get_size() and far < 0.03, "%s, %.4f off on average" % [size, far])
 			U.finish(self)
 			return true
+		if i >= PICS.size():
+			return false
 		var p: Array = PICS[i]
 		if k == 0:
 			if p.size() > 4:
@@ -66,8 +80,7 @@ func _process(_delta: float) -> bool:
 			main.set_gravity_view(p[3])
 			main.place(p[1], Vector3(-1.0, 0.0, 0.0))
 			main.camera.basis = Basis(Vector3.RIGHT, deg_to_rad(p[2]))
-			for m in main.renderer.floor_mats:
-				m.set_shader_parameter("lens_mark", p[0] == "start_lens")
+			main.foveation.shows = Foveation.Shows.LENS if p[0] == "start_lens" else Foveation.Shows.PICTURE
 		elif k == 2:
 			var img := root.get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
@@ -139,9 +152,8 @@ func _control_checks() -> void:
 		main._process(0.0)
 		U.key(KEY_G, false, true)
 		main._process(0.0)
-		seen.append([r.gravity_view, r.floor_mat.shader.resource_path.get_file(), r.arrows_shown])
-	U.check("G cycles the gravity views", seen == [[1, "floor_gravity.gdshader", false], [2, "floor_gravity.gdshader", true],
-			[0, "floor.gdshader", false]], str(seen))
+		seen.append([r.gravity_view, main.foveation.gravity, r.arrows_shown])
+	U.check("G cycles the gravity views", seen == [[1, true, false], [2, true, true], [0, false, false]], str(seen))
 	main.hold = true
 	U.key(KEY_G, true, true)
 	main._process(0.0)
@@ -182,13 +194,15 @@ func _picture_checks() -> void:
 	var high := _diff(pics.high_floor, pics.high_lines, 0.0, 1.0)
 	var low := _diff(pics.low_floor, pics.low_lines, 0.0, 1.0)
 	var cut := _diff(pics.cut_floor, pics.cut_lines, 0.0, 1.0)
-	U.check("field lines after moving the throat: at 70 m, none under the floor, then in the opening",
-			high.y > 0.01 and low.x == 0.0 and cut.y > 0.01,
+	# (they stand 10 m off: the floor nearer than that, the lowest quarter of the view, shows none)
+	var through := _diff(pics.low_floor, pics.low_lines, 0.75, 1.0)
+	U.check("field lines after moving the throat: at 70 m, over the floor with the throat 10 m under it, then in the opening",
+			high.y > 0.01 and low.y > 0.01 and through.x == 0.0 and cut.y > 0.01,
 			"%.2f%%, %.2f%%, %.2f%% of pixels changed" % [100.0 * high.y, 100.0 * low.y, 100.0 * cut.y])
 
 
 ## Between two pictures, over the rows from y0 to y1 (fractions of the height), but where lens (a
-## picture with lens_mark) is blue: (largest difference of a channel, share of pixels that differ by
+## picture of Foveation.Shows.LENS) is blue: (largest difference of a channel, share of pixels that differ by
 ## more than 4/255, share of the rows' pixels compared).
 static func _diff(a: Image, b: Image, y0: float, y1: float, lens: Image = null) -> Vector3:
 	var mx := 0.0

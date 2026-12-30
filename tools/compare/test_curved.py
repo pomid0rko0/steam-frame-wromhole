@@ -23,6 +23,9 @@ import view
 SIZE = 128
 CHECK = field.check     # (setUp puts another in its place)
 ARROW = 0.4             # where round the throat gravity_shown's arrow stands
+# m: the throat's centre so high over the floor that this cuts gravity_shown's line: a pixel is right on the cut, and with
+# foveation one is under the floor and yet nearer than what its texel shows
+LOW = {False: 1.52, True: 1.4}
 SMALL = {'MIN_SEEN': 60, 'MIN_KIND': 60, 'MIN_EDGE': 40, 'MIN_WIDER': 20, 'MIN_MOVED': 100, 'MIN_FIT': 100, 'MAX_BOW': 3.0}        # view.py's in so small a picture; its line's pieces are broad
 
 
@@ -107,16 +110,24 @@ def field_lines():
     """The json's lines as a right app makes them (Renderer.line_chunks), of the throat loaded: traced here."""
     v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'wide': 0.03, 'edge': 0.008, 'arrow': [0.24, 0.12],
          'vertices': [], 'data': []}
-    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow
-    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068, 0, 0], [0.068, -0.008, 1, 0, 0.068, -0.008, 0, 0]]
-    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03, 0, 0], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166, 0, 0], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106, 0, 0]]
-    none = [-1, -1, -1, 0, 0, 0, 0, 0]
-    top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
+    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow; each corner's
+    # height over the throat's centre goes after them
+    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068], [0.068, -0.008, 1, 0, 0.068, -0.008]]
+    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106]]
+    none = [-1, -1, -1, 0, 0, 0]
+    top, reach = field.start(v), int(curved.Rout + v['reach'])
 
     def way(p):
         t = field.force(*p)
         t = t / max(np.linalg.norm(t), 1e-300)
         return np.array([t[0], t[1] / curved.r_of(p[0])])
+
+    def onto(p, step):
+        b = way(p + step / 2 * way(p))
+        return p + step * way(p + step / 2 * b)
+
+    def over(p):
+        return curved.r_of(p[0]) * np.cos(p[1]) + curved.lift
 
     def corners(p, out, across, up):
         # points (out, across) metres off p, along the direction up and across it
@@ -125,20 +136,22 @@ def field_lines():
     for side in (1, -1):
         for i in range(-reach, reach + 1):
             points = [np.array([side * (np.hypot(i, top) - curved.Rout + curved.L), np.arctan2(i, top)])]
-            while curved.r_of(points[-1][0]) * np.cos(points[-1][1]) + curved.lift > 1e-9:
+            last = False
+            while not last:
                 p = points[-1]
-                step = min(0.2, np.hypot(p[0], curved.rho0 * np.sin(p[1])))
-                if step < 1e-6:
+                zero = np.hypot(p[0], curved.rho0 * np.sin(p[1]))
+                if zero < 1e-6:
                     break
-                a = way(p)
-                b = way(p + step / 2 * a)
-                to = p + step * way(p + step / 2 * b)
-                low, high = 0.0, 1.0
-                for _ in range(40 if curved.r_of(to[0]) * np.cos(to[1]) + curved.lift < 0 else 0):
-                    middle = (low + high) / 2
-                    q = p + middle * (to - p)
-                    low, high = (middle, high) if curved.r_of(q[0]) * np.cos(q[1]) + curved.lift > 0 else (low, middle)
-                points.append(p + high * (to - p))
+                # what is left to the floor or the place without gravity, once that is within two steps, evenly divided
+                left = min(0.4, zero)
+                lands = over(onto(p, left)) <= 0
+                low = 0.0
+                for _ in range(40 if lands else 0):
+                    middle = (low + left) / 2
+                    low, left = (middle, left) if over(onto(p, middle)) > 0 else (low, middle)
+                step = left / np.ceil(left / 0.2)
+                last = lands and step == left
+                points.append(onto(p, step))
             points = np.array(points)
             d = np.diff(points, axis=0) * np.c_[np.ones(len(points) - 1), curved.r_of(points[1:, 0] / 2 + points[:-1, 0] / 2)]
             along = np.r_[0, np.cumsum(np.linalg.norm(d, axis=1))]
@@ -157,7 +170,7 @@ def field_lines():
                 for l, a, p, arrow, said in rows:
                     shade = 1.15 * field.palette(field.level(p[:1], np.array([[0, np.sin(p[1]), np.cos(p[1])]])))[0]
                     v['vertices'] += [l, np.sin(a), np.cos(a), arrow]
-                    v['data'] += [*shade, arrow, *said]
+                    v['data'] += [*shade, arrow, *said, curved.r_of(l) * np.cos(a), 0]
     return v
 
 
@@ -317,12 +330,12 @@ class Curved(unittest.TestCase):
 
     def test_field_lines(self):
         check = patch.object(view.field, 'check', CHECK)
-        for lift in (5.0, 1.0, -2.0):
+        for lift in (5.0, 1.0, -2.0, -5.64):
             data = scene(False)
             data['lift'] = lift
             curved.load(data)
             data['view'] = {'lines': field_lines()}
-            for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
+            for limits, right in (({'MAX_ASIDE': field.MAX_ASIDE}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_SIZE': 1.0}, False), ({'MAX_TILT': 1.1}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
                 text = io.StringIO()
@@ -396,6 +409,30 @@ class Curved(unittest.TestCase):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
+
+    def test_a_line_under_the_floor(self):
+        # one pixel of it is a fault, right next to the rest of the line; where the floor cuts the line either is right
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
+                pre = Path(tmp) / 'crv-view'
+                draw_view(pre, {**gravity_shown(scene(fovea)), 'lift': LOW[fovea]})
+                e, left = view.Expected(0), Path(f'{pre}_app_left.png')
+                img = np.asarray(Image.open(left)).astype(int)
+                # (of all under the floor the pixel nearest to it, that the way of the light would not hide)
+                q = lines.Pieces(0)
+                low = np.flatnonzero((q.high < -q.hair) & ((not fovea) | (q.way <= e.reach.ravel()[q.pixel])))
+                k = low[np.argmax(q.high[low])]
+                y, x = divmod(q.pixel[k], SIZE)
+                self.assertTrue(view.grown(e.any_line)[y, x])
+                one = img.copy()
+                one[y, x] = curved.srgb(q.colour[k:k + 1]).round()
+                self.assertTrue(fovea or e.maybe.any())
+                either = np.where(e.maybe[..., None], e.other, img).round()
+                for picture, verdict in ((img, 'PASS'), (either, 'PASS'), (one, 'FAIL')):
+                    Image.fromarray(picture.astype(np.uint8)).save(left)
+                    verdicts, text = self.judge(pre, view, ('left',))
+                    self.assertEqual(verdicts, [verdict], text)
+                self.assertIn('wrong: lines under the floor', text)
 
     def test_a_body_the_app_took_for_a_flat_one(self):
         # its rays are followed all the same: what is not in the picture is missing

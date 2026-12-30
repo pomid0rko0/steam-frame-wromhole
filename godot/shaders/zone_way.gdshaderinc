@@ -1,5 +1,5 @@
 // Which rays of an eye are clear of the floor all through the curved zone, by their angle off its outward radial
-// direction (docs/geometry.md, «Пол»): foveation.gdshaderinc's ZONE_FLOOR works it out once a frame, after
+// direction (docs/geometry.md, «Пол»): foveation.gdshaderinc's CLEAR works it out once a frame, after
 // geo.gdshaderinc. A ray keeps to its plane through the throat's centre. Its way runs in pieces, each with |l| monotone
 // and in a closed form or by the sweep's table: 0 the straight approach, 1 a fillet inward, 2 the cylinder, 3 a fillet
 // outward, 4 straight away. Along it the turn psi grows.
@@ -26,7 +26,7 @@ struct ZonePath {
 // r - rho0) there. Only the pieces in may (bits) have their starts worked out, and those before them.
 ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma, uint may) {
 	ZonePath z;
-	float Lc = g_prof.z, L = g_prof.w, Rout = g_prof2.x;
+	float Lc = g_prof.z, L = g_prof.w;
 	float le = abs(el);
 	bool inward = ca < 0.0;
 	z.g = geo_leg(b, sigma);
@@ -46,13 +46,11 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
 	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
-		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
-		float qe = sqrt(max(gap * (eye.x + b), 0.0));
-		float dq = (eye.x - Rout) * (eye.x + Rout) / max(qR + qe, GEO_TINY20);
+		vec3 to = geo_to_zone(eye, b, gap);
 		z.first = 0;
 		z.eye.y = z.g.xL;
-		z.to1 = dq;
-		z.at2 = vec2(geo_atan2(b * dq, b * b + qR * qe), dq) + S;
+		z.to1 = to.x;
+		z.at2 = vec2(geo_atan2(b * to.x, b * b + to.y * to.z), to.x) + S;
 	} else if (le > Lc) {
 		z.eye.y = min(geo_leg_x(z.g, vec2(eye.y, sqrt(gap / (2.0 * g_prof.y)))), z.g.xL);
 		vec2 E, se;
@@ -97,10 +95,17 @@ vec2 zone_floor_at(ZonePath z, int k, float s) {
 	return vec2(k == 1 ? z.at2.x - pl.x : zone_at3(z).x + pl.x, g_prof.x + 2.0 * g_prof.y * se.x * se.x);
 }
 
+// Those that no turn brings to the floor at r or nearer to the middle: the circle of r in the ray's plane stays above it,
+// t.z^2 + en.z^2 < (lift / r)^2
+vec2 zone_round_clear(float r, float up) {
+	float over = g_lift / r;
+	return over > abs(up) ? sqrt((over - up) * (over + up)) * vec2(-1.0, 1.0) : vec2(1e9, -1e9);
+}
+
 // Those of the part of a way with a, m and b (each psi, r) at its start, half way and end, by the least of lift / r +
 // en.z cos(psi) and the sines there; each by the three, a parabola's height over the line of its ends further.
 vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
-	if (abs(b.x - a.x) > 1.5) return vec2(1e9, -1e9);
+	if (abs(b.x - a.x) > 1.5) return zone_round_clear(max(max(a.y, b.y), m.y), up);
 	vec3 over = g_lift / vec3(a.y, m.y, b.y) + up * vec3(geo_cos(a.x), geo_cos(m.x), geo_cos(b.x)), sn = vec3(geo_sin(a.x), geo_sin(m.x), geo_sin(b.x));
 	float least = min(min(over.x, over.y), over.z) - 0.5 * abs(over.x + over.z - 2.0 * over.y), bow = 0.5 * abs(sn.x + sn.z - 2.0 * sn.y);
 	float hi = max(max(sn.x, sn.y), sn.z) + bow, lo = min(min(sn.x, sn.y), sn.z) - bow;
@@ -109,9 +114,11 @@ vec2 zone_part_clear(vec2 a, vec2 m, vec2 b, float up) {
 }
 
 // The two for the rays of an eye chi off its outward radial direction, by parts of their way; and how far they turn in
-// all, and on which side of the photon sphere they are and where the eye is on the way
+// all, and on which side of the photon sphere they are and where the eye is on the way. Of the parts every step-th from `from` on: those of the
+// others may be worked out side by side (foveation.gdshaderinc's CLEAR), the rest of the four numbers is the same
 const int ZONE_FLOOR_PARTS = 16;
-vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
+vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi, int from, int step_) {
+	if (g_lift >= g_prof2.x) return vec4(-1e9, 1e9, 0.0, 0.0);     // the whole zone is over the floor
 	ZonePath z = zone_way(el, eye, en, chi);
 	vec2 clear = vec2(-1e9, 1e9);
 	if (z.first != 4) for (int k = max(z.first, 1); k <= 3; k++) {
@@ -122,15 +129,14 @@ vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
 		if (eye_on && k == 1) st.y = z.eye.y;
 		if (eye_on && k == 3) st.x = z.eye.y;
 		if (eye_on && k == 2) st = z.dl2 > 0.0 ? vec2(z.l2, st.y) : vec2(st.x, z.l2);
-		vec2 a = zone_floor_at(z, k, st.x);
-		for (int j = 0; j < ZONE_FLOOR_PARTS; j++) {
+		for (int j = from; j < ZONE_FLOOR_PARTS; j += step_) {
+			vec2 a = zone_floor_at(z, k, mix(st.x, st.y, float(j) / float(ZONE_FLOOR_PARTS)));
 			vec2 m = zone_floor_at(z, k, mix(st.x, st.y, (float(j) + 0.5) / float(ZONE_FLOOR_PARTS)));
 			vec2 b = zone_floor_at(z, k, mix(st.x, st.y, float(j + 1) / float(ZONE_FLOOR_PARTS)));
 			if (g_lift < max(max(a.y, b.y), m.y)) {
 				vec2 c = zone_part_clear(a, m, b, en.z);
 				clear = vec2(max(clear.x, c.x), min(clear.y, c.y));
 			}
-			a = b;
 		}
 	}
 	return vec4(clear, z.at4.x, float(z.first) + (z.passes ? 8.0 : 0.0));
@@ -139,10 +145,10 @@ vec4 zone_chi_clear(float el, vec3 eye, vec3 en, float chi) {
 // And for all the rays between two such, a and b: past both by a quarter of what they are apart, and as they turn
 // apart by d by its square (next to the photon sphere, down a long throat, between two rays 0.2 apart both bend 3 d^2 / 8
 // past them: twice that). Closer to the photon sphere the turns of the two tell nothing of those between them, so that
-// none is clear for sure (x > y)
-vec2 zone_span_clear(vec4 a, vec4 b) {
+// only those are clear for sure that no turn brings to the floor (x > y: none)
+vec2 zone_span_clear(vec4 a, vec4 b, float up) {
 	float d = abs(a.z - b.z);
-	if (a.w != b.w || d > 0.3) return vec2(1e9, -1e9);
+	if (a.w != b.w || d > 0.3) return zone_round_clear(g_prof2.x, up);
 	vec2 c = vec2(max(a.x, b.x), min(a.y, b.y));
 	// (a plane's t.z is 1 at most: past 10 or so the number bounds none, however far off it is)
 	return c + (0.25 * abs(a.xy - b.xy) + 0.75 * d * d * (1.0 + min(c * c, vec2(100.0))) + 1e-4) * vec2(1.0, -1.0);
