@@ -44,9 +44,6 @@ bool behind_quad(float way, vec2 pixel, vec4 w0, vec4 w1, int v) {
 	ivec3 at = ivec3(ivec2(fov_place(pixel - w0.xy, w0, w1)), v);
 	float to = texelFetch(fov_tex, at, 0).a, near = way * (1.0 - BEHIND_NEARER);
 	if (to >= near) return false;
-#ifdef TRIAL_ONE
-	return true;
-#endif
 	const ivec3 X = ivec3(1, 0, 0), Y = ivec3(0, 1, 0);
 	vec4 next = abs(vec4(texelFetch(fov_tex, at + X, 0).a, texelFetch(fov_tex, at - X, 0).a, texelFetch(fov_tex, at + Y, 0).a, texelFetch(fov_tex, at - Y, 0).a) - to);
 	return to + min(next.x, next.y) + min(next.z, next.w) < near;
