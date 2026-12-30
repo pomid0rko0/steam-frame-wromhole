@@ -113,6 +113,10 @@ const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
 # by its own texels, many times as long as these pixels, and loses an image thinner than one (issue #309). The place's other picture shows all
 const FINE_PLACE := 8
 const FINE_VIEW := Vector4(-1.142, -0.209, -0.583, 0.373)
+# A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
+# that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
+# look_body: the sky, the sun and the rim), and this is 0.67 of white.
+const SHADE := 0.84
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -271,7 +275,7 @@ func _view() -> void:
 	for b: Array in LINE_BALLS:
 		var P: Vector3 = b[1]
 		_objects[0].append(sp.embed(b[0] * (P.length() - sp.Rout + sp.L), P.normalized()))
-		_objects[1].append(Vector4(4.0, 0.0, 0.0, b[2]))
+		_objects[1].append(_ball(b[2]))
 	main.renderer.set_objects(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4])
 	main.renderer.show_scene(true)
 	main.set_gravity_view(2)
@@ -315,11 +319,11 @@ func _bodies() -> void:
 	if crowd:
 		for b: Array in angles.bodies.balls:
 			pos.append(b[0])
-			col.append(Vector4(4.0, 0.0, 0.0, b[1].w))
+			col.append(_ball(b[1].w))
 		for c: Array in angles.bodies.cubes:
 			cpos.append(c[0])
 			axes.append_array([c[1], c[2]])
-			ccol.append(Vector4(0.0, 4.0, 0.0, c[3].w))
+			ccol.append(_cube(c[3].w))
 		_submit(pos, col, cpos, axes, ccol)
 		return
 	# on the axis, a little off it (the line still through them)
@@ -329,7 +333,7 @@ func _bodies() -> void:
 	var off := _normal_to(hn) * 0.02
 	var ab := sp.embed(hl - side * AXIS_BALL[0], (hn + off).normalized())
 	pos.append(ab)
-	col.append(Vector4(4.0, 0.0, 0.0, AXIS_BALL[1]))
+	col.append(_ball(AXIS_BALL[1]))
 	var al: float = hl - side * AXIS_CUBE[0]
 	var an := (hn - off).normalized()
 	var ae1 := _normal_to(an)
@@ -338,7 +342,7 @@ func _bodies() -> void:
 	axes.append(sp.embed_vector(al, an, Vector4(0.0, cos(aa) * ae1.x + sin(aa) * ae2.x, cos(aa) * ae1.y + sin(aa) * ae2.y, cos(aa) * ae1.z + sin(aa) * ae2.z)).normalized())
 	axes.append(sp.embed_vector(al, an, Vector4(0.6, 0.8 * (-sin(aa) * ae1.x + cos(aa) * ae2.x), 0.8 * (-sin(aa) * ae1.y + cos(aa) * ae2.y), 0.8 * (-sin(aa) * ae1.z + cos(aa) * ae2.z))).normalized())
 	cpos.append(sp.embed(al, an))
-	ccol.append(Vector4(0.0, 4.0, 0.0, AXIS_CUBE[1]))
+	ccol.append(_cube(AXIS_CUBE[1]))
 	for c: Array in NEAR_AXIS_CUBES:
 		_near_axis_cube(sp, hp, head, c, cpos, axes, ccol)
 	_objects = [pos, col, cpos, axes, ccol]
@@ -355,7 +359,7 @@ func _head_bodies(out: Array, balls: Array, cubes: Array) -> void:
 	for b: Array in balls:
 		var g := _walk(sp, hp, head.basis * b[0])
 		out[0].append(sp.embed(g[0], g[1]))
-		out[1].append(Vector4(4.0, 0.0, 0.0, b[1]))    # saturated: shading and the rim stay red
+		out[1].append(_ball(b[1]))
 	for c: Array in cubes:
 		var turn: Basis = head.basis * Basis.from_euler(c[2])
 		var g := _walk(sp, hp, head.basis * c[0])
@@ -363,7 +367,7 @@ func _head_bodies(out: Array, balls: Array, cubes: Array) -> void:
 		for ax in [turn.x, turn.y]:
 			var A: Vector4 = ax.x * g[2][0] + ax.y * g[2][1] + ax.z * g[2][2]
 			out[3].append(sp.embed_vector(g[0], g[1], A).normalized())
-		out[4].append(Vector4(0.0, 4.0, 0.0, c[1]))
+		out[4].append(_cube(c[1]))
 
 
 ## The bodies at points of the space, after those in out (set_objects' arguments): they stand where
@@ -378,7 +382,7 @@ func _world_bodies(out: Array) -> void:
 	var lc0 := 0.5 * main.LENGTH
 	for b: Array in PIT_BALLS if PLACES.find(place) == PIT else WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
 		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
-		col.append(Vector4(4.0, 0.0, 0.0, b[2]))
+		col.append(_ball(b[2]))
 	for c: Array in WORLD_CUBES:
 		var n: Vector3 = (c[1] as Vector3).normalized()
 		var cl := sp.carried_l(c[0], lc0)
@@ -389,7 +393,7 @@ func _world_bodies(out: Array) -> void:
 		for ax in [cos(a) * e1 + sin(a) * e2, -sin(a) * e1 + cos(a) * e2]:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
-		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
+		ccol.append(_cube(c[2]))
 	out.assign([pos, col, cpos, axes, ccol])
 
 
@@ -453,7 +457,20 @@ func _near_axis_cube(sp: WormholeSpace, hp: Array, head: Transform3D, c: Array, 
 	for x: Vector4 in ax:
 		axes.append(sp.embed_vector(al, nc, x).normalized())
 	cpos.append(sp.embed(al, nc))
-	ccol.append(Vector4(0.0, 4.0, 0.0, half))
+	ccol.append(_cube(half))
+
+
+## A ball's colour and radius, a cube's colour and half size, as set_objects takes them.
+static func _ball(radius: float) -> Vector4:
+	return Vector4(SHADE, 0.0, 0.0, radius)
+
+
+static func _cube(half: float) -> Vector4:
+	return Vector4(0.0, SHADE, 0.0, half)
+
+
+static func _rgb(colour: Vector4) -> Array:
+	return [colour.x, colour.y, colour.z]
 
 
 static func _normal_to(n: Vector3) -> Vector3:
@@ -472,11 +489,11 @@ func _dump(path: String, view := false) -> void:
 	d.zone = []
 	for i in _objects[0].size():
 		d.zone.append(main.renderer.ball_in_zone(_objects[0][i], _objects[1][i].w))
-		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w})
+		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w, "colour": _rgb(_objects[1][i])})
 	for i in _objects[2].size():
 		d.zone.append(main.renderer.cube_in_zone(_objects[2][i], _objects[3][2 * i], _objects[3][2 * i + 1], _objects[4][i].w))
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
-				"half": _objects[4][i].w})
+				"half": _objects[4][i].w, "colour": _rgb(_objects[4][i])})
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])

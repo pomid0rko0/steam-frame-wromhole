@@ -90,6 +90,7 @@ var notice_text := ""           # a button's setting on the line below for a whi
 var notice_left := 0.0
 var was := {}                   # buttons down last frame (handle_input)
 var slid := false               # a sliding row changed since its direction was let go: kept then
+var lift_held := 0.0            # s the height's row has been held, negative: to the left; 0: let go (LiftRow.approach)
 var dir_held := Vector2i.ZERO   # the direction held (_direction)
 var held_for := 0.0             # s it has been held: then it repeats
 var armed := true               # a direction let go once since the menu opened (a stick out to walk does not act)
@@ -246,10 +247,7 @@ func handle_input(dt: float, input: Controls) -> bool:
 		if not armed:
 			armed = dir == Vector2i.ZERO
 		elif dir.x != 0 and slides:
-			if dir != dir_held:
-				held_for = 0.0
 			rows[cursor].slide(dir.x, dt)
-			held_for += dt
 			slid = true
 			refresh()
 		elif dir != Vector2i.ZERO:
@@ -272,6 +270,7 @@ func handle_input(dt: float, input: Controls) -> bool:
 			right.tick()
 	if slid and dir.x == 0:
 		slid = false
+		lift_held = 0.0
 		_slid()
 	dir_held = dir
 	return was_open or open
@@ -458,6 +457,24 @@ func _place() -> void:
 	y -= bench_h
 	hint_label.position = Vector3(name_x, y - GAP, 0.0)
 	(cursor_quad.mesh as QuadMesh).size = Vector2(w - GAP, ROW_H * 0.96)
+
+
+## A step under control (scene/control.gd) holds the throat's rows for dt seconds, each towards its value in to, by its name
+## in a recorded frame's settings. One without a value is let go. Nothing is kept for the next start, and the rest
+## of the menu stays as the frame has it.
+func hold_throat(to: Dictionary, dt: float) -> void:
+	if not to.has("lift_m"):
+		lift_held = 0.0
+	var lines: Array = drawn.lines.duplicate(true)
+	for r in rows:
+		if to.has(r.key + "_m"):
+			(r as ThroatRow).approach(to[r.key + "_m"], dt)
+			for line: Array in lines:
+				if line[0] == r.name_text():
+					line[2] = r.text(0)
+	if lines != drawn.lines:
+		drawn = drawn.merged({"lines": lines}, true)
+		_draw_rows()
 
 
 ## Draw the settings as they are now. drawn is a new value every time: a recorded frame keeps it.
@@ -818,6 +835,14 @@ class ThroatRow extends Row:
 	func slides() -> bool:
 		return true
 
+	func slide(dir: int, dt: float) -> void:
+		if dir != 0:
+			approach(dir * INF, dt)
+
+	## Held for dt seconds more, towards the value to and no further.
+	func approach(_to: float, _dt: float) -> void:
+		pass
+
 	func act() -> bool:
 		reset()
 		menu._slid()
@@ -833,10 +858,13 @@ class LengthRow extends ThroatRow:
 		var m := 2.0 * menu.main.space.Lc
 		return ("%.1f м" % m).replace(".", ",") if m < 9.95 else "%d м" % roundi(m)
 
-	func slide(dir: int, dt: float) -> void:
-		var m := 2.0 * menu.main.space.Lc + LENGTH_PAD
-		m *= exp(dir * LENGTH_RATE * dt)
-		menu.main.set_length(clampf(m - LENGTH_PAD, 0.0, WormholeSpace.LENGTH_MAX))
+	func approach(to: float, dt: float) -> void:
+		var m := 2.0 * menu.main.space.Lc
+		var goal := clampf(to, 0.0, WormholeSpace.LENGTH_MAX)
+		if m == goal:
+			return
+		var next := (m + LENGTH_PAD) * exp(signf(goal - m) * LENGTH_RATE * dt) - LENGTH_PAD
+		menu.main.set_length(minf(next, goal) if goal > m else maxf(next, goal))
 
 	func reset() -> void:
 		menu.main.set_length(menu.main.LENGTH)
@@ -850,11 +878,16 @@ class LiftRow extends ThroatRow:
 	func text(_i: int) -> String:
 		return ("%.2f м" % menu.main.chosen_lift()).replace(".", ",")
 
-	func slide(dir: int, dt: float) -> void:
-		var t := menu.held_for
-		var steps := ceili((t + dt) * DIVISIONS) - ceili(t * DIVISIONS)
-		var tick := roundi(menu.main.chosen_lift() * DIVISIONS) + steps * dir
-		menu.main.lift_to(float(tick) / DIVISIONS)
+	func approach(to: float, dt: float) -> void:
+		var at := roundf(menu.main.chosen_lift() * DIVISIONS)
+		var goal := roundf(to * DIVISIONS)
+		var dir := signf(goal - at)
+		var t := maxf(dir * menu.lift_held, 0.0)       # held the other way before: a new press
+		menu.lift_held = dir * (t + dt)
+		var steps := ceilf((t + dt) * DIVISIONS) - ceilf(t * DIVISIONS)
+		var next := move_toward(at, goal, steps) / DIVISIONS
+		if next != menu.main.chosen_lift():
+			menu.main.lift_to(next)
 
 	func reset() -> void:
 		menu.main.lift_to(menu.main.LIFT)
