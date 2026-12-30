@@ -234,14 +234,15 @@ func _ready() -> void:
 
 	if monitor:
 		add_child(monitor)
-	RenderingServer.frame_post_draw.connect(_drawn)
+	RenderingServer.frame_post_draw.connect(_sched_wrap)
+	add_child(Last.new(_sched_processed))
 	tree_exiting.connect(_leave)
 
 
 ## The children have left by now, with their last lines.
 func _leave() -> void:
-	if RenderingServer.frame_post_draw.is_connected(_drawn):
-		RenderingServer.frame_post_draw.disconnect(_drawn)
+	if RenderingServer.frame_post_draw.is_connected(_sched_wrap):
+		RenderingServer.frame_post_draw.disconnect(_sched_wrap)
 	Engine.max_fps = 0
 	Journal.stop()
 
@@ -298,10 +299,87 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if wear:
 		wear.poll()
+	_marks = [_mark()]
 	started_us = Time.get_ticks_usec()
 	parts_ms.fill(0.0)
 	drive.call(delta)
 	scripts_ms = (Time.get_ticks_usec() - started_us) / 1000.0
+
+
+## The trial: where one stretch of the main thread ends and the next begins: [us, waited us; ran us; us, waited us].
+## The kernel brings "ran" up to date as it takes the thread off its processor, hence the shortest sleep.
+static func _mark() -> PackedInt64Array:
+	var a := _pair()
+	OS.delay_usec(1)
+	var ran := _schedstat(0)
+	var b := _pair()
+	return PackedInt64Array([a[0], a[1], ran, b[0], b[1]])
+
+
+static func _pair() -> PackedInt64Array:
+	return PackedInt64Array([Time.get_ticks_usec(), _schedstat(1)])
+
+
+static func _schedstat(i: int) -> int:
+	var f := FileAccess.open("/proc/thread-self/schedstat", FileAccess.READ)
+	return f.get_line().get_slice(" ", i).to_int() / 1000 if f else 0
+
+
+## How many pages of memory this thread has had to wait for, and how many pipelines the renderer has compiled.
+static func _waits() -> PackedInt64Array:
+	var f := FileAccess.open("/proc/thread-self/stat", FileAccess.READ)
+	var stat := f.get_line().get_slice(") ", 1).split(" ") if f else PackedStringArray()
+	var made := 0
+	for what: RenderingServer.RenderingInfo in [RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS, RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_MESH,
+			RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE, RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW,
+			RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION]:
+		made += RenderingServer.get_rendering_info(what)
+	return PackedInt64Array([stat[7].to_int() + stat[9].to_int() if stat.size() > 9 else 0, made])
+
+
+var sched := []
+var _had := PackedInt64Array([0, 0])
+var _marks := []
+
+
+## After the last node's _process.
+class Last:
+	extends Node
+	var note: Callable
+	func _init(f: Callable) -> void:
+		process_priority = 1000
+		note = f
+	func _process(_delta: float) -> void:
+		note.call()
+
+
+func _sched_processed() -> void:
+	_marks.append(_mark())
+	_marks.append(_mark())
+
+
+## The scripts before the draw, nothing, the draw with all around it, the scripts after it: wall, without a processor,
+## asleep, ms each. Then the length, the toys' part, their physics ahead, how many toys, how many awake; pages waited for
+## and pipelines compiled since the last frame.
+func _sched_wrap() -> void:
+	_marks.append(_mark())
+	_drawn()
+	_marks.append(_mark())
+	if _marks.size() != 5 or bench.phase != "tour" or bench.play == null or bench.play.step.is_empty():
+		return
+	var text := "hold %s" % bench.play.step.what
+	for i in 4:
+		var a: PackedInt64Array = _marks[i]
+		var b: PackedInt64Array = _marks[i + 1]
+		var wall := b[0] - a[3]
+		var waited := b[1] - a[4]
+		text += "|%.3f %.3f %.3f" % [wall / 1000.0, waited / 1000.0, maxi(wall - waited - (b[2] - a[2]), 0) / 1000.0]
+	var all := toys.world.balls + toys.world.cubes
+	var have := _waits()
+	sched.append(text + "|%.3f|%.3f %.3f|%d %d|%d %d" % [2.0 * space.Lc, parts_ms[2], rate.trace.current.ahead_ms if rate.trace.current else 0.0,
+			all.size(), all.filter(func(b: BallWorld.Body) -> bool: return not BallWorld.asleep(b)).size(),
+			have[0] - _had[0], have[1] - _had[1]])
+	_had = have
 
 
 func live_frame(delta: float) -> void:
