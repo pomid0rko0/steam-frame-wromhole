@@ -55,9 +55,9 @@ const SOLVES := 400.0 * 144.0
 const SOLVED := 1e-4
 # What _make_room leaves to the solver: two that the change has brought no deeper into each other than PARTS (m). To part them all
 # would come to the same and take a thousand lines of script more (tests/length_hold_test.gd).
-# And one for whom there is no free place within LEAP times what it was brought in by, or carried anyhow. Without a limit a toy
-# went right round its neighbour, up to 1.2 m, for a few millimetres (tests/floor_closing_test.gd). At 2 some are left 10 cm in
-# each other for a frame or two. From 3 on the tests pass: the more, the oftener one goes far at a stroke.
+# And one for whom there is no free place within LEAP times what it was brought in by, nor as near as it was carried. Without a
+# limit a toy went right round its neighbour, up to 1.2 m, for a few millimetres. At 3 one of the densest pile the throat lets out
+# is left 17 cm in another, at 6 one leaps by 0.37 m out of a pile as the throat opens (tests/floor_closing_test.gd).
 const PARTS := 0.005
 const LEAP := 4.0
 const SAME_POINT := 0.01             # of a cube's half size: a contact this near one of the last substep is the same
@@ -410,8 +410,10 @@ func shifted(old_lift: float) -> void:
 ## One that the change has carried far comes by as much later: those whom the throat lets out come to its mouth from inside, and
 ## put first, for they are the nearest to the middle there, they would make all who lie by the mouth jump by their size, up to
 ## 1.3 m. Carried so far, they may as well go on past those.
-## If the first free place is farther than LEAP times what the change has brought a toy in by or carried it, whichever is more,
-## it stays where it was and the solver parts them. (Without going back it would stop halfway, deep in another.)
+## If the first free place is farther than LEAP times what the change has brought a toy in by, and farther than it was carried
+## anyhow, it stays where it was and the solver parts them. (Without going back it would stop halfway, deep in another.) What it
+## was brought in by is counted over all those before it: where many are put to one point, they need a row as long as all of
+## them, and one that has come a little into a neighbour does not go round the row behind that.
 ## The floor itself this only looks at by its slope: the physics of this same frame finds it. was: [l, its centre in R^4] of
 ## each before the change. The answer is how many others one has had to pass, the most: none may run out of tries (2 for each).
 func _make_room(toys: Array, was: Array) -> int:
@@ -422,11 +424,18 @@ func _make_room(toys: Array, was: Array) -> int:
 	var order := range(toys.size())
 	order.sort_custom(func(i: int, j: int) -> bool: return turn[i] < turn[j])
 	var placed: Array[int] = []
+	var brought := PackedFloat32Array()         # how deep the change has brought each into those before it, all together
+	brought.resize(toys.size())
+	for i: int in order:
+		for j in placed:
+			if here.at[i].distance_to(here.at[j]) < here.reach[i] + here.reach[j] - PARTS and here.deeper(i, j, PARTS):
+				brought[i] += minf(here.deep, here.brought(i, j))
+		placed.append(i)
+	placed.clear()
 	var most_past := 0
 	for i: int in order:
 		var from := here.place(i)
 		var carried := here.carried(i)
-		var due := 0.0
 		# (it passes each of them once, and seldom comes back into one by a little)
 		for past in 2 * placed.size() if toys[i].held == &"" else 0:
 			var most := PARTS            # how deep the change has brought it into that one
@@ -441,10 +450,13 @@ func _make_room(toys: Array, was: Array) -> int:
 						other = j
 			if other < 0:
 				break
-			due = most if due == 0.0 else due
+			if past == 0:
+				# (One before it may have come to its place meanwhile. If that did not count, such two would stay in each
+				# other: as a throat closes on a pile, twice as many frames with two of them over 10 cm deep.)
+				brought[i] = maxf(brought[i], most)
 			here.pass_by(i, other, left)
 			most_past = maxi(most_past, past + 1)
-			if here.at[i].distance_to(from[2]) > LEAP * maxf(due, carried):
+			if here.at[i].distance_to(from[2]) > maxf(LEAP * brought[i], carried):
 				here.back(i, from)
 				break
 		placed.append(i)
