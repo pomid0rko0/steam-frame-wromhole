@@ -8,8 +8,9 @@ extends CompositorEffect
 ## body is near the pixel's ray they are STRAY, a colour where nothing of it is. That is what the shapes of issue #77 were. Asked are
 ## all those with one beside them of another colour, as any such shape has, and of the rest one in EVERY. And of
 ## the others, one in EVERY: where the ray goes well into a body that nothing can hide, a HOLE.
-## The bodies in the zone are found by a ray a texel, and the picture is made of those spread over its pixels (Foveation): of one false texel
-## it has a smear of no pure colour. So the texels are judged themselves, before that, and then the picture, for what is drawn over them.
+## A body in the curved zone is found by a ray of each pixel's own (zone_bodies.gdshader), so the picture says all of it. Those of the flat universes
+## seen through the zone are found by a ray a texel, and the picture is made of those spread over its pixels (Foveation): of one false texel
+## it has a smear of no pure colour. So the texels are judged themselves, before that, and then the picture.
 ## And at the points asked for (marks), whether what is there is MARK: a body whoever drives the scene knows is seen there.
 ##
 ## Two ways, for the driver draws them apart (scene/eyes.gd):
@@ -37,18 +38,17 @@ const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
 const EVERY := 16               # pixels to one asked where all about are alike; the next picture asks others
-# So far off a body, in pixels, a texel of foveation's may show it, which is one ray; and a pixel, whose ray may be for two, and which
-# has a body's pure colour between two texels that do, where its edge bends in: so many of the texels there more. (Of the flight's body
-# pixels in the sharp part one in a million is over a tenth off on lavapipe: a texel by 0.3, a pixel by 1)
-const NEAR_TEXEL := 0.5
+# So far off a body, in pixels, what is one ray may show it: a pixel one in the zone, a texel one out of it
+const NEAR_RAY := 0.5
+# And a pixel one out of the zone, which is of more texels than one, and has a body's pure colour between two that do, where its edge bends in: so
+# many of the texels there more
 const NEAR_PIXEL := 1.5
 const NEAR_TEXELS := 0.5
-# And within one it has to be there from so far off its edge on, in pixels and in the texels there, over which an edge is blurred
-const DEEP_PIXELS := 1.5
-const DEEP_TEXELS := 0.75
+# And within one in the zone it has to be there from so far off its edge on, pixels
+const DEEP := 0.5
 const WIDE := 0.1                # m: a pixel this wide where its ray is nearest to a body is not judged, unless the ray goes through one
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, BODY_L, BODY_R, STRAY_L, STRAY_R, LOOSE_L, LOOSE_R,
-		INSIDE_L, INSIDE_R, HOLE_L, HOLE_R, FAR_L, FAR_R, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, TOLD, COUNTS }
+		INSIDE_L, INSIDE_R, HOLE_L, HOLE_R, FAR_ZONE, FAR_OUT, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, TOLD, COUNTS }
 const TELL := 12                # of the pixels STRAY or HOLE in a picture so many are told of, whichever come first: four floats each after COUNTS
 const SHADER := """
 #version 450
@@ -56,7 +56,7 @@ const SHADER := """
 const int EDGE = %d;
 const int MARKS = %d;
 const int EVERY = %d;
-const float NEAR_TEXEL = %f, NEAR_PIXEL = %f, NEAR_TEXELS = %f, DEEP_PIXELS = %f, DEEP_TEXELS = %f;
+const float NEAR_RAY = %f, NEAR_PIXEL = %f, NEAR_TEXELS = %f, DEEP = %f;
 const int TELL = %d;
 const float WIDE = %f;
 #ifdef GATE
@@ -65,7 +65,7 @@ layout(local_size_x = 1) in;
 layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 layout(set = 0, binding = 0) uniform sampler2DArray eyes;   // the picture; TEXELS: foveation's texture
-layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], asked[2], missing[2], body[2], stray[2], loose[2], inside[2], hole[2], far[2], x0[2], y0[2], x1[2], y1[2], told; float tell[]; } c;     // tell: the pixel; the eye, 2 more for a texel, 4 for a HOLE; how far off a body is, pixels
+layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], asked[2], missing[2], body[2], stray[2], loose[2], inside[2], hole[2], far[2], x0[2], y0[2], x1[2], y1[2], told; float tell[]; } c;     // tell: the pixel; the eye, 2 more for a texel, 4 for a HOLE; how far off a body is, pixels. far: of a body in the zone, of one out of it
 layout(set = 0, binding = 2, std430) buffer Kept { uint id, w, h, pad; uint rgba[]; } k;
 #ifndef KEEP
 layout(set = 0, binding = 3, std430) buffer Args { uint x, y, z, held; } a;
@@ -149,6 +149,9 @@ void main() {
 	vec3 v = LIGHT * texelFetch(eyes, at, 0).rgb;
 #endif
 	bool mine = coloured(v);
+#ifdef TEXELS
+	if (!mine) return;
+#endif
 	// all along the edges of a colour, and one in EVERY within it and out of it
 	if ((uint(at.x + 5 * at.y) + p.id) %% uint(EVERY) != 0u) {
 		if (!mine) return;
@@ -164,29 +167,39 @@ void main() {
 	vec3 rx = z == 0 ? truth.ray[0].xyz : truth.ray[3].xyz, ry = z == 0 ? truth.ray[1].xyz : truth.ray[4].xyz, r1 = z == 0 ? truth.ray[2].xyz : truth.ray[5].xyz;
 	vec3 to = clip.x * rx + clip.y * ry + r1, d = normalize(to);
 	float pixel = distance(d, normalize(to + 2.0 / float(p.size.x) * rx)), past = fovea.w * max(distance(on, fovea.xy) - fovea.z, 0.0);
-	float texel = sqrt(1.0 + past * past), deep = pixel * (DEEP_PIXELS + DEEP_TEXELS * texel);
 #ifdef TEXELS
-	float near_ = NEAR_TEXEL;
+	vec2 near_ = vec2(NEAR_RAY);
 #else
-	float near_ = NEAR_PIXEL + NEAR_TEXELS * (texel - 1.0);
+	vec2 near_ = vec2(NEAR_RAY, NEAR_PIXEL + NEAR_TEXELS * (sqrt(1.0 + past * past) - 1.0));
 #endif
-	bool whole = rj_follow(z, d, mine ? near_ * pixel : 0.0);
+	bool whole = rj_follow(z, d, mine ? max(near_.x, near_.y) * pixel : 0.0);
 	if (mine) {
 		atomicAdd(c.body[z], 1u);
-		float off = rj_off / pixel;
+#ifdef TEXELS
+		rj_off.x = RJ_NONE;     // (none in the zone is in that texture)
+#endif
+		vec2 off = rj_off / pixel, share = off / near_;
+		int of = share.x <= share.y ? 0 : 1;
+		float by = of == 0 ? off.x : off.y, wide = of == 0 ? rj_wide.x : rj_wide.y;
+		bool there = min(share.x, share.y) <= 1.0;
 		// (where a pixel is as wide as the bodies are, no body is a pixel wide: by the ray that winds round the throat for ever)
-		if (!whole && off > near_ || off > 0.0 && off <= near_ && rj_wide * pixel > WIDE) atomicAdd(c.loose[z], 1u);
-		else if (off <= near_) atomicMax(c.far[z], uint(1000.0 * off));
+		if (!whole && !there || there && by > 0.0 && wide * pixel > WIDE) atomicAdd(c.loose[z], 1u);
+		else if (there) atomicMax(c.far[of], uint(1000.0 * by));
 		else {
 			atomicAdd(c.stray[z], 1u);
-			tell(on, z, min(off, 1e6));
+			tell(on, z, min(min(off.x, off.y), 1e6));
 		}
-	} else if (rj_deep > deep && !hidden(ivec2(on), z)) {
-		// (black there is counted already)
-		atomicAdd(c.hole[z], 1u);
-		tell(on, z + 4, rj_deep / pixel);
 	}
-	if (rj_deep > deep) atomicAdd(c.inside[z], 1u);
+#ifndef TEXELS
+	if (rj_deep > DEEP * pixel) {
+		atomicAdd(c.inside[z], 1u);
+		// (black there is counted already)
+		if (!mine && !hidden(at.xy, z)) {
+			atomicAdd(c.hole[z], 1u);
+			tell(on, z + 4, rj_deep / pixel);
+		}
+	}
+#endif
 #elif defined(GATE)
 	c.id = p.id;
 	for (int i = 0; i < 2 * MARKS; i++) {
@@ -321,7 +334,7 @@ func _build() -> bool:
 	_rd = RenderingServer.get_rendering_device()
 	for kind in ["COUNT", "GATE", "KEEP", "JUDGE", "TEXELS"]:
 		var src := RDShaderSource.new()
-		src.source_compute = SHADER % ["JUDGE\n#define TEXELS" if kind == "TEXELS" else kind, EDGE, MARKS, EVERY, NEAR_TEXEL, NEAR_PIXEL, NEAR_TEXELS, DEEP_PIXELS, DEEP_TEXELS, TELL, WIDE, SHRINK]
+		src.source_compute = SHADER % ["JUDGE\n#define TEXELS" if kind == "TEXELS" else kind, EDGE, MARKS, EVERY, NEAR_RAY, NEAR_PIXEL, NEAR_TEXELS, DEEP, TELL, WIDE, SHRINK]
 		if kind in ["JUDGE", "TEXELS"]:
 			var code := func(file: String) -> String: return (load("res://shaders/%s.gdshaderinc" % file) as ShaderInclude).code
 			src.source_compute = src.source_compute.replace("void main() {", code.call("layout") + "\n" + code.call("ray_judge") + "\nvoid main() {")

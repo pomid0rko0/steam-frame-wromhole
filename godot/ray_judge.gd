@@ -6,7 +6,8 @@ extends CompositorEffect
 ##
 ## None of it comes from what it judges. The bodies and the head are told by who placed them (expect), the eyes are Godot's own view of the
 ## frame, carried from the head along geodesics on the CPU, and the throat is WormholeSpace's. So it does not matter how the game finds the bodies:
-## by meshes, as when the shapes of issue #77 flew over the view, or by a ray a pixel, one of which may hit what is not there.
+## by meshes, as when the shapes of issue #77 flew over the view, or by a ray a pixel, one of which may hit what is not there. Only this it is told of that:
+## a body all out of the curved zone may come from foveation's texels, and its edge is blurred there.
 ##
 ## Every body has to have a colour of one channel alone, which nothing else in the scene has (BenchPixels): all the light on a body
 ## scales its colour (look.gdshaderinc, look_body), so such a pixel shows a body, and any other shows none.
@@ -124,7 +125,8 @@ func _render_callback(_type: int, render: RenderData) -> void:
 		for v in 2:
 			var from := sp.embed(eyes[v].x, Vector3(eyes[v].y, eyes[v].z, eyes[v].w))
 			seen |= int(_open and absf(eyes[v].x) < sp.L and absf(b[1]) + reach < sp.L and from.distance_to(C) > reach + 0.1) << v
-		out.append(Vector4(b[3], float(cube), seen, 0.0))
+		# (its nearest point out there; of a cube, whose corners reach on, at the least. A hair less: the game may count it the other way)
+		out.append(Vector4(b[3], float(cube), seen, float(absf(b[1]) - b[3] > sp.L - 1e-3)))
 	out.resize(ROWS)
 	_rd.buffer_update(truth, 0, 16 * ROWS, out.to_byte_array())
 	apart = (cam.basis * (data.get_view_eye_offset(1) - data.get_view_eye_offset(0)) - _apart).length()

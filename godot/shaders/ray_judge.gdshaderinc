@@ -16,7 +16,7 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer Truth {
 	vec4 shape;             // rho0, the fillet's radius, the cylinder's half length, the fillet's angle where it starts
 	vec4 count;             // bodies
 	vec4 body[6 * BODY_SLOTS];  // its centre in R^4; a cube's four axes there, the space's normal last; (radius or half size, 1 a cube,
-								// bits of the eyes it can't be hidden from, 0)
+								// bits of the eyes it can't be hidden from, 1 if all of it is out of the curved zone)
 } truth;
 
 const float RJ_PI = 3.14159265358979;
@@ -29,8 +29,8 @@ vec3 rj_en, rj_t, rj_aside;
 int rj_eye;
 float rj_sin;                   // of its angle off the radial direction at the eye
 float rj_far;                   // rad: a body farther off is of no interest
-float rj_off;                   // rad: how far off the nearest body is, nought through it
-float rj_wide;                  // and what a radian at the eye is there, m
+vec2 rj_off;                    // rad: how far off the nearest body is, nought through it: of those in the zone or reaching into it, of those out of it
+vec2 rj_wide;                   // and what a radian at the eye is there, m
 float rj_deep;                  // rad: how far within one that nothing can hide, at most
 
 // The point v off body i's middle, in the plane's frame (toward the eye's side, across, w, out of the plane): how far outside it, below nought
@@ -58,10 +58,14 @@ float rj_outside(int i, vec4 v, out vec4 gap) {
 // how far apart, out of the plane, two rays are at p whose planes are turned from each other about the eye's radial direction so that they leave it a radian apart
 float rj_beside(vec3 p, float spread) { return max(rj_sin > 1e-4 ? abs(p.y) / rj_sin : spread, 1e-6); }
 
-void rj_found(float off, float wide) {
-	if (off >= rj_off) return;
-	rj_off = off;
-	rj_wide = wide;
+void rj_found(int i, float off, float wide) {
+	if (truth.body[6 * i + 5].w > 0.5) {
+		if (off < rj_off.y) rj_wide.y = wide;
+		rj_off.y = min(rj_off.y, off);
+	} else {
+		if (off < rj_off.x) rj_wide.x = wide;
+		rj_off.x = min(rj_off.x, off);
+	}
 }
 
 // A place on the way, as near body i as it comes there: p, v off the body's middle, both in the frame of rj_outside, T the way's direction, side_ the one across it in
@@ -72,7 +76,7 @@ void rj_pass(int i, vec4 v, vec3 p, vec3 T, vec3 side_, float spread) {
 	vec4 gap;
 	float g = rj_outside(i, v, gap), in_ = max(spread, 1e-6), out_ = rj_beside(p, spread);
 	if (g <= 0.0) {
-		rj_off = 0.0;
+		rj_found(i, 0.0, max(in_, out_));
 		if ((int(truth.body[6 * i + 5].z + 0.5) >> rj_eye & 1) != 0) rj_deep = max(rj_deep, -g / max(in_, out_));
 		return;
 	}
@@ -93,7 +97,7 @@ void rj_pass(int i, vec4 v, vec3 p, vec3 T, vec3 side_, float spread) {
 		}
 	}
 	// (over a cube's edge it goes from side to side, and the last of it takes long)
-	rj_found(length(turned) + left, max(in_, out_));
+	rj_found(i, length(turned) + left, max(in_, out_));
 }
 
 // (a cube is a box of R^4)
@@ -219,8 +223,8 @@ bool rj_follow(int z, vec3 d, float far) {
 	rj_aside = cross(rj_en, rj_t);
 	rj_sin = max(q, 1e-6);
 	rj_far = far;
-	rj_off = RJ_NONE;
-	rj_wide = 0.0;
+	rj_off = vec2(RJ_NONE);
+	rj_wide = vec2(0.0);
 	rj_deep = 0.0;
 	float n = sqrt(u * u + q * q);
 	u /= n;

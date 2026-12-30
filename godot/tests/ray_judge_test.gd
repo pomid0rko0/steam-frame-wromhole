@@ -27,7 +27,7 @@ void main() {
 	if (i >= uint(r.d.length())) return;
 	vec4 d = r.d[i];
 	bool whole = rj_follow(0, d.xyz, d.w);
-	r.d[i] = vec4(rj_off, rj_deep, whole ? 1.0 : 0.0, rj_wide);
+	r.d[i] = vec4(min(rj_off.x, rj_off.y), rj_deep, whole ? 1.0 : 0.0, rj_off.x < rj_off.y ? rj_wide.x : rj_wide.y);
 }
 """
 

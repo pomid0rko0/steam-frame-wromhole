@@ -58,7 +58,7 @@ func _process(_delta: float) -> bool:
 		b.quit_after = false
 		flight = b.pixels
 		flight.settle = 6
-		flight.proof_frames = 6         # a picture of each group, the last ones judged too late
+		flight.proof_frames = BenchPixels.TURNS + 2     # a picture of each group, and those judged too late
 		U.check("asked for", flight != null and flight.laps == 1)
 	elif frames > 4 and b.running:
 		var f: BenchPixels.Flight = flight.flights.back() if not flight.flights.is_empty() else null

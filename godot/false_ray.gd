@@ -1,9 +1,12 @@
 class_name FalseRay
 extends CompositorEffect
-## Not in the game: one ray that hits what is not there. Puts a body's colour into one texel of foveation's texture, after the passes that
-## work it out and before the picture is made of it: what is left of a ray that took a miss for a hit. BenchPixels makes sure by it that
-## PixelWatch finds such a one on this GPU.
+## Not in the game: one ray that hits what is not there, that is, a body's colour from one that took a miss for a hit. BenchPixels makes sure by it that
+## PixelWatch finds such a one on this GPU. The picture has two kinds of them:
+##   TEXEL: one of foveation's texels, for the bodies out of the curved zone. Its colour is put into the texture after the passes that work it out
+##     and before the picture is made of it.
+##   PIXEL: one of the picture's own, for the bodies in the zone (zone_bodies.gdshader). It is drawn there, over all else.
 
+enum { TEXEL, PIXEL }
 const SHADER := """
 #version 450
 layout(local_size_x = 1) in;
@@ -18,11 +21,22 @@ void main() {
 	imageStore(tex, ivec3(ivec2(w0.zw + k * q), p.eye), p.colour);
 }
 """
+const PIXEL_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_test_disabled, fog_disabled, shadows_disabled;
+uniform vec3 at;        // the pixel, the eye
+uniform vec3 colour;
+void vertex() {
+	POSITION = int(VIEW_INDEX) == int(at.z) ? vec4(2.0 * (floor(at.xy) + 0.5 + VERTEX.xy) / VIEWPORT_SIZE - 1.0, 0.5, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
+}
+void fragment() { ALBEDO = colour; }
+"""
 const COLOUR := Vector4(0.0, 0.0, 0.5, 5.0)
 
-var eye := -1                   # -1: none
-var at := Vector2.ZERO          # pixels
-
+var _kind := TEXEL
+var _eye := -1                  # -1: none
+var _at := Vector2.ZERO         # pixels
+var _pixel: MeshInstance3D
 var _camera: Camera3D
 var _foveation: Foveation
 var _rd: RenderingDevice
@@ -36,6 +50,17 @@ func watch(camera: Camera3D, foveation: Foveation) -> void:
 	_camera = camera
 	_foveation = foveation
 	camera.compositor.compositor_effects += [self]
+	_pixel = MeshInstance3D.new()
+	_pixel.mesh = QuadMesh.new()
+	_pixel.custom_aabb = AABB(-1e4 * Vector3.ONE, 2e4 * Vector3.ONE)      # its shader puts it in the picture, wherever it is
+	var mat := ShaderMaterial.new()
+	mat.shader = Shader.new()
+	mat.shader.code = PIXEL_SHADER
+	mat.render_priority = 120
+	mat.set_shader_parameter("colour", Vector3(COLOUR.x, COLOUR.y, COLOUR.z))
+	_pixel.material_override = mat
+	_pixel.visible = false
+	camera.add_child(_pixel)
 
 
 func stop() -> void:
@@ -43,7 +68,21 @@ func stop() -> void:
 		return
 	_camera.compositor.compositor_effects = _camera.compositor.compositor_effects.filter(
 			func(e: CompositorEffect) -> bool: return e != self)
+	_pixel.queue_free()
 	_camera = null
+
+
+## In the next picture and those after it, at a pixel of eye; none: none any more.
+func put(kind: int, eye: int, at: Vector2) -> void:
+	_kind = kind
+	_eye = eye
+	_at = at
+	_pixel.visible = eye >= 0 and kind == PIXEL
+	(_pixel.material_override as ShaderMaterial).set_shader_parameter("at", Vector3(at.x, at.y, eye))
+
+
+func none() -> void:
+	put(TEXEL, -1, Vector2.ZERO)
 
 
 func _notification(what: int) -> void:
@@ -54,7 +93,7 @@ func _notification(what: int) -> void:
 
 
 func _render_callback(_type: int, _render: RenderData) -> void:
-	if eye < 0:
+	if _eye < 0 or _kind != TEXEL:
 		return
 	if _rd == null:
 		_rd = RenderingServer.get_rendering_device()
@@ -77,8 +116,8 @@ func _render_callback(_type: int, _render: RenderData) -> void:
 	warp.binding = 1
 	warp.add_id(_sampler)
 	warp.add_id(_foveation._warp)
-	var push := PackedVector4Array([COLOUR, Vector4(at.x, at.y, 0.0, 0.0)]).to_byte_array()
-	push.encode_s32(24, eye)
+	var push := PackedVector4Array([COLOUR, Vector4(_at.x, _at.y, 0.0, 0.0)]).to_byte_array()
+	push.encode_s32(24, _eye)
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipe)
 	_rd.compute_list_bind_uniform_set(cl, UniformSetCacheRD.get_cache(_shader, 0, [tex, warp]), 0)

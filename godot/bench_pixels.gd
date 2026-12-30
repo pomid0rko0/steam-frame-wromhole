@@ -23,7 +23,7 @@ extends RefCounted
 ##
 ## Before each the watch learns the area the lenses never show, which is black on purpose, and has to
 ## prove itself on this GPU (PROOF): see a patch whose colour is not a number, a picture without its floor, one ray that hits what is not
-## there (FalseRay), in the left eye or the right, sharp or in foveation's coarse texels, the balls gone or the cubes, the red body gone.
+## there (FalseRay), in the left eye or the right, foveation's texel, sharp or coarse, or a pixel's own, the balls gone or the cubes, the red body gone.
 ## Log lines: "pixels: ...", a bad picture as PNG in base64.
 
 const WAYS := ["one pass", "split pass"]    # by PixelWatch.WHOLE, SPLIT
@@ -46,8 +46,9 @@ const ROUNDS := [[8.0, -1, 0, Main.LIFT], [20.19, -1, 0, Main.LIFT], [80.0, -1, 
 		[8.0, -1, 0, Main.LIFT], [80.0, 0, 0, Main.LIFT], [8.0, -1, 2, Main.LIFT], [20.19, -1, 0, LOW], [8.0, 0, 0, LOW], [8.0, -1, 1, LOW]]
 const PROOF := ["clean", "hidden area", "not a number", "undrawn", "a false ray", "bodies gone", "red body gone"]
 enum { CLEAN, HIDDEN, NAN_PATCH, UNDRAWN, FALSE_RAY, GONE, RED_GONE }
-const GROUPS := {FALSE_RAY: ["left, fovea", "right, fovea", "left, coarse", "right, coarse"], GONE: ["balls", "cubes"]}  # its frames' by turns
-const TURNS := 4                # at most
+const GROUPS := {FALSE_RAY: ["left, a sharp texel", "right, a sharp texel", "left, a coarse texel", "right, a coarse texel", "left, a pixel", "right, a pixel"],
+		GONE: ["balls", "cubes"]}  # its frames' by turns
+const TURNS := 6                # at most
 const PROOF_L := 5.0            # m: the head in the fillet
 const FALSE_OFF := 0.05         # rad: so far from every body that ray passes, at least
 const HIDDEN_MOST := 0.35       # of an eye's picture: more is not the lenses' corners
@@ -106,7 +107,7 @@ class Flight:
 	var stray := [0, 0]             # of them, with no body near their ray
 	var stray_frames := 0
 	var loose := [0, 0]             # of them, not judged: their rays wind round the throat so long that a pixel is as wide there as the bodies
-	var far := 0.0                  # how far off a body the farthest of the others is, pixels
+	var far := [0.0, 0.0]           # how far off a body in the zone the farthest of the others is, and off one out of it, pixels
 	var inside := []                # pixels asked, by round, that have to show a body
 	var hole := [0, 0]              # of them, those that don't
 	var hole_frames := 0
@@ -226,7 +227,7 @@ func _prove() -> void:
 	main.place_head(PROOF_L, Vector3.RIGHT, Main.ON_AXIS)
 	watch.marks.clear()
 	_gaze = Vector3.FORWARD
-	astray.eye = -1
+	astray.none()
 	if _proof == RED_GONE:
 		_one_red(main, _frame)
 	elif _proof >= FALSE_RAY:
@@ -239,8 +240,7 @@ func _prove() -> void:
 	_draw(there)
 	main.foveation.set_gaze(_gaze, true)
 	if _proof == FALSE_RAY:
-		astray.at = _lonely(turn % 2, turn > 1)
-		astray.eye = turn % 2
+		astray.put(FalseRay.TEXEL if turn < 4 else FalseRay.PIXEL, turn % 2, _lonely(turn % 2, turn > 1))
 	_frame += 1
 	_patch.visible = _proof == NAN_PATCH
 	main.renderer.floor_quad.visible = _proof != UNDRAWN
@@ -251,7 +251,7 @@ func _prove() -> void:
 		return
 	_frame = 0
 	_proof += 1
-	astray.eye = -1
+	astray.none()
 	if _proof < PROOF.size():
 		return
 	Journal.line("pixels: %s, proof, most in a picture [black left, right, undrawn left, right]: " % WAYS[_flight.way],
@@ -374,8 +374,8 @@ func _land() -> void:
 	var all := func(by_round: Array) -> Array: return [0, 1].map(func(v: int) -> int: return by_round.reduce(func(n: int, r: Array) -> int: return n + r[v], 0))
 	Journal.line("pixels: %s, %.1f s, %d pictures of both eyes, %d watched; black in %d (%d pixels), undrawn in %d (%d pixels)"
 			% [WAYS[f.way], f.seconds, f.drawn, f.watched, f.black_frames, f.black_px, f.undrawn_frames, f.undrawn_px])
-	Journal.line("pixels: %s, of a body's colour, left, right: %s pixels asked; no body there: %s, in %d pictures; not judged %s; the farthest of the others %.2f pixels off it"
-			% [WAYS[f.way], all.call(f.body), f.stray, f.stray_frames, f.loose, f.far])
+	Journal.line("pixels: %s, of a body's colour, left, right: %s pixels asked; no body there: %s, in %d pictures; not judged %s; the farthest of the others %.2f pixels off one in the zone, %.2f off one out of it"
+			% [WAYS[f.way], all.call(f.body), f.stray, f.stray_frames, f.loose, f.far[0], f.far[1]])
 	Journal.line("pixels: %s, have to show a body, left, right: %s of the pixels asked; don't: %s, in %d pictures; the eyes %.4f m off at most"
 			% [WAYS[f.way], all.call(f.inside), f.hole, f.hole_frames, f.apart])
 	Journal.line("pixels: %s, the red body, points [out in a flat universe left, right, in the zone left, right]: looked for at %s, not there at %s, in %d pictures"
@@ -402,7 +402,7 @@ func _report(n: PackedInt32Array) -> void:
 				_flight.seen[part][i] = maxi(_flight.seen[part][i], bad[i])
 			var sum: PackedInt32Array = _flight.proof.get([part, (-1 - number) % TURNS], PackedInt32Array())
 			sum.resize(PixelWatch.COUNTS)
-			for i in range(PixelWatch.ASKED_L, PixelWatch.FAR_L):
+			for i in range(PixelWatch.ASKED_L, PixelWatch.FAR_ZONE):
 				sum[i] += n[i]
 			_flight.proof[[part, (-1 - number) % TURNS]] = sum
 		return
@@ -414,7 +414,8 @@ func _report(n: PackedInt32Array) -> void:
 	var f := _flight
 	var c := int(number * DT / ROUND) % ROUNDS.size()
 	f.watched += 1
-	f.far = maxf(f.far, maxi(n[PixelWatch.FAR_L], n[PixelWatch.FAR_R]) / 1000.0)
+	for k in 2:
+		f.far[k] = maxf(f.far[k], n[PixelWatch.FAR_ZONE + k] / 1000.0)
 	f.apart = maxf(f.apart, judge.apart)
 	for v in 2:
 		f.body[c][v] += n[PixelWatch.BODY_L + v]
