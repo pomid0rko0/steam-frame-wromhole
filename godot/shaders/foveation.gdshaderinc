@@ -1,4 +1,4 @@
-// The floor, the sky, what is seen through the curved zone and the bodies in it: foveation.gd's compute
+// The floor, the sky, the flat universes' bodies seen through the curved zone, and the ways next to those in it: foveation.gd's compute
 // shaders' body, not a Godot shader's. It puts the header (the version and what pass it is: the names in
 // capitals below) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc or zone_way.gdshaderinc
 // where it says, and for a pass of the bodies in the zone (ZONE_PASS) zone_passes.gdshaderinc with theirs.
@@ -14,7 +14,7 @@
 // ZONE_FLOOR, where the floor is in the curved zone: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
 // The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for the bodies' passes and for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
+// (the sky's FOV_SKY; a body's below nought), for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
 // a ray that may meet the floor in the curved zone or whose way out the rows don't hold (geo_xt_good)
 // is left to later passes, by the tiles' count: with that search and those integrals in one program with the rest every
 // texel would pay for their registers (lens.gdshaderinc). FLOOR_PROBE first looks along PROBES rays of each. Where the
@@ -282,7 +282,7 @@ void main() {
 	vec2 u = 2.0 * probe_at(k) - 1.0;
 	vec4 fw = (highest - lowest) / 7.0, off = abs(probe_value(qo, u) - o);
 	s_on[i] = last.y > 0.5 && most.x - last.x < 1.0 && off.x < 2e-3 && off.y <= 2e-3 * o.y
-			&& all(lessThanEqual(abs(probe_value(qa, u) - a), (fovp.frame.x == 0.0 ? 0.5 : 1.0) * vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
+			&& all(lessThanEqual(abs(probe_value(qa, u) - a), (fovp.frame.y == 0.0 ? 0.5 : 1.0) * vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
 	barrier();
 	if (!on || k != 0u) return;
 	// the tests' picture (probe) is a ray's a texel
@@ -408,7 +408,7 @@ void main() {
 	vec3 c = lens_colour(sn, dx, dy, vec2(edge, de), sqrt(s * k));
 	if (MARKS && fovp.pic.z > 1.5) c = vec3(0.0, 0.0, lensed);
 	else if (MARKS && fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
-	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
+	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : (sn.kind == 2 ? -1.0 : 1.0) * min(sn.way, FOV_SKY));
 	if (MARKS && fovp.pic.w > 0.5) {
 		// probe: where this texel's pixel is, as a phase along x and along y (smooth: the filter
 		// mixes neighbours' phases into the phase between them)

@@ -168,7 +168,7 @@ vec2 zone_stretch(ZonePath z, int k, float c, float w, float reach) {
 	float q2 = reach * reach;
 	if (k == 2) {
 		float h2 = q2 - (g_prof.x - c) * (g_prof.x - c);
-		if (!z.passes || h2 <= 0.0) return vec2(1.0, 0.0);
+		if (!z.passes || h2 <= 0.0 || g_prof.z <= 0.0) return vec2(1.0, 0.0);
 		return clamp(w + vec2(-1.0, 1.0) * sqrt(h2), -g_prof.z, g_prof.z);
 	}
 	if (k == 4) {

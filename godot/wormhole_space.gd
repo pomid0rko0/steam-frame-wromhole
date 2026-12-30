@@ -318,7 +318,7 @@ static func tangent(n: Vector3, U: Vector4) -> Vector4:
 	return Vector4(U.x, u.x, u.y, u.z)
 
 
-## The vector of R^4 orthogonal to a, b and c (their 4D cross product; geo.gdshaderinc's geo_cross4).
+## The vector of R^4 orthogonal to a, b and c (their 4D cross product).
 static func cross4(a: Vector4, b: Vector4, c: Vector4) -> Vector4:
 	var out := Vector4.ZERO
 	for i in 4:

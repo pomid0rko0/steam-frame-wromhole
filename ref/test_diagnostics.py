@@ -61,7 +61,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_packed_body_limits(self):
         check_layout(dict(LAYOUT, BODY_SLOTS=16))
-        for changes in (dict(BODY_SLOTS=17), dict(LENS_MAX=31), dict(OUTLINE_ROOM=65500), dict(OUTLINE_QUADS=30)):
+        for changes in (dict(BODY_SLOTS=17), dict(LENS_MAX=31), dict(ZONE_BINS=257), dict(CELL_ROOM=524300), dict(ZONE_QUADS=30), dict(WAY_ROOM=65500)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_layout(dict(LAYOUT, **changes))
 

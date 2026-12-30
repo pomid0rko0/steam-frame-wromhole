@@ -11,9 +11,9 @@ const Curved := preload("res://tests/curved_check.gd")
 const LIMIT := 240000           # ms
 const SIZE := 256               # an eye's pixels across
 const STEP := 1.0 / 16384.0     # m: a way is shown in so many of these, up to a kilometre
-# how far off the surface that may be: a third of the headset's pixel (ref/test_bodies.py, APART), here where a ray comes to it at a slant too
-const OFF := 1e-3               # m
-const OFF_WAY := 1e-3           # and a share of the way: its own error (ref/test_bodies.py, LENGTH)
+# how far off the surface that may be: a third of the headset's pixel (ref/test_bodies.py, APART)
+const OFF := 3e-4               # m: and what the pixel takes for the surface (zone_cell.gdshaderinc, ZONE_ON), and float32
+const OFF_WAY := 2.5e-4         # a share of the way
 const HAIR := 1e-5              # rad: a hundredth of its pixel
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
 # zone, at its edge, in the fillet, in the throat, in B's fillet; there it looks back

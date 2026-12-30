@@ -1,8 +1,8 @@
 class_name Foveation
 extends CompositorEffect
-## Compute the floor, the sky, what is seen through the curved zone and the bodies in it before the
+## Compute the floor, the sky and the flat universes' bodies seen through the curved zone before the
 ## opaque pass, into a texture the floor's quad then samples (floor_sample.gdshader), full size or
-## coarser away from the gaze. The compute shader and the quad share each eye's warp through a
+## coarser away from the gaze; and for the bodies in the zone the cells of their pictures (zone_passes.gdshaderinc). The compute shader and the quad share each eye's warp through a
 ## texture to avoid sampling with the previous frame's gaze.
 ## See docs/geometry.md, «Фовеация» for the mapping and tools/compare/fovea.py for the check.
 
@@ -24,9 +24,8 @@ const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
 const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
-const ZONE_BYTES := (6 * Renderer.BODY_SLOTS + 1) * 16  # the bodies in the zone: six rows each, counts
-const ZONE_BINS := 192              # zone_spans.gdshaderinc's
-const ZONE_RAY := 6                 # zone_passes.gdshaderinc's rows of each ray
+const ZONE_BYTES := (int(LAYOUT.ZONE_BODY) * Renderer.BODY_SLOTS + 1) * 16  # the bodies in the zone: their rows, counts
+const ZONE_BINS := int(LAYOUT.ZONE_BINS)
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
 var level := 0                      # 0: off, else LEVELS' index + 1
@@ -283,14 +282,16 @@ func _build() -> void:
 	_xt = _rd.texture_create(x, RDTextureView.new())
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
-	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * ZONE_RAY * 16)
+	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cells_n = _rd.storage_buffer_create(4)
-	_near_ways = _rd.storage_buffer_create(15 * 16 * int(LAYOUT.WAY_ROOM))
+	_near_ways = _rd.storage_buffer_create(int(LAYOUT.ZONE_WAYS_ROWS) * 16 * int(LAYOUT.WAY_ROOM))
 	var rows := int(LAYOUT.WAY_ROOM) / int(LAYOUT.ZONE_ROW)
 	_ways = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.ZONE_WAY) * int(LAYOUT.ZONE_ROW), rows))
 	_halves = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i(int(LAYOUT.ZONE_WAY_HALF) * int(LAYOUT.ZONE_ROW), rows))
 	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.CELL_ROW), int(LAYOUT.CELL_ROOM) / int(LAYOUT.CELL_ROW)))
+	# (the memory may be that of another game's cells: started again in one process, it would draw those with its frames' stamps)
+	_rd.texture_clear(_cells, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 1)
 	ways_tex.texture_rd_rid = _ways
 	halves_tex.texture_rd_rid = _halves
 	cells_tex.texture_rd_rid = _cells
@@ -302,7 +303,8 @@ func _table(format: RenderingDevice.DataFormat, size: Vector2i) -> RID:
 	f.format = format
 	f.width = size.x
 	f.height = size.y
-	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
+	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT \
+			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	return _rd.texture_create(f, RDTextureView.new())
 
 
@@ -471,7 +473,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 2.0 if mark else (1.0 if show else 0.0), 1.0 if probe else (-1.0 if alone else 0.0)])
 	p.append_array([_room.x, _room.y, _room.z, _room.w])
-	p.append_array([_stamp, 0.0, 0.0, 0.0])
+	p.append_array([_stamp, float(level > 0), 0.0, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: LIST_ROW groups a row, no rows

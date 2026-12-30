@@ -26,7 +26,8 @@ var name := ""
 var worst := [0, 0]                        # pixels that show something else, of a picture without foveation and with it
 var worst_floor := 0                       # and of one with no body in the zone
 var counts: Array[Vector2i] = []           # (_count) as shown, and alone
-var drawn := 0                             # cases with a body on some pixel
+var drawn := 0                             # cases with a body of the zone on some pixels (_bodies)
+var most := Vector2i.ZERO                  # cells and stretches at once
 
 
 func _initialize() -> void:
@@ -92,7 +93,7 @@ func _arrange() -> void:
 			var g: Array = sp.geodesic(at[0], at[1], _unit4(at[0], at[1]).normalized(), rng.randf_range(0.1, 3.0), [])
 			p = [g[0], g[1]]
 		var size := exp(rng.randf_range(log(0.01), log(0.6)))
-		var c := Vector4(rng.randf(), rng.randf(), rng.randf(), size)
+		var c := Vector4(rng.randf_range(0.5, 1.0), 0.0, rng.randf_range(0.5, 1.0), size)       # (nothing else has no green: _bodies)
 		if rng.randf() < 0.5:
 			pos.append(sp.embed(p[0], p[1]))
 			col.append(c)
@@ -105,7 +106,6 @@ func _arrange() -> void:
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, at[0],
 			main.renderer.zone_count, main.foveation.level]
-	drawn += int(main.renderer.zone_count != Vector2i.ZERO)
 
 
 func _next() -> void:
@@ -125,6 +125,15 @@ func _eyes() -> Array[Image]:
 		img.convert(Image.FORMAT_RGB8)
 		out.append(img)
 	return out
+
+
+## How many pixels show a body.
+static func _bodies(img: Image) -> int:
+	var a := img.get_data()
+	var n := 0
+	for k in range(0, a.size(), 3):
+		n += int(a[k + 1] < 0.4 * mini(a[k], a[k + 2]))
+	return n
 
 
 ## Whether pixel k / 3 of a is off all that b has there and next to it: a line a part of a pixel aside is not.
@@ -182,11 +191,15 @@ func _process(_delta: float) -> bool:
 			worst_floor = maxi(worst_floor, specks)
 		else:
 			worst[coarse] = maxi(worst[coarse], specks)
+	drawn += int(main.renderer.zone_count != Vector2i.ZERO and _bodies(shown[0]) + _bodies(shown[1]) > 20)
+	for c in counts:
+		most = most.max(c)
 	counts.clear()
 	_next()
 	if case < cases:
 		return false
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
-	U.check("there were bodies to see", drawn > cases / 2)
+	U.check("there were bodies to see", drawn > cases / 2, "%d cases" % drawn)
+	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
 	U.finish(self, hmd)
 	return true

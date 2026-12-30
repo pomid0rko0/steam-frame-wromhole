@@ -466,7 +466,7 @@ done
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd
 echo '# local-test' > ref/new_reference.py
-rm ref/crease.py
+rm ref/test_crease.py
 RESULT=hold tools/export.sh offline > pending.log 2>&1 &
 job=$!
 for _ in $(seq 600); do

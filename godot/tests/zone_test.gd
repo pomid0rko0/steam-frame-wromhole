@@ -1,10 +1,8 @@
 extends SceneTree
 ## Which bodies the renderer draws as the curved zone's, exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/zone_test.gd [-- shots_prefix]
-## The zone's bodies cost the GPU many times a flat one's, and the background (with the obstacles and
-## the flat bodies seen through the throat) is painted behind them all: a flat body taken for the
-## zone's makes the frame dear and shows through a pillar in front of it, and one in front of a
-## zone's body that sticks out of the zone must be taken with it, or it is painted over.
+## The zone's bodies cost the GPU many times a flat one's: a flat body taken for the
+## zone's makes the frame dear, and one of the zone's taken for flat is missing where light bends.
 ## 1. Balls and cubes thrown all over the space, most by the zone's edge, each alone, in both
 ##    universes, on throats of LENGTHS, of random lengths and of random shapes up to LONGEST: the
 ##    zone's are exactly those that touch it. Each is built from its point nearest the throat's

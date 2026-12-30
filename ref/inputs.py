@@ -13,6 +13,8 @@ def check_layout(layout):
         raise ValueError(f"{layout['BODY_SLOTS']} bodies do not fit a stretch's four bits")
     if layout['LENS_MAX'] % 4:
         raise ValueError('lens_cull needs whole groups of four bodies')
+    if layout['ZONE_BINS'] > 256:
+        raise ValueError(f"{layout['ZONE_BINS']} spans do not fit a stretch's eight bits")
     if layout['CELL_ROOM'] % layout['CELL_ROW'] or layout['CELL_ROOM'] % layout['ZONE_QUADS'] or layout['WAY_ROOM'] % layout['ZONE_ROW']:
         raise ValueError('the bodies\' cells and stretches need whole rows of their tables, and whole meshes')
 

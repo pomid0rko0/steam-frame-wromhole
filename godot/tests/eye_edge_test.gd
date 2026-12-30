@@ -145,7 +145,7 @@ func _one_eye() -> void:
 			_somewhere()
 			_objects(KINDS)
 			if head[0] < 0.5:
-				# in the throat's cylinder, whose bodies and tail have programs of their own
+				# in the throat's cylinder, where a body is seen at every turn of the light
 				var at := [0.1, 0.15].map(func(l: float) -> Vector4: return sp.embed(side * sp.L * l, (out + 0.2 * _across()[0]).normalized()))
 				var axes := [_across()[1], Vector3.ZERO].map(func(u: Vector3) -> Vector4: return Vector4(u.x, u.y, u.z, 1.0 - u.length()))
 				main.renderer.set_objects([at[0]], [Vector4(1, 0, 0, 0.2)], [at[1]], axes, [Vector4(0, 0, 1, 0.15)])

@@ -135,8 +135,8 @@ verdict() {   # name, comparison command...
 # A's fillet, in one without a cylinder, with the throat lowered until the floor goes through it or over it
 # (curved_check.gd's PLACES), and among all the bodies the game can have (its CROWDS); first, as their rays, traced
 # after each (tools/compare/place.py, each eye on a core of its own), take longer than the other
-# renders. The same with foveation (foveation.gd): another program draws the background, the bodies
-# seen through the lens and those in the zone (foveation.gdshaderinc), so every place again
+# renders. The same with foveation (foveation.gd): the background and the bodies seen through the lens then come from
+# texels coarser than the pixels, and what they hide of the others does too, so every place again
 for p in $PLACES; do
 	want place$p && place $p
 done

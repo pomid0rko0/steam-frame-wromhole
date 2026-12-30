@@ -1037,12 +1037,3 @@ float geo_l_of(vec4 P, out vec3 n) {
 	if (a <= Ka) return P.w;
 	return sw * (g_prof.z + R * (geo_atan2(a - Ka, Kr - rho) - g_prof2.w));
 }
-
-// the vector of R^4 orthogonal to a, b and c (their 4D cross product)
-vec4 geo_cross4(vec4 a, vec4 b, vec4 c) {
-	return vec4(
-		dot(a.yzw, cross(b.yzw, c.yzw)),
-		-dot(a.xzw, cross(b.xzw, c.xzw)),
-		dot(a.xyw, cross(b.xyw, c.xyw)),
-		-dot(a.xyz, cross(b.xyz, c.xyz)));
-}

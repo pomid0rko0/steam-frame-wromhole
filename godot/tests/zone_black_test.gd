@@ -14,7 +14,8 @@ const NOTHING := Color(1.0, 0.0, 1.0)
 const KINDS := {"ways' places not numbers": ["_near_ways", 7, NAN, null], "ways' lengths not numbers": ["_near_ways", 7, null, NAN],
 		"ways absurd": ["_near_ways", 7, 1e30, null], "their lengths absurd": ["_near_ways", 7, null, 1e25], "their lengths below nought": ["_near_ways", 7, null, -1.0],
 		"what the pixels read not numbers": ["_ways", 11, NAN, NAN], "what they read absurd": ["_ways", 11, 1e30, null],
-		"slopes not numbers": ["_halves", 11, NAN, NAN], "slopes absurd": ["_halves", 11, null, 6e4]}
+		"slopes not numbers": ["_halves", 11, NAN, NAN], "slopes absurd": ["_halves", 11, null, 6e4],
+		"which cells not numbers": ["_cells", 5, NAN, NAN], "which cells absurd": ["_cells", 5, 1e6, null]}
 const SPOIL := """
 #version 450
 layout(local_size_x = 64) in;
@@ -66,7 +67,7 @@ class Spoil extends RefCounted:
 		var rd := RenderingServer.get_rendering_device()
 		var what: RID = foveation.get(kind[0])
 		var buffer: bool = kind[0] == "_near_ways"
-		var groups := Vector2i(1024, ceili(15.0 * int(Foveation.LAYOUT.WAY_ROOM) / 65536.0))
+		var groups := Vector2i(1024, ceili(float(Foveation.LAYOUT.ZONE_WAYS_ROWS) * int(Foveation.LAYOUT.WAY_ROOM) / 65536.0))
 		if not buffer:
 			var f := rd.texture_get_format(what)
 			groups = Vector2i(1024, ceili(f.width * f.height / 65536.0))

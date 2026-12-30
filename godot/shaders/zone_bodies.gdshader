@@ -15,7 +15,7 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 uniform sampler2D zone_cells : filter_nearest, repeat_disable;
 uniform sampler2D zone_ways : filter_nearest, repeat_disable;
 uniform sampler2D zone_halves : filter_nearest, repeat_disable;
-uniform vec4 zone_body[6 * BODY_SLOTS];     // Renderer.set_objects: C, (size, a cube's below 0; colour), its four axes
+uniform vec4 zone_body[ZONE_BODY * BODY_SLOTS];     // Renderer.set_objects: C, (size, a cube's below 0; colour), its four axes
 
 // zone_pixel's, by the body's axes. (Those that may, packed: there is no room for more varyings)
 varying vec4 v_t;
@@ -29,12 +29,12 @@ varying flat vec4 v_q2;
 varying flat uvec4 v_h01;
 varying flat uvec4 v_h23;
 varying flat uvec4 v_h45;
-varying flat uvec2 v_h6;
+varying flat uvec3 v_h6;        // and how far up w the body's centre is
 varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
-varying flat vec4 v_c;          // the body's centre
+varying flat vec4 v_c;          // that off w's axis
 varying flat uvec4 v_suns;      // the directions to the two universes' suns
-varying flat uvec4 v_up_of;     // and up; its colour, w of its centre
+varying flat uvec4 v_up_of;     // and up; its colour
 
 const float ZONE_WITHIN = 64.0;
 void vertex() {
@@ -49,7 +49,7 @@ void vertex() {
 		int which = int(of.z);
 		// and this eye's
 		if ((which >> 4 & 1) == v) {
-			int i = 6 * (which & 15);
+			int i = ZONE_BODY * (which & 15);
 			float el;
 			vec3 en;
 			vec4 ex, ey, ez;
@@ -81,12 +81,12 @@ void vertex() {
 			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0));
 			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0));
 			vec4 to_end = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
-			v_h6 = uvec2(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw));
+			v_h6 = uvec3(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw), floatBitsToUint(C.w));
 			v_side = vec4(side * t, 0.0) * axes;
 			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
-			v_c = C * axes;
+			v_c = vec4(C.xyz, 0.0) * axes;
 			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
-			v_up_of = zone_pack(vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z), vec4(zone_body[i + 1].yzw, C.w));
+			v_up_of = zone_pack(vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z), vec4(zone_body[i + 1].yzw, 0.0));
 		}
 	}
 }
@@ -105,15 +105,8 @@ void fragment() {
 		n = a.x >= a.y && a.x >= a.z ? vec4(p.x, 0.0, 0.0, 0.0) : (a.y >= a.z ? vec4(0.0, p.y, 0.0, 0.0) : vec4(0.0, 0.0, p.z, 0.0));
 		dark = mix(0.45, 1.0, clamp((look_box_edge(box) - 0.04) / max(way * 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x * -size), 1e-5) + 0.5, 0.0, 1.0));
 	}
-	// The space's normal there and its l, by the profile (geo_sdf, geo_l_of)
-	float w = of.w + dot(p, w4);
-	p += v_c;
-	float rho = sqrt(max(dot(p, p) - w * w, 1e-12)), high = abs(w);
-	vec2 bend = max(vec2(g_prof2.x - rho, high - g_prof.z + g_prof.y * geo_sin(g_prof2.w)), vec2(0.0));
-	float l = rho >= g_prof2.x ? g_prof.w + rho - g_prof2.x : (bend.y == 0.0 ? high : g_prof.z + g_prof.y * (geo_atan2(bend.y, bend.x) - g_prof2.w));
-	bend *= inversesqrt(max(dot(bend, bend), GEO_TINY20));
-	vec4 N = bend.x / rho * (p - w * w4) - (w < 0.0 ? -bend.y : bend.y) * w4;
-	l = w < 0.0 ? -l : l;
+	vec4 N;
+	float l = zone_normal(p, v_c, uintBitsToFloat(v_h6.z), w4, N);
 	vec4 sun = mix(zone_second_unit(v_suns), zone_first_unit(v_suns), look_side(l)), up = zone_first(v_up_of);
 	up -= dot(up, N) * N;
 	sun -= dot(sun, N) * N;

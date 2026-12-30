@@ -482,7 +482,6 @@ func _dump(path: String, view := false) -> void:
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
 	d.other = _other()
-	d.each = 2 if whole_view and not view else 1        # of the pixels a ray along the outlines is for so many each way
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])

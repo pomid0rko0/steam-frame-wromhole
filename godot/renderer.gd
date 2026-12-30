@@ -1,8 +1,8 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
-## The floor, the bodies in the curved zone and what is seen through it are one texture on the floor's
-## quad, drawn last with no depth of its own. The meshes compare depths among themselves, each the length
+## The floor, the sky and the flat universes' bodies seen through the curved zone are one texture on the floor's
+## quad, drawn last with no depth of its own. The meshes and the bodies in the zone compare depths among themselves, each the length
 ## of the light's path from the eye, and ask the texture what of it stands before them (behind.gdshaderinc).
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
@@ -411,14 +411,13 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zoned: Array = []       # their rows (zone_passes.gdshaderinc's ZoneBodies), each with how far it is from the head
-	var head := space_eyes.head()
+	var zone_rows := PackedVector4Array()       # their rows (zone_passes.gdshaderinc's ZoneBodies)
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
 		if ball_in_zone(C, col[i].w):
-			zoned.append([C.distance_squared_to(head), PackedVector4Array([C, Vector4(col[i].w, c.r, c.g, c.b),
-					Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)])])
+			zone_rows.append_array([C, Vector4(col[i].w, c.r, c.g, c.b),
+					Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)])
 			inz.x += 1
 		else:
 			# The x and y axes already span a tangent pair on either flat sheet.
@@ -439,7 +438,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		if cube_in_zone(C, E1, E2, half):
 			var at := space.point_of(C)
 			var N := space.normal4(at[0], at[1])
-			zoned.append([C.distance_squared_to(head), PackedVector4Array([C, Vector4(-half, c.r, c.g, c.b), E1, E2, WormholeSpace.cross4(E1, E2, N), N])])
+			zone_rows.append_array([C, Vector4(-half, c.r, c.g, c.b), E1, E2, WormholeSpace.cross4(E1, E2, N), N])
 			inz.y += 1
 		else:
 			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
@@ -452,12 +451,7 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	# the nearest first: their cells are drawn in this order, and hide those behind
-	zoned.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-	var zone_rows := PackedVector4Array()
-	for z: Array in zoned:
-		zone_rows.append_array(z[1])
-	zone_rows.resize(6 * BODY_SLOTS)
+	zone_rows.resize(int(LAYOUT.ZONE_BODY) * BODY_SLOTS)
 	zone_mat.set_shader_parameter("zone_body", zone_rows)
 	foveation.set_zone(zone_rows, inz)
 	zone_count = inz

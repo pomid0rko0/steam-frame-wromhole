@@ -16,7 +16,7 @@ var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
 var lens_n := Vector2.ZERO        # the lens list the last _fill should give: A's and B's
 var sent := [PackedByteArray(), PackedByteArray()]   # what the renderer handed the compute passes last: the zone's bodies, the lens list
-var zone_c := PackedVector4Array()   # and the centres in the zone, the balls' first
+var zone_c := [PackedVector4Array(), PackedVector4Array()]   # and the centres in the zone, the balls' and the cubes'
 
 
 func _initialize() -> void:
@@ -55,7 +55,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	var axes := PackedVector4Array()
 	var ccol := PackedVector4Array()
 	var zone := Vector2i.ZERO
-	var centres := PackedVector4Array()
+	var centres := [PackedVector4Array(), PackedVector4Array()]
 	var lens := main.renderer.lens_static_n
 	var indices := range(balls + cubes)
 	if order == Order.FIRST:
@@ -81,7 +81,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 			axes.append_array([Y, Z] if inside else [X, Y])
 			ccol.append(color if last else COLOR)
 		if inside:
-			centres.append(p)
+			centres[int(i >= balls)].append(p)
 	var r := main.renderer
 	var old := r.bodies.duplicate()
 	var err := r.try_set_objects(pos, col, cpos, axes, ccol)
@@ -95,11 +95,7 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
-	# the nearest to the head first: what is drawn first hides the rest
-	var head := r.space_eyes.head()
-	var near := Array(centres)
-	near.sort_custom(func(a: Vector4, b: Vector4) -> bool: return a.distance_squared_to(head) < b.distance_squared_to(head))
-	zone_c = PackedVector4Array(near)
+	zone_c = centres
 
 
 func _read(zone: RID, lens: RID) -> void:
@@ -120,11 +116,13 @@ func _buffers() -> void:
 	var zone: PackedByteArray = buffers[0]
 	var rows := zone.to_float32_array()
 	var n := zone.slice(-16).to_int32_array()
-	var centres := PackedVector4Array()
+	var centres := [PackedVector4Array(), PackedVector4Array()]
+	var sizes := true
 	for i in n[0] + n[1]:
-		var at := 24 * i                # (zone_passes.gdshaderinc's ZONE_BODY vectors a body)
-		centres.append(Vector4(rows[at], rows[at + 1], rows[at + 2], rows[at + 3]))
-	U.check("the zone's bodies on GPU", Vector2i(n[0], n[1]) == main.renderer.zone_count and centres == zone_c, str(n))
+		var at := 4 * int(Foveation.LAYOUT.ZONE_BODY) * i
+		centres[int(i >= n[0])].append(Vector4(rows[at], rows[at + 1], rows[at + 2], rows[at + 3]))
+		sizes = sizes and (rows[at + 4] > 0.0) == (i < n[0]) and (is_equal_approx(absf(rows[at + 4]), COLOR.w) or is_equal_approx(absf(rows[at + 4]), 0.35))
+	U.check("the zone's bodies on GPU", Vector2i(n[0], n[1]) == main.renderer.zone_count and centres == zone_c and sizes, str(n))
 	var counts: PackedFloat32Array = buffers[1].slice(-16).to_float32_array()
 	U.check("the lens list's sheets on GPU", Vector2(counts[0], counts[1]) == lens_n, "%s, %s" % [counts, lens_n])
 
@@ -154,9 +152,13 @@ func _changed(before: Image, after: Image, kind: String) -> int:
 	return changed
 
 
-## How many pixels are another colour by up to two of a channel's 256 levels, and how many by more. (Where two pieces of the way meet
-## both show a body, at one depth to the last digit: there a pixel or two may be of either.)
-static func _off(a: Image, b: Image) -> Vector2i:
+## How many pixels are another colour by up to two of a channel's 256 levels, and how many by more. In the curved zone not of those on the line where light
+## winds round the cylinder for ever: past half a kilometre a depth buffer of 24 bits has two bodies half a metre apart at one depth, and either may stay.
+## (And of what two pieces of a way both show the last digits differ)
+func _off(a: Image, b: Image, curved: bool, eye: int) -> Vector2i:
+	var size_ := Vector2(a.get_size())
+	var e := main.renderer.space_eyes.rows.slice(20 * eye)
+	var line := (U.FRUSTUM_0.y - U.FRUSTUM_0.x) / size_.x          # a pixel of it
 	var x := a.get_data()
 	var y := b.get_data()
 	var size := x.size() / (a.get_width() * a.get_height())
@@ -165,6 +167,11 @@ static func _off(a: Image, b: Image) -> Vector2i:
 		var most := 0
 		for c in size:
 			most = maxi(most, absi(x[size * p + c] - y[size * p + c]))
+		if curved and most > 0:
+			var at := (Vector2(p % a.get_width(), p / a.get_width()) + Vector2(0.5, 0.5)) / size_
+			var ray := Vector3(lerpf(U.FRUSTUM_0.x, U.FRUSTUM_0.y, at.x), lerpf(U.FRUSTUM_0.w, U.FRUSTUM_0.z, at.y), -1.0).normalized()
+			if absf(ray.dot(Vector3(e[4], e[8], e[12]))) < line:
+				continue
 		out += Vector2i(int(most > 0 and most < 3), int(most > 2))
 	return out
 
@@ -194,8 +201,8 @@ func _visible(balls: int, curved: bool) -> void:
 		for eye in 2:
 			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
-			var off := _off(shots[1][k][eye], shots[2][k][eye])
-			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye], off.y <= 4, "%d pixels by a level or two, %d by more" % [off.x, off.y])
+			var off := _off(shots[1][k][eye], shots[2][k][eye], curved, eye)
+			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye], off.y == 0 and (curved or off.x == 0), "%d pixels by a level or two, %d by more" % [off.x, off.y])
 
 
 func _run() -> void:

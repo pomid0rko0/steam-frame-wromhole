@@ -79,7 +79,7 @@ static func _hand(left: bool) -> Dictionary:
 
 static func _changes(desc: String) -> Dictionary:
 	return _object({
-		"foveation": _choice(Menu.FOV_LOG, "Coarser floor, sky and insides of the objects in the throat away from the gaze"),
+		"foveation": _choice(Menu.FOV_LOG, "Coarser floor, sky and view through the throat away from the gaze"),
 		"gravity_view": _choice(Renderer.GRAVITY_VIEWS, "Where gravity is drawn"),
 		"fall": _bool("Gravity acts on a flying viewer. false hovers."),
 		"color": _object({"object": _text(OBJECT + "."),

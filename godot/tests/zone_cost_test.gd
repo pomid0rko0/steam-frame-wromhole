@@ -10,9 +10,12 @@ const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
 const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian that the cells cover"]
-# Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
+# Of each kind at each of the poses in turn. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[13637, 2586], [37721, 4968], [29816, 2502]]
+const WORK := [
+		[180, 759, 281, 214, 126, 415, 404, 284, 345, 270, 650, 394, 196, 746, 636, 632, 302, 354, 520, 518, 1022, 425, 917, 2754, 1358, 326],
+		[419, 2427, 1117, 681, 363, 3221, 638, 886, 888, 2025, 1466, 3192, 643, 2391, 1511, 1524, 2100, 710, 3536, 629, 1980, 997, 1879, 4221, 4976, 1108],
+		[10, 1459, 1083, 68, 51, 2213, 1381, 1003, 1146, 1065, 1496, 2181, 51, 1440, 1495, 1501, 1083, 24, 2261, 34, 130, 1193, 1615, 2232, 2502, 1099]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -48,17 +51,23 @@ func _run() -> void:
 			await process_frame
 		RenderingServer.call_on_render_thread(_count)
 		work.append(await counted)
+	# (and with no cell left out, which only the headset would notice in the game, the numbers do not pass)
+	main.foveation.alone = true
+	for i in SETTLE:
+		await process_frame
+	RenderingServer.call_on_render_thread(_count)
+	var loose: PackedInt32Array = await counted
+	main.foveation.alone = false
 	for kind in KINDS.size():
-		var all := 0
-		var most := 0
-		for w in work:
-			all += w[kind]
-			most = maxi(most, w[kind])
-		var ok := true
-		for i in 2:
-			ok = ok and absi([all, most][i] - WORK[kind][i]) <= maxi(LEAST, ceili(SPREAD * WORK[kind][i]))
-		U.check(KINDS[kind], ok, "[%d, %d] of %d poses, measured %s" % [all, most, work.size(), WORK[kind]])
+		var now := work.map(func(w: PackedInt32Array) -> int: return w[kind])
+		var off := range(now.size()).filter(func(i: int) -> bool: return WORK[kind].size() != now.size() or not _near(now[i], WORK[kind][i]))
+		U.check("%s at %d poses" % [KINDS[kind], now.size()], off.is_empty(), "" if off.is_empty() else "off at %s: %s" % [off, now])
+	U.check("a dearer picture is found out", not _near(loose[2], work[-1][2]) and not _near(loose[1], work[-1][1]), "%s, else %s" % [loose, work[-1]])
 	U.finish(self, hmd)
+
+
+static func _near(now: int, before: int) -> bool:
+	return absi(now - before) <= maxi(LEAST, ceili(SPREAD * before))
 
 
 func _count() -> void:
