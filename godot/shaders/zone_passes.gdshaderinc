@@ -461,7 +461,7 @@ vec2 zone_within(float a, float b, float c, float r) {
 		float e = a + (i == 0 ? r : -r), d = b * b - 4.0 * c * e;
 		if (d < 0.0) continue;
 		float q = -0.5 * (b + (b < 0.0 ? -sqrt(d) : sqrt(d)));
-		vec2 x = vec2(q / (abs(c) > 1e-12 ? c : 1e-12), e / (abs(q) > 1e-20 ? q : 1e-20));
+		vec2 x = vec2(q / (abs(c) > 1e-12 ? c : 1e-12), e / (abs(q) > GEO_TINY20 ? q : GEO_TINY20));
 		if (abs(x.x) < 1.0) at = vec2(min(at.x, x.x), max(at.y, x.x));
 		if (abs(x.y) < 1.0) at = vec2(min(at.x, x.y), max(at.y, x.y));
 	}

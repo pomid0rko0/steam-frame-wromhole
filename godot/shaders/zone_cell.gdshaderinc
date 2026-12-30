@@ -121,7 +121,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 		x = (turned - 6.28318530717959 * floor(turned / 6.28318530717959 + 0.5)) * h3.w;
 		if (abs(x) > 1.0) return false;
 	}
-	t *= 1.0 / max(off, 1e-20);
+	t *= 1.0 / max(off, GEO_TINY20);
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
 	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;

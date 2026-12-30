@@ -111,14 +111,14 @@ void fragment() {
 	float rho = sqrt(max(dot(p, p) - w * w, 1e-12)), high = abs(w);
 	vec2 bend = max(vec2(g_prof2.x - rho, high - g_prof.z + g_prof.y * geo_sin(g_prof2.w)), vec2(0.0));
 	float l = rho >= g_prof2.x ? g_prof.w + rho - g_prof2.x : (bend.y == 0.0 ? high : g_prof.z + g_prof.y * (geo_atan2(bend.y, bend.x) - g_prof2.w));
-	bend *= inversesqrt(max(dot(bend, bend), 1e-20));
+	bend *= inversesqrt(max(dot(bend, bend), GEO_TINY20));
 	vec4 N = bend.x / rho * (p - w * w4) - (w < 0.0 ? -bend.y : bend.y) * w4;
 	l = w < 0.0 ? -l : l;
 	vec4 sun = mix(zone_second_unit(v_suns), zone_first_unit(v_suns), look_side(l)), up = zone_first(v_up_of);
 	up -= dot(up, N) * N;
 	sun -= dot(sun, N) * N;
 	n -= dot(n, N) * N;
-	n *= inversesqrt(max(dot(n, n), 1e-20));
+	n *= inversesqrt(max(dot(n, n), GEO_TINY20));
 	ALBEDO = dark * look_body(of.xyz, dot(n, sun) * inversesqrt(max(dot(sun, sun), 1e-12)), dot(n, up) * inversesqrt(max(dot(up, up), 1e-12)), -dot(n, d) * inversesqrt(dot(d, d)), l);
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(geo_view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0)), way);
 }
