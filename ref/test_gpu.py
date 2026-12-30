@@ -133,6 +133,8 @@ LIFT = app_lift()           # the floor at z = -LIFT
 SWEEP_ABS, SWEEP_REL = 5e-5, 1e-5
 DIRECTION = 5e-4
 LENGTH_REL = 1e-2
+SPREAD = 0.1            # of how fast a ray's turn changes with b the eye's table may be off: a tenth of a texel at an arc's edge
+SPREAD_EDGE = 2e-3      # radians, two pixels: nearer to where that has no bound it may be off by as much as two texels are wide
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
@@ -180,13 +182,13 @@ void main() {
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as SpaceEyes
 		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
 		// by the eye's table (geo_xt), its texels k and k + 1 worked out here as foveation's table pass
-		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way
+		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way, and in pos's how much more it turns a metre of b on (geo_xt_spread)
 		float al = abs(a.x);
 		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
 		float ca, sa, b, gap, sigma;
 		vec3 t;
 		bool hit = geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma);
-		float sheet = a.x < 0.0 ? -1.0 : 1.0, way = 0.0, took = 0.0;
+		float sheet = a.x < 0.0 ? -1.0 : 1.0, way = 0.0, took = 0.0, spread = 0.0;
 		vec3 pos = eye.x * a.yzw, dir = ca * a.yzw + sa * t;
 		if (hit) {
 			bool outw = ca >= 0.0;
@@ -200,6 +202,7 @@ void main() {
 				vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
 				took = ta.w;
 				w = took > 0.5 ? geo_xt_way(ta, tc, x, al, b, sigma, outw) : geo_exit_way(al, eye, b, sigma, gap, outw);
+				spread = geo_xt_spread(ta, tc, al, b, gap, sigma, outw);
 			}
 			if (w.z > 0.5) sheet = -sheet;
 			geo_exit_at(a.yzw, t, b, w.x, pos, dir);
@@ -207,7 +210,7 @@ void main() {
 		}
 		float ft = dir.z < 0.0 ? (-g_lift - pos.z) / dir.z : -1.0;
 		outp[O] = vec4(hit ? 1.0 : 0.0, sheet, way, ft < 0.0 ? -1.0 : way + ft);
-		outp[O + 1] = vec4(pos, 0.0);
+		outp[O + 1] = vec4(pos, spread);
 		outp[O + 2] = vec4(dir, 0.0);
 		outp[O + 3] = vec4(pos.xy + max(ft, 0.0) * dir.xy, 0.0, took);
 	} else if (mode == 6) {     // a = (eye l, n), c = (point l, n), (t, alpha), (image): the direction, (len, fell)
@@ -1086,13 +1089,26 @@ def exit_checks(name, S, gpu, rng):
     return sum(exit_way_checks(name, S, gpu, rows, rays, refdiff, table) for table in (False, True))
 
 
+def spread_off(X, spread):
+    """How far off geo_xt_spread is for a ray: of the angle w it leaves the zone's surroundings by, how much more that is for the next ray (docs/geometry.md,
+    «Предметы за зоной»), against the reference's rays a little to either side; as a share of that or of what it is with no throat, 1. And whether the ray is within
+    SPREAD_EDGE of the photon sphere or of the ones along the sphere of the eye, where that changes within a texel. None where it is another a few float32 steps on."""
+    def slope(d):
+        a, b = X.at(-d), X.at(d)
+        return (b[1] - a[1]) / (2 * d) if a[0] == b[0] and a[0][0] else np.nan
+    near, far, cos = slope(1e-6), slope(4e-6), abs(float(X.ca))
+    if not abs(near - far) <= 0.01 * max(abs(near), 1.0):
+        return None
+    return abs(spread * X.re * float(X.ca) - near) / max(abs(near), 1.0), min(cos, abs(X.re * float(X.sa) - X.S.rmin) / (X.re * cos)) < SPREAD_EDGE
+
+
 def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
     """table: by the eye's table (geo_xt, our own foveation's floor)."""
     o = gpu.run(10 if table else 5, rows, out_per=4)
     gs = [o[4 * k:4 * k + 4] for k in range(len(rows))]
     took = int(sum(g[3][3] > 0.5 for g in gs))
     worst = dict(pa=0.0, da=0.0, werr=0.0, fl=0.0, back=0.0)
-    wrong, wrong_floor, ill, enter, other, horizon, floors = [], [], 0, 0, 0, 0, 0
+    wrong, wrong_floor, ill, enter, other, horizon, floors, spreads = [], [], 0, 0, 0, 0, 0, []
     for k, (row, g, X) in enumerate(zip(rows, gs, rays)):
         ref = X.at()
         enter += ref[0][0]
@@ -1102,6 +1118,8 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
         around = [X.at(d) for d in (-ALPHA_TOL, ALPHA_TOL)]
         if all(a[0] == ref[0] and abs(a[1] - ref[1]) <= 0.5 * DIRECTION and abs(a[2] - ref[2]) <= 0.5 * lim_w for a in around):
             c = compare(ref, g, gpu.floor_seen)
+            if table and ref[0][0] and g[3][3] > 0.5 and (off := spread_off(X, g[1][3])) is not None:
+                spreads.append((*off, k))
             if exit_ok(c):
                 worst['pa'] = max(worst['pa'], c[1]); worst['da'] = max(worst['da'], c[2]); worst['werr'] = max(worst['werr'], c[3])
             else:
@@ -1127,6 +1145,14 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
                       + (f'; {took} of those into the zone by the table\'s line, the rest by geo_exit_way)' if table else ')'))
+    if table:
+        off, edge, at = np.array(spreads).T
+        edge = edge > 0
+        least = lambda q: int(at[q][off[q].argmax()])
+        fails += not check(f'{name}: how much more a ray turns than the next one, by the table (geo_xt_spread)', (~edge).sum() >= len(rows) // 5 and edge.sum() >= 10
+                           and off[~edge].max() <= SPREAD and off[edge].max() <= 2.0,
+                           f'off by {off[~edge].max():.3f} at most, {np.median(off):.4f} in the middle, of {SPREAD} ({(~edge).sum()} rays into the zone; ray {least(~edge)}); '
+                           f'and by {off[edge].max():.2f} of 2 within {SPREAD_EDGE:.0e} rad of where it has no bound ({edge.sum()} rays; ray {least(edge)})')
     for k, row, g, ref, c in (wrong + wrong_floor)[:8]:
         print(f'    ray {k}: eye l {row[0]!r}, n {tuple(row[1:4])}, D {tuple(row[4:8])}: GPU (hit, sheet, way, floor way) {tuple(g[0])}, pos {tuple(g[1][:3])}, dir {tuple(g[2][:3])}; '
               f'reference {ref[0]}, psi {ref[1]:.6f}, way {ref[2]:.6f}, pos {tuple(np.round(ref[3], 6))}, dir {tuple(np.round(ref[4], 6))}; '
