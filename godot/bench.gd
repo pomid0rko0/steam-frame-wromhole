@@ -828,7 +828,7 @@ func _end_segment() -> void:
 	var zc: Vector2i = _zone_counts[plan[step].x]
 	Journal.line("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
 			% [_name(pose[0]), pose[1], pose[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
-	# the zone's nodes, paths and lines by pass (ZoneSections.TS_PASS): each variant's mean over its segments
+	# the zone's nodes, paths and tail by pass (ZoneSections.TS_PASS): each variant's mean over its segments
 	var zby := []
 	for v in variants.size():
 		var segs_z: Array = zone_results[plan[step].x][v]

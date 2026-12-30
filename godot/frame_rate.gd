@@ -60,8 +60,8 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts): the nodes' is nought with no body in the zone
-const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the zone's bodies' nodes, paths and tail, the field lines' places", "the rest (the 3D pass)"]
+# the GPU time's parts (_read_parts): the nodes' is nought with no body in the zone, the lines' while they are not shown
+const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the zone's bodies' nodes, paths and tail", "the field lines", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -535,7 +535,7 @@ func _read_parts() -> FrameTrace.Sample:
 	if begin_us < 0 or end_us < begin_us or at[ve] < at[vb]:
 		return null
 	var zone := {}
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0])
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 	var first: int = -1             # the first of our passes' marks
 	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_PROBE) and at.has(Foveation.TS_END):
 		parts[1] = (at[Foveation.TS_PROBE] - at[Foveation.TS_BEGIN]) / 1e6
@@ -554,9 +554,11 @@ func _read_parts() -> FrameTrace.Sample:
 		for m: Array in marks:
 			zone[m[1]] = (m[0] - t0) / 1e6
 			t0 = m[0]
+	if at.has(FieldLines.TS_BEGIN) and at.has(FieldLines.TS_END):
+		parts[4] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
 	parts[0] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
 	var gpu: float = (at[ve] - at[vb]) / 1e6
-	parts[4] = gpu - parts[0] - parts[1] - parts[2] - parts[3]
+	parts[5] = gpu - parts[0] - parts[1] - parts[2] - parts[3] - parts[4]
 	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
 
 
@@ -682,7 +684,7 @@ class Second:
 	var drawn := 0                  # frames Godot drew
 	var gpu := 0.0                  # their GPU ms, summed
 	var gpu_max := 0.0
-	var parts := PackedFloat32Array([0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
+	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])   # their GPU ms by part (_read_parts, PARTS), summed
 	var parts_n := 0                # frames in parts
 	var parts_max := PackedFloat32Array()   # the GPU time by part of the dearest of them
 	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameTrace.Sample.cpu)

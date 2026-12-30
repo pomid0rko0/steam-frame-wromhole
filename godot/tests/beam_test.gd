@@ -15,7 +15,8 @@ extends SceneTree
 ##    hand that locked on it turns, the toy rolls away or the throat changes under them
 ## 3. a ball in universe B before the beam, seen through the throat's end, hides it; the same ball
 ##    beyond the beam does not
-## 4. so with the field lines, at places round the throat's picture
+## 4. so with the field lines, at places round the throat's picture, inside a line: its edges are only a part of a pixel. With foveation the eyes look there:
+##    elsewhere lines so far off are thinner than its texels
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(450, 495)           # enough for the beam to be a pixel wide far off, as it is in the headset
@@ -86,7 +87,7 @@ func _run() -> void:
 		if level == 0:
 			await _slow_hand()
 			await _still_at_it()
-		await _hidden_lines(", foveation %d" % level)
+		await _hidden_lines(level)
 	U.finish(self, hmd, [left, right])
 
 
@@ -190,9 +191,13 @@ func _pixel(eye: Array, D: Vector4) -> Variant:
 
 ## The direction at the eye through a pixel's centre (a unit tangent vector).
 func _through(eye: Array, p: Vector2) -> Vector4:
+	return WormholeSpace.combine(eye[2], main.camera.transform.basis * _toward(p))
+
+
+## And in the head's space.
+static func _toward(p: Vector2) -> Vector3:
 	var f := U.FRUSTUM_0
-	var d := Vector3(f.x + p.x / SIZE.x * (f.y - f.x), f.w - p.y / SIZE.y * (f.w - f.z), -1.0).normalized()
-	return WormholeSpace.combine(eye[2], main.camera.transform.basis * d)
+	return Vector3(f.x + p.x / SIZE.x * (f.y - f.x), f.w - p.y / SIZE.y * (f.w - f.z), -1.0).normalized()
 
 
 ## The hand's beam as the eye sees it, by the points Hands gave: [pixel or null, the direction with the
@@ -533,8 +538,10 @@ func _hidden_beam(suffix: String) -> void:
 
 
 # 4
-func _hidden_lines(suffix: String) -> void:
+func _hidden_lines(level: int) -> void:
+	var suffix := ", foveation %d" % level
 	_bare()
+	main.foveation.set_level(0)
 	main.toys.world.balls.clear()
 	_stand(INSIDE_ASIDE)
 	await _step(2)
@@ -547,7 +554,7 @@ func _hidden_lines(suffix: String) -> void:
 		var spots := []
 		for y in range(4, SIZE.y - 4):
 			for x in range(4, SIZE.x - 4):
-				if spots.size() >= 6 or seen[v][y * SIZE.x + x] == 0:
+				if spots.size() >= 6 or range(9).any(func(k: int) -> bool: return seen[v][(y + k / 3 - 1) * SIZE.x + x + k % 3 - 1] == 0):
 					continue
 				var D := _through(eye, Vector2(x + 0.5, y + 0.5))
 				var way := _crossing(eye, D)
@@ -557,9 +564,11 @@ func _hidden_lines(suffix: String) -> void:
 				if g[0] < -sp.L - 0.31 and spots.all(func(s: Array) -> bool: return (s[0] as Vector2).distance_to(Vector2(x, y)) > 12.0):
 					spots.append([Vector2(x, y), D, way])
 		U.check("field lines seen through the throat, the %s eye%s" % ["left" if v == 0 else "right", suffix], spots.size() >= 3, "%d places" % spots.size())
+		main.foveation.set_level(level)
 		for d in [-0.9, 0.9]:
 			var right_ := 0
 			for s: Array in spots:
+				hmd.gaze = _toward(s[0]) if level > 0 else Vector3.ZERO
 				_ball_on(eye, s[1], s[2] + d, 0.3)
 				var map: Array = await _with(main.set_gravity_view.bind(2), main.set_gravity_view.bind(1))
 				var q: Vector2 = s[0]
@@ -570,6 +579,7 @@ func _hidden_lines(suffix: String) -> void:
 			U.check("a ball in universe B 0.9 m %s the field lines %s them, the %s eye%s" % ["before" if d < 0.0 else "beyond",
 					"hides" if d < 0.0 else "does not hide", "left" if v == 0 else "right", suffix], right_ == spots.size() and right_ > 0,
 					"at %d of %d places" % [right_, spots.size()])
+		hmd.gaze = Vector3.ZERO
 	main.set_gravity_view(0)
 	main.hands.empty()
 	main.toys.spawn()

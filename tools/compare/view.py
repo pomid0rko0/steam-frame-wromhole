@@ -628,8 +628,8 @@ class Judge:
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]
         # what of all this is there to see at all
-        # (behind a line that covers all of a pixel there is nothing)
-        covered = b.share(b.lines.covers.min(0)) > 1 - rays.MIN_SHARE
+        # (where a line covers the most of a pixel there is nothing behind it)
+        covered = b.share(b.lines.cover) > 0.5
         self.kinds = {'objects': e.object & ~covered, **e.lines, 'the beam': e.beam & ~(covered & (e.line_way < e.beam_way)),
                       **{k: seen & (self.solid.want == n) & ~(covered & (e.line_way < self.solid.way)) for k, n in (('balls', 1), ('cubes', 2))}}
 
@@ -817,7 +817,9 @@ class Judge:
         beam = beam_mask(img)
         beams = {f'a second beam {abs(by)} px {way}': np.roll(beam, by, axis) for by, axis, way in ((40, 1, 'right'), (-40, 1, 'left'), (30, 0, 'down'))}
         beams["the other eye's beam too"] = beam_mask(other)
-        yield 'the beam paler', np.where(beam[..., None], (255, 100, 255), img), (self.missing, 'piece of the beam', None)
+        which, _, _, least, _ = self.sought['piece of the beam']
+        if (np.bincount(which[which >= 0], minlength=1) >= least).any():
+            yield 'the beam paler', np.where(beam[..., None], (255, 100, 255), img), (self.missing, 'piece of the beam', None)
         for name, second in beams.items():
             if (second & ~grown(e.beam_place, STRAY)).sum() >= MIN_HIDDEN:
                 yield name, np.where(second[..., None], (255, 0, 255), img), 'another beam'
@@ -880,7 +882,9 @@ class Judge:
     def twice(self, img, solid):
         """The picture with something too many: an object or a line once more next to itself, a black square."""
         e, own = self.e, rays.Near(img, img, self.e.back)
-        for what, (which, names), mask in (('object', e.objects, solid), ('line', e.whole, e.any_line)):
+        # (a line once more may fall where a texel takes any colour up to a line's)
+        clear = rays.Near(img, img, e.back, judged=~e.maybe)
+        for what, (which, names), mask, near in (('object', e.objects, solid, own), ('line', e.whole, e.any_line, clear)):
             at = boxes(np.where(mask, which, -1))
             for i in np.nonzero(np.bincount(which[mask & (which >= 0)], minlength=1) >= MIN_MOVED)[0]:
                 rows, columns = at[i]
@@ -889,7 +893,7 @@ class Judge:
                 part, mine = img[box], (mask & (which == i))[box]
                 again = [np.where(aside(mine, way, 1)[..., None], np.roll(part, way, 1), part) for way in (by, -by)]
                 bad = again[np.argmax([differs(picture, part).sum() for picture in again])]
-                if own.foreign(bad, box):
+                if near.foreign(bad, box):
                     yield f'{names[i]} twice', (box, bad)
                 else:
                     self.untried += 1
