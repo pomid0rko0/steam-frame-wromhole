@@ -13,7 +13,7 @@
 // its way out from there (geo_xt_way), not from geo_exit's closed forms.
 // CLEAR: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
-// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY), for
+// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY; a body's below nought), for
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
@@ -694,7 +694,7 @@ void main() {
 	uint row = i & ~1u, col = i & ~8u;
 	float de = abs(s_edge[row + 1u] - s_edge[row]) + abs(s_edge[col + 8u] - s_edge[col]);
 	vec3 c = sn.kind == 2 ? lens_body_colour(sn, vec2(edge, de)) : lens_ground(sn, s_a[row + 1u] - s_a[row], s_a[col + 8u] - s_a[col], sqrt(s * k));
-	fov_store(id, c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY), lensed);
+	fov_store(id, c, sn.kind == 0 ? FOV_SKY : (sn.kind == 2 ? -1.0 : 1.0) * min(sn.way, FOV_SKY), lensed);
 }
 #endif
 #endif

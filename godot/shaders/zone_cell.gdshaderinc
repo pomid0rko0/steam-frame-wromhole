@@ -108,6 +108,20 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 	return on && way >= max(m.y - past, 0.0) && way <= m.z + past && abs(t) < 1.1;
 }
 
+// Whether a ray may come under the floor before it comes to a point it has turned round the throat to by turned at the most: from the eye, its direction's z up,
+// across that to where it turns, its z across, both unit vectors, r metres off the centre or further in. It is lift + r (up cos psi + across sin psi) high on its
+// way there, and r on a way is no more than at one of its ends: so with the lowest of that round it, and the largest r, or if it is over the centre all the way the least
+bool zone_floor_may(float lift, float r, float up, float across, float turned) {
+	float low = -sqrt(up * up + across * across);
+	if (turned < 2.0 * GEO_PI) {
+		vec2 sc = geo_sincos(turned);
+		float end = up * sc.y + across * sc.x, goes = across * sc.y - up * sc.x;
+		// (does it go by where it is the lowest: down from the eye and up to the end, or past half a turn all but up and then down)
+		if (turned <= GEO_PI ? across >= 0.0 || goes <= 0.0 : across > 0.0 && goes < 0.0) low = min(up, end);
+	}
+	return lift + (low < 0.0 ? r : g_prof2.z) * low < 1e-3;
+}
+
 // Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body
 // and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows, but for what the way
 // bends. Its lowest point is found among some places, and then by halves of t: by which way the lower side falls, or if there is nothing between the two sides there, by which way
