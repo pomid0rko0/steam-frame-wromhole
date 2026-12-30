@@ -5,6 +5,10 @@ extends RefCounted
 ## Only the last frame is kept like this, and the live one under control. The history has all of them as
 ## plain values (codec.gd) and gives them back with toys and hands of their own, again one body for all
 ## that refer to it.
+##
+## Each frame of the game is recorded, and by then the game's own work has put the record of the one before out
+## of the near caches. What a record costs the Frame's main thread is how many pieces of memory it is made of,
+## not how many instructions make it. So the values of all objects are in one list.
 
 var number: int
 var parent: int
@@ -16,7 +20,12 @@ var pose: Array
 var head_pose: Array
 var settings: Dictionary
 var bodies: Array = []
-var state := {}   # object -> its script fields, in declaration order
+# All that the state is in: the toys (bodies), each hand and its ball, the hands' pulls and what these alone still
+# refer to. Then each one's place in TYPES and, all in one list, their script fields in declaration order. A field that
+# refers to an object has its place in objects, or, after all these, in controls.hands.
+var objects: Array = []
+var types: Array[int] = []
+var fields_of: Array = []
 var controls: Controls
 var hands: Array[Hands.Hand] = []
 var buttons: Dictionary
@@ -62,20 +71,31 @@ var fovea := PackedFloat32Array()
 # Body, Hand and Pull form a small graph. Save each once by identity, including a hand's
 # rolling history. Only these simulation objects are visited, never nodes.
 const TYPES := [BallWorld.Ball, BallWorld.Cube, Hands.Hand, Hands.Pull]
-static var _fields := {}   # script -> the names of what its values() has
+const BALL := 0
+const CUBE := 1
+const HAND := 2
+const PULL := 3
+static var names := TYPES.map(fields)       # of what their values() have
+static var links := TYPES.map(_places_of_links)     # which of these refer to an object
+static var _input: int = names[HAND].find(&"input")
+static var _ball: int = names[HAND].find(&"ball")
+static var _held: int = names[HAND].find(&"held")
+static var _aimed: int = names[HAND].find(&"aimed")
+static var _pull: int = names[HAND].find(&"pull")
+static var _toy: int = names[PULL].find(&"toy")
 
 
-static func _static_init() -> void:
-	for script in TYPES:
-		_fields[script] = fields(script)
+static func _places_of_links(script: Script) -> Array:
+	var refer := script.get_script_property_list().filter(func(p): return p.type == TYPE_OBJECT).map(func(p): return p.name)
+	return range(fields(script).size()).filter(func(i): return fields(script)[i] in refer)
 
 
 static func fields(script: Script) -> Array:
-	var names: Array[StringName] = []
+	var list: Array[StringName] = []
 	for p in script.get_script_property_list():
 		if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
-			names.append(p.name)
-	return names
+			list.append(p.name)
+	return list
 
 
 ## All but what refers to objects, as BallWorld.Ball.values.
@@ -89,11 +109,43 @@ func values() -> Array:
 func _read(obj: RefCounted) -> Dictionary:
 	if not obj:
 		return {}
-	var names: Array = _fields[obj.get_script()]
+	var k := objects.find(obj)
+	var at := _start(k)
+	var has: Array = names[types[k]]
 	var result := {}
-	for i in names.size():
-		result[names[i]] = state[obj][i]
+	for i in has.size():
+		result[has[i]] = fields_of[at + i]
+	for i: int in links[types[k]]:
+		result[has[i]] = _linked(result[has[i]])
 	return result
+
+
+## Where the values of the k-th object begin.
+func _start(k: int) -> int:
+	var at := 0
+	for i in k:
+		at += names[types[i]].size()
+	return at
+
+
+func _linked(place: Variant) -> RefCounted:
+	if place == null:
+		return null
+	return objects[place] if place < objects.size() else controls.hands[place - objects.size()]
+
+
+func _add(type: int, values: Array) -> void:
+	types.append(type)
+	fields_of.append_array(values)
+
+
+## Its place in objects. The other hand may just have evicted a toy this one aims at or pulls.
+func _place(obj: RefCounted) -> int:
+	var k := objects.find(obj)
+	if k < 0:
+		k = objects.size()
+		objects.append(obj)
+	return k
 
 
 ## The scene as Main left it for the draw. The views (views.gd) and mcp.gd fill in the rest.
@@ -113,20 +165,38 @@ func record(m: Main, id: int, previous: int, delta: float) -> void:
 		"foveation": m.foveation.level, "show_foveation": m.foveation.show, "beam": m.hands.beam,
 		"gaze_dot": m.gaze_dot.visible, "menu_open": m.menu.open, "strip": m.menu.strip_on,
 		"demo": m.toys.demo, "eye_size": [m.xr_view.size.x, m.xr_view.size.y]}
-	bodies = m.toys.world.balls + m.toys.world.cubes
-	for b in bodies:
-		state[b] = b.values()
-	hands = m.hands.list.duplicate()
-	for h in hands:
-		state[h] = h.values()
-		state[h.ball] = h.ball.values()
-		if h.pull:
-			state[h.pull] = h.pull.values()
-		# The other hand may just have evicted an aimed or flying toy.
-		for toy: BallWorld.Body in [h.held, h.aimed, h.pull.toy if h.pull else null]:
-			if toy and not state.has(toy):
-				state[toy] = toy.values()
 	controls = m.controls
+	bodies = m.toys.world.balls + m.toys.world.cubes
+	for b in m.toys.world.balls:
+		_add(BALL, b.values())
+	for c in m.toys.world.cubes:
+		_add(CUBE, c.values())
+	hands = m.hands.list.duplicate()
+	objects = bodies.duplicate()
+	for h in hands:
+		objects.append(h)
+		objects.append(h.ball)
+	var inputs := []                    # where the hands' links to them are
+	for h in hands:
+		var values := h.values()
+		values[_ball] = objects.find(h.ball)
+		if h.held:
+			values[_held] = _place(h.held)
+		if h.aimed:
+			values[_aimed] = _place(h.aimed)
+		if h.pull:
+			values[_pull] = _place(h.pull)
+		inputs.append(fields_of.size() + _input)
+		_add(HAND, values)
+		_add(BALL, h.ball.values())
+	while types.size() < objects.size():
+		var obj: RefCounted = objects[types.size()]
+		var values: Array = obj.values()
+		if obj is Hands.Pull:
+			values[_toy] = _place(obj.toy)
+		_add(PULL if obj is Hands.Pull else CUBE if obj is BallWorld.Cube else BALL, values)
+	for i in hands.size():
+		fields_of[inputs[i]] = objects.size() + controls.hands.find(hands[i].input)
 	buttons = m.was.duplicate()
 	strip = m.menu.strip_label.text
 	strip_visible = m.menu.strip.visible
@@ -182,12 +252,12 @@ func restore(m: Main, changes := {}) -> void:
 			m.toys.world.cubes.append(b)
 		else:
 			m.toys.world.balls.append(b)
-	for obj: RefCounted in state:
-		var names: Array = _fields[obj.get_script()]
-		for i in names.size():
+	for obj: RefCounted in objects:
+		var has := _read(obj)
+		for name: StringName in has:
 			# The scene changes its lists in place, their entries (samples, axes) it replaces.
-			var value: Variant = state[obj][i]
-			obj.set(names[i], value.duplicate() if value is Array else value)
+			var value: Variant = has[name]
+			obj.set(name, value.duplicate() if value is Array else value)
 	m.hands.list.assign(hands)
 	m.toys.world.births = births
 	m.toys.world.events = events
@@ -282,7 +352,10 @@ static func measured(time: Variant) -> Variant:
 
 ## One recorded field of an object. The others would cost most of a history row's time.
 func _field(obj: RefCounted, name: StringName) -> Variant:
-	return state[obj][_fields[obj.get_script()].find(name)]
+	var k := objects.find(obj)
+	var i: int = names[types[k]].find(name)
+	var value: Variant = fields_of[_start(k) + i]
+	return _linked(value) if i in links[types[k]] else value
 
 
 ## Digits are most of a history row. describe() keeps them all.

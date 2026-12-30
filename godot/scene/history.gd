@@ -1,22 +1,16 @@
 extends RefCounted
 ## The last CAPACITY recorded frames. Most of a frame is what the one before had: settings, the menu's
-## rows, toys at rest, every name and type. As objects they took 20 to 53 KB each. So a thread turns each
-## into the bytes it has in an episode's file (codec.gd) and compresses BLOCK of them together, where a
-## frame costs what is new in it: 0.2 to 4 KB.
-##
-## A frame's values are some 300 pieces of memory. The thread gets them right after the next frame, and
-## the one after that frees them. Kept until there are BLOCK of them, they would be out of the nearest
-## cache by then, and the main thread would wait for the memory a thousand times a frame: 0.1 ms on the
-## Frame, though it runs fewer instructions.
+## rows, toys at rest, every name and type. As objects they took 20 to 34 KB each. So only the newest stay
+## as they are. A thread turns BLOCK of them at a time into the bytes they have in an episode's file
+## (codec.gd) and compresses these together, where a frame costs what is new in it: 0.2 to 4 KB.
 ## The thread is the history's own. The first block takes over a megabyte that a thread then keeps, and
 ## in the pool each of them would come to it sooner or later, in the middle of play.
 ##
-## This thread or a worker must not copy or free the game's values, nor ask an object for them. Godot
-## keeps each Transform3D and Projection in a pool of all threads and looks up the object of each Callable
-## in a list of them, behind locks that spin. A worker that loses its core in there holds the main thread
-## up until it gets it back: 12 ms on a busy PC. So it leaves the rows it gets as they are: var_to_bytes
-## reads them in place, the main thread frees them. The game replaces what they share with it, it never
-## changes that.
+## This thread or a worker must not copy or free the game's values, nor ask an object for them. Godot keeps each
+## Transform3D and Projection in a pool of all threads and looks up the object of each Callable in a list
+## of them, behind locks that spin. A worker that loses its core in there holds the main thread up until
+## it gets it back: 12 ms on a busy PC. So it leaves the rows it gets as they are: var_to_bytes reads them in
+## place, the main thread frees them. The game replaces what they share with it, it never changes that.
 
 const Codec := preload("res://scene/codec.gd")
 const Frame := preload("res://scene/frame.gd")
@@ -57,25 +51,25 @@ class Block:
 class Reading:
 	var numbers: Array              # of the frames, in order
 	var blocks: Array[Block] = []   # with the first of them
-	var rest: Array                 # the others: [bytes or still a row, timing as plain values] each
+	var rows: Array                 # and the rest, not packed yet
 	var _packed: Array[PackedByteArray] = []
+	var _spent: Array               # the history's
 
 	## Before the first of them, on a worker if someone may be wearing the headset.
 	func open() -> void:
 		for block in blocks:
 			_packed.append_array(block.read(numbers))
-		_packed.append_array(loose())
+		for row: Array in rows:
+			_packed.append(Codec.pack(row))
 		_packed.reverse()
-
-	## Those in no block, as Block.read gives the others.
-	func loose() -> Array[PackedByteArray]:
-		var out: Array[PackedByteArray] = []
-		for r: Array in rest:
-			out.append(Codec.whole(r[0] if r[0] is PackedByteArray else var_to_bytes(r[0]), r[1]))
-		return out
 
 	func next() -> Frame:
 		return Codec.unpack(_packed.pop_back())
+
+	## This may be the last to have the rows, and all of them freed at once would take a frame's time.
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			_spent.append_array(rows)
 
 
 var last := 0
@@ -85,21 +79,15 @@ var _bodies := []               # of the last frame
 var _breaks := []               # [frame, whether it goes on from another than the one before, or steps are missing]
 var _updates := 0               # of the last frame
 var _rows := []                 # the newest frames (Codec.encode)
-var _bytes: Array[PackedByteArray] = []    # those before them
-var _blocks: Array[Block] = []  # and before those
-var _times := []                # the timing of all that are in no block, from the first of _bytes on
-var _timed := 0                 # how many of these are complete and plain values
-var _spent := []                # rows nobody needs. If the thread was held up they are many, and freed bit by bit
+var _timed := 0                 # how many of them, the oldest, have their timing complete and plain
+var _blocks: Array[Block] = []  # those before them
+var _spent := []                # rows nobody needs, freed bit by bit
 var _trace: FrameTrace
 var _thread := Thread.new()
-var _given := Semaphore.new()   # what follows is the thread's until _done
-var _done := Semaphore.new()
-var _busy := false
-var _turning := []              # the first of _rows. Held here, so that the thread is never the last to let one go
-var _turned: Array[PackedByteArray] = []   # they as bytes
-var _packing: Array[PackedByteArray] = []  # the first BLOCK of _bytes, if there are so many with their timing
-var _packing_times := []
-var _made: PackedByteArray      # they compressed
+var _given := Semaphore.new()   # _packing is the thread's, until
+var _done := Semaphore.new()    # _made has it
+var _packing := []              # the first BLOCK of _rows. Held here, so that the thread is never the last to let one go
+var _made: PackedByteArray
 var _made_size := 0
 var _top: PackedByteArray       # _reserve
 
@@ -130,9 +118,9 @@ func _reserve(bytes: int) -> void:
 
 ## Before it goes, or its thread would never end.
 func close() -> void:
-	if _busy:
+	if _packing:
 		_done.wait()
-		_busy = false
+		_packing = []
 	_given.post()
 	_thread.wait_to_finish()
 
@@ -150,7 +138,7 @@ func add(f: Frame) -> void:
 	if f.parent != last or f.updates != _updates + 1:
 		_breaks.append([f.number, f.parent != last])
 	if f.bodies != _bodies or _toys.is_empty():
-		_toys.append([f.number, f.bodies.map(f.object_id)])
+		_toys.append([f.number, f.bodies.map(func(b: BallWorld.Body) -> String: return b.id)])
 	_bodies = f.bodies
 	# The scene may add to a list until the next step begins another (Main.advance). So what is empty goes only now.
 	if _events and _events[-1][2].is_empty():
@@ -159,9 +147,8 @@ func add(f: Frame) -> void:
 	last = f.number
 	_updates = f.updates
 	_rows.append(Codec.encode(f))
-	_times.append(f.timing)
-	_hand_over()
-	_spent.resize(maxi(_spent.size() - 2 - _spent.size() / BLOCK, 0))
+	_spent.resize(maxi(_spent.size() - 1 - _spent.size() / BLOCK, 0))
+	_pack()
 	while _blocks and _blocks[0].first + BLOCK <= first():
 		_blocks.pop_front()
 	while _events[0][0] < first():
@@ -172,57 +159,40 @@ func add(f: Frame) -> void:
 		_breaks.pop_front()
 
 
-## Take what the thread has made and give it the next. While it does not get to its work, frames stay rows.
-func _hand_over() -> void:
-	# The GPU's part of a timing comes some draws late.
-	while _timed < _times.size() and not _trace.recent.has(_times[_timed]):
-		_times[_timed] = Frame.measured(_times[_timed])
+## The oldest rows, once their timing is complete: the GPU's part of it comes some draws late. While the
+## thread does not get to it they stay rows.
+func _pack() -> void:
+	while _timed < _rows.size() and not _trace.recent.has(_rows[_timed][-1]):
+		_rows[_timed][-1] = Codec.plain(_rows[_timed][-1])
 		_timed += 1
-	if _busy and _done.try_wait():
-		_busy = false
-		if not _packing.is_empty():
-			# A copy, as _reserve has taken the memory for the main thread's heap. Each thread has its own.
-			var data := PackedByteArray()
-			data.append_array(_made)
-			_blocks.append(Block.new(last - _times.size() + 1, data, _made_size))
-			_made = PackedByteArray()
-			_packing = []
-			_bytes = _bytes.slice(BLOCK)
-			_times = _times.slice(BLOCK)
-			_timed -= BLOCK
-		_bytes.append_array(_turned)
-		_rows = _rows.slice(_turning.size())
-		_spent.append_array(_turning)
-		_turning = []
-	if not _busy:
-		# Not the last one: until the next step begins, the scene may add to its events.
-		_turning = _rows.slice(0, -1)
-		if _timed >= BLOCK and _bytes.size() >= BLOCK:
-			_packing = _bytes.slice(0, BLOCK)
-			_packing_times = _times.slice(0, BLOCK)
-		if _turning or _packing:
-			_busy = true
-			_given.post()
+	if _packing and _done.try_wait():
+		# A copy, as _reserve has taken the memory for the main thread's heap. Each thread has its own.
+		var data := PackedByteArray()
+		data.append_array(_made)
+		_made = PackedByteArray()
+		_blocks.append(Block.new(last - _rows.size() + 1, data, _made_size))
+		_rows = _rows.slice(BLOCK)
+		_timed -= BLOCK
+		_spent.append_array(_packing)
+		_packing = []
+	if _packing.is_empty() and _timed >= BLOCK:
+		_packing = _rows.slice(0, BLOCK)
+		_given.post()
 
 
 func _work() -> void:
 	while true:
 		_given.wait()
-		if not _busy:
+		if _packing.is_empty():
 			return
-		_turn()
+		_compress()
 		_done.post()
 
 
-func _turn() -> void:
-	_turned = []
-	for row: Array in _turning:
-		_turned.append(var_to_bytes(row))
-	if _packing.is_empty():
-		return
+func _compress() -> void:
 	var all := PackedByteArray()
-	for i in BLOCK:
-		all.append_array(Codec.whole(_packing[i], _packing_times[i]))
+	for row: Array in _packing:
+		all.append_array(Codec.pack(row))
 	_made_size = all.size()
 	_made = all.compress(FileAccess.COMPRESSION_ZSTD)
 
@@ -231,11 +201,11 @@ func _turn() -> void:
 func read(numbers: Array) -> Reading:
 	var r := Reading.new()
 	r.numbers = numbers
-	var fresh := last - _times.size() + 1
+	r._spent = _spent
+	var fresh := last - _rows.size() + 1
 	var packed := numbers.bsearch(fresh)      # how many of them are in blocks
-	r.rest = numbers.slice(packed).map(func(n: int) -> Array:
-		var i := n - fresh
-		return [_bytes[i] if i < _bytes.size() else _rows[i - _bytes.size()], Frame.measured(_times[i])])
+	r.rows = numbers.slice(packed).map(func(n: int) -> Array:
+		return _rows[n - fresh] if n - fresh < _timed else Codec.timed(_rows[n - fresh]))
 	if packed > 0:
 		var start := _blocks[0].first
 		r.blocks = _blocks.slice((numbers[0] - start) / BLOCK, (numbers[packed - 1] - start) / BLOCK + 1)

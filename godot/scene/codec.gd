@@ -10,47 +10,47 @@ const TYPES := Frame.TYPES
 # Reject a changed layout before restoring anything. Only the two input samples and the small
 # simulation graph need links. Other fields are ordinary values, including matrices, 64-bit clocks
 # and the random generator state (lossy through JSON).
-static var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"state", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
+static var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"objects", &"types", &"fields_of", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
 static var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
 static var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
 static var schema := [FORMAT, _frame, _input, _hand, TYPES.map(Frame.fields)]
-static var _links := TYPES.map(_places_of_links)
 
 
-## Which of its fields refer to another object.
-static func _places_of_links(script: Script) -> Array:
-	var objects := script.get_script_property_list().filter(func(p): return p.type == TYPE_OBJECT).map(func(p): return p.name)
-	var names := Frame.fields(script)
-	return range(names.size()).filter(func(i): return names[i] in objects)
-
-
-## The frame as an array of its own values, no copies. The last place is its timing's, whose last numbers
-## come some draws late (whole). Hands.update gives each hand one of the inputs, and Frame.record saves
-## every toy a hand refers to, so each link has its place.
+## The frame as an array of its own values, no copies, for pack. Its timing is the last: the last numbers of that
+## come some draws late.
 static func encode(f: Frame) -> Array:
-	var nodes := f.state.keys()
-	var links := nodes + f.controls.hands
+	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), f.types, f.fields_of, f.timing]
+
+
+## The same as the files have it: the state is a list of [type, values, which of them refer to an object], the
+## timing has its names. Of an encoded frame whose timing is plain. Any thread may do it: it copies references to
+## the lists with matrices in them, never these, and leaves what it gets as it is (history.gd).
+static func nested(row: Array) -> Array:
 	var graph := []
-	for obj: RefCounted in nodes:
-		var type := TYPES.find(obj.get_script())
-		var row: Array = f.state[obj]
-		var refs := []
-		if _links[type]:
-			row = row.duplicate()
-			for i: int in _links[type]:
-				if row[i]:
-					refs.append(i)
-					row[i] = links.find(row[i])
-		graph.append([type, row, refs])
-	return [f.values(), f.controls.values(), f.controls.left.values(), f.controls.right.values(), f.bodies.size(), graph, null]
+	var at := 0
+	for type: int in row[5]:
+		var size: int = Frame.names[type].size()
+		var values: Array = row[6].slice(at, at + size)
+		graph.append([type, values, Frame.links[type].filter(func(i: int) -> bool: return values[i] != null)])
+		at += size
+	return row.slice(0, 5) + [graph, FrameTrace.named(row[7]) if row[7] is Array else row[7]]
 
 
-## A frame's length and bytes, as FileAccess.store_var writes them, from var_to_bytes of its array and its
-## timing as plain values. An array's bytes are its items' one after another, so the timing's take the
-## place of the last four, which say null.
-static func whole(bytes: PackedByteArray, timing: Variant) -> PackedByteArray:
-	var time := var_to_bytes(timing)
-	return PackedInt32Array([bytes.size() - 4 + time.size()]).to_byte_array() + bytes.slice(0, -4) + time
+## Its length and bytes, as FileAccess.store_var writes them.
+static func pack(row: Array) -> PackedByteArray:
+	var bytes := var_to_bytes(nested(row))
+	return PackedInt32Array([bytes.size()]).to_byte_array() + bytes
+
+
+## The same row with its timing as far as it is known.
+static func timed(row: Array) -> Array:
+	row = row.duplicate()
+	row[-1] = plain(row[-1])
+	return row
+
+
+static func plain(timing: Variant) -> Variant:
+	return timing.values() if timing is FrameTrace.Sample else timing
 
 
 static func unpack(bytes: PackedByteArray) -> Frame:
@@ -106,13 +106,12 @@ static func decode(data: Variant) -> Frame:
 			return null
 	if balls > BallWorld.MAX_BALLS or cubes > BallWorld.MAX_CUBES:
 		return null
-	var links := nodes + f.controls.hands
-	for i in nodes.size():
-		var entry: Array = data[5][i]
+	f.objects = nodes
+	for entry: Array in data[5]:
 		var row: Array = entry[1]
-		for k in entry[2]:
-			if not k is int or k < 0 or k >= row.size() or not row[k] is int or row[k] < 0 or row[k] >= links.size():
+		for k: int in Frame.links[entry[0]]:
+			if (k in entry[2]) != (row[k] != null) or (k in entry[2] and (not row[k] is int or row[k] < 0 or row[k] >= nodes.size() + f.controls.hands.size())):
 				return null
-			row[k] = links[row[k]]
-		f.state[nodes[i]] = row
+		f.types.append(entry[0])
+		f.fields_of.append_array(row)
 	return f

@@ -798,7 +798,7 @@ func _lifetimes() -> void:
 	var born: String = added.events[-1].id
 	# Recordings may come from a build with different toy limits. Keep the
 	# same total and turn just the first cube into one ball too many.
-	var data := Codec.encode(server.current)
+	var data := Codec.nested(Codec.timed(Codec.encode(server.current)))
 	U.check("full ball list decodes", Codec.decode(data.duplicate(true)) != null)
 	data[5][BallWorld.MAX_BALLS] = data[5][0].duplicate(true)
 	U.check("reject a recording over the ball limit", Codec.decode(data) == null)
