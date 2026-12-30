@@ -26,7 +26,7 @@ class Repeats(unittest.TestCase):
         # The ray goes through the centres on turns 10 and 1000. Even the
         # nearest preceding turn misses by more than either body's diameter.
         data = scene()
-        data['balls'] = [{'c': [0., 3., 0., 30.], 'r': .01}]
+        data['balls'] = [{'c': [0., 3., 0., 30.], 'r': .01, 'colour': [1, 0, 0]}]
         data['cubes'] = [{'c': [0., 3., 0., .3], 'half': .005,
                           'e1': [1., 0., 0., 0.], 'e2': [0., 0., 1., 0.]}]
         curved.load(data)
