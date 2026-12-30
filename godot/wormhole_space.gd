@@ -1165,7 +1165,8 @@ func _foot_between(p: float, U: float, z2: float, low: float, q0: float) -> floa
 
 ## Project onto a height level, preserving the azimuth.
 func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
-	return _on_cut(l, n, vecs, r(l) * Vector2(n.x, n.y).length(), level - lift)
+	_profile(l)
+	return _on_cut(l, n, vecs, _r * Vector2(n.x, n.y).length(), level - lift)
 
 
 ## In fixed world coordinates a change of lift translates the hypersurface
@@ -1173,9 +1174,9 @@ func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
 ## a toy's, which so lies on as it lay), or on the whole hypersurface (who flies). On the cylinder w,
 ## not the (many-to-one) chart, says how far through the throat we are.
 func with_floor(l: float, n: Vector3, vecs: Array, old_lift: float, over: float) -> Array:
-	var rr := r(l)
+	_profile(l)
 	var z := over - old_lift
-	return _on_cut(l, n, vecs, sqrt(maxf((rr - z) * (rr + z), 0.0)), over - lift)
+	return _on_cut(l, n, vecs, sqrt(maxf((_r - z) * (_r + z), 0.0)), over - lift)
 
 
 func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
@@ -1186,8 +1187,8 @@ func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
 	return _meridian(l, n, vecs, _profile_l(rho, absf(w(l))), nz)
 
 
+## The nearest place on the level z in the meridian of (l, n), where _profile was last asked, p from the vertical axis.
 func _on_cut(l: float, n: Vector3, vecs: Array, p: float, z: float) -> Array:
-	_profile(l)
 	var al := _cut_near(l, n, p, z)
 	return _meridian(l, n, vecs, al, z / r(al))
 

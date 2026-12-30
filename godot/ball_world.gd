@@ -359,11 +359,18 @@ func drag(b: Body) -> float:
 	return 3.0 * AIR_DENSITY * DRAG_BALL / (8.0 * TOY_DENSITY * (b as Ball).radius)
 
 
-## The throat's centre moved vertically, it was old_lift over the floor (main.set_lift). Each toy keeps its height over the
-## floor, and over the floor its place in the room, as near as the space allows: away from the curved zone it does not move at
-## all. So one that lies goes with the floor and stays on it but for what the floor bends between the two places, some
-## tenths of a millimetre a step of the menu's row as a rule. It sleeps on if gravity lets it (_holds), as in carry. Kept at
+## The throat's centre moved vertically, it was old_lift over the floor (main.set_lift). Away from the curved zone no toy moves in the
+## room at all. In it a toy goes with the floor: it keeps its height over the floor, and over the floor its place in the room, as near as
+## the space allows. So one that lies stays on it but for what the floor bends between the two places, some tenths of a
+## millimetre a step of the menu's row as a rule, and a pile goes as one. It sleeps on if gravity lets it (_holds), as in carry. Kept at
 ## its place in the room it would be centimetres in the floor or over it.
+## That takes a floor. As the centre gets higher than the throat's radius, the floor goes out of the whole cylinder at once and on
+## down the fillet, and what it leaves there falls. Kept at its height, it would have to go where the space is still so low over the
+## floor: to the mouth, up to 40 m at a stroke. As the centre comes down that far under the floor, there is no other way: no room
+## is left under the cylinder's top, and the mouth is the nearest place for all in it.
+## Nor does what is in the air in the cylinder go with the floor, but keeps its place in the room, like who flies (Viewer.shifted). The
+## way to its height is round the throat there, by its top 0.3 m at each step, and in the middle of a long one, where they
+## weigh next to nothing, toys float for long.
 ## The floor under a toy is looked for once: here at one asleep, at an awake one by the physics' next step, which has to come
 ## before the toys are drawn (Main._drawn). One step takes it out of the floor from any depth. A look here as well would be
 ## more than there is time for with all the toys in the throat.
@@ -372,21 +379,31 @@ func drag(b: Body) -> float:
 ## with the floor but was thrown somewhere by it, and wakes.
 ## Where the floor closes the throat it takes all that lay there to one place, and _make_room gets them out of each other.
 func shifted(old_lift: float) -> void:
-	var with_floor := func(l: float, n: Vector3, vecs: Array) -> Array:
-		return space.with_floor(l, n, vecs, old_lift, space.r(l) * n.z + old_lift)
+	var from := space.l_of_r(space.lift) if space.lift > space.rho0 else 0.0      # the floor is there from this |l| on
 	var toys := balls + cubes
 	var was := toys.map(func(b: Body) -> Array: return [b.l, space.embed(b.l, b.n)])
 	for b: Body in toys:
 		# (which way was up goes along: by the radius and across it, which turn, it is not the same numbers)
 		var vecs := _carried(b) + ([(b as Cube).up] if b is Cube else [])
-		var at: Array = with_floor.call(b.l, b.n, vecs)
+		var rr := space.r(b.l)
+		var over := rr * b.n.z + old_lift
+		var size := _reach(b)
+		# with the floor, where there is one. In the cylinder only one low enough to lie on it, or without room for its size under the top
+		var goes := absf(b.l) + size >= from and (absf(b.l) > space.Lc or over <= size or rr + space.lift < size)
+		var at := space.with_floor(b.l, b.n, vecs, old_lift, over) if goes else space.shifted(b.l, b.n, vecs, old_lift)
 		if b is Cube:
 			(b as Cube).up = at[2].pop_back()
-			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
-				return [r[0]] + with_floor.call(r[1], r[2], r[3]))
 		var least := minf(absf(b.l), absf(at[0]))
 		_place(b, at)
-		if not asleep(b) or least >= space.L + 2.0 * _size(b):
+		if not asleep(b):
+			continue
+		if b is Cube:
+			(b as Cube).rest = (b as Cube).rest.map(func(r: Array) -> Array:
+				return [r[0]] + space.with_floor(r[1], r[2], r[3], old_lift, space.r(r[1]) * r[2].z + old_lift))
+		if least >= space.L + 2.0 * _size(b):
+			continue
+		if not goes:
+			_rouse(b)
 			continue
 		var gap := _gap([b.l, b.n, _carried(b)], b)
 		if gap > SLOP and b is Cube and not (b as Cube).rest.is_empty():

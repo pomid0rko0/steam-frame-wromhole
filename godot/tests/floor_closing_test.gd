@@ -30,7 +30,16 @@ extends SceneTree
 ##    edges it is no deeper in the floor than DEEP.
 ## 12. A pile by the mouth, the height raised by the menu's step till the throat is open. None is deeper in the floor than DEEP, no two in
 ##    each other than INTO, and none goes farther in a frame than its speed and the floor's wall take it, but for STIR.
-## One toy alone on a floor that moves: tests/floor_test.gd.
+## 13. Toys lying in the throats of LENGTHS, the height taken by the menu's step all its way (WAY): up, down till the throat is closed,
+##    and up. The change takes none from the cylinder to its mouth, up to 40 m, but where the closing floor leaves no place in it as
+##    high over the floor as the toy's size. Else none goes farther in a frame than its speed and the floor's wall take it, but for
+##    STIR as the floor goes away from under it, and for JERK as it comes up. None is deeper in the floor than LYING.
+## 14. Toys afloat in the middle of a long throat, where they weigh next to nothing, the height going down and up: the change carries what
+##    the floor does not touch no farther than it goes itself, the menu's step.
+## 15. Toys lying on the floor under the mouth, the throat going up from them by the menu's step: they lie on.
+## 16. One toy on another by the mouth, the height by one step of the menu: they go as one. What the change brings one into another by it
+##    also takes apart (BallWorld._make_room), and that must not be for a pile that only goes with the floor.
+## One toy alone on a floor that moves, and who stands on it: tests/floor_test.gd.
 
 const U := preload("res://tests/util.gd")
 const LENGTHS := [8.0, 30.0, 79.37]
@@ -54,6 +63,9 @@ const RISE := 0.04
 # Of 90 piles raised with the throat's centre those in which a toy has the longest ways to a free place. Let go as far as four times the
 # change had carried it, one leapt 0.37 m in 32 and 0.35 m in 28.
 const RAISED := [28, 32, 36, 46]
+const WAY := [FROM, 8.0, TO, 8.0]       # m
+# m: and one asleep on the bent floor under the mouth for a step of the row (BallWorld.shifted)
+const LYING := 2e-3
 
 var scene: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://scene.json"))
 var sp: WormholeSpace
@@ -78,6 +90,10 @@ func _initialize() -> void:
 	_densest()
 	_sliding()
 	_raised()
+	_whole_way()
+	_afloat()
+	_under_the_mouth()
+	_piled()
 	U.finish(self)
 
 
@@ -588,14 +604,20 @@ func _pressed_by_hand() -> void:
 			if f % 3 == 0:
 				var old := sp.lift
 				sp.lift -= 0.02
-				var kept := held.map(func(h: BallWorld.Body) -> Array: return sp.with_floor(h.l, h.n, [], old, sp.r(h.l) * h.n.z + old))
+				# where the change takes them by themselves
+				var alone := BallWorld.new(sp, scene)
+				alone.add(held[0].l, held[0].n, Vector4.ZERO, (held[0] as BallWorld.Ball).radius, Color.WHITE)
+				alone.add_cube(held[1].l, held[1].n, Vector4.ZERO, (held[1] as BallWorld.Cube).F, Vector3.ZERO, (held[1] as BallWorld.Cube).half, Color.WHITE)
+				for b: BallWorld.Body in alone.balls + alone.cubes:
+					b.held = &"left_hand"
+				alone.shifted(old)
 				world.shifted(old)
 				for i in 2:
-					worst.see("held", _at(held[i]).distance_to(sp.embed(kept[i][0], kept[i][1])), " (arrangement %d, frame %d)" % [k, f])
+					worst.see("held", _at(held[i]).distance_to(_at((alone.balls + alone.cubes)[i])), " (arrangement %d, frame %d)" % [k, f])
 			world.step(1.0 / 144.0, none)
 			for i in free.size():
 				worst.see("leapt", _at(free[i]).distance_to(was[i]) - maxf(speeds[i], free[i].U.length()) / 144.0, " (arrangement %d, frame %d)" % [k, f])
-	U.check("what hands press onto others goes with the floor and no farther", worst.of("held") < 1e-5, worst.text("held"))
+	U.check("what hands press onto others the change takes no farther than by themselves", worst.of("held") < 1e-5, worst.text("held"))
 	U.check("... and those do not leap from under it as the height changes", worst.of("leapt") < 0.2, worst.text("leapt"))
 
 
@@ -740,3 +762,122 @@ func _raised() -> void:
 	U.check("a pile by the mouth as the throat opens: none goes into the floor", worst.of("under") <= DEEP, worst.text("under"))
 	U.check("... no two are in each other", worst.of("into") < INTO, worst.text("into"))
 	U.check("... and none leaps", worst.of("stirred") < STIR, worst.text("stirred") + " farther in a frame than its speed and the wall take it")
+
+
+func _whole_way() -> void:
+	var worst := Worst.new()
+	var raised := 0
+	var let_out := 0
+	for cyl: float in LENGTHS:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 333
+		sp = WormholeSpace.new(3.0, 5.0, 1.0, WAY[0])
+		sp.set_length(cyl)
+		_lay(rng, BallWorld.MAX_BALLS, BallWorld.MAX_CUBES)
+		var toys: Array = world.balls + world.cubes
+		for leg in WAY.size() - 1:
+			var way := signi(roundi((WAY[leg + 1] - WAY[leg]) * DIVISIONS))
+			for tick in range(roundi(WAY[leg] * DIVISIONS) + way, roundi(WAY[leg + 1] * DIVISIONS) + way, way):
+				var old := sp.lift
+				var was := toys.map(_at)
+				var speeds := toys.map(func(b: BallWorld.Body) -> float: return b.U.length())
+				var inside := toys.map(func(b: BallWorld.Body) -> bool: return absf(b.l) < sp.Lc)
+				sp.lift = float(tick) / DIVISIONS
+				world.shifted(old)
+				var there := toys.map(func(b: BallWorld.Body) -> bool: return absf(b.l) < sp.Lc)
+				world.step(FRAME, none)
+				for i in toys.size():
+					var b: BallWorld.Body = toys[i]
+					var at := " (%s %d, cylinder %.0f m, centre at %.2f m, going %s)" % ["ball" if b is BallWorld.Ball else "cube", i, cyl, sp.lift, "up" if way > 0 else "down"]
+					worst.see("under", -_over(b), at)
+					raised += int(way > 0 and there[i] and old <= sp.rho0 and sp.lift > sp.rho0)
+					if inside[i] and not there[i] and sp.rho0 + sp.lift < BallWorld._reach(b):
+						let_out += 1
+						continue
+					worst.see("up" if way > 0 else "down", _at(b).distance_to(was[i]) - maxf(b.U.length(), speeds[i]) * FRAME - absf(_wall(old)), at)
+	U.check("the throat's centre up and down all its way: the toys in the throat stay there as it goes up past its radius",
+			raised >= 0.8 * LENGTHS.size() * (BallWorld.MAX_BALLS + BallWorld.MAX_CUBES), "%d times one" % raised)
+	U.check("... as it goes up and the floor goes away, none leaps", worst.of("up") < STIR, worst.text("up") + " farther in a frame than its speed and the wall take it")
+	U.check("... as it comes down none does but where the floor closes on it", let_out > 0 and worst.of("down") < JERK, worst.text("down") + ", %d let out" % let_out)
+	U.check("... and none goes into the floor", worst.of("under") <= LYING, worst.text("under"))
+
+
+func _afloat() -> void:
+	var worst := Worst.new()
+	var seen := 0
+	for way: Array in [[4.0, -2.5], [-2.0, 4.0]]:
+		for k in 4:
+			var rng := RandomNumberGenerator.new()
+			rng.seed = k
+			sp = WormholeSpace.new(3.0, 5.0, 1.0, way[0])
+			sp.set_length(40.0)
+			world = BallWorld.new(sp, scene)
+			while world.balls.size() + world.cubes.size() < 6:
+				var i := world.balls.size() + world.cubes.size()
+				var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+				var l := -6.0 + 2.4 * i
+				if sp.height(l, n) < 0.5:
+					continue
+				if i < 3:
+					world.add(l, n, Vector4.ZERO, rng.randf_range(0.1, BIGGEST), Color.WHITE)
+				else:
+					_cube_at(l, n, rng.randf_range(-PI, PI), rng.randf_range(0.1, BIGGEST))
+			var by := signi(roundi((way[1] - way[0]) * DIVISIONS))
+			for tick in range(roundi(way[0] * DIVISIONS) + by, roundi(way[1] * DIVISIONS) + by, by):
+				var old := sp.lift
+				var toys: Array = world.balls + world.cubes
+				var clear := toys.map(func(b: BallWorld.Body) -> bool: return sp.height(b.l, b.n) > BallWorld._reach(b) + 1.0 / DIVISIONS)
+				var was := toys.map(_at)
+				sp.lift = float(tick) / DIVISIONS
+				world.shifted(old)
+				for i in toys.size():
+					if clear[i]:
+						seen += 1
+						worst.see("carried", _at(toys[i]).distance_to(was[i]), " (toy %d, arrangement %d, centre at %.2f m, going %s)" % [i, k, sp.lift, "up" if by > 0 else "down"])
+				world.step(FRAME, none)
+	U.check("the height changed: what floats in the throat it carries no farther than its own step", seen > 5000 and worst.of("carried") < 1.0 / DIVISIONS + 1e-3,
+			worst.text("carried") + ", %d looked at" % seen)
+
+
+func _under_the_mouth() -> void:
+	var worst := Worst.new()
+	for k in 12:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = k
+		sp = WormholeSpace.new(3.0, 5.0, 1.0, 3.3)
+		var toys := Toys.new(sp, scene)
+		world = toys.world
+		var xy := Vector2.from_angle(rng.randf_range(-PI, PI)) * rng.randf_range(0.0, 1.2)
+		var b: BallWorld.Body = toys.cube_on_floor(1.0, xy, rng.randf_range(0.1, BIGGEST), rng.randf_range(-PI, PI), Color.WHITE) if k % 2 else toys.ball_on_floor(1.0, xy, rng.randf_range(0.1, BIGGEST), Color.WHITE)
+		for f in 120:
+			world.step(FRAME, none)
+		for tick in range(roundi(3.3 * DIVISIONS) + 1, roundi(5.0 * DIVISIONS) + 1):
+			var old := sp.lift
+			sp.lift = float(tick) / DIVISIONS
+			world.shifted(old)
+			world.step(FRAME, none)
+			worst.see("over", _over(b), " (a %s, arrangement %d, centre at %.2f m)" % ["cube" if k % 2 else "ball", k, sp.lift])
+	U.check("the throat going up from toys that lie under its mouth takes none along", worst.of("over") < 10.0 * BallWorld.SLOP, worst.text("over"))
+
+
+func _piled() -> void:
+	var worst := Worst.new()
+	for k in 200:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = k
+		sp = WormholeSpace.new(3.0, 5.0, 1.0, rng.randf_range(-2.9, 2.9))
+		world = BallWorld.new(sp, scene)
+		var l := rng.randf_range(sp.Lc + 0.3, sp.L)
+		var z := -sp.lift / sp.r(l)
+		var half := rng.randf_range(0.1, BIGGEST)
+		for i in 3:
+			var at := sp.to_floor(l, Vector3(sqrt(1.0 - z * z), 0.0, z), [], half + i * 2.0 * half)
+			_cube_at(at[0], at[1], 0.0, half)
+		var was := world.cubes.map(_at)
+		var old := sp.lift
+		sp.lift += 1.0 / DIVISIONS if k % 2 else -1.0 / DIVISIONS
+		world.shifted(old)
+		for i in 2:
+			var apart := _at(world.cubes[i]).distance_to(_at(world.cubes[i + 1]))
+			worst.see("changed", absf(apart - was[i].distance_to(was[i + 1])), " (arrangement %d, centre at %.2f m, l %.2f m)" % [k, old, l])
+	U.check("a step of the height moves toys piled by the mouth as one", worst.of("changed") < BallWorld.PARTS, worst.text("changed"))
