@@ -13,9 +13,9 @@ const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian th
 # Of each kind at each of the poses in turn. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
 const WORK := [
-		[180, 759, 281, 214, 126, 415, 404, 284, 345, 270, 650, 394, 196, 746, 636, 632, 302, 378, 520, 518, 1022, 425, 919, 2754, 1358, 326],
-		[417, 1994, 1086, 583, 311, 1078, 537, 850, 797, 1980, 1415, 1059, 569, 1958, 1445, 1479, 2036, 710, 1330, 592, 1203, 897, 1269, 2438, 1648, 1022],
-		[9, 992, 1011, 51, 39, 1003, 1051, 932, 990, 971, 1263, 984, 40, 972, 1254, 1281, 980, 20, 1037, 27, 63, 1028, 1319, 1414, 1168, 957]]
+		[180, 783, 281, 214, 126, 415, 494, 284, 389, 270, 650, 394, 196, 770, 636, 632, 302, 378, 520, 602, 1646, 501, 1439, 2754, 1726, 326],
+		[417, 1994, 1086, 583, 311, 1286, 811, 914, 797, 1980, 1415, 1267, 569, 1958, 1447, 1479, 2038, 710, 1540, 698, 1712, 951, 1393, 2480, 1925, 1024],
+		[9, 992, 1011, 54, 41, 1106, 1065, 973, 996, 971, 1263, 1081, 40, 972, 1256, 1281, 982, 20, 1134, 26, 77, 1033, 1326, 1419, 1164, 959]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 

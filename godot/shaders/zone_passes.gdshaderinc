@@ -268,7 +268,7 @@ void main() {
 	float wide = 2.0 * geo_asin(min(0.5 * q.reach / sqrt(max(g_prof2.z * c, GEO_TINY20)), 1.0));
 	// between what turns each of the three rays is in reach by the profile, and how many of the six ends are past it to one side
 	vec3 from = vec3(0.0), to = vec3(0.0);
-	float past = 0.0, tilt = 0.0, along = 0.0;
+	float past = 0.0, tilt = 0.0, along = 0.0, back = 0.0;
 	vec3 winding = vec3(0.0), at_l = vec3(0.0);
 	NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
 		ZonePath z = zone_ray_get(v, bin, j);
@@ -279,6 +279,7 @@ void main() {
 		from += ray * min(a.x, b.x);
 		to += ray * max(a.x, b.x);
 		past += a.y + b.y;
+		if (!z.passes && (k == 1 || z.first != 3) && min(a.y, b.y) < 0.0) back = 1.0;
 		tilt = max(tilt, 1.0 / sqrt(g_prof.x * g_prof.x * z.cyl.x * z.cyl.x + 1.0));
 		winding += ray * z.cyl.x;
 		// (where the ray has turned to as it passes the body along the cylinder)
@@ -296,7 +297,8 @@ void main() {
 	vec2 window = zone_window(i, q, v);
 	// (on the cylinder the place next to it by the turn is off the one next to it by as much as the way goes along the cylinder in its reach (ZONE_WAYS))
 	float more = k == 2 ? q.reach * tilt : 0.0, half_ = 0.5 * (window.x + window.y + (k == 2 ? max(abs(q.slack_round) * g_prof.x, q.slack) : q.slack)) + more, round_ = half_ / max(g_prof.x, c - q.reach), least = min(min(g_prof.y, g_prof2.z), g_prof.x);
-	float each_ = sqrt(sqrt(124.0 * max(k == 2 ? g_prof.x : least, 1.0)));
+	// (and round a throat of some centimetres it goes off its direction there sooner than off its place)
+	float bend = k == 2 ? g_prof.x : least, each_ = sqrt(sqrt(124.0 * max(bend, 2.0 - bend)));
 	bool spin = turns > 4.0 && turns * 1.6e-3 > each * (span.y - span.x);
 	// Next to a body that is wide for the throat, or that a way on the cylinder comes to along it, there is no one place of a turn where it may be entered: the parts are
 	// of all the turn, and of all the way that is within reach by the profile
@@ -340,6 +342,9 @@ void main() {
 			vec2 xs = zone_places_of(turn - reach, turn + reach, from, to);
 			if (xs.x >= xs.y) continue;
 			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 8.0);
+			// (and where they turn back within its reach the way next to it begins or ends there. By how much that is further for one ray than for another, by the square of that they
+			// are off between: to 0.05 mm by 2 cm)
+			if (back > 0.0) parts *= clamp(ceil(c * abs(k == 1 ? to.z - to.x : from.z - from.x) * 0.5 * (xs.y - xs.x) / (0.02 * parts)), 1.0, 3.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false), vec3(mix(xs.x, xs.y, m / parts), mix(xs.x, xs.y, (m + 1.0) / parts), turn), vec3(0.0), bent);
 		}
 	}
@@ -517,6 +522,8 @@ void main() {
 	vec2 chi = zone_span_chi(v, bin);
 	if (!spins) chi = mix(chi.xx, chi.yy, 0.5 + 0.5 * part.xy);
 	float middle = 0.5 * (chi.x + chi.y), half_ = 0.5 * (chi.y - chi.x), other = (code >> 8 & 1u) != 0u ? -1.0 : 1.0;
+	// (float32 may leave nothing of a part of a span next to the ray that winds for ever)
+	if (half_ <= 0.0) return;
 	vec4 a, b, c;
 	zone_across(n, 4u, a, b, c);
 	// Between which of its rays the body may be. A way that winds comes by again a turn on: more than half of that apart between the places asked, and any may
@@ -617,7 +624,8 @@ void main() {
 			to_u = vec3(1.0, 0.0, 0.0);
 			to_w = vec3(0.0, e.z, h.z);
 		}
-		float size = 1.01 * zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
+		// (how far the space bends off those three within a ball)
+		float size = 1.01 * zone_size(i), least = min(g_prof.y, g_prof2.z), off_space = size < least ? size * size / (least + sqrt((least - size) * (least + size))) : size, x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
 		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
 		vec3 p2 = side.xyz * (a2.xyz + x * b2.xyz);
 		// (the cylinder's other turns that may meet it are along that)
@@ -647,7 +655,7 @@ void main() {
 			vec2 at = geo_sincos(h * (2.0 * float(m) + 1.0) - wide);
 			vec3 T = at.y * to_t + at.x * to_u, F = at.y * to_u - at.x * to_t;
 			vec3 o = p0.x * to_en + p0.y * T + q.side * (T - to_t) + p0.z * to_w, o1 = p1.x * to_en + p1.y * T + p1.z * to_w, o2 = p2.x * to_en + p2.y * T + p2.z * to_w;
-			float s = clamp(-dot(o, o1) / dot(o1, o1), -1.5, 1.5);
+			float s = clamp(-dot(o, o1) / dot(o1, o1), -1.5, 1.5);          // (the part of the way may be all to one side of that place)
 			vec3 P = o + s * (o1 + s * o2), d = o1 + 2.0 * s * o2;
 			float off = q.side + p0.y + s * (p1.y + s * p2.y), per = 1.0 / dot(d, d), over = 1.7320508 * size * sqrt(per);
 			// the edges of what the rays are off, and how much more that may be to the cube's ends: the ways part there, and bend
@@ -685,10 +693,13 @@ void main() {
 						vec3 per3 = 1.0 / max(abs(d), vec3(1e-9)), to_face = (-sign(d) * P - size) * per3, bent = to_face * to_face * o2 * sign(d) * per3;
 						to_face -= clamp(bent, -0.25 * abs(to_face), 0.25 * abs(to_face));
 						vec3 slack = (abs(g[0]) + abs(g[1]) + abs(g[5]) + abs(g[6]) + abs(to_face) / over * (abs(g[2]) + abs(g[3])) + 0.3 * abs(bent) / per3) * per3 + 0.02;
-						for (int f = 0; f < 3; f++) if (abs(P[f]) + more[f] + 1.5 * abs(d[f]) > size) in_ = max(in_, to_face[f] + vec2(-slack[f], slack[f]));
+						for (int f = 0; f < 3; f++) if (abs(P[f]) + more[f] + 3.0 * abs(d[f]) > size) in_ = max(in_, to_face[f] + vec2(-slack[f], slack[f]));
+						// (and it is entered later if there the space has bent out of it, past the face along the normal)
+						float far = length(P + in_.y * d) + length(more);
+						if (far >= least || far * far > size * (least + sqrt((least - far) * (least + far)))) in_.y = 1e9;
 					} else {
 						float far = length(P - dot(P, d) * per * d), spread = length(more), near = max(far - spread, 0.0);
-						in_ = -sqrt(per * max(size * size - vec2(near * near, (far + spread) * (far + spread)), 0.0)) + vec2(-r, r) * per;
+						in_ = -sqrt(per * max(size * size - vec2(near * near, (far + spread) * (far + spread) + off_space * off_space), 0.0)) + vec2(-r, r) * per - dot(P, d) * per;
 					}
 					apart = apart || (out_of && (s + in_.y < ends.x || s + in_.x > ends.y));
 				}

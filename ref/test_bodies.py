@@ -397,8 +397,9 @@ def case(S, rng):
             at = 0.0
         k = min(int(at / s1 * (len(s) - 1)), len(s) - 1)
         ball = rng.uniform() < 0.5
-        # (a ball twice as wide as the throat has all of the sphere there within it, and so it stops the throat up: none wider)
-        size = float(np.float32(min(rng.uniform(0.04, 0.4), 2.0 * S.rho0) if ball else min(rng.uniform(0.05, 0.3), 2.0 * S.rho0 / math.sqrt(3.0))))
+        # (a ball twice as wide as the throat has all of the sphere there within it, and so it stops the throat up. At just that the sphere's far side only touches it, and
+        # which ray comes out there is up to the last digits: so a hair less)
+        size = float(np.float32(min(rng.uniform(0.04, 0.4), 1.9 * S.rho0) if ball else min(rng.uniform(0.05, 0.3), 1.9 * S.rho0 / math.sqrt(3.0))))
         w = 1.2 * size
         lb = float(l[k] + rng.uniform(-w, w))
         nb = np.cos(phi[k]) * en + np.sin(phi[k]) * t
@@ -558,7 +559,8 @@ def shape_checks(i, shape, cases, seed, uploads):
                 why, e = None, None
         met += m
         got, all_ = (a[0, 2] if a[0, 0] > 0.5 and a[0, 2] < DEEP else np.inf for a in (o, every))
-        if not why and got != all_ and not abs(got - all_) < POINT + LENGTH * got:
+        # (some turns more or less that move along by a hair of it are the same to it)
+        if not why and got != all_ and not abs(got - all_) < POINT + LENGTH * got and not abs(got - all_) * abs(math.cos(alpha)) < 0.01 * size:
             why = f'met at {got:.5f} m, by every turn at {all_:.5f}'
         if m and e and not why:
             off = shades(S, sol, e[3], en, t, o)

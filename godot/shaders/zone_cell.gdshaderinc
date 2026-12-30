@@ -50,8 +50,9 @@ vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 const float ZONE_ON = 1e-4;     // m
 bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, out vec4 p, out vec4 d, out float way) {
 	float t = t0, half_ = abs(size), in_, out_;
-	bool leaves = false, on = false;
-	for (int i = 0; i < 6; i++) {
+	// (a way that bends much over a body wide for the throat may come to it though its line from there does not: then once more from the other half of it)
+	bool leaves = false, on = false, again = half_ > 0.4 * g_prof.x;
+	for (int i = 0; i < 7; i++) {
 		p = a0 + t * (a1 + t * a2);
 		d = a1 + 2.0 * t * a2;
 		float r2 = dot(p, p);
@@ -80,7 +81,12 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 			}
 		}
 		// (far from there it may be a little off, and so what it goes by at a hair's breadth is asked once more from there)
-		if (in_ > out_ + (abs(in_) < 0.1 ? 0.0 : 0.1)) return false;
+		if (in_ > out_ + (abs(in_) < 0.1 ? 0.0 : 0.1)) {
+			if (!again) return false;
+			again = false;
+			t = t < 0.2 ? 0.6 : -0.6;
+			continue;
+		}
 		if (i == 0) leaves = within && t + in_ < 1.0 && (m.x + (t + in_) * m.w < max(m.y, 0.0) || t + in_ < -1.0);
 		t = clamp(t + (leaves ? out_ : in_), -1.2, 1.2);
 	}
@@ -100,11 +106,11 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 		len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
 		n = max(ceil((-reach - at) / each), ceil((m.y - m.x - m.w) / len));
 		last = min(floor((reach - at) / each), floor((m.z - m.x + m.w) / len));
-		// Next to the ray that winds for ever it hardly moves along: the turns that meet the body are many, one after another. So first some a tenth of its reach apart are asked,
+		// Next to the ray that winds for ever it hardly moves along: the turns that meet the body are many, one after another. So first some a twentieth of its reach apart are asked,
 		// and then between the one that does and the one before it. Surely asked are the one that comes the nearest to its centre, or if the cylinder ends before that, the
 		// last that is on it with all it has next to the body and the one after; and the first two: the first may be behind the eye yet
 		// (a body that reaches round the throat is entered at a part of the turn that few of them have)
-		apart = max(floor((abs(size) > 0.4 * g_prof.x ? 0.01 : 0.18) * abs(size) / each), 1.0);
+		apart = max(floor((abs(size) > 0.4 * g_prof.x ? 0.01 : 0.1) * abs(size) / each), 1.0);
 		sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
 	}
 	float first = n, before = n - 1.0, met = 1e9;
