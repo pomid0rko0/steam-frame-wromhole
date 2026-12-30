@@ -8,10 +8,22 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
-#include "res://shaders/view.gdshaderinc"
 #define BEHIND_BY_ITSELF
 #include "res://shaders/behind.gdshaderinc"
 #include "res://shaders/zone_cell.gdshaderinc"
+uniform float view_far = 4000.0;   // m, Main.FAR
+// Multiply (clip.x, clip.y, 1) by this matrix for the ray from the eye in camera space.
+// It points to where P gives w = 1. Only P's rows x, y and w matter, whatever the depth row.
+mat3 view_rays(mat4 P) {
+	return inverse(mat3(P[0].xyw, P[1].xyw, P[2].xyw));
+}
+// A body stands at the distance travelled by the light. Beyond half the
+// far plane continue in inverse distance to keep even long paths ordered.
+float view_depth(mat4 P, vec3 eye_offset, vec3 d, float way) {
+	float lc = min(way, 0.5 * view_far);
+	vec4 c = P * vec4(eye_offset + lc * d, 1.0);
+	return c.z / c.w * (lc / max(way, 1e-6));
+}
 uniform sampler2D zone_cells : filter_nearest, repeat_disable;
 uniform sampler2D zone_ways : filter_nearest, repeat_disable;
 uniform sampler2D zone_halves : filter_nearest, repeat_disable;
@@ -121,5 +133,5 @@ void fragment() {
 			zone_first(v_h6.xyxy), zone_first_unit(v_en_w), w4, way, turn, across, far);
 	ALBEDO = zone_colour(vec3(unpackHalf2x16(v_light.z), own_slope.x), size, p, d, v_c, uintBitsToFloat(v_h6.z), up, w4, zone_first_unit(v_suns), zone_second_unit(v_suns),
 			v_t, v_along.x, tx, ax, ty, ay, across, far);
-	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(geo_view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0)), way);
+	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0)), way);
 }

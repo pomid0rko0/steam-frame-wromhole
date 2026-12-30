@@ -9,7 +9,7 @@ the whole way and takes the first way in, or the way out of a body the eye is in
 pixel is in, as the GPU would draw them. It may be that of a ray up to APART off, a third of a pixel, and what grazes a body so may meet it or not.
 
 And which cells are drawn loses nothing: many rays at a body, from eyes and to bodies anywhere, show the same by those as by the cells of everything that comes near it
-(Foveation.alone), in a wide picture and in a narrow one; and what the floor is said to hide the reference's ray goes under the floor before it.
+(Foveation.Shows.ALONE), in a wide picture and in a narrow one; and what the floor is said to hide the reference's ray goes under the floor before it.
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -26,6 +26,10 @@ from geo import Space, plane_rhs
 from inputs import APP, LAYOUT
 import test_gpu as tg
 
+# what foveation.gd puts before its passes
+APP = (tg.SHADERS.parent / 'foveation.gd').read_text()
+APP = [f'#define {k} {v}' for k, v in re.findall(r'^const (CLEAR_BINS|FILL_ROWS|LISTS|HIDDEN_SIDE|HIDDEN_REACH) := ([\d.]+)', APP, re.M)] \
+    + [f'#define {name} {k:.1f}' for k, name in enumerate(re.search(r'enum Shows \{(.*?)\}', APP)[1].split(', '))]
 LOOK = {k: np.array([float(x) for x in v.split(',')]) for k, v in re.findall(r'const (?:float|vec3) LOOK_(\w+) = (?:vec3\()?([-\d., ]+)\)?;', (tg.SHADERS / 'look.gdshaderinc').read_text())}
 
 # Throats (rho0, R, the cylinder's length), metres. Length below 0: the fillets meet at a crease.
@@ -185,7 +189,7 @@ class Pixels:
                 passes = passes[:passes.index('#if defined(ZONE_RAYS)\nlayout')] + code['zone_cell'] + main
             text = code['foveation'].replace('#include_zone_passes', passes.replace('#include_zone\n', code['zone_way'] + '\n' + code['zone_spans'] + '\n'))
             text = text.replace('#include_geo_and_look', code['geo'] + '\n' + code['look'] + ('\n' + code['zone_spans'] if 'ENDS' in defines else ''))
-            src = '\n'.join(('#version 450', defines, code['layout'], '#define REF_PASSES', diagnostic, text))
+            src = '\n'.join(('#version 450', defines, code['layout'], '#define REF_PASSES', *APP, diagnostic, text))
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
         self.ends_of = program('#define ENDS')
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
@@ -199,7 +203,7 @@ class Pixels:
         self.space[0], self.space[1], self.space[4] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
         self.space[2, 0] = 1e9          # no floor: what that hides tests/tiles_test.gd checks
         slots = LAYOUT['BODY_SLOTS']
-        self.params = ctx.buffer(reserve=30 * 16)
+        self.params = ctx.buffer(reserve=29 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
@@ -224,14 +228,13 @@ class Pixels:
         eye = np.r_[[np.r_[el, en]], cam @ T, [[float(S.r(ale)), root, float(S.r(ale)) - S.rho0, 0]]]
         off = S.L + 30.0
         other = np.r_[[np.r_[-math.copysign(off, el), en]], cam @ T, [[float(S.r(off)), math.sqrt(0.5), float(S.r(off)) - S.rho0, 0]]]
-        params = np.zeros((30, 4), 'f4')
+        params = np.zeros((29, 4), 'f4')
         params[:5] = self.space
         params[2, 0] = lift          # (1e9: no floor)
         params[5:15] = np.r_[other, eye] if self.eye else np.r_[eye, other]
         params[15:23] = np.r_[ray, ray]
-        params[27] = 2 * wide / (3 * APART), 100, 0, -1 if alone else 0
+        params[27] = 2 * wide / (3 * APART), 100, 0, 1 if alone else 0
         params[28] = 1, 1, self.STRETCHES, 0
-        params[29] = 1, 0, 0, 0
         self.params.write(params.tobytes())
         self.nears.write(np.array([256, 0, 1, 0], 'u4').tobytes())
         self.count.write(np.zeros(1, 'u4').tobytes())
@@ -242,9 +245,9 @@ class Pixels:
         self.ends_of.run(1)
         self.ctx.memory_barrier()
         self.ends.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 9), (self.of_rays, 10), (self.nears, 11), (self.cmd, 15), (self.count, 16), (self.near_ways, 17)):
+        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18)):
             buffer.bind_to_storage_buffer(at)
-        for t, at in zip(self.tables, (12, 13, 14)):
+        for t, at in zip(self.tables, (13, 14, 15)):
             t.bind_to_image(at, False, True)
         self.rays.run(math.ceil(3 * self.BINS / 64), 1 + self.eye, 1)
         self.ctx.memory_barrier()

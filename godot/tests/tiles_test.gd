@@ -1,11 +1,9 @@
 extends SceneTree
-## What is worked out for many rays at once changes nothing in the picture: the floor of a tile from its first rays
-## (foveation.gdshaderinc: ZONE_FLOOR, FLOOR_PROBE), and which pixels may show a body in the curved zone
-## (zone_passes.gdshaderinc: ZONE_CELLS). Exit status 1 on any failure:
+## Which pixels may show a body in the curved zone (zone_passes.gdshaderinc: ZONE_CELLS) changes nothing in the picture. Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat from a centimetre to a hundred metres, places in and round the curved zone, ways to look and
 ## bodies there, from ones as wide as the throat to ones a few pixels across, by their seed. Both eyes' pictures are
-## the ones Foveation.alone draws, where every texel has its own ray to the floor, and every pixel is asked about each body that rays of its angle come near.
+## the ones of Foveation.Shows.ALONE, where every pixel is asked about each body that rays of its angle come near. (The floor's own tiles: floor_tiles_test.gd.)
 
 const U := preload("res://tests/util.gd")
 const CASES := 200
@@ -177,7 +175,7 @@ func _process(_delta: float) -> bool:
 	var whole := _eyes()
 	main.foveation.alone = false
 	most = most.max(counts[0])
-	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM):
+	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM) or counts[0].y > int(Foveation.LAYOUT.WAY_ROOM):
 		print("no room: ", name, " ", counts, " the throat there ", main.space.r(main.viewer.l))
 	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM)
 	unknown += int(not known)

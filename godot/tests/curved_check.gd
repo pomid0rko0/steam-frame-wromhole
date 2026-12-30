@@ -36,8 +36,11 @@ const U := preload("res://tests/util.gd")
 # a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
 # Then looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
-# one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350). Last, a throat of 63.13 m,
-# where one of a ball's thin rings was most of a pixel off (issue #288).
+# one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350).
+# Then at a length where gravity outside is within a few millionths of 1 g, the floor through the zone: the line of 1 g is there twice, and where
+# it is can't be told by how much gravity changes from a pixel to the next (issue #400).
+# Then with the whole curved zone under the floor, where only the field lines tell of it (issue #401).
+# Last, a throat of 63.13 m, where one of a ball's thin rings was most of a pixel off (issue #288).
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
@@ -70,12 +73,14 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5],
+		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -15.0, 2.513, 2.9],
+		[Vector2(6.0, 0.3), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, -5.64],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, 63.13]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 0.959]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 5.692, 6.902, 0.959]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
@@ -83,13 +88,10 @@ const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
-		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]]}
+		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]], 29: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. Now nothing.
 const KNOWN := {}
-# These places have no other picture. They are here for the bodies, and on so long a throat the lens loses images of the scene's objects thinner
-# than its texels, and the texels next to the photon sphere show more of another turn's floor and sky than view.py lets pass.
-const ALONE := [28, 31]
 # After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
 # place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
 # eye does not see all, "unseen" is what bodies it does not in the first picture (both see both kinds at every place
@@ -103,7 +105,7 @@ const ALONE := [28, 31]
 # with the eyes had a slit across it, where the images after many turns meet (issue #322).
 const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
 		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]},
-		{"scene": 140}]
+		{"scene": 140, "unseen_in_view": [["lines"], ["lines"]]}]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
 # tolerance. And at this place with foveation they show less than half as much across, at the outer edge of what each eye sees (the tangents
 # of the left eye's: left, right, bottom, top; the right one's the other way round), by pixels as fine as the headset's, where the far images
@@ -227,6 +229,8 @@ func _process(_delta: float) -> bool:
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	elif frames == 6:
+		main.foveation.probe_room = 0       # as in the headset's picture, that is so much larger
 	if frames == 14:
 		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)
@@ -234,9 +238,6 @@ func _process(_delta: float) -> bool:
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
 		print("saved place ", crowd if crowd else place)
-		if not _other():
-			U.finish(self, hmd)
-			return true
 		_view()
 	if frames > 14 and shown < 0 and main.renderer.arrows_shown:
 		shown = frames
@@ -415,11 +416,6 @@ var _beam := []                 # the beam's points and radii
 var shown := -1                 # the frame the field lines were first drawn in
 
 
-## Whether the place has the other picture too (_view).
-static func _other() -> bool:
-	return int(OS.get_cmdline_user_args()[1]) not in ALONE
-
-
 static func _fov() -> bool:
 	return OS.get_cmdline_user_args().has("fov")
 
@@ -481,7 +477,6 @@ func _dump(path: String, view := false) -> void:
 		d.zone.append(main.renderer.cube_in_zone(_objects[2][i], _objects[3][2 * i], _objects[3][2 * i + 1], _objects[4][i].w))
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w})
-	d.other = _other()
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])

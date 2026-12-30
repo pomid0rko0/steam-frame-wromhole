@@ -88,9 +88,7 @@ func _stopping(f: int) -> void:
 			check("running, the menu closed, the line below says how to stop it", b.running and main.hold and not m.open
 					and m.strip_label.text.contains(Menu.BENCH_STOP), m.strip_label.text)
 			# the comparison at its dearest: the long throat, everything drawn, the field lines
-			var low := b.preparing.filter(func(p: Vector2i) -> bool: return b._lift_of(b.PLACES[p.x]) != Main.LIFT)
-			check("each floor's program for the lowered throat runs before the timing", low.map(func(p: Vector2i) -> Array:
-					return [b.variants[p.y].foveation > 0, b.variants[p.y].lines]) == [[false, false], [true, false], [true, true]], str(low))
+			check("each variant runs once before the timing", b.preparing.map(func(p: Vector2i) -> int: return p.y) == range(b.variants.size()), str(b.preparing))
 			b.preparing.clear()
 			b.phase = "segments"
 			for i in b.plan.size():
@@ -188,7 +186,7 @@ func _process(_d: float) -> bool:
 			if v.long and not b._long(place):
 				check("the long throat's ways at its places only", false, b.plan[b.step].y)
 				started = false
-			if main.toys.world.balls.size() != main.toys.BALLS_A.size() + 1 or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
+			if main.toys.world.balls.size() != (b.IN_THROAT[0].size() if Bench.toys_laid(place) else main.toys.BALLS_A.size() + 1) or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
 				check("the toys at their start, without the throw and the drop", false, main.toys.world.balls.size())
 				started = false
 			if main.foveation.level != v.foveation:

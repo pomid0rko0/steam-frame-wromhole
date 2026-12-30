@@ -7,7 +7,7 @@ extends SceneTree
 ## points so). In each eye the silhouettes must coincide where light goes straight: Godot draws no
 ## image of them through the curved zone. Kinds left and right are a cube at the face, that eye in it and the
 ## other one out: the first sees nothing else. Mode "lens" is "app" with blue where the floor's quad
-## draws what comes through the zone (Foveation.mark), for
+## draws what comes through the zone (Foveation.Shows.LENS), for
 ## tools/compare/silhouettes.py to leave out.
 ## One case in one run: every kind's "mesh" first, the app drawing nothing, then each kind's "app"
 ## and "lens"; each picture SETTLE frames after its state is set (the first FIRST frames in), saved
@@ -170,7 +170,7 @@ func _build(kind: String) -> void:
 	meshes[kind] = nodes
 
 
-## What picture s draws: Godot's nodes of its kind (mesh) or the app's (app, lens), and Foveation.mark.
+## What picture s draws: Godot's nodes of its kind (mesh) or the app's (app, lens).
 func _show(s: Array) -> void:
 	var kind: String = s[0]
 	var mode: String = s[2]
@@ -188,4 +188,4 @@ func _show(s: Array) -> void:
 			elif drawn == "beams":
 				main.renderer.set_beam(i, none, PackedFloat32Array(), Color(1.0, 0.0, 0.0))
 		drawn = want
-	main.foveation.mark = mode == "lens"
+	main.foveation.shows = Foveation.Shows.LENS if mode == "lens" else Foveation.Shows.PICTURE

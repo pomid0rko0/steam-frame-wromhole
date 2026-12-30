@@ -844,17 +844,64 @@ func _length_changes() -> void:
 			main.set_lift(lifts[0])
 			_stand(place)
 			await _step(10)
+			_clear()
+			right.set_input(&"grip", 1.0)
+			await _step(2)
+			right.set_input(&"by_button", true)
+			await _step(1)
+			right.set_input(&"by_button", false)
+			await _step(10)
 			var fastest := 0.0
+			var other := {}
+			var heights := {}
 			for k in 150:
-				main.set_lift(lerpf(lifts[0], lifts[1], (k + 1) / 150.0))
+				main.lift_to(lerpf(lifts[0], lifts[1], (k + 1) / 150.0))
 				await _step(1)
 				fastest = U.worst(fastest, _hand(1).ball.U.length())
+				heights[main.space.lift] = true
+				for what in _other_height():
+					other[what] = main.space.lift
+			U.check("%s, the throat's centre from %.1f to %.1f m: all that a frame is drawn from is for one height" % ([PLACES[place]] + lifts),
+					other.is_empty() and heights.size() >= 149, "%d heights, not so: %s" % [heights.size(), other])
+			_open(right)
+			await _step(2)
 			U.check("%s, the throat's centre from %.1f to %.1f m over the floor: a still hand stays slower than a set-down" % ([PLACES[place]]
 					+ lifts), fastest < 0.15, "%.3f m/s at most" % fastest)
 	main.set_lift(Main.LIFT)
 	U.set_length(main, Main.LENGTH)
 	main.place(Main.START_POS, Main.START_FORWARD)
 	main.set_fall(true)
+
+
+## What of the frame about to be drawn is not where the throat's height, as it is now, would have it.
+func _other_height() -> Array:
+	var sp := main.space
+	var v := main.viewer
+	var out := []
+	if main.renderer.materials().any(func(m: ShaderMaterial) -> bool: return m.get_shader_parameter("g_space") != sp.numbers()):
+		out.append("the shaders")
+	var state := v.get_state()
+	var head := v.head(main.camera.transform.origin.y)
+	v.set_state(state)
+	if not _is_at(main._head_pose, head):
+		out.append("the head")
+	if v.standing and absf(sp.height(v.l, v.n)) > 1e-5:
+		out.append("the feet")
+	var h := _hand(1)
+	var hand := [h.ball.l, h.ball.n]
+	main.hands._put(h, head)
+	if not _is_at(hand, [h.ball.l, h.ball.n]):
+		out.append("the hand")
+	if h.held == null or not _is_at([h.held.l, h.held.n], main.hands._hold_point(h)):
+		out.append("the ball in it")
+	for b: BallWorld.Body in main.toys.world.balls + main.toys.world.cubes:
+		if not main.renderer.bodies.any(func(d: Array) -> bool: return (d[1] as Vector4).distance_to(sp.embed(b.l, b.n)) < 1e-4):
+			out.append("a toy as drawn")
+	return out
+
+
+func _is_at(a: Array, b: Array) -> bool:
+	return main.space.embed(a[0], a[1]).distance_to(main.space.embed(b[0], b[1])) < 1e-4
 
 
 const PLACES := ["at the start", "in the middle of the cylinder", "just inside its end", "on the fillet", "just outside the curved zone"]

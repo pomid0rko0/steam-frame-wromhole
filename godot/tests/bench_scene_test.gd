@@ -209,14 +209,17 @@ func _floors() -> void:
 	for throat: Array in layouts:
 		main.set_length(throat[0])
 		main.set_lift(throat[1])
-		main.toys.spawn()
-		U.check("the layout of %s is what the reset gives there" % [throat], _toys() == layouts[throat])
+		if Bench.PLACES.any(func(p: Array) -> bool: return Bench.toys_laid(p) and [Bench._length_of(p), Bench._lift_of(p)] == throat):
+			bench.lay_in_throat()
+		else:
+			main.toys.spawn()
+		U.check("the layout of %s is what the reset or the place gives there" % [throat], _toys() == layouts[throat])
 		var world := main.toys.world
 		for b: BallWorld.Body in world.balls + world.cubes:
 			var gap := world._gap([b.l, b.n, BallWorld._carried(b)], b)
 			if absf(gap) > LAID:
 				wrong.append("%s: %.3f m off the floor" % [throat, gap])
-		for a: BallWorld.Contact in world._find_contacts([]):
+		for a: BallWorld.Contact in world._find_contacts([], world._centres()):
 			if a.pen > LAID:
 				wrong.append("%s: %.3f m into another toy or an obstacle" % [throat, a.pen])
 		for i in world.balls.size():

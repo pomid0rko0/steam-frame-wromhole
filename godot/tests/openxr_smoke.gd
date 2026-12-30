@@ -155,7 +155,7 @@ func _process(delta: float) -> bool:
 		U.check("the old settings' scale and foveation gone: neither chosen", main.settings.value("render", "eye", 0.0) == 0.0
 				and main.settings.value("render", "foveation_level", -1) == -1)
 		U.check("foveation at first: предельная, the default", main.foveation.level == p.DEFAULT_FOVEATION
-				and _value(p, "fov") == "предельная")
+				and _value(p, "fov") == "предельная" and _texels(1.0) < 0.5, "%.2f texels a pixel across" % _texels(1.0))
 		U.check("the eye at its full size at first: Monado's own", p.full_eye == int(p.runtime_eye.x)
 				and _eye() == _at(p, 1.0) and main.xr_view.size == _at(p, 1.0) and _value(p, "scale") == _shown(p, 1.0),
 				"%s, viewport %s, Monado's %s" % [_eye(), main.xr_view.size, p.runtime_eye])
@@ -194,6 +194,8 @@ func _process(delta: float) -> bool:
 		_foveation(p, 2)
 	if j == 26:
 		_foveation(p, 3)
+	if j == 28:
+		U.check("off again, at 100%: a texel a pixel", main.foveation.level == 0 and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 	if j == 32:
 		slow_draw = r.trace.current   # this draw finished before the delay below
 	if j > 0 and j <= 60:
@@ -480,8 +482,7 @@ func _foveation(p: Menu, step: int) -> void:
 	var cfg := ConfigFile.new()
 	if step == 0:
 		p.choose_foveation(0)
-		U.check("выкл: a texel a pixel", fov.level == 0 and _value(p, "fov") == "выкл"
-				and fov.fov_tex.get_width() >= main.xr_view.size.x)
+		U.check("выкл: a texel a pixel", fov.level == 0 and _value(p, "fov") == "выкл" and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 		U.check("Monado: no eye tracking, the fovea ahead", not fov.gaze_on
 				and _labels(p, "fov")[0].text == "фовеация · по центру")
 		p.choose_scale(0.8)
@@ -518,7 +519,6 @@ func _foveation(p: Menu, step: int) -> void:
 				"%s, %d texels" % [fov._size, fov.fov_tex.get_width()])
 		p.choose_scale(1.0)
 		p.choose_foveation(0)
-		U.check("off again: a texel a pixel", fov.level == 0 and fov.fov_tex.get_width() > full_n)
 		# the zones: the coarse texels tinted, not kept
 		p.move(1)
 		p.press()
@@ -533,6 +533,11 @@ func _foveation(p: Menu, step: int) -> void:
 		p.show_gaze(false)
 		U.check("the gaze dot hides", not main.gaze_dot.visible)
 		_gravity(p)
+
+
+## The background's texels for a pixel of the picture at this scale, across
+func _texels(scale: float) -> float:
+	return main.foveation.fov_tex.get_width() / float(_at(main.menu, scale).x)
 
 
 ## The gravity row: right and A, right and A, then A alone steps round (its values: Menu.GRAVITY_NAMES).

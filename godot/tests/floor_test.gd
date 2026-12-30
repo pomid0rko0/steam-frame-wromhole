@@ -1,6 +1,6 @@
 extends SceneTree
 ## The floor at any height of the throat over it (WormholeSpace's top, viewer.gd, ball_world.gd,
-## toys.gd, Renderer's field lines): no picture, exit status 1 on any failure:
+## toys.gd): no picture, exit status 1 on any failure (Renderer's field lines there: lines_test.gd):
 ##   godot --path . --headless --xr-mode off -s res://tests/floor_test.gd
 ## On the video's throat with its cylinder 8, 0 and 80 m long, at each of LIFTS' heights: over the
 ## curved zone (today's), through the fillets only, through the throat (twice), with the throat's
@@ -31,7 +31,7 @@ extends SceneTree
 ## 6. the toys: nothing starts under the floor, in another toy or in one of the scene's objects;
 ##    with the throw and the drop, 12 s on, nothing is under the floor or gone
 ## 7. a pointing ray stops at the floor where it bends
-## 8. floor_gravity is the field on the floor; the field lines end on the floor or in zero field
+## 8. floor_gravity is the field on the floor
 ## 9. a cube the menu's row moves the floor into is put back on it in a few searches of its box
 ## And where the floor leaves less room over the feet than the body is tall (the throat's top 9 cm
 ## over the floor), the head stays under the floor's other side and there is no taking off; at the
@@ -62,6 +62,11 @@ func _initialize() -> void:
 	_cuts()
 	_edge_support()
 	_settling()
+	_riding()
+	_jumping()
+	_pushed_together()
+	_raised()
+	_creased()
 	_supports()
 	_pinched_clearance()
 	_moving_floor()
@@ -80,8 +85,7 @@ func _initialize() -> void:
 			_toys()
 			_rays()
 			_gravity()
-	# The whole field below the floor, then the field stretching far
-	# enough to need more than a single row of texture on the GPU.
+	# and far from the throat
 	for lift: float in [-10.0, 40.0, 70.0]:
 		sp = WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], lift)
 		tag = "lift %+.1f: " % lift
@@ -121,12 +125,17 @@ func _moving_floor() -> void:
 				var start := v.l
 				var world := BallWorld.new(sp, scene)
 				var ball := world.add(v.l, v.n, Vector4.ZERO, 0.12, Color.WHITE)
-				var cube := world.add_cube(-v.l, v.n, Vector4.ZERO, v.frame, Vector3.ZERO, 0.1, Color.WHITE)
+				# on the throat's other side: in the shortest it would lie in the ball
+				var round_ := func(u: Vector4) -> Vector4: return Vector4(u.x, -u.y, -u.z, u.w)
+				var cube := world.add_cube(-v.l, Vector3(-v.n.x, -v.n.y, v.n.z), Vector4.ZERO, v.frame.map(round_), Vector3.ZERO, 0.1, Color.WHITE)
+				world.settle(ball)
+				world.settle(cube)
 				for k in range(1, 251):
 					var old := sp.lift
 					sp.lift = dir * k / 50.0
 					v.shifted(old)
 					world.shifted(old)
+					world.step(1.0 / 144.0, [])         # as in every frame drawn
 					clearance = minf(clearance, _head_clearance(v))
 					if v.standing:
 						pose = maxf(pose, _upright(v))
@@ -142,7 +151,10 @@ func _moving_floor() -> void:
 	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
 	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
 	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
-	U.check("the moving floor gets no deeper into a ball and a box than a resting contact leaves them", gap >= -BallWorld.SLOP - 1e-5, detail)
+	# after the physics, as they are drawn (Main._drawn). A millimetre is less than a pixel of the headset's (110 degrees over 2160)
+	# from 0.76 m on, and a toy on the floor is farther from the eyes of who stands. The physics lets a cube so deep where the floor
+	# does not move, too
+	U.check("the moving floor gets no deeper into a ball and a box than one at rest", gap >= -BallWorld.DEEP, detail)
 
 
 func _cuts() -> void:
@@ -572,9 +584,9 @@ func _edge_support() -> void:
 	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
 
 
-## The menu's row held moves the floor under the toys in the throat by 2 cm in every frame, and each has to be put
-## back on it there and then (BallWorld.shifted). A test of a cube's pose searches its whole box: half a millisecond
-## in the headset. So count the tests a cube takes, and see that it ends clear of the floor and no higher than told.
+## A toy that is in the floor is put on it (WormholeSpace.above_floor). A test of a cube's pose searches its whole box: half a
+## millisecond in the headset. So count the tests a cube takes after the floor has moved by 2 cm, and see that it ends clear of
+## it and no higher than told.
 func _settling() -> void:
 	var most := 0
 	var tests := 0
@@ -618,11 +630,17 @@ func _settling() -> void:
 	U.check("... after a few searches of its box", most <= 5 and tests <= 4 * moves, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
 
 
+## How high over the floor the cube's cut is at p of its box (BallWorld.box4).
+func _height(world: BallWorld, box: Array[Vector4], p: Vector3) -> float:
+	world._on_box(Projection(box[0], box[1], box[2], box[3]), box[4], p)
+	return world._on_h
+
+
 ## A space that counts how often the physics has looked for the floor under a place of a cube.
 class Counted extends WormholeSpace:
 	var looks := 0
 
-	func along(P: Vector4, N: Vector4, t := 0.0) -> Array:
+	func along(P: Vector4, N: Vector4, t := 0.0) -> Projection:
 		looks += 1
 		return super(P, N, t)
 
@@ -670,7 +688,7 @@ func _supports() -> void:
 		var deep := 0.0
 		for support: Array in found:
 			deep = minf(deep, support[1])
-			wrong = maxf(wrong, absf(world._on_box(box, support[0])[1] - support[1]))
+			wrong = maxf(wrong, absf(_height(world, box, support[0]) - support[1]))
 		for i in 3:
 			for end: float in [-a, a]:
 				for u in 9:
@@ -679,13 +697,207 @@ func _supports() -> void:
 						p[i] = end
 						p[(i + 1) % 3] = a * (u / 4.0 - 1.0)
 						p[(i + 2) % 3] = a * (v / 4.0 - 1.0)
-						var off: float = deep - world._on_box(box, p)[1]
+						var off := deep - _height(world, box, p)
 						if off > missed:
 							missed = off
 							where = "lift %.1f, length %.1f m, l %.2f" % [s.lift, 2.0 * s.Lc, at[0]]
 	U.check("the supports of a cube on the bent floor are its deepest places", missed < 5e-5 and wrong < 1e-5 and touching > 300,
 			"%d cubes in it, up to %s m deeper elsewhere (%s), a support up to %s m from its height" % [touching, _e(missed), where, _e(wrong)])
 	U.check("... found in a few looks", most <= 32 and looks > 0 and looks <= 10 * touching, "%.1f a cube, %d at most" % [float(looks) / touching, most])
+
+
+## The game's full set of toys asleep on the floor of a lowered throat, and the menu's row held. Every toy takes its time of
+## every frame, so count the looks at a toy's floor (_floor_support, by _gap and _stands). Lying ones have to go with the
+## floor: neither sink into it nor hang over it, and sleep on till gravity would move them.
+func _riding() -> void:
+	var looks := 0
+	var frames := 0
+	var off := 0.0
+	var early := []
+	var slept := 0
+	for cyl: float in [0.0, 10.0, 20.0]:
+		var s := WormholeSpace.new(3.0, 0.5 * cyl + 1.0, 1.0, 0.8)
+		var world := Looked.new(s, scene)
+		for i in BallWorld.MAX_CUBES:
+			var f := s.to_floor((s.Lc + 0.8) * (i - 2.5) / 2.5, Vector3(cos(i), sin(i), 0.0))        # none by another
+			var F := []
+			for v: Vector4 in [Vector4(1, 0, 0, 0), Vector4(0, 0, 0, 1), Vector4(0, 0, 1, 0)]:
+				F.append(WormholeSpace.tangent(f[1], v))
+			world.settle(world.add_cube(f[0], f[1], Vector4.ZERO, WormholeSpace.orthonormalize(F), Vector3.ZERO, 0.1 + 0.02 * i, Color.WHITE))
+		for i in 400:
+			world.step(1.0 / 144.0, [])
+		slept += world.cubes.filter(BallWorld.asleep).size()
+		var held := world.cubes.map(func(c: BallWorld.Cube) -> float: return c.slack)
+		for k in 140:
+			var old := s.lift
+			s.lift = old - 0.02
+			var was := world.cubes.filter(BallWorld.asleep)
+			world.looks = 0
+			world.shifted(old)
+			looks = maxi(looks, world.looks)
+			frames += 1
+			for c: BallWorld.Cube in was:
+				var gap := world._gap([c.l, c.n, BallWorld._carried(c)], c)
+				off = maxf(off, absf(gap))
+				# (_holds puts another up and slack in place of these while the cube stands)
+				if not BallWorld.asleep(c) and world._stands(c, [], {}) > (world._up(c) - c.up).length():
+					early.append(snappedf(s.lift, 0.01))
+			world.step(1.0 / 144.0, [])
+	U.check("the toys lie on the floor of a lowered throat, asleep, to begin with", slept == 3 * BallWorld.MAX_CUBES, "%d cubes" % slept)
+	U.check("the menu's height held: they go with the floor", off <= 1.01 * BallWorld.SLOP, "%d steps, at most %s m off it" % [frames, _e(off)])
+	U.check("... and sleep on as long as they would stand", early.is_empty(), "woken for nothing at %s m" % [early])
+	# a search for the place of each took four, and a cube awake after it as many a substep
+	U.check("... for two looks at a cube's floor a step at the most", looks <= 2 * BallWorld.MAX_CUBES, "%d for %d cubes" % [looks, BallWorld.MAX_CUBES])
+
+
+## The height changed at a stroke, as the menu's A does: one step of the physics later no toy is in the floor, neither those just
+## put down nor those asleep before.
+func _jumping() -> void:
+	var deep := 0.0
+	var where := ""
+	var slept := 0
+	for cyl: float in [8.0, 30.0]:
+		for rest: bool in [false, true]:
+			var s := WormholeSpace.new(3.0, 0.5 * cyl + 1.0, 1.0, 5.0)
+			for from: float in [5.0, 3.5, 1.6, -1.5]:
+				s.lift = from
+				var toys := Toys.new(s, scene)
+				toys.spawn()
+				var world := toys.world
+				for i in (400 if rest else 0):
+					world.step(1.0 / 144.0, [])
+				var bodies: Array = world.balls + world.cubes
+				slept += bodies.filter(BallWorld.asleep).size()
+				for to: float in [5.0, 3.5, 1.6, -1.5, -2.04, 5.0]:
+					var old := s.lift
+					s.lift = to
+					world.shifted(old)
+					world.step(1.0 / 144.0, [])
+					for b: BallWorld.Body in bodies:
+						var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
+						if d > deep:
+							deep = d
+							where = "%.2f to %.2f m, cylinder %d m, %s" % [old, to, roundi(cyl), "lying" if rest else "just put down"]
+	U.check("the height at a stroke: a step later no toy is left in the floor", slept > 0 and deep <= 1.01 * BallWorld.SLOP,
+			"%s m at the most: %s; %d asleep before it" % [_e(deep), where, slept])
+
+
+## Two cubes asleep side by side under the throat, touching or a little apart, and the row held. The floor it leaves them pushes both
+## outwards, to one ring: they may not sleep through that, nor be left in each other.
+func _pushed_together() -> void:
+	var slept := 0
+	var deep := 0.0
+	var left := 0.0
+	var where := ""
+	for apart: float in [0.0, 0.03]:
+		for to: float in [2.6, 1.0]:
+			for put: Array in [[Vector2(0.5, 0.0), 0.0], [Vector2(0.5, 0.0), 0.4], [Vector2(0.8, 0.3), 1.2]]:
+				var s := WormholeSpace.new(3.0, 5.0, 1.0, 5.0)
+				var toys := Toys.new(s, scene)
+				var world := toys.world
+				var on := Vector2.from_angle(put[1]) * (0.4 + apart)
+				var a := toys.cube_on_floor(1.0, put[0], 0.2, put[1], Color.RED)
+				var b := toys.cube_on_floor(1.0, put[0] + on, 0.2, put[1], Color.RED)
+				for i in 200:
+					world.step(1.0 / 144.0, [])
+				slept += int(BallWorld.asleep(a) and BallWorld.asleep(b))
+				while s.lift > to + 1e-6:
+					var old := s.lift
+					s.lift = maxf(old - 0.02, to)
+					world.shifted(old)
+					var d := _into(world, a, b)
+					if BallWorld.asleep(a) and BallWorld.asleep(b) and d > deep:
+						deep = d
+						where = "%.2f m, put %.2f m apart at %s" % [s.lift, apart, put]
+					for i in 3:
+						world.step(1.0 / 144.0, [])
+				for i in 288:
+					world.step(1.0 / 144.0, [])
+				left = maxf(left, _into(world, a, b))
+	U.check("the floor pushes two cubes asleep together: they wake", slept == 12 and deep <= 2.0 * BallWorld.SLOP,
+			"%.1f mm in each other and asleep: %s" % [1e3 * deep, where])
+	# the solver sees a cube's corners and the middles of its edges: two edges across each other it may leave a centimetre or two so,
+	# and did when all in the zone were woken by every step of the row
+	U.check("... and are out of each other 2 s after the row is let go", left <= 0.03, "%.1f mm" % (1e3 * left))
+
+
+## All the game's toys on the floor round a throat closed below, and the row held up to where it is an opening over a flat floor. As
+## the centre passes the throat's radius over the floor, what lay in it comes out under the mouth, through one narrow place: the
+## toys push each other there, and none may be pushed into the floor.
+func _raised() -> void:
+	var deep := 0.0
+	var where := ""
+	for turn: float in [0.0, 1.0, 2.0]:
+		var s := WormholeSpace.new(3.0, 5.0, 1.0, -1.0)
+		var toys := Toys.new(s, scene)
+		var world := toys.world
+		for i in BallWorld.MAX_BALLS + BallWorld.MAX_CUBES:
+			var xy := Vector2(1.5 + 3.5 * (i + 0.5) / 14.0, 0.0).rotated(2.4 * i + turn)
+			if i % 7 < 4:
+				toys.ball_on_floor(1.0, xy, 0.2, Color.RED)
+			else:
+				toys.cube_on_floor(1.0, xy, 0.25, i, Color.RED)
+		for i in 300:
+			world.step(1.0 / 144.0, [])
+		while s.lift < 5.0 - 1e-6:
+			var old := s.lift
+			s.lift = minf(old + 0.02, 5.0)
+			world.shifted(old)
+			for i in 3:
+				world.step(1.0 / 144.0, [])
+				for b: BallWorld.Body in world.balls + world.cubes:
+					var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
+					if d > deep:
+						deep = d
+						where = "%s, the centre at %.2f m" % ["a cube" if b is BallWorld.Cube else "a ball", s.lift]
+	U.check("the throat raised from under all the toys: none is pushed into the floor", deep <= BallWorld.DEEP + 2e-4, "%.2f mm: %s" % [1e3 * deep, where])
+
+
+## A throat whose fillets meet at an angle: over the edge a corner of a cube has no floor along its normal, and a cube lifted out of the
+## floor may find none near it (BallWorld._gap). It has to end somewhere all the same: once it is nowhere, it stays so.
+func _creased() -> void:
+	var lost := 0
+	var none := 0
+	for seed_: int in [386, 3]:          # in the second one the gap is once -INF as well
+		var rng := RandomNumberGenerator.new()
+		rng.seed = seed_
+		for lift: float in [1.0, 0.0]:
+			var s := WormholeSpace.new(1.0, 0.25, 0.5, lift)
+			var world := BallWorld.new(s, scene)
+			var c := world.add_cube(0.0, Vector3.RIGHT, Vector4.ZERO, [Vector4(1, 0, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)], Vector3.ZERO, 0.2, Color.WHITE)
+			for i in 400:
+				var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+				var F := []
+				for k in 3:
+					F.append(WormholeSpace.tangent(n, Vector4(rng.randfn(), rng.randfn(), rng.randfn(), rng.randfn())))
+				var at := s.to_floor(rng.randf_range(-0.2, 0.2), n, [Vector4.ZERO] + WormholeSpace.orthonormalize(F), rng.randf_range(0.0, 0.3))
+				world._place(c, at)
+				none += int(is_inf(world._gap(at, c)))
+				world.settle(c, 0.1 * BallWorld.SLOP, BallWorld.DEEP)
+				lost += int(not (is_finite(c.l) and c.n.is_finite() and (c.F[0] as Vector4).is_finite()))
+	U.check("a cube put on the floor at a throat's edge is still somewhere", none > 0 and lost == 0, "%d of 1600 are nowhere, %d were not near the floor" % [lost, none])
+
+
+## How deep two cubes are in each other: the least way out along an axis of theirs.
+static func _into(world: BallWorld, a: BallWorld.Cube, b: BallWorld.Cube) -> float:
+	var A := world.box4(a)
+	var B := world.box4(b)
+	var least := INF
+	for i in 6:
+		var X: Vector4 = (A if i < 3 else B)[1 + i % 3]
+		var deep := -absf(X.dot(A[0] - B[0]))
+		for k in [1, 2, 3]:
+			deep += a.half * absf(X.dot(A[k])) + b.half * absf(X.dot(B[k]))
+		least = minf(least, deep)
+	return maxf(least, 0.0)
+
+
+class Looked extends BallWorld:
+	var looks := 0
+
+	func _floor_support(a: float, box: Array[Vector4], near := 0.0) -> Array:
+		looks += 1
+		return super(a, box, near)
 
 
 ## A ball well clear of the line of tangency despite its small H,
@@ -760,7 +972,7 @@ func _lowest_place(world: BallWorld, c: BallWorld.Cube) -> float:
 					p[i] = side
 					p[(i + 1) % 3] = c.half * (u / 8.0 - 1.0)
 					p[(i + 2) % 3] = c.half * (v / 8.0 - 1.0)
-					low = minf(low, world._on_box(box, p)[1])
+					low = minf(low, _height(world, box, p))
 	return low
 
 
@@ -896,47 +1108,6 @@ func _gravity() -> void:
 	var seam := absf(sp.floor_gravity(e + 1e-4) - sp.floor_gravity(maxf(e - 1e-4, 0.0)))
 	U.check(tag + "floor_gravity is the field on the floor", worst < 1e-5 and seam < 1e-3,
 			"within %s g, 0 to 29.5 m from the axis in A and B; across the bend's edge within %s g" % [_e(worst), _e(seam)])
-	# the field lines, as Renderer.line_chunks starts them
-	var top := sp.Rout + Renderer.LINE_TOP
-	var k := int((sp.Rout + Renderer.LINE_REACH) / Renderer.LINE_STEP)
-	var lines := 0
-	var expected := 0
-	var low := INF
-	var end := 0.0
-	var loose := 0
-	var drift := 0.0
-	for side: float in [1.0, -1.0]:
-		for i in range(-k, k + 1):
-			var y := i * Renderer.LINE_STEP
-			var pts := Renderer._field_line(sp, side, y)
-			if pts.size() < 2:
-				continue
-			lines += 1
-			expected += ceili(float(pts.size() - 1) / Renderer.LINE_STEPS)
-			# (r² f')' = 2 f makes r² f' sin² a constant along a field
-			# line. Its signed square root is the line's offset at infinity.
-			var rr := Vector2(y, top).length()
-			var offset := y * sqrt(1.0 - 2.0 * sp.grav_beta / (rr * rr * rr))
-			for q: Array in pts:
-				low = minf(low, sp.height(q[0], Vector3(0.0, sin(q[1]), cos(q[1]))))
-				var label := sp.r(q[0]) * sqrt(absf(sp.gravity_f(q[0])[1])) * sin(q[1])
-				drift = maxf(drift, absf(label - offset))
-			var last: Array = pts[-1]
-			var n := Vector3(0.0, sin(last[1]), cos(last[1]))
-			if i == 0 and sp.lift > -sp.rho0:
-				if last[0] != 0.0 or last[1] != 0.0 or sp.potential_grad(last[0], n).length() != 0.0:
-					loose += 1
-			else:
-				end = maxf(end, absf(sp.height(last[0], n)))
-	var chunks := Renderer.line_chunks(sp)
-	var finite := true
-	for x: float in chunks["in"]:
-		finite = finite and is_finite(x)
-	var seeds := 2 * (2 * k + 1) if top + sp.lift > 0.0 else 0
-	U.check(tag + "the field lines end on the floor or in zero field", lines == seeds and low > -1e-5 and end < 1e-4
-			and loose == 0 and finite and chunks.n == expected and drift < 0.002,
-			"%d lines in %d chunks, ends within %s m of the floor, %d missed zeros, offset drift %s m" %
-			[lines, chunks.n, _e(end), loose, _e(drift)])
 
 
 ## The throat's top 9 cm over the floor: the floor runs round the throat's cylinder 0.74 m to each

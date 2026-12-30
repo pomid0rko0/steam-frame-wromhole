@@ -19,15 +19,17 @@
 // the bodies (Renderer.set_objects), ZONE_BODY rows each: C, (size, a cube's below 0; colour), and four axes of R^4: a cube's own
 // three and the space's normal at C, a ball's just R^4's. No uniform buffer: the headset's compiler may take another body's row
 // from one (tools/ir3_wrong_index.patch)
-layout(set = 0, binding = 9, std430) readonly buffer ZoneBodies {
+layout(set = 0, binding = 10, std430) readonly buffer ZoneBodies {
 	vec4 body[ZONE_BODY * BODY_SLOTS];
 	ivec4 n;            // balls, cubes
 } zb;
 // ZONE_RAYS' ways, ZONE_RAY rows a ray (zone_ray_get), three a span, of eye 0 and then of eye 1
-layout(set = 0, binding = 10, std430) buffer ZoneRays { vec4 rays[]; };
+layout(set = 0, binding = 11, std430) buffer ZoneRays { vec4 rays[]; };
 // The list of the stretches: a pass's dispatch by ZONE_GROUP of them, and how many
 const uint ZONE_GROUP = 16u;
-layout(set = 0, binding = 11, std430) buffer ZoneNears {
+// (a stretch into the list, n its place, LIST_ROW groups a row, `per` stretches a group)
+#define LIST_ADD(list, per, n) uint n = atomicAdd(list[3], 1u); if (n % (LIST_ROW * per) == 0u) atomicAdd(list[1], 1u)
+layout(set = 0, binding = 12, std430) buffer ZoneNears {
 	uint list[4];
 	uvec4 at[];         // two a stretch: zone_stretch_code; then bits of floats: between which places across the span, -1..1, its rays are, and the turn there. Of one
 	                    // that spins (ZONE_NEAR) that turn's part it is for: its middle less the turn, and half of it; and how far the span's three rays have turned.
@@ -38,21 +40,21 @@ layout(set = 0, binding = 11, std430) buffer ZoneNears {
 // on the cylinder how far along that it goes each turn, else 0. (The metres have no power 2: there is how much further that is off for a metre the centre is further off the
 // eye's direction. And in the fourth row how far it has turned at the least when it comes to the body, and in w by how much the piece ends short of the body, or on the cylinder, which has no end
 // there, the share of a step along it that the way is further off by)
-layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
+layout(set = 0, binding = 18, std430) buffer ZoneWays { vec4 ways[]; };
 #ifdef ZONE_CELLS
 // What zone_bodies.gdshader reads of a stretch, ZONE_WAY texels, ZONE_ROW stretches a row: the powers 0, 1 and 2 of the ray's place across its span, x = -1..1,
 // of where the way is next to the body (t = 0): from the body's centre along the eye's direction, to the body's side of that and along w, and how many
 // metres on; (the span's middle and half its width, the slot + 16 the eye + 32 if the body is on the other side of the eye's direction, how many places round there are for cells);
 // (between which x the body may be, how far round there); of a stretch that spins the powers of x of one over how far a ray has turned, and how far for the middle of its part;
 // and how the way goes there, by t: that is the power 1 of t, with 0 of x
-layout(set = 0, binding = 12, rgba32f) uniform restrict writeonly image2D ways_img;
+layout(set = 0, binding = 13, rgba32f) uniform restrict writeonly image2D ways_img;
 // and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0 and 1, by the last about where on the way it enters the body; the powers of x of where the piece starts less the metres on, and of where it ends; and in w of these
 // two and of the power 2 with 0 the powers of x of how far the way goes along the cylinder each turn, else 0. That of a stretch that spins: one over half its part of the turn
-layout(set = 0, binding = 13, rgba16f) uniform restrict writeonly image2D halves_img;
+layout(set = 0, binding = 14, rgba16f) uniform restrict writeonly image2D halves_img;
 // The cells, CELL_ROW a row: the stretch, from which of its places round the eye's direction on, the frame's stamp, and over how many of those. And the draw command of the mesh that has ZONE_QUADS of them an instance
-layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D cells_img;
-layout(set = 0, binding = 15, std430) buffer ZoneCommand { uint cmd[]; };
-layout(set = 0, binding = 16, std430) buffer ZoneCount { uint cells; };
+layout(set = 0, binding = 15, rgba32f) uniform restrict writeonly image2D cells_img;
+layout(set = 0, binding = 16, std430) buffer ZoneCommand { uint cmd[]; };
+layout(set = 0, binding = 17, std430) buffer ZoneCount { uint cells; };
 #endif
 
 #include_zone
@@ -514,7 +516,7 @@ void main() {
 		spin = vec4(over.y, 0.5 * (over.z - over.x), 0.5 * (over.x + over.z) - over.y, part.z + part.x);
 	}
 	// (how much further off the way each turn is)
-	bool winds = (code >> 4 & 7u) == 2u, alone = fovp.pic.w < 0.0;
+	bool winds = (code >> 4 & 7u) == 2u, alone = fovp.pic.w == ALONE;
 	vec3 further = winds ? vec3(ways[uint(ZONE_WAYS_ROWS) * n + 4u].w * ways[uint(ZONE_WAYS_ROWS) * n + 3u].w, a.w * ways[uint(ZONE_WAYS_ROWS) * n + 8u].w, ways[uint(ZONE_WAYS_ROWS) * n + 14u].w * ways[uint(ZONE_WAYS_ROWS) * n + 13u].w) : vec3(0.0);
 	a.w = further.y;
 	b.w = 0.5 * (further.z - further.x);
@@ -706,7 +708,7 @@ void main() {
 		NEAR_LOOP for (uint m = 0u; m <= many; m++) {
 			bool on = m < many && (lit >> m / RUN & 1u) != 0u && (cut[m >> 5u] >> (m & 31u) & 1u) == 0u;
 			if (run == RUN || (!on && run > 0u)) {
-				if (pass_ == 1u && at < room) imageStore(cells_img, ivec2(at % uint(CELL_ROW), at / uint(CELL_ROW)), vec4(float(n), float(m - run), fovp.frame.x, float(run)));
+				if (pass_ == 1u && at < room) imageStore(cells_img, ivec2(at % uint(CELL_ROW), at / uint(CELL_ROW)), vec4(float(n), float(m - run), fovp.room.w, float(run)));
 				at++;
 				count++;
 				run = 0u;
