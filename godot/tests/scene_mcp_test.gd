@@ -981,7 +981,7 @@ func _asked() -> void:
 ## The runtime gives a frame after a pause whatever is left of the display's current refresh. So the first one has to
 ## begin early in a refresh. The next one waits for the runtime, and sets the clock for the next time. A refresh is
 ## 0.4 s here, so that a busy machine is not taken for a wrong clock. Left alone, they would begin at 0.63 of it
-## (Views.LISTEN_US), the last at 0.13 of the next.
+## (Views.LISTEN_US) or later, the last at 0.13 of the next.
 func _on_beat() -> void:
 	const PERIOD := 400_000
 	server.views._period = PERIOD
