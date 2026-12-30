@@ -326,8 +326,10 @@ void main() {
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
-		float body_at = other ? each - theta : theta, turn = body_at + each * ceil((ends.x - reach - body_at) / each);
-		if (!(turn <= ends.y + reach)) continue;
+		// (in the planes to its sides the body's angle is another: between these two of that)
+		float body_at = other ? each - theta : theta, aside = other ? -q.slack_round : q.slack_round, less = min(aside, 0.0) - reach, over = max(aside, 0.0) + reach;
+		float turn = body_at + each * ceil((ends.x - over - body_at) / each);
+		if (!(turn + less <= ends.y)) continue;
 		if (k == 2) {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by the turn next to where the middle ray
 			// comes within reach, and each pixel takes its own (zone_cell)
@@ -348,11 +350,11 @@ void main() {
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
-			float around = min(near + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), GEO_PI), parts = ceil(around / 0.5);
+			float around = min(near + abs(aside) + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), GEO_PI), parts = ceil(around / 0.5);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(around * ((2.0 * m + 1.0) / parts - 1.0), around / parts, body_at), 0.5 * (from + to), bent);
-		} else NEAR_LOOP for (; turn <= ends.y + reach; turn += each) {
+		} else NEAR_LOOP for (; turn + less <= ends.y; turn += each) {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
-			vec2 xs = zone_places_of(turn - reach, turn + reach, from, to);
+			vec2 xs = zone_places_of(turn + less, turn + over, from, to);
 			if (xs.x >= xs.y) continue;
 			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 8.0);
 			// (and where they turn back within its reach the way next to it begins or ends there. By how much that is further for one ray than for another, by the square of that they

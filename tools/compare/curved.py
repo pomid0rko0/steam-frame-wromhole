@@ -104,8 +104,9 @@ SPARE = 0.99            # of the distance to a body counts for leaving it out of
                         # is for the steps' error and the boxes' axes, rounded to float32
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
-RAY_MAX = 300000.0      # m along a ray at most (the cylinder's jumps make a long one cheap: in one of 80 m those within a pixel of straight across
-                        # it wind past what 30 km do not show)
+RAY_BACK = 30000.0      # m along a ray to the background at most (the cylinder's jumps make a long one cheap): past that another turn and another view of it
+                        # are apart by less than the app's float32 has
+RAY_MAX = 300000.0      # and to a body: on a throat of 80 m a row of pixels looks so nearly across it that they meet one only then
 MAX_COLOUR = 3          # of 255, any channel: the GPU's float32 and the picture's 8 bits. For the eye that is next to nothing: as much
                         # is 4% of the light of a body in the sun (170 of 255) and 13% of one in the dark (40)
 NEXT = 1                # px: a pixel's colour is one of those that must be as near, or between them (Near)
@@ -784,7 +785,7 @@ class Texels:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         more = {}
-        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more)
+        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], RAY_BACK, bodies=(), more=more)
         self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
         self.met = []               # meet's
         self.shape, self.side, self.along, self.size = shape, side_i, along, np.sqrt(along * across).ravel()
@@ -939,7 +940,7 @@ class Backdrop(Texels):
         """What rays show, by numbers, each a row: the sky, the floor, a body and which, the universe, an object; how much the
         light has turned; and the colour of the sky or the object (sRGB: at the sun's edge and an object's that changes fast)."""
         more, turn = {}, np.zeros(len(T))
-        kind, l, n, way = trace(self.l0, self.n0, T, texture=beside, more=more, turn=turn)
+        kind, l, n, way = trace(self.l0, self.n0, T, RAY_BACK, texture=beside, more=more, turn=turn)
         colour = np.where((kind == 0)[:, None], look_sky(l, chart(l, n)), 0.0)
         thing = self.further(kind, l, way, more, colour)
         return [kind, np.sign(l), more['body'], thing], turn, srgb(colour)

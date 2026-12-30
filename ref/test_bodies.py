@@ -42,6 +42,7 @@ ULPS = 3e-6                  # of the throat's size: float32's last digits of a 
 TURN = 4e-7                  # and of a ray's whole turn round the throat
 APART = 2.5e-4               # rad: a third of the headset's pixel
 ON_BODY = 1.2e-4             # m: what a pixel shows is on the body to that (zone_cell's ZONE_ON, and float32)
+WITH_ROOM = 0.29             # m: a throat no narrower has room for all the cells of any body here (docs/geometry.md, «Куски картинки»); a narrower one says how many it had none for
 MAX_FINE = 0.03              # of a throat's rays so many at most may be of images finer than a third of a pixel
 LIGHT = 0.02                 # rad: the light's direction there, and the space's normal: at a body's outline a fiftieth of its light, less elsewhere
 POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the length to the way in
@@ -265,8 +266,9 @@ class Pixels:
         for buffer, at in ((self.out, 1), (self.rays_in, 2), (self.pair, 4)):
             buffer.bind_to_storage_buffer(at)
         n = int(np.frombuffer(self.count.read(), 'u4')[0])
-        self.most = max(getattr(self, 'most', 0), n)
-        return n, int(np.frombuffer(self.nears.read(16), 'u4')[3])
+        self.most, stretches = max(getattr(self, 'most', 0), n), int(np.frombuffer(self.nears.read(16), 'u4')[3])
+        self.fits = n <= LAYOUT['CELL_ROOM'] and stretches <= self.STRETCHES
+        return n, stretches
 
     def ask(self, S, row, rng):
         """The case's (el, en), its ray, C, a cube's two axes, size, is it a cube: (met, 0, the way, 0), the point, the light's direction, the normal; the same with every turn asked; and how many cells there are."""
@@ -682,7 +684,7 @@ def loses(S, passes, rng):
         return np.array([a, b, -to])
     def picture(cam, wide, **how):
         n, stretches = passes.work_out(S, el, en, C, axes, size, cube, cam, wide, **how)
-        return passes.drawn(min(n, room), stretches), n <= room and stretches <= passes.STRETCHES
+        return passes.drawn(min(n, room), stretches), passes.fits
     def within(chi, ang, cam, wide):
         d = of(chi, ang) @ cam.T
         return (d[:, 2] < 0) & (np.abs(d[:, :2]).max(1) < -0.999 * wide * d[:, 2])
@@ -818,7 +820,7 @@ def turn_checks(S, passes, rng, bodies):
         # (each off the axis it is worked out by, and none that comes to the cylinder's end before)
         FR, look = np.array(tg.frame_of(en)), tg.unit(rng.normal(size=3))
         n, stretches = passes.work_out(S, el, en, C, np.array(E) if cube else np.eye(4), size, cube, np.array([*tg.frame_of(look), -look]), 8.0, alone=True)
-        if n > LAYOUT['CELL_ROOM'] or stretches > passes.STRETCHES:
+        if not passes.fits:
             passes.full += 1
             continue
         cells = passes.drawn(n, stretches)
@@ -872,6 +874,9 @@ def shape_checks(i, shape, cases, seed, uploads):
     for k, (row, sol, s, g, body) in enumerate(data):
         passes.eye = k & 1
         o, every, n = passes.ask(S, row, rng)
+        if not passes.fits:
+            passes.full += 1
+            continue
         most = max(most, passes.most)
         en, t, ball, C, E, size, el, alpha = body
         y = sol.sol(s)
@@ -930,6 +935,8 @@ def shape_checks(i, shape, cases, seed, uploads):
     if S.Lc > 0:
         turned = turn_checks(S, passes, rng, math.ceil(TURN_BODIES * cases / 600))
         wrong += turned[0]
+    if passes.full and S.rho0 >= WITH_ROOM:
+        wrong.append(f'{passes.full} bodies had no room')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
