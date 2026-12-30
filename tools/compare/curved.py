@@ -47,9 +47,8 @@ Checks per eye:
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
 background and what is seen through the lens come from a texture whose texel at r pixels
 from g spans sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within. The same
-texels are worked out here, for the background and for the bodies seen through the lens. Those in the curved zone are in that
-texture too, but the pixels of their outlines have rays of their own, and inside one all the texels are its own (docs/geometry.md,
-«Контуры»): each pixel shows what its own ray meets.
+texels are worked out here, for the background and for the bodies seen through the lens. Of those in the curved zone each pixel
+shows what its own ray meets (docs/geometry.md, «Вход в тело»).
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture dimmed,
 where it lacks a body yellow, where it shows one too many cyan, the background of another colour magenta."""
 import json, os, re, sys
@@ -1145,8 +1144,7 @@ class Bodies:
     """Which body an eye must see where: want [H, W], 0 none, 1 a ball, 2 a cube; known: where a ray says
     so (and it is not left out). Which body it is (body: the balls first, then the cubes; -1 none),
     which image of it (image: numbered), how far away (way).
-    A body out in the eye's own flat universe is a mesh, and one in the curved zone has rays of the pixels
-    along its outlines: there a pixel shows what its own ray meets (mesh). Everything else is what the
+    A body out in the eye's own flat universe is a mesh, and of one in the curved zone each pixel shows what its own ray meets: both are "mesh" here. Everything else is what the
     picture's quad draws, by the pixel or, with foveation, by the texel (docs/geometry.md).
     ignore: pixels to leave out; reach [H, W]: how far each pixel's ray goes before something else
     hides a body: those are left out too. most_bare: instead of MAX_BARE."""
@@ -1290,20 +1288,10 @@ class Bodies:
     def shows(self, img):
         """The kind each pixel of a picture shows. How a body is lit is not worked out, but the test's
         have one channel each: where the texture shows one, in part or whole, the other channels are
-        known, and its own is not under the darkest.
-        Where the app has a ray for two pixels each way along the outlines (the json's each), it goes through a
-        corner of each of the four: a pixel that shows the kind a corner's ray meets shows what it must."""
+        known, and its own is not under the darkest."""
         show = shown(img)
         if FOVEA:
             show = np.where(self.right(img) & ~self.mesh, self.want, show)
-        if D.get('each', 1) == 2:
-            y, x = np.nonzero(self.known & (show != self.want))
-            met = np.zeros(len(x), bool)
-            for dx, dy in 2 * QUARTERS[..., 0].T:
-                rays = to_tangent(self.back.n0, pixel_rays(D['eyes'][self.back.side], x + dx, y + dy), self.back.axes)
-                kind = trace(self.back.l0, self.back.n0, rays)[0]
-                met |= np.where((kind == 1) | (kind == 2), kind, 0) == show[y, x]
-            show[y[met], x[met]] = self.want[y[met], x[met]]
         return show
 
     def right(self, img):
