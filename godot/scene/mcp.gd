@@ -163,7 +163,7 @@ func _poll() -> void:
 
 func _play(_delta: float) -> void:
 	control.hold()
-	if job.get("step", false):
+	if job.get("step", false) and not views.listening:
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
 		control.step(job.start, job.args, float(job.index) / job.end, job.dt)
@@ -172,7 +172,7 @@ func _play(_delta: float) -> void:
 func _before_draw() -> void:
 	eyes.fit(main.xr_view.size)
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
-	if main.hold or main.await_pose:
+	if main.hold or main.await_pose or views.listening:
 		return
 	_store = not control or job.get("step", false)
 	if _store:
@@ -207,15 +207,15 @@ func _before_draw() -> void:
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
-	views.rest()
+	views.speak()
 	eyes.pull()
 	if _draw:
 		_record.call()
 		_publish(_draw)
 		_draw = null
-	_poll()
-	if control:
-		views.listen()
+	# With someone at the headset there is nothing more to ask: _poll gives them the picture.
+	if not control or main.wear.busy != "" or not views.listen(main.started_us):
+		_poll()
 
 
 func _publish(f: Frame) -> void:
