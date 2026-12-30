@@ -285,7 +285,7 @@ void main() {
 	float wide = 2.0 * geo_asin(min(0.5 * q.reach / sqrt(max(g_prof2.z * c, GEO_TINY20)), 1.0));
 	// between what turns each of the three rays is in reach by the profile, and how many of the six ends are past it to one side
 	vec3 from = vec3(0.0), to = vec3(0.0);
-	float past = 0.0, tilt = 0.0, along = 0.0, back = 0.0;
+	float past = 0.0, tilt = 0.0, along = 0.0, back = 0.0, bends = 0.0;
 	vec3 winding = vec3(0.0), at_l = vec3(0.0);
 	NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
 		ZonePath z = zone_ray_get(v, bin, j);
@@ -298,6 +298,9 @@ void main() {
 		past += a.y + b.y;
 		if (!z.passes && (k == 1 || z.first != 3) && min(a.y, b.y) < 0.0) back = 1.0;
 		tilt = max(tilt, 1.0 / sqrt(g_prof.x * g_prof.x * z.cyl.x * z.cyl.x + 1.0));
+		// (how much it bends a metre, at the most: along a fillet's circle by one over its radius, and round the throat by the sine of what it is off that, b / r, squared, over r)
+		float at = max(g_prof2.x - g_prof.y * geo_sincos(st.x).y, max(z.g.b, g_prof2.z));
+		bends = max(bends, 1.0 / g_prof.y + z.g.b * z.g.b / (at * at * at));
 		winding += ray * z.cyl.x;
 		// (where the ray has turned to as it passes the body along the cylinder)
 		at_l += ray * (z.at2.x + z.dl2 * (q.C.w - z.l2) * z.cyl.x);
@@ -310,15 +313,15 @@ void main() {
 	vec2 ends = vec2(min(min(from.x, from.y), from.z), max(max(to.x, to.y), to.z));
 	// A cubic through a way that turns by h radians to each side round a circle of radius r is r h^4 / 192 off it: that may be a sixth of a pixel as far off as the
 	// body is from the eye, and no more than at arm's length. A way that bends more next to the body goes in parts, each of as many metres.
-	// The space bends it by no more than one over the fillet's radius or the throat's a metre, and on a fillet it goes no more than its quarter of a circle and what it turns
+	// On a fillet it goes no more than its quarter of a circle and what it turns
 	vec2 window = zone_window(i, q, v);
 	// (on the cylinder the place next to it by the turn is off the one next to it by as much as the way goes along the cylinder in its reach (ZONE_WAYS))
 	if (k == 2) window = zone_window_round(q, window, tilt, false);
-	float half_ = 0.5 * (window.x + window.y + (k == 2 ? max(abs(q.slack_round) * g_prof.x, q.slack) : q.slack)), round_ = half_ / max(g_prof.x, c - q.reach), least = min(min(g_prof.y, g_prof2.z), g_prof.x);
+	float half_ = 0.5 * (window.x + window.y + (k == 2 ? max(abs(q.slack_round) * g_prof.x, q.slack) : q.slack)), round_ = half_ / max(g_prof.x, c - q.reach);
 	// (and round a throat of some centimetres it goes off its direction there sooner than off its place)
-	float bend = k == 2 ? g_prof.x : least, off = FOV_PIXEL / 6.0 * clamp(length(EYE_FROM(v, q.C)) - q.reach, 0.05, 0.32), each_ = sqrt(sqrt(max(bend, 2.0 - bend) / (192.0 * off)));
+	float bend = k == 2 ? g_prof.x : 1.0 / bends, off = FOV_PIXEL / 6.0 * clamp(length(EYE_FROM(v, q.C)) - q.reach, 0.05, 0.32), each_ = sqrt(sqrt(max(bend, 2.0 - bend) / (192.0 * off)));
 	bool spin = turns > 4.0 && turns * 2.0 * FOV_PIXEL > each * (span.y - span.x);
-	float all_ = k == 2 ? 2.0 * min(round_, 1.1 * GEO_PI) : (k == 4 ? 0.0 : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) / least);
+	float all_ = k == 2 ? 2.0 * min(round_, 1.1 * GEO_PI) : (k == 4 ? 0.0 : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends);
 	uint bent = uint(max(ceil(0.5 * each_ * all_), 1.0));
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
