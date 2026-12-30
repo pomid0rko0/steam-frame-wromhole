@@ -87,7 +87,7 @@ NEAR_AXIS = 40               # rays to each of them from either side, by its siz
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
 # evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
-PIXEL = '''
+PIXEL = f'const float PIXEL = {3.0 * APART};' + '''
 layout(local_size_x = 64) in;
 layout(binding = 12) uniform sampler2D ways_tex;
 layout(binding = 13) uniform sampler2D halves_tex;
@@ -109,7 +109,7 @@ void main() {
 	float side = length(off), other = which > 31 ? -1.0 : 1.0;
 	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
 	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
-	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell.y, row(n + 3), row(n + 4));
+	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell.y, cell.w, row(n + 3), row(n + 4), zone_past(PIXEL));
 	mat4 axes = mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]);
 	uvec4 slope = zone_pack_slope(row(n + 6), vec4(0.0)), en_w = zone_pack_unit(vec4(en, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w));
 	float size = zb.body[i + 1].x;
@@ -125,7 +125,7 @@ void main() {
 		vec3 D = at * (b / sum);
 		vec4 p, dp;
 		float way;
-		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), row(n + 5), row(n), row(n + 1), row(n + 2),
+		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
 				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way)) return;
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));

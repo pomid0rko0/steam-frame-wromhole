@@ -15,6 +15,7 @@ const STEP := 1.0 / 16384.0     # m: a way is shown in so many of these, up to a
 const OFF := 3e-4               # m: and what the pixel takes for the surface (zone_cell.gdshaderinc, ZONE_ON), and float32
 const OFF_WAY := 2.5e-4         # a share of the way
 const HAIR := 1e-5              # rad: a hundredth of its pixel
+const PAST := 2.2 / SIZE * 1.65 / 256.0   # rad: at the border of two spans a pixel may show a ray that far off (zone_cell.gdshaderinc, zone_past)
 # heads: flights from 9 m out, level with the throat's centre (Curved.PLACES), and the l they get to: before the
 # zone, at its edge, in the fillet, in the throat, in B's fillet; there it looks back
 const HEADS := [[-2.6, 7.97], [-4.6, 5.97], [-5.6, 4.94], [-9.0, 1.62], [-16.5, -4.78]]
@@ -174,30 +175,45 @@ func _judge() -> void:
 			var limit := OFF + OFF_WAY * way
 			var ends: Array[Vector4] = []
 			for d: Vector3 in [Vector3.ZERO, Vector3(HAIR, HAIR, 0.0)]:
-				var D: Vector4 = (ray.x + d.x) * eye[2][0] + (ray.y + d.y) * eye[2][1] + ray.z * eye[2][2]
-				var end := sp.geodesic(eye[0], eye[1], D.normalized(), way, [])
-				ends.append(sp.embed(end[0], end[1]))
+				ends.append(_end(eye, ray + d, way))
 			var P := ends[0]
 			# next to a ray that winds round the throat for ever float32 does not say where it goes
 			if P.distance_to(ends[1]) > 0.3 * limit:
 				wild += 1
 				continue
-			var off := INF
-			var body := -1
-			for k in _shapes.size():
-				var g := absf(_outside(_shapes[k], P))
-				if g < off:
-					off = g
-					body = k
-			seen[body] = true
+			var near := _nearest(P)
+			var off: float = near[0]
+			if off > limit:
+				# (or it is on a border, and shows a ray that near)
+				for k in 260:
+					var d := Vector2.from_angle(0.25 * PI * (k & 3)) * PAST * ray.length_squared() * ((k >> 2) - 32) / 32.0
+					off = minf(off, _nearest(_end(eye, ray + Vector3(d.x, d.y, 0.0), way))[0])
+			seen[near[1]] = true
 			pixels += 1
 			off /= limit
 			if not off <= worst:
-				where = "pixel %s, %.3f m on, body %d" % [at, way, body]
+				where = "pixel %s, %.3f m on, body %d" % [at, way, near[1]]
 				worst = U.worst(worst, off)
 		U.check("head at l %.1f, %s eye: the light comes from where the picture has a body" % [hp[0], ["left", "right"][e]],
 				pixels > 25 and wild < 0.1 * pixels and seen.size() > 1 and worst <= 1.0,
 				"%d bodies, %d pixels and %d next to the winding rays: off the surface by %.2f of the limit at most (%s)" % [seen.size(), pixels, wild, worst, where])
+
+
+## Where the light from an eye (l, n, axes) along a ray by those is after so many metres.
+func _end(eye: Array, ray: Vector3, way: float) -> Vector4:
+	var D: Vector4 = ray.x * eye[2][0] + ray.y * eye[2][1] + ray.z * eye[2][2]
+	var end := main.space.geodesic(eye[0], eye[1], D.normalized(), way, [])
+	return main.space.embed(end[0], end[1])
+
+
+## How far a point is off the nearest surface of a body, and which that is.
+func _nearest(P: Vector4) -> Array:
+	var out := [INF, -1]
+	for k in _shapes.size():
+		var g := absf(_outside(_shapes[k], P))
+		if g < out[0]:
+			out = [g, k]
+	return out
 
 
 ## How far a point of R^4 is out of a body of _shapes (below nought in it).

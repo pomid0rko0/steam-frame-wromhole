@@ -155,7 +155,7 @@ func _changed(before: Image, after: Image, kind: String) -> int:
 
 ## How many pixels are another colour by up to two of a channel's 256 levels, and how many by more. In the curved zone not of those on the line where light
 ## winds round the cylinder for ever: past half a kilometre a depth buffer of 24 bits has two bodies half a metre apart at one depth, and either may stay.
-## (And a pixel on the border of two spans of rays, zone_cell.gdshaderinc's ZONE_PAST, is of both, to the last digits: at a cube's edge the two may take another face each.
+## (And a pixel on the border of two spans of rays, zone_cell.gdshaderinc's zone_past, is of both, to the last digits: at a cube's edge the two may take another face each.
 ## One or two are there: SHARED)
 func _off(a: Image, b: Image, curved: bool, eye: int) -> Vector2i:
 	var size_ := Vector2(a.get_size())

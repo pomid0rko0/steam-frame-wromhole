@@ -20,7 +20,7 @@ uniform vec4 zone_body[ZONE_BODY * BODY_SLOTS];     // Renderer.set_objects: C, 
 // zone_pixel's, by the body's axes. (Those that may, packed: there is no room for more varyings)
 varying vec4 v_t;
 varying vec4 v_along;           // along; this eye's second texel of fov_warp, what fov_place takes of it; size, further from nought by ZONE_WITHIN if the eye is in the body
-varying flat uvec4 v_warp;      // and its first, whole numbers two and two; and the last of v_light
+varying flat uvec4 v_warp;      // and its first, whole numbers two and two; the last of v_light; zone_pixel's most
 varying flat vec4 v_span;
 varying flat vec4 v_spin;
 varying flat vec4 v_q0;
@@ -58,7 +58,8 @@ void vertex() {
 			vec3 off = C.xyz - dot(C.xyz, en) * en;
 			float side = length(off);
 			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
-			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell.y, of, texelFetch(zone_ways, row + ivec2(4, 0), 0));
+			float past = zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x));
+			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell.y, cell.w, of, texelFetch(zone_ways, row + ivec2(4, 0), 0), past);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * ray.x, ray.y * t + ray.z * u);
 			POSITION = PROJECTION_MATRIX * vec4(dot(to, ex), dot(to, ey), dot(to, ez), 0.0);
 			// (nothing of the camera's near and far planes: the depth is the pixel's)
@@ -93,7 +94,7 @@ void vertex() {
 			v_sun_up = zone_pack_unit(normalize(look_sun4(l)) * axes, vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z));
 			v_light = zone_pack(vec4(horizon, zenith.x), vec4(zenith.yz, own.xy));
 			uvec4 place = uvec4(texelFetch(fov_warp, ivec2(0, v), 0));
-			v_warp = uvec4(place.x | place.y << 16u, place.z | place.w << 16u, packHalf2x16(own.zz), 0u);
+			v_warp = uvec4(place.x | place.y << 16u, place.z | place.w << 16u, packHalf2x16(own.zz), floatBitsToUint(zone_most(past, of.y)));
 		}
 	}
 }
@@ -102,7 +103,7 @@ void fragment() {
 	vec4 p, d, w4 = zone_second_unit(v_en_w);
 	bool within = abs(v_along.w) > 0.5 * ZONE_WITHIN;
 	float way, size = v_along.w - (within ? sign(v_along.w) * ZONE_WITHIN : 0.0);
-	if (!zone_pixel(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
+	if (!zone_pixel(v_t, v_along.x, v_span, uintBitsToFloat(v_warp.w), v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
 			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, p, d, way)) discard;
 	if (way > uintBitsToFloat(v_h6.w) && behind(FRAGCOORD.xy, vec4(uvec4(v_warp.x & 0xffffu, v_warp.x >> 16u, v_warp.y & 0xffffu, v_warp.y >> 16u)), v_along.yzyz, int(VIEW_INDEX), way)) discard;
 	// a cube's edges, mixed over a pixel (body.gdshaderinc)

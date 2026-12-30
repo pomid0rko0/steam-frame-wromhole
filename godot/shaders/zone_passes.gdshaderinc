@@ -42,14 +42,14 @@ layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
 #ifdef ZONE_CELLS
 // What zone_bodies.gdshader reads of a stretch, ZONE_WAY texels, ZONE_ROW stretches a row: the powers 0, 1 and 2 of the ray's place across its span, x = -1..1,
 // of where the way is next to the body (t = 0): from the body's centre along the eye's direction, to the body's side of that and along w, and how many
-// metres on; (the span's middle and half its width, the slot + 16 the eye + 32 if the body is on the other side of the eye's direction, how many cells there are);
+// metres on; (the span's middle and half its width, the slot + 16 the eye + 32 if the body is on the other side of the eye's direction, how many places round there are for cells);
 // (between which x the body may be, how far round there); of a stretch that spins the powers of x of one over how far a ray has turned, and how far for the middle of its part;
 // and how the way goes there, by t: that is the power 1 of t, with 0 of x
 layout(set = 0, binding = 12, rgba32f) uniform restrict writeonly image2D ways_img;
 // and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0 and 1, by the last about where on the way it enters the body; the powers of x of where the piece starts less the metres on, and of where it ends; and in w of these
 // two and of the power 2 with 0 the powers of x of how far the way goes along the cylinder each turn, else 0. That of a stretch that spins: one over half its part of the turn
 layout(set = 0, binding = 13, rgba16f) uniform restrict writeonly image2D halves_img;
-// The cells, CELL_ROW a row: the stretch, which of its cells it is, the frame's stamp. And the draw command of the mesh that has ZONE_QUADS of them an instance
+// The cells, CELL_ROW a row: the stretch, from which of its places round the eye's direction on, the frame's stamp, and over how many of those. And the draw command of the mesh that has ZONE_QUADS of them an instance
 layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D cells_img;
 layout(set = 0, binding = 15, std430) buffer ZoneCommand { uint cmd[]; };
 layout(set = 0, binding = 16, std430) buffer ZoneCount { uint cells; };
@@ -484,6 +484,7 @@ void main() {
 #elif defined(ZONE_CELLS)
 // An invocation a stretch
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+const uint ZONE_RUN = 4u;
 // The powers of x through what the three rays have
 void zone_across(uint n, uint of, out vec4 a, out vec4 b, out vec4 c) {
 	vec4 u = ways[uint(ZONE_WAYS_ROWS) * n + of], v = ways[uint(ZONE_WAYS_ROWS) * n + 5u + of], w = ways[uint(ZONE_WAYS_ROWS) * n + 10u + of];
@@ -589,38 +590,61 @@ void main() {
 	// The cells' edges round are straight: the outer one goes past the ring it is of by no more than a twenty-fifth of what that is wide, or a pixel: what a pixel there costs is many times what a cell does
 	if (spins) xs = vec2(-1.0, 1.0);
 	vec2 sc = geo_sincos(middle);
-	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.04 * half_ * (xs.y - xs.x), 6e-4) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
+	// So long a cell may be. Of those that may show the body the ones next to one that may not are cut into quarters (ZONE_RUN) and those asked: so at the body's
+	// outline few pixels are drawn in vain, and within it few edges. (Not to less than some pixels)
+	uint whole = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.04 * half_ * (xs.y - xs.x), 6e-4) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), many = ZONE_RUN * whole;
+	uint lit = whole == 32u ? ~0u : (1u << whole) - 1u;
+	uvec4 cut = uvec4(0u);         // the quarters that may not
 	vec3 en = EYE(0, v).yzw, t = q.side > 1e-6 ? (q.C.xyz - q.along * en) / q.side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = other * cross(en, t);
 	float came = min(ways[uint(ZONE_WAYS_ROWS) * n + 3u].x, min(ways[uint(ZONE_WAYS_ROWS) * n + 8u].x, ways[uint(ZONE_WAYS_ROWS) * n + 13u].x));
-	if (!alone && g_lift + EYE(4, v).x * en.z > 0.0) NEAR_LOOP for (uint m = 0u; m < many; m++) {
-		// Those whose rays the floor has stopped before: turned by psi and r from the throat's middle, a ray in the plane of T is lift + r (en.z cos(psi) + T.z sin(psi)) high, and r is
-		// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there and the eye is over it. (Next to the ray that winds for ever a texel of the
-		// floor is as much of what winds less, and would not hide them)
-		float h = wide / float(many);
-		vec2 at = geo_sincos(wide * (2.0 * float(m) + 1.0) / float(many) - wide);
-		float up = other * (at.y * t.z + at.x * u.z), least = length(vec2(en.z, max(abs(up) - h, 0.0))), lowest = geo_atan2(-up, -en.z);
-		if (least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3)) lit &= ~(1u << m);
-	}
-	if (zone_cube(i) && !alone) {
-		// Which of them a cube may be in: by its own axes, about the way of a cell's middle ray, at the place next to its centre, what the cell's rays are off that way is
-		// between two edges to each side, and the cube three. Seen along the way these are two shapes without hollows, and those that do not meet lie to two sides
-		// of a line along an edge of one of them
-		mat4 axes = mat4(zb.body[ZONE_BODY * i + 2u], zb.body[ZONE_BODY * i + 3u], zb.body[ZONE_BODY * i + 4u], zb.body[ZONE_BODY * i + 5u]);
-		vec3 to_en = (vec4(en, 0.0) * axes).xyz, to_t = (vec4(t, 0.0) * axes).xyz, to_u = (vec4(u, 0.0) * axes).xyz, to_w = vec3(axes[0].w, axes[1].w, axes[2].w);
-		float size = zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0, h = wide / float(many);
+	if (!alone) {
+		// Which of them the body may be entered in: by three axes along the space at its centre, a cube's own, about the way of a cell's middle ray, at the place next to the
+		// centre, what the cell's rays are off that way is between two edges to each side, and a cube three. Seen along the way these are two shapes without hollows,
+		// and those that do not meet lie to two sides of a line along an edge of one of them. And of the parts of a way each has only what is entered in it
+		bool cube = zone_cube(i);
+		vec3 to_en, to_t, to_u, to_w;
+		if (cube) {
+			mat4 axes = mat4(zb.body[ZONE_BODY * i + 2u], zb.body[ZONE_BODY * i + 3u], zb.body[ZONE_BODY * i + 4u], zb.body[ZONE_BODY * i + 5u]);
+			to_en = (vec4(en, 0.0) * axes).xyz;
+			to_t = (vec4(t, 0.0) * axes).xyz;
+			to_u = (vec4(u, 0.0) * axes).xyz;
+			to_w = vec3(axes[0].w, axes[1].w, axes[2].w);
+		} else {
+			vec4 N = geo_normal(q.C);
+			vec3 n3 = vec3(dot(N.xyz, en), dot(N.xyz, t), N.w), e = normalize(cross(n3, abs(n3.z) < 0.7 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), h = cross(n3, e);
+			to_en = vec3(0.0, e.x, h.x);
+			to_t = vec3(0.0, e.y, h.y);
+			to_u = vec3(1.0, 0.0, 0.0);
+			to_w = vec3(0.0, e.z, h.z);
+		}
+		float size = 1.01 * zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
 		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
 		vec3 p2 = side.xyz * (a2.xyz + x * b2.xyz);
 		// (the cylinder's other turns that may meet it are along that)
-		float free = 0.0;
+		float free = 0.0, round_ = 0.0;
 		if (lo.w != 0.0) {
+			round_ = turn * length(vec2(2.0 * GEO_PI * g_prof.x, wound.x));
 			p0.z += turn * (wound.x + x * (wound.y + x * wound.z));
 			x0.z += turn * hx * (wound.y + 2.0 * x * wound.z);
 			free = turns < 4.0 * q.reach ? 2.0 * q.reach : 0.0;
 		}
-		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * (abs(lo.y) + abs(lo.z)), hi.x + x * (hi.y + x * hi.z) + hx * (abs(hi.y) + abs(hi.z))) + vec2(-0.01, 0.01);
-		ends = lo.w != 0.0 ? vec2(-1.2, 1.2) : clamp(ends / max(p1.w, 1e-6), -1.2, 1.2);
-		for (uint m = 0u; m < many; m++) {
-			vec2 at = geo_sincos(wide * (2.0 * (float(m) + 0.5) / float(many) - 1.0));
+		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * (abs(lo.y) + abs(lo.z)), hi.x + x * (hi.y + x * hi.z) + hx * (abs(hi.y) + abs(hi.z))) - round_ + vec2(-0.01, 0.01);
+		ends = free > 0.0 ? vec2(-1.2, 1.2) : clamp(ends / max(p1.w, 1e-6), -1.2, 1.2);
+		// (from within it is the way out)
+		vec4 eye = vec4(EYE(4, v).x * en, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - q.C;
+		bool out_of = dot(eye, eye) > q.reach * q.reach && (code & ZONE_THROUGH) == 0u;
+		bool over_floor = g_lift + EYE(4, v).x * en.z > 0.0, quarters = false;
+		uint left = lit, part_ = 0u;
+		NEAR_LOOP for (int n_ = 0; n_ < 160; n_++) {
+			if (left == 0u) {
+				if (quarters || wide * abs(sc.x) < 2e-3 * float(many)) break;
+				quarters = true;
+				left = lit & ~(lit << 1u & lit >> 1u);
+				if (left == 0u) break;
+			}
+			uint which = uint(findLSB(left)), m = quarters ? ZONE_RUN * which + part_ : which;
+			float h = wide / float(quarters ? many : whole);
+			vec2 at = geo_sincos(h * (2.0 * float(m) + 1.0) - wide);
 			vec3 T = at.y * to_t + at.x * to_u, F = at.y * to_u - at.x * to_t;
 			vec3 o = p0.x * to_en + p0.y * T + q.side * (T - to_t) + p0.z * to_w, o1 = p1.x * to_en + p1.y * T + p1.z * to_w, o2 = p2.x * to_en + p2.y * T + p2.z * to_w;
 			float s = clamp(-dot(o, o1) / dot(o1, o1), -1.5, 1.5);
@@ -636,30 +660,66 @@ void main() {
 			g[5] = 0.5 * h * h * off * T;
 			g[6] = free * to_w;
 			vec3 lines[5];
-			lines[0] = vec3(0.0, d.z, -d.y);
+			lines[0] = cube ? vec3(0.0, d.z, -d.y) : P - dot(P, d) * per * d;
 			lines[1] = vec3(-d.z, 0.0, d.x);
 			lines[2] = vec3(d.y, -d.x, 0.0);
 			lines[3] = cross(d, g[0]);
 			lines[4] = cross(d, g[1]);
-			bool apart = false;
+			// Or that the floor has stopped before: turned by psi and r from the throat's middle, a ray in the plane of the cell is lift + r (en.z cos(psi) + up sin(psi)) high, and r is
+			// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there and the eye is over it. (Next to the ray that
+			// winds for ever a texel of the floor is as much of what winds less, and would not hide them)
+			float up = other * (at.y * t.z + at.x * u.z), least = length(vec2(en.z, max(abs(up) - h, 0.0))), lowest = geo_atan2(-up, -en.z);
+			bool apart = over_floor && least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3);
+			vec3 more = vec3(0.0);
+			vec2 in_ = vec2(-1e9);
+			for (int l = 0; l < 7; l++) more += abs(g[l]);
 			for (int j = 0; j < 6; j++) {
 				vec3 line = j < 5 ? lines[j] : d;
-				float r = 1.01 * size * (abs(line.x) + abs(line.y) + abs(line.z));
+				float r = 0.0;
 				for (int l = 0; l < 7; l++) r += abs(dot(g[l], line));
-				// along the way it is on the piece, or not
-				if (j == 5) apart = apart || s + r * per < ends.x || s - r * per > ends.y;
-				else apart = apart || abs(dot(P, line)) > r;
+				if (j < 5) apart = apart || abs(dot(P, line)) > r + size * (cube ? abs(line.x) + abs(line.y) + abs(line.z) : length(line));
+				else {
+					// Along the way it is entered on the piece, or not: between where the first and the last of the cell's rays come in, a cube's by the last of its three near faces
+					if (cube) {
+						// (the third power is left out here too, and a face that it goes along may be anywhere)
+						vec3 per3 = 1.0 / max(abs(d), vec3(1e-9)), to_face = (-sign(d) * P - size) * per3, bent = to_face * to_face * o2 * sign(d) * per3;
+						to_face -= clamp(bent, -0.25 * abs(to_face), 0.25 * abs(to_face));
+						vec3 slack = (abs(g[0]) + abs(g[1]) + abs(g[5]) + abs(g[6]) + abs(to_face) / over * (abs(g[2]) + abs(g[3])) + 0.3 * abs(bent) / per3) * per3 + 0.02;
+						for (int f = 0; f < 3; f++) if (abs(P[f]) + more[f] + 1.5 * abs(d[f]) > size) in_ = max(in_, to_face[f] + vec2(-slack[f], slack[f]));
+					} else {
+						float far = length(P - dot(P, d) * per * d), spread = length(more), near = max(far - spread, 0.0);
+						in_ = -sqrt(per * max(size * size - vec2(near * near, (far + spread) * (far + spread)), 0.0)) + vec2(-r, r) * per;
+					}
+					apart = apart || (out_of && (s + in_.y < ends.x || s + in_.x > ends.y));
+				}
 			}
-			if (apart) lit &= ~(1u << m);
+			if (quarters) {
+				if (apart) cut[m >> 5u] |= 1u << (m & 31u);
+				part_ = part_ + 1u & ZONE_RUN - 1u;
+			} else if (apart) lit &= ~(1u << m);
+			if (part_ == 0u) left &= left - 1u;
 		}
 	}
-	if (lit == 0u) return;
 	const uint per = uint(ZONE_QUADS), room = uint(CELL_ROOM);
-	uint first = atomicAdd(cells, uint(bitCount(lit))), at = first;
-	atomicAdd(cmd[1], (min(first + uint(bitCount(lit)), room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
-	NEAR_LOOP for (uint m = 0u; m < many; m++) if ((lit >> m & 1u) != 0u) {
-		if (at < room) imageStore(cells_img, ivec2(at % uint(CELL_ROW), at / uint(CELL_ROW)), vec4(float(n), float(m), fovp.frame.x, 0.0));
-		at++;
+	uint first = 0u;
+	NEAR_LOOP for (uint pass_ = 0u; pass_ < 2u; pass_++) {
+		// first how many, then what they are
+		uint run = 0u, at = first, count = 0u;
+		NEAR_LOOP for (uint m = 0u; m <= many; m++) {
+			bool on = m < many && (lit >> m / ZONE_RUN & 1u) != 0u && (cut[m >> 5u] >> (m & 31u) & 1u) == 0u;
+			if (run == ZONE_RUN || (!on && run > 0u)) {
+				if (pass_ == 1u && at < room) imageStore(cells_img, ivec2(at % uint(CELL_ROW), at / uint(CELL_ROW)), vec4(float(n), float(m - run), fovp.frame.x, float(run)));
+				at++;
+				count++;
+				run = 0u;
+			}
+			if (on) run++;
+		}
+		if (count == 0u) return;
+		if (pass_ == 0u) {
+			first = atomicAdd(cells, count);
+			atomicAdd(cmd[1], (min(first + count, room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
+		}
 	}
 	imageStore(ways_img, to, a);
 	imageStore(ways_img, to + ivec2(1, 0), b);

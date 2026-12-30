@@ -26,18 +26,19 @@ vec4 zone_second_unit(uvec4 a) { return vec4(zone_of_unit(a.z), zone_of_unit(a.w
 uvec4 zone_pack_slope(vec4 a, vec4 b) { return uvec4(zone_pack_unit(0.25 * a, b).xy, zone_pack(a, b).zw); }
 vec4 zone_slope(uvec4 a) { return 4.0 * zone_first_unit(a); }
 
-// A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. A cell goes past its span by more than that, radians, but by no
-// more than a fiftieth of half the span: to there its parabolas are as right as within it
-const float ZONE_PAST = 3e-5;
-// The ray through corner j of cell m of the stretch with the last two rows of ways_img of, reach: along the eye's direction, to the body's side of it, and the third way,
+// A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. So a cell goes past its span by a hair more than that, past radians:
+// pixel is how wide a pixel is. What is there shows what the span's last ray does (zone_pixel's most: how far that is in halves of the span)
+float zone_past(float pixel) { return pixel * (1.5 / 256.0); }
+float zone_most(float past, float half_) { return 1.0 + (1.1 * past + 1e-7) / half_; }
+// The ray through corner j of a cell from place m on over run of the places of the stretch with the rows of ways_img of, reach: along the eye's direction, to the body's side of it, and the third way,
 // of any length. A cell is a piece of a ring, but its edges round are straight: so the outer one goes past the ring, and touches it half way
-vec3 zone_corner(int j, float m, vec4 of, vec4 reach) {
+vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 	bool upper = j > 1;
 	float chi = of.x + of.y * (upper ? reach.y : reach.x), other = of.z > 31.5 ? -1.0 : 1.0;
 	bool outer = upper == (geo_cos(chi) > 0.0);
-	if (outer) chi += (upper ? 1.0 : -1.0) * min(ZONE_PAST, 0.02 * of.y);
-	vec2 sc = geo_sincos(chi), at = geo_sincos(reach.z * (2.0 * (m + float(j & 1)) / of.w - 1.0));
-	if (outer) sc.x /= geo_cos(reach.z / of.w);
+	if (outer) chi += upper ? past : -past;
+	vec2 sc = geo_sincos(chi), at = geo_sincos(reach.z * (2.0 * (m + run * float(j & 1)) / of.w - 1.0));
+	if (outer) sc.x /= geo_cos(reach.z * run / of.w);
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));
 }
 
@@ -125,11 +126,11 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 // The same for a pixel's ray. t: its direction off the eye's, by the body's axes, and along: along that (in all of any length). span: the cosine and the sine of the
 // span's middle, one over half its width, and how far the body's centre is off the eye's direction. The stretch's records (zone_passes.gdshaderinc) q0, q1, q2 and in half
 // floats h0 to h6, and spin. The body: size, by its axes the eye's direction en, the centre's part off that, side, and w
-bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6,
+bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6,
 		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
-	// (a cell goes past its ring; and float32 has no more digits of an angle)
-	if (abs(x) > 1.0 + min(1.1 * ZONE_PAST * span.z, 0.022) + 1e-7 * span.z) return false;
+	if (abs(x) > most) return false;
+	x = clamp(x, -1.0, 1.0);
 	float longer = 0.0;
 	if (spin.x > 0.0) {
 		// how far its ray has turned past the stretch's part of the turn, less whole turns; and the way is of the span's middle ray: what it turned less than this one

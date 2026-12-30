@@ -14,8 +14,8 @@ const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian th
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
 const WORK := [
 		[180, 759, 281, 214, 126, 415, 404, 284, 345, 270, 650, 394, 196, 746, 636, 632, 302, 378, 520, 518, 1022, 425, 919, 2754, 1358, 326],
-		[419, 2429, 1121, 681, 363, 3229, 638, 886, 888, 2025, 1466, 3200, 643, 2393, 1511, 1524, 2100, 718, 3544, 629, 1674, 997, 1520, 2762, 3437, 1108],
-		[10, 1450, 1084, 68, 51, 2216, 1381, 1005, 1148, 1066, 1496, 2185, 51, 1431, 1495, 1501, 1085, 23, 2265, 34, 127, 1195, 1586, 1793, 2468, 1096]]
+		[417, 1994, 1086, 583, 311, 1078, 537, 850, 797, 1980, 1415, 1059, 569, 1958, 1445, 1479, 2036, 710, 1330, 592, 1203, 897, 1269, 2438, 1648, 1022],
+		[9, 992, 1011, 51, 39, 1003, 1051, 932, 990, 971, 1263, 984, 40, 972, 1254, 1281, 980, 20, 1037, 27, 63, 1028, 1319, 1414, 1168, 957]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -83,9 +83,9 @@ func _count() -> void:
 	var covered := 0.0
 	for k in mini(n, int(Foveation.LAYOUT.CELL_ROOM)):
 		var stretch := int(cells[4 * k])
-		# (its fourth and fifth texels: the span's middle and half its width, .., how many cells round; between which places of it, how far round)
+		# (its fourth and fifth texels: the span's middle and half its width, .., how many places round, of which a cell has some; between which places of the span, how far round)
 		var at := 4 * (int(Foveation.LAYOUT.ZONE_WAY) * stretch + 3)
 		var from := ways[at] + ways[at + 1] * ways[at + 4]
 		var to := ways[at] + ways[at + 1] * ways[at + 5]
-		covered += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] / ways[at + 3]
+		covered += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] * cells[4 * k + 3] / ways[at + 3]
 	emit_signal.call_deferred(&"counted", PackedInt32Array([stretches, n, roundi(1e3 * covered)]))
