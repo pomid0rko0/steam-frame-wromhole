@@ -62,6 +62,8 @@ for t in "${names[@]}"; do
 	read -r code secs < "$DATA/$t.status" || { code=none secs=?; }
 	if [ "$code" = 0 ]; then
 		echo "PASS $t (${secs} s, $(grep -c "^PASS " "$OUT/$t.log") checks)"
+		# what is measured by time (godot/tests/yardstick.gd): seen here, a limit does not come near unnoticed
+		grep -a "^PASS .*yardsticks" "$OUT/$t.log" | sed 's/^PASS /    /' | cut -c1-230
 		continue
 	fi
 	failed=1
