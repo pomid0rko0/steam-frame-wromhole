@@ -5,7 +5,7 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const Views := preload("res://scene/views.gd")
-const WARM_MS := 200     # the picture returns by then whatever the clock is (README.md)
+const WARM_MS := 200     # the longest wait for the clock (README.md). A round of Views.listen under way ends first
 var m: Main
 var original: Frame
 var views: Views

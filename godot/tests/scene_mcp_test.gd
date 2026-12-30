@@ -338,9 +338,9 @@ func _in_use() -> void:
 			hmd.sensor = true
 		else:
 			hmd.head = rest.translated(Vector3(0.0, 0.3, 0.0))
-		# One such frame may already be past its reading when the headset changes.
+		# One round may already be past its last reading when the headset changes. The next ends early.
 		var heard := await _listen(3)
-		U.check("%s: the picture is back" % sign, not server.control and heard <= 2
+		U.check("%s: the picture is back" % sign, not server.control and heard <= 1
 				and XRServer.primary_interface == hmd and XRServer.get_interfaces().any(func(x): return x.name == &"FakeHMD")
 				and main.rate.is_processing() and main.menu.is_processing() and Engine.print_to_stdout, "after listening %d times" % heard)
 		var late: Dictionary = await client.call_tool("step")
@@ -864,7 +864,7 @@ func _clock() -> void:
 			await _own(8)
 			U.check("a lowered GPU clock: the headset waits, so does the answer", server.control != null
 					and XRServer.primary_interface == server.views and not main.rate.is_processing() and reply.is_empty())
-			U.check("... and every frame is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
+			U.check("... and every frame of the scene's own is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
 			run_at.call(903)
 			await _own(3)
 			U.check("the clock is back: so is the picture", server.control == null and XRServer.primary_interface == hmd
@@ -917,10 +917,10 @@ func _clock() -> void:
 	main.rate.gpu_clock = ""
 
 
-## SteamVR times the frames that ask the headset about its wearer like the game's others, and two late ones
-## in a row lower the frame rate the wearer gets (#370). So nothing is drawn in them, nor in the one before,
-## which lets the GPU finish. The agent's work goes on around them, and comes out the same whether the headset
-## was asked all the time or not at all.
+## The frames that ask the headset about its wearer must never be late (Views.listen). So nothing is drawn in
+## them, nor in the one before, which lets the GPU finish, and the headset's two begin when told to, not at the
+## scene's own pace. The agent's work goes on around them, and comes out the same whether the headset was asked
+## all the time or not at all.
 func _asked() -> void:
 	var effect := Drawn.new()
 	var compositor := main.camera.compositor
@@ -931,7 +931,9 @@ func _asked() -> void:
 	var ends := {}
 	for often in [false, true]:
 		var draws := {false: [], true: []}    # how often the eyes were drawn, by whether that frame was for asking
-		var order := []                       # of those: which one, and whether the headset was there
+		var order := []                       # of those: which one, whether the headset was there, the pace
+		var pace := Engine.max_fps
+		var paces := {}                       # of the scene's own
 		var seen := [0, effect.n]
 		var watch := func() -> void:
 			var now := server.views.listening
@@ -939,8 +941,9 @@ func _asked() -> void:
 			seen[0] = now
 			seen[1] = effect.n
 			if now:
-				order.append([now, XRServer.get_interfaces().any(func(x: Dictionary) -> bool: return x.name == &"FakeHMD")])
+				order.append([now, XRServer.get_interfaces().any(func(x: Dictionary) -> bool: return x.name == &"FakeHMD"), Engine.max_fps])
 			else:
+				paces[Engine.max_fps] = true
 				server.views._beat = 0 if often else Time.get_ticks_usec()
 		server.views._beat = Time.get_ticks_usec()
 		await process_frame
@@ -964,9 +967,10 @@ func _asked() -> void:
 				and draws[false].count(1) > 90, "%d such frames, %s draws. Others: %d, %d without a draw" % [draws[true].size(),
 				draws[true].reduce(func(a: int, n: int) -> int: return a + n, 0), draws[false].size(), draws[false].count(0)])
 		if often:
-			var round := [[1, false], [2, true], [3, true]]
+			var round := [[1, false, pace], [2, true, 0], [3, true, 0]]
 			U.check("each time one frame without the headset, then two with it", range(order.size()).all(
 					func(i: int) -> bool: return order[i] == round[i % 3]), str(order.slice(0, 7)))
+			U.check("the scene keeps its own pace between them", pace > 0 and paces.keys() == [pace], "%s, not %d" % [paces.keys(), pace])
 	U.check("a step, an episode, a replay and a capture come out the same", ends[true] == ends[false]
 			and ends[true][1] == [{}, true, true] and ends[true][2] == [true, true], str(ends).left(600))
 	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
@@ -976,10 +980,10 @@ func _asked() -> void:
 
 ## The runtime gives a frame after a pause whatever is left of the display's current refresh. So the first one has to
 ## begin early in a refresh. The next one waits for the runtime, and sets the clock for the next time. A refresh is
-## 0.15 s here, so that a busy machine is not taken for a wrong clock. Left alone, the first four would begin at 0.67
-## of it (Views.LISTEN_US), the other two later still.
+## 0.4 s here, so that a busy machine is not taken for a wrong clock. Left alone, they would begin at 0.63 of it
+## (Views.LISTEN_US), the last at 0.13 of the next.
 func _on_beat() -> void:
-	const PERIOD := 150_000
+	const PERIOD := 400_000
 	server.views._period = PERIOD
 	var began := {}
 	var phases := []
@@ -989,12 +993,12 @@ func _on_beat() -> void:
 			phases.append(posmod(main.started_us - server.views._beat, PERIOD) / float(PERIOD))
 		began[server.views.listening] = main.started_us
 	RenderingServer.frame_pre_draw.connect(watch)
-	for i in 6:
+	for i in 4:
+		OS.delay_msec(150 * i)
 		await _listen(1)
 		beats.append(server.views._beat == began[3])
-		OS.delay_msec(75 * i)
 	RenderingServer.frame_pre_draw.disconnect(watch)
-	U.check("the headset is asked early in a refresh", phases.size() == 6
+	U.check("the headset is asked early in a refresh", phases.size() == 4
 			and phases.all(func(p: float) -> bool: return p >= 0.25 and p < 0.5), str(phases))
 	U.check("... counted from the last frame that waited for the runtime", beats.all(func(x: bool) -> bool: return x))
 

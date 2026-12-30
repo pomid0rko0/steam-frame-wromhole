@@ -19,8 +19,8 @@ var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
 var listening := 0         # which of listen's three frames this is, 0: the scene's own
-var _beat := 0             # when the runtime last let a frame begin (Time.get_ticks_usec), and it
-var _period := 0           # does so once in so many microseconds
+var _beat := 0             # when the runtime last let a frame begin, by Time.get_ticks_usec
+var _period := 0           # from one such moment to the next, us. 0: not known
 var _fps := 0              # the pace of the scene's own frames
 var _hushed := false
 
@@ -67,12 +67,13 @@ func release() -> void:
 ## frame. OpenXR's wait without the matching begin and end would block the next wait for good.
 ## True: the next frame is for that alone, and the scene stays as it is, neither moved nor drawn.
 ##
-## SteamVR judges these frames like the game's others. Of any five two came too late for the display,
-## and it halves the frame rate, later cuts it to a third, and the wearer gets the picture back like
-## that, for up to 1.3 s (#370). So a round has three frames, and nothing in them can be late:
+## SteamVR judges these frames like the game's others. If two of any five come too late for the
+## display, it halves the frame rate and later cuts it to a third. The wearer then got the picture
+## back like that, for up to 1.3 s (#370). So a round has three frames, and none can be late:
 ## 1. nothing drawn, without the headset. Its end waits for the GPU to finish the scene's last draw;
-## 2. the headset's, begun just after the runtime's own beat. The runtime does not hold back a frame
-##    after a pause, it gives it the display's current refresh, even if hardly any of that is left;
+## 2. the headset's, begun early in a refresh. The runtime does not hold back a frame after a pause,
+##    it gives it the current refresh, even if hardly any of that is left. So begin a quarter in:
+##    were it aimed at the start, a small error of the clock would get the refresh that is ending;
 ## 3. the headset's again. This one it does hold back, until its next beat. That sets the clock for
 ##    the next round. began is when it let the frame that has just been drawn begin.
 func listen(began: int) -> bool:
@@ -168,7 +169,7 @@ func _end_frame() -> void:
 		_frame.fovea = foveation.fovea
 	_frame = null
 	# The headset ends its frame next, without a picture on purpose. Godot
-	# would print that as a mistake four times a second.
+	# would print that as a mistake every time.
 	if listening > 1 and not _hushed:
 		_hushed = true
 		Journal.hush(true)
