@@ -366,8 +366,8 @@ func drag(b: Body) -> float:
 ## its place in the room it would be centimetres in the floor or over it.
 ## That takes a floor. As the centre gets higher than the throat's radius, the floor goes out of the whole cylinder at once and on
 ## down the fillet, and what it leaves there falls. Kept at its height, it would have to go where the space is still so low over the
-## floor: to the mouth, up to 40 m at a stroke. As the centre comes down that far under the floor, there is no other way: no room
-## is left under the cylinder's top, and the mouth is the nearest place for all in it.
+## floor: to the mouth, up to 40 m at a stroke. As the centre comes down that far under the floor, there is no other way: the cylinder's
+## top gets lower over the floor than what lies there, and the mouth is the nearest place as high.
 ## Nor does what is in the air in the cylinder go with the floor, but keeps its place in the room, like who flies (Viewer.shifted). The
 ## way to its height is round the throat there, by its top 0.3 m at each step, and in the middle of a long one, where they
 ## weigh next to nothing, toys float for long.
@@ -385,11 +385,10 @@ func shifted(old_lift: float) -> void:
 	for b: Body in toys:
 		# (which way was up goes along: by the radius and across it, which turn, it is not the same numbers)
 		var vecs := _carried(b) + ([(b as Cube).up] if b is Cube else [])
-		var rr := space.r(b.l)
-		var over := rr * b.n.z + old_lift
+		var over := space.r(b.l) * b.n.z + old_lift
 		var size := _reach(b)
-		# with the floor, where there is one. In the cylinder only one low enough to lie on it, or without room for its size under the top
-		var goes := absf(b.l) + size >= from and (absf(b.l) > space.Lc or over <= size or rr + space.lift < size)
+		# with the floor, where there is one. In the cylinder only one low enough to lie on it
+		var goes := absf(b.l) + size >= from and (absf(b.l) > space.Lc or over <= size)
 		var at := space.with_floor(b.l, b.n, vecs, old_lift, over) if goes else space.shifted(b.l, b.n, vecs, old_lift)
 		if b is Cube:
 			(b as Cube).up = at[2].pop_back()
