@@ -659,7 +659,7 @@ def loses(S, passes, rng):
     lost = np.flatnonzero(whole & (drawn > np.where(np.isfinite(way), way, 0.0) * 1.001 + 0.05))
     if len(lost):
         j = lost[0]
-        out.append(f'{where}: {len(lost)} rays of {int(whole.sum())} lost, chi {chi[j]:.6f} round {ang[j]:.5f}: met at {way[j]:.4f}, drawn {drawn[j]:.4f}')
+        out.append(f'{where}: {len(lost)} rays of {int(whole.sum())} lost, chi {chi[j]:.10f} round {ang[j]:.7f}: met at {way[j]:.4f}, drawn {drawn[j]:.4f}')
     if whole.any():
         # in a narrow picture
         look = camera(tg.unit(of(chi, ang)[rng.choice(np.flatnonzero(whole))] + 0.2 * rng.normal(size=3)))
@@ -667,7 +667,7 @@ def loses(S, passes, rng):
         now = passes.shown(chi, ang, en, t, u, cells)[0]
         lost = np.flatnonzero(whole & within(chi, ang, look, 0.5) & np.isfinite(drawn) & ~np.isfinite(now))
         if len(lost):
-            out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[lost[0]]:.6f} round {ang[lost[0]]:.5f}, {way[lost[0]]:.4f} m on')
+            out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[lost[0]]:.10f} round {ang[lost[0]]:.7f}, {way[lost[0]]:.4f} m on')
         # with a floor
         lift = float(np.float32(rng.uniform(-S.rho0, S.rho0) if rng.uniform() < 0.7 else rng.uniform(-S.Rout, S.Rout)))
         if lift + float(S.r(abs(el))) * en[2] > 0.02:
@@ -682,7 +682,7 @@ def loses(S, passes, rng):
                     y = sol.sol(x)
                     low.append(float(np.min(S.r(y[0]) * (np.cos(y[2]) * en[2] + np.sin(y[2]) * (math.cos(ang[j]) * t[2] + math.sin(ang[j]) * u[2])))) + lift)
                 if min(low) > 1e-3:
-                    out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.6f} round {ang[j]:.5f}: not drawn for the floor, and the ray keeps {min(low):.4f} m over it')
+                    out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: not drawn for the floor, and the ray keeps {min(low):.4f} m over it')
     return out, int(whole.sum())
 
 

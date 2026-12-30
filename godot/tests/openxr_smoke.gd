@@ -508,7 +508,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 2:
 		var size := main.xr.get_render_target_size()
 		U.check("its texture: made for the picture at 100%, smaller than it", fov._size == _at(p, 1.0)
-				and fov.fov_tex.get_width() < size.x and fov.fov_tex.get_layers() == 4,
+				and fov.fov_tex.get_width() < size.x and fov.fov_tex.get_layers() == 2,
 				"%s, %d of %d" % [fov._size, fov.fov_tex.get_width(), size.x])
 		full_n = fov.fov_tex.get_width()
 		p.choose_scale(0.8)

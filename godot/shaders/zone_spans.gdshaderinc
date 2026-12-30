@@ -21,8 +21,11 @@ float zone_unfold(float f) {
 
 // The angles of an eye r off the centre: that of the ray that winds for ever, and where the rays that start on one piece of the way part from those that start on
 // another: outward from inward, or out of the zone those that miss it from those that enter
-vec2 zone_parts(float r) {
-	return GEO_PI - vec2(geo_asin(min(g_prof2.z / r, 1.0)), r > g_prof2.x ? geo_asin(g_prof2.x / r) : 0.5 * GEO_PI);
+// (By how much further out the eye is than those circles, eye.z and past the zone's edge ale: next to them the share of the two radii
+// is 1 but for its last digits, and that was a tenth of a pixel off: rays that turn back in the span of those that pass)
+vec2 zone_parts(float ale, vec3 eye) {
+	vec2 circle = vec2(g_prof2.z, g_prof2.x), out_ = max(vec2(eye.z - (g_prof2.z - g_prof.x), ale - g_prof.w), vec2(0.0));
+	return GEO_PI - vec2(geo_atan2(circle.x, sqrt(out_.x * (eye.x + circle.x))), geo_atan2(circle.y, sqrt(out_.y * (eye.x + circle.y))));
 }
 
 // Where the places of the rays before that parting begin and how many there are to one of zone_fold's; the same of

@@ -162,8 +162,9 @@ void main() {
 	uint v = gl_GlobalInvocationID.x;
 	if (v >= 2u) return;
 	vec3 eye = EYE(4, v).xyz;
-	vec2 parts = zone_parts(eye.x);
-	ends[2u * v] = vec4(geo_xt_range(abs(EYE(0, v).x), eye), parts);
+	float ale = abs(EYE(0, v).x);
+	vec2 parts = zone_parts(ale, eye);
+	ends[2u * v] = vec4(geo_xt_range(ale, eye), parts);
 	ends[2u * v + 1u] = zone_places(parts);
 }
 #elif defined(TABLE)
