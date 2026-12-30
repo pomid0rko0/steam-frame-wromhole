@@ -5,9 +5,12 @@
 uvec4 zone_pack(vec4 a, vec4 b) { return uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw)); }
 vec4 zone_first(uvec4 a) { return vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y)); }
 vec4 zone_second(uvec4 a) { return vec4(unpackHalf2x16(a.z), unpackHalf2x16(a.w)); }
-uvec4 zone_pack_unit(vec4 a, vec4 b) { return uvec4(packSnorm2x16(a.xy), packSnorm2x16(a.zw), packSnorm2x16(b.xy), packSnorm2x16(b.zw)); }
-vec4 zone_first_unit(uvec4 a) { return vec4(unpackSnorm2x16(a.x), unpackSnorm2x16(a.y)); }
-vec4 zone_second_unit(uvec4 a) { return vec4(unpackSnorm2x16(a.z), unpackSnorm2x16(a.w)); }
+// (by hand: unpackSnorm2x16 is twice the instructions on the headset)
+uint zone_unit(vec2 a) { uvec2 n = uvec2(32767.5 + 32767.0 * clamp(a, vec2(-1.0), vec2(1.0))); return n.x | n.y << 16u; }
+vec2 zone_of_unit(uint a) { return vec2(float(a & 0xffffu), float(a >> 16u)) * (1.0 / 32767.0) - 1.0; }
+uvec4 zone_pack_unit(vec4 a, vec4 b) { return uvec4(zone_unit(a.xy), zone_unit(a.zw), zone_unit(b.xy), zone_unit(b.zw)); }
+vec4 zone_first_unit(uvec4 a) { return vec4(zone_of_unit(a.x), zone_of_unit(a.y)); }
+vec4 zone_second_unit(uvec4 a) { return vec4(zone_of_unit(a.z), zone_of_unit(a.w)); }
 // (how a way goes next to a body: less than 4 m for its half of that)
 uvec4 zone_pack_slope(vec4 a, vec4 b) { return uvec4(zone_pack_unit(0.25 * a, b).xy, zone_pack(a, b).zw); }
 vec4 zone_slope(uvec4 a) { return 4.0 * zone_first_unit(a); }

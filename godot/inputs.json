@@ -13,7 +13,7 @@
     "ZONE_ROW": 64,
     "WAY_ROOM": 65536,
     "CELL_ROW": 256,
-    "CELL_ROOM": 262144,
+    "CELL_ROOM": 524288,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }

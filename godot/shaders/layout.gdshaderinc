@@ -6,6 +6,6 @@ const int ZONE_WAY_HALF = 6;
 const int ZONE_ROW = 64;
 const int WAY_ROOM = 65536;
 const int CELL_ROW = 256;
-const int CELL_ROOM = 262144;
+const int CELL_ROOM = 524288;
 const int BODY_SLOTS = 16;
 const int LENS_MAX = 32;

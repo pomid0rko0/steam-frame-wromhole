@@ -11,8 +11,8 @@ const U := preload("res://tests/util.gd")
 const CASES := 200
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
-const SPECK := 0.1                         # a pixel this far off shows something else
-const FLOOR := 69                          # of a picture's pixels so at most: a tile's 64
+const SPECK := 0.1                         # a pixel this far off what the other picture has there and next to that shows something else
+const SPECKS := 16                         # of a picture's pixels so at most: where a throat winds the light, each of a few pixels has images finer than it
 
 var main: Main
 var hmd
@@ -127,6 +127,16 @@ func _eyes() -> Array[Image]:
 	return out
 
 
+## Whether pixel k / 3 of a is off all that b has there and next to it: a line a part of a pixel aside is not.
+static func _other(a: PackedByteArray, b: PackedByteArray, k: int) -> bool:
+	for y in [-3 * SIZE, 0, 3 * SIZE]:
+		for x in [-3, 0, 3]:
+			var n: int = k + y + x
+			if n >= 0 and n + 2 < b.size() and maxi(absi(a[k] - b[n]), maxi(absi(a[k + 1] - b[n + 1]), absi(a[k + 2] - b[n + 2]))) <= SPECK * 255.0:
+				return false
+	return true
+
+
 ## How many cells and stretches the bodies of the picture just shown had.
 func _count() -> void:
 	var rd := RenderingServer.get_rendering_device()
@@ -158,10 +168,11 @@ func _process(_delta: float) -> bool:
 			var a := whole[i].get_data()
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
-				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
+				if maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0:
+					specks += int(_other(a, b, k) and _other(b, a, k))
 		var coarse := int(main.foveation.level > 0)
 		var empty := main.renderer.zone_count == Vector2i.ZERO
-		if specks > FLOOR:
+		if specks > SPECKS:
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])
