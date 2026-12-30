@@ -87,6 +87,7 @@ var _pictures := 0
 var _lines := 0
 var _round := -1
 var _gaze := Vector3.FORWARD    # of the picture: where foveation is told the eyes look
+var _lens_mask: Array[PackedVector2Array] = []    # what the lenses hide of the left eye's picture and of the right's: triangles of points a metre ahead of the head
 var _awaited := {}              # pictures drawn and not judged yet: number -> [what was drawn, _red_in_zone]
 
 
@@ -171,6 +172,14 @@ func _begin(way: int) -> void:
 	main.set_gravity_view(0)
 	main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 	watch.watch(way, main.xr_view, main.camera, main)
+	var hidden: Array[PackedVector2Array] = [PackedVector2Array(), PackedVector2Array()]
+	var mesh := main.vis_mask.get_base() if main.vis_mask else RID()
+	if mesh.is_valid() and RenderingServer.mesh_get_surface_count(mesh) > 0:
+		var arrays := RenderingServer.mesh_surface_get_arrays(mesh, 0)
+		for i: int in arrays[Mesh.ARRAY_INDEX]:
+			var at: Vector3 = arrays[Mesh.ARRAY_VERTEX][i]
+			hidden[int(at.z)].append(Vector2(at.x, at.y))
+	_lens_mask = hidden
 
 
 ## Draws the next picture in place of the one main has just prepared. True when all is done.
@@ -245,9 +254,11 @@ func _prove() -> void:
 	elif _proof == GONE:
 		bodies = {"balls": [] if turn == 0 else there.balls, "cubes": [] if turn == 1 else there.cubes}
 	_draw(there)
-	main.foveation.set_gaze(_gaze, true)
 	if _proof == FALSE_RAY:
-		astray.put(FalseRay.TEXEL if turn < 4 else FalseRay.PIXEL, turn % 2, _lonely(turn % 2, turn > 1))
+		var at := _lonely(turn % 2, turn > 1)
+		if at != Vector2.INF:       # else a picture without one
+			astray.put(FalseRay.TEXEL if turn < 4 else FalseRay.PIXEL, turn % 2, at)
+	main.foveation.set_gaze(_gaze, true)
 	_frame += 1
 	_patch.visible = _proof == NAN_PATCH
 	main.renderer.floor_quad.visible = _proof != UNDRAWN
@@ -280,7 +291,17 @@ static func _said(n: PackedInt32Array) -> String:
 			n.slice(PixelWatch.STRAY_L, PixelWatch.STRAY_L + 2), n.slice(PixelWatch.INSIDE_L, PixelWatch.INSIDE_L + 2), n.slice(PixelWatch.HOLE_L, PixelWatch.HOLE_L + 2)]
 
 
-## A pixel of eye v whose ray passes no body: where a false one is to be put. coarse: where foveation's texels are wider than pixels. Found on the CPU
+## Whether the lenses hide what eye v sees that way, d in the head's space.
+func _under_lenses(v: int, d: Vector3) -> bool:
+	var tris := _lens_mask[v]
+	for i in range(0, tris.size(), 3):
+		if Geometry2D.point_is_inside_triangle(Vector2(d.x, d.y) / -d.z, tris[i], tris[i + 1], tris[i + 2]):
+			return true
+	return false
+
+
+## A pixel of eye v that the lenses show and whose ray passes no body: where a false one is to be put; INF: none found. coarse: where foveation's texels are
+## wider than pixels, else the eyes are to look by it (_gaze), for where they looked bodies may be all about. Found on the CPU
 func _lonely(v: int, coarse: bool) -> Vector2:
 	var main := _bench.main
 	var sp: WormholeSpace = main.space
@@ -298,11 +319,10 @@ func _lonely(v: int, coarse: bool) -> Vector2:
 	var gaze := Vector2(look.x, look.y) / -look.z
 	for _try in 200:
 		var to := Vector2(rng.randf_range(0.6 * wide.x, 0.6 * wide.y), rng.randf_range(0.6 * wide.z, 0.6 * wide.w))
-		if not coarse:
-			to = gaze + Vector2.from_angle(rng.randf_range(0.0, TAU)) * 0.8 * fine * sqrt(rng.randf())
-		elif (to - gaze).length() < 1.3 * fine:
+		var d := view.basis * Vector3(to.x, to.y, -1.0).normalized()
+		if coarse and (to - gaze).length() < 1.3 * fine or _under_lenses(v, head.basis.inverse() * d):
 			continue
-		var U := WormholeSpace.combine(hp[2], view.basis * Vector3(to.x, to.y, -1.0).normalized())
+		var U := WormholeSpace.combine(hp[2], d)
 		var path: Array = sp.ray(eye[0], eye[1], U.normalized(), RED_FAR)
 		var free := func(c: Vector4, reach: float) -> bool:
 			for i in path[0].size() - 1:
@@ -310,8 +330,11 @@ func _lonely(v: int, coarse: bool) -> Vector2:
 					return false
 			return true
 		if bodies.balls.all(func(b: Array) -> bool: return free.call(b[0], b[1].w)) and bodies.cubes.all(func(c: Array) -> bool: return free.call(c[0], sqrt(3.0) * c[3].w)):
+			if not coarse:
+				gaze = to + Vector2.from_angle(rng.randf_range(0.0, TAU)) * 0.8 * fine * sqrt(rng.randf())
+				_gaze = head.basis.inverse() * (view.basis * Vector3(gaze.x, gaze.y, -1.0).normalized())
 			return Vector2((to.x - wide.x) / (wide.y - wide.x), (wide.w - to.y) / (wide.w - wide.z)) * px
-	return Vector2(-1.0, -1.0)
+	return Vector2.INF
 
 
 func _red_gone(f: Flight) -> Array:
