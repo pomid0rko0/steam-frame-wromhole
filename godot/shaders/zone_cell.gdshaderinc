@@ -46,12 +46,12 @@ vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 // piece of the way starts m.y metres on and ends m.z. size: a ball's radius, a cube's half side below nought; within: the eye is in it. True if the ray meets
 // the body there: at p, going along d, way metres on; or if it is in the body from the eye on, and still where the piece starts, where it leaves it.
 // The way bends little over a body. So where it enters is found from t0, about where it should, by how it goes and bends there: that leaves out only the third power of
-// how far on it is, and all but always the point there is on the body, as near as a pixel shows; else once more from there
+// how far on it is, and all but always the point there is on the body, as near as a pixel shows; else once more from there. t1: if the line from t0 does not come to it,
+// from here (-9: from nowhere)
 const float ZONE_ON = 1e-4;     // m
-bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, out vec4 p, out vec4 d, out float way) {
+bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float t1, out vec4 p, out vec4 d, out float way) {
 	float t = t0, half_ = abs(size), in_, out_;
-	// (a way that bends much over a body wide for the throat may come to it though its line from there does not: then once more from the other half of it)
-	bool leaves = false, on = false, again = half_ > 0.4 * g_prof.x;
+	bool leaves = false, on = false, again = t1 > -2.0;
 	for (int i = 0; i < 7; i++) {
 		p = a0 + t * (a1 + t * a2);
 		d = a1 + 2.0 * t * a2;
@@ -84,7 +84,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 		if (in_ > out_ + (abs(in_) < 0.1 ? 0.0 : 0.1)) {
 			if (!again) return false;
 			again = false;
-			t = t < 0.2 ? 0.6 : -0.6;
+			t = t1;
 			continue;
 		}
 		if (i == 0) leaves = within && t + in_ < 1.0 && (m.x + (t + in_) * m.w < max(m.y, 0.0) || t + in_ < -1.0);
@@ -168,6 +168,8 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body. 0: it does not wind
 bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way) {
+	// (a way that bends much over a body wide for the throat may come to it though its line from there does not: then once more from the other half of it)
+	float t1 = abs(size) > 0.4 * g_prof.x ? (t0 < 0.2 ? 0.6 : -0.6) : -9.0;
 	float each = abs(winds), n = 0.0, apart = 1.0, sure = 0.0, last = 0.0, len = 0.0;
 	if (each > 0.0) {
 		float at = dot(a0, w) * sign(winds), reach = 1.8 * abs(size) + 1.1 * abs(dot(a1, w));
@@ -181,13 +183,13 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, t0)) return false;
+			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, t1)) return false;
 			sure = -1e9;
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
 	for (int i = 0; i < 160; i++) {
-		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, m + vec4(n * len, 0.0, 0.0, 0.0), t0, p, d, way)) {
+		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, p, d, way)) {
 			if (n - before < 1.5) return true;
 			met = n;
 		} else before = n;
@@ -223,5 +225,5 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
 	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, h5.w + x * (h6.w + x * h3.w), w, p, d, way);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, spin.x > 0.0 ? 0.0 : h5.w + x * (h6.w + x * h3.w), w, p, d, way);
 }
