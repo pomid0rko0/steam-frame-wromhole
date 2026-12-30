@@ -219,7 +219,7 @@ func _floors() -> void:
 			var gap := world._gap([b.l, b.n, BallWorld._carried(b)], b)
 			if absf(gap) > LAID:
 				wrong.append("%s: %.3f m off the floor" % [throat, gap])
-		for a: BallWorld.Contact in world._find_contacts([]):
+		for a: BallWorld.Contact in world._find_contacts([], world._centres()):
 			if a.pen > LAID:
 				wrong.append("%s: %.3f m into another toy or an obstacle" % [throat, a.pen])
 		for i in world.balls.size():

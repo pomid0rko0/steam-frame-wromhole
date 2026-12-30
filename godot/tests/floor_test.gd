@@ -856,25 +856,26 @@ func _raised() -> void:
 ## A throat whose fillets meet at an angle: over the edge a corner of a cube has no floor along its normal, and a cube lifted out of the
 ## floor may find none near it (BallWorld._gap). It has to end somewhere all the same: once it is nowhere, it stays so.
 func _creased() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 386
 	var lost := 0
 	var none := 0
-	for lift: float in [1.0, 0.0]:
-		var s := WormholeSpace.new(1.0, 0.25, 0.5, lift)
-		var world := BallWorld.new(s, scene)
-		var c := world.add_cube(0.0, Vector3.RIGHT, Vector4.ZERO, [Vector4(1, 0, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)], Vector3.ZERO, 0.2, Color.WHITE)
-		for i in 400:
-			var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
-			var F := []
-			for k in 3:
-				F.append(WormholeSpace.tangent(n, Vector4(rng.randfn(), rng.randfn(), rng.randfn(), rng.randfn())))
-			var at := s.to_floor(rng.randf_range(-0.2, 0.2), n, [Vector4.ZERO] + WormholeSpace.orthonormalize(F), rng.randf_range(0.0, 0.3))
-			world._place(c, at)
-			none += int(is_inf(world._gap(at, c)))
-			world.settle(c, 0.1 * BallWorld.SLOP, BallWorld.DEEP)
-			lost += int(not (is_finite(c.l) and c.n.is_finite() and (c.F[0] as Vector4).is_finite()))
-	U.check("a cube put on the floor at a throat's edge is still somewhere", none > 0 and lost == 0, "%d of 800 are nowhere, %d were not near the floor" % [lost, none])
+	for seed_: int in [386, 3]:          # in the second one the gap is once -INF as well
+		var rng := RandomNumberGenerator.new()
+		rng.seed = seed_
+		for lift: float in [1.0, 0.0]:
+			var s := WormholeSpace.new(1.0, 0.25, 0.5, lift)
+			var world := BallWorld.new(s, scene)
+			var c := world.add_cube(0.0, Vector3.RIGHT, Vector4.ZERO, [Vector4(1, 0, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)], Vector3.ZERO, 0.2, Color.WHITE)
+			for i in 400:
+				var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+				var F := []
+				for k in 3:
+					F.append(WormholeSpace.tangent(n, Vector4(rng.randfn(), rng.randfn(), rng.randfn(), rng.randfn())))
+				var at := s.to_floor(rng.randf_range(-0.2, 0.2), n, [Vector4.ZERO] + WormholeSpace.orthonormalize(F), rng.randf_range(0.0, 0.3))
+				world._place(c, at)
+				none += int(is_inf(world._gap(at, c)))
+				world.settle(c, 0.1 * BallWorld.SLOP, BallWorld.DEEP)
+				lost += int(not (is_finite(c.l) and c.n.is_finite() and (c.F[0] as Vector4).is_finite()))
+	U.check("a cube put on the floor at a throat's edge is still somewhere", none > 0 and lost == 0, "%d of 1600 are nowhere, %d were not near the floor" % [lost, none])
 
 
 ## How deep two cubes are in each other: the least way out along an axis of theirs.
