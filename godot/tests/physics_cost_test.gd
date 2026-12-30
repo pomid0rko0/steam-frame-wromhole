@@ -1,7 +1,7 @@
 extends SceneTree
 ## What the toys' physics costs in the heaviest frames of the throat's length held, exit status 1 on any failure:
 ##   godot --path . --headless -s res://tests/physics_cost_test.gd
-## tests/length_hold_test.gd counts the lines of script such a frame runs. What a line costs it cannot see: with the
+## tests/length_hold_test.gd counts the lines of script such a frame runs. What a line costs it sees only roughly: with the
 ## answers of the hot functions in arrays, as many lines took a third as long again (issue #386). Time by itself says
 ## nothing on a machine of any speed, busy with other tests. So a frame's is told in yardsticks (yardstick.gd), a fixed piece of script run
 ## right after it, half as long as it, and of both only the time on the processor counts (_ran): by the clock it is the other
