@@ -888,6 +888,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // side. e: the eye (EYE(0, v)); t0: the middle ray's t; the rest as in main. Each line touches a circle round the centre, of the radius b its ray passes at. For a body's
 // middle at C from the centre, in the plane, the line at the angle a from it passes C sin a - b from it. Over an angle less than pi that is nowhere less than at both ends
 // if they are past the body on the outer side. On the inner side the most between two lines FAN_STEP apart is the ends' C sin a over cos(FAN_STEP / 2).
+// What the list promises, for whoever draws by it. No body that a ray of one of the tile's texels meets after it comes out of the zone is missing. It
+// holds more: a body is a ball of its reach here (a pillar's is four times as broad as the pillar), it may be under the horizon or behind another, and the nine's
+// spread is taken a quarter wider. A tile has a list only if all nine rays come out of the zone on one side and SORT knows that none meets the floor in it. The rest
+// may show any body of either universe: those SORT leaves to RAYS (the edge of the zone or the photon sphere goes through them, or there are no probes in so small
+// a texture), those whose rays part, and those of the passes with the search. Nor does it tell of bodies in the zone, nor of those on the line of a ray that
+// passes the zone by (lens_near).
 uint tile_bodies(vec4 e, vec3 t0, bool other, float whole0, vec2 turned, vec2 pass_, float apart) {
 	// (the tile's other rays go no more than a quarter past what the nine differ by)
 	float from = whole0 + 1.25 * turned.x, fan = 1.25 * (turned.y - turned.x), b0 = 0.5 * (pass_.x + pass_.y), db = 0.625 * (pass_.y - pass_.x);

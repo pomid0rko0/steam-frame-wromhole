@@ -412,10 +412,15 @@ func lay_in_throat() -> void:
 ## A place of PLACES.
 func _put_place(place: Array) -> void:
 	put_scene(_length_of(place), _lift_of(place))
-	if place.size() > 5 and main.toys.enabled:
+	if toys_laid(place) and main.toys.enabled:
 		lay_in_throat()
 	_draw_toys()
 	_put(_spot(place[0]), place[1], place[2])
+
+
+## Whether the toys of IN_THROAT lie there instead of the reset's.
+static func toys_laid(place: Array) -> bool:
+	return place.size() > 5 and place[5]
 
 
 static func _length_of(place: Array) -> float:
