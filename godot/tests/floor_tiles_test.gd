@@ -6,7 +6,7 @@ extends SceneTree
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
 ## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
-## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
+## under it are left out (Foveation.set_hidden), and next to it nothing may be missing. In the others it is there but not drawn, and then hides nothing.
 
 const U := preload("res://tests/util.gd")
 const CASES := 80

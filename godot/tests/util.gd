@@ -234,12 +234,12 @@ void fragment() { ALBEDO = vec3(0.0); }"""
 	return mask
 
 
-## Hides all but a circle of each picture, reach metres round a point a metre ahead of the eye (0: nothing), most by the nose as the lenses do;
-## only so many of LENS_PARTS of the ring round it.
+## Hides all but a circle of each picture, reach metres round a point a metre ahead of the eye, most by the nose as the lenses do; only so many of
+## LENS_PARTS of the ring round it. 0: nothing, the mask is as it was but not drawn.
 static func lenses_hide(main: Main, mask: MeshInstance3D, reach: float, parts := LENS_PARTS) -> void:
 	var at := PackedVector3Array()
 	var tris := PackedInt32Array()
-	for v in 2 if reach > 0.0 else 0:
+	for v in 2:
 		var first := at.size()
 		var middle := Vector2(0.1 if v == 1 else -0.1, 0.05)
 		for i in LENS_PARTS:
@@ -256,10 +256,10 @@ static func lenses_hide(main: Main, mask: MeshInstance3D, reach: float, parts :=
 	arrays[Mesh.ARRAY_VERTEX] = at
 	arrays[Mesh.ARRAY_INDEX] = tris
 	mask.visible = reach > 0.0
-	var m := ArrayMesh.new()
-	if reach > 0.0:
+	if mask.visible:
+		var m := ArrayMesh.new()
 		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mask.mesh = m
+		mask.mesh = m
 	# as the app takes the runtime's
 	main.vis_mask = mask
 	main._take_vis_mask()
