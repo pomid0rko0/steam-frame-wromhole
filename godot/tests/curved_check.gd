@@ -87,6 +87,8 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
 		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]], 29: [AGAIN, AGAIN]}
+# Nor are these seen with foveation: thinner than its texels (of a picture so small they are three times the headset's)
+const UNSEEN_COARSE := {28: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
 const KNOWN := {}
@@ -505,7 +507,7 @@ func _dump(path: String, view := false) -> void:
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
-		d.view.unseen = asked.get("unseen_in_view", UNSEEN.get(k, [[], []]))
+		d.view.unseen = asked.get("unseen_in_view", UNSEEN_COARSE[k] if _fov() and k in UNSEEN_COARSE else UNSEEN.get(k, [[], []]))
 		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	else:

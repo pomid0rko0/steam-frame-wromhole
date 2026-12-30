@@ -839,6 +839,7 @@ class Texels:
         across = np.where(F > r0, (r0 + np.sinh(t) / m) / F, 1.0) if fovea else np.ones_like(F)
         along = np.cosh(t)
         self.px, self.py = gx + across * qx - 0.5, gy + across * qy - 0.5      # as pixel_rays has them
+        self.warp = gx, gy, r0, m, qx.ravel(), qy.ravel()
         # the texture's corners lie far outside the picture: no pixel there
         rim = 4 * along
         used = (self.px > -rim) & (self.px < W + rim) & (self.py > -rim) & (self.py < H + rim)
@@ -872,6 +873,16 @@ class Texels:
         for k, q in out.items():
             q[u] = cross[k]
         return out
+
+    def inside(self, i, n):
+        """The crossings of n x n rays spread evenly over each of the texels i (trace's cross, n * n rows a texel), as if there were no floor."""
+        gx, gy, r0, m, qx, qy = self.warp
+        x, y = (np.repeat(q[i], n * n) + np.tile(d.ravel(), len(i)) for q, d in zip((qx, qy), np.meshgrid(*[(np.arange(n) + 0.5) / n - 0.5] * 2)))
+        F = np.hypot(x, y)
+        k = np.where(F > r0, (r0 + np.sinh(m * np.maximum(F - r0, 0.0)) / m) / F, 1.0)
+        cross = {}
+        trace(self.l0, self.n0, to_tangent(self.n0, pixel_rays(D['eyes'][self.side], gx + k * x - 0.5, gy + k * y - 0.5), self.axes), bodies=(), floor=False, cross=cross)
+        return cross
 
     def past(self):
         """The crossings of the rays that end on the floor as if it were not there. (Asked once.)"""
@@ -1381,7 +1392,8 @@ class Bodies:
         if ignore is not None:
             self.known &= ~ignore
         self.want = own = self.kinds(body)
-        self.lit = np.zeros(back.px.size, int)      # the kind each of foveation's texels shows
+        self.lit = np.zeros(back.px.size, int)      # the kind each of foveation's texels shows,
+        self.texels = back.colour, back.colour      # and their colours, linear, the least and the most
         self.mesh, self.steady, self.tint = np.ones(H * W, bool), np.zeros((H, W), bool), np.zeros((H, W), bool)
         self.low = self.high = back.seen
         by_mesh = (body >= 0) & np.where(np.r_[ZONED, False][body], turn < ZONE_IMAGES * np.pi, direct)
@@ -1528,7 +1540,8 @@ class Bodies:
         i = np.flatnonzero(self.lit[back.used])
         steady = np.zeros(back.px.size, bool)
         steady[back.used[i[self.fills(px[i], py[i], self.lit[back.used[i]], turn[i], beside[i])[1]]]] = True
-        self.low, self.high = (back.mix(np.where(self.lit[:, None] > 0, q, back.colour)) for q in self.coloured(texel[0], texel[1], texel[3], back.shape, np.zeros(back.px.size, bool))[:2])
+        self.texels = [np.where(self.lit[:, None] > 0, q, back.colour) for q in self.coloured(texel[0], texel[1], texel[3], back.shape, np.zeros(back.px.size, bool))[:2]]
+        self.low, self.high = map(back.mix, self.texels)
         # (a pixel shows the kind that gives it half of its colour and more)
         self.want = np.where(self.mesh, self.want, np.where(back.share(self.lit == 1) >= 0.5, 1, 2 * (back.share(self.lit == 2) >= 0.5)).ravel())
         # a pixel's body: its heaviest texel's that has one

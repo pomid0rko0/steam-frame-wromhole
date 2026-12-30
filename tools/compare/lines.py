@@ -14,14 +14,16 @@ import field
 # docs/gravity.md, «Показ», m: the lines start TOP over the curved zone, and over the floor as much, STEP apart up to REACH past the zone's radius
 TOP, REACH, STEP = 2.0, 3.0, 1.0
 WIDTH, RIM = 0.03, 0.008        # half a line's width, its dark outline's
+FAR = 3.0               # m: nor is one looked for further from a texel's place
 GAP, HALF = 1.0, 0.12           # between the arrows of a line; half an arrow's length, and half its width
 THIN = 0.2, 0.35                # a texel as wide: a line fades out
 GLOW, DARK = 1.15, 0.02         # how much brighter than the floor's colour of the same gravity; the outline's grey (linear)
 ASIDE = 0.1             # of a texel: a line may be as far aside, or a texel as much wider or narrower than it is by the differences to its neighbours. And by as much more as the
                         # picture bends from a texel to the next: the app works out four texels by the place of their middle and how that changes there, and next to the
                         # photon sphere's rings and the horizon that is no straight line
-MOST = 0.5              # but where that is more, nothing says how much of a line a texel shows (loose)
-TRIED = (0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)        # how many times that aside, and wider: the first is what is worked out
+MOST = 0.5              # but where that is more, the texel's own place does not say how much of a line it shows (loose): then as many rays across and down it do
+MANY = 4
+TRIED = [(0, 0)] + [(a, w) for w in (0, -1, -0.5, 1) for a in (-1, 0, 1) if a or w]      # how many times that aside, and wider: the first is what is worked out
 UNDER = 2.0                     # m the lines are followed under the floor: what must not be seen
 FINE = 0.01                     # m between the places a line is followed by
 
@@ -108,7 +110,7 @@ def arrow(x, y, wide, tall, rim):
 class Shown:
     """What the texels of back (curved.py's) show of the lines, as far as each ray is clear (far) and over the floor. Or, past that and under it, of what must not be
     seen (hidden: 'veiled', 'sunk'). A row a texel: cover, how much of it, 0..1; sum, the colour of that (linear, times cover), and either once more for each of TRIED (covers, sums); way, how far off (infinite: less than half covered); and of
-    the crossing that it shows the most of line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
+    the crossing that it shows the most of its colour (hue), line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
     it stands out beside its line; else -1), universe; loose: nothing says how much of a line that is by a texel's neighbours.
     backwards: every arrow the other way round."""
 
@@ -119,6 +121,7 @@ class Shown:
         self.cover, self.sum = self.covers[0], self.sums[0]
         self.line, self.image, self.arrow, self.universe = np.full((4, size), -1)
         self.loose, most = np.zeros(size, bool), np.zeros(size)
+        self.back, self.far, self.backwards, self.hue = back, far, backwards, np.zeros((size, 3))
         turns = cross['l'].shape[1]
         for image in range(turns if rays.D['view']['lines'] else 0):
             l, n, way = cross['l'][:, image], cross['n'][:, image], cross['way'][:, image]
@@ -132,8 +135,10 @@ class Shown:
             with np.errstate(invalid='ignore'):
                 on &= np.abs(X[:, 0]) < rays.Rout + REACH + 1
             i = np.flatnonzero(on)
-            line, off, along_way, along = curves().near(X[i], 4 * HALF)
-            ok = line >= 0
+            # (a texel may be metres long there, and a line cross it far from its middle)
+            wide = np.minimum(sum(np.linalg.norm(np.nan_to_num(q[i], nan=np.inf), axis=1) for q in (right, down)) + bent[i], FAR)
+            line, off, along_way, along = curves().near(X[i], FAR)
+            ok = (line >= 0) & (off < np.maximum(wide, 4 * HALF))
             i, line, off, s, along = i[ok], line[ok], off[ok], along_way[ok], along[ok]
             # a texel's sides there, across the line and along it
             sides = [np.nan_to_num(q[i], nan=np.inf) for q in (right, down)]
@@ -143,15 +148,20 @@ class Shown:
             to = [np.sum(q * along, 1) for q in (right, down)]
             across = sum(np.linalg.norm(q - t[:, None] * along, axis=1) for q, t in zip((right, down), to))
             # (across the line: a texel that is long along it, seen aslant, bends off it too, or the line does, about as round as the throat)
-            may = ASIDE + (bent[i] + (np.abs(to[0]) + np.abs(to[1]))**2 / (8 * rays.rho0)) / across
+            round_ = (np.abs(to[0]) + np.abs(to[1]))**2 / (8 * rays.rho0)
+            may = ASIDE + (bent[i] + round_) / across
+            # (what is an eighth of how much a texel's side changes from it to the next: half of that is between it and the middle of its square)
+            wider = np.minimum(ASIDE + (4 * bent[i] + round_) / across, 0.9)
             self.loose[i[(may > MOST) & (off + across > WIDTH)]] = True
             may = np.minimum(may, MOST)
             high, step = X[i, 1], np.maximum(np.abs(right[:, 1]) + np.abs(down[:, 1]), 1e-9)
             # (gravity is a line's colour alone: one for the four texels of a square)
             m = middle[i, 1:]
             col = np.minimum(GLOW * field.palette(field.level(middle[i, 0], m / np.linalg.norm(m, axis=1)[:, None])), 1)
+            new = i[self.hue[i, 0] == 0]
+            self.hue[new] = col[self.hue[i, 0] == 0]
             for k, (aside, size_) in reversed(list(enumerate(TRIED))):
-                aside, size_ = aside * may, 1 + size_ * may
+                aside, size_ = aside * may, 1 + size_ * wider
                 wide = size_ * across
                 tall = np.minimum(size_ * (np.abs(to[0]) + np.abs(to[1])), GAP)
                 x, y = off + aside * wide, (np.mod(s / GAP + aside * tall, 1) - 0.5) * np.minimum(2 * (GAP - tall), GAP) * (-1 if backwards else 1)
@@ -171,13 +181,51 @@ class Shown:
             j = i[main]
             most[j] = a[main]
             number = 4 * line[main] + 2 * (n[j, 1] < 0) + (l[j] < 0)
-            self.line[j], self.image[j], self.universe[j] = number, image, np.sign(l[j])
+            self.line[j], self.image[j], self.universe[j], self.hue[j] = number, image, np.sign(l[j]), col[main]
             self.arrow[j] = np.where(strip[main] < 0.1 * whole[main], 100 * number + (s[main] / GAP).astype(int), -1)
+        self.by_many(hidden)
+
+    def by_many(self, hidden):
+        """What the loose texels show, by MANY x MANY rays each. The app may take such a texel for too wide to show a line, or have the line a texel aside: so
+        it may be any colour from what is behind to the lines' or their rims', in as much of it as the lines cover of it or of a texel next to it, and somewhat more."""
+        i = np.flatnonzero(self.loose)
+        self.covers[:, i], self.sums[:, i], self.way[i] = 0.0, 0.0, np.inf
+        if hidden or not len(i):
+            return
+        cross, texel = self.back.inside(i, MANY), np.repeat(np.arange(len(i)), MANY**2)
+        free, (cover, bright, ways) = np.ones(len(texel), bool), np.zeros((3, len(i)))
+        hue = np.zeros((len(i), 3))
+        for l, n, way in zip(cross['l'].T, cross['n'].transpose(1, 0, 2), cross['way'].T):
+            j = np.flatnonzero(free & (way < self.far[i][texel]))
+            X = flat(l[j], n[j])
+            ok = (np.abs(X[:, 0]) < rays.Rout + REACH + 1) & (X[:, 1] > -rays.lift) & (X[:, 1] < start())
+            j, X = j[ok], X[ok]
+            line, off, s, _ = curves().near(X, 4 * HALF)
+            y = (np.mod(s / GAP, 1) - 0.5) * GAP * (-1 if self.backwards else 1)
+            inner, whole = ((line >= 0) & ((off < WIDTH + rim) | (y > -HALF - rim) & (off < (HALF + np.sqrt(5) * rim - y) / 2)) for rim in (0.0, RIM))
+            free[j[whole]] = False
+            np.add.at(cover, texel[j[whole]], 1 / MANY**2)
+            np.add.at(ways, texel[j[whole]], way[j[whole]] / MANY**2)
+            j = j[inner]
+            np.add.at(bright, texel[j], 1 / MANY**2)
+            np.add.at(hue, texel[j], np.minimum(GLOW * field.palette(field.level(l[j], n[j])), 1) / MANY**2)
+        hue = np.where(bright[:, None] > 0, hue / np.maximum(bright, 1e-9)[:, None], self.hue[i])
+        self.covers[0, i], self.sums[0, i], self.hue[i] = cover, bright[:, None] * hue + (cover - bright)[:, None] * DARK, hue
+        self.way[i] = np.where(cover >= 0.5, ways / np.maximum(cover, 1e-9), np.inf)
+        # the most of it and of those round it, and their colours
+        H, W = self.back.shape
+        row, column = np.divmod(i, W)
+        round_ = np.stack([np.clip(row + a, 0, H - 1) * W + np.clip(column + b, 0, W - 1) for a, b in [(0, 0)] + [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]])
+        has = self.covers[0][round_]
+        more, hues = np.minimum(1.25 * has.max(0) + 0.1, 1.0), self.hue[round_]
+        some = hues[..., :1] > 0
+        for k, colour in ((2, DARK), (3, np.minimum(1.1 * hues.max(0), 1.0)), (4, 0.9 * np.where(some, hues, np.inf).min(0, initial=1.0))):
+            self.covers[k, i], self.sums[k, i] = more, more[:, None] * colour
 
     def range(self, back, colour):
-        """What the picture's pixels may be at the least and at the most with the lines over those colours (sRGB) [H, W, 6]: as each of TRIED."""
-        all_ = np.stack([back.mix(self.over(colour, k)) for k in range(len(TRIED))])
-        return np.concatenate([all_.min(0), all_.max(0)], -1)
+        """What the picture's pixels may be at the least and at the most with the lines over those colours (sRGB) [H, W, 6]: each texel as any of TRIED."""
+        all_ = np.stack([self.over(colour, k) for k in range(len(TRIED))])
+        return np.concatenate([back.mix(all_.min(0)), back.mix(all_.max(0))], -1)
 
     def over(self, colour, k=0):
         """The texels' colours (linear) with the lines over them, as TRIED's k-th."""
