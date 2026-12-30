@@ -38,6 +38,26 @@ func _is_initialized() -> bool:
 
 
 ## began: when the runtime let the live frame begin.
+static var trial_old := false     # TRIAL
+static var trial_fps := 0
+var _listened := 0
+
+func trial_listen() -> void:      # as on main
+	var now := Time.get_ticks_msec()
+	if listening or now - _listened < 250:
+		return
+	_listened = now
+	listening = 2
+	XRServer.add_interface(xr)
+
+
+func trial_rest() -> void:
+	if listening:
+		listening = 0
+		speak()
+		XRServer.remove_interface(xr)
+
+
 func take(live: Frame, began: int) -> void:
 	select(live)
 	_beat = began
@@ -46,7 +66,7 @@ func take(live: Frame, began: int) -> void:
 	XRServer.remove_interface(xr)
 	foveation.xr = self
 	# OpenXR no longer paces the main loop, including while waiting for a client.
-	Engine.max_fps = ceili(maxf(Engine.physics_ticks_per_second, live.hz))
+	Engine.max_fps = trial_fps if trial_fps else ceili(maxf(Engine.physics_ticks_per_second, live.hz))
 
 
 func release() -> void:

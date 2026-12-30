@@ -12,6 +12,10 @@ const ControlSession := preload("res://scene/control.gd")
 const Tools := preload("res://scene/tools.gd")
 const Views := preload("res://scene/views.gd")
 const Eyes := preload("res://scene/eyes.gd")
+var trial_ms := -1          # TRIAL
+var trial_gap := 0
+var trial_last := 0
+var trial_heard := []       # of each listening frame: which, at, waited, to its draw, to its end (us), GPU MHz
 const Log := preload("res://scene/log.gd")
 const CAPACITY := Tools.HISTORY
 const FRAME_BYTES := 40 << 10    # a frame of the history with many toys on the move, about 30 KB, and the heap's own needs
@@ -64,6 +68,8 @@ func _ready() -> void:
 	views.foveation = main.foveation
 	XRServer.add_interface(views)
 	eyes = Eyes.new(main.xr_view)
+	if main.wear and (FileAccess.file_exists("/opt/steamvr/bin/linuxarm64/vrcmd") or OS.get_environment("WH_TRIAL")):    # not in the tests
+		main.wear.sensor = Main.Wear.Pretend.new(main.wear.sensor, views)
 	add_child(eyes)
 	RenderingServer.frame_pre_draw.connect(_before_draw)
 	main.submitted.connect(_drawn)
@@ -163,7 +169,9 @@ func _poll() -> void:
 
 func _play(_delta: float) -> void:
 	control.hold()
-	if job.get("step", false) and not views.listening:
+	if views.listening > 1:
+		trial_heard[-1][2] = Time.get_ticks_usec() - trial_heard[-1][1]
+	if job.get("step", false) and (Views.trial_old or not views.listening):
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
 		control.step(job.start, job.args, float(job.index) / job.end, job.dt)
@@ -171,8 +179,10 @@ func _play(_delta: float) -> void:
 
 func _before_draw() -> void:
 	eyes.fit(main.xr_view.size)
+	if views.listening > 1:
+		trial_heard[-1][3] = Time.get_ticks_usec() - trial_heard[-1][1]
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
-	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size() or views.listening:
+	if main.hold or main.await_pose or main.warm <= Main.WARM_FOVEATION.size() or (views.listening and not Views.trial_old):
 		return
 	_store = not control or job.get("step", false)
 	if _store:
@@ -207,6 +217,19 @@ func _before_draw() -> void:
 ## Nothing has changed the scene since it was drawn. Copy it only now: before submitting, the
 ## copying would delay the headset's frame (Main._drawn).
 func _drawn() -> void:
+	var now := Time.get_ticks_usec()
+	trial_gap = maxi(trial_gap, now - trial_last)
+	trial_last = now
+	if views.listening > 1:
+		trial_heard[-1][4] = now - trial_heard[-1][1]
+	var sensor: Main.Wear.Pretend = (main.wear.sensor as Main.Wear.Pretend) if main.wear else null
+	if sensor and sensor.heard and not sensor.told and not control and _since_release == 1:
+		sensor.told = true
+		Journal.line("TRIAL: worn %.1f ms ago, the first live frame is with the runtime, longest wait between two draws %.1f ms" % [
+				(now - sensor.on_us) / 1000.0, trial_gap / 1000.0])
+		Journal.line("TRIAL: listened ", JSON.stringify(trial_heard))
+	if Views.trial_old:
+		views.trial_rest()
 	views.speak()
 	eyes.pull()
 	if _draw:
@@ -214,8 +237,14 @@ func _drawn() -> void:
 		_publish(_draw)
 		_draw = null
 	# With someone at the headset there is nothing more to ask: _poll gives them the picture.
-	if not control or main.wear.busy != "" or not views.listen(main.started_us):
+	if Views.trial_old:
 		_poll()
+		if control:
+			views.trial_listen()
+	elif not control or main.wear.busy != "" or not views.listen(main.started_us):
+		_poll()
+	if control and views.listening > 1:
+		trial_heard.append([views.listening, Time.get_ticks_usec(), 0, 0, 0, main.rate.gpu_mhz()])
 
 
 func _publish(f: Frame) -> void:
@@ -313,6 +342,11 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 		else:
 			c.fail("Unknown path under Main")
 		return
+	if tool == "logs" and int(args.limit) in [196, 197, 198, 199]:
+		if not control:
+			Views.trial_old = int(args.limit) < 198
+			Views.trial_fps = 144 + int(args.limit) % 2
+		trial_ms = int(args.radius_ms)
 	if tool == "logs" and not args.has("frame"):
 		_lines(c, args, 0, 0)
 		return
@@ -356,6 +390,7 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				controller = c
 				c.ended = ""
 				control = ControlSession.new(main, current, views)
+				trial_heard = []
 				main.drive = _play
 				c.answer(_state(current))
 		_:
@@ -365,6 +400,11 @@ func _call(c: Peer, tool: String, args: Dictionary) -> void:
 				_releasing = c
 				_release()
 			else:
+				if trial_ms >= 0 and main.wear.sensor is Main.Wear.Pretend:
+					main.wear.sensor.arm(Time.get_ticks_usec() + 1000 * trial_ms)
+				trial_ms = -1
+				trial_gap = 0
+				trial_last = Time.get_ticks_usec()
 				_start(c, tool, args)
 
 
