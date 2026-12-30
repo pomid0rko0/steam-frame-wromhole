@@ -1,8 +1,8 @@
 """Stereo with gravity shown (tests/curved_check.gd's other picture of a place, prefix <unit>-view):
 the floor coloured by gravity, the field lines with their arrows, the scene's objects, a hand's beam,
-each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, and
-so is the light from each corner of the lines' flat pieces (lines.py); whether the lines are the field's, field.py says;
-from the app come only what is to be seen (the json's view: the lines' chunks, the objects, the
+each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, also to where it
+meets the field lines, and those are followed along the field of ref/gravity.py (lines.py);
+from the app come only what is to be seen (the json's view: whether the lines are shown, the objects, the
 beam's points), the throat, the head, which bodies it draws as meshes, and how sharp foveation's texture is
 where (curved.py's check_gaze has that against the gaze).
 Checks per eye:
@@ -19,7 +19,6 @@ Checks per eye:
     so an arrow points the way it must; no line and no object fits better moved (by MAX_BETTER px);
   so are the pixels next to each line and at the edge of each object and of each view of what is behind them: wider by a
     pixel, or drawn once more a pixel aside, a thing is right but there, and of the colours Near allows;
-  the lines' flat pieces are at most MAX_BOW px off the curves they stand for;
   the bodies, as curved.py has them (Bodies), where nothing else is drawn over them;
   no line shows through a body, the floor or an object in front of it (HIDDEN, MAX_SHOWN), and the beam nowhere but in its place
     (MAX_STRAY);
@@ -52,12 +51,13 @@ from scipy import ndimage
 import curved as rays
 import field
 import lines
+from sights import covers, outlines
 
 APART = 2               # px
 SHIFT = 2               # px
 PIECE = 80              # px: a line is looked for by squares as wide
 MIN_SEEN = 300          # px: fewer of a kind say nothing of where it is
-MIN_REST = 0.25         # of the picture: that much must be left to compare by the pixel
+MIN_REST = 0.25         # of the picture: that much must be left to compare by the pixel, the lines with the rest
 MAX_WRONG = 0.006       # of that may be of another colour: right eyes have up to 0.0032, next to the photon sphere
 MAX_VIEW = 0.2          # and of each view of it (the sky and the floor of each universe, the objects), however
                         # small: right eyes have up to 0.07 where a view is next to the photon sphere
@@ -66,12 +66,12 @@ MAX_GAIN = 0.05         # of a kind's pixels, that much better a moved picture m
 # Of a kind's pixels, over every place, with foveation and without: right eyes have up to 0.019, 0.01,
 # 0.026 and 0.007. Moved by a pixel the objects have 0.12 on: next to them is what has not moved, so no move fits
 MAX_OFF = {'objects': 0.06, 'lines': 0.03, 'lines round the throat': 0.09, 'the beam': 0.05}
-MAX_BOW = 0.5           # px the middle of a flat piece of a line may be off the curve it stands for (0.3)
+MAX_LOOSE = 0.1         # of the lines' pixels may be left out, for nothing says what they show (Expected's maybe): up to 0.03
+MIN_LINE = 1 / 255      # of a pixel's colour: a line that brings less is not to be seen there
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
                         # sphere, here nothing does, and right eyes lack up to 7 px of one
 HIDDEN = 0.2            # of the pixels where a body hides a line, at most this may show it (its edge)
 MAX_SHOWN = 2           # px of the lines where the floor or an object hides them: right eyes have none
-CLEAR = 0.05            # m past what hides it, and a hundredth of the way: a line ends on the floor, no nearer is behind it
 MIN_HIDDEN = 40         # px: fewer say nothing
 BEAM = 255, 0, 255      # the beam's colour in the test
 STRAY = 3               # px off the beam's place and more: another beam
@@ -225,10 +225,11 @@ class Backdrop(rays.Backdrop):
         t, which, x, d = beyond(more, i, self.l[self.used], self.way[self.used])
         met = which >= 0
         col[self.used[i[met]]] = lit(which[met], x[met], d[met])
-        self.far = np.where(self.kind == 0, np.inf, self.way)       # how far away what a texel shows is
+        self.far = np.where(self.kind <= 0, np.inf, self.way)      # how far away what a texel shows is (a ray that never ends: nothing)
         self.far[self.used[i[met]]] = t[met]
         self.thing = np.full(len(col), -1)      # which object a texel shows, and which image of it
         self.thing[self.used[i[met]]] = which_image(self.n0, self.rays[self.used[i[met]]], self.more, i[met], which[met], x[met])
+        self.lines = lines.Shown(self, self.far)
         return col
 
 
@@ -324,18 +325,19 @@ def beam(side):
             rim = seen[i] + np.cos(turn) * across[i] + np.sin(turn) * np.cross(across[i], seen[i] / np.linalg.norm(seen[i]))
             pieces.append(np.stack([np.broadcast_to(seen[i], rim[1:].shape), rim[:-1], rim[1:]], 1))
     for corners in pieces:
-        low, high, inside, _ = lines.outlines(side, corners)
+        low, high, inside, _ = outlines(side, corners)
         for k in np.flatnonzero(inside & (low <= high).all(1)):
-            y, x, _, way = lines.covers(side, corners[k], low[k], high[k])
+            y, x, _, way = covers(side, corners[k], low[k], high[k])
             far[y, x] = np.minimum(far[y, x], way)
     return np.isfinite(far), far
 
 
 class Expected:
     """What an eye must see: seen [H, W, 3], sRGB, everything but the lines, the beam and the bodies; reach: how
-    far each pixel's line of sight is clear, before that hides a line or the beam. line [H, W, 3]: the
-    lines' colours at any_line, the pixels where one is next to the eye, line_way far off; lines: a kind's name to its
-    pixels; maybe: where the app may draw one besides or not (lines.CULL), other [H, W, 3] in what colour.
+    far each pixel's line of sight is clear, before that hides the beam. line [H, W, 3]: the same with the
+    lines; any_line: the pixels that have some of one, line_way far off (infinite: less than half of the texel is of it); any_of_line [H, W, 6]: the least and the most of that colour with
+    the line as far aside as it may be (lines.TRIED); lines: a kind's name to its
+    pixels; maybe: where nothing says how wide a texel is on their surface (lines.Shown's loose).
     whole, images, pieces, heads, objects, solids: which line, which image of it, which piece of it, which arrow, which image of which
     object and which object each pixel shows (-1 none), and their names; own: which object a pixel's own ray meets; head: where an arrow stands out beside its line. veiled: where the floor or an object hides a line and none is before it, veil its colours,
     other_side: where the floor hides a line of the other universe. sunk: where a line would be but that it is under the floor, sunk_line its colours."""
@@ -363,8 +365,6 @@ class Expected:
             # all of it is in foveation's texture, and the texel a pixel is in says how far it is (behind.gdshaderinc)
             at, w = (np.stack([q[i] for q in b.four]).reshape(4, -1) for i in (0, 1))
             reach = b.far[np.take_along_axis(at, np.argmax(w, 0)[None], 0)[0]]
-        # how far it may be at the most: between texels none says it, and along a floor seen aslant the next one's may be metres further
-        most = b.far[at].max(0) if rays.FOVEA else reach.copy()
         self.straight = np.zeros((H, W), bool)
         if abs(b.l0) >= rays.L:
             # an eye out in a flat universe: the objects before the zone
@@ -375,36 +375,38 @@ class Expected:
             t, which = objects(P, d, np.full(H * W, sg), np.minimum(zone, np.where(more['straight'], way, np.inf)))
             met = which >= 0
             seen[met] = rays.srgb(lit(which[met], P[met] + t[met, None] * d[met], d[met]))
-            reach[met] = most[met] = t[met]
+            reach[met] = t[met]
             thing[met] = IMAGES * which[met]
             self.straight.ravel()[met] = True
         thing = thing.reshape(H, W)
+        # the lines are in the texture too. What is drawn over it is hidden where most of a pixel's colour is of lines before it (behind.gdshaderinc)
+        q = b.lines
+        at, w = (np.stack([q_[i] for q_ in b.four]).reshape(4, -1) for i in (0, 1))
+        # of the texels a pixel mixes the one that brings the most of a line
+        top = np.take_along_axis(at, np.argmax(w * q.cover[at], 0)[None], 0)[0].reshape(H, W)
+        under = ((w * (q.way[at] < reach)).sum(0) > 0.5) & self.straight.ravel()
+        thing.ravel()[under], reach[under], seen[under] = -1, q.way[top.ravel()[under]], b.seen.reshape(-1, 3)[under]
+        self.straight &= ~under.reshape(H, W)
+        straight = self.straight
         self.seen, self.object, self.reach = seen.reshape(H, W, 3), thing >= 0, reach.reshape(H, W)
-        # the lines: at each pixel the nearest that is not hidden
-        q = lines.Pieces(side)
+        self.any_line = (b.share(q.cover) > MIN_LINE) & ~straight
+        self.maybe = (b.share(q.loose) > rays.MIN_SHARE) & ~straight
+        self.line_way = np.where(self.any_line, q.way[top], np.inf)
+        self.line = np.where(straight[..., None], self.seen, b.mix(q.over(b.colour)))
+        self.any_of_line = np.where(straight[..., None], np.repeat(self.seen, 2, -1).reshape(H, W, 3, 2).transpose(0, 1, 3, 2).reshape(H, W, 6), q.range(b, b.colour))
+        none = ~self.any_line & ~self.maybe & ~straight
 
-        def front(rows):
-            """Of these pieces the nearest at each pixel, -1 without one."""
-            rows, out = rows[np.argsort(-q.way[rows], kind='stable')], np.full(H * W, -1)
-            out[q.pixel[rows]] = rows
-            return out
-        on = np.flatnonzero((q.way <= reach[q.pixel]) & (q.high >= -q.hair))
-        first, sure = front(on), front(on[q.sure[on] & (q.high[on] > q.hair[on])])
+        def hidden(what):
+            """The lines that must not be seen, where they would be plain to see: the pixels, their colours, the universe they are in."""
+            q = lines.Shown(b, b.far, what)
+            return none & (b.share(q.cover) > 0.5), b.mix(q.over(b.colour)), q.universe[top_of(q)]
 
-        def of(values, none, row=sure):       # (a pixel without one takes the last, which is none)
-            return np.concatenate([values, [none]])[row].reshape((H, W) + np.shape(none))
-
-        def colours(row):
-            return rays.srgb(of(q.colour, np.zeros(3), row).reshape(-1, 3)).reshape(H, W, 3)
-        self.any_line, self.line_way = (sure >= 0).reshape(H, W), of(q.way, np.inf)
-        self.line, self.other = colours(sure), colours(first)
-        self.maybe = (first != sure).reshape(H, W)
-        none = ~self.any_line & ~self.maybe
-        last, low = front(np.flatnonzero(q.sure & (q.way > 1.01 * most[q.pixel] + CLEAR))), front(np.flatnonzero(q.sure & (q.high < -q.hair)))
-        self.veil, self.sunk_line = colours(last), colours(low)
-        self.veiled, self.sunk = ((row >= 0).reshape(H, W) & none for row in (last, low))
-        self.other_side = self.veiled & (of(q.universe, 0, last) == -np.sign(b.l0)) & ~self.object
-        image, line, arrow = of(q.image, -1), of(q.line, -1), of(q.arrow, -1)
+        def top_of(q):
+            return np.take_along_axis(at, np.argmax(w * q.cover[at], 0)[None], 0)[0].reshape(H, W)
+        self.veiled, self.veil, universe = hidden('veiled')
+        self.sunk, self.sunk_line, _ = hidden('sunk')
+        self.other_side = self.veiled & (universe == -np.sign(b.l0)) & ~self.object
+        image, line, arrow = (np.where(self.any_line, a[top], -1) for a in (q.image, q.line, q.arrow))
         self.lines = {'lines': image == 0, 'lines round the throat': image > 0}
         # by pieces: a line has images all over the picture, and one may lie over another for half its way
         self.square = square = np.add.outer(np.arange(H) // PIECE * 1000, np.arange(W) // PIECE)
@@ -412,9 +414,7 @@ class Expected:
         self.whole = line, [f'field line {k}' for k in range(line.max() + 1)]
         self.images = named(line, np.maximum(image, 0), 'field line', lambda q: f', image {q}' if q else '')
         # an arrow is what stands out of its line. Those a few pixels large, all of a square together
-        strips = np.zeros(H * W, bool)
-        strips[q.pixel[on[(q.arrow[on] < 0)]]] = True
-        self.head = (arrow >= 0) & ~strips.reshape(H, W)
+        self.head = arrow >= 0
         arrow = np.where(self.head, 10 * arrow + image, -1)
         few = np.bincount(arrow[arrow >= 0], minlength=1)[arrow] < MIN_HEAD
         self.heads = named(np.where(few, -1, arrow), 0, 'arrow')
@@ -426,9 +426,6 @@ class Expected:
         self.solids = which, [f'every image of object {k}' for k in range(len(scenery()[0]))]
         self.beam_place, self.beam_way = beam(side) if 'beam' in rays.D['view'] else (np.zeros((H, W), bool), np.full((H, W), np.inf))
         self.beam = self.beam_place & (self.beam_way < self.reach)
-        # the flat pieces against the curves they stand for
-        far = (image >= 0) & (of(q.step, -1) >= 0)
-        self.bow = float(q.bow[image[far], of(q.step, -1)[far]].max(initial=0.0))
 
     def in_texture(self, thing):
         """The objects by the pixel, those of foveation's texture by the texel that gives a pixel most of its
@@ -483,7 +480,8 @@ def beam_mask(img):
 
 
 def differs(img, ref, by=rays.MAX_COLOUR):
-    return rays.any_channel(np.abs(img - ref) > by)
+    """Where a picture is of another colour than ref [..., 3], or than all from the least to the most of it [..., 6]."""
+    return rays.any_channel((img < ref[..., :3] - by) | (img > ref[..., -3:] + by))
 
 
 def tells(kind):
@@ -504,7 +502,7 @@ def fit(img, ref, where):
     y, x = np.nonzero(inner)
     want = ref[y, x]
     moves = [(dx, dy) for dx in range(-SHIFT, SHIFT + 1) for dy in range(-SHIFT, SHIFT + 1)]
-    off = {m: float(rays.any_channel(np.abs(img[y + m[1], x + m[0]] - want) > rays.MAX_COLOUR).mean()) for m in moves}
+    off = {m: float(differs(img[y + m[1], x + m[0]], want).mean()) for m in moves}
     best = min(moves, key=lambda m: (off[m], m != (0, 0)))
     return off[0, 0], off[0, 0] - off[best], best, n
 
@@ -549,7 +547,7 @@ class Judge:
         self.parts = {'objects': (e.seen, grown(e.object, 2) & clear & ~grown(drawn, SHIFT + 1))}
         # the lines where the beam does not cover them, nor may another that is drawn or not
         shown = clear & ~grown(e.any_line & (over < e.line_way)) & ~e.maybe
-        self.parts.update({k: (e.line, v & shown) for k, v in e.lines.items()})
+        self.parts.update({k: (e.any_of_line, v & shown) for k, v in e.lines.items()})
         # the beam as black and white, where no line is in front of it
         self.parts['the beam'] = (np.repeat(255 * e.beam[..., None], 3, 2),
                                   grown(e.beam) & ~self.bodies & ~grown(drawn & (e.line_way < e.beam_way)))
@@ -557,7 +555,8 @@ class Judge:
         # enough to look for it, and how many of them, besides MAX_LOST, may be of another
         # (a line next to a body too: only where that hides it, within SHIFT px, there is no telling)
         hidden = e.any_line & (self.solid.want > 0) & (self.solid.way < e.line_way) | ~b.ends
-        visible = e.any_line & ~grown(hidden, SHIFT) & ~grown(e.beam, SHIFT) & ~e.maybe
+        # (and only where the picture would be another without it)
+        visible = e.any_line & ~grown(hidden, SHIFT) & ~grown(e.beam, SHIFT) & ~e.maybe & differs(e.seen, e.any_of_line)
         solid = self.plain & (e.objects[0] >= 0)
         number, names = e.objects
         # (its images by themselves, and all as one: many are too small to say anything apart)
@@ -584,10 +583,10 @@ class Judge:
         borders, by_square = (named(np.where(q, 0, -1), e.square, what, place) for q, what in ((border, 'borders'), (edge & (by_object < 0) & ~border, 'edges')))
         # the beam is all of one colour
         beam = e.beam & ~self.bodies & ~grown(drawn & (e.line_way < e.beam_way), SHIFT)
-        self.sought = {'piece of a line': (np.where(visible, e.pieces[0], -1), e.pieces[1], e.line, MIN_PIECE, LOST['line']),
-                       'line': (np.where(visible, e.whole[0], -1), e.whole[1], e.line, MIN_PIECE, LOST['line']),
-                       'arrow': (np.where(visible, e.heads[0], -1), e.heads[1], e.line, MIN_HEAD, LOST['arrow']),
-                       'square of small arrows': (np.where(visible, e.small[0], -1), e.small[1], e.line, MIN_HEAD, LOST['small arrows']),
+        self.sought = {'piece of a line': (np.where(visible, e.pieces[0], -1), e.pieces[1], e.any_of_line, MIN_PIECE, LOST['line']),
+                       'line': (np.where(visible, e.whole[0], -1), e.whole[1], e.any_of_line, MIN_PIECE, LOST['line']),
+                       'arrow': (np.where(visible, e.heads[0], -1), e.heads[1], e.any_of_line, MIN_HEAD, LOST['arrow']),
+                       'square of small arrows': (np.where(visible, e.small[0], -1), e.small[1], e.any_of_line, MIN_HEAD, LOST['small arrows']),
                        'object': (at, names, e.seen, MIN_OBJECT, few('object', at, names)),
                        'object, every image': (every, e.solids[1], e.seen, MIN_OBJECT, few('object', every, e.solids[1])),
                        'square of small objects': (*tiny, e.seen, MIN_EDGE, few('small objects', *tiny)),
@@ -597,7 +596,7 @@ class Judge:
                        'edge of a view': (*borders, e.seen, MIN_OBJECT, few('edge', *borders)),
                        'edges in a square': (*by_square, e.seen, MIN_EDGE, few('edge', *by_square))}
         # and what must fit best where it is
-        self.placed = {'line': (np.where(shown & e.any_line, e.whole[0], -1), e.whole[1], e.line),
+        self.placed = {'line': (np.where(shown & e.any_line, e.whole[0], -1), e.whole[1], e.any_of_line),
                        'object': (at, names, e.seen),
                        'object, every image': (np.where(self.plain, e.own, -1), e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
@@ -606,17 +605,18 @@ class Judge:
         whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
         # and those behind the floor or an object, where that is of another colour
-        veiled = e.veiled & self.plain & differs(e.veil, e.seen)
+        # (by twice what a colour may be off: a pixel cannot be as right as wrong)
+        veiled = e.veiled & self.plain & differs(e.veil, e.seen, 2 * rays.MAX_COLOUR)
         self.veiled = {'lines through the floor': veiled & ~e.other_side, "the other universe's lines through the floor": veiled & e.other_side}
         # and what is under the floor, right next to the rest of its line too
-        self.sunk = e.sunk & clear & ~grown(e.beam_place, SHIFT) & differs(e.sunk_line, e.seen)
+        self.sunk = e.sunk & clear & ~grown(e.beam_place, SHIFT) & differs(e.sunk_line, e.seen, 2 * rays.MAX_COLOUR)
         # every pixel's colours: what is nearest there, and with a line that may be there or not
         low, high = self.solid.least, self.solid.most
         first = np.where(seen, self.solid.way, np.inf)
-        for here, colour in ((e.any_line & (e.line_way < first), e.line), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
-            low, high = (np.where(here[..., None], colour, q) for q in (low, high))
+        for here, colour in ((e.any_line & ((e.line_way < first) | np.isinf(first)), e.any_of_line), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
+            low, high = (np.where(here[..., None], c, q) for q, c in ((low, colour[..., :3]), (high, colour[..., -3:])))
         may = e.maybe[..., None]
-        self.near = rays.Near(np.where(may, np.minimum(low, e.other), low), np.where(may, np.maximum(high, e.other), high), b, lines=grown(drawn), bodies=self.solid)
+        self.near = rays.Near(np.where(may, np.minimum(low, e.any_of_line[..., :3]), low), np.where(may, np.maximum(high, e.any_of_line[..., 3:]), high), b, lines=grown(drawn), bodies=self.solid)
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]
@@ -642,9 +642,11 @@ class Judge:
             unseen = {k for k, where in self.kinds.items() if where.sum() < MIN_KIND}
             said['unseen'] = f'not to see: {", ".join(sorted(unseen)) or "nothing"}'
             bad += [f'{k}: seen or not, against what the test says of this place' for k in sorted(unseen ^ set(rays.D['view']['unseen'][self.e.back.side]))]
-            said['bow'] = f'lines drawn up to {self.e.bow:.1f} px off their curves'
-            if self.e.bow > MAX_BOW:
-                bad.append('lines off their curves')
+        if only is None:
+            loose, all_ = int((self.e.maybe & self.e.any_line).sum()), int(self.e.any_line.sum())
+            said['loose'] = f'{loose} of {all_} px of the lines left out'
+            if loose > MAX_LOOSE * all_ + MIN_SEEN:
+                bad.append(said['loose'])
         if only is None or 'strangers' in only:
             strange, said['strangers'] = self.near.wrong(img)
             if strange:
@@ -672,9 +674,11 @@ class Judge:
                 shares[name] = (off & seen).sum() / seen.sum()
         n = int(self.plain.sum())
         whole = (off & self.plain).sum() / max(n, 1)
+        # (the lines are compared by the pixel too, on their own: next to the eyes one covers the most of a picture)
+        looked = n + sum(int(self.parts[k][1].sum()) for k in self.e.lines)
         said['the rest'] = (f'the rest: {n} px, {100 * whole:.3f}% of another colour ('
                             + ', '.join(f'{k} {100 * v:.2f}%' for k, v in shares.items()) + ')')
-        if n < MIN_REST * off.size or whole > MAX_WRONG or max(shares.values()) > MAX_VIEW:
+        if looked < MIN_REST * off.size or whole > MAX_WRONG or max(shares.values()) > MAX_VIEW:
             bad.append('the rest')
 
     def wrong_part(self, name, img, ref, where, said, bad):
@@ -789,7 +793,7 @@ class Judge:
                 yield f'{part} in dashes', self.without(img, whole & dashes & ~near_beam, False), part
         back = self.backwards(img, near_beam)
         which, names, _, least, _ = self.sought['arrow']
-        n, lost = (np.bincount(which[q], minlength=len(names)) for q in (which >= 0, (which >= 0) & differs(back, img)))
+        n, lost = (np.bincount(which[q], minlength=len(names)) for q in (which >= 0, (which >= 0) & differs(back, e.any_of_line)))
         at = boxes(which)
         self.untried += int(((n >= least) & (lost < MIN_TURNED * n)).sum())
         for i in np.nonzero((n >= least) & (lost >= MIN_TURNED * n))[0]:
@@ -875,13 +879,9 @@ class Judge:
 
     def backwards(self, img, leave):
         """The picture with every arrow the other way round, but for the pixels leave."""
-        e, q = self.e, lines.Pieces(self.e.back.side, backwards=True)
-        out = self.without(img, e.head & ~leave, False)
-        clear = np.minimum(e.reach, np.where(self.solid.want > 0, self.solid.way, np.inf))
-        on = (q.arrow >= 0) & q.sure & (q.high >= 0) & (q.way <= np.minimum(clear, (1 + lines.OVER) * e.line_way).ravel()[q.pixel]) & ~leave.ravel()[q.pixel]
-        on = np.flatnonzero(on)[np.argsort(-q.way[on], kind='stable')]
-        out.reshape(-1, 3)[q.pixel[on]] = rays.srgb(q.colour[on])
-        return out
+        b = self.e.back
+        back = b.mix(lines.Shown(b, b.far, backwards=True).over(b.colour))
+        return np.where((differs(back, self.e.line) & ~leave & ~self.bodies & ~self.e.straight)[..., None], back, img)
 
     def without(self, img, mask, solid, box=np.s_[:, :]):
         """The part box of a picture without what is at mask: what is behind it, or for an object (solid) the colour next
@@ -920,7 +920,7 @@ def check_eye(pre, side, eye):
         ref = np.where(e.any_line[..., None], e.line, e.seen)
         ref[e.beam & (e.beam_way < e.line_way)] = 255, 0, 255
         Image.fromarray(np.concatenate([img, ref, np.minimum(8 * np.abs(img - ref), 255)], 1).astype(np.uint8)).save(f'{pre}_diff_{eye}.png')
-    ok = field.check(f'{eye}, gravity shown') & rays.check_gaze(f'{eye}, gravity shown', side)
+    ok = rays.check_gaze(f'{eye}, gravity shown', side)
     ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
     if bad:
         # spoiling it more may mend it

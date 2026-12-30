@@ -6,10 +6,7 @@ extends CompositorEffect
 
 const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): frame_rate.gd
 const TS_END := "field lines end"
-const TOP := 2.0                    # m over the top of the curved zone, if the floor is no higher (top)
-const REACH := 3.0                  # m beyond the zone's radius along chart y
-const STEP := 1.0                   # m between the lines' starts, across (chart y): line_index in the shader takes it for one
-const MOST := 7                     # of them on either side of the one on the axis: what fits in the shader's Lines
+const MOST := 7                     # of them on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST
 const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
 const TURNS := 8                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_texels"]
@@ -20,12 +17,11 @@ var _rd: RenderingDevice
 var _shaders := {}                  # PASSES -> RID
 var _pipes := {}
 var _sets := {}                     # set 1 of each
-var _ubo: RID                       # Lines
 var _arcs: RID                      # LineArcs
 var _rays: RID                      # LineRays
 var _tiles: RID                     # LineTiles
 var _tiles_for := Vector2i.ZERO     # the texture's tiles across and down that these two are for
-var _lines := PackedFloat32Array()  # Lines as the buffer takes it; empty: sent, and the ways along them worked out
+var _stale := true                  # the ways along the lines are another throat's
 var _mutex := Mutex.new()
 
 
@@ -34,30 +30,10 @@ func _init() -> void:
 	enabled = false                 # until they are shown (Renderer.set_gravity_view)
 
 
-## How high over the throat's centre the lines start, m. They are for who stands on the floor as much as for the throat: Rout + TOP over
-## the one and over the other, whichever is higher. Measured from the centre alone, they would go under the floor with it.
-static func top(sp: WormholeSpace) -> float:
-	return sp.Rout + TOP + maxf(-sp.lift, 0.0)
-
-
-## How many lines there are on either side of the one on the axis, in each universe.
-static func count(sp: WormholeSpace) -> int:
-	return mini(int((sp.Rout + REACH) / STEP), MOST)
-
-
-## r sqrt(f') sin a, which keeps its value along a line, of the one that starts y metres off the axis.
-static func level(sp: WormholeSpace, y: float) -> float:
-	var r := Vector2(y, top(sp)).length()
-	return y * sqrt(1.0 - 2.0 * sp.grav_beta / (r * r * r))
-
-
-## The throat's length or height changed: from the next frame on the lines are the new one's.
-func set_space(sp: WormholeSpace) -> void:
-	var out := PackedFloat32Array([top(sp), count(sp), top(sp) - sp.Rout + sp.L, 0.0])
-	for i in MOST + 1:
-		out.append(level(sp, i * STEP) if i <= count(sp) else 1e9)
+## The throat's length or height changed: the ways along the lines are to be worked out anew.
+func set_space() -> void:
 	_mutex.lock()
-	_lines = out
+	_stale = true
 	_mutex.unlock()
 
 
@@ -70,14 +46,13 @@ func setup() -> void:
 	var head := Foveation.pass_head(inc.call("geo") + "\n" + inc.call("look") + "\n" + inc.call("zone_way"))
 	for kind: String in PASSES:
 		var src := RDShaderSource.new()
-		src.source_compute = "#version 450\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_TURNS %d\n" % [kind.to_upper(), NODES, TURNS] + head + "\n" + inc.call("field_lines")
+		src.source_compute = "#version 450\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n" % [kind.to_upper(), NODES, TURNS, MOST] + head + "\n" + inc.call("field_lines")
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
-	_ubo = _rd.uniform_buffer_create(48)
 	_arcs = _rd.storage_buffer_create(4 * NODES * MOST)
 
 
@@ -90,7 +65,7 @@ func release() -> void:
 func _free() -> void:
 	if _rd == null:
 		return
-	for r: RID in _shaders.values() + [_ubo, _arcs, _rays, _tiles]:
+	for r: RID in _shaders.values() + [_arcs, _rays, _tiles]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -102,11 +77,11 @@ func _own_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 4:
+	for b in 3:
 		var u := RDUniform.new()
 		u.binding = b
-		u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER if b == 0 else RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-		u.add_id([_ubo, _arcs, _rays, _tiles][b])
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+		u.add_id([_arcs, _rays, _tiles][b])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 1)
 	return _sets[kind]
@@ -128,14 +103,13 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_tiles_for = n
 		_sets.clear()
 	_mutex.lock()
-	var lines := _lines
-	_lines = PackedFloat32Array()
+	var stale := _stale
+	_stale = false
 	_mutex.unlock()
 	# the shader's list: no groups, no tiles
 	_rd.buffer_update(_tiles, 0, 16, PackedInt32Array([0, 1, 1, 0]).to_byte_array())
 	_rd.capture_timestamp(TS_BEGIN)
-	if not lines.is_empty():
-		_rd.buffer_update(_ubo, 0, 48, lines.to_byte_array())
+	if stale:
 		_pass("line_arcs", Vector3i(MOST, 1, 1))
 	var views := mini(buffers.get_view_count(), 2)
 	_pass("line_rays", Vector3i(ceili((n.x + 1) / 8.0), ceili((n.y + 1) / 8.0), views))

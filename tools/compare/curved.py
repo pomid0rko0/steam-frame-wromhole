@@ -107,6 +107,7 @@ STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe
 BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
 SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
                         # is for the steps' error and the boxes' axes, rounded to float32
+CROSSED = 8             # of a ray's crossings of the field lines' surface, one each half turn round the throat, that are looked at: after more a pixel is far wider there than a line
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
 RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
@@ -422,7 +423,48 @@ def flat_go(S):
     return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, texture=None, only=None, floor=True):
+def crossings(out, idx, now, hs, s, a, b):
+    """Where rays cross the surface n.x = 0 on a step, from the states now hs on, s from the eye: into out (trace's cross). The first a are in the
+    throat's cylinder, those up to b out in a flat universe, the rest on the fillets."""
+    def add(i, at, S):
+        c = out['count'][idx[i]]
+        i, c, at, S = (q[..., c < CROSSED] for q in (i, c, at, S))
+        out['l'][idx[i], c], out['n'][idx[i], c], out['way'][idx[i], c] = S[0], S[1:4].T, s[i] + at
+        out['count'][idx[i]] += 1
+    if a:
+        # round a great circle at an even pace: half a turn from one to the next
+        S = now[:, :a]
+        speed = np.maximum(np.linalg.norm(S[5:8], axis=0), 1e-300)
+        first = np.mod(np.arctan2(-S[1], S[5] / speed), np.pi)
+        first = np.where(first < 1e-9, np.pi, first)
+        for k in range(CROSSED):
+            at = (first + k * np.pi) * rho0 / speed
+            i = np.flatnonzero(at <= hs[:a])
+            if not len(i):
+                break
+            add(i, at[i], cyl_go(S[:, i], at[i]))
+    if b > a:
+        S = now[:, a:b]
+        sg = np.sign(S[0])
+        P, d = r_of(S[0]) * S[1:4], sg * S[4] * S[1:4] + S[5:8]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            at = -P[0] / d[0]
+        i = np.flatnonzero((at > 1e-12) & (at <= hs[a:b]))
+        Q = P[:, i] + at[i] * d[:, i]
+        r = np.linalg.norm(Q, axis=0)
+        add(a + i, at[i], np.vstack([sg[i] * (L + r - Rout), Q / r]))
+    if len(idx) > b:
+        S, h_ = now[:, b:], hs[b:]
+        # (a step is far shorter than half a turn)
+        i = np.flatnonzero(S[1] * rk4(S, h_)[1] < 0)
+        at, S = h_[i] / 2, S[:, i]
+        for _ in range(4):
+            to = rk4(S, at)
+            at = np.clip(at - to[1] * r_of(to[0]) / to[5], 0, h_[i])
+        add(b + i, at, rk4(S, at))
+
+
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, texture=None, only=None, floor=True, cross=None):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
@@ -437,8 +479,12 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     R^4 and the way the ray goes there, a unit vector.
     texture[m]: only the bodies foveation's texture has count: the ones out in a flat universe seen
     through the zone, or by these rays that pass it near from where they are nearest to it on, and of
-    those in the zone the images past the meshes'."""
+    those in the zone the images past the meshes'.
+    cross, a dict for the places where each ray crosses the field lines' surface n.x = 0 before what it meets, up to CROSSED of them: count [m], l, n and
+    way [m, CROSSED] (infinite: none)."""
     m = D4.shape[0]
+    if cross is not None:
+        cross.update(count=np.zeros(m, int), l=np.zeros((m, CROSSED)), n=np.zeros((m, CROSSED, 3)), way=np.full((m, CROSSED), np.inf))
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     g = np.full(m, np.inf)
     if turn is not None:
@@ -595,6 +641,11 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
             i, j = now[1:4, a:], end[:, a:]
             angle[a:] = np.arctan2(np.linalg.norm(np.cross(i, j, axis=0), axis=0), dot(i, j))
             turn[idx] += angle
+        if cross is not None:
+            to = hs.copy()
+            if len(k):
+                to[hit] *= f
+            crossings(cross, idx, now, to, s, a, b)
         s, now = s + hs, new
     if more is not None:
         more.update(start=start, aim=aim, before=before, flat=on_flat, straight=straight, body=which, turned=turned_to, turn=turn)
@@ -796,7 +847,9 @@ class Texels:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         more = {}
-        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more)
+        cross = {}
+        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more, cross=cross)
+        self.cross = self.all_texels(u, cross)
         self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
         self.met = []               # meet's
         self.shape, self.side, self.along, self.size = shape, side_i, along, np.sqrt(along * across).ravel()
@@ -812,6 +865,46 @@ class Texels:
         self.views = {f'{what} of {name}': self.share((kind == k) & ((l > 0) == (name == 'A'))) > 0.5
                       for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
         self.views['floor in the zone'] = self.share((kind == 3) & (np.abs(l) < L)) > 0.5
+
+    def all_texels(self, u, cross):
+        """trace's cross of the rays u, a row a texel."""
+        out = {k: np.full((self.rays.shape[0],) + cross[k].shape[1:], np.inf if k == 'way' else 0.0) for k in ('l', 'n', 'way')}
+        for k, q in out.items():
+            q[u] = cross[k]
+        return out
+
+    def past(self):
+        """The crossings of the rays that end on the floor as if it were not there. (Asked once.)"""
+        if not hasattr(self, 'through'):
+            u, cross = self.used[self.kind[self.used] == 3], {}
+            if len(u):
+                trace(self.l0, self.n0, self.rays[u], bodies=(), floor=False, cross=cross)
+            self.through = {k: q.copy() for k, q in self.cross.items()}
+            for k in self.through if len(u) else ():
+                self.through[k][u] = cross[k]
+        return self.through
+
+    def steps(self, x):
+        """How the rows x, one a texel, change to the next texel, across and down: the differences in its 2 x 2 square."""
+        x = x.reshape(self.shape + (-1,))
+        return [q.reshape(-1, x.shape[-1]) for q in (np.repeat(x[:, 1::2] - x[:, 0::2], 2, 1), np.repeat(x[1::2] - x[0::2], 2, 0))]
+
+    def bent(self, x):
+        """How far the rows x, places a texel, are off where their neighbours, across and down, say a texel's edge is, going on evenly."""
+        x = x.reshape(self.shape + (-1,))
+        off = np.zeros(self.shape)
+        for axis in (0, 1):
+            wide = np.concatenate([np.take(x, [0], axis), x, np.take(x, [-1], axis)], axis)
+            off += np.linalg.norm(np.diff(wide, 2, axis), axis=-1) / 8
+        return off.ravel()
+
+    def middle(self, x):
+        """Of the rows x, one a texel, the mean of its 2 x 2 square (of those that are numbers)."""
+        x = x.reshape(self.shape + (-1,))
+        four = np.stack([x[::2, ::2], x[::2, 1::2], x[1::2, ::2], x[1::2, 1::2]])
+        some = np.isfinite(four)
+        x = np.where(some, four, 0).sum(0) / np.maximum(some.sum(0), 1)
+        return np.repeat(np.repeat(x, 2, 0), 2, 1).reshape(-1, x.shape[-1])
 
     def meet(self, beside=None):
         """Which body each of the rays used meets first (the balls first, then the cubes; -1 none), how far
@@ -890,9 +983,7 @@ class Texels:
 
     def footprint(self, x):
         """How much x, a value a texel (or a row of them), changes to the next texel, across and down."""
-        x = x.reshape(self.shape + (-1,))
-        d = np.abs(np.repeat(x[:, 1::2] - x[:, 0::2], 2, 1)) + np.abs(np.repeat(x[1::2] - x[0::2], 2, 0))
-        return d.reshape(-1, x.shape[-1])
+        return sum(np.abs(q) for q in self.steps(x))
 
     def mix(self, colour):
         """The picture (sRGB) of these texels' colours (linear). A texel is a finished pixel: what is brighter than

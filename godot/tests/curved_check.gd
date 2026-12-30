@@ -119,7 +119,8 @@ const RECORDED := [
 			"head": [Vector3(0.0241362, 1.2323227, -0.4097816), Quaternion(-0.0814382, -0.0488032, -0.0301003, 0.9950277)],
 			"eyes": [[Vector3(-0.0075020, 1.2339777, -0.4130223), Quaternion(-0.0814691, -0.0487484, -0.0301110, 0.9950275)],
 				[Vector3(0.0557740, 1.2306668, -0.4065307), Quaternion(-0.0814691, -0.0487484, -0.0301110, 0.9950275)]],
-			"gaze": Vector3(0.1882, 0.0181, -0.9820), "head_l": -5.41348}]
+			"gaze": Vector3(0.1882, 0.0181, -0.9820), "head_l": -5.41348,
+			"unseen_in_view": [["objects", "lines round the throat", "the beam", "balls", "cubes"], []]}]
 # A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
 # that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
 # look_body: the sky, the sun and the rim), and this is 0.67 of white.

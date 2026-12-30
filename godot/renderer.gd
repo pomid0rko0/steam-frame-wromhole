@@ -291,7 +291,7 @@ func _numbers() -> void:
 		m.set_shader_parameter("g_space", numbers)
 	foveation.set_space(numbers)
 	zone_sections.set_space(numbers)
-	field_lines.set_space(space)
+	field_lines.set_space()
 
 
 ## The throat's length or height changed. The bodies' places are to be told anew before the next frame (Main.draw_toys).
