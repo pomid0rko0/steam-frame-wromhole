@@ -143,12 +143,11 @@ func _each() -> void:
 
 ## Whether the watch tells of one where the false one was put: the pixel itself, or a texel no farther than it is wide.
 func _there(c: PackedInt32Array, a: Array) -> bool:
-	var f := c.to_byte_array().to_float32_array().slice(PixelWatch.COUNTS)
 	var fovea: PackedFloat32Array = a[6].slice(4 * a[1], 4 * a[1] + 4)
-	for i in mini(c[PixelWatch.TOLD], PixelWatch.TELL):
-		var on := Vector2(f[4 * i], f[4 * i + 1])
+	for t: Array in BenchPixels._tells(c):
+		var on: Vector2 = t[2]
 		var texel := Vector2(1.0, fovea[3] * maxf(on.distance_to(Vector2(fovea[0], fovea[1])) - fovea[2], 0.0)).length()
-		if on == (a[2] as Vector2).floor() + 0.5 * Vector2.ONE if a[4] == FalseRay.PIXEL else int(f[4 * i + 2]) & 2 != 0 and on.distance_to(a[2]) <= 1.5 * texel:
+		if on == (a[2] as Vector2).floor() + 0.5 * Vector2.ONE if a[4] == FalseRay.PIXEL else (t[0] as String).ends_with("texel") and on.distance_to(a[2]) <= 1.5 * texel:
 			return true
 	return false
 

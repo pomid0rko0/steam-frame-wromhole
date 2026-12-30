@@ -111,6 +111,7 @@ class Flight:
 	var inside := []                # pixels asked, by round, that have to show a body
 	var hole := [0, 0]              # of them, those that don't
 	var hole_frames := 0
+	var worst := [0.0, 0.0]         # how far off a body the farthest of the stray pixels told of is, and how deep in one the deepest hole, pixels
 	var apart := 0.0                # m: Godot's eyes, one from the other, off the headset's
 	var marks := [0, 0, 0, 0]       # points where the red body has to be seen: out in a flat universe by the left eye, by the right, in the zone likewise
 	var unseen := [0, 0, 0, 0]      # of them, without it
@@ -374,10 +375,10 @@ func _land() -> void:
 	var all := func(by_round: Array) -> Array: return [0, 1].map(func(v: int) -> int: return by_round.reduce(func(n: int, r: Array) -> int: return n + r[v], 0))
 	Journal.line("pixels: %s, %.1f s, %d pictures of both eyes, %d watched; black in %d (%d pixels), undrawn in %d (%d pixels)"
 			% [WAYS[f.way], f.seconds, f.drawn, f.watched, f.black_frames, f.black_px, f.undrawn_frames, f.undrawn_px])
-	Journal.line("pixels: %s, of a body's colour, left, right: %s pixels asked; no body there: %s, in %d pictures; not judged %s; the farthest of the others %.2f pixels off one in the zone, %.2f off one out of it"
-			% [WAYS[f.way], all.call(f.body), f.stray, f.stray_frames, f.loose, f.far[0], f.far[1]])
-	Journal.line("pixels: %s, have to show a body, left, right: %s of the pixels asked; don't: %s, in %d pictures; the eyes %.4f m off at most"
-			% [WAYS[f.way], all.call(f.inside), f.hole, f.hole_frames, f.apart])
+	Journal.line("pixels: %s, of a body's colour, left, right: %s pixels asked; no body there: %s, in %d pictures, %.1f pixels off one at most; not judged %s; the farthest of the others %.2f pixels off one in the zone, %.2f off one out of it"
+			% [WAYS[f.way], all.call(f.body), f.stray, f.stray_frames, f.worst[0], f.loose, f.far[0], f.far[1]])
+	Journal.line("pixels: %s, have to show a body, left, right: %s of the pixels asked; don't: %s, in %d pictures, %.1f pixels deep at most; the eyes %.4f m off at most"
+			% [WAYS[f.way], all.call(f.inside), f.hole, f.hole_frames, f.worst[1], f.apart])
 	Journal.line("pixels: %s, the red body, points [out in a flat universe left, right, in the zone left, right]: looked for at %s, not there at %s, in %d pictures"
 			% [WAYS[f.way], f.marks, f.unseen, f.unseen_frames])
 	if failed == "" and f.way + 1 < WAYS.size():
@@ -425,6 +426,8 @@ func _report(n: PackedInt32Array) -> void:
 		f.hole[v] += n[PixelWatch.HOLE_L + v]
 		f.marks[red + v] += n[PixelWatch.ASKED_L + v]
 		f.unseen[red + v] += n[PixelWatch.MISSING_L + v]
+	for t: Array in _tells(n):
+		f.worst[int(t[1])] = maxf(f.worst[int(t[1])], t[3])
 	if n[PixelWatch.STRAY_L] + n[PixelWatch.STRAY_R] > 0:
 		f.stray_frames += 1
 		_bad(number, "%d pixels in the left eye and %d in the right have a body's colour where none is: %s" % [
@@ -450,14 +453,16 @@ func _report(n: PackedInt32Array) -> void:
 
 ## The pixels PixelWatch tells of: without a body there, or (hole) without its colour.
 static func _told(n: PackedInt32Array, hole: bool) -> String:
+	return "; ".join(_tells(n).filter(func(t: Array) -> bool: return t[1] == hole).map(func(t: Array) -> String:
+			return "%s (%.2f %.2f) %.1f pixels %s" % [t[0], t[2].x, t[2].y, t[3], "deep in it" if hole else "off one"]))
+
+
+## The same as numbers: [whose it is, whether it is a hole, where, how far off a body or deep in one], pixels.
+static func _tells(n: PackedInt32Array) -> Array:
 	var f := n.to_byte_array().to_float32_array().slice(PixelWatch.COUNTS)
-	var out := PackedStringArray()
-	for i in mini(n[PixelWatch.TOLD], PixelWatch.TELL):
-		var what := int(f[4 * i + 2])
-		if what >= 4 == hole:
-			out.append("%s %s (%.2f %.2f) %.1f pixels %s" % ["right" if what & 1 else "left", "texel" if what & 2 else "pixel", f[4 * i], f[4 * i + 1],
-					f[4 * i + 3], "deep in it" if hole else "off one"])
-	return "; ".join(out)
+	return range(mini(n[PixelWatch.TOLD], PixelWatch.TELL)).map(func(i: int) -> Array:
+			var what := int(f[4 * i + 2])
+			return ["%s %s" % ["right" if what & 1 else "left", "texel" if what & 2 else "pixel"], what >= 4, Vector2(f[4 * i], f[4 * i + 1]), f[4 * i + 3]])
 
 
 func _bad(number: int, what: String, note: String) -> void:
