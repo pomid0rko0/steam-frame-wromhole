@@ -6,9 +6,8 @@ extends RefCounted
 ## plain values (codec.gd) and gives them back with toys and hands of their own, again one body for all
 ## that refer to it.
 ##
-## Each frame of the game is recorded, and by then the game's own work has put the record of the one before out
-## of the near caches. What a record costs the Frame's main thread is how many pieces of memory it is made of,
-## not how many instructions make it. So the values of all objects are in one list.
+## Every frame of the game is recorded. The values of all objects are in one list: with a list for each of them
+## that took the headset's main thread 0.05 ms of a frame longer. Lines of script and instructions do not tell it.
 
 var number: int
 var parent: int

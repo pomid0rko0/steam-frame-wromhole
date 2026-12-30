@@ -1,6 +1,6 @@
 extends RefCounted
 ## The last CAPACITY recorded frames. Most of a frame is what the one before had: settings, the menu's
-## rows, toys at rest, every name and type. As objects they took 20 to 34 KB each. So only the newest stay
+## rows, toys at rest, every name and type. As objects they took 20 to 42 KB each. So only the newest stay
 ## as they are. A thread turns BLOCK of them at a time into the bytes they have in an episode's file
 ## (codec.gd) and compresses these together, where a frame costs what is new in it: 0.2 to 4 KB.
 ## The thread is the history's own. The first block takes over a megabyte that a thread then keeps, and

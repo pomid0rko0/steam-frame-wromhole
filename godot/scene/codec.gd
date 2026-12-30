@@ -13,7 +13,7 @@ const TYPES := Frame.TYPES
 static var _frame := Frame.fields(Frame).filter(func(k): return k not in [&"objects", &"types", &"fields_of", &"hands", &"bodies", &"controls", &"timing", &"recorded"])
 static var _input := Frame.fields(Controls).filter(func(k): return k not in [&"left", &"right", &"hands"])
 static var _hand := Frame.fields(Controls.Hand).filter(func(k): return k != &"pulses")
-static var schema := [FORMAT, _frame, _input, _hand, TYPES.map(Frame.fields)]
+static var schema := [FORMAT, _frame, _input, _hand, Frame.names]
 
 
 ## The frame as an array of its own values, no copies, for pack. Its timing is the last: the last numbers of that
@@ -84,7 +84,7 @@ static func decode(data: Variant) -> Frame:
 				or not entry[1] is Array or not entry[2] is Array:
 			return null
 		var obj: RefCounted = TYPES[entry[0]].new()
-		if entry[1].size() != schema[4][entry[0]].size():
+		if entry[1].size() != Frame.names[entry[0]].size():
 			return null
 		nodes.append(obj)
 		if obj is Hands.Hand:
