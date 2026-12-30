@@ -49,7 +49,7 @@ layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
 // and how the way goes there, by t: that is the power 1 of t, with 0 of x
 layout(set = 0, binding = 12, rgba32f) uniform restrict writeonly image2D ways_img;
 // and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0, by it one over half the turn's part of a stretch that spins, else 0, and 1, by which about where on the way it enters the body; the powers of x
-// of where the piece starts less the metres on, and at x = -1 how far the way goes along the cylinder each turn, else 0; the same of where it ends, and at x = 1
+// of where the piece starts less the metres on, and of where it ends; and in w of the last two and the second those of how far the way goes along the cylinder each turn, else 0
 layout(set = 0, binding = 13, rgba16f) uniform restrict writeonly image2D halves_img;
 // The cells, CELL_ROW a row: the stretch, which of its cells it is, the frame's stamp. And the draw command of the mesh that has ZONE_QUADS of them an instance
 layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D cells_img;
@@ -145,7 +145,9 @@ ZoneBody zone_body(uint i, vec3 en) {
 // parabola is right: ZONE_WAYS)
 vec2 zone_window(uint i, ZoneBody q, uint v) {
 	vec4 off = vec4(EYE(4, v).x * EYE(0, v).yzw, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - q.C;
-	return q.reach * vec2(1.05, dot(off, off) < q.reach * q.reach ? 1.05 : (zone_cube(i) ? 0.62 : 0.075));
+	// (the reach is straight across, and the way may go round a circle to there)
+	float x = clamp(0.5 * q.reach / min(min(g_prof.y, g_prof2.z), g_prof.x), 1e-3, 1.0);
+	return q.reach * geo_asin(x) / x * vec2(1.05, dot(off, off) < q.reach * q.reach ? 1.05 : (zone_cube(i) ? 0.62 : 0.075));
 }
 #endif
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide
@@ -283,7 +285,7 @@ void main() {
 	vec2 window = zone_window(i, q, v);
 	// (on the cylinder the place next to it by the turn is off the one next to it by as much as the way goes along the cylinder in its reach (ZONE_WAYS))
 	float more = k == 2 ? q.reach * tilt : 0.0, half_ = 0.5 * (window.x + window.y + q.slack) + more, round_ = half_ / g_prof.x, least = min(min(g_prof.y, g_prof2.z), g_prof.x);
-	float each_ = sqrt(sqrt(124.0 * max(k == 2 ? g_prof.x : least, 0.5)));
+	float each_ = sqrt(sqrt(124.0 * max(k == 2 ? g_prof.x : least, 1.0)));
 	bool spin = turns > 4.0 && turns * 1.6e-3 > each * (span.y - span.x);
 	// Next to a body that is wide for the throat, or that a way on the cylinder comes to along it, there is no one place of a turn where it may be entered: the parts are
 	// of all the turn, and of all the way that is within reach by the profile
@@ -302,7 +304,10 @@ void main() {
 		} else if (k == 2) {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by the turn next to where the middle ray
 			// comes within reach, and each pixel takes its own (zone_cell)
-			zone_list(zone_stretch_code(i, k, v, bin, other, false) | (through ? ZONE_THROUGH : 0u), vec3(-1.0, 1.0, body_at + each * floor((from.y - body_at) / each + 0.5)), vec3(0.0), bent);
+			// (round a throat not much wider than the body the place next to it goes far round from one of the span's rays to another)
+			float parts = round_ > 1.0 ? 2.0 : 1.0;
+			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | (through ? ZONE_THROUGH : 0u),
+					vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, body_at + each * floor((from.y - body_at) / each + 0.5)), vec3(0.0), bent);
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
@@ -390,7 +395,10 @@ void main() {
 	float per = 1.0 / length(dp), nearer = -dp.y * go * per * ((code >> 8 & 1u) != 0u ? -q.slack : q.slack), part = float(zn.at[2u * n + 1u].w & 0xffffu), parts = float(zn.at[2u * n + 1u].w >> 16);
 	vec2 window = per * (zone_window(i, q, v) + more + vec2(max(-nearer, 0.0), max(nearer, 0.0)));
 	// (on the cylinder half a turn: what is further round is another turn's)
-	if (k == 2) window = (code & ZONE_THROUGH) != 0u ? vec2(1.1 * GEO_PI / max(z.cyl.x, 1e-6)) : min(window, 1.1 * GEO_PI / max(z.cyl.x, 1e-6));
+	if (k == 2) {
+		if ((code & ZONE_THROUGH) != 0u) window = more > 0.0 ? vec2(1e9) : vec2(max(window.x, window.y));
+		window = min(window, 1.1 * GEO_PI / max(z.cyl.x, 1e-6));
+	}
 	vec2 w = go > 0.0 ? vec2(s - window.x, s + window.y) : vec2(s - window.y, s + window.x);
 	if (leg && (code & ZONE_THROUGH) != 0u) {
 		w = zone_stretch(z, k, length(q.C.xyz), q.C.w, q.reach);
@@ -520,7 +528,10 @@ void main() {
 	// (half floats have no more than 65504, and past 15 km a body is not to be seen)
 	vec2 e0 = clamp(ways[15u * n + 4u].xy - ways[15u * n].w, -15e3, 15e3), e1 = clamp(ways[15u * n + 9u].xy - ways[15u * n + 5u].w, -15e3, 15e3);
 	vec2 e2 = clamp(ways[15u * n + 14u].xy - ways[15u * n + 10u].w, -15e3, 15e3), eb = 0.5 * (e2 - e0), ec = 0.5 * (e0 + e2) - e1;
-	vec4 lo = vec4(e1.x, eb.x, ec.x, spins ? 0.0 : ways[15u * n + 4u].w), hi = vec4(e1.y, eb.y, ec.y, spins ? 0.0 : ways[15u * n + 14u].w);
+	// (and the powers of x of how far the way goes along the cylinder each turn, else 0)
+	vec3 wound = winds ? vec3(ways[15u * n + 4u].w, ways[15u * n + 9u].w, ways[15u * n + 14u].w) : vec3(0.0);
+	wound = vec3(wound.y, 0.5 * (wound.z - wound.x), 0.5 * (wound.x + wound.z) - wound.y);
+	vec4 lo = vec4(e1.x, eb.x, ec.x, wound.x), hi = vec4(e1.y, eb.y, ec.y, wound.y);
 	zone_across(n, 0u, a, b, c);
 	a = side * a - vec4(q.along, q.side, q.C.w, 0.0);
 	b *= side;
@@ -552,8 +563,8 @@ void main() {
 		// (the cylinder's other turns that may meet it are along that)
 		float free = 0.0;
 		if (lo.w != 0.0) {
-			p0.z += turn * mix(lo.w, hi.w, 0.5 * x + 0.5);
-			x0.z += turn * 0.5 * hx * (hi.w - lo.w);
+			p0.z += turn * (wound.x + x * (wound.y + x * wound.z));
+			x0.z += turn * hx * (wound.y + 2.0 * x * wound.z);
 			free = turns < 4.0 * q.reach ? 2.0 * q.reach : 0.0;
 		}
 		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * (abs(lo.y) + abs(lo.z)), hi.x + x * (hi.y + x * hi.z) + hx * (abs(hi.y) + abs(hi.z))) + vec2(-0.01, 0.01);
@@ -608,7 +619,7 @@ void main() {
 	imageStore(ways_img, to + ivec2(5, 0), spin);
 	imageStore(ways_img, to + ivec2(6, 0), a1);
 	imageStore(halves_img, half_to, b1);
-	imageStore(halves_img, half_to + ivec2(1, 0), c1);
+	imageStore(halves_img, half_to + ivec2(1, 0), vec4(c1.xyz, wound.z));
 	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : 0.0));
 	imageStore(halves_img, half_to + ivec2(3, 0), vec4(side.xyz * b2.xyz, enters));
 	imageStore(halves_img, half_to + ivec2(4, 0), lo);

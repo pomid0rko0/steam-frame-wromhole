@@ -353,7 +353,8 @@ def case(S, rng):
             at = 0.0
         k = min(int(at / s1 * (len(s) - 1)), len(s) - 1)
         ball = rng.uniform() < 0.5
-        size = float(np.float32(rng.uniform(0.04, 0.4) if ball else rng.uniform(0.05, 0.3)))
+        # (a ball twice as wide as the throat has all of the sphere there within it, and so it stops the throat up: none wider)
+        size = float(np.float32(min(rng.uniform(0.04, 0.4), 2.0 * S.rho0) if ball else min(rng.uniform(0.05, 0.3), 2.0 * S.rho0 / math.sqrt(3.0))))
         w = 1.2 * size
         lb = float(l[k] + rng.uniform(-w, w))
         nb = np.cos(phi[k]) * en + np.sin(phi[k]) * t
