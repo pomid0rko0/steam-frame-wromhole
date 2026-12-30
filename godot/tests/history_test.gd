@@ -152,6 +152,42 @@ func _packed(from: int, end: int) -> float:
 	return blocks.reduce(func(sum, b): return sum + b.data.size(), 0.0) / blocks.size() / History.BLOCK
 
 
+## Each hand with its own input and ball, one holding a toy, the other pulling one and aiming at one that is gone from the
+## world: in the frame, and in what the history makes of it, each refers to that same object.
+func _links() -> void:
+	var world := main.toys.world
+	U.fill_throat(main, LIFTS[0])
+	var by: Array = main.hands.list
+	by[0].held = world.cubes[2]
+	by[1].pull = Hands.Pull.new()
+	by[1].pull.toy = world.balls[3]
+	by[1].aimed = world.balls.pop_back()
+	var f := Frame.new()
+	f.record(main, 1, 0, 0.007)
+	f.eyes.assign([Transform3D.IDENTITY, Transform3D.IDENTITY])
+	f.projections.assign([Projection.IDENTITY, Projection.IDENTITY])
+	var wrong := []
+	for k in 2:
+		for name: StringName in [&"input", &"ball", &"held", &"aimed", &"pull"]:
+			if f._read(by[k])[name] != by[k].get(name):
+				wrong.append("%d %s" % [k, name])
+	if f._read(by[1].pull).toy != world.balls[3]:
+		wrong.append("the pulled toy")
+	U.check("a frame has what each hand refers to", by.size() == 2 and by[0].input != by[1].input and wrong.is_empty(), str(wrong))
+
+	var back := Codec.unpack(Codec.pack(Codec.timed(Codec.encode(f))))
+	var of: Array = back.hands.map(back._read)
+	var seen := [of[0].input == back.controls.left, of[1].input == back.controls.right, of[0].held == back.bodies[f.bodies.find(world.cubes[2])],
+			of[0].aimed == null, of[0].pull == null, of[1].held == null, of[1].aimed not in back.bodies and back._read(of[1].aimed).id == by[1].aimed.id,
+			back._read(of[1].pull).toy == back.bodies[3], back._read(of[0].ball).l == by[0].ball.l, back._read(of[1].ball).l == by[1].ball.l,
+			of[0].ball not in back.bodies and of[0].ball != of[1].ball]
+	U.check("... and so has the one the history gives back", not seen.has(false), str(seen))
+	for h: Hands.Hand in by:
+		h.held = null
+		h.aimed = null
+		h.pull = null
+
+
 ## The next frame of a long play made of the busy ones.
 func _again(h: History, some: Array) -> Frame:
 	var n := h.last + 1
@@ -273,4 +309,5 @@ func _run() -> void:
 	U.check("... nor does the thread that packs them", slow._packing.size() == 1 and is_same(slow._packing[0], row) and row == same)
 	slow._packing = []
 	slow.close()
+	_links()
 	U.finish(self)

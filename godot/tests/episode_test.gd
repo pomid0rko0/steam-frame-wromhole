@@ -37,6 +37,7 @@ var client := Client.new(self)
 var some: Array[Frame] = []     # the frames recorded, of which the whole history is made
 var whole := 0                  # its first frame
 var live := {}                  # number -> frame, those recorded since, as they were
+var busy: Hold                  # of _worn_mid_save, till the server has gone
 var last := {}                  # what the main thread did since the frame before (_count)
 var most := {}                  # the most of each since _watch
 var _ran := 0.0
@@ -521,6 +522,17 @@ func _exit_while_opening(id: String) -> void:
 	U.check("the server goes before an episode is open", peer._task < 0)
 
 
+## The server goes next, and most of the save is still to do. The pool is busy until then: a quick machine would save all
+## of it before the server looks at the wear sensor again.
+func _worn_mid_save() -> void:
+	var left := await _begin_save()
+	busy = Hold.new()
+	busy.closing = server.clients[-1]
+	busy.everyone()
+	await _put_on()
+	U.check("the server goes in the middle of a save", left.size() > BLOCKS - 20, "%d blocks left" % left.size())
+
+
 ## A server with what the history of the last one had, or with none.
 func _serve(was := []) -> void:
 	server = Server.new(main, "test", 0)
@@ -554,15 +566,12 @@ func _run() -> void:
 	await _serve(was)
 	await _take()
 	var before := _files()
-	var frames := await _begin_save()
-	await _put_on()
-	U.check("the server goes in the middle of a save", frames.size() > 0)
+	await _worn_mid_save()
 	was = [server.history, server.current]
 	server.free()
 	U.check("... and no file is left", _files() == before, str(_files()))
 	# and once more with all of the game
 	await _serve(was)
 	await _take()
-	await _begin_save()
-	await _put_on()
+	await _worn_mid_save()
 	U.finish(self)

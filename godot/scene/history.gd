@@ -16,7 +16,7 @@ const Codec := preload("res://scene/codec.gd")
 const Frame := preload("res://scene/frame.gd")
 const CAPACITY := preload("res://scene/tools.gd").HISTORY
 const BLOCK := 24               # frames. More hardly take less, but reading one of them unpacks all
-const FRAME_BYTES := 5 << 10    # the heaviest frame known (tests/history_test.gd), 4.2 KB, and the heap's own needs
+const FRAME_BYTES := 5 << 10    # the heaviest frame known (tests/history_test.gd), 3.8 KB, and the heap's own needs
 
 
 ## Never changes, so a worker may read it while the history drops it.
