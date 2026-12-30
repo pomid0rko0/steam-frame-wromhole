@@ -57,8 +57,9 @@ vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 // how far on it is, and all but always the point there is on the body, as near as a pixel shows; else once more from there. t1: if the line from t0 does not come to it,
 // from here (-9: from nowhere)
 const float ZONE_ON = 1e-4;     // m
-// The point is on the body to that, and next to the eye to a tenth of a pixel (pixel: how wide one is, radians)
-float zone_near(float way, float pixel) { return clamp(0.1 * pixel * way, 2e-6, ZONE_ON); }
+// The point is on the body to that, and next to the eye or in a narrow throat to a tenth of a pixel (pixel: how wide one is, radians; however far round, two rays go
+// no more than the throat's radius apart for each radian between them)
+float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
 bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float t1, float pixel, out vec4 p, out vec4 d, out float way) {
 	float t = t0, half_ = abs(size), in_, out_;
 	bool leaves = false, on = false, again = t1 > -2.0;
@@ -110,11 +111,13 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 // Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body
 // and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows, but for what the way
 // bends. Its lowest point is found among some places, and then by halves of t: by which way the lower side falls, or if there is nothing between the two sides there, by which way
-// they come together. The metres bound it too. t: there it is entered then, about; last: past that turn it is not in it any more
+// they come together. The metres bound it too. t: there it is entered then, about; last: past that turn it is not in it any more. n is by as much too early as the lowest point
+// may be off, and that may be many turns; sure: the first turn after a point that is in it. No turn from there to last is out of it
 const int ZONE_PLACES = 6;
-bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n, inout float last, out float t) {
+bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n, inout float last, out float sure, out float t) {
 	const float each = 2.2 / float(ZONE_PLACES - 1);
 	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = (m.z - m.x) / len, on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
+	sure = 1e20;
 	vec4 per = winds * w;
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
 	vec4 h4 = s * abs(per);
@@ -137,6 +140,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 		} else {
 			if (low < best) { best = low; at = x; }
 			latest = max(latest, up);
+			sure = best;
 		}
 	}
 	float lo = at - each, hi = at + each;
@@ -161,6 +165,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 		}
 		// (as good as in it: it may be so within the last step)
 		float apart = low - up;
+		if (apart <= 0.0) sure = min(sure, low);
 		low -= 0.0075 * abs(dlow);
 		if (apart < 0.0075 * abs(dlow - dup) + 1e-6) {
 			if (low < best) { best = low; at = x; }
@@ -171,6 +176,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 	}
 	t = clamp(at, -1.0, 1.0);
 	n = max(n, ceil(best - 0.02));
+	sure = sure < 1e19 ? max(ceil(sure), n) : n;
 	last = min(last, max(ceil(latest), n) + 1.0);
 	return best < 1e19;
 }
@@ -181,7 +187,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 	// (a way that bends may come to a body though its line from there does not, and next to a body's outline a hair of a bend is as much: so then once more from the
 	// other half of it)
 	float t1 = t0 < 0.2 ? 0.6 : -0.6;
-	float each = abs(winds), n = 0.0, apart = 1.0, sure = 0.0, last = 0.0, len = 0.0;
+	float each = abs(winds), n = 0.0, apart = 0.0, sure = 0.0, last = 0.0, len = 0.0;
 	if (each > 0.0) {
 		float at = dot(a0, w) * sign(winds), reach = 1.8 * abs(size) + 1.1 * abs(dot(a1, w));
 		len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
@@ -194,8 +200,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, t1)) return false;
-			sure = -1e9;
+			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, sure, t1)) return false;
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
@@ -207,9 +212,9 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 		} else before = n;
 		if (met < 1e8) n = floor(0.5 * (before + met) + 0.5);
 		else {
-			// (from the lowest point on by twice as many each time: it is worked out to a hair of the body, and that may be some turns)
-			float on = sure - n;
-			n += sure < -1e8 ? max(n - first, 1.0) : (n == first || on == 0.0 ? 1.0 : (on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart));
+			// (to the one that is surely in it by twice as many each time, and then each)
+			float on = sure - n, some = apart > 0.0 ? on - apart * floor((on - 1.0) / apart) : min(on, n - first);
+			n += n == first || on == 0.0 ? 1.0 : (on > 0.0 ? some : max(apart, 1.0));
 			if (n > last) return false;
 		}
 	}

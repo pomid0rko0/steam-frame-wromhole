@@ -89,8 +89,8 @@ ISSUE_118 = (
      (-0.46341801178264197, -0.8494516072021121, -0.1029589565421848, 0.23038048234370104),
      0.3, (-0.5864788537320075, 0.645062996044689, -0.48983291565496095)),
 )
+TURNS, TURN_RAYS, TURN_BODIES = 40, 3000, 8        # past so many turns along the cylinder, rays to a body and bodies to a throat whose first turn is known exactly (turn_checks)
 SKEW = 0.5                   # rad: how far askew the pixels lie of the way off the eye's direction
-STILL = 1.05e-5              # rad: a quarter of ZONE_LEAST (zone_launch), and what float32 has of such an angle
 FINE = 2e-7                  # rad: to either side of a ray, for how fast its point goes
 COLOUR = 0.004               # one of 255
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
@@ -191,7 +191,7 @@ class Pixels:
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
-        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('i < 160;', 'i < 1000000;'), ('floor((m.z - m.x', f'floor((min(m.z, {DEEP:.1f}) - m.x')):
+        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('floor((m.z - m.x', f'floor((min(m.z, {DEEP:.1f}) - m.x')):
             assert of in code['zone_cell']
             code['zone_cell'] = code['zone_cell'].replace(of, instead)
         self.every = program('#define ZONE_PASS', PIXEL)
@@ -595,10 +595,10 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
             step = (to[0] - to[1]) * (1.5 * APART / FINE)
             step = step - d * (step @ n) / (d @ n)
             wide += [abs(step @ e) / size for e in E[:3]]
-        # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever, STILL to each side,
-        # all the images there still are take less than a fiftieth of a pixel: the passes have one ray for them, which goes nowhere)
+        # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever the images of all turns take less
+        # than a third of a pixel: spans are a hundred times finer still there, and how fast a point goes is only as good as it is known over one)
         re, narrow = float(S.r(abs(el))), S.rho0 if S.Lc > 0 else S.rmin
-        across = max(np.delete(wide, f)) > 2.0 or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < STILL
+        across = max(np.delete(wide, f)) > 2.0 or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < APART
         dark = min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f)
     flat = lambda v: tg.unit(v - (v @ N) * N)
     n, sun, up = flat(n), flat(k * np.r_[LOOK['SUN_A'], 0] + (1 - k) * np.r_[LOOK['SUN_B'] * (-1, 1, 1), 0]), flat(np.array([0, 0, 1.0, 0]))
@@ -738,6 +738,106 @@ def loses(S, passes, rng):
     return out, int(whole.sum())
 
 
+def first_turns(S, el, en, chi, d, C, E, size, cube, most=np.inf):
+    """How far on rays chi off the outward direction, in planes to d, first come into a body along the cylinder: exactly, as there a way is a circle and a line. inf: never
+    before the cylinder's end, nor within most metres. All its turns that are near enough along it are gone through."""
+    reach, side = size * (math.sqrt(3.0) if cube else 1.0), math.copysign(1.0, el)
+    slope, out = side * np.cos(chi), np.full(len(chi), np.inf)          # along the cylinder a metre of the way
+    turn = np.sin(chi) / S.rho0
+    a, b = d @ C[:3], en @ C[:3]
+    at, wide = np.arctan2(a, b), math.pi if reach >= S.rho0 else 1.2 * 2 * math.asin(min(reach / (2 * S.rho0), 1.0)) + 0.05
+    with np.errstate(divide='ignore', invalid='ignore'):
+        ends = np.sort(np.c_[(C[3] - reach - el) / slope, (C[3] + reach - el) / slope], 1)
+        last = np.minimum(np.where(slope > 0, (S.Lc - el) / slope, (-S.Lc - el) / slope), most)
+    ends = np.clip(np.nan_to_num(ends, nan=0.0), 0.0, last[:, None])
+
+    def apart(s, k):
+        c, z = np.cos(s * turn[k, None]), np.sin(s * turn[k, None])
+        X = np.concatenate([S.rho0 * (c[..., None] * en + z[..., None] * d[k][:, None]), (el + slope[k, None] * s)[..., None]], -1)
+        return outside(not cube, X, C, E, size)
+    n = np.ceil((ends[:, 0] * turn - at - wide) / (2 * math.pi))
+    while True:
+        mid = (at + 2 * math.pi * n) / turn
+        k = np.flatnonzero(~np.isfinite(out) & (mid - wide / turn < ends[:, 1]) & (ends[:, 1] > ends[:, 0]))
+        if not len(k):
+            break
+        s, hi = np.maximum(mid[k] - wide / turn[k], np.maximum(ends[k, 0], 0.0)), np.minimum(mid[k] + wide / turn[k], ends[k, 1])
+        # (it comes nearer by no more than it goes: steps of what is left go past nothing longer than the least of them)
+        on = np.flatnonzero(s < hi)
+        while len(on):
+            g = apart(s[on, None], k[on])[:, 0]
+            out[k[on[g <= 0]]] = s[on[g <= 0]]
+            on, g = on[g > 0], g[g > 0]
+            s[on] += np.maximum(g, 1e-6)
+            on = on[s[on] < hi[on]]
+        n[k] += 1
+    return out
+
+
+def turn_checks(S, passes, rng, bodies):
+    """The first turn that meets a body (zone_first) against that: rays at bodies along the cylinder, up to TURNS turns off. A ray whose answer is another is wrong if none
+    of those a third of a pixel round it has that one."""
+    wrong, asked, wound = [], 0, 0
+    for _ in range(bodies):
+        el, en, size, cube = float(np.float32(rng.uniform(-1, 1) * S.Lc)), np.asarray(tg.frame(rng)[0], 'f4').astype(float), 0.0, rng.uniform() < 0.5
+        en = tg.unit(en)
+        size = float(np.float32(min(math.exp(rng.uniform(math.log(0.04), math.log(0.4))), S.rho0 / (math.sqrt(3.0) if cube else 1.0))))
+        lb = float(np.float32(np.clip(el + rng.normal() * rng.choice([0.3, 3.0]), -S.Lc, S.Lc)))
+        nb = tg.unit(np.asarray(tg.frame(rng)[0], 'f4').astype(float))
+        C = np.r_[S.rho0 * nb, lb].astype('f4').astype(float)
+        a1 = tg.unit(np.cross(nb, rng.normal(size=3)))
+        B, Q = [np.array([0, 0, 0, 1.0]), np.r_[a1, 0], np.r_[np.cross(nb, a1), 0]], np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        E = [np.asarray(sum(Q[a, b] * B[b] for b in range(3)), 'f4').astype(float) for a in range(3)] + [np.r_[nb, 0.0]]
+        off, eye = C[:3] - (C[:3] @ en) * en, np.r_[S.rho0 * en, el]
+        if float(outside(not cube, eye[None], C, E, size)[0]) < 0.02 or np.linalg.norm(off) < 1e-3:
+            continue
+        t = tg.unit(off)
+        u, reach, m = np.cross(en, t), size * (math.sqrt(3.0) if cube else 1.0), TURN_RAYS
+        # the way round to it and some turns more, either way round, and off its middle by up to its size
+        round_ = math.atan2(C[:3] @ t, C[:3] @ en)
+        far = np.where(rng.uniform(size=m) < 0.5, round_, 2 * math.pi - round_) + 2 * math.pi * np.floor(TURNS * rng.uniform(size=m) ** 3)
+        chi = np.arctan2(S.rho0 * far, math.copysign(1.0, el) * (lb - el + rng.uniform(-1.2, 1.2, m) * reach))
+        ang = np.where(np.mod(far, 2 * math.pi) <= math.pi, 0.0, math.pi) + rng.normal(size=m) * min(reach / np.linalg.norm(off), 1.5)
+        # (each off the axis it is worked out by, and none that comes to the cylinder's end before)
+        FR, look = np.array(tg.frame_of(en)), tg.unit(rng.normal(size=3))
+        n, stretches = passes.work_out(S, el, en, C, np.array(E) if cube else np.eye(4), size, cube, np.array([*tg.frame_of(look), -look]), 8.0, alone=True)
+        if n > LAYOUT['CELL_ROOM'] or stretches > passes.STRETCHES:
+            continue
+        cells = passes.drawn(n, stretches)
+        dirs = lambda ang: np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u
+        v = np.c_[math.copysign(1.0, el) * np.cos(chi), np.sin(chi)[:, None] * (dirs(ang) @ FR.T)] @ np.array([*tg.frame_of(look), -look]).T
+        seen = (v[:, 2] < 0) & (np.abs(v[:, :2]).max(1) < -7.9 * v[:, 2]) & (chi > 1e-3) & (chi < math.pi - 1e-3)
+        # (one that stays by the body for ten thousand turns goes hundreds of kilometres round it)
+        seen &= np.abs(np.cos(chi)) * 2 * math.pi * S.rho0 * 1e4 > reach
+        chi, ang = chi[seen], ang[seen]
+        got, want = passes.shown(chi, ang, en, t, u, cells)[0], first_turns(S, el, en, chi, dirs(ang), C, E, size, cube)
+        # (past the cylinder's end it is not this check's)
+        end = np.where(np.cos(chi) * math.copysign(1.0, el) > 0, S.Lc - el, S.Lc + el) / np.maximum(np.abs(np.cos(chi)), 1e-12)
+        got = np.where(got < end, got, np.inf)
+        asked += len(chi)
+        wound += int((np.isfinite(want) & (want * np.sin(chi) > 2 * math.pi * S.rho0)).sum())
+        def near(a, b, chi):       # as near as a third of a pixel moves it: that is a turn or more, far round and almost across the cylinder
+            both = np.isfinite(a) & np.isfinite(b)
+            a, b = np.where(both, a, np.isfinite(a) * 1e9), np.where(both, b, np.isfinite(b) * 1e9)
+            return np.abs(a - b) < 2 * POINT + np.where(both, APART * b / np.maximum(np.abs(np.cos(chi)), 1e-9), 0.0)
+        k = np.flatnonzero(~near(got, want, chi) & (np.abs(got - end) > 2 * size) & (np.abs(want - end) > 2 * size))
+        # (the farther it is the closer by the ray that has it: past a hundred turns a thousandth of a pixel is one turn more or less)
+        round8 = [(1, 0), (-1, 0), (0, 1), (0, -1), (.7, .7), (-.7, -.7), (.7, -.7), (-.7, .7)]
+        for sizes in ([1.0], np.geomspace(1e-3, 1.0, 100)):
+            if len(k):
+                dx, dy = APART * np.array([(x * by, y * by) for by in sizes for x, y in round8]).T
+                chis, angs = chi[k, None] + dx, ang[k, None] + dy / np.sin(chi[k, None])
+                far = np.repeat(np.where(np.isfinite(got[k]), 1.1 * got[k], 10 * want[k]), len(dx))      # m: as far as says whether it has it
+                has = first_turns(S, el, en, chis.ravel(), dirs(angs.ravel()), C, E, size, cube, far).reshape(chis.shape)
+                k = k[~near(got[k, None], has, chis).any(1)]
+        if os.environ.get('KEEP_TURNS') and len(k):
+            import json
+            print(json.dumps(dict(el=el, en=list(en), C=list(C), E=[list(e) for e in E] if cube else [], size=size, chi=float(chi[k[0]]), ang=float(ang[k[0]]), look=list(look))), file=open(os.environ['KEEP_TURNS'], 'a'))
+        for j in k[:3]:
+            wrong.append(f'eye l {el:.4f} {"cube" if cube else "ball"} {size:.3f} at l {lb:.4f}: {len(k)} rays of {len(chi)} come to it at another turn, chi {chi[j]:.9f} round {ang[j]:.7f}: met at {got[j]:.4f}, exactly {want[j]:.4f}')
+    return wrong, asked, wound
+
+
 def shape_checks(i, shape, cases, seed, uploads):
     S = space(shape)
     rng = np.random.default_rng([i, seed])
@@ -804,11 +904,15 @@ def shape_checks(i, shape, cases, seed, uploads):
         said, n = loses(S, passes, rng)
         rays, lost = rays + n, lost + said
     wrong += lost
+    turned = ([], 0, 0)
+    if S.Lc > 0:
+        turned = turn_checks(S, passes, rng, math.ceil(TURN_BODIES * cases / 600))
+        wrong += turned[0]
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

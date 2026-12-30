@@ -189,6 +189,22 @@ class Curved(unittest.TestCase):
             out.append(text.getvalue().splitlines())
         return [lines[-1] for lines in out], '\n'.join('\n'.join(lines) for lines in out)
 
+    def test_far_turns(self):
+        # Unrolled, the cylinder is a plane, so what a ray meets on which turn is known by hand: this one goes on by 30 mm a turn,
+        # through the middle of the cube on turn 10 and of the ball on turn 1000. On the turn before it misses either by more than its size.
+        data = scene(False)
+        data['profile'] = [3.0, 41.0, 1.0]
+        data['balls'] = [{'c': [0.0, 3.0, 0.0, 30.0], 'r': 0.01}]
+        data['cubes'] = [{'c': [0.0, 3.0, 0.0, 0.3], 'half': 0.005, 'e1': [1, 0, 0, 0], 'e2': [0, 0, 1, 0]}]
+        curved.load(data)
+        slope = 0.03 / (2 * np.pi * 3)
+        ray = np.array([[slope, 0.0, 1.0, 0.0]]) / np.hypot(slope, 1)
+        for bodies, met, half_turns in (((1, 2), 2, 20), ((1,), 1, 2000)):
+            turn = np.empty(1)
+            kind, _, _, way = curved.trace(-0.03 / 4, np.array([1.0, 0.0, 0.0]), ray, bodies=bodies, turn=turn, floor=False)
+            self.assertEqual((kind[0], int(turn[0] / np.pi)), (met, half_turns))
+            np.testing.assert_allclose(turn, way * ray[0, 2] / 3, rtol=1e-12)
+
     def test_right_and_spoiled_eyes(self):
         for fovea in (False, True):
             with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
