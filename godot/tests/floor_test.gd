@@ -150,8 +150,8 @@ func _moving_floor() -> void:
 	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
 	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
 	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
-	# after the physics, as they are drawn: it leaves a cube that slides over a bent floor at rest 0.75 mm in it as well, and
-	# takes one no deeper than this for lying (BallWorld._stands)
+	# after the physics, as they are drawn (Main._drawn): it leaves a cube pushed over a bent floor that does not move up to 0.95 mm in
+	# it, and takes one no deeper than this for lying (BallWorld._stands)
 	U.check("the moving floor gets no deeper into a ball and a box than one at rest", gap >= -2.0 * BallWorld.SLOP, detail)
 
 
@@ -582,9 +582,9 @@ func _edge_support() -> void:
 	U.check("a cube touches between its corners", err < 2e-5, "lowest point of the edge within %s m" % _e(err))
 
 
-## The menu's row held moves the floor under the toys in the throat by 2 cm in every frame, and each has to be put
-## back on it there and then (BallWorld.shifted). A test of a cube's pose searches its whole box: half a millisecond
-## in the headset. So count the tests a cube takes, and see that it ends clear of the floor and no higher than told.
+## A toy that is in the floor is put on it (WormholeSpace.above_floor). A test of a cube's pose searches its whole box: half a
+## millisecond in the headset. So count the tests a cube takes after the floor has moved by 2 cm, and see that it ends clear of
+## it and no higher than told.
 func _settling() -> void:
 	var most := 0
 	var tests := 0

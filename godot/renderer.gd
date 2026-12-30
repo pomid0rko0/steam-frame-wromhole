@@ -310,7 +310,7 @@ func _ready() -> void:
 ## stall a frame and leave SteamVR running at half rate.
 func _process(delta: float) -> void:
 	if _lines_want >= 0.0:
-		_lines_want += delta
+		_lines_want += minf(delta, LINES_CALM)       # a long frame is no calm: the row may change the throat in the next
 	_lines_ready()
 	_lines_commands()
 	_zone_commands()

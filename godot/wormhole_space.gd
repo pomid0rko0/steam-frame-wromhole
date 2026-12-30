@@ -1188,7 +1188,7 @@ func floor_contact(l: float, n: Vector3) -> Array:
 ## One no deeper than leave stays. bound: a level clear of the floor for certain, the body's bounding radius, even when a
 ## closing cap swallows the centre and the height gradient vanishes.
 ## The levels come by regula falsi, the Illinois way (the end kept twice counts for half): few, for a cube's gap searches
-## its whole box, and the menu's row held asks for it for every toy in the throat in every frame.
+## its whole box.
 func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable, tol := 1e-7, leave := 0.0) -> Array:
 	var at := [l, n, vecs]
 	var lo := height(l, n)
