@@ -102,14 +102,20 @@ def dot(a, b):
     return np.sum(a * b, -1)
 
 
-def contours(t, fw, px):
-    """What the field's contours leave of the colour at level t: one at each whole number, a line of the
-    picture wide, and a darker one twice as wide at 1 g."""
+def contours(l, t, fw, px):
+    """What the field's contours leave of the floor's colour at l, level t: a line of the picture wide at each whole level from 1 on, and a
+    darker one twice as wide at 1 g, level 10; fw metres of l a pixel. They fade where they crowd, that of 1 g where
+    its ring's two sides do: across it is 2 rho, and a metre of l is (1 + (r' lift / rho)^2)^1/2 along the floor."""
     half = rays.LOOK['LINE'] / px
-    fw = np.maximum(fw, 1e-5)
-    thin = np.clip(np.minimum(half + 0.5 - np.abs(t - np.round(t)) / fw, 2 * half), 0, 1) * (1 - rays.smoothstep(0.15, 0.35, fw))
-    one = np.clip(np.minimum(2 * half + 0.5 - np.abs(t - 10) / fw, 4 * half), 0, 1)
-    return ((1 - 0.4 * thin) * (1 - 0.85 * one))[:, None]
+    rate, one = field.along(l)
+    n = np.where(t < 10, np.clip(np.round(t), 1, 9), np.maximum(np.round(t), 11))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        thin, wide = (np.clip(np.fmin(2 * h, h + 0.5 - off), 0, 1) for h, off in ((half, np.abs(t - n) / (rate * fw)), (2 * half, one / fw)))
+    r, rise = rays.radius(l)
+    rho = np.sqrt(np.maximum(r**2 - rays.lift**2, 1e-12))
+    across = fw * np.hypot(1, rise * rays.lift / rho) / (2 * px * rho)
+    thin, wide = (line * (1 - rays.smoothstep(0.15, 0.35, dense)) for line, dense in ((thin, rate * fw), (wide, across)))
+    return ((1 - 0.4 * thin) * (1 - 0.9 * wide))[:, None]
 
 
 def scenery():
@@ -201,7 +207,8 @@ class Backdrop(rays.Backdrop):
         if rays.D['view']['gravity']:
             q, t = rays.cells(self.l, self.n), field.level(self.l, self.n)
             hue = field.palette(t)
-            floor = rays.pattern(hue, 0.85 * hue, q, self.footprint(q), self.size) * contours(t, self.footprint(t)[:, 0], self.size)
+            floor = rays.pattern(hue, 0.85 * hue, q, self.footprint(q), self.size)
+            floor = floor * contours(self.l, t, self.footprint(self.l)[:, 0], self.size)
             col = np.where((self.kind == 3)[:, None], rays.hazed(floor, self.l, self.way), col)
         more = dict(self.more)
         wanted = more['flat'] & ~more['straight']

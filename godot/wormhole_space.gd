@@ -1389,24 +1389,57 @@ func _grav_sum() -> void:
 	if Lc > 0.0:
 		f = cosh(grav_k * Lc)
 		p = rho0 * rho0 * grav_k * sinh(grav_k * Lc)
+	var out := _grav_out(f, p)
+	var a := out[0]
+	grav_beta = out[1]
+	grav_a = 1.0 / a
+	grav_two = PackedFloat64Array([f / a, p / a])
+
+
+## What the solution with f and p at the fillet's start is outside: a (r + beta / r^2), [a, beta].
+func _grav_out(f: float, p: float) -> PackedFloat64Array:
 	var s0 := _grav_one[0]
 	var s1 := _grav_one[1]
 	var fe := f * s0[2 * GRAV_NODES] + p * s1[2 * GRAV_NODES]           # at l = L, where r = Rout
 	var fpe := f * s0[2 * GRAV_NODES + 1] + p * s1[2 * GRAV_NODES + 1]
 	var a := (2.0 * fe + Rout * fpe) / (3.0 * Rout)
-	grav_beta = Rout * Rout * (fe - Rout * fpe) / (3.0 * a)
-	grav_a = 1.0 / a
-	grav_two = PackedFloat64Array([f / a, p / a])
+	return PackedFloat64Array([a, Rout * Rout * (fe - Rout * fpe) / (3.0 * a)])
 
 
-## The fillet's table as the renderer takes it (look.gdshaderinc, look_grav_at): f, f' of each of the two solutions
-## grav_two sums, at its GRAV_NODES + 1 nodes from the fillet's start to its end, single precision. The same at
-## any length.
+## grav_beta of an endless cylinder, that of any long one to the last digits: there f goes as e^(grav_k l), p = rho0^2 f'.
+func _beta_endless() -> float:
+	return _grav_out(1.0, rho0 * rho0 * grav_k)[1]
+
+
+## The fillet's table as the shaders take it (look.gdshaderinc, look_grav_floor), at its GRAV_NODES + 1 nodes from its start to its end, single
+## precision, the same at any length. On the fillet too f is A + grav_beta B, where A goes on outside as r and B as 1 / r^2. By the zone's end what
+## A differs from r by goes as y^3, y = 1 - (r - rho0) / fillet, and has to keep its digits: the line of 1 g is there when grav_beta is little. By the
+## fillet's start of a narrow throat B is large and so steep that the mix of two nodes is off by more than f itself, and only f less the endless cylinder's
+## is a small share of it. So w = 1 - (1 - y^3)^4 goes over from the one to the other (docs/gravity.md, «Линии уровня»): the first two
+## are (A' - 1) / w + e B' and (A / r - 1) / w + e B / r, e = _beta_endless, the others B' and B / r.
 func gravity_table() -> Image:
+	var s0 := _grav_one[0]
+	var s1 := _grav_one[1]
+	var end := 2 * GRAV_NODES
+	var det := s0[end] * s1[end + 1] - s0[end + 1] * s1[end]
+	var shares := PackedFloat64Array()      # of _grav_one's two in A and in B, by what each is at the end
+	for at: Array in [[Rout, 1.0], [1.0 / (Rout * Rout), -2.0 / (Rout * Rout * Rout)]]:
+		shares.append_array([(at[0] * s1[end + 1] - at[1] * s1[end]) / det, (at[1] * s0[end] - at[0] * s0[end + 1]) / det])
+	var e := _beta_endless()
 	var out := PackedFloat32Array()
 	for i in GRAV_NODES + 1:
-		for s: PackedFloat64Array in _grav_one:
-			out.append_array([s[2 * i], s[2 * i + 1]])
+		var th := _theta(Lc + i * (L - Lc) / GRAV_NODES)
+		var rr := rho0 + fillet * (1.0 - cos(th))
+		var w := 1.0 - pow(1.0 - pow(cos(th), 3.0), 4.0)
+		# at the end itself, what they go to
+		var a1 := -fillet / (12.0 * Rout)
+		var a0 := -fillet / (24.0 * Rout)
+		if i < GRAV_NODES:
+			a1 = (shares[0] * s0[2 * i + 1] + shares[1] * s1[2 * i + 1] - 1.0) / w
+			a0 = ((shares[0] * s0[2 * i] + shares[1] * s1[2 * i]) / rr - 1.0) / w
+		var b1 := shares[2] * s0[2 * i + 1] + shares[3] * s1[2 * i + 1]
+		var b0 := (shares[2] * s0[2 * i] + shares[3] * s1[2 * i]) / rr
+		out.append_array([a1 + e * b1, a0 + e * b0, b1, b0])
 	return Image.create_from_data(GRAV_NODES + 1, 1, false, Image.FORMAT_RGBAF, out.to_byte_array())
 
 
@@ -1415,7 +1448,7 @@ func gravity_table() -> Image:
 func numbers() -> PackedVector4Array:
 	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
 	return PackedVector4Array([Vector4(rho0, fillet, Lc, L), Vector4(Rout, u0, rho0 + 2.0 * fillet * u0, th0),
-			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_a, grav_k, grav_two[0], grav_two[1])])
+			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_a, grav_k, grav_beta - _beta_endless(), 0.0)])
 
 
 ## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet a cubic Hermite

@@ -1104,13 +1104,12 @@ void fov_store(uvec3 id, vec3 c, float way, bool lensed) {
 	imageStore(out_img, ivec3(id), fov_pixel(c, way));
 }
 #ifdef FILL
-// The floor at a texel of a tile, by at, the tile's parabolas there (tile_value), and the tile's last-but-one row: its pattern; its l (GeoFloor)
-vec4 fill_floor(vec4 at, vec3 first, float sheet, out float l) {
+// The floor at a texel of a tile, by at, the tile's parabolas there (tile_value), and the tile's last-but-one row (look_ground_in's)
+vec4 fill_floor(vec4 at, vec3 first, float sheet) {
 	at.xyz /= at.w;
 	// w from the middle ray's sheet, and past the middle of the throat from the other
 	float up = sheet * at.z, h = geo_h(), wd = min(first.z - up, 2.0 * h - first.z + up), r = length(vec3(at.xy + first.xy, g_lift));
-	l = (h - first.z + up < 0.0 ? -sheet : sheet) * geo_l_at(r, wd);
-	return look_ground_in(at.xy + first.xy, wd, l, r);
+	return look_ground_in(at.xy + first.xy, wd, (h - first.z + up < 0.0 ? -sheet : sheet) * geo_l_at(r, wd));
 }
 void main() {
 	uint n = LIST_GROUP, l = work.list.x, r = FILL_ROW(l, n);
@@ -1135,13 +1134,12 @@ void main() {
 	sn.way = 1.0 / max(at.w, 1.0 / FOV_SKY);        // (the horizon, and past it)
 	vec4 dx = vec4(0.0), dy = vec4(0.0);
 	if (sn.kind == 1) {
-		float l_, other;
-		sn.a = fill_floor(at, first, sn.sheet, l_);
-		sn.ab = look_side(l_);
+		sn.a = fill_floor(at, first, sn.sheet);
+		sn.ab = look_side(sn.a.w);
 		// the differences to the neighbours in its 2 x 2 square of texels, as RAYS has them: the parabola a step on
 		vec2 to = step_ * (1.0 - 2.0 * vec2(lq & 1u));
-		dx = fill_floor(at + to.x * (fit[1] + u.y * fit[3] + (2.0 * u.x + to.x) * fit[4]), first, sn.sheet, other) - sn.a;
-		dy = fill_floor(at + to.y * (fit[2] + u.x * fit[3] + (2.0 * u.y + to.y) * fit[5]), first, sn.sheet, other) - sn.a;
+		dx = fill_floor(at + to.x * (fit[1] + u.y * fit[3] + (2.0 * u.x + to.x) * fit[4]), first, sn.sheet) - sn.a;
+		dy = fill_floor(at + to.y * (fit[2] + u.x * fit[3] + (2.0 * u.y + to.y) * fit[5]), first, sn.sheet) - sn.a;
 	}
 	fov_store(uvec3(8u * TILE_AT(tile) + lq, TILE_EYE(tile)), lens_ground(sn, dx, dy, px.x + dot(px.yz, u)), sn.kind == 0 ? FOV_SKY : sn.way, false);
 }
