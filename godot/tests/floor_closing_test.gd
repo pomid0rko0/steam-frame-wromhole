@@ -28,6 +28,8 @@ extends SceneTree
 ##    runs out of tries (BallWorld._make_room).
 ## 11. A cube sliding through the throat's end, where one end of an edge is over a bulge and the other is not. By all along its
 ##    edges it is no deeper in the floor than DEEP.
+## 12. A pile by the mouth, the height raised by the menu's step till the throat is open. None is deeper in the floor than DEEP, no two in
+##    each other than INTO, and none goes farther in a frame than its speed and the floor's wall take it, but for STIR.
 ## One toy alone on a floor that moves: tests/floor_test.gd.
 
 const U := preload("res://tests/util.gd")
@@ -49,6 +51,9 @@ const STIR := BIGGEST                   # and then the pit at the mouth only sin
 # m: the height that a frame's physics may lift all the toys by, by the energy it gives them. Taking a toy out of the floor and
 # out of another costs 0.02 m at the most; threw it them out of each other, it was 0.07 to 0.16 m.
 const RISE := 0.04
+# Of 90 piles raised with the throat's centre those in which a toy has the longest ways to a free place. Let go as far as four times the
+# change had carried it, one leapt 0.37 m in 32 and 0.35 m in 28.
+const RAISED := [28, 32, 36, 46]
 
 var scene: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://scene.json"))
 var sp: WormholeSpace
@@ -72,6 +77,7 @@ func _initialize() -> void:
 	_in_one_place()
 	_densest()
 	_sliding()
+	_raised()
 	U.finish(self)
 
 
@@ -695,3 +701,42 @@ func _sliding() -> void:
 				world.step(1.0 / 144.0, none)
 				worst.see("under", -_edges(c, 12), " (centre at %.1f m, arrangement %d, frame %d)" % [lift, k, f])
 	U.check("a cube sliding through the throat's end is not in the floor anywhere along its edges", worst.of("under") <= DEEP, worst.text("under"))
+
+
+## All the toys in a pile by the mouth of a closed throat, the centre raised till the throat is open.
+func _raised() -> void:
+	var worst := Worst.new()
+	for k: int in RAISED:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7000 + k
+		var from := -3.3
+		sp = WormholeSpace.new(3.0, 5.0, 1.0, from)
+		world = BallWorld.new(sp, scene)
+		for i in BallWorld.MAX_BALLS + BallWorld.MAX_CUBES:
+			var l := maxf(sp.Lc + rng.randf_range(0.35, 1.05), sp.l_of_r(-from) + 0.02)
+			var z := minf(-from / sp.r(l), 1.0)
+			var a := rng.randf_range(-0.25, 0.25)
+			var n := Vector3(cos(a) * sqrt(1.0 - z * z), sin(a) * sqrt(1.0 - z * z), z)
+			var size := rng.randf_range(0.1, BIGGEST)
+			var b: BallWorld.Body = world.add(l, n, Vector4.ZERO, size, Color.WHITE) if i < BallWorld.MAX_BALLS else _cube_at(l, n, rng.randf_range(-PI, PI), size)
+			world.settle(b)
+			world._place(b, sp.to_floor(b.l, b.n, BallWorld._carried(b), sp.height(b.l, b.n) + 0.12 * i))
+		for i in 100:
+			world.step(FRAME, none)
+		var toys: Array = world.balls + world.cubes
+		for tick in range(roundi(from * DIVISIONS) + 1, roundi(-2.6 * DIVISIONS) + 1):
+			var old := sp.lift
+			var was := toys.map(_at)
+			var speeds := toys.map(func(b: BallWorld.Body) -> float: return b.U.length())
+			sp.lift = float(tick) / DIVISIONS
+			world.shifted(old)
+			world.step(FRAME, none)
+			var at := " (arrangement %d, centre at %.2f m)" % [k, sp.lift]
+			worst.see("into", _into(toys), at)
+			for i in toys.size():
+				var b: BallWorld.Body = toys[i]
+				worst.see("under", -_over(b), at)
+				worst.see("stirred", _at(b).distance_to(was[i]) - maxf(b.U.length(), speeds[i]) * FRAME - absf(_wall(old)), at)
+	U.check("a pile by the mouth as the throat opens: none goes into the floor", worst.of("under") <= DEEP, worst.text("under"))
+	U.check("... no two are in each other", worst.of("into") < INTO, worst.text("into"))
+	U.check("... and none leaps", worst.of("stirred") < STIR, worst.text("stirred") + " farther in a frame than its speed and the wall take it")
