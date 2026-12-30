@@ -58,6 +58,17 @@ func _initialize() -> void:
 			and t.xr_ns == after.xr_ns - 4 * PERIOD and t.to_next == 4 and t.rd == 58
 			and hitch.scripts[0] == 5 and t.parts_ms == [0.0, 2.5] and after.gpu_ms == 6.2
 			and t.gpu_ms == 2.5 and t.render_ms == 0.2 and hitch.cpu().is_equal_approx(Vector4(23, 0.5, 1, 22.2)), hitch.text())
+	# Every number is another one here, so a value under another's name shows.
+	var own := FrameTrace.Sample.new()
+	var fields := {"to_next": "span", "scripts_ms": "scripts", "parts_ms": "parts"}
+	for i in FrameTrace.NAMES.size():
+		var field: String = fields.get(FrameTrace.NAMES[i], FrameTrace.NAMES[i])
+		own.set(field, PackedFloat32Array([i, i + 0.5]) if own.get(field) is PackedFloat32Array else true if own.get(field) is bool else i + 1)
+	var told := own.data()
+	var wrong := FrameTrace.NAMES.filter(func(k: String) -> bool:
+		var value: Variant = own.get(fields.get(k, k))
+		return told[k] != (Array(value) if value is PackedFloat32Array else value))
+	U.check("every value has its own name", told.size() == FrameTrace.NAMES.size() and wrong.is_empty(), str(wrong))
 	var normal := step()
 	U.check("bounded tail, no carry-over to steady frames", trace.recent.size() == FrameTrace.WAIT
 			and not normal.show and not marks(rows[0], 24, 4))
