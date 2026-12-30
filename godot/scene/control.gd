@@ -22,7 +22,7 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
-	views.take(live)
+	views.take(live, m.started_us)
 
 
 ## The kernel lowers the GPU's clock while the picture stands still, within a second to a quarter on
