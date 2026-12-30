@@ -628,7 +628,7 @@ def nearest(S, sol, o, en, t):
 
 def launches(S, el, alpha, en, t, o):
     """Rays launched up to APART from alpha: all over that, or if it met something the one of them that comes the nearest to that."""
-    near = np.clip(alpha + np.r_[0.0, np.outer([1.0, -1.0], APART * np.geomspace(1e-3, 1.0, 16)).ravel()], 0, np.pi)
+    near = np.clip(alpha + np.r_[0.0, np.outer([1.0, -1.0], APART * np.geomspace(1e-3, 1.0, 96)).ravel()], 0, np.pi)
     if o[0, 0] < 0.5:
         yield from near
         return
