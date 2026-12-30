@@ -68,6 +68,7 @@ const LINE_WIDTH := 0.03        # half a line's width, m
 const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
 const LINE_ARROWS := 2
 const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
+const LINES_CALM := 0.04        # s: the height's row held changes the throat every 0.02 s (Menu.LiftRow), not in every frame
 const ARROW_GAP := 1.0          # m along a line between its arrows
 const ARROW_LENGTH := 0.24      # m
 const ARROW_HALF := 0.12        # half an arrow's width, m
@@ -252,7 +253,9 @@ func _ready() -> void:
 
 ## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
 ## stall a frame and leave SteamVR running at half rate.
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _lines_want >= 0.0:
+		_lines_want += minf(delta, LINES_CALM)       # a long frame is no calm: the row may change the throat in the next
 	_lines_ready()
 	_lines_commands()
 	_zone_commands()
@@ -336,29 +339,28 @@ func _numbers() -> void:
 
 
 ## The throat's length or height changed. Hide the field lines, stale now, until _lines_ready has them for the
-## latest shape.
+## latest shape. The bodies' places are to be told anew before the next frame (Main.draw_toys).
 func space_changed() -> void:
 	_numbers()
-	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_zone_visible()
-	_lines_want = Engine.get_process_frames()
+	_lines_want = 0.0
 	_arrows_shown(false)
 
 
 var _lines_task := -1           # WorkerThreadPool's task building the field lines, -1 none
-var _lines_want := -1           # the frame that last made them stale, -1: built or being built
+var _lines_want := -1.0         # s since the throat changed last and made them stale, -1: built or being built
 var _lines_built := []          # what it built: [line_chunks']
 
 
 func _lines_start() -> void:
-	_lines_want = -1
+	_lines_want = -1.0
 	_lines_built = []
 	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.rho0, space.h, space.fillet, space.lift), false, "field lines")
 
 
 ## Built for another length than the throat's now, or not built yet.
 func lines_stale() -> bool:
-	return _lines_want >= 0 or _lines_task >= 0
+	return _lines_want >= 0.0 or _lines_task >= 0
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
@@ -392,20 +394,21 @@ static func _free_commands(commands: Array[RID]) -> void:
 
 
 ## The field lines, built: in place, and shown if their view is on and they are not stale again.
-## Building them takes many frames, so while the length slides every result would be stale: start
-## once a frame has left the length alone. Off the main thread is not free for it either: both
-## threads take Godot's one lock on its table of objects, and the main thread spins on it for
-## milliseconds if the builder loses its processor holding it (issue #222).
+## Building them takes many frames, so while the menu's row slides every result would be stale: start
+## once the throat has been left alone for longer than the row held ever leaves it (LINES_CALM). Off
+## the main thread is not free for it either: both threads take Godot's one lock on its table of
+## objects, and the main thread spins on it for milliseconds if the builder loses its processor
+## holding it (issue #222).
 func _lines_ready() -> void:
 	if _lines_task >= 0:
 		if not WorkerThreadPool.is_task_completed(_lines_task):
 			return
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
-		if _lines_want < 0:
+		if _lines_want < 0.0:
 			_lines_set(_lines_built[0])
 			_arrows_shown(gravity_view == 2)
-	if _lines_want >= 0 and _lines_want < Engine.get_process_frames():
+	if _lines_want > LINES_CALM:
 		_lines_start()
 
 
@@ -700,34 +703,32 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	# lens_cull: four bodies to four rows, their x, y, z and reaches (bodies past the count none)
 	var cull := PackedVector4Array()
 	cull.resize(LENS_MAX)
-	for i in total:
-		var c := rows[4 * i]
-		var g := 4 * (i >> 2)
-		var k := i & 3
-		c.w = _lens_reach(rows, i)
-		for j in 4:
-			var row := cull[g + j]
-			row[k] = c[j]
-			cull[g + j] = row
+	for g in range(0, total, 4):
+		var a := _lens_ball(rows, g)
+		var b := _lens_ball(rows, g + 1) if g + 1 < total else Vector4.ZERO
+		var c := _lens_ball(rows, g + 2) if g + 2 < total else Vector4.ZERO
+		var d := _lens_ball(rows, g + 3) if g + 3 < total else Vector4.ZERO
+		cull[g] = Vector4(a.x, b.x, c.x, d.x)
+		cull[g + 1] = Vector4(a.y, b.y, c.y, d.y)
+		cull[g + 2] = Vector4(a.z, b.z, c.z, d.z)
+		cull[g + 3] = Vector4(a.w, b.w, c.w, d.w)
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
 
 
-## How far from its centre body i of the lens list (rows of four, lens.gdshaderinc) reaches: a
-## sphere its radius, a cylinder and a box their corners'. A tenth of a millimetre over it, far over
+## A ball round body i of the lens list (rows of four, lens.gdshaderinc), its radius in w: a
+## sphere's own, a cylinder's and a box's out to their corners. A tenth of a millimetre over it, far over
 ## what the last bits of the float sums of lens_cull's tests could take off: they pass every body
 ## the ray can meet.
-static func _lens_reach(rows: PackedVector4Array, i: int) -> float:
-	var r1 := rows[4 * i + 1]
-	var r3 := rows[4 * i + 3]
-	var reach: float
-	match int(rows[4 * i].w + 0.5):
-		0:
-			reach = r1.w
-		3:
-			reach = Vector2(r1.w, r3.w).length()
-		_:
-			reach = Vector3(r1.w, rows[4 * i + 2].w, r3.w).length()
-	return reach + 1e-4
+static func _lens_ball(rows: PackedVector4Array, i: int) -> Vector4:
+	var c := rows[4 * i]
+	var kind := int(c.w + 0.5)
+	c.w = rows[4 * i + 1].w
+	if kind == 3:
+		c.w = Vector2(c.w, rows[4 * i + 3].w).length()
+	elif kind != 0:
+		c.w = Vector3(c.w, rows[4 * i + 2].w, rows[4 * i + 3].w).length()
+	c.w += 1e-4
+	return c
 
 
 var _lens_toys := [PackedVector4Array(), PackedVector4Array()]
@@ -774,17 +775,27 @@ static func pack(C: Vector4, E1: Vector4, E2: Vector4) -> Transform3D:
 			Vector3(E2.y, E2.z, E2.w))
 
 
-## Two orthonormal vectors of R^4 tangent to the space at its point C (a ball's frame: any).
-func _tangent_pair(C: Vector4) -> Array:
+## Two orthonormal vectors of R^4 tangent to the space at its point C (a ball's frame: any). They are made of the two axes
+## that the normal leans to least.
+func _tangent_pair(C: Vector4) -> Array[Vector4]:
 	var p := space.point_of(C)
 	var N := space.normal4(p[0], p[1])
-	var axes := [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)]
-	axes.sort_custom(func(a: Vector4, b: Vector4) -> bool: return absf(a.dot(N)) < absf(b.dot(N)))
-	var e1: Vector4 = axes[0] - axes[0].dot(N) * N
+	var lean := N.abs()
+	var first := 0
+	for i in [1, 2, 3]:
+		if lean[i] < lean[first]:
+			first = i
+	lean[first] = INF
+	var next := 0
+	for i in [1, 2, 3]:
+		if lean[i] < lean[next]:
+			next = i
+	var e1 := -N[first] * N
+	e1[first] += 1.0
 	e1 = e1.normalized()
-	var e2: Vector4 = axes[1] - axes[1].dot(N) * N
-	e2 = (e2 - e2.dot(e1) * e1).normalized()
-	return [e1, e2]
+	var e2 := -N[next] * N
+	e2[next] += 1.0
+	return [e1, (e2 - e2.dot(e1) * e1).normalized()]
 
 
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).

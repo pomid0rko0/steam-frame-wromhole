@@ -190,7 +190,7 @@ func _process(_d: float) -> bool:
 			if v.long and not b._long(place):
 				check("the long throat's ways at its places only", false, b.plan[b.step].y)
 				started = false
-			if main.toys.world.balls.size() != main.toys.BALLS_A.size() + 1 or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
+			if main.toys.world.balls.size() != (b.IN_THROAT[0].size() if Bench.toys_laid(place) else main.toys.BALLS_A.size() + 1) or main.toys.drop_in >= 0.0 or main.toys.launch_in >= 0.0:
 				check("the toys at their start, without the throw and the drop", false, main.toys.world.balls.size())
 				started = false
 			if main.foveation.level != v.foveation:

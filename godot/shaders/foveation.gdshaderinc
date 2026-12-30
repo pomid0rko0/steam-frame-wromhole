@@ -93,21 +93,26 @@ layout(set = 0, binding = 6) uniform sampler2D g_gravtab;
 #define LIST_ROWS(n, per) (((n) + LIST_ROW * (per) - 1u) / (LIST_ROW * (per)))     // the rows for n of a pass that takes `per` a group
 #define LIST_GROUP (gl_WorkGroupID.y * LIST_ROW + gl_WorkGroupID.x)
 // For PROBE, 64 a group: tiles of 16 x 16 texels and of 8 x 8, each first the ones whose rays need no search for the floor in the zone, then those that
-// may. For RAYS a group each, those left to it: without the search, a list an eye; those of which it is not known; those where a ray needs it. For FILL a
+// may. For RAYS a group each, those left to it: without the search, three lists an eye, by what PROBE found out of the bodies past the zone (nothing, for SORT
+// left them; some; that there are none); those of which it is not known whether a ray needs the search; those where one does. For FILL a
 // group of 8 x 8 texels each: the quarters of wide tiles, and tiles
 #define WIDE 0u
 #define NARROW 2u
 #define LEFT 4u             // and the other eye's
 #define LEFT_MAY 6u
 #define LEFT_FLOOR 7u
-#define FILLS_WIDE 8u
-#define FILLS 9u
+#define LEFT_LISTED 8u
+#define LEFT_BARE 10u
+#define FILLS_WIDE 12u
+#define FILLS 13u
 #define NONE uint(LISTS)
 layout(set = 0, binding = 7, std430) buffer Tiles {
 	uint list[LISTS][4];
 	uint tiles[];
 } cut;
 #define ROOM uint(fovp.room.x)
+// The bodies the rays of the tiles of LEFT_LISTED may meet (lens_some), beside them: in the place of FILL's lists, whose tiles are with their rows
+#define TILE_BODIES(l, n) cut.tiles[((l) + FILLS_WIDE - LEFT_LISTED) * ROOM + (n)]
 // a tile: x | y << 10 | eye << 20, in tiles of 8 x 8, of a wide one its first
 #define TILE_AT(t) uvec2((t) & 1023u, ((t) >> 10) & 1023u)
 #define TILE_EYE(t) (((t) >> 20) & 1u)
@@ -145,6 +150,15 @@ layout(push_constant, std430) uniform Work {
 void count_copy(float n);
 #endif
 
+#ifdef RAYS
+// RAYS in three more ways, each a pipeline of its own (foveation.gd's _build): over every tile there is, no list; over those of LEFT_LISTED; and of LEFT_BARE,
+// without the bodies' part of the program, a third of it
+layout(constant_id = 1) const bool ALL = false;
+layout(constant_id = 2) const bool LISTED = false;
+layout(constant_id = 3) const bool BARE = false;
+#define LENS_LISTED LISTED
+#define LENS_NONE BARE
+#endif
 #include_geo_and_look
 
 // the texture's alpha where the texel shows the sky: the farthest a half float holds, past any
@@ -863,6 +877,56 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define MET_WHERE 3u        // geo_floor's: 0 past the zone, 1 in it, 2 before it or without it
 #define MET_FLOOR 4u        // the floor, else the sky
 #define MET_A 8u            // on universe A's side
+// radians: the rays of a tile that is one thing turn by TURN at most off the middle one's. So the quarters of a wide one that turn by four times that and more
+// seldom are, and go to RAYS untried
+#define TURN 0.5
+#define WHIRL (4.0 * TURN)
+// between how many lines, less one, all of a tile's past the zone are held, and radians between two of them at most
+#define FAN 2
+#define FAN_STEP 1.0
+// The bodies (lens_cull) that the rays of a tile may meet past the zone, a bit each: those near the plane of its lines that the lines do not all pass on one
+// side. e: the eye (EYE(0, v)); t0: the middle ray's t; the rest as in main. Each line touches a circle round the centre, of the radius b its ray passes at. For a body's
+// middle at C from the centre, in the plane, the line at the angle a from it passes C sin a - b from it. Over an angle less than pi that is nowhere less than at both ends
+// if they are past the body on the outer side. On the inner side the most between two lines FAN_STEP apart is the ends' C sin a over cos(FAN_STEP / 2).
+// What the list promises, for whoever draws by it. No body that a ray of one of the tile's texels meets after it comes out of the zone is missing. It
+// holds more: a body is a ball of its reach here (a pillar's is four times as broad as the pillar), it may be under the horizon or behind another, and the nine's
+// spread is taken a quarter wider. A tile has a list only if all nine rays come out of the zone on one side and SORT knows that none meets the floor in it. The rest
+// may show any body of either universe: those SORT leaves to RAYS (the edge of the zone or the photon sphere goes through them, or there are no probes in so small
+// a texture), those whose rays part, and those of the passes with the search. Nor does it tell of bodies in the zone, nor of those on the line of a ray that
+// passes the zone by (lens_near).
+uint tile_bodies(vec4 e, vec3 t0, bool other, float whole0, vec2 turned, vec2 pass_, float apart) {
+	// (the tile's other rays go no more than a quarter past what the nine differ by)
+	float from = whole0 + 1.25 * turned.x, fan = 1.25 * (turned.y - turned.x), b0 = 0.5 * (pass_.x + pass_.y), db = 0.625 * (pass_.y - pass_.x);
+	vec2 d[FAN + 1];            // (sine, cosine) of the lines' angles off the eye's radial direction
+	for (int k = 0; k <= FAN; k++) d[k] = geo_sincos(mod(from + fan * float(k) / float(FAN), 2.0 * GEO_PI));
+	bool narrow = fan <= float(FAN) * FAN_STEP;
+	vec3 n = e.yzw, N = cross(n, t0);
+	bool in_a = (e.x >= 0.0) != other;
+	int i0 = in_a ? 0 : int(lens_n.x), i1 = i0 + int(in_a ? lens_n.x : lens_n.y);
+	uint some = 0u;
+	for (int g = i0 & ~3; g < i1; g += 4) {
+		vec4 x = lens_cull[g], y = lens_cull[g + 1], z = lens_cull[g + 2];
+		vec4 up = x * n.x + y * n.y + z * n.z, across = x * t0.x + y * t0.y + z * t0.z, off = x * N.x + y * N.y + z * N.z;
+		// how near a body the lines may be and miss it: by the plane, its slice there
+		vec4 reach = lens_cull[g + 3] + db + 1.25 * apart * sqrt(x * x + y * y + z * z), slice = reach * reach - off * off;
+		ivec4 i = g + ivec4(0, 1, 2, 3);
+		uvec4 may = uvec4(greaterThanEqual(slice, vec4(0.0))) * uvec4(greaterThanEqual(i, ivec4(i0))) * uvec4(lessThan(i, ivec4(i1)));
+		if (narrow) {
+			reach = sqrt(max(slice, vec4(0.0)));
+			vec4 inner = min(b0 - reach, (b0 - reach) * cos(0.5 * FAN_STEP));
+			uvec4 past = uvec4(1u), before = uvec4(1u), behind = uvec4(1u);
+			for (int k = 0; k <= FAN; k++) {
+				vec4 c = up * d[k].x - across * d[k].y;
+				past *= uvec4(greaterThan(c, b0 + reach));
+				before *= uvec4(lessThan(c, inner));
+				behind *= uvec4(lessThan(up * d[k].y + across * d[k].x, -reach));
+			}
+			may *= uvec4(1u) - max(past, max(before, behind));
+		}
+		some |= (may.x | (may.y << 1) | (may.z << 2) | (may.w << 3)) << g;
+	}
+	return some;
+}
 void main() {
 	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex, from_list = work.list.x;
 	bool on = listed < cut.list[from_list][3];
@@ -875,11 +939,18 @@ void main() {
 	// the nine's sums for the least squares: over the corners, of the place by 1, u, v and u v; over the two half way along u by 1 and u's sign; along v
 	vec4 middle = vec4(0.0), c1 = vec4(0.0), cu = vec4(0.0), cv = vec4(0.0), cuv = vec4(0.0), a1 = vec4(0.0), au = vec4(0.0), b1 = vec4(0.0), bv = vec4(0.0);
 	vec3 px = vec3(0.0);        // the texels' size by the corners': in the middle, its change to the right edge and to the lower one
-	vec3 first = vec3(0.0), from0 = vec3(0.0), dir0 = vec3(0.0);
+	vec3 first = vec3(0.0);
 	float side0 = 1.0, turn0 = 0.0;
-	vec2 far = vec2(0.0), lows = vec2(1e9, -1e9);
+	vec2 lows = vec2(1e9, -1e9);
 	uint met0 = 0u;
 	bool one = true, deep = false;
+	// their lines past the zone, if all come out of it on one side: by what angle each is turned off the middle one's (whole), between what distances from the centre
+	// they pass, and how far their planes are off its (each has the eye's radial direction in it and its own t)
+	bool through = true;
+	vec3 t0 = vec3(0.0);
+	float whole0 = 0.0, apart = 0.0;
+	vec2 turned = vec2(0.0), pass_ = vec2(1e9, -1e9);
+	bool other0 = false;
 	for (int k = 0; k < 9; k++) {
 		// the middle, the corners, half way from the middle to the edges
 		vec2 u = k == 0 ? vec2(0.0) : k < 5 ? vec2((k & 1) * 2 - 1, k < 3 ? -1 : 1) : k < 7 ? vec2(float(k) - 5.5, 0.0) : vec2(0.0, float(k) - 7.5);
@@ -898,6 +969,16 @@ void main() {
 		if (lensed) {
 			vec3 w;
 			bool told = fov_way(v, e, b, gap, sigma, ca >= 0.0, w);
+			float whole = w.x + geo_atan2(b, sqrt(max((g_prof2.x - b) * (g_prof2.x + b), 0.0)));      // (geo_exit_at)
+			if (k == 0) {
+				t0 = t;
+				whole0 = whole;
+				other0 = w.z > 0.5;
+			}
+			through = through && told && (w.z > 0.5) == other0;
+			turned = vec2(min(turned.x, whole - whole0), max(turned.y, whole - whole0));
+			pass_ = vec2(min(pass_.x, b), max(pass_.y, b));
+			apart = max(apart, length(t - t0));
 #ifdef FLOOR_IN_ZONE
 			GeoFloor f;
 			met = uint(geo_floor(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, w.x, f));
@@ -920,7 +1001,7 @@ void main() {
 				way = w.y;
 				turn = w.x;
 			}
-		}
+		} else through = false;
 		if ((met & MET_WHERE) != 1u) {
 			if (dir.z < 0.0) {
 				float to = (-g_lift - from.z) / dir.z;
@@ -935,11 +1016,8 @@ void main() {
 			turn0 = turn;
 			side0 = side;
 			first = place.xyz;
-			from0 = from;
-			dir0 = dir;
 		}
-		one = one && met == met0 && abs(turn - turn0) <= 0.5;
-		far = max(far, vec2(length(from - from0), length(dir - dir0)));
+		one = one && met == met0 && abs(turn - turn0) <= TURN;
 		// w off the middle one's, by how far each is from its own sheet's: far from the middle of a long throat w itself has not the digits
 		vec3 off = place.xyz - first;
 		if ((met0 & MET_FLOOR) != 0u) off.z = side == side0 ? side * (first.z - place.z) : side * (h - place.z) - side0 * (h - first.z);
@@ -983,25 +1061,16 @@ void main() {
 	// Not where another ray of the tile may meet the floor first: these pass over it on their way by no more than they differ. (Where only some of
 	// them come over it at all, the nearer floor and what is past it run together: a slip there shows nowhere)
 	one = one && (lows.x > 1e8 || lows.x > 0.5 * (lows.y - lows.x) + 1e-3);
-	// Nor where a body may be in the light's way past the zone, four at a time (lens_cull)
-	if (one && (met0 & MET_WHERE) == 0u) {
-		far *= 1.25;
-		int i0 = side0 > 0.0 ? 0 : int(lens_n.x), i1 = i0 + int(side0 > 0.0 ? lens_n.x : lens_n.y);
-		for (int g = i0 & ~3; one && g < i1; g += 4) {
-			vec4 x = lens_cull[g] - from0.x, y = lens_cull[g + 1] - from0.y, z = lens_cull[g + 2] - from0.z, r = lens_cull[g + 3];
-			vec4 to = max(x * dir0.x + y * dir0.y + z * dir0.z, vec4(0.0));
-			x -= to * dir0.x;
-			y -= to * dir0.y;
-			z -= to * dir0.z;
-			vec4 near = r + far.x + far.y * (to + r);
-			ivec4 b = g + ivec4(0, 1, 2, 3);
-			one = uvec4(lessThan(x * x + y * y + z * z, near * near)) * uvec4(greaterThanEqual(b, ivec4(i0))) * uvec4(lessThan(b, ivec4(i1))) == uvec4(0u);
-		}
-	}
+	// Which bodies may be in the light's way past the zone, a bit each
+	bool may_search = (from_list & 1u) != 0u, whirl = wide && !may_search && turned.y - turned.x > WHIRL;
+	uint some = through && (one || !may_search && (whirl || !wide)) ? tile_bodies(e, t0, other0, whole0, turned, pass_, apart) : ~0u;
+	if ((met0 & MET_WHERE) == 0u) one = one && some == 0u;
 	// A wide tile's quarters are tried by themselves. A narrow one's texels take a ray each, with the search if one of the nine met the floor in the zone
-	uint many = wide ? 4u : 1u, l = !on ? NONE : one ? (wide ? FILLS_WIDE : FILLS) : wide ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR : (from_list & 1u) != 0u ? LEFT_MAY : LEFT + v;
+	uint many = wide ? 4u : 1u, l = !on ? NONE : one ? (wide ? FILLS_WIDE : FILLS) : wide && !(whirl && through) ? NARROW + (from_list & 1u) : deep ? LEFT_FLOOR
+			: may_search ? LEFT_MAY : (!through ? LEFT : some == 0u ? LEFT_BARE : LEFT_LISTED) + v;
 	uint n = list_join(l, many);
 	if (l < FILLS_WIDE) for (uint j = 0u; j < many; j++) cut.tiles[l * ROOM + n + j] = (tile & ~TILE_WIDE) + (j & 1u) + ((j >> 1) << 10);
+	if (l == LEFT_LISTED + v) for (uint j = 0u; j < many; j++) TILE_BODIES(l, n + j) = some;
 	if (l != FILLS_WIDE && l != FILLS) return;
 	uint r = FILL_ROW(l, n);
 	for (uint j = 0u; j < 6u; j++) fills[r + j] = floatBitsToUint(fit[j]);
@@ -1012,8 +1081,6 @@ void main() {
 // show and what the tests ask for are in programs of their own (foveation.gd, "_marks"): even switched off they
 // would cost every texel of every frame.
 layout(constant_id = 0) const bool MARKS = false;
-// RAYS over every tile there is, no list
-layout(constant_id = 1) const bool ALL = false;
 #define FOV_PROBE 256.0         // PLACES: the pixel's place as phases over this many pixels (floor_sample.gdshader): long beside a
                                 // texel, so that the filter's mix of two neighbours' phases is the phase between them
 
@@ -1089,6 +1156,7 @@ void main() {
 	else {
 		if (n >= cut.list[l][3]) return;
 		tile = subgroupBroadcastFirst(subgroupElect() ? cut.tiles[l * ROOM + n] : 0u);
+		if (LISTED) lens_some = subgroupBroadcastFirst(subgroupElect() ? TILE_BODIES(l, n) : 0u);
 	}
 #if defined(FLOOR_MAY) || defined(FLOOR_IN_ZONE)
 	uint v = TILE_EYE(tile);
