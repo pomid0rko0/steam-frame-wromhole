@@ -4,7 +4,7 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
-## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
+## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, and where every tile is asked for all the bodies past the zone (NEAR).
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
 ## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
 
@@ -15,6 +15,10 @@ const WAIT := 4                            # frames until a picture shows what w
 const SPECK := 0.1                         # a pixel this far off shows something else
 const SPECKS := 2                          # pixels so in a picture, at most: none in 640 pictures of other seeds, but an edge finer than a
                                            # pixel (the sun's) may round to the other side
+# And in the app's throat (_own): the edge of a crate that ends in a texel four at once make up to a fifth fainter, a body they lose is gone; and a texel half of
+# which a body covers may be as far off as that or as what is behind it
+const SPECK_OWN := 0.25
+const WAYS_OWN := 20
 
 var main: Main
 var hmd
@@ -73,6 +77,13 @@ func _unit4(n: Vector3) -> Vector4:
 	return Vector4(u.x, 0, 0, 0) + Vector4(0, a.x, a.y, a.z) * u.y + Vector4(0, b.x, b.y, b.z) * u.z
 
 
+## Whether it is the app's throat, whatever its length. There the picture is compared with the one of Foveation.Shows.SINGLES, where the bodies' rings are
+## worked out for each texel by itself too, not for four at once: how light turns from one of them to the next is taken by a law that holds by the photon sphere
+## of such a throat, but by that of one as thin as an arm with a bend as wide as a house only next to it.
+func _own() -> bool:
+	return main.space.fillet == Main.FILLET
+
+
 func _arrange() -> void:
 	var sp := main.space
 	# half of them the app's own throat, at any length the menu gives; the others from one as thin as an arm to one as wide as a house, their bends as wide
@@ -103,11 +114,11 @@ func _arrange() -> void:
 		if sp.height(l, n) > 0.1:
 			break
 	var f := WormholeSpace.orthonormalize([_unit4(n), _unit4(n), _unit4(n)])
-	# toys near the throat, down to a texel wide
+	# toys near the throat, half of them right by the zone, down to a texel wide
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
 	for i in rng.randi_range(0, 8):
-		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.5 + 4.0 * rng.randf())
+		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.05 + 4.5 * rng.randf() ** 2)
 		pos.append(Vector4(at.x, at.y, at.z, sp.h * (1.0 if rng.randf() < 0.5 else -1.0)))
 		col.append(Vector4(rng.randf(), rng.randf(), rng.randf(), exp(rng.randf_range(log(0.02), log(0.4)))))
 	main.renderer.set_objects(pos, col)
@@ -219,7 +230,7 @@ func _process(_delta: float) -> bool:
 	if main.foveation.shows == Foveation.Shows.PICTURE:
 		shown = _eyes()
 		ways = _ways()
-		main.foveation.shows = Foveation.Shows.ALONE
+		main.foveation.shows = Foveation.Shows.SINGLES if _own() else Foveation.Shows.ALONE
 		return false
 	var whole := _eyes()
 	var whole_ways := _ways()
@@ -227,11 +238,12 @@ func _process(_delta: float) -> bool:
 	for i in 2:
 		var m := whole[i].compute_image_metrics(shown[i], false)
 		var specks := 0
-		if m.max > SPECK * 255.0:
+		var speck := SPECK_OWN if _own() else SPECK
+		if m.max > speck * 255.0:
 			var a := whole[i].get_data()
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
-				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
+				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > speck * 255.0)
 		if specks > SPECKS:
 			var out := OS.get_environment("OUT")
 			if out != "":
@@ -245,7 +257,7 @@ func _process(_delta: float) -> bool:
 			left_out[main.foveation.level] = n + Vector2i(off.y, off.z)
 		elif off.y > 0:
 			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written" % off.y)
-		if off.x > SPECKS:
+		if off.x > (WAYS_OWN if _own() else SPECKS):
 			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off.x)
 		worst_way = maxi(worst_way, off.x)
 	_next()

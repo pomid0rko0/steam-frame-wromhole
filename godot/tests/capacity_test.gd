@@ -145,6 +145,19 @@ func _changed(before: Image, after: Image, kind: String, mesh_red: Image, mesh_g
 	return changed
 
 
+## By how much of 255 two pictures differ at most, and how many of their pixels by over 2
+func _other(a: Image, b: Image) -> Vector2i:
+	var p := a.get_data()
+	var q := b.get_data()
+	var out := Vector2i.ZERO
+	if p == q:
+		return out
+	for i in range(0, p.size(), 3):
+		var off := maxi(maxi(absi(p[i] - q[i]), absi(p[i + 1] - q[i + 1])), absi(p[i + 2] - q[i + 2]))
+		out = Vector2i(maxi(out.x, off), out.y + int(off > 2))
+	return out
+
+
 ## Only the last body's colour changes. The view on B puts its direct image
 ## outside the lens (x/z = 0.8, the mouth ends at about 0.5). From A the
 ## same body can only be seen through the lens. In the long cylinder hide the
@@ -174,8 +187,12 @@ func _visible(balls: int, curved: bool) -> void:
 		for eye in 2:
 			var changed := _changed(shots[0][k][eye], shots[1][k][eye], kinds[k], shots[0][0][eye], shots[1][0][eye])
 			U.check("%s: last body in %s, eye %d" % [label, kinds[k], eye], changed > 0, "%d pixels" % changed)
+			var other := _other(shots[1][k][eye], shots[2][k][eye])
+			# (past the zone a texel adds up what bodies cover of it, one after another: the last digit goes by their order, and
+			# of three that share a place at once how much is whose. A body left out is off by a hundred there.)
 			U.check("%s: same %s after reordering, eye %d" % [label, kinds[k], eye],
-					shots[1][k][eye].get_data() == shots[2][k][eye].get_data())
+					other.x <= 20 and other.y <= 8 if kinds[k] == "lens" else other == Vector2i.ZERO,
+					"off by %d of 255 at most, %d pixels by over 2" % [other.x, other.y])
 
 
 func _run() -> void:

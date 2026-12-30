@@ -686,7 +686,21 @@ vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, float b, float sigma, bool ou
 			!outward && sigma < g_prof2.y ? 1.0 : 0.0);
 }
 
+// How much more the turn is for a ray whose b is a metre more (geo_xt_way's derivative, by the line it takes), next to the
+// photon sphere without bound. A ray that starts outward never comes to that sphere: next to it its turn changes by less from a node to the next than float32 tells, and
+// so its cells there are taken for no narrower than a pixel
+float geo_xt_spread(vec4 a, vec4 c, float le, float b, float gap, float sigma, bool outward) {
+	float R2 = 2.0 * g_prof.y, ends = 1.0 / ((outward ? 5e-5 : GEO_XA) + abs(sigma - g_prof2.y)) + 1.0 / (GEO_XB + geo_xt_g(le, b, gap));
+	float k = -R2 * sigma * (g_prof.x + b);         // rho0^2 - b^2
+	return (c.x - a.x) / (c.z - a.z) * ends / R2 + (sigma < g_prof2.y ? geo_exit_mc(le, outward) * g_prof.x * inversesqrt(max(k, 1e-12)) / max(k, 1e-12) : 0.0);
+}
+
 // ---------------------------------------------------------------- the floor in the zone
+// A loop that a compute pass wants left one (foveation.gdshaderinc's): written out, the search for the least margin alone was 24 copies, and the passes that look
+// for the floor a seventh longer. Godot's own shaders have no such word
+#ifndef LOOP
+#define LOOP
+#endif
 // In the ray plane the vertical is A (cos phi, sin phi). At radius r the
 // ray stays above the floor as long as |psi - phi| < acos(d/r), d = -lift/A.
 // Keep psi unwrapped until the first contact, including a complete turn.
@@ -747,7 +761,7 @@ float geo_floor_extremum(float b, float d) {
 	float h = Rout - rc;
 	if ((d < 0.0 && rc <= abs(d)) || h*h*h <= k*Rout) return Rout;
 	float a = rc, z = d < 0.0 ? abs(d) : Rout;
-	for (int i = 0; i < 24; i++) {
+	LOOP for (int i = 0; i < 24; i++) {
 		float r = 0.5 * (a + z);
 		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
 		else z = r;
@@ -801,7 +815,7 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 	float m0 = max(geo_floor_angle(d, max(g_prof.x + 2.0 * g_prof.y * se.x * se.x, abs(d))) - abs(phase + dir * pl.x), 0.0);
 	float m1 = 0.0, was = 1e9;
 	bool end = true, last = false, look = true, met = false;
-	for (int it = 0; it < 23 && look; it++) {
+	LOOP for (int it = 0; it < 23 && look; it++) {
 		geo_leg_at(g, x, pl, se);
 		float u = se.x * se.x;
 		float r = g_prof.x + 2.0 * g_prof.y * u;
@@ -960,7 +974,7 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 	float xmid = geo_leg_radius_x(g, geo_floor_extremum(b, d));
 	float xa = le >= g_prof.w ? g.xL : min(geo_leg_x(g, vec2(eye.y, sqrt(gap / (2.0*g_prof.y)))), g.xL);
 	bool incoming = le > Lc && ca < 0.0;
-	for (int leg = 0; leg < 2; leg++) {
+	LOOP for (int leg = 0; leg < 2; leg++) {
 		if (le <= Lc || (leg == 1 && sigma < g_prof2.y)) {
 			// On the cylinder turn is uniform in distance. This includes
 			// rays perpendicular to the axis: no division by axial speed.
