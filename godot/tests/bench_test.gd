@@ -109,7 +109,7 @@ func _stopping(f: int) -> void:
 		5:
 			m.press()
 			check("settings changed meanwhile: the throat's length kept is the wearer's",
-					is_equal_approx(Menu.saved_length(0.0), Main.LENGTH), "%.2f m" % Menu.saved_length(0.0))
+					is_equal_approx(U.kept(main, "throat", "length", 0.0), Main.LENGTH), "%.2f m" % U.kept(main, "throat", "length", 0.0))
 			m.select("bench")
 			U.key(KEY_ENTER, true)
 		7:

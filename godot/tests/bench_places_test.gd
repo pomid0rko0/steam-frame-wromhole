@@ -1,13 +1,15 @@
 extends SceneTree
 ## What the speed check's log and result call a place is where the head was, in whichever throat:
-## a lap of the tour at the menu's length and one at Bench.LONG (issue #360), run to its end with
+## a lap of the tour in the video's throat and one in Bench.LONG (issue #360), run to its end with
 ## SteamVR's record, as tools/frame.sh run --bench --tour does. Every frame comes late, the long throat's
 ## later, so each step has its line of either source, and the worst places are the long throat's.
-## Those lines are written once the throat is short again. Nothing here looks at the picture.
+## Those lines are written once the throat is short again. The laps' flights, and those in throats of OTHERS
+## after them, go all the way (issue #373). Nothing here looks at the picture.
 ##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_places_test.gd
 
 const U := preload("res://tests/util.gd")
 const PERIOD := 6_944_444       # ns at 144 Hz
+const OTHERS := [1.0, 20.19, WormholeSpace.LENGTH_MAX]      # m of cylinder
 
 var main: Main
 var hmd
@@ -15,6 +17,7 @@ var log := Lines.new()
 var stamp := 1_000_000_000
 var heads := {}                 # "step at s" of each frame timed: where the head was (_here)
 var last := {}                  # per step: in its last frame
+var ways := {}                  # and the head's l in each of its frames
 var frames := []                # per frame on the axis: its "tf" line's l, the head's, _here's third
 var record: Record
 
@@ -53,18 +56,18 @@ func _initialize() -> void:
 	root.add_child(main)
 
 
-## The head's l, and the part of the wormhole it is in as the menu calls it. Right at the edge
-## of two parts either will do.
+## The head's l, the part of the wormhole it is in as the menu calls it, whether the throat is long, and
+## its length. Right at the edge of two parts either will do.
 func _here() -> Array:
 	var sp := main.space
 	var l: float = main.viewer.head(main.camera.transform.origin.y)[0]
 	var parts := []
 	for a: float in [absf(l) - 1e-3, absf(l) + 1e-3]:
 		parts.append("снаружи у края" if a >= sp.L else ("на краю зоны" if a >= sp.Lc else "в горле"))
-	return [l, parts, sp.Lc > 0.25 * Bench.LONG]
+	return [l, parts, sp.Lc > 0.25 * Bench.LONG, 2.0 * sp.Lc]
 
 
-func _process(_delta: float) -> bool:
+func _process(delta: float) -> bool:
 	var b := main.bench
 	if main.warm <= Main.WARM_FOVEATION.size():
 		return false
@@ -73,6 +76,8 @@ func _process(_delta: float) -> bool:
 		b.laps = 1
 		b.tour_scale = 0.04
 		b.start()
+		for length: float in OTHERS:
+			b.tour.append_array(b._make_tour(length).filter(_flies))
 		return false
 	if b.phase == "tour":
 		if record == null:
@@ -84,6 +89,7 @@ func _process(_delta: float) -> bool:
 		if b.counting:
 			heads["%d at %.3f" % [b.step + 1, b.tour_t]] = here
 			last[b.step + 1] = here
+			ways.get_or_add(b.step + 1, []).append(here[0])
 			record.shown.append(refreshes)
 		var s := FrameTrace.Sample.new()
 		s.draw = heads.size()
@@ -105,10 +111,11 @@ func _process(_delta: float) -> bool:
 	for long: bool in [false, true]:
 		var mine := frames.filter(func(f: Array) -> bool: return f[2] == long)
 		var off := mine.filter(func(f: Array) -> bool: return not absf(f[0] - f[1]) < 0.006)
-		U.check("tf: the l of each frame on the axis, %s throat" % ("the long" if long else "the menu's"),
+		U.check("tf: the l of each frame on the axis, %s throat" % ("the long" if long else "the short"),
 				mine.size() > 200 and off.is_empty(), "%d of %d wrong: %s" % [off.size(), mine.size(), off.slice(0, 4)])
 	_misses()
 	_menu()
+	_flights(delta)
 	U.finish(self, hmd, [])
 	return true
 
@@ -133,7 +140,7 @@ func _steps() -> void:
 				n += 1
 				if not absf(told.get(i + 1, NAN) - last[i + 1][0]) < 0.051:
 					wrong.append("step %d at l %.1f m, called %.1f" % [i + 1, last[i + 1][0], told.get(i + 1, NAN)])
-			U.check("%s: the place of each step, %s throat" % [line, "the long" if long else "the menu's"],
+			U.check("%s: the place of each step, %s throat" % [line, "the long" if long else "the short"],
 					n > 50 and wrong.is_empty(), "%d of %d wrong: %s" % [wrong.size(), n, ", ".join(wrong.slice(0, 4))])
 
 
@@ -172,3 +179,29 @@ func _menu() -> void:
 			wrong.append("%s: the head at %.1f m" % [said, here[0]])
 	U.check("the menu's words for each step's worst place", n > 100 and wrong.is_empty(),
 			"%d of %d wrong: %s" % [wrong.size(), n, ", ".join(wrong.slice(0, 4))])
+
+
+## A step from one place on the axis to another.
+static func _flies(s: Bench.Step) -> bool:
+	return s.at[0] is float and s.at[0] != s.at[1]
+
+
+## The flights, frames dt apart: from where each starts to where it ends, as far from the mouths as in the
+## video's throat, no two frames in a row are further from each other than play flies.
+func _flights(dt: float) -> void:
+	var b := main.bench
+	for length: float in [Main.LENGTH, Bench.LONG] + OTHERS:
+		var n := 0
+		var wrong := []
+		for i in b.tour.size():
+			if not _flies(b.tour[i]) or not is_equal_approx(last[i + 1][3], length):
+				continue
+			n += 1
+			var ends: Array = b.tour[i].at.map(func(p: float) -> float: return p + signf(p) * 0.5 * (length - Main.LENGTH))
+			var from: float = ends[0]
+			for l: float in ways[i + 1] + [ends[1]]:
+				if not absf(l - from) < Main.FLY_SPEED * dt / b.tour_scale + 0.01:
+					wrong.append("step %d from l %.1f to %.1f m" % [i + 1, from, l])
+				from = l
+		U.check("each flight passes all of a throat of %.2f m" % length, n == 4 and wrong.is_empty(),
+				"%d flights, leaps: %s" % [n, ", ".join(wrong)])

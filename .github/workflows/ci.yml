@@ -7,11 +7,14 @@
 # (tools/stereo_parts.txt: the shares, PART=n). Those six done, two make the headset's builds, each
 # for its own kind of machine, and start them there (builds).
 # Each starts with the shaders its last run compiled (.github/actions/shaders). GitHub's machines
-# differ up to twice in speed, so what counts here is the job's time on the slow ones. A branch that
-# differs from main only in Markdown (*.md) and docs/ gets none of them, as no test reads those
-# («Что изменилось», changes); main, a version, a tag and a release always get them all. The documents'
-# links and the sections the code names are checked every time (docs), on a bare machine in seconds.
-# Artifacts are public: only publish uploads the builds, once every test here has passed. Until then
+# differ up to twice in speed, so what counts here is the job's time on the slow ones. Two pushes get
+# less, as «Что изменилось» (changes) finds by tools/ci_proof.py: a branch that differs from main only
+# in Markdown (*.md) and docs/, which no test reads, gets no tests and no builds; a pull request merged
+# into main gets the builds alone, as its own run passed every test on the very same files. A version,
+# a tag, a release, a run started by hand and "Re-run all jobs" on main always get everything. The
+# documents' links and the sections the code names are checked every time (docs), on a bare machine in
+# seconds.
+# Artifacts are public: only publish uploads the builds, once every test has passed. Until then
 # they wait in the cache, which the run's last job (all) clears of them, and the other jobs upload
 # only diagnostics. See README, «Проверки».
 # A version: the owner's button (Actions > CI > Run workflow on main, "исправление" or "новое": the
@@ -43,8 +46,7 @@ defaults:
   run:
     shell: bash
 jobs:
-  # full: whether the run builds and checks (above). The branch's own changes are those since it
-  # left main, renames as the old path and the new one (a file moved into docs/ left its old place).
+  # scope: what this run does (above), all, builds or links. The rule and its doubts: tools/ci_proof.py.
   changes:
     name: Что изменилось
     runs-on: ubuntu-24.04
@@ -53,8 +55,8 @@ jobs:
       contents: read
       actions: write   # to delete caches
     outputs:
-      full: ${{ steps.diff.outputs.full }}
-      attempt: ${{ steps.diff.outputs.attempt }}
+      scope: ${{ steps.scope.outputs.scope }}
+      attempt: ${{ steps.scope.outputs.attempt }}
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       # A spoiled cache of compiled shaders would fail every later run: a job that failed saves none,
@@ -79,16 +81,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - id: diff
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          full=true
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_REF_NAME" != main ]; then
-            files=$(git -c core.quotePath=false diff --no-renames --name-only "$(git merge-base origin/main HEAD)" HEAD)
-            echo "since main:"; echo "$files"
-            grep -q -v -E '\.md$|^docs/|^$' <<<"$files" || full=false
-          fi
-          [ $full = true ] || echo "only Markdown and docs/ differ from main: nothing to build or test" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "full=$full" >> "$GITHUB_OUTPUT"
+          answer=$(python3 tools/ci_proof.py "$GITHUB_EVENT_NAME" "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT")
+          echo "$answer" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "scope=${answer%%:*}" >> "$GITHUB_OUTPUT"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - id: tag
         if: github.event_name == 'workflow_dispatch' && inputs.version != 'нет'
@@ -138,19 +139,20 @@ jobs:
   export-tests:
     name: Проверка экспорта и установки
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
+      - run: nix develop -c python3 tools/test_ci_proof.py
       - run: tools/test_frame.sh
       - run: tools/test_export.sh
 
   stereo:
     name: Стерео-тест ${{ matrix.part }}
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -175,7 +177,7 @@ jobs:
   openxr:
     name: Приложение через OpenXR
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -195,7 +197,7 @@ jobs:
   tests:
     name: Тесты в Godot
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -214,7 +216,7 @@ jobs:
   adreno:
     name: Проверка самих тестов, компилятор шлема
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -238,7 +240,7 @@ jobs:
   ref-zone:
     name: Точность шейдеров, тела в зоне
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -253,7 +255,7 @@ jobs:
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -280,7 +282,11 @@ jobs:
   builds:
     name: Сборки ${{ matrix.target == 'steam_frame' && 'для шлема на arm64' || 'для ПК на x86_64' }}
     needs: [changes, environment, stereo]
-    if: needs.changes.outputs.full == 'true'
+    # A job skipped above skips all below it, unless they say otherwise. So where the tests are left
+    # out on purpose, builds, publish and release each name what must have passed.
+    if: >-
+      !cancelled() && needs.environment.result == 'success'
+      && (needs.stereo.result == 'success' || needs.changes.outputs.scope == 'builds')
     strategy:
       fail-fast: false
       matrix:
@@ -309,12 +315,16 @@ jobs:
           key: builds-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
 
   # A retry of a job also reruns its descendants. Since all checks descend from changes,
-  # its original attempt survives precisely when a retry reused earlier results. Keep
-  # the implicit success() on both publish and release, including the whole stereo matrix.
+  # its original attempt survives precisely when a retry reused earlier results. Every job
+  # above must have passed, the whole stereo matrix too: skipped is enough for the tests
+  # alone, and only where they were to be left out.
   publish:
     name: Публикация сборок для шлема и ПК
     needs: [changes, docs, environment, builds, export-tests, openxr, tests, adreno, ref-zone, ref, stereo]
-    if: needs.changes.outputs.full == 'true' && needs.changes.outputs.attempt == github.run_attempt
+    if: >-
+      !cancelled() && needs.changes.outputs.attempt == github.run_attempt && needs.builds.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      && (needs.changes.outputs.scope == 'builds' || !contains(needs.*.result, 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -365,11 +375,11 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  # Rehearse on every full run. Only a version publishes to Releases.
+  # Rehearse with every build. Only a version publishes to Releases.
   release:
     name: Релиз (публикация — только для версии)
     needs: [changes, publish]
-    if: needs.changes.outputs.attempt == github.run_attempt
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.changes.outputs.attempt == github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -417,7 +427,7 @@ jobs:
           fi
 
   # GitHub treats skipped required checks as passing. Only a docs-only change may
-  # skip publish (which requires every test) and the release rehearsal.
+  # skip publish (which requires every test, or the proof that they passed) and the release rehearsal.
   all:
     name: Все проверки
     needs: [changes, docs, publish, release]
@@ -439,7 +449,7 @@ jobs:
       - env:
           CHANGES: ${{ needs.changes.result }}
           DOCS: ${{ needs.docs.result }}
-          FULL: ${{ needs.changes.outputs.full }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
           ATTEMPT: ${{ needs.changes.outputs.attempt }}
           PUBLISH: ${{ needs.publish.result }}
           RELEASE: ${{ needs.release.result }}
@@ -450,8 +460,9 @@ jobs:
             echo "::error::Часть проверок осталась от другой попытки. Выбери Re-run all jobs."
             exit 1
           fi
-          case "$FULL:$PUBLISH:$RELEASE" in
-            true:success:success) echo "every check passed" ;;
-            false:skipped:skipped) echo "the documents' links are whole, nothing else to check: only Markdown and docs/ differ from main" ;;
-            *) echo "full=$FULL publish=$PUBLISH release=$RELEASE"; exit 1 ;;
+          case "$SCOPE:$PUBLISH:$RELEASE" in
+            all:success:success) echo "every check passed" ;;
+            builds:success:success) echo "the builds are ready, «Что изменилось» names the run that passed the tests on these files" ;;
+            links:skipped:skipped) echo "the documents' links are whole, nothing else to check: only Markdown and docs/ differ from main" ;;
+            *) echo "scope=$SCOPE publish=$PUBLISH release=$RELEASE"; exit 1 ;;
           esac

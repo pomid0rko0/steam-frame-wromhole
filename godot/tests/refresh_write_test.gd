@@ -81,4 +81,5 @@ func _rate(cmd: String) -> FrameRate:
 	r.xr = OpenXRInterface.new()
 	r.steam_key = "steam.app.4242"
 	r.vrcmd = cmd
+	r.settings = Settings.new()
 	return r

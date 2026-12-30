@@ -8,8 +8,8 @@ extends Node
 ## (ValveSoftware/SteamVR-for-Linux#1020). Prefer the per-app setting when available
 ## and check the measured rate because a change may take effect only at the next launch.
 ## That setting also outlives the app. The speed check only borrows the rate (borrow), and what
-## to go back to is on disk before SteamVR hears of the other one: a check cut short, however the
-## app ended, is made good by the next start (find_app_setting).
+## to go back to is on disk before SteamVR hears of the other one (RateWrite): a check cut short, however
+## the app ended, is made good by the next start (find_app_setting).
 ## A missed frame can leave SteamVR filling alternate refreshes on the same GPU,
 ## making the same scene more expensive. Avoid forcing a switch to recover (issue #99).
 ## Log the GPU clock too, since frequency changes can also affect frame time.
@@ -33,6 +33,7 @@ const FRAME_RATES := [72.0, 80.0, 90.0, 96.0, 108.0, 120.0, 144.0]   # SteamVR's
 const VRCMD := "/opt/steamvr/bin/linuxarm64/vrcmd"
 const VRSETTINGS := "/.config/openvr/config/steamvr.vrsettings"     # under $HOME
 const SETTING := "preferredRefreshRate"
+const RATE_BACK := "rate_back"   # the settings' section with what to put back, a key for each steam_key
 const DEVFREQ := "/sys/class/devfreq"                             # the kernel's clock-scaled devices
 const STEAM_HINT := "частота: SteamVR > Video >\nPer-Application Video Settings"
 # the lines status() and notes() give: here, so widest_lines() takes them all
@@ -64,6 +65,7 @@ const PARTS := ["before ours", "the eyes and the way out's table", "the floor, t
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
+var settings: Settings           # keep what this has to put back at the next start (_keep)
 var vrcmd := VRCMD
 var vrsettings := ""
 var steam_key := ""             # "steam.app.<SteamAppId>": this app's section of SteamVR's settings
@@ -154,13 +156,13 @@ func find_app_setting() -> void:
 ## it with. Any other, or none, was chosen in SteamVR since: that stays. SteamVR's file may lag behind,
 ## so SteamVR itself is asked, right here: nothing is drawn yet.
 func _make_good() -> void:
-	var kept := Menu.kept_rate(steam_key)
+	var kept: Array = settings.value(RATE_BACK, steam_key, [])
 	if kept.is_empty():
 		return
 	own = kept[0]
 	left = kept.slice(1)
 	var job := RateWrite.new()
-	job.run(vrcmd, steam_key + "." + SETTING)
+	job.run(settings, vrcmd, steam_key + "." + SETTING)
 	if job.code == 0:
 		stored = job.answer(steam_key + "." + SETTING)
 	if job.code != 0 or left.any(func(r: float) -> bool: return absf(r - stored) < 0.5):
@@ -179,7 +181,7 @@ func _exit_tree() -> void:
 	# in-flight write and any newer choice without waiting for another frame.
 	while writing:
 		_finish_write()
-	Menu._written()         # the record too: the menu, which waits for its writes, may be gone already
+	settings.close()
 
 
 func _process(delta: float) -> void:
@@ -265,7 +267,6 @@ func borrow(r: float) -> void:
 	left.append(r)
 	lent = true
 	_keep()
-	Menu._written()         # on disk before SteamVR hears of it
 	_ask(r)
 
 
@@ -290,10 +291,10 @@ func _returned() -> void:
 	_keep()
 
 
-## Kept from before SteamVR is asked for another rate till it has taken this one back.
+## Kept from before SteamVR is asked for another rate till it has taken this one back: this rate, then left.
 func _keep() -> void:
 	if steam_key != "":
-		Menu.keep_rate(steam_key, [own] + left if own > 0.0 else [])
+		settings.put(RATE_BACK, {steam_key: [own] + left if own > 0.0 else null})
 
 
 func _ask(r: float) -> void:
@@ -319,7 +320,7 @@ func _write() -> void:
 	Journal.line("refresh: setting %s.%s to %.0f" % [steam_key, SETTING, desired])
 	_write_job = RateWrite.new()
 	_write_job.hz = desired
-	_write_job.task = WorkerThreadPool.add_task(_write_job.run.bind(vrcmd, steam_key + "." + SETTING))
+	_write_job.task = WorkerThreadPool.add_task(_write_job.run.bind(settings, vrcmd, steam_key + "." + SETTING))
 	# Frame timing can be paused independently of the scene tree.
 	get_tree().process_frame.connect(_poll_write)
 
@@ -342,7 +343,9 @@ class RateWrite:
 	var code := -1
 	var output := []
 
-	func run(cmd: String, key: String) -> void:
+	func run(settings: Settings, cmd: String, key: String) -> void:
+		# First what to go back to (_keep): killed right after the command, the app leaves its record behind.
+		settings.written()
 		# Bound shutdown even if SteamVR stops responding. Allow the command
 		# three seconds, leaving the other half of Bench.RATE_WAIT for the display.
 		code = OS.execute("/usr/bin/env", ["LD_PRELOAD=", "LD_LIBRARY_PATH=" + cmd.get_base_dir(),

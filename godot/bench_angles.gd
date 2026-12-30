@@ -166,7 +166,7 @@ func _both_orders() -> void:
 
 func begin(b: Bench) -> void:
 	var main := b.main
-	main.set_length(Bench.LONG)
+	b.put_scene(Bench.LONG, Main.LIFT)
 	main.set_gravity_view(0)
 	main.foveation.set_level(5)
 	# Three balls and four cubes stay on the flat floors in every case.
