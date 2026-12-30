@@ -12,6 +12,12 @@ vec4 zone_normal(vec4 p, vec4 c, float high, vec4 up) {
 	return bend.x / rho * x - (w < 0.0 ? -bend.y : bend.y) * up;
 }
 
+// l at the space's point w high (past the zone's edge, that)
+float zone_l(float w) {
+	float over = max(abs(w) - g_prof.z, 0.0) / g_prof.y;
+	return (w < 0.0 ? -1.0 : 1.0) * (over > 0.0 ? g_prof.z + g_prof.y * (geo_asin(min(over + geo_sin(g_prof2.w), 1.0)) - g_prof2.w) : abs(w));
+}
+
 // Between the vertices and the pixels there is room for few numbers: two half floats a number, or two of -1..1 by 3e-5, which is finer from 0.06 on
 uvec4 zone_pack(vec4 a, vec4 b) { return uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw)); }
 vec4 zone_first(uvec4 a) { return vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y)); }
@@ -167,8 +173,8 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 }
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
-// meets the body. 0: it does not wind
-bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way) {
+// meets the body, and that turn. 0: it does not wind
+bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, out vec4 p, out vec4 d, out float way, out float turn) {
 	// (a way that bends much over a body wide for the throat may come to it though its line from there does not: then once more from the other half of it)
 	float t1 = abs(size) > 0.4 * g_prof.x ? (t0 < 0.2 ? 0.6 : -0.6) : -9.0;
 	float each = abs(winds), n = 0.0, apart = 1.0, sure = 0.0, last = 0.0, len = 0.0;
@@ -191,6 +197,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 	float first = n, before = n - 1.0, met = 1e9;
 	for (int i = 0; i < 160; i++) {
 		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, p, d, way)) {
+			turn = n;
 			if (n - before < 1.5) return true;
 			met = n;
 		} else before = n;
@@ -209,7 +216,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 // span's middle, one over half its width, and how far the body's centre is off the eye's direction. The stretch's records (zone_passes.gdshaderinc) q0, q1, q2 and in half
 // floats h0 to h6, and spin. The body: size, by its axes the eye's direction en, the centre's part off that, side, and w
 bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6,
-		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way) {
+		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way, out float turn) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
 	if (abs(x) > most) return false;
 	x = clamp(x, -1.0, 1.0);
@@ -226,5 +233,55 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
 	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, spin.x > 0.0 ? 0.0 : h5.w + x * (h6.w + x * h3.w), w, p, d, way);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, spin.x > 0.0 ? 0.0 : h5.w + x * (h6.w + x * h3.w), w, p, d, way, turn);
+}
+// How that point goes with the ray. To the next pixel a ray turns by some angle further off the eye's direction, and then the point goes by across a radian; and
+// round that direction, and then by far times what its unit vector across it changes by. (Both as if the way were as long there: it goes on along d to the body)
+void zone_goes(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6, vec4 en, vec4 w,
+		float way, float turn, out vec4 across, out float far) {
+	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = clamp(sn * (1.0 + 0.166666667 * sn * sn) * span.z, -1.0, 1.0);
+	float per = span.z, longer = 0.0, winds = 0.0, winds_by = 0.0;
+	if (spin.x > 0.0) {
+		float all_ = 1.0 / (spin.x + x * (spin.y + x * spin.z)), turned = all_ - spin.w;
+		longer = g_prof2.z * (all_ - 1.0 / spin.x);
+		per *= -all_ * all_ * (spin.y + 2.0 * x * spin.z) * h3.w;
+		x = (turned - 6.28318530717959 * floor(turned / 6.28318530717959 + 0.5)) * h3.w;
+	} else {
+		winds = h5.w + x * (h6.w + x * h3.w);
+		winds_by = h6.w + 2.0 * x * h3.w;
+	}
+	vec4 at = q0 + x * (q1 + x * q2), b1 = h0 + x * (h1 + x * h2);
+	float s = (way - at.w - longer - turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds) * (winds == 0.0 ? 0.0 : 1.0)) / b1.w;
+	vec4 by = per * (q1 + 2.0 * x * q2 + s * (h1 + 2.0 * x * h2 + s * h4));
+	by.z += per * turn * winds_by;
+	far = span.w + at.y + s * (b1.y + s * (h3.y + x * h4.y));
+	across = by.x * en + by.y * (t / max(off, GEO_TINY20)) + by.z * w;
+}
+// How far that point goes by the time the ray does so much of its direction, t and along, on to dt and dalong
+vec4 zone_step(vec4 t, float along, vec4 dt, float dalong, vec4 across, float far) {
+	float off2 = dot(t, t), per = inversesqrt(max(off2, GEO_TINY20)), out_ = dot(t, dt) * per;
+	return (along * out_ - dalong * off2 * per) / (off2 + along * along) * across + far * per * (dt - out_ * per * t);
+}
+// The colour of a body, own, size as zone_meets has it, where a ray going along d enters it at p from its centre, c off w's axis and high up it. up, w and the suns of universe A
+// and of B by its axes; dt_x, dalong_x and dt_y, dalong_y what the ray's direction is off that of the next pixel to the right and of the next one down
+vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 up, vec4 w, vec4 sun_a, vec4 sun_b, vec4 t, float along, vec4 dt_x, float dalong_x, vec4 dt_y, float dalong_y,
+		vec4 across, float far) {
+	float dark = 1.0;
+	vec4 n = p / size;
+	if (size < 0.0) {
+		// a cube's dark edges (body.gdshaderinc): each of the face's two pairs mixed over a pixel, over as far across them as the point on the face goes to the two next pixels
+		vec3 a = abs(p.xyz), to = vec3(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0, p.z < 0.0 ? -1.0 : 1.0);
+		n = vec4(a.x >= a.y && a.x >= a.z ? vec3(to.x, 0.0, 0.0) : (a.y >= a.z ? vec3(0.0, to.y, 0.0) : vec3(0.0, 0.0, to.z)), 0.0);
+		vec3 gx = zone_step(t, along, dt_x, dalong_x, across, far).xyz, gy = zone_step(t, along, dt_y, dalong_y, across, far).xyz, on = d.xyz / (dot(d.xyz, n.xyz) + 1e-9);
+		vec3 wide = (abs(gx - dot(gx, n.xyz) * on) + abs(gy - dot(gy, n.xyz) * on)) / -size, edge = clamp((0.96 + a / size) / max(wide, vec3(1e-5)) + 0.5, 0.0, 1.0) + abs(n.xyz);
+		dark = mix(0.45, 1.0, min(min(edge.x, edge.y), min(edge.z, 1.0)));
+	}
+	// lit in the space, as at that place in the throat: within some metres of its middle all changes from one universe's to the other's. By what of its normal, of the sun's
+	// direction and of up is along that, off its own normal N, each a unit vector
+	vec4 N = zone_normal(p, c, high, w), sun;
+	float l = zone_l(high + dot(p, w));
+	sun = mix(sun_b, sun_a, look_side(l));
+	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
+	return dark * look_body(own, per * inversesqrt(max(dot(sun, sun) - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
+			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d), l);
 }

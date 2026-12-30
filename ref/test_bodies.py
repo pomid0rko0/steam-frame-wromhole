@@ -14,6 +14,7 @@ And which cells are drawn loses nothing: many rays at a body, from eyes and to b
 import concurrent.futures
 import math
 import os
+import re
 import sys
 import time
 import in_flake  # noqa: F401
@@ -24,6 +25,8 @@ from scipy import integrate, optimize
 from geo import Space, plane_rhs
 from inputs import APP, LAYOUT
 import test_gpu as tg
+
+LOOK = {k: np.array([float(x) for x in v.split(',')]) for k, v in re.findall(r'const (?:float|vec3) LOOK_(\w+) = (?:vec3\()?([-\d., ]+)\)?;', (tg.SHADERS / 'look.gdshaderinc').read_text())}
 
 # Throats (rho0, R, the cylinder's length), metres. Length below 0: the fillets meet at a crease.
 SHAPES = [(3, 1, 8), (3, 1, 0), (3, 1, 80), (3, 1, -1.2), (3, 0.25, 8), (3, 0.03, 2), (0.3, 1, 4), (1, 3.5, 3),
@@ -86,12 +89,16 @@ ISSUE_118 = (
      (-0.46341801178264197, -0.8494516072021121, -0.1029589565421848, 0.23038048234370104),
      0.3, (-0.5864788537320075, 0.645062996044689, -0.48983291565496095)),
 )
+SKEW = 0.5                   # rad: how far askew the pixels lie of the way off the eye's direction
+STILL = 1.05e-5              # rad: a quarter of ZONE_LEAST (zone_launch)
+FINE = 2e-7                  # rad: to either side of a ray, for how fast its point goes
+COLOUR = 0.004               # one of 255
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
 # evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
-PIXEL = f'const float PIXEL = {3.0 * APART};' + '''
+PIXEL = f'const float PIXEL = {3.0 * APART}; const vec2 SKEW = vec2({math.cos(SKEW)}, {math.sin(SKEW)});' + '''
 layout(local_size_x = 64) in;
 layout(binding = 12) uniform sampler2D ways_tex;
 layout(binding = 13) uniform sampler2D halves_tex;
@@ -132,12 +139,20 @@ void main() {
 		if (!(sum > 0.0) || any(lessThan(b, vec3(-sum * (1e-5 + 1e-6 / (row(n + 3).y * (row(n + 4).y - row(n + 4).x))))))) continue;
 		vec3 D = at * (b / sum);
 		vec4 p, dp;
-		float way;
+		float way, turn;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope, zone_slope_most(row(n + 6))), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
-				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way)) return;
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), p, dp, way, turn)) return;
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
-		o[4 * at_] = vec4(1.0, way, 0.0, 0.0);
+		// (its colour as zone_bodies.gdshader has it, with the next pixels some way askew)
+		vec4 across, along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, a0 = vec4(0.0), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
+		float far, off_ = length(along_t);
+		vec4 q = row(n + 5), round_ = other * vec4(-D.z * t + D.y * u, 0.0) * axes, ex = (SKEW.x * D.x * along_t + SKEW.y * length(D) * round_) / off_, ey = (-SKEW.y * D.x * along_t + SKEW.x * length(D) * round_) / off_;
+		zone_goes(along_t, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), q, row(n), row(n + 1), row(n + 2), row(n + 6), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3),
+				half_row(n + 4), half_row(n + 5), zone_first_unit(en_w), zone_second_unit(en_w), way, turn, across, far);
+		vec3 colour = zone_colour(vec3(1.0), zb.body[i + 1].x, p, dp, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, up, zone_second_unit(en_w), look_sun4(1e6) * axes, look_sun4(-1e6) * axes,
+				along_t, D.x, PIXEL * ex, -PIXEL * SKEW.x * off_, PIXEL * ey, PIXEL * SKEW.y * off_, across, far);
+		o[4 * at_] = vec4(1.0, way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
 		o[4 * at_ + 1] = zb.body[i] + axes * p;
 		o[4 * at_ + 2] = axes * dp;
 		o[4 * at_ + 3] = axes * N;
@@ -271,7 +286,7 @@ class Pixels:
                 o = o[o[:, 0, 0] > 0.5]
                 if len(o):
                     met = o[np.argmin(o[:, 0, 1])].astype(float)
-                    met[0] = 1, met[0, 2], met[0, 1], 0
+                    met[0] = 1, met[0, 2], met[0, 1], met[0, 3]          # (the colour's two halves, the way, its blue)
             out.append(met)
         return *out, n
 
@@ -556,6 +571,43 @@ def shades(S, sol, way, en, t, o):
     return np.array([np.linalg.norm(tg.unit(o[2]) - to), min(np.linalg.norm(o[3] - N), np.linalg.norm(o[3] + N))])
 
 
+def colours(S, el, alpha, en, t, ball, C, E, size, o):
+    """The body's colour at the answer's point by the look's own numbers and the space's (look.gdshaderinc, body.gdshaderinc), and the answer's."""
+    X, d = o[1], tg.unit(o[2])
+    l, N = tg.l_of(S, X), tg.normal4(S, X)
+    k = np.clip((l + min(1.5, S.L)) / (2 * min(1.5, S.L)), 0, 1)
+    k = k * k * (3 - 2 * k)
+    dark, across = 1.0, False
+    if ball:
+        n = (X - C) / size
+    else:
+        box = np.array([(X - C) @ e for e in E[:3]]) / size
+        f = int(np.argmax(np.abs(box)))
+        n = np.sign(box[f]) * E[f]
+        # how far across the face its point goes to the next pixels, as fast as it does there
+        wide = np.zeros(3)
+        for ask in (SKEW, SKEW + 0.5 * math.pi):
+            to = []
+            for h in (FINE, -FINE):
+                turn = h * math.sin(ask) / max(math.sin(alpha), 1e-9)
+                y = Way(S, el, float(np.clip(alpha + h * math.cos(ask), 0, math.pi)), float(o[0, 2]) + 0.1).sol(np.array([float(o[0, 2])]))
+                to.append(embed(S, y[0], y[2], en, math.cos(turn) * t + math.sin(turn) * np.cross(en, t))[0])
+            step = (to[0] - to[1]) * (1.5 * APART / FINE)
+            step = step - d * (step @ n) / (d @ n)
+            wide += [abs(step @ e) / size for e in E[:3]]
+        # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever, STILL to each side,
+        # all the images there still are take less than a fiftieth of a pixel: the passes have one ray for them, which goes nowhere)
+        re, narrow = float(S.r(abs(el))), S.rho0 if S.Lc > 0 else S.rmin
+        across = max(np.delete(wide, f)) > 2.0 or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < STILL
+        dark = min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f)
+    flat = lambda v: tg.unit(v - (v @ N) * N)
+    n, sun, up = flat(n), flat(k * np.r_[LOOK['SUN_A'], 0] + (1 - k) * np.r_[LOOK['SUN_B'] * (-1, 1, 1), 0]), flat(np.array([0, 0, 1.0, 0]))
+    zenith, horizon = (0.45 * (k * LOOK[v + '_A'] + (1 - k) * LOOK[v + '_B']) for v in ('ZENITH', 'HORIZON'))
+    want = (horizon + (zenith - horizon) * (0.5 + 0.5 * (n @ up)) + 0.75 * LOOK['SUN'] * max(n @ sun, 0.0) + 0.25 * (1 - np.clip(-(n @ d), 0, 1)) ** 3)
+    got = np.r_[np.array([o[0, 1]], 'f4').view('f2').astype(float), o[0, 3]]
+    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got
+
+
 def nearest(S, sol, o, en, t):
     """How near the ray comes to the answer's point about its length, and where."""
     x = np.linspace(max(o[0, 2] - 0.1, 0.0), sol.t[-1], 2001)
@@ -696,7 +748,7 @@ def shape_checks(i, shape, cases, seed, uploads):
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     passes = Pixels(ctx, uploads)
     t0 = time.time()
-    wrong, met, err, ill, fine, most, share, light = [], 0, np.zeros(3), 0, 0, 0, [], np.zeros(2)
+    wrong, met, err, ill, fine, most, share, light, tint = [], 0, np.zeros(3), 0, 0, 0, [], np.zeros(2), []
     for k, (row, sol, s, g, body) in enumerate(data):
         o, every, n = passes.ask(S, row, rng)
         most = max(most, passes.most)
@@ -737,6 +789,11 @@ def shape_checks(i, shape, cases, seed, uploads):
             light = np.maximum(light, off)
             if not (off <= LIGHT).all():
                 why = f'met at {o[0, 2]:.5f} m, the light there {off[0]:.1e} rad off, the normal {off[1]:.1e}'
+        if m and not why and (ball or k % 4 == 0):
+            want, got_ = colours(S, el, alpha, en, t, ball, C, E, size, o)
+            tint.append(float(np.abs(want - got_).max()))
+            if tint[-1] > COLOUR:
+                why = f'met at {o[0, 2]:.5f} m, its colour there {np.round(got_, 3)}, not {np.round(want, 3)}'
         if e:
             err = np.maximum(err, e[:3])
             share.append(e[0])
@@ -750,7 +807,7 @@ def shape_checks(i, shape, cases, seed, uploads):
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
-          f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
+          f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
           f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
