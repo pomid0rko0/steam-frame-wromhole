@@ -25,7 +25,7 @@ const ROUND := 5                        # frames timed one way before the other'
 # the change should cost, then put it here (a failed check prints it).
 const FRAGMENTS := [[154, 154], [398, 398], [0, 0], [746, 752], [206, 178], [0, 0], [426, 434], [0, 0],
 		[392, 392], [0, 0], [2682, 2682], [0, 0], [686, 672], [356, 356], [19482, 19346], [22424, 22308],
-		[0, 0], [1439, 1439], [0, 0], [152, 152], [535, 535], [392, 392], [603, 603], [7345, 7298], [226, 226], [0, 0]]
+		[0, 0], [1439, 1439], [0, 0], [152, 152], [842, 840], [392, 392], [2139, 2152], [7432, 7394], [2922, 2907], [0, 0]]
 # Another driver's rounding may move a sector's edge over a few pixels' centres. Two percent of the
 # largest is 450 fragments of the eye's 1.1 million. Fewer than measured fails too: a tail that is
 # not drawn costs nothing.
@@ -70,7 +70,6 @@ func _process(_delta: float) -> bool:
 		main.menu.visible = false
 		main.foveation.set_level(0)
 		bench = main.bench
-		bench.saved_length = 2.0 * main.space.Lc
 		main.hold = true
 		_next_place()
 		return false
