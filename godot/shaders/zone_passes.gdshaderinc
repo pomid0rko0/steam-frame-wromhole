@@ -334,9 +334,8 @@ void main() {
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
-			near = min(near + 0.5 * (to.y - from.y), GEO_PI);
-			float parts = ceil(near / 0.5);
-			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(near * ((2.0 * m + 1.0) / parts - 1.0), near / parts, body_at), 0.5 * (from + to), bent);
+			float around = min(near + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), GEO_PI), parts = ceil(around / 0.5);
+			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(around * ((2.0 * m + 1.0) / parts - 1.0), around / parts, body_at), 0.5 * (from + to), bent);
 		} else NEAR_LOOP for (; turn <= ends.y + reach; turn += each) {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
 			vec2 xs = zone_places_of(turn - reach, turn + reach, from, to);
@@ -419,7 +418,8 @@ void main() {
 	}
 	// (on the cylinder, unrolled, by how much further round that is)
 	if (k == 2) len_nearer = len + ((code >> 8 & 1u) != 0u ? -1.0 : 1.0) * q.slack_round * g_prof.x * g_prof.x * z.cyl.x / length(dp);
-	vec3 beside = normalize(cross(geo_normal(vec4(p.xy, 0.0, p.z)).xyw, dp));
+	// (the cylinder goes on straight past its end, where that place may be)
+	vec3 beside = normalize(cross(k == 2 ? vec3(p.xy, 0.0) : geo_normal(vec4(p.xy, 0.0, p.z)).xyw, dp));
 	float passes = dot(to - p, beside), short_ = k == 2 ? beside.z : abs(dot(to - p, dp)) / length(dp);
 	// Where the body may be entered from there (zone_window): that is t = -1..1, by the metres of the way. (What those are of a fillet's x changes many times over
 	// next to a narrow throat)
@@ -480,7 +480,7 @@ void main() {
 		float there = z.at2.x + max(z.dl2 * (q.C.w - z.l2) - q.reach, 0.0) * z.cyl.x;
 		came = max(there, comes.x + 2.0 * GEO_PI * ceil((there - comes.y) / (2.0 * GEO_PI)));
 	}
-	if (spins) came = uintBitsToFloat(zn.at[2u * n + 1u].x) - GEO_PI;
+	if (spins) came = uintBitsToFloat(zn.at[2u * n + 1u][j]) - GEO_PI;
 	if (through) came = 0.0;
 	ways[at + 3u] = vec4(came, 0.0, 0.0, short_);
 	ways[at + 4u] = vec4(lens.xy, passes, winds);
@@ -607,15 +607,21 @@ void main() {
 	if (!alone) {
 		// Which of them the body may be entered in: by three axes along the space at its centre, a cube's own, about the way of a cell's middle ray, at the place next to the
 		// centre, what the cell's rays are off that way is between two edges to each side, and a cube three. Seen along the way these are two shapes without hollows,
-		// and those that do not meet lie to two sides of a line along an edge of one of them. And of the parts of a way each has only what is entered in it
+		// and those that do not meet lie to two sides of a line along an edge of one of them. And of the parts of a way each has only what is entered in it: not what its
+		// rays are in as it starts, nor what they are all to one side of as long as it lasts. That is by all four axes of R^4, as past a sharp bend a way goes along the fourth
 		bool cube = zone_cube(i);
 		vec3 to_en, to_t, to_u, to_w;
+		vec4 en4 = vec4(1.0, 0.0, 0.0, 0.0), t4 = vec4(0.0, 1.0, 0.0, 0.0), u4 = vec4(0.0, 0.0, 1.0, 0.0), w4 = vec4(0.0, 0.0, 0.0, 1.0);
 		if (cube) {
 			mat4 axes = mat4(zb.body[ZONE_BODY * i + 2u], zb.body[ZONE_BODY * i + 3u], zb.body[ZONE_BODY * i + 4u], zb.body[ZONE_BODY * i + 5u]);
-			to_en = (vec4(en, 0.0) * axes).xyz;
-			to_t = (vec4(t, 0.0) * axes).xyz;
-			to_u = (vec4(u, 0.0) * axes).xyz;
-			to_w = vec3(axes[0].w, axes[1].w, axes[2].w);
+			en4 = vec4(en, 0.0) * axes;
+			t4 = vec4(t, 0.0) * axes;
+			u4 = vec4(u, 0.0) * axes;
+			w4 = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
+			to_en = en4.xyz;
+			to_t = t4.xyz;
+			to_u = u4.xyz;
+			to_w = w4.xyz;
 		} else {
 			vec4 N = geo_normal(q.C);
 			vec3 n3 = vec3(dot(N.xyz, en), dot(N.xyz, t), N.w), e = normalize(cross(n3, abs(n3.z) < 0.7 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), h = cross(n3, e);
@@ -624,8 +630,7 @@ void main() {
 			to_u = vec3(1.0, 0.0, 0.0);
 			to_w = vec3(0.0, e.z, h.z);
 		}
-		// (how far the space bends off those three within a ball)
-		float size = 1.01 * zone_size(i), least = min(g_prof.y, g_prof2.z), off_space = size < least ? size * size / (least + sqrt((least - size) * (least + size))) : size, x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
+		float size = 1.01 * zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
 		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
 		vec3 p2 = side.xyz * (a2.xyz + x * b2.xyz);
 		// (the cylinder's other turns that may meet it are along that)
@@ -634,13 +639,18 @@ void main() {
 			round_ = turn * length(vec2(2.0 * GEO_PI * g_prof.x, wound.x));
 			p0.z += turn * (wound.x + x * (wound.y + x * wound.z));
 			x0.z += turn * hx * (wound.y + 2.0 * x * wound.z);
-			free = turns < 4.0 * q.reach ? 2.0 * q.reach : 0.0;
+			free = turns < 4.0 * q.reach ? q.reach + max(abs(further.x), max(abs(further.y), abs(further.z))) : 0.0;
 		}
-		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * (abs(lo.y) + abs(lo.z)), hi.x + x * (hi.y + x * hi.z) + hx * (abs(hi.y) + abs(hi.z))) - round_ + vec2(-0.01, 0.01);
-		ends = free > 0.0 ? vec2(-1.2, 1.2) : clamp(ends / max(p1.w, 1e-6), -1.2, 1.2);
+		// from where to where of the way next to it a pixel takes it for entered (zone_meets), for any of the cell's rays; and how far they are there by x: off a parabola's
+		// line, and the way off the line between the two
+		float more = hx * (2.0 * abs(x) + hx);
+		vec2 ends = vec2(lo.x + x * (lo.y + x * lo.z) - hx * abs(lo.y) - more * abs(lo.z), hi.x + x * (hi.y + x * hi.z) + hx * abs(hi.y) + more * abs(hi.z)) - round_ + vec2(-0.01, 0.01);
+		ends = free > 0.0 ? vec2(-1.1, 1.1) : clamp(ends / max(p1.w, 1e-6), -1.1, 1.1);
+		vec3 start = p0.xyz + ends.x * (p1.xyz + ends.x * p2), end = p0.xyz + ends.y * (p1.xyz + ends.y * p2), start_x = x0.xyz + ends.x * x1.xyz, end_x = x0.xyz + ends.y * x1.xyz;
+		float bow = hx * hx * (length(c.xyz) + 1.1 * length(c1.xyz) + abs(turn * wound.z)) + 1.21 * hx * length(b2.xyz), sag = 0.25 * (ends.y - ends.x) * (ends.y - ends.x) * length(p2);
 		// (from within it is the way out)
 		vec4 eye = vec4(EYE(4, v).x * en, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - q.C;
-		bool out_of = dot(eye, eye) > q.reach * q.reach && (code & ZONE_THROUGH) == 0u;
+		bool out_of = dot(eye, eye) > q.reach * q.reach && free == 0.0;
 		bool over_floor = g_lift + EYE(4, v).x * en.z > 0.0, quarters = false;
 		uint left = lit, part_ = 0u;
 		NEAR_LOOP for (int n_ = 0; n_ < 160; n_++) {
@@ -678,31 +688,21 @@ void main() {
 			// winds for ever a texel of the floor is as much of what winds less, and would not hide them)
 			float up = other * (at.y * t.z + at.x * u.z), least = length(vec2(en.z, max(abs(up) - h, 0.0))), lowest = geo_atan2(-up, -en.z);
 			bool apart = over_floor && least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3);
-			vec3 more = vec3(0.0);
-			vec2 in_ = vec2(-1e9);
-			for (int l = 0; l < 7; l++) more += abs(g[l]);
-			for (int j = 0; j < 6; j++) {
-				vec3 line = j < 5 ? lines[j] : d;
-				float r = 0.0;
-				for (int l = 0; l < 7; l++) r += abs(dot(g[l], line));
-				if (j < 5) apart = apart || abs(dot(P, line)) > r + size * (cube ? abs(line.x) + abs(line.y) + abs(line.z) : length(line));
-				else {
-					// Along the way it is entered on the piece, or not: between where the first and the last of the cell's rays come in, a cube's by the last of its three near faces
-					if (cube) {
-						// (the third power is left out here too, and a face that it goes along may be anywhere)
-						vec3 per3 = 1.0 / max(abs(d), vec3(1e-9)), to_face = (-sign(d) * P - size) * per3, bent = to_face * to_face * o2 * sign(d) * per3;
-						to_face -= clamp(bent, -0.25 * abs(to_face), 0.25 * abs(to_face));
-						vec3 slack = (abs(g[0]) + abs(g[1]) + abs(g[5]) + abs(g[6]) + abs(to_face) / over * (abs(g[2]) + abs(g[3])) + 0.3 * abs(bent) / per3) * per3 + 0.02;
-						for (int f = 0; f < 3; f++) if (abs(P[f]) + more[f] + 3.0 * abs(d[f]) > size) in_ = max(in_, to_face[f] + vec2(-slack[f], slack[f]));
-						// (and it is entered later if there the space has bent out of it, past the face along the normal)
-						float far = length(P + in_.y * d) + length(more);
-						if (far >= least || far * far > size * (least + sqrt((least - far) * (least + far)))) in_.y = 1e9;
-					} else {
-						float far = length(P - dot(P, d) * per * d), spread = length(more), near = max(far - spread, 0.0);
-						in_ = -sqrt(per * max(size * size - vec2(near * near, (far + spread) * (far + spread) + off_space * off_space), 0.0)) + vec2(-r, r) * per - dot(P, d) * per;
-					}
-					apart = apart || (out_of && (s + in_.y < ends.x || s + in_.x > ends.y));
-				}
+			for (int j = 0; j < 5; j++) {
+				float r = size * (cube ? abs(lines[j].x) + abs(lines[j].y) + abs(lines[j].z) : length(lines[j]));
+				for (int l = 0; l < 7; l++) r += abs(dot(g[l], lines[j]));
+				apart = apart || abs(dot(P, lines[j])) > r;
+			}
+			// where the middle ray is at the two ends, and how far off that the others are
+			vec4 T4 = at.y * t4 + at.x * u4, F4 = at.y * u4 - at.x * t4;
+			float off0 = q.side + start.y, off1 = q.side + end.y;
+			vec4 A = start.x * en4 + off0 * T4 - q.side * t4 + start.z * w4, B = end.x * en4 + off1 * T4 - q.side * t4 + end.z * w4;
+			vec4 A_by = abs(start_x.x * en4 + start_x.y * T4 + start_x.z * w4) + abs(off0) * (h * abs(F4) + 0.5 * h * h * abs(T4)) + bow;
+			vec4 B_by = abs(end_x.x * en4 + end_x.y * T4 + end_x.z * w4) + abs(off1) * (h * abs(F4) + 0.5 * h * h * abs(T4)) + bow, by = max(A_by, B_by) + sag + free * abs(w4);
+			if (cube) apart = apart || (out_of && all(lessThan(abs(A) + A_by, vec4(0.98 * size)))) || any(greaterThan(max(min(A, B), -max(A, B)) - by, vec4(size)));
+			else {
+				vec4 go = B - A;
+				apart = apart || (out_of && length(A) + length(A_by) < 0.98 * size) || length(A + clamp(-dot(A, go) / max(dot(go, go), 1e-12), 0.0, 1.0) * go) > size + length(by);
 			}
 			if (quarters) {
 				if (apart) cut[m >> 5u] |= 1u << (m & 31u);

@@ -22,9 +22,10 @@ vec2 zone_of_unit(uint a) { return vec2(float(a & 0xffffu), float(a >> 16u)) * (
 uvec4 zone_pack_unit(vec4 a, vec4 b) { return uvec4(zone_unit(a.xy), zone_unit(a.zw), zone_unit(b.xy), zone_unit(b.zw)); }
 vec4 zone_first_unit(uvec4 a) { return vec4(zone_of_unit(a.x), zone_of_unit(a.y)); }
 vec4 zone_second_unit(uvec4 a) { return vec4(zone_of_unit(a.z), zone_of_unit(a.w)); }
-// (how a way goes next to a body: less than 4 m for its half of that)
-uvec4 zone_pack_slope(vec4 a, vec4 b) { return uvec4(zone_pack_unit(0.25 * a, b).xy, zone_pack(a, b).zw); }
-vec4 zone_slope(uvec4 a) { return 4.0 * zone_first_unit(a); }
+// (how a way goes next to a body, in shares of the most of the four: that is a half float)
+float zone_slope_most(vec4 a) { vec4 b = abs(a); return unpackHalf2x16(packHalf2x16(vec2(1.001 * max(max(b.x, b.y), max(b.z, b.w)), 0.0))).x; }
+uvec4 zone_pack_slope(vec4 a, vec4 b) { return uvec4(zone_pack_unit(a / max(zone_slope_most(a), GEO_TINY20), b).xy, zone_pack(a, b).zw); }
+vec4 zone_slope(uvec4 a, float most) { return most * zone_first_unit(a); }
 
 // A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. So a cell goes past its span by a hair more than that, past radians:
 // pixel is how wide a pixel is. What is there shows what the span's last ray does (zone_pixel's most: how far that is in halves of the span)

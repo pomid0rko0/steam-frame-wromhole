@@ -44,11 +44,6 @@ func set_head(l: float, n: Vector3, axes: Array, at: Vector3) -> void:
 	_head = [l, n, axes, at]
 
 
-## Its point of R^4 (before the first frame, the throat's middle).
-func head() -> Vector4:
-	return _space.embed(_head[0], _head[1]) if not _head.is_empty() else _space.embed(0.0, Vector3.RIGHT)
-
-
 ## The row of the eye at off in the space of the camera cam, for that head: the head moved by the way between
 ## them in the room, as everything here moves (WormholeSpace.geodesic).
 static func row(sp: WormholeSpace, head: Array, cam: Transform3D, off: Vector3) -> PackedFloat32Array:
