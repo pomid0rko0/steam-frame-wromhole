@@ -124,6 +124,17 @@ static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = [
 	tree.quit(1 if fails > 0 else 0)
 
 
+## What the kernel says of this thread: the line of that file that begins so. (Read whole, such a file is
+## empty: its size is 0.)
+static func kernel(file: String, begins: String) -> String:
+	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
+	while f:
+		var line := f.get_line()
+		if line.begins_with(begins) or line == "":
+			return line.trim_prefix(begins)
+	return ""
+
+
 ## Take down a simulated headset and controller trackers: left up at exit, they abort Godot, and the
 ## exit status would say nothing.
 static func unplug(hmd: XRInterface, trackers: Array) -> void:
