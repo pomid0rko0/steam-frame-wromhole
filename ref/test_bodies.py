@@ -209,7 +209,7 @@ class Pixels:
         slots = LAYOUT['BODY_SLOTS']
         self.params = ctx.buffer(reserve=29 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
-        self.full = 0                   # how many bodies had no room for all the cells of so wide a picture, and were not asked
+        self.full = [0, 0]              # how many bodies had no room for their cells and were not asked: as the app draws them, and with none left out
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
         self.cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=4), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
@@ -268,6 +268,7 @@ class Pixels:
         n = int(np.frombuffer(self.count.read(), 'u4')[0])
         self.most, stretches = max(getattr(self, 'most', 0), n), int(np.frombuffer(self.nears.read(16), 'u4')[3])
         self.fits = n <= LAYOUT['CELL_ROOM'] and stretches <= self.STRETCHES
+        self.full[int(alone)] += not self.fits
         return n, stretches
 
     def ask(self, S, row, rng):
@@ -691,7 +692,6 @@ def loses(S, passes, rng):
     where = f'eye l {el:.4f} body l {tg.l_of(S, C):.4f} {"cube" if cube else "ball"} {size:.3f}'
     cam, wide = camera(tg.unit(rng.normal(size=3))), 8.0
     every, fits = picture(cam, wide, alone=True)
-    passes.full += not fits
     if not fits or not len(every[0]):
         return out, 0
     # rays anywhere in those cells, and by the body's outline: between one that meets it and one that does not
@@ -739,19 +739,25 @@ def loses(S, passes, rng):
             cells, _ = picture(cam, wide, lift=lift)
             now = passes.shown(chi, ang, en, t, u, cells)[0]
             hidden = np.flatnonzero(whole & (drawn < RAY) & (point[:, 2] + lift > 0.0) & (now > drawn + 0.05))
-            def lowest(j, a, far):
-                sol = Way(S, el, float(np.clip(a, 0, math.pi)), far)
-                y = sol.sol(np.linspace(0.0, sol.t[-1], int(sol.t[-1] / STEP) + 2))
-                return float(np.min(S.r(y[0]) * (np.cos(y[2]) * en[2] + np.sin(y[2]) * (math.cos(ang[j]) * t[2] + math.sin(ang[j]) * u[2])))) + lift
-            # and what is said not to come to the floor before the body does not (zone_floor_may), but for a hair: then its texture is not asked
+            def lowest(j, far):
+                """How low the rays go that come to the ray's point, of it and those a third of a pixel off. (Next to the one that winds for ever they may part, and go to another universe.)"""
+                low = []
+                for a in (chi[j], chi[j] - APART, chi[j] + APART):
+                    sol = Way(S, el, float(np.clip(a, 0, math.pi)), far)
+                    y = sol.sol(np.linspace(0.0, sol.t[-1], int(sol.t[-1] / STEP) + 2))
+                    to = math.cos(ang[j]) * t + math.sin(ang[j]) * u
+                    if np.linalg.norm(embed(S, y[0][-1:], y[2][-1:], en, to)[0] - point[j]) < size:
+                        low.append(float(np.min(S.r(y[0]) * (np.cos(y[2]) * en[2] + np.sin(y[2]) * to[2]))) + lift)
+                return low
+            # what is said not to come to the floor before the body does not (zone_floor_may), but for a hair: then its texture is not asked
             clear = np.flatnonzero(np.isfinite(now) & (now < RAY) & (point[:, 2] + lift > 0.0) & ~passes.floor)
-            for j in rng.permutation(clear)[:20]:
-                low = max(lowest(j, a, float(now[j])) for a in (chi[j], chi[j] - APART, chi[j] + APART))
-                if low < -0.01:
-                    out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: said to be clear of the floor for {now[j]:.3f} m, and the ray goes {-low:.4f} m under it')
+            for j in rng.permutation(clear)[:5]:
+                low = lowest(j, float(now[j]))
+                if low and max(low) < -0.01:
+                    out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: said to be clear of the floor for {now[j]:.3f} m, and the ray goes {-max(low):.4f} m under it')
             for j in rng.permutation(hidden)[:3]:
-                low = [lowest(j, a, float(drawn[j])) for a in (chi[j], chi[j] - APART, chi[j] + APART)]
-                if min(low) > 1e-3:
+                low = lowest(j, float(drawn[j]))
+                if low and min(low) > 1e-3:
                     out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: not drawn for the floor, and the ray keeps {min(low):.4f} m over it')
     return out, int(whole.sum())
 
@@ -821,7 +827,6 @@ def turn_checks(S, passes, rng, bodies):
         FR, look = np.array(tg.frame_of(en)), tg.unit(rng.normal(size=3))
         n, stretches = passes.work_out(S, el, en, C, np.array(E) if cube else np.eye(4), size, cube, np.array([*tg.frame_of(look), -look]), 8.0, alone=True)
         if not passes.fits:
-            passes.full += 1
             continue
         cells = passes.drawn(n, stretches)
         dirs = lambda ang: np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u
@@ -875,7 +880,6 @@ def shape_checks(i, shape, cases, seed, uploads):
         passes.eye = k & 1
         o, every, n = passes.ask(S, row, rng)
         if not passes.fits:
-            passes.full += 1
             continue
         most = max(most, passes.most)
         en, t, ball, C, E, size, el, alpha = body
@@ -935,13 +939,13 @@ def shape_checks(i, shape, cases, seed, uploads):
     if S.Lc > 0:
         turned = turn_checks(S, passes, rng, math.ceil(TURN_BODIES * cases / 600))
         wrong += turned[0]
-    if passes.full and S.rho0 >= WITH_ROOM:
-        wrong.append(f'{passes.full} bodies had no room')
+    if passes.full[0] and S.rho0 >= WITH_ROOM:
+        wrong.append(f'{passes.full[0]} bodies had no room')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full} had no room; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

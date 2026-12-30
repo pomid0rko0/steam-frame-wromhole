@@ -71,8 +71,10 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		float r2 = dot(p, p);
 		if (i > 0) {
 			vec4 a = abs(p);
-			on = abs(size < 0.0 ? max(max(a.x, a.y), max(a.z, a.w)) - half_ : 0.5 * (r2 - half_ * half_) / half_) < zone_near(m.x + t * m.w, pixel);
-			if (on) break;
+			float most = max(max(a.x, a.y), max(a.z, a.w)), goes = size < 0.0 ? dot(step(vec4(most), a) * sign(p), d) : dot(p, d);
+			on = abs(size < 0.0 ? most - half_ : 0.5 * (r2 - half_ * half_) / half_) < zone_near(m.x + t * m.w, pixel);
+			// (from far off it may have come to where the way leaves the body: then back from there to where it enters)
+			if (on && (leaves ? goes > 0.0 : goes < 0.0)) break;
 		}
 		if (size < 0.0) {
 			// a cube is between two planes across each of its axes, and so along the normal of the space
@@ -129,9 +131,10 @@ bool zone_floor_may(float lift, float r, float up, float across, float turned) {
 // bends. Its lowest point is found among some places, and then by halves of t: by which way the lower side falls, or if there is nothing between the two sides there, by which way
 // they come together. The metres bound it too. t: there it is entered then, about; last: past that turn it is not in it any more. n is by as much too early as the lowest point
 // may be off, and that may be many turns; sure: the first turn after a point that is in it. No turn from there to last is out of it
-const int ZONE_PLACES = 6;
+const int ZONE_PLACES = 6, ZONE_HALVES = 7;
 bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n, inout float last, out float sure, out float t) {
-	const float each = 2.2 / float(ZONE_PLACES - 1);
+	// (the last place asked is so near the lowest point, and a little)
+	const float each = 2.2 / float(ZONE_PLACES - 1), near = 1.05 * each / float(1 << (ZONE_HALVES - 1));
 	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = (m.z - m.x) / len, on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
 	sure = 1e20;
 	vec4 per = winds * w;
@@ -160,7 +163,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 		}
 	}
 	float lo = at - each, hi = at + each;
-	for (int i = 0; i < 6 + more; i++) {
+	for (int i = 0; i < ZONE_HALVES + more; i++) {
 		float x = 0.5 * (lo + hi), low = start + x * on, up = end + x * on, dlow = on, dup = on;
 		vec4 q = a0 + x * (a1 + x * a2), dq = a1 + 2.0 * x * a2;
 		if (size < 0.0) {
@@ -182,8 +185,8 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 		// (as good as in it: it may be so within the last step)
 		float apart = low - up;
 		if (apart <= 0.0) sure = min(sure, low);
-		low -= 0.0075 * abs(dlow);
-		if (apart < 0.0075 * abs(dlow - dup) + 1e-6) {
+		low -= near * abs(dlow);
+		if (apart < near * abs(dlow - dup) + 1e-6) {
 			if (low < best) { best = low; at = x; }
 			latest = max(latest, up);
 		}
