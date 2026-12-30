@@ -28,6 +28,7 @@ const PASSES := 3
 # The centre's height, m, with the throat's floor in the room: a hollow under the feet, and the ridge
 # between the room's floor and the throat's, too steep there for a cube to rest (issue #336).
 const LOW: Array[float] = [1.0, -1.5]
+const LONG: Array[float] = [Main.LENGTH, 30.0]      # m: and its lengths as the height closes it on them
 const GAP := 0.3                # rad: from one ball there to the next, round the throat; a cube between two
 # On the Frame (4a82adf, 144 Hz, ten passes of the scene in the air, issue #222) a usual frame while the row is
 # held was 10 700 lines then and took 2.2 ms. With the physics half as dear again, 26 000 lines at most, none of
@@ -50,7 +51,8 @@ var last := {}                  # the last frame (_after)
 var frames: Array[Dictionary] = []   # this pass's, since the row was first held
 var passes: Array[Array] = []
 var low: Array[Array] = []      # the same with the throat lowered, a pass for each of LOW
-var lowering: Array = []        # and the height's
+var lowering: Array = []        # and the height's, from above and with the toys along the throat's floor, by its length
+var closing: Array[Array] = []
 
 
 ## A node processed before all the others or after them.
@@ -179,9 +181,9 @@ func _hold(button: StringName, end: float) -> void:
 ## The start of a pass: the room's own toys, asleep as they are in play, then more in the throat, on its
 ## floor if it has one. The same down to the physics' fraction of a step and the frame rate's line
 ## once a second.
-func _scene(lift: float) -> void:
+func _scene(lift: float, length := Main.LENGTH) -> void:
 	main.menu.set_open(false)
-	main.set_length(Main.LENGTH)
+	main.set_length(length)
 	main.set_lift(lift)
 	main.place(Main.START_POS, Main.START_FORWARD)
 	main.rate.t = 0.0
@@ -231,7 +233,23 @@ func _pass(lift: float) -> Array:
 	return frames.duplicate()
 
 
-## The height held from BenchPlay.HIGH down onto the toys, all that the game keeps, and on till the throat is closed: its frames.
+## The height held down till the throat is closed: its frames.
+func _down() -> Array:
+	U.check("the menu has the throat's height", main.menu.select("lift"))
+	await _wait(0.2)
+	frames.clear()
+	left.set_input(&"dpad_left", true)
+	for i in roundi((main.space.lift - BenchPlay.CLOSED + 1.0) * RATE):       # a metre a second (Menu.LiftRow)
+		await process_frame
+		if main.space.lift < BenchPlay.CLOSED + 0.01:
+			break
+	left.set_input(&"dpad_left", false)
+	U.check("held, the height gets to %.1f m" % BenchPlay.CLOSED, main.space.lift < BenchPlay.CLOSED + 0.01, "%.2f m" % main.space.lift)
+	await _wait(PAUSE)
+	return frames.duplicate()
+
+
+## From BenchPlay.HIGH onto the toys, all that the game keeps, under the throat.
 func _lower() -> Array:
 	main.menu.set_open(false)
 	main.set_length(Main.LENGTH)
@@ -245,18 +263,7 @@ func _lower() -> Array:
 	U.check("all the game's toys lie under the throat, the cubes asleep", world.balls.size() == BallWorld.MAX_BALLS and world.cubes.size() == BallWorld.MAX_CUBES
 			and world.cubes.all(BallWorld.asleep), "%d balls, %d cubes" % [world.balls.size(), world.cubes.size()])
 	main.menu.set_open(true)
-	U.check("the menu has the throat's height", main.menu.select("lift"))
-	await _wait(0.2)
-	frames.clear()
-	left.set_input(&"dpad_left", true)
-	for i in roundi((BenchPlay.HIGH - BenchPlay.CLOSED + 1.0) * RATE):       # a metre a second (Menu.LiftRow)
-		await process_frame
-		if main.space.lift < BenchPlay.CLOSED + 0.01:
-			break
-	left.set_input(&"dpad_left", false)
-	U.check("held, the height gets to %.1f m" % BenchPlay.CLOSED, main.space.lift < BenchPlay.CLOSED + 0.01, "%.2f m" % main.space.lift)
-	await _wait(PAUSE)
-	return frames.duplicate()
+	return await _down()
 
 
 func _run() -> void:
@@ -272,6 +279,9 @@ func _run() -> void:
 	for lift in LOW:
 		low.append(await _pass(lift))
 	lowering = await _lower()
+	for length: float in LONG:
+		await _scene(LOW[-1], length)
+		closing.append(await _down())
 	_report()
 	U.finish(self, hmd, [left, right])
 
@@ -354,6 +364,8 @@ func _report() -> void:
 	U.check("lowered: the cubes are all in the throat", on.size() > 4.0 * RATE and on.all(func(f: Dictionary) -> bool:
 			return f.in_zone.y == BallWorld.MAX_CUBES), "%d frames" % on.size())
 	_late("lowered: ", lowering, "lift")
+	for i in LONG.size():
+		_late("%.0f m of throat closed on the toys along its floor: " % LONG[i], closing[i], "lift")
 	if same:
 		var engine := _engine()
 		U.check("the engine's work in no frame takes as long as %.1f yardsticks in every pass" % ENGINE, engine[0][0] < ENGINE,
