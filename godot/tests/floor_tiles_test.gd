@@ -75,12 +75,12 @@ func _unit4(n: Vector3) -> Vector4:
 
 func _arrange() -> void:
 	var sp := main.space
-	# half of them the app's own throat, at any length the menu gives
+	# half of them the app's own throat, at any length the menu gives; the others from one as thin as a finger to one as wide as a house, their bends too
 	var radius := Main.THROAT_RADIUS
 	var fillet := Main.FILLET
 	if rng.randf() < 0.5:
-		radius = exp(rng.randf_range(log(0.5), log(8.0)))
-		fillet = exp(rng.randf_range(log(0.2), log(8.0)))
+		radius = exp(rng.randf_range(log(0.05), log(8.0)))
+		fillet = exp(rng.randf_range(log(0.2), log(16.0)))
 	var length := exp(rng.randf_range(log(0.5), log(WormholeSpace.LENGTH_MAX))) if rng.randf() < 0.8 else 0.0
 	sp.set_profile(radius, 0.5 * length + fillet, fillet)
 	sp.lift = rng.randf_range(-1.0, 1.0) * sp.Rout
@@ -94,7 +94,9 @@ func _arrange() -> void:
 	_mask(rng.randf_range(0.6, 1.1) if case % 4 == 3 else 0.0)
 	var l := 0.0
 	var n := Vector3.ZERO
-	for attempt in 1000:
+	# as long as it takes: under the floor no eye is ever (Viewer.keep_head_up), and the rays are not made for one. Over a throat that is nearly all under
+	# the floor few places are left
+	while true:
 		l = rng.randf_range(-1.0, 1.0)
 		l = signf(l) * (absf(l) * (sp.L + 2.0) if rng.randf() < 0.5 else minf(absf(l) * 3.0, sp.L))
 		n = Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
