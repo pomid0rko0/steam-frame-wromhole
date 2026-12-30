@@ -10,8 +10,8 @@ extends SceneTree
 ##    the speed check
 ## 5. the pictures: the floor yellow (1 g) far out and under the mouth (1.03 g), the sky
 ##    untouched (but for what comes through the throat); arrows drawn over the view with view 2
-## 7. After moving the centre, field-line images reach a distant floor, are
-##    absent below it, and return as the floor cuts through the throat.
+## 7. After moving the centre, field-line images reach a distant floor, stand over the floor
+##    with the whole throat under it, none seen through it, and stand in the throat as the floor cuts through it.
 ## 8. a window made larger is filled to its corners with the same view
 ## With a prefix, saves the pictures it checks.
 
@@ -194,8 +194,10 @@ func _picture_checks() -> void:
 	var high := _diff(pics.high_floor, pics.high_lines, 0.0, 1.0)
 	var low := _diff(pics.low_floor, pics.low_lines, 0.0, 1.0)
 	var cut := _diff(pics.cut_floor, pics.cut_lines, 0.0, 1.0)
-	U.check("field lines after moving the throat: at 70 m, none under the floor, then in the opening",
-			high.y > 0.01 and low.x == 0.0 and cut.y > 0.01,
+	# (they stand 10 m off: the floor nearer than that, the lowest quarter of the view, shows none)
+	var through := _diff(pics.low_floor, pics.low_lines, 0.75, 1.0)
+	U.check("field lines after moving the throat: at 70 m, over the floor with the throat 10 m under it, then in the opening",
+			high.y > 0.01 and low.y > 0.01 and through.x == 0.0 and cut.y > 0.01,
 			"%.2f%%, %.2f%%, %.2f%% of pixels changed" % [100.0 * high.y, 100.0 * low.y, 100.0 * cut.y])
 
 

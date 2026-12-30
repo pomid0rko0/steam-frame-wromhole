@@ -115,12 +115,19 @@ def field_lines():
     says = [[-0.008, 0.068, 1, 0, -0.008, 0.068], [0.068, -0.008, 1, 0, 0.068, -0.008]]
     heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106]]
     none = [-1, -1, -1, 0, 0, 0]
-    top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
+    top, reach = field.start(v), int(curved.Rout + v['reach'])
 
     def way(p):
         t = field.force(*p)
         t = t / max(np.linalg.norm(t), 1e-300)
         return np.array([t[0], t[1] / curved.r_of(p[0])])
+
+    def onto(p, step):
+        b = way(p + step / 2 * way(p))
+        return p + step * way(p + step / 2 * b)
+
+    def over(p):
+        return curved.r_of(p[0]) * np.cos(p[1]) + curved.lift
 
     def corners(p, out, across, up):
         # points (out, across) metres off p, along the direction up and across it
@@ -129,20 +136,22 @@ def field_lines():
     for side in (1, -1):
         for i in range(-reach, reach + 1):
             points = [np.array([side * (np.hypot(i, top) - curved.Rout + curved.L), np.arctan2(i, top)])]
-            while curved.r_of(points[-1][0]) * np.cos(points[-1][1]) + curved.lift > 1e-9:
+            last = False
+            while not last:
                 p = points[-1]
-                step = min(0.2, np.hypot(p[0], curved.rho0 * np.sin(p[1])))
-                if step < 1e-6:
+                zero = np.hypot(p[0], curved.rho0 * np.sin(p[1]))
+                if zero < 1e-6:
                     break
-                a = way(p)
-                b = way(p + step / 2 * a)
-                to = p + step * way(p + step / 2 * b)
-                low, high = 0.0, 1.0
-                for _ in range(40 if curved.r_of(to[0]) * np.cos(to[1]) + curved.lift < 0 else 0):
-                    middle = (low + high) / 2
-                    q = p + middle * (to - p)
-                    low, high = (middle, high) if curved.r_of(q[0]) * np.cos(q[1]) + curved.lift > 0 else (low, middle)
-                points.append(p + high * (to - p))
+                # what is left to the floor or the place without gravity, once that is within two steps, evenly divided
+                left = min(0.4, zero)
+                lands = over(onto(p, left)) <= 0
+                low = 0.0
+                for _ in range(40 if lands else 0):
+                    middle = (low + left) / 2
+                    low, left = (middle, left) if over(onto(p, middle)) > 0 else (low, middle)
+                step = left / np.ceil(left / 0.2)
+                last = lands and step == left
+                points.append(onto(p, step))
             points = np.array(points)
             d = np.diff(points, axis=0) * np.c_[np.ones(len(points) - 1), curved.r_of(points[1:, 0] / 2 + points[:-1, 0] / 2)]
             along = np.r_[0, np.cumsum(np.linalg.norm(d, axis=1))]
@@ -321,12 +330,12 @@ class Curved(unittest.TestCase):
 
     def test_field_lines(self):
         check = patch.object(view.field, 'check', CHECK)
-        for lift in (5.0, 1.0, -2.0):
+        for lift in (5.0, 1.0, -2.0, -5.64):
             data = scene(False)
             data['lift'] = lift
             curved.load(data)
             data['view'] = {'lines': field_lines()}
-            for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
+            for limits, right in (({'MAX_ASIDE': field.MAX_ASIDE}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_SIZE': 1.0}, False), ({'MAX_TILT': 1.1}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
                 text = io.StringIO()

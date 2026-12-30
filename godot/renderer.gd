@@ -60,7 +60,7 @@ const PILLAR_COLOR := Color(0.55, 0.45, 0.38)
 const BOX_COLOR := Color(0.42, 0.48, 0.58)
 # Field lines (docs/gravity.md, «Показ»). Leave room in each chunk for arrows
 # as well as the strip. A line crossing a chunk boundary must keep its outline.
-const LINE_TOP := 2.0           # m over the curved zone's top
+const LINE_TOP := 2.0           # m over the top of the curved zone, if the floor is no higher: _field_line
 const LINE_REACH := 3.0         # m beyond the zone radius along chart y
 const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
 const LINE_DS := 0.2            # m: the steps a line is traced and drawn in
@@ -1003,41 +1003,56 @@ static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
 	return Vector2(t.x, t.y / sp.r(p.x))
 
 
+## A step of ds m along the field from p: third-order Runge-Kutta.
+static func _field_step(sp: WormholeSpace, p: Vector2, ds: float) -> Vector2:
+	var k1 := _field_dir(sp, p)
+	var k2 := _field_dir(sp, p + 0.5 * ds * k1)
+	var k3 := _field_dir(sp, p + 0.75 * ds * k2)
+	return p + ds * ((2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0)
+
+
+static func _over_floor(sp: WormholeSpace, p: Vector2) -> float:
+	return sp.r(p.x) * cos(p.y) + sp.lift
+
+
+## The lines are for who stands on the floor as much as for the throat: they start Rout + LINE_TOP over
+## the floor and over the throat's centre, whichever is higher. Measured from the centre alone, they
+## would go under the floor with it.
+##
 ## Along the field by arc length. r cos a is non-increasing: its derivative
 ## has the sign of -(r' f' cos² a + f/r sin² a). Stop at the floor or at
 ## a zero of the field. The latter are at l = sin a = 0: a step no longer
 ## than the distance to them in the cylinder metric, with all its stages
-## inside it (third-order Runge-Kutta), reaches one without stepping past it.
+## inside it (_field_step), reaches one without stepping past it. What is left of
+## a line before either end is divided evenly: a hair's length left over would have no
+## direction in single precision, and the line's end would be turned at random.
 static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
-	var top := sp.Rout + LINE_TOP
-	if top + sp.lift <= 0.0:
-		return []
+	var top := sp.Rout + LINE_TOP + maxf(-sp.lift, 0.0)      # over the centre
 	var p := Vector2(side * (Vector2(y, top).length() - sp.Rout + sp.L), atan2(y, top))
 	var pts := [[p.x, p.y, _force(sp, p).length()]]
 	while true:
-		var ds := minf(LINE_DS, Vector2(p.x, sp.rho0 * sin(p.y)).length())
-		if ds == 0.0:
+		var zero := Vector2(p.x, sp.rho0 * sin(p.y)).length()
+		if zero == 0.0:
 			break
-		var k1 := _field_dir(sp, p)
-		var k2 := _field_dir(sp, p + 0.5 * ds * k1)
-		var k3 := _field_dir(sp, p + 0.75 * ds * k2)
-		var q := p + ds * ((2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0)
-		var hit := sp.r(q.x) * cos(q.y) + sp.lift <= 0.0
-		if hit:
+		# how far the line goes on: to its end if that is within two steps, evenly divided then
+		var left := minf(2.0 * LINE_DS, zero)
+		# (a metre along a line is at most a metre down)
+		var lands := _over_floor(sp, p) < left and _over_floor(sp, _field_step(sp, p, left)) <= 0.0
+		if lands:
 			var a := 0.0
-			var z := 1.0
+			var z := left
 			for _it in 16:
 				var m := 0.5 * (a + z)
-				var v := p.lerp(q, m)
-				if sp.r(v.x) * cos(v.y) + sp.lift > 0.0:
+				if _over_floor(sp, _field_step(sp, p, m)) > 0.0:
 					a = m
 				else:
 					z = m
-			q = p.lerp(q, a)
-		pts.append([q.x, q.y, _force(sp, q).length()])
-		if hit:
+			left = a
+		var ds := left / ceilf(left / LINE_DS)
+		p = _field_step(sp, p, ds)
+		pts.append([p.x, p.y, _force(sp, p).length()])
+		if lands and ds == left:
 			break
-		p = q
 	return pts
 
 
@@ -1073,10 +1088,10 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 		var rr := sp.r(0.5 * (a[0] + b[0]))
 		var d := Vector2(b[0] - a[0], (b[1] - a[1]) * rr)
 		var len := d.length()
-		while len > 0.0 and next <= s + len:
+		while next < s + len:       # (none at the very end: there may be no field to point along)
 			var f := (next - s) / len
 			var at := Vector2(lerpf(a[0], b[0], f), lerpf(a[1], b[1], f))
-			var t := d / len
+			var t := _force(sp, at).normalized()       # (its step's chord turns aside where the field bends)
 			var side := Vector2(-t.y, t.x)
 			var c := _gravity_color(lerpf(a[2], b[2], f))
 			# the coloured triangle, and the outline's round it: (along t, across) from where it stands
