@@ -3,7 +3,7 @@ extends SceneTree
 ##   godot --path . --headless -s res://tests/physics_cost_test.gd
 ## tests/length_hold_test.gd counts the lines of script such a frame runs. What a line costs it cannot see: with the
 ## answers of the hot functions in arrays, as many lines took a third as long again (issue #386). Time by itself says
-## nothing on a machine of any speed, busy with other tests. So a frame's is told in yardsticks, a fixed piece of script run
+## nothing on a machine of any speed, busy with other tests. So a frame's is told in yardsticks (yardstick.gd), a fixed piece of script run
 ## right after it, half as long as it, and of both only the time on the processor counts (_ran): by the clock it is the other
 ## programs that would be measured. The simulation repeats to the last bit, and of its heaviest frames in PASSES of it the
 ## median is judged.
@@ -11,6 +11,7 @@ extends SceneTree
 ## the menu's row held does. They gather, pile up and stay awake.
 
 const U := preload("res://tests/util.gd")
+const Yardstick := preload("res://tests/yardstick.gd")
 const RATE := 144.0
 const PASSES := 6
 const HEAVY := 0.05             # the share of the frames that is judged: the headset is late in the heaviest
@@ -24,6 +25,9 @@ func _initialize() -> void:
 	for lift: float in MOST:
 		var runs := range(PASSES).map(func(_k: int) -> Array: return _pass(lift))
 		U.check("the centre at %.1f m: every pass is the same simulation" % lift, runs.all(func(run: Array) -> bool: return run[2] == runs[0][2]))
+		# one stale now and then is no harm, a clock that counts in milliseconds would tell nothing
+		var stale: int = runs.map(func(run: Array) -> int: return run[1].count(0.0)).max()
+		U.check("the centre at %.1f m: the kernel tells the time on the processor" % lift, stale < 0.01 * runs[0][1].size(), "%d of %d times none for the yardstick" % [stale, runs[0][1].size()])
 		var least := range(runs[0][0].size()).map(func(i: int) -> Array:
 				return [runs.map(func(run: Array) -> float: return run[0][i]).min(), i])
 		least.sort()
@@ -35,7 +39,7 @@ func _initialize() -> void:
 		costs.sort()
 		var cost: float = costs[costs.size() / 2]
 		U.check("the centre at %.1f m: the toys' physics is cheap enough in its heaviest frames" % lift, cost < MOST[lift],
-				"%.2f yardsticks in the heaviest %d of %d; the least time of the last %.1f ms" % [cost, heavy.size(), least.size(), least[-1][0]])
+				"%.2f yardsticks in the heaviest %d of %d; the least time of the last %.1f ms; %s" % [cost, heavy.size(), least.size(), least[-1][0], OS.get_processor_name()])
 	U.finish(self)
 
 
@@ -65,7 +69,7 @@ func _pass(lift: float) -> Array:
 			world.carry(Lc)
 		world.step(1.0 / RATE, no)
 		var b := _ran()
-		_yardstick()
+		Yardstick.run(8)
 		times.append(b - a)
 		yards.append(_ran() - b)
 	var state := []
@@ -84,88 +88,3 @@ static func _ran() -> float:
 static func _low(sp: WormholeSpace, angle: float) -> Vector3:
 	var z := -sp.lift / sp.rho0 - 0.02          # settle brings it up from there
 	return Vector3(sqrt(1.0 - z * z) * cos(angle), sqrt(1.0 - z * z) * sin(angle), z)
-
-
-## Script of the kinds the physics is made of, always the same: bodies moved in small steps, pairs of them looked at, and what
-## touches gathered in objects and gone over in rounds. As varied as the physics on purpose. A loop of sums speeds up more
-## than the physics does where the processor is free, and the measure would stretch by a tenth.
-func _yardstick() -> void:
-	for _again in 8:
-		_yard_once()
-
-
-func _yard_once() -> void:
-	var things: Array[Thing] = []
-	for i in 8:
-		var t := Thing.new()
-		t.name = str(i)
-		t.at = Vector3(sin(i), cos(2.0 * i), 0.1 * i)
-		things.append(t)
-	for t in things:
-		var s := _yard_move(t.at, t.speed, 0.007)
-		t.at = s[0]
-		t.speed = s[1]
-		t.axes = Basis(t.axes.x, 0.01).orthonormalized() * t.axes if t.speed.length() > 0.001 else t.axes
-	var centres := things.map(func(t: Thing) -> Vector3: return t.at)
-	var found: Array[Touch] = []
-	for i in things.size():
-		for j in range(i + 1, things.size()):
-			var d: Vector3 = centres[j] - centres[i]
-			if d.length() < things[i].size + things[j].size:
-				var touch := Touch.new()
-				touch.a = things[i]
-				touch.b = things[j]
-				touch.way = d.normalized()
-				touch.group = things[i].name + " " + things[j].name
-				touch.frame = Basis(touch.way, touch.way.cross(Vector3.UP), Vector3.UP)
-				found.append(touch)
-	for _round in 4:
-		for touch in found:
-			touch.push()
-	var deepest := {}
-	for touch in found:
-		if not deepest.has(touch.group) or touch.given.x > deepest[touch.group].given.x:
-			deepest[touch.group] = touch
-
-
-class Thing:
-	var name := ""
-	var at := Vector3.ZERO
-	var speed := Vector3(0.1, 0.2, 0.3)
-	var axes := Basis.IDENTITY
-	var size := 0.7
-
-
-class Touch:
-	var a: Thing
-	var b: Thing
-	var way: Vector3
-	var group: String
-	var frame: Basis
-	var given: Vector3
-
-	func push() -> void:
-		var miss := (b.speed - a.speed) * frame
-		var all := given - 0.2 * miss
-		if all.x < 0.0 or Vector2(all.y, all.z).length() > 0.5 * all.x:
-			all = Vector3(maxf(all.x, 0.0), 0.0, 0.0)
-		var more := frame * (all - given)
-		given = all
-		a.speed -= 0.001 * more
-		b.speed += 0.001 * more
-
-
-## A step in a bent field, by the midpoint.
-func _yard_move(x: Vector3, u: Vector3, seconds: float) -> Array:
-	var f := _yard_field(x)
-	var half := x + 0.5 * seconds * u
-	var g := _yard_field(half)
-	var pull := Vector3(g[0], g[1], 0.5 * (f[2] + g[2]))
-	return [x + seconds * (u + 0.5 * seconds * pull), (u + seconds * pull).limit_length(1.0)]
-
-
-func _yard_field(x: Vector3) -> PackedFloat64Array:
-	var r := sqrt(x.x * x.x + x.y * x.y + 1.0)
-	var bend := cos(clampf(r - 1.0, 0.0, 1.0))
-	var k := -bend / (r * r)
-	return PackedFloat64Array([k * x.x, k * x.y, -sin(x.z) / r])
