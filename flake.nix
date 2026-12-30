@@ -221,6 +221,7 @@
               p.monado
               gitMinimal
               gh
+              openssl
               procps
               util-linux
               unzip

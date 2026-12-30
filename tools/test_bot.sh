@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# tools/bot.sh: what a command run through it sends to GitHub comes from the bot and never from the
+# owner, whose own gh login and git password are here too. GitHub is a stand-in that checks the key's
+# signature as the real one does. What the real one lets a bot do is not tested here.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/repo.sh"
+mkdir -p "$REPO/.wt/.out"
+box=$(mktemp -d "$REPO/.wt/.out/test-bot.XXXXXX")
+trap 'kill $github 2>/dev/null || true; rm -rf "$box"' EXIT
+failed=0
+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: «$2», expected «$3»"; failed=1; fi; }
+
+# the owner's own access, which must not be used
+export HOME=$box/home XDG_CONFIG_HOME=$box/config GH_CONFIG_DIR=$box/gh GIT_CONFIG_GLOBAL=$box/gitconfig
+unset GH_TOKEN GITHUB_TOKEN
+mkdir -p "$HOME" "$GH_CONFIG_DIR"
+printf 'http_unix_socket: %s\n' "$box/s" > "$GH_CONFIG_DIR/config.yml"
+printf 'github.com:\n    user: owner\n    oauth_token: owner-token\n' > "$GH_CONFIG_DIR/hosts.yml"
+git config --global credential.helper '!printf "username=owner\npassword=owner-token\n"; :'
+
+git init -q "$box/tree"
+git -C "$box/tree" remote add origin git@github.com:someone/some-repo.git
+mkdir "$box/tree/tools"
+cp "$ROOT/tools/"{bot,repo}.sh "$box/tree/tools/"
+bot() { (cd "$box/tree" && tools/bot.sh "$@"); }
+
+openssl genrsa -traditional -out "$box/app.pem" 2048 2>/dev/null
+openssl rsa -in "$box/app.pem" -pubout -out "$box/app.pub" 2>/dev/null
+openssl genrsa -traditional -out "$box/other.pem" 2048 2>/dev/null
+cat > "$box/github.py" <<'P'
+import base64, http.server, json, os, socketserver, subprocess, sys, time
+box = sys.argv[1]
+def raw(s): return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+def is_app(header):
+    kind, _, jwt = header.partition(" ")
+    if kind != "Bearer" or jwt.count(".") != 2: return False
+    text, signature = jwt.rsplit(".", 1)
+    open(box + "/signature", "wb").write(raw(signature))
+    good = subprocess.run(["openssl", "dgst", "-sha256", "-verify", box + "/app.pub", "-signature", box + "/signature"],
+                          input=text.encode(), capture_output=True).returncode == 0
+    says = json.loads(raw(text.split(".")[1]))
+    return good and says["iss"] == "123" and says["iat"] <= time.time() < says["exp"] <= time.time() + 600
+class GitHub(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def answer(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        who, ask = self.headers.get("Authorization", ""), (self.command, self.path)
+        code, out = 404, {"message": "Not Found"}
+        if ask == ("GET", "/user"): code, out = 200, {"login": who.split(" ")[-1]}
+        elif not is_app(who): code, out = 401, {"message": "Bad credentials"}
+        elif ask == ("GET", "/app"): code, out = 200, {"slug": "some-bot"}
+        elif ask == ("GET", "/repos/someone/some-repo/installation") and not os.path.exists(box + "/removed"):
+            code, out = 200, {"id": 7}
+        elif ask == ("POST", "/app/installations/7/access_tokens") and json.loads(body) == {"repositories": ["some-repo"]}:
+            code, out = 201, {"token": "bot-token", "permissions": {"contents": "write", "metadata": "read"}}
+        data = json.dumps(out).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    do_GET = do_POST = answer
+socketserver.ThreadingUnixStreamServer(box + "/s", GitHub).serve_forever()
+P
+python3 "$box/github.py" "$box" &
+github=$!
+for _ in $(seq 100); do [ -S "$box/s" ] && break; sleep 0.1; done
+
+check "the stand-in sees the owner without the script" "$(gh api user --jq .login)" owner-token
+check "a role without a key does not run the command as the owner" "$(bot author echo ran 2>/dev/null || echo refused)" refused
+check "a key of another app is refused" "$(bot add author 123 "$box/other.pem" 2>/dev/null || echo refused)" refused
+check "and stays where it was" "$(ls "$box/other.pem" "$XDG_CONFIG_HOME" 2>/dev/null)" "$box/other.pem"
+cp "$box/app.pem" "$box/download.pem"
+check "add says who the bot is and what it may" "$(bot add author 123 "$box/download.pem")" \
+	"author: some-bot[bot] on someone/some-repo, may: contents write, metadata read"
+key=$XDG_CONFIG_HOME/wormhole-vr/bots/author/key.pem
+check "the key is moved, for the owner's eyes only" "$(stat -c %a "$key") $(ls "$box/download.pem" 2>/dev/null)" "600 "
+check "gh writes as the bot" "$(bot author gh api user --jq .login)" bot-token
+check "git pushes over HTTPS, not by the owner's SSH key" "$(bot author git remote get-url --push origin)" \
+	https://github.com/someone/some-repo.git
+check "with the bot's token, not the owner's password" \
+	"$(printf 'protocol=https\nhost=github.com\n\n' | bot author git credential fill | grep -E '^(username|password)=' | tr '\n' ' ')" \
+	"username=x-access-token password=bot-token "
+check "arguments with spaces arrive whole" "$(bot author printf '%s|' 'a b' '' 'c"d')" 'a b||c"d|'
+check "the command's exit status comes back" "$(bot author bash -c 'exit 7' && echo 0 || echo $?)" 7
+check "the other role still has no key" "$(bot reviewer echo ran 2>/dev/null || echo refused)" refused
+touch "$box/removed"
+check "a bot removed from the repository does not run the command" "$(bot author echo ran 2>/dev/null || echo refused)" refused
+exit $failed
