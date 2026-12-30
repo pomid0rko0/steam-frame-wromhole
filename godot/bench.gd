@@ -356,7 +356,7 @@ func _make_tour(length: float) -> Array[Step]:
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
 	for lap in laps:
-		for length: float in [Main.LENGTH, LONG]:
+		for length: float in ([Main.LENGTH] if play else [Main.LENGTH, LONG]):
 			if not play:
 				out.append_array(_make_tour(length))
 				continue
@@ -526,7 +526,10 @@ func start_if_asked() -> void:
 			get_tree().quit(1)
 			return
 	elif mode.begins_with("--tour=") or mode.begins_with("--play="):
-		laps = maxi(1, mode.get_slice("=", 1).to_int())
+		var many := mode.get_slice("=", 1).to_int()
+		laps = maxi(1, many % 100)
+		preload("res://scene/trial/causes.gd").on = many / 100 == 8
+		Journal.line("trial: causes, asked for %d" % many)
 		if mode.begins_with("--play="):
 			play = BenchPlay.new(main)
 	quit_after = true
@@ -1074,6 +1077,10 @@ func _tour_summary() -> String:
 
 
 func _toured() -> void:
+	Journal.line('history: whole process ', FileAccess.open('/proc/self/status', FileAccess.READ).get_buffer(8192).get_string_from_ascii().get_slice('VmRSS:', 1).get_slice('kB', 0).strip_edges(), ' kB, ', main.sched.size(), ' frames')
+	for line: String in main.sched:
+		Journal.frame(line)
+	main.sched.clear()
 	var observed := steam.summary(false)
 	if steam.reason == "":
 		for n in steam.steps:

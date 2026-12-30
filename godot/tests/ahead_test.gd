@@ -20,7 +20,7 @@ func _initialize() -> void:
 func _process(_delta: float) -> bool:
 	if main.renderer == null or not main.is_node_ready():
 		return false
-	RenderingServer.frame_post_draw.disconnect(main._drawn)      # the frames below are ours
+	RenderingServer.frame_post_draw.disconnect(main._sched_wrap)      # the frames below are ours
 	main.await_pose = false
 	_same()
 	_lowered()

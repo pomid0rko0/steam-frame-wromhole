@@ -33,7 +33,9 @@ var control: ControlSession
 var control_us := 3000
 var controller: Peer
 var job := {}
-var _draw: Frame
+var _draw
+const Causes := preload("res://scene/trial/causes.gd")
+var causes
 var _record: Callable      # fills _draw once it is submitted
 var _store := false
 var _shot: Peer
@@ -74,6 +76,8 @@ func _exit_tree() -> void:
 	for c in clients:
 		c.close()
 	history.close()
+	if causes:
+		causes.close()
 	if control:
 		views.release()
 	RenderingServer.frame_pre_draw.disconnect(_before_draw)
@@ -152,6 +156,12 @@ func _before_draw() -> void:
 	# The bench holds a scene of its own, except in its scripted play, an ordinary one to record.
 	if main.hold or main.await_pose or views.listening:
 		return
+	if Causes.on:
+		if not causes:
+			causes = Causes.new(main, history)
+		_draw = causes.begin()
+		RenderingServer.call_on_render_thread(views.prepare.bind(_draw, main.xr_view.size, main.camera.near, main.camera.far))
+		return
 	_store = not control or job.get("step", false)
 	if _store:
 		var dt: float = job.dt if control else main.get_process_delta_time()
@@ -175,7 +185,7 @@ func _before_draw() -> void:
 		eyes.request(_width, _draw, _captured.bind(_shot, _requested, _draw))
 		_width = -1
 	# While control ends, the frames are for nobody (ControlSession.end) and nothing records them.
-	var drawn := Frame.new() if not _draw and control and control.ended else _draw
+	var drawn = Frame.new() if not _draw and control and control.ended else _draw
 	# Record with the clipping planes Godot actually stored on the camera. Its
 	# single-precision near plane differs from the literal used to set it.
 	var size := main.xr_view.size
@@ -187,6 +197,9 @@ func _before_draw() -> void:
 func _drawn() -> void:
 	views.speak()
 	eyes.pull()
+	if _draw and Causes.on:
+		causes.record(_draw, main.get_process_delta_time())
+		_draw = null
 	if _draw:
 		_record.call()
 		_publish(_draw)
