@@ -34,7 +34,7 @@ func _init(m: Main) -> void:
 ## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
 func steps() -> Array[Dictionary]:
 	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo},
+		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo, "from_start": true},
 		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
 		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
 		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
@@ -191,8 +191,8 @@ func _turn_round(c: Controls) -> void:
 func _lower(c: Controls) -> void:
 	if t < 0.05:
 		main.viewer.gravity = _fall
-		full_set()
 		main.set_lift(HIGH)
+		full_set()
 	if t < 1.5:
 		c.left.stick.y = 1.0
 	elif t > 3.5:

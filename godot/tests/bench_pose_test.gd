@@ -55,7 +55,6 @@ func _run() -> void:
 	for i in ceili(60.0 * Main.GAZE_HOLD) + 3:      # the bench's seconds before the first timing are longer
 		await process_frame
 	b.running = true
-	b.saved_length = 2.0 * main.space.Lc
 	main.menu.bench_status("замер: место 3 из 19, глаза закрыты")
 	var poses := []
 	for place: Array in Bench.PLACES:

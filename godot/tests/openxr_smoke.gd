@@ -338,6 +338,7 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		_press_bench()              # now all the way through
 		b.plan.assign(b.plan.filter(func(s: Vector2i) -> bool: return s.x % shares == share))
 		b.tour.assign(b.tour.slice(b.tour.size() * share / shares, b.tour.size() * (share + 1) / shares))
+		b.tour[0].recover = true     # a step between two others goes on in the scene of the one before
 		return
 	# Like --bench, quit immediately, and with a check under way. tree_exiting runs after FrameRate._exit_tree.
 	_press_bench()
