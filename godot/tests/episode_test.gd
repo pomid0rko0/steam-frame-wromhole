@@ -156,11 +156,11 @@ func _take() -> void:
 func _put_on() -> int:
 	hmd.sensor = true
 	var heard := 0
-	var at := server.views._listened
+	var at := server.views._beat
 	while server.control:
 		await process_frame
-		if server.views._listened != at:
-			at = server.views._listened
+		if server.views._beat != at:
+			at = server.views._beat
 			heard += 1
 	return heard
 
