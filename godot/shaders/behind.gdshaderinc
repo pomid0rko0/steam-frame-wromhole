@@ -10,7 +10,11 @@
 // A body in the zone stands on the floor, and may stick out past what else the quad shows. Between texels the way is filtered as the colour
 // is, or the line where they meet would be as jagged as the texels are coarse. to: from the eye to the
 // point, as long as the light's way.
+// Only the floor can be in front of it there. The sky and the bodies out in the flat universes are past the zone, and its own images past the
+// meshes' come later on the same ray (docs/geometry.md, «Хвост»). So with the floor under the zone there is nothing to ask,
+// and a dozen toys in the throat do not pay for it.
 bool behind_background(vec3 to, vec2 pixel, int v) {
+	if (g_lift >= g_prof2.x) return false;
 	vec4 w0 = texelFetch(fov_warp, ivec2(0, v), 0), w1 = texelFetch(fov_warp, ivec2(1, v), 0);
 	return length(to) > textureLod(fov_tex, vec3(fov_place(pixel - w0.xy, w0, w1) / w1.zw, float(v)), 0.0).a;
 }
