@@ -99,13 +99,14 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 
 // Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body
 // and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows. Its lowest point
-// is found by halves of t, by which way the lower side falls, or if there is nothing between the two sides there, by which way they come together. The metres bound it too
-bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n) {
+// is found by halves of t, by which way the lower side falls, or if there is nothing between the two sides there, by which way they come together. The metres bound it too.
+// t: there it is entered then, about; last: past that turn it is not in it any more
+bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n, inout float last, out float t) {
 	float s = abs(size) * 1.0005 + 1e-4, lo = -1.1, hi = 1.1, low, up, dlow, dup;
 	vec4 per = winds * w;
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
 	for (int i = 0; i < 11; i++) {
-		float t = 0.5 * (lo + hi);
+		t = 0.5 * (lo + hi);
 		vec4 q = a0 + t * (a1 + t * a2), dq = a1 + 2.0 * t * a2;
 		dlow = dup = -m.w / len;
 		low = (max(m.y, 0.0) - m.x) / len + t * dlow;
@@ -130,6 +131,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 		else lo = t;
 	}
 	n = max(n, ceil(low - 0.0011 * abs(dlow) - 0.02));
+	last = min(last, max(ceil(up), n) + 1.0);
 	return low - up < 0.0011 * abs(dlow - dup) + 1e-6;
 }
 
@@ -149,8 +151,8 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n)) return false;
-			last = min(last, n + 4.0);
+			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, t0)) return false;
+			sure = -1e9;
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
@@ -161,8 +163,9 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 		} else before = n;
 		if (met < 1e8) n = floor(0.5 * (before + met) + 0.5);
 		else {
+			// (from the lowest point on by twice as many each time: it is worked out to a hair of the body, and that may be some turns)
 			float on = sure - n;
-			n += n == first || on == 0.0 ? 1.0 : (on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart);
+			n += sure < -1e8 ? max(n - first, 1.0) : (n == first || on == 0.0 ? 1.0 : (on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart));
 			if (n > last) return false;
 		}
 	}

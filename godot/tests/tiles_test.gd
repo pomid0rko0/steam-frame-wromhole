@@ -173,6 +173,8 @@ func _process(_delta: float) -> bool:
 	var whole := _eyes()
 	main.foveation.alone = false
 	most = most.max(counts[0])
+	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM):
+		print("no room: ", name, " ", counts, " the throat there ", main.space.r(main.viewer.l))
 	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM)
 	unknown += int(not known)
 	for i in 2 if known else 0:
