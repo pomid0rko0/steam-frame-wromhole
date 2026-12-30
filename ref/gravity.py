@@ -5,6 +5,7 @@ DOP853, a reference for WormholeSpace's solver, and solve_2d, the full Laplace e
 """
 import numpy as np
 from scipy.integrate import solve_ivp
+from scipy.optimize import brentq
 
 
 class Gravity:
@@ -56,6 +57,30 @@ class Gravity:
         f / r, along the sphere straight down."""
         f, _ = self.f(l)
         return f / self.W.r(np.asarray(l, dtype=float))
+
+    def floor_level(self, l, lift):
+        """Gravity on the floor at l, lift under the throat's centre, as the contours' coordinate (docs/gravity.md, «Показ»):
+        10 g up to 1 g, then ten for each tenfold."""
+        f, slope = self.f(l)
+        c = (lift / self.W.r(l)) ** 2
+        g = np.sqrt(slope ** 2 * c + (f / self.W.r(l)) ** 2 * (1 - c))
+        return np.where(g < 1, 10 * g, 10 + 10 * np.log10(np.maximum(g, 1e-9)))
+
+    def crossings(self, lift):
+        """Where that crosses a contour's level: the |l| where it is 1 g, and where it is at any other whole level from 1 on."""
+        W = self.W
+        # out in a flat universe g^2 - 1 is beta / r^8 of a polynomial of r (docs/gravity.md, «Показ»), whatever beta is, and 1 g is where that is nought
+        r = np.roots([2, 0, -6 * lift ** 2, self.beta, 0, 3 * self.beta * lift ** 2])
+        r = r[(np.abs(r.imag) < 1e-9) & (r.real >= max(W.Rout, abs(lift)))].real
+        one, others = list(W.L + r - W.Rout), []
+        l = np.r_[np.linspace(0, W.L, 4001), W.L + np.geomspace(1e-3, 100, 2000)]
+        l = l[W.r(l) >= abs(lift)]
+        t = self.floor_level(l, lift)
+        for n in range(1, int(t.max()) + 1):
+            for i in np.flatnonzero((t[1:] < n) != (t[:-1] < n)):
+                if n != 10 or l[i + 1] <= W.L:
+                    (one if n == 10 else others).append(brentq(lambda x: self.floor_level(np.array([x]), lift)[0] - n, l[i], l[i + 1], xtol=1e-12))
+        return np.sort(one), np.sort(others)
 
 
 def solve_2d(W, lmax=60.0, dl=0.05, m=128):

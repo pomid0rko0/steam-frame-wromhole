@@ -460,7 +460,7 @@ func set_state(p: Array) -> void:
 func shifted(old_lift: float) -> void:
 	if standing:
 		if absf(l) >= space.Lc or space.lift <= space.rho0:
-			var foot := space.shifted_foot(l, n, frame, old_lift)
+			var foot := space.with_floor(l, n, frame, old_lift, 0.0)
 			l = foot[0]
 			n = foot[1]
 			frame = _stood(foot[2])

@@ -1,14 +1,10 @@
 extends SceneTree
-## What the tail (zone_tail.gdshader) costs, through the simulated headset at each pose of the speed
-## check (bench.gd's PLACES) with its ball and cube in the throat (Bench.throat), without foveation as
-## its variant has it. Per pose and eye: the pixels the tail's instances cover, each a fragment that
-## runs its search (a body's side at a time, its strips and band, which never overlap: the shader's
-## probe, tail_probe, tail_only), and of them
-## those whose ray meets the body, against the eye's pixels. Exit status 1 if an eye's tail
-## fragments at a pose are not the measured ones (FRAGMENTS). Last, with the strips off (one band
+## How many texels look for the tail of the images of the bodies in the zone (Foveation.render_tail), through the simulated headset at each
+## pose of the speed check (bench.gd's PLACES) with its ball and cube in the throat (Bench.throat), a texel a pixel. Each runs its
+## search once for every kind of body whose strip or band it lies in (foveation.gdshaderinc's TAIL_QUADS lists them, four texels
+## at a time). Exit status 1 if a pose's are not the measured ones (TEXELS). Last, with the strips off (one band
 ## instead, Renderer.tail_strips), the same comparison has to fail: it would notice a real loss of
-## the tail's savings. With "time" after "--", also the GPU's 3D
-## pass (FrameRate's last part: the bodies, the tail and the floor's quad) with the tail and without
+## the tail's savings. With "time" after "--", also the GPU's time in the zone's passes (FrameRate's PARTS) with the tail and without
 ## it, by turns ROUND frames each (a drift of the machine falls on both), the median of FRAMES
 ## frames each: a software GPU's times are no headset's, their ratio is the measure (the speed
 ## check's variant without the tail times it in the headset).
@@ -16,22 +12,19 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels (fake_hmd.gd's)
-const SETTLE := 3                       # frames after a change before a picture or a timing
+const SETTLE := 3                       # frames after a change before a count or a timing
 const FRAMES := 40                      # frames timed each way ("time")
 const ROUND := 5                        # frames timed one way before the other's
-# Per pose of Bench.PLACES, each eye's tail fragments. RADV (RX 9070 XT) and lavapipe gave the same
-# numbers to a fragment, run after run (the poses of Bench.LONG: lavapipe only). A pose, the throat,
+# Per pose of Bench.PLACES, each eye's texels, of the four lists (balls and cubes along the cylinder, then those that reach a
+# fillet). Lavapipe gives the same numbers run after run. A pose, the throat,
 # the scene's ball and cube or the tail itself changed on purpose: check that the new number is what
 # the change should cost, then put it here (a failed check prints it).
-const FRAGMENTS := [[154, 154], [398, 398], [0, 0], [746, 752], [206, 178], [0, 0], [426, 434], [0, 0],
-		[392, 392], [0, 0], [2682, 2682], [0, 0], [686, 672], [356, 356], [19482, 19346], [22424, 22308],
-		[0, 0], [1439, 1439], [0, 0], [152, 152], [535, 535], [392, 392], [603, 603], [7345, 7298], [226, 226], [0, 0]]
-# Another driver's rounding may move a sector's edge over a few pixels' centres. Two percent of the
-# largest is 450 fragments of the eye's 1.1 million. Fewer than measured fails too: a tail that is
+const TEXELS := [[264, 264], [612, 612], [0, 0], [1024, 1040], [336, 296], [0, 0], [560, 600], [0, 0], [572, 572], [0, 0], [2168, 2168], [0, 0], [1064, 1024], [584, 584], [15920, 15760], [22648, 22592], [0, 0], [1196, 1196], [0, 0], [280, 280], [1216, 1220], [572, 572], [2680, 2704], [6776, 6716], [3696, 3680], [0, 0], [7496, 7472]]
+# Another driver's rounding may move a sector's edge over a few texels' centres. Fewer than measured fails too: a tail that is
 # not drawn costs nothing.
 const SPREAD := 0.02
-const SPREAD_PIXELS := 8
-const NO_STRIPS := 15                   # the pose of PLACES to repeat with the strips off: the most fragments
+const SPREAD_TEXELS := 16
+const NO_STRIPS := 15                   # the pose of PLACES to repeat with the strips off: the most texels
 
 var main: Main
 var hmd
@@ -40,10 +33,8 @@ var frames := 0
 var place := -1
 var stage := ""
 var wait := 0
-var shots: Array[int] = []              # the instances to probe at this place
-var shot := -1
-var counts := []                        # per eye: [fragments, meeting the body]
-var times := {}                         # true / false: the 3D pass's ms with / without the tail
+var texels := []                        # this place's, an eye each, empty: not read back yet
+var times := {}                         # true / false: the zone's passes' ms with / without the tail
 var switched := 0
 var lines: Array = []
 var timing := false                     # "time" asked
@@ -63,14 +54,10 @@ func _process(_delta: float) -> bool:
 	if frames < 4:
 		return false
 	if frames == 4:
-		if FRAGMENTS.size() != Bench.PLACES.size():
-			U.check("every pose has its fragments", false, "%d of %d" % [FRAGMENTS.size(), Bench.PLACES.size()])
-			U.finish(self, hmd)
-			return true
+		U.check("every pose has its texels", TEXELS.size() == Bench.PLACES.size(), "%d of %d" % [TEXELS.size(), Bench.PLACES.size()])
 		main.menu.visible = false
 		main.foveation.set_level(0)
 		bench = main.bench
-		bench.saved_length = 2.0 * main.space.Lc
 		main.hold = true
 		_next_place()
 		return false
@@ -82,26 +69,25 @@ func _process(_delta: float) -> bool:
 			var rate: FrameRate = main.rate
 			var on := main.renderer.tail_shown
 			if rate.measured and rate.measured.sim > switched:
-				times[on].append(rate.measured.parts[-1])
+				times[on].append(rate.measured.parts[3])
 				in_round += 1
 			if times[true].size() >= FRAMES and times[false].size() >= FRAMES:
 				main.renderer.tail_shown = true
-				_probe()
+				stage = "count"
+				wait = SETTLE
 			elif in_round >= ROUND:
 				# the other way: frames drawn before the switch are not its
 				main.renderer.tail_shown = not on
 				in_round = 0
 				switched = Engine.get_process_frames()
 				wait = SETTLE
-		"probe":
-			var rid: RID = main.xr_view.get_texture().get_rid()
-			for eye in 2:
-				var img: Image = RenderingServer.texture_2d_layer_get(rid, eye)
-				img.convert(Image.FORMAT_RGB8)
-				var c := _count(img)
-				counts[eye][0] += c.x + c.y
-				counts[eye][1] += c.y
-			_next_shot()
+		"count":
+			texels = []
+			stage = "read"
+			RenderingServer.call_on_render_thread(_read)
+		"read":
+			if not texels.is_empty():
+				_judge()
 	return stage == "done" and _finish()
 
 
@@ -115,86 +101,54 @@ func _next_place() -> void:
 		place = NO_STRIPS
 	bench._put_place(Bench.PLACES[place])
 	bench.throat = true
-	counts = [[0, 0], [0, 0]]
 	times = {true: [], false: []}
 	switched = Engine.get_process_frames()
 	in_round = 0
 	wait = SETTLE
-	if timing and main.renderer.tail_strips:
-		stage = "time"
-	else:
-		stage = "probe"
-		wait = 0
-		_probe()
+	stage = "time" if timing and main.renderer.tail_strips else "count"
 
 
-func _probe() -> void:
-	main.renderer.tail_mat.set_shader_parameter("tail_probe", 1)
-	stage = "probe"
-	shot = -1
-	_next_shot()
+## The quads each of the tail's four passes had listed (foveation.gdshaderinc's TailArgs and, by the eye in bit 24, TailData), where there was a tail at all
+func _read() -> void:
+	var fov := main.foveation
+	var n := [0, 0]
+	if main.renderer.zone_sections.tail_on and fov._tail_args.is_valid():
+		var rd := RenderingServer.get_rendering_device()
+		var args := rd.buffer_get_data(fov._tail_args, 0, 4 * Foveation.TAIL_ARGS).to_int32_array()
+		var tiles := 2 * fov._tail_tiles.x * fov._tail_tiles.y
+		var lists := 8 * 2 * Renderer.BODY_SLOTS * (2 * 3 + Foveation.TAIL_RANGES) + 4 * (3 * Renderer.BODY_SLOTS + 2)
+		for k in 4:
+			# (a list of a kind of body there is none of is not run)
+			var quads: int = args[7 + 4 * k] if main.renderer.zone_count[k % 2] > 0 else 0
+			if quads > 0:
+				for quad in rd.buffer_get_data(fov._tail_data, lists + 4 * tiles * (1 + Foveation.TILE_INLINE + 16 * k), 4 * quads).to_int32_array():
+					n[quad >> 24] += 4
+	set_deferred("texels", n)
 
 
-## Probe both sides of each occupied zone slot, in draw order.
-func _next_shot() -> void:
-	if shot < 0:
-		shots.clear()
-		var zc: Vector2i = main.renderer.zone_count
-		shots.assign(range(2 * (zc.x + zc.y)))
-	shot += 1
-	if shot < shots.size():
-		main.renderer.tail_mat.set_shader_parameter("tail_only", shots[shot])
-		wait = SETTLE
-		return
-	main.renderer.tail_mat.set_shader_parameter("tail_probe", 0)
-	main.renderer.tail_mat.set_shader_parameter("tail_only", -1)
-	var px := float(SIZE.x * SIZE.y)
-	var eyes := []
-	for eye in 2:
-		var share: float = counts[eye][0] / px
-		eyes.append("%s %d fragments (%.1f%% of its pixels), %d meet the body" % [["left", "right"][eye], counts[eye][0], 100.0 * share, counts[eye][1]])
+func _judge() -> void:
 	var p: Array = Bench.PLACES[place]
-	var line := "%s, %.0f deg right, %.0f deg up, cylinder %.0f m, %d balls %d cubes in the zone: %s" % [
+	var line := "%s, %.0f deg right, %.0f deg up, cylinder %.0f m, %d balls %d cubes in the zone: %s texels look for the tail (%.1f%% of the pixels)" % [
 			bench._name(bench.pose[0]), p[1], p[2], 2.0 * main.space.Lc, main.renderer.zone_count.x, main.renderer.zone_count.y,
-			", ".join(eyes)]
+			texels, 100.0 * (texels[0] + texels[1]) / (2.0 * SIZE.x * SIZE.y)]
 	if not main.renderer.tail_strips:
-		U.check("with the strips off the same comparison fails", not _as_measured(), "%s, " % [_fragments()] + line)
+		U.check("with the strips off the same comparison fails", not _as_measured(), line)
 		_next_place()
 		return
-	U.check("the tail's fragments are the measured ones: " + bench._name(bench.pose[0]), _as_measured(),
-			"%s, measured %s" % [_fragments(), FRAGMENTS[place]])
+	U.check("the tail's texels are the measured ones: " + bench._name(bench.pose[0]), _as_measured(),
+			"%s, measured %s" % [texels, TEXELS[place] if place < TEXELS.size() else "never"])
 	if timing:
 		var on := _median(times[true])
 		var off := _median(times[false])
-		line += "; the 3D pass %.2f ms with the tail, %.2f without (%+.1f%%)" % [on, off, 100.0 * (on / off - 1.0) if off > 0.0 else 0.0]
+		line += "; the zone's passes %.2f ms with the tail, %.2f without (%+.1f%%)" % [on, off, 100.0 * (on / off - 1.0) if off > 0.0 else 0.0]
 	print(line)
 	lines.append(line)
 	_next_place()
 
 
-func _fragments() -> Array:
-	return [counts[0][0], counts[1][0]]
-
-
 func _as_measured() -> bool:
-	for eye in 2:
-		var want: int = FRAGMENTS[place][eye]
-		if absi(counts[eye][0] - want) > maxf(SPREAD * want, SPREAD_PIXELS):
-			return false
-	return true
-
-
-## Probe pixels: (red: its ray meets no body, green: it does).
-static func _count(img: Image) -> Vector2i:
-	var red := 0
-	var green := 0
-	var data := img.get_data()
-	for i in range(0, data.size(), 3):
-		if data[i] == 255 and data[i + 1] == 0 and data[i + 2] == 0:
-			red += 1
-		elif data[i] == 0 and data[i + 1] == 255 and data[i + 2] == 0:
-			green += 1
-	return Vector2i(red, green)
+	return place < TEXELS.size() and [0, 1].all(func(v: int) -> bool:
+		return absi(texels[v] - TEXELS[place][v]) <= maxf(SPREAD * TEXELS[place][v], SPREAD_TEXELS))
 
 
 static func _median(xs: Array) -> float:

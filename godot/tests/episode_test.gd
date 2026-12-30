@@ -99,23 +99,13 @@ func _finalize() -> void:
 	U.unplug(hmd, [left, right])
 
 
-## This thread's file of the kernel, from what begins so. (Read whole, such a file is empty: its size is 0.)
-static func _kernel(file: String, begins: String) -> String:
-	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
-	while f:
-		var line := f.get_line()
-		if line.begins_with(begins) or line == "":
-			return line.trim_prefix(begins)
-	return ""
-
-
 ## Once a frame, always at the same place. EngineDebugger counts the lines of each thread apart.
 func _count() -> void:
 	if server and server.current and server.current.number == server.history.last and not live.has(server.history.last):
 		live[server.history.last] = server.current
 	var lines := MANY - EngineDebugger.get_lines_left()
-	var ran := _kernel("schedstat", "").to_float() / 1e6
-	var bytes := _kernel("io", "rchar:").to_int() + _kernel("io", "wchar:").to_int()
+	var ran := U.kernel("schedstat", "").to_float() / 1e6
+	var bytes := U.kernel("io", "rchar:").to_int() + U.kernel("io", "wchar:").to_int()
 	last = {"lines": lines, "ms": ran - _ran, "bytes": bytes - _bytes}
 	for key in last:
 		most[key] = maxf(most.get(key, 0.0), last[key])
@@ -161,15 +151,15 @@ func _take() -> void:
 	server.set("control_us", 0)    # by name: the test also says what a game without it does
 
 
-## Someone puts the headset on. Returns how many frames listened to it until control had ended.
+## Someone puts the headset on. Returns how many whole rounds (Views.listen) went by before control had ended.
 func _put_on() -> int:
 	hmd.sensor = true
 	var heard := 0
-	var at := server.views._listened
+	var at := server.views._beat
 	while server.control:
 		await process_frame
-		if server.views._listened != at:
-			at = server.views._listened
+		if server.views._beat != at:
+			at = server.views._beat
 			heard += 1
 	return heard
 
@@ -177,7 +167,7 @@ func _put_on() -> int:
 ## The picture is back in time, and the game goes on recording.
 func _worn(what: String) -> void:
 	var heard := await _put_on()
-	U.check("%s, the headset is put on: its picture is back" % what, server.control == null and heard <= 2
+	U.check("%s, the headset is put on: its picture is back" % what, server.control == null and heard <= 1
 			and XRServer.primary_interface == hmd, "after listening %d times" % heard)
 
 
@@ -297,10 +287,10 @@ func _read() -> void:
 func _light() -> void:
 	U.check("the kernel tells what this thread does", _ran > 0.0 and _bytes > 0)
 	var clip := await _saved({"first": server.history.first(), "last": server.history.last})
-	var ran := _kernel("schedstat", "").to_float()
+	var ran := U.kernel("schedstat", "").to_float()
 	FileAccess.get_sha256(Episode._path(clip.get("episode", "")))
 	# the quickest of all that is the worker's to do
-	var hash := (_kernel("schedstat", "").to_float() - ran) / 1e6
+	var hash := (U.kernel("schedstat", "").to_float() - ran) / 1e6
 	for tool: String in ["save_episode", "play_episode", "replay"]:
 		var costs := {}
 		for count: int in [SHORT, History.CAPACITY]:

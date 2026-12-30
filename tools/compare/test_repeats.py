@@ -94,7 +94,7 @@ class Repeats(unittest.TestCase):
                     prefix = folder / f'rings-{level}'
                     prefix.with_suffix('.json').write_text(json.dumps(s))
                     row = {'images': 20, 'case': 'rings', 'level': level, 'textures': 10, 'buffers': 20,
-                           'samples': [[i, i, i + 1, 3., 2., .9, float(level > 0)] for i in range(2)]}
+                           'samples': [[i, i, i + 1, 3., 2., .9, 1.] for i in range(2)]}
                     prefix.with_suffix('.timing').write_text(json.dumps(row))
             self.assertEqual(timings(out, [20])[2], 2)
             s['fovea'][0] += 1

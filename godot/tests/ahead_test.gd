@@ -23,6 +23,7 @@ func _process(_delta: float) -> bool:
 	RenderingServer.frame_post_draw.disconnect(main._drawn)      # the frames below are ours
 	main.await_pose = false
 	_same()
+	_lowered()
 	_uneven()
 	_evenly()
 	U.finish(self)
@@ -58,6 +59,42 @@ func _same() -> void:
 				main.step_ahead(1.0 / HZ)
 		runs.append(drawn)
 	U.check("the throw is drawn the same, frame by frame", runs[0] == runs[1] and runs[0][-1].size() == 10, "%d toys" % runs[0][-1].size())
+
+
+## The menu's height held with all the game's toys on the throat's floor, then A, which takes it back at a stroke. The headset's
+## frames have their physics before the menu is asked, a desktop's after it, and in both the toys are drawn on the floor they
+## are over by then, not as it left them when it moved.
+func _lowered() -> void:
+	var ns := roundi(1e9 / HZ)
+	var runs := []
+	var deep := 0.0
+	var where := ""
+	for paced: bool in [false, true]:
+		main.set_lift(2.5)
+		BenchPlay.new(main).full_set()
+		var world := main.toys.world
+		var bodies: Array = world.balls + world.cubes
+		main.ahead = -1.0
+		main.lead = 0.0
+		main.rate.trace.begin(0, 0, 0.0, [], 0, 0, 0, 0)
+		main.rate.trace.current.paced_ns = ns if paced else 0
+		var drawn := []
+		for i in FRAMES + 20:
+			if i == FRAMES:
+				main.lift_to(Main.LIFT)
+			elif i < FRAMES and i % 3 == 0:
+				main.lift_to(main.chosen_lift() - 0.02)
+			drawn.append(_frame(ns / 1e9, true))
+			for b: BallWorld.Body in bodies:
+				var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
+				if d > deep:
+					deep = d
+					where = "%s, the centre at %.2f m" % ["a headset" if paced else "a desktop", main.space.lift]
+			main._drawn()
+		runs.append(drawn)
+	U.check("the throat's height changes: the toys are drawn the same with the physics after the frame", runs[0] == runs[1])
+	U.check("... and none in the floor by more than the physics leaves", deep <= 2.0 * BallWorld.SLOP, "%.2f mm on %s" % [1e3 * deep, where])
+	main.set_lift(Main.LIFT)
 
 
 ## At each rate of the headset, the clock's jitter too: as many substeps in every frame, and a toy goes as far as the frame lasts.

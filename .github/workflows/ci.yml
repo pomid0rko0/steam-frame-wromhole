@@ -226,12 +226,12 @@ jobs:
       - run: tools/test_faults.sh
       - run: nix develop -c python3 tools/test_adreno_stats.py
       - run: |
-          for a in "" --paths; do
-            echo "### tools/adreno_stats.sh $a"
+          {
+            echo "### tools/adreno_stats.sh"
             echo '```'
-            tools/adreno_stats.sh $a | tee "$RUNNER_TEMP/adreno$a.txt" || exit 1
+            tools/adreno_stats.sh | tee "$RUNNER_TEMP/adreno.txt" || exit 1
             echo '```'
-          done | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 

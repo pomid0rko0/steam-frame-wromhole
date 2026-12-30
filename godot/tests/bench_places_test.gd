@@ -1,6 +1,6 @@
 extends SceneTree
 ## What the speed check's log and result call a place is where the head was, in whichever throat:
-## a lap of the tour at the menu's length and one at Bench.LONG (issue #360), run to its end with
+## a lap of the tour in the video's throat and one in Bench.LONG (issue #360), run to its end with
 ## SteamVR's record, as tools/frame.sh run --bench --tour does. Every frame comes late, the long throat's
 ## later, so each step has its line of either source, and the worst places are the long throat's.
 ## Those lines are written once the throat is short again. The laps' flights, and those in throats of OTHERS
@@ -69,7 +69,7 @@ func _here() -> Array:
 
 func _process(delta: float) -> bool:
 	var b := main.bench
-	if main.warm <= Main.WARM_FOVEATION.size():
+	if main.renderer._warm > 0:
 		return false
 	if b.tour.is_empty():
 		Journal.add_logger(log)
@@ -77,9 +77,7 @@ func _process(delta: float) -> bool:
 		b.tour_scale = 0.04
 		b.start()
 		for length: float in OTHERS:
-			var more := b._make_tour().filter(_flies)
-			more[0].length = length
-			b.tour.append_array(more)
+			b.tour.append_array(b._make_tour(length).filter(_flies))
 		return false
 	if b.phase == "tour":
 		if record == null:
@@ -113,7 +111,7 @@ func _process(delta: float) -> bool:
 	for long: bool in [false, true]:
 		var mine := frames.filter(func(f: Array) -> bool: return f[2] == long)
 		var off := mine.filter(func(f: Array) -> bool: return not absf(f[0] - f[1]) < 0.006)
-		U.check("tf: the l of each frame on the axis, %s throat" % ("the long" if long else "the menu's"),
+		U.check("tf: the l of each frame on the axis, %s throat" % ("the long" if long else "the short"),
 				mine.size() > 200 and off.is_empty(), "%d of %d wrong: %s" % [off.size(), mine.size(), off.slice(0, 4)])
 	_misses()
 	_menu()
@@ -142,7 +140,7 @@ func _steps() -> void:
 				n += 1
 				if not absf(told.get(i + 1, NAN) - last[i + 1][0]) < 0.051:
 					wrong.append("step %d at l %.1f m, called %.1f" % [i + 1, last[i + 1][0], told.get(i + 1, NAN)])
-			U.check("%s: the place of each step, %s throat" % [line, "the long" if long else "the menu's"],
+			U.check("%s: the place of each step, %s throat" % [line, "the long" if long else "the short"],
 					n > 50 and wrong.is_empty(), "%d of %d wrong: %s" % [wrong.size(), n, ", ".join(wrong.slice(0, 4))])
 
 

@@ -5,7 +5,7 @@ extends RefCounted
 
 const Frame := preload("res://scene/frame.gd")
 const Views := preload("res://scene/views.gd")
-const WARM_MS := 200     # the picture returns by then whatever the clock is (README.md)
+const WARM_MS := 200     # the longest wait for the clock (README.md). A round of Views.listen under way ends first
 var m: Main
 var original: Frame
 var views: Views
@@ -22,7 +22,7 @@ func _init(main: Main, live: Frame, stereo: Views) -> void:
 	m.menu.controlled = true
 	m.rate.pause()
 	views = stereo
-	views.take(live)
+	views.take(live, m.started_us)
 
 
 ## The kernel lowers the GPU's clock while the picture stands still, within a second to a quarter on
@@ -76,6 +76,7 @@ func show(frame: Frame, changes: Dictionary) -> void:
 # menu actions between steps, leaving the buttons in Main.advance to affect
 # the *simulated* state. Never send haptics, save settings or start a benchmark.
 func simulate(frame: Frame, previous: Frame) -> void:
+	m.set_lift(frame.settings.lift_m)       # before the toys' step, as in Main._drawn
 	if frame.ahead >= 0.0:
 		m.step_ahead(frame.ahead)
 	views.select(frame)
@@ -91,7 +92,6 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.set_gravity_view(input.gravity_view)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
-	m.set_lift(frame.settings.lift_m)
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam

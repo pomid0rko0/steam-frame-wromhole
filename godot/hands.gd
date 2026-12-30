@@ -711,7 +711,7 @@ func _pointing(h: Hand) -> Array:
 
 ## Hand h's pointing geodesic (way: _pointing's) up to the floor or as far as a hand aims, as points of R^4
 ## and their lengths along it (WormholeSpace.ray). Flying low, a hand may be under the floor: that does not
-## stop its beam then, which is seen from where it comes out (beam.gdshaderinc).
+## stop its beam then, which is seen from where it comes out (beam.gdshader).
 func _path(h: Hand, way: Array) -> Array:
 	var P: Vector4 = way[1]
 	return space.ray(h.ball.l, h.ball.n, way[3], PULL_RANGE if _straight(P, P + PULL_RANGE * way[2]) else _range(),
