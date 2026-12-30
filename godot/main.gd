@@ -24,7 +24,7 @@ const START_POS := Vector3(10.0, 0.0, 0.0)   # chart A, metres on the floor
 const START_FORWARD := Vector3(-1.0, 0.0, 0.0)
 const NEAR := 0.01                  # m: the camera's near plane: what comes closer to an eye is cut
 const FAR := 4000.0                 # m: the far plane (far over near well under float32's 1e7, or Godot can't
-                                    # read it back from the projection); the tail's deeper images: zone_tail
+                                    # read it back from the projection)
 const DESKTOP_HEAD_HEIGHT := 1.6    # m
 const MOUSE_SENS := 0.003           # radians per pixel of relative mouse motion
 const HIDDEN_FPS := 60              # frames a second while the headset shows none of them
@@ -108,11 +108,6 @@ var shown := true               # the runtime shows our frames, or there is no r
 var ahead := -1.0               # s the toys were stepped for the next frame, -1: they were not
 var stepped := -1.0             # the same for the frame being drawn (the scene history)
 var lead := 0.0                 # s the toys are ahead of the simulation (the frames' real lengths differ)
-# the first frames are drawn without foveation and with it (Foveation.set_level), then with the
-# menu's: its pipelines compile while the app starts, not at the first switch in the menu (a stall
-# on the Frame, and SteamVR at half rate after it); Renderer does the same for the gravity views
-const WARM_FOVEATION := [0, 1]
-var warm := 0                   # frames of it done
 var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n, frame] (the speed check's cube)
 
 
@@ -201,6 +196,7 @@ func _ready() -> void:
 	renderer.xr = xr
 	camera.add_child(renderer)
 	foveation = renderer.foveation
+	foveation.picture_moved.connect(_take_vis_mask)
 	foveation.target = target
 	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
 
@@ -220,7 +216,10 @@ func _ready() -> void:
 	menu.choices = settings
 	bench.menu = menu
 	add_child(bench)                # first: the menu asks it what it compares
-	origin.add_child(menu)
+	origin.add_child(menu)          # it has the level kept, in a headset
+	if not in_xr:
+		target.size_changed.connect(foveation.resize)
+	foveation.resize()
 
 	place(START_POS, START_FORWARD)
 	if show_check:
@@ -312,9 +311,6 @@ func live_frame(delta: float) -> void:
 		place(START_POS, START_FORWARD)
 	if in_xr:
 		_log_profiles()
-		if warm <= WARM_FOVEATION.size():
-			foveation.set_level(WARM_FOVEATION[warm] if warm < WARM_FOVEATION.size() else menu.foveation)
-			warm += 1
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -755,18 +751,23 @@ func _on_session_visible() -> void:
 	pace()
 	Journal.line("XR session visible (no input focus: dashboard open?) at %.3f s" % (Time.get_ticks_usec() / 1e6))
 	_draw_window()
-	_log_vis_mask()
+	_take_vis_mask()
 	# A one-shot benchmark must wait until the headset actually draws frames.
 	bench.start_if_asked()
 
 
-## Whether the runtime gave the hidden area (vis_mask), to godot.log, once.
-func _log_vis_mask() -> void:
-	if vis_mask == null or logged_mask:
+## The hidden area as the runtime has it now (vis_mask), for the passes that work the background out; whether it gave one, to godot.log, once.
+## Reading it back stops a frame. The runtime may change it (the lenses moved apart), which Godot tells nobody: then the eyes' pictures change too, so
+## it is taken with every new picture and whenever the headset is put on.
+func _take_vis_mask() -> void:
+	if vis_mask == null:
 		return
-	logged_mask = true
 	var m := vis_mask.get_base()
 	var on := m.is_valid() and RenderingServer.mesh_get_surface_count(m) > 0
+	foveation.set_hidden(RenderingServer.mesh_surface_get_arrays(m, 0) if on else [])
+	if logged_mask:
+		return
+	logged_mask = true
 	Journal.line("visibility mask: ", "the runtime's hidden area is skipped" if on else "none from the runtime")
 
 

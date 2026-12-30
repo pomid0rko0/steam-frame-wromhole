@@ -28,7 +28,7 @@ const U := preload("res://tests/util.gd")
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
 # it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshader) are many pixels wide: in it sideways, at the start; on one of MID, in A's
+# zone_tail.gdshaderinc) are many pixels wide: in it sideways, at the start; on one of MID, in A's
 # fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
@@ -83,8 +83,8 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
 		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
-# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. 20: issue #335.
-const KNOWN := {20: {"the other universe's lines through the floor": [42, 52]}}
+# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
+const KNOWN := {}
 # After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
 # place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
 # eye does not see all, "unseen" is what bodies it does not in the first picture (both see both kinds at every place
@@ -210,8 +210,10 @@ func _process(_delta: float) -> bool:
 		# after main's first frames, which set each kind of foveation in turn
 		main.foveation.set_level(Menu.DEFAULT_FOVEATION)
 		print("foveation ", main.foveation.level)
+	elif frames == 6:
+		main.foveation.probe_room = 0       # as in the headset's picture, that is so much larger
 	if frames == 14:
-		U.check("foveation as asked", main.foveation.enabled == _fov() and (main.foveation.fovea.size() == 8 or not _fov()),
+		U.check("foveation as asked", (main.foveation.level > 0) == _fov() and main.foveation.fovea.size() == 8,
 				"level %d" % main.foveation.level)
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
@@ -222,7 +224,7 @@ func _process(_delta: float) -> bool:
 		shown = frames
 	if shown >= 0 and frames == shown + SETTLE:
 		var prefix: String = OS.get_cmdline_user_args()[0] + "-view"
-		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and main.foveation.enabled == _fov())
+		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and (main.foveation.level > 0) == _fov())
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json", true)
 		U.finish(self, hmd)

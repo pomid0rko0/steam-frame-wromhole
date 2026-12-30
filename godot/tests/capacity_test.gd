@@ -14,6 +14,8 @@ enum Order { LAST, FIRST, SPLIT }
 var main: Main
 var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
+var lens_n := Vector2.ZERO        # the lens list the last frame should give: A's and B's
+var sent := [PackedByteArray(), PackedByteArray()]   # what the renderer handed the compute passes last: the zone's bodies, the lens list
 
 
 func _initialize() -> void:
@@ -87,8 +89,13 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 	var n := Vector2i(balls, cubes)
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
-	var counts: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
-	U.check("lens receives both sheets", counts == lens, str(counts))
+	lens_n = lens
+	_sent()
+
+
+## What the renderer has for the passes' next frame
+func _sent() -> void:
+	sent = [main.renderer.zone_sections._bodies_bytes.duplicate(), main.foveation._lens_bytes.duplicate()]
 
 
 func _read(zone: RID, lens: RID) -> void:
@@ -96,8 +103,8 @@ func _read(zone: RID, lens: RID) -> void:
 	emit_signal.call_deferred(&"uploaded", rd.buffer_get_data(zone), rd.buffer_get_data(lens))
 
 
-## Compare the actual uniform buffers of the compute passes with the spatial
-## materials. Include the last cull group, counts and padding after a shrink.
+## What the compute passes really read, after a shrink too: their buffers to the last byte (sizes, axes, colours, cull
+## groups, padding), and how many of each sheet's bodies the lens list has.
 func _buffers() -> void:
 	for i in 3:
 		await process_frame
@@ -105,16 +112,10 @@ func _buffers() -> void:
 	RenderingServer.call_on_render_thread(_read.bind(r.zone_sections._bodies, main.foveation._lens))
 	var buffers: Array = await uploaded
 	if r.zone_count != Vector2i.ZERO:
-		var zone: PackedVector4Array = r.tail_mat.get_shader_parameter("tail_rows")
-		U.check("mesh and tail rows agree on GPU", zone.size() == 4 * FULL and buffers[0] == zone.to_byte_array())
-	var rows: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_body")
-	var cull: PackedVector4Array = r.floor_mat.get_shader_parameter("lens_cull")
-	var n: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
-	var expected := rows.to_byte_array()
-	expected.append_array(cull.to_byte_array())
-	expected.append_array(PackedVector4Array([Vector4(n.x, n.y, 0, 0)]).to_byte_array())
-	U.check("lens layout agrees on GPU", rows.size() == 4 * Renderer.LENS_MAX and cull.size() == Renderer.LENS_MAX
-			and buffers[1] == expected)
+		U.check("the zone's bodies on GPU are those sent", sent[0].size() == 16 * 4 * FULL and buffers[0] == sent[0])
+	U.check("the lens list on GPU is the one sent", sent[1].size() == Foveation.LENS_BYTES and buffers[1] == sent[1])
+	var counts: PackedFloat32Array = buffers[1].slice(-16).to_float32_array()
+	U.check("the lens list's sheets on GPU", Vector2(counts[0], counts[1]) == lens_n, "%s, %s" % [counts, lens_n])
 
 
 func _eyes() -> Array:
@@ -205,11 +206,10 @@ func _run() -> void:
 	# Switch half of each kind back to flat. The cube offset and both lists change.
 	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, Order.SPLIT)
 	await _buffers()
-	var shown: Vector2 = r.floor_mat.get_shader_parameter("lens_n")
-	r.show_scene(false)
-	U.check("hide only the static bodies", r.floor_mat.get_shader_parameter("lens_n") == shown - r.lens_static_n)
-	await _buffers()
-	r.show_scene(true)
-	U.check("restore both sheets", r.floor_mat.get_shader_parameter("lens_n") == shown)
-	await _buffers()
+	# without the static bodies, and with them again
+	for shown in [false, true]:
+		r.show_scene(shown)
+		lens_n += r.lens_static_n * (1.0 if shown else -1.0)
+		sent[1] = main.foveation._lens_bytes.duplicate()
+		await _buffers()
 	U.finish(self, hmd)

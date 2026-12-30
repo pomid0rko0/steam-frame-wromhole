@@ -128,30 +128,30 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 	return albedo * (look_ambient(l, up) + 0.75 * LOOK_SUN * max(nl, 0.0) + 0.25 * rim * rim * rim);
 }
 
-// gravity on the floor (in g) rho metres along it from the point under the throat's centre:
-// WormholeSpace.floor_gravity, from g_lift and g_beta
+// Gravity (in g) in a flat universe at r from the throat's centre, nz = n.z there: the length of (f' n_z, (f / r) (e_z - n_z n)) for
+// f = r + beta / r^2 (docs/gravity.md), its square opened as 1 and what differs from it. Far off that is lost in the digits of 1 if each part
+// is squared by itself, and the line at exactly 1 g (look_grav_contours) comes out as specks.
+float look_grav_flat(float r, float nz) {
+	float b = g_beta / (r * r * r), c = 3.0 * nz * nz;
+	return sqrt(1.0 + b * (2.0 * (1.0 - c) + b * (1.0 + c)));
+}
+// On the floor rho metres along it from the point under the throat's centre: WormholeSpace.floor_gravity, from g_lift and g_beta
 float look_grav_floor(float rho) {
-	float r2 = rho * rho + g_lift * g_lift;
-	float r1 = sqrt(r2);
-	float r5 = r2 * r2 * r1;
-	float along = 3.0 * g_beta * g_lift * rho / r5;
-	float up = 1.0 + g_beta / (r2 * r1) - 3.0 * g_beta * g_lift * g_lift / r5;
-	return length(vec2(along, up));
+	float r = length(vec2(rho, g_lift));
+	return look_grav_flat(r, g_lift / r);
 }
 
 #ifdef GRAVITY
 // Gravity's strength (in g) at the space's point (l, n), r = r(l), nz = n.z: the length of the
 // potential's gradient (f' n_z, (f / r) (e_z - n_z n)), f docs/gravity.md's (WormholeSpace.gravity_f):
-// out in a flat universe r + beta / r^2, on the throat's cylinder a cosh(k l), on a fillet the sum of
+// out in a flat universe look_grav_flat's, on the throat's cylinder a cosh(k l), on a fillet the sum of
 // two solutions, x and y of each: g_gravtab has them (f, f' and f, f' at its nodes from the fillet's start
-// to its end: WormholeSpace.gravity_table), the same at any length and height, and g_grav = (a, k, x, y). On the
-// flat floor it is look_grav_floor.
+// to its end: WormholeSpace.gravity_table), the same at any length and height, and g_grav = (a, k, x, y).
 float look_grav_at(float l, float r, float nz) {
 	float al = abs(l);
 	vec2 f;
-	if (al >= g_prof.w) {
-		f = vec2(r + g_beta / (r * r), 1.0 - 2.0 * g_beta / (r * r * r));
-	} else if (al <= g_prof.z) {
+	if (al >= g_prof.w) return look_grav_flat(r, nz);
+	if (al <= g_prof.z) {
 		float e = exp(g_grav.y * al);
 		f = 0.5 * g_grav.x * vec2(e + 1.0 / e, g_grav.y * (e - 1.0 / e));
 	} else {
@@ -174,7 +174,16 @@ vec4 look_ground_at(vec2 xy) {
 #endif
 }
 
-// The floor's colour at a (look_ground_at's, or the floor's in the curved zone: lens.gdshaderinc),
+// And that of the floor in the curved zone at xy, wd off its sheet along w (GeoFloor), at l, r = r(l)
+vec4 look_ground_in(vec2 xy, float wd, float l, float r) {
+#ifdef GRAVITY
+	return vec4(xy, wd + 0.5, look_grav_level(look_grav_at(l, r, -g_lift / r)));
+#else
+	return vec4(xy, wd + 0.5, 0.0);
+#endif
+}
+
+// The floor's colour at a (look_ground_at's or look_ground_in's),
 // ab of it universe A's (look_side), way metres away, from its differences to the next pixel
 // along x and along y (dx, dy: what dFdx and dFdy give); the pixel px of the picture's pixels
 // across (look_floor)

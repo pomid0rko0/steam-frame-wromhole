@@ -52,7 +52,7 @@
 // list. In group zero, lane 0 prepares the tail's view of the body from the eye
 // (zone_tail.gdshaderinc: its band off the inward radial,
 // tail_band, past the last image, and its two sectors round it, tail_sector), once a frame for the
-// tail's sectors (zone_tail.gdshader), not in each of their vertices: five texels after the
+// tail's sectors (foveation.gdshaderinc's TAIL_VIEW): five texels after the
 // images', (the centre's x, y, z, 1), (the band's least and greatest angle, the sectors' half
 // width, 0), (their direction u, 0), (its strips' first copy each side, 1 if it has strips, 1 if
 // they are outward: tail_strips), (how many of its strips are drawn each side, 0, 0: PATHS works
@@ -270,7 +270,7 @@ void main() {
 			sa[j] = v.xy;
 			sb[j] = v.zw;
 		}
-		imageStore(cull_img, ivec3(i0 + 4, s, int(id.z)), vec4(float(tail_apart(sa, half_w)), float(tail_apart(sb, half_w)), 0.0, 0.0));
+		imageStore(cull_img, ivec3(i0 + 4, s, int(id.z)), vec4(float(tail_apart(sa)), float(tail_apart(sb)), 0.0, 0.0));
 	}
 	// the nodes the images IMAGES draws need: image j turns by pi j to pi (j + 1), and a vertex takes
 	// the nodes up to the third past its own
