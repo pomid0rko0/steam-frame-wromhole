@@ -2690,15 +2690,16 @@ void main() {
 LINE_LENGTHS = (0.0, 0.5, 1.0, 2.0, 2.25, 2.5, 3.0, 5.0, 8.0, 20.19, 40.0, 60.0, 79.37, 80.0)     # m, of the cylinder: the menu's from end to end
 LINE_NEAR = (-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2)     # m off the length where the field outside is 1 g everywhere
 LINE_LIFTS = (-5.64, -4.4, -2.0, 0.0, 1.0, 2.9, 4.0, 4.4, 5.64, 20.0)      # m
-# a row's pixels: m of l each, or how high the eye is over the floor 3 m from the throat's middle that looks from there on out to the horizon, past which the
-# last pixel is the sky's; how many of the picture's pixels each is; the universe
-LINE_ROWS = ((0.001, 1.0, 1), (0.001, 3.0, -1), (0.02, 1.0, -1), (0.02, 3.0, 1), ('eye', 1.0, 1), ('eye', 3.0, -1))
-LINE_EYE, LINE_ANGLE = 1.3, 1.32e-3     # m, and of a metre ahead a picture's pixel (the headset's)
+# a row's pixels: m of l each, or 'out': what an eye over the floor 3 m from the throat's middle sees from there out to the horizon, past which the last is the
+# sky's, or 'back': what one LINE_FROM m away sees of the floor up to the throat; how many of the picture's pixels each is; the universe
+LINE_ROWS = ((0.001, 1.0, 1), (0.001, 3.0, -1), (0.02, 1.0, -1), (0.02, 3.0, 1), ('out', 1.0, 1), ('out', 3.0, -1), ('back', 1.0, -1), ('back', 2.0, 1))
+LINE_EYE, LINE_ANGLE, LINE_FROM = 1.3, 1.32e-3, 45.0    # m; of a metre ahead a picture's pixel (the headset's); m
 LINE_FAR = 60.0                 # m of the floor past the zone
-LINE_APART = 12                 # pixels: crossings as near to one another, or to the zone's edge or the floor's middle, run together
+LINE_APART = 12                 # pixels: crossings as near to one another, or to the zone's edge, run together
+LINE_END = 1.0                  # and nearer than that to its row's end a line is not whole in it (at the throat's middle it has its like on the other side)
 # what a line takes of the floor's colour, in pixels: its darkness times its width (LOOK_LINE to each side, twice that at 1 g)
 LINE_ONE, LINE_THIN = 0.9 * 2.4, 0.4 * 1.2
-LINE_WIDTH = 0.05               # and of that it may be off,
+LINE_WIDTH = 0.05               # and of that it may be off, and by as much more as a pixel is of the way to the throat's centre: that much the field bends over it,
 LINE_PLACE = 0.5                # and pixels off its place: a pixel that covers several of the picture's is wider than a line, which then has one or two of them
 
 
@@ -2737,11 +2738,16 @@ def line_checks():
             inner = S.rho0 if S.Lc else S.rmin
             start = 0.0 if abs(lift) <= inner else S.L + abs(lift) - S.Rout if abs(lift) >= S.Rout else S.Lc + S.R * (np.arccos(1 - (abs(lift) - S.rho0) / S.R) - S.th0)
             for wide, px, sheet in LINE_ROWS:
-                if wide == 'eye':
-                    # out from 3 m or the zone's edge, whichever is farther; then the sky, at look_ground_at's 1e5 m
-                    down = np.arange(1, int(1 / (px * LINE_ANGLE)) // 64 * 64) * px * LINE_ANGLE
-                    rho = max(3.0, np.sqrt(max(S.Rout**2 - lift**2, 0.0))) + np.r_[LINE_EYE / down[::-1], 1e5]
-                    l = S.L + np.hypot(rho, lift) - S.Rout
+                if isinstance(wide, str):
+                    down = np.arange(1, int(1 / (px * LINE_ANGLE)) // 64 * 64 + 1) * px * LINE_ANGLE
+                    if wide == 'out':
+                        # from the zone's edge if that is farther; then the sky, at look_ground_at's 1e5 m
+                        rho = max(3.0, np.sqrt(max(S.Rout**2 - lift**2, 0.0))) + np.r_[LINE_EYE / down[:0:-1], 1e5]
+                        l = S.L + np.hypot(rho, lift) - S.Rout
+                    else:
+                        l = S.L + np.hypot(np.maximum(LINE_FROM - LINE_EYE / down, 0.0), lift) - S.Rout
+                        l = l[l > max(start, S.L)]
+                        l = l[:len(l) // 64 * 64]
                 else:
                     l = np.arange(start + 0.5 * wide, S.L + LINE_FAR, wide)
                     l = l[:len(l) // 64 * 64]
@@ -2754,23 +2760,25 @@ def line_checks():
                 prog['px'] = px
                 prog.run(len(l) // 64)
                 ink = 1 - np.frombuffer(bo.read(), 'f4').astype(float)
-                if wide == 'eye':
+                if wide == 'out':
                     ink[-1] = 0.0           # the sky shows no floor
                 bi.release()
                 bo.release()
                 rows += 1
                 what = f'radii {S.rho0}, {S.R} m, length {2 * S.Lc:.6f} m, beta {beta:+.1e}, centre {lift} m, universe {"AB"[sheet < 0]}, ' \
-                    + ('from an eye to the horizon' if wide == 'eye' else f'{1000 * wide:.0f} mm a pixel') + f', a pixel of {px:.0f}'
+                    + (f'an eye looking {wide}' if isinstance(wide, str) else f'{1000 * wide:.0f} mm a pixel') + f', a pixel of {px:.0f}'
                 at, worth = np.r_[one, others], np.r_[0 * one + LINE_ONE, 0 * others + LINE_THIN] / px
                 order = np.argsort(at)
                 at, worth = at[order], worth[order]
                 worth, at = worth[(at > l[0]) & (at < l[-2])], at[(at > l[0]) & (at < l[-2])]
                 step = np.interp(at, l, np.gradient(l))
-                # how dense a line's fellows are, or for that of 1 g how much of the way to the centre a pixel of the picture is
-                crowd = np.where(worth == LINE_ONE / px, step / px / S.r(at), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
-                at, edge = (np.interp(x, l, np.arange(len(l)), left=-1e9) for x in (at, S.L))          # in pixels
+                # how dense a line's fellows are, or for that of 1 g how much of the way across its ring a pixel of the picture is
+                crowd = np.where(worth == LINE_ONE / px, step / px * S.r(at) / np.maximum(2 * (S.r(at)**2 - lift**2), 1e-9), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
+                bent = step / S.r(at)
+                at = np.interp(at, l, np.arange(len(l)))            # in pixels
+                edge = np.interp(S.L, l, np.arange(len(l)), left=(S.L - l[0]) / (l[1] - l[0]) if abs(lift) < S.Rout else -1e9)        # (over the zone the floor has none)
                 gap = np.diff(np.r_[-np.inf, at, np.inf])
-                alone = (np.minimum(gap[1:], gap[:-1]) > LINE_APART) & (at > LINE_APART) & (at < len(l) - LINE_APART) & (np.abs(at - edge) > LINE_APART)
+                alone = (np.minimum(gap[1:], gap[:-1]) > LINE_APART) & (at > (LINE_APART if l[0] < l[1] - l[0] else LINE_END)) & (at < len(l) - 1 - LINE_END) & (np.abs(at - edge) > LINE_APART)
                 rest = ink.copy()
 
                 def taken(x):
@@ -2778,12 +2786,12 @@ def line_checks():
                     i = np.arange(max(round(x) - LINE_APART // 2, 0), max(min(round(x) + LINE_APART // 2 + 1, len(l)), 0))
                     here, rest[i] = rest[i], 0.0
                     return here.sum(), (here * i).sum() / max(here.sum(), 1e-9)
-                for x, w, apart, dense in zip(at, worth, alone, crowd):
+                for x, w, apart, dense, bend in zip(at, worth, alone, crowd, bent):
                     if apart and dense < 0.14:         # (else it fades)
                         took, where = taken(x)
                         seen[w == LINE_ONE / px] += 1
-                        worst = [max(worst[0], abs(took / w - 1)), max(worst[1], abs(where - x))]
-                        if abs(took / w - 1) > LINE_WIDTH or abs(where - x) > LINE_PLACE:
+                        worst = [max(worst[0], abs(took / w - 1) - bend), max(worst[1], abs(where - x))]
+                        if abs(took / w - 1) > LINE_WIDTH + bend or abs(where - x) > LINE_PLACE:
                             wrong.append(f'{what}: the line at l {np.interp(x, np.arange(len(l)), l):.4f} is {took / w:.2f} as wide as it must be, {where - x:+.2f} px off')
                 # The rest run together, or fade. At the zone's edge the field may come so near to the 1 g outside that it is next to a crossing
                 for x, w in [*zip(at[~alone], worth[~alone]), (edge, LINE_ONE / px)]:

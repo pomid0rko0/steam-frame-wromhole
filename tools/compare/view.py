@@ -104,14 +104,16 @@ def dot(a, b):
 
 def contours(l, t, fw, px):
     """What the field's contours leave of the floor's colour at l, level t: a line of the picture wide at each whole level from 1 on, and a
-    darker one twice as wide at 1 g, level 10; fw metres of l a pixel. The first fade where they crowd, that where a pixel
-    of the picture is a good part of the way to the throat's centre."""
+    darker one twice as wide at 1 g, level 10; fw metres of l a pixel. They fade where they crowd, that of 1 g where
+    its ring's two sides do: across it is 2 rho, and a pixel of the picture fw r / (px rho) along the floor."""
     half = rays.LOOK['LINE'] / px
     rate, one = field.along(l)
     n = np.where(t < 10, np.clip(np.round(t), 1, 9), np.maximum(np.round(t), 11))
     with np.errstate(divide='ignore', invalid='ignore'):
         thin, wide = (np.clip(np.fmin(2 * h, h + 0.5 - off), 0, 1) for h, off in ((half, np.abs(t - n) / (rate * fw)), (2 * half, one / fw)))
-    thin, wide = (line * (1 - rays.smoothstep(0.15, 0.35, dense)) for line, dense in ((thin, rate * fw), (wide, fw / px / rays.r_of(l))))
+    r = rays.r_of(l)
+    across = fw * r / (2 * px * np.maximum(r**2 - rays.lift**2, 1e-12))
+    thin, wide = (line * (1 - rays.smoothstep(0.15, 0.35, dense)) for line, dense in ((thin, rate * fw), (wide, across)))
     return ((1 - 0.4 * thin) * (1 - 0.9 * wide))[:, None]
 
 

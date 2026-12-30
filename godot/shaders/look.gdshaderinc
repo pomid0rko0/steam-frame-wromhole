@@ -123,8 +123,8 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 #ifdef GRAVITY
 // Gravity on the floor at a (look_ground_at's, look_ground_in's): its level (look_grav_level), and what the field's contours leave of the floor's colour: every
 // 0.1 g below 1 g and every tenth of a decade above, and the one at 1 g, Earth's gravity, darker and wider. Each is as wide in the picture's pixels
-// anywhere, px of them a pixel (look_floor), fw metres of l; a thin one fades where they crowd, that of 1 g where a pixel of the picture holds a good part of all the
-// way to the throat's centre, as by the horizon. How far a contour is goes by metres of l and by how the field changes there (docs/gravity.md, «Линии уровня», has X and Y),
+// anywhere, px of them a pixel (look_floor), fw metres of l; one fades where they crowd: a thin one by the levels a pixel, that of 1 g, a ring
+// round the point under the throat's centre, by how much of the way across the ring a pixel of the picture is: there its two sides run together, as by the horizon. How far a contour is goes by metres of l and by how the field changes there (docs/gravity.md, «Линии уровня», has X and Y),
 // never by the level's difference between two pixels: where the field stands almost still that has no digits, and any least one put for it makes
 // the line as wide as the still place, all the floor at a length of 2.5 m (issue #400).
 // The field is the length of (f' n_z, (f / r) (e_z - n_z n)). Out in a flat universe all that differs from 1 g is shares of
@@ -180,7 +180,7 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 	float crowd = 0.5 * abs(more) * i * i * (g < 1.0 ? t : 4.342944819) * fw;      // levels a pixel
 	float n = t < 10.0 ? clamp(round(t), 1.0, 9.0) : max(round(t), 11.0), h = LOOK_LINE / px;
 	float thin = clamp(min(2.0 * h, h + 0.5 - abs(t - n) / crowd), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, crowd));
-	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(X) / (abs(Y) * fw)), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, fw / px * s));
+	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(X) / (abs(Y) * fw)), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, 0.5 * fw * s / (px * d)));
 	return vec2(t, (1.0 - 0.4 * thin) * (1.0 - 0.9 * one));
 }
 #endif
