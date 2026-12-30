@@ -135,22 +135,26 @@ def check():
         assert 'still running after 10 s, "step ' in log, log[-300:]
         over = f"print({SOUND!r}, flush=True)\nwhile True: print('alive: still', flush=True)"
         assert "FAILURES: 0, at work as the 1 s ended" in run("over", ["-c", over, "--headless"], 124, limit=1)[-300:]
-        # A run that says its verdict and then sleeps for good fails, long before the whole limit. A
-        # failure stays the reason.
-        for n, runtime, expected in ((0, "none", 124), (0, "openxr", 124), (1, "none", 1)):
-            code = f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); time.sleep(30)"
+        # A run that says its verdict and then sleeps for good fails, long before the whole limit, also
+        # with a thread that keeps waking for a moment, as Godot's sound does. A failure stays the reason.
+        for n, runtime, expected, nap in ((0, "none", 124, 30), (0, "openxr", 124, 30), (1, "none", 1, 30), (0, "none", 124, 0.02)):
+            code = (f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); end = time.monotonic() + 30\n"
+                    f"while time.monotonic() < end: time.sleep({nap})")
             start = time.monotonic()
             log = run("exit", ["-c", code, "--headless"], expected, limit=20, runtime=runtime)
             assert f"exit after FAILURES: {n}, 1 s without work" in log and time.monotonic() - start < 10, log
         # One that is only slow to end passes, however long that takes, unless it is the whole limit:
-        # busy, or asleep but for the pages it waits for, as a process that comes back from swap.
-        said = "import mmap, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
+        # busy, or asleep but for a page it waits for, as a process that comes back from swap. The disk
+        # may take longer over that page than the grace (#394). None does so when told to, but the kernel
+        # has a parent wait in the same way (state D) for a child made with CLONE_VFORK, until that ends.
+        said = "import ctypes, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
         busy = said + "while time.monotonic() < end: pass"
-        paging = said + f"""file = os.open({__file__!r}, os.O_RDONLY)
-while time.monotonic() < end:
-    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
-    with mmap.mmap(file, 0, prot=mmap.PROT_READ) as page: page[0]
-    time.sleep(0.01)"""
+        paging = said + """clone = dict(x86_64=56, aarch64=220)[os.uname().machine]
+CLONE_VFORK, SIGCHLD = 0x4000, 17
+if not ctypes.CDLL(None).syscall(clone, CLONE_VFORK | SIGCHLD, 0, 0, 0, 0):
+    time.sleep(end - time.monotonic())
+    os._exit(0)
+assert time.monotonic() >= end"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
         run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
         assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
