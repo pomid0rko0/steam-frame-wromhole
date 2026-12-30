@@ -48,8 +48,8 @@ layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
 // (between which x the body may be, how far round there); of a stretch that spins the powers of x of one over how far a ray has turned, and how far for the middle of its part;
 // and how the way goes there, by t: that is the power 1 of t, with 0 of x
 layout(set = 0, binding = 12, rgba32f) uniform restrict writeonly image2D ways_img;
-// and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0, by it one over half the turn's part of a stretch that spins, else 0, and 1, by which about where on the way it enters the body; the powers of x
-// of where the piece starts less the metres on, and of where it ends; and in w of the last two and the second those of how far the way goes along the cylinder each turn, else 0
+// and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0 and 1, by the last about where on the way it enters the body; the powers of x of where the piece starts less the metres on, and of where it ends; and in w of these
+// two and of the power 2 with 0 the powers of x of how far the way goes along the cylinder each turn, else 0. That of a stretch that spins: one over half its part of the turn
 layout(set = 0, binding = 13, rgba16f) uniform restrict writeonly image2D halves_img;
 // The cells, CELL_ROW a row: the stretch, which of its cells it is, the frame's stamp. And the draw command of the mesh that has ZONE_QUADS of them an instance
 layout(set = 0, binding = 14, rgba32f) uniform restrict writeonly image2D cells_img;
@@ -619,8 +619,8 @@ void main() {
 	imageStore(ways_img, to + ivec2(5, 0), spin);
 	imageStore(ways_img, to + ivec2(6, 0), a1);
 	imageStore(halves_img, half_to, b1);
-	imageStore(halves_img, half_to + ivec2(1, 0), vec4(c1.xyz, wound.z));
-	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : 0.0));
+	imageStore(halves_img, half_to + ivec2(1, 0), c1);
+	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : wound.z));
 	imageStore(halves_img, half_to + ivec2(3, 0), vec4(side.xyz * b2.xyz, enters));
 	imageStore(halves_img, half_to + ivec2(4, 0), lo);
 	imageStore(halves_img, half_to + ivec2(5, 0), hi);

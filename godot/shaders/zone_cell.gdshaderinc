@@ -113,7 +113,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 	// (the edge goes past the ring; and float32 has no more digits of an angle)
 	if (abs(x) > 1.0002 + 1e-7 * span.z) return false;
 	float longer = 0.0;
-	if (h3.w > 0.0) {
+	if (spin.x > 0.0) {
 		// how far its ray has turned past the stretch's part of the turn, less whole turns; and the way is of the span's middle ray: what it turned less than this one
 		// was round where the throat is narrowest
 		float all_ = 1.0 / (spin.x + x * (spin.y + x * spin.z)), turned = all_ - spin.w;
@@ -122,8 +122,8 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 		if (abs(x) > 1.0) return false;
 	}
 	t *= 1.0 / max(off, 1e-20);
-	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * vec4(h2.xyz, 0.0)), b2 = h3 + x * h4;
+	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
 	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, h5.w + x * (h6.w + x * h2.w), w, p, d, way);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, h5.w + x * (h6.w + x * h3.w), w, p, d, way);
 }
