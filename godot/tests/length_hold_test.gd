@@ -31,6 +31,7 @@ const GAP := 0.3                # rad: from one ball there to the next, round th
 # On the Frame (4a82adf, 144 Hz, ten passes of the scene in the air, issue #222) a usual frame while the row is
 # held was 10 700 lines then and took 2.2 ms. With the physics half as dear again, 26 000 lines at most, none of
 # 23 060 frames would have been late there, with it twice as dear, 32 000, nine would.
+# (A line of the toys' physics has got cheaper since. That it stays so is for tests/physics_cost_test.gd.)
 const LINES := 24000
 # As many lines' worth of the engine's work in a usual frame of that build makes it 26 700. The sound game had up to
 # 11 000 of it, in the frame that takes in the field lines (40 runs on eight of GitHub's machines).
@@ -88,7 +89,7 @@ static func _mark(ends: bool) -> Dictionary:
 	var now := _now()
 	var at := _awake()
 	OS.delay_usec(1)        # the kernel brings the time it ran up to date only as it leaves its processor
-	var ran := _kernel("schedstat", "").to_float() / 1e6
+	var ran := U.kernel("schedstat", "").to_float() / 1e6
 	if not ends:
 		at = _awake()
 		now = _now()
@@ -101,9 +102,9 @@ static func _mark(ends: bool) -> Dictionary:
 ## left: how many times it left its processor by itself. faults: how many times it had to wait for a
 ## page of memory. writes: its calls that write to a file.
 static func _now() -> Dictionary:
-	var stat := _kernel("stat", "").get_slice(") ", 1).split(" ")
-	return {"left": _kernel("status", "voluntary_ctxt_switches:").to_int(),
-			"faults": stat[7].to_int() + stat[9].to_int(), "writes": _kernel("io", "syscw:").to_int()}
+	var stat := U.kernel("stat", "").get_slice(") ", 1).split(" ")
+	return {"left": U.kernel("status", "voluntary_ctxt_switches:").to_int(),
+			"faults": stat[7].to_int() + stat[9].to_int(), "writes": U.kernel("io", "syscw:").to_int()}
 
 
 ## The time, ms, less how long this thread has been ready to run but had no processor.
@@ -111,22 +112,11 @@ static func _awake() -> float:
 	var waited := ""
 	while true:
 		var now := Time.get_ticks_usec() / 1e3
-		var again := _kernel("schedstat", "").get_slice(" ", 1)
+		var again := U.kernel("schedstat", "").get_slice(" ", 1)
 		if again == waited:
 			return now - waited.to_float() / 1e6
 		waited = again          # it may have lost the processor in between: the two do not belong together
 	return 0.0
-
-
-## What the kernel says of this thread: the line of that file that begins so. (Read whole, such a file is
-## empty: its size is 0.)
-static func _kernel(file: String, begins: String) -> String:
-	var f := FileAccess.open("/proc/thread-self/" + file, FileAccess.READ)
-	while f:
-		var line := f.get_line()
-		if line.begins_with(begins) or line == "":
-			return line.trim_prefix(begins)
-	return ""
 
 
 func _start() -> void:

@@ -631,11 +631,17 @@ func _settling() -> void:
 	U.check("... after a few searches of its box", most <= 5 and tests <= 4 * moves, "%.1f on average, at most %d" % [tests / float(maxi(moves, 1)), most])
 
 
+## How high over the floor the cube's cut is at p of its box (BallWorld.box4).
+func _height(world: BallWorld, box: Array[Vector4], p: Vector3) -> float:
+	world._on_box(Projection(box[0], box[1], box[2], box[3]), box[4], p)
+	return world._on_h
+
+
 ## A space that counts how often the physics has looked for the floor under a place of a cube.
 class Counted extends WormholeSpace:
 	var looks := 0
 
-	func along(P: Vector4, N: Vector4, t := 0.0) -> Array:
+	func along(P: Vector4, N: Vector4, t := 0.0) -> Projection:
 		looks += 1
 		return super(P, N, t)
 
@@ -683,7 +689,7 @@ func _supports() -> void:
 		var deep := 0.0
 		for support: Array in found:
 			deep = minf(deep, support[1])
-			wrong = maxf(wrong, absf(world._on_box(box, support[0])[1] - support[1]))
+			wrong = maxf(wrong, absf(_height(world, box, support[0]) - support[1]))
 		for i in 3:
 			for end: float in [-a, a]:
 				for u in 9:
@@ -692,7 +698,7 @@ func _supports() -> void:
 						p[i] = end
 						p[(i + 1) % 3] = a * (u / 4.0 - 1.0)
 						p[(i + 2) % 3] = a * (v / 4.0 - 1.0)
-						var off: float = deep - world._on_box(box, p)[1]
+						var off := deep - _height(world, box, p)
 						if off > missed:
 							missed = off
 							where = "lift %.1f, length %.1f m, l %.2f" % [s.lift, 2.0 * s.Lc, at[0]]
@@ -889,7 +895,7 @@ static func _into(world: BallWorld, a: BallWorld.Cube, b: BallWorld.Cube) -> flo
 class Looked extends BallWorld:
 	var looks := 0
 
-	func _floor_support(a: float, box: Array, near := 0.0) -> Array:
+	func _floor_support(a: float, box: Array[Vector4], near := 0.0) -> Array:
 		looks += 1
 		return super(a, box, near)
 
@@ -966,7 +972,7 @@ func _lowest_place(world: BallWorld, c: BallWorld.Cube) -> float:
 					p[i] = side
 					p[(i + 1) % 3] = c.half * (u / 8.0 - 1.0)
 					p[(i + 2) % 3] = c.half * (v / 8.0 - 1.0)
-					low = minf(low, world._on_box(box, p)[1])
+					low = minf(low, _height(world, box, p))
 	return low
 
 

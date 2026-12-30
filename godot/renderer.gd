@@ -799,15 +799,15 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	# lens_cull: four bodies to four rows, their x, y, z and reaches (bodies past the count none)
 	var cull := PackedVector4Array()
 	cull.resize(LENS_MAX)
-	for i in total:
-		var c := rows[4 * i]
-		var g := 4 * (i >> 2)
-		var k := i & 3
-		c.w = _lens_reach(rows, i)
-		for j in 4:
-			var row := cull[g + j]
-			row[k] = c[j]
-			cull[g + j] = row
+	for g in range(0, total, 4):
+		var a := _lens_ball(rows, g)
+		var b := _lens_ball(rows, g + 1) if g + 1 < total else Vector4.ZERO
+		var c := _lens_ball(rows, g + 2) if g + 2 < total else Vector4.ZERO
+		var d := _lens_ball(rows, g + 3) if g + 3 < total else Vector4.ZERO
+		cull[g] = Vector4(a.x, b.x, c.x, d.x)
+		cull[g + 1] = Vector4(a.y, b.y, c.y, d.y)
+		cull[g + 2] = Vector4(a.z, b.z, c.z, d.z)
+		cull[g + 3] = Vector4(a.w, b.w, c.w, d.w)
 	for m: ShaderMaterial in floor_mats + [arrow_mats[0], beam_mats[0], beam_mats[1]]:
 		m.set_shader_parameter("lens_body", rows)
 		m.set_shader_parameter("lens_cull", cull)
@@ -815,22 +815,20 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
 
 
-## How far from its centre body i of the lens list (rows of four, lens.gdshaderinc) reaches: a
-## sphere its radius, a cylinder and a box their corners'. A tenth of a millimetre over it, far over
+## A ball round body i of the lens list (rows of four, lens.gdshaderinc), its radius in w: a
+## sphere's own, a cylinder's and a box's out to their corners. A tenth of a millimetre over it, far over
 ## what the last bits of the float sums of lens_cull's tests could take off: they pass every body
 ## the ray can meet.
-static func _lens_reach(rows: PackedVector4Array, i: int) -> float:
-	var r1 := rows[4 * i + 1]
-	var r3 := rows[4 * i + 3]
-	var reach: float
-	match int(rows[4 * i].w + 0.5):
-		0:
-			reach = r1.w
-		3:
-			reach = Vector2(r1.w, r3.w).length()
-		_:
-			reach = Vector3(r1.w, rows[4 * i + 2].w, r3.w).length()
-	return reach + 1e-4
+static func _lens_ball(rows: PackedVector4Array, i: int) -> Vector4:
+	var c := rows[4 * i]
+	var kind := int(c.w + 0.5)
+	c.w = rows[4 * i + 1].w
+	if kind == 3:
+		c.w = Vector2(c.w, rows[4 * i + 3].w).length()
+	elif kind != 0:
+		c.w = Vector3(c.w, rows[4 * i + 2].w, rows[4 * i + 3].w).length()
+	c.w += 1e-4
+	return c
 
 
 var _lens_toys := [PackedVector4Array(), PackedVector4Array()]
@@ -877,17 +875,27 @@ static func pack(C: Vector4, E1: Vector4, E2: Vector4) -> Transform3D:
 			Vector3(E2.y, E2.z, E2.w))
 
 
-## Two orthonormal vectors of R^4 tangent to the space at its point C (a ball's frame: any).
-func _tangent_pair(C: Vector4) -> Array:
+## Two orthonormal vectors of R^4 tangent to the space at its point C (a ball's frame: any). They are made of the two axes
+## that the normal leans to least.
+func _tangent_pair(C: Vector4) -> Array[Vector4]:
 	var p := space.point_of(C)
 	var N := space.normal4(p[0], p[1])
-	var axes := [Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)]
-	axes.sort_custom(func(a: Vector4, b: Vector4) -> bool: return absf(a.dot(N)) < absf(b.dot(N)))
-	var e1: Vector4 = axes[0] - axes[0].dot(N) * N
+	var lean := N.abs()
+	var first := 0
+	for i in [1, 2, 3]:
+		if lean[i] < lean[first]:
+			first = i
+	lean[first] = INF
+	var next := 0
+	for i in [1, 2, 3]:
+		if lean[i] < lean[next]:
+			next = i
+	var e1 := -N[first] * N
+	e1[first] += 1.0
 	e1 = e1.normalized()
-	var e2: Vector4 = axes[1] - axes[1].dot(N) * N
-	e2 = (e2 - e2.dot(e1) * e1).normalized()
-	return [e1, e2]
+	var e2 := -N[next] * N
+	e2[next] += 1.0
+	return [e1, (e2 - e2.dot(e1) * e1).normalized()]
 
 
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).
