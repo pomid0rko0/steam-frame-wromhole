@@ -2766,8 +2766,8 @@ def line_checks():
                 at, worth = at[order], worth[order]
                 worth, at = worth[(at > l[0]) & (at < l[-2])], at[(at > l[0]) & (at < l[-2])]
                 step = np.interp(at, l, np.gradient(l))
-                # how dense a line's fellows are, or for that of 1 g how much of the way to the centre a pixel is
-                crowd = np.where(worth == LINE_ONE / px, step / S.r(at), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
+                # how dense a line's fellows are, or for that of 1 g how much of the way to the centre a pixel of the picture is
+                crowd = np.where(worth == LINE_ONE / px, step / px / S.r(at), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
                 at, edge = (np.interp(x, l, np.arange(len(l)), left=-1e9) for x in (at, S.L))          # in pixels
                 gap = np.diff(np.r_[-np.inf, at, np.inf])
                 alone = (np.minimum(gap[1:], gap[:-1]) > LINE_APART) & (at > LINE_APART) & (at < len(l) - LINE_APART) & (np.abs(at - edge) > LINE_APART)
