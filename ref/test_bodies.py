@@ -559,8 +559,8 @@ def shape_checks(i, shape, cases, seed, uploads):
                 why, e = None, None
         met += m
         got, all_ = (a[0, 2] if a[0, 0] > 0.5 and a[0, 2] < DEEP else np.inf for a in (o, every))
-        # (some turns more or less that move along by a hair of it are the same to it)
-        if not why and got != all_ and not abs(got - all_) < POINT + LENGTH * got and not abs(got - all_) * abs(math.cos(alpha)) < 0.01 * size:
+        # (past what the reference follows, that is: before, it says itself whether the answer is late. And some turns more or less that move along by a hair of it are the same to it)
+        if not why and min(got, all_) > float(s[-1]) and got != all_ and not abs(got - all_) < POINT + LENGTH * got and not abs(got - all_) * abs(math.cos(alpha)) < 0.01 * size:
             why = f'met at {got:.5f} m, by every turn at {all_:.5f}'
         if m and e and not why:
             off = shades(S, sol, e[3], en, t, o)

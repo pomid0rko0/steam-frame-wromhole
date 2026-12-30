@@ -104,7 +104,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 const int ZONE_PLACES = 6;
 bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, inout float n, inout float last, out float t) {
 	const float each = 2.2 / float(ZONE_PLACES - 1);
-	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = (m.z - m.x) / len, on = -m.w / len, best = 1e20, latest = -1e20, at = 0.0;
+	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = (m.z - m.x) / len, on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
 	vec4 per = winds * w;
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
 	vec4 h4 = s * abs(per);
@@ -122,9 +122,12 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 			low = room < 0.0 ? up - 1e6 * room : max(low, c - h);
 			up = min(up, c + h);
 		}
-		float by = low > up ? 1e12 + low - up : low;
-		if (by < best) { best = by; at = x; }
-		if (low <= up) latest = max(latest, up);
+		if (low > up) {
+			if (best > 1e19 && low - up < least) { least = low - up; at = x; }
+		} else {
+			if (low < best) { best = low; at = x; }
+			latest = max(latest, up);
+		}
 	}
 	float lo = at - each, hi = at + each;
 	for (int i = 0; i < 6 + more; i++) {
@@ -147,16 +150,19 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 			}
 		}
 		// (as good as in it: it may be so within the last step)
-		float apart = low - up, near = 0.0075 * abs(dlow - dup) + 1e-6, by = apart > near ? 1e12 + apart : low - 0.0075 * abs(dlow);
-		if (by < best) { best = by; at = x; }
-		if (apart <= near) latest = max(latest, up);
+		float apart = low - up;
+		low -= 0.0075 * abs(dlow);
+		if (apart < 0.0075 * abs(dlow - dup) + 1e-6) {
+			if (low < best) { best = low; at = x; }
+			latest = max(latest, up);
+		}
 		if ((apart > 0.0 ? dlow - dup : dlow) > 0.0) hi = x;
 		else lo = x;
 	}
 	t = clamp(at, -1.0, 1.0);
 	n = max(n, ceil(best - 0.02));
 	last = min(last, max(ceil(latest), n) + 1.0);
-	return best < 1e12;
+	return best < 1e19;
 }
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
