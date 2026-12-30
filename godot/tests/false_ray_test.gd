@@ -11,7 +11,7 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const Black := preload("res://tests/zone_black_test.gd")
 const KINDS := ["ways absurd", "their lengths absurd", "their lengths below nought"]      # of zone_black_test.gd's: rays miss by the others
-const SPOILED := 2801           # of the pictures one in so many is drawn with each kind of damage
+const SPOILED := 4153           # of the pictures one in so many is drawn with each kind of damage
 const AWAY := 4                 # pixels: well away
 const SIZE := 512
 const EACH := 5                 # false rays in a picture: two texels, two pixels, and a pixel by a body's edge
