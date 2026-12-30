@@ -686,6 +686,15 @@ vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, float b, float sigma, bool ou
 			!outward && sigma < g_prof2.y ? 1.0 : 0.0);
 }
 
+// How much more the turn is for a ray whose b is a metre more (geo_xt_way's derivative, by the line it takes), next to the
+// photon sphere without bound. A ray that starts outward never comes to that sphere: next to it its turn changes by less from a node to the next than float32 tells, and
+// so its cells there are taken for no narrower than a pixel
+float geo_xt_spread(vec4 a, vec4 c, float le, float b, float gap, float sigma, bool outward) {
+	float R2 = 2.0 * g_prof.y, ends = 1.0 / ((outward ? 5e-5 : GEO_XA) + abs(sigma - g_prof2.y)) + 1.0 / (GEO_XB + geo_xt_g(le, b, gap));
+	float k = -R2 * sigma * (g_prof.x + b);         // rho0^2 - b^2
+	return (c.x - a.x) / (c.z - a.z) * ends / R2 + (sigma < g_prof2.y ? geo_exit_mc(le, outward) * g_prof.x * inversesqrt(max(k, 1e-12)) / max(k, 1e-12) : 0.0);
+}
+
 // ---------------------------------------------------------------- the floor in the zone
 // In the ray plane the vertical is A (cos phi, sin phi). At radius r the
 // ray stays above the floor as long as |psi - phi| < acos(d/r), d = -lift/A.

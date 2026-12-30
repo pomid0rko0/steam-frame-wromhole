@@ -4,7 +4,7 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
-## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
+## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, and where every tile is asked for all the bodies past the zone (NEAR).
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
 ## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
 
@@ -100,11 +100,11 @@ func _arrange() -> void:
 		if sp.height(l, n) > 0.1:
 			break
 	var f := WormholeSpace.orthonormalize([_unit4(n), _unit4(n), _unit4(n)])
-	# toys near the throat, down to a texel wide
+	# toys near the throat, half of them right by the zone, down to a texel wide
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
 	for i in rng.randi_range(0, 8):
-		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.5 + 4.0 * rng.randf())
+		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.05 + 4.5 * rng.randf() ** 2)
 		pos.append(Vector4(at.x, at.y, at.z, sp.h * (1.0 if rng.randf() < 0.5 else -1.0)))
 		col.append(Vector4(rng.randf(), rng.randf(), rng.randf(), exp(rng.randf_range(log(0.02), log(0.4)))))
 	main.renderer.set_objects(pos, col)

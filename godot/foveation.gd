@@ -16,7 +16,13 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # foveation.gdshaderinc's (_build gives it them): the spans of its CLEAR's rows, the rows that fill a tile, its lists of tiles
 const CLEAR_BINS := 512
 const FILL_ROWS := 8
-const LISTS := 10
+const LISTS := 12
+const THIN := 10                    # the last two: the tiles with bodies past the zone, two words each, after the eight lists of a word
+const SOLID := 11
+# its windows (WINDOWS): places off the rays' plane, rows of b, for two eyes the bodies and the suns
+const WINDOW_OFF := 24
+const WINDOW_B := 16
+const WINDOWS := Vector2i(WINDOW_OFF, 2 * (Renderer.LENS_MAX + 2) * WINDOW_B)
 # what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
 const HIDDEN_SIDE := 96
 const HIDDEN_REACH := 1.8
@@ -100,6 +106,7 @@ var _hidden: RID                    # what the lenses never show (foveation.gdsh
 var _frames: Array[PackedVector2Array] = []   # each eye's picture: its corners' rays, a metre ahead (picture_moved)
 var _hidden_bits := PackedByteArray()  # as the buffer takes it; empty: sent
 var _groups: RID                    # its lists' dispatches (_stage)
+var _windows: RID                   # which rays meet each thing past the zone, for either eye (foveation.gdshaderinc's windows)
 var _fills: RID                     # and what fills those that show one smooth thing (its Fills)
 var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
 var _tail_key := []                 # what it was made with
@@ -289,7 +296,7 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + 8 * tiles))
+	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + (8 + 2 * 2) * tiles))
 	_fills = _rd.storage_buffer_create(16 * FILL_ROWS * tiles)
 	_n = n
 	_tiles = tiles
@@ -331,7 +338,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -351,12 +358,12 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH]
+	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B]
 	for what: String in Shows:
 		shared += "#define %s %.1f\n" % [what, Shows[what]]
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
-			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n",
+			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
 			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
 	for kind: String in ["probe", "rays"]:
@@ -373,7 +380,7 @@ func _build() -> void:
 			defs[kind] += "#define TILE_INLINE %du\n" % TILE_INLINE
 			if count_copies:
 				defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
-		src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n" + defs[kind] + shared + layout + "\n" + body.replace("#include_geo_and_look", inc)
+		src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_EXT_control_flow_attributes : require\n" + defs[kind] + shared + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
@@ -409,13 +416,24 @@ func _build() -> void:
 	x.height = 6
 	x.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_xt = _rd.texture_create(x, RDTextureView.new())
+	x.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
+	x.array_layers = 3
+	x.width = WINDOWS.x
+	x.height = WINDOWS.y
+	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	_windows = _rd.texture_create(x, RDTextureView.new())
 
 
 func _uniform_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 10 if kind == "sort" else 9:
+	var bindings := range(9)
+	if kind in ["sort", "near"]:
+		bindings.append(9)
+	elif kind in ["windows", "rings"]:
+		bindings.append(10)
+	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:
@@ -451,6 +469,11 @@ func _uniform_set(kind: String) -> RID:
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 				u.add_id(_hidden)
+			10:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if kind == "windows" else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+				if kind != "windows":
+					u.add_id(_sampler)
+				u.add_id(_windows)
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -459,7 +482,7 @@ func _uniform_set(kind: String) -> RID:
 func _render_callback(type: int, render_data: RenderData) -> void:
 	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("fill"):
+	if not _pipes.has("bodies"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
@@ -563,6 +586,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_dispatch(cl, "table", Vector3i(ceili(XT_N / 64.0), 2 * views, 1))
 	if asks:
 		_dispatch(cl, "clear", Vector3i(ceili(CLEAR_BINS / 15.0), 1, views))
+	_dispatch(cl, "windows", Vector3i(ceili(WINDOWS.x * WINDOWS.y / 64.0), 1, 1))
 	_rd.compute_list_end()
 	var kind := "gravity_" if gravity else ""
 	var marks := "_marks" if show or shows > Shows.ALONE else ""
@@ -575,16 +599,22 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.capture_timestamp(TS_PROBE)
 		_stage([[4, kind + "rays", 0], [5, kind + "rays", 1], [6, kind + "rays_may"], [8, kind + "fill"], [9, kind + "fill"]], marks)
 		_stage([[7, kind + "rays_floor"]], marks)
+		cl = _rd.compute_list_begin()
+		_dispatch(cl, "near", Vector3i(ceili(_n.x / 64.0), ceili(_n.y / 64.0), views))
+		_rd.compute_list_end()
 	else:
 		# SORT would put every tile on the one list, but for those the lenses hide, and these few big ones are cheaper to draw than to find
 		_rd.capture_timestamp(TS_PROBE)
 		cl = _rd.compute_list_begin()
+		_dispatch(cl, "near", Vector3i(ceili(_n.x / 64.0), ceili(_n.y / 64.0), views))
 		_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind + "rays_all" + marks])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind + "rays"), 0)
 		for v in views:
 			_rd.compute_list_set_push_constant(cl, PackedInt32Array([0, v, 0, 0]).to_byte_array(), 16)
 			_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 		_rd.compute_list_end()
+	if shows <= Shows.ALONE:
+		_stage([[THIN, "rings"], [SOLID, "bodies"]])
 	_rd.capture_timestamp(TS_END)
 
 
