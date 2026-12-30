@@ -282,7 +282,9 @@ func _process(delta: float) -> void:
 # 0 as they are; 1 the zone's bodies ask the texture only with the floor in the zone (as main); 2 they ask always, with the eye's
 # rows of the warp from the vertices; 3 the field lines ask one texel, not its neighbours (as main). Each line "tf" of the log has
 # the frame (draw=), so its set.
-const TRIAL_FRAMES := 36
+const TRIAL_FRAMES := 6
+var trial_on := false          # by the scripted play (BenchPlay)
+var trial_still := 0           # else always this one
 var _trial := 0
 var _trial_mats: Array[ShaderMaterial] = []
 var _trial_inst: Array[RID] = []
@@ -310,12 +312,10 @@ func _trial_instance(mm: RID, m: ShaderMaterial, play: Node3D) -> RID:
 
 
 func _trial_turn() -> void:
-	var now := (Engine.get_frames_drawn() / TRIAL_FRAMES) % 4
+	var now := (Engine.get_frames_drawn() / TRIAL_FRAMES) % 4 if trial_on else trial_still
 	if now == _trial:
 		return
 	_trial = now
-	for k in zone_mats.size():
-		_trial_mats[k].set_shader_parameter("floor_hides", space.floor_in_zone())
 	if _warm == 0:
 		_zone_visible()
 		_arrows_shown(arrows_shown)

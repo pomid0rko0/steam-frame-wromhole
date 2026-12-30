@@ -61,12 +61,14 @@ func start() -> void:
 		main.set_gravity_view(0)
 	main.hold = false
 	main.controls_from = _controls
+	main.renderer.trial_on = true
 	main.menu.choices = choices
 
 
 func stop() -> void:
 	step = {}
 	main.controls_from = Controls.devices
+	main.renderer.trial_on = false
 	main.menu.choices = main.settings
 	choices.close()
 	main.smooth_turn = _smooth

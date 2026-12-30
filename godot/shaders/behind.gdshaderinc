@@ -10,10 +10,9 @@
 // A body in the zone stands on the floor, and may stick out past what else the quad shows. Between texels the way is filtered as the colour
 // is, or the line where they meet would be as jagged as the texels are coarse. to: from the eye to the
 // point, as long as the light's way.
-// TRIAL: OFF asks only with the floor in the zone (main's floor_hides), FLAT has the eye's two rows from the vertices
+// TRIAL: OFF asks only with the floor in the zone, as main did, or over it, FLAT has the eye's two rows from the vertices
 #ifdef TRIAL_OFF
-uniform bool floor_hides = false;
-#define TRIAL_ASKS floor_hides &&
+#define TRIAL_ASKS g_lift < g_prof2.x &&
 #else
 #define TRIAL_ASKS
 #endif
