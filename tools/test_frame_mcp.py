@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 CATALOG = json.loads((HERE / "mcp_catalog.json").read_text())
 GAME = Path("game")
 EVENTS = Path("events")
+CHECKOUT = Path("checkout")    # which the client's server runs from: its own, so that it can be updated meanwhile
 
 
 def ssh():
@@ -42,7 +44,7 @@ def ssh():
         if method == "initialize":
             version = req["params"]["protocolVersion"]
             assert version in CATALOG["versions"]
-            result = {"protocolVersion": version, "serverInfo": {"name": "Wormhole VR", "version": build},
+            result = {"protocolVersion": version, "serverInfo": {"name": "Wormhole VR", "version": build.partition(" ")[0]},
                       "capabilities": {"tools": {}}}
         elif method == "notifications/initialized":
             initialized = True
@@ -52,6 +54,8 @@ def ssh():
             result = {"tools": CATALOG["tools"] if build != "broken" else [None]}
             if build == "old":
                 next(t for t in result["tools"] if t["name"] == "state")["inputSchema"] = {}
+            if build.endswith(" with a new parameter"):
+                parameter(next(t for t in result["tools"] if t["name"] == "state"))
             if build == "reworded":
                 next(t for t in result["tools"] if t["name"] == "state")["inputSchema"]["properties"]["frame"]["description"] = "?"
         else:
@@ -81,10 +85,14 @@ def ssh():
             return
 
 
+def parameter(tool):
+    tool["inputSchema"]["properties"]["new"] = {"type": "boolean", "description": "?"}
+
+
 @contextmanager
 def client():
     env = dict(os.environ, PATH=f"{Path.cwd()}:{os.environ['PATH']}", WH_FRAME="test.invalid")
-    with subprocess.Popen([HERE / "frame.sh", "mcp"], env=env, text=True,
+    with subprocess.Popen([CHECKOUT / "tools" / "frame.sh", "mcp"], env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         def request(method, params=None, notify=False, wait=True):
             nonlocal serial
@@ -151,7 +159,7 @@ def exercise(request):
     GAME.write_text("broken")
     failure("state", "Invalid Scene MCP tool list")
     GAME.write_text("old")
-    failure("state", "Incompatible")
+    failure("state", "differs between the game, build old, and the checkout")
     assert "old state" not in EVENTS.read_text()
     GAME.write_text("reworded")
     state("reworded")
@@ -205,6 +213,34 @@ def exercise(request):
         time.sleep(0.01)
 
 
+def git(*args):
+    subprocess.run(["git", "-C", CHECKOUT, "-c", "user.name=test", "-c", "user.email=test@test.invalid",
+                    "-c", "commit.gpgsign=false", *args], check=True)
+
+
+def refuse(request):
+    """When the game's tool is another, say which of the three is out of date: the game, the checkout or only this process."""
+    def refusal(build):
+        GAME.write_text(build + " with a new parameter")
+        result = request("tools/call", {"name": "state"})["result"]
+        assert result["isError"], result
+        text = result["content"][0]["text"]
+        assert f"build {build}" in text and str(CHECKOUT.resolve()) in text, text
+        return text
+
+    request("initialize", {"protocolVersion": CATALOG["versions"][0]})
+    for build, advice in {"earlier": "The game is the older one", "earlier+": "The game is the older one",
+                          "later": "The checkout is the older one", "aside": "in a checkout of the game's revision",
+                          "same+": "in a checkout of the game's revision", "unknown": "in a checkout of the game's revision"}.items():
+        text = refusal(build)
+        assert advice in text and "process" not in text, text
+    updated = json.loads(json.dumps(CATALOG))
+    parameter(next(t for t in updated["tools"] if t["name"] == "state"))
+    (CHECKOUT / "tools" / "mcp_catalog.json").write_text(json.dumps(updated))
+    text = refusal("later")
+    assert "in this MCP server process" in text and "Restart the MCP server" in text and "older" not in text, text
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         ssh()
@@ -214,6 +250,19 @@ if __name__ == "__main__":
             script = Path("ssh")
             script.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{Path(__file__).resolve()}" "$@"\n')
             script.chmod(0o755)
+            (CHECKOUT / "tools").mkdir(parents=True)
+            for name in ("frame.sh", "frame_mcp.py", "mcp_catalog.json"):
+                shutil.copy(HERE / name, CHECKOUT / "tools")
+            git("init", "-q")
+            for name in ("earlier", "same", "later"):
+                git("commit", "-q", "--allow-empty", "-m", name)
+                git("tag", name)
+            git("checkout", "-q", "--orphan", "other")
+            git("commit", "-q", "--allow-empty", "-m", "aside")
+            git("tag", "aside")
+            git("checkout", "-q", "same")
             with client() as rpc:
                 exercise(rpc)
-        print("PASS offline MCP discovery, late start, reconnect and control lifetime")
+            with client() as rpc:
+                refuse(rpc)
+        print("PASS offline MCP discovery, late start, reconnect, control lifetime and what is out of date")

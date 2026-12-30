@@ -666,12 +666,13 @@ func _blink(delta: float) -> void:
 	renderer.set_dark(_dark)
 
 
-## Height of the shared centre above the floor, in metres in either world.
-func set_lift(lift: float) -> void:
-	_dark_lift = NAN
-	if _dark > 0.0:
-		_dark = 0.0
-		renderer.set_dark(0.0)
+## Height of the shared centre above the floor, in metres in either world. A recorded frame (scene/frame.gd) also brings
+## back the height that waited in it and how black the view was.
+func set_lift(lift: float, waiting := NAN, dark := 0.0) -> void:
+	_dark_lift = waiting
+	if _dark != dark:
+		_dark = dark
+		renderer.set_dark(dark)
 	_put_lift(lift)
 
 

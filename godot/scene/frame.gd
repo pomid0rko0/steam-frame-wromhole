@@ -46,6 +46,9 @@ var dot: Transform3D
 var menu_transform: Transform3D
 var menu_yaw: float
 var turning: bool
+var lift_held: float     # Menu's: a step from here goes on with the same press
+var lift_waiting: float  # Main._dark_lift and _dark: a height that throws the viewer waits for a black view
+var dark: float
 var timing: FrameTrace.Sample   # original live draw only, updated when its GPU queries return
 var script_ms: float
 var hz: float
@@ -156,6 +159,9 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	menu_transform = m.menu.transform
 	menu_yaw = m.menu.yaw
 	turning = m.menu.turning
+	lift_held = m.menu.lift_held
+	lift_waiting = m._dark_lift
+	dark = m._dark
 	script_ms = m.scripts_ms
 	hz = m.rate.rate
 
@@ -170,7 +176,7 @@ func body(id: String) -> BallWorld.Body:
 func restore(m: Main, changes := {}) -> void:
 	if m.space.Lc * 2.0 != settings.length_m:
 		m.set_length(settings.length_m)
-	m.set_lift(settings.lift_m)
+	m.set_lift(settings.lift_m, lift_waiting, dark)
 	m.camera.transform = head
 	m.set_pose(pose)
 	m._head_pose = head_pose
@@ -219,6 +225,7 @@ func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.transform = menu_transform
 	m.menu.yaw = menu_yaw
 	m.menu.turning = turning
+	m.menu.lift_held = lift_held
 	m.menu.open = settings.menu_open
 	m.menu.menu.visible = m.menu.open
 	m.menu.strip_on = settings.strip
@@ -299,7 +306,8 @@ static func _rounded(v: Variant) -> Variant:
 ## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE).
 func sample(id: String, timed: bool) -> Dictionary:
 	var row := {"frame": number, "parent": parent, "us": us, "events": events, "activity": activity,
-		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
+		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": [],
+		"length_m": settings.length_m, "lift_m": settings.lift_m}
 	for i in hands.size():
 		row.held.append(object_id(_field(hands[i], &"held")))
 		row.buttons.append(controls.hands[i].down)
@@ -342,7 +350,7 @@ func describe() -> Dictionary:
 		if fovea.size() >= 4 * (i + 1):
 			v.fovea = Array(fovea.slice(i * 4, i * 4 + 4))
 		views.append(v)
-	return {"frame": number, "parent": parent, "us": us, "draw_us": draw_us, "dt": dt, "settings": settings,
+	return {"frame": number, "parent": parent, "us": us, "draw_us": draw_us, "dt": dt, "settings": settings, "dark": dark,
 		"events": events, "activity": activity, "frames_since_release": since_release,
 		"head": transform(head), "gaze": xyz(gaze), "gaze_tracked_or_held": lost <= Main.GAZE_HOLD,
 		"viewer": {"l": pose[0], "n": xyz(pose[1]), "axes": pose[2].map(xyzw), "standing": pose[3],

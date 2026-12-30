@@ -1,6 +1,7 @@
 extends RefCounted
 ## Temporary control of the same Main. A step supplies the same Controls value as the devices.
-## Pause the physical headset, its frame timing and the menu until the client releases.
+## Pause the physical headset, its frame timing and the menu until the client releases. A step works only the menu's rows of
+## the throat, and keeps nothing of them for the next start.
 ## The saved live frame is independent of the history ring and survives arbitrarily long runs.
 
 const Frame := preload("res://scene/frame.gd")
@@ -91,7 +92,7 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.set_gravity_view(input.gravity_view)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
-	m.set_lift(frame.settings.lift_m)
+	m.set_lift(frame.settings.lift_m, frame.lift_waiting, frame.dark)
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam
@@ -112,7 +113,10 @@ static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Tr
 	return pose
 
 
+## In the order of a frame in the headset: the toys' physics since the last one (Main._drawn), the menu, then the rest. The
+## throat moves by the menu's own rows, so all that depends on it comes out as when the wearer holds the stick.
 func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
+	m.step_ahead(maxf(dt - m.lead, 0.0))
 	var head := _move(start.head, args.get("head", {}), fraction)
 	views.move(head)
 	m.camera.transform = head
@@ -132,6 +136,8 @@ func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
 		var stick: Array = action.get("stick", [0, 0])
 		hand.stick = Vector2(stick[0], stick[1])
 		hand.down = action.get("buttons", [])
+	m._blink(dt)
+	m.menu.hold_throat(args.get("throat", {}), dt)
 	m.menu_active = m.menu.open
 	m.advance(dt, input)
 	m.menu._follow(dt)
