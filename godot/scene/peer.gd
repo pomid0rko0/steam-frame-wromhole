@@ -6,8 +6,8 @@ extends RefCounted
 
 const VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 const LIMIT := 65536
-## Main thread time for a long reply between two draws, plus the piece under way. A frame at
-## 144 Hz has 6900, and the wearer must not see that somebody reads the history.
+## Main thread time for a long reply between two draws, or one piece of it if that takes longer. A frame
+## at 144 Hz has 6900, and the wearer must not see that somebody reads the history.
 const SLICE_US := 200
 ## A list stops at this many bytes, so that the model reads all of it. Codex 0.177 lets 48 000
 ## through: it cuts out the middle and reports a few tokens lost where half the rows are gone.
@@ -219,9 +219,13 @@ func _work(job: Callable) -> void:
 
 func _advance(spare_us: int) -> void:
 	var start := Time.get_ticks_usec()
+	var before := start
 	while _piece.call():
-		if _task >= 0 or Time.get_ticks_usec() - start >= spare_us:
+		# Not another one, if it would be over the time taking as long as this.
+		var now := Time.get_ticks_usec()
+		if _task >= 0 or now - start + now - before >= spare_us:
 			return
+		before = now
 	_piece = Callable()
 
 
