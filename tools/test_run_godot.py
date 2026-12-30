@@ -144,19 +144,29 @@ def check():
             log = run("exit", ["-c", code, "--headless"], expected, limit=20, runtime=runtime)
             assert f"exit after FAILURES: {n}, 1 s without work" in log and time.monotonic() - start < 10, log
         # One that is only slow to end passes, however long that takes, unless it is the whole limit:
-        # busy, or asleep but for a page it waits for, as a process that comes back from swap. The disk
-        # may take longer over that page than the grace (#394). None does so when told to, but the kernel
-        # has a parent wait in the same way (state D) for a child made with CLONE_VFORK, until that ends.
-        said = "import ctypes, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
-        busy = said + "while time.monotonic() < end: pass"
-        paging = said + """clone = dict(x86_64=56, aarch64=220)[os.uname().machine]
-CLONE_VFORK, SIGCHLD = 0x4000, 17
-if not ctypes.CDLL(None).syscall(clone, CLONE_VFORK | SIGCHLD, 0, 0, 0, 0):
-    time.sleep(end - time.monotonic())
-    os._exit(0)
-assert time.monotonic() >= end"""
+        # busy, or asleep but for a thread that waits for a page, as a process that comes back from swap.
+        # The disk may take longer over that page than the grace (#394). A test cannot make it, but the
+        # kernel has whoever makes a child with CLONE_VFORK wait in the same way (state D) until it ends.
+        said = ("import ctypes, os, signal, threading, time; print('PASS a check\\nFAILURES: 0', flush=True)\n"
+                "end = time.monotonic() + {}\n")
+        busy = said + "while time.monotonic() < end: pass\n"
+        paging = said + """def wait():
+    global waited
+    clone, CLONE_VFORK, SIGCHLD = dict(x86_64=56, aarch64=220)[os.uname().machine], 0x4000, 17
+    if not ctypes.CDLL(None).syscall(clone, CLONE_VFORK | SIGCHLD, 0, 0, 0, 0):
+        time.sleep(end - time.monotonic())
+        os._exit(0)
+    waited = time.monotonic() >= end
+thread = threading.Thread(target=wait)
+thread.start()
+thread.join()
+assert waited"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
         run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
+        # What the launcher did not see is no hang either: the same disk may hold it up too.
+        unseen = busy + "launcher = os.getppid(); os.kill(launcher, signal.SIGSTOP); time.sleep(1.5)\n" \
+                        "os.kill(launcher, signal.SIGCONT); time.sleep(0.5)"
+        run("unseen", ["-c", unseen.format(1.5), "--headless"], 0, limit=20)
         assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override
         # the initial success without extending the shutdown grace.
