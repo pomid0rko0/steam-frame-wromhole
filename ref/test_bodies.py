@@ -630,7 +630,8 @@ def loses(S, passes, rng):
     if not fits or not len(every[0]):
         return out, 0
     # rays anywhere in those cells, and by the body's outline: between one that meets it and one that does not
-    k = rng.integers(len(every[0]), size=WHOLE_RAYS)
+    # (a GPU's threads leave the cells in another order each time)
+    k = np.lexsort((every[0][:, 3], every[0][:, 1], *every[2].T, *every[1].T))[rng.integers(len(every[0]), size=WHOLE_RAYS)]
     chi = every[1][k, 0] + every[1][k, 1] * rng.uniform(-1, 1, WHOLE_RAYS)
     ang = every[2][k, 2] * (2 * (every[0][k, 1] + every[0][k, 3] * rng.uniform(size=WHOLE_RAYS)) / every[1][k, 3] - 1)
     ang = np.where(every[1][k, 2] > 31.5, math.pi - ang, ang)

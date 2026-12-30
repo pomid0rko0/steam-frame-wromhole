@@ -14,7 +14,7 @@ const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian th
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
 const WORK := [
 		[180, 783, 281, 214, 126, 415, 494, 284, 389, 270, 650, 394, 196, 770, 636, 632, 302, 378, 520, 602, 1646, 501, 1439, 2754, 1726, 326],
-		[415, 1998, 1084, 583, 311, 1076, 793, 850, 795, 1980, 1415, 1059, 569, 1962, 1447, 1479, 2038, 710, 1332, 723, 1644, 944, 1417, 2465, 2155, 1058],
+		[415, 2010, 1084, 591, 315, 1076, 804, 856, 797, 1981, 1416, 1059, 565, 1959, 1447, 1481, 2038, 720, 1336, 724, 1664, 945, 1418, 2624, 2186, 1071],
 		[9, 992, 1010, 53, 40, 1004, 1024, 932, 991, 971, 1263, 984, 40, 972, 1256, 1281, 982, 20, 1037, 25, 70, 1028, 1328, 1418, 1350, 959]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16

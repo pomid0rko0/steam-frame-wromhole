@@ -546,11 +546,16 @@ void main() {
 	// Its middle is side sn off a plane turned round by an angle of sine sn and cosine cs, and in that plane side (1 - cs) nearer to the eye's direction: so much
 	// further off the way by its share of that, but for what the way bends
 	float moved = min(q.side, q.reach * q.reach / max(q.side, GEO_TINY20)), reach = sqrt(max((q.reach - short_) * (q.reach + short_), 0.0)) + min(0.5 * moved * moved * max(1.0 / g_prof.y, 1.0 / g_prof2.z), moved);
+	// (on the cylinder how far off a way goes by is measured along it, and that is more than straight through the throat)
+	if (winds) {
+		float chord = min(0.5 * reach / g_prof2.z, 1.0);
+		reach *= geo_asin(chord) / chord;
+	}
 	vec4 l0, l1, l2;
 	zone_across(n, 2u, l0, l1, l2);
-	// (whichever turn it is)
-	float base = turns > 0.0 ? floor(a.z / a.w + 0.5) : 0.0, bow = 0.03 * (abs(b.z - base * b.w) + abs(c.z - base * c.w));
-	bool any_ = (code & ZONE_THROUGH) != 0u || (turns > 0.0 && abs(b.z - base * b.w) + abs(c.z - base * c.w) + reach > 0.5 * turns);
+	// Whichever turn it is: the one next to the body is no more than half a turn off it, so the others may meet it only if that and what the span's rays differ by leave them within reach
+	float base = turns > 0.0 ? floor(a.z / a.w + 0.5) : 0.0, vary = abs(b.z - base * b.w) + abs(c.z - base * c.w), bow = 0.03 * vary;
+	bool others = turns > 0.0 && vary + reach > 0.5 * turns, any_ = (code & ZONE_THROUGH) != 0u || others;
 	vec2 xs = any_ ? vec2(-1.0, 1.0) : zone_within(a.z - base * a.w, b.z - base * b.w, c.z - base * c.w, reach + bow);
 	float wide = 0.0;
 	for (int m = 0; m < 9; m++) {
@@ -633,13 +638,13 @@ void main() {
 		float size = 1.01 * zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0;
 		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
 		vec3 p2 = side.xyz * (a2.xyz + x * b2.xyz);
-		// (the cylinder's other turns that may meet it are along that)
+		// (the cylinder's other turns that may meet it: those are off the way by no more than its reach, and so along the cylinder off this one by so much)
 		float free = 0.0, round_ = 0.0;
 		if (lo.w != 0.0) {
 			round_ = turn * length(vec2(2.0 * GEO_PI * g_prof.x, wound.x));
 			p0.z += turn * (wound.x + x * (wound.y + x * wound.z));
 			x0.z += turn * hx * (wound.y + 2.0 * x * wound.z);
-			free = turns < 4.0 * q.reach ? q.reach + max(abs(further.x), max(abs(further.y), abs(further.z))) : 0.0;
+			free = others ? (reach + vary + 0.5 * max(abs(further.x), max(abs(further.y), abs(further.z)))) * (abs(wound.x) + abs(wound.y) + abs(wound.z)) / turns : 0.0;
 		}
 		// from where to where of the way next to it a pixel takes it for entered (zone_meets), for any of the cell's rays; and how far they are there by x: off a parabola's
 		// line, and the way off the line between the two
@@ -667,15 +672,17 @@ void main() {
 			vec3 o = p0.x * to_en + p0.y * T + q.side * (T - to_t) + p0.z * to_w, o1 = p1.x * to_en + p1.y * T + p1.z * to_w, o2 = p2.x * to_en + p2.y * T + p2.z * to_w;
 			float s = clamp(-dot(o, o1) / dot(o1, o1), -1.5, 1.5);          // (the part of the way may be all to one side of that place)
 			vec3 P = o + s * (o1 + s * o2), d = o1 + 2.0 * s * o2;
-			float off = q.side + p0.y + s * (p1.y + s * p2.y), per = 1.0 / dot(d, d), over = 1.7320508 * size * sqrt(per);
+			vec3 across = x0.xyz + s * x1.xyz;
+			// (the rays to the span's edges are turned about the eye's direction too, and are further off it)
+			float off = q.side + p0.y + s * (p1.y + s * p2.y), wider = abs(off) + abs(across.y), per = 1.0 / dot(d, d), over = 1.7320508 * size * sqrt(per);
 			// the edges of what the rays are off, and how much more that may be to the cube's ends: the ways part there, and bend
 			vec3 g[7];
-			g[0] = (x0.x + s * x1.x) * to_en + (x0.y + s * x1.y) * T + (x0.z + s * x1.z) * to_w;
-			g[1] = h * off * F;
+			g[0] = across.x * to_en + across.y * T + across.z * to_w;
+			g[1] = h * wider * F;
 			g[2] = over * (x1.x * to_en + x1.y * T + x1.z * to_w);
 			g[3] = over * h * (p1.y + 2.0 * s * p2.y) * F;
 			g[4] = over * over * o2;
-			g[5] = 0.5 * h * h * off * T;
+			g[5] = 0.5 * h * h * wider * T;
 			g[6] = free * to_w;
 			vec3 lines[5];
 			lines[0] = cube ? vec3(0.0, d.z, -d.y) : P - dot(P, d) * per * d;
@@ -689,16 +696,17 @@ void main() {
 			float up = other * (at.y * t.z + at.x * u.z), least = length(vec2(en.z, max(abs(up) - h, 0.0))), lowest = geo_atan2(-up, -en.z);
 			bool apart = over_floor && least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3);
 			for (int j = 0; j < 5; j++) {
-				float r = size * (cube ? abs(lines[j].x) + abs(lines[j].y) + abs(lines[j].z) : length(lines[j]));
+				float r = size * (cube ? abs(lines[j].x) + abs(lines[j].y) + abs(lines[j].z) : length(lines[j])) + bow * length(lines[j]);
 				for (int l = 0; l < 7; l++) r += abs(dot(g[l], lines[j]));
 				apart = apart || abs(dot(P, lines[j])) > r;
 			}
 			// where the middle ray is at the two ends, and how far off that the others are
 			vec4 T4 = at.y * t4 + at.x * u4, F4 = at.y * u4 - at.x * t4;
+			vec4 turned = h * abs(F4) + 0.5 * h * h * abs(T4);
 			float off0 = q.side + start.y, off1 = q.side + end.y;
 			vec4 A = start.x * en4 + off0 * T4 - q.side * t4 + start.z * w4, B = end.x * en4 + off1 * T4 - q.side * t4 + end.z * w4;
-			vec4 A_by = abs(start_x.x * en4 + start_x.y * T4 + start_x.z * w4) + abs(off0) * (h * abs(F4) + 0.5 * h * h * abs(T4)) + bow;
-			vec4 B_by = abs(end_x.x * en4 + end_x.y * T4 + end_x.z * w4) + abs(off1) * (h * abs(F4) + 0.5 * h * h * abs(T4)) + bow, by = max(A_by, B_by) + sag + free * abs(w4);
+			vec4 A_by = abs(start_x.x * en4 + start_x.y * T4 + start_x.z * w4) + (abs(off0) + abs(start_x.y)) * turned + bow;
+			vec4 B_by = abs(end_x.x * en4 + end_x.y * T4 + end_x.z * w4) + (abs(off1) + abs(end_x.y)) * turned + bow, by = max(A_by, B_by) + sag + free * abs(w4);
 			if (cube) apart = apart || (out_of && all(lessThan(abs(A) + A_by, vec4(0.98 * size)))) || any(greaterThan(max(min(A, B), -max(A, B)) - by, vec4(size)));
 			else {
 				vec4 go = B - A;
