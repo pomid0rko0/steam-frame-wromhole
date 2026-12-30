@@ -106,7 +106,7 @@ layout(binding = 14) uniform sampler2D cells_tex;
 layout(binding = 1, std430) writeonly buffer Out { vec4 o[]; };
 // a ray (along the eye's outward direction, then across, R^3) in each of so many cells; or so many pairs of a ray and a cell
 uniform vec4 the_ray;
-uniform int cells, pairs;
+uniform int cells, pairs, eye;          // (eye: whose cells)
 layout(binding = 2, std430) readonly buffer Rays { vec4 rays_in[]; };
 layout(binding = 4, std430) readonly buffer Pairs { uvec2 pair[]; };
 vec4 row(int k) { return texelFetch(ways_tex, ivec2(ZONE_WAY * (k >> 8 & 0xffffff) % (ZONE_WAY * ZONE_ROW) + (k & 255), (k >> 8) / ZONE_ROW), 0); }
@@ -118,9 +118,9 @@ void main() {
 	for (int k = 0; k < 4; k++) o[4 * at_ + k] = vec4(0.0);
 	vec4 cell = texelFetch(cells_tex, ivec2(m % CELL_ROW, m / CELL_ROW), 0);
 	int n = int(cell.x) << 8, which = int(row(n + 3).z);
-	if ((which >> 4 & 1) != 0) return;
+	if ((which >> 4 & 1) != eye) return;
 	int i = ZONE_BODY * (which & 15);
-	vec3 en = EYE(0, 0u).yzw, off = zb.body[i].xyz - dot(zb.body[i].xyz, en) * en;
+	vec3 en = EYE(0, uint(eye)).yzw, off = zb.body[i].xyz - dot(zb.body[i].xyz, en) * en;
 	float side = length(off), other = which > 31 ? -1.0 : 1.0;
 	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
 	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
@@ -128,8 +128,8 @@ void main() {
 	mat4 axes = mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]);
 	uvec4 slope = zone_pack_slope(row(n + 6), vec4(0.0)), en_w = zone_pack_unit(vec4(en, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w));
 	float size = zb.body[i + 1].x;
-	vec4 eye = vec4(EYE(4, 0u).x * en, geo_eye_w(EYE(0, 0u).x, EYE(4, 0u).y)) - zb.body[i];
-	bool within = size > 0.0 ? dot(eye, eye) < size * size : all(lessThan(abs(eye * axes), vec4(-size)));
+	vec4 from = EYE_FROM(uint(eye), zb.body[i]);
+	bool within = size > 0.0 ? dot(from, from) < size * size : all(lessThan(abs(from * axes), vec4(-size)));
 	for (int k = 0; k < 2; k++) {
 		mat3 at = k == 0 ? mat3(d[0], d[1], d[2]) : mat3(d[2], d[1], d[3]);         // (Renderer._cells_mesh)
 		if (!(abs(determinant(dmat3(at))) > 1e-30LF)) continue;
@@ -201,7 +201,8 @@ class Pixels:
         slots = LAYOUT['BODY_SLOTS']
         self.params = ctx.buffer(reserve=30 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
-        self.of_rays, self.nears = ctx.buffer(reserve=16 * 6 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
+        self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
+        self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
         self.cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=4), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
         self.out = ctx.buffer(reserve=64 * LAYOUT['CELL_ROOM'])
         self.rays_in, self.pair = ctx.buffer(reserve=16 * 65536), ctx.buffer(reserve=8 * LAYOUT['CELL_ROOM'])
@@ -221,10 +222,12 @@ class Pixels:
         ale = abs(el)
         root = math.sin(0.5 * float(S.theta(ale)))
         eye = np.r_[[np.r_[el, en]], cam @ T, [[float(S.r(ale)), root, float(S.r(ale)) - S.rho0, 0]]]
+        off = S.L + 30.0
+        other = np.r_[[np.r_[-math.copysign(off, el), en]], cam @ T, [[float(S.r(off)), math.sqrt(0.5), float(S.r(off)) - S.rho0, 0]]]
         params = np.zeros((30, 4), 'f4')
         params[:5] = self.space
         params[2, 0] = lift          # (1e9: no floor)
-        params[5:15] = np.r_[eye, eye]
+        params[5:15] = np.r_[other, eye] if self.eye else np.r_[eye, other]
         params[15:23] = np.r_[ray, ray]
         params[27] = 2 * wide / (3 * APART), 100, 0, -1 if alone else 0
         params[28] = 1, 1, self.STRETCHES, 0
@@ -243,9 +246,9 @@ class Pixels:
             buffer.bind_to_storage_buffer(at)
         for t, at in zip(self.tables, (12, 13, 14)):
             t.bind_to_image(at, False, True)
-        self.rays.run(math.ceil(3 * self.BINS / 64), 1, 1)
+        self.rays.run(math.ceil(3 * self.BINS / 64), 1 + self.eye, 1)
         self.ctx.memory_barrier()
-        self.near.run(math.ceil(self.BINS / 64), 1, 5)
+        self.near.run(math.ceil(self.BINS / 64), 1, 5 * (1 + self.eye))
         for p in (self.ways, self.cells):
             self.ctx.memory_barrier()
             p.run_indirect(self.nears)
@@ -277,7 +280,7 @@ class Pixels:
         n = min(self.work_out(S, el, en, C, axes, size, cube, cam, wide)[0], LAYOUT['CELL_ROOM'])
         out = []
         for pixel in (self.pixel, self.every):
-            pixel['the_ray'], pixel['cells'], pixel['pairs'] = (math.copysign(1.0, el) * D[0], *D[1:]), n, 0
+            pixel['the_ray'], pixel['cells'], pixel['pairs'], pixel['eye'] = (math.copysign(1.0, el) * D[0], *D[1:]), n, 0, self.eye
             met = np.zeros((4, 4))
             if n:
                 pixel.run(math.ceil(n / 64))
@@ -321,7 +324,7 @@ class Pixels:
         for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
             some = pairs[k:k + LAYOUT['CELL_ROOM']]
             self.pair.write(some.astype('u4').tobytes())
-            self.pixel['cells'], self.pixel['pairs'] = 0, len(some)
+            self.pixel['cells'], self.pixel['pairs'], self.pixel['eye'] = 0, len(some), self.eye
             self.pixel.run(math.ceil(len(some) / 64))
             self.ctx.memory_barrier()
             o = np.frombuffer(self.out.read(64 * len(some)), 'f4').reshape(-1, 4, 4)
@@ -778,7 +781,8 @@ def turn_checks(S, passes, rng, bodies):
     """The first turn that meets a body (zone_first) against that: rays at bodies along the cylinder, up to TURNS turns off. A ray whose answer is another is wrong if none
     of those a third of a pixel round it has that one."""
     wrong, asked, wound = [], 0, 0
-    for _ in range(bodies):
+    for j in range(bodies):
+        passes.eye = j & 1
         el, en, size, cube = float(np.float32(rng.uniform(-1, 1) * S.Lc)), np.asarray(tg.frame(rng)[0], 'f4').astype(float), 0.0, rng.uniform() < 0.5
         en = tg.unit(en)
         size = float(np.float32(min(math.exp(rng.uniform(math.log(0.04), math.log(0.4))), S.rho0 / (math.sqrt(3.0) if cube else 1.0))))
@@ -823,13 +827,15 @@ def turn_checks(S, passes, rng, bodies):
         k = np.flatnonzero(~near(got, want, chi) & (np.abs(got - end) > 2 * size) & (np.abs(want - end) > 2 * size))
         # (the farther it is the closer by the ray that has it: past a hundred turns a thousandth of a pixel is one turn more or less)
         round8 = [(1, 0), (-1, 0), (0, 1), (0, -1), (.7, .7), (-.7, -.7), (.7, -.7), (-.7, .7)]
-        for sizes in ([1.0], np.geomspace(1e-3, 1.0, 100)):
-            if len(k):
-                dx, dy = APART * np.array([(x * by, y * by) for by in sizes for x, y in round8]).T
-                chis, angs = chi[k, None] + dx, ang[k, None] + dy / np.sin(chi[k, None])
-                far = np.repeat(np.where(np.isfinite(got[k]), 1.1 * got[k], 10 * want[k]), len(dx))      # m: as far as says whether it has it
+        for sizes, block in (([1.0], 10000), (np.geomspace(1e-3, 1.0, 100), 100)):
+            dx, dy = APART * np.array([(x * by, y * by) for by in sizes for x, y in round8]).T
+            left = []
+            for some in (k[q:q + block] for q in range(0, len(k), block)):
+                chis, angs = chi[some, None] + dx, ang[some, None] + dy / np.sin(chi[some, None])
+                far = np.repeat(np.where(np.isfinite(got[some]), 1.1 * got[some], 10 * want[some]), len(dx))      # m: as far as says whether it has it
                 has = first_turns(S, el, en, chis.ravel(), dirs(angs.ravel()), C, E, size, cube, far).reshape(chis.shape)
-                k = k[~near(got[k, None], has, chis).any(1)]
+                left.append(some[~near(got[some, None], has, chis).any(1)])
+            k = np.concatenate(left) if left else k
         if os.environ.get('KEEP_TURNS') and len(k):
             import json
             print(json.dumps(dict(el=el, en=list(en), C=list(C), E=[list(e) for e in E] if cube else [], size=size, chi=float(chi[k[0]]), ang=float(ang[k[0]]), look=list(look))), file=open(os.environ['KEEP_TURNS'], 'a'))
@@ -850,6 +856,7 @@ def shape_checks(i, shape, cases, seed, uploads):
     t0 = time.time()
     wrong, met, err, ill, fine, most, share, light, tint = [], 0, np.zeros(3), 0, 0, 0, [], np.zeros(2), []
     for k, (row, sol, s, g, body) in enumerate(data):
+        passes.eye = k & 1
         o, every, n = passes.ask(S, row, rng)
         most = max(most, passes.most)
         en, t, ball, C, E, size, el, alpha = body
@@ -900,7 +907,8 @@ def shape_checks(i, shape, cases, seed, uploads):
         if why:
             wrong.append(f'{k} {"ball" if ball else "cube"} size {size:.3f} eye l {el:.4f} body l {tg.l_of(S, row[8:12]):.4f} {"from within " if g[0] < 0 else ""}alpha {alpha:.5f}: {why}')
     rays, lost = 0, []
-    for _ in range(math.ceil(WHOLE * cases)):
+    for j in range(math.ceil(WHOLE * cases)):
+        passes.eye = j & 1
         said, n = loses(S, passes, rng)
         rays, lost = rays + n, lost + said
     wrong += lost
