@@ -73,13 +73,16 @@ func _arrange() -> void:
 	var fillet := Main.FILLET if own else _size()
 	# (without a cylinder half of them with a crease, where the two bends meet before they are along it)
 	sp.set_profile(radius, 0.5 * length + fillet * (rng.randf_range(0.2, 1.0) if length == 0.0 and rng.randf() < 0.5 else 1.0), fillet)
-	sp.lift = rng.randf_range(-3.0, 4.0) if rng.randf() < 0.5 else rng.randf_range(-1.0, 1.0) * sp.Rout
+	# the head over the floor, as the app keeps it (Viewer.HEAD_MIN)
+	var at := []
+	while at.is_empty() or sp.height(at[0], at[1]) <= 0.1:
+		sp.lift = rng.randf_range(-3.0, 4.0) if rng.randf() < 0.5 else rng.randf_range(-1.0, 1.0) * sp.Rout
+		at = _place()
 	main.renderer.upload_space()
 	main.menu.visible = false
 	main.hold = true
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level([0, 1, 5, 5, 5][rng.randi_range(0, 4)])
-	var at := _place()
 	var f := WormholeSpace.orthonormalize([_unit4(at[0], at[1]), _unit4(at[0], at[1]), _unit4(at[0], at[1])])
 	main.viewer.fly_at(at[0], at[1], f, main.camera.transform.origin.y)
 	main._face_head()

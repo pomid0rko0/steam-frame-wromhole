@@ -34,7 +34,7 @@ varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
 varying flat vec4 v_c;          // that off w's axis
 varying flat uvec4 v_suns;      // the directions to universe A's sun and to B's, unit vectors
-varying flat uvec4 v_light;     // that up, a unit vector too; and its colour's red and green, two half floats (the blue is in v_warp)
+varying flat uvec4 v_light;     // that up, a unit vector too; and its colour's red and green, two half floats (the blue is in v_warp); where the floor's picture breaks, two more (behind.gdshaderinc)
 
 const float ZONE_WITHIN = 64.0;
 void vertex() {
@@ -89,7 +89,11 @@ void vertex() {
 			vec3 own = zone_body[i + 1].yzw;
 			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
 			vec4 up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
-			v_light = uvec4(zone_pack_unit(up, up).xy, packHalf2x16(own.xy), 0u);
+			// (as zone_parts: by how much further out the eye is than those two circles)
+			vec3 out_ = geo_eye_r(v);
+			vec2 circle = vec2(g_prof2.z, g_prof2.x), past_ = vec2(out_.z - (g_prof2.z - g_prof.x), abs(el) - g_prof.w), breaks = -sqrt(max(past_, 0.0) * (out_.x + circle)) / out_.x;
+			if (past_.y <= 0.0) breaks.y = -2.0;
+			v_light = uvec4(zone_pack_unit(up, up).xy, packHalf2x16(own.xy), packHalf2x16(breaks));
 			uvec4 place = uvec4(texelFetch(fov_warp, ivec2(0, v), 0));
 			v_warp = uvec4(place.x | place.y << 16u, place.z | place.w << 16u, packHalf2x16(vec2(own.z, zone_slope_most(slope))), floatBitsToUint(zone_most(past, of.y)));
 		}
@@ -107,12 +111,15 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	float high = g_lift + dot(p + v_c, up);
 	if (high < 0.0) discard;
-	if (way > uintBitsToFloat(v_h6.w) && behind(FRAGCOORD.xy, vec4(uvec4(v_warp.x & 0xffffu, v_warp.x >> 16u, v_warp.y & 0xffffu, v_warp.y >> 16u)), v_along.yzyz, int(VIEW_INDEX), way, high)) discard;
+	vec4 tx = dFdx(v_t), ty = dFdy(v_t);
+	float ax = dFdx(v_along.x), ay = dFdy(v_along.x);
+	if (way > uintBitsToFloat(v_h6.w) && behind(FRAGCOORD.xy, vec4(uvec4(v_warp.x & 0xffffu, v_warp.x >> 16u, v_warp.y & 0xffffu, v_warp.y >> 16u)), v_along.yzyz, int(VIEW_INDEX), way,
+			v_t, v_along.x, tx, ax, ty, ay, unpackHalf2x16(v_light.w))) discard;
 	vec4 across;
 	float far;
 	zone_goes(v_t, v_along.x, v_span, v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01, own_slope.y), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
 			zone_first(v_h6.xyxy), zone_first_unit(v_en_w), w4, way, turn, across, far);
 	ALBEDO = zone_colour(vec3(unpackHalf2x16(v_light.z), own_slope.x), size, p, d, v_c, uintBitsToFloat(v_h6.z), up, w4, zone_first_unit(v_suns), zone_second_unit(v_suns),
-			v_t, v_along.x, dFdx(v_t), dFdx(v_along.x), dFdy(v_t), dFdy(v_along.x), across, far);
+			v_t, v_along.x, tx, ax, ty, ay, across, far);
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, normalize(geo_view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0)), way);
 }

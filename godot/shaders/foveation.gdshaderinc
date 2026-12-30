@@ -14,7 +14,7 @@
 // ZONE_FLOOR, where the floor is in the curved zone: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
 // The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY; a body's below nought), for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
+// (the sky's FOV_SKY), for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
 // a ray that may meet the floor in the curved zone or whose way out the rows don't hold (geo_xt_good)
 // is left to later passes, by the tiles' count: with that search and those integrals in one program with the rest every
 // texel would pay for their registers (lens.gdshaderinc). FLOOR_PROBE first looks along PROBES rays of each. Where the
@@ -411,7 +411,7 @@ void main() {
 	vec3 c = lens_colour(sn, dx, dy, vec2(edge, de), sqrt(s * k));
 	if (MARKS && fovp.pic.z > 1.5) c = vec3(0.0, 0.0, lensed);
 	else if (MARKS && fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
-	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : (sn.kind == 2 ? -1.0 : 1.0) * min(sn.way, FOV_SKY));
+	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
 	if (MARKS && fovp.pic.w > 0.5) {
 		// probe: where this texel's pixel is, as a phase along x and along y (smooth: the filter
 		// mixes neighbours' phases into the phase between them)
