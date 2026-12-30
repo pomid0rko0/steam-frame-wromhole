@@ -33,7 +33,8 @@ const U := preload("res://tests/util.gd")
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
-# a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
+# a wide cylinder, above a narrow one, and on a large mouth, as large as the scene's objects stand out of the zone of
+# (tests/zone_test.gd: nothing draws what of one is in it). Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
 # Last, looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
 # one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350).
@@ -66,14 +67,14 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 12.0, Main.LENGTH, Main.LIFT, 3.0, 2.0],
 		[Vector2(6.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -12.0, Main.LENGTH, 2.0, 4.0, 0.5],
 		[Vector2(7.0, 0.5), Vector2(-1.0, 0.0), [], 0.0, -15.0, Main.LENGTH, -2.0, 1.5, 3.5],
-		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
+		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 5.0, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 11.316, 2.172, -21.760]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.

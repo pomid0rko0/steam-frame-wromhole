@@ -56,9 +56,23 @@ def scene(fovea):
     return data
 
 
-def draw(pre, data):
+def arcs(fovea):
+    """In a narrow throat looking along it into B, where one ball is, small and a little aside: seen once by some thin arcs round the throat's end, none of which
+    covers a texel whole."""
+    data = scene(fovea)
+    data.update(profile=[0.6, 5.0, 0.5], balls=[], cubes=[])
+    curved.load(data)
+    more = {}
+    l0, n0, axes = curved.eye_of(data['eyes'][0])
+    curved.trace(l0, n0, curved.to_tangent(n0, np.array([[0.1, 0.0, -1.0]]), axes), bodies=(), more=more)
+    data['balls'] = [{'c': [*(more['start'][0] + 3.0 * more['aim'][0]).tolist(), -5.0], 'r': 0.3}]
+    return data
+
+
+def draw(pre, data, by_a_ray=False):
     """Both eyes' pictures as a right renderer draws them: what is in the curved zone by the pixel, what is
-    out beyond it, with foveation, by the texel of its texture."""
+    out beyond it, with foveation, by the texel of its texture, as much of a texel (without foveation of a pixel) as it covers.
+    by_a_ray: a wrong one, that shows there what a single ray through the middle meets."""
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
     curved.load(data)
     y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
@@ -66,15 +80,13 @@ def draw(pre, data):
     for i, name in enumerate(('left', 'right')):
         back = curved.Backdrop(i)
         rays = curved.to_tangent(back.n0, curved.pixel_rays(data['eyes'][i], x, y), back.axes)
-        far, near = (curved.trace(back.l0, back.n0, r, only=there)[0] for r, there in ((back.rays, beyond), (rays, ~beyond)))
-        if not fovea_of(data):
-            far = curved.trace(back.l0, back.n0, rays, only=beyond)[0]
-        colour = back.colour.copy()
-        if fovea_of(data):
-            colour[far == 1], colour[far == 2] = (4, 0, 0), (0, 4, 0)
-        img = back.mix(colour).round().reshape(-1, 3)
-        for kind in (near,) if fovea_of(data) else (far, near):
-            img[kind == 1], img[kind == 2] = (255, 0, 0), (0, 255, 0)
+        near = curved.trace(back.l0, back.n0, rays, only=~beyond)[0]
+        share = back.bodies
+        if by_a_ray:
+            far = curved.trace(back.l0, back.n0, back.rays, only=beyond)[0]
+            share = np.stack([far == 1, far == 2]).astype(float)
+        img = back.mix(np.minimum(back.colour, 1.0) * (1 - share.sum(0)[:, None]) + 4 * np.c_[share.T, np.zeros(share.shape[1])]).round().reshape(-1, 3)
+        img[near == 1], img[near == 2] = (255, 0, 0), (0, 255, 0)
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
@@ -216,6 +228,40 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
 
+    def test_a_body_by_one_ray_a_texel_fails(self):
+        # an outline of whole texels: an image thinner than one is a row of dots there, that run along it as the head turns (issue #309)
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, scene(fovea), by_a_ray=True)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
+                self.assertEqual(text.count('with a body of the texture are of another colour'), 2, text)
+
+    def test_a_thin_arc_gone_fails(self):
+        # one of several, and no texel is all its own: the share of each says it is not there
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, arcs(fovea))
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['PASS', 'PASS'], text)
+                right = Path(f'{pre}_app_right.png')
+                img = np.asarray(Image.open(right)).astype(int)
+                back = curved.Backdrop(1)
+                bodies = curved.Bodies(back)
+                tried = 0
+                for body, image, n, _ in bodies.arcs(img):
+                    here = bodies.of_arc(body, image)
+                    if n < 20 or max(back.bodies[0][at[here]].max() for at, _ in back.four) >= 1:
+                        continue
+                    tried += 1
+                    Image.fromarray(np.where(here[..., None], back.seen.round(), img).astype(np.uint8)).save(right)
+                    verdicts, text = self.judge(pre, eyes=['right'])
+                    self.assertEqual(verdicts, ['FAIL'], f'image {image}, {n} px: {text}')
+                    self.assertRegex(text, f'ball 0, image {image}, an arc of {n} px, 0[.]0. as strong')
+                self.assertGreater(tried, 1)
+
     def test_spoiled_bodies(self):
         for fovea in (False, True):
             with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
@@ -265,7 +311,7 @@ class Curved(unittest.TestCase):
             draw(pre, scene(True))
             for i, limits in enumerate(({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_SPOT': 100000, 'MAX_SURE': 100000, 'MAX_STRANGE': 1.0, 'MAX_DECIDED': 1.0},
                                         {'MAX_SURE': 100, 'MAX_DECIDED': 1.0}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
-                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0})):
+                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0, 'MAX_TAILED': 1.0}, {'MAX_ARC': 1.0})):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts.count('FAIL'), 2 if i < 5 else max(1, verdicts.count('FAIL')), text)

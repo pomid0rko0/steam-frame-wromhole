@@ -183,8 +183,8 @@ def lit(which, x, d):
 
 
 class Backdrop(rays.Backdrop):
-    """curved.py's, with gravity on the floor if that is shown and, where a texel's ray has been through the curved zone,
-    the objects out beyond it: the picture's quad has those, as colour. Seen straight they are meshes.
+    """curved.py's, with gravity on the floor if that is shown and, where a texel's rays have been through the curved zone,
+    the objects out beyond it: the picture's quad has those, as colour, as much of it as they cover of the texel. Seen straight they are meshes.
     But next to the zone's disc, within two texels, the texture has those too, or the pixels that mix
     texels on either side of its edge would show a seam (docs/geometry.md, «Фовеация»)."""
 
@@ -195,6 +195,20 @@ class Backdrop(rays.Backdrop):
         met = which >= 0
         thing[i[met]], colour[i[met]] = which[met], lit(which[met], x[met], d[met])
         return thing
+
+    def solids(self):
+        q, universe = scenery()
+        size = q[:, 1:, 3]
+        kind = q[:, 0, 3]
+        reach = np.where(kind == 0, size[:, 0], np.where(kind == 3, np.hypot(size[:, 0], size[:, 2]), np.sqrt(3.0) * size[:, 0]))
+        inner = np.where(kind == 3, np.minimum(size[:, 0], size[:, 2]), size[:, 0])
+        return super().solids() + [(s, C, a, b) for s, C, a, b in zip(universe, q[:, 0, :3], reach, inner)]
+
+    def scenery(self, P, d, side, reach):
+        t, which = objects(P, d, side, reach)
+        met, colour = which >= 0, np.zeros((len(P), 3))
+        colour[met] = np.minimum(lit(which[met], P[met] + t[met, None] * d[met], d[met]), 1.0)
+        return t, colour, which
 
     def colours(self):
         col = super().colours()
@@ -221,7 +235,6 @@ class Backdrop(rays.Backdrop):
         i = np.nonzero(wanted & (self.kind[self.used] >= 0))[0]
         t, which, x, d = beyond(more, i, self.l[self.used], self.way[self.used])
         met = which >= 0
-        col[self.used[i[met]]] = lit(which[met], x[met], d[met])
         self.far = np.where(self.kind == 0, np.inf, self.way)       # how far away what a texel shows is
         self.far[self.used[i[met]]] = t[met]
         self.thing = np.full(len(col), -1)      # which object a texel shows, and which image of it
@@ -416,6 +429,8 @@ class Expected:
         self.small = named(np.where(few & self.head, 0, -1), square, 'small arrows', place)
         self.own = np.where(thing < 0, -1, thing // IMAGES)
         thing = self.in_texture(thing)
+        # (an image that changes a pixel's colour by no more than that may be off anyhow: whether that is there no pixel says)
+        thing = np.where(np.abs(self.seen - self.back.mix(self.back.ground)).max(-1) > self.back.off + rays.MAX_COLOUR, thing, -1)
         which = np.where(thing < 0, -1, thing // IMAGES)
         self.objects = named(which, thing % IMAGES, 'object', lambda q: f', image {q}' if q else '')
         self.solids = which, [f'every image of object {k}' for k in range(len(scenery()[0]))]
@@ -597,8 +612,8 @@ class Judge:
                        'object, every image': (np.where(self.plain, e.own, -1), e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
         self.bare = np.where(self.solid.want[..., None] > 0, 255 * np.eye(3)[self.solid.want - 1], e.seen)
-        # the lines behind a body, whole in front of them
-        whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
+        # the lines behind a body, whole in front of them (what covers less than half of a texel does not hide them: they would break where it is fainter)
+        whole = self.solid.mesh | (b.share(self.solid.covered) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
         # and those behind the floor or an object, where that is of another colour
         veiled = e.veiled & self.plain & differs(e.veil, e.seen)
@@ -750,7 +765,12 @@ class Judge:
             self.untried += len(np.unique(there[there >= 0])) - int((n >= least).sum())
             for i in np.nonzero(n >= least)[0]:
                 box = at[i]
-                yield f'{names[i]} gone', (box, self.without(img[box], there[box] == i, solid, box)), (self.missing, kind, i)
+                gone = self.without(img[box], there[box] == i, solid, box)
+                # (an image so faint that most of it is as good as what is behind it says nothing gone)
+                if solid and (differs(gone, img[box]) & (which[box] == i)).sum() < MOST_LOST * n[i]:
+                    self.untried += 1
+                    continue
+                yield f'{names[i]} gone', (box, gone), (self.missing, kind, i)
         for kind, (which, names, _) in self.placed.items():
             solid = 'object' in kind
             all_drawn = drawn['objects'] if solid else np.logical_or.reduce([drawn[k] for k in e.lines])
@@ -850,7 +870,9 @@ class Judge:
 
     def twice(self, img, solid):
         """The picture with something too many: an object or a line once more next to itself, a black square."""
-        e, own = self.e, rays.Near(img, img, self.e.back)
+        # (a right picture may be off by as much too, and how a body past the zone is lit nothing says)
+        e, may = self.e, self.solid.off[..., None]
+        own = rays.Near(np.where(self.solid.own, np.minimum(img, self.solid.dark), img) - may, np.where(self.solid.own, 255, img + may), self.e.back)
         for what, (which, names), mask in (('object', e.objects, solid), ('line', e.whole, e.any_line)):
             at = boxes(np.where(mask, which, -1))
             for i in np.nonzero(np.bincount(which[mask & (which >= 0)], minlength=1) >= MIN_MOVED)[0]:
@@ -898,6 +920,9 @@ def check_eye(pre, side, eye):
     names = ('left', 'right')
     img, other = (np.asarray(Image.open(f'{pre}_app_{n}.png').convert('RGB'), int) for n in (eye, names[1 - side]))
     e = Expected(side)
+    # (a mesh over the texture has nothing to do with what covers its texels)
+    bare = (np.abs(e.seen - e.back.seen) < 1).all(-1) & ~e.any_line & ~e.maybe
+    img = np.where(bare[..., None], e.back.settled(img), img)
     judge = Judge(img, e)
     known, bad = rays.D['view']['known'], []
     if known:
