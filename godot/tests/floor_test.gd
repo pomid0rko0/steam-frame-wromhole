@@ -64,6 +64,7 @@ func _initialize() -> void:
 	_settling()
 	_riding()
 	_jumping()
+	_pushed_together()
 	_supports()
 	_pinched_clearance()
 	_moving_floor()
@@ -741,8 +742,8 @@ func _riding() -> void:
 	U.check("... for two looks at a cube's floor a step at the most", looks <= 2 * BallWorld.MAX_CUBES, "%d for %d cubes" % [looks, BallWorld.MAX_CUBES])
 
 
-## The height changed at a stroke in a scene that is held, as the speed check does (Bench._put_place): no physics brings the
-## toys out of the floor there, neither those just put down nor those asleep.
+## The height changed at a stroke, as the menu's A does: one step of the physics later no toy is in the floor, neither those just
+## put down nor those asleep before.
 func _jumping() -> void:
 	var deep := 0.0
 	var where := ""
@@ -763,13 +764,67 @@ func _jumping() -> void:
 					var old := s.lift
 					s.lift = to
 					world.shifted(old)
+					world.step(1.0 / 144.0, [])
 					for b: BallWorld.Body in bodies:
 						var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
 						if d > deep:
 							deep = d
 							where = "%.2f to %.2f m, cylinder %d m, %s" % [old, to, roundi(cyl), "lying" if rest else "just put down"]
-	U.check("the height at a stroke, the scene held: no toy is left in the floor", slept > 0 and deep <= 1.01 * BallWorld.SLOP,
+	U.check("the height at a stroke: a step later no toy is left in the floor", slept > 0 and deep <= 1.01 * BallWorld.SLOP,
 			"%s m at the most: %s; %d asleep before it" % [_e(deep), where, slept])
+
+
+## Two cubes asleep side by side under the throat, touching or a little apart, and the row held. The floor it leaves them pushes both
+## outwards, to one ring: they may not sleep through that, nor be left in each other.
+func _pushed_together() -> void:
+	var slept := 0
+	var deep := 0.0
+	var left := 0.0
+	var where := ""
+	for apart: float in [0.0, 0.03]:
+		for to: float in [2.6, 1.0]:
+			for put: Array in [[Vector2(0.5, 0.0), 0.0], [Vector2(0.5, 0.0), 0.4], [Vector2(0.8, 0.3), 1.2]]:
+				var s := WormholeSpace.new(3.0, 5.0, 1.0, 5.0)
+				var toys := Toys.new(s, scene)
+				var world := toys.world
+				var on := Vector2.from_angle(put[1]) * (0.4 + apart)
+				var a := toys.cube_on_floor(1.0, put[0], 0.2, put[1], Color.RED)
+				var b := toys.cube_on_floor(1.0, put[0] + on, 0.2, put[1], Color.RED)
+				for i in 200:
+					world.step(1.0 / 144.0, [])
+				slept += int(BallWorld.asleep(a) and BallWorld.asleep(b))
+				while s.lift > to + 1e-6:
+					var old := s.lift
+					s.lift = maxf(old - 0.02, to)
+					world.shifted(old)
+					var d := _into(world, a, b)
+					if BallWorld.asleep(a) and BallWorld.asleep(b) and d > deep:
+						deep = d
+						where = "%.2f m, put %.2f m apart at %s" % [s.lift, apart, put]
+					for i in 3:
+						world.step(1.0 / 144.0, [])
+				for i in 288:
+					world.step(1.0 / 144.0, [])
+				left = maxf(left, _into(world, a, b))
+	U.check("the floor pushes two cubes asleep together: they wake", slept == 12 and deep <= 2.0 * BallWorld.SLOP,
+			"%.1f mm in each other and asleep: %s" % [1e3 * deep, where])
+	# the solver sees a cube's corners and the middles of its edges: two edges across each other it may leave a centimetre or two so,
+	# and did when all in the zone were woken by every step of the row
+	U.check("... and are out of each other 2 s after the row is let go", left <= 0.03, "%.1f mm" % (1e3 * left))
+
+
+## How deep two cubes are in each other: the least way out along an axis of theirs.
+static func _into(world: BallWorld, a: BallWorld.Cube, b: BallWorld.Cube) -> float:
+	var A := world.box4(a)
+	var B := world.box4(b)
+	var least := INF
+	for i in 6:
+		var X: Vector4 = (A if i < 3 else B)[1 + i % 3]
+		var deep := -absf(X.dot(A[0] - B[0]))
+		for k in [1, 2, 3]:
+			deep += a.half * absf(X.dot(A[k])) + b.half * absf(X.dot(B[k]))
+		least = minf(least, deep)
+	return maxf(least, 0.0)
 
 
 class Looked extends BallWorld:

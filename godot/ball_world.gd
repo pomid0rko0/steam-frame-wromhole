@@ -226,8 +226,9 @@ func _holds(b: Body) -> bool:
 	return true
 
 
-## Wakes the toys asleep that a shorter cylinder has put into each other. The substeps do not look at
-## two that sleep.
+## Wakes the toys asleep that a new throat has put into each other: a shorter cylinder those at its two ends, a floor that moves
+## those it takes along by different ways. One that touches another it did not touch before wakes too (_wake). The substeps
+## do not look at two asleep.
 func _met() -> void:
 	var there := (balls + cubes).filter(asleep)
 	var centres := there.map(func(b: Body) -> Vector4: return space.embed(b.l, b.n))
@@ -235,16 +236,18 @@ func _met() -> void:
 		var a: Body = there[i]
 		for j in range(i + 1, there.size()):
 			var b: Body = there[j]
-			if (minf(a.l, b.l) >= space.Lc or maxf(a.l, b.l) <= -space.Lc) and space.Lc > 0.0:
-				continue                         # two by the same mouth keep their distance
 			if (centres[i] - centres[j]).length() > 1.7321 * (_size(a) + _size(b)):
 				continue
 			var contacts: Array[Contact] = []
+			var deep := -INF
 			if a is Cube:
-				_cube_contacts(a, box4(a), b, box4(b), "", contacts)
+				deep = _cube_contacts(a, box4(a), b, box4(b), "", contacts)
 			elif b is Cube:
 				_ball_contacts(b, box4(b), a, 0.0, "", contacts)
-			elif (centres[i] - centres[j]).length() < _size(a) + _size(b) - SLOP:
+				deep = contacts[0].pen if not contacts.is_empty() else -INF
+			else:
+				deep = _size(a) + _size(b) - (centres[i] - centres[j]).length()
+			if deep > 2.0 * SLOP:                # more than any at rest are (_stands)
 				_rouse(a)
 				_rouse(b)
 
@@ -338,18 +341,17 @@ func drag(b: Body) -> float:
 ## all. So one that lies goes with the floor and stays on it but for what the floor bends between the two places, some
 ## tenths of a millimetre a step of the menu's row as a rule. It sleeps on if gravity lets it (_holds), as in carry. Kept at
 ## its place in the room it would be centimetres in the floor or over it.
-## What the floor bends under one asleep is made good to the first order, as the gap grows over a flat floor: up to LEFT a
-## tenth is wrong at the most, within SLOP, and the next step looks again. One farther off did not go with the floor but was
-## thrown somewhere by it, and wakes.
-## An awake one is brought above the floor at a jump of the height (ROW_STEP): the speed check's scene is held, and no
-## physics would do it there. In a step of the row held the physics of this same frame looks for the floor under it, and
-## twice a frame is more than there is time for with all the toys in the throat.
-## Where the floor closes the throat it takes all that lay there to one place, and the physics of a frame does not get them
-## out of it and of each other: they are centimetres in the floor for some frames then (issue #333).
+## The floor under a toy is looked for once: here at one asleep, at an awake one by the physics' next step, which has to come
+## before the toys are drawn (Main._drawn). One step takes it out of the floor from any depth. A look here as well would be
+## more than there is time for with all the toys in the throat.
+## What the floor bends under one asleep is made good to the first order, as the gap grows over a flat floor. A tenth is
+## wrong at the most, and the next step of the row looks again. One that this does not bring within SLOP did not go with the
+## floor but was thrown somewhere by it, and wakes.
+## Where the floor closes the throat it takes all that lay there to one place, and a step does not get them out of it and of
+## each other: they are centimetres in the floor for some frames then (issue #333).
 func shifted(old_lift: float) -> void:
 	var with_floor := func(l: float, n: Vector3, vecs: Array) -> Array:
 		return space.with_floor(l, n, vecs, old_lift, space.r(l) * n.z + old_lift)
-	var jump := absf(space.lift - old_lift) > ROW_STEP
 	for b: Body in balls + cubes:
 		# (which way was up goes along: by the radius and across it, which turn, it is not the same numbers)
 		var vecs := _carried(b) + ([(b as Cube).up] if b is Cube else [])
@@ -360,19 +362,13 @@ func shifted(old_lift: float) -> void:
 				return [r[0]] + with_floor.call(r[1], r[2], r[3]))
 		var least := minf(absf(b.l), absf(at[0]))
 		_place(b, at)
-		if least >= space.L + 2.0 * _size(b):
-			continue
-		if not asleep(b):
-			if jump:
-				settle(b)
+		if not asleep(b) or least >= space.L + 2.0 * _size(b):
 			continue
 		var gap := _gap([b.l, b.n, _carried(b)], b)
 		if gap > SLOP and b is Cube and not (b as Cube).rest.is_empty():
 			continue                         # it may lie on another
-		if absf(gap) > LEFT:
+		if absf(gap) > 10.0 * SLOP:
 			_rouse(b)
-			if gap < 0.0:
-				settle(b)
 		elif absf(gap) > SLOP:
 			_place(b, space.to_floor(b.l, b.n, _carried(b), space.height(b.l, b.n) - gap))
 	_disturb()
@@ -619,8 +615,6 @@ func _place(b: Body, res: Array) -> void:
 # ---------------------------------------------------------------- cubes
 
 const SLOP := 0.0005                 # overlap left after the position correction (m), and what no sleeping cube notices (_moved)
-const LEFT := 10.0 * SLOP            # m off the floor its change may leave a toy asleep that goes with it (shifted)
-const ROW_STEP := 0.025              # m: more than the menu's row held changes the height by at a time (Menu.LiftRow, 1 / 50)
 # below this speed (m/s) and spin (rad/s) for SLEEP_TIME (s) a cube falls asleep. At three times as
 # much one that starts to tip over an edge may stop halfway.
 const SLEEP_SPEED := 0.01
@@ -1410,7 +1404,7 @@ static func _in_box(box: Array, D: Vector4) -> Vector3:
 ## Two cubes part along one direction, the normal of the face that is least deep in the other cube.
 ## Were it each point's own nearest face, a point resting near an edge would push sideways: a stack
 ## of equal cubes would tremble, never sleep and shake itself apart.
-func _cube_contacts(P: Cube, bp: Array, Q: Cube, bq: Array, group: String, contacts: Array[Contact]) -> void:
+func _cube_contacts(P: Cube, bp: Array, Q: Cube, bq: Array, group: String, contacts: Array[Contact]) -> float:
 	var D: Vector4 = bp[0] - bq[0]
 	var way := Vector4.ZERO
 	var least := INF
@@ -1430,6 +1424,7 @@ func _cube_contacts(P: Cube, bp: Array, Q: Cube, bq: Array, group: String, conta
 		_points_in_box(P, bp, Q, bq, way, group, contacts)
 	if not gaps[0]:
 		_points_in_box(Q, bq, P, bp, -way, group, contacts)
+	return least
 
 
 ## Corners and edge midpoints of cube P inside cube Q's box push P out through the face of Q that

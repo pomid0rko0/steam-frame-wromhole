@@ -540,8 +540,9 @@ func _slide_episode() -> void:
 		if i % 3 == 0:
 			main.set_length(2.0 * main.space.Lc + 0.3)
 		else:
-			main.set_lift(main.space.lift + (0.02 if i < 6 else -0.05))
+			main.lift_to(main.chosen_lift() + (0.02 if i < 6 else -0.05))
 		await process_frame
+	await process_frame             # the throat gets the last height once that frame is submitted
 	var last := server.last
 	await _state("take_control")
 	var clip := await _state("save_episode", {"first": first, "last": last})
@@ -549,8 +550,9 @@ func _slide_episode() -> void:
 	U.check("the throat slides in a simulated episode as it did live", replayed.difference.is_empty()
 			and is_equal_approx(replayed.settings.lift_m, 0.88), str(replayed.difference).left(200))
 	await _state("release")
-	main.set_lift(throat[0])
+	main.lift_to(throat[0])
 	main.set_length(throat[1])
+	await process_frame
 
 
 ## The menu open in a recorded frame: a value stepped to and not yet in effect, the speed check's

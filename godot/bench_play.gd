@@ -191,8 +191,8 @@ func _turn_round(c: Controls) -> void:
 func _lower(c: Controls) -> void:
 	if t < 0.05:
 		main.viewer.gravity = _fall
-		full_set()
 		main.set_lift(HIGH)
+		full_set()
 	if t < 1.5:
 		c.left.stick.y = 1.0
 	elif t > 3.5:
