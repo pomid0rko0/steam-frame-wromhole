@@ -317,17 +317,28 @@ class Pixels:
         """How far on the body is in the picture along each of the rays chi off the outward direction and ang round it from the body's side t to u; inf: not there. And the points."""
         cell, of, reach = cells
         way, point, self.floor = np.full(len(chi), np.inf), np.zeros((len(chi), 4)), np.zeros(len(chi), bool)
+        # the stretches whose ring a ray is in: past the ring by what the outer edge of one is
+        of_each, at = np.unique(cell[:, 0].astype(int), return_index=True)
+        of, reach = of[at], reach[at]
         lo, hi = of[:, 0] + of[:, 1] * reach[:, 0], of[:, 0] + of[:, 1] * reach[:, 1]
-        # which cells a ray may be in: past the ring by what the outer edge of one is
-        past = 0.1 * (hi - lo) + 2e-3
-        from_, to = (reach[:, 2] * (2 * (cell[:, 1] + q * cell[:, 3]) / of[:, 3] - 1) for q in (0, 1))
-        order = np.argsort(chi)
+        past, order = 0.1 * (hi - lo) + 2e-3, np.argsort(chi)
         first, last = np.searchsorted(chi[order], lo - past, 'right'), np.searchsorted(chi[order], hi + past, 'left')
-        c = np.repeat(np.arange(len(cell)), np.maximum(last - first, 0))
-        i = order[np.arange(len(c)) - np.searchsorted(c, c) + first[c]]
-        x = np.arctan2(np.sin(ang), np.outer([1, -1], np.cos(ang)))[(of[c, 2] > 31.5).astype(int), i]
-        near = (x > from_[c] - 1e-3) & (x < to[c] + 1e-3)
-        pairs = np.c_[i[near], c[near]]
+        many = np.maximum(last - first, 0)
+        s = np.repeat(np.arange(len(of)), many)
+        i = order[np.arange(len(s)) - np.repeat(np.cumsum(many) - many, many) + first[s]]
+        # and which of its cells: they are in turn round it, and next to the edge between two a ray may be in either
+        x = np.arctan2(np.sin(ang), np.outer([1, -1], np.cos(ang)))[(of[s, 2] > 31.5).astype(int), i]
+        place, hair = 0.5 * (x / reach[s, 2] + 1) * of[s, 3], 5e-4 / reach[s, 2] * of[s, 3]
+        turn = np.lexsort((cell[:, 1], cell[:, 0]))
+        key, pairs, before = cell[turn, 0] * 256 + cell[turn, 1], [], -1
+        for side in (-1, 1):
+            c = np.maximum(np.searchsorted(key, of_each[s] * 256.0 + np.clip(place + side * hair, 0, of[s, 3]), 'right') - 1, 0)
+            c = turn[c]
+            in_ = (cell[c, 0] == of_each[s]) & (place > cell[c, 1] - hair) & (place < cell[c, 1] + cell[c, 3] + hair)
+            in_ &= c != before
+            before = c
+            pairs.append(np.c_[i[in_], c[in_]])
+        pairs = np.concatenate(pairs)
         self.rays_in.write(np.c_[np.cos(chi), np.sin(chi)[:, None] * (np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u)].astype('f4').tobytes())
         for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
             some = pairs[k:k + LAYOUT['CELL_ROOM']]

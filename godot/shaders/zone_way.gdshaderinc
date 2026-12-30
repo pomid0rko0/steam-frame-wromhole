@@ -87,7 +87,12 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
 	vec2 pl, se;
-	geo_leg_at(z.g, x, pl, se);
+	// (past its turning point, x < 0, a leg goes on as it came: the same turned over)
+	geo_leg_at(z.g, abs(x), pl, se);
+	if (x < 0.0) {
+		pl = -pl;
+		se.y = -se.y;
+	}
 	way = (k == 1 ? z.at2 : zone_at3(z)) + go * pl;
 	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
 	float cu = sqrt(max(1.0 - u, 0.0));
@@ -177,13 +182,13 @@ vec2 zone_stretch(ZonePath z, int k, float c, float w, float reach) {
 }
 
 // at s of that stretch: a ray's turn from the eye, or where it turns back, starts or ends if it never comes there;
-// then on which side of s all its way on the piece is, -1 or 1, else 0
-vec2 zone_turn_at(ZonePath z, int k, float s) {
+// then on which side of s all its way on the piece is, -1 or 1, else 0; and of a fillet how many metres on that is
+vec3 zone_turn_at(ZonePath z, int k, float s) {
 	if (k == 2) {
 		float y = (s - z.l2) * z.dl2;
-		return vec2(z.at2.x + clamp(y, 0.0, z.m2) * z.cyl.x, float(y > z.m2) - float(y < 0.0));
+		return vec3(z.at2.x + clamp(y, 0.0, z.m2) * z.cyl.x, float(y > z.m2) - float(y < 0.0), 0.0);
 	}
-	if (k == 4) return vec2(z.at4.x + geo_acos(z.g.b / s) - geo_acos(min(z.g.b / g_prof2.x, 1.0)), 0.0);
+	if (k == 4) return vec3(z.at4.x + geo_acos(z.g.b / s) - geo_acos(min(z.g.b / g_prof2.x, 1.0)), 0.0, 0.0);
 	float x = zone_leg_theta(z.g, s);
 	float off = z.passes || x > 0.0 ? 0.0 : -1.0;
 	if (z.first == k) {
@@ -193,7 +198,8 @@ vec2 zone_turn_at(ZonePath z, int k, float s) {
 	}
 	vec2 pl, se;
 	geo_leg_at(z.g, x, pl, se);
-	return vec2(k == 1 ? z.at2.x - pl.x : zone_at3(z).x + pl.x, off);
+	pl = k == 1 ? z.at2 - pl : zone_at3(z) + pl;
+	return vec3(pl.x, off, pl.y);
 }
 
 // ---------------------------------------------------------------- a span and the floor
