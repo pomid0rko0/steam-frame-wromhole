@@ -92,7 +92,8 @@ func _arrange() -> void:
 		if i % 2 == 0:
 			var g: Array = sp.geodesic(at[0], at[1], _unit4(at[0], at[1]).normalized(), rng.randf_range(0.1, 3.0), [])
 			p = [g[0], g[1]]
-		var size := exp(rng.randf_range(log(0.01), log(0.6)))
+		# (a ball twice as wide as the throat where it is has all of the sphere there within it: nothing wider fits there)
+		var size := minf(exp(rng.randf_range(log(0.01), log(0.6))), 1.15 * sp.r(p[0]))
 		var c := Vector4(rng.randf_range(0.5, 1.0), 0.0, rng.randf_range(0.5, 1.0), size)       # (nothing else has no green: _bodies)
 		if rng.randf() < 0.5:
 			pos.append(sp.embed(p[0], p[1]))
@@ -199,7 +200,7 @@ func _process(_delta: float) -> bool:
 	if case < cases:
 		return false
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
-	U.check("there were bodies to see", drawn > cases / 2, "%d cases" % drawn)
+	U.check("there were bodies to see", drawn > cases / 4, "%d cases" % drawn)
 	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
 	U.finish(self, hmd)
 	return true

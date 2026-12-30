@@ -168,13 +168,14 @@ class Pixels:
         self.ends_of = program('#define ENDS')
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
-        # the same with every turn round the cylinder asked for, one after another
-        strides, rounds = 'apart = max(floor(', 'i < 160;'
-        assert strides in code['zone_cell'] and rounds in code['zone_cell']
-        code['zone_cell'] = code['zone_cell'].replace(strides, 'apart = 1.0 + 0.0 * max(floor(').replace(rounds, 'i < 1000000;')
+        # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
+        strides, rounds, last = 'apart = max(floor(', 'i < 160;', 'floor((m.z - m.x'
+        assert strides in code['zone_cell'] and rounds in code['zone_cell'] and last in code['zone_cell']
+        code['zone_cell'] = code['zone_cell'].replace(strides, 'apart = 1.0 + 0.0 * max(floor(').replace(rounds, 'i < 1000000;').replace(last, f'floor((min(m.z, {DEEP:.1f}) - m.x')
         self.every = program('#define ZONE_PASS', PIXEL)
         self.space = np.zeros((5, 4), 'f4')
         self.space[0], self.space[1], self.space[4] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
+        self.space[2, 0] = 1e9          # no floor: what that hides tests/tiles_test.gd checks
         slots = LAYOUT['BODY_SLOTS']
         self.params = ctx.buffer(reserve=30 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
@@ -515,8 +516,9 @@ def launches(S, el, alpha, en, t, o):
     d = [off(a) for a in near]
     order = np.argsort(near)
     k = int(np.flatnonzero(order == np.argmin(d))[0])
-    lo, hi = near[order[max(k - 1, 0)]], near[order[min(k + 1, len(near) - 1)]]
-    yield optimize.minimize_scalar(off, bounds=(lo, hi), method='bounded', options=dict(xatol=1e-12)).x
+    lo, hi = near[order[max(k - 1, 0)]] - alpha, near[order[min(k + 1, len(near) - 1)]] - alpha
+    # (by how far off alpha: it stops at the eighth digit of what it is given, and next to the photon sphere that would be millimetres)
+    yield alpha + optimize.minimize_scalar(lambda d: off(alpha + d), bounds=(lo, hi), method='bounded', options=dict(xatol=1e-14)).x
     yield near[order[k]]
 
 

@@ -36,7 +36,7 @@ layout(set = 0, binding = 11, std430) buffer ZoneNears {
 // ZONE_WAYS' rows, ZONE_WAYS_ROWS a stretch, five for each ray: the powers of the place t next to the body, -1..1, of the point (along the
 // eye's direction, across it, w) and the metres on; then the metres its piece starts and ends at, how far off the body it passes, and
 // on the cylinder how far along that it goes each turn, else 0. (The metres have no power 2: there is how much further that is off for a metre the centre is further off the
-// eye's direction. And in w of the fourth row by how much the piece ends short of the body, or on the cylinder, which has no end
+// eye's direction. And in the fourth row how far it has turned at the least when it comes to the body, and in w by how much the piece ends short of the body, or on the cylinder, which has no end
 // there, the share of a step along it that the way is further off by)
 layout(set = 0, binding = 17, std430) buffer ZoneWays { vec4 ways[]; };
 #ifdef ZONE_CELLS
@@ -127,6 +127,7 @@ struct ZoneBody {
 	float side;
 	float round_;
 	float slack;
+	float slack_round;      // and how much further round the throat's middle it is in those
 };
 ZoneBody zone_body(uint i, vec3 en) {
 	ZoneBody q;
@@ -137,6 +138,7 @@ ZoneBody zone_body(uint i, vec3 en) {
 	// (the two sides next to each other, a hair over)
 	q.round_ = q.side <= q.reach ? 0.5 * GEO_PI + 0.003 : geo_asin(q.reach / q.side);
 	q.slack = q.side <= q.reach ? q.side : q.side - sqrt((q.side - q.reach) * (q.side + q.reach));
+	q.slack_round = geo_atan2(q.side - q.slack, q.along) - geo_atan2(q.side, q.along);
 	return q;
 }
 // How far before and after the place next to its centre a way may enter a body (metres): a ball before it, and a cube at the most half its side past it, by a face
@@ -267,7 +269,7 @@ void main() {
 	// between what turns each of the three rays is in reach by the profile, and how many of the six ends are past it to one side
 	vec3 from = vec3(0.0), to = vec3(0.0);
 	float past = 0.0, tilt = 0.0, along = 0.0;
-	vec3 winding = vec3(0.0);
+	vec3 winding = vec3(0.0), at_l = vec3(0.0);
 	NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
 		ZonePath z = zone_ray_get(v, bin, j);
 		vec2 st = z.first == 4 || k < z.first ? vec2(1.0, 0.0) : zone_stretch(z, k, c, q.C.w, q.reach);
@@ -279,6 +281,8 @@ void main() {
 		past += a.y + b.y;
 		tilt = max(tilt, 1.0 / sqrt(g_prof.x * g_prof.x * z.cyl.x * z.cyl.x + 1.0));
 		winding += ray * z.cyl.x;
+		// (where the ray has turned to as it passes the body along the cylinder)
+		at_l += ray * (z.at2.x + z.dl2 * (q.C.w - z.l2) * z.cyl.x);
 		along = max(along, abs(q.C.w - z.l2));
 	}
 	if (abs(past) > 5.5) return;
@@ -291,7 +295,7 @@ void main() {
 	// the whole fillet by a quarter of a turn besides that round the throat
 	vec2 window = zone_window(i, q, v);
 	// (on the cylinder the place next to it by the turn is off the one next to it by as much as the way goes along the cylinder in its reach (ZONE_WAYS))
-	float more = k == 2 ? q.reach * tilt : 0.0, half_ = 0.5 * (window.x + window.y + q.slack) + more, round_ = half_ / max(g_prof.x, c - q.reach), least = min(min(g_prof.y, g_prof2.z), g_prof.x);
+	float more = k == 2 ? q.reach * tilt : 0.0, half_ = 0.5 * (window.x + window.y + (k == 2 ? max(abs(q.slack_round) * g_prof.x, q.slack) : q.slack)) + more, round_ = half_ / max(g_prof.x, c - q.reach), least = min(min(g_prof.y, g_prof2.z), g_prof.x);
 	float each_ = sqrt(sqrt(124.0 * max(k == 2 ? g_prof.x : least, 1.0)));
 	bool spin = turns > 4.0 && turns * 1.6e-3 > each * (span.y - span.x);
 	// Next to a body that is wide for the throat, or that a way on the cylinder comes to along it, there is no one place of a turn where it may be entered: the parts are
@@ -299,7 +303,8 @@ void main() {
 	bool through = k != 4 && !(k != 2 && spin) && (k == 2 ? more > 0.7 * g_prof.x : round_ > 1.0);
 	float all_ = k == 2 ? 2.2 * GEO_PI : max(max(to.x - from.x, to.y - from.y), to.z - from.z) + 0.5 * GEO_PI;
 	if (!through) all_ = 2.0 * (k == 2 ? min(round_, 1.1 * GEO_PI) : (k == 4 ? 0.0 : min(half_ / least, 0.25 * GEO_PI + round_)));
-	uint bent = uint(max(ceil(0.5 * each_ * all_), 1.0));
+	// (and a body as wide as the throat bends out of a part's straight line and back into it)
+	uint bent = uint(max(ceil((through ? 1.0 : 0.5) * each_ * all_), 1.0));
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
@@ -312,12 +317,16 @@ void main() {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by the turn next to where the middle ray
 			// comes within reach, and each pixel takes its own (zone_cell)
 			// But how far along the cylinder a ray is after a turn goes as one over how fast it winds, and next to the one along the axis that is no parabola: so by how
-			// much of itself that changes over the span, and by how far along the body is of all the way there (to a quarter of a pixel). And round a throat not much wider than
-			// the body the place next to it goes far round from one of the span's rays to another
-			float uneven = abs(winding.z - winding.x) / max(winding.x + winding.z, 1e-6);
-			float parts = clamp(ceil(uneven * exp2(log2(2000.0 * along / max(length(vec2(along, from.y * g_prof.x)), 1e-3) + 1.0) / 3.0)), round_ > 1.0 ? 2.0 : 1.0, 16.0);
+			// much of itself that changes over the span, and by how far along the body is of all the way there (to a quarter of a pixel). And from one of the span's rays to
+			// another the place next to the body goes round the cylinder: that is a parabola to 0.064 of its radius by the cube of the angle to each side
+			float turn2 = body_at + each * floor((from.y - body_at) / each + 0.5), uneven = abs(winding.z - winding.x) / max(winding.x + winding.z, 1e-6);
+			float far = max(length(vec2(along, from.y * g_prof.x)), 1e-3);
+			vec3 round3 = (at_l - turn2) / (g_prof.x * g_prof.x * winding * winding + 1.0);
+			float goes = 0.5 * max(abs(round3.z - round3.x), max(abs(round3.y - round3.x), abs(round3.z - round3.y)));
+			float parts = max(uneven * exp2(log2(2000.0 * along / far + 1.0) / 3.0), min(goes, GEO_PI) * exp2(log2(320.0 * g_prof.x / (far + 0.1)) / 3.0));
+			parts = clamp(ceil(parts), round_ > 1.0 ? 2.0 : 1.0, 16.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | (through ? ZONE_THROUGH : 0u),
-					vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, body_at + each * floor((from.y - body_at) / each + 0.5)), vec3(0.0), bent);
+					vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, turn2), vec3(0.0), bent);
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
@@ -401,7 +410,8 @@ void main() {
 		if (m == 5) len_nearer = len;
 		if (m < 10 && k != 2) s = clamp(s + go * dot(to + vec3(0.0, m < 5 ? nearer : 0.0, 0.0) - p, dp) / max(dot(dp, dp), GEO_TINY20), least, most);
 	}
-	if (k == 2) len_nearer = len + nearer * dp.y / length(dp);
+	// (on the cylinder, unrolled, by how much further round that is)
+	if (k == 2) len_nearer = len + ((code >> 8 & 1u) != 0u ? -1.0 : 1.0) * q.slack_round * g_prof.x * g_prof.x * z.cyl.x / length(dp);
 	vec3 beside = normalize(cross(geo_normal(vec4(p.xy, 0.0, p.z)).xyw, dp));
 	float passes = dot(to - p, beside), short_ = k == 2 ? beside.z : abs(dot(to - p, dp)) / length(dp);
 	// Where the body may be entered from there (zone_window): that is t = -1..1, by the metres of the way. (What those are of a fillet's x changes many times over
@@ -453,7 +463,12 @@ void main() {
 	// (the third power as nearly as a line can: a quarter of it is left out, which is along the way)
 	ways[at + 1u] = dnear + 0.6035534 * a3;
 	ways[at + 2u] = vec4(a2.xyz, (code >> 8 & 1u) != 0u ? -beside.y : beside.y);
-	ways[at + 3u] = vec4(0.0, 0.0, 0.0, short_);
+	// (at the least so far it has turned when it comes to the body)
+	float wide = 2.0 * geo_asin(min(0.5 * q.reach / sqrt(max(g_prof2.z * length(q.C.xyz), GEO_TINY20)), 1.0));
+	float came = k == 2 ? z.at2.x + (z.dl2 * (q.C.w - z.l2) - q.reach) * z.cyl.x : of.z - wide + min((code >> 8 & 1u) != 0u ? -q.slack_round : q.slack_round, 0.0);
+	if (spins) came = uintBitsToFloat(zn.at[2u * n + 1u].x) - GEO_PI;
+	if (through) came = 0.0;
+	ways[at + 3u] = vec4(came, 0.0, 0.0, short_);
 	ways[at + 4u] = vec4(lens.xy, passes, winds);
 }
 
@@ -565,12 +580,22 @@ void main() {
 	if (spins) xs = vec2(-1.0, 1.0);
 	vec2 sc = geo_sincos(middle);
 	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.04 * half_ * (xs.y - xs.x), 6e-4) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
+	vec3 en = EYE(0, v).yzw, t = q.side > 1e-6 ? (q.C.xyz - q.along * en) / q.side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = other * cross(en, t);
+	float came = min(ways[uint(ZONE_WAYS_ROWS) * n + 3u].x, min(ways[uint(ZONE_WAYS_ROWS) * n + 8u].x, ways[uint(ZONE_WAYS_ROWS) * n + 13u].x));
+	if (!alone) NEAR_LOOP for (uint m = 0u; m < many; m++) {
+		// Those whose rays the floor has stopped before: turned by psi and r from the throat's middle, a ray in the plane of T is lift + r (en.z cos(psi) + T.z sin(psi)) high, and r is
+		// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there. (Next to the ray that winds for ever a texel of the
+		// floor is as much of what winds less, and would not hide them)
+		float h = wide / float(many);
+		vec2 at = geo_sincos(wide * (2.0 * float(m) + 1.0) / float(many) - wide);
+		float up = other * (at.y * t.z + at.x * u.z), least = length(vec2(en.z, max(abs(up) - h, 0.0))), lowest = geo_atan2(-up, -en.z);
+		if (least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3)) lit &= ~(1u << m);
+	}
 	if (zone_cube(i) && !alone) {
 		// Which of them a cube may be in: by its own axes, about the way of a cell's middle ray, at the place next to its centre, what the cell's rays are off that way is
 		// between two edges to each side, and the cube three. Seen along the way these are two shapes without hollows, and those that do not meet lie to two sides
 		// of a line along an edge of one of them
 		mat4 axes = mat4(zb.body[ZONE_BODY * i + 2u], zb.body[ZONE_BODY * i + 3u], zb.body[ZONE_BODY * i + 4u], zb.body[ZONE_BODY * i + 5u]);
-		vec3 en = EYE(0, v).yzw, t = q.side > 1e-6 ? (q.C.xyz - q.along * en) / q.side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = other * cross(en, t);
 		vec3 to_en = (vec4(en, 0.0) * axes).xyz, to_t = (vec4(t, 0.0) * axes).xyz, to_u = (vec4(u, 0.0) * axes).xyz, to_w = vec3(axes[0].w, axes[1].w, axes[2].w);
 		float size = zone_size(i), x = 0.5 * (xs.x + xs.y), hx = 0.5 * (xs.y - xs.x), turn = lo.w != 0.0 ? base : 0.0, h = wide / float(many);
 		vec4 p0 = a + x * (b + x * c), x0 = hx * (b + 2.0 * x * c), p1 = a1 + x * (b1 + x * c1), x1 = hx * (b1 + 2.0 * x * c1);
@@ -617,8 +642,8 @@ void main() {
 			}
 			if (apart) lit &= ~(1u << m);
 		}
-		if (lit == 0u) return;
 	}
+	if (lit == 0u) return;
 	const uint per = uint(ZONE_QUADS), room = uint(CELL_ROOM);
 	uint first = atomicAdd(cells, uint(bitCount(lit))), at = first;
 	atomicAdd(cmd[1], (min(first + uint(bitCount(lit)), room) + per - 1u) / per - (min(first, room) + per - 1u) / per);
