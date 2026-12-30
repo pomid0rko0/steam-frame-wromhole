@@ -47,19 +47,22 @@ stalls, continue available checks locally.
 
 ## Review on the PR
 
-Publish the review on the PR. The reviewer is an agent that did not write the change. `main`
-accepts a PR only when every thread is resolved, so a finding posted as a thread blocks the
-merge by itself, even after the chats are gone.
+Every PR needs a review before the merge, published on the PR. The reviewer is an agent that
+did not write the change. `main` accepts a PR only when every thread is resolved, so a finding
+posted as a thread blocks the merge by itself, even after the chats are gone. GitHub does not
+notice a missing review or commits pushed after it. Check both yourself.
 
 The reviewer:
 
 - Submits one review of an exact SHA with the event `COMMENT`. GitHub refuses to approve or
   request changes on your own PR, and all agents share the owner's account.
-- Opens a thread for each finding that must be settled before the merge: on the changed line,
-  or on the file if the finding is about something missing. State what breaks, where, and how
-  you checked it.
-- Uses the review body for the verdict and what was checked. The body blocks nothing, so leave
-  no finding there alone. Submit the review even without findings.
+- Opens a thread for each finding that must be settled before the merge, on a changed line or
+  on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
+  refuses threads outside the diff, and one such line rejects the entire review. For a place
+  the PR does not touch, use the closest changed file and name the real place in the text.
+- Puts the verdict, what was checked and optional remarks marked «не блокирует» in the review
+  body. The body blocks nothing, so a finding that must be settled needs a thread. Submit the
+  review even without findings.
 
 The author replies in the thread with the fixing commit or a reasoned objection and leaves the
 thread open. The reviewer checks the new SHA and resolves the thread. If the reviewer is gone,
@@ -82,7 +85,7 @@ gh api "repos/{owner}/{repo}/pulls/<N>/comments/<ID>/replies" -F body=@reply.md
 # threads, then resolve one
 gh api graphql -F owner="{owner}" -F repo="{repo}" -F pr=<N> -f query='query($owner:String!,$repo:String!,$pr:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{
-    id isResolved path line comments(first:1){nodes{databaseId body}}}}}}}'
+    id isResolved path line comments(first:100){nodes{databaseId body}}}}}}}'
 gh api graphql -f id=<THREAD> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
 ```
 
@@ -97,8 +100,9 @@ when relevant, and `Closes #N`.
 When reorganizing instructions, link each affected rule to its new location in the PR
 description. For any change in meaning or removal, state what the owner approved.
 
-Only squash PRs into `main`, with the branch up to date, «Все проверки» green and every review
-thread resolved. The owner merges changes to `godot/` outside `godot/tests/`, `flake.nix` or
+Only squash PRs into `main`, with the branch up to date, «Все проверки» green, every review
+thread resolved and a [review](#review-on-the-pr) of every commit except merges of `main`
+without conflicts. The owner merges changes to `godot/` outside `godot/tests/`, `flake.nix` or
 `tools/export.sh`, unless they explicitly ask you to merge in chat. Merge other eligible PRs
 yourself unless the owner asks to keep the change on its branch. The owner triggers releases
 in Actions.
