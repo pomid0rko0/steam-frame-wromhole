@@ -67,7 +67,7 @@ The reviewer:
 
 - Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
   otherwise `APPROVE`. In a cloud session use `COMMENT`: an approval from there would look
-  like the owner's.
+  like the owner's. It does not lift the bot's `REQUEST_CHANGES`, which takes an agent on the PC.
 - Opens a thread for each finding that must be settled before the merge, on a changed line or
   on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
   refuses threads outside the diff, and one such line rejects the entire review. For a place

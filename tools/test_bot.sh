@@ -46,6 +46,7 @@ class GitHub(http.server.BaseHTTPRequestHandler):
     def answer(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         who, ask = self.headers.get("Authorization", ""), (self.command, self.path)
+        open(box + "/asked", "a").write(self.path + "\n")
         code, out = 404, {"message": "Not Found"}
         if ask == ("GET", "/user"): code, out = 200, {"login": who.split(" ")[-1]}
         elif not is_app(who): code, out = 401, {"message": "Bad credentials"}
@@ -54,6 +55,7 @@ class GitHub(http.server.BaseHTTPRequestHandler):
             code, out = 200, {"id": 7}
         elif ask == ("POST", "/app/installations/7/access_tokens") and json.loads(body) == {"repositories": ["some-repo"]}:
             code, out = 201, {"token": "bot-token", "permissions": {"contents": "write", "metadata": "read"}}
+            if os.path.exists(box + "/no-token"): del out["token"]
         data = json.dumps(out).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -71,20 +73,41 @@ check "the stand-in sees the owner without the script" "$(gh api user --jq .logi
 check "a role without a key does not run the command as the owner" "$(bot author echo ran 2>/dev/null || echo refused)" refused
 check "a key of another app is refused" "$(bot add author 123 "$box/other.pem" 2>/dev/null || echo refused)" refused
 check "and stays where it was" "$(ls "$box/other.pem" "$XDG_CONFIG_HOME" 2>/dev/null)" "$box/other.pem"
+rm "$box/asked"
+check "a key that cannot be read is not taken to GitHub" "$(bot add author 123 "$box/none.pem" 2>/dev/null || echo refused) $(cat "$box/asked" 2>/dev/null)" "refused "
 cp "$box/app.pem" "$box/download.pem"
 check "add says who the bot is and what it may" "$(bot add author 123 "$box/download.pem")" \
 	"author: some-bot[bot] on someone/some-repo, may: contents write, metadata read"
 key=$XDG_CONFIG_HOME/wormhole-vr/bots/author/key.pem
-check "the key is moved, for the owner's eyes only" "$(stat -c %a "$key") $(ls "$box/download.pem" 2>/dev/null)" "600 "
+check "the key is moved, for the owner's eyes only" "$(stat -c %a "$key" "${key%/*}" | xargs) $(ls "$box/download.pem" 2>/dev/null)" "600 700 "
 check "gh writes as the bot" "$(bot author gh api user --jq .login)" bot-token
 check "git pushes over HTTPS, not by the owner's SSH key" "$(bot author git remote get-url --push origin)" \
 	https://github.com/someone/some-repo.git
 check "with the bot's token, not the owner's password" \
 	"$(printf 'protocol=https\nhost=github.com\n\n' | bot author git credential fill | grep -E '^(username|password)=' | tr '\n' ' ')" \
 	"username=x-access-token password=bot-token "
+# the owner's SSH key, in the ways git may be led to it
+cat > "$box/ssh" <<S
+#!/bin/sh
+touch "$box/owner-ssh"
+S
+chmod +x "$box/ssh"
+git config --global core.sshCommand "$box/ssh"
+push() { git -C "$box/tree" remote set-url origin "$1"; bot author timeout 20 git push origin HEAD:refs/heads/x >/dev/null 2>&1 && echo pushed; ls "$box/owner-ssh" 2>/dev/null; rm -f "$box/owner-ssh"; }
+git -C "$box/tree" -c user.name=x -c user.email=x@x.invalid commit -q --allow-empty -m x
+git -C "$box/tree" push "ssh://git@github.com/someone/some-repo.git" HEAD:refs/heads/x 2>/dev/null || true
+check "without the script git takes the owner's SSH key" "$(ls "$box/owner-ssh")" "$box/owner-ssh"
+rm "$box/owner-ssh"
+check "with it an ssh:// origin does not" "$(push ssh://git@github.com/someone/some-repo.git)" ""
+git config --global url.git@github.com:.pushInsteadOf https://github.com/
+check "nor an HTTPS one that the owner's settings turn to SSH" "$(push https://github.com/someone/some-repo.git)" ""
+git config --global --unset url.git@github.com:.pushInsteadOf
+git -C "$box/tree" remote set-url origin git@github.com:someone/some-repo.git
 check "arguments with spaces arrive whole" "$(bot author printf '%s|' 'a b' '' 'c"d')" 'a b||c"d|'
 check "the command's exit status comes back" "$(bot author bash -c 'exit 7' && echo 0 || echo $?)" 7
 check "the other role still has no key" "$(bot reviewer echo ran 2>/dev/null || echo refused)" refused
+touch "$box/no-token"
+check "an answer without a token does not run the command as the owner" "$(bot author gh api user --jq .login 2>/dev/null || echo refused)" refused
 touch "$box/removed"
 check "a bot removed from the repository does not run the command" "$(bot author echo ran 2>/dev/null || echo refused)" refused
 exit $failed

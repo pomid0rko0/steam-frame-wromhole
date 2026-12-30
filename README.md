@@ -376,10 +376,12 @@ CI собирает четыре ZIP: для Frame на машине arm64, дл
 Завести бота нужно один раз. Права в ссылках уже выбраны.
 
 1. Открой форму [автора](https://github.com/settings/apps/new?name=wormhole-vr-author&url=https://github.com/pomid0rko0/steam-frame-wromhole&public=false&webhook_active=false&actions=write&checks=read&contents=write&issues=write&pull_requests=write&statuses=read&workflows=write) или [рецензента](https://github.com/settings/apps/new?name=wormhole-vr-reviewer&url=https://github.com/pomid0rko0/steam-frame-wromhole&public=false&webhook_active=false&actions=read&checks=read&contents=write&issues=write&pull_requests=write&statuses=read) и нажми Create GitHub App. Остальное в форме не меняй.
-2. На открывшейся странице запиши App ID. Внизу, в разделе Private keys, нажми Generate a private key: браузер скачает файл `.pem`. Это доступ к репозиторию, никому его не отправляй.
+2. На открывшейся странице запиши App ID. Там же создай ключ, Generate a private key в разделе Private keys (по документации GitHub — New key в разделе Key pairs): браузер скачает файл `.pem`. Это доступ к репозиторию, никому его не отправляй.
 3. Слева открой Install App, нажми Install, выбери Only select repositories и этот репозиторий.
 4. Передай ключ скрипту: `tools/bot.sh add author <App ID> <файл.pem>`, для рецензента `reviewer`. Он проверит ключ, уберёт его из загрузок и напечатает права бота.
 5. Пока у бота нет своей картинки, GitHub показывает аватарку владельца. Картинку загружают на странице бота, в разделе Display information.
+
+**Бот уже есть, а ключа на машине нет:** это другая машина, например шлем, или ключ потерян. Заводить бота заново не нужно, а скачать прежний ключ GitHub не даёт. Открой бота в [своих приложениях](https://github.com/settings/apps), создай ещё один ключ, как в шаге 2, и повтори шаг 4. Потерянный ключ там же удали.
 
 Рецензенту тоже нужна запись в код (Contents): без неё GitHub не даёт приложению закрывать обсуждения в PR, хотя в документации об этом не сказано.
 

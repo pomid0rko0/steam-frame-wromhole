@@ -11,7 +11,6 @@
 # gh run watch, is started again. The token opens this repository alone, even if the bot has more.
 # Only the command sees it: the owner's login in gh and SSH key stay as they are, for all outside.
 set -euo pipefail
-shopt -s inherit_errexit   # a key that cannot be read stops the script before it asks GitHub
 usage() { sed -n '/^#   tools/,/^# A bot/{/^# A bot/d;s/^# //p}' "$0" >&2; exit 2; }
 case ${1:-} in
 	author|reviewer) [ $# -ge 2 ] || usage; role=$1 ;;
@@ -31,14 +30,14 @@ as_app() {
 	now=$(date +%s)
 	pass=$(printf '{"alg":"RS256","typ":"JWT"}' | base64url)
 	pass+=.$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 60)) "$1" | base64url)
-	signature=$(printf %s "$pass" | openssl dgst -sha256 -sign "$2" | base64url)
+	signature=$(printf %s "$pass" | openssl dgst -sha256 -sign "$2" | base64url) || return
 	GH_TOKEN=$pass.$signature gh api -H "Authorization: Bearer $pass.$signature" "${@:3}"
 }
 # token <App ID> <key> <jq filter>: what GitHub answers to the request for a new token
 token() {
 	local place
 	place=$(as_app "$1" "$2" "repos/$repo/installation" --jq .id) || {
-		echo "the bot «$role» is not installed on $repo, or the App ID is not its own" >&2
+		echo "no access for the bot $role, why is above. Not Found: it is not installed on $repo" >&2
 		return 1
 	}
 	as_app "$1" "$2" -X POST "app/installations/$place/access_tokens" -f "repositories[]=${repo#*/}" --jq "$3"
@@ -56,11 +55,13 @@ if [ "$1" = add ]; then
 	exit
 fi
 
-[ -r "$KEYS/$role/key.pem" ] || { echo "no key of the bot «$role» on this machine: README, «Боты для GitHub»" >&2; exit 1; }
+[ -r "$KEYS/$role/key.pem" ] || { echo "no key of the bot $role on this machine: README, «Боты для GitHub»" >&2; exit 1; }
 GH_TOKEN=$(token "$(cat "$KEYS/$role/id")" "$KEYS/$role/key.pem" .token)
+[ -n "$GH_TOKEN" ] || { echo "GitHub gave no token for the bot $role" >&2; exit 1; }   # without one gh takes the owner's login
 export GH_TOKEN
-# git: over HTTPS, as SSH would take the owner's key, and with this token alone (the empty helper
-# drops those of the owner's own settings)
+# git: over HTTPS with this token alone (the empty helper drops those of the owner's own settings).
+# SSH would take the owner's key, and an address or a setting of theirs may lead there: it is shut.
+export GIT_SSH_COMMAND='echo "tools/bot.sh: the bots have no SSH key, origin must lead to https://github.com or git@github.com:" >&2; exit 1; :'
 export GIT_CONFIG_COUNT=3
 export GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=git@github.com:
 export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1=
