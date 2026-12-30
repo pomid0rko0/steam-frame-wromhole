@@ -71,7 +71,8 @@ func _arrange() -> void:
 	var radius := Main.THROAT_RADIUS if own else _size()
 	var length := _size() if rng.randf() < 0.8 else 0.0
 	var fillet := Main.FILLET if own else _size()
-	sp.set_profile(radius, 0.5 * length + fillet, fillet)
+	# (without a cylinder half of them with a crease, where the two bends meet before they are along it)
+	sp.set_profile(radius, 0.5 * length + fillet * (rng.randf_range(0.2, 1.0) if length == 0.0 and rng.randf() < 0.5 else 1.0), fillet)
 	sp.lift = rng.randf_range(-3.0, 4.0) if rng.randf() < 0.5 else rng.randf_range(-1.0, 1.0) * sp.Rout
 	main.renderer.upload_space()
 	main.menu.visible = false
@@ -106,7 +107,7 @@ func _arrange() -> void:
 		axes.append_array([e1, (e2 - e2.dot(e1) * e1).normalized()])
 		ccol.append(c)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
-	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, at[0],
+	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * (sp.h - sp.fillet), sp.fillet], sp.lift, at[0],
 			main.renderer.zone_count, main.foveation.level]
 
 
