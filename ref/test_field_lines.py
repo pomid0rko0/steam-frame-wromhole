@@ -30,7 +30,7 @@ SHAPES = [(3.0, 1.0, x) for x in (0.0, 0.8, 2.5227, 8.0, 19.80275, 79.37)] + [(1
 LIFTS = (5.0, 2.9, -2.0, -5.64, 0.98, 3.26, 0.7, 4.0)
 RAYS, PLACES = 200, 1500
 ASIDE = 3e-4            # rad: a quarter of the headset's pixel
-SLACK = 5e-7            # of the size of the throat and the way: what single precision leaves of a place, two thousandths of a millimetre next to the eye
+SLACK = 5e-7            # of the size of the throat, the eye's l and the way: what single precision leaves of a place, two thousandths of a millimetre next to the eye
 OFF = 2e-4, 6e-3, 0.35  # m a place is off a line, a share of that, and of its cube, m^-2: 0.4 mm at a line's edge, 8 mm of outline from it, and 2 mm at an arrow's corner, 14 cm off
 WAY = 3e-3, 0.25        # m along it, and a share of what the place is off it, squared: an equipotential bends
 PULL = 1e-3             # of the pull
@@ -189,7 +189,7 @@ def crossing_checks(name, S, shader, rng):
             alpha = math.asin(min(sa, 1.0)) if l * el > 0 or el < 0 else math.pi - math.asin(min(sa, 1.0))
             both = [[c[2] for c in crossings(S, el, a, psi - k * math.pi) if c[0] == k] for a in (alpha - tg.ALPHA_TOL, alpha + tg.ALPHA_TOL)]
             ill, may_end = max((abs(q - l) for c in both for q in c), default=np.inf) * min(b / r, 1.0), not all(both)
-        share = max(aside - SLACK * (S.Rout + way) - ill, 0.0) / way / ASIDE
+        share = max(aside - SLACK * (S.Rout + abs(el) + way) - ill, 0.0) / way / ASIDE
         ok = share <= 1 if o[0, 0] > 0.5 else may_end
         if way < 0.1 and ok and o[0, 0] > 0.5:
             nearest = [min(nearest[0], way), max(nearest[1], aside / way)]
