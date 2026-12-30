@@ -27,7 +27,7 @@ uvec4 zone_pack_slope(vec4 a, vec4 b) { return uvec4(zone_pack_unit(0.25 * a, b)
 vec4 zone_slope(uvec4 a) { return 4.0 * zone_first_unit(a); }
 
 // A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. A cell goes past its span by more than that, radians, but by no
-// more than a tenth of half the span: to there its parabolas are as right as within it
+// more than a fiftieth of half the span: to there its parabolas are as right as within it
 const float ZONE_PAST = 3e-5;
 // The ray through corner j of cell m of the stretch with the last two rows of ways_img of, reach: along the eye's direction, to the body's side of it, and the third way,
 // of any length. A cell is a piece of a ring, but its edges round are straight: so the outer one goes past the ring, and touches it half way
@@ -35,7 +35,7 @@ vec3 zone_corner(int j, float m, vec4 of, vec4 reach) {
 	bool upper = j > 1;
 	float chi = of.x + of.y * (upper ? reach.y : reach.x), other = of.z > 31.5 ? -1.0 : 1.0;
 	bool outer = upper == (geo_cos(chi) > 0.0);
-	if (outer) chi += (upper ? 1.0 : -1.0) * min(ZONE_PAST, 0.1 * of.y);
+	if (outer) chi += (upper ? 1.0 : -1.0) * min(ZONE_PAST, 0.02 * of.y);
 	vec2 sc = geo_sincos(chi), at = geo_sincos(reach.z * (2.0 * (m + float(j & 1)) / of.w - 1.0));
 	if (outer) sc.x /= geo_cos(reach.z / of.w);
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));
@@ -129,7 +129,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec
 		float size, bool within, vec4 en, vec4 side, vec4 w, out vec4 p, out vec4 d, out float way) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
 	// (a cell goes past its ring; and float32 has no more digits of an angle)
-	if (abs(x) > 1.0 + min(1.1 * ZONE_PAST * span.z, 0.11) + 1e-7 * span.z) return false;
+	if (abs(x) > 1.0 + min(1.1 * ZONE_PAST * span.z, 0.022) + 1e-7 * span.z) return false;
 	float longer = 0.0;
 	if (spin.x > 0.0) {
 		// how far its ray has turned past the stretch's part of the turn, less whole turns; and the way is of the span's middle ray: what it turned less than this one
