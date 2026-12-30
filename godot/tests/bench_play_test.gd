@@ -2,10 +2,18 @@ extends SceneTree
 ## The speed check's scripted play (BenchPlay) has to exercise what a wearer does. Otherwise
 ## "no late frames in play" would only describe an empty scene. Both cylinder lengths.
 ## The whole script runs, but nothing here looks at the picture, so it is tiny. At 30 frames a second
-## a frame still falls into the script's shortest press (0.05 s, BenchPlay), at 20 one can miss it.
+## a frame still falls into the script's shortest press (0.05 s, BenchPlay), at 20 one can miss it. Without the piles, which need the
+## headset's rate: tests/bench_piles_test.gd.
 ##   godot --path . --resolution 160x90 --fixed-fps 30 -s res://tests/bench_play_test.gd
 
 const U := preload("res://tests/util.gd")
+
+
+class Play extends BenchPlay:
+	func steps() -> Array[Dictionary]:
+		return super().filter(func(d: Dictionary) -> bool: return d.input.get_method() != &"_pile")
+
+
 var main: Main
 var hmd
 var seen := {}
@@ -92,7 +100,7 @@ func _process(_delta: float) -> bool:
 		return false
 	if b.tour.is_empty():
 		b.laps = 1
-		b.play = BenchPlay.new(main)
+		b.play = Play.new(main)
 		OS.add_logger(blocking)
 		main.submitted.connect(_submitted)
 		b.start()

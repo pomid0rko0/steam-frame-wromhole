@@ -8,7 +8,8 @@ extends SceneTree
 ## programs that would be measured. The simulation repeats to the last bit, and of its heaviest frames in PASSES of it the
 ## median is judged.
 ## The scene: all the toys the game keeps, on the floor of a lowered throat that is made shorter till nothing is left of it, as
-## the menu's row held does. They gather, pile up and stay awake.
+## the menu's row held does. They gather, pile up and stay awake. And the piles of the speed check's play (BenchPlay), the
+## dearest of those tried, built, hit by a ball and coming down (issue #321).
 
 const U := preload("res://tests/util.gd")
 const Yardstick := preload("res://tests/yardstick.gd")
@@ -21,30 +22,45 @@ const HEAVY := 0.05             # the share of the frames that is judged: the he
 const MOST := {1.0: 2.1, -1.5: 2.54}
 
 
+# The same of the piles: [what, the height of the throat's centre, where along the throat (INF: on the room's floor), the pile, the most].
+# On six of GitHub's machines they take 2.5 to 3.1, 3.5 to 4.3 and 2.4 to 2.6, on one kind a tenth more than on the others, and now and
+# then a run a tenth less. The limits are as far over the dearest: a quarter more would have passed in 1, 3 and none of 24 runs.
+const PILES := [["a tower of cubes with balls against it", Main.LIFT, INF, BenchPlay.TOWER, 3.4],
+		["a pile of cubes and balls", Main.LIFT, INF, BenchPlay.BLOCK, 4.6],
+		["a pile on the throat's floor", 1.0, 0.0, BenchPlay.BLOCK, 2.85]]
+const SET := 0.1                # s from one toy of a pile to the next: quicker than the hands, before it falls asleep
+
+
 func _initialize() -> void:
 	for lift: float in MOST:
-		var runs := range(PASSES).map(func(_k: int) -> Array: return _pass(lift))
-		U.check("the centre at %.1f m: every pass is the same simulation" % lift, runs.all(func(run: Array) -> bool: return run[2] == runs[0][2]))
-		# one stale now and then is no harm, a clock that counts in milliseconds would tell nothing
-		var stale: int = runs.map(func(run: Array) -> int: return run[1].count(0.0)).max()
-		U.check("the centre at %.1f m: the kernel tells the time on the processor" % lift, stale < 0.01 * runs[0][1].size(), "%d of %d times none for the yardstick" % [stale, runs[0][1].size()])
-		var least := range(runs[0][0].size()).map(func(i: int) -> Array:
-				return [runs.map(func(run: Array) -> float: return run[0][i]).min(), i])
-		least.sort()
-		var heavy := least.slice(int(least.size() * (1.0 - HEAVY)))
-		var costs := []
-		for run: Array in runs:
-			for frame: Array in heavy:
-				costs.append(run[0][frame[1]] / run[1][frame[1]])
-		costs.sort()
-		var cost: float = costs[costs.size() / 2]
-		U.check("the centre at %.1f m: the toys' physics is cheap enough in its heaviest frames" % lift, cost < MOST[lift],
-				"%.2f yardsticks in the heaviest %d of %d; the least time of the last %.1f ms; %s" % [cost, heavy.size(), least.size(), least[-1][0], OS.get_processor_name()])
+		_judge("the centre at %.1f m" % lift, _length_held.bind(lift), MOST[lift])
+	for of: Array in PILES:
+		_judge(of[0], _piled.bind(of[1], of[2], of[3]), of[4])
 	U.finish(self)
 
 
-## A run of the scene: [each frame's time, ms, the yardstick's next to it, all the toys' state at the end].
-func _pass(lift: float) -> Array:
+func _judge(what: String, run_of: Callable, most: float) -> void:
+	var runs := range(PASSES).map(func(_k: int) -> Array: return run_of.call())
+	U.check(what + ": every pass is the same simulation", runs.all(func(run: Array) -> bool: return run[2] == runs[0][2]))
+	# one stale now and then is no harm, a clock that counts in milliseconds would tell nothing
+	var stale: int = runs.map(func(run: Array) -> int: return run[1].count(0.0)).max()
+	U.check(what + ": the kernel tells the time on the processor", stale < 0.01 * runs[0][1].size(), "%d of %d times none for the yardstick" % [stale, runs[0][1].size()])
+	var least := range(runs[0][0].size()).map(func(i: int) -> Array:
+			return [runs.map(func(run: Array) -> float: return run[0][i]).min(), i])
+	least.sort()
+	var heavy := least.slice(int(least.size() * (1.0 - HEAVY)))
+	var costs := []
+	for run: Array in runs:
+		for frame: Array in heavy:
+			costs.append(run[0][frame[1]] / run[1][frame[1]])
+	costs.sort()
+	var cost: float = costs[costs.size() / 2]
+	U.check(what + ": the toys' physics is cheap enough in its heaviest frames", cost < most,
+			"%.2f yardsticks in the heaviest %d of %d; the least time of the last %.1f ms; %s" % [cost, heavy.size(), least.size(), least[-1][0], OS.get_processor_name()])
+
+
+## A run of the first scene (_timed).
+func _length_held(lift: float) -> Array:
 	var sp := WormholeSpace.new(3.0, 5.0, 1.0, lift)
 	var world := BallWorld.new(sp, JSON.parse_string(FileAccess.get_file_as_string("res://scene.json")))
 	var no: Array[BallWorld.Ball] = []
@@ -59,14 +75,49 @@ func _pass(lift: float) -> Array:
 				[Vector4(0.0, e.x, e.y, e.z), Vector4(0.0, g.x, g.y, g.z), Vector4(1.0, 0.0, 0.0, 0.0)], Vector3.ZERO, 0.25, Color.GREEN))
 	for i in int(0.3 * RATE):
 		world.step(1.0 / RATE, no)
+	return _timed(world, int(3.6 * RATE), func(_i: int) -> void:
+			var Lc := sp.Lc
+			sp.set_length((2.0 * Lc + Menu.LENGTH_PAD) * exp(-Menu.LENGTH_RATE / RATE) - Menu.LENGTH_PAD)
+			if sp.Lc != Lc:
+				world.carry(Lc))
+
+
+## A pile of BenchPlay's without the hands: its cubes set down one after another, then the balls round them, and the last ball thrown.
+func _piled(lift: float, l: float, pile: Dictionary) -> Array:
+	var sp := WormholeSpace.new(3.0, 5.0, 1.0, lift)
+	var world := BallWorld.new(sp, JSON.parse_string(FileAccess.get_file_as_string("res://scene.json")))
+	# the floor under its middle, and right, up and back there
+	var foot: Array = sp.floor_point(1.0, Vector2(13.0, 0.4)) if is_inf(l) else [l, _low(sp, 0.0)]
+	var axes := WormholeSpace.orthonormalize([WormholeSpace.tangent(foot[1], Vector4(0.0, 0.0, 1.0, 0.0)),
+			sp.floor_normal(foot[0], foot[1]), Vector4(1.0, 0.0, 0.0, 0.0)])
+	var place := func(at: Vector3) -> Array:
+		var way := BallWorld.from_body(axes, BenchPlay.APART * at)
+		return sp.geodesic(foot[0], foot[1], way.normalized(), way.length(), axes)
+	var gap := int(SET * RATE)
+	return _timed(world, int(3.0 * RATE), func(i: int) -> void:
+			var k := i / gap - BallWorld.MAX_CUBES
+			if i % gap != 0 or k > BenchPlay.BALLS:
+				return
+			if k < 0:
+				var c: Array = place.call(pile.cubes[k + BallWorld.MAX_CUBES])
+				world.settle(world.add_cube(c[0], c[1], Vector4.ZERO, c[2], Vector3.ZERO, BenchPlay.HALF, Color.GREEN))
+			elif k < BenchPlay.BALLS:
+				var b: Array = place.call((pile.balls[k / 4] as Vector3).rotated(Vector3.UP, PI / 2.0 * k))
+				world.settle(world.add(b[0], b[1], Vector4.ZERO, BenchPlay.BALL, Color.RED))
+			else:
+				var b: Array = place.call(Vector3(0.05, pile["throw"], 0.65))
+				world.add(b[0], b[1], -4.0 * b[2][2], BenchPlay.BALL, Color.RED))
+
+
+## So many frames of the physics, change before each one: [the frames' times, ms, the yardstick's next to them, all the toys' state at
+## the end].
+func _timed(world: BallWorld, frames: int, change: Callable) -> Array:
+	var no: Array[BallWorld.Ball] = []
 	var times := PackedFloat64Array()
 	var yards := PackedFloat64Array()
-	for i in int(3.6 * RATE):
+	for i in frames:
 		var a := _ran()
-		var Lc := sp.Lc
-		sp.set_length((2.0 * Lc + Menu.LENGTH_PAD) * exp(-Menu.LENGTH_RATE / RATE) - Menu.LENGTH_PAD)
-		if sp.Lc != Lc:
-			world.carry(Lc)
+		change.call(i)
 		world.step(1.0 / RATE, no)
 		var b := _ran()
 		Yardstick.run(8)
