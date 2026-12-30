@@ -10,7 +10,7 @@
 //      cylinder), (E1, s1), (E2, s2), (colour, s3): a box's axes E1, E2 (E3 = E1 x E2) and half
 //      sizes; a sphere's radius s1; a cylinder's radius s1 and half height s3 along E3
 //   lens_cull[LENS_MAX]: the bodies' centres and reaches (the distance from the centre within
-//     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
+//     which the body lies: Renderer._lens_ball) four bodies to four rows: bodies 4g .. 4g + 3's x,
 //     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
 //   lens_n = (A's count, B's count)
 // It may know which bodies its rays can meet: LENS_LISTED, true if lens_some has them, a bit each (of the ray's own universe only), and LENS_NONE, true if

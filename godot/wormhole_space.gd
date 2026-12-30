@@ -22,12 +22,23 @@ var Lc: float
 var th0: float
 var L: float
 var Rout: float
+var ka: float                   # w of the fillet's centre on the side l > 0: past it the space bends
 # gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_a,
 # grav_k) and in the flat universes (grav_beta); on the fillet a table, the sum of two solutions, grav_two of each
 var grav_a := 1.0
 var grav_k := 1.0
 var grav_beta := 0.0
 var grav_two := PackedFloat64Array([1.0, 0.0])
+# What _profile, _pull and along have found last: whoever asks takes it at once. To make a packed array of it and read that
+# takes GDScript about as long as to work it out, and a Vector4 would round it. So a space is for one thread
+# (Renderer._lines_build has its own).
+var _r: float
+var _dr: float
+var _w: float
+var _dw: float
+var _f: float
+var _df: float
+var reach: float
 
 
 func _init(throat_radius: float, half_length: float, fillet_radius: float, p_lift: float) -> void:
@@ -46,6 +57,7 @@ func set_profile(throat_radius: float, half_length: float, fillet_radius: float)
 	th0 = asin(maxf(1.0 - h / fillet, 0.0))
 	L = Lc + fillet * (PI / 2.0 - th0)
 	Rout = rho0 + fillet
+	ka = Lc - fillet * sin(th0)
 	_build_gravity()
 
 
@@ -61,6 +73,7 @@ func set_length(cylinder: float) -> void:
 	Lc = clampf(cylinder, 0.0, LENGTH_MAX) * 0.5
 	h = Lc + fillet
 	L = Lc + fillet * PI / 2.0
+	ka = Lc
 	_grav_sum()
 
 
@@ -82,14 +95,14 @@ func r(l: float) -> float:
 	var al := absf(l)
 	if al >= L:
 		return al - L + Rout
-	return rho0 + fillet * (1.0 - cos(_theta(al)))
+	return rho0 + fillet * (1.0 - cos(th0 + (maxf(al, Lc) - Lc) / fillet))
 
 
 func dr(l: float) -> float:
 	var al := absf(l)
 	if al >= L:
 		return signf(l)
-	return signf(l) * sin(_theta(al))
+	return signf(l) * sin(th0 + (maxf(al, Lc) - Lc) / fillet)
 
 
 ## r''(l): cos(theta) / fillet on a fillet, 0 on the cylinder and in the flat universes.
@@ -298,16 +311,19 @@ static func _normal_to(n: Vector3) -> Vector3:
 ## transporting vecs (an error of second order in |D|: BallWorld._move takes it for short moves
 ## only). Returns [l, n, vecs].
 func nudge(l: float, n: Vector3, D: Vector4, vecs: Array) -> Array:
-	var q := profile(l)
-	var rr := q[0]
-	var k := q[1] / rr
+	_profile(l)
+	var rr := _r
+	var k := _dr / rr
 	var v := Vector3(D.y, D.z, D.w)
 	var nn := (n + v / rr).normalized()
 	var out := []
 	for A: Vector4 in vecs:
-		var au := Vector3(A.y, A.z, A.w)
-		var da := -k * A.x * v - (au.dot(v) / rr) * n
-		out.append(tangent(nn, A + Vector4(k * v.dot(au), da.x, da.y, da.z)))
+		var turn := v.dot(Vector3(A.y, A.z, A.w))
+		var d := -k * A.x * v - (turn / rr) * n
+		var B := A + Vector4(k * turn, d.x, d.y, d.z)
+		var u := Vector3(B.y, B.z, B.w)      # tangent, without the call
+		u -= u.dot(nn) * nn
+		out.append(Vector4(B.x, u.x, u.y, u.z))
 	return [l + D.x, nn, out]
 
 
@@ -811,24 +827,29 @@ func dw(l: float) -> float:
 	return cos(_theta(al))
 
 
-## [r, dr/dl, w, dw/dl] at l, the fillet's angle worked out once.
-func profile(l: float) -> PackedFloat64Array:
+## r, dr/dl, w and dw/dl at l, the fillet's angle worked out once: in the fields _r, _dr, _w, _dw.
+func _profile(l: float) -> void:
 	var al := absf(l)
 	var sg := signf(l)
 	if al >= L:
-		return PackedFloat64Array([al - L + Rout, sg, sg * h, 0.0])
-	var th := _theta(al)
+		_r = al - L + Rout
+		_dr = sg
+		_w = sg * h
+		_dw = 0.0
+		return
+	var th := th0 + (maxf(al, Lc) - Lc) / fillet
 	var s := sin(th)
 	var c := cos(th)
-	if al <= Lc:
-		return PackedFloat64Array([rho0 + fillet * (1.0 - c), sg * s, l, 1.0])
-	return PackedFloat64Array([rho0 + fillet * (1.0 - c), sg * s, sg * (h - fillet + fillet * s), c])
+	_r = rho0 + fillet * (1.0 - c)
+	_dr = sg * s
+	_w = l if al <= Lc else sg * (h - fillet + fillet * s)
+	_dw = 1.0 if al <= Lc else c
 
 
 func embed(l: float, n: Vector3) -> Vector4:
-	var q := profile(l)
-	var p := q[0] * n
-	return Vector4(p.x, p.y, p.z, q[2])
+	_profile(l)
+	var p := _r * n
+	return Vector4(p.x, p.y, p.z, _w)
 
 
 ## The closest point on the profile in the (radius, |w|) plane.
@@ -855,7 +876,6 @@ func point_of(P: Vector4) -> Array:
 func off_surface(P: Vector4) -> float:
 	var rho := sqrt(P.x * P.x + P.y * P.y + P.z * P.z)
 	var a := absf(P.w)
-	var ka := Lc - fillet * sin(th0)
 	if rho >= Rout:
 		return a - h
 	if a <= ka:
@@ -863,22 +883,23 @@ func off_surface(P: Vector4) -> float:
 	return sqrt((Rout - rho) * (Rout - rho) + (a - ka) * (a - ka)) - fillet
 
 
-## Where the line P + t N meets the space, P near it and N near its normal there: [t, the normal M there,
-## the unit tangent along the profile, how fast the space bends toward M across the profile and along it, 1/m].
+## Where the line P + t N meets the space, P near it and N near its normal there: t in the field reach, and the columns
+## the normal M there, the unit tangent along the profile, (how fast the space bends toward M across the profile, how much
+## faster along it, 0, 0), 1/m.
 ## Newton's steps on the distance (off_surface), its gradient the normal. Each squares the error, so a step
 ## from within 0.1 mm ends within what the vectors' single precision can tell. A cube on a bent floor asks
 ## for this a dozen times in a step of the physics: hence no calls. t: where to look first.
-func along(P: Vector4, N: Vector4, t := 0.0) -> Array:
-	var ka := Lc - fillet * sin(th0)
+func along(P: Vector4, N: Vector4, t := 0.0) -> Projection:
+	# M is (-c x / rho, s): in a flat universe, on the fillet and on the cylinder
+	var c: float
+	var s: float
+	var off: float
 	for _it in 6:
 		var X := P + t * N
 		var rho := sqrt(X.x * X.x + X.y * X.y + X.z * X.z)
 		var a := absf(X.w)
-		# M is (-c x / rho, s): in a flat universe, on the fillet and on the cylinder
-		var c: float
-		var s: float
-		var off: float
 		if rho >= Rout:
+			c = 0.0
 			s = signf(X.w)
 			off = a - h
 		elif a > ka:
@@ -888,51 +909,62 @@ func along(P: Vector4, N: Vector4, t := 0.0) -> Array:
 			off -= fillet
 		else:
 			c = 1.0
+			s = 0.0
 			off = rho0 - rho
 		var k := -c / rho
 		var M := Vector4(k * X.x, k * X.y, k * X.z, s)
 		t -= off / N.dot(M)
 		if absf(off) < 1e-4:
 			k = s / rho
-			return [t, M, Vector4(k * X.x, k * X.y, k * X.z, c), c / rho,
-					-1.0 / fillet if rho < Rout and a > ka else 0.0]
-	return [t, N, Vector4.ZERO, 0.0, 0.0]
+			reach = t
+			var across := c / rho
+			return Projection(M, Vector4(k * X.x, k * X.y, k * X.z, c),
+					Vector4(across, (-1.0 / fillet if rho < Rout and a > ka else 0.0) - across, 0.0, 0.0), Vector4.ZERO)
+	reach = t
+	return Projection(N, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO)
 
 
 ## A vector of R^4 projected onto the tangent space at (l, n), in the (U_l, u) representation.
 func project(l: float, n: Vector3, D: Vector4) -> Vector4:
-	var q := profile(l)
+	_profile(l)
+	return _project(n, D)
+
+
+## The same where _profile was last asked.
+func _project(n: Vector3, D: Vector4) -> Vector4:
 	var dx := Vector3(D.x, D.y, D.z)
 	var rad := dx.dot(n)
 	var u := dx - rad * n
-	return Vector4(q[1] * rad + q[3] * D.w, u.x, u.y, u.z)
+	return Vector4(_dr * rad + _dw * D.w, u.x, u.y, u.z)
 
 
 ## A tangent vector (U_l, u) at (l, n) as a vector of R^4 (the inverse of project).
 func embed_vector(l: float, n: Vector3, U: Vector4) -> Vector4:
-	var q := profile(l)
-	var p := q[1] * U.x * n + Vector3(U.y, U.z, U.w)
-	return Vector4(p.x, p.y, p.z, q[3] * U.x)
+	_profile(l)
+	var p := _dr * U.x * n + Vector3(U.y, U.z, U.w)
+	return Vector4(p.x, p.y, p.z, _dw * U.x)
 
 
 ## Unit normal of the hypersurface in R^4 at (l, n): orthogonal to every embedded tangent vector.
 func normal4(l: float, n: Vector3) -> Vector4:
-	var q := profile(l)
-	var p := -q[3] * n
-	return Vector4(p.x, p.y, p.z, q[1])
+	_profile(l)
+	var p := -_dw * n
+	return Vector4(p.x, p.y, p.z, _dr)
 
 
-## All of these at one point: [embed, embed_vector of each vector of frame, normal4].
-func embed_frame(l: float, n: Vector3, frame: Array) -> Array:
-	var q := profile(l)
-	var p := q[0] * n
-	var out := [Vector4(p.x, p.y, p.z, q[2])]
-	for U: Vector4 in frame:
-		p = q[1] * U.x * n + Vector3(U.y, U.z, U.w)
-		out.append(Vector4(p.x, p.y, p.z, q[3] * U.x))
-	p = -q[3] * n
-	out.append(Vector4(p.x, p.y, p.z, q[1]))
-	return out
+## All of these at one point: [embed, embed_vector of each of three vectors, normal4].
+func embed_frame(l: float, n: Vector3, frame: Array) -> Array[Vector4]:
+	_profile(l)
+	var p := _r * n
+	var N := -_dw * n
+	var A: Vector4 = frame[0]
+	var B: Vector4 = frame[1]
+	var C: Vector4 = frame[2]
+	var a := _dr * A.x * n + Vector3(A.y, A.z, A.w)
+	var b := _dr * B.x * n + Vector3(B.y, B.z, B.w)
+	var c := _dr * C.x * n + Vector3(C.y, C.z, C.w)
+	return [Vector4(p.x, p.y, p.z, _w), Vector4(a.x, a.y, a.z, _dw * A.x), Vector4(b.x, b.y, b.z, _dw * B.x),
+			Vector4(c.x, c.y, c.z, _dw * C.x), Vector4(N.x, N.y, N.z, _dr)]
 
 
 ## Height above the floor, H = r(l) n_z + lift: R^4's z from the floor's hyperplane, the chart
@@ -1114,13 +1146,13 @@ func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
 
 
 ## In fixed world coordinates a change of lift translates the hypersurface
-## vertically. Keep the old point as close as possible, on the new cut for
-## feet and on the whole hypersurface for free bodies. On the cylinder w,
+## vertically. Keep the old point as close as possible: with the floor, on the cut at its old height over it (a foot's 0,
+## a toy's, which so lies on as it lay), or on the whole hypersurface (who flies). On the cylinder w,
 ## not the (many-to-one) chart, says how far through the throat we are.
-func shifted_foot(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
+func with_floor(l: float, n: Vector3, vecs: Array, old_lift: float, over: float) -> Array:
 	var rr := r(l)
-	var p := sqrt(maxf((rr - old_lift) * (rr + old_lift), 0.0))
-	return _on_cut(l, n, vecs, p, -lift)
+	var z := over - old_lift
+	return _on_cut(l, n, vecs, sqrt(maxf((rr - z) * (rr + z), 0.0)), over - lift)
 
 
 func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
@@ -1184,11 +1216,12 @@ func floor_contact(l: float, n: Vector3) -> Array:
 
 
 ## Project a whole body onto the accessible region: raise it, the same transported pose at each level of its centre, until
-## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it.
+## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it,
+## INF: not near it.
 ## One no deeper than leave stays. bound: a level clear of the floor for certain, the body's bounding radius, even when a
 ## closing cap swallows the centre and the height gradient vanishes.
 ## The levels come by regula falsi, the Illinois way (the end kept twice counts for half): few, for a cube's gap searches
-## its whole box, and the menu's row held asks for it for every toy in the throat in every frame.
+## its whole box.
 func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable, tol := 1e-7, leave := 0.0) -> Array:
 	var at := [l, n, vecs]
 	var lo := height(l, n)
@@ -1218,7 +1251,12 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable,
 			over = off
 			under *= 0.5 if side > 0 else 1.0
 			side = 1
-		level = bound if is_nan(over) else (lo * over - hi * under) / (over - under)
+		if is_nan(over):
+			level = bound
+		elif is_inf(over):              # nothing of it near the floor there: no chord to go by
+			level = 0.5 * (lo + hi)
+		else:
+			level = (lo * over - hi * under) / (over - under)
 	return to_floor(l, n, vecs, hi)
 
 
@@ -1314,22 +1352,29 @@ func numbers() -> PackedVector4Array:
 ## interpolant of the table, and f' is its derivative, so the force is exactly minus the
 ## gradient of the potential (energy is conserved). Plain floats, not a Vector2.
 func gravity_f(l: float) -> PackedFloat64Array:
-	return _pull(l).slice(0, 2)
+	_pull(l)
+	return PackedFloat64Array([_f, _df])
 
 
-## [f, df/dl, r, dr/dl] at l: all that moves a body there depends on (dynamics_step asks for it four times
-## a step).
-func _pull(l: float) -> PackedFloat64Array:
+## f, df/dl, r and dr/dl at l, all that moves a body there depends on: in the fields _f, _df, _r, _dr (dynamics_step
+## asks for it four times a step).
+func _pull(l: float) -> void:
 	var al := absf(l)
 	var sg := -1.0 if l < 0.0 else 1.0
 	if al >= L:
 		var out := al - L + Rout
-		return PackedFloat64Array([out + grav_beta / (out * out), sg * (1.0 - 2.0 * grav_beta / (out * out * out)), out, sg])
-	var th := _theta(al)
-	var rr := rho0 + fillet * (1.0 - cos(th))
-	var slope := signf(l) * sin(th)
+		_f = out + grav_beta / (out * out)
+		_df = sg * (1.0 - 2.0 * grav_beta / (out * out * out))
+		_r = out
+		_dr = sg
+		return
+	var th := th0 + (maxf(al, Lc) - Lc) / fillet
+	_r = rho0 + fillet * (1.0 - cos(th))
+	_dr = signf(l) * sin(th)
 	if al <= Lc:
-		return PackedFloat64Array([grav_a * cosh(grav_k * al), sg * grav_a * grav_k * sinh(grav_k * al), rr, slope])
+		_f = grav_a * cosh(grav_k * al)
+		_df = sg * grav_a * grav_k * sinh(grav_k * al)
+		return
 	var d := (L - Lc) / GRAV_NODES
 	var x := (al - Lc) / d
 	var i := mini(int(x), GRAV_NODES - 1)
@@ -1339,29 +1384,33 @@ func _pull(l: float) -> PackedFloat64Array:
 	var s1 := _grav_one[1]
 	var u := grav_two[0]
 	var v := grav_two[1]
-	var f0 := u * s0[2 * i] + v * s1[2 * i]
-	var m0 := (u * s0[2 * i + 1] + v * s1[2 * i + 1]) * d
-	var m1 := (u * s0[2 * i + 3] + v * s1[2 * i + 3]) * d
-	var b := 2.0 * (f0 - u * s0[2 * i + 2] - v * s1[2 * i + 2]) + m0 + m1
+	i *= 2
+	var f0 := u * s0[i] + v * s1[i]
+	var m0 := (u * s0[i + 1] + v * s1[i + 1]) * d
+	var m1 := (u * s0[i + 3] + v * s1[i + 3]) * d
+	var b := 2.0 * (f0 - u * s0[i + 2] - v * s1[i + 2]) + m0 + m1
 	var a := m1 - m0 - 3.0 * b
-	return PackedFloat64Array([f0 + t * (m0 + t * (0.5 * a + t * b)), sg * (m0 + t * (a + 3.0 * t * b)) / d, rr, slope])
+	_f = f0 + t * (m0 + t * (0.5 * a + t * b))
+	_df = sg * (m0 + t * (a + 3.0 * t * b)) / d
 
 
 ## The potential divided by g, in metres: the chart height z far from the wormhole (lift added:
 ## the harmonic f n_z is measured from the throat's centre).
 func potential(l: float, n: Vector3) -> float:
-	return gravity_f(l)[0] * n.z + lift
+	_pull(l)
+	return _f * n.z + lift
 
 
 ## Its gradient; gravity is -g times this.
 func potential_grad(l: float, n: Vector3) -> Vector4:
-	return _grad(_pull(l), n)
+	_pull(l)
+	return _grad(n)
 
 
-## The same with _pull known.
-static func _grad(q: PackedFloat64Array, n: Vector3) -> Vector4:
-	var u := (Vector3(0.0, 0.0, 1.0) - n.z * n) * (q[0] / q[2])
-	return Vector4(q[1] * n.z, u.x, u.y, u.z)
+## The same where _pull was last asked.
+func _grad(n: Vector3) -> Vector4:
+	var u := (Vector3(0.0, 0.0, 1.0) - n.z * n) * (_f / _r)
+	return Vector4(_df * n.z, u.x, u.y, u.z)
 
 
 ## Field strength in units of g at chart radius rho (metres, docs/gravity.md, «Уравнение»).
@@ -1381,66 +1430,72 @@ func floor_gravity(rho: float) -> float:
 
 ## One RK4 step of free motion under gravity, -grav * potential_grad (geodesic + force).
 ## The vectors in frame (a body's axes) are parallel-transported along the step.
-## Returns [l, n, U, frame]. The stages written out (no lambdas: GDScript calls them slowly).
+## Returns [l, n, U, frame]. The stages written out (no lambdas or calls: GDScript is slow at them).
 func dynamics_step(l: float, n: Vector3, U: Vector4, dt: float, grav: float, frame: Array = []) -> Array:
 	var h2 := 0.5 * dt
-	var q1 := _pull(l)
-	var r1 := q1[2]
-	var k1 := q1[3] / r1
-	var a1 := _accel(n, U, q1, k1, grav)
-	var m1 := Vector3(U.y, U.z, U.w) / r1
-	var l2 := l + h2 * U.x
+	_pull(l)
+	var r1 := _r
+	var k1 := _dr / r1
+	var v1 := Vector3(U.y, U.z, U.w)
+	var a1 := _accel(n, U.x, v1, grav)
+	var m1 := v1 / r1
 	var n2 := n + h2 * m1
 	var U2 := U + h2 * a1
-	var q2 := _pull(l2)
-	var r2 := q2[2]
-	var k2 := q2[3] / r2
-	var a2 := _accel(n2, U2, q2, k2, grav)
-	var m2 := Vector3(U2.y, U2.z, U2.w) / r2
-	var l3 := l + h2 * U2.x
+	_pull(l + h2 * U.x)
+	var r2 := _r
+	var k2 := _dr / r2
+	var v2 := Vector3(U2.y, U2.z, U2.w)
+	var a2 := _accel(n2, U2.x, v2, grav)
+	var m2 := v2 / r2
 	var n3 := n + h2 * m2
 	var U3 := U + h2 * a2
-	var q3 := _pull(l3)
-	var r3 := q3[2]
-	var k3 := q3[3] / r3
-	var a3 := _accel(n3, U3, q3, k3, grav)
-	var m3 := Vector3(U3.y, U3.z, U3.w) / r3
-	var l4 := l + dt * U3.x
+	_pull(l + h2 * U2.x)
+	var r3 := _r
+	var k3 := _dr / r3
+	var v3 := Vector3(U3.y, U3.z, U3.w)
+	var a3 := _accel(n3, U3.x, v3, grav)
+	var m3 := v3 / r3
 	var n4 := n + dt * m3
 	var U4 := U + dt * a3
-	var q4 := _pull(l4)
-	var r4 := q4[2]
-	var k4 := q4[3] / r4
-	var a4 := _accel(n4, U4, q4, k4, grav)
-	var m4 := Vector3(U4.y, U4.z, U4.w) / r4
+	_pull(l + dt * U3.x)
+	var r4 := _r
+	var k4 := _dr / r4
+	var v4 := Vector3(U4.y, U4.z, U4.w)
+	var a4 := _accel(n4, U4.x, v4, grav)
+	var m4 := v4 / r4
 	var nl := l + dt / 6.0 * (U.x + 2.0 * U2.x + 2.0 * U3.x + U4.x)
 	var nn := (n + dt / 6.0 * (m1 + 2.0 * m2 + 2.0 * m3 + m4)).normalized()
 	var nU := U + dt / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4)
 	var nF := []
 	for A: Vector4 in frame:
-		var b1 := _transport_rate(A, n, U, r1, k1)
-		var b2 := _transport_rate(A + h2 * b1, n2, U2, r2, k2)
-		var b3 := _transport_rate(A + h2 * b2, n3, U3, r3, k3)
-		var b4 := _transport_rate(A + dt * b3, n4, U4, r4, k4)
+		# at a stage a vector B changes by (k v.u, -k B_l v - (v.u / r) n), u its part along the sphere
+		var turn := v1.dot(Vector3(A.y, A.z, A.w))
+		var d := -k1 * A.x * v1 - (turn / r1) * n
+		var b1 := Vector4(k1 * turn, d.x, d.y, d.z)
+		var B := A + h2 * b1
+		turn = v2.dot(Vector3(B.y, B.z, B.w))
+		d = -k2 * B.x * v2 - (turn / r2) * n2
+		var b2 := Vector4(k2 * turn, d.x, d.y, d.z)
+		B = A + h2 * b2
+		turn = v3.dot(Vector3(B.y, B.z, B.w))
+		d = -k3 * B.x * v3 - (turn / r3) * n3
+		var b3 := Vector4(k3 * turn, d.x, d.y, d.z)
+		B = A + dt * b3
+		turn = v4.dot(Vector3(B.y, B.z, B.w))
+		d = -k4 * B.x * v4 - (turn / r4) * n4
+		var b4 := Vector4(k4 * turn, d.x, d.y, d.z)
 		nF.append(tangent(nn, A + dt / 6.0 * (b1 + 2.0 * b2 + 2.0 * b3 + b4)))
 	return [nl, nn, tangent(nn, nU), nF]
 
 
-## dynamics_step's U' at a stage (nn, UU; rr = r(l), k = r'(l) / rr there): the geodesic's terms
-## and gravity.
-static func _accel(nn: Vector3, UU: Vector4, q: PackedFloat64Array, k: float, grav: float) -> Vector4:
-	var v := Vector3(UU.y, UU.z, UU.w)
+## dynamics_step's U' at a stage at n, of velocity (Ul, v), where _pull was last asked: the geodesic's terms
+## and gravity (_grad, without the call).
+func _accel(n: Vector3, Ul: float, v: Vector3, grav: float) -> Vector4:
+	var k := _dr / _r
 	var vv := v.dot(v)
-	var du := -k * UU.x * v - (vv / q[2]) * nn
-	return Vector4(k * vv, du.x, du.y, du.z) - grav * _grad(q, nn)
-
-
-## The rate of a vector A parallel-transported at a stage of dynamics_step.
-static func _transport_rate(A: Vector4, nn: Vector3, UU: Vector4, rr: float, k: float) -> Vector4:
-	var v := Vector3(UU.y, UU.z, UU.w)
-	var au := Vector3(A.y, A.z, A.w)
-	var da := -k * A.x * v - (au.dot(v) / rr) * nn
-	return Vector4(k * v.dot(au), da.x, da.y, da.z)
+	var du := -k * Ul * v - (vv / _r) * n
+	var up := (Vector3(0.0, 0.0, 1.0) - n.z * n) * (_f / _r)
+	return Vector4(k * vv, du.x, du.y, du.z) - grav * Vector4(_df * n.z, up.x, up.y, up.z)
 
 
 ## Chart direction of a tangent vector at (l, n) of that side (the inverse of vector_from_chart).

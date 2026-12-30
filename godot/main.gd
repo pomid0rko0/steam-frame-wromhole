@@ -97,7 +97,7 @@ const BLINK := 0.12               # s for the view to go black, and to come back
 const THROWN := 0.25             # m and radians: the head's jump that hides
 const THROWN_TURN := 0.26
 var _dark := 0.0                 # how much of the view is black
-var _dark_lift := NAN            # the height that waits for it (lift_to)
+var _next_lift := NAN            # the menu's height until the throat gets it (_move_throat)
 var live := true                # the scene follows the clock, not a control session (scene/control.gd)
 var shown := true               # the runtime shows our frames, or there is no runtime (pace)
 # The toys' physics runs right after a frame is submitted, for the next one (_drawn). At 144 Hz
@@ -311,7 +311,6 @@ func live_frame(delta: float) -> void:
 		place(START_POS, START_FORWARD)
 	if in_xr:
 		_log_profiles()
-	_blink(delta)
 	var input: Controls = controls_from.call(self)
 	menu_active = menu.handle_input(minf(delta, 0.1), input)
 	advance(delta, input)
@@ -425,10 +424,12 @@ func advance(delta: float, input: Controls) -> void:
 func _drawn() -> void:
 	submitted.emit()
 	rate.submitted()
+	var t := Time.get_ticks_usec()
+	if live:
+		_move_throat(get_process_delta_time())
 	var drawn := rate.trace.current
 	if not live or not toys.enabled or await_pose or hold or drawn == null or drawn.paced_ns <= 0:
 		return
-	var t := Time.get_ticks_usec()
 	step_ahead(maxf(drawn.paced_ns / 1e9 - lead, 0.0))
 	drawn.ahead_ms = (Time.get_ticks_usec() - t) / 1000.0
 
@@ -614,20 +615,15 @@ func set_length(cylinder: float) -> void:
 	_space_changed()
 
 
-## The menu's new height of the centre (set_lift). As the centre sinks to the throat's radius under the floor, no room
-## is left over the floor all along the throat's cylinder at once: who stands in the middle has to go to its mouth, up to
-## 40 m, and up turns by most of a right angle there. The view goes black for that and comes back in the new place.
+## The menu's new height of the centre. The throat gets it once the frame is submitted (_move_throat).
 func lift_to(lift: float) -> void:
-	if is_nan(_dark_lift) and not _throws(lift):
-		_put_lift(lift)
-	else:
-		_dark_lift = lift
+	_next_lift = lift
 
 
-## The height as the wearer has chosen it, also while it waits for the black. The menu shows it, keeps it and goes on from it:
-## going on from the present one, a held stick would call the waiting one back in every frame.
+## The height as the wearer has chosen it, also while it waits. The menu shows it, keeps it and goes on from it: going on from
+## the present one, a held stick would call the waiting one back in every frame.
 func chosen_lift() -> float:
-	return space.lift if is_nan(_dark_lift) else _dark_lift
+	return space.lift if is_nan(_next_lift) else _next_lift
 
 
 ## Whether that height takes the head away at a stroke. A step of the menu's row is 0.02 m, and what a floor moves
@@ -647,24 +643,31 @@ func _throws(lift: float) -> bool:
 	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
 
 
-## The black before a throw and after it, in live frames.
-func _blink(delta: float) -> void:
-	if not is_nan(_dark_lift):
-		if _dark >= 1.0:           # the frame before was black
-			_put_lift(_dark_lift)
-			_dark_lift = NAN
-		else:
-			_dark = minf(_dark + delta / BLINK, 1.0)
-	elif _dark > 0.0:
-		_dark = maxf(_dark - delta / BLINK, 0.0)
+## The menu's height, between a frame and the toys' step to the next (_drawn). A floor that moves leaves the toys in it or over
+## it, and it is that step that puts them on it: after the step they would be drawn as the floor left them, a decimetre in
+## it when A takes the throat back to LIFT.
+## As the centre sinks to the throat's radius under the floor, no room is left over the floor all along the throat's cylinder at
+## once: who stands in the middle has to go to its mouth, up to 40 m, and up turns by most of a right angle there. The view
+## goes black for that, and comes back in the new place.
+func _move_throat(delta: float) -> void:
+	var was := _dark
+	var throws := not is_nan(_next_lift) and _throws(_next_lift)
+	if throws and _dark < 1.0:
+		_dark = minf(_dark + delta / BLINK, 1.0)
 	else:
-		return
-	renderer.set_dark(_dark)
+		if not is_nan(_next_lift):
+			_put_lift(_next_lift)
+			_next_lift = NAN
+		if not throws:              # else the first frame there is black too
+			_dark = maxf(_dark - delta / BLINK, 0.0)
+	if _dark != was:
+		renderer.set_dark(_dark)
 
 
-## Height of the shared centre above the floor, in metres in either world.
+## Height of the shared centre above the floor, in metres in either world, at once. In a scene that is drawn before the toys'
+## next step they have to be laid out anew after it.
 func set_lift(lift: float) -> void:
-	_dark_lift = NAN
+	_next_lift = NAN
 	if _dark > 0.0:
 		_dark = 0.0
 		renderer.set_dark(0.0)
