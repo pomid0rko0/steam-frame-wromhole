@@ -180,16 +180,31 @@ def judge(log, status, before=(), after=()):
 # An app that says its verdict and never ends would not end in the headset either (main.gd,
 # _exit_tree), and seeing that need not take the whole limit. Time alone does not tell it from a slow
 # exit, but work does. A sound exit takes half a second, or 5 s with a twentieth of a core, or a minute
-# if its memory has gone to swap: hundreds of pages a second come back, with almost no processor time.
-# A hung one sleeps: in 30 s its sound thread takes 0.2 s of the processor, and nothing comes back.
+# if its memory has gone to swap: then it waits for the disk, with almost no processor time. What counts
+# is how long it waits. How many pages it gets depends on the disk, and a busy one gives a few a second,
+# or none (#394). A hung one sleeps: in 30 s its sound thread takes 0.2 s of the processor, and nothing
+# waits for the disk.
 IDLE = 0.02     # work a second: less than that for the grace is a hang
-PAGE = 0.001    # s, what waiting for a page from the disk counts as
+LOOK = 0.05     # s from one look for such a wait to the next: the kernel times them only with kernel.task_delayacct on
 
 
-def worked(pid):
-    """What a process has done, with all its threads: its processor time and its waits for pages, s."""
+def processor_time(pid):
+    """What a process has used, with all its threads, s."""
     fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
-    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK") + int(fields[9]) * PAGE
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def waits_for_disk(pid):
+    """Whether a thread of the process does: state D, which is also some short waits inside the kernel,
+    none of which a hung process was seen in. Waiting for a core (R) is not counted with it:
+    on a busy machine a hung process's sound thread was in the queue for one for 8 s of 28, to run for 0.15 s."""
+    for thread in Path(f"/proc/{pid}/task").iterdir():
+        try:
+            if (thread / "stat").read_text().rpartition(")")[2].split()[0] == "D":
+                return True
+        except (FileNotFoundError, ProcessLookupError):     # it has ended since
+            pass
+    return False
 
 
 def run(log, limit, grace, command):
@@ -202,11 +217,15 @@ def run(log, limit, grace, command):
     screen = nullcontext((None, None)) if "--headless" in godot_args(command) else display(deadline)
     with screen as (server, env), log.open("rb") as output, subprocess.Popen(command, env=env) as godot:
         verdict, last = None, None
-        work, hung = -1.0, float("inf")     # what it had done when last noted, and when no more is a hang
+        # After the verdict: when it was last looked at, how long it was seen to wait for the disk, what it
+        # had done when last noted and when that was, and for how long it was watched since. Only that is
+        # its grace: the disk may hold up this process too, and one look says nothing of all it has missed.
+        looked, waited, work, noted, idle = None, 0.0, float("-inf"), 0.0, 0.0
         try:
             while True:
                 try:
-                    status = godot.wait(timeout=min(1, max(0, min(deadline, hung) - time.monotonic())))
+                    pause = 1 if verdict is None else LOOK
+                    status = godot.wait(timeout=min(pause, max(0, deadline - time.monotonic())))
                 except subprocess.TimeoutExpired:
                     status = None
                 if server is not None and server.poll() is not None:
@@ -217,16 +236,23 @@ def run(log, limit, grace, command):
                 now = time.monotonic()
                 if alive is not None and verdict is None:
                     last, deadline = alive, min(now + limit, whole)
-                if verdict is not None and (work < 0 or worked(godot.pid) - work >= IDLE * grace):
-                    work, hung = worked(godot.pid), now + grace
-                if now >= min(deadline, hung):
+                if verdict is not None:
+                    watched = min(LOOK, now - (looked or now))
+                    looked = now
+                    idle += watched
+                    if waits_for_disk(godot.pid):
+                        waited += watched
+                    done = processor_time(godot.pid) + waited
+                    if done - work >= IDLE * max(grace, now - noted):
+                        work, noted, idle = done, now, 0.0
+                if now >= deadline or idle >= grace:
                     if verdict is None and last is not None and now >= whole:
                         print(f"godot_x: still running after {LIMITS * limit} s, \"{last}\": killed")
                     elif verdict is None and last is not None:
                         print(f"godot_x: no sign of life for {limit} s after \"{last}\": killed")
                     elif verdict is None:
                         print(f"godot_x: still running after {limit} s: killed")
-                    elif now >= hung:
+                    elif idle >= grace:
                         print(f"godot_x: still in Godot's exit after FAILURES: {verdict}, {grace} s without work: killed")
                     else:
                         print(f"godot_x: still in Godot's exit after FAILURES: {verdict}, at work as the {limit} s ended: killed")
