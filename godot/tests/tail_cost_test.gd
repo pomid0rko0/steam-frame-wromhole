@@ -19,7 +19,7 @@ const ROUND := 5                        # frames timed one way before the other'
 # fillet). Lavapipe gives the same numbers run after run. A pose, the throat,
 # the scene's ball and cube or the tail itself changed on purpose: check that the new number is what
 # the change should cost, then put it here (a failed check prints it).
-const TEXELS := [[264, 264], [612, 612], [0, 0], [1024, 1040], [336, 296], [0, 0], [560, 600], [0, 0], [572, 572], [0, 0], [2168, 2168], [0, 0], [1064, 1024], [584, 584], [15920, 15760], [22648, 22592], [0, 0], [1196, 1196], [0, 0], [280, 280], [1216, 1220], [572, 572], [2680, 2704], [6776, 6716], [3696, 3680], [0, 0]]
+const TEXELS := [[264, 264], [612, 612], [0, 0], [1024, 1040], [336, 296], [0, 0], [560, 600], [0, 0], [572, 572], [0, 0], [2168, 2168], [0, 0], [1064, 1024], [584, 584], [15920, 15760], [22648, 22592], [0, 0], [1196, 1196], [0, 0], [280, 280], [1216, 1220], [572, 572], [2680, 2704], [6776, 6716], [3696, 3680], [0, 0], [7496, 7472]]
 # Another driver's rounding may move a sector's edge over a few texels' centres. Fewer than measured fails too: a tail that is
 # not drawn costs nothing.
 const SPREAD := 0.02

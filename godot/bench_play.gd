@@ -28,24 +28,32 @@ func _init(m: Main) -> void:
 	main = m
 
 
-## One lap, from the start through the throat into the other world. In 80 m of cylinder the
-## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+## The trial's (own.py, not to be merged): the owner's place alone.
 func steps() -> Array[Dictionary]:
-	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo, "from_start": true},
-		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
-		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
-		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
-		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
-		{"secs": 5.0, "what": "the field lines", "input": _lines},
-		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
-		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
-		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# the demo's toys lie under the throat, and the menu's row brings it down on them
-		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
-		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
-	]
+	var out: Array[Dictionary] = [{"secs": 3.0, "what": "own: prepare", "input": _there.bind(5, true)}]
+	for level: int in [5, 0, 5, 0]:
+		for toys: bool in [true, false]:
+			out.append({"secs": 1.5, "what": "own: before the next", "input": _there.bind(5, toys)})
+			out.append({"secs": 8.0, "what": "own: foveation %d, %s" % [level, "the toys" if toys else "no toys"], "input": _there.bind(level, toys)})
+	return out
+
+
+var _now := []
+func _there(_c: Controls, level: int, toys: bool) -> void:
+	if _now != [level, toys]:
+		if _now.is_empty() or _now[1] != toys:
+			main.toys.demo = false
+			main.menu.set_open(false)
+			main.bench.put_scene(Main.LENGTH, Bench.FLOOR_LOW)
+			if toys:
+				main.bench.lay_in_throat()
+			else:
+				main.toys.world.reset()
+		main.foveation.set_level(level)
+		_now = [level, toys]
+	main.viewer.gravity = false
+	main.place_head(-0.2, Vector3.RIGHT, Main.ON_AXIS, 90.0 + 45.0 * t, -10.0, 0.0)
+	main.held_head = []
 
 
 ## Take over from the wearer's controllers until stop().
