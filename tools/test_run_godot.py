@@ -152,17 +152,17 @@ def check():
         busy = said + "while time.monotonic() < end: pass\n"
         paging = said + """def wait():
     global waited
-    clone, CLONE_VFORK, SIGCHLD = dict(x86_64=56, aarch64=220)[os.uname().machine], 0x4000, 17
-    if not ctypes.CDLL(None).syscall(clone, CLONE_VFORK | SIGCHLD, 0, 0, 0, 0):
-        time.sleep(end - time.monotonic())
-        os._exit(0)
+    # The child is a copy of one thread and of whatever lock another held, so it must run no Python.
+    libc, stack, CLONE_VFORK, SIGCHLD = ctypes.CDLL(None), ctypes.create_string_buffer(1 << 16), 0x4000, 17
+    top = ctypes.c_void_p(ctypes.addressof(stack) + len(stack) & -16)
+    libc.clone(libc.sleep, top, CLONE_VFORK | SIGCHLD, ctypes.c_void_p({}))
     waited = time.monotonic() >= end
 thread = threading.Thread(target=wait)
 thread.start()
 thread.join()
 assert waited"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
-        run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
+        run("paging", ["-c", paging.format(4, 4), "--headless"], 0, limit=20)
         # What the launcher did not see is no hang either: the same disk may hold it up too.
         unseen = busy + "launcher = os.getppid(); os.kill(launcher, signal.SIGSTOP); time.sleep(1.5)\n" \
                         "os.kill(launcher, signal.SIGCONT); time.sleep(0.5)"
