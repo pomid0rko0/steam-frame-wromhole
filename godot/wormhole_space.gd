@@ -1114,13 +1114,13 @@ func to_floor(l: float, n: Vector3, vecs: Array = [], level := 0.0) -> Array:
 
 
 ## In fixed world coordinates a change of lift translates the hypersurface
-## vertically. Keep the old point as close as possible, on the new cut for
-## feet and on the whole hypersurface for free bodies. On the cylinder w,
+## vertically. Keep the old point as close as possible: with the floor, on the cut at its old height over it (a foot's 0,
+## a toy's, which so lies on as it lay), or on the whole hypersurface (who flies). On the cylinder w,
 ## not the (many-to-one) chart, says how far through the throat we are.
-func shifted_foot(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
+func with_floor(l: float, n: Vector3, vecs: Array, old_lift: float, over: float) -> Array:
 	var rr := r(l)
-	var p := sqrt(maxf((rr - old_lift) * (rr + old_lift), 0.0))
-	return _on_cut(l, n, vecs, p, -lift)
+	var z := over - old_lift
+	return _on_cut(l, n, vecs, sqrt(maxf((rr - z) * (rr + z), 0.0)), over - lift)
 
 
 func shifted(l: float, n: Vector3, vecs: Array, old_lift: float) -> Array:
@@ -1184,11 +1184,12 @@ func floor_contact(l: float, n: Vector3) -> Array:
 
 
 ## Project a whole body onto the accessible region: raise it, the same transported pose at each level of its centre, until
-## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it.
+## its lowest place is over the floor by no more than tol. gap: how far over the floor that is at a pose, negative in it,
+## INF: not near it.
 ## One no deeper than leave stays. bound: a level clear of the floor for certain, the body's bounding radius, even when a
 ## closing cap swallows the centre and the height gradient vanishes.
 ## The levels come by regula falsi, the Illinois way (the end kept twice counts for half): few, for a cube's gap searches
-## its whole box, and the menu's row held asks for it for every toy in the throat in every frame.
+## its whole box.
 func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable, tol := 1e-7, leave := 0.0) -> Array:
 	var at := [l, n, vecs]
 	var lo := height(l, n)
@@ -1218,7 +1219,12 @@ func above_floor(l: float, n: Vector3, vecs: Array, bound: float, gap: Callable,
 			over = off
 			under *= 0.5 if side > 0 else 1.0
 			side = 1
-		level = bound if is_nan(over) else (lo * over - hi * under) / (over - under)
+		if is_nan(over):
+			level = bound
+		elif is_inf(over):              # nothing of it near the floor there: no chord to go by
+			level = 0.5 * (lo + hi)
+		else:
+			level = (lo * over - hi * under) / (over - under)
 	return to_floor(l, n, vecs, hi)
 
 
