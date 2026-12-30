@@ -51,32 +51,23 @@ func _init(m: Main) -> void:
 	main = m
 
 
-## One lap, from the start through the throat into the other world. In 80 m of cylinder the
-## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+## The trial of issue 321 only: the piles, again and again.
 func steps() -> Array[Dictionary]:
 	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo, "from_start": true},
-		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
-		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
-		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
-		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
-		{"secs": 5.0, "what": "the field lines", "input": _lines},
-		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
-		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
-		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# as many toys as the game keeps lie under the throat, and the menu's row brings it down on them: each takes its time
-		# of every frame the row is held
-		{"secs": 21.0, "what": "the menu's height, down onto all the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round all the toys in the throat", "input": _height},
-		{"secs": 9.0, "what": "the menu's height, closing the throat on them and up again", "input": _close},
-		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
-		# up to a floor that is a hollow: on the ridge it is below, a pile comes down as it is built
-		{"secs": 5.0, "what": "the menu's height, up with the wearer in the throat", "input": _raise},
-		{"secs": PILE, "what": "a pile of cubes and balls on the floor in the throat", "input": _pile.bind(BLOCK)},
-		{"secs": PILE, "what": "a tower of cubes with balls against it", "input": _pile.bind(TOWER), "from_start": true},
-		{"secs": 2.0, "what": "turning away from it", "input": _turn_round},
-		{"secs": PILE, "what": "a pile of cubes and balls", "input": _pile.bind(BLOCK)},
+		{"secs": PILE, "what": "pile: tower", "input": _pile.bind(TOWER), "from_start": true},
+		{"secs": 2.0, "what": "turning", "input": _turn_round},
+		{"secs": PILE, "what": "pile: block", "input": _pile.bind(BLOCK)},
+		{"secs": 1.0, "what": "into the lowered throat", "input": _into},
+		{"secs": PILE, "what": "pile: block in the throat", "input": _pile.bind(BLOCK)},
 	]
+
+
+func _into(_c: Controls) -> void:
+	if main.space.lift == 1.0:
+		return
+	main.set_lift(1.0)
+	main.set_fall(true)
+	main.place_on_axis(0.5)
 
 
 ## Take over from the wearer's controllers until stop().

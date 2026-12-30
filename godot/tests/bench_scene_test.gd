@@ -200,7 +200,7 @@ func _play() -> void:
 			await _frames(30)
 			main.set_lift(BenchPlay.LOWEST)
 		_end("--play, the menu's throat %s" % [menu], before)
-	_verdict("play", 4)
+	_verdict("play", 2)
 
 
 ## The scenes are ones the game could show: every toy lies on its floor and in no other.
