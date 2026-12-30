@@ -35,6 +35,7 @@ const LONG := 79.37
 const FLOOR_FILLET := 3.5
 const FLOOR_THROAT := 1.6
 const FLOOR_ABOVE := -1.5
+const FLOOR_LOW := 1.0
 # Where the owner's frames were late on 27 December 2026 (issue #319), on the floor in the curved zone and
 # just out of it: [where, degrees right, up, the throat's height, the head over the feet]. A longer throat
 # has the same floor by its mouths.
@@ -43,7 +44,8 @@ const LOW_POSES := [
 	[Vector3(-5.38, 0.0, -1.0), 9.0, -15.0, 0.8, 1.22],
 ]
 const LOW_SECS := 8.0
-const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT]
+const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT,
+	# whether the toys of IN_THROAT lie in it]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
 	[UNDER_A_IN, 0.0, 80.0],
@@ -71,7 +73,13 @@ const PLACES := [   # the comparison's poses: [where, degrees to the right, degr
 	[0.0, 90.0, -35.0, Main.LENGTH, FLOOR_THROAT],
 	[ON_BEND, 0.0, -20.0, Main.LENGTH, FLOOR_ABOVE],
 	[0.0, 0.0, -20.0, LONG, FLOOR_THROAT],
+	# where the owner stood without foveation on 30 December 2026, his toys round him (issue #184)
+	[-0.2, 90.0, -10.0, Main.LENGTH, FLOOR_LOW, true],
 ]
+# The toys a wearer brought into a lowered throat, on its floor: [m along the cylinder from its middle, degrees round the vertical
+# axis from the head on the axis, radius or half size (Hands' new toys)], balls, then cubes
+const IN_THROAT := [[[0.9, 35.0, 0.2], [-1.4, -50.0, 0.2]],
+		[[-0.6, 60.0, 0.15], [0.4, -30.0, 0.15], [1.8, 80.0, 0.15], [-2.2, 25.0, 0.15], [2.6, -70.0, 0.15], [-1.0, -100.0, 0.15]]]
 const RATE := 72.0
 const RATE_WAIT := 6.0          # s for the headset to follow a rate request
 const PREPARE := 2.0            # s for each of _preparations
@@ -383,9 +391,29 @@ func put_scene(length: float, lift: float) -> void:
 		toys.drop_in = -1.0
 
 
+## The toys of IN_THROAT, at rest, and no others.
+func lay_in_throat() -> void:
+	main.toys.world.reset()
+	var sp: WormholeSpace = main.space
+	for kind in 2:
+		for i in IN_THROAT[kind].size():
+			var at: Array = IN_THROAT[kind][i]
+			var down := -sp.lift / sp.r(at[0])
+			var across := sqrt(1.0 - down * down)
+			var n := Vector3(across * cos(deg_to_rad(at[1])), across * sin(deg_to_rad(at[1])), down)
+			var axes := sp.floor_frame(1.0, at[0], n)
+			var p := sp.geodesic(at[0], n, axes[2], at[2], axes)
+			if kind == 0:
+				main.toys.world.settle(main.toys.world.add(p[0], p[1], Vector4.ZERO, at[2], Toys.BALL_COLORS[i]))
+			else:
+				main.toys.world.settle(main.toys.world.add_cube(p[0], p[1], Vector4.ZERO, p[2], Vector3.ZERO, at[2], Toys.CUBE_COLORS[i]))
+
+
 ## A place of PLACES.
 func _put_place(place: Array) -> void:
 	put_scene(_length_of(place), _lift_of(place))
+	if place.size() > 5 and main.toys.enabled:
+		lay_in_throat()
 	_draw_toys()
 	_put(_spot(place[0]), place[1], place[2])
 
