@@ -1,26 +1,18 @@
 extends SceneTree
 ## What is worked out for many rays at once changes nothing in the picture: the floor of a tile from its first rays
-## (foveation.gdshaderinc: ZONE_FLOOR, FLOOR_PROBE), which bodies a tile's rays may meet and their ways there
-## (zone_passes.gdshaderinc: ZONE_ANGLES, ZONE_TILES, ZONE_NEAR). Exit status 1 on any failure:
+## (foveation.gdshaderinc: ZONE_FLOOR, FLOOR_PROBE), and which pixels may show a body in the curved zone
+## (zone_passes.gdshaderinc: ZONE_CELLS). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat from a centimetre to a hundred metres, places in and round the curved zone, ways to look and
 ## bodies there, from ones as wide as the throat to ones a few pixels across, by their seed. Both eyes' pictures are
-## the ones Foveation.alone draws, where every texel has its own ray to every body and to the floor.
+## the ones Foveation.alone draws, where every texel has its own ray to the floor, and every pixel is asked about each body that rays of its angle come near.
 
 const U := preload("res://tests/util.gd")
 const CASES := 200
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
-const SPECK := 0.1                         # a pixel this far off shows something else
-const FLOOR := 69                          # of a picture's pixels so where no body is in the zone, at most: a tile's 64
-# With bodies there so many of a picture's pixels may, and so great a share of those at its outlines: these are looked for to ZONE_SEEN
-# (zone_body.gdshaderinc), a two hundredth of this picture's pixel either way, on ways worked out as nearly again, and
-# where texels are coarse the first rays of a tile may miss one just inside it: by a texel or two, of up to 120 pixels.
-const SPECKS := [70, 250]
-const OUTLINES := [0.02, 0.04]
-# And a body's surface is found to 0.01 mm (its ZONE_TOL), both ways alike: a share of a pixel for one right before the eyes
-const TOLERANCE := 2.0 * 1e-5
-const PIXEL := 2.0 / SIZE                  # rad, in the middle of the picture
+const SPECK := 0.1                         # a pixel this far off what the other picture has there and next to that shows something else
+const SPECKS := 16                         # of a picture's pixels so at most: where a throat winds the light, each of a few pixels has images finer than it
 
 var main: Main
 var hmd
@@ -32,9 +24,11 @@ var frames := 0
 var shown: Array[Image] = []
 var name := ""
 var worst := [0, 0]                        # pixels that show something else, of a picture without foveation and with it
-var closest := INF                         # m from the eyes to the nearest body
 var worst_floor := 0                       # and of one with no body in the zone
-var drawn := 0                             # cases with a body on some pixel
+var counts: Array[Vector2i] = []           # (_count) as shown, and alone
+var drawn := 0                             # cases with a body of the zone on some pixels (_bodies)
+var most := Vector2i.ZERO                  # cells and stretches at once
+var unknown := 0                           # cases with no room for the cells of the picture alone draws: that is none
 
 
 func _initialize() -> void:
@@ -77,12 +71,12 @@ func _arrange() -> void:
 	var radius := Main.THROAT_RADIUS if own else _size()
 	var length := _size() if rng.randf() < 0.8 else 0.0
 	var fillet := Main.FILLET if own else _size()
-	sp.set_profile(radius, 0.5 * length + fillet, fillet)
+	# (without a cylinder half of them with a crease, where the two bends meet before they are along it)
+	sp.set_profile(radius, 0.5 * length + fillet * (rng.randf_range(0.2, 1.0) if length == 0.0 and rng.randf() < 0.5 else 1.0), fillet)
 	sp.lift = rng.randf_range(-3.0, 4.0) if rng.randf() < 0.5 else rng.randf_range(-1.0, 1.0) * sp.Rout
 	main.renderer.upload_space()
 	main.menu.visible = false
 	main.hold = true
-	main.foveation.outlines = false        # both by the texel: the outlines by the pixel are zone_test's
 	main.set_gravity_view(rng.randi_range(0, 1))
 	main.foveation.set_level([0, 1, 5, 5, 5][rng.randi_range(0, 4)])
 	var at := _place()
@@ -100,8 +94,9 @@ func _arrange() -> void:
 		if i % 2 == 0:
 			var g: Array = sp.geodesic(at[0], at[1], _unit4(at[0], at[1]).normalized(), rng.randf_range(0.1, 3.0), [])
 			p = [g[0], g[1]]
-		var size := exp(rng.randf_range(log(0.01), log(0.6)))
-		var c := Vector4(rng.randf(), rng.randf(), rng.randf(), size)
+		# (a ball twice as wide as the throat where it is has all of the sphere there within it: nothing wider fits there)
+		var size := minf(exp(rng.randf_range(log(0.01), log(0.6))), 1.15 * sp.r(p[0]))
+		var c := Vector4(rng.randf_range(0.5, 1.0), 0.0, rng.randf_range(0.5, 1.0), size)       # (nothing else has no green: _bodies)
 		if rng.randf() < 0.5:
 			pos.append(sp.embed(p[0], p[1]))
 			col.append(c)
@@ -112,16 +107,8 @@ func _arrange() -> void:
 		axes.append_array([e1, (e2 - e2.dot(e1) * e1).normalized()])
 		ccol.append(c)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
-	closest = INF
-	var head := sp.embed(at[0], at[1])
-	for i in pos.size():
-		closest = minf(closest, absf((pos[i] - head).length() - col[i].w))
-	for i in cpos.size():
-		closest = minf(closest, maxf((cpos[i] - head).length() - sqrt(3.0) * ccol[i].w, 0.05))
-	closest = maxf(closest, 0.05)
-	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, at[0],
+	name = "case %d: throat %s, lift %.3f, the head at l %.3f, bodies in the zone %s, foveation %d" % [case, [sp.rho0, 2.0 * (sp.h - sp.fillet), sp.fillet], sp.lift, at[0],
 			main.renderer.zone_count, main.foveation.level]
-	drawn += int(main.renderer.zone_count != Vector2i.ZERO)
 
 
 func _next() -> void:
@@ -143,18 +130,30 @@ func _eyes() -> Array[Image]:
 	return out
 
 
-## How many pixels of a picture show something else than the next one across or down.
-func _outlines(img: Image) -> int:
+## How many pixels show a body.
+static func _bodies(img: Image) -> int:
 	var a := img.get_data()
 	var n := 0
-	for y in SIZE - 1:
-		for x in SIZE - 1:
-			var k := 3 * (y * SIZE + x)
-			var d := 0
-			for to: int in [k + 3, k + 3 * SIZE]:
-				d = maxi(d, maxi(absi(a[k] - a[to]), maxi(absi(a[k + 1] - a[to + 1]), absi(a[k + 2] - a[to + 2]))))
-			n += int(d > SPECK * 255.0)
+	for k in range(0, a.size(), 3):
+		n += int(a[k + 1] < 0.4 * mini(a[k], a[k + 2]))
 	return n
+
+
+## Whether pixel k / 3 of a is off all that b has there and next to it: a line a part of a pixel aside is not.
+static func _other(a: PackedByteArray, b: PackedByteArray, k: int) -> bool:
+	for y in [-3 * SIZE, 0, 3 * SIZE]:
+		for x in [-3, 0, 3]:
+			var n: int = k + y + x
+			if n >= 0 and n + 2 < b.size() and maxi(absi(a[k] - b[n]), maxi(absi(a[k + 1] - b[n + 1]), absi(a[k + 2] - b[n + 2]))) <= SPECK * 255.0:
+				return false
+	return true
+
+
+## How many cells and stretches the bodies of the picture just shown had.
+func _count() -> void:
+	var rd := RenderingServer.get_rendering_device()
+	var f := main.foveation
+	counts.append(Vector2i(rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()[0], rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]))
 
 
 func _process(_delta: float) -> bool:
@@ -166,36 +165,48 @@ func _process(_delta: float) -> bool:
 	if frames < WAIT:
 		return false
 	frames = 0
+	RenderingServer.call_on_render_thread(_count)
+	RenderingServer.force_sync()
 	if not main.foveation.alone:
 		shown = _eyes()
 		main.foveation.alone = true
 		return false
 	var whole := _eyes()
 	main.foveation.alone = false
-	for i in 2:
+	most = most.max(counts[0])
+	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM):
+		print("no room: ", name, " ", counts, " the throat there ", main.space.r(main.viewer.l))
+	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM)
+	unknown += int(not known)
+	for i in 2 if known else 0:
 		var m := whole[i].compute_image_metrics(shown[i], false)
 		var specks := 0
 		if m.max > SPECK * 255.0:
 			var a := whole[i].get_data()
 			var b := shown[i].get_data()
 			for k in range(0, a.size(), 3):
-				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
+				if maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0:
+					specks += int(_other(a, b, k) and _other(b, a, k))
 		var coarse := int(main.foveation.level > 0)
 		var empty := main.renderer.zone_count == Vector2i.ZERO
-		if specks > FLOOR and (empty or specks > SPECKS[coarse] and specks > (OUTLINES[coarse] + TOLERANCE / (closest * PIXEL)) * _outlines(whole[i])):
+		if specks > SPECKS:
 			var out := OS.get_environment("OUT")
 			if out != "":
 				U.save(shown[i], "%s/tiles_%d_%d.png" % [out, case, i])
 				U.save(whole[i], "%s/tiles_%d_%d_alone.png" % [out, case, i])
-			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
+			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255; cells and stretches %s" % [specks, m.root_mean_squared, counts])
 		if empty:
 			worst_floor = maxi(worst_floor, specks)
 		else:
 			worst[coarse] = maxi(worst[coarse], specks)
+	drawn += int(main.renderer.zone_count != Vector2i.ZERO and _bodies(shown[0]) + _bodies(shown[1]) > 20)
+	counts.clear()
 	_next()
 	if case < cases:
 		return false
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
-	U.check("there were bodies to see", drawn > cases / 2)
+	U.check("there were bodies to see", drawn > cases / 4, "%d cases" % drawn)
+	U.check("and room for all that alone draws", unknown <= cases / 50, "but in %d cases" % unknown)
+	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
 	U.finish(self, hmd)
 	return true

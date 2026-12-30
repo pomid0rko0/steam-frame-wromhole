@@ -31,7 +31,7 @@ void vertex() {
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+	geo_eye(int(VIEW_INDEX), el, en, ex, ey, ez);
 	int last = max(beam_n - 1, 0);
 	int i = clamp(int(VERTEX.x + 0.5), 0, last);
 	// where the eye sees the point before, the one after and this one: their directions along the

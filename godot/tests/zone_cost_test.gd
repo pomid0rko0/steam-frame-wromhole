@@ -1,21 +1,22 @@
 extends SceneTree
 ## How much work the bodies in the curved zone make for the GPU, exit status 1 if it is not what was measured
-## (WORK): a change that sends every ray to the exact search draws the same picture and only the headset would
-## notice, by frames it misses. Counted by the passes themselves (zone_passes.gdshaderinc: ZoneTodo, ZoneTiles,
-## ZoneLeft, ZoneCellCount) through the simulated headset, at the foveation it has by default, at each pose of the speed check
+## (WORK): looser cells draw the same picture and only the headset would
+## notice, by frames it misses. Counted by what the passes hand on (zone_passes.gdshaderinc: ZoneNears, ZoneCount and the cells and
+## stretches zone_bodies.gdshader reads) through the simulated headset, at each pose of the speed check
 ## (bench.gd's PLACES) with a cube before the eyes and a ball and a cube in the throat.
 ##   godot --path . --resolution 320x180 -s res://tests/zone_cost_test.gd
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
-const KINDS := ["spans of angle worked out", "stretches of the ways", "quarters of tiles by the texel", "tiles filled", "texels left to the ways themselves",
-		"squares asked about thin images", "squares drawn by the pixel",
-		"rays of their pixels", "of these left to the ways themselves"]
-# Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
+const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian that the cells cover"]
+# Of each kind at each of the poses in turn. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[14375, 1287], [25014, 3531], [87054, 6802], [27139, 1507], [7031, 1726], [28123, 5366], [56071, 5000], [487439, 41804], [7402, 1498]]
-const SPREAD := 0.03                    # another driver's rounding moves a tile's edge. Fewer than measured fails too: nothing drawn costs nothing
+const WORK := [
+		[180, 783, 281, 214, 126, 415, 494, 284, 389, 270, 650, 394, 196, 770, 636, 632, 302, 378, 520, 602, 1646, 501, 1439, 2754, 1726, 326],
+		[415, 2010, 1084, 591, 315, 1076, 804, 856, 797, 1981, 1416, 1059, 565, 1959, 1447, 1481, 2038, 720, 1336, 724, 1664, 945, 1418, 2624, 2186, 1071],
+		[9, 992, 1010, 53, 40, 1004, 1024, 932, 991, 971, 1263, 984, 40, 972, 1256, 1281, 982, 20, 1037, 25, 70, 1028, 1328, 1418, 1350, 959]]
+const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
 signal counted(numbers: PackedInt32Array)
@@ -50,25 +51,41 @@ func _run() -> void:
 			await process_frame
 		RenderingServer.call_on_render_thread(_count)
 		work.append(await counted)
+	# (and with no cell left out, which only the headset would notice in the game, the numbers do not pass)
+	main.foveation.alone = true
+	for i in SETTLE:
+		await process_frame
+	RenderingServer.call_on_render_thread(_count)
+	var loose: PackedInt32Array = await counted
+	main.foveation.alone = false
 	for kind in KINDS.size():
-		var all := 0
-		var most := 0
-		for w in work:
-			all += w[kind]
-			most = maxi(most, w[kind])
-		var ok := true
-		for i in 2:
-			ok = ok and absi([all, most][i] - WORK[kind][i]) <= maxi(LEAST, ceili(SPREAD * WORK[kind][i]))
-		U.check(KINDS[kind], ok, "[%d, %d] of %d poses, measured %s" % [all, most, work.size(), WORK[kind]])
+		var now := work.map(func(w: PackedInt32Array) -> int: return w[kind])
+		var off := range(now.size()).filter(func(i: int) -> bool: return WORK[kind].size() != now.size() or not _near(now[i], WORK[kind][i]))
+		U.check("%s at %d poses" % [KINDS[kind], now.size()], off.is_empty(), "" if off.is_empty() else "off at %s: %s" % [off, now])
+	U.check("a dearer picture is found out", not _near(loose[2], work[-1][2]) and not _near(loose[1], work[-1][1]), "%s, else %s" % [loose, work[-1]])
 	U.finish(self, hmd)
+
+
+static func _near(now: int, before: int) -> bool:
+	return absi(now - before) <= maxi(LEAST, ceili(SPREAD * before))
 
 
 func _count() -> void:
 	var f := main.foveation
 	var rd := RenderingServer.get_rendering_device()
-	var todo := rd.buffer_get_data(f._todo, 0, 32).to_int32_array()
-	var tiles := rd.buffer_get_data(f._tiles, Foveation.ZONE_AXES, Foveation.ZONE_HEADS).to_int32_array()
-	var left := rd.buffer_get_data(f._left, 0, 32).to_int32_array()
-	var cells := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()
-	emit_signal.call_deferred(&"counted", PackedInt32Array([todo[3], todo[7], tiles[23], tiles[19], left[3], left[7], cells[0], rd.buffer_get_data(f._pixels, 0, 16).to_int32_array()[3], rd.buffer_get_data(f._asks, 32, 16).to_int32_array()[3]]) if main.renderer.zone_count != Vector2i.ZERO
-			else PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]))
+	var stretches := rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]
+	var n := rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()[0]
+	if main.renderer.zone_count == Vector2i.ZERO:
+		emit_signal.call_deferred(&"counted", PackedInt32Array([0, 0, 0]))
+		return
+	var cells := rd.texture_get_data(f._cells, 0).to_float32_array()
+	var ways := rd.texture_get_data(f._ways, 0).to_float32_array()
+	var covered := 0.0
+	for k in mini(n, int(Foveation.LAYOUT.CELL_ROOM)):
+		var stretch := int(cells[4 * k])
+		# (its fourth and fifth texels: the span's middle and half its width, .., how many places round, of which a cell has some; between which places of the span, how far round)
+		var at := 4 * (int(Foveation.LAYOUT.ZONE_WAY) * stretch + 3)
+		var from := ways[at] + ways[at + 1] * ways[at + 4]
+		var to := ways[at] + ways[at + 1] * ways[at + 5]
+		covered += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] * cells[4 * k + 3] / ways[at + 3]
+	emit_signal.call_deferred(&"counted", PackedInt32Array([stretches, n, roundi(1e3 * covered)]))

@@ -1,4 +1,4 @@
-// The floor, the sky, what is seen through the curved zone and the bodies in it: foveation.gd's compute
+// The floor, the sky, the flat universes' bodies seen through the curved zone, and the ways next to those in it: foveation.gd's compute
 // shaders' body, not a Godot shader's. It puts the header (the version and what pass it is: the names in
 // capitals below) before it and geo.gdshaderinc, look.gdshaderinc and lens.gdshaderinc or zone_way.gdshaderinc
 // where it says, and for a pass of the bodies in the zone (ZONE_PASS) zone_passes.gdshaderinc with theirs.
@@ -6,15 +6,15 @@
 // Map texels back to pixels with the inverse warp in docs/geometry.md, «Фовеация».
 // The floor filter needs each texel's footprint before floor_sample.gdshader interpolates.
 
-// EYES: the first pass, one invocation per eye: its place and axes in the space (geo_eye; r, the root of u and r - rho0 there), from the camera Godot renders with, and the
-// ends of its rows of the way out (geo_xt_range).
+// ENDS: the first pass, one invocation per eye: the ends of its rows of the way out (geo_xt_range) and where the bodies' spans
+// part (zone_parts, zone_places), once for the pass that writes the rows and those that read them.
 // TABLE: the second, one invocation per texel of those rows (geo.gdshaderinc, «the way out by a
 // table»): each eye's way out of the zone by a ray's sigma, outward and inward. A texel of the
 // picture then takes its ray's way out from there (geo_xt_way), not from geo_exit's closed forms.
 // ZONE_FLOOR, where the floor is in the curved zone: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
 // The texture (none of the names): each texel's colour, and in its alpha the light's way to what it shows
-// (the sky's FOV_SKY), for the bodies' passes and for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
+// (the sky's FOV_SKY; a body's below nought), for what is drawn over it (behind.gdshaderinc). A tile of 8 x 8 texels with
 // a ray that may meet the floor in the curved zone or whose way out the rows don't hold (geo_xt_good)
 // is left to later passes, by the tiles' count: with that search and those integrals in one program with the rest every
 // texel would pay for their registers (lens.gdshaderinc). FLOOR_PROBE first looks along PROBES rays of each. Where the
@@ -30,37 +30,32 @@ layout(set = 0, binding = 1, std140) uniform Lens {
 layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 head_nl;       // head_n, head_l
-	vec4 head_p;        // head_pos
-	vec4 head_fr[3];    // head_f
-	mat4 inv_view;      // INV_VIEW_MATRIX
+	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	mat4 ray[2];        // each eye's rays: ray * (clip, 1, 0) matches geo_view_rays(PROJECTION_MATRIX) * vec3(clip, 1)
-	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
-	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: alone)
-	vec4 room;          // tiles, parabolas, texels for ZONE_LEFT, stretches: as many as the buffers have room for
-	vec4 frame;         // the frame's stamp for the squares at the bodies' outlines, 0 without foveation: there are none; how many ZoneAsks has room for
+	vec4 pic;           // the picture's pixels across and down, show (2: mark), probe (-1: Foveation.alone)
+	vec4 room;          // tiles, parabolas, stretches: as many as the buffers have room for
+	vec4 frame;         // the frame's stamp, for the bodies' cells
 } fovp;
-#ifdef EYES
-layout(set = 0, binding = 3, std430) buffer Eyes {
-	vec4 eyes[14];      // each eye: (el, en), ex, ey, ez, (r, the root of u, r - rho0), (its rows' ends; zone_parts), zone_places
+#ifdef ENDS
+layout(set = 0, binding = 3, std430) buffer Ends {
+	vec4 ends[4];       // each eye's: (its rows' ends (geo_xt_range); zone_parts), zone_places
 };
 #else
-layout(set = 0, binding = 3, std140) uniform Eyes {
-	vec4 eyes[14];
+layout(set = 0, binding = 3, std140) uniform Ends {
+	vec4 ends[4];
 };
 #endif
 // A uniform buffer's constant places are in the headset's registers before a shader starts: an eye's numbers are
 // chosen of the two there, not loaded by the eye, for which the rays would wait.
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
-#define EYE(k, v) ((v) == 0u ? eyes[k] : eyes[7 + k])
+#define EYE(k, v) ((v) == 0u ? fovp.eyes[k] : fovp.eyes[5 + k])
+#define EYE_ENDS(k, v) ((v) == 0u ? ends[k] : ends[2 + k])
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#ifdef ZONE_PASS
-layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
-#else
+#ifndef ZONE_PASS
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
 #endif
 // the way out's rows: GEO_XN texels each, eye 0 outward and inward, then eye 1's (geo_xt_texel); then a row an eye of
@@ -99,10 +94,6 @@ layout(set = 0, binding = 8, std430) buffer FloorFills {
 #define g_prof fovp.space[0]
 #define g_prof2 fovp.space[1]
 #define g_tabx fovp.tabx
-#define head_l fovp.head_nl.w
-#define head_n fovp.head_nl.xyz
-#define head_f fovp.head_fr
-#define head_pos fovp.head_p.xyz
 #define g_lift fovp.space[2].x
 #define g_beta fovp.space[2].y
 #define g_grav fovp.space[3]
@@ -165,25 +156,16 @@ vec3 fov_shown(vec3 col, float s) {
 	return fovp.pic.z > 0.5 && s > 1.0 ? mix(col, fov_tint(s), 0.35) : col;
 }
 
-#ifdef EYES
+#ifdef ENDS
 layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
 void main() {
 	uint v = gl_GlobalInvocationID.x;
 	if (v >= 2u) return;
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(fovp.inv_view, fovp.eye_off[v].xyz, el, en, ex, ey, ez);
-	float ale = abs(el);
-	vec3 eye = vec3(geo_r(ale), sqrt(geo_u(ale)), geo_dr(ale));
-	eyes[7u * v] = vec4(el, en);
-	eyes[7u * v + 1u] = ex;
-	eyes[7u * v + 2u] = ey;
-	eyes[7u * v + 3u] = ez;
-	vec2 parts = zone_parts(eye.x);
-	eyes[7u * v + 4u] = vec4(eye, 0.0);
-	eyes[7u * v + 5u] = vec4(geo_xt_range(ale, eye), parts);
-	eyes[7u * v + 6u] = zone_places(parts);
+	vec3 eye = EYE(4, v).xyz;
+	float ale = abs(EYE(0, v).x);
+	vec2 parts = zone_parts(ale, eye);
+	ends[2u * v] = vec4(geo_xt_range(ale, eye), parts);
+	ends[2u * v + 1u] = zone_places(parts);
 }
 #elif defined(TABLE)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -191,12 +173,11 @@ void main() {
 	int k = int(gl_GlobalInvocationID.x);
 	int row = int(gl_GlobalInvocationID.y);
 	uint v = uint(row >> 1);
-	float ale = abs(eyes[7u * v].x);
+	float ale = abs(EYE(0, v).x);
 	bool outward = (row & 1) == 0;
 	// out of the zone the rays going outward never enter it (geo_exit_ray): nothing reads their row
 	if (k >= GEO_XN || (outward && ale >= g_prof.w)) return;
-	vec3 eye = eyes[7u * v + 4u].xyz;
-	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, eye, outward, eyes[7u * v + 5u].xy, k));
+	imageStore(xt_img, ivec2(k, row), geo_xt_texel(ale, EYE(4, v).xyz, outward, EYE_ENDS(0, v).xy, k));
 }
 #elif defined(ZONE_FLOOR)
 // An invocation for each of the ends of 63 of the FLOOR_BINS spans of 0..pi of eye z's
@@ -302,7 +283,7 @@ void main() {
 	vec2 u = 2.0 * probe_at(k) - 1.0;
 	vec4 fw = (highest - lowest) / 7.0, off = abs(probe_value(qo, u) - o);
 	s_on[i] = last.y > 0.5 && most.x - last.x < 1.0 && off.x < 2e-3 && off.y <= 2e-3 * o.y
-			&& all(lessThanEqual(abs(probe_value(qa, u) - a), (fovp.frame.x == 0.0 ? 0.5 : 1.0) * vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
+			&& all(lessThanEqual(abs(probe_value(qa, u) - a), (fovp.frame.y == 0.0 ? 0.5 : 1.0) * vec4(vec3(0.005 * max(fw.x, max(fw.y, fw.z))), 0.02 * fw.w + 2e-5)));
 	barrier();
 	if (!on || k != 0u) return;
 	// the tests' picture (probe) is a ray's a texel
@@ -370,7 +351,7 @@ void main() {
 			float ale = abs(e.x);
 			bool outward = ca >= 0.0;
 			int xk;
-			float x = geo_xt_place(ale, b, gap, sigma, EYE(5, v).xy, xk);
+			float x = geo_xt_place(ale, b, gap, sigma, EYE_ENDS(0, v).xy, xk);
 			int xrow = 2 * int(v) + (outward ? 0 : 1);
 			vec4 xa = imageLoad(xt_img, ivec2(xk, xrow));
 			hard = xa.w < 0.5;
@@ -428,7 +409,7 @@ void main() {
 	vec3 c = lens_colour(sn, dx, dy, vec2(edge, de), sqrt(s * k));
 	if (MARKS && fovp.pic.z > 1.5) c = vec3(0.0, 0.0, lensed);
 	else if (MARKS && fovp.pic.z > 0.5 && rho > r0) c = mix(c, fov_tint(s), 0.35);
-	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY));
+	vec4 o = fov_pixel(c, sn.kind == 0 ? FOV_SKY : (sn.kind == 2 ? -1.0 : 1.0) * min(sn.way, FOV_SKY));
 	if (MARKS && fovp.pic.w > 0.5) {
 		// probe: where this texel's pixel is, as a phase along x and along y (smooth: the filter
 		// mixes neighbours' phases into the phase between them)

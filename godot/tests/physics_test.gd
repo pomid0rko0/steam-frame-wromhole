@@ -29,7 +29,7 @@ extends SceneTree
 ##    lowered slower than cubes that fall asleep move; a cube pushed as slowly; a hand that props a cube
 ##    and loses its tracking; a counterweight taken off; the toys put back; the throat's length changed,
 ##    with a cube floating in it, a ball asleep near the mouth, a cube over another's edge. Held from
-##    end to end it wakes nothing that stays where it is; nor does the height of the throat's centre. After each, and in random piles,
+##    end to end it wakes nothing that stays where it is, on the floor inside a lowered throat too; nor does the height of the throat's centre. After each, and in random piles,
 ##    whatever is asleep stays where it is when woken (_hanging). A cube whose support stays sleeps on, a
 ##    hit goes through sleeping cubes, stacks and piles fall asleep whole (it prints what their frames
 ##    cost awake and asleep)
@@ -155,6 +155,7 @@ func _process(_delta: float) -> bool:
 		_support_checks(sp, w)
 		_length_checks(sp, w)
 		_lift_checks(sp, w)
+		_low_checks(sp, w)
 		_sleep_checks(sp, w)
 		# a ball inside the throat for the screenshot
 		w.balls.clear()
@@ -342,6 +343,62 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	U.check("a pillar stops a cube", closest > pil[2] + 0.25 - 0.02 and closest < pil[2] + 0.25 * sqrt(2.0) + 0.02,
 			"closest approach of the centre to the axis %.3f m (pillar %.2f + half 0.25)" % [closest, pil[2]])
 	w.cubes.clear()
+
+	# 5i: a cube hits another or a ball, any way round and turning: what one gains the other loses, friction too
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 336
+	var hits := 0
+	var lost := Vector2.ZERO             # of the momentum that changed hands, and of its moment
+	for k in 300:
+		w.balls.clear()
+		w.cubes.clear()
+		w.pushes = {}
+		var any := func() -> Vector3: return Vector3(rng.randfn(), rng.randfn(), rng.randfn())
+		var x := Vector3(14.0, 4.0, 12.0)
+		var way: Vector3 = any.call().normalized()
+		_cube(x, rng.randf_range(-PI, PI), 2.0 * way + 0.5 * any.call(), 2.0 * any.call(), 0.25, any.call())
+		if k % 3 == 0:
+			_ball(x + 0.42 * way, 0.25, 0.5 * any.call())
+		else:
+			_cube(x + 0.42 * way, rng.randf_range(-PI, PI), 0.5 * any.call(), 2.0 * any.call(), 0.2, any.call())
+		var contacts := w._find_contacts([] as Array[BallWorld.Ball])
+		if contacts.is_empty():
+			continue
+		var bodies: Array = w.cubes + w.balls
+		var from := bodies.map(func(b: BallWorld.Body) -> Vector3: return sp.chart_position(b.l, b.n) - x)
+		var before := bodies.map(_momentum)
+		w._solve(contacts)
+		var gained := bodies.map(_momentum)
+		for i in 2:
+			for j in 2:
+				gained[i][j] -= before[i][j]
+			gained[i][1] += (from[i] as Vector3).cross(gained[i][0])
+		var passed: float = gained[0][0].length()
+		if passed > 1e-3:
+			hits += 1
+			lost = Vector2(maxf(lost.x, (gained[0][0] + gained[1][0]).length() / passed), maxf(lost.y, (gained[0][1] + gained[1][1]).length() / passed))
+	U.check("a cube that hits a cube or a ball passes on what it loses, turning too", hits > 150 and lost.x < 1e-3 and lost.y < 1e-3,
+			"%d hits, %s of the momentum lost, %s m of its moment" % [hits, lost.x, lost.y])
+	w.balls.clear()
+	w.cubes.clear()
+
+	# 5j: a cube that falls flat bounces a little
+	var fallen := _cube(Vector3(12.0, -3.0, 0.201), 0.3, Vector3(0.0, 0.0, -2.0), Vector3.ZERO, 0.2)
+	var up := 0.0
+	for i in 12:
+		w.step(BallWorld.DT, [])
+		up = maxf(up, _chart_vel(fallen).z)
+	U.check("a cube that falls flat bounces a little", absf(up - 2.0 * BallWorld.RESTITUTION_CUBE) < 0.05, "%.3f m/s up after 2 m/s down" % up)
+	w.cubes.clear()
+
+
+## A toy's momentum and the moment of its turning, in chart A.
+func _momentum(b: BallWorld.Body) -> Array:
+	var c := b as BallWorld.Cube
+	if not c:
+		return [pow((b as BallWorld.Ball).radius, 3.0) * _chart_vel(b), Vector3.ZERO]
+	return [BallWorld.cube_mass(c) * _chart_vel(c),
+			BallWorld.cube_inertia(c) * WormholeSpace.vector_to_chart(1.0, c.n, BallWorld.from_body(c.F, c.w))]
 
 
 ## How deep the corners and edge midpoints of cube P are inside cube Q's box (0: not at all).
@@ -933,28 +990,33 @@ func _length_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	# at any length: a shorter cylinder brings them into each other, a longer one parts them. (Three have
 	# one right in the centre, where no way is up: that one wakes anyway, and the others with it)
 	var bad := []
-	var row := func(count: int, apart: float) -> void:
+	var row := func(count: int, apart: float, at := 0.0) -> void:
 		main.set_length(70.0)
 		_empty(w)
 		for k in count:
 			var x := Vector2.from_angle(0.1 * k)
-			w.add_cube((k - 0.5 * (count - 1)) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
+			w.add_cube(at + (k - 0.5 * (count - 1)) * (2.0 * NEW + apart), Vector3(0.0, 0.0, 1.0), Vector4.ZERO,
 					[Vector4(1, 0, 0, 0), Vector4(0, x.x, x.y, 0), Vector4(0, -x.y, x.x, 0)], Vector3.ZERO, NEW, Color.WHITE)
 	for end: float in [69.0, 71.0, Main.LENGTH]:
 		row.call(2, -0.0002)
 		slept = _frames(w, 120, _all_asleep.bind(w))
 		main.set_length(end)
+		_frames(w, 1)
 		if not slept or w.cubes.any(BallWorld.asleep):
 			bad.append("to %.0f m: slept %s" % [end, slept])
 	U.check("cubes asleep against each other in the cylinder wake when its length parts them", bad.is_empty(), ", ".join(bad))
 
-	# parted, they float at rest until a much shorter one puts them halfway into each other
-	row.call(3, 0.04)
-	_frames(w, 120)
-	var idle := not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
-	main.set_length(35.0)
-	_frames(w, 60)
-	var gap := minf(w.cubes[1].l - w.cubes[0].l, w.cubes[2].l - w.cubes[1].l) - 2.0 * NEW
+	# parted, they float at rest until a much shorter one puts them halfway into each other. (Beside the centre too,
+	# where up stays the same for all three and nothing but their way out of each other says that they move)
+	var idle := true
+	var gap := INF
+	for at: float in [0.0, 1.0]:
+		row.call(3, 0.04, at)
+		_frames(w, 120)
+		idle = idle and not w.cubes.any(BallWorld.asleep) and w.cubes.all(func(c: BallWorld.Cube) -> bool: return c.U.length() < BallWorld.SLEEP_SPEED)
+		main.set_length(35.0)
+		_frames(w, 60)
+		gap = minf(gap, minf(w.cubes[1].l - w.cubes[0].l, w.cubes[2].l - w.cubes[1].l) - 2.0 * NEW)
 	U.check("... and do not fall asleep one inside another", idle and gap > -0.002, "floated at rest %s, now %.4f m between them" % [idle, gap])
 
 	# the random piles near the mouth, the length changed under them again and again
@@ -1073,6 +1135,148 @@ func _lift_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	_empty(w)
 
 
+## The throat low enough for the floor to go through it, its length held with toys on that floor. The floor
+## under them stays as it is, only gravity turns. (Awake there, they left the headset at half its frames.)
+func _low_checks(sp: WormholeSpace, w: BallWorld) -> void:
+	hands.empty()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 336
+	# cubes set down anywhere on the bent floor where friction holds them
+	var restless := []
+	var crept := 0.0
+	for k in 48:
+		main.set_lift([1.0, -1.5, 0.3, 2.5][k % 4])
+		main.set_length([8.0, 0.0, 20.0][k % 3])
+		_empty(w)
+		var l := rng.randf_range(-1.0, 1.0) * (sp.L if k % 2 == 0 else sp.Lc)
+		var n := _on_floor(sp, l, rng.randf_range(-PI, PI))
+		var g := sp.potential_grad(l, n)
+		var N := sp.height_grad(l, n).normalized()
+		_inside(w, l, n, rng.randf_range(0.15, 0.3), rng.randf_range(-PI, PI))
+		if (g - g.dot(N) * N).length() > 0.3 * g.dot(N):
+			continue
+		var c := w.cubes[0]
+		var at := sp.embed(c.l, c.n)
+		if not _frames(w, 180, _all_asleep.bind(w)):
+			restless.append("lift %.1f, length %.0f m, l %.2f" % [sp.lift, 2.0 * sp.Lc, l])
+		crept = maxf(crept, (sp.embed(c.l, c.n) - at).length())
+	U.check("a cube set down on the bent floor comes to rest there", restless.is_empty() and crept < 0.1,
+			"awake after 3 s: %s; went %.3f m at most" % [", ".join(restless) if restless else "none", crept])
+
+	# held from end to end, just after they were set down and again asleep
+	for level: float in [1.0, 0.0]:
+		main.set_lift(level)
+		main.set_length(Main.LENGTH)
+		_empty(w)
+		var share := [-0.6, -0.1, 0.4]
+		for i in 3:
+			_inside(w, share[i] * sp.Lc, _on_floor(sp, 0.0, 0.35 * i), 0.25, 0.3 * i)
+		var awake := 0
+		var changes := 0
+		var hang := [0.0]
+		for end: float in [WormholeSpace.LENGTH_MAX, 2.0, WormholeSpace.LENGTH_MAX]:
+			var count := [0, 0]
+			changes += _slide(w, end, func() -> void:
+				count[0] += 1
+				count[1] += w.cubes.filter(func(c: BallWorld.Cube) -> bool: return not BallWorld.asleep(c)).size()
+				if count[0] % 60 == 0:
+					hang[0] = maxf(hang[0], _hanging(w, 12)))
+			awake += count[1]
+		var off := 0.0
+		for i in 3:
+			off = maxf(off, absf(w.cubes[i].l / sp.Lc - share[i]))
+		U.check("centre at %.0f m: cubes on the floor inside the throat sleep while its length is held" % level, 10 * awake < 3 * changes and off < 0.01,
+				"awake %.1f%% of the time over %d changes, %.4f of the way off their places" % [100.0 * awake / (3.0 * changes), changes, off])
+		U.check("... and none hangs", hang[0] < 0.01, "asleep they would move %.4f m at most" % hang[0])
+
+	# asleep across an end of the cylinder, which moves under them as the length is held: another floor
+	var sunk := 0.0
+	var where := ""
+	var hung := [0.0]
+	var naps := 0
+	for k in 20:
+		main.set_lift(1.0 if k % 2 == 0 else 0.3)
+		main.set_length([8.0, 2.0][k / 2 % 2])
+		_empty(w)
+		var l := (sp.Lc + rng.randf_range(-0.45, 0.45)) * (1.0 if rng.randf() < 0.5 else -1.0)
+		_inside(w, l, _on_floor(sp, l, rng.randf_range(-PI, PI)), rng.randf_range(0.2, 0.3), rng.randf_range(-PI, PI))
+		naps += int(_frames(w, 240, _all_asleep.bind(w)))
+		var most := [0.0, 0]
+		for end: float in [12.0, 1.0]:
+			_slide(w, end, func() -> void:
+				most[1] += 1
+				var c := w.cubes[0]
+				if BallWorld.asleep(c):
+					for at: Array in w._floor_support(c.half, w.box4(c)):
+						most[0] = maxf(most[0], -at[1])
+					if most[1] % 30 == 0:
+						hung[0] = maxf(hung[0], _hanging(w, 12)))
+		if most[0] > sunk:
+			sunk = most[0]
+			where = "lift %.1f, l %.2f, half %.2f" % [sp.lift, l, w.cubes[0].half]
+	U.check("cubes asleep across an end of the cylinder, its length held: the floor gets into none and leaves none in the air",
+			naps >= 18 and sunk < 2.1 * BallWorld.SLOP and hung[0] < 0.003,
+			"%d of 20 slept; asleep the floor is %.4f m in one at most (%s), they would move %.4f m" % [naps, sunk, where, hung[0]])
+
+	# a longer cylinder takes one along to where gravity pulls it harder than friction holds
+	main.set_lift(-1.5)
+	main.set_length(Main.LENGTH)
+	_empty(w)
+	_inside(w, 1.0, _on_floor(sp, 0.0, 0.0), 0.25, 0.3)
+	var slept := _frames(w, 300, _all_asleep.bind(w))
+	var worst := [0.0, 0]
+	_slide(w, WormholeSpace.LENGTH_MAX, func() -> void:
+		worst[1] += 1
+		if worst[1] % 10 == 0:
+			worst[0] = maxf(worst[0], _hanging(w, 12)))
+	U.check("a cube asleep in the throat slides down once its length makes the floor's slope too steep",
+			slept and w.cubes[0].l < 0.25 * sp.Lc - 0.5 and worst[0] < 0.01,
+			"slept %s, %.2f m behind its place; asleep it would move %.4f m at most" % [slept, 0.25 * sp.Lc - w.cubes[0].l, worst[0]])
+
+	# a shorter cylinder brings those asleep in it to each other
+	main.set_lift(-1.0)
+	main.set_length(Main.LENGTH)
+	_empty(w)
+	for i in 3:
+		_inside(w, [-0.9, 0.0, 0.9][i], _on_floor(sp, 0.0, 0.02 * i), 0.2, 0.4 * i, i == 1)
+	slept = _frames(w, 300, _all_asleep.bind(w)) and BallWorld.asleep(w.balls[0])
+	var deep := [0.0]
+	_slide(w, 0.0, func() -> void:
+		deep[0] = maxf(deep[0], maxf(_depth_in(w.cubes[0], w.cubes[1]), _depth_in(w.cubes[1], w.cubes[0])))
+		for c in w.cubes:
+			deep[0] = maxf(deep[0], w.balls[0].radius - w.distance_to(c, sp.embed(w.balls[0].l, w.balls[0].n))))
+	U.check("two cubes and a ball asleep in the throat, brought together by its length, push each other away", slept and deep[0] < 0.01,
+			"slept %s, %.4f m into each other at most after a frame" % [slept, deep[0]])
+
+	# random heaps there, the length changed under them again and again
+	var far := 0.0
+	naps = 0
+	for k in 6:
+		_empty(w)
+		main.set_lift([1.0, -1.0, 0.3][k % 3])
+		main.set_length(rng.randf_range(4.0, 20.0))
+		var az := rng.randf_range(-PI, PI)
+		for i in 5:
+			_inside(w, rng.randf_range(-0.4, 0.4), _on_floor(sp, 0.0, az + rng.randf_range(-0.12, 0.12)), 0.15, rng.randf_range(-PI, PI), i > 2)
+		for m in 3:
+			naps += int(_frames(w, 480, _all_asleep.bind(w)))
+			main.set_length([2.0 * sp.Lc + 0.3, rng.randf_range(0.0, 20.0), WormholeSpace.LENGTH_MAX][m])
+			_frames(w, 1)
+			far = maxf(far, _hanging(w, 12))
+	U.check("random heaps on the floor inside the throat, its length changed: nothing asleep hangs", far < 0.01 and naps >= 15,
+			"asleep before %d of 18 changes; asleep they would move %.4f m at most" % [naps, far])
+	main.set_length(Main.LENGTH)
+	main.set_lift(Main.LIFT)
+	_empty(w)
+
+
+## The floor's point at l and this azimuth, or the nearest way to it from the throat's axis.
+func _on_floor(sp: WormholeSpace, l: float, az: float) -> Vector3:
+	var z := clampf(-sp.lift / sp.r(l), -0.99, 0.99)
+	var side := Vector2.from_angle(az) * sqrt(1.0 - z * z)
+	return Vector3(side.x, side.y, z)
+
+
 ## A new cube, or ball, on the floor inside the curved zone at (l, n).
 func _inside(w: BallWorld, l: float, n: Vector3, size: float, yaw: float, ball := false) -> void:
 	n = n.normalized()
@@ -1153,6 +1357,22 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 	U.check("a ball hits two sleeping cubes that touch as hard as waking ones", slept and way[0] > 0.3 and absf(way[1] - way[0]) < 0.1 * way[0],
 			"slept %s, the far one pushed %.3f m awake, %.3f m asleep" % [slept, way[0], way[1]])
 
+	# and what falls on a sleeping cube does not drive it into the floor
+	var driven := 0.0
+	for ball: bool in [true, false]:
+		_empty(w)
+		var under := _cube(Vector3(SITE.x, SITE.y, 0.2), 0.0, Vector3.ZERO, Vector3.ZERO, 0.2)
+		slept = _frames(w, 60, _all_asleep.bind(w)) and slept
+		var over := Vector3(SITE.x + 0.02, SITE.y + 0.01, 0.72)
+		if ball:
+			_ball(over, 0.3, Vector3(0.0, 0.0, -5.0))
+		else:
+			_cube(over, 0.4, Vector3(0.0, 0.0, -5.0), Vector3.ZERO, 0.3)
+		for i in 30:
+			w.step(1.0 / 144.0, [])
+			driven = maxf(driven, -_lowest(under))
+	U.check("what falls on a sleeping cube does not drive it into the floor", slept and driven < 0.003, "%.4f m at most, at 5 m/s" % driven)
+
 	# stacks fall asleep whole and stay up
 	var bad := []
 	for halves: Array in [[NEW, NEW, NEW], [0.3, 0.25, NEW], [NEW, NEW, NEW, NEW, NEW, NEW], [0.3, 0.3, 0.25, 0.25, NEW, NEW]]:
@@ -1170,4 +1390,20 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 		if not slept or not _all_asleep(w) or top - _height(cubes[-1]) > 0.01:
 			bad.append("%s: slept %s, the top one %.3f m down" % [halves, slept, top - _height(cubes[-1])])
 	U.check("stacks of 3 and 6 stay up and fall asleep whole", bad.is_empty(), ", ".join(bad))
+
+	# So they do by the substeps of the headset's rates, longer than those of the frames here. A solver short of
+	# rounds lets a stack rock itself, the more the longer a substep is: heavy on light is the hardest.
+	bad = []
+	for one: Array in [[144.0, [NEW, NEW, NEW, NEW, NEW, NEW]], [144.0, [0.25, 0.25, 0.25, 0.25, 0.25, 0.25]], [144.0, [NEW, 0.3, NEW, 0.3]],
+			[120.0, [NEW, NEW, NEW, NEW, NEW, NEW]], [120.0, [0.25, 0.25, 0.25, 0.25, 0.25, 0.25]], [120.0, [NEW, 0.3, NEW, 0.3]]]:
+		_empty(w)
+		var cubes := _stack(SITE, one[1])
+		var top := _height(cubes[-1])
+		var after := 0.0
+		while after < 10.0 and not _all_asleep(w):
+			w.step(1.0 / one[0], [])
+			after += 1.0 / one[0]
+		if after >= 10.0 or top - _height(cubes[-1]) > 0.01:
+			bad.append("%s at %.0f Hz: %.1f s, the top one %.3f m down" % [one[1], one[0], after, top - _height(cubes[-1])])
+	U.check("so they do in frames of 144 and 120 Hz", bad.is_empty(), ", ".join(bad))
 	_empty(w)

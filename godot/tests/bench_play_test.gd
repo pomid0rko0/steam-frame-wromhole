@@ -10,6 +10,7 @@ var main: Main
 var hmd
 var seen := {}
 var blocking := Blocking.new()
+var deep := []                  # the play's pose in the long throat, where the menu's is long over
 
 
 ## Every line written by the thread that draws can hold up a frame (Journal).
@@ -37,7 +38,7 @@ const KEPT := "[throat]\n\nlength=8.0\nlift=4.5\n"
 
 
 func _initialize() -> void:
-	U.store(ProjectSettings.globalize_path(Menu.SETTINGS), KEPT)
+	U.store(ProjectSettings.globalize_path(Settings.FILE), KEPT)
 	hmd = U.headset(1, 10.0, Vector2i(64, 72))
 	main = load("res://main.tscn").instantiate()
 	main.xr_name = "FakeHMD"
@@ -56,6 +57,8 @@ func _submitted() -> void:
 				seen[at + "catch of a pull"] = true
 		if absf(main.viewer.l) < main.space.Lc:
 			seen[at + "in the cylinder"] = true
+			if absf(main.viewer.l) > Main.LENGTH:
+				deep = b.pose
 			if main.renderer.zone_count.x > 2 and main.renderer.zone_count.y > 0:
 				seen[at + "toys in the zone"] = true
 		if main.viewer.l < -main.space.Lc:
@@ -102,13 +105,16 @@ func _process(_delta: float) -> bool:
 				"world B side", "field lines", "capacity", "cubes in the throat at -1 m", "cubes in the throat at 1 m",
 				"on the floor in the throat"]:
 			U.check(length + what, seen.has(length + what))
+	# a late frame there, as the result tells of it when the throat is short again
+	var said := b._location(BenchReport.Miss.new(0, 1, 0.0, deep), true) if deep else "never there"
+	U.check("a place in the long throat is still in it after the lap", "в горле" in said, said)
 	U.check("after the lap the player stands at the start on a level floor", seen.get("waited", 0) > 20 and not seen.has("fell"),
 			"%d frames, not so in %d" % [seen.get("waited", 0), seen.get("fell", 0)])
 	U.check("the scene ran as in play, and the wearer's controls are back", not seen.has("held")
 			and main.controls_from == Controls.devices and not main.hold and not b.running)
-	Menu._written()
+	main.settings.written()
 	U.check("the script slid the menu's rows, and the wearer's settings are as they were", FileAccess.file_exists(BenchPlay.CHOICES)
-			and FileAccess.get_file_as_string(Menu.SETTINGS) == KEPT and main.menu.choices == Menu.SETTINGS,
-			FileAccess.get_file_as_string(Menu.SETTINGS).replace("\n", " "))
+			and FileAccess.get_file_as_string(Settings.FILE) == KEPT and main.menu.choices == main.settings,
+			FileAccess.get_file_as_string(Settings.FILE).replace("\n", " "))
 	U.finish(self, hmd, [])
 	return true

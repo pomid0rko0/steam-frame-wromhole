@@ -28,6 +28,19 @@ func _initialize() -> void:
 	_run()
 
 
+## No wait below has a limit of its own. A game that gets nowhere ends the test here.
+func _process(_delta: float) -> bool:
+	if client.stuck():
+		U.finish(self)
+	return false
+
+
+## Only once the scene is gone. If an agent is in control at the exit, the server first gives the headset
+## back to Godot (views.gd), and a simulated one left there crashes it.
+func _finalize() -> void:
+	U.unplug(hmd, [left, right] if left else [right])
+
+
 ## Pace the frames as OpenXR does, so the toys' physics runs after a frame is submitted, for the
 ## next one (Main._drawn). Of every seven frames one takes twice the time foreseen, and what the
 ## physics lacks is made up before that frame is drawn. Another takes two thirds of it, and its
@@ -46,18 +59,11 @@ func _stepped_ahead(first: int, end: int) -> bool:
 			and frames.any(func(f: Server.Frame) -> bool: return f.ahead < 0.75 / 60.0 and f.lead == 0.0)
 
 
-func _rpc(method: String, params := {}) -> Dictionary:
-	var response: Dictionary = await client.rpc(method, params)
-	if response.is_empty():
-		_finish()
-	return response
-
-
 func _call(tool: String, args := {}) -> Dictionary:
-	var reply := await _rpc("tools/call", {"name": tool, "arguments": args})
-	if not U.check(tool, reply.has("result") and not reply.result.get("isError", false), str(reply.get("error", ""))):
-		_finish()
-		return {}
+	var reply: Dictionary = await client.call_tool(tool, args)
+	var good: bool = reply.has("result") and not reply.result.get("isError", false)
+	if not U.check(tool, good, "" if good else str(reply).left(300)):
+		await _finish()
 	return reply.result
 
 
@@ -72,7 +78,7 @@ func _connect() -> void:
 
 
 func _reject(name: String, args: Dictionary, reason: String) -> void:
-	var reply := await _rpc("tools/call", {"name": name, "arguments": args})
+	var reply := await client.rpc("tools/call", {"name": name, "arguments": args})
 	U.check(name + " rejects " + reason, reply.result.get("isError", false)
 			and reason in reply.result.content[0].text and server.control != null, str(reply.result.content[0].text).left(110))
 
@@ -218,15 +224,20 @@ func _gone() -> void:
 	var peer: Server.Peer = server.clients[-1]
 	while peer._task >= 0:
 		await process_frame
-	peer._task = WorkerThreadPool.add_task(OS.delay_msec.bind(1000))
+	# It works until five frames are drawn, or for ten times as long as they take here without it.
+	var usual := Time.get_ticks_msec()
+	for i in 5:
+		await process_frame
+	var until := Time.get_ticks_msec() + maxi(1000, 10 * (Time.get_ticks_msec() - usual))
+	var draws := [0]
+	peer._task = WorkerThreadPool.add_task(func() -> void:
+		while draws[0] < 5 and Time.get_ticks_msec() < until:
+			OS.delay_msec(1))
 	client.close()
-	var start := Time.get_ticks_msec()
-	var draws := 0
 	while peer in server.clients:
 		await process_frame
-		draws += 1
-	U.check("a client that left does not hold the frame", draws > 3 and peer._task < 0,
-			"%d draws in %d ms" % [draws, Time.get_ticks_msec() - start])
+		draws[0] += 1
+	U.check("a client that left does not hold the frame", draws[0] >= 5 and peer._task < 0, "%d draws" % draws[0])
 
 
 ## The sensor agrees and the headset has lain still for the whole time. Move the clock
@@ -254,15 +265,14 @@ func _refused(reason: String) -> void:
 			and reason in live.headset and not server.control and XRServer.primary_interface == hmd, live.headset)
 
 
-## Follow the frames that listen to the headset, until control ends or there were so many.
+## Follow the rounds that listen to the headset, until control ends or there were so many.
 func _listen(most: int) -> int:
 	var heard := 0
-	var at := server.views._listened
-	var start := Time.get_ticks_msec()
-	while server.control and heard < most and Time.get_ticks_msec() - start < 20_000:
+	var at := server.views._beat
+	while server.control and heard < most:
 		await process_frame
-		if server.views._listened != at:
-			at = server.views._listened
+		if server.views._beat != at:
+			at = server.views._beat
 			heard += 1
 	return heard
 
@@ -311,7 +321,7 @@ func _in_use() -> void:
 		# Asked as it is drawn: before ControlSession.hold such a frame has the headset's camera.
 		var follows := []
 		var look := func() -> void:
-			if server.views._listening:
+			if server.views.listening:
 				follows.append(main.recentered or main.camera.transform == hmd.head)
 		RenderingServer.frame_pre_draw.connect(look)
 		U.check("listening to the headset", await _listen(3) == 3)
@@ -328,9 +338,9 @@ func _in_use() -> void:
 			hmd.sensor = true
 		else:
 			hmd.head = rest.translated(Vector3(0.0, 0.3, 0.0))
-		# One such frame may already be past its reading when the headset changes.
+		# One round may already be past its last reading when the headset changes. The next ends early.
 		var heard := await _listen(3)
-		U.check("%s: the picture is back" % sign, not server.control and heard <= 2
+		U.check("%s: the picture is back" % sign, not server.control and heard <= 1
 				and XRServer.primary_interface == hmd and XRServer.get_interfaces().any(func(x): return x.name == &"FakeHMD")
 				and main.rate.is_processing() and main.menu.is_processing() and Engine.print_to_stdout, "after listening %d times" % heard)
 		var late: Dictionary = await client.call_tool("step")
@@ -353,9 +363,10 @@ func _in_use() -> void:
 	hmd.sensor = false
 
 
+## Awaited, it never returns: this frame is the last, and the rest would only trip over what has failed.
 func _finish() -> void:
-	client.close()
-	U.finish(self, hmd, [left, right] if left else [right])
+	U.finish(self)
+	await process_frame
 
 
 ## In flight the feet follow the head. Returning via the feet alone and calculating
@@ -427,7 +438,7 @@ func _live_throw() -> void:
 		await process_frame
 	right.set_input(&"ax_button", false)
 	var save := {"first": first, "last": warped.data.frame}
-	var denied := await _rpc("tools/call", {"name": "save_episode", "arguments": save})
+	var denied := await client.rpc("tools/call", {"name": "save_episode", "arguments": save})
 	U.check("disk capture only under control", denied.has("result") and denied.result.isError)
 	var live := await _take()
 	U.check("scene and device changed", live.settings.lift_m == 1.0 and live.settings.eye_size != plain.data.settings.eye_size
@@ -496,7 +507,7 @@ func _live_throw() -> void:
 	await _reject("play_episode", {"episode": "0".repeat(64), "mode": "state"}, "not found")
 	await _reject("play_episode", args.merged({"until": flight.last + 1}), "outside")
 	await _reject("play_episode", args.merged({"until": flight.first}), "initial state")
-	var bad_path := await _rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
+	var bad_path := await client.rpc("tools/call", {"name": "save_episode", "arguments": save.merged({"path": "../data"})})
 	U.check("no path accepted on save", bad_path.error.code == -32602)
 	var path := Server.Episode._path(flight.episode)
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -666,7 +677,8 @@ func _pull_episode() -> void:
 	# Drop a second playback in the middle, while the two hands and the
 	# selected view belong to a different object graph.
 	client.begin("tools/call", {"name": "play_episode", "arguments": args})
-	for i in 8:
+	# How many frames the worker takes to open it depends on this machine.
+	while server.job.get("index", 0) < first + 3:
 		await process_frame
 	U.check("episode under way", not server.job.is_empty() and main.hands.list[1] != hand)
 	client.close()
@@ -813,6 +825,13 @@ class Drawn extends CompositorEffect:
 		n += 1
 
 
+## So many frames of the scene's own. Those that ask the headset about its wearer come between them (_asked).
+func _own(count: int) -> void:
+	while count > 0:
+		await process_frame
+		count -= int(server.views.listening == 0)
+
+
 ## While the picture stands still the kernel lowers the GPU's clock. The headset must not get its
 ## frames before the clock is back, and the GPU gets work meanwhile, or the clock would stay (#195).
 func _clock() -> void:
@@ -842,14 +861,12 @@ func _clock() -> void:
 			if server.control:
 				server.control.ended += 60_000    # not the time limit
 			var before := effect.n
-			for i in 8:
-				await process_frame
+			await _own(8)
 			U.check("a lowered GPU clock: the headset waits, so does the answer", server.control != null
 					and XRServer.primary_interface == server.views and not main.rate.is_processing() and reply.is_empty())
-			U.check("... and every frame is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
+			U.check("... and every frame of the scene's own is drawn meanwhile", effect.n >= before + 7, "%d of 8" % (effect.n - before))
 			run_at.call(903)
-			for i in 3:
-				await process_frame
+			await _own(3)
 			U.check("the clock is back: so is the picture", server.control == null and XRServer.primary_interface == hmd
 					and main.rate.is_processing())
 		while reply.is_empty():
@@ -867,8 +884,7 @@ func _clock() -> void:
 			await process_frame
 		if server.control:
 			server.control.ended = Time.get_ticks_msec() + (-200 if late else 60_000)
-		for i in 3:
-			await process_frame
+		await _own(3)
 		U.check("0.2 s are over: the picture is back at any clock" if late else "a clock that stays low: the headset still waits",
 				(server.control == null) == late)
 		if server.control:
@@ -901,6 +917,92 @@ func _clock() -> void:
 	main.rate.gpu_clock = ""
 
 
+## The frames that ask the headset about its wearer must never be late (Views.listen). So nothing is drawn in
+## them, nor in the one before, which lets the GPU finish, and the headset's two begin when told to, not at the
+## scene's own pace. The agent's work goes on around them, and comes out the same whether the headset was asked
+## all the time or not at all.
+func _asked() -> void:
+	var effect := Drawn.new()
+	var compositor := main.camera.compositor
+	compositor.compositor_effects = compositor.compositor_effects + [effect]
+	await _take()
+	var start: int = (await _state("step", {"frames": 2, "seconds_per_frame": 0.008})).frame
+	var throw := {"frames": 30, "seconds_per_frame": 0.008, "right": {"grip": 1, "position": [0.1, 1.5, -0.8]}}
+	var ends := {}
+	for often in [false, true]:
+		var draws := {false: [], true: []}    # how often the eyes were drawn, by whether that frame was for asking
+		var order := []                       # of those: which one, whether the headset was there, the pace
+		var pace := Engine.max_fps
+		var paces := {}                       # of the scene's own
+		var seen := [0, effect.n]
+		var watch := func() -> void:
+			var now := server.views.listening
+			draws[seen[0] > 0].append(effect.n - seen[1])
+			seen[0] = now
+			seen[1] = effect.n
+			if now:
+				order.append([now, XRServer.get_interfaces().any(func(x: Dictionary) -> bool: return x.name == &"FakeHMD"), Engine.max_fps])
+			else:
+				paces[Engine.max_fps] = true
+				server.views._beat = 0 if often else Time.get_ticks_usec()
+		server.views._beat = Time.get_ticks_usec()
+		await process_frame
+		seen[1] = effect.n
+		RenderingServer.frame_pre_draw.connect(watch)
+		var results := []
+		await _state("replay", {"first": start})
+		var end := await _state("step", throw)
+		results.append([end.viewer, end.objects, end.controllers, end.frame - end.first])
+		var clip := await _state("save_episode", {"first": end.first, "last": end.frame})
+		var again := await _state("play_episode", {"episode": clip.episode, "mode": "simulate"})
+		results.append([again.difference, again.objects == end.objects, again.frame == end.frame])
+		var shown := await _state("replay", {"first": end.first, "last": end.frame})
+		results.append([shown.objects == end.objects, shown.frame == end.frame])
+		var shot := await _call("eyes", {"width": 64})
+		results.append(shot.data.frame == end.frame and shot.content.size() == 3)
+		RenderingServer.frame_pre_draw.disconnect(watch)
+		ends[often] = results
+		U.check("the headset asked %s: nothing drawn meanwhile" % ("all the time" if often else "not at all"),
+				(draws[true].size() > 150) == often and draws[true].all(func(n: int) -> bool: return n == 0)
+				and draws[false].count(1) > 90, "%d such frames, %s draws. Others: %d, %d without a draw" % [draws[true].size(),
+				draws[true].reduce(func(a: int, n: int) -> int: return a + n, 0), draws[false].size(), draws[false].count(0)])
+		if often:
+			var round := [[1, false, pace], [2, true, 0], [3, true, 0]]
+			U.check("each time one frame without the headset, then two with it", range(order.size()).all(
+					func(i: int) -> bool: return order[i] == round[i % 3]), str(order.slice(0, 7)))
+			U.check("the scene keeps its own pace between them", pace > 0 and paces.keys() == [pace], "%s, not %d" % [paces.keys(), pace])
+	U.check("a step, an episode, a replay and a capture come out the same", ends[true] == ends[false]
+			and ends[true][1] == [{}, true, true] and ends[true][2] == [true, true], str(ends).left(600))
+	compositor.compositor_effects = compositor.compositor_effects.filter(func(e: CompositorEffect) -> bool: return e != effect)
+	await _on_beat()
+	await _state("release")
+
+
+## The runtime gives a frame after a pause whatever is left of the display's current refresh. So the first one has to
+## begin early in a refresh. The next one waits for the runtime, and sets the clock for the next time. A refresh is
+## 0.4 s here, so that a busy machine is not taken for a wrong clock. Left alone, they would begin at 0.63 of it
+## (Views.LISTEN_US) or later, the last at 0.13 of the next.
+func _on_beat() -> void:
+	const PERIOD := 400_000
+	server.views._period = PERIOD
+	var began := {}
+	var phases := []
+	var beats := []
+	var watch := func() -> void:
+		if server.views.listening == 2:
+			phases.append(posmod(main.started_us - server.views._beat, PERIOD) / float(PERIOD))
+		began[server.views.listening] = main.started_us
+	RenderingServer.frame_pre_draw.connect(watch)
+	for i in 4:
+		OS.delay_msec(150 * i)
+		await _listen(1)
+		beats.append(server.views._beat == began[3])
+	RenderingServer.frame_pre_draw.disconnect(watch)
+	U.check("the headset is asked early in a refresh", phases.size() == 4
+			and phases.all(func(p: float) -> bool: return p >= 0.25 and p < 0.5), str(phases))
+	U.check("... counted from the last frame that waited for the runtime", beats.all(func(x: bool) -> bool: return x))
+
+
 func _run() -> void:
 	await main.ready
 	main.wear = Main.Wear.new(hmd)
@@ -909,19 +1011,19 @@ func _run() -> void:
 	for i in 12:
 		await process_frame
 	await _connect()
-	var listing := await _rpc("tools/list")
+	var listing := await client.rpc("tools/list")
 	U.check("tools and input schema", listing.result.tools.size() == 11 and listing.result.tools[0].inputSchema.type == "object")
 	var vague := []
 	for tool in listing.result.tools:
 		vague.append_array(_described(tool.inputSchema, tool.name))
 	U.check("every parameter says what it is, its limits and default", vague.is_empty(), str(vague))
-	var denied := await _rpc("tools/call", {"name": "step"})
+	var denied := await client.rpc("tools/call", {"name": "step"})
 	U.check("cannot change the live scene", denied.result.isError and not server.control)
-	var invalid := await _rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
+	var invalid := await client.rpc("tools/call", {"name": "step", "arguments": {"head": {"position": [1, 2]}}})
 	U.check("invalid input rejected", invalid.error.code == -32602 and "3 items" in invalid.error.message, invalid.error.message)
 	for wrong in [["history", {"samples": 121}, "from 1 to 120"], ["history", {"count": 5}, "samples"],
 			["play_episode", {"episode": "0", "mode": "fast"}, "simulate"]]:
-		invalid = await _rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
+		invalid = await client.rpc("tools/call", {"name": wrong[0], "arguments": wrong[1]})
 		U.check("the message says how to correct %s" % wrong[1], wrong[2] in invalid.error.message, invalid.error.message)
 	await _hidden()
 	await _node_goes()
@@ -955,8 +1057,7 @@ func _run() -> void:
 	U.check("a simulated step has no live timing", held.timing == null)
 	var id: Variant = held.controllers[1].held
 	if not U.check("the right hand actually grabbed the new ball", id != null and main.hands.list[1].held != null):
-		_finish()
-		return
+		await _finish()
 	var before := await _state("step", {"frames": 7, "right": {"position": [0.1, 1.56, -0.83]}})
 	var thrown := await _state("step", {"right": {"grip": 0}})
 	var ball := main.toys.world.balls.back() as BallWorld.Ball
@@ -1036,14 +1137,14 @@ func _run() -> void:
 	await _pull_control()
 	await _support_episode()
 	await _clock()
+	await _asked()
 	# The wearer may leave in the middle of a capture. Godot drops the readbacks under way late in
 	# its exit, after the scripts. Large eyes, so that it is far from its end.
 	hmd.size = Vector2i(700, 700)
 	for i in 3:
 		await process_frame
 	client.begin("tools/call", {"name": "eyes", "arguments": {"width": 0}})
-	var asked := Time.get_ticks_msec()
-	while not (server.eyes._shot and server.eyes._shot.asked > 600_000) and Time.get_ticks_msec() - asked < 10_000:
+	while not (server.eyes._shot and server.eyes._shot.asked > 600_000):
 		await process_frame
-	U.check("leaving in the middle of a capture", server.eyes._shot != null)
-	U.finish(self, hmd, [left, right])
+	U.check("leaving in the middle of a capture", server.eyes._shot.asked < 2 * server.eyes._shot.bytes())
+	U.finish(self)

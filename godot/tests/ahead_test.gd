@@ -1,7 +1,8 @@
 extends SceneTree
 ## The toys' physics runs after a frame is submitted (Main._drawn), off the time the GPU has to
 ## draw it. What is drawn must stay what it was with the physics inside the frame, and a late
-## frame must neither slow the toys down nor throw them ahead.
+## frame must neither slow the toys down nor throw them ahead. Nor may they go in jerks, or one frame
+## have more of their physics to do than the next.
 ##   godot --headless --xr-mode off --path . -s res://tests/ahead_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -23,6 +24,7 @@ func _process(_delta: float) -> bool:
 	main.await_pose = false
 	_same()
 	_uneven()
+	_evenly()
 	U.finish(self)
 	return true
 
@@ -47,7 +49,6 @@ func _same() -> void:
 	var runs := []
 	for live in [false, true]:
 		main.toys.spawn()
-		main.toys.world._acc = 0.0
 		main.ahead = -1.0
 		main.lead = 0.0
 		var drawn := []
@@ -57,6 +58,33 @@ func _same() -> void:
 				main.step_ahead(1.0 / HZ)
 		runs.append(drawn)
 	U.check("the throw is drawn the same, frame by frame", runs[0] == runs[1] and runs[0][-1].size() == 10, "%d toys" % runs[0][-1].size())
+
+
+## At each rate of the headset, the clock's jitter too: as many substeps in every frame, and a toy goes as far as the frame lasts.
+func _evenly() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 336
+	var sp := main.space
+	var w := BallWorld.new(sp, {"spheres_A": [], "spheres_B": [], "pillars_A": [], "boxes_B": []})
+	w.air = false
+	var off := 0.0
+	var uneven := []
+	for hz: float in FrameRate.FRAME_RATES:
+		w.balls.clear()
+		var p := sp.point_from_chart(1.0, Vector3(10.0, 6.0, 12.0))
+		var b := w.add(p[0], p[1], WormholeSpace.vector_from_chart(1.0, p[1], Vector3(4.0, 0.0, 0.0)), 0.2, Color.WHITE)
+		var counts := {}
+		for i in roundi(hz):
+			var delta := 1.0 / hz + rng.randf_range(-4e-4, 4e-4)
+			var x := sp.chart_position(b.l, b.n)
+			var v := WormholeSpace.vector_to_chart(1.0, b.n, b.U)
+			w.step(delta, [])
+			counts[roundi(delta / w.dt)] = true
+			off = maxf(off, absf((sp.chart_position(b.l, b.n) - x).x - v.x * delta))
+		if counts.size() != 1:
+			uneven.append("%.0f Hz: %s" % [hz, counts.keys()])
+	U.check("each frame has as many substeps as the next, at any rate", uneven.is_empty(), ", ".join(uneven))
+	U.check("a toy goes as far in a frame as the frame lasts", off < 1e-3, "%.2f mm off at most" % (1000.0 * off))
 
 
 ## drop_in counts the seconds the toys have been stepped.

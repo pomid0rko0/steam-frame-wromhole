@@ -13,6 +13,7 @@ const CULL_PX := 0.25               # a triangle thinner than this share of a pi
 var line_tex := Texture2DRD.new()   # the vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
 var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
 var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
+var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "lines", "line_lists" -> RID
@@ -23,7 +24,6 @@ var _sampler: RID
 var _tab: RID                       # the sweep table's RD texture
 var _space := PackedVector4Array([Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO])   # WormholeSpace.numbers
 var _tabx := Vector4.ZERO           # the sweep table's axes
-var _head := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])   # head_nl, head_p, head_fr[3]
 var _line_in: RID                   # the vertices (set_lines)
 var _line_out: RID                  # line_tex's
 var _line_set: RID                  # LINES' set 1: the two
@@ -53,16 +53,6 @@ func set_tables(tabx: Vector4, tab: Texture2D) -> void:
 func set_space(numbers: PackedVector4Array) -> void:
 	_mutex.lock()
 	_space = numbers
-	_mutex.unlock()
-
-
-## Each frame: the head as Renderer.set_head has it.
-func set_head(l: float, n: Vector3, hf: PackedVector4Array, head_pos: Vector3) -> void:
-	var h := PackedFloat32Array([n.x, n.y, n.z, l, head_pos.x, head_pos.y, head_pos.z, 0.0])
-	for v in hf:
-		h.append_array([v.x, v.y, v.z, v.w])
-	_mutex.lock()
-	_head = h
 	_mutex.unlock()
 
 
@@ -142,7 +132,7 @@ func _build() -> void:
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
 	_sampler = _rd.sampler_create(RDSamplerState.new())
-	_ubo = _rd.uniform_buffer_create(400)
+	_ubo = _rd.uniform_buffer_create(416)
 
 
 ## Everything this made on the GPU, as the app exits (Foveation.release).
@@ -219,7 +209,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.lock()
 	var p := _space.to_byte_array().to_float32_array()
 	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
-	p.append_array(_head)
+	p.append_array(eyes.rows)
 	var ready := _line_out.is_valid() and _line_cmd.is_valid()
 	var n := _line_n
 	var images := _line_images
@@ -231,10 +221,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if buffers == null or data == null:
 		return
 	var views := mini(buffers.get_view_count(), 2)
-	var cam := data.get_cam_transform()
-	for c in [cam.basis.x, cam.basis.y, cam.basis.z]:
-		p.append_array([c.x, c.y, c.z, 0.0])
-	p.append_array([cam.origin.x, cam.origin.y, cam.origin.z, 1.0])
 	for v in 2:
 		var eo := data.get_view_eye_offset(mini(v, views - 1))
 		p.append_array([eo.x, eo.y, eo.z, 0.0])

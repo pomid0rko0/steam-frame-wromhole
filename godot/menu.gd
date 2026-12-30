@@ -7,7 +7,7 @@ extends Node3D
 ## Its head is frame_rate.gd's lines on a plate in the colour of its verdict.
 ##
 ## A setting is a row: a subclass of Row (the end of this file) in _make_rows; one kept for the
-## next start also in SETTINGS: loaded in _ready, written by _save. A value stepped to takes effect
+## next start is put in choices as it is chosen and read there in _ready. A value stepped to takes effect
 ## only after SETTLE (or with A, another row, closing): stepping through the rates must not switch
 ## the headset at every step, nor the foveations make their textures again. A row that slides (the
 ## throat's length or height) changes instead every frame its direction is held, by its rate, at once.
@@ -19,7 +19,6 @@ const FRAME_EYE := 2160         # the Steam Frame's screen, pixels a side per ey
 const FOVEATIONS := ["выкл", "слабая", "средняя", "сильная", "очень сильная", "предельная"]
 const FOV_LOG := ["off", "weak", "medium", "strong", "stronger", "strongest"]
 const DEFAULT_FOVEATION := 5    # until one is chosen
-const SETTINGS := "user://settings.cfg"
 const GRAVITY_NAMES := ["выкл", "пол", "пол и силовые линии"]   # Renderer.GRAVITY_VIEWS' names, one each
 const TURNS := ["плавный", "рывком %d°"]           # main.smooth_turn true, false (main.SNAP_ANGLE)
 const FALLS := ["с гравитацией", "без гравитации"]  # main.viewer.gravity true, false
@@ -69,14 +68,12 @@ var turning := false
 var placed := false
 var render_scale := 1.0         # the eye's size chosen, a share of full_eye (the speed check sets 100% meanwhile)
 var foveation := 0              # the foveation level chosen (the speed check sets others meanwhile)
-var scale_chosen := false       # chosen in the menu, now or before (kept): else the default
-var foveation_chosen := false
 var runtime_eye := Vector2.ZERO # each eye's picture as the runtime recommends it (SteamVR: its resolution setting for the app)
 var full_eye := 0               # pixels a side at 100%: the Frame's screen under SteamVR, else the runtime's own
 var eye_share := 1.0            # the share of full_eye set_eye was last asked for (from the next frame on)
 var text := ""                  # the head's lines
 var open := false               # the menu is shown
-var choices := SETTINGS         # the file what is chosen here is kept in: who holds the controllers has one (BenchPlay)
+var choices: Settings           # what is chosen here is kept there: who holds the controllers has their own (BenchPlay)
 var strip_on := true            # the line below is shown while the menu is closed
 var cursor := 0                 # the row picked
 var pending := -1               # the picked row's value stepped to, not yet in effect; -1 none
@@ -139,17 +136,14 @@ func _ready() -> void:
 	strip_label = _text(strip, "", FONT_STRIP, HORIZONTAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_CENTER)
 	strip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	strip_label.width = STRIP_WRAP / PIXEL
-	var cfg := _load()
-	strip_on = bool(cfg.get_value("ui", "strip", true))
-	main.hands.beam = bool(cfg.get_value("ui", "beam", false))
+	strip_on = bool(choices.value("ui", "strip", true))
+	main.hands.beam = bool(choices.value("ui", "beam", false))
 	if xr:
 		runtime_eye = xr.get_render_target_size() / xr.render_target_size_multiplier
 		var runtime := str(xr.get_system_info().get("XRRuntimeName", ""))
 		full_eye = FRAME_EYE if runtime.begins_with("SteamVR") else int(runtime_eye.x)
-		scale_chosen = cfg.has_section_key("render", "eye")
-		foveation_chosen = cfg.has_section_key("render", "foveation_level")
-		set_render_scale(float(cfg.get_value("render", "eye", 1.0)))
-		_set_foveation(int(cfg.get_value("render", "foveation_level", DEFAULT_FOVEATION)))
+		set_render_scale(float(choices.value("render", "eye", 1.0)))
+		_set_foveation(int(choices.value("render", "foveation_level", DEFAULT_FOVEATION)))
 		var eye := eye_size(render_scale)
 		Journal.line("refresh: foveation %d (%s) at the start; eye gaze (XR_EXT_eye_gaze_interaction) %s; eye %dx%d (%.0f%%), %s recommends %dx%d"
 				% [foveation, FOV_LOG[foveation], xr.is_eye_gaze_interaction_supported(), eye.x, eye.y,
@@ -157,6 +151,10 @@ func _ready() -> void:
 	rate.changed.connect(_on_rate)
 	_set_text("...")
 	_show()
+
+
+func _exit_tree() -> void:
+	choices.close()
 
 
 func _flat(c: Color, priority: int) -> StandardMaterial3D:
@@ -564,48 +562,24 @@ func _follow(delta: float, snap := false) -> void:
 
 
 # ---------------------------------------------------------------- the settings
+# One is put in choices only once chosen, so one never chosen follows the default. And as chosen, not as
+# the speed check has it meanwhile: some rows work while it runs.
 
 ## A choice of the eye's size; kept for the next start.
 func choose_scale(v: float) -> void:
 	if xr == null:
 		return
 	set_render_scale(v)
-	scale_chosen = true
-	_save()
+	choices.put("render", {"eye": render_scale})
 	var eye := eye_size(render_scale)
 	Journal.line("refresh: eye %dx%d (%.0f%%), foveation %d" % [eye.x, eye.y, render_scale * 100.0, foveation])
 	_set_text(_compose())
 
 
-## The throat's setting let go of (its row slid to it): kept for the next start, and in the log. Only
-## here: _save also runs during the speed check, whose places have throats of their own.
+## The throat's setting let go of (its row slid to it): kept for the next start (Main._kept_space), and in the log.
 func _slid() -> void:
-	var cfg := _load(choices)
-	cfg.set_value("throat", "length", 2.0 * main.space.Lc)
-	cfg.set_value("throat", "lift", main.chosen_lift())
-	_write(cfg, choices)
+	choices.put("throat", {"length": 2.0 * main.space.Lc, "lift": main.chosen_lift()})
 	Journal.line("menu: throat ", main.throat_text())
-
-
-## The throat's length kept (main.set_length), or by default (main.LENGTH).
-static func saved_length(default: float) -> float:
-	return float(_load().get_value("throat", "length", default))
-
-
-static func saved_lift(default: float) -> float:
-	return float(_load().get_value("throat", "lift", default))
-
-
-## What FrameRate has to put back at the next start, by the app's key in SteamVR's settings, while
-## a speed check holds another rate: [the app's own rate, then FrameRate.left]. Empty: nothing.
-static func kept_rate(key: String) -> Array:
-	return _load().get_value("rate_back", key, [])
-
-
-static func keep_rate(key: String, rates: Array) -> void:
-	var cfg := _load()
-	cfg.set_value("rate_back", key, null if rates.is_empty() else rates)    # null: no such key
-	_write(cfg)
 
 
 ## A foveation choice; kept for the next start.
@@ -613,8 +587,7 @@ func choose_foveation(level: int) -> void:
 	if xr == null:
 		return
 	_set_foveation(level)
-	foveation_chosen = true
-	_save()
+	choices.put("render", {"foveation_level": foveation})
 	Journal.line("refresh: foveation %d (%s), eye at %.0f%%" % [foveation, FOV_LOG[foveation], render_scale * 100.0])
 	_set_text(_compose())
 
@@ -630,7 +603,7 @@ func show_gaze(on: bool) -> void:
 ## The hands' pointing beams on or off (Hands.beam); kept for the next start.
 func show_beam(on: bool) -> void:
 	main.hands.beam = on
-	_save()
+	choices.put("ui", {"beam": on})
 	Journal.line("menu: the pointing beams %s" % ("on" if on else "off"))
 	refresh()
 
@@ -638,75 +611,10 @@ func show_beam(on: bool) -> void:
 ## The line below on or off; kept for the next start.
 func set_strip(on: bool) -> void:
 	strip_on = on
-	_save()
+	choices.put("ui", {"strip": on})
 	Journal.line("menu: the line below %s" % ("on" if on else "off"))
 	_show()
 	refresh()
-
-
-## The settings kept: a setting is written once chosen, so one never chosen follows the default.
-## As chosen, not as the speed check has them now: some rows work while it runs.
-func _save() -> void:
-	var cfg := _load(choices)
-	cfg.set_value("ui", "strip", strip_on)
-	cfg.set_value("ui", "beam", main.hands.beam)
-	if xr:
-		_keep(cfg, "eye", render_scale, scale_chosen)
-		_keep(cfg, "foveation_level", foveation, foveation_chosen)
-	_write(cfg, choices)
-
-
-static func _keep(cfg: ConfigFile, key: String, value: Variant, chosen: bool) -> void:
-	if chosen:
-		cfg.set_value("render", key, value)
-	elif cfg.has_section_key("render", key):
-		cfg.erase_section_key("render", key)
-
-
-static var _writing := -1       # WorkerThreadPool's task writing the settings, -1 none
-
-## Never on the main thread: on the Frame a write can keep it asleep for 4 ms, and the frame in
-## which the throat's length is let go was late.
-static func _write(cfg: ConfigFile, path := SETTINGS) -> void:
-	_written()
-	_writing = WorkerThreadPool.add_task(_replace.bind(cfg, path), true, "settings")
-
-
-## The file on disk is the old one or the new one, whole, at every moment. Written in place, it is
-## empty for a while, and an app killed right then (a crash, tools/frame.sh stop, SteamVR's panel)
-## loses every setting, with the rate to put back. The new one is read back first: on a full disk
-## ConfigFile.save says OK and leaves it empty. A power cut is another matter: only the kernel decides
-## what of it is on the disk by then, and Godot has no fsync.
-static func _replace(cfg: ConfigFile, path: String) -> void:
-	var new := path + ".new"
-	cfg.save(new)
-	if FileAccess.get_file_as_string(new) != cfg.encode_to_text() or DirAccess.rename_absolute(new, path) != OK:
-		DirAccess.remove_absolute(new)
-		Journal.line("settings: not written, the ones before stay. No room on the disk?")
-
-
-## Returns once the file is whole: before it is read or written again, and before the app quits.
-static func _written() -> void:
-	if _writing >= 0:
-		WorkerThreadPool.wait_for_task_completion(_writing)
-		_writing = -1
-
-
-func _exit_tree() -> void:
-	_written()
-
-
-## The settings file, as written now. One with render/scale is from before the eye's size was the
-## app's own: its scale was a share of the runtime's size; render/foveation and render/own_order
-## chose among foveations there are no more (SteamVR's density map, our former warps): they go.
-static func _load(path := SETTINGS) -> ConfigFile:
-	_written()
-	var cfg := ConfigFile.new()
-	cfg.load(path)
-	for k in ["scale", "foveation", "own_order"]:
-		if cfg.has_section_key("render", k):
-			cfg.erase_section_key("render", k)
-	return cfg
 
 
 func _set_foveation(level: int) -> void:

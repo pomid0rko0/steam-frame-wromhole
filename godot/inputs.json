@@ -7,10 +7,17 @@
   "sweep_steps": 96,
   "layout": {
     "GEO_XN": 4096,
-    "OUTLINE_QUADS": 32,
-    "OUTLINE_ROOM": 20480,
-    "OUTLINE_PIXELS": 262144,
-    "OUTLINE_ACROSS": 1024,
+    "ZONE_BINS": 192,
+    "ZONE_RAY": 6,
+    "ZONE_BODY": 6,
+    "ZONE_WAYS_ROWS": 15,
+    "ZONE_QUADS": 32,
+    "ZONE_WAY": 7,
+    "ZONE_WAY_HALF": 6,
+    "ZONE_ROW": 64,
+    "WAY_ROOM": 65536,
+    "CELL_ROW": 256,
+    "CELL_ROOM": 1048576,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }

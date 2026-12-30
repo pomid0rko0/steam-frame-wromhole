@@ -1,14 +1,11 @@
 // The gravity view's field lines before they are drawn, for field_lines.gd: a compute shader's body, not a
 // Godot shader's. It puts the header (the version, LINES or LINE_LISTS) before it and geo.gdshaderinc
-// where it says. The eyes are those of the render camera, as the vertex shaders' (geo_eye).
+// where it says. The eyes are SpaceEyes', as the vertex shaders' (geo_eye).
 layout(set = 0, binding = 0) uniform sampler2D g_tab;
 layout(set = 0, binding = 1, std140) uniform Params {
 	vec4 space[4];      // the throat's numbers (WormholeSpace.numbers)
 	vec4 tabx;          // g_tabx
-	vec4 head_nl;       // head_n, head_l
-	vec4 head_p;        // head_pos
-	vec4 head_fr[3];    // head_f
-	mat4 inv_view;      // INV_VIEW_MATRIX
+	vec4 eyes[10];      // SpaceEyes.rows: each eye's (el, en), ex, ey, ez, (r, the root of u, r - rho0)
 	vec4 eye_off[2];    // each eye's EYE_OFFSET
 	mat4 proj[2];       // each eye's PROJECTION_MATRIX
 	vec4 view;          // the pictures' size in pixels, what share of one is culled
@@ -40,10 +37,6 @@ layout(set = 1, binding = 2, std430) buffer LineCmd { uint v[]; } line_cmd;
 #define g_prof zp.space[0]
 #define g_prof2 zp.space[1]
 #define g_tabx zp.tabx
-#define head_l zp.head_nl.w
-#define head_n zp.head_nl.xyz
-#define head_f zp.head_fr
-#define head_pos zp.head_p.xyz
 #define g_lift zp.space[2].x
 
 #include_geo
@@ -60,10 +53,10 @@ void main() {
 	if (int(id.x) >= pc.counts.x) return;
 	vec4 q = line_in.v[id.x];
 	vec3 pn = vec3(0.0, q.y, q.z);
-	float el;
-	vec3 en;
-	vec4 ex, ey, ez;
-	geo_eye(zp.inv_view, zp.eye_off[id.z].xyz, el, en, ex, ey, ez);
+	uint of_eye = 5u * id.z;
+	float el = zp.eyes[of_eye].x;
+	vec3 en = zp.eyes[of_eye].yzw;
+	vec4 ex = zp.eyes[of_eye + 1u], ey = zp.eyes[of_eye + 2u], ez = zp.eyes[of_eye + 3u];
 	// Without this return lavapipe's optimizer (LLVM 21) makes the search below endless. An eye that is
 	// not a number sees no lines anyway.
 	if (!geo_finite(el)) return;

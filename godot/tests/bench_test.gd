@@ -110,7 +110,7 @@ func _stopping(f: int) -> void:
 		5:
 			m.press()
 			check("settings changed meanwhile: the throat's length kept is the wearer's",
-					is_equal_approx(Menu.saved_length(0.0), Main.LENGTH), "%.2f m" % Menu.saved_length(0.0))
+					is_equal_approx(U.kept(main, "throat", "length", 0.0), Main.LENGTH), "%.2f m" % U.kept(main, "throat", "length", 0.0))
 			m.select("bench")
 			U.key(KEY_ENTER, true)
 		7:
@@ -159,7 +159,12 @@ func _process(_d: float) -> bool:
 			var place: Array = b.PLACES[b.plan[b.step].x]
 			var miss := _off_place(place[0])
 			if not miss <= 1e-3:      # also NaN
-				check("at the place being timed", false, "%s: %.4f m off" % [b._name(place[0]), miss])
+				check("at the place being timed", false, "%s: %.4f m off" % [b._name(b.pose[0]), miss])
+				started = false
+			# the l the log's lines give the place
+			var l: float = main.viewer.head(main.camera.transform.origin.y)[0]
+			if place[0] is float and not is_inf(place[0]) and not absf(b.pose[0] - l) <= 1e-3:
+				check("the place named as it is", false, "%s: the head at %.2f m" % [b._name(b.pose[0]), l])
 				started = false
 			if not is_equal_approx(2.0 * main.space.Lc, b._length_of(place)) or main.space.lift != b._lift_of(place):
 				check("the place's throat", false, "%.2f m, not %.2f, the centre at %.2f m, not %.2f"

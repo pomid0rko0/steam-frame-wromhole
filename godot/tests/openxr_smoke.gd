@@ -40,8 +40,7 @@ const Server := preload("res://scene/mcp.gd")
 const APP_ID := "4242"
 const BEFORE_BENCH := 120.0    # distinct from both benchmark rates
 const HZ := 20.0                # Monado's display
-const SAME := 1000              # frames in one place (_where) at most: the longest wait there is, for the answer to
-                                # an agent, is over after 15 s of 60 (mcp_client.gd, views.gd)
+const SAME := 1000              # frames in one place (_where) at most: a sound run needs up to 60
 const WHOLE := [1500, 8500]     # frames at most: for what every share goes through, and for what they share
 
 var main: Main
@@ -70,7 +69,7 @@ func _initialize() -> void:
 		shares = int(args[1])
 	if args.size() > 2:
 		fault = args[2]
-	# settings as written before the eye's size was the app's own (Menu._load)
+	# settings as written before the eye's size was the app's own (Settings)
 	var old := ConfigFile.new()
 	old.set_value("ui", "strip", true)
 	old.set_value("render", "scale", 0.8)
@@ -153,8 +152,8 @@ func _process(delta: float) -> bool:
 			U.check("measured rate = runtime's", absf(r.rate - oxr.display_refresh_rate) < 0.5)
 			U.check("the menu heads with the rate", p.text.begins_with("%.0f Гц · " % oxr.display_refresh_rate))
 		_check_indicators()
-		U.check("the old settings' scale and foveation gone: neither chosen", not p.scale_chosen
-				and not p.foveation_chosen)
+		U.check("the old settings' scale and foveation gone: neither chosen", main.settings.value("render", "eye", 0.0) == 0.0
+				and main.settings.value("render", "foveation_level", -1) == -1)
 		U.check("foveation at first: предельная, the default", main.foveation.level == p.DEFAULT_FOVEATION
 				and _value(p, "fov") == "предельная")
 		U.check("the eye at its full size at first: Monado's own", p.full_eye == int(p.runtime_eye.x)
@@ -166,7 +165,7 @@ func _process(delta: float) -> bool:
 				and _value(p, "scale") == _shown(p, 1.1) and _color(p, "scale") == p.COLOR_PENDING)
 		p.move(1)       # another row: what was picked takes effect
 		var cfg := ConfigFile.new()
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("on to the next row: 110% chosen, kept, the foveation as it was; the size from the next frame on",
 				p.render_scale == 1.1 and cfg.get_value("render", "eye", 0.0) == 1.1 and p.picked() == "fov"
@@ -290,7 +289,7 @@ func _process(delta: float) -> bool:
 func _where() -> String:
 	var b: Bench = main.bench
 	if agent:
-		return "an agent's turn, call %d" % agent.serial
+		return "an agent's turn, " + agent.asked
 	if frames <= 232 + 70:      # before the first speed check every frame is a step
 		return "frame %d" % frames
 	var stop := "to be stopped in %s" % stop_at if stop_at else "all the way"
@@ -316,7 +315,7 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 			return
 		var lent := Bench.RATE if stop_at == "prepare" else Bench.TOUR_RATE
 		U.check("stopping in %s: SteamVR has the check's rate, the way back is on disk" % stop_at,
-				_in_steamvr() == lent and Menu.kept_rate(r.steam_key)[0] == BEFORE_BENCH and main.hold)
+				_in_steamvr() == lent and Settings.new().value(FrameRate.RATE_BACK, r.steam_key, [0.0])[0] == BEFORE_BENCH and main.hold)
 		p.set_open(true)
 		p.press()
 		U.check("... stopped, the menu says so and which rate it goes back to", not b.running and not main.hold and p.open
@@ -331,13 +330,14 @@ func _stop(b: Bench, p: Menu, r: FrameRate) -> void:
 		return
 	U.check("... the GPU's clock is the governor's again", clock == "231..903", clock)
 	U.check("... and SteamVR has it, nothing left for the next start", _in_steamvr() == BEFORE_BENCH and r.stored == BEFORE_BENCH
-			and Menu.kept_rate(r.steam_key) == [])
+			and U.kept(main, FrameRate.RATE_BACK, r.steam_key, []) == [])
 	stopped = 0
 	if stop_at == "prepare":
 		stop_at = ""
 		_press_bench()              # now all the way through
 		b.plan.assign(b.plan.filter(func(s: Vector2i) -> bool: return s.x % shares == share))
 		b.tour.assign(b.tour.slice(b.tour.size() * share / shares, b.tour.size() * (share + 1) / shares))
+		b.tour[0].recover = true     # a step between two others goes on in the scene of the one before
 		return
 	# Like --bench, quit immediately, and with a check under way. tree_exiting runs after FrameRate._exit_tree.
 	_press_bench()
@@ -489,7 +489,7 @@ func _foveation(p: Menu, step: int) -> void:
 		p.change(1)
 		p.change(1)
 		p.press()
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("the foveation row, right twice, A: средняя, foveation 2", fov.level == 2 and _value(p, "fov") == "средняя")
 		U.check("foveation on: the eye stays at 80%, both kept", p.render_scale == 0.8
@@ -497,7 +497,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 1:
 		U.check("... the images at 80%", _eye() == _at(p, 0.8) and main.xr_view.size == _at(p, 0.8), str(_eye()))
 		p.choose_scale(0.9)
-		Menu._written()
+		main.settings.written()
 		cfg.load("user://settings.cfg")
 		U.check("another size: the foveation stays, kept", fov.level == 2
 				and cfg.get_value("render", "foveation_level", -1) == 2)
@@ -508,7 +508,7 @@ func _foveation(p: Menu, step: int) -> void:
 	elif step == 2:
 		var size := main.xr.get_render_target_size()
 		U.check("its texture: made for the picture at 100%, smaller than it", fov._size == _at(p, 1.0)
-				and fov.fov_tex.get_width() < size.x and fov.fov_tex.get_layers() == 4,
+				and fov.fov_tex.get_width() < size.x and fov.fov_tex.get_layers() == 2,
 				"%s, %d of %d" % [fov._size, fov.fov_tex.get_width(), size.x])
 		full_n = fov.fov_tex.get_width()
 		p.choose_scale(0.8)

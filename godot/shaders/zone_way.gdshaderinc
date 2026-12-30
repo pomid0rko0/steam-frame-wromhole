@@ -1,25 +1,11 @@
-// A ray's way through the curved zone in pieces, for the bodies there (zone_rays.gdshaderinc, zone_near.gdshaderinc) and
+// A ray's way through the curved zone in pieces, for the bodies there (zone_passes.gdshaderinc) and
 // for the floor: which rays of an eye are clear of it all through the zone, by their angle off its outward radial
 // direction (docs/geometry.md, «Пол»; foveation.gdshaderinc's ZONE_FLOOR, once a frame). After geo.gdshaderinc.
 // A ray keeps to its plane through the throat's centre. Its way runs in pieces, each with |l| monotone
 // and in a closed form or by the sweep's table: 0 the straight approach, 1 a fillet inward, 2 the cylinder, 3 a fillet
 // outward, 4 straight away. Along it the turn psi grows.
 
-// the embedding's fourth coordinate out in the flat worlds
-float zone_h() {
-	return g_prof.z + g_prof.y * (1.0 - geo_sin(g_prof2.w));
-}
-
-// and an eye's at l = el, whose root of u is su
-float zone_eye_w(float el, float su) {
-	float le = abs(el);
-	if (le <= g_prof.z) return el;
-	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : zone_h());
-}
-
 // ---------------------------------------------------------------- a ray's way in pieces
-const uint ZONE_ANY = 31u;         // all the pieces (bits)
-
 struct ZonePath {
 	GeoLeg g;          // both fillets, x from the origin (the turning point, or the cylinder's end)
 	vec3 eye;          // the eye's r, x of its place on its leg, and w
@@ -38,14 +24,14 @@ struct ZonePath {
 };
 
 // The ray as geo_exit_ray has it (in_: its result), of the eye at l = el, eye = (r, the root of u,
-// r - rho0) there. Only the pieces in may (bits) have their starts worked out, and those before them.
-ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma, uint may) {
+// r - rho0) there.
+ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, float gap, float sigma) {
 	ZonePath z;
 	float Lc = g_prof.z, L = g_prof.w, Rout = g_prof2.x;
 	float le = abs(el);
 	bool inward = ca < 0.0;
 	z.g = geo_leg(b, sigma);
-	z.eye = vec3(eye.x, 0.0, zone_eye_w(el, eye.y));
+	z.eye = vec3(eye.x, 0.0, geo_eye_w(el, eye.y));
 	z.dir = vec2(ca, sa);
 	z.side = el < 0.0 ? -1.0 : 1.0;
 	z.passes = in_ && sigma < g_prof2.y;
@@ -58,8 +44,8 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	z.to1 = 0.0;
 	z.at2 = z.at4 = vec2(0.0);
 	if (!in_) return z;
-	vec2 S = le >= L || may >> 4u != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
-	if (may >> 2u != 0u) z.cyl = geo_exit_cyl(b, sigma);
+	vec2 S = z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma);
+	z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
 		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
 		float qe = sqrt(max(gap * (eye.x + b), 0.0));
@@ -94,7 +80,122 @@ ZonePath zone_way(float el, vec3 eye, vec3 en, float chi) {
 	vec3 tr;
 	vec3 t = normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
 	bool lensed = geo_exit_ray(el, eye, en, vec4((el < 0.0 ? -1.0 : 1.0) * sc.y, sc.x * t), ca, sa, tr, b, gap, sigma);
-	return zone_path(el, eye, lensed, ca, sa, b, gap, sigma, ZONE_ANY);
+	return zone_path(el, eye, lensed, ca, sa, b, gap, sigma);
+}
+
+// Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
+// and (psi, len) from the eye.
+void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec2 way) {
+	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
+	float R = g_prof.y;
+	vec2 pl, se;
+	geo_leg_at(z.g, x, pl, se);
+	way = (k == 1 ? z.at2 : zone_at3(z)) + go * pl;
+	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
+	float cu = sqrt(max(1.0 - u, 0.0));
+	float st = 2.0 * se.x * cu, ct = 1.0 - 2.0 * u;
+	vec2 sc = geo_sincos(way.x);
+	p = vec3(r * sc.yx, sd * (g_prof.z + R * (st - geo_sin(g_prof2.w))));
+	float turn = r * 2.0 * geo_F(z.g.b, u).x;
+	dp = vec3(go * 4.0 * R * se.x * se.y * sc.yx + turn * vec2(-sc.x, sc.y), go * sd * ct * 2.0 * R * se.y / cu);
+}
+
+// The ray at s of piece k, metres of the way (0, 4) or of the cylinder (2), or x (1, 3): the point (along en, along t, w),
+// its rate per unit of s, and how long the way is
+void zone_point(ZonePath z, int k, float s, out vec3 p, out vec3 dp, out float len) {
+	if (k == 1 || k == 3) {
+		vec2 way;
+		zone_leg_point(z, k, s, p, dp, way);
+		len = way.y;
+	} else if (k == 2) {
+		vec2 sc = geo_sincos(z.at2.x + s * z.cyl.x);
+		p = vec3(g_prof.x * sc.yx, z.l2 + z.dl2 * s);
+		dp = vec3(g_prof.x * z.cyl.x * vec2(-sc.x, sc.y), z.dl2);
+		len = z.at2.y + s * z.cyl.y;
+	} else {
+		// from the eye, or out of the zone for good
+		vec2 o = vec2(z.eye.x, 0.0), d = z.dir;
+		if (k != z.first) {
+			vec2 sc = geo_sincos(z.at4.x);
+			float c = z.g.b / g_prof2.x;
+			o = g_prof2.x * sc.yx;
+			d = sqrt(max(1.0 - c * c, 0.0)) * sc.yx + c * vec2(-sc.x, sc.y);
+		}
+		p = vec3(o + s * d, (k == 0 ? z.side : z.away) * geo_h());
+		dp = vec3(d, 0.0);
+		len = (k == z.first ? 0.0 : z.at4.y) + s;
+	}
+}
+
+// metres of a leg per unit of its x (geo_F's length)
+float zone_leg_speed(ZonePath z, float x) {
+	float ew = z.g.Dw * exp(x);
+	float se = 0.5 * (ew + z.g.sigma / ew);
+	return 2.0 * geo_F(z.g.b, min(se * se, 0.5)).y;
+}
+
+// ---------------------------------------------------------------- a piece near a body
+// The stretch of the angle theta of a fillet's profile (its circle's round (rho0 + R, Ka), from th0 at
+// the cylinder to pi / 2 at the flat world) whose points are within sqrt(q2) of (A, w), w on the
+// fillet's side: the cosine rule. Empty with its start past its end.
+vec2 zone_slab_theta(float A, float w, float q2) {
+	float R = g_prof.y, th0 = g_prof2.w;
+	float dx = g_prof2.x - A, dw = w - (g_prof.z - R * geo_sin(th0));
+	float d = sqrt(dx * dx + dw * dw);
+	// by the half angle: the cosine of a body's on a wide bend is 1 in float32
+	float s2 = (q2 - (R - d) * (R - d)) / max(4.0 * R * d, GEO_TINY20);
+	if (s2 <= 0.0) return vec2(1.0, 0.0);
+	if (s2 >= 1.0) return vec2(th0, 0.5 * GEO_PI);
+	float at = geo_atan2(dw, dx), al = 2.0 * geo_asin(sqrt(s2));
+	vec2 s = vec2(1e9, -1e9);
+	for (int k = -1; k <= 1; k++) {
+		float a1 = max(at - al + 2.0 * GEO_PI * float(k), th0), a2 = min(at + al + 2.0 * GEO_PI * float(k), 0.5 * GEO_PI);
+		if (a1 <= a2) s = vec2(min(s.x, a1), max(s.y, a2));
+	}
+	return s;
+}
+
+// x on a leg of the ray at the profile's angle theta (0 where the ray never gets that near the throat)
+float zone_leg_theta(GeoLeg g, float th) {
+	float s = geo_sin(0.5 * th);
+	float u = s * s;
+	return u <= g.ul ? 0.0 : min(geo_leg_x(g, vec2(s, sqrt(max(u - g.sigma, 0.0)))), g.xL);
+}
+
+// A piece's stretch within reach of (c, w), a centre's |C_xyz| and w: on a fillet by the angle theta of its
+// profile, on the cylinder by l, out in the flat world by r. x > y: none.
+vec2 zone_stretch(ZonePath z, int k, float c, float w, float reach) {
+	float q2 = reach * reach;
+	if (k == 2) {
+		float h2 = q2 - (g_prof.x - c) * (g_prof.x - c);
+		if (!z.passes || h2 <= 0.0 || g_prof.z <= 0.0) return vec2(1.0, 0.0);
+		return clamp(w + vec2(-1.0, 1.0) * sqrt(h2), -g_prof.z, g_prof.z);
+	}
+	if (k == 4) {
+		float h2 = q2 - (z.away * geo_h() - w) * (z.away * geo_h() - w);
+		return h2 <= 0.0 ? vec2(1.0, 0.0) : vec2(max(g_prof2.x, c - sqrt(h2)), c + sqrt(h2));
+	}
+	return z.g.span <= 0.0 ? vec2(1.0, 0.0) : zone_slab_theta(c, (k == 1 ? z.side : z.away) * w, q2);
+}
+
+// at s of that stretch: a ray's turn from the eye, or where it turns back, starts or ends if it never comes there;
+// then on which side of s all its way on the piece is, -1 or 1, else 0
+vec2 zone_turn_at(ZonePath z, int k, float s) {
+	if (k == 2) {
+		float y = (s - z.l2) * z.dl2;
+		return vec2(z.at2.x + clamp(y, 0.0, z.m2) * z.cyl.x, float(y > z.m2) - float(y < 0.0));
+	}
+	if (k == 4) return vec2(z.at4.x + geo_acos(z.g.b / s) - geo_acos(min(z.g.b / g_prof2.x, 1.0)), 0.0);
+	float x = zone_leg_theta(z.g, s);
+	float off = z.passes || x > 0.0 ? 0.0 : -1.0;
+	if (z.first == k) {
+		if (k == 1 && x > z.eye.y) off = 1.0;
+		if (k == 3 && x < z.eye.y) off = -1.0;
+		x = k == 1 ? min(x, z.eye.y) : max(x, z.eye.y);
+	}
+	vec2 pl, se;
+	geo_leg_at(z.g, x, pl, se);
+	return vec2(k == 1 ? z.at2.x - pl.x : zone_at3(z).x + pl.x, off);
 }
 
 // ---------------------------------------------------------------- a span and the floor

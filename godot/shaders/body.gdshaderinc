@@ -5,8 +5,7 @@
 //     straight: only from an eye out in the same universe, by the straight line from it (an
 //     ordinary camera); a fragment whose line of sight goes through the curved zone's ball is
 //     dropped: that part of the view is the lens's (lens.gdshaderinc, which draws these bodies
-//     there along the rays that come out of the zone). So is one behind a body in the zone
-//     (behind.gdshaderinc): part of that may stick out of it.
+//     there along the rays that come out of the zone).
 //   TOY: balls (BALL) and cubes (CUBE) of the physics (ball_world.gd), one MultiMesh each. An
 //     instance: its centre C (a point of R^4) and body axes E1, E2 packed in the transform's 12
 //     numbers (Renderer.pack), E3 from them and the space's normal; INSTANCE_CUSTOM = (colour,
@@ -80,8 +79,8 @@ varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 varying vec3 v_inner;   // how far inside the coloured part (CUSTOM0), and inside its line's (UV2)
 varying vec2 v_line;
 varying float v_way;    // the light's way to the eye
-#endif
 #include "res://shaders/behind.gdshaderinc"
+#endif
 
 
 void vertex() {
@@ -107,28 +106,26 @@ void vertex() {
 	P = sheet > 0.0 ? vec4(xc, h) : vec4(-xc.x, xc.yz, -h);
 	nrm = vec4(sheet > 0.0 ? NORMAL.x : -NORMAL.x, NORMAL.yz, 0.0);
 #endif
-	vec3 pn;
 #ifdef ARROWS
-	pn = vec3(1.0, 0.0, 0.0);       // its place in the view worked out already (below)
-	float pl = 0.0;
-#elif defined(DIRECT)
-	float pl = sign(P.w) * (g_prof.w + length(P.xyz) - g_prof2.x);
+	float pl = 0.0;                 // (its place in the view is worked out already, below)
 #else
-	float pl = geo_l_of(P, pn);
+	float pl = sign(P.w) * (g_prof.w + length(P.xyz) - g_prof2.x);
 #endif
 	// the place in the view first: what only the shading needs is worked out after the search,
 	// not held through it
 	float el;
 	vec3 en;
 	vec4 ex, ey, ez;
-	geo_eye(INV_VIEW_MATRIX, EYE_OFFSET, el, en, ex, ey, ez);
+	geo_eye(int(VIEW_INDEX), el, en, ex, ey, ez);
 	vec4 arrive;
+#ifdef ARROWS
 	BEHIND_VERTEX
+#endif
 #ifdef DIRECT
 	// straight from an eye out in the same flat universe; from anywhere else not at all (all its
-	// corners off the view's right edge)
+	// corners off the view's right edge): the floor's pass draws them then, by the same l of the eye
 	float side = el < 0.0 ? -1.0 : 1.0;
-	vec3 xe = geo_r(abs(el)) * en;
+	vec3 xe = geo_eye_r(int(VIEW_INDEX)).x * en;
 	vec3 d3 = P.xyz - xe;
 	v_p = P.xyz;
 	v_eye = xe;
@@ -140,8 +137,7 @@ void vertex() {
 	} else {
 		POSITION = vec4(2.0, 0.0, 0.5, 1.0);
 	}
-#else
-#ifdef ARROWS
+#elif defined(ARROWS)
 	// worked out once a frame for each eye and image (FieldLines' LINES)
 	int cols = textureSize(line_list, 0).x;
 	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
@@ -152,18 +148,13 @@ void vertex() {
 	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
 	v_way = length(lv.xyz - EYE_OFFSET);
 #endif
-#endif
 #ifdef ARROWS
 	vec4 Np = vec4(0.0);
 	v_col = texelFetch(line_data, ivec2(3 * place, chunk), 0).rgb;
 	v_inner = texelFetch(line_data, ivec2(3 * place + 1, chunk), 0).xyz;
 	v_line = texelFetch(line_data, ivec2(3 * place + 2, chunk), 0).xy;
 #else
-#ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
-#else
-	vec4 Np = geo_normal(P);
-#endif
 #ifdef TOY
 	v_col = INSTANCE_CUSTOM.rgb;
 #endif
@@ -209,10 +200,7 @@ void fragment() {
 #endif
 #ifdef DIRECT
 	// the line of sight through the curved zone's ball: the lens's
-	vec3 d = v_p - v_eye;
-	float t = clamp(-dot(v_eye, d) / dot(d, d), 0.0, 1.0);
-	vec3 m = v_eye + t * d;
-	if (dot(m, m) < g_prof2.x * g_prof2.x || BEHIND_ZONE(length(d))) discard;
+	if (geo_through_ball(v_eye, v_p - v_eye)) discard;
 #endif
 #ifdef ARROWS
 	if (BEHIND(v_way)) discard;

@@ -90,12 +90,18 @@ static func length_row(main: Node) -> Menu.Row:
 	return null
 
 
+## What the app's next start will find in its settings.
+static func kept(main: Main, section: String, key: String, default: Variant) -> Variant:
+	main.settings.written()
+	return Settings.new().value(section, key, default)
+
+
 ## The settings with the throat as a wearer left it, for the next start of the app (Menu._slid).
 static func keep_throat(length: float, lift: float) -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("throat", "length", length)
 	cfg.set_value("throat", "lift", lift)
-	cfg.save(Menu.SETTINGS)
+	cfg.save(Settings.FILE)
 
 
 ## The throat m metres long, as the wearer makes it so: by the menu's row, A first, then the stick.
@@ -111,17 +117,22 @@ static func set_length(main: Node, m: float) -> void:
 		check("the menu's row takes the throat to %.1f m" % m, false, "it is %.4f m" % now)
 
 
-## The last line and the exit status. A simulated headset and controller trackers are taken down
-## first: left up at exit, they abort Godot, and the exit status would say nothing.
+## The last line and the exit status.
 static func finish(tree: SceneTree, hmd: XRInterface = null, trackers: Array = []) -> void:
 	print("FAILURES: ", fails)
+	unplug(hmd, trackers)
+	tree.quit(1 if fails > 0 else 0)
+
+
+## Take down a simulated headset and controller trackers: left up at exit, they abort Godot, and the
+## exit status would say nothing.
+static func unplug(hmd: XRInterface, trackers: Array) -> void:
 	for t: XRTracker in trackers:
 		XRServer.remove_tracker(t)
 	if hmd:
 		XRServer.primary_interface = null
 		hmd.uninitialize()
 		XRServer.remove_interface(hmd)
-	tree.quit(1 if fails > 0 else 0)
 
 
 ## A key press or release, as the desktop's input: seen from the next frame on, or at once with

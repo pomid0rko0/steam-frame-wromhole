@@ -217,38 +217,6 @@ vec2 geo_from_origin(float b, float sigma, float a, float gap) {
 	return geo_between(b, sigma, geo_origin(b, sigma), 0.0, a, gap, true);
 }
 
-// ---------------------------------------------------------------- the eyes
-// The eye of the current view: the head (head_l, head_n, its frame head_f = play x, y, z as
-// tangent vectors) and its place in the room (head_pos), and the view's camera as Godot gives it.
-// Under multiview INV_VIEW_MATRIX is one camera for both eyes, set back so that its frustum holds
-// both; each eye sits at EYE_OFFSET in that camera's space (its own turn is in its projection).
-// the eye at inv_view * eye_offset, the camera's axes (right, up, back) carried there; a point's
-// place in the camera's space is eye_offset plus its direction from the eye along those axes. The
-// eye is the head moved by the play-space offset, to second order along the geodesic
-// (|offset| ~ 5 cm: below 1e-4 rad at 20 cm), the frame carried to first order.
-void geo_eye(mat4 inv_view, vec3 eye_offset, out float el, out vec3 en, out vec4 ex, out vec4 ey, out vec4 ez) {
-	vec3 o = (inv_view * vec4(eye_offset, 1.0)).xyz - head_pos;
-	vec4 O = o.x * head_f[0] + o.y * head_f[1] + o.z * head_f[2];
-	float r = geo_r(abs(head_l));
-	float k = geo_drdw(head_l).x / r;
-	vec3 v = O.yzw;
-	float vv = dot(v, v);
-	el = head_l + O.x + 0.5 * k * vv;
-	en = normalize(head_n + v / r - k * O.x * v / r - 0.5 * vv / (r * r) * head_n);
-	vec4 f[3];
-	for (int j = 0; j < 3; j++) {
-		vec4 A = head_f[j];
-		vec3 au = A.yzw;
-		vec3 du = -k * A.x * v - (dot(au, v) / r) * head_n;
-		vec3 nu = au + du;
-		nu -= dot(nu, en) * en;
-		f[j] = vec4(A.x + k * dot(v, au), nu);
-	}
-	ex = inv_view[0].x * f[0] + inv_view[0].y * f[1] + inv_view[0].z * f[2];
-	ey = inv_view[1].x * f[0] + inv_view[1].y * f[1] + inv_view[1].z * f[2];
-	ez = inv_view[2].x * f[0] + inv_view[2].y * f[1] + inv_view[2].z * f[2];
-}
-
 // ---------------------------------------------------------------- seeing a point
 // The geodesics along which the eye at (el, en) sees the point (pl, pn). Every one lies in a plane
 // through the centre, and in it turns from en to pn by alpha + 2 pi k on one side or 2 pi (k + 1) -
@@ -283,17 +251,23 @@ vec4 geo_see_unrolled(float side, float le, float lp, float re, vec3 en, vec3 t,
 	return vec4(side * cl0, sl0 * t);
 }
 
+// Whether the segment from x, a point of a flat universe (R^4's xyz), by d goes through the curved
+// zone's ball. One that sets out away from the centre never does (as geo_exit_ray has it): x is out of
+// the ball, though on its very edge these numbers may put it within.
+bool geo_through_ball(vec3 x, vec3 d) {
+	float ahead = -dot(x, d);
+	vec3 m = x + min(ahead / max(dot(d, d), GEO_TINY20), 1.0) * d;
+	return ahead > 0.0 && dot(m, m) < g_prof2.x * g_prof2.x;
+}
+
 // The eye (side, r = re, direction en) and the point (r = rp, pn) in the same flat universe: the
-// segment between them (in R^4's xyz there) if it stays out of the curved zone (its nearest point to
-// the centre at least Rout from it), its direction at the eye, its length and the direction it comes
+// segment between them (in R^4's xyz there) if it stays out of the curved zone, its direction at the eye, its length and the direction it comes
 // in at (dir, len, arrive); else false.
 bool geo_see_segment(float side, float re, vec3 en, float rp, vec3 pn, inout vec4 dir, inout float len, inout vec4 arrive) {
 	vec3 xe = re * en;
 	vec3 dv = rp * pn - xe;
-	float d2 = max(dot(dv, dv), GEO_TINY20);
-	vec3 m = xe + clamp(-dot(xe, dv) / d2, 0.0, 1.0) * dv;
-	if (dot(m, m) < g_prof2.x * g_prof2.x) return false;
-	len = sqrt(d2);
+	if (geo_through_ball(xe, dv)) return false;
+	len = sqrt(max(dot(dv, dv), GEO_TINY20));
 	vec3 u = dv / len;
 	arrive = vec4(u, 0.0);
 	float cu = dot(u, en);
@@ -308,7 +282,8 @@ vec4 geo_see_to(float el, vec3 en, float pl, vec3 pn, vec3 t, float target, bool
 	float le = abs(el);
 	float lp = side * pl;           // the eye's side is +
 	float alp = abs(lp);
-	float dre = geo_dr(le), drp = geo_dr(alp);       // r - rho0 at each
+	// r - rho0 at each, the eye's as the point's: their difference, which decides here, keeps its digits
+	float dre = geo_dr(le), drp = geo_dr(alp);
 	float re = g_prof.x + dre, rp = g_prof.x + drp;
 	// Taken at once: with straight, both in the eye's flat universe and the segment between them
 	// clear of the curved zone, the segment (geo_see_segment); both in the throat's cylinder, the line
@@ -1038,6 +1013,18 @@ vec4 geo_flat_vertex(vec4 C, vec4 E1, vec4 E2, vec3 v, float size, out vec4 E3) 
 	return vec4(C.xyz + x, C.w);
 }
 
+// the embedding's fourth coordinate out in the flat worlds
+float geo_h() {
+	return g_prof.z + g_prof.y * (1.0 - geo_sin(g_prof2.w));
+}
+
+// and an eye's at l = el, whose root of u is su
+float geo_eye_w(float el, float su) {
+	float le = abs(el);
+	if (le <= g_prof.z) return el;
+	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : geo_h());
+}
+
 // (l, n) of the space's point P
 float geo_l_of(vec4 P, out vec3 n) {
 	float rho = length(P.xyz);
@@ -1049,13 +1036,4 @@ float geo_l_of(vec4 P, out vec3 n) {
 	if (rho >= Kr) return sw * (g_prof.w + rho - Kr);
 	if (a <= Ka) return P.w;
 	return sw * (g_prof.z + R * (geo_atan2(a - Ka, Kr - rho) - g_prof2.w));
-}
-
-// the vector of R^4 orthogonal to a, b and c (their 4D cross product)
-vec4 geo_cross4(vec4 a, vec4 b, vec4 c) {
-	return vec4(
-		dot(a.yzw, cross(b.yzw, c.yzw)),
-		-dot(a.xzw, cross(b.xzw, c.xzw)),
-		dot(a.xyw, cross(b.xyw, c.xyw)),
-		-dot(a.xyz, cross(b.xyz, c.xyz)));
 }

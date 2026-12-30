@@ -34,7 +34,8 @@ const GAZE_HOLD := 0.5              # s the foveation's fovea stays where the ey
 const HAND_TRACKERS := [&"left_hand", &"right_hand"]
 const PLAY_BODIES := BallWorld.MAX_BALLS + BallWorld.MAX_CUBES + len(HAND_TRACKERS)
 
-var space := _kept_space()
+var settings := Settings.new()    # what the wearer chose, here and at the starts before
+var space := _kept_space(settings)
 var viewer := Viewer.new(space)
 var scene: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://scene.json"))
 var toys := Toys.new(space, scene)
@@ -112,9 +113,9 @@ var _head_pose: Array = [0.0, Vector3.RIGHT, []]   # the head this frame: [l, n,
 
 ## The throat as the wearer left it. Read before anything is built by the space: read later, all that was built by then
 ## would have to be told, and what was forgotten would stay with a throat nobody is in (issue #350).
-static func _kept_space() -> WormholeSpace:
-	var kept := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, Menu.saved_lift(LIFT))
-	kept.set_length(Menu.saved_length(LENGTH))
+static func _kept_space(from: Settings) -> WormholeSpace:
+	var kept := WormholeSpace.new(THROAT_RADIUS, HALF_LENGTH, FILLET, float(from.value("throat", "lift", LIFT)))
+	kept.set_length(float(from.value("throat", "length", LENGTH)))
 	return kept
 
 
@@ -199,12 +200,13 @@ func _ready() -> void:
 	if not in_xr:
 		target.size_changed.connect(foveation.resize)
 	foveation.resize()
-	camera.compositor.compositor_effects = [foveation, renderer.field_lines]
+	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.field_lines]
 
 	rate = FrameRate.new()
 	rate.main = self
 	rate.target = target
 	rate.xr = xr as OpenXRInterface
+	rate.settings = settings
 	add_child(rate)
 	bench = Bench.new()
 	bench.main = self
@@ -213,6 +215,7 @@ func _ready() -> void:
 	menu.rate = rate
 	menu.xr = xr as OpenXRInterface
 	menu.head = camera
+	menu.choices = settings
 	bench.menu = menu
 	add_child(bench)                # first: the menu asks it what it compares
 	origin.add_child(menu)
@@ -450,6 +453,8 @@ func _step_toys(delta: float) -> void:
 		lead = 0.0
 
 
+## Each frame does it once, as its last step (advance): the menu's row held changes the space in every frame.
+## Who changes the space or the toys after that draws them anew (Bench._draw_toys).
 func draw_toys() -> void:
 	toys.draw(renderer, hands.drawn(), bench.extras(_head_pose, camera.transform.basis), hands.lit())
 	var b := hands.beams()
@@ -682,8 +687,6 @@ func _space_changed() -> void:
 		for c in overlay.get_children():
 			c.free()
 		CheckScene.build(overlay, space, renderer)
-	elif toys.enabled:
-		draw_toys()
 	_update_chart_map()
 
 

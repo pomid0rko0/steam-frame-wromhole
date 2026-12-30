@@ -177,15 +177,14 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 // (radians) of a pixel's or texel's neighbourhood off it reaching into the ball: there the bodies
 // seen straight are this quad's, not their meshes' (body.gdshaderinc drops a fragment whose line of
 // sight goes through the ball), and the filtered texels or a pixel's neighbours must have them on
-// both sides of its edge, or a light seam goes round the zone where a body crosses it. el, re: the
-// eye's l and r; D: the ray (geo_exit_ray's).
+// both sides of its edge, or a light seam goes round the zone where a body crosses it. Seen from the
+// zone's edge the ball fills half of the view, and the ray on the far side of its edge leads away from
+// it: so by angles, which hold there too. el, re: the eye's l and r; D: the ray (geo_exit_ray's).
 bool lens_near(float el, float re, vec4 D, float ang) {
-	float ca = (el < 0.0 ? -D.x : D.x);
-	float sa = length(D.yzw);
-	float k = inversesqrt(max(ca * ca + sa * sa, 1e-12));
-	float b = re * sa * k;
-	// b grows by sqrt(re^2 - b^2) per radian of the ray's turn off the centre
-	return ca < 0.0 && b < g_prof2.x + ang * sqrt(max(re * re - b * b, 0.0));
+	// off the way to the centre: the ray's cosine, then the cosine and sine of a ray that grazes the ball
+	float to = (el < 0.0 ? D.x : -D.x) * inversesqrt(max(dot(D, D), 1e-12));
+	float c0 = sqrt(max((re - g_prof2.x) * (re + g_prof2.x), 0.0)) / re, s0 = g_prof2.x / re;
+	return to > c0 - ang * (s0 + 0.5 * ang);        // cos(a0 + ang) or a little under it
 }
 
 #ifdef FLOOR_IN_ZONE
@@ -242,9 +241,9 @@ LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, floa
 			way = w.y;
 		} else if (near) {
 			// Continue the exit point across the silhouette. At a tangent it
-			// is the closest point on the line. In front of it the meshes
-			// already give a full-resolution image, even across the rim.
-			float along = -dot(pos, dir);
+			// is the closest point on the line, from the eye on. In front of it the
+			// meshes already give a full-resolution image, even across the rim.
+			float along = max(-dot(pos, dir), 0.0);
 			if (pos.z + along * dir.z >= -g_lift) {
 				pos += along * dir;
 				way = along;

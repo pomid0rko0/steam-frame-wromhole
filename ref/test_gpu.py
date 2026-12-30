@@ -34,16 +34,15 @@ Every built-in sin and cos goes through the headset driver's range reduction
   the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
     shooting backwards from known tangencies on sharp and broad fillets; and no ray that meets it is one of those
     an eye's row (zone_way.gdshaderinc) tells to be clear of it;
-  the eye (geo_eye): against the head moved along its geodesic by RK4, the frame carried along;
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
-See docs/geometry.md, «Точность» for coverage. Eye offsets are checked only on the app profile (main).
+See docs/geometry.md, «Точность» for coverage.
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images exit eye floor]   (all, or those checks;
+   python3 ref/test_gpu.py [numbers profile images exit floor]   (all, or those checks;
                                                                              -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them."""
 import math
@@ -100,7 +99,6 @@ DIRECTION = 5e-4
 LENGTH_REL = 1e-2
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
-EYE_POS, EYE_AXES = 2e-5, 3e-4
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
 IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
 IMAGE_J = 7                  # the app's throat: images up to at least this one
@@ -109,8 +107,6 @@ HEADER = '''#version 430
 layout(local_size_x=64) in;
 uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
 uniform float g_beta;
-uniform float head_l; uniform vec3 head_n; uniform vec4 head_f[3]; uniform vec3 head_pos;
-uniform vec3 vb0; uniform vec3 vb1; uniform vec3 vb2;
 layout(std430, binding=0) buffer In { vec4 inp[]; };
 layout(std430, binding=1) buffer Out { vec4 outp[]; };
 uniform int mode;
@@ -135,11 +131,6 @@ void main() {
 		vec4 d = geo_see(a.x, a.yzw, c.x, c.yzw, len, arr, fell);
 		outp[O] = vec4(d.x, length(d.yzw), len, 0.0);
 		outp[O + 1] = vec4(0.0, fell, ref_rays, ref_injected);
-	} else if (mode == 3) {     // a = the eye's place in the room: (l, n), then ex, ey, ez
-		mat4 iv = mat4(vec4(vb0, 0.0), vec4(vb1, 0.0), vec4(vb2, 0.0), vec4(a.xyz, 1.0));
-		float el; vec3 en; vec4 ex, ey, ez;
-		geo_eye(iv, vec3(0.0), el, en, ex, ey, ez);
-		outp[O] = vec4(el, en); outp[O + 1] = ex; outp[O + 2] = ey; outp[O + 3] = ez;
 	} else if (mode == 5 || mode == 10) {   // a = (eye l, n), c = a ray (tangent vector there): (hit, sheet, way,
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as foveation.gdshaderinc
 		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
@@ -298,6 +289,12 @@ def frame(rng):
     en = unit(rng.normal(size=3))
     t = rng.normal(size=3)
     return en, unit(t - np.dot(t, en) * en)
+
+
+def frame_of(en):
+    """Two units orthogonal to it and to one another."""
+    a = unit(np.cross(en, np.eye(3)[np.argmin(np.abs(en))]))
+    return a, np.cross(en, a)
 
 
 def check(name, ok, detail):
@@ -1073,25 +1070,6 @@ def l_of(S, P):
     return sw * (S.Lc + S.R * max(theta - S.th0, 0.0))
 
 
-# issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
-# log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
-# corner. C, E1, E2, E3, the half size, the eye's direction from the centre
-ISSUE_147 = (
-    ((2.969605684, 0.238620833, 0.352848709, 1.871206522), (-0.035447560, 0.193725392, 0.167319223, -0.966032267),
-     (-0.105392635, 0.931379139, 0.257130325, 0.235178977), (-0.088295490, -0.297786236, 0.944486499, 0.107110150), 0.25,
-     (0.999947369, 0.009940772, 0.002540309)),
-    ((2.955003500, -0.376517773, 0.355231017, -1.541054130), (0.118200965, 0.947049677, 0.020540997, 0.297831506),
-     (-0.063462868, -0.289088637, 0.221506521, 0.929158270), (-0.108506903, 0.061425351, 0.967725158, -0.219000593), 0.3,
-     (0.999943316, -0.010646766, 0.000235083)),
-    ((2.970422268, 0.376555264, -0.186543465, -0.707098782), (0.125366583, -0.978970706, 0.020129848, 0.159669697),
-     (-0.000038873, 0.158904359, 0.320144147, 0.933947086), (-0.062486708, 0.024717567, -0.945111692, 0.319763064), 0.3,
-     (0.999962211, 0.008213704, 0.002850926)),
-    ((2.980897903, 0.333923757, 0.052381247, 1.610111237), (-0.007974274, 0.001796874, 0.442342788, -0.896808863),
-     (-0.104284145, 0.964974403, -0.217015311, -0.104180135), (-0.041899271, 0.237553492, 0.870018721, 0.429977298), 0.25,
-     (0.999943137, 0.010663752, -0.000186108)))
-
-
-
 def normal4(S, C):
     """The space's normal at its point C (geo_normal)."""
     x = C[:3]
@@ -1107,61 +1085,6 @@ def normal4(S, C):
 
 
 
-
-
-def eye_checks(S, gpu, rng):
-    """The eye from the head: 300 heads (places, frames, offsets up to 6 cm) against RK4."""
-    worst_p = worst_a = 0.0
-    for k in range(300):
-        l = rng.choice([0.0, S.Lc + 0.3, S.L - 0.2, S.L + 2.0, -(S.Lc + 0.5)]) + rng.uniform(-0.2, 0.2)
-        n = unit(rng.normal(size=3)); n[2] = abs(n[2]) + 0.2; n = unit(n)
-        # an orthonormal frame of tangent vectors (U_l, u)
-        A = []
-        for v in rng.normal(size=(3, 4)):
-            v[1:] -= np.dot(v[1:], n) * n
-            for a in A:
-                v -= np.dot(v, a) * a
-            A.append(unit(v))
-        head_pos = rng.uniform(-1, 1, 3)
-        off = unit(rng.normal(size=3)) * rng.uniform(0, 0.06)
-        basis = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-        p = gpu.prog
-        p['head_l'] = l; p['head_n'] = tuple(n); p['head_pos'] = tuple(head_pos)
-        p['head_f'].write(np.array(A, 'f4').tobytes())
-        p['vb0'] = tuple(basis[:, 0]); p['vb1'] = tuple(basis[:, 1]); p['vb2'] = tuple(basis[:, 2])
-        o = gpu.run(3, [[*(head_pos + off), 0, 0, 0, 0, 0]], out_per=4)
-        # RK4 along the offset, the frame carried
-        T = off[0] * A[0] + off[1] * A[1] + off[2] * A[2]
-        dist = np.linalg.norm(T)
-        el, en, F = rk4_eye(S, l, n, T, dist, A)
-        axes = [basis[0, k2] * F[0] + basis[1, k2] * F[1] + basis[2, k2] * F[2] for k2 in range(3)]
-        worst_p = np.max([worst_p, abs(o[0, 0] - el), np.abs(o[0, 1:] - en).max() * float(S.r(el))])
-        worst_a = np.max([worst_a, *(np.abs(o[1 + k2] - axes[k2]).max() for k2 in range(3))])
-    return not check('the eye from the head', worst_p <= EYE_POS + 1e-6 and worst_a <= EYE_AXES,
-                     f'place off by {worst_p:.1e} m, axes by {worst_a:.1e} at most (300 heads, offsets to 6 cm)')
-
-
-def rk4_eye(S, l, n, T, dist, A):
-    if dist == 0:
-        return l, n, A
-
-    def f(y):
-        l, n, vl, v = y[0], y[1:4], y[4], y[5:8]
-        r = float(S.r(l)); k = float(S.dr(l)) / r
-        vv = v @ v
-        out = [vl, *(v / r), k * vv, *(-k * vl * v - vv / r * n)]
-        for j in range(3):
-            Ul, u = y[8 + 4 * j], y[9 + 4 * j:12 + 4 * j]
-            uv = u @ v
-            out += [k * uv, *(-k * Ul * v - uv / r * n)]
-        return np.array(out)
-    y = np.r_[l, n, T[0] / dist, T[1:] / dist, np.concatenate(A)]
-    steps = 200
-    hs = dist / steps
-    for _ in range(steps):
-        k1 = f(y); k2 = f(y + hs / 2 * k1); k3 = f(y + hs / 2 * k2); k4 = f(y + hs * k3)
-        y = y + hs / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-    return y[0], unit(y[1:4]), [y[8 + 4 * j:12 + 4 * j] for j in range(3)]
 
 
 def numbers_check():
@@ -1182,9 +1105,9 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'exit', 'eye', 'floor')
+CHECKS = ('numbers', 'profile', 'images', 'exit', 'floor')
 # the pieces run apart: (the check that asks for it, its name), the longest first
-PIECES = (('exit', 'exit'), ('profile', 'profile'), ('images', 'images'), ('eye', 'eye'), ('floor', 'floor'))
+PIECES = (('exit', 'exit'), ('profile', 'profile'), ('images', 'images'), ('floor', 'floor'))
 
 
 class UsageError(ValueError):
@@ -1195,7 +1118,7 @@ def piece_checks(index, piece, path):
     """PROFILES' index-th throat's piece of the checks, on a GPU context of its own, with random draws
     of its own (seeded by the throat and the piece; the variations of the radii take the app's); path:
     what the app gives the shaders of PROFILES."""
-    if index not in range(len(PROFILES)) or (piece == 'eye' and index != 0):
+    if index not in range(len(PROFILES)):
         raise UsageError(f'no profile {index} for {piece}')
     if piece not in {p for _, p in PIECES}:
         raise UsageError(f'unknown GPU piece {piece!r}')
@@ -1214,8 +1137,6 @@ def piece_checks(index, piece, path):
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng) + clear_checks(name, S, gpu, rng)
     if piece == 'exit':
         return exit_checks(name, S, gpu, rng)
-    if piece == 'eye':
-        return eye_checks(S, gpu, rng)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
 
 
@@ -1251,7 +1172,7 @@ def pieces(asked, path):
     piece by piece in the checks' order."""
     fails = 0
     runs = [(i, piece) for _, piece in PIECES for i, name in enumerate(PROFILES if piece == 'floor' else STANDARD)
-            if piece in asked and (piece != 'eye' or name == 'the app')]
+            if piece in asked]
     width = max(1, len(os.sched_getaffinity(0)))
     procs, waiting, took = {}, list(runs), {}
     def start():

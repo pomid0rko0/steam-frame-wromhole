@@ -20,6 +20,7 @@ Checks per eye:
   every pixel, the bodies' too: its colour is one that must be there or next to it, but for single pixels, and
     small spots where a hair of the ray's direction decides (Near): nothing is there that must not be;
   with foveation, that its texture is the sharpest where the eye looks (check_gaze);
+  both kinds of bodies are there to see, but for what the test says is not (the json's unseen);
   bodies: which body each pixel shows is worked out from the rays too (Bodies), the front one of all,
     whether the app shows it by the pixel, or by the texel of the picture's quad or foveation's texture. The picture's red (balls) and green (cubes) are held against that:
       - no more than MAX_FAR pixels in all show a body farther than MAX_EDGE px from where one must be (but an
@@ -46,9 +47,8 @@ Checks per eye:
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
 background and what is seen through the lens come from a texture whose texel at r pixels
 from g spans sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within. The same
-texels are worked out here, for the background and for the bodies seen through the lens. Those in the curved zone are in that
-texture too, but the pixels of their outlines have rays of their own, and inside one all the texels are its own (docs/geometry.md,
-«Контуры»): each pixel shows what its own ray meets.
+texels are worked out here, for the background and for the bodies seen through the lens. Of those in the curved zone each pixel
+shows what its own ray meets (docs/geometry.md, «Вход в тело»).
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture dimmed,
 where it lacks a body yellow, where it shows one too many cyan, the background of another colour magenta."""
 import json, os, re, sys
@@ -71,8 +71,8 @@ MAX_SOUGHT = 2000       # px: of more astray none is sought an image thinner tha
 REACH = 2               # px: how far a picture is moved to see whether it fits better there
 FEW = 20                # px: fewer say nothing: what an image or an outline may have wrong besides
 MAX_GAIN = 0.08         # of an outline's pixels, how much better it may fit moved, and
-MAX_GROWN = 0.3         # how many more or fewer of its kind there may be of a cube: right ones up to 0.99 of that, FEW and all,
-MAX_GROWN_BALL = 0.2    # and of a ball: 0.82
+MAX_GROWN = 0.25        # how many more or fewer of its kind there may be of a cube: right ones up to 0.90 of that, FEW and all,
+MAX_GROWN_BALL = 0.2    # and of a ball: 0.83
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
 MAX_OFFSET = 0.47       # px between the centres of a patch of one kind, as it must be and as it shows (right ones up to 0.43),
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
@@ -977,11 +977,15 @@ def check_eye(pre, side_i, eye_name):
         out[bodies.known & (bodies.want == 0) & (show > 0)] = 0, 255, 255
         out[off] = 255, 0, 255
         Image.fromarray(out).save(f'{pre}_diff_{eye_name}.png')
-    none = [what for what, group, k in (('ball', BALLS, 1), ('cube', CUBES, 2)) if group and not (bodies.want == k).any()]
+    # a check with nothing to look at would pass everything
+    none = {what for what, group, k in (('balls', BALLS, 1), ('cubes', CUBES, 2)) if group and not (bodies.want == k).any()}
+    amiss = sorted(none ^ set(D.get('unseen', [[], []])[side_i]))
     if none:
-        print(f'{eye_name}: no {" and no ".join(none)} to see from here')
+        print(f'{eye_name}: not to see: {", ".join(sorted(none))}')
+    if amiss:
+        print(f'{eye_name}: {", ".join(amiss)}: seen or not, against what the test says of this place')
     ok &= check_gaze(eye_name, side_i)
-    return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not none
+    return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not amiss
 
 
 def check_bodies(of, bodies, img, show, fine):
@@ -1140,8 +1144,7 @@ class Bodies:
     """Which body an eye must see where: want [H, W], 0 none, 1 a ball, 2 a cube; known: where a ray says
     so (and it is not left out). Which body it is (body: the balls first, then the cubes; -1 none),
     which image of it (image: numbered), how far away (way).
-    A body out in the eye's own flat universe is a mesh, and one in the curved zone has rays of the pixels
-    along its outlines: there a pixel shows what its own ray meets (mesh). Everything else is what the
+    A body out in the eye's own flat universe is a mesh, and of one in the curved zone each pixel shows what its own ray meets: both are "mesh" here. Everything else is what the
     picture's quad draws, by the pixel or, with foveation, by the texel (docs/geometry.md).
     ignore: pixels to leave out; reach [H, W]: how far each pixel's ray goes before something else
     hides a body: those are left out too. most_bare: instead of MAX_BARE."""
@@ -1285,20 +1288,10 @@ class Bodies:
     def shows(self, img):
         """The kind each pixel of a picture shows. How a body is lit is not worked out, but the test's
         have one channel each: where the texture shows one, in part or whole, the other channels are
-        known, and its own is not under the darkest.
-        Where the app has a ray for two pixels each way along the outlines (the json's each), it goes through a
-        corner of each of the four: a pixel that shows the kind a corner's ray meets shows what it must."""
+        known, and its own is not under the darkest."""
         show = shown(img)
         if FOVEA:
             show = np.where(self.right(img) & ~self.mesh, self.want, show)
-        if D.get('each', 1) == 2:
-            y, x = np.nonzero(self.known & (show != self.want))
-            met = np.zeros(len(x), bool)
-            for dx, dy in 2 * QUARTERS[..., 0].T:
-                rays = to_tangent(self.back.n0, pixel_rays(D['eyes'][self.back.side], x + dx, y + dy), self.back.axes)
-                kind = trace(self.back.l0, self.back.n0, rays)[0]
-                met |= np.where((kind == 1) | (kind == 2), kind, 0) == show[y, x]
-            show[y[met], x[met]] = self.want[y[met], x[met]]
         return show
 
     def right(self, img):
@@ -1323,15 +1316,24 @@ class Bodies:
             line[a] = np.where(part, whose, line[a])
             line[b] = np.where(part, whose, line[b])
         off, at = ndimage.distance_transform_cdt(line < 0, 'chessboard', return_indices=True)
-        near = (off <= REACH) & self.known & (line >= 0).any()
-        near[:REACH] = near[-REACH:] = near[:, :REACH] = near[:, -REACH:] = False
-        self.near = np.nonzero(near)
+        inside = self.known.copy()
+        inside[:REACH] = inside[-REACH:] = inside[:, :REACH] = inside[:, -REACH:] = False
+        self.near = np.nonzero((off <= REACH) & inside & (line >= 0).any())
         self.whose = line[at[0][self.near], at[1][self.near]]
         # which body (a column) each image (a row) is of
         self.code = self.kinds(np.array([b for b, _ in self.names]))
         self.of_body = (np.array([b for b, _ in self.names])[:, None] == np.arange(len(BALLS) + len(CUBES))).astype(int)
         long = np.bincount(line[line >= 0], minlength=len(self.names)) / 2
         self.long = np.r_[long, long @ self.of_body]
+        # of each kind the pixels near its own lines, whatever other kind's line is nearer: an image thinner than a
+        # pixel shows at one row or the next by the last digits of the eye's place, and where that is by another's line
+        # the pixels it takes would be nobody's, those it leaves its own
+        self.of_kind = []
+        for k in (1, 2):
+            mine = (line >= 0) & (self.code[line] == k)
+            off, at = ndimage.distance_transform_cdt(~mine, 'chessboard', return_indices=True)
+            by = np.nonzero((off <= REACH) & inside & mine.any())
+            self.of_kind.append((k, by, line[at[0][by], at[1][by]]))
 
     def fits(self, show):
         """How a picture fits each image's outline, and each body's, all its images taken as one: how many
@@ -1342,9 +1344,9 @@ class Bodies:
         off = np.stack([np.bincount(self.whose[show[y + dy, x + dx] != want], minlength=n)
                         for dy in range(-REACH, REACH + 1) for dx in range(-REACH, REACH + 1)])
         off = np.hstack([off, off @ self.of_body])
-        kind = np.r_[self.code, 0][self.whose]
-        there = show[self.near] == kind
-        grown = np.bincount(self.whose, there.astype(int) - (want == kind), minlength=n)
+        grown = np.zeros(n)
+        for k, by, whose in self.of_kind:
+            grown += np.bincount(whose, (show[by] == k).astype(int) - (self.want[by] == k), minlength=n)
         return off[len(off) // 2] - off.min(0), grown @ self.of_body
 
     def wrong(self, show, fine=None, any=False):
@@ -1501,8 +1503,9 @@ class Bodies:
         whose = np.where(self.number >= 0, self.body, -1)
 
         def gone(here):
-            # with what of it a picture has a pixel or two past where it must be
-            return np.where(here | (ndimage.binary_dilation(here, np.ones((3, 3)), REACH) & (self.want == 0)), 0, show)
+            # with what of it a picture has a pixel or two past where it must be, by another kind's line too
+            k = self.want[here][0]
+            return np.where(here | (ndimage.binary_dilation(here, np.ones((3, 3)), REACH) & (show == k) & (self.want != k)), 0, show)
         self.untried = int((np.bincount(self.number[self.number >= 0], minlength=len(self.names)) >= FEW).sum() - (self.sizes[:len(self.names)] >= FEW).sum())
         for i in np.nonzero(self.sizes >= FEW)[0]:
             yield f'{self.name(i)} gone', gone(self.number == i if i < len(self.names) else whose == i - len(self.names))
