@@ -42,7 +42,7 @@ ULPS = 3e-6                  # of the throat's size: float32's last digits of a 
 TURN = 4e-7                  # and of a ray's whole turn round the throat
 APART = 2.5e-4               # rad: a third of the headset's pixel
 ON_BODY = 1.2e-4             # m: what a pixel shows is on the body to that (zone_cell's ZONE_ON, and float32)
-WITH_ROOM = 0.29             # m: a throat no narrower has room for all the cells of any body here (docs/geometry.md, «Куски картинки»); a narrower one says how many it had none for
+WITH_ROOM = 1.0              # m: a throat no narrower has room for all the cells of any body here (docs/geometry.md, «Куски картинки»); a narrower one says how many it had none for
 MAX_FINE = 0.03              # of a throat's rays so many at most may be of images finer than a third of a pixel
 LIGHT = 0.02                 # rad: the light's direction there, and the space's normal: at a body's outline a fiftieth of its light, less elsewhere
 POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the length to the way in
@@ -321,15 +321,13 @@ class Pixels:
         # which cells a ray may be in: past the ring by what the outer edge of one is
         past = 0.1 * (hi - lo) + 2e-3
         from_, to = (reach[:, 2] * (2 * (cell[:, 1] + q * cell[:, 3]) / of[:, 3] - 1) for q in (0, 1))
-        pairs = []
-        for k in range(0, len(cell), 20000):
-            q = slice(k, k + 20000)
-            i, c = np.nonzero((chi[:, None] > (lo - past)[q]) & (chi[:, None] < (hi + past)[q]))
-            c += k
-            x = np.arctan2(np.sin(ang[i]), np.where(of[c, 2] > 31.5, -1, 1) * np.cos(ang[i]))
-            near = (x > from_[c] - 1e-3) & (x < to[c] + 1e-3)
-            pairs.append(np.c_[i[near], c[near]])
-        pairs = np.concatenate(pairs) if pairs else np.zeros((0, 2), int)
+        order = np.argsort(chi)
+        first, last = np.searchsorted(chi[order], lo - past, 'right'), np.searchsorted(chi[order], hi + past, 'left')
+        c = np.repeat(np.arange(len(cell)), np.maximum(last - first, 0))
+        i = order[np.arange(len(c)) - np.searchsorted(c, c) + first[c]]
+        x = np.arctan2(np.sin(ang), np.outer([1, -1], np.cos(ang)))[(of[c, 2] > 31.5).astype(int), i]
+        near = (x > from_[c] - 1e-3) & (x < to[c] + 1e-3)
+        pairs = np.c_[i[near], c[near]]
         self.rays_in.write(np.c_[np.cos(chi), np.sin(chi)[:, None] * (np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u)].astype('f4').tobytes())
         for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
             some = pairs[k:k + LAYOUT['CELL_ROOM']]
