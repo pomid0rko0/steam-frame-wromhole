@@ -141,10 +141,11 @@ ZoneBody zone_body(uint i, vec3 en) {
 	return q;
 }
 // How far before and after the place next to its centre a way may enter a body (metres): a ball before it, and a cube at the most half its side past it, by a face
-// along the way; if the eye is within it, it leaves it, and that is as far after
+// along the way; if the eye is within it, it leaves it, and that is as far after. (So a ball's outline, where that place is, comes to one of the three where a
+// parabola is right: ZONE_WAYS)
 vec2 zone_window(uint i, ZoneBody q, uint v) {
 	vec4 off = vec4(EYE(4, v).x * EYE(0, v).yzw, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - q.C;
-	return q.reach * vec2(1.05, dot(off, off) < q.reach * q.reach ? 1.05 : (zone_cube(i) ? 0.62 : 0.05));
+	return q.reach * vec2(1.05, dot(off, off) < q.reach * q.reach ? 1.05 : (zone_cube(i) ? 0.62 : 0.075));
 }
 #endif
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide

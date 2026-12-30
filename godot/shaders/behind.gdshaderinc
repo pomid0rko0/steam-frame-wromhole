@@ -1,20 +1,26 @@
 // Whether the floor's quad shows something in front of what is being drawn. The floor and the bodies out of the
 // curved zone seen through it are only colour on that quad (floor_sample.gdshader), drawn
 // last and on the far plane: the depth buffer never holds them. The texture it is drawn from has the light's
-// way to what it shows: one read a pixel, of the texel it is in. Between texels the way must not be
-// filtered as the colour is: with the sky's 65000 m in it a body's edge would hide nothing. Writing it as the
+// way to what it shows: one read a pixel, of the four texels its colour is mixed of. The way must not be
+// filtered as that is: with the sky's 65000 m in it a body's edge would hide nothing. So each says whether it is nearer, by its share of the colour. Hidden is what
+// three quarters of it hide: a texel is some pixels where the eye does not look, and what goes along the floor's edge there, thinner than it, must not go with it. Writing it as the
 // quad's depth instead costs the headset the early depth test, so half a millisecond a frame.
 // The includer writes BEHIND_VERTEX in vertex() (Godot lets only that write a varying). In fragment(), way being the
 // light's way to what it draws there, BEHIND(way) is true behind anything there. (BEHIND_BY_ITSELF: it has no varyings left,
 // and asks behind() by its own.)
 #include "res://shaders/fov_sample.gdshaderinc"
-// how much nearer, as a share of the way. The texture's half floats are off by 0.05 %, what stands on the floor
-// must not go under it, and a field line's flat piece has its way straight between its corners, up to 0.8 % more than the
-// light's next to the photon sphere (a row of a line's pixels was gone there)
+// how much nearer, as a share of the way: the texture's half floats are off by 0.05 %. A field line's flat piece has its way straight between its corners, up to
+// 0.8 % more than the light's next to the photon sphere (a row of a line's pixels was gone there); a body that is partly under the floor would show that much of it
+#ifdef BEHIND_BY_ITSELF
+const float BEHIND_NEARER = 0.001;
+#else
 const float BEHIND_NEARER = 0.01;
+#endif
 // p: the pixel (FRAGCOORD.xy); w0, w1: eye v's first two texels of fov_warp
 bool behind(vec2 p, vec4 w0, vec4 w1, int v, float way) {
-	return texelFetch(fov_tex, ivec3(ivec2(fov_place(p - w0.xy, w0, w1)), v), 0).a < way * (1.0 - BEHIND_NEARER);
+	vec2 at = fov_place(p - w0.xy, w0, w1) - 0.5, corner = floor(at), f = at - corner, g = 1.0 - f;
+	vec4 far = textureGather(fov_tex, vec3((corner + 1.0) / vec2(textureSize(fov_tex, 0).xy), float(v)), 3);
+	return dot(vec4(g.x * f.y, f.x * f.y, f.x * g.y, g.x * g.y), vec4(lessThan(far, vec4(way * (1.0 - BEHIND_NEARER))))) > 0.75;
 }
 #ifndef BEHIND_BY_ITSELF
 varying flat vec4 v_w0;

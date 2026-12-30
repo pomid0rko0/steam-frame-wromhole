@@ -53,7 +53,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 		} else {
 			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, a2)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
 			in_ = b - r;
-			out_ = q < 0.0 ? in_ - 1.0 : b + r;
+			out_ = q < 0.0 ? in_ + 5.0 * q : b + r;
 			if (g < 0.0) {
 				// round a throat narrower than the ball the way bends more than that: it is out of the ball between the two
 				bool first = within && t + in_ > -1.0 && m.x + (t + in_) * m.w > 0.0;
@@ -61,7 +61,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 				in_ = first ? -1e9 : b + r;
 			}
 		}
-		// (far from there it may be a little off)
+		// (far from there it may be a little off, and so what it goes by at a hair's breadth is asked once more from there)
 		if (in_ > out_ + (abs(in_) < 0.1 ? 0.0 : 0.1)) return false;
 		if (i == 0) leaves = within && t + in_ < 1.0 && (m.x + (t + in_) * m.w < 0.0 || t + in_ < -1.0);
 		t = clamp(t + (leaves ? out_ : in_), -1.2, 1.2);
