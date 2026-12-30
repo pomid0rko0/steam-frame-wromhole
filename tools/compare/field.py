@@ -51,6 +51,23 @@ def level(l, n):
     return np.where(g < 1, 10 * g, 10 + 10 * np.log10(np.maximum(g, 1e-9)))
 
 
+def along(l):
+    """How the contours' coordinate changes a metre along the floor at l, and how many metres along it 1 g is by how the field changes there
+    (docs/gravity.md, «Показ»): both by differences of the reference's field."""
+    G, step = solution(), 1e-4 * rays.r_of(l)
+
+    def off(l):         # what the field's square is off 1 g, times r^3: that far a dipole falls off
+        f, slope = G.f(l)
+        r = rays.r_of(l)
+        q = (rays.lift / r) ** 2
+        return r**3 * (q * (slope - 1) * (slope + 1) + (1 - q) * (f / r - 1) * (f / r + 1))
+    # (the floor itself ends where r is the centre's height)
+    ends = [np.where(rays.r_of(x) >= abs(rays.lift), x, l) for x in (np.abs(l) - step, np.abs(l) + step)]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        rate, change = ((of(ends[1]) - of(ends[0])) / (ends[1] - ends[0]) for of in (lambda x: G.floor_level(x, rays.lift), off))
+        return np.abs(rate), np.abs(off(l) / change)
+
+
 def palette(t):
     low, high = np.clip(t / 10, 0, 1)[:, None], np.clip((t - 10) / 10, 0, 1)[:, None]
 

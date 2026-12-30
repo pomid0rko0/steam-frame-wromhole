@@ -71,8 +71,11 @@ func _throat(name: String) -> Dictionary:
 	var under := PackedFloat64Array()
 	for i in 4 * FLOOR + 1:
 		under.append_array([0.25 * i, sp.floor_gravity(0.25 * i)])
+	var grav := sp.gravity_table()
+	U.check("%s: gravity's table keeps float32" % name, grav.get_format() == Image.FORMAT_RGBAF, "image format %d" % grav.get_format())
 	return {"near": Main.NEAR, "g_prof": [a.x, a.y, a.z, a.w], "g_prof2": [b.x, b.y, b.z, b.w],
 			"g_tabx": [x.x, x.y, x.z, x.w], "g_lift": got.g_space[2].x, "g_beta": got.g_space[2].y,
+			"g_grav": U.v4(got.g_space[3]), "g_gravtab": _b64(grav.get_data()),
 			"g_tab": {"size": [tab.get_width(), tab.get_height()], "data": _b64(tab.get_data())},
 			"gravity": _b64(field.to_byte_array()), "floor": _b64(under.to_byte_array())}
 
