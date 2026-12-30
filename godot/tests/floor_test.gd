@@ -1,6 +1,6 @@
 extends SceneTree
 ## The floor at any height of the throat over it (WormholeSpace's top, viewer.gd, ball_world.gd,
-## toys.gd, Renderer's field lines): no picture, exit status 1 on any failure:
+## toys.gd): no picture, exit status 1 on any failure (Renderer's field lines there: lines_test.gd):
 ##   godot --path . --headless --xr-mode off -s res://tests/floor_test.gd
 ## On the video's throat with its cylinder 8, 0 and 80 m long, at each of LIFTS' heights: over the
 ## curved zone (today's), through the fillets only, through the throat (twice), with the throat's
@@ -31,7 +31,7 @@ extends SceneTree
 ## 6. the toys: nothing starts under the floor, in another toy or in one of the scene's objects;
 ##    with the throw and the drop, 12 s on, nothing is under the floor or gone
 ## 7. a pointing ray stops at the floor where it bends
-## 8. floor_gravity is the field on the floor; the field lines end on the floor or in zero field
+## 8. floor_gravity is the field on the floor
 ## 9. a cube the menu's row moves the floor into is put back on it in a few searches of its box
 ## And where the floor leaves less room over the feet than the body is tall (the throat's top 9 cm
 ## over the floor), the head stays under the floor's other side and there is no taking off; at the
@@ -85,8 +85,7 @@ func _initialize() -> void:
 			_toys()
 			_rays()
 			_gravity()
-	# The whole field below the floor, then the field stretching far
-	# enough to need more than a single row of texture on the GPU.
+	# and far from the throat
 	for lift: float in [-10.0, 40.0, 70.0]:
 		sp = WormholeSpace.new(THROAT[0], THROAT[1], THROAT[2], lift)
 		tag = "lift %+.1f: " % lift
@@ -1109,47 +1108,6 @@ func _gravity() -> void:
 	var seam := absf(sp.floor_gravity(e + 1e-4) - sp.floor_gravity(maxf(e - 1e-4, 0.0)))
 	U.check(tag + "floor_gravity is the field on the floor", worst < 1e-5 and seam < 1e-3,
 			"within %s g, 0 to 29.5 m from the axis in A and B; across the bend's edge within %s g" % [_e(worst), _e(seam)])
-	# the field lines, as Renderer.line_chunks starts them
-	var top := sp.Rout + Renderer.LINE_TOP
-	var k := int((sp.Rout + Renderer.LINE_REACH) / Renderer.LINE_STEP)
-	var lines := 0
-	var expected := 0
-	var low := INF
-	var end := 0.0
-	var loose := 0
-	var drift := 0.0
-	for side: float in [1.0, -1.0]:
-		for i in range(-k, k + 1):
-			var y := i * Renderer.LINE_STEP
-			var pts := Renderer._field_line(sp, side, y)
-			if pts.size() < 2:
-				continue
-			lines += 1
-			expected += ceili(float(pts.size() - 1) / Renderer.LINE_STEPS)
-			# (r² f')' = 2 f makes r² f' sin² a constant along a field
-			# line. Its signed square root is the line's offset at infinity.
-			var rr := Vector2(y, top).length()
-			var offset := y * sqrt(1.0 - 2.0 * sp.grav_beta / (rr * rr * rr))
-			for q: Array in pts:
-				low = minf(low, sp.height(q[0], Vector3(0.0, sin(q[1]), cos(q[1]))))
-				var label := sp.r(q[0]) * sqrt(absf(sp.gravity_f(q[0])[1])) * sin(q[1])
-				drift = maxf(drift, absf(label - offset))
-			var last: Array = pts[-1]
-			var n := Vector3(0.0, sin(last[1]), cos(last[1]))
-			if i == 0 and sp.lift > -sp.rho0:
-				if last[0] != 0.0 or last[1] != 0.0 or sp.potential_grad(last[0], n).length() != 0.0:
-					loose += 1
-			else:
-				end = maxf(end, absf(sp.height(last[0], n)))
-	var chunks := Renderer.line_chunks(sp)
-	var finite := true
-	for x: float in chunks["in"]:
-		finite = finite and is_finite(x)
-	var seeds := 2 * (2 * k + 1) if top + sp.lift > 0.0 else 0
-	U.check(tag + "the field lines end on the floor or in zero field", lines == seeds and low > -1e-5 and end < 1e-4
-			and loose == 0 and finite and chunks.n == expected and drift < 0.002,
-			"%d lines in %d chunks, ends within %s m of the floor, %d missed zeros, offset drift %s m" %
-			[lines, chunks.n, _e(end), loose, _e(drift)])
 
 
 ## The throat's top 9 cm over the floor: the floor runs round the throat's cylinder 0.74 m to each
