@@ -13,8 +13,9 @@ const Server := preload("res://scene/mcp.gd")
 const RATE := 64
 const STEP := {"seconds_per_frame": 1.0 / RATE}
 ## What differs between a frame of the wearer's and a step's: which it is, how long the machine took for it, and the buttons, as a
-## step has the rows' values instead.
-const OTHER := [&"number", &"parent", &"us", &"draw_us", &"activity", &"since_release", &"timing", &"script_ms", &"hz", &"controls", &"buttons", &"state"]
+## step has the rows' values instead. The history gives each frame bodies and hands of its own: their values tell whether they are the same.
+const OTHER := [&"number", &"parent", &"us", &"draw_us", &"activity", &"since_release", &"timing", &"script_ms", &"hz", &"controls", &"buttons",
+	&"objects", &"bodies", &"hands", &"fields_of"]
 const REST := 32                # frames looked at after the row is let go: the toys go on rolling
 
 var main: Main
@@ -104,7 +105,7 @@ func _scene(row: String, lift: float, way: float) -> void:
 ## A picture of each eye is taken of the first frame of which look is true.
 func _hold(button: StringName, still: Callable, look: Callable, shots: Array) -> int:
 	await process_frame
-	var before := server.last
+	var before := server.history.last
 	left.set_input(button, true)
 	await process_frame
 	var rest := REST
@@ -116,7 +117,7 @@ func _hold(button: StringName, still: Callable, look: Callable, shots: Array) ->
 			left.set_input(button, false)
 		rest -= int(not left.get_input(button))
 		await process_frame
-	var last := server.last
+	var last := server.history.last
 	while shots and shots[0].is_empty():
 		await process_frame
 	server.set_meta("last", last)
@@ -127,8 +128,8 @@ func _hold(button: StringName, still: Callable, look: Callable, shots: Array) ->
 func _same(what: String, live: int, stepped: int, count: int) -> void:
 	var worst := ""
 	for i in count:
-		var a: Server.Frame = server._frame(live + i)
-		var b: Server.Frame = server._frame(stepped + i)
+		var a: Server.Frame = server.history.frame(live + i)
+		var b: Server.Frame = server.history.frame(stepped + i)
 		var x := a.describe()
 		var y := b.describe()
 		var pairs := {}             # what: [by the menu, by the step]
@@ -137,13 +138,13 @@ func _same(what: String, live: int, stepped: int, count: int) -> void:
 		for key: StringName in Server.Frame.fields(Server.Frame):
 			if key not in OTHER:
 				pairs[key] = [a.get(key), b.get(key)]
-		var kept: Array = a.state.keys()
-		pairs.kept = [kept, b.state.keys()]
-		for n in kept.size():
-			var names := Server.Frame.fields(kept[n].get_script())
-			for k in names.size() if kept[n] in b.state else 0:
-				if names[k] != &"input":        # the buttons again
-					pairs["%s %d.%s" % [(kept[n].get_script() as Script).get_global_name(), n, names[k]]] = [a.state[kept[n]][k], b.state[kept[n]][k]]
+		pairs.bodies = [a.bodies.size(), b.bodies.size()]
+		var at := 0
+		for n in a.types.size() if a.types == b.types else 0:
+			var type: int = a.types[n]
+			for name: StringName in Server.Frame.names[type]:
+				pairs["%s %d.%s" % [(Server.Frame.TYPES[type] as Script).get_global_name(), n, name]] = [a.fields_of[at], b.fields_of[at]]
+				at += 1
 		for key: String in pairs:
 			if worst == "" and var_to_bytes(pairs[key][0]) != var_to_bytes(pairs[key][1]):
 				worst = "frame %d of %d, %s: %s, by the menu %s" % [i + 1, count, key, str(pairs[key][1]).left(300), str(pairs[key][0]).left(300)]
@@ -165,7 +166,7 @@ func _close() -> void:
 	U.check("one step takes the centre from -1.5 to -4.6 m, a metre a second", end.settings.lift_m == -4.6 and end.frame - end.first + 1 == count
 			and absf((count - REST) / float(RATE) - 3.1) < 0.05, "%.2f m after %d frames of 1/%d s" % [end.settings.lift_m, count - REST, RATE])
 	_same("every frame of it is the menu's", before + 1, end.first, count)
-	var moved: Array = server._frame(end.first).describe().objects.filter(func(o): return o.id == ids[0])
+	var moved: Array = server.history.frame(end.first).describe().objects.filter(func(o): return o.id == ids[0])
 	U.check("... in which the floor takes the toys along", end.objects.filter(func(o): return o.id == ids[0])[0].l != moved[0].l)
 
 	var rows: Array = []
@@ -179,7 +180,7 @@ func _close() -> void:
 		ask.samples = 120 - rows.size()
 	var falls := range(1, rows.size()).all(func(i: int) -> bool: return rows[i].throat[1] <= rows[i - 1].throat[1])
 	U.check("the history shows the way down and the toy in it", rows.size() == 120 and falls and rows[-1].throat == [Main.LENGTH, -4.6]
-			and is_equal_approx(rows[0].throat[1], server._frame(before + 1).settings.lift_m)
+			and is_equal_approx(rows[0].throat[1], server.history.frame(before + 1).settings.lift_m)
 			and rows[0].object.l != rows[-1].object.l, "%d rows, %s to %s" % [rows.size(), rows[0].throat, rows[-1].throat])
 	var middle := await _state("state", {"frame": end.first + shot - 1})
 	U.check("state of a frame on the way", middle.settings.lift_m == shots[0].data.settings.lift_m and middle.objects == shots[0].data.objects)
@@ -191,7 +192,7 @@ func _close() -> void:
 
 	# As a hand on the stick may be watched: a frame at a time, each with a look at it. One press all the same.
 	await _state("replay", {"first": before})
-	var first := server.last + 1
+	var first := server.history.last + 1
 	for i in 24:
 		await _state("step", STEP.merged({"throat": {"lift_m": -4.6}}))
 	_same("steps of a frame go on with the same press", before + 1, first, 24)
@@ -209,7 +210,7 @@ func _throw() -> void:
 	var before := await _hold(&"dpad_left", func() -> bool: return main.chosen_lift() > -3.3, func() -> bool: return main._dark > 0.3, shots)
 	var count: int = server.get_meta("last") - before
 	var shot: int = shots[0].data.frame - before
-	var live := range(before + 1, before + count + 1).map(func(n: int) -> float: return server._frame(n).dark)
+	var live := range(before + 1, before + count + 1).map(func(n: int) -> float: return server.history.frame(n).dark)
 	U.check("the menu's way: the view goes black, and the viewer out of the middle", live.max() == 1.0 and live[-1] == 0.0
 			and absf(main.viewer.l) > absf(from) + 1.0 and shots[0].data.dark > 0.0, "l %.1f to %.1f m" % [from, main.viewer.l])
 	await _take()

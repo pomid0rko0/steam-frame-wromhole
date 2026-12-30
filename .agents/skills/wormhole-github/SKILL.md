@@ -1,6 +1,6 @@
 ---
 name: wormhole-github
-description: Manage Wormhole VR issues, branches, commits, CI and pull requests. Use when tracking or delivering a change.
+description: Manage Wormhole VR issues, branches, commits, CI, reviews and pull requests. Use when tracking, reviewing or delivering a change.
 ---
 
 # GitHub workflow
@@ -16,8 +16,8 @@ something named in an open issue, find the affected issues and update them.
 Use [the label definitions](../../../.github/labels.json) for area, difficulty, bugs and speed.
 Add new labels there. The Labels workflow applies them on main.
 
-GitHub shows issues under the owner's account. End each issue body with the matching signature
-below. GitHub adds its own footer to comments.
+GitHub shows issues and comments under the owner's account. End each issue body and each
+comment, review threads included, with the matching signature below.
 
 - 🤖 *Написал Codex. На GitHub показан от имени владельца.*
 - 🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*
@@ -45,6 +45,51 @@ the PR and use the GitHub tools for jobs and logs. Investigate failures and fix 
 docs-only branch CI checks only the links. Verify the changed content yourself. If CI
 stalls, continue available checks locally.
 
+## Review on the PR
+
+Every PR needs a review before the merge, published on the PR. The reviewer is an agent that
+did not write the change. `main` accepts a PR only when every thread is resolved, so a finding
+posted as a thread blocks the merge by itself, even after the chats are gone. GitHub does not
+notice a missing review or commits pushed after it. Check both yourself.
+
+The reviewer:
+
+- Submits one review of an exact SHA with the event `COMMENT`. GitHub refuses to approve or
+  request changes on your own PR, and all agents share the owner's account.
+- Opens a thread for each finding that must be settled before the merge, on a changed line or
+  on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
+  refuses threads outside the diff, and one such line rejects the entire review. For a place
+  the PR does not touch, use the closest changed file and name the real place in the text.
+- Puts the verdict, what was checked and optional remarks marked «не блокирует» in the review
+  body. The body blocks nothing, so a finding that must be settled needs a thread. Submit the
+  review even without findings.
+
+The author replies in the thread with the fixing commit or a reasoned objection and leaves the
+thread open. The reviewer checks the new SHA, submits a review of it the same way and resolves
+the threads it settles. If the reviewer is gone, another agent that did not write the change
+does this. Never resolve a thread to get a merge through. GitHub also lists every thread reply
+as a review with an empty body: only an entry with a verdict counts.
+
+The repository is public. Never post the owner's private words, addresses or the contents of
+personal files. Leave experiments, scripts and long logs in `.wt/reports/` and post the
+conclusion with its numbers and command. A message to another chat about a review carries only
+the link to it.
+
+```bash
+# {"commit_id": "<SHA>", "event": "COMMENT", "body": "…",
+#  "comments": [{"path": "…", "line": 12, "side": "RIGHT", "body": "…"}]}
+gh api "repos/{owner}/{repo}/pulls/<N>/reviews" --input review.json
+# a thread on a whole file
+gh api "repos/{owner}/{repo}/pulls/<N>/comments" -f commit_id=<SHA> -f path=<file> -f subject_type=file -F body=@finding.md
+# reply in a thread, by the id of its first comment
+gh api "repos/{owner}/{repo}/pulls/<N>/comments/<ID>/replies" -F body=@reply.md
+# threads, then resolve one
+gh api graphql -F owner="{owner}" -F repo="{repo}" -F pr=<N> -f query='query($owner:String!,$repo:String!,$pr:Int!){
+  repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{
+    id isResolved path line originalLine comments(first:100){nodes{databaseId body}}}}}}}'
+gh api graphql -f id=<THREAD> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
+```
+
 ## Preserve the PR in main
 
 The PR title and full description become the single commit in `main`. The title also
@@ -56,10 +101,12 @@ when relevant, and `Closes #N`.
 When reorganizing instructions, link each affected rule to its new location in the PR
 description. For any change in meaning or removal, state what the owner approved.
 
-Only squash PRs into `main`, with the branch up to date and «Все проверки» green. The owner
-merges changes to `godot/` outside `godot/tests/`, `flake.nix` or `tools/export.sh`,
-unless they explicitly ask you to merge in chat. Merge other eligible PRs yourself unless the
-owner asks to keep the change on its branch. The owner triggers releases in Actions.
+Only squash PRs into `main`, with the branch up to date, «Все проверки» green, every review
+thread resolved and a [review](#review-on-the-pr) of every commit except merges of `main`
+without conflicts. The owner merges changes to `godot/` outside `godot/tests/`, `flake.nix` or
+`tools/export.sh`, unless they explicitly ask you to merge in chat. Merge other eligible PRs
+yourself unless the owner asks to keep the change on its branch. The owner triggers releases
+in Actions.
 
 Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
 the branch authors. Omit `commit_title` and `commit_message` from the merge API call or

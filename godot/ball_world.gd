@@ -105,16 +105,26 @@ class Body:
 class Ball extends Body:
 	var radius := 0.0
 
+	## All its fields in the order of declaration, a subclass's own first, lists as copies: a row of
+	## the scene history (scene/codec.gd). Asking an object for its fields by name takes three times as
+	## long, in every frame. tests/history_test.gd finds one that is missing or out of place.
+	func values() -> Array:
+		return [radius, id, l, n, U, color, held, ghost, apart, still]
+
 
 class Cube extends Body:
 	var F: Array = []                # 3 body axes (tangent vectors)
 	var w := Vector3.ZERO            # angular velocity, body coordinates (rad/s)
 	var half := 0.0                  # half the edge length
 	# what touched it when it fell asleep (_fall_asleep), a _spot each: names and values, as
-	# scene/episode.gd stores a body's fields as plain data
+	# scene/codec.gd stores a body's fields as plain data
 	var rest: Array = []
 	var up := Vector4.ZERO           # which way was up when it came to rest (_up)
 	var slack := 0.0                 # and how far that may turn till it could move, rad, < 0 if not known (_holds)
+
+	## As Ball.values.
+	func values() -> Array:
+		return [F.duplicate(), w, half, rest.duplicate(), up, slack, id, l, n, U, color, held, ghost, apart, still]
 
 
 func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:

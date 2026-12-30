@@ -12,6 +12,17 @@ var current: Sample
 var _after := 0
 
 
+
+## What Sample.values gives, for the client and the files. Any thread may do it.
+const NAMES := ["sim", "draw", "pre_us", "post_us", "script_ms", "scripts_ms", "next_us", "ahead_ms", "xr_ns", "paced_ns", "period_ns", "to_next",
+	"repeated", "rd", "render_ms", "gpu_ms", "parts_ms"]
+static func named(values: Array) -> Dictionary:
+	var out := {}
+	for i in NAMES.size():
+		out[NAMES[i]] = Array(values[i]) if values[i] is PackedFloat32Array else values[i]
+	return out
+
+
 class Sample:
 	var sim: int
 	var us: int
@@ -42,17 +53,16 @@ class Sample:
 				(post_us - pre_us) / 1000.0)
 
 	func data() -> Dictionary:
+		return FrameTrace.named(values())
+
+	## In the order of NAMES.
+	func values() -> Array:
 		# A live query can reach the record before the next prediction
 		# or GPU results. Never carry the previous frame's values forward.
-		return {"sim": sim, "draw": draw if post_us else null,
-			"pre_us": pre_us if post_us else null, "post_us": post_us if post_us else null,
-			"script_ms": script_ms, "scripts_ms": Array(scripts), "next_us": next_us if next_us else null,
-			"ahead_ms": ahead_ms if post_us else null,
-			"xr_ns": xr_ns if xr_ns else null, "paced_ns": paced_ns if paced_ns else null,
-			"period_ns": period_ns if period_ns else null, "to_next": span if span else null,
-			"repeated": repeated, "rd": rd if rd >= 0 else null,
-			"render_ms": render_ms if rd >= 0 else null, "gpu_ms": gpu_ms if rd >= 0 else null,
-			"parts_ms": Array(parts)}
+		return [sim, draw if post_us else null, pre_us if post_us else null, post_us if post_us else null,
+			script_ms, scripts, next_us if next_us else null, ahead_ms if post_us else null,
+			xr_ns if xr_ns else null, paced_ns if paced_ns else null, period_ns if period_ns else null, span if span else null,
+			repeated, rd if rd >= 0 else null, render_ms if rd >= 0 else null, gpu_ms if rd >= 0 else null, parts]
 
 	func _ms(values: PackedFloat32Array) -> String:
 		var numbers := PackedStringArray()
