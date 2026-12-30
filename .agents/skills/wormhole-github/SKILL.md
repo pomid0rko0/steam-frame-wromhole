@@ -65,9 +65,10 @@ The reviewer:
   review even without findings.
 
 The author replies in the thread with the fixing commit or a reasoned objection and leaves the
-thread open. The reviewer checks the new SHA and resolves the thread. If the reviewer is gone,
-another agent that did not write the change does this. Never resolve a thread to get a merge
-through.
+thread open. The reviewer checks the new SHA, submits a review of it the same way and resolves
+the threads it settles. If the reviewer is gone, another agent that did not write the change
+does this. Never resolve a thread to get a merge through. GitHub also lists every thread reply
+as a review with an empty body: only an entry with a verdict counts.
 
 The repository is public. Never post the owner's private words, addresses or the contents of
 personal files. Leave experiments, scripts and long logs in `.wt/reports/` and post the
@@ -85,7 +86,7 @@ gh api "repos/{owner}/{repo}/pulls/<N>/comments/<ID>/replies" -F body=@reply.md
 # threads, then resolve one
 gh api graphql -F owner="{owner}" -F repo="{repo}" -F pr=<N> -f query='query($owner:String!,$repo:String!,$pr:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{
-    id isResolved path line comments(first:100){nodes{databaseId body}}}}}}}'
+    id isResolved path line originalLine comments(first:100){nodes{databaseId body}}}}}}}'
 gh api graphql -f id=<THREAD> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
 ```
 
