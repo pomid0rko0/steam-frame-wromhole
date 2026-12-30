@@ -168,12 +168,12 @@ func _process(_delta: float) -> bool:
 	frames = 0
 	RenderingServer.call_on_render_thread(_count)
 	RenderingServer.force_sync()
-	if not main.foveation.alone:
+	if main.foveation.shows == Foveation.Shows.PICTURE:
 		shown = _eyes()
-		main.foveation.alone = true
+		main.foveation.shows = Foveation.Shows.ALONE
 		return false
 	var whole := _eyes()
-	main.foveation.alone = false
+	main.foveation.shows = Foveation.Shows.PICTURE
 	most = most.max(counts[0])
 	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM) or counts[0].y > int(Foveation.LAYOUT.WAY_ROOM):
 		print("no room: ", name, " ", counts, " the throat there ", main.space.r(main.viewer.l))

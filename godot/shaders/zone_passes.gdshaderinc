@@ -158,9 +158,9 @@ vec2 zone_window(uint i, ZoneBody q, uint v) {
 // reach is between two places, and the last the nearest there may be. (A small body has k = 1: the unrolled cylinder. One all round the throat has nought, and may be entered at any turn.)
 vec2 zone_window_round(ZoneBody q, vec2 window, float tilt, bool by_turn) {
 	float rho = g_prof.x, along = tilt * tilt, sn = sqrt(max(1.0 - along, 1e-8)), plane = min(length(vec2(q.along, q.side - q.slack)) / rho, 1.0);
-	float half_round = geo_asin(sqrt(clamp((plane - 1.0 + 0.5 * q.reach * q.reach / (rho * rho)) / max(2.0 * plane, 1e-6), 0.0, 1.0)));
+	float half_round = max(geo_asin(sqrt(clamp((plane - 1.0 + 0.5 * q.reach * q.reach / (rho * rho)) / max(2.0 * plane, 1e-6), 0.0, 1.0))), 1e-3);
 	vec2 of = geo_sincos(half_round);
-	float chord = of.x / max(half_round, 1e-4);
+	float chord = of.x / half_round;
 	vec2 k = max(plane * vec2(chord * chord, chord * of.y), 1e-6), by = k * (1.0 - along) + along;
 	float e = min(q.reach * sqrt(by.x / k.x), GEO_PI * rho * tilt);          // (times sin chi: and no more than half a turn's way along)
 	vec2 off = e * tilt * (by_turn ? 1.0 / (sn * by) : sn * (1.0 - k) / by);
