@@ -23,11 +23,12 @@ const MOST := {1.0: 2.1, -1.5: 2.54}
 
 
 # The same of the piles: [what, the height of the throat's centre, where along the throat (INF: on the room's floor), the pile, the most].
-# On six of GitHub's machines they take 2.5 to 3.1, 3.5 to 4.3 and 2.4 to 2.6, on one kind a tenth more than on the others, and now and
-# then a run a tenth less. The limits are as far over the dearest: a quarter more would have passed in 1, 3 and none of 24 runs.
-const PILES := [["a tower of cubes with balls against it", Main.LIFT, INF, BenchPlay.TOWER, 3.4],
-		["a pile of cubes and balls", Main.LIFT, INF, BenchPlay.BLOCK, 4.6],
-		["a pile on the throat's floor", 1.0, 0.0, BenchPlay.BLOCK, 2.85]]
+# In 48 runs on twelve of GitHub's machines they take 2.7 to 2.9, 3.4 to 3.8 and 2.2 to 2.5, and on one kind that was not among them a
+# tenth more. A quarter more would have passed in none, 6 and none of the 48. With the physics a quarter dearer than this the headset still
+# was in time for every frame (PR #390). How much more it could take nobody has seen.
+const PILES := [["a tower of cubes with balls against it", Main.LIFT, INF, BenchPlay.TOWER, 3.35],
+		["a pile of cubes and balls", Main.LIFT, INF, BenchPlay.BLOCK, 4.5],
+		["a pile on the throat's floor", 1.0, 0.0, BenchPlay.BLOCK, 2.75]]
 const SET := 0.1                # s from one toy of a pile to the next: quicker than the hands, before it falls asleep
 
 
