@@ -23,6 +23,7 @@ extends SceneTree
 ## 5. SpaceEyes.row, an eye up to 0.12 m from the head, the camera turned any way: the eye and the camera's axes
 ##    there, within EYE_TOL, and what goes with r there. An eye at the last float32 before the zone's edge, on it and after it has
 ##    r on the same side of Rout, as the shaders tell the sides by (geo.gdshaderinc: el >= g_prof.w, b >= Rout).
+## 6. WormholeSpace.nudge, the toys' short moves, against geodesic, on the smooth throats: up to 5 cm, as BallWorld._move takes it.
 ## Each of 1 to 3: where the path ends (in the same universe as the reference's, 2 and 3) and where three
 ## transported vectors point, within TOL (the vectors' own single precision is about 1e-6 at these
 ## distances). Near r_min a path is so sensitive to its direction that a change in its last stored
@@ -39,6 +40,9 @@ const CASES := 60               # per profile: 1
 const GRAZING := 20             # per profile: 2, and 3
 const REF_STEP := 0.002         # m
 const TOL := 2e-5               # m, and for unit vectors
+const SHORT := 0.05             # m: 6
+const SHORT_TOL := 2e-5         # m: far under what the physics leaves of an overlap (BallWorld.SLOP)
+const SHORT_TURN := 3e-4        # rad: 0.1 mm at a cube's corner
 const EYES := 60                # per profile: 5
 const EYE_TOL := 2e-6           # m, and for unit vectors: a few of float32's last digits, which the shaders get them in
 
@@ -73,6 +77,8 @@ func _initialize() -> void:
 		U.check("geodesic, throat %s" % [pr], worst_p < TOL and worst_f < TOL,
 				"%d paths: end point off by %s m at most, transported vectors by %s" % [CASES,
 				String.num_scientific(worst_p), String.num_scientific(worst_f)])
+		if sp.h >= sp.fillet:
+			_check_short(rng, "short moves, throat %s" % [pr])
 		# 2
 		var rmin: float = sp.r(0.0)
 		var paths := []
@@ -226,6 +232,23 @@ func _check_sensitive(label: String, paths: Array) -> void:
 	U.check(label, wrong == 0 and worst_p < TOL and worst_f < TOL,
 			"%d paths, %d in the other universe than the reference's; beyond the reference's spread (up to %s m), end point off by %s m at most, transported vectors by %s"
 			% [paths.size(), wrong, String.num_scientific(spread), String.num_scientific(worst_p), String.num_scientific(worst_f)])
+
+
+func _check_short(rng: RandomNumberGenerator, tag: String) -> void:
+	var off := 0.0
+	var turned := 0.0
+	for i in 40 * CASES:
+		var l := rng.randf_range(-sp.L - SHORT, sp.L + SHORT)
+		var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		var dir := _random_tangent(rng, n)
+		var A := _random_tangent(rng, n)
+		var dist := rng.randf_range(0.0, SHORT)
+		var a := sp.nudge(l, n, dist * dir, [A])
+		var b := sp.geodesic(l, n, dir, dist, [A])
+		off = U.worst(off, sp.embed(a[0], a[1]).distance_to(sp.embed(b[0], b[1])))
+		turned = U.worst(turned, (a[2][0] as Vector4).normalized().distance_to((b[2][0] as Vector4).normalized()))
+	U.check(tag, off < SHORT_TOL and turned < SHORT_TURN, "end point off by %s m at most, a transported vector by %s rad"
+			% [String.num_scientific(off), String.num_scientific(turned)])
 
 
 func _random_tangent(rng: RandomNumberGenerator, n: Vector3) -> Vector4:

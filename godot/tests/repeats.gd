@@ -13,7 +13,6 @@ var samples := []
 var label: String
 var level: int
 var control := ""
-var hemispheres: Array[MultiMeshInstance3D] = []
 
 
 func _initialize() -> void:
@@ -97,31 +96,6 @@ func _next() -> bool:
 	return false
 
 
-## At K=1 a box straddling the eye's l can get a sector from pole to
-## pole. Its two vertex rows then project onto just two points. Repeat the
-## box's draw with all directions covered, leaving the ray solver and the
-## other bodies alone. Two hemispheres give the fan a row at the equator.
-func _cover_box() -> void:
-	var renderer := main.renderer
-	var box: Vector4 = _objects[2][0]
-	var slot := renderer.zone_count.x
-	var i := Renderer.ZONE_IMAGES
-	for side in 2:
-		var data := Image.create_empty(i + 4, slot + 1, false, Image.FORMAT_RGBAF)
-		data.set_pixel(i, slot, Color(box.x, box.y, box.z, 1))
-		data.set_pixel(i + 1, slot, Color(side * PI / 2, (side + 1) * PI / 2, PI, 0))
-		data.set_pixel(i + 2, slot, Color(0, 1, 0, 0))
-		var cull := Texture2DArray.new()
-		U.check("hemisphere texture", cull.create_from_images([data, data]) == OK)
-		var mat := renderer.tail_mat.duplicate() as ShaderMaterial
-		mat.set_shader_parameter("zone_cull", cull)
-		mat.set_shader_parameter("tail_strips_on", false)
-		var draw := renderer.tail.duplicate() as MultiMeshInstance3D
-		draw.material_override = mat
-		renderer.tail.get_parent().add_child(draw)
-		hemispheres.append(draw)
-
-
 func _process(_delta: float) -> bool:
 	frames += 1
 	if frames < 7:
@@ -136,9 +110,6 @@ func _process(_delta: float) -> bool:
 	if not control.is_empty():
 		if Engine.get_process_frames() >= start + 5:
 			U.save_eyes(main, prefix, control)
-			for draw in hemispheres:
-				draw.queue_free()
-			hemispheres.clear()
 			return _next()
 		return false
 	# FakeHMD publishes the new gaze on the next XR update. Recentre only
@@ -152,11 +123,12 @@ func _process(_delta: float) -> bool:
 	var m := main.rate.measured
 	if not m or m.sim < start + WARM:
 		return false
-	if not m.zone.has("lists") or m.zone.has("tail") != (level > 0) or main.renderer.tail.visible != (level == 0):
+	if not m.zone.has("lists") or not m.zone.has("tail_view"):
 		U.check("wrong rendering passes for " + prefix, false)
 		U.finish(self, hmd)
 		return true
-	samples.append([m.sim, m.draw, m.rd, m.gpu_ms, m.parts[3], m.parts[4], m.zone.get("tail", 0.0)])
+	samples.append([m.sim, m.draw, m.rd, m.gpu_ms, m.parts[3], m.parts[4],
+			m.zone.keys().filter(func(k: String) -> bool: return k.begins_with("tail")).reduce(func(ms: float, k: String) -> float: return ms + m.zone[k], 0.0)])
 	if samples.size() < count:
 		return false
 	var rd := RenderingServer.get_rendering_device()
@@ -172,9 +144,6 @@ func _process(_delta: float) -> bool:
 		if label == "rings" and OS.get_cmdline_user_args().has("baseline"):
 			main.renderer.tail_shown = false
 			control = "no_tail"
-		elif Renderer.ZONE_IMAGES == 1 and level == 0:
-			_cover_box()
-			control = "unbounded"
 		if not control.is_empty():
 			start = Engine.get_process_frames()
 			return false

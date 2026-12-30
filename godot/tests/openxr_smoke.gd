@@ -154,9 +154,8 @@ func _process(delta: float) -> bool:
 		_check_indicators()
 		U.check("the old settings' scale and foveation gone: neither chosen", main.settings.value("render", "eye", 0.0) == 0.0
 				and main.settings.value("render", "foveation_level", -1) == -1)
-		U.check("foveation at first: предельная, the default, the floor from its texture", main.foveation.level == p.DEFAULT_FOVEATION
-				and _value(p, "fov") == "предельная" and main.foveation.enabled
-				and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat)
+		U.check("foveation at first: предельная, the default", main.foveation.level == p.DEFAULT_FOVEATION
+				and _value(p, "fov") == "предельная" and _texels(1.0) < 0.5, "%.2f texels a pixel across" % _texels(1.0))
 		U.check("the eye at its full size at first: Monado's own", p.full_eye == int(p.runtime_eye.x)
 				and _eye() == _at(p, 1.0) and main.xr_view.size == _at(p, 1.0) and _value(p, "scale") == _shown(p, 1.0),
 				"%s, viewport %s, Monado's %s" % [_eye(), main.xr_view.size, p.runtime_eye])
@@ -195,6 +194,8 @@ func _process(delta: float) -> bool:
 		_foveation(p, 2)
 	if j == 26:
 		_foveation(p, 3)
+	if j == 28:
+		U.check("off again, at 100%: a texel a pixel", main.foveation.level == 0 and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 	if j == 32:
 		slow_draw = r.trace.current   # this draw finished before the delay below
 	if j > 0 and j <= 60:
@@ -264,7 +265,7 @@ func _process(delta: float) -> bool:
 				and b.report.steps.back().refreshes > 0)
 		var pose: Array = main.get_pose()
 		U.check("speed check: back where it stood, no cube before the eyes", absf(pose[0] - b.saved_pose[0]) < 1e-3 and not b.near)
-		U.check("speed check: the foveation set back (off)", main.foveation.level == 0 and not main.foveation.enabled)
+		U.check("speed check: the foveation set back (off)", main.foveation.level == 0)
 		var actual := "20 Гц, %d×%d на глаз" % [_eye().x, _eye().y]
 		U.check("speed check: neither requested rate was reached, both measurements kept at the actual mode",
 				b.report.timed_out and not b.report.measured_target() and p.bench_text.count(actual) == 2
@@ -481,8 +482,7 @@ func _foveation(p: Menu, step: int) -> void:
 	var cfg := ConfigFile.new()
 	if step == 0:
 		p.choose_foveation(0)
-		U.check("выкл: the floor per pixel", fov.level == 0 and _value(p, "fov") == "выкл" and not fov.enabled
-				and main.renderer.floor_quad.material_override == main.renderer.floor_mat)
+		U.check("выкл: a texel a pixel", fov.level == 0 and _value(p, "fov") == "выкл" and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 		U.check("Monado: no eye tracking, the fovea ahead", not fov.gaze_on
 				and _labels(p, "fov")[0].text == "фовеация · по центру")
 		p.choose_scale(0.8)
@@ -492,8 +492,7 @@ func _foveation(p: Menu, step: int) -> void:
 		p.press()
 		main.settings.written()
 		cfg.load("user://settings.cfg")
-		U.check("the foveation row, right twice, A: средняя, foveation 2, the floor from its texture", fov.level == 2
-				and fov.enabled and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat and _value(p, "fov") == "средняя")
+		U.check("the foveation row, right twice, A: средняя, foveation 2", fov.level == 2 and _value(p, "fov") == "средняя")
 		U.check("foveation on: the eye stays at 80%, both kept", p.render_scale == 0.8
 				and cfg.get_value("render", "foveation_level", -1) == 2 and cfg.get_value("render", "eye", 0.0) == 0.8)
 	elif step == 1:
@@ -501,13 +500,12 @@ func _foveation(p: Menu, step: int) -> void:
 		p.choose_scale(0.9)
 		main.settings.written()
 		cfg.load("user://settings.cfg")
-		U.check("another size: the foveation stays, kept", fov.level == 2 and fov.enabled
+		U.check("another size: the foveation stays, kept", fov.level == 2
 				and cfg.get_value("render", "foveation_level", -1) == 2)
 		p.choose_scale(1.0)
 		p.change(1)
 		p.press()
-		U.check("right, A: сильная, the floor from its texture", fov.level == 3 and fov.enabled and _value(p, "fov") == "сильная"
-				and main.renderer.floor_quad.material_override == main.renderer.floor_sample_mat)
+		U.check("right, A: сильная", fov.level == 3 and _value(p, "fov") == "сильная")
 	elif step == 2:
 		var size := main.xr.get_render_target_size()
 		U.check("its texture: made for the picture at 100%, smaller than it", fov._size == _at(p, 1.0)
@@ -517,12 +515,10 @@ func _foveation(p: Menu, step: int) -> void:
 		p.choose_scale(0.8)
 	else:
 		U.check("at 80%: its texture made again for the picture at 80%", fov._size == _at(p, 0.8)
-				and fov.fov_tex.get_width() < full_n and fov.enabled,
+				and fov.fov_tex.get_width() < full_n,
 				"%s, %d texels" % [fov._size, fov.fov_tex.get_width()])
 		p.choose_scale(1.0)
 		p.choose_foveation(0)
-		U.check("off again: the floor per pixel", not fov.enabled
-				and main.renderer.floor_quad.material_override == main.renderer.floor_mat)
 		# the zones: the coarse texels tinted, not kept
 		p.move(1)
 		p.press()
@@ -539,6 +535,11 @@ func _foveation(p: Menu, step: int) -> void:
 		_gravity(p)
 
 
+## The background's texels for a pixel of the picture at this scale, across
+func _texels(scale: float) -> float:
+	return main.foveation.fov_tex.get_width() / float(_at(main.menu, scale).x)
+
+
 ## The gravity row: right and A, right and A, then A alone steps round (its values: Menu.GRAVITY_NAMES).
 func _gravity(p: Menu) -> void:
 	var seen := []
@@ -547,10 +548,9 @@ func _gravity(p: Menu) -> void:
 		if v > 0:
 			p.change(1)
 		p.press()
-		seen.append([main.renderer.gravity_view, main.renderer.floor_mat.shader.resource_path.get_file(), main.renderer.arrows_shown,
+		seen.append([main.renderer.gravity_view, main.foveation.gravity, main.renderer.arrows_shown,
 				_value(p, "grav") == p.GRAVITY_NAMES[v]])
-	var want := [[1, "floor_gravity.gdshader", false, true], [2, "floor_gravity.gdshader", true, true],
-			[0, "floor.gdshader", false, true]]
+	var want := [[1, true, false, true], [2, true, true, true], [0, false, false, true]]
 	U.check("the gravity row: each view, then off", seen == want)
 	if seen != want:
 		print("  ", seen)

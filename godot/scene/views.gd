@@ -5,10 +5,10 @@ extends XRInterfaceExtension
 ## Switch between frames so a wait, draw and submission always use the same interface.
 ## The headset stays initialized. No virtual movement is submitted to the wearer.
 ## Off Godot's list, nobody polls the headset, and neither its wear sensor nor its pose
-## (wear.gd) would change until the release. listen() puts it back for single frames.
+## (wear.gd) would change until the release. listen() puts it back for a moment.
 
 const Frame := preload("res://scene/frame.gd")
-const LISTEN_MS := 250    # the longest a wearer waits for the picture, plus a frame
+const LISTEN_US := 250_000    # the longest a wearer waits for the picture, plus a few frames
 var xr: XRInterface
 var foveation: Foveation
 var _frame: Frame
@@ -18,8 +18,10 @@ var _far: float
 var _source: Frame
 var _eyes: Array[Transform3D]
 var _head: Transform3D
-var _listening := false
-var _listened := 0
+var listening := 0         # which of listen's three frames this is, 0: the scene's own
+var _beat := 0             # when the runtime last let a frame begin, by Time.get_ticks_usec
+var _period := 0           # from one such moment to the next, us. 0: not known
+var _fps := 0              # the pace of the scene's own frames
 var _hushed := false
 
 
@@ -35,8 +37,11 @@ func _is_initialized() -> bool:
 	return true
 
 
-func take(live: Frame) -> void:
+## began: when the runtime let the live frame begin.
+func take(live: Frame, began: int) -> void:
 	select(live)
+	_beat = began
+	_period = roundi(1e6 / live.hz) if live.hz > 0.0 else 0
 	XRServer.primary_interface = self
 	XRServer.remove_interface(xr)
 	foveation.xr = self
@@ -45,7 +50,10 @@ func take(live: Frame) -> void:
 
 
 func release() -> void:
-	rest()
+	speak()
+	if listening > 1:
+		XRServer.remove_interface(xr)
+	listening = 0
 	XRServer.remove_interface(self)
 	XRServer.add_interface(xr)
 	XRServer.add_interface(self)
@@ -55,25 +63,41 @@ func release() -> void:
 	_eyes = []
 
 
-## Between draws. The headset reads its events and pose only as part of a whole frame.
-## OpenXR's wait without the matching begin and end would block the next wait for good.
-func listen() -> void:
-	var now := Time.get_ticks_msec()
-	if _listening or now - _listened < LISTEN_MS:
-		return
-	_listened = now
-	_listening = true
-	XRServer.add_interface(xr)
-
-
-## After that frame's draw.
-func rest() -> void:
-	if _listening:
-		_listening = false
-		if _hushed:
-			_hushed = false
-			Journal.hush(false)
+## After every draw under control. The headset reads its events and pose only as part of a whole
+## frame. OpenXR's wait without the matching begin and end would block the next wait for good.
+## True: the next frame is for that alone, and the scene stays as it is, neither moved nor drawn.
+##
+## SteamVR judges these frames like the game's others. If two of any five come too late for the
+## display, it halves the frame rate and later cuts it to a third. The wearer then got the picture
+## back like that, for up to 1.3 s (#370). So a round has three frames, and none can be late:
+## 1. nothing drawn, without the headset. Its end waits for the GPU to finish the scene's last draw;
+## 2. the headset's, begun early in a refresh. The runtime does not hold back a frame after a pause,
+##    it gives it the current refresh, even if hardly any of that is left. So begin a quarter in:
+##    were it aimed at the start, a small error of the clock would get the refresh that is ending;
+## 3. the headset's again. This one it does hold back, until its next beat. That sets the clock for
+##    the next round. began is when it let the frame that has just been drawn begin.
+func listen(began: int) -> bool:
+	if listening == 0 and Time.get_ticks_usec() - _beat < LISTEN_US:
+		return false
+	listening = (listening + 1) % 4
+	if listening == 2:
+		XRServer.add_interface(xr)
+		_fps = Engine.max_fps
+		Engine.max_fps = 0
+		if _period:
+			OS.delay_usec(posmod(_beat + roundi(0.25 * _period) - Time.get_ticks_usec(), _period))
+	elif listening == 0:
 		XRServer.remove_interface(xr)
+		Engine.max_fps = _fps
+		_beat = began
+	return listening > 0
+
+
+## After a draw, before anything is said.
+func speak() -> void:
+	if _hushed:
+		_hushed = false
+		Journal.hush(false)
 
 
 func select(frame: Frame) -> void:
@@ -140,12 +164,12 @@ func _pre_render() -> void:
 
 
 func _end_frame() -> void:
-	if _frame and foveation.enabled:
+	if _frame:
 		_frame.centres = foveation._centre.duplicate()
 		_frame.fovea = foveation.fovea
 	_frame = null
 	# The headset ends its frame next, without a picture on purpose. Godot
-	# would print that as a mistake four times a second.
-	if _listening and not _hushed:
+	# would print that as a mistake every time.
+	if listening > 1 and not _hushed:
 		_hushed = true
 		Journal.hush(true)

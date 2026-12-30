@@ -96,7 +96,7 @@ func _submitted() -> void:
 
 func _process(_delta: float) -> bool:
 	var b := main.bench
-	if main.warm <= Main.WARM_FOVEATION.size():
+	if main.renderer._warm > 0:
 		return false
 	if b.tour.is_empty():
 		b.laps = 1

@@ -361,7 +361,7 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			_ball(x + 0.42 * way, 0.25, 0.5 * any.call())
 		else:
 			_cube(x + 0.42 * way, rng.randf_range(-PI, PI), 0.5 * any.call(), 2.0 * any.call(), 0.2, any.call())
-		var contacts := w._find_contacts([] as Array[BallWorld.Ball])
+		var contacts := w._find_contacts([] as Array[BallWorld.Ball], w._centres())
 		if contacts.is_empty():
 			continue
 		var bodies: Array = w.cubes + w.balls

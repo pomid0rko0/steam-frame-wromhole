@@ -135,24 +135,43 @@ def check():
         assert 'still running after 10 s, "step ' in log, log[-300:]
         over = f"print({SOUND!r}, flush=True)\nwhile True: print('alive: still', flush=True)"
         assert "FAILURES: 0, at work as the 1 s ended" in run("over", ["-c", over, "--headless"], 124, limit=1)[-300:]
-        # A run that says its verdict and then sleeps for good fails, long before the whole limit. A
-        # failure stays the reason.
-        for n, runtime, expected in ((0, "none", 124), (0, "openxr", 124), (1, "none", 1)):
-            code = f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); time.sleep(30)"
+        # A run that says its verdict and then sleeps for good fails, long before the whole limit, also
+        # with a thread that keeps waking for a moment, as Godot's sound does. A failure stays the reason.
+        for n, runtime, expected, nap in ((0, "none", 124, 30), (0, "openxr", 124, 30), (1, "none", 1, 30), (0, "none", 124, 0.02)):
+            code = (f"import time; print('PASS a check\\nFAILURES: {n}', flush=True); end = time.monotonic() + 30\n"
+                    f"while time.monotonic() < end: time.sleep({nap})")
             start = time.monotonic()
             log = run("exit", ["-c", code, "--headless"], expected, limit=20, runtime=runtime)
             assert f"exit after FAILURES: {n}, 1 s without work" in log and time.monotonic() - start < 10, log
         # One that is only slow to end passes, however long that takes, unless it is the whole limit:
-        # busy, or asleep but for the pages it waits for, as a process that comes back from swap.
-        said = "import mmap, os, time; print('PASS a check\\nFAILURES: 0', flush=True); end = time.monotonic() + {}\n"
-        busy = said + "while time.monotonic() < end: pass"
-        paging = said + f"""file = os.open({__file__!r}, os.O_RDONLY)
-while time.monotonic() < end:
-    os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
-    with mmap.mmap(file, 0, prot=mmap.PROT_READ) as page: page[0]
-    time.sleep(0.01)"""
+        # busy, or asleep but for a thread that waits for a page, as a process that comes back from swap.
+        # The disk may take longer over that page than the grace (#394). A test cannot make it, but the
+        # kernel has whoever makes a child with CLONE_VFORK wait in the same way (state D) until it ends.
+        said = ("import ctypes, os, signal, threading, time; launcher = os.getppid()\n"
+                "print('PASS a check\\nFAILURES: 0', flush=True)\n"
+                "end = time.monotonic() + {}\n")
+        busy = said + "while time.monotonic() < end: pass\n"
+        paging = said + """def wait():
+    global waited
+    # The child is a copy of one thread and of whatever lock another held, so it must run no Python.
+    libc, stack, CLONE_VFORK, SIGCHLD = ctypes.CDLL(None), ctypes.create_string_buffer(1 << 16), 0x4000, 17
+    top = ctypes.c_void_p(ctypes.addressof(stack) + len(stack) & -16)
+    libc.clone(libc.sleep, top, CLONE_VFORK | SIGCHLD, ctypes.c_void_p({}))
+    waited = time.monotonic() >= end
+thread = threading.Thread(target=wait)
+thread.start()
+thread.join()
+assert waited"""
         run("busy", ["-c", busy.format(4), "--headless"], 0, limit=20)
-        run("paging", ["-c", paging.format(4), "--headless"], 0, limit=20)
+        run("paging", ["-c", paging.format(4, 4), "--headless"], 0, limit=20)
+        # What the launcher did not see is no hang either: the same disk may hold it up too. That hides no
+        # hang: the moments for which a thread wakes are not much work in all the time between two looks.
+        hold = "os.kill(launcher, signal.SIGSTOP); time.sleep({}); os.kill(launcher, signal.SIGCONT)\n"
+        run("unseen", ["-c", busy.format(1.5) + hold.format(1.5) + "time.sleep(0.5)", "--headless"], 0, limit=20)
+        held = said.format(30) + "while time.monotonic() < end:\n    " + hold.format(0.25) + """    moment = time.monotonic() + 0.0015
+    while time.monotonic() < moment: pass
+    time.sleep(0.02)"""
+        assert "1 s without work" in run("held", ["-c", held, "--headless"], 124, limit=20)
         assert "FAILURES: 0, at work as the 3 s ended" in run("endless", ["-c", busy.format(30), "--headless"], 124, limit=3)
         # A later failure, split across the first poll, must override
         # the initial success without extending the shutdown grace.
