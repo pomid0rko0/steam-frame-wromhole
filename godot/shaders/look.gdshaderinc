@@ -16,6 +16,11 @@ const vec3 LOOK_SUN_B = vec3(-0.5345, 0.2673, 0.8018);
 const float LOOK_SUN_COS = 0.99863;      // cos 3 degrees: the sun's disc
 const float LOOK_HAZE = 70.0;            // m: the floor fades to the horizon's colour over this
 const float LOOK_LINE = 0.6;             // px: half the width of the floor's white lines
+// A pass whose rays meet the floor out in the flat universes only (RAYS without FLOOR_IN_ZONE) goes without what is only for the floor in the curved
+// zone: with the zone's gravity in its program its rays took the headset a third longer, though none of them ran it.
+#if defined(FLOOR_IN_ZONE) || defined(FILL)
+#define LOOK_IN_ZONE
+#endif
 
 // a box-filtered checker of unit cells at p, iw the inverse of its footprint (1 / fwidth)
 float look_checker(vec3 p, vec3 w, vec3 iw) {
@@ -67,7 +72,7 @@ vec3 look_sky(vec3 d, float side) {
 
 // gravity on the floor and the arrows: a colour that runs smoothly with g along optozorax's palette
 // (docs/gravity.md, «Показ»): dark blue where there is none, purple, orange, yellow at 1 g, then red,
-// white at 10 g; over it the field's contours (look_grav_lines). look_grav_level(g) is the contours'
+// white at 10 g; over it the field's contours (look_grav_floor). look_grav_level(g) is the contours'
 // coordinate (a contour at each whole number, 1 g at 10); Renderer._gravity_color is the same colour.
 float look_grav_level(float g) {
 	return g < 1.0 ? 10.0 * g : 10.0 + 4.342944819 * log(g);
@@ -84,19 +89,6 @@ vec3 look_grav_colour(float t) {
 	}
 	return c;
 }
-// What the field's contours leave of the floor's colour, g look_grav_floor's: every 0.1 g below 1 g and every tenth of a decade
-// above, and the one at 1 g, Earth's gravity, darker and wider. Each is as wide in the picture's pixels anywhere, px of them a pixel (look_floor), fw
-// metres along the floor: a thin one where it crowds fades. How far a contour is goes by the metre, never by the level's difference between two pixels: where
-// the field stands almost still that has no digits, and any least one put for it makes the line as wide as the still place, all the floor at a length of
-// 2.5 m (issue #400).
-float look_grav_lines(vec3 g, float fw, float px) {
-	float h = LOOK_LINE / px, crowd = abs(g.y) * fw;
-	float n = g.x < 10.0 ? clamp(round(g.x), 1.0, 9.0) : max(round(g.x), 11.0);
-	float thin = clamp(min(2.0 * h, h + 0.5 - abs(g.x - n) / crowd), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, crowd));
-	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(g.z) / fw), 0.0, 1.0);
-	return (1.0 - 0.4 * thin) * (1.0 - 0.9 * one);
-}
-
 // how much of universe A's light and colours a point at l has: 1 out in A, 0 out in B, between
 // them within 1.5 m of the throat's middle (within the curved zone, if that is shorter): the floor's
 // colours (look_ground) and the light on a body (look_sun4, look_ambient)
@@ -129,46 +121,67 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 }
 
 #ifdef GRAVITY
-// Gravity on the floor at a (look_ground_at's, look_ground_in's): its level (look_grav_level), how much that changes a metre along the floor, away from the
-// throat's middle, and how many metres along it the line of 1 g is, by how the field changes there: docs/gravity.md, «Линии уровня», has X and Y.
+// Gravity on the floor at a (look_ground_at's, look_ground_in's): its level (look_grav_level), and what the field's contours leave of the floor's colour: every
+// 0.1 g below 1 g and every tenth of a decade above, and the one at 1 g, Earth's gravity, darker and wider. Each is as wide in the picture's pixels
+// anywhere, px of them a pixel (look_floor), fw metres of l; a thin one fades where they crowd, that of 1 g where a pixel holds a good part of all the way to
+// the throat's centre, as by the horizon. How far a contour is goes by metres of l and by how the field changes there (docs/gravity.md, «Линии уровня», has X and Y),
+// never by the level's difference between two pixels: where the field stands almost still that has no digits, and any least one put for it makes
+// the line as wide as the still place, all the floor at a length of 2.5 m (issue #400).
 // The field is the length of (f' n_z, (f / r) (e_z - n_z n)). Out in a flat universe all that differs from 1 g is shares of
 // beta / r^3, and beta is any number, nought too, as the throat's length goes: there X and Y are over it, so the line is the same at any beta.
 // On the throat's cylinder f is a cosh(k l), on a fillet f' and f / r come by g_gravtab (WormholeSpace.gravity_table), and that also is of what differs from 1 g:
 // by f itself the line, next to the zone's edge, would be specks. g_grav = (a, k, beta less that of an endless cylinder).
-vec3 look_grav_floor(vec4 a) {
-	float l = abs(a.w), r = length(vec3(a.xy, g_lift)), c = g_lift * g_lift / (r * r), d = dot(a.xy, a.xy) / (r * r);        // n_z^2, and the rest of 1
-	// f' and f / r; what they have over 1, over b; dr / dl, and what it lacks of 1, over b
-	vec2 f, over;
-	float b = 1.0, rise = 1.0, lack = 0.0;
-	if (l >= g_prof.w) {
-		b = g_beta / (r * r * r);
-		over = vec2(-2.0, 1.0);
-		f = 1.0 + b * over;
-	} else if (l <= g_prof.z) {
-		float e = exp(g_grav.y * l);
-		f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) / r);
-		over = f - 1.0;
-		rise = 0.0;
-		lack = 1.0;
-	} else {
-		float n = float(textureSize(g_gravtab, 0).x), x = (l - g_prof.z) / (g_prof.w - g_prof.z);
-		vec4 two = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0);
-		float y = clamp(1.0 - (r - g_prof.x) / g_prof.y, 0.0, 1.0);
-		float w = y * y * y;
-		w *= 2.0 - w;
-		w *= 2.0 - w;           // 1 - (1 - y^3)^4 to its last digits: it goes to nought by the zone's edge
-		over = w * two.xy + mix(g_beta, g_grav.z, w) * two.zw;
-		f = 1.0 + over;
-		rise = sqrt((1.0 - y) * (1.0 + y));
-		lack = y * y / (1.0 + rise);
+vec2 look_grav_floor(vec4 a, float fw, float px) {
+	float s = inversesqrt(dot(a.xy, a.xy) + g_lift * g_lift);       // 1 / r
+	float c = g_lift * g_lift * s * s, d = dot(a.xy, a.xy) * s * s;         // n_z^2, and the rest of 1
+	// what f' and f / r have over 1, over b; dr / dl, and what it lacks of 1, over b
+	vec2 over = vec2(-2.0, 1.0);
+	float b = g_beta * s * s * s, rise = 1.0, lack = 0.0;
+#ifdef LOOK_IN_ZONE
+	float l = abs(a.w);
+	vec2 f = vec2(1.0);
+	if (l < g_prof.w) {
+		b = 1.0;
+		if (l <= g_prof.z) {
+			float e = exp(g_grav.y * l);
+			f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) * s);
+			over = f - 1.0;
+			rise = 0.0;
+			lack = 1.0;
+		} else {
+			float n = float(textureSize(g_gravtab, 0).x), x = (l - g_prof.z) / (g_prof.w - g_prof.z);
+			vec4 two = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0);
+			float y = clamp(1.0 - (1.0 / s - g_prof.x) / g_prof.y, 0.0, 1.0);
+			float w = y * y * y;
+			w *= 2.0 - w;
+			w *= 2.0 - w;           // 1 - (1 - y^3)^4 to its last digits: it goes to nought by the zone's edge
+			over = w * two.xy + mix(g_beta, g_grav.z, w) * two.zw;
+			f = 1.0 + over;
+			rise = sqrt((1.0 - y) * (1.0 + y));
+			lack = y * y / (1.0 + rise);
+		}
 	}
+#endif
 	vec2 sq = over * (2.0 + b * over);
 	float X = c * sq.x + d * sq.y;
-	float Y = (2.0 * (1.0 + c) * (lack + over.x + over.y + b * over.x * over.y) + rise * ((1.0 + c) * sq.y - 3.0 * c * sq.x)) / r;
-	// (by the share of the two, not their squares: in the middle of a long throat those are too small for a float)
-	float s = f.x / f.y, m = c * s * s + d, g = f.y * sqrt(m);
-	float t = look_grav_level(g), grows = ((1.0 + c) * s - rise * (3.0 * c * s * s + d - c)) / (r * m);
-	return vec3(t, grows * (g < 1.0 ? t : 4.342944819), X / Y);
+	float Y = (2.0 * (1.0 + c) * (lack + over.x + over.y + b * over.x * over.y) + rise * ((1.0 + c) * sq.y - 3.0 * c * sq.x)) * s;
+	// g^2 and its change a metre of l, over size^2
+	float size = 1.0, g2 = 1.0 + b * X, more = b * (Y - 3.0 * rise * s * X);
+#ifdef LOOK_IN_ZONE
+	if (l < g_prof.w) {
+		// (in the middle of a long throat g is too little for the digits of 1 and its square for a float)
+		float k = f.x / f.y;
+		size = f.y;
+		g2 = c * k * k + d;
+		more = 2.0 * s * ((1.0 + c) * k - rise * (3.0 * c * k * k + d - c));
+	}
+#endif
+	float i = inversesqrt(g2), g = size * g2 * i, t = look_grav_level(g);
+	float crowd = 0.5 * abs(more) * i * i * (g < 1.0 ? t : 4.342944819) * fw;      // levels a pixel
+	float n = t < 10.0 ? clamp(round(t), 1.0, 9.0) : max(round(t), 11.0), h = LOOK_LINE / px;
+	float thin = clamp(min(2.0 * h, h + 0.5 - abs(t - n) / crowd), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, crowd));
+	float one = clamp(min(4.0 * h, 2.0 * h + 0.5 - abs(X) / (abs(Y) * fw)), 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.35, fw * s));
+	return vec2(t, (1.0 - 0.4 * thin) * (1.0 - 0.9 * one));
 }
 #endif
 
@@ -193,9 +206,13 @@ vec4 look_ground_in(vec2 xy, float wd, float l) {
 // across (look_floor)
 vec3 look_ground(vec4 a, vec4 dx, vec4 dy, float px, float ab, float way) {
 	vec4 fw = abs(dx) + abs(dy);
+#ifndef LOOK_IN_ZONE
+	a.z = 0.5;      // look_ground_at's, and so its neighbours': now the compiler knows, and leaves the pattern's third axis out
+	fw.z = 0.0;
+#endif
 #ifdef GRAVITY
-	vec3 g = look_grav_floor(a), base = look_grav_colour(g.x);
-	vec3 col = look_floor(a.xyz, fw.xyz, px, base, base * 0.85) * look_grav_lines(g, fw.w, px);   // the checker as brightness
+	vec2 g = look_grav_floor(a, fw.w, px);
+	vec3 base = look_grav_colour(g.x), col = look_floor(a.xyz, fw.xyz, px, base, base * 0.85) * g.y;   // the checker as brightness
 #else
 	vec3 col = look_floor(a.xyz, fw.xyz, px, mix(LOOK_FLOOR_B[0], LOOK_FLOOR_A[0], ab), mix(LOOK_FLOOR_B[1], LOOK_FLOOR_A[1], ab));
 #endif

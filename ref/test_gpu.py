@@ -59,8 +59,8 @@ Every built-in sin and cos goes through the headset driver's range reduction
     and where on the throat a point of it is (geo_l_at);
   balls and cubes seen straight (geo_flat_vertex): positions in both flat sheets, including
     the winding in B, against the full frame of the body in float64;
-  the gravity view's lines on the floor (look_grav_lines), at lengths from 0 to 80 m, the one where the field outside is 1 g everywhere among
-    them, on every throat here and at heights with the floor under the throat, through it and over it: each is where gravity crosses its level and as wide in
+  the gravity view's lines on the floor (look_grav_floor), at lengths from 0 to 80 m, the one where the field outside is 1 g everywhere among
+    them, on every throat here, at heights with the floor under the throat, through it and over it, near and out to the horizon: each is where gravity crosses its level and as wide in
     pixels as any other, and there is nothing else;
   projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
 See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
@@ -2669,26 +2669,31 @@ def unrolled_checks(name, S, gpu, rng):
 
 LINES = '''#version 430
 #define GRAVITY
+#define FLOOR_IN_ZONE
 layout(local_size_x=64) in;
 uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
 uniform float g_beta; uniform vec4 g_grav; uniform sampler2D g_gravtab;
 uniform float px;
-layout(std430, binding=0) buffer In { vec4 inp[]; };        // a row of the picture's pixels along the floor: x, y and wd there (GeoFloor)
+layout(std430, binding=0) buffer In { vec4 inp[]; };        // a row of the picture's pixels along the floor: x, y and wd there (GeoFloor), the universe
 layout(std430, binding=1) buffer Out { float outp[]; };     // what the lines leave of the floor's colour
 // (the shaders)
 vec4 place(uint i) {
-	vec3 at = inp[i].xyz;
-	return look_ground_in(at.xy, at.z, geo_l_at(length(vec3(at.xy, g_lift)), at.z));
+	vec4 at = inp[i];
+	float r = length(vec3(at.xy, g_lift));
+	return r >= g_prof2.x ? look_ground_at(at.xy, at.w) : look_ground_in(at.xy, at.z, at.w * geo_l_at(r, at.z));
 }
 void main() {
 	uint i = gl_GlobalInvocationID.x;
 	vec4 a = place(i);
-	outp[i] = look_grav_lines(look_grav_floor(a), abs(place(i ^ 1u).w - a.w), px);
+	outp[i] = look_grav_floor(a, abs(place(i ^ 1u).w - a.w), px).y;
 }'''
 LINE_LENGTHS = (0.0, 0.5, 1.0, 2.0, 2.25, 2.5, 3.0, 5.0, 8.0, 20.19, 40.0, 60.0, 79.37, 80.0)     # m, of the cylinder: the menu's from end to end
 LINE_NEAR = (-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2)     # m off the length where the field outside is 1 g everywhere
 LINE_LIFTS = (-5.64, -4.4, -2.0, 0.0, 1.0, 2.9, 4.0, 4.4, 5.64, 20.0)      # m
-LINE_PIXELS = (0.001, 0.02)     # m of the floor
+# a row's pixels: m of l each, or how high the eye is over the floor 3 m from the throat's middle that looks from there on out to the horizon, past which the
+# last pixel is the sky's; how many of the picture's pixels each is; the universe
+LINE_ROWS = ((0.001, 1.0, 1), (0.001, 3.0, -1), (0.02, 1.0, -1), (0.02, 3.0, 1), ('eye', 1.0, 1), ('eye', 3.0, -1))
+LINE_EYE, LINE_ANGLE = 1.3, 1.32e-3     # m, and of a metre ahead a picture's pixel (the headset's)
 LINE_FAR = 60.0                 # m of the floor past the zone
 LINE_APART = 12                 # pixels: crossings as near to one another, or to the zone's edge or the floor's middle, run together
 # what a line takes of the floor's colour, in pixels: its darkness times its width (LOOK_LINE to each side, twice that at 1 g)
@@ -2706,7 +2711,7 @@ def line_throats():
 
 
 def line_checks():
-    """The gravity view's lines along the floor, a row of pixels straight away from the throat's middle, against where gravity crosses their levels
+    """The gravity view's lines along the floor, rows of pixels straight away from the throat's middle, against where gravity crosses their levels
     in float64 (ref/gravity.py): what they take of the floor's colour at each crossing, where, and between them."""
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     geometry = '\n'.join((SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look'))
@@ -2731,27 +2736,39 @@ def line_checks():
             one, others = G.crossings(lift)
             inner = S.rho0 if S.Lc else S.rmin
             start = 0.0 if abs(lift) <= inner else S.L + abs(lift) - S.Rout if abs(lift) >= S.Rout else S.Lc + S.R * (np.arccos(1 - (abs(lift) - S.rho0) / S.R) - S.th0)
-            for wide, px in product(LINE_PIXELS, (1.0, 3.0)):
-                l = np.arange(start + 0.5 * wide, S.L + LINE_FAR, wide)
-                l = l[:len(l) // 64 * 64]
+            for wide, px, sheet in LINE_ROWS:
+                if wide == 'eye':
+                    # out from 3 m or the zone's edge, whichever is farther; then the sky, at look_ground_at's 1e5 m
+                    down = np.arange(1, int(1 / (px * LINE_ANGLE)) // 64 * 64) * px * LINE_ANGLE
+                    rho = max(3.0, np.sqrt(max(S.Rout**2 - lift**2, 0.0))) + np.r_[LINE_EYE / down[::-1], 1e5]
+                    l = S.L + np.hypot(rho, lift) - S.Rout
+                else:
+                    l = np.arange(start + 0.5 * wide, S.L + LINE_FAR, wide)
+                    l = l[:len(l) // 64 * 64]
                 r = S.r(l)
                 rho = np.sqrt(np.maximum((r - lift) * (r + lift), 0))
-                bi = ctx.buffer(np.c_[0.8 * rho, 0.6 * rho, S.h - S.w(l), 0 * l].astype('f4').tobytes())
+                bi = ctx.buffer(np.c_[0.8 * rho, 0.6 * rho, S.h - S.w(l), 0 * l + sheet].astype('f4').tobytes())
                 bo = ctx.buffer(reserve=4 * len(l))
                 bi.bind_to_storage_buffer(0)
                 bo.bind_to_storage_buffer(1)
                 prog['px'] = px
                 prog.run(len(l) // 64)
                 ink = 1 - np.frombuffer(bo.read(), 'f4').astype(float)
+                if wide == 'eye':
+                    ink[-1] = 0.0           # the sky shows no floor
                 bi.release()
                 bo.release()
                 rows += 1
-                what = f'radii {S.rho0}, {S.R} m, length {2 * S.Lc:.6f} m, beta {beta:+.1e}, centre {lift} m, {1000 * wide:.0f} mm a pixel of {px:.0f}'
+                what = f'radii {S.rho0}, {S.R} m, length {2 * S.Lc:.6f} m, beta {beta:+.1e}, centre {lift} m, universe {"AB"[sheet < 0]}, ' \
+                    + ('from an eye to the horizon' if wide == 'eye' else f'{1000 * wide:.0f} mm a pixel') + f', a pixel of {px:.0f}'
                 at, worth = np.r_[one, others], np.r_[0 * one + LINE_ONE, 0 * others + LINE_THIN] / px
                 order = np.argsort(at)
                 at, worth = at[order], worth[order]
-                crowd = np.abs(G.floor_level(at + wide, lift) - G.floor_level(at, lift))
-                at, edge = (at - l[0]) / wide, (S.L - l[0]) / wide          # in pixels
+                worth, at = worth[(at > l[0]) & (at < l[-2])], at[(at > l[0]) & (at < l[-2])]
+                step = np.interp(at, l, np.gradient(l))
+                # how dense a line's fellows are, or for that of 1 g how much of the way to the centre a pixel is
+                crowd = np.where(worth == LINE_ONE / px, step / S.r(at), np.abs(G.floor_level(at + step, lift) - G.floor_level(at, lift)))
+                at, edge = (np.interp(x, l, np.arange(len(l)), left=-1e9) for x in (at, S.L))          # in pixels
                 gap = np.diff(np.r_[-np.inf, at, np.inf])
                 alone = (np.minimum(gap[1:], gap[:-1]) > LINE_APART) & (at > LINE_APART) & (at < len(l) - LINE_APART) & (np.abs(at - edge) > LINE_APART)
                 rest = ink.copy()
@@ -2762,22 +2779,22 @@ def line_checks():
                     here, rest[i] = rest[i], 0.0
                     return here.sum(), (here * i).sum() / max(here.sum(), 1e-9)
                 for x, w, apart, dense in zip(at, worth, alone, crowd):
-                    if apart and (w == LINE_ONE / px or dense < 0.14):         # (thin ones fade where they crowd)
+                    if apart and dense < 0.14:         # (else it fades)
                         took, where = taken(x)
                         seen[w == LINE_ONE / px] += 1
                         worst = [max(worst[0], abs(took / w - 1)), max(worst[1], abs(where - x))]
                         if abs(took / w - 1) > LINE_WIDTH or abs(where - x) > LINE_PLACE:
-                            wrong.append(f'{what}: the line at l {x * wide + l[0]:.4f} is {took / w:.2f} as wide as it must be, {where - x:+.2f} px off')
+                            wrong.append(f'{what}: the line at l {np.interp(x, np.arange(len(l)), l):.4f} is {took / w:.2f} as wide as it must be, {where - x:+.2f} px off')
                 # The rest run together, or fade. At the zone's edge the field may come so near to the 1 g outside that it is next to a crossing
                 for x, w in [*zip(at[~alone], worth[~alone]), (edge, LINE_ONE / px)]:
                     together += 1
                     took = taken(x)[0]
                     if took > 2 * worth[np.abs(at - x) <= LINE_APART].sum() + 2 * w:
-                        wrong.append(f'{what}: the lines next to l {x * wide + l[0]:.4f} are {took / w:.2f} as wide as one')
+                        wrong.append(f'{what}: the lines next to l {np.interp(x, np.arange(len(l)), l):.4f} are {took / w:.2f} as wide as one')
                 for x, w in zip(at[alone & (crowd >= 0.14)], worth[alone & (crowd >= 0.14)]):
                     took = taken(x)[0]
                     if took > (1 + LINE_WIDTH) * w:
-                        wrong.append(f'{what}: the line at l {x * wide + l[0]:.4f} is {took / w:.2f} as wide as it must be')
+                        wrong.append(f'{what}: the line at l {np.interp(x, np.arange(len(l)), l):.4f} is {took / w:.2f} as wide as it must be')
                 stray = max(stray, rest.sum() * px)
                 if rest.sum() * px > LINE_THIN * LINE_WIDTH:
                     wrong.append(f'{what}: lines where gravity crosses no level, {(rest > 0.02).sum()} pixels, the first at l {l[np.argmax(rest > 0)]:.4f} (the zone ends at {S.L:.4f})')

@@ -52,8 +52,8 @@ def level(l, n):
 
 
 def along(l):
-    """How the contours' coordinate changes a metre along the floor at l, and how many metres along it 1 g is by how the field changes there
-    (docs/gravity.md, «Показ»): both by differences of the reference's field."""
+    """How the contours' coordinate changes a metre of l along the floor at l, and how many metres of l away 1 g is by how the field changes there
+    (docs/gravity.md, «Линии уровня»): both by differences of the reference's field."""
     G, step = solution(), 1e-4 * rays.r_of(l)
 
     def off(l):         # what the field's square is off 1 g, times r^3: that far a dipole falls off
@@ -62,7 +62,7 @@ def along(l):
         q = (rays.lift / r) ** 2
         return r**3 * (q * (slope - 1) * (slope + 1) + (1 - q) * (f / r - 1) * (f / r + 1))
     # (the floor itself ends where r is the centre's height)
-    ends = [np.where(rays.r_of(x) >= abs(rays.lift), x, l) for x in (np.abs(l) - step, np.abs(l) + step)]
+    ends = [np.where(rays.r_of(x) >= abs(rays.lift), x, np.abs(l)) for x in (np.abs(l) - step, np.abs(l) + step)]
     with np.errstate(divide='ignore', invalid='ignore'):
         rate, change = ((of(ends[1]) - of(ends[0])) / (ends[1] - ends[0]) for of in (lambda x: G.floor_level(x, rays.lift), off))
         return np.abs(rate), np.abs(off(l) / change)
