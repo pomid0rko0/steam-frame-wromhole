@@ -352,6 +352,21 @@ static func _constant(id: int) -> RDPipelineSpecializationConstant:
 	return c
 
 
+## foveation.gdshaderinc's names for what this has.
+static func _names() -> String:
+	var out := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH]
+	for what: String in Shows:
+		out += "#define %s %.1f\n" % [what, Shows[what]]
+	return out
+
+
+## What foveation.gdshaderinc has before its first pass, for a pass of another effect over the texture: the bindings, the eyes and the warp, with inc for
+## the geometry and the look.
+static func pass_head(inc: String) -> String:
+	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
+	return _names() + (preload("res://shaders/layout.gdshaderinc") as ShaderInclude).code + "\n" + body.get_slice("\n#ifdef ENDS\nlayout(local_size", 0).replace("#include_geo_and_look", inc)
+
+
 ## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the tail.
 func _build() -> void:
 	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
@@ -362,9 +377,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH]
-	for what: String in Shows:
-		shared += "#define %s %.1f\n" % [what, Shows[what]]
+	var shared := _names()
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
 			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n",
@@ -420,7 +433,21 @@ func _build() -> void:
 	_xt = _rd.texture_create(x, RDTextureView.new())
 
 
+## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
+func ready() -> bool:
+	return _tex.is_valid() and _tab.is_valid() and _gravtab.is_valid() and _pipes.has("fill") and shows <= Shows.ALONE
+
+
+func texels() -> Vector2i:
+	return _n
+
+
 func _uniform_set(kind: String) -> RID:
+	return uniform_set(kind, _shaders[kind])
+
+
+## Set 0 of a pass's shader: foveation.gdshaderinc's bindings (FieldLines' passes take them too).
+func uniform_set(kind: String, shader: RID) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
@@ -461,7 +488,7 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 				u.add_id(_hidden)
 		us.append(u)
-	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
+	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
 
 

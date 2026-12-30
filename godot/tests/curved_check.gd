@@ -102,6 +102,24 @@ const KNOWN := {}
 # bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323).
 const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
 		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]}]
+# After those, places as the app recorded them (MCP's state) with the headset on and the field lines shown: the throat's length and height, the feet's l, n and
+# axes (Viewer's), the head in the room and each eye there (place, quaternion), the eyes' frusta. "from_end", "unseen" and "unseen_in_view" as above.
+# First right under the mouth of a throat 20 m long, then in it, where the lines' flat pieces filled half of the picture with wedges, others in each eye (issue #79).
+# The second has the right eye 2 mm off the lines' surface and the left one 6 cm: a line passes through the head and covers the left eye.
+const FRUSTA := [Vector4(-1.660494, 1.216700, -1.722841, 1.175514), Vector4(-1.208289, 1.665984, -1.727236, 1.167948)]
+const RECORDED := [
+		{"length": 19.80275, "lift": 3.26, "l": -10.7459262, "n": Vector3(0.0049658, 0.2120890, -0.9772377),
+			"axes": [Vector4(-0.10124067, -0.92352569, 0.36246216, 0.07397197), Vector4(0.96033865, 0.00637826, 0.27241477, 0.05915440), Vector4(0.25980774, -0.38345143, -0.86569607, -0.18982975)],
+			"head": [Vector3(0.0387614, 1.2686533, -0.3732181), Quaternion(0.1554742, -0.0764542, -0.0472631, 0.9837422)],
+			"eyes": [[Vector3(0.0074191, 1.2723825, -0.3775625), Quaternion(0.1554728, -0.0765408, -0.0472270, 0.9837374)],
+				[Vector3(0.0700829, 1.2649481, -0.3689060), Quaternion(0.1554728, -0.0765408, -0.0472270, 0.9837374)]],
+			"gaze": Vector3(-0.1023, -0.2711, -0.9571), "head_l": -9.53671},
+		{"length": 19.80275, "lift": 0.98, "l": -5.4134844, "n": Vector3(-0.0101605, -0.9450850, -0.3266667),
+			"axes": [Vector4(0.93623519, -0.35135370, 0.00377738, 0.0), Vector4(0.0, -0.00351177, -0.32664779, 0.94513965), Vector4(-0.35137400, -0.93618107, 0.01006482, 0.0)],
+			"head": [Vector3(0.0241362, 1.2323227, -0.4097816), Quaternion(-0.0814382, -0.0488032, -0.0301003, 0.9950277)],
+			"eyes": [[Vector3(-0.0075020, 1.2339777, -0.4130223), Quaternion(-0.0814691, -0.0487484, -0.0301110, 0.9950275)],
+				[Vector3(0.0557740, 1.2306668, -0.4065307), Quaternion(-0.0814691, -0.0487484, -0.0301110, 0.9950275)]],
+			"gaze": Vector3(0.1882, 0.0181, -0.9820), "head_l": -5.41348}]
 # A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
 # that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
 # look_body: the sky, the sun and the rim), and this is 0.67 of white.
@@ -150,7 +168,6 @@ const PIT_BEAM := Vector3(-0.12, 0.9, -1.0)    # over the hole, not into the flo
 const BEAM_STEP := 0.25         # m
 const BEAM_STEPS := 24
 const SETTLE := 6               # frames drawn with that picture's state before it is saved
-const LATE := 300               # the frame by which its field lines must be there (built off the main thread)
 
 var main: Main
 var hmd
@@ -158,6 +175,7 @@ var frames := 0
 var place: Array
 var asked := {}                 # the line of CROWDS, if it is one,
 var crowd := {}                 # and its scene
+var recorded := {}              # the one of RECORDED, if it is one
 var angles := BenchAngles.new()
 
 
@@ -166,12 +184,17 @@ func _initialize() -> void:
 	var k := int(args[1])
 	if k < PLACES.size():
 		place = PLACES[k]
+	elif k >= PLACES.size() + CROWDS.size():
+		recorded = RECORDED[k - PLACES.size() - CROWDS.size()]
+		asked = recorded
 	else:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
 		asked = CROWDS[k - PLACES.size()]
 		crowd = scenes[asked.scene]
 	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
-	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd else U.headset(1, place[4], Vector2i(640, 640))
+	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd or recorded else U.headset(1, place[4], Vector2i(640, 640))
+	if recorded:
+		_wear(recorded)
 	U.keep_throat(_asked_length(), _asked_lift())
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
@@ -197,6 +220,16 @@ func _process(_delta: float) -> bool:
 			main.gaze_lost = -INF
 			var l: float = main.viewer.head(hmd.head.origin.y)[0]
 			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
+			return false
+		if recorded:
+			main.hold = true
+			main.viewer.l = recorded.l
+			main.viewer.n = (recorded.n as Vector3).normalized()
+			main.viewer.frame = WormholeSpace.orthonormalize(recorded.axes)
+			main.gaze_dir = hmd.gaze
+			main.gaze_lost = -INF
+			var l: float = main.viewer.head(hmd.head.origin.y)[0]
+			U.check("the head at its place", absf(l - recorded.head_l) < 0.001, "l %.4f, recorded %.4f" % [l, recorded.head_l])
 			return false
 		main.place(Vector3(place[0].x, place[0].y, 0.0), Vector3(place[1].x, place[1].y, 0.0))
 		var v: Viewer = main.viewer
@@ -227,19 +260,13 @@ func _process(_delta: float) -> bool:
 		var prefix: String = OS.get_cmdline_user_args()[0]
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json")
-		print("saved place ", crowd if crowd else place)
+		print("saved place ", asked if asked else place)
 		_view()
-	if frames > 14 and shown < 0 and main.renderer.arrows_shown:
-		shown = frames
-	if shown >= 0 and frames == shown + SETTLE:
+	if frames == 14 + SETTLE:
 		var prefix: String = OS.get_cmdline_user_args()[0] + "-view"
 		U.check("the gravity view with its lines", main.renderer.gravity_view == 2 and (main.foveation.level > 0) == _fov())
 		U.save_eyes(main, prefix, "app")
 		_dump(prefix + ".json", true)
-		U.finish(self, hmd)
-		return true
-	if frames == LATE:
-		U.check("the field lines are drawn", false)
 		U.finish(self, hmd)
 		return true
 	return false
@@ -280,11 +307,20 @@ func _view() -> void:
 ## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
 ## has, or a throat left at another length would move the head's expected place along with the head.
 func _asked_length() -> float:
-	return place[5] if place.size() > 5 else Main.LENGTH
+	return place[5] if place.size() > 5 else recorded.get("length", Main.LENGTH)
 
 
 func _asked_lift() -> float:
-	return place[6] if place.size() > 6 else Main.LIFT
+	return place[6] if place.size() > 6 else recorded.get("lift", Main.LIFT)
+
+
+## The headset as it was worn (RECORDED): the head, each eye on it and the eyes' frusta.
+func _wear(at: Dictionary) -> void:
+	hmd.head = Transform3D(Basis((at.head[1] as Quaternion).normalized()), at.head[0])
+	for v in 2:
+		hmd.eyes[v] = hmd.head.affine_inverse() * Transform3D(Basis((at.eyes[v][1] as Quaternion).normalized()), at.eyes[v][0])
+		hmd.frusta[v] = FRUSTA[v]
+	hmd.gaze = (at.gaze as Vector3).normalized()
 
 
 ## The bodies round the head, on its axis and next to it, then those that stand in the space.
@@ -391,7 +427,6 @@ func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVecto
 
 var _objects := []              # set_objects' arguments
 var _beam := []                 # the beam's points and radii
-var shown := -1                 # the frame the field lines were first drawn in
 
 
 static func _fov() -> bool:

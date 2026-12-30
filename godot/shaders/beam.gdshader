@@ -15,6 +15,7 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
+#define BEAM
 #include "res://shaders/behind.gdshaderinc"
 
 const int BEAM_POINTS = 80;      // Renderer.BEAM_POINTS

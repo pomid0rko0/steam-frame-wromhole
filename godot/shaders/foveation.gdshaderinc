@@ -13,7 +13,8 @@
 // its way out from there (geo_xt_way), not from geo_exit's closed forms.
 // CLEAR: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
-// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY), for TAIL and for
+// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY; below nought to a field line,
+// which field_lines.gdshaderinc draws over all this), for TAIL and for
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
@@ -77,7 +78,7 @@ layout(set = 0, binding = 3, std140) uniform Ends {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS)
+#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS) || defined(LINE_TEXELS)
 layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;

@@ -115,6 +115,37 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 }
 
 #ifdef GRAVITY
+// f' and f / r of docs/gravity.md's f in the curved zone, at |l| = al, r = r(al); over: what they have over 1, y: 1 on the throat's cylinder and
+// down to nought along the fillet (1 - (r - rho0) / R).
+// On the cylinder f is a cosh(k l), on a fillet the two come by g_gravtab (WormholeSpace.gravity_table), and that of what differs from 1. g_grav = (a, k, beta less
+// that of an endless cylinder).
+vec2 look_field_zone(float al, float r, out vec2 over, out float y) {
+	vec2 f;
+	if (al <= g_prof.z) {
+		float e = exp(g_grav.y * al);
+		f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) / r);
+		over = f - 1.0;
+		y = 1.0;
+	} else {
+		float n = float(textureSize(g_gravtab, 0).x), x = (al - g_prof.z) / (g_prof.w - g_prof.z);
+		vec4 two = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0);
+		y = clamp(1.0 - (r - g_prof.x) / g_prof.y, 0.0, 1.0);
+		float w = y * y * y;
+		w *= 2.0 - w;
+		w *= 2.0 - w;           // 1 - (1 - y^3)^4 to its last digits: it goes to nought by the zone's edge
+		over = w * two.xy + mix(g_beta, g_grav.z, w) * two.zw;
+		f = 1.0 + over;
+	}
+	return f;
+}
+// And anywhere
+vec2 look_field(float al, float r) {
+	if (al >= g_prof.w) return 1.0 + g_beta / (r * r * r) * vec2(-2.0, 1.0);
+	vec2 over;
+	float y;
+	return look_field_zone(al, r, over, y);
+}
+
 // Gravity on the floor at a (look_ground_at's, look_ground_in's): its level (look_grav_level), and what the field's contours leave of the floor's colour: every
 // 0.1 g below 1 g and every tenth of a decade above, and the one at 1 g, Earth's gravity, darker and wider. Each is as wide in the picture's pixels
 // anywhere, px of them a pixel (look_floor), fw metres of l; one fades where they crowd: a thin one by the levels a pixel, that of 1 g, a ring
@@ -123,8 +154,7 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 // the line as wide as the still place, all the floor at a length of 2.5 m (issue #400).
 // The field is the length of (f' n_z, (f / r) (e_z - n_z n)). Out in a flat universe all that differs from 1 g is shares of
 // beta / r^3, and beta is any number, nought too, as the throat's length goes: there X and Y are over it, so the line is the same at any beta.
-// On the throat's cylinder f is a cosh(k l), on a fillet f' and f / r come by g_gravtab (WormholeSpace.gravity_table), and that also is of what differs from 1 g:
-// by f itself the line, next to the zone's edge, would be specks. g_grav = (a, k, beta less that of an endless cylinder).
+// In the curved zone it goes by what differs from 1 g too: by f itself the line, next to the zone's edge, would be specks.
 vec2 look_grav_floor(vec4 a, float fw, float px) {
 	float s = inversesqrt(dot(a.xy, a.xy) + g_lift * g_lift);       // 1 / r
 	float c = g_lift * g_lift * s * s, d = dot(a.xy, a.xy) * s * s;         // n_z^2, and the rest of 1
@@ -135,26 +165,10 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 	float l = abs(a.w);
 	if (l < g_prof.w) {
 		// f' and f / r, what they have over 1; dr / dl and what it lacks of 1
-		vec2 f, over;
-		float rise, lack;
-		if (l <= g_prof.z) {
-			float e = exp(g_grav.y * l);
-			f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) * s);
-			over = f - 1.0;
-			rise = 0.0;
-			lack = 1.0;
-		} else {
-			float n = float(textureSize(g_gravtab, 0).x), x = (l - g_prof.z) / (g_prof.w - g_prof.z);
-			vec4 two = textureLod(g_gravtab, vec2((x * (n - 1.0) + 0.5) / n, 0.5), 0.0);
-			float y = clamp(1.0 - (1.0 / s - g_prof.x) / g_prof.y, 0.0, 1.0);
-			float w = y * y * y;
-			w *= 2.0 - w;
-			w *= 2.0 - w;           // 1 - (1 - y^3)^4 to its last digits: it goes to nought by the zone's edge
-			over = w * two.xy + mix(g_beta, g_grav.z, w) * two.zw;
-			f = 1.0 + over;
-			rise = sqrt((1.0 - y) * (1.0 + y));
-			lack = y * y / (1.0 + rise);
-		}
+		vec2 over;
+		float y;
+		vec2 f = look_field_zone(l, 1.0 / s, over, y);
+		float rise = sqrt((1.0 - y) * (1.0 + y)), lack = y * y / (1.0 + rise);
 		vec2 sq = over * (2.0 + over);
 		X = c * sq.x + d * sq.y;
 		Y = (2.0 * (1.0 + c) * (lack + over.x + over.y + over.x * over.y) + rise * ((1.0 + c) * sq.y - 3.0 * c * sq.x)) * s;
