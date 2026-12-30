@@ -10,7 +10,7 @@
     "ZONE_BINS": 192,
     "ZONE_RAY": 6,
     "ZONE_BODY": 6,
-    "ZONE_WAYS_ROWS": 15,
+    "ZONE_WAYS_ROWS": 16,
     "ZONE_QUADS": 32,
     "ZONE_RUN": 4,
     "ZONE_WAY": 7,

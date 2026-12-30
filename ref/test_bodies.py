@@ -834,10 +834,10 @@ def turn_checks(S, passes, rng, bodies):
         got = np.where(got < end, got, np.inf)
         asked += len(chi)
         wound += int((np.isfinite(want) & (want * np.sin(chi) > 2 * math.pi * S.rho0)).sum())
-        def near(a, b, chi):       # as near as a third of a pixel moves it: that is a turn or more, far round and almost across the cylinder
-            both = np.isfinite(a) & np.isfinite(b)
+        def near(a, b, chi):       # on the same turn: how near by on that says shape_checks. Far round and almost across the cylinder a third of a pixel is a turn or more
+            both, sn = np.isfinite(a) & np.isfinite(b), np.sin(chi)
             a, b = np.where(both, a, np.isfinite(a) * 1e9), np.where(both, b, np.isfinite(b) * 1e9)
-            return np.abs(a - b) < 2 * POINT + np.where(both, APART * b / np.maximum(np.abs(np.cos(chi)), 1e-9), 0.0)
+            return np.abs(a - b) < np.where(both, np.maximum(APART * b / np.maximum(np.abs(np.cos(chi)), 1e-9), math.pi * S.rho0 / sn), 1.0)
         k = np.flatnonzero(~near(got, want, chi) & (np.abs(got - end) > 2 * size) & (np.abs(want - end) > 2 * size))
         # (the farther it is the closer by the ray that has it: past a hundred turns a thousandth of a pixel is one turn more or less)
         round8 = [(1, 0), (-1, 0), (0, 1), (0, -1), (.7, .7), (-.7, -.7), (.7, -.7), (-.7, .7)]

@@ -35,7 +35,7 @@ layout(set = 0, binding = 12, std430) buffer ZoneNears {
 	                    // that spins (ZONE_NEAR) that turn's part it is for: its middle less the turn, and half of it; and how far the span's three rays have turned.
 	                    // Last which part of the way next to the body it is, and of how many << 16
 } zn;
-// ZONE_WAYS' rows, ZONE_WAYS_ROWS a stretch, five for each ray: the powers of the place t next to the body, -1..1, of the point (along the
+// ZONE_WAYS' rows, ZONE_WAYS_ROWS a stretch, the last the middle ray's third power of t, and before it five for each ray: the powers of the place t next to the body, -1..1, of the point (along the
 // eye's direction, across it, w) and the metres on; then the metres its piece starts and ends at, how far off the body it passes, and
 // on the cylinder how far along that it goes each turn, else 0. (The metres have no power 2: there is how much further that is off for a metre the centre is further off the
 // eye's direction. And in the fourth row how far it has turned at the least when it comes to the body, in y at the most, and in w by how much the piece ends short of the body, or on the cylinder, which has no end
@@ -45,11 +45,11 @@ layout(set = 0, binding = 18, std430) buffer ZoneWays { vec4 ways[]; };
 // What zone_bodies.gdshader reads of a stretch, ZONE_WAY texels, ZONE_ROW stretches a row: the powers 0, 1 and 2 of the ray's place across its span, x = -1..1,
 // of where the way is next to the body (t = 0): from the body's centre along the eye's direction, to the body's side of that and along w, and how many
 // metres on; (the span's middle and half its width, the slot + 16 the eye + 32 if the body is on the other side of the eye's direction, how many places round there are for cells);
-// (between which x the body may be, how far round there, how far a ray has turned at the most when it comes to the body, a turn on the cylinder more for each); of a stretch that spins the powers of x of one over how far a ray has turned, and how far for the middle of its part;
+// (between which x the body may be, how far round there, how far a ray has turned at the most when it comes to the body, a turn on the cylinder more for each); of a stretch that spins the powers of x of one over how far a ray has turned, and how far for the middle of its part; of any other nought, and the powers of x of how far the way goes along the cylinder each turn (in full: a turn is up to some hundred metres, and many come)
 // and how the way goes there, by t: that is the power 1 of t, with 0 of x
 layout(set = 0, binding = 13, rgba32f) uniform restrict writeonly image2D ways_img;
 // and in half floats, ZONE_WAY_HALF texels: of the powers of t, 1 with 1 and 2 of x, 2 with 0 and 1, by the last about where on the way it enters the body; the powers of x of where the piece starts less the metres on, and of where it ends; and in w of these
-// two and of the power 2 with 0 the powers of x of how far the way goes along the cylinder each turn, else 0. That of a stretch that spins: one over half its part of the turn
+// two and of the power 2 with 0 the power 3 of t. That one of a stretch that spins, which goes without: one over half its part of the turn
 layout(set = 0, binding = 14, rgba16f) uniform restrict writeonly image2D halves_img;
 // The cells, CELL_ROW a row: the stretch, from which of its places round the eye's direction on, the frame's stamp, and over how many of those. And the draw command of the mesh that has ZONE_QUADS of them an instance
 layout(set = 0, binding = 15, rgba32f) uniform restrict writeonly image2D cells_img;
@@ -340,7 +340,8 @@ void main() {
 			vec3 round3 = (at_l - turn2) / (g_prof.x * g_prof.x * winding * winding + 1.0);
 			float goes = 0.5 * max(abs(round3.z - round3.x), max(abs(round3.y - round3.x), abs(round3.z - round3.y)));
 			if (any(greaterThanEqual(abs(at_l - turn2) + q.reach * winding, vec3(GEO_PI)))) goes = 0.0;
-			float parts = max(uneven * exp2(log2(2000.0 * along / far + 1.0) / 3.0), goes * exp2(log2(320.0 * g_prof.x / (far + 0.1)) / 3.0));
+			// (each goes by the third power of how many parts there are, and the two add up)
+			float parts = exp2(log2(uneven * uneven * uneven * (2000.0 * along / far + 1.0) + goes * goes * goes * 320.0 * g_prof.x / (far + 0.1) + 1e-6) / 3.0);
 			parts = clamp(ceil(parts), 1.0, 16.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false),
 					vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, turn2), vec3(0.0), bent);
@@ -473,8 +474,10 @@ void main() {
 	vec4 a2 = (far - near) * 1.41421356, a3 = (dfar - dnear) * 1.41421356;
 	uint at = uint(ZONE_WAYS_ROWS) * n + 5u * j;
 	ways[at] = near - 0.1464466 * a2;
-	// (the third power as nearly as a line can: a quarter of it is left out, which is along the way)
+	// (with the third power as nearly as a line can: a quarter of it is left out here, and each pixel has it in full. The way of a plane goes off along itself by it, but on
+	// the cylinder one goes round and along, and by the third power goes only round)
 	ways[at + 1u] = dnear + 0.6035534 * a3;
+	if (j == 1u) ways[uint(ZONE_WAYS_ROWS) * n + 15u] = a3;
 	ways[at + 2u] = vec4(a2.xyz, (code >> 8 & 1u) != 0u ? -beside.y : beside.y);
 	// (at the least so far it has turned when it comes to the body)
 	float wide = 2.0 * geo_asin(min(0.5 * q.reach / sqrt(max(g_prof2.z * length(q.C.xyz), GEO_TINY20)), 1.0));
@@ -756,13 +759,15 @@ void main() {
 	imageStore(ways_img, to + ivec2(3, 0), vec4(middle, half_, float(i + 16u * v + (other < 0.0 ? 32u : 0u)), float(many)));
 	float latest = max(ways[uint(ZONE_WAYS_ROWS) * n + 3u].y, max(ways[uint(ZONE_WAYS_ROWS) * n + 8u].y, ways[uint(ZONE_WAYS_ROWS) * n + 13u].y));
 	imageStore(ways_img, to + ivec2(4, 0), vec4(xs, wide, latest));
-	imageStore(ways_img, to + ivec2(5, 0), spin);
-	imageStore(ways_img, to + ivec2(6, 0), a1);
+	imageStore(ways_img, to + ivec2(5, 0), spins ? spin : vec4(0.0, wound));
+	vec4 a3 = spins ? vec4(0.0) : ways[uint(ZONE_WAYS_ROWS) * n + 15u];
+	a3 = vec4(side.xyz * a3.xyz, 0.0);
+	imageStore(ways_img, to + ivec2(6, 0), a1 - 0.75 * a3);
 	imageStore(halves_img, half_to, b1);
 	imageStore(halves_img, half_to + ivec2(1, 0), c1);
-	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : wound.z));
+	imageStore(halves_img, half_to + ivec2(2, 0), vec4(side.xyz * a2.xyz, spins ? 1.0 / part.y : a3.z));
 	imageStore(halves_img, half_to + ivec2(3, 0), vec4(side.xyz * b2.xyz, enters));
-	imageStore(halves_img, half_to + ivec2(4, 0), lo);
-	imageStore(halves_img, half_to + ivec2(5, 0), hi);
+	imageStore(halves_img, half_to + ivec2(4, 0), vec4(lo.xyz, a3.x));
+	imageStore(halves_img, half_to + ivec2(5, 0), vec4(hi.xyz, a3.y));
 }
 #endif

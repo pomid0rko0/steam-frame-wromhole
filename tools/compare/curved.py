@@ -104,7 +104,8 @@ SPARE = 0.99            # of the distance to a body counts for leaving it out of
                         # is for the steps' error and the boxes' axes, rounded to float32
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
-RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
+RAY_MAX = 300000.0      # m along a ray at most (the cylinder's jumps make a long one cheap: in one of 80 m those within a pixel of straight across
+                        # it wind past what 30 km do not show)
 MAX_COLOUR = 3          # of 255, any channel: the GPU's float32 and the picture's 8 bits. For the eye that is next to nothing: as much
                         # is 4% of the light of a body in the sun (170 of 255) and 13% of one in the dark (40)
 NEXT = 1                # px: a pixel's colour is one of those that must be as near, or between them (Near)

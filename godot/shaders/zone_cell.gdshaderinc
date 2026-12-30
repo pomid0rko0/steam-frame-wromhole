@@ -60,12 +60,14 @@ const float ZONE_ON = 1e-4;     // m
 // The point is on the body to that, and next to the eye or in a narrow throat to a tenth of a pixel (pixel: how wide one is, radians; however far round, two rays go
 // no more than the throat's radius apart for each radian between them)
 float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
-bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float t1, float pixel, out vec4 p, out vec4 d, out float way) {
+bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float t1, float pixel, out vec4 p, out vec4 d, out float way) {
 	float t = t0, half_ = abs(size), in_, out_;
 	bool leaves = false, on = false, again = t1 > -2.0;
 	for (int i = 0; i < 7; i++) {
-		p = a0 + t * (a1 + t * a2);
-		d = a1 + 2.0 * t * a2;
+		// (and how it bends there)
+		vec4 bends = a2 + 3.0 * t * a3;
+		p = a0 + t * (a1 + t * (a2 + t * a3));
+		d = a1 + t * (a2 + bends);
 		float r2 = dot(p, p);
 		if (i > 0) {
 			vec4 a = abs(p);
@@ -75,13 +77,13 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, floa
 		if (size < 0.0) {
 			// a cube is between two planes across each of its axes, and so along the normal of the space
 			vec4 g = 1.0 / (d + 1.7e-7), c = -p * g, w = half_ * abs(g), near = c - w, far = c + w;
-			g *= a2;
+			g *= bends;
 			near -= near * clamp(near * g, -0.25, 0.25);
 			far -= far * clamp(far * g, -0.25, 0.25);
 			in_ = max(max(near.x, near.y), max(near.z, near.w));
 			out_ = min(min(far.x, far.y), min(far.z, far.w));
 		} else {
-			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, a2)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
+			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, bends)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
 			in_ = b - r;
 			out_ = q < 0.0 ? in_ + 5.0 * q : b + r;
 			if (g < 0.0) {
@@ -197,7 +199,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body, and that turn. 0: it does not wind
-bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float t0, float winds, vec4 w, float pixel, out vec4 p, out vec4 d, out float way, out float turn) {
+bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float winds, vec4 w, float pixel, out vec4 p, out vec4 d, out float way, out float turn) {
 	// (a way that bends may come to a body though its line from there does not, and next to a body's outline a hair of a bend is as much: so then once more from the
 	// other half of it)
 	float t1 = t0 < 0.2 ? 0.6 : -0.6;
@@ -214,12 +216,12 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 m, float
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((m.z - m.x - m.w) / len)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1, a2, m, winds, w, len, n, last, sure, t1)) return false;
+			if (!zone_first(size, a0, a1 + 0.75 * a3, a2, m, winds, w, len, n, last, sure, t1)) return false;
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
 	for (int i = 0; i < 160; i++) {
-		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, p, d, way)) {
+		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, p, d, way)) {
 			turn = n;
 			if (n - before < 1.5) return true;
 			met = n;
@@ -256,7 +258,8 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	vec4 at = q0 + x * (q1 + x * q2) + vec4(0.0, 0.0, 0.0, longer), b1 = h0 + x * (h1 + x * h2), b2 = h3 + x * h4;
 	float from = at.w + h5.x + x * (h5.y + x * h5.z), to = at.w + h6.x + x * (h6.y + x * h6.z);
 	vec4 a0 = at.x * en + at.y * t + (span.w * t - side) + at.z * w;
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, vec4(at.w, from, to, b1.w), h4.w, spin.x > 0.0 ? 0.0 : h5.w + x * (h6.w + x * h3.w), w, pixel, p, d, way, turn);
+	vec3 b3 = spin.x > 0.0 ? vec3(0.0) : vec3(h5.w, h6.w, h3.w);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, b3.x * en + b3.y * t + b3.z * w, vec4(at.w, from, to, b1.w), h4.w, spin.x > 0.0 ? 0.0 : spin.y + x * (spin.z + x * spin.w), w, pixel, p, d, way, turn);
 }
 // How that point goes with the ray. To the next pixel a ray turns by some angle further off the eye's direction, and then the point goes by across a radian; and
 // round that direction, and then by far times what its unit vector across it changes by. (Both as if the way were as long there: it goes on along d to the body)
@@ -270,14 +273,14 @@ void zone_goes(vec4 t, float along, vec4 span, vec4 spin, vec4 q0, vec4 q1, vec4
 		per *= -all_ * all_ * (spin.y + 2.0 * x * spin.z) * h3.w;
 		x = (turned - 6.28318530717959 * floor(turned / 6.28318530717959 + 0.5)) * h3.w;
 	} else {
-		winds = h5.w + x * (h6.w + x * h3.w);
-		winds_by = h6.w + 2.0 * x * h3.w;
+		winds = spin.y + x * (spin.z + x * spin.w);
+		winds_by = spin.z + 2.0 * x * spin.w;
 	}
 	vec4 at = q0 + x * (q1 + x * q2), b1 = h0 + x * (h1 + x * h2);
 	float s = (way - at.w - longer - turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds) * (winds == 0.0 ? 0.0 : 1.0)) / b1.w;
 	vec4 by = per * (q1 + 2.0 * x * q2 + s * (h1 + 2.0 * x * h2 + s * h4));
 	by.z += per * turn * winds_by;
-	far = span.w + at.y + s * (b1.y + s * (h3.y + x * h4.y));
+	far = span.w + at.y + s * (b1.y + s * (h3.y + x * h4.y + (spin.x > 0.0 ? 0.0 : s * h6.w)));
 	across = by.x * en + by.y * (t / max(off, GEO_TINY20)) + by.z * w;
 }
 // How far that point goes by the time the ray does so much of its direction, t and along, on to dt and dalong
