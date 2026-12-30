@@ -425,11 +425,10 @@ func _numbers() -> void:
 
 
 ## The throat's length or height changed. Hide the field lines, stale now, until _lines_ready has them for the
-## latest shape.
+## latest shape. The bodies' places are to be told anew before the next frame (Main.draw_toys).
 func space_changed() -> void:
 	_numbers()
 	_floor_material()
-	_upload_lens(_lens_toys[0], _lens_toys[1])
 	_tail_on = zone_count != Vector2i.ZERO and space.Lc > 0.0
 	_tail_visible()
 	_lines_want = 0.0

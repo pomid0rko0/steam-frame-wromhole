@@ -65,6 +65,7 @@ func _initialize() -> void:
 	_riding()
 	_jumping()
 	_pushed_together()
+	_raised()
 	_supports()
 	_pinched_clearance()
 	_moving_floor()
@@ -150,9 +151,10 @@ func _moving_floor() -> void:
 	U.check("moving the throat leaves flat ground in place", drift < 1e-5, "drift %s m" % _e(drift))
 	U.check("feet follow their support until it disappears", support and pose < 1e-5, "pose %s" % _e(pose))
 	U.check("the moving floor keeps out of the head", clearance >= Viewer.HEAD_CLEAR - 1e-5, "%.6f m" % clearance)
-	# after the physics, as they are drawn (Main._drawn): it leaves a cube pushed over a bent floor that does not move up to 0.95 mm in
-	# it, and takes one no deeper than this for lying (BallWorld._stands)
-	U.check("the moving floor gets no deeper into a ball and a box than one at rest", gap >= -2.0 * BallWorld.SLOP, detail)
+	# after the physics, as they are drawn (Main._drawn). A millimetre is less than a pixel of the headset's (110 degrees over 2160)
+	# from 0.76 m on, and a toy on the floor is farther from the eyes of who stands. The physics lets a cube so deep where the floor
+	# does not move, too
+	U.check("the moving floor gets no deeper into a ball and a box than one at rest", gap >= -BallWorld.DEEP, detail)
 
 
 func _cuts() -> void:
@@ -811,6 +813,38 @@ func _pushed_together() -> void:
 	# the solver sees a cube's corners and the middles of its edges: two edges across each other it may leave a centimetre or two so,
 	# and did when all in the zone were woken by every step of the row
 	U.check("... and are out of each other 2 s after the row is let go", left <= 0.03, "%.1f mm" % (1e3 * left))
+
+
+## All the game's toys on the floor round a throat closed below, and the row held up to where it is an opening over a flat floor. As
+## the centre passes the throat's radius over the floor, what lay in it comes out under the mouth, through one narrow place: the
+## toys push each other there, and none may be pushed into the floor.
+func _raised() -> void:
+	var deep := 0.0
+	var where := ""
+	for turn: float in [0.0, 1.0, 2.0]:
+		var s := WormholeSpace.new(3.0, 5.0, 1.0, -1.0)
+		var toys := Toys.new(s, scene)
+		var world := toys.world
+		for i in BallWorld.MAX_BALLS + BallWorld.MAX_CUBES:
+			var xy := Vector2(1.5 + 3.5 * (i + 0.5) / 14.0, 0.0).rotated(2.4 * i + turn)
+			if i % 7 < 4:
+				toys.ball_on_floor(1.0, xy, 0.2, Color.RED)
+			else:
+				toys.cube_on_floor(1.0, xy, 0.25, i, Color.RED)
+		for i in 300:
+			world.step(1.0 / 144.0, [])
+		while s.lift < 5.0 - 1e-6:
+			var old := s.lift
+			s.lift = minf(old + 0.02, 5.0)
+			world.shifted(old)
+			for i in 3:
+				world.step(1.0 / 144.0, [])
+				for b: BallWorld.Body in world.balls + world.cubes:
+					var d := -world._gap([b.l, b.n, BallWorld._carried(b)], b)
+					if d > deep:
+						deep = d
+						where = "%s, the centre at %.2f m" % ["a cube" if b is BallWorld.Cube else "a ball", s.lift]
+	U.check("the throat raised from under all the toys: none is pushed into the floor", deep <= BallWorld.DEEP + 2e-4, "%.2f mm: %s" % [1e3 * deep, where])
 
 
 ## How deep two cubes are in each other: the least way out along an axis of theirs.

@@ -109,7 +109,14 @@ func _pre_draw_viewport(_render_target: RID) -> bool:
 	return shows
 
 
+## Paces the game as OpenXR does (FrameRate): then the toys' physics runs as the frame is submitted, before the menu and the hands of
+## the next one, and not after them as on a desktop (Main._drawn). A test in the desktop's order says nothing of what
+## the headset shows as the throat or the toys change.
 func _end_frame() -> void:
+	for n in (Engine.get_main_loop() as SceneTree).root.get_children():
+		var main := n as Main
+		if main and main.rate and main.rate.trace.current and main.rate.trace.current.paced_ns == 0:
+			main.rate.trace.current.paced_ns = roundi(1e9 * main.get_process_delta_time())
 	if at_end.is_valid():
 		at_end.call()
 
