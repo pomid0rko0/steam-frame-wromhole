@@ -101,7 +101,7 @@ func _freeze() -> void:
 	main.process_mode = Node.PROCESS_MODE_DISABLED
 	main.menu.visible = false
 	var r := main.renderer
-	for inst in r._zone_inst + [r._line_inst]:
+	for inst in r._zone_inst + [r._line_inst] + r._trial_inst + [r._trial_line]:
 		RenderingServer.instance_set_visible(inst, true)
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:

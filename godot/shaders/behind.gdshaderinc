@@ -10,8 +10,21 @@
 // A body in the zone stands on the floor, and may stick out past what else the quad shows. Between texels the way is filtered as the colour
 // is, or the line where they meet would be as jagged as the texels are coarse. to: from the eye to the
 // point, as long as the light's way.
-bool behind_background(vec3 to, vec2 pixel, int v) {
-	vec4 w0 = texelFetch(fov_warp, ivec2(0, v), 0), w1 = texelFetch(fov_warp, ivec2(1, v), 0);
+// TRIAL: OFF asks only with the floor in the zone (main's floor_hides), FLAT has the eye's two rows from the vertices
+#ifdef TRIAL_OFF
+uniform bool floor_hides = false;
+#define TRIAL_ASKS floor_hides &&
+#else
+#define TRIAL_ASKS
+#endif
+#ifdef TRIAL_FLAT
+varying flat vec4 v_w0;
+varying flat vec4 v_w1;
+#define TRIAL_ROWS v_w0, v_w1
+#else
+#define TRIAL_ROWS texelFetch(fov_warp, ivec2(0, int(VIEW_INDEX)), 0), texelFetch(fov_warp, ivec2(1, int(VIEW_INDEX)), 0)
+#endif
+bool behind_background(vec3 to, vec2 pixel, vec4 w0, vec4 w1, int v) {
 	return length(to) > textureLod(fov_tex, vec3(fov_place(pixel - w0.xy, w0, w1) / w1.zw, float(v)), 0.0).a;
 }
 #else
@@ -32,6 +45,9 @@ bool behind_quad(float way, vec2 pixel, vec4 w0, vec4 w1, int v) {
 	ivec3 at = ivec3(ivec2(fov_place(pixel - w0.xy, w0, w1)), v);
 	float to = texelFetch(fov_tex, at, 0).a, near = way * (1.0 - BEHIND_NEARER);
 	if (to >= near) return false;
+#ifdef TRIAL_ONE
+	return true;
+#endif
 	const ivec3 X = ivec3(1, 0, 0), Y = ivec3(0, 1, 0);
 	vec4 next = abs(vec4(texelFetch(fov_tex, at + X, 0).a, texelFetch(fov_tex, at - X, 0).a, texelFetch(fov_tex, at + Y, 0).a, texelFetch(fov_tex, at - Y, 0).a) - to);
 	return to + min(next.x, next.y) + min(next.z, next.w) < near;

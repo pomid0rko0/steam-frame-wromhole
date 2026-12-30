@@ -152,6 +152,10 @@ varying vec3 v_way;     // from the eye to the point, in the camera's space: as 
 #endif
 
 void vertex() {
+#ifdef TRIAL_FLAT
+	v_w0 = texelFetch(fov_warp, ivec2(0, int(VIEW_INDEX)), 0);
+	v_w1 = texelFetch(fov_warp, ivec2(1, int(VIEW_INDEX)), 0);
+#endif
 	vec4 P;
 #ifndef CUBE
 	vec4 nrm;
@@ -433,7 +437,7 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off || behind_background(v_way, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+	if (off || (TRIAL_ASKS behind_background(v_way, FRAGCOORD.xy, TRIAL_ROWS, int(VIEW_INDEX)))) discard;
 #endif
 	ALBEDO = col;
 #endif

@@ -174,6 +174,8 @@ func _setup_materials() -> void:
 		beam_mats.append(m)
 	foveation.sample_mats = [floor_mat, arrow_mat, beam_mats[0], beam_mats[1]]
 	foveation.sample_mats.append_array(zone_mats)
+	_trial_setup()
+	foveation.sample_mats.append_array(_trial_mats)
 
 
 func _ready() -> void:
@@ -221,6 +223,9 @@ func _ready() -> void:
 		RenderingServer.instance_geometry_set_material_override(inst, zone_mats[draw].get_rid())
 		_zone_mm.append(mm)
 		_zone_inst.append(inst)
+	for v in 2:
+		for draw in zone_mats.size():
+			_trial_inst.append(_trial_instance(_zone_mm[draw], _trial_mats[v * zone_mats.size() + draw], play))
 	_zone_commands()
 	for mm in [balls, cubes]:
 		play.add_child(mm)
@@ -239,6 +244,9 @@ func _ready() -> void:
 	arrow_mat.set_shader_parameter("line_data", zone_sections.line_data_tex)
 	arrow_mat.set_shader_parameter("line_list", zone_sections.line_list_tex)
 	RenderingServer.instance_geometry_set_material_override(_line_inst, arrow_mat.get_rid())
+	_trial_line = _trial_instance(_line_mm, _trial_mats[-1], play)
+	for p: String in ["line_view", "line_data", "line_list"]:
+		_trial_mats[-1].set_shader_parameter(p, arrow_mat.get_shader_parameter(p))
 	_arrows_shown(false)
 	var ribbon := _beam_mesh()
 	# below the floor at the start, where nothing of it is seen, until a hand points
@@ -259,6 +267,7 @@ func _process(delta: float) -> void:
 	_lines_ready()
 	_lines_commands()
 	_zone_commands()
+	_trial_turn()
 	if _warm > 0:
 		_warm -= 1
 		_arrows_shown(_warm > 0 or (gravity_view == 2 and not lines_stale()))
@@ -269,11 +278,57 @@ func _process(delta: float) -> void:
 			set_dark(0.0)
 
 
+# TRIAL, not to be merged: the same frames of one run by four sets of the 3D pass's shaders in turn, TRIAL_FRAMES each:
+# 0 as they are; 1 the zone's bodies ask the texture only with the floor in the zone (as main); 2 they ask always, with the eye's
+# rows of the warp from the vertices; 3 the field lines ask one texel, not its neighbours (as main). Each line "tf" of the log has
+# the frame (draw=), so its set.
+const TRIAL_FRAMES := 36
+var _trial := 0
+var _trial_mats: Array[ShaderMaterial] = []
+var _trial_inst: Array[RID] = []
+var _trial_line: RID
+
+
+func _trial_setup() -> void:
+	for kind: String in ["_off", "_flat"]:
+		for m in zone_mats:
+			var t: ShaderMaterial = m.duplicate()
+			t.shader = load(m.shader.resource_path.replace(".gdshader", kind + ".gdshader"))
+			_trial_mats.append(t)
+	var line: ShaderMaterial = arrow_mat.duplicate()
+	line.shader = load("res://shaders/arrows_one.gdshader")
+	_trial_mats.append(line)
+
+
+func _trial_instance(mm: RID, m: ShaderMaterial, play: Node3D) -> RID:
+	var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)
+	RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
+	RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
+	RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+	RenderingServer.instance_geometry_set_material_override(inst, m.get_rid())
+	return inst
+
+
+func _trial_turn() -> void:
+	var now := (Engine.get_frames_drawn() / TRIAL_FRAMES) % 4
+	if now == _trial:
+		return
+	_trial = now
+	for k in zone_mats.size():
+		_trial_mats[k].set_shader_parameter("floor_hides", space.floor_in_zone())
+	if _warm == 0:
+		_zone_visible()
+		_arrows_shown(arrows_shown)
+
+
 ## The meshes of the kinds of bodies there are in the zone, and whether their images past the meshes' are worked out.
 func _zone_visible() -> void:
 	zone_sections.tail_on = tail_shown and zone_count != Vector2i.ZERO and space.Lc > 0.0
 	for k in _zone_inst.size():
-		RenderingServer.instance_set_visible(_zone_inst[k], _warm > 0 or zone_count[ZONE_LODS[k % ZONE_LODS.size()][0]] > 0)
+		var on: bool = _warm > 0 or zone_count[ZONE_LODS[k % ZONE_LODS.size()][0]] > 0
+		RenderingServer.instance_set_visible(_zone_inst[k], on and (_warm > 0 or _trial % 3 == 0))
+		for v in 2:
+			RenderingServer.instance_set_visible(_trial_inst[v * _zone_inst.size() + k], on and (_warm > 0 or _trial == v + 1))
 
 
 ## The zone meshes' draw commands to zone_sections, once they are there.
@@ -311,6 +366,7 @@ func materials() -> Array[ShaderMaterial]:
 	var out: Array[ShaderMaterial] = [ball_mat, cube_mat]
 	out.append(arrow_mat)
 	out.append_array(zone_mats)
+	out.append_array(_trial_mats)
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out
@@ -378,7 +434,7 @@ func _exit_tree() -> void:
 	var commands := _line_commands_old
 	for mm in _zone_mm + [_line_mm]:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	for r in _zone_inst + _zone_mm + [_line_inst, _line_mm]:
+	for r in _zone_inst + _trial_inst + [_trial_line] + _zone_mm + [_line_inst, _line_mm]:
 		RenderingServer.free_rid(r)
 	for fx in [space_eyes, foveation, zone_sections]:
 		fx.release()
@@ -424,6 +480,7 @@ func _lines_set(chunks: Dictionary) -> void:
 	RenderingServer.multimesh_set_mesh(_line_mm, _line_mesh.get_rid())
 	if old.is_valid():
 		RenderingServer.instance_set_base(_line_inst, _line_mm)
+		RenderingServer.instance_set_base(_trial_line, _line_mm)
 		# Godot forgets its draw command (_exit_tree). ZoneSections writes it until it has the new one's.
 		_line_commands_old.append(RenderingServer.multimesh_get_command_buffer_rd_rid(old))
 		RenderingServer.free_rid(old)
@@ -448,7 +505,8 @@ func _lines_commands() -> void:
 ## The field lines shown or not, and their places in the view worked out (ZoneSections' LINES) or not.
 func _arrows_shown(on: bool) -> void:
 	arrows_shown = on
-	RenderingServer.instance_set_visible(_line_inst, on)
+	RenderingServer.instance_set_visible(_line_inst, on and (_warm > 0 or _trial != 3))
+	RenderingServer.instance_set_visible(_trial_line, on and (_warm > 0 or _trial == 3))
 	zone_sections.set_lines_shown(on)
 
 
