@@ -13,12 +13,12 @@
 // LINE_SQUARES: which of their squares of 2 x 2 texels. LINE_TEXELS: those squares, two rays for each, over what the texture shows and up to it. Most squares show no line, and
 // a ray costs the headset more than all that tells so.
 
-// s + phi along each line but the axis's (line_way), at LINE_NODES places even in line_node. LINE_NODES: FieldLines.NODES
+// s + phi along each line but the axis's, s the way along it and phi the potential, at LINE_NODES places even in line_node. LINE_NODES: FieldLines.NODES
 layout(set = 1, binding = 0, std430) buffer LineArcs {
 	float arcs[];
 };
-// The rays through the tiles' corners, LINE_TURNS places each, one a half turn (LineCorner, eight half floats). After more half turns (FieldLines.TURNS) a pixel is far wider
-// than a line, and crossings are not drawn
+// The rays through the tiles' corners, LINE_TURNS places each, one a half turn (LineCorner, eight half floats). Those after more half turns (FieldLines.TURNS) are not drawn:
+// in the app's throat they are over 70 m away, and a pixel of the headset is wider than a line there
 layout(set = 1, binding = 1, std430) buffer LineRays {
 	uvec4 corners[];
 };
@@ -33,6 +33,7 @@ layout(set = 1, binding = 2, std430) buffer LineLists {
 #define LINE_MORE_LIST 2u
 #define LINE_OFF 0.2             // how much of the second differences at a tile's corners its squares may be off by
 #define LINE_BOW 0.05            // and of how much the corners' rays turn on
+#ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
 // Where a list's items are: as many places as there are tiles, then 16 times that, filled by the squares' two lists from either end. A tile: TILE_AT's, TILE_EYE's, the half
 // turns from the bit 21 on. A square: x | y << 11 | eye << 22 | the half turns << 23
@@ -40,6 +41,7 @@ uint line_item(uint list, uint n) {
 	uvec2 nt = line_tiles_n(0u);
 	return list == LINE_TILE_LIST ? n : list == LINE_ONE_LIST ? 2u * nt.x * nt.y + n : 34u * nt.x * nt.y - 1u - n;
 }
+#endif
 #if defined(LINE_TILES) || defined(LINE_SQUARES)
 // Adds n to a list, and gives which the first of them is
 uint line_add(uint list, uint n) {

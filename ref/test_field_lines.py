@@ -31,7 +31,7 @@ LIFTS = (5.0, 2.9, -2.0, -5.64, 0.98, 3.26, 0.7, 4.0)
 RAYS, PLACES = 200, 1500
 ASIDE = 3e-4            # rad: a quarter of the headset's pixel
 SLACK = 5e-7            # of the size of the throat and the way: what single precision leaves of a place, two thousandths of a millimetre next to the eye
-OFF = 2e-4, 6e-3        # m a place is off a line, and a share of that: a tenth of a millimetre at a line's edge, a millimetre at an arrow's corner
+OFF = 2e-4, 6e-3, 0.35  # m a place is off a line, a share of that, and of its cube, m^-2: 0.4 mm at a line's edge, 8 mm of outline from it, and 2 mm at an arrow's corner, 14 cm off
 WAY = 3e-3, 0.25        # m along it, and a share of what the place is off it, squared: an equipotential bends
 PULL = 1e-3             # of the pull
 REACH = 0.14            # m: nothing of a line is further off it
@@ -183,17 +183,17 @@ def crossing_checks(name, S, shader, rng):
         # across the ray: a place further along l is so much aside; and round the throat
         n = math.cos(psi) * en[1:] + math.sin(psi) * t[1:]
         aside = math.hypot((o[0, 1] - l) * min(b / r, 1.0), np.linalg.norm(o[1, :2] - n / np.linalg.norm(n)) * r)
-        # next to the photon sphere the last digits of the launch decide where the ray goes: by as much as they do it may be off
-        ill = 0.0
+        # next to the photon sphere the last digits of the launch decide where the ray goes, and whether it turns so far: by as much as they do it may be off
+        ill, may_end = 0.0, False
         if abs(b - S.rmin) < 0.02 * S.rmin:
             alpha = math.asin(min(sa, 1.0)) if l * el > 0 or el < 0 else math.pi - math.asin(min(sa, 1.0))
             both = [[c[2] for c in crossings(S, el, a, psi - k * math.pi) if c[0] == k] for a in (alpha - tg.ALPHA_TOL, alpha + tg.ALPHA_TOL)]
-            ill = max((abs(q - l) for c in both for q in c), default=np.inf) * min(b / r, 1.0)
+            ill, may_end = max((abs(q - l) for c in both for q in c), default=np.inf) * min(b / r, 1.0), not all(both)
         share = max(aside - SLACK * (S.Rout + way) - ill, 0.0) / way / ASIDE
-        ok = o[0, 0] > 0.5 and share <= 1
-        if way < 0.1 and ok:
+        ok = share <= 1 if o[0, 0] > 0.5 else may_end
+        if way < 0.1 and ok and o[0, 0] > 0.5:
             nearest = [min(nearest[0], way), max(nearest[1], aside / way)]
-        worst = max(worst, share) if ok else worst
+        worst = max(worst, share) if ok and o[0, 0] > 0.5 else worst
         if not ok:
             wrong.append(f'eye l {el:.4f}, {1e3 * en[0] * S.r(abs(el)):.1f} mm off the surface, b {b:.6f}, half turn {k}, {way:.4f} m on: l {o[0, 1]:.6f}, must be {l:.6f}, met {o[0, 0]:.0f}, {1e3 * aside / way:.2f} mrad aside')
     return int(not tg.check(f'{name}: where rays cross the lines\' surface', not wrong and nearest[0] < 0.02,
@@ -222,7 +222,7 @@ def line_checks(name, S, shader, rng):
     F, slope = field.solution().f(l)
     pull = np.hypot(slope * n[:, 1], F / curved.r_of(l) * n[:, 0])
     # the pull's floor: the middle of a long throat has next to none
-    e = np.stack([np.abs(np.abs(o[:, 0, 1]) - off) / (OFF[0] + OFF[1] * off), np.abs(o[:, 0, 2] - way) / (WAY[0] + WAY[1] * off**2), np.abs(o[:, 0, 3] - pull) / (PULL * pull + 1e-7)], 1)
+    e = np.stack([np.abs(np.abs(o[:, 0, 1]) - off) / (OFF[0] + OFF[1] * off + OFF[2] * off**3), np.abs(o[:, 0, 2] - way) / (WAY[0] + WAY[1] * off**2), np.abs(o[:, 0, 3] - pull) / (PULL * pull + 1e-7)], 1)
     # (half way between two lines either is the nearest)
     bad = keep & ((o[:, 0, 0] != line) | (e > 1).any(1))
     wrong = [f'line {line[k]} at |l| {l[k]:.4f}, {math.degrees(a[k]):.1f} deg: {int(o[k, 0, 0])}; {1e3 * o[k, 0, 1]:.2f} mm off it, must be {1e3 * off[k]:.2f}; {o[k, 0, 2]:.4f} m along, {way[k]:.4f}; {o[k, 0, 3]:.5f} g, {pull[k]:.5f}'

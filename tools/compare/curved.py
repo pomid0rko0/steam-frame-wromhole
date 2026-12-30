@@ -97,7 +97,8 @@ SURE_DIM = 0.8          # nor those that may as well be dark edges as not, so th
 MAX_DIM = 0.05          # and as much more or less light the pixels of one may have in all, and FEW of them any (right ones up to 0.6 of that)
 MAX_ODD = 0.1           # of a body's pixels where it is thin and those next to them, and FEW, may be of a colour not next to them (right ones
                         # up to 0.75 of that),
-MIN_THIN = 200          # px: and of as many it is tried with dashes there, 0.4 of which are such
+MIN_THIN = 200          # px: and of as many it is tried with dashes there,
+DASHES = 0.3, 1.7       # of its light, dark and light, where 0.4 of them and more are of a colour not next to them then
 MAX_LOOSE = 0.25        # and as much of it at most by texels the eye's last digits decide
 MIN_CHANGED = 100       # px: a body moved or of another size is tried where that changes as many, and
 MIN_ROUND = 0.6         # as much of its outline
@@ -1220,7 +1221,8 @@ def check_bodies(of, bodies, img, show, fine):
     if faults:
         # spoiling it more may mend it
         return False
-    if len(bodies.names) == 1:
+    if not (bodies.number >= 0).any():
+        # (whether there have to be any the test says: unseen)
         return True
     tried = [(name, bodies.wrong(bad, fine & (bad == show), any=True)[0]) for name, bad in bodies.spoiled(show)]
     if tinted >= MIN_CHANGED:
@@ -1584,14 +1586,17 @@ class Bodies:
         yield ' at its rim', np.where(pixels >= RIM, off, 0.0), (pixels >= RIM) & (least >= SURE_DIM * most)
         excused = self.beside >= 0
         pixels, odd = (np.r_[np.zeros(n), np.bincount(self.beside[q], minlength=n) @ self.of_body] for q in (excused, excused & any_channel((img < self.close[0]) | (img > self.close[1]))))
-        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), pixels >= MIN_THIN
+        # (in dashes, darker's, half of them are dark and half light: where that is a colour next to them it says nothing)
+        dark, light = (srgb(k * linear(np.clip(q, 0, 255) / 255)) for k, q in zip(DASHES, (self.most, self.least)))
+        telling = np.r_[np.zeros(n), np.bincount(self.beside[excused & (any_channel(dark < self.close[0]) | any_channel(light > self.close[1]))], minlength=n) @ self.of_body]
+        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), (pixels >= MIN_THIN) & (telling >= 2 * (FEW + MAX_ODD * pixels))
 
     def darker(self, img):
         """The picture spoiled for each of these: the bodies a tenth darker, and no less than by DARKER of 255; with half their light
         at their rims; and where they are thin in dashes, as much lighter as darker."""
         light, dashes = linear(img / 255), np.add.outer(np.arange(H), np.arange(W)) // 4 % 2
         for here, dim, how in ((self.number >= 0, np.minimum(srgb(0.9 * light), np.maximum(img - DARKER, 0)), 'a tenth darker'), (self.lit_rim, srgb(0.5 * light), 'half as light at its rim'),
-                               (self.beside >= 0, srgb((0.3 + 1.4 * dashes[..., None]) * light), 'in dashes where it is thin')):
+                               (self.beside >= 0, srgb(np.where(dashes[..., None], DASHES[1], DASHES[0]) * light), 'in dashes where it is thin')):
             yield how, np.where(here[..., None], dim, img).round()
 
     def outlines(self, number):

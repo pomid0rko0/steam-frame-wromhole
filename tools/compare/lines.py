@@ -131,7 +131,7 @@ class Shown:
             right, down = back.steps(X)
             bent = np.nan_to_num(back.bent(X), nan=np.inf)       # (a neighbour whose ray never crosses there: it is at the horizon)
             middle = back.middle(np.c_[np.where(there, l, np.nan), n])
-            on = there & (way < far) if hidden != 'veiled' else there & (way > 1.01 * far + 0.05)
+            on = there & (hidden == 'sunk' or (way > 1.01 * far + 0.05 if hidden else way < far))
             with np.errstate(invalid='ignore'):
                 on &= np.abs(X[:, 0]) < rays.Rout + REACH + 1
             i = np.flatnonzero(on)
