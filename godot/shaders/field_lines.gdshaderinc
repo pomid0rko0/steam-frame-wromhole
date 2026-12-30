@@ -65,6 +65,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 shared float s_rate[LINE_NODES];
 void main() {
 	uint line = gl_WorkGroupID.x + 1u;
+	if (int(line) > line_count()) return;
 	float s = line_start(float(line));
 	for (uint k = gl_LocalInvocationIndex; k < uint(LINE_NODES); k += 64u) {
 		float t = 2.0 * float(k) / float(LINE_NODES - 1) - 1.0, x = t / sqrt(max(1.0 - t * t, 1e-12));
@@ -211,6 +212,33 @@ float line_index(float level) {
 	return level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
 }
 
+// The line nearest to a place (|l| = al, n.yz = n; r, dr / d|l| (rise) and the field F there), the axis's 0: how far off it that is, outward, and how far along it (m); which way the one and the
+// other grow, along |l| and round the throat from the top (unit)
+int line_near(float al, float r, float rise, vec2 n, vec2 F, out float off, out float way, out vec2 across, out vec2 along) {
+	float sina = abs(n.x);
+	if (n.y > 0.0 && r * sina <= 0.5) {
+		off = r * sina;
+		way = line_top() - g_prof2.x + g_prof.w - al;
+		across = normalize(vec2(rise * sina, n.y));
+		along = vec2(-across.y, across.x);
+		return 0;
+	}
+	float pull = line_pull(F, n), level = line_level(r, F, n);
+	int line = clamp(int(line_index(level) + 0.5), 1, line_count());
+	across = vec2(F.y * sina, F.x * n.y) / pull;
+	along = vec2(-across.y, across.x);
+	// What S is off the line's over how it grows there, and half of how that changes on the way (docs/gravity.md, «Показ»). By the throat's middle (p < 1) S goes as the root
+	// of |l|, and to nought before |l| does, so there its share is taken by S here
+	float s = line_start(float(line)), d = level - s, p = F.x / F.y;
+	vec2 a2 = across * across;
+	off = d * sqrt(F.x) / pull;
+	off *= 1.0 + 0.5 * ((p * p - 1.0) * a2.x * a2.x * d / max(p < 1.0 ? level : max(level, s), GEO_TINY20) + clamp(across.x * a2.y * (2.0 - rise * p - p * p) / (r * p) * off, -0.5, 0.5));
+	float phi = r * F.y * n.y, at = line_node(phi) * float(LINE_NODES - 1);
+	int k = clamp(int(at), 0, LINE_NODES - 2), row = LINE_NODES * (line - 1);
+	way = mix(arcs[row + k], arcs[row + k + 1], at - float(k)) - phi;
+	return line;
+}
+
 #if defined(LINE_RAYS) || defined(LINE_TILES)
 struct LineCorner {
 	float y, z;         // where the crossing is, off the axis and over the throat's centre (m)
@@ -261,15 +289,15 @@ vec2 tile_ends(vec4 a) {
 }
 // Whether a line may show in a tile at a crossing of its corners' rays (each number of LineCorner of the left and the right one, then of those below)
 bool tile_near(vec4 y4, vec4 z4, vec4 i4, vec4 rate4, vec4 l4, vec4 way) {
-	// what the corners differ by, and a third of that more for how the picture bends between them
-	const float BENT = 0.3;
+	// what the corners differ by, and half of that more for how the picture bends between them
+	const float BENT = 0.5;
 	vec2 y = tile_ends(y4), z = tile_ends(z4), i = tile_ends(i4), l = tile_ends(l4), w = tile_ends(way);
 	float rate = tile_ends(rate4).y, dy = BENT * (y.y - y.x) + LINE_REACH, dz = BENT * (z.y - z.x) + 0.02;
 	bool high = z.y + dz >= -g_lift && z.x - dz <= line_top();       // over the floor, and not over the lines' start
-	// a texel so wide that the lines fade out (line_at), but by the axis and the throat's middle, where the index goes to nought and back
+	// texels so wide that the lines fade out (line_at), by far: some are narrower than the corners say. But by the axis and the throat's middle, where the index goes to nought and back
 	bool one_side = l.x * l.y > 0.0;
 	vec4 step_ = abs(vec4(i4.y - i4.x, i4.w - i4.z, i4.z - i4.x, i4.w - i4.y)) / 8.0;
-	bool faint = one_side && i.x * i.y > 0.0 && min(step_.x, step_.y) + min(step_.z, step_.w) > 3.0 * LINE_THIN.y * rate;
+	bool faint = one_side && i.x * i.y > 0.0 && min(step_.x, step_.y) + min(step_.z, step_.w) > 6.0 * LINE_THIN.y * rate;
 	if (!one_side) i = vec2(min(i.x, 0.0), max(i.y, 0.0));
 	bool axis = y.x - dy <= 0.0 && y.y + dy >= 0.0 && z.y + dz > 0.0;
 	// the lines whose numbers are between the corners' indices
@@ -285,16 +313,9 @@ void main() {
 	uvec2 nt = (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u;
 	if (t >= nt.x * nt.y) return;
 	uvec2 xy = uvec2(t % nt.x, t / nt.x);
-	uvec4 rows;
-	bool seen = false;
-	for (uint j = 0u; j < 4u; j++) {
-		uvec2 at = xy + uvec2(j & 1u, j >> 1);
-		vec2 p;
-		float rho, sz, k;
-		seen = fov_texel(vec2(8u * at) - 0.5, v, p, rho, sz, k) || seen;
-		rows[j] = corner_row(at, v);
-	}
-	if (!seen) return;
+	vec3 mid, d1, d2, d3, d4;
+	if (tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4)) return;
+	uvec4 rows = uvec4(corner_row(xy, v), corner_row(xy + uvec2(1u, 0u), v), corner_row(xy + uvec2(0u, 1u), v), corner_row(xy + 1u, v));
 	uint turns = 0u;
 	for (uint turn = 0u; turn < uint(LINE_TURNS); turn++) {
 		uvec4 a = corners[rows.x + turn], b = corners[rows.y + turn], c = corners[rows.z + turn], d = corners[rows.w + turn];
@@ -335,32 +356,13 @@ vec4 line_arrow(vec4 x, vec4 y, vec2 w, float rim) {
 // What the lines at (|l|, n.yz) cover of four texels, right and down of there by so many of dx and dy, a texel's sides: along |l|, and across round
 // the throat from the top (metres). Their colour, and the share of it in what is covered: the rest is the rim's
 mediump vec4 line_at(float al, vec2 n, vec2 dx, vec2 dy, vec4 right, vec4 down, out mediump vec3 col, out mediump vec4 bright) {
-	float r = geo_r(al), sina = abs(n.x);
+	float r = geo_r(al), sina = abs(n.x), rise = geo_drdw(al).x;
 	vec2 F = look_field(al, r);
-	float pull = line_pull(F, n), level = line_level(r, F, n);
 	col = vec3(0.0);
 	bright = vec4(0.0);
-	// The nearest line, how far off it this is (outward), what way that grows and where the way along the line goes, along |l| and round the throat; how
-	// far along it this is (|l| of the axis's, else by the potential)
-	int line = clamp(int(line_index(level) + 0.5), 1, line_count());
-	vec2 across = vec2(F.y * sina, F.x * n.y) / pull, along;
+	vec2 across, along;
 	float off, way;
-	if (n.y > 0.0 && r * sina <= 0.5) {
-		line = 0;
-		off = r * sina;
-		across = normalize(vec2(geo_drdw(al).x * sina, n.y));
-		along = vec2(-across.y, across.x);
-		way = line_top() - g_prof2.x + g_prof.w - al;
-	} else {
-		// What S is off the line's over how it grows there, and half of how that changes on the way: along |l| S'' S / S'^2 = p^2 - 1, p = r f' / f. By the throat's middle
-		// (p < 1) S goes as the root of |l|, and to nought before |l| does, so there it is taken by S here. The rest of the second order is under a tenth of a millimetre at a line's edge
-		float s = line_start(float(line)), d = level - s, p = F.x / F.y, a2 = across.x * across.x;
-		off = d * sqrt(F.x) / pull * (1.0 + 0.5 * (p * p - 1.0) * a2 * a2 * d / max(p < 1.0 ? level : max(level, s), GEO_TINY20));
-		along = vec2(-across.y, across.x);
-		float phi = r * F.y * n.y, at = line_node(phi) * float(LINE_NODES - 1);
-		int k = clamp(int(at), 0, LINE_NODES - 2), row = LINE_NODES * (line - 1);
-		way = mix(arcs[row + k], arcs[row + k + 1], at - float(k)) - phi;
-	}
+	line_near(al, r, rise, n, F, off, way, across, along);
 	vec2 gx = vec2(dot(dx, across), dot(dx, along)), gy = vec2(dot(dy, across), dot(dy, along));
 	vec2 w = max(abs(gx) + abs(gy), vec2(1e-7));
 	float thin = 1.0 - smoothstep(LINE_THIN.x, LINE_THIN.y, w.x);
@@ -371,9 +373,9 @@ mediump vec4 line_at(float al, vec2 n, vec2 dx, vec2 dy, vec4 right, vec4 down, 
 	y = (fract(y / ARROW_GAP) - 0.5) * min(2.0 * (ARROW_GAP - w.y), ARROW_GAP);
 	vec4 all_ = max(line_stripe(x, w.x, vec4(LINE_WIDTH + LINE_RIM)), line_arrow(x, y, w, LINE_RIM));
 	bright = min(max(line_stripe(x, w.x, vec4(LINE_WIDTH)), line_arrow(x, y, w, 0.0)) / max(all_, vec4(1e-6)), vec4(1.0));
-	col = min(LINE_GLOW * look_grav_colour(look_grav_level(pull)), vec3(1.0));
+	col = min(LINE_GLOW * look_grav_colour(look_grav_level(line_pull(F, n))), vec3(1.0));
 	// from the lines' start down to the floor: how high the texels are and how tall
-	vec2 up = vec2(n.y * geo_drdw(al).x, -sina);
+	vec2 up = vec2(n.y * rise, -sina);
 	float ux = dot(dx, up), uy = dot(dy, up), tall = max(abs(ux) + abs(uy), 1e-7);
 	vec4 high = r * n.y + right * ux + down * uy;
 	return thin * all_ * clamp((high + g_lift) / tall + 0.5, 0.0, 1.0) * clamp((line_top() - high) / tall + 0.5, 0.0, 1.0);

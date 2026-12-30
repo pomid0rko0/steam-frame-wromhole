@@ -95,8 +95,6 @@ func _look(parts: bool) -> Dictionary:
 	for gravity in [false, true]:
 		main.set_gravity_view(2 if gravity else 0)
 		main.foveation.set_level(0 if gravity else Menu.DEFAULT_FOVEATION)
-		while main.renderer.lines_stale():
-			await process_frame
 		for place: Array in PLACES:
 			_stand(place)
 			var eyes: Array[Image] = await _eyes()

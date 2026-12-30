@@ -1,11 +1,11 @@
 """Where in its picture an eye sees a point of the space, by the light from that point (curved.py goes the other way,
-from the eye along each pixel's ray), and what flat triangles between such points cover: the app draws the field lines
-(lines.py) and the bodies in the curved zone as those."""
+from the eye along each pixel's ray), and what flat triangles between such points cover: the app draws the bodies in the curved zone as those,
+and a hand's beam (view.py)."""
 import numpy as np
 
 import curved as rays
 
-OUT = 60.0              # m from the throat's centre: past the field lines' ends (Renderer.LINE_REACH) a ray is straight
+OUT = 60.0              # m from the throat's centre: past the beams and the bodies a ray is straight
 BEHIND = 0.02           # m before the eye: a corner nearer has no place in the picture
 
 

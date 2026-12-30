@@ -86,11 +86,11 @@ clean "a failed run"
 cp "$ROOT/godot/scene/mcp.gd" godot/scene/
 
 # The game reports these with push_error and goes on without them.
-for shader in foveation zone_sections; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
+for shader in foveation zone_sections field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (ends)" out && grep -q "ERROR: zone_sections (ball)" out'
-cp "$ROOT"/godot/shaders/{foveation,zone_sections}.gdshaderinc godot/shaders/
+	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (ends)" out && grep -q "ERROR: zone_sections (ball)" out && grep -q "ERROR: field_lines (line_arcs)" out'
+cp "$ROOT"/godot/shaders/{foveation,zone_sections,field_lines}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
 sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd

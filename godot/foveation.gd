@@ -451,7 +451,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 10 if kind == "sort" else 9:
+	for b in 10 if kind in ["sort", "line_tiles"] else 9:
 		var u := RDUniform.new()
 		u.binding = b
 		match b:

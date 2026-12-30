@@ -1,10 +1,10 @@
 extends SceneTree
 ## What a tile of texels takes from nine rays changes nothing in the picture, nor in the light's way each texel holds for what is drawn over it
-## (foveation.gdshaderinc: PROBE and FILL). Exit status 1 on any failure:
+## (foveation.gdshaderinc: PROBE and FILL), and no tile that shows a field line is taken for one without (field_lines.gdshaderinc: LINE_TILES). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
-## ray looks, and searches for the floor in the zone wherever its turn does not rule that out.
+## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, and the field lines are looked for in every tile.
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
 ## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
 
@@ -88,7 +88,7 @@ func _arrange() -> void:
 	main.renderer._lens_statics()
 	main.menu.visible = false
 	main.hold = true
-	main.set_gravity_view(rng.randi_range(0, 1))
+	main.set_gravity_view(rng.randi_range(0, 2))
 	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
 	main.foveation.probe_room = [0, 1 << 24][rng.randi_range(0, 1)]
 	_mask(rng.randf_range(0.6, 1.1) if case % 4 == 3 else 0.0)
@@ -115,8 +115,8 @@ func _arrange() -> void:
 		main.camera.add_child(mask)
 	main.viewer.fly_at(l, n, f, main.camera.transform.origin.y)
 	main._face_head()
-	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d, probes from %d tiles" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
-			main.foveation.level, main.foveation.probe_room]
+	name = "case %d: throat %s, lift %.3f, the head at l %.3f, foveation %d, gravity view %d, probes from %d tiles" % [case, [sp.rho0, 2.0 * sp.Lc, sp.fillet], sp.lift, l,
+			main.foveation.level, main.renderer.gravity_view, main.foveation.probe_room]
 
 
 func _next() -> void:

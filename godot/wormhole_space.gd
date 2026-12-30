@@ -30,8 +30,7 @@ var grav_k := 1.0
 var grav_beta := 0.0
 var grav_two := PackedFloat64Array([1.0, 0.0])
 # What _profile, _pull and along have found last: whoever asks takes it at once. To make a packed array of it and read that
-# takes GDScript about as long as to work it out, and a Vector4 would round it. So a space is for one thread
-# (Renderer._lines_build has its own).
+# takes GDScript about as long as to work it out, and a Vector4 would round it. So a space is for one thread.
 var _r: float
 var _dr: float
 var _w: float

@@ -6,7 +6,7 @@ extends CompositorEffect
 
 const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): frame_rate.gd
 const TS_END := "field lines end"
-const MOST := 7                     # of them on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST
+const MOST := 32                    # of them at most on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST. The app's throat has 7
 const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
 const TURNS := 8                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_texels"]
@@ -40,8 +40,11 @@ func set_space() -> void:
 ## Once, before the first frame: compiling a pipeline when the lines are first shown would stall it.
 func setup() -> void:
 	_rd = RenderingServer.get_rendering_device()
-	if _rd == null:
-		return                      # --headless: nothing is drawn
+	if _rd:                         # (--headless has none: nothing is drawn)
+		_build()
+
+
+func _build() -> void:
 	var inc := func(name: String) -> String: return (load("res://shaders/%s.gdshaderinc" % name) as ShaderInclude).code
 	var head := Foveation.pass_head(inc.call("geo") + "\n" + inc.call("look") + "\n" + inc.call("zone_way"))
 	for kind: String in PASSES:
