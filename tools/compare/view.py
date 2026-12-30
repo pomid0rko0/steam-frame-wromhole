@@ -70,7 +70,7 @@ MAX_BOW = 0.5           # px the middle of a flat piece of a line may be off the
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
                         # sphere, here nothing does, and right eyes lack up to 7 px of one
 HIDDEN = 0.2            # of the pixels where a body hides a line, at most this may show it (its edge)
-MAX_SHOWN = 5           # px of the lines where the floor or an object hides them: right eyes have up to 1
+MAX_SHOWN = 2           # px of the lines where the floor or an object hides them: right eyes have none
 CLEAR = 0.05            # m past what hides it, and a hundredth of the way: a line ends on the floor, no nearer is behind it
 MIN_HIDDEN = 40         # px: fewer say nothing
 BEAM = 255, 0, 255      # the beam's colour in the test
@@ -367,6 +367,8 @@ class Expected:
             # all of it is in foveation's texture, and the texel a pixel is in says how far it is (behind.gdshaderinc)
             at, w = (np.stack([q[i] for q in b.four]).reshape(4, -1) for i in (0, 1))
             reach = b.far[np.take_along_axis(at, np.argmax(w, 0)[None], 0)[0]]
+        # how far it may be at the most: between texels none says it, and along a floor seen aslant the next one's may be metres further
+        most = b.far[at].max(0) if rays.FOVEA else reach.copy()
         self.straight = np.zeros((H, W), bool)
         if abs(b.l0) >= rays.L:
             # an eye out in a flat universe: the objects before the zone
@@ -377,7 +379,7 @@ class Expected:
             t, which = objects(P, d, np.full(H * W, sg), np.minimum(zone, np.where(more['straight'], way, np.inf)))
             met = which >= 0
             seen[met] = rays.srgb(lit(which[met], P[met] + t[met, None] * d[met], d[met]))
-            reach[met] = t[met]
+            reach[met] = most[met] = t[met]
             thing[met] = IMAGES * which[met]
             self.straight.ravel()[met] = True
         thing = thing.reshape(H, W)
@@ -402,7 +404,7 @@ class Expected:
         self.line, self.other = colours(sure), colours(first)
         self.maybe = (first != sure).reshape(H, W)
         none = ~self.any_line & ~self.maybe
-        last, low = front(np.flatnonzero(q.sure & (q.way > 1.01 * reach[q.pixel] + CLEAR))), front(np.flatnonzero(q.sure & (q.high < -q.hair)))
+        last, low = front(np.flatnonzero(q.sure & (q.way > 1.01 * most[q.pixel] + CLEAR))), front(np.flatnonzero(q.sure & (q.high < -q.hair)))
         self.veil, self.sunk_line = colours(last), colours(low)
         self.veiled, self.sunk = ((row >= 0).reshape(H, W) & none for row in (last, low))
         self.other_side = self.veiled & (of(q.universe, 0, last) == -np.sign(b.l0)) & ~self.object
