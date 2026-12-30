@@ -12,7 +12,7 @@ const SETTLE := 4                       # frames after a change before the count
 const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian that the cells cover"]
 # Of each kind [over all the poses, at the dearest one]. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
-const WORK := [[15013, 1381], [21457, 2454], [35312, 2804]]
+const WORK := [[13637, 2586], [37721, 4968], [29816, 2502]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 

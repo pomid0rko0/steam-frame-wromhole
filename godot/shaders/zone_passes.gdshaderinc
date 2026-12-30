@@ -546,10 +546,10 @@ void main() {
 	vec3 from = a.xyz;
 	if (lo.w != 0.0) from.z -= lo.w * floor(from.z / lo.w + 0.5);
 	float enters = clamp(-(dot(from, a1.xyz) + 0.6 * q.reach * length(a1.xyz)) / dot(a1.xyz, a1.xyz), -0.7, 0.7);
-	// The cells' edges round are straight: the outer one goes past the ring it is of by no more than a fifth of what that is wide, or some three pixels
+	// The cells' edges round are straight: the outer one goes past the ring it is of by no more than a twenty-fifth of what that is wide, or a pixel: what a pixel there costs is many times what a cell does
 	if (spins) xs = vec2(-1.0, 1.0);
 	vec2 sc = geo_sincos(middle);
-	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.2 * half_ * (xs.y - xs.x), 2e-3) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
+	uint many = uint(clamp(ceil(2.0 * wide / min(sqrt(8.0 * max(0.04 * half_ * (xs.y - xs.x), 6e-4) / max(abs(sc.x * sc.y), 0.05)), 0.8)), 1.0, 32.0)), lit = many == 32u ? ~0u : (1u << many) - 1u;
 	if (zone_cube(i) && !alone) {
 		// Which of them a cube may be in: by its own axes, about the way of a cell's middle ray, at the place next to its centre, what the cell's rays are off that way is
 		// between two edges to each side, and the cube three. Seen along the way these are two shapes without hollows, and those that do not meet lie to two sides
