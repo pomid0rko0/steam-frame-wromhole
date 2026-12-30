@@ -1,8 +1,8 @@
 """Gravity as the app shows it, from ref/gravity.py's own solution of the field: how strong it is somewhere and its colour
 (view.py), and the field lines themselves. view.py compares the picture with the lines the app hands over; whether those lines are
 the field's is judged here, once for each picture (check):
-  every line that must start does, STEP m apart at one height, in both universes (Renderer.LINE_TOP, LINE_STEP, LINE_REACH), and
-    goes on until the floor or a place without gravity;
+  every line that must start does, STEP m apart at one height, in both universes (start: Renderer.LINE_TOP, LINE_STEP, LINE_REACH),
+    and goes on until the floor or a place without gravity;
   it keeps to the field: along a line r^2 f' sin^2 a stays the same (docs/gravity.md, «Показ»), so how much that has changed tells
     how far aside it is, at most MAX_ASIDE; each step goes down the field;
   it has the colour of gravity's strength where it is;
@@ -20,16 +20,16 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../
 import geo
 import gravity
 
-MAX_ASIDE = 0.003       # m: a line off the field's. The app's own steps leave up to 0.0014
-MAX_TURN = 0.06         # rad between a step and the field at its middle (0.035: a line's last step, cut short by the floor)
-MAX_ARROW = 0.01        # rad for an arrow (0.004),
-MAX_OFF_LINE = 0.01     # and m it is off its line (0.004), or off its place along it
+MAX_ASIDE = 0.001       # m: a line off the field's. The app's own steps leave up to 0.0002
+MAX_TURN = 0.01         # rad between a step and the field at its middle (0.002)
+MAX_ARROW = 0.01        # rad for an arrow (0.006),
+MAX_OFF_LINE = 0.01     # and m it is off its line (0.005), or off its place along it
 MAX_SHADE = 1e-4        # of the colour, linear: single precision
-MAX_SIZE = 5e-3         # m a strip's width or a side of an arrow may be off (0.0025, where the space bends the most),
+MAX_SIZE = 5e-3         # m a strip's width or a side of an arrow may be off (0.004, where the space bends the most),
 MAX_TILT = 0.2          # a cosine: a strip's way across from the line's, an arrow's base from its axis (0.07),
 MAX_HUE = 0.04          # of an arrow's colour (0.02), and
 MAX_TOLD = 1e-3         # of what a corner says of its colour against its other corners', of where the outline is, and of its height (m)
-MAX_END = 1e-3          # m over the floor, or g left where a line ends in the air
+MAX_END = 1e-3          # m over the floor, or from the place without gravity (deep in a long throat there is next to none anywhere)
 # docs/gravity.md, «Показ»: nought, half of 1 g, just under it, 1 g; then the middle of the way to 10 g, 10 g
 PALETTE = np.array([[0.03, 0.03, 0.10], [0.45, 0.08, 0.50], [0.95, 0.40, 0.12], [0.95, 0.80, 0.18], [0.95, 0.12, 0.05], [1.0, 1.0, 1.0]])
 
@@ -115,7 +115,7 @@ def shape(parts, data, v):
         # (as flat as it is at the place at)
         return np.hypot(a[:, 0] - b[:, 0], rays.r_of(at[:, 0]) * (a[:, 1] - b[:, 1]))
     strip, says = places[:, :split].reshape(-1, 2, 2), data[:, :split].reshape(-1, 2, 3, 4)
-    # (but where a chunk repeats its last point, or a line's last step is a hair long and has no way across: nothing is drawn there)
+    # (but where a chunk repeats its last point: nothing is drawn there)
     middle = strip.mean(1).reshape(len(parts), -1, 2)
     on = np.pad(np.abs(np.diff(middle, axis=1)).max(-1) > 1e-5, ((0, 0), (1, 0)), constant_values=True).ravel()
     size = [(far(strip[:, 0], strip[:, 1], strip.mean(1)) - 2 * (wide + rim))[on]]
@@ -185,15 +185,20 @@ def shaped(parts, data, v):
     yield 'a centimetre higher', parts, b
 
 
+def start(v):
+    """How high over the throat's centre the lines start, m: over it and over the floor alike, whichever is higher (docs/gravity.md, «Показ»)."""
+    return rays.Rout + v['top'] + max(-rays.lift, 0.0)
+
+
 def wrong(lines, v):
     """What is wrong with the lines, and how near they are to it."""
     bad, most = [], dict.fromkeys(('aside', 'turn', 'shade', 'end', 'arrow', 'off'), 0.0)
-    top = rays.Rout + v['top']
+    top = start(v)
     reach = int((rays.Rout + v['reach']) / v['step'])
-    must = {(side, i) for side in (1, -1) for i in range(-reach, reach + 1)} if top + rays.lift > 0 else set()
-    start = [(int(np.sign(p[0, 0])), rays.r_of(p[0, 0]) * np.sin(p[0, 1]) / v['step'], rays.r_of(p[0, 0]) * np.cos(p[0, 1]) - top) for p, _, _ in lines]
-    if any(abs(y - round(y)) > MAX_ASIDE or abs(z) > MAX_ASIDE for _, y, z in start) or sorted((s, round(y)) for s, y, _ in start) != sorted(must):
-        bad.append(f'{len(start)} lines start, {len(must)} must')
+    must = {(side, i) for side in (1, -1) for i in range(-reach, reach + 1)}
+    tops = [(int(np.sign(p[0, 0])), rays.r_of(p[0, 0]) * np.sin(p[0, 1]) / v['step'], rays.r_of(p[0, 0]) * np.cos(p[0, 1]) - top) for p, _, _ in lines]
+    if any(abs(y - round(y)) > MAX_ASIDE or abs(z) > MAX_ASIDE for _, y, z in tops) or sorted((s, round(y)) for s, y, _ in tops) != sorted(must):
+        bad.append(f'{len(tops)} lines start, {len(must)} must')
     for p, shade, arrows in lines:
         l, a = p.T
         r, F = rays.r_of(l), force(l, a)
@@ -206,7 +211,7 @@ def wrong(lines, v):
         along = np.r_[0, np.cumsum(long)]
         now = {'aside': aside.max(), 'turn': between_ways(d, force((l[1:] + l[:-1]) / 2, (a[1:] + a[:-1]) / 2)).max(initial=0),
                'shade': np.abs(shade - v['glow'] * palette(level(l, np.c_[0 * l, np.sin(a), np.cos(a)]))).max(),
-               'end': min(abs(r[-1] * np.cos(a[-1]) + rays.lift), np.linalg.norm(F[-1]))}
+               'end': min(abs(r[-1] * np.cos(a[-1]) + rays.lift), np.hypot(l[-1], r[-1] * np.sin(a[-1])))}
         places = np.arange(0.5, along[-1] / v['gap']) * v['gap']
         if len(arrows) != len(places):
             bad.append(f'{len(arrows)} arrows on {along[-1]:.2f} m of a line')
