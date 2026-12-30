@@ -15,11 +15,33 @@ const PULL := 2.0        # s from one pull to the next
 const CHOICES := "user://bench_settings.cfg"    # what the script chooses in the menu, apart from the wearer's
 const LOWEST := -1.0     # m: how far the menu's row takes the throat's centre down (_height)
 const HIGHEST := 1.0     # and up again: the floor goes through the throat all the way
+const CLOSED := -3.4     # and until it is closed, the toys squeezed out of it (_close)
+# The piles that cost the physics the most of those tried (issue #321): the more faces of cubes press on each other, the
+# more, and balls against them keep them awake. Where the left hand sets six cubes down and the right one the balls on one of
+# four sides, m: right and back from the pile's middle, up from the floor. throw: how high the last ball flies at it.
+const HALF := Hands.NEW_CUBE_HALF
+const BALL := Hands.NEW_BALL_RADIUS
+const TOWER := {"cubes": [Vector3(0.0, HALF, 0.0), Vector3(0.0, 3.0 * HALF, 0.0), Vector3(0.0, 5.0 * HALF, 0.0),
+		Vector3(0.0, 7.0 * HALF, 0.0), Vector3(0.0, 9.0 * HALF, 0.0), Vector3(0.0, 11.0 * HALF, 0.0)],
+		"balls": [Vector3(0.0, BALL, HALF + BALL), Vector3(0.0, 3.0 * BALL, HALF + BALL)], "throw": 1.2}
+const BLOCK := {"cubes": [Vector3(-HALF, HALF, -HALF), Vector3(HALF, HALF, -HALF), Vector3(-HALF, HALF, HALF),
+		Vector3(HALF, HALF, HALF), Vector3(-HALF, 3.0 * HALF, 0.0), Vector3(HALF, 3.0 * HALF, 0.0)],
+		"balls": [Vector3(-BALL, BALL, 2.0 * HALF + BALL), Vector3(BALL, BALL, 2.0 * HALF + BALL)], "throw": 0.7}
+const AHEAD := 1.2       # m from the wearer to the pile's middle
+# times as far from there, or they would be made in each other. The gaps stay under BallWorld.SLOP: farther apart, the toys
+# do not touch, and the pile costs half as much
+const APART := 1.001
+const SET := 0.35        # s from one toy set down to the next
+const BALLS := 7         # round the pile. The eighth is thrown at it,
+const THROWN := 0.95     # s after the last one is set down
+const PILE := 8.0        # s: built, hit by the ball, and come down
 
 var main: Main
 var choices := Settings.new(CHOICES)
 var step := {}           # the one running, {} between steps
 var t := 0.0
+var _ground := Transform3D.IDENTITY     # the floor under the head as the step began, turned as the head was (_pile)
+var _grounded := {}      # that step
 var _smooth: bool
 var _fall: bool
 
@@ -28,24 +50,23 @@ func _init(m: Main) -> void:
 	main = m
 
 
-## One lap, from the start through the throat into the other world. In 80 m of cylinder the
-## first flight ends 25 m from its middle, where the owner's logs had the longest frames.
+## The trial of issue 321 only: the piles, again and again.
 func steps() -> Array[Dictionary]:
 	return [
-		{"secs": 8.0, "what": "the start, the throw and the drop, looking round", "input": _demo, "from_start": true},
-		{"secs": 7.2, "what": "throwing balls and cubes", "input": _throws},
-		{"secs": 8.0, "what": "pulling toys", "input": _pulls},
-		{"secs": 7.0, "what": "taking off, flying into the throat", "input": _fly_in},
-		{"secs": 12.0, "what": "across the throat, throwing balls and cubes", "input": _across},
-		{"secs": 5.0, "what": "the field lines", "input": _lines},
-		{"secs": 1.0, "what": "falling in the throat", "input": _falling},
-		{"secs": 19.0, "what": "through the throat into world B", "input": _fly_out},
-		{"secs": 4.0, "what": "turning round", "input": _turn_round},
-		# the demo's toys lie under the throat, and the menu's row brings it down on them
-		{"secs": 14.0, "what": "the menu's height, down onto the toys under the throat", "input": _lower, "from_start": true},
-		{"secs": 12.0, "what": "the menu's height, up and down round the toys in the throat", "input": _height},
-		{"secs": 8.0, "what": "walking into the lowered throat", "input": _walk_in},
+		{"secs": PILE, "what": "pile: tower", "input": _pile.bind(TOWER), "from_start": true},
+		{"secs": 2.0, "what": "turning", "input": _turn_round},
+		{"secs": PILE, "what": "pile: block", "input": _pile.bind(BLOCK)},
+		{"secs": 1.0, "what": "into the lowered throat", "input": _into},
+		{"secs": PILE, "what": "pile: block in the throat", "input": _pile.bind(BLOCK)},
 	]
+
+
+func _into(_c: Controls) -> void:
+	if main.space.lift == 1.0:
+		return
+	main.set_lift(1.0)
+	main.set_fall(true)
+	main.place_on_axis(0.5)
 
 
 ## Take over from the wearer's controllers until stop().
@@ -87,11 +108,87 @@ func _controls(_main: Main) -> Controls:
 	return c
 
 
-func _place(h: Controls.Hand, at: Vector3, turn := Basis.IDENTITY) -> void:
-	var head := main.camera.transform
+func _room() -> Basis:
 	var f := main._head_forward_xz()
-	var room := Basis(Vector3(-f.y, 0.0, f.x), Vector3.UP, Vector3(-f.x, 0.0, -f.y))
-	h.grip = Transform3D(room * turn, head.origin + room * at)
+	return Basis(Vector3(-f.y, 0.0, f.x), Vector3.UP, Vector3(-f.x, 0.0, -f.y))
+
+
+func _place(h: Controls.Hand, at: Vector3, turn := Basis.IDENTITY) -> void:
+	var room := _room()
+	h.grip = Transform3D(room * turn, main.camera.transform.origin + room * at)
+	h.aim = h.grip
+	h.tracked = true
+	h.pointed = true
+
+
+## Up till it is there or past it, and the menu closed: with it open the hands make no toys.
+func _raise(c: Controls) -> void:
+	if main.chosen_lift() < HIGHEST - 0.011:
+		_slide_height(c, HIGHEST)
+	else:
+		_close_menu(c)
+
+
+## The cubes set down one after another, then the balls round them, by hands that point down from over the place, and a ball
+## thrown into it all. (A hand makes its toy just in front of it: Hands._new_toy.) The head sways, the pile's place does not.
+func _pile(c: Controls, of: Dictionary) -> void:
+	if not is_same(_grounded, step):
+		_grounded = step
+		var head := main.camera.transform.origin
+		_ground = Transform3D(_room(), Vector3(head.x, 0.0, head.z))
+	var eyes := Vector3(0.0, main.camera.position.y, 0.0)
+	var built: float = SET * of.cubes.size()
+	_set_down(c.hands[0], 0.0, &"dpad_down", HALF, of.cubes, eyes + REST[0], eyes + REST[0])
+	_set_down(c.hands[1], built, &"by_button", BALL, range(BALLS).map(func(i: int) -> Vector3:
+			return (of.balls[i / 4] as Vector3).rotated(Vector3.UP, PI / 2.0 * i)), eyes + REST[1], Vector3(0.05, of.throw, 0.1))
+	var s := t - built - SET * BALLS - THROWN
+	if s < -0.35:
+		return
+	# a ball in the closed hand, swung forward and let go
+	var h: Controls.Hand = c.hands[1]
+	h.squeeze = 1.0 if s < 0.0 else 0.0
+	if s > -0.3 and s < -0.2:
+		h.down.append(&"by_button")
+	_hold(h, Vector3(0.05, of.throw, 0.1 - 4.0 * clampf(s + 0.1, 0.0, 0.15)), 1.0)
+
+
+## From start on a toy every SET seconds at each place round the pile's middle: the hand comes there from rest, or from the last place round
+## the pile, down onto it, makes the toy once it has been still, or the toy would get its speed (Hands.VELOCITY_WINDOW), and goes
+## up, at last to then. Straight from one side to the next it would knock the tower down.
+func _set_down(h: Controls.Hand, start: float, button: StringName, size: float, places: Array, from: Vector3, then: Vector3) -> void:
+	var middle := Vector3(0.0, 0.0, -AHEAD)
+	var over := Vector3(0.0, size + Hands.RADIUS + 0.01, 0.0)
+	var i := floori((t - start) / SET)
+	if i < 0:
+		# over the first place in good time
+		_hold(h, from.lerp(middle + APART * places[0] + over + Vector3(0.0, 0.3, 0.0), smoothstep(-1.0, 0.0, t - start)))
+		return
+	if i >= places.size():
+		# and back the way round
+		var done: Vector3 = places[-1]
+		var k := smoothstep(0.0, 0.5, t - start - SET * places.size())
+		_hold(h, middle + _round(done, then - middle, k) + Vector3(0.0, lerpf(done.y + over.y + 0.3, then.y, k * k), 0.0), k)
+		return
+	var s := (t - start) / SET - i
+	var at: Vector3 = places[i]
+	var last: Vector3 = places[maxi(i - 1, 0)]
+	var up := 0.3 * (1.0 - smoothstep(0.1, 0.45, s) + smoothstep(0.85, 1.0, s))
+	if s > 0.66 and s < 0.85:
+		h.down.append(button)
+	_hold(h, middle + _round(APART * last, APART * at, smoothstep(0.0, 0.35, s)) + Vector3(0.0, APART * at.y + over.y + up, 0.0))
+
+
+## Level, a share k of the way from a to b round the axis at 0, no nearer to it than they are.
+static func _round(a: Vector3, b: Vector3, k: float) -> Vector3:
+	var from := Vector2(a.x, a.z)
+	var to := Vector2(b.x, b.z)
+	var out := Vector2.from_angle(lerp_angle(from.angle(), to.angle(), k)) * lerpf(from.length(), to.length(), k)
+	return Vector3(out.x, 0.0, out.y)
+
+
+## A hand at a place over the floor of the pile, pointing down, or by a share of the way ahead.
+func _hold(h: Controls.Hand, at: Vector3, ahead := 0.0) -> void:
+	h.grip = _ground * Transform3D(Basis(Vector3.RIGHT, -PI / 2.0 * (1.0 - ahead)), at)
 	h.aim = h.grip
 	h.tracked = true
 	h.pointed = true
@@ -201,10 +298,14 @@ func _height(c: Controls) -> void:
 
 func _walk_in(c: Controls) -> void:
 	if main.menu.open:
-		if fposmod(t, 0.2) < 0.1:
-			c.left.down.append(&"menu_button")
+		_close_menu(c)
 	else:
 		c.left.stick.y = 1.0
+
+
+func _close_menu(c: Controls) -> void:
+	if main.menu.open and fposmod(t, 0.2) < 0.1:
+		c.left.down.append(&"menu_button")
 
 
 ## As a wearer does it: the menu opened, its cursor moved to the row, the D-pad held until the centre is at lift.

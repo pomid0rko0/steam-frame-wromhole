@@ -957,6 +957,7 @@ func _tour_step(i: int) -> void:
 		# No recovery between adjacent sweeps. Put the next pose now so
 		# the interval over this boundary is counted exactly once.
 		_tour_pose(tour[i], 0.0)
+	Journal.frame("step %d at %.3f: %s" % [i + 1, tour_t, tour[i].what])
 	_show("замер %.0f Гц: шаг %d из %d, глаза закрыты" % [main.rate.rate, i + 1, tour.size()])
 
 
