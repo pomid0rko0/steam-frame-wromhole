@@ -13,6 +13,15 @@
 //     which the body lies: Renderer._lens_reach) four bodies to four rows: bodies 4g .. 4g + 3's x,
 //     their y, their z, their reaches. lens_trace tests four bounding spheres at a time.
 //   lens_n = (A's count, B's count)
+// It may know which bodies its rays can meet: LENS_LISTED, true if lens_some has them, a bit each (of the ray's own universe only), and LENS_NONE, true if
+// there are none. The search takes the headset as long as all the rest of a ray.
+#ifndef LENS_LISTED
+#define LENS_LISTED false
+#endif
+#ifndef LENS_NONE
+#define LENS_NONE false
+#endif
+uint lens_some = 0u;
 
 // what a ray meets: kind 0 the sky, 1 the floor, 2 a body
 struct LensSeen {
@@ -76,6 +85,15 @@ float lens_cylinder(vec3 o, vec3 d, vec3 c, vec3 e1, vec3 e2, float r, float hh,
 	return best;
 }
 
+// body i's, whatever kind it is
+float lens_meet(int i, vec3 o, vec3 d, float tmax) {
+	vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
+	int kind = int(r0.w + 0.5);
+	if (kind == 0) return lens_sphere(o, d, r0.xyz, r1.w, tmax);
+	if (kind == 3) return lens_cylinder(o, d, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
+	return lens_box(o, d, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
+}
+
 // the outward normal at a point p on body i of the lens list (lens_trace found it there), and a
 // toy cube's point in its own [-1, 1]^3 (else 0): a box's face and a cylinder's side or cap are
 // the ones p is on, the nearest by its own coordinates
@@ -121,7 +139,16 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 		s.kind = 1;
 	}
 	int hit = -1;
-	if (bodies) {
+	if (bodies && LENS_LISTED) {
+		for (uint left = lens_some; left != 0u; left &= left - 1u) {
+			int i = int(findLSB(left));
+			float t = lens_meet(i, pos, dir, tmax);
+			if (t < tmax) {
+				tmax = t;
+				hit = i;
+			}
+		}
+	} else if (bodies && !LENS_NONE) {
 		// Keep a body only if the forward ray reaches its bounding sphere.
 		// For v = centre - pos and h = max(v . dir, 0), the nearest point
 		// has squared distance v.v - h*h / (dir.dir). Also admit lens_sphere's
@@ -141,12 +168,7 @@ LensSeen lens_trace(vec3 pos, vec3 dir, float sheet, float way, bool bodies) {
 			while (near != 0u) {
 				int i = 4 * g + int(findLSB(near));
 				near &= near - 1u;
-				vec4 r0 = lens_body[4 * i], r1 = lens_body[4 * i + 1], r2 = lens_body[4 * i + 2], r3 = lens_body[4 * i + 3];
-				int kind = int(r0.w + 0.5);
-				float t;
-				if (kind == 0) t = lens_sphere(pos, dir, r0.xyz, r1.w, tmax);
-				else if (kind == 3) t = lens_cylinder(pos, dir, r0.xyz, r1.xyz, r2.xyz, r1.w, r3.w, tmax);
-				else t = lens_box(pos, dir, r0.xyz, r1.xyz, r2.xyz, vec3(r1.w, r2.w, r3.w), tmax);
+				float t = lens_meet(i, pos, dir, tmax);
 				if (t < tmax) {
 					tmax = t;
 					hit = i;

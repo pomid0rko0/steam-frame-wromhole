@@ -16,7 +16,7 @@ const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
 # foveation.gdshaderinc's (_build gives it them): the spans of its CLEAR's rows, the rows that fill a tile, its lists of tiles
 const CLEAR_BINS := 512
 const FILL_ROWS := 8
-const LISTS := 10
+const LISTS := 14
 # what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
 const HIDDEN_SIDE := 96
 const HIDDEN_REACH := 1.8
@@ -289,7 +289,7 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + 8 * tiles))
+	_cut = _rd.storage_buffer_create(4 * LISTS * (4 + tiles))
 	_fills = _rd.storage_buffer_create(16 * FILL_ROWS * tiles)
 	_n = n
 	_tiles = tiles
@@ -300,7 +300,7 @@ func _make(n: Vector2i) -> void:
 	f.height = n.y
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT     # tests/floor_tiles_test.gd reads it
+	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads and clears it
 	_tex = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
@@ -339,6 +339,17 @@ func _free() -> void:
 	_sets.clear()
 	_tex = RID()
 	_mutex.unlock()
+
+
+# foveation.gdshaderinc's ALL, LISTED and BARE
+const RAYS_WAYS := ["_all", "_listed", "_bare"]
+
+
+static func _constant(id: int) -> RDPipelineSpecializationConstant:
+	var c := RDPipelineSpecializationConstant.new()
+	c.constant_id = id
+	c.value = true
+	return c
 
 
 ## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the tail.
@@ -381,15 +392,13 @@ func _build() -> void:
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
 		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
 		if "rays" in kind or "fill" in kind:
-			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame. And over all the tiles (its ALL)
-			var on: Array[RDPipelineSpecializationConstant] = [RDPipelineSpecializationConstant.new(), RDPipelineSpecializationConstant.new()]
-			for k in 2:
-				on[k].constant_id = k
-				on[k].value = true
-			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [on[0]])
+			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame. And RAYS' other ways (its ALL and on)
+			var marks := _constant(0)
+			_pipes[kind + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [marks])
 			if kind.ends_with("rays"):
-				_pipes[kind + "_all"] = _rd.compute_pipeline_create(_shaders[kind], [on[1]])
-				_pipes[kind + "_all_marks"] = _rd.compute_pipeline_create(_shaders[kind], on)
+				for k in RAYS_WAYS.size():
+					_pipes[kind + RAYS_WAYS[k]] = _rd.compute_pipeline_create(_shaders[kind], [_constant(1 + k)])
+					_pipes[kind + RAYS_WAYS[k] + "_marks"] = _rd.compute_pipeline_create(_shaders[kind], [marks, _constant(1 + k)])
 	var s := RDSamplerState.new()
 	s.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
 	s.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -573,7 +582,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_stage([[0, "probe"], [1, "probe_floor"]])
 		_stage([[2, "probe"], [3, "probe_floor"]])
 		_rd.capture_timestamp(TS_PROBE)
-		_stage([[4, kind + "rays", 0], [5, kind + "rays", 1], [6, kind + "rays_may"], [8, kind + "fill"], [9, kind + "fill"]], marks)
+		_stage([[4, kind + "rays", 0], [5, kind + "rays", 1], [8, kind + "rays", 0, "_listed"], [9, kind + "rays", 1, "_listed"], [10, kind + "rays", 0, "_bare"],
+				[11, kind + "rays", 1, "_bare"], [6, kind + "rays_may"], [12, kind + "fill"], [13, kind + "fill"]], marks)
 		_stage([[7, kind + "rays_floor"]], marks)
 	else:
 		# SORT would put every tile on the one list, but for those the lenses hide, and these few big ones are cheaper to draw than to find
@@ -588,7 +598,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.capture_timestamp(TS_END)
 
 
-## Passes over the tiles that do not wait for each other: [the list each takes, its name, the eye if that has a list of its own]
+## Passes over the tiles that do not wait for each other: [the list each takes, its name, the eye if that has a list of its own, RAYS' way]
 ## (foveation.gdshaderinc's WIDE and on)
 func _stage(passes: Array, marks := "") -> void:
 	# The passes write the lists' counts for those after them. Godot orders a buffer's use within a compute list by one kind of it alone, so the
@@ -596,7 +606,7 @@ func _stage(passes: Array, marks := "") -> void:
 	_rd.buffer_copy(_cut, _groups, 0, 0, 16 * LISTS)
 	var cl := _rd.compute_list_begin()
 	for p: Array in passes:
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes[p[1] + marks])
+		_rd.compute_list_bind_compute_pipeline(cl, _pipes[p[1] + (p[3] if p.size() > 3 else "") + marks])
 		_rd.compute_list_bind_uniform_set(cl, _uniform_set(p[1]), 0)
 		_rd.compute_list_set_push_constant(cl, PackedInt32Array([p[0], p[2] if p.size() > 2 else 0, 0, 0]).to_byte_array(), 16)
 		_rd.compute_list_dispatch_indirect(cl, _groups, 16 * p[0])

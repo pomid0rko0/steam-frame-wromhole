@@ -24,7 +24,8 @@ var cases := CASES
 var only := -1                             # this case alone
 var frames := 0
 var mask := MeshInstance3D.new()           # the hidden part, drawn before all else, as Godot draws the runtime's
-var left_out := {}                         # by the foveation: texels of the pictures with it that no pass wrote, and all of theirs
+var left_out := {}                         # by the foveation: texels of the pictures with it that no pass wrote, though a ray a texel does, and all it writes
+const UNWRITTEN := -1.0                    # no way: what the texels are cleared to before each picture
 const WAY := 0.01                          # a way this share of it off: the floor could come before a body that stands on it, or a body show through it
 const HAZE := 70.0                         # m: look.gdshaderinc's LOOK_HAZE, by which the floor and so its place is lost to sight
 const STRIDE := 5                          # of the texels across, those whose ways are compared: every place in a tile comes up
@@ -179,17 +180,27 @@ func _ways() -> Array[PackedFloat32Array]:
 	return out
 
 
-## How many ways differ between two pictures of an eye, of those compared. (Past the picture's edge the rays write nothing: there the texels keep
-## what the tiles gave them, or what the memory held.)
-func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> int:
+func _clear() -> void:
+	RenderingServer.get_rendering_device().texture_clear(main.foveation._tex, Color(0.0, 0.0, 0.0, UNWRITTEN), 0, 1, 0, 2)
+
+
+## Of a ray a texel's picture of an eye (a) and the tiles' (b), of the texels compared that the first wrote (past the picture's edge the rays write nothing):
+## how many ways differ, how many texels the second did not write, how many there are.
+func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> Vector3i:
 	var n := main.foveation._n
-	var off := 0
+	var out := Vector3i.ZERO
 	for y in range(0, n.y, STRIDE):
 		for x in range(0, n.x, STRIDE):
 			var k := 4 * (y * n.x + x) + 3
+			if a[k] == UNWRITTEN:
+				continue
+			out.z += 1
+			if b[k] == UNWRITTEN:
+				out.y += 1
+				continue
 			var near := minf(a[k], b[k])
-			off += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
-	return off
+			out.x += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
+	return out
 
 
 func _process(_delta: float) -> bool:
@@ -198,6 +209,8 @@ func _process(_delta: float) -> bool:
 		if frames > 6:
 			_next()
 		return false
+	if frames == 1:
+		RenderingServer.call_on_render_thread(_clear)
 	if frames < WAIT:
 		return false
 	frames = 0
@@ -226,13 +239,13 @@ func _process(_delta: float) -> bool:
 		worst = maxi(worst, specks)
 		var off := _ways_off(whole_ways[i], ways[i])
 		if mask.visible:
-			# (what a tile left out holds is of an earlier picture)
 			var n: Vector2i = left_out.get(main.foveation.level, Vector2i.ZERO)
-			left_out[main.foveation.level] = n + Vector2i(off, ceili(main.foveation._n.x / float(STRIDE)) * ceili(main.foveation._n.y / float(STRIDE)))
-			continue
-		if off > SPECKS:
-			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off)
-		worst_way = maxi(worst_way, off)
+			left_out[main.foveation.level] = n + Vector2i(off.y, off.z)
+		elif off.y > 0:
+			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written" % off.y)
+		if off.x > SPECKS:
+			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off.x)
+		worst_way = maxi(worst_way, off.x)
 	_next()
 	if case < cases:
 		return false
