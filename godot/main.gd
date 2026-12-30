@@ -651,7 +651,7 @@ func _throws(lift: float) -> bool:
 	return (there[0] - here[0]).length() > THROWN + absf(lift - old) or there[1].dot(here[1]) < cos(THROWN_TURN)
 
 
-## The black before a throw and after it, in live frames.
+## The black before a throw and after it, once a frame.
 func _blink(delta: float) -> void:
 	if not is_nan(_dark_lift):
 		if _dark >= 1.0:           # the frame before was black

@@ -234,6 +234,11 @@ def refuse(request):
                           "same+": "in a checkout of the game's revision", "unknown": "in a checkout of the game's revision"}.items():
         text = refusal(build)
         assert advice in text and "process" not in text, text
+        assert ("Restart" in text) == (build == "later"), text
+    # The files changed since, but not to the game's.
+    (CHECKOUT / "tools" / "mcp_catalog.json").write_text("<<<<<<<")
+    text = refusal("earlier")
+    assert "The game is the older one" in text and "Restart the MCP server" in text, text
     updated = json.loads(json.dumps(CATALOG))
     parameter(next(t for t in updated["tools"] if t["name"] == "state"))
     (CHECKOUT / "tools" / "mcp_catalog.json").write_text(json.dumps(updated))

@@ -166,6 +166,11 @@ func record(m: Main, id: int, previous: int, delta: float, prior: Dictionary) ->
 	hz = m.rate.rate
 
 
+## As Main.chosen_lift.
+func chosen_lift() -> float:
+	return settings.lift_m if is_nan(lift_waiting) else lift_waiting
+
+
 func body(id: String) -> BallWorld.Body:
 	for b in bodies:
 		if b.id == id:
@@ -303,11 +308,11 @@ static func _rounded(v: Variant) -> Variant:
 	return v
 
 
-## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE).
+## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE): keep the names few and short.
 func sample(id: String, timed: bool) -> Dictionary:
 	var row := {"frame": number, "parent": parent, "us": us, "events": events, "activity": activity,
 		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": [],
-		"length_m": settings.length_m, "lift_m": settings.lift_m}
+		"throat": [settings.length_m, settings.lift_m]}
 	for i in hands.size():
 		row.held.append(object_id(_field(hands[i], &"held")))
 		row.buttons.append(controls.hands[i].down)

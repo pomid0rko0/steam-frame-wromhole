@@ -12,6 +12,9 @@ const Client := preload("res://tests/mcp_client.gd")
 const Server := preload("res://scene/mcp.gd")
 const RATE := 64
 const STEP := {"seconds_per_frame": 1.0 / RATE}
+## What differs between a frame of the wearer's and a step's: which it is, how long the machine took for it, and the buttons, as a
+## step has the rows' values instead.
+const OTHER := [&"number", &"parent", &"us", &"draw_us", &"activity", &"since_release", &"timing", &"script_ms", &"hz", &"controls", &"buttons", &"state"]
 const REST := 32                # frames looked at after the row is let go: the toys go on rolling
 
 var main: Main
@@ -120,8 +123,7 @@ func _hold(button: StringName, still: Callable, look: Callable, shots: Array) ->
 	return before
 
 
-## Frames of the two branches alike in all that a client can read of them, and in all that later frames follow from. (Not the
-## buttons: a step has the rows' values instead.)
+## Frames of the two branches alike to the last bit, in what a client can read of them and in all that is recorded, but OTHER.
 func _same(what: String, live: int, stepped: int, count: int) -> void:
 	var worst := ""
 	for i in count:
@@ -129,12 +131,22 @@ func _same(what: String, live: int, stepped: int, count: int) -> void:
 		var b: Server.Frame = server._frame(stepped + i)
 		var x := a.describe()
 		var y := b.describe()
+		var pairs := {}             # what: [by the menu, by the step]
 		for key in ["dt", "head", "viewer", "objects", "settings", "dark", "eyes", "events", "gaze"]:
-			if x[key] != y[key] and worst == "":
-				worst = "frame %d of %d, %s: %s, by the menu %s" % [i + 1, count, key, str(y[key]).left(300), str(x[key]).left(300)]
-		for key in ["rows", "lead", "ahead", "births", "lift_held", "clock"]:
-			if a.get(key) != b.get(key) and worst == "":
-				worst = "frame %d of %d, %s: %s, by the menu %s" % [i + 1, count, key, str(b.get(key)).left(300), str(a.get(key)).left(300)]
+			pairs[key] = [x[key], y[key]]
+		for key: StringName in Server.Frame.fields(Server.Frame):
+			if key not in OTHER:
+				pairs[key] = [a.get(key), b.get(key)]
+		pairs.objects_kept = [a.state.keys(), b.state.keys()]
+		for obj: RefCounted in a.state:
+			var names := Server.Frame.fields(obj.get_script())
+			for k in names.size() if obj in b.state else 0:
+				if names[k] == &"input":
+					continue
+				pairs["%s.%s" % [obj.get("id") if obj is BallWorld.Body else "hand", names[k]]] = [a.state[obj][k], b.state[obj][k]]
+		for key: String in pairs:
+			if worst == "" and var_to_bytes(pairs[key][0]) != var_to_bytes(pairs[key][1]):
+				worst = "frame %d of %d, %s: %s, by the menu %s" % [i + 1, count, key, str(pairs[key][1]).left(300), str(pairs[key][0]).left(300)]
 	U.check(what, worst == "" and count > 0, "%d frames" % count if worst == "" else worst)
 
 
@@ -165,10 +177,10 @@ func _close() -> void:
 			break
 		ask.first = part.next
 		ask.samples = 120 - rows.size()
-	var falls := range(1, rows.size()).all(func(i: int) -> bool: return rows[i].lift_m <= rows[i - 1].lift_m)
-	U.check("the history shows the way down and the toy in it", rows.size() == 120 and falls and rows[-1].lift_m == -4.6
-			and is_equal_approx(rows[0].lift_m, server._frame(before + 1).settings.lift_m)
-			and rows[0].length_m == Main.LENGTH and rows[0].object.l != rows[-1].object.l, "%d rows, %s to %s" % [rows.size(), rows[0].lift_m, rows[-1].lift_m])
+	var falls := range(1, rows.size()).all(func(i: int) -> bool: return rows[i].throat[1] <= rows[i - 1].throat[1])
+	U.check("the history shows the way down and the toy in it", rows.size() == 120 and falls and rows[-1].throat == [Main.LENGTH, -4.6]
+			and is_equal_approx(rows[0].throat[1], server._frame(before + 1).settings.lift_m)
+			and rows[0].object.l != rows[-1].object.l, "%d rows, %s to %s" % [rows.size(), rows[0].throat, rows[-1].throat])
 	var middle := await _state("state", {"frame": end.first + shot - 1})
 	U.check("state of a frame on the way", middle.settings.lift_m == shots[0].data.settings.lift_m and middle.objects == shots[0].data.objects)
 	await _look("the picture of a frame on the way is the menu's, its row too", end.first + shot - 1, shots[0])
@@ -209,9 +221,12 @@ func _throw() -> void:
 	end = await _state("step", STEP.merged({"frames": count - shot, "throat": {"lift_m": -3.3}}))
 	_same("a step from the middle of the black goes on with it", before + shot + 1, end.first, count - shot)
 	var clip := await _state("save_episode", {"first": before + 1, "last": before + count})
-	var played := await _state("play_episode", {"episode": clip.episode, "mode": "simulate", "until": before + shot})
-	U.check("an episode of the wearer's press, up to the black", played.difference.is_empty() and played.dark == shots[0].data.dark, str(played.difference).left(200))
-	await _look("... has its picture", -1, shots[0])
+	var play := {"episode": clip.episode, "mode": "simulate"}
+	var played := await _state("play_episode", play)
+	U.check("an episode of the wearer's press comes out the same, the throw too", played.difference.is_empty(), str(played.difference).left(300))
+	played = await _state("play_episode", play.merged({"until": before + shot}))
+	U.check("... and stops in the middle of the black", played.dark == shots[0].data.dark, "%s" % played.dark)
+	await _look("... with its picture", -1, shots[0])
 	await _state("release")
 
 

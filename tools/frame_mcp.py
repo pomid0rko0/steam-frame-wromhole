@@ -35,15 +35,21 @@ def alike(ours, game):
 
 def before(first, second):
     """Whether one revision comes before another, or is the same. Not if this checkout does not know one of them."""
-    return subprocess.run(["git", "-C", HERE, "merge-base", "--is-ancestor", first, second],
-                          stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    try:
+        return subprocess.run(["git", "-C", HERE, "merge-base", "--is-ancestor", first, second],
+                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False    # no git here
 
 
 def outdated(name, game, build):
     """Which of the three is out of date when a tool is not the game's: this process, which holds the files it was started with
     and has told the client about them, the checkout with those files, or the game."""
     updated = LOADED != [path.read_bytes() for path in FILES]
-    tools = {t["name"]: t for t in json.loads(FILES[1].read_bytes())["tools"]}
+    try:
+        tools = {t["name"]: t for t in json.loads(FILES[1].read_bytes())["tools"]}
+    except ValueError:
+        tools = {}      # being updated, or in conflict
     restart = "Restart the MCP server wormhole in your client or open a new chat."
     if updated and name in tools and alike(tools[name], game):
         return (f"{name} is out of date in this MCP server process: the client started it before {HERE} was updated. "
@@ -53,10 +59,12 @@ def outdated(name, game, build):
     if order == (True, False):
         advice = "The game is the older one: run a build of this checkout or a later one (tools/frame.sh run <build>)."
     elif order == (False, True):
-        advice = f"The checkout is the older one: update it. {restart}"
+        advice = "The checkout is the older one: update it."
+        updated = True
     else:
         advice = "Run a build of this checkout (tools/frame.sh run <build>) or open a chat in a checkout of the game's revision."
-    return f"{name} differs between the game, build {build}, and the checkout this MCP server runs from, {HERE.parent}. {advice}"
+    return f"{name} differs between the game, build {build}, and the checkout this MCP server runs from, {HERE.parent}. {advice}" \
+        + (f" {restart}" if updated else "")
 
 
 def failed(message):

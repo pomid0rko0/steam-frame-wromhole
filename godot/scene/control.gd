@@ -90,9 +90,12 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.smooth_turn = input.smooth_turn
 	if input.gravity_view != previous.settings.gravity_view:
 		m.set_gravity_view(input.gravity_view)
+	m._blink(frame.dt)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
-	m.set_lift(frame.settings.lift_m, frame.lift_waiting, frame.dark)
+	# The height chosen, not the one the throat has got to: on its way there it may stop at others, and the view go black.
+	if frame.chosen_lift() != m.chosen_lift():
+		m.lift_to(frame.chosen_lift())
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam
