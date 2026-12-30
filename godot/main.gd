@@ -665,12 +665,13 @@ func _move_throat(delta: float) -> void:
 
 
 ## Height of the shared centre above the floor, in metres in either world, at once. In a scene that is drawn before the toys'
-## next step they have to be laid out anew after it.
-func set_lift(lift: float) -> void:
-	_next_lift = NAN
-	if _dark > 0.0:
-		_dark = 0.0
-		renderer.set_dark(0.0)
+## next step they have to be laid out anew after it. A recorded frame (scene/frame.gd) also brings back the height that waited
+## in it and how black the view was.
+func set_lift(lift: float, waiting := NAN, dark := 0.0) -> void:
+	_next_lift = waiting
+	if _dark != dark:
+		_dark = dark
+		renderer.set_dark(dark)
 	_put_lift(lift)
 
 

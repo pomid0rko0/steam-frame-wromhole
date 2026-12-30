@@ -35,10 +35,11 @@ const U := preload("res://tests/util.gd")
 # Vary the profile itself: tangency by a wider bend, the floor through
 # a wide cylinder, above a narrow one, and on a large mouth. Then stooping over the hole the floor
 # leaves of a throat whose centre is under it, where the floor hides bodies that are over it (PIT_BALLS).
-# Last, looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
+# Then looking out of a low throat into B from the very edge of the curved zone, the left eye out of it and the right
 # one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350).
-# At last, at a length where gravity outside is within a few millionths of 1 g, the floor through the zone: the line of 1 g is there twice, and where
+# Then at a length where gravity outside is within a few millionths of 1 g, the floor through the zone: the line of 1 g is there twice, and where
 # it is can't be told by how much gravity changes from a pixel to the next (issue #400).
+# Last, with the whole curved zone under the floor, where only the field lines tell of it (issue #401).
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
@@ -71,12 +72,13 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(14.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 5.0, Main.LENGTH, 4.5, 6.5, 3.5],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5],
-		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -15.0, 2.513, 2.9]]
+		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -15.0, 2.513, 2.9],
+		[Vector2(6.0, 0.3), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, -5.64]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 5.692]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 9.816, 2.172, -21.760, 5.692, 6.902]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
@@ -84,7 +86,7 @@ const AGAIN := ["lines round the throat"]
 const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the throat", "balls", "cubes"], ["objects", "lines", "lines round the throat", "balls", "cubes"]],
 		9: [["lines"], []], 12: [["lines round the throat", "cubes"], ["lines round the throat", "cubes"]], 13: [[], AGAIN],
 		14: [AGAIN, AGAIN], 15: [AGAIN, AGAIN], 18: [AGAIN, AGAIN], 20: [AGAIN, AGAIN], 21: [AGAIN, AGAIN], 24: [AGAIN, AGAIN], 26: [AGAIN, AGAIN],
-		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]]}
+		27: [["lines", "lines round the throat"], ["lines", "lines round the throat"]], 29: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
 # place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
 const KNOWN := {}
@@ -100,6 +102,10 @@ const KNOWN := {}
 # bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323).
 const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
 		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]}]
+# A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
+# that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
+# look_body: the sky, the sun and the rim), and this is 0.67 of white.
+const SHADE := 0.84
 # bodies in the head's coordinates (x right, y up, -z forward): balls [place, radius], cubes
 # [place, half size, turn (euler)]; one ball and one cube near the eyes
 const BALLS := [[Vector3(0.0, -0.1, -0.45), 0.12], [Vector3(-0.7, 0.2, -1.6), 0.25], [Vector3(0.9, -0.6, -2.2), 0.3]]
@@ -253,7 +259,7 @@ func _view() -> void:
 	for b: Array in LINE_BALLS:
 		var P: Vector3 = b[1]
 		_objects[0].append(sp.embed(b[0] * (P.length() - sp.Rout + sp.L), P.normalized()))
-		_objects[1].append(Vector4(4.0, 0.0, 0.0, b[2]))
+		_objects[1].append(_ball(b[2]))
 	main.renderer.set_objects(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4])
 	main.renderer.show_scene(true)
 	main.set_gravity_view(2)
@@ -297,11 +303,11 @@ func _bodies() -> void:
 	if crowd:
 		for b: Array in angles.bodies.balls:
 			pos.append(b[0])
-			col.append(Vector4(4.0, 0.0, 0.0, b[1].w))
+			col.append(_ball(b[1].w))
 		for c: Array in angles.bodies.cubes:
 			cpos.append(c[0])
 			axes.append_array([c[1], c[2]])
-			ccol.append(Vector4(0.0, 4.0, 0.0, c[3].w))
+			ccol.append(_cube(c[3].w))
 		_submit(pos, col, cpos, axes, ccol)
 		return
 	# on the axis, a little off it (the line still through them)
@@ -311,7 +317,7 @@ func _bodies() -> void:
 	var off := _normal_to(hn) * 0.02
 	var ab := sp.embed(hl - side * AXIS_BALL[0], (hn + off).normalized())
 	pos.append(ab)
-	col.append(Vector4(4.0, 0.0, 0.0, AXIS_BALL[1]))
+	col.append(_ball(AXIS_BALL[1]))
 	var al: float = hl - side * AXIS_CUBE[0]
 	var an := (hn - off).normalized()
 	var ae1 := _normal_to(an)
@@ -320,7 +326,7 @@ func _bodies() -> void:
 	axes.append(sp.embed_vector(al, an, Vector4(0.0, cos(aa) * ae1.x + sin(aa) * ae2.x, cos(aa) * ae1.y + sin(aa) * ae2.y, cos(aa) * ae1.z + sin(aa) * ae2.z)).normalized())
 	axes.append(sp.embed_vector(al, an, Vector4(0.6, 0.8 * (-sin(aa) * ae1.x + cos(aa) * ae2.x), 0.8 * (-sin(aa) * ae1.y + cos(aa) * ae2.y), 0.8 * (-sin(aa) * ae1.z + cos(aa) * ae2.z))).normalized())
 	cpos.append(sp.embed(al, an))
-	ccol.append(Vector4(0.0, 4.0, 0.0, AXIS_CUBE[1]))
+	ccol.append(_cube(AXIS_CUBE[1]))
 	for c: Array in NEAR_AXIS_CUBES:
 		_near_axis_cube(sp, hp, head, c, cpos, axes, ccol)
 	_objects = [pos, col, cpos, axes, ccol]
@@ -337,7 +343,7 @@ func _head_bodies(out: Array, balls: Array, cubes: Array) -> void:
 	for b: Array in balls:
 		var g := _walk(sp, hp, head.basis * b[0])
 		out[0].append(sp.embed(g[0], g[1]))
-		out[1].append(Vector4(4.0, 0.0, 0.0, b[1]))    # saturated: shading and the rim stay red
+		out[1].append(_ball(b[1]))
 	for c: Array in cubes:
 		var turn: Basis = head.basis * Basis.from_euler(c[2])
 		var g := _walk(sp, hp, head.basis * c[0])
@@ -345,7 +351,7 @@ func _head_bodies(out: Array, balls: Array, cubes: Array) -> void:
 		for ax in [turn.x, turn.y]:
 			var A: Vector4 = ax.x * g[2][0] + ax.y * g[2][1] + ax.z * g[2][2]
 			out[3].append(sp.embed_vector(g[0], g[1], A).normalized())
-		out[4].append(Vector4(0.0, 4.0, 0.0, c[1]))
+		out[4].append(_cube(c[1]))
 
 
 ## The bodies at points of the space, after those in out (set_objects' arguments): they stand where
@@ -360,7 +366,7 @@ func _world_bodies(out: Array) -> void:
 	var lc0 := 0.5 * main.LENGTH
 	for b: Array in PIT_BALLS if PLACES.find(place) == PIT else WORLD_BALLS + ([EDGE_BALL] if _fov() else []):
 		pos.append(sp.embed(sp.carried_l(b[0], lc0), (b[1] as Vector3).normalized()))
-		col.append(Vector4(4.0, 0.0, 0.0, b[2]))
+		col.append(_ball(b[2]))
 	for c: Array in WORLD_CUBES:
 		var n: Vector3 = (c[1] as Vector3).normalized()
 		var cl := sp.carried_l(c[0], lc0)
@@ -371,7 +377,7 @@ func _world_bodies(out: Array) -> void:
 		for ax in [cos(a) * e1 + sin(a) * e2, -sin(a) * e1 + cos(a) * e2]:
 			axes.append(sp.embed_vector(cl, n, Vector4(0.0, ax.x, ax.y, ax.z)).normalized())
 		cpos.append(C)
-		ccol.append(Vector4(0.0, 4.0, 0.0, c[2]))
+		ccol.append(_cube(c[2]))
 	out.assign([pos, col, cpos, axes, ccol])
 
 
@@ -425,7 +431,20 @@ func _near_axis_cube(sp: WormholeSpace, hp: Array, head: Transform3D, c: Array, 
 	for x: Vector4 in ax:
 		axes.append(sp.embed_vector(al, nc, x).normalized())
 	cpos.append(sp.embed(al, nc))
-	ccol.append(Vector4(0.0, 4.0, 0.0, half))
+	ccol.append(_cube(half))
+
+
+## A ball's colour and radius, a cube's colour and half size, as set_objects takes them.
+static func _ball(radius: float) -> Vector4:
+	return Vector4(SHADE, 0.0, 0.0, radius)
+
+
+static func _cube(half: float) -> Vector4:
+	return Vector4(0.0, SHADE, 0.0, half)
+
+
+static func _rgb(colour: Vector4) -> Array:
+	return [colour.x, colour.y, colour.z]
 
 
 static func _normal_to(n: Vector3) -> Vector3:
@@ -441,10 +460,10 @@ static func _walk(sp: WormholeSpace, hp: Array, d: Vector3) -> Array:
 func _dump(path: String, view := false) -> void:
 	var d := U.rays(main, hmd)
 	for i in _objects[0].size():
-		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w})
+		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w, "colour": _rgb(_objects[1][i])})
 	for i in _objects[2].size():
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
-				"half": _objects[4][i].w})
+				"half": _objects[4][i].w, "colour": _rgb(_objects[4][i])})
 	# which of them the zone's meshes draw: where a body may show by the pixel, where by foveation's texel
 	d.zone = Array(main.renderer._zone_bodies(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4]))
 	if view:

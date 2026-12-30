@@ -58,6 +58,9 @@ var dot: Transform3D
 var menu_transform: Transform3D
 var menu_yaw: float
 var turning: bool
+var lift_held: float     # Menu's: a step from here goes on with the same press
+var lift_waiting: float  # Main._next_lift and _dark: the menu's height waits, for a black view if it throws the viewer
+var dark: float
 var timing: Variant  # original live draw only: a FrameTrace.Sample, updated when its GPU queries return, or its data
 var script_ms: float
 var hz: float
@@ -102,7 +105,8 @@ static func fields(script: Script) -> Array:
 func values() -> Array:
 	return [number, parent, us, draw_us, dt, head, pose, head_pose, settings, buttons, strip, strip_visible, plate, status,
 		rows, notice, notice_left, snap, roll, launch, drop, births, events, activity, recolor, since_release,
-		pushes, ahead, lead, clock, updates, colors, gaze, lost, dot, menu_transform, menu_yaw, turning, script_ms, hz,
+		pushes, ahead, lead, clock, updates, colors, gaze, lost, dot, menu_transform, menu_yaw, turning, lift_held, lift_waiting, dark,
+		script_ms, hz,
 		eyes, projections, centres, fovea]
 
 
@@ -223,8 +227,16 @@ func record(m: Main, id: int, previous: int, delta: float) -> void:
 	menu_transform = m.menu.transform
 	menu_yaw = m.menu.yaw
 	turning = m.menu.turning
+	lift_held = m.menu.lift_held
+	lift_waiting = m._next_lift
+	dark = m._dark
 	script_ms = m.scripts_ms
 	hz = m.rate.rate
+
+
+## As Main.chosen_lift.
+func chosen_lift() -> float:
+	return settings.lift_m if is_nan(lift_waiting) else lift_waiting
 
 
 func body(id: String) -> BallWorld.Body:
@@ -237,7 +249,7 @@ func body(id: String) -> BallWorld.Body:
 func restore(m: Main, changes := {}) -> void:
 	if m.space.Lc * 2.0 != settings.length_m:
 		m.set_length(settings.length_m)
-	m.set_lift(settings.lift_m)
+	m.set_lift(settings.lift_m, lift_waiting, dark)
 	m.camera.transform = head
 	m.set_pose(pose)
 	m._head_pose = head_pose
@@ -287,6 +299,7 @@ func restore_display(m: Main, changes := {}, simulation := false) -> void:
 	m.menu.transform = menu_transform
 	m.menu.yaw = menu_yaw
 	m.menu.turning = turning
+	m.menu.lift_held = lift_held
 	m.menu.open = settings.menu_open
 	m.menu.menu.visible = m.menu.open
 	m.menu.strip_on = settings.strip
@@ -372,10 +385,12 @@ static func _rounded(v: Variant) -> Variant:
 	return v
 
 
-## A row for finding a frame in the history. 120 have to fit into one reply (Peer.WHOLE).
+## A row for finding a frame in the history. Keep it short: 120 fit into one reply (Peer.WHOLE), unless large numbers late in a
+## session make it two.
 func sample(id: String, timed: bool) -> Dictionary:
 	var row := {"frame": number, "parent": parent, "us": us, "events": events, "activity": activity,
-		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": []}
+		"head": xyz(head.origin), "forward": xyz(-head.basis.z), "l": head_pose[0], "held": [], "buttons": [], "grips": [],
+		"throat": [settings.length_m, settings.lift_m]}
 	for i in hands.size():
 		row.held.append(object_id(_field(hands[i], &"held")))
 		row.buttons.append(controls.hands[i].down)
@@ -418,7 +433,7 @@ func describe() -> Dictionary:
 		if fovea.size() >= 4 * (i + 1):
 			v.fovea = Array(fovea.slice(i * 4, i * 4 + 4))
 		views.append(v)
-	return {"frame": number, "parent": parent, "us": us, "draw_us": draw_us, "dt": dt, "settings": settings,
+	return {"frame": number, "parent": parent, "us": us, "draw_us": draw_us, "dt": dt, "settings": settings, "dark": dark,
 		"events": events, "activity": activity, "frames_since_release": since_release,
 		"head": transform(head), "gaze": xyz(gaze), "gaze_tracked_or_held": lost <= Main.GAZE_HOLD,
 		"viewer": {"l": pose[0], "n": xyz(pose[1]), "axes": pose[2].map(xyzw), "standing": pose[3],

@@ -32,7 +32,9 @@ It pauses normal headset submission and timing. The game refuses while the heads
 in use and ends control as soon as someone picks it up. The `headset` field of `state` gives
 the reason. After that, leave the scene to the wearer until they say the headset is off again.
 Use `replay` to revisit the event, vary one condition through `changes`, or use `step` to
-simulate new input. Always call `release` on exit, including on errors. A lost reply can mean
+simulate new input. To move the throat as the wearer does by the menu, give `step` a `throat`
+height or length and [enough time](../../../README.md#разбор-сцены-через-mcp) to get there. Then look at
+the frames on the way through `history`, `replay` and `eyes`. Always call `release` on exit, including on errors. A lost reply can mean
 the command executed.
 After a disconnect, read live `state` again, verify `controlled=false` before telling
 the owner they can put the headset back on, and recheck permission and headset status

@@ -9,7 +9,9 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CATALOG = json.loads((HERE / "mcp_catalog.json").read_text())
+FILES = [HERE / "frame_mcp.py", HERE / "mcp_catalog.json"]
+LOADED = [path.read_bytes() for path in FILES]
+CATALOG = json.loads(LOADED[1])
 TOOLS = {t["name"]: t for t in CATALOG["tools"]}
 INFO = {"name": "Wormhole VR (stdio)", "version": "1"}
 CONTROL = ("Read live state first. Only take control with the owner's explicit permission "
@@ -25,6 +27,43 @@ def shape(schema):
     if isinstance(schema, dict):
         return {key: shape(value) for key, value in schema.items() if key != "description"}
     return [shape(value) for value in schema] if isinstance(schema, list) else schema
+
+
+def alike(ours, game):
+    return shape(ours["inputSchema"]) == shape(game.get("inputSchema")) and ours["annotations"] == game.get("annotations")
+
+
+def before(first, second):
+    """Whether one revision comes before another, or is the same. Not if this checkout does not know one of them."""
+    try:
+        return subprocess.run(["git", "-C", HERE, "merge-base", "--is-ancestor", first, second],
+                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False    # no git here
+
+
+def outdated(name, game, build):
+    """Which of the three is out of date when a tool is not the game's: this process, which holds the files it was started with
+    and has told the client about them, the checkout with those files, or the game."""
+    updated = LOADED != [path.read_bytes() for path in FILES]
+    try:
+        tools = {t["name"]: t for t in json.loads(FILES[1].read_bytes())["tools"]}
+    except ValueError:
+        tools = {}      # being updated, or in conflict
+    restart = "Restart the MCP server wormhole in your client or open a new chat."
+    if updated and name in tools and alike(tools[name], game):
+        return (f"{name} is out of date in this MCP server process: the client started it before {HERE} was updated. "
+                f"The files there now match the game, build {build}. {restart}")
+    commit = build.removesuffix("+")    # built with changes on top
+    order = before(commit, "HEAD"), before("HEAD", commit)
+    if order == (True, False):
+        advice = "The game is the older one: run a build of this checkout or a later one (tools/frame.sh run <build>)."
+    elif order == (False, True):
+        advice = "The checkout is the older one: update it."
+    else:
+        advice = "Run a build of this checkout (tools/frame.sh run <build>) or open a chat in a checkout of the game's revision."
+    return f"{name} differs between the game, build {build}, and the checkout this MCP server runs from, {HERE.parent}. {advice}" \
+        + (f" {restart}" if updated or order == (False, True) else "")
 
 
 def failed(message):
@@ -104,6 +143,7 @@ class Scene:
                                             "clientInfo": INFO}).get("result", {})
         if hello.get("protocolVersion") != self.version:
             raise ValueError("Incompatible Scene MCP protocol")
+        self.build = str(hello.get("serverInfo", {}).get("version"))
         self.send({"method": "notifications/initialized"})
         listing = self.request("tools/list", {}).get("result", {})
         tools = listing.get("tools")
@@ -135,9 +175,8 @@ class Scene:
                 if not self.ssh:
                     self.connect()
                 tool = self.tools.get(name, {})
-                if (shape(tool.get("inputSchema")) != shape(TOOLS[name]["inputSchema"])
-                        or tool.get("annotations") != TOOLS[name]["annotations"]):
-                    raise ValueError(f"Incompatible {name} schema. Check the game build and local catalog.")
+                if not alike(TOOLS[name], tool):
+                    raise ValueError(outdated(name, tool, self.build))
                 # Leave room for setup and cleanup within Codex's 180 s tool timeout.
                 signal.alarm(165 if name in ("replay", "step", "save_episode", "play_episode") else 20)
                 reply = self.request("tools/call", params)

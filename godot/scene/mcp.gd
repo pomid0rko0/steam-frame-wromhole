@@ -144,7 +144,7 @@ func _play(_delta: float) -> void:
 	if job.get("step", false) and not views.listening:
 		# A command advances simulation time. A slow draw or a different display must
 		# not turn the same hand trajectory into a different throw.
-		control.step(job.start, job.args, float(job.index) / job.end, job.dt)
+		control.step(job.start, job.args, float(job.index) / job.end, job.dt, current.dt)
 
 
 func _before_draw() -> void:

@@ -306,7 +306,8 @@ func _run() -> void:
 	slow._packing = [row]
 	var same := row.duplicate(true)
 	slow._compress()
-	U.check("... nor does the thread that packs them", slow._packing.size() == 1 and is_same(slow._packing[0], row) and row == same)
+	U.check("... nor does the thread that packs them", slow._packing.size() == 1 and is_same(slow._packing[0], row)
+			and var_to_bytes(row) == var_to_bytes(same))       # to the last bit: a height that does not wait is a NAN
 	slow._packing = []
 	slow.close()
 	_links()

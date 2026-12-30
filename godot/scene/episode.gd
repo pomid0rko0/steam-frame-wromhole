@@ -168,7 +168,7 @@ func compare(actual: Frame) -> void:
 		return
 	var before := source.describe()
 	var after := actual.describe()
-	for key in ["head", "viewer", "controllers", "objects", "settings", "gaze", "eyes", "events"]:
+	for key in ["head", "viewer", "controllers", "objects", "settings", "dark", "gaze", "eyes", "events"]:
 		if before[key] != after[key]:
 			var expected: Variant = before[key]
 			var got: Variant = after[key]
