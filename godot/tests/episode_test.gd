@@ -142,15 +142,15 @@ func _take() -> void:
 	server.set("control_us", 0)    # by name: the test also says what a game without it does
 
 
-## Someone puts the headset on. Returns how many frames listened to it until control had ended.
+## Someone puts the headset on. Returns how many whole rounds (Views.listen) went by before control had ended.
 func _put_on() -> int:
 	hmd.sensor = true
 	var heard := 0
-	var at := server.views._listened
+	var at := server.views._beat
 	while server.control:
 		await process_frame
-		if server.views._listened != at:
-			at = server.views._listened
+		if server.views._beat != at:
+			at = server.views._beat
 			heard += 1
 	return heard
 
@@ -158,7 +158,7 @@ func _put_on() -> int:
 ## The picture is back in time, and the game goes on recording.
 func _worn(what: String) -> void:
 	var heard := await _put_on()
-	U.check("%s, the headset is put on: its picture is back" % what, server.control == null and heard <= 2
+	U.check("%s, the headset is put on: its picture is back" % what, server.control == null and heard <= 1
 			and XRServer.primary_interface == hmd, "after listening %d times" % heard)
 
 
