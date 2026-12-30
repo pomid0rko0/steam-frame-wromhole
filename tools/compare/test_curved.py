@@ -23,6 +23,9 @@ import view
 SIZE = 128
 CHECK = field.check     # (setUp puts another in its place)
 ARROW = 0.4             # where round the throat gravity_shown's arrow stands
+# m: the throat's centre so high over the floor that this cuts gravity_shown's line: a pixel is right on the cut, and with
+# foveation one is under the floor and yet nearer than what its texel shows
+LOW = {False: 1.52, True: 1.4}
 SMALL = {'MIN_SEEN': 60, 'MIN_KIND': 60, 'MIN_EDGE': 40, 'MIN_WIDER': 20, 'MIN_MOVED': 100, 'MIN_FIT': 100, 'MAX_BOW': 3.0}        # view.py's in so small a picture; its line's pieces are broad
 
 
@@ -50,7 +53,21 @@ def scene(fovea):
     out = lambda way, up: [*(more['start'][0] + way * more['aim'][0] + [0, 0, up]).tolist(), -5.0]
     data['balls'].append({'c': out(4.0, 0.0), 'r': 1.5})
     data['cubes'].append({'c': out(8.0, 4.0), 'half': 2.5, 'e1': [1, 0, 0, 0], 'e2': [0, 1, 0, 0]})
+    for kind, colour in (('balls', [0.84, 0, 0]), ('cubes', [0, 0.84, 0])):
+        for b in data[kind]:
+            b['colour'] = colour
     return data
+
+
+def bodies(back, rays, shape, only, mesh=False):
+    """What a grid of rays shows of the bodies in only, drawn as meshes or by the picture's quad: the pixels, and their colours (linear)."""
+    more = {}
+    kind = curved.trace(back.l0, back.n0, rays, only=only, more=more)[0]
+    on = np.flatnonzero((kind == 1) | (kind == 2))
+    colour, face, edge = curved.lit(more['body'][on], more['met'][on])
+    faces, edges = np.full(len(kind), -1), np.zeros(len(kind))
+    faces[on], edges[on] = np.where(face < 0, -1, face + 6 * more['body'][on]), edge
+    return on, colour * curved.dark_edges(faces, edges, shape, np.full(len(kind), mesh))[1][on, None]
 
 
 def draw(pre, data):
@@ -63,15 +80,16 @@ def draw(pre, data):
     for i, name in enumerate(('left', 'right')):
         back = curved.Backdrop(i)
         rays = curved.to_tangent(back.n0, curved.pixel_rays(data['eyes'][i], x, y), back.axes)
-        far, near = (curved.trace(back.l0, back.n0, r, only=there)[0] for r, there in ((back.rays, beyond), (rays, ~beyond)))
-        if not fovea_of(data):
-            far = curved.trace(back.l0, back.n0, rays, only=beyond)[0]
-        colour = back.colour.copy()
+        colour, by_pixel = back.colour.copy(), [(~beyond, True)]
         if fovea_of(data):
-            colour[far == 1], colour[far == 2] = (4, 0, 0), (0, 4, 0)
+            on, lit = bodies(back, back.rays, back.shape, beyond)
+            colour[on] = lit
+        else:
+            by_pixel.insert(0, (beyond, False))
         img = back.mix(colour).round().reshape(-1, 3)
-        for kind in (near,) if fovea_of(data) else (far, near):
-            img[kind == 1], img[kind == 2] = (255, 0, 0), (0, 255, 0)
+        for some, mesh in by_pixel:
+            on, lit = bodies(back, rays, (SIZE, SIZE), some, mesh)
+            img[on] = curved.srgb(lit).round()
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
@@ -107,16 +125,24 @@ def field_lines():
     """The json's lines as a right app makes them (Renderer.line_chunks), of the throat loaded: traced here."""
     v = {'steps': 5, 'arrows': 2, 'top': 2.0, 'reach': 3.0, 'step': 1.0, 'gap': 1.0, 'glow': 1.15, 'wide': 0.03, 'edge': 0.008, 'arrow': [0.24, 0.12],
          'vertices': [], 'data': []}
-    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow
-    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068, 0, 0], [0.068, -0.008, 1, 0, 0.068, -0.008, 0, 0]]
-    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03, 0, 0], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166, 0, 0], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106, 0, 0]]
-    none = [-1, -1, -1, 0, 0, 0, 0, 0]
-    top, reach = curved.Rout + v['top'], int(curved.Rout + v['reach'])
+    # how far in the coloured part and in the line's a strip's two corners and an arrow's three are, and those of no arrow; each corner's
+    # height over the throat's centre goes after them
+    says = [[-0.008, 0.068, 1, 0, -0.008, 0.068], [0.068, -0.008, 1, 0, 0.068, -0.008]]
+    heads = [[16 / 15, -1 / 30, -1 / 30, 0, 0.03, 0.03], [-1 / 30, 13 / 12, -1 / 20, 0, -0.106, 0.166], [-1 / 30, -1 / 20, 13 / 12, 0, 0.166, -0.106]]
+    none = [-1, -1, -1, 0, 0, 0]
+    top, reach = field.start(v), int(curved.Rout + v['reach'])
 
     def way(p):
         t = field.force(*p)
         t = t / max(np.linalg.norm(t), 1e-300)
         return np.array([t[0], t[1] / curved.r_of(p[0])])
+
+    def onto(p, step):
+        b = way(p + step / 2 * way(p))
+        return p + step * way(p + step / 2 * b)
+
+    def over(p):
+        return curved.r_of(p[0]) * np.cos(p[1]) + curved.lift
 
     def corners(p, out, across, up):
         # points (out, across) metres off p, along the direction up and across it
@@ -125,20 +151,22 @@ def field_lines():
     for side in (1, -1):
         for i in range(-reach, reach + 1):
             points = [np.array([side * (np.hypot(i, top) - curved.Rout + curved.L), np.arctan2(i, top)])]
-            while curved.r_of(points[-1][0]) * np.cos(points[-1][1]) + curved.lift > 1e-9:
+            last = False
+            while not last:
                 p = points[-1]
-                step = min(0.2, np.hypot(p[0], curved.rho0 * np.sin(p[1])))
-                if step < 1e-6:
+                zero = np.hypot(p[0], curved.rho0 * np.sin(p[1]))
+                if zero < 1e-6:
                     break
-                a = way(p)
-                b = way(p + step / 2 * a)
-                to = p + step * way(p + step / 2 * b)
-                low, high = 0.0, 1.0
-                for _ in range(40 if curved.r_of(to[0]) * np.cos(to[1]) + curved.lift < 0 else 0):
-                    middle = (low + high) / 2
-                    q = p + middle * (to - p)
-                    low, high = (middle, high) if curved.r_of(q[0]) * np.cos(q[1]) + curved.lift > 0 else (low, middle)
-                points.append(p + high * (to - p))
+                # what is left to the floor or the place without gravity, once that is within two steps, evenly divided
+                left = min(0.4, zero)
+                lands = over(onto(p, left)) <= 0
+                low = 0.0
+                for _ in range(40 if lands else 0):
+                    middle = (low + left) / 2
+                    low, left = (middle, left) if over(onto(p, middle)) > 0 else (low, middle)
+                step = left / np.ceil(left / 0.2)
+                last = lands and step == left
+                points.append(onto(p, step))
             points = np.array(points)
             d = np.diff(points, axis=0) * np.c_[np.ones(len(points) - 1), curved.r_of(points[1:, 0] / 2 + points[:-1, 0] / 2)]
             along = np.r_[0, np.cumsum(np.linalg.norm(d, axis=1))]
@@ -157,7 +185,7 @@ def field_lines():
                 for l, a, p, arrow, said in rows:
                     shade = 1.15 * field.palette(field.level(p[:1], np.array([[0, np.sin(p[1]), np.cos(p[1])]])))[0]
                     v['vertices'] += [l, np.sin(a), np.cos(a), arrow]
-                    v['data'] += [*shade, arrow, *said]
+                    v['data'] += [*shade, arrow, *said, curved.r_of(l) * np.cos(a), 0]
     return v
 
 
@@ -188,6 +216,22 @@ class Curved(unittest.TestCase):
                 script.main([str(pre), eye])
             out.append(text.getvalue().splitlines())
         return [lines[-1] for lines in out], '\n'.join('\n'.join(lines) for lines in out)
+
+    def test_far_turns(self):
+        # Unrolled, the cylinder is a plane, so what a ray meets on which turn is known by hand: this one goes on by 30 mm a turn,
+        # through the middle of the cube on turn 10 and of the ball on turn 1000. On the turn before it misses either by more than its size.
+        data = scene(False)
+        data['profile'] = [3.0, 41.0, 1.0]
+        data['balls'] = [{'c': [0.0, 3.0, 0.0, 30.0], 'r': 0.01}]
+        data['cubes'] = [{'c': [0.0, 3.0, 0.0, 0.3], 'half': 0.005, 'e1': [1, 0, 0, 0], 'e2': [0, 0, 1, 0]}]
+        curved.load(data)
+        slope = 0.03 / (2 * np.pi * 3)
+        ray = np.array([[slope, 0.0, 1.0, 0.0]]) / np.hypot(slope, 1)
+        for bodies, met, half_turns in (((1, 2), 2, 20), ((1,), 1, 2000)):
+            turn = np.empty(1)
+            kind, _, _, way = curved.trace(-0.03 / 4, np.array([1.0, 0.0, 0.0]), ray, bodies=bodies, turn=turn, floor=False)
+            self.assertEqual((kind[0], int(turn[0] / np.pi)), (met, half_turns))
+            np.testing.assert_allclose(turn, way * ray[0, 2] / 3, rtol=1e-12)
 
     def test_right_and_spoiled_eyes(self):
         for fovea in (False, True):
@@ -228,7 +272,6 @@ class Curved(unittest.TestCase):
                 more = {}
                 front = curved.trace(back.l0, back.n0, rays, more=more)[0].reshape(SIZE, SIZE)
                 body = more['body'].reshape(SIZE, SIZE)
-                alone = [curved.trace(back.l0, back.n0, rays, bodies=b)[0].reshape(SIZE, SIZE) for b in ((1,), (2,))]
                 self.assertEqual(set(range(6)) - set(body.ravel()), set())
                 spoils = {}
                 for b in range(6):
@@ -240,11 +283,14 @@ class Curved(unittest.TestCase):
                         continue        # too short an outline to tell a pixel by
                     for way, by, axis in curved.MOVES[1:3]:
                         moved = bare.copy()
-                        moved[np.roll(here, by, axis) & (front != 3 - code)] = np.eye(3)[code - 1] * 255
+                        there = np.roll(here, by, axis) & (front != 3 - code)
+                        moved[there] = np.roll(img, by, axis)[there]
                         spoils[f'body {b} {way}'] = moved
                 for code, kind in ((1, 'balls'), (2, 'cubes')):
                     behind = img.copy()
-                    behind[(front == code) & (alone[2 - code] == 3 - code)] = np.eye(3)[2 - code] * 255
+                    on, lit = bodies(back, rays, (SIZE, SIZE), np.arange(6) // 3 == 2 - code)
+                    hidden = on[front.ravel()[on] == code]
+                    behind.reshape(-1, 3)[hidden] = curved.srgb(lit[front.ravel()[on] == code]).round()
                     spoils[f'{kind} behind what they hide'] = behind
                 for name, bad in spoils.items():
                     Image.fromarray(bad.astype(np.uint8)).save(right)
@@ -255,13 +301,73 @@ class Curved(unittest.TestCase):
                     self.judge(pre, eyes=['right'])
                 self.assertTrue(Path(f'{pre}_diff_right.png').is_file())
 
+    def test_light(self):
+        # worked out by hand from look.gdshaderinc's numbers: the sky at the normal's height, 0.75 of the sun, a quarter of the
+        # rim's cube. White balls, but for one (0.5 of sRGB's scale is 0.21404 of the light), seen from right before the point or aside
+        flat = {'r': 1.0, 'colour': [1, 1, 1]}
+        curved.load({**scene(False), 'balls': [{'c': [10, 0, 0, 5], **flat}, {'c': [10, 0, 0, -5], **flat}, {'c': [3, 0, -1, 0], **flat}, {'c': [3, 0, 0, -1], **flat},
+                                               {'c': [10, 0, 0, 5], 'r': 1.0, 'colour': [0.5, 0, 0]}], 'cubes': []})
+        up = 0.45 * 0.2957 + 0.75 * 0.7155
+        # in the middle of the throat half of each light. Of the sun, (0.49085, -0.13470, 0.75865), what is along the space at
+        # (3, 0, 0, 0) is (0, -0.13470, 0.75865), as long as any other: 0.98460 of it up
+        throat = 0.45 * (0.2957 + 0.0397) / 2 + 0.75 * 0.98460
+        for what, body, at, along, colour in (
+                ('up in A', 0, [10, 0, 1, 5], [0, 0, -1, 0], [up, 0.45 * 0.1873 + 0.75 * 0.7155 * 0.9551, 0.45 * 0.3672 + 0.75 * 0.7155 * 0.8276]),
+                ('up in A, all rim', 0, [10, 0, 1, 5], [1, 0, 0, 0], [up + 0.25, None, None]),
+                ('up in A, half rim', 0, [10, 0, 1, 5], [np.sqrt(0.75), 0, -0.5, 0], [up + 0.25 / 8, None, None]),
+                ('up in A, half grey', 4, [10, 0, 1, 5], [0, 0, -1, 0], [0.21404 * up, 0, 0]),
+                # (B is mirrored: its sun, at x = -0.5345 of its chart, is on R^4's +x side)
+                ('to the sun in B', 1, [11, 0, 0, -5], [-1, 0, 0, 0], [0.45 * (0.5071 + 0.0397) / 2 + 0.75 * 0.5345, None, 0.45 * (1.0 + 0.7106) / 2 + 0.75 * 0.5345 * 0.8276]),
+                ('away from it in B', 1, [9, 0, 0, -5], [1, 0, 0, 0], [0.45 * (0.5071 + 0.0397) / 2, None, 0.45 * (1.0 + 0.7106) / 2]),
+                ('up in the throat', 2, [3, 0, 0, 0], [0, 0, -1, 0], [throat, None, None]),
+                ('along the throat', 3, [3, 0, 0, 0], [0, 0, 0, -1], [0.45 * (1.0 + 0.5071 + 0.2957 + 0.0397) / 4, None, None])):
+            with self.subTest(what):
+                for a, b in zip(curved.lit(np.array([body]), np.array([[at, along]], float))[0][0], colour):
+                    self.assertTrue(b is None or abs(a - b) < 2e-4, f'{a}, not {b}')
+        # which face of a cube, and how far from its nearest edge: near its corner at (1, 1, 1) of its half on two of them
+        curved.load({**scene(False), 'balls': [], 'cubes': [{'c': [10, 0, 0, 5], 'half': 2.0, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0], 'colour': [1, 1, 1]}]})
+        for at, normal, left in (([10, 2, 1.8, 5], [0, 1, 0, 0], 0.1), ([10, -0.4, -2, 5], [0, 0, -1, 0], 0.8)):
+            (red, _, _), = (got := curved.lit(np.array([0]), np.array([[at, np.negative(normal)]], float)))[0]
+            self.assertAlmostEqual(got[2][0], left)
+            self.assertAlmostEqual(red, 0.45 * (1 + (0.2957 - 1) * (0.5 + 0.5 * normal[2])) + 0.75 * max(np.dot(normal[:3], [0.4472, -0.5367, 0.7155]), 0), delta=2e-4)
+        # a cube's dark edges, 0.04 of its half, blurred over a pixel: well inside, in the middle of the band's end, on the edge
+        for edge, left in ((0.5, 1.0), (0.04, 0.725), (0.0, 0.45)):
+            for got in curved.dark_edges(np.zeros(4, int), np.array([edge, edge + 0.01, edge, edge + 0.01]), (2, 2), np.zeros(4, bool)):
+                self.assertAlmostEqual(got[0], left)
+
+    def test_a_darker_eye_fails(self):
+        # in one eye all the bodies darker, as issue #348 has them, or one of them, and brighter: by nothing but their light
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, scene(fovea))
+                right = Path(f'{pre}_app_right.png')
+                img = np.asarray(Image.open(right)).astype(int)
+                shown = curved.Bodies(curved.Backdrop(1))
+                # (the cube out in B is 22 px, too small to say how it is lit)
+                large = [b for b in range(6) if (shown.body == b).sum() >= 60]
+                self.assertEqual(large, list(range(5)))
+                spoils = {f'all {k}': (shown.want > 0, k) for k in (0.5, 0.7, 0.9, 1.1)} | {f'body {b}': (shown.body == b, 0.9) for b in large}
+                # and round their outlines: dark, a third of one, and in dashes with as much light as before
+                y, x = np.mgrid[:SIZE, :SIZE]
+                large = shown.lit_rim & (shown.body == 0)
+                spoils.update({'rims': (shown.lit_rim, 0.3), 'a third of a rim': (large & (y < np.quantile(np.nonzero(large)[0], 0.35)), 0.3),
+                               'rims in dashes': (shown.lit_rim, np.where((x + y) // 4 % 2, 1.7, 0.3)[..., None])})
+                for name, (where, k) in spoils.items():
+                    bad = np.where(where[..., None], curved.srgb(k * curved.linear(img / 255)).round(), img)
+                    Image.fromarray(bad.astype(np.uint8)).save(right)
+                    verdicts, text = self.judge(pre)
+                    self.assertEqual(verdicts, ['PASS', 'FAIL'], f'{name}: {text}')
+                    self.assertIn('lit otherwise', text)
+
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             pre = Path(tmp) / 'crv'
             draw(pre, scene(True))
             for i, limits in enumerate(({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_SPOT': 100000, 'MAX_SURE': 100000, 'MAX_STRANGE': 1.0, 'MAX_DECIDED': 1.0},
                                         {'MAX_SURE': 100, 'MAX_DECIDED': 1.0}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
-                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0})):
+                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0},
+                                        {'MAX_SHADE': 1.0}, {'MAX_DIM': 1.0}, {'MAX_ODD': 1.0})):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts.count('FAIL'), 2 if i < 5 else max(1, verdicts.count('FAIL')), text)
@@ -270,7 +376,7 @@ class Curved(unittest.TestCase):
     def test_a_kind_nobody_sees_fails(self):
         # the cubes behind the eyes, whose light all goes on away from them; and what the place says of it
         right = scene(False)
-        behind = {**right, 'cubes': [{'c': [float(np.sqrt(8.75)), 0.5, 0.0, 2.5], 'half': 0.2, 'e1': [0, 1, 0, 0], 'e2': [0, 0, 1, 0]}]}
+        behind = {**right, 'cubes': [{**right['cubes'][0], 'c': [float(np.sqrt(8.75)), 0.5, 0.0, 2.5]}]}
         for data, unseen, verdict in ((right, [[], []], ['PASS', 'PASS']), (right, [['cubes'], []], ['FAIL', 'PASS']), (behind, None, ['FAIL', 'FAIL']),
                                       (behind, [['cubes'], []], ['PASS', 'FAIL']), (behind, [['cubes'], ['balls']], ['PASS', 'FAIL'])):
             with self.subTest(cubes=len(data['cubes']), unseen=unseen), tempfile.TemporaryDirectory() as tmp:
@@ -288,7 +394,7 @@ class Curved(unittest.TestCase):
         for bodies in (data, fewer, data):
             curved.load(bodies)
             for t in (curved.texels_of(0), curved.texels_of(0, curved.FOVEA[:4])):
-                body, far, turn, _ = t.meet()
+                body, far, turn, _, met = t.meet()
                 more, angle = {}, np.zeros(len(t.used))
                 way = curved.trace(t.l0, t.n0, t.rays[t.used], more=more, turn=angle)[3]
                 np.testing.assert_array_equal(body, more['body'])
@@ -296,6 +402,7 @@ class Curved(unittest.TestCase):
                 self.assertTrue(hit.any())
                 np.testing.assert_allclose(far[hit], way[hit], atol=1e-3)        # a chord strays that much
                 np.testing.assert_allclose(turn[hit], angle[hit], atol=1e-3)
+                np.testing.assert_allclose(met[hit], more['met'][hit], atol=1e-3)
 
     def test_bodies_left_out_change_nothing(self):
         # trace() skips the bodies a ray's step is too far from. With SPARE 0 it tests every body at
@@ -317,12 +424,12 @@ class Curved(unittest.TestCase):
 
     def test_field_lines(self):
         check = patch.object(view.field, 'check', CHECK)
-        for lift in (5.0, 1.0, -2.0):
+        for lift in (5.0, 1.0, -2.0, -5.64):
             data = scene(False)
             data['lift'] = lift
             curved.load(data)
             data['view'] = {'lines': field_lines()}
-            for limits, right in (({'MAX_ASIDE': 0.003}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
+            for limits, right in (({'MAX_ASIDE': field.MAX_ASIDE}, True), ({'MAX_SHADE': 1.0}, False), ({'MAX_ARROW': 4.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_ASIDE': 1.0, 'MAX_SHADE': 1.0, 'MAX_END': 1.0, 'MAX_OFF_LINE': 1.0}, False),
                                   ({'MAX_SIZE': 1.0}, False), ({'MAX_TILT': 1.1}, False), ({'MAX_TOLD': 10.0}, False), ({'MAX_HUE': 1.0}, False)):
                 text = io.StringIO()
@@ -396,6 +503,30 @@ class Curved(unittest.TestCase):
                     Image.fromarray(spoils[name].astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, view)
                     self.assertEqual(verdicts[1], 'FAIL', f'{name}: {text}')
+
+    def test_a_line_under_the_floor(self):
+        # one pixel of it is a fault, right next to the rest of the line; where the floor cuts the line either is right
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL):
+                pre = Path(tmp) / 'crv-view'
+                draw_view(pre, {**gravity_shown(scene(fovea)), 'lift': LOW[fovea]})
+                e, left = view.Expected(0), Path(f'{pre}_app_left.png')
+                img = np.asarray(Image.open(left)).astype(int)
+                # (of all under the floor the pixel nearest to it, that the way of the light would not hide)
+                q = lines.Pieces(0)
+                low = np.flatnonzero((q.high < -q.hair) & ((not fovea) | (q.way <= e.reach.ravel()[q.pixel])))
+                k = low[np.argmax(q.high[low])]
+                y, x = divmod(q.pixel[k], SIZE)
+                self.assertTrue(view.grown(e.any_line)[y, x])
+                one = img.copy()
+                one[y, x] = curved.srgb(q.colour[k:k + 1]).round()
+                self.assertTrue(fovea or e.maybe.any())
+                either = np.where(e.maybe[..., None], e.other, img).round()
+                for picture, verdict in ((img, 'PASS'), (either, 'PASS'), (one, 'FAIL')):
+                    Image.fromarray(picture.astype(np.uint8)).save(left)
+                    verdicts, text = self.judge(pre, view, ('left',))
+                    self.assertEqual(verdicts, [verdict], text)
+                self.assertIn('wrong: lines under the floor', text)
 
     def test_a_body_the_app_took_for_a_flat_one(self):
         # its rays are followed all the same: what is not in the picture is missing

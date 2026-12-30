@@ -37,6 +37,10 @@ class Hand:
 			if a.is_button_pressed(button):
 				down.append(button)
 
+	## All but the pulses, as BallWorld.Ball.values.
+	func values() -> Array:
+		return [grip, aim, tracked, pointed, squeeze, trigger, stick, down, late]
+
 	func heard() -> bool:
 		return tracked or pointed or squeeze != 0.0 or trigger != 0.0 or stick != Vector2.ZERO or not down.is_empty()
 
@@ -135,6 +139,11 @@ var menu_active := false
 var gravity_view := 0
 var fall := false
 var smooth_turn := false
+
+
+## All but the hands, as BallWorld.Ball.values.
+func values() -> Array:
+	return [gaze, keys, recentered, menu_active, gravity_view, fall, smooth_turn]
 
 
 ## The devices' sample now (Main.controls_from).

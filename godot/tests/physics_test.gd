@@ -361,7 +361,7 @@ func _cube_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			_ball(x + 0.42 * way, 0.25, 0.5 * any.call())
 		else:
 			_cube(x + 0.42 * way, rng.randf_range(-PI, PI), 0.5 * any.call(), 2.0 * any.call(), 0.2, any.call())
-		var contacts := w._find_contacts([] as Array[BallWorld.Ball])
+		var contacts := w._find_contacts([] as Array[BallWorld.Ball], w._centres())
 		if contacts.is_empty():
 			continue
 		var bodies: Array = w.cubes + w.balls
@@ -1373,6 +1373,9 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			driven = maxf(driven, -_lowest(under))
 	U.check("what falls on a sleeping cube does not drive it into the floor", slept and driven < 0.003, "%.4f m at most, at 5 m/s" % driven)
 
+	_held_all_over(w)
+	_neat_stacks(w)
+
 	# stacks fall asleep whole and stay up
 	var bad := []
 	for halves: Array in [[NEW, NEW, NEW], [0.3, 0.25, NEW], [NEW, NEW, NEW, NEW, NEW, NEW], [0.3, 0.3, 0.25, 0.25, NEW, NEW]]:
@@ -1407,3 +1410,101 @@ func _sleep_checks(sp: WormholeSpace, w: BallWorld) -> void:
 			bad.append("%s at %.0f Hz: %.1f s, the top one %.3f m down" % [one[1], one[0], after, top - _height(cubes[-1])])
 	U.check("so they do in frames of 144 and 120 Hz", bad.is_empty(), ", ".join(bad))
 	_empty(w)
+
+
+## Two cubes, any face of one on any face of the other: they are held as far out as any corner of theirs, or middle of an edge, that
+## touches the other. (Not where an edge crosses an edge: issue #396.) Most pairs are of one size and set on each other exactly,
+## but for rounding or as neatly as hands do it. Set at random they are never so, and what loses a corner only where corners of
+## both are at one place, or in one line, is not seen (issue #321).
+func _held_all_over(w: BallWorld) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 321
+	var lost := 0.0                      # m: how far a place where they touch is outside of those that hold them
+	var worst := ""
+	var pairs := 0
+	for i in 1200:
+		_empty(w)
+		var low := rng.randf_range(0.12, 0.3)
+		var high := low if i % 4 else rng.randf_range(0.12, 0.3)
+		var loose: float = [0.0, 1e-7, 0.002, 0.9 * (low + high)][i / 4 % 4]
+		var yaw := rng.randf_range(-1.0, 1.0) * float([0.0, 1e-7, 0.02, PI][i / 4 % 4])
+		var P := _cube(Vector3(SITE.x, SITE.y, 1.0), 0.3, Vector3.ZERO, Vector3.ZERO, low, _face(rng))
+		var Q := _cube(Vector3(SITE.x + rng.randf_range(-loose, loose), SITE.y + rng.randf_range(-loose, loose), 1.0 + low + high - 0.0002), 0.3 + yaw,
+				Vector3.ZERO, Vector3.ZERO, high, _face(rng))
+		var held := PackedVector2Array()
+		var contacts: Array[BallWorld.Contact] = []
+		w._cube_contacts(P, w.box4(P), Q, w.box4(Q), "", contacts)
+		for ct in contacts:
+			held.append(_flat(w, ct.a, ct.ra))
+		var touch := PackedVector2Array()
+		for pair: Array in [[P, Q], [Q, P]]:
+			var c: BallWorld.Cube = pair[0]
+			var box := w.box4(c)
+			for s: Vector3 in BallWorld.SAMPLES:
+				if w.distance_to(pair[1], box[0] + c.half * (s.x * box[1] + s.y * box[2] + s.z * box[3])) < 1e-6:
+					touch.append(_flat(w, c, c.half * s))
+		pairs += int(not touch.is_empty())
+		for x in touch:
+			var out := _outside(x, held)
+			if out > lost:
+				lost = out
+				worst = "halves %.3f and %.3f, off by %s, turned %.4f" % [low, high, _flat(w, Q, Vector3.ZERO) - _flat(w, P, Vector3.ZERO), yaw]
+	U.check("two cubes face to face are held at the outermost of their corners and edges' middles that touch", pairs > 900 and lost < 0.001, "%d pairs, %.1f mm of it outside at most %s" % [pairs, 1000.0 * lost, worst])
+	_empty(w)
+
+
+## Any of a cube's faces down.
+func _face(rng: RandomNumberGenerator) -> Vector3:
+	return PI / 2.0 * Vector3(rng.randi_range(0, 3), rng.randi_range(0, 3), rng.randi_range(0, 3))
+
+
+## How far x is outside of the figure these places span.
+func _outside(x: Vector2, places: PackedVector2Array) -> float:
+	if places.size() < 3:
+		return INF if places.is_empty() else x.distance_to(Geometry2D.get_closest_point_to_segment(x, places[0], places[-1]))
+	var hull := Geometry2D.convex_hull(places)
+	if Geometry2D.is_point_in_polygon(x, hull):
+		return 0.0
+	var out := INF
+	for k in hull.size() - 1:
+		out = minf(out, x.distance_to(Geometry2D.get_closest_point_to_segment(x, hull[k], hull[k + 1])))
+	return out
+
+
+## Cubes of one size set on each other as neatly as hands can, off by parts of a millimetre and of a degree: they do not tremble but are
+## asleep at once, where they were set. The other stacks here are crooked by centimetres, and stood well while in neat ones
+## three cubes crept 5 cm (tried in issue #321). Five and six do tremble now and then: issue #395.
+func _neat_stacks(w: BallWorld) -> void:
+	var bad := []
+	var longest := 0.0
+	var stacks := 0
+	for n: int in [2, 3, 4]:
+		for off: float in [0.0, 1e-5, 0.0001, 0.0003, 0.0007, 0.0013, 0.0029]:
+			for turned: float in [0.0, 0.001, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2]:      # degrees
+				for half: float in [NEW, 0.25]:
+					_empty(w)
+					var yaw := deg_to_rad(turned)
+					var cubes: Array[BallWorld.Cube] = []
+					for i in n:
+						cubes.append(_cube(Vector3(SITE.x + off * (i % 2), SITE.y + 0.4 * off * (i % 3), (2 * i + 1) * half), 0.3 + yaw * (i % 2) - 0.6 * yaw * (i % 3),
+								Vector3.ZERO, Vector3.ZERO, half))
+					var set_at := cubes.map(func(c: BallWorld.Cube) -> Vector2: return _flat(w, c, Vector3.ZERO))
+					var after := 0.0
+					while after < 1.0 and not _all_asleep(w):
+						w.step(1.0 / 144.0, [])
+						after += 1.0 / 144.0
+					stacks += 1
+					longest = maxf(longest, after)
+					var aside: float = range(n).map(func(i: int) -> float: return set_at[i].distance_to(_flat(w, cubes[i], Vector3.ZERO))).max()
+					if after >= 1.0 or aside > 0.001:
+						bad.append("%d cubes of %.2f m, off by %.2f mm, turned %.3f degrees: %.2f s, %.1f mm aside" % [n, 2.0 * half, 1000.0 * off, turned, after, 1000.0 * aside])
+	U.check("neat stacks are asleep within a second where they were set", bad.is_empty(), "%d stacks, the last after %.2f s; %d not: %s" % [stacks, longest, bad.size(), "; ".join(bad.slice(0, 4))])
+	_empty(w)
+
+
+## Where p of cube c is on the map, its body coordinates given.
+func _flat(w: BallWorld, c: BallWorld.Cube, p: Vector3) -> Vector2:
+	var x := w.space.chart_position(c.l, c.n)
+	for i in 3:
+		x += p[i] * WormholeSpace.vector_to_chart(1.0, c.n, c.F[i])
+	return Vector2(x.x, x.y)

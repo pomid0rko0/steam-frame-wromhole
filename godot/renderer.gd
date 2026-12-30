@@ -1,9 +1,9 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
-## The floor, the sky and the flat universes' bodies seen through the curved zone are one texture on the floor's
-## quad, drawn last with no depth of its own. The meshes and the bodies in the zone compare depths among themselves, each the length
-## of the light's path from the eye, and ask the texture what of it stands before them (behind.gdshaderinc).
+## A ray can meet the floor on its way into the zone, in the zone or past it. The floor's quad shows Foveation's texture, drawn last with
+## no depth of its own, which holds the length of the light's path from the eye to what it shows. The meshes and the bodies in the zone
+## compare depths among themselves, each that length too, and ask the texture what of it stands before them (behind.gdshaderinc).
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
@@ -39,7 +39,7 @@ const PILLAR_COLOR := Color(0.55, 0.45, 0.38)
 const BOX_COLOR := Color(0.42, 0.48, 0.58)
 # Field lines (docs/gravity.md, «Показ»). Leave room in each chunk for arrows
 # as well as the strip. A line crossing a chunk boundary must keep its outline.
-const LINE_TOP := 2.0           # m over the curved zone's top
+const LINE_TOP := 2.0           # m over the top of the curved zone, if the floor is no higher: _field_line
 const LINE_REACH := 3.0         # m beyond the zone radius along chart y
 const LINE_STEP := 1.0          # m between the lines' starts, across (chart y)
 const LINE_DS := 0.2            # m: the steps a line is traced and drawn in
@@ -47,6 +47,7 @@ const LINE_WIDTH := 0.03        # half a line's width, m
 const LINE_STEPS := 5           # a chunk of a line (line_chunks): its steps, its arrows at most, its vertices
 const LINE_ARROWS := 2
 const LINE_CV := 2 * (LINE_STEPS + 1) + 3 * LINE_ARROWS
+const LINES_CALM := 0.04        # s: the height's row held changes the throat every 0.02 s (Menu.LiftRow), not in every frame
 const ARROW_GAP := 1.0          # m along a line between its arrows
 const ARROW_LENGTH := 0.24      # m
 const ARROW_HALF := 0.12        # half an arrow's width, m
@@ -188,7 +189,9 @@ func _ready() -> void:
 
 ## Warm up gravity views and beams at startup. Compiling a pipeline at first use can
 ## stall a frame and leave SteamVR running at half rate.
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _lines_want >= 0.0:
+		_lines_want += minf(delta, LINES_CALM)       # a long frame is no calm: the row may change the throat in the next
 	_lines_ready()
 	_lines_commands()
 	if not _cells_set:
@@ -225,11 +228,10 @@ func materials() -> Array[ShaderMaterial]:
 func upload_space() -> void:
 	var tab := space.sweep_table()
 	var sweep := ImageTexture.create_from_image(tab.image)
-	var gravity := ImageTexture.create_from_image(space.gravity_table())
 	for m in materials():
 		m.set_shader_parameter("g_tabx", tab.axes)
 		m.set_shader_parameter("g_tab", sweep)
-	foveation.set_tables(tab.axes, sweep, gravity)
+	foveation.set_tables(tab.axes, sweep, ImageTexture.create_from_image(space.gravity_table()))
 	field_lines.set_tables(tab.axes, sweep)
 	_numbers()
 
@@ -244,28 +246,27 @@ func _numbers() -> void:
 
 
 ## The throat's length or height changed. Hide the field lines, stale now, until _lines_ready has them for the
-## latest shape.
+## latest shape. The bodies' places are to be told anew before the next frame (Main.draw_toys).
 func space_changed() -> void:
 	_numbers()
-	_upload_lens(_lens_toys[0], _lens_toys[1])
-	_lines_want = Engine.get_process_frames()
+	_lines_want = 0.0
 	_arrows_shown(false)
 
 
 var _lines_task := -1           # WorkerThreadPool's task building the field lines, -1 none
-var _lines_want := -1           # the frame that last made them stale, -1: built or being built
+var _lines_want := -1.0         # s since the throat changed last and made them stale, -1: built or being built
 var _lines_built := []          # what it built: [line_chunks']
 
 
 func _lines_start() -> void:
-	_lines_want = -1
+	_lines_want = -1.0
 	_lines_built = []
 	_lines_task = WorkerThreadPool.add_task(_lines_build.bind(space.rho0, space.h, space.fillet, space.lift), false, "field lines")
 
 
 ## Built for another length than the throat's now, or not built yet.
 func lines_stale() -> bool:
-	return _lines_want >= 0 or _lines_task >= 0
+	return _lines_want >= 0.0 or _lines_task >= 0
 
 
 ## On a worker thread: reads nothing of the app's, only makes new things.
@@ -296,20 +297,21 @@ static func _free_commands(commands: Array[RID]) -> void:
 
 
 ## The field lines, built: in place, and shown if their view is on and they are not stale again.
-## Building them takes many frames, so while the length slides every result would be stale: start
-## once a frame has left the length alone. Off the main thread is not free for it either: both
-## threads take Godot's one lock on its table of objects, and the main thread spins on it for
-## milliseconds if the builder loses its processor holding it (issue #222).
+## Building them takes many frames, so while the menu's row slides every result would be stale: start
+## once the throat has been left alone for longer than the row held ever leaves it (LINES_CALM). Off
+## the main thread is not free for it either: both threads take Godot's one lock on its table of
+## objects, and the main thread spins on it for milliseconds if the builder loses its processor
+## holding it (issue #222).
 func _lines_ready() -> void:
 	if _lines_task >= 0:
 		if not WorkerThreadPool.is_task_completed(_lines_task):
 			return
 		WorkerThreadPool.wait_for_task_completion(_lines_task)
 		_lines_task = -1
-		if _lines_want < 0:
+		if _lines_want < 0.0:
 			_lines_set(_lines_built[0])
 			_arrows_shown(gravity_view == 2)
-	if _lines_want >= 0 and _lines_want < Engine.get_process_frames():
+	if _lines_want > LINES_CALM:
 		_lines_start()
 
 
@@ -543,34 +545,32 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	# lens_cull: four bodies to four rows, their x, y, z and reaches (bodies past the count none)
 	var cull := PackedVector4Array()
 	cull.resize(LENS_MAX)
-	for i in total:
-		var c := rows[4 * i]
-		var g := 4 * (i >> 2)
-		var k := i & 3
-		c.w = _lens_reach(rows, i)
-		for j in 4:
-			var row := cull[g + j]
-			row[k] = c[j]
-			cull[g + j] = row
+	for g in range(0, total, 4):
+		var a := _lens_ball(rows, g)
+		var b := _lens_ball(rows, g + 1) if g + 1 < total else Vector4.ZERO
+		var c := _lens_ball(rows, g + 2) if g + 2 < total else Vector4.ZERO
+		var d := _lens_ball(rows, g + 3) if g + 3 < total else Vector4.ZERO
+		cull[g] = Vector4(a.x, b.x, c.x, d.x)
+		cull[g + 1] = Vector4(a.y, b.y, c.y, d.y)
+		cull[g + 2] = Vector4(a.z, b.z, c.z, d.z)
+		cull[g + 3] = Vector4(a.w, b.w, c.w, d.w)
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
 
 
-## How far from its centre body i of the lens list (rows of four, lens.gdshaderinc) reaches: a
-## sphere its radius, a cylinder and a box their corners'. A tenth of a millimetre over it, far over
+## A ball round body i of the lens list (rows of four, lens.gdshaderinc), its radius in w: a
+## sphere's own, a cylinder's and a box's out to their corners. A tenth of a millimetre over it, far over
 ## what the last bits of the float sums of lens_cull's tests could take off: they pass every body
 ## the ray can meet.
-static func _lens_reach(rows: PackedVector4Array, i: int) -> float:
-	var r1 := rows[4 * i + 1]
-	var r3 := rows[4 * i + 3]
-	var reach: float
-	match int(rows[4 * i].w + 0.5):
-		0:
-			reach = r1.w
-		3:
-			reach = Vector2(r1.w, r3.w).length()
-		_:
-			reach = Vector3(r1.w, rows[4 * i + 2].w, r3.w).length()
-	return reach + 1e-4
+static func _lens_ball(rows: PackedVector4Array, i: int) -> Vector4:
+	var c := rows[4 * i]
+	var kind := int(c.w + 0.5)
+	c.w = rows[4 * i + 1].w
+	if kind == 3:
+		c.w = Vector2(c.w, rows[4 * i + 3].w).length()
+	elif kind != 0:
+		c.w = Vector3(c.w, rows[4 * i + 2].w, rows[4 * i + 3].w).length()
+	c.w += 1e-4
+	return c
 
 
 var _lens_toys := [PackedVector4Array(), PackedVector4Array()]
@@ -789,7 +789,8 @@ static func _append(st: SurfaceTool, mesh: PrimitiveMesh, xf: Transform3D, color
 ## where it has fewer). Each with its outline (_line_chunks). Returns n: the chunks; in: a vertex's
 ## point (l, n.y, n.z) and 1 for an arrow's, 0 for the line's (FieldLines' LINES works out where it
 ## is in the view); data: three texels a vertex for the vertex shader (body.gdshaderinc, ARROWS):
-## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's).
+## (its colour, 1 for an arrow's), (how far inside the coloured part), (how far inside its line's, its height
+## over the throat's centre).
 ## On the vertical surface x = 0 take the polar angle from +z, n = (0, sin a, cos a).
 static func line_chunks(sp: WormholeSpace) -> Dictionary:
 	var k := int((sp.Rout + LINE_REACH) / LINE_STEP)
@@ -837,41 +838,56 @@ static func _field_dir(sp: WormholeSpace, p: Vector2) -> Vector2:
 	return Vector2(t.x, t.y / sp.r(p.x))
 
 
+## A step of ds m along the field from p: third-order Runge-Kutta.
+static func _field_step(sp: WormholeSpace, p: Vector2, ds: float) -> Vector2:
+	var k1 := _field_dir(sp, p)
+	var k2 := _field_dir(sp, p + 0.5 * ds * k1)
+	var k3 := _field_dir(sp, p + 0.75 * ds * k2)
+	return p + ds * ((2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0)
+
+
+static func _over_floor(sp: WormholeSpace, p: Vector2) -> float:
+	return sp.r(p.x) * cos(p.y) + sp.lift
+
+
+## The lines are for who stands on the floor as much as for the throat: they start Rout + LINE_TOP over
+## the floor and over the throat's centre, whichever is higher. Measured from the centre alone, they
+## would go under the floor with it.
+##
 ## Along the field by arc length. r cos a is non-increasing: its derivative
 ## has the sign of -(r' f' cos² a + f/r sin² a). Stop at the floor or at
 ## a zero of the field. The latter are at l = sin a = 0: a step no longer
 ## than the distance to them in the cylinder metric, with all its stages
-## inside it (third-order Runge-Kutta), reaches one without stepping past it.
+## inside it (_field_step), reaches one without stepping past it. What is left of
+## a line before either end is divided evenly: a hair's length left over would have no
+## direction in single precision, and the line's end would be turned at random.
 static func _field_line(sp: WormholeSpace, side: float, y: float) -> Array:
-	var top := sp.Rout + LINE_TOP
-	if top + sp.lift <= 0.0:
-		return []
+	var top := sp.Rout + LINE_TOP + maxf(-sp.lift, 0.0)      # over the centre
 	var p := Vector2(side * (Vector2(y, top).length() - sp.Rout + sp.L), atan2(y, top))
 	var pts := [[p.x, p.y, _force(sp, p).length()]]
 	while true:
-		var ds := minf(LINE_DS, Vector2(p.x, sp.rho0 * sin(p.y)).length())
-		if ds == 0.0:
+		var zero := Vector2(p.x, sp.rho0 * sin(p.y)).length()
+		if zero == 0.0:
 			break
-		var k1 := _field_dir(sp, p)
-		var k2 := _field_dir(sp, p + 0.5 * ds * k1)
-		var k3 := _field_dir(sp, p + 0.75 * ds * k2)
-		var q := p + ds * ((2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0)
-		var hit := sp.r(q.x) * cos(q.y) + sp.lift <= 0.0
-		if hit:
+		# how far the line goes on: to its end if that is within two steps, evenly divided then
+		var left := minf(2.0 * LINE_DS, zero)
+		# (a metre along a line is at most a metre down)
+		var lands := _over_floor(sp, p) < left and _over_floor(sp, _field_step(sp, p, left)) <= 0.0
+		if lands:
 			var a := 0.0
-			var z := 1.0
+			var z := left
 			for _it in 16:
 				var m := 0.5 * (a + z)
-				var v := p.lerp(q, m)
-				if sp.r(v.x) * cos(v.y) + sp.lift > 0.0:
+				if _over_floor(sp, _field_step(sp, p, m)) > 0.0:
 					a = m
 				else:
 					z = m
-			q = p.lerp(q, a)
-		pts.append([q.x, q.y, _force(sp, q).length()])
-		if hit:
+			left = a
+		var ds := left / ceilf(left / LINE_DS)
+		p = _field_step(sp, p, ds)
+		pts.append([p.x, p.y, _force(sp, p).length()])
+		if lands and ds == left:
 			break
-		p = q
 	return pts
 
 
@@ -907,10 +923,10 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 		var rr := sp.r(0.5 * (a[0] + b[0]))
 		var d := Vector2(b[0] - a[0], (b[1] - a[1]) * rr)
 		var len := d.length()
-		while len > 0.0 and next <= s + len:
+		while next < s + len:       # (none at the very end: there may be no field to point along)
 			var f := (next - s) / len
 			var at := Vector2(lerpf(a[0], b[0], f), lerpf(a[1], b[1], f))
-			var t := d / len
+			var t := _force(sp, at).normalized()       # (its step's chord turns aside where the field bends)
 			var side := Vector2(-t.y, t.x)
 			var c := _gravity_color(lerpf(a[2], b[2], f))
 			# the coloured triangle, and the outline's round it: (along t, across) from where it stands
@@ -932,27 +948,28 @@ static func _line_chunks(sp: WormholeSpace, pts: Array, out: Dictionary) -> void
 			for v: Array in pairs[mini(LINE_STEPS * ch + i, steps)]:
 				var x: float = v[1]
 				var across := Vector2(LINE_WIDTH - x, LINE_WIDTH + x)
-				_line_vertex(out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
+				_line_vertex(sp, out, v[0], v[2], false, Color(across.x, across.y, 1.0), across)
 		for a in LINE_ARROWS:
 			var has_arrow: bool = first < arrows.size() and arrows[first][0] == ch
 			for k in 3:
 				if has_arrow:
 					var v: Array = arrows[first][1][k]
 					var x: float = v[3]
-					_line_vertex(out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(sp, out, v[0], v[1], true, v[2], Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
 				else:
 					var x: float = last[1]
-					_line_vertex(out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
+					_line_vertex(sp, out, last[0], last[2], false, Color(-1.0, -1.0, -1.0), Vector2(LINE_WIDTH - x, LINE_WIDTH + x))
 			if has_arrow:
 				first += 1
 		out.n += 1
 
 
-## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks).
-static func _line_vertex(out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
+## A vertex of the field lines' chunks at (l, beta) of the surface n.x = 0 (line_chunks), with its height over the
+## throat's centre: what is under the floor is not drawn.
+static func _line_vertex(sp: WormholeSpace, out: Dictionary, q: Vector2, c: Color, arrow: bool, inner: Color, line: Vector2) -> void:
 	var a := 1.0 if arrow else 0.0
 	out.in.append_array([q.x, sin(q.y), cos(q.y), a])
-	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, 0.0, 0.0])
+	out.data.append_array([c.r, c.g, c.b, a, inner.r, inner.g, inner.b, 0.0, line.x, line.y, sp.r(q.x) * cos(q.y), 0.0])
 
 
 ## Point o's barycentric coordinates in the triangle tri (three Vector2), as a Color's r, g, b.

@@ -139,6 +139,7 @@ func _process(_delta: float) -> bool:
 			main.menu.set_open(true)
 			main.menu.select("lift")
 			main.menu.press()
+		991:
 			U.check("A restores the original height", sp.lift == Main.LIFT and U.kept(main, "throat", "lift", INF) == Main.LIFT)
 			main.set_lift(1.0)
 			main.place(Vector3(10, 0, 0), Vector3(-1, 0, 0))

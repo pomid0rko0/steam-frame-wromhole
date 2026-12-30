@@ -15,7 +15,7 @@ enum Order { LAST, FIRST, SPLIT }
 var main: Main
 var hmd
 signal uploaded(zone: PackedByteArray, lens: PackedByteArray)
-var lens_n := Vector2.ZERO        # the lens list the last _fill should give: A's and B's
+var lens_n := Vector2.ZERO        # the lens list the last frame should give: A's and B's
 var sent := [PackedByteArray(), PackedByteArray()]   # what the renderer handed the compute passes last: the zone's bodies, the lens list
 var zone_c := [PackedVector4Array(), PackedVector4Array()]   # and the centres in the zone, the balls' and the cubes'
 
@@ -90,13 +90,18 @@ func _fill(balls: int, cubes: int, curved: bool, color: Vector4, order := Order.
 		U.check("overflow rejects the whole frame", err.contains("BODY_SLOTS") and old == r.bodies
 				and r.cubes.multimesh.visible_instance_count == 0 and r.balls.multimesh.visible_instance_count == FULL, err)
 		return
-	sent = [r.foveation._zone_bytes.duplicate(), r.foveation._lens_bytes.duplicate()]
 	var flat := Vector2i(r.balls.multimesh.visible_instance_count, r.cubes.multimesh.visible_instance_count)
 	var n := Vector2i(balls, cubes)
 	U.check("all bodies reach the intended pass", err == "" and flat + r.zone_count == n
 			and r.zone_count == zone and r.bodies.size() == balls + cubes, str([flat, r.zone_count, err]))
 	lens_n = lens
 	zone_c = centres
+	_sent()
+
+
+## What the renderer has for the passes' next frame
+func _sent() -> void:
+	sent = [main.foveation._zone_bytes.duplicate(), main.foveation._lens_bytes.duplicate()]
 
 
 func _read(zone: RID, lens: RID) -> void:
@@ -235,13 +240,10 @@ func _run() -> void:
 	# Switch half of each kind back to flat. The cube offset and both lists change.
 	_fill(FULL - BallWorld.MAX_CUBES, BallWorld.MAX_CUBES, true, COLOR, Order.SPLIT)
 	await _buffers()
-	# only the static bodies go, then come back
-	lens_n -= r.lens_static_n
-	r.show_scene(false)
-	sent[1] = r.foveation._lens_bytes.duplicate()
-	await _buffers()
-	lens_n += r.lens_static_n
-	r.show_scene(true)
-	sent[1] = r.foveation._lens_bytes.duplicate()
-	await _buffers()
+	# without the static bodies, and with them again
+	for shown in [false, true]:
+		r.show_scene(shown)
+		lens_n += r.lens_static_n * (1.0 if shown else -1.0)
+		sent[1] = main.foveation._lens_bytes.duplicate()
+		await _buffers()
 	U.finish(self, hmd)

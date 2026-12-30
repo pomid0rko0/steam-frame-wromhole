@@ -4,11 +4,11 @@
 // ZONE_BINS spans. They are at most ZONE_WIDE radians wide, but the nearer to the ray that winds round the throat's narrowest
 // place for ever (zone_parts) the narrower: next to it the turn grows as the logarithm of the distance off it, so there each span
 // has no more than the same share of that distance, ZONE_FINE, down to ZONE_LEAST radians, past which no image is as wide as a
-// twentieth of a pixel. The place of chi among them is smooth, and a whole number where the rays part by the piece of the way
+// twentieth of a pixel (ZONE_BINS spans are enough for that of a picture twice as fine as the headset's). The place of chi among them is smooth, and a whole number where the rays part by the piece of the way
 // they start on, and at pi.
 const float ZONE_WIDE = 0.028;
 const float ZONE_FINE = 0.3;
-const float ZONE_LEAST = 4e-5;
+#define ZONE_LEAST (FOV_PIXEL / 20.0)
 float zone_fold(float d) {
 	float a = abs(d);
 	return (d < 0.0 ? -1.0 : 1.0) * (a / ZONE_WIDE + log(1.0 + a / ZONE_LEAST) / ZONE_FINE);

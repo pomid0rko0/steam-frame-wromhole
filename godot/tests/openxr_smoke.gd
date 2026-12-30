@@ -155,7 +155,7 @@ func _process(delta: float) -> bool:
 		U.check("the old settings' scale and foveation gone: neither chosen", main.settings.value("render", "eye", 0.0) == 0.0
 				and main.settings.value("render", "foveation_level", -1) == -1)
 		U.check("foveation at first: предельная, the default", main.foveation.level == p.DEFAULT_FOVEATION
-				and _value(p, "fov") == "предельная")
+				and _value(p, "fov") == "предельная" and _texels(1.0) < 0.5, "%.2f texels a pixel across" % _texels(1.0))
 		U.check("the eye at its full size at first: Monado's own", p.full_eye == int(p.runtime_eye.x)
 				and _eye() == _at(p, 1.0) and main.xr_view.size == _at(p, 1.0) and _value(p, "scale") == _shown(p, 1.0),
 				"%s, viewport %s, Monado's %s" % [_eye(), main.xr_view.size, p.runtime_eye])
@@ -194,6 +194,8 @@ func _process(delta: float) -> bool:
 		_foveation(p, 2)
 	if j == 26:
 		_foveation(p, 3)
+	if j == 28:
+		U.check("off again, at 100%: a texel a pixel", main.foveation.level == 0 and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 	if j == 32:
 		slow_draw = r.trace.current   # this draw finished before the delay below
 	if j > 0 and j <= 60:
@@ -396,10 +398,10 @@ func _control(server: Server, client: Client) -> void:
 	reply = await client.call_tool("step")
 	U.check("the headset moved: OpenXR's picture is back", not server.control and XRServer.primary_interface == main.xr
 			and "has moved" in reply.result.content[0].text, "after %d ms" % (Time.get_ticks_msec() - start))
-	var last := server.last
+	var last := server.history.last
 	for i in 20:
 		await process_frame
-	U.check("... and the session goes on", server.last >= last + 15 and main.rate.trace.current.xr_ns > 0
+	U.check("... and the session goes on", server.history.last >= last + 15 and main.rate.trace.current.xr_ns > 0
 			and not server.logbook.recent(4096, 0, 0).lines.any(func(l: Dictionary) -> bool: return "use_xr" in l.text))
 
 
@@ -480,8 +482,7 @@ func _foveation(p: Menu, step: int) -> void:
 	var cfg := ConfigFile.new()
 	if step == 0:
 		p.choose_foveation(0)
-		U.check("выкл: a texel a pixel", fov.level == 0 and _value(p, "fov") == "выкл"
-				and fov.fov_tex.get_width() >= main.xr_view.size.x)
+		U.check("выкл: a texel a pixel", fov.level == 0 and _value(p, "fov") == "выкл" and _texels(1.0) >= 1.0, "%.3f across" % _texels(1.0))
 		U.check("Monado: no eye tracking, the fovea ahead", not fov.gaze_on
 				and _labels(p, "fov")[0].text == "фовеация · по центру")
 		p.choose_scale(0.8)
@@ -518,7 +519,6 @@ func _foveation(p: Menu, step: int) -> void:
 				"%s, %d texels" % [fov._size, fov.fov_tex.get_width()])
 		p.choose_scale(1.0)
 		p.choose_foveation(0)
-		U.check("off again: a texel a pixel", fov.level == 0 and fov.fov_tex.get_width() > full_n)
 		# the zones: the coarse texels tinted, not kept
 		p.move(1)
 		p.press()
@@ -533,6 +533,11 @@ func _foveation(p: Menu, step: int) -> void:
 		p.show_gaze(false)
 		U.check("the gaze dot hides", not main.gaze_dot.visible)
 		_gravity(p)
+
+
+## The background's texels for a pixel of the picture at this scale, across
+func _texels(scale: float) -> float:
+	return main.foveation.fov_tex.get_width() / float(_at(main.menu, scale).x)
 
 
 ## The gravity row: right and A, right and A, then A alone steps round (its values: Menu.GRAVITY_NAMES).
@@ -576,9 +581,9 @@ func _replay(server: Server, client: Client, p: Menu) -> void:
 	p.change(1)
 	p.pending_t = -60.0         # it still waits when the frame is recorded, however slow the machine
 	main.rate.pause()           # and the head's lines stay from that frame to the reading below
-	var before := server.last
+	var before := server.history.last
 	await _draws(2)
-	var recorded := server.last
+	var recorded := server.history.last
 	var look := U.menu_look(p)
 	U.check("a frame recorded with 110% picked, 144 Hz chosen, the foveation off", recorded > before and _value(p, "scale") == _shown(p, 1.1)
 			and _color(p, "scale") == p.COLOR_PENDING and _value(p, "rate") == "144 Гц" and _value(p, "fov") == "выкл")

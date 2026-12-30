@@ -61,7 +61,7 @@ var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
 # the GPU time's parts (_read_parts)
-const PARTS := ["before ours", "the eyes and the way out's table", "the floor, the sky and the lens", "the ways to the bodies in the zone", "the field lines' places", "the rest (the 3D pass)"]
+const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the ways to the bodies in the zone", "the field lines' places", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -536,7 +536,7 @@ func _read_parts() -> FrameTrace.Sample:
 		return null
 	var zone := {}
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
-	var marks := [Foveation.TS_BEGIN, Foveation.TS_TABLE, Foveation.TS_FLOOR, Foveation.TS_END]
+	var marks := [Foveation.TS_BEGIN, Foveation.TS_PROBE, Foveation.TS_FLOOR, Foveation.TS_END]
 	if at.has_all(marks):
 		parts[0] = (at[marks[0]] - at[vb]) / 1e6
 		for k in 3:

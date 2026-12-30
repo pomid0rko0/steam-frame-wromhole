@@ -8,9 +8,9 @@ extends SceneTree
 ## group: prefix[+plain][+gravity|+arrows][+fov]:mode[,mode...], its pictures in that order; the
 ## plain groups' last (the balls and the cube taken away are not put back).
 ## Modes: "app" hides Godot's green overlay, "zones" is "app" with foveation's coarse texels tinted
-## (Foveation.show), "probe" with foveation's probe (each floor pixel blue, red by how far from its
-## place it took its colour: foveation.gd), "lens" is "app" with blue where the floor's quad draws
-## what comes through the curved zone (Foveation.mark: the app's images of the balls
+## (Foveation.show), "probe" with Foveation.Shows.PLACES (each floor pixel blue, red by how far from its
+## place it took its colour: floor_sample.gdshader), "lens" is "app" with blue where the floor's quad draws
+## what comes through the curved zone (Foveation.Shows.LENS: the app's images of the balls
 ## and the cube there have no green, tools/compare/check_scene.py leaves them out), "floor" shows
 ## only its floor lines, "domain" fills the area where it may draw floor lines, "balls" shows only
 ## its ball grids, "cube" only the cube's edges, "both" all of it. Comparing them shows whether
@@ -176,9 +176,10 @@ func _show(s: Array) -> void:
 		print("foveation ", main.foveation.level)
 	if main.renderer.gravity_view != s[3] or main.foveation.level != level:
 		U.check("%s %s: its gravity view and foveation" % [s[0], mode], false)
+	# as in the headset's picture, that is so much larger: only the strongest foveation's texture is a small one there
+	main.foveation.probe_room = 1 << 24 if level == Foveation.LEVELS.size() else 0
 	main.foveation.show = mode == "zones"
-	main.foveation.probe = mode == "probe"
+	main.foveation.shows = {"probe": Foveation.Shows.PLACES, "lens": Foveation.Shows.LENS}.get(mode, Foveation.Shows.PICTURE)
 	main.renderer.floor_mat.set_shader_parameter("fov_probe", mode == "probe")
-	main.foveation.mark = mode == "lens"
 	CheckScene.show_only(main.overlay, SHOWN[mode])
 	main.overlay.get_node("Grid").material_override.set_shader_parameter("solid", mode == "domain")

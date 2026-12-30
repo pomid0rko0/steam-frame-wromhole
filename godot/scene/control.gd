@@ -1,6 +1,7 @@
 extends RefCounted
 ## Temporary control of the same Main. A step supplies the same Controls value as the devices.
-## Pause the physical headset, its frame timing and the menu until the client releases.
+## Pause the physical headset, its frame timing and the menu until the client releases. A step works only the menu's rows of
+## the throat, and keeps nothing of them for the next start.
 ## The saved live frame is independent of the history ring and survives arbitrarily long runs.
 
 const Frame := preload("res://scene/frame.gd")
@@ -76,6 +77,7 @@ func show(frame: Frame, changes: Dictionary) -> void:
 # menu actions between steps, leaving the buttons in Main.advance to affect
 # the *simulated* state. Never send haptics, save settings or start a benchmark.
 func simulate(frame: Frame, previous: Frame) -> void:
+	m._move_throat(previous.dt)       # before the toys' step, as in Main._drawn
 	if frame.ahead >= 0.0:
 		m.step_ahead(frame.ahead)
 	views.select(frame)
@@ -91,7 +93,9 @@ func simulate(frame: Frame, previous: Frame) -> void:
 		m.set_gravity_view(input.gravity_view)
 	if frame.settings.length_m != m.space.Lc * 2.0:
 		m.set_length(frame.settings.length_m)
-	m.set_lift(frame.settings.lift_m)
+	# The height chosen, not the one the throat has got to: on its way there it may stop at others, and the view go black.
+	if frame.chosen_lift() != m.chosen_lift():
+		m.lift_to(frame.chosen_lift())
 	if frame.recolor:
 		Frame.configure(m, {"color": frame.recolor})
 	m.hands.beam = frame.settings.beam
@@ -112,7 +116,11 @@ static func _move(start: Transform3D, action: Dictionary, fraction: float) -> Tr
 	return pose
 
 
-func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
+## In the order of a frame in the headset: the throat and the toys' physics since the last one (Main._drawn), the menu, then the rest. The
+## throat moves by the menu's own rows, so all that depends on it comes out as when the wearer holds the stick.
+func step(start: Frame, args: Dictionary, fraction: float, dt: float, before: float) -> void:
+	m._move_throat(before)
+	m.step_ahead(maxf(dt - m.lead, 0.0))
 	var head := _move(start.head, args.get("head", {}), fraction)
 	views.move(head)
 	m.camera.transform = head
@@ -132,6 +140,7 @@ func step(start: Frame, args: Dictionary, fraction: float, dt: float) -> void:
 		var stick: Array = action.get("stick", [0, 0])
 		hand.stick = Vector2(stick[0], stick[1])
 		hand.down = action.get("buttons", [])
+	m.menu.hold_throat(args.get("throat", {}), dt)
 	m.menu_active = m.menu.open
 	m.advance(dt, input)
 	m.menu._follow(dt)
