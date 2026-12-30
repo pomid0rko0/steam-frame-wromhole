@@ -399,21 +399,23 @@ void main() {
 	}
 	if (leg) w = clamp(w, 0.0, z.g.xL);
 	// Through the way at Chebyshev's four places of the part, by the metres of it: on a fillet found from its x, which goes unevenly with them
-	vec2 along = go > 0.0 ? w : w.yx, len2;
+	vec2 along = go > 0.0 ? w : w.yx;
 	along.y = go * max(go * along.y, go * along.x + 2e-6 * per * parts);
-	if (leg) {
-		zone_point(z, k, along.x, p, dp, len2.x);
-		zone_point(z, k, along.y, p, dp, len2.y);
+	// (one call in a loop, here and below: the program has to be short, zone_point is long)
+	vec4 at_ends = vec4(run, along), lens = vec4(0.0);
+	NEAR_LOOP for (int m = 0; m < 4; m++) {
+		zone_point(z, k, at_ends[m], p, dp, len);
+		lens += len * vec4(m == 0, m == 1, m == 2, m == 3);
 	}
 	vec4 c0, c1, c2, c3;
 	NEAR_LOOP for (int m = 0; m < 4; m++) {
 		float t = m == 0 ? -0.9238795 : (m == 1 ? -0.3826834 : (m == 2 ? 0.3826834 : 0.9238795)), f = (part + 0.5 + 0.5 * t) / parts;
 		s = mix(along.x, along.y, f);
-		if (leg) NEAR_LOOP for (int l = 0; l < 4; l++) {
+		NEAR_LOOP for (int l = 0; l < 5; l++) {
 			zone_point(z, k, s, p, dp, len);
-			s = clamp(s - go * (len - mix(len2.x, len2.y, f)) / max(zone_leg_speed(z, s), GEO_TINY20), w.x, w.y);
+			if (!leg || l == 4) break;
+			s = clamp(s - go * (len - mix(lens.z, lens.w, f)) / max(zone_leg_speed(z, s), GEO_TINY20), w.x, w.y);
 		}
-		zone_point(z, k, s, p, dp, len);
 		vec4 at = vec4(p, len);
 		if (m == 0) c0 = at;
 		else if (m == 1) c1 = at;
@@ -422,16 +424,13 @@ void main() {
 	}
 	vec4 far = 0.5 * (c3 + c0), near = 0.5 * (c2 + c1), dfar = 0.5 * (c3 - c0) / 0.9238795, dnear = 0.5 * (c2 - c1) / 0.3826834;
 	vec4 a2 = (far - near) * 1.41421356, a3 = (dfar - dnear) * 1.41421356;
-	vec2 ends;
-	zone_point(z, k, run.x, p, dp, ends.x);
-	zone_point(z, k, run.y, p, dp, ends.y);
 	uint at = 15u * n + 5u * j;
 	ways[at] = near - 0.1464466 * a2;
 	// (the third power as nearly as a line can: a quarter of it is left out, which is along the way)
 	ways[at + 1u] = dnear + 0.6035534 * a3;
 	ways[at + 2u] = vec4(a2.xyz, (code >> 8 & 1u) != 0u ? -beside.y : beside.y);
 	ways[at + 3u] = vec4(0.0, 0.0, 0.0, short_);
-	ways[at + 4u] = vec4(ends, passes, winds);
+	ways[at + 4u] = vec4(lens.xy, passes, winds);
 }
 
 #elif defined(ZONE_CELLS)

@@ -36,6 +36,24 @@ POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the 
 RAY = 80.0                   # m: the reference follows a ray this far
 STEP = 4e-3                  # m: its samples
 
+# Issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
+# log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
+# corner. C, E1, E2, E3, the half size, the eye's direction from the centre
+ISSUE_147 = (
+    ((2.969605684, 0.238620833, 0.352848709, 1.871206522), (-0.035447560, 0.193725392, 0.167319223, -0.966032267),
+     (-0.105392635, 0.931379139, 0.257130325, 0.235178977), (-0.088295490, -0.297786236, 0.944486499, 0.107110150), 0.25,
+     (0.999947369, 0.009940772, 0.002540309)),
+    ((2.955003500, -0.376517773, 0.355231017, -1.541054130), (0.118200965, 0.947049677, 0.020540997, 0.297831506),
+     (-0.063462868, -0.289088637, 0.221506521, 0.929158270), (-0.108506903, 0.061425351, 0.967725158, -0.219000593), 0.3,
+     (0.999943316, -0.010646766, 0.000235083)),
+    ((2.970422268, 0.376555264, -0.186543465, -0.707098782), (0.125366583, -0.978970706, 0.020129848, 0.159669697),
+     (-0.000038873, 0.158904359, 0.320144147, 0.933947086), (-0.062486708, 0.024717567, -0.945111692, 0.319763064), 0.3,
+     (0.999962211, 0.008213704, 0.002850926)),
+    ((2.980897903, 0.333923757, 0.052381247, 1.610111237), (-0.007974274, 0.001796874, 0.442342788, -0.896808863),
+     (-0.104284145, 0.964974403, -0.217015311, -0.104180135), (-0.041899271, 0.237553492, 0.870018721, 0.429977298), 0.25,
+     (0.999943137, 0.010663752, -0.000186108)))
+NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
+
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
 # evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where (R^4)
 PIXEL = '''
@@ -357,6 +375,29 @@ def case(S, rng):
         return row, sol, s, g, (en, t, ball, C, E, size, el, alpha)
 
 
+def near_axis(S, rng):
+    """Issue #147's cubes, with an edge or a corner next to the direction all of an eye's planes go through: rays by that."""
+    for C, E1, E2, _, half, en in ISSUE_147:
+        C, E1, E2, en = (np.asarray(v, 'f4').astype(float) for v in (C, E1, E2, en))
+        en = tg.unit(en)
+        E = [E1, E2, cross4(E1, E2, tg.normal4(S, C)), tg.normal4(S, C)]
+        E[2] = E[2] / np.linalg.norm(E[2])
+        for k in range(2 * NEAR_AXIS):
+            el = float(np.float32(tg.l_of(S, C) + (-1.0 if k % 2 else 1.0) * rng.uniform(1.0, 2.5)))
+            t = tg.frame(rng)[1]
+            t = tg.unit(t - (t @ en) * en)
+            off = rng.uniform(0.0, 0.8) * half * rng.uniform()
+            alpha = off if el < tg.l_of(S, C) else math.pi - off
+            side = 1.0 if el >= 0 else -1.0
+            alpha = alpha if side > 0 else math.pi - alpha
+            sol, s, l, phi, X = way_of(S, el, alpha, en, t)
+            g = outside(False, X, C, E, half)
+            if g[0] < 0.01:
+                continue
+            D = np.r_[side * np.cos(alpha), np.sin(alpha) * t]
+            yield np.r_[el, en, D, C, E[0], E[1], half, 1.0, 0.0, 0.0], sol, s, g, (en, t, False, C, E, half, el, alpha)
+
+
 def aside(S, el, alpha, en, t, s, y, X):
     """How far off the ray's points those are of the rays APART from it, at the same places of the way."""
     out = S.r(y[0]) * np.abs(np.sin(y[2])) * APART / max(math.sin(alpha), 1e-3)          # turned round the radial direction
@@ -425,6 +466,8 @@ def shape_checks(i, shape, cases, seed, uploads):
     S = space(shape)
     rng = np.random.default_rng([i, seed])
     data = [case(S, rng) for _ in range(cases)]
+    if tuple(shape) == SHAPES[0]:
+        data.extend(near_axis(S, rng))
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
     passes = Pixels(ctx, uploads)
     t0 = time.time()

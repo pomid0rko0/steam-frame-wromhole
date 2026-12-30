@@ -3,7 +3,7 @@ the floor coloured by gravity, the field lines with their arrows, the scene's ob
 each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, and
 so is the light from each corner of the lines' flat pieces (lines.py); whether the lines are the field's, field.py says;
 from the app come only what is to be seen (the json's view: the lines' chunks, the objects, the
-beam's points), the throat, the head, which bodies it draws as meshes, and how sharp foveation's texture is
+beam's points), the throat, the head, and how sharp foveation's texture is
 where (curved.py's check_gaze has that against the gaze).
 Checks per eye:
   every pixel is explained (curved.py's Near): its colour is one that must be there or next to it. So
