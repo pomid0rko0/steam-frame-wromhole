@@ -78,16 +78,10 @@ float look_grav_level(float g) {
 	return g < 1.0 ? 10.0 * g : 10.0 + 4.342944819 * log(g);
 }
 vec3 look_grav_colour(float t) {
-	float u = clamp(t / 10.0, 0.0, 1.0);
-	vec3 c = u < 0.5 ? mix(vec3(0.03, 0.03, 0.10), vec3(0.45, 0.08, 0.50), u * 2.0)
-			: mix(vec3(0.45, 0.08, 0.50), vec3(0.95, 0.40, 0.12), u * 2.0 - 1.0);
-	c = mix(c, vec3(0.95, 0.80, 0.18), smoothstep(0.85, 1.0, u));
-	if (t > 10.0) {
-		float v = clamp((t - 10.0) / 10.0, 0.0, 1.0);
-		c = v < 0.5 ? mix(vec3(0.95, 0.80, 0.18), vec3(0.95, 0.12, 0.05), v * 2.0)
-				: mix(vec3(0.95, 0.12, 0.05), vec3(1.0), v * 2.0 - 1.0);
-	}
-	return c;
+	// from each colour to the next in its turn, the way there clamped
+	vec4 to = clamp(vec4(0.2 * t, 0.2 * t - 1.0, 0.2 * t - 2.0, 0.2 * t - 3.0), 0.0, 1.0);
+	vec3 c = vec3(0.03, 0.03, 0.10) + to.x * vec3(0.42, 0.05, 0.40) + to.y * vec3(0.50, 0.32, -0.38);
+	return mix(c, vec3(0.95, 0.80, 0.18), smoothstep(8.5, 10.0, t)) + to.z * vec3(0.0, -0.68, -0.13) + to.w * vec3(0.05, 0.88, 0.95);
 }
 // how much of universe A's light and colours a point at l has: 1 out in A, 0 out in B, between
 // them within 1.5 m of the throat's middle (within the curved zone, if that is shorter): the floor's
@@ -134,15 +128,15 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 vec2 look_grav_floor(vec4 a, float fw, float px) {
 	float s = inversesqrt(dot(a.xy, a.xy) + g_lift * g_lift);       // 1 / r
 	float c = g_lift * g_lift * s * s, d = dot(a.xy, a.xy) * s * s;         // n_z^2, and the rest of 1
-	// what f' and f / r have over 1, over b; dr / dl, and what it lacks of 1, over b
-	vec2 over = vec2(-2.0, 1.0);
-	float b = g_beta * s * s * s, rise = 1.0, lack = 0.0;
-	float slant = 1.0;      // a metre of l along the floor, times rho / r
+	// Out in a flat universe: X and Y; g^2 and its change a metre of l, over size^2; how much of the floor a metre of l is, times rho / r
+	float b = g_beta * s * s * s, X = 2.0 - 6.0 * c + b * (1.0 + 3.0 * c), Y = 3.0 * s * (4.0 * c - b * (1.0 + 5.0 * c));
+	float size = 1.0, g2 = 1.0 + b * X, more = b * (Y - 3.0 * s * X), slant = 1.0;
 #ifdef LOOK_IN_ZONE
 	float l = abs(a.w);
-	vec2 f = vec2(1.0);
 	if (l < g_prof.w) {
-		b = 1.0;
+		// f' and f / r, what they have over 1; dr / dl and what it lacks of 1
+		vec2 f, over;
+		float rise, lack;
 		if (l <= g_prof.z) {
 			float e = exp(g_grav.y * l);
 			f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) * s);
@@ -161,21 +155,15 @@ vec2 look_grav_floor(vec4 a, float fw, float px) {
 			rise = sqrt((1.0 - y) * (1.0 + y));
 			lack = y * y / (1.0 + rise);
 		}
-		slant = sqrt(d + rise * rise * c);
-	}
-#endif
-	vec2 sq = over * (2.0 + b * over);
-	float X = c * sq.x + d * sq.y;
-	float Y = (2.0 * (1.0 + c) * (lack + over.x + over.y + b * over.x * over.y) + rise * ((1.0 + c) * sq.y - 3.0 * c * sq.x)) * s;
-	// g^2 and its change a metre of l, over size^2
-	float size = 1.0, g2 = 1.0 + b * X, more = b * (Y - 3.0 * rise * s * X);
-#ifdef LOOK_IN_ZONE
-	if (l < g_prof.w) {
+		vec2 sq = over * (2.0 + over);
+		X = c * sq.x + d * sq.y;
+		Y = (2.0 * (1.0 + c) * (lack + over.x + over.y + over.x * over.y) + rise * ((1.0 + c) * sq.y - 3.0 * c * sq.x)) * s;
 		// (in the middle of a long throat g is too little for the digits of 1 and its square for a float)
 		float k = f.x / f.y;
 		size = f.y;
 		g2 = c * k * k + d;
 		more = 2.0 * s * ((1.0 + c) * k - rise * (3.0 * c * k * k + d - c));
+		slant = sqrt(d + rise * rise * c);
 	}
 #endif
 	float i = inversesqrt(g2), g = size * g2 * i, t = look_grav_level(g);
