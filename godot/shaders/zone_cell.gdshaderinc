@@ -74,6 +74,7 @@ vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 // goes by a ball, but not by more than is unknown there of how it bends, or past the end of what is known of it. wide_: how far apart two pixels' rays are next to the body. (No less than a
 // pixel is wide so many metres on: nowhere in the throat do ways that part come nearer to each other again)
 const float ZONE_ON = 1e-4;     // m
+const float ZONE_BEHIND = 1.2e-5;   // a metre: two steps of a depth of 24 bits with Main.NEAR
 // The point is on the body to that, and next to the eye or in a narrow throat to a tenth of a pixel (pixel: how wide one is, radians; however far round, two rays go
 // no more than the throat's radius apart for each radian between them)
 float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
@@ -99,9 +100,10 @@ vec4 zone_until(vec4 off, vec4 goes, vec4 turns) {
 	vec4 q = goes * goes - 4.0 * off * turns, r = sqrt(max(q, 0.0)) - goes;
 	return mix(2.0 * abs(off) / max(r, vec4(1e-9)), vec4(9.0), lessThan(min(q, r), vec4(0.0)));
 }
-bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float t1, float pixel, float wide_, vec4 c, vec4 w, vec3 piece, out vec4 p, out vec4 d, out float t) {
+bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float t1, float pixel, float wide_, vec4 c, vec4 w, vec3 piece, out vec4 p, out vec4 d, out float t, out bool began) {
 	float half_ = abs(size), in_, out_, by = 0.0;
 	bool leaves = false, again = true, begins = false, last = false;
+	began = false;
 	// (a cube is looked for from the start of what is known of the way; or if the eye is in it, from where the eye or the piece is)
 	t = !ZONE_CUBE(size) ? t0 : (within ? clamp((max(m.y, 0.0) - m.x) / m.w, -1.2, 1.2) : -1.2);
 	// (a cube takes two or three rounds and all but always no more than four; but a way that goes a tenth of a millimetre off its side for as long as it is goes on by small steps)
@@ -127,9 +129,12 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			t = later > 0.0 ? t + later : -1.0;
 			// (a cube is looked for on from there: along a side the way may be in it by a hair before, and deeper after)
 			begins = !ZONE_CUBE(size);
+			began = true;
 			continue;
 		}
 		if (ZONE_CUBE(size)) {
+			// (what is found from here on is where it comes in)
+			began = false;
 			// A cube is between two planes across each of its axes, and so along the normal of the space. It cannot be in all four sooner than it is in the last of those it is out of now; there the same
 			// is asked again. How far that is goes by its line and its bend there; and once more with the third power, less than so far on by as much as it is there, taken for coming nearer. So it is
 			// never too far, and what is in the cube for a millimetre along a side is not gone by. (By where each side's line comes in and goes out, and how much that may be off, such were lost.)
@@ -294,10 +299,14 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
+	bool began = false;
 	for (int i = 0; i < 160; i++) {
-		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, dot(unpackHalf2x16(goes), vec2(1.0, n)), c, w, piece, p, d, place)) {
+		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, dot(unpackHalf2x16(goes), vec2(1.0, n)), c, w, piece, p, d, place, began)) {
 			turn = n;
 			way = m.x + n * len + place * m.w;
+			// (What a piece or a part shows from its beginning, in the body, is behind where the way comes in, if the one before shows that. So it is farther by what the depth buffer tells apart:
+			// some hundred metres on that is as much as the body is deep, and either of the two had the pixel by turns)
+			if (began) way += ZONE_BEHIND * way * way;
 			if (n - before < 1.5) return true;
 			met = n;
 		} else before = n;
