@@ -74,7 +74,7 @@ def source(kind, kernel=''):
     body = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look', 'zone_way', 'field_lines'))
     body = re.sub(r'layout\(set = 1, binding = (\d+)', lambda m: f'layout(binding = {int(m[1]) + 2}', body)
     head = tg.HEADER + 'uniform vec4 g_grav; uniform sampler2D g_gravtab;\n'
-    head += f'#define GRAVITY\n#define {kind}\n' + ''.join(f'#define LINE_{name} {constant(name)}\n' for name in ('NODES', 'TURNS', 'MOST'))
+    head += f'#define GRAVITY\n#define {kind}\n' + ''.join(f'#define LINE_{name} {constant(name)}\n' for name in ('NODES', 'TURNS', 'MOST', 'LISTS'))
     if kind == 'LINE_ARCS':
         head = head.replace('layout(local_size_x=64) in;', '')
     diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()

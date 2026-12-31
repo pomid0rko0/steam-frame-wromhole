@@ -342,8 +342,8 @@ void fragment() {
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
-	// the line of sight through the curved zone's ball: the lens's
-	if (geo_through_ball(v_eye, v_p - v_eye) || behind_background(v_p - v_eye, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+	// the line of sight through the curved zone's ball: the lens's. (The field lines are at x = 0: none is before what is on the eye's side of that)
+	if (geo_through_ball(v_eye, v_p - v_eye) || behind_background(v_p - v_eye, behind_lines && v_eye.x * v_p.x < 0.0, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
 #endif
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate
@@ -374,7 +374,7 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off || behind_background(v_way, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+	if (off || behind_background(v_way, behind_lines, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
 #endif
 	ALBEDO = col;
 }
