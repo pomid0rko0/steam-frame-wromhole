@@ -31,11 +31,19 @@ layout(set = 1, binding = 3, std430) buffer LineHeads {
 	uvec2 heads[];
 };
 // The tiles that may show a line, for LINE_SQUARES, then the squares that may, for LINE_TEXELS: those with one half turn to show and those with more, and the same of those that need
-// rays of their own. The headset takes 128 squares at once and each waits for the one with the most. Each list's dispatch of up to LIST_ROW groups of 64 a row, and how many there are
+// rays of their own. The headset takes 128 squares at once and each waits for the one with the most. How many there are in each list, and they
 layout(set = 1, binding = 2, std430) buffer LineLists {
-	uint args[LINE_LISTS][4];
+	uint count[LINE_LISTS];
 	uint items[];
 } ll;
+// Each list's dispatch, of up to LIST_ROW groups of 64 a row: the tiles' in a buffer that LINE_TILES fills, the squares' in one that LINE_SQUARES does. Two, for the pass that such a
+// buffer dispatches may not have it for its own (Foveation's _stage has a copy made instead, and that costs the headset 0.02 ms each)
+#ifdef LINE_RAYS
+layout(set = 1, binding = 4, std430) buffer LineTileGroups { uint tile_groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_groups[LINE_LISTS][4]; };
+#elif defined(LINE_TILES) || defined(LINE_SQUARES)
+layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[LINE_LISTS][4]; };
+#endif
 #define LINE_TILE_LIST 0u
 #define LINE_ONE_LIST 1u
 #define LINE_MORE_LIST 2u
@@ -56,9 +64,12 @@ uint line_item(uint list, uint n) {
 #if defined(LINE_TILES) || defined(LINE_SQUARES)
 // Adds n to a list, and gives which the first of them is
 uint line_add(uint list, uint n) {
-	uint first = atomicAdd(ll.args[list][3], n);
-	atomicMax(ll.args[list][0], min((first + n - 1u) / 64u + 1u, LIST_ROW));
-	atomicMax(ll.args[list][1], LIST_ROWS(first + n, 64u));
+	uint first = atomicAdd(ll.count[list], n), now = (first + n + 63u) / 64u;
+	// (only who starts a group says so: on the headset each such write to what all share costs as much as the rest of a tile)
+	if (now > (first + 63u) / 64u) {
+		atomicMax(groups[list][0], min(now, LIST_ROW));
+		atomicMax(groups[list][1], LIST_ROWS(first + n, 64u));
+	}
 	return first;
 }
 #endif
@@ -308,6 +319,11 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 void main() {
 	uvec2 at = gl_GlobalInvocationID.xy;
 	uint v = gl_GlobalInvocationID.z;
+	// the first pass empties the lists for the others: no items, no groups
+	if (at.x + at.y + v == 0u) for (int k = 0; k < LINE_LISTS; k++) {
+		ll.count[k] = 0u;
+		tile_groups[k] = square_groups[k] = uint[4](0u, 1u, 1u, 0u);
+	}
 	if (any(greaterThan(at, line_tiles_n(v)))) return;
 	uint corner = line_corner(at, v), row = uint(LINE_TURNS) * corner;
 	vec2 sc;
@@ -469,7 +485,7 @@ uint line_long(LineNumber ny, LineNumber nz, LineNumber ni, LineNumber nh, float
 }
 void main() {
 	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= ll.args[LINE_TILE_LIST][3]) return;
+	if (listed >= ll.count[LINE_TILE_LIST]) return;
 	uint tile = ll.items[line_item(LINE_TILE_LIST, listed)], v = TILE_EYE(tile), may = tile >> 21;
 	// A row each, a byte a square: at which half turns it may show a line. (Always its first is taken, and put last: Godot reads no shader that takes a vector's part by a number
 	// not known beforehand)
@@ -630,33 +646,38 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 const vec4 RIGHT = vec4(-0.5, 0.5, -0.5, 0.5), DOWN = vec4(-0.5, -0.5, 0.5, 0.5);
 void main() {
 	uint list = LINE_LISTS_FROM + uint(MORE), listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= ll.args[list][3]) return;
+	if (listed >= ll.count[list]) return;
 	uint at = line_item(list, listed), item = ll.items[at], turns = item >> 24, v = (item >> 23) & 1u;
 	uvec2 square = uvec2(item & 4095u, (item >> 12) & 2047u);
 	ivec3 id = ivec3(2u * square, v);
 	// the middle's ray D, and how it changes from a texel to the next, across and down
-	vec2 id2 = vec2(id.xy) + 0.5, p, sc;
-	float rho, size, k, ca, sa, b, gap, sigma;
+	vec2 id2 = vec2(id.xy) + 0.5, p;
+	float rho, size, k;
 	if (!fov_texel(id2, v, p, rho, size, k)) return;
 	vec2 q = (id2 + 0.5 - EYE_OF(fovp.warp0, v).zw) / max(rho, 1e-6), px = 2.0 / fovp.pic.xy;
 	vec2 to_x = (vec2(k, 0.0) + (size - k) * q.x * q) * px, to_y = (vec2(0.0, k) + (size - k) * q.y * q) * px;
 	mat3x4 rays = mat3x4(EYE(1, v), EYE(2, v), EYE(3, v)) * mat3(EYE_OF(fovp.ray, v));
 	vec4 e = EYE(0, v), D = rays * vec3(p * px - 1.0, 1.0), D_x = rays * vec3(to_x, 0.0), D_y = rays * vec3(to_y, 0.0);
+	// n.yz at its first crossing: where the plane through e and the ray's direction round the throat has n.x = 0. By what angle round the throat that turns by the texel, its size where
+	// n.y > 0
+	vec2 n = D.y * e.zw - e.y * D.zw;
+	float one = (e.y < 0.0 ? 1.0 : -1.0) / max(length(n), 1e-12);
+	n *= one;
+	vec2 sweep = one * (n.y * vec2(D_x.y * e.z - e.y * D_x.z, D_y.y * e.z - e.y * D_y.z) - n.x * vec2(D_x.y * e.w - e.y * D_x.w, D_y.y * e.w - e.y * D_y.w));
+#ifdef LINE_OWN
+	vec2 sc;
 	vec3 t, eye = EYE(4, v).xyz;
-	float one = inversesqrt(dot(D, D));
+	float ca, sa, b, gap, sigma;
+	one = inversesqrt(dot(D, D));
 	geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
 	vec3 aside = cross(e.yzw, t);
 	// how much its angle off the radial changes, and its angle round that; the most of the first within a texel
 	vec2 lean = (ca * vec2(dot(t, D_x.yzw), dot(t, D_y.yzw)) - sa * (e.x < 0.0 ? -1.0 : 1.0) * vec2(D_x.x, D_y.x)) * one;
 	vec2 spin = vec2(dot(aside, D_x.yzw), dot(aside, D_y.yzw)) * one / max(sa, 1e-6);
 	float wide = max(min(abs(lean.x) + abs(lean.y), sa), 2e-5);
-	// its first crossing: after what turn, how that changes, n.yz there and by what angle round the throat that turns, its size where n.y > 0
+	// after what turn that crossing is, and how that changes
 	float first = line_first(e.yzw, t, sc), over = sc.y * t.x - sc.x * e.y;
 	vec2 first_ = -sc.x * aside.x / (abs(over) < 1e-6 ? 1e-6 : over) * spin;
-	vec2 n = normalize(sc.y * e.zw + sc.x * t.yz), on_ = sc.y * t.yz - sc.x * e.zw;
-	vec2 n_x = on_ * first_.x + sc.x * aside.yz * spin.x, n_y = on_ * first_.y + sc.x * aside.yz * spin.y;
-	vec2 sweep = n.y * vec2(n_x.x, n_y.x) - n.x * vec2(n_x.y, n_y.y);
-#ifdef LINE_OWN
 	LineRay q1 = line_ray(e.x, eye, ca + 0.5 * wide * sa, sa - 0.5 * wide * ca), q2 = line_ray(e.x, eye, ca - 0.5 * wide * sa, sa + 0.5 * wide * ca);
 	uint fitted = MORE ? ~ll.items[at + 1u] : 0u;       // at which half turns the corners say it here too
 #endif
