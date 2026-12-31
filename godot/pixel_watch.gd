@@ -49,7 +49,7 @@ const DEEP := 0.5
 const WIDE := 0.1                # m: a pixel this wide where its ray is nearest to a body is not judged, unless the ray goes through one
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, BODY_L, BODY_R, STRAY_L, STRAY_R, LOOSE_L, LOOSE_R,
 		INSIDE_L, INSIDE_R, HOLE_L, HOLE_R, FAR_ZONE, FAR_OUT, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, TOLD, COUNTS }
-const TELL := 12                # of the pixels STRAY or HOLE in a picture so many are told of, whichever come first: four floats each after COUNTS
+const TELL := 400                # of the pixels STRAY or HOLE in a picture so many are told of, whichever come first: four floats each after COUNTS
 const SHADER := """
 #version 450
 #define %s
@@ -165,14 +165,14 @@ void main() {
 #endif
 	// all along the edges of a colour, and one in EVERY within it and out of it
 	if ((uint(at.x + 5 * at.y) + p.id) %% uint(EVERY) != 0u) {
-		if (!mine) return;
+		// scratch: and every pixel that is not a body's within three of one that is, so that a hole of one pixel is asked for wherever it is
 		ivec2 last = textureSize(eyes, 0).xy - 1;
-		bool within = true;
-		for (int i = 0; i < 4 && within; i++) {
-			ivec2 q = clamp(at.xy + (i < 2 ? ivec2(2 * i - 1, 0) : ivec2(0, 2 * i - 5)), ivec2(0), last);
-			within = coloured(LIGHT * texelFetch(eyes, ivec3(q, z), 0).rgb);
+		bool alike = true;
+		for (int m = 1; m <= (mine ? 1 : 3) && alike; m++) for (int i = 0; i < 4 && alike; i++) {
+			ivec2 q = clamp(at.xy + m * (i < 2 ? ivec2(2 * i - 1, 0) : ivec2(0, 2 * i - 5)), ivec2(0), last);
+			alike = coloured(LIGHT * texelFetch(eyes, ivec3(q, z), 0).rgb) == mine;
 		}
-		if (within) return;
+		if (alike) return;
 	}
 	vec2 clip = 2.0 * on / vec2(p.size) - 1.0;
 	vec3 rx = z == 0 ? truth.ray[0].xyz : truth.ray[3].xyz, ry = z == 0 ? truth.ray[1].xyz : truth.ray[4].xyz, r1 = z == 0 ? truth.ray[2].xyz : truth.ray[5].xyz;
