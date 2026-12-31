@@ -102,15 +102,8 @@ vec3 lens_sun(float sheet) { return sheet > 0.0 ? LOOK_SUN_A : vec3(-LOOK_SUN_B.
 
 #ifdef NEAR
 // The bodies that some rays past the zone may meet, a bit a body: the rays are those near the straight one from o along d (unit) in universe sheet, which start within
-// from metres of it and turn off it by up to wide radians, or, if many, any between the ways of fan (all: round the centre) in the planes through the throat's centre that turn
-// from the one across nu by up to turn
-struct LensFan {
-	vec3 mid, u;     // the middle of the ways its rays leave by, and across it in their plane
-	vec2 part;       // the sine and cosine of how far to either side they go, up to 2.4 radians
-	float b;         // so far from the centre they pass
-	bool all;
-};
-uint lens_bodies(vec3 o, vec3 d, vec3 nu, float sheet, float from, float wide, float turn, bool many, LensFan fan) {
+// from metres of it and turn off it by up to wide radians, or, if many, any of the planes through the throat's centre that turn from the one across nu by up to turn
+uint lens_bodies(vec3 o, vec3 d, vec3 nu, float sheet, float from, float wide, float turn, bool many) {
 	int i0 = sheet > 0.0 ? 0 : int(lens_n.x), i1 = i0 + int(sheet > 0.0 ? lens_n.x : lens_n.y);
 	uint mask = 0u;
 	for (int g = i0 & ~3; g < i1; g += 4) {
@@ -120,31 +113,19 @@ uint lens_bodies(vec3 o, vec3 d, vec3 nu, float sheet, float from, float wide, f
 		x -= to * d.x;
 		y -= to * d.y;
 		z -= to * d.z;
-		vec4 near = many ? vec4(1e9) : r + from + wide * (to + r), D2 = X * X + Y * Y + Z * Z;
+		vec4 near = many ? vec4(1e9) : r + from + wide * (to + r);
 		uvec4 on = uvec4(lessThanEqual(x * x + y * y + z * z, near * near))
-				& uvec4(lessThanEqual(abs(X * nu.x + Y * nu.y + Z * nu.z), r + turn * sqrt(D2)));
-		if (many && !fan.all) {
-			// A ray that leaves at w and passes b from the centre meets a ball D from it, r round its middle, if that is seen from there between w - asin((b + r) / D) and
-			// w - asin((b - r) / D). On which side of either end it is a sine tells, but only half way round: where the fan and that may be wider together, to be on
-			// the right side of one end is enough. (One so near that a ray may turn back past it: always)
-			vec4 A = X * fan.mid.x + Y * fan.mid.y + Z * fan.mid.z, S = X * fan.u.x + Y * fan.u.y + Z * fan.u.z, hi = fan.b + from + r, lo = fan.b - from - r;
-			D2 = A * A + S * S;
-			uvec4 after = uvec4(greaterThan((S * fan.part.y + A * fan.part.x) * sqrt(max(D2 - hi * hi, vec4(0.0))), (S * fan.part.x - A * fan.part.y) * hi)),
-				before = uvec4(lessThan((S * fan.part.y - A * fan.part.x) * sqrt(max(D2 - lo * lo, vec4(0.0))), -(A * fan.part.y + S * fan.part.x) * lo));
-			on &= uvec4(lessThan(D2, 1.2 * hi * hi)) | (fan.part.y > 0.58 ? after & before : after | before);
-		}
+				& uvec4(lessThanEqual(abs(X * nu.x + Y * nu.y + Z * nu.z), r + turn * sqrt(X * X + Y * Y + Z * Z)));
 		mask |= (on.x | (on.y << 1) | (on.z << 2) | (on.w << 3)) << g;
 	}
 	return i1 > i0 ? mask & (0xffffffffu >> (32 - i1)) & (0xffffffffu << i0) : 0u;
 }
-// Whether rays up to wide radians off direction d (R^4's xyz, unit) may meet the disc of universe sheet's sun, or if many, those of such planes and fan
-bool lens_sun_near(vec3 d, vec3 nu, float sheet, float wide, float turn, bool many, LensFan fan) {
-	vec3 sun = lens_sun(sheet);
-	float off = dot(nu, sun);
-	return (many ? fan.all || dot(fan.mid, sun) >= (fan.part.y * LOOK_SUN_COS - fan.part.x * LOOK_SUN_SIN) * sqrt(max(1.0 - off * off, 0.0))
-			: dot(d, sun) > LOOK_SUN_COS - wide * (LOOK_SUN_SIN + 0.5 * wide)) && abs(off) <= LOOK_SUN_SIN + turn;
-}
 #endif
+// Whether rays up to wide radians off direction d (R^4's xyz, unit) may meet the disc of universe sheet's sun, or if many, those of such planes
+bool lens_sun_near(vec3 d, vec3 nu, float sheet, float wide, float turn, bool many) {
+	vec3 sun = lens_sun(sheet);
+	return (many || dot(d, sun) > LOOK_SUN_COS - wide * (LOOK_SUN_SIN + 0.5 * wide)) && abs(dot(nu, sun)) <= LOOK_SUN_SIN + turn;
+}
 
 // How far a thing reaches from its middle along g (along its axes)
 float lens_reach(int kind, vec3 size, vec3 g) { return kind == 0 ? size.x * length(g) : kind == 3 ? size.x * length(g.xy) + size.z * abs(g.z) : dot(size, abs(g)); }

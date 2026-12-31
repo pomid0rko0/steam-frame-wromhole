@@ -1178,7 +1178,7 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
         off, edge, at = np.array(spreads).T
         edge = edge > 0
         least = lambda q: int(at[q][off[q].argmax()])
-        fails += not check(f'{name}: how much more a ray turns than the next one, by the table (geo_xt_spread)', (~edge).sum() >= len(rows) // 8 and edge.sum() >= 10
+        fails += not check(f'{name}: how much more a ray turns than the next one, by the table (geo_xt_spread)', (~edge).sum() >= len(rows) // 5 and edge.sum() >= 10
                            and off[~edge].max() <= limit and (not app_like or off[edge].max() <= 2.0),
                            f'off by {off[~edge].max():.3f} at most, {np.median(off):.4f} in the middle, of {limit} ({(~edge).sum()} rays into the zone; ray {least(~edge)}); '
                            f'and by {off[edge].max():.2f} of 2 within {SPREAD_EDGE:.0e} rad of where it has no bound ({edge.sum()} rays; ray {least(edge)})')
