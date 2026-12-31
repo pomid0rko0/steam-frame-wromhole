@@ -44,7 +44,7 @@ const LOW_POSES := [
 	[Vector3(-5.38, 0.0, -1.0), 9.0, -15.0, 0.8, 1.22],
 ]
 const LOW_SECS := 8.0
-const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT,
+static var PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT,
 	# whether the toys of IN_THROAT lie in it]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
@@ -98,7 +98,7 @@ const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # (Renderer.tail_strips: else one band from the first copy past the meshes'), lines (the gravity view
 # with the field lines, Renderer.GRAVITY_VIEWS' last; else the menu's), long (at the long throat's
 # places only); the first is the reference the others are compared with
-const VARIANTS := [{"label": "plain"},
+static var VARIANTS := [{"label": "plain"},
 	{"label": "foveation weak", "foveation": 1},
 	{"label": "foveation medium", "foveation": 2},
 	{"label": "foveation strong", "foveation": 3},
@@ -131,6 +131,32 @@ const NEAR_CUBE := [0.4, 0.1]
 # in view): [m ahead of the head, m to its right (each side), m up, radius], as hands hold out
 const HAND_BALLS := [0.35, 0.2, -0.3, 0.04]
 const NEAR_COLOR := Color(0.55, 0.6, 0.95)
+
+
+static func _static_init() -> void:
+	if not OS.has_feature("arm64"):
+		return
+	PLACES = [
+		[START, 0.0, 0.0],
+		[START, 0.0, 0.0, LONG],
+		[5.0, 0.0, 0.0, LONG],
+		[0.0, 90.0, 0.0, LONG],
+		[-0.5, 90.0, 0.0, LONG],
+		[0.0, 0.0, 0.0, LONG],
+		[START, 0.0, 20.0, Main.LENGTH, 15.0],
+		[START, 0.0, 0.0, Main.LENGTH, FLOOR_THROAT],
+		[START, 0.0, 0.0, Main.LENGTH, FLOOR_ABOVE],
+		[ON_BEND, 0.0, -20.0, Main.LENGTH, FLOOR_ABOVE],
+		[START, 0.0, 0.0, LONG, FLOOR_ABOVE],
+		[START, 0.0, 0.0, Main.LENGTH, -2.9],
+		[START, 0.0, 0.0, 2.52274632238575, -5.64],
+		[UNDER_A, 0.0, 20.0, 2.52274632238575, -5.64],
+		[START, 0.0, 0.0, LONG, -5.64],
+		[START, 0.0, 0.0, Main.LENGTH, -15.0],
+	]
+	VARIANTS = [{"label": "plain"}, {"label": "the field lines", "lines": true},
+		{"label": "foveation strongest", "foveation": 5}, {"label": "the field lines, foveation strongest", "foveation": 5, "lines": true}]
+
 
 var main: Main
 var menu: Menu                  # the result goes there; the eye's size
