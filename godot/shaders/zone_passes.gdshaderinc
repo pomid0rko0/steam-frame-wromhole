@@ -127,6 +127,8 @@ const uint ZONE_THROUGH = 1u << 18;
 // they have turned by its angle, or if they go more along the throat than round it, where they are as high up as it is. From either the way to where a ray is next to it is no longer than
 // a quarter of the way round. By the angle alone a ray along the axis was asked for it kilometres past the throat's end, and a ball that filled a throat of some centimetres had a hole there)
 const uint ZONE_BY_TURN = 1u << 19, ZONE_BY_LEVEL = 1u << 20;
+const float ZONE_MANY = 1024.0;          // no span lists more at once of anything: what a loop there goes by is a turn or a length, and one that is not finite would keep the GPU at it for ever. (The most there is
+                                         // is some hundreds of parts, along a fillet of 3 cm by which a ray winds; in the game's own throat 28)
 const float ZONE_LONGER = 1.2;           // so much longer than what is within reach is the way that one of those is asked along
 // The body as the rays' planes have it: how far its centre is along the eye's direction and off it. Of its two sides, that of its centre and the other, each stretch is of
 // one: how far round that the planes that meet it go at the most, and how much nearer to the direction its centre comes in those
@@ -181,6 +183,9 @@ vec2 zone_window_round(ZoneBody q, vec2 window, float tilt, uint by_) {
 	return min(window, 1.1 * GEO_PI * rho / sn);
 }
 #endif
+// How far from a span's ends, by its width, its first and last ray are: where a span ends rays may part, to another piece of the way, and a ray that float32 has past there is of the next span. (So the last
+// of some that go by the zone went into it, and all three were taken for ones that do: a cube seen past the throat had a gap of a span)
+vec2 zone_hair(vec2 span) { return vec2(0.0, 1.0) + vec2(1.0, -1.0) * clamp(2e-6 / max(span.y - span.x, 1e-9), 2e-4, 0.25); }
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide
 ZonePath zone_launch(uint v, float chi, vec2 span) {
 	vec4 e = EYE(0, v);
@@ -197,8 +202,8 @@ void main() {
 	uint bin = r / 3u, j = r - 3u * bin;
 	vec4 places = EYE_ENDS(1, v);
 	vec2 parts = EYE_ENDS(0, v).zw, span = vec2(zone_chi(float(bin), bin, parts, places), zone_chi(float(bin + 1u), bin, parts, places));
-	// (a hair within the span's ends, where the rays may part)
-	ZonePath z = zone_launch(v, mix(span.x, span.y, clamp(0.5 * float(j), 2e-4, 1.0 - 2e-4)), span);
+	vec2 hair = zone_hair(span);
+	ZonePath z = zone_launch(v, mix(span.x, span.y, clamp(0.5 * float(j), hair.x, hair.y)), span);
 	uint at = ZONE_RAY * (3u * (ZONE_BINS * v + bin) + j);
 	rays[at] = vec4(z.g.b, z.g.sigma, z.g.ul, z.eye.y);
 	rays[at + 1u] = vec4(z.g.f0, z.g.Dw, z.g.xL);
@@ -339,7 +344,7 @@ void main() {
 	// this turn or that, and of the span's three rays each may be next to it at another. Such a one is asked for all along the way that is within reach by the profile
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
 	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
-	uint bent = uint(max(ceil(0.5 * each_ * all_), 1.0));
+	uint bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY));
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
@@ -349,7 +354,7 @@ void main() {
 		if (!(turn + less <= ends.y)) continue;
 		if (through) {
 			// (by how far round a part's rays go: a parabola is 0.064 of the radius off by the cube of half that, and an eighth of a pixel may be, far on. No more than so many of what there is room for)
-			float apart = 2.0 * clamp(exp2(log2(2.0 * FOV_PIXEL * min(from.x, min(from.y, from.z)) * g_prof2.z / (c + q.reach) + 1e-6) / 3.0), 0.3, 0.6), parts = clamp(ceil(turns / apart), 1.0, 64.0);
+			float apart = 2.0 * clamp(exp2(log2(2.0 * FOV_PIXEL * min(from.x, min(from.y, from.z)) * g_prof2.z / (c + q.reach) + 1e-6) / 3.0), 0.12, 0.6), parts = clamp(ceil(turns / apart), 1.0, 64.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | ZONE_THROUGH, vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, 0.0), vec3(0.0), bent);
 		} else if (k == 2) {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by one of them, and each pixel takes its own (zone_cell)
@@ -381,16 +386,16 @@ void main() {
 				// (as far as ZONE_WAYS takes the way then)
 				window = zone_window_round(q, zone_window(i, q, v), tilt, by_);
 				float round_ = (0.5 * (window.x + window.y) + (by_ == ZONE_BY_LEVEL ? 0.0 : abs(q.slack_round) * g_prof.x * (by_ == ZONE_BY_TURN ? inversesqrt(max(1.0 - tilt * tilt, 1e-4)) : 1.0))) / g_prof.x;
-				bent = uint(max(ceil(each_ * min(round_, 1.1 * GEO_PI)), 1.0));
+				bent = uint(clamp(ceil(each_ * min(round_, 1.1 * GEO_PI)), 1.0, ZONE_MANY));
 				zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_, vec3(xs, turn2), vec3(0.0), bent);
 			}
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
 			// (Round a throat that is narrow for its fillet it may be within reach for more than a turn, and so come by it more than once: each time is a part of its own)
-			float around = near + abs(aside) + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), parts = ceil(around / 0.5);
+			float around = near + abs(aside) + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), parts = min(ceil(around / 0.5), ZONE_MANY);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(around * ((2.0 * m + 1.0) / parts - 1.0), around / parts, body_at), 0.5 * (from + to), bent);
-		} else NEAR_LOOP for (; turn + less <= ends.y; turn += each) {
+		} else NEAR_LOOP for (float gone = 0.0; gone < ZONE_MANY && turn + less <= ends.y; gone++, turn += each) {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
 			vec2 xs = zone_places_of(turn + less, turn + over, from, to);
 			if (xs.x >= xs.y) continue;
@@ -420,8 +425,8 @@ void main() {
 		z.at2.x += more;
 		z.at4.x += more;
 	} else {
-		vec2 span = zone_span_chi(v, bin);
-		z = zone_launch(v, mix(span.x, span.y, clamp(0.5 + 0.5 * mix(of.x, of.y, 0.5 * float(j)), 2e-4, 1.0 - 2e-4)), span);
+		vec2 span = zone_span_chi(v, bin), hair = zone_hair(span);
+		z = zone_launch(v, mix(span.x, span.y, clamp(0.5 + 0.5 * mix(of.x, of.y, 0.5 * float(j)), hair.x, hair.y)), span);
 	}
 	bool leg = k == 1 || k == 3;
 	// from where to where the ray is on the piece
@@ -611,8 +616,15 @@ void main() {
 	float turns = min(abs(further.x), min(abs(further.y), abs(further.z)));
 	// (the piece may end short of the body)
 	float short_ = winds ? 0.0 : max(min(ways[uint(ZONE_WAYS_ROWS) * n + 3u].w, min(ways[uint(ZONE_WAYS_ROWS) * n + 8u].w, ways[uint(ZONE_WAYS_ROWS) * n + 13u].w)) - q.slack, 0.0);
-	// (then not even for Shows.ALONE: past what is known of the way its polynomials go anywhere, and into the body too)
-	if (short_ >= q.reach) return;
+	// (Then not even for Shows.ALONE: past what is known of the way its polynomials go anywhere, and into the body too. So it is if of all its rays what is known is before the piece begins or after it
+	// ends, by the metres: one of them may be a turn from the others there)
+	bvec2 past = bvec2(!winds);
+	NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
+		uint of_ = uint(ZONE_WAYS_ROWS) * n + 5u * j;
+		float way = ways[of_].w, known = 1.2 * ways[of_ + 1u].w + 0.01 + 1e-3 * way;
+		past = bvec2(past.x && ways[of_ + 4u].x - way > known, past.y && ways[of_ + 4u].y - way < -known);
+	}
+	if (short_ >= q.reach || any(past)) return;
 	// Its middle is side sn off a plane turned round by an angle of sine sn and cosine cs, and in that plane side (1 - cs) nearer to the eye's direction: so much
 	// further off the way by its share of that, but for what the way bends
 	float moved = min(q.side, q.reach * q.reach / max(q.side, GEO_TINY20)), reach = sqrt(max((q.reach - short_) * (q.reach + short_), 0.0)) + min(0.5 * moved * moved * max(1.0 / g_prof.y, 1.0 / g_prof2.z), moved);

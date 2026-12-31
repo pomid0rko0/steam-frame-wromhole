@@ -388,6 +388,13 @@ class Pixels:
 
     def shown(self, chi, ang, en, t, u, cells):
         """How far on the body is in the picture along each of the rays (cells_of); inf: not there. And the points."""
+        # (in a narrow throat a ray has thousands of stretches to be compared with: so many rays at once, or that takes gigabytes)
+        if len(chi) > 200:
+            parts = []
+            for k in range(0, len(chi), 200):
+                parts.append((*self.shown(chi[k:k + 200], ang[k:k + 200], en, t, u, cells), self.floor))
+            way, point, self.floor = (np.concatenate(p) for p in zip(*parts))
+            return way, point
         pairs = self.cells_of(chi, ang, en, t, u, cells)
         way, point, self.floor = np.full(len(chi), np.inf), np.zeros((len(chi), 4)), np.zeros(len(chi), bool)
         for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
@@ -919,14 +926,24 @@ def loses(S, passes, rng):
     drawn, point = passes.shown(chi, ang, en, t, u, cells)
     lost = np.flatnonzero(whole & (drawn > np.where(np.isfinite(way), way, 0.0) * 1.001 + 0.05))
     # (with no cell left out there are stretches that end short of the body too, and next to it they may show it sooner than it is: so it has to be there)
-    def there(some):
+    # (And where two spans meet both have the rays by that, each as its own last one: next to the ray that parts those to one universe from those to the other these may be an image each. So it is not lost if
+    # it is drawn as a ray a hundredth of a pixel from it has it)
+    def there(some, got):
         for j in some[np.unique(np.linspace(0, len(some) - 1, 8).astype(int))] if len(some) else ():
             to, x = math.cos(ang[j]) * t + math.sin(ang[j]) * u, places_by(float(way[j]), size)
             x = x[x < float(way[j]) * 1.001 + 0.05]
             y = Way(S, el, float(chi[j]), x[-1]).sol(x)
-            if np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size)) < -GRAZE:
+            if np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size)) >= -GRAZE:
+                continue
+            next_to = []
+            for by in (-0.03 * APART, 0.03 * APART) if np.isfinite(got[j]) else ():
+                x = places_by(float(got[j]), size)
+                y = Way(S, el, float(chi[j]) + by, x[-1]).sol(x)
+                g = outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size)
+                next_to.append(x[int(np.argmax(g < 0))] if (g < 0).any() else math.inf)
+            if not any(abs(v - got[j]) < 1e-3 * got[j] + 0.05 for v in next_to):
                 yield j
-    for j in there(lost):
+    for j in there(lost, drawn):
         out.append(f'{where}: {len(lost)} rays of {int(whole.sum())} lost, chi {chi[j]:.10f} round {ang[j]:.7f}: met at {way[j]:.4f}, drawn {drawn[j]:.4f}')
         break
     if whole.any():
@@ -935,7 +952,7 @@ def loses(S, passes, rng):
         cells, _ = picture(look, 0.5)
         now = passes.shown(chi, ang, en, t, u, cells)[0]
         lost = np.flatnonzero(whole & within(chi, ang, look, 0.5) & np.isfinite(drawn) & ~np.isfinite(now))
-        for j in there(lost):
+        for j in there(lost, now):
             out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[j]:.10f} round {ang[j]:.7f}, {way[j]:.4f} m on')
             break
         # with a floor
@@ -1116,10 +1133,10 @@ def turn_checks(S, passes, rng, bodies):
         # (one that stays by the body for ten thousand turns goes hundreds of kilometres round it)
         seen &= np.abs(np.cos(chi)) * 2 * math.pi * S.rho0 * 1e4 > reach
         chi, ang = chi[seen], ang[seen]
-        got, want = passes.shown(chi, ang, en, t, u, cells)[0], first_turns(S, el, en, chi, dirs(ang), C, E, size, cube)
-        # (past the cylinder's end it is not this check's)
+        (got, at), want = passes.shown(chi, ang, en, t, u, cells), first_turns(S, el, en, chi, dirs(ang), C, E, size, cube)
+        # (past the cylinder's end it is not this check's; by the place, for after a thousand turns the length is known to some metres)
         end = np.where(np.cos(chi) * math.copysign(1.0, el) > 0, S.Lc - el, S.Lc + el) / np.maximum(np.abs(np.cos(chi)), 1e-12)
-        got = np.where(got < end, got, np.inf)
+        got = np.where((got < end) & (np.abs(at[:, 3]) <= S.Lc + 1e-6), got, np.inf)
         asked += len(chi)
         wound += int((np.isfinite(want) & (want * np.sin(chi) > 2 * math.pi * S.rho0)).sum())
         def near(a, b, chi):       # on the same turn: how near by on that says shape_checks. Far round and almost across the cylinder a third of a pixel is a turn or more

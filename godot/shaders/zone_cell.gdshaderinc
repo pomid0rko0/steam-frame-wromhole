@@ -221,6 +221,10 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 	vec4 h4 = s * abs(per);
 	// (a number of rounds that the compiler does not know: unrolled, these loops double the program, and on the headset every pixel took a third longer, those of no turns too)
 	int more = len > 1e30 ? 1 : 0;
+	// (And past which turn it is not in it: that side of the shape is a bow with its back up, and so between two places it is no higher than the line from the last through this one goes on to, nor than its
+	// slope at a place. By how high it was where it was asked alone a cube's corner that stood between two places had its turns left out)
+	float before = 1e20;
+	bool was = false;
 	for (int i = 0; i < ZONE_PLACES + more; i++) {
 		float x = -1.1 + each * float(i), low = start + x * on, up = end + x * on;
 		vec4 q = a0 + x * (a1 + x * a2);
@@ -233,15 +237,18 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 			low = room < 0.0 ? up - 1e6 * room : max(low, c - h);
 			up = min(up, c + h);
 		}
-		if (low > up) {
+		if (was) latest = max(latest, before + max(before - up, 0.0));
+		was = low <= up;
+		if (!was) {
 			if (best > 1e19 && low - up < least) { least = low - up; at = x; }
 		} else {
 			if (low < best) { best = low; at = x; }
-			latest = max(latest, up);
+			latest = max(latest, up + max(up - before, 0.0));
 			sure = best;
 		}
+		before = up;
 	}
-	float lo = at - each, hi = at + each;
+	float lo = at - each, hi = at + each, from = lo, to = hi, roof = 1e20;
 	for (int i = 0; i < ZONE_HALVES + more; i++) {
 		float x = 0.5 * (lo + hi), low = start + x * on, up = end + x * on, dlow = on, dup = on;
 		vec4 q = a0 + x * (a1 + x * a2), dq = a1 + 2.0 * x * a2;
@@ -269,13 +276,15 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 			if (low < best) { best = low; at = x; }
 			latest = max(latest, up);
 		}
+		// (each slope is over all of it)
+		roof = min(roof, up + max(dup * (from - x), dup * (to - x)));
 		if ((apart > 0.0 ? dlow - dup : dlow) > 0.0) hi = x;
 		else lo = x;
 	}
 	t = clamp(at, -1.0, 1.0);
 	n = max(n, ceil(best - 0.02));
 	sure = sure < 1e19 ? max(ceil(sure), n) : n;
-	last = min(last, max(ceil(latest), n) + 1.0);
+	last = min(last, max(ceil(max(latest, roof)), n) + 1.0);
 	return best < 1e19;
 }
 
