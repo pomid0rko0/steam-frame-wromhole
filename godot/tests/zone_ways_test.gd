@@ -1,6 +1,6 @@
 extends SceneTree
 ## What each eye sees of the bodies in the curved zone, as the app has just drawn it on this GPU: for each pixel that shows one its shader
-## (zone_bodies.gdshader) has the light's way to it, and shows that here in place of its colour. Launched from the eye the headset has, a geodesic of the
+## (zone_bodies.gdshaderinc) has the light's way to it, and shows that here in place of its colour. Launched from the eye the headset has, a geodesic of the
 ## CPU's (WormholeSpace.geodesic: steps in float64, held to the full equations by geodesic_test.gd, nothing of the
 ## shaders' sweep table) has to come to the surface of a body there. The shaders' ways themselves are checked by
 ## ref/test_bodies.py: here it is what the app binds to them, the sweep table and how it is read, the eyes, the bodies, the pixels.
@@ -52,15 +52,17 @@ func _process(_delta: float) -> bool:
 			put_bodies(main)
 			main.foveation.set_level(0)
 			main.menu.visible = false
-			var m := main.renderer.zone_mat
-			var code: String = m.shader.code
-			var shown := RegEx.create_from_string("ALBEDO = [^;]*;")
-			U.check("the bodies' shader shows a colour", shown.search_all(code).size() == 1)
-			var instead := Shader.new()
-			var how := "shown == 0 ? %s : (shown == 1 ? %s : %s)" % SHOWN
-			instead.code = shown.sub(code.replace("shader_type spatial;", "shader_type spatial;\nuniform int shown;"),
-					"int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
-			m.shader = instead
+			for m in main.renderer.zone_mats:
+				# (the balls' and the cubes' shader, each with what they share in place of its include)
+				var shared := "zone_bodies.gdshaderinc"
+				var code: String = m.shader.code.replace("#include \"res://shaders/%s\"" % shared, FileAccess.get_file_as_string("res://shaders/" + shared))
+				var shown := RegEx.create_from_string("ALBEDO = [^;]*;")
+				U.check("the bodies' shader shows a colour", shown.search_all(code).size() == 1)
+				var instead := Shader.new()
+				var how := "shown == 0 ? %s : (shown == 1 ? %s : %s)" % SHOWN
+				instead.code = shown.sub(code.replace("shader_type spatial;", "shader_type spatial;\nuniform int shown;"),
+						"int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
+				m.shader = instead
 			U.check("all bodies in the zone", main.renderer.zone_count.x + main.renderer.zone_count.y == BODIES.size(), str(main.renderer.zone_count))
 			for k in BODIES.size():
 				var n := _direction(k)
@@ -74,7 +76,8 @@ func _process(_delta: float) -> bool:
 				_shapes.append([main.space.embed(BODIES[k][0], n), axes, BODIES[k][1]])
 		else:
 			_parts.append(_sixteenths())
-			main.renderer.zone_mat.set_shader_parameter("shown", _parts.size() % SHOWN.size())
+			for m in main.renderer.zone_mats:
+				m.set_shader_parameter("shown", _parts.size() % SHOWN.size())
 			if _parts.size() < SHOWN.size():
 				wait = 3
 				return false

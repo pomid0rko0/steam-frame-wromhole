@@ -87,11 +87,19 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
 	vec2 pl, se;
-	// (past its turning point, x < 0, a leg goes on as it came: the same turned over)
+	// (past its turning point, x < 0, a leg goes on as it came: the same turned over. And one that comes from the cylinder, or through where the throat is narrowest,
+	// so goes on round the fillet's circle: the root that is nought there changes its sign)
 	geo_leg_at(z.g, abs(x), pl, se);
+	// And past its outer end too, on round the circle: the table (geo_G) ends there, and so what it lacks from there on is by the weight at Gauss' two places
+	float over = abs(x) - z.g.xL;
+	if (over > 0.0) {
+		vec2 e = z.g.Dw * exp(z.g.xL + over * vec2(0.211324865, 0.788675135)), s = 0.5 * (e + z.g.sigma / e);
+		pl += over * (geo_F(z.g.b, s.x * s.x) + geo_F(z.g.b, s.y * s.y) - 2.0 * z.g.f0);
+	}
 	if (x < 0.0) {
 		pl = -pl;
-		se.y = -se.y;
+		if (z.g.ul == z.g.sigma) se.y = -se.y;
+		else se.x = -se.x;
 	}
 	way = (k == 1 ? z.at2 : zone_at3(z)) + go * pl;
 	float u = se.x * se.x, r = g_prof.x + 2.0 * R * u;
@@ -134,7 +142,7 @@ void zone_point(ZonePath z, int k, float s, out vec3 p, out vec3 dp, out float l
 float zone_leg_speed(ZonePath z, float x) {
 	float ew = z.g.Dw * exp(x);
 	float se = 0.5 * (ew + z.g.sigma / ew);
-	return 2.0 * geo_F(z.g.b, min(se * se, 0.5)).y;
+	return 2.0 * geo_F(z.g.b, min(se * se, 0.9)).y;
 }
 
 // ---------------------------------------------------------------- a piece near a body
