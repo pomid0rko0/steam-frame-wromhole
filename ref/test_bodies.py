@@ -103,6 +103,8 @@ MIXED = 0.014                # and of its light where a cube's dark edge is mixe
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
+# What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
+ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
 JOINT_WAYS = 6               # and so many of a body's rays that enter it there have the ways compared by which each of the two asks (Pixels.curves): they may be apart by no more than what a
                              # piece is asked for past its end (docs/geometry.md, «Стыки участков»)
@@ -235,6 +237,7 @@ class Pixels:
         slots = LAYOUT['BODY_SLOTS']
         self.params = ctx.buffer(reserve=29 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
+        self.largest = np.zeros(2)      # of the numbers of a stretch, all together, and how many one span listed at once: in shares of ZONE_SOUND and ZONE_MANY
         self.full = [0, 0]              # how many bodies had no room for their cells and were not asked: as the app draws them, and with none left out
         self.off_joint = []             # (apart_at_joint, of all bodies)
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
@@ -344,6 +347,9 @@ class Pixels:
         across, down = LAYOUT['CELL_ROW'], math.ceil(max(n, 1) / LAYOUT['CELL_ROW'])
         cells = np.frombuffer(self.reads[1].read((0, LAYOUT['CELL_ROOM'] // across - down if self.cube else 0, across, down), components=4, dtype='f4', alignment=1), 'f4').reshape(-1, 4)[::-1 if self.cube else 1][:n]
         k = cells[:, 0].astype(int)
+        if len(k):
+            parts = np.frombuffer(self.nears.read(16 + 32 * stretches), 'u4')[4:].reshape(-1, 8)[:, 7] >> 16
+            self.largest = np.maximum(self.largest, [np.abs(W[np.unique(k)].astype(float)).sum((1, 2)).max() / ZONE_SOUND, parts.max() / ZONE_MANY])
         # (and no float32 from here on: 256 times a stretch's number and a place round it are more than that tells apart, and cells_of found the cell next to the ray's)
         return cells.astype(float), W[k, 3].astype(float), W[k, 4].astype(float)
 
@@ -1252,6 +1258,8 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong += turned[0]
     if passes.full[0] and S.rho0 >= WITH_ROOM:
         wrong.append(f'{passes.full[0]} bodies had no room')
+    if passes.largest.max() > 0.5:
+        wrong.append(f'the numbers of a stretch come to {passes.largest[0]:.2f} of what is held for broken, and what a span lists to {passes.largest[1]:.2f} of the most')
     slits, joints = getattr(passes, 'slits', 0), getattr(passes, 'joints', 0)
     if slits > MAX_SLITS * joints:
         wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
@@ -1259,7 +1267,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

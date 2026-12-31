@@ -98,7 +98,7 @@ void vertex() {
 			// A pixel's search ends by comparisons, and none with what is no number ever says so; nor is a turn more of what is past a float32's digits any more. The GPU has such a one wrong now
 			// and then (zone_black_test), and all pixels of that cell then went through every round there is, some thousand times what they cost. So these are asked here, by their bits, once a cell
 			vec4 all_ = abs(of) + abs(reach) + abs(v_spin) + abs(v_q0) + abs(v_q1) + abs(v_q2) + abs(slope) + abs(h1) + abs(h2) + abs(h3) + abs(h4) + abs(h5) + abs(h6);
-			if ((floatBitsToUint(all_.x + all_.y + all_.z + all_.w) & 0x7fffffffu) > floatBitsToUint(1e9)) POSITION = vec4(2.0, 2.0, 0.0, 1.0);
+			if ((floatBitsToUint(all_.x + all_.y + all_.z + all_.w) & 0x7fffffffu) > floatBitsToUint(ZONE_SOUND)) POSITION = vec4(2.0, 2.0, 0.0, 1.0);
 			v_h01 = zone_pack_slope(slope, h1);
 			v_h23 = zone_pack(h2, h3);
 			vec3 goes_at, goes_by;

@@ -74,6 +74,7 @@ vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
 // goes by a ball, but not by more than is unknown there of how it bends, or past the end of what is known of it. wide_: how far apart two pixels' rays are next to the body. (No less than a
 // pixel is wide so many metres on: nowhere in the throat do ways that part come nearer to each other again)
 const float ZONE_ON = 1e-4;     // m
+const float ZONE_SOUND = 1e9;       // no number of a stretch comes to that (zone_bodies.gdshaderinc): the largest, metres on, goes as the cylinder's length, and next to the ray that winds for ever is 1.4e5 of it. So a cylinder of some kilometres would come to it
 const float ZONE_BEHIND = 1.2e-5;   // a metre: two steps of a depth of 24 bits with Main.NEAR
 // The point is on the body to that, and next to the eye or in a narrow throat to a tenth of a pixel (pixel: how wide one is, radians; however far round, two rays go
 // no more than the throat's radius apart for each radian between them)
