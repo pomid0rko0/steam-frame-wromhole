@@ -21,9 +21,9 @@ var _rd: RenderingDevice
 var _shaders := {}                  # PASSES -> RID
 var _pipes := {}
 var _sets := {}                     # set 1 of each
-var _arcs: RID                      # LineArcs
+var _arcs: RID                      # LineArcs, made last: with it all is there
 var _frame := []                    # LineRays, LineLists, LineHeads
-var _groups: RID                    # its dispatches (_stage)
+var _groups: Array[RID] = []        # the dispatches of its tiles and of its squares: LineTileGroups, LineSquareGroups
 var _tiles_for := Vector2i.ZERO     # the texture's tiles across and down that _frame is for
 var _stale := true                  # the ways along the lines are another throat's
 var _mutex := Mutex.new()
@@ -59,14 +59,15 @@ func _build() -> void:
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
-		if not TEXELS.values().any(func(way: Array) -> bool: return way[0] == kind):
+		if not TEXELS.values().any(func(way: Array) -> bool: return way[0] == kind):      # (theirs are below)
 			_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
 	for way: String in TEXELS:
 		var more := RDPipelineSpecializationConstant.new()
 		more.constant_id = 0
 		more.value = TEXELS[way][2]
 		_pipes[way] = _rd.compute_pipeline_create(_shaders[TEXELS[way][0]], [more])
-	_groups = _rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	for k in 2:
+		_groups.append(_rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
 	_arcs = _rd.storage_buffer_create(4 * NODES * MOST)
 
 
@@ -79,30 +80,32 @@ func release() -> void:
 func _free() -> void:
 	if _rd == null:
 		return
-	for r: RID in _shaders.values() + _frame + [_arcs, _groups]:
+	for r: RID in _shaders.values() + _frame + _groups + [_arcs]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
 	_pipes.clear()
 	_sets.clear()
+	_arcs = RID()
 
 
 func _own_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
-	for b in 1 + _frame.size():
+	var buffers: Array = [_arcs] + _frame + ({"line_rays": _groups, "line_tiles": [_groups[0]], "line_squares": [_groups[1]]}.get(kind, []) as Array)
+	for b in buffers.size():
 		var u := RDUniform.new()
 		u.binding = b
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-		u.add_id(_frame[b - 1] if b else _arcs)
+		u.add_id(buffers[b])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 1)
 	return _sets[kind]
 
 
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or _pipes.size() < PASSES.size() + 2 or not foveation.ready():
+	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _arcs.is_valid() or not foveation.ready():
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	if buffers == null:
@@ -113,26 +116,21 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_rd.free_rid(b)
 		var corners := 2 * (n.x + 1) * (n.y + 1)
 		var tiles := 2 * n.x * n.y
-		_frame = [16 * TURNS * corners, 16 * LISTS + 4 * 49 * tiles, 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
+		_frame = [16 * TURNS * corners, 4 * (LISTS + 49 * tiles), 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
 		_tiles_for = n
 		_sets.clear()
 	_mutex.lock()
 	var stale := _stale
 	_stale = false
 	_mutex.unlock()
-	# the shader's lists: no groups, no items
-	var none := PackedInt32Array()
-	for l in LISTS:
-		none.append_array([0, 1, 1, 0])
-	_rd.buffer_update(_frame[1], 0, 4 * none.size(), none.to_byte_array())
 	_rd.capture_timestamp(TS_BEGIN)
 	if stale:
 		_pass("line_arcs", Vector3i(MOST, 1, 1))
 	var views := mini(buffers.get_view_count(), 2)
 	_pass("line_rays", Vector3i(ceili((n.x + 1) / 8.0), ceili((n.y + 1) / 8.0), views))
 	_pass("line_tiles", Vector3i(ceili(n.x * n.y / 64.0), 1, views))
-	_listed({"line_squares": ["line_squares", 0]})
-	_listed(TEXELS)
+	_listed(_groups[0], {"line_squares": ["line_squares", 0]})
+	_listed(_groups[1], TEXELS)
 	_rd.capture_timestamp(TS_END)
 
 
@@ -144,13 +142,12 @@ func _pass(kind: String, groups: Vector3i) -> void:
 	_rd.compute_list_end()
 
 
-## Pipelines over lists that do not wait for each other: which of PASSES each is of, the list. The groups are dispatched by a copy, as Foveation's (_stage).
-func _listed(ways: Dictionary) -> void:
-	_rd.buffer_copy(_frame[1], _groups, 0, 0, 16 * LISTS)
+## Pipelines over lists that do not wait for each other: which of PASSES each is of, the list.
+func _listed(groups: RID, ways: Dictionary) -> void:
 	var cl := _rd.compute_list_begin()
 	for way: String in ways:
 		_bind(cl, ways[way][0], way)
-		_rd.compute_list_dispatch_indirect(cl, _groups, 16 * ways[way][1])
+		_rd.compute_list_dispatch_indirect(cl, groups, 16 * ways[way][1])
 	_rd.compute_list_end()
 
 
