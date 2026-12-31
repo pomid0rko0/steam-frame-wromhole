@@ -1148,13 +1148,23 @@ uint look(uvec2 xy, uint v, out uint suns, out bool thin, out bool single) {
 	single = rim || turn >= 0.5 || abs(aside - edge) < 1.5 * rad || fovp.pic.w == SINGLES;
 	// Some ray goes through the zone, or so near it that bodies seen straight are the texture's too; they turn by a tenth of a radian a texel, and what is past the zone is a few
 	// texels wide at most
+	// Where they leave to round the centre: from the least w of the five to the greatest, and a quarter of that more, and by how much a thing off the middle one's plane seems
+	// turned in it. By the photon sphere, or from 2.4 on, any way
+	LensFan fan;
+	float w0 = min(min(min(w[0], w[1]), min(w[2], w[3])), w[4]), w1 = max(max(max(w[0], w[1]), max(w[2], w[3])), w[4]), part = 0.625 * (w1 - w0) + 0.25 * turn * turn + 0.01;
+	fan.all = rim || part > 2.4;
+	sc = geo_sincos(fan.all ? 0.0 : 0.5 * (w0 + w1));
+	fan.mid = sc.y * en + sc.x * plane.xyz;
+	fan.u = sc.y * plane.xyz - sc.x * en;
+	fan.part = geo_sincos(fan.all ? 0.0 : part);
+	fan.b = plane.w;
 	bool past = (any_ & IN_ZONE) != 0u || lens_near(e.x, eye.x, D, 1.5 * rad);
 	uint bodies = 0u;
 	for (int k = 0; k < 2; k++) {
 		float sheet = k == 0 ? 1.0 : -1.0;
 		if (((told & TO_B) != 0u) != (k == 1) && !rim) continue;
-		if (past) bodies |= lens_bodies(o0, dir0, nu0, sheet, 1.25 * from, 1.25 * wide, turn, thin);
-		if (lens_sun_near(dir0, nu0, sheet, 1.25 * wide, turn, thin)) suns |= k == 0 ? SUN_A : SUN_B;
+		if (past) bodies |= lens_bodies(o0, dir0, nu0, sheet, 1.25 * from, 1.25 * wide, turn, thin, fan);
+		if (lens_sun_near(dir0, nu0, sheet, 1.25 * wide, turn, thin, fan)) suns |= k == 0 ? SUN_A : SUN_B;
 	}
 	// The floor each of its rays meets before it leaves the zone hides them
 	if ((bodies | suns) != 0u && g_lift < g_prof2.x) {
@@ -1674,12 +1684,13 @@ void main() {
 	fov_store(uvec3(8u * TILE_AT(tile) + lq, TILE_EYE(tile)), lens_ground(sn, dx, dy, px.x + dot(px.yz, u)), sn.kind == 0 ? FOV_SKY : sn.way, false);
 }
 #else
-shared vec4 s_a[64];
 #ifdef FLOOR_MAY
 shared bool s_deep;         // one of the tile's rays may meet the floor in the zone
 #endif
 void main() {
-	uint n = LIST_GROUP, l = work.list.x, i = gl_LocalInvocationIndex;
+	// A tile's texels are its invocations in the subgroups' order, four after four a square of 2 x 2: the pattern's differences then go by the exchange inside a square, on the
+	// headset 0.01 ms a frame less than through shared memory. (Every card there is parts the group of 64 into whole subgroups; if one did not, the tiles would have holes)
+	uint n = LIST_GROUP, l = work.list.x, i = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
 	uint tile;
 	if (ALL) tile = gl_WorkGroupID.x | (gl_WorkGroupID.y << 10);
 	else {
@@ -1693,7 +1704,7 @@ void main() {
 	// of its time on the headset. (The passes over few tiles have both eyes' in one: two take longer to run out than that spares)
 	uint v = work.list.y;
 #endif
-	uvec3 id = uvec3(8u * TILE_AT(tile) + gl_LocalInvocationID.xy, v);
+	uvec3 id = uvec3(8u * TILE_AT(tile) + 2u * uvec2((i >> 2) & 3u, i >> 4) + uvec2(i & 1u, (i >> 1) & 1u), v);
 	vec2 p;
 	float rho, s, k;
 	bool used = fov_texel(vec2(id.xy), id.z, p, rho, s, k), lensed = false;
@@ -1733,11 +1744,9 @@ void main() {
 #endif
 	if (used) sn = lens_seen(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, through, w);
 	// a fragment shader's dFdxFine and dFdyFine: the differences within each 2 x 2 square of texels
-	s_a[i] = sn.a;
-	barrier();
+	vec4 dx = subgroupQuadSwapHorizontal(sn.a) - sn.a, dy = subgroupQuadSwapVertical(sn.a) - sn.a;
 	if (!used) return;
-	uint row = i & ~1u, col = i & ~8u;
-	fov_store(id, lens_ground(sn, s_a[row + 1u] - s_a[row], s_a[col + 8u] - s_a[col], sqrt(s * k)), sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY), lensed);
+	fov_store(id, lens_ground(sn, (i & 1u) == 0u ? dx : -dx, (i & 2u) == 0u ? dy : -dy, sqrt(s * k)), sn.kind == 0 ? FOV_SKY : min(sn.way, FOV_SKY), lensed);
 }
 #endif
 #endif

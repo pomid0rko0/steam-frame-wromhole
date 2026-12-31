@@ -380,7 +380,7 @@ func _build() -> void:
 			defs[kind] += "#define TILE_INLINE %du\n" % TILE_INLINE
 			if count_copies:
 				defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
-		src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_EXT_control_flow_attributes : require\n" + defs[kind] + shared + layout + "\n" + body.replace("#include_geo_and_look", inc)
+		src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_KHR_shader_subgroup_quad : require\n#extension GL_EXT_control_flow_attributes : require\n" + defs[kind] + shared + layout + "\n" + body.replace("#include_geo_and_look", inc)
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
