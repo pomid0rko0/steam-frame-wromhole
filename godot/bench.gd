@@ -573,6 +573,9 @@ func start() -> void:
 	saved_lift = main.chosen_lift()
 	saved_length = 2.0 * main.space.Lc
 	saved_gravity = main.renderer.gravity_view
+	if laps and OS.has_feature("arm64"):     # trial: the tour with the field lines
+		saved_gravity = Renderer.GRAVITY_VIEWS.size() - 1
+		main.set_gravity_view(saved_gravity)
 	main.hold = true
 	_put_place(PLACES[0])       # till the display follows
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
