@@ -11,7 +11,8 @@
 //
 // Then each frame. LINE_RAYS: where the rays through the corners of the tiles of 8 x 8 texels cross. By those LINE_TILES: which tiles may show a line, and at which half turns; and
 // LINE_SQUARES: which of their squares of 2 x 2 texels. LINE_TEXELS: those squares, over what the texture shows and up to it. Where a square's middle ray crosses the corners round it
-// say as exactly as is to be seen (LINE_FIT), but for some tiles, most by the rings of light round the throat: there each square has two rays of its own.
+// say, if that is as exact as is to be seen (LINE_FIT). In a tile where it is not LINE_NINE has five rays more, and the parabolas through the nine say it, as of the floor and the sky
+// (foveation.gdshaderinc's FILL). Where that is not enough either, by the rings of light round the throat, or some ray never gets there, each square has two rays of its own (LINE_OWN).
 // (A ray costs the headset more than all the rest of a square, and most squares show no line.)
 
 // s + phi along each line but the axis's, s the way along it and phi the potential, at LINE_NODES places even in line_node. LINE_NODES: FieldLines.NODES
@@ -30,8 +31,18 @@ layout(set = 1, binding = 1, std430) buffer LineRays {
 layout(set = 1, binding = 3, std430) buffer LineHeads {
 	uvec2 heads[];
 };
+// What says where a tile's squares cross, by LINE_SQUARES, a bit a half turn: from the bit 0 on the nine rays, from the bit 6 on their own; from the bit 12 on which of LineNines its first
+// is. Where neither does the corners do
+layout(set = 1, binding = 4, std430) buffer LineKinds {
+	uint kinds[];
+};
+// What five rays between a tile's corners hold at a half turn, by LINE_NINE: l over the way of each of LINE_BETWEEN, then 1 over the way of each
+layout(set = 1, binding = 5, std430) buffer LineNines {
+	uvec4 nines[];
+};
+const vec2 LINE_BETWEEN[5] = vec2[5](vec2(4.0, 0.0), vec2(0.0, 4.0), vec2(4.0), vec2(8.0, 4.0), vec2(4.0, 8.0));
 // The tiles that may show a line, for LINE_SQUARES, then the squares that may, for LINE_TEXELS: those with one half turn to show and those with more, and the same of those that need
-// rays of their own. The headset takes 128 squares at once and each waits for the one with the most. How many there are in each list, and they
+// rays of their own; and the tiles' half turns for LINE_NINE. The headset takes 128 squares at once and each waits for the one with the most. How many there are in each list, and they
 layout(set = 1, binding = 2, std430) buffer LineLists {
 	uint count[LINE_LISTS];
 	uint items[];
@@ -39,26 +50,30 @@ layout(set = 1, binding = 2, std430) buffer LineLists {
 // Each list's dispatch, of up to LIST_ROW groups of 64 a row: the tiles' in a buffer that LINE_TILES fills, the squares' in one that LINE_SQUARES does. Two, for the pass that such a
 // buffer dispatches may not have it for its own (Foveation's _stage has a copy made instead, and that costs the headset 0.02 ms each)
 #ifdef LINE_RAYS
-layout(set = 1, binding = 4, std430) buffer LineTileGroups { uint tile_groups[LINE_LISTS][4]; };
-layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 6, std430) buffer LineTileGroups { uint tile_groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 7, std430) buffer LineSquareGroups { uint square_groups[LINE_LISTS][4]; };
 #elif defined(LINE_TILES) || defined(LINE_SQUARES)
-layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 6, std430) buffer LineGroups { uint groups[LINE_LISTS][4]; };
 #endif
 #define LINE_TILE_LIST 0u
 #define LINE_ONE_LIST 1u
 #define LINE_MORE_LIST 2u
 #define LINE_OWN_LISTS 2u        // so much after either of those
-#define LINE_OFF 0.2             // how much of the second differences at a tile's corners its squares may be off by
+#define LINE_NINE_LIST 5u
+#define LINE_OFF 0.4             // how much of the second differences at a tile's corners its squares may be off by
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
-// Where a list's items are: as many places as there are tiles, 16 times that, filled by the squares' first two lists from either end, and 32 times that for the others. A tile: TILE_AT's,
-// TILE_EYE's, the half turns from the bit 21 on. A square: x | y << 12 | eye << 23 | the half turns << 24, enough for a texture of 8192 x 4096 texels; if it needs its own rays, after
-// that at which of them
+uint line_tiles_all() { return 2u * line_tiles_n(0u).x * line_tiles_n(0u).y; }
+// Where a list's items are: as many places as there are tiles, 16 times that, filled by the squares' first two lists from either end, as many for the other two, and as many as there are
+// tiles for the last. A tile: TILE_AT's, TILE_EYE's, the half turns from the bit 21 on (in the last list the one). A square: x | y << 12 | eye << 23 | the half turns << 24, enough for
+// a texture of 8192 x 4096 texels
 uint line_item(uint list, uint n) {
-	uvec2 nt = line_tiles_n(0u);
-	uint tiles = 2u * nt.x * nt.y;
-	return list == LINE_TILE_LIST ? n : list == LINE_ONE_LIST ? tiles + n : list == LINE_MORE_LIST ? 17u * tiles - 1u - n
-			: list == LINE_ONE_LIST + LINE_OWN_LISTS ? 17u * tiles + 2u * n : 49u * tiles - 2u - 2u * n;
+	uint tiles = line_tiles_all();
+	return list == LINE_TILE_LIST ? n : list == LINE_NINE_LIST ? 33u * tiles + n : (list > LINE_MORE_LIST ? 16u * tiles : 0u) + ((list & 1u) == 1u ? tiles + n : 17u * tiles - 1u - n);
+}
+uint line_tile_number(uvec2 xy, uint v) {
+	uvec2 nt = line_tiles_n(v);
+	return nt.x * (nt.y * v + xy.y) + xy.x;
 }
 #endif
 #if defined(LINE_TILES) || defined(LINE_SQUARES)
@@ -406,8 +421,8 @@ void main() {
 		// (each half turn later all of these are pi less)
 		vec2 more = tile_ends(f.more) - GEO_PI * float(turn);
 		if (!ring && more.y + line_bow(more) < 0.0) break;
-		// what the corners differ by, and half of that more for how the picture bends between them
-		const float BENT = 0.5;
+		// what the corners differ by, and most of that more for how the picture bends between them
+		const float BENT = 0.75;
 		// (under the floor there: that is where the ray ends)
 		vec2 up = tile_ends((turn & 1u) == 0u ? f.z : -f.z);
 		if (line_over_floor(vec4(up.y + BENT * (up.y - up.x))).x < 0.0) break;
@@ -418,8 +433,8 @@ void main() {
 			vec4 way = 1.0 / c.h;
 			vec2 y = tile_ends(c.y * way), z = tile_ends(c.z * way), i = tile_ends(c.index * way), l = tile_ends(c.g * way);
 			float rate = tile_ends(c.rate).y, dy = BENT * (y.y - y.x) + LINE_REACH, dz = BENT * (z.y - z.x) + 0.02, di = BENT * (i.y - i.x) + 0.02 + LINE_REACH * rate;
-			// by the throat's middle the index goes to nought and back
-			if (l.x * l.y <= 0.0) i = vec2(min(i.x, 0.0), max(i.y, 0.0));
+			// by the throat's middle the index goes to nought and back (line_long)
+			if (min(abs(l.x), abs(l.y)) < l.y - l.x + 4.0 * LINE_REACH) i = vec2(min(i.x, 0.0), max(i.y, 0.0));
 			may = z.y + dz >= -g_lift && z.x - dz <= line_top() && line_between(i + vec2(-di, di), y + vec2(-dy, dy), z.y + dz);
 		}
 		if (may) turns |= 1u << turn;
@@ -435,8 +450,8 @@ void main() {
 #ifdef LINE_SQUARES
 // An invocation a tile that LINE_TILES listed. What the corners say of its squares is worked out as a cubic has it that goes through the corners' numbers with the second differences they
 // have there, by those of the tiles round it. So is the crossing itself, for LINE_TEXELS, if the second differences change from one corner to the next by no more than LINE_FIT of a
-// texel: then it is off by a seventh of one at the most (tried on the rays of 45000 tiles), and most by a fiftieth
-const float LINE_FIT = 1.0;
+// texel: then it is off by a seventh of one at the most (tried on the rays of 45000 tiles), and most by a fiftieth. The nine rays do up to LINE_FIT_NINE, off by an eighth at the most
+const float LINE_FIT = 1.0, LINE_FIT_NINE = 16.0;
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 const vec4 LINE_U = vec4(0.125, 0.375, 0.625, 0.875);
 // A number at the middles of a row of four squares, v down the tile; how much it is more at the right edges, and at the lower ones; how far off that may be
@@ -455,31 +470,30 @@ LineRow line_row(LineNumber n, float v) {
 	return LineRow(line_mix(n.q, v) - 0.5 * (LINE_U * (1.0 - LINE_U) * dx + v * (1.0 - v) * dy),
 			0.125 * (mix(n.q.y - n.q.x, n.q.w - n.q.z, v) - (0.5 - LINE_U) * dx), 0.125 * (mix(vec4(n.q.z - n.q.x), vec4(n.q.w - n.q.y), LINE_U) - (0.5 - v) * dy), n.off);
 }
-// The same of a number that is over the way, h, not over it any more. to_y: how far it is off at the most in the square's half; off: and in all
-LineRow line_over(LineRow n, LineRow h, vec4 least) {
-	vec4 m = n.at / h.at, d = 1.0 / least;
-	vec4 raw = (abs(n.to_x - m * h.to_x) + abs(n.to_y - m * h.to_y)) * d;
-	return LineRow(m, raw, raw + (n.off + abs(m) * h.off) * d, 0.0);
+// Of a number that is over the way, h, what it is not over it any more, at the squares' middles; and how much more or less it may be in them
+vec4 line_over(LineRow n, LineRow h, vec4 least, out vec4 off) {
+	vec4 m = n.at / h.at;
+	off = (abs(n.to_x - m * h.to_x) + abs(n.to_y - m * h.to_y) + n.off + abs(m) * h.off) / least;
+	return m;
 }
-// Which squares of a row, v down the tile, may show a line, a byte each. Here all corners' rays cross. middle: by the throat's middle, where the index goes to nought and back;
-// rate: how much it changes a metre across the lines, at the most
-uint line_long(LineNumber ny, LineNumber nz, LineNumber ni, LineNumber nh, float rate, bool middle, float v) {
-	LineRow h = line_row(nh, v);
+// Which squares of a row, v down the tile, may show a line, a byte each. Here all corners' rays cross. rate: how much the index changes a metre across the lines, at the most
+uint line_long(LineNumber ny, LineNumber nz, LineNumber ni, LineNumber ng, LineNumber nh, float rate, float v) {
+	LineRow h = line_row(nh, v), g = line_row(ng, v);
 	vec4 least = h.at - abs(h.to_x) - abs(h.to_y) - h.off;
-	LineRow y = line_over(line_row(ny, v), h, least), z = line_over(line_row(nz, v), h, least), i = line_over(line_row(ni, v), h, least);
-	vec4 from = i.at - i.to_y - LINE_REACH * rate, to = i.at + i.to_y + LINE_REACH * rate, most = vec4(line_count());
-	if (middle) {
-		from = min(from, vec4(0.0));
-		to = max(to, vec4(0.0));
-	}
-	// one of the lines between, but the axis's; and a texel no wider than one may be
+	vec4 dy, dz, di, y = line_over(line_row(ny, v), h, least, dy), z = line_over(line_row(nz, v), h, least, dz), i = line_over(line_row(ni, v), h, least, di);
+	vec4 from = i - di - LINE_REACH * rate, to = i + di + LINE_REACH * rate, most = vec4(line_count());
+	// by the throat's middle (l = 0) the index goes to nought and back, as the root of l: as near as a tile is wide or a few arrows are, how it changes there says nothing
+	bvec4 middle = lessThanEqual(abs(g.at), 4.0 * (abs(g.to_x) + abs(g.to_y) + LINE_REACH * h.at) + g.off);
+	from = mix(from, min(from, vec4(0.0)), middle);
+	to = mix(to, max(to, vec4(0.0)), middle);
+	// one of the lines between, but the axis's
 	from = ceil(from);
 	to = floor(to);
 	from = mix(from, vec4(1.0), equal(from, vec4(0.0)));
 	to = mix(to, vec4(-1.0), equal(to, vec4(0.0)));
-	uint one = line_bits(lessThanEqual(max(from, -most), min(to, most))) & line_bits(lessThanEqual(2.0 * i.to_x - i.to_y, vec4(LINE_THIN.y * rate)));
-	uint axis = line_bits(lessThanEqual(abs(y.at), y.to_y + LINE_REACH));
-	uint high = line_bits(greaterThanEqual(z.at + z.to_y, vec4(-g_lift))) & line_bits(lessThanEqual(z.at - z.to_y, vec4(line_top())));
+	uint one = line_bits(lessThanEqual(max(from, -most), min(to, most)));
+	uint axis = line_bits(lessThanEqual(abs(y), dy + LINE_REACH));
+	uint high = line_bits(greaterThanEqual(z + dz, vec4(-g_lift))) & line_bits(lessThanEqual(z - dz, vec4(line_top())));
 	// (or the way there may be any, for all that the corners say)
 	return line_bits(lessThanEqual(least, vec4(0.0))) | high & (one | axis);
 }
@@ -495,21 +509,21 @@ void main() {
 	bool inside = line_corners_round(xy, v, at, beside, over);
 	LineTile f = line_tile(at), fx = line_tile(beside), fy = line_tile(over);
 	bool ring = line_ring(f.ends);
-	uint own = 0u;
+	uint own = 0u, nine = 0u;
 	for (uint turns = may; turns != 0u; turns &= turns - 1u) {
 		uint turn = uint(findLSB(turns));
 		if (ring || !line_met(f, turn) || !line_met(fx, turn) || !line_met(fy, turn)) {
 			// Some ray through a corner of it, or of one next to it, ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more), and by the
-			// photon sphere, where it grows without end, that is at most (line_bow) as much further. Where the ring is in the tile it says nothing either: that is too narrow to show a line that goes across it, but the
-			// axis's goes over it, where the crossing is right over the throat's middle
-			vec4 more = f.more - GEO_PI * float(turn), side = (turn & 1u) == 0u ? f.y : -f.y;
+			// photon sphere, where it grows without end, that is at most (line_bow) as much further. It says nothing where the ring is in the tile; nor to an eye all but in the lines'
+			// surface: then the first crossing is next to it for the rays on one side and half a turn on for the others, so the corners' are opposite, and where between them that changes
+			// is not to be told
+			bool unknown = ring || any(lessThan(f.y.x * f.y + f.z.x * f.z, vec4(0.0)));
+			vec4 more = f.more - GEO_PI * float(turn);
 			LineNumber nm = line_number(more, LINE_ACROSS(fx.more, f.more), LINE_DOWN(fy.more, f.more));
-			vec2 sides = tile_ends(side);
-			float bow = line_bow(tile_ends(more)), reach = ring && any(greaterThan((turn & 1u) == 0u ? f.z : -f.z, vec4(0.0))) ? LINE_REACH / g_prof.x + 0.25 * (sides.y - sides.x) : -1e9;
+			float bow = line_bow(tile_ends(more));
 			for (float v = 0.125; v < 1.0; v += 0.25) {
 				LineRow m = line_row(nm, v);
-				uint bits = ring ? line_bits(greaterThanEqual(line_mix(more, v) + line_even(more, v), vec4(-bow))) | line_bits(lessThanEqual(abs(line_mix(side, v)) - line_even(side, v), vec4(reach)))
-						: line_bits(greaterThanEqual(m.at + abs(m.to_x) + abs(m.to_y) + min(m.off, bow), vec4(0.0)));
+				uint bits = unknown ? 0x01010101u : line_bits(greaterThanEqual(m.at + abs(m.to_x) + abs(m.to_y) + min(m.off, bow), vec4(0.0)));
 				kept = uvec4(kept.yzw, kept.x | (bits << turn));
 			}
 			own |= 1u << turn;
@@ -522,10 +536,12 @@ void main() {
 		vec4 l = c.g / c.h;
 		vec2 ends = tile_ends(l);
 		vec4 off = abs(vec4(ng.dx.yw - ng.dx.xz, ng.dy.zw - ng.dy.xy) - 0.5 * (ends.x + ends.y) * vec4(nh.dx.yw - nh.dx.xz, nh.dy.zw - nh.dy.xy)), by = abs(vec4(l.yw - l.xz, l.zw - l.xy));
-		if (!inside || !(max(off.x, off.y) + max(off.z, off.w) <= LINE_FIT * 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x)) own |= 1u << turn;
+		float bent = max(off.x, off.y) + max(off.z, off.w), texel = 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x;
+		if (!inside || !(bent <= LINE_FIT_NINE * texel)) own |= 1u << turn;
+		else if (bent > LINE_FIT * texel) nine |= 1u << turn;
 		LineNumber ny = LINE_NUMBER(y), nz = LINE_NUMBER(z), ni = LINE_NUMBER(index);
 		float rate = tile_ends(c.rate).y;
-		for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(ny, nz, ni, nh, rate, ends.x * ends.y <= 0.0, v) << turn));
+		for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(ny, nz, ni, ng, nh, rate, v) << turn));
 	}
 	// Where the ray is under the floor at one half turn it ends there or before: at the first, then no line is seen at any, and at the second at none but the first. The others are
 	// straight over those two or under them
@@ -536,6 +552,17 @@ void main() {
 		kept = uvec4(kept.yzw, kept.x & (first | others * 0xfeu));
 	}
 	if (fovp.pic.w >= ALONE) kept = uvec4(0x01010101u * may);
+	// the nine rays of the half turns that any square has, if there is a place left for them
+	uint some = kept.x | kept.y | kept.z | kept.w;
+	some |= some >> 16;
+	nine &= some | some >> 8;
+	uint nines_ = uint(bitCount(nine)), place = nines_ > 0u ? line_add(LINE_NINE_LIST, nines_) : 0u;
+	if (place + nines_ > line_tiles_all()) {
+		own |= nine;
+		nine = 0u;
+	}
+	kinds[line_tile_number(xy, v)] = nine | (own << 6) | (place << 12);
+	for (uint turns = nine; turns != 0u; turns &= turns - 1u) ll.items[line_item(LINE_NINE_LIST, place++)] = (tile & 0x1fffffu) | (uint(findLSB(turns)) << 21);
 	// each list's, from LINE_ONE_LIST on: which squares of a row have any half turn, which more than one, and which need a ray, a byte each
 	#define LINE_ANY(q) (((((q) & 0x7f7f7f7fu) + 0x7f7f7f7fu | (q)) >> 7) & 0x01010101u)
 	uvec4 any_ = LINE_ANY(kept), more_ = LINE_ANY(kept & (kept - any_)), own_ = LINE_ANY(kept & own * 0x01010101u), n;
@@ -548,16 +575,16 @@ void main() {
 	LINE_ADD(3u, 3)
 	// where each's next item is, and the one after that
 	uvec4 to = uvec4(line_item(LINE_ONE_LIST, n.x), line_item(LINE_MORE_LIST, n.y), line_item(LINE_ONE_LIST + LINE_OWN_LISTS, n.z), line_item(LINE_MORE_LIST + LINE_OWN_LISTS, n.w));
-	const ivec4 STEP = ivec4(1, -1, 2, -2);
+	const ivec4 STEP = ivec4(1, -1, 1, -1);
 	uint first = (4u * xy.x) | (xy.y << 14) | (v << 23);
 	for (uint j = 0u; j < 16u; j++) {
-		uint turns = kept.x & 0xffu, mine = turns & own;
+		uint turns = kept.x & 0xffu;
+		bool mine = (turns & own) != 0u;
 		bool more = (more_.x & 1u) != 0u;
 		if (turns != 0u) {
-			uint at = mine != 0u ? (more ? to.w : to.z) : (more ? to.y : to.x);
+			uint at = mine ? (more ? to.w : to.z) : (more ? to.y : to.x);
 			ll.items[at] = first + ((j & 3u) | ((j >> 2) << 12) | (turns << 24));
-			if (mine != 0u) ll.items[at + 1u] = mine;
-			to += uvec4(mix(ivec4(0), STEP, equal(ivec4((mine != 0u ? 2 : 0) + int(more)), ivec4(0, 1, 2, 3))));
+			to += uvec4(mix(ivec4(0), STEP, equal(ivec4((mine ? 2 : 0) + int(more)), ivec4(0, 1, 2, 3))));
 		}
 		kept.x >>= 8;
 		more_.x >>= 8;
@@ -566,6 +593,32 @@ void main() {
 			more_ = more_.yzwx;
 		}
 	}
+}
+#endif
+
+#ifdef LINE_NINE
+// An invocation a tile's half turn
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+void main() {
+	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
+	if (listed >= min(ll.count[LINE_NINE_LIST], line_tiles_all())) return;
+	uint item = ll.items[line_item(LINE_NINE_LIST, listed)], v = TILE_EYE(item);
+	vec2 sc, held[5];
+	vec4 e = EYE(0, v);
+	vec3 t, eye = EYE(4, v).xyz;
+	for (int k = 0; k < 5; k++) {
+		ivec2 past;
+		float ca, sa, b, gap, sigma, x = -1.0, l, len;
+		vec3 d = fov_corner(vec2(8u * TILE_AT(item)) + LINE_BETWEEN[k], v, past);
+		geo_exit_ray(e.x, eye, e.yzw, d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v), ca, sa, t, b, gap, sigma);
+		LineRay q = line_ray(e.x, eye, ca, sa);
+		float psi = line_first(e.yzw, t, sc) + GEO_PI * float(item >> 21);
+		held[k] = line_cross(q, psi, line_piece(q, psi), x, l, len) ? vec2(l, 1.0) / max(len, 1e-3) : vec2(0.0);
+	}
+	uint row = 3u * listed;
+	nines[row] = floatBitsToUint(vec4(held[0].x, held[1].x, held[2].x, held[3].x));
+	nines[row + 1u] = floatBitsToUint(vec4(held[4].x, held[0].y, held[1].y, held[2].y));
+	nines[row + 2u] = floatBitsToUint(vec4(held[3].y, held[4].y, 0.0, 0.0));
 }
 #endif
 
@@ -625,17 +678,37 @@ vec3 line_cubic(vec4 q, vec4 dx, vec4 dy, vec2 at) {
 	vec2 left = mix(q.xz, q.yw, at.x), up = mix(q.xy, q.zw, at.y), x2 = mix(dx.xz, dx.yw, at.x), y2 = mix(dy.xz, dy.yw, at.x), bend = vec2(mix(x2.x, x2.y, at.y), mix(y2.x, y2.y, at.y));
 	return vec3(mix(left.x, left.y, at.y) - 0.5 * dot(at * (1.0 - at), bend), 0.125 * (vec2(up.y - up.x, left.y - left.x) - (0.5 - at) * bend));
 }
-// Where the ray through a place in a tile crosses at a half turn, by the corners round it: l and the way to it, and how much more |l| (along) and that (away) are a texel right and a
-// texel down
-void line_fitted(uvec2 tile, uint v, uint turn, vec2 at, out float l, out float len, out vec2 along, out vec2 away) {
-	uvec4 corner = line_corners(tile, v), beside, over;
-	line_corners_round(tile, v, corner, beside, over);
-	mat2x4 c = line_places(corner, turn), x = line_places(beside, turn), y = line_places(over, turn);
-	#define LINE_AT(k) line_cubic(c[k], LINE_ACROSS(x[k], c[k]), LINE_DOWN(y[k], c[k]), at)
-	vec3 g = LINE_AT(0), h = LINE_AT(1);
+// The same by its parabolas through the corners and LINE_BETWEEN's five
+vec3 line_parabola(vec4 q, vec4 between, float last, vec2 at) {
+	vec3 bx = vec3((1.0 - at.x) * (1.0 - 2.0 * at.x), 4.0 * at.x * (1.0 - at.x), at.x * (2.0 * at.x - 1.0)), by = vec3((1.0 - at.y) * (1.0 - 2.0 * at.y), 4.0 * at.y * (1.0 - at.y), at.y * (2.0 * at.y - 1.0));
+	vec3 dx = 0.125 * vec3(4.0 * at.x - 3.0, 4.0 - 8.0 * at.x, 4.0 * at.x - 1.0), dy = 0.125 * vec3(4.0 * at.y - 3.0, 4.0 - 8.0 * at.y, 4.0 * at.y - 1.0);
+	mat3 rows = mat3(vec3(q.x, between.x, q.y), between.yzw, vec3(q.z, last, q.w));
+	vec3 across = bx * rows;
+	return vec3(dot(across, by), dot(dx * rows, by), dot(across, dy));
+}
+// Where the ray through a place in a tile crosses at a half turn, by what its corners, those round it and the five between hold (kind: the tile's LineKinds): l and the way to it, and how
+// much more |l| (along) and that (away) are a texel right and a texel down
+void line_fitted(uvec2 tile, uint v, uint kind, uint turn, vec2 at, out float l, out float len, out vec2 along, out vec2 away) {
+	uvec4 corner = line_corners(tile, v);
+	mat2x4 c = line_places(corner, turn);
+	vec3 g, h;
+	if ((kind >> turn & 1u) != 0u) {
+		uint row = 3u * ((kind >> 12) + uint(bitCount(kind & ((1u << turn) - 1u))));
+		vec4 a = uintBitsToFloat(nines[row]), b = uintBitsToFloat(nines[row + 1u]);
+		vec2 d = uintBitsToFloat(nines[row + 2u].xy);
+		g = line_parabola(c[0], a, b.x, at);
+		h = line_parabola(c[1], vec4(b.yzw, d.x), d.y, at);
+	} else {
+		uvec4 beside, over;
+		line_corners_round(tile, v, corner, beside, over);
+		mat2x4 x = line_places(beside, turn), y = line_places(over, turn);
+		#define LINE_AT(k) line_cubic(c[k], LINE_ACROSS(x[k], c[k]), LINE_DOWN(y[k], c[k]), at)
+		g = LINE_AT(0);
+		h = LINE_AT(1);
+	}
 	float way = 1.0 / h.x;
 	l = g.x * way;
-	len = way;
+	len = h.x > 0.0 ? way : 1e9;
 	along = (l < 0.0 ? -way : way) * (g.yz - l * h.yz);
 	away = -way * way * h.yz;
 }
@@ -647,8 +720,9 @@ const vec4 RIGHT = vec4(-0.5, 0.5, -0.5, 0.5), DOWN = vec4(-0.5, -0.5, 0.5, 0.5)
 void main() {
 	uint list = LINE_LISTS_FROM + uint(MORE), listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
 	if (listed >= ll.count[list]) return;
-	uint at = line_item(list, listed), item = ll.items[at], turns = item >> 24, v = (item >> 23) & 1u;
+	uint item = ll.items[line_item(list, listed)], turns = item >> 24, v = (item >> 23) & 1u;
 	uvec2 square = uvec2(item & 4095u, (item >> 12) & 2047u);
+	uint kind = kinds[line_tile_number(square / 4u, v)];
 	ivec3 id = ivec3(2u * square, v);
 	// the middle's ray D, and how it changes from a texel to the next, across and down
 	vec2 id2 = vec2(id.xy) + 0.5, p;
@@ -679,7 +753,6 @@ void main() {
 	float first = line_first(e.yzw, t, sc), over = sc.y * t.x - sc.x * e.y;
 	vec2 first_ = -sc.x * aside.x / (abs(over) < 1e-6 ? 1e-6 : over) * spin;
 	LineRay q1 = line_ray(e.x, eye, ca + 0.5 * wide * sa, sa - 0.5 * wide * ca), q2 = line_ray(e.x, eye, ca - 0.5 * wide * sa, sa + 0.5 * wide * ca);
-	uint fitted = MORE ? ~ll.items[at + 1u] : 0u;       // at which half turns the corners say it here too
 #endif
 	// The four texels': how far what they show is, what of them is uncovered, how far the lines over them are, and the red, green and blue of those
 	vec4 back = abs(vec4(imageLoad(out_img, id).a, imageLoad(out_img, id + ivec3(1, 0, 0)).a, imageLoad(out_img, id + ivec3(0, 1, 0)).a, imageLoad(out_img, id + ivec3(1, 1, 0)).a));
@@ -702,15 +775,15 @@ void main() {
 		float out_ = on < 2 ? -q1.z.side : on == 2 ? q1.z.dl2 : q1.z.first == 4 && q1.z.dir.x * geo_cos(psi) + q1.z.dir.y * geo_sin(psi) < 0.0 ? -q1.z.side : q1.z.away;
 		float b_ = max(0.5 * (q1.z.g.b + q2.z.g.b), 1e-9), rate = out_ * r * sqrt(max(dr - g_prof.y * (q1.z.g.sigma + q2.z.g.sigma), 0.0) * (r + b_)) / b_;
 		vec2 along = (l < 0.0 ? -1.0 : 1.0) * (rate * first_ + (l2 - l1) / wide * lean), away = r * r / b_ * first_ + (len2 - len1) / wide * lean;
-		if ((fitted >> uint(turn) & 1u) != 0u) {
-			line_fitted(square / 4u, v, uint(turn), 0.25 * vec2(square & 3u) + 0.125, l, len, along, away);
+		if (MORE && (kind >> uint(6 + turn) & 1u) == 0u) {       // (at this half turn no need of them)
+			line_fitted(square / 4u, v, kind, uint(turn), 0.25 * vec2(square & 3u) + 0.125, l, len, along, away);
 			al = abs(l);
 			r = geo_r(al);
 		}
 #else
 		float l, len;
 		vec2 along, away;
-		line_fitted(square / 4u, v, uint(turn), 0.25 * vec2(square & 3u) + 0.125, l, len, along, away);
+		line_fitted(square / 4u, v, kind, uint(turn), 0.25 * vec2(square & 3u) + 0.125, l, len, along, away);
 		if (len > far) break;
 		float al = abs(l), r = geo_r(al);
 #endif
