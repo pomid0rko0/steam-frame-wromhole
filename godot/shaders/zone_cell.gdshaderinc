@@ -5,9 +5,9 @@
 #ifndef ZONE_CUBE
 #define ZONE_CUBE(size) (size < 0.0)
 #endif
-// Where in cells_img cell k is of the balls', and of the cubes', from its end back
-ivec2 zone_cell_at(int k, bool cube) {
-	int at = cube ? CELL_ROOM - 1 - k : k;
+// Where in cells_img cell k of a list is: of the balls' 0, and of the cubes' 1, from the other end of the same half back; 2 and 3 the same of those that do not know which turn of the cylinder they show
+ivec2 zone_cell_at(int k, int list) {
+	int at = (list & 2) / 2 * (CELL_ROOM / 2) + ((list & 1) == 1 ? CELL_ROOM / 2 - 1 - k : k);
 	return ivec2(at % CELL_ROW, at / CELL_ROW);
 }
 
@@ -52,17 +52,33 @@ vec4 zone_slope(uvec4 a, float most) { return most * zone_first_unit(a); }
 // pixel is how wide a pixel is. What is there shows what the span's last ray does (zone_pixel's most: how far that is in halves of the span)
 float zone_past(float pixel) { return pixel * (1.5 / 256.0); }
 float zone_most(float past, float half_) { return 1.0 + (1.1 * past + 1e-7) / half_; }
-// The ray through corner j of a cell from place m on over run of the places of the stretch with the rows of ways_img of, reach: along the eye's direction, to the body's side of it, and the third way,
-// of any length. A cell is a piece of a ring, but its edges round are straight: so the outer one goes past the ring, and touches it half way. By as much for a shorter
-// cell as for one of ZONE_RUN places: where two of them meet both have the same corners, or a pixel between those was in neither
-vec3 zone_corner(int j, float m, float run, vec4 of, vec4 reach, float past) {
+// A cell's record (ZONE_CELLS): its stretch, and WAY_ROOM for each turn after the stretch's first and one more, if it is all of one turn (else for none a pixel has to find which); from where to where round the eye's direction it is, of 4096 steps from one end of how far round its body may be to the other, first + 4096 (last - 1); the
+// frame's stamp; and between which of the span's rays, of 4095 steps, from + 4096 to. As shares of the two, -1..1: xy between which rays, zw from where to where round
+int zone_cell_stretch(vec4 cell) { return int(cell.x) % WAY_ROOM; }
+// The stretch's row 5 of ways_img for a pixel of that cell: with the turn, that it has to ask no more, in x, below nought (of: row 3, with the stretch's first turn)
+vec4 zone_cell_spin(vec4 cell, vec4 of, vec4 spin) {
+	int nth = int(cell.x) / WAY_ROOM;
+	return nth > 0 ? vec4(-8192.0 - of.w - float(nth - 1), spin.yzw) : spin;
+}
+vec4 zone_cell_ends(vec4 cell) {
+	float last = floor(cell.y / 4096.0), to = floor(cell.w / 4096.0);
+	return vec4(vec2(cell.w - 4096.0 * to, to) * (2.0 / 4095.0), vec2(cell.y - 4096.0 * last, last + 1.0) * (2.0 / 4096.0)) - 1.0;
+}
+// The ray through corner j of a cell of the stretch with the rows of ways_img of, reach: along the eye's direction, to the body's side of it, and the third way,
+// of any length. A cell is a piece of a ring, but its edges round are straight: so the outer one goes past the ring, and touches it half way. Two next to each other have no corner in common: each has
+// its own rays of the span. So round too each goes a hair past its end, or a pixel on the line between them may be in neither
+vec3 zone_corner(int j, vec4 cell, vec4 of, vec4 reach, float past) {
 	bool upper = j > 1;
-	float chi = of.x + of.y * (upper ? reach.y : reach.x), other = of.z > 31.5 ? -1.0 : 1.0;
+	vec4 at_ = zone_cell_ends(cell);
+	float chi = of.x + of.y * (upper ? at_.y : at_.x), other = of.z > 31.5 ? -1.0 : 1.0;
 	bool outer = upper == (geo_cos(chi) > 0.0);
 	// (either edge, and not only the outer one: at right angles to the eye's direction float32 has it on this side or on that, and two spans that meet there had neither. An eye on a fillet has two that do)
-	chi += upper ? past : -past;
-	vec2 sc = geo_sincos(chi), at = geo_sincos(reach.z * (2.0 * (m + run * float(j & 1)) / of.w - 1.0));
-	if (outer) sc.x /= geo_cos(reach.z * float(ZONE_RUN) / of.w);
+	// (But not past the eye's direction itself, or the one straight back: its corners there would be on the other side of it)
+	chi = upper ? min(chi + past, GEO_PI) : max(chi - past, 0.0);
+	vec2 sc = geo_sincos(chi);
+	float side = min(past / max(abs(sc.x), 1e-9), 0.1);
+	vec2 at = geo_sincos(reach.z * ((j & 1) == 0 ? at_.z : at_.w) + ((j & 1) == 0 ? -side : side));
+	if (outer) sc.x /= geo_cos(0.5 * reach.z * (at_.w - at_.z) + side);
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));
 }
 
@@ -290,16 +306,29 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4
 }
 
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
-// meets the body, and that turn. 0: it does not wind. goes: zone_meets' wide_,
+// meets the body, and that turn. 0: it does not wind. known: the one turn on which it may, if the cell is of that (else 1e9). goes: zone_meets' wide_,
 // and by how much it grows each turn; two half floats, for with two numbers more all through the loops the cube's program had a third more registers, and there were four waves at once and not six
-bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float winds, vec4 c, vec4 w, vec3 piece, float pixel, uint goes, out vec4 p, out vec4 d, out float way, out float turn, out float place) {
+bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float winds, float known, vec4 c, vec4 w, vec3 piece, float pixel, uint goes, out vec4 p, out vec4 d, out float way, out float turn, out float place) {
 	// (a way that bends may come to a body though its line from there does not, and next to a body's outline a hair of a bend is as much: so then once more from the
 	// other half of it)
 	float t1 = t0 < 0.2 ? 0.6 : -0.6;
-	float each = abs(winds), n = 0.0, apart = 0.0, sure = 0.0, last = 0.0, len = 0.0;
+	bool began = false;
+	float each = abs(winds), len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
+	// (Two programs: most cells know their turn, and with the search in it, though it did not search, theirs took a twentieth longer on the headset)
+#ifndef ZONE_SEARCH
+	if (known < 1e6) {
+		turn = known;
+		if (!zone_meets(size, within, a0 + turn * winds * w, a1, a2, a3, m + vec4(turn * len, 0.0, 0.0, 0.0), t0, t1, pixel, dot(unpackHalf2x16(goes), vec2(1.0, turn)), c, w, piece, p, d, place, began)) return false;
+		way = m.x + turn * len + place * m.w;
+		if (began) way += ZONE_BEHIND * way * way;
+		return true;
+	}
+#endif
+#ifndef ZONE_KNOWN
+	float n = 0.0, apart = 0.0, sure = 0.0, last = 0.0;
 	if (each > 0.0) {
-		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.8 * abs(size) + 1.1 * on, room = g_prof.z - m.z * sign(winds) - at;
-		len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
+		// (how far along the cylinder from its centre the body reaches, and the way next to it goes: mostly but one turn comes that near, and then it need not be searched for)
+		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.001 * abs(size) * (ZONE_CUBE(size) ? dot(abs(w), vec4(1.0)) : 1.0) + 1.1 * on + 1.21 * abs(dot(a2, w)) + 1.331 * abs(dot(a3, w)) + 1e-4, room = g_prof.z - m.z * sign(winds) - at;
 		n = max(ceil((-reach - at) / each), ceil((max(m.y, 0.0) - m.x - m.w) / len));
 		last = min(floor((reach - at) / each), floor((room + on) / each));
 		if (within) {
@@ -312,8 +341,8 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			if (!zone_first(size, a0, a1 + 0.75 * a3, a2, m, winds, w, len, room, n, last, sure, t1)) return false;
 		}
 	}
+	if (n > last) return false;
 	float first = n, before = n - 1.0, met = 1e9;
-	bool began = false;
 	for (int i = 0; i < 160; i++) {
 		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, dot(unpackHalf2x16(goes), vec2(1.0, n)), c, w, piece, p, d, place, began)) {
 			turn = n;
@@ -332,6 +361,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			if (n > last) return false;
 		}
 	}
+#endif
 	return false;
 }
 
@@ -365,7 +395,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	// (its length, and that of a turn more by how it is along the throat)
 	vec3 goes = q1.xyz + 2.0 * x * q2.xyz;
 	float far = max(length(goes), 1e-6);
-	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, b3.x * en + b3.y * t + b3.z * w, vec4(at.w, from, up, b1.w), h4.w, spin.x > 0.0 ? 0.0 : spin.y + x * (spin.z + x * spin.w), c, w, h6.xyz, pixel, packHalf2x16(pixel * abs(spread.y) * vec2(far, goes.z * spread.x / far)), p, d, way, turn, place);
+	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, b3.x * en + b3.y * t + b3.z * w, vec4(at.w, from, up, b1.w), h4.w, spin.x > 0.0 ? 0.0 : spin.y + x * (spin.z + x * spin.w), spin.x < 0.0 ? -8192.0 - spin.x : 1e9, c, w, h6.xyz, pixel, packHalf2x16(pixel * abs(spread.y) * vec2(far, goes.z * spread.x / far)), p, d, way, turn, place);
 }
 // How the point at place on the way next to a body goes with the ray: xyz along en, t and w (zone_pixel's) a radian off the eye's direction, and w a radian of the picture round that. at, by: the first three
 // for each unit of zone_pixel's x, there and on by place (zone_spread). spread: zone_pixel's

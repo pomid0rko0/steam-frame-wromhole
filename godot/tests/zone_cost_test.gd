@@ -18,10 +18,10 @@ const CROWD := [[8.0, "even", 0], [8.0, "near", 1], [30.3, "axis", 0], [79.37, "
 const WORK := [
 		[71, 347, 132, 89, 50, 205, 186, 144, 157, 133, 301, 202, 86, 346, 296, 296, 140, 147, 244, 224, 441, 198, 419, 1206, 630, 153, 558, 1023, 1793, 1223, 350, 1138, 683],
 		[71, 347, 130, 89, 52, 204, 185, 144, 158, 133, 301, 202, 84, 346, 295, 297, 140, 147, 244, 224, 441, 199, 416, 1188, 628, 153, 558, 1009, 1808, 1260, 366, 1116, 684],
-		[112, 657, 381, 147, 94, 411, 169, 321, 260, 623, 448, 411, 176, 645, 455, 460, 632, 195, 449, 171, 404, 293, 453, 828, 676, 383, 615, 373, 2706, 2596, 150, 2813, 1109],
-		[111, 656, 381, 173, 92, 411, 180, 321, 264, 625, 448, 410, 141, 646, 456, 458, 632, 195, 455, 172, 402, 297, 459, 820, 678, 383, 613, 376, 2843, 2447, 138, 2720, 1060],
-		[4, 503, 512, 25, 19, 511, 577, 473, 504, 492, 686, 506, 22, 499, 686, 697, 490, 10, 529, 15, 43, 523, 681, 811, 706, 490, 846, 206, 2850, 3629, 218, 5787, 1792],
-		[4, 503, 511, 25, 18, 512, 559, 473, 508, 496, 693, 505, 22, 498, 685, 697, 490, 10, 529, 15, 43, 527, 680, 814, 706, 490, 840, 202, 3204, 3245, 200, 5663, 1643]]
+		[110, 646, 468, 162, 87, 475, 308, 376, 427, 600, 574, 468, 154, 629, 589, 552, 612, 195, 551, 163, 440, 461, 595, 1007, 893, 456, 858, 460, 3188, 2739, 316, 4064, 1316],
+		[109, 652, 467, 155, 81, 479, 333, 376, 439, 604, 570, 464, 154, 625, 588, 672, 612, 195, 553, 164, 441, 476, 596, 1123, 893, 454, 834, 455, 3614, 2415, 292, 4377, 1201],
+		[4, 508, 507, 21, 16, 504, 544, 472, 512, 491, 619, 504, 20, 505, 571, 553, 483, 6, 510, 14, 49, 532, 696, 732, 805, 510, 757, 183, 2758, 2181, 107, 2493, 1728],
+		[4, 508, 506, 21, 16, 503, 530, 472, 514, 492, 618, 498, 19, 502, 573, 581, 484, 6, 511, 14, 49, 534, 692, 747, 805, 510, 748, 178, 3188, 2000, 104, 2691, 1609]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -101,28 +101,29 @@ func _count() -> void:
 	var rd := RenderingServer.get_rendering_device()
 	var stretches := rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]
 	var nears := rd.buffer_get_data(f._nears, 16, 32 * mini(stretches, int(Foveation.LAYOUT.WAY_ROOM))).to_int32_array()
-	var n := rd.buffer_get_data(f._cells_n, 0, 12).to_int32_array()
+	var n := rd.buffer_get_data(f._cells_n, 8, 16).to_int32_array()
 	var out := PackedInt32Array([0, 0, 0, 0, 0, 0])
 	if main.renderer.zone_count == Vector2i.ZERO:
 		emit_signal.call_deferred(&"counted", out)
 		return
 	var cells := rd.texture_get_data(f._cells, 0).to_float32_array()
 	var ways := rd.texture_get_data(f._ways, 0).to_float32_array()
-	# (a stretch's fourth and fifth texels: the span's middle and half its width, which it is, how many places round, of which a cell has some; between which places of the
-	# span, how far round)
+	# (a stretch's fourth and fifth texels: the span's middle and half its width, which it is; how far round its body may be. Between which rays of the span and from where to where round a cell is: zone_cell_ends)
 	var fourth := func(stretch: int) -> int: return 4 * (int(Foveation.LAYOUT.ZONE_WAY) * stretch + 3)
 	var eye := func(at: int) -> int: return int(ways[at + 2]) >> 4 & 1
 	for at in range(0, nears.size(), 8):        # (zone_stretch_code. One without a cell leaves its texels as they were)
 		out[nears[at] >> 7 & 1] += 1
 	var covered := [0.0, 0.0]
-	# (the balls' from the start, the cubes' from the end back)
-	var room := int(Foveation.LAYOUT.CELL_ROOM)
-	for k: int in range(n[1]) + range(room - n[2], room):
-		var at: int = fourth.call(int(cells[4 * k]))
-		var from := ways[at] + ways[at + 1] * ways[at + 4]
-		var to := ways[at] + ways[at + 1] * ways[at + 5]
+	# (zone_cell_at: in each half of them the balls' from the start, the cubes' from the end back)
+	var room := int(Foveation.LAYOUT.CELL_ROOM) / 2
+	for k: int in range(n[0]) + range(room - n[1], room) + range(room, room + n[2]) + range(2 * room - n[3], 2 * room):
+		var at: int = fourth.call(int(cells[4 * k]) % int(Foveation.LAYOUT.WAY_ROOM))
+		var rays := int(cells[4 * k + 3])
+		var places := int(cells[4 * k + 1])
+		var from := ways[at] + ways[at + 1] * (2.0 * (rays % 4096) / 4095.0 - 1.0)
+		var to := ways[at] + ways[at + 1] * (2.0 * (rays / 4096) / 4095.0 - 1.0)
 		out[2 + eye.call(at)] += 1
-		covered[eye.call(at)] += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] * cells[4 * k + 3] / ways[at + 3]
+		covered[eye.call(at)] += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] * (places / 4096 + 1 - places % 4096) / 4096.0
 	out[4] = roundi(1e3 * covered[0])
 	out[5] = roundi(1e3 * covered[1])
 	emit_signal.call_deferred(&"counted", out)

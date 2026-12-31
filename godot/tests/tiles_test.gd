@@ -154,7 +154,8 @@ static func _other(a: PackedByteArray, b: PackedByteArray, k: int) -> bool:
 func _count() -> void:
 	var rd := RenderingServer.get_rendering_device()
 	var f := main.foveation
-	counts.append(Vector2i(rd.buffer_get_data(f._cells_n, 0, 4).to_int32_array()[0], rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]))
+	var halves := rd.buffer_get_data(f._cells_n, 0, 8).to_int32_array()
+	counts.append(Vector2i(maxi(halves[0], halves[1]), rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]))
 
 
 func _process(_delta: float) -> bool:
@@ -175,9 +176,9 @@ func _process(_delta: float) -> bool:
 	var whole := _eyes()
 	main.foveation.shows = Foveation.Shows.PICTURE
 	most = most.max(counts[0])
-	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM) or counts[0].y > int(Foveation.LAYOUT.WAY_ROOM):
+	if counts[0].x > int(Foveation.LAYOUT.CELL_ROOM) / 2 or counts[0].y > int(Foveation.LAYOUT.WAY_ROOM):
 		print("no room: ", name, " ", counts, " the throat there ", main.space.r(main.viewer.l))
-	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM)
+	var known := counts[1].x <= int(Foveation.LAYOUT.CELL_ROOM) / 2
 	unknown += int(not known)
 	for i in 2 if known else 0:
 		var m := whole[i].compute_image_metrics(shown[i], false)
@@ -208,6 +209,6 @@ func _process(_delta: float) -> bool:
 	U.check("the pictures are those of a ray a texel", true, "%d cases, %d with bodies in the zone: at most %d pixels off without foveation, %d with it, %d where there were none" % [cases, drawn, worst[0], worst[1], worst_floor])
 	U.check("there were bodies to see", drawn > cases / 4, "%d cases" % drawn)
 	U.check("and room for all that alone draws", unknown <= cases / 50, "but in %d cases" % unknown)
-	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
+	U.check("there was room for all their cells and stretches", most.x <= int(Foveation.LAYOUT.CELL_ROOM) / 2 and most.y <= int(Foveation.LAYOUT.WAY_ROOM), str(most))
 	U.finish(self, hmd)
 	return true

@@ -21,7 +21,8 @@ const LINE_IMAGES := 6          # images drawn of the field lines
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
-const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader")]
+const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader"),
+		preload("res://shaders/zone_balls_turns.gdshader"), preload("res://shaders/zone_cubes_turns.gdshader")]       # of each list of cells (zone_cell_at)
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
@@ -59,7 +60,7 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
-var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # the balls' and the cubes' in the zone (zone_bodies.gdshaderinc)
+var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var scene_mats: Array[ShaderMaterial] = []
@@ -72,7 +73,7 @@ var statics: Array[MeshInstance3D] = []
 # MultiMesh node has no indirect drawing), an instance a chunk's image FieldLines' LINE_LISTS found
 # drawn (body.gdshaderinc, ARROWS)
 var _line_mm: RID
-# the cells of the pictures of the balls in the zone and of the cubes, drawn so too, as many as foveation's ZONE_CELLS counts
+# the cells of the pictures of the bodies in the zone, each list drawn so too, as many as foveation's ZONE_CELLS counts
 var _cells_mm: Array[RID] = []
 var _cells_inst: Array[RID] = []
 var _cells_mesh_: ArrayMesh
@@ -109,7 +110,7 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 func _setup_materials() -> void:
 	floor_mat.shader = FLOOR_SHADER
 	floor_mat.render_priority = FLOOR_PRIORITY
-	for k in 2:
+	for k in zone_mats.size():
 		zone_mats[k].shader = ZONE_SHADERS[k]
 		zone_mats[k].set_shader_parameter("view_far", Main.FAR)
 		zone_mats[k].set_shader_parameter("zone_cells", foveation.cells_tex)
@@ -128,7 +129,7 @@ func _setup_materials() -> void:
 		m.set_shader_parameter("sheet", side)
 		scene_mats.append(m)
 	# what stands before or behind what the texture shows asks it (behind.gdshaderinc)
-	foveation.sample_mats = [floor_mat, zone_mats[0], zone_mats[1], arrow_mat]
+	foveation.sample_mats.assign([floor_mat, arrow_mat] + zone_mats)
 	foveation.sample_mats.append_array(beam_mats)
 
 
@@ -170,7 +171,7 @@ func _ready() -> void:
 	_cells_mesh_ = _cells_mesh()
 	for mat in zone_mats:
 		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, int(LAYOUT.CELL_ROOM) / int(LAYOUT.ZONE_QUADS),
+		RenderingServer.multimesh_allocate_data(mm, int(LAYOUT.CELL_ROOM) / 2 / int(LAYOUT.ZONE_QUADS),
 				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 		RenderingServer.multimesh_set_mesh(mm, _cells_mesh_.get_rid())
 		_cells_mm.append(mm)
@@ -200,7 +201,7 @@ func _process(delta: float) -> void:
 	if not _cells_set:
 		var cmd: Array[RID] = []
 		cmd.assign(_cells_mm.map(RenderingServer.multimesh_get_command_buffer_rd_rid))
-		if cmd[0].is_valid() and cmd[1].is_valid():
+		if cmd.all(func(c: RID) -> bool: return c.is_valid()):
 			foveation.set_cells(cmd)
 			_cells_set = true
 	if _warm > 0:
@@ -222,7 +223,8 @@ var _beam_set := []             # each hand's beam: its points, half widths and 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials() -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, zone_mats[0], zone_mats[1], arrow_mat]
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, arrow_mat]
+	out.append_array(zone_mats)
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out

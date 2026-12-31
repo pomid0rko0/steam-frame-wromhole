@@ -1,5 +1,5 @@
-// The bodies in the curved zone: the cells of their pictures that foveation's ZONE_CELLS listed (zone_passes.gdshaderinc), in two draws, of the balls (zone_balls.gdshader)
-// and of the cubes (zone_cubes.gdshader), each with a program that knows which (ZONE_CUBE). In one the pixels took a ninth longer on the headset, and past some four thousand
+// The bodies in the curved zone: the cells of their pictures that foveation's ZONE_CELLS listed (zone_passes.gdshaderinc), in four draws, of the balls and of the cubes, and of either the cells
+// that know which turn of the cylinder they show and those that do not (zone_balls.gdshader, zone_balls_turns.gdshader), each with a program that knows which (ZONE_CUBE, ZONE_KNOWN, ZONE_SEARCH). In one the pixels took a ninth longer on the headset, and past some four thousand
 // words of it (16 KB) half as long again: a core keeps no more of it at hand. Each pixel finds its ray's way next to the
 // body, and where that enters it (zone_cell.gdshaderinc). At the depth of the light's way there, so that these and the
 // bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture (behind.gdshaderinc).
@@ -50,10 +50,15 @@ varying flat uvec4 v_light;     // up, a unit vector; its colour's red and green
 varying flat uvec4 v_suns;      // the directions to universe A's sun and to B's, unit vectors
 
 const float ZONE_WITHIN = 64.0;
+#ifdef ZONE_SEARCH
+#define ZONE_LIST 2
+#else
+#define ZONE_LIST 0
+#endif
 void vertex() {
 	int k = int(VERTEX.y + 0.5) + ZONE_QUADS * INSTANCE_ID, v = int(VIEW_INDEX);
-	vec4 cell = texelFetch(zone_cells, zone_cell_at(k, ZONE_CUBE(1.0)), 0);
-	int n = int(cell.x);
+	vec4 cell = texelFetch(zone_cells, zone_cell_at(k, (ZONE_CUBE(1.0) ? 1 : 0) + ZONE_LIST), 0);
+	int n = zone_cell_stretch(cell);
 	ivec2 row = ivec2(ZONE_WAY * (n % ZONE_ROW), n / ZONE_ROW), half_row = ivec2(ZONE_WAY_HALF * (n % ZONE_ROW), n / ZONE_ROW);
 	POSITION = vec4(2.0, 2.0, 0.0, 1.0);
 	// this frame's (its stamp),
@@ -73,7 +78,7 @@ void vertex() {
 			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
 			float past = zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x));
 			vec4 reach = texelFetch(zone_ways, row + ivec2(4, 0), 0);
-			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell.y, cell.w, of, reach, past);
+			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell, of, reach, past);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * ray.x, ray.y * t + ray.z * u);
 			POSITION = PROJECTION_MATRIX * vec4(dot(to, ex), dot(to, ey), dot(to, ez), 0.0);
 			// (nothing of the camera's near and far planes: the depth is the pixel's)
@@ -88,7 +93,7 @@ void vertex() {
 			bool within = ZONE_CUBE(size) ? all(lessThan(abs(eye * axes), vec4(-size))) : dot(eye, eye) < size * size;
 			v_along = vec2(ray.x, size + (within ? (ZONE_CUBE(size) ? -ZONE_WITHIN : ZONE_WITHIN) : 0.0));
 			v_span = vec4(geo_sincos(of.x).yx, 1.0 / of.y, side);
-			v_spin = texelFetch(zone_ways, row + ivec2(5, 0), 0);
+			v_spin = zone_cell_spin(cell, of, texelFetch(zone_ways, row + ivec2(5, 0), 0));
 			v_q0 = texelFetch(zone_ways, row, 0);
 			v_q1 = texelFetch(zone_ways, row + ivec2(1, 0), 0);
 			v_q2 = texelFetch(zone_ways, row + ivec2(2, 0), 0);
