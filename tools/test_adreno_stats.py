@@ -16,7 +16,7 @@ def variant(stage, prog, size, constants=80):
     return f"""NIR (final form) for {stage} shader (null):
 Native code for unnamed {stage} shader (null) with blake3 {size:064x}:
 ; {stage}: inputs: r1.z
-{p} {size} instr, 5 nops, 7 non-nops
+{p} {size} instr, 5 nops, 7 non-nops, 0 mov, 0 cov, {2 * size} dwords
 {p} 0 last-baryf, 0 half, 12 full, {constants} constlen
 {p} 1 cat0, 3 cat4, 2 cat5
 {p} 2 loops
@@ -81,7 +81,7 @@ class CompilerTests(unittest.TestCase):
         fragments = [s for s in run(app(), True) if s.startswith('floor_sample.gdshader fragment')]
         self.assertEqual([s.split(' instr')[0] for s in fragments],
                          ['floor_sample.gdshader fragment, ubershader for one eye: 2000', 'floor_sample.gdshader fragment: 1000'])
-        self.assertIn('floor_sample.gdshader fragment: 1000 instr (5 nops), 12 full regs, 8 waves of 128, '
+        self.assertIn('floor_sample.gdshader fragment: 1000 instr (5 nops), 2000 dwords, 12 full regs, 8 waves of 128, '
                       '3 cat4, 2 cat5, 2 loops, 80 constants', '\n'.join(run(app())))
 
     def test_the_variant_the_driver_runs(self):

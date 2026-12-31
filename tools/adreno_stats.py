@@ -8,7 +8,7 @@ import re
 import sys
 
 GODOT = Path(__file__).resolve().parents[1] / 'godot'
-FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
+FIELDS = ('dwords', 'instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
@@ -106,7 +106,7 @@ def runs(vertex, fragment):
 
 def show(name, stats, full):
     waves = 128 if stats['double_threadsize'] else 64
-    print(f'{name}: ' + ('{instr} instr ({nops} nops), {full} full regs, {max_waves} waves of ' + str(waves)
+    print(f'{name}: ' + ('{instr} instr ({nops} nops), {dwords} dwords, {full} full regs, {max_waves} waves of ' + str(waves)
           + ', {cat4} cat4, {cat5} cat5, {loops} loops, {constlen} constants, code {code:.8}').format_map(stats))
     if full:
         for raw in stats['lines']:
