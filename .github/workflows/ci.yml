@@ -272,6 +272,22 @@ jobs:
           programs: ref
       - run: python3 ref/test_bodies.py
 
+  seeds:
+    name: Зёрна тел ${{ matrix.seed }}, доля ${{ matrix.share }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        seed: [0, 1, 2, 3]
+        share: [0, 1]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: python3 ref/seed_shapes.py ${{ matrix.seed }} ${{ matrix.share }} 2
+
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]
