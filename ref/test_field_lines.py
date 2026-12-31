@@ -126,14 +126,19 @@ def crossings(S, el, alpha, first):
     def rate(_, q):
         r, sg = float(S.r(abs(q[0]))), math.copysign(1.0, q[0])
         return [q[1], b * b * sg * float(S.dr(abs(q[0]))) / r**3, b / r**2]
+    # piece by piece: the profile's curvature leaps at the pieces' ends. A piece ends where the ray leaves it, or a ray that starts on an end would never get on
+    pieces = sorted({-math.inf, -S.L, -S.Lc, S.Lc, S.L, math.inf})       # (without a cylinder its two ends are one)
+    last = len(pieces) - 2
+    piece = next(k for k in range(last + 1) if el < pieces[k + 1])
+
+    def end(value, direction):
+        value.terminal, value.direction = True, direction
+        return value
     out, state, way = [], [el, math.cos(alpha), 0.0], 0.0
-    ends = {at: lambda _, q, at=at: q[0] - at for at in (S.L, S.Lc, -S.Lc, -S.L)}
-    ends[math.inf] = lambda _, q: q[2] - first - math.pi * (turns - 1) - 1e-3
-    for end in ends.values():
-        end.terminal = True
-    # piece by piece: the profile's curvature leaps at the pieces' ends. (Not at one it is on: a ray may go round the throat along it, and each step would end at once)
     while state[2] < first + math.pi * (turns - 1) and abs(state[0]) < 1e4 and way < 5e3:
-        got = integrate.solve_ivp(rate, (0, 1e5), state, method='DOP853', rtol=1e-12, atol=1e-13, dense_output=True, events=[end for at, end in ends.items() if abs(state[0] - at) > 1e-7], max_step=1e4 if abs(state[0]) > S.L else 0.5)
+        low_, high_ = pieces[piece:piece + 2]
+        ends = [end(lambda _, q: q[0] - low_, -1), end(lambda _, q: q[0] - high_, 1), end(lambda _, q: q[2] - first - math.pi * (turns - 1) - 1e-3, 1)]
+        got = integrate.solve_ivp(rate, (0, 1e5), state, method='DOP853', rtol=1e-12, atol=1e-13, dense_output=True, events=ends, max_step=1e4 if piece in (0, last) else 0.5)
         psi = got.y[2]
         for k in range(len(out), turns):
             if not psi[0] < first + k * math.pi <= psi[-1]:
@@ -143,11 +148,9 @@ def crossings(S, el, alpha, first):
                 middle = 0.5 * (low + high)
                 low, high = (middle, high) if got.sol(middle)[2] < first + k * math.pi else (low, middle)
             out.append((k, way + low, float(got.sol(low)[0])))
-        # (a hair past the end)
-        step = 1e-9
-        r = float(S.r(abs(got.y[0, -1])))
-        state = [got.y[0, -1] + step * got.y[1, -1], got.y[1, -1], got.y[2, -1] + step * b / r**2]
-        way += got.t[-1] + step
+        state = got.y[:, -1]
+        way += got.t[-1]
+        piece += len(got.t_events[1]) - len(got.t_events[0])
     return out
 
 
