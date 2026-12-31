@@ -685,19 +685,15 @@ func _lens_statics() -> void:
 
 
 ## The lens list: the static objects shown (show_scene) and the toys out in each universe (rows of
-## four as lens.gdshaderinc takes them), A's then B's.
+## four as lens.gdshaderinc takes them), A's then B's, each universe's by nearness (_nearest_first).
 func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> void:
-	toys_a = _in_order(toys_a)
-	toys_b = _in_order(toys_b)
 	var na := int(lens_static_n.x)
 	var shown := lens_static.duplicate() if statics.is_empty() or statics[0].visible else PackedVector4Array()
 	for i in range(0, shown.size(), 4):
 		shown[i].z -= space.lift
-	var rows := shown.slice(0, 4 * na)
-	rows.append_array(toys_a)
+	var rows := _nearest_first(shown.slice(0, 4 * na) + toys_a)
 	var ca := rows.size() / 4
-	rows.append_array(shown.slice(4 * na))
-	rows.append_array(toys_b)
+	rows.append_array(_nearest_first(shown.slice(4 * na) + toys_b))
 	var total := rows.size() / 4
 	var cb := total - ca
 	rows.resize(4 * LENS_MAX)
@@ -717,13 +713,14 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
 
 
-## Rows of four of the lens list, in an order told by where the bodies are: what the passes make of them must not go by the one the game has them in, and where any
-## may be taken first (foveation.gdshaderinc: next_of) the list's first is
-static func _in_order(rows: PackedVector4Array) -> PackedVector4Array:
+## Rows of four of the lens list, the nearest to the throat's centre first. Light leaves the throat outward, so it mostly meets them in this order, and the passes begin
+## with it (foveation.gdshaderinc, Walk): in any other the picture is the same, but they begin a texel anew more often. And it is told by where the bodies are, not by the
+## order the game has them in, so that not even a last digit goes by that.
+static func _nearest_first(rows: PackedVector4Array) -> PackedVector4Array:
 	var order := PackedVector4Array()
 	for i in range(0, rows.size(), 4):
 		var c := rows[i]
-		order.append(Vector4(c.length_squared(), c.x, c.y, i))
+		order.append(Vector4(Vector3(c.x, c.y, c.z).length_squared(), c.x, c.y, i))
 	order.sort()
 	var out := PackedVector4Array()
 	for o in order:

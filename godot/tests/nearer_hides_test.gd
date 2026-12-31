@@ -3,20 +3,21 @@ extends SceneTree
 ## the light of each by the share of the texel it shows (foveation.gdshaderinc: BODIES and RINGS). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/nearer_hides_test.gd [-- seed [cases [only]]]
 ## Pairs that touch or nearly do: a ball or a cube on the floor by the scene's pillars and boxes, by another toy of another size, or on top of one; the throat at several
-## heights, the eye at random in it and at its ends. Each is drawn alone and both together. A texel each of them covers whole when alone must show in the end the one whose
+## heights, the eye at random in it and at its ends. Two cubes face to face, the eyes by the plane between them: to one side of it the one is before the other, and to the other side the
+## other. And what hands can do, for nothing pushes a held toy out: one in another, and in a pillar or a box. Each is drawn alone and both together. A texel each of them covers whole when alone must show in the end the one whose
 ## light came by the shorter way (the texture's alpha has it).
-## Then heaps of three and four, one behind another, each drawn alone and all together in every order they can be given in: every order must give the same bits, and by each
+## Then heaps of three and four, one behind another, face to face or in one another, each drawn alone and all together in every order they can be given in: every order must give the same bits, and by each
 ## one's colour alone a texel tells how much of it each shows: never less than nothing, never more than alone, and the nearest as much as alone. And heaps of as many toys as
 ## there may be: no texel of a colour that shares of what is there can't make.
 
 const U := preload("res://tests/util.gd")
-const CASES := 48
+const CASES := 84
 const SIZE := 720                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SURE := 0.004                        # a way this share of it shorter is: two faces that touch are nobody's first
 const OFF := 0.02                          # of a colour: more is the other's, if they differ by twice that
 const FEW := 0.004                         # of the texels both cover, where a way changes faster than the texel tells
-const HEAPS := 16                          # of three and of four by turns, after the pairs; then PILES
+const HEAPS := 24                          # of three and of four by turns, after the pairs (_next); then PILES
 const PILES := 4
 const SHARE := 0.02                        # of a texel: a share off by less is not seen, and half floats have it
 const PURE: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(0, 0, 0)]
@@ -74,7 +75,7 @@ func _throat() -> bool:
 func _arrange() -> void:
 	var a := _throat()
 	var sp := main.space
-	var kind: String = ["by the scene's", "by the scene's", "by a toy", "on a toy"][rng.randi_range(0, 3)]
+	var kind: String = ["by the scene's", "by the scene's", "in the scene's", "by a toy", "on a toy", "face to face", "one in another"][case % 7]
 	var s := rng.randf_range(0.12, 0.3)
 	var cube := rng.randf() < 0.5
 	var spot := Vector2.from_angle(rng.randf_range(0.0, TAU)) * rng.randf_range(sp.Rout + 1.0, sp.Rout + 3.0)
@@ -82,13 +83,19 @@ func _arrange() -> void:
 	var turn := rng.randf_range(-0.8, 0.8) + PI * float(rng.randi_range(0, 1))
 	var out := spot.normalized().rotated(turn)
 	toys = [[], []]
-	if kind == "by the scene's":
+	if kind in ["face to face", "one in another"]:
+		_near_the_eyes(a, kind)
+		return
+	if kind.ends_with("the scene's"):
 		# (the chart of B is mirrored: Renderer._lens_statics)
 		var p: Array = main.renderer.scene["pillars_A" if a else "boxes_B"][rng.randi_range(0, 3)]
 		spot = Vector2(p[0] if a else -p[0], p[1])
 		out = spot.normalized().rotated(turn)
 		var wide: float = p[2] if a else p[3] / maxf(absf(out.x), absf(out.y))
-		toys[0] = _thing(spot + out * (wide + (1.4143 if cube else 1.0) * s + rng.randf_range(0.0, 0.1)), 0.0, s, cube)
+		if kind == "in the scene's":
+			toys[0] = _thing(spot + out * wide * rng.randf_range(0.3, 1.1), rng.randf_range(0.0, 0.8), s, cube)
+		else:
+			toys[0] = _thing(spot + out * (wide + (1.4143 if cube else 1.0) * s + rng.randf_range(0.0, 0.1)), 0.0, s, cube)
 	else:
 		var s2 := rng.randf_range(0.15, 0.6)
 		toys[1] = _thing(spot, 0.0, s2, kind == "on a toy" or rng.randf() < 0.5)
@@ -105,12 +112,35 @@ func _arrange() -> void:
 	_show()
 
 
-## The eye at l, in the throat or past an end, looking along it to what is that way (to) in universe A or B; from the other side of it its images are rings
-func _look_from(l: float, a: bool, to: Vector3, kind: String) -> void:
+## A pair past the zone's edge and the eyes in the zone, a step from it: two of the game's cubes face to face, the eyes within a hand's breadth of the plane between them, or a toy
+## that a hand holds in another
+func _near_the_eyes(a: bool, kind: String) -> void:
+	var sp := main.space
+	var to := Vector3.RIGHT.rotated(Vector3(0.0, 0.0, 1.0), rng.randf_range(0.0, TAU))
+	var side := Vector3(-to.y, to.x, 0.0)
+	var mid := to * (sp.Rout + rng.randf_range(0.6, 1.5))
+	var w := sp.h * (1.0 if a else -1.0)
+	var s := 0.15
+	toys = []
+	for i in 2:
+		var c := mid + (2.0 * i - 1.0) * (s + 0.00025) * side
+		toys.append([Vector4(c.x, c.y, c.z, w), s, true, atan2(to.y, to.x)])
+	if kind == "one in another":
+		var c := mid + s * rng.randf_range(0.3, 1.5) * Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		toys[0] = [Vector4(c.x, c.y, c.z, w), rng.randf_range(0.1, 0.15), rng.randf() < 0.5, rng.randf_range(0.0, TAU)]
+		toys[1] = [Vector4(mid.x, mid.y, mid.z, w), s, true, rng.randf_range(0.0, TAU)]
+	_look_from((1.0 if a else -1.0) * rng.randf_range(sp.L - 0.8, sp.L), a, to, kind, 0.015 if kind == "face to face" else 0.1)
+	shown = [[], [0], [1], [0, 1]]
+	_show()
+
+
+## The eye at l, in the throat or past an end, looking along it to what is that way (to) in universe A or B, off that way by about so much (off); from the other side of it
+## its images are rings
+func _look_from(l: float, a: bool, to: Vector3, kind: String, off := 0.2) -> void:
 	var sp := main.space
 	var n := to
 	for attempt in 100:
-		n = (to + 0.2 * Vector3(rng.randfn(), rng.randfn(), rng.randfn())).normalized()
+		n = (to + off * Vector3(rng.randfn(), rng.randfn(), rng.randfn())).normalized()
 		if sp.height(l, n) > 0.1:
 			break
 	var right := n.cross(Vector3(0.0, 0.0, 1.0)).normalized()
@@ -145,6 +175,31 @@ func _heap(many: int, kind: String, cube := -1) -> void:
 			continue
 		toys.append([Vector4(c.x, c.y, c.z, sp.h * (1.0 if a else -1.0)), s, is_cube, rng.randf_range(0.0, TAU)])
 	_look_from((1.0 if a else -1.0) * (rng.randf_range(-sp.L - 1.0, sp.L) if rng.randf() < 0.5 else rng.randf_range(sp.L - 1.5, sp.L)), a, to, kind)
+	_show_all()
+
+
+## Four of the game's cubes face to face, two before and two behind, or three toys in one another, before the eyes as _near_the_eyes' pairs
+func _block(kind: String) -> void:
+	var a := _throat()
+	_near_the_eyes(a, "face to face")
+	var way := Vector2(cos(toys[0][3]), sin(toys[0][3]))
+	var many := 4 if kind.begins_with("a block") else 3
+	for i in range(2, many):
+		var t: Array = toys[i - 2].duplicate()
+		t[0] += 0.3005 * Vector4(way.x, way.y, 0.0, 0.0)
+		toys.append(t)
+	if many == 3:
+		for t: Array in toys:
+			t[0] += 0.12 * Vector4(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1), 0.0)
+			t[2] = rng.randf() < 0.5
+			t[3] = rng.randf_range(0.0, TAU)
+	name = name.replace("face to face", kind)
+	_show_all()
+
+
+## Each alone and all together in every order there is, or of many in two
+func _show_all() -> void:
+	var many := toys.size()
 	if many <= PURE.size():
 		shown = [[]]
 		for i in many:
@@ -365,14 +420,18 @@ func _next() -> bool:
 		if case < cases:
 			_arrange()
 		elif case < cases + HEAPS:
-			_heap(3 + case % 2, "a heap of %s" % ["three balls", "four balls", "three cubes", "four cubes"][case % 4], int(case % 4 > 1))
+			var i := (case - cases) % 6
+			if i < 4:
+				_heap(3 + i % 2, "a heap of %s" % ["three balls", "four balls", "three cubes", "four cubes"][i], int(i > 1))
+			else:
+				_block(["a block of four cubes", "three in one another"][i - 4])
 		else:
 			_heap(Renderer.BODY_SLOTS, "a heap of all toys")
 		if only < 0 or case == only:
 			return false
 		case += 1
 	if cases == CASES and only < 0:
-		U.check("each kind of pair was seen, one before the other", texels.size() == 3 and texels.values().all(func(v: Vector2i) -> bool: return v.x > 500), "texels both cover, wrong ones: %s" % texels)
+		U.check("each kind of pair was seen, one before the other", texels.size() == 6 and texels.values().all(func(v: Vector2i) -> bool: return v.x > 300), "texels both cover, wrong ones: %s" % texels)
 	if only < 0:
 		U.check("heaps have texels of three things, and of a sure nearest one", crowd.x > 2000 and crowd.y > 1000, str(crowd))
 	U.check("the nearer one hides the other", true, "%d cases, texels both cover and the wrong ones: %s" % [cases, texels])
