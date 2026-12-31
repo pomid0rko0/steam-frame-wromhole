@@ -392,7 +392,7 @@ class Expected:
         straight = self.straight
         self.seen, self.object, self.reach = seen.reshape(H, W, 3), thing >= 0, reach.reshape(H, W)
         self.any_line = (b.share(q.cover) > MIN_LINE) & ~straight
-        self.maybe = ((b.share(q.loose) > rays.MIN_SHARE) | (b.share(q.covers.max(0)) > MIN_LINE) & ~self.any_line) & ~straight
+        self.maybe = ((b.share(q.loose) > rays.MIN_SHARE) | (b.share(q.most) > MIN_LINE) & ~self.any_line) & ~straight
         self.line_way = np.where(self.any_line, q.way[top], np.inf)
         self.line = np.where(straight[..., None], self.seen, b.mix(q.over(b.colour)))
         self.any_of_line = np.where(straight[..., None], np.repeat(self.seen, 2, -1).reshape(H, W, 3, 2).transpose(0, 1, 3, 2).reshape(H, W, 6), q.range(b, b.colour))
@@ -558,7 +558,7 @@ class Judge:
         # enough to look for it, and how many of them, besides MAX_LOST, may be of another
         # (a line next to a body too: only where that hides it, within SHIFT px, there is no telling)
         # (or shows through it)
-        partly = b.share(b.lines.covers.min(0)) < 1 - rays.MIN_SHARE
+        partly = b.share(b.lines.least) < 1 - rays.MIN_SHARE
         hidden = e.any_line & ((self.solid.want > 0) & (self.solid.way < e.line_way) | ((self.solid.want > 0) | (b.share(self.solid.lit > 0) > rays.MIN_SHARE)) & partly) | ~b.ends
         visible = shown & ~grown(hidden, SHIFT) & ~grown(e.beam, SHIFT) & e.any_line
         solid = self.plain & (e.objects[0] >= 0)

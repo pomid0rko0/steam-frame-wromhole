@@ -852,7 +852,7 @@ class Texels:
         more = {}
         cross = {}
         kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more, cross=cross)
-        self.cross = self.all_texels(u, cross)
+        self.cross, self.passed = self.all_texels(u, cross), False         # (past)
         self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
         self.met = []               # meet's
         self.shape, self.side, self.along, self.size = shape, side_i, along, np.sqrt(along * across).ravel()
@@ -887,15 +887,15 @@ class Texels:
         return cross
 
     def past(self):
-        """The crossings of the rays that end on the floor as if it were not there. (Asked once.)"""
-        if not hasattr(self, 'through'):
-            u, cross = self.used[self.kind[self.used] == 3], {}
-            if len(u):
-                trace(self.l0, self.n0, self.rays[u], bodies=(), floor=False, cross=cross)
-            self.through = {k: q.copy() for k, q in self.cross.items()}
-            for k in self.through if len(u) else ():
-                self.through[k][u] = cross[k]
-        return self.through
+        """The rays' crossings (trace's cross, a row a texel), those of the rays that end on the floor as if it were not there. (Asked once.)"""
+        u = self.used[(self.kind[self.used] == 3) & (not self.passed)]
+        self.passed = True
+        if len(u):
+            cross = {}
+            trace(self.l0, self.n0, self.rays[u], bodies=(), floor=False, cross=cross)
+            for k, q in self.cross.items():
+                q[u] = cross[k]
+        return self.cross
 
     def steps(self, x):
         """How the rows x, one a texel, change to the next texel, across and down: the differences in its 2 x 2 square."""
