@@ -383,6 +383,10 @@ func advance(b: Bench, delta: float) -> bool:
 
 
 static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool, passes: bool) -> void:
+	Journal.frame(draw_line(s, angle, timed, passes))
+
+
+static func draw_line(s: FrameTrace.Sample, angle: int, timed: bool, passes: bool) -> String:
 	var tail := -1.0
 	var mesh := -1.0
 	var zone := -1.0
@@ -395,14 +399,14 @@ static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool, passes: boo
 		mesh = 0.0
 		for k: String in CUBE_PASSES:
 			mesh += s.zone.get(k, 0.0)
-		zone = s.parts[3]
-		rest = s.parts[4]
+		zone = s.parts[FrameRate.Part.ZONE]
+		rest = s.parts[FrameRate.Part.REST]
 	var each := ""
 	if passes:
 		for k: String in s.zone:
 			each += " %s:%.3f" % [k, s.zone[k]]
-	Journal.frame("af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed),
-			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd, each])
+	return "af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed),
+			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd, each]
 
 
 func _error(main: Main, p: Dictionary) -> float:

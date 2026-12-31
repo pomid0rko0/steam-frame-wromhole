@@ -8,25 +8,23 @@
 #include "res://shaders/fov_sample.gdshaderinc"
 uniform bool behind_lines = false;      // the field lines are shown (Renderer.set_gravity_view)
 #ifndef BEAM
-// A body, in the curved zone (ZONE) or seen straight, as long a way off as the light's: to, from the eye to the point. By the four texels its colour would be mixed of there, each by
-// its share. The ways themselves must not be mixed as the colours are: with the sky's 65000 m in one, or with one of a line far nearer, that says nothing. So each says how much
-// nearer or further it is, up to a tenth of the way: over one surface that is where the two really meet, as smooth as the colour, and at an edge it is where half of the colour is.
-// Only the lines, and in a throat that the floor goes through the floor, can be in front of a body: the sky and the bodies out in the flat universes are past the zone, and its own
-// images past the meshes' come later on the same ray (docs/geometry.md, «Хвост»). So without either (lines: one may be) there is nothing to ask,
-// and a dozen toys in the throat, or one at the eyes, do not pay for it.
-bool behind_background(vec3 to, bool lines, vec2 pixel, int v) {
-#ifdef ZONE
-	bool ground = g_lift < g_prof2.x;
-#else
-	const bool ground = false;
-#endif
-	if (!ground && !lines) return false;
+// A body, in the curved zone (ZONE) or seen straight, as long a way off as the light's: to, from the eye to the point; line: a line may be before it, ground: the floor may.
+// Nothing else can: the sky and the bodies out in the flat universes are past the zone, and its own images past the meshes' come later on the same ray (docs/geometry.md, «Хвост»). So without
+// either there is nothing to ask, and a dozen toys in the throat, or one at the eyes, do not pay for it.
+bool behind_background(vec3 to, bool line, bool ground, vec2 pixel, int v) {
+	if (!ground && !(behind_lines && line)) return false;
 	vec4 w0 = texelFetch(fov_warp, ivec2(0, v), 0), w1 = texelFetch(fov_warp, ivec2(1, v), 0);
-	vec2 at = fov_place(pixel - w0.xy, w0, w1) - 0.5, corner = floor(at), f = at - corner, g = 1.0 - f;
-	vec4 there = textureGather(fov_tex, vec3((corner + 1.0) / w1.zw, float(v)), 3);
-	if (!ground) there += step(vec4(0.0), there) * 1e6;
-	float way = length(to);
-	return dot(vec4(g.x * f.y, f.x * f.y, f.x * g.y, g.x * g.y), clamp(way - abs(there), -0.1 * way, 0.1 * way)) > 0.0;
+	vec2 at = fov_place(pixel - w0.xy, w0, w1);
+	// Between texels the way is filtered as the colour is, or the line where they meet would be as jagged as the texels are coarse
+	if (!behind_lines) return length(to) > textureLod(fov_tex, vec3(at / w1.zw, float(v)), 0.0).a;
+	// With lines there the ways must not be mixed: one far nearer in one of the four texels says nothing of the others. So each says how much nearer or further it is, up to a tenth of the way,
+	// by its share: over one surface that is where the two really meet, as smooth as the colour, and at an edge it is where half of the colour is. (0 further by a tenth and more, 1 nearer)
+	vec2 corner = floor(at - 0.5), f = at - 0.5 - corner;
+	vec4 there = textureGather(fov_tex, vec3((corner + 1.0) / w1.zw, float(v)), 3) * (5.0 * inversesqrt(dot(to, to)));
+	mediump vec4 nearer = clamp(5.5 - abs(there), 0.0, 1.0);
+	if (!ground) nearer *= vec4(lessThan(there, vec4(0.0)));
+	mediump vec2 row = mix(nearer.wx, nearer.zy, f.x);
+	return mix(row.x, row.y, f.y) > 0.5;
 }
 #else
 // For the pointing beams, by the texel a fragment is in: filtered with the sky's 65000 m a body's edge would hide

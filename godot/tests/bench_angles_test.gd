@@ -93,6 +93,14 @@ func _cases(a: BenchAngles) -> void:
 			if not p.tail and examples.all(func(q: Dictionary) -> bool: return q.tail):
 				examples.append(p)
 	U.check("fixed bodies when turning or moving the gaze", same)
+	var drawn := FrameTrace.Sample.new()
+	drawn.rd = 3
+	drawn.gpu_ms = 2.1
+	drawn.parts = PackedFloat32Array(range(FrameRate.PARTS.size()).map(func(k: int) -> float: return 0.1 * (k + 1)))
+	drawn.zone = {"tail": 0.03, "lists": 0.01}
+	var said := BenchAngles.draw_line(drawn, 7, true, false).split(" ")
+	U.check("a frame's line has the zone's time and the 3D pass's", said[5] == "0.030" and said[7] == "%.3f" % drawn.parts[FrameRate.PARTS.find("the zone's bodies' nodes, paths and tail")]
+			and said[8] == "%.3f" % drawn.parts[FrameRate.PARTS.find("the rest (the 3D pass)")], " ".join(said))
 	U.check("view angles independent of resting pose", poses)
 	U.check("counts and orthonormal cube axes", valid)
 	U.check("cube placement along the axis and around the head", positions and placed.axial > 0 and placed.hand > 0, str(placed))
