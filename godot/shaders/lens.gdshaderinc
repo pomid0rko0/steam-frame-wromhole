@@ -134,83 +134,201 @@ float lens_reach(int kind, vec3 size, vec3 g) { return kind == 0 ? size.x * leng
 // Rays past the zone lie in planes through the throat's centre and the eye: en, from there to the eye, and t; nu across them. A ray leaves in the direction w radians
 // round the centre from en, all the turns of its way with it, and passes the centre at b metres, as it passed it at the eye: it is the line of the points p of its
 // plane with p x d = b nu, d = cos w en + sin w t. With u = -sin w en + cos w t these are a frame, d x u = nu.
-//
-// Which lines of a plane meet a thing is a chord of its outline: from one x to another, x metres being how far the line passes the thing's middle in the plane (x nu its
-// moment about that), y how far across the plane. e: the way of the line to the middle; Eu, En: u and nu, all along the thing's axes. A line at x, y goes along
-// e + kx x Eu + ky y En. Of two planes at once, by y. seen: between which x they are asked for; each y stands for a strip tall of it: an edge that crosses the strip aslant ends
-// the chord where it does on the average (a box's may run nearly along the planes: by the two of them alone it would jump from none to half and to all). from > upto: none
-void lens_chords(int kind, vec3 s, vec3 e, vec3 Eu, vec3 En, vec2 y, float tall, float kx, float ky, vec2 seen, out vec2 from, out vec2 upto) {
+#ifdef WINDOWS
+// The farthest place of a thing from its middle along g, all along its axes
+vec3 lens_farthest(int kind, vec3 s, vec3 g) {
+	if (kind == 0) return s.x * normalize(g);
+	return kind == 3 ? vec3(s.x * g.xy / max(length(g.xy), 1e-9), s.z * sign(g.z)) : s * sign(g);
+}
+#define LENS_ROUND 1.75     // radians: half of all the planes there are and a little more, so that where they end they go on
+// Which of those planes meet a thing: those turned round en by turn off a, up to half_ either way; if the line through the centre and the eye goes through the thing, all. An end is the plane
+// that touches it: from the middle's on, each guess goes through the place that is farthest past the last one. There is none past the last, so no guess goes too far, and each is off by the
+// square of the one before
+void lens_turns(int kind, vec3 c, mat3 E, vec3 s, vec3 en, vec3 a, out float turn, out float half_) {
+	vec3 a_ = cross(en, a);
+	float ends[2] = float[2](0.0, 0.0), hair = 1e-4 * lens_reach(kind, s, vec3(1.0));
+	bool all_ = false;
+	turn = geo_atan2(dot(c, a_), dot(c, a));
+	LOOP for (int k = 0; k < 2; k++) {
+		float way = k == 0 ? -1.0 : 1.0, at = turn, past = 0.0;
+		LOOP for (int j = 0; j < 9; j++) {
+			vec2 sc = geo_sincos(at);
+			vec3 t = sc.y * a + sc.x * a_, nu = way * (sc.y * a_ - sc.x * a), P = c + E * lens_farthest(kind, s, nu * E);
+			past = dot(P, nu);
+			// (no farther once it touches: with the line right in a face the next place is behind the line, half a turn on)
+			if (past <= hair) break;
+			at += way * geo_atan2(past, dot(P, t));
+		}
+		all_ = all_ || past > hair;
+		ends[k] = at;
+	}
+	half_ = LENS_ROUND;
+	if (all_) return;
+	turn = 0.5 * (ends[0] + ends[1]);
+	// (a hair inside: what just touches a corner may as well miss it)
+	half_ = 0.9995 * 0.5 * min(ends[1] - ends[0], GEO_PI);
+}
+// The way (cos w, sin w) of the line through p that passes the centre at b, as long as p is off by its square
+vec2 lens_through(vec2 p, float b) { return p * sqrt(max(dot(p, p) - b * b, 0.0)) + b * vec2(-p.y, p.x); }
+// By how much that is turned from the way w0 (unit): the tangent of half of it, which grows with it all the way round
+float lens_turned(vec2 w0, vec2 p, float b) {
+	vec2 d = lens_through(p, b);
+	return (w0.x * d.y - w0.y * d.x) / max(length(d) + dot(w0, d), 1e-9);
+}
+// Between which w the rays that pass the centre at b meet a thing: the middle and half of it. All along the thing's axes. The plane cuts a convex piece out of it, and the first and the last
+// ray go through one of that piece's corners, or touch the round side of a cylinder: so these places are found, and the way through each
+void lens_window(int kind, vec3 c, vec3 s, vec3 en, vec3 t, vec3 nu, float b, out float w, out float half_) {
+	vec2 mid = vec2(dot(c, en), dot(c, t));
+	float y = -dot(c, nu), on = max(length(mid), 1e-3), its = geo_atan2(clamp(b, -on, on), sqrt(max((on - b) * (on + b), 0.0)));
+	// (the thing is in t's half of the plane, or by the line through the centre and the eye just past it: there w goes on, and does not jump by a turn from this plane to the next)
+	w = geo_atan2(mid.y, mid.x) + its + (mid.x < 0.0 && mid.y < 0.0 ? 2.0 * GEO_PI : 0.0);
 	if (kind == 0) {
-		vec2 d2 = (s.x - y) * (s.x + y);
-		upto = sign(d2) * sqrt(abs(d2));
-		from = -upto;
+		float x = sqrt(max((s.x - y) * (s.x + y), 0.0));
+		vec2 sines = clamp((b + vec2(-x, x)) / on, vec2(-1.0), vec2(1.0)), ends = vec2(geo_asin(sines.x), geo_asin(sines.y)) - its;
+		w += 0.5 * (ends.x + ends.y);
+		half_ = 0.5 * (ends.y - ends.x);
 		return;
 	}
-	// The moment of the line at x, y about the middle is y C - x D (D is of y too, but hardly another from one of the planes to the other)
-	float mid = 0.5 * (y.x + y.y);
-	vec3 C = cross(En, e), D = cross(Eu, e) + mid * (kx + ky) * cross(Eu, En), ex = kx * Eu, ey = ky * En;
-	from = vec2(-1e9);
-	upto = vec2(1e9);
+	vec2 w0 = normalize(lens_through(mid, b));
+	float least = 1e9, most = -1e9;
+	if (kind == 3) {
+		float M = max(length(nu.xy), 1e-9);
+		vec2 n = nu.xy / M;
+		LOOP for (int k = 0; k < 6; k++) {
+			float way = (k & 1) == 0 ? 1.0 : -1.0;
+			vec3 P;
+			bool on_;
+			if (k < 4) {
+				// across the rim of an end
+				float end = k < 2 ? s.z : -s.z, off = (y - end * nu.z) / M;
+				P = vec3(off * n + way * sqrt(max((s.x - off) * (s.x + off), 0.0)) * vec2(-n.y, n.x), end);
+				on_ = abs(off) <= s.x;
+			} else {
+				// it touches the side: there its normal is across the ray
+				vec2 d = w0;
+				LOOP for (int j = 0; j < 3; j++) {
+					vec2 g = d.x * en.xy + d.y * t.xy;
+					P.xy = way * s.x * vec2(-g.y, g.x) / max(length(g), 1e-9);
+					P.z = y - dot(P.xy, nu.xy);
+					on_ = abs(P.z) < s.z * abs(nu.z);
+					P.z /= abs(nu.z) > 1e-6 ? nu.z : 1e-6;
+					d = lens_through(mid + vec2(dot(P, en), dot(P, t)), b);
+				}
+			}
+			if (!on_) continue;
+			float turned = lens_turned(w0, mid + vec2(dot(P, en), dot(P, t)), b);
+			least = min(least, turned);
+			most = max(most, turned);
+		}
+	} else {
+		// the twelve edges, one along each axis at a time (a hair longer: through a corner the plane crosses one of the three there, whatever the last digits)
+		LOOP for (int k = 0; k < 4; k++) {
+			// where on them: S and L along the other two axes, those after it and after that, and P along it
+			vec3 S = (k & 1) == 0 ? s.yzx : -s.yzx, L = (k & 2) == 0 ? s.zxy : -s.zxy, P = y - nu.yzx * S - nu.zxy * L;
+			bvec3 on_ = lessThanEqual(abs(P), 1.00001 * s * abs(nu));
+			P /= mix(nu, vec3(1.0), equal(nu, vec3(0.0)));
+			vec3 pe = mid.x + P * en + S * en.yzx + L * en.zxy, pt = mid.y + P * t + S * t.yzx + L * t.zxy;
+			for (int i = 0; i < 3; i++) {
+				if (!on_[i]) continue;
+				float turned = lens_turned(w0, vec2(pe[i], pt[i]), b);
+				least = min(least, turned);
+				most = max(most, turned);
+			}
+		}
+	}
+	if (least > most) least = most = 0.0;
+	least = geo_atan2(least, 1.0);
+	most = geo_atan2(most, 1.0);
+	w += least + most;
+	half_ = most - least;
+}
+#endif
+
+#ifndef WINDOWS
+// Which of a texel's rays meet a thing. The one at p, -0.5 .. 0.5 along the texel's plane and across it, passes the thing's middle by x in its plane (x nu its moment about that) and by y
+// across it: x, y = at + wide p; and it goes along Ed + g.x Eu + g.y En, g = slope + turn p. (Ed, Eu, En: d, u and nu along the thing's axes. All by p, and nothing over x or y: the rays may
+// come together right in the thing.) Of two planes at once, apart of p.y to either side of the middle; from and upto are between which p.x. Each stands for a half of the texel: a box's
+// edge that crosses that aslant ends the chord where it does on the average (it may run nearly along the planes: by the two of them alone it would jump from none to half and to all).
+// from > upto: none
+void lens_chords(int kind, vec3 s, vec3 Ed, vec3 Eu, vec3 En, vec2 at, vec2 wide, vec2 slope, vec2 turn, float apart, out vec2 from, out vec2 upto) {
+	vec2 y = at.y + wide.y * vec2(-apart, apart);
+	if (kind == 0) {
+		upto = sqrt(max((s.x - y) * (s.x + y), vec2(0.0)));
+		from = (-upto - at.x) / wide.x;
+		upto = (upto - at.x) / wide.x;
+		return;
+	}
 	if (kind != 3) {
-		// Its outline is three pairs of edges: a line meets the box where along each axis its moment is no more than what the half sizes across that make of its way
-		#define LENS_ROLL(v) (s.yzx * (v).zxy + s.zxy * (v).yzx)
-		float middle = 0.5 * (seen.x + seen.y), wide = max(seen.y - seen.x, 1e-9);
-		vec3 look = mix(vec3(-1.0), vec3(1.0), greaterThan(e + middle * ex + mid * ey, vec3(0.0))), r = LENS_ROLL(look * e), rx = LENS_ROLL(look * ex), ry = LENS_ROLL(look * ey);
+		// Its outline is three pairs of edges: a line meets the box where along each axis its moment is no more than what the half sizes across that make of its way. The moment is
+		// y Eu + x En - (y g.x + x g.y) Ed, here by its value and its slopes in the middle. What the sizes make of the way is taken at the four corners, where the texel ends on either plane,
+		// and is linear between them. (By the signs the way has in the middle it is wrong where one of them turns among these rays, as with the eye in a face's plane they do all along that
+		// face: texels there lost up to all they had of the box. Linear it is no less than it is: whatever is met at two corners is between them.) The box is a hair larger: with the eye right
+		// on an edge's way on all the rays past that touch it, and by which side would be a matter of the last digit; the other pairs of edges tell which miss
+		s *= 1.000002;
+		#define LENS_ACROSS(v) (s.yzx * abs(v).zxy + s.zxy * abs(v).yzx)
+		vec3 moment = at.y * Eu + at.x * En - dot(at.yx, slope) * Ed, X = wide.x * En - (wide.x * slope.y + at.y * turn.x) * Ed, Y = 2.0 * apart * (wide.y * Eu - (wide.y * slope.x + at.x * turn.y) * Ed),
+				g = Ed + slope.x * Eu + slope.y * En, ex = 0.5 * turn.x * Eu, ey = apart * turn.y * En, a = g - ex, b = g + ex,
+				a0 = LENS_ACROSS(a - ey), a1 = LENS_ACROSS(a + ey), b0 = LENS_ACROSS(b - ey), b1 = LENS_ACROSS(b + ey), size0 = 0.5 * (a0 + b0), size1 = 0.5 * (a1 + b1), sizex = 0.5 * (b0 + b1 - a0 - a1);
+		from = vec2(-1e9);
+		upto = vec2(1e9);
 		for (int k = 0; k < 2; k++) {
-			vec3 m = k == 0 ? D : -D, c = k == 0 ? ry - C : ry + C, by = rx + m;
+			// A line at p is by it within the pair of edges if at + p by >= 0: from the edge on or up to it, as by's sign says, and if by is nothing all of them or none.
+			// The mean over half the texel of where the edge is, while it moves over c / by of its height: about as if it moved over so much more (off by less than a
+			// twentieth; the exact one took a sixth of all the bodies' time on the headset). (All over by, so that an edge that runs along x is only very far)
+			vec3 by = sizex - X, c = size1 - size0 - Y, less = inversesqrt(by * by + c * c + 1e-30);
 			bvec3 up = greaterThan(by, vec3(0.0));
-			by = -1.0 / mix(by, vec3(1e-9), lessThan(abs(by), vec3(1e-9)));
-			// the mean over the strip of where in seen the edge is, while it moves over slant of that: about as if it moved over so much more (off by less than a
-			// twentieth; the exact one took a sixth of all the bodies' time on the headset)
-			vec3 slant = c * by * (tall / wide), less = inversesqrt(1.0 + slant * slant);
 			for (int j = 0; j < 2; j++) {
-				vec3 at = middle + less * ((r + y[j] * c) * by - middle);
-				vec3 lo = mix(vec3(-1e9), at, up), hi = mix(at, vec3(1e9), up);
+				vec3 far = ((j == 0 ? size0 + 0.5 * Y : size1 - 0.5 * Y) - moment) * less, lo = mix(vec3(-1e9), -far, up), hi = mix(far, vec3(1e9), up);
 				from[j] = max(from[j], max(max(lo.x, lo.y), lo.z));
 				upto[j] = min(upto[j], min(min(hi.x, hi.y), hi.z));
 			}
+			X = -X;
+			Y = -Y;
+			moment = -moment;
 		}
 		return;
 	}
-	// A cylinder where it meets one of its ends, a disc, or its side between them. Each is a square of x. (Such squares have roots for lines that look away from it too, far
-	// past where it can be: two of those on its two sides would take it for all between them)
-	float r2 = s.x * s.x, wide = 1.5 * lens_reach(kind, s, Eu);
-	vec2 ez = e.z + y * ey.z, lo = vec2(1e9), hi = vec2(-1e9);
-	LOOP for (int k = 0; k < 2; k++) {
-		float h = k == 0 ? s.z : -s.z;
-		vec2 v0 = h * e.xy, vy = vec2(-C.y, C.x) + h * ey.xy, v1 = vec2(D.y, -D.x) + h * ex.xy, vx_ = v0.x + y * vy.x, vy_ = v0.y + y * vy.y;
-		float a = dot(v1, v1) - r2 * ex.z * ex.z;
-		vec2 b = vx_ * v1.x + vy_ * v1.y - r2 * ez * ex.z, d2 = b * b - a * (vx_ * vx_ + vy_ * vy_ - r2 * ez * ez), root = sqrt(max(d2, vec2(0.0)));
-		bool some = a > 1e-9;
-		a = 1.0 / max(a, 1e-9);
-		vec2 one = (-b - root) * a, two = (-b + root) * a;
-		bvec2 on = lessThan(some ? max(-d2, max(one, -two) - wide) : vec2(1.0), vec2(0.0));
-		lo = mix(lo, min(lo, one), on);
-		hi = mix(hi, max(hi, two), on);
-	}
-	float a = D.z * D.z - r2 * dot(ex.xy, ex.xy);
-	if (a > 1e-9) LOOP for (int j = 0; j < 2; j++) {
-		vec3 e_ = e + y[j] * ey;
-		float m = y[j] * C.z, b = -m * D.z - r2 * dot(e_.xy, ex.xy), d2 = b * b - a * (m * m - r2 * dot(e_.xy, e_.xy));
-		if (d2 <= 0.0) continue;
-		for (int k = -1; k <= 1; k += 2) {
-			float x = (-b + float(k) * sqrt(d2)) / a;
-			vec3 p = y[j] * En - x * Eu, g = e_ + x * ex;
-			if (abs(x) < wide && abs(p.z - g.z * dot(p.xy, g.xy) / max(dot(g.xy, g.xy), 1e-12)) < s.z) {
-				lo[j] = min(lo[j], x);
-				hi[j] = max(hi[j], x);
-			}
+	// A cylinder: the plane these rays lie in cuts a convex piece out of it, and the chord ends at the rays through two of that piece's corners, where the plane crosses the rim of an end, or at
+	// one that touches the side between the ends. So these places are found, and of each at which p its ray passes. (Not by a square of p whose roots they are: seen edge on an end is the
+	// difference of two such squares almost alike, and by float32's last digits it was there in one texel and not in the next: a pillar seen from the level of its top fell to dots.)
+	// A place P of the plane: P En - g.y P Ed = y; the ray through it: p = -(P Ex + at.x) / (wide.x - turn.x P Ed), or, past where they all come together, very far
+	vec3 Ex = Eu - slope.x * Ed;
+	vec2 lo = vec2(1e9), hi = vec2(-1e9);
+	#define LENS_AT(Px, Pd) (-((Px) + at.x) / max(wide.x - turn.x * (Pd), 1e-3 * wide.x))
+	LOOP for (int j = 0; j < 2; j++) {
+		float gy = slope.y + (j == 0 ? -apart : apart) * turn.y;
+		vec3 N = En - gy * Ed;
+		// the corners: off the axis by off along n, and half_ to either side
+		float M = max(length(N.xy), 1e-9);
+		vec2 n = N.xy / M, ends = vec2(s.z, -s.z), off = (y[j] - ends * N.z) / M, half_ = sqrt(max((s.x - off) * (s.x + off), vec2(0.0))),
+				Pd = off * dot(n, Ed.xy) + ends * Ed.z, Pd_ = half_ * (n.x * Ed.y - n.y * Ed.x), Px = off * dot(n, Ex.xy) + ends * Ex.z, Px_ = half_ * (n.x * Ex.y - n.y * Ex.x),
+				one = LENS_AT(Px - Px_, Pd - Pd_), two = LENS_AT(Px + Px_, Pd + Pd_);
+		bvec2 on = lessThan(abs(off), vec2(s.x));
+		vec2 least = mix(vec2(1e9), min(one, two), on), most = mix(vec2(-1e9), max(one, two), on);
+		// where the side is touched: there its normal is across the ray, seen from where they all come together, F / turn.x (if that is in the cylinder they all meet it)
+		vec3 F_ = wide.x * Ed + (wide.x * slope.x - at.x * turn.x) * Eu + (wide.x * gy + y[j] * turn.x) * En;
+		vec2 F = F_.xy;
+		float far2 = max(dot(F, F), 1e-30), w = s.x * turn.x, root = sqrt(max(far2 - w * w, 0.0));
+		if (root <= 0.0 && abs(F_.z) < s.z * abs(turn.x)) {
+			least.x = -1e9;
+			most.x = 1e9;
 		}
+		if (root > 0.0) LOOP for (int k = -1; k <= 1; k += 2) {
+			vec2 t = (w * F + float(k) * root * vec2(-F.y, F.x)) / far2;
+			float up = y[j] - s.x * dot(N.xy, t);
+			if (abs(up) >= s.z * abs(N.z)) continue;
+			vec3 P = vec3(s.x * t, up / N.z);
+			float p = LENS_AT(dot(P, Ex), dot(P, Ed));
+			least.x = min(least.x, p);
+			most.x = max(most.x, p);
+		}
+		lo[j] = min(least.x, least.y);
+		hi[j] = max(most.x, most.y);
 	}
-	// (none of them: as far past it as the ball round its outline would say)
-	float reach = lens_reach(kind, s, En);
-	vec2 miss = sqrt(max((abs(y) - reach) * (abs(y) + reach), vec2(1e-8)));
-	bvec2 none = greaterThan(lo, hi);
-	from = mix(lo, miss, none);
-	upto = mix(hi, -miss, none);
+	from = lo;
+	upto = hi;
 }
 
-#ifndef WINDOWS
 // A texel's middle ray: its frame and b, and a texel on, by how much more d goes along u and along nu, and b nu along nu and along u. A texel is taken for a rectangle
 // along the ray's plane and across it: how it really lies in them changes an edge's blur by a twelfth
 struct LensRay {
@@ -218,46 +336,56 @@ struct LensRay {
 	float b, du, dn, bn, bu;
 };
 // How much of a texel a thing covers. c: its middle, along d, u and nu; Ed, Eu, En: those along its axes. By two chords, where the thing is in the texel across the ray's
-// plane: there a texel sees the less of it. part: about where in the texel that is, a rectangle as large (from and upto along the plane, then across it, of -0.5 .. 0.5).
+// plane: there a texel sees the less of it. part: about where in the texel that is, a rectangle as large (from and upto along the plane, then across it, of -0.5 .. 0.5); and
+// middle: the mean of the chords' own, a place in the thing, that being convex.
 // All is in the ray's own frame, where most of it is nought: written in R^4's xyz it took twice the headset's registers, and half as many texels at a time
-float lens_share(LensRay q, int kind, vec3 c, vec3 Ed, vec3 Eu, vec3 En, vec3 size, out vec4 part) {
-	vec2 at = vec2(c.y + q.b, -c.z), by = vec2(q.bn - q.du * c.x, q.bu + q.dn * c.x);
-	by = mix(by, vec2(1e-9), lessThan(abs(by), vec2(1e-9)));
-	vec2 half_ = 0.5 * abs(by), reach = vec2(lens_reach(kind, size, Eu), lens_reach(kind, size, En));
-	vec2 lo = max(at - half_, -reach), hi = min(at + half_, reach);
+float lens_share(LensRay q, int kind, vec3 c, vec3 Ed, vec3 Eu, vec3 En, vec3 size, out vec4 part, out vec2 middle) {
+	// (by turned about so that the thing goes by along p)
+	vec2 at = vec2(c.y + q.b, -c.z), by = vec2(q.bn - q.du * c.x, q.bu + q.dn * c.x), way = mix(vec2(-1.0), vec2(1.0), greaterThanEqual(by, vec2(0.0))), size_ = max(abs(by), vec2(1e-9));
+	// The part of the texel where the thing may be: before and behind its middle the rays pass nearer or farther by what they turn. (By the texel's own size: where its rays come together
+	// that is less than the last digit of how far off they pass)
+	vec2 reach = vec2(lens_reach(kind, size, Eu), lens_reach(kind, size, En)) + 0.5 * abs(vec2(q.du, q.dn)) * lens_reach(kind, size, Ed),
+			lo = max((-reach - at) / size_, vec2(-0.5)), hi = min((reach - at) / size_, vec2(0.5)), wide = hi - lo, mid = 0.5 * (lo + hi),
+			turn = way * vec2(q.du, q.dn);
 	part = vec4(0.0);
-	if (any(greaterThanEqual(lo, hi))) return 0.0;
+	middle = vec2(0.0);
+	if (any(lessThanEqual(wide, vec2(0.0)))) return 0.0;
 	// (a round one's chords where two tell the most, a box's in the middle of its halves)
-	vec2 y = 0.5 * (lo.y + hi.y) + (hi.y - lo.y) * (kind == 0 || kind == 3 ? 0.2887 : 0.25) * vec2(-1.0, 1.0), k = vec2(q.du, q.dn) * by / (by * by + vec2(q.du * q.du, q.dn * q.dn) * dot(size, size) + 1e-12), from, upto;
-	lens_chords(kind, size, Ed - at.x * k.x * Eu - at.y * k.y * En, Eu, En, y, 0.5 * (hi.y - lo.y), k.x, k.y, vec2(lo.x, hi.x), from, upto);
-	from = clamp(from, vec2(lo.x), vec2(hi.x));
-	upto = max(clamp(upto, vec2(lo.x), vec2(hi.x)), from);
-	part = (vec4(0.5 * (from.x + from.y), 0.5 * (upto.x + upto.y), lo.y, hi.y) - at.xxyy) / by.xxyy;
+	float apart = kind == 0 || kind == 3 ? 0.2887 : 0.25;
+	vec2 from, upto;
+	lens_chords(kind, size, Ed, Eu, En, at + size_ * mid, size_ * wide, turn * mid, turn * wide, apart, from, upto);
+	from = clamp(from, vec2(-0.5), vec2(0.5));
+	upto = max(clamp(upto, vec2(-0.5), vec2(0.5)), from);
+	vec2 many = upto - from;
+	float all_ = max(many.x + many.y, 1e-12);
+	middle = way * (mid + wide * vec2(0.5 * dot(many, from + upto), apart * (many.y - many.x)) / all_);
+	part = way.xxyy * vec4(mid.x + 0.5 * wide.x * vec2(from.x + from.y, upto.x + upto.y), lo.y, hi.y);
 	part = vec4(min(part.xz, part.yw), max(part.xz, part.yw)).xzyw;
-	return (part.y - part.x) * (part.w - part.z);
+	return 0.5 * (many.x + many.y) * wide.x * wide.y;
+}
+// The texel's ray at at, from o along d (hardly longer than q.d). What a texel sees of a body is told by the one through its middle there: the texel's own middle ray may miss
+// it, or run along a face and by a last digit meet that or the one it comes in by
+void lens_ray(LensRay q, vec2 at, out vec3 o, out vec3 d) {
+	o = -(q.b + at.x * q.bn) * q.u + at.y * q.bu * q.nu;
+	d = q.d + at.x * q.du * q.u + at.y * q.dn * q.nu;
 }
 #endif
 
-// The middle of what of a body from -1 to 1 a texel sees that is so wide round x
-float lens_middle(float x, float wide) { return clamp(0.5 * (max(x - 0.5 * wide, -1.0) + min(x + 0.5 * wide, 1.0)), -0.9995, 0.9995); }
-
-// Where a line first meets a body, in the middle of what a texel sees of it, whose sides there are U and V, metres (none: 0): how far along it from o; the outward normal; and a box's point there
-// in its own [-1, 1]^3
-float lens_first(int kind, vec3 c, mat3 E, vec3 s, vec3 o, vec3 d, vec3 U, vec3 V, out vec3 n, out vec3 box) {
+// Where a line through o along d first meets a body: how far along it from o; the outward normal; and a box's point there in its own [-1, 1]^3
+float lens_first(int kind, vec3 c, mat3 E, vec3 s, vec3 o, vec3 d, out vec3 n, out vec3 box) {
 	vec3 q = c - o;
+	float to = dot(q, d) / dot(d, d);
 	box = vec3(0.0);
 	if (kind == 0) {
-		float to = dot(q, d);
 		q -= to * d;
-		float far = max(length(q), 1e-9), in_ = lens_middle(far / s.x, (abs(dot(q, U)) + abs(dot(q, V))) / (far * s.x)) * s.x, deep = sqrt((s.x - in_) * (s.x + in_));
-		n = -(in_ / far * q + deep * d) / s.x;
+		q *= min(s.x / max(length(q), 1e-9), 1.0);
+		float deep = sqrt(max(s.x * s.x - dot(q, q), 0.0));
+		n = -(q + deep * d) / s.x;
 		return to - deep;
 	}
-	vec3 lo = -q * E, g = d * E, look = vec3(greaterThanEqual(g, vec3(0.0))) * 2.0 - 1.0, ag = max(abs(g), vec3(1e-6)), in_ = (-s - look * lo) / ag;
+	vec3 lo = -q * E, g = d * E, look = vec3(greaterThanEqual(g, vec3(0.0))) * 2.0 - 1.0, in_ = (-s - look * lo) / max(abs(g), vec3(1e-6));
 	if (kind == 3) {
-		vec3 aside = g.y * E[0] - g.x * E[1];
-		float flat_ = max(length(g.xy), 1e-6), x = lens_middle((lo.x * g.y - lo.y * g.x) / (flat_ * s.x), (abs(dot(aside, U)) + abs(dot(aside, V))) / (flat_ * s.x)), y = sqrt(1.0 - x * x);
-		float side = -(dot(lo.xy, g.xy) / flat_ + s.x * y) / flat_;
+		float flat_ = max(length(g.xy), 1e-6), x = clamp((lo.x * g.y - lo.y * g.x) / (flat_ * s.x), -1.0, 1.0), y = sqrt(1.0 - x * x), side = -(dot(lo.xy, g.xy) / flat_ + s.x * y) / flat_;
 		vec2 at = (x * vec2(g.y, -g.x) - y * g.xy) / flat_;
 		n = in_.z > side ? -look.z * E[2] : at.x * E[0] + at.y * E[1];
 		return max(side, in_.z);
@@ -265,8 +393,19 @@ float lens_first(int kind, vec3 c, mat3 E, vec3 s, vec3 o, vec3 d, vec3 U, vec3 
 	float at = max(max(in_.x, in_.y), in_.z);
 	vec3 on = at == in_.x ? vec3(1.0, 0.0, 0.0) : at == in_.y ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
 	n = -(E * (look * on));
+	// (no farther from the middle than the box goes: a chord's end is where an edge aslant is on the average, so a line along a face may pass the box by a hair and come to that face's plane
+	// metres on)
+	float deep = dot(s, abs(g));
+	at = clamp(at, to - deep, to + deep);
 	box = clamp((lo + at * g) / s, -1.0, 1.0);
 	return at;
+}
+
+// How much of what a texel sees of a body is over the floor, which hides what of it light would come to under it. The ray through the middle of that, along d, meets the body high over the floor
+// where its outward normal is n; u and nu: the texel's sides, wide: how much of either what it sees takes, there
+float lens_over(float high, vec3 d, vec3 n, vec3 u, vec3 nu, vec2 wide) {
+	float slant = d.z / min(dot(d, n), -0.02), rise = dot(abs(wide), abs(vec2(u.z - slant * dot(u, n), nu.z - slant * dot(nu, n))));
+	return clamp(0.5 + high / max(rise, 1e-6), 0.0, 1.0);
 }
 
 // The light of a body's point with normal n, seen along d; a toy cube's dark edges over wide of its half size round the point (box, else 0)

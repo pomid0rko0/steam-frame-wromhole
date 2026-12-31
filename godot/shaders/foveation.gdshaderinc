@@ -1196,14 +1196,16 @@ uvec2 those_of(uvec2 ask, float sheet, bool both, vec3 d, vec3 u, vec3 nu, float
 	return got & ask & (both ? uvec2(0xffffffffu) : sheet > 0.0 ? A : ~A);
 }
 #endif
-// The windows each eye sees a thing by: WINDOW_B rows of b from -WINDOW_MOST on, WINDOW_OFF places in them of how far off the rays' plane the thing's middle is, from -1 to
-// 1 of how far the thing reaches across that: so the first and the last just touch it, whatever its end there. Between which w such rays meet it: the middle and half the
-// span by its square (it has no root's bend at a ball's edge; negative: they do not); how far off they meet it; and how far it reaches across the plane whose off is as much
-// of the ball round it. In the layer over that its light: LIT_AT of the way from the middle to where they meet it first and last, a colour of both in the halves of a number,
-// and by how much more than their mean the middle has. And over that how far off it is met there and there, and how far over the floor its lowest point is (low_of).
+// The windows each eye sees a thing by: WINDOW_B rows of b from -WINDOW_MOST on, WINDOW_OFF places in them of the planes that meet the thing, by how far they are turned, from the first to the
+// last (lens_turns: in between there is one place for each plane, by whatever the thing is and however near the eye's axis). Between which w such rays meet it: the middle and half the
+// span by its square (it has no root's bend at a ball's edge); how far off they meet it. In the layer over that its light: LIT_AT of the way from the middle to where they meet it first and
+// last, a colour of both in the halves of a number, and by how much more than their mean the middle has. And over that how far off it is met there and there, and how far over the floor its
+// lowest point is (low_of). And in all places alike, last in the first layer and in the last, which planes those are: off WINDOW_FROM the middle one, and half of all.
 #define WINDOW_MOST (1.05 * g_prof2.x)
 #define LIT_AT 0.7746       // the root of 0.6: from there and the middle a parabola has the mean of the whole as if it were of the fifth degree (Gauss)
 #define WINDOW_ROW(v, i) (int(v) * (SUNS + 2) + (i)) * WINDOW_B
+// from where the planes through the throat's centre and the eye are turned: any fixed way across that
+vec3 window_from(vec3 en) { return normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))); }
 #ifdef WINDOWS
 layout(set = 0, binding = 10, rgba32f) uniform restrict writeonly image2DArray windows;
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -1217,43 +1219,24 @@ void main() {
 	mat3 E;
 	float sheet;
 	thing_of(i, kind, c, E, size, albedo, sheet);
-	// the plane through the throat's centre and the eye that passes the middle by off, t the way to it in that
-	float reach, s = 2.0 * float(x) / float(WINDOW_OFF - 1) - 1.0, b = WINDOW_MOST * (2.0 * float(row % WINDOW_B) / float(WINDOW_B - 1) - 1.0);
-	place_of(i, reach);
-	vec3 out_ = c - dot(c, en) * en, t, nu;
-	float from = length(out_), off = s * reach, wide;
-	out_ = from > 1e-6 * reach ? out_ / from : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-	LOOP for (int k = 0; k < 4; k++) {
-		float turn = clamp(-off / max(from, 1e-6), -1.0, 1.0);
-		t = sqrt(max(1.0 - turn * turn, 0.0)) * out_ + turn * cross(en, out_);
-		nu = cross(en, t);
-		// (a hair inside it: what just touches a corner may as well miss it)
-		float its = lens_reach(kind, size, nu * E);
-		if (k == 0) wide = its;
-		if (k < 3) off = 0.9995 * s * its;
-	}
-	// The line there to the middle, and how much on either side of it meets the thing: at x aside of the middle a line leaves at the angle whose sine is (b - x) / on from the way
-	// to that. (Where they pass the centre farther off than the middle is, by the one that comes nearest to it; and none meets it before it is nearest to the centre.
-	// t is towards the thing: if that is right behind the centre no last digit may take it for the other way, or its angle would jump by a turn from this plane to the next)
-	float ce = dot(c, en), ct = max(dot(c, t), 1e-4), on = max(sqrt(ce * ce + ct * ct), 1e-3), to = sqrt(max((on - b) * (on + b), 0.0)), at_ = geo_atan2(ct, ce), w = at_ + geo_atan2(clamp(b, -on, on), to);
-	vec2 sw = geo_sincos(w), from_, upto;
-	lens_chords(kind, size, (sw.y * en + sw.x * t) * E, (sw.y * t - sw.x * en) * E, nu * E, vec2(-dot(c, nu)), 0.0, -1.0 / max(to, reach), 0.0, 2.0 * vec2(-reach, reach), from_, upto);
-	vec2 sines = clamp((b - vec2(from_.x, upto.x)) / on, vec2(-1.0), vec2(1.0));
-	from_.x = w - at_ - geo_atan2(sines.x, sqrt((1.0 - sines.x) * (1.0 + sines.x)));
-	upto.x = w - at_ - geo_atan2(sines.y, sqrt((1.0 - sines.y) * (1.0 + sines.y)));
-	w -= 0.5 * (from_.x + upto.x);
-	float half_ = 0.5 * (upto.x - from_.x), span = half_ * abs(half_);
+	float s = 2.0 * float(x) / float(WINDOW_OFF - 1) - 1.0, b = WINDOW_MOST * (2.0 * float(row % WINDOW_B) / float(WINDOW_B - 1) - 1.0), turn, wide, w, half_;
+	vec3 a = window_from(en);
+	lens_turns(kind, c, E, size, en, a, turn, wide);
+	vec2 sc_ = geo_sincos(turn + s * wide);
+	vec3 t = sc_.y * a + sc_.x * cross(en, a), nu = cross(en, t);
+	lens_window(kind, c * E, size, en * E, t * E, nu * E, b, w, half_);
+	float span = half_ * abs(half_);
 	vec3 light[3], far = vec3(1e9);
 	LOOP for (int k = -1; k <= 1; k++) {
 		vec2 sc = geo_sincos(w + LIT_AT * float(k) * max(half_, 0.0));
 		vec3 d = sc.y * en + sc.x * t, normal, box;
-		float at = lens_first(kind, c, E, size, b * (sc.x * en - sc.y * t), d, vec3(0.0), vec3(0.0), normal, box);
+		float at = lens_first(kind, c, E, size, b * (sc.x * en - sc.y * t), d, normal, box);
 		if (i < SUNS) far[k + 1] = at;
 		light[k + 1] = i < SUNS ? min(lens_body_colour(albedo, normal, d, sheet, kind == 2 ? box : vec3(0.0), 0.5), vec3(1.0)) : albedo;
 	}
-	imageStore(windows, ivec3(x, row, 0), vec4(w, span, far.y, wide));
+	imageStore(windows, ivec3(x, row, 0), vec4(w, span, far.y, turn));
 	imageStore(windows, ivec3(x, row, 1), vec4(uintBitsToFloat(uvec3(packHalf2x16(vec2(light[0].r, light[2].r)), packHalf2x16(vec2(light[0].g, light[2].g)), packHalf2x16(vec2(light[0].b, light[2].b)))), 2.0 * dot(light[1], vec3(1.0)) / max(dot(light[0] + light[2], vec3(1.0)), 1e-3) - 1.0));
-	imageStore(windows, ivec3(x, row, 2), vec4(far.x, far.z, i < SUNS ? low_of(kind, c, E, size) : 0.0, 0.0));
+	imageStore(windows, ivec3(x, row, 2), vec4(far.x, far.z, i < SUNS ? low_of(kind, c, E, size) : 0.0, wide));
 }
 #else
 // The things of a texel, each before all that its ray meets later. The ray itself tells: how far off it meets each (far), and nothing else can. Two may touch by whole faces, and stand one
@@ -1460,10 +1443,10 @@ void main() {
 	// Past the sphere the rays go to the other universe, and past the zone's edge they miss it: only a texel by itself has such (NEAR). other: how much of it goes there
 #ifdef SINGLE
 	float other = max(half_ - at_y, 0.0) / (2.0 * half_);
-	#define BEHIND(far, c) (!lensed && (far) >= 2.0 * dot(c, d))
+	#define BEHIND(far, i) (!lensed && (far) >= 2.0 * dot(lens_body[4 * (i)].xyz, d))
 #else
 	const float other = 0.0;
-	#define BEHIND(far, c) false
+	#define BEHIND(far, i) false
 #endif
 	float least = least_of(q.y4) - half_;
 	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
@@ -1480,26 +1463,30 @@ void main() {
 	Walk walk = Walk(left.x, left.y | (START << 2), 0.0);
 	// (how much more of b a radian on in the view has a ray, over how much more it turns)
 	float nears = eye.x * ca / turns;
+	// how far its plane is turned, and how much more a texel on
+	vec3 a = window_from(en);
+	float turned = geo_atan2(dot(t, cross(en, a)), dot(t, a)), sees_ = max(across, 1e-9);
 	while (true) {
 		bool draws;
 		int i = next_of(walk, draws);
 		if (i < 0) break;
-		float its = sheet_of(i), ball;
-		vec3 c = place_of(i, ball);
-		// the plane with t the way to the thing: if that is the other way from the ray's, all is the other way round
-		float to = dot(c, t), side = to < 0.0 ? -1.0 : 1.0, off_ = side * dot(c, nu), sees_ = max(abs(to) * across, 1e-9);
+		float its = sheet_of(i);
 		#define WINDOWS_AT(x, y, layer) textureLod(windows, vec3((vec2((0.5 + 0.5 * (x)) * float(WINDOW_OFF - 1), y) + 0.5) / vec2(WINDOW_OFF, (2 * (SUNS + 2)) * WINDOW_B), layer), 0.0)
-		float from_ = float(WINDOW_ROW(v, i)), reach = WINDOWS_AT(off_ / ball, from_, 0.0).w;
+		int from_ = WINDOW_ROW(v, i);
+		// how far this plane is off the middle one of those that meet the thing. (A plane turned by half a turn is itself, but all in it the other way round. And if all of them meet it there is no
+		// last one, where a texel would see less of it)
+		float reach = texelFetch(windows, ivec3(0, from_, 2), 0).w, half_turns = (turned - texelFetch(windows, ivec3(0, from_, 0), 0).w) / GEO_PI, off_ = GEO_PI * (half_turns - round(half_turns)),
+				side = (int(round(half_turns)) & 1) == 0 ? 1.0 : -1.0, last = reach > 0.5 * GEO_PI ? 1.5 : 1.0;
 		// how much of each texel the thing is in across the plane, and the middle of that, of them all the more the more it is: at the ends of an arc its width changes in a texel
-		PER_TEXEL lo = clamp((off_ - 0.5 * sees_ - abs(to) * across4) / reach, -1.0, 1.0), hi = clamp((off_ + 0.5 * sees_ - abs(to) * across4) / reach, -1.0, 1.0);
+		PER_TEXEL lo = clamp((off_ - 0.5 * sees_ + across4) / reach, -last, last), hi = clamp((off_ + 0.5 * sees_ + across4) / reach, -last, last);
 		mediump PER_TEXEL cover = (hi - lo) * (reach / sees_), mid4 = 0.5 * (lo + hi);
 		float covers = sum_of(cover);
 		if (covers <= 0.0) continue;
 		float at_ = sum_of(cover * mid4) / covers;
-		vec2 at = vec2((0.5 + 0.5 * at_) * float(WINDOW_OFF - 1), from_ + 0.5 * float(WINDOW_B - 1) + side * clamp(0.5 * b / WINDOW_MOST, -0.5, 0.5) * float(WINDOW_B - 1));
+		vec2 at = vec2((0.5 + 0.5 * at_) * float(WINDOW_OFF - 1), float(from_) + 0.5 * float(WINDOW_B - 1) + side * clamp(0.5 * b / WINDOW_MOST, -0.5, 0.5) * float(WINDOW_B - 1));
 		vec3 window = WINDOWS_AT(at_, at.y, 0.0).xyz;
 		// (a sun is endlessly far: always past the place where a ray that misses the zone is the nearest to the throat)
-		if (window.y <= 0.0 || i < SUNS && BEHIND(window.z, c)) continue;
+		if (window.y <= 0.0 || i < SUNS && BEHIND(window.z, i)) continue;
 		// Rays next to one another pass the centre not at one b, and the farther they pass it the farther round they must leave to meet the same place of the thing, by a metre over the way
 		// there: so much less they go across it than they turn. All between which w a texel meets it is told by its own turn, and is wider by that (of the image nearest to the ray:
 		// where a texel sees more than one they turn too much for it to matter)
@@ -1509,7 +1496,7 @@ void main() {
 		float more0 = 0.0, more1 = 0.0;
 #else
 		// each texel's own, by a parabola: a ball's (half span squared) is one, and the edge of a box may run aslant to the plane
-		vec2 on = vec2(max(-0.5 * sees_ / reach, -1.0 - at_), min(0.5 * sees_ / reach, 1.0 - at_)) + vec2(-1e-3, 1e-3), by0 = (WINDOWS_AT(at_ + on.x, at.y, 0.0).xy - window.xy) / on.x,
+		vec2 on = vec2(max(-0.5 * sees_ / reach, -last - at_), min(0.5 * sees_ / reach, last - at_)) + vec2(-1e-3, 1e-3), by0 = (WINDOWS_AT(at_ + on.x, at.y, 0.0).xy - window.xy) / on.x,
 				by1 = (WINDOWS_AT(at_ + on.y, at.y, 0.0).xy - window.xy) / on.y, bend = (by1 - by0) / (on.y - on.x);
 		by0 -= bend * on.x;
 		mediump vec4 on4 = mid4 - at_, aside = side * on4 * (by0.x + bend.x * on4), wider = sqrt(max(window.y + on4 * (by0.y + bend.y * on4), vec4(0.0))) - wide,
@@ -1610,13 +1597,15 @@ void main() {
 		Eu.z = En.x * Ed.y - Ed.x * En.y;
 		En.z = Ed.x * Eu.y - Eu.x * Ed.y;
 		vec4 its_part;
-		float much = lens_share(q, kind, in_, Ed, Eu, En, size, its_part);
+		vec2 middle;
+		float much = lens_share(q, kind, in_, Ed, Eu, En, size, its_part, middle);
 		if (much < 2e-3 || in_.x <= 0.0) continue;
 		// (a texel's sides there, as lens_share has them; a sun is behind all)
 		float blur = q.du * in_.x - q.bn, far = 1e29;
-		vec3 normal, box;
+		vec3 normal, box, from, along;
 		if (i < SUNS) {
-			far = lens_first(kind, at, E, size, -b * u, d, blur * u, (q.dn * in_.x + q.bu) * nu, normal, box);
+			lens_ray(q, middle, from, along);
+			far = lens_first(kind, at, E, size, from, along, normal, box);
 			if (!lensed && far >= 2.0 * in_.x) continue;
 		}
 		if (!draws) {
@@ -1624,11 +1613,7 @@ void main() {
 			continue;
 		}
 		if (i < SUNS && low_of(kind, at, E, size) < 0.0) {
-			// the floor hides what of it light would come to under it: how high above that the ray meets it, against how much higher or lower the rays at the texel's sides do, as
-			// far as the face it meets goes
-			float slant = d.z / min(dot(d, normal), -0.02), high = far * d.z - b * u.z + g_lift;
-			vec2 rise = vec2(blur * (u.z - slant * dot(u, normal)), (q.dn * in_.x + q.bu) * (nu.z - slant * dot(nu, normal)));
-			much *= clamp(0.5 + high / max(abs(rise.x) + abs(rise.y), 1e-6), 0.0, 1.0);
+			much *= lens_over(far * along.z + from.z + g_lift, along, normal, u, nu, (its_part.yw - its_part.xz) * vec2(blur, q.dn * in_.x + q.bu));
 		}
 		vec4 shared_ = vec4(max(kept.xz, its_part.xz), min(kept.yw, its_part.yw));
 		float shows = min(much - min(max(shared_.z - shared_.x, 0.0) * max(shared_.w - shared_.y, 0.0), min(much, all_)), 1.0 - all_);

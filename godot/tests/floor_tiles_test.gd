@@ -184,17 +184,6 @@ func _mask(reach: float) -> void:
 	main._take_vis_mask()
 
 
-## Each eye's texels (Foveation._tex), four floats each, the way last
-func _ways() -> Array[PackedFloat32Array]:
-	var fov := main.foveation
-	var out: Array[PackedFloat32Array] = []
-	for i in 2:
-		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
-		img.convert(Image.FORMAT_RGBAF)
-		out.append(img.get_data().to_float32_array())
-	return out
-
-
 func _clear() -> void:
 	RenderingServer.get_rendering_device().texture_clear(main.foveation._tex, Color(0.0, 0.0, 0.0, UNWRITTEN), 0, 1, 0, 2)
 
@@ -267,7 +256,7 @@ func _process(_delta: float) -> bool:
 	frames = 0
 	# The picture against the one of every texel's own ray, and in the app's throat that against the one whose rings are worked out texel by texel too
 	var eyes := _eyes()
-	var their := _ways()
+	var their := U.lens_texels(main)
 	match main.foveation.shows:
 		Foveation.Shows.PICTURE:
 			main.foveation.shows = Foveation.Shows.ALONE

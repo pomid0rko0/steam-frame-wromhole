@@ -6,7 +6,8 @@ extends SceneTree
 ## heights, the eye at random in it and at its ends. Two cubes face to face, the eyes by the plane between them: to one side of it the one is before the other, and to the other side the
 ## other. And what hands can do, for nothing pushes a held toy out: one in another, and in a pillar or a box. Each is drawn alone and both together. A texel each of them covers whole when alone must show in the end the one whose
 ## light came by the shorter way (the texture's alpha has it).
-## Then heaps of three and four, one behind another, face to face or in one another, each drawn alone and all together in every order they can be given in: every order must give the same bits, and by each
+## Then heaps of three and four, one behind another, face to face or in one another, each drawn alone and all together. The game may have them in any order: the renderer gives them in one
+## (_nearest_first), so the bits are the same. And the passes, given them in every order there is past the renderer, find the nearest themselves: hardly a texel is another. By
 ## one's colour alone a texel tells how much of it each shows: never less than nothing, never more than alone, and the nearest as much as alone. And heaps of as many toys as
 ## there may be: no texel of a colour that shares of what is there can't make.
 
@@ -20,6 +21,8 @@ const FEW := 0.004                         # of the texels both cover, where a w
 const HEAPS := 24                          # of three and of four by turns, after the pairs (_next); then PILES
 const PILES := 4
 const SHARE := 0.02                        # of a texel: a share off by less is not seen, and half floats have it
+const TURNED := 0.05                       # of a colour: by less a texel may be another if the passes have the things in another order, but for MOST of a heap's texels and a thousandth of all:
+const MOST := 0.03                         # at the ends of arcs, where two have less than a fifth of a texel each, how much of that they share is told by the one drawn last
 const PURE: Array[Vector3] = [Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(0, 0, 0)]
 enum {BARE, FIRST, SECOND, BOTH}
 
@@ -32,10 +35,13 @@ var only := -1
 var frames := 0
 var step := BARE
 var shown: Array = []                      # which toys each step shows, in the order they are given
+var straight := 0                          # from this step on they are given so to the passes themselves, past the renderer's order
+var rows := {}                             # each toy's in the lens list, as the renderer made them when it was alone
 var name := ""
 var toys := [[], []]                       # the first and the second thing, [centre, half size or radius, whether a cube, its turn]; the second may be the scene's own
 var pictures: Array = []                   # each step's, an eye after another
 var texels := {}                           # by kind of pair: those both cover, and of them the wrong ones
+var orders := Vector2i.ZERO                # texels of two things and more in all the orders the passes were given them in: those that are another, and all
 var crowd := Vector2i.ZERO                 # in heaps: texels of three things and more, and those where one is sure to be the nearest
 
 
@@ -109,6 +115,7 @@ func _arrange() -> void:
 			t[0] = Vector4(t[0].x, t[0].y, t[0].z - sp.lift, w)
 	_look_from((1.0 if a else -1.0) * rng.randf_range(-sp.L - 1.0, sp.L), a, Vector3(toys[0][0].x, toys[0][0].y, toys[0][0].z).normalized(), kind)
 	shown = [[], [0], [1], [0, 1]]
+	straight = shown.size()
 	_show()
 
 
@@ -131,6 +138,7 @@ func _near_the_eyes(a: bool, kind: String) -> void:
 		toys[1] = [Vector4(mid.x, mid.y, mid.z, w), s, true, rng.randf_range(0.0, TAU)]
 	_look_from((1.0 if a else -1.0) * rng.randf_range(sp.L - 0.8, sp.L), a, to, kind, 0.015 if kind == "face to face" else 0.1)
 	shown = [[], [0], [1], [0, 1]]
+	straight = shown.size()
 	_show()
 
 
@@ -204,9 +212,12 @@ func _show_all() -> void:
 		shown = [[]]
 		for i in many:
 			shown.append([i])
+		shown.append_array([range(many), range(many - 1, -1, -1)])
+		straight = shown.size()
 		shown.append_array(_orders(range(many)))
 	else:
 		shown = [[], range(many), range(many - 1, -1, -1)]
+		straight = shown.size()
 	_show()
 
 
@@ -244,17 +255,14 @@ func _show() -> void:
 			col.append(look)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	main.renderer.show_scene(case < cases and toys[1].is_empty() and step in [SECOND, BOTH])
-
-
-## Each eye's texels (Foveation._tex), four floats each, the way last
-func _texels() -> Array[PackedFloat32Array]:
-	var fov := main.foveation
-	var out: Array[PackedFloat32Array] = []
-	for i in 2:
-		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
-		img.convert(Image.FORMAT_RGBAF)
-		out.append(img.get_data().to_float32_array())
-	return out
+	var its: PackedVector4Array = main.renderer._lens_toys[0] + main.renderer._lens_toys[1]
+	if shown[step].size() == 1 and not its.is_empty():
+		rows[shown[step][0]] = its
+	if step >= straight:
+		var all := PackedVector4Array()
+		for i: int in shown[step]:
+			all.append_array(rows[i])
+		main.renderer.give_lens(all, Vector2(shown[step].size(), 0) if not main.renderer._lens_toys[0].is_empty() else Vector2(0, shown[step].size()))
 
 
 func _judge() -> void:
@@ -302,6 +310,8 @@ func _judge_heap() -> void:
 	var n := main.foveation._n
 	var many := toys.size()
 	var off := {}                          # what is wrong, by how many texels and by how much at most
+	var turned := 0
+	var both := 0                          # texels of two things and more
 	var tell := func(what: String, by: float) -> void:
 		var all: Vector2 = off.get(what, Vector2.ZERO)
 		off[what] = Vector2(all.x + 1.0, maxf(all.y, by))
@@ -309,7 +319,12 @@ func _judge_heap() -> void:
 		var p: Array = pictures.map(func(q: Array) -> PackedFloat32Array: return q[eye])
 		var bare: PackedFloat32Array = p[0]
 		var end: PackedFloat32Array = p[many + 1]
-		for i in range(many + 2, p.size()):
+		for i in range(straight, p.size()):
+			var other: PackedFloat32Array = p[i]
+			for k in range(0, end.size(), 4):
+				if bare[k + 3] >= 0.0 and maxf(absf(end[k] - other[k]), maxf(absf(end[k + 1] - other[k + 1]), absf(end[k + 2] - other[k + 2]))) > TURNED:
+					turned += 1
+		for i in range(many + 2, straight):
 			if p[i] != end:
 				var other: PackedFloat32Array = p[i]
 				for k in end.size():
@@ -356,6 +371,7 @@ func _judge_heap() -> void:
 				if seen == 0 or sun:
 					continue
 				crowd.x += int(seen > 2)
+				both += int(seen > 1)
 				# All shares together, s, tell each one's: (c - bg (1 - s)) / light, and what is left is the black one's. Between which s each is one, and they are off by the least
 				var at := (c - bg) / light
 				var by_s := bg / light
@@ -380,6 +396,9 @@ func _judge_heap() -> void:
 					var its := (at[first] if first < 3 else -at.x - at.y - at.z) + maxf(per * lo, per * hi)
 					if its < much[first] - 2.0 * SHARE:
 						tell.call("the nearest shows less than alone", much[first] - its)
+	if turned > 2 + MOST * both * (shown.size() - straight):
+		off["another when the passes have them in another order"] = Vector2(turned, both)
+	orders += Vector2i(turned, both * (shown.size() - straight))
 	var few: Vector2 = off.get("the nearest shows less than alone", Vector2.ZERO)
 	if few.x <= 2.0 + FEW * crowd.y:
 		off.erase("the nearest shows less than alone")
@@ -434,6 +453,7 @@ func _next() -> bool:
 		U.check("each kind of pair was seen, one before the other", texels.size() == 6 and texels.values().all(func(v: Vector2i) -> bool: return v.x > 300), "texels both cover, wrong ones: %s" % texels)
 	if only < 0:
 		U.check("heaps have texels of three things, and of a sure nearest one", crowd.x > 2000 and crowd.y > 1000, str(crowd))
+		U.check("the passes find the nearest in any order", orders.y > 1e6 and orders.x < 0.25 * FEW * orders.y, "%d texels of %d are another" % [orders.x, orders.y])
 	U.check("the nearer one hides the other", true, "%d cases, texels both cover and the wrong ones: %s" % [cases, texels])
 	U.finish(self, hmd)
 	return true
@@ -446,7 +466,7 @@ func _process(_delta: float) -> bool:
 	if frames < WAIT:
 		return false
 	frames = 0
-	pictures.append(_texels())
+	pictures.append(U.lens_texels(main))
 	if step < shown.size() - 1:
 		step += 1
 		_show()

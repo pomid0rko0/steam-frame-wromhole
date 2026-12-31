@@ -18,7 +18,7 @@ const CLEAR_BINS := 512
 const FILL_ROWS := 8
 const LISTS := 13
 const THIN := 10                    # from here on the tiles with bodies past the zone, two words each, after the eight lists of a word
-# its windows (WINDOWS): places off the rays' plane, rows of b, for two eyes the bodies and the suns
+# its windows (WINDOWS): planes of rays that meet a thing, rows of b, for two eyes the bodies and the suns
 const WINDOW_OFF := 24
 const WINDOW_B := 16
 const WINDOWS := Vector2i(WINDOW_OFF, 2 * (Renderer.LENS_MAX + 2) * WINDOW_B)
