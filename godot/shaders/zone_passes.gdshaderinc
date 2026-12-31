@@ -458,11 +458,14 @@ void main() {
 		vec2 pl, se;
 		s = psi / (2.0 * z.g.f0.x);
 		NEAR_LOOP for (int m = 0; m < 5; m++) {
-			s = clamp(s, 0.0, z.g.xL);
-			geo_leg_at(z.g, s, pl, se);
-			s -= (pl.x - psi) / (2.0 * geo_F(z.g.b, min(se.x * se.x, 0.5)).x);
+			// (past either end as if it went on so: a stretch that spins is asked for on every turn, and one of its three rays may have that turn past the end. Were it kept from there it was at the
+			// body's other side, and what goes through the three went through the throat's middle)
+			s = clamp(s, least, most);
+			geo_leg_at(z.g, min(abs(s), z.g.xL), pl, se);
+			float speed = 2.0 * geo_F(z.g.b, min(se.x * se.x, 0.5)).x;
+			s -= (sign(s) * (pl.x + max(abs(s) - z.g.xL, 0.0) * speed) - psi) / speed;
 		}
-		s = clamp(s, min(st.x, st.y), max(st.x, st.y));
+		if (!spins) s = clamp(clamp(s, 0.0, z.g.xL), min(st.x, st.y), max(st.x, st.y));
 		if (through) ends = clamp(vec2(min(st.x, st.y), max(st.x, st.y)), min(run.x, run.y), max(run.x, run.y));
 	}
 	if (k != 2) s = clamp(s, least, most);
@@ -608,7 +611,8 @@ void main() {
 	float turns = min(abs(further.x), min(abs(further.y), abs(further.z)));
 	// (the piece may end short of the body)
 	float short_ = winds ? 0.0 : max(min(ways[uint(ZONE_WAYS_ROWS) * n + 3u].w, min(ways[uint(ZONE_WAYS_ROWS) * n + 8u].w, ways[uint(ZONE_WAYS_ROWS) * n + 13u].w)) - q.slack, 0.0);
-	if (short_ >= q.reach && !alone) return;
+	// (then not even for Shows.ALONE: past what is known of the way its polynomials go anywhere, and into the body too)
+	if (short_ >= q.reach) return;
 	// Its middle is side sn off a plane turned round by an angle of sine sn and cosine cs, and in that plane side (1 - cs) nearer to the eye's direction: so much
 	// further off the way by its share of that, but for what the way bends
 	float moved = min(q.side, q.reach * q.reach / max(q.side, GEO_TINY20)), reach = sqrt(max((q.reach - short_) * (q.reach + short_), 0.0)) + min(0.5 * moved * moved * max(1.0 / g_prof.y, 1.0 / g_prof2.z), moved);

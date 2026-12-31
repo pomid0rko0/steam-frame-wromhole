@@ -10,6 +10,7 @@ pixel is in, as the GPU would draw them. It may be that of a ray up to APART off
 
 And which cells are drawn loses nothing: many rays at a body, from eyes and to bodies anywhere, show the same by those as by the cells of everything that comes near it
 (Foveation.Shows.ALONE), in a wide picture and in a narrow one; and what the floor is said to hide the reference's ray goes under the floor before it.
+Where a body could have a slit the rays are not left to chance: they are asked for where two pieces of the way meet, where two spans of the picture do, and along the sides of cubes.
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -824,6 +825,12 @@ def apart_at_joint(S, el, chi, way, point, curves):
     return (abs((off[0][1] - off[1][1]) @ by) / over if len(off) > 1 and off[1][0] < 0.1 * way + over else math.inf), wide
 
 
+def places_by(way, size):
+    """Samples of a way next to where it comes to a body, way metres on: hundreds of kilometres of it before that have room in no memory."""
+    wide = min(2 * size + 0.5 + 0.02 * way, 1000.0)
+    return np.linspace(max(way - wide, 0.0), way + wide, int(2 * wide / STEP) + 2)
+
+
 def loses(S, passes, rng):
     """What the drawn cells of a body lose of it, a line each; how many rays met it."""
     el, en, C, axes, size, cube, t, u = eye_and_body(S, rng)
@@ -875,16 +882,16 @@ def loses(S, passes, rng):
             out.append(f'{where}: where two pieces of the way meet, {far_:.3f} m on, they have it {two[0]:.2f} of what either is asked for past there apart: chi {c:.10f} round {a:.7f}')
     for j in rng.permutation(len(holes))[:8]:
         # (some go by a side by a hundredth of a millimetre, and next to the ray that winds for ever an image may be finer than what is between it and those next to it)
-        # (Nor is a ray half a pixel deep in a body where that is less than half a pixel)
-        if 1.5 * APART * float(far[j]) > size:
-            continue
-        to, deep = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf
+        to, deep, there_ = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf, []
         for by in (0.0, -0.3 * APART, 0.3 * APART):
-            sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), 1.05 * float(far[j]) + size)
-            y = sol.sol(np.linspace(0.0, sol.t[-1], int(sol.t[-1] / STEP) + 2))
+            by_ = places_by(float(far[j]), size)
+            sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), by_[-1])
+            y = sol.sol(by_)
             deep = min(deep, -float(np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size))))
-        # (half a pixel)
-        if deep > max(GRAZE, 1.5 * APART * float(far[j])):
+            y = sol.sol(np.array([float(far[j])]))
+            there_.append(embed(S, y[0], y[2], en, to)[0])
+        # Half a pixel deep, by how far apart two pixels' rays are there: of a ray that goes in by less the place may be off by as much, and it is at the body's edge. (And in a body thinner than that none is)
+        if deep > max(GRAZE, 0.5 * 5.0 * float(np.linalg.norm(there_[2] - there_[1]))):
             passes.slits = getattr(passes, 'slits', 0) + len(holes)
             if S.rho0 < WITH_ROOM:
                 break
@@ -914,9 +921,9 @@ def loses(S, passes, rng):
     # (with no cell left out there are stretches that end short of the body too, and next to it they may show it sooner than it is: so it has to be there)
     def there(some):
         for j in some[np.unique(np.linspace(0, len(some) - 1, 8).astype(int))] if len(some) else ():
-            to, end = math.cos(ang[j]) * t + math.sin(ang[j]) * u, float(way[j]) * 1.001 + 0.05
-            x = np.linspace(0.0, end, int(end / STEP) + 2)
-            y = Way(S, el, float(chi[j]), end).sol(x)
+            to, x = math.cos(ang[j]) * t + math.sin(ang[j]) * u, places_by(float(way[j]), size)
+            x = x[x < float(way[j]) * 1.001 + 0.05]
+            y = Way(S, el, float(chi[j]), x[-1]).sol(x)
             if np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size)) < -GRAZE:
                 yield j
     for j in there(lost):

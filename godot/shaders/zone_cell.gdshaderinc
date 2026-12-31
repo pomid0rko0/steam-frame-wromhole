@@ -114,7 +114,11 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		d = a1 + t * (a2 + bends);
 		vec4 off = abs(p) - half_;
 		float r2 = dot(p, p), goes = dot(p, d), way = m.x + t * m.w, near = zone_near(way, pixel), past = ZONE_CUBE(size) ? max(max(off.x, off.y), max(off.z, off.w)) : 0.5 * (r2 - half_ * half_) / half_;
-		if (ZONE_CUBE(size) && i == 0) leaves = within && past < 0.0;
+		if (ZONE_CUBE(size)) {
+			// (it comes up to a side from out of the cube and not over it: the nearer it has to come the less a cube is wider than it is. But no nearer than float32 has digits)
+			near = max(0.2 * near, min(near, 6e-6));
+			if (i == 0) leaves = within && past < 0.0;
+		}
 		// (a ball: from far off it may have come to where the way leaves the body: then back from there to where it enters)
 		if (begins || last || i > (ZONE_CUBE(size) ? 30 : 6) || (ZONE_CUBE(size) ? (leaves ? past > -near : past < near) : i > 0 && abs(past) < near && (leaves ? goes > 0.0 : goes < 0.0))) {
 			bool on = (begins || ZONE_CUBE(size) && !leaves ? past : abs(past)) < near;
