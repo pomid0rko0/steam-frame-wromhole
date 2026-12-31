@@ -1,9 +1,9 @@
-shader_type spatial;
-// The bodies in the curved zone: the cells of their pictures that foveation's ZONE_CELLS listed (zone_passes.gdshaderinc). Each pixel finds its ray's way next to the
+// The bodies in the curved zone: the cells of their pictures that foveation's ZONE_CELLS listed (zone_passes.gdshaderinc), in two draws, of the balls (zone_balls.gdshader)
+// and of the cubes (zone_cubes.gdshader), each with a program that knows which (ZONE_CUBE). In one the pixels took a ninth longer on the headset, and past some four thousand
+// words of it (16 KB) half as long again: a core keeps no more of it at hand. Each pixel finds its ray's way next to the
 // body, and where that enters it (zone_cell.gdshaderinc). At the depth of the light's way there, so that these and the
 // bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture (behind.gdshaderinc).
 // The mesh (Renderer._cells_mesh): ZONE_QUADS cells an instance, VERTEX.x the corner, VERTEX.y which of them.
-render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
@@ -52,7 +52,7 @@ varying flat uvec4 v_suns;      // the directions to universe A's sun and to B's
 const float ZONE_WITHIN = 64.0;
 void vertex() {
 	int k = int(VERTEX.y + 0.5) + ZONE_QUADS * INSTANCE_ID, v = int(VIEW_INDEX);
-	vec4 cell = texelFetch(zone_cells, ivec2(k % CELL_ROW, k / CELL_ROW), 0);
+	vec4 cell = texelFetch(zone_cells, zone_cell_at(k, ZONE_CUBE(1.0)), 0);
 	int n = int(cell.x);
 	ivec2 row = ivec2(ZONE_WAY * (n % ZONE_ROW), n / ZONE_ROW), half_row = ivec2(ZONE_WAY_HALF * (n % ZONE_ROW), n / ZONE_ROW);
 	POSITION = vec4(2.0, 2.0, 0.0, 1.0);
@@ -78,15 +78,15 @@ void vertex() {
 			POSITION = PROJECTION_MATRIX * vec4(dot(to, ex), dot(to, ey), dot(to, ez), 0.0);
 			// (nothing of the camera's near and far planes: the depth is the pixel's)
 			POSITION.z = 0.5 * POSITION.w;
-			mat4 axes = mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]);
+			float size = zone_body[i + 1].x;
+			mat4 axes = zone_axes(ZONE_CUBE(size), mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]), en, t);
 			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
 			// (for the other side of the eye's direction the plane's way across it is the body's, its other way round)
 			float other = which > 31 ? -1.0 : 1.0;
 			v_t = other * vec4(ray.y * t + ray.z * u, 0.0) * axes;
-			float size = zone_body[i + 1].x;
 			vec4 eye = vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C;
-			bool within = size > 0.0 ? dot(eye, eye) < size * size : all(lessThan(abs(eye * axes), vec4(-size)));
-			v_along = vec2(ray.x, size + (within ? (size < 0.0 ? -ZONE_WITHIN : ZONE_WITHIN) : 0.0));
+			bool within = ZONE_CUBE(size) ? all(lessThan(abs(eye * axes), vec4(-size))) : dot(eye, eye) < size * size;
+			v_along = vec2(ray.x, size + (within ? (ZONE_CUBE(size) ? -ZONE_WITHIN : ZONE_WITHIN) : 0.0));
 			v_span = vec4(geo_sincos(of.x).yx, 1.0 / of.y, side);
 			v_spin = texelFetch(zone_ways, row + ivec2(5, 0), 0);
 			v_q0 = texelFetch(zone_ways, row, 0);
@@ -116,16 +116,19 @@ void vertex() {
 }
 
 void fragment() {
-	vec4 p, d, spread, w4 = zone_second_unit(v_en_w);
+	// (zone_axes: a ball's are these themselves)
+	bool cube = ZONE_CUBE(v_along.y);
+	vec4 p, d, spread, en = cube ? zone_first_unit(v_en_w) : vec4(1.0, 0.0, 0.0, 0.0), w4 = cube ? zone_second_unit(v_en_w) : vec4(0.0, 0.0, 0.0, 1.0), across = cube ? v_t : vec4(0.0, v_t.yz, 0.0),
+			side = cube ? v_side : vec4(0.0, v_span.w, 0.0, 0.0), c = cube ? zone_first(v_c) : vec4(unpackHalf2x16(v_c.x), 0.0, 0.0);
 	bool within = abs(v_along.y) > 0.5 * ZONE_WITHIN;
 	vec2 blue_slope = unpackHalf2x16(v_h6.z);
 	float way, turn, place, size = v_along.y - (within ? sign(v_along.y) * ZONE_WITHIN : 0.0), pixel = 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x);
-	if (!zone_pixel(v_t, v_along.x, v_span, uintBitsToFloat(v_h6.w), v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01, blue_slope.y), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h6.xyxy), size, within, zone_first_unit(v_en_w), v_side, w4, pixel, p, d, way, turn, place, spread)) discard;
+	if (!zone_pixel(across, v_along.x, v_span, uintBitsToFloat(v_h6.w), v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01, blue_slope.y), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
+			zone_first(v_h6.xyxy), size, within, en, side, c, uintBitsToFloat(v_c.w), w4, pixel, p, d, way, turn, place, spread)) discard;
 	vec4 up = zone_first_unit(v_light);
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
-	vec4 en = zone_first_unit(v_en_w), c = zone_first(v_c), t = v_t * inversesqrt(max(dot(v_t, v_t), GEO_TINY20));
+	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
 	if (way > uintBitsToFloat(v_goes.w)) {
 		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
 		if (hidden.x) discard;

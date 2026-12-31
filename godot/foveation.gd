@@ -31,6 +31,7 @@ const TS_END := "foveation end"
 const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
 const ZONE_BYTES := (int(LAYOUT.ZONE_BODY) * Renderer.BODY_SLOTS + 1) * 16  # the bodies in the zone: their rows, counts
+const ROOM_ASKED := 144               # frames between two askings whether all the bodies' cells had room
 const ZONE_BINS := int(LAYOUT.ZONE_BINS)
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
@@ -45,6 +46,8 @@ var shows := Shows.PICTURE
 # under the strongest foveation (there they cost more than they save), 34322 (not measured), 48672 (they save a seventh), 69938 (not measured) and 89888 (a quarter)
 # under the weaker ones and 146882 without. A test's small picture has it set, or the headset's way at these would go unseen.
 var probe_room := 28000
+## The room for the stretches of the bodies' ways (for the tests: less)
+var way_room := int(LAYOUT.WAY_ROOM)
 var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
@@ -55,7 +58,7 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
-var cells_tex := Texture2DRD.new()  # the bodies' cells, for zone_bodies.gdshader, and the ways they are of
+var cells_tex := Texture2DRD.new()  # the bodies' cells, for zone_bodies.gdshaderinc, and the ways they are of
 var ways_tex := Texture2DRD.new()
 var halves_tex := Texture2DRD.new()
 
@@ -103,8 +106,10 @@ var _near_ways: RID                 # how three rays of each go there (its ZoneW
 var _ways: RID                      # and by those any, two textures (its ways_img, halves_img)
 var _halves: RID
 var _cells: RID                     # and what that shows (its cells_img)
-var _cells_n: RID                   # of so many cells (its ZoneCount)
-var _cells_cmd: RID                 # their mesh's draw command (set_cells)
+var _cells_n: RID                   # of so many cells (its ZoneCount: in all, balls', cubes')
+var _room_asked := 0                # frames until that is asked how many had room (_room_told)
+var _room_said := false
+var _cells_cmd: Array[RID] = []     # their meshes' draw commands, the balls' and the cubes' (set_cells)
 var _stamp := 0                     # the frame's, 1 .. 2^20: what a cell of an older one has not
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
 var _zone_n := 0                    # how many
@@ -412,7 +417,8 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_cells_n = _rd.storage_buffer_create(4)
+	_cells_n = _rd.storage_buffer_create(20)
+	_rd.buffer_clear(_cells_n, 0, 20)
 	_near_ways = _rd.storage_buffer_create(int(LAYOUT.ZONE_WAYS_ROWS) * 16 * int(LAYOUT.WAY_ROOM))
 	var rows := int(LAYOUT.WAY_ROOM) / int(LAYOUT.ZONE_ROW)
 	_ways = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.ZONE_WAY) * int(LAYOUT.ZONE_ROW), rows))
@@ -458,8 +464,18 @@ func _compile(kind: String, defs: String) -> bool:
 	return true
 
 
-## The draw command of the mesh of the bodies' cells (Renderer), whose instances ZONE_CELLS counts.
-func set_cells(cmd: RID) -> void:
+## How many stretches of ways and cells the bodies had at the most: what has no room is not drawn, whichever that is, and each eye and frame may lose another. In the menu's throats all have
+## room (ref/test_bodies.py); if ever one has not, the log says so, once.
+func _room_told(bytes: PackedByteArray) -> void:
+	var most := bytes.to_int32_array()
+	if _room_said or most.size() < 2 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM):
+		return
+	_room_said = true
+	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM)])
+
+
+## The draw commands of the meshes of the balls' cells and the cubes' (Renderer), whose instances ZONE_CELLS counts.
+func set_cells(cmd: Array[RID]) -> void:
 	_mutex.lock()
 	_cells_cmd = cmd
 	_sets.erase("bodies_cells")
@@ -476,7 +492,7 @@ func _uniform_set(kind: String) -> RID:
 	elif kind.begins_with("bodies"):
 		bindings.append_array([10, 11, 12, 18])
 		if kind == "bodies_cells":
-			bindings.append_array(range(13, 18))
+			bindings.append_array([13, 14, 15, 16, 17, 19])
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -518,7 +534,7 @@ func _uniform_set(kind: String) -> RID:
 				u.add_id({13: _ways, 14: _halves, 15: _cells}[b])
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({10: _zone, 11: _rays, 12: _nears, 16: _cells_cmd, 17: _cells_n, 18: _near_ways}[b])
+				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways}[b] if b < 16 or b in [17, 18] else _cells_cmd[0 if b == 16 else 1])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
 	return _sets[kind]
@@ -615,7 +631,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
-	p.append_array([_tiles, probe_room, int(LAYOUT.WAY_ROOM), _stamp])
+	p.append_array([_tiles, probe_room, way_room, _stamp])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -623,11 +639,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	for l in LISTS:
 		none.append_array([0, 1, 1, 0])
 	_rd.buffer_update(_cut, 0, 4 * none.size(), none.to_byte_array())
-	if _cells_cmd.is_valid():
-		_rd.buffer_clear(_cells_cmd, 4, 4)
+	for cmd in _cells_cmd:
+		_rd.buffer_clear(cmd, 4, 4)
 	if bodies > 0:
 		_rd.buffer_update(_nears, 0, 16, PackedInt32Array([256, 0, 1, 0]).to_byte_array())      # (LIST_ROW groups a row, no rows)
-		_rd.buffer_clear(_cells_n, 0, 4)
+		_rd.buffer_clear(_cells_n, 0, 12)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -668,7 +684,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_rd.compute_list_dispatch(cl, ceili(_n.x / 8.0), ceili(_n.y / 8.0), 1)
 		_rd.compute_list_end()
 	_rd.capture_timestamp(TS_FLOOR)
-	if bodies > 0 and _cells_cmd.is_valid():
+	if bodies > 0 and not _cells_cmd.is_empty():
 		_bodies("bodies_rays", Vector3i(ceili(3 * ZONE_BINS / 64.0), views, 1))
 		_bodies("bodies_near", Vector3i(ceili(ZONE_BINS / 64.0), bodies, 5 * views))
 		_bodies("bodies_ways")
@@ -677,6 +693,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_bodies("bodies_cells")
 		if worked_out.is_valid():
 			worked_out.call("cells")
+		_room_asked -= 1
+		if _room_asked <= 0:
+			_room_asked = ROOM_ASKED
+			_rd.buffer_get_data_async(_cells_n, _room_told, 12, 8)
 	_rd.capture_timestamp(TS_END)
 
 

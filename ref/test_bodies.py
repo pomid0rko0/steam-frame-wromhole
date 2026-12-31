@@ -100,9 +100,11 @@ FINE = 2e-7                  # rad: to either side of a ray, for how fast its po
 COLOUR = 0.004               # one of 255
 MIXED = 0.014                # and of its light where a cube's dark edge is mixed over the pixel: a twentieth of that wider or narrower, a step of the screen's (zone_spread has it by the stretch)
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
+JOINTS = 200                 # so many places of each where two pieces of the way meet
+MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
-# The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
+# The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshaderinc): a cell is two flat triangles, over which its corners' numbers go
 # evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
 PIXEL = f'const float PIXEL = {3.0 * APART};' + '''
 layout(local_size_x = 64) in;
@@ -113,6 +115,7 @@ layout(binding = 1, std430) writeonly buffer Out { vec4 o[]; };
 // a ray (along the eye's outward direction, then across, R^3) in each of so many cells; or so many pairs of a ray and a cell
 uniform vec4 the_ray;
 uniform int cells, pairs, eye;          // (eye: whose cells)
+uniform bool cubes;                     // the cells are of one
 layout(binding = 2, std430) readonly buffer Rays { vec4 rays_in[]; };
 layout(binding = 4, std430) readonly buffer Pairs { uvec2 pair[]; };
 vec4 row(int k) { return texelFetch(ways_tex, ivec2(ZONE_WAY * (k >> 8 & 0xffffff) % (ZONE_WAY * ZONE_ROW) + (k & 255), (k >> 8) / ZONE_ROW), 0); }
@@ -122,7 +125,7 @@ void main() {
 	if (at_ >= max(cells, pairs)) return;
 	vec4 ray = pairs > 0 ? rays_in[pair[at_].x] : the_ray;
 	for (int k = 0; k < 4; k++) o[4 * at_ + k] = vec4(0.0);
-	vec4 cell = texelFetch(cells_tex, ivec2(m % CELL_ROW, m / CELL_ROW), 0);
+	vec4 cell = texelFetch(cells_tex, zone_cell_at(m, cubes), 0);
 	int n = int(cell.x) << 8, which = int(row(n + 3).z);
 	if ((which >> 4 & 1) != eye) return;
 	int i = ZONE_BODY * (which & 15);
@@ -131,7 +134,7 @@ void main() {
 	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
 	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
 	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell.y, cell.w, row(n + 3), row(n + 4), zone_past(PIXEL));
-	mat4 axes = mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]);
+	mat4 axes = zone_axes(zb.body[i + 1].x < 0.0, mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]), en, t);
 	uvec4 slope = zone_pack_slope(row(n + 6), vec4(0.0)), en_w = zone_pack_unit(vec4(en, 0.0) * axes, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w));
 	float size = zb.body[i + 1].x;
 	vec4 from = EYE_FROM(uint(eye), zb.body[i]);
@@ -148,9 +151,9 @@ void main() {
 		float way, turn, place;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope, zone_slope_most(row(n + 6))), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
-				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), PIXEL, p, dp, way, turn, place, spread)) return;
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w), PIXEL, p, dp, way, turn, place, spread)) return;
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
-		// (its colour as zone_bodies.gdshader has it)
+		// (its colour as zone_bodies.gdshaderinc has it)
 		vec4 along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
 		vec3 goes_at, goes_by;
 		zone_spread(row(n + 4), row(n + 5), row(n + 1), row(n + 2), half_row(n), half_row(n + 1), goes_at, goes_by);
@@ -198,7 +201,7 @@ class Pixels:
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
-        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('floor((m.z - m.x', f'floor((min(m.z, {DEEP:.1f}) - m.x')):
+        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
             assert of in code['zone_cell']
             code['zone_cell'] = code['zone_cell'].replace(of, instead)
         self.every = program('#define ZONE_PASS', PIXEL)
@@ -211,7 +214,7 @@ class Pixels:
         self.full = [0, 0]              # how many bodies had no room for their cells and were not asked: as the app draws them, and with none left out
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
-        self.cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=4), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
+        self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
         self.out = ctx.buffer(reserve=64 * LAYOUT['CELL_ROOM'])
         self.rays_in, self.pair = ctx.buffer(reserve=16 * 65536), ctx.buffer(reserve=8 * LAYOUT['CELL_ROOM'])
         rows, across = LAYOUT['WAY_ROOM'] // LAYOUT['ZONE_ROW'], LAYOUT['ZONE_ROW']
@@ -241,15 +244,19 @@ class Pixels:
         params[28] = 1, 1, self.STRETCHES, 0
         self.params.write(params.tobytes())
         self.nears.write(np.array([256, 0, 1, 0], 'u4').tobytes())
-        self.count.write(np.zeros(1, 'u4').tobytes())
-        self.cmd.write(np.array([192, 0, 0, 0, 0], 'u4').tobytes())
+        self.count.write(np.zeros(5, 'u4').tobytes())
+        for cmd in (self.cmd, self.cubes_cmd):
+            cmd.write(np.array([192, 0, 0, 0, 0], 'u4').tobytes())
+        self.cube = bool(cube)
+        for pixel in (self.pixel, self.every):
+            pixel['cubes'] = self.cube
         self.tex.use(0)
         self.params.bind_to_uniform_block(2)
         self.ends.bind_to_storage_buffer(3)
         self.ends_of.run(1)
         self.ctx.memory_barrier()
         self.ends.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18)):
+        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18), (self.cubes_cmd, 19)):
             buffer.bind_to_storage_buffer(at)
         for t, at in zip(self.tables, (13, 14, 15)):
             t.bind_to_image(at, False, True)
@@ -308,7 +315,9 @@ class Pixels:
         if not hasattr(self, 'reads'):
             self.reads = [self.ctx.framebuffer([self.tables[k]]) for k in (0, 2)]
         W = np.frombuffer(self.reads[0].read((0, 0, self.tables[0].width, rows), components=4, dtype='f4', alignment=1), 'f4').reshape(-1, LAYOUT['ZONE_WAY'], 4)
-        cells = np.frombuffer(self.reads[1].read((0, 0, LAYOUT['CELL_ROW'], math.ceil(max(n, 1) / LAYOUT['CELL_ROW'])), components=4, dtype='f4', alignment=1), 'f4').reshape(-1, 4)[:n]
+        # (a cube's from the end back)
+        across, down = LAYOUT['CELL_ROW'], math.ceil(max(n, 1) / LAYOUT['CELL_ROW'])
+        cells = np.frombuffer(self.reads[1].read((0, LAYOUT['CELL_ROOM'] // across - down if self.cube else 0, across, down), components=4, dtype='f4', alignment=1), 'f4').reshape(-1, 4)[::-1 if self.cube else 1][:n]
         k = cells[:, 0].astype(int)
         return cells, W[k, 3].astype(float), W[k, 4].astype(float)
 
@@ -598,7 +607,7 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
     l, N = tg.l_of(S, X), tg.normal4(S, X)
     k = np.clip((l + min(1.5, S.L)) / (2 * min(1.5, S.L)), 0, 1)
     k = k * k * (3 - 2 * k)
-    dark, across = 1.0, False
+    dark, darks, across = 1.0, [1.0], False
     if ball:
         n = (X - C) / size
     else:
@@ -620,14 +629,17 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
         # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever the images of all turns take less
         # than a third of a pixel: spans are a hundred times finer still there, and how fast a point goes is only as good as it is known over one)
         re, narrow = float(S.r(abs(el))), S.rho0 if S.Lc > 0 else S.rmin
-        across = max(np.delete(wide, f)) > 2.0 or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < APART
-        dark = min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f)
+        # (And within a hundredth of a pixel of the axis, on one pixel of the picture at most, how far across it a point is is less than the way there is known to)
+        across = max(np.delete(wide, f)) > 2.0 or math.sin(alpha) < 0.03 * APART or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < APART
+        darks = [min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(by * wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f) for by in (1.0, 1.05)]
+        dark = darks[0]
     flat = lambda v: tg.unit(v - (v @ N) * N)
     n, sun, up = flat(n), flat(k * np.r_[LOOK['SUN_A'], 0] + (1 - k) * np.r_[LOOK['SUN_B'] * (-1, 1, 1), 0]), flat(np.array([0, 0, 1.0, 0]))
     zenith, horizon = (0.45 * (k * LOOK[v + '_A'] + (1 - k) * LOOK[v + '_B']) for v in ('ZENITH', 'HORIZON'))
     want = (horizon + (zenith - horizon) * (0.5 + 0.5 * (n @ up)) + 0.75 * LOOK['SUN'] * max(n @ sun, 0.0) + 0.25 * (1 - np.clip(-(n @ d), 0, 1)) ** 3)
     got = np.r_[np.array([o[0, 1]], 'f4').view('f2').astype(float), o[0, 3]]
-    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got, 0.45 < dark < 1.0
+    # (mixed is what a pixel a twentieth wider mixes too: MIXED)
+    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got, any(0.45 < v < 1.0 for v in darks)
 
 
 def nearest(S, sol, o, en, t):
@@ -684,6 +696,52 @@ def eye_and_body(S, rng):
             return el, en, C, np.eye(4) if ball else np.array(E), size, not ball, t, np.cross(en, t)
 
 
+def between_pieces(S, shown, chi, ang, point, way, size, rng):
+    """Rays that enter the body where one piece of the way ends and the next begins, at a fillet's either end: which of two such pieces shows it there says each by itself, so a ray may be
+    in neither. By halves between two rays, one that enters it before that place and one after it, and then from a millionth of a radian off to a pixel. A ray is lost if
+    those next to it on two sides meet the body and it does not. The rays asked, those lost, and how far on it is next to them."""
+    met, asked, missed = np.flatnonzero(np.isfinite(way)), 0, []
+    for past in (lambda p: np.abs(p[:, 3]) - S.Lc if S.Lc > 0 else p[:, 3], lambda p: np.linalg.norm(p[:, :3], axis=1) - S.Rout):
+        over = past(point)
+        # (next to each other off the eye's direction: so all but always of one of its images)
+        near = met[np.argsort(chi[met])]
+        a, b = np.concatenate([(near[:-k], near[k:]) for k in range(1, 6)], 1) if len(near) > 5 else np.zeros((2, 0), int)
+        k = np.flatnonzero((over[a] < 0) != (over[b] < 0))
+        k = rng.permutation(k)[:JOINTS]
+        a, b = np.where(over[a[k]] < 0, a[k], b[k]), np.where(over[a[k]] < 0, b[k], a[k])
+        on, off = np.c_[chi[a], ang[a]], np.c_[chi[b], ang[b]]
+        for _ in range(24):
+            half = 0.5 * (on + off)
+            now, at = shown(*half.T)
+            keep = np.isfinite(now)
+            asked += len(half)
+            missed.append(half[~keep])
+            on, off, half, at = on[keep], off[keep], half[keep], at[keep]
+            under = (past(at) < 0)[:, None]
+            on, off = np.where(under, half, on), np.where(under, off, half)
+            if not len(on):
+                break
+        if not len(on):
+            continue
+        by = np.outer([-1.0, 1.0], np.geomspace(1e-6, 3 * APART, 12)).ravel()
+        at = np.c_[(on[:, :1] + by).ravel(), np.repeat(on[:, 1], len(by))]
+        at = at[(at[:, 0] > 1e-3) & (at[:, 0] < math.pi - 1e-3)]
+        asked += len(at)
+        missed.append(at[~np.isfinite(shown(*at.T)[0])])
+    at = np.concatenate(missed) if missed else np.zeros((0, 2))
+    at = at[(at[:, 0] > 1e-3) & (at[:, 0] < math.pi - 1e-3)]
+    if not len(at):
+        return asked, at, at[:, 0]
+    # A tenth of a pixel to two sides of it the body is there, and on one turn of the way (ten turns on rays that much apart go metres further one than the other).
+    # Not all round it: what is lost is a slit, along where the pieces meet
+    near = 0.3 * APART
+    ways = np.array([shown(at[:, 0] + dx * near, at[:, 1] + dy * near / np.sin(at[:, 0]))[0] for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))])
+    with np.errstate(invalid='ignore'):
+        one = [np.abs(a - b) < np.minimum(np.maximum(size, 0.02 * a), math.pi * S.rho0) for a, b in (ways[:2], ways[2:])]
+    lost = one[0] | one[1]
+    return asked, at[lost], np.nanmax(np.where(np.isfinite(ways), ways, np.nan)[:, lost], axis=0) if lost.any() else at[:0, 0]
+
+
 def loses(S, passes, rng):
     """What the drawn cells of a body lose of it, a line each; how many rays met it."""
     el, en, C, axes, size, cube, t, u = eye_and_body(S, rng)
@@ -709,7 +767,26 @@ def loses(S, passes, rng):
     chi = every[1][k, 0] + every[1][k, 1] * rng.uniform(-1, 1, WHOLE_RAYS)
     ang = every[2][k, 2] * (2 * (every[0][k, 1] + every[0][k, 3] * rng.uniform(size=WHOLE_RAYS)) / every[1][k, 3] - 1)
     ang = np.where(every[1][k, 2] > 31.5, math.pi - ang, ang)
-    way = passes.shown(chi, ang, en, t, u, every)[0]
+    way, point = passes.shown(chi, ang, en, t, u, every)
+    joints, holes, far = between_pieces(S, lambda chi, ang: passes.shown(chi, ang, en, t, u, every), chi, ang, point, way, size, rng)
+    passes.joints = getattr(passes, 'joints', 0) + joints
+    for j in rng.permutation(len(holes))[:8]:
+        # (some go by a side by a hundredth of a millimetre, and next to the ray that winds for ever an image may be finer than what is between it and those next to it)
+        # (Nor is a ray half a pixel deep in a body where that is less than half a pixel)
+        if 1.5 * APART * float(far[j]) > size:
+            continue
+        to, deep = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf
+        for by in (0.0, -0.3 * APART, 0.3 * APART):
+            sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), 1.05 * float(far[j]) + size)
+            y = sol.sol(np.linspace(0.0, sol.t[-1], int(sol.t[-1] / STEP) + 2))
+            deep = min(deep, -float(np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size))))
+        # (half a pixel)
+        if deep > max(GRAZE, 1.5 * APART * float(far[j])):
+            passes.slits = getattr(passes, 'slits', 0) + len(holes)
+            if S.rho0 < WITH_ROOM:
+                break
+            out.append(f'{where}: {len(holes)} rays of {joints} may be in no piece of the way, and this one and those next to it go {deep:.4f} m into it: chi {holes[j, 0]:.10f} round {holes[j, 1]:.7f}')
+            break
     met = np.flatnonzero(np.isfinite(way))
     if len(met):
         i, far, to = rng.choice(met, WHOLE_RAYS), 10 ** rng.uniform(-3, -0.5, WHOLE_RAYS), rng.uniform(0, 2 * np.pi, WHOLE_RAYS)
@@ -928,7 +1005,8 @@ def shape_checks(i, shape, cases, seed, uploads):
             light = np.maximum(light, off)
             if not (off <= LIGHT).all():
                 why = f'met at {o[0, 2]:.5f} m, the light there {off[0]:.1e} rad off, the normal {off[1]:.1e}'
-        if m and not why and (ball or k % 4 == 0):
+        # (of either eye's)
+        if m and not why and (ball or k // 2 % 4 == 0):
             want, got_, mixed = colours(S, el, alpha, en, t, ball, C, E, size, o)
             tint.append(float(np.abs(want - got_).max()))
             if tint[-1] > COLOUR + mixed * MIXED * want.max():
@@ -950,11 +1028,14 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong += turned[0]
     if passes.full[0] and S.rho0 >= WITH_ROOM:
         wrong.append(f'{passes.full[0]} bodies had no room')
+    slits, joints = getattr(passes, 'slits', 0), getattr(passes, 'joints', 0)
+    if slits > MAX_SLITS * joints:
+        wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

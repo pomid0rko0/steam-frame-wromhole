@@ -1,6 +1,6 @@
 extends SceneTree
-## A cube or a ball at hand in the curved zone, with pixels as fine as the headset's: none of it is missing, and its outline is where it should be. Exit status 1 on
-## any failure:
+## A cube or a ball at hand in the curved zone, and one far round the throat, with pixels as fine as the headset's: none of it is missing, and its outline is where it
+## should be. Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/zone_hand_test.gd [-- seed [cases [only]]]
 ## The pictures are pieces of the headset's, as many pixels to a radian: at the coarser ones of the other tests a seam a hundredth of a pixel wide between the cells
 ## of a body's picture (zone_cell.gdshaderinc) shows once in thousands of pictures, here in every tenth. What a pixel should show the processor says, by the pixel's
@@ -9,9 +9,12 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const SIZE := 720
 const PIXEL := 7.5e-4                      # rad: the headset's
-const CASES := 40
+const CASES := 60
+const HAND := 40                           # so many of them at hand. The others where the cylinder meets a fillet, by rays that went round up to TURNS times: a ball there
+const TURNS := 12.0                        # had slits a pixel wide, in the game's throat at every length (two pieces of the way meet there, and each said the ray was on the other)
+const LENGTHS := [8.0, 80.0]               # m, of the cylinder: the game's, and the menu's longest
 const OFF := 0.5                           # pixels: an outline further off is drawn into another pixel
-const FAR := 200.0                         # m of a ray that are followed
+const FAR := 200.0                         # m of a ray that are followed, but for those round the throat: they are to the body and some metres on
 const ASKED := 24                          # of an outline's pixels so many are asked about, to either side of it
 
 var main: Main
@@ -23,6 +26,7 @@ var cases := CASES
 var only := -1
 var frames := 0
 var name := ""
+var reach := 0.0                           # m to a body far round the throat, along the way the picture looks
 var body := []                             # its centre, its three axes (a ball: none), its radius or half its side
 var holes := 0
 var asked := 0
@@ -55,8 +59,10 @@ func _arrange() -> void:
 	main.hold = true
 	main.renderer.show_scene(false)
 	main.foveation.set_level(Menu.DEFAULT_FOVEATION)
+	var at_hand := k < HAND
+	main.set_length(LENGTHS[0] if at_hand else LENGTHS[k % 2])
 	# the head anywhere in the zone, and the floor is under all of that: nothing hides the body
-	var l := rng.randf_range(-1.0, 1.0) * sp.L
+	var l := rng.randf_range(-1.0, 1.0) * (sp.L if at_hand else minf(sp.L - sp.fillet, 6.0))
 	var n := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
 	var a := WormholeSpace._normal_to(n)
 	var b := n.cross(a)
@@ -72,6 +78,24 @@ func _arrange() -> void:
 	var dist := size * sqrt(3.0) + 0.05 + 0.8 * pow(rng.randf(), 2.0)
 	var way := Vector3(rng.randf_range(-0.6, 0.6), rng.randf_range(-0.6, 0.6), -1.0).normalized()
 	var g := sp.geodesic(l, n, WormholeSpace.combine(axes, way), dist, axes)
+	if not at_hand:
+		# (along the cylinder a way is a straight line on it unrolled)
+		size = rng.randf_range(0.15, 0.35)
+		var to_l := signf(rng.randf() - 0.5) * (sp.L - sp.fillet * 0.5 * PI + rng.randf_range(-0.5, 0.5) * size)
+		var round_ := rng.randf_range(0.5, TURNS) * TAU
+		dist = Vector2(to_l - l, round_ * sp.rho0).length()
+		var along := (to_l - l) / dist
+		# (the axes of the head: which of its directions goes along the throat, and one across)
+		var up_l := Vector3(axes[0].x, axes[1].x, axes[2].x)
+		var across := up_l.cross(Vector3(rng.randfn(), rng.randfn(), rng.randfn())).normalized()
+		way = along * up_l + sqrt(1.0 - along * along) * across
+		var turn_to := Basis.looking_at(way, up_l)
+		axes = [WormholeSpace.combine(axes, turn_to.x), WormholeSpace.combine(axes, turn_to.y), WormholeSpace.combine(axes, turn_to.z)]
+		main.viewer.fly_at(l, n, axes, main.camera.transform.origin.y)
+		main._face_head()
+		way = Vector3(0.0, 0.0, -1.0)
+		reach = dist
+		g = sp.geodesic(l, n, WormholeSpace.combine(axes, way), dist, axes)
 	turn = _turned()
 	var C := sp.embed(g[0], g[1])
 	var e1 := sp.embed_vector(g[0], g[1], WormholeSpace.combine(g[2], turn.x)).normalized()
@@ -85,11 +109,11 @@ func _arrange() -> void:
 		main.renderer.set_objects(PackedVector4Array([C]), col)
 	else:
 		main.renderer.set_objects(PackedVector4Array(), PackedVector4Array(), PackedVector4Array([C]), PackedVector4Array([e1, e2]), col)
-	var at := Vector2(way.x, way.y) / -way.z + Vector2.from_angle(rng.randf() * TAU) * 0.8 * size / dist
+	var at := Vector2(way.x, way.y) / -way.z + (Vector2.from_angle(rng.randf() * TAU) * 0.8 * size / dist if at_hand else Vector2.ZERO)
 	var half := 0.5 * SIZE * PIXEL
 	var f := Vector4(at.x - half, at.x + half, at.y - half, at.y + half)
 	hmd.frusta = [f, f] as Array[Vector4]
-	name = "case %d: the head at l %.3f, a %s of %.3f m at %.2f m" % [k, l, "ball" if ball else "cube", size, dist]
+	name = "case %d: the head at l %.3f, a %s of %.3f m at %.2f m, the cylinder %.0f m long" % [k, l, "ball" if ball else "cube", size, dist, 2.0 * (sp.L - sp.fillet * 0.5 * PI)]
 
 
 func _next() -> void:
@@ -104,7 +128,7 @@ func _next() -> void:
 
 
 ## How far off the body the ray of a pixel of eye v passes (below nought: so deep in it), in pixels as wide as they are there. NAN: it is still in the throat
-## FAR on, and may come to it at any turn after that.
+## that far on, and may come to it at any turn after that.
 func _off(v: int, at: Vector2) -> float:
 	var sp := main.space
 	var f: Vector4 = hmd.frusta[v]
@@ -113,10 +137,9 @@ func _off(v: int, at: Vector2) -> float:
 	var eye: Transform3D = hmd.eyes[v]
 	var off := WormholeSpace.combine(head[2], eye.origin)
 	var g := sp.geodesic(head[0], head[1], off.normalized(), off.length(), head[2])
-	var ray := sp.ray(g[0], g[1], WormholeSpace.combine(g[2], eye.basis * to).normalized(), FAR, false, 1e-6)
+	var ray := sp.ray(g[0], g[1], WormholeSpace.combine(g[2], eye.basis * to).normalized(), FAR if k < HAND else 1.05 * reach + 5.0, false, 1e-6)
 	var end: Vector4 = ray[0][-1]
-	if absf(end.w) < sp.h - 1e-6 or Vector3(end.x, end.y, end.z).length() < sp.Rout:
-		return NAN
+	var inside := absf(end.w) < sp.h - 1e-6 or Vector3(end.x, end.y, end.z).length() < sp.Rout
 	var best := INF
 	for i in ray[0].size() - 1:
 		var p: Vector4 = ray[0][i] - body[0]
@@ -139,7 +162,7 @@ func _off(v: int, at: Vector2) -> float:
 				lo = u0
 		t = 0.5 * (lo + hi)
 		best = minf(best, _apart(p + t * on) / (maxf(lerpf(ray[1][i], ray[1][i + 1], t), 0.01) * PIXEL))
-	return best
+	return NAN if inside and best > 0.0 else best
 
 
 func _apart(p: Vector4) -> float:
@@ -158,6 +181,7 @@ func _judge(v: int) -> void:
 	for i in SIZE * SIZE:
 		on[i] = int(a[3 * i + 1] * 5 < a[3 * i + 2] * 2)
 	var edge: Array[int] = []
+	var slits: Array[int] = []
 	for y in range(2, SIZE - 2):
 		for i in range(y * SIZE + 2, y * SIZE + SIZE - 2):
 			var by := on[i - 1] + on[i + 1] + on[i - SIZE] + on[i + SIZE]
@@ -166,9 +190,14 @@ func _judge(v: int) -> void:
 					edge.append(i)
 			elif by > 0:
 				edge.append(i)
-				if by == 4 and _off(v, Vector2(i % SIZE + 0.5, y + 0.5)) < -OFF:
-					holes += 1
-					where.append("%s, eye %d, pixel (%d, %d): the body is missing" % [name, v, i % SIZE, y])
+				# (It is there to two sides of it: what was missing was a slit, a pixel wide and some long. Far round the throat a slit was finer than a pixel, one of it in some, and
+				# between the images of two turns are gaps as wide as those at hand, by the thousand: so there it is to be all round)
+				if by == 4 or k < HAND and (on[i - 1] and on[i + 1] or on[i - SIZE] and on[i + SIZE]):
+					slits.append(i)
+	for i in slits:
+		if _off(v, Vector2(i % SIZE + 0.5, i / SIZE + 0.5)) < -OFF:
+			holes += 1
+			where.append("%s, eye %d, pixel (%d, %d): the body is missing" % [name, v, i % SIZE, i / SIZE])
 	# (of images some pixels wide: those of far turns are finer, and there from one pixel to the next a ray goes round the throat by turns more)
 	edge = edge.filter(func(i: int) -> bool:
 		var near := 0
@@ -176,7 +205,8 @@ func _judge(v: int) -> void:
 			for x in range(-2, 3):
 				near += on[i + y * SIZE + x]
 		return near >= 9)
-	for j in mini(ASKED, edge.size()):
+	# (far round the throat a pixel's ray takes the processor a second)
+	for j in mini(ASKED, edge.size()) if k < HAND else 0:
 		var i := edge[rng.randi() % edge.size()]
 		var off := _off(v, Vector2(i % SIZE + 0.5, i / SIZE + 0.5)) * (1.0 if on[i] else -1.0)
 		if is_nan(off):
@@ -202,7 +232,7 @@ func _process(_delta: float) -> bool:
 		return false
 	U.check("no hole in a body at hand", holes == 0, "%d in %d pictures" % [holes, 2 * cases])
 	U.check("its outline is where its rays meet it", worst <= OFF, "%d pixels next to it asked, off by %.2f of a pixel at most" % [asked, worst])
-	U.check("there was enough of it", asked > 25 * cases, "%d" % asked)
+	U.check("there was enough of it", asked > 25 * mini(cases, HAND), "%d" % asked)
 	for w: String in where.slice(0, int(OS.get_environment("SAY")) if OS.get_environment("SAY") else 12):
 		print("    ", w)
 	U.finish(self, hmd)

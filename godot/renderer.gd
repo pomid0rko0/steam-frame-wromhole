@@ -21,7 +21,7 @@ const LINE_IMAGES := 6          # images drawn of the field lines
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const ARROW_SHADER := preload("res://shaders/arrows.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
-const ZONE_SHADER := preload("res://shaders/zone_bodies.gdshader")
+const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader")]
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
@@ -59,7 +59,7 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
-var zone_mat := ShaderMaterial.new()   # the bodies' in the zone (zone_bodies.gdshader)
+var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # the balls' and the cubes' in the zone (zone_bodies.gdshaderinc)
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var scene_mats: Array[ShaderMaterial] = []
@@ -72,11 +72,11 @@ var statics: Array[MeshInstance3D] = []
 # MultiMesh node has no indirect drawing), an instance a chunk's image FieldLines' LINE_LISTS found
 # drawn (body.gdshaderinc, ARROWS)
 var _line_mm: RID
-# the cells of the pictures of the bodies in the zone, drawn so too, as many as foveation's ZONE_CELLS counts
-var _cells_mm: RID
-var _cells_inst: RID
+# the cells of the pictures of the balls in the zone and of the cubes, drawn so too, as many as foveation's ZONE_CELLS counts
+var _cells_mm: Array[RID] = []
+var _cells_inst: Array[RID] = []
 var _cells_mesh_: ArrayMesh
-var _cells_set := false       # foveation has their draw command
+var _cells_set := false       # foveation has their draw commands
 var _line_inst: RID
 var _line_mesh: ArrayMesh
 var arrows_shown := false
@@ -109,11 +109,12 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 func _setup_materials() -> void:
 	floor_mat.shader = FLOOR_SHADER
 	floor_mat.render_priority = FLOOR_PRIORITY
-	zone_mat.shader = ZONE_SHADER
-	zone_mat.set_shader_parameter("view_far", Main.FAR)
-	zone_mat.set_shader_parameter("zone_cells", foveation.cells_tex)
-	zone_mat.set_shader_parameter("zone_ways", foveation.ways_tex)
-	zone_mat.set_shader_parameter("zone_halves", foveation.halves_tex)
+	for k in 2:
+		zone_mats[k].shader = ZONE_SHADERS[k]
+		zone_mats[k].set_shader_parameter("view_far", Main.FAR)
+		zone_mats[k].set_shader_parameter("zone_cells", foveation.cells_tex)
+		zone_mats[k].set_shader_parameter("zone_ways", foveation.ways_tex)
+		zone_mats[k].set_shader_parameter("zone_halves", foveation.halves_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -127,7 +128,7 @@ func _setup_materials() -> void:
 		m.set_shader_parameter("sheet", side)
 		scene_mats.append(m)
 	# what stands before or behind what the texture shows asks it (behind.gdshaderinc)
-	foveation.sample_mats = [floor_mat, zone_mat, arrow_mat]
+	foveation.sample_mats = [floor_mat, zone_mats[0], zone_mats[1], arrow_mat]
 	foveation.sample_mats.append_array(beam_mats)
 
 
@@ -167,11 +168,13 @@ func _ready() -> void:
 	_lines_set(line_chunks(space))
 	_line_inst = _indirect(_line_mm, arrow_mat)
 	_cells_mesh_ = _cells_mesh()
-	_cells_mm = RenderingServer.multimesh_create()
-	RenderingServer.multimesh_allocate_data(_cells_mm, int(LAYOUT.CELL_ROOM) / int(LAYOUT.ZONE_QUADS),
-			RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
-	RenderingServer.multimesh_set_mesh(_cells_mm, _cells_mesh_.get_rid())
-	_cells_inst = _indirect(_cells_mm, zone_mat)
+	for mat in zone_mats:
+		var mm := RenderingServer.multimesh_create()
+		RenderingServer.multimesh_allocate_data(mm, int(LAYOUT.CELL_ROOM) / int(LAYOUT.ZONE_QUADS),
+				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
+		RenderingServer.multimesh_set_mesh(mm, _cells_mesh_.get_rid())
+		_cells_mm.append(mm)
+		_cells_inst.append(_indirect(mm, mat))
 	arrow_mat.set_shader_parameter("line_view", field_lines.line_tex)
 	arrow_mat.set_shader_parameter("line_data", field_lines.line_data_tex)
 	arrow_mat.set_shader_parameter("line_list", field_lines.line_list_tex)
@@ -195,8 +198,9 @@ func _process(delta: float) -> void:
 	_lines_ready()
 	_lines_commands()
 	if not _cells_set:
-		var cmd := RenderingServer.multimesh_get_command_buffer_rd_rid(_cells_mm)
-		if cmd.is_valid():
+		var cmd: Array[RID] = []
+		cmd.assign(_cells_mm.map(RenderingServer.multimesh_get_command_buffer_rd_rid))
+		if cmd[0].is_valid() and cmd[1].is_valid():
 			foveation.set_cells(cmd)
 			_cells_set = true
 	if _warm > 0:
@@ -218,7 +222,7 @@ var _beam_set := []             # each hand's beam: its points, half widths and 
 
 ## Every material that reads geo_uniforms.gdshaderinc.
 func materials() -> Array[ShaderMaterial]:
-	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, zone_mat, arrow_mat]
+	var out: Array[ShaderMaterial] = [ball_mat, cube_mat, zone_mats[0], zone_mats[1], arrow_mat]
 	out.append_array(beam_mats)
 	out.append_array(scene_mats)
 	return out
@@ -281,9 +285,9 @@ func _exit_tree() -> void:
 	# the field lines' and the cells' instances and MultiMeshes (the RenderingServer's: no node frees them), and the
 	# MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest (MeshStorage::_multimesh_allocate_data)
 	var commands := _line_commands_old
-	for mm in [_line_mm, _cells_mm]:
+	for mm in [_line_mm] + _cells_mm:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	for r in [_line_inst, _line_mm, _cells_inst, _cells_mm]:
+	for r in [_line_inst, _line_mm] + _cells_inst + _cells_mm:
 		RenderingServer.free_rid(r)
 	for fx in [space_eyes, foveation, field_lines]:
 		fx.release()
@@ -454,7 +458,8 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
 	zone_rows.resize(int(LAYOUT.ZONE_BODY) * BODY_SLOTS)
-	zone_mat.set_shader_parameter("zone_body", zone_rows)
+	for mat in zone_mats:
+		mat.set_shader_parameter("zone_body", zone_rows)
 	foveation.set_zone(zone_rows, inz)
 	zone_count = inz
 	_upload_lens(lens_a, lens_b)
@@ -670,7 +675,7 @@ static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 
-## ZONE_QUADS cells, VERTEX.x the corner, VERTEX.y which (zone_bodies.gdshader).
+## ZONE_QUADS cells, VERTEX.x the corner, VERTEX.y which (zone_bodies.gdshaderinc).
 static func _cells_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
 	var idx := PackedInt32Array()
