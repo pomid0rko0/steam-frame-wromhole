@@ -123,6 +123,7 @@ uint zone_stretch_code(uint i, int k, uint v, uint bin, bool other, bool spins) 
 #define ZONE_BIN(code) (code >> 10 & 255u)
 // (a stretch of all its piece's way within reach by the profile: ZONE_NEAR)
 const uint ZONE_THROUGH = 1u << 18;
+const float ZONE_LONGER = 1.2;           // so much longer than what is within reach is the way that one of those is asked along
 // The body as the rays' planes have it: how far its centre is along the eye's direction and off it. Of its two sides, that of its centre and the other, each stretch is of
 // one: how far round that the planes that meet it go at the most, and how much nearer to the direction its centre comes in those
 struct ZoneBody {
@@ -328,7 +329,7 @@ void main() {
 	// How far off the body's centre a way goes by has one least place while the way bends within its reach by less than a radian. Next to a wider body for the bend it has more, on
 	// this turn or that, and of the span's three rays each may be next to it at another. Such a one is asked for all along the way that is within reach by the profile
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
-	float all_ = k == 4 ? 0.0 : through ? goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
+	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
 	uint bent = uint(max(ceil(0.5 * each_ * all_), 1.0));
 	NEAR_LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
@@ -420,6 +421,7 @@ void main() {
 	float s = 0.0, len;
 	float turn = of.z, tilt = 1.0;
 	bool by_turn = false;
+	vec2 ends = vec2(least, most);
 	if (k == 2) {
 		winds = clamp(2.0 * GEO_PI / max(z.cyl.x, 1e-6), 0.0, 1e4) * z.dl2;
 		// where it has turned by that; if none of the span's rays comes by at another turn, the place of it next to the body
@@ -446,10 +448,7 @@ void main() {
 			s -= (pl.x - psi) / (2.0 * geo_F(z.g.b, min(se.x * se.x, 0.5)).x);
 		}
 		s = clamp(s, min(st.x, st.y), max(st.x, st.y));
-		if (through) {
-			least = clamp(min(st.x, st.y), min(run.x, run.y), max(run.x, run.y));
-			most = clamp(max(st.x, st.y), min(run.x, run.y), max(run.x, run.y));
-		}
+		if (through) ends = clamp(vec2(min(st.x, st.y), max(st.x, st.y)), min(run.x, run.y), max(run.x, run.y));
 	}
 	if (k != 2) s = clamp(s, least, most);
 	// In the planes to the sides its centre comes nearer to the eye's direction, and so the place next to it is further on, or further back: first that of the furthest of those
@@ -477,12 +476,13 @@ void main() {
 	float next = s;
 	// (one call in a loop, here and below: the program has to be short, zone_point is long)
 	NEAR_LOOP for (int m = 0; m < (leg ? 5 : 3); m++) {
-		zone_point(z, k, m == 0 ? run.x : (m == 1 ? run.y : (m == 2 ? s : ((m == 3) == (k == 1) ? most : least))), p, dp, len);
+		zone_point(z, k, m == 0 ? run.x : (m == 1 ? run.y : (m == 2 ? s : ((m == 3) == (k == 1) ? ends.y : ends.x))), p, dp, len);
 		lens += len * vec3(m == 0, m == 1, m == 2);
 		whole += len * vec2(m == 3, m == 4);
 	}
 	vec2 on = lens.z + vec2(-window.x, window.y);
-	if (leg) on = through ? whole : clamp(on, whole.x, whole.y);
+	// (All along the way, and from some way before to some way past: where a fillet begins and ends goes from ray to ray as no parabola does, and that may be longer than a part. ZONE_LONGER)
+	if (leg) on = through ? whole + (least < 0.0 ? 0.5 * FOV_PIXEL * whole.y + 0.5 * (ZONE_LONGER - 1.0) * (whole.y - whole.x) : 0.0) * vec2(-1.0, 1.0) : clamp(on, whole.x, whole.y);
 	on.y = max(on.y, on.x + 2e-6 * parts);
 	// Through the way at Chebyshev's four places of the part
 	vec4 c0, c1, c2, c3;

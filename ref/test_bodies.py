@@ -101,6 +101,7 @@ COLOUR = 0.004               # one of 255
 MIXED = 0.014                # and of its light where a cube's dark edge is mixed over the pixel: a twentieth of that wider or narrower, a step of the screen's (zone_spread has it by the stretch)
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
 JOINTS = 200                 # so many places of each where two pieces of the way meet
+MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshaderinc): a cell is two flat triangles, over which its corners' numbers go
@@ -200,7 +201,7 @@ class Pixels:
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
-        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('room = g_prof.z + over - m.z * sign(winds) - at;', f'room = min(g_prof.z + over - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
+        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
             assert of in code['zone_cell']
             code['zone_cell'] = code['zone_cell'].replace(of, instead)
         self.every = program('#define ZONE_PASS', PIXEL)
@@ -606,7 +607,7 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
     l, N = tg.l_of(S, X), tg.normal4(S, X)
     k = np.clip((l + min(1.5, S.L)) / (2 * min(1.5, S.L)), 0, 1)
     k = k * k * (3 - 2 * k)
-    dark, across = 1.0, False
+    dark, darks, across = 1.0, [1.0], False
     if ball:
         n = (X - C) / size
     else:
@@ -628,14 +629,17 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
         # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever the images of all turns take less
         # than a third of a pixel: spans are a hundred times finer still there, and how fast a point goes is only as good as it is known over one)
         re, narrow = float(S.r(abs(el))), S.rho0 if S.Lc > 0 else S.rmin
-        across = max(np.delete(wide, f)) > 2.0 or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < APART
-        dark = min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f)
+        # (And within a hundredth of a pixel of the axis, on one pixel of the picture at most, how far across it a point is is less than the way there is known to)
+        across = max(np.delete(wide, f)) > 2.0 or math.sin(alpha) < 0.03 * APART or abs(alpha - (math.pi - math.asin(min(narrow / re, 1.0)))) < APART
+        darks = [min(0.45 + 0.55 * float(np.clip((1 - abs(box[j]) - 0.04) / max(by * wide[j], 1e-5) + 0.5, 0, 1)) for j in range(3) if j != f) for by in (1.0, 1.05)]
+        dark = darks[0]
     flat = lambda v: tg.unit(v - (v @ N) * N)
     n, sun, up = flat(n), flat(k * np.r_[LOOK['SUN_A'], 0] + (1 - k) * np.r_[LOOK['SUN_B'] * (-1, 1, 1), 0]), flat(np.array([0, 0, 1.0, 0]))
     zenith, horizon = (0.45 * (k * LOOK[v + '_A'] + (1 - k) * LOOK[v + '_B']) for v in ('ZENITH', 'HORIZON'))
     want = (horizon + (zenith - horizon) * (0.5 + 0.5 * (n @ up)) + 0.75 * LOOK['SUN'] * max(n @ sun, 0.0) + 0.25 * (1 - np.clip(-(n @ d), 0, 1)) ** 3)
     got = np.r_[np.array([o[0, 1]], 'f4').view('f2').astype(float), o[0, 3]]
-    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got, 0.45 < dark < 1.0
+    # (mixed is what a pixel a twentieth wider mixes too: MIXED)
+    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got, any(0.45 < v < 1.0 for v in darks)
 
 
 def nearest(S, sol, o, en, t):
@@ -775,6 +779,9 @@ def loses(S, passes, rng):
             deep = min(deep, -float(np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size))))
         # (half a pixel)
         if deep > max(GRAZE, 1.5 * APART * float(far[j])):
+            passes.slits = getattr(passes, 'slits', 0) + len(holes)
+            if S.rho0 < WITH_ROOM:
+                break
             out.append(f'{where}: {len(holes)} rays of {joints} may be in no piece of the way, and this one and those next to it go {deep:.4f} m into it: chi {holes[j, 0]:.10f} round {holes[j, 1]:.7f}')
             break
     met = np.flatnonzero(np.isfinite(way))
@@ -1018,11 +1025,14 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong += turned[0]
     if passes.full[0] and S.rho0 >= WITH_ROOM:
         wrong.append(f'{passes.full[0]} bodies had no room')
+    slits, joints = getattr(passes, 'slits', 0), getattr(passes, 'joints', 0)
+    if slits > MAX_SLITS * joints:
+        wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {getattr(passes, "joints", 0)} where two pieces of the way meet; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

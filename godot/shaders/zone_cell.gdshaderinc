@@ -75,21 +75,25 @@ const float ZONE_ON = 1e-4;     // m
 // The point is on the body to that, and next to the eye or in a narrow throat to a tenth of a pixel (pixel: how wide one is, radians; however far round, two rays go
 // no more than the throat's radius apart for each radian between them)
 float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
-// How far past where two pieces of the way meet each is still asked: x past it the two are x^2 / 2R apart, and that is a tenth of a pixel (pixel: how wide one is, radians; round the throat, where
-// it is the narrower: zone_near). Each has the point to a part of a pixel, and where the way goes into the body all but along its side that is far on: by both it was on the other
-float zone_over(float pixel, float way) { return sqrt(0.2 * g_prof.y * pixel * min(way, g_prof.x)) + 1e-4; }
-// Whether a body's point on the way next to it is on this piece: p from its centre, that c off w's axis (w by the body's axes) and up along it. piece: the side of w a fillet or a flat universe is
-// on, 0 of the cylinder; 1 in the zone's outer circle, -1 out of it, 0 of the cylinder; and in a flat universe -1 for what goes there, 1 for what comes from there, 0 past the zone.
+// Whether a point on the way next to a body is on this piece: 0; or how much farther on, by d's measure, the piece begins; or below 0. p from the body's centre, that c off w's axis (w by the
+// body's axes) and up along it. piece: the side of w a fillet or a flat universe is on, 0 of the cylinder; 1 in the zone's outer circle, -1 out of it, 0 of the cylinder; and in a flat
+// universe -1 for what goes there, 1 for what comes from there, 0 past the zone.
 // By the point itself, as a pixel's ray is on the one piece or the other: by how far on the way each ends, which goes as no parabola of the rays does, next to the ray that winds for ever ten turns on
-// two pieces were 10 cm apart, and a ball there had holes
-bool zone_here(vec4 p, vec4 d, vec4 c, float up, vec4 w, vec3 piece, float over) {
+// two pieces were 10 cm apart, and a ball there had holes. (over: each is asked so far past where they meet. They have the place to some hundredths of a pixel, and a ray that hardly goes along the
+// throat is in the body and out again within that)
+float zone_here(vec4 p, vec4 d, vec4 c, float up, vec4 w, vec3 piece, float over) {
 	vec4 at = p + c;
-	float along = dot(p, w), high = up + along, out_ = dot(at, at) - along * along;
-	return max(piece.x == 0.0 ? abs(high) - g_prof.z : g_prof.z - piece.x * high, 0.5 * piece.y * (out_ / g_prof2.x - g_prof2.x)) < over && piece.z * (dot(at, d) - along * dot(d, w)) >= 0.0;
+	float along = dot(p, w), on = dot(d, w), high = up + along, out_ = dot(at, at) - along * along, goes_out = dot(at, d) - along * on;
+	// how far past the cylinder's end it is, and past the zone's outer circle, and how fast it comes nearer to them
+	float past = piece.x == 0.0 ? abs(high) - g_prof.z : g_prof.z - piece.x * high, past_out = 0.5 * piece.y * (out_ / g_prof2.x - g_prof2.x);
+	if (piece.z * goes_out < 0.0) return -1.0;
+	if (max(past, past_out) < over) return 0.0;
+	return past > past_out ? past / (piece.x == 0.0 ? -sign(high) * on : piece.x * on) : -past_out * g_prof2.x / (piece.y * goes_out);
 }
 bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float t1, float pixel, vec4 c, vec4 w, vec3 piece, out vec4 p, out vec4 d, out float t) {
 	float half_ = abs(size), in_, out_, by = 0.0;
 	bool leaves = false, on = false, again = true;
+	int tries = 0;
 	t = t0;
 	for (int i = 0; i < 7; i++) {
 		// (and how it bends there)
@@ -106,24 +110,24 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		}
 		if (ZONE_CUBE(size)) {
 			// a cube is between two planes across each of its axes, and so along the normal of the space
-			vec4 g = 1.0 / (d + 1.7e-7), mid = -p * g, wide = half_ * abs(g), near = mid - wide, far = mid + wide;
-			g *= bends;
-			vec4 xn = near * g, xf = far * g;
+			vec4 per = 1.0 / (d + 1.7e-7), mid = -p * per, wide = half_ * abs(per), near = mid - wide, far = mid + wide, g = per * bends, xn = near * g, xf = far * g;
 			near -= near * clamp(xn, -0.25, 0.25);
 			far -= far * clamp(xf, -0.25, 0.25);
 			in_ = max(max(near.x, near.y), max(near.z, near.w));
 			out_ = min(min(far.x, far.y), min(far.z, far.w));
 			if (in_ > out_) {
-				// It goes by, but for two kinds of sides that it is all but along. By how it bends it may come in by one of these sooner than its line tells; and one it has gone out by, by
-				// less than a pixel, it may come in by again farther on: what is seen of the cube is from there on, and was a hole. So then it is asked from there
-				vec4 back = -0.5 * (1.0 + sqrt(max(1.0 + 4.0 * xf, 0.0))) / g, again_ = step(far, vec4(in_)) * step(vec4(0.0), back) * step(back, vec4(1.2 - t));
-				near = mix(mix(near, vec4(-1.2 - t), step(0.25, xn)), back, again_);
+				// It goes by, if it does by as much sooner and later as the rest of its bends may tell. But of two kinds of sides that it is all but along this says nothing. It may come in by one
+				// sooner than its line; and one it has gone out by, by less than a pixel, it may come in by again farther on: what is seen of the cube is from there on, and was a hole
+				vec4 back = -0.5 * (1.0 + sqrt(max(1.0 + 4.0 * xf, 0.0))) / g, again_ = step(far, vec4(in_)) * step(vec4(0.0), back) * step(back, vec4(1.2 - t)), third = abs(a3 * per);
+				far += abs(far) * (third * far * far + 2.0 * min(xf * xf, 0.0625));
+				vec4 soon = near - abs(near) * (third * near * near + 2.0 * min(xn * xn, 0.0625));
+				near = mix(near, back, again_);
+				soon = mix(mix(soon, vec4(-1.2 - t), step(0.25, xn)), back, again_);
 				far = mix(far, vec4(1.2 - t), again_);
+				if (tries > 1 || max(max(soon.x, soon.y), max(soon.z, soon.w)) > min(min(far.x, far.y), min(far.z, far.w)) + (tries > 0 ? 0.0 : 0.02)) return false;
 				in_ = max(max(near.x, near.y), max(near.z, near.w));
-				out_ = min(min(far.x, far.y), min(far.z, far.w));
-				if (in_ > out_ + (again ? 0.1 : 0.0)) return false;
-				again = false;
-				t = clamp(t + in_, -1.2, 1.2);
+				t = tries > 0 || abs(in_) < 1e-3 ? t1 : clamp(t + in_, -1.2, 1.2);
+				tries++;
 				continue;
 			}
 		} else {
@@ -153,16 +157,27 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		// (past the end of what is known of the way twice: it goes to the body from there on, or came from it)
 		float to = t + (leaves ? out_ : in_);
 		if (abs(to) > 1.2 && t * to > 1.44 - 1e-3) {
-			if (!again) return false;
+			if (!again) {
+				on = false;
+				break;
+			}
 			again = false;
 			t = t1;
 			continue;
 		}
 		t = clamp(to, -1.2, 1.2);
 	}
-	float way = m.x + t * m.w;
+	float way = m.x + t * m.w, later = way >= 0.0 ? zone_here(p, d, c, m.z, w, piece, 0.05 * pixel * way + 1e-4) : -1.0;
 	// (a number a GPU got wrong on the way here shows no colour that is none: it is in p too, and so that is not on the body)
-	return on && way >= 0.0 && abs(t) < 1.1 && zone_here(p, d, c, m.z, w, piece, zone_over(pixel, way));
+	if (later == 0.0) return on && abs(t) < 1.1;
+	if (later < 0.0) return false;
+	// It comes into the body before this piece begins, and is still in it there. The piece before shows that, and nearer; but each of the two has the way to a part of a pixel, and by the one before
+	// it may come in only on this. So this one shows it from there, or the pixel had neither: a slit where the pieces meet
+	t += later;
+	p = a0 + t * (a1 + t * (a2 + t * a3));
+	d = a1 + t * (2.0 * a2 + 3.0 * t * a3);
+	vec4 a = abs(p);
+	return abs(t) < 1.1 && (ZONE_CUBE(size) ? max(max(a.x, a.y), max(a.z, a.w)) : length(p)) < half_;
 }
 
 // Whether a ray may come under the floor before it comes to a point it has turned round the throat to by turned at the most: from the eye, its direction's z up,
@@ -186,10 +201,10 @@ bool zone_floor_may(float lift, float r, float up, float across, float turned) {
 // they come together. The metres from where the piece starts and the cylinder's other end bound it too. t: there it is entered then, about; last: past that turn it is not in it any more. n is by as much too early as the lowest point
 // may be off, and that may be many turns; sure: the first turn after a point that is in it. No turn from there to last is out of it
 const int ZONE_PLACES = 6, ZONE_HALVES = 7;
-bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, float room, float over, inout float n, inout float last, out float sure, out float t) {
+bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, float room, inout float n, inout float last, out float sure, out float t) {
 	// (the last place asked is so near the lowest point, and a little)
 	const float each = 2.2 / float(ZONE_PLACES - 1), near = 1.05 * each / float(1 << (ZONE_HALVES - 1));
-	float s = abs(size) * 1.0005 + 1e-4, start = max(m.y / len - over / abs(winds), 0.0) - m.x / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
+	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
 	sure = 1e20;
 	vec4 per = winds * w;
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
@@ -262,9 +277,9 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 	float t1 = t0 < 0.2 ? 0.6 : -0.6;
 	float each = abs(winds), n = 0.0, apart = 0.0, sure = 0.0, last = 0.0, len = 0.0;
 	if (each > 0.0) {
-		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.8 * abs(size) + 1.1 * on, over = zone_over(pixel, 1e9), room = g_prof.z + over - m.z * sign(winds) - at;
+		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.8 * abs(size) + 1.1 * on, room = g_prof.z - m.z * sign(winds) - at;
 		len = sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds);
-		n = max(ceil((-reach - at) / each), ceil(max(m.y / len - over / each, 0.0) - (m.x + m.w) / len));
+		n = max(ceil((-reach - at) / each), ceil((max(m.y, 0.0) - m.x - m.w) / len));
 		last = min(floor((reach - at) / each), floor((room + on) / each));
 		if (within) {
 			// Next to the ray that winds for ever it hardly moves along: it is in the body for many turns. So first some a fifth of its size apart are asked, and then between the one
@@ -273,7 +288,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((room - on) / each)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1 + 0.75 * a3, a2, m, winds, w, len, room, over, n, last, sure, t1)) return false;
+			if (!zone_first(size, a0, a1 + 0.75 * a3, a2, m, winds, w, len, room, n, last, sure, t1)) return false;
 		}
 	}
 	float first = n, before = n - 1.0, met = 1e9;
