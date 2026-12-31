@@ -68,8 +68,10 @@ it.
 The reviewer:
 
 - Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
-  otherwise `APPROVE`. In a cloud session use `COMMENT`: an approval from there would look
-  like the owner's. It does not lift the bot's `REQUEST_CHANGES`, which takes an agent on the PC.
+  otherwise `APPROVE`. With auto-merge on, `APPROVE` is the merge.
+- In a cloud session uses `COMMENT`: an approval from there would look like the owner's. `main`
+  does not count it. The approval, resolving threads and auto-merge take an agent on the PC: tell
+  the owner that the PR waits for one.
 - Opens a thread for each finding that must be settled before the merge, on a changed line or
   on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
   refuses threads outside the diff, and one such line rejects the entire review. For a place
@@ -125,8 +127,10 @@ left behind: run `tools/bot.sh author gh pr update-branch <N>`. Follow the PR un
 
 Leave auto-merge off for changes to `godot/` outside `godot/tests/`, `flake.nix` or
 `tools/export.sh`: the owner merges them or turns it on, unless they explicitly ask you to
-merge in chat. Leave it off too if the owner asks to keep the change on its branch. The owner
-triggers releases in Actions.
+merge in chat. Leave it off too if the owner asks to keep the change on its branch. Once on, it
+stays on, whatever is pushed later. Before a push that brings such a change into a PR with
+auto-merge, or adds to one where the owner turned it on, and as soon as the owner asks to wait,
+run `tools/bot.sh author gh pr merge <N> --disable-auto`. The owner triggers releases in Actions.
 
 Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
 the branch authors. Omit `commit_title` and `commit_message` from the merge API call or
