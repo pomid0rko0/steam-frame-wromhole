@@ -35,6 +35,7 @@ OFF = 2e-4, 6e-3, 0.35  # m a place is off a line, a share of that, and of its c
 WAY = 3e-3, 0.25        # m along it, and a share of what the place is off it, squared: an equipotential bends
 PULL = 1e-3, 2e-3       # of the pull, and g: a fiftieth of what the floor's thin lines are apart by
 REACH = 0.14            # m: nothing of a line is further off it
+COLOUR = 2              # steps of 255 of a colour's root, about as many of the screen's own: one is its rounding
 
 KERNEL = '''
 uniform int ask;
@@ -54,6 +55,10 @@ void main() {
 		vec2 n = normalize(sc.y * a.zw + sc.x * t.yz) * ((int(inp[I + 2].x) & 1) == 0 ? 1.0 : -1.0);
 		outp[O] = vec4(met ? 1.0 : 0.0, l, len, float(on));
 		outp[O + 1] = vec4(n, psi, 0.0);
+	} else if (ask == 2) {
+		// the roots of a pull's colours: the one looked up, and it itself
+		outp[O] = unpackUnorm4x8(hues[line_hue(a.x)]);
+		outp[O + 1] = vec4(sqrt(min(LINE_GLOW * look_grav_colour(look_grav_level(a.x)), vec3(1.0))), 0.0);
 	} else {
 		float r = geo_r(a.x), off, way;
 		vec2 F = look_field(a.x, r), across, along;
@@ -94,9 +99,9 @@ class Shader:
                 tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
             tex.use(unit)
             self.textures.append(tex)
-        self.arcs = ctx.buffer(reserve=4 * int(constant('NODES')) * int(constant('MOST')))
+        self.arcs = ctx.buffer(reserve=4 * int(constant('NODES')) * (int(constant('MOST')) + 1))
         self.arcs.bind_to_storage_buffer(2)
-        self.bound(ctx.compute_shader(source('LINE_ARCS'))).run(int(constant('MOST')))
+        self.bound(ctx.compute_shader(source('LINE_ARCS'))).run(int(constant('MOST')) + 1)
         ctx.memory_barrier()
         self.prog = self.bound(ctx.compute_shader(source('LINE_NONE', KERNEL)))
 
@@ -232,12 +237,24 @@ def line_checks(name, S, shader, rng):
     # the pull's floor: the middle of a long throat has next to none
     e = np.stack([np.abs(np.abs(o[:, 0, 1]) - off) / (OFF[0] + OFF[1] * off + OFF[2] * off**3), np.abs(o[:, 0, 2] - way) / (WAY[0] + WAY[1] * off**2), np.abs(o[:, 0, 3] - pull) / (PULL[0] * pull + PULL[1])], 1)
     # (half way between two lines either is the nearest)
-    bad = keep & ((o[:, 0, 0] != line) | (e > 1).any(1))
+    bad = keep & ((o[:, 0, 0] != line) | ~(e <= 1).all(1))
     wrong = [f'line {line[k]} at |l| {l[k]:.4f}, {math.degrees(a[k]):.1f} deg: {int(o[k, 0, 0])}; {1e3 * o[k, 0, 1]:.2f} mm off it, must be {1e3 * off[k]:.2f}; {o[k, 0, 2]:.4f} m along, {way[k]:.4f}; {o[k, 0, 3]:.5f} g, {pull[k]:.5f}'
              for k in np.flatnonzero(bad)]
     most = e[keep & ~bad].max(0)
     return int(not tg.check(f'{name}: the nearest line', not wrong and keep.sum() > PLACES / 2,
                             f'{keep.sum()} places by {len(np.unique(line[keep]))} lines, off by {most[0]:.2f}, along by {most[1]:.2f} and the pull by {most[2]:.2f} of what they may be; {len(wrong)} wrong' + ''.join('\n    ' + w for w in wrong[:8])))
+
+
+def colour_checks(name, S, shader, rng):
+    """The colour of a line where the pull is so strong, from the shader's table."""
+    pull = np.r_[0, np.exp(rng.uniform(math.log(1e-4), math.log(100), PLACES))]
+    rows = np.zeros((len(pull), 12))
+    rows[:, 0] = pull
+    o = shader.ask(2, rows)
+    off = np.abs(o[:, 0, :3] - o[:, 1, :3]).max(1) * 255
+    bad = np.flatnonzero(~(off <= COLOUR))
+    return int(not tg.check(f'{name}: the colour of a pull', not len(bad), f'{len(pull)} pulls, {off.max():.1f} steps of 255 off at the most, {len(bad)} over {COLOUR}'
+                            + ''.join(f'\n    {pull[k]:.4f} g: {off[k]:.1f} steps' for k in bad[:8])))
 
 
 def between_checks(name, S, shader, rng):
@@ -267,7 +284,7 @@ def throat(shape, lift, uploads, seed):
     rng, S = np.random.default_rng(seed), Space(rho0, R + 0.5 * length, R)
     curved.load({'profile': [rho0, R + 0.5 * length, R], 'lift': lift, 'size': [1, 1], 'balls': [], 'cubes': []})
     name, shader = f'radii {rho0:g}, {R:g}, {length:g} m long, centre {lift:g} m', Shader(uploads, lift)
-    return crossing_checks(name, S, shader, rng) + line_checks(name, S, shader, rng) + between_checks(name, S, shader, rng)
+    return crossing_checks(name, S, shader, rng) + line_checks(name, S, shader, rng) + colour_checks(name, S, shader, rng) + between_checks(name, S, shader, rng)
 
 
 def main(args):

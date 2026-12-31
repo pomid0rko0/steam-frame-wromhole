@@ -23,9 +23,9 @@ var th0: float
 var L: float
 var Rout: float
 var ka: float                   # w of the fillet's centre on the side l > 0: past it the space bends
-# gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_a,
+# gravity (see gravity_f): the coefficients of docs/gravity.md's f on the cylinder (grav_end = a e^(grav_k Lc) / 2,
 # grav_k) and in the flat universes (grav_beta); on the fillet a table, the sum of two solutions, grav_two of each
-var grav_a := 1.0
+var grav_end := 1.0
 var grav_k := 1.0
 var grav_beta := 0.0
 var grav_two := PackedFloat64Array([1.0, 0.0])
@@ -1383,16 +1383,13 @@ var _grav_one: Array[PackedFloat64Array] = []
 ## without one), and the numbers outside.
 func _grav_sum() -> void:
 	_spans = {}
-	var f := 1.0
-	var p := 0.0
-	if Lc > 0.0:
-		f = cosh(grav_k * Lc)
-		p = rho0 * rho0 * grav_k * sinh(grav_k * Lc)
-	var out := _grav_out(f, p)
-	var a := out[0]
+	# (over the cosh: that itself has no number in a long and narrow throat)
+	var p := rho0 * rho0 * grav_k * tanh(grav_k * Lc)
+	var out := _grav_out(1.0, p)
+	var f := 1.0 / out[0]
+	grav_end = f / (1.0 + exp(-2.0 * grav_k * Lc))
 	grav_beta = out[1]
-	grav_a = 1.0 / a
-	grav_two = PackedFloat64Array([f / a, p / a])
+	grav_two = PackedFloat64Array([f, p * f])
 
 
 ## What the solution with f and p at the fillet's start is outside: a (r + beta / r^2), [a, beta].
@@ -1447,7 +1444,7 @@ func gravity_table() -> Image:
 func numbers() -> PackedVector4Array:
 	var u0 := sin(0.5 * th0) * sin(0.5 * th0)
 	return PackedVector4Array([Vector4(rho0, fillet, Lc, L), Vector4(Rout, u0, rho0 + 2.0 * fillet * u0, th0),
-			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_a, grav_k, grav_beta - _beta_endless(), 0.0)])
+			Vector4(lift, grav_beta, 0.0, 0.0), Vector4(grav_end, grav_k, grav_beta - _beta_endless(), 0.0)])
 
 
 ## [f, df/dl] at l (docs/gravity.md's f). f is even, f' odd. On the fillet a cubic Hermite
@@ -1474,8 +1471,10 @@ func _pull(l: float) -> void:
 	_r = rho0 + fillet * (1.0 - cos(th))
 	_dr = signf(l) * sin(th)
 	if al <= Lc:
-		_f = grav_a * cosh(grav_k * al)
-		_df = sg * grav_a * grav_k * sinh(grav_k * al)
+		var near := grav_end * exp(grav_k * (al - Lc))
+		var back := exp(-2.0 * grav_k * al)
+		_f = near * (1.0 + back)
+		_df = sg * near * grav_k * (1.0 - back)
 		return
 	var x := (al - Lc) * GRAV_NODES / (L - Lc)
 	var i := mini(int(x), GRAV_NODES - 1)

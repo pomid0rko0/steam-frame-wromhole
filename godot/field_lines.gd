@@ -9,8 +9,8 @@ const TS_END := "field lines end"
 const MOST := 32                    # of them at most on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST. The app's throat has 7
 const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
 const TURNS := 6                    # its LINE_TURNS
-const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_nine", "line_texels", "line_own"]
-const LISTS := 6                    # its lists: the tiles, then the squares that TEXELS says, and the tiles of LINE_NINE
+const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
+const LISTS := 5                    # its lists: the tiles, then the squares that TEXELS says
 # the ways of the last pass, each with a list of its own: which of PASSES, and the shader's MORE
 const TEXELS := {"line_texels_one": ["line_texels", 1, false], "line_texels_more": ["line_texels", 2, true],
 		"line_own_one": ["line_own", 3, false], "line_own_more": ["line_own", 4, true]}
@@ -22,7 +22,7 @@ var _shaders := {}                  # PASSES -> RID
 var _pipes := {}
 var _sets := {}                     # set 1 of each
 var _arcs: RID                      # LineArcs, made last: with it all is there
-var _frame := []                    # LineRays, LineLists, LineHeads, LineKinds, LineNines
+var _frame := []                    # LineRays, LineLists, LineHeads
 var _groups: Array[RID] = []        # the dispatches of its tiles and of its squares: LineTileGroups, LineSquareGroups
 var _tiles_for := Vector2i.ZERO     # the texture's tiles across and down that _frame is for
 var _stale := true                  # the ways along the lines are another throat's
@@ -53,7 +53,7 @@ func _build() -> void:
 	var head := Foveation.pass_head(inc.call("geo") + "\n" + inc.call("look") + "\n" + inc.call("zone_way"))
 	for kind: String in PASSES:
 		var src := RDShaderSource.new()
-		src.source_compute = "#version 450\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n#define LINE_LISTS %d\n" % [kind.to_upper(), NODES, TURNS, MOST, LISTS] + head + "\n" + inc.call("field_lines")
+		src.source_compute = "#version 450\n#extension GL_EXT_control_flow_attributes : require\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n#define LINE_LISTS %d\n" % [kind.to_upper(), NODES, TURNS, MOST, LISTS] + head + "\n" + inc.call("field_lines")
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
@@ -68,7 +68,7 @@ func _build() -> void:
 		_pipes[way] = _rd.compute_pipeline_create(_shaders[TEXELS[way][0]], [more])
 	for k in 2:
 		_groups.append(_rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
-	_arcs = _rd.storage_buffer_create(4 * NODES * MOST)
+	_arcs = _rd.storage_buffer_create(4 * NODES * (MOST + 1))
 
 
 ## Everything this made on the GPU, as the app exits (Foveation.release).
@@ -116,7 +116,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_rd.free_rid(b)
 		var corners := 2 * (n.x + 1) * (n.y + 1)
 		var tiles := 2 * n.x * n.y
-		_frame = [16 * TURNS * corners, 4 * (LISTS + 34 * tiles), 8 * corners, 4 * tiles, 48 * tiles].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
+		_frame = [16 * TURNS * corners, 4 * (LISTS + 49 * tiles), 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
 		_tiles_for = n
 		_sets.clear()
 	_mutex.lock()
@@ -125,12 +125,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_mutex.unlock()
 	_rd.capture_timestamp(TS_BEGIN)
 	if stale:
-		_pass("line_arcs", Vector3i(MOST, 1, 1))
+		_pass("line_arcs", Vector3i(MOST + 1, 1, 1))
 	var views := mini(buffers.get_view_count(), 2)
 	_pass("line_rays", Vector3i(ceili((n.x + 1) / 8.0), ceili((n.y + 1) / 8.0), views))
 	_pass("line_tiles", Vector3i(ceili(n.x * n.y / 64.0), 1, views))
 	_listed(_groups[0], {"line_squares": ["line_squares", 0]})
-	_listed(_groups[1], {"line_nine": ["line_nine", 5]})
 	_listed(_groups[1], TEXELS)
 	_rd.capture_timestamp(TS_END)
 

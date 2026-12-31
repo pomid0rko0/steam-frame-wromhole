@@ -117,13 +117,14 @@ vec3 look_body(vec3 albedo, float nl, float up, float nv, float l) {
 #ifdef GRAVITY
 // f' and f / r of docs/gravity.md's f in the curved zone, at |l| = al, r = r(al); over: what they have over 1, y: 1 on the throat's cylinder and
 // down to nought along the fillet (1 - (r - rho0) / R).
-// On the cylinder f is a cosh(k l), on a fillet the two come by g_gravtab (WormholeSpace.gravity_table), and that of what differs from 1. g_grav = (a, k, beta less
+// On the cylinder f is a cosh(k l), on a fillet the two come by g_gravtab (WormholeSpace.gravity_table), and that of what differs from 1. g_grav = (a e^(k Lc) / 2, k, beta less
 // that of an endless cylinder).
 vec2 look_field_zone(float al, float r, out vec2 over, out float y) {
 	vec2 f;
 	if (al <= g_prof.z) {
-		float e = exp(g_grav.y * al);
-		f = 0.5 * g_grav.x * vec2(g_grav.y * (e - 1.0 / e), (e + 1.0 / e) / r);
+		// (from the cylinder's end inwards: e^(k l) itself has no number in a long and narrow throat)
+		float back = exp(-2.0 * g_grav.y * al);
+		f = g_grav.x * exp(g_grav.y * (al - g_prof.z)) * vec2(g_grav.y * (1.0 - back), (1.0 + back) / r);
 		over = f - 1.0;
 		y = 1.0;
 	} else {

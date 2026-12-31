@@ -10,6 +10,11 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const CASES := 80
+# And those that other seeds found, by where rng stood: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
+# with a bend of 24 cm; an arm-thin one had no field; and one where a ray a texel leaves some of the floor out
+const FOUND: Array[int] = [3158136088454095064, 6332458561664114172, -3868577609398324083, -4723882359865033826, -4672353013365679813]
+# Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong in
+# such a one (WormholeSpace._build_gravity: over the bend its two solutions come out the same to the last digits)
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SPECK := 0.1                         # a pixel this far off shows something else
@@ -20,12 +25,12 @@ var main: Main
 var hmd
 var rng := RandomNumberGenerator.new()
 var case := -1
-var cases := CASES
+var cases := CASES + FOUND.size()
 var only := -1                             # this case alone
 var frames := 0
 var mask := MeshInstance3D.new()           # the hidden part, drawn before all else, as Godot draws the runtime's
 var left_out := {}                         # by the foveation: texels of the pictures with it that no pass wrote, though a ray a texel does, and all it writes
-const UNWRITTEN := -60000.0                # no way, nor a line that far (below nought: field_lines.gdshaderinc): what the texels are cleared to before each picture
+const UNWRITTEN := 0.0                     # no way: what the texels are cleared to before each picture. No field line is drawn over it, being further
 const WAY := 0.01                          # a way this share of it off: the floor could come before a body that stands on it, or a body show through it
 const HAZE := 70.0                         # m: look.gdshaderinc's LOOK_HAZE, by which the floor and so its place is lost to sight
 const STRIDE := 5                          # of the texels across, those whose ways are compared: every place in a tile comes up
@@ -40,7 +45,7 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	rng.seed = int(args[0]) if not args.is_empty() else 1
 	if args.size() > 1:
-		cases = int(args[1])
+		cases = mini(int(args[1]), CASES)
 	if args.size() > 2:
 		only = int(args[2])
 	hmd = U.headset(0, 0.0, Vector2i(SIZE, SIZE))
@@ -91,7 +96,7 @@ func _arrange() -> void:
 	main.set_gravity_view(rng.randi_range(0, 2))
 	main.foveation.set_level([0, 1, 5][rng.randi_range(0, 2)])
 	main.foveation.probe_room = [0, 1 << 24][rng.randi_range(0, 1)]
-	_mask(rng.randf_range(0.6, 1.1) if case % 4 == 3 else 0.0)
+	_mask(rng.randf_range(0.6, 1.1) if case % 4 == 3 and case < CASES else 0.0)
 	var l := 0.0
 	var n := Vector3.ZERO
 	# as long as it takes: under the floor no eye is ever (Viewer.keep_head_up), and the rays are not made for one. Over a throat that is nearly all under
@@ -123,6 +128,8 @@ func _next() -> void:
 	frames = 0
 	case += 1
 	while case < cases:
+		if case >= CASES:
+			rng.state = FOUND[case - CASES]
 		_arrange()
 		if only < 0 or case == only:
 			return
@@ -194,8 +201,7 @@ func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> Vector3i:
 	for y in range(0, n.y, STRIDE):
 		for x in range(0, n.x, STRIDE):
 			var k := 4 * (y * n.x + x) + 3
-			# (a field line drawn over what the rays did not write makes that a way)
-			if absf(a[k]) == -UNWRITTEN:
+			if a[k] == UNWRITTEN:
 				continue
 			out.z += 1
 			if b[k] == UNWRITTEN:
@@ -252,7 +258,7 @@ func _process(_delta: float) -> bool:
 	_next()
 	if case < cases:
 		return false
-	if cases == CASES:
+	if cases > CASES:
 		U.check("tiles under the hidden part are left out, whatever the foveation", left_out.size() == 3 and left_out.values().all(func(n: Vector2i) -> bool:
 			return n.x > 0.02 * n.y), "texels, of those compared: %s" % left_out)
 	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off" % [cases, worst, worst_way])
