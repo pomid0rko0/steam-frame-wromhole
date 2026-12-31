@@ -2,7 +2,7 @@ extends SceneTree
 ## What a tile of texels takes from nine rays changes nothing in the picture, nor in the light's way each texel holds for what is drawn over it
 ## (foveation.gdshaderinc: PROBE and FILL), and no tile that shows a field line is taken for one without (field_lines.gdshaderinc: LINE_TILES). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
-## Random shapes of the throat, heights of its centre, places in and round the curved zone, ways to look and toys strewn in the flat
+## Random shapes of the throat, heights of its centre, up to 40 m over the floor and under it, places in and round the curved zone, a third of them all but in the field lines' plane, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
 ## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, and the field lines are looked for in every tile.
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
@@ -10,9 +10,11 @@ extends SceneTree
 
 const U := preload("res://tests/util.gd")
 const CASES := 80
-# And those that other seeds found, by where rng stood: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
-# with a bend of 24 cm; an arm-thin one had no field; one has a line past the picture's edge, over texels that no ray writes; and one the ring of light in the next tile
-const FOUND: Array[int] = [3158136088454095064, 6332458561664114172, -3868577609398324083, -4723882359865033826, -4672353013365679813, -1293867932801120736]
+# And those that other seeds found, by where rng stood, and apart if it had a say: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
+# with a bend of 24 cm; an arm-thin one had no field; one has a line past the picture's edge, over texels that no ray writes; one the ring of light in the next tile;
+# and three have the head on the floor by the lines' plane, with the throat's middle 9, 9 and 43 m under it, where a tile's corners do not agree which way round the light comes
+const FOUND: Array[Array] = [[3158136088454095064], [6332458561664114172], [-3868577609398324083], [-4723882359865033826], [-4672353013365679813], [-1293867932801120736],
+		[-8639280352915460111, -3161076771826304589], [7780685364240356352, -3059581927445700958], [-929121771553017370, 7333110269365247299]]
 # Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong where
 # the bend is 17 times as wide as the throat and more (issue #424)
 const SIZE := 480                          # an eye's pixels across
@@ -24,6 +26,7 @@ const SPECKS := 2                          # pixels so in a picture, at most: no
 var main: Main
 var hmd
 var rng := RandomNumberGenerator.new()
+var apart := RandomNumberGenerator.new()   # for the heights further than the zone is wide and the heads by the lines' plane: with it FOUND's cases stay what they were
 var case := -1
 var cases := CASES + FOUND.size()
 var only := -1                             # this case alone
@@ -45,8 +48,9 @@ var past_edge := Vector2i.ZERO             # texels past the pictures' edges, no
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	rng.seed = int(args[0]) if not args.is_empty() else 1
+	apart.seed = rng.seed
 	if args.size() > 1:
-		cases = mini(int(args[1]), CASES)
+		cases = mini(int(args[1]), cases)
 	if args.size() > 2:
 		only = int(args[2])
 	hmd = U.headset(0, 0.0, Vector2i(SIZE, SIZE))
@@ -90,6 +94,11 @@ func _arrange() -> void:
 	var length := exp(rng.randf_range(log(0.5), log(WormholeSpace.LENGTH_MAX))) if rng.randf() < 0.8 else 0.0
 	sp.set_profile(radius, 0.5 * length + fillet, fillet)
 	sp.lift = rng.randf_range(-1.0, 1.0) * sp.Rout
+	var asked := case < CASES or FOUND[case - CASES].size() > 1
+	var far := asked and apart.randf() < 0.4
+	var beside := asked and apart.randf() < 0.33
+	if far:
+		sp.lift = exp(apart.randf_range(log(sp.Rout), log(sp.Rout + 40.0))) * (1.0 if apart.randf() < 0.5 else -1.0)
 	main.renderer.upload_space()
 	main.renderer._lens_statics()
 	main.menu.visible = false
@@ -102,12 +111,22 @@ func _arrange() -> void:
 	var n := Vector3.ZERO
 	# as long as it takes: under the floor no eye is ever (Viewer.keep_head_up), and the rays are not made for one. Over a throat that is nearly all under
 	# the floor few places are left
-	while true:
+	while not far:
 		l = rng.randf_range(-1.0, 1.0)
 		l = signf(l) * (absf(l) * (sp.L + 2.0) if rng.randf() < 0.5 else minf(absf(l) * 3.0, sp.L))
 		n = Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		if beside:
+			n.x = apart.randfn() * 0.05 / sp.r(l)
+			n = n.normalized()
 		if sp.height(l, n) > 0.1:
 			break
+	if far:
+		# somewhere on the floor of either universe
+		var at := Vector3(apart.randfn() * (0.05 if beside else 5.0), apart.randf_range(-8.0, 8.0), 1.6 - sp.lift)
+		if at.length() < sp.Rout + 0.1:
+			at.y = sp.Rout + 2.0
+		l = (sp.L + at.length() - sp.Rout) * (1.0 if apart.randf() < 0.5 else -1.0)
+		n = at.normalized()
 	var f := WormholeSpace.orthonormalize([_unit4(n), _unit4(n), _unit4(n)])
 	# toys near the throat, down to a texel wide
 	var pos := PackedVector4Array()
@@ -130,7 +149,8 @@ func _next() -> void:
 	case += 1
 	while case < cases:
 		if case >= CASES:
-			rng.state = FOUND[case - CASES]
+			rng.state = FOUND[case - CASES][0]
+			apart.state = FOUND[case - CASES][-1]
 		_arrange()
 		if only < 0 or case == only:
 			return
@@ -224,6 +244,9 @@ func _ways_off(i: int, a: PackedFloat32Array, b: PackedFloat32Array) -> Vector4i
 			out.z += 1
 			if b[k] == UNWRITTEN:
 				out.y += 1
+				continue
+			# (no line is drawn in a tile under the hidden part, though its floor or sky may be)
+			if mask.visible and a[k] < 0.0 and b[k] > 0.0:
 				continue
 			var near := minf(a[k], b[k])
 			out.x += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
