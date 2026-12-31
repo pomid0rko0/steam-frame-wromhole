@@ -147,6 +147,7 @@ jobs:
       - uses: ./.github/actions/environment
       - run: nix develop -c python3 tools/test_ci_proof.py
       - run: tools/test_frame.sh
+      - run: tools/test_bot.sh
       - run: tools/test_export.sh
 
   stereo:

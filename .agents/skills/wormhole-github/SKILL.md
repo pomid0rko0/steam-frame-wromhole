@@ -5,6 +5,24 @@ description: Manage Wormhole VR issues, branches, commits, CI, reviews and pull 
 
 # GitHub workflow
 
+## Write as the bots
+
+On the PC and Frame, run every command that writes to GitHub through
+[`tools/bot.sh`](../../../tools/bot.sh): `tools/bot.sh reviewer` for [reviews](#review-on-the-pr),
+`tools/bot.sh author` for everything else, including issues, comments, `git push`, PRs, merges
+and CI reruns. Plain `gh` and `git push` act as the owner. Use them only to read. If the
+machine has no key, ask the owner to [add it](../../../README.md#боты-для-github) and do not
+write under their account.
+
+The bot's name says that an agent wrote the text. Add no signature or «Generated with» line,
+PR descriptions included.
+
+A cloud session has no keys and writes as the owner. There, end each issue body and each
+comment, review threads included, with the matching signature:
+
+- 🤖 *Написал Codex. На GitHub показан от имени владельца.*
+- 🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*
+
 ## Track the wish
 
 Use one chat and one branch per wish. Find the issue first. Create one for a new change
@@ -15,12 +33,6 @@ something named in an open issue, find the affected issues and update them.
 
 Use [the label definitions](../../../.github/labels.json) for area, difficulty, bugs and speed.
 Add new labels there. The Labels workflow applies them on main.
-
-GitHub shows issues and comments under the owner's account. End each issue body and each
-comment, review threads included, with the matching signature below.
-
-- 🤖 *Написал Codex. На GitHub показан от имени владельца.*
-- 🤖 *Написал Claude (Claude Code); на GitHub показан от имени владельца.*
 
 ## Work on the issue branch
 
@@ -33,9 +45,8 @@ starts on a different branch. Never push directly to `main`.
 Use Conventional Commits with Russian summaries.
 Commit as `Codex <codex@openai.com>` or `Claude <noreply@anthropic.com>` as appropriate.
 
-On the PC, gh comes from the flake. On Frame it lives at `~/.local/bin/gh`. Use
-`gh auth setup-git` when Git needs the owner's configured credentials. Cloud sessions push
-branches through their proxy.
+On the PC, gh comes from the flake. On Frame it lives at `~/.local/bin/gh`. Cloud sessions
+push branches through their proxy.
 
 ## Deliver and verify
 
@@ -54,8 +65,9 @@ notice a missing review or commits pushed after it. Check both yourself.
 
 The reviewer:
 
-- Submits one review of an exact SHA with the event `COMMENT`. GitHub refuses to approve or
-  request changes on your own PR, and all agents share the owner's account.
+- Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
+  otherwise `APPROVE`. In a cloud session use `COMMENT`: an approval from there would look
+  like the owner's. It does not lift the bot's `REQUEST_CHANGES`, which takes an agent on the PC.
 - Opens a thread for each finding that must be settled before the merge, on a changed line or
   on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
   refuses threads outside the diff, and one such line rejects the entire review. For a place
@@ -67,8 +79,9 @@ The reviewer:
 The author replies in the thread with the fixing commit or a reasoned objection and leaves the
 thread open. The reviewer checks the new SHA, submits a review of it the same way and resolves
 the threads it settles. If the reviewer is gone, another agent that did not write the change
-does this. Never resolve a thread to get a merge through. GitHub also lists every thread reply
-as a review with an empty body: only an entry with a verdict counts.
+does this: it acts as the same bot, so its verdict replaces the old one. GitHub lets the author
+bot resolve threads too. Never resolve a thread to get a merge through. GitHub also lists every
+thread reply as a review with an empty body: only an entry with a verdict counts.
 
 The repository is public. Never post the owner's private words, addresses or the contents of
 personal files. Leave experiments, scripts and long logs in `.wt/reports/` and post the
@@ -76,18 +89,18 @@ conclusion with its numbers and command. A message to another chat about a revie
 the link to it.
 
 ```bash
-# {"commit_id": "<SHA>", "event": "COMMENT", "body": "…",
+# {"commit_id": "<SHA>", "event": "REQUEST_CHANGES", "body": "…",
 #  "comments": [{"path": "…", "line": 12, "side": "RIGHT", "body": "…"}]}
-gh api "repos/{owner}/{repo}/pulls/<N>/reviews" --input review.json
+tools/bot.sh reviewer gh api "repos/{owner}/{repo}/pulls/<N>/reviews" --input review.json
 # a thread on a whole file
-gh api "repos/{owner}/{repo}/pulls/<N>/comments" -f commit_id=<SHA> -f path=<file> -f subject_type=file -F body=@finding.md
-# reply in a thread, by the id of its first comment
-gh api "repos/{owner}/{repo}/pulls/<N>/comments/<ID>/replies" -F body=@reply.md
+tools/bot.sh reviewer gh api "repos/{owner}/{repo}/pulls/<N>/comments" -f commit_id=<SHA> -f path=<file> -f subject_type=file -F body=@finding.md
+# the author's reply in a thread, by the id of its first comment
+tools/bot.sh author gh api "repos/{owner}/{repo}/pulls/<N>/comments/<ID>/replies" -F body=@reply.md
 # threads, then resolve one
 gh api graphql -F owner="{owner}" -F repo="{repo}" -F pr=<N> -f query='query($owner:String!,$repo:String!,$pr:Int!){
   repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{
     id isResolved path line originalLine comments(first:100){nodes{databaseId body}}}}}}}'
-gh api graphql -f id=<THREAD> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
+tools/bot.sh reviewer gh api graphql -f id=<THREAD> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
 ```
 
 ## Preserve the PR in main
@@ -113,6 +126,6 @@ triggers releases in Actions.
 
 Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
 the branch authors. Omit `commit_title` and `commit_message` from the merge API call or
-use `gh pr merge <N> --squash` without subject or body overrides. A custom message can
-drop the `Co-authored-by` trailers. After merging, check the resulting commit for the
+use `tools/bot.sh author gh pr merge <N> --squash` without subject or body overrides. A custom
+message can drop the `Co-authored-by` trailers. After merging, check the resulting commit for the
 PR title, full description and credit for each author, including the agent.
