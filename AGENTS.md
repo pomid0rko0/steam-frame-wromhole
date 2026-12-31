@@ -80,7 +80,7 @@ conditions, command and units. Remeasure before attributing a result to a differ
 Read the relevant skill before acting if the client has not loaded it. If a branch update
 changes these instructions or a skill, reread the changed rules before the affected action.
 
-- [GitHub](.agents/skills/wormhole-github/SKILL.md) — issues, branches, delivery, CI and merges.
+- [GitHub](.agents/skills/wormhole-github/SKILL.md) — issues, branches, reviews, delivery, CI and merges.
 - [Tests and builds](.agents/skills/wormhole-tests/SKILL.md) — dependencies, test runs and exports.
 - [Steam Frame](.agents/skills/wormhole-frame/SKILL.md) — device access, delivery, launch and verification.
 - [Diagnosis](.agents/skills/wormhole-diagnose/SKILL.md) — MCP, replay, logs and performance.
