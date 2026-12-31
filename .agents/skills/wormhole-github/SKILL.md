@@ -68,7 +68,9 @@ it.
 The reviewer:
 
 - Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
-  otherwise `APPROVE`. With auto-merge on, `APPROVE` is the merge.
+  otherwise `APPROVE`. With auto-merge on, `APPROVE` is the merge. Always send `commit_id`: then
+  GitHub refuses to approve a commit that is no longer the latest. Without it the approval would
+  go to code you have not read.
 - In a cloud session uses `COMMENT`: an approval from there would look like the owner's. `main`
   does not count it. The approval, resolving threads and auto-merge take an agent on the PC: tell
   the owner that the PR waits for one.
@@ -122,8 +124,10 @@ description. For any change in meaning or removal, state what the owner approved
 GitHub lets a PR into `main` only squashed, with the branch up to date, «Все проверки» green,
 every review thread resolved and the reviewer's approval. Once the title and description are
 final, turn on auto-merge with `tools/bot.sh author gh pr merge <N> --squash --auto`. GitHub
-then merges the PR as soon as all of that holds. It does not update a branch that `main` has
-left behind: run `tools/bot.sh author gh pr update-branch <N>`. Follow the PR until it is merged.
+then merges the PR as soon as all of that holds. Use it only for PRs into `main`: nothing guards
+other branches. GitHub does not update a branch that `main` has left behind, also while the PR
+waits for the owner: run `tools/bot.sh author gh pr update-branch <N>`, or merge `main` by hand
+if it conflicts. Follow the PR until it is merged.
 
 Leave auto-merge off for changes to `godot/` outside `godot/tests/`, `flake.nix` or
 `tools/export.sh`: the owner merges them or turns it on, unless they explicitly ask you to
