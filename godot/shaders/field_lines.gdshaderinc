@@ -34,51 +34,47 @@ layout(set = 1, binding = 1, std430) buffer LineRays {
 layout(set = 1, binding = 3, std430) buffer LineHeads {
 	uvec2 heads[];
 };
-// The tiles that may show a line, for LINE_SQUARES, by how many half turns there are to look at: one, two, or more; then the squares that may, for LINE_TEXELS: those with one half turn to show and those with more, and the same of those that need
-// rays of their own. The headset takes 128 squares at once and each waits for the one with the most. How many there are in each list, and they
+// The tiles that may show a line, for LINE_SQUARES, by how many half turns there are to look at; then the squares that may, for LINE_TEXELS: those with one half turn to show and those with
+// more, and the same of those that need rays of their own. The headset takes 128 at once and each waits for the one with the most. How many there are in each list, and they
 layout(set = 1, binding = 2, std430) buffer LineLists {
 	uint count[LINE_LISTS];
 	uint items[];
 } ll;
-// Each list's dispatch, of up to LIST_ROW groups of 64 a row: the tiles' in a buffer that LINE_TILES fills, the squares' in one that LINE_SQUARES does. Two, for the pass that such a
-// buffer dispatches may not have it for its own (Foveation's _stage has a copy made instead, and that costs the headset 0.02 ms each)
+// Their dispatches, of up to LIST_ROW groups of 64 a row, and how many groups that is: one for all the tiles' lists, in a buffer that LINE_TILES fills, and one for each of the squares', in one
+// that LINE_SQUARES does. Two buffers, for the pass that such a one dispatches may not have it for its own (Foveation's _stage has a copy made instead, and that costs the headset 0.02 ms each).
+// Each more dispatch costs it as much. So the tiles have one between them; the squares' passes are different programs, and sharing one is dearer
 #ifdef LINE_RAYS
-layout(set = 1, binding = 4, std430) buffer LineTileGroups { uint tile_groups[LINE_LISTS][4]; };
-layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 4, std430) buffer LineTileGroups { uint tile_groups[4]; };
+layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_groups[4][4]; };
 #elif defined(LINE_TILES) || defined(LINE_SQUARES)
-layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[LINE_LISTS][4]; };
+layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[][4]; };
 #endif
-#define LINE_TILE_LISTS 3u       // by how many half turns: one, two, more
-#define LINE_ONE_LIST 3u
-#define LINE_MORE_LIST 4u
+#define LINE_TILE_LISTS uint(LINE_TURNS)
+#define LINE_ONE_LIST LINE_TILE_LISTS
+#define LINE_MORE_LIST (LINE_TILE_LISTS + 1u)
 #define LINE_OWN_LISTS 2u        // so much after either of those
 #define LINE_OFF 0.4             // how much of the second differences at a tile's corners its squares may be off by
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
-// Where a list's items are: as many places as there are tiles for each of the tiles' three, 16 times that, filled by the squares' first two lists from either end, and 32 times that for the others. A tile: TILE_AT's,
+// Where a list's items are: as many places as there are tiles for each of the tiles' lists, 16 times that, filled by the squares' first two lists from either end, and 32 times that for the others. A tile: TILE_AT's,
 // TILE_EYE's, the half turns from the bit 21 on. A square: x | y << 12 | eye << 23 | the half turns << 24, enough for a texture of 8192 x 4096 texels; if it needs its own rays, after
 // that at which of them
 uint line_item(uint list, uint n) {
 	uvec2 nt = line_tiles_n(0u);
 	uint tiles = 2u * nt.x * nt.y;
-	return list < LINE_TILE_LISTS ? list * tiles + n : list == LINE_ONE_LIST ? 3u * tiles + n : list == LINE_MORE_LIST ? 19u * tiles - 1u - n
-			: list == LINE_ONE_LIST + LINE_OWN_LISTS ? 19u * tiles + 2u * n : 51u * tiles - 2u - 2u * n;
+	return list <= LINE_ONE_LIST ? list * tiles + n : list == LINE_MORE_LIST ? (LINE_TILE_LISTS + 16u) * tiles - 1u - n
+			: list == LINE_ONE_LIST + LINE_OWN_LISTS ? (LINE_TILE_LISTS + 16u) * tiles + 2u * n : (LINE_TILE_LISTS + 48u) * tiles - 2u - 2u * n;
 }
 #endif
-#ifdef LINE_SQUARES
-// Which of the tiles' lists. (Pushed: a copy of the pass for each would not fit the headset's instruction cache with the others)
-layout(push_constant, std430) uniform LineList {
-	uint line_list;
-};
-#endif
 #if defined(LINE_TILES) || defined(LINE_SQUARES)
-// Adds n to a list, and gives which the first of them is
-uint line_add(uint list, uint n) {
-	uint first = atomicAdd(ll.count[list], n), now = (first + n + 63u) / 64u;
+// Adds n, 64 at the most, to a list that a dispatch goes over, and gives which the first of them is. Each list has groups of its own
+uint line_add(uint list, uint n, uint dispatch) {
+	uint first = atomicAdd(ll.count[list], n);
 	// (only who starts a group says so: on the headset each such write to what all share costs as much as the rest of a tile)
-	if (now > (first + 63u) / 64u) {
-		atomicMax(groups[list][0], min(now, LIST_ROW));
-		atomicMax(groups[list][1], LIST_ROWS(first + n, 64u));
+	if ((first + n + 63u) / 64u > (first + 63u) / 64u) {
+		uint now = atomicAdd(groups[dispatch][3], 1u) + 1u;
+		atomicMax(groups[dispatch][0], min(now, LIST_ROW));
+		atomicMax(groups[dispatch][1], LIST_ROWS(now, 1u));
 	}
 	return first;
 }
@@ -347,9 +343,9 @@ void main() {
 	uvec2 at = gl_GlobalInvocationID.xy;
 	uint v = gl_GlobalInvocationID.z;
 	// the first pass empties the lists for the others: no items, no groups
-	if (at.x + at.y + v == 0u) for (int k = 0; k < LINE_LISTS; k++) {
-		ll.count[k] = 0u;
-		tile_groups[k] = square_groups[k] = uint[4](0u, 1u, 1u, 0u);
+	if (at.x + at.y + v == 0u) {
+		for (int k = 0; k < LINE_LISTS; k++) ll.count[k] = 0u;
+		tile_groups = square_groups[0] = square_groups[1] = square_groups[2] = square_groups[3] = uint[4](0u, 1u, 1u, 0u);
 	}
 	if (any(greaterThan(at, line_tiles_n(v)))) return;
 	uint corner = line_corner(at, v), row = uint(LINE_TURNS) * corner;
@@ -472,8 +468,8 @@ void main() {
 	if (turns == 0u) return;
 	vec3 mid, d1, d2, d3, d4;
 	if (tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4)) return;
-	uint list = uint(min(bitCount(turns), 3)) - 1u;
-	ll.items[line_item(list, line_add(list, 1u))] = xy.x | (xy.y << 10) | (v << 20) | (turns << 21);
+	uint list = uint(bitCount(turns)) - 1u;
+	ll.items[line_item(list, line_add(list, 1u, 0u))] = xy.x | (xy.y << 10) | (v << 20) | (turns << 21);
 }
 #endif
 
@@ -526,9 +522,15 @@ uint line_long(LineNumber ny, LineNumber nz, LineNumber ni, LineNumber ng, LineN
 	return line_bits(lessThanEqual(least, vec4(0.0))) | high & (one | axis);
 }
 void main() {
-	uint listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (listed >= ll.count[line_list]) return;
-	uint tile = ll.items[line_item(line_list, listed)], v = TILE_EYE(tile), may = tile >> 21;
+	// which of the lists this group is of. (The dispatch has groups past the last one's, that only fill its last row)
+	uint list = 0u, group = LIST_GROUP, count = ll.count[0];
+	[[dont_unroll]] while (group >= (count + 63u) / 64u && list < LINE_TILE_LISTS - 1u) {
+		group -= (count + 63u) / 64u;
+		count = ll.count[++list];
+	}
+	uint listed = 64u * group + gl_LocalInvocationIndex;
+	if (listed >= count) return;
+	uint tile = ll.items[line_item(list, listed)], v = TILE_EYE(tile), may = tile >> 21;
 	// A row each, a byte a square: at which half turns it may show a line. (Always its first is taken, and put last: Godot reads no shader that takes a vector's part by a number
 	// not known beforehand)
 	uvec4 kept = uvec4(0u);
@@ -575,7 +577,7 @@ void main() {
 	uvec4 any_ = LINE_ANY(kept), more_ = LINE_ANY(kept & (kept - any_)), own_ = LINE_ANY(kept & own * 0x01010101u), n;
 	#define LINE_COUNT(q) uint(dot(vec4(bitCount(q)), vec4(1.0)))
 	n = uvec4(LINE_COUNT(any_ & ~more_ & ~own_), LINE_COUNT(more_ & ~own_), LINE_COUNT(own_ & ~more_), LINE_COUNT(more_ & own_));
-	#define LINE_ADD(k, i) if (n[i] > 0u) n[i] = line_add(LINE_ONE_LIST + k, n[i]);
+	#define LINE_ADD(k, i) if (n[i] > 0u) n[i] = line_add(LINE_ONE_LIST + k, n[i], k);
 	LINE_ADD(0u, 0)
 	LINE_ADD(1u, 1)
 	LINE_ADD(2u, 2)

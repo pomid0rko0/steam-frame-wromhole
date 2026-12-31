@@ -8,11 +8,10 @@
 #include "res://shaders/fov_sample.gdshaderinc"
 uniform bool behind_lines = false;      // the field lines are shown (Renderer.set_gravity_view)
 #ifndef BEAM
-// A body, in the curved zone (ZONE) or seen straight, as long a way off as the light's: to, from the eye to the point; line: a line may be before it, ground: the floor may.
-// Nothing else can: the sky and the bodies out in the flat universes are past the zone, and its own images past the meshes' come later on the same ray (docs/geometry.md, «Хвост»). So without
-// either there is nothing to ask, and a dozen toys in the throat, or one at the eyes, do not pay for it.
-bool behind_background(vec3 to, bool line, bool ground, vec2 pixel, int v) {
-	if (!ground && !(behind_lines && line)) return false;
+// A body, in the curved zone or seen straight, as long a way off as the light's: to, from the eye to the point. ground: the floor may be before it, not a line only.
+// Nothing else can: the sky and the bodies out in the flat universes are past the zone, and its own images past the meshes' come later on the same ray (docs/geometry.md, «Хвост»). So the includer
+// asks only where the way there goes down to the floor or through the lines' surface (body.gdshaderinc: v_clear), and a dozen toys in the throat, or one at the eyes, do not pay for it.
+bool behind_background(vec3 to, bool ground, vec2 pixel, int v) {
 	vec4 w0 = texelFetch(fov_warp, ivec2(0, v), 0), w1 = texelFetch(fov_warp, ivec2(1, v), 0);
 	vec2 at = fov_place(pixel - w0.xy, w0, w1);
 	// Between texels the way is filtered as the colour is, or the line where they meet would be as jagged as the texels are coarse

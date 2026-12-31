@@ -11,11 +11,10 @@ const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
 const HUES := 4096                  # its LINE_HUES
 const TURNS := 6                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
-const LISTS := 7                    # its lists: three of tiles (SQUARES), then the squares that TEXELS says
-# Dispatches over lists: the pipeline, which of PASSES it is of, the list, and the shader's MORE. Those of one pipeline are told the list
-const SQUARES := [["line_squares", "line_squares", 0], ["line_squares", "line_squares", 1], ["line_squares", "line_squares", 2]]
-const TEXELS := [["line_texels_one", "line_texels", 3, false], ["line_texels_more", "line_texels", 4, true],
-		["line_own_one", "line_own", 5, false], ["line_own_more", "line_own", 6, true]]
+const LISTS := TURNS + 4            # its lists: the tiles', then the squares' for each of TEXELS
+# the ways of the last pass, each with a list and a dispatch of its own: which of PASSES, and the shader's MORE
+const TEXELS := {"line_texels_one": ["line_texels", false], "line_texels_more": ["line_texels", true],
+		"line_own_one": ["line_own", false], "line_own_more": ["line_own", true]}
 
 var foveation: Foveation            # its texture, eyes and warp
 
@@ -61,15 +60,15 @@ func _build() -> void:
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
-		if not TEXELS.any(func(way: Array) -> bool: return way[1] == kind):      # (theirs are below)
+		if not TEXELS.values().any(func(way: Array) -> bool: return way[0] == kind):      # (theirs are below)
 			_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
-	for way: Array in TEXELS:
+	for way: String in TEXELS:
 		var more := RDPipelineSpecializationConstant.new()
 		more.constant_id = 0
-		more.value = way[3]
-		_pipes[way[0]] = _rd.compute_pipeline_create(_shaders[way[1]], [more])
-	for k in 2:
-		_groups.append(_rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
+		more.value = TEXELS[way][1]
+		_pipes[way] = _rd.compute_pipeline_create(_shaders[TEXELS[way][0]], [more])
+	for dispatches: int in [1, TEXELS.size()]:
+		_groups.append(_rd.storage_buffer_create(16 * dispatches, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
 	_arcs = _rd.storage_buffer_create(4 * (HUES + NODES * MOST))
 
 
@@ -118,7 +117,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 			_rd.free_rid(b)
 		var corners := 2 * (n.x + 1) * (n.y + 1)
 		var tiles := 2 * n.x * n.y
-		_frame = [16 * TURNS * corners, 4 * (LISTS + 51 * tiles), 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
+		_frame = [16 * TURNS * corners, 4 * (LISTS + (TURNS + 48) * tiles), 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
 		_tiles_for = n
 		_sets.clear()
 	_mutex.lock()
@@ -131,7 +130,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var views := mini(buffers.get_view_count(), 2)
 	_pass("line_rays", Vector3i(ceili((n.x + 1) / 8.0), ceili((n.y + 1) / 8.0), views))
 	_pass("line_tiles", Vector3i(ceili(n.x * n.y / 64.0), 1, views))
-	_listed(_groups[0], SQUARES)
+	_listed(_groups[0], {"line_squares": ["line_squares"]})
 	_listed(_groups[1], TEXELS)
 	_rd.capture_timestamp(TS_END)
 
@@ -144,14 +143,14 @@ func _pass(kind: String, groups: Vector3i) -> void:
 	_rd.compute_list_end()
 
 
-## Dispatches over lists that do not wait for each other.
-func _listed(groups: RID, ways: Array) -> void:
+## Pipelines over lists that do not wait for each other, each with the next of the dispatches: which of PASSES each is of.
+func _listed(groups: RID, ways: Dictionary) -> void:
 	var cl := _rd.compute_list_begin()
-	for way: Array in ways:
-		_bind(cl, way[1], way[0])
-		if ways == SQUARES:
-			_rd.compute_list_set_push_constant(cl, PackedInt32Array([way[2]]).to_byte_array(), 4)
-		_rd.compute_list_dispatch_indirect(cl, groups, 16 * way[2])
+	var at := 0
+	for way: String in ways:
+		_bind(cl, ways[way][0], way)
+		_rd.compute_list_dispatch_indirect(cl, groups, at)
+		at += 16
 	_rd.compute_list_end()
 
 
