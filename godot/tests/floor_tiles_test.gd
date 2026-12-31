@@ -194,7 +194,8 @@ func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> Vector3i:
 	for y in range(0, n.y, STRIDE):
 		for x in range(0, n.x, STRIDE):
 			var k := 4 * (y * n.x + x) + 3
-			if a[k] == UNWRITTEN:
+			# (a field line drawn over what the rays did not write makes that a way)
+			if absf(a[k]) == -UNWRITTEN:
 				continue
 			out.z += 1
 			if b[k] == UNWRITTEN:
