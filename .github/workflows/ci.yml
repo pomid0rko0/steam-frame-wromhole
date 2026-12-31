@@ -1,8 +1,9 @@
-# A trial of issue #77, not for main: the whole sample of pictures of the bench's flight (trial/lists.sh) on lavapipe, shared out over machines; each has pictures of every round.
+# A trial of issue #77, not for main: the pictures under which the PC's card hung on 31.12.2026 (the flight's second way, a split pass, 2160 px), one after another as they were then, on
+# lavapipe, with the time each took. One Godot a machine, so that the times can be compared.
 name: CI
 on:
   push:
-    branches: ['test/77-sample-full']
+    branches: ['test/77-sample-split']
 permissions:
   contents: read
 concurrency:
@@ -12,34 +13,26 @@ defaults:
   run:
     shell: bash
 jobs:
-  sample:
-    name: Часть ${{ matrix.part }}
+  split:
+    name: Отрезок ${{ matrix.chunk }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 5
       matrix:
-        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71]
+        chunk: [8, 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
           . trial/lists.sh
-          mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo
-          one() { nix develop -c env HMD=frame SIZE=2160 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=9000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
-          # parts 0 to 63 have the flight's first way, 64 to 71 its second; two Godots each
-          for q in 0 1; do
-            if [ ${{ matrix.part }} -lt 64 ]; then one w0 0 $SAMPLE0 $((${{ matrix.part }} * 2 + q)) 128 &
-            else one w1 1 $SAMPLE1 $(((${{ matrix.part }} - 64) * 2 + q)) 16 & fi
-            sleep 5
-          done
-          wait
-          echo "$((SECONDS - start)) s" | tee out/machine.${{ matrix.part }}.txt
-          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = 2 ]
+          mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo | tee out/machine.${{ matrix.chunk }}.txt
+          nix develop -c env HMD=frame SIZE=2160 WAY=1 KS=$SAMPLE1 CHUNK=${{ matrix.chunk }} CHUNKS=16 LIMIT=9000 trial/one.sh w1.${{ matrix.chunk }}
+          echo "$((SECONDS - start)) s" | tee -a out/machine.${{ matrix.chunk }}.txt
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: part-${{ matrix.part }}
+          name: chunk-${{ matrix.chunk }}
           path: out/

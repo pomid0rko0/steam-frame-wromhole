@@ -29,6 +29,11 @@ func _initialize() -> void:
 	# every PARTS-th of them, from PART: each machine has pictures of every round
 	if OS.has_environment("PARTS"):
 		ks = range(int(OS.get_environment("PART")), ks.size(), int(OS.get_environment("PARTS"))).map(func(i: int) -> int: return ks[i])
+	# or one after another, the CHUNK-th of CHUNKS: with the changes of round between them as they were
+	if OS.has_environment("CHUNKS"):
+		var c := int(OS.get_environment("CHUNK"))
+		var n := int(OS.get_environment("CHUNKS"))
+		ks = ks.slice(ks.size() * c / n, ks.size() * (c + 1) / n)
 	if OS.get_environment("ODD") == "1":        # the red body's only
 		ks = ks.filter(func(k: int) -> bool: return k % 2 == 1 and fposmod(k / 72.0, 48.0) >= 40.0)
 	if OS.get_environment("HMD") == "frame":        # the Steam Frame's own eyes (.wt/reports/340/one_eye_set.gd)
@@ -77,6 +82,7 @@ func _each() -> void:
 			img.convert(Image.FORMAT_RGB8)
 			img.save_png("%s/%d_%s.png" % [OS.get_environment("SAVE"), ks[at - 1], "lr"[e]])
 	if at < ks.size():
+		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0)
 		scene.show(ks[at])
 		var hp: Array = main._head_pose
 		lowest = minf(lowest, main.space.height(hp[0], hp[1]))
