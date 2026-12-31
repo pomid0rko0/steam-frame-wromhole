@@ -819,7 +819,7 @@ def apart_at_joint(S, el, chi, way, point, curves):
     if abs(l - S.Lc) < past:
         past, by = abs(l - S.Lc), np.array([0.0, 0.0, 0.0, 1.0])
         over = min(over, (0.6 * S.R * S.rho0 * off[0][2][3] ** 2 * wide) ** (1 / 3) + 1e-4)
-    if past > over:
+    if past > 1e-4:
         return None
     return (abs((off[0][1] - off[1][1]) @ by) / over if len(off) > 1 and off[1][0] < 0.1 * way + over else math.inf), wide
 

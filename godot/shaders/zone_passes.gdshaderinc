@@ -348,7 +348,7 @@ void main() {
 		float turn = body_at + each * ceil((ends.x - over - body_at) / each);
 		if (!(turn + less <= ends.y)) continue;
 		if (through) {
-			float parts = clamp(ceil(2.0 * turns / 1.2), 1.0, 8.0);
+			float parts = clamp(ceil(2.0 * turns / 1.2), 1.0, 64.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | ZONE_THROUGH, vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, 0.0), vec3(0.0), bent);
 		} else if (k == 2) {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by one of them, and each pixel takes its own (zone_cell)
@@ -389,7 +389,7 @@ void main() {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
 			vec2 xs = zone_places_of(turn + less, turn + over, from, to);
 			if (xs.x >= xs.y) continue;
-			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 8.0);
+			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 64.0);
 			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false), vec3(mix(xs.x, xs.y, m / parts), mix(xs.x, xs.y, (m + 1.0) / parts), turn), vec3(0.0), bent);
 		}
 	}
@@ -745,14 +745,18 @@ void main() {
 			// (the rays to the span's edges are turned about the eye's direction too, and are further off it)
 			float off = q.side + p0.y + s * (p1.y + s * p2.y), wider = abs(off) + abs(across.y), per = 1.0 / dot(d, d), over = 1.7320508 * size * sqrt(per);
 			// the edges of what the rays are off, and how much more that may be to the cube's ends: the ways part there, and bend
-			vec3 g[7];
+			vec3 g[8];
 			g[0] = across.x * to_en + across.y * T + across.z * to_w;
 			g[1] = h * wider * F;
 			g[2] = over * (x1.x * to_en + x1.y * T + x1.z * to_w);
-			g[3] = over * h * (p1.y + 2.0 * s * p2.y) * F;
+			// (and as they are turned about the eye's direction so is how they go)
+			float turned_ = over * (abs(p1.y + 2.0 * s * p2.y) + abs(x1.y));
+			g[3] = h * turned_ * F;
 			g[4] = over * over * o2;
-			g[5] = 0.5 * h * h * wider * T;
+			g[5] = 0.5 * h * h * (wider + turned_) * T;
 			g[6] = free * to_w;
+			// (a line across the way that is made of numbers with no digits left goes along it too, and there the way itself is long: of a span a ten thousandth of a radian wide such a one hid the cube)
+			g[7] = over * d;
 			vec3 lines[5];
 			lines[0] = cube ? vec3(0.0, d.z, -d.y) : P - dot(P, d) * per * d;
 			lines[1] = vec3(-d.z, 0.0, d.x);
@@ -766,7 +770,7 @@ void main() {
 			bool apart = over_floor && least * g_prof2.z > g_lift && came > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3);
 			for (int j = 0; j < 5; j++) {
 				float r = size * (cube ? abs(lines[j].x) + abs(lines[j].y) + abs(lines[j].z) : length(lines[j])) + bow * length(lines[j]);
-				for (int l = 0; l < 7; l++) r += abs(dot(g[l], lines[j]));
+				for (int l = 0; l < 8; l++) r += abs(dot(g[l], lines[j]));
 				apart = apart || abs(dot(P, lines[j])) > r;
 			}
 			// where the middle ray is at the two ends, and how far off that the others are
