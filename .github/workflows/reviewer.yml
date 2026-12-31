@@ -1,0 +1,22 @@
+# The reviewer bot opens no PRs. The author bot could approve one, and a change would get into main that
+# nobody but its writer has read. GitHub has a single right for opening PRs and reviewing them, so it
+# can't forbid the first alone, and tools/bot.sh doesn't see every way to do it: this closes such a PR
+# as soon as it is there.
+name: Reviewer
+on:
+  pull_request:
+    types: [opened, reopened]
+permissions:
+  pull-requests: write
+jobs:
+  close:
+    name: Рецензент не открывает PR
+    if: github.event.pull_request.user.login == 'wormhole-vr-reviewer[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr close "$PR" --comment 'Закрыто автоматически. PR открывает автор, `tools/bot.sh author gh pr create`, а рецензент его проверяет.'

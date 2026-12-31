@@ -10,9 +10,15 @@ description: Manage Wormhole VR issues, branches, commits, CI, reviews and pull 
 On the PC and Frame, run every command that writes to GitHub through
 [`tools/bot.sh`](../../../tools/bot.sh): `tools/bot.sh reviewer` for [reviews](#review-on-the-pr),
 `tools/bot.sh author` for everything else, including issues, comments, `git push`, PRs, merges
-and CI reruns. Plain `gh` and `git push` act as the owner. Use them only to read. If the
-machine has no key, ask the owner to [add it](../../../README.md#боты-для-github) and do not
-write under their account.
+and CI reruns. If the machine has no key, ask the owner to
+[add it](../../../README.md#боты-для-github) and do not write under their account.
+
+On the PC, take `gh` from the flake: `nix develop -c gh`. Without the script it can only read. An
+app may offer an agent another `gh`, which is logged in as the owner: do not use it. On Frame the
+only `gh`, `~/.local/bin/gh`, is the owner's too: read with it. A hook on the PC refuses an
+agent's `git push`. A refusal means that the command went around the bots. Repeat it through the
+script and do not look for another way in. Repository settings are out of the bots' reach: ask
+the owner.
 
 The bot's name says that an agent wrote the text. Add no signature or «Generated with» line,
 PR descriptions included.
@@ -45,8 +51,7 @@ starts on a different branch. Never push directly to `main`.
 Use Conventional Commits with Russian summaries.
 Commit as `Codex <codex@openai.com>` or `Claude <noreply@anthropic.com>` as appropriate.
 
-On the PC, gh comes from the flake. On Frame it lives at `~/.local/bin/gh`. Cloud sessions
-push branches through their proxy.
+Cloud sessions push branches through their proxy.
 
 ## Deliver and verify
 
@@ -65,7 +70,8 @@ finding posted as a thread block the merge by themselves, even after the chats a
 commit drops the approval and needs another review. Bringing in `main` without conflicts keeps
 it.
 
-The reviewer:
+The reviewer bot opens no PRs and pushes nothing: GitHub closes the PR and refuses the push. The
+reviewer:
 
 - Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
   otherwise `APPROVE`. With auto-merge on, `APPROVE` is the merge. Always send `commit_id`: then

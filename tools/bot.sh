@@ -2,7 +2,11 @@
 # Runs a command that writes to GitHub as one of the project's two bots (GitHub Apps), not as the owner.
 #   tools/bot.sh author <command...>     gh, git push or a script with them, as the bot that makes changes
 #   tools/bot.sh reviewer <command...>   as the one that reviews them: GitHub lets nobody approve
-#                                        their own PR, so a change and its review need two
+#                                        their own PR, so a change and its review need two. It pushes
+#                                        nothing, and GitHub closes a PR that it opens (reviewer.yml)
+#   tools/bot.sh read <command...>       with a token that can't write: what gh of flake.nix does by
+#                                        itself, so that an agent that forgot the bots gets a refusal
+#                                        and does not write as the owner
 #   tools/bot.sh add <author|reviewer> <App ID> <key.pem>
 #                                        once on each machine: tries the bot's key and moves it to KEYS.
 #                                        How to make the bots: README, «Боты для GitHub»
@@ -13,14 +17,23 @@
 set -euo pipefail
 usage() { sed -n '/^#   tools/,/^# A bot/{/^# A bot/d;s/^# //p}' "$0" >&2; exit 2; }
 case ${1:-} in
-	author|reviewer) [ $# -ge 2 ] || usage; role=$1 ;;
+	author|reviewer|read) [ $# -ge 2 ] || usage; role=$1 ;;
 	add) [ $# = 4 ] && [[ $2 =~ ^(author|reviewer)$ && $3 =~ ^[0-9]+$ ]] || usage; role=$2 ;;
 	*) usage ;;
 esac
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-. "$ROOT/tools/repo.sh"
+# In flake.nix's shell already, this file may be its gh's copy, with no tree around it.
+if [ -z "${WORMHOLE_SHELL:-}" ]; then
+	ROOT=$(cd "$(dirname "$0")/.." && pwd)
+	. "$ROOT/tools/repo.sh"
+fi
 KEYS=${XDG_CONFIG_HOME:-$HOME/.config}/wormhole-vr/bots
-repo=$(git -C "$ROOT" remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
+repo=pomid0rko0/steam-frame-wromhole
+rights=()   # all that the bot has
+key=$role
+if [ $role = read ]; then
+	key=author
+	for r in actions checks contents issues pull_requests statuses; do rights+=(-f "permissions[$r]=read"); done
+fi
 
 base64url() { base64 -w0 | tr '+/' '-_' | tr -d =; }
 # as_app <App ID> <key> <gh api's arguments...>: asks GitHub as the app itself, by a pass signed with its
@@ -40,7 +53,7 @@ token() {
 		echo "no access for the bot $role, why is above. Not Found: it is not installed on $repo" >&2
 		return 1
 	}
-	as_app "$1" "$2" -X POST "app/installations/$place/access_tokens" -f "repositories[]=${repo#*/}" --jq "$3"
+	as_app "$1" "$2" -X POST "app/installations/$place/access_tokens" -f "repositories[]=${repo#*/}" "${rights[@]}" --jq "$3"
 }
 
 if [ "$1" = add ]; then
@@ -55,8 +68,8 @@ if [ "$1" = add ]; then
 	exit
 fi
 
-[ -r "$KEYS/$role/key.pem" ] || { echo "no key of the bot $role on this machine: README, «Боты для GitHub»" >&2; exit 1; }
-GH_TOKEN=$(token "$(cat "$KEYS/$role/id")" "$KEYS/$role/key.pem" .token)
+[ -r "$KEYS/$key/key.pem" ] || { echo "no key of the bot $key on this machine: README, «Боты для GitHub»" >&2; exit 1; }
+GH_TOKEN=$(token "$(cat "$KEYS/$key/id")" "$KEYS/$key/key.pem" .token)
 [ -n "$GH_TOKEN" ] || { echo "GitHub gave no token for the bot $role" >&2; exit 1; }   # without one gh takes the owner's login
 export GH_TOKEN
 # git: over HTTPS with this token alone (the empty helper drops those of the owner's own settings).
@@ -66,4 +79,5 @@ export GIT_CONFIG_COUNT=3
 export GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=git@github.com:
 export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1=
 export GIT_CONFIG_KEY_2=credential.https://github.com.helper GIT_CONFIG_VALUE_2='!gh auth git-credential'
+[ $role = author ] || GIT_CONFIG_VALUE_2='!echo "only tools/bot.sh author pushes" >&2; echo quit=1; :'
 exec "${@:2}"
