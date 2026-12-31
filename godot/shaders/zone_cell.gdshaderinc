@@ -177,7 +177,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	p = a0 + t * (a1 + t * (a2 + t * a3));
 	d = a1 + t * (2.0 * a2 + 3.0 * t * a3);
 	vec4 a = abs(p);
-	return abs(t) < 1.1 && (ZONE_CUBE(size) ? max(max(a.x, a.y), max(a.z, a.w)) : length(p)) < half_;
+	return abs(t) < 1.1 && (ZONE_CUBE(size) ? max(max(a.x, a.y), max(a.z, a.w)) : length(p)) < half_ + zone_near(way, pixel);
 }
 
 // Whether a ray may come under the floor before it comes to a point it has turned round the throat to by turned at the most: from the eye, its direction's z up,
