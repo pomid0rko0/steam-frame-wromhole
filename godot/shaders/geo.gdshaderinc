@@ -589,13 +589,16 @@ void geo_exit_at(vec3 en, vec3 t, float b, float turn, out vec3 pos, out vec3 di
 // zone's ball), where it bends as the root of g. A texel takes the way between its row's two nodes
 // about it, linearly in x. Where the cell between them is good (geo_xt_good) the ray half way
 // between is off that line by at most GEO_XTOL, a few times the way's own error in float32, which
-// alone then fails no cell. The others lie next to d = 0, within what x resolves: within a micrometre of the
-// photon sphere, where a ray turns by a radian more or less for a fraction of that, so any turn is as right;
-// and farther from it the line is off by a hundredth of a radian at most, there a millionth of a radian of the view.
-// ref/test_gpu.py holds both against float64. So no pass works a ray's way out by itself: that code, for next to
-// no ray, made the passes too long for the headset's cache of instructions, and they took up to two thirds longer.
+// alone then fails no cell. The others are where the turn changes faster than the row can tell: next to
+// the photon sphere, and along the sphere of an eye that stands on the fillet within a centimetre of the
+// cylinder's end, where the two meet (three such rays in a hundred, but four in ten on a throat with a bend ten times its radius).
+// The place such a ray leaves at may be off by a part of a turn, but it is the right one for a ray 1.5e-6 radians
+// beside it, less than a five hundredth of the headset's pixel: ref/test_gpu.py (its limit is 1e-5). The latter
+// goes as the root of GEO_XB: at 1e-7 it was over the limit on the broad bends. So no pass works a ray's way out by
+// itself: that code, for next to no ray, made the passes too long for the headset's cache of instructions, and they
+// took up to two thirds longer.
 const float GEO_XA = 1e-8;
-const float GEO_XB = 1e-7;
+const float GEO_XB = 1e-10;
 const float GEO_XTOL = 3e-5;           // radians of turn
 const float GEO_XTOL_WAY = 1e-4;       // metres, and as a share of the length
 
@@ -748,7 +751,8 @@ void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 se) {
 // side peaks at rc. For d<0 only the smaller root can be a minimum,
 // for d>0 only the larger, for either direction of travel.
 // With q = sqrt(r²-b²) both sides meet where (Rout-r) q = k r, and what is left of that bends one way all along q: Newton comes to
-// the root from the end beyond it without ever passing it (three steps on the average; in r itself it would creep away from r = b).
+// the root from the end beyond it without ever passing it (three steps on the average, 13 where R is 320 rho0; in r itself it would creep
+// away from r = b).
 // Next to a stationary margin a thousandth of the way changes nothing. Below the tube's rho0 a d < 0 has no such root.
 float geo_floor_extremum(float b, float d) {
 	float R = g_prof.y, Rout = g_prof2.x;
@@ -758,7 +762,7 @@ float geo_floor_extremum(float b, float d) {
 	float h = Rout - rc;
 	if ((d < 0.0 && (rc <= abs(d) || abs(d) <= g_prof.x)) || h*h*h <= k*k*Rout) return Rout;
 	float r = d < 0.0 ? abs(d) : Rout, q = sqrt((r-b)*(r+b)), by = r;
-	LOOP for (int i = 0; i < 9 && abs(by) > 1e-3 * r; i++) {
+	LOOP for (int i = 0; i < 24 && abs(by) > 1e-3 * r; i++) {
 		by = r * ((Rout-r)*q - k*r) / (q*(q+k) - (Rout-r)*r);
 		q += by;
 		r = sqrt(b*b + q*q);
