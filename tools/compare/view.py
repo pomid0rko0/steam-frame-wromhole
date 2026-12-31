@@ -94,7 +94,8 @@ MAX_BETTER = 5          # px better moved: right ones are none, a line moved by 
 MIN_HALF = 0.3          # of an object's pixels: it is tried without a half of it where that changes as many
 MIN_TURNED = 0.45       # of an arrow's pixels: the other way round it is tried where that changes as many
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried,
-MIN_WIDER = 40          # or of its edge as it grows by one (or curved.py's TRIED of its texels),
+MIN_LEFT = 10           # if it leaves as many of its own: a line that runs along the move is on the same ones, a step on in the colour of its gravity,
+MIN_WIDER = 40          # or px of its edge that change as it grows by one (or curved.py's TRIED of its texels),
 MIN_ROUND = 0.2         # and as much of its edge more
 IMAGES = 1000           # of an object, more than are counted
 
@@ -787,9 +788,9 @@ class Judge:
                 part, mask, mine = img[box], (all_drawn & (whose == i))[box], which[box] == i
                 without = self.without(part, mask, solid, box)
                 for way, by, axis in moves:
-                    there = aside(mask, by, axis) & (all_drawn | (of < 0))[box]
-                    moved = np.where(there[..., None], np.roll(part, by, axis), without)
-                    if (differs(moved, part) & mine).sum() >= MIN_MOVED:
+                    on = aside(mask, by, axis)
+                    moved = np.where((on & (all_drawn | (of < 0))[box])[..., None], np.roll(part, by, axis), without)
+                    if (differs(moved, part) & mine).sum() >= MIN_MOVED and (mine & mask & ~on).sum() >= MIN_LEFT:
                         yield f'{names[i]} {way}', (box, moved), (self.astray, kind, i)
                     else:
                         self.untried += 1
