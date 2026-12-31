@@ -79,15 +79,17 @@ float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_
 // body's axes) and up along it. piece: the side of w a fillet or a flat universe is on, 0 of the cylinder; 1 in the zone's outer circle, -1 out of it, 0 of the cylinder; and in a flat
 // universe -1 for what goes there, 1 for what comes from there, 0 past the zone.
 // By the point itself, as a pixel's ray is on the one piece or the other: by how far on the way each ends, which goes as no parabola of the rays does, next to the ray that winds for ever ten turns on
-// two pieces were 10 cm apart, and a ball there had holes. (over: each is asked so far past where they meet. They have the place to some hundredths of a pixel, and a ray that hardly goes along the
-// throat is in the body and out again within that)
-float zone_here(vec4 p, vec4 d, vec4 c, float up, vec4 w, vec3 piece, float over) {
+// two pieces were 10 cm apart, and a ball there had holes. (They have the place to some hundredths of a pixel, and a ray that hardly goes along the throat is in the
+// body and out again within that. So each is asked a tenth of one past where they meet too, pixel metres long along the throat)
+float zone_here(vec4 p, vec4 d, vec4 c, float up, vec4 w, vec3 piece, float pixel) {
 	vec4 at = p + c;
 	float along = dot(p, w), on = dot(d, w), high = up + along, out_ = dot(at, at) - along * along, goes_out = dot(at, d) - along * on;
 	// how far past the cylinder's end it is, and past the zone's outer circle, and how fast it comes nearer to them
 	float past = piece.x == 0.0 ? abs(high) - g_prof.z : g_prof.z - piece.x * high, past_out = 0.5 * piece.y * (out_ / g_prof2.x - g_prof2.x);
 	if (piece.z * goes_out < 0.0) return -1.0;
-	if (max(past, past_out) < over) return 0.0;
+	// (but a way that goes along the throat by no more than on a metre is long in coming that far past the cylinder's end, and round the fillet it goes off along it by past^3 / 6 R rho0 on^2)
+	float over = 0.1 * pixel + 1e-4, hair = past - 1e-4;
+	if (max(past, past_out) < over && hair * hair * hair * dot(d, d) <= 0.6 * g_prof.y * g_prof.x * on * on * pixel) return 0.0;
 	return past > past_out ? past / (piece.x == 0.0 ? -sign(high) * on : piece.x * on) : -past_out * g_prof2.x / (piece.y * goes_out);
 }
 bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float t0, float t1, float pixel, vec4 c, vec4 w, vec3 piece, out vec4 p, out vec4 d, out float t) {
@@ -167,7 +169,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		}
 		t = clamp(to, -1.2, 1.2);
 	}
-	float way = m.x + t * m.w, later = way >= 0.0 ? zone_here(p, d, c, m.z, w, piece, 0.05 * pixel * way + 1e-4) : -1.0;
+	float way = m.x + t * m.w, later = way >= 0.0 ? zone_here(p, d, c, m.z, w, piece, pixel * way) : -1.0;
 	// (a number a GPU got wrong on the way here shows no colour that is none: it is in p too, and so that is not on the body)
 	if (later == 0.0) return on && abs(t) < 1.1;
 	if (later < 0.0) return false;
