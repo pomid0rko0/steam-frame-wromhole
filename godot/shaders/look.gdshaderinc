@@ -86,8 +86,9 @@ vec3 look_grav_colour(float t) {
 // how much of universe A's light and colours a point at l has: 1 out in A, 0 out in B, between
 // them within 1.5 m of the throat's middle (within the curved zone, if that is shorter): the floor's
 // colours (look_ground) and the light on a body (look_sun4, look_ambient)
+const float LOOK_BOTH = 1.5;
 float look_side(float l) {
-	float w = min(1.5, g_prof.w);
+	float w = min(LOOK_BOTH, g_prof.w);
 	return smoothstep(-w, w, l);
 }
 

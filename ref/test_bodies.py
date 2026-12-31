@@ -98,12 +98,13 @@ TURNS, TURN_RAYS, TURN_BODIES = 40, 3000, 8        # past so many turns along th
 SKEW = 0.5                   # rad: how far askew the pixels lie of the way off the eye's direction
 FINE = 2e-7                  # rad: to either side of a ray, for how fast its point goes
 COLOUR = 0.004               # one of 255
+MIXED = 0.014                # and of its light where a cube's dark edge is mixed over the pixel: a twentieth of that wider or narrower, a step of the screen's (zone_spread has it by the stretch)
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshader): a cell is two flat triangles, over which its corners' numbers go
 # evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
-PIXEL = f'const float PIXEL = {3.0 * APART}; const vec2 SKEW = vec2({math.cos(SKEW)}, {math.sin(SKEW)});' + '''
+PIXEL = f'const float PIXEL = {3.0 * APART};' + '''
 layout(local_size_x = 64) in;
 layout(binding = 12) uniform sampler2D ways_tex;
 layout(binding = 13) uniform sampler2D halves_tex;
@@ -143,20 +144,18 @@ void main() {
 		// (a thousandth of a pixel past its edge is in it: float32 has not more digits of an angle)
 		if (!(sum > 0.0) || any(lessThan(b, vec3(-sum * (1e-5 + 1e-6 / (row(n + 3).y * (row(n + 4).y - row(n + 4).x))))))) continue;
 		vec3 D = at * (b / sum);
-		vec4 p, dp;
-		float way, turn;
+		vec4 p, dp, spread;
+		float way, turn, place;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), row(n + 5), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope, zone_slope_most(row(n + 6))), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
-				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), PIXEL, p, dp, way, turn)) return;
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, zone_second_unit(en_w), PIXEL, p, dp, way, turn, place, spread)) return;
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
-		// (its colour as zone_bodies.gdshader has it, with the next pixels some way askew)
-		vec4 across, along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, a0 = vec4(0.0), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
-		float far, off_ = length(along_t);
-		vec4 q = row(n + 5), round_ = other * vec4(-D.z * t + D.y * u, 0.0) * axes, ex = (SKEW.x * D.x * along_t + SKEW.y * length(D) * round_) / off_, ey = (-SKEW.y * D.x * along_t + SKEW.x * length(D) * round_) / off_;
-		zone_goes(along_t, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), q, row(n), row(n + 1), row(n + 2), row(n + 6), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3),
-				half_row(n + 4), half_row(n + 5), zone_first_unit(en_w), zone_second_unit(en_w), way, turn, across, far);
-		vec3 colour = zone_colour(vec3(1.0), zb.body[i + 1].x, p, dp, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, up, zone_second_unit(en_w), look_sun4(1e6) * axes, look_sun4(-1e6) * axes,
-				along_t, D.x, PIXEL * ex, -PIXEL * SKEW.x * off_, PIXEL * ey, PIXEL * SKEW.y * off_, across, far);
+		// (its colour as zone_bodies.gdshader has it)
+		vec4 along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
+		vec3 goes_at, goes_by;
+		zone_spread(row(n + 4), row(n + 5), row(n + 1), row(n + 2), half_row(n), half_row(n + 1), goes_at, goes_by);
+		vec3 colour = zone_colour(vec3(1.0), zb.body[i + 1].x, p, dp, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, up, zone_second_unit(en_w), zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes),
+				zone_first_unit(en_w), along_t / length(along_t), zone_goes(goes_at, goes_by, place, turn, spread), PIXEL);
 		// (2: its texture may show the floor before it)
 		vec3 P = zb.body[i].xyz + (axes * p).xyz;
 		bool may = zone_floor_may(g_lift, max(min(EYE(4, uint(eye)).x, g_prof2.x), length(P)), en.z, normalize(D.y * t + D.z * u).z, row(n + 4).w + 2.0 * GEO_PI * turn);
@@ -606,7 +605,7 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
         box = np.array([(X - C) @ e for e in E[:3]]) / size
         f = int(np.argmax(np.abs(box)))
         n = np.sign(box[f]) * E[f]
-        # how far across the face its point goes to the next pixels, as fast as it does there
+        # how far across the face its point goes over a pixel, as fast as it does there
         wide = np.zeros(3)
         for ask in (SKEW, SKEW + 0.5 * math.pi):
             to = []
@@ -616,7 +615,8 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
                 to.append(embed(S, y[0], y[2], en, math.cos(turn) * t + math.sin(turn) * np.cross(en, t))[0])
             step = (to[0] - to[1]) * (1.5 * APART / FINE)
             step = step - d * (step @ n) / (d @ n)
-            wide += [abs(step @ e) / size for e in E[:3]]
+            wide += [(step @ e / size) ** 2 for e in E[:3]]
+        wide = 1.27 * np.sqrt(wide)         # (a square's mean width: zone_colour)
         # (where that is more than the face the image is finer than a pixel, which shows any of the face. And next to the ray that winds for ever the images of all turns take less
         # than a third of a pixel: spans are a hundred times finer still there, and how fast a point goes is only as good as it is known over one)
         re, narrow = float(S.r(abs(el))), S.rho0 if S.Lc > 0 else S.rmin
@@ -627,7 +627,7 @@ def colours(S, el, alpha, en, t, ball, C, E, size, o):
     zenith, horizon = (0.45 * (k * LOOK[v + '_A'] + (1 - k) * LOOK[v + '_B']) for v in ('ZENITH', 'HORIZON'))
     want = (horizon + (zenith - horizon) * (0.5 + 0.5 * (n @ up)) + 0.75 * LOOK['SUN'] * max(n @ sun, 0.0) + 0.25 * (1 - np.clip(-(n @ d), 0, 1)) ** 3)
     got = np.r_[np.array([o[0, 1]], 'f4').view('f2').astype(float), o[0, 3]]
-    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got
+    return (np.clip(got @ want / (want @ want), 0.45, 1.0) if across else dark) * want, got, 0.45 < dark < 1.0
 
 
 def nearest(S, sol, o, en, t):
@@ -929,9 +929,9 @@ def shape_checks(i, shape, cases, seed, uploads):
             if not (off <= LIGHT).all():
                 why = f'met at {o[0, 2]:.5f} m, the light there {off[0]:.1e} rad off, the normal {off[1]:.1e}'
         if m and not why and (ball or k % 4 == 0):
-            want, got_ = colours(S, el, alpha, en, t, ball, C, E, size, o)
+            want, got_, mixed = colours(S, el, alpha, en, t, ball, C, E, size, o)
             tint.append(float(np.abs(want - got_).max()))
-            if tint[-1] > COLOUR:
+            if tint[-1] > COLOUR + mixed * MIXED * want.max():
                 why = f'met at {o[0, 2]:.5f} m, its colour there {np.round(got_, 3)}, not {np.round(want, 3)}'
         if e:
             err = np.maximum(err, e[:3])
