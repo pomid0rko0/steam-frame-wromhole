@@ -32,7 +32,6 @@ layout(set = 1, binding = 2, std430) buffer LineLists {
 #define LINE_ONE_LIST 1u
 #define LINE_MORE_LIST 2u
 #define LINE_OFF 0.2             // how much of the second differences at a tile's corners its squares may be off by
-#define LINE_BOW 0.05            // and of how much the corners' rays turn on
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
 // Where a list's items are: as many places as there are tiles, then 16 times that, filled by the squares' two lists from either end. A tile: TILE_AT's, TILE_EYE's, the half
@@ -239,8 +238,9 @@ float line_index(float level) {
 int line_near(float al, float r, float rise, vec2 n, vec2 F, out float off, out float way, out vec2 across, out vec2 along) {
 	float sina = abs(n.x);
 	if (n.y > 0.0 && r * sina <= 0.5) {
-		off = r * sina;
-		way = line_top() - g_prof2.x + g_prof.w - al;
+		// (round the throat and not across it: r a where it does not widen, r sin a in the plane. And along the axis, not out from the middle)
+		off = r * sina * (1.0 + (1.0 - rise * rise) * sina * sina / 6.0);
+		way = line_top() - g_prof2.x + g_prof.w - al + rise * r * sina * sina / (1.0 + n.y);
 		across = normalize(vec2(rise * sina, n.y));
 		along = vec2(-across.y, across.x);
 		return 0;
@@ -254,7 +254,9 @@ int line_near(float al, float r, float rise, vec2 n, vec2 F, out float off, out 
 	float s = line_start(float(line)), d = level - s, p = F.x / F.y;
 	vec2 a2 = across * across;
 	off = d * sqrt(F.x) / pull;
-	off *= 1.0 + 0.5 * ((p * p - 1.0) * a2.x * a2.x * d / max(p < 1.0 ? level : max(level, s), GEO_TINY20) + clamp(across.x * a2.y * (2.0 - rise * p - p * p) / (r * p) * off, -0.5, 0.5));
+	float more = 0.5 * ((p * p - 1.0) * a2.x * a2.x * d / max(p < 1.0 ? level : max(level, s), GEO_TINY20) + clamp(across.x * a2.y * (2.0 - rise * p - p * p) / (r * p) * off, -0.5, 0.5));
+	// (far from a line that says nothing any more: 1 + more may be nought there, and the place would be on one. So below a half it goes on as evenly, but never to nought)
+	off *= more > -0.5 ? 1.0 + more : -0.25 / more;
 	float phi = r * F.y * n.y, at = line_node(phi) * float(LINE_NODES - 1);
 	int k = clamp(int(at), 0, LINE_NODES - 2), row = LINE_NODES * (line - 1);
 	way = mix(arcs[row + k], arcs[row + k + 1], at - float(k)) - phi;
@@ -326,6 +328,9 @@ uvec4 tile_rows(uvec2 xy, uint v) {
 vec2 tile_ends(vec4 a) {
 	return vec2(min(min(a.x, a.y), min(a.z, a.w)), max(max(a.x, a.y), max(a.z, a.w)));
 }
+// How much further than evenly from one corner's to another's a ray between them may turn past a crossing (LineCorner's more, of the corners from more.x to more.y). Towards the photon
+// sphere's rays, which never end their turn, it grows the faster the nearer they are, and that makes it less. The turn to the first crossing may go either way, but by pi at the most
+float line_bow(vec2 more) { return 0.25 * min(more.y - more.x, GEO_PI); }
 // Between corners whose rays end on either side of the throat is one that never ends its turn: it, and those next to it, cross at every half turn
 bool line_ring(vec4 ends) { return any(lessThan(ends, vec4(0.0))) && any(greaterThan(ends, vec4(0.0))); }
 // Whether one of the lines is between the indices i, or the axis's between y off it, over the centre by z at the most: each with what it reaches
@@ -351,7 +356,7 @@ void main() {
 		// (each half turn later all of these are pi less)
 		vec2 more = tile_ends(c.more);
 		bool ring = line_ring(c.ends), may = ring || more.x < 0.0;       // the squares tell more
-		if (!ring && more.y + LINE_BOW * (more.y - more.x) < 0.0) break;
+		if (!ring && more.y + line_bow(more) < 0.0) break;
 		if (!may) {
 			// what the corners differ by, and half of that more for how the picture bends between them
 			const float BENT = 0.5;
@@ -441,11 +446,9 @@ void main() {
 		vec2 l = tile_ends(c.l);
 		bool ring = line_ring(c.ends);
 		if (ring || tile_ends(c.more).x < 0.0) {
-			// Some corner's ray ends its turn before (more: how much further each turns). Towards the photon sphere's rays, which never end theirs, it grows the faster the nearer:
-			// so between the corners it is less than evenly from the one's to the other's. Where the ring is in the tile that says nothing: it is too narrow to show a line that
-			// goes across it, but the axis's goes over it, where the crossing is right over the throat's middle
-			vec2 more = tile_ends(c.more);
-			float bow = LINE_BOW * (more.y - more.x);
+			// Some corner's ray ends its turn before (more: how much further each turns). Between the corners that is at most (line_bow) as much. Where the ring is in the tile it says
+			// nothing: that is too narrow to show a line that goes across it, but the axis's goes over it, where the crossing is right over the throat's middle
+			float bow = line_bow(tile_ends(c.more));
 			vec4 side = c.y * inversesqrt(c.y * c.y + c.z * c.z);
 			vec2 sides = tile_ends(side);
 			float reach = ring && any(greaterThan(c.z, vec4(0.0))) ? LINE_REACH / g_prof.x + 0.25 * (sides.y - sides.x) : -1e9;
@@ -456,13 +459,13 @@ void main() {
 			continue;
 		}
 		LineTile x0 = line_tile(left, turn), x1 = line_tile(right, turn), y0 = line_tile(up, turn), y1 = line_tile(under, turn);
+		// (left of a left corner, right of a right one: their second differences by the tile's other corner)
+		#define LINE_NUMBER(f) line_number(c.f, vec4(x0.f.x, x1.f.y, x0.f.z, x1.f.w) + c.f.yxwz - 2.0 * c.f, vec4(y0.f.xy, y1.f.zw) + c.f.zwxy - 2.0 * c.f)
 		if (min(min(tile_ends(x0.more).x, tile_ends(x1.more).x), min(tile_ends(y0.more).x, tile_ends(y1.more).x)) < 0.0) {
 			// past the tile some ray never gets there: how these numbers go on towards it nothing tells
 			kept |= 0x01010101u << turn;
 			continue;
 		}
-		// (left of a left corner, right of a right one: their second differences by the tile's other corner)
-		#define LINE_NUMBER(f) line_number(c.f, vec4(x0.f.x, x1.f.y, x0.f.z, x1.f.w) + c.f.yxwz - 2.0 * c.f, vec4(y0.f.xy, y1.f.zw) + c.f.zwxy - 2.0 * c.f)
 		LineNumber ny = LINE_NUMBER(y), nz = LINE_NUMBER(z), ni = LINE_NUMBER(index), nh = LINE_NUMBER(h);
 		float rate = tile_ends(c.rate).y;
 		bool middle = l.x * l.y <= 0.0;

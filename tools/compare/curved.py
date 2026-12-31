@@ -98,7 +98,8 @@ MAX_DIM = 0.05          # and as much more or less light the pixels of one may h
 MAX_ODD = 0.1           # of a body's pixels where it is thin and those next to them, and FEW, may be of a colour not next to them (right ones
                         # up to 0.75 of that),
 MIN_THIN = 200          # px: and of as many it is tried with dashes there,
-DASHES = 0.3, 1.7       # of its light, dark and light, where 0.4 of them and more are of a colour not next to them then
+DASHES = 0.3, 1.7       # of its light, dark and light,
+MIN_TELLING = 0.4       # where as much of them and more are of a colour not next to them then
 MAX_LOOSE = 0.25        # and as much of it at most by texels the eye's last digits decide
 MIN_CHANGED = 100       # px: a body moved or of another size is tried where that changes as many, and
 MIN_ROUND = 0.6         # as much of its outline
@@ -1589,7 +1590,7 @@ class Bodies:
         # (in dashes, darker's, half of them are dark and half light: where that is a colour next to them it says nothing)
         dark, light = (srgb(k * linear(np.clip(q, 0, 255) / 255)) for k, q in zip(DASHES, (self.most, self.least)))
         telling = np.r_[np.zeros(n), np.bincount(self.beside[excused & (any_channel(dark < self.close[0]) | any_channel(light > self.close[1]))], minlength=n) @ self.of_body]
-        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), (pixels >= MIN_THIN) & (telling >= 2 * (FEW + MAX_ODD * pixels))
+        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), (pixels >= MIN_THIN) & (telling >= MIN_TELLING * pixels)
 
     def darker(self, img):
         """The picture spoiled for each of these: the bodies a tenth darker, and no less than by DARKER of 255; with half their light

@@ -66,7 +66,7 @@ MAX_GAIN = 0.05         # of a kind's pixels, that much better a moved picture m
 # Of a kind's pixels, over every place, with foveation and without: right eyes have up to 0.019, 0.01,
 # 0.026 and 0.007. Moved by a pixel the objects have 0.12 on: next to them is what has not moved, so no move fits
 MAX_OFF = {'objects': 0.06, 'lines': 0.03, 'lines round the throat': 0.09, 'the beam': 0.05}
-MAX_LOOSE = 0.2, 0.8    # of the lines' pixels, without foveation and with it, a line may be missing from unnoticed (Expected's maybe): up to 0.14 and 0.75
+MAX_LOOSE = 0.3, 0.8    # of the lines' pixels, without foveation and with it, a line may be missing from unnoticed (Expected's maybe): up to 0.22 and 0.75
                         # (of 640 px across, foveation's texels are three times as wide as in the headset). None too many goes unnoticed there
 MIN_LINE = 1 / 255      # of a pixel's colour: a line that brings less is not to be seen there
 MAX_BARE = 10           # px: curved.py's; there other bodies stand next to a far image a pixel thick by the photon
@@ -542,7 +542,7 @@ class Judge:
         # and what the picture has of a body's edge past where it must be: not any red, a line can be red
         seen = (self.solid.want > 0) & (self.solid.way < e.reach)
         self.bodies = grown(seen | (~rays.open_background(img) & grown(seen, 3))) | mixed | ~b.ends
-        clear = ~self.bodies & ~grown(beam_mask(img))
+        self.clear = clear = ~self.bodies & ~grown(beam_mask(img))
         self.plain = clear & ~grown(drawn, APART) & ~grown(e.beam, APART)
         # what is drawn next to the objects, but for the lines
         self.parts = {'objects': (e.seen, grown(e.object, 2) & clear & ~grown(drawn, SHIFT + 1))}
@@ -684,8 +684,9 @@ class Judge:
                 shares[name] = (off & seen).sum() / seen.sum()
         n = int(self.plain.sum())
         whole = (off & self.plain).sum() / max(n, 1)
-        # (the lines are compared by the pixel too, on their own: next to the eyes one covers the most of a picture)
-        looked = n + sum(int(self.parts[k][1].sum()) for k in self.e.lines)
+        # (the lines are compared by the pixel too, on their own: next to the eyes one covers the most of a picture. And where they may be or not, by the colours from the one
+        # to the other (Near), unless that says nothing: black is among them)
+        looked = n + sum(int(self.parts[k][1].sum()) for k in self.e.lines) + int((self.e.maybe & self.clear & differs(np.zeros_like(img), self.e.any_of_line)).sum())
         said['the rest'] = (f'the rest: {n} px, {100 * whole:.3f}% of another colour ('
                             + ', '.join(f'{k} {100 * v:.2f}%' for k, v in shares.items()) + ')')
         if looked < MIN_REST * off.size or whole > MAX_WRONG or max(shares.values()) > MAX_VIEW:

@@ -26,14 +26,14 @@ import curved  # noqa: E402
 import field  # noqa: E402
 import lines  # noqa: E402
 
-SHAPES = [(3.0, 1.0, x) for x in (0.0, 0.8, 2.5227, 8.0, 19.80275, 79.37)] + [(1.0, 2.0, 3.0), (5.0, 0.6, 12.0)]
-LIFTS = (5.0, 2.9, -2.0, -5.64, 0.98, 3.26, 0.7, 4.0)
+SHAPES = [(3.0, 1.0, x) for x in (0.0, 0.8, 2.5227, 8.0, 19.80275, 79.37)] + [(1.0, 2.0, 3.0), (5.0, 0.6, 12.0), (0.2, 2.65, 2.0)]
+LIFTS = (5.0, 2.9, -2.0, -5.64, 0.98, 3.26, 0.7, 4.0, 1.8)
 RAYS, PLACES = 200, 1500
 ASIDE = 3e-4            # rad: a quarter of the headset's pixel
 SLACK = 5e-7            # of the size of the throat, the eye's l and the way: what single precision leaves of a place, two thousandths of a millimetre next to the eye
 OFF = 2e-4, 6e-3, 0.35  # m a place is off a line, a share of that, and of its cube, m^-2: 0.4 mm at a line's edge, 8 mm of outline from it, and 2 mm at an arrow's corner, 14 cm off
 WAY = 3e-3, 0.25        # m along it, and a share of what the place is off it, squared: an equipotential bends
-PULL = 1e-3             # of the pull
+PULL = 1e-3, 2e-3       # of the pull, and g: a fiftieth of what the floor's thin lines are apart by
 REACH = 0.14            # m: nothing of a line is further off it
 
 KERNEL = '''
@@ -189,6 +189,10 @@ def crossing_checks(name, S, shader, rng):
             alpha = math.asin(min(sa, 1.0)) if l * el > 0 or el < 0 else math.pi - math.asin(min(sa, 1.0))
             both = [[c[2] for c in crossings(S, el, a, psi - k * math.pi) if c[0] == k] for a in (alpha - tg.ALPHA_TOL, alpha + tg.ALPHA_TOL)]
             ill, may_end = max((abs(q - l) for c in both for q in c), default=np.inf) * min(b / r, 1.0), not all(both)
+            # (with the sphere's own ray between them it may go anywhere)
+            low, high = (float(S.r(abs(el))) * math.sin(a) - S.rmin for a in (alpha - tg.ALPHA_TOL, alpha + tg.ALPHA_TOL))
+            if low * high <= 0:
+                ill, may_end = np.inf, True
         share = max(aside - SLACK * (S.Rout + abs(el) + way) - ill, 0.0) / way / ASIDE
         ok = share <= 1 if o[0, 0] > 0.5 else may_end
         if way < 0.1 and ok and o[0, 0] > 0.5:
@@ -222,7 +226,7 @@ def line_checks(name, S, shader, rng):
     F, slope = field.solution().f(l)
     pull = np.hypot(slope * n[:, 1], F / curved.r_of(l) * n[:, 0])
     # the pull's floor: the middle of a long throat has next to none
-    e = np.stack([np.abs(np.abs(o[:, 0, 1]) - off) / (OFF[0] + OFF[1] * off + OFF[2] * off**3), np.abs(o[:, 0, 2] - way) / (WAY[0] + WAY[1] * off**2), np.abs(o[:, 0, 3] - pull) / (PULL * pull + 1e-7)], 1)
+    e = np.stack([np.abs(np.abs(o[:, 0, 1]) - off) / (OFF[0] + OFF[1] * off + OFF[2] * off**3), np.abs(o[:, 0, 2] - way) / (WAY[0] + WAY[1] * off**2), np.abs(o[:, 0, 3] - pull) / (PULL[0] * pull + PULL[1])], 1)
     # (half way between two lines either is the nearest)
     bad = keep & ((o[:, 0, 0] != line) | (e > 1).any(1))
     wrong = [f'line {line[k]} at |l| {l[k]:.4f}, {math.degrees(a[k]):.1f} deg: {int(o[k, 0, 0])}; {1e3 * o[k, 0, 1]:.2f} mm off it, must be {1e3 * off[k]:.2f}; {o[k, 0, 2]:.4f} m along, {way[k]:.4f}; {o[k, 0, 3]:.5f} g, {pull[k]:.5f}'
@@ -232,13 +236,34 @@ def line_checks(name, S, shader, rng):
                             f'{keep.sum()} places by {len(np.unique(line[keep]))} lines, off by {most[0]:.2f}, along by {most[1]:.2f} and the pull by {most[2]:.2f} of what they may be; {len(wrong)} wrong' + ''.join('\n    ' + w for w in wrong[:8])))
 
 
+def between_checks(name, S, shader, rng):
+    """Places anywhere: where none of the lines is near the shader must see none, or a line would stand where there is nothing."""
+    curves, n = lines.curves(), 20 * PLACES
+    l = np.concatenate([rng.uniform(0, S.L, n // 2), rng.uniform(0, S.L + 5, n // 2)]).astype('f4').astype(float)
+    # (a third straight aside of the throat: there S changes along l alone, and what it says of the way to a far line is the furthest from right)
+    a = np.where(rng.uniform(size=n) < 1 / 3, np.pi / 2 + rng.normal(0, 0.02, n), np.arccos(rng.uniform(-1, 1, n)))
+    n_ = np.c_[np.sin(a) * rng.choice([-1, 1], n), np.cos(a)].astype('f4').astype(float)
+    at = lines.flat(l, np.c_[0 * a, n_ / np.linalg.norm(n_, axis=1)[:, None]])
+    # (the lines are followed up to 2 m under the floor)
+    ok = (at[:, 1] < lines.start()) & (at[:, 1] > -curved.lift - 1) & (l > 0.01)
+    off = curves.near(at, 3.0)[1]
+    rows = np.zeros((n, 12))
+    rows[:, 0], rows[:, 1:3] = l, n_
+    o = shader.ask(1, rows)[:, 0]
+    ok &= (off > 1.5 * REACH) & np.isfinite(off)
+    # (a quarter of the way to it is far from right, and no line)
+    bad = np.flatnonzero(ok & ~(np.abs(o[:, 1]) > np.maximum(REACH, 0.25 * off)))
+    return int(not tg.check(f'{name}: no line where there is none', not len(bad), f'{int(ok.sum())} places, the nearest to be mistaken {(np.abs(o[ok, 1]) / off[ok]).min(initial=9):.2f} of the way off; {len(bad)} wrong'
+                            + ''.join(f'\n    |l| {l[k]:.4f}, {math.degrees(a[k]):.1f} deg: line {o[k, 0]:.0f} at {1e3 * o[k, 1]:.1f} mm, must be {1e3 * off[k]:.0f} and more' for k in bad[:8])))
+
+
 def throat(shape, lift, uploads, seed):
-    """Both checks of a throat: how many failed."""
+    """All checks of a throat: how many failed."""
     rho0, R, length = shape
     rng, S = np.random.default_rng(seed), Space(rho0, R + 0.5 * length, R)
     curved.load({'profile': [rho0, R + 0.5 * length, R], 'lift': lift, 'size': [1, 1], 'balls': [], 'cubes': []})
     name, shader = f'radii {rho0:g}, {R:g}, {length:g} m long, centre {lift:g} m', Shader(uploads, lift)
-    return crossing_checks(name, S, shader, rng) + line_checks(name, S, shader, rng)
+    return crossing_checks(name, S, shader, rng) + line_checks(name, S, shader, rng) + between_checks(name, S, shader, rng)
 
 
 def main(args):

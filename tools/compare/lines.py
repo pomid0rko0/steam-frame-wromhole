@@ -23,7 +23,8 @@ ASIDE = 0.1             # of a texel: a line may be as far aside, or a texel as 
                         # photon sphere's rings and the horizon that is no straight line
 MOST = 0.5              # but where that is more, the texel's own place does not say how much of a line it shows (loose): then as many rays across and down it do
 MANY = 4
-TRIED = [(0, 0)] + [(a, w) for w in (0, -1, -0.5, 1) for a in (-1, 0, 1) if a or w]      # how many times that aside, and wider: the first is what is worked out
+# how many times that aside across the line and along it, and wider: the first is what is worked out
+TRIED = [(0, 0, 0)] + [(a, b, w) for w in (0, -1, -0.5, 1) for a in (-1, 1) for b in (-1, 1)] + [(0, 0, w) for w in (-1, -0.5, 1)]
 UNDER = 2.0                     # m the lines are followed under the floor: what must not be seen
 FINE = 0.01                     # m between the places a line is followed by
 
@@ -110,7 +111,7 @@ def arrow(x, y, wide, tall, rim):
 class Shown:
     """What the texels of back (curved.py's) show of the lines, as far as each ray is clear (far) and over the floor. Or, past that and under it, of what must not be
     seen (hidden: 'veiled', 'sunk'). A row a texel: cover, how much of it, 0..1; sum, the colour of that (linear, times cover), and either once more for each of TRIED (covers, sums); way, how far off (infinite: less than half covered); and of
-    the crossing that it shows the most of its colour (hue), line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
+    the crossing that it shows the most of line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
     it stands out beside its line; else -1), universe; loose: nothing says how much of a line that is by a texel's neighbours.
     backwards: every arrow the other way round."""
 
@@ -121,7 +122,7 @@ class Shown:
         self.cover, self.sum = self.covers[0], self.sums[0]
         self.line, self.image, self.arrow, self.universe = np.full((4, size), -1)
         self.loose, most = np.zeros(size, bool), np.zeros(size)
-        self.back, self.far, self.backwards, self.hue = back, far, backwards, np.zeros((size, 3))
+        self.back, self.far, self.backwards, self.hues = back, far, backwards, np.stack([np.full((size, 3), np.inf), np.zeros((size, 3))])
         turns = cross['l'].shape[1]
         for image in range(turns if rays.D['view']['lines'] else 0):
             l, n, way = cross['l'][:, image], cross['n'][:, image], cross['way'][:, image]
@@ -155,25 +156,25 @@ class Shown:
             self.loose[i[(may > MOST) & (off + across > WIDTH)]] = True
             may = np.minimum(may, MOST)
             high, step = X[i, 1], np.maximum(np.abs(right[:, 1]) + np.abs(down[:, 1]), 1e-9)
-            # (gravity is a line's colour alone: one for the four texels of a square)
+            # Gravity is a line's colour alone: the app takes one for the four texels of a square. Where it changes from one to the next that is as good as a texel's own
             m = middle[i, 1:]
-            col = np.minimum(GLOW * field.palette(field.level(middle[i, 0], m / np.linalg.norm(m, axis=1)[:, None])), 1)
-            new = i[self.hue[i, 0] == 0]
-            self.hue[new] = col[self.hue[i, 0] == 0]
-            for k, (aside, size_) in reversed(list(enumerate(TRIED))):
-                aside, size_ = aside * may, 1 + size_ * wider
+            col, own = (np.minimum(GLOW * field.palette(field.level(a, b / np.linalg.norm(b, axis=1)[:, None])), 1) for a, b in ((middle[i, 0], m), (l[i], n[i])))
+            for colour in (col, own):
+                self.hues[0, i], self.hues[1, i] = np.minimum(self.hues[0, i], colour), np.maximum(self.hues[1, i], colour)
+            for k, (aside, way_, size_) in reversed(list(enumerate(TRIED))):
+                aside, on_, size_ = aside * may, way_ * may, 1 + size_ * wider
                 wide = size_ * across
                 tall = np.minimum(size_ * (np.abs(to[0]) + np.abs(to[1])), GAP)
-                x, y = off + aside * wide, (np.mod(s / GAP + aside * tall, 1) - 0.5) * np.minimum(2 * (GAP - tall), GAP) * (-1 if backwards else 1)
+                x, y = off + aside * wide, (np.mod(s / GAP + on_ * tall, 1) - 0.5) * np.minimum(2 * (GAP - tall), GAP) * (-1 if backwards else 1)
                 strip = stripe(x, wide, WIDTH + RIM)
                 whole = np.maximum(strip, arrow(x, y, wide, tall, RIM))
                 bright = np.minimum(np.maximum(stripe(x, wide, WIDTH), arrow(x, y, wide, tall, 0.0)) / np.maximum(whole, 1e-6), 1)
-                a = whole * (1 - rays.smoothstep(*THIN, wide)) * np.clip((start() - high) / step + 0.5 + aside, 0, 1)
-                floor = np.clip((high + rays.lift) / step + 0.5 + aside, 0, 1)
+                a = whole * (1 - rays.smoothstep(*THIN, wide)) * np.clip((start() - high) / step + 0.5 + on_, 0, 1)
+                floor = np.clip((high + rays.lift) / step + 0.5 + on_, 0, 1)
                 a = np.where(floor == 0, a, 0) if hidden == 'sunk' else a * floor
                 before = self.covers[k, i]
                 a = a * (1 - before)
-                self.sums[k, i] += a[:, None] * (DARK + bright[:, None] * (col - DARK))
+                self.sums[k, i] += a[:, None] * (DARK + bright[:, None] * ((own if way_ > 0 else col) - DARK))
                 self.covers[k, i] += a
             # (the last is TRIED's first)
             self.way[i] = np.where((before < 0.5) & (self.cover[i] >= 0.5), way[i], self.way[i])
@@ -181,7 +182,7 @@ class Shown:
             j = i[main]
             most[j] = a[main]
             number = 4 * line[main] + 2 * (n[j, 1] < 0) + (l[j] < 0)
-            self.line[j], self.image[j], self.universe[j], self.hue[j] = number, image, np.sign(l[j]), col[main]
+            self.line[j], self.image[j], self.universe[j] = number, image, np.sign(l[j])
             self.arrow[j] = np.where(strip[main] < 0.1 * whole[main], 100 * number + (s[main] / GAP).astype(int), -1)
         self.by_many(hidden)
 
@@ -208,18 +209,19 @@ class Shown:
             np.add.at(ways, texel[j[whole]], way[j[whole]] / MANY**2)
             j = j[inner]
             np.add.at(bright, texel[j], 1 / MANY**2)
-            np.add.at(hue, texel[j], np.minimum(GLOW * field.palette(field.level(l[j], n[j])), 1) / MANY**2)
-        hue = np.where(bright[:, None] > 0, hue / np.maximum(bright, 1e-9)[:, None], self.hue[i])
-        self.covers[0, i], self.sums[0, i], self.hue[i] = cover, bright[:, None] * hue + (cover - bright)[:, None] * DARK, hue
+            colour = np.minimum(GLOW * field.palette(field.level(l[j], n[j])), 1)
+            np.add.at(hue, texel[j], colour / MANY**2)
+            np.minimum.at(self.hues[0], i[texel[j]], colour)
+            np.maximum.at(self.hues[1], i[texel[j]], colour)
+        self.covers[0, i], self.sums[0, i] = cover, hue + (cover - bright)[:, None] * DARK
         self.way[i] = np.where(cover >= 0.5, ways / np.maximum(cover, 1e-9), np.inf)
         # the most of it and of those round it, and their colours
         H, W = self.back.shape
         row, column = np.divmod(i, W)
         round_ = np.stack([np.clip(row + a, 0, H - 1) * W + np.clip(column + b, 0, W - 1) for a, b in [(0, 0)] + [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]])
         has = self.covers[0][round_]
-        more, hues = np.minimum(1.25 * has.max(0) + 0.1, 1.0), self.hue[round_]
-        some = hues[..., :1] > 0
-        for k, colour in ((2, DARK), (3, np.minimum(1.1 * hues.max(0), 1.0)), (4, 0.9 * np.where(some, hues, np.inf).min(0, initial=1.0))):
+        more, low, high = np.minimum(1.25 * has.max(0) + 0.1, 1.0), self.hues[0][round_].min(0), self.hues[1][round_].max(0)
+        for k, colour in ((2, DARK), (3, np.minimum(1.1 * high, 1.0)), (4, 0.9 * np.minimum(low, high))):
             self.covers[k, i], self.sums[k, i] = more, more[:, None] * colour
 
     def range(self, back, colour):

@@ -85,11 +85,11 @@ check "a resource left on the video card fails" 'grep -A5 "^FAIL leak" out | gre
 clean "a failed run"
 cp "$ROOT/godot/scene/mcp.gd" godot/scene/
 
-# The game reports these with push_error and goes on without them.
+# The game reports these with push_error and goes on without them. (All three are in the test's log: of so many errors its verdict quotes the first few.)
 for shader in foveation zone_sections field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && grep -q "ERROR: foveation (ends)" out && grep -q "ERROR: zone_sections (ball)" out && grep -q "ERROR: field_lines (line_arcs)" out'
+	'grep -q "^FAIL walking_xr" out && [ "$(grep -cE "^ERROR: (foveation \(ends\)|zone_sections \(ball\)|field_lines \(line_arcs\)):" "$(sed -n "s/^logs: //p" out)/walking_xr.log")" = 3 ]'
 cp "$ROOT"/godot/shaders/{foveation,zone_sections,field_lines}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
