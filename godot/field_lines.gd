@@ -11,7 +11,7 @@ const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
 const HUES := 4096                  # its LINE_HUES
 const TURNS := 6                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
-const LISTS := TURNS + 4            # its lists: the tiles', then the squares' for each of TEXELS
+const LISTS := 10                   # its LINE_LISTS: the tiles', by how many of TURNS there are to look at, then the squares' for each of TEXELS
 # the ways of the last pass, each with a list and a dispatch of its own: which of PASSES, and the shader's MORE
 const TEXELS := {"line_texels_one": ["line_texels", false], "line_texels_more": ["line_texels", true],
 		"line_own_one": ["line_own", false], "line_own_more": ["line_own", true]}
