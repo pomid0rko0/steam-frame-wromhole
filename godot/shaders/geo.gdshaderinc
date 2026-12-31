@@ -525,9 +525,9 @@ float geo_exit_mc(float le, bool outward) {
 	return outward ? max(Lc - le, 0.0) : Lc + min(le, Lc);
 }
 
-// A ray's way across the zone besides its way along the cylinder (geo_exit_way), from the eye at
+// A ray's way across the zone besides its way along the cylinder (geo_exit_cyl), from the eye at
 // |l| = le (eye as geo_exit_ray has it) by its impact b, sigma and gap (geo_exit_ray) and whether it
-// starts outward: its turn in its plane and its length.
+// starts outward: its turn in its plane and its length. Outward it goes straight to the edge, inward through the origin (to the other universe if it passes the throat).
 vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool outward) {
 	float re = eye.x;
 	float L = g_prof.w, Rout = g_prof2.x;
@@ -564,14 +564,6 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 	return rest;
 }
 
-// A ray's way across the zone, as geo_exit_rest takes it: (its turn in its plane, its length, 1 if
-// it goes on into the other universe, else 0). Out along its way from the eye: outward straight to
-// the edge; inward through the origin (to the other universe if it passes the throat).
-vec3 geo_exit_way(float le, vec3 eye, float b, float sigma, float gap_e, bool outward) {
-	return vec3(geo_exit_rest(le, eye, b, sigma, gap_e, outward) + geo_exit_mc(le, outward) * geo_exit_cyl(b, sigma),
-			!outward && sigma < g_prof2.y ? 1.0 : 0.0);
-}
-
 // Where the ray of impact b, across direction t of the eye at en, leaves the zone having turned by
 // turn in its plane: the point (|pos| = Rout) and its direction there, in R^4's xyz.
 void geo_exit_at(vec3 en, vec3 t, float b, float turn, out vec3 pos, out vec3 dir) {
@@ -587,7 +579,7 @@ void geo_exit_at(vec3 en, vec3 t, float b, float turn, out vec3 pos, out vec3 di
 // ---------------------------------------------------------------- the way out by a table
 // Foveation's passes (foveation.gdshaderinc) follow many rays out of the zone,
 // from inside it every one. For one eye a ray's way
-// across hangs only on its sigma and whether it starts outward (geo_exit_way): so each frame a row
+// across hangs only on its sigma and whether it starts outward (geo_exit_rest): so each frame a row
 // per eye and start (outward, inward) holds it (besides its way along the cylinder, which a texel
 // adds: geo_exit_cyl, cheap, and next to r_min many turns) at GEO_XN rays from b = 0 to b = b_max
 // (r of an eye in the zone, Rout of one outside), evenly in
@@ -595,11 +587,13 @@ void geo_exit_at(vec3 en, vec3 t, float b, float turn, out vec3 pos, out vec3 di
 // crowded next to d = 0 (b = r_min: the photon sphere, or the crease), where the turn grows as
 // ln |d|, a straight line in x, and next to b_max (a ray along the sphere of the eye, or grazing the
 // zone's ball), where it bends as the root of g. A texel takes the way between its row's two nodes
-// about it, linearly in x, where the cell between them is good (geo_xt_good: the ray half way
+// about it, linearly in x. Where the cell between them is good (geo_xt_good) the ray half way
 // between is off that line by at most GEO_XTOL, a few times the way's own error in float32, which
-// alone then fails no cell: ref/test_gpu.py); elsewhere
-// (next to d = 0 within what x resolves, a turn of many thousands) its ray needs geo_exit_way itself.
-// ref/test_gpu.py checks the texels' ways out as geo_exit_way's.
+// alone then fails no cell. The others lie next to d = 0, within what x resolves: within a micrometre of the
+// photon sphere, where a ray turns by a radian more or less for a fraction of that, so any turn is as right;
+// and farther from it the line is off by a hundredth of a radian at most, there a millionth of a radian of the view.
+// ref/test_gpu.py holds both against float64. So no pass works a ray's way out by itself: that code, for next to
+// no ray, made the passes too long for the headset's cache of instructions, and they took up to two thirds longer.
 const float GEO_XA = 1e-8;
 const float GEO_XB = 1e-7;
 const float GEO_XTOL = 3e-5;           // radians of turn
@@ -679,10 +673,10 @@ float geo_xt_place(float le, float b, float gap, float sigma, vec2 xr, out int k
 	return x;
 }
 
-// a ray's way across (as geo_exit_way gives it) from its row's texels k and k + 1 and its x
-// (geo_xt_place), of a cell that is good (a.w): elsewhere take geo_exit_way
+// a ray's way across from its row's texels k and k + 1 and its x (geo_xt_place): (its turn in its plane, its length, 1 if it goes on into the other universe, else 0). (Next to the
+// crease of h < R nodes next to one another may round to one x)
 vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, float b, float sigma, bool outward) {
-	return vec3(mix(a.xy, c.xy, (x - a.z) / (c.z - a.z)) + geo_exit_mc(le, outward) * geo_exit_cyl(b, sigma),
+	return vec3(mix(a.xy, c.xy, clamp((x - a.z) / max(c.z - a.z, GEO_TINY20), 0.0, 1.0)) + geo_exit_mc(le, outward) * geo_exit_cyl(b, sigma),
 			!outward && sigma < g_prof2.y ? 1.0 : 0.0);
 }
 
@@ -692,7 +686,7 @@ vec3 geo_xt_way(vec4 a, vec4 c, float x, float le, float b, float sigma, bool ou
 float geo_xt_spread(vec4 a, vec4 c, float le, float b, float gap, float sigma, bool outward) {
 	float R2 = 2.0 * g_prof.y, ends = 1.0 / ((outward ? 5e-5 : GEO_XA) + abs(sigma - g_prof2.y)) + 1.0 / (GEO_XB + geo_xt_g(le, b, gap));
 	float k = -R2 * sigma * (g_prof.x + b);         // rho0^2 - b^2
-	return (c.x - a.x) / (c.z - a.z) * ends / R2 + (sigma < g_prof2.y ? geo_exit_mc(le, outward) * g_prof.x * inversesqrt(max(k, 1e-12)) / max(k, 1e-12) : 0.0);
+	return (c.x - a.x) / max(c.z - a.z, GEO_TINY20) * ends / R2 + (sigma < g_prof2.y ? geo_exit_mc(le, outward) * g_prof.x * inversesqrt(max(k, 1e-12)) / max(k, 1e-12) : 0.0);
 }
 
 // ---------------------------------------------------------------- the floor in the zone
@@ -753,20 +747,23 @@ void geo_leg_at(GeoLeg g, float x, out vec2 pl, out vec2 se) {
 // The ray turns faster iff (Rout-r)² (1-b²/r²) > R² (1-b²/d²). The left
 // side peaks at rc. For d<0 only the smaller root can be a minimum,
 // for d>0 only the larger, for either direction of travel.
+// With q = sqrt(r²-b²) both sides meet where (Rout-r) q = k r, and what is left of that bends one way all along q: Newton comes to
+// the root from the end beyond it without ever passing it (three steps on the average; in r itself it would creep away from r = b).
+// Next to a stationary margin a thousandth of the way changes nothing. Below the tube's rho0 a d < 0 has no such root.
 float geo_floor_extremum(float b, float d) {
 	float R = g_prof.y, Rout = g_prof2.x;
 	if (b >= abs(d)) return Rout;
 	float rc = pow(b*b*Rout, 1.0/3.0);
-	float k = R*R * (abs(d)-b)*(abs(d)+b)/(d*d);
+	float k = R * sqrt((abs(d)-b)*(abs(d)+b)) / abs(d);
 	float h = Rout - rc;
-	if ((d < 0.0 && rc <= abs(d)) || h*h*h <= k*Rout) return Rout;
-	float a = rc, z = d < 0.0 ? abs(d) : Rout;
-	LOOP for (int i = 0; i < 24; i++) {
-		float r = 0.5 * (a + z);
-		if ((Rout-r)*(Rout-r)*(r-b)*(r+b) > k*r*r) a = r;
-		else z = r;
+	if ((d < 0.0 && (rc <= abs(d) || abs(d) <= g_prof.x)) || h*h*h <= k*k*Rout) return Rout;
+	float r = d < 0.0 ? abs(d) : Rout, q = sqrt((r-b)*(r+b)), by = r;
+	LOOP for (int i = 0; i < 9 && abs(by) > 1e-3 * r; i++) {
+		by = r * ((Rout-r)*q - k*r) / (q*(q+k) - (Rout-r)*r);
+		q += by;
+		r = sqrt(b*b + q*q);
 	}
-	return 0.5 * (a + z);
+	return r;
 }
 
 float geo_leg_radius_x(GeoLeg g, float r) {

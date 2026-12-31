@@ -1,7 +1,7 @@
 // What a ray meets past the curved zone, and its colour (after geo.gdshaderinc and look.gdshaderinc), for the passes of foveation.gdshaderinc
 // that work out what the floor's quad shows: docs/geometry.md, «Как рисуется кадр». First, with FLOOR_IN_ZONE, the floor on the ray's way to the curved
 // zone and in it (geo_floor); without it the includer gives lens_seen only rays clear of it there. After its way across the zone (geo_exit_ray,
-// geo_exit_way, geo_exit_at) the ray is a straight line in universe A or B; along it the floor (R^4's z = -lift) and the sky. Over them come the bodies out in
+// geo_xt_way, geo_exit_at) the ray is a straight line in universe A or B; along it the floor (R^4's z = -lift) and the sky. Over them come the bodies out in
 // the flat universes seen through the zone (Renderer's lens list: those seen straight from an eye outside are drawn as meshes, in front of this, and those
 // in the zone are meshes too) and the suns, not by a ray, but by the share of a texel they cover (lens_share): a body's far images are thinner than a
 // texel, and a ray a texel makes rows of dots of them that run as the head turns. The includer declares:
@@ -67,7 +67,7 @@ LensSeen lens_floor(GeoFloor f, vec3 en, vec3 t) {
 }
 
 // What the ray of the eye at (el, en) meets: the ray as geo_exit_ray gives it (lensed: its result;
-// ca, sa, t, b, gap, sigma), eye as geo_exit_ray has it, w its way across the zone if lensed (geo_exit_way's). First the floor before the ray leaves the
+// ca, sa, t, b, gap, sigma), eye as geo_exit_ray has it, w its way across the zone if lensed (geo_xt_way's). First the floor before the ray leaves the
 // zone (geo_floor): on its straight way to the zone it is the flat floor's (the ray as one that misses the zone).
 LensSeen lens_seen(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, float gap, float sigma, bool lensed, vec3 w) {
 	float sheet = el < 0.0 ? -1.0 : 1.0, way = 0.0;

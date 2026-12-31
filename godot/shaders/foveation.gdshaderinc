@@ -766,7 +766,8 @@ vec4 tile_value(vec4 q[6], vec2 u) {
 	return q[0] + u.x * (q[1] + u.y * q[3] + u.x * q[4]) + u.y * (q[2] + u.y * q[5]);
 }
 
-// The way across the zone of a ray that enters it (geo_exit_ray), by its eye's row, if that holds it; spread: geo_xt_spread's
+// The way across the zone of a ray that enters it (geo_exit_ray), by its eye's row; spread: geo_xt_spread's. false: next to the photon sphere, where rays close together go far
+// apart (geo_xt_good)
 bool fov_way(uint v, vec4 e, float b, float gap, float sigma, bool outward, out vec3 w, out float spread) {
 	int k, row = 2 * int(v) + (outward ? 0 : 1);
 	float ale = abs(e.x), x = geo_xt_place(ale, b, gap, sigma, EYE_OF(ends, v).xy, k);
@@ -775,9 +776,8 @@ bool fov_way(uint v, vec4 e, float b, float gap, float sigma, bool outward, out 
 	spread = geo_xt_spread(a, c, ale, b, gap, sigma, outward);
 	return a.w > 0.5;
 }
-// A ray whose way the row does not hold, for those that take no geo_exit_way for it: a program with that takes the headset a tenth longer. Next to the photon sphere (by sigma) it
-// makes turns without end, and any will do. From an eye out of the zone it only grazes it: straight. Along the sphere of an eye in it the row is off by less than a tenth of a
-// thousandth of a radian
+// Such a ray, for those that ask how others next to it go. Next to the photon sphere (by sigma) it makes turns without end. From an eye out of the zone it only grazes it: straight.
+// Along the sphere of an eye in it the row is off by less than a tenth of a thousandth of a radian
 #define NEXT_TO 1e-3
 #define FOV_ENDLESS(sigma) (abs((sigma) - g_prof2.y) < NEXT_TO)
 bool fov_way(uint v, vec4 e, float b, float gap, float sigma, bool outward, out vec3 w) {
@@ -1705,7 +1705,7 @@ void main() {
 	float ca, sa, b, gap, sigma;
 	lensed = used && geo_exit_ray(e.x, eye, e.yzw, D, ca, sa, t, b, gap, sigma);
 	bool through = lensed;      // it comes out of the zone, or may
-	if (lensed && !fov_way(id.z, e, b, gap, sigma, ca >= 0.0, w)) w = geo_exit_way(abs(e.x), eye, b, sigma, gap, ca >= 0.0);
+	if (lensed) fov_way(id.z, e, b, gap, sigma, ca >= 0.0, w);
 #if defined(FLOOR_MAY)
 	if (i == 0u) s_deep = false;
 	barrier();

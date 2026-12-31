@@ -24,7 +24,7 @@ Every built-in sin and cos goes through the headset driver's range reduction
     zone_path_node); points along shot rays within the body's l, every image up to the last
     Renderer.ZONE_IMAGES draws: the direction within PATH_DIRECTION, the length as above, the
     direction the light comes in at the point (the lighting's) within PATH_ARRIVE;
-  a ray's way out of the curved zone (geo_exit_way, each pixel's): rays from eyes in the flat universes
+  a ray's way out of the curved zone (geo_exit_rest and geo_exit_cyl, the nodes of the eye's table): rays from eyes in the flat universes
     and in the zone, half near the tangent and a quarter with b next to r_min on either side, against
     ref/geo.py's leave (the sweeps by quadrature; itself checked against DOP853 on some of them):
     whether it enters the zone, the universe it leaves into, where (the exit point's direction from
@@ -34,9 +34,8 @@ Every built-in sin and cos goes through the headset driver's range reduction
     into the other universe, as the launch turns by ALPHA_TOL: next to b = r_min and the photon
     sphere, a ray grazing the zone's ball), the GPU's exit must be the reference's for a launch
     within ALPHA_TOL (found by bisection on the turn);
-  the same by the eye's table (geo_xt, our own foveation's floor), on the same rays: its texels about
-    each ray worked out as the table's pass does, the ray by the line between them or by
-    geo_exit_way where the cell is not good;
+  the same by the eye's table (geo_xt, each texel's of the background), on the same rays: its texels about
+    each ray worked out as the table's pass does, the ray by the line between them;
   where a line of a half-surface leaves a body in the zone (zone_edge_ball, zone_edge_cube): lines
     in every direction from inner points of balls and cubes on the cylinder, the fillet, across the
     zone's edge and out of it, half-surfaces in every azimuth: the point on the body's surface
@@ -162,6 +161,10 @@ uniform int out_per;
 '''
 
 KERNEL = '''
+// a ray's way across the zone as the eye's table's nodes have it: (its turn, its length, 1 if it goes on into the other universe), as geo_xt_way gives it by the table
+vec3 exit_way(float le, vec3 eye, float b, float sigma, float gap, bool outward) {
+	return vec3(geo_exit_rest(le, eye, b, sigma, gap, outward) + geo_exit_mc(le, outward) * geo_exit_cyl(b, sigma), !outward && sigma < g_prof2.y ? 1.0 : 0.0);
+}
 void main() {
 	int i = int(gl_GlobalInvocationID.x);
 	int I = in_per * i, O = out_per * i;
@@ -182,7 +185,7 @@ void main() {
 		// the way to the floor or -1), pos, dir, the floor's point; the eye's numbers as SpaceEyes
 		// works them out, the floor along the line out as lens.gdshaderinc finds it. 10: the way across
 		// by the eye's table (geo_xt), its texels k and k + 1 worked out here as foveation's table pass
-		// works them out; and 1 in the floor's point's .w if the ray took the table's line, not geo_exit_way, and in pos's how much more it turns a metre of b on (geo_xt_spread)
+		// works them out; and 1 in the floor's point's .w if the ray's cell is good (geo_xt_good), and in pos's how much more it turns a metre of b on (geo_xt_spread)
 		float al = abs(a.x);
 		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
 		float ca, sa, b, gap, sigma;
@@ -194,14 +197,14 @@ void main() {
 			bool outw = ca >= 0.0;
 			vec3 w;
 			if (mode == 5) {
-				w = geo_exit_way(al, eye, b, sigma, gap, outw);
+				w = exit_way(al, eye, b, sigma, gap, outw);
 			} else {
 				vec2 xr = geo_xt_range(al, eye);
 				int k;
 				float x = geo_xt_place(al, b, gap, sigma, xr, k);
 				vec4 ta = geo_xt_texel(al, eye, outw, xr, k), tc = geo_xt_texel(al, eye, outw, xr, k + 1);
 				took = ta.w;
-				w = took > 0.5 ? geo_xt_way(ta, tc, x, al, b, sigma, outw) : geo_exit_way(al, eye, b, sigma, gap, outw);
+				w = geo_xt_way(ta, tc, x, al, b, sigma, outw);
 				spread = geo_xt_spread(ta, tc, al, b, gap, sigma, outw);
 			}
 			if (w.z > 0.5) sheet = -sheet;
@@ -296,7 +299,7 @@ void main() {
 		int code = 0;
 		float turn = 0.0, sheet = 0.0;
 		if (hit) {
-			vec3 way = geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0);
+			vec3 way = exit_way(al, eye, b, sigma, gap, ca >= 0.0);
 			turn = way.x;
 			sheet = (a.x < 0.0 ? -1.0 : 1.0) * (way.z > 0.5 ? -1.0 : 1.0);
 			code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, turn, f);
@@ -312,7 +315,7 @@ void main() {
 		outp[O] = vec4(-1.0);
 		if (geo_exit_ray(a.x, eye, a.yzw, c, ca, sa, t, b, gap, sigma)) {
 			GeoFloor f;
-			int code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, geo_exit_way(al, eye, b, sigma, gap, ca >= 0.0).x, f);
+			int code = geo_floor(a.x, eye, a.yzw, t, ca, sa, b, gap, sigma, exit_way(al, eye, b, sigma, gap, ca >= 0.0).x, f);
 			float wide = GEO_PI / CLEAR_BINS.0, k = floor(geo_atan2(sa, ca) / wide);
 			vec2 clear = zone_span_clear(zone_chi_clear(a.x, eye, a.yzw, k * wide, 0, 1), zone_chi_clear(a.x, eye, a.yzw, min((k + 1.0) * wide, GEO_PI), 0, 1), a.w);
 			outp[O] = vec4(float(code), t.z > clear.x && t.z < clear.y ? 1.0 : 0.0, f.way, t.z);
@@ -1137,14 +1140,14 @@ def exit_way_checks(name, S, gpu, rows, rays, refdiff, table):
         elif isinstance(c[4], float):
             worst['fl'] = max(worst['fl'], c[4]); floors += 1
         horizon += c[4] == 'horizon'
-    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_way)'
-    # about half of the rays go in, and nine tenths of those by the table when it is asked
+    what = 'by the eye\'s table (geo_xt)' if table else '(geo_exit_rest)'
+    # about half of the rays go in, and nine tenths of those through the table's good cells
     enough = enter >= len(rows) // 2 and floors >= len(rows) // 4 and (not table or took >= 0.8 * enter)
     fails = not check(f'{name}: the way out of the zone {what}', not wrong and refdiff <= 1e-6 and enough,
                       f'exit point off by {worst["pa"]:.1e} rad, direction by {worst["da"]:.1e} rad, length {worst["werr"]:.2f} of the limit at most; '
                       f'{len(wrong)} wrong ({len(rows)} rays, {enter} into the zone, {other} of them out into the other universe; '
                       f'{ill} ill-posed, each the reference\'s for a launch within {worst["back"]:.0e} rad; the reference off DOP853 by {refdiff:.0e}'
-                      + (f'; {took} of those into the zone by the table\'s line, the rest by geo_exit_way)' if table else ')'))
+                      + (f'; {took} of those into the zone in good cells)' if table else ')'))
     if table:
         off, edge, at = np.array(spreads).T
         edge = edge > 0
