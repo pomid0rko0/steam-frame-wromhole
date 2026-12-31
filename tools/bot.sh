@@ -2,8 +2,8 @@
 # Runs a command that writes to GitHub as one of the project's two bots (GitHub Apps), not as the owner.
 #   tools/bot.sh author <command...>     gh, git push or a script with them, as the bot that makes changes
 #   tools/bot.sh reviewer <command...>   as the one that reviews them: GitHub lets nobody approve
-#                                        their own PR, so a change and its review need two. It opens
-#                                        no PR and pushes nothing, which GitHub's rights can't forbid
+#                                        their own PR, so a change and its review need two. It pushes
+#                                        nothing, and GitHub closes a PR that it opens (reviewer.yml)
 #   tools/bot.sh read <command...>       with a token that can't write: what gh of flake.nix does by
 #                                        itself, so that an agent that forgot the bots gets a refusal
 #                                        and does not write as the owner
@@ -21,7 +21,6 @@ case ${1:-} in
 	add) [ $# = 4 ] && [[ $2 =~ ^(author|reviewer)$ && $3 =~ ^[0-9]+$ ]] || usage; role=$2 ;;
 	*) usage ;;
 esac
-[ "$role ${*:2:3}" != "reviewer gh pr create" ] || { echo "the reviewer opens no PR: tools/bot.sh author gh pr create" >&2; exit 1; }
 # In flake.nix's shell already, this file may be its gh's copy, with no tree around it.
 if [ -z "${WORMHOLE_SHELL:-}" ]; then
 	ROOT=$(cd "$(dirname "$0")/.." && pwd)

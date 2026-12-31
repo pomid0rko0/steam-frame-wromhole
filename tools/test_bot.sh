@@ -32,6 +32,8 @@ openssl genrsa -traditional -out "$box/other.pem" 2048 2>/dev/null
 cat > "$box/github.py" <<'P'
 import base64, http.server, json, os, socketserver, subprocess, sys, time
 box = sys.argv[1]
+# by the names GitHub knows, or it gives no token
+READING = dict.fromkeys(["actions", "checks", "contents", "issues", "pull_requests", "statuses"], "read")
 def raw(s): return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 def is_app(header):
     kind, _, jwt = header.partition(" ")
@@ -57,7 +59,7 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         elif ask == ("POST", "/app/installations/7/access_tokens") and json.loads(body)["repositories"] == ["steam-frame-wromhole"]:
             code, out = 201, {"token": "bot-token", "permissions": {"contents": "write", "metadata": "read"}}
             rights = json.loads(body).get("permissions")   # none asked for: all that the bot has
-            if rights: out["token"] = "read-token" if set(rights.values()) == {"read"} else "odd-token"
+            if rights: out["token"] = "read-token" if rights == READING else "odd-token"
             if os.path.exists(box + "/no-token"): del out["token"]
         data = json.dumps(out).encode()
         self.send_response(code)
@@ -115,11 +117,8 @@ check "the other role still has no key" "$(bot reviewer echo ran 2>/dev/null || 
 cp "$box/app.pem" "$box/download.pem"
 bot add reviewer 123 "$box/download.pem" >/dev/null
 check "the reviewer writes as the bot" "$(bot reviewer gh api user --jq .login)" bot-token
-check "but opens no PR" "$(bot reviewer gh pr create --title x 2>&1 || echo refused)" \
-	"the reviewer opens no PR: tools/bot.sh author gh pr create
-refused"
 password() { printf 'protocol=https\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 bot "$1" git credential fill 2>/dev/null | grep '^password=' || echo none; }
-check "and gets no password to push with, nor does reading" "$(password reviewer) $(password read)" "none none"
+check "but gets no password to push with, nor does reading" "$(password reviewer) $(password read)" "none none"
 touch "$box/no-token"
 check "an answer without a token does not run the command as the owner" "$(bot author gh api user --jq .login 2>/dev/null || echo refused)" refused
 touch "$box/removed"
