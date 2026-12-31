@@ -7,21 +7,22 @@
 // are all but the same, and any slack that keeps the thing whole over the floor shows as much of it below.
 #include "res://shaders/fov_sample.gdshaderinc"
 #ifdef BEHIND_BY_ITSELF
-// A body in the zone, by its own way (it has no varyings left for v_w0, and takes w0, w1, eye v's first two texels of fov_warp, itself).
+// A body in the zone, by its own way. (It takes fov_warp's two texels when it needs them: varyings would keep registers through all its way to there, and with
+// those the headset has fewer pixels under way at once)
 // One read a pixel, of the four texels its colour is mixed of. The ways must not be filtered as that is: with the sky's 65000 m in one a body's edge would hide
 // nothing. So each says how much nearer it is, up to a tenth of the way, by its share of the colour: over one surface that is where the two really cross, and at its
 // edge what half of the colour hides is hidden.
 // how much nearer besides, as a share of the way: the texture's half floats are off by 0.05 %, and a body that is partly under the floor shows that much of it
 const float BEHIND_NEARER = 0.001;
 const float BEHIND_FAR = 0.1;
-// p: the pixel (FRAGCOORD.xy). floor_: the pixel's own ray may come to the floor before the body (zone_floor_may). Where it does not a texel's ray next to it may, past the
-// edge of the zone or on another turn round the throat: then only what is not the floor has a say, the bodies out in the flat universes (a hand's ball before a body that sticks
-// out of the zone)
-bool behind(vec2 p, vec4 w0, vec4 w1, int v, float way, bool floor_) {
+// p: the pixel (FRAGCOORD.xy). In y, by the floor and by the bodies out in the flat universes; in x by those alone (a hand's ball before a body that sticks out of the zone): what hides
+// a body where the pixel's own ray does not come to the floor before it (zone_floor_may), though a texel's ray next to it does, past the edge of the zone or on another turn round the throat
+bvec2 behind(vec2 p, int v, float way) {
+	vec4 w0 = texelFetch(fov_warp, ivec2(0, v), 0), w1 = texelFetch(fov_warp, ivec2(1, v), 0);
 	vec2 at = fov_place(p - w0.xy, w0, w1) - 0.5, corner = floor(at), f = at - corner, g = 1.0 - f;
 	vec4 far = textureGather(fov_tex, vec3((corner + 1.0) / vec2(textureSize(fov_tex, 0).xy), float(v)), 3);
-	if (!floor_) far += step(vec4(0.0), far) * 1e6;
-	return dot(vec4(g.x * f.y, f.x * f.y, f.x * g.y, g.x * g.y), clamp(way * (1.0 - BEHIND_NEARER) - abs(far), -BEHIND_FAR * way, BEHIND_FAR * way)) > 0.0;
+	vec4 share = vec4(g.x * f.y, f.x * f.y, f.x * g.y, g.x * g.y), nearer = clamp(way * (1.0 - BEHIND_NEARER) - abs(far), -BEHIND_FAR * way, BEHIND_FAR * way);
+	return greaterThan(vec2(dot(share, mix(nearer, vec4(-BEHIND_FAR * way), greaterThanEqual(far, vec4(0.0)))), dot(share, nearer)), vec2(0.0));
 }
 #else
 // For the field lines and the pointing beams, by the texel a fragment is in: filtered with the sky's 65000 m a body's edge would hide
