@@ -59,15 +59,21 @@ stalls, continue available checks locally.
 ## Review on the PR
 
 Every PR needs a review before the merge, published on the PR. The reviewer is an agent that
-did not write the change. `main` accepts a PR only when every thread is resolved, so a finding
-posted as a thread blocks the merge by itself, even after the chats are gone. GitHub does not
-notice a missing review or commits pushed after it. Check both yourself.
+did not write the change. GitHub does not call one: the author's chat starts it. `main` accepts
+a PR only with the reviewer's approval and every thread resolved, so a missing review and a
+finding posted as a thread block the merge by themselves, even after the chats are gone. A new
+commit drops the approval and needs another review. Bringing in `main` without conflicts keeps
+it.
 
 The reviewer:
 
 - Submits one review of an exact SHA with the event `REQUEST_CHANGES` if it opens threads,
-  otherwise `APPROVE`. In a cloud session use `COMMENT`: an approval from there would look
-  like the owner's. It does not lift the bot's `REQUEST_CHANGES`, which takes an agent on the PC.
+  otherwise `APPROVE`. With auto-merge on, `APPROVE` is the merge. Always send `commit_id`: then
+  GitHub refuses to approve a commit that is no longer the latest. Without it the approval would
+  go to code you have not read.
+- In a cloud session uses `COMMENT`: an approval from there would look like the owner's. `main`
+  does not count it. The approval, resolving threads and auto-merge take an agent on the PC: tell
+  the owner that the PR waits for one.
 - Opens a thread for each finding that must be settled before the merge, on a changed line or
   on a changed file as a whole. State what breaks, where, and how you checked it. GitHub
   refuses threads outside the diff, and one such line rejects the entire review. For a place
@@ -109,20 +115,29 @@ The PR title and full description become the single commit in `main`. The title 
 becomes a release note. Use a Conventional Commit header in Russian describing the effect
 in the headset or the change to tools, tests or docs. Keep both fields current. Describe
 the result, verification including CI, any genuine blocker, a visible yes/no headset check
-when relevant, and `Closes #N`.
+when relevant, and `Closes #N`. The first merged PR with that line closes the issue: if it takes
+several, put it only in the last.
 
 When reorganizing instructions, link each affected rule to its new location in the PR
 description. For any change in meaning or removal, state what the owner approved.
 
-Only squash PRs into `main`, with the branch up to date, «Все проверки» green, every review
-thread resolved and a [review](#review-on-the-pr) of every commit except merges of `main`
-without conflicts. The owner merges changes to `godot/` outside `godot/tests/`, `flake.nix` or
-`tools/export.sh`, unless they explicitly ask you to merge in chat. Merge other eligible PRs
-yourself unless the owner asks to keep the change on its branch. The owner triggers releases
-in Actions.
+GitHub lets a PR into `main` only squashed, with the branch up to date, «Все проверки» green,
+every review thread resolved and the reviewer's approval. Once the title and description are
+final, turn on auto-merge with `tools/bot.sh author gh pr merge <N> --squash --auto`. GitHub
+then merges the PR as soon as all of that holds. Use it only for PRs into `main`: nothing guards
+other branches. GitHub does not update a branch that `main` has left behind, also while the PR
+waits for the owner: run `tools/bot.sh author gh pr update-branch <N>`, or merge `main` by hand
+if it conflicts. Follow the PR until it is merged.
+
+Leave auto-merge off for changes to `godot/` outside `godot/tests/`, `flake.nix` or
+`tools/export.sh`: the owner merges them or turns it on, unless they explicitly ask you to
+merge in chat. Leave it off too if the owner asks to keep the change on its branch. Once on, it
+stays on, whatever is pushed later. Before a push that brings such a change into a PR with
+auto-merge, or adds to one where the owner turned it on, and as soon as the owner asks to wait,
+run `tools/bot.sh author gh pr merge <N> --disable-auto`. The owner triggers releases in Actions.
 
 Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
 the branch authors. Omit `commit_title` and `commit_message` from the merge API call or
-use `tools/bot.sh author gh pr merge <N> --squash` without subject or body overrides. A custom
-message can drop the `Co-authored-by` trailers. After merging, check the resulting commit for the
-PR title, full description and credit for each author, including the agent.
+run the merge command above without subject or body overrides. A custom message can drop the
+`Co-authored-by` trailers. After merging, check the resulting commit for the PR title, full
+description and credit for each author, including the agent.
