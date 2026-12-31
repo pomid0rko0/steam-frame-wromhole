@@ -172,7 +172,8 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	float way = m.x + t * m.w, later = way >= 0.0 ? zone_here(p, d, c, m.z, w, piece, pixel * way) : -1.0;
 	// (a number a GPU got wrong on the way here shows no colour that is none: it is in p too, and so that is not on the body)
 	if (later == 0.0) return on && abs(t) < 1.1;
-	if (later < 0.0) return false;
+	// (an eye in the body is in it as a piece begins, too, and sees where it goes out)
+	if (later < 0.0 || within && !on) return false;
 	// It comes into the body before this piece begins, and is still in it there. The piece before shows that, and nearer; but each of the two has the way to a part of a pixel, and by the one before
 	// it may come in only on this. So this one shows it from there, or the pixel had neither: a slit where the pieces meet
 	t += later;

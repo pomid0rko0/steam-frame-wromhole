@@ -772,6 +772,9 @@ def loses(S, passes, rng):
     passes.joints = getattr(passes, 'joints', 0) + joints
     for j in rng.permutation(len(holes))[:8]:
         # (some go by a side by a hundredth of a millimetre, and next to the ray that winds for ever an image may be finer than what is between it and those next to it)
+        # (Nor is a ray half a pixel deep in a body where that is less than half a pixel)
+        if 1.5 * APART * float(far[j]) > size:
+            continue
         to, deep = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf
         for by in (0.0, -0.3 * APART, 0.3 * APART):
             sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), 1.05 * float(far[j]) + size)

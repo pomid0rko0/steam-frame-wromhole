@@ -408,11 +408,11 @@ void main() {
 	float least = -6e4, most = 6e4, go = k == 1 ? -1.0 : 1.0;
 	// The way next to the body goes on past where the ray turns back and past the eye, as it comes there: were it cut short there, of the span's three rays each would be
 	// at another place, and no parabola goes through such a corner. A pixel takes only what is on the piece (zone_here). So it does past either end
-	// of a fillet: a ball over that place had holes, of rays that one piece no longer has and the next only farther off than its way is known. (From an edge, g.ul of neither,
-	// its circle does not go on. And out it does to where half its angle has the sine 0.9^0.5)
+	// of a fillet: a ball over that place had holes, of rays that one piece no longer has and the next only farther off than its way is known. (Out it does to where half its
+	// angle has the sine 0.9^0.5)
 	bool through = (code & ZONE_THROUGH) != 0u;
 	if (leg) {
-		least = z.g.ul == z.g.sigma || z.g.ul == 0.0 ? -z.g.xL : 0.0;
+		least = -z.g.xL;
 		most = log((0.948683298 + sqrt(0.9 - z.g.sigma)) / z.g.Dw);
 	}
 	// The nearest place of it to the body's centre, turned round into the ray's plane. On a fillet first where the way is within reach by the profile and has turned
@@ -482,7 +482,7 @@ void main() {
 	}
 	vec2 on = lens.z + vec2(-window.x, window.y);
 	// (All along the way, and from some way before to some way past: where a fillet begins and ends goes from ray to ray as no parabola does, and that may be longer than a part. ZONE_LONGER)
-	if (leg) on = through ? whole + (least < 0.0 ? 0.5 * FOV_PIXEL * whole.y + 0.5 * (ZONE_LONGER - 1.0) * (whole.y - whole.x) : 0.0) * vec2(-1.0, 1.0) : clamp(on, whole.x, whole.y);
+	if (leg) on = through ? whole + (0.5 * FOV_PIXEL * whole.y + 0.5 * (ZONE_LONGER - 1.0) * (whole.y - whole.x)) * vec2(-1.0, 1.0) : clamp(on, whole.x, whole.y);
 	on.y = max(on.y, on.x + 2e-6 * parts);
 	// Through the way at Chebyshev's four places of the part
 	vec4 c0, c1, c2, c3;
@@ -779,7 +779,7 @@ void main() {
 	}
 	if (!alone) {
 		// Nor those behind another body: one that flies by before the eyes is all over the picture, and each pixel of what it hides would be worked out too. An eye in a body sees nothing
-		// past it. And every ray up to some angle off the way straight to a ball's centre goes into it (and into a cube, as there is a ball in that): a way is no more than s^2 / 2R off its
+		// past where it is out of it. And every ray up to some angle off the way straight to a ball's centre goes into it (and into a cube, as there is a ball in that): a way is no more than s^2 / 2R off its
 		// straight line in R^4 after s metres, R what bends the space the most. No way to this body is shorter than straight to it. (A cell's edges are straight in the picture: it is in such
 		// a circle if its corners are)
 		vec4 to_eye = EYE_FROM(v, q.C);
@@ -793,7 +793,9 @@ void main() {
 			vec4 V = -EYE_FROM(v, zb.body[of]);
 			float far = dot(V, V), size = zone_size(k_), inner = size - 0.5 * far * bent;
 			if (zone_cube(k_) ? all(lessThan(abs(V * mat4(zb.body[of + 2u], zb.body[of + 3u], zb.body[of + 4u], zb.body[of + 5u])), vec4(size))) : far < size * size) {
-				if (near > 2.0 * zone_reach(k_)) return;
+				// (it is out of it once its straight line less s^2 / 2R is as long as the body is wide; where it bends more, who knows)
+				float room_ = 1.0 - 4.0 * bent * zone_reach(k_);
+				if (room_ > 0.0 && near * bent > 1.0 - sqrt(room_)) return;
 				continue;
 			}
 			vec3 on = vec3(dot(V.xyz, en) * outward.x + V.w * outward.y, other * dot(V.xyz, t), dot(V.xyz, cross(en, t)));

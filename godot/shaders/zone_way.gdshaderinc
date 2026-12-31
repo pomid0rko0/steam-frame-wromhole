@@ -87,6 +87,9 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
 	vec2 pl, se;
+	// (and before an edge, which it comes round, straight on)
+	float before = z.g.ul == z.g.sigma || z.g.ul == 0.0 ? 0.0 : min(x, 0.0);
+	x -= before;
 	// (past its turning point, x < 0, a leg goes on as it came: the same turned over. And one that comes from the cylinder, or through where the throat is narrowest,
 	// so goes on round the fillet's circle: the root that is nought there changes its sign)
 	geo_leg_at(z.g, abs(x), pl, se);
@@ -109,6 +112,8 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	p = vec3(r * sc.yx, sd * (g_prof.z + R * (st - geo_sin(g_prof2.w))));
 	float turn = r * 2.0 * geo_F(z.g.b, u).x;
 	dp = vec3(go * 4.0 * R * se.x * se.y * sc.yx + turn * vec2(-sc.x, sc.y), go * sd * ct * 2.0 * R * se.y / cu);
+	p += go * before * dp;
+	way += go * before * 2.0 * geo_F(z.g.b, u);
 }
 
 // The ray at s of piece k, metres of the way (0, 4) or of the cylinder (2), or x (1, 3): the point (along en, along t, w),
