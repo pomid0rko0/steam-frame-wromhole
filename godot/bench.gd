@@ -88,7 +88,7 @@ const TOUR_AT := [START, UNDER_A, 8.0, 6.2, 5.0, 4.0, 2.5, 0.0, -2.5, -5.0, -6.2
 const TOUR_FLY := 12.0          # the tour's flight from here along the axis, through the throat to -6.2
 const TOUR_PITCH := [-60.0, -30.0, 0.0, 30.0, 60.0]
 const SWEEP := 2.0              # s for a row: 180 degrees
-const TOUR_RECOVER := 1.5       # s at the start before each place, not counted
+const TOUR_RECOVER := 5.0       # s at the start before each place, not counted
 const NOD_PERIOD := 3.0         # s: the tour's nods
 const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # the comparison's variants, each what it changes from the first (Setup's defaults: without foveation,
@@ -137,7 +137,7 @@ static var OWN := false          # trial: the owner's poses (.wt/reports/79/own)
 const OWN_POSES := [[-0.6, 86.0, -5.0, 7.33, 1.02, true], [-0.8, 85.0, -3.0, 7.33, 1.02, true], [-0.2, 78.0, -15.0, 7.33, 1.02, true], [4.4, 71.0, -10.0, 7.33, 1.02, true],
 		[-3.9, 146.0, -4.0, 8.14, 1.64, true], [-7.0, 172.0, -7.0, 8.14, 1.64, true], [35.6, 96.0, -1.0, 80.0, 1.02, true], [20.7, 80.0, -2.0, 80.0, 1.02, true]]
 const OWN_SECS := 8.0
-const OWN_THROAT := [[[], [[1.0, 30.0, 0.15], [-0.7, -40.0, 0.15]]], [[[18.0, 20.0, 0.2]], [[19.0, 60.0, 0.15], [23.0, -30.0, 0.15]]]]     # in a short throat, in a long one
+const OWN_THROAT := [[[], [[2.8, 110.0, 0.15], [-2.9, -120.0, 0.15]]], [[[18.0, 20.0, 0.2]], [[19.0, 60.0, 0.15], [23.0, -30.0, 0.15]]]]     # in a short throat, in a long one
 
 
 static func _static_init() -> void:
@@ -1002,8 +1002,6 @@ func _tour_step(i: int) -> void:
 	near = tour[i].near
 	lying = tour[i].lying
 	hand_balls = lying or OWN
-	if OWN:
-		main.set_gravity_view(2 if tour[i].lines else 1)
 	report.start_step(tour[i].recover)
 	counting = not tour[i].recover
 	if tour[i].recover:
@@ -1012,7 +1010,9 @@ func _tour_step(i: int) -> void:
 		if OWN:
 			lay_in_throat()
 		_draw_toys()
-		_put(START, 0.0, 0.0)
+		if OWN:
+			main.set_gravity_view(0)      # an easy sight, or the display stays at half its rate
+		_put(START, 180.0 if OWN else 0.0, 60.0 if OWN else 0.0)
 	if i == 0 or tour[i].length != tour[i - 1].length:
 		Journal.line("tour: ", main.throat_text())
 	tour[i].secs = _secs(tour[i])       # in the throat it runs in
@@ -1031,6 +1031,8 @@ func _tour_pose(s: Step, t: float) -> void:
 		pose.append(_part(pose[0]))
 		return
 	var k := clampf(t / s.secs, 0.0, 1.0)
+	if OWN and main.renderer.gravity_view != (2 if s.lines else 1):
+		main.set_gravity_view(2 if s.lines else 1)
 	_put(_between(_spot(s.at[0]), _spot(s.at[1]), k), lerpf(s.yaw.x, s.yaw.y, k),
 			s.pitch + s.nod * sin(TAU * t / (NOD_PERIOD * tour_scale)),
 			s.roll * sin(TAU * t / (TILT_PERIOD * tour_scale)), s.head)
