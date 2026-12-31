@@ -11,10 +11,10 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const CASES := 80
 # And those that other seeds found, by where rng stood: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
-# with a bend of 24 cm; an arm-thin one had no field; and one where a ray a texel leaves some of the floor out
-const FOUND: Array[int] = [3158136088454095064, 6332458561664114172, -3868577609398324083, -4723882359865033826, -4672353013365679813]
-# Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong in
-# such a one (WormholeSpace._build_gravity: over the bend its two solutions come out the same to the last digits)
+# with a bend of 24 cm; an arm-thin one had no field; one has a line past the picture's edge, over texels that no ray writes; and one the ring of light in the next tile
+const FOUND: Array[int] = [3158136088454095064, 6332458561664114172, -3868577609398324083, -4723882359865033826, -4672353013365679813, -1293867932801120736]
+# Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong where
+# the bend is 17 times as wide as the throat and more (issue #424)
 const SIZE := 480                          # an eye's pixels across
 const WAIT := 4                            # frames until a picture shows what was set
 const SPECK := 0.1                         # a pixel this far off shows something else
@@ -39,6 +39,7 @@ var ways: Array[PackedFloat32Array] = []
 var name := ""
 var worst := 0
 var worst_way := 0
+var past_edge := Vector2i.ZERO             # texels past the pictures' edges, not compared, and those compared
 
 
 func _initialize() -> void:
@@ -193,15 +194,32 @@ func _clear() -> void:
 	RenderingServer.get_rendering_device().texture_clear(main.foveation._tex, Color(0.0, 0.0, 0.0, UNWRITTEN), 0, 1, 0, 2)
 
 
-## Of a ray a texel's picture of an eye (a) and the tiles' (b), of the texels compared that the first wrote (past the picture's edge the rays write nothing):
-## how many ways differ, how many texels the second did not write, how many there are.
-func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> Vector3i:
+## Whether a texel of eye i's shows anything of its picture, or the filter reads it next to one that does (foveation.gdshaderinc: fov_texel)
+func _seen(i: int, x: int, y: int) -> bool:
+	var f := main.foveation.fovea.slice(4 * i, 4 * i + 4)
+	var g := Vector2(f[0], f[1])
+	var c := Vector2(Foveation.MARGIN + ceilf(Foveation._warp_at(g.x, f[2], f[3])), Foveation.MARGIN + ceilf(Foveation._warp_at(g.y, f[2], f[3])))
+	c += Vector2(posmod(int(c.x - g.x), 2), posmod(int(c.y - g.y), 2))
+	var q := Vector2(x, y) + Vector2(0.5, 0.5) - c
+	var past := maxf(q.length() - f[2], 0.0)
+	var at := g + q * ((f[2] + sinh(f[3] * past) / f[3]) / q.length() if past > 0.0 else 1.0)
+	var reach := 2.0 * cosh(f[3] * past)
+	# (what is nearer to the edge than its last digits say may be either)
+	return Rect2(Vector2.ZERO, Vector2(SIZE, SIZE)).grow(reach - 0.01).has_point(at)
+
+
+## Of eye i's picture of a ray a texel (a) and the tiles' (b), of the texels compared: how many ways differ, how many texels the second did not write, how many there are,
+## and how many the first did not write either as they are past the picture's edge. It has to have written all others.
+func _ways_off(i: int, a: PackedFloat32Array, b: PackedFloat32Array) -> Vector4i:
 	var n := main.foveation._n
-	var out := Vector3i.ZERO
+	var out := Vector4i.ZERO
+	var lost := 0
 	for y in range(0, n.y, STRIDE):
 		for x in range(0, n.x, STRIDE):
 			var k := 4 * (y * n.x + x) + 3
 			if a[k] == UNWRITTEN:
+				out.w += 1
+				lost += int(_seen(i, x, y))
 				continue
 			out.z += 1
 			if b[k] == UNWRITTEN:
@@ -209,6 +227,8 @@ func _ways_off(a: PackedFloat32Array, b: PackedFloat32Array) -> Vector3i:
 				continue
 			var near := minf(a[k], b[k])
 			out.x += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
+	if lost > 0:
+		U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written by a ray each" % lost)
 	return out
 
 
@@ -246,7 +266,8 @@ func _process(_delta: float) -> bool:
 				U.save(whole[i], "%s/floor_tiles_%d_%d_alone.png" % [out, case, i])
 			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
 		worst = maxi(worst, specks)
-		var off := _ways_off(whole_ways[i], ways[i])
+		var off := _ways_off(i, whole_ways[i], ways[i])
+		past_edge += Vector2i(off.w, off.z)
 		if mask.visible:
 			var n: Vector2i = left_out.get(main.foveation.level, Vector2i.ZERO)
 			left_out[main.foveation.level] = n + Vector2i(off.y, off.z)
@@ -261,6 +282,6 @@ func _process(_delta: float) -> bool:
 	if cases > CASES:
 		U.check("tiles under the hidden part are left out, whatever the foveation", left_out.size() == 3 and left_out.values().all(func(n: Vector2i) -> bool:
 			return n.x > 0.02 * n.y), "texels, of those compared: %s" % left_out)
-	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off" % [cases, worst, worst_way])
+	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off; %d texels compared, %d more past the pictures' edges" % [cases, worst, worst_way, past_edge.y, past_edge.x])
 	U.finish(self, hmd)
 	return true

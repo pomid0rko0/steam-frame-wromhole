@@ -8,6 +8,7 @@ const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (Re
 const TS_END := "field lines end"
 const MOST := 32                    # of them at most on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST. The app's throat has 7
 const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
+const HUES := 4096                  # its LINE_HUES
 const TURNS := 6                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
 const LISTS := 5                    # its lists: the tiles, then the squares that TEXELS says
@@ -53,7 +54,7 @@ func _build() -> void:
 	var head := Foveation.pass_head(inc.call("geo") + "\n" + inc.call("look") + "\n" + inc.call("zone_way"))
 	for kind: String in PASSES:
 		var src := RDShaderSource.new()
-		src.source_compute = "#version 450\n#extension GL_EXT_control_flow_attributes : require\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n#define LINE_LISTS %d\n" % [kind.to_upper(), NODES, TURNS, MOST, LISTS] + head + "\n" + inc.call("field_lines")
+		src.source_compute = "#version 450\n#extension GL_EXT_control_flow_attributes : require\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_HUES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n#define LINE_LISTS %d\n" % [kind.to_upper(), NODES, HUES, TURNS, MOST, LISTS] + head + "\n" + inc.call("field_lines")
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
@@ -68,7 +69,7 @@ func _build() -> void:
 		_pipes[way] = _rd.compute_pipeline_create(_shaders[TEXELS[way][0]], [more])
 	for k in 2:
 		_groups.append(_rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
-	_arcs = _rd.storage_buffer_create(4 * NODES * (MOST + 1))
+	_arcs = _rd.storage_buffer_create(4 * (HUES + NODES * MOST))
 
 
 ## Everything this made on the GPU, as the app exits (Foveation.release).

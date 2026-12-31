@@ -79,7 +79,7 @@ def source(kind, kernel=''):
     body = '\n'.join((tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'geo', 'look', 'zone_way', 'field_lines'))
     body = re.sub(r'layout\(set = 1, binding = (\d+)', lambda m: f'layout(binding = {int(m[1]) + 2}', body)
     head = tg.HEADER + 'uniform vec4 g_grav; uniform sampler2D g_gravtab;\n'
-    head += f'#define GRAVITY\n#define {kind}\n' + ''.join(f'#define LINE_{name} {constant(name)}\n' for name in ('NODES', 'TURNS', 'MOST', 'LISTS'))
+    head += f'#define GRAVITY\n#define {kind}\n' + ''.join(f'#define LINE_{name} {constant(name)}\n' for name in ('NODES', 'HUES', 'TURNS', 'MOST', 'LISTS'))
     if kind == 'LINE_ARCS':
         head = head.replace('layout(local_size_x=64) in;', '')
     diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
@@ -99,7 +99,7 @@ class Shader:
                 tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
             tex.use(unit)
             self.textures.append(tex)
-        self.arcs = ctx.buffer(reserve=4 * int(constant('NODES')) * (int(constant('MOST')) + 1))
+        self.arcs = ctx.buffer(reserve=4 * (int(constant('HUES')) + int(constant('NODES')) * int(constant('MOST'))))
         self.arcs.bind_to_storage_buffer(2)
         self.bound(ctx.compute_shader(source('LINE_ARCS'))).run(int(constant('MOST')) + 1)
         ctx.memory_barrier()

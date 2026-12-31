@@ -16,10 +16,10 @@
 // A program longer than the headset's instruction cache, some 3900 dwords by tools/adreno_stats.sh, takes it up to twice the time. LINE_SQUARES and LINE_OWN just fit: so what they do twice
 // or more is a loop there, and [[dont_unroll]] keeps its compiler from writing it out
 
-// What there is to look up, LINE_NODES (FieldLines.NODES) numbers each: the lines' colours by the pull (line_hue); then of each line but the axis's s + phi, s the way along it and phi the
-// potential, at places even in line_node
+// What there is to look up. LINE_HUES colours of the lines by the pull (line_hue), as roots, 0 to 255: at the steepest, by 0.91 g, one goes 3400 of those a whole table, so half a place aside
+// is 0.4 of one, and as much again is the rounding. And of each line but the axis's s + phi, s the way along it and phi the potential, at LINE_NODES places even in line_node
 layout(set = 1, binding = 0, std430) buffer LineArcs {
-	uint hues[LINE_NODES];
+	uint hues[LINE_HUES];
 	float arcs[];
 };
 // The rays through the tiles' corners, LINE_TURNS places each, one a half turn: y and z, off the axis and over the throat's centre, and line_index (below 0 on one side of the axis), all
@@ -100,8 +100,12 @@ float line_start(float y) {
 	float top = line_top(), r2 = y * y + top * top;
 	return y * sqrt(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2);
 }
-// No line is further from the throat's centre (down it S is no less than how far off the axis: f' >= 1)
-float line_far() { return length(vec2(line_start(float(line_count())), max(line_top(), g_lift))) + LINE_REACH; }
+// No line is further from the throat's centre. Off the axis one is S / sqrt(f'), f' = 1 - 2 beta / r^3 outside: with beta above 0 it goes out on its way down, the furthest beside the
+// throat, where r is that itself, r^2 = S^2 + 2 beta / r and r > S; with beta below 0 it is never further than S
+float line_far() {
+	float s = line_start(float(line_count()));
+	return length(vec2(sqrt(s * s + 2.0 * max(g_beta, 0.0) / s), max(line_top(), g_lift))) + LINE_REACH;
+}
 // Where the potential phi = f cos a is among LINE_NODES, 0..1: all of it from the far floor up
 float line_node(float phi) {
 	float x = phi / 3.0;
@@ -109,7 +113,7 @@ float line_node(float phi) {
 }
 
 // Which of hues is that of a pull so strong
-int line_hue(float pull) { return int(pull / (1.0 + pull) * float(LINE_NODES - 1) + 0.5); }
+int line_hue(float pull) { return int(pull / (1.0 + pull) * float(LINE_HUES - 1) + 0.5); }
 
 #ifdef LINE_ARCS
 // The colours, or a line (gl_WorkGroupID.x; the axis's own way is |l|). Down it ds = -dphi / g, so s + phi changes only where the field is not 1 g and has an end
@@ -119,15 +123,16 @@ shared float s_rate[LINE_NODES];
 void main() {
 	uint line = gl_WorkGroupID.x;
 	if (int(line) > line_count()) return;
+	if (line == 0u) {
+		for (uint k = gl_LocalInvocationIndex; k < uint(LINE_HUES); k += 64u) {
+			float share = float(k) / float(LINE_HUES - 1), pull = share / max(1.0 - share, 1e-6);
+			hues[k] = packUnorm4x8(vec4(sqrt(min(LINE_GLOW * look_grav_colour(look_grav_level(pull)), vec3(1.0))), 0.0));
+		}
+		return;
+	}
 	float s = line_start(float(line));
 	for (uint k = gl_LocalInvocationIndex; k < uint(LINE_NODES); k += 64u) {
 		float t = 2.0 * float(k) / float(LINE_NODES - 1) - 1.0, x = t / sqrt(max(1.0 - t * t, 1e-12));
-		if (line == 0u) {
-			// (as its root, or the dark ones would be in steps; white from 10 g on)
-			float share = float(k) / float(LINE_NODES - 1), pull = share / max(1.0 - share, 1e-3);
-			hues[k] = packUnorm4x8(vec4(sqrt(min(LINE_GLOW * look_grav_colour(look_grav_level(pull)), vec3(1.0))), 0.0));
-			continue;
-		}
 		if (abs(x) > 6.0) {
 			// far up and down, by the dipole's share of the pull: the difference below has no digits there
 			s_rate[k] = -2.0 * g_beta / 9.0;
@@ -150,7 +155,7 @@ void main() {
 		s_rate[k] = 3.0 * (1.0 + x * x) * sqrt(1.0 + x * x) * (1.0 - 1.0 / pull);
 	}
 	barrier();
-	if (gl_LocalInvocationIndex != 0u || line == 0u) return;
+	if (gl_LocalInvocationIndex != 0u) return;
 	uint row = uint(LINE_NODES) * (line - 1u);
 	float sum = 0.0, top = line_top(), y = float(line), r2 = y * y + top * top;
 	arcs[row] = 0.0;
@@ -517,14 +522,14 @@ void main() {
 			// Some ray through a corner of it, or of one next to it, ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more), and by the
 			// photon sphere, where it grows without end, that is at most (line_bow) as much further. It says nothing where the ring is in the tile; nor to an eye all but in the lines'
 			// surface: then the first crossing is next to it for the rays on one side and half a turn on for the others, so the corners' are opposite, and where between them that changes
-			// is not to be told
+			// is not to be told. (The corners round the tile tell more than its own do, but nothing when the ring is between: so whichever says less, each with all it may be off by)
 			bool unknown = ring || any(lessThan(f.y.x * f.y + f.z.x * f.z, vec4(0.0)));
 			vec4 more = f.more - GEO_PI * float(turn);
 			LineNumber nm = line_number(more, LINE_ACROSS(fx.more, f.more), LINE_DOWN(fy.more, f.more));
 			float bow = line_bow(tile_ends(more));
 			[[dont_unroll]] for (float v = 0.125; v < 1.0; v += 0.25) {
 				LineRow m = line_row(nm, v);
-				uint bits = unknown ? 0x01010101u : line_bits(greaterThanEqual(m.at + abs(m.to_x) + abs(m.to_y) + min(m.off, bow), vec4(0.0)));
+				uint bits = unknown ? 0x01010101u : line_bits(greaterThanEqual(min(m.at + m.off, line_mix(more, v) + bow) + abs(m.to_x) + abs(m.to_y), vec4(0.0)));
 				kept = uvec4(kept.yzw, kept.x | (bits << turn));
 			}
 			own |= 1u << turn;
