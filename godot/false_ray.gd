@@ -4,7 +4,7 @@ extends CompositorEffect
 ## PixelWatch finds such a one on this GPU. The picture has two kinds of them:
 ##   TEXEL: one of foveation's texels, for the bodies out of the curved zone. Its colour is put into the texture after the passes that work it out
 ##     and before the picture is made of it.
-##   PIXEL: one of the picture's own, for the bodies in the zone (zone_bodies.gdshader). It is drawn there, over all else.
+##   PIXEL: one of the picture's own, for the bodies in the zone (zone_bodies.gdshaderinc). It is drawn there, over all else.
 
 enum { TEXEL, PIXEL }
 const SHADER := """

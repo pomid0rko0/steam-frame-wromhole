@@ -8,7 +8,7 @@ extends CompositorEffect
 ## body is near the pixel's ray they are STRAY, a colour where nothing of it is. That is what the shapes of issue #77 were. Asked are
 ## all those with one beside them of another colour, as any such shape has, and of the rest one in EVERY. And of
 ## the others, one in EVERY: where the ray goes well into a body that nothing can hide, a HOLE.
-## A body in the curved zone is found by a ray of each pixel's own (zone_bodies.gdshader), so the picture says all of it. Those of the flat universes
+## A body in the curved zone is found by a ray of each pixel's own (zone_bodies.gdshaderinc), so the picture says all of it. Those of the flat universes
 ## seen through the zone are found by a ray a texel, and the picture is made of those spread over its pixels (Foveation): of one false texel
 ## it has a smear of no pure colour. So the texels are judged themselves, before that, and then the picture.
 ## And at the points asked for (marks), whether what is there is MARK: a body whoever drives the scene knows is seen there.
