@@ -122,8 +122,7 @@ varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
 varying vec3 v_way;     // from the eye to the point, in the camera's space: as long as the light's way
-varying float v_beside; // below 0 where the way there goes through x = 0, where the field lines are
-varying float v_over;   // how high over the floor all of the way there is at the least
+varying float v_clear;  // below 0 where the floor or a field line may be before the point (behind.gdshaderinc)
 #endif
 #include "res://shaders/behind.gdshaderinc"
 
@@ -206,11 +205,10 @@ void vertex() {
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		v_way = pv - EYE_OFFSET;
-		// (the nearest image turns by less than half a turn, all of it between the eye's side and the point's; any other goes round)
-		v_beside = image == 0 ? sign(en.x) * pn.x : -1.0;
-		// (r is nowhere more than at one of its ends, and the lowest direction is one of theirs too, but for a way that goes round under the throat's middle)
-		float down = image >= 2 || (image == 0 ? dips : !dips) ? -1.0 : min(en.z, pn.z);
-		v_over = max(geo_eye_r(int(VIEW_INDEX)).x, length(P.xyz)) * min(down, 0.0) + g_lift;
+		// How high over the floor the way there is at the least, but for 0.1 m: r is nowhere more than at one of its ends, and the lowest direction is one of theirs too, but for a way that
+		// goes round under the throat's middle. And the lines are at x = 0: the nearest image turns by less than half a turn, all of it between the eye's side and the point's, any other goes round
+		v_clear = max(geo_eye_r(int(VIEW_INDEX)).x, dot(P.xyz, pn)) * (image >= 2 || (image == 0 ? dips : !dips) ? -1.0 : min(min(en.z, pn.z), 0.0)) + g_lift - 0.1;
+		if (behind_lines) v_clear = min(v_clear, image == 0 ? sign(en.x) * pn.x : -1.0);
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
@@ -232,8 +230,7 @@ void vertex() {
 #endif
 	} else {
 		v_way = vec3(0.0);
-		v_beside = 0.0;
-		v_over = 0.0;
+		v_clear = 0.0;
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -352,7 +349,7 @@ void fragment() {
 #endif
 #ifdef DIRECT
 	// the line of sight through the curved zone's ball: the lens's. (The field lines are at x = 0: none is before what is on the eye's side of that)
-	if (geo_through_ball(v_eye, v_p - v_eye) || behind_background(v_p - v_eye, v_eye.x * v_p.x < 0.0, false, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+	if (geo_through_ball(v_eye, v_p - v_eye) || (behind_lines && v_eye.x * v_p.x < 0.0 && behind_background(v_p - v_eye, false, FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
 #endif
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate
@@ -383,7 +380,7 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
-	if (off || behind_background(v_way, v_beside < 0.0, g_lift < g_prof2.x && v_over < 0.1, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+	if (off || (v_clear < 0.0 && behind_background(v_way, true, FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
 #endif
 	ALBEDO = col;
 }
