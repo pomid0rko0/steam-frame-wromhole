@@ -101,12 +101,15 @@ when relevant, and `Closes #N`.
 When reorganizing instructions, link each affected rule to its new location in the PR
 description. For any change in meaning or removal, state what the owner approved.
 
-Only squash PRs into `main`, with the branch up to date, «Все проверки» green, every review
-thread resolved and a [review](#review-on-the-pr) of every commit except merges of `main`
-without conflicts. The owner merges changes to `godot/` outside `godot/tests/`, `flake.nix` or
-`tools/export.sh`, unless they explicitly ask you to merge in chat. Merge other eligible PRs
-yourself unless the owner asks to keep the change on its branch. The owner triggers releases
-in Actions.
+GitHub lets a PR into `main` only squashed, with the branch up to date, «Все проверки» green,
+every review thread resolved and the reviewer's approval. Once the title and description are
+final, turn on auto-merge with `tools/bot.sh author gh pr merge <N> --squash --auto`. GitHub
+then merges the PR as soon as all of that holds. Follow it until it is merged.
+
+Leave auto-merge off for changes to `godot/` outside `godot/tests/`, `flake.nix` or
+`tools/export.sh`: the owner merges them or turns it on, unless they explicitly ask you to
+merge in chat. Leave it off too if the owner asks to keep the change on its branch. The owner
+triggers releases in Actions.
 
 Edit the PR before merging. Let GitHub generate the squash message from the PR and credit
 the branch authors. Omit `commit_title` and `commit_message` from the merge API call or
