@@ -93,17 +93,22 @@ void vertex() {
 			v_q1 = texelFetch(zone_ways, row + ivec2(1, 0), 0);
 			v_q2 = texelFetch(zone_ways, row + ivec2(2, 0), 0);
 			vec4 slope = texelFetch(zone_ways, row + ivec2(6, 0), 0);
-			v_h01 = zone_pack_slope(slope, texelFetch(zone_halves, half_row, 0));
-			v_h23 = zone_pack(texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0));
+			vec4 h1 = texelFetch(zone_halves, half_row, 0), h2 = texelFetch(zone_halves, half_row + ivec2(1, 0), 0), h3 = texelFetch(zone_halves, half_row + ivec2(2, 0), 0);
+			vec4 h4 = texelFetch(zone_halves, half_row + ivec2(3, 0), 0), h5 = texelFetch(zone_halves, half_row + ivec2(4, 0), 0), h6 = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
+			// A pixel's search ends by comparisons, and none with what is no number ever says so; nor is a turn more of what is past a float32's digits any more. The GPU has such a one wrong now
+			// and then (zone_black_test), and all pixels of that cell then went through every round there is, some thousand times what they cost. So these are asked here, by their bits, once a cell
+			vec4 all_ = abs(of) + abs(reach) + abs(v_spin) + abs(v_q0) + abs(v_q1) + abs(v_q2) + abs(slope) + abs(h1) + abs(h2) + abs(h3) + abs(h4) + abs(h5) + abs(h6);
+			if ((floatBitsToUint(all_.x + all_.y + all_.z + all_.w) & 0x7fffffffu) > floatBitsToUint(1e9)) POSITION = vec4(2.0, 2.0, 0.0, 1.0);
+			v_h01 = zone_pack_slope(slope, h1);
+			v_h23 = zone_pack(h2, h3);
 			vec3 goes_at, goes_by;
 			zone_spread(reach, v_spin, v_q1, v_q2, zone_second(v_h01), zone_first(v_h23), goes_at, goes_by);
 			v_goes = uvec4(packHalf2x16(goes_at.xy), packHalf2x16(goes_by.xy), packHalf2x16(vec2(goes_at.z, goes_by.z)), floatBitsToUint(texelFetch(fov_warp, ivec2(2, v), 0).w));
 			vec4 c = vec4(C.xyz, 0.0) * axes;
 			v_c = uvec4(packHalf2x16(c.xy), packHalf2x16(c.zw), floatBitsToUint(C.z), floatBitsToUint(C.w));
-			v_h45 = zone_pack(texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0));
-			vec4 to_end = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
+			v_h45 = zone_pack(h4, h5);
 			vec3 own = zone_body[i + 1].yzw;
-			v_h6 = uvec4(packHalf2x16(to_end.xy), packHalf2x16(to_end.zw), packHalf2x16(vec2(own.z, zone_slope_most(slope))), floatBitsToUint(zone_most(past, of.y)));
+			v_h6 = uvec4(packHalf2x16(h6.xy), packHalf2x16(h6.zw), packHalf2x16(vec2(own.z, zone_slope_most(slope))), floatBitsToUint(zone_most(past, of.y)));
 			v_side = vec4(side * t, 0.0) * axes;
 			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
 			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
