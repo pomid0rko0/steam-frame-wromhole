@@ -357,7 +357,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B]
+	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
 	for what: String in Shows:
 		shared += "#define %s %.1f\n" % [what, Shows[what]]
 	# The cylinder programs share the search but don't carry the fillets' code and registers.

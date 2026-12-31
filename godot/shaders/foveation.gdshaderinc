@@ -789,7 +789,7 @@ bool fov_way(uint v, vec4 e, float b, float gap, float sigma, bool outward, out 
 mat3x4 fov_rays(uint v) { return mat3x4(EYE(1, v), EYE(2, v), EYE(3, v)) * mat3(EYE_OF(fovp.ray, v)); }
 
 #if defined(WINDOWS) || defined(BODIES)
-#define SUNS 32         // the suns' places after the bodies'
+// (SUNS: the suns' places, after the bodies')
 float sheet_of(int i) { return (i < SUNS ? i < int(lens_n.x) : i == SUNS) ? 1.0 : -1.0; }
 // Its middle, and how far from there it reaches
 vec3 place_of(int i, out float reach) {
@@ -1133,7 +1133,7 @@ uint look(uvec2 xy, uint v, out uint suns, out bool thin, out bool single) {
 		any_ |= s_told[at[k]];
 		all_ &= s_told[at[k]];
 	}
-	if (any(greaterThanEqual(8u * xy, uvec2(fovp.warp1[0].zw))) || SIDES(all_) != 0u || hidden_tile(v, d[1], d[2], d[3], d[4])) return 0u;
+	if (any(greaterThanEqual(8u * xy, uvec2(fovp.warp1[0].zw))) || SIDES(all_) != 0u || fovp.pic.w < ALONE && hidden_tile(v, d[1], d[2], d[3], d[4])) return 0u;
 	// (the middle one off the way out from the centre at the eye: the cosine and the sine)
 	vec4 D = d[0].x * EYE(1, v) + d[0].y * EYE(2, v) + d[0].z * EYE(3, v);
 	float ca = (e.x < 0.0 ? -D.x : D.x), sa = length(D.yzw), turn = sa > rad ? min(1.1 * rad / sa, 2.0) : 2.0;
@@ -1458,7 +1458,8 @@ void main() {
 		float at_ = sum_of(cover * mid4) / covers;
 		vec2 at = vec2((0.5 + 0.5 * at_) * float(WINDOW_OFF - 1), from_ + 0.5 * float(WINDOW_B - 1) + side * clamp(0.5 * b / WINDOW_MOST, -0.5, 0.5) * float(WINDOW_B - 1));
 		vec3 window = WINDOWS_AT(at_, at.y, 0.0).xyz;
-		if (window.y <= 0.0 || BEHIND(window.z, c)) continue;
+		// (a sun is endlessly far: always past the place where a ray that misses the zone is the nearest to the throat)
+		if (window.y <= 0.0 || i < SUNS && BEHIND(window.z, c)) continue;
 		// Rays next to one another pass the centre not at one b, and the farther they pass it the farther round they must leave to meet the same place of the thing, by a metre over the way
 		// there: so much less they go across it than they turn. All between which w a texel meets it is told by its own turn, and is wider by that (of the image nearest to the ray:
 		// where a texel sees more than one they turn too much for it to matter)
