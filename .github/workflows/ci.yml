@@ -1,38 +1,28 @@
-# A trial of issue #77, not for main: the pictures under which the PC's card hung on 31.12.2026 (the flight's second way, a split pass, 2160 px), one after another as they were then, on
-# lavapipe, with the time each took. One Godot a machine, so that the times can be compared.
+# A trial of issue #77, not for main: how long each of the slowest pictures of the split-pass set takes by itself: each and those about it drawn four times running.
 name: CI
 on:
   push:
-    branches: ['test/77-sample-split']
+    branches: ['test/77-sample-pace']
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 defaults:
   run:
     shell: bash
 jobs:
-  split:
-    name: Отрезок ${{ matrix.chunk }}
+  pace:
+    name: По четыре раза
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        chunk: [8, 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
-          . trial/lists.sh
-          mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo | tee out/machine.${{ matrix.chunk }}.txt
-          nix develop -c env HMD=frame SIZE=2160 WAY=1 KS=$SAMPLE1 CHUNK=${{ matrix.chunk }} CHUNKS=16 LIMIT=9000 trial/one.sh w1.${{ matrix.chunk }}
-          echo "$((SECONDS - start)) s" | tee -a out/machine.${{ matrix.chunk }}.txt
+          mkdir -p out; grep -m1 "^model name" /proc/cpuinfo | tee out/machine.txt
+          ks=$(for k in 20170 20207 20244 20281 20318 20355 20392 20429 20466 20577 20614 20651 20688 23463; do printf "$k,$k,$k,$k,"; done)
+          nix develop -c env HMD=frame SIZE=2160 WAY=1 KS=${ks%,} LIMIT=5000 trial/one.sh w1.0
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: chunk-${{ matrix.chunk }}
+          name: pace
           path: out/
