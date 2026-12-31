@@ -87,19 +87,23 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float go = k == 1 ? -1.0 : 1.0, sd = k == 1 ? z.side : z.away;
 	float R = g_prof.y;
 	vec2 pl, se;
-	// (and before an edge, which it comes round, straight on)
-	float before = z.g.ul == z.g.sigma || z.g.ul == 0.0 ? 0.0 : min(x, 0.0);
-	x -= before;
 	// (past its turning point, x < 0, a leg goes on as it came: the same turned over. And one that comes from the cylinder, or through where the throat is narrowest,
 	// so goes on round the fillet's circle: the root that is nought there changes its sign)
-	geo_leg_at(z.g, abs(x), pl, se);
-	// And past its outer end too, on round the circle: the table (geo_G) ends there, and so what it lacks from there on is by the weight at Gauss' two places
-	float over = abs(x) - z.g.xL;
-	if (over > 0.0) {
-		vec2 e = z.g.Dw * exp(z.g.xL + over * vec2(0.211324865, 0.788675135)), s = 0.5 * (e + z.g.sigma / e);
-		pl += over * (geo_F(z.g.b, s.x * s.x) + geo_F(z.g.b, s.y * s.y) - 2.0 * z.g.f0);
+	bool edge = z.g.ul != z.g.sigma && z.g.ul != 0.0 && x < 0.0;
+	// And past its outer end too, on round the circle: the table (geo_G) ends there, and so what it lacks from there on is by the weight at Gauss' two places. So it is before an edge: straight on
+	// from there the way had a corner in how it bends, and through that the polynomials of what is next to it (ZONE_WAYS) were half a pixel off. But only to where it would turn back:
+	// from there on round the throat, or it would come to the edge once more, and what is there was shown metres too soon
+	float to = edge ? max(x, z.g.sigma > 0.0 ? log(sqrt(z.g.sigma) / z.g.Dw) : -1e9) : 0.0, over = edge ? to : abs(x) - z.g.xL;
+	geo_leg_at(z.g, edge ? 0.0 : abs(x), pl, se);
+	if (edge || over > 0.0) {
+		vec2 e = z.g.Dw * exp((edge ? 0.0 : z.g.xL) + over * vec2(0.211324865, 0.788675135)), s = 0.5 * (e + z.g.sigma / e);
+		pl += over * (geo_F(z.g.b, s.x * s.x) + geo_F(z.g.b, s.y * s.y) - (edge ? vec2(0.0) : 2.0 * z.g.f0));
 	}
-	if (x < 0.0) {
+	if (edge) {
+		float e = z.g.Dw * exp(to);
+		se = 0.5 * (e + vec2(1.0, -1.0) * z.g.sigma / e);
+		pl += (x - to) * 2.0 * geo_F(z.g.b, se.x * se.x);
+	} else if (x < 0.0) {
 		pl = -pl;
 		if (z.g.ul == z.g.sigma) se.y = -se.y;
 		else se.x = -se.x;
@@ -112,8 +116,6 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	p = vec3(r * sc.yx, sd * (g_prof.z + R * (st - geo_sin(g_prof2.w))));
 	float turn = r * 2.0 * geo_F(z.g.b, u).x;
 	dp = vec3(go * 4.0 * R * se.x * se.y * sc.yx + turn * vec2(-sc.x, sc.y), go * sd * ct * 2.0 * R * se.y / cu);
-	p += go * before * dp;
-	way += go * before * 2.0 * geo_F(z.g.b, u);
 }
 
 // The ray at s of piece k, metres of the way (0, 4) or of the cylinder (2), or x (1, 3): the point (along en, along t, w),

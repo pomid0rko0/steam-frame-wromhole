@@ -10,6 +10,7 @@ pixel is in, as the GPU would draw them. It may be that of a ray up to APART off
 
 And which cells are drawn loses nothing: many rays at a body, from eyes and to bodies anywhere, show the same by those as by the cells of everything that comes near it
 (Foveation.Shows.ALONE), in a wide picture and in a narrow one; and what the floor is said to hide the reference's ray goes under the floor before it.
+Where a body could have a slit the rays are not left to chance: they are asked for where two pieces of the way meet, where two spans of the picture do, and along the sides of cubes.
    python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
 import concurrent.futures
 import math
@@ -100,8 +101,11 @@ FINE = 2e-7                  # rad: to either side of a ray, for how fast its po
 COLOUR = 0.004               # one of 255
 MIXED = 0.014                # and of its light where a cube's dark edge is mixed over the pixel: a twentieth of that wider or narrower, a step of the screen's (zone_spread has it by the stretch)
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
+SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
+JOINT_WAYS = 6               # and so many of a body's rays that enter it there have the ways compared by which each of the two asks (Pixels.curves): they may be apart by no more than what a
+                             # piece is asked for past its end (docs/geometry.md, «Стыки участков»)
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshaderinc): a cell is two flat triangles, over which its corners' numbers go
@@ -139,6 +143,9 @@ void main() {
 	float size = zb.body[i + 1].x;
 	vec4 from = EYE_FROM(uint(eye), zb.body[i]);
 	bool within = size > 0.0 ? dot(from, from) < size * size : all(lessThan(abs(from * axes), vec4(-size)));
+	// (a GPU rounds the corners to a 256th of a pixel, so for sure it draws only what is so far within the two edges that its span has)
+	dvec3 low = cross(dvec3(d[0]), dvec3(d[1])), high = cross(dvec3(d[2]), dvec3(d[3]));
+	if (min(dot(low, dvec3(to)) * sign(dot(low, dvec3(d[2]))) - PIXEL / 256.0 * length(low), dot(high, dvec3(to)) * sign(dot(high, dvec3(d[0]))) - PIXEL / 256.0 * length(high)) < 0.0LF) return;
 	for (int k = 0; k < 2; k++) {
 		mat3 at = k == 0 ? mat3(d[0], d[1], d[2]) : mat3(d[2], d[1], d[3]);         // (Renderer._cells_mesh)
 		if (!(abs(determinant(dmat3(at))) > 1e-30LF)) continue;
@@ -171,6 +178,17 @@ void main() {
 }
 '''
 
+# The same, but what it says is the way a cell's pixel has next to the body on its first turn: the powers 0 to 3 of t, from the throat's middle (R^4); or if rest how many metres on it is and by t, how far along
+# the throat each turn takes it, and 1
+CURVE = PIXEL.replace('void main() {', 'uniform bool rest;\nvoid main() {').replace('if (!zone_pixel(', 'zone_pixel(').replace('place, spread)) return;', '''place, spread);
+		if (zone_turns.w < 0.5) return;
+		mat4 at_all = axes * zone_curve;
+		at_all[0] += zb.body[i];
+		if (rest) at_all[0] = zone_turns;
+		for (int j = 0; j < 4; j++) o[4 * at_ + j] = at_all[j];
+		return;''')
+KEEP = '\nmat4 zone_curve = mat4(0.0);\nvec4 zone_turns = vec4(0.0);\nbool zone_cell(', '\tzone_curve = mat4(a0, a1, a2, a3);\n\tzone_turns = vec4(m.x, m.w, winds, 1.0);\n\treturn false;\n'
+
 
 def sweep_table(ctx, uploads):
     height, width, channels = uploads['g_tab'].shape
@@ -200,6 +218,12 @@ class Pixels:
         self.ends_of = program('#define ENDS')
         self.rays, self.near, self.ways, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'CELLS'))
         self.pixel = program('#define ZONE_PASS', PIXEL)
+        whole = code['zone_cell']
+        start = whole.index('\nbool zone_cell(')
+        body = whole.index('{\n', start) + 2
+        code['zone_cell'] = whole[:start] + KEEP[0] + whole[start + len('\nbool zone_cell('):body] + KEEP[1] + whole[body:]
+        self.curve = program('#define ZONE_PASS', CURVE)
+        code['zone_cell'] = whole
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
         for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
             assert of in code['zone_cell']
@@ -212,6 +236,7 @@ class Pixels:
         self.params = ctx.buffer(reserve=29 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
         self.full = [0, 0]              # how many bodies had no room for their cells and were not asked: as the app draws them, and with none left out
+        self.off_joint = []             # (apart_at_joint, of all bodies)
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
         self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
@@ -273,7 +298,7 @@ class Pixels:
             buffer.bind_to_storage_buffer(at)
         n = int(np.frombuffer(self.count.read(), 'u4')[0])
         self.most, stretches = max(getattr(self, 'most', 0), n), int(np.frombuffer(self.nears.read(16), 'u4')[3])
-        self.fits = n <= LAYOUT['CELL_ROOM'] and stretches <= self.STRETCHES
+        self.fits, self.stretches = n <= LAYOUT['CELL_ROOM'] and stretches <= self.STRETCHES, min(stretches, self.STRETCHES)
         self.full[int(alone)] += not self.fits
         return n, stretches
 
@@ -321,10 +346,9 @@ class Pixels:
         k = cells[:, 0].astype(int)
         return cells, W[k, 3].astype(float), W[k, 4].astype(float)
 
-    def shown(self, chi, ang, en, t, u, cells):
-        """How far on the body is in the picture along each of the rays chi off the outward direction and ang round it from the body's side t to u; inf: not there. And the points."""
+    def cells_of(self, chi, ang, en, t, u, cells):
+        """The rays chi off the outward direction and ang round it from the body's side t to u, for the pixels' program; and which cells each may be in, pairs."""
         cell, of, reach = cells
-        way, point, self.floor = np.full(len(chi), np.inf), np.zeros((len(chi), 4)), np.zeros(len(chi), bool)
         # the stretches whose ring a ray is in: past the ring by what the outer edge of one is
         of_each, at = np.unique(cell[:, 0].astype(int), return_index=True)
         of, reach = of[at], reach[at]
@@ -348,6 +372,24 @@ class Pixels:
             pairs.append(np.c_[i[in_], c[in_]])
         pairs = np.concatenate(pairs)
         self.rays_in.write(np.c_[np.cos(chi), np.sin(chi)[:, None] * (np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u)].astype('f4').tobytes())
+        return pairs
+
+    def curves(self, chi, ang, en, t, u, cells):
+        """The ways next to the body by which the pixels of those rays ask: (ray, piece, the four powers of t, metres on, that by t, how far along the throat a turn takes it) each."""
+        pairs, out = self.cells_of(chi, ang, en, t, u, cells), []
+        for rest in (False, True):
+            self.pair.write(pairs.astype('u4').tobytes())
+            self.curve['cells'], self.curve['pairs'], self.curve['eye'], self.curve['rest'], self.curve['cubes'] = 0, len(pairs), self.eye, rest, self.cube
+            self.curve.run(math.ceil(len(pairs) / 64))
+            self.ctx.memory_barrier()
+            out.append(np.frombuffer(self.out.read(64 * len(pairs)), 'f4').reshape(-1, 4, 4).astype(float))
+        piece = np.frombuffer(self.nears.read(16 + 32 * self.stretches), 'u4')[4::8] >> 4 & 7
+        return [(i, int(piece[int(cells[0][c, 0])]), out[0][k], *out[1][k, 0, :3]) for k, (i, c) in enumerate(pairs) if out[1][k, 0, 3] > 0.5]
+
+    def shown(self, chi, ang, en, t, u, cells):
+        """How far on the body is in the picture along each of the rays (cells_of); inf: not there. And the points."""
+        pairs = self.cells_of(chi, ang, en, t, u, cells)
+        way, point, self.floor = np.full(len(chi), np.inf), np.zeros((len(chi), 4)), np.zeros(len(chi), bool)
         for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
             some = pairs[k:k + LAYOUT['CELL_ROOM']]
             self.pair.write(some.astype('u4').tobytes())
@@ -696,11 +738,11 @@ def eye_and_body(S, rng):
             return el, en, C, np.eye(4) if ball else np.array(E), size, not ball, t, np.cross(en, t)
 
 
-def between_pieces(S, shown, chi, ang, point, way, size, rng):
+def between_pieces(S, shown, chi, ang, point, way, size, edges, rng):
     """Rays that enter the body where one piece of the way ends and the next begins, at a fillet's either end: which of two such pieces shows it there says each by itself, so a ray may be
     in neither. By halves between two rays, one that enters it before that place and one after it, and then from a millionth of a radian off to a pixel. A ray is lost if
-    those next to it on two sides meet the body and it does not. The rays asked, those lost, and how far on it is next to them."""
-    met, asked, missed = np.flatnonzero(np.isfinite(way)), 0, []
+    those next to it on two sides meet the body and it does not. The rays asked, those lost, how far on it is next to them; and the rays at those places."""
+    met, asked, missed, joints = np.flatnonzero(np.isfinite(way)), 0, [], [np.zeros((0, 2))]
     for past in (lambda p: np.abs(p[:, 3]) - S.Lc if S.Lc > 0 else p[:, 3], lambda p: np.linalg.norm(p[:, :3], axis=1) - S.Rout):
         over = past(point)
         # (next to each other off the eye's direction: so all but always of one of its images)
@@ -723,15 +765,24 @@ def between_pieces(S, shown, chi, ang, point, way, size, rng):
                 break
         if not len(on):
             continue
+        joints += [on, off]
         by = np.outer([-1.0, 1.0], np.geomspace(1e-6, 3 * APART, 12)).ravel()
         at = np.c_[(on[:, :1] + by).ravel(), np.repeat(on[:, 1], len(by))]
         at = at[(at[:, 0] > 1e-3) & (at[:, 0] < math.pi - 1e-3)]
         asked += len(at)
         missed.append(at[~np.isfinite(shown(*at.T)[0])])
+    # And where two spans of the picture meet (edges: at what chi)
+    if len(met) and len(edges):
+        i = rng.choice(met, 2 * JOINTS)
+        edge = np.sort(edges)[np.clip(np.searchsorted(np.sort(edges), chi[i]), 0, len(edges) - 1)] + rng.uniform(-1, 1, len(i)) * 3 * APART / 128
+        at = np.c_[edge, ang[i]]
+        asked += len(at)
+        missed.append(at[~np.isfinite(shown(*at.T)[0])])
     at = np.concatenate(missed) if missed else np.zeros((0, 2))
     at = at[(at[:, 0] > 1e-3) & (at[:, 0] < math.pi - 1e-3)]
+    joints = np.concatenate(joints)
     if not len(at):
-        return asked, at, at[:, 0]
+        return asked, at, at[:, 0], joints
     # A tenth of a pixel to two sides of it the body is there, and on one turn of the way (ten turns on rays that much apart go metres further one than the other).
     # Not all round it: what is lost is a slit, along where the pieces meet
     near = 0.3 * APART
@@ -739,7 +790,45 @@ def between_pieces(S, shown, chi, ang, point, way, size, rng):
     with np.errstate(invalid='ignore'):
         one = [np.abs(a - b) < np.minimum(np.maximum(size, 0.02 * a), math.pi * S.rho0) for a, b in (ways[:2], ways[2:])]
     lost = one[0] | one[1]
-    return asked, at[lost], np.nanmax(np.where(np.isfinite(ways), ways, np.nan)[:, lost], axis=0) if lost.any() else at[:0, 0]
+    return asked, at[lost], np.nanmax(np.where(np.isfinite(ways), ways, np.nan)[:, lost], axis=0) if lost.any() else at[:0, 0], joints
+
+
+def apart_at_joint(S, el, chi, way, point, curves):
+    """How far apart two pieces have a ray across the way and along the profile next to where they meet, that is at the point where it is shown to enter a body, way metres on (curves: those of Pixels.curves of each
+    piece). In shares of what zone_here asks either for past its end; and how far apart two pixels' rays are there. None if it is not there that the two meet."""
+    off, t = [], np.linspace(-1.1, 1.1, 4401)[:, None]
+    for piece in curves.values():
+        best = np.inf, None, None
+        for a, m, per, winds in piece:
+            turn = math.hypot(2 * math.pi * S.rho0, winds)
+            n = round((way - m) / turn) if winds else 0
+            for turns in (n - 1, n, n + 1) if winds else (0,):
+                at = a[0] + np.array([0.0, 0.0, 0.0, turns * winds]) + t * (a[1] + t * (a[2] + t * a[3])) - point
+                k = int(np.einsum('ij,ij->i', at, at).argmin())
+                goes = tg.unit(a[1] + t[k] * (2 * a[2] + 3 * t[k] * a[3]))
+                # (not where it goes by there on another turn, or before it went through the throat)
+                if np.linalg.norm(at[k]) < best[0] and abs(m + turns * turn * (winds != 0) + t[k, 0] * per - way) < 0.01 * way + 0.5 * math.pi * S.rho0:
+                    best = float(np.linalg.norm(at[k])), at[k] - at[k] @ goes * goes, goes
+        off.append(best)
+    # (the two that go by there: to a piece at the throat's other end it is metres)
+    off = sorted(off, key=lambda q: q[0])[:2]
+    step = min(1e-6, 0.1 * chi, 0.1 * (math.pi - chi))
+    beside = [embed(S, y[0], y[2], np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]))[0] for y in (Way(S, el, chi + d, way).sol(np.array([way])) for d in (-step, step))]
+    wide = 3 * APART * float(np.linalg.norm(beside[1] - beside[0])) / (2 * step)
+    l = abs(tg.l_of(S, point))
+    past, by, over = abs(l - S.L), np.r_[tg.unit(point[:3]), 0.0], 0.3 * wide + 1e-4
+    if abs(l - S.Lc) < past:
+        past, by = abs(l - S.Lc), np.array([0.0, 0.0, 0.0, 1.0])
+        over = min(over, (0.6 * S.R * S.rho0 * off[0][2][3] ** 2 * wide) ** (1 / 3) + 1e-4)
+    if past > 1e-4:
+        return None
+    return (abs((off[0][1] - off[1][1]) @ by) / over if len(off) > 1 and off[1][0] < 0.1 * way + over else math.inf), wide
+
+
+def places_by(way, size):
+    """Samples of a way next to where it comes to a body, way metres on: hundreds of kilometres of it before that have room in no memory."""
+    wide = min(2 * size + 0.5 + 0.02 * way, 1000.0)
+    return np.linspace(max(way - wide, 0.0), way + wide, int(2 * wide / STEP) + 2)
 
 
 def loses(S, passes, rng):
@@ -768,20 +857,41 @@ def loses(S, passes, rng):
     ang = every[2][k, 2] * (2 * (every[0][k, 1] + every[0][k, 3] * rng.uniform(size=WHOLE_RAYS)) / every[1][k, 3] - 1)
     ang = np.where(every[1][k, 2] > 31.5, math.pi - ang, ang)
     way, point = passes.shown(chi, ang, en, t, u, every)
-    joints, holes, far = between_pieces(S, lambda chi, ang: passes.shown(chi, ang, en, t, u, every), chi, ang, point, way, size, rng)
+    joints, holes, far, at_joint = between_pieces(S, lambda chi, ang: passes.shown(chi, ang, en, t, u, every), chi, ang, point, way, size,
+                                                  np.unique(np.concatenate([every[1][:, 0] - every[1][:, 1], every[1][:, 0] + every[1][:, 1]])), rng)
+    # (past the picture's edge a span may have no cells)
+    seen = within(*holes.T, cam, wide)
+    holes, far = holes[seen], far[seen]
     passes.joints = getattr(passes, 'joints', 0) + joints
+    at_joint = at_joint[np.unique(np.linspace(0, len(at_joint) - 1, JOINT_WAYS).astype(int))] if len(at_joint) else at_joint
+    curves = passes.curves(*at_joint.T, en, t, u, every) if len(at_joint) else []
+    ways, points = passes.shown(*at_joint.T, en, t, u, every) if len(at_joint) else ((), ())
+    for j, ((c, a), far_, p) in enumerate(zip(at_joint, ways, points)):
+        of_pieces = {}
+        for ray, k, *curve in curves:
+            if ray == j:
+                of_pieces.setdefault(k, []).append(curve)
+        two = apart_at_joint(S, el, float(c), float(far_), p, of_pieces) if np.isfinite(far_) else None
+        # (An image thinner than a pixel may be there or not. And within a tenth of a pixel of the ray that winds for ever others go along the throat by next to nothing where the cylinder ends, and
+        # nothing is left there of what a piece is asked for: whether those are in one of the pieces between_pieces has asked)
+        winds = math.asin(min(S.rho0 / float(S.r(abs(el))), 1.0))
+        if not two or two[1] > 2 * size or min(abs(c - winds), abs(math.pi - c - winds)) < 0.3 * APART:
+            continue
+        passes.off_joint = passes.off_joint + [two[0]]
+        if two[0] > 1.0:
+            out.append(f'{where}: where two pieces of the way meet, {far_:.3f} m on, they have it {two[0]:.2f} of what either is asked for past there apart: chi {c:.10f} round {a:.7f}')
     for j in rng.permutation(len(holes))[:8]:
         # (some go by a side by a hundredth of a millimetre, and next to the ray that winds for ever an image may be finer than what is between it and those next to it)
-        # (Nor is a ray half a pixel deep in a body where that is less than half a pixel)
-        if 1.5 * APART * float(far[j]) > size:
-            continue
-        to, deep = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf
+        to, deep, there_ = math.cos(holes[j, 1]) * t + math.sin(holes[j, 1]) * u, np.inf, []
         for by in (0.0, -0.3 * APART, 0.3 * APART):
-            sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), 1.05 * float(far[j]) + size)
-            y = sol.sol(np.linspace(0.0, sol.t[-1], int(sol.t[-1] / STEP) + 2))
+            by_ = places_by(float(far[j]), size)
+            sol = Way(S, el, float(np.clip(holes[j, 0] + by, 0.0, math.pi)), by_[-1])
+            y = sol.sol(by_)
             deep = min(deep, -float(np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size))))
-        # (half a pixel)
-        if deep > max(GRAZE, 1.5 * APART * float(far[j])):
+            y = sol.sol(np.array([float(far[j])]))
+            there_.append(embed(S, y[0], y[2], en, to)[0])
+        # Half a pixel deep, by how far apart two pixels' rays are there: of a ray that goes in by less the place may be off by as much, and it is at the body's edge. (And in a body thinner than that none is)
+        if deep > max(GRAZE, 0.5 * 5.0 * float(np.linalg.norm(there_[2] - there_[1]))):
             passes.slits = getattr(passes, 'slits', 0) + len(holes)
             if S.rho0 < WITH_ROOM:
                 break
@@ -808,17 +918,26 @@ def loses(S, passes, rng):
     cells, _ = picture(cam, wide)
     drawn, point = passes.shown(chi, ang, en, t, u, cells)
     lost = np.flatnonzero(whole & (drawn > np.where(np.isfinite(way), way, 0.0) * 1.001 + 0.05))
-    if len(lost):
-        j = lost[0]
+    # (with no cell left out there are stretches that end short of the body too, and next to it they may show it sooner than it is: so it has to be there)
+    def there(some):
+        for j in some[np.unique(np.linspace(0, len(some) - 1, 8).astype(int))] if len(some) else ():
+            to, x = math.cos(ang[j]) * t + math.sin(ang[j]) * u, places_by(float(way[j]), size)
+            x = x[x < float(way[j]) * 1.001 + 0.05]
+            y = Way(S, el, float(chi[j]), x[-1]).sol(x)
+            if np.min(outside(not cube, embed(S, y[0], y[2], en, to), C, axes, size)) < -GRAZE:
+                yield j
+    for j in there(lost):
         out.append(f'{where}: {len(lost)} rays of {int(whole.sum())} lost, chi {chi[j]:.10f} round {ang[j]:.7f}: met at {way[j]:.4f}, drawn {drawn[j]:.4f}')
+        break
     if whole.any():
         # in a narrow picture
         look = camera(tg.unit(of(chi, ang)[rng.choice(np.flatnonzero(whole))] + 0.2 * rng.normal(size=3)))
         cells, _ = picture(look, 0.5)
         now = passes.shown(chi, ang, en, t, u, cells)[0]
         lost = np.flatnonzero(whole & within(chi, ang, look, 0.5) & np.isfinite(drawn) & ~np.isfinite(now))
-        if len(lost):
-            out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[lost[0]]:.10f} round {ang[lost[0]]:.7f}, {way[lost[0]]:.4f} m on')
+        for j in there(lost):
+            out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[j]:.10f} round {ang[j]:.7f}, {way[j]:.4f} m on')
+            break
         # with a floor
         lift = float(np.float32(rng.uniform(-S.rho0, S.rho0) if rng.uniform() < 0.7 else rng.uniform(-S.Rout, S.Rout)))
         if lift + float(S.r(abs(el))) * en[2] > 0.02:
@@ -882,6 +1001,82 @@ def first_turns(S, el, en, chi, d, C, E, size, cube, most=np.inf):
             on = on[s[on] < hi[on]]
         n[k] += 1
     return out
+
+
+def side_checks(S, passes, rng, cubes):
+    """Rays that run along a side of a cube by the eye, a pixel or so within it: which side they come in by, and whether they do, is up to how they bend. By the exact way: a ray half a pixel deep in the cube
+    has to be shown, and between where it comes in and where it leaves."""
+    wrong, asked = [], 0
+    for j in range(cubes):
+        passes.eye = j & 1
+        el = float(np.float32(tg.eye_at(eye_places(S), rng)))
+        en, size, way = np.asarray(tg.frame(rng)[0], 'f4').astype(float), float(np.float32(min(rng.uniform(0.08, 0.3), S.rho0 / math.sqrt(3.0)))), rng.uniform(0.3, 1.2)
+        t, chi = tg.unit(np.cross(en, rng.normal(size=3))), rng.uniform(0.05, math.pi - 0.05)
+        y = Way(S, el, chi, way + 0.01).sol(np.array([way, way + 1e-4]))
+        at, on = embed(S, y[0], y[2], en, t)
+        along, N = tg.unit(on - at), tg.normal4(S, at)
+        along = tg.unit(along - along @ N * N)
+        side = rng.normal(size=4)
+        for v in (N, along):
+            side -= side @ v * v
+        side = tg.unit(side)
+        # the side is by that way's place there, and as steep as it is, but for some pixels
+        N_, turn = 3 * APART * way, rng.normal() * 3 * APART * way / size
+        side, along = side * math.cos(turn) + along * math.sin(turn), along * math.cos(turn) - side * math.sin(turn)
+        C = (at - (size - rng.uniform(-1, 3) * N_) * side + rng.uniform(-0.6, 0.6) * size * along).astype('f4').astype(float)
+        C = np.r_[C[:3], C[3]]
+        # (back into the space)
+        l = tg.l_of(S, C)
+        C = np.r_[float(S.r(abs(l))) * tg.unit(C[:3]), float(S.w(l))].astype('f4').astype(float)
+        N = tg.normal4(S, C)
+        E = []
+        for v in (side, along):
+            for q in (N, *E):
+                v = v - v @ q * q
+            E.append(tg.unit(v))
+        E = np.asarray([*E, cross4(E[0], E[1], N), N], 'f4').astype(float)
+        if float(outside(False, embed(S, np.array([el]), np.zeros(1), en, t), C, E, size)[0]) < 0.02:
+            continue
+        off = C[:3] - (C[:3] @ en) * en
+        if np.linalg.norm(off) < 1e-3:
+            continue
+        a, b = tg.frame_of(en)
+        look = np.r_[math.copysign(1.0, el) * math.cos(chi), math.sin(chi) * (t @ a), math.sin(chi) * (t @ b)]
+        t0 = tg.unit(off)
+        u, ang = np.cross(en, t0), math.atan2(t @ np.cross(en, t0), t @ t0)
+        # (as wide as the headset's picture, and a picture some wider: how many parts a way next to the cube has goes by that)
+        n, stretches = passes.work_out(S, el, en, C, E, size, True, np.array([*tg.frame_of(look), -look]), rng.uniform(1.0, 1.6), alone=bool(j & 2))
+        if not passes.fits:
+            continue
+        cells = passes.drawn(n, stretches)
+        # (the side is seen as a line along the cube's third axis: rays by that, all as long as it is)
+        third = E[2][:3] - E[2][:3] @ en * en
+        across, out_ = np.cross(en, t) @ third, t @ third * math.cos(chi) - E[2][:3] @ en * math.sin(chi)
+        s_ = rng.uniform(-1, 1, SIDE_RAYS) * size / way
+        chis = np.clip(chi + s_ * out_ + rng.uniform(-9, 9, SIDE_RAYS) * APART, 2e-3, math.pi - 2e-3)
+        angs = ang + (s_ * across + rng.uniform(-9, 9, SIDE_RAYS) * APART) / math.sin(chi)
+        shown, _ = passes.shown(chis, angs, en, t0, u, cells)
+        asked += SIDE_RAYS
+        # which of those not shown have the cube next to them on two sides, and some of those that are
+        beside = sum(np.isfinite(passes.shown(chis + dx * 2 * APART, angs + dy * 2 * APART / np.sin(chis), en, t0, u, cells)[0]).astype(int) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+        ask = np.r_[np.flatnonzero(~np.isfinite(shown) & (beside > 1))[:12], np.flatnonzero(np.isfinite(shown))[:2]]
+        for c, a, got in zip(chis[ask], angs[ask], shown[ask]):
+            # (what is shown farther on is another image of it, and none here)
+            got = got if got < way + 3 * size else math.inf
+            sol = Way(S, el, float(c), way + 3 * size)
+            x = np.linspace(0.0, sol.t[-1], int(sol.t[-1] / 1e-3) + 2)
+            y = sol.sol(x)
+            g = outside(False, embed(S, y[0], y[2], en, math.cos(a) * t0 + math.sin(a) * u), C, E, size)
+            half = 1.5 * APART * way
+            if -g.min() > max(GRAZE, half) and not np.isfinite(got):
+                why = f'goes {-g.min() * 1e3:.3f} mm into it, {-g.min() / (2 * half):.2f} of a pixel, for {np.count_nonzero(g < 0) * 1e-3:.3f} m, and is not shown'
+            elif np.isfinite(got) and np.min(g[np.abs(x - got) < 3e-3], initial=g[np.abs(x - got).argmin()]) > max(GRAZE, half):
+                why = f'is shown {got:.4f} m on, where it is {g[np.abs(x - got).argmin()] * 1e3:.3f} mm off it'
+            else:
+                continue
+            wrong.append(f'eye l {el:.4f} body l {l:.4f} cube {size:.3f}, a ray along its side: {why}: chi {c:.10f} round {a:.7f}')
+            break
+    return wrong, asked
 
 
 def turn_checks(S, passes, rng, bodies):
@@ -1022,6 +1217,8 @@ def shape_checks(i, shape, cases, seed, uploads):
         said, n = loses(S, passes, rng)
         rays, lost = rays + n, lost + said
     wrong += lost
+    along, sides = side_checks(S, passes, np.random.default_rng([i, seed, 1]), math.ceil(SIDES * cases / 600))
+    wrong += along
     turned = ([], 0, 0)
     if S.Lc > 0:
         turned = turn_checks(S, passes, rng, math.ceil(TURN_BODIES * cases / 600))
@@ -1035,7 +1232,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 
