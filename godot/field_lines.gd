@@ -8,7 +8,7 @@ const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (Re
 const TS_END := "field lines end"
 const MOST := 32                    # of them at most on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST. The app's throat has 7
 const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
-const TURNS := 8                    # its LINE_TURNS
+const TURNS := 6                    # its LINE_TURNS
 const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
 const LISTS := 5                    # its lists: the tiles, then the squares that TEXELS says
 # the ways of the last pass, each with a list of its own: which of PASSES, and the shader's MORE

@@ -20,8 +20,8 @@ layout(set = 1, binding = 0, std430) buffer LineArcs {
 };
 // The rays through the tiles' corners, LINE_TURNS places each, one a half turn: y and z, off the axis and over the throat's centre, and line_index (below 0 on one side of the axis), all
 // over the light's way there, and how much the index changes a metre across the lines, half floats; then l over the way and 1 over the way. (Over the way they go evenly across the
-// picture, like any place on a plane seen in perspective. In a lens it bends.) Those after more half turns (FieldLines.TURNS) are not drawn: in the app's throat they are over 70 m away,
-// and a pixel of the headset is wider than a line there
+// picture, like any place on a plane seen in perspective. In a lens it bends.) Those after more half turns (FieldLines.TURNS) are not drawn: the light has gone over 56 m round the throat to
+// the next, and a pixel of the headset is as wide as a line there
 layout(set = 1, binding = 1, std430) buffer LineRays {
 	uvec4 corners[];
 };
@@ -349,8 +349,7 @@ LineTile line_tile(uvec4 at) {
 struct LineTurn {
 	vec4 y, z, index, rate, g, h;
 };
-bvec4 line_have(LineTile c, uint turn) { return greaterThan(abs(c.ends), vec4(float(turn) + 1.5)); }
-bool line_met(LineTile c, uint turn) { return all(line_have(c, turn)); }
+bool line_met(LineTile c, uint turn) { return all(greaterThan(abs(c.ends), vec4(float(turn) + 1.5))); }
 LineTurn line_turn(uvec4 at, uint turn) {
 	at = uint(LINE_TURNS) * at + turn;
 	uvec4 a = corners[at.x], b = corners[at.y], e = corners[at.z], d = corners[at.w];
@@ -478,15 +477,14 @@ void main() {
 	uvec2 xy = TILE_AT(tile);
 	uvec4 at = line_corners(xy, v), beside, over;
 	bool inside = line_corners_round(xy, v, at, beside, over);
+	LineTile f = line_tile(at), fx = line_tile(beside), fy = line_tile(over);
+	bool ring = line_ring(f.ends);
 	uint own = 0u;
 	for (uint turns = may; turns != 0u; turns &= turns - 1u) {
 		uint turn = uint(findLSB(turns));
-		LineTile f = line_tile(at), fx = line_tile(beside), fy = line_tile(over);
-		bvec4 xs = line_have(fx, turn), ys = line_have(fy, turn);
-		bool ring = line_ring(f.ends);
-		if (ring || !line_met(f, turn) || !all(greaterThan(vec4(xs) + vec4(xs).yxwz, vec4(0.0))) || !all(greaterThan(vec4(ys) + vec4(ys).zwxy, vec4(0.0)))) {
-			// Some corner's ray ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more), and by the photon sphere, where it grows without
-			// end, that is at most (line_bow) as much further. Where the ring is in the tile it says nothing either: that is too narrow to show a line that goes across it, but the
+		if (ring || !line_met(f, turn) || !line_met(fx, turn) || !line_met(fy, turn)) {
+			// Some ray through a corner of it, or of one next to it, ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more), and by the
+			// photon sphere, where it grows without end, that is at most (line_bow) as much further. Where the ring is in the tile it says nothing either: that is too narrow to show a line that goes across it, but the
 			// axis's goes over it, where the crossing is right over the throat's middle
 			vec4 more = f.more - GEO_PI * float(turn), side = (turn & 1u) == 0u ? f.y : -f.y;
 			LineNumber nm = line_number(more, LINE_ACROSS(fx.more, f.more), LINE_DOWN(fy.more, f.more));
@@ -502,48 +500,55 @@ void main() {
 			continue;
 		}
 		LineTurn c = line_turn(at, turn), x = line_turn(beside, turn), y = line_turn(over, turn);
-		// (where the one past the tile never gets there, the second differences are those at the tile's other corner)
-		#define LINE_HAVE(d, have, other) mix(other, d, have)
-		#define LINE_NUMBER(q) line_number(c.q, LINE_HAVE(LINE_ACROSS(x.q, c.q), xs, LINE_ACROSS(x.q, c.q).yxwz), LINE_HAVE(LINE_DOWN(y.q, c.q), ys, LINE_DOWN(y.q, c.q).zwxy))
+		#define LINE_NUMBER(q) line_number(c.q, LINE_ACROSS(x.q, c.q), LINE_DOWN(y.q, c.q))
 		LineNumber nh = LINE_NUMBER(h), ng = LINE_NUMBER(g);
 		// how much the second differences of l change, metres, and how much l does by a texel
 		vec4 l = c.g / c.h;
 		vec2 ends = tile_ends(l);
 		vec4 off = abs(vec4(ng.dx.yw - ng.dx.xz, ng.dy.zw - ng.dy.xy) - 0.5 * (ends.x + ends.y) * vec4(nh.dx.yw - nh.dx.xz, nh.dy.zw - nh.dy.xy)), by = abs(vec4(l.yw - l.xz, l.zw - l.xy));
-		if (!inside || !all(xs) || !all(ys) || !(max(off.x, off.y) + max(off.z, off.w) <= LINE_FIT * 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x)) own |= 1u << turn;
+		if (!inside || !(max(off.x, off.y) + max(off.z, off.w) <= LINE_FIT * 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x)) own |= 1u << turn;
 		LineNumber ny = LINE_NUMBER(y), nz = LINE_NUMBER(z), ni = LINE_NUMBER(index);
 		float rate = tile_ends(c.rate).y;
 		for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(ny, nz, ni, nh, rate, ends.x * ends.y <= 0.0, v) << turn));
 	}
 	// Where the ray is under the floor at one half turn it ends there or before: at the first, then no line is seen at any, and at the second at none but the first. The others are
 	// straight over those two or under them
-	vec4 up = line_tile(at).z;
-	float bend = 0.25 * (tile_ends(up).y - tile_ends(up).x) + 0.02;
+	float bend = 0.25 * (tile_ends(f.z).y - tile_ends(f.z).x) + 0.02;
 	for (float v = 0.125; v < 1.0; v += 0.25) {
-		vec4 mid = line_mix(up, v), more = line_even(up, v) + bend;
+		vec4 mid = line_mix(f.z, v), more = line_even(f.z, v) + bend;
 		uint first = line_bits(greaterThanEqual(line_over_floor(mid + more), vec4(0.0))), others = first & line_bits(greaterThanEqual(line_over_floor(more - mid), vec4(0.0)));
 		kept = uvec4(kept.yzw, kept.x & (first | others * 0xfeu));
 	}
 	if (fovp.pic.w >= ALONE) kept = uvec4(0x01010101u * may);
-	// each list's, from LINE_ONE_LIST on
-	uvec4 n = uvec4(0u);
-	for (int j = 0; j < 4; j++, kept = kept.yzwx) for (int i = 0; i < 32; i += 8) {
-		uint turns = bitfieldExtract(kept.x, i, 8), list = uint(bitCount(turns) > 1) + ((turns & own) != 0u ? LINE_OWN_LISTS : 0u);
-		if (turns != 0u) n += uvec4(equal(uvec4(list), uvec4(0u, 1u, 2u, 3u)));
-	}
+	// each list's, from LINE_ONE_LIST on: which squares of a row have any half turn, which more than one, and which need a ray, a byte each
+	#define LINE_ANY(q) (((((q) & 0x7f7f7f7fu) + 0x7f7f7f7fu | (q)) >> 7) & 0x01010101u)
+	uvec4 any_ = LINE_ANY(kept), more_ = LINE_ANY(kept & (kept - any_)), own_ = LINE_ANY(kept & own * 0x01010101u), n;
+	#define LINE_COUNT(q) uint(dot(vec4(bitCount(q)), vec4(1.0)))
+	n = uvec4(LINE_COUNT(any_ & ~more_ & ~own_), LINE_COUNT(more_ & ~own_), LINE_COUNT(own_ & ~more_), LINE_COUNT(more_ & own_));
 	#define LINE_ADD(k, i) if (n[i] > 0u) n[i] = line_add(LINE_ONE_LIST + k, n[i]);
 	LINE_ADD(0u, 0)
 	LINE_ADD(1u, 1)
 	LINE_ADD(2u, 2)
 	LINE_ADD(3u, 3)
-	for (uint j = 0u; j < 4u; j++, kept = kept.yzwx) for (uint i = 0u; i < 4u; i++) {
-		uint turns = bitfieldExtract(kept.x, int(8u * i), 8), mine = turns & own, list = uint(bitCount(turns) > 1) + (mine != 0u ? LINE_OWN_LISTS : 0u);
-		if (turns == 0u) continue;
-		uvec4 one = uvec4(equal(uvec4(list), uvec4(0u, 1u, 2u, 3u))), at = n * one;
-		uint to = line_item(LINE_ONE_LIST + list, at.x + at.y + at.z + at.w);
-		n += one;
-		ll.items[to] = (4u * xy.x + i) | ((4u * xy.y + j) << 12) | (v << 23) | (turns << 24);
-		if (mine != 0u) ll.items[to + 1u] = mine;
+	// where each's next item is, and the one after that
+	uvec4 to = uvec4(line_item(LINE_ONE_LIST, n.x), line_item(LINE_MORE_LIST, n.y), line_item(LINE_ONE_LIST + LINE_OWN_LISTS, n.z), line_item(LINE_MORE_LIST + LINE_OWN_LISTS, n.w));
+	const ivec4 STEP = ivec4(1, -1, 2, -2);
+	uint first = (4u * xy.x) | (xy.y << 14) | (v << 23);
+	for (uint j = 0u; j < 16u; j++) {
+		uint turns = kept.x & 0xffu, mine = turns & own;
+		bool more = (more_.x & 1u) != 0u;
+		if (turns != 0u) {
+			uint at = mine != 0u ? (more ? to.w : to.z) : (more ? to.y : to.x);
+			ll.items[at] = first + ((j & 3u) | ((j >> 2) << 12) | (turns << 24));
+			if (mine != 0u) ll.items[at + 1u] = mine;
+			to += uvec4(mix(ivec4(0), STEP, equal(ivec4((mine != 0u ? 2 : 0) + int(more)), ivec4(0, 1, 2, 3))));
+		}
+		kept.x >>= 8;
+		more_.x >>= 8;
+		if ((j & 3u) == 3u) {
+			kept = kept.yzwx;
+			more_ = more_.yzwx;
+		}
 	}
 }
 #endif

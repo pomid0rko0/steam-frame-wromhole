@@ -109,7 +109,8 @@ STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe
 BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
 SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
                         # is for the steps' error and the boxes' axes, rounded to float32
-CROSSED = 8             # of a ray's crossings of the field lines' surface, one each half turn round the throat, that are looked at: after more a pixel is far wider there than a line
+CROSSED = 6             # of a ray's crossings of the field lines' surface, one each half turn round the throat, that are drawn: to the next light has gone over 56 m, and a pixel of the
+                        # headset is as wide as a line there
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
 RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
