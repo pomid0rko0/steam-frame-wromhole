@@ -381,6 +381,16 @@ func _make_tour(length: float) -> Array[Step]:
 ## Laps without the comparison: each at the video's length and at LONG, back to the start first.
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
+	if _headset():      # trial (#79): the steps of the 8 m throat with the floor in it, the lines and the cube each on and off
+		for combo: Array in [[true, true], [false, true], [true, false], [false, false]]:
+			for st in _make_tour(Main.LENGTH):
+				if st.lying or not (is_equal_approx(st.lift, FLOOR_FILLET) or is_equal_approx(st.lift, FLOOR_THROAT)) or not (combo[1] or st.near):
+					continue
+				st.near = st.near and combo[1]
+				st.lines = combo[0]
+				st.what = "lines %d cube %d, " % [int(combo[0]), int(combo[1])] + st.what
+				out.append(st)
+		return out
 	for lap in laps:
 		for length: float in [Main.LENGTH, LONG]:
 			if not play:
@@ -589,7 +599,9 @@ func start() -> void:
 		tour = _make_laps()
 		Journal.line("bench: start, %d laps of %s" % [laps, "the ordinary game" if play else "the tour"])
 		_show("замер: %s, глаза закрыты" % ("игра" if play else "облёт"))
-		_rate(TOUR_RATE, "recorder")
+		if _headset():
+			clock.hold(main.rate.gpu_clock)
+		_rate(72.0 if _headset() else TOUR_RATE, "recorder")
 		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
@@ -992,6 +1004,9 @@ static func log_draw(s: FrameTrace.Sample, line: String, window: BenchReport.Sam
 
 func _tour_step(i: int) -> void:
 	step = i
+	if _headset() and laps:
+		main.set_gravity_view(2 if tour[i].lines else 1)
+		Journal.frame("step %d lines %d near %d lift %.1f %s" % [i + 1, int(tour[i].lines), int(tour[i].near), tour[i].lift, tour[i].what])
 	phase_t = 0.0
 	near = tour[i].near
 	lying = tour[i].lying
@@ -1293,6 +1308,7 @@ class Step:
 	var what: String                # in the log, {at}: where the head was put, known once it ran (_tour)
 	var near := false               # the cube before the eyes
 	var lying := false              # toys on the throat's floor, the hands' balls before the chest
+	var lines := true               # trial
 	var head := HEAD
 	# its scene (put_scene), the same as the step's before unless it recovers first
 	var length := Main.LENGTH
