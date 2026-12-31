@@ -1,8 +1,8 @@
-# A trial of issue #77, not for main: the pictures that had holes on 10eadc9c, on lavapipe, by the bodies' shaders of then and of now, on both kinds of machine.
+# A trial of issue #77, not for main: the whole sample of pictures of the bench's flight (trial/lists.sh) on lavapipe, shared out over machines; each has pictures of every round.
 name: CI
 on:
   push:
-    branches: ['test/77-sample-trial']
+    branches: ['test/77-sample-full']
 permissions:
   contents: read
 concurrency:
@@ -12,40 +12,34 @@ defaults:
   run:
     shell: bash
 jobs:
-  old:
-    name: ${{ matrix.build }} ${{ matrix.machine }} ${{ matrix.procs }}
-    runs-on: ${{ matrix.machine }}
+  sample:
+    name: Часть ${{ matrix.part }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      max-parallel: 12
       matrix:
-        include:
-          - { build: 12403148, machine: ubuntu-24.04, procs: 1 }
-          - { build: 12403148, machine: ubuntu-24.04-arm, procs: 2 }
-          - { build: 10eadc9c, machine: ubuntu-24.04, procs: 2 }
-          - { build: 10eadc9c, machine: ubuntu-24.04-arm, procs: 1 }
+        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71]
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
-          git checkout ${{ matrix.build }} -- godot/shaders/{layout,zone_cell,zone_passes,zone_way}.gdshaderinc
-          git status --short
           . trial/lists.sh
-          mkdir -p out; grep -m1 -E '^(model name|CPU part)' /proc/cpuinfo | tee out/machine.txt; nproc | tee -a out/machine.txt
-          start=$SECONDS
-          one() { nix develop -c env HMD=$2 SIZE=2160 WAY=$3 KS=$4 PART=$5 PARTS=${{ matrix.procs }} trial/one.sh $1.$5 || echo "FAILED $1.$5"; }
-          for p in $(seq 0 $((${{ matrix.procs }} - 1))); do
-            { one w0 frame 0 $OLD0 $p; one w1 frame 1 $OLD1 $p; one c canted 0 $OLDC $p; } &
+          mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo
+          one() { nix develop -c env HMD=frame SIZE=2160 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=9000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
+          # parts 0 to 63 have the flight's first way, 64 to 71 its second; two Godots each
+          for q in 0 1; do
+            if [ ${{ matrix.part }} -lt 64 ]; then one w0 0 $SAMPLE0 $((${{ matrix.part }} * 2 + q)) 128 &
+            else one w1 1 $SAMPLE1 $(((${{ matrix.part }} - 64) * 2 + q)) 16 & fi
             sleep 5
           done
           wait
-          echo "$((SECONDS - start)) s" | tee -a out/machine.txt
-          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = $((3 * ${{ matrix.procs }})) ]
+          echo "$((SECONDS - start)) s" | tee out/machine.${{ matrix.part }}.txt
+          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = 2 ]
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.build }}-${{ matrix.machine }}
+          name: part-${{ matrix.part }}
           path: out/
