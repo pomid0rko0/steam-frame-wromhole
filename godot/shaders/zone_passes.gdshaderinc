@@ -128,7 +128,7 @@ const uint ZONE_THROUGH = 1u << 18;
 // a quarter of the way round. By the angle alone a ray along the axis was asked for it kilometres past the throat's end, and a ball that filled a throat of some centimetres had a hole there)
 const uint ZONE_BY_TURN = 1u << 19, ZONE_BY_LEVEL = 1u << 20;
 const float ZONE_MANY = 1024.0;          // no span lists more at once of anything: what a loop there goes by is a turn or a length, and one that is not finite would keep the GPU at it for ever. (The most there is
-                                         // is some hundreds of parts, along a fillet of 3 cm by which a ray winds; in the game's own throat 28)
+                                         // is some hundreds of parts, along a fillet of 3 cm by which a ray winds; in the game's own throats 52. ref/test_bodies.py sees that none comes near)
 const float ZONE_LONGER = 1.2;           // so much longer than what is within reach is the way that one of those is asked along
 // The body as the rays' planes have it: how far its centre is along the eye's direction and off it. Of its two sides, that of its centre and the other, each stretch is of
 // one: how far round that the planes that meet it go at the most, and how much nearer to the direction its centre comes in those
