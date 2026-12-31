@@ -928,7 +928,7 @@ def check_eye(pre, side, eye):
     e = Expected(side)
     # (a mesh over the texture has nothing to do with what covers its texels)
     bare = (np.abs(e.seen - e.back.seen) < 1).all(-1) & ~e.any_line & ~e.maybe
-    img = np.where(bare[..., None], e.back.settled(img), img)
+    raw, img = img, np.where(bare[..., None], e.back.settled(img), img)
     judge = Judge(img, e)
     known, bad = rays.D['view']['known'], []
     if known:
@@ -948,7 +948,7 @@ def check_eye(pre, side, eye):
         ref[e.beam & (e.beam_way < e.line_way)] = 255, 0, 255
         Image.fromarray(np.concatenate([img, ref, np.minimum(8 * np.abs(img - ref), 255)], 1).astype(np.uint8)).save(f'{pre}_diff_{eye}.png')
     ok = field.check(f'{eye}, gravity shown') & rays.check_gaze(f'{eye}, gravity shown', side)
-    ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
+    ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, raw, judge.show, judge.fine)
     if bad:
         # spoiling it more may mend it
         print(f'{eye}: wrong: {", ".join(bad)}')

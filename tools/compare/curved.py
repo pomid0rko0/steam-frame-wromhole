@@ -37,7 +37,8 @@ Checks per eye:
         than a mesh may be off here and there, so an image is judged by its whole outline: the part of it
         where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
-        their texels, with as much of each body as it covers of one, and each image of them is as strong as that makes it (by MAX_ARC);
+        their texels, with as much of each body as it covers of one, and each image of them is as strong as that makes it (by MAX_ARC): the arcs too thin for the outlines
+        above. So is each patch of pixels a sun tints with no body in their texels (one ray a texel makes dots of such arcs, or loses them);
       - each body, and each image of it, is lit as it must be: at most MAX_SHADE of its pixels away from its outline and a cube's
         edges, and of those the texture tints, are more than MAX_COLOUR off the colour worked out for the place on it their rays
         meet (lit: the sun, the sky and the rim, by the body's normal there and the way the ray comes in); those at its outline and
@@ -88,7 +89,7 @@ MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole 
 MIN_TINT = 10           # of 255: where foveation's texture has a body in a pixel's colour by as much,
 MAX_TINTED = 0.06       # that many of them, and FEW, may be of another colour: right ones up to 0.063 (81 of 1285), moved by a pixel from 0.075 on;
 MAX_TAILED = 0.08       # and with those next to a body in the zone, that a texel shows by its middle ray, all of it or nothing: right ones up to 0.06
-MAX_ARC = 0.5           # an image of those is as strong as its texels make it (1; gone 0) but for so much: right ones 0.75 to 1.2
+MAX_ARC = 0.5           # an image of those, and a spot of a sun, is as strong as its texels make it (1; gone 0) but for so much: right ones 0.75 to 1.2
 MAX_SHADE = 0.3         # of a body's, or an image's, own pixels may be of another colour than its light makes it: right ones up to 0.2
                         # (9 of 45), and 0.95 of one a tenth darker
 DARKER = 6              # of 255: a body that much darker must be noticed, or a tenth of its light if that is more
@@ -970,7 +971,7 @@ class Backdrop(Texels):
     But for what covers a part of it past the zone, a sun, an object (view.py) or a body: an image there may be thinner than a
     texel, and by one ray it would be a row of dots, that run along it as the head turns (issue #309). So such a texel has as
     much of each as it covers of it, by many rays all over it (cover). bodies [2, texels]: how much of each the balls and the
-    cubes out in the flat universes cover, glow [2, texels, 3] the light (linear) of that, the least and the most: a cube's dark edges or none; partly: the texels asked; off [H, W, 3]: by how much, of 255, a pixel's colour may
+    cubes out in the flat universes cover, sunny [texels]: and how much a sun, glow [2, texels, 3] the light (linear) of that, the least and the most: a cube's dark edges or none; partly: the texels asked; off [H, W, 3]: by how much, of 255, a pixel's colour may
     be off for its texels' shares."""
 
     def __init__(self, side_i):
@@ -1046,7 +1047,9 @@ class Backdrop(Texels):
         u, size, more = self.used, self.px.size, self.more
         beside = np.zeros(size, bool)
         beside[u] = self.beside(self.rays[u], self.px.ravel()[u], self.py.ravel()[u], self.along.ravel()[u])
-        body, _, other, colour, *_ = self.past(self.kind[u], self.l[u], self.n[u], self.way[u], more, beside[u])
+        body, _, other, colour, thing, _ = self.past(self.kind[u], self.l[u], self.n[u], self.way[u], more, beside[u])
+        self.sunny = np.zeros(size)
+        self.sunny[u] = other & (thing < 0)
         self.bodies, shown, faces = np.zeros((2, size)), np.zeros((size, 4)), np.zeros(size)
         self.glow = np.zeros((2, size, 3))
         for k, here in enumerate(((body >= 0) & (body < len(BALLS)), body >= len(BALLS))):
@@ -1061,7 +1064,15 @@ class Backdrop(Texels):
         self.partly = np.zeros(size, bool)
         self.partly[at] = True
         fine, thin = self.along.ravel()[at] <= 1.0, []
-        for some, n in ((at[~fine], SHARE_RAYS), (at[fine], FINE_RAYS), (thin, 4 * FINE_RAYS)):
+
+        def asked():
+            yield at[~fine], SHARE_RAYS
+            yield at[fine], FINE_RAYS
+            # a sun's arc may be a few hundredths of a texel, one or two rays of SHARE_RAYS, and none in a texel next to those, and all of it no more than a texel or two
+            arc = ndimage.binary_dilation(((self.sunny > 0) & (self.sunny < 1)).reshape(self.shape), np.ones((3, 3))).ravel()[at]
+            yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
+            yield at[arc & ~fine], 16 * SHARE_RAYS
+        for some, n in asked():
             some = np.array(some, int)
             for part in np.array_split(some, len(some) * n // 320000 + 1):
                 if not len(part):
@@ -1074,6 +1085,7 @@ class Backdrop(Texels):
                 faces[part] = 0.0
                 self.bodies[0, part], self.bodies[1, part] = (rows(q).mean(1) for q in ((body >= 0) & (body < len(BALLS)), body >= len(BALLS)))
                 shown[part] = rows(np.c_[np.where(other[:, None], colour, 0.0), other]).mean(1)
+                self.sunny[part] = rows(other & (thing < 0)).mean(1)
                 hit = np.flatnonzero(body >= 0)
                 light, face, edge = lit(body[hit], met[hit])
                 for k, left in enumerate((np.where((face >= 0) & (edge < 0.04), 0.45, 1.0), 1.0)):
@@ -1086,6 +1098,7 @@ class Backdrop(Texels):
                 self.bodies[:, part] *= past
                 self.glow[:, part] *= past[:, None]
                 shown[part] *= past[:, None]
+                self.sunny[part] *= past
                 if n == FINE_RAYS:
                     some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
                     thin += part[(np.ptp(rows(got['turned']), axis=1) > MANY_ROUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
@@ -1273,7 +1286,7 @@ def check_eye(pre, side_i, eye_name):
     img, other = (np.asarray(Image.open(f'{pre}_app_{name}.png').convert('RGB'), int)
                   for name in (eye_name, names[1 - names.index(eye_name)]))
     back = Backdrop(side_i)
-    img = back.settled(img)
+    raw, img = img, back.settled(img)
     bodies = Bodies(back)
     near = Near(bodies.least, bodies.most, back, bodies=bodies)
     _, ok, line, off = check_background(img, bodies)
@@ -1301,7 +1314,7 @@ def check_eye(pre, side_i, eye_name):
         out[off] = 255, 0, 255
         Image.fromarray(out).save(f'{pre}_diff_{eye_name}.png')
     # a check with nothing to look at would pass everything (an arc is something, though no pixel is more than half its own)
-    arcs = {1 + (body >= len(BALLS)) for body, *_ in bodies.arcs(img)}
+    arcs = {1 + (body >= len(BALLS)) for body, *_ in bodies.arcs(img) if body >= 0}
     none = {what for what, group, k in (('balls', BALLS, 1), ('cubes', CUBES, 2)) if group and k not in arcs and not (bodies.want == k).any()}
     amiss = sorted(none ^ set(D.get('unseen', [[], []])[side_i]))
     if none:
@@ -1309,12 +1322,12 @@ def check_eye(pre, side_i, eye_name):
     if amiss:
         print(f'{eye_name}: {", ".join(amiss)}: seen or not, against what the test says of this place')
     ok &= check_gaze(eye_name, side_i)
-    return check_bodies(eye_name, bodies, img, show, fine) and ok and not strange and not blind and not amiss
+    return check_bodies(eye_name, bodies, img, raw, show, fine) and ok and not strange and not blind and not amiss
 
 
-def check_bodies(of, bodies, img, show, fine):
-    """Whether a picture has the bodies it must, and spoiled each way would not pass (show, fine: Bodies'
-    shows and fine of it)."""
+def check_bodies(of, bodies, img, raw, show, fine):
+    """Whether a picture has the bodies and the suns' arcs it must, and spoiled each way would not pass (raw: the picture as it was drawn, before Backdrop.settled; show, fine:
+    Bodies' shows and fine of it)."""
     faults, (astray, lacking, share, gain, grown, aside) = bodies.wrong(show, fine)
 
     def off(img):
@@ -1322,7 +1335,7 @@ def check_bodies(of, bodies, img, show, fine):
     tinted, other = bodies.tinted(img)[0]
     if off(img):
         faults.append(f'{other} of {tinted} px with a body of the texture are of another colour')
-    faults += [f'{bodies.name_of(body, image)}, an arc of {n} px, {strength:.2f} as strong as it must be' for body, image, n, strength in bodies.arcs(img) if abs(strength - 1) > MAX_ARC]
+    faults += [f'{bodies.name_of(body, image)}, an arc of {n} px, {strength:.2f} as strong as it must be' for body, image, n, strength in bodies.arcs(raw) if abs(strength - 1) > MAX_ARC]
     light = list(bodies.shaded(img))
     faults += [f'{bodies.name(i)} lit otherwise{at}' for at, far, _ in light for i in np.nonzero(far > 1)[0]]
     images = np.bincount(bodies.number[(bodies.number >= 0) & bodies.mesh], minlength=len(bodies.names)) >= FEW
@@ -1339,7 +1352,8 @@ def check_bodies(of, bodies, img, show, fine):
     if faults:
         # spoiling it more may mend it
         return False
-    if len(bodies.names) == 1:
+    arcs = bodies.arcs(raw)
+    if len(bodies.names) == 1 and not arcs:
         return True
     tried = [(name, bodies.wrong(bad, fine & (bad == show), any=True)[0]) for name, bad in bodies.spoiled(show)]
     if tinted >= MIN_CHANGED:
@@ -1352,8 +1366,8 @@ def check_bodies(of, bodies, img, show, fine):
                 tried.append((f"all the texture's {name}", off(np.where(way, bad, img))))
             else:
                 bodies.untried += 1
-    for body, image, *_ in bodies.arcs(img):
-        gone = np.where(bodies.of_arc(body, image)[..., None], bodies.back.seen, img)
+    for body, image, *_ in arcs:
+        gone = bodies.without_arc(raw, body, image)
         tried.append((f'{bodies.name_of(body, image)}, an arc, gone', any(q[:2] == (body, image) and abs(q[3] - 1) > MAX_ARC for q in bodies.arcs(gone))))
     # (the light on each says nothing of the others: all of them darker at once is each of them darker)
     for k, (how, bad) in enumerate(bodies.darker(img)):
@@ -1526,6 +1540,9 @@ class Bodies:
         self.mesh = (body >= 0) & np.where(np.r_[ZONED, False][body], turn < ZONE_IMAGES * np.pi, direct)
         low, high, surface, least, most = self.coloured(body, image, met, (H, W), self.mesh)
         self.texture(e, body, image, way)
+        # The suns' spots: the pixels one tints, no body next to it in their texels, each patch of them a number (-1 none); and what would be there without it
+        self.dusk = back.mix(np.minimum(back.colour, 1.0) + back.sunny[:, None] * (np.minimum(back.ground, 1.0) - np.minimum(1.2 * LOOK['SUN'], 1.0)))
+        self.spots = self.known & ~self.mesh.reshape(H, W) & (back.share(back.bodies.sum(0) > 0) == 0) & (np.abs(back.seen - self.dusk).max(-1) >= MIN_TINT)
         # (and of the texture those too faint to show their kind: what tints a pixel)
         self.faint = np.where(~self.mesh, body * 10 ** 6 + image, -1).reshape(H, W)
         self.body, self.image, self.way = (np.where(self.want > 0, q, none).reshape(H, W)
@@ -1540,6 +1557,8 @@ class Bodies:
         if straight is not None:
             there = (straight & ~(drawn[..., 0] & (self.way < reach)))[..., None]
             self.low, self.like, self.high = (np.where(there, seen, q) for q in (self.low, self.like, self.high))
+            self.spots &= ~there[..., 0]
+        self.spots = ndimage.label(self.spots & self.known, np.ones((3, 3)))[0] - 1
         # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
         inner = sum(ndimage.binary_erosion(self.want == k, np.ones((3, 3)), border_value=1) for k in (1, 2)) > 0
         # (without foveation so are the zone's bodies by their meshes and past them: where one such thin image is before another goes by less than a quarter of a pixel)
@@ -1728,23 +1747,32 @@ class Bodies:
         return [(int(q.sum()), int((q & ~self.right(img)).sum())) for q in (self.tint, self.tint & ~self.tailed)]
 
     def of_arc(self, body=None, image=None):
-        """The pixels of the texture's arcs, or of one."""
+        """The pixels of the texture's arcs, or of one (body -1: a sun's spot)."""
+        if body == -1:
+            return self.spots == image
         here = self.tint & ~self.tailed & (self.faint >= 0)
         return here if body is None else here & (self.faint == body * 10 ** 6 + image)
 
+    def without_arc(self, img, body, image):
+        """A picture with one of them gone."""
+        return np.where(self.of_arc(body, image)[..., None], self.dusk if body == -1 else self.back.seen, img)
+
     def arcs(self, img):
-        """Each image's pixels of those the texture tints, however thin it is, and if no texel is all its own: its body and which image, how many, how strong it is there.
-        1: as its texels make it, 0: all is of the colour behind it, 2: twice as wide. (Pixel by pixel the pattern behind may be off by as much as a faint arc changes it,
-        but not all along it.)"""
-        behind, must = linear(self.back.seen / 255), linear(self.like / 255)
-        here = self.of_arc()[..., None] & (np.abs(self.like - self.back.seen) >= MIN_TINT)
-        some = here.any(-1)
-        hides, does = ((np.where(here, q - behind, 0.0) * (must - behind)).sum(-1)[some] for q in (must, linear(img / 255)))
-        # (a pixel something else is in front of says no more than one with twice as much of the arc)
-        does = np.clip(does, 0.0, 2.0 * hides)
-        names, at, n = np.unique(self.faint[some], return_inverse=True, return_counts=True)
-        strength = np.bincount(at, does, len(names)) / np.bincount(at, hides, len(names))
-        return [(int(k) // 10 ** 6, int(k) % 10 ** 6, int(a), float(b)) for k, a, b in zip(names, n, strength) if a >= FEW]
+        """Each image's pixels of those the texture tints, however thin it is, and if no texel is all its own, and each spot of a sun: its body (-1 a sun) and which image, how
+        many, how strong it is there. 1: as its texels make it, 0: all is of the colour behind it, 2: twice as wide. (Pixel by pixel the pattern behind may be off by as much
+        as a faint arc changes it, but not all along it.)"""
+        out = []
+        for which, behind, must, suns in ((np.where(self.of_arc(), self.faint, -1), self.back.seen, self.like, False), (self.spots, self.dusk, self.back.seen, True)):
+            here = (which >= 0)[..., None] & (np.abs(must - behind) >= MIN_TINT)
+            some = here.any(-1)
+            behind, must = linear(behind / 255), linear(must / 255)
+            hides, does = ((np.where(here, q - behind, 0.0) * (must - behind)).sum(-1)[some] for q in (must, linear(img / 255)))
+            # (a pixel something else is in front of says no more than one with twice as much of the arc)
+            does = np.clip(does, 0.0, 2.0 * hides)
+            names, at, n = np.unique(which[some], return_inverse=True, return_counts=True)
+            strength = np.bincount(at, does, len(names)) / np.bincount(at, hides, len(names))
+            out += [((-1, int(k)) if suns else (int(k) // 10 ** 6, int(k) % 10 ** 6)) + (int(a), float(b)) for k, a, b in zip(names, n, strength) if a >= FEW]
+        return out
 
     def shaded(self, img):
         """How far the light on each image, and on each body, all its images taken as one, is from what it must be, in shares of what
@@ -1877,6 +1905,8 @@ class Bodies:
         return self.name_of(*(self.names[i] if i < len(self.names) else (i - len(self.names), None)))
 
     def name_of(self, body, image):
+        if body == -1:
+            return f'the sun, spot {image} at {tuple(int(np.median(q)) for q in np.nonzero(self.spots == image)[::-1])}'
         what = f'ball {body}' if body < len(BALLS) else f'cube {body - len(BALLS)}'
         return what if image is None else f'{what}, image {image}'
 

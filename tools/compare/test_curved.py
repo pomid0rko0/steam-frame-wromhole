@@ -93,7 +93,7 @@ def draw(pre, data, by_a_ray=False):
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
     curved.load(data)
     y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
-    beyond = np.array([abs(b['c'][3]) == 5.0 for b in data['balls'] + data['cubes']])
+    beyond = np.array([abs(b['c'][3]) == 5.0 for b in data['balls'] + data['cubes']], bool)
     for i, name in enumerate(('left', 'right')):
         back = curved.Backdrop(i)
         rays = curved.to_tangent(back.n0, curved.pixel_rays(data['eyes'][i], x, y), back.axes)
@@ -267,11 +267,12 @@ class Curved(unittest.TestCase):
                 self.assertEqual(text.count('with a body of the texture are of another colour'), 2, text)
 
     def test_a_thin_arc_gone_fails(self):
-        # one of several, and no texel is all its own: the share of each says it is not there
-        for fovea in (False, True):
-            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+        # one of several, of a ball or of a sun, and no texel is all its own: the share of each says it is not there (without foveation the sun's are a few pixels in so small a picture)
+        for fovea, suns in ((False, False), (True, False), (True, True)):
+            with self.subTest(fovea=fovea, suns=suns), tempfile.TemporaryDirectory() as tmp:
                 pre = Path(tmp) / 'crv'
-                draw(pre, arcs(fovea))
+                data = {**arcs(fovea), **({'balls': []} if suns else {})}
+                draw(pre, data)
                 verdicts, text = self.judge(pre)
                 self.assertEqual(verdicts, ['PASS', 'PASS'], text)
                 right = Path(f'{pre}_app_right.png')
@@ -279,16 +280,20 @@ class Curved(unittest.TestCase):
                 back = curved.Backdrop(1)
                 bodies = curved.Bodies(back)
                 tried = 0
-                for body, image, n, _ in bodies.arcs(img):
+                for body, image, n, *_ in bodies.arcs(img):
                     here = bodies.of_arc(body, image)
-                    if n < 20 or max(back.bodies[0][at[here]].max() for at, _ in back.four) >= 1:
+                    if n < 20 or max((back.sunny if body == -1 else back.bodies[0])[at[here]].max() for at, _ in back.four) >= 1:
                         continue
-                    tried += 1
-                    Image.fromarray(np.where(here[..., None], back.seen.round(), img).astype(np.uint8)).save(right)
+                    tried += (body == -1) == suns
+                    Image.fromarray(bodies.without_arc(img, body, image).round().astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre, eyes=['right'])
-                    self.assertEqual(verdicts, ['FAIL'], f'image {image}, {n} px: {text}')
-                    self.assertRegex(text, f'ball 0, image {image}, an arc of {n} px, 0[.]0. as strong')
-                self.assertGreater(tried, 1)
+                    who = bodies.name_of(body, image)
+                    self.assertEqual(verdicts, ['FAIL'], f'{who}, {n} px: {text}')
+                    self.assertRegex(text, f'{re.escape(who)}, an arc of {n} px, 0[.]0. as strong')
+                self.assertGreater(tried, 0 if suns else 1)
+                draw(pre, data)
+                with patch.object(curved, 'MAX_ARC', 1.0):
+                    self.assertIn('NOT NOTICED', self.judge(pre)[1])
 
     def test_spoiled_bodies(self):
         for fovea in (False, True):
