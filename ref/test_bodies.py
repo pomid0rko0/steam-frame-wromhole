@@ -344,7 +344,8 @@ class Pixels:
         across, down = LAYOUT['CELL_ROW'], math.ceil(max(n, 1) / LAYOUT['CELL_ROW'])
         cells = np.frombuffer(self.reads[1].read((0, LAYOUT['CELL_ROOM'] // across - down if self.cube else 0, across, down), components=4, dtype='f4', alignment=1), 'f4').reshape(-1, 4)[::-1 if self.cube else 1][:n]
         k = cells[:, 0].astype(int)
-        return cells, W[k, 3].astype(float), W[k, 4].astype(float)
+        # (and no float32 from here on: 256 times a stretch's number and a place round it are more than that tells apart, and cells_of found the cell next to the ray's)
+        return cells.astype(float), W[k, 3].astype(float), W[k, 4].astype(float)
 
     def cells_of(self, chi, ang, en, t, u, cells):
         """The rays chi off the outward direction and ang round it from the body's side t to u, for the pixels' program; and which cells each may be in, pairs."""
@@ -804,8 +805,8 @@ def apart_at_joint(S, el, chi, way, point, curves):
     """How far apart two pieces have a ray across the way and along the profile next to where they meet, that is at the point where it is shown to enter a body, way metres on (curves: those of Pixels.curves of each
     piece). In shares of what zone_here asks either for past its end; and how far apart two pixels' rays are there. None if it is not there that the two meet."""
     off, t = [], np.linspace(-1.1, 1.1, 4401)[:, None]
-    for piece in curves.values():
-        best = np.inf, None, None
+    for kind, piece in curves.items():
+        best = np.inf, None, None, kind
         for a, m, per, winds in piece:
             turn = math.hypot(2 * math.pi * S.rho0, winds)
             n = round((way - m) / turn) if winds else 0
@@ -815,7 +816,7 @@ def apart_at_joint(S, el, chi, way, point, curves):
                 goes = tg.unit(a[1] + t[k] * (2 * a[2] + 3 * t[k] * a[3]))
                 # (not where it goes by there on another turn, or before it went through the throat)
                 if np.linalg.norm(at[k]) < best[0] and abs(m + turns * turn * (winds != 0) + t[k, 0] * per - way) < 0.01 * way + 0.5 * math.pi * S.rho0:
-                    best = float(np.linalg.norm(at[k])), at[k] - at[k] @ goes * goes, goes
+                    best = float(np.linalg.norm(at[k])), at[k] - at[k] @ goes * goes, goes, kind
         off.append(best)
     # (the two that go by there: to a piece at the throat's other end it is metres)
     off = sorted(off, key=lambda q: q[0])[:2]
@@ -823,13 +824,22 @@ def apart_at_joint(S, el, chi, way, point, curves):
     beside = [embed(S, y[0], y[2], np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]))[0] for y in (Way(S, el, chi + d, way).sol(np.array([way])) for d in (-step, step))]
     wide = 3 * APART * float(np.linalg.norm(beside[1] - beside[0])) / (2 * step)
     l = abs(tg.l_of(S, point))
-    past, by, over = abs(l - S.L), np.r_[tg.unit(point[:3]), 0.0], 0.3 * wide + 1e-4
+    joint, past, by, over = S.L, abs(l - S.L), np.r_[tg.unit(point[:3]), 0.0], 0.3 * wide + 1e-4
     if abs(l - S.Lc) < past:
-        past, by = abs(l - S.Lc), np.array([0.0, 0.0, 0.0, 1.0])
+        joint, past, by = S.Lc, abs(l - S.Lc), np.array([0.0, 0.0, 0.0, 1.0])
         over = min(over, (0.6 * S.R * S.rho0 * off[0][2][3] ** 2 * wide) ** (1 / 3) + 1e-4)
     if past > 1e-4:
         return None
-    return (abs((off[0][1] - off[1][1]) @ by) / over if len(off) > 1 and off[1][0] < 0.1 * way + over else math.inf), wide
+    if len(off) > 1 and off[1][0] < 0.1 * way + over:
+        return abs((off[0][1] - off[1][1]) @ by) / over, wide
+    # One piece alone has it. So it has to be of a ray that but touches where two meet, or starts next to there: from here both ways on it leaves what the piece is asked for past its end, if it does, to that
+    # piece's own side. (Where the throat has no cylinder the two are to both sides of its middle)
+    x = np.linspace(max(way - math.pi * S.rho0, 0.0), way + math.pi * S.rho0, 20001)
+    l, kind = Way(S, el, chi, x[-1]).sol(x)[0], off[0][3]
+    y, own = (np.abs(l) - joint, (kind in (0, 4)) if joint == S.L else kind != 2) if joint > 0.0 else (l * math.copysign(1.0, el), kind < 2)
+    here = int(np.abs(x - way).argmin())
+    leaves = [side[np.abs(side) > over][:1] for side in (y[here::-1], y[here:])]
+    return None if off[0][0] < 0.1 * way + over and all((v > 0.0) == own for q in leaves for v in q) else (math.inf, wide)
 
 
 def places_by(way, size):
