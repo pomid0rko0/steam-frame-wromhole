@@ -21,8 +21,8 @@
 // PROBE: where nine rays of each tile come to, and whether the whole tile sees one smooth piece of the floor or the sky. Such
 // tiles' texels take their places from the nine (FILL), the others are split or go to RAYS.
 // Over that the bodies past the zone and the suns, by the share of a texel they cover (docs/geometry.md, «Предметы за зоной»):
-// NEAR: the tiles of 8 x 8 where any may show, and which. RINGS: those whose rays turn much round the throat, where images are thinner than a texel, by WINDOWS: between
-// which rays each eye sees each thing, worked out once a frame. BODIES: the others, a texel for itself.
+// NEAR: the tiles of 8 x 8 where any may show, and which. ORDER: which of each two hides the other. RINGS: those tiles whose rays turn much round the throat, where images are
+// thinner than a texel, by WINDOWS: between which rays each eye sees each thing, worked out once a frame. BODIES: the others, a texel for itself.
 // PROBE and RAYS are each built with FLOOR_IN_ZONE too: then they search for the floor in the zone (geo_floor). That search, even unused, takes
 // twice the registers on the headset and does not fit its cache of instructions: a ray through such a program costs it six times as much. So
 // a tile takes it only if one of its rays may need it, at any height of the throat. RAYS with FLOOR_MAY does not search but finds that out by
@@ -788,7 +788,7 @@ bool fov_way(uint v, vec4 e, float b, float gap, float sigma, bool outward, out 
 // from a place in the picture straight into the tangent space at the eye (geo_exit_ray takes the ray of any length)
 mat3x4 fov_rays(uint v) { return mat3x4(EYE(1, v), EYE(2, v), EYE(3, v)) * mat3(EYE_OF(fovp.ray, v)); }
 
-#if defined(WINDOWS) || defined(BODIES)
+#if defined(WINDOWS) || defined(BODIES) || defined(ORDER)
 // (SUNS: the suns' places, after the bodies')
 float sheet_of(int i) { return (i < SUNS ? i < int(lens_n.x) : i == SUNS) ? 1.0 : -1.0; }
 // Its middle, and how far from there it reaches
@@ -818,15 +818,6 @@ void thing_of(int i, out int kind, out vec3 c, out mat3 E, out vec3 size, out ve
 // How far over the floor a body's lowest point is (its middle c, axes and size), a hair over that: one that stands on it is not under it by the sums' last digits. Under it
 // a body has only what falls into the pit of a throat as that comes down
 float low_of(int kind, vec3 c, mat3 E, vec3 size) { return c.z + g_lift + 1e-3 - lens_reach(kind, size, vec3(E[0].z, E[1].z, E[2].z)); }
-#endif
-#ifdef BODIES
-// The first of those left, a bit each: bodies, then suns
-int next_of(inout uvec2 left) {
-	int i = left.x != 0u ? findLSB(left.x) : SUNS + findLSB(left.y);
-	if (left.x != 0u) left.x &= left.x - 1u;
-	else left.y &= left.y - 1u;
-	return i;
-}
 #endif
 #if defined(SORT) || defined(PROBE) || defined(NEAR)
 // Each invocation of a group gives `many` tiles to the list l (NONE: none) and learns the place of the first. A counter is touched once a
@@ -1185,7 +1176,7 @@ void main() {
 	cut.tiles[THINGS_AT(l, n)] = xy.x | (xy.y << 10) | (v << 20) | suns;
 	cut.tiles[THINGS_AT(l, n) + 1u] = bodies;
 }
-#elif defined(WINDOWS) || defined(BODIES)
+#elif defined(WINDOWS) || defined(BODIES) || defined(ORDER)
 #ifdef BODIES
 // Of a tile's things (ask, the same for all of its texels) those that a texel's rays may meet, a bit each: its middle ray passes b from the throat's centre, d its way, u across
 // that in its plane, nu across the plane; the others turn off it in the plane by up to turn and with the plane by up to across radians. Four at a time and by nothing but
@@ -1213,7 +1204,111 @@ uvec2 those_of(uvec2 ask, float sheet, bool both, vec3 d, vec3 u, vec3 nu, float
 #define WINDOW_MOST (1.05 * g_prof2.x)
 #define LIT_AT 0.7746       // the root of 0.6: from there and the middle a parabola has the mean of the whole as if it were of the fifth degree (Gauss)
 #define WINDOW_ROW(v, i) (int(v) * (SUNS + 2) + (i)) * WINDOW_B
-#ifdef WINDOWS
+// Which bodies stand before body i for eye v and the rays of one of ORDER_CELLS cells, a bit each (ORDER). They lie after all the lists
+#define BEFORE(v, i, cell) cut.tiles[14u * ROOM + uint((int(v) * SUNS + (i)) * ORDER_CELLS + (cell))]
+// A cell: the quarter round the axis en (from the throat's centre to the eye) that a ray's t is in, by its sign and nu's along z (or x, if that is the axis), and the nearest of four b.
+// (RINGS has all of these in its loop: with en or the cell itself held there it takes a third more registers, and a tenth more time)
+int cell_of(float en_z, vec3 t, vec3 nu, float b) {
+	vec2 at = abs(en_z) < 0.9 ? vec2(t.z, nu.z) : vec2(t.x, nu.x);
+	return 4 * clamp(int(3.0 * b / WINDOW_MOST + 0.5), 0, 3) + (at.x > 0.0 ? 1 : 0) + (at.y > 0.0 ? 2 : 0);
+}
+#ifdef ORDER
+// Which of two bodies hides the other: the one a ray meets first, not the one that stands nearer by its middle, or a pillar would hide a ball in front of it. They are convex and apart,
+// and the rays of one eye that leave to one side and pass the throat's centre at one b meet them in one order, whatever way they leave: on the way from a ray of the one order to a ray of
+// the other there would be one that meets both at one place. So it is worked out once a frame for each two, by one ray that meets both, and a texel has nothing to sort. A group for an
+// eye and a cell, an invocation a pair: one after another they would be the longest thing the frame waits for
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+struct Thing {
+	int kind;
+	vec3 c, size;
+	mat3 E;
+	float ball;
+};
+Thing the(int i) {
+	Thing g;
+	vec3 albedo;
+	float sheet;
+	thing_of(i, g.kind, g.c, g.E, g.size, albedo, sheet);
+	place_of(i, g.ball);
+	return g;
+}
+// The place of a body nearest to x
+vec3 nearest_to(Thing g, vec3 x) {
+	vec3 to = (x - g.c) * g.E;
+	if (g.kind == 0) to *= min(g.size.x / max(length(to), 1e-9), 1.0);
+	else {
+		if (g.kind == 3) to.xy *= min(g.size.x / max(length(to.xy), 1e-9), 1.0);
+		else to.xy = clamp(to.xy, -g.size.xy, g.size.xy);
+		to.z = clamp(to.z, -g.size.z, g.size.z);
+	}
+	return g.c + g.E * to;
+}
+// Where on its way the line from o along d is in the middle of a body, and half of how long it is in there (it misses it: less than nothing, the more the farther)
+vec2 chord_of(Thing g, vec3 o, vec3 d) {
+	vec3 q = g.c - o, lo = q * g.E, along = d * g.E, ag = max(abs(along), vec3(1e-6)), at = lo * along / (ag * ag), half_ = g.size / ag;
+	if (g.kind == 0) return vec2(dot(q, d), g.size.x - length(q - dot(q, d) * d));
+	if (g.kind == 3) {
+		float flat_ = max(dot(along.xy, along.xy), 1e-12), aside = lo.x * along.y - lo.y * along.x, in_ = g.size.x * g.size.x - aside * aside / flat_;
+		at.xy = vec2(dot(lo.xy, along.xy) / flat_);
+		half_.xy = vec2(sign(in_) * sqrt(abs(in_) / flat_));
+	}
+	vec3 from = at - half_, upto = at + half_;
+	float first = max(max(from.x, from.y), from.z), last = min(min(upto.x, upto.y), upto.z);
+	return 0.5 * vec2(first + last, last - first);
+}
+shared uint found[SUNS];
+// Which of p and q stands before the other for eye v's rays of a cell: less than nothing p, more q, nothing: none meets both
+float before(int p, int q, uint v, int cell) {
+	// A ray through the middle of the smaller one, g; as long as it misses the other, through the place of g it lacks the least from. Of two that are apart the one the ray is in the
+	// middle of first it also meets first, and that is told as well by a ray that just misses one: a cell is for more than one b, and with this one they may meet one at a time
+	Thing g = the(p), h = the(q);
+	bool other = g.ball > h.ball;
+	if (other) {
+		Thing k = g;
+		g = h;
+		h = k;
+	}
+	// the cell's middle way, and the one across it
+	vec3 en = EYE(0, v).yzw, a = abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), up = normalize(a - dot(a, en) * en), t0 = 0.7071 * (((cell & 1) != 0 ? up : -up) + ((cell & 2) != 0 ? 1.0 : -1.0) * cross(up, en)), nu0 = cross(en, t0), aim = g.c, o, d;
+	float b = WINDOW_MOST * float(cell >> 2) / 3.0;
+	LOOP for (int k = 0; k < 3; k++) {
+		// the ray through there with the cell's b, or if its t is past the quarter's side, the one on that
+		vec2 at = vec2(dot(aim, t0), dot(aim, nu0));
+		float side = at.x < 0.0 ? -1.0 : 1.0;
+		at *= side;
+		at.y = clamp(at.y, -at.x, at.x);
+		float ct = max(length(at), 1e-6), ce = dot(aim, en), on = max(sqrt(ct * ct + ce * ce), 1e-3), turn = min(b / on, 1.0);
+		vec3 t = (at.x * t0 + at.y * nu0) / ct;
+		ct *= side;
+		vec3 to = (ce * en + ct * t) / on, aside = (ce * t - ct * en) / on;
+		d = sqrt(max(1.0 - turn * turn, 0.0)) * to + turn * aside;
+		o = on * (to - dot(to, d) * d);
+		if (k == 2) break;
+		// (where it is the nearest to h, in two steps. A ray is moved the more the farther from the centre; and a little too much, or it would come to h's edge only by and by)
+		vec3 x = o + dot(h.c, d) * d;
+		x = o + dot(nearest_to(h, x), d) * d;
+		aim = nearest_to(g, aim + 1.2 * on / max(length(h.c), 1e-3) * (nearest_to(h, x) - x));
+	}
+	vec2 in_g = chord_of(g, o, d), in_h = chord_of(h, o, d);
+	return min(in_g.y, in_h.y) < -1.0 ? 0.0 : other ? in_h.x - in_g.x : in_g.x - in_h.x;
+}
+void main() {
+	int n = int(gl_LocalInvocationID.x), cell = int(gl_WorkGroupID.x), of_a = int(lens_n.x), of_b = int(lens_n.y), pairs = of_a * (of_a - 1) / 2, all_ = pairs + of_b * (of_b - 1) / 2;
+	uint v = gl_WorkGroupID.y;
+	if (n < SUNS) found[n] = 0u;
+	barrier();
+	LOOP for (int k = n; k < all_; k += 128) {
+		// the pairs of A's bodies, then of B's, by the farther of the two in the list
+		int m = k < pairs ? k : k - pairs, from = k < pairs ? 0 : of_a, q = int(0.501 + sqrt(0.25 + 2.0 * float(m))), p = from + m - q * (q - 1) / 2;
+		q += from;
+		float first = before(p, q, v, cell);
+		if (first < 0.0) atomicOr(found[q], 1u << p);
+		if (first > 0.0) atomicOr(found[p], 1u << q);
+	}
+	barrier();
+	if (n < of_a + of_b) BEFORE(v, n, cell) = found[n];
+}
+#elif defined(WINDOWS)
 layout(set = 0, binding = 10, rgba32f) uniform restrict writeonly image2DArray windows;
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void main() {
@@ -1265,6 +1360,29 @@ void main() {
 	imageStore(windows, ivec3(x, row, 2), vec4(far.x, far.z, i < SUNS ? low_of(kind, c, E, size) : 0.0, 0.0));
 }
 #else
+// Takes from those left, a bit each, bodies and suns, the one nearest to the eye: from any of them on to one that stands before it, till none does (BEFORE), and a sun when no body is left.
+// Three bodies may stand each before the next: no ray meets all of them, but a tile may. Then what is taken is only looked at (again, its bit): if the texels see it, it goes back (met)
+// till they are known not to see those before it, and so what they do see comes in the order the rays meet it
+int next_of(inout uvec2 left, uint met, uint v, float en_z, vec3 t, vec3 nu, float b, out uint again) {
+	again = 0u;
+	if (left.x == 0u) {
+		int i = SUNS + findLSB(left.y);
+		left.y &= left.y - 1u;
+		return i;
+	}
+	uint new = left.x & ~met, gone = new != 0u ? met : 0u;
+	int i = findLSB(new != 0u ? new : left.x);
+	LOOP while ((left.x & (left.x - 1u)) != 0u) {
+		uint nearer = left.x & BEFORE(v, i, cell_of(en_z, t, nu, b));
+		again = nearer != 0u && new != 0u ? 1u << i : 0u;
+		gone |= 1u << i;
+		nearer &= ~gone;
+		if (nearer == 0u) break;
+		i = findLSB(nearer);
+	}
+	left.x &= ~(1u << i);
+	return i;
+}
 // What covers the texels of a tile NEAR listed, over the floor or the sky they show. With RINGS the rays of a texel pass a body not as if along a plane but round it, maybe
 // more than once: how much of the texel it covers is told by between which w they meet it (windows). 24 planes tell a large image's corners badly, and there are none here.
 // An invocation of RINGS takes 2 x 2 texels, by the ray through their middle: the rays of the four are so near one another that what tells them apart is their first
@@ -1436,14 +1554,14 @@ void main() {
 	// the four's light so far, by its colours, and how much of each it covers; how far off
 	mediump PER_TEXEL red = PER_TEXEL(0.0), green = PER_TEXEL(0.0), blue = PER_TEXEL(0.0), all_ = PER_TEXEL(0.0);
 	mediump PER_TEXEL alpha = was;
-	// the one most of them is of so far: between which w it is met, the middle and half of it; its light there; and how far off, by far_at but for its bend
+	// the one most of what shows so far is of: between which w it is met, the middle and half of it
 	vec2 kept = vec2(0.0);
-	mediump vec3 kept_light = vec3(0.0);
-	vec2 kept_far = vec2(1e30, 0.0);
+	uint met = 0u;
 	// (how much more of b a radian on in the view has a ray, over how much more it turns)
 	float nears = eye.x * ca / turns;
 	while ((left.x | left.y) != 0u) {
-		int i = next_of(left);
+		uint again;
+		int i = next_of(left, met, v, en.z, t, nu, b, again);
 		float its = sheet_of(i), ball;
 		vec3 c = place_of(i, ball);
 		// the plane with t the way to the thing: if that is the other way from the ray's, all is the other way round
@@ -1477,6 +1595,10 @@ void main() {
 #endif
 		mediump PER_TEXEL much = (its == sheet ? turns_in(q, mid + slower * vec2(-wide, wide), more0, more1) * (0.5 / q.half_) : PER_TEXEL(other * min(wide / GEO_PI, 1.0))) * cover;
 		if (most_of(much) < 1e-3) continue;
+		// (it may not be the first of what they see: next_of)
+		left.x |= again;
+		met |= again;
+		if (again != 0u) continue;
 		vec3 ends = WINDOWS_AT(at_, at.y, 2.0).xyz;
 		if (ends.z < 0.0) {
 			// but for what of it light would come to under the floor: how high above that the middle is, and how much higher either end
@@ -1498,39 +1620,28 @@ void main() {
 		mediump PER_TEXEL more = 0.5 + 0.5 * x / LIT_AT, bright = 1.0 + lit.w * (1.0 - (x * x + (seen1 - seen0) * (seen1 - seen0) / 12.0) / (LIT_AT * LIT_AT));
 		// and how far off, a parabola of the place in it, along w
 		vec3 far = vec3(window.z, 0.5 * side * (ends.y - ends.x) / LIT_AT, (0.5 * (ends.x + ends.y) - window.z) / (LIT_AT * LIT_AT));
-		// What of that it shares with the one that has most of these texels so far is the nearer one's, along a ray in the middle of what they share
+		// It shows where those before it leave room: not where the one most of what shows is of is, as far as a texel sees both, and no more than is left
 		off = kept.x - mid;
 		off -= 2.0 * GEO_PI * round(off * (0.5 / GEO_PI));
-		float s0 = max(-1.0, (off - kept.y) / wide), s1 = min(1.0, (off + kept.y) / wide), x2 = 0.5 * (s0 + s1);
-		bool nearer = far_at(far, x2) < far_at(vec3(kept_far, 0.0), (x2 * wide - off) / max(kept.y, 1e-6));
-		mediump PER_TEXEL from4 = side < 0.0 ? -seen1 : seen0, upto4 = side < 0.0 ? -seen0 : seen1, both = much * clamp((min(upto4, PER_TEXEL(s1)) - max(from4, PER_TEXEL(s0))) / max(upto4 - from4, PER_TEXEL(1e-3)), 0.0, 1.0), shows = nearer ? much : much - both, less = nearer ? both : PER_TEXEL(0.0);
-		// and of three or more in one place, that together would be more than the texel, all over it is taken from what is farther off
-		mediump PER_TEXEL before = all_ - less, over = max(before + shows - 1.0, PER_TEXEL(0.0));
+		mediump PER_TEXEL from4 = side < 0.0 ? -seen1 : seen0, upto4 = side < 0.0 ? -seen0 : seen1,
+				both = min(much * clamp((min(upto4, PER_TEXEL(min((off + kept.y) / wide, 1.0))) - max(from4, PER_TEXEL(max((off - kept.y) / wide, -1.0)))) / max(upto4 - from4, PER_TEXEL(1e-3)), 0.0, 1.0), all_),
+				shows = min(much - both, 1.0 - all_);
+		all_ += shows;
+		if (sum_of(shows) > 0.5 * sum_of(all_)) kept = vec2(mid, wide);
 		mediump float deep = min(way + far_at(far, side * sum_of(x) / float(TEXELS)), FOV_SKY);
-		mediump PER_TEXEL front = step(PER_TEXEL(deep), alpha);
-		shows -= over * (1.0 - front);
-		mediump PER_TEXEL left_ = 1.0 - front * over / max(before, PER_TEXEL(1e-3));
-		mediump vec2 here = vec2(sum_of(more), sum_of(bright)) / float(TEXELS);
-		mediump vec3 light_ = mix(vec3(r2.x, g2.x, b2.x), vec3(r2.y, g2.y, b2.y), here.x) * here.y;
-		bright *= shows;
-		red = (red - kept_light.r * less) * left_ + mix(PER_TEXEL(r2.x), PER_TEXEL(r2.y), more) * bright;
-		green = (green - kept_light.g * less) * left_ + mix(PER_TEXEL(g2.x), PER_TEXEL(g2.y), more) * bright;
-		blue = (blue - kept_light.b * less) * left_ + mix(PER_TEXEL(b2.x), PER_TEXEL(b2.y), more) * bright;
-		all_ = before + shows - front * over;
 		alpha = mix(alpha, PER_TEXEL(deep), step(PER_TEXEL(0.5), shows));
-		if (sum_of(shows) > 0.5 * sum_of(all_)) {
-			kept = vec2(mid, wide);
-			kept_light = light_;
-			kept_far = far.xy;
-		}
+		bright *= shows;
+		red += mix(PER_TEXEL(r2.x), PER_TEXEL(r2.y), more) * bright;
+		green += mix(PER_TEXEL(g2.x), PER_TEXEL(g2.y), more) * bright;
+		blue += mix(PER_TEXEL(b2.x), PER_TEXEL(b2.y), more) * bright;
 	}
 	// (show's tint: black's, and how much of a colour that leaves)
 	mediump vec3 tint = fov_tinted(vec3(0.0), s);
 	mediump float left_of = fov_tinted(vec3(1.0), s).x - tint.x;
 	for (int j = 0; j < TEXELS; j++) {
 		if (OF(all_, j) < 2e-3) continue;
-		vec3 c = max(vec3(OF(red, j), OF(green, j), OF(blue, j)), vec3(0.0)) / max(OF(all_, j), 1.0);
-		float a = min(OF(all_, j), 1.0);
+		vec3 c = vec3(OF(red, j), OF(green, j), OF(blue, j));
+		float a = OF(all_, j);
 		c = c * left_of + tint * a;
 		imageStore(out_img, TEXEL(j), vec4((1.0 - a) * WAS(j).rgb + c, OF(alpha, j)));
 	}
@@ -1546,13 +1657,15 @@ void main() {
 	q.bn = 2.0 * half_ * eye.x * ca;
 	q.bu = -b * sw.y * across;
 	uvec2 left = those_of(ask, sheet, false, d, u, nu, b, abs(q.du) + 0.01, abs(q.dn) + 0.002);
-	// What each covers, and its light where the texel sees it. What it shares with the largest one before is the nearer one's: the one the ray meets first, not the one that
-	// stands nearer by its middle, or a pillar would hide a ball in front of it
-	vec3 c = vec3(0.0), kept_light = vec3(0.0);
-	float all_ = 0.0, alpha = was, kept_much = 0.0, kept_far = 1e30;
-	vec4 part = vec4(0.0);
-	while ((left.x | left.y) != 0u) {
-		int i = next_of(left), kind;
+	// What each covers, and its light where the texel sees it, from the nearest on. It shows where those before it leave room: not where the one most of what shows is of is, and
+	// no more than is left
+	vec3 c = vec3(0.0);
+	float all_ = 0.0, alpha = was;
+	vec4 kept = vec4(0.0);
+	uint met = 0u;
+	while ((left.x | left.y) != 0u && all_ < 0.998) {
+		uint again;
+		int i = next_of(left, met, v, en.z, t, nu, b, again), kind;
 		vec3 at, size, albedo;
 		mat3 E;
 		float its;
@@ -1565,6 +1678,10 @@ void main() {
 		vec4 its_part;
 		float much = lens_share(q, kind, in_, Ed, Eu, En, size, its_part);
 		if (much < 2e-3 || in_.x <= 0.0) continue;
+		// (it may not be the first of what they see: next_of)
+		left.x |= again;
+		met |= again;
+		if (again != 0u) continue;
 		float far = 1e29;
 		if (i < SUNS) {
 			vec3 normal, box;
@@ -1582,23 +1699,13 @@ void main() {
 			}
 			far += way;
 		}
-		vec4 shared_ = vec4(max(part.xz, its_part.xz), min(part.yw, its_part.yw));
-		float both = min(max(shared_.z - shared_.x, 0.0) * max(shared_.w - shared_.y, 0.0), min(much, kept_much));
-		bool nearer = far < kept_far;
-		float shows = nearer ? much : much - both;
-		c += shows * albedo - (nearer ? both : 0.0) * kept_light;
-		all_ += much - both;
+		vec4 shared_ = vec4(max(kept.xz, its_part.xz), min(kept.yw, its_part.yw));
+		float shows = min(much - min(max(shared_.z - shared_.x, 0.0) * max(shared_.w - shared_.y, 0.0), min(much, all_)), 1.0 - all_);
+		c += shows * albedo;
+		all_ += shows;
 		if (shows > 0.5) alpha = min(far, FOV_SKY);
-		if (much > kept_much) {
-			kept_much = much;
-			kept_far = far;
-			kept_light = albedo;
-			part = its_part;
-		}
+		if (shows > 0.5 * all_) kept = its_part;
 	}
-	// (of three some may share more)
-	c /= max(all_, 1.0);
-	all_ = min(all_, 1.0);
 	if (all_ <= 0.0) return;
 	if (fovp.pic.z > 0.5) c = fov_tinted(c / all_, s) * all_;
 	imageStore(out_img, id, vec4((1.0 - all_) * WAS(0).rgb + c, alpha));

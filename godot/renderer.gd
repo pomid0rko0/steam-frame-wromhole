@@ -687,6 +687,8 @@ func _lens_statics() -> void:
 ## The lens list: the static objects shown (show_scene) and the toys out in each universe (rows of
 ## four as lens.gdshaderinc takes them), A's then B's.
 func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> void:
+	toys_a = _in_order(toys_a)
+	toys_b = _in_order(toys_b)
 	var na := int(lens_static_n.x)
 	var shown := lens_static.duplicate() if statics.is_empty() or statics[0].visible else PackedVector4Array()
 	for i in range(0, shown.size(), 4):
@@ -713,6 +715,20 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 		cull[g + 2] = Vector4(a.z, b.z, c.z, d.z)
 		cull[g + 3] = Vector4(a.w, b.w, c.w, d.w)
 	foveation.set_lens(rows, cull, Vector2(ca, cb))
+
+
+## Rows of four of the lens list, in an order told by where the bodies are: what the passes make of them must not go by the one the game has them in, and where any
+## may be taken first (foveation.gdshaderinc: next_of) the list's first is
+static func _in_order(rows: PackedVector4Array) -> PackedVector4Array:
+	var order := PackedVector4Array()
+	for i in range(0, rows.size(), 4):
+		var c := rows[i]
+		order.append(Vector4(c.length_squared(), c.x, c.y, i))
+	order.sort()
+	var out := PackedVector4Array()
+	for o in order:
+		out.append_array(rows.slice(int(o.w), int(o.w) + 4))
+	return out
 
 
 ## A ball round body i of the lens list (rows of four, lens.gdshaderinc), its radius in w: a

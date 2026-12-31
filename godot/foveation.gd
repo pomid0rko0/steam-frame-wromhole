@@ -21,6 +21,8 @@ const THIN := 10                    # from here on the tiles with bodies past th
 # its windows (WINDOWS): places off the rays' plane, rows of b, for two eyes the bodies and the suns
 const WINDOW_OFF := 24
 const WINDOW_B := 16
+# which body hides which (ORDER): four quarters round each eye's axis by four b
+const ORDER_CELLS := 16
 const WINDOWS := Vector2i(WINDOW_OFF, 2 * (Renderer.LENS_MAX + 2) * WINDOW_B)
 # what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
 const HIDDEN_SIDE := 96
@@ -295,7 +297,7 @@ func _make(n: Vector2i) -> void:
 		if r.is_valid():
 			_rd.free_rid(r)
 	var tiles := 2 * ceili(n.x / 8.0) * ceili(n.y / 8.0)
-	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + (8 + 2 * 3) * tiles))
+	_cut = _rd.storage_buffer_create(4 * (4 * LISTS + (8 + 2 * 3) * tiles + 2 * Renderer.LENS_MAX * ORDER_CELLS))
 	_fills = _rd.storage_buffer_create(16 * FILL_ROWS * tiles)
 	_n = n
 	_tiles = tiles
@@ -357,12 +359,12 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
+	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define ORDER_CELLS %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, ORDER_CELLS, Renderer.LENS_MAX]
 	for what: String in Shows:
 		shared += "#define %s %.1f\n" % [what, Shows[what]]
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
-			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
+			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "order": "#define ORDER\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
 			"rings_single": "#define BODIES\n#define RINGS\n#define SINGLE\n",
 			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
 			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
@@ -613,6 +615,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if shows <= Shows.SINGLES:
 		cl = _rd.compute_list_begin()
 		_dispatch(cl, "near", tiles)
+		_dispatch(cl, "order", Vector3i(ORDER_CELLS, views, 1))
 		_rd.compute_list_end()
 		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]])
 	_rd.capture_timestamp(TS_END)
