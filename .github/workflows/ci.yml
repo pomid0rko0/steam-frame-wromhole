@@ -1,8 +1,8 @@
-# A trial of issue #77, not for main: the pictures that had holes on 10eadc9c, on lavapipe, by the bodies' shaders of then and of now, on both kinds of machine.
+# A trial of issue #77, not for main: the pictures that had holes on 10eadc9c, on lavapipe, with nothing of the flat universes hiding the zone's bodies.
 name: CI
 on:
   push:
-    branches: ['test/77-sample-trial']
+    branches: ['test/77-sample-off']
 permissions:
   contents: read
 concurrency:
@@ -20,10 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { build: 12403148, machine: ubuntu-24.04, procs: 1 }
           - { build: 12403148, machine: ubuntu-24.04-arm, procs: 2 }
-          - { build: 10eadc9c, machine: ubuntu-24.04, procs: 2 }
-          - { build: 10eadc9c, machine: ubuntu-24.04-arm, procs: 1 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,5 +44,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.build }}-${{ matrix.machine }}
+          name: off-${{ matrix.build }}-${{ matrix.machine }}
           path: out/

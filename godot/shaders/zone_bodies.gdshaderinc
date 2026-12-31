@@ -131,7 +131,7 @@ void fragment() {
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
 	if (way > uintBitsToFloat(v_goes.w)) {
 		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
-		if (hidden.x) discard;
+		// (a trial of #77: not by the bodies out in the flat universes)
 		if (hidden.y) {
 			// (few are, so it is asked only now whether that is the ray's own floor)
 			vec2 of = unpackHalf2x16(v_light.w);
