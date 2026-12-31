@@ -35,7 +35,7 @@ layout(set = 1, binding = 2, std430) buffer LineLists {
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
 // Where a list's items are: as many places as there are tiles, then 16 times that, filled by the squares' two lists from either end. A tile: TILE_AT's, TILE_EYE's, the half
-// turns from the bit 21 on. A square: x | y << 11 | eye << 22 | the half turns << 23
+// turns from the bit 21 on. A square: x | y << 12 | eye << 23 | the half turns << 24, enough for a texture of 8192 x 4096 texels
 uint line_item(uint list, uint n) {
 	uvec2 nt = line_tiles_n(0u);
 	return list == LINE_TILE_LIST ? n : list == LINE_ONE_LIST ? 2u * nt.x * nt.y + n : 34u * nt.x * nt.y - 1u - n;
@@ -485,7 +485,7 @@ void main() {
 		uint turns = bitfieldExtract(kept.x, int(8u * i), 8);
 		if (turns == 0u) continue;
 		bool one = bitCount(turns) == 1;
-		ll.items[one ? line_item(LINE_ONE_LIST, n1) : line_item(LINE_MORE_LIST, n2)] = (4u * xy.x + i) | ((4u * xy.y + j) << 11) | (v << 22) | (turns << 23);
+		ll.items[one ? line_item(LINE_ONE_LIST, n1) : line_item(LINE_MORE_LIST, n2)] = (4u * xy.x + i) | ((4u * xy.y + j) << 12) | (v << 23) | (turns << 24);
 		n1 += uint(one);
 		n2 += uint(!one);
 	}
@@ -544,8 +544,8 @@ const vec4 RIGHT = vec4(-0.5, 0.5, -0.5, 0.5), DOWN = vec4(-0.5, -0.5, 0.5, 0.5)
 void main() {
 	uint list = MORE ? LINE_MORE_LIST : LINE_ONE_LIST, listed = 64u * LIST_GROUP + gl_LocalInvocationIndex;
 	if (listed >= ll.args[list][3]) return;
-	uint item = ll.items[line_item(list, listed)], turns = item >> 23, v = (item >> 22) & 1u;
-	ivec3 id = ivec3(2u * uvec2(item & 2047u, (item >> 11) & 2047u), v);
+	uint item = ll.items[line_item(list, listed)], turns = item >> 24, v = (item >> 23) & 1u;
+	ivec3 id = ivec3(2u * uvec2(item & 4095u, (item >> 12) & 2047u), v);
 	// the middle's ray D, and how it changes from a texel to the next, across and down
 	vec2 id2 = vec2(id.xy) + 0.5, p, sc;
 	float rho, size, k, ca, sa, b, gap, sigma;
