@@ -54,7 +54,8 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -9.0)], 90.0, -10.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 180.0, 0.0],
 		[Vector2(24.0, 9.0), Vector2(1.0, 0.3), [], 0.0, -10.0],
-		[Vector2(0.6, 0.4), Vector2(-1.0, 0.0), [], 0.0, 75.0],
+		# (fine at the outer edge of what each eye sees, where a body's far images are thinner than foveation's texels)
+		[Vector2(0.6, 0.4), Vector2(-1.0, 0.0), [], 0.0, 75.0, {"fine": {"bodies": Vector4(-1.142, -0.209, -0.583, 0.373)}}],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 90.0, -10.0, LONG],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
@@ -105,10 +106,12 @@ const KNOWN := {}
 # images to a pixel: turned by a fiftieth of a pixel it shows other bodies and another sky. A step from the head to the
 # eye that was only nearly right turned it so, and the places above all passed: in the throat's cylinder, where nothing
 # bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323). In the third a ball level
-# with the eyes had a slit across it, where the images after many turns meet (issue #322).
+# with the eyes had a slit across it, where the images after many turns meet (issue #322): a pixel wide, in the first picture with foveation. The other one there shows that direction too, with
+# the lines' band across it: in so long a throat nearly all of the lines is thinner than a texel of a small picture, so it is a fine one.
 const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
 		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]},
-		{"scene": 140, "unseen_in_view": [["lines"], ["lines"]]}]
+		{"scene": 140, "unseen_in_view": [["lines"], ["lines"]], "fine": {"view": Vector4(-0.33, 0.84, -1.13, 0.04)},
+			"unseen_fine": [["objects", "lines", "cubes"], ["objects", "lines", "cubes"]]}]
 # After those, places as the app recorded them (MCP's state) with the headset on and the field lines shown: the throat's length and height, the feet's l, n and
 # axes (Viewer's), the head in the room and each eye there (place, quaternion), the eyes' frusta. "from_end", "unseen" and "unseen_in_view" as above.
 # First right under the mouth of a throat 20 m long, then in it, where the lines' flat pieces filled half of the picture with wedges, others in each eye (issue #79).
@@ -129,12 +132,11 @@ const RECORDED := [
 			"gaze": Vector3(0.1882, 0.0181, -0.9820), "head_l": -5.41348,
 			"unseen_in_view": [["objects", "lines round the throat", "the beam", "balls", "cubes"], []]}]
 # The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
-# tolerance. And at this place with foveation they show less than half as much across, at the outer edge of what each eye sees (the tangents
-# of the left eye's: left, right, bottom, top; the right one's the other way round), by pixels as fine as the headset's, where the far images
-# are thinner than foveation's texels. There the flat worlds' bodies are left out: the lens shows them
-# by its own texels, many times as long as these pixels, and loses an image thinner than one (issue #309). The place's other picture shows all
-const FINE_PLACE := 8
-const FINE_VIEW := Vector4(-1.142, -0.209, -0.583, 0.373)
+# tolerance. Foveation's texels are then some times as wide as in the headset, and hide what is finer. So with foveation a place may have one of its
+# pictures ("bodies", the first, or "view", the other) show about half as much across, by pixels as fine as the headset's: "fine", the left eye's frustum in it
+# (the tangents to the left, right, bottom and top), and "unseen_fine", what is not in that one. The right eye's is the other way round: Godot's camera between the eyes is turned by
+# their outer edges, and the app takes the gaze, which is the head's, by that camera.
+const FINE_PIXEL := 1.5e-3      # the headset's is 1.33e-3, FRUSTA's 2.88 across by 2160 pixels: wider by an eighth at most
 # A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
 # that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
 # look_body: the sky, the sun and the rim), and this is 0.67 of white.
@@ -188,9 +190,9 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
-var asked := {}                 # the line of CROWDS, if it is one,
-var crowd := {}                 # and its scene
-var whole_view: Array[Vector4] = []  # the frusta the eyes had before FINE_VIEW
+var asked := {}                 # what there is to it by name (the line of CROWDS or RECORDED)
+var crowd := {}                 # the scene of CROWDS, if it is one
+var whole: Array[Vector4] = []  # the eyes' frusta in a picture that is not fine
 var recorded := {}              # the one of RECORDED, if it is one
 var angles := BenchAngles.new()
 
@@ -199,7 +201,9 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	var k := int(args[1])
 	if k < PLACES.size():
-		place = PLACES[k]
+		place = PLACES[k].duplicate()
+		if place.back() is Dictionary:
+			asked = place.pop_back()
 	elif k >= PLACES.size() + CROWDS.size():
 		recorded = RECORDED[k - PLACES.size() - CROWDS.size()]
 		asked = recorded
@@ -211,9 +215,8 @@ func _initialize() -> void:
 	if recorded:
 		_wear(recorded)
 	U.keep_throat(_asked_length(), _asked_lift())
-	if k == FINE_PLACE and _fov():
-		whole_view = hmd.frusta
-		hmd.frusta = [FINE_VIEW, Vector4(-FINE_VIEW.y, -FINE_VIEW.x, FINE_VIEW.z, FINE_VIEW.w)] as Array[Vector4]
+	whole = hmd.frusta.duplicate()
+	_look("bodies")
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
@@ -294,8 +297,7 @@ func _process(_delta: float) -> bool:
 ## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it. With the throat
 ## lowered some round the head too (VIEW_BALLS).
 func _view() -> void:
-	if whole_view:
-		hmd.frusta = whole_view
+	_look("view")
 	var sp: WormholeSpace = main.space
 	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
 	if PLACES.find(place) == PIT:
@@ -322,6 +324,20 @@ func _view() -> void:
 		radii.append(Hands.BEAM_RADIUS + Hands.BEAM_GROW * BEAM_STEP * i)
 	_beam = [pts, radii]
 	main.renderer.set_beam(1, pts, radii, Color(1.0, 0.0, 1.0))
+
+
+## Has the eyes see as much as this picture shows: all, or what it has of its own ("fine").
+func _look(picture: String) -> void:
+	hmd.frusta = whole.duplicate()
+	if not _fine(picture):
+		return
+	var f: Vector4 = asked.fine[picture]
+	hmd.frusta = [f, Vector4(-f.y, -f.x, f.z, f.w)] as Array[Vector4]
+	U.check("a fine picture's pixels are as fine as the headset's", maxf(f.y - f.x, f.w - f.z) <= FINE_PIXEL * hmd.size.x + 1e-4, str(f))
+
+
+func _fine(picture: String) -> bool:
+	return _fov() and asked.get("fine", {}).has(picture)
 
 
 ## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
@@ -440,16 +456,6 @@ func _world_bodies(out: Array) -> void:
 func _submit(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array, axes: PackedVector4Array,
 		ccol: PackedVector4Array) -> void:
 	main.toys.enabled = false
-	if place == PLACES[FINE_PLACE] and _fov():
-		for i in range(pos.size() - 1, -1, -1):
-			if not main.renderer.ball_in_zone(pos[i], col[i].w):
-				pos.remove_at(i)
-				col.remove_at(i)
-		for i in range(cpos.size() - 1, -1, -1):
-			if not main.renderer.cube_in_zone(cpos[i], axes[2 * i], axes[2 * i + 1], ccol[i].w):
-				cpos.remove_at(i)
-				ccol.remove_at(i)
-				axes = axes.slice(0, 2 * i) + axes.slice(2 * i + 2)
 	main.renderer.set_objects(pos, col, cpos, axes, ccol)
 	U.check("all bodies in the ray reference were submitted", main.renderer.bodies.size() == pos.size() + cpos.size())
 	_objects = [pos, col, cpos, axes, ccol]
@@ -536,9 +542,9 @@ func _dump(path: String, view := false) -> void:
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
-		d.view.unseen = asked.get("unseen_in_view", UNSEEN_COARSE[k] if _fov() and k in UNSEEN_COARSE else UNSEEN.get(k, [[], []]))
+		d.view.unseen = asked.unseen_fine if _fine("view") else asked.get("unseen_in_view", UNSEEN_COARSE[k] if _fov() and k in UNSEEN_COARSE else UNSEEN.get(k, [[], []]))
 		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	else:
-		d.unseen = asked.get("unseen", [[], []])
+		d.unseen = asked.get("unseen_fine", [[], []]) if _fine("bodies") else asked.get("unseen", [[], []])
 	U.save_json(d, path)
