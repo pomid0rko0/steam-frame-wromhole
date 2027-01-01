@@ -1428,8 +1428,20 @@ void main() {
 		// So near that edge b goes by float32's steps, and the row's slope is what they make of it. By that root: half of how far the ray is turned aside, over inside
 		if (TEXELS == 1 && abs(e.x) >= g_prof.w && inside < 5e-5 * g_prof2.x) turns = 1.0 - eye.x * ca * (sw.x * ca - sw.y * sa) * 0.5 / (inside + edge);
 	}
+#ifdef RINGS
+	// (three hundred half texels from the sphere the logarithm is a line, and farther float32 would not tell one side of the texel from the other)
+	float at_y = clamp(abs(sigma - g_prof2.y) * 2.0 * g_prof.y / (eye.x * (abs(ca) + half_)), 1e-3 * half_, 300.0 * half_);
+	Turns q;
+	q.at = at_y;
+	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
+	q.y4 = at_y + (ca * (sigma - g_prof2.y) < 0.0 ? -da : da);
+	// A ray that turns by a radian more goes b metres farther on its way out. After a few turns round the throat the four's own ways are metres apart, and so is the floor each meets
+	PER_TEXEL gone4 = gone - b / q.inv * log(max(q.y4, PER_TEXEL(1e-3 * half_)) / at_y);
+#else
+	float gone4 = gone;
+#endif
 	// The floor met before that hides all of them. Past it they stand over it, and so do their edges, whatever the texel's middle ray sees (half floats: 0.05 %)
-	if (most_of(was) < gone * 0.999) return;
+	if (most_of(was - 0.999 * gone4) < 0.0) return;
 	// A ray that misses the zone sees the bodies by their meshes, but for two texels round it, as the quad filters between neighbouring texels. There it has those it
 	// has not left behind where it comes nearest to the zone (0 of far; it leaves one as far past the middle as it met it before that): the zone hides nothing of the others. How far it turns with the point two texels along x: its change
 	// there, less what of it only makes the ray longer
@@ -1437,16 +1449,11 @@ void main() {
 	if (!lensed && !lens_near(e.x, eye.x, D, 2.0 * px.x * s * inv * sqrt(max(dot(rays[0], rays[0]) - long_ * long_, 0.0)))) ask.x = 0u;
 	vec3 d = sw.y * en + sw.x * t, u = sw.y * t - sw.x * en;
 #ifdef RINGS
-	// (three hundred half texels from the sphere the logarithm is a line, and farther float32 would not tell one side of the texel from the other)
-	float at_y = clamp(abs(sigma - g_prof2.y) * 2.0 * g_prof.y / (eye.x * (abs(ca) + half_)), 1e-3 * half_, 300.0 * half_);
-	Turns q;
 	float w = geo_atan2(sw.x, sw.y);
 	q.w = w;
-	q.at = at_y;
 	// (one the floor hides them from: as far aside as nothing is)
-	mediump PER_TEXEL across4 = dq + 1e4 * step(was, PER_TEXEL(gone * 0.999));
+	mediump PER_TEXEL across4 = dq + 1e4 * step(was, 0.999 * gone4);
 	q.half_ = half_;
-	q.y4 = at_y + (ca * (sigma - g_prof2.y) < 0.0 ? -da : da);
 	// Past the sphere the rays go to the other universe, and past the zone's edge they miss it: only a texel by itself has such (NEAR). other: how much of it goes there
 #ifdef SINGLE
 	float other = max(half_ - at_y, 0.0) / (2.0 * half_);
@@ -1456,7 +1463,6 @@ void main() {
 	#define BEHIND(far, i) false
 #endif
 	float least = least_of(q.y4) - half_;
-	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
 	q.least = w - log(max(q.y4 + half_, PER_TEXEL(1e-9)) / at_y) / q.inv;
 	q.on = exp(-2.0 * GEO_PI * q.inv);
 	float round_ = least > 0.0 ? max(w - least_of(q.least), log(at_y / least) / q.inv) : GEO_PI;
