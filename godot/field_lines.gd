@@ -1,252 +1,166 @@
 class_name FieldLines
 extends CompositorEffect
-## Where the gravity view's field lines are in each eye's view, before the opaque pass: each vertex's
-## path search once a frame, not again in every tile the GPU bins it into, and the chunks' images that
-## show, for one indirect draw. The eyes are the render camera's, as the vertex shaders' (geo_eye).
+## The gravity view's field lines (docs/gravity.md, «Показ»), drawn along each eye's rays over the texture that Foveation has
+## filled (shaders/field_lines.gdshaderinc). The effect after them in the camera's list.
+## What is drawn over that texture asks it for the lines before it (shaders/behind.gdshaderinc).
 
-# the GPU timestamps of this pass (RenderingDevice.capture_timestamp), before and after it: its part of
-# the frame's GPU time (frame_rate.gd)
-const TS_BEGIN := "field lines begin"
+const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): frame_rate.gd
 const TS_END := "field lines end"
-const CULL_PX := 0.25               # a triangle thinner than this share of a pixel is not drawn
+const MOST := 32                    # of them at most on either side of the one on the axis: field_lines.gdshaderinc's LINE_MOST. The app's throat has 7
+const NODES := 1024                 # field_lines.gdshaderinc's LINE_NODES
+const HUES := 4096                  # its LINE_HUES
+const TURNS := 6                    # its LINE_TURNS
+const PASSES := ["line_arcs", "line_rays", "line_tiles", "line_squares", "line_texels", "line_own"]
+const LISTS := 10                   # its LINE_LISTS: the tiles', by how many of TURNS there are to look at, then the squares' for each of TEXELS
+# the ways of the last pass, each with a list and a dispatch of its own: which of PASSES, and the shader's MORE
+const TEXELS := {"line_texels_one": ["line_texels", false], "line_texels_more": ["line_texels", true],
+		"line_own_one": ["line_own", false], "line_own_more": ["line_own", true]}
 
-var line_tex := Texture2DRD.new()   # the vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
-var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
-var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
-var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
+var foveation: Foveation            # its texture, eyes and warp
 
 var _rd: RenderingDevice
-var _shaders := {}                  # "lines", "line_lists" -> RID
+var _shaders := {}                  # PASSES -> RID
 var _pipes := {}
-var _sets := {}
-var _ubo: RID                       # Params
-var _sampler: RID
-var _tab: RID                       # the sweep table's RD texture
-var _space := PackedVector4Array([Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO])   # WormholeSpace.numbers
-var _tabx := Vector4.ZERO           # the sweep table's axes
-var _line_in: RID                   # the vertices (set_lines)
-var _line_out: RID                  # line_tex's
-var _line_set: RID                  # LINES' set 1: the two
-var _line_data: RID                 # line_data_tex's
-var _line_list: RID                 # line_list_tex's
-var _line_cmd: RID                  # their draw command (Renderer's MultiMesh)
-var _line_list_set: RID             # LINE_LISTS' set 1: _line_out, _line_list, _line_cmd
-var _line_n := 0                    # their chunks
-var _line_images := 0               # their images
+var _sets := {}                     # set 1 of each
+var _arcs: RID                      # LineArcs, made last: with it all is there
+var _frame := []                    # LineRays, LineLists, LineHeads
+var _groups: Array[RID] = []        # the dispatches of its tiles and of its squares: LineTileGroups, LineSquareGroups
+var _tiles_for := Vector2i.ZERO     # the texture's tiles across and down that _frame is for
+var _stale := true                  # the ways along the lines are another throat's
 var _mutex := Mutex.new()
 
 
 func _init() -> void:
 	effect_callback_type = EFFECT_CALLBACK_TYPE_PRE_OPAQUE
-	enabled = false                  # until they are shown (Renderer._arrows_shown)
+	enabled = false                 # until they are shown (Renderer.set_gravity_view)
 
 
-## The throat's sweep table and its numbers, as Foveation takes them.
-func set_tables(tabx: Vector4, tab: Texture2D) -> void:
+## The throat's length or height changed: the ways along the lines are to be worked out anew.
+func set_space() -> void:
 	_mutex.lock()
-	_tabx = tabx
-	_tab = RenderingServer.texture_get_rd_texture(tab.get_rid())
-	_sets.clear()
+	_stale = true
 	_mutex.unlock()
 
 
-func set_space(numbers: PackedVector4Array) -> void:
-	_mutex.lock()
-	_space = numbers
-	_mutex.unlock()
-
-
-## The gravity view's field lines in chunks (Renderer.line_chunks: n chunks of LINE_CV vertices,
-## each vertex's point and its data for the vertex shader), drawn in images images by the draw
-## command cmd (its MultiMesh's: Renderer.line_mesh, drawn indirect), whose instance count
-## LINE_LISTS writes; for LINES, LINE_LISTS and their textures. On the main thread, when they are
-## built.
-func set_lines(chunks: Dictionary, images: int, cmd: RID) -> void:
-	if _rd == null:
-		_rd = RenderingServer.get_rendering_device()
-		if _rd == null:
-			return                  # --headless: nothing is drawn
+## Once, before the first frame: compiling a pipeline when the lines are first shown would stall it.
+func setup() -> void:
+	_rd = RenderingServer.get_rendering_device()
+	if _rd:                         # (--headless has none: nothing is drawn)
 		_build()
-	var n: int = chunks.n
-	var cv: int = Renderer.LINE_CV
-	var rows := maxi(n, 1)     # one row per chunk, including storage for an empty list
-	var verts := rows * cv
-	var fin: PackedFloat32Array = chunks.in
-	fin.resize(4 * verts)
-	var fdata: PackedFloat32Array = chunks.data
-	fdata.resize(12 * verts)
-	var t := RDTextureFormat.new()
-	t.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	t.width = 2 * images * cv
-	t.height = rows
-	t.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var d := RDTextureFormat.new()
-	d.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	d.width = 3 * cv
-	d.height = rows
-	d.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var li := RDTextureFormat.new()
-	li.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	li.width = images
-	li.height = rows
-	li.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var bytes := fin.to_byte_array()
-	var line_in := _rd.storage_buffer_create(bytes.size(), bytes)
-	var line_out := _rd.texture_create(t, RDTextureView.new())
-	var line_data := _rd.texture_create(d, RDTextureView.new(), [fdata.to_byte_array()])
-	var line_list := _rd.texture_create(li, RDTextureView.new())
-	_mutex.lock()
-	var old := [_line_out, _line_data, _line_list, _line_in]
-	_line_in = line_in
-	_line_out = line_out
-	_line_data = line_data
-	_line_list = line_list
-	_line_cmd = cmd
-	_line_set = RID()
-	_line_list_set = RID()
-	_line_n = n
-	_line_images = images
-	_mutex.unlock()
-	# the textures before: each Texture2DRD's own (RenderingServer's) goes with it, then the buffer
-	line_tex.texture_rd_rid = line_out
-	line_data_tex.texture_rd_rid = line_data
-	line_list_tex.texture_rd_rid = line_list
-	for r: RID in old.slice(0, 3):
-		if r.is_valid() and _rd.texture_is_valid(r):
-			_rd.free_rid(r)
-	if old[3].is_valid():
-		_rd.free_rid(old[3])
 
 
 func _build() -> void:
-	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
-	var body: String = (load("res://shaders/field_lines.gdshaderinc") as ShaderInclude).code
-	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	for kind: String in ["lines", "line_lists"]:
+	var inc := func(name: String) -> String: return (load("res://shaders/%s.gdshaderinc" % name) as ShaderInclude).code
+	var head := Foveation.pass_head(inc.call("geo") + "\n" + inc.call("look") + "\n" + inc.call("zone_way"))
+	for kind: String in PASSES:
 		var src := RDShaderSource.new()
-		src.source_compute = "#version 450\n#define %s\n" % kind.to_upper() + layout + "\n" + body.replace("#include_geo", geo)
+		src.source_compute = "#version 450\n#extension GL_EXT_control_flow_attributes : require\n#define %s\n#define GRAVITY\n#define LINE_NODES %d\n#define LINE_HUES %d\n#define LINE_TURNS %d\n#define LINE_MOST %d\n#define LINE_LISTS %d\n" % [kind.to_upper(), NODES, HUES, TURNS, MOST, LISTS] + head + "\n" + inc.call("field_lines")
 		var spirv := _rd.shader_compile_spirv_from_source(src)
 		if spirv.compile_error_compute != "":
 			push_error("field_lines (%s): %s" % [kind, spirv.compile_error_compute])
 			return
 		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
-		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
-	_sampler = _rd.sampler_create(RDSamplerState.new())
-	_ubo = _rd.uniform_buffer_create(416)
+		if not TEXELS.values().any(func(way: Array) -> bool: return way[0] == kind):      # (theirs are below)
+			_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+	for way: String in TEXELS:
+		var more := RDPipelineSpecializationConstant.new()
+		more.constant_id = 0
+		more.value = TEXELS[way][1]
+		_pipes[way] = _rd.compute_pipeline_create(_shaders[TEXELS[way][0]], [more])
+	for dispatches: int in [1, TEXELS.size()]:
+		_groups.append(_rd.storage_buffer_create(16 * dispatches, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT))
+	_arcs = _rd.storage_buffer_create(4 * (HUES + NODES * MOST))
 
 
 ## Everything this made on the GPU, as the app exits (Foveation.release).
 func release() -> void:
 	enabled = false
-	for t in [line_tex, line_data_tex, line_list_tex]:
-		t.texture_rd_rid = RID()
 	RenderingServer.call_on_render_thread(_free)
 
 
 func _free() -> void:
 	if _rd == null:
 		return
-	_mutex.lock()
-	for r: RID in _shaders.values() + [_ubo, _sampler, _line_in, _line_out, _line_data, _line_list]:
+	for r: RID in _shaders.values() + _frame + _groups + [_arcs]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
 	_pipes.clear()
 	_sets.clear()
-	_mutex.unlock()
+	_arcs = RID()
 
 
-func _uniform_set(kind: String) -> RID:
+func _own_set(kind: String) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
-	var t := RDUniform.new()
-	t.binding = 0
-	t.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-	t.add_id(_sampler)
-	t.add_id(_tab)
-	var u := RDUniform.new()
-	u.binding = 1
-	u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-	u.add_id(_ubo)
-	_sets[kind] = _rd.uniform_set_create([t, u], _shaders[kind], 0)
+	var us: Array[RDUniform] = []
+	var buffers: Array = [_arcs] + _frame + ({"line_rays": _groups, "line_tiles": [_groups[0]], "line_squares": [_groups[1]]}.get(kind, []) as Array)
+	for b in buffers.size():
+		var u := RDUniform.new()
+		u.binding = b
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+		u.add_id(buffers[b])
+		us.append(u)
+	if kind in ["line_texels", "line_own"]:
+		var u := RDUniform.new()
+		u.binding = buffers.size()
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+		u.add_id(foveation.line_cover)
+		us.append(u)
+	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 1)
 	return _sets[kind]
 
 
-## LINES' set 1 (the lines' vertices and its out), made when they change.
-func _line_set_rid() -> RID:
-	if _line_set.is_valid() and _rd.uniform_set_is_valid(_line_set):
-		return _line_set
-	var a := RDUniform.new()
-	a.binding = 0
-	a.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-	a.add_id(_line_in)
-	var b := RDUniform.new()
-	b.binding = 1
-	b.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-	b.add_id(_line_out)
-	_line_set = _rd.uniform_set_create([a, b], _shaders["lines"], 1)
-	return _line_set
-
-
-## LINE_LISTS' set 1 (the lines' places in the view, its list and the draw command), made when they change.
-func _line_list_set_rid() -> RID:
-	if _line_list_set.is_valid() and _rd.uniform_set_is_valid(_line_list_set):
-		return _line_list_set
-	var us: Array[RDUniform] = []
-	for b in 3:
-		var u := RDUniform.new()
-		u.binding = b
-		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if b == 2 else RenderingDevice.UNIFORM_TYPE_IMAGE
-		u.add_id([_line_out, _line_list, _line_cmd][b])
-		us.append(u)
-	_line_list_set = _rd.uniform_set_create(us, _shaders["line_lists"], 1)
-	return _line_list_set
-
-
 func _render_callback(type: int, render_data: RenderData) -> void:
-	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tab.is_valid() or not _pipes.has("line_lists"):
-		return
-	_mutex.lock()
-	var p := _space.to_byte_array().to_float32_array()
-	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
-	p.append_array(eyes.rows)
-	var ready := _line_out.is_valid() and _line_cmd.is_valid()
-	var n := _line_n
-	var images := _line_images
-	_mutex.unlock()
-	if not ready:
+	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _arcs.is_valid() or not foveation.ready():
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
-	var data := render_data.get_render_scene_data()
-	if buffers == null or data == null:
+	if buffers == null:
 		return
-	var views := mini(buffers.get_view_count(), 2)
-	for v in 2:
-		var eo := data.get_view_eye_offset(mini(v, views - 1))
-		p.append_array([eo.x, eo.y, eo.z, 0.0])
-	for v in 2:
-		var proj := data.get_view_projection(mini(v, views - 1))
-		for c in [proj.x, proj.y, proj.z, proj.w]:
-			p.append_array([c.x, c.y, c.z, c.w])
-	var size := buffers.get_internal_size()
-	p.append_array([size.x, size.y, CULL_PX, 0.0])
-	var bytes := p.to_byte_array()
-	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
+	var n := Vector2i((Vector2(foveation.texels()) / 8.0).ceil())
+	if n != _tiles_for:
+		for b: RID in _frame:
+			_rd.free_rid(b)
+		var corners := 2 * (n.x + 1) * (n.y + 1)
+		var tiles := 2 * n.x * n.y
+		_frame = [16 * TURNS * corners, 4 * (LISTS + (TURNS + 48) * tiles), 8 * corners].map(func(size: int) -> RID: return _rd.storage_buffer_create(size))
+		_tiles_for = n
+		_sets.clear()
+	_mutex.lock()
+	var stale := _stale
+	_stale = false
+	_mutex.unlock()
 	_rd.capture_timestamp(TS_BEGIN)
-	# An empty field still writes zero to the indirect draw count.
-	if n > 0:
-		_pass("lines", _line_set_rid(), Vector3i(n * Renderer.LINE_CV, 0, 0), Vector3i(ceili(n * Renderer.LINE_CV / 64.0), images, views))
-	_pass("line_lists", _line_list_set_rid(), Vector3i(n, images, views), Vector3i.ONE)
+	if stale:
+		_pass("line_arcs", Vector3i(MOST + 1, 1, 1))
+	var views := mini(buffers.get_view_count(), 2)
+	_pass("line_rays", Vector3i(ceili((n.x + 1) / 8.0), ceili((n.y + 1) / 8.0), views))
+	_pass("line_tiles", Vector3i(ceili(n.x * n.y / 64.0), 1, views))
+	_listed(_groups[0], {"line_squares": ["line_squares"]})
+	_listed(_groups[1], TEXELS)
 	_rd.capture_timestamp(TS_END)
 
 
-## A pass of its own compute list: the device puts a barrier between those that share a texture.
-func _pass(kind: String, set1: RID, counts: Vector3i, groups: Vector3i) -> void:
-	var push := PackedInt32Array([counts.x, counts.y, counts.z, 0]).to_byte_array()
+## A pass of its own compute list: the device puts a barrier between those that share a buffer.
+func _pass(kind: String, groups: Vector3i) -> void:
 	var cl := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
-	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
-	_rd.compute_list_bind_uniform_set(cl, set1, 1)
-	_rd.compute_list_set_push_constant(cl, push, push.size())
+	_bind(cl, kind, kind)
 	_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
 	_rd.compute_list_end()
+
+
+## Pipelines over lists that do not wait for each other, each with the next of the dispatches: which of PASSES each is of.
+func _listed(groups: RID, ways: Dictionary) -> void:
+	var cl := _rd.compute_list_begin()
+	var at := 0
+	for way: String in ways:
+		_bind(cl, ways[way][0], way)
+		_rd.compute_list_dispatch_indirect(cl, groups, at)
+		at += 16
+	_rd.compute_list_end()
+
+
+func _bind(cl: int, kind: String, pipe: String) -> void:
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[pipe])
+	_rd.compute_list_bind_uniform_set(cl, foveation.uniform_set(kind, _shaders[kind]), 0)
+	_rd.compute_list_bind_uniform_set(cl, _own_set(kind), 1)

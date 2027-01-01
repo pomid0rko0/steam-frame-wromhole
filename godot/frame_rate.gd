@@ -60,8 +60,9 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts)
-const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the ways to the bodies in the zone", "the field lines' places", "the rest (the 3D pass)"]
+# the GPU time's parts (_read_parts), by Part: the bodies' is nought with none in the zone, the lines' while they are not shown
+enum Part {BEFORE, RAYS, GROUND, ZONE, LINES, REST}
+const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the ways to the bodies in the zone", "the field lines", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -538,9 +539,9 @@ func _read_parts() -> FrameTrace.Sample:
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
 	var marks := [Foveation.TS_BEGIN, Foveation.TS_PROBE, Foveation.TS_FLOOR, Foveation.TS_END]
 	if at.has_all(marks):
-		parts[0] = (at[marks[0]] - at[vb]) / 1e6
+		parts[Part.BEFORE] = (at[marks[0]] - at[vb]) / 1e6
 		for k in 3:
-			parts[1 + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
+			parts[Part.RAYS + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
 		# each of the bodies' passes from the mark before it: they come in the order they ran
 		var t0: int = at[Foveation.TS_FLOOR]
 		for k: String in at:
@@ -548,9 +549,11 @@ func _read_parts() -> FrameTrace.Sample:
 				zone[k.substr(Foveation.TS_PASS.length())] = (at[k] - t0) / 1e6
 				t0 = at[k]
 	if at.has(FieldLines.TS_BEGIN) and at.has(FieldLines.TS_END):
-		parts[4] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
+		parts[Part.LINES] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
 	var gpu: float = (at[ve] - at[vb]) / 1e6
-	parts[5] = gpu - parts[0] - parts[1] - parts[2] - parts[3] - parts[4]
+	parts[Part.REST] = gpu
+	for i in Part.REST:
+		parts[Part.REST] -= parts[i]
 	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
 
 

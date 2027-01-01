@@ -44,8 +44,6 @@ func _initialize() -> void:
 
 
 func _process(_delta: float) -> bool:
-	if main.renderer and main.renderer._lines_task >= 0:
-		return false
 	frames += 1
 	if frames == 2:
 		main.menu.visible = false
@@ -152,7 +150,7 @@ func _control_checks() -> void:
 		main._process(0.0)
 		U.key(KEY_G, false, true)
 		main._process(0.0)
-		seen.append([r.gravity_view, main.foveation.gravity, r.arrows_shown])
+		seen.append([r.gravity_view, main.foveation.gravity, r.field_lines.enabled])
 	U.check("G cycles the gravity views", seen == [[1, true, false], [2, true, true], [0, false, false]], str(seen))
 	main.hold = true
 	U.key(KEY_G, true, true)

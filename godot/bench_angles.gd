@@ -359,13 +359,17 @@ func advance(b: Bench, delta: float) -> bool:
 
 
 static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool, passes: bool) -> void:
+	Journal.frame(draw_line(s, angle, timed, passes))
+
+
+static func draw_line(s: FrameTrace.Sample, angle: int, timed: bool, passes: bool) -> String:
 	var ok := s.rd >= 0
 	var each := ""
 	if passes:
 		for k: String in s.zone:
 			each += " %s:%.3f" % [k, s.zone[k]]
-	Journal.frame("af %d %d %d %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed), s.span, s.gpu_ms if ok else -1.0,
-			s.parts[3] if ok else -1.0, s.parts[5] if ok else -1.0, s.sim, s.draw, s.rd, each])
+	return "af %d %d %d %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed), s.span, s.gpu_ms if ok else -1.0,
+			s.parts[FrameRate.Part.ZONE] if ok else -1.0, s.parts[FrameRate.Part.REST] if ok else -1.0, s.sim, s.draw, s.rd, each]
 
 
 func _error(main: Main, p: Dictionary) -> float:

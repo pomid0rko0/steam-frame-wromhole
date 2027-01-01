@@ -13,7 +13,8 @@
 // its way out from there (geo_xt_way), not from geo_exit's closed forms.
 // CLEAR: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
-// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY; a body's below nought), for
+// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY; below nought to a body, its last digit then nought, and where field_lines.gdshaderinc draws a line over
+// all this, its last digit then one), for
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
@@ -43,7 +44,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	mat4 ray[2];        // each eye's rays in the camera's space: ray * (clip.x, clip.y, 1, 0) points to where the projection gives w = 1
 	vec4 warp0[2];      // each eye's g (pixels from the picture's corner at clip (-1, -1)) and c (texels)
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
-	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (ALONE and on)
+	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (foveation.gd's Shows)
 	vec4 room;          // tiles of 8 x 8 texels the buffers have room for, foveation.gd's probe_room, stretches of the bodies' ways; the frame's stamp, for their cells
 } fovp;
 #ifdef ENDS
@@ -65,8 +66,15 @@ layout(set = 0, binding = 3, std140) uniform Ends {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
+#ifdef BODIES
+// (show is in programs of its own, as for RAYS below)
+layout(constant_id = 0) const bool MARKS = false;
+#endif
+// (a half float as the texture keeps it, less its last digit)
+float fov_even(float far) { precise float over = 16385.0 * far, less = over - far, even = over - less; return even; }
+#define FOV_EVEN(far) fov_even(far)
 #ifndef ZONE_PASS
-#if defined(BODIES) || defined(NEAR)
+#if defined(BODIES) || defined(NEAR) || defined(LINE_TEXELS) || defined(LINE_OWN)
 layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
@@ -192,6 +200,36 @@ vec3 fov_tinted(vec3 c, float s) {
 	const vec3 TINTS[4] = vec3[4](vec3(0.1, 0.8, 0.2), vec3(0.95, 0.85, 0.1), vec3(1.0, 0.45, 0.05), vec3(0.9, 0.05, 0.05));
 	return mix(c, TINTS[clamp(int(s) - 1, 0, 3)], 0.35);
 }
+
+#if defined(SORT) || defined(NEAR) || defined(LINE_TILES)
+// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
+layout(set = 0, binding = 9, std140) uniform Hidden {
+	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
+} hidden;
+// Whether they hide all of the tile whose corners' rays these are
+bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
+	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
+	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
+	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
+	// (one that is seen mostly ends at its first square)
+	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
+		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
+		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;
+	}
+	return true;
+}
+// Whether nothing of the tile of 8 x 8 texels from o on is ever seen: it is past the texture or the picture, or under what the lenses hide. The rays of its middle and of its
+// corners, two texels past the tile, as the quad filters between neighbouring texels
+bool tile_unseen(vec2 o, uint v, out vec3 mid, out vec3 d1, out vec3 d2, out vec3 d3, out vec3 d4) {
+	ivec2 a0, a1, a2, a3, a4;
+	mid = fov_corner(o + 4.0, v, a0);
+	d1 = fov_corner(o - 2.0, v, a1);
+	d2 = fov_corner(o + vec2(10.0, -2.0), v, a2);
+	d3 = fov_corner(o + vec2(-2.0, 10.0), v, a3);
+	d4 = fov_corner(o + 10.0, v, a4);
+	return any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5))) || fovp.pic.w < ALONE && hidden_tile(v, d1, d2, d3, d4);
+}
+#endif
 
 #ifdef ENDS
 layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
@@ -322,39 +360,15 @@ uint list_join(uint l, uint many) {
 }
 #endif
 
-#if defined(SORT) || defined(NEAR)
-// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
-layout(set = 0, binding = 9, std140) uniform Hidden {
-	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
-} hidden;
-// Whether they hide all of the tile whose corners' rays these are
-bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
-	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
-	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
-	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
-	// (one that is seen mostly ends at its first square)
-	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
-		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
-		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;
-	}
-	return true;
-}
-#endif
-
 #if defined(SORT)
-// An invocation a tile of 8 x 8: a cone round its middle's ray that holds two texels past the tile too, as the quad filters between
-// neighbouring texels
+// An invocation a tile of 8 x 8: a cone round its middle's ray that holds its corners (tile_unseen)
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared uint s_list[64];
 void main() {
 	uint v = gl_GlobalInvocationID.z, i = gl_LocalInvocationIndex;
 	uvec2 xy = gl_GlobalInvocationID.xy;
-	vec2 o = vec2(8u * xy);
-	ivec2 a0, a1, a2, a3, a4;
-	vec3 mid = fov_corner(o + 4.0, v, a0);
-	vec3 d1 = fov_corner(o - 2.0, v, a1), d2 = fov_corner(o + vec2(10.0, -2.0), v, a2);
-	vec3 d3 = fov_corner(o + vec2(-2.0, 10.0), v, a3), d4 = fov_corner(o + 10.0, v, a4);
-	bool none = any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5))) || fovp.pic.w < ALONE && hidden_tile(v, d1, d2, d3, d4);
+	vec3 mid, d1, d2, d3, d4;
+	bool none = tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4);
 	float rad = 1.02 * max(max(length(d1 - mid), length(d2 - mid)), max(length(d3 - mid), length(d4 - mid)));
 	vec4 e = EYE(0, v), D = mid.x * EYE(1, v) + mid.y * EYE(2, v) + mid.z * EYE(3, v);
 	float re = EYE(4, v).x, sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);     // off the outward radial
@@ -894,7 +908,8 @@ void main() {
 		if (out3.z > 0.5) sheet = -sheet;
 		// From outside, at the zone's edge the light begins to turn as the root of how far inside it a ray passes: without bound there, but not over a texel
 		float edge = abs(e.x) >= g_prof.w ? 0.5 * eye.x * abs(ca) * half_ : 0.0, inside = max(g_prof2.x - b, 1e-9);
-		turns = endless ? 1e6 : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
+		// (next to the photon sphere the rays on either side of it turn more the nearer they are to it, one aside in the view and the other)
+		turns = endless ? (ca * (sigma - g_prof2.y) < 0.0 ? 1e6 : -1e6) : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
 		// So near that edge b goes by float32's steps, and the row's slope is what they make of it. By that root: half of how far the ray is turned aside, over inside
 		if (TEXELS == 1 && abs(e.x) >= g_prof.w && inside < 5e-5 * g_prof2.x) turns = 1.0 - eye.x * ca * (sw.x * ca - sw.y * sa) * 0.5 / (inside + edge);
 	}
@@ -904,7 +919,8 @@ void main() {
 	Turns q;
 	q.at = at_y;
 	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
-	q.y4 = at_y + (ca * (sigma - g_prof2.y) < 0.0 ? -da : da);
+	// (a ray turns more the less y is)
+	q.y4 = at_y + (turns > 0.0 ? -da : da);
 	// A ray that turns by a radian more goes b metres farther on its way out. After a few turns round the throat the four's own ways are metres apart, and so is the floor each meets
 	PER_TEXEL gone4 = gone - b / q.inv * log(max(q.y4, PER_TEXEL(1e-3 * half_)) / at_y);
 #else
@@ -1037,15 +1053,15 @@ void main() {
 		blue += mix(PER_TEXEL(b2.x), PER_TEXEL(b2.y), more) * bright;
 	}
 	// (show's tint: black's, and how much of a colour that leaves)
-	mediump vec3 tint = fov_tinted(vec3(0.0), s);
-	mediump float left_of = fov_tinted(vec3(1.0), s).x - tint.x;
+	mediump vec3 tint = MARKS ? fov_tinted(vec3(0.0), s) : vec3(0.0);
+	mediump float left_of = MARKS ? fov_tinted(vec3(1.0), s).x - tint.x : 1.0;
 	for (int j = 0; j < TEXELS; j++) {
 		if (OF(all_, j) < 2e-3) continue;
 		vec3 c = vec3(OF(red, j), OF(green, j), OF(blue, j));
 		float a = OF(all_, j);
 		c = c * left_of + tint * a;
 		mediump vec4 under = WAS(j);
-		imageStore(out_img, TEXEL(j), vec4((1.0 - a) * under.rgb + c, OF(alpha, j) < 0.0 ? under.a : -OF(alpha, j)));
+		imageStore(out_img, TEXEL(j), vec4((1.0 - a) * under.rgb + c, OF(alpha, j) < 0.0 ? under.a : -FOV_EVEN(OF(alpha, j))));
 	}
 }
 #else
@@ -1062,7 +1078,7 @@ void main() {
 	// What each covers, and its light where the texel sees it, from the nearest on (Walk). It shows where those before it leave room: not where the one most of what shows is of is, and
 	// no more than is left
 	vec3 c = vec3(0.0);
-	float all_ = 0.0, alpha = -1.0;
+	float all_ = 0.0, alpha = was;
 	vec4 kept = vec4(0.0);
 	Walk walk = Walk(left.x, left.y | (START << 2), 0.0);
 	while (true) {
@@ -1103,7 +1119,7 @@ void main() {
 		if (begins_anew(walk, far, much - shows)) {
 			c = vec3(0.0);
 			all_ = 0.0;
-			alpha = -1.0;
+			alpha = was;
 			kept = vec4(0.0);
 			continue;
 		}
@@ -1114,12 +1130,12 @@ void main() {
 		}
 		c += shows * albedo;
 		all_ += shows;
-		if (shows > 0.5) alpha = min(far + way, FOV_SKY);
+		if (shows > 0.5) alpha = -FOV_EVEN(min(far + way, FOV_SKY));
 		if (shows > 0.5 * all_) kept = its_part;
 	}
 	if (all_ <= 0.0) return;
-	if (fovp.pic.z > 0.5) c = fov_tinted(c / all_, s) * all_;
-	imageStore(out_img, id, vec4((1.0 - all_) * WAS(0).rgb + c, alpha < 0.0 ? was : -alpha));
+	if (MARKS && fovp.pic.z > 0.5) c = fov_tinted(c / all_, s) * all_;
+	imageStore(out_img, id, vec4((1.0 - all_) * WAS(0).rgb + c, alpha));
 }
 #endif
 #endif
