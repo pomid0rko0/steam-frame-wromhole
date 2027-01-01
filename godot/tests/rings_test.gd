@@ -3,11 +3,19 @@ extends SceneTree
 ## what a ray of its own would: also where the throat's floor hides a part of them, which after a few turns round the throat is metres farther for one than for the next. There they would
 ## come and go, or lie over the floor. Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/rings_test.gd
-## At the end of a throat 20 m long, its floor in the zone, as the headset had it (tests/curved_check.gd's RECORDED): with a tile's every texel by itself
+## At the end of a throat 20 m long, its floor in the zone, as the headset had it (AT): with a tile's every texel by itself
 ## (Foveation.Shows.SINGLES) and as the app draws it.
 
 const U := preload("res://tests/util.gd")
 const Places := preload("res://tests/curved_check.gd")
+# the eyes' frusta, as the headset gives them (the tangents: left, right, bottom, top), and where they were
+const FRUSTA := [Vector4(-1.660494, 1.216700, -1.722841, 1.175514), Vector4(-1.208289, 1.665984, -1.727236, 1.167948)]
+const AT := {"length": 19.80275, "lift": 3.26, "l": -10.7459262, "n": Vector3(0.0049658, 0.2120890, -0.9772377),
+		"axes": [Vector4(-0.10124067, -0.92352569, 0.36246216, 0.07397197), Vector4(0.96033865, 0.00637826, 0.27241477, 0.05915440), Vector4(0.25980774, -0.38345143, -0.86569607, -0.18982975)],
+		"head": [Vector3(0.0387614, 1.2686533, -0.3732181), Quaternion(0.1554742, -0.0764542, -0.0472631, 0.9837422)],
+		"eyes": [[Vector3(0.0074191, 1.2723825, -0.3775625), Quaternion(0.1554728, -0.0765408, -0.0472270, 0.9837374)],
+			[Vector3(0.0700829, 1.2649481, -0.3689060), Quaternion(0.1554728, -0.0765408, -0.0472270, 0.9837374)]],
+		"gaze": Vector3(-0.1023, -0.2711, -0.9571)}
 const SETTLE := 4                          # frames from a change to its picture
 const APART := 10                          # of 255: a texel that shows an object its own ray does not is so far off and more, by up to 22
 const FEW := 10                            # pixels so far off, at most: right ones have none, and with one way out for all four the right eye has 124
@@ -18,12 +26,12 @@ var hmd
 
 
 func _initialize() -> void:
-	var at: Dictionary = Places.RECORDED[0]
+	var at: Dictionary = AT
 	hmd = U.headset(1, 0.0, Vector2i(800, 800))
 	hmd.head = Transform3D(Basis((at.head[1] as Quaternion).normalized()), at.head[0])
 	for v in 2:
 		hmd.eyes[v] = hmd.head.affine_inverse() * Transform3D(Basis((at.eyes[v][1] as Quaternion).normalized()), at.eyes[v][0])
-		hmd.frusta[v] = Places.FRUSTA[v]
+		hmd.frusta[v] = FRUSTA[v]
 	hmd.gaze = (at.gaze as Vector3).normalized()
 	U.keep_throat(at.length, at.lift)
 	main = load("res://main.tscn").instantiate() as Main

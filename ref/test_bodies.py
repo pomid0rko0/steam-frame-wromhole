@@ -964,7 +964,10 @@ def loses(S, passes, rng):
     whole = np.isfinite(way)
     for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
         whole &= np.abs(passes.shown(np.clip(chi + dx * APART, 1e-6, math.pi - 1e-6), ang + dy * APART / np.maximum(np.sin(chi), 1e-3), en, t, u, every)[0] - np.where(np.isfinite(way), way, 0.0)) < 0.3
-    cells, _ = picture(cam, wide)
+    # (with no room for all of them another set is left out each time: in a throat narrower than WITH_ROOM, and in a wider one that is wrong by itself, shape_checks)
+    cells, fits = picture(cam, wide)
+    if not fits:
+        return out, int(whole.sum())
     drawn, point = passes.shown(chi, ang, en, t, u, cells)
     lost = np.flatnonzero(whole & (drawn > np.where(np.isfinite(way), way, 0.0) * 1.001 + 0.05))
     # (with no cell left out there are stretches that end short of the body too, and next to it they may show it sooner than it is: so it has to be there)
@@ -991,16 +994,18 @@ def loses(S, passes, rng):
     if whole.any():
         # in a narrow picture
         look = camera(tg.unit(of(chi, ang)[rng.choice(np.flatnonzero(whole))] + 0.2 * rng.normal(size=3)))
-        cells, _ = picture(look, 0.5)
+        cells, fits = picture(look, 0.5)
         now = passes.shown(chi, ang, en, t, u, cells)[0]
-        lost = np.flatnonzero(whole & within(chi, ang, look, 0.5) & np.isfinite(drawn) & ~np.isfinite(now))
+        lost = np.flatnonzero(fits & whole & within(chi, ang, look, 0.5) & np.isfinite(drawn) & ~np.isfinite(now))
         for j in there(lost, now):
             out.append(f'{where}: {len(lost)} rays lost in a narrow picture, chi {chi[j]:.10f} round {ang[j]:.7f}, {way[j]:.4f} m on')
             break
         # with a floor
         lift = float(np.float32(rng.uniform(-S.rho0, S.rho0) if rng.uniform() < 0.7 else rng.uniform(-S.Rout, S.Rout)))
         if lift + float(S.r(abs(el))) * en[2] > 0.02:
-            cells, _ = picture(cam, wide, lift=lift)
+            cells, fits = picture(cam, wide, lift=lift)
+            if not fits:
+                return out, int(whole.sum())
             now = passes.shown(chi, ang, en, t, u, cells)[0]
             hidden = np.flatnonzero(whole & (drawn < RAY) & (point[:, 2] + lift > 0.0) & (now > drawn + 0.05))
             def lowest(j, far):
