@@ -93,7 +93,9 @@ SURE_DIM = 0.8          # nor those that may as well be dark edges as not, so th
 MAX_DIM = 0.05          # and as much more or less light the pixels of one may have in all, and FEW of them any (right ones up to 0.6 of that)
 MAX_ODD = 0.1           # of a body's pixels where it is thin and those next to them, and FEW, may be of a colour not next to them (right ones
                         # up to 0.75 of that),
-MIN_THIN = 200          # px: and of as many it is tried with dashes there, 0.4 of which are such
+MIN_THIN = 200          # px: and of as many it is tried with dashes there,
+DASHES = 0.3, 1.7       # of its light, dark and light,
+MIN_TELLING = 0.4       # where as much of them and more are of a colour not next to them then
 MAX_LOOSE = 0.25        # and as much of it at most by texels the eye's last digits decide
 MIN_CHANGED = 100       # px: a body moved or of another size is tried where that changes as many, and
 MIN_ROUND = 0.6         # as much of its outline
@@ -103,6 +105,8 @@ STEP_CYL = 0.1          # steps on the cylinder (0.4 mm); out in a flat universe
 BLOCK = 8192            # rays traced at once: more than fit the core's cache take longer each
 SPARE = 0.99            # of the distance to a body counts for leaving it out of a ray's steps: the rest
                         # is for the steps' error and the boxes' axes, rounded to float32
+CROSSED = 6             # of a ray's crossings of the field lines' surface, one each half turn round the throat, that are drawn: to the next light has gone over 56 m, and a pixel of the
+                        # headset is as wide as a line there
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
 RAY_BACK = 30000.0      # m along a ray to the background at most (the cylinder's jumps make a long one cheap): past that another turn and another view of it
@@ -428,7 +432,48 @@ def flat_go(S):
     return t, np.vstack([sg * np.where(past, L + r - Rout, L - 1e-9), n2, sg * out, d - out * n2]), past
 
 
-def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, texture=None, only=None, floor=True):
+def crossings(out, idx, now, hs, s, a, b):
+    """Where rays cross the surface n.x = 0 on a step, from the states now hs on, s from the eye: into out (trace's cross). The first a are in the
+    throat's cylinder, those up to b out in a flat universe, the rest on the fillets."""
+    def add(i, at, S):
+        c = out['count'][idx[i]]
+        i, c, at, S = (q[..., c < CROSSED] for q in (i, c, at, S))
+        out['l'][idx[i], c], out['n'][idx[i], c], out['way'][idx[i], c] = S[0], S[1:4].T, s[i] + at
+        out['count'][idx[i]] += 1
+    if a:
+        # round a great circle at an even pace: half a turn from one to the next
+        S = now[:, :a]
+        speed = np.maximum(np.linalg.norm(S[5:8], axis=0), 1e-300)
+        first = np.mod(np.arctan2(-S[1], S[5] / speed), np.pi)
+        first = np.where(first < 1e-9, np.pi, first)
+        for k in range(CROSSED):
+            at = (first + k * np.pi) * rho0 / speed
+            i = np.flatnonzero(at <= hs[:a])
+            if not len(i):
+                break
+            add(i, at[i], cyl_go(S[:, i], at[i]))
+    if b > a:
+        S = now[:, a:b]
+        sg = np.sign(S[0])
+        P, d = r_of(S[0]) * S[1:4], sg * S[4] * S[1:4] + S[5:8]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            at = -P[0] / d[0]
+        i = np.flatnonzero((at > 1e-12) & (at <= hs[a:b]))
+        Q = P[:, i] + at[i] * d[:, i]
+        r = np.linalg.norm(Q, axis=0)
+        add(a + i, at[i], np.vstack([sg[i] * (L + r - Rout), Q / r]))
+    if len(idx) > b:
+        S, h_ = now[:, b:], hs[b:]
+        # (a step is far shorter than half a turn)
+        i = np.flatnonzero(S[1] * rk4(S, h_)[1] < 0)
+        at, S = h_[i] / 2, S[:, i]
+        for _ in range(4):
+            to = rk4(S, at)
+            at = np.clip(at - to[1] * r_of(to[0]) / to[5], 0, h_[i])
+        add(b + i, at, rk4(S, at))
+
+
+def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, texture=None, only=None, floor=True, cross=None):
     """Rays from (l0, n0) along unit tangent vectors D4 [m, 4]: what each meets first: 1 a ball,
     2 a cube, 3 the floor, 0 the sky, -1 still going at smax; the l, n of that place (the sky's: FAR
     out, so n is the ray's direction there) and the way to it. Only the
@@ -442,8 +487,12 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     And of what it meets which body it is (body: the balls first, then the cubes; -1 none), and met [m, 2, 4]: the body's point of
     R^4 and the way the ray goes there, a unit vector.
     texture[m]: only the bodies the lens shows count: the ones out in a flat universe seen
-    through the zone, or by these rays that pass it near from where they are nearest to it on."""
+    through the zone, or by these rays that pass it near from where they are nearest to it on.
+    cross, a dict for the places where each ray crosses the field lines' surface n.x = 0 before what it meets, up to CROSSED of them: count [m], l, n and
+    way [m, CROSSED] (infinite: none)."""
     m = D4.shape[0]
+    if cross is not None:
+        cross.update(count=np.zeros(m, int), l=np.zeros((m, CROSSED)), n=np.zeros((m, CROSSED, 3)), way=np.full((m, CROSSED), np.inf))
     kind = np.full(m, -1); hit_l = np.zeros(m); hit_n = np.zeros((m, 3)); way = np.zeros(m)
     g = np.full(m, np.inf)
     if turn is not None:
@@ -596,6 +645,11 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
             i, j = now[1:4, a:], end[:, a:]
             angle[a:] = np.arctan2(np.linalg.norm(np.cross(i, j, axis=0), axis=0), dot(i, j))
             turn[idx] += angle
+        if cross is not None:
+            to = hs.copy()
+            if len(k):
+                to[hit] *= f
+            crossings(cross, idx, now, to, s, a, b)
         s, now = s + hs, new
     if more is not None:
         more.update(start=start, aim=aim, before=before, flat=on_flat, straight=straight, body=which, turned=turned_to, turn=turn)
@@ -797,7 +851,9 @@ class Texels:
         kind = np.full(F.size, -1); l = np.ones(F.size); n = np.zeros((F.size, 3)); way = np.zeros(F.size)
         u = np.nonzero(used.ravel())[0]
         more = {}
-        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], RAY_BACK, bodies=(), more=more)
+        cross = {}
+        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], RAY_BACK, bodies=(), more=more, cross=cross)
+        self.cross, self.passed = self.all_texels(u, cross), False         # (floorless)
         self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
         self.met = []               # meet's
         # (Backdrop's: a part of which of them something covers, and how much the balls and the cubes)
@@ -816,18 +872,67 @@ class Texels:
                       for name in 'AB' for what, k in (('sky', 0), ('floor', 3))}
         self.views['floor in the zone'] = self.share((kind == 3) & (np.abs(l) < L)) > 0.5
 
+    def place(self, x, y):
+        """The pixels (as pixel_rays has them) of places (x, y) of the texture, off the eye's texel."""
+        gx, gy, r0, m, fovea = self.warp
+        F = np.hypot(x, y)
+        out = np.where(F > r0, (r0 + np.sinh(m * np.maximum(F - r0, 0.0)) / m) / np.maximum(F, 1e-9), 1.0) if fovea else 1.0
+        return gx + out * x - 0.5, gy + out * y - 0.5
+
+    def all_texels(self, u, cross):
+        """trace's cross of the rays u, a row a texel."""
+        out = {k: np.full((self.rays.shape[0],) + cross[k].shape[1:], np.inf if k == 'way' else 0.0) for k in ('l', 'n', 'way')}
+        for k, q in out.items():
+            q[u] = cross[k]
+        return out
+
+    def inside(self, i, n):
+        """The crossings of n x n rays spread evenly over each of the texels i (trace's cross, n * n rows a texel), as if there were no floor."""
+        x, y = (np.repeat(q.ravel()[i], n * n) + np.tile(d.ravel(), len(i)) for q, d in zip(self.q, np.meshgrid(*[(np.arange(n) + 0.5) / n - 0.5] * 2)))
+        cross = {}
+        trace(self.l0, self.n0, to_tangent(self.n0, pixel_rays(D['eyes'][self.side], *self.place(x, y)), self.axes), bodies=(), floor=False, cross=cross)
+        return cross
+
+    def floorless(self):
+        """The rays' crossings (trace's cross, a row a texel), those of the rays that end on the floor as if it were not there. (Asked once.)"""
+        u = self.used[(self.kind[self.used] == 3) & (not self.passed)]
+        self.passed = True
+        if len(u):
+            cross = {}
+            trace(self.l0, self.n0, self.rays[u], bodies=(), floor=False, cross=cross)
+            for k, q in self.cross.items():
+                q[u] = cross[k]
+        return self.cross
+
+    def steps(self, x):
+        """How the rows x, one a texel, change to the next texel, across and down: the differences in its 2 x 2 square."""
+        x = x.reshape(self.shape + (-1,))
+        return [q.reshape(-1, x.shape[-1]) for q in (np.repeat(x[:, 1::2] - x[:, 0::2], 2, 1), np.repeat(x[1::2] - x[0::2], 2, 0))]
+
+    def bent(self, x):
+        """How far the rows x, places a texel, are off where their neighbours, across and down, say a texel's edge is, going on evenly."""
+        x = x.reshape(self.shape + (-1,))
+        off = np.zeros(self.shape)
+        for axis in (0, 1):
+            wide = np.concatenate([np.take(x, [0], axis), x, np.take(x, [-1], axis)], axis)
+            off += np.linalg.norm(np.diff(wide, 2, axis), axis=-1) / 8
+        return off.ravel()
+
+    def middle(self, x):
+        """Of the rows x, one a texel, the mean of its 2 x 2 square (of those that are numbers)."""
+        x = x.reshape(self.shape + (-1,))
+        four = np.stack([x[::2, ::2], x[::2, 1::2], x[1::2, ::2], x[1::2, 1::2]])
+        some = np.isfinite(four)
+        x = np.where(some, four, 0).sum(0) / np.maximum(some.sum(0), 1)
+        return np.repeat(np.repeat(x, 2, 0), 2, 1).reshape(-1, x.shape[-1])
+
     def spread(self, at, n):
         """The pixels (as pixel_rays has them) of n places in each of the texels at. What is seen past the zone is drawn out to rings round
         the way to the throat's centre: so the places part the texel into strips of one area across the rings, one in each, anywhere along it."""
-        (gx, gy, r0, m, fovea), (qx, qy) = self.warp, (q.ravel()[at] for q in self.q)
-
-        def place(x, y):
-            F = np.hypot(x, y)
-            out = np.where(F > r0, (r0 + np.sinh(m * np.maximum(F - r0, 0.0)) / m) / np.maximum(F, 1e-9), 1.0) if fovea else 1.0
-            return gx + out * x - 0.5, gy + out * y - 0.5
+        qx, qy = (q.ravel()[at] for q in self.q)
 
         def angle(dx, dy):
-            return np.arccos(np.clip(to_tangent(self.n0, pixel_rays(D['eyes'][self.side], *place(qx + dx, qy + dy)), self.axes)[:, 0], -1.0, 1.0))
+            return np.arccos(np.clip(to_tangent(self.n0, pixel_rays(D['eyes'][self.side], *self.place(qx + dx, qy + dy)), self.axes)[:, 0], -1.0, 1.0))
         chance = np.random.default_rng(1)
         ax, ay = angle(0.5, 0.0) - angle(-0.5, 0.0), angle(0.0, 0.5) - angle(0.0, -0.5)
         turned = np.abs(ay) > np.abs(ax)
@@ -840,7 +945,7 @@ class Texels:
         y = lo + (hi - lo) * ((chance.random((len(at), 1)) + np.arange(n) * 0.6180339887498949) % 1)
         x = (across - B * y) / A
         x, y = x * np.sign(a), y * np.sign(b)
-        return place(qx[:, None] + np.where(turned[:, None], y, x), qy[:, None] + np.where(turned[:, None], x, y))
+        return self.place(qx[:, None] + np.where(turned[:, None], y, x), qy[:, None] + np.where(turned[:, None], x, y))
 
     def meet(self, beside=None):
         """Which body each of the rays used meets first (the balls first, then the cubes; -1 none), how far
@@ -920,9 +1025,7 @@ class Texels:
 
     def footprint(self, x):
         """How much x, a value a texel (or a row of them), changes to the next texel, across and down."""
-        x = x.reshape(self.shape + (-1,))
-        d = np.abs(np.repeat(x[:, 1::2] - x[:, 0::2], 2, 1)) + np.abs(np.repeat(x[1::2] - x[0::2], 2, 0))
-        return d.reshape(-1, x.shape[-1])
+        return sum(np.abs(q) for q in self.steps(x))
 
     def mix(self, colour):
         """The picture (sRGB) of these texels' colours (linear). A texel is a finished pixel: what is brighter than
@@ -1014,17 +1117,22 @@ class Backdrop(Texels):
         i = np.flatnonzero(ends & (~more['straight'] | (beside & (along > 0) & (P[:, 2] >= -lift))))
         body, far, met = np.full(len(l), -1), np.full(len(l), np.inf), np.zeros((len(l), 2, 4))
         reach = np.minimum((way - before)[i], NEAR_BY)
+
+        def over(k, t):
+            # (the floor cuts off what of a body is under it, also for the rays that come from there: go_on)
+            return P[k, 2] + t * d[k, 2] >= -lift - 1e-3
         for b, (C, *shape) in enumerate(BALLS + CUBES):
             if ZONED[b]:
                 continue
             on = np.flatnonzero(side[i] == np.sign(C[3]))
             a = np.c_[P[i[on]], np.full(len(on), C[3])]
             q = (seg_ball if b < len(BALLS) else seg_box)(a, a + np.c_[reach[on, None] * d[i[on]], np.zeros(len(on))], C, *shape)
-            near = np.flatnonzero((q <= 1) & (q * reach[on] < far[i[on]]))
+            near = np.flatnonzero((q <= 1) & (q * reach[on] < far[i[on]]) & over(i[on], q * reach[on]))
             j = i[on[near]]
             body[j], far[j] = b, (q * reach[on])[near]
             met[j, 0], met[j, 1, :3] = a[near] + np.c_[far[j, None] * d[j], np.zeros(len(j))], d[j]
         t, col, which = self.scenery(P[i], d[i], side[i], reach)
+        t = np.where((which >= 0) & over(i, np.where(which >= 0, t, 0.0)), t, np.inf)
         other, colour, thing = np.zeros(len(l), bool), np.zeros((len(l), 3)), np.full(len(l), -1)
         front = t < far[i]
         other[i[front]], colour[i[front]], thing[i[front]], body[i[front]] = True, col[front], which[front], -1
@@ -1032,6 +1140,19 @@ class Backdrop(Texels):
         sun = ends & (kind == 0) & ~other & (body < 0) & (np.sum(chart(l, n) * np.where((l > 0)[:, None], LOOK['SUN_A'], LOOK['SUN_B']), 1) > LOOK['SUN_COS'])
         colour[sun] = np.minimum(1.2 * LOOK['SUN'], 1.0)
         return body, far, other | sun, colour, thing, met
+
+    def go_on(self, i, T, kind, l, n, way, more):
+        """What trace says of the rays i of T as if the floor in the curved zone were not there, in place of what it said."""
+        if not len(i):
+            return
+        again = {}
+        kind[i], l[i], n[i], way[i] = trace(self.l0, self.n0, T[i], bodies=(), floor=False, more=again)
+        for k, q in again.items():
+            if q is not None:
+                more[k][i] = q
+        P, d = again['start'], again['aim']
+        down = again['flat'] & (d[:, 2] < 0) & (P[:, 2] >= -lift)
+        kind[i[down]], way[i[down]] = 3, (again['before'] + (-lift - P[:, 2]) / np.where(down, d[:, 2], -1.0))[down]
 
     def cover(self):
         u, size, more = self.used, self.px.size, self.more
@@ -1063,6 +1184,7 @@ class Backdrop(Texels):
             yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
             # (and one whose rays part round the throat has many images of a body, each thinner than one of SHARE_RAYS: of the texels that one fell in by chance an arc is made, of a turn that no texel shows,
             # and the more turns the fainter the app drew it)
+            # And by the photon sphere one sees all there is in its plane, half a turn and more of it, however little: that so few rays meet none of it is chance
             yield np.setdiff1d(wound, at[arc & ~fine]), WOUND_RAYS
             yield at[arc & ~fine], 16 * SHARE_RAYS
         for some, n in asked():
@@ -1073,6 +1195,9 @@ class Backdrop(Texels):
                 px, py = self.spread(part, n)
                 T, got = to_tangent(self.n0, pixel_rays(D['eyes'][self.side], px.ravel(), py.ravel()), self.axes), {}
                 kind, l, x, way = trace(self.l0, self.n0, T, bodies=(), more=got)
+                # Where the floor in the zone ends a texel is that floor or what is past it by its middle ray, as all the rest of it is (ground). So past it are as much of each as if that
+                # floor were not there: those of its rays that it stops go on to the floor out in the flat universe
+                self.go_on(np.flatnonzero((kind == 3) & ~got['flat'] & np.repeat(goes[part], n)), T, kind, l, x, way, got)
                 body, far, other, colour, thing, met = self.past(kind, l, x, way, got, np.ones(len(T), bool))
                 rows = lambda q: q.reshape((len(part), n) + q.shape[1:])
                 faces[part] = 0.0
@@ -1085,19 +1210,16 @@ class Backdrop(Texels):
                     each = np.zeros((len(body), 3))
                     each[hit] = np.minimum(light * np.reshape(left, (-1, 1)), 1.0)
                     self.glow[k, part] = rows(each).mean(1)
-                # Where the floor in the zone ends a texel is that floor or what is past it by its middle ray, as all the rest of it is (ground): so past it are as much
-                # of each as of those of its rays that go there
-                past = np.where(goes[part], 1.0 / np.maximum(rows(got['flat'] & (kind >= 0)).mean(1), 1.0 / n), 0.0)
-                self.bodies[:, part] *= past
-                self.glow[:, part] *= past[:, None]
-                shown[part] *= past[:, None]
-                self.sunny[part] *= past
-                if n == FINE_RAYS:
-                    some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
-                    thin += part[(np.ptp(rows(got['turned']), axis=1) > MANY_ROUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
-                elif n == SHARE_RAYS:
-                    some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
-                    wound += part[(np.ptp(rows(got['turned']), axis=1) > WOUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
+                self.bodies[:, part] *= goes[part]
+                self.glow[:, part] *= goes[part][:, None]
+                shown[part] *= goes[part][:, None]
+                self.sunny[part] *= goes[part]
+                if n in (FINE_RAYS, SHARE_RAYS):
+                    some_, across = np.stack([*self.bodies[:, part], shown[part, 3]]), np.ptp(rows(got['turned']), axis=1)
+                    some_ = ((some_ > 0) & (some_ < 1)).any(0)
+                    if n == FINE_RAYS:
+                        thin += part[(across > MANY_ROUND) & some_].tolist()
+                    wound += part[goes[part] & (across > np.pi) | (n == SHARE_RAYS) & (across > WOUND) & some_].tolist()
                 # how unlike the light of one object is over what of it a texel sees
                 for k in np.unique(thing[thing >= 0]):
                     its = rows(thing == k)
@@ -1349,7 +1471,8 @@ def check_bodies(of, bodies, img, raw, show, fine):
         # spoiling it more may mend it
         return False
     arcs = bodies.arcs(raw)
-    if len(bodies.names) == 1 and not arcs:
+    if not (bodies.number >= 0).any() and not arcs:
+        # (whether there have to be any the test says: unseen)
         return True
     tried = [(name, bodies.wrong(bad, fine & (bad == show), any=True)[0]) for name, bad in bodies.spoiled(show)]
     if tinted >= MIN_CHANGED:
@@ -1548,11 +1671,14 @@ class Bodies:
         if reach is not None:
             self.known &= ~ndimage.binary_dilation((self.want > 0) & (self.way > reach), np.ones((3, 3)))
         self.dist = {k: ndimage.distance_transform_edt(self.want != k) for k in (1, 2)}
-        self.tint = self.known & ~self.mesh & (np.abs(self.like - back.seen).max(-1) > MIN_TINT)
+        # (shades: wherever it is, next to what is drawn over it too)
+        self.shades = ~self.mesh & (np.abs(self.like - back.seen).max(-1) > MIN_TINT)
+        self.tint = self.known & self.shades
         if straight is not None:
             there = (straight & ~(drawn[..., 0] & (self.way < reach)))[..., None]
             self.low, self.like, self.high = (np.where(there, seen, q) for q in (self.low, self.like, self.high))
             self.spots &= ~there[..., 0]
+            self.shades &= ~there[..., 0]
         self.spots = ndimage.label(self.spots & self.known, np.ones((3, 3)))[0] - 1
         # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
         inner = sum(ndimage.binary_erosion(self.want == k, np.ones((3, 3)), border_value=1) for k in (1, 2)) > 0
@@ -1703,9 +1829,11 @@ class Bodies:
         way_out[back.used] = np.c_[back.more['turned'], back.more['aim']]
         turned = back.footprint(way_out)
         rings = (np.maximum(turned[:, 0], np.linalg.norm(turned[:, 1:], axis=1)) > RINGS_TURN)[:, None] & ~zone[:, None]
-        low, high = (back.mix(behind + q * np.where(rings, 1 + off, 1)) for q, off in zip(lit, (-LIGHT_OFF, LIGHT_OFF)))
-        off = back.blurred(behind + mean, np.maximum(loose, back.loose))
-        self.low, self.high = low - off, high + off
+        low, high = (behind + q * np.where(rings, 1 + off, 1) for q, off in zip(lit, (-LIGHT_OFF, LIGHT_OFF)))
+        loose = np.maximum(loose, back.loose)
+        off = back.blurred(behind + mean, loose)
+        self.low, self.high = back.mix(low) - off, back.mix(high) + off
+        self.texels = np.maximum(low - loose, 0.0), high + loose        # (the texels' colours, linear: what a field line may have behind it)
         self.covered = whole[:, 0] > 0.5
         self.part = back.share(whole[:, 0])
         self.tailed = back.share(zone) > MIN_SHARE
@@ -1790,14 +1918,17 @@ class Bodies:
         yield ' at its rim', np.where(pixels >= RIM, off, 0.0), (pixels >= RIM) & (least >= SURE_DIM * most)
         excused = self.beside >= 0
         pixels, odd = (np.r_[np.zeros(n), np.bincount(self.beside[q], minlength=n) @ self.of_body] for q in (excused, excused & any_channel((img < self.close[0]) | (img > self.close[1]))))
-        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), pixels >= MIN_THIN
+        # (in dashes, darker's, half of them are dark and half light: where that is a colour next to them it says nothing)
+        dark, light = (srgb(k * linear(np.clip(q, 0, 255) / 255)) for k, q in zip(DASHES, (self.most, self.least)))
+        telling = np.r_[np.zeros(n), np.bincount(self.beside[excused & (any_channel(dark < self.close[0]) | any_channel(light > self.close[1]))], minlength=n) @ self.of_body]
+        yield ' where it is thin', odd / (FEW + MAX_ODD * pixels), (pixels >= MIN_THIN) & (telling >= MIN_TELLING * pixels)
 
     def darker(self, img):
         """The picture spoiled for each of these: the bodies a tenth darker, and no less than by DARKER of 255; with half their light
         at their rims; and where they are thin in dashes, as much lighter as darker."""
         light, dashes = linear(img / 255), np.add.outer(np.arange(H), np.arange(W)) // 4 % 2
         for here, dim, how in ((self.number >= 0, np.minimum(srgb(0.9 * light), np.maximum(img - DARKER, 0)), 'a tenth darker'), (self.lit_rim, srgb(0.5 * light), 'half as light at its rim'),
-                               (self.beside >= 0, srgb((0.3 + 1.4 * dashes[..., None]) * light), 'in dashes where it is thin')):
+                               (self.beside >= 0, srgb(np.where(dashes[..., None], DASHES[1], DASHES[0]) * light), 'in dashes where it is thin')):
             yield how, np.where(here[..., None], dim, img).round()
 
     def outlines(self, number):

@@ -19,9 +19,7 @@ extends SceneTree
 ##  - its sleep, for a lock, a worker or a disk: the kernel tells that from work and from waiting for a
 ##    processor;
 ##  - its writes to files. A disk is fast here and slow on the Frame, where the settings written as the
-##    row was let go took 4 ms more of that frame;
-##  - field lines built for a length that is gone before they are done.
-## It does not see the main thread held up by the worker that builds those for the last length (_wait).
+##    row was let go took 4 ms more of that frame.
 ## One such frame fails the test. The scene in the air is played PASSES times, for what comes by chance.
 ## All this from before main's _process to after the last node's, and again once the frame is submitted
 ## (Main._drawn), without the drawing in between.
@@ -55,8 +53,6 @@ var hmd
 var left: XRControllerTracker
 var right: XRControllerTracker
 var counter: FileAccess         # to the process that reads the processor's count of instructions
-var gate := Semaphore.new()     # the pool's workers wait at it (_workers)
-var held: Array = []            # the tasks that make them
 var own := 0.0                  # millions of them that counting takes itself, from _start to _count
 var before := {}                # when what is counted now began (_mark)
 var last := {}                  # the last frame (_after)
@@ -179,45 +175,14 @@ static func _blank() -> Dictionary:
 func _after() -> void:
 	last = _blank()
 	last.merge({"parts": main.parts_ms.duplicate(), "length": 2.0 * main.space.Lc, "lift": main.space.lift,
-			"building": main.renderer._lines_task >= 0, "in_zone": main.renderer.zone_count})
+			"in_zone": main.renderer.zone_count})
 	_count()
 	frames.append(last)
 
 
-## The field lines are built meanwhile, by a worker, once the length is let go. It takes Godot's locks
-## again and again, and where another test takes the processor from it then, the main thread spins till it
-## has it back: on busy machines of GitHub's for up to 60 million instructions, in one of 18 frames in which
-## a build began. So it has its time between two frames here, and then none does.
 func _wait(seconds: float) -> void:
 	for i in roundi(seconds * RATE):
 		await process_frame
-		if main.renderer._lines_task >= 0:
-			_workers(true)
-			while not WorkerThreadPool.is_task_completed(main.renderer._lines_task):
-				OS.delay_usec(100)
-			_workers(false)
-
-
-## run: the pool's workers do what the game gives them. Else they wait at the gate, as many as the pool lets such tasks have (one
-## for each processor at most), and the game's task waits its turn behind them. Not by looking again and again, as that takes the locks too.
-func _workers(run: bool) -> void:
-	for task: int in held:
-		gate.post()
-	for task: int in held:
-		WorkerThreadPool.wait_for_task_completion(task)
-	held = [] if run else range(OS.get_processor_count()).map(func(_i: int) -> int: return WorkerThreadPool.add_task(gate.wait))
-
-
-## On a thread of its own, till the frames end: that one's number. If one before lasts 5 s, the main thread waits in it for a task that
-## the gate holds up, and the gate opens for good, or it would wait for ever.
-func _watch() -> int:
-	var frame := -1
-	while frame != Engine.get_process_frames():
-		frame = Engine.get_process_frames()
-		OS.delay_msec(5000)
-	for i in OS.get_processor_count():
-		gate.post()
-	return frame
 
 
 ## The D-pad held that way until the length is end, and on for PAUSE, then let go.
@@ -233,7 +198,6 @@ func _hold(button: StringName, end: float) -> void:
 	await _wait(PAUSE)
 	var kept: float = U.kept(main, "throat", "length", -1.0)
 	U.check("let go, the length is kept", is_equal_approx(kept, end), "%.3f m" % kept)
-	U.check("and the field lines are there for it", main.renderer.arrows_shown and not main.renderer.lines_stale())
 
 
 ## The start of a pass: the room's own toys, asleep as they are in play, then more in the throat, on its
@@ -329,9 +293,6 @@ func _run() -> void:
 	# nothing here looks at the eyes' pictures, and drawing them would take nine tenths of the test
 	main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	RenderingServer.frame_post_draw.connect(_count)     # after main's, connected as it got ready
-	_workers(false)
-	var watch := Thread.new()
-	watch.start(_watch)
 	await _wait(0.2)
 	await _notices()
 	main.set_gravity_view(2)
@@ -343,9 +304,7 @@ func _run() -> void:
 	for length: float in LONG:
 		await _scene(LOW[-1], length)
 		closing.append(await _down())
-	_workers(true)
 	_report()
-	U.check("no frame's main thread waits for what the gate holds up", watch.wait_to_finish() == Engine.get_process_frames())
 	U.finish(self, hmd, [left, right])
 
 
@@ -394,9 +353,9 @@ func _report() -> void:
 	var on := lowering.filter(func(f: Dictionary) -> bool: return f.lift < 2.5 and f.lift > -2.0)
 	U.check("lowered: the cubes are all in the throat", on.size() > 4.0 * RATE and on.all(func(f: Dictionary) -> bool:
 			return f.in_zone.y == BallWorld.MAX_CUBES), "%d frames" % on.size())
-	_late("lowered: ", lowering, "lift")
+	_late("lowered: ", lowering)
 	for i in LONG.size():
-		_late("%.0f m of throat closed on the toys along its floor: " % LONG[i], closing[i], "lift")
+		_late("%.0f m of throat closed on the toys along its floor: " % LONG[i], closing[i])
 
 
 ## No frame of these passes does what makes one late. balls: how many of the
@@ -413,20 +372,11 @@ func _counted(scene: String, of: Array, balls: int) -> void:
 				# the shortest throats let them out
 				emptied += int(p[i].length > Main.LENGTH and (p[i].in_zone.x < balls or p[i].in_zone.y < 3))
 	U.check(scene + "the toys are in the throat while its length changes", slid > 0 and emptied == 0, "%d of %d frames without them" % [emptied, slid])
-	_late(scene, all, "length")
+	_late(scene, all)
 
 
-## No frame of these does what makes one late. row: what the menu's row held changes.
-func _late(scene: String, all: Array, row: String) -> void:
-	var slid := 0
-	var built := 0
-	for i in range(1, all.size()):
-		if all[i][row] != all[i - 1][row]:
-			slid += 1
-			built += int(all[i].building)
-	# a build started then is of no use, its throat gone before it is done, and it can hold up the
-	# main thread (Renderer._lines_ready)
-	U.check(scene + "no field lines are built while the %s changes" % row, slid > 0 and built == 0, "in %d of %d frames" % [built, slid])
+## No frame of these does what makes one late.
+func _late(scene: String, all: Array) -> void:
 	for rule: Array in [["runs %d lines of script" % LINES, "lines", LINES],
 			["runs %.0f million instructions beyond %.0f a line" % [ENGINE, LINE], "engine", ENGINE], ["sleeps %.0f ms" % ASLEEP, "asleep", ASLEEP],
 			["writes to a file", "writes", 1]]:

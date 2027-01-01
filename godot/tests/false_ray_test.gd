@@ -4,14 +4,15 @@ extends SceneTree
 ## that place passes a body, if only behind something; where it passes none by FREE, the watch has to tell of that very place, and of
 ## nothing else in the picture; and it tells of none without it. So is a pixel by the very edge of a body in the zone, wherever the eyes look.
 ## The lenses hide a part of each picture, as the headset's do (Util.lens_mask): of a texel that is all under it nobody is told, for nobody sees it.
-## Then the numbers by which the pixels find the bodies in the zone are spoiled as in zone_black_test.gd, and rays hit and miss by themselves: where that puts
+## Then the numbers by which the pixels find the bodies in the zone are spoiled by zone_black_test.gd's Spoil, and rays hit and miss by themselves: where that puts
 ## a body's colour well away from the bodies of the whole picture, on a ray that passes none by the CPU's count either (one may be there behind the
 ## floor), the watch has to tell of it.
 ##   godot --path . --resolution 160x90 -s res://tests/false_ray_test.gd [-- seed]
 
 const U := preload("res://tests/util.gd")
 const Black := preload("res://tests/zone_black_test.gd")
-const KINDS := ["ways absurd", "their lengths absurd", "their lengths below nought"]      # of zone_black_test.gd's: rays miss by the others
+# what is spoiled, as in zone_black_test.gd's KINDS, by numbers that might be true: by those no way ever has (1e30, no number) the bodies lose pieces, and nothing is where none is
+const KINDS := {"ways elsewhere": ["_near_ways", 7, 3.0, null], "their lengths below nought": ["_near_ways", 7, null, -1.0], "what the pixels read elsewhere": ["_ways", 11, 3.0, null]}
 const SPOILED := 4153           # of the pictures one in so many is drawn with each kind of damage
 const AWAY := 4                 # pixels: well away
 const SIZE := 512
@@ -199,7 +200,7 @@ var pose := []                  # the head's in the picture asked about: main wo
 ## By turns a picture as it is and with each kind of damage; looked at three frames on, when it is in the texture. Which numbers are spoiled hangs on the
 ## order the GPU came to them in, other each frame: so what is told has to be of the very frame looked at.
 func _spoiled() -> void:
-	var kinds: Array = [[]] + KINDS.map(func(name: String) -> Array: return Black.KINDS[name])
+	var kinds: Array = [[]] + KINDS.values()
 	if landing > 0:
 		landing -= 1
 		if landing == 0:
@@ -233,7 +234,7 @@ func _compare(kind: int) -> void:
 		for i in range(0, new_.size(), maxi(new_.size() / 24, 1)):
 			var off := _off(e, new_[i])
 			if off[0] >= FREE and off[3] < PixelWatch.WIDE:
-				damaged.append([5000 + at_ - 1, e, KINDS[kind], new_[i]])
+				damaged.append([5000 + at_ - 1, e, KINDS.keys()[kind], new_[i]])
 				break
 
 
@@ -241,8 +242,8 @@ func _verdict() -> void:
 	for name: String in KINDS:
 		var all := damaged.filter(func(d: Array) -> bool: return d[2] == name)
 		var unseen := all.filter(func(d: Array) -> bool: return not told.has(d[0]) or told[d[0]][PixelWatch.STRAY_L + d[1]] == 0)
-		U.check("%s: rays hit what is not there, and it is told of" % name, unseen.is_empty(), "%d of %d eyes' pictures; unseen %s" % [all.size() - unseen.size(), all.size(), unseen])
-	U.check("rays did hit what is not there", damaged.size() > 5, "in %d eyes' pictures" % damaged.size())
+		U.check("%s: rays hit what is not there, and it is told of" % name, not all.is_empty() and unseen.is_empty(), "%d of %d eyes' pictures; unseen %s" % [all.size() - unseen.size(), all.size(), unseen])
+	U.check("rays did hit what is not there", damaged.size() > 15, "in %d eyes' pictures" % damaged.size())
 	main.foveation.worked_out = Callable()
 	spoil.free_shaders()
 	flight.stop()

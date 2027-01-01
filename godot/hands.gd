@@ -725,7 +725,7 @@ func _path(h: Hand, way: Array) -> Array:
 ##
 ## Not past the throat's focus: rays that leave the hand side by side meet again there, as behind a
 ## lens, where the path has turned round the centre by atan2(|u|, r' U_l) (docs/geometry.md,
-## «Силовые линии и луч прицела»). Up to it the beam is seen running straight to its vanishing
+## «Луч прицела»). Up to it the beam is seen running straight to its vanishing
 ## point; past it the picture leaves that point sideways, and the two eyes would have to turn apart
 ## to follow. In a flat universe no path turns so far. The beam at a toy goes on to it, unless the
 ## toy is half a turn away, where its own picture is a ring.

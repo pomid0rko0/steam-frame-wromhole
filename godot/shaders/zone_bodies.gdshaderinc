@@ -2,7 +2,7 @@
 // that know which turn of the cylinder they show and those that do not (zone_balls.gdshader, zone_balls_turns.gdshader), each with a program that knows which (ZONE_CUBE, ZONE_KNOWN, ZONE_SEARCH). In one the pixels took a ninth longer on the headset, and past some four thousand
 // words of it (16 KB) half as long again: a core keeps no more of it at hand. Each pixel finds its ray's way next to the
 // body, and where that enters it (zone_cell.gdshaderinc). At the depth of the light's way there, so that these and the
-// bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture (behind.gdshaderinc).
+// bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture, and a field line before them is mixed over them (behind.gdshaderinc).
 // The mesh (Renderer._cells_mesh): ZONE_QUADS cells an instance, VERTEX.x the corner, VERTEX.y which of them.
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
@@ -81,8 +81,10 @@ void vertex() {
 			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell, of, reach, past);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * ray.x, ray.y * t + ray.z * u);
 			POSITION = PROJECTION_MATRIX * vec4(dot(to, ex), dot(to, ey), dot(to, ez), 0.0);
-			// (nothing of the camera's near and far planes: the depth is the pixel's)
-			POSITION.z = 0.5 * POSITION.w;
+			// Nothing of the camera's near and far planes: the depth is the pixel's. Where two pieces of the way meet (zone_path) both may show where the ray comes in, some millimetres apart, and some hundred metres on that is
+			// one depth to a buffer of 24 bits: then the one drawn last was seen, and which that is changes from frame to frame. So each piece is a step and a half of it behind the
+			// one before, counted from the eye's own: the first of two that meet is seen, and never a body for a nearer one (docs/geometry.md, «Вход в тело»)
+			POSITION.z = (0.5 - 0.0625 * reach.w) * POSITION.w;
 			float size = zone_body[i + 1].x;
 			mat4 axes = zone_axes(ZONE_CUBE(size), mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]), en, t);
 			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
@@ -137,20 +139,30 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
+	mediump vec4 line;
+#ifdef LINES
+	// (a line may be before what nothing else in the texture is)
+	{
+#else
 	if (way > uintBitsToFloat(v_goes.w)) {
+#endif
 		// Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor.
 		// (To the eye's other side the way goes round the other way)
 		float side_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
 		vec4 at = p + c;
 		int floor_ = zone_floor(g_lift, dot(en, up), side_ * dot(t, up), vec2(dot(at, en), side_ * dot(at, t)), v_light.w, turn);
 		if (floor_ == 2) discard;
-		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
+		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way, line);
 		if (hidden.x || hidden.y && floor_ == 1) discard;
 	}
 	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
 	// (a pixel takes less the farther off the picture's middle: by the cosine across to there, by its square along)
-	ALBEDO = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
+	vec3 colour = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
 			zone_goes(vec3(goes, goes_z.x), vec3(goes_by, goes_z.y), place, turn, spread), pixel * -ray.z * sqrt(-ray.z));
-	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way);
+#ifdef LINES
+	colour = colour * (1.0 - line.a) + line.rgb;
+#endif
+	ALBEDO = colour;
+	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way) - (0.5 - FRAGCOORD.z) * (1.5 * 16.0 / 16777216.0);
 }
