@@ -279,7 +279,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         seed: [0, 1, 2, 3]
         share: [0, 1]
@@ -287,6 +287,16 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - run: python3 ref/seed_shapes.py ${{ matrix.seed }} ${{ matrix.share }} 2
+
+  spoils:
+    name: Порча forgive
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: for t in 0:0,0:4 0:1,0:9 0:2,1:13; do (python3 ref/zz_forgive.py $t 12 | grep "wrong of\|taken" | sed "s/^/$t /") & done; wait
 
   ref:
     name: Точность шейдеров и гравитации
