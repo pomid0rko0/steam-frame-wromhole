@@ -13,7 +13,8 @@ const vec3 LOOK_SUN = vec3(1.0, 0.9551, 0.8276);
 // each universe's sun, in its own chart
 const vec3 LOOK_SUN_A = vec3(0.4472, -0.5367, 0.7155);
 const vec3 LOOK_SUN_B = vec3(-0.5345, 0.2673, 0.8018);
-const float LOOK_SUN_COS = 0.99863;      // cos 3 degrees: the sun's disc
+const float LOOK_SUN_COS = 0.99863;      // cos and sin of 3 degrees: the sun's disc
+const float LOOK_SUN_SIN = 0.05234;
 const float LOOK_HAZE = 70.0;            // m: the floor fades to the horizon's colour over this
 const float LOOK_LINE = 0.6;             // px: half the width of the floor's white lines
 // A pass whose rays meet the floor out in the flat universes only (RAYS without FLOOR_IN_ZONE) goes without what is only for the floor in the curved
@@ -55,7 +56,7 @@ vec3 look_floor(vec3 q, vec3 fw, float px, vec3 lightc, vec3 darkc) {
 	return mix(col, vec3(1.0), 0.75 * line);
 }
 
-// the sky of universe side (+1 A, -1 B) toward its chart direction d
+// the sky of universe side (+1 A, -1 B) toward its chart direction d, without the sun's disc: that is drawn as the bodies are (lens.gdshaderinc)
 vec3 look_sky(vec3 d, float side) {
 	vec3 zen = side > 0.0 ? LOOK_ZENITH_A : LOOK_ZENITH_B;
 	vec3 hor = side > 0.0 ? LOOK_HORIZON_A : LOOK_HORIZON_B;
@@ -66,7 +67,6 @@ vec3 look_sky(vec3 d, float side) {
 	float c2 = max(cs, 0.0);
 	c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2; c2 *= c2;     // ^64
 	col += LOOK_SUN * (0.25 * c2);
-	col = mix(col, LOOK_SUN * 1.2, smoothstep(LOOK_SUN_COS - 0.00004, LOOK_SUN_COS + 0.00004, cs));
 	return col;
 }
 

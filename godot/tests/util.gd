@@ -389,6 +389,17 @@ static func seen(main: Main) -> Dictionary:
 		"lines": ren.gravity_view == 2}
 
 
+## Each eye's texels as the passes leave them (Foveation._tex), four floats each, how far off they are last
+static func lens_texels(main: Main) -> Array[PackedFloat32Array]:
+	var fov := main.foveation
+	var out: Array[PackedFloat32Array] = []
+	for i in 2:
+		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
+		img.convert(Image.FORMAT_RGBAF)
+		out.append(img.get_data().to_float32_array())
+	return out
+
+
 static func save_json(d: Dictionary, path: String) -> void:
 	FileAccess.open(path, FileAccess.WRITE).store_string(JSON.stringify(d, "\t"))
 
