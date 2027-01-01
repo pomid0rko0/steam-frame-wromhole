@@ -137,7 +137,7 @@ static var OWN := false          # trial: the owner's poses (.wt/reports/79/own)
 const OWN_POSES := [[-0.6, 86.0, -5.0, 7.33, 1.02, true], [-0.8, 85.0, -3.0, 7.33, 1.02, true], [-0.2, 78.0, -15.0, 7.33, 1.02, true], [4.4, 71.0, -10.0, 7.33, 1.02, true],
 		[-3.9, 146.0, -4.0, 8.14, 1.64, true], [-7.0, 172.0, -7.0, 8.14, 1.64, true], [35.6, 96.0, -1.0, 80.0, 1.02, true], [20.7, 80.0, -2.0, 80.0, 1.02, true]]
 const OWN_SECS := 8.0
-const OWN_THROAT := [[[], [[2.8, 110.0, 0.15], [-2.9, -120.0, 0.15]]], [[[18.0, 20.0, 0.2]], [[19.0, 60.0, 0.15], [23.0, -30.0, 0.15]]]]     # in a short throat, in a long one
+const OWN_THROAT := [[[], []], [[[18.0, 20.0, 0.2]], [[19.0, 60.0, 0.15], [23.0, -30.0, 0.15]]]]     # in a short throat, in a long one
 
 
 static func _static_init() -> void:
