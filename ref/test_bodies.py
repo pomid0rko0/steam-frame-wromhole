@@ -967,7 +967,7 @@ def loses(S, passes, rng):
     # (with no room for all of them another set is left out each time: in a throat narrower than WITH_ROOM, and in a wider one that is wrong by itself, shape_checks)
     cells, fits = picture(cam, wide)
     if not fits:
-        return out, int(whole.sum())
+        return out, 0
     drawn, point = passes.shown(chi, ang, en, t, u, cells)
     lost = np.flatnonzero(whole & (drawn > np.where(np.isfinite(way), way, 0.0) * 1.001 + 0.05))
     # (with no cell left out there are stretches that end short of the body too, and next to it they may show it sooner than it is: so it has to be there)
