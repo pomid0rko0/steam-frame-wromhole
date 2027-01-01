@@ -81,8 +81,10 @@ void vertex() {
 			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell, of, reach, past);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * ray.x, ray.y * t + ray.z * u);
 			POSITION = PROJECTION_MATRIX * vec4(dot(to, ex), dot(to, ey), dot(to, ez), 0.0);
-			// (nothing of the camera's near and far planes: the depth is the pixel's)
-			POSITION.z = 0.5 * POSITION.w;
+			// Nothing of the camera's near and far planes: the depth is the pixel's. Where two pieces of the way meet (zone_path) both may show where the ray comes in, some millimetres apart, and some hundred metres on that is
+			// one depth to a buffer of 24 bits: then the one drawn last was seen, and which that is changes from frame to frame. So they are a step and a half of it apart, by the piece's number
+			// less whole threes: that is another for any two that meet, also 1 and 3, where the ray turns back before the cylinder
+			POSITION.z = (0.5 - 0.125 * reach.w) * POSITION.w;
 			float size = zone_body[i + 1].x;
 			mat4 axes = zone_axes(ZONE_CUBE(size), mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]), en, t);
 			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
@@ -162,5 +164,5 @@ void fragment() {
 	colour = colour * (1.0 - line.a) + line.rgb;
 #endif
 	ALBEDO = colour;
-	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way);
+	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way) - (0.5 - FRAGCOORD.z) * (1.5 * 8.0 / 16777216.0);
 }
