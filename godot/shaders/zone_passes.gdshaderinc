@@ -1003,7 +1003,9 @@ void main() {
 				float least_ = came >= two_pi ? two_pi : soonest_turned + two_pi * whole_;
 				uint round_bits = uint(whole_ + float(WHOLE_MOST)) << 4u | uint(clamp(ceil(1.0 - least_ / two_pi), 0.0, 3.0)) << 2u | (least_ > GEO_PI && turned + two_pi * whole_ < 3.0 * GEO_PI ? 2u : 0u) | (turned > -0.5 * ZONE_STRAIGHT ? 0u : 1u);
 				imageStore(ways_img, to + ivec2(3, 0), vec4(middle, half_, float(body_ + 16u * eye_ + (other < 0.0 ? 32u : 0u) + 64u * round_bits), first_turn));
-				imageStore(ways_img, to + ivec2(4, 0), vec4(xs, q.round_, float(k % 3u)));
+				// (and how many pieces of the way on from the eye's own, for the depth: zone_bodies.gdshaderinc)
+				uint own = uint(rays[ZONE_RAY * (3u * (uint(ZONE_BINS) * eye_ + ZONE_BIN(code)) + 1u) + 2u].w) & 7u;
+				imageStore(ways_img, to + ivec2(4, 0), vec4(xs, q.round_, float(k - min(own, k))));
 				imageStore(ways_img, to + ivec2(5, 0), spin);
 				vec4 a3 = spins ? vec4(0.0) : ROW(15u);
 				a3 = vec4(vec3(1.0, other, 1.0) * a3.xyz, 0.0);
