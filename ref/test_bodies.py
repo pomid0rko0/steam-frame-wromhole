@@ -226,12 +226,13 @@ class Pixels:
     BINS, STRETCHES = LAYOUT['ZONE_BINS'], LAYOUT['WAY_ROOM']
 
     def __init__(self, ctx, uploads, spoilt=None):
-        """spoilt: what to put in place of what in the passes, for a check to find."""
+        """spoilt: which of the shaders' files has what to put in place of what, for a check to find."""
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
         code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_spans', 'zone_passes', 'zone_cell')}
         if spoilt:
-            assert code['zone_passes'].count(spoilt[0]) == 1
-            code['zone_passes'] = code['zone_passes'].replace(*spoilt)
+            file, *instead = spoilt
+            assert code[file].count(instead[0]) == 1
+            code[file] = code[file].replace(*instead)
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
 
         def program(defines, main=None):
@@ -1252,12 +1253,28 @@ def pair_checks(S, passes, rng, pairs):
 def finds_spoilt_walls(shape, seed, uploads):
     """Whether pair_checks finds a place of the picture walled where each of its four corner rays is in the body, but not all at one place of the way: between those a ray may pass it by."""
     ctx = moderngl.create_standalone_context(backend='egl', require=430)
-    spoilt = Pixels(ctx, uploads, ('both = vec2(max(all_.x, before.x), min(all_.y, before.y));', 'both = vec2(max(all_.x, before.x), max(all_.y, before.y));'))
+    spoilt = Pixels(ctx, uploads, ('zone_passes', 'both = vec2(max(all_.x, before.x), min(all_.y, before.y));', 'both = vec2(max(all_.x, before.x), max(all_.y, before.y));'))
     S, rng = space(shape), np.random.default_rng([seed, 3])
     # (of thirty such lots ten have one)
     found = any(pair_checks(S, spoilt, rng, 10)[0] for _ in range(30))
     print(f'{"PASS" if found else "FAIL"} walls by corners that are not in the body at one place of the way are found')
     return int(not found)
+
+
+# A throat and the random numbers by which side_checks has two cubes there with a ray along their sides that comes into them before a fillet begins, by a hair, and is in them where it does: without the rule that the
+# fillet shows such a one from its start neither piece has it. On seeds 0, 1 and 3 no ray of any throat tells
+SPOILT_JOINTS = (6, 3, 0), (8, 2, 1)
+
+
+def finds_spoilt_joints(uploads):
+    """Whether side_checks finds a piece of the way that does not show from its start a ray that is in the body there already (zone_meets; docs/geometry.md, «Стыки участков»), and nothing wrong with the shader as it is."""
+    ctx = moderngl.create_standalone_context(backend='egl', require=430)
+    shape, rng = SPOILT_JOINTS
+    sound, spoilt = (side_checks(space(shape), Pixels(ctx, uploads, of), np.random.default_rng(rng), SIDES)[0]
+                     for of in (None, ('zone_cell', 'if (later < 0.0 || within && !on) return false;', 'if (later != 0.0 || within && !on) return false;')))
+    good = spoilt and not sound
+    print(f'{"PASS" if good else "FAIL"} a piece of the way that does not show from its start what is in the body there is found: {len(spoilt)} cubes, {len(sound)} as it is' + ''.join('\n    ' + w for w in sound[:3]))
+    return int(not good)
 
 
 def side_checks(S, passes, rng, cubes):
@@ -1515,8 +1532,8 @@ def main(args):
         uploads = sum(pool.map(app.uploads, [throats[k:k + 3] for k in range(0, len(throats), 3)]), [])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         n = len(shapes)
-        found = pool.submit(finds_spoilt_walls, shapes[0], seed, uploads[0]) if not args else None
-        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads)) + (found.result() if found else 0)
+        found = [pool.submit(finds_spoilt_walls, shapes[0], seed, uploads[0]), pool.submit(finds_spoilt_joints, uploads[shapes.index(SPOILT_JOINTS[0])])] if not args else []
+        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads)) + sum(f.result() for f in found)
     print(f'FAILURES: {fails}')
     return fails
 
