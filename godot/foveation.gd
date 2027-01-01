@@ -503,7 +503,7 @@ func _uniform_set(kind: String) -> RID:
 		bindings.append(10)
 	elif kind.begins_with("zone_"):
 		bindings.append_array([10, 11, 12, 18])
-		if kind in ["zone_walls", "zone_cells"]:
+		if kind in ["zone_rays", "zone_walls", "zone_cells"]:
 			bindings.append(20)
 		if kind == "zone_cells":
 			bindings.append_array([13, 14, 15, 16, 17, 19, 21, 22])
@@ -715,7 +715,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_zone_pass("zone_ways")
 		if worked_out.is_valid():
 			worked_out.call("ways")
-		_rd.buffer_clear(_walls, 0, WALLS_BYTES)
 		_zone_pass("zone_walls")
 		_zone_pass("zone_cells")
 		if worked_out.is_valid():

@@ -312,8 +312,9 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 }
 
 // So many turns a pixel tries at the most. It is only for numbers that a GPU got wrong, or the headset would be at one of them for ever: no picture is to hang on it, as what comes to it shows nothing of the body, as
-// if it went by. And no right one comes near. From out of the body it is from zone_first's n to its last: mostly one or two, and some more where a bent way leaves nothing between the two sides. From within it some steps, each a
-// fifth of its size, up to where the way is the nearest to its centre, and the halves of the last. ref/test_bodies.py counts them, and fails from MOST_TRIES on
+// if it went by. And no right one comes near. From out of the body it is from zone_first's n to its last, mostly one or two. More are only where the shape is thinner than a turn and, as the way bends, has nothing in the
+// middle: those in the gap are tried one by one, and only a way that grazes the body by less than a turn moves along has such. From within it some steps, each a fifth of its size, up to where the way is the nearest
+// to its centre, and the halves of the last. ref/test_bodies.py counts them, and fails far from here (MOST_TRIES)
 const int ZONE_TRIES = 160;
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body, and that turn. 0: it does not wind. known: the one turn on which it may, if the cell is of that (else 1e9). goes: zone_meets' wide_,

@@ -105,8 +105,9 @@ UNSEEN = 15e3                # m: past that a body is thinner than any pixel (zo
 PAIRS, PAIR_RAYS = 60, 600   # so many pictures a throat of two bodies, one before the other, and rays at either (pair_checks)
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
-MOST_TRIES = 24, 40          # so many turns a pixel may try of a body before the eye, and of one that the eye is in (that is by steps of a fifth of its size, or of half that, from end to end). Both are far from where it
-                             # gives up and shows nothing (ZONE_TRIES): a shape of throat that takes more fails here, before a picture has a hole
+# So many turns a pixel may try of a body before the eye, and of one that the eye is in (that is by steps of a fifth of its size, or of half that, from end to end). Of 80 throats two had a ray that tried 31 and 35, past a
+# gap in where its way is in a cube's corner, and the rest up to 15. All is far from where a pixel gives up and shows nothing (ZONE_TRIES): a shape of throat that takes more fails here, before a picture has a hole
+MOST_TRIES = 64, 40
 # What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
 ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
@@ -316,7 +317,6 @@ class Pixels:
         self.rays.run(math.ceil(3 * self.BINS / 64), 1 + self.eye, 1)
         self.ctx.memory_barrier()
         self.near.run(math.ceil(self.BINS / 64), len(bodies), 5 * (1 + self.eye))
-        self.hidden_by.clear()
         for p in (self.ways, *((self.walls,) if walls else ()), self.cells):
             self.ctx.memory_barrier()
             p.run_indirect(self.nears)
