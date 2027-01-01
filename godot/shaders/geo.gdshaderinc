@@ -467,15 +467,6 @@ vec4 geo_see(float el, vec3 en, float pl, vec3 pn, out float len, out vec4 arriv
 	return geo_see_to(el, en, pl, pn, t, geo_atan2(sd, c), true, len, arrive, fell);
 }
 
-// Image j of the point (j = 0 the first; then by the turn: 2 pi - alpha, 2 pi + alpha, 4 pi -
-// alpha...), the plane's direction t from en toward pn and alpha the angle between them.
-vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, int j, out float len, out vec4 arrive, out float fell) {
-	float k = float(j / 2);
-	bool far = (j & 1) == 1;
-	float target = far ? 2.0 * GEO_PI * (k + 1.0) - alpha : alpha + 2.0 * GEO_PI * k;
-	return geo_see_to(el, en, pl, pn, far ? -t : t, target, j == 0, len, arrive, fell);
-}
-
 // ---------------------------------------------------------------- a ray's way out of the zone
 // Outside the curved zone a ray is straight, and a straight ray that leaves the zone's ball never
 // comes back. Up to its first hit (geo_floor, lens_seen), a ray goes straight from an eye outside until
@@ -1061,16 +1052,11 @@ vec4 geo_flat_vertex(vec4 C, vec4 E1, vec4 E2, vec3 v, float size, out vec4 E3) 
 	return vec4(C.xyz + x, C.w);
 }
 
-// the point of the space on the line Q0 + c N nearest c = 0 (N about normal there): Newton on c
-vec4 geo_onto(vec4 Q0, vec4 N) {
-	float c = 0.0;
-	for (int i = 0; i < 4; i++) {
-		vec4 Q = Q0 + c * N;
-		float rho = length(Q.xyz);
-		vec3 s = geo_sdf(rho, Q.w);
-		c -= s.x / (s.y * dot(Q.xyz, N.xyz) / rho + s.z * N.w);
-	}
-	return Q0 + c * N;
+// and an eye's at l = el, whose root of u is su
+float geo_eye_w(float el, float su) {
+	float le = abs(el);
+	if (le <= g_prof.z) return el;
+	return (el < 0.0 ? -1.0 : 1.0) * (le < g_prof.w ? g_prof.z + g_prof.y * (2.0 * su * sqrt(max(1.0 - su * su, 0.0)) - geo_sin(g_prof2.w)) : geo_h());
 }
 
 // (l, n) of the space's point P
@@ -1084,13 +1070,4 @@ float geo_l_of(vec4 P, out vec3 n) {
 	if (rho >= Kr) return sw * (g_prof.w + rho - Kr);
 	if (a <= Ka) return P.w;
 	return sw * (g_prof.z + R * (geo_atan2(a - Ka, Kr - rho) - g_prof2.w));
-}
-
-// the vector of R^4 orthogonal to a, b and c (their 4D cross product)
-vec4 geo_cross4(vec4 a, vec4 b, vec4 c) {
-	return vec4(
-		dot(a.yzw, cross(b.yzw, c.yzw)),
-		-dot(a.xzw, cross(b.xzw, c.xzw)),
-		dot(a.xyw, cross(b.xyw, c.xyw)),
-		-dot(a.xyz, cross(b.xyz, c.xyz)));
 }

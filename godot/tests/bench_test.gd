@@ -2,7 +2,7 @@ extends SceneTree
 ## The speed check (bench.gd) on the desktop, with short timings: it goes through every place each
 ## way of VARIANTS (the head there: over the floor as high as standing, or on the axis; the
 ## cube before the eyes drawn in its own; the long throat's ways at its places only), the toys at their
-## start throughout, logs a line per place, and gives back the foveation, the cube, the tail, the
+## start throughout, logs a line per place, and gives back the foveation, the cube, the
 ## toys and where the viewer stood. The menu has its row; the file Bench.ASKED starts it, once. Before
 ## that, one started from the row is stopped from it by the buttons' keys in the middle of the long throat
 ## (_stopping): all is as it was, and what the menu saved meanwhile is the wearer's own. In a small window: nothing here looks at
@@ -65,7 +65,6 @@ func _back(when: String) -> void:
 	check(when + ": no bodies in the throat", not b.throat and not b.throat_fixed)
 	check(when + ": the throat's length and height back", is_equal_approx(2.0 * main.space.Lc, Main.LENGTH) and main.space.lift == LIFT, main.throat_text())
 	check(when + ": the foveation back (off)", main.foveation.level == 0)
-	check(when + ": the tail drawn again, with its strips", main.renderer.tail_shown and main.renderer.tail_strips)
 	var toys_after: Array = main.toys.world.balls.duplicate() + main.toys.world.cubes.duplicate()
 	check(when + ": the full world back as it was", toys_after == toys_before and main.renderer.bodies.size() == toys_before.size(),
 			"%d of %d" % [toys_after.size(), toys_before.size()])
@@ -181,9 +180,6 @@ func _process(_d: float) -> bool:
 			if b.throat != v.throat or (b.throat and main.renderer.zone_count.y < 1):
 				check("the segment's ball and cube in the throat", false, b.plan[b.step].y)
 				started = false
-			if main.renderer.tail_shown != v.tail or main.renderer.tail_strips != v.strips:
-				check("the segment's tail and its strips", false, b.plan[b.step].y)
-				started = false
 			if b.hand_balls != v.hands:
 				check("the segment's hands' balls", false, b.plan[b.step].y)
 				started = false
@@ -209,9 +205,8 @@ func _process(_d: float) -> bool:
 			_back("done")
 			b.start_if_asked()
 			check("asked once, run once", not b.running)
-			check("the menu shows the foveation's result and the tail's", main.menu.bench_text.contains("фовеация")
-					and main.menu.bench_text.contains("хвост") and main.menu.bench_text.contains("при сильнейшей фовеации")
-					and main.menu.bench_text.contains("без полосок") and main.menu.bench_text.contains("мячи рук")
+			check("the menu shows the foveation's result and the bodies'", main.menu.bench_text.contains("фовеация")
+					and main.menu.bench_text.contains("с телами в горле") and main.menu.bench_text.contains("мячи рук")
 					and main.menu.bench_text.contains("силовые линии") and main.menu.bench_text.contains("всё сразу"), main.menu.bench_text)
 			U.finish(self)
 			return true

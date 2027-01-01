@@ -7,11 +7,10 @@
 #                                            a commit or branch for CI (--check for one eye)
 #   tools/frame.sh put --pc-linux [--check] <build>   the same for the PC build that streams to
 #                                            the headset: into ~/wormhole-vr on this PC
-#   tools/frame.sh run [--bench [--tour|--play|--angles|--copies]] [[--check] <build>]   install and start it;
+#   tools/frame.sh run [--bench [--tour|--play|--angles]] [[--check] <build>]   install and start it;
 #                                            --bench quits after the speed check; --angles times
 #                                            BenchAngles (--angles=3,0 selects forward steps to
-#                                            repeat, --angles=crowd a group) and --copies counts
-#                                            instead of timing it;
+#                                            repeat, --angles=crowd a group);
 #                                            --tour and --play (=3: laps) skip the comparison and
 #                                            fly the tour or play a scripted game (BenchPlay)
 #   tools/frame.sh stop                      stops it; the headset stands by again unworn
@@ -278,12 +277,8 @@ EOF
 			running && { echo "the speed check did not end within an hour"; stop; }
 			give_back || true
 			grep -q '^bench: done' "$LOGS/godot.log" || { echo "the speed check did not finish:"; tail -5 "$LOGS/godot.log"; exit 1; }
-			if [[ ${3:-} = --angles* || ${3:-} = --copies ]] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
+			if [[ ${3:-} = --angles* ]] && ! grep -q '^angles: done' "$LOGS/godot.log"; then
 				echo "the build did not complete the angle comparison" >&2
-				exit 1
-			fi
-			if [ "${3:-}" = --copies ] && ! grep -q '^copies: ' "$LOGS/godot.log"; then
-				echo "the build did not count copies" >&2
 				exit 1
 			fi
 			grep -E '^(bench: (start|compared)|angles: done|steam: (done|step )|tour: (start|done)|tour: .*: [1-9][0-9]* of [0-9]+ refreshes)' "$LOGS/godot.log"
@@ -389,7 +384,7 @@ case ${1:-} in
 			bench+=(--bench)
 			shift
 			case ${1:-} in
-				--angles|--copies) bench+=("$1"); shift ;;
+				--angles) bench+=("$1"); shift ;;
 				--tour|--play) bench+=("$1=1"); shift ;;
 				--tour=*|--play=*)
 					[[ $1 =~ =[1-9][0-9]*$ ]] || { echo "expected ${1%%=*}=3 or similar" >&2; exit 2; }

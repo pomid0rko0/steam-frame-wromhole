@@ -3,7 +3,7 @@ the floor coloured by gravity, the field lines with their arrows, the scene's ob
 each eye's picture against rays traced independently (curved.py). Every ray is followed on its own, also to where it
 meets the field lines, and those are followed along the field of ref/gravity.py (lines.py);
 from the app come only what is to be seen (the json's view: whether the lines are shown, the objects, the
-beam's points), the throat, the head, which bodies it draws as meshes, and how sharp foveation's texture is
+beam's points), the throat, the head, and how sharp foveation's texture is
 where (curved.py's check_gaze has that against the gaze).
 Checks per eye:
   every pixel is explained (curved.py's Near): its colour is one that must be there or next to it. So
@@ -798,7 +798,8 @@ class Judge:
         drawn['the beam'] = beam_mask(img)
         drawn['objects'] = e.object & ~grown(e.any_line, 1) & ~self.bodies & ~beam_mask(img)
         for part, mask in drawn.items():
-            if self.parts[part][1].sum() < MIN_SEEN:
+            # (nor what is said not to be seen from here: a part is looked at with all round it, and round a far pole thinner than a pixel that is many times as much as there is of the pole)
+            if self.parts[part][1].sum() < MIN_SEEN or self.kinds[part].sum() < MIN_KIND:
                 continue
             without = self.without(img, mask, part == 'objects')
             yield f'{part} gone', without, part

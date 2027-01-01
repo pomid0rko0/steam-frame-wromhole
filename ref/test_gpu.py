@@ -1,4 +1,4 @@
-"""The shaders' geometry (godot/shaders/geo.gdshaderinc and zone.gdshaderinc) on a GPU, float32,
+"""The shaders' geometry (godot/shaders/geo.gdshaderinc) on a GPU, float32,
 against float64: headless (EGL), as a compute shader, with the uniforms and the table the app itself
 gives its shaders (app.py; what is in them: test_app.py), for PROFILES below: standard throats
 and, for the floor, three other pairs of radii on the app's cylinder.
@@ -9,21 +9,8 @@ Every built-in sin and cos goes through the headset driver's range reduction
     point within its first half turn, the GPU given the point must find that ray (angle) and its
     length, no ray of its search coming out not finite; half of them launched within a hair to a
     third of a radian of the tangent, eyes also at the cylinder's end;
-  every image (geo_see_image, the bodies' vertices): points along long rays shot by DOP853, eyes in
-    and out of the zone, a third of them launched near the tangent and a third with b next to r_min,
-    a tenth radial; a quarter of the points on the line through the eye and the centre (a turn of a
-    whole number of pi, alpha 0 or pi exactly: the zone's meshes put vertices there);
-    the image a point is of is the ray's turn in its plane up to there (j = 0, 1, 2... as turns
-    alpha, 2 pi - alpha, 2 pi + alpha...), and the GPU given that image must find that ray
-    (direction as a tangent vector at the eye) and its length; on the app's throat up to j >= 7;
-  both also with a quarter of the search's rays made NaN: every vertex still a number, never the
+  the same with a quarter of the search's rays made NaN: every vertex still a number, never the
     stand-in (the angular error under fault injection is diagnostic only);
-  the paths by a body's table (zone_path_see, the zone bodies' vertices): eyes as above, bodies of
-    the toys' sizes about the eye, across the cylinder's and the zone's ends and anywhere in the
-    zone, the table's nodes worked out as the table's pass does (zone_path_frame, zone_path_at,
-    zone_path_node); points along shot rays within the body's l, every image up to the last
-    Renderer.ZONE_IMAGES draws: the direction within PATH_DIRECTION, the length as above, the
-    direction the light comes in at the point (the lighting's) within PATH_ARRIVE;
   a ray's way out of the curved zone (geo_exit_rest and geo_exit_cyl, the nodes of the eye's table): rays from eyes in the flat universes
     and in the zone, half near the tangent and a quarter with b next to r_min on either side, against
     ref/geo.py's leave (the sweeps by quadrature; itself checked against DOP853 on some of them):
@@ -36,22 +23,6 @@ Every built-in sin and cos goes through the headset driver's range reduction
     within ALPHA_TOL (found by bisection on the turn);
   the same by the eye's table (geo_xt, each texel's of the background), on the same rays: its texels about
     each ray worked out as the table's pass does, the ray by the line between them;
-  where a line of a half-surface leaves a body in the zone (zone_edge_ball, zone_edge_cube): lines
-    in every direction from inner points of balls and cubes on the cylinder, the fillet, across the
-    zone's edge and out of it, half-surfaces in every azimuth: the point on the body's surface
-    (chord, a cube's largest slab) and on its line, the line's first way out (as float64 finds it,
-    sampled and bisected);
-  the zone bodies' meshes whole (balls zone_ball_vertex, cubes zone_cube.gdshaderinc's passes;
-    MESHES), for eyes' axes through and beside the bodies: every vertex on its body; a ball's first
-    and last columns' sections at its tips; a cube: every triangle (of area in the picture, not
-    dropped) on one face of it (ON_FACE: none across an edge, the face's lighting another's), and
-    every face covered (COVER points at random on each, each in a triangle on it in its own
-    coordinates, or at a knot's two columns in (theta, alpha) round the axis within DIRECTION of
-    one: no gap); and built round an axis no further than ZC_PUSH off the eye's; also for cubes
-    the axis passes through or next to a corner, an edge or a face of (within a hundredth of a
-    radian, and exactly), issue #147's four and issue #77's four; and that its axis is found to go through
-    a cube wherever it does (zone_cube_axis);
-    for all section part lengths, each row's two items, its fraction between them and its gap flag;
   the floor in the zone (geo_floor): first contact along DOP853 rays from both worlds, also
     shooting backwards from known tangencies on sharp and broad fillets, and from the floor's point nearest the centre; no
     ray that meets it is one of those an eye's row (zone_way.gdshaderinc) tells to be clear of it;
@@ -60,26 +31,18 @@ Every built-in sin and cos goes through the headset driver's range reduction
     the winding in B, against the full frame of the body in float64;
   the gravity view's lines on the floor (look_grav_floor), at lengths from 0 to 80 m, the one where the field outside is 1 g everywhere among
     them, on every throat here, at heights with the floor under the throat, through it and over it, near and out to the horizon: each is where gravity crosses its level and as wide in
-    pixels as any other, and there is nothing else;
-  projection onto a ball (geo_onto, the chord): every vertex at chord distance radius, on the space.
-See docs/geometry.md, «Точность» for coverage and exceptions. SKIP means inapplicable,
-XFAIL a measured discrepancy on a particular input (ref/crease.py). FAIL and XPASS (an
-unexpected fix) both exit nonzero.
+    pixels as any other, and there is nothing else.
+See docs/geometry.md, «Точность» for coverage.
 Every number of godot/shaders as Godot writes it into the GLSL it compiles (14 decimals): the same
 float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images paths exit zone tail floor gravity]   (all, or those
-                                                                             checks; -check: all but it)
-With --seed N before them other random draws. A check has to hold on any of them. The known errors
-at the crease are recorded on the default ones."""
-from concurrent.futures import ProcessPoolExecutor
-import copy
-from functools import partial
+   python3 ref/test_gpu.py [numbers profile exit floor gravity]   (all, or those checks;
+                                                                       -check: all but it)
+With --seed N before them other random draws. A check has to hold on any of them."""
 import math
 from itertools import product
-import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -92,7 +55,6 @@ import numpy as np
 import moderngl
 from scipy import optimize
 import app
-import crease
 from geo import Space, shoot, plane_rhs, app_profile, app_lift, leave
 from gravity import Gravity
 from inputs import APP, GODOT, LAYOUT, check_layout
@@ -120,7 +82,7 @@ def godot_literals(src):
 
 # The long one is no whole number: float32 holds 41 itself, and what other lengths lose to rounding
 # would not show.
-STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': crease.PROFILE,
+STANDARD = {'the app': app_profile(), 'h = R': (3.0, 1.0, 1.0), 'crease, h < R': (3.0, 0.4, 1.0),
             'long, h = 40.685': (3.0, 40.685, 1.0)}
 # Hold the cylinder length and random draws fixed while varying both radii.
 PROFILES = STANDARD | {f'r = {r}, R = {R}': (r, R + APP['half_length_m'] - APP['fillet_radius_m'], R)
@@ -137,22 +99,11 @@ SPREAD_EDGE = 2e-3      # radians, two pixels: nearer to where that has no bound
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
-IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
-IMAGE_J = 7                  # the app's throat: images up to at least this one
-PATH_DIRECTION = 1e-4        # radians: a body's table (a tenth of the headset's pixel)
-# radians: the direction light comes in at a body's point by its table (the lighting's only: its rim
-# goes as (1 - n . ray)^3, 3/4 of a step of the ray at most, 2/255 of the colour at this)
-PATH_ARRIVE = 1e-2
-# a body's table's nodes (zone.gdshaderinc) and the images drawn of a body in the zone (renderer.gd)
-ZONE_PL, ZONE_PQ = LAYOUT['ZONE_PL'], LAYOUT['ZONE_PQ']
-ZONE_IMAGES = LAYOUT['ZONE_IMAGES']
-TAIL_STRIPS = LAYOUT['TAIL_STRIPS']
 
 HEADER = '''#version 430
 layout(local_size_x=64) in;
 uniform vec4 g_prof; uniform vec4 g_prof2; uniform vec4 g_tabx; uniform sampler2D g_tab; uniform float g_lift;
 uniform float g_beta;
-uniform sampler2DArray g_paths;     // a body's table (mode 12), slot 0, one eye
 layout(std430, binding=0) buffer In { vec4 inp[]; };
 layout(std430, binding=1) buffer Out { vec4 outp[]; };
 uniform int mode;
@@ -173,7 +124,7 @@ void main() {
 		vec2 sweep = geo_from_origin(a.x, geo_sigma(a.z), a.y, a.w);
 		outp[O] = vec4(sweep, 0.0, 0.0);
 	} else if (mode == 1) {     // Read constants from the compiled shader, including constant expressions.
-		outp[O] = vec4(LOOK_HAZE, ZC_PUSH, ZC_ITEMS, ZC_PARTS);
+		outp[O] = vec4(LOOK_HAZE, 0.0, 0.0, 0.0);
 		outp[O + 1] = vec4(sin (a.x), cos /* built-in */ (a.y), GEO_ITERS, GEO_SPARE);
 		#include_layout_probe
 	} else if (mode == 2) {     // a = (eye l, n), c = (point l, n): direction, search as in mode 6
@@ -216,77 +167,6 @@ void main() {
 		outp[O + 1] = vec4(pos, spread);
 		outp[O + 2] = vec4(dir, 0.0);
 		outp[O + 3] = vec4(pos.xy + max(ft, 0.0) * dir.xy, 0.0, took);
-	} else if (mode == 6) {     // a = (eye l, n), c = (point l, n), (t, alpha), (image): the direction, (len, fell)
-		vec4 e = inp[I + 2];
-		float len, fell; vec4 arr;
-		vec4 d = geo_see_image(a.x, a.yzw, c.x, c.yzw, e.xyz, e.w, int(inp[I + 3].x), len, arr, fell);
-		outp[O] = d;
-		outp[O + 1] = vec4(len, fell, ref_rays, ref_injected);
-	} else if (mode == 11) {    // a = (eye l, n), c = a table's frame, (node i, k): the node
-		vec2 at = zone_path_at(c, int(inp[I + 2].x), int(inp[I + 2].y));
-		outp[O] = zone_path_node(a.x, a.yzw, at.x, at.y);
-	} else if (mode == 12) {    // a = (eye l, n), c = (point l, n), (t, alpha), (image): by g_paths, the direction, (len, fell), arrive
-		vec4 e = inp[I + 2];
-		float len, fell; vec4 arr;
-		vec4 d = zone_path_see(g_paths, 0, 0, a.x, a.yzw, c.x, c.yzw, e.xyz, e.w, int(inp[I + 3].x), len, arr, fell);
-		outp[O] = d;
-		outp[O + 1] = vec4(len, fell, 0.0, 0.0);
-		outp[O + 2] = arr;
-	} else if (mode == 13) {    // a = a body's centre, c = (reach, psi_max): its table's frame
-		outp[O] = zone_path_frame(a, c.x, c.y);
-	} else if (mode == 15) {    // a = (eye l, n), c = a ray there, C, E1, E2, (size, 1 a cube, psi_min): the
-		// tail's first way into the body (zone_tail.gdshaderinc): (hit, y, psi, len), its point, (its
-		// stretch, the band's least and greatest angle off the inward radial, 1 if a tail ray), (the
-		// ray's sigma as the GPU has it)
-		float al = abs(a.x);
-		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
-		vec4 e = inp[I + 5];
-		TailRay z;
-		TailBody q = tail_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], e.x);
-		bool ray = tail_ray(a.x, eye, a.yzw, c, e.z, true, z);
-		float y = 0.0, ang = 0.0, psi = 0.0;
-		int on = 0;
-		bool hit = ray && tail_meet(z, q, e.z, -1e9, 1e9, true, y, ang, psi, on);
-		vec4 P = vec4(0.0), arr = vec4(0.0);
-		float len = 0.0;
-		if (hit) tail_hit(z, y, ang, on, P, arr, len);
-		vec2 band = tail_band(a.x, eye, q, e.z);
-		outp[O] = vec4(hit ? 1.0 : 0.0, y, psi, len);
-		outp[O + 1] = P;
-		outp[O + 2] = vec4(float(on), band, ray ? 1.0 : 0.0);
-		outp[O + 3] = vec4(z.sigma, 0.0, 0.0, 0.0);
-	} else if (mode == 16) {    // as mode 15, and (the first copy, the last, 1 if past the zone too): the
-		// tail looked for among those copies only (a strip's, the band's past the strips: tail_meet),
-		// (hit, y, psi, len); the body's strips (tail_strips): (n0 each side, 1 if on, 1 if outward),
-		// (the sectors' half width, how many strips are drawn each side: tail_apart, 0), then strip k's
-		// (side 0's least and greatest, side 1's), k from 0 to TAIL_STRIPS, as zone_sections' IMAGES
-		// and PATHS passes work them out
-		float al = abs(a.x);
-		vec3 eye = vec3(geo_r(al), sqrt(geo_u(al)), geo_dr(al));
-		vec4 e = inp[I + 5], g = inp[I + 6];
-		TailRay z;
-		TailBody q = tail_body(e.y > 0.5, inp[I + 2], inp[I + 3], inp[I + 4], e.x);
-		bool far = g.z > 0.5;
-		bool ray = tail_ray(a.x, eye, a.yzw, c, e.z, far, z);
-		float y = 0.0, ang = 0.0, psi = 0.0;
-		int on = 0;
-		bool hit = ray && tail_meet(z, q, e.z, g.x, g.y, far, y, ang, psi, on);
-		vec4 P = vec4(0.0), arr = vec4(0.0);
-		float len = 0.0;
-		if (hit) tail_hit(z, y, ang, on, P, arr, len);
-		outp[O] = vec4(hit ? 1.0 : 0.0, y, psi, len);
-		vec3 u;
-		float half_w = tail_sector(a.yzw, q, u);
-		TailStrips ts = tail_strips(a.x, eye, a.yzw, q, half_w, e.z);
-		outp[O + 1] = vec4(ts.n0, ts.on ? 1.0 : 0.0, ts.outward ? 1.0 : 0.0);
-		vec2 sa[TAIL_STRIPS + 1], sb[TAIL_STRIPS + 1];
-		for (int k = 0; k <= TAIL_STRIPS; k++) {
-			vec4 v = ts.on ? vec4(tail_strip(ts, eye, 0, float(k)), half_w < GEO_PI ? tail_strip(ts, eye, 1, float(k)) : vec2(0.0)) : vec4(0.0);
-			outp[O + 3 + k] = v;
-			sa[k] = v.xy;
-			sb[k] = v.zw;
-		}
-		outp[O + 2] = vec4(half_w, float(tail_apart(sa)), float(tail_apart(sb)), 0.0);
 	} else if (mode == 19) {    // a = (eye l, n), c = a ray there: the floor before the ray leaves the zone
 		// (geo_floor): (0 none, 1 in the zone, 2 before it; psi, l, way), (r, wd, exit sheet or 0, turn)
 		float al = abs(a.x);
@@ -322,105 +202,15 @@ void main() {
 		}
 	} else if (mode == 22) {    // a = (r, wd): the |l| there (geo_l_at)
 		outp[O] = vec4(geo_l_at(a.x, a.y));
-	} else if (mode == 9) {     // a = (u, v), c = (en, size), C: a ball's node (l, alpha), t
-		vec3 t;
-		vec4 col = zone_ball_column(a.x, c.xyz, inp[I + 2], c.w, t);
-		vec2 p = zone_ball_vertex(a.y, col, c.xyz, t, inp[I + 2], c.w);
-		outp[O] = vec4(p, 0.0, 0.0);
-		outp[O + 1] = vec4(t, 0.0);
-	} else if (mode == 14) {    // a = (column, columns, rows), c = (en, size), C, E1, E2, E3: a cube's column,
-		// each of its nodes (l, alpha, 1 if killed, 1 if not a number), (t, its span), as zone_sections'
-		// cube passes work them out, here all in one invocation; then (the axis it is built round, the
-		// column's side of a knot: zc_side), the column's t
-		vec4 C = inp[I + 2];
-		ZCube q = zc_cube(C, inp[I + 3], inp[I + 4], inp[I + 5], geo_normal(C), c.w, c.xyz);
-		vec4 near[12];
-		vec2 ends[12];
-		for (int e = 0; e < 12; e++) near[e] = zc_edge_near(q, e, ends[e]);
-		ZAxis ax = zc_axis(q, near, ends);
-		bool turned = ax.en != q.en;
-		q = zc_cube(C, inp[I + 3], inp[I + 4], inp[I + 5], geo_normal(C), c.w, ax.en);
-		ZPieces pcs;
-		for (int e = 0; e < 12; e++) {
-			vec3 pu[ZC_PIECES], pt[ZC_PIECES];
-			vec2 en_;
-			if (turned) near[e] = zc_edge_near(q, e, en_);
-			pcs.n[e] = zc_pieces(q, e, near[e], pu, pt);
-			for (int k = 0; k < ZC_PIECES; k++) {
-				pcs.u[e * ZC_PIECES + k] = pu[k];
-				pcs.t[e * ZC_PIECES + k] = pt[k];
-			}
-		}
-		float th0 = ax.rnd ? 0.0 : geo_atan2(dot(C.xyz, q.a2), dot(C.xyz, q.a1));
-		float kn[ZC_KNOTS];
-		int nk = zc_knots(pcs, ax.rnd, th0, kn);
-		vec3 col = zc_column(a.x, a.y, kn, nk, ax.rnd, th0);
-		ZSeq sq = zc_sequence(q, pcs, ax, col.y);
-		vec3 m;
-		vec3 t = zc_t(q, col.x, m);
-		vec2 pos[ZC_ITEMS];
-		int ne = 0;
-		for (int j = 0; j < ZC_PARTS; j++) {
-			if (j < sq.k) ne += sq.n[j];
-		}
-		for (int j = 0; j < ZC_ITEMS; j++) pos[j] = j < ne ? zc_item(q, pcs, ax, sq.id[j], col.x, t, m) : vec2(0.0);
-		for (int r = 0; r <= int(a.z); r++) {
-			bool kill;
-			float f;
-			int j = zc_row(r, int(a.z), ivec4(sq.k, sq.n[0], sq.n[1], sq.n[2]), f, kill);
-			vec2 p = zc_between(q, pos[j], pos[j + 1], f, sq.k == 0 ? -1 : sq.face[j], t, m);
-			vec3 own = t;
-			bool none = !geo_finite(p.x + p.y);
-			if (!none) p = zc_on_cube(q, p, t, own);
-			outp[O + 2 * r] = vec4(p, kill ? 1.0 : 0.0, none ? 1.0 : 0.0);
-			outp[O + 2 * r + 1] = vec4(own, col.z);
-		}
-		float th_prev = a.x > 0.0 ? zc_column(a.x - 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
-		float th_next = a.x < a.y ? zc_column(a.x + 1.0, a.y, kn, nk, ax.rnd, th0).x : 0.0;
-		outp[O + 2 * int(a.z) + 2] = vec4(ax.en, zc_side(a.x, a.y, ax.rnd, th_prev, col.x, th_next));
-		outp[O + 2 * int(a.z) + 3] = vec4(t, 0.0);
-	} else if (mode == 7 || mode == 8) {    // a = (l0, al0, dl, dal), c = (en, size), t, C, E1, E2, E3: (l, alpha)
-		vec4 e = inp[I + 2], C = inp[I + 3];
-		vec2 p = mode == 7 ? zone_edge_ball(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, c.w)
-				: zone_edge_cube(a.x, a.y, a.z, a.w, c.xyz, e.xyz, C, inp[I + 4], inp[I + 5], inp[I + 6], c.w);
-		outp[O] = vec4(p, 0.0, 0.0);
 	} else if (mode == 17) {    // a = centre, c = (mesh vertex, size), E1, E2: a flat body's vertex
 		vec4 E3;
 		outp[O] = geo_flat_vertex(a, inp[I + 2], inp[I + 3], c.xyz, c.w, E3);
-	} else if (mode == 18) {    // a = section's part counts, c = row, rows
-		float f;
-		bool kill;
-		int j = zc_row(int(c.x), int(c.y), ivec4(a), f, kill);
-		outp[O] = vec4(float(j), f, float(kill), 0.0);
-	} else if (mode == 21) {    // a = a cube's centre, c = (en, size), E1, E2, E3: the axis's point deepest in it and where it goes in and
-		// out, as zc_axis asks for them
-		vec3 nn, a1 = normalize(cross(c.xyz, abs(c.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-		float ce = dot(a.xyz, c.xyz);
-		float al0 = ce >= 0.0 ? 0.0 : GEO_PI;
-		vec2 deep = zone_cube_axis(geo_l_of(vec4(ce * c.xyz, a.w), nn), al0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w);
-		outp[O] = vec4(deep, zone_edge_cube(deep.x, al0, 1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x,
-				zone_edge_cube(deep.x, al0, -1.0, 0.0, c.xyz, a1, a, inp[I + 2], inp[I + 3], inp[I + 4], c.w).x);
-	} else if (mode == 4) {     // a = a ball's centre, c = (direction in its tangent frame, radius): projected point
-		vec4 N = geo_normal(a);
-		vec4 e1 = vec4(0.0, 0.0, 0.0, 1.0) - N.w * N;
-		if (length(e1) < 0.5) e1 = vec4(0.0, 1.0, 0.0, 0.0) - N.y * N;
-		e1 = normalize(e1);
-		vec4 e2 = vec4(0.0, 1.0, 0.0, 0.0) - N.y * N; e2 -= dot(e2, e1) * e1;
-		if (length(e2) < 0.5) { e2 = vec4(1.0, 0.0, 0.0, 0.0) - N.x * N; e2 -= dot(e2, e1) * e1; }
-		e2 = normalize(e2);
-		vec4 x = c.w * (c.x * e1 + c.y * e2 + c.z * -geo_cross4(e1, e2, N));
-		vec4 P = geo_onto(a + x, N);
-		for (int k = 0; k < 2; k++) {
-			float cc = dot(P - a, N);
-			P = geo_onto(a + x * (sqrt(max(c.w * c.w - cc * cc, 0.0)) / c.w), N);
-		}
-		outp[O] = P;
 	}
 }'''
 
 
 def shader_source(*, faults=False, shaders=SHADERS):
-    files = ('layout', 'geo', 'look', 'zone', 'zone_cube', 'zone_tail', 'zone_way')
+    files = ('layout', 'geo', 'look', 'zone_way')
     geometry = '\n'.join((shaders / f'{name}.gdshaderinc').read_text() for name in files)
     diagnostic = Path(__file__).with_name('diagnostics.glsl').read_text()
     # Ask for every name in the CPU layout. Only the shader supplies the values.
@@ -436,7 +226,6 @@ class Gpu:
         self.ctx = ctx
         p = self.prog = ctx.compute_shader(shader_source(faults=faults, shaders=shaders))
         p['g_tab'] = 0
-        p['g_paths'] = 1           # a unit of its own: two samplers of different types on one unit stop the run
         for name in ('g_prof', 'g_prof2', 'g_lift', 'g_tabx'):
             p[name] = uploads[name]
         height, width, channels = uploads['g_tab'].shape
@@ -458,18 +247,11 @@ class Gpu:
         check_layout(LAYOUT)
         # Where haze leaves less than half an 8-bit step of the floor's colour, its position is invisible.
         self.floor_seen = float(limits[0]) * np.log(2 * 255)
-        self.zc_push = float(limits[1])
-        self.zc_items, self.zc_parts = map(int, limits[2:])
         self.iters, self.spare = map(int, trig[2:])
 
-    def run(self, mode, rows, in_per=2, out_per=1, paths=None):
-        """paths: a body's table, (ZONE_PL, ZONE_PQ + 1, 4) float32, as g_paths (mode 12)."""
-        if mode not in range(23):
+    def run(self, mode, rows, in_per=2, out_per=1):
+        if mode not in (0, 1, 2, 3, 5, 6, 10, 17, 19, 20, 22):
             raise ValueError(f'unknown GPU mode {mode!r}')
-        if paths is not None:
-            self.paths = self.ctx.texture_array((ZONE_PQ + 1, ZONE_PL, 1), 4, dtype='f4', data=np.ascontiguousarray(paths, 'f4').tobytes())
-            self.paths.filter = (moderngl.NEAREST, moderngl.NEAREST)
-            self.paths.use(1)
         rows = np.asarray(rows, 'f4').reshape(-1, 4 * in_per)
         n = len(rows)
         rows = np.vstack([rows, np.zeros(((-n) % 64, 4 * in_per), 'f4')])
@@ -507,65 +289,15 @@ def frame(rng):
     return en, unit(t - np.dot(t, en) * en)
 
 
+def frame_of(en):
+    """Two units orthogonal to it and to one another."""
+    a = unit(np.cross(en, np.eye(3)[np.argmin(np.abs(en))]))
+    return a, np.cross(en, a)
+
+
 def check(name, ok, detail):
     print(('PASS ' if ok else 'FAIL ') + name + '  ' + detail, flush=True)
     return ok
-
-
-def check_samples(name, metrics, errors, inputs, known, issue, describe, detail=''):
-    """Apply the ordinary limits first. Only the recorded input AND metric can be an XFAIL.
-    A missing example, a larger error or an unexpected fix all require reviewing the baseline."""
-    labels, limits = zip(*metrics)
-    errors = np.asarray(errors, float)
-    if not len(errors):
-        print(f'FAIL {name}: no samples')
-        return 1
-    bad = ~np.isfinite(errors) | (errors > limits)
-    link = f'https://github.com/pomid0rko0/steam-frame-wromhole/issues/{issue}'
-    expected = np.zeros_like(errors)
-    fails = 0
-    for i, (key, *measurements) in known.items():
-        if i >= len(errors) or crease.fingerprint(inputs(i)) != key:
-            print(f'FAIL {name}: sample {i} missing or changed  {link}')
-            fails += 1
-        else:
-            expected[i] = measurements
-    recorded = expected > 0
-    fixed = recorded & ~bad
-    # Round deltas so a sub-microradian drift has the same effect on either
-    # side of a rounding boundary. Counts are integers and stay exact.
-    grew = np.round(errors - expected, 6) > 0
-    worse = bad & (~recorded | ~np.isfinite(errors) | grew)
-    known_bad = bad & ~worse
-    clean = ~(bad | recorded).any(axis=1)
-    if clean.any():
-        maxima = ', '.join(f'{label} {x:.3g}' for label, x in zip(labels, errors[clean].max(axis=0)))
-        print(f'PASS {name}: {clean.sum()}/{len(errors)} samples within limits  max {maxima}{detail}')
-    if known_bad.any():
-        print(f'XFAIL {name}: {known_bad.any(axis=1).sum()}/{len(errors)} samples  {link}')
-        for j, (label, limit) in enumerate(metrics):
-            idx = np.flatnonzero(known_bad[:, j])
-            if len(idx):
-                k = idx[errors[idx, j].argmax()]
-                print(f'    {label}: {len(idx)} affected, worst {errors[k, j]:.12g} '
-                      f'(limit {limit:g}, recorded {expected[k, j]:.12g}, sample {k})')
-                if len(idx) > 1:
-                    for start in range(0, len(idx), 6):
-                        print('      ' + ', '.join(f'{i}={errors[i, j]:.8g}' for i in idx[start:start + 6]))
-    for status, mask in [('FAIL', worse), ('XPASS', fixed)]:
-        indices = np.flatnonzero(mask.any(axis=1))
-        if not len(indices):
-            continue
-        fails += 1
-        ref = f'  {link}' if (recorded & mask).any() else ''
-        print(f'{status} {name}: {len(indices)}/{len(errors)} samples{ref}')
-        for i in indices[:8]:
-            what = []
-            for j in np.flatnonzero(mask[i]):
-                baseline = f', recorded {expected[i, j]:.12g}' if recorded[i, j] else ''
-                what.append(f'{labels[j]} {errors[i, j]:.12g} (limit {limits[j]:g}{baseline})')
-            print(f'    sample {i}, {", ".join(what)}  {describe(i)}')
-    return fails
 
 
 def search_trials(gpu, trials, clean=None):
@@ -648,32 +380,6 @@ def profile_checks(name, S, gpu, gpu_nan, rng):
     nan = int((~np.isfinite(o[:, :3]).all(1)).sum())
     fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
                        f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
-    # A ball projected onto the space along its normal, including in the curved zone.
-    # Keep the draws used by flat_checks when this whole check was off. Fill the
-    # old |l| < 0.5 gap separately, including on the smooth h = R throat.
-    if S.th0 > 0:
-        rng = copy.deepcopy(rng)
-    extra_rng = rng.spawn(1)[0]
-    target = crease.matches(S)
-    rows = [crease.BALL] if target else []
-    for k in range(400):
-        l = rng.uniform(-S.L - 2, S.L + 2)
-        r = extra_rng if S.Lc == 0 and abs(l) < 0.5 else rng
-        n = unit(r.normal(size=3)); n[2] = abs(n[2])
-        C = np.r_[float(S.r(l)) * n, float(S.w(l))]
-        m = unit(r.normal(size=3))
-        radius = r.uniform(0.05, 0.4)
-        rows.append([*C, *m, radius])
-    label = f'{name}: a ball projected by geo_onto'
-    # Measure the actual point in float64, without asking the shader for its own SDF.
-    P = gpu.run(4, rows).astype(float)
-    rows = np.array(rows)
-    chord = np.abs(np.linalg.norm(P - rows[:, :4], axis=1) - rows[:, 7])
-    l = np.array([l_of(S, p) for p in P])
-    surface = np.hypot(np.linalg.norm(P[:, :3], axis=1) - S.r(l), P[:, 3] - S.w(l))
-    fails += check_samples(label, [('chord m', CHORD), ('surface m', CHORD)], np.c_[chord, surface],
-                           lambda i: rows[i], crease.PROJECTION if target else {}, 118,
-                           lambda i: f'centre, direction, radius {rows[i]}')
     return fails
 
 
@@ -727,186 +433,6 @@ def launch_rmin(S, re, rng):
         return None
     a = np.arcsin(b / re)
     return a if rng.uniform() < 1 / 3 else np.pi - a
-
-
-def image_of(phi):
-    """The image a turn phi >= 0 in the plane reaches: (j, alpha, the plane's side: +1 toward t, -1)."""
-    k = np.floor(phi / (2 * np.pi))
-    a = phi - 2 * np.pi * k
-    return (int(2 * k), a, 1.0) if a <= np.pi else (int(2 * k) + 1, 2 * np.pi - a, -1.0)
-
-
-def image_checks(name, S, gpu, gpu_nan, rng):
-    """Every image: points along long shot rays, each of the image its turn makes it."""
-    fails = 0
-    places = eye_places(S)
-
-    def far(s, y):
-        return abs(y[0]) - (S.L + 30.0)
-    far.terminal, far.direction = True, 1
-    rows, cases = [], []
-    shots = 0
-    while len(rows) < 1200:
-        el = float(np.float32(eye_at(places, rng)))
-        side = 1.0 if el >= 0 else -1.0
-        kind = shots % 3
-        radial = shots % 10 == 9
-        shots += 1
-        alpha = launch_rmin(S, float(S.r(el)), rng) if kind == 2 else launch(rng, kind == 1)
-        if alpha is None:
-            alpha = launch(rng, True)
-        if radial:
-            alpha = float(rng.choice([0.0, np.pi]))
-        sol = shoot(S, el, alpha, smax=IMAGE_S, events=[far], max_step=0.2)
-        s_end = sol.t[-1]
-        if s_end < 0.2:
-            continue
-        en, t = frame(rng)
-        D = np.r_[side * np.cos(alpha), np.sin(alpha) * t]
-        phi0, phi1 = sol.sol(0.05)[2], sol.y[2, -1]
-        j0, j1 = image_of(phi0)[0], image_of(phi1)[0]
-        for j in rng.permutation(np.arange(j0, j1 + 1))[:6] if not radial else [0] * 4:
-            k, odd = divmod(int(j), 2)
-            lo, hi = max(2 * np.pi * k + np.pi * odd, phi0), min(2 * np.pi * k + np.pi * (odd + 1), phi1)
-            edge = rng.uniform() < 0.25 and lo > phi0     # a point on the axis: a turn of a whole number of pi
-            if hi - lo > 1e-9:
-                target = lo if edge else rng.uniform(lo, hi)
-                s = optimize.brentq(lambda s: sol.sol(s)[2] - target, 0.05, s_end, xtol=1e-13)
-            else:
-                s = rng.uniform(0.05, s_end)
-            lp, vl, phi = sol.sol(s)
-            jj, a, sg = image_of(phi)
-            if edge or radial:
-                a = 0.0 if a < 0.5 * np.pi else np.pi
-            ti = sg * t
-            rows.append([el, *en, lp, *(np.cos(a) * en + np.sin(a) * ti), *ti, a, jj, 0, 0, 0])
-            cases.append((D, s, jj))
-    o = gpu.run(6, rows, in_per=4, out_per=2)
-    js = np.array([c[2] for c in cases])
-    derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
-    lerr = np.array([abs(g[0] - s) / (1e-3 + LENGTH_REL * s) for (D, s, j), g in zip(cases, o[1::2])])
-    rays, bad = search_trials(gpu, o[1::2, 1:])
-    fell = np.count_nonzero(bad)
-    searched = rays[rays > 0]
-    enough = name != 'the app' or (js >= IMAGE_J).sum() >= 20
-    worst = int(np.argmax(derr))
-    fails += not check(f'{name}: every image (geo_see_image)', derr.max() <= DIRECTION and lerr.max() <= 1 and fell == 0 and enough,
-                       f'direction off by {derr.max():.1e} rad at most (median {np.median(derr):.0e}; the worst image {js[worst]}), length {lerr.max():.2f} of the limit, '
-                       f'{fell} with a ray not finite ({len(rows)} points along {shots} rays, images 0 to {js.max()}: {(js >= 2).sum()} past the first turn, '
-                       f'{(js >= IMAGE_J).sum()} from the {IMAGE_J}th; {len(searched)} searched, in {searched.mean():.1f} rays on average, {int(searched.max())} at most)')
-    for k in [k for k in np.argsort(-np.maximum(derr / DIRECTION, lerr)) if derr[k] > DIRECTION or lerr[k] > 1][:8]:
-        r, (D, s, j), g = rows[k], cases[k], o[2 * k:2 * k + 2]
-        print(f'    point {k}: eye l {r[0]!r}, n {tuple(r[1:4])}; point l {r[4]!r}, n {tuple(r[5:8])}; t {tuple(r[8:11])}, alpha {r[11]!r}, image {j}: '
-              f'GPU direction {tuple(g[0])}, length {g[1][0]!r}; the shot ray\'s {tuple(D)}, {s!r} ({derr[k]:.1e} rad off, length {lerr[k]:.2f} of the limit)')
-    o = gpu_nan.run(6, rows, in_per=4, out_per=2)
-    derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
-    _, bad = search_trials(gpu_nan, o[1::2, 1:], rays)
-    stand_in = np.count_nonzero(bad == 1)
-    nan = int((~(np.isfinite(o[0::2]).all(1) & np.isfinite(o[1::2, 0]))).sum())
-    fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
-                       f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
-    return fails
-
-
-def path_bodies(S, rng, psi_max):
-    """Body tables to check, each with points (launch, distance, state) from the ODE."""
-    places = eye_places(S)
-
-    def far(s, y):
-        return abs(y[0]) - (S.L + 30.0)
-    far.terminal, far.direction = True, 1
-
-    def trace(el, alpha):
-        sol = shoot(S, el, alpha, smax=IMAGE_S, events=[far], max_step=0.2)
-        if not sol.success:
-            raise RuntimeError(f'path from {el} at {alpha}: {sol.message}')
-        return sol
-
-    if crease.matches(S):
-        for el, lc, reach, en, t, m, rays in crease.RAYS:
-            points = [(a, s, trace(el, a).sol(s)) for a, s in rays]
-            yield el, lc, reach, np.array(en), np.array(t), np.array(m), points
-
-    while True:
-        el = float(np.float32(eye_at(places, rng)))
-        # the body: before the eye (held, or at the eyes), across an end of the cylinder or of the
-        # zone, anywhere in it or reaching into it; the toys' sizes (a ball's radius, 1.8 a cube's half)
-        u = rng.uniform()
-        if u < 0.35:
-            lc = el + rng.uniform(-1.0, 1.0)
-        elif u < 0.6:
-            lc = rng.choice([-1, 1]) * rng.choice([S.Lc, S.L]) + rng.uniform(-0.3, 0.3)
-        else:
-            lc = rng.uniform(-(S.L + 0.6), S.L + 0.6)
-        reach = float(rng.choice([0.04, 0.1, 0.2, 0.25, 0.35, 0.4, 1.8 * 0.1, 1.8 * 0.15, 1.8 * 0.3]))
-        en, t = frame(rng)
-        m = unit(rng.normal(size=3))
-        l0, l1 = lc - (1.1 * reach + 0.01), lc + (1.1 * reach + 0.01)     # the l the table holds (zone_path_frame)
-        points = []
-        for shot in range(12):
-            kind = shot % 3
-            alpha = launch_rmin(S, float(S.r(el)), rng) if kind == 2 else launch(rng, kind == 1)
-            if alpha is None:
-                alpha = launch(rng, False)
-            sol = trace(el, alpha)
-            s = np.linspace(0.05, sol.t[-1], 6000)      # from 5 cm, as image_checks
-            y = sol.sol(s)
-            inb = np.nonzero((y[0] >= l0) & (y[0] <= l1) & (y[2] <= psi_max))[0]
-            if len(inb) == 0:
-                continue
-            for q in rng.choice(inb, min(6, len(inb)), replace=False):
-                points.append((alpha, s[q], y[:, q]))
-        if points:
-            yield el, lc, reach, en, t, m, points
-
-
-def path_checks(name, S, gpu, rng):
-    """A body's table of the ways from an eye (zone_path_see): bodies about eyes as image_checks puts
-    them, points along shot rays through each, every image up to the last drawn."""
-    psi_max = np.pi * ZONE_IMAGES
-    rows, cases = [], []
-    for bodies, (el, lc, reach, en, t, m, points) in enumerate(path_bodies(S, rng, psi_max), 1):
-        side = 1.0 if el >= 0 else -1.0
-        C = np.r_[float(S.r(lc)) * m, float(S.w(lc))]
-        f = gpu.run(13, [[*C, reach, psi_max, 0, 0]])[0].astype(float)
-        nodes = [[el, *en, *f, i, k, 0, 0] for i in range(ZONE_PL) for k in range(ZONE_PQ)]
-        tab = np.zeros((ZONE_PL, ZONE_PQ + 1, 4), 'f4')
-        tab[:, :ZONE_PQ] = gpu.run(11, nodes, in_per=3).reshape(ZONE_PL, ZONE_PQ, 4)
-        tab[0, ZONE_PQ] = f
-        brows, bcases = [], []
-        for alpha, s, (lp, vl, phi) in points:
-            D = np.r_[side * np.cos(alpha), np.sin(alpha) * t]
-            b = float(S.r(el)) * np.sin(alpha)
-            jj, a, sg = image_of(phi)
-            ti = sg * t
-            brows.append([el, *en, lp, *(np.cos(a) * en + np.sin(a) * ti), *ti, a, jj, 0, 0, 0])
-            # the way it comes in: dl/ds along d/dl, b / r toward growing angle (R^4)
-            pn = np.cos(phi) * en + np.sin(phi) * t
-            tau = np.cos(phi) * t - np.sin(phi) * en
-            A = np.r_[vl * float(S.dr(lp)) * pn + b / float(S.r(lp)) * tau, vl * float(S.dw(lp))]
-            bcases.append((D, s, jj, A))
-        o = gpu.run(12, brows, in_per=4, out_per=3, paths=tab)
-        for r, c, d, g, ar in zip(brows, bcases, o[0::3], o[1::3], o[2::3]):
-            rows.append([*r, *C, reach])
-            cases.append((*c, d, g, reach, lc, ar))
-        if len(rows) >= 1500:
-            break
-    derr = np.array([angle(d, D) if d.any() else np.inf for D, s, j, A, d, g, reach, lc, ar in cases])
-    lerr = np.array([abs(g[0] - s) / (1e-3 + LENGTH_REL * s) for D, s, j, A, d, g, reach, lc, ar in cases])
-    aerr = np.array([angle(ar, A) if ar.any() else np.inf for D, s, j, A, d, g, reach, lc, ar in cases])
-    js = np.array([c[2] for c in cases])
-    near = np.array([c[1] for c in cases]) < 1.0
-
-    def describe(i):
-        r, (D, s, j, A, d, g, reach, lc, ar) = rows[i], cases[i]
-        return (f'eye l {r[0]:.7g}, body l {lc:.7g}, reach {reach}, point l {r[4]:.7g}, alpha {r[11]:.7g}, image {j}: '
-                f'GPU {d}, length {g[0]:.7g}, arrives {ar}; shot {D}, length {s:.7g}, arrives {A}')
-
-    return check_samples(f"{name}: the paths by a body's table (zone_path_see)",
-                         [('direction rad', PATH_DIRECTION), ('length / limit', 1), ('arrival rad', PATH_ARRIVE)],
-                         np.c_[derr, lerr, aerr], lambda i: rows[i], crease.PATHS if crease.matches(S) else {},
-                         145, describe, f' ({len(rows)} points of {bodies} bodies, {near.sum()} nearer than 1 m, '
-                         f'images 0 to {js.max()}: {(js >= 2).sum()} past the first turn)')
 
 
 class Exit:
@@ -1548,11 +1074,6 @@ def reference_vs_dop853(S, rows):
     return worst
 
 
-def zone_point(S, l, a, en, t):
-    """The point (l, alpha) of the half-surface toward t, R^4 (zone.gdshaderinc's zone_point)."""
-    return np.r_[float(S.r(l)) * (np.cos(a) * en + np.sin(a) * t), float(S.w(l))]
-
-
 def l_of(S, P):
     """l at the point of the space nearest P in R^4. Project in (rho, |w|),
     where the profile consists of a flat ray, a circular arc and possibly a cylinder."""
@@ -1570,486 +1091,6 @@ def l_of(S, P):
     return sw * (S.Lc + S.R * max(theta - S.th0, 0.0))
 
 
-def zone_body(S, rng, extra_rng, ball, axis_share=0.2):
-    """A ball or a cube on the cylinder, the fillet, across the zone's edge or out of it, and an eye's
-    axis en through the centre (t, m: a half-surface's direction and its normal, toward the body's
-    centre): (C, E, size, en, t, m, axis), and whether the body belongs to the extra sample."""
-    where = rng.integers(4)
-    size = rng.uniform(0.05, 0.5) if ball else rng.uniform(0.05, 0.4)
-    if where == 0:          # the cylinder (or round the crease, the photon sphere)
-        lc = rng.uniform(-1, 1) * max(S.Lc - 0.6, 0.5)
-    elif where == 1:        # the fillet
-        lc = rng.choice([-1, 1]) * rng.uniform(S.Lc, S.L)
-    elif where == 2:        # across the zone's edge
-        lc = rng.choice([-1, 1]) * (S.L + rng.uniform(-size, size))
-    else:                   # out
-        lc = rng.choice([-1, 1]) * rng.uniform(S.L + 1, S.L + 10)
-    # Complete the formerly discarded draws on a separate stream so none of the
-    # original bodies, near_axis_cube reproducers or coverage points are displaced.
-    extra = S.th0 > 0 and abs(lc) < 2 * size
-    if extra:
-        rng = extra_rng
-    en, t = frame(rng)
-    m = np.cross(en, t)
-    r_c = float(S.r(lc))
-    axis = rng.uniform() < axis_share       # the eye's axis through the body: the half-surfaces round it
-    ac = rng.choice([rng.uniform(0, 0.5), rng.uniform(np.pi - 0.5, np.pi)]) * size / r_c if axis else rng.uniform(0, np.pi)
-    beta = rng.uniform(-0.8, 0.8) * size / r_c
-    nc = np.cos(beta) * (np.cos(ac) * en + np.sin(ac) * t) + np.sin(beta) * m
-    C = np.r_[r_c * nc, float(S.w(lc))]
-    # a frame of the space's tangent space at C
-    dr, dw = float(S.dr(lc)), float(S.dw(lc))
-    a1 = unit(np.cross(nc, rng.normal(size=3)))
-    T = [np.r_[dr * nc, dw], np.r_[a1, 0.0], np.r_[np.cross(nc, a1), 0.0]]
-    Q = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-    E = [sum(Q[i, j] * T[j] for j in range(3)) for i in range(3)]
-    return (C, E, size, en, t, m, axis), extra
-
-
-def zone_checks(name, S, gpu, rng):
-    """Where a line of a half-surface from an inner point leaves a ball or a cube."""
-    fails = 0
-    extra_rng = rng.spawn(1)[0]
-    for ball in (True, False):
-        rows = []
-        regular = 0
-        while regular < 60:
-            body, extra = zone_body(S, rng, extra_rng, ball)
-            C, E, size, en, t, m, axis = body
-            if axis:
-                ce = C[:3] @ en
-                l0 = l_of(S, np.r_[ce * en, C[3]])
-                al0, dsg = (0.0, 1.0) if ce >= 0 else (np.pi, -1.0)
-            else:
-                cq = C[:3] - (C[:3] @ m) * m
-                al0 = np.arctan2(cq @ t, cq @ en)
-                l0 = l_of(S, np.r_[cq, C[3]])
-                dsg = 0.0
-            X0 = zone_point(S, l0, al0, en, t)
-            if outside(ball, X0, C, E, size) > -1e-3:
-                continue
-            r0 = float(S.r(l0))
-            regular += int(not extra)
-            for k in range(25):
-                phi = (extra_rng if extra else rng).uniform(0, np.pi if axis else 2 * np.pi)
-                dl, dal = np.cos(phi), (dsg if axis else 1.0) * np.sin(phi) / r0
-                rows.append([l0, al0, dl, dal, *en, size, *t, 0.0, *C, *E[0], *E[1], *E[2]])
-        rows = np.asarray(rows, 'f4')
-        o = gpu.run(7 if ball else 8, rows, in_per=7)
-        errors = []
-        for row, g in zip(rows.astype(float), o):
-            l0, al0, dl, dal = row[0:4]
-            en, size, t = row[4:7], row[7], row[8:11]
-            C, E = row[12:16], [row[16:20], row[20:24], row[24:28]]
-            l, a = float(g[0]), float(g[1])
-            r0 = float(S.r(l0))
-            # the line's own first way out (float64), and the GPU's point against it in (l, r0 alpha)
-            rho1 = first_out(S, ball, row)
-            v = np.array([dl, r0 * dal])
-            w = np.array([l - l0, r0 * (a - al0)])
-            rho = (w @ v) / (v @ v)
-            dist = abs(w[0] * v[1] - w[1] * v[0]) / np.linalg.norm(v)
-            e = abs(outside(ball, zone_point(S, l, a, en, t), C, E, size))
-            errors.append((e, dist, abs(rho - rho1)))
-        body = 'ball' if ball else 'cube'
-        known = crease.BALL_LINES if ball and crease.matches(S) else {}
-        fails += check_samples(f'{name}: where a line leaves a {body} in the zone (zone_edge_{body})',
-                               [('surface m', CHORD), ('line m', 1e-4), ('first exit m', 1e-3)],
-                               errors, lambda i: rows[i], known, 118,
-                               lambda i: f'{line_text(rows[i])}: GPU (l, alpha) {o[i, :2]}',
-                               f' ({len(rows)} lines from {len(rows) // 25} inner points)')
-    return fails
-
-
-MESHES = ((64, 48), (64, 12))   # the zone bodies' meshes: Renderer's ZONE_AZIMUTHS, ZONE_ROUND, ZONE_ROUND_COARSE
-ON_FACE = 2e-4                  # a share of a cube's half size: a vertex this near a face's plane is on it
-ASIDE = 0.05                    # radians round the axis: a node of a cube's off its column (ZC_ASIDE), half a column's step
-COVER = 400                     # points at random on each face of a cube that its mesh must cover
-# issue #147's cubes, on the app's throat (docs/issues/147 on the branch docs/issue-media, repro.gd's
-# log): the axis 1e-4 rad off a corner, 1e-3 rad off a face's point, 1e-4 rad off a corner, through a
-# corner. C, E1, E2, E3, the half size, the eye's direction from the centre
-ISSUE_147 = (
-    ((2.969605684, 0.238620833, 0.352848709, 1.871206522), (-0.035447560, 0.193725392, 0.167319223, -0.966032267),
-     (-0.105392635, 0.931379139, 0.257130325, 0.235178977), (-0.088295490, -0.297786236, 0.944486499, 0.107110150), 0.25,
-     (0.999947369, 0.009940772, 0.002540309)),
-    ((2.955003500, -0.376517773, 0.355231017, -1.541054130), (0.118200965, 0.947049677, 0.020540997, 0.297831506),
-     (-0.063462868, -0.289088637, 0.221506521, 0.929158270), (-0.108506903, 0.061425351, 0.967725158, -0.219000593), 0.3,
-     (0.999943316, -0.010646766, 0.000235083)),
-    ((2.970422268, 0.376555264, -0.186543465, -0.707098782), (0.125366583, -0.978970706, 0.020129848, 0.159669697),
-     (-0.000038873, 0.158904359, 0.320144147, 0.933947086), (-0.062486708, 0.024717567, -0.945111692, 0.319763064), 0.3,
-     (0.999962211, 0.008213704, 0.002850926)),
-    ((2.980897903, 0.333923757, 0.052381247, 1.610111237), (-0.007974274, 0.001796874, 0.442342788, -0.896808863),
-     (-0.104284145, 0.964974403, -0.217015311, -0.104180135), (-0.041899271, 0.237553492, 0.870018721, 0.429977298), 0.25,
-     (0.999943137, 0.010663752, -0.000186108)))
-
-# cubes of the flight at the throat (issue #77) that lost up to three faces, for a picture: the axis goes through them
-# by a corner or an edge where the space curves, and zone_cube_axis said that it does not
-HOLLOW = (
-    ((3.825427532, 0.126773179, 0.310519129, 4.987133503), (-0.952965200, 0.252516150, 0.071734212, -0.151482910),
-     (-0.001319289, -0.271783829, 0.962295294, 0.010938071), 0.3, (0.999943137, 0.010500097, -0.001873189)),
-    ((3.162171841, 0.266375750, -0.217581943, -4.573539257), (0.057305478, -0.979798853, 0.183892965, 0.053792402),
-     (-0.545241892, 0.061447907, 0.265407622, 0.792776287), 0.3, (0.999981880, 0.005873521, 0.001342451)),
-    ((2.997621775, -0.115188979, -0.047679130, -4.020637035), (-0.024356324, 0.001287194, -0.849148095, 0.527591348),
-     (0.009431856, 0.007397504, -0.527897537, -0.849223495), 0.15, (0.999943137, 0.010616901, 0.001019187)),
-    ((3.228721857, -0.189335331, 0.229207382, 4.652695656), (0.350977123, -0.781755149, -0.274709344, 0.436129332),
-     (0.057520363, 0.337173551, -0.939089060, -0.033425182), 0.3, (0.999978960, -0.006129923, -0.002123313)))
-
-
-def issue_cubes(cubes):
-    """Fixed cubes in zone_body's form."""
-    return [(np.array(C), [np.array(E1), np.array(E2), np.array(E3)], size, unit(np.array(en)), None, None, True)
-            for C, E1, E2, E3, size, en in cubes]
-
-
-def mesh_triangles(cols, rws):
-    """Renderer._zone_mesh's triangles, each as its three nodes (column, row): [T, 3, 2]."""
-    i, j = np.meshgrid(np.arange(cols), np.arange(rws), indexing='ij')
-    i, j = i.ravel(), j.ravel()
-    a = np.stack([np.stack([i, j], -1), np.stack([i + 1, j], -1), np.stack([i, j + 1], -1)], 1)
-    b = np.stack([np.stack([i, j + 1], -1), np.stack([i + 1, j], -1), np.stack([i + 1, j + 1], -1)], 1)
-    return np.concatenate([a, b])
-
-
-def cube_mesh_faults(S, C, E, size, en, x, A, T, kill, rng):
-    """A cube's mesh (its nodes' box coordinates x [cols + 1, rows + 1, 3] in half sizes, alpha A,
-    their half-surfaces' t, the killed ones; round the axis en) against the cube: the triangles with
-    area in the picture (not all on one half-surface, not all killed) not all on one face (ON_FACE);
-    and of COVER points at random on each face how many no triangle on that face holds. First in the
-    face's own coordinates, exact but for the two columns of a knot: there the section at one azimuth
-    twice, as each span's rows have it, two polylines inscribed in one curve, apart in the box but on
-    one line in the picture. So a point none holds there is looked for again in (theta, alpha) round
-    the axis, where those two columns meet on that line: a fault only if no triangle of its face is
-    within DIRECTION of it there (the angle from the axis, and sin alpha times the azimuth): what is
-    left between a face's outline and its chords. Returns the triangles across, the points uncovered,
-    those checked again, and the box points without an image on the space."""
-    cols, rws = x.shape[0] - 1, x.shape[1] - 1
-    TR = mesh_triangles(cols, rws)
-    X = x[TR[..., 0], TR[..., 1]]
-    Ts = T[TR[..., 0], TR[..., 1]]
-    one = np.abs(Ts - Ts[:, :1]).max((1, 2)) < 1e-6
-    fin = np.isfinite(X).all((1, 2))
-    area = np.linalg.norm(np.cross(X[:, 1] - X[:, 0], X[:, 2] - X[:, 0]), axis=-1)
-    live = ~one & ~kill[TR[..., 0], TR[..., 1]].all(1) & (~fin | (area >= 1e-9))
-    on = np.stack([(np.abs(X[:, :, f // 2] - (1 if f % 2 else -1)) < ON_FACE).all(1) for f in range(6)], 1)
-    across = int((live & (~fin | ~on.any(1))).sum())
-    # (theta, alpha): the columns' azimuths in order, unwrapped
-    a1 = unit(np.cross(en, [0, 0, 1.0] if abs(en[2]) < 0.9 else [1.0, 0, 0]))
-    a2 = np.cross(en, a1)
-    th = np.unwrap(np.arctan2(T[:, 0] @ a2, T[:, 0] @ a1))
-    V = np.stack([np.broadcast_to(th[:, None], A.shape), A], -1)[TR[..., 0], TR[..., 1]]
-    N = normal4(S, C)
-    uncovered, again, missing = 0, 0, 0
-    for f in range(6):
-        a = f // 2
-        ix = [(a + 1) % 3, (a + 2) % 3]
-        sel = live & fin & on[:, f]
-        p = rng.uniform(-1, 1, (COVER, 2))
-        box = np.empty((COVER, 3))
-        box[:, a] = 1 if f % 2 else -1
-        box[:, ix] = p
-        points, exists = onto(S, C + size * (box @ E), N)
-        missing += int((~exists).sum())
-        held = in_triangles(X[sel][:, :, ix], p)
-        for point in points[exists & ~held]:
-            n = unit(point[:3])
-            tq = np.arctan2(n @ a2, n @ a1)
-            tq += 2 * np.pi * np.round((th[0] - tq) / (2 * np.pi))
-            aq = np.arccos(np.clip(n @ en, -1.0, 1.0))
-            # the face's triangles there, the azimuth scaled to an angle at the point; the point the
-            # nearest turn of its azimuth to each
-            W = V[sel].copy()
-            W[..., 0] = W[..., 0] - tq
-            W[..., 0] -= 2 * np.pi * np.round(W[..., 0].mean(1, keepdims=True) / (2 * np.pi))
-            W[..., 0] *= np.sin(aq)
-            W[..., 1] -= aq
-            d = triangles_distance(W)
-            again += 1
-            uncovered += d > DIRECTION
-    return across, uncovered, again, missing
-
-
-def knot_sides(T0):
-    """Each column's side of a knot (zc_side) from its half-surface's t [cols + 1, 3]: +1 the first
-    of two on one (t the same to the bit), -1 the second; round the axis (the first and last t a
-    hair apart) the last +1 and the first -1."""
-    cols = len(T0) - 1
-    same = np.all(T0[1:] == T0[:-1], -1)
-    rnd = np.abs(T0[0] - T0[cols]).max() < 1e-5
-    side = np.zeros(cols + 1)
-    for c in range(cols + 1):
-        if c < cols and same[c]:
-            side[c] = 1.0
-        elif c > 0 and same[c - 1]:
-            side[c] = -1.0
-        elif rnd and c in (0, cols):
-            side[c] = 1.0 if c == cols else -1.0
-    return side
-
-
-def in_triangles(T2, p):
-    """Which of the points p [n, 2] some triangle of T2 [m, 3, 2] holds."""
-    v0, v1, v2 = T2[None, :, 1] - T2[None, :, 0], T2[None, :, 2] - T2[None, :, 0], p[:, None, :] - T2[None, :, 0]
-    den = v0[..., 0] * v1[..., 1] - v0[..., 1] * v1[..., 0]
-    with np.errstate(divide='ignore', invalid='ignore'):
-        u = (v2[..., 0] * v1[..., 1] - v2[..., 1] * v1[..., 0]) / den
-        w = (v0[..., 0] * v2[..., 1] - v0[..., 1] * v2[..., 0]) / den
-        return ((u >= -1e-6) & (w >= -1e-6) & (u + w <= 1 + 1e-6)).any(1)
-
-
-def triangles_distance(W):
-    """The distance from the origin to the nearest of the triangles W [m, 3, 2] (0 inside one)."""
-    if len(W) == 0:
-        return np.inf
-    if in_triangles(W, np.zeros((1, 2)))[0]:
-        return 0.0
-    P0, P1 = W, np.roll(W, -1, axis=1)
-    e = P1 - P0
-    s = np.clip(-(P0 * e).sum(-1) / np.maximum((e * e).sum(-1), 1e-300), 0.0, 1.0)
-    return float(np.linalg.norm(P0 + s[..., None] * e, axis=-1).min())
-
-
-def near_axis_cube(S, rng):
-    """A cube in the zone and an eye's axis en through or next to its corner, edge or face (to
-    within a hundredth of a radian), or None if the target has no point on the space."""
-    size = rng.choice([0.15, 0.25, 0.3])
-    lc = rng.uniform(-S.L - 0.3, S.L + 0.3)
-    nc = unit(rng.normal(size=3))
-    C = np.r_[float(S.r(lc)) * nc, float(S.w(lc))]
-    dr, dw = float(S.dr(lc)), float(S.dw(lc))
-    a1 = unit(np.cross(nc, rng.normal(size=3)))
-    T = [np.r_[dr * nc, dw], np.r_[a1, 0.0], np.r_[np.cross(nc, a1), 0.0]]
-    Q = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-    E = [sum(Q[i, j] * T[j] for j in range(3)) for i in range(3)]
-    x = rng.uniform(-1, 1, 3)
-    kind = rng.integers(3)
-    k = rng.integers(3)
-    if kind == 0:
-        x = np.sign(x)
-    elif kind == 1:
-        x = np.sign(x)
-        x[k] = rng.uniform(-1, 1)
-    else:
-        x[k] = np.sign(x[k])
-    # Draw the whole view even when its target has no preimage.
-    jitter = rng.choice([0.0, 1e-4, 1e-3, 1e-2]) * rng.normal(size=3)
-    side = 1 if rng.uniform() < 0.5 else -1
-    t = rng.normal(size=3)
-    P, exists = onto(S, C + size * (x @ np.array(E)), normal4(S, C))
-    if not exists:
-        return None
-    en = side * unit(unit(P[:3]) + jitter)
-    t = unit(t - (t @ en) * en)
-    return C, E, size, en, t, np.cross(en, t), True
-
-
-def cube_axis_checks(name, S, gpu, rng, n=40000):
-    """The axis through cubes in the zone by a corner or an edge (zone_cube_axis): where it goes through one, however the
-    space curves there, the search has to end inside, and from there both ends of the way through are on the cube's
-    surface (zone_edge_cube). Else the mesh is not closed round the axis and the cube has faces missing or dented.
-    Against the largest slab along the axis in float64."""
-    label = f"{name}: the eye's axis through a cube (zone_cube_axis)"
-    if crease.matches(S):
-        print(f'SKIP {label}: at the crease the axis can come out of a cube and go in again (#118)')
-        return 0
-    size = rng.choice([0.1, 0.15, 0.25, 0.3, 0.4], n)        # the app has none over 0.3
-    lc = rng.uniform(-S.L - 0.3, S.L + 0.3, n)
-    Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
-    x = np.sign(rng.normal(size=(n, 3)))
-    edge = rng.uniform(size=n) < 0.5
-    x[edge, 0] = rng.uniform(-1, 1, edge.sum())
-    off = np.einsum('nij,ni->nj', Q, x) * size[:, None]      # along l, and across the axis both ways
-    r, dr, dw = S.r(lc), S.dr(lc), S.dw(lc)
-    aside = (rng.choice([1e-3, 1e-2, 0.1], (n, 1)) * rng.normal(size=(n, 2)) - off[:, 1:]) / r[:, None]
-    nc = np.c_[np.ones(n), aside]
-    nc /= np.linalg.norm(nc, axis=1)[:, None]
-    C = np.c_[r[:, None] * nc, S.w(lc)]
-    a1 = np.cross(nc, [0.0, 0.0, 1.0])
-    a1 /= np.linalg.norm(a1, axis=1)[:, None]
-    zero = np.zeros((n, 1))
-    T = np.stack([np.c_[dr[:, None] * nc, dw], np.c_[a1, zero], np.c_[np.cross(nc, a1), zero]], 1)
-    E = np.einsum('nij,njk->nik', Q, T)
-    en = np.array([1.0, 0.0, 0.0])
-
-    def out(l):
-        """The largest slab less the half size at l along the axis, l [n, m]."""
-        P = np.zeros(l.shape + (4,))
-        P[..., 0], P[..., 3] = S.r(l), S.w(l)
-        return np.abs(np.einsum('nmk,nik->nmi', P - C[:, None], E)).max(-1) - size[:, None]
-
-    at, reach = lc, 3.0 * size
-    for _ in range(4):
-        l = at[:, None] + reach[:, None] * np.linspace(-1, 1, 81)
-        at, reach = l[np.arange(n), out(l).argmin(1)], reach / 40
-    deepest = out(at[:, None])[:, 0]
-    got = gpu.run(21, np.c_[C, np.tile(en, (n, 1)), size, E.reshape(n, 12)], in_per=5).astype(float)
-    there = out(got[:, :1])[:, 0]
-    # deeper than a corner is let near the axis (ZC_PUSH, seen along a slab)
-    missed = (deepest < -2e-5) & ~(got[:, 1] < 0)
-    wrong = ~(np.abs(there - got[:, 1]) <= 1e-5)
-    inside = got[:, 1] < -2e-6
-    # on the surface, and nowhere out of the cube before it
-    ends = np.maximum(np.abs(out(got[:, 2:])).max(1), out(np.concatenate(
-        [got[:, :1] + (got[:, k:k + 1] - got[:, :1]) * np.linspace(0, 1, 21) for k in (2, 3)], 1)).max(1))
-    astray = inside & ~(ends <= CHORD)
-    detail = f'{missed.sum()} cubes of {(deepest < -2e-5).sum()} it goes through missed, {wrong.sum()} depths wrong, {astray.sum()} of {inside.sum()} left not at the surface'
-    if missed.any():
-        i = np.flatnonzero(missed)[deepest[missed].argmin()]
-        detail += f'; the worst {-deepest[i]:.4f} m deep, half size {size[i]}, l {lc[i]:.4f}'
-    if astray.any():
-        i = np.flatnonzero(astray)[ends[astray].argmax()]
-        detail += f'; the worst end {ends[i]:.4f} m off, half size {size[i]}, l {lc[i]:.4f}, {-deepest[i]:.5f} m deep'
-    return int(not check(label, not missed.any() and not wrong.any() and not astray.any(), detail))
-
-
-def cube_rows(gpu):
-    """Build the rows in order. Check the shader's inverse lookup, including skipped parts and gaps."""
-    capacity, parts = gpu.zc_items, gpu.zc_parts
-    inputs, want = [], []
-    for k in range(parts + 1):
-        for counts in product(range(2, capacity + 1), repeat=k):
-            if sum(counts) > capacity:
-                continue
-            head = (k,) + counts + (0,) * (parts - k)
-            for _, rows in MESHES:
-                inputs.extend([*head, r, rows, 0, 0] for r in range(rows + 1))
-                if not counts:
-                    want.extend([(0, 0, False)] * (rows + 1))
-                    continue
-                used = counts
-                while len(used) > 1 and sum(used) - len(used) + 3 * (len(used) - 1) > rows:
-                    used = used[:-1]
-                width = (rows - 3 * (len(used) - 1)) / (sum(used) - len(used))
-                j = 0
-                for c, n in enumerate(used):
-                    if c:
-                        want.extend([(j + c - 1, 0, True), (j + c - 1, 1, True)])
-                    for s in range(n - 1):
-                        length = int((j + 1) * width + .5) - int(j * width + .5)
-                        for i in range(0 if s == 0 else 1, length + 1):
-                            want.append((j + c, i / max(1, length), False))
-                        j += 1
-    got = gpu.run(18, inputs)[:, :3]
-    bad = np.flatnonzero(~(np.abs(got - want) <= (0, np.finfo('f4').eps, 0)).all(axis=1))
-    detail = f'{len(bad)} wrong of {len(inputs)} rows'
-    if len(bad):
-        i = bad[0]
-        detail += f', first at {inputs[i][:6]}: got {got[i]}, expected {want[i]}'
-    return int(not check('cube mesh row lookup', len(bad) == 0, detail))
-
-
-def zone_mesh_checks(name, S, gpu, rng):
-    """The zone bodies' meshes whole (balls: zone_ball_vertex; cubes: zone_cube.gdshaderinc's passes,
-    mode 14), for eyes' axes through and beside them."""
-    fails = cube_rows(gpu) if name == 'the app' else 0
-    extra_rng = rng.spawn(1)[0]
-    fails += cube_axis_checks(name, S, gpu, rng.spawn(1)[0])
-    for ball in (True, False):
-        bodies, extras = [], []
-        while len(bodies) < 30:
-            b, extra = zone_body(S, rng, extra_rng, ball, axis_share=0.4)
-            (extras if extra else bodies).append(b)
-        if not ball:
-            targets = [near_axis_cube(S, rng) for _ in range(30)]
-            near = [b for b in targets if b is not None]
-            bodies.extend(near)
-            if len(near) < len(targets):
-                print(f'SKIP {name}: {len(targets) - len(near)}/{len(targets)} cube axis targets have no point on the space')
-            if name == 'the app':
-                bodies.extend(issue_cubes(ISSUE_147))
-                bodies.extend(issue_cubes([(C, E1, E2, -cross4(E1, E2, normal4(S, np.array(C))), size, en) for C, E1, E2, size, en in HOLLOW]))
-            if crease.matches(S):
-                bodies.extend(issue_cubes(crease.ISSUE_118))
-        regular = len(bodies)
-        bodies.extend(extras)
-        for cols, rws in MESHES:
-            if ball:
-                rows = [[i / cols, j / rws, 0, 0, *en, size, *C] for C, E, size, en, t, m, axis in bodies
-                        for i in range(cols + 1) for j in range(rws + 1)]
-                o = gpu.run(9, rows, in_per=3, out_per=2).astype(float).reshape(len(bodies), cols + 1, rws + 1, 2, 4)
-                o[..., 0, 2:] = 0.0
-            else:
-                rows = [[i, cols, rws, 0, *en, size, *C, *E[0], *E[1], *E[2]] for C, E, size, en, t, m, axis in bodies
-                        for i in range(cols + 1)]
-                o = gpu.run(14, rows, in_per=6, out_per=2 * (rws + 1) + 2).astype(float).reshape(len(bodies), cols + 1, 2 * (rws + 1) + 2, 4)
-                axes, sides, column_t = o[:, :, -2, :3], o[:, :, -2, 3], o[:, :, -1, :3]
-                o = o[:, :, :-2].reshape(len(bodies), cols + 1, rws + 1, 2, 4)
-            errors = []
-            turned, again, missing = 0, 0, 0
-            for k, (C, E, size, en, t0, m0, axis) in enumerate(bodies):
-                L, A, T = o[k, :, :, 0, 0], o[k, :, :, 0, 1], o[k, :, :, 1, :3]
-                if not ball:
-                    # The mesh round its own axis (zc_axis) can move the cube by ZC_PUSH at most.
-                    ax = axes[k, 0]
-                    turn = angle(ax, en) * np.linalg.norm(C[:3])
-                    turned += turn > 3e-7
-                    en = ax
-                kill, nan = o[k, :, :, 0, 2] > 0.5, o[k, :, :, 0, 3] > 0.5
-                n = np.cos(A)[..., None] * en + np.sin(A)[..., None] * T
-                P = np.concatenate([S.r(L)[..., None] * n, S.w(L)[..., None]], axis=-1)
-                q = P - C
-                E = np.array(E)
-                sl = q @ E.T                                   # [cols + 1, rows + 1, 3]
-                off = np.abs(np.linalg.norm(q, axis=-1) - size) if ball else np.abs(np.abs(sl).max(-1) - size)
-                off = np.where(np.isfinite(off), off, np.inf)
-                off = np.where(kill, 0.0, off)
-                # a hair across the axis (alpha past 0 or pi): body.gdshaderinc draws on the axis,
-                # where its image is on the ring
-                alpha_out = int((((A < -1e-6) | (A > np.pi + 1e-6)) & ~kill).sum())
-                if ball:
-                    # off the axis, the first and last columns' sections are at the ball's tips
-                    tip = 0.0
-                    if np.linalg.norm(q[0, 0]) > 0 and not np.isclose(T[0, 0] @ T[-1, 0], 1.0):
-                        for i in (0, cols):
-                            tip = max(tip, np.linalg.norm(P[i] - P[i].mean(0), axis=-1).max() / size)
-                    errors.append((off.max(), alpha_out, tip))
-                    continue
-                # a cube: every triangle on one face, every face covered
-                a, u, ag, absent = cube_mesh_faults(S, C, E, size, en, sl / size, A, T, kill, rng if k < regular else extra_rng)
-                again += ag
-                missing += absent
-                # a knot's two columns (one half-surface, its t to the bit; round the axis the last
-                # and the first too) marked as zc_side's, no other
-                mk = np.abs(knot_sides(column_t[k]) - sides[k]).sum() > 0
-                # nor may a node be far round the axis from its column: the images past the first are rings
-                # round it, and its triangles would stretch across the ring
-                aside = np.where(kill | nan, 0.0, np.arccos(np.clip(np.einsum('crk,ck->cr', T, column_t[k]), -1.0, 1.0))).max()
-                errors.append((off.max(), (off > CHORD).sum(), alpha_out, a, u, nan.sum(), mk, turn, aside))
-            body = 'ball' if ball else 'cube'
-            label = f"{name}: a {body}'s mesh in the zone, {cols} by {rws} ({'zone_ball_vertex' if ball else 'zone_cube.gdshaderinc'})"
-            detail = f' ({len(bodies)} {body}s, {sum(b[6] for b in bodies)} about the axis'
-            known = {}
-            if ball:
-                metrics = [('surface m', CHORD), ('outside half-surface', 0), ('tip / radius', 0.02)]
-            else:
-                metrics = [('surface m', CHORD), ('off-surface vertices', 0), ('outside half-surface', 0),
-                           ('triangles across edges', 0), ('uncovered points', 0), ('NaN nodes', 0),
-                           ('wrong knot marks', 0), ('axis shift m', 1.1 * gpu.zc_push), ('off its column rad', ASIDE)]
-                if crease.matches(S):
-                    known = crease.CUBES.get((cols, rws), {})
-                if missing:
-                    print(f'SKIP {label}: {missing}/{len(bodies) * 6 * COVER} face targets have no point on the space')
-                detail += (f', {len(near)} near a corner, edge or face, {turned} turned, {COVER} targets per face, '
-                           f'{again} checked in (theta, alpha)')
-                if name == 'the app':
-                    detail += f", issue #147's {len(ISSUE_147)}, issue #77's {len(HOLLOW)}"
-                if crease.matches(S):
-                    detail += f", issue #118's {len(crease.ISSUE_118)}"
-
-            def inputs(i):
-                C, E, size, en = bodies[i][:4]
-                return [cols, rws, *C, *np.ravel(E), size, *en]
-
-            fails += check_samples(label, metrics, errors, inputs, known, 118,
-                                   lambda i: f'{body} mesh, C, E, size, en {np.asarray(inputs(i))}', detail + ')')
-    return fails
-
-
-def cross4(a, b, c):
-    """geo_cross4: across all three."""
-    M = np.array([a, b, c], float)
-    return np.array([(-1) ** k * np.linalg.det(np.delete(M, k, 1)) for k in range(4)])
-
-
 def normal4(S, C):
     """The space's normal at its point C (geo_normal)."""
     x = C[:3]
@@ -2063,663 +1104,8 @@ def normal4(S, C):
     return np.r_[-q[0] * x / rho, -q[1] * sw]
 
 
-def onto(S, Q, N):
-    """Intersect the lines Q + c N of a cube's box coordinates with the space.
-    Return the surface reached from outside along the inward normal N and a
-    mask of the lines which actually intersect. Q may be an array of points.
-
-    In (rho, |w|) the squared distance to the quadrant behind the fillet is
-    F = max(Rout - rho, 0)^2 + max(|w| - (h - R), 0)^2. The space is F = R^2.
-    Along each normal in the box neighbourhood F is convex (docs/geometry.md).
-    Bisect up to the first intersection or, if there is none, the minimum.
-    This also handles the corner at w = 0 without stepping over it.
-    """
-    u = Q[..., :3] @ N[:3]
-    v2 = N[:3] @ N[:3]
-    r2 = np.sum(Q[..., :3] ** 2, axis=-1)
-    lo, hi = -S.R, S.R
-    for _ in range(52):
-        c = (lo + hi) / 2
-        rho = np.sqrt(r2 + c * (2 * u + c * v2))
-        w = Q[..., 3] + c * N[3]
-        dr = np.maximum(S.Rout - rho, 0)
-        dw = np.maximum(np.abs(w) - (S.h - S.R), 0)
-        outside = dr * dr + dw * dw > S.R ** 2
-        falling = dr * (u + c * v2) > dw * np.sign(w) * N[3] * rho
-        before = outside & falling
-        lo, hi = np.where(before, c, lo), np.where(before, hi, c)
-    P = Q + hi[..., None] * N
-    rho = np.linalg.norm(P[..., :3], axis=-1)
-    distance = np.hypot(np.maximum(S.Rout - rho, 0), np.maximum(np.abs(P[..., 3]) - (S.h - S.R), 0))
-    # The bisection locates a root to roundoff, even at a tangent. The residual
-    # distinguishes an intersection from a minimum above the surface.
-    # On a smooth throat the box fits inside the fillet radius, so every
-    # target must have an intersection. Never turn a broken reference into a skip.
-    error = distance - S.R
-    roundoff = 32 * np.spacing(S.Rout)
-    exists = error <= roundoff
-    if not np.isfinite(error).all() or (error < -roundoff).any() or (S.th0 == 0 and not exists.all()):
-        raise ValueError('invalid reference projection')
-    return P, exists
 
 
-def line_text(row):
-    return (f'(l0, al0, dl, dal) {tuple(float(x) for x in row[0:4])}, en {tuple(float(x) for x in row[4:7])}, size {float(row[7])!r}, '
-            f't {tuple(float(x) for x in row[8:11])}, C {tuple(float(x) for x in row[12:16])}, '
-            f'E1 {tuple(float(x) for x in row[16:20])}, E2 {tuple(float(x) for x in row[20:24])}, E3 {tuple(float(x) for x in row[24:28])}')
-
-
-def zone_points(S, ls, als, en, t):
-    """zone_point for arrays of (l, alpha): [n, 4]."""
-    n = np.cos(als)[:, None] * en + np.sin(als)[:, None] * t
-    return np.c_[S.r(ls)[:, None] * n, S.w(ls)]
-
-
-def first_out(S, ball, row):
-    """How far along its line (metres of (l, r0 alpha)) a zone check's line first leaves the body:
-    sampled every 1/200 of the body's size, then bisected."""
-    l0, al0, dl, dal = row[0:4]
-    en, size, t = row[4:7], row[7], row[8:11]
-    C, E = row[12:16], np.array([row[16:20], row[20:24], row[24:28]])
-
-    def out(rhos):
-        q = zone_points(S, l0 + rhos * dl, al0 + rhos * dal, en, t) - C
-        return np.linalg.norm(q, axis=1) - size if ball else np.abs(q @ E.T).max(1) - size
-    # A cube's slabs can run much further along the opposite sheet across a
-    # crease. Extend the reference search without coarsening its samples.
-    for start in range(0, 16, 8):
-        rhos = np.linspace(start * size, (start + 8) * size, 1601)
-        o = out(rhos)
-        i = int(np.argmax(o > 0))
-        if o[i] > 0:
-            break
-    else:
-        return np.inf
-    lo, hi = rhos[i - 1], rhos[i]
-    for _ in range(50):
-        mid = 0.5 * (lo + hi)
-        if out(np.array([mid]))[0] > 0:
-            hi = mid
-        else:
-            lo = mid
-    return 0.5 * (lo + hi)
-
-
-def outside(ball, X, C, E, size):
-    """How far the body's definition puts X outside it, metres (a ball's chord less its radius, a cube's
-    largest slab less its half size)."""
-    q = X - C
-    if ball:
-        return np.linalg.norm(q) - size
-    return max(abs(q @ E[0]), abs(q @ E[1]), abs(q @ E[2])) - size
-
-
-# ---------- the tail of the bodies' images, per pixel (zone_tail.gdshaderinc) ----------
-TAIL_CASES = 1500           # rays a throat: a fault one ray in a thousand has shows in nine runs of ten
-TAIL_STEP = 2e-3             # m: the reference's samples along a ray where it may meet the body
-TAIL_DEEP = 3000.0           # rad past psi_min: the deepest a case aims at (two fifths of them deep)
-TAIL_GRAZE = 2e-4            # m: a ray this near a body's surface at its deepest grazes it (either answer)
-TAIL_POINT = 1e-3            # m: the way in, off the reference's (its length, and its point in R^4)
-
-
-def tail_gap(S, C, E, N, size, ball, en, t, l, ph):
-    """How far out of a body (its centre C, axes E, the space's normal N) points of a ray's plane are:
-    > 0 outside, its out_f below."""
-    P = np.c_[S.r(l)[:, None] * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), S.w(l)] - C
-    if ball:
-        return (P * P).sum(1) - size * size
-    return np.max(np.abs(np.stack([P @ e for e in E + [N]], 1)), 1) - size
-
-
-def tail_reference(S, el, alpha, en, t, out_f, psi_min, C, reach):
-    """The first way into a body (out_f(l, phi) > 0 outside, at arrays of points of the ray's plane)
-    at a turn of psi_min or more along the ray from the eye at el launched alpha off the outward
-    radial: DOP853 off the throat's cylinder (ref/geo.py's plane equations), on it the closed form
-    (uniform in l and in phi), to |l| = L + 12 or out past it. On the cylinder the ray is sampled
-    only where it passes within reach (chord distance in R^4) of the body's centre C: in the body's
-    slab of l, and round the circle where cos(phi - phi_C) is at least what that takes (the ray's
-    point (rho0 n, l): |rho0 n - C_xyz|^2 = rho0^2 + |C_xyz|^2 - 2 rho0 A cos(phi - phi_C), A: C's
-    part in the ray's plane), so a ray round the throat hundreds of times is cheap. Returns (s, l,
-    phi) of the way in or None, and how deep the ray goes into the body there at most (or how near
-    it comes, a miss: the least of out_f)."""
-    b = float(S.r(abs(el))) * np.sin(alpha)
-    side = 1.0 if el >= 0 else -1.0
-    pieces = []                 # (s0, s1, f(s) -> (l, phi) arrays, its closed form on the cylinder or None)
-    y = np.array([el, side * np.cos(alpha), 0.0])
-    s0 = 0.0
-    for _ in range(3):
-        if abs(y[0]) < S.Lc - 1e-12:
-            # the cylinder: to its end the ray's l goes toward
-            vl = y[1]
-            if abs(vl) < 1e-12:
-                return None, 1.0
-            ln = np.sign(vl) * S.Lc
-            s1 = s0 + (ln - y[0]) / vl
-            l0, p0, a = y[0], y[2], s0
-            pieces.append((s0, s1, lambda s, l0=l0, p0=p0, a=a, vl=vl: (l0 + vl * (s - a), p0 + b / S.rho0 ** 2 * (s - a)),
-                           (l0, p0, a, vl)))
-            y = np.array([ln, vl, p0 + b / S.rho0 ** 2 * (s1 - s0)])
-            s0 = s1
-            continue
-        # off it: to the cylinder (entering it) or out of the zone's neighbourhood
-        def into(s, yy):
-            return abs(yy[0]) - S.Lc
-        into.terminal, into.direction = True, -1
-        def out(s, yy):
-            return abs(yy[0]) - (S.L + 12)
-        out.terminal, out.direction = True, 1
-        sol = integrate.solve_ivp(lambda s, yy: plane_rhs(S, s, yy, b, y[1]), (s0, s0 + 1000), y, method='DOP853',
-                                  rtol=1e-11, atol=1e-12, events=[into, out] if S.Lc > 0 else [out],
-                                  dense_output=True, max_step=0.05)
-        pieces.append((s0, sol.t[-1], lambda s, sol=sol: (sol.sol(s)[0], sol.sol(s)[2]), None))
-        if S.Lc > 0 and len(sol.t_events[0]):
-            y = sol.y[:, -1].copy()
-            y[0] = np.sign(y[0]) * S.Lc * (1 - 1e-12)
-            s0 = sol.t[-1]
-            continue
-        break
-    least = 1.0
-    w = b / S.rho0 ** 2                  # the turn a metre along the ray on the cylinder
-    A = float(np.hypot(C[:3] @ en, C[:3] @ t))
-    pc = float(np.arctan2(C[:3] @ t, C[:3] @ en))
-    kap = (S.rho0 ** 2 + C[:3] @ C[:3] - reach ** 2) / max(2 * S.rho0 * A, 1e-300)
-    for s0, s1, f, cyl in pieces:
-        if s1 <= s0:
-            continue
-        if cyl is None:
-            ss = np.linspace(s0, s1, int((s1 - s0) / TAIL_STEP) + 2)
-        else:
-            l0, p0, a, vl = cyl
-            if kap > 1.0:
-                continue
-            # the slab of l, then each pass round the circle within the window
-            sa, sb = sorted(((C[3] - reach - l0) / vl + a, (C[3] + reach - l0) / vl + a))
-            sa, sb = max(sa, s0), min(sb, s1)
-            if sa >= sb:
-                continue
-            dl = float(np.arccos(np.clip(kap, -1.0, 1.0))) + 1e-3
-            pa, pb = p0 + w * (sa - a), p0 + w * (sb - a)
-            n0, n1 = int(np.ceil((pa - pc - dl) / (2 * np.pi))), int(np.floor((pb - pc + dl) / (2 * np.pi)))
-            parts = []
-            for n in range(n0, n1 + 1):
-                ua = max(sa, a + (pc + 2 * np.pi * n - dl - p0) / w)
-                ub = min(sb, a + (pc + 2 * np.pi * n + dl - p0) / w)
-                if ua < ub:
-                    parts.append(np.linspace(ua, ub, int((ub - ua) / TAIL_STEP) + 2))
-            if not parts:
-                continue
-            ss = np.concatenate(parts)
-        l, ph = f(ss)
-        g = out_f(l, ph)
-        ok = ph >= psi_min
-        if ok.any():
-            least = min(least, g[ok].min())
-        ins = g <= 0
-        for i in np.nonzero(~ins[:-1] & ins[1:])[0]:
-            a, c = ss[i], ss[i + 1]
-            for _ in range(50):
-                m = 0.5 * (a + c)
-                lm, pm = f(np.array([m]))
-                if out_f(lm, pm)[0] <= 0:
-                    c = m
-                else:
-                    a = m
-            lm, pm = f(np.array([c]))
-            if pm[0] >= psi_min:
-                j = i + 1
-                while j < len(g) and g[j] <= 0:
-                    j += 1
-                return (c, lm[0], pm[0]), g[i + 1:j].min()
-    return None, least
-
-
-def tail_checks(name, S, gpu, rng):
-    """The tail per pixel (zone_tail.gdshaderinc, mode 15): rays from eyes in the cylinder, on the
-    fillets and out, through the throat (inward, or from the cylinder either way along it) aimed at
-    an image of a ball or a cube past psi_min (the image's ray, by ref/geo.py's sweeps, then moved
-    across it by up to three of the body's widths there), the body in the cylinder, on the far fillet
-    or across the far zone's edge; psi_min Renderer.ZONE_IMAGES pi, and 2 pi and 6 pi (more of the
-    method on shorter rays). Everything as the GPU gets it (float32), and the reference's ray that
-    one; a ray float32 can't tell from r_min's left out. Hit or miss as the reference's (where the
-    ray goes deeper than TAIL_GRAZE into the body, or stays further off it), and a hit's way in
-    within TAIL_POINT of the reference's, its point and its length, and past that by no more than
-    ALPHA_TOL (a hundredth of a pixel) of its way's length: seen from the eye; deep in the tail,
-    hundreds of turns and kilometres along, float32's last digit of the ray's turn a metre moves it
-    by centimetres. For the ray of the impact b the GPU takes (by its sigma), which must be within
-    ALPHA_TOL of the launch: next to the limit the turn grows so fast with b that float32's last
-    digit of the launch, a sixteen-thousandth of a pixel, moves the way in by centimetres too. Of
-    the cases two fifths aim deep in the tail, up to TAIL_DEEP past psi_min."""
-    if S.Lc <= 0:
-        print(f'SKIP {name}: tail  no cylinder (h <= R): the tail is no wider than the meshes leave', flush=True)
-        return 0
-    rows, refs = [], []
-    t0 = time.time()
-    tries = 0
-    while len(rows) < TAIL_CASES and tries < 50 * TAIL_CASES:
-        tries += 1
-        ball = rng.uniform() < 0.5
-        psi_min = rng.choice([2 * np.pi, 6 * np.pi, ZONE_IMAGES * np.pi])
-        w = rng.integers(3)
-        side = rng.choice([-1.0, 1.0])
-        el = side * (rng.uniform(0, S.Lc - 0.05) if w == 0 else (rng.uniform(S.Lc + 0.01, S.L) if w == 1 else rng.uniform(S.L, S.L + 6)))
-        le = abs(el)
-        outward = le < S.Lc and rng.uniform() < 0.3
-        dl = side if outward else -side
-        size = rng.uniform(0.08, 0.4) if ball else rng.uniform(0.08, 0.3)
-        wb = rng.integers(3)
-        if wb == 0:
-            far = dl * S.Lc
-            lb = rng.uniform(min(el, far), max(el, far)) if le < S.Lc else rng.uniform(-S.Lc, S.Lc)
-        elif wb == 1:
-            lb = dl * rng.uniform(S.Lc, S.L)
-        else:
-            lb = dl * (S.L + rng.uniform(-size, size))
-        # the tail's first few turns, or deep in it: up to hundreds of turns (log-uniform)
-        target = psi_min + (rng.uniform(0, 4 * np.pi) if rng.uniform() < 0.6 else np.exp(rng.uniform(np.log(4 * np.pi), np.log(TAIL_DEEP))))
-        def turn(bb):
-            return abs(S.sweep(bb, el)[0] - S.sweep(bb, lb)[0])
-        if turn(S.rho0 * (1 - 1e-12)) < target:
-            continue
-        b0 = optimize.brentq(lambda bb: turn(bb) - target, 1e-9, S.rho0 * (1 - 1e-12), xtol=1e-15, rtol=1e-15)
-        en, t = frame(rng)
-        m = np.cross(en, t)
-        r_c = float(S.r(lb))
-        beta = rng.uniform(-1.0, 1.0) * size / r_c
-        ac = target % (2 * np.pi)
-        nc = np.cos(beta) * (np.cos(ac) * en + np.sin(ac) * t) + np.sin(beta) * m
-        C = np.r_[r_c * nc, float(S.w(lb))]
-        dr, dw = float(S.dr(lb)), float(S.dw(lb))
-        a1 = unit(np.cross(nc, rng.normal(size=3)))
-        T = [np.r_[dr * nc, dw], np.r_[a1, 0.0], np.r_[np.cross(nc, a1), 0.0]]
-        Q = np.linalg.qr(rng.normal(size=(3, 3)))[0]
-        E = [sum(Q[i, j] * T[j] for j in range(3)) for i in range(3)]
-        k = np.sqrt(S.rho0 ** 2 - b0 ** 2)
-        b = min(b0 + rng.uniform(-1, 1) * 3 * size / max(target, 1) * k * k / S.rho0, S.rho0 * (1 - 1e-9))
-        re = float(S.r(le))
-        if b >= re:
-            continue
-        ab = np.arcsin(b / re)
-        alpha = ab if outward else np.pi - ab
-        f32 = lambda v: np.asarray(v, np.float32).astype(float)
-        D = f32(np.r_[side * np.cos(alpha), np.sin(alpha) * t])
-        en, el, C, E, size = f32(en), float(np.float32(el)), f32(C), [f32(e) for e in E], float(np.float32(size))
-        ca, sa = side * D[0] / np.linalg.norm(D), np.linalg.norm(D[1:]) / np.linalg.norm(D)
-        t = D[1:] / np.linalg.norm(D[1:])
-        if abs(float(S.r(abs(el))) * sa - S.rho0) < 1e-6 * S.rho0:
-            continue
-        out_f = partial(tail_gap, S, C, E, normal4(S, C), size, ball, en, t)
-        alpha = np.arctan2(sa, ca)
-        rows.append(np.r_[el, en, D, C, E[0], E[1], size, 0.0 if ball else 1.0, psi_min, 0.0])
-        refs.append((alpha, t, out_f, psi_min, ball, C, size))
-    out = gpu.run(15, np.array(rows), in_per=6, out_per=4).reshape(-1, 4, 4)
-    wrong, graze, hits, worst_len, worst_p, worst_a, onf, outside = [], 0, 0, 0.0, 0.0, 0.0, 0, []
-    over, deepest = 0.0, 0.0
-    asked = []
-    for o, (alpha, t, out_f, psi_min, ball, C, size), row in zip(out, refs, rows):
-        el, en = row[0], row[1:4]
-        re = float(S.r(abs(el)))
-        # the GPU's ray: its b by its sigma, launched the same way round
-        bg = S.rho0 + 2 * S.R * float(o[3, 0])
-        ag = np.arcsin(min(bg / re, 1.0))
-        ag = ag if alpha < 0.5 * np.pi else np.pi - ag
-        worst_a = np.max([worst_a, abs(ag - alpha)])       # np.max keeps a NaN, max drops it
-        asked.append((S, el, ag, en, t, out_f, psi_min, C, size if ball else 2 * size))
-    # nearly all of the piece's time, a tenth of a second a ray: on every core, as a throat's tail
-    # takes several times the other pieces and would be left running alone. Not forked: the GPU's
-    # context has threads.
-    with ProcessPoolExecutor(mp_context=multiprocessing.get_context('forkserver')) as pool:
-        found = list(pool.map(tail_reference, *zip(*asked), chunksize=10))
-    for o, (alpha, t, out_f, psi_min, ball, C, size), row, (ref, depth) in zip(out, refs, rows, found):
-        el, en = row[0], row[1:4]
-        depth = abs(depth) / (2 * size) if ball else abs(depth)
-        if ref is not None:
-            # the ray within the body's band (off the inward radial) and its sectors round the axis
-            # (its plane within its reach of the centre: a cube's 2 half sizes, a ball's radius)
-            D = row[4:8]
-            chi = np.arctan2(np.linalg.norm(D[1:]), -(1.0 if el >= 0 else -1.0) * D[0])
-            reach = size if ball else 2 * size
-            if not (o[2, 1] <= chi <= o[2, 2]) or abs(C[:3] @ np.cross(en, t)) > reach:
-                outside.append(f'eye l {el:.3f} body l {l_of(S, C):.3f}: angle {chi:.5f} off the band [{o[2, 1]:.5f}, {o[2, 2]:.5f}]'
-                               if not (o[2, 1] <= chi <= o[2, 2]) else f'eye l {el:.3f}: the plane off the body by more than its reach')
-        hit = o[0, 0] > 0.5
-        # a ray this near the body's surface at its deepest grazes it, either answer: TAIL_GRAZE, and a
-        # hundredth of a pixel of its way seen from the eye
-        grazes = depth < TAIL_GRAZE + ALPHA_TOL * (ref[0] if ref is not None else 0.0)
-        if hit != (ref is not None):
-            if grazes:
-                graze += 1
-            else:
-                wrong.append(f'{"ball" if ball else "cube"} eye l {row[0]:.3f} body l {l_of(S, C):.3f}: '
-                             f'{"met" if hit else "missed"}, the reference\'s ray {"missed" if hit else "met"} it')
-            continue
-        if not hit:
-            continue
-        hits += 1
-        s, l, ph = ref
-        if grazes and abs(o[0, 3] - s) > 0.5 * np.pi * S.rho0:
-            # the reference's way in grazes the body at a pass the GPU's goes by: its next one is the GPU's
-            graze += 1
-            continue
-        P = np.r_[float(S.r(l)) * (np.cos(ph) * en + np.sin(ph) * t), float(S.w(l))]
-        worst_p = np.max([worst_p, np.linalg.norm(o[1] - P)])
-        worst_len = np.max([worst_len, abs(o[0, 3] - s)])
-        # seen from the eye: past the absolute TAIL_POINT, the angle the way in is off by over its way
-        over = np.max([over, (np.max([np.linalg.norm(o[1] - P), abs(o[0, 3] - s)]) - TAIL_POINT) / s])
-        deepest = max(deepest, s)
-        onf += o[2, 0] > 0.5
-    # the strips (tail_strips, tail_strip; foveation.gdshaderinc's TAIL_VIEW takes them): each way in the search
-    # finds lies in its copy's strip while the strips before it and it stay apart from the next (as
-    # TAIL_VIEW takes them, with its margins), else in the band past them; the search among
-    # that one copy (or the band's copies on) finds the same way in, without the way past the zone
-    met = [(o, row) for o, row in zip(out, rows) if o[0, 0] > 0.5]
-    strip_bad, in_strip, in_band, no_strips = [], 0, 0, 0
-    if met:
-        per = 4 + TAIL_STRIPS
-        info = gpu.run(16, np.array([np.r_[row, 0.0, 0.0, 0.0, 0.0] for o, row in met]), in_per=7, out_per=per).reshape(-1, per, 4)
-        asks, cases = [], []
-        for (o, row), f in zip(met, info):
-            el, en, D, C = row[0], row[1:4], row[4:8], row[8:12]
-            hd, half_w, st = f[1], float(f[2, 0]), f[3:]
-            if hd[2] < 0.5:
-                no_strips += 1
-                continue
-            t = D[1:] / np.linalg.norm(D[1:])
-            c = C[:3] - (C[:3] @ en) * en
-            side = 0 if half_w >= np.pi or c @ t >= 0 else 1
-            psi_c = np.arctan2(C[:3] @ t, C[:3] @ en)
-            n = round((float(o[0, 2]) - psi_c) / (2 * np.pi))
-            n0 = float(hd[side])
-            chi = np.arctan2(np.linalg.norm(D[1:]), -(1.0 if el >= 0 else -1.0) * D[0])
-            ab = st[:, 2 * side:2 * side + 2]
-            K = int(round(float(f[2, 1 + side])))
-            k = n - n0
-            where = f'eye l {el:.3f} body l {l_of(S, C):.3f}, copy {n:.0f} (strip {k:.0f} of {K}), angle {chi:.6f}'
-            if k < 0:
-                strip_bad.append(f'{where}: before the first strip')
-                continue
-            if k < K:
-                in_strip += 1
-                if not ab[int(k), 0] <= chi <= ab[int(k), 1]:
-                    strip_bad.append(f'{where}: off its strip [{ab[int(k), 0]:.6f}, {ab[int(k), 1]:.6f}]')
-                asks.append(np.r_[row, n, n, 0.0, 0.0])
-            else:
-                in_band += 1
-                lo, hi = (ab[K, 0], np.pi) if hd[3] < 0.5 else (0.0, ab[K, 1])
-                if not lo <= chi <= hi:
-                    strip_bad.append(f'{where}: off the band past the strips [{lo:.6f}, {hi:.6f}]')
-                asks.append(np.r_[row, n0 + K, 1e9, 0.0, 0.0])
-            cases.append((o, where))
-        if asks:
-            again = gpu.run(16, np.array(asks), in_per=7, out_per=per).reshape(-1, per, 4)
-            for f, (o, where) in zip(again, cases):
-                r = f[0]
-                if not (r[0] > 0.5 and abs(r[3] - o[0, 3]) <= TAIL_POINT + ALPHA_TOL * o[0, 3] and abs(r[2] - o[0, 2]) <= 1e-3):
-                    strip_bad.append(f'{where}: its copies\' search {"met it at psi %.4f, length %.4f" % (r[2], r[3]) if r[0] > 0.5 else "missed it"}, '
-                                     f'all copies\' at psi {o[0, 2]:.4f}, length {o[0, 3]:.4f}')
-    fails = 0
-    fails += not check(f'{name}: the tail, which rays meet a body past psi_min (zone_tail.gdshaderinc)',
-                       not wrong and len(rows) == TAIL_CASES and hits >= TAIL_CASES // 5,
-                       f'{len(rows)} rays, {hits} meet one ({onf} on the far fillet or out), {graze} grazing or ill-posed; '
-                       f'{time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:10]))
-    fails += not check(f'{name}: the tail, every ray that meets a body within its sectors of the view (tail_band, tail_sector)',
-                       not outside, f'{len(outside)} not' + ''.join('\n    ' + w for w in outside[:10]))
-    fails += not check(f'{name}: the tail, every way in within its copy\'s strip or the band past them, and found there (tail_strip)',
-                       not strip_bad and min(in_strip, in_band) >= TAIL_CASES // 20, f'{in_strip} in strips, {in_band} in the band past them, {no_strips} of bodies without strips; '
-                       f'{len(strip_bad)} not' + ''.join('\n    ' + w for w in strip_bad[:10]))
-    fails += not check(f'{name}: the tail, the way in', over <= ALPHA_TOL and worst_a <= ALPHA_TOL,
-                       f'off the reference\'s by {worst_p:.1e} m, its length by {worst_len:.1e} m at most, past {TAIL_POINT:.0e} m '
-                       f'{over:.1e} rad of its way seen from the eye (limit {ALPHA_TOL:.0e}; ways up to {deepest:.0f} m); '
-                       f'the GPU\'s ray {worst_a:.1e} rad off its launch (limit {ALPHA_TOL:.0e})')
-    return fails
-
-
-UNROLLED_CASES = 100000      # rays a throat at bodies all over the cylinder: a miss one in fifty thousand shows
-UNROLLED_SIDES = 20000       # and into cubes by a face almost edge on, where the search once missed one in 200
-UNROLLED_WINDOW = 801        # the exact reference's samples across a copy, then a bisection of the way in
-
-
-def unrolled_rays(S, rng, n):
-    """Rays along the throat's cylinder at bodies there, seven in ten at cubes: (mode 15's rows, which
-    bodies reach over the cylinder's end). Eyes and bodies anywhere on it, from the first turn to
-    thousands. A fifth of the bodies reach over its end, their centre on either side of it."""
-    Lc, rho = S.Lc, S.rho0
-    norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
-    cube = rng.uniform(size=n) < 0.7
-    size = np.where(cube, rng.uniform(0.08, 0.4, n), rng.uniform(0.04, 0.4, n))
-    reach = np.where(cube, 2 * size, 1.02 * size) + 1e-3
-    el, way = rng.uniform(-Lc + 0.01, Lc - 0.01, n), rng.choice([-1.0, 1.0], n)
-    room = Lc - way * el - 2 * reach          # along the way past the eye, the whole body before the end
-    over = rng.uniform(size=n) < 0.2
-    lb = np.where(over, way * (Lc + rng.uniform(-1, 1, n) * size), el + way * (reach + rng.uniform(size=n) * np.maximum(room, 0)))
-    psi_min = rng.choice([np.pi, 2 * np.pi, (ZONE_IMAGES - 1) * np.pi], n)
-    deep = rng.uniform(size=n) < 0.4
-    turn = psi_min + np.where(deep, np.exp(rng.uniform(np.log(4), np.log(TAIL_DEEP), n)), rng.uniform(0, 6 * np.pi, n))
-    en = norm(rng.normal(size=(n, 3)))
-    t = rng.normal(size=(n, 3))
-    t = norm(t - (t * en).sum(1, keepdims=True) * en)
-    # the centre near where the ray is after that turn, off its plane by up to the body's reach
-    off = rng.uniform(-1, 1, n) * reach / rho
-    rb = S.r(np.abs(lb))
-    nc = norm(np.cos(off)[:, None] * (np.cos(turn)[:, None] * en + np.sin(turn)[:, None] * t) + np.sin(off)[:, None] * np.cross(en, t))
-    C = np.c_[rb[:, None] * nc, S.w(lb)]
-    a1 = norm(np.cross(nc, rng.normal(size=(n, 3))))
-    Q = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
-    Q[rng.uniform(size=n) < 0.3] = np.eye(3)  # faces straight along the throat
-    T = np.stack([np.c_[np.asarray(S.dr(lb))[:, None] * nc, S.dw(lb)], np.c_[a1, np.zeros(n)], np.c_[np.cross(nc, a1), np.zeros(n)]], 1)
-    E = np.einsum('nij,njk->nik', Q, T)
-    # aimed across the body and a little past it, in the turn and along l
-    lam = (way * (lb - el) + rng.uniform(-1.3, 1.3, n) * reach) / (turn + rng.uniform(-1.3, 1.3, n) * reach / rho)
-    ok = np.where(over, way * (lb - el) > 2 * reach, room > 0.05) & (lam > 1e-4)
-    a = np.arctan2(rho, lam)
-    D = np.c_[way * np.cos(a), np.sin(a)[:, None] * t]
-    return np.c_[el, en, D, C, E[:, 0], E[:, 1], size, cube, psi_min, np.zeros(n)][ok], over[ok]
-
-
-def unrolled_sides(S, rng, n):
-    """Rays along the throat's cylinder that go into a cube there by a face almost edge on: mode 15's rows.
-    The face is square to the way round the throat across the ray's plane, turned by up to EDGE radians,
-    and the ray's plane crosses it. There a ray gains on the face a few centimetres a radian, and float32's
-    last digit of a place on it is a microradian of the turn."""
-    EDGE = 0.03
-    Lc, rho = S.Lc, S.rho0
-    norm = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
-    size = rng.uniform(0.08, 0.4, n)
-    el, way = rng.uniform(-Lc + 0.01, Lc - 0.01, n), rng.choice([-1.0, 1.0], n)
-    room = Lc - way * el - 4 * size
-    lb = el + way * (2 * size + rng.uniform(size=n) * np.maximum(room, 0))
-    psi_min = rng.choice([np.pi, 2 * np.pi, (ZONE_IMAGES - 1) * np.pi], n)
-    turn = psi_min + rng.uniform(0.5, 6 * np.pi, n)       # the whole cube past psi_min
-    en, t = norm(rng.normal(size=(n, 3))), rng.normal(size=(n, 3))
-    t = norm(t - (t * en).sum(1, keepdims=True) * en)
-    m = np.cross(en, t)
-    # the point aimed at: so far along the face across the throat, and along l, from its middle
-    edge, across, along = rng.uniform(-EDGE, EDGE, n), rng.uniform(-1, 1, n) * size, rng.uniform(-1, 1, n) * size
-    off = -(rng.choice([-1.0, 1.0], n) * size * np.cos(edge) + across * np.sin(edge)) / rho
-    nc = np.cos(off)[:, None] * (np.cos(turn)[:, None] * en + np.sin(turn)[:, None] * t) + np.sin(off)[:, None] * m
-    a = norm(m - (m * nc).sum(1, keepdims=True) * nc)
-    a = np.cos(edge)[:, None] * a + np.sin(edge)[:, None] * np.cross(nc, a)
-    lam = (way * (lb - el) + along) / (turn - across * np.cos(edge) / rho)
-    ok = (room > 0.05) & (lam > 1e-4)
-    alpha = np.arctan2(rho, lam)
-    D = np.c_[way * np.cos(alpha), np.sin(alpha)[:, None] * t]
-    L, zero = np.c_[np.zeros((n, 3)), np.ones(n)], np.zeros(n)
-    return np.c_[el, en, D, rho * nc, lb, L, a, zero, size, np.ones(n), psi_min, zero][ok]
-
-
-def unrolled_first(S, rows, over, sigma):
-    """(the turn each ray first goes into its body at, past psi_min: inf at none, nan where that copy's way in
-    isn't between the samples; the copy). On the unrolled cylinder the ray is a line, l = l_C + d + lam x at the
-    angle x off the centre's. The body's own definition gives the stretch of l it takes up at each x, so
-    the lines that meet it are those of one interval of d."""
-    Lc, rho = S.Lc, S.rho0
-    el, en, D, C, size, cube, psi_min = rows[:, 0], rows[:, 1:4], rows[:, 4:8], rows[:, 8:12], rows[:, 20], rows[:, 21] > 0.5, rows[:, 22]
-    m, dot = len(rows), lambda a, b: (a * b).sum(-1)
-    t = D[:, 1:] / np.linalg.norm(D[:, 1:], axis=1, keepdims=True)
-    sa, way = (rho + 2 * S.R * sigma) / rho, np.sign(D[:, 0])
-    lam = rho * np.sqrt(np.maximum((1 - sa) * (1 + sa), 0.0)) / sa
-    axes = np.stack([rows[:, 12:16], rows[:, 16:20], np.array([normal4(S, c) for c in C])], 1)
-    axes = np.concatenate([axes, np.linalg.svd(axes)[2][:, 3:]], 1)
-    ce, ct, c2 = dot(C[:, :3], en), dot(C[:, :3], t), dot(C[:, :3], C[:, :3])
-    psi_c, A = np.arctan2(ct, ce), np.hypot(ct, ce)
-    r2 = np.where(cube, 2 * size, size) ** 2 - (c2 - A * A)
-    X = np.arccos(np.clip(1 - r2 / (2 * rho * A), -1, 1)) * 1.0001
-    # a cube's slab at x, away from the axis's own share of l: along en, along t, the centre's
-    ae, at, ac = (np.einsum('mik,mk->mi', axes[:, :, :3], v)[..., None] for v in (en, t, C[:, :3]))
-    along, half = (axes[:, :, 3] * way[:, None])[..., None], size[:, None, None]
-    flat = np.abs(along) < 1e-12
-    along = np.where(flat, 1.0, along)
-    end = np.where(over, Lc - way * C[:, 3], np.inf)[:, None]      # only what is on the cylinder
-
-    def stretch(x):
-        """(least, greatest) way * (l - l_C) of the body at angles x [m, j]; least past greatest: nothing."""
-        co, si = rho * np.cos(psi_c[:, None] + x), rho * np.sin(psi_c[:, None] + x)
-        f = co[:, None] * ae + si[:, None] * at - ac
-        u, v = (-half - f) / along, (half - f) / along
-        inside = np.where(np.abs(f) <= half, -np.inf, np.inf)
-        lo = np.where(flat, inside, np.minimum(u, v)).max(1)
-        hi = np.where(flat, -inside, np.maximum(u, v)).min(1)
-        ball = size[:, None] ** 2 - (rho * rho + c2[:, None] - 2 * (co * ce[:, None] + si * ct[:, None]))
-        chord = np.where(ball >= 0, np.sqrt(np.maximum(ball, 0)), -np.inf)
-        return np.where(cube[:, None], lo, -chord), np.minimum(np.where(cube[:, None], hi, chord), end)
-
-    def least(pick):
-        """The least pick(lo, hi, lam x) over the section, by samples ever closer round the least one."""
-        middle, half, best = np.zeros(m), X.copy(), np.full(m, np.inf)
-        for k in range(7):
-            j = 129 if k == 0 else 17
-            x = middle[:, None] + half[:, None] * np.linspace(-1, 1, j)
-            lo, hi = stretch(x)
-            v = np.where(lo <= hi, pick(lo, hi, lam[:, None] * x), np.inf)
-            i = v.argmin(1)
-            better = v[np.arange(m), i] < best
-            best = np.where(better, v[np.arange(m), i], best)
-            middle = np.where(better, x[np.arange(m), i], middle)
-            half *= 2.2 / (j - 1)
-        return best
-
-    d0, d1 = least(lambda lo, hi, z: lo - z), -least(lambda lo, hi, z: z - hi)
-    step, start = 2 * np.pi * lam, way * (el - C[:, 3]) + lam * psi_c
-    first = psi_min - psi_c
-    n = np.maximum(np.ceil((np.where(np.isfinite(d0), d0, 0) - start) / step), np.ceil((first - X) / (2 * np.pi)))
-    d = start + step * n
-    # the way into that copy: from out of it to in it, past psi_min
-    a, b, found = np.maximum(-X, first - 2 * np.pi * n), X.copy(), None
-    for k in range(6):
-        x = a[:, None] + (b - a)[:, None] * np.linspace(0, 1, 129 if k == 0 else 17)
-        lo, hi = stretch(x)
-        z = d[:, None] + lam[:, None] * x
-        in_ = (lo <= z) & (z <= hi)
-        i = np.maximum(in_.argmax(1), 1)
-        found = in_.any(1) & ~in_[:, 0] if k == 0 else found
-        a, b = x[np.arange(m), i - 1], x[np.arange(m), i]
-    meets = np.isfinite(d0) & (d <= d1) & (r2 > 0)
-    return np.stack([np.where(meets, np.where(found, psi_c + 2 * np.pi * n + b, np.nan), np.inf), n])
-
-
-def unrolled_checks(name, S, gpu, rng):
-    """The search on the throat's cylinder (zone_tail.gdshaderinc, tail_cylinder) on many more rays than
-    DOP853 could follow: unrolled_rays and unrolled_sides. Along the cylinder a ray is a line of the
-    unrolled half-surface. Its first way in is unrolled_first's, in float64. Where the GPU's is another,
-    or that one isn't known (nan), each copy is sampled across the line by the body's own definition, and
-    if need be 250 times as densely. Of the bodies over the cylinder's end only their part on the
-    cylinder is asked about. Limits as tail_checks'."""
-    Lc, rho = S.Lc, S.rho0
-    t0 = time.time()
-    rows, over = unrolled_rays(S, rng, UNROLLED_CASES)
-    sides = unrolled_sides(S, rng, UNROLLED_SIDES)
-    rows, over = np.r_[rows, sides], np.r_[over, np.zeros(len(sides), bool)]
-    out = gpu.run(15, rows, in_per=6, out_per=4).reshape(-1, 4, 4).astype(float)
-    rows = np.asarray(rows, np.float32).astype(float)
-    parts = [slice(i, i + 5000) for i in range(0, len(rows), 5000)]
-    first, copy = np.concatenate([unrolled_first(S, rows[p], over[p], out[p, 3, 0]) for p in parts], 1)
-    hit, psi = out[:, 0, 0] > 0.5, out[:, 0, 2]
-    sa = (rho + 2 * S.R * out[:, 3, 0]) / rho
-    # m: a hundredth of a pixel that far
-    seen = ALPHA_TOL * psi * np.hypot(rho, rho * np.sqrt(np.maximum((1 - sa) * (1 + sa), 0)) / sa)
-    with np.errstate(invalid='ignore'):
-        off = np.abs(psi - first) * rho - seen
-    agree = np.where(hit, off <= TAIL_POINT, first == np.inf)
-    past = over & hit & (out[:, 2, 0] > 0.5) & (first == np.inf)     # met past the cylinder: not asked about
-    rows, over, out, first, copy, agree, hit, off = (v[~past] for v in (rows, over, out, first, copy, agree, hit, off))
-    hits, worst = int((agree & hit).sum()), float(np.max(off[agree & hit], initial=0.0))
-    wrong, graze, thin, asked = [], 0, 0, np.nonzero(~agree)[0]
-    for o, row, ends, n_first in zip(out[asked], rows[asked], over[asked], copy[asked]):
-        el, en, D, C, size, cube, psi_min = row[0], row[1:4], row[4:8], row[8:12], row[20], row[21] > 0.5, row[22]
-        t = D[1:] / np.linalg.norm(D[1:])
-        sa = (rho + 2 * S.R * o[3, 0]) / rho      # the GPU's own ray, by its sigma
-        lam = np.sign(D[0]) * rho * np.sqrt(max((1 - sa) * (1 + sa), 0.0)) / sa
-        axes = np.array([row[12:16], row[16:20], normal4(S, C)])
-        axes = np.vstack([axes, np.linalg.svd(axes)[2][3]])
-        psi_c = np.arctan2(C[:3] @ t, C[:3] @ en)
-        A2 = (C[:3] @ t) ** 2 + (C[:3] @ en) ** 2
-        r = 2 * size if cube else size
-        q2 = r * r - (C[:3] @ C[:3] - A2)
-        def out_of(n, x):
-            ph = psi_c + x
-            P = np.c_[rho * (np.cos(ph)[:, None] * en + np.sin(ph)[:, None] * t), el + lam * (ph + 2 * np.pi * n)] - C
-            g = np.abs(P @ axes.T).max(1) - size if cube else np.linalg.norm(P, axis=1) - size
-            return np.where(np.abs(P[:, 3] + C[3]) > Lc, np.maximum(g, 1.0), g) if ends else g
-        def entry(n, x):
-            """The way into copy n past psi_min between the samples x: (psi, how deep it then goes)."""
-            g, first = out_of(n, x), psi_min - psi_c - 2 * np.pi * n
-            for i in np.nonzero((g[:-1] > 0) & (g[1:] <= 0) & (x[1:] >= first))[0]:
-                a, c = x[i], x[i + 1]
-                for _ in range(4):            # to 1e-9 rad, thirty points at a time
-                    m = np.linspace(a, c, 32)
-                    k = np.argmax(out_of(n, m) <= 0)
-                    a, c = m[max(k - 1, 0)], m[k]
-                if c >= first:
-                    return psi_c + 2 * np.pi * n + c, -g[i + 1:][np.cumsum(g[i + 1:] > 0) == 0].min()
-            return None
-        ref = None
-        if q2 > 0:
-            d = np.arccos(max(1 - q2 / (2 * rho * np.sqrt(A2)), -1.0)) * 1.001 + 1e-3
-            l0, dl = el + lam * psi_c - C[3], 2 * np.pi * lam
-            n0, n1 = sorted(((-r - abs(lam) * d - l0) / dl, (r + abs(lam) * d - l0) / dl))
-            n0 = max(np.ceil(n0), np.ceil((psi_min - psi_c - d) / (2 * np.pi)))
-            x = np.linspace(-d, d, UNROLLED_WINDOW)
-            for n in np.arange(n0, np.floor(n1) + 1):
-                ref = entry(n, x)
-                if ref:
-                    break
-        hit = o[0, 0] > 0.5
-        if ends and hit and o[2, 0] > 0.5 and ref is None:
-            continue                          # met past the cylinder
-        seen = lambda psi: ALPHA_TOL * psi * np.hypot(rho, lam)
-        if hit and (ref is None or (ref[0] - o[0, 2]) * rho > TAIL_POINT + seen(o[0, 2])):
-            # in sooner than that: by a corner thinner than the samples, or only next to the body there
-            n = round((o[0, 2] - psi_c) / (2 * np.pi))
-            at = o[0, 2] - psi_c - 2 * np.pi * n
-            close = entry(n, np.linspace(-d, d, 250 * UNROLLED_WINDOW)) if q2 > 0 else None
-            if close is None or abs(close[0] - o[0, 2]) * rho > TAIL_POINT + seen(o[0, 2]):
-                if out_of(n, np.array([at])).max() < TAIL_GRAZE + seen(o[0, 2]):
-                    graze += 1
-                    continue
-            thin += close is not None
-            ref = close or ref
-        if not hit and ref is None and q2 > 0:
-            ref = entry(n_first, np.linspace(-d, d, 250 * UNROLLED_WINDOW))
-            thin += ref is not None
-        if ref and not (hit and abs(o[0, 2] - ref[0]) < np.pi):
-            n = round((ref[0] - psi_c) / (2 * np.pi))
-            before = psi_min - psi_c - 2 * np.pi * n
-            if before > -d and out_of(n, np.linspace(-d, before, UNROLLED_WINDOW)).min() < TAIL_GRAZE + seen(ref[0]):
-                continue                      # in that copy, or next to it, before psi_min too: a nearer image's
-        if ref and hit and abs(o[0, 2] - ref[0]) < np.pi:
-            hits += 1
-            worst = max(worst, abs(o[0, 2] - ref[0]) * rho - seen(ref[0]))
-        elif ref and ref[1] < TAIL_GRAZE + seen(ref[0]):
-            graze += 1
-        elif ref or hit:
-            wrong.append(f'{"cube" if cube else "ball"} of {size:.3f} m, eye l {el:.3f}, body l {C[3]:.3f}: '
-                         + (f'met at psi {o[0, 2]:.4f}' if hit else 'missed') + ', the reference '
-                         + (f'meets it at {ref[0]:.4f}, {ref[1]:.1e} m deep' if ref else 'misses it'))
-    fails = not check(f'{name}: the tail along the cylinder, the first copy a ray meets (tail_cylinder)', not wrong,
-                      f'{len(rows)} rays, {hits} meet one, {graze} grazing, {len(wrong)} wrong; {len(asked)} looked at closely, '
-                      f'{thin} of them a corner thinner than the samples; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:10]))
-    fails += not check(f'{name}: the tail along the cylinder, the way in', worst <= TAIL_POINT,
-                       f'{worst:.1e} m off at most past {ALPHA_TOL:.0e} rad seen from the eye (limit {TAIL_POINT:.0e})')
-    return fails
 
 
 LINES = '''#version 430
@@ -2891,10 +1277,9 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'paths', 'exit', 'zone', 'tail', 'floor', 'gravity')
+CHECKS = ('numbers', 'profile', 'exit', 'floor', 'gravity')
 # the pieces run apart: (the check that asks for it, its name), the longest first
-PIECES = (('zone', 'mesh'), ('zone', 'zone'), ('exit', 'exit'), ('paths', 'paths'), ('tail', 'tail'),
-          ('profile', 'profile'), ('images', 'images'), ('floor', 'floor'))
+PIECES = (('exit', 'exit'), ('profile', 'profile'), ('floor', 'floor'))
 
 
 class UsageError(ValueError):
@@ -2918,21 +1303,11 @@ def piece_checks(index, piece, path):
     gpu = Gpu(ctx, S, uploads)
     if piece == 'profile':
         return profile_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng) + flat_checks(name, S, gpu, rng)
-    if piece == 'images':
-        return image_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng)
-    if piece == 'paths':
-        return path_checks(name, S, gpu, rng)
     if piece == 'floor':
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng) + clear_checks(name, S, gpu, rng) \
             + nearest_checks(name, S, gpu, rng) + place_checks(name, S, gpu, rng)
     if piece == 'exit':
         return exit_checks(name, S, gpu, rng)
-    if piece == 'zone':
-        return zone_checks(name, S, gpu, rng)
-    if piece == 'mesh':
-        return zone_mesh_checks(name, S, gpu, rng)
-    if piece == 'tail':
-        return tail_checks(name, S, gpu, rng) + (unrolled_checks(name, S, gpu, rng) if S.Lc > 0 else 0)
     raise ValueError(f'unimplemented GPU piece {piece!r}')
 
 
@@ -2995,7 +1370,6 @@ def pieces(asked, path):
     finally:
         for proc, _ in procs.values():
             proc.kill()     # stopped halfway: nothing else ends them
-    reports = dict.fromkeys(('XFAIL', 'XPASS', 'SKIP'), 0)
     order = [piece for check in CHECKS for c, piece in reversed(PIECES) if c == check]
     for i, name in enumerate(PROFILES):
         for piece in order:
@@ -3004,19 +1378,16 @@ def pieces(asked, path):
             proc, out = procs[i, piece]
             out.seek(0)
             text = out.read()
-            for status in reports:
-                reports[status] += len(re.findall(f'^{status} ', text, re.M))
             last = re.findall(r'^FAILURES: (\d+)$', text, re.M)
             print(re.sub(r'^FAILURES: \d+\n?', '', text, flags=re.M), end='', flush=True)
             # its verdict, the same by its exit status, and at least one line of a check
-            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL|SKIP) ', text, re.M):
+            if not last or proc.returncode != (int(last[-1]) > 0) or not re.search('^(PASS|FAIL) ', text, re.M):
                 print(f'FAIL {name}, {piece}: its checks ended with status {proc.returncode}, {last[-1] if last else "no"} failures', flush=True)
                 fails += 1
             else:
                 fails += int(last[-1])
     print(f'pieces on {width} cores, seconds each: ' + ', '.join(
         f'{list(PROFILES)[i]} {piece} {took[i, piece]:.0f}' for i, piece in runs))
-    print('Reports: ' + ', '.join(f'{status} {count}' for status, count in reports.items()))
     return fails
 
 

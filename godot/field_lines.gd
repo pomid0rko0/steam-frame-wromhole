@@ -1,7 +1,7 @@
 class_name FieldLines
 extends CompositorEffect
-## The gravity view's field lines (docs/gravity.md, «Показ»), drawn along each eye's rays over the texture that Foveation has filled and
-## ZoneSections has put the bodies' tail into (shaders/field_lines.gdshaderinc). The effect after them in the camera's list.
+## The gravity view's field lines (docs/gravity.md, «Показ»), drawn along each eye's rays over the texture that Foveation has
+## filled (shaders/field_lines.gdshaderinc). The effect after them in the camera's list.
 ## What is drawn over that texture asks it for the lines before it (shaders/behind.gdshaderinc).
 
 const TS_BEGIN := "field lines begin"   # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): frame_rate.gd

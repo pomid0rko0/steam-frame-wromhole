@@ -1,8 +1,9 @@
 class_name Renderer
 extends Node3D
 ## See docs/geometry.md, «Как рисуется кадр» for the rendering method.
-## A ray can meet the floor on its way into the zone, in the zone or past it. The floor's quad shows Foveation's texture,
-## which holds the length of the light's path from the eye to what it shows, for whatever may be behind that.
+## A ray can meet the floor on its way into the zone, in the zone or past it. The floor's quad shows Foveation's texture, drawn last with
+## no depth of its own, which holds the length of the light's path from the eye to what it shows. The meshes and the bodies in the zone
+## compare depths among themselves, each that length too, and ask the texture what of it stands before them (behind.gdshaderinc).
 ## The floor quad follows the camera. Body shaders read packed geometry from instance
 ## transforms, so bodies must live under the stationary play-space origin instead.
 ## Assign a shader before attaching a mesh or Godot compiles its default lit material too.
@@ -10,37 +11,16 @@ extends Node3D
 const FLOOR_SHADER := preload("res://shaders/floor_sample.gdshader")
 const BALL_SHADER := preload("res://shaders/toy_ball.gdshader")
 const CUBE_SHADER := preload("res://shaders/toy_cube.gdshader")
-const ZONE_BALL_SHADER := preload("res://shaders/zone_ball.gdshader")
-const ZONE_CUBE_SHADER := preload("res://shaders/zone_cube.gdshader")
-const CYLINDER_BALL_SHADER := preload("res://shaders/zone_cylinder_ball.gdshader")
-const CYLINDER_CUBE_SHADER := preload("res://shaders/zone_cylinder_cube.gdshader")
 # One pool per frame. A hand, a toy and a benchmark body cost the same slot.
 # Reserve the entire pool in the lens too: all of them may be flat at once.
 const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 const BODY_SLOTS := int(LAYOUT.BODY_SLOTS)
 const LENS_MAX := int(LAYOUT.LENS_MAX)
 const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's as set_head has it, at most (with room to spare)
-# a body in the curved zone: each of its images in the picture (ZONE_IMAGES at most) on the mesh its
-# place there needs (zone_sections.gdshaderinc's SIZES): the fine one for one of the first ZS_FINE
-# when large, a ball's thin ones (ZONE_LODS: the coarse one's nodes, fewer) and a cube's ribbon when
-# thin, else the coarse one (body.gdshaderinc, ZONE: azimuths about the eye's axis, points round
-# each section);
-# each mesh a MultiMesh drawn indirect, its instances the list ZoneSections' LISTS makes and their
-# count written by it. An instance spans one part across the mesh, with both end columns, so the
-# triangles and all their vertices stay the same. Seen from the throat's cylinder, a body's k-th
-# turn round it is a ring as long as its first image that thins only as 1 / k
-const ZONE_IMAGES := int(LAYOUT.ZONE_IMAGES)
-const ZONE_AZIMUTHS := [64, 64]  # balls', cubes'
-const ZONE_ROUND := 48
-const ZONE_ROUND_COARSE := 12
-# the zone's meshes, in ZoneSections' lists' order: [kind (0 balls, 1 cubes), azimuths, points round a
-# section]: the fine one's nodes, or the coarse one's (each mesh's azimuths and points a divisor of
-# theirs); a cube's last, the ribbon: each column's three nodes of the coarse one that ZoneSections'
-# RIBBONS chose (ZONE_RIBBON)
-const ZONE_LODS := [[0, 64, 48], [0, 64, 12], [0, 64, 6], [0, 32, 6], [0, 16, 4], [1, 64, 48], [1, 64, 12], [1, 64, 2]]
-const ZONE_RIBBON := 7
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
+const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader"),
+		preload("res://shaders/zone_balls_turns.gdshader"), preload("res://shaders/zone_cubes_turns.gdshader")]       # of each list of cells (zone_cell_at)
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
@@ -60,31 +40,30 @@ const BOX_COLOR := Color(0.42, 0.48, 0.58)
 var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
-var floor_mat := ShaderMaterial.new()
+var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
+var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
-var zone_mats: Array[ShaderMaterial] = []   # ZONE_LODS in order, general then cylinder
 var scene_mats: Array[ShaderMaterial] = []
-var beam_mats: Array[ShaderMaterial] = []   # the left hand's and the right's
+var beam_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new()]   # the left hand's and the right's
 var balls: MultiMeshInstance3D          # out in a flat universe: seen straight and through the lens
 var cubes: MultiMeshInstance3D
-# in the curved zone (or reaching into it): ZONE_LODS' meshes, MultiMeshes drawn indirect, and their
-# instances (the RenderingServer's: a MultiMesh node has no indirect drawing); the meshes kept
-var _zone_mm: Array[RID] = []
-var _zone_inst: Array[RID] = []
-var _zone_meshes: Array[Mesh] = []
-var _zone_cmds := false         # their draw commands handed to zone_sections
 var statics: Array[MeshInstance3D] = []
+# the cells of the pictures of the bodies in the zone, each list a MultiMesh drawn indirect (the RenderingServer's: a MultiMesh node has no indirect drawing),
+# as many as foveation's ZONE_CELLS counts
+var _cells_mm: Array[RID] = []
+var _cells_inst: Array[RID] = []
+var _cells_mesh_: ArrayMesh
+var _cells_set := false       # foveation has their draw commands
 var beams: Array[MeshInstance3D] = []
 var floor_quad: MeshInstance3D
 # on the camera's compositor (Main), in this order
 var space_eyes: SpaceEyes            # where the eyes are, for the others and every material
-var foveation := Foveation.new()     # the texture the quad shows
-var zone_sections := ZoneSections.new()   # the zone bodies' meshes
-var field_lines := FieldLines.new()  # the gravity view's lines, over that texture
+var foveation := Foveation.new()     # the floor, the sky, the lens and the bodies in the zone
+var field_lines := FieldLines.new()  # the gravity view's lines, over foveation's texture
 var gravity_view := 0           # 0 off, 1 the floor coloured by gravity, 2 also the lines of its field
 var toy_count := 0              # balls and cubes drawn (set_objects)
-var zone_count := Vector2i.ZERO  # of them drawn as the curved zone's (_zone_bodies): balls, cubes
+var zone_count := Vector2i.ZERO  # of them in the curved zone or reaching into it: balls, cubes
 var ball_col := PackedVector4Array()   # the balls' (colour, radius) as set_objects got them
 var bodies: Array = []          # what set_objects drew: [kind ("ball", "cube"), centre (R^4), radius or half size]
 var lens_static := PackedVector4Array()   # the scene's static objects for the lens list, A's then B's, z from the floor
@@ -96,7 +75,6 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 	scene = p_scene
 	space_eyes = SpaceEyes.new(space)
 	foveation.eyes = space_eyes
-	zone_sections.eyes = space_eyes
 	field_lines.foveation = foveation
 	_lens_statics()
 
@@ -104,48 +82,26 @@ func _init(p_space: WormholeSpace, p_scene: Dictionary) -> void:
 func _setup_materials() -> void:
 	floor_mat.shader = FLOOR_SHADER
 	floor_mat.render_priority = FLOOR_PRIORITY
+	for k in zone_mats.size():
+		zone_mats[k].shader = ZONE_SHADERS[k]
+		zone_mats[k].set_shader_parameter("view_far", Main.FAR)
+		zone_mats[k].set_shader_parameter("zone_cells", foveation.cells_tex)
+		zone_mats[k].set_shader_parameter("zone_ways", foveation.ways_tex)
+		zone_mats[k].set_shader_parameter("zone_halves", foveation.halves_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
-	# the meshes' nodes: ZoneSections' slots, balls' first, then cubes', each the fine mesh's rows,
-	# then the coarse one's (both kinds' meshes alike: one grid for its compute shader)
-	assert(ZONE_AZIMUTHS[0] == ZONE_AZIMUTHS[1])
-	zone_sections.setup(ZONE_AZIMUTHS[0], ZONE_ROUND, ZONE_ROUND_COARSE)
-	# Both programs read the same list. LISTS gives one of them no instances.
-	for draw in 2 * ZONE_LODS.size():
-		var k := draw % ZONE_LODS.size()
-		var kind: int = ZONE_LODS[k][0]
-		var fine: bool = ZONE_LODS[k][2] == ZONE_ROUND
-		assert(ZONE_AZIMUTHS[kind] % ZONE_LODS[k][1] == 0 and (ZONE_ROUND if fine else ZONE_ROUND_COARSE) % ZONE_LODS[k][2] == 0)
-		var pieces := ZoneSections.pieces(k)
-		assert(ZONE_LODS[k][1] % pieces == 0)
-		var m := ShaderMaterial.new()
-		if draw < ZONE_LODS.size():
-			m.shader = ZONE_BALL_SHADER if kind == 0 else ZONE_CUBE_SHADER
-		else:
-			m.shader = CYLINDER_BALL_SHADER if kind == 0 else CYLINDER_CUBE_SHADER
-		# the nodes the mesh's VERTEX.xy span: the fine mesh's, else the coarse one's
-		m.set_shader_parameter("zone_round", float(ZONE_ROUND if fine else ZONE_ROUND_COARSE))
-		m.set_shader_parameter("zone_columns", float(ZONE_AZIMUTHS[kind]) / pieces)
-		m.set_shader_parameter("zone_nodes", zone_sections.tex)
-		m.set_shader_parameter("zone_cull", zone_sections.cull_tex)
-		m.set_shader_parameter("zone_paths", zone_sections.path_tex)
-		m.set_shader_parameter("zone_list", zone_sections.list_tex)
-		m.set_shader_parameter("zone_list_row", k)
-		m.set_shader_parameter("zone_row", 0 if fine else ZONE_ROUND + 1)
-		m.set_shader_parameter("zone_slot_rows", ZONE_ROUND + ZONE_ROUND_COARSE + 2)
-		if k == ZONE_RIBBON:
-			m.set_shader_parameter("zone_ribbon", true)
-			m.set_shader_parameter("zone_ribbons", zone_sections.ribbon_tex)
-		zone_mats.append(m)
-	zone_sections.foveation = foveation     # their images past ZONE_IMAGES' go into its texture (Foveation.render_tail)
-	field_lines.setup()
-	for hand in 2:
-		var m := ShaderMaterial.new()
+	for m in beam_mats:
 		m.shader = BEAM_SHADER
-		beam_mats.append(m)
-	foveation.sample_mats = [floor_mat, ball_mat, cube_mat, beam_mats[0], beam_mats[1]]
-	foveation.sample_mats.append_array(zone_mats + scene_mats)
+	for side in [1.0, -1.0]:
+		var m := ShaderMaterial.new()
+		m.shader = SCENE_SHADER
+		m.set_shader_parameter("sheet", side)
+		scene_mats.append(m)
+	field_lines.setup()
+	# what stands before or behind what the texture shows asks it (behind.gdshaderinc)
+	foveation.sample_mats.assign([floor_mat, ball_mat, cube_mat] + zone_mats)
+	foveation.sample_mats.append_array(beam_mats + scene_mats)
 	for m: ShaderMaterial in materials():
 		if m.shader not in with_lines:
 			var sh := Shader.new()
@@ -164,13 +120,10 @@ func _choose_programs(lines: bool) -> void:
 
 
 func _ready() -> void:
-	for side in [1.0, -1.0]:
-		var m := ShaderMaterial.new()
-		m.shader = SCENE_SHADER
-		m.set_shader_parameter("sheet", side)
-		scene_mats.append(m)
 	_setup_materials()
 	var play: Node3D = get_parent().get_parent()
+	for m in materials():
+		m.set_shader_parameter("space_eyes", space_eyes.tex)
 	upload_space()
 	floor_quad = MeshInstance3D.new()
 	var q := QuadMesh.new()
@@ -191,24 +144,6 @@ func _ready() -> void:
 	add_child(_dark)
 	balls = _multimesh(_ball_mesh(), ball_mat, BODY_SLOTS)
 	cubes = _multimesh(_cube_mesh(), cube_mat, BODY_SLOTS)
-	for draw in zone_mats.size():
-		var k := draw % ZONE_LODS.size()
-		var pieces := ZoneSections.pieces(k)
-		if draw < ZONE_LODS.size():
-			_zone_meshes.append(_zone_mesh(int(ZONE_LODS[k][1] / pieces), ZONE_LODS[k][2]))
-		var grid := _zone_meshes[k]
-		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, BODY_SLOTS * ZONE_IMAGES * pieces,
-				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
-		RenderingServer.multimesh_set_mesh(mm, grid.get_rid())
-		var inst := RenderingServer.instance_create2(mm, play.get_world_3d().scenario)
-		RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
-		RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
-		RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
-		RenderingServer.instance_geometry_set_material_override(inst, zone_mats[draw].get_rid())
-		_zone_mm.append(mm)
-		_zone_inst.append(inst)
-	_zone_commands()
 	for mm in [balls, cubes]:
 		play.add_child(mm)
 	_upload_lens(PackedVector4Array(), PackedVector4Array())
@@ -216,6 +151,14 @@ func _ready() -> void:
 		var mi := _body(_scene_mesh(1.0 if k == 0 else -1.0), scene_mats[k])
 		statics.append(mi)
 		play.add_child(mi)
+	_cells_mesh_ = _cells_mesh()
+	for mat in zone_mats:
+		var mm := RenderingServer.multimesh_create()
+		RenderingServer.multimesh_allocate_data(mm, int(LAYOUT.CELL_ROOM) / 2 / int(LAYOUT.ZONE_QUADS),
+				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
+		RenderingServer.multimesh_set_mesh(mm, _cells_mesh_.get_rid())
+		_cells_mm.append(mm)
+		_cells_inst.append(_indirect(mm, mat))
 	var ribbon := _beam_mesh()
 	# below the floor at the start, where nothing of it is seen, until a hand points
 	var under := PackedVector4Array([Vector4(10.0, 0.0, -space.lift - 1.0, space.h), Vector4(11.0, 0.0, -space.lift - 1.0, space.h)])
@@ -223,17 +166,21 @@ func _ready() -> void:
 		var b := _body(ribbon, beam_mats[hand])
 		beams.append(b)
 		_beam_set.append([under, PackedFloat32Array([0.01, 0.01]), Color.BLACK])
+		_beam_params(_beam_set.size() - 1)
 		play.add_child(b)
-		_beam_params(hand)
 
 
-## Warm up the beams and the zone's meshes at startup, by the programs with the field lines and then by those without. Compiling
+## Warm up the beams and the bodies' programs at startup, those with the field lines and then those without. Compiling
 ## a pipeline at first use can stall a frame and leave SteamVR running at half rate.
 func _process(_delta: float) -> void:
-	_zone_commands()
+	if not _cells_set:
+		var cmd: Array[RID] = []
+		cmd.assign(_cells_mm.map(RenderingServer.multimesh_get_command_buffer_rd_rid))
+		if cmd.all(func(c: RID) -> bool: return c.is_valid()):
+			foveation.set_cells(cmd)
+			_cells_set = true
 	if _warm > 0:
 		_warm -= 1
-		_zone_visible()
 		_choose_programs(_warm > WARM or (_warm == 0 and gravity_view == 2))
 		if _warm == 0:
 			for k in beams.size():
@@ -241,43 +188,14 @@ func _process(_delta: float) -> void:
 			set_dark(0.0)
 
 
-## The meshes of the kinds of bodies there are in the zone, and whether their images past the meshes' are worked out.
-func _zone_visible() -> void:
-	zone_sections.tail_on = tail_shown and zone_count != Vector2i.ZERO and space.Lc > 0.0
-	for k in _zone_inst.size():
-		RenderingServer.instance_set_visible(_zone_inst[k], _warm > 0 or zone_count[ZONE_LODS[k % ZONE_LODS.size()][0]] > 0)
-
-
-## The zone meshes' draw commands to zone_sections, once they are there.
-func _zone_commands() -> void:
-	if _zone_cmds:
-		return
-	var cmds: Array[RID] = []
-	for mm in _zone_mm:
-		cmds.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	if cmds.size() == zone_mats.size() and cmds.all(func(r: RID) -> bool: return r.is_valid()):
-		zone_sections.set_commands(cmds)
-		_zone_cmds = true
-
-
 # Black over the view (dark.gdshader), over everything: the menu too
 const DARK_SHADER := preload("res://shaders/dark.gdshader")
 var _dark: MeshInstance3D
 const WARM := 2                 # frames by each of their programs
-var _warm := 2 * WARM + 1       # frames left drawing the beams and the zone's meshes (_process)
+var _warm := 2 * WARM + 1       # frames left drawing the beams and the bodies (_process)
 # The programs of materials() for while the field lines are shown, by those for while they are not, and back (_choose_programs)
 var with_lines: Dictionary[Shader, Shader] = {}
 var without_lines: Dictionary[Shader, Shader] = {}
-# the tail's strips (Foveation.render_tail), else one band; the speed check compares (bench.gd)
-var tail_strips := true:
-	set(v):
-		tail_strips = v
-		zone_sections.tail_strips = v
-# the tail drawn where there is one; the speed check takes it away to time it (bench.gd's VARIANTS)
-var tail_shown := true:
-	set(v):
-		tail_shown = v
-		_zone_visible()
 var _beam_on: Array[bool] = [false, false]
 var _beam_set := []             # each hand's beam: its points, half widths and colour (set_beam)
 
@@ -298,9 +216,7 @@ func upload_space() -> void:
 	for m in materials():
 		m.set_shader_parameter("g_tabx", tab.axes)
 		m.set_shader_parameter("g_tab", sweep)
-		m.set_shader_parameter("space_eyes", space_eyes.tex)
 	foveation.set_tables(tab.axes, sweep, ImageTexture.create_from_image(space.gravity_table()))
-	zone_sections.set_tables(tab.axes, sweep)
 	_numbers()
 
 
@@ -310,30 +226,25 @@ func _numbers() -> void:
 	for m in materials():
 		m.set_shader_parameter("g_space", numbers)
 	foveation.set_space(numbers)
-	zone_sections.set_space(numbers)
 	field_lines.set_space()
 
 
 ## The throat's length or height changed. The bodies' places are to be told anew before the next frame (Main.draw_toys).
 func space_changed() -> void:
 	_numbers()
-	_zone_visible()
 
 
 func _exit_tree() -> void:
-	# the zone meshes' instances and MultiMeshes (the RenderingServer's: no node
-	# frees them), and the MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest
-	# (MeshStorage::_multimesh_allocate_data)
+	# the cells' instances and MultiMeshes (the RenderingServer's: no node frees them), and the
+	# MultiMeshes' draw commands: Godot 4.7.2 forgets those as it frees the rest (MeshStorage::_multimesh_allocate_data)
 	var commands: Array[RID] = []
-	for mm in _zone_mm:
+	for mm in _cells_mm:
 		commands.append(RenderingServer.multimesh_get_command_buffer_rd_rid(mm))
-	for r in _zone_inst + _zone_mm:
+	for r in _cells_inst + _cells_mm:
 		RenderingServer.free_rid(r)
-	for fx in [space_eyes, foveation, zone_sections, field_lines]:
+	for fx in [space_eyes, foveation, field_lines]:
 		fx.release()
 	RenderingServer.call_on_render_thread(_free_commands.bind(commands))
-	_zone_inst.clear()
-	_zone_mm.clear()
 
 
 static func _free_commands(commands: Array[RID]) -> void:
@@ -374,8 +285,8 @@ func capacity_error(required: int) -> String:
 ## by their centres, two body axes each (unit vectors of R^4, tangent at the centre: cube_axes holds
 ## E1, E2 of the first cube, then the second's...; the third follows from them) and (colour, half
 ## size). Colours as Godot's Color takes them (sRGB). Each is drawn
-## as a body out in a flat universe (seen straight, and in the lens list) or as one in the curved
-## zone (_zone_bodies; its meshes' nodes by ZoneSections, this frame's).
+## as a body out in a flat universe (seen straight, and in the lens list) or, reaching into the
+## curved zone, as one in it (zone_passes.gdshaderinc).
 func set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos := PackedVector4Array(),
 		cube_axes := PackedVector4Array(), ccol := PackedVector4Array()) -> void:
 	var error := try_set_objects(pos, col, cpos, cube_axes, ccol)
@@ -400,19 +311,13 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 	var inz := Vector2i.ZERO    # and in the curved zone
 	var lens_a := PackedVector4Array()
 	var lens_b := PackedVector4Array()
-	var zone_rows := PackedVector4Array()       # dense: cubes start at this frame's zone ball count
-	zone_rows.resize(4 * BODY_SLOTS)
-	var zoned := _zone_bodies(pos, col, cpos, cube_axes, ccol)
+	var zone_rows := PackedVector4Array()       # their rows (zone_passes.gdshaderinc's ZoneBodies)
 	for i in n:
 		var C := pos[i]
 		var c := _linear(col[i])
-		if zoned[i] != 0:
-			var e := _tangent_pair(C)
-			var k: int = 4 * inz.x
-			zone_rows[k] = C
-			zone_rows[k + 1] = e[0]
-			zone_rows[k + 2] = e[1]
-			zone_rows[k + 3] = Vector4(col[i].w, c.r, c.g, c.b)
+		if ball_in_zone(C, col[i].w):
+			zone_rows.append_array([C, Vector4(col[i].w, c.r, c.g, c.b),
+					Vector4(1, 0, 0, 0), Vector4(0, 1, 0, 0), Vector4(0, 0, 1, 0), Vector4(0, 0, 0, 1)])
 			inz.x += 1
 		else:
 			# The x and y axes already span a tangent pair on either flat sheet.
@@ -430,12 +335,10 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 		var E2 := cube_axes[2 * i + 1]
 		var c := _linear(ccol[i])
 		var half := ccol[i].w
-		if zoned[n + i] != 0:
-			var k: int = 4 * (inz.x + inz.y)
-			zone_rows[k] = C
-			zone_rows[k + 1] = E1
-			zone_rows[k + 2] = E2
-			zone_rows[k + 3] = Vector4(half, c.r, c.g, c.b)
+		if cube_in_zone(C, E1, E2, half):
+			var at := space.point_of(C)
+			var N := space.normal4(at[0], at[1])
+			zone_rows.append_array([C, Vector4(-half, c.r, c.g, c.b), E1, E2, WormholeSpace.cross4(E1, E2, N), N])
 			inz.y += 1
 		else:
 			_place(cubes.multimesh, flat.y, pack(C, E1, E2), c)
@@ -448,9 +351,11 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 				lens_b.append_array(rows)
 	balls.multimesh.visible_instance_count = flat.x
 	cubes.multimesh.visible_instance_count = flat.y
-	zone_sections.set_bodies(zone_rows, inz)
+	zone_rows.resize(int(LAYOUT.ZONE_BODY) * BODY_SLOTS)
+	for mat in zone_mats:
+		mat.set_shader_parameter("zone_body", zone_rows)
+	foveation.set_zone(zone_rows, inz)
 	zone_count = inz
-	_zone_visible()
 	_upload_lens(lens_a, lens_b)
 	toy_count = n + nc
 	ball_col = col
@@ -466,44 +371,6 @@ func try_set_objects(pos: PackedVector4Array, col: PackedVector4Array, cpos: Pac
 static func _place(mm: MultiMesh, k: int, xf: Transform3D, c: Color) -> void:
 	mm.set_instance_transform(k, xf)
 	mm.set_instance_custom_data(k, c)
-
-
-## Which bodies (the balls, then the cubes; 1 or 0 each) are drawn as the curved zone's. Those that
-## reach into it, and no other for its own sake: one costs the GPU many times a flat body. What is wholly
-## in the zone light meets before anything out past it. But a body can stick out of the zone, and then a
-## flat one can stand between the zone and that part of it (a hand before the toy it reaches for). Seen
-## through the zone the flat one is only in Foveation's texture, as coarse as that is. So it is drawn as
-## the zone's too, a mesh, so that depth orders the two, and so are those before it in turn. The scene's obstacles stand farther
-## out than a body can stick out (tests/zone_test.gd).
-func _zone_bodies(pos: PackedVector4Array, col: PackedVector4Array, cpos: PackedVector4Array,
-		cube_axes: PackedVector4Array, ccol: PackedVector4Array) -> PackedByteArray:
-	var n := pos.size()
-	var centres := pos + cpos
-	var reach := PackedFloat32Array()        # the radius of a ball round each that holds it
-	var out := PackedByteArray()
-	var new: Array[int] = []                 # the zone's, what is before them not looked for yet
-	for i in centres.size():
-		var cube := i - n
-		reach.append(col[i].w if cube < 0 else ccol[cube].w * sqrt(3.0))
-		out.append(int(ball_in_zone(pos[i], reach[i]) if cube < 0
-				else cube_in_zone(cpos[cube], cube_axes[2 * cube], cube_axes[2 * cube + 1], ccol[cube].w)))
-		if out[i] != 0:
-			new.append(i)
-	while not new.is_empty():
-		var i: int = new.pop_back()
-		var C := centres[i]
-		for k in centres.size():
-			if out[k] != 0:
-				continue
-			# what of the ball round C is in the other's flat sheet is a ball there, less wide the
-			# farther C is from the sheet
-			var P := centres[k]
-			var off := signf(P.w) * space.h - C.w
-			var wide := reach[i] * reach[i] - off * off
-			if wide > 0.0 and _before(Vector3(P.x, P.y, P.z), reach[k], Vector3(C.x, C.y, C.z), sqrt(wide)):
-				out[k] = 1
-				new.append(k)
-	return out
 
 
 ## Whether a body reaches into the curved zone: the zone is all of the space nearer than Rout to the
@@ -526,22 +393,6 @@ func cube_in_zone(C: Vector4, E1: Vector4, E2: Vector4, half: float) -> bool:
 	# the throat's centre in the cube's own axes, and how far past its faces along each
 	var past := Vector3(c.dot(e1), c.dot(e2), c.dot(e1.cross(e2))).abs() - half * Vector3.ONE
 	return past.max(Vector3.ZERO).length() < space.Rout
-
-
-## Whether a flat body in the ball round c of radius r can stand between the zone and the ball round
-## z of radius s in its sheet: light goes straight there, so only if it meets the convex hull of that
-## ball and the zone's (round 0, of radius Rout), and only if that ball sticks out of the zone's.
-## The hull is the balls round t z / |z|, t from 0 to |z|, of radii that go evenly from Rout to s:
-## which of them comes nearest c is known in closed form.
-func _before(c: Vector3, r: float, z: Vector3, s: float) -> bool:
-	var d := z.length()
-	if d + s <= space.Rout:
-		return false
-	var k := (s - space.Rout) / d
-	var along := c.dot(z) / d
-	var off := sqrt(maxf(c.length_squared() - along * along, 0.0))
-	var t := d if k >= 1.0 else clampf(along + k * off / sqrt(1.0 - k * k), 0.0, d)
-	return Vector2(off, along - t).length() < space.Rout + k * t + r
 
 
 ## The scene's static objects as the lens list has them (lens.gdshaderinc), A's then B's, in R^4's
@@ -664,7 +515,7 @@ func set_dark(x: float) -> void:
 
 ## Hand i's beam to the material it is drawn with.
 func _beam_params(i: int) -> void:
-	var m: ShaderMaterial = beams[i].material_override
+	var m := beam_mats[i]
 	m.set_shader_parameter("beam_p", _beam_set[i][0])
 	m.set_shader_parameter("beam_r", _beam_set[i][1])
 	m.set_shader_parameter("beam_n", _beam_set[i][0].size())
@@ -681,29 +532,6 @@ static func _linear(c: Vector4) -> Color:
 static func pack(C: Vector4, E1: Vector4, E2: Vector4) -> Transform3D:
 	return Transform3D(Basis(Vector3(C.x, C.y, C.z), Vector3(C.w, E1.x, E1.y), Vector3(E1.z, E1.w, E2.x)),
 			Vector3(E2.y, E2.z, E2.w))
-
-
-## Two orthonormal vectors of R^4 tangent to the space at its point C (a ball's frame: any). They are made of the two axes
-## that the normal leans to least.
-func _tangent_pair(C: Vector4) -> Array[Vector4]:
-	var p := space.point_of(C)
-	var N := space.normal4(p[0], p[1])
-	var lean := N.abs()
-	var first := 0
-	for i in [1, 2, 3]:
-		if lean[i] < lean[first]:
-			first = i
-	lean[first] = INF
-	var next := 0
-	for i in [1, 2, 3]:
-		if lean[i] < lean[next]:
-			next = i
-	var e1 := -N[first] * N
-	e1[first] += 1.0
-	e1 = e1.normalized()
-	var e2 := -N[next] * N
-	e2[next] += 1.0
-	return [e1, (e2 - e2.dot(e1) * e1).normalized()]
 
 
 ## How gravity is shown: GRAVITY_VIEWS (docs/gravity.md, «Показ»).
@@ -761,6 +589,33 @@ static func _body(mesh: Mesh, mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 
+## ZONE_QUADS cells, VERTEX.x the corner, VERTEX.y which (zone_bodies.gdshaderinc).
+static func _cells_mesh() -> ArrayMesh:
+	var v := PackedVector3Array()
+	var idx := PackedInt32Array()
+	for k in int(LAYOUT.ZONE_QUADS):
+		v.append_array([Vector3(0.0, k, 0.0), Vector3(1.0, k, 0.0), Vector3(2.0, k, 0.0), Vector3(3.0, k, 0.0)])
+		idx.append_array([4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 2, 4 * k + 1, 4 * k + 3])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = v
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	m.custom_aabb = AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4)
+	return m
+
+
+## A MultiMesh drawn indirect, everywhere in view.
+func _indirect(mm: RID, mat: ShaderMaterial) -> RID:
+	var inst := RenderingServer.instance_create2(mm, get_parent().get_parent().get_world_3d().scenario)
+	RenderingServer.instance_set_custom_aabb(inst, AABB(Vector3.ONE * -1e4, Vector3.ONE * 2e4))
+	RenderingServer.instance_set_extra_visibility_margin(inst, 16384.0)
+	RenderingServer.instance_geometry_set_cast_shadows_setting(inst, RenderingServer.SHADOW_CASTING_SETTING_OFF)
+	RenderingServer.instance_geometry_set_material_override(inst, mat.get_rid())
+	return inst
+
+
 ## A beam's ribbon (beam.gdshader): two vertices a point and two past either end: (the point, the
 ## side, -1 or 1 past the first or the last).
 static func _beam_mesh() -> ArrayMesh:
@@ -772,28 +627,6 @@ static func _beam_mesh() -> ArrayMesh:
 		if i > 0:
 			var a := 2 * i - 2
 			idx.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = v
-	arrays[Mesh.ARRAY_INDEX] = idx
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
-
-
-## A body in the curved zone's mesh (body.gdshaderinc, ZONE): a grid of azimuths x round squares,
-## VERTEX.xy in [0, 1]^2.
-static func _zone_mesh(azimuths: int, round: int) -> ArrayMesh:
-	var v := PackedVector3Array()
-	for i in azimuths + 1:
-		for j in round + 1:
-			v.append(Vector3(float(i) / azimuths, float(j) / round, 0.0))
-	var idx := PackedInt32Array()
-	var w := round + 1
-	for i in azimuths:
-		for j in round:
-			var a := i * w + j
-			idx.append_array([a, a + w, a + 1, a + 1, a + w, a + w + 1])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v

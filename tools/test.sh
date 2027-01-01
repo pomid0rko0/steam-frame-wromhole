@@ -24,7 +24,7 @@ for t in "$@"; do
 done
 if [ ${#names[@]} = 0 ]; then
 	# the longest first, or one of them is left running alone at the end
-	names=(bench capacity tail_cost grab scene_mcp)
+	names=(bench capacity tiles grab scene_mcp)
 	names+=($(ls tests/*_test.gd | sed 's#^tests/##; s#_test\.gd$##' | grep -vxF "$(printf '%s\n' "${names[@]}")"))
 fi
 for b in "${but[@]}"; do

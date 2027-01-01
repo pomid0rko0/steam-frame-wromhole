@@ -1,9 +1,9 @@
 class_name Foveation
 extends CompositorEffect
-## Compute the background and tail before the opaque pass into a texture that the floor's quad samples
+## Compute the background before the opaque pass into a texture that the floor's quad samples
 ## (floor_sample.gdshader): the full-resolution meshes keep their ordinary depth test, and whatever else is drawn asks
 ## the texture what is in front of it (behind.gdshaderinc). Its texels are the picture's pixels, or with foveation coarser away from
-## the gaze. The compute shader and the quad share each
+## the gaze. And for the bodies in the curved zone the cells of their pictures (zone_passes.gdshaderinc). The compute shader and the quad share each
 ## eye's warp through a texture to avoid sampling with the previous frame's gaze.
 ## See docs/geometry.md, «Фовеация» for the mapping and tools/compare/fovea.py for the check.
 
@@ -12,7 +12,7 @@ extends CompositorEffect
 const LEVELS := [[0.30, 0.83], [0.25, 0.65], [0.22, 0.48], [0.175, 0.372], [0.123, 0.255]]
 const GAZE_SLACK := 0.03            # share of half the picture's width
 const MARGIN := 2                   # texels round the picture's warp: the filter reads one beyond it
-const XT_N := int(preload("res://inputs.json").data.layout.GEO_XN)
+const XT_N := int(LAYOUT.GEO_XN)
 # foveation.gdshaderinc's (_build gives it them): the spans of its CLEAR's rows, the rows that fill a tile, its lists of tiles
 const CLEAR_BINS := 512
 const FILL_ROWS := 8
@@ -27,39 +27,34 @@ const HIDDEN_SIDE := 96
 const HIDDEN_REACH := 1.8
 const FRAME_MOVED := 2e-3          # m a metre ahead: an eye's picture that far off is another one (a frame's rounding is a thousandth of that)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
-# tiles' first rays, after the whole texture
+# tiles' first rays, after the whole texture, after the bodies in the zone; and after each of the bodies'
+# passes, this and its name: what each costs (frame_rate.gd, bench.gd)
 const TS_BEGIN := "foveation begin"
 const TS_PROBE := "foveation probe"
+const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
+const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
-const TAIL_RANGES := 2 * (ZoneSections.TAIL_STRIPS + 1)
-# Keeping the first four masks with the tile saves image traffic on Frame.
-# The scratch image holds one more per 2×2 quad. Even a tile reached by
-# every body must fit, so keep any excess in the list too.
-const TILE_INLINE := maxi(4, Renderer.BODY_SLOTS - 16)
-# Byte offsets in TailArgs: each list has three dispatch words and a count. First the bodies
-# along the cylinder, which are cheap and hide some of what is behind them.
-const TAIL_PASSES := {"tail_view": -1, "tail_tiles": -1, "tail_quads": 0,
-		"tail_cyl": 16, "tail_cubes_cyl": 32, "tail": 48, "tail_cubes": 64}
-const TAIL_ARGS := 20
-# --copies only. TailArgs after the dispatches: a row per kind of body,
-# then a bit per image order per eye and slot. Only the rows need reading back.
-const COPY_STRIDE := 48
-const ORDER_WORDS := 256
-const COPY_HEADER := TAIL_ARGS + 2 * COPY_STRIDE
+const ZONE_BYTES := (int(LAYOUT.ZONE_BODY) * Renderer.BODY_SLOTS + 1) * 16  # the bodies in the zone: their rows, counts
+const ROOM_ASKED := 144               # frames between two askings whether all the bodies' cells had room
+const ZONE_BINS := int(LAYOUT.ZONE_BINS)
+const WALLS_BYTES := 2 * ZONE_BINS * int(LAYOUT.WALL_ROUND) * int(LAYOUT.WALL_ACROSS) * 4
+const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
-# What the tests ask for: the picture; a ray for every texel, none taken from a tile's first; so for the bodies' rings too; then
+# What the tests ask for: the picture; of the bodies in the zone every cell, none left out; a ray for every texel, none taken from a tile's first; so for the bodies' rings too; then
 # instead of the colours where each texel's pixel is, or blue where its ray goes through the curved zone and black elsewhere
-enum Shows {PICTURE, ALONE, SINGLES, PLACES, LENS}
+enum Shows {PICTURE, CELLS, ALONE, SINGLES, PLACES, LENS}
 var shows := Shows.PICTURE
 # The tiles of 8 x 8 texels there are, both eyes', from which on SORT has wide ones probed, and those whose rays need no search for the floor in the zone.
 # Such a ray is so cheap that in a small texture the probes, and the passes that wait for them, take longer than all of its rays. The headset's has 19602
 # under the strongest foveation (there they cost more than they save), 34322 (not measured), 48672 (they save a seventh), 69938 (not measured) and 89888 (a quarter)
 # under the weaker ones and 146882 without. A test's small picture has it set, or the headset's way at these would go unseen.
 var probe_room := 28000
-var count_copies := false           # Bench sets this before _build, never when timing
+## The room for the stretches of the bodies' ways (for the tests: less)
+var way_room := int(LAYOUT.WAY_ROOM)
+var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
@@ -69,6 +64,9 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
+var cells_tex := Texture2DRD.new()  # the bodies' cells, for zone_bodies.gdshaderinc, and the ways they are of
+var ways_tex := Texture2DRD.new()
+var halves_tex := Texture2DRD.new()
 var line_tex := Texture2DArrayRD.new()
 var line_cover: RID                 # line_tex's, rg32f, a layer per eye: what FieldLines draws into each texel (field_lines.gdshaderinc's line_img)
 
@@ -98,6 +96,7 @@ var _tabx := Vector4.ZERO           # the sweep table's axes
 var _gravtab: RID                   # gravity on the fillet
 var _grav: Texture2D                # its texture: no material has it, so nothing else keeps it
 var _lens_bytes := PackedByteArray()   # the lens list as the buffer takes it; empty: sent
+var _lens_cull := PackedVector4Array()  # and its bodies, four to four rows: their x, y, z and reaches
 var _gaze := Vector3.FORWARD        # where the eyes look, in the head's space
 var _recentre := true               # each eye's g where it looks at the next frame, slack or not
 var _tell := false                  # the log's line at the next frame
@@ -109,12 +108,21 @@ var _hidden_bits := PackedByteArray()  # as the buffer takes it; empty: sent
 var _groups: RID                    # its lists' dispatches (_stage)
 var _windows: RID                   # which rays meet each thing past the zone, for either eye (foveation.gdshaderinc's windows)
 var _fills: RID                     # and what fills those that show one smooth thing (its Fills)
-var _tail_set: RID                  # the tail's passes' set 1: ZoneSections' cull image and bodies' rows, and ours (render_tail)
-var _tail_key := []                 # what it was made with
-var _tail_args: RID                 # TAIL_QUADS' and TAIL's indirect dispatches (foveation.gdshaderinc's TailArgs)
-var _tail_data: RID                 # the bodies' views, the tiles and the quads listed (its TailData)
-var _tail_picks: RID                # each texel's bodies for TAIL (its pick_img): rg32ui, a layer per eye, every tile's texels
-var _tail_tiles := Vector2i.ZERO    # the tiles across and down they were made for
+var _zone: RID                      # the bodies in the zone (zone_passes.gdshaderinc's ZoneBodies)
+var _rays: RID                      # the rays' ways (its ZoneRays)
+var _nears: RID                     # where they come near the bodies (its ZoneNears)
+var _near_ways: RID                 # how three rays of each go there (its ZoneWays),
+var _walls: RID                     # where they surely come into a body (its ZoneWalls)
+var _ways: RID                      # and by those any, two textures (its ways_img, halves_img)
+var _halves: RID
+var _cells: RID                     # and what that shows (its cells_img)
+var _cells_n: RID                   # of so many cells (its ZoneCount)
+var _room_asked := 0                # frames until that is asked how many had room (_room_told)
+var _room_said := false
+var _cells_cmd: Array[RID] = []     # the draw commands of each list of them (set_cells)
+var _stamp := 0                     # the frame's, 1 .. 2^20: what a cell of an older one has not
+var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
+var _zone_n := 0                    # how many
 var _mutex := Mutex.new()
 
 
@@ -226,6 +234,17 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 	bytes.append_array(PackedFloat32Array([counts.x, counts.y, 0.0, 0.0]).to_byte_array())
 	_mutex.lock()
 	_lens_bytes = bytes
+	_lens_cull = cull.slice(0, 4 * ceili((counts.x + counts.y) / 4.0))
+	_mutex.unlock()
+
+
+## The bodies in the zone: rows as ZoneBodies takes them, (balls, cubes).
+func set_zone(rows: PackedVector4Array, counts: Vector2i) -> void:
+	var bytes := rows.to_byte_array()
+	bytes.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
+	_mutex.lock()
+	_zone_bytes = bytes
+	_zone_n = counts.x + counts.y
 	_mutex.unlock()
 
 
@@ -334,7 +353,7 @@ func _make(n: Vector2i) -> void:
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex, line_tex]:
+	for t in [fov_tex, warp_tex, line_tex, cells_tex, ways_tex, halves_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -344,7 +363,8 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows,
+			_zone, _rays, _nears, _near_ways, _walls, _ways, _halves, _cells, _cells_n]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -369,45 +389,22 @@ static func pass_head(inc: String) -> String:
 	return _names() + (preload("res://shaders/layout.gdshaderinc") as ShaderInclude).code + "\n" + body.get_slice("\n#ifdef ENDS\nlayout(local_size", 0).replace("#include_geo_and_look", inc)
 
 
-## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the tail.
+## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the bodies in the zone.
 func _build() -> void:
-	var geo: String = (load("res://shaders/geo.gdshaderinc") as ShaderInclude).code
-	var look: String = (load("res://shaders/look.gdshaderinc") as ShaderInclude).code
-	var lens: String = (load("res://shaders/lens.gdshaderinc") as ShaderInclude).code
-	var way: String = (load("res://shaders/zone_way.gdshaderinc") as ShaderInclude).code
-	var zone: String = (load("res://shaders/zone.gdshaderinc") as ShaderInclude).code
-	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
-	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
-	var layout: String = preload("res://shaders/layout.gdshaderinc").code
 	var shared := _names()
-	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
 			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
 			"rings_single": "#define BODIES\n#define RINGS\n#define SINGLE\n",
-			"tail_view": "#define TAIL_VIEW\n", "tail_tiles": "#define TAIL_TILES\n", "tail_quads": "#define TAIL_QUADS\n",
-			"tail": "#define TAIL\n#define TAIL_CUBES 0\n", "tail_cubes": "#define TAIL\n#define TAIL_CUBES 1\n"}
+			"zone_rays": "#define ZONE_RAYS\n", "zone_near": "#define ZONE_NEAR\n", "zone_ways": "#define ZONE_WAYS\n", "zone_walls": "#define ZONE_WALLS\n", "zone_cells": "#define ZONE_CELLS\n"}
 	for kind: String in ["probe", "rays"]:
 		defs[kind + "_floor"] = defs[kind] + "#define FLOOR_IN_ZONE\n"
 	defs.rays_may = defs.rays + "#define FLOOR_MAY\n"
 	for kind: String in ["rays", "rays_may", "rays_floor", "fill"]:
 		defs["gravity_" + kind] = defs[kind] + "#define GRAVITY\n"
-	for kind: String in ["tail", "tail_cubes"]:
-		defs[kind + "_cyl"] = defs[kind] + "#define TAIL_CYLINDER\n"
 	for kind: String in defs:
-		var src := RDShaderSource.new()
-		var inc := geo + "\n" + look + "\n" + (way if kind == "clear" else lens) + ("\n" + zone + "\n" + tail if kind.begins_with("tail") else "")
-		if kind.begins_with("tail"):
-			defs[kind] += "#define TILE_INLINE %du\n" % TILE_INLINE
-			if count_copies:
-				defs[kind] += "#define COPY_STRIDE %du\n#define ORDER_WORDS %du\n" % [COPY_STRIDE, ORDER_WORDS]
-		src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_EXT_control_flow_attributes : require\n" + defs[kind] + shared + layout + "\n" + body.replace("#include_geo_and_look", inc)
-		var spirv := _rd.shader_compile_spirv_from_source(src)
-		if spirv.compile_error_compute != "":
-			push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
+		if not _compile(kind, defs[kind] + shared):
 			return
-		_shaders[kind] = _rd.shader_create_from_spirv(spirv)
-		_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
-		if "rays" in kind or "fill" in kind:
+		if not kind.begins_with("zone_") and ("rays" in kind or "fill" in kind or "rings" in kind or kind == "bodies"):
 			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame. And over all the tiles (its ALL)
 			var on: Array[RDPipelineSpecializationConstant] = [RDPipelineSpecializationConstant.new(), RDPipelineSpecializationConstant.new()]
 			for k in 2:
@@ -424,8 +421,8 @@ func _build() -> void:
 	s.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	_sampler = _rd.sampler_create(s)
 	_ubo = _rd.uniform_buffer_create(464)
-	_ends = _rd.storage_buffer_create(32)
-	_ends_in = _rd.uniform_buffer_create(32)
+	_ends = _rd.storage_buffer_create(64)
+	_ends_in = _rd.uniform_buffer_create(64)
 	_groups = _rd.storage_buffer_create(16 * LISTS, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_hidden = _rd.uniform_buffer_create(2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
@@ -444,6 +441,22 @@ func _build() -> void:
 	_windows = _rd.texture_create(x, RDTextureView.new())
 	# (WINDOWS writes the rows of the things there are, and a sample in a thing's last row takes the next one too, nought of it: of a row nobody has written that may be no number)
 	_rd.texture_clear(_windows, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 3)
+	_zone = _rd.storage_buffer_create(ZONE_BYTES)
+	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
+	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_cells_n = _rd.storage_buffer_create(32)
+	_rd.buffer_clear(_cells_n, 0, 32)
+	_near_ways = _rd.storage_buffer_create(int(LAYOUT.ZONE_WAYS_ROWS) * 16 * int(LAYOUT.WAY_ROOM))
+	_walls = _rd.storage_buffer_create(WALLS_BYTES)
+	var rows := int(LAYOUT.WAY_ROOM) / int(LAYOUT.ZONE_ROW)
+	_ways = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.ZONE_WAY) * int(LAYOUT.ZONE_ROW), rows))
+	_halves = _table(RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT, Vector2i(int(LAYOUT.ZONE_WAY_HALF) * int(LAYOUT.ZONE_ROW), rows))
+	_cells = _table(RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT, Vector2i(int(LAYOUT.CELL_ROW), int(LAYOUT.CELL_ROOM) / int(LAYOUT.CELL_ROW)))
+	# (the memory may be that of another game's cells: started again in one process, it would draw those with its frames' stamps)
+	_rd.texture_clear(_cells, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 1)
+	ways_tex.texture_rd_rid = _ways
+	halves_tex.texture_rd_rid = _halves
+	cells_tex.texture_rd_rid = _cells
 
 
 ## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
@@ -453,6 +466,57 @@ func ready() -> bool:
 
 func texels() -> Vector2i:
 	return _n
+
+
+## A texture that the bodies' passes write and their shader reads.
+func _table(format: RenderingDevice.DataFormat, size: Vector2i) -> RID:
+	var f := RDTextureFormat.new()
+	f.format = format
+	f.width = size.x
+	f.height = size.y
+	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT \
+			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	return _rd.texture_create(f, RDTextureView.new())
+
+
+## A program of the compute shader's and its pipeline. false: the shader does not compile.
+func _compile(kind: String, defs: String) -> bool:
+	var code := func(file: String) -> String: return (load("res://shaders/%s.gdshaderinc" % file) as ShaderInclude).code + "\n"
+	var body: String = code.call("foveation")
+	var inc: String = code.call("geo") + code.call("look")
+	if kind.begins_with("zone_"):
+		defs += "#define ZONE_PASS\n"
+		var zone: String = code.call("zone_way") + code.call("zone_spans")
+		body = body.replace("#include_zone_passes\n", code.call("zone_passes").replace("#include_zone\n", zone))
+	else:
+		inc += code.call({"clear": "zone_way", "ends": "zone_spans"}.get(kind, "lens"))
+	var src := RDShaderSource.new()
+	src.source_compute = "#version 450\n#extension GL_KHR_shader_subgroup_ballot : require\n#extension GL_EXT_control_flow_attributes : require\n" + defs + code.call("layout") + body.replace("#include_geo_and_look", inc)
+	var spirv := _rd.shader_compile_spirv_from_source(src)
+	if spirv.compile_error_compute != "":
+		push_error("foveation (%s): %s" % [kind, spirv.compile_error_compute])
+		return false
+	_shaders[kind] = _rd.shader_create_from_spirv(spirv)
+	_pipes[kind] = _rd.compute_pipeline_create(_shaders[kind])
+	return true
+
+
+## How many stretches of ways and cells the bodies had at the most: what has no room is not drawn, whichever that is, and each eye and frame may lose another. In the menu's throats all have
+## room (ref/test_bodies.py); if ever one has not, the log says so, once.
+func _room_told(bytes: PackedByteArray) -> void:
+	var most := bytes.to_int32_array()
+	if _room_said or most.size() < 2 or most[0] <= way_room and most[1] <= int(LAYOUT.CELL_ROOM) / 2:
+		return
+	_room_said = true
+	Journal.line("bodies in the zone: no room for all, parts of them are not drawn: %d stretches of %d, %d cells of %d" % [most[0], way_room, most[1], int(LAYOUT.CELL_ROOM) / 2])
+
+
+## The draw commands of the meshes of each list of cells (Renderer.ZONE_SHADERS), whose instances ZONE_CELLS counts.
+func set_cells(cmd: Array[RID]) -> void:
+	_mutex.lock()
+	_cells_cmd = cmd
+	_sets.erase("zone_cells")
+	_mutex.unlock()
 
 
 func _uniform_set(kind: String) -> RID:
@@ -469,6 +533,12 @@ func uniform_set(kind: String, shader: RID) -> RID:
 		bindings.append(9)
 	elif kind in ["windows", "rings", "rings_single"]:
 		bindings.append(10)
+	elif kind.begins_with("zone_"):
+		bindings.append_array([10, 11, 12, 18])
+		if kind in ["zone_rays", "zone_walls", "zone_cells"]:
+			bindings.append(20)
+		if kind == "zone_cells":
+			bindings.append_array([13, 14, 15, 16, 17, 19, 21, 22])
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -505,11 +575,17 @@ func uniform_set(kind: String, shader: RID) -> RID:
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
 				u.add_id(_hidden)
-			10:
+			10 when not kind.begins_with("zone_"):
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if kind == "windows" else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				if kind != "windows":
 					u.add_id(_sampler)
 				u.add_id(_windows)
+			13, 14, 15:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+				u.add_id({13: _ways, 14: _halves, 15: _cells}[b])
+			_:
+				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls}[b] if b < 16 or b in [17, 18, 20] else _cells_cmd[[16, 19, 21, 22].find(b)])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
@@ -518,7 +594,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 func _render_callback(type: int, render_data: RenderData) -> void:
 	if type != EFFECT_CALLBACK_TYPE_PRE_OPAQUE or not _tex.is_valid() or not _tab.is_valid() or not _gravtab.is_valid():
 		return
-	if not _pipes.has("rings_single"):
+	if not _pipes.has("rings_single") or not _pipes.has("zone_cells"):
 		return
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
@@ -529,11 +605,16 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var corr := Projection.create_depth_correction(false)   # PROJECTION_MATRIX as the shaders have it
 	_mutex.lock()
 	var p := _space.to_byte_array().to_float32_array()
-	var asks := _space[2].x < _space[1].x    # the floor reaches the zone, or is over it: else no tile asks for CLEAR's rows
+	var lift := _space[2].x
+	var asks := lift < _space[1].x    # the floor reaches the zone, or is over it: else no tile asks for CLEAR's rows
 	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
 	var gaze := _gaze
 	var lens := _lens_bytes
 	_lens_bytes = PackedByteArray()
+	var things := _lens_cull
+	var zone := _zone_bytes
+	_zone_bytes = PackedByteArray()
+	var bodies := 0 if shows > Shows.SINGLES else _zone_n
 	var bits := _hidden_bits
 	_hidden_bits = PackedByteArray()
 	var r0 := _r0
@@ -548,7 +629,10 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
 	if not bits.is_empty():
 		_rd.buffer_update(_hidden, 0, bits.size(), bits)
+	if not zone.is_empty():
+		_rd.buffer_update(_zone, 0, zone.size(), zone)
 	p.append_array(eyes.rows)
+	_stamp = _stamp % (1 << 20) + 1
 	var w0 := PackedFloat32Array()
 	var w1 := PackedFloat32Array()
 	var rows := PackedFloat32Array()
@@ -589,7 +673,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		used.append_array([g.x, g.y, r0, m])
 		w0.append_array([g.x, g.y, c.x, c.y])
 		w1.append_array([r0, m, _n.x, _n.y])
-		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, 0.0, 0.0])
+		rows.append_array([g.x, g.y, c.x, c.y, r0, m, _n.x, _n.y, pic.x, pic.y, _stamp, _open(eyes.rows.slice(20 * vv, 20 * vv + 20), lift, things)])
 	if _frames.is_empty() or range(8).any(func(k: int) -> bool: return frames[k >> 2][k & 3].distance_to(_frames[k >> 2][k & 3]) > FRAME_MOVED):
 		_mutex.lock()
 		_frames = frames
@@ -598,7 +682,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w0)
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
-	p.append_array([_tiles, probe_room, 0.0, 0.0])
+	p.append_array([_tiles, probe_room, way_room, _stamp])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -606,6 +690,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	for l in LISTS:
 		none.append_array([0, 1, 1, 0])
 	_rd.buffer_update(_cut, 0, 4 * none.size(), none.to_byte_array())
+	for cmd in _cells_cmd:
+		_rd.buffer_clear(cmd, 4, 4)
+	if bodies > 0:
+		_rd.buffer_update(_nears, 0, 16, PackedInt32Array([256, 0, 1, 0]).to_byte_array())      # (LIST_ROW groups a row, no rows)
+		_rd.buffer_clear(_cells_n, 0, 24)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
 	fovea = used
 	if tell:
@@ -617,7 +706,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set("ends"), 0)
 	_rd.compute_list_dispatch(cl, 1, 1, 1)
 	_rd.compute_list_end()
-	_rd.buffer_copy(_ends, _ends_in, 0, 0, 32)
+	_rd.buffer_copy(_ends, _ends_in, 0, 0, 64)
 	cl = _rd.compute_list_begin()
 	_dispatch(cl, "table", Vector3i(ceili(XT_N / 64.0), 2 * views, 1))
 	if asks:
@@ -650,7 +739,22 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		cl = _rd.compute_list_begin()
 		_dispatch(cl, "near", tiles)
 		_rd.compute_list_end()
-		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]])
+		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]], marks)
+	_rd.capture_timestamp(TS_FLOOR)
+	if bodies > 0 and not _cells_cmd.is_empty():
+		_zone_pass("zone_rays", Vector3i(ceili(3 * ZONE_BINS / 64.0), views, 1))
+		_zone_pass("zone_near", Vector3i(ceili(ZONE_BINS / 64.0), bodies, 5 * views))
+		_zone_pass("zone_ways")
+		if worked_out.is_valid():
+			worked_out.call("ways")
+		_zone_pass("zone_walls")
+		_zone_pass("zone_cells")
+		if worked_out.is_valid():
+			worked_out.call("cells")
+		_room_asked -= 1
+		if _room_asked <= 0:
+			_room_asked = ROOM_ASKED
+			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 8)
 	_rd.capture_timestamp(TS_END)
 
 
@@ -675,78 +779,34 @@ func _dispatch(cl: int, pass_: String, groups: Vector3i) -> void:
 	_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
 
 
-## The tail of the zone's bodies' images into the texture (foveation.gdshaderinc: TAIL_VIEW, TAIL_TILES,
-## TAIL_QUADS, TAIL), from ZoneSections' render callback once its IMAGES pass has worked out where each body's
-## tail can be seen: cull (its IMAGES' out), bodies (its rows' uniform buffer), the zone's balls and
-## cubes, and whether to draw strips. After this frame's texture (this effect's callback runs before ZoneSections'); nothing while
-## the tests ask for something else than colours.
-func render_tail(cull: RID, bodies: RID, counts: Vector2i, views: int, strips: bool) -> void:
-	if shows > Shows.SINGLES or not _tex.is_valid() or not _pipes.has("tail") or counts == Vector2i.ZERO:
-		return
-	var tiles := Vector2i(ceili(_n.x / 8.0), ceili(_n.y / 8.0))
-	if _tail_tiles != tiles:
-		for r in [_tail_args, _tail_data, _tail_picks]:
-			if r.is_valid():
-				_rd.free_rid(r)
-		# TAIL_QUADS' and TAIL's dispatches, and foveation.gdshaderinc's TailData: the bodies' views
-		# of both eyes and the bodies' axes (BODY_SLOTS of them, three vec4 and FOV_TAIL_RANGES vec2
-		# each), their order (three words a body and two), then a header and the first masks per tile
-		# (FOV_TILE_WORDS), and all quads for each of TAIL's four passes. The first texel of each quad
-		# holds another mask until TAIL_QUADS writes its bodies.
-		var words := COPY_HEADER + 2 * Renderer.BODY_SLOTS * ORDER_WORDS if count_copies else TAIL_ARGS
-		_tail_args = _rd.storage_buffer_create(4 * words, PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-		_tail_data = _rd.storage_buffer_create(8 * 2 * Renderer.BODY_SLOTS * (2 * 3 + TAIL_RANGES)
-				+ 4 * (3 * Renderer.BODY_SLOTS + 2) + 4 * 2 * tiles.x * tiles.y * (1 + TILE_INLINE + 4 * 16))
-		var f := RDTextureFormat.new()
-		f.texture_type = RenderingDevice.TEXTURE_TYPE_2D_ARRAY
-		f.format = RenderingDevice.DATA_FORMAT_R32G32_UINT
-		f.width = 8 * tiles.x
-		f.height = 8 * tiles.y
-		f.array_layers = 2
-		f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
-		_tail_picks = _rd.texture_create(f, RDTextureView.new())
-		_tail_tiles = tiles
-	assert(Renderer.BODY_SLOTS <= 32)   # a bit a body of a kind in a texel's word
-	var key := [cull, bodies, _tail_args, _tail_data, _tail_picks]
-	if _tail_key != key or not _tail_set.is_valid() or not _rd.uniform_set_is_valid(_tail_set):
-		var us: Array[RDUniform] = []
-		for b in 5:
-			var u := RDUniform.new()
-			u.binding = b
-			u.uniform_type = [RenderingDevice.UNIFORM_TYPE_IMAGE, RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,
-					RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER, RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,
-					RenderingDevice.UNIFORM_TYPE_IMAGE][b]
-			u.add_id([cull, bodies, _tail_args, _tail_data, _tail_picks][b])
-			us.append(u)
-		_tail_set = _rd.uniform_set_create(us, _shaders["tail"], 1)
-		_tail_key = key
-	var pc := PackedInt32Array([counts.x, counts.y, int(strips), 0]).to_byte_array()
-	for pipe: String in TAIL_PASSES:
-		if (pipe == "tail" or pipe == "tail_cyl") and counts.x == 0:
-			continue
-		if (pipe == "tail_cubes" or pipe == "tail_cubes_cyl") and counts.y == 0:
-			continue
-		var cl := _rd.compute_list_begin()
-		_rd.compute_list_bind_compute_pipeline(cl, _pipes[pipe])
-		_rd.compute_list_bind_uniform_set(cl, _uniform_set(pipe), 0)
-		_rd.compute_list_bind_uniform_set(cl, _tail_set, 1)
-		_rd.compute_list_set_push_constant(cl, pc, pc.size())
-		match pipe:
-			"tail_view":
-				_rd.compute_list_dispatch(cl, 1, 1, views)
-			"tail_tiles":
-				_rd.compute_list_dispatch(cl, ceili(tiles.x * tiles.y / 64.0), 1, views)
-			_:
-				_rd.compute_list_dispatch_indirect(cl, _tail_args, TAIL_PASSES[pipe])
-		_rd.compute_list_end()
-		_rd.capture_timestamp(ZoneSections.TS_PASS + pipe)
+## A pass of the bodies in the zone (zone_passes.gdshaderinc): of so many groups, or for the stretches ZONE_NEAR listed.
+func _zone_pass(kind: String, groups := Vector3i.ZERO) -> void:
+	var cl := _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
+	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
+	if groups == Vector3i.ZERO:
+		_rd.compute_list_dispatch_indirect(cl, _nears, 0)
+	else:
+		_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
+	_rd.compute_list_end()
+	_rd.capture_timestamp(TS_PASS + kind.trim_prefix("zone_"))
 
 
-## On the render thread, after a frame with the tail on. A readback stalls the GPU.
-func copy_counts() -> PackedInt32Array:
-	if not count_copies or not _tail_args.is_valid():
-		return PackedInt32Array()
-	return _rd.buffer_get_data(_tail_args, 0, 4 * COPY_HEADER).to_int32_array()
+## From an eye (its row of SpaceEyes) on what the floor's texture shows is all further than this: the floor is as far below it at the
+## least, and a way is no shorter than the straight line in R^4 to a body out of the zone (things, _lens_cull).
+static func _open(eye: PackedFloat32Array, lift: float, things: PackedVector4Array) -> float:
+	var at := eye[16] * Vector3(eye[1], eye[2], eye[3])
+	var near := at.z + lift
+	for g in range(0, things.size(), 4):
+		var x := things[g] - at.x * Vector4.ONE
+		var y := things[g + 1] - at.y * Vector4.ONE
+		var z := things[g + 2] - at.z * Vector4.ONE
+		var reach := things[g + 3] + near * Vector4.ONE
+		var nearer := reach * reach - (x * x + y * y + z * z)
+		if nearer[nearer.max_axis_index()] > 0.0:
+			for k in 4:
+				near = minf(near, Vector3(x[k], y[k], z[k]).length() - things[g + 3][k])
+	return near
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:

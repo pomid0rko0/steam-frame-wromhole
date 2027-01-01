@@ -3,7 +3,7 @@
 // zone and in it (geo_floor); without it the includer gives lens_seen only rays clear of it there. After its way across the zone (geo_exit_ray,
 // geo_xt_way, geo_exit_at) the ray is a straight line in universe A or B; along it the floor (R^4's z = -lift) and the sky. Over them come the bodies out in
 // the flat universes seen through the zone (Renderer's lens list: those seen straight from an eye outside are drawn as meshes, in front of this, and those
-// in the zone are meshes too) and the suns, not by a ray, but by the share of a texel they cover (lens_share): a body's far images are thinner than a
+// in the zone by passes of their own, zone_passes.gdshaderinc) and the suns, not by a ray, but by the share of a texel they cover (lens_share): a body's far images are thinner than a
 // texel, and a ray a texel makes rows of dots of them that run as the head turns. The includer declares:
 //   lens_body[4 LENS_MAX]: per body, A's first then B's, in R^4's xyz of its universe:
 //     (centre, kind: 0 a sphere, 1 a box, 2 a box with dark edges (a toy cube), 3 an upright

@@ -12,7 +12,7 @@ extends SceneTree
 ## 4. A length set at run time draws what the app started with that length draws, pixel for pixel:
 ##    the floor, the sky, the scene's objects, the gravity view's floor and field lines (built again
 ##    off the main thread for the length), and a ball and a cube in the throat's cylinder (_bodies:
-##    there from before the throat stretches; their meshes and their images' tail), from the start.
+##    there from before the throat stretches), from the start.
 ##    The app is started again with the length kept in the settings (Main._kept_space) for the
 ##    second picture.
 
@@ -141,15 +141,7 @@ func _process(delta: float) -> bool:
 			var other := _differ(img, video_picture)
 			U.check("and the video's throat draws another picture there (the check sees the length)",
 					other > img.get_width() * img.get_height() / 100, "%d pixels differ" % other)
-			picture = img
-			main.renderer.tail_shown = false
-			wait = 3
-			stage = 8
-		8:
-			var tail := _differ(picture, root.get_texture().get_image())
-			U.check("and the tail of their images draws some of it", tail > 0, "%d pixels without it differ" % tail)
 			# back to the video's for the next runs of the app on this machine
-			main.renderer.tail_shown = true
 			main.set_length(Main.LENGTH)
 			main.menu._slid()
 			U.finish(self)

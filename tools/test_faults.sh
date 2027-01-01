@@ -4,8 +4,7 @@
 # a test that ends before its verdict, one without a check, an error line, compute shaders that do
 # not compile, an agent the game never answers, stereo renders without a verdict beside perfect pictures,
 # a speed check that never ends through OpenXR, a run stopped halfway.
-# (The rules for one Godot run, one by one: tools/test_run_godot.py. That the tail's test notices a
-# more expensive tail: godot/tests/tail_cost_test.gd, its last check.)
+# (The rules for one Godot run, one by one: tools/test_run_godot.py.)
 #   tools/test_faults.sh        (exit status 0 only if every check passes)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,12 +84,12 @@ check "a resource left on the video card fails" 'grep -A5 "^FAIL leak" out | gre
 clean "a failed run"
 cp "$ROOT/godot/scene/mcp.gd" godot/scene/
 
-# The game reports these with push_error and goes on without them. (All three are in the test's log: of so many errors its verdict quotes the first few.)
-for shader in foveation zone_sections field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
+# The game reports these with push_error and goes on without them. (Both are in the test's log: of so many errors its verdict quotes the first few.)
+for shader in foveation field_lines; do echo "broken" >> godot/shaders/$shader.gdshaderinc; done
 tools/test.sh walking_xr > out 2>&1
 check "compute shaders that do not compile fail the test" \
-	'grep -q "^FAIL walking_xr" out && [ "$(grep -cE "^ERROR: (foveation \(ends\)|zone_sections \(ball\)|field_lines \(line_arcs\)):" "$(sed -n "s/^logs: //p" out)/walking_xr.log")" = 3 ]'
-cp "$ROOT"/godot/shaders/{foveation,zone_sections,field_lines}.gdshaderinc godot/shaders/
+	'grep -q "^FAIL walking_xr" out && [ "$(grep -cE "^ERROR: (foveation \(ends\)|field_lines \(line_arcs\)):" "$(sed -n "s/^logs: //p" out)/walking_xr.log")" = 2 ]'
+cp "$ROOT"/godot/shaders/{foveation,field_lines}.gdshaderinc godot/shaders/
 
 # Renders without a verdict, although their pictures are right.
 sed -i 's/^\tprint("FAILURES: ", fails)$/\tpass/' $tests/util.gd

@@ -301,7 +301,7 @@ taken=$(sed -n 's/^\t--here|\(.*\)|--mcp-transport) ;;$/\1/p' tools/frame.sh | t
 for command in $taken; do
 	grep -q "^  tools/frame.sh $command " <<<"$help" || { echo "not in frame.sh's help: $command"; exit 1; }
 done
-for flag in --check --pc-linux --bench --angles --copies --tour --play; do
+for flag in --check --pc-linux --bench --angles --tour --play; do
 	grep -q -- "$flag" <<<"$help" || { echo "not in frame.sh's help: $flag"; exit 1; }
 done
 tail -n 1 <<<"$help" | grep "^CI run and its exact artifact"
@@ -352,7 +352,7 @@ chmod +x bin/vulkaninfo bin/fake_godot
 		if env GODOT="$PWD/bin/fake_godot" UNITS=desktop "$@" > drivers.log 2>&1; then echo "$1 passed without a render"; fi
 		sort -u "$DRIVERS"
 	}
-	for suite in tools/test.sh tools/test_stereo.sh tools/repeats.sh; do
+	for suite in tools/test.sh tools/test_stereo.sh; do
 		names=()
 		[ "$suite" != tools/test.sh ] || names=(grab)
 		diff - <(drivers "$suite" "${names[@]}") <<<'godot lvp_icd.test.json' || { cat drivers.log; exit 1; }
@@ -366,7 +366,7 @@ chmod +x bin/vulkaninfo bin/fake_godot
 	done
 	reject Monado env XR_RUNTIME_JSON=/dev/null tools/test.sh grab
 	# A driver chosen by hand in the flake's shell. The OpenXR test has no --radv.
-	for suite in test test_stereo test_openxr repeats; do
+	for suite in test test_stereo test_openxr; do
 		reject "need the flake's lavapipe" env VK_ICD_FILENAMES="$RADV_ICD" GODOT="$PWD/bin/fake_godot" "tools/$suite.sh"
 	done
 	# Both devices use RADV. Success on the integrated one is still wrong.
@@ -466,7 +466,7 @@ done
 resource godot/tracked.tres before
 echo '# local-test' > godot/tests/new_test.gd
 echo '# local-test' > ref/new_reference.py
-rm ref/crease.py
+rm ref/test_crease.py
 RESULT=hold tools/export.sh offline > pending.log 2>&1 &
 job=$!
 for _ in $(seq 600); do

@@ -22,8 +22,7 @@ Checks per eye:
   with foveation, that its texture is the sharpest where the eye looks (check_gaze);
   both kinds of bodies are there to see, but for what the test says is not (the json's unseen);
   bodies: which body each pixel shows is worked out from the rays too (Bodies), the front one of all,
-    whether a mesh of the app's draws it, by the pixel, or the picture's quad or foveation's texture, by
-    the texel. The picture's red (balls) and green (cubes) are held against that:
+    whether the app shows it by the pixel, or by the texel of the picture's quad or foveation's texture. The picture's red (balls) and green (cubes) are held against that:
       - no more than MAX_FAR pixels in all show a body farther than MAX_EDGE px from where one must be (but an
         image thinner than a pixel, which the ray at its centre passes by: thin), or lack one
         deeper than MAX_DEEP px inside it, or show the kind behind it there;
@@ -32,8 +31,7 @@ Checks per eye:
         the pixels a body covers all across (sure);
       - each stands where it must: moved by up to REACH px it fits its outline no better (by MAX_GAIN of
         the outline's pixels and FEW more), its patch's centre is within MAX_OFFSET px, and it covers no
-        more and no less (by MAX_GROWN, MAX_GROWN_BALL of its outline and FEW; a ball in the curved zone as its mesh is, flat
-        between its columns: sights.py's ball). A pixel each way is less
+        more and no less (by MAX_GROWN, MAX_GROWN_BALL of its outline and FEW). A pixel each way is less
         than a mesh may be off here and there, so an image is judged by its whole outline: the part of it
         where it is in front, since the rest goes with what hides it;
       - of the pixels the texture's bodies tint, at most MAX_TINTED are of another colour than the mix of
@@ -54,9 +52,10 @@ Checks per eye:
    python3 tools/compare/curved.py prefix [left|right]   (prefix.json, prefix_app_left.png, prefix_app_right.png;
                                                           an eye named: that eye alone)
 Rendered with foveation (the json's fovea: each eye's g x, y, r0 and m, foveation.gd's warp), the
-background, what is seen through the lens and the tail come from a texture whose texel at r pixels
+background and what is seen through the lens come from a texture whose texel at r pixels
 from g spans sqrt(1 + (m (r - r0))^2) pixels along r beyond r0 (fewer across), one within. The same
-texels are worked out here, for the background and for the bodies.
+texels are worked out here, for the background and for the bodies seen through the lens. Of those in the curved zone each pixel
+shows what its own ray meets (docs/geometry.md, «Вход в тело»).
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture dimmed,
 where it lacks a body yellow, where it shows one too many cyan, a body lit otherwise orange, the background of another colour magenta."""
 import json, os, re, sys
@@ -68,8 +67,7 @@ from scipy.spatial.distance import cdist
 MAX_EDGE = 1.5          # px a body may show past where it must,
 MAX_DEEP = 2.0          # and how far inside it must not lack
 MAX_FAR = 10            # px of both together: right eyes have up to 8
-MAX_BARE = 0            # px a body covers all across may have none of its kind round them: no app's mesh is left
-                        # out for being thin there (ZoneSections.CULL_PX), and right eyes have none
+MAX_BARE = 0            # px a body covers all across may have none of its kind round them: right eyes have none
 MAX_GAP = 3             # px: nor, along the rows and the columns, one of a grid (GRID) all rays of which meet it, but each another
                         # image, with gaps between: those next to the line across the throat, thinner than a pixel
 GAP = 6                 # px: none so far round one is tried
@@ -80,9 +78,6 @@ FEW = 20                # px: fewer say nothing: what an image or an outline may
 MAX_GAIN = 0.08         # of an outline's pixels, how much better it may fit moved, and
 MAX_GROWN = 0.25        # how many more or fewer of its kind there may be of a cube: right ones up to 0.90 of that, FEW and all,
 MAX_GROWN_BALL = 0.2    # and of a ball: 0.83
-AZIMUTHS = 64           # columns of the balls' meshes in the curved zone (Renderer.ZONE_AZIMUTHS; an image so thin that a
-                        # mesh of fewer does is off by a fraction of a pixel, Renderer.ZONE_LODS)
-MIN_MESH = 60           # px: of an image of fewer they leave nothing to speak of
 MIN_THERE = 0.6         # of an image's pixels that must show its kind within REACH px
 MAX_OFFSET = 0.47       # px between the centres of a patch of one kind, as it must be and as it shows (right ones up to 0.43),
 MIN_THICK = 2.0         # of one of as many pixels to one of its outline, whole in the picture
@@ -114,7 +109,9 @@ CROSSED = 6             # of a ray's crossings of the field lines' surface, one 
                         # headset is as wide as a line there
 FAR = 1e7               # m: where a ray that passes the curved zone by ends if it meets nothing
 NEAR_BY = 1e4           # m: the bodies out in the flat universes are nearer
-RAY_MAX = 30000.0       # m along a ray at most (the cylinder's jumps make a long one cheap)
+RAY_BACK = 30000.0      # m along a ray to the background at most (the cylinder's jumps make a long one cheap): past that another turn and another view of it
+                        # are apart by less than the app's float32 has
+RAY_MAX = 300000.0      # and to a body: on a throat of 80 m a row of pixels looks so nearly across it that they meet one only then
 MAX_COLOUR = 3          # of 255, any channel: the GPU's float32 and the picture's 8 bits. For the eye that is next to nothing: as much
                         # is 4% of the light of a body in the sun (170 of 255) and 13% of one in the dark (40)
 NEXT = 1                # px: a pixel's colour is one of those that must be as near, or between them (Near)
@@ -143,6 +140,7 @@ MIN_VIEW = 0.01         # of the picture: a view of the background as large is s
 SHARE_RAYS = 32         # through a texel, to tell how much of it a body past the zone, a sun or an object covers, and
 FINE_RAYS = 16          # through one of a pixel, but four times as many
 MANY_ROUND = 0.1        # where they turn round the throat by so much, radians, from one side of it to the other: images may be thinner there than one part in sixteen
+WOUND, WOUND_RAYS = 1.0, 128     # and of one that is larger than a pixel they turn so by that much: then SHARE_RAYS are as far from each other as a body's image is wide, and so many go through it
 SHARE_OFF = 0.05        # by how much the picture's may be off that: half a pixel of an edge's place, in texels up to ten pixels wide. These rays tell it to 0.03
 RINGS_TURN = 0.075      # radians the turn round the throat changes by from a texel to the next (foveation.gdshaderinc's THIN: 0.6 over a tile of 8): from there on the picture has a
 LIGHT_OFF = 0.15        # body's light by three places of its outline, and that may be off by so much of it: right ones up to 0.14, where its dark side begins
@@ -276,7 +274,7 @@ def normal4(C):
 
 
 def load(scene):
-    """One scene per process. repeats.py shares the float64 rays across renderers."""
+    """One scene per process."""
     global D, FOVEA, rho0, h, R, lift, Lc, th0, L, Rout, W, H, BALLS, CUBES, ZONED, step, step_cyl
     D = scene
     FOVEA = D.get('fovea') or None
@@ -295,9 +293,8 @@ def load(scene):
         M = np.array([e1, e2, N])
         e3 = np.linalg.svd(M)[2][-1]          # orthogonal to the other three
         CUBES.append((C, np.array([e1, e2, e3, N]), c['half']))
-    # which bodies are drawn as the curved zone's (Renderer._zone_bodies): meshes, up to ZONE_IMAGES images of
-    # each. Those that reach into it, whatever the app says: rays look for the others out in the flat universes alone, and one
-    # wrongly left out would be missing here as well. And those the app draws so besides: that changes not what they look like, but
+    # which bodies the app looks for with the curved zone's rays (Renderer.ball_in_zone, cube_in_zone). Those that reach into it, whatever the app says: rays look for the others out in the flat universes alone, and one
+    # wrongly left out would be missing here as well. And those the app has there besides: that changes not what they look like, but
     # whether by the pixel or by the texel of foveation
     ZONED = np.array([np.linalg.norm(C[:3]) < Rout + size for C, size in BALLS + [(C, np.sqrt(3.0) * half) for C, _, half in CUBES]], bool)
     if D.get('zone') is not None:
@@ -489,9 +486,8 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
     (turned); straight, whether that is the way from the eye, not from the curved zone.
     And of what it meets which body it is (body: the balls first, then the cubes; -1 none), and met [m, 2, 4]: the body's point of
     R^4 and the way the ray goes there, a unit vector.
-    texture[m]: only the bodies foveation's texture has count: the ones out in a flat universe seen
-    through the zone, or by these rays that pass it near from where they are nearest to it on, and of
-    those in the zone the images past the meshes'.
+    texture[m]: only the bodies the lens shows count: the ones out in a flat universe seen
+    through the zone, or by these rays that pass it near from where they are nearest to it on.
     cross, a dict for the places where each ray crosses the field lines' surface n.x = 0 before what it meets, up to CROSSED of them: count [m], l, n and
     way [m, CROSSED] (infinite: none)."""
     m = D4.shape[0]
@@ -587,14 +583,10 @@ def trace(l0, n0, D4, smax=RAY_MAX, bodies=(1, 2), gap=0, turn=None, more=None, 
                     u = seg(P0[j], P1[j], *body)
                     if texture is not None:
                         ray = idx[k[j]]
-                        # (the zone's: not a body the ray is in already as its images past the meshes' begin; zone_tail.gdshaderinc)
-                        if ZONED[number]:
-                            there = (turn[ray] >= (ZONE_IMAGES - 1) * np.pi) & (u > 0)
-                        else:
-                            p, d = P0[j, :3], P1[j, :3] - P0[j, :3]
-                            nearest = u * np.sum(d * d, -1) > -np.sum(p * d, -1)
-                            there = (s[k[j]] > 0) | (abs(l0) < L) | (texture[ray] & nearest)
-                        u = np.where(there, u, 2.0)
+                        p, d = P0[j, :3], P1[j, :3] - P0[j, :3]
+                        nearest = u * np.sum(d * d, -1) > -np.sum(p * d, -1)
+                        there = (s[k[j]] > 0) | (abs(l0) < L) | (texture[ray] & nearest)
+                        u = np.where(there & ~ZONED[number], u, 2.0)
                     first = u < best[j]
                     what[j[first]] = code
                     met_body[j[first]] = number
@@ -686,8 +678,6 @@ def look_numbers():
 
 
 LOOK = look_numbers()
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../godot/inputs.json')) as f:
-    ZONE_IMAGES = json.load(f)['layout']['ZONE_IMAGES']      # images of a body the meshes draw
 
 
 def smoothstep(a, b, x):
@@ -862,7 +852,7 @@ class Texels:
         u = np.nonzero(used.ravel())[0]
         more = {}
         cross = {}
-        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], bodies=(), more=more, cross=cross)
+        kind[u], l[u], n[u], way[u] = trace(self.l0, self.n0, self.rays[u], RAY_BACK, bodies=(), more=more, cross=cross)
         self.cross, self.passed = self.all_texels(u, cross), False         # (floorless)
         self.kind, self.l, self.n, self.way, self.used, self.more = kind, l, n, way, u, more
         self.met = []               # meet's
@@ -960,7 +950,7 @@ class Texels:
     def meet(self, beside=None):
         """Which body each of the rays used meets first (the balls first, then the cubes; -1 none), how far
         off, after what turn round the throat, whether straight from the eye, and where on the body and along what (trace's
-        met). With beside, as trace's texture: only what foveation's texture has.
+        met). With beside, as trace's texture: only what the lens shows.
         The way round the throat is the same whatever stands there, and the costly part: the bodies out in
         the flat universes are met on its straight stretches in closed form, and those in the zone are
         traced once for all pictures of a place that have no others there."""
@@ -974,7 +964,7 @@ class Texels:
         keys = [(code, *np.concatenate([np.ravel(q) for q in b]).tolist()) for code, b in bodies]
         mine = {keys[i]: i for i in np.flatnonzero(zone)}
         if beside is not None:
-            ask, known = np.flatnonzero(more['turn'] >= (ZONE_IMAGES - 1) * np.pi), None
+            ask, known = np.zeros(0, int), None        # (the zone's are by the pixel)
         else:
             known = next((q for q in self.met if set(mine) <= set(q[0])), None)
             ask = np.arange(m)
@@ -1027,7 +1017,7 @@ class Texels:
         return body, far, turn, direct, met
 
     def covered(self):
-        """The pixels that mix a texel whose ray meets a body, whether the texture has that one or a mesh."""
+        """The pixels that mix a texel whose ray meets a body, whether it is shown by the texel or by the pixel."""
         body = np.zeros(self.px.size, bool)
         body[self.used] = self.meet()[0] >= 0
         # (one that a part of whose rays meet it shows as faint as that)
@@ -1184,7 +1174,7 @@ class Backdrop(Texels):
         at = self.near_edges(beside)
         self.partly = np.zeros(size, bool)
         self.partly[at] = True
-        fine, thin, round_ = self.along.ravel()[at] <= 1.0, [], []
+        fine, thin, wound = self.along.ravel()[at] <= 1.0, [], []
 
         def asked():
             yield at[~fine], SHARE_RAYS
@@ -1192,9 +1182,11 @@ class Backdrop(Texels):
             # a sun's arc may be a few hundredths of a texel, one or two rays of SHARE_RAYS, and none in a texel next to those, and all of it no more than a texel or two
             arc = ndimage.binary_dilation(((self.sunny > 0) & (self.sunny < 1)).reshape(self.shape), np.ones((3, 3))).ravel()[at]
             yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
+            # (and one whose rays part round the throat has many images of a body, each thinner than one of SHARE_RAYS: of the texels that one fell in by chance an arc is made, of a turn that no texel shows,
+            # and the more turns the fainter the app drew it)
+            # And by the photon sphere one sees all there is in its plane, half a turn and more of it, however little: that so few rays meet none of it is chance
+            yield np.setdiff1d(wound, at[arc & ~fine]), WOUND_RAYS
             yield at[arc & ~fine], 16 * SHARE_RAYS
-            # by the photon sphere a texel sees all there is in its plane, half a turn and more of it, however little: that so few rays meet none of it is chance
-            yield np.setdiff1d(round_, at[arc & ~fine]), 4 * FINE_RAYS
         for some, n in asked():
             some = np.array(some, int)
             for part in np.array_split(some, len(some) * n // 320000 + 1):
@@ -1223,10 +1215,11 @@ class Backdrop(Texels):
                 shown[part] *= goes[part][:, None]
                 self.sunny[part] *= goes[part]
                 if n in (FINE_RAYS, SHARE_RAYS):
-                    round_ += part[goes[part] & (np.ptp(rows(got['turned']), axis=1) > np.pi)].tolist()
-                if n == FINE_RAYS:
-                    some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
-                    thin += part[(np.ptp(rows(got['turned']), axis=1) > MANY_ROUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
+                    some_, across = np.stack([*self.bodies[:, part], shown[part, 3]]), np.ptp(rows(got['turned']), axis=1)
+                    some_ = ((some_ > 0) & (some_ < 1)).any(0)
+                    if n == FINE_RAYS:
+                        thin += part[(across > MANY_ROUND) & some_].tolist()
+                    wound += part[goes[part] & (across > np.pi) | (n == SHARE_RAYS) & (across > WOUND) & some_].tolist()
                 # how unlike the light of one object is over what of it a texel sees
                 for k in np.unique(thing[thing >= 0]):
                     its = rows(thing == k)
@@ -1308,7 +1301,7 @@ class Backdrop(Texels):
         """What rays show, by numbers, each a row: the sky, the floor, a body and which, the universe, an object; how much the
         light has turned; and the colour of the sky or the object (sRGB: at the sun's edge and an object's that changes fast)."""
         more, turn = {}, np.zeros(len(T))
-        kind, l, n, way = trace(self.l0, self.n0, T, texture=beside, more=more, turn=turn)
+        kind, l, n, way = trace(self.l0, self.n0, T, RAY_BACK, texture=beside, more=more, turn=turn)
         colour = np.where((kind == 0)[:, None], look_sky(l, chart(l, n)), 0.0)
         thing = self.further(kind, l, way, more, colour)
         return [kind, np.sign(l), more['body'], thing], turn, srgb(colour)
@@ -1635,8 +1628,7 @@ class Bodies:
     """Which body an eye must see where: want [H, W], 0 none, 1 a ball, 2 a cube; known: where a ray says
     so (and it is not left out). Which body it is (body: the balls first, then the cubes; -1 none),
     which image of it (image: numbered), how far away (way).
-    A body out in the eye's own flat universe is a mesh, and so are the first ZONE_IMAGES images of one
-    in the curved zone: there a pixel shows what its own ray meets. Everything else is what the
+    A body out in the eye's own flat universe is a mesh, and of one in the curved zone each pixel shows what its own ray meets: both are "mesh" here. Everything else is what the
     picture's quad draws, by the pixel or, with foveation, by the texel (docs/geometry.md).
     low, high [H, W, 3]: the colours each pixel may have, sRGB, the background's and the bodies'; two where nothing says which.
     least, most: and all there are from it to the outline or edge it is at.
@@ -1662,8 +1654,8 @@ class Bodies:
         self.lit = np.zeros(back.px.size, int)      # the kind each of foveation's texels shows
         self.covered = np.zeros(back.px.size, bool) # and whether bodies are most of it: so far off as they it is then
         self.steady, self.tailed = np.zeros((2, H, W), bool)
-        # a pixel shows what its own ray meets of the bodies meshes draw, and of the others as much as the texture has of them, a texel a pixel without foveation
-        self.mesh = (body >= 0) & np.where(np.r_[ZONED, False][body], turn < ZONE_IMAGES * np.pi, direct)
+        # a pixel shows what its own ray meets of the bodies the app shows by the pixel, and of the others as much as the texture has of them, a texel a pixel without foveation
+        self.mesh = (body >= 0) & (np.r_[ZONED, False][body] | direct)
         low, high, surface, least, most = self.coloured(body, image, met, (H, W), self.mesh)
         self.texture(e, body, image, way)
         # The suns' spots: the pixels one tints, no body next to it in their texels, each patch of them a number (-1 none); and what would be there without it
@@ -1971,19 +1963,11 @@ class Bodies:
             off, at = ndimage.distance_transform_cdt(~mine, 'chessboard', return_indices=True)
             by = np.nonzero((off <= REACH) & inside & mine.any())
             self.of_kind.append((k, by, line[at[0][by], at[1][by]]))
-        # what the balls' meshes in the curved zone leave bare of them
-        import sights
-        meshes = ((self.mesh & (self.want == 1) & self.known) * (number + 1)).ravel()
-        self.flat = np.zeros((H, W), bool)
-        large = np.flatnonzero(np.bincount(meshes, minlength=len(self.names) + 1)[1:] >= MIN_MESH)
-        for i in sorted(large, key=lambda i: -self.names[i][1]):        # (the farthest first: the light's ways serve the others)
-            if ZONED[self.names[i][0]] and self.names[i][1] < ZONE_IMAGES:
-                self.flat |= (number == i) & self.mesh & (self.want == 1) & ~sights.ball(self.back.side, *self.names[i], AZIMUTHS)
 
     def fits(self, show):
         """How a picture fits each image's outline, and each body's, all its images taken as one: how many
         fewer pixels near it show another kind than they must if it is moved by up to REACH px; and how
-        many more there show the body's kind than must, but for what the balls' meshes leave bare."""
+        many more there show the body's kind than must."""
         y, x = self.near
         want, n = self.want[self.near], len(self.names)
         off = np.stack([np.bincount(self.whose[show[y + dy, x + dx] != want], minlength=n)
@@ -1991,8 +1975,7 @@ class Bodies:
         off = np.hstack([off, off @ self.of_body])
         grown = np.zeros(n)
         for k, by, whose in self.of_kind:
-            there = show[by] == k
-            grown += np.bincount(whose, there.astype(int) - ((self.want[by] == k) & ~(self.flat[by] & ~there)), minlength=n)
+            grown += np.bincount(whose, (show[by] == k).astype(int) - (self.want[by] == k), minlength=n)
         return off[len(off) // 2] - off.min(0), grown @ self.of_body
 
     def wrong(self, show, fine=None, any=False):

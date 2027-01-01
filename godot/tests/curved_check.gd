@@ -27,9 +27,9 @@ const U := preload("res://tests/util.gd")
 # centre 9 m out; at the curved zone's edge; in A's fillet; in the throat looking along it and
 # sideways; out in universe B looking back at the mouth; far off, a control; under the mouth looking
 # up into it; on a throat of LONG (the bodies of the space carried with it, as stretching
-# it carries them: WormholeSpace.carried_l), where a body's images past the meshes' (the tail,
-# zone_tail.gdshaderinc) are many pixels wide: in it sideways, at the start; on one of MID, in A's
-# fillet looking in; and on one with no cylinder (h = R, the menu's shortest: no tail), in the
+# it carries them: WormholeSpace.carried_l), where a body's images after many turns round the throat
+# are many pixels wide: in it sideways, at the start; on one of MID, in A's
+# fillet looking in; and on one with no cylinder (h = R, the menu's shortest), in the
 # throat looking along it into B, the flight shorter by what the cylinder was. Then through the cut from A and inside,
 # over the buried centre, on a fillet, at each tangency and right at zero.
 # Vary the profile itself: tangency by a wider bend, the floor through
@@ -40,7 +40,8 @@ const U := preload("res://tests/util.gd")
 # one in it: to one the scene's objects are meshes, to the other what its rays meet (issue #350).
 # Then at a length where gravity outside is within a few millionths of 1 g, the floor through the zone: the line of 1 g is there twice, and where
 # it is can't be told by how much gravity changes from a pixel to the next (issue #400).
-# Last, with the whole curved zone under the floor, where only the field lines tell of it (issue #401).
+# Then with the whole curved zone under the floor, where only the field lines tell of it (issue #401).
+# Last, a throat of 63.13 m, where one of a ball's thin rings was most of a pixel off (issue #288).
 # LONG is nearly the menu's longest, and no whole number: the shapes of an 80 m throat are float32 numbers, so
 # what others lose to rounding is not seen on it (issue #252).
 const LONG := 79.37
@@ -53,7 +54,8 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -9.0)], 90.0, -10.0],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 180.0, 0.0],
 		[Vector2(24.0, 9.0), Vector2(1.0, 0.3), [], 0.0, -10.0],
-		[Vector2(0.6, 0.4), Vector2(-1.0, 0.0), [], 0.0, 75.0],
+		# (fine at the outer edge of what each eye sees, where a body's far images are thinner than foveation's texels)
+		[Vector2(0.6, 0.4), Vector2(-1.0, 0.0), [], 0.0, 75.0, {"fine": {"bodies": Vector4(-1.142, -0.209, -0.583, 0.373)}}],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -21.0)], 90.0, -10.0, LONG],
 		[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0, LONG],
 		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, MID],
@@ -74,12 +76,13 @@ const PLACES := [[Vector2(10.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, 15.0],
 		[Vector2(3.4, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, -0.9, 0.0)], 0.0, -45.0, Main.LENGTH, -2.5],
 		[Vector2(9.0, 0.0), Vector2(-1.0, 0.0), [Vector3(0.0, 1.5, 0.0), Vector3(0.0, 0.0, -28.0486)], 45.0, -10.0, 20.19, 1.5],
 		[Vector2(8.0, 0.0), Vector2(-1.0, 0.0), [], 0.0, -15.0, 2.513, 2.9],
-		[Vector2(6.0, 0.3), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, -5.64]]
+		[Vector2(6.0, 0.3), Vector2(-1.0, 0.0), [], 0.0, 0.0, Main.LENGTH, -5.64],
+		[Vector2(9.0, 0.3), Vector2(-1.0, 0.0), [Vector3(0.0, 3.4, 0.0), Vector3(0.0, 0.0, -5.6)], 0.0, -5.0, 63.13]]
 # the head's l at each less half the cylinder it asks for (_asked_length), m: on what side of the
 # curved zone and the throat its picture is taken. Every flight starts in A, so up to the cylinder's
 # far end this is the same on a throat of any length (places 0 and 10, 3 and 11)
 const HEAD_FROM_END := [8.166, 6.571, 1.982, 0.959, -2.384, -2.384, -12.580, 23.441, 1.144, -12.534, 8.166, 0.959, 0.473,
-		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 11.316, 2.172, -21.760, 5.692, 6.902]
+		7.583, -2.617, 6.360, 4.868, 5.710, 5.071, 5.952, 5.710, 0.000, 8.736, 2.306, 8.340, 11.316, 2.172, -21.760, 5.692, 6.902, 0.959]
 # What is not to be seen in the other picture (_view), for the left eye and the right: the comparison would pass a
 # picture with nothing to compare, so all else must be in it (tools/compare/view.py). Where the floor closes the
 # throat or the way round it, the lines' images round it end on the floor.
@@ -91,7 +94,7 @@ const UNSEEN := {4: [["cubes"], []], 7: [["objects", "lines", "lines round the t
 # Nor are these seen with foveation: thinner than its texels (of a picture so small they are three times the headset's)
 const UNSEEN_COARSE := {23: [AGAIN, AGAIN], 28: [AGAIN, AGAIN]}
 # What is wrong in the other picture without foveation until the app is mended, one of view.py's lines through something by the
-# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else.
+# place, and how many pixels of it each eye has: that must be found there, no more of it, and nothing else. Now nothing.
 const KNOWN := {}
 # After them, all the bodies the game can have at once in the zone: "scene" is one of BenchAngles' crowd scenes, by its
 # place among them, "gaze" where the eyes look in the head's space, if not where they do in that scene. Where either
@@ -102,9 +105,13 @@ const KNOWN := {}
 # the end of the long throat, side by side aslant to it, and the right one looks along its edge, where there are many
 # images to a pixel: turned by a fiftieth of a pixel it shows other bodies and another sky. A step from the head to the
 # eye that was only nearly right turned it so, and the places above all passed: in the throat's cylinder, where nothing
-# bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323).
+# bends, such a step is right, and at the others it was nearer, or nothing there shows it (issue #323). In the third a ball level
+# with the eyes had a slit across it, where the images after many turns meet (issue #322): a pixel wide, in the first picture with foveation. The other one there shows that direction too, with
+# the lines' band across it: in so long a throat nearly all of the lines is thinner than a texel of a small picture, so it is a fine one.
 const CROWDS := [{"scene": 101, "gaze": Vector3(-0.332, 0.520, -0.787)},
-		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]}]
+		{"scene": 111, "unseen": [["cubes"], []], "unseen_in_view": [["lines round the throat", "balls", "cubes"], []]},
+		{"scene": 140, "unseen_in_view": [["lines"], ["lines"]], "fine": {"view": Vector4(-0.33, 0.84, -1.13, 0.04)},
+			"unseen_fine": [["objects", "lines", "cubes"], ["objects", "lines", "cubes"]]}]
 # After those, places as the app recorded them (MCP's state) with the headset on and the field lines shown: the throat's length and height, the feet's l, n and
 # axes (Viewer's), the head in the room and each eye there (place, quaternion), the eyes' frusta. "from_end", "unseen" and "unseen_in_view" as above.
 # First right under the mouth of a throat 20 m long, then in it, where the lines' flat pieces filled half of the picture with wedges, others in each eye (issue #79).
@@ -124,6 +131,12 @@ const RECORDED := [
 				[Vector3(0.0557740, 1.2306668, -0.4065307), Quaternion(-0.0814691, -0.0487484, -0.0301110, 0.9950275)]],
 			"gaze": Vector3(0.1882, 0.0181, -0.9820), "head_l": -5.41348,
 			"unseen_in_view": [["objects", "lines round the throat", "the beam", "balls", "cubes"], []]}]
+# The pictures are 640 pixels a side, the crowds' 800: at 640 the pieces missing were too thin to tell from an outline's own
+# tolerance. Foveation's texels are then some times as wide as in the headset, and hide what is finer. So with foveation a place may have one of its
+# pictures ("bodies", the first, or "view", the other) show about half as much across, by pixels as fine as the headset's: "fine", the left eye's frustum in it
+# (the tangents to the left, right, bottom and top), and "unseen_fine", what is not in that one. The right eye's is the other way round: Godot's camera between the eyes is turned by
+# their outer edges, and the app takes the gaze, which is the head's, by that camera.
+const FINE_PIXEL := 1.5e-3      # the headset's is 1.33e-3, FRUSTA's 2.88 across by 2160 pixels: wider by an eighth at most
 # A body's colour is in one channel, a ball's red, a cube's green: by that the judge knows them. No body may come out white, for of
 # that a darker eye takes nothing off (issue #348): the light on one is up to 1.45 of its linear colour (look.gdshaderinc's
 # look_body: the sky, the sun and the rim), and this is 0.67 of white.
@@ -177,8 +190,9 @@ var main: Main
 var hmd
 var frames := 0
 var place: Array
-var asked := {}                 # the line of CROWDS, if it is one,
-var crowd := {}                 # and its scene
+var asked := {}                 # what there is to it by name (the line of CROWDS or RECORDED)
+var crowd := {}                 # the scene of CROWDS, if it is one
+var whole: Array[Vector4] = []  # the eyes' frusta in a picture that is not fine
 var recorded := {}              # the one of RECORDED, if it is one
 var angles := BenchAngles.new()
 
@@ -187,7 +201,9 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	var k := int(args[1])
 	if k < PLACES.size():
-		place = PLACES[k]
+		place = PLACES[k].duplicate()
+		if place.back() is Dictionary:
+			asked = place.pop_back()
 	elif k >= PLACES.size() + CROWDS.size():
 		recorded = RECORDED[k - PLACES.size() - CROWDS.size()]
 		asked = recorded
@@ -195,11 +211,12 @@ func _initialize() -> void:
 		var scenes := angles.plan.filter(func(p: Dictionary) -> bool: return p.group == "crowd")
 		asked = CROWDS[k - PLACES.size()]
 		crowd = scenes[asked.scene]
-	# at 640 the pieces missing were too thin to tell from an outline's own tolerance
 	hmd = U.headset(1, 0.0, Vector2i(800, 800)) if crowd or recorded else U.headset(1, place[4], Vector2i(640, 640))
 	if recorded:
 		_wear(recorded)
 	U.keep_throat(_asked_length(), _asked_lift())
+	whole = hmd.frusta.duplicate()
+	_look("bodies")
 	main = load("res://main.tscn").instantiate() as Main
 	if place.size() > 7:
 		main.space.set_profile(place[7], 0.5 * place[5] + place[8], place[8])
@@ -220,7 +237,7 @@ func _process(_delta: float) -> bool:
 			hmd.gaze = gaze
 			main.hold = true
 			# (a held scene does not follow the eyes: Main._process)
-			main.gaze_dir = gaze
+			main.gaze_dir = hmd.gaze
 			main.gaze_lost = -INF
 			var l: float = main.viewer.head(hmd.head.origin.y)[0]
 			U.check("the head at its place", absf(l - crowd.l) < 0.01, "l %.3f, expected %.3f" % [l, crowd.l])
@@ -280,6 +297,7 @@ func _process(_delta: float) -> bool:
 ## objects, a hand's beam, and only the bodies that stand in the space, to hide some of it. With the throat
 ## lowered some round the head too (VIEW_BALLS).
 func _view() -> void:
+	_look("view")
 	var sp: WormholeSpace = main.space
 	_objects = [PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array(), PackedVector4Array()]
 	if PLACES.find(place) == PIT:
@@ -306,6 +324,20 @@ func _view() -> void:
 		radii.append(Hands.BEAM_RADIUS + Hands.BEAM_GROW * BEAM_STEP * i)
 	_beam = [pts, radii]
 	main.renderer.set_beam(1, pts, radii, Color(1.0, 0.0, 1.0))
+
+
+## Has the eyes see as much as this picture shows: all, or what it has of its own ("fine").
+func _look(picture: String) -> void:
+	hmd.frusta = whole.duplicate()
+	if not _fine(picture):
+		return
+	var f: Vector4 = asked.fine[picture]
+	hmd.frusta = [f, Vector4(-f.y, -f.x, f.z, f.w)] as Array[Vector4]
+	U.check("a fine picture's pixels are as fine as the headset's", maxf(f.y - f.x, f.w - f.z) <= FINE_PIXEL * hmd.size.x + 1e-4, str(f))
+
+
+func _fine(picture: String) -> bool:
+	return _fov() and asked.get("fine", {}).has(picture)
 
 
 ## The length of the throat's cylinder at this place, m: what the place asks for, not what the space
@@ -498,19 +530,21 @@ static func _walk(sp: WormholeSpace, hp: Array, d: Vector3) -> Array:
 
 func _dump(path: String, view := false) -> void:
 	var d := U.rays(main, hmd)
+	# which of them the zone's rays look for: where a body shows by the pixel, where by foveation's texel
+	d.zone = []
 	for i in _objects[0].size():
+		d.zone.append(main.renderer.ball_in_zone(_objects[0][i], _objects[1][i].w))
 		d.balls.append({"c": U.v4(_objects[0][i]), "r": _objects[1][i].w, "colour": _rgb(_objects[1][i])})
 	for i in _objects[2].size():
+		d.zone.append(main.renderer.cube_in_zone(_objects[2][i], _objects[3][2 * i], _objects[3][2 * i + 1], _objects[4][i].w))
 		d.cubes.append({"c": U.v4(_objects[2][i]), "e1": U.v4(_objects[3][2 * i]), "e2": U.v4(_objects[3][2 * i + 1]),
 				"half": _objects[4][i].w, "colour": _rgb(_objects[4][i])})
-	# which of them the zone's meshes draw: where a body may show by the pixel, where by foveation's texel
-	d.zone = Array(main.renderer._zone_bodies(_objects[0], _objects[1], _objects[2], _objects[3], _objects[4]))
 	if view:
 		d.view = U.seen(main)
 		var k := int(OS.get_cmdline_user_args()[1])
-		d.view.unseen = asked.get("unseen_in_view", UNSEEN_COARSE[k] if _fov() and k in UNSEEN_COARSE else UNSEEN.get(k, [[], []]))
+		d.view.unseen = asked.unseen_fine if _fine("view") else asked.get("unseen_in_view", UNSEEN_COARSE[k] if _fov() and k in UNSEEN_COARSE else UNSEEN.get(k, [[], []]))
 		d.view.known = {} if _fov() else KNOWN.get(k, {})
 		d.view.beam = {"points": Array(_beam[0]).map(U.v4), "radii": Array(_beam[1])}
 	else:
-		d.unseen = asked.get("unseen", [[], []])
+		d.unseen = asked.get("unseen_fine", [[], []]) if _fine("bodies") else asked.get("unseen", [[], []])
 	U.save_json(d, path)

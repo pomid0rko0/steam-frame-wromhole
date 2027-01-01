@@ -16,7 +16,7 @@ LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked
                   r'|Native code for unnamed (?P<starts>\w+) shader .* with blake3 (?P<code>\w+):'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
 # The shaders with a program of their own for while the field lines are shown (behind.gdshaderinc), and its name here
-LINES = re.compile(r'#include "res://shaders/(body|behind)\.gdshaderinc"')
+LINES = re.compile(r'#include "res://shaders/(body|behind|zone_bodies)\.gdshaderinc"')
 # check_grid.gdshader once more, with a fragment shader that the compiler gets wrong (shader_programs.gd):
 # it has to say so
 WRONG = 'wrong_index'

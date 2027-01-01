@@ -60,9 +60,9 @@ var seconds: Array[Second] = []   # the last few at the current rate
 var t := 0.0                    # s of this second so far
 var now := Second.new()         # and its counts (shown and refreshes: _second)
 var rate := 0.0                 # measured, Hz
-# the GPU time's parts (_read_parts), by Part: the nodes' is nought with no body in the zone, the lines' while they are not shown
+# the GPU time's parts (_read_parts), by Part: the bodies' is nought with none in the zone, the lines' while they are not shown
 enum Part {BEFORE, RAYS, GROUND, ZONE, LINES, REST}
-const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the zone's bodies' nodes, paths and tail", "the field lines", "the rest (the 3D pass)"]
+const PARTS := ["before ours", "the eyes and the tiles' first rays", "the floor, the sky and the lens", "the ways to the bodies in the zone", "the field lines", "the rest (the 3D pass)"]
 var last_query := -1
 var measured: FrameTrace.Sample  # newly matched in this step, null if no result
 var reported := 0.0             # what the runtime says, Hz (read once a second)
@@ -537,27 +537,19 @@ func _read_parts() -> FrameTrace.Sample:
 		return null
 	var zone := {}
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
-	var first: int = -1             # the first of our passes' marks
-	if at.has(Foveation.TS_BEGIN) and at.has(Foveation.TS_PROBE) and at.has(Foveation.TS_END):
-		parts[Part.RAYS] = (at[Foveation.TS_PROBE] - at[Foveation.TS_BEGIN]) / 1e6
-		parts[Part.GROUND] = (at[Foveation.TS_END] - at[Foveation.TS_PROBE]) / 1e6
-		first = at[Foveation.TS_BEGIN]
-	if at.has(ZoneSections.TS_BEGIN) and at.has(ZoneSections.TS_END):
-		parts[Part.ZONE] = (at[ZoneSections.TS_END] - at[ZoneSections.TS_BEGIN]) / 1e6
-		first = at[ZoneSections.TS_BEGIN] if first < 0 else mini(first, at[ZoneSections.TS_BEGIN])
-		# each pass from the mark before it
-		var marks := []
+	var marks := [Foveation.TS_BEGIN, Foveation.TS_PROBE, Foveation.TS_FLOOR, Foveation.TS_END]
+	if at.has_all(marks):
+		parts[Part.BEFORE] = (at[marks[0]] - at[vb]) / 1e6
+		for k in 3:
+			parts[Part.RAYS + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
+		# each of the bodies' passes from the mark before it: they come in the order they ran
+		var t0: int = at[Foveation.TS_FLOOR]
 		for k: String in at:
-			if k.begins_with(ZoneSections.TS_PASS):
-				marks.append([at[k], k.substr(ZoneSections.TS_PASS.length())])
-		marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-		var t0: int = at[ZoneSections.TS_BEGIN]
-		for m: Array in marks:
-			zone[m[1]] = (m[0] - t0) / 1e6
-			t0 = m[0]
+			if k.begins_with(Foveation.TS_PASS):
+				zone[k.substr(Foveation.TS_PASS.length())] = (at[k] - t0) / 1e6
+				t0 = at[k]
 	if at.has(FieldLines.TS_BEGIN) and at.has(FieldLines.TS_END):
 		parts[Part.LINES] = (at[FieldLines.TS_END] - at[FieldLines.TS_BEGIN]) / 1e6
-	parts[Part.BEFORE] = (first - at[vb]) / 1e6 if first >= 0 else 0.0
 	var gpu: float = (at[ve] - at[vb]) / 1e6
 	parts[Part.REST] = gpu
 	for i in Part.REST:
@@ -565,7 +557,7 @@ func _read_parts() -> FrameTrace.Sample:
 	return trace.attach(id, begin_us, end_us, gpu, parts, zone)
 
 
-## The zone's passes' GPU ms (name -> ms summed over n frames), in the order they ran.
+## The bodies' passes' GPU ms (name -> ms summed over n frames), in the order they ran.
 static func zone_text(sums: Dictionary, n: int) -> String:
 	var out := []
 	for k: String in sums:
@@ -674,7 +666,7 @@ func _log() -> void:
 			rad_to_deg(atan(f.z)), rad_to_deg(atan(f.w)), keeps_up(seconds), main.gaze_text(),
 			n - compiled, n, main.view_text()] + "; GPU by part, the second's average: "
 			+ _parts_text(s.parts_mean()) + "; the dearest frame's: " + _parts_text(s.parts_max)
-			+ ("; the zone's passes, the average where they ran: " + zone_text(s.zone, s.zone_n) if s.zone_n > 0 else "")
+			+ ("; the bodies' passes, the average where they ran: " + zone_text(s.zone, s.zone_n) if s.zone_n > 0 else "")
 			+ "; the main thread's longest frame %.2f ms from main's start to drawn (main's script %.2f, the drawing %.2f), then %.2f ms till the next" % [
 			s.main_max.x, s.main_max.y, s.main_max.w, s.main_max.z])
 	compiled = n
@@ -691,7 +683,7 @@ class Second:
 	var parts_n := 0                # frames in parts
 	var parts_max := PackedFloat32Array()   # the GPU time by part of the dearest of them
 	var main_max := Vector4.ZERO    # the longest frame on the main thread (FrameTrace.Sample.cpu)
-	var zone := {}                  # the zone's passes' GPU ms (ZoneSections.TS_PASS), summed over zone_n frames
+	var zone := {}                  # the bodies' passes' GPU ms (Foveation.TS_PASS), summed over zone_n frames
 	var zone_n := 0
 
 	## The GPU time by part per frame, ms (empty: none read).

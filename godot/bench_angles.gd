@@ -26,19 +26,11 @@ extends RefCounted
 ## in the log to see a switch to half rate. Wait out any half rate on an
 ## inexpensive view between cases. The counter comes from Bench.meter (predicted display times).
 ## "af": step, timed (0 during warm-up), refreshes to next prediction (0 unknown), viewport
-## GPU ms, the zone's tail ms, cube mesh ms (four passes), total zone ms (includes both), the
-## remaining 3D pass ms, then the simulation, draw and query IDs. Missing GPU timestamps have -1,
-## a pass not dispatched has 0. The crowd's lines end with each of the zone's passes.
-##
-## --copies visits the same steps without timing. For each step with a tail, read one frame
-## after the view has settled. The log gives TailArgs' dispatches, then foveation.gdshaderinc's
-## count_texel rows (balls, cubes). Bodies in a texel's way, copies tried, texels won, most copies on
-## one texel, distinct (slot, image) winners for eye 0 and eye 1, wins past the order bitset, active
-## texels. Next, calls by turn n (count_copy), then texels by number of calls (last bin and up).
+## GPU ms, the zone's bodies' ms, the remaining 3D pass ms, then the simulation, draw and query
+## IDs. Missing GPU timestamps have -1. The crowd's lines end with each of the bodies' passes.
 
 const YAW := [0, 45, 60, 68, 72, 76, 78, 80, 84, 86, 88, 90, 92, 96, 102, 108, 116, 135, 180]
 const POLAR := [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 15.0, 20.0, 30.0, 60.0, 90.0, 150.0, 175.0, 180.0]
-const CUBE_PASSES := ["cube_edges", "cube_spans", "cube_columns", "cube"]
 const HELD := 0.75       # metres along a geodesic from the head
 const FAR := -1.0        # cube in the other half of the cylinder, no cube at 0
 const POINT := 27.4      # head l, m
@@ -63,16 +55,13 @@ var warm_missed := 0
 var clock := 0
 var pipelines := 0
 var direction := Vector3.FORWARD
-var show_tail := true
 var flat := [[], []]     # the toys on the flat floors (begin), away in the crowd's scenes
-var copy_frame := 0
-var copies := PackedInt32Array()
 
 
-func _add(group: String, yaw: float, balls: int, cube: float, tail := true, gaze := 0.0,
+func _add(group: String, yaw: float, balls: int, cube: float, gaze := 0.0,
 		polar := 30.0, l := POINT, pitch := -15.0) -> void:
 	plan.append({"group": group, "l": l, "yaw": yaw, "pitch": pitch, "gaze": gaze,
-			"balls": balls, "cube": cube, "polar": polar, "tail": tail})
+			"balls": balls, "cube": cube, "polar": polar})
 
 
 func _init() -> void:
@@ -81,42 +70,38 @@ func _init() -> void:
 		_add("yaw", yaw, 0, HELD)
 		_add("yaw", yaw, 5, 0)
 		_add("yaw", yaw, 5, HELD)
-		_add("yaw", yaw, 5, HELD, false)
 		_add("yaw", yaw, 3, FAR)
 		# Same sweep with the distant ball on the head's axis, with and without a cube.
-		_add("rings", yaw, 3, 0, true, 0, 0)
-		_add("rings", yaw, 3, FAR, true, 0, 0)
+		_add("rings", yaw, 3, 0, 0, 0)
+		_add("rings", yaw, 3, FAR, 0, 0)
 	for gaze: int in [-24, -12, 0, 6, 12, 18, 24]:
-		_add("gaze", 78, 5, 0, true, gaze)
-		_add("gaze", 78, 5, HELD, true, gaze)
+		_add("gaze", 78, 5, 0, gaze)
+		_add("gaze", 78, 5, HELD, gaze)
 	for d: float in [0.0, 0.55, 0.65, HELD, 0.9, 1.2, 2.0]:
-		_add("distance", 78, 5, d, true, 12)
+		_add("distance", 78, 5, d, 12)
 	for polar: float in POLAR:
-		_add("polar", 90, 3, 0, true, 0, polar)
-		_add("polar", 90, 0, FAR, true, 0, polar)
-		_add("polar", 90, 0, FAR, false, 0, polar)
-		_add("polar", 90, 3, FAR, true, 0, polar)
-		_add("polar", 90, 3, FAR, false, 0, polar)
-		_add("polar", 78, 5, 0, true, 12, polar)
-		_add("polar", 78, 5, HELD, true, 12, polar)
+		_add("polar", 90, 3, 0, 0, polar)
+		_add("polar", 90, 0, FAR, 0, polar)
+		_add("polar", 90, 3, FAR, 0, polar)
+		_add("polar", 78, 5, 0, 12, polar)
+		_add("polar", 78, 5, HELD, 12, polar)
 	for polar: float in [0.0, 4.5, 7.5, 12.0, 30.0, 150.0, 175.0, 180.0]:
-		_add("aligned", 78, 5, 0, true, 12, polar)
-		_add("aligned", 78, 5, 0, false, 12, polar)
-		_add("aligned", 78, 5, HELD, true, 12, polar)
+		_add("aligned", 78, 5, 0, 12, polar)
+		_add("aligned", 78, 5, HELD, 12, polar)
 	for bearing: int in [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]:
 		for d: float in [0.6, HELD]:
 			for corner in [false, true]:
-				_add("hand", 78, 5, d, true, 12)
+				_add("hand", 78, 5, d, 12)
 				plan[-1].bearing = bearing
 				plan[-1].corner = corner
 	for along: float in [1.5, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 40.0, 48.0, 56.0]:
-		_add("axial", 90, 0, FAR, true, 0, 0)
+		_add("axial", 90, 0, FAR, 0, 0)
 		plan[-1].along = along
 	# Looking toward the other mouth on B's side, the angle in Main.look_angles is 180 - yaw.
 	for view: Array in [[8.0, 87, -21], [1.9, 90, -56], [-23.5, 133, -20], [-9.1, 65, -10]]:
 		for polar: float in [0.0, 10.0, 30.0]:
 			for cube: float in [0.0, FAR]:
-				_add("flight", view[1], 3, cube, true, 0, polar, view[0], view[2])
+				_add("flight", view[1], 3, cube, 0, polar, view[0], view[2])
 	for length: float in CROWD_LENGTHS:
 		for spread: String in CROWD_SPREADS:
 			for i in CROWD:
@@ -133,7 +118,7 @@ func _add_crowd(length: float, spread: String, i: int) -> void:
 	var l := rng.randf_range(-half, half)
 	if i % 4 == 3 or half == 0.0:
 		l = signf(rng.randf() - 0.5) * (half + rng.randf_range(-0.3, fillet + 0.3))
-	_add("crowd", rng.randf_range(0.0, 360.0), 2 + CROWD_BALLS.size(), 0.0, true,
+	_add("crowd", rng.randf_range(0.0, 360.0), 2 + CROWD_BALLS.size(), 0.0,
 			rng.randf_range(-20.0, 20.0), 0.0, l, rng.randf_range(-50.0, 50.0))
 	plan[-1].merge({"length": length, "spread": spread, "seed": rng.randi(), "cubes": CROWD_CUBES.size()})
 
@@ -188,9 +173,9 @@ func begin(b: Bench) -> void:
 	main.toys.world.balls.remove_at(2)
 	flat = [main.toys.world.balls.duplicate(), main.toys.world.cubes.duplicate()]
 	Journal.line("angles: start %d steps, %.1f Hz, %s" % [plan.size(), main.rate.rate, main.throat_text()])
-	# Exercise both kinds of mesh and tail before the first sample.
+	# Exercise both kinds of body before the first sample.
 	for p: Dictionary in plan:
-		if p.balls and p.cube == HELD and p.tail:
+		if p.balls and p.cube == HELD:
 			_place(main, p)
 			break
 
@@ -219,7 +204,6 @@ func _place(main: Main, p: Dictionary) -> void:
 		world.cubes.assign(flat[1])
 	main.place_head(p.l, Vector3.RIGHT, Main.ON_AXIS, p.yaw, p.pitch)
 	direction = -_view(p.gaze, -10.0).z
-	show_tail = p.tail
 	var held := _view(p.yaw, 0.0) if crowd else _view(78, -15)
 	if p.balls >= 2:
 		# Two hand-sized balls, always in the same places even when the head turns.
@@ -315,8 +299,6 @@ static func _crowd_place(sp: WormholeSpace, p: Dictionary, rng: RandomNumberGene
 
 func _next(b: Bench) -> bool:
 	step += 1
-	copy_frame = 0
-	copies.clear()
 	elapsed = 0.0
 	recovering = false
 	sampling = false
@@ -331,18 +313,12 @@ func _next(b: Bench) -> bool:
 
 func advance(b: Bench, delta: float) -> bool:
 	var main := b.main
-	# Main has already submitted the head and bodies for this frame. Switch the tail here
-	# with the gaze, never in _place: that would change the previous view's last frame.
-	if main.renderer.tail_shown != show_tail:
-		main.renderer.tail_shown = show_tail
 	main.foveation.set_gaze(direction, true)
 	elapsed += delta
 	if step < 0:
 		if main.foveation.level != 5:
 			main.foveation.set_level(5)
 		return _next(b) if elapsed >= Bench.PREPARE else false
-	if main.foveation.count_copies:
-		return _count(b)
 	if recovering:
 		clear_time = 0.0 if b.meter.missed() > 0 else clear_time + delta
 		b.meter.reset_window()
@@ -387,54 +363,16 @@ static func _log_draw(s: FrameTrace.Sample, angle: int, timed: bool, passes: boo
 
 
 static func draw_line(s: FrameTrace.Sample, angle: int, timed: bool, passes: bool) -> String:
-	var tail := -1.0
-	var mesh := -1.0
-	var zone := -1.0
-	var rest := -1.0
-	if s.rd >= 0:
-		tail = 0.0
-		for k: String in s.zone:
-			if k.begins_with("tail"):
-				tail += s.zone[k]
-		mesh = 0.0
-		for k: String in CUBE_PASSES:
-			mesh += s.zone.get(k, 0.0)
-		zone = s.parts[FrameRate.Part.ZONE]
-		rest = s.parts[FrameRate.Part.REST]
+	var ok := s.rd >= 0
 	var each := ""
 	if passes:
 		for k: String in s.zone:
 			each += " %s:%.3f" % [k, s.zone[k]]
-	return "af %d %d %d %.3f %.3f %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed),
-			s.span, s.gpu_ms if s.rd >= 0 else -1.0, tail, mesh, zone, rest, s.sim, s.draw, s.rd, each]
+	return "af %d %d %d %.3f %.3f %.3f sim=%d draw=%d rd=%d%s" % [angle, int(timed), s.span, s.gpu_ms if ok else -1.0,
+			s.parts[FrameRate.Part.ZONE] if ok else -1.0, s.parts[FrameRate.Part.REST] if ok else -1.0, s.sim, s.draw, s.rd, each]
 
 
 func _error(main: Main, p: Dictionary) -> float:
 	var wanted := _axis(-_view(p.yaw, p.pitch).z)
 	var actual := WormholeSpace.combine(main._head_pose[2], -main.camera.transform.basis.z)
 	return rad_to_deg(2.0 * asin(minf(1.0, 0.5 * (wanted - actual).length())))
-
-
-func _count(b: Bench) -> bool:
-	var p := plan[step]
-	# Without a dispatch its buffer still belongs to the previous view.
-	if not p.tail or counts(p) == Vector2i.ZERO or b.main.space.Lc <= 0.0:
-		return _next(b)
-	copy_frame += 1
-	if copy_frame == 4:
-		RenderingServer.call_on_render_thread(_read.bind(b.main.foveation))
-	if copies.is_empty() and elapsed < GIVE_UP:
-		return false
-	if copies.size() != Foveation.COPY_HEADER or not drawn(b.main, p):
-		push_error("No valid tail counters for step %d" % step)
-		return true
-	Journal.line("copies: %d off_deg %.3f %s" % [step, _error(b.main, p), JSON.stringify(Array(copies))])
-	return _next(b)
-
-
-func _read(fov: Foveation) -> void:
-	_received.call_deferred(fov.copy_counts())
-
-
-func _received(data: PackedInt32Array) -> void:
-	copies = data

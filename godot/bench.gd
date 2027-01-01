@@ -61,7 +61,7 @@ const PLACES := [   # the comparison's poses: [where, degrees to the right, degr
 	[-6.2, 180.0, 0.0],     # world B, just outside the curved zone, facing the throat
 	[UNDER_B, 0.0, 60.0],   # on B's floor, looking up into its mouth
 	[0.0, 90.0, 0.0, LONG],  # in the middle of a long throat, looking sideways round it
-	[-0.5, 90.0, 0.0, LONG], # 5 m in from its mouth B, sideways: the throat's ball 55 m along, its tail across the view
+	[-0.5, 90.0, 0.0, LONG], # 5 m in from its mouth B, sideways: the throat's ball 55 m along, its later images across the view
 	[0.0, 0.0, 0.0, LONG],   # and along it
 	[START, 0.0, 0.0, LONG], # the start, the long throat's mouth ahead
 	[5.0, 0.0, 0.0, LONG],   # inside at its edge, facing the throat: the field lines through the mouth all round
@@ -92,10 +92,9 @@ const TOUR_RECOVER := 1.5       # s at the start before each place, not counted
 const NOD_PERIOD := 3.0         # s: the tour's nods
 const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # the comparison's variants, each what it changes from the first (Setup's defaults: without foveation,
-# the tail drawn with its strips, timed at every place): foveation (its level,
+# timed at every place): foveation (its level,
 # Foveation.set_level), near (the cube before the eyes), throat (the bodies in the throat), hands
-# (two balls of a hand's size before the chest: HAND_BALLS), tail (Renderer.tail_shown), strips
-# (Renderer.tail_strips: else one band from the first copy past the meshes'), lines (the gravity view
+# (two balls of a hand's size before the chest: HAND_BALLS), lines (the gravity view
 # with the field lines, Renderer.GRAVITY_VIEWS' last; else the menu's), long (at the long throat's
 # places only); the first is the reference the others are compared with
 const VARIANTS := [{"label": "plain"},
@@ -107,10 +106,7 @@ const VARIANTS := [{"label": "plain"},
 	{"label": "the same with the hands' balls", "foveation": 5, "hands": true},
 	{"label": "a cube at the eyes", "near": true},
 	{"label": "a ball and a cube in the throat", "throat": true},
-	{"label": "the same without the tail", "throat": true, "tail": false},
-	{"label": "the same, the tail without strips", "throat": true, "strips": false},
 	{"label": "a ball and a cube in the throat, foveation strongest", "foveation": 5, "throat": true, "long": true},
-	{"label": "the same without the tail, foveation strongest", "foveation": 5, "throat": true, "tail": false, "long": true},
 	{"label": "the field lines, foveation strongest", "foveation": 5, "lines": true, "long": true},
 	{"label": "all at once: the hands' balls, the ball and the cube in the throat, the cube at the eyes, foveation strongest",
 			"foveation": 5, "hands": true, "throat": true, "near": true, "long": true}]
@@ -180,13 +176,13 @@ var phase_t := 0.0
 var gpu_ms: Array = []          # this segment's frames
 var part_ms: Array = []         # and their GPU time by part (FrameRate.PARTS), as read
 var segment_start := 0          # discard late queries from the preceding pose
-var zone_ms: Array = []         # and their zone's passes' (ZoneSections.TS_PASS), as read
+var zone_ms: Array = []         # and their bodies' passes' (Foveation.TS_PASS), as read
 var clock_lo := 0
 var clock_hi := 0
 var results: Array = []         # per place: per variant, the segments' GPU ms (the median frame:
                                 # a hitch of the system does not move it)
 var part_results: Array = []    # the same by part: per place, per variant, per segment its medians
-var zone_results: Array = []    # the zone's passes': per place, per variant, per segment {pass: median}
+var zone_results: Array = []    # the bodies' passes': per place, per variant, per segment {pass: median}
 var _zone_counts: Array[Vector2i] = []   # per place: the balls and cubes in the zone with the cube there
 var tour: Array[Step] = []      # the tour's steps (_make_tour)
 var steam := SteamFrames.new()
@@ -207,13 +203,10 @@ var verdict := ""               # the comparison's line
 
 ## Take the request with this start, whatever becomes of it: left there, a start that ended before the
 ## headset showed it would have the next one, the wearer's, time itself and quit.
-## Before the menu sets the level and builds the compute programs. Only an explicit request
-## on startup gets the instrumented ones, and that run quits when it finishes.
 func _ready() -> void:
 	if FileAccess.file_exists(ASKED):
 		asked = FileAccess.get_file_as_string(ASKED)
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ASKED))
-		main.foveation.count_copies = asked == "--copies"
 
 
 ## What this check draws besides the toys (main.draw_toys, Toys.draw): {"balls": [[centre (R^4),
@@ -260,10 +253,11 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 			if k == 0:
 				out.balls.append([C, Vector4(THROAT_COLOR.r, THROAT_COLOR.g, THROAT_COLOR.b, d[2])])
 			else:
+				# (both across n: along the space, as a body's axes are)
 				var a1 := n.cross(t).normalized()
+				var a2 := a1.cross(n)
 				var e1 := sp.embed_vector(l, n, Vector4(0.0, a1.x, a1.y, a1.z)).normalized()
-				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * t.x, 0.8 * t.y, 0.8 * t.z)).normalized()
-				e2 = (e2 - e2.dot(e1) * e1).normalized()
+				var e2 := sp.embed_vector(l, n, Vector4(0.6, 0.8 * a2.x, 0.8 * a2.y, 0.8 * a2.z)).normalized()
 				out.cubes.append([C, e1, e2, Vector4(NEAR_COLOR.r, NEAR_COLOR.g, NEAR_COLOR.b, d[2])])
 	return out
 
@@ -515,7 +509,7 @@ func start_if_asked() -> void:
 		return
 	var mode: String = asked
 	asked = null
-	if mode in ["--angles", "--copies"] or mode.begins_with("--angles="):
+	if mode == "--angles" or mode.begins_with("--angles="):
 		if not main.toys.enabled:
 			push_error("The angle comparison needs the ordinary build with toys.")
 			get_tree().quit(1)
@@ -551,7 +545,7 @@ func start() -> void:
 	_put_place(PLACES[0])       # till the display follows
 	menu.set_eye(1.0)       # the menu keeps the size chosen (menu.render_scale)
 	if angles:
-		Journal.line("bench: start, fixed angles", ", counting copies only" if main.foveation.count_copies else "")
+		Journal.line("bench: start, fixed angles")
 		_show("замер углов, глаза закрыты")
 		_rate(TOUR_RATE, "angles")
 		return
@@ -715,13 +709,11 @@ static func _long(place: Array) -> bool:
 	return place.size() > 3 and place[3] == LONG
 
 
-## A variant's foveation, cube, hands' balls, bodies in the throat and tail.
+## A variant's foveation, cube, hands' balls and bodies in the throat.
 func _use(v: Setup) -> void:
 	near = v.near
 	hand_balls = v.hands
 	throat = v.throat
-	main.renderer.tail_shown = v.tail
-	main.renderer.tail_strips = v.strips
 	var view := Renderer.GRAVITY_VIEWS.size() - 1 if v.lines else saved_gravity
 	if main.renderer.gravity_view != view:
 		main.set_gravity_view(view)
@@ -828,7 +820,7 @@ func _end_segment() -> void:
 	var zc: Vector2i = _zone_counts[plan[step].x]
 	Journal.line("bench parts: %s, %.0f deg right, %.0f deg up (%s): %s; with the cube before the eyes, in the curved zone %d balls, %d cubes"
 			% [_name(pose[0]), pose[1], pose[2], ", ".join(FrameRate.PARTS), "; ".join(by), zc.x, zc.y])
-	# the zone's nodes, paths and tail by pass (ZoneSections.TS_PASS): each variant's mean over its segments
+	# the zone's bodies by pass (Foveation.TS_PASS): each variant's mean over its segments
 	var zby := []
 	for v in variants.size():
 		var segs_z: Array = zone_results[plan[step].x][v]
@@ -855,32 +847,10 @@ func _compared() -> void:
 			pcts.append("%s %+d%%" % [Menu.FOVEATIONS[variants[v].foveation], roundi(100.0 * (_ratio(v, 0) - 1.0))])
 	Journal.line("bench: compared, on average over the places against %s: %s" % [variants[0].label, ", ".join(summary)],
 			", " + report.conditions(false) if _headset() else "")
-	# for the menu: the slowest place without and with the cube before the eyes, and the foveation
-	# and the tail's cost: the most the bodies in the throat cost more with it than without, at a place
-	var cube := _variant(true, false, true)
-	var bodies := _variant(false, true, true)
-	var bare := _variant(false, true, false)
-	var one_band := _variant(false, true, true, false)
-	var tail_ms := 0.0
-	var band_ms := 0.0
-	for r in results:
-		tail_ms = maxf(tail_ms, _mean(r[bodies]) - _mean(r[bare]))
-		band_ms = maxf(band_ms, _mean(r[one_band]) - _mean(r[bare]))
-	# and at foveation's strongest (the long throat's places): the most its tail costs there
-	var fov_ms := 0.0
-	var fov_tail := -1
-	var fov_bare := -1
-	for v in variants.size():
-		var f := variants[v]
-		if f.foveation == 5 and f.throat and not f.hands and not f.near:
-			if f.tail:
-				fov_tail = v
-			else:
-				fov_bare = v
-	if fov_tail >= 0 and fov_bare >= 0:
-		for r in results:
-			if not r[fov_tail].is_empty() and not r[fov_bare].is_empty():
-				fov_ms = maxf(fov_ms, _mean(r[fov_tail]) - _mean(r[fov_bare]))
+	# for the menu: the slowest place without and with the cube before the eyes, and with the bodies in
+	# the throat
+	var cube := _variant(true, false)
+	var bodies := _variant(false, true)
 	var with_hands := -1
 	var fov5 := -1
 	for v in variants.size():
@@ -910,7 +880,6 @@ func _compared() -> void:
 	var parts := [
 		"Максимум, мс · без фовеации %.1f · с кубом у глаз %.1f · с телами в горле %.1f" \
 				% [_worst(0), _worst(cube), _worst(bodies)],
-		"хвост, до %.1f мс · без полосок %.1f · при сильнейшей фовеации %.1f" % [tail_ms, band_ms, fov_ms],
 		"При ней же, мс · мячи рук до %.1f · силовые линии до %.1f · всё сразу на горле %.0f м %.1f" \
 				% [hands_ms, lines_ms, LONG, all_ms],
 		"фовеация · " + ", ".join(pcts),
@@ -1191,18 +1160,17 @@ func _restore() -> void:
 	hand_balls = false
 	throat_fixed = false
 	throat = false
-	main.renderer.tail_shown = true
-	main.renderer.tail_strips = true
 	if main.renderer.gravity_view != saved_gravity:
 		main.set_gravity_view(saved_gravity)
 	main.foveation.set_level(menu.foveation)
 
 
-## The first variant without foveation, with this build's tail, timed at every place, with the cube before the eyes, the bodies in the throat, the tail and its strips as asked.
-func _variant(p_near: bool, p_throat: bool, p_tail: bool, p_strips := true) -> int:
+## The first variant without foveation, timed at every place, with the cube before the eyes and the
+## bodies in the throat as asked.
+func _variant(p_near: bool, p_throat: bool) -> int:
 	for v in variants.size():
 		var f := variants[v]
-		if f.foveation == 0 and not f.long and not f.hands and f.near == p_near and f.throat == p_throat and f.tail == p_tail and f.strips == p_strips:
+		if f.foveation == 0 and not f.long and not f.hands and f.near == p_near and f.throat == p_throat:
 			return v
 	return 0
 
@@ -1230,8 +1198,6 @@ class Setup:
 	var foveation: int              # Foveation.set_level's level
 	var near: bool                  # the cube before the eyes
 	var throat: bool                # the ball and the cube in the throat
-	var tail: bool                  # the tail drawn (Renderer.tail_shown)
-	var strips: bool                # its strips (Renderer.tail_strips)
 	var long: bool                  # timed at the long throat's places only
 	var hands: bool                 # the two balls of a hand's size before the chest (HAND_BALLS)
 	var lines: bool                 # the gravity view with the field lines
@@ -1242,8 +1208,6 @@ class Setup:
 		foveation = d.get("foveation", 0)
 		near = d.get("near", false)
 		throat = d.get("throat", false)
-		tail = d.get("tail", true)
-		strips = d.get("strips", true)
 		long = d.get("long", false)
 		hands = d.get("hands", false)
 		lines = d.get("lines", false)

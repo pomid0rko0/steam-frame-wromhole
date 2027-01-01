@@ -81,10 +81,8 @@ static func _hand(left: bool) -> Dictionary:
 
 static func _changes(desc: String) -> Dictionary:
 	return _object({
-		"foveation": _choice(Menu.FOV_LOG, "Coarser floor, sky and far repeats away from the gaze"),
+		"foveation": _choice(Menu.FOV_LOG, "Coarser floor, sky and view through the throat away from the gaze"),
 		"gravity_view": _choice(Renderer.GRAVITY_VIEWS, "Where gravity is drawn"),
-		"tail": _bool("Draw the repeated images of an object in the throat beyond its first %d. false hides them." % Renderer.ZONE_IMAGES),
-		"tail_strips": _bool("Search those far repeats in a narrow strip each, as in play. false searches one wide band: the same picture at another GPU cost."),
 		"fall": _bool("Gravity acts on a flying viewer. false hovers."),
 		"color": _object({"object": _text(OBJECT + "."),
 			"rgb": _vector(3, 0.0, 1.0, "[red, green, blue] in sRGB, the scale of color in state.")},

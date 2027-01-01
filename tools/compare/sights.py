@@ -1,6 +1,6 @@
 """Where in its picture an eye sees a point of the space, by the light from that point (curved.py goes the other way,
-from the eye along each pixel's ray), and what flat triangles between such points cover: the app draws the bodies in the curved zone as those,
-and a hand's beam (view.py)."""
+from the eye along each pixel's ray), and what flat triangles between such points cover: the app draws
+a hand's beam (view.py) as those."""
 import numpy as np
 
 import curved as rays
@@ -133,59 +133,3 @@ def covers(side, X, low, high):
     w = w[:, y, x]
     depth = 1 / w.sum(0)
     return y0 + y, x0 + x, w * depth, depth * np.sqrt(1 + px[x]**2 + py[y, 0]**2)
-
-
-def ball(side, body, image, round_):
-    """What the mesh of an image (curved.py's numbered) of a ball in the curved zone covers. The app's has round_ + 1 columns
-    (Renderer.ZONE_AZIMUTHS), even in the azimuth about the line from the eye to the throat's centre: from one end of those the
-    ball takes to the other, or all the way round. A column is a straight piece, from the least to the greatest angle off that
-    line at which its azimuth has the ball, and flat between two: near the ends, where the outline goes as a root, that is less
-    than the ball."""
-    l0, n0, axes = rays.eye_of(rays.D['eyes'][side])
-    C, size = rays.BALLS[body]
-    far = np.linalg.norm(C[:3])
-    ahead = C[:3] @ n0 / far
-    # azimuths from the app's first axis across the line
-    e1 = np.cross(n0, np.eye(3)[2 if abs(n0[2]) < 0.9 else 0])
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(n0, e1)
-    beside = np.hypot(C[:3] @ e1, C[:3] @ e2) / far
-
-    def least(l):
-        """The cosine of the angle from the ball's direction at which it ends at l."""
-        there = rays.embed(l, np.zeros(np.shape(l) + (3,)))[..., 3]
-        r = rays.r_of(l)
-        return (r * r + far * far + (there - C[3])**2 - size * size) / (2 * r * far)
-    middle = rays.place_of(C)[0] + size * np.linspace(-1.6, 1.6, 4001)
-    deep = least(middle)
-    middle, deep = middle[deep.argmin()], deep.min()
-    if ahead * ahead >= deep * deep:
-        azimuth = np.linspace(0, 2 * np.pi, round_ + 1)
-        off = azimuth - np.arctan2(C[:3] @ e2, C[:3] @ e1)
-    else:
-        off = np.linspace(-1, 1, round_ + 1) * np.arccos(np.sqrt(np.clip((deep * deep - ahead * ahead) / (beside * beside), 0, 1))) * (1 - 1e-9)
-        azimuth = off + np.arctan2(C[:3] @ e2, C[:3] @ e1)
-    # in a column's half plane the ball is within an angle of a direction there, at each l from one end to the other
-    most, to = np.hypot(ahead, beside * np.cos(off)), np.arctan2(beside * np.cos(off), ahead)
-    ends = []
-    for way in (-1, 1):
-        inside, outside = np.full(round_ + 1, middle), np.full(round_ + 1, middle + way * 1.6 * size)
-        for _ in range(40):
-            half = (inside + outside) / 2
-            on = least(half) <= most
-            inside, outside = np.where(on, half, inside), np.where(on, outside, half)
-        ends.append(inside)
-    l = (ends[0] + ends[1]) / 2 - (ends[1] - ends[0]) / 2 * np.cos(np.linspace(0, np.pi, 65))[:, None]
-    within = np.arccos(np.clip(least(l) / most, -1, 1))
-    turn = np.clip(np.concatenate([to + within, to - within]), 0, np.pi)
-    turn = 2 * np.pi * ((image + 1) // 2) + (-turn if image % 2 else turn)
-    angle = Sights.of(side, image + 2).to(np.concatenate([l, l]).ravel(), turn.ravel())[0].reshape(turn.shape)
-    across = (np.cos(azimuth)[:, None] * e1 + np.sin(azimuth)[:, None] * e2) * (-1 if image % 2 else 1)
-    a, b = (np.c_[np.cos(q), np.sin(q)[:, None] * across] @ np.array(axes).T for q in (angle.min(0), angle.max(0)))
-    out = np.zeros((rays.H, rays.W), bool)
-    X = np.concatenate([np.stack([a[:-1], a[1:], b[:-1]], 1), np.stack([b[:-1], a[1:], b[1:]], 1)])
-    low, high, inside, _ = outlines(side, X)
-    for k in np.flatnonzero(inside & (low <= high).all(1)):
-        y, x, _, _ = covers(side, X[k], low[k], high[k])
-        out[y, x] = True
-    return out

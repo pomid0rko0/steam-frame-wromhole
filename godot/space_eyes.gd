@@ -1,7 +1,7 @@
 class_name SpaceEyes
 extends CompositorEffect
 ## Where each eye is in the space, once a frame, for everything that draws: the materials read tex
-## (geo_uniforms.gdshaderinc's geo_eye), Foveation and ZoneSections take rows with their parameters.
+## (geo_uniforms.gdshaderinc's geo_eye), Foveation and FieldLines take rows with their parameters.
 ##
 ## The last digit of an eye's l decides whether it is out of the curved zone, and with that who draws the
 ## bodies out in the flat universes: their meshes for an eye out there, the floor's pass for one in the zone.

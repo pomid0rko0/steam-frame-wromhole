@@ -8,16 +8,19 @@ LAYOUT = APP['layout']
 
 
 def check_layout(layout):
-    # foveation.gdshaderinc: a tile has a 5-bit count and one uint per
-    # body (index above the range mask). A pick is a 9-bit range index.
-    slots = layout['BODY_SLOTS']
-    ranges = 2 * (layout['TAIL_STRIPS'] + 1)
-    if slots >= 1 << 5 or slots * ranges > 1 << 9 or (slots - 1).bit_length() + ranges > 32:
-        raise ValueError(f'{slots} bodies × {ranges} ranges do not fit the tail masks and picks')
+    # zone_passes.gdshaderinc: a stretch of the ways near a body names it by four bits.
+    if layout['BODY_SLOTS'] > 16:
+        raise ValueError(f"{layout['BODY_SLOTS']} bodies do not fit a stretch's four bits")
     if layout['LENS_MAX'] % 4:
         raise ValueError('lens_cull needs whole groups of four bodies')
-    if layout['ZC_ITEMS'] % 4 or layout['ZC_ITEMS'] >= 1 << 5:
-        raise ValueError('cube section items need whole texels and 5-bit links')
+    if layout['ZONE_BINS'] > 256:
+        raise ValueError(f"{layout['ZONE_BINS']} spans do not fit a stretch's eight bits")
+    if layout['CELL_ROOM'] % (2 * layout['CELL_ROW']) or layout['CELL_ROOM'] % (2 * layout['ZONE_QUADS']) or layout['WAY_ROOM'] % layout['ZONE_ROW']:
+        raise ValueError('the bodies\' cells and stretches need whole rows of their tables, and whole meshes')
+    if not 0 < layout['WHOLE_MOST'] < 1 << 10:
+        raise ValueError('a turn to WHOLE_MOST does not fit 11 bits (zone_floor)')
+    if layout['WAY_ROOM'] * 65 > 1 << 24:
+        raise ValueError(f"a stretch of {layout['WAY_ROOM']} and one of its 64 turns do not fit a float (zone_cell_ends)")
 
 
 if __name__ == '__main__':

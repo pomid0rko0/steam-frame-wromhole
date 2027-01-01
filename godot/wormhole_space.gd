@@ -333,6 +333,17 @@ static func tangent(n: Vector3, U: Vector4) -> Vector4:
 	return Vector4(U.x, u.x, u.y, u.z)
 
 
+## The vector of R^4 orthogonal to a, b and c (their 4D cross product).
+static func cross4(a: Vector4, b: Vector4, c: Vector4) -> Vector4:
+	var out := Vector4.ZERO
+	for i in 4:
+		var u: Array[Vector3] = []
+		for v: Vector4 in [a, b, c]:
+			u.append([Vector3(v.y, v.z, v.w), Vector3(v.x, v.z, v.w), Vector3(v.x, v.y, v.w), Vector3(v.x, v.y, v.z)][i])
+		out[i] = (1.0 if i % 2 == 0 else -1.0) * u[0].dot(u[1].cross(u[2]))
+	return out
+
+
 ## Gram-Schmidt on a right-handed frame [ex, ey, ez].
 static func orthonormalize(f: Array) -> Array:
 	var ey: Vector4 = f[1].normalized()

@@ -50,8 +50,9 @@ layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_group
 layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[][4]; };
 #elif defined(LINE_TEXELS) || defined(LINE_OWN)
 // What is drawn over the texture takes the lines before it from here (behind.gdshaderinc): in the texture they are mixed with what is behind them. First the red, green and blue that they bring
-// to a texel, a byte each, as a whole number: no bits of a float that may be none. Then the way to them, with how much of the texel they cover as its last byte. This is written only
-// where the texture's own way is below nought: the rest is an older frame's
+// to a texel, a byte each, as a whole number: no bits of a float that may be none; and where the texture shows a body behind them (foveation.gdshaderinc's BODIES), one less than nought less that.
+// Then the way to them, with how much of the texel they cover as its last byte. This is written only
+// where the texture's own way is below nought and its last digit one: the rest is an older frame's
 layout(set = 1, binding = 4, rg32f) uniform restrict writeonly image2DArray line_img;
 #endif
 #define LINE_TILE_LISTS uint(LINE_TURNS)
@@ -202,7 +203,7 @@ LineRay line_ray(float el, vec3 eye, float ca, float sa) {
 	float b, gap, sigma;
 	geo_impact(eye, ca, sa, b, gap, sigma);
 	bool lensed = abs(el) < g_prof.w || (ca < 0.0 && b < g_prof2.x);
-	q.z = zone_path(el, eye, lensed, ca, sa, b, gap, sigma, 31u);
+	q.z = zone_path(el, eye, lensed, ca, sa, b, gap, sigma);
 	q.last = q.z.first == 4 ? geo_atan2(sa, ca) : q.z.at4.x + geo_asin(min(b / g_prof2.x, 1.0));
 	return q;
 }
@@ -880,9 +881,10 @@ void main() {
 		if (left.x < 1.0) {
 			vec4 was = imageLoad(out_img, to), line = vec4(red.x, green.x, blue.x, 1.0 - left.x);
 			line.rgb += LINE_RIM_COLOUR * line.a;
-			imageStore(out_img, to, vec4(line.rgb + left.x * was.rgb, -abs(was.a)));
+			imageStore(out_img, to, vec4(line.rgb + left.x * was.rgb, -unpackHalf2x16(packHalf2x16(vec2(abs(was.a), 0.0)) | 1u).x));
 			line = floor(255.0 * line + 0.5);
-			imageStore(line_img, to, vec4(line.r + 256.0 * line.g + 65536.0 * line.b, uintBitsToFloat(floatBitsToUint(way.x) & ~255u | uint(line.a)), 0.0, 0.0));
+			float what = line.r + 256.0 * line.g + 65536.0 * line.b;
+			imageStore(line_img, to, vec4(was.a < 0.0 ? -1.0 - what : what, uintBitsToFloat(floatBitsToUint(way.x) & ~255u | uint(line.a)), 0.0, 0.0));
 		}
 		left = left.yzwx;
 		red = red.yzwx;
