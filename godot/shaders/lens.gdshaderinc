@@ -275,7 +275,7 @@ void lens_chords(int kind, vec3 s, vec3 Ed, vec3 Eu, vec3 En, vec2 at, vec2 wide
 			// A line at p is by it within the pair of edges if at + p by >= 0: from the edge on or up to it, as by's sign says, and if by is nothing all of them or none.
 			// The mean over half the texel of where the edge is, while it moves over c / by of its height: about as if it moved over so much more (off by less than a
 			// twentieth; the exact one took a sixth of all the bodies' time on the headset). (All over by, so that an edge that runs along x is only very far)
-			vec3 by = sizex - X, c = size1 - size0 - Y, less = inversesqrt(by * by + c * c + 1e-30);
+			vec3 by = sizex - X, c = size1 - size0 - Y, less = inversesqrt(by * by + c * c + GEO_TINY);
 			bvec3 up = greaterThan(by, vec3(0.0));
 			for (int j = 0; j < 2; j++) {
 				vec3 far = ((j == 0 ? size0 + 0.5 * Y : size1 - 0.5 * Y) - moment) * less, lo = mix(vec3(-1e9), -far, up), hi = mix(far, vec3(1e9), up);
@@ -308,7 +308,7 @@ void lens_chords(int kind, vec3 s, vec3 Ed, vec3 Eu, vec3 En, vec2 at, vec2 wide
 		// where the side is touched: there its normal is across the ray, seen from where they all come together, F / turn.x (if that is in the cylinder they all meet it)
 		vec3 F_ = wide.x * Ed + (wide.x * slope.x - at.x * turn.x) * Eu + (wide.x * gy + y[j] * turn.x) * En;
 		vec2 F = F_.xy;
-		float far2 = max(dot(F, F), 1e-30), w = s.x * turn.x, root = sqrt(max(far2 - w * w, 0.0));
+		float far2 = max(dot(F, F), GEO_TINY), w = s.x * turn.x, root = sqrt(max(far2 - w * w, 0.0));
 		if (root <= 0.0 && abs(F_.z) < s.z * abs(turn.x)) {
 			least.x = -1e9;
 			most.x = 1e9;
