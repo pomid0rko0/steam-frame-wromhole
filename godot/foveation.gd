@@ -248,7 +248,6 @@ func set_zone(rows: PackedVector4Array, counts: Vector2i) -> void:
 	_mutex.unlock()
 
 
-
 ## Each frame: where the eyes look, a direction in the head's space (the XR camera's); on: tracked.
 func set_gaze(dir: Vector3, on: bool) -> void:
 	gaze_on = on
@@ -440,8 +439,7 @@ func _build() -> void:
 	x.height = WINDOWS.y
 	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	_windows = _rd.texture_create(x, RDTextureView.new())
-	# (a ray that misses the zone reads the last row of a thing, and by the filter's rounding a hair of the next one's: of a thing that is not there that is what the memory held, and with a hair of 1e38 an
-	# arc was lost)
+	# (WINDOWS writes the rows of the things there are, and a sample in a thing's last row takes the next one too, nought of it: of a row nobody has written that may be no number)
 	_rd.texture_clear(_windows, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 3)
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
