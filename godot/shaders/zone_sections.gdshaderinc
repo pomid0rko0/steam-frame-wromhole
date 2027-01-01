@@ -652,7 +652,7 @@ void main() {
 	uint mask = 0u;
 	for (int k = 0; k < ZS_PIECES; k++) mask |= s_keep[k];
 	imageStore(cull_img, ivec3(imageSize(cull_img).x - ZONE_IMAGES + j, s, z), vec4(float(mask)));
-	imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, mesh));
+	imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, floor(mesh) + fract(cull.w)));
 }
 #elif defined(RIBBONS)
 // A workgroup a cube's image SIZES gave the ribbon (x: the image, y: the cube, z: the eye): an
@@ -714,7 +714,7 @@ void main() {
 		imageStore(ribbon_img, ivec3(tid, j + ZONE_IMAGES * s, z), vec4(float(rmin), float(rmax), float(rnear), 0.0));
 	}
 	barrier();
-	if (tid == 0 && s_bad) imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, 2.0));
+	if (tid == 0 && s_bad) imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, 2.0 + fract(cull.w)));
 }
 #elif defined(LISTS)
 // One workgroup: each body's image drawn in either eye (IMAGES' cull_img, its mesh there, the finer of
@@ -808,6 +808,9 @@ vec4 zs_see(float el, vec3 en, float pl, vec3 t, float a, int j) {
 	return geo_see_image(el, en, pl, sc.y * en + sc.x * t, t, a, j, len, arrive, fell);
 }
 
+// whether the short way from en round to n, ca the cosine between, goes through the lowest direction there is on that round: down from en first, and up again at n
+bool zs_dips(vec3 en, vec3 n, float ca) { return n.z - ca * en.z <= 0.0 && n.z * ca >= en.z; }
+
 // the angle between two directions, small: their unit vectors' distance
 float zs_apart(vec4 a, vec4 b) { return length(a / length(a) - b / length(b)); }
 
@@ -887,8 +890,17 @@ void main() {
 	float px = (id.z == 0u ? zp.px.x : zp.px.y) * max(c * c, 0.0);
 	// not a number anywhere: drawn
 	bool drawn = !geo_finite(thick + c) || thick >= zp.px.z * px;
-	// and its mesh as the index has it (SIZES makes it the one its place in the picture needs)
-	imageStore(cull_img, ivec3(j, s, int(id.z)), vec4(C.xyz, drawn ? (j < ZS_FINE ? 1.0 : 2.0) : 0.0));
+	// Whether the floor and a field line may be before it, and so its pixels have to ask the background (behind.gdshaderinc). r is on the way nowhere more than at one of its ends, and the lowest
+	// direction is one of theirs too, but for a way that goes round under the throat's middle (body.gdshaderinc tells it the same way). The lines are at x = 0: the nearest image turns by less
+	// than half a turn, and is off them if all the body is on the eye's side. To the body's other points the directions on the way are as far off as those points, or more the nearer it is to
+	// half a turn
+	vec3 n;
+	float pl = geo_l_of(C, n), reach = cube ? size * 1.7320508 : size, r = geo_r(abs(pl)), da = reach / max(r - reach, 1e-3), ca = dot(n, en);
+	float off = da / (ca > 0.0 ? 1.0 : sqrt(max((1.0 - ca) * (1.0 + ca), 1e-4)));
+	float low = j > 1 || (j == 0) == zs_dips(en, n, ca) ? -1.0 : min(en.z, n.z) - off;
+	bool over_floor = max(ZS_EYE(4, int(id.z)).x, r + reach) * min(low, 0.0) + g_lift > 0.05, beside = j == 0 && min(en.x * sign(n.x), abs(n.x) - off) > 0.0;
+	// and its mesh as the index has it (SIZES makes it the one its place in the picture needs). Over that whole number a quarter says that no floor is before it, and an eighth more no line either
+	imageStore(cull_img, ivec3(j, s, int(id.z)), vec4(C.xyz, drawn ? (j < ZS_FINE ? 1.0 : 2.0) + (over_floor ? 0.25 + (beside ? 0.125 : 0.0) : 0.0) : 0.0));
 }
 #else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
