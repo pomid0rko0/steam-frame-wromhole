@@ -44,7 +44,7 @@ const LOW_POSES := [
 	[Vector3(-5.38, 0.0, -1.0), 9.0, -15.0, 0.8, 1.22],
 ]
 const LOW_SECS := 8.0
-const PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT,
+static var PLACES := [   # the comparison's poses: [where, degrees to the right, degrees up, the throat's cylinder's length if not Main.LENGTH, its height if not Main.LIFT,
 	# whether the toys of IN_THROAT lie in it]
 	[START, 0.0, 0.0],      # the mouth over the floor ahead
 	[UNDER_A, 0.0, 60.0],   # looking up into the mouth
@@ -78,7 +78,7 @@ const PLACES := [   # the comparison's poses: [where, degrees to the right, degr
 ]
 # The toys a wearer brought into a lowered throat, on its floor: [m along the cylinder from its middle, degrees round the vertical
 # axis from the head on the axis, radius or half size (Hands' new toys)], balls, then cubes
-const IN_THROAT := [[[0.9, 35.0, 0.2], [-1.4, -50.0, 0.2]],
+static var IN_THROAT := [[[0.9, 35.0, 0.2], [-1.4, -50.0, 0.2]],
 		[[-0.6, 60.0, 0.15], [0.4, -30.0, 0.15], [1.8, 80.0, 0.15], [-2.2, 25.0, 0.15], [2.6, -70.0, 0.15], [-1.0, -100.0, 0.15]]]
 const RATE := 72.0
 const RATE_WAIT := 6.0          # s for the headset to follow a rate request
@@ -97,7 +97,7 @@ const TILT_PERIOD := 2.0        # s: its tilts (roll)
 # (two balls of a hand's size before the chest: HAND_BALLS), lines (the gravity view
 # with the field lines, Renderer.GRAVITY_VIEWS' last; else the menu's), long (at the long throat's
 # places only); the first is the reference the others are compared with
-const VARIANTS := [{"label": "plain"},
+static var VARIANTS := [{"label": "plain"},
 	{"label": "foveation weak", "foveation": 1},
 	{"label": "foveation medium", "foveation": 2},
 	{"label": "foveation strong", "foveation": 3},
@@ -127,6 +127,34 @@ const NEAR_CUBE := [0.4, 0.1]
 # in view): [m ahead of the head, m to its right (each side), m up, radius], as hands hold out
 const HAND_BALLS := [0.35, 0.2, -0.3, 0.04]
 const NEAR_COLOR := Color(0.55, 0.6, 0.95)
+
+static var OWN := false          # trial: the owner's poses (.wt/reports/79/own)
+# [l of the head on the axis, degrees right of the way to world B, up, the cylinder, the centre's height, toys laid]. The log's angle is from the way to the throat's middle: past it, 180 less that
+const OWN_POSES := [[27.3, 84.0, -10.0, 80.0, 1.02, true], [20.7, 80.0, -2.0, 80.0, 1.02, true], [17.1, 83.0, -7.0, 80.0, 1.02, true], [17.1, 77.0, -9.0, 80.0, 1.02, true],
+		[-0.8, 85.0, -3.0, 7.33, 1.02, true], [-0.2, 78.0, -15.0, 7.33, 1.02, true]]
+const OWN_SECS := 8.0
+const OWN_THROAT := [[[], []], [[[18.0, 20.0, 0.2]], [[19.0, 60.0, 0.15], [23.0, -30.0, 0.15]]]]     # in a short throat, in a long one
+
+
+static func _static_init() -> void:
+	if not (OS.has_feature("arm64") and OS.has_feature("template")):
+		return
+	OWN = true
+	PLACES = OWN_POSES
+	VARIANTS = [{"label": "plain"}, {"label": "own: no lines, 1", "foveation": 5, "hands": true}, {"label": "own: no lines, 2", "foveation": 5, "hands": true}]
+
+
+func _own_tour() -> Array[Step]:
+	var out: Array[Step] = []
+	for p: Array in OWN_POSES:
+		for on: bool in [false]:
+			var st := _st(p[0], p[0], p[1], p[1], p[2], OWN_SECS, "own: lines %d, l %.1f, %.0f right, %.0f up, cylinder %.2f m, centre %.2f m" % ([int(on)] + p.slice(0, 5)), true)
+			st.length = p[3]
+			st.lift = p[4]
+			st.lines = on
+			out.append(st)
+	return out
+
 
 var main: Main
 var menu: Menu                  # the result goes there; the eye's size
@@ -349,6 +377,8 @@ func _make_tour(length: float) -> Array[Step]:
 ## Laps without the comparison: each at the video's length and at LONG, back to the start first.
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
+	if OWN:
+		return _own_tour()
 	for lap in laps:
 		for length: float in [Main.LENGTH, LONG]:
 			if not play:
@@ -387,7 +417,10 @@ func put_scene(length: float, lift: float) -> void:
 
 ## The toys of IN_THROAT, at rest, and no others.
 func lay_in_throat() -> void:
-	main.toys.world.reset()
+	if OWN:
+		IN_THROAT = OWN_THROAT[int(main.space.Lc > 20.0)]
+	else:
+		main.toys.world.reset()
 	var sp: WormholeSpace = main.space
 	for kind in 2:
 		for i in IN_THROAT[kind].size():
@@ -469,6 +502,8 @@ func _l(at: Variant) -> float:
 
 ## The l of a place on the axis (PLACES' top): as far from the mouth on its side as from the video's.
 func _axis_l(p: float) -> float:
+	if OWN:
+		return p
 	return 0.0 if p == 0.0 else signf(p) * maxf(absf(p) + main.space.L - MOUTH, 0.0)
 
 
@@ -714,7 +749,7 @@ func _use(v: Setup) -> void:
 	near = v.near
 	hand_balls = v.hands
 	throat = v.throat
-	var view := Renderer.GRAVITY_VIEWS.size() - 1 if v.lines else saved_gravity
+	var view := Renderer.GRAVITY_VIEWS.size() - 1 if v.lines else (0 if OWN else saved_gravity)
 	if main.renderer.gravity_view != view:
 		main.set_gravity_view(view)
 	if main.foveation.level != v.foveation:
@@ -935,12 +970,16 @@ func _tour_step(i: int) -> void:
 	phase_t = 0.0
 	near = tour[i].near
 	lying = tour[i].lying
-	hand_balls = lying
+	hand_balls = lying or OWN
+	if OWN:
+		main.set_gravity_view(0)
 	report.start_step(tour[i].recover)
 	counting = not tour[i].recover
 	if tour[i].recover:
 		# recover at the start
 		put_scene(tour[i].length, tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
+		if OWN:
+			lay_in_throat()
 		_draw_toys()
 		_put(START, 0.0, 0.0)
 	if i == 0 or tour[i].length != tour[i - 1].length:
@@ -1228,6 +1267,7 @@ class Step:
 	var what: String                # in the log, {at}: where the head was put, known once it ran (_tour)
 	var near := false               # the cube before the eyes
 	var lying := false              # toys on the throat's floor, the hands' balls before the chest
+	var lines := true               # trial
 	var head := HEAD
 	# its scene (put_scene), the same as the step's before unless it recovers first
 	var length := Main.LENGTH
