@@ -156,10 +156,11 @@ void fragment() {
 	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
 	// (a pixel takes less the farther off the picture's middle: by the cosine across to there, by its square along)
-	ALBEDO = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
+	vec3 colour = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
 			zone_goes(vec3(goes, goes_z.x), vec3(goes_by, goes_z.y), place, turn, spread), pixel * -ray.z * sqrt(-ray.z));
 #ifdef LINES
-	ALBEDO = ALBEDO * (1.0 - line.a) + line.rgb;
+	colour = colour * (1.0 - line.a) + line.rgb;
 #endif
+	ALBEDO = colour;
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way);
 }
