@@ -450,6 +450,20 @@ static func seen(main: Main) -> Dictionary:
 			"arrow": [Renderer.ARROW_LENGTH, Renderer.ARROW_HALF]}}
 
 
+## Each eye's texels as the passes leave them (Foveation._tex), four floats each, how far off what they show is last (of a body in the texture that is below nought)
+static func lens_texels(main: Main) -> Array[PackedFloat32Array]:
+	var fov := main.foveation
+	var out: Array[PackedFloat32Array] = []
+	for i in 2:
+		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
+		img.convert(Image.FORMAT_RGBAF)
+		var texels := img.get_data().to_float32_array()
+		for k in range(3, texels.size(), 4):
+			texels[k] = absf(texels[k])
+		out.append(texels)
+	return out
+
+
 static func save_json(d: Dictionary, path: String) -> void:
 	FileAccess.open(path, FileAccess.WRITE).store_string(JSON.stringify(d, "\t"))
 

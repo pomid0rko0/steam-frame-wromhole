@@ -1,7 +1,8 @@
 extends SceneTree
 ## Numbers a GPU gets wrong for a frame in what the compute passes hand on for the zone's bodies (issue #77), put there on
 ## purpose: a body they spoil may be missing, with what is behind it in its place, but no pixel of either eye's picture comes out
-## black (a colour not a number, or below nought) or undrawn.
+## black (a colour not a number, or below nought) or undrawn. And none of them is dear: a search that such numbers never end held
+## the GPU for thousands of rounds a pixel, and with a body before the eyes a driver may take that for a hang.
 ##   godot --path . --resolution 160x90 -s res://tests/zone_black_test.gd
 
 const U := preload("res://tests/util.gd")
@@ -10,6 +11,7 @@ const LIMIT := 240000           # ms
 const TIMES := 6                # pictures of each kind from each head, other texels spoiled in each
 const BLACK := 10               # of 255: the scene's darkest colours, a cube's edge in the shade, are far over it
 const NOTHING := Color(1.0, 0.0, 1.0)
+const DEARER := 3.0             # the middle one of a kind's pictures takes no more than so many whole ones: it was up to seven with one vector in seven spoiled, and is up to one and a half
 # what is spoiled: the texture or buffer (Foveation's field), one texel or vector in so many, what is put there in x and y, and in z and w (null keeps)
 const KINDS := {"ways' places not numbers": ["_near_ways", 7, NAN, null], "ways' lengths not numbers": ["_near_ways", 7, null, NAN],
 		"ways absurd": ["_near_ways", 7, 1e30, null], "their lengths absurd": ["_near_ways", 7, null, 1e25], "their lengths below nought": ["_near_ways", 7, null, -1.0],
@@ -103,6 +105,8 @@ var frames := 0
 var step := -1                  # of heads x (whole, KINDS) x TIMES
 var whole: Array[Image] = []
 var found := {}                 # kind -> [pictures it shows in, black pixels, undrawn]
+var took := {}                  # kind -> us each picture took, "nothing" the whole ones
+var since := 0
 
 
 func _initialize() -> void:
@@ -128,8 +132,14 @@ func _process(_delta: float) -> bool:
 		return false
 	# a head's first pictures are not judged: main settles at the new place
 	var each := 4 + KINDS.size() * TIMES
-	if step >= 0 and step % each >= 3:
-		_judge(step % each - 4)
+	if step >= 0:
+		# (until it is there to read)
+		var _drawn := RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), 0)
+		var i := step % each - 4
+		if step % each > 0:
+			took.get_or_add("nothing" if i < 0 else KINDS.keys()[i / TIMES], []).append(Time.get_ticks_usec() - since)
+		if i >= -1:
+			_judge(i)
 	step += 1
 	if step % each == 0:
 		if step / each == Ways.HEADS.size():
@@ -139,6 +149,7 @@ func _process(_delta: float) -> bool:
 	var k := step % each - 4
 	spoil.kind = [] if k < 0 else KINDS.values()[k / TIMES]
 	spoil.seed_ = step
+	since = Time.get_ticks_usec()
 	if Time.get_ticks_msec() > LIMIT:
 		U.check("finished", false)
 		U.finish(self, hmd)
@@ -177,6 +188,13 @@ func _verdict() -> void:
 		U.check("%s spoiled: no black pixel, none undrawn" % name, n[1] + n[2] == 0 and (n[0] > 0) == (name != "nothing"),
 				"%d black, %d undrawn; shows in %d pictures" % [n[1], n[2], n[0]])
 	U.check("every kind", found.size() == KINDS.size() + 1)
+	var middle := func(of: Array) -> float:
+		of.sort()
+		return 1e-3 * of[of.size() / 2]
+	var whole_ms: float = middle.call(took.nothing)
+	for name: String in KINDS:
+		var ms: float = middle.call(took[name])
+		U.check("%s spoiled: no dearer a picture" % name, ms < DEARER * whole_ms, "%.1f ms, %.1f of a whole one (%.1f ms)" % [ms, ms / whole_ms, whole_ms])
 	main.foveation.worked_out = Callable()
 	spoil.free_shaders()
 	U.finish(self, hmd)
