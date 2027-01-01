@@ -42,13 +42,13 @@ const NO_MARK := Vector2(-1.0, -1.0)
 const BLACK := 10.0 / 255.0     # as shown (sRGB)
 const EDGE := 2                 # pixels
 const SHRINK := 4
-const EVERY := 64              # pixels to one asked where all about are alike; the next picture asks others
-const LATTICE := 28             # those of a picture are where x and LATTICE times y add up to the same: by this they are the farthest from one another
-const AROUND := 3               # pixels: of those of no body all are asked so near to one that is, so that a hole of one pixel is
-const RAYS := 1 << 21           # so many a picture at the most: those along a colour's edge, of which one may be all there is of a false shape, before all others. If there are more, as many of them, spread
+const EVERY := 256              # pixels to one asked where all about are alike; the next picture asks others
+const LATTICE := 137            # those of a picture are where x and LATTICE times y add up to the same: by this they are the farthest from one another
+const AROUND := 1               # pixels: of those of no body all are asked so near to one that is, so that a hole of one pixel is
+const RAYS := 1 << 20           # so many a picture at the most: those along a colour's edge, of which one may be all there is of a false shape, before all others. If there are more, as many of them, spread
                                 # evenly. (One picture in a hundred has more than that along edges, half have less than a seventh of it)
-const PASS := 1 << 17           # and so many at once
-const ROOM := 1 << 22           # so many are written down at the most, half of each sort
+const PASS := 1 << 16           # and so many at once
+const ROOM := 1 << 21           # so many are written down at the most, half of each sort
 # So far off a body, in pixels, what is one ray may show it: a pixel one in the zone, a texel one out of it
 const NEAR_RAY := 0.5
 # And a pixel one out of the zone, which is of more texels than one, and has a body's pure colour between two that do, where its edge bends in: so
