@@ -1127,17 +1127,22 @@ class Backdrop(Texels):
         i = np.flatnonzero(ends & (~more['straight'] | (beside & (along > 0) & (P[:, 2] >= -lift))))
         body, far, met = np.full(len(l), -1), np.full(len(l), np.inf), np.zeros((len(l), 2, 4))
         reach = np.minimum((way - before)[i], NEAR_BY)
+
+        def over(k, t):
+            # (the floor cuts off what of a body is under it, also for the rays that come from there: go_on)
+            return P[k, 2] + t * d[k, 2] >= -lift - 1e-3
         for b, (C, *shape) in enumerate(BALLS + CUBES):
             if ZONED[b]:
                 continue
             on = np.flatnonzero(side[i] == np.sign(C[3]))
             a = np.c_[P[i[on]], np.full(len(on), C[3])]
             q = (seg_ball if b < len(BALLS) else seg_box)(a, a + np.c_[reach[on, None] * d[i[on]], np.zeros(len(on))], C, *shape)
-            near = np.flatnonzero((q <= 1) & (q * reach[on] < far[i[on]]))
+            near = np.flatnonzero((q <= 1) & (q * reach[on] < far[i[on]]) & over(i[on], q * reach[on]))
             j = i[on[near]]
             body[j], far[j] = b, (q * reach[on])[near]
             met[j, 0], met[j, 1, :3] = a[near] + np.c_[far[j, None] * d[j], np.zeros(len(j))], d[j]
         t, col, which = self.scenery(P[i], d[i], side[i], reach)
+        t = np.where((which >= 0) & over(i, np.where(which >= 0, t, 0.0)), t, np.inf)
         other, colour, thing = np.zeros(len(l), bool), np.zeros((len(l), 3)), np.full(len(l), -1)
         front = t < far[i]
         other[i[front]], colour[i[front]], thing[i[front]], body[i[front]] = True, col[front], which[front], -1
