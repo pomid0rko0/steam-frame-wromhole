@@ -13,10 +13,11 @@ const CASES := 80
 # And those that other seeds found, by where rng stood, and apart if it had a say: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
 # with a bend of 24 cm; an arm-thin one had no field; one has a line past the picture's edge, over texels that no ray writes; one the ring of light in the next tile;
 # and three have the head on the floor by the lines' plane, with the throat's middle 9, 9 and 43 m under it, where a tile's corners do not agree which way round the light comes;
-# one has the line on the axis in a tile whose corners all are under the centre, in a throat of 8 cm. A third number: with a hidden part
+# one has the line on the axis in a tile whose corners all are under the centre, in a throat of 8 cm; and one a throat as
+# narrow from 22 m, all within a tile. A third number: with a hidden part
 const FOUND: Array[Array] = [[3158136088454095064], [6332458561664114172], [-3868577609398324083], [-4723882359865033826], [-4672353013365679813], [-1293867932801120736],
 		[-8639280352915460111, -3161076771826304589], [7780685364240356352, -3059581927445700958], [-929121771553017370, 7333110269365247299],
-		[5250241631265432691, 8461142219371294564, 1]]
+		[5250241631265432691, 8461142219371294564, 1], [-9025143024577144092, 2715600187067760884]]
 # Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong where
 # the bend is 17 times as wide as the throat and more (issue #424)
 const SIZE := 480                          # an eye's pixels across
