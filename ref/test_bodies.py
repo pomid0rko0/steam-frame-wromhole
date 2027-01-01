@@ -1219,7 +1219,8 @@ def pair_checks(S, passes, rng, pairs):
         def no_image(i):
             o, way = np.array([[1.0, 0.0, got[i], 0.0], both.point[i]], float), max(float(got[i]) + 1.0, RAY)
             return all(again[0] for C_, E_, size_, cube_ in (one, two) for _, _, again in rays_near(S, (en, across[i], not cube_, C_, E_, size_, el, float(chi[i])), o, way))
-        lost = np.array([i for i in lost if got[i] > want[i] or no_image(i)], int)
+        all_, lost = len(lost), np.array([i for i in lost if got[i] > want[i] or no_image(i)], int)
+        passes.pairs_near = getattr(passes, 'pairs_near', 0) + all_ - len(lost)
         asked += int((~np.isnan(want) & np.isfinite(want)).sum())
         if len(lost):
             i = lost[0]
@@ -1471,7 +1472,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body, up to {passes.tries[0]} turns tried, or {passes.tries[1]} from within it, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body, up to {passes.tries[0]} turns tried, or {passes.tries[1]} from within it, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other, {getattr(passes, 'pairs_near', 0)} of another ray that near; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 
