@@ -46,12 +46,27 @@ const POSES := [
 			[-15.298180, Vector3(0.9906127, 0.0951850, -0.0981137), 0.300, Vector3(0.9500000, 0.7000000, 0.3000000), [Vector4(0.9182394, -0.0457170, 0.3829228, -0.0900925), Vector4(-0.3836798, -0.0845579, 0.9188160, 0.0376437)]], 
 			[7.187814, Vector3(0.9349850, -0.2510391, -0.2505645), 0.250, Vector3(0.9500000, 0.4500000, 0.5500000), [Vector4(0.9677771, 0.0675365, 0.0096026, 0.2423926), Vector4(-0.2504824, 0.2344073, -0.0624253, 0.9372379)]], 
 			[-5.064026, Vector3(-0.8118167, 0.3930992, -0.4317716), 0.150, Vector3(0.9500000, 0.7000000, 0.3000000), [Vector4(-0.3866530, 0.3574194, -0.1755311, -0.8318291), Vector4(0.0310943, 0.4415529, 0.8965881, -0.0139238)]]]},
+	{"name": "D", "length": 8.139528, "lift": 1.640, "l": -0.1800000, "n": Vector3(0.8031223, 0.5708990, -0.1704959),
+		"axes": [Vector4(-0.9933426, -0.0503750, 0.0426726, -0.0944041), Vector4(-0.1082489, 0.2697370, -0.0951206, 0.9520904), Vector4(0.0394067, -0.5288656, 0.8143743, 0.2356751)], "gaze": Vector3(-0.0272161, -0.1423440, -0.9894431),
+		"balls": [[10.285911, Vector3(0.9716205, -0.1735037, -0.1607801), 0.250, Vector3(0.9200000, 0.2500000, 0.2000000)], 
+			[10.285911, Vector3(0.9716205, 0.1735037, -0.1607801), 0.250, Vector3(0.2000000, 0.6000000, 0.9500000)], 
+			[18.544190, Vector3(0.9970838, 0.0000000, -0.0763150), 0.350, Vector3(0.9800000, 0.8000000, 0.2000000)], 
+			[-15.226678, Vector3(0.9958262, 0.0000000, -0.0912696), 0.400, Vector3(0.3000000, 0.8500000, 0.4000000)], 
+			[16.095776, Vector3(-0.8572795, -0.5057918, -0.0961591), 0.250, Vector3(0.9500000, 0.5500000, 0.1500000)], 
+			[-11.944072, Vector3(0.0000000, -0.9921316, -0.1252000), 0.350, Vector3(0.9500000, 0.9500000, 0.9700000)]],
+		"cubes": [[-0.030470, Vector3(0.8536347, 0.4682134, -0.2282196), 0.150, Vector3(0.9300000, 0.9300000, 0.8800000), [Vector4(-0.0715072, 0.3396695, -0.8310794, -0.4345325), Vector4(-0.3065088, -0.3825441, 0.2982412, -0.8190022)]], 
+			[5.594726, Vector3(0.7587092, -0.5563843, -0.3388169), 0.300, Vector3(0.3500000, 0.8000000, 0.7500000), [Vector4(0.9326516, 0.1699712, 0.0394872, 0.3157713), Vector4(-0.1245298, 0.5739075, 0.8082961, -0.0421892)]], 
+			[-10.085085, Vector3(-0.0157324, -0.9862390, -0.1645763), 0.250, Vector3(0.6000000, 0.8500000, 0.3500000), [Vector4(0.0228466, 0.9996145, -0.0153118, -0.0037987), Vector4(0.9861069, -0.0227342, 0.0274370, -0.1622458)]], 
+			[-15.298180, Vector3(0.9906127, 0.0951850, -0.0981137), 0.300, Vector3(0.9500000, 0.7000000, 0.3000000), [Vector4(0.9182394, -0.0457170, 0.3829228, -0.0900925), Vector4(-0.3836798, -0.0845579, 0.9188160, 0.0376437)]], 
+			[7.187814, Vector3(0.9349850, -0.2510391, -0.2505645), 0.250, Vector3(0.9500000, 0.4500000, 0.5500000), [Vector4(0.9677771, 0.0675365, 0.0096026, 0.2423926), Vector4(-0.2504824, 0.2344073, -0.0624253, 0.9372379)]], 
+			[-5.064026, Vector3(-0.8118167, 0.3930992, -0.4317716), 0.150, Vector3(0.9500000, 0.7000000, 0.3000000), [Vector4(-0.3866530, 0.3574194, -0.1755311, -0.8318291), Vector4(0.0310943, 0.4415529, 0.8965881, -0.0139238)]]]},
 ]
 
 
 ## What the renderer draws at a pose, as Bench.extras has it: {"balls": [[C, (colour, radius)]], "cubes": [[C, e1, e2, (colour, half)]]}. turn: how the cube in the hand is turned: "" as it was,
+## away: its centre so many metres from the head, where it was seen from there (0: where it was).
 ## "none" it is not there; "edges" from a face toward the head through an edge (45) to the next face; "corners" from an edge toward it through a corner (35.26) to a face (90): degrees.
-static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0) -> Dictionary:
+static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0, away := 0.0) -> Dictionary:
 	var out := {"balls": [], "cubes": []}
 	for b: Array in p.balls:
 		out.balls.append([sp.embed(b[0], (b[1] as Vector3).normalized()), Vector4(b[3].x, b[3].y, b[3].z, b[2])])
@@ -60,9 +75,21 @@ static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0)
 			continue
 		var c: Array = p.cubes[k]
 		var n: Vector3 = (c[1] as Vector3).normalized()
-		var C := sp.embed(c[0], n)
-		var e1 := sp.embed_vector(c[0], n, c[4][0]).normalized()
-		var e2 := sp.embed_vector(c[0], n, c[4][1])
+		var cl: float = c[0]
+		var U1: Vector4 = c[4][0]
+		var U2: Vector4 = c[4][1]
+		if k == 0 and away > 0.0:
+			# (on the cylinder a straight way is one of the cylinder unrolled. The axes: any, for a turn is given with it)
+			var hn := (p.n as Vector3).normalized()
+			var to_n := (n - n.dot(hn) * hn).normalized() * sp.rho0 * hn.angle_to(n)
+			var g := sp.geodesic(p.l, hn, Vector4(cl - float(p.l), to_n.x, to_n.y, to_n.z).normalized(), away, [p.axes[0], p.axes[1]])
+			cl = g[0]
+			n = g[1]
+			U1 = g[2][0]
+			U2 = g[2][1]
+		var C := sp.embed(cl, n)
+		var e1 := sp.embed_vector(cl, n, U1).normalized()
+		var e2 := sp.embed_vector(cl, n, U2)
 		e2 = (e2 - e2.dot(e1) * e1).normalized()
 		if k == 0 and turn != "":
 			# the third across both and the space's normal: n along the cylinder, where that cube is

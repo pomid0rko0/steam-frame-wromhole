@@ -130,29 +130,31 @@ const NEAR_COLOR := Color(0.55, 0.6, 0.95)
 
 # Trial, not for main: what the tour is instead (own3.gd)
 const Own := preload("res://own3.gd")
-const OWN_SECS := 4.0
-const OWN_TURN := 30.0          # s all the way round
+const OWN_SECS := 3.0
+const OWN_TURN := 24.0          # s all the way round
 var own := OS.has_feature("arm64") and OS.has_feature("template")
 
 
 func _own_tour() -> Array[Step]:
 	var out: Array[Step] = []
-	for p: Dictionary in Own.POSES:
+	for p: Dictionary in Own.POSES.slice(0, 3):
 		for turn in ["none", ""]:
 			out.append(_own_step(p, turn, 0.0, 0.0, OWN_SECS, "own: pose %s, %s" % [p.name, "no cube in the hand" if turn else "as it was"]))
-	var b: Dictionary = Own.POSES[1]
-	for at: Array in [["edges", 0.0, "a face"], ["edges", 45.0, "an edge"], ["corners", 35.264, "a corner"]]:
-		out.append(_own_step(b, at[0], at[1], at[1], OWN_SECS, "own: pose B, %s toward the head" % at[2]))
+	var d: Dictionary = Own.POSES[3]
+	out.append(_own_step(d, "none", 0.0, 0.0, OWN_SECS, "own: pose D, no cube in the hand"))
+	for away: float in [0.38, 0.27, 0.2]:
+		for at: Array in [["edges", 0.0, "a face"], ["edges", 45.0, "an edge"], ["corners", 35.264, "a corner"]]:
+			out.append(_own_step(d, at[0], at[1], at[1], OWN_SECS, "own: pose D, the cube's centre %.0f cm away, %s toward the head" % [100.0 * away, at[2]], away))
 	for turn in ["edges", "corners"]:
-		out.append(_own_step(b, turn, 0.0, 360.0, OWN_TURN, "own: pose B, all the way round through its %s" % turn))
+		out.append(_own_step(d, turn, 0.0, 360.0, OWN_TURN, "own: pose D, the cube's centre 27 cm away, all the way round through its %s" % turn, 0.27))
 	return out
 
 
-func _own_step(p: Dictionary, turn: String, from: float, to: float, secs: float, what: String) -> Step:
+func _own_step(p: Dictionary, turn: String, from: float, to: float, secs: float, what: String, away := 0.0) -> Step:
 	var st := _st(p.l, p.l, from, to, 0.0, secs, what, true)
 	st.length = p.length
 	st.lift = p.lift
-	st.own = {"pose": p, "turn": turn}
+	st.own = {"pose": p, "turn": turn, "away": away}
 	return st
 
 
@@ -247,7 +249,7 @@ func extras(hp: Array, basis: Basis) -> Dictionary:
 	if angles:
 		return angles.bodies
 	if own and laps and phase == "tour":
-		return Own.bodies(main.space, tour[step].own.pose, tour[step].own.turn, pose[1])
+		return Own.bodies(main.space, tour[step].own.pose, tour[step].own.turn, pose[1], tour[step].own.away)
 	var out := {"balls": [], "cubes": []}
 	if near:
 		out.cubes.append(_near_cube(hp, basis))
