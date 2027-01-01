@@ -82,8 +82,12 @@ func _each() -> void:
 			img.convert(Image.FORMAT_RGB8)
 			img.save_png("%s/%d_%s.png" % [OS.get_environment("SAVE"), ks[at - 1], "lr"[e]])
 	if at < ks.size():
-		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0)
+		# COSTS: each picture stands nine times running: three as it is, three with no watch, three with neither the watch nor the bodies
+		var how := at % 9 / 3 if OS.has_environment("COSTS") else 0
+		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0, " ", how)
+		scene.watch.enabled = how == 0
 		scene.show(ks[at])
+		if how == 2: scene._draw({"balls": [], "cubes": []})
 		var hp: Array = main._head_pose
 		lowest = minf(lowest, main.space.height(hp[0], hp[1]))
 		if OS.has_environment("SAVE"):
@@ -101,7 +105,7 @@ func _each() -> void:
 	quiet += 1
 	pass
 	scene.watch.id = -1000
-	if quiet > 60 or scene._awaited.is_empty() and quiet > 3:
+	if quiet > 60 or (scene._awaited.is_empty() or OS.has_environment("COSTS")) and quiet > 3:
 		var f := scene._flight
 		var all := func(r: Array) -> Array: return [0, 1].map(func(v: int) -> int: return r.reduce(func(n: int, x: Array) -> int: return n + x[v], 0))
 		print("DENSE drawn %d, watched %d; black %d, undrawn %d; body %s, stray %s in %d, loose %s, far %s; inside %s, hole %s in %d; red %s unseen %s in %d; eyes %.4f; %.1f s; not judged %s" % [f.drawn, f.watched,

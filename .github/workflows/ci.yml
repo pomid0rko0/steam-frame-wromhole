@@ -1,4 +1,4 @@
-# A trial of issue #77, not for main: how long each of the slowest pictures of the split-pass set takes by itself: each and those about it drawn four times running.
+# A trial of issue #77, not for main: how long each of the slowest pictures of the split-pass set takes by itself: as it is, with no watch, and with no bodies either.
 name: CI
 on:
   push:
@@ -10,17 +10,17 @@ defaults:
     shell: bash
 jobs:
   pace:
-    name: По четыре раза
+    name: Из чего время
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
           mkdir -p out; grep -m1 "^model name" /proc/cpuinfo | tee out/machine.txt
-          ks=$(for k in 20170 20207 20244 20281 20318 20355 20392 20429 20466 20577 20614 20651 20688 23463; do printf "$k,$k,$k,$k,"; done)
-          nix develop -c env HMD=frame SIZE=2160 WAY=1 KS=${ks%,} LIMIT=5000 trial/one.sh w1.0
+          ks=$(for k in 20170 20244 20392 20614 23463; do for i in 1 2 3 4 5 6 7 8 9; do printf "$k,"; done; done)
+          nix develop -c env COSTS=1 HMD=frame SIZE=2160 WAY=1 KS=${ks%,} LIMIT=6500 trial/one.sh w1.0
       - if: always()
         uses: actions/upload-artifact@v7
         with:
