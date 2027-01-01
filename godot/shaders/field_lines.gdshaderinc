@@ -282,20 +282,15 @@ bool line_cross(LineRay q, float psi, int on, inout float x, out float l, out fl
 // S = r sqrt(f') sin a, and how strong the pull is, at |l| where the field is F (look_field), n.yz = n
 float line_level(float r, vec2 F, vec2 n) { return r * sqrt(F.x) * abs(n.x); }
 float line_pull(vec2 F, vec2 n) { return max(length(vec2(F.x * n.y, F.y * n.x)), GEO_TINY20); }
-// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, near enough to tell which line is the nearest
-float line_index(float level) {
-	float top = line_top(), r2 = level * level + top * top;
+// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves an eighth of the guess's error or less
+float line_index_by(float level, float y) {
+	float top = line_top(), r2 = y * y + top * top;
 	return level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
 }
-// and to a hundredth of a line even for a throat twice as wide as the app's
-float line_index_near(float level) {
-	float top = line_top(), y = line_index(level);
-	[[dont_unroll]] for (int k = 0; k < 3; k++) {
-		float r2 = y * y + top * top;
-		y = level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
-	}
-	return y;
-}
+// Near enough to tell which line is the nearest: up to a sixth of a line off in a wide throat
+float line_index(float level) { return line_index_by(level, level); }
+// And near enough to tell whether one is between two places: to a hundredth
+float line_index_near(float level) { return line_index_by(level, line_index_by(level, line_index(level))); }
 // Between what that is within LINE_REACH of a place (|l| = al, n.yz = n), below nought on the side of n.y < 0. It grows along |l| and to the sides: by what it does out along |l| and in, and to the
 // side, all as far. (Not by how fast it grows at the place: by the throat's middle, l = 0, that has no end.) line_near has a place nearer to a line than it is by how the growth itself changes on
 // the way there, which counts by a bend as narrow as an arrow: so as much further here
@@ -413,9 +408,15 @@ LineTile line_tile(uvec4 at) {
 	return LineTile(LINE_FOUR(n, 0), LINE_FOUR(n, 1), LINE_FOUR(m, 0), LINE_FOUR(m, 1));
 }
 // What the four hold at a half turn, if all do (line_met)
+// What something is in a tile, by its corners' least and most: they differ by that, and most of it more for how the picture bends between them
+const float BENT = 0.75;
 struct LineTurn {
 	vec4 y, z, from, to, g, h;
 };
+float line_met_by(uvec4 at) {
+	vec4 e = abs(vec4(unpackHalf2x16(heads[at.x].y).y, unpackHalf2x16(heads[at.y].y).y, unpackHalf2x16(heads[at.z].y).y, unpackHalf2x16(heads[at.w].y).y));
+	return min(min(e.x, e.y), min(e.z, e.w));
+}
 bool line_met(LineTile c, uint turn) { return all(greaterThan(abs(c.ends), vec4(float(turn) + 1.5))); }
 LineTurn line_turn(uvec4 at, uint turn) {
 	at = uint(LINE_TURNS) * at + turn;
@@ -463,8 +464,6 @@ uint line_turns(uvec2 xy, uint v) {
 		// (each half turn later all of these are pi less)
 		vec2 more = tile_ends(f.more) - GEO_PI * float(turn);
 		if (!ring && more.y + line_bow(more) < 0.0) break;
-		// what the corners differ by, and most of that more for how the picture bends between them
-		const float BENT = 0.75;
 		// (under the floor there: that is where the ray ends. On its way from one corner's direction to another's z may be more than both by 1 - cos of half that turn)
 		vec2 up = tile_ends((turn & 1u) == 0u ? f.z : -f.z);
 		if (turned <= 1.0 && line_over_floor(vec4(up.y + BENT * (up.y - up.x) + 0.3 * turned)).x < 0.0) break;
@@ -552,16 +551,19 @@ uvec4 line_kept(uvec2 xy, uint v, uint may, out uint own) {
 	uvec4 kept = uvec4(0u);
 	uvec4 at = line_corners(xy, v), beside, over;
 	bool inside = line_corners_round(xy, v, at, beside, over);
-	LineTile f = line_tile(at), fx = line_tile(beside), fy = line_tile(over);
+	LineTile f = line_tile(at);
+	// at how many half turns all of them cross
+	float met = min(tile_ends(abs(f.ends)).x, min(line_met_by(beside), line_met_by(over))) - 1.0;
 	float turned = line_turned(f);
 	bool unknown = line_ring(f.ends) || turned > 1.0;
 	own = 0u;
 	for (uint turns = may; turns != 0u; turns &= turns - 1u) {
 		uint turn = uint(findLSB(turns));
-		if (unknown || !line_met(f, turn) || !line_met(fx, turn) || !line_met(fy, turn)) {
+		if (unknown || float(turn) + 0.5 > met) {
 			// Some ray through a corner of it, or of one next to it, ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more). The corners round the
 			// tile tell more of it than its own do, but nothing when the ring is between; those alone, that it is at most (line_bow) as much further by the photon sphere, where it grows
 			// without end: so whichever says less, each with all it may be off by, and with the turn to the first crossing (line_turned: 1.6 of its root is the angle or more)
+			LineTile fx = line_tile(beside), fy = line_tile(over);
 			vec4 more = f.more - GEO_PI * float(turn);
 			LineNumber nm = line_number(more, LINE_ACROSS(fx.more, f.more), LINE_DOWN(fy.more, f.more));
 			float bow = line_bow(tile_ends(more));
@@ -577,13 +579,14 @@ uvec4 line_kept(uvec2 xy, uint v, uint may, out uint own) {
 		#define LINE_NUMBER(q) line_number(c.q, LINE_ACROSS(x.q, c.q), LINE_DOWN(y.q, c.q))
 		LineNumber nh = LINE_NUMBER(h), ng = LINE_NUMBER(g);
 		// how much the second differences of l change, metres, and how much l does by a texel
-		vec4 l = c.g / c.h;
+		vec4 way = 1.0 / c.h, l = c.g * way;
 		vec2 ends = tile_ends(l);
 		vec4 off = abs(vec4(ng.dx.yw - ng.dx.xz, ng.dy.zw - ng.dy.xy) - 0.5 * (ends.x + ends.y) * vec4(nh.dx.yw - nh.dx.xz, nh.dy.zw - nh.dy.xy)), by = abs(vec4(l.yw - l.xz, l.zw - l.xy));
 		if (!inside || !(max(off.x, off.y) + max(off.z, off.w) <= LINE_FIT * 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x)) own |= 1u << turn;
 		LineNumber nf = LINE_NUMBER(from), nt = LINE_NUMBER(to);
-		vec4 none = vec4(tile_ends(c.z).y > 0.0 ? 1e3 : 0.0);
-		vec2 vale = min(abs(ends.x), abs(ends.y)) < ends.y - ends.x ? vec2(min(tile_ends(c.from / c.h).x, 0.0), max(tile_ends(c.to / c.h).y, 0.0)) : vec2(1e3, -1e3);
+		vec2 z = tile_ends(c.z * way);
+		vec4 none = vec4(z.y + BENT * (z.y - z.x) + 0.02 > 0.0 ? 1e3 : 0.0);
+		vec2 vale = min(abs(ends.x), abs(ends.y)) < ends.y - ends.x ? vec2(min(tile_ends(c.from * way).x, 0.0), max(tile_ends(c.to * way).y, 0.0)) : vec2(1e3, -1e3);
 		[[dont_unroll]] for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(nf, nt, nh, none, vale, v) << turn));
 	}
 	if (fovp.pic.w >= ALONE) kept = uvec4(0x01010101u * may);
