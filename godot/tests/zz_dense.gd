@@ -29,6 +29,11 @@ func _initialize() -> void:
 	# every PARTS-th of them, from PART: each machine has pictures of every round
 	if OS.has_environment("PARTS"):
 		ks = range(int(OS.get_environment("PART")), ks.size(), int(OS.get_environment("PARTS"))).map(func(i: int) -> int: return ks[i])
+	# or one after another, the CHUNK-th of CHUNKS: with the changes of round between them as they were
+	if OS.has_environment("CHUNKS"):
+		var c := int(OS.get_environment("CHUNK"))
+		var n := int(OS.get_environment("CHUNKS"))
+		ks = ks.slice(ks.size() * c / n, ks.size() * (c + 1) / n)
 	if OS.get_environment("ODD") == "1":        # the red body's only
 		ks = ks.filter(func(k: int) -> bool: return k % 2 == 1 and fposmod(k / 72.0, 48.0) >= 40.0)
 	if OS.get_environment("HMD") == "frame":        # the Steam Frame's own eyes (.wt/reports/340/one_eye_set.gd)
@@ -62,6 +67,7 @@ func _each() -> void:
 		main.set_lift(5.0)
 		var was := scene.watch.report
 		scene.watch.report = func(n: PackedInt32Array) -> void:
+			if n[PixelWatch.ID] >= 0: print("DENSE rays ", n[PixelWatch.ID], " picked ", n[PixelWatch.PICKED], " followed ", n[PixelWatch.FOLLOWED])
 			if n[PixelWatch.ID] >= 0 and n[PixelWatch.STRAY_L] + n[PixelWatch.STRAY_R] + n[PixelWatch.HOLE_L] + n[PixelWatch.HOLE_R] > 0:
 				print("DENSE bad ", n[PixelWatch.ID], " ", scene._said(n), " ", scene._told(n, false), " | ", scene._told(n, true))
 			was.call(n)
@@ -77,7 +83,14 @@ func _each() -> void:
 			img.convert(Image.FORMAT_RGB8)
 			img.save_png("%s/%d_%s.png" % [OS.get_environment("SAVE"), ks[at - 1], "lr"[e]])
 	if at < ks.size():
+		# COSTS: each picture stands nine times running: three as it is, three with no watch, three with neither the watch nor the bodies
+		var how: int = floori(at % 9 / 3.0) if OS.has_environment("COSTS") else 0
+		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0, " ", how)
+		scene.watch.enabled = how == 0
 		scene.show(ks[at])
+		if how == 2:
+			scene.bodies = {"balls": [], "cubes": []}
+			scene._draw(scene.bodies)
 		var hp: Array = main._head_pose
 		lowest = minf(lowest, main.space.height(hp[0], hp[1]))
 		if OS.has_environment("SAVE"):
@@ -95,7 +108,7 @@ func _each() -> void:
 	quiet += 1
 	pass
 	scene.watch.id = -1000
-	if quiet > 60 or scene._awaited.is_empty() and quiet > 3:
+	if quiet > 60 or (scene._awaited.is_empty() or OS.has_environment("COSTS")) and quiet > 3:
 		var f := scene._flight
 		var all := func(r: Array) -> Array: return [0, 1].map(func(v: int) -> int: return r.reduce(func(n: int, x: Array) -> int: return n + x[v], 0))
 		print("DENSE drawn %d, watched %d; black %d, undrawn %d; body %s, stray %s in %d, loose %s, far %s; inside %s, hole %s in %d; red %s unseen %s in %d; eyes %.4f; %.1f s; not judged %s" % [f.drawn, f.watched,
@@ -106,3 +119,14 @@ func _each() -> void:
 		print("DENSE red, by round [tried, with the body, small, in the zone]: ", red)
 		scene.stop()
 		U.finish(self, hmd)
+
+# the GPU's ms between the stamps of the watch's passes and the game's, of the last frame that has them
+func _stamps() -> void:
+	var rd := RenderingServer.get_rendering_device()
+	var line := []
+	var was := 0
+	for i in rd.get_captured_timestamps_count():
+		var now := rd.get_captured_timestamp_gpu_time(i)
+		if was > 0 and now - was > 5000000: line.append("%d ms to %s" % [(now - was) / 1000000, rd.get_captured_timestamp_name(i)])
+		was = now
+	print("DENSE stamps ", ", ".join(line))
