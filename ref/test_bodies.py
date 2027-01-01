@@ -222,9 +222,13 @@ class Pixels:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them, and what a pixel shows of that."""
     BINS, STRETCHES = LAYOUT['ZONE_BINS'], LAYOUT['WAY_ROOM']
 
-    def __init__(self, ctx, uploads):
+    def __init__(self, ctx, uploads, spoilt=None):
+        """spoilt: what to put in place of what in the passes, for a check to find."""
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
         code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_spans', 'zone_passes', 'zone_cell')}
+        if spoilt:
+            assert code['zone_passes'].count(spoilt[0]) == 1
+            code['zone_passes'] = code['zone_passes'].replace(*spoilt)
         diagnostic = (tg.Path(tg.__file__).with_name('diagnostics.glsl')).read_text()
 
         def program(defines, main=None):
@@ -763,6 +767,15 @@ def launches(S, el, alpha, en, t, o):
     yield near[order[k]]
 
 
+def rays_near(S, body, o, length):
+    """Next to the photon sphere the rays that near go far apart: then the answer may be any of them's, and has to be one's. What judge says of each with its way and samples; the reference's own error grows there too, so
+    it goes in finer steps."""
+    en, t, ball, C, E, size, el, alpha = body
+    for a in launches(S, el, alpha, en, t, o):
+        sol, s, _, _, X = way_of(S, el, a, en, t, 8, length)
+        yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, o, np.minimum(S.r(sol.sol(s)[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+
+
 def body_at(S, rng, l, n):
     """The middle of a body there, and a cube's axes, turned any way."""
     f32 = lambda v: np.asarray(v, 'f4').astype(float)
@@ -1128,8 +1141,11 @@ def pair_checks(S, passes, rng, pairs):
                     t_ = tg.unit(off) if np.linalg.norm(off) > 1e-6 else t
                     u_ = np.cross(en, t_)
                     passes.take(kind)
-                    out.append(passes.shown(chi, np.arctan2(across @ u_, across @ t_), en, t_, u_, (cell, of, reach))[0] if own.any() else np.full(len(chi), np.inf))
-                return np.min(out, axis=0)
+                    out.append(passes.shown(chi, np.arctan2(across @ u_, across @ t_), en, t_, u_, (cell, of, reach)) if own.any() else (np.full(len(chi), np.inf), np.zeros((len(chi), 4))))
+                way, point = (np.array(v) for v in zip(*out))
+                first = np.argmin(way, axis=0), np.arange(len(chi))
+                ask.point = point[first]
+                return way[first]
             return ask, cells, fits
         one = (C, axes, size, cube)
         ask, cells, fits = picture([one])
@@ -1198,12 +1214,29 @@ def pair_checks(S, passes, rng, pairs):
         want, got = (np.where(v > UNSEEN, np.inf, v) for v in (want, both(chi, across)))
         with np.errstate(invalid='ignore'):
             lost = np.flatnonzero(~np.isnan(want) & ((got > want * 1.001 + 0.05) | (got < want * 0.999 - 0.05)))
+        # (A wall makes a cell narrower, and its rays others by float32's last digits. Next to the ray that winds for ever that is another place on the cylinder, and an image finer than a thousandth of a pixel may
+        # show in the one and not in the other: so what is sooner than by themselves is wrong if it is no ray's that near, as a body's by itself is, rays_near. What is hidden stays wrong)
+        def no_image(i):
+            o, way = np.array([[1.0, 0.0, got[i], 0.0], both.point[i]], float), max(float(got[i]) + 1.0, RAY)
+            return all(again[0] for C_, E_, size_, cube_ in (one, two) for _, _, again in rays_near(S, (en, across[i], not cube_, C_, E_, size_, el, float(chi[i])), o, way))
+        lost = np.array([i for i in lost if got[i] > want[i] or no_image(i)], int)
         asked += int((~np.isnan(want) & np.isfinite(want)).sum())
         if len(lost):
             i = lost[0]
             wrong.append(f'eye l {el:.4f}, a {"cube" if cube else "ball"} {size:.3f} at l {tg.l_of(S, C):.4f} and a {"cube" if kind else "ball"} {small:.3f} at l {l:.4f}: {len(lost)} rays, chi {chi[i]:.10f}: '
                          f'the nearer by itself is met at {want[i]:.4f}, and the two together show one at {got[i]:.4f}')
     return wrong, asked
+
+
+def finds_spoilt_walls(shape, seed, uploads):
+    """Whether pair_checks finds a place of the picture walled where each of its four corner rays is in the body, but not all at one place of the way: between those a ray may pass it by."""
+    ctx = moderngl.create_standalone_context(backend='egl', require=430)
+    spoilt = Pixels(ctx, uploads, ('both = vec2(max(all_.x, before.x), min(all_.y, before.y));', 'both = vec2(max(all_.x, before.x), max(all_.y, before.y));'))
+    S, rng = space(shape), np.random.default_rng([seed, 3])
+    # (of thirty such lots ten have one)
+    found = any(pair_checks(S, spoilt, rng, 10)[0] for _ in range(30))
+    print(f'{"PASS" if found else "FAIL"} walls by corners that are not in the body at one place of the way are found')
+    return int(not found)
 
 
 def side_checks(S, passes, rng, cubes):
@@ -1372,11 +1405,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         loose = np.minimum(apart, 0.3 * size)
         why, m, e = judge(S, sol, s, g, body, o, loose)
         if why:
-            # Next to the photon sphere the rays that near go far apart: then it may be the answer of any of them, and has to be of one. The reference's own error grows there
-            # too, so it goes in finer steps
-            for ag in launches(S, el, alpha, en, t, o):
-                sol, s, _, _, X = way_of(S, el, ag, en, t, 8, max(float(s[-1]), RAY))
-                again = judge(S, sol, s, outside(ball, X, C, E, size), body, o, np.minimum(S.r(sol.sol(s)[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+            for sol, s, again in rays_near(S, body, o, max(float(s[-1]), RAY)):
                 if not again[0]:
                     ill += 1
                     why, m, e = again
@@ -1461,7 +1490,8 @@ def main(args):
         uploads = sum(pool.map(app.uploads, [throats[k:k + 3] for k in range(0, len(throats), 3)]), [])
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0))))) as pool:
         n = len(shapes)
-        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads))
+        found = pool.submit(finds_spoilt_walls, shapes[0], seed, uploads[0]) if not args else None
+        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads)) + (found.result() if found else 0)
     print(f'FAILURES: {fails}')
     return fails
 

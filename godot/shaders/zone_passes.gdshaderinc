@@ -840,7 +840,7 @@ Edge edge_get(float X, float part_, vec4 third) {
 	e.piece = clamp(e.piece / e.metres.y, -1.0, 1.0);
 	// The rays of a place are between its four corners', each coordinate by two straight lines, but for a fourth of its bend by X and an eighth of the circle's round the eye's direction; and a fourth of the way's third power is
 	// left out here (ZONE_WAYS). The hundredth is for the half floats that a pixel has. (Not for how far these numbers are off the light's own way: a pixel has the very same, and shows the body where they say)
-	e.size = 0.99 * zone_size(body_) - 0.25 * (part_ * part_ * (length(c.xyz) + length(c1.xyz) + abs(nth * wound.z)) + length(third.xyz)) - 0.125 * PER_WALL * PER_WALL * (abs(q.side + e.g0.y) + abs(e.g1.y));
+	e.size = 0.99 * zone_size(body_) - 0.25 * (part_ * part_ * (length(c.xyz) + length(c1.xyz) + abs(nth * wound.z)) + length(third.xyz)) - 0.125 * PER_WALL * PER_WALL * (abs(q.side + e.g0.y) + abs(e.g1.y) + abs(e.g2.y));
 	return e;
 }
 // From where to where on the way, by t, that ray in the plane so far round (sine, cosine) is in the body
