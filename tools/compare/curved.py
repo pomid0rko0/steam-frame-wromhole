@@ -136,7 +136,7 @@ MIN_VIEW = 0.01         # of the picture: a view of the background as large is s
 SHARE_RAYS = 32         # through a texel, to tell how much of it a body past the zone, a sun or an object covers, and
 FINE_RAYS = 16          # through one of a pixel, but four times as many
 MANY_ROUND = 0.1        # where they turn round the throat by so much, radians, from one side of it to the other: images may be thinner there than one part in sixteen
-WOUND = 0.5             # and of one that is larger than a pixel: SHARE_RAYS of it are as near to each other there as a body's image is wide
+WOUND, WOUND_RAYS = 1.0, 128     # and of one that is larger than a pixel they turn so by that much: then SHARE_RAYS are as far from each other as a body's image is wide, and so many go through it
 SHARE_OFF = 0.05        # by how much the picture's may be off that: half a pixel of an edge's place, in texels up to ten pixels wide. These rays tell it to 0.03
 RINGS_TURN = 0.075      # radians the turn round the throat changes by from a texel to the next (foveation.gdshaderinc's THIN: 0.6 over a tile of 8): from there on the picture has a
 LIGHT_OFF = 0.15        # body's light by three places of its outline, and that may be off by so much of it: right ones up to 0.14, where its dark side begins
@@ -1063,7 +1063,8 @@ class Backdrop(Texels):
             yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
             # (and one whose rays part round the throat has many images of a body, each thinner than one of SHARE_RAYS: of the texels that one fell in by chance an arc is made, of a turn that no texel shows,
             # and the more turns the fainter the app drew it)
-            yield np.union1d(wound, at[arc & ~fine]), 16 * SHARE_RAYS
+            yield np.setdiff1d(wound, at[arc & ~fine]), WOUND_RAYS
+            yield at[arc & ~fine], 16 * SHARE_RAYS
         for some, n in asked():
             some = np.array(some, int)
             for part in np.array_split(some, len(some) * n // 320000 + 1):
