@@ -70,7 +70,7 @@ vec4 zone_cell_ends(vec4 cell) {
 vec3 zone_corner(int j, vec4 cell, vec4 of, vec4 reach, float past) {
 	bool upper = j > 1;
 	vec4 at_ = zone_cell_ends(cell);
-	float chi = of.x + of.y * (upper ? at_.y : at_.x), other = of.z > 31.5 ? -1.0 : 1.0;
+	float chi = of.x + of.y * (upper ? at_.y : at_.x), other = (int(of.z) & 32) != 0 ? -1.0 : 1.0;
 	bool outer = upper == (geo_cos(chi) > 0.0);
 	// (either edge, and not only the outer one: at right angles to the eye's direction float32 has it on this side or on that, and two spans that meet there had neither. An eye on a fillet has two that do)
 	// (But not past the eye's direction itself, or the one straight back: its corners there would be on the other side of it)
@@ -207,19 +207,25 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	return false;
 }
 
-// Whether a ray may come under the floor before it comes to a point it has turned round the throat to by turned at the most: from the eye, its direction's z up,
-// across that to where it turns, its z across, both unit vectors, r metres off the centre or further in. It is lift + r (up cos psi + across sin psi) high on its
-// way there, and r on a way is no more than at one of its ends: so with the lowest of that round it, and the largest r, or if it is over the centre all the way the least
-bool zone_floor_may(float lift, float r, float up, float across, float turned) {
-	float low = -sqrt(up * up + across * across);
-	if (turned < 2.0 * GEO_PI) {
-		vec2 sc = geo_sincos(turned);
-		float end = up * sc.y + across * sc.x, goes = across * sc.y - up * sc.x;
-		// (does it go by where it is the lowest: down from the eye and up to the end, or past half a turn all but up and then down)
-		if (turned <= GEO_PI ? across >= 0.0 || goes <= 0.0 : across > 0.0 && goes < 0.0) low = min(up, end);
-	}
+// Whether a ray comes under the floor before a point it shows: 0 it does not, 1 it may, 2 it surely does. From the eye, its direction's z up, across that to where it turns, its z across, both unit
+// vectors; at: where the point is off the centre, along the one and the other; round_: zone_round. So far round it is lift + r (up cos psi + across sin psi) high on its way there. No r on a way is more
+// than at one of its ends, nor less than the throat's: so if it has gone by the lowest of that round it, it is surely under the floor if it is so by the least r, and may be if it is by the most.
+// Turned less than once it is at the point's own angle, and has not gone by the lowest if it still falls there
+int zone_floor(float lift, float up, float across, vec2 at, uint round_, float turn) {
+	float low = length(vec2(up, across)), goes = across * at.x - up * at.y, past = turn - float(int(round_ >> 21u) - WHOLE_MOST), more = float(round_ >> 19u & 3u);
+	bool falls = at.y >= 0.0 ? across >= 0.0 || goes <= 0.0 : across > 0.0 && goes < 0.0, told = (round_ >> 18u & 1u) != 0u && abs(past) < 0.5;
+	// (has it gone all the way round?)
+	bool surely = told ? at.y >= 0.0 : more < 2.5 && past > more - 0.5, maybe = told ? surely : past > -0.5;
+	if ((round_ >> 16u & 1u) != 0u && lift < g_prof2.z * low && (surely || !falls)) return 2;
+	if ((round_ >> 17u & 1u) != 0u) return 0;
+	float far = length(at);
+	low = falls && !maybe ? min(up, dot(at, vec2(up, across)) / max(far, 1e-6)) : -low;
 	// (the last digits of up and across are a tenth of a millimetre here. A pixel round the throat is two)
-	return lift + (low < 0.0 ? r : g_prof2.z) * low < 2e-4;
+	return lift + (low < 0.0 ? max(abs(unpackHalf2x16(round_).x), far) : g_prof2.z) * low < 2e-4 ? 1 : 0;
+}
+// What it has to know: of the stretch (row 3 of ways_img: ZONE_CELLS' round_bits), whether the eye is over the floor, up its direction's z, and how far that is off the centre, r
+uint zone_round(float lift, float r, float up, vec4 of) {
+	return uint(int(of.z) >> 6) << 17u | (lift + r * up > 0.0 ? 65536u : 0u) | packHalf2x16(vec2(min(r, g_prof2.x), 0.0));
 }
 
 // Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body

@@ -107,6 +107,7 @@ JOINTS = 200                 # so many places of each where two pieces of the wa
 # What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
 ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
+MAX_OVER_FLOOR = 0.02        # of the rays at which a body is drawn over a floor so many at most may surely go under that before it, and be left to its texture (zone_floor), in a throat narrower than WITH_ROOM: there a body may be next to a way on two turns at once. In a wider one none
 JOINT_WAYS = 6               # and so many of a body's rays that enter it there have the ways compared by which each of the two asks (Pixels.curves): they may be apart by no more than what a
                              # piece is asked for past its end (docs/geometry.md, «Стыки участков»)
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
@@ -138,7 +139,7 @@ void main() {
 	if ((which >> 4 & 1) != eye) return;
 	int i = ZONE_BODY * (which & 15);
 	vec3 en = EYE(0, uint(eye)).yzw, off = zb.body[i].xyz - dot(zb.body[i].xyz, en) * en;
-	float side = length(off), other = which > 31 ? -1.0 : 1.0;
+	float side = length(off), other = (which & 32) != 0 ? -1.0 : 1.0;
 	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
 	vec3 to = vec3(ray.x, dot(ray.yzw, t), dot(ray.yzw, u)), d[4];
 	for (int j = 0; j < 4; j++) d[j] = zone_corner(j, cell, row(n + 3), row(n + 4), zone_past(PIXEL));
@@ -181,8 +182,10 @@ void main() {
 				zone_first_unit(en_w), along_t / length(along_t), zone_goes(goes_at, goes_by, place, turn, spread), PIXEL);
 		// (2: its texture may show the floor before it)
 		vec3 P = zb.body[i].xyz + (axes * p).xyz;
-		bool may = zone_floor_may(g_lift, max(min(EYE(4, uint(eye)).x, g_prof2.x), length(P)), en.z, normalize(D.y * t + D.z * u).z, row(n + 4).w + 2.0 * GEO_PI * turn);
-		o[4 * at_] = vec4(may ? 2.0 : 1.0, way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
+		vec3 T = normalize(D.y * t + D.z * u);
+		int floor_ = zone_floor(g_lift, en.z, T.z, vec2(dot(P, en), dot(P, T)), zone_round(g_lift, EYE(4, uint(eye)).x, en.z, row(n + 3)), turn);
+		if (floor_ == 2) return;
+		o[4 * at_] = vec4(floor_ == 1 ? 2.0 : 1.0, way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
 		o[4 * at_ + 1] = zb.body[i] + axes * p;
 		o[4 * at_ + 2] = axes * dp;
 		o[4 * at_ + 3] = axes * N;
@@ -264,9 +267,9 @@ class Pixels:
         for t in self.tables:
             t.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
-    def work_out(self, S, el, en, C, axes, size, cube, cam, wide, lift=1e9, alone=False, also=()):
+    def work_out(self, S, el, en, C, axes, size, cube, cam, wide, lift=1e9, alone=False, also=(), walls=True):
         """How many cells the body has for an eye with that picture (cam: its axes by the outward direction and two across), and how many stretches. also: more bodies, (C, axes, size, cube) each:
-        the balls come before the cubes."""
+        the balls come before the cubes. walls: whether what is behind a body is left out."""
         bodies = sorted([(C, axes, size, cube), *also], key=lambda b: bool(b[3]))
         for k, (C_, axes_, size_, cube_) in enumerate(bodies):
             self.bodies.write(np.r_[C_, [-size_ if cube_ else size_, 1, 1, 1], np.ravel(axes_)].astype('f4').tobytes(), offset=16 * LAYOUT['ZONE_BODY'] * k)
@@ -306,7 +309,7 @@ class Pixels:
         self.ctx.memory_barrier()
         self.near.run(math.ceil(self.BINS / 64), len(bodies), 5 * (1 + self.eye))
         self.hidden_by.clear()
-        for p in (self.ways, self.walls, self.cells):
+        for p in (self.ways, *((self.walls,) if walls else ()), self.cells):
             self.ctx.memory_barrier()
             p.run_indirect(self.nears)
         self.ctx.memory_barrier()
@@ -393,7 +396,7 @@ class Pixels:
         for some in np.array_split(np.arange(len(cell)), 1 + int(many.sum() / 2e6)):
             c = np.repeat(some, many[some])
             i = order[np.arange(len(c)) - np.repeat(np.cumsum(many[some]) - many[some], many[some]) + first[c]]
-            at = x[(of[c, 2] > 31.5).astype(int), i]
+            at = x[((of[c, 2].astype(int) & 32) > 0).astype(int), i]
             in_ = (at > reach[c, 2] * cell[c, 3] - hair[i]) & (at < reach[c, 2] * cell[c, 4] + hair[i])
             pairs.append(np.c_[i[in_], c[in_]])
         pairs = np.concatenate(pairs)
@@ -901,7 +904,7 @@ def loses(S, passes, rng):
     k = np.lexsort((*every[0][:, 1:].T, *every[2].T, *every[1].T))[rng.integers(len(every[0]), size=WHOLE_RAYS)]
     chi = every[1][k, 0] + every[1][k, 1] * rng.uniform(every[0][k, 1], every[0][k, 2])
     ang = every[2][k, 2] * rng.uniform(every[0][k, 3], every[0][k, 4])
-    ang = np.where(every[1][k, 2] > 31.5, math.pi - ang, ang)
+    ang = np.where((every[1][k, 2].astype(int) & 32) > 0, math.pi - ang, ang)
     way, point = passes.shown(chi, ang, en, t, u, every)
     joints, holes, far, at_joint = between_pieces(S, lambda chi, ang: passes.shown(chi, ang, en, t, u, every), chi, ang, point, way, size,
                                                   np.unique(np.concatenate([every[1][:, 0] - every[1][:, 1], every[1][:, 0] + every[1][:, 1]])), rng)
@@ -1010,12 +1013,23 @@ def loses(S, passes, rng):
                     if np.linalg.norm(embed(S, y[0][-1:], y[2][-1:], en, to)[0] - point[j]) < size:
                         low.append(float(np.min(S.r(y[0]) * (np.cos(y[2]) * en[2] + np.sin(y[2]) * to[2]))) + lift)
                 return low
-            # what is said not to come to the floor before the body does not (zone_floor_may), but for a hair: then its texture is not asked
+            # what is said not to come to the floor before the body does not (zone_floor), but for a hair: then its texture is not asked
             clear = np.flatnonzero(np.isfinite(now) & (now < RAY) & (point[:, 2] + lift > 0.0) & ~passes.floor)
             for j in rng.permutation(clear)[:5]:
                 low = lowest(j, float(now[j]))
                 if low and max(low) < -0.01:
                     out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: said to be clear of the floor for {now[j]:.3f} m, and the ray goes {-max(low):.4f} m under it')
+            # and what surely comes under it, by the throat's least r on the way round, is not drawn: its texture is not asked, with foveation that is coarse. (Turned less than half a turn past the lowest, or more than once)
+            for j in rng.permutation(np.flatnonzero(np.isfinite(now) & (point[:, 2] + lift > 0.0)))[:5]:
+                passes.over_asked = getattr(passes, 'over_asked', 0) + 1
+                to = math.cos(ang[j]) * t + math.sin(ang[j]) * u
+                up, sol = math.hypot(en[2], to[2]), Way(S, el, float(chi[j]), float(now[j]))
+                round_, lowest_at = abs(float(sol.sol(np.array([float(now[j])]))[2][0])), math.atan2(-to[2], -en[2]) % (2.0 * math.pi)
+                if not (S.rho0 * up > lift + 0.01 * S.rho0 and round_ > lowest_at + 0.05):
+                    continue
+                passes.over_floor = getattr(passes, 'over_floor', 0) + 1
+                if S.rho0 >= WITH_ROOM:
+                    out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: drawn {now[j]:.3f} m on, and the ray goes {S.rho0 * up - lift:.4f} m under the floor and more, turned by {lowest_at:.3f} of {round_:.3f}')
             for j in rng.permutation(hidden)[:3]:
                 low = lowest(j, float(drawn[j]))
                 if low and min(low) > 1e-3:
@@ -1071,8 +1085,8 @@ def pair_checks(S, passes, rng, pairs):
         cam, wide = np.array([*tg.frame_of(to), -to]), 8.0
 
         def picture(bodies):
-            """How far on each of some rays comes to a body, and to which (directions: chi off the outward one, and the unit vectors across it)."""
-            n, stretches = passes.work_out(S, el, en, *bodies[0], cam, wide, also=bodies[1:])
+            """How far on each of some rays comes to a body, and to which (directions: chi off the outward one, and the unit vectors across it). Of one with no walls: a wrong one hides its own body too."""
+            n, stretches = passes.work_out(S, el, en, *bodies[0], cam, wide, also=bodies[1:], walls=len(bodies) > 1)
             fits = passes.fits
             order, cells = sorted(bodies, key=lambda q: bool(q[3])), {}
             for kind in {bool(q[3]) for q in bodies}:
@@ -1098,14 +1112,20 @@ def pair_checks(S, passes, rng, pairs):
         cell, of, reach = cells[bool(cube)]
         if not fits or not len(cell):
             continue
-        k = np.lexsort((*cell[:, 1:].T, *reach.T, *of.T))[rng.integers(len(cell), size=PAIR_RAYS)]
-        chi, ang = of[k, 0] + of[k, 1] * rng.uniform(cell[k, 1], cell[k, 2]), reach[k, 2] * rng.uniform(cell[k, 3], cell[k, 4])
-        ang = np.where(of[k, 2] > 31.5, math.pi - ang, ang)
-        across = np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u
+
+        def somewhere(C_, cell, of, reach):
+            """Rays from all over the picture of a body by itself."""
+            k = np.lexsort((*cell[:, 1:].T, *reach.T, *of.T))[rng.integers(len(cell), size=PAIR_RAYS)]
+            chi, ang = of[k, 0] + of[k, 1] * rng.uniform(cell[k, 1], cell[k, 2]), reach[k, 2] * rng.uniform(cell[k, 3], cell[k, 4])
+            ang = np.where((of[k, 2].astype(int) & 32) > 0, math.pi - ang, ang)
+            off = C_[:3] - (C_[:3] @ en) * en
+            t_ = tg.unit(off) if np.linalg.norm(off) > 1e-6 else t
+            return chi, np.cos(ang)[:, None] * t_ + np.sin(ang)[:, None] * np.cross(en, t_)
+        chi, across = somewhere(C, cell, of, reach)
         met = np.flatnonzero(ask(chi, across) < RAY)
         if not len(met):
             continue
-        # the other on the way of one of those rays, before it comes to this one or after
+        # the other on the way of one of those rays, before it comes to this one or after.
         i = rng.choice(met)
         way = float(ask(chi[i:i + 1], across[i:i + 1])[0]) * rng.choice([rng.uniform(0.1, 0.9), 1.0 + rng.uniform(0.0, 0.5)])
         y = Way(S, el, float(chi[i]), way + 0.01).sol(np.array([way]))
@@ -1118,14 +1138,15 @@ def pair_checks(S, passes, rng, pairs):
         C2, axes2 = body_at(S, rng, l, tg.unit(tg.unit(at[:3]) + rng.normal(size=3) * 0.3 * small / float(S.r(abs(l)))))
         two = (C2, axes2 if kind else np.eye(4), small, kind)
         second, cells, fits = picture([two])
-        if not fits:
+        if not fits or not len(cells[kind][0]):
             continue
         look = tg.unit(np.array([side * math.cos(chi[i]), math.sin(chi[i]) * (across[i] @ a), math.sin(chi[i]) * (across[i] @ b)]))
-        # rays of the first, and next to the one that the second is on
+        # rays of the first, next to the one that the second is on, and of the second: what hides it may be a body that those do not come to at all
         near = rng.normal(size=(PAIR_RAYS, 2)) * 10 ** rng.uniform(-3, -0.3, (PAIR_RAYS, 1))
         chi = np.r_[chi, np.clip(chi[i] + near[:, 0], 1e-3, math.pi - 1e-3)]
         turned = math.atan2(across[i] @ u, across[i] @ t) + near[:, 1] / max(math.sin(chi[i]), 0.05)
         across = np.r_[across, np.cos(turned)[:, None] * t + np.sin(turned)[:, None] * u]
+        chi, across = (np.r_[v, w] for v, w in zip((chi, across), somewhere(C2, *cells[kind])))
         d = np.c_[side * np.cos(chi), np.sin(chi)[:, None] * (across @ np.array([a, b]).T)] @ cam.T
         seen = (d[:, 2] < 0) & (np.abs(d[:, :2]).max(1) < -0.999 * wide * d[:, 2])
         chi, across = chi[seen], across[seen]
@@ -1389,11 +1410,14 @@ def shape_checks(i, shape, cases, seed, uploads):
     slits, joints = getattr(passes, 'slits', 0), getattr(passes, 'joints', 0)
     if slits > MAX_SLITS * joints:
         wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
+    over, over_asked = getattr(passes, 'over_floor', 0), getattr(passes, 'over_asked', 0)
+    if over > MAX_OVER_FLOOR * over_asked:
+        wrong.append(f'{over} rays of {over_asked} at which a body is drawn surely go under the floor before it')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

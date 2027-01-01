@@ -46,7 +46,7 @@ varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
 varying flat uvec4 v_c;         // where the body's centre is: that off w's axis, half floats; how high up, z, and up w
 varying flat uvec4 v_goes;      // zone_goes' at and by, half floats; to where nothing of the floor's texture is before the body (Foveation._open)
-varying flat uvec4 v_light;     // up, a unit vector; its colour's red and green, two half floats; for zone_floor_may how far the ray has turned at the most, below nought if the body is on the other side, and the eye's r, two more
+varying flat uvec4 v_light;     // up, a unit vector; its colour's red and green, two half floats; zone_round, its half float below nought if the body is on the other side
 varying flat uvec4 v_suns;      // the directions to universe A's sun and to B's, unit vectors
 
 const float ZONE_WITHIN = 64.0;
@@ -87,7 +87,7 @@ void vertex() {
 			mat4 axes = zone_axes(ZONE_CUBE(size), mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]), en, t);
 			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
 			// (for the other side of the eye's direction the plane's way across it is the body's, its other way round)
-			float other = which > 31 ? -1.0 : 1.0;
+			float other = (which & 32) != 0 ? -1.0 : 1.0;
 			v_t = other * vec4(ray.y * t + ray.z * u, 0.0) * axes;
 			vec4 eye = vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C;
 			bool within = ZONE_CUBE(size) ? all(lessThan(abs(eye * axes), vec4(-size))) : dot(eye, eye) < size * size;
@@ -118,9 +118,7 @@ void vertex() {
 			v_en_w = zone_pack_unit(vec4(en, 0.0) * axes, w);
 			v_suns = zone_pack_unit(look_sun4(1e6) * axes, look_sun4(-1e6) * axes);
 			vec4 up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
-			// (a half float's hundredth more, and never nought: it has the side's sign)
-			float turned = min(reach.w, 1e3) + 0.01;
-			v_light = uvec4(zone_pack_unit(up, up).xy, packHalf2x16(own.xy), packHalf2x16(vec2(other * turned, min(geo_eye_r(v).x, g_prof2.x))));
+			v_light = uvec4(zone_pack_unit(up, up).xy, packHalf2x16(own.xy), zone_round(g_lift, geo_eye_r(v).x, en.z, of) | (other < 0.0 ? 32768u : 0u));
 		}
 	}
 }
@@ -139,15 +137,16 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
+	// (the body's other side is the other way round. And its first texture is not to be asked where the ray's own way tells: with foveation a texel is many pixels, and far repeats thinner than one stood before the floor)
+	float sign_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
+	vec4 from_centre = p + c;
+	int floor_ = zone_floor(g_lift, dot(en, up), sign_ * dot(t, up), vec2(dot(from_centre, en), sign_ * dot(from_centre, t)), v_light.w, turn);
+	if (floor_ == 2) discard;
 	if (way > uintBitsToFloat(v_goes.w)) {
 		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
 		if (hidden.x) discard;
-		if (hidden.y) {
-			// (few are, so it is asked only now whether that is the ray's own floor)
-			vec2 of = unpackHalf2x16(v_light.w);
-			vec4 at = p + c;
-			if (zone_floor_may(g_lift, max(of.y, length(at - dot(at, w4) * w4)), dot(en, up), sign(of.x) * dot(t, up), abs(of.x) + 2.0 * GEO_PI * turn)) discard;
-		}
+		// (and only if that is the ray's own floor)
+		if (hidden.y && floor_ == 1) discard;
 	}
 	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));

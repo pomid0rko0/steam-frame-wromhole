@@ -18,6 +18,7 @@
     "WALL_ROUND": 64,
     "WALL_ACROSS": 8,
     "WAY_ROOM": 131072,
+    "WHOLE_MOST": 1000,
     "CELL_ROW": 256,
     "CELL_ROOM": 1048576,
     "BODY_SLOTS": 16,
