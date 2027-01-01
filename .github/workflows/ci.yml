@@ -20,7 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { build: 12403148, machine: ubuntu-24.04, procs: 2 }
+          - { build: 78f76338, machine: ubuntu-24.04, procs: 2 }
+          - { build: 78f76338, machine: ubuntu-24.04-arm, procs: 2 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,8 +29,6 @@ jobs:
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
-          git checkout ${{ matrix.build }} -- godot/shaders/{layout,zone_cell,zone_passes,zone_way}.gdshaderinc
-          git status --short
           . trial/lists.sh
           mkdir -p out; grep -m1 -E '^(model name|CPU part)' /proc/cpuinfo | tee out/machine.txt; nproc | tee -a out/machine.txt
           start=$SECONDS

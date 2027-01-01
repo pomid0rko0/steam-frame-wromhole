@@ -119,12 +119,14 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 }
 
 // The ray at s of piece k, metres of the way (0, 4) or of the cylinder (2), or x (1, 3): the point (along en, along t, w),
-// its rate per unit of s, and how long the way is
+// its rate per unit of s, and how long the way is; and of a fillet's how far it has turned there
+float zone_turned;
 void zone_point(ZonePath z, int k, float s, out vec3 p, out vec3 dp, out float len) {
 	if (k == 1 || k == 3) {
 		vec2 way;
 		zone_leg_point(z, k, s, p, dp, way);
 		len = way.y;
+		zone_turned = way.x;
 	} else if (k == 2) {
 		vec2 sc = geo_sincos(z.at2.x + s * z.cyl.x);
 		p = vec3(g_prof.x * sc.yx, z.l2 + z.dl2 * s);
