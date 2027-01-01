@@ -643,11 +643,11 @@ class Judge:
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]
         # what of all this is there to see at all
-        # (what a body tints is something to see too. Where a line covers the most of a pixel there is nothing behind it)
-        kinds = np.where(self.solid.tint, self.solid.kinds(np.floor_divide(self.solid.faint, 10 ** 6)), self.solid.want)
+        # (what a body tints is something to see too, next to a line as well. Where a line covers the most of a pixel there is nothing behind it)
+        kinds = np.where(self.solid.shades, self.solid.kinds(np.floor_divide(self.solid.faint, 10 ** 6)), self.solid.want)
         covered = b.share(b.lines.cover) > 0.5
         self.kinds = {'objects': e.object & ~covered, **e.lines, 'the beam': e.beam & ~(covered & (e.line_way < e.beam_way)),
-                      **{what: (seen | self.solid.tint) & (kinds == k) & ~(covered & (e.line_way < self.solid.way)) for k, what in ((1, 'balls'), (2, 'cubes'))}}
+                      **{what: (seen | self.solid.shades) & (kinds == k) & ~(covered & (e.line_way < self.solid.way)) for k, what in ((1, 'balls'), (2, 'cubes'))}}
 
     def wrong(self, img, only=None):
         """The parts of a picture that are not as they must be (or of only these), and a line to print of
@@ -905,9 +905,9 @@ class Judge:
         """The picture with something too many: an object or a line once more next to itself, a black square."""
         # (a right picture may be off by as much too, and how a body past the zone is lit nothing says)
         e, may = self.e, self.solid.slack()
-        # (a line once more may fall where a texel takes any colour up to a line's)
+        # (one of them once more may fall where a texel takes any colour up to a line's)
         own, clear = (rays.Near(img - may, img + may, e.back, judged=judged) for judged in (True, ~e.maybe))
-        for what, (which, names), mask, near in (('object', e.objects, solid, own), ('line', e.whole, e.any_line, clear)):
+        for what, (which, names), mask in (('object', e.objects, solid), ('line', e.whole, e.any_line)):
             at = boxes(np.where(mask, which, -1))
             for i in np.nonzero(np.bincount(which[mask & (which >= 0)], minlength=1) >= MIN_MOVED)[0]:
                 rows, columns = at[i]
@@ -916,7 +916,7 @@ class Judge:
                 part, mine = img[box], (mask & (which == i))[box]
                 again = [np.where(aside(mine, way, 1)[..., None], np.roll(part, way, 1), part) for way in (by, -by)]
                 bad = again[np.argmax([differs(picture, part).sum() for picture in again])]
-                if near.foreign(bad, box):
+                if clear.foreign(bad, box):
                     yield f'{names[i]} twice', (box, bad)
                 else:
                     self.untried += 1

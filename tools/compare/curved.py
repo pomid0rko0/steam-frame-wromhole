@@ -1146,6 +1146,19 @@ class Backdrop(Texels):
         colour[sun] = np.minimum(1.2 * LOOK['SUN'], 1.0)
         return body, far, other | sun, colour, thing, met
 
+    def go_on(self, i, T, kind, l, n, way, more):
+        """What trace says of the rays i of T as if the floor in the curved zone were not there, in place of what it said."""
+        if not len(i):
+            return
+        again = {}
+        kind[i], l[i], n[i], way[i] = trace(self.l0, self.n0, T[i], bodies=(), floor=False, more=again)
+        for k, q in again.items():
+            if q is not None:
+                more[k][i] = q
+        P, d = again['start'], again['aim']
+        down = again['flat'] & (d[:, 2] < 0) & (P[:, 2] >= -lift)
+        kind[i[down]], way[i[down]] = 3, (again['before'] + (-lift - P[:, 2]) / np.where(down, d[:, 2], -1.0))[down]
+
     def cover(self):
         u, size, more = self.used, self.px.size, self.more
         beside = np.zeros(size, bool)
@@ -1166,7 +1179,7 @@ class Backdrop(Texels):
         at = self.near_edges(beside)
         self.partly = np.zeros(size, bool)
         self.partly[at] = True
-        fine, thin = self.along.ravel()[at] <= 1.0, []
+        fine, thin, round_ = self.along.ravel()[at] <= 1.0, [], []
 
         def asked():
             yield at[~fine], SHARE_RAYS
@@ -1175,6 +1188,8 @@ class Backdrop(Texels):
             arc = ndimage.binary_dilation(((self.sunny > 0) & (self.sunny < 1)).reshape(self.shape), np.ones((3, 3))).ravel()[at]
             yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
             yield at[arc & ~fine], 16 * SHARE_RAYS
+            # by the photon sphere a texel sees all there is in its plane, half a turn and more of it, however little: that so few rays meet none of it is chance
+            yield np.setdiff1d(round_, at[arc & ~fine]), 4 * FINE_RAYS
         for some, n in asked():
             some = np.array(some, int)
             for part in np.array_split(some, len(some) * n // 320000 + 1):
@@ -1183,6 +1198,9 @@ class Backdrop(Texels):
                 px, py = self.spread(part, n)
                 T, got = to_tangent(self.n0, pixel_rays(D['eyes'][self.side], px.ravel(), py.ravel()), self.axes), {}
                 kind, l, x, way = trace(self.l0, self.n0, T, bodies=(), more=got)
+                # Where the floor in the zone ends a texel is that floor or what is past it by its middle ray, as all the rest of it is (ground). So past it are as much of each as if that
+                # floor were not there: those of its rays that it stops go on to the floor out in the flat universe
+                self.go_on(np.flatnonzero((kind == 3) & ~got['flat'] & np.repeat(goes[part], n)), T, kind, l, x, way, got)
                 body, far, other, colour, thing, met = self.past(kind, l, x, way, got, np.ones(len(T), bool))
                 rows = lambda q: q.reshape((len(part), n) + q.shape[1:])
                 faces[part] = 0.0
@@ -1195,13 +1213,12 @@ class Backdrop(Texels):
                     each = np.zeros((len(body), 3))
                     each[hit] = np.minimum(light * np.reshape(left, (-1, 1)), 1.0)
                     self.glow[k, part] = rows(each).mean(1)
-                # Where the floor in the zone ends a texel is that floor or what is past it by its middle ray, as all the rest of it is (ground): so past it are as much
-                # of each as of those of its rays that go there
-                past = np.where(goes[part], 1.0 / np.maximum(rows(got['flat'] & (kind >= 0)).mean(1), 1.0 / n), 0.0)
-                self.bodies[:, part] *= past
-                self.glow[:, part] *= past[:, None]
-                shown[part] *= past[:, None]
-                self.sunny[part] *= past
+                self.bodies[:, part] *= goes[part]
+                self.glow[:, part] *= goes[part][:, None]
+                shown[part] *= goes[part][:, None]
+                self.sunny[part] *= goes[part]
+                if n in (FINE_RAYS, SHARE_RAYS):
+                    round_ += part[goes[part] & (np.ptp(rows(got['turned']), axis=1) > np.pi)].tolist()
                 if n == FINE_RAYS:
                     some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
                     thin += part[(np.ptp(rows(got['turned']), axis=1) > MANY_ROUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
@@ -1657,11 +1674,14 @@ class Bodies:
         if reach is not None:
             self.known &= ~ndimage.binary_dilation((self.want > 0) & (self.way > reach), np.ones((3, 3)))
         self.dist = {k: ndimage.distance_transform_edt(self.want != k) for k in (1, 2)}
-        self.tint = self.known & ~self.mesh & (np.abs(self.like - back.seen).max(-1) > MIN_TINT)
+        # (shades: wherever it is, next to what is drawn over it too)
+        self.shades = ~self.mesh & (np.abs(self.like - back.seen).max(-1) > MIN_TINT)
+        self.tint = self.known & self.shades
         if straight is not None:
             there = (straight & ~(drawn[..., 0] & (self.way < reach)))[..., None]
             self.low, self.like, self.high = (np.where(there, seen, q) for q in (self.low, self.like, self.high))
             self.spots &= ~there[..., 0]
+            self.shades &= ~there[..., 0]
         self.spots = ndimage.label(self.spots & self.known, np.ones((3, 3)))[0] - 1
         # where the picture must have it without fail: all across the pixel, or the texel, the rays meet it
         inner = sum(ndimage.binary_erosion(self.want == k, np.ones((3, 3)), border_value=1) for k in (1, 2)) > 0
