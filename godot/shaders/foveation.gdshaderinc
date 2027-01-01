@@ -1424,7 +1424,8 @@ void main() {
 		if (out3.z > 0.5) sheet = -sheet;
 		// From outside, at the zone's edge the light begins to turn as the root of how far inside it a ray passes: without bound there, but not over a texel
 		float edge = abs(e.x) >= g_prof.w ? 0.5 * eye.x * abs(ca) * half_ : 0.0, inside = max(g_prof2.x - b, 1e-9);
-		turns = endless ? 1e6 : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
+		// (next to the photon sphere the rays on either side of it turn more the nearer they are to it, one aside in the view and the other)
+		turns = endless ? (ca * (sigma - g_prof2.y) < 0.0 ? 1e6 : -1e6) : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
 		// So near that edge b goes by float32's steps, and the row's slope is what they make of it. By that root: half of how far the ray is turned aside, over inside
 		if (TEXELS == 1 && abs(e.x) >= g_prof.w && inside < 5e-5 * g_prof2.x) turns = 1.0 - eye.x * ca * (sw.x * ca - sw.y * sa) * 0.5 / (inside + edge);
 	}
@@ -1434,7 +1435,8 @@ void main() {
 	Turns q;
 	q.at = at_y;
 	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
-	q.y4 = at_y + (ca * (sigma - g_prof2.y) < 0.0 ? -da : da);
+	// (a ray turns more the less y is)
+	q.y4 = at_y + (turns > 0.0 ? -da : da);
 	// A ray that turns by a radian more goes b metres farther on its way out. After a few turns round the throat the four's own ways are metres apart, and so is the floor each meets
 	PER_TEXEL gone4 = gone - b / q.inv * log(max(q.y4, PER_TEXEL(1e-3 * half_)) / at_y);
 #else
