@@ -122,9 +122,13 @@ varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
 varying vec3 v_way;     // from the eye to the point, in the camera's space: as long as the light's way
+#ifdef LINES
 varying float v_clear;  // below 0 where the floor or a field line may be before the point (behind.gdshaderinc)
 #endif
+#endif
+#if defined(ZONE) || defined(LINES)
 #include "res://shaders/behind.gdshaderinc"
+#endif
 
 void vertex() {
 	vec4 P;
@@ -205,8 +209,10 @@ void vertex() {
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		v_way = pv - EYE_OFFSET;
-		// (zone_sections.gdshaderinc, IMAGES: a quarter, no floor is before this image, an eighth more, no line either. For each vertex by itself that cost the headset a twentieth of the pass)
-		v_clear = fract(cull.w) - (behind_lines ? 0.3 : 0.2);
+#ifdef LINES
+		// (zone_sections.gdshaderinc, IMAGES: a quarter, neither is before this image. For each vertex by itself that cost the headset a twentieth of the pass)
+		v_clear = fract(cull.w) - 0.1;
+#endif
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
@@ -228,7 +234,9 @@ void vertex() {
 #endif
 	} else {
 		v_way = vec3(0.0);
+#ifdef LINES
 		v_clear = 0.0;
+#endif
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -346,8 +354,12 @@ void fragment() {
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
-	// the line of sight through the curved zone's ball: the lens's. (The field lines are at x = 0: none is before what is on the eye's side of that)
-	if (geo_through_ball(v_eye, v_p - v_eye) || (behind_lines && v_eye.x * v_p.x < 0.0 && behind_background(v_p - v_eye, false, FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
+	// the line of sight through the curved zone's ball: the lens's
+	if (geo_through_ball(v_eye, v_p - v_eye)) discard;
+#ifdef LINES
+	// (the field lines are at x = 0: none is before what is on the eye's side of that)
+	if (v_eye.x * v_p.x < 0.0 && behind_background(v_p - v_eye, false, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+#endif
 #endif
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate
@@ -378,7 +390,11 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
+#ifdef LINES
 	if (off || (v_clear < 0.0 && behind_background(v_way, true, FRAGCOORD.xy, int(VIEW_INDEX)))) discard;
+#else
+	if (off || behind_background(v_way, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
+#endif
 #endif
 	ALBEDO = col;
 }

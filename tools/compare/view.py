@@ -187,8 +187,8 @@ def lit(which, x, d):
 
 
 class Backdrop(rays.Backdrop):
-    """curved.py's, with gravity on the floor if that is shown and, where a texel's ray has been through the curved zone,
-    the objects out beyond it: the picture's quad has those, as colour. Seen straight they are meshes.
+    """curved.py's, with gravity on the floor if that is shown and, where a texel's rays have been through the curved zone,
+    the objects out beyond it: the picture's quad has those, as colour, as much of it as they cover of the texel. Seen straight they are meshes.
     But next to the zone's disc, within two texels, the texture has those too, or the pixels that mix
     texels on either side of its edge would show a seam (docs/geometry.md, «Фовеация»)."""
 
@@ -199,6 +199,20 @@ class Backdrop(rays.Backdrop):
         met = which >= 0
         thing[i[met]], colour[i[met]] = which[met], lit(which[met], x[met], d[met])
         return thing
+
+    def solids(self):
+        q, universe = scenery()
+        size = q[:, 1:, 3]
+        kind = q[:, 0, 3]
+        reach = np.where(kind == 0, size[:, 0], np.where(kind == 3, np.hypot(size[:, 0], size[:, 2]), np.sqrt(3.0) * size[:, 0]))
+        inner = np.where(kind == 3, np.minimum(size[:, 0], size[:, 2]), size[:, 0])
+        return super().solids() + [(s, C, a, b) for s, C, a, b in zip(universe, q[:, 0, :3], reach, inner)]
+
+    def scenery(self, P, d, side, reach):
+        t, which = objects(P, d, side, reach)
+        met, colour = which >= 0, np.zeros((len(P), 3))
+        colour[met] = np.minimum(lit(which[met], P[met] + t[met, None] * d[met], d[met]), 1.0)
+        return t, colour, which
 
     def colours(self):
         col = super().colours()
@@ -226,7 +240,6 @@ class Backdrop(rays.Backdrop):
         i = np.nonzero(wanted & (self.kind[self.used] >= 0))[0]
         t, which, x, d = beyond(more, i, self.l[self.used], self.way[self.used])
         met = which >= 0
-        col[self.used[i[met]]] = lit(which[met], x[met], d[met])
         self.far = np.where(self.kind <= 0, np.inf, self.way)      # how far away what a texel shows is (a ray that never ends: nothing)
         self.far[self.used[i[met]]] = t[met]
         self.thing = np.full(len(col), -1)      # which object a texel shows, and which image of it
@@ -395,7 +408,7 @@ class Expected:
         self.maybe = ((b.share(q.loose) > rays.MIN_SHARE) | (b.share(q.most) > MIN_LINE) & ~self.any_line) & ~straight
         self.line_way = np.where(self.any_line, q.way[top], np.inf)
         self.line = np.where(straight[..., None], self.seen, b.mix(q.over(b.colour)))
-        self.any_of_line = np.where(straight[..., None], np.repeat(self.seen, 2, -1).reshape(H, W, 3, 2).transpose(0, 1, 3, 2).reshape(H, W, 6), q.range(b, b.colour))
+        self.any_of_line = np.where(straight[..., None], np.repeat(self.seen, 2, -1).reshape(H, W, 3, 2).transpose(0, 1, 3, 2).reshape(H, W, 6), q.range(b, np.maximum(b.colour - b.loose, 0.0), b.colour + b.loose))
         none = ~self.any_line & ~self.maybe & ~straight
 
         def hidden(what):
@@ -423,6 +436,8 @@ class Expected:
         self.small = named(np.where(few & self.head, 0, -1), square, 'small arrows', place)
         self.own = np.where(thing < 0, -1, thing // IMAGES)
         thing = self.in_texture(thing)
+        # (an image that changes a pixel's colour by no more than that may be off anyhow: whether that is there no pixel says)
+        thing = np.where((np.abs(self.seen - self.back.mix(self.back.ground)) > self.back.off + rays.MAX_COLOUR).any(-1), thing, -1)
         which = np.where(thing < 0, -1, thing // IMAGES)
         self.objects = named(which, thing % IMAGES, 'object', lambda q: f', image {q}' if q else '')
         self.solids = which, [f'every image of object {k}' for k in range(len(scenery()[0]))]
@@ -604,9 +619,9 @@ class Judge:
                        'object': (at, names, e.seen),
                        'object, every image': (np.where(self.plain, e.own, -1), e.solids[1], e.seen)}
         # the picture without a line: a body behind one is of its own colour
-        self.bare = np.where(self.solid.want[..., None] > 0, self.solid.high, e.seen)
-        # the lines behind a body, whole in front of them
-        whole = self.solid.mesh | (b.share(self.solid.lit > 0) > 1 - rays.MIN_SHARE)
+        self.bare = np.where(self.solid.want[..., None] > 0, self.solid.like, e.seen)
+        # the lines behind a body, whole in front of them (what covers less than half of a texel does not hide them: they would break where it is fainter)
+        whole = self.solid.mesh | (b.share(self.solid.covered) > 1 - rays.MIN_SHARE)
         self.behind = e.any_line & (self.solid.want > 0) & whole & (self.solid.way < e.line_way) & ~grown(e.beam)
         # and those behind the floor or an object, where that is of another colour
         # (by twice what a colour may be off: a pixel cannot be as right as wrong)
@@ -620,19 +635,19 @@ class Judge:
         for here, colour in ((e.any_line & ((e.line_way < first) | np.isinf(first)), e.any_of_line), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
             low, high = (np.where(here[..., None], c, q) for q, c in ((low, colour[..., :3]), (high, colour[..., -3:])))
         # (and what is behind a line, a body too, where that covers only a part of a pixel or may be somewhat aside)
-        may = (e.maybe | e.any_line & partly)[..., None]
-        least, most = self.solid.texels
+        may, over = (e.maybe | e.any_line & partly)[..., None], b.lines.range(b, *self.solid.texels)
         low, high = (np.where(may, by(np.stack([q, *others]), 0), q) for by, q, *others in (
-            (np.min, low, e.any_of_line[..., :3], self.solid.least, b.lines.range(b, least)[..., :3]), (np.max, high, e.any_of_line[..., 3:], self.solid.most, b.lines.range(b, most)[..., 3:])))
+            (np.min, low, e.any_of_line[..., :3], self.solid.least, over[..., :3]), (np.max, high, e.any_of_line[..., 3:], self.solid.most, over[..., 3:])))
         self.near = rays.Near(low, high, b, lines=grown(drawn), bodies=self.solid)
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
         self.cleared = e.seen[nearest(~grown(e.object | (number >= 0), 2))]
         # what of all this is there to see at all
-        # (where a line covers the most of a pixel there is nothing behind it)
+        # (what a body tints is something to see too. Where a line covers the most of a pixel there is nothing behind it)
+        kinds = np.where(self.solid.tint, self.solid.kinds(np.floor_divide(self.solid.faint, 10 ** 6)), self.solid.want)
         covered = b.share(b.lines.cover) > 0.5
         self.kinds = {'objects': e.object & ~covered, **e.lines, 'the beam': e.beam & ~(covered & (e.line_way < e.beam_way)),
-                      **{k: seen & (self.solid.want == n) & ~(covered & (e.line_way < self.solid.way)) for k, n in (('balls', 1), ('cubes', 2))}}
+                      **{what: (seen | self.solid.tint) & (kinds == k) & ~(covered & (e.line_way < self.solid.way)) for k, what in ((1, 'balls'), (2, 'cubes'))}}
 
     def wrong(self, img, only=None):
         """The parts of a picture that are not as they must be (or of only these), and a line to print of
@@ -775,7 +790,12 @@ class Judge:
             self.untried += len(np.unique(there[there >= 0])) - int((n >= least).sum())
             for i in np.nonzero(n >= least)[0]:
                 box = at[i]
-                yield f'{names[i]} gone', (box, self.without(img[box], there[box] == i, solid, box)), (self.missing, kind, i)
+                gone = self.without(img[box], there[box] == i, solid, box)
+                # (an image so faint that most of it is as good as what is behind it says nothing gone)
+                if solid and (differs(gone, img[box]) & (which[box] == i)).sum() < MOST_LOST * n[i]:
+                    self.untried += 1
+                    continue
+                yield f'{names[i]} gone', (box, gone), (self.missing, kind, i)
         for kind, (which, names, _) in self.placed.items():
             solid = 'object' in kind
             all_drawn = drawn['objects'] if solid else np.logical_or.reduce([drawn[k] for k in e.lines])
@@ -883,9 +903,10 @@ class Judge:
 
     def twice(self, img, solid):
         """The picture with something too many: an object or a line once more next to itself, a black square."""
-        e, own = self.e, rays.Near(img, img, self.e.back)
+        # (a right picture may be off by as much too, and how a body past the zone is lit nothing says)
+        e, may = self.e, self.solid.slack()
         # (a line once more may fall where a texel takes any colour up to a line's)
-        clear = rays.Near(img, img, e.back, judged=~e.maybe)
+        own, clear = (rays.Near(img - may, img + may, e.back, judged=judged) for judged in (True, ~e.maybe))
         for what, (which, names), mask, near in (('object', e.objects, solid, own), ('line', e.whole, e.any_line, clear)):
             at = boxes(np.where(mask, which, -1))
             for i in np.nonzero(np.bincount(which[mask & (which >= 0)], minlength=1) >= MIN_MOVED)[0]:
@@ -929,6 +950,9 @@ def check_eye(pre, side, eye):
     names = ('left', 'right')
     img, other = (np.asarray(Image.open(f'{pre}_app_{n}.png').convert('RGB'), int) for n in (eye, names[1 - side]))
     e = Expected(side)
+    # (a mesh over the texture has nothing to do with what covers its texels)
+    bare = (np.abs(e.seen - e.back.seen) < 1).all(-1) & ~e.any_line & ~e.maybe
+    raw, img = img, np.where(bare[..., None], e.back.settled(img), img)
     judge = Judge(img, e)
     known, bad = rays.D['view']['known'], []
     if known:
@@ -948,7 +972,7 @@ def check_eye(pre, side, eye):
         ref[e.beam & (e.beam_way < e.line_way)] = 255, 0, 255
         Image.fromarray(np.concatenate([img, ref, np.minimum(8 * np.abs(img - ref), 255)], 1).astype(np.uint8)).save(f'{pre}_diff_{eye}.png')
     ok = rays.check_gaze(f'{eye}, gravity shown', side)
-    ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, judge.show, judge.fine)
+    ok &= rays.check_bodies(f'{eye}, gravity shown', judge.solid, img, raw, judge.show, judge.fine)
     if bad:
         # spoiling it more may mend it
         print(f'{eye}: wrong: {", ".join(bad)}')

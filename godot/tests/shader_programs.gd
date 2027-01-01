@@ -1,7 +1,8 @@
 extends SceneTree
 ## tools/adreno_stats.sh: hands the driver every shader of the app, one at a time, and says in the
 ## log whose programs it is compiling: each shaders/*.gdshader, drawn by the app's own materials and
-## meshes for both eyes (tests/fake_hmd.gd), then the compute programs.
+## meshes for both eyes (tests/fake_hmd.gd), one that has another program for while the field lines are
+## shown (Renderer.with_lines) with that one too, then the compute programs.
 ##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
@@ -121,7 +122,10 @@ func _sections() -> Array:
 	for file: String in files:
 		if file.get_extension() == "gdshader":
 			var sh: Shader = load(SHADERS + file)
-			out.append([file, sh.code, materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)])
+			var drawn := materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)
+			out.append([file, sh.code, drawn])
+			if sh in main.renderer.with_lines:
+				out.append([file + "+lines", main.renderer.with_lines[sh].code, drawn])
 	var grid: Array = out.filter(func(s: Array) -> bool: return s[0] == "check_grid.gdshader")[0]
 	out.append(["wrong_index", grid[1].replace("void fragment() {", "void fragment() {" + WRONG_INDEX), grid[2]])
 	return out

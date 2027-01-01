@@ -287,6 +287,7 @@ jobs:
           programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
+      - run: python3 ref/test_lens.py
       - run: nix develop -c python3 tools/compare/test_repeats.py
       # side by side: the first compiles its programs one after another, on one core
       - run: |

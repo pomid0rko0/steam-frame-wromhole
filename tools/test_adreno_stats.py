@@ -4,9 +4,9 @@ from contextlib import redirect_stdout
 from io import StringIO
 import unittest
 
-from adreno_stats import GODOT, WRONG, report
+from adreno_stats import WRONG, report, shaders
 
-SHADERS = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader'))
+SHADERS = [name for name in shaders() if name != WRONG]
 COMPLAINT = 'ir3: an array read, its index not loaded again\n'
 COMPUTE = 'compiling foveation.gd\n{}compiled foveation.gd: eyes floor\n'
 

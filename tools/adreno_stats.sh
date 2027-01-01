@@ -17,6 +17,7 @@
 # as it needs. The compute programs come last, by the names foveation.gd, zone_sections.gd and field_lines.gd build
 # them under: foveation's work out the floor, the sky, the lens and the tail, the last the field lines over them, and
 # the floor's quad only samples their texture (floor_sample.gdshader).
+# "+lines": a shader's other program, for while the field lines are shown (behind.gdshaderinc).
 # --full: also ir3's own lines, and Godot's generic "ubershader" programs, which draw while the
 # specialised one is still compiling.
 #   tools/adreno_stats.sh [--full]

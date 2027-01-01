@@ -283,7 +283,7 @@ bool line_cross(LineRay q, float psi, int on, inout float x, out float l, out fl
 // S = r sqrt(f') sin a, and how strong the pull is, at |l| where the field is F (look_field), n.yz = n
 float line_level(float r, vec2 F, vec2 n) { return r * sqrt(F.x) * abs(n.x); }
 float line_pull(vec2 F, vec2 n) { return max(length(vec2(F.x * n.y, F.y * n.x)), GEO_TINY20); }
-// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves an eighth of the guess's error or less
+// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves a sixth of the guess's error or less
 float line_index_by(float level, float y) {
 	float top = line_top(), r2 = y * y + top * top;
 	return level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
