@@ -137,17 +137,15 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
-	// (Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor. To the eye's
-	// other side the way goes round the other way)
-	float sign_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
-	vec4 from_centre = p + c;
-	int floor_ = zone_floor(g_lift, dot(en, up), sign_ * dot(t, up), vec2(dot(from_centre, en), sign_ * dot(from_centre, t)), v_light.w, turn);
-	if (floor_ == 2) discard;
 	if (way > uintBitsToFloat(v_goes.w)) {
+		// Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor.
+		// (To the eye's other side the way goes round the other way)
+		float side_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
+		vec4 at = p + c;
+		int floor_ = zone_floor(g_lift, dot(en, up), side_ * dot(t, up), vec2(dot(at, en), side_ * dot(at, t)), v_light.w, turn);
+		if (floor_ == 2) discard;
 		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
-		if (hidden.x) discard;
-		// (and only if that is the ray's own floor)
-		if (hidden.y && floor_ == 1) discard;
+		if (hidden.x || hidden.y && floor_ == 1) discard;
 	}
 	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
