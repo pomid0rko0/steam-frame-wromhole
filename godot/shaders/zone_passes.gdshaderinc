@@ -625,7 +625,7 @@ vec2 zone_within(float a, float b, float c, float r) {
 // The stretch (stretch_get)
 ZoneBody q;
 uint code, body_, eye_;
-bool spins, winds, cube, others, ends_short;        // others: any of its turns may come by the body anywhere in the span, and they are asked for together
+bool spins, winds, cube, others, ends_short, inside;        // inside: the eye is in the body itself, and its rays leave it. others: any of its turns may come by the body anywhere in the span, and they are asked for together
 float middle, half_, other, reach, turns, widest;       // its rays; on which side of the eye's direction the body is; how near the body a way may come into it; the least and the most a turn goes along
 float first_turn;
 uint strips;                            // how many of its turns are asked for by themselves, from that one on (every loop here is by whole numbers, and of so many at the most: one by a number the GPU got wrong would not end)
@@ -689,11 +689,16 @@ bool stretch_get(uint n) {
 	strips = 1u;
 	others = (code & ZONE_THROUGH) != 0u || turns > 0.0 && 1.03 * vary + reach > turns - 0.5 * abs(pitch.x);
 	to_eye = EYE_FROM(eye_, q.C);
+	// (By the body itself: a ball round a cube of 30 cm is 26 cm, and with the cube held so near all that is known of its first turn was given up, and every pixel had to search)
+	float whole_size = 1.001 * zone_size(body_);
+	uint row = ZONE_BODY * body_;
+	mat4 axes = mat4(zb.body[row + 2u], zb.body[row + 3u], zb.body[row + 4u], zb.body[row + 5u]);
+	inside = cube ? all(lessThan(abs(to_eye * axes), vec4(whole_size))) : dot(to_eye, to_eye) < whole_size * whole_size;
 	// Each turn then has a strip of the span, and where there is something between two of them it is asked for by itself. (An eye in the body sees the turn that leaves it: ZONE_MEETS looks for that)
 	come_by = turns > 0.0 ? off / further : vec3(0.0);
 	float low = min(come_by.x, min(come_by.y, come_by.z)), high = max(come_by.x, max(come_by.y, come_by.z)), strip = turns > 0.0 ? reach / turns : 0.0, gap = 2.0 * half_ * (1.0 - 2.0 * strip) / max(high - low, 1e-3);
 	vec2 from_to = vec2(ceil(low - strip - 0.03 * vary / max(turns, 1e-9)), floor(high + strip + 0.03 * vary / max(turns, 1e-9)));
-	if (others && turns > 0.0 && !spins && fovp.pic.w != CELLS && dot(to_eye, to_eye) > q.reach * q.reach && from_to.y - from_to.x < 63.0 && gap * 2.0 * q.round_ * geo_sincos(middle).x > ZONE_CELL_PX * FOV_PIXEL * FOV_PIXEL) {
+	if (others && turns > 0.0 && !spins && fovp.pic.w != CELLS && !inside && from_to.y - from_to.x < 63.0 && gap * 2.0 * q.round_ * geo_sincos(middle).x > ZONE_CELL_PX * FOV_PIXEL * FOV_PIXEL) {
 		first_turn = from_to.x;
 		strips = uint(clamp(from_to.y - from_to.x + 1.0, 1.0, 64.0));
 		others = false;
@@ -721,7 +726,6 @@ bool stretch_get(uint n) {
 	u4 = vec4(0.0, 0.0, 1.0, 0.0);
 	w4 = vec4(0.0, 0.0, 0.0, 1.0);
 	if (cube) {
-		mat4 axes = mat4(zb.body[ZONE_BODY * body_ + 2u], zb.body[ZONE_BODY * body_ + 3u], zb.body[ZONE_BODY * body_ + 4u], zb.body[ZONE_BODY * body_ + 5u]);
 		en4 = vec4(en, 0.0) * axes;
 		t4 = vec4(t, 0.0) * axes;
 		u4 = vec4(u, 0.0) * axes;
@@ -872,9 +876,7 @@ void main() {
 	if (fovp.pic.w == CELLS || n >= min(zn.list[3], uint(fovp.room.z)) || !stretch_get(n)) return;
 	float inner = 0.95 * zone_size(body_), quarter = 0.25 * float(WALL_ROUND);
 	vec2 all_ = of_span.x + vec2(-1.0, 1.0) * of_span.y;
-	float size = 1.001 * zone_size(body_);
-	uint row = ZONE_BODY * body_;
-	if (cube ? all(lessThan(abs(to_eye * mat4(zb.body[row + 2u], zb.body[row + 3u], zb.body[row + 4u], zb.body[row + 5u])), vec4(size))) : dot(to_eye, to_eye) < size * size) {
+	if (inside) {
 		// An eye in the body: its rays are in it from there on, and see nothing past where they come out. That is once the straight line, less s^2 / 2R, is as long as the body is wide, R what bends the
 		// space the most; where that is more, who knows. (By the way out, and not by where it comes in, as below: so none of those is asked where the eye is in it)
 		float bent = g_prof2.w > 0.0 ? 1e9 : 1.0 / min(g_prof.y, g_prof2.z), room_ = 1.0 - 4.0 * bent * zone_reach(body_);
@@ -1039,7 +1041,7 @@ void main() {
 		#define PLACE(m) (low + (steps * (m) + many / 2u) / many)
 		// what a step of the one and a place of the other are in pixels, and how much more than its ring a cell of one place draws, its edges round being straight
 		float wide = q.round_ * float(steps) / 4096.0, place_px = 2.0 * wide * sc.x / FOV_PIXEL / float(many), area = 2.0 * half_ / 4095.0 / FOV_PIXEL * place_px, chord = 0.5 * place_px * sc.x * abs(sc.y) * wide * wide / float(many * many) / FOV_PIXEL;
-		bool known = !alone && !others && !spins && dot(to_eye, to_eye) > q.reach * q.reach;
+		bool known = !alone && !others && !spins && !inside;
 		place = item - begins_at[of] & many - 1u;
 		if (there && alone) {
 			mine = 4095u << 12u;
@@ -1089,7 +1091,7 @@ void main() {
 			apart = apart || over_floor && least * g_prof2.z > g_lift && (known ? max(came, soonest_turned + 2.0 * GEO_PI * (first_turn + float(nth))) : came) > (lowest < 0.0 ? lowest + 2.0 * GEO_PI : lowest) + h / max(least, 1e-3);
 			// And of the parts of a way each has only what is entered in it: not what its rays are in as it starts, nor what they are all to one side of as long as it lasts. That is by all four axes of
 			// R^4, as past a sharp bend a way goes along the fourth: where the middle ray is at the two ends, and how far off that the others are. (From within the body it is the way out)
-			bool out_of = known && dot(to_eye, to_eye) > q.reach * q.reach;
+			bool out_of = known;
 			vec4 T4 = at.y * t4 + at.x * u4, turned = h * abs(at.y * u4 - at.x * t4) + 0.5 * h * h * abs(T4);
 			float off0 = q.side + start.y, off1 = q.side + end.y;
 			vec4 A = start.x * en4 + off0 * T4 - q.side * t4 + start.z * w4, B = end.x * en4 + off1 * T4 - q.side * t4 + end.z * w4;
