@@ -433,8 +433,10 @@ func _build() -> void:
 	x.array_layers = 3
 	x.width = WINDOWS.x
 	x.height = WINDOWS.y
-	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	_windows = _rd.texture_create(x, RDTextureView.new())
+	# (WINDOWS writes the rows of the things there are, and a sample in a thing's last row takes the next one too, nought of it: of a row nobody has written that may be no number)
+	_rd.texture_clear(_windows, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 3)
 
 
 ## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
