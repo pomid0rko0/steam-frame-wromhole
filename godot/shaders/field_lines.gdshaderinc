@@ -53,7 +53,8 @@ layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[][4]; };
 #define LINE_ONE_LIST LINE_TILE_LISTS
 #define LINE_MORE_LIST (LINE_TILE_LISTS + 1u)
 #define LINE_OWN_LISTS 2u        // so much after either of those
-#define LINE_OFF 0.4             // how much of the second differences at a tile's corners its squares may be off by
+#define LINE_RING (1u << LINE_TURNS)        // of a tile's half turns, the bit after them: a ring of light goes through it
+#define LINE_OFF 0.25            // how much of what the second differences at a tile's corners differ by its squares may be off by
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
 // Where a list's items are: as many places as there are tiles for each of the tiles' lists, 16 times that, filled by the squares' first two lists from either end, and 32 times that for the others. A tile: TILE_AT's,
@@ -67,16 +68,26 @@ uint line_item(uint list, uint n) {
 }
 #endif
 #if defined(LINE_TILES) || defined(LINE_SQUARES)
-// Adds n, 64 at the most, to a list that a dispatch goes over, and gives which the first of them is. Each list has groups of its own
-uint line_add(uint list, uint n, uint dispatch) {
-	uint first = atomicAdd(ll.count[list], n);
-	// (only who starts a group says so: on the headset each such write to what all share costs as much as the rest of a tile)
-	if ((first + n + 63u) / 64u > (first + 63u) / 64u) {
-		uint now = atomicAdd(groups[dispatch][3], 1u) + 1u;
-		atomicMax(groups[dispatch][0], min(now, LIST_ROW));
-		atomicMax(groups[dispatch][1], LIST_ROWS(now, 1u));
+// What a group of 64 adds to each of the lists it may, and which of a list its first is: counted by themselves first, and then all at once. Each count that all groups share costs the headset a
+// nanosecond or more, as much as the rest of a square
+shared uint s_adds[LINE_TILE_LISTS], s_first[LINE_TILE_LISTS];
+void line_adds_none() {
+	if (gl_LocalInvocationIndex == 0u) for (uint k = 0u; k < LINE_TILE_LISTS; k++) s_adds[k] = 0u;
+	barrier();
+}
+// (after all have added theirs to s_adds) to count lists from that one on. Each list has groups of 64 of its own in the dispatch over it: all in the first one, or the next one each
+void line_add(uint list, uint count, bool one) {
+	barrier();
+	if (gl_LocalInvocationIndex == 0u) for (uint k = 0u; k < count; k++) if (s_adds[k] != 0u) {
+		uint first = atomicAdd(ll.count[list + k], s_adds[k]), more = (first + s_adds[k] + 63u) / 64u - (first + 63u) / 64u, to = one ? 0u : k;
+		s_first[k] = first;
+		if (more != 0u) {
+			uint now = atomicAdd(groups[to][3], more) + more;
+			atomicMax(groups[to][0], min(now, LIST_ROW));
+			atomicMax(groups[to][1], LIST_ROWS(now, 1u));
+		}
 	}
-	return first;
+	barrier();
 }
 #endif
 
@@ -272,18 +283,33 @@ bool line_cross(LineRay q, float psi, int on, inout float x, out float l, out fl
 // S = r sqrt(f') sin a, and how strong the pull is, at |l| where the field is F (look_field), n.yz = n
 float line_level(float r, vec2 F, vec2 n) { return r * sqrt(F.x) * abs(n.x); }
 float line_pull(vec2 F, vec2 n) { return max(length(vec2(F.x * n.y, F.y * n.x)), GEO_TINY20); }
-// How many metres off the axis at the lines' start the one of this level would be
-float line_index(float level) {
-	float top = line_top(), r2 = level * level + top * top;
+// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves an eighth of the guess's error or less
+float line_index_by(float level, float y) {
+	float top = line_top(), r2 = y * y + top * top;
 	return level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
 }
-// How many metres of that a metre across the lines is, at the most of what is within LINE_REACH of a place (r, the field F and n.yz = n there, its level). How the level's growth itself changes
-// on the way is line_near's, here at its most and more: a bend narrower than LINE_REACH changes the field faster than that says
-float line_rate(float r, vec2 F, vec2 n, float level) {
-	float grow = line_pull(F, n) * inversesqrt(max(F.x, GEO_TINY20)), p = max(F.x / max(F.y, GEO_TINY20), 1e-6);
-	float more = 0.5 * LINE_REACH * (abs(p * p - 1.0) * grow / max(level, 1e-6) + (2.0 + p + p * p) / (r * p));
-	float top = line_top(), r2 = level * level + top * top, b = g_beta * inversesqrt(r2) / r2, q2 = 1.0 / max(1.0 - 2.0 * b, 0.01);
-	return min(grow * (1.0 + min(more, 1.0)) * sqrt(q2) * (1.0 - 3.0 * b * q2 * level * level / r2), 1e3);
+// Near enough to tell which line is the nearest: up to a sixth of a line off in a wide throat
+float line_index(float level) { return line_index_by(level, level); }
+// And near enough to tell whether one is between two places: to a hundredth
+float line_index_near(float level) { return line_index_by(level, line_index_by(level, line_index(level))); }
+// Between what that is within LINE_REACH of a place (|l| = al, n.yz = n), below nought on the side of n.y < 0. It grows along |l| and to the sides: by what it does out along |l| and in, and to the
+// side, all as far. (Not by how fast it grows at the place: by the throat's middle, l = 0, that has no end.) line_near has a place nearer to a line than it is by how the growth itself changes on
+// the way there, which counts by a bend as narrow as an arrow: so as much further here
+vec2 line_range(float al, float r, vec2 n) {
+	vec2 F = look_field(al, r);
+	float sina = abs(n.x), a = r * sqrt(max(F.x, 0.0)), level = a * sina, p = max(F.x / max(F.y, GEO_TINY20), 1e-6), pull = line_pull(F, n), up = F.x * n.y / pull;
+	float more = 0.5 * LINE_REACH * (max(p * p - 1.0, 0.0) * pull * inversesqrt(max(F.x, GEO_TINY20)) / max(level, 1e-6) + up * up * (2.0 + p + p * p) / (r * p));
+	float reach = LINE_REACH * (1.0 + min(more, 1.0)), in_ = max(al - reach, 0.0), out_ = al + reach, r_ = geo_r(in_), R = geo_r(out_);
+	float less = r_ * sqrt(max(look_field(in_, r_).x, 0.0)), most = R * sqrt(max(look_field(out_, R).x, 0.0)), side = reach / r;
+	// (what the sine of n's angle from the top changes by at the most)
+	side *= abs(n.y) + 0.5 * side;
+	vec2 at = vec2(level - length(vec2((a - less) * sina, a * side)), level + length(vec2((most - a) * (sina + side), a * side)));
+	// (the axis's line is 0, and only it: a place by the throat's middle, where the index goes to nought, is not at it for that)
+	at.x = sina < side ? max(at.x, most * (sina - side)) : max(at.x, 0.05);
+	if (n.x < 0.0) at = -at.yx;
+	// (and a last digit of a half float, which they are kept as)
+	at += vec2(-1e-3, 1e-3) * abs(at);
+	return vec2(line_index_near(at.x), line_index_near(at.y));
 }
 
 // The line nearest to a place (|l| = al, n.yz = n; r, dr / d|l| (rise) and the field F there), the axis's 0: how far off it that is, outward, and how far along it (m); which way the one and the
@@ -364,9 +390,7 @@ void main() {
 	for (; met < uint(LINE_TURNS); met++, n = -n, psi += GEO_PI) {
 		if (!line_cross(q, psi, line_piece(q, psi), x, l, len)) break;
 		float r = geo_r(abs(l)), h = 1.0 / max(len, 1e-3);
-		vec2 F = look_field(abs(l), r);
-		float level = line_level(r, F, n), index = line_index(level);
-		corners[row + met] = uvec4(packHalf2x16(r * h * n), packHalf2x16(vec2((n.x < 0.0 ? -index : index) * h, line_rate(r, F, n, level))), floatBitsToUint(vec2(l * h, h)));
+		corners[row + met] = uvec4(packHalf2x16(r * h * n), packHalf2x16(line_range(abs(l), r, n) * h), floatBitsToUint(vec2(l * h, h)));
 	}
 	head.y |= packHalf2x16(vec2(0.0, q.z.away * (1.0 + float(met))));
 	heads[corner] = head;
@@ -385,26 +409,24 @@ LineTile line_tile(uvec4 at) {
 	return LineTile(LINE_FOUR(n, 0), LINE_FOUR(n, 1), LINE_FOUR(m, 0), LINE_FOUR(m, 1));
 }
 // What the four hold at a half turn, if all do (line_met)
+// What something is in a tile, by its corners' least and most: they differ by that, and most of it more for how the picture bends between them
+const float BENT = 0.75;
 struct LineTurn {
-	vec4 y, z, index, rate, g, h;
+	vec4 y, z, from, to, g, h;
 };
+float line_met_by(uvec4 at) {
+	vec4 e = abs(vec4(unpackHalf2x16(heads[at.x].y).y, unpackHalf2x16(heads[at.y].y).y, unpackHalf2x16(heads[at.z].y).y, unpackHalf2x16(heads[at.w].y).y));
+	return min(min(e.x, e.y), min(e.z, e.w));
+}
 bool line_met(LineTile c, uint turn) { return all(greaterThan(abs(c.ends), vec4(float(turn) + 1.5))); }
 LineTurn line_turn(uvec4 at, uint turn) {
 	at = uint(LINE_TURNS) * at + turn;
 	uvec4 a = corners[at.x], b = corners[at.y], e = corners[at.z], d = corners[at.w];
-	mat4x2 yz = mat4x2(unpackHalf2x16(a.x), unpackHalf2x16(b.x), unpackHalf2x16(e.x), unpackHalf2x16(d.x)), ir = mat4x2(unpackHalf2x16(a.y), unpackHalf2x16(b.y), unpackHalf2x16(e.y), unpackHalf2x16(d.y));
-	return LineTurn(LINE_FOUR(yz, 0), LINE_FOUR(yz, 1), LINE_FOUR(ir, 0), LINE_FOUR(ir, 1), uintBitsToFloat(uvec4(a.z, b.z, e.z, d.z)), uintBitsToFloat(uvec4(a.w, b.w, e.w, d.w)));
+	mat4x2 yz = mat4x2(unpackHalf2x16(a.x), unpackHalf2x16(b.x), unpackHalf2x16(e.x), unpackHalf2x16(d.x)), ft = mat4x2(unpackHalf2x16(a.y), unpackHalf2x16(b.y), unpackHalf2x16(e.y), unpackHalf2x16(d.y));
+	return LineTurn(LINE_FOUR(yz, 0), LINE_FOUR(yz, 1), LINE_FOUR(ft, 0), LINE_FOUR(ft, 1), uintBitsToFloat(uvec4(a.z, b.z, e.z, d.z)), uintBitsToFloat(uvec4(a.w, b.w, e.w, d.w)));
 }
 vec2 tile_ends(vec4 a) {
 	return vec2(min(min(a.x, a.y), min(a.z, a.w)), max(max(a.x, a.y), max(a.z, a.w)));
-}
-// Between what the index is in a tile by the throat's middle (l = 0), where it goes to nought and back as the root of l, and that evenly between the corners says nothing: at the most it is as
-// that direction of the corners' has it that is the furthest to the side, at the furthest of their l. index: the corners', not over the way
-vec2 line_vale(LineTile c, vec4 index) {
-	vec4 side = abs(c.y);
-	float most = tile_ends(side).y * tile_ends(abs(index) / max(side, vec4(1e-2))).y;
-	vec2 i = tile_ends(index);
-	return most * vec2(i.x < 0.0 ? -1.0 : 0.0, i.y > 0.0 ? 1.0 : 0.0);
 }
 // How much further than evenly from one corner's to another's a ray between them may turn past a crossing (LineTile's more, of the corners from more.x to more.y). Towards the photon
 // sphere's rays, which never end their turn, it grows the faster the nearer they are, and that makes it less. The turn to the first crossing may go either way, but by pi at the most
@@ -432,22 +454,38 @@ bool line_between(vec2 i, vec2 y, float z) {
 
 #ifdef LINE_TILES
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-void main() {
-	uint v = gl_GlobalInvocationID.z, t = gl_GlobalInvocationID.x;
-	uvec2 nt = line_tiles_n(v);
-	if (t >= nt.x * nt.y) return;
-	uvec2 xy = uvec2(t % nt.x, t / nt.x);
+// Or all four rays pass the throat by, and between them some come nearer to its ring: a far throat is smaller than a tile, and a near one's ring comes in over an edge. Light that would pass the
+// centre by b turns by sqrt(fillet / narrowest) log(1 / (b - narrowest)) and something even, without end at the ring. So whether at the place in the tile nearest to the ring it turns by more than the
+// nearest corner's and line_bow tell
+bool line_ring_in(LineTile f, uvec2 xy, uint v) {
+	float l = EYE(0, v).x, away = l < 0.0 ? -1.0 : 1.0, r = geo_r(abs(l));
+	vec3 to = -away * vec3(EYE(1, v).x, EYE(2, v).x, EYE(3, v).x);
+	if (to.z >= 0.0 || any(lessThan(f.ends * away, vec4(0.0)))) return false;
+	// where its corners are a metre ahead (its far side is the wider, so all four), and what is nearest to the throat's middle
+	vec2 c = to.xy / -to.z, least = vec2(1e9), most = vec2(-1e9), q = vec2(1e9);
+	[[dont_unroll]] for (uint k = 0u; k < 4u; k++) {
+		ivec2 past;
+		vec3 d = fov_corner(vec2(8u * (xy + uvec2(k & 1u, k >> 1))), v, past);
+		d.xy /= -d.z;
+		least = min(least, d.xy);
+		most = max(most, d.xy);
+		if (distance(d.xy, c) < distance(q, c)) q = d.xy;
+	}
+	vec3 in_ = vec3(clamp(c, least, most), -1.0), at = vec3(q, -1.0);
+	#define LINE_PAST(d) (r * length(cross(d, to)) / length(d) - g_prof2.z)
+	return dot(in_, to) > 0.0 && LINE_PAST(in_) < LINE_PAST(at) * exp(-line_bow(tile_ends(f.more)) * sqrt(g_prof2.z / g_prof.y));
+}
+// At which half turns a tile may show a line, a bit each; and LINE_RING
+uint line_turns(uvec2 xy, uint v) {
 	uvec4 at = line_corners(xy, v);
 	LineTile f = line_tile(at);
-	bool ring = line_ring(f.ends);
+	bool ring = line_ring(f.ends) || line_ring_in(f, xy, v);
 	float turned = line_turned(f);
 	uint turns = 0u;
 	for (uint turn = 0u; turn < uint(LINE_TURNS); turn++) {
 		// (each half turn later all of these are pi less)
 		vec2 more = tile_ends(f.more) - GEO_PI * float(turn);
 		if (!ring && more.y + line_bow(more) < 0.0) break;
-		// what the corners differ by, and most of that more for how the picture bends between them
-		const float BENT = 0.75;
 		// (under the floor there: that is where the ray ends. On its way from one corner's direction to another's z may be more than both by 1 - cos of half that turn)
 		vec2 up = tile_ends((turn & 1u) == 0u ? f.z : -f.z);
 		if (turned <= 1.0 && line_over_floor(vec4(up.y + BENT * (up.y - up.x) + 0.3 * turned)).x < 0.0) break;
@@ -456,20 +494,32 @@ void main() {
 		if (!ring && turned <= 1.0 && line_met(f, turn)) {
 			LineTurn c = line_turn(at, turn);
 			vec4 way = 1.0 / c.h;
-			vec2 y = tile_ends(c.y * way), z = tile_ends(c.z * way), i = tile_ends(c.index * way), l = tile_ends(c.g * way);
-			float rate = tile_ends(c.rate).y, dy = BENT * (y.y - y.x) + LINE_REACH, dz = BENT * (z.y - z.x) + 0.02, di = BENT * (i.y - i.x) + 0.02 + LINE_REACH * rate;
-			if (min(abs(l.x), abs(l.y)) < l.y - l.x + 4.0 * LINE_REACH) i = line_vale(f, c.index * way);
-			may = z.y + dz >= -g_lift && z.x - dz <= line_top() && line_between(i + vec2(-di, di), y + vec2(-dy, dy), z.y + dz);
+			vec2 y = tile_ends(c.y * way), z = tile_ends(c.z * way), from = tile_ends(c.from * way), to = tile_ends(c.to * way), l = tile_ends(c.g * way);
+			float dy = BENT * (y.y - y.x) + LINE_REACH, dz = BENT * (z.y - z.x) + 0.02;
+			vec2 i = vec2(from.x - BENT * (from.y - from.x), to.y + BENT * (to.y - to.x)) + vec2(-0.02, 0.02);
+			// at the throat's middle the index is nought
+			if (min(abs(l.x), abs(l.y)) < l.y - l.x) i = vec2(min(i.x, 0.0), max(i.y, 0.0));
+			may = z.y + dz >= -g_lift && z.x - dz <= line_top() && line_between(i, y + vec2(-dy, dy), z.y + dz);
 		}
 		if (may) turns |= 1u << turn;
 	}
 	// (the tests' picture: every tile)
 	if (fovp.pic.w >= ALONE) turns = (1u << LINE_TURNS) - 1u;
-	if (turns == 0u) return;
 	vec3 mid, d1, d2, d3, d4;
-	if (tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4)) return;
-	uint list = uint(bitCount(turns)) - 1u;
-	ll.items[line_item(list, line_add(list, 1u, 0u))] = xy.x | (xy.y << 10) | (v << 20) | (turns << 21);
+	if (turns != 0u && tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4)) turns = 0u;
+	return ring && turns != 0u ? turns | LINE_RING : turns;
+}
+void main() {
+	line_adds_none();
+	uint v = gl_GlobalInvocationID.z, t = gl_GlobalInvocationID.x, turns = 0u, list = 0u, at = 0u;
+	uvec2 nt = line_tiles_n(v), xy = uvec2(t % nt.x, t / nt.x);
+	if (t < nt.x * nt.y) turns = line_turns(xy, v);
+	if (turns != 0u) {
+		list = uint(bitCount(turns & (LINE_RING - 1u))) - 1u;
+		at = atomicAdd(s_adds[list], 1u);
+	}
+	line_add(0u, LINE_TILE_LISTS, true);
+	if (turns != 0u) ll.items[line_item(list, s_first[list] + at)] = xy.x | (xy.y << 10) | (v << 20) | (turns << 21);
 }
 #endif
 
@@ -483,7 +533,10 @@ const vec4 LINE_U = vec4(0.125, 0.375, 0.625, 0.875);
 // A number at the middles of a row of four squares, v down the tile; how much it is more at the right edges, and at the lower ones; how far off that may be
 struct LineRow { vec4 at, to_x, to_y; float off; };
 struct LineNumber { vec4 q, dx, dy; float off; };       // it at the tile's corners, its second differences there across and down, and so how far off it may be between
-LineNumber line_number(vec4 q, vec4 dx, vec4 dy) { return LineNumber(q, dx, dy, LINE_OFF * (tile_ends(abs(dx)).y + tile_ends(abs(dy)).y)); }
+LineNumber line_number(vec4 q, vec4 dx, vec4 dy) {
+	vec2 a = tile_ends(dx), b = tile_ends(dy);
+	return LineNumber(q, dx, dy, LINE_OFF * (a.y - a.x + b.y - b.x));
+}
 vec4 line_mix(vec4 q, float v) {
 	vec2 s = mix(q.xy, q.zw, v);
 	return mix(vec4(s.x), vec4(s.y), LINE_U);
@@ -500,53 +553,40 @@ vec4 line_over(LineRow n, LineRow h, vec4 least, out vec4 off) {
 	off = (abs(n.to_x - m * h.to_x) + abs(n.to_y - m * h.to_y) + n.off + abs(m) * h.off) / least;
 	return m;
 }
-// Which squares of a row, v down the tile, may show a line, a byte each. Here all corners' rays cross. rate: how much the index changes a metre across the lines, at the most
-uint line_long(LineNumber ny, LineNumber nz, LineNumber ni, LineNumber ng, LineNumber nh, vec2 vale, float rate, float v) {
-	LineRow h = line_row(nh, v), g = line_row(ng, v);
-	vec4 least = h.at - abs(h.to_x) - abs(h.to_y) - h.off;
-	vec4 dy, dz, di, y = line_over(line_row(ny, v), h, least, dy), z = line_over(line_row(nz, v), h, least, dz), i = line_over(line_row(ni, v), h, least, di);
-	vec4 from = i - di - LINE_REACH * rate, to = i + di + LINE_REACH * rate, most = vec4(line_count());
-	// as near to the throat's middle as a tile is wide or a few arrows are: line_vale
-	bvec4 middle = lessThanEqual(abs(g.at), 4.0 * (abs(g.to_x) + abs(g.to_y) + LINE_REACH * h.at) + g.off);
-	from = mix(from, min(from, vec4(vale.x - LINE_REACH * rate)), middle);
-	to = mix(to, max(to, vec4(vale.y + LINE_REACH * rate)), middle);
-	// one of the lines between, but the axis's
-	from = ceil(from);
-	to = floor(to);
-	from = mix(from, vec4(1.0), equal(from, vec4(0.0)));
-	to = mix(to, vec4(-1.0), equal(to, vec4(0.0)));
-	uint one = line_bits(lessThanEqual(max(from, -most), min(to, most)));
-	uint axis = line_bits(lessThanEqual(abs(y), dy + LINE_REACH));
-	uint high = line_bits(greaterThanEqual(z + dz, vec4(-g_lift))) & line_bits(lessThanEqual(z - dz, vec4(line_top())));
+// Which squares of a row, v down the tile, may show a line, a byte each. Here all corners' rays cross. none: the line that is none, for a tile all under the centre the axis's. vale: for a
+// tile with the throat's middle in it all its corners' and nought, where the index goes and back: evenly between them it does not
+uint line_long(LineNumber nf, LineNumber nt, LineNumber nh, vec4 none, vec2 vale, float v) {
+	LineRow h = line_row(nh, v);
+	vec4 least = h.at - abs(h.to_x) - abs(h.to_y) - h.off, df, dt, from = line_over(line_row(nf, v), h, least, df), to = line_over(line_row(nt, v), h, least, dt), most = vec4(line_count());
+	// one of the lines between
+	from = max(ceil(min(from - df, vec4(vale.x))), -most);
+	to = min(floor(max(to + dt, vec4(vale.y))), most);
+	from += vec4(equal(from, none));
+	to -= vec4(equal(to, none));
 	// (or the way there may be any, for all that the corners say)
-	return line_bits(lessThanEqual(least, vec4(0.0))) | high & (one | axis);
+	return line_bits(lessThanEqual(least, vec4(0.0))) | line_bits(lessThanEqual(from, to));
 }
-void main() {
-	// which of the lists this group is of. (The dispatch has groups past the last one's, that only fill its last row)
-	uint list = 0u, group = LIST_GROUP, count = ll.count[0];
-	[[dont_unroll]] while (group >= (count + 63u) / 64u && list < LINE_TILE_LISTS - 1u) {
-		group -= (count + 63u) / 64u;
-		count = ll.count[++list];
-	}
-	uint listed = 64u * group + gl_LocalInvocationIndex;
-	if (listed >= count) return;
-	uint tile = ll.items[line_item(list, listed)], v = TILE_EYE(tile), may = tile >> 21;
+// Which squares of a tile may show a line, at its half turns may: a row each, a byte a square, a bit a half turn. And at which of those they need rays of their own
+uvec4 line_kept(uvec2 xy, uint v, uint may, out uint own) {
 	// A row each, a byte a square: at which half turns it may show a line. (Always its first is taken, and put last: Godot reads no shader that takes a vector's part by a number
 	// not known beforehand)
 	uvec4 kept = uvec4(0u);
-	uvec2 xy = TILE_AT(tile);
 	uvec4 at = line_corners(xy, v), beside, over;
 	bool inside = line_corners_round(xy, v, at, beside, over);
-	LineTile f = line_tile(at), fx = line_tile(beside), fy = line_tile(over);
+	LineTile f = line_tile(at);
+	// at how many half turns all of them cross
+	float met = min(tile_ends(abs(f.ends)).x, min(line_met_by(beside), line_met_by(over))) - 1.0;
 	float turned = line_turned(f);
-	bool unknown = line_ring(f.ends) || turned > 1.0;
-	uint own = 0u;
+	bool unknown = (may & LINE_RING) != 0u || turned > 1.0;
+	may &= LINE_RING - 1u;
+	own = 0u;
 	for (uint turns = may; turns != 0u; turns &= turns - 1u) {
 		uint turn = uint(findLSB(turns));
-		if (unknown || !line_met(f, turn) || !line_met(fx, turn) || !line_met(fy, turn)) {
+		if (unknown || float(turn) + 0.5 > met) {
 			// Some ray through a corner of it, or of one next to it, ends its turn before: how the numbers go on towards that nothing tells. But the turn itself does (more). The corners round the
 			// tile tell more of it than its own do, but nothing when the ring is between; those alone, that it is at most (line_bow) as much further by the photon sphere, where it grows
 			// without end: so whichever says less, each with all it may be off by, and with the turn to the first crossing (line_turned: 1.6 of its root is the angle or more)
+			LineTile fx = line_tile(beside), fy = line_tile(over);
 			vec4 more = f.more - GEO_PI * float(turn);
 			LineNumber nm = line_number(more, LINE_ACROSS(fx.more, f.more), LINE_DOWN(fy.more, f.more));
 			float bow = line_bow(tile_ends(more));
@@ -562,26 +602,44 @@ void main() {
 		#define LINE_NUMBER(q) line_number(c.q, LINE_ACROSS(x.q, c.q), LINE_DOWN(y.q, c.q))
 		LineNumber nh = LINE_NUMBER(h), ng = LINE_NUMBER(g);
 		// how much the second differences of l change, metres, and how much l does by a texel
-		vec4 l = c.g / c.h;
+		vec4 way = 1.0 / c.h, l = c.g * way;
 		vec2 ends = tile_ends(l);
 		vec4 off = abs(vec4(ng.dx.yw - ng.dx.xz, ng.dy.zw - ng.dy.xy) - 0.5 * (ends.x + ends.y) * vec4(nh.dx.yw - nh.dx.xz, nh.dy.zw - nh.dy.xy)), by = abs(vec4(l.yw - l.xz, l.zw - l.xy));
 		if (!inside || !(max(off.x, off.y) + max(off.z, off.w) <= LINE_FIT * 0.125 * (max(by.x, by.y) + max(by.z, by.w)) * tile_ends(c.h).x)) own |= 1u << turn;
-		LineNumber ny = LINE_NUMBER(y), nz = LINE_NUMBER(z), ni = LINE_NUMBER(index);
-		float rate = tile_ends(c.rate).y;
-		vec2 vale = line_vale(f, c.index / c.h);
-		[[dont_unroll]] for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(ny, nz, ni, ng, nh, vale, rate, v) << turn));
+		LineNumber nf = LINE_NUMBER(from), nt = LINE_NUMBER(to);
+		vec2 z = tile_ends(c.z * way);
+		vec4 none = vec4(z.y + BENT * (z.y - z.x) + 0.02 > 0.0 ? 1e3 : 0.0);
+		vec2 vale = min(abs(ends.x), abs(ends.y)) < ends.y - ends.x ? vec2(min(tile_ends(c.from * way).x, 0.0), max(tile_ends(c.to * way).y, 0.0)) : vec2(1e3, -1e3);
+		[[dont_unroll]] for (float v = 0.125; v < 1.0; v += 0.25) kept = uvec4(kept.yzw, kept.x | (line_long(nf, nt, nh, none, vale, v) << turn));
 	}
 	if (fovp.pic.w >= ALONE) kept = uvec4(0x01010101u * may);
+	return kept;
+}
+void main() {
+	line_adds_none();
+	// which of the lists this group is of. (The dispatch has groups past the last one's, that only fill its last row)
+	uint list = 0u, group = LIST_GROUP, count = ll.count[0];
+	[[dont_unroll]] while (group >= (count + 63u) / 64u && list < LINE_TILE_LISTS - 1u) {
+		group -= (count + 63u) / 64u;
+		count = ll.count[++list];
+	}
+	uint listed = 64u * group + gl_LocalInvocationIndex;
+	uint tile = listed < count ? ll.items[line_item(list, listed)] : 0u, v = TILE_EYE(tile), own = 0u;
+	uvec2 xy = TILE_AT(tile);
+	uvec4 kept = uvec4(0u), n = uvec4(0u);
+	if (listed < count) kept = line_kept(xy, v, tile >> 21, own);
 	// each list's, from LINE_ONE_LIST on: which squares of a row have any half turn, which more than one, and which need a ray, a byte each
 	#define LINE_ANY(q) (((((q) & 0x7f7f7f7fu) + 0x7f7f7f7fu | (q)) >> 7) & 0x01010101u)
-	uvec4 any_ = LINE_ANY(kept), more_ = LINE_ANY(kept & (kept - any_)), own_ = LINE_ANY(kept & own * 0x01010101u), n;
+	uvec4 any_ = LINE_ANY(kept), more_ = LINE_ANY(kept & (kept - any_)), own_ = LINE_ANY(kept & own * 0x01010101u);
 	#define LINE_COUNT(q) uint(dot(vec4(bitCount(q)), vec4(1.0)))
 	n = uvec4(LINE_COUNT(any_ & ~more_ & ~own_), LINE_COUNT(more_ & ~own_), LINE_COUNT(own_ & ~more_), LINE_COUNT(more_ & own_));
-	#define LINE_ADD(k, i) if (n[i] > 0u) n[i] = line_add(LINE_ONE_LIST + k, n[i], k);
+	#define LINE_ADD(k, i) if (n[i] != 0u) n[i] = atomicAdd(s_adds[k], n[i]);
 	LINE_ADD(0u, 0)
 	LINE_ADD(1u, 1)
 	LINE_ADD(2u, 2)
 	LINE_ADD(3u, 3)
+	line_add(LINE_ONE_LIST, 4u, false);
+	n += uvec4(s_first[0], s_first[1], s_first[2], s_first[3]);
 	// where each's next item is, and the one after that
 	uvec4 to = uvec4(line_item(LINE_ONE_LIST, n.x), line_item(LINE_MORE_LIST, n.y), line_item(LINE_ONE_LIST + LINE_OWN_LISTS, n.z), line_item(LINE_MORE_LIST + LINE_OWN_LISTS, n.w));
 	const ivec4 STEP = ivec4(1, -1, 2, -2);

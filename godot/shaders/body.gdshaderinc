@@ -205,10 +205,8 @@ void vertex() {
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		v_way = pv - EYE_OFFSET;
-		// How high over the floor the way there is at the least, but for 0.1 m: r is nowhere more than at one of its ends, and the lowest direction is one of theirs too, but for a way that
-		// goes round under the throat's middle. And the lines are at x = 0: the nearest image turns by less than half a turn, all of it between the eye's side and the point's, any other goes round
-		v_clear = max(geo_eye_r(int(VIEW_INDEX)).x, dot(P.xyz, pn)) * (image >= 2 || (image == 0 ? dips : !dips) ? -1.0 : min(min(en.z, pn.z), 0.0)) + g_lift - 0.1;
-		if (behind_lines) v_clear = min(v_clear, image == 0 ? sign(en.x) * pn.x : -1.0);
+		// (zone_sections.gdshaderinc, IMAGES: a quarter, no floor is before this image, an eighth more, no line either. For each vertex by itself that cost the headset a twentieth of the pass)
+		v_clear = fract(cull.w) - (behind_lines ? 0.3 : 0.2);
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
