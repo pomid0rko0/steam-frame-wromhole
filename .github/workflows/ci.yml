@@ -26,6 +26,9 @@ jobs:
           JOBS=8 OUT="$PWD/out" tools/test.sh watch_cost tiles grab bench_play false_ray ray_judge bench_pixels beam
           for i in 1 2 3; do JOBS=8 OUT="$PWD/out.$i" tools/test.sh watch_cost false_ray ray_judge bench_pixels | grep -v "^logs"; grep -ah "no pass of the watch" out.$i/watch_cost.log; done
       - if: always()
+        run: |
+          for q in 0 1; do nix develop -c env HMD=frame SIZE=2160 WAY=0 KS=0:38016:185 PART=$q PARTS=2 LIMIT=1500 trial/one.sh clocks.$q & sleep 5; done; wait
+      - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: work

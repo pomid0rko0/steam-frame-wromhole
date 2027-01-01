@@ -50,12 +50,12 @@ const RAYS := 1 << 17           # so many a picture at the most: those along a c
 const PASS := 1 << 12           # and so many at once
 const PASSES := RAYS / PASS
 # How much work a pass may be. The headset's driver looks every 250 ms whether the GPU has gone on with its job (Linux, drivers/gpu/drm/msm: DRM_MSM_HANGCHECK_DEFAULT_PERIOD, halved where it sees that), and a job
-# that has not is taken for hung. In that time the twelve cores of its Adreno 750 have at the least, at 231 MHz, so many clocks. And what 64 rays that go side by side cost a core (by its prices measured for #74:
-# 60 clocks a read of a vector, half a clock an operation): a question how far a place is off a body (ray_judge.gdshaderinc, rj_outside) nine reads and some 100 operations, and a step of the way two reads and 40
-# operations for each of BODY_SLOTS bodies, seven reads and some 100 operations besides
+# that has not is taken for hung. In that time the twelve cores of its Adreno 750 have at the least, at 231 MHz, so many clocks. And what 64 rays that go side by side cost a core, by its compiler's code
+# (tools/adreno_stats.sh) and the prices measured for #74, 60 clocks a read of a vector and one an operation in so long a program: a question how far a place is off a body (ray_judge.gdshaderinc, rj_outside) four
+# reads and up to 170 operations, the first two of some twenty five reads more; a step of the way three reads and 60 operations for each of BODY_SLOTS bodies and some 200 operations besides
 const CLOCKS := 0.25 * 231e6 * 12.0
-const ASK := 600.0
-const STEP := 2700.0
+const ASK := 450.0
+const STEP := 4000.0
 const ROOM := 1 << 20           # so many are written down at the most, half of each sort
 # So far off a body, in pixels, what is one ray may show it: a pixel one in the zone, a texel one out of it
 const NEAR_RAY := 0.5
