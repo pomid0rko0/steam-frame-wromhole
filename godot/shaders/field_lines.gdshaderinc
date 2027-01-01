@@ -48,6 +48,11 @@ layout(set = 1, binding = 4, std430) buffer LineTileGroups { uint tile_groups[4]
 layout(set = 1, binding = 5, std430) buffer LineSquareGroups { uint square_groups[4][4]; };
 #elif defined(LINE_TILES) || defined(LINE_SQUARES)
 layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[][4]; };
+#elif defined(LINE_TEXELS) || defined(LINE_OWN)
+// What is drawn over the texture takes the lines before it from here (behind.gdshaderinc): in the texture they are mixed with what is behind them. First the red, green and blue that they bring
+// to a texel, a byte each, as a whole number: no bits of a float that may be none. Then the way to them, with how much of the texel they cover as its last byte. This is written only
+// where the texture's own way is below nought: the rest is an older frame's
+layout(set = 1, binding = 4, rg32f) uniform restrict writeonly image2DArray line_img;
 #endif
 #define LINE_TILE_LISTS uint(LINE_TURNS)
 #define LINE_ONE_LIST LINE_TILE_LISTS
@@ -692,19 +697,17 @@ vec2 line_rise(float al) {
 	return vec2(2.0 * g_prof.y * sc.x * sc.x, al > g_prof.z ? 2.0 * sc.x * sc.y : 0.0);
 }
 // What the lines at (|l|, n.yz) cover of four texels, right and down of there by so many of dx and dy, a texel's sides: along |l|, and across round
-// the throat from the top (metres). Their colour, and the share of it in what is covered: the rest is the rim's
-mediump vec4 line_at(float al, float r, float rise, vec2 n, vec2 dx, vec2 dy, vec4 right, vec4 down, out mediump vec3 col, out mediump vec4 bright) {
+// the throat from the top (metres): false for nothing. Their colour, and the share of it in what is covered: the rest is the rim's
+bool line_at(float al, float r, float rise, vec2 n, vec2 dx, vec2 dy, vec4 right, vec4 down, out mediump vec4 covered, out mediump vec3 col, out mediump vec4 bright) {
 	float sina = abs(n.x);
 	vec2 F = look_field(al, r);
-	col = vec3(0.0);
-	bright = vec4(0.0);
 	vec2 across, along;
 	float off, way;
 	line_near(al, r, rise, n, F, off, way, across, along);
 	vec2 gx = vec2(dot(dx, across), dot(dx, along)), gy = vec2(dot(dy, across), dot(dy, along));
 	vec2 w = max(abs(gx) + abs(gy), vec2(1e-7));
 	float thin = 1.0 - smoothstep(LINE_THIN.x, LINE_THIN.y, w.x);
-	if (thin <= 0.0 || !(abs(off) <= LINE_REACH + w.x)) return vec4(0.0);
+	if (thin <= 0.0 || !(abs(off) <= LINE_REACH + w.x)) return false;
 	vec4 x = off + right * gx.x + down * gy.x;
 	// a texel as long as from an arrow to the next has the share of one that all of them have
 	w.y = min(w.y, ARROW_GAP);
@@ -724,7 +727,8 @@ mediump vec4 line_at(float al, float r, float rise, vec2 n, vec2 dx, vec2 dy, ve
 	vec2 up = vec2(n.y * rise, -sina);
 	float ux = dot(dx, up), uy = dot(dy, up), tall = max(abs(ux) + abs(uy), 1e-7);
 	vec4 high = r * n.y + right * ux + down * uy;
-	return thin * all_ * clamp((high + g_lift) / tall + 0.5, 0.0, 1.0) * clamp((line_top() - high) / tall + 0.5, 0.0, 1.0);
+	covered = thin * all_ * clamp((high + g_lift) / tall + 0.5, 0.0, 1.0) * clamp((line_top() - high) / tall + 0.5, 0.0, 1.0);
+	return true;
 }
 
 // Where the ray through a place in a tile crosses at a half turn, by the cubic through what the corners round it hold (LINE_SQUARES; not at the texture's edge): l and the way to it, and how
@@ -856,20 +860,30 @@ void main() {
 #endif
 		vec2 m = (turn & 1) == 0 ? n : -n, round_ = sweep * (m.x < 0.0 ? -r : r);
 		mediump vec3 col;
-		mediump vec4 bright, a = line_at(al, r, rise.y, m, vec2(along.x, round_.x), vec2(along.y, round_.y), RIGHT, DOWN, col, bright);
+		mediump vec4 bright, a;
+		if (!line_at(al, r, rise.y, m, vec2(along.x, round_.x), vec2(along.y, round_.y), RIGHT, DOWN, a, col, bright)) continue;
 		a *= vec4(lessThan(len + RIGHT * away.x + DOWN * away.y, back)) * left;
-		red += a * mix(vec4(LINE_RIM_COLOUR.r), vec4(col.r), bright);
-		green += a * mix(vec4(LINE_RIM_COLOUR.g), vec4(col.g), bright);
-		blue += a * mix(vec4(LINE_RIM_COLOUR.b), vec4(col.b), bright);
+		// (as if all of it were the rim: the rest is added below)
+		bright *= a;
+		col -= LINE_RIM_COLOUR;
+		red += col.r * bright;
+		green += col.g * bright;
+		blue += col.b * bright;
+		// (of several in a texel the way to the one that covers more than all nearer ones)
+		way = mix(way, vec4(len), greaterThan(a, 1.0 - left));
 		left -= a;
-		// what a texel mostly shows says how far it is, below nought: something in front of the floor and the sky (behind.gdshaderinc)
-		way = mix(way, vec4(-len), vec4(lessThan(left, vec4(0.5))) * vec4(equal(way, back)));
 		if (!MORE || all(lessThan(left, vec4(1.0 / 256.0)))) break;
 	}
 	// (each loaded again: kept all the while they are more than the headset's registers)
 	[[dont_unroll]] for (int j = 0; j < 4; j++) {
 		ivec3 to = id + ivec3(j & 1, j >> 1, 0);
-		if (left.x < 1.0) imageStore(out_img, to, fov_pixel(vec3(red.x, green.x, blue.x) + left.x * imageLoad(out_img, to).rgb, way.x));
+		if (left.x < 1.0) {
+			vec4 was = imageLoad(out_img, to), line = vec4(red.x, green.x, blue.x, 1.0 - left.x);
+			line.rgb += LINE_RIM_COLOUR * line.a;
+			imageStore(out_img, to, vec4(line.rgb + left.x * was.rgb, -abs(was.a)));
+			line = floor(255.0 * line + 0.5);
+			imageStore(line_img, to, vec4(line.r + 256.0 * line.g + 65536.0 * line.b, uintBitsToFloat(floatBitsToUint(way.x) & ~255u | uint(line.a)), 0.0, 0.0));
+		}
 		left = left.yzwx;
 		red = red.yzwx;
 		green = green.yzwx;

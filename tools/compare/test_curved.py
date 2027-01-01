@@ -512,6 +512,28 @@ class Curved(unittest.TestCase):
                     self.assertEqual(verdicts, [verdict], text)
                 self.assertIn('wrong: lines under the floor', text)
 
+    def test_a_line_over_an_object(self):
+        # seen straight: as much of it as over the sky, not each pixel all the line's or all the object's
+        # (the lines further apart: one is before a ball that the curved zone does not bend)
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(view, **SMALL), patch.multiple(lines, STEP=5.0, REACH=5.5):
+            pre = Path(tmp) / 'crv-view'
+            data = by_a_foot(gravity_shown(scene(True)))
+            data['view']['scene']['spheres_A'] = [[-1.6, 4.8, 1.0, 1.0]]
+            data['view']['colours']['spheres'] *= 2
+            data['view']['unseen'] = [['lines round the throat', 'the beam', 'balls', 'cubes']] * 2
+            draw_view(pre, data)
+            verdicts, text = self.judge(pre, view, ('left',))
+            self.assertEqual(verdicts, ['PASS'], text)
+            left = Path(f'{pre}_app_left.png')
+            img = np.asarray(Image.open(left)).astype(int)
+            e = view.Expected(0)
+            self.assertGreater((e.any_line & e.straight).sum(), 100)
+            b = e.back
+            teeth = np.where((e.any_line & e.straight)[..., None], np.where((e.cover > 0.5)[..., None], b.mix(b.lines.over(b.colour)), e.seen), img)
+            Image.fromarray(teeth.round().astype(np.uint8)).save(left)
+            verdicts, text = self.judge(pre, view, ('left',))
+            self.assertEqual(verdicts, ['FAIL'], text)
+
     def test_a_body_the_app_took_for_a_flat_one(self):
         # its rays are followed all the same: what is not in the picture is missing
         with tempfile.TemporaryDirectory() as tmp:
