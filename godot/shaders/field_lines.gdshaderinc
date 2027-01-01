@@ -53,6 +53,7 @@ layout(set = 1, binding = 4, std430) buffer LineGroups { uint groups[][4]; };
 #define LINE_ONE_LIST LINE_TILE_LISTS
 #define LINE_MORE_LIST (LINE_TILE_LISTS + 1u)
 #define LINE_OWN_LISTS 2u        // so much after either of those
+#define LINE_RING (1u << LINE_TURNS)        // of a tile's half turns, the bit after them: a ring of light goes through it
 #define LINE_OFF 0.25            // how much of what the second differences at a tile's corners differ by its squares may be off by
 #ifdef EYE_OF        // (ref/test_field_lines.py takes the rest of this without any eyes)
 uvec2 line_tiles_n(uint v) { return (uvec2(EYE_OF(fovp.warp1, v).zw) + 7u) / 8u; }
@@ -282,7 +283,7 @@ bool line_cross(LineRay q, float psi, int on, inout float x, out float l, out fl
 // S = r sqrt(f') sin a, and how strong the pull is, at |l| where the field is F (look_field), n.yz = n
 float line_level(float r, vec2 F, vec2 n) { return r * sqrt(F.x) * abs(n.x); }
 float line_pull(vec2 F, vec2 n) { return max(length(vec2(F.x * n.y, F.y * n.x)), GEO_TINY20); }
-// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves an eighth of the guess's error or less
+// How many metres off the axis at the lines' start the one of this level would be: line_start the other way, by a guess y of it. Each such step leaves a sixth of the guess's error or less
 float line_index_by(float level, float y) {
 	float top = line_top(), r2 = y * y + top * top;
 	return level * inversesqrt(max(1.0 - 2.0 * g_beta * inversesqrt(r2) / r2, 0.01));
@@ -453,11 +454,32 @@ bool line_between(vec2 i, vec2 y, float z) {
 
 #ifdef LINE_TILES
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-// At which half turns a tile may show a line, a bit each
+// Or all four rays pass the throat by, and between them some come nearer to its ring: a far throat is smaller than a tile, and a near one's ring comes in over an edge. Light that would pass the
+// centre by b turns by sqrt(fillet / narrowest) log(1 / (b - narrowest)) and something even, without end at the ring. So whether at the place in the tile nearest to the ring it turns by more than the
+// nearest corner's and line_bow tell
+bool line_ring_in(LineTile f, uvec2 xy, uint v) {
+	float l = EYE(0, v).x, away = l < 0.0 ? -1.0 : 1.0, r = geo_r(abs(l));
+	vec3 to = -away * vec3(EYE(1, v).x, EYE(2, v).x, EYE(3, v).x);
+	if (to.z >= 0.0 || any(lessThan(f.ends * away, vec4(0.0)))) return false;
+	// where its corners are a metre ahead (its far side is the wider, so all four), and what is nearest to the throat's middle
+	vec2 c = to.xy / -to.z, least = vec2(1e9), most = vec2(-1e9), q = vec2(1e9);
+	[[dont_unroll]] for (uint k = 0u; k < 4u; k++) {
+		ivec2 past;
+		vec3 d = fov_corner(vec2(8u * (xy + uvec2(k & 1u, k >> 1))), v, past);
+		d.xy /= -d.z;
+		least = min(least, d.xy);
+		most = max(most, d.xy);
+		if (distance(d.xy, c) < distance(q, c)) q = d.xy;
+	}
+	vec3 in_ = vec3(clamp(c, least, most), -1.0), at = vec3(q, -1.0);
+	#define LINE_PAST(d) (r * length(cross(d, to)) / length(d) - g_prof2.z)
+	return dot(in_, to) > 0.0 && LINE_PAST(in_) < LINE_PAST(at) * exp(-line_bow(tile_ends(f.more)) * sqrt(g_prof2.z / g_prof.y));
+}
+// At which half turns a tile may show a line, a bit each; and LINE_RING
 uint line_turns(uvec2 xy, uint v) {
 	uvec4 at = line_corners(xy, v);
 	LineTile f = line_tile(at);
-	bool ring = line_ring(f.ends);
+	bool ring = line_ring(f.ends) || line_ring_in(f, xy, v);
 	float turned = line_turned(f);
 	uint turns = 0u;
 	for (uint turn = 0u; turn < uint(LINE_TURNS); turn++) {
@@ -485,7 +507,7 @@ uint line_turns(uvec2 xy, uint v) {
 	if (fovp.pic.w >= ALONE) turns = (1u << LINE_TURNS) - 1u;
 	vec3 mid, d1, d2, d3, d4;
 	if (turns != 0u && tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4)) turns = 0u;
-	return turns;
+	return ring && turns != 0u ? turns | LINE_RING : turns;
 }
 void main() {
 	line_adds_none();
@@ -493,7 +515,7 @@ void main() {
 	uvec2 nt = line_tiles_n(v), xy = uvec2(t % nt.x, t / nt.x);
 	if (t < nt.x * nt.y) turns = line_turns(xy, v);
 	if (turns != 0u) {
-		list = uint(bitCount(turns)) - 1u;
+		list = uint(bitCount(turns & (LINE_RING - 1u))) - 1u;
 		at = atomicAdd(s_adds[list], 1u);
 	}
 	line_add(0u, LINE_TILE_LISTS, true);
@@ -555,7 +577,8 @@ uvec4 line_kept(uvec2 xy, uint v, uint may, out uint own) {
 	// at how many half turns all of them cross
 	float met = min(tile_ends(abs(f.ends)).x, min(line_met_by(beside), line_met_by(over))) - 1.0;
 	float turned = line_turned(f);
-	bool unknown = line_ring(f.ends) || turned > 1.0;
+	bool unknown = (may & LINE_RING) != 0u || turned > 1.0;
+	may &= LINE_RING - 1u;
 	own = 0u;
 	for (uint turns = may; turns != 0u; turns &= turns - 1u) {
 		uint turn = uint(findLSB(turns));

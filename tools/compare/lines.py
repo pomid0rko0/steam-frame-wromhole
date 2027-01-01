@@ -118,7 +118,7 @@ class Shown:
 
     def __init__(self, back, far, hidden=None, backwards=False):
         # (the crossings under the floor too: a texel is as wide next to it, where a neighbour's ray has met it before)
-        size, cross = back.px.size, back.past()
+        size, cross = back.px.size, back.floorless()
         # How much of a texel, and the colour of that (linear, times how much), as each of tried: only what must be seen is ever asked for as any but the first. In few bytes, and in the
         # end only of the texels (at) that show any: CI's machine judges eight pictures at once, and dies where they take 2 GB each
         tried = TRIED[:1] if hidden or backwards else TRIED
@@ -235,13 +235,13 @@ class Shown:
         for k, colour in ((2, DARK), (3, np.minimum(1.1 * high, 1.0)), (4, 0.9 * np.minimum(low, high))) if len(self.covers) > 1 else ():
             self.covers[k, i], self.sums[k, i] = more, more[:, None] * colour
 
-    def range(self, back, colour):
-        """What the picture's pixels may be at the least and at the most with the lines over those colours (sRGB) [H, W, 6]: each texel as any of TRIED."""
-        colour = np.minimum(colour, 1.0)
-        least, most = np.array(colour), np.array(colour)
+    def range(self, back, low, high):
+        """What the picture's pixels may be at the least and at the most with the lines over colours from low to high (linear) [H, W, 6], sRGB: each texel as any of TRIED."""
+        low, high = (np.minimum(q, 1.0) for q in (low, high))
+        least, most = np.array(low), np.array(high)
         for k in range(len(self.covers)):
-            one = self.lined(colour, k)
-            least[self.at], most[self.at] = (one, one) if k == 0 else (np.minimum(least[self.at], one), np.maximum(most[self.at], one))
+            a, b = self.lined(low, k), self.lined(high, k)
+            least[self.at], most[self.at] = (a, b) if k == 0 else (np.minimum(least[self.at], a), np.maximum(most[self.at], b))
         return np.concatenate([back.mix(least), back.mix(most)], -1)
 
     def lined(self, colour, k):

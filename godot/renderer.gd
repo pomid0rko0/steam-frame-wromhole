@@ -146,6 +146,21 @@ func _setup_materials() -> void:
 		beam_mats.append(m)
 	foveation.sample_mats = [floor_mat, ball_mat, cube_mat, beam_mats[0], beam_mats[1]]
 	foveation.sample_mats.append_array(zone_mats + scene_mats)
+	for m: ShaderMaterial in materials():
+		if m.shader not in with_lines:
+			var sh := Shader.new()
+			sh.code = m.shader.code.replace("shader_type spatial;", "shader_type spatial;\n#define LINES")
+			with_lines[m.shader] = sh
+			without_lines[sh] = m.shader
+	_choose_programs(true)
+
+
+## The bodies and the beams drawn by the programs that ask whether a field line is before them, or by those that do not (behind.gdshaderinc).
+func _choose_programs(lines: bool) -> void:
+	var others := with_lines if lines else without_lines
+	for m in materials():
+		if m.shader in others:
+			m.shader = others[m.shader]
 
 
 func _ready() -> void:
@@ -212,13 +227,14 @@ func _ready() -> void:
 		_beam_params(hand)
 
 
-## Warm up the beams and the zone's meshes at startup. Compiling a pipeline at first use can
-## stall a frame and leave SteamVR running at half rate.
+## Warm up the beams and the zone's meshes at startup, by the programs with the field lines and then by those without. Compiling
+## a pipeline at first use can stall a frame and leave SteamVR running at half rate.
 func _process(_delta: float) -> void:
 	_zone_commands()
 	if _warm > 0:
 		_warm -= 1
 		_zone_visible()
+		_choose_programs(_warm > WARM or (_warm == 0 and gravity_view == 2))
 		if _warm == 0:
 			for k in beams.size():
 				beams[k].visible = _beam_on[k]
@@ -247,7 +263,11 @@ func _zone_commands() -> void:
 # Black over the view (dark.gdshader), over everything: the menu too
 const DARK_SHADER := preload("res://shaders/dark.gdshader")
 var _dark: MeshInstance3D
-var _warm := 3                  # frames left drawing the beams and the zone's meshes (_process)
+const WARM := 2                 # frames by each of their programs
+var _warm := 2 * WARM + 1       # frames left drawing the beams and the zone's meshes (_process)
+# The programs of materials() for while the field lines are shown, by those for while they are not, and back (_choose_programs)
+var with_lines: Dictionary[Shader, Shader] = {}
+var without_lines: Dictionary[Shader, Shader] = {}
 # the tail's strips (Foveation.render_tail), else one band; the speed check compares (bench.gd)
 var tail_strips := true:
 	set(v):
@@ -555,21 +575,23 @@ func _lens_statics() -> void:
 
 
 ## The lens list: the static objects shown (show_scene) and the toys out in each universe (rows of
-## four as lens.gdshaderinc takes them), A's then B's.
+## four as lens.gdshaderinc takes them), A's then B's, each universe's by nearness (_nearest_first).
 func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> void:
 	var na := int(lens_static_n.x)
 	var shown := lens_static.duplicate() if statics.is_empty() or statics[0].visible else PackedVector4Array()
 	for i in range(0, shown.size(), 4):
 		shown[i].z -= space.lift
-	var rows := shown.slice(0, 4 * na)
-	rows.append_array(toys_a)
+	var rows := _nearest_first(shown.slice(0, 4 * na) + toys_a)
 	var ca := rows.size() / 4
-	rows.append_array(shown.slice(4 * na))
-	rows.append_array(toys_b)
-	var total := rows.size() / 4
-	var cb := total - ca
-	rows.resize(4 * LENS_MAX)
+	rows.append_array(_nearest_first(shown.slice(4 * na) + toys_b))
 	_lens_toys = [toys_a, toys_b]
+	give_lens(rows, Vector2(ca, rows.size() / 4 - ca))
+
+
+## Rows of four, counts.x of A's bodies and counts.y of B's after them, to the passes that draw them, in the order they are given in
+func give_lens(rows: PackedVector4Array, counts: Vector2) -> void:
+	var total := rows.size() / 4
+	rows.resize(4 * LENS_MAX)
 	# lens_cull: four bodies to four rows, their x, y, z and reaches (bodies past the count none)
 	var cull := PackedVector4Array()
 	cull.resize(LENS_MAX)
@@ -582,7 +604,23 @@ func _upload_lens(toys_a: PackedVector4Array, toys_b: PackedVector4Array) -> voi
 		cull[g + 1] = Vector4(a.y, b.y, c.y, d.y)
 		cull[g + 2] = Vector4(a.z, b.z, c.z, d.z)
 		cull[g + 3] = Vector4(a.w, b.w, c.w, d.w)
-	foveation.set_lens(rows, cull, Vector2(ca, cb))
+	foveation.set_lens(rows, cull, counts)
+
+
+## Rows of four of the lens list, the nearest to the throat's centre first. Light leaves the throat outward, so it mostly meets them in this order, and the passes begin
+## with it (foveation.gdshaderinc, Walk). In another order they begin a texel anew more often, and not every texel is quite the same: a nearer body that takes less than a
+## fiftieth of one from those before it is not worth that, and at the ends of an arc what two share of a texel is told by the one drawn last. That is the thousandth texel, by
+## a few hundredths of it (nearer_hides_test.gd), and yet a picture may not go by the order in which toys are picked up: so it is told by where the bodies are.
+static func _nearest_first(rows: PackedVector4Array) -> PackedVector4Array:
+	var order := PackedVector4Array()
+	for i in range(0, rows.size(), 4):
+		var c := rows[i]
+		order.append(Vector4(Vector3(c.x, c.y, c.z).length_squared(), c.x, c.y, i))
+	order.sort()
+	var out := PackedVector4Array()
+	for o in order:
+		out.append_array(rows.slice(int(o.w), int(o.w) + 4))
+	return out
 
 
 ## A ball round body i of the lens list (rows of four, lens.gdshaderinc), its radius in w: a
@@ -673,8 +711,8 @@ func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
 	foveation.gravity = gravity_view > 0
 	field_lines.enabled = gravity_view == 2
-	for m in foveation.sample_mats:
-		m.set_shader_parameter("behind_lines", gravity_view == 2)
+	if _warm == 0:
+		_choose_programs(gravity_view == 2)
 	Journal.line("gravity view: ", GRAVITY_VIEWS[gravity_view])
 
 

@@ -4,19 +4,21 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, up to 40 m over the floor and under it, places in and round the curved zone, a third of them all but in the field lines' plane, ways to look and toys strewn in the flat
 ## universes, by their seed, with foveation and without. Both eyes' pictures and ways are the ones of Foveation.Shows.ALONE, where every texel's own
-## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, and the field lines are looked for in every tile.
+## ray looks, and searches for the floor in the zone wherever its turn does not rule that out, where every tile is asked for all the bodies past the zone (NEAR),
+## and the field lines are looked for in every tile.
 ## In a quarter of the cases a part of each picture is hidden, as the lenses do it, by a black mesh like the runtime's (OpenXRVisibilityMask): the tiles wholly
-## under it are left out (Foveation.set_hidden), and next to it nothing may be missing.
+## under it are left out (Foveation.set_hidden; ALONE leaves none out), and next to it nothing may be missing.
 
 const U := preload("res://tests/util.gd")
 const CASES := 80
 # And those that other seeds found, by where rng stood, and apart if it had a say: the field lines' squares were left out where a tile has the throat's middle, at its edge and beside it (3 and 1 m), in a throat 7 m wide
 # with a bend of 24 cm; an arm-thin one had no field; one has a line past the picture's edge, over texels that no ray writes; one the ring of light in the next tile;
 # and three have the head on the floor by the lines' plane, with the throat's middle 9, 9 and 43 m under it, where a tile's corners do not agree which way round the light comes;
-# one has the line on the axis in a tile whose corners all are under the centre, in a throat of 8 cm. A third number: with a hidden part
+# one has the line on the axis in a tile whose corners all are under the centre, in a throat of 8 cm; and one a throat as
+# narrow from 22 m, all within a tile. A third number: with a hidden part
 const FOUND: Array[Array] = [[3158136088454095064], [6332458561664114172], [-3868577609398324083], [-4723882359865033826], [-4672353013365679813], [-1293867932801120736],
 		[-8639280352915460111, -3161076771826304589], [7780685364240356352, -3059581927445700958], [-929121771553017370, 7333110269365247299],
-		[5250241631265432691, 8461142219371294564, 1]]
+		[5250241631265432691, 8461142219371294564, 1], [-9025143024577144092, 2715600187067760884]]
 # Not yet among them: 8395661252704771454, a throat of 0.25 m with a bend of 10 m. By its middle there are lines where none should be, with any choice of tiles: the field itself is wrong where
 # the bend is 17 times as wide as the throat and more (issue #424)
 const SIZE := 480                          # an eye's pixels across
@@ -24,6 +26,10 @@ const WAIT := 4                            # frames until a picture shows what w
 const SPECK := 0.1                         # a pixel this far off shows something else
 const SPECKS := 2                          # pixels so in a picture, at most: none in 640 pictures of other seeds, but an edge finer than a
                                            # pixel (the sun's) may round to the other side
+# And of that against the one with the rings of bodies worked out texel by texel, in the app's throat (_own): the edge of a crate that ends in a texel four at once make up to a
+# fifth fainter, a body they lose is gone; and a texel half of which a body covers may be as far off as that or as what is behind it
+const SPECK_OWN := 0.25
+const WAYS_OWN := 20
 
 var main: Main
 var hmd
@@ -45,6 +51,8 @@ var name := ""
 var worst := 0
 var worst_way := 0
 var past_edge := Vector2i.ZERO             # texels past the pictures' edges, not compared, and those compared
+var worst_own := 0                          # and those of the rings by fours
+var worst_way_own := 0
 
 
 func _initialize() -> void:
@@ -83,6 +91,13 @@ func _unit4(n: Vector3) -> Vector4:
 	var b := n.cross(a)
 	var u := Vector3(rng.randfn(), rng.randfn(), rng.randfn())
 	return Vector4(u.x, 0, 0, 0) + Vector4(0, a.x, a.y, a.z) * u.y + Vector4(0, b.x, b.y, b.z) * u.z
+
+
+## Whether it is the app's throat, whatever its length. There the picture of Foveation.Shows.ALONE is compared with the one of SINGLES, where the bodies' rings are
+## worked out for each texel by itself too, not for four at once: how light turns from one of them to the next is taken by a law that holds by the photon sphere
+## of such a throat, but by that of one as thin as an arm with a bend as wide as a house only next to it.
+func _own() -> bool:
+	return main.space.fillet == Main.FILLET
 
 
 func _arrange() -> void:
@@ -130,11 +145,11 @@ func _arrange() -> void:
 		l = (sp.L + at.length() - sp.Rout) * (1.0 if apart.randf() < 0.5 else -1.0)
 		n = at.normalized()
 	var f := WormholeSpace.orthonormalize([_unit4(n), _unit4(n), _unit4(n)])
-	# toys near the throat, down to a texel wide
+	# toys near the throat, half of them right by the zone, down to a texel wide
 	var pos := PackedVector4Array()
 	var col := PackedVector4Array()
 	for i in rng.randi_range(0, 8):
-		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.5 + 4.0 * rng.randf())
+		var at := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized() * (sp.Rout + 0.05 + 4.5 * rng.randf() ** 2)
 		pos.append(Vector4(at.x, at.y, at.z, sp.h * (1.0 if rng.randf() < 0.5 else -1.0)))
 		col.append(Vector4(rng.randf(), rng.randf(), rng.randf(), exp(rng.randf_range(log(0.02), log(0.4)))))
 	main.renderer.set_objects(pos, col)
@@ -201,17 +216,6 @@ func _mask(reach: float) -> void:
 	main._take_vis_mask()
 
 
-## Each eye's texels (Foveation._tex), four floats each, the way last
-func _ways() -> Array[PackedFloat32Array]:
-	var fov := main.foveation
-	var out: Array[PackedFloat32Array] = []
-	for i in 2:
-		var img := Image.create_from_data(fov._n.x, fov._n.y, false, Image.FORMAT_RGBAH, RenderingServer.get_rendering_device().texture_get_data(fov._tex, i))
-		img.convert(Image.FORMAT_RGBAF)
-		out.append(img.get_data().to_float32_array())
-	return out
-
-
 func _clear() -> void:
 	RenderingServer.get_rendering_device().texture_clear(main.foveation._tex, Color(0.0, 0.0, 0.0, UNWRITTEN), 0, 1, 0, 2)
 
@@ -247,14 +251,48 @@ func _ways_off(i: int, a: PackedFloat32Array, b: PackedFloat32Array) -> Vector4i
 			if b[k] == UNWRITTEN:
 				out.y += 1
 				continue
-			# (no line is drawn in a tile under the hidden part, though its floor or sky may be)
-			if mask.visible and a[k] < 0.0 and b[k] > 0.0:
-				continue
 			var near := minf(a[k], b[k])
 			out.x += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
 	if lost > 0:
 		U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written by a ray each" % lost)
 	return out
+
+
+## What was shown last against these pictures of the same: at most SPECKS pixels more than speck off, and `most` texels that hold another way.
+func _compare(whole: Array, whole_ways: Array, what: String, speck: float, most: int) -> void:
+	for i in 2:
+		var who := "%s, eye %d%s" % [name, i, what]
+		var m: Dictionary = whole[i].compute_image_metrics(shown[i], false)
+		var specks := 0
+		if m.max > speck * 255.0:
+			var a: PackedByteArray = whole[i].get_data()
+			var b: PackedByteArray = shown[i].get_data()
+			for k in range(0, a.size(), 3):
+				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > speck * 255.0)
+		if specks > SPECKS:
+			var out := OS.get_environment("OUT")
+			if out != "":
+				U.save(shown[i], "%s/floor_tiles_%d_%d.png" % [out, case, i])
+				U.save(whole[i], "%s/floor_tiles_%d_%d_alone.png" % [out, case, i])
+			U.check(who, false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
+		var off := _ways_off(i, whole_ways[i], ways[i])
+		# (under the hidden part the texture has the floor and no bodies or lines, or nothing: what is seen next to it the pixels say)
+		if mask.visible and what == "":
+			off.x = 0
+		if off.x > most:
+			U.check(who, false, "%d of the texels compared hold another way" % off.x)
+		if what != "":
+			worst_own = maxi(worst_own, specks)
+			worst_way_own = maxi(worst_way_own, off.x)
+			continue
+		worst = maxi(worst, specks)
+		past_edge += Vector2i(off.w, off.z)
+		worst_way = maxi(worst_way, off.x)
+		if mask.visible:
+			var n: Vector2i = left_out.get(main.foveation.level, Vector2i.ZERO)
+			left_out[main.foveation.level] = n + Vector2i(off.y, off.z)
+		elif off.y > 0:
+			U.check(who, false, "%d of the texels compared not written" % off.y)
 
 
 func _process(_delta: float) -> bool:
@@ -268,45 +306,32 @@ func _process(_delta: float) -> bool:
 	if frames < WAIT:
 		return false
 	frames = 0
-	if main.foveation.shows == Foveation.Shows.PICTURE:
-		shown = _eyes()
-		ways = _ways()
-		main.foveation.shows = Foveation.Shows.ALONE
-		return false
-	var whole := _eyes()
-	var whole_ways := _ways()
+	# The picture against the one of every texel's own ray, and in the app's throat that against the one whose rings are worked out texel by texel too
+	var eyes := _eyes()
+	var their := U.lens_texels(main)
+	match main.foveation.shows:
+		Foveation.Shows.PICTURE:
+			main.foveation.shows = Foveation.Shows.ALONE
+			shown = eyes
+			ways = their
+			return false
+		Foveation.Shows.ALONE:
+			_compare(eyes, their, "", SPECK, SPECKS)
+			if _own():
+				main.foveation.shows = Foveation.Shows.SINGLES
+				shown = eyes
+				ways = their
+				return false
+		_:
+			_compare(eyes, their, ", its rings by fours", SPECK_OWN, WAYS_OWN)
 	main.foveation.shows = Foveation.Shows.PICTURE
-	for i in 2:
-		var m := whole[i].compute_image_metrics(shown[i], false)
-		var specks := 0
-		if m.max > SPECK * 255.0:
-			var a := whole[i].get_data()
-			var b := shown[i].get_data()
-			for k in range(0, a.size(), 3):
-				specks += int(maxi(absi(a[k] - b[k]), maxi(absi(a[k + 1] - b[k + 1]), absi(a[k + 2] - b[k + 2]))) > SPECK * 255.0)
-		if specks > SPECKS:
-			var out := OS.get_environment("OUT")
-			if out != "":
-				U.save(shown[i], "%s/floor_tiles_%d_%d.png" % [out, case, i])
-				U.save(whole[i], "%s/floor_tiles_%d_%d_alone.png" % [out, case, i])
-			U.check("%s, eye %d" % [name, i], false, "%d pixels show something else, rms %.2f of 255" % [specks, m.root_mean_squared])
-		worst = maxi(worst, specks)
-		var off := _ways_off(i, whole_ways[i], ways[i])
-		past_edge += Vector2i(off.w, off.z)
-		if mask.visible:
-			var n: Vector2i = left_out.get(main.foveation.level, Vector2i.ZERO)
-			left_out[main.foveation.level] = n + Vector2i(off.y, off.z)
-		elif off.y > 0:
-			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written" % off.y)
-		if off.x > SPECKS:
-			U.check("%s, eye %d" % [name, i], false, "%d of the texels compared hold another way" % off.x)
-		worst_way = maxi(worst_way, off.x)
 	_next()
 	if case < cases:
 		return false
 	if cases > CASES:
 		U.check("tiles under the hidden part are left out, whatever the foveation", left_out.size() == 3 and left_out.values().all(func(n: Vector2i) -> bool:
 			return n.x > 0.02 * n.y), "texels, of those compared: %s" % left_out)
-	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off; %d texels compared, %d more past the pictures' edges" % [cases, worst, worst_way, past_edge.y, past_edge.x])
+	U.check("the pictures are those of a ray a texel", true, "%d cases, at most %d pixels and %d ways off; rings by fours, %d and %d; %d texels compared, %d more past the pictures' edges" % [cases,
+			worst, worst_way, worst_own, worst_way_own, past_edge.y, past_edge.x])
 	U.finish(self, hmd)
 	return true
