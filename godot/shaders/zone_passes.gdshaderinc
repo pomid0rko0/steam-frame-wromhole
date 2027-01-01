@@ -664,7 +664,7 @@ bool stretch_get(uint n) {
 	// (the piece may end short of the body)
 	float short_ = winds ? 0.0 : max(min(ROW(3u).w, min(ROW(8u).w, ROW(13u).w)) - q.slack, 0.0);
 	ends_short = short_ > 0.0;
-	// (Then not even for Shows.ALONE: past what is known of the way its polynomials go anywhere, and into the body too. So it is if of all its rays what is known is before the piece begins or after it
+	// (Then not even for Shows.CELLS: past what is known of the way its polynomials go anywhere, and into the body too. So it is if of all its rays what is known is before the piece begins or after it
 	// ends, by the metres: one of them may be a turn from the others there)
 	metres = vec3(ROW(0u).w, ROW(5u).w, ROW(10u).w);
 	vec3 known = 1.2 * vec3(ROW(1u).w, ROW(6u).w, ROW(11u).w) + 0.01 + 1e-3 * metres, begins = vec3(ROW(4u).x, ROW(9u).x, ROW(14u).x), ends = vec3(ROW(4u).y, ROW(9u).y, ROW(14u).y);
@@ -693,7 +693,7 @@ bool stretch_get(uint n) {
 	come_by = turns > 0.0 ? off / further : vec3(0.0);
 	float low = min(come_by.x, min(come_by.y, come_by.z)), high = max(come_by.x, max(come_by.y, come_by.z)), strip = turns > 0.0 ? reach / turns : 0.0, gap = 2.0 * half_ * (1.0 - 2.0 * strip) / max(high - low, 1e-3);
 	vec2 from_to = vec2(ceil(low - strip - 0.03 * vary / max(turns, 1e-9)), floor(high + strip + 0.03 * vary / max(turns, 1e-9)));
-	if (others && turns > 0.0 && !spins && fovp.pic.w != ALONE && dot(to_eye, to_eye) > q.reach * q.reach && from_to.y - from_to.x < 63.0 && gap * 2.0 * q.round_ * geo_sincos(middle).x > ZONE_CELL_PX * FOV_PIXEL * FOV_PIXEL) {
+	if (others && turns > 0.0 && !spins && fovp.pic.w != CELLS && dot(to_eye, to_eye) > q.reach * q.reach && from_to.y - from_to.x < 63.0 && gap * 2.0 * q.round_ * geo_sincos(middle).x > ZONE_CELL_PX * FOV_PIXEL * FOV_PIXEL) {
 		first_turn = from_to.x;
 		strips = uint(clamp(from_to.y - from_to.x + 1.0, 1.0, 64.0));
 		others = false;
@@ -769,7 +769,7 @@ bool strip_get(float turn) {
 	bow_ = 0.03 * vary;
 	// In a plane turned round by an angle of cosine cs the way goes by share (1 - cs) nearer: so of all planes no ray comes to the body but those that are between nought and share off, or within reach of that
 	vec3 off = by - turn * pitch;
-	vec2 xs = others || spins || fovp.pic.w == ALONE ? vec2(-1.0, 1.0) : zone_within(off.x - 0.5 * share.x, off.y - 0.5 * share.y, off.z - 0.5 * share.z, reach + bow_ + 0.5 * min(abs(share.x) + abs(share.y) + abs(share.z), q.side));
+	vec2 xs = others || spins || fovp.pic.w == CELLS ? vec2(-1.0, 1.0) : zone_within(off.x - 0.5 * share.x, off.y - 0.5 * share.y, off.z - 0.5 * share.z, reach + bow_ + 0.5 * min(abs(share.x) + abs(share.y) + abs(share.z), q.side));
 	if (xs.x > xs.y) return false;
 	xs = clamp(xs + vec2(-0.01, 0.01), -1.0, 1.0);
 	x = 0.5 * (xs.x + xs.y);
@@ -869,7 +869,7 @@ vec2 edge_within(Edge e, vec2 at) {
 }
 void main() {
 	uint n = 64u * LIST_GROUP + gl_LocalInvocationIndex;
-	if (fovp.pic.w == ALONE || n >= min(zn.list[3], uint(fovp.room.z)) || !stretch_get(n)) return;
+	if (fovp.pic.w == CELLS || n >= min(zn.list[3], uint(fovp.room.z)) || !stretch_get(n)) return;
 	float inner = 0.95 * zone_size(body_), quarter = 0.25 * float(WALL_ROUND);
 	vec2 all_ = of_span.x + vec2(-1.0, 1.0) * of_span.y;
 	float size = 1.001 * zone_size(body_);
@@ -926,7 +926,7 @@ shared uint said[8];            // which places have one, of each list: two word
 shared uint all_places, cells_at[4], cells_fit[4];
 void main() {
 	uint lane = gl_LocalInvocationIndex, listed_ = min(zn.list[3], uint(fovp.room.z)), group_at = 64u * LIST_GROUP;
-	bool alone = fovp.pic.w == ALONE;
+	bool alone = fovp.pic.w == CELLS;
 	if (gl_GlobalInvocationID.x + gl_GlobalInvocationID.y == 0u) atomicMax(most_stretches, zn.list[3]);
 	if (group_at >= listed_) return;
 	// (the first round is the stretches'; one loop, as what both ask is most of the program, and twice that would not be in the GPU's cache)

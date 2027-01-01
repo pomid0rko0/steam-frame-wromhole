@@ -7,6 +7,8 @@ extends SceneTree
 ## without it with the floor's gravity and the field lines. What draws them is told of the throat as the app starts and
 ## again whenever it changes. Whether it is right too the stereo test says, whose places start with a kept throat
 ## (tests/curved_check.gd).
+## And by then it has compiled all that showing the field lines takes: a pipeline compiled while they are switched on could hold a
+## frame up and leave SteamVR at half the rate.
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(256, 256)
@@ -37,11 +39,13 @@ func _initialize() -> void:
 func _run() -> void:
 	U.keep_throat(Main.LENGTH, Main.LIFT)
 	await _start()
+	await _lines_ready()
 	var changed := []
 	var told := []
 	for kept: Array in KEPT:
 		main.set_length(kept[0])
 		main.set_lift(kept[1])
+		main.set_gravity_view(0)
 		told.append(_told())
 		changed.append(await _look(true))
 	for k in KEPT.size():
@@ -75,6 +79,24 @@ func _frames(n: int) -> void:
 		await process_frame
 
 
+## The bodies, in the curved zone, and a beam are seen before the field lines are switched on over them for the first time.
+func _lines_ready() -> void:
+	main.set_length(KEPT[0][0])
+	main.set_lift(KEPT[0][1])
+	_stand(PLACES[2])
+	await _frames(2 * SETTLE)
+	var before := FrameRate.compilations()
+	var plain := main.renderer.materials().map(func(m: ShaderMaterial) -> Shader: return m.shader)
+	main.set_gravity_view(2)
+	await _frames(2 * SETTLE)
+	var other := main.renderer.materials().filter(func(m: ShaderMaterial) -> bool: return m.shader not in plain)
+	U.check("the field lines switched on: all they may hide is drawn by other programs", other.size() == plain.size(), "%d of %d" % [other.size(), plain.size()])
+	U.check("... and they were compiled at the start", FrameRate.compilations() == before, "%d new" % (FrameRate.compilations() - before))
+	main.set_gravity_view(0)
+	var again := main.renderer.materials().map(func(m: ShaderMaterial) -> Shader: return m.shader)
+	U.check("... and off: by those that cost no more than if there were none", again == plain)
+
+
 ## What each material and compute pass has of the throat. One the change leaves out may spoil none of the pictures here:
 ## the field lines' height, where the floor hides them.
 func _told() -> Dictionary:
@@ -83,8 +105,7 @@ func _told() -> Dictionary:
 	for i in materials.size():
 		var has := ["g_space", "g_tabx"].map(materials[i].get_shader_parameter)
 		out["%s %d" % [materials[i].shader.resource_path.get_file(), i]] = has
-	for pass_: CompositorEffect in [main.foveation, main.renderer.field_lines]:
-		out[pass_.get_script().resource_path.get_file()] = [pass_._space, pass_._tabx]
+	out["foveation.gd"] = [main.foveation._space, main.foveation._tabx]       # (the field lines take them from it)
 	return out
 
 
@@ -95,8 +116,6 @@ func _look(parts: bool) -> Dictionary:
 	for gravity in [false, true]:
 		main.set_gravity_view(2 if gravity else 0)
 		main.foveation.set_level(0 if gravity else Menu.DEFAULT_FOVEATION)
-		while main.renderer.lines_stale():
-			await process_frame
 		for place: Array in PLACES:
 			_stand(place)
 			var eyes: Array[Image] = await _eyes()

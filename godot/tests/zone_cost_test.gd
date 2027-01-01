@@ -70,7 +70,7 @@ func _run() -> void:
 		RenderingServer.call_on_render_thread(_count)
 		work.append(await counted)
 	# (and with no cell left out, which only the headset would notice in the game, the numbers do not pass)
-	main.foveation.shows = Foveation.Shows.ALONE
+	main.foveation.shows = Foveation.Shows.CELLS
 	for i in SETTLE:
 		await process_frame
 	RenderingServer.call_on_render_thread(_count)

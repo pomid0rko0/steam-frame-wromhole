@@ -241,7 +241,9 @@ uint zone_round(float lift, float r, float up, vec4 of) {
 const int ZONE_PLACES = 6, ZONE_CLOSER = 34;
 bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float winds, vec4 w, float len, float room, inout float n, inout float last, out float t) {
 	const float each = 2.2 / float(ZONE_PLACES - 1);
-	float s = abs(size), start = (max(m.y, 0.0) - m.x) / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, over_best = 0.0, lowest = -1e20, highest = -1e20, under_highest = 0.0, a = 0.0, b = 0.0, next = 0.0;
+	float s = abs(size), start = (max(m.y, 0.0) - m.x) / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, lowest = -1e20, highest = -1e20, sure = 1e20, a = 0.0, b = 0.0, next = 0.0;
+	// (surely within the body on a turn is by a micron, or some turns)
+	float hair = clamp(1e-6 / abs(winds), 0.02, 4.0);
 	vec4 per = winds * w, bend = abs(a2) + 3.3 * abs(a3);
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
 	// of a place: how low its lower side is, or if it is not in the body there, how far over the upper one; how fast that goes; which of the two it is, 1 or -1; and how far below that line
@@ -283,8 +285,9 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 			before = line;
 		} else at = line;
 		if (in_) {
-			if (low < best) { best = low; over_best = up; }
-			if (up > highest) { highest = up; under_highest = low; }
+			best = min(best, low);
+			highest = max(highest, up);
+			if (ceil(low + hair) + hair <= up) sure = min(sure, ceil(low + hair));
 		}
 		if (i < ZONE_PLACES - 1) continue;
 		if (at.y > 0.0) { b = next; to = at; }
@@ -305,9 +308,7 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 	if (best > 1e19) return false;
 	t = 0.5 * (a + b);
 	n = max(n, ceil(min(best, lowest) - 0.02));
-	// (and the last is the first that it is surely within the body on, by a micron or some turns)
-	float hair = clamp(1e-6 / abs(winds), 0.02, 4.0), within_ = ceil(best + hair), later = ceil(under_highest + hair);
-	last = min(last, max(within_ + hair <= over_best ? within_ : (later + hair <= highest ? later : floor(highest) + 1.0), n));
+	last = min(last, max(min(sure, floor(highest) + 1.0), n));
 	return n <= last;
 }
 

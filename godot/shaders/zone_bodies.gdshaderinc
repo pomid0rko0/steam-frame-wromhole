@@ -2,7 +2,7 @@
 // that know which turn of the cylinder they show and those that do not (zone_balls.gdshader, zone_balls_turns.gdshader), each with a program that knows which (ZONE_CUBE, ZONE_KNOWN, ZONE_SEARCH). In one the pixels took a ninth longer on the headset, and past some four thousand
 // words of it (16 KB) half as long again: a core keeps no more of it at hand. Each pixel finds its ray's way next to the
 // body, and where that enters it (zone_cell.gdshaderinc). At the depth of the light's way there, so that these and the
-// bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture (behind.gdshaderinc).
+// bodies seen straight hide one another by the pixel. What the floor's quad shows nearer hides them by its texture, and a field line before them is mixed over them (behind.gdshaderinc).
 // The mesh (Renderer._cells_mesh): ZONE_QUADS cells an instance, VERTEX.x the corner, VERTEX.y which of them.
 
 #include "res://shaders/geo_uniforms.gdshaderinc"
@@ -137,14 +137,20 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
+	mediump vec4 line;
+#ifdef LINES
+	// (a line may be before what nothing else in the texture is)
+	{
+#else
 	if (way > uintBitsToFloat(v_goes.w)) {
+#endif
 		// Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor.
 		// (To the eye's other side the way goes round the other way)
 		float side_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
 		vec4 at = p + c;
 		int floor_ = zone_floor(g_lift, dot(en, up), side_ * dot(t, up), vec2(dot(at, en), side_ * dot(at, t)), v_light.w, turn);
 		if (floor_ == 2) discard;
-		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way);
+		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way, line);
 		if (hidden.x || hidden.y && floor_ == 1) discard;
 	}
 	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
@@ -152,5 +158,8 @@ void fragment() {
 	// (a pixel takes less the farther off the picture's middle: by the cosine across to there, by its square along)
 	ALBEDO = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
 			zone_goes(vec3(goes, goes_z.x), vec3(goes_by, goes_z.y), place, turn, spread), pixel * -ray.z * sqrt(-ray.z));
+#ifdef LINES
+	ALBEDO = ALBEDO * (1.0 - line.a) + line.rgb;
+#endif
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way);
 }

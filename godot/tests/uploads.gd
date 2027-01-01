@@ -54,9 +54,8 @@ func _throat(name: String) -> Dictionary:
 	var a: Vector4 = got.g_space[0]
 	var b: Vector4 = got.g_space[1]
 	var x: Vector4 = got.g_tabx
-	for fx in [main.renderer.foveation, main.renderer.field_lines]:
-		if fx._space != got.g_space or fx._tabx != x:
-			other.append(fx.get_script().resource_path.get_file())
+	if main.renderer.foveation._space != got.g_space or main.renderer.foveation._tabx != x:       # (the field lines take them from it)
+		other.append("foveation.gd")
 	U.check("%s: every material and pass has the same space" % name, other.is_empty(), ", ".join(other))
 	var tab: Image = (got.g_tab as Texture2D).get_image()
 	U.check("%s: the table keeps float32" % name, tab.get_format() == Image.FORMAT_RGBAF, "image format %d" % tab.get_format())

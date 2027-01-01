@@ -43,9 +43,9 @@ const LAYOUT: Dictionary = preload("res://inputs.json").data.layout
 
 var level := 0                      # 0: off, else LEVELS' index + 1
 var show := false                   # the coarse texels tinted by their size
-# What the tests ask for: the picture; a ray for every texel, none taken from a tile's first; so for the bodies' rings too; then
+# What the tests ask for: the picture; of the bodies in the zone every cell, none left out; a ray for every texel, none taken from a tile's first; so for the bodies' rings too; then
 # instead of the colours where each texel's pixel is, or blue where its ray goes through the curved zone and black elsewhere
-enum Shows {PICTURE, ALONE, SINGLES, PLACES, LENS}
+enum Shows {PICTURE, CELLS, ALONE, SINGLES, PLACES, LENS}
 var shows := Shows.PICTURE
 # The tiles of 8 x 8 texels there are, both eyes', from which on SORT has wide ones probed, and those whose rays need no search for the floor in the zone.
 # Such a ray is so cheap that in a small texture the probes, and the passes that wait for them, take longer than all of its rays. The headset's has 19602
@@ -67,6 +67,8 @@ var warp_tex := Texture2DRD.new()
 var cells_tex := Texture2DRD.new()  # the bodies' cells, for zone_bodies.gdshaderinc, and the ways they are of
 var ways_tex := Texture2DRD.new()
 var halves_tex := Texture2DRD.new()
+var line_tex := Texture2DArrayRD.new()
+var line_cover: RID                 # line_tex's, rg32f, a layer per eye: what FieldLines draws into each texel (field_lines.gdshaderinc's line_img)
 
 ## An eye sees another part of the plane ahead than at the last time, or it is the first: what the lenses hide of it may be another too (set_hidden).
 signal picture_moved
@@ -307,8 +309,9 @@ func _make(n: Vector2i) -> void:
 		_build()
 	fov_tex.texture_rd_rid = RID()
 	warp_tex.texture_rd_rid = RID()
+	line_tex.texture_rd_rid = RID()
 	_mutex.lock()
-	for r in [_tex, _warp]:
+	for r in [_tex, _warp, line_cover]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
 	for r in [_cut, _fills]:
@@ -326,8 +329,10 @@ func _make(n: Vector2i) -> void:
 	f.height = n.y
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads and clears it
+	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads them and clears the first
 	_tex = _rd.texture_create(f, RDTextureView.new())
+	f.format = RenderingDevice.DATA_FORMAT_R32G32_SFLOAT
+	line_cover = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	w.width = 3
@@ -339,15 +344,17 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
+	line_tex.texture_rd_rid = line_cover
 	for m in sample_mats:
 		m.set_shader_parameter("fov_tex", fov_tex)
 		m.set_shader_parameter("fov_warp", warp_tex)
+		m.set_shader_parameter("line_tex", line_tex)
 
 
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex, cells_tex, ways_tex, halves_tex]:
+	for t in [fov_tex, warp_tex, line_tex, cells_tex, ways_tex, halves_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -357,7 +364,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows,
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows,
 			_zone, _rays, _nears, _near_ways, _walls, _ways, _halves, _cells, _cells_n]:
 		if r.is_valid():
 			_rd.free_rid(r)
@@ -368,11 +375,24 @@ func _free() -> void:
 	_mutex.unlock()
 
 
+## foveation.gdshaderinc's names for what this has.
+static func _names() -> String:
+	var out := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
+	for what: String in Shows:
+		out += "#define %s %.1f\n" % [what, Shows[what]]
+	return out
+
+
+## What foveation.gdshaderinc has before its first pass, for a pass of another effect over the texture: the bindings, the eyes and the warp, with inc for
+## the geometry and the look.
+static func pass_head(inc: String) -> String:
+	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
+	return _names() + (preload("res://shaders/layout.gdshaderinc") as ShaderInclude).code + "\n" + body.get_slice("\n#ifdef ENDS\nlayout(local_size", 0).replace("#include_geo_and_look", inc)
+
+
 ## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the bodies in the zone.
 func _build() -> void:
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
-	for what: String in Shows:
-		shared += "#define %s %.1f\n" % [what, Shows[what]]
+	var shared := _names()
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
 			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
 			"rings_single": "#define BODIES\n#define RINGS\n#define SINGLE\n",
@@ -385,7 +405,7 @@ func _build() -> void:
 	for kind: String in defs:
 		if not _compile(kind, defs[kind] + shared):
 			return
-		if not kind.begins_with("zone_") and ("rays" in kind or "fill" in kind):
+		if not kind.begins_with("zone_") and ("rays" in kind or "fill" in kind or "rings" in kind or kind == "bodies"):
 			# with show and what the tests ask for (the shader's MARKS): made now, or turning them on would stop a frame. And over all the tiles (its ALL)
 			var on: Array[RDPipelineSpecializationConstant] = [RDPipelineSpecializationConstant.new(), RDPipelineSpecializationConstant.new()]
 			for k in 2:
@@ -441,6 +461,15 @@ func _build() -> void:
 	cells_tex.texture_rd_rid = _cells
 
 
+## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
+func ready() -> bool:
+	return _tex.is_valid() and _tab.is_valid() and _gravtab.is_valid() and _pipes.has("rings_single") and shows <= Shows.SINGLES
+
+
+func texels() -> Vector2i:
+	return _n
+
+
 ## A texture that the bodies' passes write and their shader reads.
 func _table(format: RenderingDevice.DataFormat, size: Vector2i) -> RID:
 	var f := RDTextureFormat.new()
@@ -493,11 +522,16 @@ func set_cells(cmd: Array[RID]) -> void:
 
 
 func _uniform_set(kind: String) -> RID:
+	return uniform_set(kind, _shaders[kind])
+
+
+## Set 0 of a pass's shader: foveation.gdshaderinc's bindings (FieldLines' passes take them too).
+func uniform_set(kind: String, shader: RID) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
 	var bindings := range(9)
-	if kind in ["sort", "near"]:
+	if kind in ["sort", "near", "line_tiles"]:
 		bindings.append(9)
 	elif kind in ["windows", "rings", "rings_single"]:
 		bindings.append(10)
@@ -555,7 +589,7 @@ func _uniform_set(kind: String) -> RID:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls}[b] if b < 16 or b in [17, 18, 20] else _cells_cmd[[16, 19, 21, 22].find(b)])
 		us.append(u)
-	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
+	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
 
 
@@ -707,7 +741,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		cl = _rd.compute_list_begin()
 		_dispatch(cl, "near", tiles)
 		_rd.compute_list_end()
-		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]])
+		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]], marks)
 	_rd.capture_timestamp(TS_FLOOR)
 	if bodies > 0 and not _cells_cmd.is_empty():
 		_zone_pass("zone_rays", Vector3i(ceili(3 * ZONE_BINS / 64.0), views, 1))

@@ -15,8 +15,9 @@
 #   code             the start of the machine code's hash: it differs if anything in the code does
 # Code size is not what runs: a pixel runs one way through the branches, and as many rounds of a loop
 # as it needs. The compute programs come last, by the names foveation.gd and field_lines.gd build
-# them under: foveation's work out the floor, the sky, the lens and the bodies in the curved zone, and
+# them under: foveation's work out the floor, the sky, the lens and the bodies in the curved zone, field_lines' the field lines over that texture, and
 # the floor's quad only samples their texture (floor_sample.gdshader).
+# "+lines": a shader's other program, for while the field lines are shown (behind.gdshaderinc).
 # --full: also ir3's own lines, and Godot's generic "ubershader" programs, which draw while the
 # specialised one is still compiling.
 #   tools/adreno_stats.sh [--full]

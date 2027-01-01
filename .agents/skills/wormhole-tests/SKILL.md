@@ -35,7 +35,7 @@ edits preserve coverage and results, and that the check detects a real fault.
 
 Choose suites from the [README test guide](../../../README.md#проверки). Run
 `tools/test_openxr.sh` alone because competing CPU load can make its simulated frames late.
-Use `python3 ref/test_gravity.py` for gravity. Targeted stereo cases help debug. The full
+Use `python3 ref/test_gravity.py` for gravity, `python3 ref/test_field_lines.py` for its field lines. Targeted stereo cases help debug. The full
 suite is required for a headset build.
 
 Keep inputs stable throughout a run. For long checks that read files as they go, use a

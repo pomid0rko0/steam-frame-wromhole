@@ -5,6 +5,6 @@
 place30 place22 place19 place21 place15 check0 check4 place33
 place5 place8 place24 place6 place18 place27 headset desktop
 place9 place2 place17 place13 place26 gravity2 check2
-place3 place23 place16 place0 gravity3 gravity0 check5 place28
-place25 place4 place14 place10 place29 spoiled check1 place7
-place11 place31 place12 place1 check3 gravity1 place20 place32
+place3 place23 place16 place0 gravity3 gravity0 check5 place34
+place25 place4 place14 place10 place29 spoiled check1 place7 place35
+place11 place31 place12 place1 check3 gravity1 place20 place32 place28
