@@ -43,9 +43,10 @@ Add new labels there. The Labels workflow applies them on main.
 ## Work on the issue branch
 
 Run `git fetch --prune` and check `git branch -r --list 'origin/*/<N>-*'`. Use the issue branch
-if present, unless `gh pr view <branch> --json state` says `MERGED`: that one is finished.
-Otherwise start a new one from fresh `origin/main`. Use Conventional Branch with the issue
-number and a few English words, e.g. `feat/47-throat-shape` or `fix/43-cube-tearing`.
+if present, unless `gh pr view <branch> --json state` (the name without `origin/`) says `MERGED`:
+that one is finished. Otherwise start a new one from fresh `origin/main`. Use Conventional Branch
+with the issue number and a few English words, e.g. `feat/47-throat-shape` or
+`fix/43-cube-tearing`.
 The owner authorizes pushes only to the issue branch. Use it even if a cloud session
 starts on a different branch. Never push directly to `main`.
 
@@ -151,15 +152,17 @@ description and credit for each author, including the agent.
 
 ## Clean up after the merge
 
-Once the PR is merged, by you or by the owner, remove its worktree and local branch. First
-compare `gh pr view <N> --json state,headRefOid` with `git rev-parse <branch>`: the state must
-be `MERGED` and the SHA the same, or the branch holds work that `main` has not got. Git deletes
-ignored files such as builds with the worktree and says nothing: first move what is worth
-keeping to the main checkout's `.wt/reports/`. Then, from the main checkout:
+Once the PR is merged, by you or by the owner, remove the task's worktrees, the ones for tests
+too, and its local branch. From the main checkout, see first that nothing of yours is left out
+of the PR, which may be ahead of your copy:
 
 ```bash
-git worktree remove .wt/<branch>   # refuses while there are uncommitted files: look at them
-git branch -D <branch>             # -d refuses after a squash
+git -C .wt/<folder> fetch origin pull/<N>/head       # there: each worktree has a FETCH_HEAD of its own
+git -C .wt/<folder> log --oneline FETCH_HEAD..HEAD   # a commit here is in no PR: keep the folder
+git worktree remove .wt/<folder>                     # refuses while there are uncommitted files
+git branch -D <branch>                               # -d refuses after a squash
 ```
 
-Leave the worktrees and branches of other tasks alone.
+Git deletes ignored files such as builds with the worktree and says nothing: before that move
+what is worth keeping to the main checkout's `.wt/reports/`. Leave the worktrees and branches of
+other tasks alone.
