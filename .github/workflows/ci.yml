@@ -1,8 +1,8 @@
-# A trial of issue #77, not for main: the whole sample of pictures of the bench's flight (trial/lists.sh) on lavapipe, shared out over machines; each has pictures of every round.
+# A trial of issue #77, not for main: of the sample of pictures of the bench's flight (trial/lists.sh) those with the field lines or a floor through the throat, drawn once more with nothing before the bodies, and the places of all as the flight has them.
 name: CI
 on:
   push:
-    branches: ['test/77-sample-full']
+    branches: ['test/77-sample-free']
 permissions:
   contents: read
 concurrency:
@@ -12,15 +12,15 @@ defaults:
   run:
     shell: bash
 jobs:
-  sample:
+  free:
     name: Часть ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 7
       matrix:
-        part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26]
+        part: [0]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
@@ -28,11 +28,11 @@ jobs:
       - run: |
           . trial/lists.sh
           mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo
-          one() { nix develop -c env HMD=frame SIZE=2160 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=9000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
-          # parts 0 to 23 have the flight's first way, 24 to 26 its second; two Godots each
+          one() { nix develop -c env HMD=frame SIZE=2160 ROUNDS=7,8,9,10 FREE=1 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=3000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
+          # parts 0 to 11 have the flight's first way, 12 and 13 its second; two Godots each
           for q in 0 1; do
-            if [ ${{ matrix.part }} -lt 24 ]; then one w0 0 $SAMPLE0 $((${{ matrix.part }} * 2 + q)) 48 &
-            else one w1 1 $SAMPLE1 $(((${{ matrix.part }} - 24) * 2 + q)) 6 & fi
+            if [ ${{ matrix.part }} -lt 12 ]; then one w0 0 $SAMPLE0 $((${{ matrix.part }} * 2 + q)) 24 &
+            else one w1 1 $SAMPLE1 $(((${{ matrix.part }} - 12) * 2 + q)) 4 & fi
             sleep 5
           done
           wait
@@ -42,4 +42,25 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: part-${{ matrix.part }}
+          path: out/
+  poses:
+    name: Позы как в записи
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+      - run: |
+          . trial/lists.sh
+          mkdir -p out
+          one() { nix develop -c env HMD=frame SIZE=2160 POSES=1 WAY=0 ROUNDS=$2 KS=$SAMPLE0,$SAMPLE1 LIMIT=3000 trial/one.sh $1 || echo "FAILED $1"; }
+          one poses.low 7,8,9,10 &
+          sleep 5; one poses.high 0,1,2,3,4,5,6 &
+          wait
+          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = 2 ]
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: poses
           path: out/

@@ -26,6 +26,11 @@ func _initialize() -> void:
 		else:
 			ks.append_array(range(int(p[0]), int(p[1]), int(p[2])))
 	ks.sort()
+	if OS.has_environment("ROUNDS"):        # those of these of BenchPixels' rounds only
+		var of := Array(OS.get_environment("ROUNDS").split(","))
+		ks = ks.filter(func(k: int) -> bool: return str(_round_of(k)) in of)
+	if OS.get_environment("ODD") == "0":        # all but the red body's: those depend on the picture's size
+		ks = ks.filter(func(k: int) -> bool: return k % 2 == 0 or fposmod(k / 72.0, 48.0) < 40.0)
 	# every PARTS-th of them, from PART: each machine has pictures of every round
 	if OS.has_environment("PARTS"):
 		ks = range(int(OS.get_environment("PART")), ks.size(), int(OS.get_environment("PARTS"))).map(func(i: int) -> int: return ks[i])
@@ -53,6 +58,53 @@ func _initialize() -> void:
 	d.each = _each
 	main.add_child(d)
 
+static func _round_of(k: int) -> int:
+	return int(k / 72.0 / 48.0) % BenchPixels.ROUNDS.size()
+
+
+# All that a picture of the bodies is made of but the floor: the head by the throat (l, n, its axes in R^4), the headset in the room, the bodies by the throat's centre in R^4, the throat's shape, the gaze
+func _state() -> String:
+	var sp := main.space
+	return var_to_bytes([main._head_pose, main.camera.transform, scene.bodies, sp.rho0, sp.Lc, sp.fillet, sp.th0, scene._gaze]).hex_encode().md5_text()
+
+
+# of each eye's bodies how many can be asked for holes, were nothing before them (RayJudge: eye and body all in the zone)
+func _may() -> Array:
+	var sp := main.space
+	var hp: Array = main._head_pose
+	return [0, 1].map(func(v: int) -> int:
+		var eye := BenchPixels._from_head(sp, hp, hp[2], main.xr.get_transform_for_view(v, Transform3D.IDENTITY).origin - main.camera.transform.origin)
+		var from := sp.embed(eye[0], eye[1])
+		return (scene.bodies.balls + scene.bodies.cubes).filter(func(b: Array) -> bool:
+			var reach: float = b[-1].w * (sqrt(3.0) if b.size() > 2 else 1.0)
+			return absf(eye[0]) < sp.L and absf(sp.point_of(b[0])[0]) + reach < sp.L and from.distance_to(b[0]) > reach + 0.1).size())
+
+
+# Picture k as the flight has it. FREE: and where field lines or a floor through the throat would be before the bodies, then the very same head, bodies and throat with no lines and the floor under the zone
+func _picture(k: int) -> void:
+	var way: Array = BenchPixels.ROUNDS[_round_of(k)]
+	var free := OS.get_environment("FREE") == "1" and (way[2] == 2 or way[3] < Main.LIFT)
+	if free:
+		# (the flight puts the head and the bodies by the floor, and has no red body among the lines)
+		main.set_lift(way[3])
+		main.renderer.gravity_view = way[2]
+	scene.show(k)
+	var was := _state()
+	var at := main.space.lift
+	if free:
+		var hp: Array = main._head_pose.duplicate(true)
+		if way[2] == 2:
+			main.set_gravity_view(0)
+		main.set_lift(Main.LIFT)
+		# as BenchPixels._draw, but that the head stays where it was by the throat: the game moves it as the floor goes
+		main._head_pose = hp
+		var head := main.camera.transform
+		main.draw_toys()
+		main.renderer.set_head(hp[0], hp[1], hp[2], head.origin)
+		scene.judge.expect(hp, head.origin, scene.bodies)
+	print("DENSE pose ", k, " ", was, " ", _state(), " lift ", at, " ", main.space.lift, " gravity view ", way[2], " ", main.renderer.gravity_view, " may ", _may())
+
+
 func _each() -> void:
 	frames += 1
 	if frames < 8:
@@ -67,6 +119,7 @@ func _each() -> void:
 		main.set_lift(5.0)
 		var was := scene.watch.report
 		scene.watch.report = func(n: PackedInt32Array) -> void:
+			if n[PixelWatch.ID] >= 0: print("DENSE asked ", n[PixelWatch.ID], " ", n[PixelWatch.INSIDE_L], " ", n[PixelWatch.INSIDE_R])
 			if n[PixelWatch.ID] >= 0: print("DENSE rays ", n[PixelWatch.ID], " picked ", n[PixelWatch.PICKED], " followed ", n[PixelWatch.FOLLOWED])
 			if n[PixelWatch.ID] >= 0 and n[PixelWatch.STRAY_L] + n[PixelWatch.STRAY_R] + n[PixelWatch.HOLE_L] + n[PixelWatch.HOLE_R] > 0:
 				print("DENSE bad ", n[PixelWatch.ID], " ", scene._said(n), " ", scene._told(n, false), " | ", scene._told(n, true))
@@ -76,7 +129,10 @@ func _each() -> void:
 		scene.watch.id = -1000
 		pass
 		return
-	if t0 == 0: t0 = Time.get_ticks_msec()
+	if t0 == 0:
+		t0 = Time.get_ticks_msec()
+		# POSES: where the head and the bodies are, and no picture drawn
+		if OS.get_environment("POSES") == "1": main.xr_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if at > 0 and OS.has_environment("SAVE") and quiet == 0:
 		for e in 2:
 			var img: Image = RenderingServer.texture_2d_layer_get(main.xr_view.get_texture().get_rid(), e)
@@ -86,8 +142,8 @@ func _each() -> void:
 		# COSTS: each picture stands nine times running: three as it is, three with no watch, three with neither the watch nor the bodies
 		var how: int = floori(at % 9 / 3.0) if OS.has_environment("COSTS") else 0
 		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0, " ", how)
-		scene.watch.enabled = how == 0
-		scene.show(ks[at])
+		scene.watch.enabled = how == 0 and OS.get_environment("POSES") != "1"
+		_picture(ks[at])
 		if how == 2:
 			scene.bodies = {"balls": [], "cubes": []}
 			scene._draw(scene.bodies)
