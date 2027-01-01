@@ -224,12 +224,14 @@ tools/frame.sh put --pc-linux <ZIP | коммит | ветка>      # посл�
 tools/test_stereo.sh    # стерео: каждый глаз против того, что рисует сам Godot, а в кривой зоне весь фон, мячи и кубы — против лучей, посчитанных независимо
 tools/test_export.sh    # сборки для Frame и ПК, каталог и переподключение MCP, SSH, установка и повторный запуск с имитацией шлема
 tools/test_frame.sh     # настройки SteamVR после stop, замера, put, сбоя и обрыва SSH такие же, как до запуска, а занятую игру put и run не заменяют, с имитацией шлема
+tools/test_bot.sh       # команды через tools/bot.sh идут на GitHub от имени бота, а не владельца, с имитацией GitHub
 tools/test_build.sh <ZIP>  # готовая сборка запускается на машине своей архитектуры и рисует 300 кадров
 tools/test.sh           # тесты в Godot, godot/tests/*_test.gd
 tools/test_faults.sh    # сами тесты: на намеренных поломках они обязаны падать, после них ничего не остаётся
 tools/test_openxr.sh    # приложение через OpenXR
 python3 ref/test_app.py # таблица лучей, размеры и гравитация, которые игра отдаёт шейдерам, против эталона, 5 с
 python3 ref/test_gpu.py # геометрия шейдеров с этой же таблицей против эталона во float64
+python3 ref/test_lens.py # какую часть текселя закрывает предмет за кривой зоной, против перебора лучей во float64, 40 с
 python3 ref/test_diagnostics.py # режимы шейдера, переформатирование и намеренная ошибка в расчёте
 python3 tools/check_docs.py # ссылки между документами и разделы, на которые ссылается код
 python3 tools/test_ci_proof.py # когда CI и установщик верят, что проверки уже прошли в PR, и на каких поломках не верят
@@ -367,6 +369,24 @@ CI собирает четыре ZIP: для Frame на машине arm64, дл
 1. Добавь действие и его привязки в [карту OpenXR](godot/openxr_action_map.tres). Проверь, что среда OpenXR поддерживает каждый путь. Иначе она может отклонить весь профиль.
 2. Прочитай ввод в [Controls](godot/controls.gd). Для новой кнопки дополни `BUTTONS`. В обработчике учти [меню](#управление) (`Main.menu_active`) и [замер скорости](#замер-скорости) (`Main.hold`).
 3. В [эталоне привязок](godot/tests/util.gd) задай пути конкретного профиля в `BINDINGS`, общие для контроллеров — в `POSES` или `STICKS`. [Тест walking_xr](godot/tests/walking_xr_test.gd) сверяет все профили и пути. Запусти `tools/test.sh walking_xr grab`.
+
+### Боты для GitHub
+
+Чтобы агенты писали на GitHub не от имени владельца, у проекта два бота, это [приложения GitHub](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/about-creating-github-apps) владельца. Один делает правки, другой их проверяет: одобрить собственный PR GitHub не даёт. Команды от их имени запускает [`tools/bot.sh`](tools/bot.sh).
+
+Завести бота нужно один раз. Права в ссылках уже выбраны.
+
+1. Открой форму [автора](https://github.com/settings/apps/new?name=wormhole-vr-author&url=https://github.com/pomid0rko0/steam-frame-wromhole&public=false&webhook_active=false&actions=write&checks=read&contents=write&issues=write&pull_requests=write&statuses=read&workflows=write) или [рецензента](https://github.com/settings/apps/new?name=wormhole-vr-reviewer&url=https://github.com/pomid0rko0/steam-frame-wromhole&public=false&webhook_active=false&actions=read&checks=read&contents=write&issues=write&pull_requests=write&statuses=read) и нажми Create GitHub App. Остальное в форме не меняй.
+2. На открывшейся странице запиши App ID. Там же создай ключ, Generate a private key в разделе Private keys (по документации GitHub — New key в разделе Key pairs): браузер скачает файл `.pem`. Это доступ к репозиторию, никому его не отправляй.
+3. Слева открой Install App, нажми Install, выбери Only select repositories и этот репозиторий.
+4. Передай ключ скрипту: `tools/bot.sh add author <App ID> <файл.pem>`, для рецензента `reviewer`. Он проверит ключ, уберёт его из загрузок и напечатает права бота.
+5. Пока у бота нет своей картинки, GitHub показывает аватарку владельца. Картинку загружают на странице бота, в разделе Display information.
+
+**Бот уже есть, а ключа на машине нет:** это другая машина, например шлем, или ключ потерян. Заводить бота заново не нужно, а скачать прежний ключ GitHub не даёт. Открой бота в [своих приложениях](https://github.com/settings/apps), создай ещё один ключ, как в шаге 2, и повтори шаг 4. Потерянный ключ там же удали.
+
+Рецензенту тоже нужна запись в код (Contents): без неё GitHub не даёт приложению закрывать обсуждения в PR, хотя в документации об этом не сказано. Отправить код он всё равно не может: [правило репозитория](https://github.com/pomid0rko0/steam-frame-wromhole/rules/30941480) пускает в ветки только автора и владельца, а PR от рецензента [закрывается сам](.github/workflows/reviewer.yml).
+
+Где есть ключ автора, `gh` из окружения проекта сам по себе только читает. Команду от своего имени владелец запускает вне этого окружения: `nix run nixpkgs#gh -- <команда>`.
 
 ## Документация
 

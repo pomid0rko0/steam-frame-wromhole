@@ -177,6 +177,18 @@
           ];
         };
       };
+      # gh, but on a machine with the bots' keys it only reads unless tools/bot.sh gave it a token: its
+      # own login there is the owner's, and an agent that forgot the bots would write in their name.
+      # auth: the owner's login itself, which tells nobody anything on GitHub.
+      readingGh =
+        pkgs:
+        pkgs.writeShellScriptBin "gh" ''
+          if [ -n "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ] || [ "''${1:-}" = auth ] \
+            || [ ! -r "''${XDG_CONFIG_HOME:-$HOME/.config}/wormhole-vr/bots/author/key.pem" ]; then
+            exec ${pkgs.gh}/bin/gh "$@"
+          fi
+          exec ${pkgs.bash}/bin/bash ${./tools/bot.sh} read ${pkgs.gh}/bin/gh "$@"
+        '';
       # what Godot opens as it runs: a window, Vulkan, OpenGL, fonts
       libraries =
         pkgs: with pkgs; [
@@ -220,7 +232,8 @@
               vulkan-tools
               p.monado
               gitMinimal
-              gh
+              (readingGh pkgs)
+              openssl
               procps
               util-linux
               unzip
