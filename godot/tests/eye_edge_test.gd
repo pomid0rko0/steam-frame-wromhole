@@ -78,8 +78,6 @@ func _run() -> void:
 func _view(fov: int, lines: bool) -> void:
 	main.set_gravity_view(2 if lines else 0)
 	main.foveation.set_level(fov)
-	while main.renderer.lines_stale():
-		await process_frame
 
 
 # 1 and 2
@@ -260,7 +258,7 @@ func _objects(kinds: Array) -> void:
 		points.append(at.call(0.5 + 0.1 * i, -0.2 + 0.02 * i, 0.4))
 		radii.append(0.03)
 	main.renderer.set_beam(0, points, radii, Color(0, 1, 0))
-	main.renderer._arrows_shown(main.renderer.gravity_view == 2 and KINDS[6] in kinds)
+	main.renderer.field_lines.enabled = main.renderer.gravity_view == 2 and KINDS[6] in kinds
 
 
 func _whole(v: int) -> Image:

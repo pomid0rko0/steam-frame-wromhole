@@ -438,16 +438,11 @@ static func rays(main: Main, hmd: XRInterface) -> Dictionary:
 ## them (not as the renderer sends them: that is what is checked), the floor's look, the field lines if they are shown.
 static func seen(main: Main) -> Dictionary:
 	var ren: Renderer = main.renderer
-	var chunks := Renderer.line_chunks(main.space) if ren.gravity_view == 2 else {"in": [], "data": []}
 	var shown: bool = ren.statics[0].visible          # show_scene
 	return {"gravity": ren.gravity_view > 0,
 		"scene": main.scene if shown else {}, "colours": {"spheres": Renderer.SPHERE_COLORS.map(rgb), "pillars": rgb(Renderer.PILLAR_COLOR),
 			"boxes": rgb(Renderer.BOX_COLOR)},
-		"lines": {"vertices": Array(chunks["in"]), "data": Array(chunks.data), "steps": Renderer.LINE_STEPS,
-			"arrows": Renderer.LINE_ARROWS, "images": Renderer.LINE_IMAGES, "rim": Renderer.ARROW_RIM_COLOR.r,
-			"top": Renderer.LINE_TOP, "reach": Renderer.LINE_REACH, "step": Renderer.LINE_STEP, "gap": Renderer.ARROW_GAP,
-			"glow": Renderer.ARROW_GLOW, "wide": Renderer.LINE_WIDTH, "edge": Renderer.ARROW_RIM,
-			"arrow": [Renderer.ARROW_LENGTH, Renderer.ARROW_HALF]}}
+		"lines": ren.gravity_view == 2}
 
 
 ## Each eye's texels as the passes leave them (Foveation._tex), four floats each, how far off what they show is last (of a body in the texture that is below nought)

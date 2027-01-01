@@ -3,7 +3,7 @@ extends SceneTree
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat from a centimetre to a hundred metres, places in and round the curved zone, ways to look and
 ## bodies there, from ones as wide as the throat to ones a few pixels across, by their seed. Both eyes' pictures are
-## the ones of Foveation.Shows.ALONE, where every pixel is asked about each body that rays of its angle come near. (The floor's own tiles: floor_tiles_test.gd.)
+## the ones of Foveation.Shows.CELLS, where every pixel is asked about each body that rays of its angle come near. (The floor's own tiles: floor_tiles_test.gd.)
 
 const U := preload("res://tests/util.gd")
 const CASES := 200
@@ -171,7 +171,7 @@ func _process(_delta: float) -> bool:
 	RenderingServer.force_sync()
 	if main.foveation.shows == Foveation.Shows.PICTURE:
 		shown = _eyes()
-		main.foveation.shows = Foveation.Shows.ALONE
+		main.foveation.shows = Foveation.Shows.CELLS
 		return false
 	var whole := _eyes()
 	main.foveation.shows = Foveation.Shows.PICTURE
