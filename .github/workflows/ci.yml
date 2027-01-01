@@ -14,6 +14,7 @@ defaults:
 jobs:
   free:
     name: Часть ${{ matrix.part }}
+    if: false      # they are in runs 53208501288 and 53210591362
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -64,4 +65,22 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: poses
+          path: out/
+  stray:
+    name: На сколько луч мимо тела
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+      - run: |
+          mkdir -p out/png
+          nix develop -c env HMD=frame SIZE=2160 SAVE=$PWD/out/png LIMIT=1200 KS=32574:0:1764:296,32584:1:1314:37,36025:1:1603:680,32569:0:2148:632,33906:1:186:883,36034:1:2091:1365,36034:1:2092:1366 trial/case.sh stray
+          grep -a "^CASE\|  CPU" out/stray.log | cut -c1-400
+          [ $(grep -ac "  CPU" out/stray.log) = 7 ]
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stray
           path: out/
