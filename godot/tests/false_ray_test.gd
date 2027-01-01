@@ -21,7 +21,7 @@ const TRIES := 60               # an eye
 const LENS := 1.05              # m a metre ahead: what the lenses show, all but a quarter of the picture hidden
 const EVERY := 1597             # of the flight's pictures one in so many: some 24
 const FREE := 0.01              # rad: some five of this picture's pixels
-const FAR := 300.0              # m: the CPU goes no further
+const FAR := 3000.0             # m: the CPU goes no further. By 300 it took a pixel for free whose ray came by a cube after 395, where a pixel is metres wide and the watch says nothing of it
 
 var main: Main
 var hmd
