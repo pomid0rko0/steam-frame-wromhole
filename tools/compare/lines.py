@@ -111,8 +111,8 @@ def arrow(x, y, wide, tall, rim):
 
 class Shown:
     """What the texels of back (curved.py's) show of the lines, as far as each ray is clear (far) and over the floor. Or, past that and under it, of what must not be
-    seen (hidden: 'veiled', 'sunk'). A row a texel: cover, how much of it, 0..1, and least and most, as any of TRIED; way, how far off (infinite: less than half covered); and of
-    the crossing that it shows the most of line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
+    seen (hidden: 'veiled', 'sunk'). A row a texel: cover, how much of it, 0..1, and least and most, as any of TRIED; way, how far off (infinite: less than half covered), and
+    first, that of the crossing that covers more of it than all nearer ones, however little (infinite: none); and of the crossing that it shows the most of line (a number for each one of both universes and sides; -1 none), image (after how many half turns), arrow (which, where
     it stands out beside its line; else -1), universe; loose: nothing says how much of a line that is by a texel's neighbours.
     backwards: every arrow the other way round."""
 
@@ -122,7 +122,8 @@ class Shown:
         # How much of a texel, and the colour of that (linear, times how much), as each of tried: only what must be seen is ever asked for as any but the first. In few bytes, and in the
         # end only of the texels (at) that show any: CI's machine judges eight pictures at once, and dies where they take 2 GB each
         tried = TRIED[:1] if hidden or backwards else TRIED
-        self.covers, self.sums, self.way = np.zeros((len(tried), size), np.float32), np.zeros((len(tried), size, 3), np.float32), np.full(size, np.inf)
+        self.covers, self.sums = np.zeros((len(tried), size), np.float32), np.zeros((len(tried), size, 3), np.float32)
+        self.way, self.first = np.full((2, size), np.inf)
         self.line, self.image, self.arrow, self.universe = np.full((4, size), -1)
         self.loose, most = np.zeros(size, bool), np.zeros(size)
         self.back, self.far, self.backwards, self.hues = back, far, backwards, np.stack([np.full((size, 3), np.inf), np.zeros((size, 3))])
@@ -181,6 +182,8 @@ class Shown:
                 self.covers[k, i] += a
             # (the last is tried's first)
             self.way[i] = np.where((before < 0.5) & (self.covers[0, i] >= 0.5), way[i], self.way[i])
+            # (or may cover some, where none is likely to)
+            self.first[i] = np.where((a > before) | np.isinf(self.first[i]) & (self.covers[:, i].max(0) > 0), way[i], self.first[i])
             main = a > most[i]
             j = i[main]
             most[j] = a[main]
@@ -220,17 +223,19 @@ class Shown:
         """What the loose texels show, by MANY x MANY rays each. The app may take such a texel for too wide to show a line, or have the line a texel aside: so
         it may be any colour from what is behind to the lines' or their rims', in as much of it as the lines cover of it or of a texel next to it, and somewhat more."""
         i = np.flatnonzero(self.loose)
-        self.covers[:, i], self.sums[:, i], self.way[i] = 0.0, 0.0, np.inf
+        self.covers[:, i], self.sums[:, i], self.way[i], self.first[i] = 0.0, 0.0, np.inf, np.inf
         if hidden or not len(i):
             return
         cover, bright, ways, hue = map(np.concatenate, zip(*(self.of_rays(part) for part in np.array_split(i, len(i) // AT_ONCE + 1))))
         self.covers[0, i], self.sums[0, i] = cover, hue + (cover - bright)[:, None] * DARK
-        self.way[i] = np.where(cover >= 0.5, ways / np.maximum(cover, 1e-9), np.inf)
+        self.first[i] = np.where(cover > 0, ways / np.maximum(cover, 1e-9), np.inf)
+        self.way[i] = np.where(cover >= 0.5, self.first[i], np.inf)
         # the most of it and of those round it, and their colours
         H, W = self.back.shape
         row, column = np.divmod(i, W)
         round_ = np.stack([np.clip(row + a, 0, H - 1) * W + np.clip(column + b, 0, W - 1) for a, b in [(0, 0)] + [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]])
         has = self.covers[0][round_]
+        self.first[i] = np.where(cover > 0, self.first[i], self.first[round_].min(0))
         more, low, high = np.minimum(1.25 * has.max(0) + 0.1, 1.0), self.hues[0][round_].min(0), self.hues[1][round_].max(0)
         for k, colour in ((2, DARK), (3, np.minimum(1.1 * high, 1.0)), (4, 0.9 * np.minimum(low, high))) if len(self.covers) > 1 else ():
             self.covers[k, i], self.sums[k, i] = more, more[:, None] * colour
@@ -243,6 +248,22 @@ class Shown:
             a, b = self.lined(low, k), self.lined(high, k)
             least[self.at], most[self.at] = (a, b) if k == 0 else (np.minimum(least[self.at], a), np.maximum(most[self.at], b))
         return np.concatenate([back.mix(least), back.mix(most)], -1)
+
+    def before(self, reach):
+        """Of the texels that each pixel mixes what it takes of the lines if a mesh is there, reach [H, W] far (infinite: none is): as many rows of weights as back.four, nought where the
+        lines are not before that. What they cover of a texel is before the mesh too (behind.gdshaderinc), the rest of it is not seen."""
+        return [(at, w * ((self.first[at] < reach) | np.isinf(reach))) for at, w in self.back.four]
+
+    def over_mesh(self, pixels, four, low, high):
+        """What these pixels (numbers) of a mesh may be at the least and at the most, its own colours (sRGB) from low to high [n, 3]: a row of six for each of TRIED, the first the likeliest."""
+        number, out = np.full(len(self.cover), -1), []
+        number[self.at] = np.arange(len(self.at))
+        of = [(number[at.ravel()[pixels]], w.ravel()[pixels]) for at, w in four]
+        of = [(np.maximum(i, 0), np.where(i >= 0, w, 0.0)) for i, w in of] if len(self.at) else []
+        for covers, sums in zip(self.covers, self.sums):
+            line, left = sum((w[:, None] * sums[i] for i, w in of), np.zeros((len(pixels), 3))), 1 - sum((w * covers[i] for i, w in of), np.zeros(len(pixels)))
+            out.append(np.concatenate([rays.srgb(line + left[:, None] * rays.linear(q / 255)) for q in (low, high)], -1))
+        return np.array(out)
 
     def lined(self, colour, k):
         """The colours (linear) of the texels at with the lines over them, as TRIED's k-th."""
