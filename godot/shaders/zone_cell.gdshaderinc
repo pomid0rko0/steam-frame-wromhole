@@ -123,7 +123,7 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 	began = false;
 	// (a cube is looked for from the start of what is known of the way; or if the eye is in it, from where the eye or the piece is)
 	t = !ZONE_CUBE(size) ? t0 : (within ? clamp((max(m.y, 0.0) - m.x) / m.w, -1.2, 1.2) : -1.2);
-	// (a cube takes two or three rounds and all but always no more than four; but a way that goes a tenth of a millimetre off its side for as long as it is goes on by small steps)
+	// (a cube takes two or three rounds, and a way along a side of it up to some ten)
 	for (int i = 0; i < 36; i++) {
 		// (and how it bends there)
 		vec4 bends = a2 + 3.0 * t * a3;
@@ -157,12 +157,14 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			// (what is found from here on is where it comes in)
 			began = false;
 			// A cube is between two planes across each of its axes, and so along the normal of the space. It cannot be in all four sooner than it is in the last of those it is out of now; there the same
-			// is asked again. How far that is goes by its line and its bend there; and once more with the third power, less than so far on by as much as it is there, taken for coming nearer. So it is
+			// is asked again. How far that is goes by its line and its bend there; and once more with the third power, less than so far on by as much as it is there, taken for coming nearer. That goes as the cube of
+			// how far on. So a way that is not there after three rounds is asked for no more than half of its stretch at a time, and from there on again: by what it is as far as anything is known of the way, one
+			// that goes a fiftieth of a millimetre off a side took steps of a hundredth, and some were never done: a slit in the side, finer than a pixel. So it is
 			// never too far, and what is in the cube for a millimetre along a side is not gone by. (By where each side's line comes in and goes out, and how much that may be off, such were lost.)
 			// If it is in the cube from the start on, the same way: it does not go out sooner than if it went for the nearer one of two sides as fast as it goes, and bent to it
 			vec4 up_ = mix(vec4(1.0), vec4(-1.0), lessThan(p, vec4(0.0))), nears = leaves ? -abs(d) : up_ * d, turns = leaves ? abs(bends) : up_ * bends;
-			vec4 to4 = min(zone_until(off, nears, turns), vec4(1.2 - t));
-			to4 = zone_until(off, nears - abs(a3) * to4 * to4, turns);
+			vec4 far_ = vec4(i > 2 ? 0.5 : 3.0), to4 = min(min(zone_until(off, nears, turns), vec4(1.2 - t)), far_);
+			to4 = min(zone_until(off, nears - abs(a3) * to4 * to4, turns), far_);
 			if (leaves) t += min(min(to4.x, to4.y), min(to4.z, to4.w));
 			else {
 				to4 *= step(vec4(near), off);
