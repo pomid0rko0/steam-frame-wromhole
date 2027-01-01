@@ -137,7 +137,8 @@ void fragment() {
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
 	vec4 t = across * inversesqrt(max(dot(across, across), GEO_TINY20));
-	// (the body's other side is the other way round. And its first texture is not to be asked where the ray's own way tells: with foveation a texel is many pixels, and far repeats thinner than one stood before the floor)
+	// (Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor. To the eye's
+	// other side the way goes round the other way)
 	float sign_ = (v_light.w & 32768u) != 0u ? -1.0 : 1.0;
 	vec4 from_centre = p + c;
 	int floor_ = zone_floor(g_lift, dot(en, up), sign_ * dot(t, up), vec2(dot(from_centre, en), sign_ * dot(from_centre, t)), v_light.w, turn);

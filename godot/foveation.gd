@@ -579,7 +579,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var things := _lens_cull
 	var zone := _zone_bytes
 	_zone_bytes = PackedByteArray()
-	var bodies := 0 if shows > Shows.ALONE else _zone_n
+	var bodies := 0 if shows > Shows.SINGLES else _zone_n
 	var bits := _hidden_bits
 	_hidden_bits = PackedByteArray()
 	var r0 := _r0
