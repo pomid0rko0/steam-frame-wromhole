@@ -798,7 +798,8 @@ class Judge:
         drawn['the beam'] = beam_mask(img)
         drawn['objects'] = e.object & ~grown(e.any_line, 1) & ~self.bodies & ~beam_mask(img)
         for part, mask in drawn.items():
-            if self.parts[part][1].sum() < MIN_SEEN:
+            # (nor what is said not to be seen from here: a part is looked at with all round it, and round a far pole thinner than a pixel that is many times as much as there is of the pole)
+            if self.parts[part][1].sum() < MIN_SEEN or self.kinds[part].sum() < MIN_KIND:
                 continue
             without = self.without(img, mask, part == 'objects')
             yield f'{part} gone', without, part
