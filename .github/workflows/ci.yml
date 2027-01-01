@@ -257,6 +257,25 @@ jobs:
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 
+  spoils:
+    name: Порча сама по себе
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: |
+          cat > ref/zz_found.py <<'P'
+          import sys, time
+          sys.path.insert(0, 'ref')
+          import in_flake, app, test_bodies as T
+          u = app.uploads([(a, b + .5 * c, b) for a, b, c in (T.SPOILT_JOINTS[0], T.SHAPES[0])])
+          for f, x in ((T.finds_spoilt_joints, (u[0],)), (T.finds_spoilt_walls, (T.SHAPES[0], 0, u[1]))):
+              t = time.time(); print(f(*x), f'{time.time() - t:.0f} s', flush=True)
+          P
+          python3 ref/zz_found.py
+
   # what rays meet of the bodies in the zone (ref/test_bodies.py), and the rest of the shaders with the gravity's
   ref-zone:
     name: Точность шейдеров, тела в зоне
