@@ -288,6 +288,7 @@ jobs:
           programs: ref
       - run: python3 ref/test_app.py
       - run: python3 ref/test_crease.py
+      - run: python3 ref/test_lens.py
       # side by side: the first compiles its programs one after another, on one core
       - run: |
           python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &

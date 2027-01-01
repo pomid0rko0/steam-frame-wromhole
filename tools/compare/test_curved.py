@@ -64,32 +64,48 @@ def bodies(back, rays, shape, only, mesh=False):
     more = {}
     kind = curved.trace(back.l0, back.n0, rays, only=only, more=more)[0]
     on = np.flatnonzero((kind == 1) | (kind == 2))
+    if not len(on):
+        return on, np.zeros((0, 3))
     colour, face, edge = curved.lit(more['body'][on], more['met'][on])
     faces, edges = np.full(len(kind), -1), np.zeros(len(kind))
     faces[on], edges[on] = np.where(face < 0, -1, face + 6 * more['body'][on]), edge
     return on, colour * curved.dark_edges(faces, edges, shape, np.full(len(kind), mesh))[1][on, None]
 
 
-def draw(pre, data):
+def arcs(fovea):
+    """In a narrow throat looking along it into B, where one ball is, small and a little aside: seen once by some thin arcs round the throat's end, none of which
+    covers a texel whole."""
+    data = scene(fovea)
+    colour = data['balls'][0]['colour']
+    data.update(profile=[0.6, 5.0, 0.5], balls=[], cubes=[])
+    curved.load(data)
+    more = {}
+    l0, n0, axes = curved.eye_of(data['eyes'][0])
+    curved.trace(l0, n0, curved.to_tangent(n0, np.array([[0.1, 0.0, -1.0]]), axes), bodies=(), more=more)
+    data['balls'] = [{'c': [*(more['start'][0] + 3.0 * more['aim'][0]).tolist(), -5.0], 'r': 0.3, 'colour': colour}]
+    return data
+
+
+def draw(pre, data, by_a_ray=False):
     """Both eyes' pictures as a right renderer draws them: what is in the curved zone by the pixel, what is
-    out beyond it, with foveation, by the texel of its texture."""
+    out beyond it, with foveation, by the texel of its texture, as much of a texel (without foveation of a pixel) as it covers.
+    by_a_ray: a wrong one, that shows there what a single ray through the middle meets."""
     pre.with_name(pre.name + '.json').write_text(json.dumps(data))
     curved.load(data)
     y, x = (q.ravel().astype(float) for q in np.mgrid[:SIZE, :SIZE])
-    beyond = np.array([abs(b['c'][3]) == 5.0 for b in data['balls'] + data['cubes']])
+    beyond = np.array([abs(b['c'][3]) == 5.0 for b in data['balls'] + data['cubes']], bool)
     for i, name in enumerate(('left', 'right')):
         back = curved.Backdrop(i)
         rays = curved.to_tangent(back.n0, curved.pixel_rays(data['eyes'][i], x, y), back.axes)
-        colour, by_pixel = back.colour.copy(), [(~beyond, True)]
-        if fovea_of(data):
-            on, lit = bodies(back, back.rays, back.shape, beyond)
-            colour[on] = lit
-        else:
-            by_pixel.insert(0, (beyond, False))
-        img = back.mix(colour).round().reshape(-1, 3)
-        for some, mesh in by_pixel:
-            on, lit = bodies(back, rays, (SIZE, SIZE), some, mesh)
-            img[on] = curved.srgb(lit).round()
+        # (as many rays as the judge has for the texels an edge may cross; the others show what the one through their middle meets)
+        share, light = back.bodies.sum(0), back.glow[1].copy()
+        one = np.full(len(share), by_a_ray) | ~back.partly
+        light[one], share[one] = 0.0, 0.0
+        on, lit = bodies(back, back.rays, back.shape, beyond)
+        light[on[one[on]]], share[on[one[on]]] = lit[one[on]], 1.0
+        img = back.mix(back.behind(share[:, None]) + light).round().reshape(-1, 3)
+        on, lit = bodies(back, rays, (SIZE, SIZE), ~beyond, True)
+        img[on] = curved.srgb(lit).round()
         Image.fromarray(img.reshape(SIZE, SIZE, 3).astype(np.uint8)).save(f'{pre}_app_{name}.png')
 
 
@@ -256,6 +272,45 @@ class Curved(unittest.TestCase):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['FAIL' if name == "the other eye's" else 'PASS', 'FAIL'], f'{name}: {text}')
 
+    def test_a_body_by_one_ray_a_texel_fails(self):
+        # an outline of whole texels: an image thinner than one is a row of dots there, that run along it as the head turns (issue #309)
+        for fovea in (False, True):
+            with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                draw(pre, scene(fovea), by_a_ray=True)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['FAIL', 'FAIL'], text)
+                self.assertEqual(text.count('with a body of the texture are of another colour'), 2, text)
+
+    def test_a_thin_arc_gone_fails(self):
+        # one of several, of a ball or of a sun, and no texel is all its own: the share of each says it is not there (without foveation the sun's are a few pixels in so small a picture)
+        for fovea, suns in ((False, False), (True, False), (True, True)):
+            with self.subTest(fovea=fovea, suns=suns), tempfile.TemporaryDirectory() as tmp:
+                pre = Path(tmp) / 'crv'
+                data = {**arcs(fovea), **({'balls': []} if suns else {})}
+                draw(pre, data)
+                verdicts, text = self.judge(pre)
+                self.assertEqual(verdicts, ['PASS', 'PASS'], text)
+                right = Path(f'{pre}_app_right.png')
+                img = np.asarray(Image.open(right)).astype(int)
+                back = curved.Backdrop(1)
+                bodies = curved.Bodies(back)
+                tried = 0
+                for body, image, n, *_ in bodies.arcs(img):
+                    here = bodies.of_arc(body, image)
+                    if n < 20 or max((back.sunny if body == -1 else back.bodies[0])[at[here]].max() for at, _ in back.four) >= 1:
+                        continue
+                    tried += (body == -1) == suns
+                    Image.fromarray(bodies.without_arc(img, body, image).round().astype(np.uint8)).save(right)
+                    verdicts, text = self.judge(pre, eyes=['right'])
+                    who = bodies.name_of(body, image)
+                    self.assertEqual(verdicts, ['FAIL'], f'{who}, {n} px: {text}')
+                    self.assertRegex(text, f'{re.escape(who)}, an arc of {n} px, 0[.]0. as strong')
+                self.assertGreater(tried, 0 if suns else 1)
+                draw(pre, data)
+                with patch.object(curved, 'MAX_ARC', 1.0):
+                    self.assertIn('NOT NOTICED', self.judge(pre)[1])
+
     def test_spoiled_bodies(self):
         for fovea in (False, True):
             with self.subTest(fovea=fovea), tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +402,10 @@ class Curved(unittest.TestCase):
                 # (the cube out in B is 22 px, too small to say how it is lit)
                 large = [b for b in range(6) if (shown.body == b).sum() >= 60]
                 self.assertEqual(large, list(range(5)))
-                spoils = {f'all {k}': (shown.want > 0, k) for k in (0.5, 0.7, 0.9, 1.1)} | {f'body {b}': (shown.body == b, 0.9) for b in large}
+                # (in so small a picture a texel of foveation's turns so much that a right one has the light on the ball out in B to LIGHT_OFF only)
+                told = {b: 0.9 if (shown.inside & (shown.body == b)).sum() >= 20 else 0.7 for b in large}
+                self.assertEqual([b for b in large if told[b] < 0.9], [2] if fovea else [])
+                spoils = {f'all {k}': (shown.want > 0, k) for k in (0.5, 0.7, 0.9, 1.1)} | {f'body {b}': (shown.body == b, k) for b, k in told.items()}
                 # and round their outlines: dark, a third of one, and in dashes with as much light as before
                 y, x = np.mgrid[:SIZE, :SIZE]
                 large = shown.lit_rim & (shown.body == 0)
@@ -358,7 +416,7 @@ class Curved(unittest.TestCase):
                     Image.fromarray(bad.astype(np.uint8)).save(right)
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts, ['PASS', 'FAIL'], f'{name}: {text}')
-                    self.assertIn('lit otherwise', text)
+                    self.assertRegex(text, 'lit otherwise|px with a body of the texture are of another colour')
 
     def test_a_blind_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -366,8 +424,8 @@ class Curved(unittest.TestCase):
             draw(pre, scene(True))
             for i, limits in enumerate(({'MAX_WRONG': 1.0}, {'MAX_COLOUR': 255}, {'MAX_WRONG': 0.2}, {'MAX_SPOT': 100000, 'MAX_SURE': 100000, 'MAX_STRANGE': 1.0, 'MAX_DECIDED': 1.0},
                                         {'MAX_SURE': 100, 'MAX_DECIDED': 1.0}, {'MAX_GAIN': 1.0, 'MAX_OFFSET': 2.0}, {'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0},
-                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0},
-                                        {'MAX_SHADE': 1.0}, {'MAX_DIM': 1.0}, {'MAX_ODD': 1.0})):
+                                        {'MIN_THERE': 0.0, 'MAX_GROWN': 2.0, 'MAX_GROWN_BALL': 2.0, 'MAX_FAR': 10000}, {'MAX_TINTED': 1.0, 'MAX_TAILED': 1.0},
+                                        {'MAX_SHADE': 1.0}, {'MAX_DIM': 1.0}, {'MAX_ODD': 1.0}, {'MAX_ARC': 1.0})):
                 with self.subTest(limits=limits), patch.multiple(curved, **limits):
                     verdicts, text = self.judge(pre)
                     self.assertEqual(verdicts.count('FAIL'), 2 if i < 5 else max(1, verdicts.count('FAIL')), text)

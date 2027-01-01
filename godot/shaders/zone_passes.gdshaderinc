@@ -76,13 +76,6 @@ vec4 zone_ray(uint v, vec2 p) {
 	return d.x * EYE(1, v) + d.y * EYE(2, v) + d.z * EYE(3, v);
 }
 
-// (a loop unrolled may leave a program no room in the GPU's cache)
-#ifdef GL_EXT_control_flow_attributes
-#define NEAR_LOOP [[dont_unroll]]
-#else
-#define NEAR_LOOP
-#endif
-
 float zone_size(uint i) { return abs(zb.body[ZONE_BODY * i + 1u].x); }
 bool zone_cube(uint i) { return zb.body[ZONE_BODY * i + 1u].x < 0.0; }
 // How far from its centre in R^4 a body reaches, a hair more. Of a cube's 4D box [-s, s]^4 the space's points along the
@@ -225,7 +218,7 @@ void main() {
 // An invocation a span, for body y and, of each eye, the first straight piece of the way and then pieces 1 to 4: z
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 void zone_list(uint code, vec3 a, vec3 b, uint parts) {
-	NEAR_LOOP for (uint m = 0u; m < parts; m++) {
+	LOOP for (uint m = 0u; m < parts; m++) {
 		LIST_ADD(zn.list, ZONE_GROUP, n);
 		if (n >= uint(fovp.room.z)) return;
 		zn.at[2u * n] = uvec4(code, floatBitsToUint(a));
@@ -290,7 +283,7 @@ void main() {
 		vec2 on = vec2(-1e9);
 		float sheet = 1e9;
 		int first = 4;
-		NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
+		LOOP for (uint j = 0u; j < 3u; j++) {
 			ZonePath z = zone_ray_get(v, bin, j);
 			if (z.first != 0 && z.first != 4) return;
 			vec2 o = vec2(z.eye.x, 0.0), a = zone_straight(o, z.dir, vec2(q.along, q.side), 1.0), b = zone_straight(o, z.dir, vec2(q.along, q.side), -1.0);
@@ -315,7 +308,7 @@ void main() {
 	vec3 from = vec3(0.0), to = vec3(0.0);
 	float past = 0.0, tilt = 0.0, along = 0.0, bends = 0.0, goes_on = 0.0;
 	vec3 winding = vec3(0.0), at_l = vec3(0.0);
-	NEAR_LOOP for (uint j = 0u; j < 3u; j++) {
+	LOOP for (uint j = 0u; j < 3u; j++) {
 		ZonePath z = zone_ray_get(v, bin, j);
 		vec2 st = z.first == 4 || k < z.first ? vec2(1.0, 0.0) : zone_stretch(z, k, c, q.C.w, q.reach);
 		if (st.x > st.y) return;
@@ -353,7 +346,7 @@ void main() {
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
 	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
 	uint bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY));
-	NEAR_LOOP for (int s = 0; s < 2; s++) {
+	LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
 		bool other = s == 1;
 		// (in the planes to its sides the body's angle is another: between these two of that)
@@ -363,7 +356,7 @@ void main() {
 		if (through) {
 			// (by how far round a part's rays go: a parabola is 0.064 of the radius off by the cube of half that, and an eighth of a pixel may be, far on. No more than so many of what there is room for)
 			float apart = 2.0 * clamp(exp2(log2(2.0 * FOV_PIXEL * min(from.x, min(from.y, from.z)) * g_prof2.z / (c + q.reach) + 1e-6) / 3.0), 0.12, 0.6), parts = clamp(ceil(turns / apart), 1.0, 64.0);
-			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | ZONE_THROUGH, vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, 0.0), vec3(ends, 0.0), bent);
+			LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false) | ZONE_THROUGH, vec3(2.0 * m / parts - 1.0, 2.0 * (m + 1.0) / parts - 1.0, 0.0), vec3(ends, 0.0), bent);
 		} else if (k == 2) {
 			// On the cylinder the turns are all alike: the way only moves along by as much each. So there is one stretch for all, by one of them, and each pixel takes its own (zone_cell)
 			// But how far along the cylinder a ray is after a turn goes as one over how fast it winds, and next to the one along the axis that is no parabola: so by how
@@ -378,13 +371,13 @@ void main() {
 			// (each goes by the third power of how many parts there are, and the two add up)
 			float parts = exp2(log2(uneven * uneven * uneven * (2000.0 * along / far + 1.0) + goes * goes * goes * round_share + 1e-6) / 3.0);
 			parts = clamp(ceil(parts), 1.0, 48.0);
-			NEAR_LOOP for (float m = 0.0; m < parts; m++) {
+			LOOP for (float m = 0.0; m < parts; m++) {
 				// The turn that is next to where the middle one of the part's rays comes within reach; and whether all its rays are the nearest to the body on that
 				float turn2 = body_at + each * floor((zone_through(from, 2.0 * (m + 0.5) / parts - 1.0) - body_at) / each + 0.5);
 				vec2 xs = 2.0 * vec2(m, m + 1.0) / parts - 1.0;
 				bool only = true;
 				float round_by = zone_through(winding, 0.5 * (xs.x + xs.y)) * g_prof.x, turns_by = 0.5 * abs(zone_through(at_l, xs.y) - zone_through(at_l, xs.x));
-				NEAR_LOOP for (int c = 0; c < 3; c++) {
+				LOOP for (int c = 0; c < 3; c++) {
 					float x = mix(xs.x, xs.y, 0.5 * float(c));
 					only = only && abs(zone_through(at_l, x) - turn2) + q.reach * zone_through(winding, x) < GEO_PI;
 				}
@@ -402,13 +395,13 @@ void main() {
 			// than two pixels a stretch is for a part of the turn, and spins: a pixel is on it by how far its ray has turned (zone_pixel)
 			// (Round a throat that is narrow for its fillet it may be within reach for more than a turn, and so come by it more than once: each time is a part of its own)
 			float around = near + abs(aside) + 0.5 * max(to.x - from.x, max(to.y - from.y, to.z - from.z)), parts = min(ceil(around / 0.5), ZONE_MANY);
-			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(around * ((2.0 * m + 1.0) / parts - 1.0), around / parts, body_at), 0.5 * (from + to), bent);
-		} else NEAR_LOOP for (float gone = 0.0; gone < ZONE_MANY && turn + less <= ends.y; gone++, turn += each) {
+			LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, true), vec3(around * ((2.0 * m + 1.0) / parts - 1.0), around / parts, body_at), 0.5 * (from + to), bent);
+		} else LOOP for (float gone = 0.0; gone < ZONE_MANY && turn + less <= ends.y; gone++, turn += each) {
 			// Which of the span's rays have turned like that there, in parts by no more than a radian or so
 			vec2 xs = zone_places_of(turn + less, turn + over, from, to);
 			if (xs.x >= xs.y) continue;
 			float parts = clamp(ceil(4.0 * (xs.y - xs.x) * turns / 1.2), 1.0, 64.0);
-			NEAR_LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false), vec3(mix(xs.x, xs.y, m / parts), mix(xs.x, xs.y, (m + 1.0) / parts), turn), vec3(0.0), bent);
+			LOOP for (float m = 0.0; m < parts; m++) zone_list(zone_stretch_code(i, k, v, bin, other, false), vec3(mix(xs.x, xs.y, m / parts), mix(xs.x, xs.y, (m + 1.0) / parts), turn), vec3(0.0), bent);
 		}
 	}
 }
@@ -470,7 +463,7 @@ void main() {
 		float psi = k == 1 ? z.at2.x - turn : turn - zone_at3(z).x;
 		vec2 pl, se;
 		s = psi / (2.0 * z.g.f0.x);
-		NEAR_LOOP for (int m = 0; m < 5; m++) {
+		LOOP for (int m = 0; m < 5; m++) {
 			// (past either end as if it went on so: a stretch that spins is asked for on every turn, and one of its three rays may have that turn past the end. Were it kept from there it was at the
 			// body's other side, and what goes through the three went through the throat's middle)
 			s = clamp(s, least, most);
@@ -484,7 +477,7 @@ void main() {
 	if (k != 2) s = clamp(s, least, most);
 	// In the planes to the sides its centre comes nearer to the eye's direction, and so the place next to it is further on, or further back: first that of the furthest of those
 	float nearer = (code >> 8 & 1u) != 0u ? q.slack : -q.slack, len_nearer = 0.0;
-	NEAR_LOOP for (int m = 0; m < 11; m++) {
+	LOOP for (int m = 0; m < 11; m++) {
 		zone_point(z, k, s, p, dp, len);
 		if (m == 5) len_nearer = len;
 		if (m < 10 && k != 2) s = clamp(s + go * dot(to + vec3(0.0, m < 5 ? nearer : 0.0, 0.0) - p, dp) / max(dot(dp, dp), GEO_TINY20), least, most);
@@ -506,7 +499,7 @@ void main() {
 	vec2 whole = vec2(0.0);
 	float next = s;
 	// (one call in a loop, here and below: the program has to be short, zone_point is long)
-	NEAR_LOOP for (int m = 0; m < (leg ? 5 : 3); m++) {
+	LOOP for (int m = 0; m < (leg ? 5 : 3); m++) {
 		zone_point(z, k, m == 0 ? run.x : (m == 1 ? run.y : (m == 2 ? s : ((m == 3) == (k == 1) ? ends.y : ends.x))), p, dp, len);
 		lens += len * vec3(m == 0, m == 1, m == 2);
 		whole += len * vec2(m == 3, m == 4);
@@ -517,10 +510,10 @@ void main() {
 	on.y = max(on.y, on.x + 2e-6 * parts);
 	// Through the way at Chebyshev's four places of the part
 	vec4 c0, c1, c2, c3;
-	NEAR_LOOP for (int m = 0; m < 4; m++) {
+	LOOP for (int m = 0; m < 4; m++) {
 		float t = m == 0 ? -0.9238795 : (m == 1 ? -0.3826834 : (m == 2 ? 0.3826834 : 0.9238795)), aim = mix(on.x, on.y, (part + 0.5 + 0.5 * t) / parts);
 		s = leg ? s : next + (aim - lens.z) * per;
-		NEAR_LOOP for (int l = 0; l < 7; l++) {
+		LOOP for (int l = 0; l < 7; l++) {
 			zone_point(z, k, s, p, dp, len);
 			if (!leg || l == 6) break;
 			s = clamp(s - go * (len - aim) / max(zone_leg_speed(z, s), GEO_TINY20), least, most);
@@ -839,9 +832,9 @@ void main() {
 	}
 	if (others || spins || ends_short) return;
 	float h = 0.5 * PER_WALL, far = q.round_ / PER_WALL;
-	NEAR_LOOP for (uint i = 0u; i < strips; i++) {
+	LOOP for (uint i = 0u; i < strips; i++) {
 		if (!strip_get(first_turn + float(i))) continue;
-		NEAR_LOOP for (int k = 0; k < int(WALL_ROUND); k++) {
+		LOOP for (int k = 0; k < int(WALL_ROUND); k++) {
 			float s_ = ceil(round_at - far) + float(k);
 			if (!(s_ + 1.0 <= round_at + far)) break;
 			// By that place of the way itself, and not by its line from there, and in R^4: round a throat as narrow as the body the way bends off that, and on the throat's other side it is as far off as that is wide,
@@ -877,7 +870,7 @@ void main() {
 	if (group_at >= listed_) return;
 	// (the first round is the stretches'; one loop, as what both ask is most of the program, and twice that would not be in the GPU's cache)
 	bool first_round = true;
-	NEAR_LOOP for (uint from = 0u; first_round || from < all_places;) {
+	LOOP for (uint from = 0u; first_round || from < all_places;) {
 		uint item = from + lane, of = lane, place = 0u, mine = NO_CELL;
 		bool there = group_at + lane < listed_;
 		if (!first_round) {
@@ -902,7 +895,7 @@ void main() {
 				broad *= hx;
 				wide = 0.0;
 				vec3 off = by - first_turn * pitch;
-				NEAR_LOOP for (int m = 0; m < 9; m++) {
+				LOOP for (int m = 0; m < 9; m++) {
 					float eighth = 0.25 * hx, x_ = xs.x + eighth * float(m), aside = off.x + x_ * (off.y + x_ * off.z), share_ = clamp(share.x + x_ * (share.y + x_ * share.z), -q.side, q.side);
 					// (between the places asked it may be nearer)
 					float near_ = reach + bow_ + 0.52 * eighth * (abs(off.y) + 2.0 * abs(off.z * x_)), right = aside - share_, d_ = right * right + (q.side - near_) * (q.side + near_);
@@ -967,7 +960,7 @@ void main() {
 			if (lane == 0u) {
 				// (each begins at as many places as a turn of it has, or so many times more: then two that may be one cell are always in one round)
 				uint at = 0u;
-				NEAR_LOOP for (uint m = 0u; m < 64u; m++) {
+				LOOP for (uint m = 0u; m < 64u; m++) {
 					uint each = (1u << (grid[m] & 255u)) - 1u;
 					at = at + each & ~each;
 					begins_at[m] = at;
@@ -1049,7 +1042,7 @@ void main() {
 				float first = known ? metre0.x + round_ + t_ends.x * metre1.x - metre0.y - 1.1 * metre1.y - 0.1 : soonest;
 				vec2 r_ = round_at + other * (angle + vec2(-h, h)) / PER_WALL, a_ = of_span.x + of_span.y * (x + hx * part_x), open_ = vec2(1e9, -1e9);
 				if (other < 0.0) r_ = r_.yx;
-				NEAR_LOOP for (int i = 0; i < int(WALL_ACROSS); i++) {
+				LOOP for (int i = 0; i < int(WALL_ACROSS); i++) {
 					float j = float(i);
 					bool hidden = true;
 					if (j + 1.0 <= a_.x || j >= a_.y) continue;
@@ -1071,7 +1064,7 @@ void main() {
 		said[lane & 7u] = 0u;
 		barrier();
 		// Two of one turn next to each other are one if what that draws in vain is less than what the cells it saves cost. (And none is longer than 0.8 radians: past that a straight edge is far off the ring)
-		NEAR_LOOP for (uint level = 0u; level < 6u; level++) {
+		LOOP for (uint level = 0u; level < 6u; level++) {
 			uint half_way = 1u << level;
 			if ((lane & 2u * half_way - 1u) == 0u && level < power && 4.0 * wide * float(half_way) < 0.8 * float(many)) {
 				uint one = own[lane], two = own[lane + half_way];
