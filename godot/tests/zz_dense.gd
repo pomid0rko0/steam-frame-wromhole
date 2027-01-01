@@ -70,6 +70,7 @@ func _each() -> void:
 			if n[PixelWatch.ID] >= 0 and n[PixelWatch.STRAY_L] + n[PixelWatch.STRAY_R] + n[PixelWatch.HOLE_L] + n[PixelWatch.HOLE_R] > 0:
 				print("DENSE bad ", n[PixelWatch.ID], " ", scene._said(n), " ", scene._told(n, false), " | ", scene._told(n, true))
 			was.call(n)
+	_stamps()
 	scene.watch.step()
 	if frames < 24:
 		scene.watch.id = -1000
@@ -118,3 +119,14 @@ func _each() -> void:
 		print("DENSE red, by round [tried, with the body, small, in the zone]: ", red)
 		scene.stop()
 		U.finish(self, hmd)
+
+# the GPU's ms between the stamps of the watch's passes and the game's, of the last frame that has them
+func _stamps() -> void:
+	var rd := RenderingServer.get_rendering_device()
+	var line := []
+	var was := 0
+	for i in rd.get_captured_timestamps_count():
+		var now := rd.get_captured_timestamp_gpu_time(i)
+		if was > 0 and now - was > 5000000: line.append("%d ms to %s" % [(now - was) / 1000000, rd.get_captured_timestamp_name(i)])
+		was = now
+	print("DENSE stamps ", ", ".join(line))
