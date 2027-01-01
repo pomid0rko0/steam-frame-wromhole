@@ -257,8 +257,7 @@ jobs:
       # the report depends on the sources alone, not on how the threads that compile happen to run
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 
-  # what rays meet of the bodies in the zone (ref/test_bodies.py) and every image of a point (ref/test_gpu.py's images),
-  # and ref/test_gpu.py's others with the gravity's
+  # what rays meet of the bodies in the zone (ref/test_bodies.py), and the rest of the shaders with the gravity's
   ref-zone:
     name: Точность шейдеров, тела в зоне
     needs: [changes, environment]
@@ -272,7 +271,6 @@ jobs:
         with:
           programs: ref
       - run: python3 ref/test_bodies.py
-      - run: python3 ref/test_gpu.py images
 
   ref:
     name: Точность шейдеров и гравитации
@@ -293,7 +291,7 @@ jobs:
       - run: |
           python3 ref/test_diagnostics.py > "$RUNNER_TEMP/diagnostics.txt" 2>&1 &
           failed=0
-          python3 ref/test_gpu.py -images || failed=1
+          python3 ref/test_gpu.py || failed=1
           wait $! || failed=1
           cat "$RUNNER_TEMP/diagnostics.txt"
           exit $failed

@@ -48,7 +48,7 @@ mediump vec4 lines_over(vec3 place, mediump vec4 share, bvec4 there, vec4 what, 
 const float BEHIND_NEARER = 0.001;
 const float BEHIND_FAR = 0.1;
 // p: the pixel (FRAGCOORD.xy). In y, by the floor and by the bodies out in the flat universes; in x by those alone (a hand's ball before a body that sticks out of the zone): what hides
-// a body where the pixel's own ray does not come to the floor before it (zone_floor_may), though a texel's ray next to it does, past the edge of the zone or on another turn round the throat.
+// a body where the pixel's own ray does not come to the floor before it (zone_floor), though a texel's ray next to it does, past the edge of the zone or on another turn round the throat.
 // line: lines_over (nought of a program without them)
 bvec2 behind(vec2 p, int v, float way, out mediump vec4 line) {
 	mediump vec4 share;

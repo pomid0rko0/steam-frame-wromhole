@@ -45,6 +45,8 @@ APART = 2.5e-4               # rad: a third of the headset's pixel
 ON_BODY = 1.2e-4             # m: what a pixel shows is on the body to that (zone_cell's ZONE_ON, and float32)
 WITH_ROOM = 1.0              # m: a throat no narrower has room for all the cells of any body here (docs/geometry.md, «Куски картинки»); a narrower one says how many it had none for
 MAX_FINE = 0.03              # of a throat's rays so many at most may be of images finer than a third of a pixel
+MAX_NEAR = 0.06              # of those that meet a body so many at most may have their answer from another ray that near (rays_near): in a throat as narrow as an arm up to 0.045
+MAX_PAIRS_NEAR = 2           # and so many rays of a throat's pairs, of some ten thousands: one in millions does
 LIGHT = 0.02                 # rad: the light's direction there, and the space's normal: at a body's outline a fiftieth of its light, less elsewhere
 POINT, LENGTH = 1e-3, 1e-3    # m, and a share of the way or of the throat: the length to the way in
 RAY = 80.0                   # m: the reference follows a ray this far
@@ -103,6 +105,7 @@ MIXED = 0.014                # and of its light where a cube's dark edge is mixe
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
 UNSEEN = 15e3                # m: past that a body is thinner than any pixel (zone_passes.gdshaderinc has no more of a way)
 PAIRS, PAIR_RAYS = 60, 600   # so many pictures a throat of two bodies, one before the other, and rays at either (pair_checks)
+RULE_EACH = 15                # one in so many pairs shows that the rule for an image more takes right ones and no others
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
 # So many turns a pixel may try of a body before the eye, and of one that the eye is in (that is by steps of a fifth of its size, or of half that, from end to end). Of 80 throats two had a ray that tried 31 and 35, past a
@@ -771,9 +774,18 @@ def rays_near(S, body, o, length):
     """Next to the photon sphere the rays that near go far apart: then the answer may be any of them's, and has to be one's. What judge says of each with its way and samples; the reference's own error grows there too, so
     it goes in finer steps."""
     en, t, ball, C, E, size, el, alpha = body
+    # (How near along the span, a itself says. Round the eye's direction all of a ray stays in its plane, so that the point is out of it says how far off that way the one is that goes through it. What the point is
+    # off besides is along the space's normal, as next to a narrow bend's start, and is not to be seen)
+    aside_, may = abs(o[1, :3] @ np.cross(en, t)), abs(o[1, :3] @ t) * APART / max(math.sin(alpha), 1e-3) + ON_BODY + ULPS * S.Rout
     for a in launches(S, el, alpha, en, t, o):
         sol, s, _, _, X = way_of(S, el, a, en, t, 8, length)
-        yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, o, np.minimum(S.r(sol.sol(s)[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+        if o[0, 0] > 0.5 and aside_ > may:
+            yield sol, s, (f'{aside_:.2e} m out of the ray\'s plane ({may:.1e} may be)', True, None)
+            continue
+        y = sol.sol(s)
+        # (and no more than the rays that near really are apart there: to a body at the eye's own side a pixel is less than round the throat)
+        loose = np.minimum(aside(S, el, a, en, t, s, y, X), np.minimum(S.r(y[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+        yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, o, loose)
 
 
 def body_at(S, rng, l, n):
@@ -1216,12 +1228,20 @@ def pair_checks(S, passes, rng, pairs):
             lost = np.flatnonzero(~np.isnan(want) & ((got > want * 1.001 + 0.05) | (got < want * 0.999 - 0.05)))
         # (A wall makes a cell narrower, and its rays others by float32's last digits. Next to the ray that winds for ever that is another place on the cylinder, and an image finer than a thousandth of a pixel may
         # show in the one and not in the other: so what is sooner than by themselves is wrong if it is no ray's that near, as a body's by itself is, rays_near. What is hidden stays wrong)
-        def no_image(i):
-            o, way = np.array([[1.0, 0.0, got[i], 0.0], both.point[i]], float), max(float(got[i]) + 1.0, RAY)
-            return all(again[0] for C_, E_, size_, cube_ in (one, two) for _, _, again in rays_near(S, (en, across[i], not cube_, C_, E_, size_, el, float(chi[i])), o, way))
+        def no_image(i, off=0.0, short=0.0, aside=0.0):
+            way_, side_ = float(got[i]) * (1.0 - short) - 10.0 * short, aside * np.r_[np.cross(en, across[i]), 0.0]
+            o = np.array([[1.0, 0.0, way_, 0.0], both.point[i] + side_], float)
+            return all(again[0] for C_, E_, size_, cube_ in (one, two) for _, _, again in rays_near(S, (en, across[i], not cube_, C_, E_, size_, el, float(chi[i]) + off), o, way_ + 1.0))
         all_, lost = len(lost), np.array([i for i in lost if got[i] > want[i] or no_image(i)], int)
         passes.pairs_near = getattr(passes, 'pairs_near', 0) + all_ - len(lost)
         asked += int((~np.isnan(want) & np.isfinite(want)).sum())
+        # And the rule itself: a right image it has to take, and the very same one not for a ray's a pixel off, nor by a way a hundredth and a decimetre shorter, nor half a centimetre and a pixel aside
+        right = np.flatnonzero(~np.isnan(want) & (got > 1.0) & (got < RAY) & (np.abs(got - want) <= 1e-3 * got))
+        if j % RULE_EACH == 0 and len(right):
+            i = np.random.default_rng(j).choice(right)        # (by itself: the pairs stay what they were)
+            off, pixel = math.copysign(3.0 * APART, math.pi / 2 - chi[i]), abs(both.point[i][:3] @ across[i]) * 3.0 * APART / max(math.sin(chi[i]), 1e-3)
+            if no_image(i) or not (no_image(i, off=off) and no_image(i, short=0.01) and no_image(i, aside=5e-3 + pixel)):
+                wrong.append(f'eye l {el:.4f}, chi {chi[i]:.10f}, an image {got[i]:.4f} m on: the rule of the rays that near {"refuses it" if no_image(i) else "takes it for another ray, way or place too"}')
         if len(lost):
             i = lost[0]
             wrong.append(f'eye l {el:.4f}, a {"cube" if cube else "ball"} {size:.3f} at l {tg.l_of(S, C):.4f} and a {"cube" if kind else "ball"} {small:.3f} at l {l:.4f}: {len(lost)} rays, chi {chi[i]:.10f}: '
@@ -1468,6 +1488,10 @@ def shape_checks(i, shape, cases, seed, uploads):
     if slits > MAX_SLITS * joints:
         wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
     over, over_asked = getattr(passes, 'over_floor', 0), getattr(passes, 'over_asked', 0)
+    if ill > MAX_NEAR * max(met, 1):
+        wrong.append(f'{ill} of {met} rays have the answer of another one: a body is not where it has to be')
+    if getattr(passes, 'pairs_near', 0) > MAX_PAIRS_NEAR:
+        wrong.append(f'{passes.pairs_near} rays at two bodies have an image more, of another ray')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
