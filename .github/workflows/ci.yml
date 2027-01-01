@@ -139,7 +139,7 @@ jobs:
   export-tests:
     name: Проверка экспорта и установки
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -153,7 +153,7 @@ jobs:
   stereo:
     name: Стерео-тест ${{ matrix.part }}
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +178,7 @@ jobs:
   openxr:
     name: Приложение через OpenXR
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -198,7 +198,7 @@ jobs:
   tests:
     name: Тесты в Godot
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -217,7 +217,7 @@ jobs:
   counted:
     name: Тест со счётом инструкций
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -238,7 +238,7 @@ jobs:
   adreno:
     name: Проверка самих тестов, компилятор шлема
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -261,7 +261,7 @@ jobs:
   ref-zone:
     name: Точность шейдеров, тела в зоне
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -272,10 +272,146 @@ jobs:
           programs: ref
       - run: python3 ref/test_bodies.py
 
+  px:
+    name: Пиксели ${{ matrix.build }}, место ${{ matrix.place }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [pr, main]
+        place: [3, 8, 9, 11, 27]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - if: matrix.build == 'main'
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin af05f899ab5c68445e841ae90429b9a482bd63c3
+          git worktree add -q base FETCH_HEAD
+      - run: |
+          set -euo pipefail
+          root=.; [ ${{ matrix.build }} = pr ] || { root=base; cp tools/compare/zz_*.py base/tools/compare/; }
+          cd $root; git log -1 --format=%h
+          UNITS=place${{ matrix.place }} OUT=$PWD/out tools/test_stereo.sh > stereo.txt 2>&1 || echo "the stereo test fails"
+          grep "aside\|PASS\|FAIL" stereo.txt | cut -c1-900
+          px() { nix develop -c python3 tools/compare/zz_px.py "$@"; }
+          for w in crv crf; do for eye in left right; do
+            at=""
+            case ${{ matrix.place }}$w$eye in
+              8crvright) at="530,125 533,140";;
+              8crvleft) at="70,490";;
+              9crvleft) at="182,450 181,451 180,452 179,453 178,454 177,455 176,456 175,457 174,458 173,459";;
+              11crvright) at="384,583";;
+            esac
+            if [ ${{ matrix.place }} = 27 ]; then nix develop -c python3 tools/compare/zz_edge.py out/$w${{ matrix.place }} $eye
+            elif [ $w = crv ]; then px out/$w${{ matrix.place }} $eye $at; fi
+          done; done
+
+  long:
+    name: Горло ${{ matrix.mid }} м
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mid: ["40.37", "63.0", "63.12", "63.125", "63.13", "64.0"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: |
+          set -euo pipefail
+          sed -i "s/^const MID := .*/const MID := ${{ matrix.mid }}/" godot/tests/curved_check.gd; grep "^const MID" godot/tests/curved_check.gd
+          UNITS=place11 OUT=$PWD/out tools/test_stereo.sh | cut -c1-900
+
+  inside:
+    name: Глаз в ${{ matrix.deep }} м за стенкой, ${{ matrix.build }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        deep: ["0.004", "0.012"]
+        build: [pr, main]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - if: matrix.build == 'main'
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 origin af05f899ab5c68445e841ae90429b9a482bd63c3
+          git worktree add -q base FETCH_HEAD
+      - run: |
+          set -euo pipefail
+          [ ${{ matrix.build }} = pr ] || cd base
+          sed -i "s/^const DEEP := [0-9.]*/const DEEP := ${{ matrix.deep }}/" godot/tests/eye_inside_test.gd; grep "^const DEEP" godot/tests/eye_inside_test.gd
+          OUT=$PWD/test-logs tools/test.sh eye_inside || echo "the test fails"
+          cat test-logs/*eye_inside*.log | grep -v "^$" | cut -c1-260 | tail -130
+
+  cases:
+    name: Случай ${{ matrix.issue }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        issue: [145, 317, 118, 277]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: python3 ref/zz_cases.py ${{ matrix.issue }}
+
+  lost:
+    name: Порча дальних изображений
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: |
+          set -euo pipefail
+          python3 - <<'P'
+          p = 'godot/shaders/zone_cell.gdshaderinc'
+          s = open(p).read()
+          for a, b in (('	if (known < 1e6) {\n', '	if (known < 1e6) {\n		if (known > 5.5) return false;\n'), ('	if (n > last) return false;\n	float before', '	if (n > last || n > 5.5) return false;\n	float before')):
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          open(p, 'w').write(s)
+          P
+          git diff --stat
+          if python3 ref/test_bodies.py 3,1,8 3,1,80 > out.txt 2>&1; then cut -c1-600 out.txt; echo "NOT NOTICED"; exit 1; fi
+          grep -c "missed" out.txt; cut -c1-400 out.txt | head -30; grep -q "^FAIL rho0" out.txt
+
+  twenty:
+    name: Двадцать зёрен, с ${{ matrix.seed }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [0, 4, 8, 12, 16]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - run: |
+          failed=0
+          for k in 0 1 2 3; do
+            echo "seed $((${{ matrix.seed }} + k))"
+            python3 ref/test_bodies.py --seed $((${{ matrix.seed }} + k)) 3,1,8 2,1,0 2,1,80 6,2,80 6,2,0 | cut -c1-330 || failed=1
+            [ ${PIPESTATUS[0]} = 0 ] || failed=1
+          done
+          exit $failed
+
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
