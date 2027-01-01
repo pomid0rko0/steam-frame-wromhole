@@ -83,11 +83,13 @@ func _each() -> void:
 			img.save_png("%s/%d_%s.png" % [OS.get_environment("SAVE"), ks[at - 1], "lr"[e]])
 	if at < ks.size():
 		# COSTS: each picture stands nine times running: three as it is, three with no watch, three with neither the watch nor the bodies
-		var how := at % 9 / 3 if OS.has_environment("COSTS") else 0
+		var how: int = floori(at % 9 / 3.0) if OS.has_environment("COSTS") else 0
 		print("DENSE pace ", ks[at], " ", Time.get_ticks_msec() - t0, " ", how)
 		scene.watch.enabled = how == 0
 		scene.show(ks[at])
-		if how == 2: scene._draw({"balls": [], "cubes": []})
+		if how == 2:
+			scene.bodies = {"balls": [], "cubes": []}
+			scene._draw(scene.bodies)
 		var hp: Array = main._head_pose
 		lowest = minf(lowest, main.space.height(hp[0], hp[1]))
 		if OS.has_environment("SAVE"):
