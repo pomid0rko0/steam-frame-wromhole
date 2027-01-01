@@ -5,7 +5,7 @@ import in_flake  # noqa: F401
 import numpy as np
 from geo import Space, shoot
 from test_bodies import SHAPES, Way, embed, space as body_space
-from test_gpu import IMAGE_S, l_of
+from test_gpu import l_of
 
 PROFILE = (3.0, 0.4, 1.0)
 # Rays on both sides of the critical impact: the eye's l, then (launch, distance) pairs. The first
@@ -50,7 +50,7 @@ class ReferenceTests(unittest.TestCase):
                         self.check_ray(space, side * eye, alpha, s)
 
     def check_ray(self, space, eye, alpha, s):
-        sol = shoot(space, eye, alpha, smax=IMAGE_S, max_step=0.2)
+        sol = shoot(space, eye, alpha, smax=100.0, max_step=0.2)
         self.assertTrue(sol.success)
         l, vl, phi = sol.sol(s)
         b = float(space.r(eye)) * np.sin(alpha)

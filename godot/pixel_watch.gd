@@ -45,10 +45,18 @@ const SHRINK := 4
 const EVERY := 256              # pixels to one asked where all about are alike; the next picture asks others
 const LATTICE := 137            # those of a picture are where x and LATTICE times y add up to the same: by this they are the farthest from one another
 const AROUND := 1               # pixels: of those of no body all are asked so near to one that is, so that a hole of one pixel is
-const RAYS := 1 << 20           # so many a picture at the most: those along a colour's edge, of which one may be all there is of a false shape, before all others. If there are more, as many of them, spread
+const RAYS := 1 << 17           # so many a picture at the most: those along a colour's edge, of which one may be all there is of a false shape, before all others. If there are more, as many of them, spread
                                 # evenly. (One picture in a hundred has more than that along edges, half have less than a seventh of it)
-const PASS := 1 << 16           # and so many at once
-const ROOM := 1 << 21           # so many are written down at the most, half of each sort
+const PASS := 1 << 12           # and so many at once
+const PASSES := RAYS / PASS
+# How much work a pass may be. The headset's driver looks every 250 ms whether the GPU has gone on with its job (Linux, drivers/gpu/drm/msm: DRM_MSM_HANGCHECK_DEFAULT_PERIOD, halved where it sees that), and a job
+# that has not is taken for hung. In that time the twelve cores of its Adreno 750 have at the least, at 231 MHz, so many clocks. And what 64 rays that go side by side cost a core (by its prices measured for #74:
+# 60 clocks a read of a vector, half a clock an operation): a question how far a place is off a body (ray_judge.gdshaderinc, rj_outside) nine reads and some 100 operations, and a step of the way two reads and 40
+# operations for each of BODY_SLOTS bodies, seven reads and some 100 operations besides
+const CLOCKS := 0.25 * 231e6 * 12.0
+const ASK := 600.0
+const STEP := 2700.0
+const ROOM := 1 << 20           # so many are written down at the most, half of each sort
 # So far off a body, in pixels, what is one ray may show it: a pixel one in the zone, a texel one out of it
 const NEAR_RAY := 0.5
 # And a pixel one out of the zone, which is of more texels than one, and has a body's pure colour between two that do, where its edge bends in: so
@@ -59,8 +67,9 @@ const NEAR_TEXELS := 0.5
 const DEEP := 0.5
 const WIDE := 0.1                # m: a pixel this wide where its ray is nearest to a body is not judged, unless the ray goes through one
 enum { ID, SEEN, BLACK_L, BLACK_R, UNDRAWN_L, UNDRAWN_R, ASKED_L, ASKED_R, MISSING_L, MISSING_R, BODY_L, BODY_R, STRAY_L, STRAY_R, LOOSE_L, LOOSE_R,
-		INSIDE_L, INSIDE_R, HOLE_L, HOLE_R, FAR_ZONE, FAR_OUT, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, PICKED, FOLLOWED, TOLD, COUNTS }
-const TELL := 400                # of the pixels STRAY or HOLE in a picture so many are told of, whichever come first: four floats each after COUNTS
+		INSIDE_L, INSIDE_R, HOLE_L, HOLE_R, FAR_ZONE, FAR_OUT, X0_L, X0_R, Y0_L, Y0_R, X1_L, X1_R, Y1_L, Y1_R, PICKED, FOLLOWED, TOLD, WORK }
+const COUNTS := WORK + 2 * PASSES     # WORK: of each pass the questions and the steps, of every 64 rays side by side those of the one with the most: the others wait for it
+const TELL := 12                # of the pixels STRAY or HOLE in a picture so many are told of, whichever come first: four floats each after COUNTS
 const SHADER := """
 #version 450
 #define %s
@@ -80,7 +89,7 @@ layout(local_size_x = 64) in;
 layout(local_size_x = 8, local_size_y = 8) in;
 #endif
 layout(set = 0, binding = 0) uniform sampler2DArray eyes;   // the picture; TEXELS: foveation's texture
-layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], asked[2], missing[2], body[2], stray[2], loose[2], inside[2], hole[2], far[2], x0[2], y0[2], x1[2], y1[2], picked, followed, told; float tell[]; } c;     // tell: the pixel; the eye, 2 more for a texel, 4 for a HOLE; how far off a body is, pixels. far: of a body in the zone, of one out of it
+layout(set = 0, binding = 1, std430) buffer Counts { uint id, seen, black[2], undrawn[2], asked[2], missing[2], body[2], stray[2], loose[2], inside[2], hole[2], far[2], x0[2], y0[2], x1[2], y1[2], picked, followed, told, work[2u * PASSES]; float tell[]; } c;     // tell: the pixel; the eye, 2 more for a texel, 4 for a HOLE; how far off a body is, pixels. far: of a body in the zone, of one out of it
 layout(set = 0, binding = 2, std430) buffer Kept { uint id, w, h, pad; uint rgba[]; } k;
 #ifndef KEEP
 layout(set = 0, binding = 3, std430) buffer Args { uint x, y, z, held; } a;
@@ -158,6 +167,52 @@ void tell(vec2 on, int what, float off) {
 	c.tell[4u * n + 2u] = float(what);
 	c.tell[4u * n + 3u] = off;
 }
+shared uint most_asks, most_steps;
+void follow() {
+	uint n = p.from.x + gl_GlobalInvocationID.x, sort_ = 0u;
+	if (n >= list.some[0]) {
+		n -= list.some[0];
+		sort_ = 1u;
+	}
+	uint some = list.some[sort_], all_ = min(list.n[sort_], ROOM / 2u);
+	if (n >= some) return;
+	if (some < all_) n = min(uint(float(n) * (float(all_) / float(some))), all_ - 1u);
+	uint what = list.at[sort_ == 0u ? n : ROOM - 1u - n];
+	int z = int(what >> 28 & 1u);
+	ivec3 at = ivec3(what & 16383u, what >> 14 & 16383u, z);
+	bool mine = (what >> 29 & 1u) != 0u, texel = (what >> 30 & 1u) != 0u;
+	vec2 on = vec2(at.xy) + 0.5;
+	if (texel) texel_on(at.xy, z, on);
+	vec2 clip = 2.0 * on / vec2(p.size) - 1.0;
+	vec3 rx = z == 0 ? truth.ray[0].xyz : truth.ray[3].xyz, ry = z == 0 ? truth.ray[1].xyz : truth.ray[4].xyz, r1 = z == 0 ? truth.ray[2].xyz : truth.ray[5].xyz;
+	vec3 to = clip.x * rx + clip.y * ry + r1, d = normalize(to);
+	float pixel = distance(d, normalize(to + 2.0 / float(p.size.x) * rx)), past = past_(on, z);
+	vec2 near_ = vec2(NEAR_RAY, texel ? NEAR_RAY : NEAR_PIXEL + NEAR_TEXELS * (sqrt(1.0 + past * past) - 1.0));
+	bool whole = rj_follow(z, d, mine ? max(near_.x, near_.y) * pixel : 0.0, DEEP * pixel);
+	if (mine) {
+		atomicAdd(c.body[z], 1u);
+		if (texel) rj_off.x = RJ_NONE;      // (none in the zone is in that texture)
+		vec2 off = rj_off / pixel, share = off / near_;
+		int of = share.x <= share.y ? 0 : 1;
+		float by = of == 0 ? off.x : off.y, wide = of == 0 ? rj_wide.x : rj_wide.y;
+		bool there = min(share.x, share.y) <= 1.0;
+		// (where a pixel is as wide as the bodies are, no body is a pixel wide: by the ray that winds round the throat for ever)
+		if (!whole && !there || there && by > 0.0 && wide * pixel > WIDE) atomicAdd(c.loose[z], 1u);
+		else if (there) atomicMax(c.far[of], uint(1000.0 * by));
+		else {
+			atomicAdd(c.stray[z], 1u);
+			tell(on, z + (texel ? 2 : 0), min(min(off.x, off.y), 1e6));
+		}
+	}
+	if (!texel && rj_deep > DEEP * pixel) {
+		atomicAdd(c.inside[z], 1u);
+		// (black there is counted already)
+		if (!mine && !hidden(at.xy, z)) {
+			atomicAdd(c.hole[z], 1u);
+			tell(on, z + 4, rj_deep / pixel);
+		}
+	}
+}
 #endif
 void main() {
 	ivec3 at = ivec3(gl_GlobalInvocationID);
@@ -219,48 +274,16 @@ void main() {
 	c.followed = all_;
 	for (uint i = 0u; i < PASSES; i++) go.of[i] = uvec4((clamp(int(all_) - int(i * PASS), 0, int(PASS)) + 63) / 64, 1u, 1u, 0u);
 #elif defined(FOLLOW)
-	uint n = p.from.x + gl_GlobalInvocationID.x, sort_ = 0u;
-	if (n >= list.some[0]) {
-		n -= list.some[0];
-		sort_ = 1u;
-	}
-	uint some = list.some[sort_], all_ = min(list.n[sort_], ROOM / 2u);
-	if (n >= some) return;
-	if (some < all_) n = min(uint(float(n) * (float(all_) / float(some))), all_ - 1u);
-	uint what = list.at[sort_ == 0u ? n : ROOM - 1u - n];
-	int z = int(what >> 28 & 1u);
-	at = ivec3(what & 16383u, what >> 14 & 16383u, z);
-	bool mine = (what >> 29 & 1u) != 0u, texel = (what >> 30 & 1u) != 0u;
-	vec2 on = vec2(at.xy) + 0.5;
-	if (texel) texel_on(at.xy, z, on);
-	vec2 clip = 2.0 * on / vec2(p.size) - 1.0;
-	vec3 rx = z == 0 ? truth.ray[0].xyz : truth.ray[3].xyz, ry = z == 0 ? truth.ray[1].xyz : truth.ray[4].xyz, r1 = z == 0 ? truth.ray[2].xyz : truth.ray[5].xyz;
-	vec3 to = clip.x * rx + clip.y * ry + r1, d = normalize(to);
-	float pixel = distance(d, normalize(to + 2.0 / float(p.size.x) * rx)), past = past_(on, z);
-	vec2 near_ = vec2(NEAR_RAY, texel ? NEAR_RAY : NEAR_PIXEL + NEAR_TEXELS * (sqrt(1.0 + past * past) - 1.0));
-	bool whole = rj_follow(z, d, mine ? max(near_.x, near_.y) * pixel : 0.0, DEEP * pixel);
-	if (mine) {
-		atomicAdd(c.body[z], 1u);
-		if (texel) rj_off.x = RJ_NONE;      // (none in the zone is in that texture)
-		vec2 off = rj_off / pixel, share = off / near_;
-		int of = share.x <= share.y ? 0 : 1;
-		float by = of == 0 ? off.x : off.y, wide = of == 0 ? rj_wide.x : rj_wide.y;
-		bool there = min(share.x, share.y) <= 1.0;
-		// (where a pixel is as wide as the bodies are, no body is a pixel wide: by the ray that winds round the throat for ever)
-		if (!whole && !there || there && by > 0.0 && wide * pixel > WIDE) atomicAdd(c.loose[z], 1u);
-		else if (there) atomicMax(c.far[of], uint(1000.0 * by));
-		else {
-			atomicAdd(c.stray[z], 1u);
-			tell(on, z + (texel ? 2 : 0), min(min(off.x, off.y), 1e6));
-		}
-	}
-	if (!texel && rj_deep > DEEP * pixel) {
-		atomicAdd(c.inside[z], 1u);
-		// (black there is counted already)
-		if (!mine && !hidden(at.xy, z)) {
-			atomicAdd(c.hole[z], 1u);
-			tell(on, z + 4, rj_deep / pixel);
-		}
+	if (gl_LocalInvocationIndex == 0u) most_asks = most_steps = 0u;
+	barrier();
+	rj_work = rj_pieces = 0;
+	follow();
+	atomicMax(most_asks, uint(rj_work));
+	atomicMax(most_steps, uint(rj_pieces));
+	barrier();
+	if (gl_LocalInvocationIndex == 0u) {
+		atomicAdd(c.work[2u * (p.from.x / PASS)], most_asks);
+		atomicAdd(c.work[2u * (p.from.x / PASS) + 1u], most_steps);
 	}
 #elif defined(GATE)
 	c.id = p.id;
@@ -504,6 +527,11 @@ func _render_callback(_type: int, data: RenderData) -> void:
 		_wanted = false
 		_rd.buffer_get_data_async(_kept, _taken)
 		_release()
+
+
+## A core's clocks that each pass following rays takes the headset, by what the picture's counts say of its work.
+static func clocks(n: PackedInt32Array) -> Array:
+	return range(PASSES).map(func(i: int) -> float: return ASK * n[WORK + 2 * i] + STEP * n[WORK + 2 * i + 1])
 
 
 ## How long the passes of the last picture took that the GPU has finished.

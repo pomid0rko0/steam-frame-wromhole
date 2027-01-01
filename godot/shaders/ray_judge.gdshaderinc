@@ -22,7 +22,7 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer Truth {
 const float RJ_PI = 3.14159265358979;
 const float RJ_STEP = 0.05;     // of the fillet's radius or the throat's
 const int RJ_PIECES = 900;      // steps, at most
-const int RJ_WORK = 16000;      // and so many questions at most of how far a place is off a body (rj_outside), nearly all of what a ray costs
+const int RJ_WORK = 15000;      // and so many questions at most of how far a place is off a body (rj_outside), nearly all of what a ray costs: with more a pass of such rays could be as long as a hang (PixelWatch.CLOCKS). The most any ray was seen to ask is 8942
 const float RJ_SOUND = 1e12;    // no number of a ray that has still to be followed comes to that
 const float RJ_NONE = 1e9;
 

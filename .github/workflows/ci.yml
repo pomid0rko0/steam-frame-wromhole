@@ -12,41 +12,8 @@ defaults:
   run:
     shell: bash
 jobs:
-  free:
-    name: Часть ${{ matrix.part }}
-    if: false      # they are in runs 53208501288 and 53210591362
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        part: [12,13,1,2,3,4,5,6,7,8,9,10,11]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/environment
-      - uses: ./.github/actions/shaders
-      - run: |
-          . trial/lists.sh
-          mkdir -p out; start=$SECONDS; grep -m1 "^model name" /proc/cpuinfo
-          one() { nix develop -c env HMD=frame SIZE=2160 ROUNDS=7,8,9,10 FREE=1 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=3000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
-          # parts 0 to 11 have the flight's first way, 12 and 13 its second; two Godots each
-          for q in 0 1; do
-            if [ ${{ matrix.part }} -lt 12 ]; then one w0 0 $SAMPLE0 $((${{ matrix.part }} * 2 + q)) 24 &
-            else one w1 1 $SAMPLE1 $(((${{ matrix.part }} - 12) * 2 + q)) 4 & fi
-            sleep 5
-          done
-          wait
-          echo "$((SECONDS - start)) s" | tee out/machine.${{ matrix.part }}.txt
-          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = 2 ]
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: part-${{ matrix.part }}
-          path: out/
-  poses:
-    name: Позы как в записи
-    if: false      # they are in run 53208501288, with part 0
+  work:
+    name: Тесты проверки рядом с тяжёлыми
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -54,33 +21,12 @@ jobs:
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
-          . trial/lists.sh
-          mkdir -p out
-          one() { nix develop -c env HMD=frame SIZE=2160 POSES=1 WAY=0 ROUNDS=$2 KS=$SAMPLE0,$SAMPLE1 LIMIT=3000 trial/one.sh $1 || echo "FAILED $1"; }
-          one poses.low 7,8,9,10 &
-          sleep 5; one poses.high 0,1,2,3,4,5,6 &
-          wait
-          [ $(grep -al '^DENSE drawn' out/*.log | wc -l) = 2 ]
+          grep -m1 "^model name" /proc/cpuinfo
+          # twice as many at once as the machine has cores: each takes its time from the others
+          JOBS=8 OUT="$PWD/out" tools/test.sh watch_cost tiles grab bench_play false_ray ray_judge bench_pixels beam
+          for i in 1 2 3; do JOBS=8 OUT="$PWD/out.$i" tools/test.sh watch_cost false_ray ray_judge bench_pixels | grep -v "^logs"; grep -ah "no pass of the watch" out.$i/watch_cost.log; done
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: poses
-          path: out/
-  stray:
-    name: На сколько луч мимо тела
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/environment
-      - uses: ./.github/actions/shaders
-      - run: |
-          mkdir -p out/png
-          nix develop -c env HMD=frame SIZE=2160 SAVE=$PWD/out/png LIMIT=1200 KS=32574:0:1764:296,32584:1:1314:37,36025:1:1603:680,32569:0:2148:632,33906:1:186:883,36034:1:2091:1365,36034:1:2092:1366 trial/case.sh stray
-          grep -a "^CASE\|  CPU" out/stray.log | cut -c1-400
-          [ $(grep -ac "  CPU" out/stray.log) = 7 ]
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: stray
-          path: out/
+          name: work
+          path: out*/

@@ -467,15 +467,6 @@ vec4 geo_see(float el, vec3 en, float pl, vec3 pn, out float len, out vec4 arriv
 	return geo_see_to(el, en, pl, pn, t, geo_atan2(sd, c), true, len, arrive, fell);
 }
 
-// Image j of the point (j = 0 the first; then by the turn: 2 pi - alpha, 2 pi + alpha, 4 pi -
-// alpha...), the plane's direction t from en toward pn and alpha the angle between them.
-vec4 geo_see_image(float el, vec3 en, float pl, vec3 pn, vec3 t, float alpha, int j, out float len, out vec4 arrive, out float fell) {
-	float k = float(j / 2);
-	bool far = (j & 1) == 1;
-	float target = far ? 2.0 * GEO_PI * (k + 1.0) - alpha : alpha + 2.0 * GEO_PI * k;
-	return geo_see_to(el, en, pl, pn, far ? -t : t, target, j == 0, len, arrive, fell);
-}
-
 // ---------------------------------------------------------------- a ray's way out of the zone
 // Outside the curved zone a ray is straight, and a straight ray that leaves the zone's ball never
 // comes back. Up to its first hit (geo_floor, lens_seen), a ray goes straight from an eye outside until
