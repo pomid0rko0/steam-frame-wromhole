@@ -19,7 +19,7 @@ jobs:
       - uses: ./.github/actions/shaders
       - run: |
           mkdir -p out; grep -m1 "^model name" /proc/cpuinfo | tee out/machine.txt
-          for v in new old; do
+          for v in new old new64 new1024; do
             cp trial/pw_$v.gd.txt godot/pixel_watch.gd
             nix develop -c env HMD=frame SIZE=2160 WAY=1 KS=20170,20170,20170,20244,20244,20244,23463,23463,23463 LIMIT=5000 trial/one.sh w1.$v
           done
