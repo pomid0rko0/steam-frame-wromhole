@@ -469,7 +469,7 @@ void main() {
 				deep = true;
 			}
 #else
-			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x))) met = 0u;
+			if (!(abs(e.x) >= g_prof.w && geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(abs(e.x), eye, b, gap).x))) met = 0u;
 #endif
 			if (met != 2u && !told) one = false;
 			if (met == 0u) {
@@ -1263,7 +1263,7 @@ void main() {
 	}
 #elif !defined(FLOOR_IN_ZONE)
 	// of the floor it asks only on its straight way to the zone: this program is short, and that is most of its speed
-	if (lensed && abs(e.x) >= g_prof.w && g_lift < g_prof2.x) through = !geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(eye, b, gap).x);
+	if (lensed && abs(e.x) >= g_prof.w && g_lift < g_prof2.x) through = !geo_floor_first(eye, e.yzw, t, ca, sa, geo_to_zone(abs(e.x), eye, b, gap).x);
 #endif
 	if (used) sn = lens_seen(e.x, eye, e.yzw, t, ca, sa, b, gap, sigma, through, w);
 	// a fragment shader's dFdxFine and dFdyFine: the differences within each 2 x 2 square of texels

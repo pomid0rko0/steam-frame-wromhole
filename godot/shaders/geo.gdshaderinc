@@ -486,6 +486,11 @@ void geo_impact(vec3 eye, float ca, float sa, out float b, out float gap, out fl
 	sigma = geo_sigma((eye.z * sa - g_prof.x * one_minus_sa) * scale);
 }
 
+// By how much the impact b of a ray is less than the zone's radius: below nought it goes by the zone. From an eye out of it, le = |l|, by what the ray's nearest place to the centre is nearer than the eye,
+// gap, and the eye farther off than the zone. Next to the zone's edge the radii themselves are one number to float32's last digits: a ray that only touches the zone was then taken for one that goes
+// by it, and with it all the span it is the first of (ZONE_RAYS), 24 mrad of every body's picture
+float geo_under(float le, float b, float gap) { return le >= g_prof.w ? gap - (le - g_prof.w) : g_prof2.x - b; }
+
 // The ray D (a tangent vector, any length) of the eye at (el, en), eye = (r, the root of u,
 // r - rho0) there (geo_r, geo_u, geo_dr, worked out once per eye): the cosine and sine of its angle
 // off the outward radial (ca, sa), its unit direction across it (t), its impact b, r - b at the eye (gap: exact for rays along
@@ -499,7 +504,7 @@ bool geo_exit_ray(float el, vec3 eye, vec3 en, vec4 D, out float ca, out float s
 	ca *= nrm;
 	sa *= nrm;
 	geo_impact(eye, ca, sa, b, gap, sigma);
-	return !(abs(el) >= g_prof.w && (ca >= 0.0 || b >= g_prof2.x));
+	return !(abs(el) >= g_prof.w && (ca >= 0.0 || geo_under(abs(el), b, gap) <= 0.0));
 }
 
 // A ray's turn and length per metre of l along the throat's cylinder: those of a ray that passes
@@ -537,9 +542,9 @@ vec2 geo_exit_rest(float le, vec3 eye, float b, float sigma, float gap_e, bool o
 	vec2 rest;
 	if (le >= L) {
 		// from the edge in to the origin and out again, and straight from the eye to the edge
-		float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
+		float qR = sqrt(max(geo_under(le, b, gap_e) * (Rout + b), 0.0));
 		float q2 = sqrt(max(gap_e * (re + b), 0.0));
-		float dq = (re - Rout) * (re + Rout) / max(qR + q2, GEO_TINY20);
+		float dq = (le - L) * (re + Rout) / max(qR + q2, GEO_TINY20);
 		rest = 2.0 * SLf + vec2(geo_atan2(b * dq, b * b + qR * q2), dq);
 	} else if (le > Lc) {
 		// on the fillet from the origin to the eye
@@ -878,11 +883,11 @@ bool geo_floor_leg(GeoLeg g, float d, float gap0, float phi, float xd, float xmi
 
 // The straight way to the zone of a ray that enters it from outside (geo_exit_ray): its metres, then the metres from the point of the ray's line nearest
 // the centre to the zone's edge and to the eye
-vec3 geo_to_zone(vec3 eye, float b, float gap) {
+vec3 geo_to_zone(float le, vec3 eye, float b, float gap) {
 	float Rout = g_prof2.x;
-	float qR = sqrt(max((Rout - b) * (Rout + b), 0.0));
+	float qR = sqrt(max(geo_under(le, b, gap) * (Rout + b), 0.0));
 	float qe = sqrt(max(gap * (eye.x + b), 0.0));
-	return vec3((eye.x - Rout) * (eye.x + Rout) / max(qR + qe, GEO_TINY20), qR, qe);
+	return vec3((le - g_prof.w) * (eye.x + Rout) / max(qR + qe, GEO_TINY20), qR, qe);
 }
 
 // Whether it meets the floor on that way, to metres long
@@ -901,7 +906,7 @@ int geo_floor_may(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float
 	if (g_lift > Rout) return 0;
 	bool outside = abs(el) >= g_prof.w;
 	if (outside) {
-		vec3 to = geo_to_zone(eye, b, gap);
+		vec3 to = geo_to_zone(abs(el), eye, b, gap);
 		if (geo_floor_first(eye, en, t, ca, sa, to.x)) return 2;
 		path = vec2(geo_atan2(b * to.x, b * b + to.y * to.z), to.x);
 	}
