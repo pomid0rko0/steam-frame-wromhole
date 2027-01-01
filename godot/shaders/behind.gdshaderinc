@@ -72,7 +72,11 @@ bool behind_quad(float way, vec2 pixel, vec4 w0, vec4 w1, int v) {
 	}
 #endif
 	if (to >= near) return false;
-	vec4 next = abs(abs(vec4(texelFetch(fov_tex, at + X, 0).a, texelFetch(fov_tex, at - X, 0).a, texelFetch(fov_tex, at + Y, 0).a, texelFetch(fov_tex, at - Y, 0).a)) - to);
+	vec4 next = vec4(texelFetch(fov_tex, at + X, 0).a, texelFetch(fov_tex, at - X, 0).a, texelFetch(fov_tex, at + Y, 0).a, texelFetch(fov_tex, at - Y, 0).a);
+#ifdef LINES
+	next = abs(next);
+#endif
+	next = abs(next - to);
 	return to + min(next.x, next.y) + min(next.z, next.w) < near;
 }
 #define BEHIND(way) behind_quad(way, FRAGCOORD.xy, v_w0, v_w1, int(VIEW_INDEX))

@@ -23,6 +23,7 @@ static var AT: Array[Dictionary] = [
 			"balls": [[1.0, Vector3(-2.7836034, -3.468711, -1.2503772), 0.148], [-1.0, Vector3(-3.3164005, 3.2023318, -1.3985093), 0.213], [1.0, Vector3(2.6910007, 5.226542, -0.885913), 0.338],
 				[-1.0, Vector3(0.8612633, -6.180074, -0.5885411), 0.159], [1.0, Vector3(4.9595118, 2.7389777, 0.1159641), 0.285]]},
 		# on the fillet at the end of an 8 m one: a ray that goes outward past the throat turns the other way than one that goes in
+		# (without the scene's objects: of those the right eye has 101 pixels off there, most by rays that go in through the throat, and main had 732. That is another fault, issue #427)
 		{"what": "past the throat from its end", "frusta": FRUSTA, "scene": false, "eyes_that_see": [1], "level": 5,
 			"length": 8.0, "lift": 5.0, "l": 5.179287065, "n": Vector3(0.919037461, 0.012176404, -0.393982112),
 			"axes": [Vector4(-0.364988744, -0.168773398, -0.814160109, -0.418858141), Vector4(-0.768559873, 0.252161741, -0.010181352, 0.587900102), Vector4(-0.525451243, -0.251595259, 0.580423534, -0.568954706)],
