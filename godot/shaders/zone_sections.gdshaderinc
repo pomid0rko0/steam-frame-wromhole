@@ -714,7 +714,8 @@ void main() {
 		imageStore(ribbon_img, ivec3(tid, j + ZONE_IMAGES * s, z), vec4(float(rmin), float(rmax), float(rnear), 0.0));
 	}
 	barrier();
-	if (tid == 0 && s_bad) imageStore(cull_img, ivec3(j, s, z), vec4(cull.xyz, 2.0 + fract(cull.w)));
+	// (read again: one more number kept through all of this is one more register, and half as many invocations a wave)
+	if (tid == 0 && s_bad) imageStore(cull_img, ivec3(j, s, z), imageLoad(cull_img, ivec3(j, s, z)) - vec4(0.0, 0.0, 0.0, 1.0));
 }
 #elif defined(LISTS)
 // One workgroup: each body's image drawn in either eye (IMAGES' cull_img, its mesh there, the finer of
@@ -890,17 +891,17 @@ void main() {
 	float px = (id.z == 0u ? zp.px.x : zp.px.y) * max(c * c, 0.0);
 	// not a number anywhere: drawn
 	bool drawn = !geo_finite(thick + c) || thick >= zp.px.z * px;
-	// Whether the floor and a field line may be before it, and so its pixels have to ask the background (behind.gdshaderinc). r is on the way nowhere more than at one of its ends, and the lowest
-	// direction is one of theirs too, but for a way that goes round under the throat's middle (body.gdshaderinc tells it the same way). The lines are at x = 0: the nearest image turns by less
-	// than half a turn, and is off them if all the body is on the eye's side. To the body's other points the directions on the way are as far off as those points, or more the nearer it is to
-	// half a turn
+	// Whether the floor or a field line may be before it, and so its pixels have to ask the background while lines are shown (behind.gdshaderinc). The lines are at x = 0: the nearest image turns by
+	// less than half a turn, and is off them if all the body is on the eye's side. Any other goes round through them. r is on the way nowhere more than at one of its ends, and the lowest direction is
+	// one of theirs too, but for a way that goes round under the throat's middle (body.gdshaderinc tells it the same way). To the body's other points the directions on the way are as far off as
+	// those points, or more the nearer it is to half a turn
 	vec3 n;
 	float pl = geo_l_of(C, n), reach = cube ? size * 1.7320508 : size, r = geo_r(abs(pl)), da = reach / max(r - reach, 1e-3), ca = dot(n, en);
 	float off = da / (ca > 0.0 ? 1.0 : sqrt(max((1.0 - ca) * (1.0 + ca), 1e-4)));
-	float low = j > 1 || (j == 0) == zs_dips(en, n, ca) ? -1.0 : min(en.z, n.z) - off;
-	bool over_floor = max(ZS_EYE(4, int(id.z)).x, r + reach) * min(low, 0.0) + g_lift > 0.05, beside = j == 0 && min(en.x * sign(n.x), abs(n.x) - off) > 0.0;
-	// and its mesh as the index has it (SIZES makes it the one its place in the picture needs). Over that whole number a quarter says that no floor is before it, and an eighth more no line either
-	imageStore(cull_img, ivec3(j, s, int(id.z)), vec4(C.xyz, drawn ? (j < ZS_FINE ? 1.0 : 2.0) + (over_floor ? 0.25 + (beside ? 0.125 : 0.0) : 0.0) : 0.0));
+	float low = zs_dips(en, n, ca) ? -1.0 : min(min(en.z, n.z) - off, 0.0);
+	bool clear = j == 0 && max(ZS_EYE(4, int(id.z)).x, r + reach) * low + g_lift > 0.05 && min(en.x * sign(n.x), abs(n.x) - off) > 0.0;
+	// and its mesh as the index has it (SIZES makes it the one its place in the picture needs). Over that whole number a quarter says that neither is before it
+	imageStore(cull_img, ivec3(j, s, int(id.z)), vec4(C.xyz, drawn ? (j < ZS_FINE ? 1.0 : 2.0) + (clear ? 0.25 : 0.0) : 0.0));
 }
 #else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

@@ -15,8 +15,8 @@ extends SceneTree
 ##    hand that locked on it turns, the toy rolls away or the throat changes under them
 ## 3. a ball in universe B before the beam, seen through the throat's end, hides it; the same ball
 ##    beyond the beam does not
-## 4. so with the field lines, at places round the throat's picture, inside a line: its edges are only a part of a pixel. With foveation the eyes look there:
-##    elsewhere lines so far off are thinner than its texels
+## 4. so with the field lines, and a ball in the curved zone and one seen straight past the throat's mouth too, each drawn by its own programs,
+##    inside a line: its edges are only a part of a pixel. With foveation the eyes look there: elsewhere lines so far off are thinner than its texels
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(450, 495)           # enough for the beam to be a pixel wide far off, as it is in the headset
@@ -24,7 +24,10 @@ const EDGE := 1.6                    # pixels: how far off its place a pixel of 
 # _stand: inside the throat by universe B's mouth. From here too the bodies out there are only the
 # quad's, and they are as large as they are near: from universe A the throat makes them ten times less
 const INSIDE := ["", -3.5, 0.0]
-const INSIDE_ASIDE := ["", -4.5, 65.0]    # and turned to where the field lines stand
+# turned to where the field lines stand: [where the balls are, _stand, in which universe (1 A, -1 B, 0 the throat's cylinder), places in the picture, pixels
+# that are the line's to each side of one]. Round the throat the light comes to the lines again and again: the thin ones are further on than where it does first
+const LINES := [["in universe B, through the throat,", ["", -4.5, 65.0], -1, 6, 1], ["round the throat", ["", 0.0, 90.0], 0, 3, 3],
+		["in universe A, past the mouth,", ["", 9.0, 30.0], 1, 3, 1]]
 const FAR_OFF := Vector3(0.0, 0.2, 3.0)   # the room: the other hand, behind the head and pointing back
 const PAST := 5e-4                   # of the way to the toy (1.4 cm at 27 m): how much nearer it than the beam's end the path may pass
 const ASTRAY := 0.005                # m: how far the beam's points may be off the hand's geodesic
@@ -87,7 +90,8 @@ func _run() -> void:
 		if level == 0:
 			await _slow_hand()
 			await _still_at_it()
-		await _hidden_lines(level)
+		for at: Array in LINES:
+			await _hidden_lines(level, at)
 	U.finish(self, hmd, [left, right])
 
 
@@ -538,32 +542,35 @@ func _hidden_beam(suffix: String) -> void:
 
 
 # 4
-func _hidden_lines(level: int) -> void:
+func _hidden_lines(level: int, at: Array) -> void:
 	var suffix := ", foveation %d" % level
+	var side: int = at[2]
+	var wide := range(-at[4], at[4] + 1)
 	_bare()
 	main.foveation.set_level(0)
 	main.toys.world.balls.clear()
-	_stand(INSIDE_ASIDE)
+	_stand(at[1])
 	await _step(2)
 	var seen: Array = await _with(main.set_gravity_view.bind(2), main.set_gravity_view.bind(1))
 	var sp := main.space
 	for v in 2:
 		var eye := _eye(v)
-		# the lines stand on the surface n.x = 0: where the light through each of their pixels last
-		# crosses it, in universe B
+		# the lines stand on the surface n.x = 0: where the light through each of their pixels first crosses it
 		var spots := []
 		for y in range(4, SIZE.y - 4):
 			for x in range(4, SIZE.x - 4):
-				if spots.size() >= 6 or range(9).any(func(k: int) -> bool: return seen[v][(y + k / 3 - 1) * SIZE.x + x + k % 3 - 1] == 0):
+				if spots.size() >= at[3] or wide.any(func(dy: int) -> bool: return wide.any(func(dx: int) -> bool: return seen[v][(y + dy) * SIZE.x + x + dx] == 0)):
 					continue
 				var D := _through(eye, Vector2(x + 0.5, y + 0.5))
 				var way := _crossing(eye, D)
 				if way <= 0.0:
 					continue
-				var g := sp.geodesic(eye[0], eye[1], D, way - 0.9, [])
-				if g[0] < -sp.L - 0.31 and spots.all(func(s: Array) -> bool: return (s[0] as Vector2).distance_to(Vector2(x, y)) > 12.0):
+				var there := [way - 0.9, way + 0.9].all(func(s: float) -> bool:
+					var l: float = sp.geodesic(eye[0], eye[1], D, s, [])[0]
+					return side * l > sp.L + 0.31 if side != 0 else absf(l) < sp.Lc)
+				if there and spots.all(func(s: Array) -> bool: return (s[0] as Vector2).distance_to(Vector2(x, y)) > 12.0):
 					spots.append([Vector2(x, y), D, way])
-		U.check("field lines seen through the throat, the %s eye%s" % ["left" if v == 0 else "right", suffix], spots.size() >= 3, "%d places" % spots.size())
+		U.check("field lines seen %s the %s eye%s" % [at[0], "left" if v == 0 else "right", suffix], spots.size() >= 3, "%d places" % spots.size())
 		main.foveation.set_level(level)
 		for d in [-0.9, 0.9]:
 			var right_ := 0
@@ -576,7 +583,7 @@ func _hidden_lines(level: int) -> void:
 					right_ += 1
 				else:
 					print("  wrong at ", q, ", the line's way ", s[2])
-			U.check("a ball in universe B 0.9 m %s the field lines %s them, the %s eye%s" % ["before" if d < 0.0 else "beyond",
+			U.check("a ball %s 0.9 m %s the field lines %s them, the %s eye%s" % [at[0], "before" if d < 0.0 else "beyond",
 					"hides" if d < 0.0 else "does not hide", "left" if v == 0 else "right", suffix], right_ == spots.size() and right_ > 0,
 					"at %d of %d places" % [right_, spots.size()])
 		hmd.gaze = Vector3.ZERO
