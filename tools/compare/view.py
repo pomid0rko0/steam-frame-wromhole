@@ -38,8 +38,8 @@ must fail, every way, or the eye does:
     each arrow the other way round; half of each object gone; a view of what is behind them all a pixel wider; the beam paler;
   the bodies, as in curved.py;
   a black square here and there, small where no hair decides what is there, a second beam, the other eye's beam besides its own, the lines drawn through the bodies
-    and through the floor, a line a pixel on under the floor, the beam through what hides it, the bodies of the texture gone where a line is over them, and the lines over
-    the objects with each pixel all the one's or all the other's.
+    and through the floor, a line a pixel on under the floor, the beam through what hides it, the bodies of the texture gone where a line is over them, the lines over
+    the objects with each pixel all the one's or all the other's, and those over the bodies drawn as meshes gone and half as strong, by squares.
 A spoiled picture that changes less than a right one may be off is not tried (the MIN_ numbers): how many are not is printed.
    python3 tools/compare/view.py prefix [left|right]
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture, what
@@ -94,6 +94,7 @@ MIN_FIT = 150           # px: one of as many must fit best where it is, or be no
 MAX_BETTER = 5          # px better moved: right ones are none, a line moved by a pixel 27 or more
 MIN_HALF = 0.3          # of an object's pixels: it is tried without a half of it where that changes as many
 MIN_TURNED = 0.45       # of an arrow's pixels: the other way round it is tried where that changes as many
+MIN_FAINT = 0.7, 0.15, 20   # of the pixels where a line is over a body: half as strong it is tried where that changes as many, or as many of a large one's and so many px more
 MIN_MOVED = 300         # px of one that change as it moves by a pixel, from which that is tried,
 MIN_LEFT = 10           # if it leaves as many of its own: a line that runs along the move is on the same ones, a step on in the colour of its gravity,
 MIN_WIDER = 40          # or px of its edge that change as it grows by one (or curved.py's TRIED of its texels),
@@ -645,11 +646,19 @@ class Judge:
         over = np.where(e.straight[..., None], e.any_of_line, b.lines.range(b, *self.solid.texels))
         # (and of a body that is a mesh there is nothing of the texture but the lines before it)
         mesh = self.solid.mesh & (self.solid.want > 0) & (self.solid.way < np.where(e.straight, e.reach, np.inf))
-        e.over(mesh, self.solid.least, self.solid.most, b.lines.before(np.where(mesh, self.solid.way, np.inf)), over)
+        self.lined = self.solid.like.astype(float)
+        e.over(mesh, self.solid.least, self.solid.most, b.lines.before(np.where(mesh, self.solid.way, np.inf)), over, self.lined)
+        low, high = (np.where(mesh[..., None], c, q) for q, c in ((low, over[..., :3]), (high, over[..., 3:])))
+        # Those by themselves too: a spot of what nothing explains is not all that a fainter line leaves, nor one gone. Where the body is the same all round the pixel, and would be of another
+        # colour without them
+        which = np.where(mesh, self.solid.body * 10 ** 6 + self.solid.image, -1)
+        same = np.equal(*(some(which, 3) for some in (ndimage.minimum_filter, ndimage.maximum_filter)))
+        on = mesh & same & ~grown(e.maybe) & ~grown(e.beam_place, SHIFT) & b.ends & differs(self.solid.like, over)
+        self.sought['square of lines over bodies'] = (*named(np.where(on, 0, -1), e.square, 'lines over a body', place), over, MIN_PIECE, LOST['line'])
         for here, colour in ((e.any_line & ((e.line_way < first) | np.isinf(first)), over), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
             low, high = (np.where(here[..., None], c, q) for q, c in ((low, colour[..., :3]), (high, colour[..., -3:])))
         # (and without a line where that covers only a part of a pixel, or may be somewhat aside)
-        may = (e.maybe | e.any_line & partly)[..., None]
+        may = (e.maybe | e.any_line & partly & ~mesh)[..., None]
         low, high = (np.where(may, by(np.stack([q, *others]), 0), q) for by, q, *others in ((np.min, low, self.solid.least, over[..., :3]), (np.max, high, self.solid.most, over[..., 3:])))
         self.near = rays.Near(low, high, b, lines=grown(drawn), bodies=self.solid)
         self.strange = self.near.strange(img)
@@ -853,6 +862,15 @@ class Judge:
         self.untried += int(((n >= least) & (lost < MIN_TURNED * n)).sum())
         for i in np.nonzero((n >= least) & (lost >= MIN_TURNED * n))[0]:
             yield f'{names[i]} backwards', (at[i], back[at[i]]), (self.missing, 'arrow', i)
+        # the lines over the bodies half as strong: as much of the body's own light more
+        which, names, ref, least, _ = self.sought['square of lines over bodies']
+        light = [rays.linear(np.clip(q, 0, 255) / 255) for q in (self.solid.like, self.lined)]
+        faint = np.where((which >= 0)[..., None], rays.srgb(sum(light) / 2), img)
+        n, lost = (np.bincount(which[q], minlength=len(names)) for q in (which >= 0, (which >= 0) & differs(faint, ref)))
+        at, enough = boxes(which), lost >= np.minimum(MIN_FAINT[0] * n, MIN_FAINT[1] * n + MIN_FAINT[2])
+        self.untried += int(((n >= least) & ~enough).sum())
+        for i in np.nonzero((n >= least) & enough)[0]:
+            yield f'{names[i]} half as strong', (at[i], faint[at[i]]), (self.missing, 'square of lines over bodies', i)
         beam = beam_mask(img)
         beams = {f'a second beam {abs(by)} px {way}': np.roll(beam, by, axis) for by, axis, way in ((40, 1, 'right'), (-40, 1, 'left'), (30, 0, 'down'))}
         beams["the other eye's beam too"] = beam_mask(other)

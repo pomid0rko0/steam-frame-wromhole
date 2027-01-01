@@ -17,7 +17,7 @@ extends SceneTree
 ##    beyond the beam does not
 ## 4. so with the field lines, and a ball in the curved zone and one seen straight past the throat's mouth too, each drawn by its own programs,
 ##    inside a line: its edges are only a part of a pixel. With foveation the eyes look there: elsewhere lines so far off are thinner than its texels
-## 5. there too the lines are over a ball what they are over the floor and the sky: as much of them in every pixel, in no teeth and nowhere torn, and
+## 5. there too, and in the throat, the lines are over a ball what they are over the floor and the sky: as much of them in every pixel, in no teeth and nowhere torn, and
 ##    nothing of what is behind the ball
 
 const U := preload("res://tests/util.gd")
@@ -30,10 +30,9 @@ const INSIDE := ["", -3.5, 0.0]
 # that are the line's to each side of one]. Round the throat the light comes to the lines again and again: the thin ones are further on than where it does first
 const LINES := [["in universe B, through the throat,", ["", -4.5, 65.0], -1, 6, 1], ["round the throat", ["", 0.0, 90.0], 0, 3, 3],
 		["in universe A, past the mouth,", ["", 9.0, 30.0], 1, 3, 1]]
-# (5) _stand: lines past the mouth, a ball so large behind them, how many such places for an eye, and how far beside them the eyes look, in shares of the picture's width:
-# there foveation's texels are as wide as a line, and it covers a half of one and a half of the next as often as all of one
-const OVER := ["", 9.0, 30.0]
-const OVER_RADIUS := 1.0
+# (5) [where the lines are, _stand, whether that is in the throat, how large a ball is behind them], how many such places for an eye, and how far beside them the eyes look, in shares of the
+# picture's width: there foveation's texels are as wide as a line, and it covers a half of one and a half of the next as often as all of one
+const OVER := [["past the mouth", ["", 9.0, 30.0], false, 1.0], ["in the throat", ["", 3.0, 30.0], true, 0.5]]
 const OVER_PLACES := 2
 const LOOK_ASIDE := 0.2
 const OVER_OFF := 10                 # of 255: a pixel's colour may be so far off: each is worked out of five, rounded to one
@@ -101,7 +100,8 @@ func _run() -> void:
 			await _still_at_it()
 		for at: Array in LINES:
 			await _hidden_lines(level, at)
-		await _lines_over(level)
+		for over: Array in OVER:
+			await _lines_over(level, over)
 	U.finish(self, hmd, [left, right])
 
 
@@ -604,6 +604,13 @@ func _hidden_lines(level: int, at: Array) -> void:
 
 ## The light's way to where the ray D of the eye first crosses the surface n.x = 0; 0: nowhere in 40 m.
 func _crossing(eye: Array, D: Vector4) -> float:
+	var ways := _crossings(eye, D)
+	return ways[0] if not ways.is_empty() else 0.0
+
+
+## And to all such places in those 40 m.
+func _crossings(eye: Array, D: Vector4) -> Array[float]:
+	var out: Array[float] = []
 	var r := main.space.ray(eye[0], eye[1], D, 40.0)
 	var pts: Array = r[0]
 	var lens: Array = r[1]
@@ -611,18 +618,20 @@ func _crossing(eye: Array, D: Vector4) -> float:
 		var a: float = pts[k].x
 		var b: float = pts[k + 1].x
 		if a * b < 0.0:
-			return lens[k] + (lens[k + 1] - lens[k]) * a / (a - b)
-	return 0.0
+			out.append(lens[k] + (lens[k + 1] - lens[k]) * a / (a - b))
+	return out
 
 
 # 5
 ## What a line brings to a pixel, L, and how much of it it covers, c, are the same over anything: (1 - c) B + L. So two balls of colours B and the pictures without lines say what it has to be over what is
 ## behind them.
-func _lines_over(level: int) -> void:
+func _lines_over(level: int, over: Array) -> void:
+	var in_throat: bool = over[2]
+	var radius: float = over[3]
 	_bare()
 	main.foveation.set_level(0)
 	main.toys.world.balls.clear()
-	_stand(OVER)
+	_stand(over[1])
 	await _step(2)
 	var lines: Array = await _with(main.set_gravity_view.bind(2), main.set_gravity_view.bind(1))
 	main.foveation.set_level(level)
@@ -637,16 +646,19 @@ func _lines_over(level: int) -> void:
 				if places.size() == OVER_PLACES or lines[v][y * SIZE.x + x] == 0 or places.any(func(q: Array) -> bool: return at.distance_to(q[0]) < 0.2 * SIZE.x):
 					continue
 				var D := _through(eye, at)
-				var way := _crossing(eye, D)
-				while way > 0.0 and way < 30.0:
+				var ways := _crossings(eye, D)
+				if ways.size() != 1:        # (a ball hides the lines where the light comes to them again: what is behind it has them)
+					continue
+				var way: float = ways[0]
+				while way < 30.0:
 					var g := sp.geodesic(eye[0], eye[1], D, way, [])
-					if g[0] < sp.L + 2.0 * OVER_RADIUS:
+					if absf(g[0]) > sp.Lc - radius if in_throat else g[0] < sp.L + 2.0 * radius:
 						break
-					if -from * sp.embed(g[0], g[1]).x > OVER_RADIUS + 0.1:
+					if -from * sp.embed(g[0], g[1]).x > radius + 0.1:
 						places.append([at, D, way])
 						break
 					way += 0.1
-		U.check("there are field lines past the mouth, the %s eye, foveation %d" % ["left" if v == 0 else "right", level], places.size() == OVER_PLACES, "%d places" % places.size())
+		U.check("there are field lines %s, the %s eye, foveation %d" % [over[0], "left" if v == 0 else "right", level], places.size() == OVER_PLACES, "%d places" % places.size())
 		for q: Array in places:
 			var at: Vector2 = q[0]
 			hmd.gaze = _toward(at + Vector2(LOOK_ASIDE * SIZE.x, 0.0))
@@ -654,7 +666,7 @@ func _lines_over(level: int) -> void:
 			for colour: float in [-1.0, 0.03, 0.6]:
 				main.toys.world.balls.clear()
 				if colour > 0.0:
-					_ball_on(eye, q[1], q[2], OVER_RADIUS).color = Color(colour, colour, colour)
+					_ball_on(eye, q[1], q[2], radius).color = Color(colour, colour, colour)
 				for view in [1, 2]:
 					main.set_gravity_view(view)
 					await _still(Hands.AIM_EVERY + 2)
@@ -681,7 +693,7 @@ func _lines_over(level: int) -> void:
 					lined += int(line > 2 * OVER_OFF)
 					off += int(wrong > OVER_OFF)
 					worst = maxf(worst, wrong)
-			var what := "over a ball past the mouth at %s, the %s eye, foveation %d" % [at.floor(), "left" if v == 0 else "right", level]
+			var what := "over a ball %s at %s, the %s eye, foveation %d" % [over[0], at.floor(), "left" if v == 0 else "right", level]
 			U.check("field lines are seen " + what, ball > 500 and lined > 50, "%d of %d pixels" % [lined, ball])
 			U.check("... and are there what they are over what is behind it", off == 0, "%d pixels of another colour, by up to %.0f of 255" % [off, worst])
 	hmd.gaze = Vector3.ZERO
