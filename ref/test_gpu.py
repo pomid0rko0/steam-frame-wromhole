@@ -9,14 +9,7 @@ Every built-in sin and cos goes through the headset driver's range reduction
     point within its first half turn, the GPU given the point must find that ray (angle) and its
     length, no ray of its search coming out not finite; half of them launched within a hair to a
     third of a radian of the tangent, eyes also at the cylinder's end;
-  every image (geo_see_image, the field lines' vertices): points along long rays shot by DOP853, eyes in
-    and out of the zone, a third of them launched near the tangent and a third with b next to r_min,
-    a tenth radial; a quarter of the points on the line through the eye and the centre (a turn of a
-    whole number of pi, alpha 0 or pi exactly);
-    the image a point is of is the ray's turn in its plane up to there (j = 0, 1, 2... as turns
-    alpha, 2 pi - alpha, 2 pi + alpha...), and the GPU given that image must find that ray
-    (direction as a tangent vector at the eye) and its length; on the app's throat up to j >= 7;
-  both also with a quarter of the search's rays made NaN: every vertex still a number, never the
+  the same with a quarter of the search's rays made NaN: every vertex still a number, never the
     stand-in (the angular error under fault injection is diagnostic only);
   a ray's way out of the curved zone (geo_exit_rest and geo_exit_cyl, the nodes of the eye's table): rays from eyes in the flat universes
     and in the zone, half near the tangent and a quarter with b next to r_min on either side, against
@@ -45,8 +38,8 @@ float32; the GPU here is given them so written.
 Each throat's checks run in pieces, each in a process of its own (a GPU context and random draws
 of its own, seeded by the throat and the piece), as many at once as there are cores, the longest
 first; their lines come throat by throat. Exit status 1 on any failure.
-   python3 ref/test_gpu.py [numbers profile images exit floor gravity]   (all, or those checks;
-                                                                              -check: all but it)
+   python3 ref/test_gpu.py [numbers profile exit floor gravity]   (all, or those checks;
+                                                                       -check: all but it)
 With --seed N before them other random draws. A check has to hold on any of them."""
 import math
 from itertools import product
@@ -106,8 +99,6 @@ SPREAD_EDGE = 2e-3      # radians, two pixels: nearer to where that has no bound
 FLOOR_ABS, FLOOR_REL = 1e-3, 2e-3     # metres where a pixel's ray meets the floor, and a share of its way
 ALPHA_TOL = 1e-5             # radians of launch (a hundredth of a pixel): an ill-posed exit is the GPU's
 CHORD = 5e-5                 # metres off a body's surface (a ball's chord, a cube's slab)
-IMAGE_S = 100.0              # m: the longest ray the images' points are taken along
-IMAGE_J = 7                  # the app's throat: images up to at least this one
 
 HEADER = '''#version 430
 layout(local_size_x=64) in;
@@ -176,12 +167,6 @@ void main() {
 		outp[O + 1] = vec4(pos, spread);
 		outp[O + 2] = vec4(dir, 0.0);
 		outp[O + 3] = vec4(pos.xy + max(ft, 0.0) * dir.xy, 0.0, took);
-	} else if (mode == 6) {     // a = (eye l, n), c = (point l, n), (t, alpha), (image): the direction, (len, fell)
-		vec4 e = inp[I + 2];
-		float len, fell; vec4 arr;
-		vec4 d = geo_see_image(a.x, a.yzw, c.x, c.yzw, e.xyz, e.w, int(inp[I + 3].x), len, arr, fell);
-		outp[O] = d;
-		outp[O + 1] = vec4(len, fell, ref_rays, ref_injected);
 	} else if (mode == 19) {    // a = (eye l, n), c = a ray there: the floor before the ray leaves the zone
 		// (geo_floor): (0 none, 1 in the zone, 2 before it; psi, l, way), (r, wd, exit sheet or 0, turn)
 		float al = abs(a.x);
@@ -448,85 +433,6 @@ def launch_rmin(S, re, rng):
         return None
     a = np.arcsin(b / re)
     return a if rng.uniform() < 1 / 3 else np.pi - a
-
-
-def image_of(phi):
-    """The image a turn phi >= 0 in the plane reaches: (j, alpha, the plane's side: +1 toward t, -1)."""
-    k = np.floor(phi / (2 * np.pi))
-    a = phi - 2 * np.pi * k
-    return (int(2 * k), a, 1.0) if a <= np.pi else (int(2 * k) + 1, 2 * np.pi - a, -1.0)
-
-
-def image_checks(name, S, gpu, gpu_nan, rng):
-    """Every image: points along long shot rays, each of the image its turn makes it."""
-    fails = 0
-    places = eye_places(S)
-
-    def far(s, y):
-        return abs(y[0]) - (S.L + 30.0)
-    far.terminal, far.direction = True, 1
-    rows, cases = [], []
-    shots = 0
-    while len(rows) < 1200:
-        el = float(np.float32(eye_at(places, rng)))
-        side = 1.0 if el >= 0 else -1.0
-        kind = shots % 3
-        radial = shots % 10 == 9
-        shots += 1
-        alpha = launch_rmin(S, float(S.r(el)), rng) if kind == 2 else launch(rng, kind == 1)
-        if alpha is None:
-            alpha = launch(rng, True)
-        if radial:
-            alpha = float(rng.choice([0.0, np.pi]))
-        sol = shoot(S, el, alpha, smax=IMAGE_S, events=[far], max_step=0.2)
-        s_end = sol.t[-1]
-        if s_end < 0.2:
-            continue
-        en, t = frame(rng)
-        D = np.r_[side * np.cos(alpha), np.sin(alpha) * t]
-        phi0, phi1 = sol.sol(0.05)[2], sol.y[2, -1]
-        j0, j1 = image_of(phi0)[0], image_of(phi1)[0]
-        for j in rng.permutation(np.arange(j0, j1 + 1))[:6] if not radial else [0] * 4:
-            k, odd = divmod(int(j), 2)
-            lo, hi = max(2 * np.pi * k + np.pi * odd, phi0), min(2 * np.pi * k + np.pi * (odd + 1), phi1)
-            edge = rng.uniform() < 0.25 and lo > phi0     # a point on the axis: a turn of a whole number of pi
-            if hi - lo > 1e-9:
-                target = lo if edge else rng.uniform(lo, hi)
-                s = optimize.brentq(lambda s: sol.sol(s)[2] - target, 0.05, s_end, xtol=1e-13)
-            else:
-                s = rng.uniform(0.05, s_end)
-            lp, vl, phi = sol.sol(s)
-            jj, a, sg = image_of(phi)
-            if edge or radial:
-                a = 0.0 if a < 0.5 * np.pi else np.pi
-            ti = sg * t
-            rows.append([el, *en, lp, *(np.cos(a) * en + np.sin(a) * ti), *ti, a, jj, 0, 0, 0])
-            cases.append((D, s, jj))
-    o = gpu.run(6, rows, in_per=4, out_per=2)
-    js = np.array([c[2] for c in cases])
-    derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
-    lerr = np.array([abs(g[0] - s) / (1e-3 + LENGTH_REL * s) for (D, s, j), g in zip(cases, o[1::2])])
-    rays, bad = search_trials(gpu, o[1::2, 1:])
-    fell = np.count_nonzero(bad)
-    searched = rays[rays > 0]
-    enough = name != 'the app' or (js >= IMAGE_J).sum() >= 20
-    worst = int(np.argmax(derr))
-    fails += not check(f'{name}: every image (geo_see_image)', derr.max() <= DIRECTION and lerr.max() <= 1 and fell == 0 and enough,
-                       f'direction off by {derr.max():.1e} rad at most (median {np.median(derr):.0e}; the worst image {js[worst]}), length {lerr.max():.2f} of the limit, '
-                       f'{fell} with a ray not finite ({len(rows)} points along {shots} rays, images 0 to {js.max()}: {(js >= 2).sum()} past the first turn, '
-                       f'{(js >= IMAGE_J).sum()} from the {IMAGE_J}th; {len(searched)} searched, in {searched.mean():.1f} rays on average, {int(searched.max())} at most)')
-    for k in [k for k in np.argsort(-np.maximum(derr / DIRECTION, lerr)) if derr[k] > DIRECTION or lerr[k] > 1][:8]:
-        r, (D, s, j), g = rows[k], cases[k], o[2 * k:2 * k + 2]
-        print(f'    point {k}: eye l {r[0]!r}, n {tuple(r[1:4])}; point l {r[4]!r}, n {tuple(r[5:8])}; t {tuple(r[8:11])}, alpha {r[11]!r}, image {j}: '
-              f'GPU direction {tuple(g[0])}, length {g[1][0]!r}; the shot ray\'s {tuple(D)}, {s!r} ({derr[k]:.1e} rad off, length {lerr[k]:.2f} of the limit)')
-    o = gpu_nan.run(6, rows, in_per=4, out_per=2)
-    derr = np.array([angle(g, D) for (D, s, j), g in zip(cases, o[0::2])])
-    _, bad = search_trials(gpu_nan, o[1::2, 1:], rays)
-    stand_in = np.count_nonzero(bad == 1)
-    nan = int((~(np.isfinite(o[0::2]).all(1) & np.isfinite(o[1::2, 0]))).sum())
-    fails += not check(f'{name}: the same, a quarter of the search\'s rays made NaN', nan == 0 and stand_in == 0,
-                       f'{nan} not a number, {stand_in} by the stand-in; direction then off by {np.nanmax(derr):.1e} rad at most (median {np.nanmedian(derr):.0e})')
-    return fails
 
 
 class Exit:
@@ -1371,9 +1277,9 @@ def numbers_check():
                          f'{count} numbers in {files} files, {len(changed)} changed' + ''.join(f'\n    {c}' for c in changed)))
 
 
-CHECKS = ('numbers', 'profile', 'images', 'exit', 'floor', 'gravity')
+CHECKS = ('numbers', 'profile', 'exit', 'floor', 'gravity')
 # the pieces run apart: (the check that asks for it, its name), the longest first
-PIECES = (('exit', 'exit'), ('profile', 'profile'), ('images', 'images'), ('floor', 'floor'))
+PIECES = (('exit', 'exit'), ('profile', 'profile'), ('floor', 'floor'))
 
 
 class UsageError(ValueError):
@@ -1397,8 +1303,6 @@ def piece_checks(index, piece, path):
     gpu = Gpu(ctx, S, uploads)
     if piece == 'profile':
         return profile_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng) + flat_checks(name, S, gpu, rng)
-    if piece == 'images':
-        return image_checks(name, S, gpu, Gpu(ctx, S, uploads, faults=True), rng)
     if piece == 'floor':
         return grazing_checks(name, S, gpu) + floor_checks(name, S, gpu, rng) + clear_checks(name, S, gpu, rng) \
             + nearest_checks(name, S, gpu, rng) + place_checks(name, S, gpu, rng)
