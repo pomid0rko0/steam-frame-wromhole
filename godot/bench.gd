@@ -132,6 +132,34 @@ const NEAR_CUBE := [0.4, 0.1]
 const HAND_BALLS := [0.35, 0.2, -0.3, 0.04]
 const NEAR_COLOR := Color(0.55, 0.6, 0.95)
 
+# Trial, not for main: what the tour is instead (own3.gd)
+const Own := preload("res://own3.gd")
+const OWN_SECS := 4.0
+const OWN_TURN := 30.0          # s all the way round
+var own := OS.has_feature("arm64") and OS.has_feature("template")
+
+
+func _own_tour() -> Array[Step]:
+	var out: Array[Step] = []
+	for p: Dictionary in Own.POSES:
+		for turn in ["none", ""]:
+			out.append(_own_step(p, turn, 0.0, 0.0, OWN_SECS, "own: pose %s, %s" % [p.name, "no cube in the hand" if turn else "as it was"]))
+	var b: Dictionary = Own.POSES[1]
+	for at: Array in [["edges", 0.0, "a face"], ["edges", 45.0, "an edge"], ["corners", 35.264, "a corner"]]:
+		out.append(_own_step(b, at[0], at[1], at[1], OWN_SECS, "own: pose B, %s toward the head" % at[2]))
+	for turn in ["edges", "corners"]:
+		out.append(_own_step(b, turn, 0.0, 360.0, OWN_TURN, "own: pose B, all the way round through its %s" % turn))
+	return out
+
+
+func _own_step(p: Dictionary, turn: String, from: float, to: float, secs: float, what: String) -> Step:
+	var st := _st(p.l, p.l, from, to, 0.0, secs, what, true)
+	st.length = p.length
+	st.lift = p.lift
+	st.own = {"pose": p, "turn": turn}
+	return st
+
+
 var main: Main
 var menu: Menu                  # the result goes there; the eye's size
 var warm := 0.3                 # s after each switch, not timed
@@ -225,6 +253,8 @@ func _ready() -> void:
 func extras(hp: Array, basis: Basis) -> Dictionary:
 	if angles:
 		return angles.bodies
+	if own and laps and phase == "tour":
+		return Own.bodies(main.space, tour[step].own.pose, tour[step].own.turn, pose[1])
 	var out := {"balls": [], "cubes": []}
 	if near:
 		out.cubes.append(_near_cube(hp, basis))
@@ -355,6 +385,8 @@ func _make_tour(length: float) -> Array[Step]:
 ## Laps without the comparison: each at the video's length and at LONG, back to the start first.
 func _make_laps() -> Array[Step]:
 	var out: Array[Step] = []
+	if own and not play:
+		return _own_tour()
 	for lap in laps:
 		for length: float in [Main.LENGTH, LONG]:
 			if not play:
@@ -386,7 +418,8 @@ func put_scene(length: float, lift: float) -> void:
 	main.set_length(length)
 	main.set_lift(lift)
 	if toys.enabled:
-		toys.spawn()
+		if not (own and laps and not play):
+			toys.spawn()
 		toys.launch_in = -1.0
 		toys.drop_in = -1.0
 
@@ -560,7 +593,7 @@ func start() -> void:
 		tour = _make_laps()
 		Journal.line("bench: start, %d laps of %s" % [laps, "the ordinary game" if play else "the tour"])
 		_show("замер: %s, глаза закрыты" % ("игра" if play else "облёт"))
-		_rate(TOUR_RATE, "recorder")
+		_rate(RATE if own and laps == 2 and not play else TOUR_RATE, "recorder")
 		return
 	var order: Array = range(variants.size())
 	if variants.size() > 1:
@@ -974,6 +1007,8 @@ func _tour_step(i: int) -> void:
 		put_scene(tour[i].length, tour[i].lift)     # first: place_head holds the head to the throat, not to the floor
 		_draw_toys()
 		_put(START, 0.0, 0.0)
+		if own and not play:
+			_tour_pose(tour[i], 0.0)      # (recovers there: the step is what comes after the jump)
 	if i == 0 or tour[i].length != tour[i - 1].length:
 		Journal.line("tour: ", main.throat_text())
 	tour[i].secs = _secs(tour[i])       # in the throat it runs in
@@ -985,6 +1020,14 @@ func _tour_step(i: int) -> void:
 
 
 func _tour_pose(s: Step, t: float) -> void:
+	if own and not play:
+		var p: Dictionary = s.own.pose
+		if main.renderer.gravity_view != 0:
+			main.set_gravity_view(0)
+		pose = [p.l, lerpf(s.yaw.x, s.yaw.y, clampf(t / s.secs, 0.0, 1.0)), 0.0, 0.0, ""]
+		main.place_head(p.l, (p.n as Vector3).normalized(), p.axes)
+		main.gaze_dir = p.gaze
+		return
 	if play:
 		play.step = s.play
 		play.t = t
@@ -1263,6 +1306,7 @@ class Step:
 	var play := {}                  # BenchPlay.steps
 	var what: String                # in the log, {at}: where the head was put, known once it ran (_tour)
 	var near := false               # the cube before the eyes
+	var own := {}                   # trial
 	var lying := false              # toys on the throat's floor, the hands' balls before the chest
 	var head := HEAD
 	# its scene (put_scene), the same as the step's before unless it recovers first
