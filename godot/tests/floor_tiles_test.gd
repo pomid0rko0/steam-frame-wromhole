@@ -1,5 +1,5 @@
 extends SceneTree
-## What a tile of texels takes from nine rays changes nothing in the picture, nor in the light's way each texel holds for what is drawn over it
+## What a tile of texels takes from nine rays changes nothing in the picture, nor in what each texel holds for what is drawn over it, the light's way and the field lines before that
 ## (foveation.gdshaderinc: PROBE and FILL), and no tile that shows a field line is taken for one without (field_lines.gdshaderinc: LINE_TILES). Exit status 1 on any failure:
 ##   godot --path . --resolution 320x180 --fixed-fps 60 -s res://tests/floor_tiles_test.gd [-- seed [cases [only]]]
 ## Random shapes of the throat, heights of its centre, up to 40 m over the floor and under it, places in and round the curved zone, a third of them all but in the field lines' plane, ways to look and toys strewn in the flat
@@ -46,7 +46,7 @@ const WAY := 0.01                          # a way this share of it off: the flo
 const HAZE := 70.0                         # m: look.gdshaderinc's LOOK_HAZE, by which the floor and so its place is lost to sight
 const STRIDE := 5                          # of the texels across, those whose ways are compared: every place in a tile comes up
 var shown: Array[Image] = []
-var ways: Array[PackedFloat32Array] = []
+var ways: Array[Array] = []                # _ways
 var name := ""
 var worst := 0
 var worst_way := 0
@@ -234,25 +234,47 @@ func _seen(i: int, x: int, y: int) -> bool:
 	return Rect2(Vector2.ZERO, Vector2(SIZE, SIZE)).grow(reach - 0.01).has_point(at)
 
 
-## Of eye i's picture of a ray a texel (a) and the tiles' (b), of the texels compared: how many ways differ, how many texels the second did not write, how many there are,
-## and how many the first did not write either as they are past the picture's edge. It has to have written all others.
-func _ways_off(i: int, a: PackedFloat32Array, b: PackedFloat32Array) -> Vector4i:
+## What each eye's texels hold for what is drawn over them (behind.gdshaderinc): their colours and ways, and the field lines'.
+func _ways() -> Array[Array]:
+	var texels := U.lens_texels(main)
+	var out: Array[Array] = []
+	for i in 2:
+		out.append([texels[i], RenderingServer.get_rendering_device().texture_get_data(main.foveation.line_cover, i).to_float32_array()])
+	return out
+
+
+## How much of texel k the field lines cover, and the way to them.
+static func _line(of: Array, k: int) -> Vector2:
+	if of[0][4 * k + 3] >= 0.0:
+		return Vector2.ZERO
+	var way := PackedFloat32Array([of[1][2 * k + 1]])
+	return Vector2(way.to_byte_array()[0] / 255.0, way[0])
+
+
+## Of eye i's picture of a ray a texel (a) and the tiles' (b), of the texels compared: how many ways differ or show another share of a line, how many texels the second did not write, how many
+## there are, and how many the first did not write either as they are past the picture's edge. It has to have written all others.
+func _ways_off(i: int, a: Array, b: Array) -> Vector4i:
 	var n := main.foveation._n
 	var out := Vector4i.ZERO
 	var lost := 0
 	for y in range(0, n.y, STRIDE):
 		for x in range(0, n.x, STRIDE):
-			var k := 4 * (y * n.x + x) + 3
-			if a[k] == UNWRITTEN:
+			var k := y * n.x + x
+			var one := absf(a[0][4 * k + 3])
+			var two := absf(b[0][4 * k + 3])
+			if one == UNWRITTEN:
 				out.w += 1
 				lost += int(_seen(i, x, y))
 				continue
 			out.z += 1
-			if b[k] == UNWRITTEN:
+			if two == UNWRITTEN:
 				out.y += 1
 				continue
-			var near := minf(a[k], b[k])
-			out.x += int(a[k] != b[k] and absf(a[k] - b[k]) * exp(-near / HAZE) > WAY * near)
+			var near := minf(one, two)
+			var line := _line(a, k)
+			var other := _line(b, k)
+			out.x += int(one != two and absf(one - two) * exp(-near / HAZE) > WAY * near or absf(line.x - other.x) > SPECK
+					or minf(line.x, other.x) > SPECK and absf(line.y - other.y) > WAY * line.y)
 	if lost > 0:
 		U.check("%s, eye %d" % [name, i], false, "%d of the texels compared not written by a ray each" % lost)
 	return out
@@ -308,7 +330,7 @@ func _process(_delta: float) -> bool:
 	frames = 0
 	# The picture against the one of every texel's own ray, and in the app's throat that against the one whose rings are worked out texel by texel too
 	var eyes := _eyes()
-	var their := U.lens_texels(main)
+	var their := _ways()
 	match main.foveation.shows:
 		Foveation.Shows.PICTURE:
 			main.foveation.shows = Foveation.Shows.ALONE

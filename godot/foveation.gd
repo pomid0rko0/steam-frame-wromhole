@@ -69,6 +69,8 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
+var line_tex := Texture2DArrayRD.new()
+var line_cover: RID                 # line_tex's, rg32f, a layer per eye: what FieldLines draws into each texel (field_lines.gdshaderinc's line_img)
 
 ## An eye sees another part of the plane ahead than at the last time, or it is the first: what the lenses hide of it may be another too (set_hidden).
 signal picture_moved
@@ -287,8 +289,9 @@ func _make(n: Vector2i) -> void:
 		_build()
 	fov_tex.texture_rd_rid = RID()
 	warp_tex.texture_rd_rid = RID()
+	line_tex.texture_rd_rid = RID()
 	_mutex.lock()
-	for r in [_tex, _warp]:
+	for r in [_tex, _warp, line_cover]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
 	for r in [_cut, _fills]:
@@ -306,8 +309,10 @@ func _make(n: Vector2i) -> void:
 	f.height = n.y
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads and clears it
+	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads them and clears the first
 	_tex = _rd.texture_create(f, RDTextureView.new())
+	f.format = RenderingDevice.DATA_FORMAT_R32G32_SFLOAT
+	line_cover = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	w.width = 3
@@ -319,15 +324,17 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
+	line_tex.texture_rd_rid = line_cover
 	for m in sample_mats:
 		m.set_shader_parameter("fov_tex", fov_tex)
 		m.set_shader_parameter("fov_warp", warp_tex)
+		m.set_shader_parameter("line_tex", line_tex)
 
 
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex]:
+	for t in [fov_tex, warp_tex, line_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -337,7 +344,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()

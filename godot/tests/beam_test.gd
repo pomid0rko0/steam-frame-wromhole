@@ -17,6 +17,8 @@ extends SceneTree
 ##    beyond the beam does not
 ## 4. so with the field lines, and a ball in the curved zone and one seen straight past the throat's mouth too, each drawn by its own programs,
 ##    inside a line: its edges are only a part of a pixel. With foveation the eyes look there: elsewhere lines so far off are thinner than its texels
+## 5. there too the lines are over a ball what they are over the floor and the sky: as much of them in every pixel, in no teeth and nowhere torn, and
+##    nothing of what is behind the ball
 
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(450, 495)           # enough for the beam to be a pixel wide far off, as it is in the headset
@@ -28,6 +30,13 @@ const INSIDE := ["", -3.5, 0.0]
 # that are the line's to each side of one]. Round the throat the light comes to the lines again and again: the thin ones are further on than where it does first
 const LINES := [["in universe B, through the throat,", ["", -4.5, 65.0], -1, 6, 1], ["round the throat", ["", 0.0, 90.0], 0, 3, 3],
 		["in universe A, past the mouth,", ["", 9.0, 30.0], 1, 3, 1]]
+# (5) _stand: lines past the mouth, a ball so large behind them, how many such places for an eye, and how far beside them the eyes look, in shares of the picture's width:
+# there foveation's texels are as wide as a line, and it covers a half of one and a half of the next as often as all of one
+const OVER := ["", 9.0, 30.0]
+const OVER_RADIUS := 1.0
+const OVER_PLACES := 2
+const LOOK_ASIDE := 0.2
+const OVER_OFF := 10                 # of 255: a pixel's colour may be so far off: each is worked out of five, rounded to one
 const FAR_OFF := Vector3(0.0, 0.2, 3.0)   # the room: the other hand, behind the head and pointing back
 const PAST := 5e-4                   # of the way to the toy (1.4 cm at 27 m): how much nearer it than the beam's end the path may pass
 const ASTRAY := 0.005                # m: how far the beam's points may be off the hand's geodesic
@@ -92,6 +101,7 @@ func _run() -> void:
 			await _still_at_it()
 		for at: Array in LINES:
 			await _hidden_lines(level, at)
+		await _lines_over(level)
 	U.finish(self, hmd, [left, right])
 
 
@@ -603,3 +613,91 @@ func _crossing(eye: Array, D: Vector4) -> float:
 		if a * b < 0.0:
 			return lens[k] + (lens[k + 1] - lens[k]) * a / (a - b)
 	return 0.0
+
+
+# 5
+## What a line brings to a pixel, L, and how much of it it covers, c, are the same over anything: (1 - c) B + L. So two balls of colours B and the pictures without lines say what it has to be over what is
+## behind them.
+func _lines_over(level: int) -> void:
+	_bare()
+	main.foveation.set_level(0)
+	main.toys.world.balls.clear()
+	_stand(OVER)
+	await _step(2)
+	var lines: Array = await _with(main.set_gravity_view.bind(2), main.set_gravity_view.bind(1))
+	main.foveation.set_level(level)
+	var sp := main.space
+	for v in 2:
+		var eye := _eye(v)
+		var from: float = signf(sp.embed(eye[0], eye[1]).x)
+		var places := []                   # [where in the picture, the ray there, how far a ball wholly past the surface n.x = 0, where the lines are]
+		for y in range(SIZE.y / 4, 3 * SIZE.y / 4, 8):
+			for x in range(SIZE.x / 8, 7 * SIZE.x / 8):
+				var at := Vector2(x + 0.5, y + 0.5)
+				if places.size() == OVER_PLACES or lines[v][y * SIZE.x + x] == 0 or places.any(func(q: Array) -> bool: return at.distance_to(q[0]) < 0.2 * SIZE.x):
+					continue
+				var D := _through(eye, at)
+				var way := _crossing(eye, D)
+				while way > 0.0 and way < 30.0:
+					var g := sp.geodesic(eye[0], eye[1], D, way, [])
+					if g[0] < sp.L + 2.0 * OVER_RADIUS:
+						break
+					if -from * sp.embed(g[0], g[1]).x > OVER_RADIUS + 0.1:
+						places.append([at, D, way])
+						break
+					way += 0.1
+		U.check("there are field lines past the mouth, the %s eye, foveation %d" % ["left" if v == 0 else "right", level], places.size() == OVER_PLACES, "%d places" % places.size())
+		for q: Array in places:
+			var at: Vector2 = q[0]
+			hmd.gaze = _toward(at + Vector2(LOOK_ASIDE * SIZE.x, 0.0))
+			var seen := []                 # [without the lines, with them] of nothing, of a dark ball and of a light one
+			for colour: float in [-1.0, 0.03, 0.6]:
+				main.toys.world.balls.clear()
+				if colour > 0.0:
+					_ball_on(eye, q[1], q[2], OVER_RADIUS).color = Color(colour, colour, colour)
+				for view in [1, 2]:
+					main.set_gravity_view(view)
+					await _still(Hands.AIM_EVERY + 2)
+					seen.append(_linear(_eyes()[v]))
+			var ball := 0
+			var lined := 0
+			var off := 0
+			var worst := 0.0
+			for y in range(1, SIZE.y - 1):
+				for x in range(1, SIZE.x - 1):
+					# (not at its outline, where it is a part of a pixel)
+					var k := y * SIZE.x + x
+					if not [0, -1, 1, -SIZE.x, SIZE.x].all(func(d: int) -> bool: return seen[4][k + d].y - seen[2][k + d].y > 0.1):
+						continue
+					ball += 1
+					var left: float = clampf((seen[5][k].y - seen[3][k].y) / (seen[4][k].y - seen[2][k].y), 0.0, 1.0)
+					var want: Vector3 = seen[3][k] + left * (seen[0][k] - seen[2][k])
+					var wrong := 0.0
+					var line := 0.0
+					for i in 3:
+						var is_ := _shown(seen[1][k][i])
+						wrong = maxf(wrong, absf(_shown(want[i]) - is_))
+						line = maxf(line, absf(_shown(seen[2][k][i]) - _shown(seen[3][k][i])))
+					lined += int(line > 2 * OVER_OFF)
+					off += int(wrong > OVER_OFF)
+					worst = maxf(worst, wrong)
+			var what := "over a ball past the mouth at %s, the %s eye, foveation %d" % [at.floor(), "left" if v == 0 else "right", level]
+			U.check("field lines are seen " + what, ball > 500 and lined > 50, "%d of %d pixels" % [lined, ball])
+			U.check("... and are there what they are over what is behind it", off == 0, "%d pixels of another colour, by up to %.0f of 255" % [off, worst])
+	hmd.gaze = Vector3.ZERO
+	main.set_gravity_view(0)
+	main.hands.empty()
+	main.toys.spawn()
+
+
+func _linear(img: Image) -> PackedVector3Array:
+	var q := img.get_data().to_float32_array()
+	var out := PackedVector3Array()
+	for i in range(0, q.size(), 3):
+		var c := Color(q[i], q[i + 1], q[i + 2]).srgb_to_linear()
+		out.append(Vector3(c.r, c.g, c.b))
+	return out
+
+
+func _shown(x: float) -> float:
+	return 255.0 * Color(clampf(x, 0.0, 1.0), 0.0, 0.0).linear_to_srgb().r

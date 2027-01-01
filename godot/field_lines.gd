@@ -101,6 +101,12 @@ func _own_set(kind: String) -> RID:
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 		u.add_id(buffers[b])
 		us.append(u)
+	if kind in ["line_texels", "line_own"]:
+		var u := RDUniform.new()
+		u.binding = buffers.size()
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+		u.add_id(foveation.line_cover)
+		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 1)
 	return _sets[kind]
 
