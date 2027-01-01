@@ -101,13 +101,15 @@ FINE = 2e-7                  # rad: to either side of a ray, for how fast its po
 COLOUR = 0.004               # one of 255
 MIXED = 0.014                # and of its light where a cube's dark edge is mixed over the pixel: a twentieth of that wider or narrower, a step of the screen's (zone_spread has it by the stretch)
 WHOLE, WHOLE_RAYS = 0.1, 600      # eyes with a body to the cases, and rays to each, for what the cells lose
+UNSEEN = 15e3                # m: past that a body is thinner than any pixel (zone_passes.gdshaderinc has no more of a way)
 PAIRS, PAIR_RAYS = 60, 600   # so many pictures a throat of two bodies, one before the other, and rays at either (pair_checks)
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
 # What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
 ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
-MAX_OVER_FLOOR = 0.02        # of the rays at which a body is drawn over a floor so many at most may surely go under that before it, and be left to its texture (zone_floor), in a throat narrower than WITH_ROOM: there a body may be next to a way on two turns at once. In a wider one none
+MAX_OVER_FLOOR = 0.15        # of the rays at which a body is drawn over a floor so many at most may surely go under that before it, and be left to its texture (zone_floor), in a throat narrower than WITH_ROOM and by
+                             # bodies so large for how it bends that a stretch is for a whole fillet and has them on more than one turn (ZONE_THROUGH). By any other none, in any throat
 JOINT_WAYS = 6               # and so many of a body's rays that enter it there have the ways compared by which each of the two asks (Pixels.curves): they may be apart by no more than what a
                              # piece is asked for past its end (docs/geometry.md, «Стыки участков»)
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
@@ -1019,6 +1021,7 @@ def loses(S, passes, rng):
                 low = lowest(j, float(now[j]))
                 if low and max(low) < -0.01:
                     out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: said to be clear of the floor for {now[j]:.3f} m, and the ray goes {-max(low):.4f} m under it')
+            reach_ = size * (math.sqrt(3.0) if cube else 1.0)
             # and what surely comes under it, by the throat's least r on the way round, is not drawn: its texture is not asked, with foveation that is coarse. (Turned less than half a turn past the lowest, or more than once)
             for j in rng.permutation(np.flatnonzero(np.isfinite(now) & (point[:, 2] + lift > 0.0)))[:5]:
                 passes.over_asked = getattr(passes, 'over_asked', 0) + 1
@@ -1028,7 +1031,7 @@ def loses(S, passes, rng):
                 if not (S.rho0 * up > lift + 0.01 * S.rho0 and round_ > lowest_at + 0.05):
                     continue
                 passes.over_floor = getattr(passes, 'over_floor', 0) + 1
-                if S.rho0 >= WITH_ROOM:
+                if S.rho0 >= WITH_ROOM or reach_ * (1.0 / max(S.R, 1e-9) + 1.0 / S.rho0) < 1.0:
                     out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: drawn {now[j]:.3f} m on, and the ray goes {S.rho0 * up - lift:.4f} m under the floor and more, turned by {lowest_at:.3f} of {round_:.3f}')
             for j in rng.permutation(hidden)[:3]:
                 low = lowest(j, float(drawn[j]))
@@ -1170,7 +1173,8 @@ def pair_checks(S, passes, rng, pairs):
         both, _, fits = picture([one, two])
         if not fits:
             continue
-        got = both(chi, across)
+        # (some kilometres on a body is not to be seen, and float32 has it there or not)
+        want, got = (np.where(v > UNSEEN, np.inf, v) for v in (want, both(chi, across)))
         with np.errstate(invalid='ignore'):
             lost = np.flatnonzero(~np.isnan(want) & ((got > want * 1.001 + 0.05) | (got < want * 0.999 - 0.05)))
         asked += int((~np.isnan(want) & np.isfinite(want)).sum())
