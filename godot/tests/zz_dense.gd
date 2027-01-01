@@ -83,15 +83,15 @@ func _may() -> Array:
 # Picture k as the flight has it. FREE: and where field lines or a floor through the throat would be before the bodies, then the very same head, bodies and throat with no lines and the floor under the zone
 func _picture(k: int) -> void:
 	var way: Array = BenchPixels.ROUNDS[_round_of(k)]
-	var free := OS.get_environment("FREE") == "1" and (way[2] == 2 or way[3] < Main.LIFT)
-	if free:
+	var bare: bool = OS.get_environment("FREE") == "1" and (way[2] == 2 or way[3] < Main.LIFT)
+	if bare:
 		# (the flight puts the head and the bodies by the floor, and has no red body among the lines)
 		main.set_lift(way[3])
 		main.renderer.gravity_view = way[2]
 	scene.show(k)
 	var was := _state()
 	var at := main.space.lift
-	if free:
+	if bare:
 		var hp: Array = main._head_pose.duplicate(true)
 		if way[2] == 2:
 			main.set_gravity_view(0)
