@@ -105,6 +105,8 @@ UNSEEN = 15e3                # m: past that a body is thinner than any pixel (zo
 PAIRS, PAIR_RAYS = 60, 600   # so many pictures a throat of two bodies, one before the other, and rays at either (pair_checks)
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
 JOINTS = 200                 # so many places of each where two pieces of the way meet
+MOST_TRIES = 24, 40          # so many turns a pixel may try of a body before the eye, and of one that the eye is in (that is by steps of a fifth of its size, or of half that, from end to end). Both are far from where it
+                             # gives up and shows nothing (ZONE_TRIES): a shape of throat that takes more fails here, before a picture has a hole
 # What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
 ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
@@ -113,7 +115,7 @@ JOINT_WAYS = 6               # and so many of a body's rays that enter it there 
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
 
 # The pixel of a ray in each cell of the picture, as the GPU draws it (zone_bodies.gdshaderinc): a cell is two flat triangles, over which its corners' numbers go
-# evenly in space. Out: (is the ray in it and meets the body there, the way there, 0, 0), where, how the light goes there, the space's normal (R^4)
+# evenly in space. Out: (is the ray in it and meets the body there, 1, or 2 if its texture may show the floor before it, and 8 for each turn it tried and 4 if the eye is in it; or not, and a quarter of that below nought; the way there, its colour), where, how the light goes there, the space's normal (R^4)
 PIXEL = f'const float PIXEL = {3.0 * APART};' + '''
 layout(local_size_x = 64) in;
 layout(binding = 12) uniform sampler2D ways_tex;
@@ -170,9 +172,10 @@ void main() {
 		vec3 D = at * (b / sum);
 		vec4 p, dp, spread;
 		float way, turn, place;
+		zone_tries = 0;
 		if (!zone_pixel(other * vec4(D.y * t + D.z * u, 0.0) * axes, D.x, vec4(geo_sincos(row(n + 3).x).yx, 1.0 / row(n + 3).y, side), zone_most(zone_past(PIXEL), row(n + 3).y), zone_cell_spin(cell, row(n + 3), row(n + 5)), row(n), row(n + 1), row(n + 2),
 				zone_slope(slope, zone_slope_most(row(n + 6))), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5),
-				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w), PIXEL, p, dp, way, turn, place, spread)) return;
+				zb.body[i + 1].x, within, zone_first_unit(en_w), vec4(side * t, 0.0) * axes, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w), PIXEL, p, dp, way, turn, place, spread)) { o[4 * at_].x = -float(2 * zone_tries + int(within)); return; }
 		vec4 N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, zone_second_unit(en_w));
 		// (its colour as zone_bodies.gdshaderinc has it)
 		vec4 along_t = other * vec4(D.y * t + D.z * u, 0.0) * axes, up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
@@ -184,8 +187,8 @@ void main() {
 		vec3 P = zb.body[i].xyz + (axes * p).xyz;
 		vec3 T = normalize(D.y * t + D.z * u);
 		int floor_ = zone_floor(g_lift, en.z, T.z, vec2(dot(P, en), dot(P, T)), zone_round(g_lift, EYE(4, uint(eye)).x, en.z, row(n + 3)), turn);
-		if (floor_ == 2) return;
-		o[4 * at_] = vec4(floor_ == 1 ? 2.0 : 1.0, way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
+		if (floor_ == 2) { o[4 * at_].x = -float(2 * zone_tries + int(within)); return; }
+		o[4 * at_] = vec4((floor_ == 1 ? 2.0 : 1.0) + 4.0 * float(2 * zone_tries + int(within)), way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
 		o[4 * at_ + 1] = zb.body[i] + axes * p;
 		o[4 * at_ + 2] = axes * dp;
 		o[4 * at_ + 3] = axes * N;
@@ -196,7 +199,7 @@ void main() {
 
 # The same, but what it says is the way a cell's pixel has next to the body on its first turn: the powers 0 to 3 of t, from the throat's middle (R^4); or if rest how many metres on it is and by t, how far along
 # the throat each turn takes it, and 1
-CURVE = PIXEL.replace('void main() {', 'uniform bool rest;\nvoid main() {').replace('if (!zone_pixel(', 'zone_pixel(').replace('place, spread)) return;', '''place, spread);
+CURVE = PIXEL.replace('void main() {', 'uniform bool rest;\nvoid main() {').replace('if (!zone_pixel(', 'zone_pixel(').replace('place, spread)) { o[4 * at_].x = -float(2 * zone_tries + int(within)); return; }', '''place, spread);
 		if (zone_turns.w < 0.5) return;
 		mat4 at_all = axes * zone_curve;
 		at_all[0] += zb.body[i];
@@ -233,6 +236,10 @@ class Pixels:
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
         self.ends_of = program('#define ENDS')
         self.rays, self.near, self.ways, self.walls, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'WALLS', 'CELLS'))
+        # (and how many turns a pixel tries)
+        loop = 'for (int i = 0; i < ZONE_TRIES; i++) {'
+        assert code['zone_cell'].count(loop) == 1
+        code['zone_cell'] = 'int zone_tries = 0;\n' + code['zone_cell'].replace(loop, loop + ' zone_tries++;')
         self.pixel = program('#define ZONE_PASS', PIXEL)
         whole = code['zone_cell']
         start = whole.index('\nbool zone_cell(')
@@ -241,7 +248,7 @@ class Pixels:
         self.curve = program('#define ZONE_PASS', CURVE)
         code['zone_cell'] = whole
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
-        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('apart = 0.0, sure', 'apart = 1.0, sure'), ('i < 160;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
+        for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('i < ZONE_TRIES;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
             assert of in code['zone_cell']
             code['zone_cell'] = code['zone_cell'].replace(of, instead)
         self.every = program('#define ZONE_PASS', PIXEL)
@@ -252,6 +259,7 @@ class Pixels:
         self.params = ctx.buffer(reserve=29 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
         self.largest = np.zeros(2)      # of the numbers of a stretch, all together, and how many one span listed at once: in shares of ZONE_SOUND and ZONE_MANY
+        self.tries = [0, 0]             # the most turns any pixel tried, of a body before the eye and of one that the eye is in
         self.full = [0, 0]              # how many bodies had no room for their cells and were not asked: as the app draws them, and with none left out
         self.off_joint = []             # (apart_at_joint, of all bodies)
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
@@ -350,12 +358,19 @@ class Pixels:
                 pixel.run(math.ceil(n / 64))
                 self.ctx.memory_barrier()
                 o = np.frombuffer(self.out.read(64 * n), 'f4').reshape(n, 4, 4)
+                if pixel is self.pixel:
+                    self.tried(o)
                 o = o[o[:, 0, 0] > 0.5]
                 if len(o):
                     met = o[np.argmin(o[:, 0, 1])].astype(float)
                     met[0] = 1, met[0, 2], met[0, 1], met[0, 3]          # (the colour's two halves, the way, its blue)
             out.append(met)
         return *out, n
+
+    def tried(self, o):
+        said = np.where(o[:, 0, 0] < 0, -o[:, 0, 0], o[:, 0, 0] // 4).astype(int)
+        for within in (0, 1):
+            self.tries[within] = max([self.tries[within], *(said[said % 2 == within] // 2)])
 
     def take(self, cube):
         """From here on the cells are the balls' or the cubes': those of both of its lists, one after the other."""
@@ -433,13 +448,14 @@ class Pixels:
             self.pixel.run(math.ceil(len(some) / 64))
             self.ctx.memory_barrier()
             o = np.frombuffer(self.out.read(64 * len(some)), 'f4').reshape(-1, 4, 4)
+            self.tried(o)
             on = o[:, 0, 0] > 0.5
             i, o = some[on, 0], o[on]
             first = np.lexsort((o[:, 0, 1], i))
             i, at = np.unique(i[first], return_index=True)
             o = o[first[at]]
             nearer = o[:, 0, 1] < way[i]
-            way[i[nearer]], point[i[nearer]], self.floor[i[nearer]] = o[nearer, 0, 1], o[nearer, 1], o[nearer, 0, 0] > 1.5
+            way[i[nearer]], point[i[nearer]], self.floor[i[nearer]] = o[nearer, 0, 1], o[nearer, 1], o[nearer, 0, 0] % 4 > 1.5
         return way, point
 
 
@@ -1414,6 +1430,8 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong += turned[0]
     if passes.full[0] and S.rho0 >= WITH_ROOM:
         wrong.append(f'{passes.full[0]} bodies had no room')
+    if passes.tries[0] > MOST_TRIES[0] or passes.tries[1] > MOST_TRIES[1]:
+        wrong.append(f'a pixel tried {passes.tries} turns, of {MOST_TRIES}')
     if passes.largest.max() > 0.5:
         wrong.append(f'the numbers of a stretch come to {passes.largest[0]:.2f} of what is held for broken, and what a span lists to {passes.largest[1]:.2f} of the most')
     slits, joints = getattr(passes, 'slits', 0), getattr(passes, 'joints', 0)
@@ -1424,7 +1442,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body, up to {passes.tries[0]} turns tried, or {passes.tries[1]} from within it, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 

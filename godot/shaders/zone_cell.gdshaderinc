@@ -228,89 +228,93 @@ uint zone_round(float lift, float r, float up, vec4 of) {
 	return uint(int(of.z) >> 6) << 17u | (lift + r * up > 0.0 ? 65536u : 0u) | packHalf2x16(vec2(min(r, g_prof2.x), 0.0));
 }
 
-// Before which turn a way as zone_cell has it is not in the body (n, from what it is on; false: in none). A turn on it is by winds along w. So by the place t next to the body
-// and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows, but for what the way
-// bends. Its lowest point is found among some places, and then by halves of t: by which way the lower side falls, or if there is nothing between the two sides there, by which way
-// they come together. The metres from where the piece starts and the cylinder's other end bound it too. t: there it is entered then, about; last: past that turn it is not in it any more. n is by as much too early as the lowest point
-// may be off, and that may be many turns; sure: the first turn after a point that is in it. No turn from there to last is out of it
-const int ZONE_PLACES = 6, ZONE_HALVES = 7;
-bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 m, float winds, vec4 w, float len, float room, inout float n, inout float last, out float sure, out float t) {
-	// (the last place asked is so near the lowest point, and a little)
-	const float each = 2.2 / float(ZONE_PLACES - 1), near = 1.05 * each / float(1 << (ZONE_HALVES - 1));
-	float s = abs(size) * 1.0005 + 1e-4, start = (max(m.y, 0.0) - m.x) / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, latest = -1e20, at = 0.0;
-	sure = 1e20;
-	vec4 per = winds * w;
+// The turns that a way as zone_cell has it may be in the body on: from n to last (each from what it is on; false: on none); t: where about it is on the first. A turn on it is by winds along w. So by the place t
+// next to the body and the turn, both any numbers, what is in a cube is between two lines for each of its four axes, and in a ball between two bows: a shape without hollows, but for what the way bends. The
+// metres from where the piece starts and the cylinder's other end bound it too. Its lowest point is next to the lowest of some places, or if none is in it, to where its two sides are the nearest. From there on
+// it is between two places, a and b, by which way the lower side falls, or if there is nothing between the two sides there, by which way they come together; and next is asked where the lines along it at a and
+// at b meet. A side without hollows is over both, and one of a way that bends below them by no more than its bend makes of how far a and b are apart. So before that no turn is in it, and if the two sides do not
+// meet by there none is. That goes on until the lowest found and that name one turn: a way may be in a cube's corner for a thousandth of what is asked for here, and that is found too.
+// (By how steep the side was at the last place alone n was up to hundreds of turns too early. Few pixels were, but the headset shades them by the hundred, and all wait for the one that asks the most.)
+// Mostly n is the turn, or there is none. But the shape may be thinner than a turn, and as the way bends there may be nothing between its two sides in the middle: then it is in the body on a later one. So last is
+// the first that some place asked is within the body on, or if none is on a whole turn the one after the highest. Past that nothing is to be seen: if it does not come into the body on that turn here, it has before, on
+// another part of the way, and what comes after is behind that. (Where the throat is narrow a way may be in it for tens of thousands of turns)
+const int ZONE_PLACES = 6, ZONE_CLOSER = 34;
+bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float winds, vec4 w, float len, float room, inout float n, inout float last, out float t) {
+	const float each = 2.2 / float(ZONE_PLACES - 1);
+	float s = abs(size), start = (max(m.y, 0.0) - m.x) / len, end = room / abs(winds), on = -m.w / len, best = 1e20, least = 1e20, over_best = 0.0, lowest = -1e20, highest = -1e20, under_highest = 0.0, a = 0.0, b = 0.0, next = 0.0;
+	vec4 per = winds * w, bend = abs(a2) + 3.3 * abs(a3);
 	per = 1.0 / (per + mix(vec4(-1e-9), vec4(1e-9), greaterThanEqual(per, vec4(0.0))));
-	vec4 h4 = s * abs(per);
-	// (a number of rounds that the compiler does not know: unrolled, these loops double the program, and on the headset every pixel took a third longer, those of no turns too)
-	int more = len > 1e30 ? 1 : 0;
-	// (And past which turn it is not in it: that side of the shape is a bow with its back up, and so between two places it is no higher than the line from the last through this one goes on to, nor than its
-	// slope at a place. By how high it was where it was asked alone a cube's corner that stood between two places had its turns left out)
-	float before = 1e20;
+	// of a place: how low its lower side is, or if it is not in the body there, how far over the upper one; how fast that goes; which of the two it is, 1 or -1; and how far below that line
+	// it may be for the way's bend, by t^2 from there. At a, at b, at the lowest place and at the one before
+	vec4 from = vec4(0.0), to = vec4(0.0), at = vec4(0.0), before = vec4(0.0);
 	bool was = false;
-	for (int i = 0; i < ZONE_PLACES + more; i++) {
-		float x = -1.1 + each * float(i), low = start + x * on, up = end + x * on;
-		vec4 q = a0 + x * (a1 + x * a2);
+	for (int i = 0; i < ZONE_PLACES + ZONE_CLOSER; i++) {
+		float x = i < ZONE_PLACES ? -1.1 + each * float(i) : next, low = start + x * on, up = end + x * on, dlow = on, dup = on, bow_low = 0.0, bow_up = 0.0;
+		vec4 q = a0 + x * (a1 + x * (a2 + x * a3)), dq = a1 + x * (2.0 * a2 + 3.0 * x * a3);
 		if (ZONE_CUBE(size)) {
-			vec4 c = -q * per, a = c - h4, b = c + h4;
-			low = max(max(max(a.x, a.y), max(a.z, a.w)), low);
-			up = min(min(min(b.x, b.y), min(b.z, b.w)), up);
-		} else {
-			float along = dot(q, w), room = s * s - dot(q, q) + along * along, c = -along / winds, h = sqrt(max(room, 0.0)) / abs(winds);
-			low = room < 0.0 ? up - 1e6 * room : max(low, c - h);
-			up = min(up, c + h);
-		}
-		if (was) latest = max(latest, before + max(before - up, 0.0));
-		was = low <= up;
-		if (!was) {
-			if (best > 1e19 && low - up < least) { least = low - up; at = x; }
-		} else {
-			if (low < best) { best = low; at = x; }
-			latest = max(latest, up + max(up - before, 0.0));
-			sure = best;
-		}
-		before = up;
-	}
-	float lo = at - each, hi = at + each, from = lo, to = hi, roof = 1e20;
-	for (int i = 0; i < ZONE_HALVES + more; i++) {
-		float x = 0.5 * (lo + hi), low = start + x * on, up = end + x * on, dlow = on, dup = on;
-		vec4 q = a0 + x * (a1 + x * a2), dq = a1 + 2.0 * x * a2;
-		if (ZONE_CUBE(size)) {
-			vec4 c = -q * per, a = c - h4, b = c + h4, dc = -dq * per;
+			vec4 c = -q * per, h4 = s * abs(per), lows = c - h4, ups = c + h4, dc = -dq * per, bows = bend * abs(per);
 			for (int k = 0; k < 4; k++) {
-				if (a[k] > low) { low = a[k]; dlow = dc[k]; }
-				if (b[k] < up) { up = b[k]; dup = dc[k]; }
+				if (lows[k] > low) { low = lows[k]; dlow = dc[k]; bow_low = bows[k]; }
+				if (ups[k] < up) { up = ups[k]; dup = dc[k]; bow_up = bows[k]; }
 			}
 		} else {
 			vec4 o = q - dot(q, w) * w;
 			float room = s * s - dot(o, o), goes = -dot(o, dq), h = sqrt(max(room, 1e-10)), c = -dot(q, w) / winds, dc = -dot(dq, w) / winds, dh = goes / (h * abs(winds));
 			h /= abs(winds);
-			if (room < 0.0) { low = -1e6 * room; dlow = -2e6 * goes; up = dup = 0.0; }
+			if (room < 0.0) { low = -1e6 * room; dlow = -2e6 * goes; up = dup = 0.0; bow_low = 2e6 * length(bend) * length(o); }
 			else {
-				if (c - h > low) { low = c - h; dlow = dc - dh; }
+				if (c - h > low) { low = c - h; dlow = dc - dh; bow_low = length(bend) / abs(winds); }
 				if (c + h < up) { up = c + h; dup = dc + dh; }
 			}
 		}
-		// (as good as in it: it may be so within the last step)
 		float apart = low - up;
-		if (apart <= 0.0) sure = min(sure, low);
-		low -= near * abs(dlow);
-		if (apart < near * abs(dlow - dup) + 1e-6) {
-			if (low < best) { best = low; at = x; }
-			latest = max(latest, up);
+		bool in_ = apart <= 0.0;
+		vec4 line = in_ ? vec4(low, dlow, 1.0, bow_low) : vec4(apart, dlow - dup, -1.0, bow_low + bow_up);
+		if (i < ZONE_PLACES) {
+			if (was) { to = line; b = x; }
+			was = in_ ? low < best : best > 1e19 && apart < least;
+			if (was) {
+				from = i > 0 ? before : line;
+				a = i > 0 ? x - each : x;
+				at = to = line;
+				b = next = x;
+			}
+			if (!in_) least = min(least, apart);
+			before = line;
+		} else at = line;
+		if (in_) {
+			if (low < best) { best = low; over_best = up; }
+			if (up > highest) { highest = up; under_highest = low; }
 		}
-		// (each slope is over all of it)
-		roof = min(roof, up + max(dup * (from - x), dup * (to - x)));
-		if ((apart > 0.0 ? dlow - dup : dlow) > 0.0) hi = x;
-		else lo = x;
+		if (i < ZONE_PLACES - 1) continue;
+		if (at.y > 0.0) { b = next; to = at; }
+		else { a = next; from = at; }
+		float wide = b - a, meet = 0.5 * wide, by = wide * wide * max(from.w, to.w);
+		next = meet;
+		if (from.z * to.z > 0.0) {
+			meet = clamp((to.x - from.x - to.y * wide) / min(from.y - to.y, -1e-20), 0.0, wide);
+			if (from.z < 0.0 && (from.x + from.y * meet - by) * abs(winds) > 1e-6) return false;
+			// (a cube's sides are all but straight, and the lowest is where the two meet; a ball's are bows, and it is where their slope comes to nought)
+			next = ZONE_CUBE(size) ? meet : -from.y * wide / max(to.y - from.y, 1e-20);
+		}
+		if (from.z + to.z > -1.0) lowest = max(lowest, from.z > 0.0 ? (to.z > 0.0 ? from.x + from.y * meet - by : from.x + from.y * wide - from.w * wide * wide) : to.x - to.y * wide - to.w * wide * wide);
+		if (best - lowest < 0.01 || ceil(best) <= max(ceil(lowest - 0.02), n)) break;
+		// (not so near one of the two that the other stays where it is)
+		next = a + clamp(next, 0.05 * wide, 0.95 * wide);
 	}
-	t = clamp(at, -1.0, 1.0);
-	n = max(n, ceil(best - 0.02));
-	sure = sure < 1e19 ? max(ceil(sure), n) : n;
-	last = min(last, max(ceil(max(latest, roof)), n) + 1.0);
-	return best < 1e19;
+	if (best > 1e19) return false;
+	t = 0.5 * (a + b);
+	n = max(n, ceil(min(best, lowest) - 0.02));
+	// (and the last is the first that it is surely within the body on, by a micron or some turns)
+	float hair = clamp(1e-6 / abs(winds), 0.02, 4.0), within_ = ceil(best + hair), later = ceil(under_highest + hair);
+	last = min(last, max(within_ + hair <= over_best ? within_ : (later + hair <= highest ? later : floor(highest) + 1.0), n));
+	return n <= last;
 }
 
+// So many turns a pixel tries at the most. It is only for numbers that a GPU got wrong, or the headset would be at one of them for ever: no picture is to hang on it, as what comes to it shows nothing of the body, as
+// if it went by. And no right one comes near. From out of the body it is from zone_first's n to its last: mostly one or two, and some more where a bent way leaves nothing between the two sides. From within it some steps, each a
+// fifth of its size, up to where the way is the nearest to its centre, and the halves of the last. ref/test_bodies.py counts them, and fails from MOST_TRIES on
+const int ZONE_TRIES = 160;
 // The same of a way that comes by again every turn round the cylinder, by winds metres along it (w: that direction by the body's axes): the first turn that
 // meets the body, and that turn. 0: it does not wind. known: the one turn on which it may, if the cell is of that (else 1e9). goes: zone_meets' wide_,
 // and by how much it grows each turn; two half floats, for with two numbers more all through the loops the cube's program had a third more registers, and there were four waves at once and not six
@@ -331,10 +335,11 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 	}
 #endif
 #ifndef ZONE_KNOWN
-	float n = 0.0, apart = 0.0, sure = 0.0, last = 0.0;
+	float n = 0.0, apart = 1.0, sure = 0.0, last = 0.0, room = 0.0;
 	if (each > 0.0) {
 		// (how far along the cylinder from its centre the body reaches, and the way next to it goes: mostly but one turn comes that near, and then it need not be searched for)
-		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.001 * abs(size) * (ZONE_CUBE(size) ? dot(abs(w), vec4(1.0)) : 1.0) + 1.1 * on + 1.21 * abs(dot(a2, w)) + 1.331 * abs(dot(a3, w)) + 1e-4, room = g_prof.z - m.z * sign(winds) - at;
+		float at = dot(a0, w) * sign(winds), on = abs(dot(a1, w)), reach = 1.001 * abs(size) * (ZONE_CUBE(size) ? dot(abs(w), vec4(1.0)) : 1.0) + 1.1 * on + 1.21 * abs(dot(a2, w)) + 1.331 * abs(dot(a3, w)) + 1e-4;
+		room = g_prof.z - m.z * sign(winds) - at;
 		n = max(ceil((-reach - at) / each), ceil((max(m.y, 0.0) - m.x - m.w) / len));
 		last = min(floor((reach - at) / each), floor((room + on) / each));
 		if (within) {
@@ -344,26 +349,26 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			apart = max(floor(0.18 * abs(size) / each), 1.0);
 			sure = max(min(floor(-at / each + 0.5), floor((room - on) / each)), n);
 		} else if (last - n > 2.0) {
-			if (!zone_first(size, a0, a1 + 0.75 * a3, a2, m, winds, w, len, room, n, last, sure, t1)) return false;
+			if (!zone_first(size, a0, a1, a2, a3, m, winds, w, len, room, n, last, t1)) return false;
 		}
 	}
 	if (n > last) return false;
-	float first = n, before = n - 1.0, met = 1e9;
-	for (int i = 0; i < 160; i++) {
+	float before = n - 1.0, met = 1e9;
+	for (int i = 0; i < ZONE_TRIES; i++) {
 		if (zone_meets(size, within, a0 + n * winds * w, a1, a2, a3, m + vec4(n * len, 0.0, 0.0, 0.0), t0, t1, pixel, dot(unpackHalf2x16(goes), vec2(1.0, n)), c, w, piece, p, d, place, began)) {
 			turn = n;
 			way = m.x + n * len + place * m.w;
 			// (What a piece or a part shows from its beginning, in the body, is behind where the way comes in, if the one before shows that. So it is farther by what the depth buffer tells apart:
 			// some hundred metres on that is as much as the body is deep, and either of the two had the pixel by turns)
 			if (began) way += ZONE_BEHIND * way * way;
-			if (n - before < 1.5) return true;
+			if (!within || n - before < 1.5) return true;
 			met = n;
 		} else before = n;
 		if (met < 1e8) n = floor(0.5 * (before + met) + 0.5);
 		else {
-			// (to the one that is surely in it by twice as many each time, and then each)
-			float on = sure - n, some = apart > 0.0 ? on - apart * floor((on - 1.0) / apart) : min(on, n - first);
-			n += n == first || on == 0.0 ? 1.0 : (on > 0.0 ? some : max(apart, 1.0));
+			// (from within it on by so many, and not past the one that is surely asked)
+			float on = sure - n;
+			n += within && on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart;
 			if (n > last) return false;
 		}
 	}
