@@ -22,6 +22,8 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer Truth {
 const float RJ_PI = 3.14159265358979;
 const float RJ_STEP = 0.05;     // of the fillet's radius or the throat's
 const int RJ_PIECES = 900;      // steps, at most
+const int RJ_WORK = 16000;      // and so many questions at most of how far a place is off a body (rj_outside), nearly all of what a ray costs
+const float RJ_SOUND = 1e12;    // no number of a ray that has still to be followed comes to that
 const float RJ_NONE = 1e9;
 
 // The ray's plane, and what is known of the bodies so far
@@ -32,10 +34,12 @@ float rj_far;                   // rad: a body farther off is of no interest
 vec2 rj_off;                    // rad: how far off the nearest body is, nought through it: of those in the zone or reaching into it, of those out of it
 vec2 rj_wide;                   // and what a radian at the eye is there, m
 float rj_deep;                  // rad: how far within one that nothing can hide, at most
+int rj_work, rj_pieces;         // what it has cost so far (ray_judge_test holds the most of it)
 
 // The point v off body i's middle, in the plane's frame (toward the eye's side, across, w, out of the plane): how far outside it, below nought
 // inside; gap: the way from the nearest point of it
 float rj_outside(int i, vec4 v, out vec4 gap) {
+	rj_work++;
 	vec4 what = truth.body[6 * i + 5];
 	gap = vec4(0.0);
 	if (what.y < 0.5) {
@@ -111,13 +115,14 @@ bool rj_near(int i, vec4 v, vec3 p, float spread) {
 	return length(v) - rj_reach(i) < 2.0 * rj_far * max(spread, rj_beside(p, spread));
 }
 
-// the least of rj_outside along the piece the macro PLACE gives, from s0 to s1: a convex function or all but one
+// the least of rj_outside along the piece the macro PLACE gives, from s0 to s1: a convex function or all but one. By the golden section: each round asks at one place more, the other it has
+#define RJ_AT(PLACE, i, c, s) rj_outside(i, vec4(PLACE(s), 0.0) - c, none)
 #define RJ_LEAST(PLACE, i, c, s0, s1, best) { \
-	float lo = s0, hi = s1; \
 	vec4 none; \
+	float lo = s0, hi = s1, a_ = mix(lo, hi, 0.381966), b_ = mix(lo, hi, 0.618034), fa_ = RJ_AT(PLACE, i, c, a_), fb_ = RJ_AT(PLACE, i, c, b_); \
 	for (int m_ = 0; m_ < 20; m_++) { \
-		float a_ = mix(lo, hi, 0.382), b_ = mix(lo, hi, 0.618); \
-		if (rj_outside(i, vec4(PLACE(a_), 0.0) - c, none) < rj_outside(i, vec4(PLACE(b_), 0.0) - c, none)) hi = b_; else lo = a_; \
+		if (fa_ < fb_) { hi = b_; b_ = a_; fb_ = fa_; a_ = mix(lo, hi, 0.381966); fa_ = RJ_AT(PLACE, i, c, a_); } \
+		else { lo = a_; a_ = b_; fa_ = fb_; b_ = mix(lo, hi, 0.618034); fb_ = RJ_AT(PLACE, i, c, b_); } \
 	} \
 	best = 0.5 * (lo + hi); }
 
@@ -209,9 +214,15 @@ void rj_bent(uint mask, vec3 p0, vec3 T0, vec3 p1, vec3 T1, vec3 across, float s
 	}
 }
 
-// The ray of eye z along d (the camera's space, a unit vector): rj_off and rj_deep. far: how far off a body still matters, rad. False if it was not
-// followed to its end: it winds round the throat so long that a hair's breadth at the eye is all the way round there, and it may pass anything
-bool rj_follow(int z, vec3 d, float far) {
+// Whether these are numbers a ray can have. By its bits: no comparison with what is no number ever ends a search, and a compiler may turn one round
+bool rj_sound(float a) { return (floatBitsToUint(a) & 0x7fffffffu) < floatBitsToUint(RJ_SOUND); }
+
+// The ray of eye z along d (the camera's space, a unit vector): rj_off and rj_deep. far: how far off a body still matters, rad. least: how deep in one it has to go for that to matter, rad: with
+// far nought nothing else is asked, and where the ways next to each other have parted so far that no body is so deep the ray is done with. False if it was not
+// followed to its end: it winds round the throat so long that a hair's breadth at the eye is all the way round there, and it may pass anything; or what it goes by is no number, or it costs
+// more than any ray does. (So a spoiled one is over at once. Each step compared with what is no number, and that is never past the end: every pixel then went all
+// RJ_PIECES steps and asked at each for every body, and a driver may take a pass of that for a hang)
+bool rj_follow(int z, vec3 d, float far, float least) {
 	vec4 e = z == 0 ? truth.eye[0] : truth.eye[1];
 	vec4 D = z == 0 ? d.x * truth.axes[0] + d.y * truth.axes[1] + d.z * truth.axes[2] : d.x * truth.axes[3] + d.y * truth.axes[4] + d.z * truth.axes[5];
 	float rho = truth.shape.x, bend = truth.shape.y, start = truth.shape.z, th0 = truth.shape.w;
@@ -226,13 +237,19 @@ bool rj_follow(int z, vec3 d, float far) {
 	rj_off = vec2(RJ_NONE);
 	rj_wide = vec2(0.0);
 	rj_deep = 0.0;
+	rj_work = rj_pieces = 0;
+	vec4 all_ = abs(e) + abs(D) + abs(truth.shape);
+	if (!rj_sound(all_.x + all_.y + all_.z + all_.w)) return false;
 	float n = sqrt(u * u + q * q);
 	u /= n;
 	q /= n;
 	// the bodies this plane passes, or one turned by far
 	uint mask = 0u;
-	for (int i = 0; i < int(truth.count.x + 0.5); i++) {
+	float largest = 0.0;
+	for (int i = 0; i < min(int(truth.count.x + 0.5), BODY_SLOTS); i++) {
 		vec4 c = rj_centre(i);
+		if (!rj_sound(truth.body[6 * i + 5].x)) continue;
+		largest = max(largest, min(truth.body[6 * i + 5].x, rim));
 		float round_ = length(c.yw);
 		if (abs(c.w) < rj_reach(i) + 2.0 * far * round_ / rj_sin) mask |= 1u << uint(i);
 	}
@@ -247,6 +264,9 @@ bool rj_follow(int z, vec3 d, float far) {
 	vec3 p0, T0, across0;
 	if (where == 1) rj_place(x, h, side, b, p0, T0, across0);
 	for (int piece = 0; piece < RJ_PIECES; piece++) {
+		rj_pieces = piece;
+		if (!rj_sound(abs(x.a) + abs(x.u) + abs(x.turn) + abs(spread) + abs(rate) + abs(r) + abs(b) + abs(u) + abs(l) + abs(h.x) + abs(h.y)) || rj_work > RJ_WORK) return false;
+		if (far <= 0.0 && least * spread > largest) return false;
 		if (where == 2) {
 			// out in a flat universe
 			bool in_ = u < 0.0 && b < rim;

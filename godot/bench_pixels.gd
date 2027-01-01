@@ -113,6 +113,8 @@ class Flight:
 	var hole := [0, 0]              # of them, those that don't
 	var hole_frames := 0
 	var worst := [0.0, 0.0]         # how far off a body the farthest of the stray pixels told of is, and how deep in one the deepest hole, pixels
+	var rays := [0, 0, 0]           # pixels to ask for what their rays pass, those asked, and the most of a picture asked
+	var longest := 0.0              # GPU ms, the watch's longest pass
 	var apart := 0.0                # m: Godot's eyes, one from the other, off the headset's
 	var marks := [0, 0, 0, 0]       # points where the red body has to be seen: out in a flat universe by the left eye, by the right, in the zone likewise
 	var unseen := [0, 0, 0, 0]      # of them, without it
@@ -405,6 +407,7 @@ func _land() -> void:
 			% [WAYS[f.way], f.seconds, f.drawn, f.watched, f.black_frames, f.black_px, f.undrawn_frames, f.undrawn_px])
 	Journal.line("pixels: %s, of a body's colour, left, right: %s pixels asked; no body there: %s, in %d pictures, %.1f pixels off one at most; not judged %s; the farthest of the others %.2f pixels off one in the zone, %.2f off one out of it"
 			% [WAYS[f.way], all.call(f.body), f.stray, f.stray_frames, f.worst[0], f.loose, f.far[0], f.far[1]])
+	Journal.line("pixels: %s, rays: %d pixels to ask, %d asked, %d in a picture at most; the watch's longest pass %.1f ms of the GPU's" % [WAYS[f.way], f.rays[0], f.rays[1], f.rays[2], f.longest])
 	Journal.line("pixels: %s, have to show a body, left, right: %s of the pixels asked; don't: %s, in %d pictures, %.1f pixels deep at most; the eyes %.4f m off at most"
 			% [WAYS[f.way], all.call(f.inside), f.hole, f.hole_frames, f.worst[1], f.apart])
 	Journal.line("pixels: %s, the red body, points [out in a flat universe left, right, in the zone left, right]: looked for at %s, not there at %s, in %d pictures"
@@ -446,6 +449,8 @@ func _report(n: PackedInt32Array) -> void:
 	for k in 2:
 		f.far[k] = maxf(f.far[k], n[PixelWatch.FAR_ZONE + k] / 1000.0)
 	f.apart = maxf(f.apart, judge.apart)
+	f.rays = [f.rays[0] + n[PixelWatch.PICKED], f.rays[1] + n[PixelWatch.FOLLOWED], maxi(f.rays[2], n[PixelWatch.FOLLOWED])]
+	f.longest = watch.longest
 	for v in 2:
 		f.body[c][v] += n[PixelWatch.BODY_L + v]
 		f.stray[v] += n[PixelWatch.STRAY_L + v]

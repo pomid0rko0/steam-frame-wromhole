@@ -1,0 +1,3 @@
+# the sample's own numbers: every pixel within three of a body's colour and one in 64 of the others, as many rays as there are, all of them told of
+sed -i -E 's/^const EVERY := 256 /const EVERY := 64 /; s/^const LATTICE := 137/const LATTICE := 28 /; s/^const AROUND := 1 /const AROUND := 3 /; s/^const RAYS := 1 << 17 /const RAYS := 1 << 21 /; s/^const PASS := 1 << 12 /const PASS := 1 << 17 /; s/^const ROOM := 1 << 20 /const ROOM := 1 << 22 /; s/^const TELL := 12 /const TELL := 400 /' godot/pixel_watch.gd
+grep -E '^const (EVERY|LATTICE|AROUND|RAYS|PASS|ROOM|TELL)' godot/pixel_watch.gd | cut -c1-40
