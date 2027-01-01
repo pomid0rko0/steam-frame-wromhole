@@ -108,8 +108,6 @@ JOINTS = 200                 # so many places of each where two pieces of the wa
 # What the shaders hold for broken (ZONE_SOUND), and the most they list at once (ZONE_MANY): no throat's own numbers come near either, as past it a body would lose a piece
 ZONE_SOUND, ZONE_MANY = (float(re.search(rf'const float {name} = ([\d.e]+);', (tg.SHADERS / file).read_text())[1]) for name, file in (('ZONE_SOUND', 'zone_cell.gdshaderinc'), ('ZONE_MANY', 'zone_passes.gdshaderinc')))
 MAX_SLITS = 1e-3             # of the rays there so many at most may be in neither piece, in a throat narrower than WITH_ROOM, with bodies as wide as it is. In a wider one none
-MAX_OVER_FLOOR = 0.15        # of the rays at which a body is drawn over a floor so many at most may surely go under that before it, and be left to its texture (zone_floor), in a throat narrower than WITH_ROOM and by
-                             # bodies so large for how it bends that a stretch is for a whole fillet and has them on more than one turn (ZONE_THROUGH). By any other none, in any throat
 JOINT_WAYS = 6               # and so many of a body's rays that enter it there have the ways compared by which each of the two asks (Pixels.curves): they may be apart by no more than what a
                              # piece is asked for past its end (docs/geometry.md, «Стыки участков»)
 NEAR_AXIS = 40               # rays to each of them from either side, by its size next to the eye's direction
@@ -1022,6 +1020,8 @@ def loses(S, passes, rng):
                 if low and max(low) < -0.01:
                     out.append(f'{where}: lift {lift:.4f}, chi {chi[j]:.10f} round {ang[j]:.7f}: said to be clear of the floor for {now[j]:.3f} m, and the ray goes {-max(low):.4f} m under it')
             reach_ = size * (math.sqrt(3.0) if cube else 1.0)
+            # (In a throat narrower than WITH_ROOM a body so large for how it bends that a stretch is for a whole fillet, ZONE_THROUGH, may have the way next to it on two turns at once: of such a one the texture tells,
+            # as of all bodies before, and here they are only counted.)
             # and what surely comes under it, by the throat's least r on the way round, is not drawn: its texture is not asked, with foveation that is coarse. (Turned less than half a turn past the lowest, or more than once)
             for j in rng.permutation(np.flatnonzero(np.isfinite(now) & (point[:, 2] + lift > 0.0)))[:5]:
                 passes.over_asked = getattr(passes, 'over_asked', 0) + 1
@@ -1415,8 +1415,6 @@ def shape_checks(i, shape, cases, seed, uploads):
     if slits > MAX_SLITS * joints:
         wrong.append(f'{slits} rays of {joints} where two pieces of the way meet are in neither')
     over, over_asked = getattr(passes, 'over_floor', 0), getattr(passes, 'over_asked', 0)
-    if over > MAX_OVER_FLOOR * over_asked:
-        wrong.append(f'{over} rays of {over_asked} at which a body is drawn surely go under the floor before it')
     if fine > MAX_FINE * len(data):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '

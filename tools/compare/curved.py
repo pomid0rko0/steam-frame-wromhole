@@ -136,6 +136,7 @@ MIN_VIEW = 0.01         # of the picture: a view of the background as large is s
 SHARE_RAYS = 32         # through a texel, to tell how much of it a body past the zone, a sun or an object covers, and
 FINE_RAYS = 16          # through one of a pixel, but four times as many
 MANY_ROUND = 0.1        # where they turn round the throat by so much, radians, from one side of it to the other: images may be thinner there than one part in sixteen
+WOUND = 0.5             # and of one that is larger than a pixel: SHARE_RAYS of it are as near to each other there as a body's image is wide
 SHARE_OFF = 0.05        # by how much the picture's may be off that: half a pixel of an edge's place, in texels up to ten pixels wide. These rays tell it to 0.03
 RINGS_TURN = 0.075      # radians the turn round the throat changes by from a texel to the next (foveation.gdshaderinc's THIN: 0.6 over a tile of 8): from there on the picture has a
 LIGHT_OFF = 0.15        # body's light by three places of its outline, and that may be off by so much of it: right ones up to 0.14, where its dark side begins
@@ -1052,7 +1053,7 @@ class Backdrop(Texels):
         at = self.near_edges(beside)
         self.partly = np.zeros(size, bool)
         self.partly[at] = True
-        fine, thin = self.along.ravel()[at] <= 1.0, []
+        fine, thin, wound = self.along.ravel()[at] <= 1.0, [], []
 
         def asked():
             yield at[~fine], SHARE_RAYS
@@ -1060,7 +1061,9 @@ class Backdrop(Texels):
             # a sun's arc may be a few hundredths of a texel, one or two rays of SHARE_RAYS, and none in a texel next to those, and all of it no more than a texel or two
             arc = ndimage.binary_dilation(((self.sunny > 0) & (self.sunny < 1)).reshape(self.shape), np.ones((3, 3))).ravel()[at]
             yield np.union1d(thin, at[arc & fine]), 4 * FINE_RAYS
-            yield at[arc & ~fine], 16 * SHARE_RAYS
+            # (and one whose rays part round the throat has many images of a body, each thinner than one of SHARE_RAYS: of the texels that one fell in by chance an arc is made, of a turn that no texel shows,
+            # and the more turns the fainter the app drew it)
+            yield np.union1d(wound, at[arc & ~fine]), 16 * SHARE_RAYS
         for some, n in asked():
             some = np.array(some, int)
             for part in np.array_split(some, len(some) * n // 320000 + 1):
@@ -1091,6 +1094,9 @@ class Backdrop(Texels):
                 if n == FINE_RAYS:
                     some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
                     thin += part[(np.ptp(rows(got['turned']), axis=1) > MANY_ROUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
+                elif n == SHARE_RAYS:
+                    some_ = np.stack([*self.bodies[:, part], shown[part, 3]])
+                    wound += part[(np.ptp(rows(got['turned']), axis=1) > WOUND) & ((some_ > 0) & (some_ < 1)).any(0)].tolist()
                 # how unlike the light of one object is over what of it a texel sees
                 for k in np.unique(thing[thing >= 0]):
                     its = rows(thing == k)

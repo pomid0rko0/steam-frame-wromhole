@@ -418,8 +418,11 @@ func _build() -> void:
 	x.array_layers = 3
 	x.width = WINDOWS.x
 	x.height = WINDOWS.y
-	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	_windows = _rd.texture_create(x, RDTextureView.new())
+	# (a ray that misses the zone reads the last row of a thing, and by the filter's rounding a hair of the next one's: of a thing that is not there that is what the memory held, and with a hair of 1e38 an
+	# arc was lost)
+	_rd.texture_clear(_windows, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 3)
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
