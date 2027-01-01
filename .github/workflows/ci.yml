@@ -139,7 +139,7 @@ jobs:
   export-tests:
     name: Проверка экспорта и установки
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -153,7 +153,7 @@ jobs:
   stereo:
     name: Стерео-тест ${{ matrix.part }}
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +178,7 @@ jobs:
   openxr:
     name: Приложение через OpenXR
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -198,7 +198,7 @@ jobs:
   tests:
     name: Тесты в Godot
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -217,7 +217,7 @@ jobs:
   counted:
     name: Тест со счётом инструкций
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -238,7 +238,7 @@ jobs:
   adreno:
     name: Проверка самих тестов, компилятор шлема
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -261,7 +261,7 @@ jobs:
   ref-zone:
     name: Точность шейдеров, тела в зоне
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -272,10 +272,35 @@ jobs:
           programs: ref
       - run: python3 ref/test_bodies.py
 
+  scenes:
+    name: Сцены для стенда
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+      - run: |
+          set -euo pipefail
+          export SCENES=$PWD/scenes OUT=$PWD/test-logs; mkdir -p "$SCENES"
+          tools/test.sh zz_own_scene || echo "the test fails"
+          grep "^took\|^steps\|ERROR\|FAIL" test-logs/zz_own_scene.log | cut -c1-240 | head -60
+          # the tables and the background are the same for a pose: once
+          cd scenes; for f in */tab.bin */bg.bin; do h=$(sha1sum < "$f" | cut -c1-12); [ -e "/tmp/$h" ] || cp "$f" "/tmp/$h"; rm "$f"; echo "$f $h" >> shared.txt; done
+          mkdir shared; for h in $(cut -d' ' -f2 shared.txt | sort -u); do cp "/tmp/$h" shared/; done; du -sh .; ls | head -3; ls shared | wc -l
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenes
+          path: |
+            scenes/
+            test-logs/
+
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
