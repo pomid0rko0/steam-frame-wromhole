@@ -295,10 +295,10 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 		float wide = b - a, meet = 0.5 * wide, by = wide * wide * max(from.w, to.w);
 		next = meet;
 		if (from.z * to.z > 0.0) {
-			meet = clamp((to.x - from.x - to.y * wide) / min(from.y - to.y, -1e-20), 0.0, wide);
+			meet = clamp((to.x - from.x - to.y * wide) / min(from.y - to.y, -GEO_TINY20), 0.0, wide);
 			if (from.z < 0.0 && (from.x + from.y * meet - by) * abs(winds) > 1e-6) return false;
 			// (a cube's sides are all but straight, and the lowest is where the two meet; a ball's are bows, and it is where their slope comes to nought)
-			next = ZONE_CUBE(size) ? meet : -from.y * wide / max(to.y - from.y, 1e-20);
+			next = ZONE_CUBE(size) ? meet : -from.y * wide / max(to.y - from.y, GEO_TINY20);
 		}
 		if (from.z + to.z > -1.0) lowest = max(lowest, from.z > 0.0 ? (to.z > 0.0 ? from.x + from.y * meet - by : from.x + from.y * wide - from.w * wide * wide) : to.x - to.y * wide - to.w * wide * wide);
 		if (best - lowest < 0.01 || ceil(best) <= max(ceil(lowest - 0.02), n)) break;
