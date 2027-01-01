@@ -784,8 +784,8 @@ def rays_near(S, body, o, length):
             yield sol, s, (f'{aside_:.2e} m out of the ray\'s plane ({may:.1e} may be)', True, None)
             continue
         y = sol.sol(s)
-        # (and no more than the rays that near really are apart there: to a body at the eye's own side a pixel is less than round the throat)
-        loose = np.minimum(aside(S, el, a, en, t, s, y, X), np.minimum(S.r(y[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+        # (and no more than the rays really are apart there that are as near as is left of a third of a pixel, this one being some of it off: to a body at the eye's own side a pixel is less than round the throat)
+        loose = np.minimum(max(1.0 - abs(a - alpha) / APART, 0.0) * aside(S, el, a, en, t, s, y, X), np.minimum(S.r(y[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
         yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, o, loose)
 
 
@@ -1240,6 +1240,7 @@ def pair_checks(S, passes, rng, pairs):
         right = np.flatnonzero(~np.isnan(want) & (got > 1.0) & (got < RAY) & (np.abs(got - want) <= 1e-3 * got))
         if j % RULE_EACH == 0 and len(right):
             i = np.random.default_rng(j).choice(right)        # (by itself: the pairs stay what they were)
+            passes.ruled = getattr(passes, 'ruled', 0) + 1
             off, pixel = math.copysign(3.0 * APART, math.pi / 2 - chi[i]), abs(both.point[i][:3] @ across[i]) * 3.0 * APART / max(math.sin(chi[i]), 1e-3)
             if no_image(i) or not (no_image(i, off=off) and no_image(i, short=0.01) and no_image(i, aside=5e-3 + pixel)):
                 wrong.append(f'eye l {el:.4f}, chi {chi[i]:.10f}, an image {got[i]:.4f} m on: the rule of the rays that near {"refuses it" if no_image(i) else "takes it for another ray, way or place too"}')
@@ -1513,7 +1514,7 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong.append(f'{fine} rays of images finer than a third of a pixel')
     print(('FAIL ' if wrong else 'PASS ') + f'rho0 {shape[0]:g}, R {shape[1]:g}, cylinder {shape[2]:g} m  {len(data)} rays, {met} meet a body; off the ray half of them by {np.median(share):.2f} '
           f'of a third of a pixel, one in a hundred by {np.percentile(share, 99):.2f}, {err[0]:.2f} at most; {err[1]:.1e} m off the body, {err[2]:.1e} m in length at most; {ill} are of another ray that near, {fine} of images finer than that; its colour {max(tint, default=0):.4f} off, the light {light[0]:.1e} rad off, the normal {light[1]:.1e}; '
-          f'up to {most} cells a body, up to {passes.tries[0]} turns tried, or {passes.tries[1]} from within it, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other, {getattr(passes, 'pairs_near', 0)} of another ray that near; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
+          f'up to {most} cells a body, up to {passes.tries[0]} turns tried, or {passes.tries[1]} from within it, {passes.largest[0]:.1e} of what is held for broken in a stretch and {passes.largest[1]:.2f} of the most a span lists; {rays} rays at bodies, {over} of {over_asked} surely under the floor, of {len(lost)} bodies the cells lose some, {passes.full[0]} had no room, and {passes.full[1]} with none left out; {joints} where two pieces of the way meet, {slits} of them in neither, the two apart by {np.median(passes.off_joint or [0]):.4f} of what each is asked for past there, {max(passes.off_joint, default=0):.3f} at most of {len(passes.off_joint)}; {sides} rays along the side of a cube; {pairs} rays at two bodies, one before the other, {getattr(passes, 'pairs_near', 0)} of another ray that near, a rule tried {getattr(passes, 'ruled', 0)} times; {turned[1]} rays along the cylinder, {turned[2]} of them past a turn; {len(wrong)} wrong; {time.time() - t0:.0f} s' + ''.join('\n    ' + w for w in wrong[:12]), flush=True)
     return len(wrong)
 
 
