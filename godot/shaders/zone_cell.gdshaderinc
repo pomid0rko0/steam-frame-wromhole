@@ -212,7 +212,11 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 // than at one of its ends, nor less than the throat's: so if it has gone by the lowest of that round it, it is surely under the floor if it is so by the least r, and may be if it is by the most.
 // Turned less than once it is at the point's own angle, and has not gone by the lowest if it still falls there
 int zone_floor(float lift, float up, float across, vec2 at, uint round_, float turn) {
-	float low = length(vec2(up, across)), goes = across * at.x - up * at.y, past = turn - float(int(round_ >> 21u) - WHOLE_MOST), more = float(round_ >> 19u & 3u);
+	float past = turn - float(int(round_ >> 21u) - WHOLE_MOST), more = float(round_ >> 19u & 3u);
+	// (before the turn that bit 18 tells of it has turned by less than half: so the point is on that side, whatever the last digits of its own angle say. By them alone a body next to the eye's direction, seen along the
+	// throat, had gone almost all the way round, and was under the floor: half a disc of it was lost)
+	if ((round_ >> 18u & 1u) != 0u && past < -0.5) at.y = max(at.y, 0.0);
+	float low = length(vec2(up, across)), goes = across * at.x - up * at.y;
 	bool falls = at.y >= 0.0 ? across >= 0.0 || goes <= 0.0 : across > 0.0 && goes < 0.0, told = (round_ >> 18u & 1u) != 0u && abs(past) < 0.5;
 	// (has it gone all the way round?)
 	bool surely = told ? at.y >= 0.0 : more < 2.5 && past > more - 0.5, maybe = told ? surely : past > -0.5;

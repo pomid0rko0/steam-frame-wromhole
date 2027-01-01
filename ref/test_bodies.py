@@ -159,9 +159,11 @@ void main() {
 		// (two corners are one where a cell comes to the eye's direction)
 		ivec4 of_ = ivec4[4](ivec4(0, 1, 2, 3), ivec4(2, 3, 0, 1), ivec4(0, 2, 1, 3), ivec4(1, 3, 0, 2))[k];
 		dvec3 edge = cross(dvec3(d[of_.x]), dvec3(d[of_.y]));
-		// (and that one is rounded alike for all cells that have it: an edge from there is off by less the nearer to it)
+		// (and that one is rounded alike for all cells that have it: an edge from there is off by less the nearer to it. To float32's last digits it is there: pi itself is 9e-8 off)
 		vec3 off = vec3(length(d[of_.x].yz), length(d[of_.y].yz), length(to.yz)) / max(abs(vec3(d[of_.x].x, d[of_.y].x, to.x)), 1e-9);
-		float rounded = min(off.x, off.y) < 1e-7 ? min(off.z / max(off.x, off.y), 1.0) : 1.0;
+		// (between two such there is no edge. Straight back, where a sine of float32's pi is not nought, this one was asked for a 256th of a pixel too)
+		if (max(off.x, off.y) < 3e-7) continue;
+		float rounded = min(off.x, off.y) < 3e-7 ? min(off.z / max(off.x, off.y), 1.0) : 1.0;
 		if (dot(edge, dvec3(to)) * sign(dot(edge, dvec3(d[of_.z]) + dvec3(d[of_.w]))) < rounded * PIXEL / 256.0 * length(edge)) return;
 	}
 	vec4 of_cell = zone_cell_ends(cell);
