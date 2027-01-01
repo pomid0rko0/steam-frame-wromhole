@@ -18,6 +18,7 @@ struct ZonePath {
 	float m2;
 	vec2 cyl;          // (psi, len) per metre of it
 	float to1;         // metres to where piece 1 starts
+	vec2 whole;        // (psi, len) of a whole fillet, if the way out of the zone is asked for or the eye is out of it
 	vec2 at2;          // (psi, len) where each of the others does (zone_at3), 1 and 3 extended back to their x = 0
 	vec2 at4;
 };
@@ -42,15 +43,15 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	z.cyl = vec2(0.0);
 	z.to1 = 0.0;
 	z.at2 = z.at4 = vec2(0.0);
+	z.whole = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
 	if (!in_) return z;
-	vec2 S = le >= L || may >> 4 != 0u ? z.g.f0 * (2.0 * z.g.xL) + geo_G_whole(sigma) : vec2(0.0);
 	if (may >> 2 != 0u) z.cyl = geo_exit_cyl(b, sigma);
 	if (le >= L) {
 		vec3 to = geo_to_zone(eye, b, gap);
 		z.first = 0;
 		z.eye.y = z.g.xL;
 		z.to1 = to.x;
-		z.at2 = vec2(geo_atan2(b * to.x, b * b + to.y * to.z), to.x) + S;
+		z.at2 = vec2(geo_atan2(b * to.x, b * b + to.y * to.z), to.x) + z.whole;
 	} else if (le > Lc) {
 		z.eye.y = min(geo_leg_x(z.g, vec2(eye.y, sqrt(gap / (2.0 * g_prof.y)))), z.g.xL);
 		vec2 E, se;
@@ -64,7 +65,7 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 		z.dl2 = inward ? -z.side : z.side;
 		z.m2 = inward ? Lc + le : Lc - le;
 	}
-	z.at4 = z.at2 + z.m2 * z.cyl + S;
+	z.at4 = z.at2 + z.m2 * z.cyl + z.whole;
 	return z;
 }
 

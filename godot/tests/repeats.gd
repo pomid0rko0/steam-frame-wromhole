@@ -128,7 +128,7 @@ func _process(_delta: float) -> bool:
 		U.check("wrong rendering passes for " + prefix, false)
 		U.finish(self, hmd)
 		return true
-	samples.append([m.sim, m.draw, m.rd, m.gpu_ms, m.parts[3], m.parts[4],
+	samples.append([m.sim, m.draw, m.rd, m.gpu_ms, m.parts[FrameRate.Part.ZONE], m.parts[FrameRate.Part.REST],
 			m.zone.keys().filter(func(k: String) -> bool: return k.begins_with("tail")).reduce(func(ms: float, k: String) -> float: return ms + m.zone[k], 0.0)])
 	if samples.size() < count:
 		return false

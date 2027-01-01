@@ -7,15 +7,14 @@ extends CompositorEffect
 ## shaders/zone_sections.gdshaderinc for the pass inputs and texture layouts.
 ##
 ## The indirect draw lists split meshes into runs of columns so the front of a ring can
-## fill the view without paying to draw the back. Precomputing field-line vertices
-## also avoids repeating their path search during tile binning.
+## fill the view without paying to draw the back.
 
 const BODY_ROWS := 4 * Renderer.BODY_SLOTS
 # the GPU timestamps of this pass (RenderingDevice.capture_timestamp), before and after it: the
 # nodes' and tables' part of the frame's GPU time (frame_rate.gd)
 const TS_BEGIN := "zone nodes begin"
 const TS_END := "zone nodes end"
-# and after each of its passes, this and the pass's name ("lines", "line_lists", "images", "ball", the
+# and after each of its passes, this and the pass's name ("images", "ball", the
 # cube's passes, "cube", "paths", "sizes", "ribbons", "lists", Foveation.TAIL_PASSES): what each costs
 # (frame_rate.gd, bench.gd)
 const TS_PASS := "zone pass "
@@ -36,9 +35,6 @@ var path_tex := Texture2DArrayRD.new()   # the bodies' tables of the ways from t
 var list_tex := Texture2DRD.new()   # the zone meshes' lists and the bodies' rows (LISTS' out), for them too
 const PIECES := 8                   # subdivisions across the full set of columns (SIZES)
 var ribbon_tex := Texture2DArrayRD.new()   # a cube's thin image's ribbon: row indices for both ends and the nearest node (RIBBONS)
-var line_tex := Texture2DRD.new()   # the field lines' vertices in the views (LINES' out: a vertex a texel, a row a chunk), for their material
-var line_data_tex := Texture2DRD.new()   # and their colours and ways inside (Renderer.line_chunks' data: a row a chunk)
-var line_list_tex := Texture2DRD.new()   # and the chunks' images drawn (LINE_LISTS' out: texel k (chunk, image))
 
 var _rd: RenderingDevice
 var _shaders := {}                  # "ball", "cube" -> RID
@@ -64,16 +60,6 @@ var _list_set: RID                  # LISTS' set 1: _list and _cmds
 var _sizes_set: RID                 # SIZES' set 1: the bodies' tables (_path) to sample
 var _ribbon: RID                    # ribbon_tex's: (columns + 1) x images * cubes, a layer per eye
 var _ribbon_set: RID                # RIBBONS' set 1: _path to sample, _ribbon
-var _line_in: RID                   # the field lines' vertices (set_lines)
-var _line_out: RID                  # line_tex's
-var _line_set: RID                  # LINES' set 1: the two
-var _line_data: RID                 # line_data_tex's
-var _line_list: RID                 # line_list_tex's
-var _line_cmd: RID                  # the lines' draw command (Renderer's MultiMesh)
-var _line_list_set: RID             # LINE_LISTS' set 1: _line_out, _line_list, _line_cmd
-var _line_n := 0                    # their chunks
-var _line_images := 0               # their images
-var _lines_on := false              # shown: LINES runs
 var _mutex := Mutex.new()
 # the tail of the bodies' images (Foveation.render_tail): Renderer's foveation, whether
 # there is one to draw (Renderer._zone_visible) and how (tail_strips)
@@ -182,72 +168,6 @@ func set_space(numbers: PackedVector4Array) -> void:
 	_mutex.unlock()
 
 
-## The gravity view's field lines in chunks (Renderer.line_chunks: n chunks of LINE_CV vertices,
-## each vertex's point and its data for the vertex shader), drawn in images images by the draw
-## command cmd (its MultiMesh's: Renderer.line_mesh, drawn indirect), whose instance count
-## LINE_LISTS writes; for LINES, LINE_LISTS and their textures. On the main thread, when they are
-## built.
-func set_lines(chunks: Dictionary, images: int, cmd: RID) -> void:
-	if _rd == null:
-		return
-	var n: int = chunks.n
-	var cv: int = Renderer.LINE_CV
-	var rows := maxi(n, 1)     # one row per chunk, including storage for an empty list
-	var verts := rows * cv
-	var fin: PackedFloat32Array = chunks.in
-	fin.resize(4 * verts)
-	var fdata: PackedFloat32Array = chunks.data
-	fdata.resize(12 * verts)
-	var t := RDTextureFormat.new()
-	t.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	t.width = 2 * images * cv
-	t.height = rows
-	t.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var d := RDTextureFormat.new()
-	d.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	d.width = 3 * cv
-	d.height = rows
-	d.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var li := RDTextureFormat.new()
-	li.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
-	li.width = images
-	li.height = rows
-	li.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	var bytes := fin.to_byte_array()
-	var line_in := _rd.storage_buffer_create(bytes.size(), bytes)
-	var line_out := _rd.texture_create(t, RDTextureView.new())
-	var line_data := _rd.texture_create(d, RDTextureView.new(), [fdata.to_byte_array()])
-	var line_list := _rd.texture_create(li, RDTextureView.new())
-	_mutex.lock()
-	var old := [_line_out, _line_data, _line_list, _line_in]
-	_line_in = line_in
-	_line_out = line_out
-	_line_data = line_data
-	_line_list = line_list
-	_line_cmd = cmd
-	_line_set = RID()
-	_line_list_set = RID()
-	_line_n = n
-	_line_images = images
-	_mutex.unlock()
-	# the textures before: each Texture2DRD's own (RenderingServer's) goes with it, then the buffer
-	line_tex.texture_rd_rid = line_out
-	line_data_tex.texture_rd_rid = line_data
-	line_list_tex.texture_rd_rid = line_list
-	for r: RID in old.slice(0, 3):
-		if r.is_valid() and _rd.texture_is_valid(r):
-			_rd.free_rid(r)
-	if old[3].is_valid():
-		_rd.free_rid(old[3])
-
-
-## Whether the field lines are shown (LINES runs only then).
-func set_lines_shown(on: bool) -> void:
-	_mutex.lock()
-	_lines_on = on
-	_mutex.unlock()
-
-
 ## The zone meshes' draw commands (RenderingServer.multimesh_get_command_buffer_rd_rid: Renderer's
 ## ZONE_LODS, once for the general program and once for the cylinder). LISTS assigns each list
 ## to one program only. Both eyes and all nodes drawn must be inside to use the cylinder.
@@ -283,7 +203,7 @@ func _build() -> void:
 		groups.append(str(int(PIECES / pieces(k))))
 	var defs := "#define ZS_PIECES %d\n#define ZS_GROUPS int[](%s)\n" % [PIECES, ", ".join(groups)]
 	defs += "#define PLAN_ROWS %d\n" % PLAN_ROWS
-	for kind in ["ball", "cube", "images", "sizes", "ribbons", "lists", "paths", "lines", "line_lists"] + CUBE_PASSES:
+	for kind in ["ball", "cube", "images", "sizes", "ribbons", "lists", "paths"] + CUBE_PASSES:
 		var src := RDShaderSource.new()
 		src.source_compute = "#version 450\n#define %s\n" % kind.to_upper() + defs + layout + "\n" + body
 		var spirv := _rd.shader_compile_spirv_from_source(src)
@@ -307,7 +227,7 @@ func _build() -> void:
 ## Everything this made on the GPU, as the app exits (Foveation.release).
 func release() -> void:
 	enabled = false
-	for t in [tex, cull_tex, path_tex, list_tex, ribbon_tex, line_tex, line_data_tex, line_list_tex]:
+	for t in [tex, cull_tex, path_tex, list_tex, ribbon_tex]:
 		t.texture_rd_rid = RID()
 	RenderingServer.call_on_render_thread(_free)
 
@@ -316,8 +236,7 @@ func _free() -> void:
 	if _rd == null:
 		return
 	_mutex.lock()
-	for r: RID in _shaders.values() + [_ubo, _bodies, _tex, _cull, _path, _plan, _col, _sampler, _list, _ribbon,
-			_line_in, _line_out, _line_data, _line_list]:
+	for r: RID in _shaders.values() + [_ubo, _bodies, _tex, _cull, _path, _plan, _col, _sampler, _list, _ribbon]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -394,37 +313,6 @@ func _ribbon_set_rid() -> RID:
 	return _ribbon_set
 
 
-## LINES' set 1 (the lines' vertices and its out), made when they change.
-func _line_set_rid() -> RID:
-	if _line_set.is_valid() and _rd.uniform_set_is_valid(_line_set):
-		return _line_set
-	var a := RDUniform.new()
-	a.binding = 0
-	a.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-	a.add_id(_line_in)
-	var b := RDUniform.new()
-	b.binding = 1
-	b.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-	b.add_id(_line_out)
-	_line_set = _rd.uniform_set_create([a, b], _shaders["lines"], 1)
-	return _line_set
-
-
-## LINE_LISTS' set 1 (the lines' places in the view, its list and the draw command), made when they change.
-func _line_list_set_rid() -> RID:
-	if _line_list_set.is_valid() and _rd.uniform_set_is_valid(_line_list_set):
-		return _line_list_set
-	var us: Array[RDUniform] = []
-	for b in 3:
-		var u := RDUniform.new()
-		u.binding = b
-		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER if b == 2 else RenderingDevice.UNIFORM_TYPE_IMAGE
-		u.add_id([_line_out, _line_list, _line_cmd][b])
-		us.append(u)
-	_line_list_set = _rd.uniform_set_create(us, _shaders["line_lists"], 1)
-	return _line_list_set
-
-
 ## LISTS' set 1 (its list image and the draw commands), made when the commands are there; false if not.
 func _lists_set() -> bool:
 	if _list_set.is_valid() and _rd.uniform_set_is_valid(_list_set):
@@ -459,14 +347,11 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_bodies_bytes = PackedByteArray()
 	var p := _space.to_byte_array().to_float32_array()
 	p.append_array([_tabx.x, _tabx.y, _tabx.z, _tabx.w])
-	var lines := _lines_on and _line_out.is_valid() and _line_cmd.is_valid()
-	var line_n := _line_n
-	var line_images := _line_images
 	_mutex.unlock()
-	if counts != Vector2i.ZERO and not bodies.is_empty():
-		_rd.buffer_update(_bodies, 0, bodies.size(), bodies)
-	if counts == Vector2i.ZERO and not lines:
+	if counts == Vector2i.ZERO:
 		return
+	if not bodies.is_empty():
+		_rd.buffer_update(_bodies, 0, bodies.size(), bodies)
 	var buffers := render_data.get_render_scene_buffers() as RenderSceneBuffersRD
 	var data := render_data.get_render_scene_data()
 	if buffers == null or data == null:
@@ -493,18 +378,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var columns := int(_grid.x) + 1
 	_rd.capture_timestamp(TS_BEGIN)
 	var pcb := PackedFloat32Array([_grid.x, _grid.y, _grid.z, _grid.w]).to_byte_array()
-	if lines:
-		# An empty field still writes zero to the indirect draw count.
-		if line_n > 0:
-			var npc := pcb.duplicate()
-			npc.append_array(PackedInt32Array([line_n * Renderer.LINE_CV, 0, 0, 0]).to_byte_array())
-			_pass("lines", npc, int(ceil(line_n * Renderer.LINE_CV / 64.0)), line_images, views)
-		var mpc := PackedFloat32Array([views, 0.0, 0.0, 0.0]).to_byte_array()
-		mpc.append_array(PackedInt32Array([line_n, line_images, 0, 0]).to_byte_array())
-		_pass("line_lists", mpc, 1, 1, 1)
-	if counts == Vector2i.ZERO:
-		_rd.capture_timestamp(TS_END)
-		return
 	var ipc := pcb.duplicate()
 	ipc.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
 	# Group zero prepares the strips and ball columns independently of the image searches.
@@ -545,10 +418,6 @@ func _pass(kind: String, push: PackedByteArray, x: int, y: int, z: int) -> void:
 		_rd.compute_list_bind_uniform_set(cl, _sizes_set_rid(), 1)
 	elif kind == "ribbons":
 		_rd.compute_list_bind_uniform_set(cl, _ribbon_set_rid(), 1)
-	elif kind == "lines":
-		_rd.compute_list_bind_uniform_set(cl, _line_set_rid(), 1)
-	elif kind == "line_lists":
-		_rd.compute_list_bind_uniform_set(cl, _line_list_set_rid(), 1)
 	_rd.compute_list_set_push_constant(cl, push, push.size())
 	_rd.compute_list_dispatch(cl, x, y, z)
 	_rd.compute_list_end()

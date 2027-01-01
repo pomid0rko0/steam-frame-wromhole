@@ -1,5 +1,5 @@
 shader_type spatial;
-// A hand's pointing beam (Renderer.set_beam; docs/geometry.md, «Силовые линии и луч прицела»): a line
+// A hand's pointing beam (Renderer.set_beam; docs/geometry.md, «Луч прицела»): a line
 // through up to BEAM_POINTS points of R^4 (beam_p, beam_n of them), unlit, in beam_col, below the
 // floor hidden. It is drawn as a flat ribbon that faces the eye, beam_r[i] to either side at point i.
 // A tube would not do: seen through the throat its far side can stand round the axis through the eye
@@ -15,6 +15,7 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 #include "res://shaders/geo_uniforms.gdshaderinc"
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
+#define BEAM
 #include "res://shaders/behind.gdshaderinc"
 
 const int BEAM_POINTS = 80;      // Renderer.BEAM_POINTS

@@ -1,7 +1,8 @@
 extends SceneTree
 ## tools/adreno_stats.sh: hands the driver every shader of the app, one at a time, and says in the
 ## log whose programs it is compiling: each shaders/*.gdshader, drawn by the app's own materials and
-## meshes for both eyes (tests/fake_hmd.gd), then the compute programs.
+## meshes for both eyes (tests/fake_hmd.gd), one that has another program for while the field lines are
+## shown (Renderer.with_lines) with that one too, then the compute programs.
 ##   godot --path . --render-thread safe -s res://tests/shader_programs.gd
 ## A section of the log is "compiling <shader>", the compiler's lines, then "compiled <shader>: "
 ## with what was asked for: "<n> ubershader, <m> specialised", or the compute programs in order.
@@ -101,7 +102,7 @@ func _freeze() -> void:
 	main.process_mode = Node.PROCESS_MODE_DISABLED
 	main.menu.visible = false
 	var r := main.renderer
-	for inst in r._zone_inst + [r._line_inst]:
+	for inst in r._zone_inst:
 		RenderingServer.instance_set_visible(inst, true)
 	for n: GeometryInstance3D in main.find_children("*", "GeometryInstance3D", true, false):
 		if n.material_override is ShaderMaterial:
@@ -121,7 +122,10 @@ func _sections() -> Array:
 	for file: String in files:
 		if file.get_extension() == "gdshader":
 			var sh: Shader = load(SHADERS + file)
-			out.append([file, sh.code, materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)])
+			var drawn := materials.filter(func(m: ShaderMaterial) -> bool: return m.shader == sh)
+			out.append([file, sh.code, drawn])
+			if sh in main.renderer.with_lines:
+				out.append([file + "+lines", main.renderer.with_lines[sh].code, drawn])
 	var grid: Array = out.filter(func(s: Array) -> bool: return s[0] == "check_grid.gdshader")[0]
 	out.append(["wrong_index", grid[1].replace("void fragment() {", "void fragment() {" + WRONG_INDEX), grid[2]])
 	return out
@@ -135,6 +139,7 @@ func _compute() -> void:
 		print("compiling ", name)
 		effect._rd = RenderingServer.get_rendering_device()
 		effect._build()
-		U.check("%s builds them all" % name, effect._ubo.is_valid())     # it stops at the first that fails
+		var last: RID = effect._arcs if effect is FieldLines else effect._ubo      # it stops at the first that fails
+		U.check("%s builds them all" % name, last.is_valid())
 		print("compiled %s: %s" % [name, " ".join(effect._pipes.keys())])
 		effect.release()

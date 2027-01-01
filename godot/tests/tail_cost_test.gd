@@ -69,7 +69,7 @@ func _process(_delta: float) -> bool:
 			var rate: FrameRate = main.rate
 			var on := main.renderer.tail_shown
 			if rate.measured and rate.measured.sim > switched:
-				times[on].append(rate.measured.parts[3])
+				times[on].append(rate.measured.parts[FrameRate.Part.ZONE])
 				in_round += 1
 			if times[true].size() >= FRAMES and times[false].size() >= FRAMES:
 				main.renderer.tail_shown = true

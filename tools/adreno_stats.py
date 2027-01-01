@@ -8,13 +8,15 @@ import re
 import sys
 
 GODOT = Path(__file__).resolve().parents[1] / 'godot'
-FIELDS = ('instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
+FIELDS = ('dwords', 'instr', 'nops', 'full', 'constlen', 'cat4', 'cat5', 'loops', 'max_waves', 'double_threadsize')
 FIELD = re.compile(r'(\d+) (' + '|'.join(FIELDS) + r')\b')
 STAGES = {'FRAG': 'fragment', 'VERT': 'vertex', 'BVERT': 'vertex for binning', 'CL': 'compute'}
 LINE = re.compile(r'^(?:compil(?P<edge>ing|ed) (?P<shader>[^\s:]+)(?:: (?P<asked>.*))?'
                   r'|(?P<wrong>ir3: an array read, its index not loaded again)'
                   r'|Native code for unnamed (?P<starts>\w+) shader .* with blake3 (?P<code>\w+):'
                   r'|; (?P<stage>\w+) prog (?P<prog>\d+)/(?P<variant>\d+): (?P<stats>.*))$', re.M)
+# The shaders with a program of their own for while the field lines are shown (behind.gdshaderinc), and its name here
+LINES = re.compile(r'#include "res://shaders/(body|behind)\.gdshaderinc"')
 # check_grid.gdshader once more, with a fragment shader that the compiler gets wrong (shader_programs.gd):
 # it has to say so
 WRONG = 'wrong_index'
@@ -28,6 +30,12 @@ UBERSHADER = ('for one eye', 'for both eyes', 'for a shadow', "for both eyes' sh
 # which each of them stays if they exceed that
 CONSTANTS = 512
 CONSTANTS_SAFE = 100
+
+
+def shaders():
+    """What has to come, in order: every shader, each with its other program after it, then WRONG."""
+    files = sorted((GODOT / 'shaders').glob('*.gdshader'))
+    return [name for p in files for name in [p.name] + [p.name + '+lines'] * bool(LINES.search(p.read_text()))] + [WRONG]
 
 
 def sections(text):
@@ -106,7 +114,7 @@ def runs(vertex, fragment):
 
 def show(name, stats, full):
     waves = 128 if stats['double_threadsize'] else 64
-    print(f'{name}: ' + ('{instr} instr ({nops} nops), {full} full regs, {max_waves} waves of ' + str(waves)
+    print(f'{name}: ' + ('{instr} instr ({nops} nops), {dwords} dwords, {full} full regs, {max_waves} waves of ' + str(waves)
           + ', {cat4} cat4, {cat5} cat5, {loops} loops, {constlen} constants, code {code:.8}').format_map(stats))
     if full:
         for raw in stats['lines']:
@@ -132,7 +140,7 @@ def named(found):
 
 def report(log, full=False):
     found, outside = sections(log.replace('MESA: info: ', ''))
-    expected = sorted(p.name for p in (GODOT / 'shaders').glob('*.gdshader')) + [WRONG]
+    expected = shaders()
     if [name for name in found if not name.endswith('.gd')] != expected:
         raise ValueError(f'expected the shaders {expected}, got {list(found)}')
     programs = list(named(found))

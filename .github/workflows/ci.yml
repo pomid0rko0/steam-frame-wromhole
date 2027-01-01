@@ -299,6 +299,9 @@ jobs:
           exit $failed
       - if: ${{ !cancelled() }}
         run: python3 ref/test_gravity.py
+      # (at random throats and places too, others in each run)
+      - if: ${{ !cancelled() }}
+        run: python3 ref/test_field_lines.py --seed "$GITHUB_RUN_NUMBER"
 
   # The headset's builds, exported and started on their kind of machine: the Frame's on arm64, the
   # PC's on x86_64 (tools/test_build.sh). publish uploads these very files.

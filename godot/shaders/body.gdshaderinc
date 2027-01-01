@@ -14,7 +14,7 @@
 //     (BallWorld's ball); a cube its 4D box cut by the space: the points whose offsets from C
 //     along E1, E2, E3 are within the half size. With DIRECT the entire body is in a flat sheet:
 //     the unit sphere or cube [-1, 1]^3 scaled and turned in xyz, w constant.
-//     Below the floor they are hidden: the floor hides whatever is below it.
+//     Below the floor they are hidden: the floor hides whatever is below it. So does a field line in front of them, as it does the scene's objects (behind.gdshaderinc).
 //   ZONE (zone_ball.gdshader, zone_cube.gdshader): toys in the curved zone, each drawn once per image
 //     in the picture, on the mesh its place there needs (an instance: its body's slot and image
 //     from its list, zone_list: ZoneSections' LISTS; the body's centre, axes, size and colour from
@@ -40,12 +40,6 @@
 //     once a frame too.
 //   STATIC (scene.gdshader): the scene's objects, vertices in chart coordinates of universe
 //     sheet (A +1, B -1), all in the flat sheets.
-//   ARROWS (arrows.gdshader): the gravity view's field lines with their arrows, in chunks (below,
-//     line_view), unlit, in their colour, but for their outline (arrow_rim): the pixels neither
-//     inside the coloured part (three numbers all at least 0) nor inside the line's (two; Renderer.
-//     _line_chunks); an arrow, coloured over its line, a hair nearer the eye in depth; each vertex's
-//     place in the view of each eye and image worked out by ZoneSections. Hidden below the
-//     floor, as the toys, and by what the floor's quad shows in front of them (behind.gdshaderinc).
 // Lit in R^4: the normal of the surface and the sun (look_sun4) as tangent vectors at the point. A
 // cube is lit by the face each pixel is on (its largest box coordinate): a vertex on an edge is on
 // two faces, and a normal of either in it would be spread over the other's triangles (along every
@@ -94,19 +88,6 @@ uniform sampler2DArray zone_ribbons : filter_nearest, repeat_disable;
 // rounding of a vertex (a 256th of a pixel)
 const float ZONE_KNOT_PX = 1.0 / 64.0;
 #endif
-#ifdef ARROWS
-uniform vec3 arrow_rim : source_color = vec3(0.02);   // the outline's colour (Renderer.ARROW_RIM_COLOR)
-// drawn in chunks (Renderer.line_chunks, line_mesh: VERTEX.x the vertex's place in its chunk), an
-// instance a chunk's image that ZoneSections' LINE_LISTS found drawn: (chunk, image) at texel
-// INSTANCE_ID of line_list in row-major order. In line_view, one row per chunk containing
-// LINE_CV vertices for each image and eye: (EYE_OFFSET + len dir, fell). Each vertex's
-// colour, ways inside the coloured parts and height over the throat's centre at (3 its place + 0, 1, 2, chunk) of line_data
-const int LINE_CV = 18;          // Renderer.LINE_CV
-uniform sampler2D line_view : filter_nearest, repeat_disable;
-uniform sampler2D line_data : filter_nearest, repeat_disable;
-uniform sampler2D line_list : filter_nearest, repeat_disable;
-#endif
-
 #ifdef CUBE
 // each face axis's normal (the axis, tangent at the point, unit) against the sun, up and the
 // light's way in (n . sun, n . up, -n . ray): the fragment takes its face's
@@ -138,16 +119,14 @@ varying flat vec3 v_eye;     // the eye (R^4's xyz)
 #ifdef TOY
 varying vec3 v_box;     // a cube's point in its own coordinates [-1, 1]^3
 #endif
-#ifdef ARROWS
-varying vec3 v_inner;   // how far inside the coloured part (CUSTOM0), and inside its line's (UV2)
-varying vec2 v_line;
-varying float v_way;    // the light's way to the eye
-#include "res://shaders/behind.gdshaderinc"
-#endif
-
 #ifdef ZONE
 #include "res://shaders/zone.gdshaderinc"
 varying vec3 v_way;     // from the eye to the point, in the camera's space: as long as the light's way
+#ifdef LINES
+varying float v_clear;  // below 0 where the floor or a field line may be before the point (behind.gdshaderinc)
+#endif
+#endif
+#if defined(ZONE) || defined(LINES)
 #include "res://shaders/behind.gdshaderinc"
 #endif
 
@@ -230,6 +209,10 @@ void vertex() {
 		vec3 pv = EYE_OFFSET + len * vec3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
 		POSITION = PROJECTION_MATRIX * vec4(pv, 1.0);
 		v_way = pv - EYE_OFFSET;
+#ifdef LINES
+		// (zone_sections.gdshaderinc, IMAGES: a quarter, neither is before this image. For each vertex by itself that cost the headset a twentieth of the pass)
+		v_clear = fract(cull.w) - 0.1;
+#endif
 		// a knot's two columns (zc_side: +1 the first, -1 the second): one line in the picture, each
 		// with vertices of its own, which the rasterizer rounds to its grid apart. So each is pulled
 		// ZONE_KNOT_PX past the line toward the other, the way the picture of a point goes as its
@@ -251,6 +234,9 @@ void vertex() {
 #endif
 	} else {
 		v_way = vec3(0.0);
+#ifdef LINES
+		v_clear = 0.0;
+#endif
 		P = C;
 		POSITION = vec4(0.0, 0.0, 2.0, 1.0);
 	}
@@ -269,9 +255,6 @@ void vertex() {
 #ifdef BALL
 	nrm = P - C;
 #endif
-#elif defined(ARROWS)
-	P = vec4(0.0);
-	nrm = vec4(0.0);
 #else
 	vec3 xc = VERTEX - vec3(0.0, 0.0, g_lift);
 	float h = g_prof.z - g_prof.y * geo_sin(g_prof2.w) + g_prof.y;
@@ -280,10 +263,7 @@ void vertex() {
 #endif
 #ifndef ZONE
 	vec3 pn;
-#ifdef ARROWS
-	pn = vec3(1.0, 0.0, 0.0);       // its place in the view worked out already (below)
-	float pl = 0.0;
-#elif defined(DIRECT)
+#ifdef DIRECT
 	float pl = sign(P.w) * (g_prof.w + length(P.xyz) - g_prof2.x);
 #else
 	float pl = geo_l_of(P, pn);
@@ -311,29 +291,8 @@ void vertex() {
 	} else {
 		POSITION = vec4(2.0, 0.0, 0.5, 1.0);
 	}
-#else
-#ifdef ARROWS
-	// worked out once a frame for each eye and image (ZoneSections' LINES, as below)
-	int cols = textureSize(line_list, 0).x;
-	vec4 lc = texelFetch(line_list, ivec2(INSTANCE_ID % cols, INSTANCE_ID / cols), 0);
-	int chunk = int(lc.x + 0.5), image = int(lc.y + 0.5), place = int(VERTEX.x + 0.5);
-	vec4 lv = texelFetch(line_view, ivec2((2 * image + int(VIEW_INDEX)) * LINE_CV + place, chunk), 0);
-	float fell = lv.w;
-	arrive = vec4(0.0);
-	POSITION = PROJECTION_MATRIX * vec4(lv.xyz, 1.0);
-	v_way = length(lv.xyz - EYE_OFFSET);
-	BEHIND_VERTEX
 #endif
 #endif
-#endif
-#ifdef ARROWS
-	vec4 Np = vec4(0.0);
-	v_col = texelFetch(line_data, ivec2(3 * place, chunk), 0).rgb;
-	v_inner = texelFetch(line_data, ivec2(3 * place + 1, chunk), 0).xyz;
-	vec3 end = texelFetch(line_data, ivec2(3 * place + 2, chunk), 0).xyz;
-	v_line = end.xy;
-	P.z = end.z;
-#else
 #ifdef DIRECT
 	vec4 Np = vec4(0.0, 0.0, 0.0, -sign(P.w));
 #elif defined(ZONE_CYLINDER)
@@ -353,7 +312,6 @@ void vertex() {
 #endif
 #else
 	v_col = COLOR.rgb;
-#endif
 #endif
 	vec4 s4 = look_sun4(pl);
 	vec4 sun = s4 - dot(s4, Np) * Np;
@@ -392,18 +350,13 @@ void vertex() {
 }
 
 void fragment() {
-#if defined(TOY) || defined(ARROWS)
+#ifdef TOY
 	if (v_h < 0.0) discard;
 #endif
 #ifdef DIRECT
 	// the line of sight through the curved zone's ball: the lens's
 	if (geo_through_ball(v_eye, v_p - v_eye)) discard;
 #endif
-#ifdef ARROWS
-	if (BEHIND(v_way)) discard;
-	bool inside = min(v_inner.x, min(v_inner.y, v_inner.z)) >= 0.0 || min(v_line.x, v_line.y) >= 0.0;
-	ALBEDO = inside ? v_col : arrow_rim;
-#else
 #ifdef CUBE
 	// the face this pixel is on: its largest box coordinate
 	vec3 ab = abs(v_box);
@@ -433,8 +386,23 @@ void fragment() {
 #ifdef CUBE
 	off = off || v_kill > 0.5 || fwidth(v_knot) < 1e-5;
 #endif
+#ifdef LINES
+	bool before = false;
+	mediump vec4 line = vec4(0.0);
+	if (v_clear < 0.0) line = lines_before(v_way, true, FRAGCOORD.xy, int(VIEW_INDEX), before);
+	if (off || before) discard;
+	col = col * (1.0 - line.a) + line.rgb;
+#else
 	if (off || behind_background(v_way, FRAGCOORD.xy, int(VIEW_INDEX))) discard;
 #endif
-	ALBEDO = col;
 #endif
+#if defined(DIRECT) && defined(LINES)
+	// (the field lines are at x = 0: none is before what is on the eye's side of that)
+	if (v_eye.x * v_p.x < 0.0) {
+		bool before;
+		mediump vec4 line = lines_before(v_p - v_eye, false, FRAGCOORD.xy, int(VIEW_INDEX), before);
+		col = col * (1.0 - line.a) + line.rgb;
+	}
+#endif
+	ALBEDO = col;
 }

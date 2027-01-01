@@ -198,7 +198,7 @@ func _ready() -> void:
 	foveation = renderer.foveation
 	foveation.picture_moved.connect(_take_vis_mask)
 	foveation.target = target
-	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections]
+	camera.compositor.compositor_effects = [renderer.space_eyes, foveation, renderer.zone_sections, renderer.field_lines]
 
 	rate = FrameRate.new()
 	rate.main = self

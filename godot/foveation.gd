@@ -69,6 +69,8 @@ var gaze_on := false                # the eyes tracked (set_gaze)
 var fovea := PackedFloat32Array()   # the last frame's warp, each eye: g's pixel (x, y), r0, m (the tests)
 var fov_tex := Texture2DArrayRD.new()
 var warp_tex := Texture2DRD.new()
+var line_tex := Texture2DArrayRD.new()
+var line_cover: RID                 # line_tex's, rg32f, a layer per eye: what FieldLines draws into each texel (field_lines.gdshaderinc's line_img)
 
 ## An eye sees another part of the plane ahead than at the last time, or it is the first: what the lenses hide of it may be another too (set_hidden).
 signal picture_moved
@@ -287,8 +289,9 @@ func _make(n: Vector2i) -> void:
 		_build()
 	fov_tex.texture_rd_rid = RID()
 	warp_tex.texture_rd_rid = RID()
+	line_tex.texture_rd_rid = RID()
 	_mutex.lock()
-	for r in [_tex, _warp]:
+	for r in [_tex, _warp, line_cover]:
 		if r.is_valid() and _rd.texture_is_valid(r):
 			_rd.free_rid(r)
 	for r in [_cut, _fills]:
@@ -306,8 +309,10 @@ func _make(n: Vector2i) -> void:
 	f.height = n.y
 	f.array_layers = 2
 	f.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
-	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads and clears it
+	f.usage_bits |= RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT     # tests/floor_tiles_test.gd reads them and clears the first
 	_tex = _rd.texture_create(f, RDTextureView.new())
+	f.format = RenderingDevice.DATA_FORMAT_R32G32_SFLOAT
+	line_cover = _rd.texture_create(f, RDTextureView.new())
 	var w := RDTextureFormat.new()
 	w.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	w.width = 3
@@ -319,15 +324,17 @@ func _make(n: Vector2i) -> void:
 	_mutex.unlock()
 	fov_tex.texture_rd_rid = _tex
 	warp_tex.texture_rd_rid = _warp
+	line_tex.texture_rd_rid = line_cover
 	for m in sample_mats:
 		m.set_shader_parameter("fov_tex", fov_tex)
 		m.set_shader_parameter("fov_warp", warp_tex)
+		m.set_shader_parameter("line_tex", line_tex)
 
 
 ## Everything this made on the GPU, as the app exits: nothing else frees it. It draws nothing after.
 func release() -> void:
 	enabled = false
-	for t in [fov_tex, warp_tex]:
+	for t in [fov_tex, warp_tex, line_tex]:
 		t.texture_rd_rid = RID()        # each has a texture of its own (RenderingServer's) over ours
 	RenderingServer.call_on_render_thread(_free)
 
@@ -337,7 +344,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows, _tail_args, _tail_data, _tail_picks]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -345,6 +352,21 @@ func _free() -> void:
 	_sets.clear()
 	_tex = RID()
 	_mutex.unlock()
+
+
+## foveation.gdshaderinc's names for what this has.
+static func _names() -> String:
+	var out := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
+	for what: String in Shows:
+		out += "#define %s %.1f\n" % [what, Shows[what]]
+	return out
+
+
+## What foveation.gdshaderinc has before its first pass, for a pass of another effect over the texture: the bindings, the eyes and the warp, with inc for
+## the geometry and the look.
+static func pass_head(inc: String) -> String:
+	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
+	return _names() + (preload("res://shaders/layout.gdshaderinc") as ShaderInclude).code + "\n" + body.get_slice("\n#ifdef ENDS\nlayout(local_size", 0).replace("#include_geo_and_look", inc)
 
 
 ## The compute pipelines: what is the same for all of an eye's rays; the tiles' passes, the colours plain or by gravity; the tail.
@@ -357,9 +379,7 @@ func _build() -> void:
 	var tail: String = (load("res://shaders/zone_tail.gdshaderinc") as ShaderInclude).code
 	var body: String = (load("res://shaders/foveation.gdshaderinc") as ShaderInclude).code
 	var layout: String = preload("res://shaders/layout.gdshaderinc").code
-	var shared := "#define CLEAR_BINS %d\n#define FILL_ROWS %d\n#define LISTS %d\n#define HIDDEN_SIDE %d\n#define HIDDEN_REACH %.3f\n#define WINDOW_OFF %d\n#define WINDOW_B %d\n#define SUNS %d\n" % [CLEAR_BINS, FILL_ROWS, LISTS, HIDDEN_SIDE, HIDDEN_REACH, WINDOW_OFF, WINDOW_B, Renderer.LENS_MAX]
-	for what: String in Shows:
-		shared += "#define %s %.1f\n" % [what, Shows[what]]
+	var shared := _names()
 	# The cylinder programs share the search but don't carry the fillets' code and registers.
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
 			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
@@ -420,16 +440,32 @@ func _build() -> void:
 	x.array_layers = 3
 	x.width = WINDOWS.x
 	x.height = WINDOWS.y
-	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	x.usage_bits |= RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	_windows = _rd.texture_create(x, RDTextureView.new())
+	# (WINDOWS writes the rows of the things there are, and a sample in a thing's last row takes the next one too, nought of it: of a row nobody has written that may be no number)
+	_rd.texture_clear(_windows, Color(0.0, 0.0, 0.0, 0.0), 0, 1, 0, 3)
+
+
+## The texture is there to be drawn over, once this effect has run in a frame (FieldLines).
+func ready() -> bool:
+	return _tex.is_valid() and _tab.is_valid() and _gravtab.is_valid() and _pipes.has("rings_single") and shows <= Shows.SINGLES
+
+
+func texels() -> Vector2i:
+	return _n
 
 
 func _uniform_set(kind: String) -> RID:
+	return uniform_set(kind, _shaders[kind])
+
+
+## Set 0 of a pass's shader: foveation.gdshaderinc's bindings (FieldLines' passes take them too).
+func uniform_set(kind: String, shader: RID) -> RID:
 	if _sets.has(kind) and _rd.uniform_set_is_valid(_sets[kind]):
 		return _sets[kind]
 	var us: Array[RDUniform] = []
 	var bindings := range(9)
-	if kind in ["sort", "near"]:
+	if kind in ["sort", "near", "line_tiles"]:
 		bindings.append(9)
 	elif kind in ["windows", "rings", "rings_single"]:
 		bindings.append(10)
@@ -475,7 +511,7 @@ func _uniform_set(kind: String) -> RID:
 					u.add_id(_sampler)
 				u.add_id(_windows)
 		us.append(u)
-	_sets[kind] = _rd.uniform_set_create(us, _shaders[kind], 0)
+	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
 
 

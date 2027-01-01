@@ -13,7 +13,8 @@
 // its way out from there (geo_xt_way), not from geo_exit's closed forms.
 // CLEAR: a row an eye by its rays' angle off the outward radial
 // direction: which of them are clear of the floor all through the zone (zone_span_clear).
-// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY), for TAIL and for
+// Then the texture: each texel's colour, and in its alpha the light's way to what it shows (the sky's FOV_SKY; below nought to a field line,
+// which field_lines.gdshaderinc draws over all this), for TAIL and for
 // what is drawn over it (behind.gdshaderinc). Neighbouring rays mostly meet neighbouring places, so few are followed: nine of every
 // tile of 16 x 16 texels, nine of each quarter of those that are no one thing, a ray a texel of the quarters that are none either.
 // SORT: a tile's cone of rays, by CLEAR's rows and without a ray: whether one of them may meet the floor in the curved zone.
@@ -80,7 +81,7 @@ layout(set = 0, binding = 3, std140) uniform Ends {
 vec3 fov_ray(vec2 clip, uint v) {
 	return EYE_OF(fovp.ray, v)[0].xyz * clip.x + EYE_OF(fovp.ray, v)[1].xyz * clip.y + EYE_OF(fovp.ray, v)[2].xyz;
 }
-#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS) || defined(BODIES) || defined(NEAR)
+#if defined(TAIL) || defined(TAIL_VIEW) || defined(TAIL_TILES) || defined(TAIL_QUADS) || defined(BODIES) || defined(NEAR) || defined(LINE_TEXELS) || defined(LINE_OWN)
 layout(set = 0, binding = 4, rgba16f) uniform restrict image2DArray out_img;
 #else
 layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2DArray out_img;
@@ -206,6 +207,36 @@ vec3 fov_tinted(vec3 c, float s) {
 	const vec3 TINTS[4] = vec3[4](vec3(0.1, 0.8, 0.2), vec3(0.95, 0.85, 0.1), vec3(1.0, 0.45, 0.05), vec3(0.9, 0.05, 0.05));
 	return mix(c, TINTS[clamp(int(s) - 1, 0, 3)], 0.35);
 }
+
+#if defined(SORT) || defined(NEAR) || defined(LINE_TILES)
+// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
+layout(set = 0, binding = 9, std140) uniform Hidden {
+	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
+} hidden;
+// Whether they hide all of the tile whose corners' rays these are
+bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
+	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
+	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
+	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
+	// (one that is seen mostly ends at its first square)
+	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
+		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
+		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;
+	}
+	return true;
+}
+// Whether nothing of the tile of 8 x 8 texels from o on is ever seen: it is past the texture or the picture, or under what the lenses hide. The rays of its middle and of its
+// corners, two texels past the tile, as the quad filters between neighbouring texels
+bool tile_unseen(vec2 o, uint v, out vec3 mid, out vec3 d1, out vec3 d2, out vec3 d3, out vec3 d4) {
+	ivec2 a0, a1, a2, a3, a4;
+	mid = fov_corner(o + 4.0, v, a0);
+	d1 = fov_corner(o - 2.0, v, a1);
+	d2 = fov_corner(o + vec2(10.0, -2.0), v, a2);
+	d3 = fov_corner(o + vec2(-2.0, 10.0), v, a3);
+	d4 = fov_corner(o + 10.0, v, a4);
+	return any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5))) || fovp.pic.w < ALONE && hidden_tile(v, d1, d2, d3, d4);
+}
+#endif
 
 #ifdef ENDS
 layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
@@ -845,39 +876,15 @@ uint list_join(uint l, uint many) {
 }
 #endif
 
-#if defined(SORT) || defined(NEAR)
-// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
-layout(set = 0, binding = 9, std140) uniform Hidden {
-	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
-} hidden;
-// Whether they hide all of the tile whose corners' rays these are
-bool hidden_tile(uint v, vec3 a, vec3 b, vec3 c, vec3 d) {
-	mat4x2 at = mat4x2(a.xy / -a.z, b.xy / -b.z, c.xy / -c.z, d.xy / -d.z);
-	vec2 lo = min(min(at[0], at[1]), min(at[2], at[3])), hi = max(max(at[0], at[1]), max(at[2], at[3]));
-	ivec2 i0 = clamp(ivec2((lo / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1), i1 = clamp(ivec2((hi / HIDDEN_REACH * 0.5 + 0.5) * float(HIDDEN_SIDE)), 0, HIDDEN_SIDE - 1);
-	// (one that is seen mostly ends at its first square)
-	for (int y = i0.y; y <= i1.y; y++) for (int x = i0.x; x <= i1.x; x++) {
-		uint n = (v * uint(HIDDEN_SIDE) + uint(y)) * uint(HIDDEN_SIDE) + uint(x);
-		if ((hidden.squares[n >> 7][(n >> 5) & 3u] & (1u << (n & 31u))) == 0u) return false;
-	}
-	return true;
-}
-#endif
-
 #if defined(SORT)
-// An invocation a tile of 8 x 8: a cone round its middle's ray that holds two texels past the tile too, as the quad filters between
-// neighbouring texels
+// An invocation a tile of 8 x 8: a cone round its middle's ray that holds its corners (tile_unseen)
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 shared uint s_list[64];
 void main() {
 	uint v = gl_GlobalInvocationID.z, i = gl_LocalInvocationIndex;
 	uvec2 xy = gl_GlobalInvocationID.xy;
-	vec2 o = vec2(8u * xy);
-	ivec2 a0, a1, a2, a3, a4;
-	vec3 mid = fov_corner(o + 4.0, v, a0);
-	vec3 d1 = fov_corner(o - 2.0, v, a1), d2 = fov_corner(o + vec2(10.0, -2.0), v, a2);
-	vec3 d3 = fov_corner(o + vec2(-2.0, 10.0), v, a3), d4 = fov_corner(o + 10.0, v, a4);
-	bool none = any(greaterThanEqual(o, fovp.warp1[0].zw)) || any(greaterThanEqual(abs(a0 + a1 + a2 + a3 + a4), ivec2(5))) || fovp.pic.w < ALONE && hidden_tile(v, d1, d2, d3, d4);
+	vec3 mid, d1, d2, d3, d4;
+	bool none = tile_unseen(vec2(8u * xy), v, mid, d1, d2, d3, d4);
 	float rad = 1.02 * max(max(length(d1 - mid), length(d2 - mid)), max(length(d3 - mid), length(d4 - mid)));
 	vec4 e = EYE(0, v), D = mid.x * EYE(1, v) + mid.y * EYE(2, v) + mid.z * EYE(3, v);
 	float re = EYE(4, v).x, sa = length(D.yzw), chi = geo_atan2(sa, e.x < 0.0 ? -D.x : D.x);     // off the outward radial
@@ -1417,12 +1424,26 @@ void main() {
 		if (out3.z > 0.5) sheet = -sheet;
 		// From outside, at the zone's edge the light begins to turn as the root of how far inside it a ray passes: without bound there, but not over a texel
 		float edge = abs(e.x) >= g_prof.w ? 0.5 * eye.x * abs(ca) * half_ : 0.0, inside = max(g_prof2.x - b, 1e-9);
-		turns = endless ? 1e6 : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
+		// (next to the photon sphere the rays on either side of it turn more the nearer they are to it, one aside in the view and the other)
+		turns = endless ? (ca * (sigma - g_prof2.y) < 0.0 ? 1e6 : -1e6) : eye.x * ca * (spread * sqrt(inside / (inside + edge)) + inversesqrt(out2 + 2.0 * g_prof2.x * edge));
 		// So near that edge b goes by float32's steps, and the row's slope is what they make of it. By that root: half of how far the ray is turned aside, over inside
 		if (TEXELS == 1 && abs(e.x) >= g_prof.w && inside < 5e-5 * g_prof2.x) turns = 1.0 - eye.x * ca * (sw.x * ca - sw.y * sa) * 0.5 / (inside + edge);
 	}
+#ifdef RINGS
+	// (three hundred half texels from the sphere the logarithm is a line, and farther float32 would not tell one side of the texel from the other)
+	float at_y = clamp(abs(sigma - g_prof2.y) * 2.0 * g_prof.y / (eye.x * (abs(ca) + half_)), 1e-3 * half_, 300.0 * half_);
+	Turns q;
+	q.at = at_y;
+	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
+	// (a ray turns more the less y is)
+	q.y4 = at_y + (turns > 0.0 ? -da : da);
+	// A ray that turns by a radian more goes b metres farther on its way out. After a few turns round the throat the four's own ways are metres apart, and so is the floor each meets
+	PER_TEXEL gone4 = gone - b / q.inv * log(max(q.y4, PER_TEXEL(1e-3 * half_)) / at_y);
+#else
+	float gone4 = gone;
+#endif
 	// The floor met before that hides all of them. Past it they stand over it, and so do their edges, whatever the texel's middle ray sees (half floats: 0.05 %)
-	if (most_of(was) < gone * 0.999) return;
+	if (most_of(was - 0.999 * gone4) < 0.0) return;
 	// A ray that misses the zone sees the bodies by their meshes, but for two texels round it, as the quad filters between neighbouring texels. There it has those it
 	// has not left behind where it comes nearest to the zone (0 of far; it leaves one as far past the middle as it met it before that): the zone hides nothing of the others. How far it turns with the point two texels along x: its change
 	// there, less what of it only makes the ray longer
@@ -1430,16 +1451,11 @@ void main() {
 	if (!lensed && !lens_near(e.x, eye.x, D, 2.0 * px.x * s * inv * sqrt(max(dot(rays[0], rays[0]) - long_ * long_, 0.0)))) ask.x = 0u;
 	vec3 d = sw.y * en + sw.x * t, u = sw.y * t - sw.x * en;
 #ifdef RINGS
-	// (three hundred half texels from the sphere the logarithm is a line, and farther float32 would not tell one side of the texel from the other)
-	float at_y = clamp(abs(sigma - g_prof2.y) * 2.0 * g_prof.y / (eye.x * (abs(ca) + half_)), 1e-3 * half_, 300.0 * half_);
-	Turns q;
 	float w = geo_atan2(sw.x, sw.y);
 	q.w = w;
-	q.at = at_y;
 	// (one the floor hides them from: as far aside as nothing is)
-	mediump PER_TEXEL across4 = dq + 1e4 * step(was, PER_TEXEL(gone * 0.999));
+	mediump PER_TEXEL across4 = dq + 1e4 * step(was, 0.999 * gone4);
 	q.half_ = half_;
-	q.y4 = at_y + (ca * (sigma - g_prof2.y) < 0.0 ? -da : da);
 	// Past the sphere the rays go to the other universe, and past the zone's edge they miss it: only a texel by itself has such (NEAR). other: how much of it goes there
 #ifdef SINGLE
 	float other = max(half_ - at_y, 0.0) / (2.0 * half_);
@@ -1449,7 +1465,6 @@ void main() {
 	#define BEHIND(far, i) false
 #endif
 	float least = least_of(q.y4) - half_;
-	q.inv = 1.0 / max(abs(turns) * at_y, 1e-9);
 	q.least = w - log(max(q.y4 + half_, PER_TEXEL(1e-9)) / at_y) / q.inv;
 	q.on = exp(-2.0 * GEO_PI * q.inv);
 	float round_ = least > 0.0 ? max(w - least_of(q.least), log(at_y / least) / q.inv) : GEO_PI;
