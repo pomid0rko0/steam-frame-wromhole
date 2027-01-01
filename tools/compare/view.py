@@ -38,7 +38,7 @@ must fail, every way, or the eye does:
     each arrow the other way round; half of each object gone; a view of what is behind them all a pixel wider; the beam paler;
   the bodies, as in curved.py;
   a black square here and there, small where no hair decides what is there, a second beam, the other eye's beam besides its own, the lines drawn through the bodies
-    and through the floor, a line a pixel on under the floor, the beam through what hides it.
+    and through the floor, a line a pixel on under the floor, the beam through what hides it, the bodies of the texture gone where a line is over them.
 A spoiled picture that changes less than a right one may be off is not tried (the MIN_ numbers): how many are not is printed.
    python3 tools/compare/view.py prefix [left|right]
 With CURVED_DIFF=1 in the environment it writes prefix_diff_left.png, _right.png: the picture, what
@@ -632,12 +632,13 @@ class Judge:
         # every pixel's colours: what is nearest there, and with a line that may be there or not
         low, high = self.solid.least, self.solid.most
         first = np.where(seen, self.solid.way, np.inf)
-        for here, colour in ((e.any_line & ((e.line_way < first) | np.isinf(first)), e.any_of_line), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
+        # (the lines over the bodies too that the texture has: where a line covers only a part of a pixel what is behind it shows, and has to be there)
+        over = np.where(e.straight[..., None], e.any_of_line, b.lines.range(b, *self.solid.texels))
+        for here, colour in ((e.any_line & ((e.line_way < first) | np.isinf(first)), over), (e.beam & (e.beam_way < np.minimum(first, e.line_way)), np.array(BEAM, float))):
             low, high = (np.where(here[..., None], c, q) for q, c in ((low, colour[..., :3]), (high, colour[..., -3:])))
-        # (and what is behind a line, a body too, where that covers only a part of a pixel or may be somewhat aside)
-        may, over = (e.maybe | e.any_line & partly)[..., None], b.lines.range(b, *self.solid.texels)
-        low, high = (np.where(may, by(np.stack([q, *others]), 0), q) for by, q, *others in (
-            (np.min, low, e.any_of_line[..., :3], self.solid.least, over[..., :3]), (np.max, high, e.any_of_line[..., 3:], self.solid.most, over[..., 3:])))
+        # (and without a line where that covers only a part of a pixel, or may be somewhat aside)
+        may = (e.maybe | e.any_line & partly)[..., None]
+        low, high = (np.where(may, by(np.stack([q, *others]), 0), q) for by, q, *others in ((np.min, low, self.solid.least, over[..., :3]), (np.max, high, self.solid.most, over[..., 3:])))
         self.near = rays.Near(low, high, b, lines=grown(drawn), bodies=self.solid)
         self.strange = self.near.strange(img)
         # the picture without the objects: the colour next to them, at hand all round their edges
@@ -853,6 +854,11 @@ class Judge:
         beyond = np.where(through[..., None], (255, 0, 255), img)
         if rays.Near(img, img, e.back).foreign(beyond):
             yield 'the beam through what hides it', beyond, 'strangers'
+        # what the texture has of the bodies gone where a line is over it: it covers only a part of most pixels
+        b, may = e.back, self.solid.slack()
+        gone = np.where((e.any_line & ~e.straight & self.solid.shades)[..., None], b.mix(b.lines.over(b.colour)), img)
+        if rays.Near(img - may, img + may, b, judged=~e.maybe).foreign(gone):
+            yield 'the bodies behind the lines gone', gone, 'strangers'
 
     def moves(self, where, texels):
         """rays.MOVES of what is at where; if it is all in the texture (texels), and with foveation, by one of its texels there."""
