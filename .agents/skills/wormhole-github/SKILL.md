@@ -42,9 +42,11 @@ Add new labels there. The Labels workflow applies them on main.
 
 ## Work on the issue branch
 
-Run `git fetch` and check `git branch -r --list 'origin/*/<N>-*'`. Use the issue branch if
-present. Otherwise start from fresh `origin/main`. Use Conventional Branch with the issue
-number and a few English words, e.g. `feat/47-throat-shape` or `fix/43-cube-tearing`.
+Run `git fetch --prune` and check `git branch -r --list 'origin/*/<N>-*'`. Use the issue branch
+if present, unless `gh pr view <branch> --json state` (the name without `origin/`) says `MERGED`:
+that one is finished. Otherwise start a new one from fresh `origin/main`. Use Conventional Branch
+with the issue number and a few English words, e.g. `feat/47-throat-shape` or
+`fix/43-cube-tearing`.
 The owner authorizes pushes only to the issue branch. Use it even if a cloud session
 starts on a different branch. Never push directly to `main`.
 
@@ -147,3 +149,25 @@ the branch authors. Omit `commit_title` and `commit_message` from the merge API 
 run the merge command above without subject or body overrides. A custom message can drop the
 `Co-authored-by` trailers. After merging, check the resulting commit for the PR title, full
 description and credit for each author, including the agent.
+
+## Clean up after the merge
+
+Once the PR is merged, by you or by the owner, remove the task's worktrees, the ones for tests
+too, and its local branch. First see, from the main checkout, that nothing of yours is left out
+of the PR, which may be ahead of your copy:
+
+```bash
+git -C .wt/<folder> fetch origin pull/<N>/head   # there: each worktree has a FETCH_HEAD of its own
+git -C .wt/<folder> log --oneline FETCH_HEAD..HEAD <branch>
+```
+
+A commit in that list is in no PR: stop and keep the folder. Git deletes ignored files such as
+builds with the worktree and says nothing: move what is worth keeping to the main checkout's
+`.wt/reports/`. Only then:
+
+```bash
+git worktree remove .wt/<folder>   # refuses while there are uncommitted files: look at them
+git branch -D <branch>             # -d refuses after a squash
+```
+
+Leave the worktrees and branches of other tasks alone.
