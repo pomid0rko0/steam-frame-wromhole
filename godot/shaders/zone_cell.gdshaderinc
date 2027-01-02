@@ -51,6 +51,11 @@ vec4 zone_slope(uvec4 a, float most) { return most * zone_first_unit(a); }
 // A GPU rounds a corner to a 256th of a pixel, so between two spans a pixel in thousands was in neither. So a cell goes past its span by a hair more than that, past radians:
 // pixel is how wide a pixel is. What is there shows what the span's last ray does (zone_pixel's most: how far that is in halves of the span)
 float zone_past(float pixel) { return pixel * (1.5 / 256.0); }
+#ifndef PER_WALL
+// The walls' places round the eye's direction (zone_passes.gdshaderinc has them too)
+#define PER_WALL (2.0 * GEO_PI / float(WALL_ROUND))
+#define WALLS_FROM(en) normalize(cross(en, abs((en).z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)))
+#endif
 float zone_most(float past, float half_) { return 1.0 + (1.1 * past + 1e-7) / half_; }
 // A cell's record (ZONE_CELLS): its stretch, and WAY_ROOM for each turn after the stretch's first and one more, if it is all of one turn (else for none a pixel has to find which); from where to where round the eye's direction it is, of 4096 steps from one end of how far round its body may be to the other, first + 4096 (last - 1); the
 // frame's stamp; and between which of the span's rays, of 4095 steps, from + 4096 to. As shares of the two, -1..1: xy between which rays, zw from where to where round
@@ -76,7 +81,9 @@ vec3 zone_corner(int j, vec4 cell, vec4 of, vec4 reach, float past) {
 	// (But not past the eye's direction itself, or the one straight back: its corners there would be on the other side of it)
 	chi = upper ? min(chi + past, GEO_PI) : max(chi - past, 0.0);
 	vec2 sc = geo_sincos(chi);
-	float side = min(past / max(abs(sc.x), 1e-9), 0.1);
+	// (straight back float32's pi has a sine a little under nought: all cells that meet there went past each other by that)
+	sc.x = max(sc.x, 0.0);
+	float side = min(past / max(sc.x, 1e-9), 0.1);
 	vec2 at = geo_sincos(reach.z * ((j & 1) == 0 ? at_.z : at_.w) + ((j & 1) == 0 ? -side : side));
 	if (outer) sc.x /= geo_cos(0.5 * reach.z * (at_.w - at_.z) + side);
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));
@@ -173,18 +180,21 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			if (t > 1.2) return false;
 			continue;
 		} else {
-			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, bends)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
-			in_ = b - r;
-			out_ = q < 0.0 ? in_ + 5.0 * q : b + r;
+			// (each root by the one of its two forms that takes no two like numbers from each other. Where the way bends as much as the ball is round, turns is nought, and both roots were the difference of two endless ones there: a slit a hundredth of a
+			// pixel wide right across a ball in a throat narrower than itself)
+			float off2 = r2 - half_ * half_, turns = dot(d, d) + 2.0 * dot(p, bends), g = 1.0 / turns, b = -goes * g, q = (goes * goes - off2 * turns) * g * g, root = sqrt(max(goes * goes - off2 * turns, 0.0));
+			float one = goes < 0.0 ? off2 / (root - goes) : (-goes - root) * g, two = goes < 0.0 ? (root - goes) * g : -off2 / max(goes + root, 1e-20);
+			in_ = q < 0.0 ? b : one;
+			out_ = q < 0.0 ? b + 5.0 * q : two;
 			// (what the third and the fourth power of the way add to how far it is from the centre there. And those of how the way itself goes are not known past the third: they go as
 			// the cube of the body's size to that of the bend)
 			float wide = half_ / min(g_prof.x, g_prof.y);
 			if (q < 0.0) by = -q - 10.0 * wide * wide * wide - 2.0 * abs(g) * b * b * (2.0 * abs(b) * (abs(dot(d, bends)) + abs(dot(p, a3))) + b * b * dot(bends, bends));
 			if (g < 0.0) {
 				// round a throat narrower than the ball the way bends more than that: it is out of the ball between the two
-				bool first = within && t + in_ > -1.0 && m.x + (t + in_) * m.w > max(m.y, 0.0);
-				out_ = first ? in_ : 1e9;
-				in_ = first ? -1e9 : b + r;
+				bool first = within && t + two > -1.0 && m.x + (t + two) * m.w > max(m.y, 0.0);
+				out_ = first ? two : 1e9;
+				in_ = first ? -1e9 : one;
 				by = -1.0;
 			}
 		}
@@ -468,4 +478,17 @@ vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 
 	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
 	return dark * look_lit(own * horizon, own * zenith, own, per * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
 			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d));
+}
+uniform float view_far = 4000.0;   // m, Main.FAR
+// Multiply (clip.x, clip.y, 1) by this matrix for the ray from the eye in camera space.
+// It points to where P gives w = 1. Only P's rows x, y and w matter, whatever the depth row.
+mat3 view_rays(mat4 P) {
+	return inverse(mat3(P[0].xyw, P[1].xyw, P[2].xyw));
+}
+// A body stands at the distance travelled by the light. Beyond half the
+// far plane continue in inverse distance to keep even long paths ordered.
+float view_depth(mat4 P, vec3 eye_offset, vec3 d, float way) {
+	float lc = min(way, 0.5 * view_far);
+	vec4 c = P * vec4(eye_offset + lc * d, 1.0);
+	return c.z / c.w * (lc / max(way, 1e-6));
 }

@@ -17,6 +17,8 @@ def check_layout(layout):
         raise ValueError(f"{layout['ZONE_BINS']} spans do not fit a stretch's eight bits")
     if layout['CELL_ROOM'] % (2 * layout['CELL_ROW']) or layout['CELL_ROOM'] % (2 * layout['ZONE_QUADS']) or layout['WAY_ROOM'] % layout['ZONE_ROW']:
         raise ValueError('the bodies\' cells and stretches need whole rows of their tables, and whole meshes')
+    if layout['MIDDLE_ROOM'] % layout['CELL_ROW'] or layout['MIDDLE_ROOM'] % layout['ZONE_QUADS']:
+        raise ValueError('the middles need whole rows of their table, and whole meshes')
     if not 0 < layout['WHOLE_MOST'] < 1 << 10:
         raise ValueError('a turn to WHOLE_MOST does not fit 11 bits (zone_floor)')
     if layout['WAY_ROOM'] * 65 > 1 << 24:

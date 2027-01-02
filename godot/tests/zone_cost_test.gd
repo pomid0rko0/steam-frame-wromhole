@@ -10,18 +10,22 @@ extends SceneTree
 const U := preload("res://tests/util.gd")
 const SIZE := Vector2i(1000, 1100)      # each eye's pixels
 const SETTLE := 4                       # frames after a change before the count
-const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian that the cells cover"]
+const KINDS := ["stretches of the ways", "cells", "thousandths of a steradian that the cells cover", "flat places of the bodies by the eyes", "places of those with an edge"]
 # BenchAngles' crowds (length of the cylinder, how the toys are spread, which of its scenes), after the poses
 const CROWD := [[8.0, "even", 0], [8.0, "near", 1], [30.3, "axis", 0], [79.37, "even", 1], [79.37, "axis", 2], [79.37, "near", 0]]
 # Of each kind at each of the poses in turn, the left eye's row and the right one's. The poses, the bench's bodies or the passes changed on
 # purpose: check that the new numbers are what the change should cost, then put them here (a failed check prints them).
 const WORK := [
-		[71, 347, 132, 89, 50, 205, 186, 144, 157, 133, 301, 202, 86, 346, 296, 296, 140, 147, 244, 224, 441, 198, 419, 1206, 630, 153, 558, 1023, 1793, 1223, 350, 1138, 683],
-		[71, 347, 130, 89, 52, 204, 185, 144, 158, 133, 301, 202, 84, 346, 295, 297, 140, 147, 244, 224, 441, 199, 416, 1188, 628, 153, 558, 1009, 1808, 1260, 366, 1116, 684],
-		[110, 753, 436, 206, 108, 452, 304, 376, 409, 608, 538, 431, 214, 731, 527, 510, 624, 195, 436, 163, 439, 443, 484, 678, 931, 454, 766, 461, 2111, 954, 60, 2961, 823],
-		[109, 751, 437, 197, 99, 457, 331, 376, 417, 608, 543, 428, 214, 741, 521, 548, 624, 195, 439, 164, 440, 454, 492, 704, 931, 454, 765, 454, 2131, 914, 69, 3115, 769],
-		[4, 497, 495, 20, 14, 494, 539, 472, 507, 474, 580, 476, 20, 501, 550, 536, 478, 6, 489, 14, 48, 527, 676, 636, 763, 503, 657, 179, 2126, 487, 8, 1232, 974],
-		[4, 507, 495, 21, 13, 496, 527, 472, 507, 474, 586, 473, 19, 502, 551, 551, 478, 6, 489, 14, 48, 527, 675, 640, 763, 503, 663, 171, 2405, 470, 14, 1282, 832]]
+		[71, 347, 132, 89, 50, 205, 155, 144, 126, 133, 299, 202, 86, 346, 294, 294, 140, 147, 244, 224, 439, 167, 380, 1204, 621, 153, 556, 1056, 1639, 1241, 350, 1138, 813],
+		[71, 347, 130, 89, 52, 204, 154, 144, 127, 133, 299, 202, 84, 346, 293, 295, 140, 147, 244, 224, 439, 168, 377, 1186, 621, 153, 556, 1043, 1637, 1277, 366, 1135, 810],
+		[110, 753, 436, 206, 108, 452, 266, 376, 409, 8, 235, 431, 214, 731, 224, 210, 24, 195, 452, 163, 439, 443, 477, 330, 927, 19, 478, 473, 1669, 955, 60, 2962, 659],
+		[109, 751, 437, 197, 99, 457, 295, 376, 417, 8, 240, 428, 214, 741, 218, 242, 24, 195, 452, 164, 440, 454, 485, 341, 927, 19, 474, 475, 1757, 912, 69, 3116, 628],
+		[4, 497, 495, 20, 14, 494, 489, 472, 507, 0, 67, 476, 20, 501, 37, 24, 5, 6, 486, 14, 48, 527, 669, 118, 758, 6, 144, 181, 1695, 487, 8, 1233, 277],
+		[4, 507, 495, 21, 13, 496, 476, 472, 507, 0, 72, 473, 19, 502, 38, 37, 5, 6, 487, 14, 48, 527, 669, 121, 759, 6, 148, 173, 1902, 470, 14, 1283, 257],
+		[0, 0, 0, 0, 0, 0, 0, 0, 0, 2332, 520, 0, 0, 0, 520, 520, 2332, 0, 0, 0, 0, 0, 0, 455, 0, 730, 455, 0, 0, 0, 0, 0, 1292],
+		[0, 0, 0, 0, 0, 0, 0, 0, 0, 2332, 520, 0, 0, 0, 520, 520, 2332, 0, 0, 0, 0, 0, 0, 455, 0, 730, 455, 0, 0, 0, 0, 0, 1312],
+		[0, 0, 0, 0, 0, 0, 0, 0, 0, 349, 204, 0, 0, 0, 204, 204, 349, 0, 0, 0, 0, 0, 0, 267, 0, 430, 271, 0, 0, 0, 0, 0, 1540],
+		[0, 0, 0, 0, 0, 0, 0, 0, 0, 349, 204, 0, 0, 0, 204, 204, 349, 0, 0, 0, 0, 0, 0, 267, 0, 430, 271, 0, 0, 0, 0, 0, 1412]]
 const SPREAD := 0.03                    # another driver's rounding moves a cell's edge. Fewer than measured fails too: nothing drawn costs nothing
 const LEAST := 16
 
@@ -102,7 +106,8 @@ func _count() -> void:
 	var stretches := rd.buffer_get_data(f._nears, 0, 16).to_int32_array()[3]
 	var nears := rd.buffer_get_data(f._nears, 16, 32 * mini(stretches, int(Foveation.LAYOUT.WAY_ROOM))).to_int32_array()
 	var n := rd.buffer_get_data(f._cells_n, 8, 16).to_int32_array()
-	var out := PackedInt32Array([0, 0, 0, 0, 0, 0])
+	var faces := rd.buffer_get_data(f._cells_n, 32, 16).to_int32_array()
+	var out := PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 	if main.renderer.zone_count == Vector2i.ZERO:
 		emit_signal.call_deferred(&"counted", out)
 		return
@@ -124,6 +129,12 @@ func _count() -> void:
 		var to := ways[at] + ways[at + 1] * (2.0 * (rays / 4096) / 4095.0 - 1.0)
 		out[2 + eye.call(at)] += 1
 		covered[eye.call(at)] += absf(cos(from) - cos(to)) * 2.0 * ways[at + 6] * (places / 4096 + 1 - places % 4096) / 4096.0
+	# (and the places without cells, in four lists: the balls' flat ones, the cubes', the cubes' with an edge, the balls')
+	var middles := rd.texture_get_data(f._middles, 0).to_float32_array()
+	for list in 4:
+		for k in faces[list]:
+			var at: int = fourth.call(int(middles[4 * (list * int(Foveation.LAYOUT.MIDDLE_ROOM) + k)]) % int(Foveation.LAYOUT.WAY_ROOM))
+			out[(6 if list < 2 else 8) + eye.call(at)] += 1
 	out[4] = roundi(1e3 * covered[0])
 	out[5] = roundi(1e3 * covered[1])
 	emit_signal.call_deferred(&"counted", out)

@@ -31,7 +31,7 @@ ZonePath zone_path(float el, vec3 eye, bool in_, float ca, float sa, float b, fl
 	float Lc = g_prof.z, L = g_prof.w;
 	float le = abs(el);
 	bool inward = ca < 0.0;
-	z.g = geo_leg(b, sigma);
+	z.g = geo_leg(b, sigma, le >= g_prof.w ? geo_under(le, b, gap) / (2.0 * g_prof.y) : 0.5 - sigma);
 	z.eye = vec3(eye.x, 0.0, geo_eye_w(el, eye.y));
 	z.dir = vec2(ca, sa);
 	z.side = el < 0.0 ? -1.0 : 1.0;

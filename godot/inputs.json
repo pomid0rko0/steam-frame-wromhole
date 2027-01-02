@@ -15,12 +15,14 @@
     "ZONE_WAY": 7,
     "ZONE_WAY_HALF": 6,
     "ZONE_ROW": 64,
+    "ZONE_RUNS": 2,
     "WALL_ROUND": 64,
     "WALL_ACROSS": 8,
     "WAY_ROOM": 131072,
     "WHOLE_MOST": 1000,
     "CELL_ROW": 256,
     "CELL_ROOM": 1048576,
+    "MIDDLE_ROOM": 65536,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }

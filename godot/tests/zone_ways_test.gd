@@ -23,6 +23,8 @@ const HEADS := [[-2.6, 7.97], [-4.6, 5.97], [-5.6, 4.94], [-9.0, 1.62], [-16.5, 
 const BODIES := [[-5.7, 0.25], [-5.4, 0.3], [-4.6, 0.1], [-2.5, 0.25], [0.2, 0.4], [3.1, 0.12], [4.4, 0.3], [5.3, 0.1], [5.8, 0.35]]
 const EVERY := 19               # of the pixels one in so many: prime to a row's
 # what is shown of them: the lower twelve bits, the higher, and what the lower lack to be all ones, by which a body's pixel is told from others
+# (the middles of the faces have it in their vertices alone: what their depth says)
+const WAY_BY_DEPTH := "vec4 at_ = INV_PROJECTION_MATRIX * vec4(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, FRAGCOORD.z, 1.0); float way = length(at_.xyz / at_.w - EYE_OFFSET); "
 const SHOWN := ["steps", "steps >> 12", "~steps"]
 
 var main: Main
@@ -53,15 +55,16 @@ func _process(_delta: float) -> bool:
 			main.foveation.set_level(0)
 			main.menu.visible = false
 			for m in main.renderer.zone_mats:
-				# (the balls' and the cubes' shader, each with what they share in place of its include)
-				var shared := "zone_bodies.gdshaderinc"
+				# (the shader of each list, with what it shares with others in place of its include)
+				var middles: bool = "zone_middles.gdshaderinc" in m.shader.code
+				var shared := "zone_middles.gdshaderinc" if middles else "zone_bodies.gdshaderinc"
 				var code: String = m.shader.code.replace("#include \"res://shaders/%s\"" % shared, FileAccess.get_file_as_string("res://shaders/" + shared))
 				var shown := RegEx.create_from_string("ALBEDO = [^;]*;")
 				U.check("the bodies' shader shows a colour", shown.search_all(code).size() == 1)
 				var instead := Shader.new()
 				var how := "shown == 0 ? %s : (shown == 1 ? %s : %s)" % SHOWN
 				instead.code = shown.sub(code.replace("shader_type spatial;", "shader_type spatial;\nuniform int shown;"),
-						"int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
+						("" if "#define ZONE_EDGES" in m.shader.code or not middles else WAY_BY_DEPTH) + "int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
 				m.shader = instead
 			U.check("all bodies in the zone", main.renderer.zone_count.x + main.renderer.zone_count.y == BODIES.size(), str(main.renderer.zone_count))
 			for k in BODIES.size():

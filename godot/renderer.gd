@@ -20,7 +20,10 @@ const DIRECT_MARGIN := 0.2      # m: an eye's l off the head's as set_head has i
 const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
 const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader"),
-		preload("res://shaders/zone_balls_turns.gdshader"), preload("res://shaders/zone_cubes_turns.gdshader")]       # of each list of cells (zone_cell_at)
+		preload("res://shaders/zone_balls_turns.gdshader"), preload("res://shaders/zone_cubes_turns.gdshader"),       # of each list of cells (zone_cell_at)
+		preload("res://shaders/zone_balls_middles.gdshader"), preload("res://shaders/zone_cubes_middles.gdshader"), preload("res://shaders/zone_cubes_edges.gdshader"),
+		preload("res://shaders/zone_balls_edges.gdshader")]       # and of the middles of their faces, a near cube's edges and a near ball's outline (ZONE_WALLS)
+const CELL_LISTS := 4
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
 # CUBE_STEPS x CUBE_STEPS squares, the scene's spheres by size
@@ -41,7 +44,7 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
-var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
+var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var scene_mats: Array[ShaderMaterial] = []
@@ -88,6 +91,10 @@ func _setup_materials() -> void:
 		zone_mats[k].set_shader_parameter("zone_cells", foveation.cells_tex)
 		zone_mats[k].set_shader_parameter("zone_ways", foveation.ways_tex)
 		zone_mats[k].set_shader_parameter("zone_halves", foveation.halves_tex)
+		if k >= CELL_LISTS:
+			# (first of all: a pixel of theirs costs next to nothing, and hides what is behind it before that is worked out)
+			zone_mats[k].render_priority = -1
+			zone_mats[k].set_shader_parameter("zone_middles", foveation.middles_tex)
 	foveation.xr = xr
 	ball_mat.shader = BALL_SHADER
 	cube_mat.shader = CUBE_SHADER
@@ -152,9 +159,10 @@ func _ready() -> void:
 		statics.append(mi)
 		play.add_child(mi)
 	_cells_mesh_ = _cells_mesh()
-	for mat in zone_mats:
+	for k in zone_mats.size():
+		var mat := zone_mats[k]
 		var mm := RenderingServer.multimesh_create()
-		RenderingServer.multimesh_allocate_data(mm, int(LAYOUT.CELL_ROOM) / 2 / int(LAYOUT.ZONE_QUADS),
+		RenderingServer.multimesh_allocate_data(mm, (int(LAYOUT.CELL_ROOM) / 2 if k < CELL_LISTS else int(LAYOUT.MIDDLE_ROOM)) / int(LAYOUT.ZONE_QUADS),
 				RenderingServer.MULTIMESH_TRANSFORM_3D, false, false, true)
 		RenderingServer.multimesh_set_mesh(mm, _cells_mesh_.get_rid())
 		_cells_mm.append(mm)
