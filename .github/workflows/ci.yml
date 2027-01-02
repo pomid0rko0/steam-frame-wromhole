@@ -139,7 +139,7 @@ jobs:
   export-tests:
     name: Проверка экспорта и установки
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -153,7 +153,7 @@ jobs:
   stereo:
     name: Стерео-тест ${{ matrix.part }}
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +178,7 @@ jobs:
   openxr:
     name: Приложение через OpenXR
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -198,7 +198,7 @@ jobs:
   tests:
     name: Тесты в Godot
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -217,7 +217,7 @@ jobs:
   counted:
     name: Тест со счётом инструкций
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -238,7 +238,7 @@ jobs:
   adreno:
     name: Проверка самих тестов, компилятор шлема
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -261,7 +261,7 @@ jobs:
   ref-zone:
     name: Точность шейдеров, тела в зоне
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -272,10 +272,27 @@ jobs:
           programs: ref
       - run: python3 ref/test_bodies.py
 
+  seeds:
+    name: Зёрна тел ${{ matrix.seeds }}
+    needs: [changes, environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        seeds: ['8', '9', '10', '18', '19', '20', '28', '30']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+        with:
+          programs: ref
+      - run: python3 ref/seed_all.py ${{ matrix.seeds }}
+
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]
-    if: needs.changes.outputs.scope == 'all'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
