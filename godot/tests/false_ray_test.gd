@@ -345,13 +345,19 @@ func _off(v: int, px: Vector2, about := FREE) -> Array:
 		for b: Array in flight.judge._bodies:
 			var reach: float = b[3] * (1.0 if b[2].is_empty() else 1.7320508)
 			var near := INF
-			for i in ray[0].size() - 1:
+			var next := 0
+			while next < ray[0].size() - 1:
+				var i := next
 				var p: Vector4 = ray[0][i]
+				# (of the rays about it only whether they go through one)
+				next = i + 1 if j == 0 else U.piece_to(ray[1], i, p.distance_to(b[0]) - reach)
 				var way: Vector4 = ray[0][i + 1] - p
 				var t := clampf((b[0] - p).dot(way) / maxf(way.length_squared(), 1e-12), 0.0, 1.0)
 				var past := (p + t * way).distance_to(b[0]) - reach
 				if j > 0:
-					near = minf(near, 0.0 if past < 0.0 else INF)
+					if past < 0.0:
+						near = 0.0
+						break
 					continue
 				var rate := lerpf(part[i], part[i + 1], t)
 				var off := past / maxf(maxf(lerpf(ray[1][i], ray[1][i + 1], t), rate), 0.1)

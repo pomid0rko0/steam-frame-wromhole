@@ -265,6 +265,13 @@ static func lenses_hide(main: Main, mask: MeshInstance3D, reach: float, parts :=
 	main._take_vis_mask()
 
 
+## Along a ray of WormholeSpace.ray, lens its points' ways from its start: the next piece after the i-th that may come to what is gap (m) from that point. Those before it are
+## nearer to the point by the way itself. A ray has thousands of pieces, and asked one by one for each body they took the tests most of their time.
+static func piece_to(lens: Array, i: int, gap: float) -> int:
+	# (less what float32 may have put the points off)
+	return maxi(i + 1, lens.bsearch(lens[i] + gap - 1e-3) - 1)
+
+
 ## A controller tracker with the app's inputs at rest.
 static func controller(tracker_name: StringName) -> XRControllerTracker:
 	var t := XRControllerTracker.new()

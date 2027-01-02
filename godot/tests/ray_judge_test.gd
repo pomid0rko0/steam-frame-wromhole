@@ -257,8 +257,12 @@ func _cpu(judge: RayJudge, d: Vector3) -> Array:
 	for b: Array in judge._bodies:
 		var C: Vector4 = b[0]
 		var reach: float = b[3] * (1.0 if b[2].is_empty() else 1.7320508)
-		for i in ray[0].size() - 1:
+		var next := 0
+		while next < ray[0].size() - 1:
+			var i := next
 			var p: Vector4 = ray[0][i]
+			# (and one that comes no nearer than the nearest so far says nothing new)
+			next = U.piece_to(ray[1], i, p.distance_to(C) - reach - best[0])
 			var way: Vector4 = ray[0][i + 1] - p
 			var len2 := way.length_squared()
 			var t := clampf((C - p).dot(way) / maxf(len2, 1e-12), 0.0, 1.0)

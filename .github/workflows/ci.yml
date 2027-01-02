@@ -12,32 +12,20 @@ defaults:
   run:
     shell: bash
 jobs:
-  same:
-    name: ${{ matrix.what }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [same, clocks]
+  counted:
+    name: Счёт инструкций, проверка картинки в полёте
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
-      - run: |
-          . trial/lists.sh
-          mkdir -p out
-          one() { nix develop -c env HMD=frame SIZE=2160 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=3000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
-          if [ ${{ matrix.what }} = same ]; then
-            # two parts of the whole sample (run 53202293627), the judge as it was there: its logs have to say the same
-            bash trial/scratch.sh
-            one w0 0 $SAMPLE0 4 48 & sleep 5; one w1 1 $SAMPLE1 1 6 &
-          else
-            one w0 0 0:38016:185 0 2 & sleep 5; one w0 0 0:38016:185 1 2 &
-          fi
-          wait
+      # Ubuntu lets no program count even its own. 1: and what the kernel does for it
+      - run: sudo sysctl kernel.perf_event_paranoid=1
+      - run: OUT="$PWD/test-logs" tools/test.sh length_hold
+      - run: OUT="$PWD/test-logs" tools/test.sh ray_judge false_ray bench_pixels watch_cost
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.what }}
-          path: out/
+          name: counted-logs
+          path: test-logs/
