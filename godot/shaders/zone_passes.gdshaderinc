@@ -489,7 +489,8 @@ void main() {
 	bool through = (k == 1 || k == 3) && !spin && q.reach * bends >= 1.0;
 	float all_ = k == 4 ? 0.0 : through ? ZONE_LONGER * goes_on * bends : min(2.0 * half_, 0.5 * GEO_PI * g_prof.y + (c + q.reach) * max(max(to.x - from.x, to.y - from.y), to.z - from.z)) * bends;
 	uint bent = uint(clamp(ceil(0.5 * each_ * all_), 1.0, ZONE_MANY));
-	// (of a body next to the eye the first way to it is one stretch for all spans next to the ray that winds for ever: zone_core)
+	// (of a body next to the eye the first way to it is one stretch for all spans next to the ray that winds for ever: zone_core. So is one some way round from the eye's direction, a tenth of a radian: that decides the cost alone, by spans the
+	// picture is the same: test_bodies.py's SAME has it from nought and from a radian on)
 	bool has_core = core.w >= 0 && k == zone_ray_get(v, uint(core.z), 1u).first && zone_has_core(q, zone_size(i), EYE_FROM(v, q.C), k == 2, theta, wide + 0.1);
 	LOOP for (int s = 0; s < 2; s++) {
 		if (!(s == 0 ? shown.x : shown.y)) continue;
