@@ -328,6 +328,12 @@ bool zone_hides(uint v, vec2 square) {
 	int b0 = int(zone_place_at(max(chi - rad, 0.0), parts, places)), b1 = min(int(zone_place_at(min(chi + rad, GEO_PI), parts, places)), ZONE_BINS - 1);
 	int r0 = int(floor((round_ - turn) / PER_WALL)), r1 = min(int(floor((round_ + turn) / PER_WALL)), r0 + WALL_ROUND - 1);
 	float open_ = v == 0u ? fovp.open.x : fovp.open.y;
+	if (fovp.open.w > 0.5) {
+		// The field lines are on the surface n_x = 0. A ray in its plane, by e and t, comes to that turned by atan(-e_x / t_x), and as far on as the throat's narrowest circle is for that turn at the least. How soon that is for the soonest of the
+		// square's planes: t_x is the largest way from e_x's side next to the one right across to the surface (docs/geometry.md, «Середины»)
+		float off = length(en.yz), to = geo_atan2(dot(vec3(1.0, 0.0, 0.0), cross(en, f1)), f1.x) + (en.x > 0.0 ? GEO_PI : 0.0), past = max(abs(round_ - to - 2.0 * GEO_PI * floor((round_ - to) / (2.0 * GEO_PI) + 0.5)) - turn, 0.0);
+		open_ = min(open_, 0.99 * g_prof2.z * geo_atan2(abs(en.x), off * geo_sincos(min(past, GEO_PI)).y));
+	}
 	LOOP for (int b = b0, side; b <= b1; b++) LOOP for (int r = r0; r <= r1; r++) {
 		if (r == r0) side = zone_core_of(v, uint(b)).w;
 		uint first = ((v * uint(ZONE_BINS) + uint(b)) * uint(WALL_ROUND) + uint(r & WALL_ROUND - 1)) * uint(WALL_ACROSS);

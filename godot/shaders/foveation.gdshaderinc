@@ -46,7 +46,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (foveation.gd's Shows)
 	vec4 room;          // tiles of 8 x 8 texels the buffers have room for, foveation.gd's probe_room, stretches of the bodies' ways; the frame's stamp, for their cells
-	vec4 open;          // how far from each eye (x, y) on the way is sure to be free of all that the floor's texture shows (foveation.gd's _open); z: bodies hide some of it in this frame (ZONE_HIDES)
+	vec4 open;          // how far from each eye (x, y) on the way is sure to be free of all that the floor's texture shows (foveation.gd's _open); z: bodies hide some of it in this frame (ZONE_HIDES), w: the field lines are shown
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {

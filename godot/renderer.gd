@@ -547,6 +547,7 @@ func set_gravity_view(view: int) -> void:
 	gravity_view = clampi(view, 0, GRAVITY_VIEWS.size() - 1)
 	foveation.gravity = gravity_view > 0
 	field_lines.enabled = gravity_view == 2
+	foveation.lines = gravity_view == 2
 	if _warm == 0:
 		_choose_programs(gravity_view == 2)
 	Journal.line("gravity view: ", GRAVITY_VIEWS[gravity_view])

@@ -57,6 +57,7 @@ var probe_room := 28000
 var way_room := int(LAYOUT.WAY_ROOM)
 var worked_out := Callable()        # tests: called on the render thread when the bodies' ways are worked out ("ways"), when it is known which places of theirs to ask about ("cut"), and when what the drawing reads of them is ("cells")
 var gravity := false                # the gravity view's floor (foveation.gdshaderinc's GRAVITY)
+var lines := false                  # and its field lines over that (FieldLines): one may be before a body
 var sample_mats: Array[ShaderMaterial] = []   # the ones that read the texture (fov_sample.gdshaderinc)
 var eyes: SpaceEyes                 # its rows are this frame's: it runs before this
 var xr: XRInterface                 # the picture's size; on the desktop (none) target's
@@ -105,7 +106,7 @@ var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles by what is to be done with them (foveation.gdshaderinc's Tiles)
 var _behind: RID                    # that and what is behind a body next to the eye (its ZoneBehind), as worked out
-var _behind_in: RID                 # and as SORT and NEAR take it
+var _behind_in: RID                 # and as SORT, NEAR and LINE_TILES take it
 var _behind_old := true             # it has more than what the lenses hide, or not that
 var _hidden: RID                    # what the lenses never show (foveation.gdshaderinc's Hidden)
 var _frames: Array[PackedVector2Array] = []   # each eye's picture: its corners' rays, a metre ahead (picture_moved)
@@ -604,7 +605,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				u.add_id(_fills)
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-				u.add_id(_behind_in if kind in ["sort", "near"] else _hidden)
+				u.add_id(_behind_in if kind in ["sort", "near", "line_tiles"] else _hidden)
 			10 when not kind.begins_with("zone_"):
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if kind == "windows" else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				if kind != "windows":
@@ -715,9 +716,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
 	p.append_array([_tiles, probe_room, way_room, _stamp])
-	# (with a body so near that most of a tile may be behind it. A field line may be before it: then all is worked out)
-	var hides := not gravity and bodies > 0 and not _cells_cmd.is_empty() and range(2).any(func(v: int) -> bool: return _by_eye(eyes.rows.slice(20 * v, 20 * v + 20), at_zone, rows[12 * v + 11]))
-	p.append_array([rows[11], rows[23], 1.0 if hides else 0.0, 0.0])
+	# (with a body so near that most of a tile may be behind it. A field line may be before it: where not, zone_hides knows by the last)
+	var hides := bodies > 0 and not _cells_cmd.is_empty() and range(2).any(func(v: int) -> bool: return _by_eye(eyes.rows.slice(20 * v, 20 * v + 20), at_zone, rows[12 * v + 11]))
+	p.append_array([rows[11], rows[23], 1.0 if hides else 0.0, 1.0 if lines else 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
