@@ -1080,18 +1080,15 @@ KEPT = {
     'a ball a turn on': (SHAPES[0], -2.490133047103882, (0.2859309573623856, -0.7668382417951264, -0.5746325769936722), (0.5713683366775513, -2.3142056465148926, -1.8215352296829224, -2.543774366378784), (), 0.2423572987318039, 1.565657312071651, (0.80799057404698, 0.5153237937988588, -0.2856442189087374)),
     # a ball that the ray goes by for ten turns round a narrow throat, each a third of a millimetre nearer, and then into it by a fiftieth of a millimetre, and deeper on each turn after
     'a ball deeper by turns': ((0.097, 1.476, 7.017), 1.7334390878677368, (0.7698266579803983, -0.2562498772804437, 0.5845536049469615), (-0.09479081630706787, 0.018718229606747627, 0.008563308045268059, 1.7618831396102905), (), 0.06188110634684563, 1.5682086255361831, (0.44873071638068385, 0.8685972552481893, -0.21018932501863735)),
+    # next to the ray that winds for ever, the eye and the cube on a fillet: of the three rays of its stretch each came up to the cube's height after another turn, and it was shown 40 cm too soon
+    'a cube after some turns': ((0.477, 7.786, 1.034), -0.8963227868080139, (-0.3668806254863739, 0.7811732888221741, -0.505140483379364), (-0.1751132756471634, 0.36752617359161377, -0.24934811890125275, -0.5963214039802551), (-0.5257400870323181, -0.49755603075027466, -0.3754442036151886, -0.5788583755493164, -0.5793164372444153, 0.24122662842273712, 0.7590163350105286, -0.17348313331604004, -0.503447413444519, -0.31882748007774353, -0.10083124041557312, 0.7966949343681335, -0.366784039756174, 0.769803055581438, -0.522272854632, 0.010187694153465333), 0.05000000074505806, 1.766230750237018, (0.9271896539011266, 0.351199258062199, -0.13030132483733275)),
+    # the eye in the cube a hair under a side by the zone's edge, and a ray that runs along that side: of the two pieces that meet there the one has it come out past its end, and the next before its beginning
+    'out along a side': (SHAPES[8], 4.7616963386535645, (0.4808777868747711, -0.4857133626937866, -0.7299582958221436), (4.626655578613281, -4.40559196472168, -6.63062047958374, 3.0), (0.44691571593284607, 0.4142915904521942, 0.7928611636161804, 0.0, 0.23068708181381226, -0.9096953868865967, 0.34530821442604065, -0.0, -0.8643204569816589, -0.028579166159033775, 0.5021288990974426, 0.0, 0.0, 0.0, 0.0, -1.0), 0.25, 2.0090027229769314, (0.776781595089411, -0.15012139992578954, 0.6116158319658769)),
 }
 
 
-# And what a check that asks at random was at when it found a ray lost that it finds once in some thousands: numpy's PCG64 (its state and increment, and the half of a number that it has kept)
-KEPT_FLOOR = (42587571129137342084605687118932336014, 156641381421378837978861323932146449891, 1, 4206666003)
-KEPT_ROUND = (266329584959705960836315853123858693598, 168635386100685449938534718985723470245, 0, 3568220100)
-
-
-def kept_rng(kept):
-    rng = np.random.Generator(np.random.PCG64())
-    rng.bit_generator.state = dict(bit_generator='PCG64', state=dict(state=kept[0], inc=kept[1]), has_uint32=kept[2], uinteger=kept[3])
-    return rng
+# A ray that was said to be clear of a floor that it goes under before it comes to the body: floor_asked's S, and from el on
+KEPT_ROUND = ((0.051, 4.368, 0.0), 6.906024932861328, (0.38914892077445984, -0.7601259350776672, 0.5203572511672974), (0.06194131448864937, -0.1278081089258194, 0.03588978573679924, 0.9083467721939087), (), 0.09690000116825104, 0.04890098050236702, 3.1128867484806593, (-0.6261772032375507, 0.19602584575992327, 0.754636319510273))
 
 
 def kept_check(S, passes, which):
@@ -1125,6 +1122,25 @@ def asked_again(S, passes, which, *kept):
         why = held_against(S, el, float(c), en, math.cos(a) * t + math.sin(a) * u, not cube, C, E, size, met, point)
         if why:
             wrong.append(f'{which}: chi {c:.9f}, {why}')
+    return wrong
+
+
+def floor_asked(S, passes, which, el, en, C, E, size, lift, chi, across):
+    """Whether what that ray shows, or one of a pixel round it, is said to be clear of a floor that its way goes under before."""
+    en, C, across, E = (np.array(v) for v in (en, C, across, E))
+    off, cube = C[:3] - (C[:3] @ en) * en, E.size > 0
+    t, E = tg.unit(off), E.reshape(4, 4) if cube else np.eye(4)
+    u, by = np.cross(en, t), 1.5 * APART * np.array([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0]])
+    chis, angs = chi + by[:, 0], math.atan2(across @ u, across @ t) + by[:, 1] / math.sin(chi)
+    look = np.r_[math.copysign(1.0, el) * math.cos(chi), math.sin(chi) * (np.array(tg.frame_of(en)) @ across)]
+    got, _ = passes.shown(chis, angs, en, t, u, passes.drawn(*passes.work_out(S, el, en, C, E, size, cube, np.array([*tg.frame_of(look), -look]), 1.0, lift=lift)))
+    wrong = []
+    for c, a, met, may in zip(chis, angs, got, passes.floor.copy()):
+        if np.isfinite(met) and not may:
+            y = Way(S, el, float(c), float(met)).sol(np.linspace(0.0, float(met), 20001))
+            low = float(np.min(S.r(y[0]) * (np.cos(y[2]) * en[2] + np.sin(y[2]) * (math.cos(a) * t + math.sin(a) * u)[2]))) + lift
+            if low < -0.01:
+                wrong.append(f'{which}: chi {c:.9f}: said to be clear of the floor for {met:.3f} m, and goes {-low:.4f} m under it')
     return wrong
 
 
@@ -2178,14 +2194,15 @@ SPOILT = [
      lambda S, passes, rng: kept_check(S, passes, 'right across')),
     ('the nearer way out of two by less than the third power', SHAPES[8], 'zone_face', 'lessThan(s3, vec3(2.2)));', 'bvec3(false));', lambda S, passes, rng: kept_check(S, passes, 'two ways out')),
     ('a dark edge as wide as the middle ray of its stretch has it', SHAPES[6], 'zone_cell', 'goes = q1.xyz + 2.0 * x * q2.xyz;', 'goes = q1.xyz;', lambda S, passes, rng: seeded_case(S, passes, 6, 352, 9)),
-    ('rays of one stretch of a fillet each from another turn', (0.477, 7.786, 1.034), 'zone_passes', '(leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, hair', '(false || zone_round_eye(i, to_eye_, hair', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_FLOOR))[0]),
-    ('a body come to as far round as its stretch is for, and not a whole turn on', (0.051, 4.368, 0.0), 'zone_passes', 'if (more.x <= more.y) comes', 'if (false) comes', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_ROUND))[0]),
+    ('rays of one stretch of a fillet each from another turn', (0.477, 7.786, 1.034), 'zone_passes', '(leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, hair', '(false || zone_round_eye(i, to_eye_, hair', lambda S, passes, rng: kept_check(S, passes, 'a cube after some turns')),
+    ('a body come to as far round as its stretch is for, and not a whole turn on', KEPT_ROUND[0], 'zone_passes', 'if (more.x <= more.y) comes', 'if (false) comes', lambda S, passes, rng: floor_asked(S, passes, 'a whole turn on', *KEPT_ROUND[1:])),
     ('a whole turn on the cylinder taken for none', SHAPES[0], 'zone_passes', '(!winds || first_ || known && first_turn + float(nth) < 0.5) && max(', 'max(', lambda S, passes, rng: kept_check(S, passes, 'a ball a turn on')),
     ('a piece of the way that bends back to its own side before it begins', SHAPES[3], 'zone_passes', '|| leg && z.passes && g_prof2.w > 0.0 ? 2.0', '? 2.0', lambda S, passes, rng: seeded_case(S, passes, 3, 467, 20)),
     ("a ball's rim by how its way goes off the space", (0.128, 0.614, 0.112), 'zone_cell', 'ZONE_CUBE(size) ? 0.0 : n_off * dot(d, N)', '0.0', lambda S, passes, rng: seeded_case(S, passes, 16, 375, 28)),
     ('three rays of a stretch that are not agreed on whether it begins at the eye', SHAPES[4], 'zone_passes', 'zone_round_eye(i, to_eye_, hair_off));', 'zone_round_eye(i, to_eye_, far_side / parts / 1024.0));', lambda S, passes, rng: kept_check(S, passes, 'beside a cube')),
     ('two cells of a body right ahead that end short of the line between them', SHAPES[1], 'zone_cell', 'float side = min(past / max(sc.x, 1e-9), 0.1);', 'float side = -40.0 * min(past / max(sc.x, 1e-9), 0.1);', picture_checks),
-    ('a way out of a body that is before a piece of the way begins left to nobody', SHAPES[10], 'zone_face', 'return s <= 1.1 && (inside ||', 'return s <= 1.1 && !inside && (false ||', lambda S, passes, rng: joint_checks(S, passes, np.random.default_rng([10, 0, 13])) + joint_checks(S, passes, rng)),
+    ('a way out of a body that is before a piece of the way begins left to nobody', SHAPES[8], 'zone_face', 'return s <= 1.1 && (inside ||', 'return s <= 1.1 && !inside && (false ||', lambda S, passes, rng: kept_check(S, passes, 'out along a side')),
+    ('the same by a cell of the picture', SHAPES[0], 'zone_cell', 'last || within && began ||', 'last ||', 'near || within && began;', 'near;', lambda S, passes, rng: kept_check(S, passes, 'out along a side by a cell')),
     ("a ray that but touches the zone left to a piece that begins too far on", SHAPES[4], 'zone_cell', 'past_out < max(over, sqrt(0.2 * g_prof.y * wide))', 'past_out < over', lambda S, passes, rng: joint_checks(S, passes, np.random.default_rng([4, 0, 13]))),
     ('the outer rays of a span taken to lie at its ends, which they keep off', SHAPES[7], 'zone_passes', 'abs(span.x - parted) < 4e-6 ? by : 2e-4, 1.0 - (abs(span.y - parted) < 4e-6 ? by : 2e-4)', 'by, 1.0 - by', lambda S, passes, rng: seeded_case(S, passes, 7, 560, 28)),
     ('a face aslant by the third power half way on alone', (0.477, 7.786, 1.034), 'zone_face', 'vec3 again = geo_comes(near * b0 - size, near * b1, near * (a2 + clamp(to3, 0.0, 1.1) * a3));', 'vec3 again = to3;', lambda S, passes, rng: kept_check(S, passes, 'a face aslant')),

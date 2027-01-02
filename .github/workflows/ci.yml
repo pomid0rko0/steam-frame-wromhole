@@ -280,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seeds: ['faults.py 0/8', 'faults.py 1/8', 'faults.py 2/8', 'faults.py 3/8', 'faults.py 4/8', 'faults.py 5/8', 'faults.py 6/8', 'faults.py 7/8', 'along.py 34 1 400 in', 'along.py 34 10 400 in', 'along.py 34 8 400 in', 'along.py 34 6 400 in', 'along.py 34 0 400 in', 'along.py cells 1 400 in', 'along.py cells 10 400 in', 'along.py cells 8 400 in', 'along.py cells 6 400 in', 'along.py cells 0 400 in']
+        seeds: ['faults.py 0/8', 'faults.py 1/8', 'faults.py 2/8', 'faults.py 3/8', 'faults.py 4/8', 'faults.py 5/8', 'faults.py 6/8', 'faults.py 7/8', 'along.py cells 0 300 in 11', 'along.py cells 0 300 in 12', 'along.py cells 0 300 in 13', 'along.py cells 8 300 in 11', 'along.py cells 8 300 in 12', 'along.py cells 3 300 in 11', 'along.py cells 4 300 in 11', 'along.py cells 2 300 in 11']
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment

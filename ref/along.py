@@ -18,6 +18,7 @@ def scene(S,rng):
 for q in sys.argv[2].split(','):
     s=tb.SHAPES[int(q)]; S=tb.space(s); up=app.uploads([(s[0],s[1]+.5*s[2],s[1])])[0]; mk=lambda *sp: tb.Pixels(moderngl.create_standalone_context(backend='egl',require=430),up,*sp); G,B=mk(),mk(spoilt); rng=np.random.default_rng([int(q),len(k),5]); t0=time.time(); ask=cand=used=0
     for j in range(int(sys.argv[3])):
+        rng=np.random.default_rng([int(q),len(k),j,int(sys.argv[5])])
         el,en,C,E,size,cube,m,eye=scene(S,rng); g=float(tb.outside(False,eye[None],C,E,size)[0]); off=C[:3]-(C[:3]@en)*en
         if np.linalg.norm(off)<1e-3 or (g<0)!=(where_=='in') or abs(g)<2e-6: continue
         used+=1; t=tg.unit(off); u=np.cross(en,t); side=math.copysign(1,el); out_=np.r_[float(S.dr(el))*en,float(S.dw(el))]*side; n3=np.array([E[m]@out_,E[m]@np.r_[t,0.],E[m]@np.r_[u,0.]]); n3/=np.linalg.norm(n3)
@@ -30,9 +31,9 @@ for q in sys.argv[2].split(','):
             p,w=r; fa,fb=np.isfinite(p),np.isfinite(w); d=np.flatnonzero((fa!=fb)|(fa&fb&(np.abs(np.where(fa,p,0)-np.where(fb,w,0))>1e-3+2e-3*np.where(fa,p,0)))); ask+=len(c); cand+=len(d)
             for i in rng.permutation(d)[:8]:
                 kept=(float(el),T_(en),T_(C),T_(E),float(size),float(c[i]),T_(math.cos(a[i])*t+math.sin(a[i])*u)); wb=tb.asked_again(S,B,'x',*kept)
-                wg=tb.asked_again(S,G,'x',*kept); print('   differs',q,'scene',j,'whole %.5f'%p[i],wg[:2],'spoilt %.5f'%w[i],wb[:2],flush=True); pickle.dump((s,*kept),open(f'/tmp/dif{k}_{q}_{j}.pkl','wb'))
+                wg=tb.asked_again(S,G,'x',*kept); print('   differs',q,'scene',j,'whole %.5f'%p[i],wg[:2],'spoilt %.5f'%w[i],wb[:2],flush=True); held=lambda w: [x for x in w if 'missed' in x or 'off the body' in x]; wb,wg=held(wb),held(wg); pickle.dump((s,*kept),open(f'/tmp/dif{k}_{q}_{j}_{cand}_{i}.pkl','wb'))
                 if not wb or wg: continue
-                found+=1; print('FOUND',q,s,'scene',j,len(wb),wb[0],'whole %.4f spoilt %.4f'%(p[i],w[i]),flush=True); pickle.dump((s,*kept),open(f'/tmp/ray{k}_{found}.pkl','wb')); break
+                found+=1; print('KEPT',repr((s,*kept)),flush=True); print('FOUND',q,s,'scene',j,len(wb),wb[0],'whole %.4f spoilt %.4f'%(p[i],w[i]),flush=True); pickle.dump((s,*kept),open(f'/tmp/ray{k}_{found}.pkl','wb')); break
         if found>=3: break
     print(q,s,'scenes',used,'rays',ask,'differ',cand,'found',found,'%.0f s'%(time.time()-t0),flush=True)
     if found>=3: break
