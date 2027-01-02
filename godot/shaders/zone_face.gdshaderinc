@@ -78,3 +78,23 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec2 metres, vec3 near, float si
 	s += from;
 	return there;
 }
+// The light where a ray going along d enters it at p, n out of its face there: n . sun, n . up and n . toward the eye, by what of each is along the space (zone_colour). All by its axes, C its centre. l: for the light there is
+vec3 zone_face_lit(vec4 n, vec4 p, vec4 d, mat4 axes, vec4 C, out float l) {
+	vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z), N = zone_normal(p, vec4(C.xyz, 0.0) * axes, C.w, w);
+	l = zone_l(C.w + dot(p, w));
+	vec4 sun = look_sun4(l) * axes;
+	sun *= inversesqrt(max(dot(sun, sun), 1e-6));
+	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N);
+	return inversesqrt(max(1.0 - n_off * n_off, 1e-6)) * vec3(inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off), inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off),
+			-inversesqrt(dot(d, d)) * dot(n, d));
+}
+// How much of its light a cube's dark edges leave at a place of a face, on, by the half cube; dx, dy: how that goes from pixel to pixel. Mixed over a pixel, as wide across either pair of edges as it is on the face. (1.27: a
+// square's width, the mean of all ways across it, to the circle's)
+float zone_face_dark(vec2 on, vec2 dx, vec2 dy) {
+	vec2 edge = clamp((0.96 - abs(on)) / max(1.27 * sqrt(dx * dx + dy * dy), vec2(1e-5)) + 0.5, 0.0, 1.0);
+	return mix(0.45, 1.0, min(edge.x, edge.y));
+}
+// The two of three numbers that are along the face across that axis
+vec2 zone_face_along(vec3 p, int axis) { return axis == 0 ? p.yz : (axis == 1 ? p.xz : p.xy); }
+// and how the place goes on it if the way goes by g there, and the ray along d
+vec2 zone_face_goes(vec3 g, vec3 d, int axis) { return zone_face_along(g - g[axis] / d[axis] * d, axis); }

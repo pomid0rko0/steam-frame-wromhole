@@ -112,15 +112,12 @@ void vertex() {
 			// (by the pieces of the way, as the cells; and nothing of the camera's near plane, as they have it: zone_bodies.gdshaderinc)
 			POSITION.z = min(POSITION.z, POSITION.w) - POSITION.w * texelFetch(zone_ways, row + ivec2(4, 0), 0).w * (1.5 / 16777216.0);
 #ifdef ZONE_CUBE_MIDDLES
-			vec4 n4 = vec4(0.0), N = zone_normal(p, vec4(C.xyz, 0.0) * axes, C.w, w), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
+			vec4 n4 = vec4(0.0);
 			n4[axis] = up_;
-			float l = zone_l(C.w + dot(p, w)), n_off = dot(n4, N), per_ = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
-			vec4 sun = look_sun4(l) * axes;
-			sun *= inversesqrt(max(dot(sun, sun), 1e-6));
-			float sun_off = dot(sun, N), up_off = dot(up, N);
-			v_lit = per_ * vec3(inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n4, sun) - n_off * sun_off), inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n4, up) - n_off * up_off), -inversesqrt(dot(d, d)) * dot(n4, d));
+			float l;
+			v_lit = zone_face_lit(n4, p, d, axes, C, l);
 			v_own = zone_body[i + 1].yzw;
-			v_on = (axis == 0 ? p.yz : axis == 1 ? p.xz : p.xy) / size;
+			v_on = zone_face_along(p.xyz, axis) / size;
 			vec3 low, high;
 			look_ambient(l, low, high);
 			v_low = low * zone_body[i + 1].yzw;
@@ -145,27 +142,18 @@ void fragment() {
 	int axis;
 	if (!zone_face_meets(v_a0.xyz, v_a1.xyz, v_a2.xyz, v_metres, v_near, size, s, axis)) discard;
 	vec4 p = v_a0 + s * (v_a1 + s * v_a2), d = v_a1 + 2.0 * s * v_a2;
-	vec2 on = axis == 0 ? p.yz : axis == 1 ? p.xz : p.xy;
-	// its dark edges, as above, by how the place goes on the face from pixel to pixel
-	vec3 gx = dFdx(v_a0.xyz) + s * (dFdx(v_a1.xyz) + s * dFdx(v_a2.xyz)), gy = dFdy(v_a0.xyz) + s * (dFdy(v_a1.xyz) + s * dFdy(v_a2.xyz)), back = d.xyz / d[axis];
-	gx -= gx[axis] * back;
-	gy -= gy[axis] * back;
-	vec2 dx = axis == 0 ? gx.yz : axis == 1 ? gx.xz : gx.xy, dy = axis == 0 ? gy.yz : axis == 1 ? gy.xz : gy.xy, edge = clamp((0.96 * size - abs(on)) / max(1.27 * sqrt(dx * dx + dy * dy), vec2(1e-5 * size)) + 0.5, 0.0, 1.0);
-	mat4 axes = mat4(zone_body[v_row + 2], zone_body[v_row + 3], zone_body[v_row + 4], zone_body[v_row + 5]);
-	vec4 C = zone_body[v_row], w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), n4 = vec4(0.0), N = zone_normal(p, vec4(C.xyz, 0.0) * axes, C.w, w), up = vec4(axes[0].z, axes[1].z, axes[2].z, axes[3].z);
+	// (its dark edges by how the place goes on the face from pixel to pixel)
+	vec3 gx = dFdx(v_a0.xyz) + s * (dFdx(v_a1.xyz) + s * dFdx(v_a2.xyz)), gy = dFdy(v_a0.xyz) + s * (dFdy(v_a1.xyz) + s * dFdy(v_a2.xyz));
+	vec4 n4 = vec4(0.0);
 	n4[axis] = p[axis] < 0.0 ? -1.0 : 1.0;
-	float l = zone_l(C.w + dot(p, w)), n_off = dot(n4, N), per_ = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
-	vec4 sun = look_sun4(l) * axes;
-	sun *= inversesqrt(max(dot(sun, sun), 1e-6));
-	float sun_off = dot(sun, N), up_off = dot(up, N);
+	float l;
+	vec3 lit = zone_face_lit(n4, p, d, mat4(zone_body[v_row + 2], zone_body[v_row + 3], zone_body[v_row + 4], zone_body[v_row + 5]), zone_body[v_row], l);
 	way = v_metres.x + s * v_metres.y;
-	colour = mix(0.45, 1.0, min(edge.x, edge.y)) * look_body(zone_body[v_row + 1].yzw, per_ * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n4, sun) - n_off * sun_off), per_ * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n4, up) - n_off * up_off), -inversesqrt(dot(d, d)) * dot(n4, d), l);
+	colour = zone_face_dark(zone_face_along(p.xyz, axis) / size, zone_face_goes(gx, d.xyz, axis) / size, zone_face_goes(gy, d.xyz, axis) / size) * look_body(zone_body[v_row + 1].yzw, lit.x, lit.y, lit.z, l);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way) - v_piece * (1.5 / 16777216.0);
 #elif defined(ZONE_CUBE_MIDDLES)
-	// (the dark edges as zone_colour has them: mixed over a pixel, as wide across either pair as it is on the face; 1.27: a square's width, the mean of all ways across it, to the circle's)
-	vec2 dx = dFdx(v_on), dy = dFdy(v_on), edge = clamp((0.96 - abs(v_on)) / max(1.27 * sqrt(dx * dx + dy * dy), vec2(1e-5)) + 0.5, 0.0, 1.0);
-	colour = mix(0.45, 1.0, min(edge.x, edge.y)) * look_lit(v_low, v_high, v_own, v_lit.x, v_lit.y, v_lit.z);
+	colour = zone_face_dark(v_on, dFdx(v_on), dFdy(v_on)) * look_lit(v_low, v_high, v_own, v_lit.x, v_lit.y, v_lit.z);
 #else
 	vec4 w = vec4(0.0, 0.0, 0.0, 1.0), p = v_p * (v_own.w * inversesqrt(dot(v_p, v_p))), N = zone_normal(p, v_c, v_w, w), n = p / v_own.w, up = vec4(0.0, 0.0, 1.0, 0.0);
 	float l = zone_l(v_w + p.w), n_off = dot(n, N), per_ = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
