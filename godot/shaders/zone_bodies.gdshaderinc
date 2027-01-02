@@ -32,7 +32,7 @@ varying flat uvec4 v_h6;        // and what v_h01's slopes are shares of with it
 varying flat vec4 v_side;
 varying flat uvec4 v_en_w;
 varying flat uvec4 v_c;         // where the body's centre is: that off w's axis, half floats; how high up, z, and up w
-varying flat uvec4 v_goes;      // zone_goes' at and by, half floats; to where nothing of the floor's texture is before the body (Foveation._open)
+varying flat uvec3 v_goes;      // zone_goes' by, half floats; to where nothing of the floor's texture is before the body (Foveation._open)
 varying flat uvec4 v_light;     // up, a unit vector; its colour's red and green, two half floats; zone_round, its half float below nought if the body is on the other side
 varying flat uvec4 v_suns;      // the directions to universe A's sun and to B's, unit vectors
 
@@ -95,9 +95,8 @@ void vertex() {
 			if ((floatBitsToUint(all_.x + all_.y + all_.z + all_.w) & 0x7fffffffu) > floatBitsToUint(ZONE_SOUND)) POSITION = vec4(2.0, 2.0, 0.0, 1.0);
 			v_h01 = zone_pack_slope(slope, h1);
 			v_h23 = zone_pack(h2, h3);
-			vec3 goes_at, goes_by;
-			zone_spread(reach, v_spin, v_q1, v_q2, zone_second(v_h01), zone_first(v_h23), goes_at, goes_by);
-			v_goes = uvec4(packHalf2x16(goes_at.xy), packHalf2x16(goes_by.xy), packHalf2x16(vec2(goes_at.z, goes_by.z)), floatBitsToUint(texelFetch(fov_warp, ivec2(2, v), 0).w));
+			vec3 goes_by = zone_spread(reach, v_spin, zone_second(v_h01), zone_first(v_h23));
+			v_goes = uvec3(packHalf2x16(goes_by.xy), packHalf2x16(vec2(goes_by.z, 0.0)), floatBitsToUint(texelFetch(fov_warp, ivec2(2, v), 0).w));
 			vec4 c = vec4(C.xyz, 0.0) * axes;
 			v_c = uvec4(packHalf2x16(c.xy), packHalf2x16(c.zw), floatBitsToUint(C.z), floatBitsToUint(C.w));
 			v_h45 = zone_pack(h4, h5);
@@ -115,13 +114,14 @@ void vertex() {
 void fragment() {
 	// (zone_axes: a ball's are these themselves)
 	bool cube = ZONE_CUBE(v_along.y);
+	vec3 goes_at;
 	vec4 p, d, spread, en = cube ? zone_first_unit(v_en_w) : vec4(1.0, 0.0, 0.0, 0.0), w4 = cube ? zone_second_unit(v_en_w) : vec4(0.0, 0.0, 0.0, 1.0), across = cube ? v_t : vec4(0.0, v_t.yz, 0.0),
 			side = cube ? v_side : vec4(0.0, v_span.w, 0.0, 0.0), c = cube ? zone_first(v_c) : vec4(unpackHalf2x16(v_c.x), 0.0, 0.0);
 	bool within = abs(v_along.y) > 0.5 * ZONE_WITHIN;
 	vec2 blue_slope = unpackHalf2x16(v_h6.z);
 	float way, turn, place, size = v_along.y - (within ? sign(v_along.y) * ZONE_WITHIN : 0.0), pixel = 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x);
 	if (!zone_pixel(across, v_along.x, v_span, uintBitsToFloat(v_h6.w), v_spin, v_q0, v_q1, v_q2, zone_slope(v_h01, blue_slope.y), zone_second(v_h01), zone_first(v_h23), zone_second(v_h23), zone_first(v_h45), zone_second(v_h45),
-			zone_first(v_h6.xyxy), size, within, en, side, c, uintBitsToFloat(v_c.w), w4, pixel, p, d, way, turn, place, spread)) discard;
+			zone_first(v_h6.xyxy), size, within, en, side, c, uintBitsToFloat(v_c.w), w4, pixel, p, d, way, turn, place, spread, goes_at)) discard;
 	vec4 up = zone_first_unit(v_light);
 	// (the floor hides what is under it; and what else it does, its texture tells)
 	if (g_lift + uintBitsToFloat(v_c.z) + dot(p, up) < 0.0) discard;
@@ -131,7 +131,7 @@ void fragment() {
 	// (a line may be before what nothing else in the texture is)
 	{
 #else
-	if (way > uintBitsToFloat(v_goes.w)) {
+	if (way > uintBitsToFloat(v_goes.z)) {
 #endif
 		// Where the ray's own way tells whether it goes under the floor before, the texture is not asked: with foveation a texel is many pixels, and far repeats thinner than one stood over the floor.
 		// (To the eye's other side the way goes round the other way)
@@ -142,11 +142,10 @@ void fragment() {
 		bvec2 hidden = behind(FRAGCOORD.xy, int(VIEW_INDEX), way, line);
 		if (hidden.x || hidden.y && floor_ == 1) discard;
 	}
-	vec2 goes = unpackHalf2x16(v_goes.x), goes_by = unpackHalf2x16(v_goes.y), goes_z = unpackHalf2x16(v_goes.z);
 	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
 	// (a pixel takes less the farther off the picture's middle: by the cosine across to there, by its square along)
 	vec3 colour = zone_colour(vec3(unpackHalf2x16(v_light.z), blue_slope.x), size, p, d, c, uintBitsToFloat(v_c.w), up, w4, v_suns, en, t,
-			zone_goes(vec3(goes, goes_z.x), vec3(goes_by, goes_z.y), place, turn, spread), pixel * -ray.z * sqrt(-ray.z));
+			zone_goes(goes_at, vec3(unpackHalf2x16(v_goes.x), unpackHalf2x16(v_goes.y).x), place, turn, spread), pixel * -ray.z * sqrt(-ray.z));
 #ifdef LINES
 	colour = colour * (1.0 - line.a) + line.rgb;
 #endif

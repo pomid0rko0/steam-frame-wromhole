@@ -82,6 +82,9 @@ ZonePath zone_way(float el, vec3 eye, vec3 en, float chi) {
 	return zone_path(el, eye, lensed, ca, sa, b, gap, sigma);
 }
 
+// From how high up w the places on a fillet and on the cylinder are told (nought, or how high up that begins: ZONE_WAYS). Tens of metres along a cylinder the last digit of a place is two thousandths of a millimetre, and the powers of a part of the way
+// of a centimetre made twenty times as much of that
+float zone_up = 0.0;
 // Where the ray is at x of its fillet k (1 or 3): the point p, its rate along the way per unit of x,
 // and (psi, len) from the eye.
 void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec2 way) {
@@ -114,7 +117,7 @@ void zone_leg_point(ZonePath z, int k, float x, out vec3 p, out vec3 dp, out vec
 	float cu = sqrt(max(1.0 - u, 0.0));
 	float st = 2.0 * se.x * cu, ct = 1.0 - 2.0 * u;
 	vec2 sc = geo_sincos(way.x);
-	p = vec3(r * sc.yx, sd * (g_prof.z + R * (st - geo_sin(g_prof2.w))));
+	p = vec3(r * sc.yx, sd * g_prof.z - zone_up + sd * R * (st - geo_sin(g_prof2.w)));
 	float turn = r * 2.0 * geo_F(z.g.b, u).x;
 	dp = vec3(go * 4.0 * R * se.x * se.y * sc.yx + turn * vec2(-sc.x, sc.y), go * sd * ct * 2.0 * R * se.y / cu);
 }
@@ -130,7 +133,7 @@ void zone_point(ZonePath z, int k, float s, out vec3 p, out vec3 dp, out float l
 		zone_turned = way.x;
 	} else if (k == 2) {
 		vec2 sc = geo_sincos(z.at2.x + s * z.cyl.x);
-		p = vec3(g_prof.x * sc.yx, z.l2 + z.dl2 * s);
+		p = vec3(g_prof.x * sc.yx, z.l2 - zone_up + z.dl2 * s);
 		dp = vec3(g_prof.x * z.cyl.x * vec2(-sc.x, sc.y), z.dl2);
 		len = z.at2.y + s * z.cyl.y;
 	} else {

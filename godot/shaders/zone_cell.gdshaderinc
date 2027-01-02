@@ -104,7 +104,8 @@ const float ZONE_BEHIND = 1.2e-5;   // a metre: two steps of a depth of 24 bits 
 float zone_near(float way, float pixel) { return clamp(0.1 * pixel * min(way, g_prof.x), 2e-6, ZONE_ON); }
 // Whether a point on the way next to a body is on this piece: 0; or how much farther on, by d's measure, the piece begins; or below 0. p from the body's centre, that c off w's axis (w by the
 // body's axes) and up along it. piece: the side of w a fillet or a flat universe is on, 0 of the cylinder; 1 in the zone's outer circle, -1 out of it, 0 of the cylinder; and in a flat
-// universe -1 for what goes there, 1 for what comes from there, 0 past the zone.
+// universe -1 for what goes there, 1 for what comes from there, 0 past the zone. So of a fillet whose rays go over a crease: what is known of their way goes on past that as the throat bends on this side of it, and that is back: some way on it was on the piece again,
+// by place, and a ball was shown there, a centimetre off its ray
 // By the point itself: how far on the way each piece ends goes as no parabola of the rays does. Two pieces have that point by two sets of numbers, a little apart. So past where they meet each is asked for
 // some more, and a ray that goes into the body deeper than the two are apart is on the one or on the other as long as that is no more than what they are asked for (docs/geometry.md, «Стыки участков»;
 // ref/test_bodies.py measures it). It goes as how far apart two pixels' rays are there, wide, and not as how far on the way they are
@@ -402,7 +403,7 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 // span's middle, one over half its width, and how far the body's centre is off the eye's direction. The stretch's records (zone_passes.gdshaderinc) q0, q1, q2 and in half
 // floats h0 to h6, and spin. The body: size, by its axes the eye's direction en, the centre's part off that, side, and w
 bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, vec4 q1, vec4 q2, vec4 h0, vec4 h1, vec4 h2, vec4 h3, vec4 h4, vec4 h5, vec4 h6,
-		float size, bool within, vec4 en, vec4 side, vec4 c, float up, vec4 w, float pixel, out vec4 p, out vec4 d, out float way, out float turn, out float place, out vec4 spread) {
+		float size, bool within, vec4 en, vec4 side, vec4 c, float up, vec4 w, float pixel, out vec4 p, out vec4 d, out float way, out float turn, out float place, out vec4 spread, out vec3 goes) {
 	float off2 = dot(t, t), off = sqrt(off2), sn = (off * span.x - along * span.y) * inversesqrt(off2 + along * along), x = sn * (1.0 + 0.166666667 * sn * sn) * span.z;
 	if (abs(x) > most) return false;
 	x = clamp(x, -1.0, 1.0);
@@ -426,7 +427,7 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 	spread = vec4(spin.x > 0.0 ? 0.0 : spin.z + 2.0 * x * spin.w, spread.y, vec2(span.w + at.y, b1.y) * sqrt(1.0 + along * along / max(off2, GEO_TINY20)));
 	vec3 b3 = spin.x > 0.0 ? vec3(0.0) : vec3(h5.w, h6.w, h3.w);
 	// (its length, and that of a turn more by how it is along the throat)
-	vec3 goes = q1.xyz + 2.0 * x * q2.xyz;
+	goes = q1.xyz + 2.0 * x * q2.xyz;
 	float far = max(length(goes), 1e-6);
 	return zone_cell(size, within, a0, b1.x * en + b1.y * t + b1.z * w, b2.x * en + b2.y * t + b2.z * w, b3.x * en + b3.y * t + b3.z * w, vec4(at.w, from, up, b1.w), h4.w, spin.x > 0.0 ? 0.0 : spin.y + x * (spin.z + x * spin.w), spin.x < 0.0 ? -8192.0 - spin.x : 1e9, c, w, h6.xyz, pixel, packHalf2x16(pixel * abs(spread.y) * vec2(far, goes.z * spread.x / far)), p, d, way, turn, place);
 }
@@ -435,12 +436,9 @@ bool zone_pixel(vec4 t, float along, vec4 span, float most, vec4 spin, vec4 q0, 
 vec4 zone_goes(vec3 at, vec3 by, float place, float turn, vec4 spread) {
 	return vec4(spread.y * (at + place * by + vec3(0.0, 0.0, turn * spread.x)), spread.z + place * spread.w);
 }
-// zone_goes' at and by, of the middle one of the rays of a stretch that come by the body: over those they change by little. (Of one that spins that is nought: x goes through its part of the turn many times)
-void zone_spread(vec4 reach, vec4 spin, vec4 q1, vec4 q2, vec4 h1, vec4 h2, out vec3 at, out vec3 by) {
-	float x2 = spin.x > 0.0 ? 0.0 : reach.x + reach.y;
-	at = (q1 + x2 * q2).xyz;
-	by = (h1 + x2 * h2).xyz;
-}
+// zone_goes' by, of the middle one of the rays of a stretch that come by the body: over those it changes by little. (at, which zone_pixel has of its own ray, may by a quarter, next to the axis: with that of the middle one too a cube's dark edge was that much
+// narrower. Of one that spins that is nought: x goes through its part of the turn many times)
+vec3 zone_spread(vec4 reach, vec4 spin, vec4 h1, vec4 h2) { return (h1 + (spin.x > 0.0 ? 0.0 : reach.x + reach.y) * h2).xyz; }
 // The colour of a body, own, size as zone_meets has it, where a ray going along d enters it at p from its centre, c off w's axis and high up it. up, w and the suns of universe A
 // and of B (zone_pack_unit) by its axes, en and t the ray's (zone_pixel); goes: how that point goes with it a radian (zone_spread), pixel: how wide one is there, radians
 vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 up, vec4 w, uvec4 suns, vec4 en, vec4 t, vec4 goes, float pixel) {
@@ -479,9 +477,10 @@ vec3 zone_colour(vec3 own, float size, vec4 p, vec4 d, vec4 c, float high, vec4 
 		sun *= inversesqrt(max(dot(sun, sun), 1e-6));
 		look_ambient(l, horizon, zenith);
 	}
-	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
+	// (How a way goes is along the space but for what its powers are off. Many turns round a throat narrower than the ball that is a twentieth, and by as much of n off it a ball's rim was seven of 255 darker. A cube is flat, and its rim as wide as a face)
+	float n_off = dot(n, N), sun_off = dot(sun, N), up_off = dot(up, N), per = inversesqrt(max(1.0 - n_off * n_off, 1e-6)), d_off = ZONE_CUBE(size) ? 0.0 : n_off * dot(d, N);
 	return dark * look_lit(own * horizon, own * zenith, own, per * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off),
-			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * dot(n, d));
+			per * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per * inversesqrt(dot(d, d)) * (dot(n, d) - d_off));
 }
 uniform float view_far = 4000.0;   // m, Main.FAR
 // Multiply (clip.x, clip.y, 1) by this matrix for the ray from the eye in camera space.
