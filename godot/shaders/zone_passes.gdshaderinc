@@ -9,6 +9,7 @@
 //     the span do,
 //   ZONE_WAYS takes three ways of each stretch next to the body, each a parabola, by whose powers any of its rays goes there,
 //   ZONE_WALLS notes where in the picture every ray surely comes into a body, and by how many metres on,
+//   ZONE_HIDES by those walls notes what of the floor's texture is behind a body next to the eye;
 //   ZONE_CELLS cuts what the stretch may show of the body, and no other is surely before, into cells: pieces of a ring of the picture round the eye's direction.
 // zone_bodies.gdshaderinc draws those. A pixel finds its own ray's way by the body, and a short closed calculation where that enters the body
 // (zone_cell.gdshaderinc).
@@ -42,7 +43,7 @@ layout(set = 0, binding = 12, std430) buffer ZoneNears {
 // eye's direction. And in the fourth row how far it has turned at the least when it comes to the body, in y at the most, and in w by how much the piece ends short of the body, or on the cylinder, which has no end
 // there, the share of a step along it that the way is further off by)
 layout(set = 0, binding = 18, std430) buffer ZoneWays { vec4 ways[]; };
-#if defined(ZONE_RAYS) || defined(ZONE_WALLS) || defined(ZONE_CELLS)
+#if defined(ZONE_RAYS) || defined(ZONE_WALLS) || defined(ZONE_CELLS) || defined(ZONE_HIDES)
 // By how many metres on every ray of a place of the picture has surely come into some body (ZONE_WALLS), for ZONE_CELLS to leave out what comes only after that: of each eye, span, place round the eye's
 // direction and part of the span, as 0x7f800000, infinity's bits, less those of that number: so nought is that there is none. OUT_OF_PICTURE is less infinity: a place no pixel is in (ZONE_RAYS)
 layout(set = 0, binding = 20, std430) buffer ZoneWalls { uint walls[2u * uint(ZONE_BINS) * uint(WALL_ROUND) * uint(WALL_ACROSS)]; };
@@ -249,6 +250,42 @@ void main() {
 	}
 }
 
+#elif defined(ZONE_HIDES)
+// Of each square of the lenses' mask (Hidden), whether they hide it or a wall does, before all that the floor's texture shows: nothing of that is worked out there. An invocation a square
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 27, std430) buffer ZoneBehind { uint behind[2u * uint(HIDDEN_SIDE * HIDDEN_SIDE) / 32u]; };
+float zone_place_at(float chi, vec2 parts, vec4 k) {
+	vec2 at = chi < parts.y ? k.xy : k.zw;
+	return at.x + at.y * zone_fold(chi - parts.x);
+}
+bool zone_hides(uint v, vec2 square) {
+	float half_ = HIDDEN_REACH / float(HIDDEN_SIDE);
+	vec2 at = half_ * (2.0 * square + 1.0) - HIDDEN_REACH;
+	// A cone round all of it: between which angles off the eye's direction that is, and how far round it
+	float off = inversesqrt(1.0 + dot(at, at)), rad = 1.45 * half_ * off;
+	vec4 D = off * (at.x * EYE(1, v) + at.y * EYE(2, v) - EYE(3, v));
+	vec3 en = EYE(0, v).yzw, f1 = WALLS_FROM(en);
+	float across = length(D.yzw), chi = geo_atan2(across, EYE(0, v).x < 0.0 ? -D.x : D.x), turn = across > 1.1 * rad ? 1.01 * geo_asin(rad / across) : GEO_PI, round_ = geo_atan2(dot(D.yzw, cross(en, f1)), dot(D.yzw, f1));
+	vec2 parts = EYE_ENDS(0, v).zw;
+	vec4 places = EYE_ENDS(1, v);
+	int b0 = int(zone_place_at(max(chi - rad, 0.0), parts, places)), b1 = min(int(zone_place_at(min(chi + rad, GEO_PI), parts, places)), ZONE_BINS - 1);
+	int r0 = int(floor((round_ - turn) / PER_WALL)), r1 = min(int(floor((round_ + turn) / PER_WALL)), r0 + WALL_ROUND - 1);
+	float open_ = v == 0u ? fovp.open.x : fovp.open.y;
+	LOOP for (int b = b0; b <= b1; b++) LOOP for (int r = r0; r <= r1; r++) {
+		uint first = ((v * uint(ZONE_BINS) + uint(b)) * uint(WALL_ROUND) + uint(r & WALL_ROUND - 1)) * uint(WALL_ACROSS);
+		for (uint j = 0u; j < uint(WALL_ACROSS); j++) {
+			uint word = walls[first + j];
+			if (word < OUT_OF_PICTURE && !(WALL_WHEN(word) < open_)) return false;
+		}
+	}
+	return true;
+}
+void main() {
+	uint n = gl_GlobalInvocationID.x, side = uint(HIDDEN_SIDE), square = n % (side * side);
+	if (n >= 2u * side * side) return;
+	uint lens = hidden.squares[n >> 7][(n >> 5) & 3u] >> (n & 31u) & 1u;
+	if (lens != 0u || zone_hides(n / (side * side), vec2(square % side, square / side))) atomicOr(behind[n >> 5], 1u << (n & 31u));
+}
 #elif defined(ZONE_NEAR)
 // An invocation a span, for body y and, of each eye, the first straight piece of the way and then pieces 1 to 4: z
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -1092,6 +1129,7 @@ void main() {
 		}
 		uint n = group_at + of, power = first_round ? 0u : grid[of] & 255u, low = first_round ? 0u : grid[of] >> 8u, many = 1u << power;
 		there = there && stretch_get(n);
+		bool whole = there;         // (its rows below are for the middles and the edges too: those have been told of by now, whatever is found here)
 		uint nth = first_round ? 0u : item - begins_at[of] >> power;
 		there = there && (strip_get(first_turn + float(nth)) || alone || first_round && strips > 1u);
 		float size = 1.01 * zone_size(body_), true_ = 0.0, came = min(ROW(3u).x, min(ROW(8u).x, ROW(13u).x)), soonest_turned = winds ? min(ROW(3u).z, min(ROW(8u).z, ROW(13u).z)) : came;
@@ -1121,14 +1159,14 @@ void main() {
 				wide = min(wide + 0.01, q.round_);
 			}
 			uint count = 0u;
-			if (there) {
+			if (whole) {
 				// As many places as make cells about as long as wide, and no smaller than they are worth, nor so long that what their straight edges draw past a thin ring is more than another cell costs; by powers of two, for two next to each other to be made one. (They are of 4096 steps round, for two cells next to
 				// each other to have the very same: zone_cell_ends)
 				float long_ = 2.0 * wide * sc.x / FOV_PIXEL;
 				power = uint(clamp(ceil(max(0.5 * log2(max(long_ * max(broad, 1.0) / ZONE_CELL_PX, 1.0)), log2(max(long_ * sc.x * abs(sc.y) * wide * wide / FOV_PIXEL / (2.7 * ZONE_CELL_PX), 1.0)) / 3.0)), ceil(log2(max(2.5 * wide, 1.0))), 6.0));
 				low = uint(clamp(floor(2048.0 * (1.0 - wide / q.round_)), 0.0, 2016.0));
-				// (the middles and the edges take the rows below too, if it has no cells: ZONE_WALLS)
-				count = cube && !spins && !alone && zn.at[2u * n + 1u].x == ~0u ? 0u : strips << power;
+				// (all its places may be the middles' and the edges': ZONE_WALLS)
+				count = !there || cube && !spins && !alone && zn.at[2u * n + 1u].x == ~0u ? 0u : strips << power;
 				ivec2 to = ivec2(ZONE_WAY * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW)), half_to = ivec2(ZONE_WAY_HALF * int(n % uint(ZONE_ROW)), n / uint(ZONE_ROW));
 				// about where the ways that meet the body enter it (zone_meets), whichever turn it is
 				vec3 from = a.xyz;
@@ -1154,9 +1192,10 @@ void main() {
 				float least_ = came >= two_pi ? two_pi : soonest_turned + two_pi * whole_;
 				uint round_bits = uint(whole_ + float(WHOLE_MOST)) << 4u | uint(clamp(ceil(1.0 - least_ / two_pi), 0.0, 3.0)) << 2u | (least_ > GEO_PI && turned + two_pi * whole_ < 3.0 * GEO_PI ? 2u : 0u) | (turned > -0.5 * ZONE_STRAIGHT ? 0u : 1u);
 				imageStore(ways_img, to + ivec2(3, 0), vec4(middle, half_, float(body_ + 16u * eye_ + (other < 0.0 ? 32u : 0u) + 64u * round_bits), first_turn));
-				// (and how many pieces of the way on from the eye's own, for the depth: zone_bodies.gdshaderinc)
+				// (and how many pieces of the way on from the eye's own, for the depth: zone_bodies.gdshaderinc. Twice that, and one for every other part of a piece: where two parts meet both have a pixel, and on a
+				// cube's edge each its own face. Which of them was drawn last changed from frame to frame, with the order that the GPU listed them in)
 				uint own = uint(rays[ZONE_RAY * (3u * (uint(ZONE_BINS) * eye_ + ZONE_BIN(code)) + 1u) + 2u].w) & 7u;
-				imageStore(ways_img, to + ivec2(4, 0), vec4(xs, q.round_, float(k - min(own, k))));
+				imageStore(ways_img, to + ivec2(4, 0), vec4(xs, q.round_, float(2u * (k - min(own, k)) + (spins ? 0u : zn.at[2u * n + 1u].w & 1u))));
 				imageStore(ways_img, to + ivec2(5, 0), spin);
 				vec4 a3 = spins ? vec4(0.0) : ROW(15u);
 				a3 = vec4(vec3(1.0, other, 1.0) * a3.xyz, 0.0);

@@ -537,13 +537,13 @@ func _read_parts() -> FrameTrace.Sample:
 		return null
 	var zone := {}
 	var parts := PackedFloat32Array([0, 0, 0, 0, 0, 0])
-	var marks := [Foveation.TS_BEGIN, Foveation.TS_PROBE, Foveation.TS_FLOOR, Foveation.TS_END]
+	var marks := [Foveation.TS_BEGIN, Foveation.TS_BODIES, Foveation.TS_PROBE, Foveation.TS_END]
 	if at.has_all(marks):
 		parts[Part.BEFORE] = (at[marks[0]] - at[vb]) / 1e6
 		for k in 3:
-			parts[Part.RAYS + k] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
+			parts[[Part.ZONE, Part.RAYS, Part.GROUND][k]] = (at[marks[k + 1]] - at[marks[k]]) / 1e6
 		# each of the bodies' passes from the mark before it: they come in the order they ran
-		var t0: int = at[Foveation.TS_FLOOR]
+		var t0: int = at[Foveation.TS_BEGIN]
 		for k: String in at:
 			if k.begins_with(Foveation.TS_PASS):
 				zone[k.substr(Foveation.TS_PASS.length())] = (at[k] - t0) / 1e6

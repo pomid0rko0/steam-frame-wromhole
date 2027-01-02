@@ -25,13 +25,14 @@ const WINDOWS := Vector2i(WINDOW_OFF, 2 * (Renderer.LENS_MAX + 2) * WINDOW_B)
 # what the lenses hide (set_hidden): squares across and down, and how far to the side the outer ones reach a metre ahead (61 degrees, the picture 60)
 const HIDDEN_SIDE := 96
 const HIDDEN_REACH := 1.8
+const HIDES_WITHIN := 6.0      # a body hides what is behind it from an eye within so many of its halves (_by_eye): past that that is some tiles, and to find them costs as much
 const FRAME_MOVED := 2e-3          # m a metre ahead: an eye's picture that far off is another one (a frame's rounding is a thousandth of that)
 # the GPU timestamps of these passes (RenderingDevice.capture_timestamp): before them, after the
 # tiles' first rays, after the whole texture, after the bodies in the zone; and after each of the bodies'
 # passes, this and its name: what each costs (frame_rate.gd, bench.gd)
 const TS_BEGIN := "foveation begin"
+const TS_BODIES := "foveation bodies"
 const TS_PROBE := "foveation probe"
-const TS_FLOOR := "foveation floor"
 const TS_END := "foveation end"
 const TS_PASS := "zone pass "
 const LENS_BYTES := (5 * Renderer.LENS_MAX + 1) * 16   # four rows per body, cull groups, counts
@@ -103,6 +104,9 @@ var _recentre := true               # each eye's g where it looks at the next fr
 var _tell := false                  # the log's line at the next frame
 var _centre: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]   # each eye's g before rounding (render thread)
 var _cut: RID                       # the tiles by what is to be done with them (foveation.gdshaderinc's Tiles)
+var _behind: RID                    # that and what is behind a body next to the eye (its ZoneBehind), as worked out
+var _behind_in: RID                 # and as SORT and NEAR take it
+var _behind_old := true             # it has more than what the lenses hide, or not that
 var _hidden: RID                    # what the lenses never show (foveation.gdshaderinc's Hidden)
 var _frames: Array[PackedVector2Array] = []   # each eye's picture: its corners' rays, a metre ahead (picture_moved)
 var _hidden_bits := PackedByteArray()  # as the buffer takes it; empty: sent
@@ -125,6 +129,7 @@ var _cells_cmd: Array[RID] = []     # the draw commands of each list of them (se
 var _stamp := 0                     # the frame's, 1 .. 2^20: what a cell of an older one has not
 var _zone_bytes := PackedByteArray()   # the bodies as the buffer takes them; empty: sent
 var _zone_n := 0                    # how many
+var _zone_at := PackedVector4Array()    # where (but how far along w) and how large, for _by_eye
 var _mutex := Mutex.new()
 
 
@@ -244,9 +249,14 @@ func set_lens(rows: PackedVector4Array, cull: PackedVector4Array, counts: Vector
 func set_zone(rows: PackedVector4Array, counts: Vector2i) -> void:
 	var bytes := rows.to_byte_array()
 	bytes.append_array(PackedInt32Array([counts.x, counts.y, 0, 0]).to_byte_array())
+	var at := PackedVector4Array()
+	for i in counts.x + counts.y:
+		var C := rows[int(LAYOUT.ZONE_BODY) * i]
+		at.append(Vector4(C.x, C.y, C.z, absf(rows[int(LAYOUT.ZONE_BODY) * i + 1].x)))
 	_mutex.lock()
 	_zone_bytes = bytes
 	_zone_n = counts.x + counts.y
+	_zone_at = at
 	_mutex.unlock()
 
 
@@ -365,7 +375,7 @@ func _free() -> void:
 		return
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
-	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _cut, _groups, _fills, _windows,
+	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _behind, _behind_in, _cut, _groups, _fills, _windows,
 			_zone, _rays, _nears, _near_ways, _walls, _ways, _halves, _cells, _middles, _cells_n]:
 		if r.is_valid():
 			_rd.free_rid(r)
@@ -397,7 +407,7 @@ func _build() -> void:
 	var defs := {"ends": "#define ENDS\n", "table": "#define TABLE\n", "clear": "#define CLEAR\n", "sort": "#define SORT\n",
 			"probe": "#define PROBE\n", "rays": "#define RAYS\n", "fill": "#define FILL\n", "near": "#define NEAR\n", "windows": "#define WINDOWS\n", "rings": "#define BODIES\n#define RINGS\n", "bodies": "#define BODIES\n",
 			"rings_single": "#define BODIES\n#define RINGS\n#define SINGLE\n",
-			"zone_rays": "#define ZONE_RAYS\n", "zone_near": "#define ZONE_NEAR\n", "zone_ways": "#define ZONE_WAYS\n", "zone_walls": "#define ZONE_WALLS\n", "zone_cells": "#define ZONE_CELLS\n"}
+			"zone_rays": "#define ZONE_RAYS\n", "zone_near": "#define ZONE_NEAR\n", "zone_ways": "#define ZONE_WAYS\n", "zone_walls": "#define ZONE_WALLS\n", "zone_hides": "#define ZONE_HIDES\n", "zone_cells": "#define ZONE_CELLS\n"}
 	for kind: String in ["probe", "rays"]:
 		defs[kind + "_floor"] = defs[kind] + "#define FLOOR_IN_ZONE\n"
 	defs.rays_may = defs.rays + "#define FLOOR_MAY\n"
@@ -429,6 +439,8 @@ func _build() -> void:
 	_lens = _rd.uniform_buffer_create(LENS_BYTES)
 	_hidden = _rd.uniform_buffer_create(2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
 	_rd.buffer_clear(_hidden, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
+	_behind = _rd.storage_buffer_create(2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
+	_behind_in = _rd.uniform_buffer_create(2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
 	var x := RDTextureFormat.new()
 	x.format = RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT
 	x.width = XT_N
@@ -543,6 +555,8 @@ func uniform_set(kind: String, shader: RID) -> RID:
 		bindings.append_array([10, 11, 12, 18])
 		if kind in ["zone_rays", "zone_walls", "zone_cells"]:
 			bindings.append(20)
+		if kind == "zone_hides":
+			bindings.append_array([9, 20, 27])
 		if kind == "zone_cells":
 			bindings.append_array([13, 14, 15, 16, 17, 19, 21, 22])
 		if kind == "zone_walls":
@@ -582,7 +596,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				u.add_id(_fills)
 			9:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-				u.add_id(_hidden)
+				u.add_id(_behind_in if kind in ["sort", "near"] else _hidden)
 			10 when not kind.begins_with("zone_"):
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE if kind == "windows" else RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
 				if kind != "windows":
@@ -593,7 +607,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				u.add_id({13: _ways, 14: _halves, 15: _cells, 23: _middles}[b])
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls}[b] if b < 16 or b in [17, 18, 20] else _cells_cmd[[16, 19, 21, 22, 24, 25, 26].find(b)])
+				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls, 27: _behind}[b] if b < 16 or b in [17, 18, 20, 27] else _cells_cmd[[16, 19, 21, 22, 24, 25, 26].find(b)])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
@@ -623,6 +637,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	var zone := _zone_bytes
 	_zone_bytes = PackedByteArray()
 	var bodies := 0 if shows > Shows.SINGLES else _zone_n
+	var at_zone := _zone_at
 	var bits := _hidden_bits
 	_hidden_bits = PackedByteArray()
 	var r0 := _r0
@@ -637,6 +652,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_rd.buffer_update(_lens, 0, lens.size(), lens)
 	if not bits.is_empty():
 		_rd.buffer_update(_hidden, 0, bits.size(), bits)
+		_behind_old = true
 	if not zone.is_empty():
 		_rd.buffer_update(_zone, 0, zone.size(), zone)
 	p.append_array(eyes.rows)
@@ -691,7 +707,9 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	p.append_array(w1)
 	p.append_array([pic.x, pic.y, 1.0 if show else 0.0, float(shows)])
 	p.append_array([_tiles, probe_room, way_room, _stamp])
-	p.append_array([rows[11], rows[23], 0.0, 0.0])
+	# (with a body so near that most of a tile may be behind it. A field line may be before it: then all is worked out)
+	var hides := not gravity and bodies > 0 and not _cells_cmd.is_empty() and range(2).any(func(v: int) -> bool: return _by_eye(eyes.rows.slice(20 * v, 20 * v + 20), at_zone, rows[12 * v + 11]))
+	p.append_array([rows[11], rows[23], 1.0 if hides else 0.0, 0.0])
 	var bytes := p.to_byte_array()
 	_rd.buffer_update(_ubo, 0, bytes.size(), bytes)
 	# the shader's lists: no groups, no tiles
@@ -717,6 +735,28 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	_rd.compute_list_dispatch(cl, 1, 1, 1)
 	_rd.compute_list_end()
 	_rd.buffer_copy(_ends, _ends_in, 0, 0, 64)
+	if bodies > 0 and not _cells_cmd.is_empty():
+		_zone_pass("zone_rays", Vector3i(ceili(3 * ZONE_BINS / 64.0), views, 1))
+		_zone_pass("zone_near", Vector3i(ceili(ZONE_BINS / 64.0), bodies, 5 * views))
+		_zone_pass("zone_ways")
+		if worked_out.is_valid():
+			worked_out.call("ways")
+		_zone_pass("zone_walls")
+		_zone_pass("zone_cells")
+		if worked_out.is_valid():
+			worked_out.call("cells")
+		_room_asked -= 1
+		if _room_asked <= 0:
+			_room_asked = ROOM_ASKED
+			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 8)
+	# What is behind a body next to the eye is not worked out below
+	if hides:
+		_rd.buffer_clear(_behind, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
+		_zone_pass("zone_hides", Vector3i(ceili(2 * HIDDEN_SIDE * HIDDEN_SIDE / 64.0), 1, 1))
+	if hides or _behind_old:
+		_rd.buffer_copy(_behind if hides else _hidden, _behind_in, 0, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)
+		_behind_old = hides
+	_rd.capture_timestamp(TS_BODIES)
 	cl = _rd.compute_list_begin()
 	_dispatch(cl, "table", Vector3i(ceili(XT_N / 64.0), 2 * views, 1))
 	if asks:
@@ -750,21 +790,6 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_dispatch(cl, "near", tiles)
 		_rd.compute_list_end()
 		_stage([[THIN, "rings"], [THIN + 1, "rings_single"], [THIN + 2, "bodies"]], marks)
-	_rd.capture_timestamp(TS_FLOOR)
-	if bodies > 0 and not _cells_cmd.is_empty():
-		_zone_pass("zone_rays", Vector3i(ceili(3 * ZONE_BINS / 64.0), views, 1))
-		_zone_pass("zone_near", Vector3i(ceili(ZONE_BINS / 64.0), bodies, 5 * views))
-		_zone_pass("zone_ways")
-		if worked_out.is_valid():
-			worked_out.call("ways")
-		_zone_pass("zone_walls")
-		_zone_pass("zone_cells")
-		if worked_out.is_valid():
-			worked_out.call("cells")
-		_room_asked -= 1
-		if _room_asked <= 0:
-			_room_asked = ROOM_ASKED
-			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 8)
 	_rd.capture_timestamp(TS_END)
 
 
@@ -817,6 +842,16 @@ static func _open(eye: PackedFloat32Array, lift: float, things: PackedVector4Arr
 			for k in 4:
 				near = minf(near, Vector3(x[k], y[k], z[k]).length() - things[g + 3][k])
 	return near
+
+
+## Whether one of the bodies may be so near an eye that the picture is behind it for many tiles, and before all that the texture shows (open: _open). (By R^4's x, y and z alone: no nearer than that)
+static func _by_eye(eye: PackedFloat32Array, bodies: PackedVector4Array, open: float) -> bool:
+	var at := eye[16] * Vector3(eye[1], eye[2], eye[3])
+	for b in bodies:
+		var away := at.distance_to(Vector3(b.x, b.y, b.z))
+		if away < HIDES_WITHIN * b.w and away - b.w < open:
+			return true
+	return false
 
 
 static func _warp_at(r: float, r0: float, m: float) -> float:

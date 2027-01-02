@@ -5,6 +5,7 @@
 #include "res://shaders/geo.gdshaderinc"
 #include "res://shaders/look.gdshaderinc"
 #include "res://shaders/zone_cell.gdshaderinc"
+#include "res://shaders/zone_face.gdshaderinc"
 uniform sampler2D zone_middles : filter_nearest, repeat_disable;
 uniform sampler2D zone_ways : filter_nearest, repeat_disable;
 uniform sampler2D zone_halves : filter_nearest, repeat_disable;
@@ -67,36 +68,27 @@ void vertex() {
 			vec3 off = C.xyz - dot(C.xyz, en) * en;
 			float side = length(off);
 			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-			// the corner's ray: a place's edges round are straight, so the outer one goes past its ring (zone_corner); and each a hair past its end, as the cells next to it do
-			float past = zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x)), chi = of.x + (j > 1 ? of.y : -of.y);
+			vec2 at;
+			float chi = zone_face_corner(j, middle, of, zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x)), at);
 			vec2 sc = geo_sincos(chi);
-			float parts = floor(middle.z / 8.0), per_part = PER_WALL / parts, outer = 0.125 * per_part * per_part * sc.x * sc.y;
-			chi = clamp(chi + (j > 1 ? max(outer, 0.0) + past : min(outer, 0.0) - past), 0.0, GEO_PI);
-			sc = geo_sincos(chi);
-			float beside = min(past / max(abs(sc.x), 1e-9), 0.1);
-			vec2 at = geo_sincos(PER_WALL * middle.y + per_part * float(j & 1) + ((j & 1) == 0 ? -beside : beside));
 			vec3 f1 = WALLS_FROM(en), round_ = at.y * f1 + at.x * cross(en, f1);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * sc.y, sc.x * round_);
-			// its way next to the body, as zone_pixel has it
-			float size = abs(zone_body[i + 1].x), other = (which & 32) != 0 ? -1.0 : 1.0, x = (chi - of.x) / of.y;
+			float size = abs(zone_body[i + 1].x);
 #ifdef ZONE_CUBE_MIDDLES
 			mat4 axes = mat4(zone_body[i + 2], zone_body[i + 3], zone_body[i + 4], zone_body[i + 5]);
 #else
 			mat4 axes = mat4(1.0);
 #endif
-			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), en4 = vec4(en, 0.0) * axes, t4 = vec4(other * round_, 0.0) * axes, spin = zone_cell_spin(middle, of, texelFetch(zone_ways, row + ivec2(5, 0), 0));
-			vec4 q = texelFetch(zone_ways, row, 0) + x * (texelFetch(zone_ways, row + ivec2(1, 0), 0) + x * texelFetch(zone_ways, row + ivec2(2, 0), 0));
-			vec4 b1 = texelFetch(zone_ways, row + ivec2(6, 0), 0) + x * (texelFetch(zone_halves, half_row, 0) + x * texelFetch(zone_halves, half_row + ivec2(1, 0), 0)), h4 = texelFetch(zone_halves, half_row + ivec2(3, 0), 0);
-			vec4 h3 = texelFetch(zone_halves, half_row + ivec2(2, 0), 0), b2 = h3 + x * h4, h5 = texelFetch(zone_halves, half_row + ivec2(4, 0), 0), h6 = texelFetch(zone_halves, half_row + ivec2(5, 0), 0);
-			float turn = spin.x < -1.0 ? -8192.0 - spin.x : 0.0, winds = spin.y + x * (spin.z + x * spin.w);
-			vec4 a0 = (q.x * en4 + q.y * t4) + (side * t4 - vec4(side * t, 0.0) * axes) + (q.z + turn * winds) * w, a1 = b1.x * en4 + b1.y * t4 + b1.z * w, a2 = b2.x * en4 + b2.y * t4 + b2.z * w, a3 = h5.w * en4 + h6.w * t4 + h3.w * w;
+			vec4 w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w), eye = (vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C) * axes;
+			ZoneFaceWay a = zone_face_way(middle, ZoneFaceRows(texelFetch(zone_ways, row, 0), texelFetch(zone_ways, row + ivec2(1, 0), 0), texelFetch(zone_ways, row + ivec2(2, 0), 0), of, texelFetch(zone_ways, row + ivec2(5, 0), 0),
+					texelFetch(zone_ways, row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row, 0), texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0),
+					texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0), texelFetch(zone_halves, half_row + ivec2(5, 0), 0)), chi, round_, axes, en, t, side);
 #ifdef ZONE_CUBE_EDGES
 			// (the third power next to a straight line of its own: zone_meets)
-			v_a0 = a0;
-			v_a1 = a1 + 0.75 * a3;
-			v_a2 = a2;
-			v_metres = vec2(q.w + turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds), b1.w);
-			vec4 eye = (vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C) * axes;
+			v_a0 = a.a0;
+			v_a1 = a.a1 + 0.75 * a.a3;
+			v_a2 = a.a2;
+			v_metres = a.metres;
 			v_near = all(lessThan(abs(eye), vec4(1.001 * size))) ? vec3(0.0) : mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0)));
 			v_row = i;
 			v_piece = texelFetch(zone_ways, row + ivec2(4, 0), 0).w;
@@ -104,29 +96,15 @@ void vertex() {
 			POSITION.z = min(POSITION.z, POSITION.w);
 #else
 			// where it comes through the face
-			float s;
 #ifdef ZONE_CUBE_MIDDLES
+			float s = zone_face_through(middle, a, size, true, false);
 			int axis = int(middle.z) & 3;
 			float up_ = (int(middle.z) & 4) != 0 ? 1.0 : -1.0;
-			vec4 c = up_ * vec4(a0[axis], a1[axis], a2[axis], a3[axis]);
-			c.x -= size;
-			s = -2.0 * c.x / (c.y + (c.y < 0.0 ? -1.0 : 1.0) * sqrt(max(c.y * c.y - 4.0 * c.x * c.z, 0.0)));
-			for (int m = 0; m < 2; m++) s -= (c.x + s * (c.y + s * (c.z + s * c.w))) / (c.y + s * (2.0 * c.z + 3.0 * s * c.w));
 #else
-			s = clamp(-dot(a0, a1) / dot(a1, a1), -1.5, 1.5);
-			{
-				vec4 P = a0 + s * (a1 + s * a2), D = a1 + 2.0 * s * a2;
-				float per = 1.0 / dot(D, D), B = dot(P, D) * per;
-				vec4 eye = vec4(geo_eye_r(v).x * en, geo_eye_w(el, geo_eye_r(v).y)) - C;
-				s += -B + (dot(eye, eye) < size * size ? 1.0 : -1.0) * sqrt(max(B * B - (dot(P, P) - size * size) * per, 0.0));
-			}
-			for (int m = 0; m < 2; m++) {
-				vec4 P = a0 + s * (a1 + s * (a2 + s * a3));
-				s -= 0.5 * (dot(P, P) - size * size) / dot(P, a1 + s * (2.0 * a2 + 3.0 * s * a3));
-			}
+			float s = zone_face_through(middle, a, size, false, dot(eye, eye) < size * size);
 #endif
-			vec4 p = a0 + s * (a1 + s * (a2 + s * a3)), d = a1 + s * (2.0 * a2 + 3.0 * s * a3);
-			float way = q.w + turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds) + s * b1.w;
+			vec4 p = a.a0 + s * (a.a1 + s * (a.a2 + s * a.a3)), d = a.a1 + s * (2.0 * a.a2 + 3.0 * s * a.a3);
+			float way = a.metres.x + s * a.metres.y;
 #ifdef LINES
 			v_way = way;
 #endif
@@ -163,25 +141,11 @@ void fragment() {
 	vec3 colour;
 #ifdef ZONE_CUBE_EDGES
 	float way;
-	// From an eye in the cube that is where its ray comes out: the first plane it comes through. Else the last of the near faces' planes that it comes through is where it comes in, if it is within the cube there
-	bool inside = v_near.x == 0.0;
-	float size = abs(zone_body[v_row + 1].x), from = max(-1.1, -v_metres.x / v_metres.y), s;
-	vec3 a0 = v_a0.xyz + from * (v_a1.xyz + from * v_a2.xyz), a1 = v_a1.xyz + 2.0 * from * v_a2.xyz, near = inside ? vec3(1.0) : v_near;
-	vec3 to3 = geo_leaves(near * a0 - size, near * a1, near * v_a2.xyz);
+	float size = abs(zone_body[v_row + 1].x), s;
 	int axis;
-	if (inside) {
-		to3 = min(to3, geo_leaves(-a0 - size, -a1, -v_a2.xyz));
-		axis = to3.x <= min(to3.y, to3.z) ? 0 : (to3.y <= to3.z ? 1 : 2);
-		s = from + min(to3.x, min(to3.y, to3.z));
-	} else {
-		// (a plane that it is under from the beginning it has come through)
-		to3 = mix(to3, vec3(-1.0), lessThan(near * a0, vec3(size)));
-		axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
-		s = from + max(to3.x, max(to3.y, to3.z));
-	}
+	if (!zone_face_meets(v_a0.xyz, v_a1.xyz, v_a2.xyz, v_metres, v_near, size, s, axis)) discard;
 	vec4 p = v_a0 + s * (v_a1 + s * v_a2), d = v_a1 + 2.0 * s * v_a2;
 	vec2 on = axis == 0 ? p.yz : axis == 1 ? p.xz : p.xy;
-	if (s < from || s > 1.1 || !inside && max(abs(on.x), abs(on.y)) > size) discard;
 	// its dark edges, as above, by how the place goes on the face from pixel to pixel
 	vec3 gx = dFdx(v_a0.xyz) + s * (dFdx(v_a1.xyz) + s * dFdx(v_a2.xyz)), gy = dFdy(v_a0.xyz) + s * (dFdy(v_a1.xyz) + s * dFdy(v_a2.xyz)), back = d.xyz / d[axis];
 	gx -= gx[axis] * back;

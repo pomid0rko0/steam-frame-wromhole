@@ -46,7 +46,7 @@ layout(set = 0, binding = 2, std140) uniform Params {
 	vec4 warp1[2];      // each eye's r0 (pixels), m (per pixel), the texels across and down
 	vec4 pic;           // the picture's pixels across and down, show, what else the tests ask for (foveation.gd's Shows)
 	vec4 room;          // tiles of 8 x 8 texels the buffers have room for, foveation.gd's probe_room, stretches of the bodies' ways; the frame's stamp, for their cells
-	vec4 open;          // how far from each eye (x, y) on the way is sure to be free of all that the floor's texture shows (foveation.gd's _open)
+	vec4 open;          // how far from each eye (x, y) on the way is sure to be free of all that the floor's texture shows (foveation.gd's _open); z: bodies hide some of it in this frame (ZONE_HIDES)
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {
@@ -202,8 +202,9 @@ vec3 fov_tinted(vec3 c, float s) {
 	return mix(c, TINTS[clamp(int(s) - 1, 0, 3)], 0.35);
 }
 
-#if defined(SORT) || defined(NEAR) || defined(LINE_TILES)
-// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden
+#if defined(SORT) || defined(NEAR) || defined(LINE_TILES) || defined(ZONE_HIDES)
+// What the lenses never show of each eye's picture, by squares of the plane a metre ahead of the eye (foveation.gd's set_hidden): a bit each, 1 if hidden. SORT and NEAR have
+// here besides what is behind a body next to the eye (ZONE_HIDES)
 layout(set = 0, binding = 9, std140) uniform Hidden {
 	uvec4 squares[2 * HIDDEN_SIDE * HIDDEN_SIDE / 128];
 } hidden;
@@ -404,6 +405,8 @@ void main() {
 			&& s_list[first + 9u] == s_list[i];
 	if (one) l = i == first ? WIDE + may : NONE;
 	uint n = list_join(l, 1u);
+	// (behind a body nothing is worked out, and what an earlier frame left there may be nearer than a beam before the body: nothing at all is there, the farther the better)
+	if (none && fovp.open.z > 0.5) for (uint k = 0u; k < 64u; k++) imageStore(out_img, ivec3(8u * xy + uvec2(k & 7u, k >> 3u), v), vec4(0.0, 0.0, 0.0, 65000.0));
 	if (l < NONE) cut.tiles[l * ROOM + n] = xy.x | (xy.y << 10) | (v << 20) | (one ? TILE_WIDE : 0u);
 }
 #elif defined(PROBE)
