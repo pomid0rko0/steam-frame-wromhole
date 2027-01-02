@@ -117,7 +117,9 @@ float zone_here(vec4 p, vec4 d, vec4 c, float up, vec4 w, vec3 piece, float wide
 	if (piece.z * goes_out < 0.0) return -1.0;
 	// (but a way that goes along the throat by no more than on a metre is long in coming that far past the cylinder's end, and round the fillet it goes off along it by past^3 / 6 R rho0 on^2)
 	float over = 0.3 * wide + 1e-4, hair = past - 1e-4;
-	if (max(past, past_out) < over && hair * hair * hair * dot(d, d) <= 0.6 * g_prof.y * g_prof.x * on * on * wide) return 0.0;
+	// (past the zone's edge a straight way and one round the fillet are only y^2 / 2R apart: so far that it is a tenth of a pixel. A ray that but touches the zone goes along its edge, and where it comes in goes from ray to ray as a root: a piece began
+	// centimetres too far on)
+	if (past < over && past_out < max(over, sqrt(0.2 * g_prof.y * wide)) && hair * hair * hair * dot(d, d) <= 0.6 * g_prof.y * g_prof.x * on * on * wide) return 0.0;
 	return past > past_out ? past / (piece.x == 0.0 ? -sign(high) * on : piece.x * on) : -past_out * g_prof2.x / (piece.y * goes_out);
 }
 // When off + t (goes + t turns) is nought, sooner than which it is not: off has the sign goes goes against, or the way is not to there, 9. (Of nears, by zone_meets, below nought: it comes nearer)
@@ -143,16 +145,21 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 		if (ZONE_CUBE(size)) {
 			// (it comes up to a side from out of the cube and not over it: the nearer it has to come the less a cube is wider than it is. But no nearer than float32 has digits)
 			near = max(0.2 * near, min(near, 6e-6));
-			if (i == 0) leaves = within && past < 0.0;
+			if (i == 0) {
+				leaves = within && past < 0.0;
+				began = within && !leaves;
+			}
 		}
 		// (a ball: from far off it may have come to where the way leaves the body: then back from there to where it enters)
-		if (begins || last || i > (ZONE_CUBE(size) ? 30 : 6) || (ZONE_CUBE(size) ? (leaves ? past > -near : past < near) : i > 0 && abs(past) < near && (leaves ? goes > 0.0 : goes < 0.0))) {
-			bool on = (begins || ZONE_CUBE(size) && !leaves ? past : abs(past)) < near;
+		if (begins || last || within && began || i > (ZONE_CUBE(size) ? 30 : 6) || (ZONE_CUBE(size) ? (leaves ? past > -near : past < near) : i > 0 && abs(past) < near && (leaves ? goes > 0.0 : goes < 0.0))) {
+			// (From within, and out of it by now: it is as if it came out right as this piece or part begins. The one before shows where, and that is nearer: so none is lost between two that each have it a hair on the other's side: zone_face_here)
+			bool on = (begins || ZONE_CUBE(size) && !leaves ? past : abs(past)) < near || within && began;
 			float later = way >= 0.0 ? zone_here(p, d, c, m.z, w, piece, max(wide_, pixel * way)) : -1.0;
 			// (a number a GPU got wrong on the way here shows no colour that is none: it is in p too, and so that is not on the body)
 			if (later == 0.0 && (begins || t > -1.1)) return on && abs(t) < 1.1;
 			// (an eye in the body is in it as a piece begins, too, and sees where it goes out)
-			if (later < 0.0 || within && !on) return false;
+			// (but for one that it came out of before t = -1: that it is out by there)
+			if (later < 0.0 || within && !on && (ZONE_CUBE(size) || t > -1.1)) return false;
 			// It comes into the body before this piece begins, and is still in it there. The piece before shows that, and nearer; but each of the two has the way to a part of a pixel, and by the one
 			// before it may come in only on this. So this one shows it from there, or the pixel had neither: a slit where the pieces meet. (There by its line, and as the way bends again from there.)
 			// So it is with two parts of a piece, where what is known of the one's way begins, t = -1
@@ -288,7 +295,9 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 			}
 		}
 		float apart = low - up;
-		bool in_ = apart <= 0.0;
+		// (At the first places it is as good as in it if its bend may bring it in on the way to the next: along an edge a ray was in a cube on a dozen turns, and, for three hundredths of a millimetre of bend not on the next ones, on some after them
+		// again, and only those were found)
+		bool in_ = apart <= (i < ZONE_PLACES ? 0.25 * each * each * (bow_low + bow_up) : 0.0);
 		vec4 line = in_ ? vec4(low, dlow, 1.0, bow_low) : vec4(apart, dlow - dup, -1.0, bow_low + bow_up);
 		if (i < ZONE_PLACES) {
 			if (was) { to = line; b = x; }

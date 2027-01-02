@@ -108,6 +108,20 @@ def trial_of_other_steps(g): g.jobs[7][2]["steps"][1]["name"] = 'Run for i in 1 
 def skipped_step(g): g.jobs[7][2]["steps"][1]["conclusion"] = "skipped"
 @wrong("no shares []")
 def no_shares(g): g.shares = "# none\n"
+BODIES = "      - run: python3 ref/test_bodies.py --part ${{ matrix.part }}/3\n"
+def bodies(g, *parts):
+    g.workflow += BODIES
+    for n in parts:
+        g.jobs[7].append(job(f"Тела {n}"))
+        g.jobs[7][-1]["steps"][1]["name"] = f"Run python3 ref/test_bodies.py --part {n}/3"
+@wrong("no parts [2]")
+def part_of_bodies_never_run(g): bodies(g, 1, 3)
+@wrong("no parts [1, 2, 3]")
+def no_part_of_bodies(g): bodies(g)
+@wrong("no parts [3]")
+def part_of_bodies_skipped(g):
+    bodies(g, 1, 2, 3)
+    g.jobs[7][-1]["steps"][1]["conclusion"] = "skipped"
 @wrong("may hide a failure")
 def allowed_to_fail(g): g.workflow += "        continue-on-error: true\n"
 @wrong("6 of 7 listed")
@@ -178,6 +192,10 @@ class Proof(unittest.TestCase):
 
     def test_same_commit_on_another_branch(self):
         self.github.runs.insert(0, dict(self.github.run, id=8, head_branch="fix/3-same-commit", conclusion="failure"))
+        self.assertEqual(self.main()[0], "builds")
+
+    def test_bodies_in_parts(self):
+        bodies(self.github, 1, 2, 3)
         self.assertEqual(self.main()[0], "builds")
 
     def test_doubts(self):
@@ -273,6 +291,11 @@ class Workflow(unittest.TestCase):
         self.assertIn(f"        part: {list(range(1, len(shares) + 1))}\n", self.jobs["stereo"])
         command = 'PART=${{ matrix.part }} OUT="$PWD/stereo" tools/test_stereo.sh'
         self.assertIn(f"      - run: {command}\n", self.jobs["stereo"])
+
+    def test_bodies_shares(self):
+        """Every part of the test of the bodies in the zone is run, and the proof knows them by this command."""
+        command, shares = re.search(r"- run: (python3 ref/test_bodies\.py --part \$\{\{ matrix\.part \}\}/(\d+))\n", self.jobs["ref-zone"]).groups()
+        self.assertIn(f"        part: {list(range(1, int(shares) + 1))}\n", self.jobs["ref-zone"])
 
     def test_publish_waits_for_all(self):
         self.assertEqual(set(self.needs["publish"]), set(self.jobs) - {"publish", "release", "all"})

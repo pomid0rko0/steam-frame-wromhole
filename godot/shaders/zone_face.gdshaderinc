@@ -62,15 +62,21 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 	#define GOES(s) (a1 + (s) * (2.0 * a2 + (s) * 3.0 * a3))
 	// (from the beginning on, by less than the third power. But where it is there by all of that: it is some hundredths of a millimetre, and a ray that is so much over a side's plane was taken for one that had come under it before)
 	// The third power is as a line can be it all along the part. But on a part that is told from the eye on, from = 0, an eye a hair under a side has to have how its ray goes there, or one that came out for a hand's breadth and a tenth of a
-	// millimetre had not: there it is half of the second's, right where it begins and half way on
+	// millimetre had not: there it is a share of the second's, right where it begins and where that share is: half way on, and then asked once more, where by that the ray came. (By half way on alone a face seen from a millimetre over its plane had no
+	// such place at all past there: a hole some pixels wide)
 	bool at_eye = from == 0.0;
 	vec3 b0 = AT(from), b1 = a1 + (at_eye ? 0.0 : 0.75) * a3 + 2.0 * from * a2, b2 = a2 + (at_eye ? 0.5 : 0.0) * a3;
 	if (zone_face_inside(eye, size, true)) {
-		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins: the part before shows that. But not if it goes in there: that is how a piece goes back from where it begins, past the
+		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins, and goes out there: then it does so right as that begins. The part before
+		// shows where it is, and that is nearer. So no ray is lost between two parts that each have it a hair on the other's side, whatever that hair is: zone_face_here. But if it goes in there, it is how a piece goes back from where it begins, past the
 		// eye half a millimetre out of the cube that the eye is in, and the way was on another)
-		if (any(greaterThan(abs(b0) * step(0.0, b0 * b1), vec3(1.001 * size)))) return false;
 		// (in it, by however little: from over a plane one that goes in would be taken for one that comes out)
 		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, b2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -b2));
+		if (at_eye) {
+			b2 = a2 + clamp(to3, 0.0, 1.1) * a3;
+			vec3 again = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, b2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -b2));
+			to3 = mix(again, to3, greaterThan(again, vec3(2.2)));
+		}
 		// (each by all of its powers before the first of them is taken: a ray that goes along one side and out by the next next to their edge comes to both at once, and by the third power alone the one is centimetres sooner)
 		vec3 s3 = from + to3;
 		for (int m = 0; m < 3; m++) {
@@ -87,9 +93,26 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 		return s <= 1.1;
 	}
 	// Else the last of the near faces' planes, if it is within the cube there
-	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), to3 = geo_comes(near * b0 - size, near * b1, near * b2), then = clamp(from + to3, -1.1, 1.1), by = near * (a1 + then * (2.0 * a2 + then * 3.0 * a3));
+	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), to3 = geo_comes(near * b0 - size, near * b1, near * b2);
+	if (at_eye) {
+		vec3 again = geo_comes(near * b0 - size, near * b1, near * (a2 + clamp(to3, 0.0, 1.1) * a3));
+		to3 = mix(again, to3, greaterThan(again, vec3(2.2)));
+	}
 	// (each by all of its powers once. But not where it is under a plane to begin with: that -1 is no place on the way, and off one it was a plane that it came to later than to the last)
-	to3 = mix(to3, max(then - from - (near * (a0 + then * (a1 + then * (a2 + then * a3))) - size) / min(by, vec3(-1e-9)), first ? vec3(0.0) : vec3(-GEO_NEVER)), bvec3(vec3(equal(then, from + to3)) * vec3(greaterThan(to3, vec3(-0.5)))));
+	// Under all of them, and not out by the far sides, it is in the cube as this part of the way begins: then as if it came in right there, by the plane that it is the least under. The part before shows where it did, and that is nearer. So neither is a ray lost that comes in where two
+	// parts meet, by each of them a hair on the other's side: one along a face a twentieth of a millimetre over it was
+	if (max(to3.x, max(to3.y, to3.z)) < -0.5) {
+		vec3 under = near * b0;
+		axis = under.x >= max(under.y, under.z) ? 0 : (under.y >= under.z ? 1 : 2);
+		s = from;
+		return max(abs(b0.x), max(abs(b0.y), abs(b0.z))) <= size;
+	}
+	for (int m = 0; m < (at_eye ? 3 : 1); m++) {
+		vec3 then = clamp(from + to3, -1.1, 1.1);
+		to3 = mix(to3, max(then - from - (near * AT(then) - size) / min(near * GOES(then), vec3(-1e-9)), first ? vec3(0.0) : vec3(-GEO_NEVER)), bvec3(vec3(equal(then, from + to3)) * vec3(greaterThan(to3, vec3(-0.5)))));
+	}
+	// (and one that is over its plane there still does not come to it: zone_face_meets' way out has the same)
+	if (at_eye) to3 = mix(to3, vec3(GEO_NEVER), bvec3(vec3(greaterThan(near * AT(from + to3), vec3(size + 1e-5))) * vec3(greaterThan(to3, vec3(-0.5)))));
 	axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
 	s = from + to3[axis];
 	for (int i = 0; i < 2; i++) {
@@ -114,7 +137,10 @@ bool zone_face_meets_ball(vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec2 metres, vec4 
 	bool first = from > -1.1;
 	// (from within it may be out of it before this part of the way begins: the part before shows that)
 	vec4 P = a0 + from * (a1 + from * (a2 + from * a3)), D;
-	if (inside && !first && dot(P, P) > 1.002 * size * size && dot(P, a1 + 2.0 * from * a2) > 0.0) return false;
+	if (inside && from != 0.0 && dot(P, P) > size * size && dot(P, a1 + 2.0 * from * a2) > 0.0) {
+		s = from;
+		return true;
+	}
 	// (next to the centre: there it is seen whether it comes in at all)
 	s = clamp(-dot(a0, a1) / dot(a1, a1), from, 1.1);
 	for (int m = 0; m < 2; m++) {
@@ -147,10 +173,10 @@ bool zone_face_here(inout float s, vec4 a0, vec4 a1, vec4 a2, vec4 a3, mat4 axes
 	vec4 p = a0 + s * (a1 + s * (a2 + s * a3)), w = vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w);
 	float later = zone_here(p, a1 + s * (2.0 * a2 + 3.0 * s * a3), vec4(C.xyz, 0.0) * axes, C.w, w, piece, wide);
 	if (later == 0.0) return true;
-	if (later < 0.0 || inside) return false;
+	if (later < 0.0) return false;
 	s += later;
 	p = a0 + s * (a1 + s * (a2 + s * a3));
-	return s <= 1.1 && (cube ? all(lessThanEqual(abs(p), vec4(size))) : dot(p, p) <= size * size);
+	return s <= 1.1 && (inside || (cube ? all(lessThanEqual(abs(p), vec4(size))) : dot(p, p) <= size * size));
 }
 // The light where a ray going along d enters it at p, n out of its face there: n . sun, n . up and n . toward the eye, by what of each is along the space (zone_colour). All by its axes, C its centre. l: for the light there is
 vec3 zone_face_lit(vec4 n, vec4 p, vec4 d, mat4 axes, vec4 C, out float l) {

@@ -265,10 +265,14 @@ vec2 zone_window_round(ZoneBody q, vec2 window, float tilt, uint by_) {
 }
 #endif
 // How far from a span's ends, by its width, its first and last ray are: where a span ends rays may part, to another piece of the way, and a ray that float32 has past there is of the next span. (So the last
-// of some that go by the zone went into it, and all three were taken for ones that do: a cube seen past the throat had a gap of a span)
+// of some that go by the zone went into it, and all three were taken for ones that do: a cube seen past the throat had a gap of a span. That is at one end of all, where they part by the piece that they start on, parted: zone_parts. At the others it was next to the ray that winds for ever a
+// twentieth of the span, and the three were taken to lie at its ends: how fast a place goes from ray to ray was a tenth less than it does, and so wide a cube's dark edge)
 // Off the outward direction, the ray that winds for ever
 float zone_winding(uint v) { return EYE_ENDS(0, v).z; }
-vec2 zone_hair(vec2 span) { return vec2(0.0, 1.0) + vec2(1.0, -1.0) * clamp(2e-6 / max(span.y - span.x, 1e-9), 2e-4, 0.25); }
+vec2 zone_hair(uint v, vec2 span) {
+	float parted = EYE_ENDS(0, v).w, by = clamp(2e-6 / max(span.y - span.x, 1e-9), 2e-4, 0.25);
+	return vec2(abs(span.x - parted) < 4e-6 ? by : 2e-4, 1.0 - (abs(span.y - parted) < 4e-6 ? by : 2e-4));
+}
 // The ray chi off the radial direction, of a span between from and to: none nearer to the one that winds for ever than its images are wide
 ZonePath zone_launch(uint v, float chi, vec2 span) {
 	vec4 e = EYE(0, v);
@@ -285,7 +289,7 @@ void main() {
 	uint bin = r / 3u, j = r - 3u * bin;
 	vec4 places = EYE_ENDS(1, v);
 	vec2 parts = EYE_ENDS(0, v).zw, span = vec2(zone_chi(float(bin), bin, parts, places), zone_chi(float(bin + 1u), bin, parts, places));
-	vec2 hair = zone_hair(span);
+	vec2 hair = zone_hair(v, span);
 	ZonePath z = zone_launch(v, mix(span.x, span.y, clamp(0.5 * float(j), hair.x, hair.y)), span);
 	uint at = ZONE_RAY * (3u * (ZONE_BINS * v + bin) + j);
 	rays[at] = vec4(z.g.b, z.g.sigma, z.g.ul, z.eye.y);
@@ -608,11 +612,11 @@ void main() {
 		z.at2.x += more;
 		z.at4.x += more;
 	} else {
-		vec2 span = zone_span_chi(v, bin), hair = zone_hair(span);
+		vec2 span = zone_span_chi(v, bin), hair = zone_hair(v, span);
 		if ((code & ZONE_CORE) != 0u) {
 			span = zone_stretch_chi(v, code, of.xy);
 			// (a hair within too: right across the eye's direction a ray's cosine is nought but for float32's last digits, and by those it began on the other piece)
-			hair = zone_hair(span);
+			hair = zone_hair(v, span);
 			span = vec2(mix(span.x, span.y, clamp(0.5 * float(j), hair.x, hair.y)));
 			z = zone_launch(v, span.x, span);
 		} else z = zone_launch(v, mix(span.x, span.y, clamp(0.5 + 0.5 * mix(of.x, of.y, 0.5 * float(j)), hair.x, hair.y)), span);
@@ -1720,12 +1724,13 @@ void main() {
 				part_x = vec2(max(part_x.x, -mid / goes - r / abs(goes)), min(part_x.y, -mid / goes + r / abs(goes)));
 			}
 			bool apart = part_x.x > part_x.y;
-			// A ray keeps to its plane through the eye's direction: so what is all to one side of the cell's two outer planes is not in it, however near. But half a turn on it goes by that direction, and a whole turn on by the eye, to the plane's other
-			// half: there that is so only of a way that stays on this one. (A cube by the eye was open at its back, a turn on, to rays right across where it is)
-			vec2 from_ = geo_sincos(angle - h), to_ = geo_sincos(angle + h);
+			// A ray keeps to its plane through the eye's direction: so what is all to one side of the cell's two outer planes is not in it, however near. That is of the half of the plane that its way is on, across: 1 as the cell has it, and -1 the other.
+			// Till it has gone half round that is the first, but of a body to the eye's direction's other side the cell has the plane turned over (other). From there on it goes by that direction, and a whole turn on by the eye, each time over to the
+			// plane's other half: then by where it is, if all of it is on one. (A cube by the eye was open at its back, a turn on, and lost a strip of a pixel or two along its edge at once)
 			// (on the cylinder how far round is told less the whole turns)
-			bool this_half = (!winds || first_ || known && first_turn + float(nth) < 0.5) && max(ROW(3u).y, max(ROW(8u).y, ROW(13u).y)) < GEO_PI || q.side + min(start.y - abs(start_x.y), end.y - abs(end_x.y)) - bow - sag > 0.0;
-			apart = apart || this_half && (q.side * to_.x < -size * (cube ? dot(abs(to_.y * u4 - to_.x * t4), vec4(1.0)) : 1.0) || q.side * from_.x > size * (cube ? dot(abs(from_.y * u4 - from_.x * t4), vec4(1.0)) : 1.0));
+			vec2 from_ = geo_sincos(angle - h), to_ = geo_sincos(angle + h), across_ = q.side + vec2(min(start.y - abs(start_x.y), end.y - abs(end_x.y)) - bow - sag, max(start.y + abs(start_x.y), end.y + abs(end_x.y)) + bow + sag);
+			float half_plane = (!winds || first_ || known && first_turn + float(nth) < 0.5) && max(ROW(3u).y, max(ROW(8u).y, ROW(13u).y)) < GEO_PI ? other : (across_.x > 0.0 ? 1.0 : (across_.y < 0.0 ? -1.0 : 0.0));
+			apart = apart || half_plane != 0.0 && (half_plane * q.side * to_.x < -size * (cube ? dot(abs(to_.y * u4 - to_.x * t4), vec4(1.0)) : 1.0) || half_plane * q.side * from_.x > size * (cube ? dot(abs(from_.y * u4 - from_.x * t4), vec4(1.0)) : 1.0));
 			// Or that the floor has stopped before: turned by psi and r from the throat's middle, a ray in the plane of the cell is lift + r (en.z cos(psi) + up sin(psi)) high, and r is
 			// not less than the throat's radius. So past the turn where that is the lowest it has been under the floor, if it is there and the eye is over it. (Next to the ray that
 			// winds for ever a texel of the floor is as much of what winds less, and would not hide them)

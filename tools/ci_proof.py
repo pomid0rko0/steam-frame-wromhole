@@ -112,8 +112,14 @@ def doubt(run):
     missing = [n for n in range(1, shares + 1) if f'Run PART={n} OUT="$PWD/stereo" tools/test_stereo.sh' not in steps]
     if missing or not shares:
         return f"{title(run)} did not run the whole stereo test, no shares {missing}"
+    # What is seen of the bodies in the zone is shared out too, among as many as the commit's own workflow names
+    workflow = text(WORKFLOW, run["head_sha"])
+    for command, shares in re.findall(r"- run: (python3 ref/test_bodies\.py --part )\$\{\{ matrix\.part \}\}/(\d+)\n", workflow):
+        missing = [n for n in range(1, int(shares) + 1) if f"Run {command}{n}/{shares}" not in steps]
+        if missing or not int(shares):
+            return f"{title(run)} did not run the whole test of the bodies in the zone, no parts {missing}"
     # A step allowed to fail is a success in GitHub's list even after it did (tried: run 52598778796).
-    if "continue-on-error" in text(WORKFLOW, run["head_sha"]):
+    if "continue-on-error" in workflow:
         return f"{title(run)} may hide a failure: its ci.yml has continue-on-error"
     return None
 
