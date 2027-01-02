@@ -1594,11 +1594,43 @@ def across_check(S, passes, rng):
     """What is wrong with that ray."""
     el, en, C, size, chi, ang = (np.array(v) if isinstance(v, tuple) else v for v in ACROSS)
     t = tg.unit(C[:3] - (C[:3] @ en) * en)
-    u, look = np.cross(en, t), np.array([math.copysign(1.0, el) * math.cos(chi), 0.0, math.sin(chi)])
+    u = np.cross(en, t)
+    across = math.cos(ang) * t + math.sin(ang) * u
+    look = np.r_[math.copysign(1.0, el) * math.cos(chi), math.sin(chi) * (np.array(tg.frame_of(en)) @ across)]
     n, stretches = passes.work_out(S, el, en, C, np.eye(4), size, False, np.array([*tg.frame_of(look), -look]), 8.0)
     got = passes.shown(np.array([chi]), np.array([ang]), en, t, u, passes.drawn(n, stretches))[0][0]
-    want = first_turns(S, el, en, np.array([chi]), (math.cos(ang) * t + math.sin(ang) * u)[None], C, np.eye(4), size, False)[0]
+    want = first_turns(S, el, en, np.array([chi]), across[None], C, np.eye(4), size, False)[0]
     return [] if abs(got - want) < 1e-3 else [f'a ray that touches a ball as wide as the throat is met at {got:.4f}, exactly {want:.4f}']
+
+
+def within_checks(S, passes, rng, bodies):
+    """A small ball before an eye that is in a larger one, and so before where its rays come out of that: what hides it, a line each."""
+    wrong = []
+    for j in range(bodies):
+        passes.eye = j & 1
+        # (on a fillet: there its way is in parts, and the first may end before the small one)
+        el = float(np.float32((S.Lc + rng.uniform(0.02, 0.98) * (S.L - S.Lc)) * rng.choice([-1, 1])))
+        en, size = np.asarray(tg.frame(rng)[0], 'f4').astype(float), float(np.float32(min(0.13, 0.5 * S.rho0)))
+        a, b = tg.frame_of(en)
+        C, _ = body_at(S, rng, el + 0.3 * rng.uniform(-1, 1) * size, tg.unit(en + 0.3 * size * rng.uniform(-1, 1) * a / float(S.r(abs(el)))))
+        chi, ang = rng.uniform(0.2, math.pi - 0.2), rng.uniform(0, 2 * math.pi)
+        across = math.cos(ang) * a + math.sin(ang) * b
+        y = Way(S, el, chi, size).sol(np.array([0.8 * size]))
+        small, l = float(np.float32(0.1 * size)), float(y[0][0])
+        C2, _ = body_at(S, rng, l, tg.unit(math.cos(y[2][0]) * en + math.sin(y[2][0]) * across))
+        look = np.r_[math.copysign(1.0, el) * math.cos(chi), math.sin(chi) * np.array([math.cos(ang), math.sin(ang)])]
+        n, stretches = passes.work_out(S, el, en, C, np.eye(4), size, False, np.array([*tg.frame_of(look), -look]), 1.5, also=[(C2, np.eye(4), small, False)])
+        cell, of, reach, faces = passes.drawn(n, stretches)
+        got = math.inf
+        for k, c in enumerate((C, C2)):
+            off = c[:3] - (c[:3] @ en) * en
+            t = tg.unit(off)
+            own = (of[:, 2].astype(int) & 15) == k
+            it = np.where(own[:, None], cell, [0.0, 2.0, -2.0, 2.0, -2.0]), of, reach, faces[faces[:, 5] == k]
+            got = min(got, float(passes.shown(np.array([chi]), np.array([math.atan2(across @ np.cross(en, t), across @ t)]), en, t, np.cross(en, t), it)[0][0]))
+        if got > 0.8 * size:
+            wrong.append(f'eye l {el:.4f} in a ball of {size:.3f}: a ball of {small:.3f} before its eyes, {0.8 * size:.4f} on, is not shown, but what is {got:.4f} on')
+    return wrong
 
 
 # What held_checks and the rest were written for, each put back as it was: (what, in which throat, in which file, what, instead (and more such pairs), by which check)
@@ -1615,10 +1647,10 @@ SPOILT = [
     ('a span at the edge of the zone lost by its first ray', SHAPES[0], 'geo', 'g.span = sigma < g_prof2.y ? 0.5 - g.ul : under;', 'g.span = 0.5 - g.ul;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('cells of two runs made one', SHAPES[0], 'zone_passes', ' && item - begins_at[of] + 2u * half_way <= places_of[of]', '', lambda S, passes, rng: [x for _ in range(100) for x in loses(S, passes, rng)[0]]),
     ('a ball that stops up the throat seen from a quarter of a turn on', (0.055, 3.38, 6.606), 'zone_passes', 'on.y = max(on.y, goes_round);', 'on.y *= 1.0;', lambda S, passes, rng: seeded_case(S, passes, 13, 503)),
-    ('a later turn of a body by the eye left out where the way just comes round to it', SHAPES[0], 'zone_passes', 'first + each + less <= ends.y &&', 'first + each - less <= ends.y &&', lambda S, passes, rng: turn_checks(S, passes, rng, 10, True)[0]),
+    ('a later turn of a body by the eye left out where the way just comes round to it', SHAPES[0], 'zone_passes', 'first + each + less <= ends.y &&', 'first + 1.3 * each + less <= ends.y &&', lambda S, passes, rng: turn_checks(S, passes, rng, 10, True)[0]),
     ('a first turn no longer than the straight line where the throat bends it', (0.055, 3.38, 6.606), 'zone_passes', 'const float HELD_WITHIN = 0.25;', 'const float HELD_WITHIN = 4.0;', across_check),
     ('what is seen from within a body hidden before it ends', (2.385, 0.706, 28.026), 'zone_passes', ' : gone_by) : max(e0', ' : min(max(e0.metres.x + e0.metres.y, e1.metres.x + e1.metres.y), gone_by)) : max(e0',
-     lambda S, passes, rng: pair_checks(S, passes, np.random.default_rng([14, 0, 2]), 60)[0]),
+     lambda S, passes, rng: within_checks(S, passes, rng, 20)),
     ('a near cube over a crease as if it were not there', SHAPES[11], 'zone_passes', 'g_prof2.w > 0.0 && abs(q.C.w) < q.reach;', 'false;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
 ]
 
@@ -1627,6 +1659,7 @@ SPOILT = [
 SAME = [
     ('how near a body has a first turn of its own', SHAPES[0], 'zone_passes', 'const float HELD_WITHIN = 0.25;', 'const float HELD_WITHIN = 0.0;',
      lambda S, passes, rng: held_checks(S, passes, rng)[0] + turn_checks(S, passes, rng, 40, True)[0]),
+    ('how coarsely a later turn is asked', SHAPES[0], 'zone_passes', 'ceil(log2(max(2.5 * wide, 1.0)))', '0.0', lambda S, passes, rng: turn_checks(S, passes, rng, 40, True)[0]),
     ('how finely a later turn is asked', SHAPES[0], 'zone_passes', '(code & ZONE_LATER) != 0u ? 0.0 : 0.5 * log2(', '0.5 * log2(', lambda S, passes, rng: turn_checks(S, passes, rng, 40, True)[0]),
 ]
 
@@ -1634,15 +1667,19 @@ SAME = [
 def finds_spoilt(k, seed):
     """Whether the check named there finds the passes spoilt as SPOILT[k] has it, or past those nothing wrong in them as SAME has it."""
     what, shape, *spoilt, check = (SPOILT + SAME)[k]
-    passes = Pixels(moderngl.create_standalone_context(backend='egl', require=430), app.uploads([(shape[0], shape[1] + 0.5 * shape[2], shape[1])])[0], spoilt)
+    uploads = app.uploads([(shape[0], shape[1] + 0.5 * shape[2], shape[1])])[0]
+    passes = Pixels(moderngl.create_standalone_context(backend='egl', require=430), uploads, spoilt)
     S, rng = space(shape), np.random.default_rng([seed, 3, k])
     if k >= len(SPOILT):
         wrong = check(S, passes, rng)
         print(f'{"FAIL" if wrong else "PASS"} {what} changes nothing but the cost', *wrong[:3], sep='\n    ' if wrong else '', flush=True)
         return len(wrong)
-    found = any(check(S, passes, rng) for _ in range(30))
-    print(f'{"PASS" if found else "FAIL"} {what}: found', flush=True)
-    return int(not found)
+    lots = next((n for n in range(1, 31) if check(S, passes, rng)), 0)
+    # (and the same is silent of the passes as they are: one that always speaks finds nothing)
+    passes, rng = Pixels(moderngl.create_standalone_context(backend='egl', require=430), uploads), np.random.default_rng([seed, 3, k])
+    wrong = [x for _ in range(lots) for x in check(S, passes, rng)]
+    print(f'{"PASS" if lots and not wrong else "FAIL"} {what}: found' + (f', but so it is without that: {wrong[0]}' if wrong else ''), flush=True)
+    return int(not lots or bool(wrong))
 
 
 def side_checks(S, passes, rng, cubes):
@@ -1858,7 +1895,7 @@ def shape_checks(i, shape, cases, seed, uploads):
     along, sides = side_checks(S, passes, np.random.default_rng([i, seed, 1]), math.ceil(SIDES * cases / 600))
     wrong += along
     paired, pairs = pair_checks(S, passes, np.random.default_rng([i, seed, 2]), math.ceil(PAIRS * cases / 600))
-    wrong += paired
+    wrong += paired + within_checks(S, passes, np.random.default_rng([i, seed, 6]), 20)
     if tuple(shape) == (0.055, 3.38, 6.606):
         wrong += across_check(S, passes, rng)
     held, held_rays, by_places = held_checks(S, passes, np.random.default_rng([i, seed, 5]))

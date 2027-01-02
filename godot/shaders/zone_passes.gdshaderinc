@@ -208,7 +208,8 @@ ZoneBody zone_body(uint i, vec3 en) {
 }
 // where the eye is from a point
 #define EYE_FROM(v, P) (vec4(EYE(4, v).x * EYE(0, v).yzw, geo_eye_w(EYE(0, v).x, EYE(4, v).y)) - (P))
-// On the cylinder a body is by the eye so near for its radius, at the most: so far the way round is as long as the straight line but for a three hundredth
+// On the cylinder a body is by the eye so near for its radius, at the most. A way that has turned by phi is longer than the straight line by phi^2 / 24 of it, here a 375th, and the place next to the body is taken for no farther on
+// than 1.02 of the distance to its centre: that holds to 0.69. Less is right too, and dearer (docs/geometry.md, «Середины»)
 const float HELD_WITHIN = 0.25;
 // How much the space bends at the most anywhere, 1/m. (At a crease, h < R, that is at once)
 float zone_all_bend() { return g_prof2.w > 0.0 ? 1e9 : max(max(1.0 / g_prof.x, 1.0 / g_prof.y), 1.0 / g_prof2.z); }
