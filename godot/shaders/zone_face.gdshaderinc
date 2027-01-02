@@ -54,19 +54,25 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec2 metres, vec3 near, float si
 	float from = max(-1.1, -metres.x / metres.y);
 	a0 += from * (a1 + from * a2);
 	a1 += 2.0 * from * a2;
-	vec3 side = inside ? vec3(1.0) : near, to3 = geo_leaves(side * a0 - size, side * a1, side * a2);
 	if (inside) {
 		// From an eye in the cube that is the first plane its ray comes through
-		to3 = min(to3, geo_leaves(-a0 - size, -a1, -a2));
+		vec3 to3 = min(geo_leaves(a0 - size, a1, a2), geo_leaves(-a0 - size, -a1, -a2));
 		axis = to3.x <= min(to3.y, to3.z) ? 0 : (to3.y <= to3.z ? 1 : 2);
 		s = min(to3.x, min(to3.y, to3.z));
 	} else {
-		// Else the last of the near faces' planes, if it is within the cube there. (A plane that it is under from the beginning it has come through)
-		to3 = mix(to3, vec3(-1.0), lessThan(side * a0, vec3(size)));
+		// Else the last of the near faces' planes, if it is within the cube there
+		vec3 again, to3 = geo_comes(near * a0 - size, near * a1, near * a2, again);
 		axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
 		s = max(to3.x, max(to3.y, to3.z));
-		vec3 on = abs(a0 + s * (a1 + s * a2));
-		if (max(axis == 0 ? 0.0 : on.x, max(axis == 1 ? 0.0 : on.y, axis == 2 ? 0.0 : on.z)) > size) return false;
+		for (int i = 0; i < 2; i++) {
+			vec3 on = a0 + s * (a1 + s * a2), past = mix(abs(on), vec3(0.0), equal(ivec3(0, 1, 2), ivec3(axis)));
+			if (max(past.x, max(past.y, past.z)) <= size) break;
+			// (From a little under a plane it may have gone out through that before, and comes back to it, as it bends: the eye sees that face too)
+			to3 = mix(vec3(-1.0), again, lessThan(vec3(size), near * mix(on, vec3(0.0), equal(ivec3(0, 1, 2), ivec3(axis)))));
+			if (i > 0 || max(to3.x, max(to3.y, to3.z)) < s) return false;
+			axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
+			s = to3[axis];
+		}
 	}
 	bool there = s >= 0.0 && from + s <= 1.1;
 	s += from;

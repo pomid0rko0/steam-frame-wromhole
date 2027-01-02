@@ -461,9 +461,10 @@ void main() {
 				float round_ = (0.5 * (window.x + window.y) + (by_ == ZONE_BY_LEVEL ? 0.0 : abs(q.slack_round) * g_prof.x * (by_ == ZONE_BY_TURN ? inversesqrt(max(1.0 - tilt * tilt, 1e-4)) : 1.0))) / g_prof.x;
 				bent = uint(clamp(ceil(each_ * min(round_, 1.1 * GEO_PI)), 1.0, ZONE_MANY));
 				float to_it = length(EYE_FROM(v, q.C));
-				bool by_it = zone_ray_get(v, bin, 1u).first == 2 && (to_it < window.x || !only && to_it < 0.25 * g_prof.x) && turn2 - body_at < 0.5;
+				// (of a body so near all rays have a first turn by themselves, and where more than one turn may come by it the rest too)
+				bool by_it = zone_ray_get(v, bin, 1u).first == 2 && to_it < max(window.x, 0.25 * g_prof.x) && turn2 - body_at < 0.5, others = !by_it || !only || to_it < window.x;
 				if (by_it) zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | ZONE_FIRST, vec3(xs, turn2), vec3(0.0), uint(clamp(ceil(each_ * 0.5 * (1.02 * to_it + zone_window(i, q, v).y) / g_prof.x), 1.0, ZONE_MANY)));
-				zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | (by_it ? ZONE_LATER : 0u), vec3(xs, turn2), vec3(0.0), bent);
+				if (others) zone_list(zone_stretch_code(i, k, v, bin, other, false) | by_ | (by_it ? ZONE_LATER : 0u), vec3(xs, turn2), vec3(0.0), bent);
 			}
 		} else if (spin) {
 			// Past a long cylinder the ways next to the ray that winds for ever are alike too but for how far they have turned. Where whole turns take less
@@ -926,8 +927,10 @@ void middle_at(float t, Edge e, float high, float slant, float curved, float fac
 }
 // When a ray comes by each side of the cube, by t: when it comes through the plane of each face that is on the eye's side, no later (soon) and no sooner (late) than any ray between four such may, and from when on it is past the
 // face on either side of an axis (past_up, past_low). If all four corners of a place are past one side before any of them comes to a near face's plane no ray between them comes in by that face; nor if all come there only after
-// this part of the way, or all have before it. (Of two that have and have not yet those between come to it in this part)
-struct Sides { vec3 soon, late, past_up, past_low; };
+// this part of the way, or all have before it. (Of two that have and have not yet those between come to it in this part.) Nor if all come there past the same side of the face, or not at all and end up past that
+// side (beyond: a bit for each of the six sides, for each face): rays from one point, they are all to one side of the plane through it and that edge of the cube, and the cube is to the other. But for how they bend: that
+// plane is then off the rays that touch the edge by as much as a way bends over the cube's length
+struct Sides { vec3 soon, late, past_up, past_low; uint beyond; };
 vec3 eye_by;            // the eye from the cube's centre, by the cube's axes
 vec2 from_to_;          // where the part of the way begins and ends, of any of the stretch's rays: the same for all that are held against each other
 Sides cube_sides(Edge e, vec3 c0, vec3 c1, vec3 c2) {
@@ -936,13 +939,23 @@ Sides cube_sides(Edge e, vec3 c0, vec3 c1, vec3 c2) {
 	vec2 more = (e.off + 1e-3 * real) * max(vec2(e.metres.x + from * e.metres.y, e.metres.y), 0.0) / (e.metres.x + e.metres.y) + vec2(1e-5, 0.0);
 	vec3 a0 = c0 + from * (c1 + from * c2), a1 = c1 + 2.0 * from * c2, near = mix(vec3(1.0), vec3(-1.0), lessThan(eye_by, vec3(0.0)));
 	vec3 up0 = a0 - real - more.x, low0 = -a0 - real - more.x, up = from + geo_leaves(up0, a1 - more.y, c2), low = from + geo_leaves(low0, -a1 - more.y, -c2);
-	// (one that begins under a plane has come to it before, and may again only if it leaves it in this part)
+	// (One that begins under a plane has come to it before: -GEO_NEVER if it stays under it, and one more if it leaves it for good. Of two of which one does the one and one the other those between may leave it and come back, as the
+	// way bends, and so they may if one does: the eye sees a face from a little under its plane too)
 	vec3 over = near * a0 - real, under = from + geo_leaves(over + more.x, near * a1 + more.y, near * c2), always = vec3(-GEO_NEVER), never = vec3(GEO_NEVER), to = vec3(from_to_.y);
 	Sides of;
-	of.soon = mix(always, mix(low, up, greaterThan(near, vec3(0.0))), greaterThan(over, vec3(more.x)));
-	of.late = mix(mix(under, always, greaterThan(under, to)), never, greaterThan(over, vec3(-more.x)));
+	vec3 end_ = near * (c0 + from_to_.y * (c1 + from_to_.y * c2)) - real - more.x - more.y * (from_to_.y - from), stays = mix(mix(never, always + 1.0, greaterThan(end_, vec3(0.0))), always, greaterThan(under, to));
+	of.soon = mix(min(stays, always + 1.0), mix(low, up, greaterThan(near, vec3(0.0))), greaterThan(over, vec3(more.x)));
+	of.late = mix(stays, never, greaterThan(over, vec3(-more.x)));
 	of.past_up = mix(up, mix(never, always, greaterThan(up, to)), greaterThan(up0, vec3(0.0)));
 	of.past_low = mix(low, mix(never, always, greaterThan(low, to)), greaterThan(low0, vec3(0.0)));
+	float out_ = real + more.x + more.y * (from_to_.y - from) + 0.5 * bend_ * 3.0 * real * real;
+	of.beyond = 0u;
+	vec3 at_end = c0 + from_to_.y * (c1 + from_to_.y * c2);
+	for (int j = 0; j < 3; j++) {
+		float when = of.soon[j];
+		vec3 P = when < from_to_.y ? c0 + when * (c1 + when * c2) : at_end;
+		if (when > from) of.beyond |= uint(dot(mix(vec3(0.0), vec3(1.0, 2.0, 4.0), greaterThan(P, vec3(out_))) + mix(vec3(0.0), vec3(8.0, 16.0, 32.0), lessThan(P, vec3(-out_))), vec3(1.0))) << (6 * j);
+	}
 	return of;
 }
 Sides sides_;           // edge_within's
@@ -1049,7 +1062,7 @@ void main() {
 			}
 			vec2 before = vec2(9.0, -9.0);
 			float faces = -1.0;
-			Sides sides = Sides(vec3(-GEO_NEVER), vec3(GEO_NEVER), vec3(GEO_NEVER), vec3(GEO_NEVER));
+			Sides sides = Sides(vec3(-GEO_NEVER), vec3(GEO_NEVER), vec3(GEO_NEVER), vec3(GEO_NEVER), 0u);
 			LOOP for (int k = 0; k <= int(WALL_ROUND); k++) {
 				float s_ = (j < 0 && simple ? floor(round_at - far) : ceil(round_at - far)) + float(k);
 				if (s_ > (j < 0 && simple ? ceil(round_at + far) : round_at + far)) break;
@@ -1064,13 +1077,17 @@ void main() {
 				if (j < 0) {
 					bool apart = false;
 					if (cube && !inside) {
-						here = Sides(min(here.soon, sides_.soon), max(here.late, sides_.late), max(here.past_up, sides_.past_up), max(here.past_low, sides_.past_low));
+						here = Sides(min(here.soon, sides_.soon), max(here.late, sides_.late), max(here.past_up, sides_.past_up), max(here.past_low, sides_.past_low), here.beyond & sides_.beyond);
 						vec3 soon = min(here.soon, sides.soon), past = min(max(here.past_up, sides.past_up), max(here.past_low, sides.past_low)), other_ = vec3(min(past.y, past.z), min(past.x, past.z), min(past.x, past.y));
 						if (k > 0 && simple && both.x < both.y) {
 							uint word = 0x7f800000u - floatBitsToUint(clamp(max(e0.metres.x + both.x * e0.metres.y, e1.metres.x + both.x * e1.metres.y) + e0.metres.z, 0.0, 1e30)) & ~255u | (is_middle ? WALL_WHOSE(body_) : 0u);
 							for (float l = ceil(of_strip.x - 1e-3); l + 1.0 <= of_strip.y + 1e-3; l++) atomicMax(WALL(s_ - 1.0, l), word);
 						}
-						apart = all(lessThan(min(min(other_, vec3(from_to_.y)) - soon, max(here.late, sides.late) - from_to_.x), vec3(0.0)));
+						uint beyond = here.beyond & sides.beyond;
+						bvec3 past_ = bvec3((beyond & 63u) != 0u, (beyond & 63u << 6) != 0u, (beyond & 63u << 12) != 0u);
+						// (past one side first, or not in this part, or all before it)
+						vec3 late = max(here.late, sides.late), comes = min(min(other_, vec3(from_to_.y)) - soon, abs(late - soon) + late - from_to_.x);
+						apart = all(lessThan(mix(comes, vec3(-1.0), past_), vec3(0.0)));
 						sides = here;
 					}
 					if (k > 0 && simple && !is_middle) {
