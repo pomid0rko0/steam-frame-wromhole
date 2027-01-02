@@ -153,16 +153,21 @@ description and credit for each author, including the agent.
 ## Clean up after the merge
 
 Once the PR is merged, by you or by the owner, remove the task's worktrees, the ones for tests
-too, and its local branch. From the main checkout, see first that nothing of yours is left out
+too, and its local branch. First see, from the main checkout, that nothing of yours is left out
 of the PR, which may be ahead of your copy:
 
 ```bash
-git -C .wt/<folder> fetch origin pull/<N>/head       # there: each worktree has a FETCH_HEAD of its own
-git -C .wt/<folder> log --oneline FETCH_HEAD..HEAD   # a commit here is in no PR: keep the folder
-git worktree remove .wt/<folder>                     # refuses while there are uncommitted files
-git branch -D <branch>                               # -d refuses after a squash
+git -C .wt/<folder> fetch origin pull/<N>/head   # there: each worktree has a FETCH_HEAD of its own
+git -C .wt/<folder> log --oneline FETCH_HEAD..HEAD <branch>
 ```
 
-Git deletes ignored files such as builds with the worktree and says nothing: before that move
-what is worth keeping to the main checkout's `.wt/reports/`. Leave the worktrees and branches of
-other tasks alone.
+A commit in that list is in no PR: stop and keep the folder. Git deletes ignored files such as
+builds with the worktree and says nothing: move what is worth keeping to the main checkout's
+`.wt/reports/`. Only then:
+
+```bash
+git worktree remove .wt/<folder>   # refuses while there are uncommitted files: look at them
+git branch -D <branch>             # -d refuses after a squash
+```
+
+Leave the worktrees and branches of other tasks alone.
