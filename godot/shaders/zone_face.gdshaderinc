@@ -54,32 +54,39 @@ float zone_face_through(vec4 record, ZoneFaceWay a, float size, bool cube, bool 
 }
 // A pixel of a place with an edge of a near cube: where its ray comes in, by t, and through the face across which axis; false: it goes by. a: of the ray, by the powers of t. (The third is next to a straight line, and is left to
 // one step from there.) eye: where that is, from the cube's centre by its axes;
-// in the cube it is where the ray comes out. On the part that the ray begins on it begins there, whatever the stretch has: along the way that is off by parts of a millimetre, and next to a face that is its other side
+// in the cube it is where the ray comes out
 bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, float size, out float s, out int axis) {
 	float from = max(-1.1, -metres.x / metres.y);
 	bool first = from > -1.1;
 	#define AT(s) (a0 + (s) * (a1 + (s) * (a2 + (s) * a3)))
 	#define GOES(s) (a1 + (s) * (2.0 * a2 + (s) * 3.0 * a3))
 	// (from the beginning on, by less than the third power. But where it is there by all of that: it is some hundredths of a millimetre, and a ray that is so much over a side's plane was taken for one that had come under it before)
-	vec3 b0 = first ? eye.xyz : AT(from), b1 = a1 + 0.75 * a3 + 2.0 * from * a2;
+	// The third power is as a line can be it all along the part. But on a part that is told from the eye on, from = 0, an eye a hair under a side has to have how its ray goes there, or one that came out for a hand's breadth and a tenth of a
+	// millimetre had not: there it is half of the second's, right where it begins and half way on
+	bool at_eye = from == 0.0;
+	vec3 b0 = AT(from), b1 = a1 + (at_eye ? 0.0 : 0.75) * a3 + 2.0 * from * a2, b2 = a2 + (at_eye ? 0.5 : 0.0) * a3;
 	if (zone_face_inside(eye, size, true)) {
 		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins: the part before shows that)
 		if (any(greaterThan(abs(b0), vec3(1.001 * size)))) return false;
 		// (in it, by however little: from over a plane one that goes in would be taken for one that comes out)
-		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, a2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -a2));
+		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, b2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -b2));
 		// (each by all of its powers before the first of them is taken: a ray that goes along one side and out by the next next to their edge comes to both at once, and by the third power alone the one is centimetres sooner)
 		vec3 s3 = from + to3;
 		for (int m = 0; m < 3; m++) {
 			vec3 at = AT(s3);
 			s3 = mix(s3, max(s3 - (at - mix(vec3(size), vec3(-size), lessThan(at, vec3(0.0)))) / GOES(s3), vec3(from)), lessThan(s3, vec3(2.2)));
 		}
+		// (and where it goes into the cube, or is a hundredth of a millimetre under the side yet, it does not leave it: a hair under a side and along it the second power had it come out far on, with the third it never does, and the steps went back
+		// to the eye or to where it comes nearest)
+		vec3 there = AT(s3);
+		s3 = mix(s3, vec3(GEO_NEVER), lessThan(min(there * GOES(s3), abs(there) - size + 1e-5), vec3(0.0)));
 		axis = s3.x <= min(s3.y, s3.z) ? 0 : (s3.y <= s3.z ? 1 : 2);
 		s = s3[axis];
 		// (past what is known of the way by as much again it is a later part's, and what these numbers go to there is no place)
 		return s <= 1.1;
 	}
 	// Else the last of the near faces' planes, if it is within the cube there
-	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), to3 = geo_comes(near * b0 - size, near * b1, near * a2), then = clamp(from + to3, -1.1, 1.1), by = near * (a1 + then * (2.0 * a2 + then * 3.0 * a3));
+	vec3 near = mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0))), to3 = geo_comes(near * b0 - size, near * b1, near * b2), then = clamp(from + to3, -1.1, 1.1), by = near * (a1 + then * (2.0 * a2 + then * 3.0 * a3));
 	to3 = mix(to3, max(then - from - (near * (a0 + then * (a1 + then * (a2 + then * a3))) - size) / min(by, vec3(-1e-9)), first ? min(to3, vec3(0.0)) : vec3(-GEO_NEVER)), equal(then, from + to3));
 	axis = to3.x >= max(to3.y, to3.z) ? 0 : (to3.y >= to3.z ? 1 : 2);
 	s = from + to3[axis];
