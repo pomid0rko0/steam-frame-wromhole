@@ -269,19 +269,16 @@ void main() {
 			dp = MIX(DP_, 0);
 			way = float(1.0 / sum);
 			if (!cube) p *= size / length(p);
+			int axis = int(record.z) & 3;
+			vec4 face4 = vec4(0.0);
+			face4[axis] = (int(record.z) & 4) != 0 ? 1.0 : -1.0;
+			vec3 lits[3];
+			for (int j = 0; j < 3; j++) lits[j] = zone_face_lit(cube ? face4 : p_[v[j]] / size, p_[v[j]], dp_[v[j]], axes, zb.body[i], l);
+			lit = mat3(lits[0], lits[1], lits[2]) * b[0];
 			if (cube) {
-				int axis = int(record.z) & 3;
-				vec4 n4 = vec4(0.0);
-				n4[axis] = (int(record.z) & 4) != 0 ? 1.0 : -1.0;
-				vec3 lits[3];
-				for (int j = 0; j < 3; j++) lits[j] = zone_face_lit(n4, p_[v[j]], dp_[v[j]], axes, zb.body[i], l);
-				lit = mat3(lits[0], lits[1], lits[2]) * b[0];
 				vec2 on = zone_face_along(p.xyz, axis) / size;
 				colour = zone_face_dark(on, zone_face_along(MIX(P_, 1).xyz, axis) / size - on, zone_face_along(MIX(P_, 2).xyz, axis) / size - on) * look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
-			} else {
-				lit = zone_face_lit(p / size, p, dp, axes, zb.body[i], l);
-				colour = look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
-			}
+			} else colour = look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
 		} else {
 			#define A0(j) a[j].a0
 			#define A1(j) a[j].a1
@@ -390,7 +387,7 @@ class Pixels:
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
         self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=48), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
         self.turns_cmd, self.faces_cmd = [ctx.buffer(reserve=20) for _ in range(2)], [ctx.buffer(reserve=20) for _ in range(4)]
-        self.places = ctx.buffer(reserve=16 + 16 * self.STRETCHES)
+        self.places = ctx.buffer(reserve=16 + 16 * LAYOUT['ZONE_RUNS'] * self.STRETCHES)
         self.by_faces = 0               # so many pixels were of a middle or of a near cube's edges
         self.hidden_by = ctx.buffer(reserve=8 * self.BINS * LAYOUT['WALL_ROUND'] * LAYOUT['WALL_ACROSS'])
         self.out = ctx.buffer(reserve=64 * LAYOUT['CELL_ROOM'])

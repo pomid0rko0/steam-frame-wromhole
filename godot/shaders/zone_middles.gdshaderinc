@@ -30,17 +30,14 @@ varying vec2 v_metres;
 varying flat vec4 v_eye;    // the eye from its centre, by its axes
 varying flat int v_row;     // whose row in zone_body, and how many pieces of the way on (zone_bodies.gdshaderinc)
 varying flat float v_piece;
-#elif defined(ZONE_CUBE_MIDDLES)
+#else
 varying vec3 v_lit;         // look_lit's n . sun, n . up, n . toward the eye
 varying vec3 v_low;         // and the sky's light on it from below and from above
 varying vec3 v_high;
 varying flat vec3 v_own;
+#ifdef ZONE_CUBE_MIDDLES
 varying vec2 v_on;          // where on the face, -1..1 of half the cube
-#else
-varying vec4 v_p;
-varying vec4 v_d;
-varying flat vec4 v_own;    // and its radius
-varying flat vec4 v_c;      // the centre
+#endif
 #endif
 
 void vertex() {
@@ -112,23 +109,21 @@ void vertex() {
 			POSITION = PROJECTION_MATRIX * vec4(way * vec3(dot(to, ex), dot(to, ey), dot(to, ez)) + EYE_OFFSET, 1.0);
 			// (by the pieces of the way, as the cells; and nothing of the camera's near plane, as they have it: zone_bodies.gdshaderinc)
 			POSITION.z = min(POSITION.z, POSITION.w) - POSITION.w * texelFetch(zone_ways, row + ivec2(4, 0), 0).w * (1.5 / 16777216.0);
+			float l;
 #ifdef ZONE_CUBE_MIDDLES
 			vec4 n4 = vec4(0.0);
 			n4[axis] = up_;
-			float l;
+			v_on = zone_face_along(p.xyz, axis) / size;
+#else
+			// (a ball's as far apart as its light goes evenly between them: zone_passes.gdshaderinc's MIDDLE_ARC)
+			vec4 n4 = p / size;
+#endif
 			v_lit = zone_face_lit(n4, p, d, axes, C, l);
 			v_own = zone_body[i + 1].yzw;
-			v_on = zone_face_along(p.xyz, axis) / size;
 			vec3 low, high;
 			look_ambient(l, low, high);
 			v_low = low * zone_body[i + 1].yzw;
 			v_high = high * zone_body[i + 1].yzw;
-#else
-			v_p = p;
-			v_d = d;
-			v_own = vec4(zone_body[i + 1].yzw, size);
-			v_c = C;
-#endif
 #endif
 		}
 	}
@@ -167,11 +162,7 @@ void fragment() {
 #elif defined(ZONE_CUBE_MIDDLES)
 	colour = zone_face_dark(v_on, dFdx(v_on), dFdy(v_on)) * look_lit(v_low, v_high, v_own, v_lit.x, v_lit.y, v_lit.z);
 #else
-	// (the place next to its own on the flat piece, as the ball has it there)
-	vec4 p = v_p * (v_own.w * inversesqrt(dot(v_p, v_p)));
-	float l;
-	vec3 lit = zone_face_lit(p / v_own.w, p, v_d, mat4(1.0), v_c, l);
-	colour = look_body(v_own.rgb, lit.x, lit.y, lit.z, l);
+	colour = look_lit(v_low, v_high, v_own, v_lit.x, v_lit.y, v_lit.z);
 #endif
 #ifdef LINES
 	// (nothing else of the floor's texture is before them: ZONE_WALLS)

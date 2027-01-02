@@ -459,7 +459,7 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
-	_zone_cut = _rd.storage_buffer_create(16 + 16 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_cut = _rd.storage_buffer_create(16 + 16 * int(LAYOUT.ZONE_RUNS) * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cells_n = _rd.storage_buffer_create(48)
 	_rd.buffer_clear(_cells_n, 0, 48)
 	_near_ways = _rd.storage_buffer_create(int(LAYOUT.ZONE_WAYS_ROWS) * 16 * int(LAYOUT.WAY_ROOM))

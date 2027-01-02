@@ -8,6 +8,7 @@ const int ZONE_QUADS = 32;
 const int ZONE_WAY = 7;
 const int ZONE_WAY_HALF = 6;
 const int ZONE_ROW = 64;
+const int ZONE_RUNS = 2;
 const int WALL_ROUND = 64;
 const int WALL_ACROSS = 8;
 const int WAY_ROOM = 131072;

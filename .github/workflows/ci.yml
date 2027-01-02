@@ -344,7 +344,7 @@ jobs:
   # alone, and only where they were to be left out.
   publish:
     name: Публикация сборок для шлема и ПК
-    needs: [changes, docs, environment, builds, export-tests, openxr, tests, counted, adreno, ref, stereo]
+    needs: [changes, docs, environment, builds, export-tests, openxr, tests, counted, adreno, ref-zone, ref, stereo]
     if: >-
       !cancelled() && needs.changes.outputs.attempt == github.run_attempt && needs.builds.result == 'success'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
