@@ -12,24 +12,32 @@ defaults:
   run:
     shell: bash
 jobs:
-  work:
-    name: Тесты проверки рядом с тяжёлыми
+  same:
+    name: ${{ matrix.what }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [same, clocks]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/environment
       - uses: ./.github/actions/shaders
       - run: |
-          grep -m1 "^model name" /proc/cpuinfo
-          # twice as many at once as the machine has cores: each takes its time from the others
-          JOBS=8 OUT="$PWD/out" tools/test.sh watch_cost tiles grab bench_play false_ray ray_judge bench_pixels beam
-          for i in 1 2 3; do JOBS=8 OUT="$PWD/out.$i" tools/test.sh watch_cost false_ray ray_judge bench_pixels | grep -v "^logs"; grep -ah "no pass of the watch" out.$i/watch_cost.log; done
-      - if: always()
-        run: |
-          for q in 0 1; do nix develop -c env HMD=frame SIZE=2160 WAY=0 KS=0:38016:185 PART=$q PARTS=2 LIMIT=1500 trial/one.sh clocks.$q & sleep 5; done; wait
+          . trial/lists.sh
+          mkdir -p out
+          one() { nix develop -c env HMD=frame SIZE=2160 WAY=$2 KS=$3 PART=$4 PARTS=$5 LIMIT=3000 trial/one.sh $1.$4 || echo "FAILED $1.$4"; }
+          if [ ${{ matrix.what }} = same ]; then
+            # two parts of the whole sample (run 53202293627), the judge as it was there: its logs have to say the same
+            bash trial/scratch.sh
+            one w0 0 $SAMPLE0 4 48 & sleep 5; one w1 1 $SAMPLE1 1 6 &
+          else
+            one w0 0 0:38016:185 0 2 & sleep 5; one w0 0 0:38016:185 1 2 &
+          fi
+          wait
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: work
-          path: out*/
+          name: ${{ matrix.what }}
+          path: out/

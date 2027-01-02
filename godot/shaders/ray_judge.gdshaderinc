@@ -36,25 +36,32 @@ vec2 rj_wide;                   // and what a radian at the eye is there, m
 float rj_deep;                  // rad: how far within one that nothing can hide, at most
 int rj_work, rj_pieces;         // what it has cost so far (ray_judge_test holds the most of it)
 
-// The point v off body i's middle, in the plane's frame (toward the eye's side, across, w, out of the plane): how far outside it, below nought
-// inside; gap: the way from the nearest point of it
-float rj_outside(int i, vec4 v, out vec4 gap) {
-	rj_work++;
-	vec4 what = truth.body[6 * i + 5];
-	gap = vec4(0.0);
-	if (what.y < 0.5) {
-		float d = length(v);
-		if (d > what.x) gap = v * (1.0 - what.x / d);
-		return d - what.x;
+// The body asked about (rj_body): the radius or half the size, whether it is a cube, and a cube's axes in the plane's frame (toward the eye's side, across, w, out of the plane). Read once for all
+// the questions about it: on the headset the reads are most of what one costs
+vec2 rj_what;
+mat4 rj_axes;
+void rj_body(int i) {
+	rj_what = truth.body[6 * i + 5].xy;
+	if (rj_what.y < 0.5) return;
+	for (int k = 0; k < 4; k++) {
+		vec4 E = truth.body[6 * i + 1 + k];
+		rj_axes[k] = vec4(dot(E.xyz, rj_en), dot(E.xyz, rj_t), E.w, dot(E.xyz, rj_aside));
 	}
-	vec4 p = vec4(v.x * rj_en + v.y * rj_t + v.w * rj_aside, v.z), b, over;
-	for (int k = 0; k < 4; k++) b[k] = dot(p, truth.body[6 * i + 1 + k]);
-	over = b - clamp(b, -what.x, what.x);
+}
+
+// The point v off its middle, in that frame: how far outside it, below nought inside; gap: the way from the nearest point of it
+float rj_outside(vec4 v, out vec4 gap) {
+	rj_work++;
+	gap = vec4(0.0);
+	if (rj_what.y < 0.5) {
+		float d = length(v);
+		if (d > rj_what.x) gap = v * (1.0 - rj_what.x / d);
+		return d - rj_what.x;
+	}
+	vec4 b = v * rj_axes, over = b - clamp(b, -rj_what.x, rj_what.x);
 	vec4 a = abs(b);
-	if (over == vec4(0.0)) return max(max(a.x, a.y), max(a.z, a.w)) - what.x;
-	vec4 g = vec4(0.0);
-	for (int k = 0; k < 4; k++) g += over[k] * truth.body[6 * i + 1 + k];
-	gap = vec4(dot(g.xyz, rj_en), dot(g.xyz, rj_t), g.w, dot(g.xyz, rj_aside));
+	if (over == vec4(0.0)) return max(max(a.x, a.y), max(a.z, a.w)) - rj_what.x;
+	gap = rj_axes * over;
 	return length(over);
 }
 
@@ -72,13 +79,13 @@ void rj_found(int i, float off, float wide) {
 	}
 }
 
-// A place on the way, as near body i as it comes there: p, v off the body's middle, both in the frame of rj_outside, T the way's direction, side_ the one across it in
+// A place on the way, as near body i (rj_body's) as it comes there: p, v off the body's middle, both in the frame of rj_outside, T the way's direction, side_ the one across it in
 // the plane. How far the ray has to be turned at the eye to meet the body: not the way to its nearest point, for a radian may be metres in the plane
 // and nothing out of it, as after a whole turn round the throat, where all planes meet again. So to the plane that touches the body at its nearest
 // point, as the two turns together get there the soonest, and from there again. Along its way the ray may meet it anywhere
 void rj_pass(int i, vec4 v, vec3 p, vec3 T, vec3 side_, float spread) {
 	vec4 gap;
-	float g = rj_outside(i, v, gap), in_ = max(spread, 1e-6), out_ = rj_beside(p, spread);
+	float g = rj_outside(v, gap), in_ = max(spread, 1e-6), out_ = rj_beside(p, spread);
 	if (g <= 0.0) {
 		rj_found(i, 0.0, max(in_, out_));
 		if ((int(truth.body[6 * i + 5].z + 0.5) >> rj_eye & 1) != 0) rj_deep = max(rj_deep, -g / max(in_, out_));
@@ -94,7 +101,7 @@ void rj_pass(int i, vec4 v, vec3 p, vec3 T, vec3 side_, float spread) {
 		turned -= by.xy;
 		if (length(turned) > 3.0 * rj_far) return;
 		v -= vec4(by.x * in_ * side_ + by.z * in_ * T, by.y * out_);
-		g = rj_outside(i, v, gap);
+		g = rj_outside(v, gap);
 		if (g <= 0.0) {
 			left = 0.0;
 			break;
@@ -116,13 +123,13 @@ bool rj_near(int i, vec4 v, vec3 p, float spread) {
 }
 
 // the least of rj_outside along the piece the macro PLACE gives, from s0 to s1: a convex function or all but one. By the golden section: each round asks at one place more, the other it has
-#define RJ_AT(PLACE, i, c, s) rj_outside(i, vec4(PLACE(s), 0.0) - c, none)
-#define RJ_LEAST(PLACE, i, c, s0, s1, best) { \
+#define RJ_AT(PLACE, c, s) rj_outside(vec4(PLACE(s), 0.0) - c, none)
+#define RJ_LEAST(PLACE, c, s0, s1, best) { \
 	vec4 none; \
-	float lo = s0, hi = s1, a_ = mix(lo, hi, 0.381966), b_ = mix(lo, hi, 0.618034), fa_ = RJ_AT(PLACE, i, c, a_), fb_ = RJ_AT(PLACE, i, c, b_); \
+	float lo = s0, hi = s1, a_ = mix(lo, hi, 0.381966), b_ = mix(lo, hi, 0.618034), fa_ = RJ_AT(PLACE, c, a_), fb_ = RJ_AT(PLACE, c, b_); \
 	for (int m_ = 0; m_ < 20; m_++) { \
-		if (fa_ < fb_) { hi = b_; b_ = a_; fb_ = fa_; a_ = mix(lo, hi, 0.381966); fa_ = RJ_AT(PLACE, i, c, a_); } \
-		else { lo = a_; a_ = b_; fa_ = fb_; b_ = mix(lo, hi, 0.618034); fb_ = RJ_AT(PLACE, i, c, b_); } \
+		if (fa_ < fb_) { hi = b_; b_ = a_; fb_ = fa_; a_ = mix(lo, hi, 0.381966); fa_ = RJ_AT(PLACE, c, a_); } \
+		else { lo = a_; a_ = b_; fa_ = fb_; b_ = mix(lo, hi, 0.618034); fb_ = RJ_AT(PLACE, c, b_); } \
 	} \
 	best = 0.5 * (lo + hi); }
 
@@ -136,9 +143,10 @@ void rj_straight(uint mask, vec3 p, vec3 T, float s, float spread, float rate) {
 		float at = clamp(dot(c.xyz - p, T), 0.0, s), reach = rj_reach(i);
 		vec3 q = p + at * T;
 		if (!rj_near(i, vec4(q, 0.0) - c, q, spread + at * rate)) continue;
+		rj_body(i);
 		if (truth.body[6 * i + 5].y > 0.5) {
 			float from = max(at - reach, 0.0), to = min(at + reach, s);
-			RJ_LEAST(RJ_STRAIGHT, i, c, from, to, at)
+			RJ_LEAST(RJ_STRAIGHT, c, from, to, at)
 			q = p + at * T;
 		}
 		rj_pass(i, vec4(q, 0.0) - c, q, T, side_, spread + at * rate);
@@ -166,8 +174,9 @@ void rj_round(uint mask, vec2 h, float l, float u, float q, float s, float sprea
 			float near_ = clamp(at + rho * to * q + (c.z - (l + u * at)) * u, 0.0, s);
 			vec3 p = RJ_ROUND(near_);
 			if (!rj_near(i, vec4(p, 0.0) - c, p, spread + near_ * rate)) continue;
+			rj_body(i);
 			float from = max(near_ - 1.5 * reach, 0.0), till = min(near_ + 1.5 * reach, s);
-			RJ_LEAST(RJ_ROUND, i, c, from, till, near_)
+			RJ_LEAST(RJ_ROUND, c, from, till, near_)
 			p = RJ_ROUND(near_);
 			vec2 on = normalize(p.xy), over = vec2(-on.y, on.x);
 			rj_pass(i, vec4(p, 0.0) - c, p, vec3(q * over, u), vec3(u * over, -q), spread + near_ * rate);
@@ -207,8 +216,9 @@ void rj_bent(uint mask, vec3 p0, vec3 T0, vec3 p1, vec3 T1, vec3 across, float s
 		int i = findLSB(mask);
 		vec4 c = rj_centre(i);
 		if (length(vec4(p0, 0.0) - c) - rj_reach(i) > s + 2.0 * rj_far * max(spread, rj_beside(p0, spread))) continue;
+		rj_body(i);
 		float at;
-		RJ_LEAST(RJ_BENT, i, c, 0.0, 1.0, at)
+		RJ_LEAST(RJ_BENT, c, 0.0, 1.0, at)
 		vec3 p = RJ_BENT(at);
 		rj_pass(i, vec4(p, 0.0) - c, p, normalize(mix(T0, T1, at)), across, spread);
 	}
