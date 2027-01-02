@@ -21,7 +21,7 @@
     "WHOLE_MOST": 1000,
     "CELL_ROW": 256,
     "CELL_ROOM": 1048576,
-    "MIDDLE_ROOM": 16384,
+    "MIDDLE_ROOM": 65536,
     "BODY_SLOTS": 16,
     "LENS_MAX": 32
   }

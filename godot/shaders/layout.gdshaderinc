@@ -14,6 +14,6 @@ const int WAY_ROOM = 131072;
 const int WHOLE_MOST = 1000;
 const int CELL_ROW = 256;
 const int CELL_ROOM = 1048576;
-const int MIDDLE_ROOM = 16384;
+const int MIDDLE_ROOM = 65536;
 const int BODY_SLOTS = 16;
 const int LENS_MAX = 32;

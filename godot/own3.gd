@@ -65,13 +65,14 @@ const POSES := [
 
 ## What the renderer draws at a pose, as Bench.extras has it: {"balls": [[C, (colour, radius)]], "cubes": [[C, e1, e2, (colour, half)]]}. turn: how the cube in the hand is turned: "" as it was,
 ## away: its centre so many metres from the head, where it was seen from there (0: where it was).
+## "ball15", "ball25" a ball of that radius, cm, in its place; "two" another beside it, as in the other hand; "crowd" fourteen bodies behind it; "behind" those alone; "lines" as "edges", with the field lines (Bench)
 ## "none" it is not there; "edges" from a face toward the head through an edge (45) to the next face; "corners" from an edge toward it through a corner (35.26) to a face (90): degrees.
 static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0, away := 0.0) -> Dictionary:
 	var out := {"balls": [], "cubes": []}
 	for b: Array in p.balls:
 		out.balls.append([sp.embed(b[0], (b[1] as Vector3).normalized()), Vector4(b[3].x, b[3].y, b[3].z, b[2])])
 	for k: int in p.cubes.size():
-		if k == 0 and turn == "none":
+		if k == 0 and turn in ["none", "behind"]:
 			continue
 		var c: Array = p.cubes[k]
 		var n: Vector3 = (c[1] as Vector3).normalized()
@@ -88,6 +89,9 @@ static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0,
 			U1 = g[2][0]
 			U2 = g[2][1]
 		var C := sp.embed(cl, n)
+		if k == 0 and turn.begins_with("ball"):
+			out.balls.append([C, Vector4(c[3].x, c[3].y, c[3].z, 0.01 * float(turn.trim_prefix("ball")))])
+			continue
 		var e1 := sp.embed_vector(cl, n, U1).normalized()
 		var e2 := sp.embed_vector(cl, n, U2)
 		e2 = (e2 - e2.dot(e1) * e1).normalized()
@@ -103,7 +107,7 @@ static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0,
 			var w := u.cross(v)
 			var a := deg_to_rad(degrees)
 			var m := Basis(u, v, w)
-			if turn == "edges":
+			if turn != "corners":
 				m = Basis(v, a) * m
 			else:
 				m = Basis(w, -a) * Basis(v, PI / 4.0) * m
@@ -113,7 +117,34 @@ static func bodies(sp: WormholeSpace, p: Dictionary, turn := "", degrees := 0.0,
 			e1 = t1
 			e2 = (t2 - t2.dot(t1) * t1).normalized()
 		out.cubes.append([C, e1, e2, Vector4(c[3].x, c[3].y, c[3].z, c[2])])
+		if k == 0 and turn == "two":
+			var at := _toward(sp, p, c, 75.0, 0.0, away)
+			out.cubes.append([at[0], at[1], at[2], Vector4(0.2, 0.5, 0.8, c[2])])
+	if turn in ["crowd", "behind"]:
+		# (the others leave: there is room for sixteen)
+		out.balls.clear()
+		out.cubes = out.cubes.slice(0, 1) if turn == "crowd" else []
+		for i in 14:
+			var at := _toward(sp, p, p.cubes[0], -42.0 + 14.0 * (i % 7), -12.0 + 24.0 * (i / 7), 1.0)
+			if i % 2:
+				out.cubes.append([at[0], at[1], at[2], Vector4(0.3, 0.6, 0.3, 0.1)])
+			else:
+				out.balls.append([at[0], Vector4(0.7, 0.4, 0.2, 0.12)])
 	return out
+
+
+## A place so far from the head, turned so many degrees to the right of the way to that cube and up; and two axes across there.
+static func _toward(sp: WormholeSpace, p: Dictionary, c: Array, right: float, up: float, away: float) -> Array:
+	var hn := (p.n as Vector3).normalized()
+	var n := (c[1] as Vector3).normalized()
+	var to_n := (n - n.dot(hn) * hn).normalized() * sp.rho0 * hn.angle_to(n)
+	var d := Vector4(float(c[0]) - float(p.l), to_n.x, to_n.y, to_n.z).normalized()
+	var v := Vector3(d.dot(p.axes[0]), d.dot(p.axes[1]), d.dot(p.axes[2])).normalized()
+	v = Basis(Vector3.UP, -deg_to_rad(right)) * Basis(v.cross(Vector3.UP).normalized(), deg_to_rad(up)) * v
+	var g := sp.geodesic(p.l, hn, (v.x * p.axes[0] + v.y * p.axes[1] + v.z * p.axes[2]).normalized(), away, [p.axes[0], p.axes[1]])
+	var e1 := sp.embed_vector(g[0], g[1], g[2][0]).normalized()
+	var e2 := sp.embed_vector(g[0], g[1], g[2][1])
+	return [sp.embed(g[0], g[1]), e1, (e2 - e2.dot(e1) * e1).normalized()]
 
 
 static func _across(a: Vector4, b: Vector4, c: Vector4) -> Vector4:

@@ -203,6 +203,118 @@ void main() {
 }
 '''
 
+# The same of the places without cells (zone_middles.gdshaderinc): a middle's or an edge's two triangles, each corner by its own ray, and what the pixels make of what goes evenly between them
+edge_of = PIXEL[PIXEL.index('\t// (a GPU rounds the corners'):PIXEL.index('\tvec4 of_cell = ')]
+FACE = PIXEL[:PIXEL.index('void main() {')].replace('layout(binding = 14) uniform sampler2D cells_tex', 'layout(binding = 15) uniform sampler2D faces_tex') + '''
+vec3 D3(vec4 to, vec3 t, vec3 u) { return vec3(to.x, dot(to.yzw, t), dot(to.yzw, u)); }
+void main() {
+	int at_ = int(gl_GlobalInvocationID.x);
+	if (at_ >= pairs) return;
+	int m = int(pair[at_].y), list = m / MIDDLE_ROOM;
+	for (int k = 0; k < 4; k++) o[4 * at_ + k] = vec4(0.0);
+	vec4 record = texelFetch(faces_tex, ivec2(m % CELL_ROW, m / CELL_ROW), 0);
+	int n = zone_cell_stretch(record) << 8, which = int(row(n + 3).z);
+	if ((which >> 4 & 1) != eye) return;
+	int i = ZONE_BODY * (which & 15);
+	bool cube = list == 1 || list == 2;
+	vec3 en = EYE(0, uint(eye)).yzw, off = zb.body[i].xyz - dot(zb.body[i].xyz, en) * en, f1 = WALLS_FROM(en);
+	float side = length(off), size = abs(zb.body[i + 1].x);
+	vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t), to = D3(rays_in[pair[at_].x], t, u), d[4];
+	mat4 axes = cube ? mat4(zb.body[i + 2], zb.body[i + 3], zb.body[i + 4], zb.body[i + 5]) : mat4(1.0);
+	vec4 from = EYE_FROM(uint(eye), zb.body[i]) * axes;
+	bool within = zone_face_inside(from, size, cube);
+	ZoneFaceWay a[4];
+	vec4 p_[4], dp_[4];
+	float far[4];
+	for (int j = 0; j < 4; j++) {
+		vec2 at, sc;
+		float chi = zone_face_corner(j, record, row(n + 3), zone_past(PIXEL), sc, at);
+		vec3 round_ = at.y * f1 + at.x * cross(en, f1);
+		d[j] = D3(vec4(sc.y, sc.x * round_), t, u);
+		a[j] = zone_face_way(record, ZoneFaceRows(row(n), row(n + 1), row(n + 2), row(n + 3), row(n + 5), row(n + 6), half_row(n), half_row(n + 1), half_row(n + 2), half_row(n + 3), half_row(n + 4), half_row(n + 5)), chi, round_, axes, en, t, side);
+		far[j] = length(from);
+		if (list < 2) {
+			float s = zone_face_through(record, a[j], size, cube, within);
+			p_[j] = a[j].a0 + s * (a[j].a1 + s * (a[j].a2 + s * a[j].a3));
+			dp_[j] = a[j].a1 + s * (2.0 * a[j].a2 + 3.0 * s * a[j].a3);
+			far[j] = a[j].metres.x + s * a[j].metres.y;
+		}
+	}
+''' + edge_of + '''	float narrow = min(row(n + 3).y, PER_WALL / floor(record.z / 8.0) * abs(sin(row(n + 3).x)));
+	for (int k = 0; k < 2; k++) {
+		ivec3 v = k == 0 ? ivec3(0, 1, 2) : ivec3(2, 1, 3);
+		dmat3 at = dmat3(far[v.x] * d[v.x], far[v.y] * d[v.y], far[v.z] * d[v.z]);
+		// (two corners are one where a place comes to the eye's direction, and then one of the two triangles is none)
+		if (!(abs(determinant(at)) > 1e-7LF * length(at[0]) * length(at[1]) * length(at[2]) * length(d[v.x] - d[v.y]))) continue;
+		// (where the pixel's ray and those of the next two go through the triangle's plane)
+		dvec3 next[3] = dvec3[3](dvec3(to), dvec3(to) + PIXEL * dvec3(normalize(cross(to, vec3(0.3, 0.5, 0.8)))), dvec3(0.0));
+		next[2] = dvec3(to) + PIXEL * dvec3(normalize(cross(to, vec3(next[1] - next[0]))));
+		vec3 b[3];
+		double sum = 0.0;
+		for (int q = 0; q < 3; q++) {
+			dvec3 b_ = inverse(at) * next[q];
+			double all_ = b_.x + b_.y + b_.z;
+			b[q] = vec3(b_ / all_);
+			if (q == 0) sum = all_;
+		}
+		if (!(sum > 0.0) || any(lessThan(b[0], vec3(-(1e-5 + 1e-6 / narrow))))) continue;
+		#define MIX(of, q) (b[q].x * (of(v.x)) + b[q].y * (of(v.y)) + b[q].z * (of(v.z)))
+		vec4 p, dp, N;
+		vec3 lit, colour = vec3(0.0);
+		float way, l;
+		if (list < 2) {
+			#define P_(j) p_[j]
+			#define DP_(j) dp_[j]
+			p = MIX(P_, 0);
+			dp = MIX(DP_, 0);
+			way = float(1.0 / sum);
+			if (!cube) p *= size / length(p);
+			if (cube) {
+				int axis = int(record.z) & 3;
+				vec4 n4 = vec4(0.0);
+				n4[axis] = (int(record.z) & 4) != 0 ? 1.0 : -1.0;
+				vec3 lits[3];
+				for (int j = 0; j < 3; j++) lits[j] = zone_face_lit(n4, p_[v[j]], dp_[v[j]], axes, zb.body[i], l);
+				lit = mat3(lits[0], lits[1], lits[2]) * b[0];
+				vec2 on = zone_face_along(p.xyz, axis) / size;
+				colour = zone_face_dark(on, zone_face_along(MIX(P_, 1).xyz, axis) / size - on, zone_face_along(MIX(P_, 2).xyz, axis) / size - on) * look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
+			} else {
+				lit = zone_face_lit(p / size, p, dp, axes, zb.body[i], l);
+				colour = look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
+			}
+		} else {
+			#define A0(j) a[j].a0
+			#define A1(j) a[j].a1
+			#define A2(j) a[j].a2
+			#define A3(j) a[j].a3
+			#define ALONG(q) (MIX(A0, q) + s * (MIX(A1, q) + s * (MIX(A2, q) + s * MIX(A3, q))))
+			#define AM(j) a[j].metres
+			vec4 a0 = MIX(A0, 0), a1 = MIX(A1, 0), a2 = MIX(A2, 0), a3 = MIX(A3, 0), n4 = vec4(0.0);
+			vec2 metres = MIX(AM, 0);
+			float s, dark = 1.0;
+			int axis;
+			if (!(cube ? zone_face_meets(a0.xyz, a1.xyz, a2.xyz, a3.xyz, metres, from, size, s, axis) : zone_face_meets_ball(a0, a1, a2, a3, metres, from, size, s))) return;
+			if (!zone_face_here(s, a0, a1, a2, a3, axes, zb.body[i], half_row(n + 5).xyz, (metres.x + s * metres.y) * PIXEL, size, cube, within)) return;
+			p = ALONG(0);
+			dp = a1 + s * (2.0 * a2 + 3.0 * s * a3);
+			way = metres.x + s * metres.y;
+			if (cube) {
+				n4[axis] = p[axis] < 0.0 ? -1.0 : 1.0;
+				dark = zone_face_dark(zone_face_along(p.xyz, axis) / size, zone_face_goes((ALONG(1) - p).xyz, dp.xyz, axis) / size, zone_face_goes((ALONG(2) - p).xyz, dp.xyz, axis) / size);
+			} else n4 = p / size;
+			lit = zone_face_lit(n4, p, dp, axes, zb.body[i], l);
+			colour = dark * look_body(vec3(1.0), lit.x, lit.y, lit.z, l);
+		}
+		N = zone_normal(p, vec4(zb.body[i].xyz, 0.0) * axes, zb.body[i].w, vec4(axes[0].w, axes[1].w, axes[2].w, axes[3].w));
+		o[4 * at_] = vec4(1.0, way, uintBitsToFloat(packHalf2x16(colour.xy)), colour.z);
+		o[4 * at_ + 1] = zb.body[i] + axes * p;
+		o[4 * at_ + 2] = axes * dp;
+		o[4 * at_ + 3] = axes * N;
+		return;
+	}
+}
+'''
+
 # The same, but what it says is the way a cell's pixel has next to the body on its first turn: the powers 0 to 3 of t, from the throat's middle (R^4); or if rest how many metres on it is and by t, how far along
 # the throat each turn takes it, and 1
 CURVE = PIXEL.replace('void main() {', 'uniform bool rest;\nvoid main() {').replace('if (!zone_pixel(', 'zone_pixel(').replace('place, spread)) { o[4 * at_].x = -float(2 * zone_tries + int(within)); return; }', '''place, spread);
@@ -230,7 +342,7 @@ class Pixels:
     def __init__(self, ctx, uploads, spoilt=None):
         """spoilt: what to put in place of what in the passes, for a check to find."""
         self.ctx, self.tex = ctx, sweep_table(ctx, uploads)
-        code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_spans', 'zone_passes', 'zone_cell')}
+        code = {name: (tg.SHADERS / f'{name}.gdshaderinc').read_text() for name in ('layout', 'foveation', 'geo', 'look', 'zone_way', 'zone_spans', 'zone_passes', 'zone_cell', 'zone_face')}
         if spoilt:
             assert code['zone_passes'].count(spoilt[0]) == 1
             code['zone_passes'] = code['zone_passes'].replace(*spoilt)
@@ -245,7 +357,7 @@ class Pixels:
             src = '\n'.join(('#version 450', defines, code['layout'], '#define REF_PASSES', *APP, diagnostic, text))
             return ctx.compute_shader(tg.godot_literals(src).replace('set = 0, ', ''))
         self.ends_of = program('#define ENDS')
-        self.rays, self.near, self.ways, self.walls, self.cells = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'WALLS', 'CELLS'))
+        self.rays, self.near, self.ways, self.walls, self.cut, self.cells, self.cubes_by, self.balls_by = (program(f'#define ZONE_PASS\n#define ZONE_{name}') for name in ('RAYS', 'NEAR', 'WAYS', 'WALLS', 'CUT', 'CELLS', 'PLACES\n#define ZONE_OF_CUBES', 'PLACES'))
         # (and how many turns a pixel tries)
         loop = 'for (int i = 0; i < ZONE_TRIES; i++) {'
         assert code['zone_cell'].count(loop) == 1
@@ -256,6 +368,8 @@ class Pixels:
         body = whole.index('{\n', start) + 2
         code['zone_cell'] = whole[:start] + KEEP[0] + whole[start + len('\nbool zone_cell('):body] + KEEP[1] + whole[body:]
         self.curve = program('#define ZONE_PASS', CURVE)
+        code['zone_cell'] = whole + '\n' + code['zone_face']
+        self.face = program('#define ZONE_PASS', FACE)
         code['zone_cell'] = whole
         # the same with every turn round the cylinder asked for, one after another, for as long as anything is known of the way
         for of, instead in (('else if (last - n > 2.0) {', 'else if (false) {'), ('apart = max(floor(', 'apart = 1.0 + 0.0 * max(floor('), ('i < ZONE_TRIES;', 'i < 1000000;'), ('room = g_prof.z - m.z * sign(winds) - at;', f'room = min(g_prof.z - m.z * sign(winds) - at, ({DEEP:.1f} - m.x) * each / sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds));')):
@@ -266,7 +380,7 @@ class Pixels:
         self.space[0], self.space[1], self.space[4] = uploads['g_prof'], uploads['g_prof2'], uploads['g_tabx']
         self.space[2, 0] = 1e9          # no floor: what that hides tests/tiles_test.gd checks
         slots = LAYOUT['BODY_SLOTS']
-        self.params = ctx.buffer(reserve=29 * 16)
+        self.params = ctx.buffer(reserve=30 * 16)
         self.ends, self.bodies = ctx.buffer(reserve=64), ctx.buffer(reserve=16 * (LAYOUT['ZONE_BODY'] * slots + 1))
         self.largest = np.zeros(2)      # of the numbers of a stretch, all together, and how many one span listed at once: in shares of ZONE_SOUND and ZONE_MANY
         self.tries = [0, 0]             # the most turns any pixel tried, of a body before the eye and of one that the eye is in
@@ -274,14 +388,17 @@ class Pixels:
         self.off_joint = []             # (apart_at_joint, of all bodies)
         self.eye = 0                    # which of the two it is; the other is far off, so numbers of the wrong one are found out
         self.of_rays, self.nears = ctx.buffer(reserve=16 * 12 * LAYOUT['ZONE_RAY'] * self.BINS), ctx.buffer(reserve=16 + 32 * self.STRETCHES)
-        self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=32), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
-        self.turns_cmd = ctx.buffer(reserve=20), ctx.buffer(reserve=20)
+        self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=48), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
+        self.turns_cmd, self.faces_cmd = [ctx.buffer(reserve=20) for _ in range(2)], [ctx.buffer(reserve=20) for _ in range(4)]
+        self.places = ctx.buffer(reserve=16 + 16 * self.STRETCHES)
+        self.by_faces = 0               # so many pixels were of a middle or of a near cube's edges
         self.hidden_by = ctx.buffer(reserve=8 * self.BINS * LAYOUT['WALL_ROUND'] * LAYOUT['WALL_ACROSS'])
         self.out = ctx.buffer(reserve=64 * LAYOUT['CELL_ROOM'])
         self.rays_in, self.pair = ctx.buffer(reserve=16 * 65536), ctx.buffer(reserve=8 * LAYOUT['CELL_ROOM'])
         rows, across = LAYOUT['WAY_ROOM'] // LAYOUT['ZONE_ROW'], LAYOUT['ZONE_ROW']
         self.tables = [ctx.texture(size, 4, dtype=to) for size, to in (((LAYOUT['ZONE_WAY'] * across, rows), 'f4'), ((LAYOUT['ZONE_WAY_HALF'] * across, rows), 'f2'),
-                                                                        ((LAYOUT['CELL_ROW'], LAYOUT['CELL_ROOM'] // LAYOUT['CELL_ROW']), 'f4'))]
+                                                                        ((LAYOUT['CELL_ROW'], LAYOUT['CELL_ROOM'] // LAYOUT['CELL_ROW']), 'f4'),
+                                                                        ((LAYOUT['CELL_ROW'], 4 * LAYOUT['MIDDLE_ROOM'] // LAYOUT['CELL_ROW']), 'f4'))]
         for t in self.tables:
             t.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
@@ -301,17 +418,20 @@ class Pixels:
         eye = np.r_[[np.r_[el, en]], cam @ T, [[float(S.r(ale)), root, float(S.r(ale)) - S.rho0, 0]]]
         off = S.L + 30.0
         other = np.r_[[np.r_[-math.copysign(off, el), en]], cam @ T, [[float(S.r(off)), math.sqrt(0.5), float(S.r(off)) - S.rho0, 0]]]
-        params = np.zeros((29, 4), 'f4')
+        params = np.zeros((30, 4), 'f4')
         params[:5] = self.space
         params[2, 0] = lift          # (1e9: no floor)
         params[5:15] = np.r_[other, eye] if self.eye else np.r_[eye, other]
         params[15:23] = np.r_[ray, ray]
         params[27] = 2 * wide / (3 * APART), 100, 0, 1 if alone else 0
         params[28] = 1, 1, self.STRETCHES, 0
+        # (nothing of the floor's texture is nearer than the floor: foveation.gd's _open)
+        params[29, :2] = [float(S.r(abs(e))) * en[2] + lift for e in (el, off)][::-1 if self.eye else 1]
         self.params.write(params.tobytes())
-        self.nears.write(np.array([256, 0, 1, 0], 'u4').tobytes())
-        self.count.write(np.zeros(8, 'u4').tobytes())
-        for cmd in (self.cmd, self.cubes_cmd, *self.turns_cmd):
+        for listed in (self.nears, self.places):
+            listed.write(np.array([256, 0, 1, 0], 'u4').tobytes())
+        self.count.write(np.zeros(12, 'u4').tobytes())
+        for cmd in (self.cmd, self.cubes_cmd, *self.turns_cmd, *self.faces_cmd):
             cmd.write(np.array([192, 0, 0, 0, 0], 'u4').tobytes())
         self.tex.use(0)
         self.params.bind_to_uniform_block(2)
@@ -319,26 +439,26 @@ class Pixels:
         self.ends_of.run(1)
         self.ctx.memory_barrier()
         self.ends.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18), (self.cubes_cmd, 19), (self.hidden_by, 20), *zip(self.turns_cmd, (21, 22))):
+        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18), (self.cubes_cmd, 19), (self.hidden_by, 20), *zip(self.turns_cmd, (21, 22)), *zip(self.faces_cmd, (24, 25, 26, 28)), (self.places, 29)):
             buffer.bind_to_storage_buffer(at)
-        for t, at in zip(self.tables, (13, 14, 15)):
+        for t, at in zip(self.tables, (13, 14, 15, 23)):
             t.bind_to_image(at, False, True)
         self.rays.run(math.ceil(3 * self.BINS / 64), 1 + self.eye, 1)
         self.ctx.memory_barrier()
         self.near.run(math.ceil(self.BINS / 64), len(bodies), 5 * (1 + self.eye))
-        for p in (self.ways, *((self.walls,) if walls else ()), self.cells):
+        for p in (self.ways, *((self.cubes_by, self.balls_by, self.walls) if walls else ()), self.cut, self.cells):
             self.ctx.memory_barrier()
-            p.run_indirect(self.nears)
+            p.run_indirect(self.places if p is self.cells else self.nears)
         self.ctx.memory_barrier()
-        for t, at in zip(self.tables, (12, 13, 14)):
+        for t, at in zip(self.tables, (12, 13, 14, 15)):
             t.use(at)
         for buffer, at in ((self.out, 1), (self.rays_in, 2), (self.pair, 4)):
             buffer.bind_to_storage_buffer(at)
         counted = np.frombuffer(self.count.read(), 'u4')
-        n, self.listed = int(counted[:2].sum()), counted[2:6].astype(int)
+        n, self.listed, self.faced = int(counted[:2].sum()), counted[2:6].astype(int), counted[8:12].astype(int)
         self.take(cube)
         self.most, stretches = max(getattr(self, 'most', 0), n), int(np.frombuffer(self.nears.read(16), 'u4')[3])
-        self.fits, self.stretches = int(counted[:2].max()) <= LAYOUT['CELL_ROOM'] // 2 and stretches <= self.STRETCHES, min(stretches, self.STRETCHES)
+        self.fits, self.stretches = int(counted[:2].max()) <= LAYOUT['CELL_ROOM'] // 2 and stretches <= self.STRETCHES and int(self.faced.max()) <= LAYOUT['MIDDLE_ROOM'], min(stretches, self.STRETCHES)
         self.full[int(alone)] += not self.fits
         return n, stretches
 
@@ -373,6 +493,15 @@ class Pixels:
                 if len(o):
                     met = o[np.argmin(o[:, 0, 1])].astype(float)
                     met[0] = 1, met[0, 2], met[0, 1], met[0, 3]          # (the colour's two halves, the way, its blue)
+            # (no turn is looked for in the places without cells: both have them)
+            faces = self.records()
+            if len(faces):
+                self.rays_in.write(np.array([math.copysign(1.0, el) * D[0], *D[1:]], 'f4').tobytes())
+                _, o = self.of_faces(np.c_[np.zeros(len(faces), int), faces[:, 0].astype(int)])
+                if len(o) and (met[0, 0] < 0.5 or o[:, 0, 1].min() < met[0, 2]):
+                    met = o[np.argmin(o[:, 0, 1])].astype(float)
+                    met[0] = 1, met[0, 2], met[0, 1], met[0, 3]
+                    self.by_faces += 1
             out.append(met)
         return *out, n
 
@@ -407,11 +536,41 @@ class Pixels:
         cells = cells.astype(float)
         last, to = np.floor(cells[:, 1] / 4096), np.floor(cells[:, 3] / 4096)
         ends = np.c_[(cells[:, 3] - 4096 * to) / 2047.5, to / 2047.5, (cells[:, 1] - 4096 * last) / 2048, (last + 1) / 2048] - 1
-        return np.c_[k, ends], W[k, 3].astype(float), W[k, 4].astype(float)
+        return np.c_[k, ends], W[k, 3].astype(float), W[k, 4].astype(float), self.records(W)
+
+    def records(self, W=None):
+        """The places without cells, of the balls or of the cubes (take): which each is, between which angles off the eye's direction, and from where to where round it, in places of the walls, and whose."""
+        room, across, out = LAYOUT['MIDDLE_ROOM'], LAYOUT['CELL_ROW'], []
+        if not hasattr(self, 'face_reads'):
+            self.face_reads = self.ctx.framebuffer([self.tables[3]])
+        for which in (1, 2) if self.cube else (0, 3):
+            many = min(int(self.faced[which]), room)
+            box = (0, which * room // across, across, math.ceil(max(many, 1) / across))
+            r = np.frombuffer(self.face_reads.read(box, components=4, dtype='f4', alignment=1), 'f4').reshape(-1, 4)[:many].astype(float)
+            out.append(np.c_[which * room + np.arange(many), r[:, 0] % LAYOUT['WAY_ROOM'], r[:, 1], r[:, 1] + 1 / np.maximum(np.floor(r[:, 2] / 8), 1)])
+        out = np.concatenate(out)
+        if W is None:
+            return out
+        of = W[out[:, 1].astype(int), 3].astype(float)
+        return np.c_[out[:, 0], of[:, 0] - of[:, 1], of[:, 0] + of[:, 1], out[:, 2:], of[:, 2].astype(int) & 15]
+
+    def of_faces(self, pairs):
+        """What the middles and the edges show of the rays (rays_in has them), a pair of a ray and a place each: (ray, as the pixels' program says it)."""
+        out = []
+        for k in range(0, len(pairs), LAYOUT['CELL_ROOM']):
+            some = pairs[k:k + LAYOUT['CELL_ROOM']]
+            self.pair.write(some.astype('u4').tobytes())
+            self.face['pairs'], self.face['eye'] = len(some), self.eye
+            self.face.run(math.ceil(len(some) / 64))
+            self.ctx.memory_barrier()
+            o = np.frombuffer(self.out.read(64 * len(some)), 'f4').reshape(-1, 4, 4)
+            on = o[:, 0, 0] > 0.5
+            out.append((some[on, 0], o[on]))
+        return (np.concatenate([i for i, _ in out]), np.concatenate([o for _, o in out])) if out else (np.zeros(0, int), np.zeros((0, 4, 4), 'f4'))
 
     def cells_of(self, chi, ang, en, t, u, cells):
         """The rays chi off the outward direction and ang round it from the body's side t to u, for the pixels' program; and which cells each may be in, pairs."""
-        cell, of, reach = cells
+        cell, of, reach = cells[:3]
         # those between whose rays of the span it is, and then of those the ones round where it is; a hair more, as only the pixels' program knows for sure
         lo, hi, order = of[:, 0] + of[:, 1] * cell[:, 1] - 1e-4, of[:, 0] + of[:, 1] * cell[:, 2] + 1e-4, np.argsort(chi)
         first, last = np.searchsorted(chi[order], lo, 'left'), np.searchsorted(chi[order], hi, 'right')
@@ -465,6 +624,22 @@ class Pixels:
             o = o[first[at]]
             nearer = o[:, 0, 1] < way[i]
             way[i[nearer]], point[i[nearer]], self.floor[i[nearer]] = o[nearer, 0, 1], o[nearer, 1], o[nearer, 0, 0] % 4 > 1.5
+        # and of the places without cells
+        faces = cells[3]
+        if len(faces):
+            f1 = tg.unit(np.cross(en, (0.0, 0.0, 1.0) if abs(en[2]) < 0.9 else (1.0, 0.0, 0.0)))
+            v = np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u
+            round_ = np.arctan2(v @ np.cross(en, f1), v @ f1) * LAYOUT['WALL_ROUND'] / (2 * math.pi)
+            hair = np.minimum(1e-3 / np.maximum(np.sin(chi), 1e-3), 0.2)[:, None]
+            # (a place's outer edge goes past its ring: zone_face_corner)
+            in_ = (chi[:, None] > faces[:, 1] - 2e-3) & (chi[:, None] < faces[:, 2] + 2e-3) & ((round_[:, None] - faces[:, 3] + hair) % LAYOUT['WALL_ROUND'] < faces[:, 4] - faces[:, 3] + 2 * hair)
+            i, o = self.of_faces(np.c_[np.nonzero(in_)[0], faces[np.nonzero(in_)[1], 0]].astype(int))
+            first = np.lexsort((o[:, 0, 1], i))
+            i, at = np.unique(i[first], return_index=True)
+            o = o[first[at]]
+            nearer = o[:, 0, 1] < way[i]
+            self.by_faces += int(nearer.sum())
+            way[i[nearer]], point[i[nearer]], self.floor[i[nearer]] = o[nearer, 0, 1], o[nearer, 1], False
         return way, point
 
 
@@ -1034,6 +1209,9 @@ def loses(S, passes, rng):
     for j in there(lost, drawn):
         out.append(f'{where}: {len(lost)} rays of {int(whole.sum())} lost, chi {chi[j]:.10f} round {ang[j]:.7f}: met at {way[j]:.4f}, drawn {drawn[j]:.4f}')
         break
+    # (nor is anything there sooner: between what the body by itself is known to show and what it is drawn with)
+    for j in np.flatnonzero(whole & np.isfinite(way) & (drawn < np.where(np.isfinite(way), way, 0.0) * 0.999 - 0.05))[:1]:
+        out.append(f'{where}: chi {chi[j]:.10f} round {ang[j]:.7f}: met at {way[j]:.4f}, and drawn sooner, at {drawn[j]:.4f}')
     if whole.any():
         # in a narrow picture
         look = camera(tg.unit(of(chi, ang)[rng.choice(np.flatnonzero(whole))] + 0.2 * rng.normal(size=3)))
@@ -1147,15 +1325,15 @@ def pair_checks(S, passes, rng, pairs):
             def ask(chi, across):
                 out = []
                 for k, (C_, _, _, kind) in enumerate(order):
-                    cell, of, reach = cells[kind]
+                    cell, of, reach, faces = cells[kind]
                     # (a cell's number is its place in the list: those of the other are left there, and no ray is in them)
                     own = (of[:, 2].astype(int) & 15) == k
-                    cell = np.where(own[:, None], cell, [0.0, 2.0, -2.0, 2.0, -2.0])
+                    cell, faces = np.where(own[:, None], cell, [0.0, 2.0, -2.0, 2.0, -2.0]), faces[faces[:, 5] == k]
                     off = C_[:3] - (C_[:3] @ en) * en
                     t_ = tg.unit(off) if np.linalg.norm(off) > 1e-6 else t
                     u_ = np.cross(en, t_)
                     passes.take(kind)
-                    out.append(passes.shown(chi, np.arctan2(across @ u_, across @ t_), en, t_, u_, (cell, of, reach)) if own.any() else (np.full(len(chi), np.inf), np.zeros((len(chi), 4))))
+                    out.append(passes.shown(chi, np.arctan2(across @ u_, across @ t_), en, t_, u_, (cell, of, reach, faces)) if own.any() or len(faces) else (np.full(len(chi), np.inf), np.zeros((len(chi), 4))))
                 way, point = (np.array(v) for v in zip(*out))
                 first = np.argmin(way, axis=0), np.arange(len(chi))
                 ask.point = point[first]
@@ -1163,7 +1341,7 @@ def pair_checks(S, passes, rng, pairs):
             return ask, cells, fits
         one = (C, axes, size, cube)
         ask, cells, fits = picture([one])
-        cell, of, reach = cells[bool(cube)]
+        cell, of, reach = cells[bool(cube)][:3]
         if not fits or not len(cell):
             continue
 
@@ -1200,7 +1378,7 @@ def pair_checks(S, passes, rng, pairs):
         chi = np.r_[chi, np.clip(chi[i] + near[:, 0], 1e-3, math.pi - 1e-3)]
         turned = math.atan2(across[i] @ u, across[i] @ t) + near[:, 1] / max(math.sin(chi[i]), 0.05)
         across = np.r_[across, np.cos(turned)[:, None] * t + np.sin(turned)[:, None] * u]
-        chi, across = (np.r_[v, w] for v, w in zip((chi, across), somewhere(C2, *cells[kind])))
+        chi, across = (np.r_[v, w] for v, w in zip((chi, across), somewhere(C2, *cells[kind][:3])))
         d = np.c_[side * np.cos(chi), np.sin(chi)[:, None] * (across @ np.array([a, b]).T)] @ cam.T
         seen = (d[:, 2] < 0) & (np.abs(d[:, :2]).max(1) < -0.999 * wide * d[:, 2])
         chi, across = chi[seen], across[seen]

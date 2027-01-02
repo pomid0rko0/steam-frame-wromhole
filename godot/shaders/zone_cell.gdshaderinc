@@ -81,7 +81,9 @@ vec3 zone_corner(int j, vec4 cell, vec4 of, vec4 reach, float past) {
 	// (But not past the eye's direction itself, or the one straight back: its corners there would be on the other side of it)
 	chi = upper ? min(chi + past, GEO_PI) : max(chi - past, 0.0);
 	vec2 sc = geo_sincos(chi);
-	float side = min(past / max(abs(sc.x), 1e-9), 0.1);
+	// (straight back float32's pi has a sine a little under nought: all cells that meet there went past each other by that)
+	sc.x = max(sc.x, 0.0);
+	float side = min(past / max(sc.x, 1e-9), 0.1);
 	vec2 at = geo_sincos(reach.z * ((j & 1) == 0 ? at_.z : at_.w) + ((j & 1) == 0 ? -side : side));
 	if (outer) sc.x /= geo_cos(0.5 * reach.z * (at_.w - at_.z) + side);
 	return vec3(sc.y, sc.x * vec2(other * at.y, at.x));

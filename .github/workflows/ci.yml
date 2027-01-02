@@ -258,6 +258,20 @@ jobs:
       - run: taskset -c 0 tools/adreno_stats.sh | diff "$RUNNER_TEMP/adreno.txt" -
 
   # what rays meet of the bodies in the zone (ref/test_bodies.py), and the rest of the shaders with the gravity's
+  ref-zone:
+    name: Точность шейдеров, тела в зоне
+    needs: [changes, environment]
+    if: needs.changes.outputs.scope == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/environment
+      - uses: ./.github/actions/shaders
+        with:
+          programs: ref
+      - run: python3 ref/test_bodies.py
+
   ref:
     name: Точность шейдеров и гравитации
     needs: [changes, environment]

@@ -12,20 +12,22 @@ uniform sampler2D zone_halves : filter_nearest, repeat_disable;
 #ifdef LINES
 #define BEHIND_BY_ITSELF
 #include "res://shaders/behind.gdshaderinc"
-#ifndef ZONE_CUBE_EDGES
+#ifndef ZONE_EDGES
 varying float v_way;
 #endif
 #else
 uniform sampler2D fov_warp : filter_nearest, repeat_disable;
 #endif
 uniform vec4 zone_body[ZONE_BODY * BODY_SLOTS];
-#ifdef ZONE_CUBE_EDGES
+#ifdef ZONE_EDGES
 // The place's rays next to the cube, by its axes and the powers of t, as the corners' are (zone_passes.gdshaderinc's Edge); and the metres on
 varying vec4 v_a0;
 varying vec4 v_a1;
 varying vec4 v_a2;
+varying vec4 v_a3;
+varying flat vec3 v_of;     // zone_here's piece
 varying vec2 v_metres;
-varying flat vec3 v_near;   // on which side of it the eye is; nought if it is in it
+varying flat vec4 v_eye;    // the eye from its centre, by its axes
 varying flat int v_row;     // whose row in zone_body, and how many pieces of the way on (zone_bodies.gdshaderinc)
 varying flat float v_piece;
 #elif defined(ZONE_CUBE_MIDDLES)
@@ -38,14 +40,13 @@ varying vec2 v_on;          // where on the face, -1..1 of half the cube
 varying vec4 v_p;
 varying vec4 v_d;
 varying flat vec4 v_own;    // and its radius
-varying flat vec4 v_c;      // the centre, and how high up w it is
-varying flat float v_w;
+varying flat vec4 v_c;      // the centre
 #endif
 
 void vertex() {
 	int k = int(VERTEX.y + 0.5) + ZONE_QUADS * INSTANCE_ID, v = int(VIEW_INDEX), j = int(VERTEX.x + 0.5);
-#ifdef ZONE_CUBE_EDGES
-	const int first = 2 * MIDDLE_ROOM / CELL_ROW;
+#ifdef ZONE_EDGES
+	const int first = (ZONE_CUBE(0.0) ? 2 : 3) * MIDDLE_ROOM / CELL_ROW;
 #elif defined(ZONE_CUBE_MIDDLES)
 	const int first = MIDDLE_ROOM / CELL_ROW;
 #else
@@ -68,9 +69,8 @@ void vertex() {
 			vec3 off = C.xyz - dot(C.xyz, en) * en;
 			float side = length(off);
 			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-			vec2 at;
-			float chi = zone_face_corner(j, middle, of, zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x)), at);
-			vec2 sc = geo_sincos(chi);
+			vec2 at, sc;
+			float chi = zone_face_corner(j, middle, of, zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x)), sc, at);
 			vec3 f1 = WALLS_FROM(en), round_ = at.y * f1 + at.x * cross(en, f1);
 			vec4 to = vec4((el < 0.0 ? -1.0 : 1.0) * sc.y, sc.x * round_);
 			float size = abs(zone_body[i + 1].x);
@@ -83,13 +83,14 @@ void vertex() {
 			ZoneFaceWay a = zone_face_way(middle, ZoneFaceRows(texelFetch(zone_ways, row, 0), texelFetch(zone_ways, row + ivec2(1, 0), 0), texelFetch(zone_ways, row + ivec2(2, 0), 0), of, texelFetch(zone_ways, row + ivec2(5, 0), 0),
 					texelFetch(zone_ways, row + ivec2(6, 0), 0), texelFetch(zone_halves, half_row, 0), texelFetch(zone_halves, half_row + ivec2(1, 0), 0), texelFetch(zone_halves, half_row + ivec2(2, 0), 0),
 					texelFetch(zone_halves, half_row + ivec2(3, 0), 0), texelFetch(zone_halves, half_row + ivec2(4, 0), 0), texelFetch(zone_halves, half_row + ivec2(5, 0), 0)), chi, round_, axes, en, t, side);
-#ifdef ZONE_CUBE_EDGES
-			// (the third power next to a straight line of its own: zone_meets)
+#ifdef ZONE_EDGES
 			v_a0 = a.a0;
-			v_a1 = a.a1 + 0.75 * a.a3;
+			v_a1 = a.a1;
 			v_a2 = a.a2;
+			v_a3 = a.a3;
+			v_of = texelFetch(zone_halves, half_row + ivec2(5, 0), 0).xyz;
 			v_metres = a.metres;
-			v_near = all(lessThan(abs(eye), vec4(1.001 * size))) ? vec3(0.0) : mix(vec3(1.0), vec3(-1.0), lessThan(eye.xyz, vec3(0.0)));
+			v_eye = eye;
 			v_row = i;
 			v_piece = texelFetch(zone_ways, row + ivec2(4, 0), 0).w;
 			POSITION = PROJECTION_MATRIX * vec4(length(eye) * vec3(dot(to, ex), dot(to, ey), dot(to, ez)) + EYE_OFFSET, 1.0);
@@ -101,7 +102,7 @@ void vertex() {
 			int axis = int(middle.z) & 3;
 			float up_ = (int(middle.z) & 4) != 0 ? 1.0 : -1.0;
 #else
-			float s = zone_face_through(middle, a, size, false, dot(eye, eye) < size * size);
+			float s = zone_face_through(middle, a, size, false, zone_face_inside(eye, size, false));
 #endif
 			vec4 p = a.a0 + s * (a.a1 + s * (a.a2 + s * a.a3)), d = a.a1 + s * (2.0 * a.a2 + 3.0 * s * a.a3);
 			float way = a.metres.x + s * a.metres.y;
@@ -126,8 +127,7 @@ void vertex() {
 			v_p = p;
 			v_d = d;
 			v_own = vec4(zone_body[i + 1].yzw, size);
-			v_c = vec4(C.xyz, 0.0);
-			v_w = C.w;
+			v_c = C;
 #endif
 #endif
 		}
@@ -136,35 +136,47 @@ void vertex() {
 
 void fragment() {
 	vec3 colour;
-#ifdef ZONE_CUBE_EDGES
+#ifdef ZONE_EDGES
 	float way;
 	float size = abs(zone_body[v_row + 1].x), s;
+	vec4 n4 = vec4(0.0);
+	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
+#ifdef ZONE_CUBE_MIDDLES
+	mat4 axes = mat4(zone_body[v_row + 2], zone_body[v_row + 3], zone_body[v_row + 4], zone_body[v_row + 5]);
 	int axis;
-	if (!zone_face_meets(v_a0.xyz, v_a1.xyz, v_a2.xyz, v_metres, v_near, size, s, axis)) discard;
-	vec4 p = v_a0 + s * (v_a1 + s * v_a2), d = v_a1 + 2.0 * s * v_a2;
+	if (!zone_face_meets(v_a0.xyz, v_a1.xyz, v_a2.xyz, v_a3.xyz, v_metres, v_eye, size, s, axis)) discard;
+	if (!zone_face_here(s, v_a0, v_a1, v_a2, v_a3, axes, zone_body[v_row], v_of, (v_metres.x + s * v_metres.y) * 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x), size, true, zone_face_inside(v_eye, size, true))) discard;
+	vec4 p = v_a0 + s * (v_a1 + s * (v_a2 + s * v_a3)), d = v_a1 + s * (2.0 * v_a2 + 3.0 * s * v_a3);
 	// (its dark edges by how the place goes on the face from pixel to pixel)
 	vec3 gx = dFdx(v_a0.xyz) + s * (dFdx(v_a1.xyz) + s * dFdx(v_a2.xyz)), gy = dFdy(v_a0.xyz) + s * (dFdy(v_a1.xyz) + s * dFdy(v_a2.xyz));
-	vec4 n4 = vec4(0.0);
 	n4[axis] = p[axis] < 0.0 ? -1.0 : 1.0;
+	float dark = zone_face_dark(zone_face_along(p.xyz, axis) / size, zone_face_goes(gx, d.xyz, axis) / size, zone_face_goes(gy, d.xyz, axis) / size), l;
+#else
+	const mat4 axes = mat4(1.0);
+	if (!zone_face_meets_ball(v_a0, v_a1, v_a2, v_a3, v_metres, v_eye, size, s)) discard;
+	if (!zone_face_here(s, v_a0, v_a1, v_a2, v_a3, axes, zone_body[v_row], v_of, (v_metres.x + s * v_metres.y) * 2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x), size, false, zone_face_inside(v_eye, size, false))) discard;
+	vec4 p = v_a0 + s * (v_a1 + s * (v_a2 + s * v_a3)), d = v_a1 + s * (2.0 * v_a2 + 3.0 * s * v_a3);
+	n4 = p / size;
+	const float dark = 1.0;
 	float l;
-	vec3 lit = zone_face_lit(n4, p, d, mat4(zone_body[v_row + 2], zone_body[v_row + 3], zone_body[v_row + 4], zone_body[v_row + 5]), zone_body[v_row], l);
+#endif
+	vec3 lit = zone_face_lit(n4, p, d, axes, zone_body[v_row], l);
 	way = v_metres.x + s * v_metres.y;
-	colour = zone_face_dark(zone_face_along(p.xyz, axis) / size, zone_face_goes(gx, d.xyz, axis) / size, zone_face_goes(gy, d.xyz, axis) / size) * look_body(zone_body[v_row + 1].yzw, lit.x, lit.y, lit.z, l);
-	vec3 ray = normalize(view_rays(PROJECTION_MATRIX) * vec3(2.0 * FRAGCOORD.xy / VIEWPORT_SIZE - 1.0, 1.0));
+	colour = dark * look_body(zone_body[v_row + 1].yzw, lit.x, lit.y, lit.z, l);
 	DEPTH = view_depth(PROJECTION_MATRIX, EYE_OFFSET, ray, way) - v_piece * (1.5 / 16777216.0);
 #elif defined(ZONE_CUBE_MIDDLES)
 	colour = zone_face_dark(v_on, dFdx(v_on), dFdy(v_on)) * look_lit(v_low, v_high, v_own, v_lit.x, v_lit.y, v_lit.z);
 #else
-	vec4 w = vec4(0.0, 0.0, 0.0, 1.0), p = v_p * (v_own.w * inversesqrt(dot(v_p, v_p))), N = zone_normal(p, v_c, v_w, w), n = p / v_own.w, up = vec4(0.0, 0.0, 1.0, 0.0);
-	float l = zone_l(v_w + p.w), n_off = dot(n, N), per_ = inversesqrt(max(1.0 - n_off * n_off, 1e-6));
-	vec4 sun = look_sun4(l);
-	float sun_off = dot(sun, N), up_off = dot(up, N);
-	colour = look_body(v_own.rgb, per_ * inversesqrt(max(1.0 - sun_off * sun_off, 1e-6)) * (dot(n, sun) - n_off * sun_off), per_ * inversesqrt(max(1.0 - up_off * up_off, 1e-6)) * (dot(n, up) - n_off * up_off), -per_ * inversesqrt(dot(v_d, v_d)) * dot(n, v_d), l);
+	// (the place next to its own on the flat piece, as the ball has it there)
+	vec4 p = v_p * (v_own.w * inversesqrt(dot(v_p, v_p)));
+	float l;
+	vec3 lit = zone_face_lit(p / v_own.w, p, v_d, mat4(1.0), v_c, l);
+	colour = look_body(v_own.rgb, lit.x, lit.y, lit.z, l);
 #endif
 #ifdef LINES
 	// (nothing else of the floor's texture is before them: ZONE_WALLS)
 	mediump vec4 line;
-#ifdef ZONE_CUBE_EDGES
+#ifdef ZONE_EDGES
 	behind(FRAGCOORD.xy, int(VIEW_INDEX), way, line);
 #else
 	behind(FRAGCOORD.xy, int(VIEW_INDEX), v_way, line);

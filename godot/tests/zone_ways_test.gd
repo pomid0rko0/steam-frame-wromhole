@@ -64,7 +64,7 @@ func _process(_delta: float) -> bool:
 				var instead := Shader.new()
 				var how := "shown == 0 ? %s : (shown == 1 ? %s : %s)" % SHOWN
 				instead.code = shown.sub(code.replace("shader_type spatial;", "shader_type spatial;\nuniform int shown;"),
-						("" if "#define ZONE_CUBE_EDGES" in m.shader.code or not middles else WAY_BY_DEPTH) + "int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
+						("" if "#define ZONE_EDGES" in m.shader.code or not middles else WAY_BY_DEPTH) + "int steps = min(int(way * %.1f + 0.5), 0xffffff); steps = %s; ALBEDO = vec3(ivec3(steps, steps >> 4, steps >> 8) & ivec3(15)) / 15.0;" % [1.0 / STEP, how])
 				m.shader = instead
 			U.check("all bodies in the zone", main.renderer.zone_count.x + main.renderer.zone_count.y == BODIES.size(), str(main.renderer.zone_count))
 			for k in BODIES.size():

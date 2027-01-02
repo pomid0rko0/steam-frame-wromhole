@@ -21,7 +21,8 @@ const SCENE_SHADER := preload("res://shaders/scene.gdshader")
 const BEAM_SHADER := preload("res://shaders/beam.gdshader")
 const ZONE_SHADERS := [preload("res://shaders/zone_balls.gdshader"), preload("res://shaders/zone_cubes.gdshader"),
 		preload("res://shaders/zone_balls_turns.gdshader"), preload("res://shaders/zone_cubes_turns.gdshader"),       # of each list of cells (zone_cell_at)
-		preload("res://shaders/zone_balls_middles.gdshader"), preload("res://shaders/zone_cubes_middles.gdshader"), preload("res://shaders/zone_cubes_edges.gdshader")]       # and of the middles of their faces and a near cube's edges (ZONE_WALLS)
+		preload("res://shaders/zone_balls_middles.gdshader"), preload("res://shaders/zone_cubes_middles.gdshader"), preload("res://shaders/zone_cubes_edges.gdshader"),
+		preload("res://shaders/zone_balls_edges.gdshader")]       # and of the middles of their faces, a near cube's edges and a near ball's outline (ZONE_WALLS)
 const CELL_LISTS := 4
 const GRAVITY_VIEWS := ["off", "floor", "floor and field lines"]
 # the meshes: a ball's (the unit sphere; check_scene.gd's balls take the same), a cube's faces in
@@ -43,7 +44,7 @@ var space: WormholeSpace
 var scene: Dictionary
 var xr: XRInterface             # null on the desktop
 var floor_mat := ShaderMaterial.new()   # the floor's quad's: the texture foveation works out
-var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
+var zone_mats: Array[ShaderMaterial] = [ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new(), ShaderMaterial.new()]   # the bodies' in the zone, each of ZONE_SHADERS
 var ball_mat := ShaderMaterial.new()
 var cube_mat := ShaderMaterial.new()
 var scene_mats: Array[ShaderMaterial] = []

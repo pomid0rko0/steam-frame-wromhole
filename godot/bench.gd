@@ -145,6 +145,10 @@ func _own_tour() -> Array[Step]:
 	for away: float in [0.38, 0.27, 0.2]:
 		for at: Array in [["edges", 0.0, "a face"], ["edges", 45.0, "an edge"], ["corners", 35.264, "a corner"]]:
 			out.append(_own_step(d, at[0], at[1], at[1], OWN_SECS, "own: pose D, the cube's centre %.0f cm away, %s toward the head" % [100.0 * away, at[2]], away))
+	for at: Array in [["ball15", 0.27, "a ball of 15 cm, its centre 27 cm away"], ["ball15", 0.2, "a ball of 15 cm, its centre 20 cm away"], ["ball25", 0.27, "a ball of 25 cm, its centre 27 cm away"],
+			["two", 0.27, "two cubes, 27 cm away either"], ["crowd", 0.27, "the cube 27 cm away before fourteen bodies a metre off"], ["behind", 0.27, "those fourteen alone"],
+			["lines", 0.27, "the cube 27 cm away, with the field lines"], ["none", 0.0, "no cube, with the field lines"]]:
+		out.append(_own_step(d, at[0], 0.0, 0.0, OWN_SECS, "own: pose D, " + at[2], at[1]))
 	for turn in ["edges", "corners"]:
 		out.append(_own_step(d, turn, 0.0, 360.0, OWN_TURN, "own: pose D, the cube's centre 27 cm away, all the way round through its %s" % turn, 0.27))
 	return out
@@ -993,8 +997,9 @@ func _tour_step(i: int) -> void:
 func _tour_pose(s: Step, t: float) -> void:
 	if own and not play:
 		var p: Dictionary = s.own.pose
-		if main.renderer.gravity_view != 0:
-			main.set_gravity_view(0)
+		var lines := 2 if s.what.ends_with("with the field lines") else 0
+		if main.renderer.gravity_view != lines:
+			main.set_gravity_view(lines)
 		pose = [p.l, lerpf(s.yaw.x, s.yaw.y, clampf(t / s.secs, 0.0, 1.0)), 0.0, 0.0, ""]
 		main.place_head(p.l, (p.n as Vector3).normalized(), p.axes)
 		main.gaze_dir = p.gaze
