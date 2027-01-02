@@ -706,16 +706,17 @@ struct GeoLeg {
 	float Dw, xL;
 };
 
-GeoLeg geo_leg(float b, float sigma) {
+// under: 1/2 less sigma, which the caller may know better than float32 does by the two (geo_under): a ray that only just comes into the zone had no way in it at all
+GeoLeg geo_leg(float b, float sigma, float under) {
 	GeoLeg g;
 	g.b = b;
 	g.sigma = sigma;
 	g.ul = max(sigma, g_prof2.y);
-	g.span = 0.5 - g.ul;
+	g.span = sigma < g_prof2.y ? 0.5 - g.ul : under;
 	g.f0 = geo_F(b, g.ul);
 	float s0 = sqrt(g.ul), e0 = sqrt(g.ul - sigma);
 	g.Dw = s0 + e0;
-	g.xL = log((0.70710678 + sqrt(max(0.5 - sigma, 0.0))) / g.Dw);
+	g.xL = log((0.70710678 + sqrt(max(under, 0.0))) / g.Dw);
 	return g;
 }
 
@@ -965,7 +966,7 @@ int geo_floor(float el, vec3 eye, vec3 en, vec3 t, float ca, float sa, float b, 
 		d = sign(d) * r0;
 		gap0 = 0.0;
 	}
-	GeoLeg g = geo_leg(b, sigma);
+	GeoLeg g = geo_leg(b, sigma, 0.5 - sigma);
 	if (g.span <= 0.0) return 0;
 	float xd = geo_leg_radius_x(g, abs(d));
 	float xmid = geo_leg_radius_x(g, geo_floor_extremum(b, d));
@@ -1075,6 +1076,15 @@ float geo_l_of(vec4 P, out vec3 n) {
 	if (rho >= Kr) return sw * (g_prof.w + rho - Kr);
 	if (a <= Ka) return P.w;
 	return sw * (g_prof.z + R * (geo_atan2(a - Ka, Kr - rho) - g_prof2.w));
+}
+
+// To which side of the direction n c is, and how far off it (w). Less what it has along n twice: next to n the rest of the first time is as much as float32 leaves of c, and a tenth of a millimetre off it that side was not at a
+// right angle to n by some thousandths
+vec4 geo_aside(vec3 c, vec3 n) {
+	vec3 off = c - dot(c, n) * n;
+	off -= dot(off, n) * n;
+	float side = length(off);
+	return vec4(side > 1e-6 ? off / side : normalize(cross(n, abs(n.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), side);
 }
 
 const float GEO_NEVER = 9.0;

@@ -50,18 +50,18 @@ layout(set = 0, binding = 2, std140) uniform Params {
 } fovp;
 #ifdef ENDS
 layout(set = 0, binding = 3, std430) buffer Ends {
-	vec4 ends[4];       // each eye's: (its rows' ends (geo_xt_range); zone_parts), zone_places
+	vec4 ends[6];       // each eye's: (its rows' ends (geo_xt_range); zone_parts), zone_places, zone_core
 };
 #else
 layout(set = 0, binding = 3, std140) uniform Ends {
-	vec4 ends[4];
+	vec4 ends[6];
 };
 #endif
 // A uniform buffer's constant places are in the headset's registers before a shader starts: an eye's numbers are
 // chosen of the two there, not loaded by the eye, for which the rays would wait.
 #define EYE_OF(a, v) ((v) == 0u ? a[0] : a[1])
 #define EYE(k, v) ((v) == 0u ? fovp.eyes[k] : fovp.eyes[5 + k])
-#define EYE_ENDS(k, v) ((v) == 0u ? ends[k] : ends[2 + k])
+#define EYE_ENDS(k, v) ((v) == 0u ? ends[k] : ends[3 + k])
 // how wide a pixel of the picture is, radians
 #define FOV_PIXEL (2.0 * fovp.ray[0][0].x / fovp.pic.x)
 vec3 fov_ray(vec2 clip, uint v) {
@@ -241,8 +241,10 @@ void main() {
 	vec3 eye = EYE(4, v).xyz;
 	float ale = abs(EYE(0, v).x);
 	vec2 parts = zone_parts(ale, eye);
-	ends[2u * v] = vec4(geo_xt_range(ale, eye), parts);
-	ends[2u * v + 1u] = zone_places(parts);
+	vec4 places = zone_places(parts);
+	ends[3u * v] = vec4(geo_xt_range(ale, eye), parts);
+	ends[3u * v + 1u] = places;
+	ends[3u * v + 2u] = zone_core(parts, places);
 }
 #elif defined(TABLE)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

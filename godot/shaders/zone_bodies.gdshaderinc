@@ -60,9 +60,9 @@ void vertex() {
 			vec4 ex, ey, ez;
 			geo_eye(v, el, en, ex, ey, ez);
 			vec4 C = zone_body[i];
-			vec3 off = C.xyz - dot(C.xyz, en) * en;
-			float side = length(off);
-			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0))), u = cross(en, t);
+			vec4 aside = geo_aside(C.xyz, en);
+			float side = aside.w;
+			vec3 t = aside.xyz, u = cross(en, t);
 			float past = zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x));
 			vec4 reach = texelFetch(zone_ways, row + ivec2(4, 0), 0);
 			vec3 ray = zone_corner(int(VERTEX.x + 0.5), cell, of, reach, past);

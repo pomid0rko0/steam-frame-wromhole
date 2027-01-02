@@ -63,9 +63,9 @@ void vertex() {
 			vec4 ex, ey, ez;
 			geo_eye(v, el, en, ex, ey, ez);
 			vec4 C = zone_body[i];
-			vec3 off = C.xyz - dot(C.xyz, en) * en;
-			float side = length(off);
-			vec3 t = side > 1e-6 ? off / side : normalize(cross(en, abs(en.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+			vec4 aside = geo_aside(C.xyz, en);
+			float side = aside.w;
+			vec3 t = aside.xyz;
 			vec2 at, sc;
 			float chi = zone_face_corner(j, middle, of, zone_past(2.0 / (PROJECTION_MATRIX[0].x * VIEWPORT_SIZE.x)), sc, at);
 			vec3 f1 = WALLS_FROM(en), round_ = at.y * f1 + at.x * cross(en, f1);

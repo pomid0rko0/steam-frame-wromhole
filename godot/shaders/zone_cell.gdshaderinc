@@ -180,18 +180,21 @@ bool zone_meets(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec
 			if (t > 1.2) return false;
 			continue;
 		} else {
-			float g = 1.0 / (dot(d, d) + 2.0 * dot(p, bends)), b = -dot(p, d) * g, q = b * b - (r2 - half_ * half_) * g, r = sqrt(max(q, 0.0));
-			in_ = b - r;
-			out_ = q < 0.0 ? in_ + 5.0 * q : b + r;
+			// (each root by the one of its two forms that takes no two like numbers from each other. Where the way bends as much as the ball is round, turns is nought, and both roots were the difference of two endless ones there: a slit a hundredth of a
+			// pixel wide right across a ball in a throat narrower than itself)
+			float off2 = r2 - half_ * half_, turns = dot(d, d) + 2.0 * dot(p, bends), g = 1.0 / turns, b = -goes * g, q = (goes * goes - off2 * turns) * g * g, root = sqrt(max(goes * goes - off2 * turns, 0.0));
+			float one = goes < 0.0 ? off2 / (root - goes) : (-goes - root) * g, two = goes < 0.0 ? (root - goes) * g : -off2 / max(goes + root, 1e-20);
+			in_ = q < 0.0 ? b : one;
+			out_ = q < 0.0 ? b + 5.0 * q : two;
 			// (what the third and the fourth power of the way add to how far it is from the centre there. And those of how the way itself goes are not known past the third: they go as
 			// the cube of the body's size to that of the bend)
 			float wide = half_ / min(g_prof.x, g_prof.y);
 			if (q < 0.0) by = -q - 10.0 * wide * wide * wide - 2.0 * abs(g) * b * b * (2.0 * abs(b) * (abs(dot(d, bends)) + abs(dot(p, a3))) + b * b * dot(bends, bends));
 			if (g < 0.0) {
 				// round a throat narrower than the ball the way bends more than that: it is out of the ball between the two
-				bool first = within && t + in_ > -1.0 && m.x + (t + in_) * m.w > max(m.y, 0.0);
-				out_ = first ? in_ : 1e9;
-				in_ = first ? -1e9 : b + r;
+				bool first = within && t + two > -1.0 && m.x + (t + two) * m.w > max(m.y, 0.0);
+				out_ = first ? two : 1e9;
+				in_ = first ? -1e9 : one;
 				by = -1.0;
 			}
 		}
@@ -376,13 +379,16 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			// (What a piece or a part shows from its beginning, in the body, is behind where the way comes in, if the one before shows that. So it is farther by what the depth buffer tells apart:
 			// some hundred metres on that is as much as the body is deep, and either of the two had the pixel by turns)
 			if (began) way += ZONE_BEHIND * way * way;
-			if (!within || n - before < 1.5) return true;
+			if (n - before < 1.5) return true;
 			met = n;
 		} else before = n;
 		if (met < 1e8) n = floor(0.5 * (before + met) + 0.5);
 		else {
 			// (from within it on by so many, and not past the one that is surely asked)
 			float on = sure - n;
+			// (And from out of it, next to the ray that winds for ever in a throat that is narrow for the body, a hundred turns may go by it between where its line first comes there and where its bent way does: so after some each step is
+			// twice the last, and from the first that meets it back to between that and the last that did not. All the turns that meet a body without hollows are one after another)
+			if (!within && i > 7) apart *= 2.0;
 			n += within && on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart;
 			if (n > last) return false;
 		}

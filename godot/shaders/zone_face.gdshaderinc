@@ -69,6 +69,8 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, 
 		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, a2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -a2));
 		axis = to3.x <= min(to3.y, to3.z) ? 0 : (to3.y <= to3.z ? 1 : 2);
 		s = from + min(to3.x, min(to3.y, to3.z));
+		// (past what is known of the way by as much again: a later part's, and what these numbers go to there is no place)
+		if (s > 2.2) return false;
 		float at = AT(s)[axis];
 		s = max(s - (at - (at < 0.0 ? -size : size)) / GOES(s)[axis], from);
 		return s <= 1.1;
@@ -109,7 +111,11 @@ bool zone_face_meets_ball(vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec2 metres, vec4 
 	if (first && s == from) P = eye;
 	float deep = (size - length(P)) * (size + length(P));
 	if (deep < 0.0) return false;
-	s += (inside ? 1.0 : -1.0) * sqrt(deep / dot(D, D));
+	// (by its line there: that place may be on another part of the way, and this one's end the nearest of it)
+	float per = 1.0 / dot(D, D), on = dot(P, D) * per;
+	s += (inside ? 1.0 : -1.0) * sqrt(on * on + deep * per) - on;
+	// (zone_face_meets')
+	if (abs(s) > 2.2) return false;
 	for (int m = 0; m < 3; m++) {
 		P = a0 + s * (a1 + s * (a2 + s * a3));
 		D = a1 + s * (2.0 * a2 + 3.0 * s * a3);

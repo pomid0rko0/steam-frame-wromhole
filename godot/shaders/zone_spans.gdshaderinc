@@ -42,3 +42,13 @@ float zone_chi(float place, uint bin, vec2 parts, vec4 k) {
 	vec2 at = before ? k.xy : k.zw;
 	return clamp(parts.x + zone_unfold((place - at.x) / at.y), before ? 0.0 : parts.y, before ? parts.y : GEO_PI);
 }
+
+// The spans next to the ray that winds for ever, the narrowest: the angles where they begin, where they are parted and where they end, and those spans' numbers, << 8 and << 16. Parted they are where rays begin on another piece of
+// the way, if that is among them. Each is a share of how far off that ray it is, and so there are some thirty of less than two pixels. What is next to the eye they all show alike, and there a body has one stretch for each side
+// of them (ZONE_CORE). Of each span by itself a place was so narrow that its corners, which go past the ring that it is a piece of (zone_face_corner), were a hundred of its widths off: and by what goes across it, three float32
+// numbers next to each other, tens of pixels
+const int CORE_SPANS = 16;      // to either side
+vec4 zone_core(vec2 parts, vec4 k) {
+	int at = clamp(int(k.x), 0, ZONE_BINS - 1), from = max(at - CORE_SPANS, 0), to = min(at + CORE_SPANS, ZONE_BINS), edge = clamp(int(k.x + k.y * zone_fold(parts.y - parts.x) + 0.5), from, to);
+	return vec4(zone_chi(float(from), uint(from), parts, k), zone_chi(float(edge), uint(max(edge, 1) - 1), parts, k), zone_chi(float(to), uint(to) - 1u, parts, k), float(from | edge << 8 | to << 16));
+}
