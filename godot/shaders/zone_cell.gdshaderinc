@@ -296,8 +296,8 @@ bool zone_first(float size, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 m, float wi
 		}
 		float apart = low - up;
 		// (At the first places it is as good as in it if its bend may bring it in on the way to the next: along an edge a ray was in a cube on a dozen turns, and, for three hundredths of a millimetre of bend not on the next ones, on some after them
-		// again, and only those were found)
-		bool in_ = apart <= (i < ZONE_PLACES ? 0.25 * each * each * (bow_low + bow_up) : 0.0);
+		// again, and only those were found. A cube's alone: of a ball that the way goes by there, apart is how far off it is, and no number of turns)
+		bool in_ = apart <= (ZONE_CUBE(size) && i < ZONE_PLACES ? 0.25 * each * each * (bow_low + bow_up) : 0.0);
 		vec4 line = in_ ? vec4(low, dlow, 1.0, bow_low) : vec4(apart, dlow - dup, -1.0, bow_low + bow_up);
 		if (i < ZONE_PLACES) {
 			if (was) { to = line; b = x; }

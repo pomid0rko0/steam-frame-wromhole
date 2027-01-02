@@ -762,6 +762,12 @@ void main() {
 	// (at the least so far it has turned when it comes to the body)
 	vec2 comes = of.z + vec2(-wide, wide), more_round = vec2(0.0, (code >> 8 & 1u) != 0u ? -q.slack_round : q.slack_round);
 	comes += vec2(min(more_round.x, more_round.y), max(more_round.x, more_round.y));
+	// (Round a fillet whole turns more, if this part of its way has gone so far by then: round a throat narrower than the body a stretch goes on past the next turn. Its rays had come to the body as far round as on the one that it is for, and a ball behind
+	// the floor was said to be clear of it. As far past the two places that turned is of as through does)
+	if (leg && !through) {
+		vec2 within = (turned + vec2(-1.0, 1.0) * (0.1 * (turned.y - turned.x) + 0.01) - comes.yx) / (2.0 * GEO_PI), more = vec2(ceil(within.x), floor(within.y));
+		if (more.x <= more.y) comes += 2.0 * GEO_PI * more;
+	}
 	float came = comes.x;
 	if (k == 2) {
 		// (the first turn that is not before the way comes there along the cylinder)
