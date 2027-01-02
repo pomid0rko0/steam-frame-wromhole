@@ -293,7 +293,7 @@ void main() {
 			#define ALONG(q) (MIX(A0, q) + s * (MIX(A1, q) + s * (MIX(A2, q) + s * MIX(A3, q))))
 			#define AM(j) a[j].metres
 			vec4 a0 = MIX(A0, 0), a1 = MIX(A1, 0), a2 = MIX(A2, 0), a3 = MIX(A3, 0), n4 = vec4(0.0);
-			vec3 metres = MIX(AM, 0);
+			vec2 metres = MIX(AM, 0);
 			float s, dark = 1.0;
 			int axis;
 			if (!(cube ? zone_face_meets(a0.xyz, a1.xyz, a2.xyz, a3.xyz, metres, from, size, s, axis) : zone_face_meets_ball(a0, a1, a2, a3, metres, from, size, s))) return;
@@ -1664,7 +1664,9 @@ def out_checks(S, passes, rng, only=''):
                 # (round a throat as wide as the body it may be in it for long)
                 out = float(x[np.argmax(free > 0)]) if (free > 0).any() else math.inf
                 # (as held_checks has it, and there a tenth of a millimetre is for how far round a ray has gone: that is by a table. But at the eye itself none of it, or an eye under the surface is over it)
-                if not (abs(got[q] - out) < 1e-4 or abs(float(np.interp(got[q], x, free, right=math.inf))) < 1e-5 + min(GRAZE, 1e-3 * got[q]) + 1.5 * APART * got[q]):
+                # (Of a piece that the way goes over into some micrometres past the eye that place has half floats' last digit, 2^-12 of a part of a decimetre. An eye taken for one over the surface comes out at once, and that is none of it)
+                off = abs(float(np.interp(got[q], x, free, right=math.inf)))
+                if not (abs(got[q] - out) < 1e-4 or off < 1e-5 + min(GRAZE, 1e-3 * got[q]) + 1.5 * APART * got[q] or got[q] > 0.5 * out and off < 2.5e-5):
                     wrong.append(f'{where}: eye l {el:.4f} {"cube" if cube else "ball"} {size:.3f}: comes out at {got[q]:.5f} m, should at {out:.5f}, chi {c[q]:.9g} round {a[q]:.7f}')
     return wrong + cases.few()
 
@@ -2015,20 +2017,21 @@ SPOILT = [
     ('a face that the way bends into behind the eye', SHAPES[6], 'zone_cell', 'clamp((max(within ? m.y : 0.0, 0.0) - m.x) / m.w, -1.2, 1.2);', '-1.2;', lambda S, passes, rng: kept_check(S, passes, 'over a face')),
     ('a stretch next to the ray that winds for ever ended where its three rays end', SHAPES[0], 'zone_passes', 'lens.y = 6e4;', 'lens.y *= 1.0;', lambda S, passes, rng: kept_check(S, passes, 'past the end')),
     ('the eye in a body known by half floats from the middle of its way there', SHAPES[6], 'zone_passes', 'if (from_eye && part == 0.0) {', 'if (from_eye && part < 0.0) {', lambda S, passes, rng: out_checks(S, passes, rng)),
-    ('the eye in a body where the powers of its way begin', SHAPES[8], 'zone_passes', 'a0 = begins_at_;', 'a0 += a2 - a1 - a3;', lambda S, passes, rng: out_checks(S, passes, rng)),
-    ('the way out of a ball looked for from behind the eye', SHAPES[8], 'zone_passes', 'if (all(equal(lo.xyz, vec3(0.0)))) enters = 0.0;', '', lambda S, passes, rng: out_checks(S, passes, rng, 'ball')),
-    ('an eye in a body as wide as the throat whose way begins before it', SHAPES[6], 'zone_passes', 'k == z.first && !spins && (code', 'k == z.first && !spins && !through && (code', lambda S, passes, rng: out_checks(S, passes, rng)),
+    ('the eye in a body where the powers of its way begin', SHAPES[8], 'zone_passes', 'a0 = vec4(z.eye.x, 0.0, z.eye.z, 0.0);', 'a0 += a2 - a1 - a3;', lambda S, passes, rng: out_checks(S, passes, rng)),
+    ('the way out of a ball looked for from behind the eye', SHAPES[8], 'zone_passes', 'if (a.w == 0.0) enters = 0.0;', '', lambda S, passes, rng: out_checks(S, passes, rng, 'ball')),
+    ('an eye in a body as wide as the throat whose way begins before it', SHAPES[6], 'zone_passes', '== 0u && k == z.first && (leg', '== 0u && k == z.first && !through && (leg', lambda S, passes, rng: out_checks(S, passes, rng)),
     ('a side come out by where the ray is nearest to it', SHAPES[3], 'zone_face', 'lessThan(min(there * GOES(s3), abs(there) - size + 1e-5), vec3(0.0))', 'bvec3(false)', lambda S, passes, rng: out_checks(S, passes, rng, 'cube')),
     ('how a ray goes at the eye by how it goes half way on', SHAPES[5], 'zone_face', 'bool at_eye = from == 0.0;', 'bool at_eye = false;', lambda S, passes, rng: out_checks(S, passes, rng, 'cube')),
     ('a ray right across the eye\'s direction begun on the other piece', SHAPES[0], 'zone_passes', 'span = vec2(mix(span.x, span.y, clamp(0.5 * float(j), hair.x, hair.y)));', 'span = vec2(mix(span.x, span.y, 0.5 * float(j)));',
      lambda S, passes, rng: kept_check(S, passes, 'right across')),
     ('the nearer way out of two by less than the third power', SHAPES[8], 'zone_face', 'lessThan(s3, vec3(2.2)));', 'bvec3(false));', lambda S, passes, rng: kept_check(S, passes, 'out by an edge')),
     ('a dark edge as wide as the middle ray of its stretch has it', SHAPES[6], 'zone_cell', 'goes = q1.xyz + 2.0 * x * q2.xyz;', 'goes = q1.xyz;', lambda S, passes, rng: seeded_case(S, passes, 6, 352, 9)),
-    ('the way out of a body by how a piece goes before it begins', (8.523, 0.608, 0.704), 'zone_face', '((inside ? max(metres.z, 0.0) : 0.0) - metres.x)', '-metres.x', lambda S, passes, rng: kept_check(S, passes, 'past a joint')),
-    ('rays of one stretch of a fillet each from another turn', (0.477, 7.786, 1.034), 'zone_passes', '(leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, far', '(false || zone_round_eye(i, to_eye_, far', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_FLOOR))[0]),
+    ('the way out of a body by how a piece goes before it begins', (8.523, 0.608, 0.704), 'zone_face', 'abs(b0) * step(0.0, b0 * b1)', 'abs(b0)', lambda S, passes, rng: kept_check(S, passes, 'past a joint')),
+    ('rays of one stretch of a fillet each from another turn', (0.477, 7.786, 1.034), 'zone_passes', '(leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, hair', '(false || zone_round_eye(i, to_eye_, hair', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_FLOOR))[0]),
     ('a whole turn on the cylinder taken for none', SHAPES[0], 'zone_passes', '(!winds || first_ || known && first_turn + float(nth) < 0.5) && max(', 'max(', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_TURN))[0]),
     ('a piece of the way that bends back to its own side before it begins', SHAPES[3], 'zone_passes', '|| leg && z.passes && g_prof2.w > 0.0 ? 2.0', '? 2.0', lambda S, passes, rng: seeded_case(S, passes, 3, 467, 20)),
     ("a ball's rim by how its way goes off the space", (0.128, 0.614, 0.112), 'zone_cell', 'ZONE_CUBE(size) ? 0.0 : n_off * dot(d, N)', '0.0', lambda S, passes, rng: seeded_case(S, passes, 16, 375, 28)),
+    ('three rays of a stretch that are not agreed on whether it begins at the eye', SHAPES[4], 'zone_passes', 'zone_round_eye(i, to_eye_, hair_off));', 'zone_round_eye(i, to_eye_, far_side / parts / 1024.0));', lambda S, passes, rng: in_checks(S, passes, np.random.default_rng([4, 0, 11]))),
     ('a side that a ray is under to begin with as if it came to it later', SHAPES[10], 'zone_face', 'bvec3(vec3(equal(then, from + to3)) * vec3(greaterThan(to3, vec3(-0.5))))', 'equal(then, from + to3)', lambda S, passes, rng: kept_check(S, passes, 'under a side')),
     ('a cube by the eye open at its back a turn on', SHAPES[0], 'zone_passes', 'apart = apart || this_half && (', 'apart = apart || (', lambda S, passes, rng: turn_checks(S, passes, np.random.default_rng([0, 3, 29]), 40, True)[0]),
     ('a near cube over a crease as if it were not there', SHAPES[11], 'zone_passes', 'g_prof2.w > 0.0 && abs(q.C.w) < q.reach;', 'false;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),

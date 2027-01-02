@@ -686,11 +686,9 @@ void main() {
 	vec3 lens = vec3(0.0);
 	vec2 whole = vec2(0.0);
 	float next = s;
-	vec4 begins_at_ = vec4(0.0);
 	// (one call in a loop, here and below: the program has to be short, zone_point is long)
 	LOOP for (int m = 0; m < (leg ? 5 : 3); m++) {
 		zone_point(z, k, m == 0 ? run.x : (m == 1 ? run.y : (m == 2 ? s : ((m == 3) == (k == 1) ? ends.y : ends.x))), p, dp, len);
-		if (m == 0) begins_at_ = vec4(p, len);
 		lens += len * vec3(m == 0, m == 1, m == 2);
 		whole += len * vec2(m == 3, m == 4);
 	}
@@ -709,12 +707,11 @@ void main() {
 	if ((code & ZONE_LATER) != 0u) lens.x = goes_round;
 	// (Of a body round the eye all three rays begin at the eye, and have as much of their ways: out of it each goes no farther on than its centre and as far again as it reaches. By the place next to its centre one's first part had the eye and
 	// another's had not. So do those of zone_core on a fillet: next to the one that winds for ever they come up to the body's height after some turns, each after its own, and those are other stretches')
-	// (And from an eye in the body the way of each piece begins where that does: a hair past the eye it may go over into the next, and by where that one is next to the centre the eye was over the side again)
 	vec4 to_eye_ = EYE_FROM(v, q.C);
-	float far_side = through ? on.y : min(zone_window(i, q, v).x * (1.0 + length(to_eye_) / q.reach), leg ? whole.y : 1e9);
-	bool from_eye = !spins && (code & ZONE_LATER) == 0u && (zone_round_eye(i, to_eye_, 0.0) || k == z.first && (leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, far_side / parts / 1024.0)));
-	if (k == z.first) begins_at_ = vec4(z.eye.x, 0.0, z.eye.z, 0.0);
-	if (from_eye) on = vec2(begins_at_.w, max(far_side, begins_at_.w));
+	// (How near that is has to be the same for all three, or of a stretch one ray began at the eye and the next before it: a part is no longer than all of its way by the body, or through a wide one than the space's radius there)
+	float by_it = zone_window(i, q, v).x * (1.0 + length(to_eye_) / q.reach), hair_off = (by_it + min(g_prof.y, g_prof2.z)) / 1024.0, far_side = through ? on.y : min(by_it, leg ? whole.y : 1e9);
+	bool from_eye = !spins && (code & ZONE_LATER) == 0u && k == z.first && (leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, hair_off));
+	if (from_eye) on = vec2(0.0, far_side);
 	on.y = max(on.y, on.x + 2e-6 * parts);
 	// Through the way at Chebyshev's four places of the part
 	vec4 c0, c1, c2, c3;
@@ -741,7 +738,7 @@ void main() {
 	// A pixel has a0 in full and the rest in half floats, to one in 2048: so the middle of the part it knows exactly, and the eye at its beginning to some hundredths of a millimetre. An eye in a body, or so near, was to either side of a side of it by that.
 	// The very same powers are told from the eye on then: t = 2 u - 1, u from nought there to one at the part's end. And there the way is where the eye is (the powers have that to some hundredths of a millimetre too: how far it has turned comes of a table)
 	if (from_eye && part == 0.0) {
-		a0 = begins_at_;
+		a0 = vec4(z.eye.x, 0.0, z.eye.z, 0.0);
 		a1 = 2.0 * a1 - 4.0 * a2 + 6.0 * a3;
 		a2 = 4.0 * a2 - 12.0 * a3;
 		a3 *= 8.0;
@@ -1575,7 +1572,7 @@ void main() {
 		if (lo.w != 0.0) from.z -= lo.w * floor(from.z / lo.w + 0.5);
 		float enters = clamp(-(dot(from, a1.xyz) + 0.6 * q.reach * length(a1.xyz)) / dot(a1.xyz, a1.xyz), -0.7, 0.7);
 		// (but of a way that is told from the eye on, from the eye: whether that is in the ball is told by where the way came into it, by its second power from here, and an eye a hair under the surface was in it by no more than that is off)
-		if (all(equal(lo.xyz, vec3(0.0)))) enters = 0.0;
+		if (a.w == 0.0) enters = 0.0;
 		// zone_here's piece
 		float on_side = ROW(8u).z;
 		uint k = code >> 4 & 7u;

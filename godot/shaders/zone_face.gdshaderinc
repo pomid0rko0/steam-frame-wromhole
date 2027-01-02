@@ -17,8 +17,8 @@ float zone_face_corner(int j, vec4 record, vec4 of, float past, out vec2 sc, out
 	at = geo_sincos(PER_WALL * record.y + per_part * float(j & 1) + ((j & 1) == 0 ? -beside : beside));
 	return chi;
 }
-// The corner's way next to the body, as zone_pixel has a pixel's: by the powers of t from the body's centre, by its axes; and how many metres on it is, that by t, and how many on its piece begins
-struct ZoneFaceWay { vec4 a0, a1, a2, a3; vec3 metres; };
+// The corner's way next to the body, as zone_pixel has a pixel's: by the powers of t from the body's centre, by its axes; and how many metres on it is, and that by t
+struct ZoneFaceWay { vec4 a0, a1, a2, a3; vec2 metres; };
 // The stretch's rows of ways_img and halves_img: between so many vertices none is told twice
 struct ZoneFaceRows { vec4 w0, w1, w2, w3, w5, w6, h0, h1, h2, h3, h4, h5; };
 ZoneFaceWay zone_face_way(vec4 record, ZoneFaceRows r, float chi, vec3 round_, mat4 axes, vec3 en, vec3 t, float side) {
@@ -27,13 +27,10 @@ ZoneFaceWay zone_face_way(vec4 record, ZoneFaceRows r, float chi, vec3 round_, m
 	vec4 q = r.w0 + x * (r.w1 + x * r.w2), b1 = r.w6 + x * (r.h0 + x * r.h1), b2 = r.h2 + x * r.h3;
 	float turn = spin.x < -1.0 ? -8192.0 - spin.x : 0.0, winds = spin.y + x * (spin.z + x * spin.w);
 	return ZoneFaceWay((q.x * en4 + q.y * t4) + (side * t4 - vec4(side * t, 0.0) * axes) + (q.z + turn * winds) * w, b1.x * en4 + b1.y * t4 + b1.z * w, b2.x * en4 + b2.y * t4 + b2.z * w, r.h4.w * en4 + r.h5.w * t4 + r.h2.w * w,
-			vec3(q.w + turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds), b1.w, q.w + r.h4.x + x * (r.h4.y + x * r.h4.z)));
+			vec2(q.w + turn * sqrt(39.4784176 * g_prof.x * g_prof.x + winds * winds), b1.w));
 }
 // Whether the eye is in the body. eye: from its centre by its axes
 bool zone_face_inside(vec4 eye, float size, bool cube) { return cube ? all(lessThan(abs(eye), vec4(size))) : dot(eye, eye) < size * size; }
-// From where on what is known of the way is asked, by t: a hair before its part begins, but no sooner than from the eye. From an eye in the body no sooner than the piece begins either: before that the way was on another, that has its own way out of it, and
-// this one's goes on back round its circle, there half a millimetre over a face that the eye is under
-float zone_face_from(vec3 metres, bool inside) { return max(-1.1, ((inside ? max(metres.z, 0.0) : 0.0) - metres.x) / metres.y); }
 // Where the corner of a middle comes in: through the face that it is known by, or into the ball (inside: where it comes out)
 float zone_face_through(vec4 record, ZoneFaceWay a, float size, bool cube, bool inside) {
 	float s;
@@ -58,8 +55,8 @@ float zone_face_through(vec4 record, ZoneFaceWay a, float size, bool cube, bool 
 // A pixel of a place with an edge of a near cube: where its ray comes in, by t, and through the face across which axis; false: it goes by. a: of the ray, by the powers of t. (The third is next to a straight line, and is left to
 // one step from there.) eye: where that is, from the cube's centre by its axes;
 // in the cube it is where the ray comes out
-bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec3 metres, vec4 eye, float size, out float s, out int axis) {
-	float from = zone_face_from(metres, zone_face_inside(eye, size, true));
+bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec2 metres, vec4 eye, float size, out float s, out int axis) {
+	float from = max(-1.1, -metres.x / metres.y);
 	bool first = from > -1.1;
 	#define AT(s) (a0 + (s) * (a1 + (s) * (a2 + (s) * a3)))
 	#define GOES(s) (a1 + (s) * (2.0 * a2 + (s) * 3.0 * a3))
@@ -69,8 +66,9 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec3 metres, vec4 eye, 
 	bool at_eye = from == 0.0;
 	vec3 b0 = AT(from), b1 = a1 + (at_eye ? 0.0 : 0.75) * a3 + 2.0 * from * a2, b2 = a2 + (at_eye ? 0.5 : 0.0) * a3;
 	if (zone_face_inside(eye, size, true)) {
-		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins: the part before shows that)
-		if (any(greaterThan(abs(b0), vec3(1.001 * size)))) return false;
+		// From an eye in the cube that is the first plane its ray comes through. (It may be out of it before this part of the way begins: the part before shows that. But not if it goes in there: that is how a piece goes back from where it begins, past the
+		// eye half a millimetre out of the cube that the eye is in, and the way was on another)
+		if (any(greaterThan(abs(b0) * step(0.0, b0 * b1), vec3(1.001 * size)))) return false;
 		// (in it, by however little: from over a plane one that goes in would be taken for one that comes out)
 		vec3 to3 = min(geo_leaves(min(b0 - size, -1e-6 * size), b1, b2), geo_leaves(min(-b0 - size, -1e-6 * size), -b1, -b2));
 		// (each by all of its powers before the first of them is taken: a ray that goes along one side and out by the next next to their edge comes to both at once, and by the third power alone the one is centimetres sooner)
@@ -110,14 +108,13 @@ bool zone_face_meets(vec3 a0, vec3 a1, vec3 a2, vec3 a3, vec3 metres, vec4 eye, 
 	return s >= from && s <= 1.1;
 }
 // The same of a near ball's: where its ray comes into it, or out of it from within. a: all four numbers of each
-bool zone_face_meets_ball(vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec3 metres, vec4 eye, float size, out float s) {
+bool zone_face_meets_ball(vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec2 metres, vec4 eye, float size, out float s) {
 	bool inside = zone_face_inside(eye, size, false);
-	float from = zone_face_from(metres, inside);
-	// (the eye itself: a piece of the way that it is on begins there)
-	bool first = from > -1.1 && from <= 1e-4 - metres.x / metres.y;
+	float from = max(-1.1, -metres.x / metres.y);
+	bool first = from > -1.1;
 	// (from within it may be out of it before this part of the way begins: the part before shows that)
 	vec4 P = a0 + from * (a1 + from * (a2 + from * a3)), D;
-	if (inside && !first && dot(P, P) > 1.002 * size * size) return false;
+	if (inside && !first && dot(P, P) > 1.002 * size * size && dot(P, a1 + 2.0 * from * a2) > 0.0) return false;
 	// (next to the centre: there it is seen whether it comes in at all)
 	s = clamp(-dot(a0, a1) / dot(a1, a1), from, 1.1);
 	for (int m = 0; m < 2; m++) {
