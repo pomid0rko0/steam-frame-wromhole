@@ -764,7 +764,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_room_asked -= 1
 		if _room_asked <= 0:
 			_room_asked = ROOM_ASKED
-			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 28)
+			_rd.buffer_get_data_async(_cells_n, _room_told, 24, 8)
 	# What is behind a body next to the eye is not worked out below
 	if hides:
 		_rd.buffer_clear(_behind, 0, 2 * HIDDEN_SIDE * HIDDEN_SIDE / 8)

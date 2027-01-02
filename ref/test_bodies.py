@@ -971,8 +971,19 @@ def rays_near(S, body, o, length):
             continue
         y = sol.sol(s)
         # (and no more than the rays that near really are apart there: to a body at the eye's own side a pixel is less than round the throat)
-        loose = np.minimum(aside(S, el, a, en, t, s, y, X), np.minimum(S.r(y[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
-        yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, o, loose)
+        apart = aside(S, el, a, en, t, s, y, X)
+        loose = np.minimum(apart, np.minimum(S.r(y[0]) * APART / max(math.sin(alpha), 1e-3), 0.1 * size))
+        yield sol, s, judge(S, sol, s, outside(ball, X, C, E, size), body, on_space(S, o, 3.0 * float(np.interp(o[0, 2], s, apart))), loose)
+
+
+def on_space(S, o, wide):
+    """The answer with its point on the space. A piece of the way shows what is no more than so far past its end (zone_here: by how far apart two pixels' rays are there, wide), and goes on straight there: across the space that is y^2 / 2R
+    off it, which is not to be seen (docs/geometry.md, «Стыки участков»). A point that is off it by more stays where it is."""
+    l = tg.l_of(S, o[1])
+    at = np.r_[float(S.r(abs(l))) * tg.unit(o[1, :3]), float(S.w(l))]
+    if o[0, 0] < 0.5 or np.linalg.norm(at - o[1]) > (0.3 * wide + 1e-4) ** 2 / (2 * S.R) + ULPS * S.Rout:
+        return o
+    return np.r_[o[:1], [at], o[2:]]
 
 
 def body_at(S, rng, l, n):
