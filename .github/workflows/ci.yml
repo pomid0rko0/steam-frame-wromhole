@@ -259,9 +259,14 @@ jobs:
 
   # what rays meet of the bodies in the zone (ref/test_bodies.py), and the rest of the shaders with the gravity's
   ref-zone:
-    name: Точность шейдеров, тела в зоне
+    name: Точность шейдеров, тела в зоне ${{ matrix.part }}
     needs: [changes, environment]
     if: needs.changes.outputs.scope == 'all'
+    strategy:
+      fail-fast: false
+      matrix:
+        # all of them: tools/ci_proof.py takes no run that lacks one
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -270,7 +275,7 @@ jobs:
       - uses: ./.github/actions/shaders
         with:
           programs: ref
-      - run: python3 ref/test_bodies.py
+      - run: python3 ref/test_bodies.py --part ${{ matrix.part }}/6
 
   ref:
     name: Точность шейдеров и гравитации

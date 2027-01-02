@@ -11,7 +11,8 @@ pixel is in, as the GPU would draw them. It may be that of a ray up to APART off
 And which cells are drawn loses nothing: many rays at a body, from eyes and to bodies anywhere, show the same by those as by the cells of everything that comes near it
 (Foveation.Shows.CELLS), in a wide picture and in a narrow one; and what the floor is said to hide the reference's ray goes under the floor before it.
 Where a body could have a slit the rays are not left to chance: they are asked for where two pieces of the way meet, where two spans of the picture do, and along the sides of cubes.
-   python3 ref/test_bodies.py [--seed N] [--cases N] [rho0,R,cylinder ...]"""
+   python3 ref/test_bodies.py [--seed N] [--cases N] [--part K/N] [rho0,R,cylinder ...]
+One part of N is for CI (.github/workflows/ci.yml): the parts together are all of it (shared_out)."""
 import collections
 import concurrent.futures
 import math
@@ -108,6 +109,9 @@ UNSEEN = 15e3                # m: past that a body is thinner than any pixel (zo
 PAIRS, PAIR_RAYS = 60, 600   # so many pictures a throat of two bodies, one before the other, and rays at either (pair_checks)
 RULE_EACH = 15                # one in so many pairs shows that the rule for an image more takes right ones and no others
 HELD_RAYS = 24                # so many rays all over each body of held_places, and as many along the borders of the places it is drawn by
+THROAT_COST = 3.0            # of a throat's checks to those of a fault, in time (shared_out)
+CHORD = 1e-3                  # m: how far off the space a face by the eye may be between its corners (held_against)
+PICTURE_RAYS = 400           # at each body right ahead (picture_checks)
 IN_RAYS, IN_ASKED = 2000, 12   # at each body by the eye, and so many of them at the most of the exact way (in_checks)
 OUT_RAYS = 1000              # from each eye just under a surface (out_checks)
 SIDES, SIDE_RAYS = 120, 1000  # so many cubes a throat that a ray runs along a side of, and rays by that side, up to three pixels off
@@ -341,6 +345,7 @@ def sweep_table(ctx, uploads):
 class Pixels:
     """Foveation's own passes for one eye and one body at a time, as foveation.gd puts them together and binds them, and what a pixel shows of that."""
     BINS, STRETCHES = LAYOUT['ZONE_BINS'], LAYOUT['WAY_ROOM']
+    whole = False       # each ray asked of every cell and every place there is, as the GPU does, and not of those that it is in by numbers of this file's own (picture_checks)
 
     def __init__(self, ctx, uploads, spoilt=None):
         """spoilt: in which file what to put in place of what, for a check to find."""
@@ -587,6 +592,9 @@ class Pixels:
     def cells_of(self, chi, ang, en, t, u, cells):
         """The rays chi off the outward direction and ang round it from the body's side t to u, for the pixels' program; and which cells each may be in, pairs."""
         cell, of, reach = cells[:3]
+        self.rays_in.write(np.c_[np.cos(chi), np.sin(chi)[:, None] * (np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u)].astype('f4').tobytes())
+        if self.whole:
+            return np.stack(np.meshgrid(np.arange(len(chi)), np.arange(len(cell)), indexing='ij'), -1).reshape(-1, 2)
         # those between whose rays of the span it is, and then of those the ones round where it is; a hair more, as only the pixels' program knows for sure
         lo, hi, order = of[:, 0] + of[:, 1] * cell[:, 1] - 1e-4, of[:, 0] + of[:, 1] * cell[:, 2] + 1e-4, np.argsort(chi)
         first, last = np.searchsorted(chi[order], lo, 'left'), np.searchsorted(chi[order], hi, 'right')
@@ -598,9 +606,7 @@ class Pixels:
             at = x[((of[c, 2].astype(int) & 32) > 0).astype(int), i]
             in_ = (at > reach[c, 2] * cell[c, 3] - hair[i]) & (at < reach[c, 2] * cell[c, 4] + hair[i])
             pairs.append(np.c_[i[in_], c[in_]])
-        pairs = np.concatenate(pairs)
-        self.rays_in.write(np.c_[np.cos(chi), np.sin(chi)[:, None] * (np.cos(ang)[:, None] * t + np.sin(ang)[:, None] * u)].astype('f4').tobytes())
-        return pairs
+        return np.concatenate(pairs)
 
     def curves(self, chi, ang, en, t, u, cells):
         """The ways next to the body by which the pixels of those rays ask: (ray, piece, the four powers of t, metres on, that by t, how far along the throat a turn takes it) each."""
@@ -648,7 +654,7 @@ class Pixels:
             round_ = np.arctan2(v @ np.cross(en, f1), v @ f1) * LAYOUT['WALL_ROUND'] / (2 * math.pi)
             hair = np.minimum(1e-3 / np.maximum(np.sin(chi), 1e-3), 0.2)[:, None]
             # (a place's outer edge goes past its ring: zone_face_corner)
-            in_ = (chi[:, None] > faces[:, 1] - 2e-3) & (chi[:, None] < faces[:, 2] + 2e-3) & ((round_[:, None] - faces[:, 3] + hair) % LAYOUT['WALL_ROUND'] < faces[:, 4] - faces[:, 3] + 2 * hair)
+            in_ = (chi[:, None] > faces[:, 1] - 2e-3) & (chi[:, None] < faces[:, 2] + 2e-3) & ((round_[:, None] - faces[:, 3] + hair) % LAYOUT['WALL_ROUND'] < faces[:, 4] - faces[:, 3] + 2 * hair) | self.whole
             i, o = self.of_faces(np.c_[np.nonzero(in_)[0], faces[np.nonzero(in_)[1], 0]].astype(int))
             first = np.lexsort((o[:, 0, 1], i))
             i, at = np.unique(i[first], return_index=True)
@@ -999,7 +1005,7 @@ def on_space(S, o, wide):
         return o[1], 0.0
     l, past = tg.l_of(S, o[1]), 0.3 * wide + 1e-4
     at, turns = np.r_[float(S.r(abs(l))) * tg.unit(o[1, :3]), float(S.w(l))], S.th0 > 0 and abs(l) <= past
-    may = max(past if turns else past ** 2 / (2 * S.R), 0.25 * 3 * APART * o[0, 2]) + ULPS * S.Rout
+    may = max(past if turns else max(past ** 2 / (2 * S.R), 0.1 * wide), 0.25 * 3 * APART * o[0, 2]) + ULPS * S.Rout
     return (o[1] if np.linalg.norm(at - o[1]) > may else at), past if turns else 0.0
 
 
@@ -1052,6 +1058,12 @@ KEPT = {
     'under a side': (SHAPES[10], 0.6000000238418579, (0.6883853077888489, 0.06975600868463516, -0.7219831943511963), (0.18315201997756958, -0.12787766754627228, -0.4480268061161041, 0.5999974012374878), (0.8596616387367249, -0.1006191149353981, 0.3846273720264435, -0.32081061601638794, -0.3550385534763336, -0.5787511467933655, 0.030297057703137398, -0.7335371971130371, 0.033265288919210434, -0.767909824848175, 0.2244112342596054, 0.5990387797355652, 0.3658181584154139, -0.25541609014175737, -0.8948650479214213, -0.012499675149588663), 0.15000000596046448, 1.327182024, (-0.7156081309834417, -0.09723316733227688, -0.6917013097747831)),
     # the eye a fiftieth of a millimetre under a cube's edge, on the cylinder, and a ray that comes out of it 6 mm past the cylinder's end: back from there the fillet's way goes by the eye half a millimetre out of the cube
     'past a joint': ((8.523, 0.608, 0.704), -0.23162847757339478, (-0.38006606698036194, -0.9198083281517029, 0.09748024493455887), (-3.1666440963745117, -7.886000633239746, 0.6583105325698853, -0.37660273909568787), (0.0035785967484116554, -0.04649201035499573, -0.016006287187337875, -0.9987840056419373, 0.8146147727966309, -0.3635815978050232, -0.4510856866836548, 0.027071943506598473, -0.4456336498260498, 0.1050732284784317, -0.8889938592910767, 0.007759116590023041, -0.37121503075540613, -0.9244493155883303, 0.07717152833004574, 0.04046503508876977), 0.15000000596046448, 0.554662897, (0.9233909437602139, -0.3834433127627016, -0.017898889915113902)),
+    # the eye a millimetre over the plane of a face and a millimetre off the cube's corner, and a ray that comes to that face 13 cm on: it was open there, some pixels wide
+    'a face aslant': ((0.477, 7.786, 1.034), 0.5179646015167236, (0.7047553658485413, 0.518738329410553, 0.4839736223220825), (0.2549249827861786, 0.34265196323394775, 0.2200125902891159, 0.7477226257324219), (0.6820768117904663, -0.6748633980751038, 0.25267907977104187, -0.12443417310714722, 0.4017331898212433, 0.07102890312671661, -0.5278810262680054, 0.7449207901954651, -0.30341461300849915, -0.1767948567867279, 0.6692922115325928, 0.6547755599021912, 0.5303972146588568, 0.7129220718595201, 0.4577584503638307, -0.02963300960348433), 0.15000000596046448, 0.95139943, (-0.7088971632139414, 0.4879674133260335, 0.5092667605142184)),
+    # a ray that clips a cube's edge by half a millimetre, 30 cm on, to the eye's direction's other side
+    'a strip': (SHAPES[6], -3.5706963539123535, (-0.018812349066138268, -0.8197349905967712, -0.5724340081214905), (-0.007423629052937031, -1.3227171897888184, -0.8455473184585571, -3.0), (0.06909419596195221, -0.6813386678695679, -0.7286999821662903, 0.0, -0.8030590415000916, -0.47135862708091736, 0.3645782172679901, 0.0, 0.5918802618980408, -0.5599988102912903, 0.5797232985496521, 0.0, 0.0, 0.0, 0.0, 1.0), 0.05000000074505806, 0.123182867, (0.9402965440674935, 0.18009701371237227, -0.2888036145812153)),
+    # the same: a millimetre off a corner, and a face met 13 cm on, where its rays showed what is a quarter of a metre behind
+    'aslant in the plain throat': (SHAPES[1], -0.6173056364059448, (0.5970219373703003, 0.38499802350997925, -0.7038049101829529), (1.683194875717163, 1.2933261394500732, -2.2721080780029297, -0.4547700583934784), (0.5284509658813477, 0.5742332339286804, 0.36211827397346497, -0.5097706913948059, -0.25188490748405457, 0.47167062759399414, 0.5375247597694397, 0.6520336866378784, -0.65181565284729, 0.5572755932807922, -0.39548730850219727, -0.32889223098754883, 0.4821099463325631, 0.37044159572735674, -0.6507897091125905, 0.4547700279430611), 0.15000000596046448, 2.788537931, (-0.790996203262932, 0.4287806924571843, -0.4364311219844784)),
 }
 
 
@@ -1191,9 +1203,10 @@ def apart_at_joint(S, el, chi, way, point, curves):
     wide = 3 * APART * float(np.linalg.norm(beside[1] - beside[0])) / (2 * step)
     l = abs(tg.l_of(S, point))
     joint, past, by, over = S.L, abs(l - S.L), np.r_[tg.unit(point[:3]), 0.0], 0.3 * wide + 1e-4
+    over = max(over, math.sqrt(0.2 * S.R * wide))
     if abs(l - S.Lc) < past:
         joint, past, by = S.Lc, abs(l - S.Lc), np.array([0.0, 0.0, 0.0, 1.0])
-        over = min(over, (0.6 * S.R * S.rho0 * off[0][2][3] ** 2 * wide) ** (1 / 3) + 1e-4)
+        over = min(0.3 * wide + 1e-4, (0.6 * S.R * S.rho0 * off[0][2][3] ** 2 * wide) ** (1 / 3) + 1e-4)
     if past > 1e-4:
         return None
     if len(off) > 1 and off[1][0] < 0.1 * way + over:
@@ -1621,6 +1634,72 @@ def held_places(S, rng):
             yield f'body {1e3 * side:.1f} mm off the eye\'s direction, {along:+.1f} m', el, en, C, E if cube else np.eye(4), size, cube
 
 
+def comes_out(way, point, out, x, X, free):
+    """Whether a way out of a body shown there is right of a ray that is at X so many metres on, x, and so far out of it, free, and comes out of it at out. By the place: how many metres on that is only orders bodies in depth. To what held_checks has it, and there a tenth of a millimetre is for how far round a ray has gone:
+    that is by a table. But at the eye itself none of it, or an eye under the surface is over it. And of a piece that the way goes over into some micrometres past the eye that place has half floats' last digit, 2^-12 of a part of a decimetre: an
+    eye taken for one over the surface comes out at once, and that is none of it."""
+    if not math.isfinite(way):
+        return False
+    n = int(np.argmin(np.linalg.norm(X - point, axis=1)))
+    got, off, goes, to = x[n], abs(float(free[n])), tg.unit(X[min(n + 1, len(X) - 1)] - X[max(n - 1, 0)]), point - X[n]
+    return float(np.linalg.norm(to - to @ goes * goes)) < GRAZE + 1.5 * APART * got and (abs(got - out) < 1e-4 or off < 1e-5 + min(GRAZE, 1e-3 * got) + 1.5 * APART * got or got > 0.5 * out and off < 2.5e-5)
+
+
+def joint_checks(S, passes, rng):
+    """From an eye in a body that lies over where two pieces of the way meet, rays that come out of it right there, and a millionth of a radian and more to both sides: each of the two pieces leaves what is past its end, or had left the body before it
+    begins, to the other, and a ray that both leave is a hole. (Of rays all ways one in thousands comes out so near.)"""
+    wrong, cases = [], Cases('ways out where two pieces meet', 0)
+    for joint in (S.Lc, S.L):
+        if joint <= 0.0:
+            continue
+        for k in range(8):
+            cube, size = bool(k & 1), float(np.float32(min((0.25, 0.15, 0.05)[k % 3], 0.5 * S.rho0)))
+            side, en = (1.0 if k & 2 else -1.0), np.asarray(tg.frame(rng)[0], 'f4').astype(float)
+            for _ in range(200):
+                el = float(np.float32(side * max(joint + rng.uniform(-0.5, 0.5) * size, 2e-3)))
+                C, E = body_at(S, rng, el + rng.uniform(-0.5, 0.5) * size, tg.unit(en + 0.5 * size * rng.uniform(-1, 1, 3) / float(S.r(abs(el)))))
+                E, eye = E if cube else np.eye(4), np.r_[float(S.r(abs(el))) * en, float(S.w(el))]
+                if outside(not cube, eye, C, E, size) < -2e-5:
+                    break
+            off = C[:3] - (C[:3] @ en) * en
+            t = tg.unit(off - off @ tg.unit(en) * tg.unit(en))
+            u, x = np.cross(en, t), np.r_[np.linspace(0, 2e-4, 101), np.linspace(2e-4, 6 * size, 6001)[1:]]
+
+            def out_of(c, a):
+                y = Way(S, el, float(c), 6 * size + 0.1).sol(x)
+                X = embed(S, y[0], y[2], en, math.cos(a) * t + math.sin(a) * u)
+                free = outside(not cube, X, C, E, size)
+                n = int(np.argmax(free > 0)) if (free > 0).any() else None
+                return (X, free), (math.inf, math.inf) if n is None else (float(x[n]), side * float(y[0][n]) - joint)
+            passes.eye = k & 4 and 1
+            for a in rng.uniform(-math.pi, math.pi, 6):
+                rays = []
+                grid = rng.uniform(0.0, 0.1) + np.linspace(0.05, math.pi - 0.15, 14)
+                past = [out_of(c, a)[1][1] for c in grid]
+                for n in np.flatnonzero(np.isfinite(past[:-1]) & np.isfinite(past[1:]) & (np.sign(past[:-1]) != np.sign(past[1:])))[:1]:
+                    lo, hi = grid[n], grid[n + 1]
+                    for _ in range(22):
+                        mid = 0.5 * (lo + hi)
+                        lo, hi = (mid, hi) if np.sign(out_of(mid, a)[1][1]) == np.sign(past[n]) else (lo, mid)
+                    # (a body's edge may be there, and then it is that and no joint)
+                    if abs(out_of(lo, a)[1][1]) < 1e-3 and abs(out_of(hi, a)[1][1]) < 1e-3:
+                        rays += [(0.5 * (lo + hi) + by, a) for by in (0.0, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 5e-4, -5e-4)]
+                if not rays:
+                    continue
+                some, across = np.array(rays), math.cos(a) * t + math.sin(a) * u
+                to = np.r_[side * math.cos(some[0, 0]), [math.sin(some[0, 0]) * (across @ v) for v in tg.frame_of(en)]]
+                n, stretches = passes.work_out(S, el, en, C, E, size, cube, np.array([*tg.frame_of(to), -to]), 2.0)
+                if not passes.fits:
+                    continue
+                for (c, a), g, point in zip(some, *passes.shown(*some.T, en, t, u, passes.drawn(n, stretches))):
+                    cases.one()
+                    (X, free), (out, past) = out_of(c, a)
+                    if not comes_out(g, point, out, x, X, free):
+                        wrong.append(f'the joint at {joint:.3f}: eye l {el:.4f} {"cube" if cube else "ball"} {size:.3f}: comes out at {g:.5f} m, should at {out:.5f}, {1e6 * past:.1f} um past it, chi {c:.9f} round {a:.7f}')
+    cases.wanted = 200 * ((S.Lc > 0) + 1)
+    return wrong + (cases.few() if S.rho0 >= WITH_ROOM else [])
+
+
 def out_checks(S, passes, rng, only=''):
     """From an eye some hundredths of a millimetre under a body's surface, rays all ways: each comes out where it has to, and none at the eye, as one does that the pixel has on the surface's other side. Of a thousand of them that
     are lost held_checks asks a few. Where a straight line from the eye comes out is where the ray does but for how the space bends it, and one that is farther off it than that may be is asked of the exact way."""
@@ -1652,7 +1731,7 @@ def out_checks(S, passes, rng, only=''):
             assert seen.sum() > 0.35 * OUT_RAYS
             cases.one()
             c, a = chi[seen], ang[seen]
-            got = passes.shown(c, a, en, t, u, passes.drawn(n, stretches))[0]
+            got, point = passes.shown(c, a, en, t, u, passes.drawn(n, stretches))
             goes = np.cos(c)[:, None] * out_ + np.sin(c)[:, None] * (np.cos(a)[:, None] * np.r_[t, 0.0] + np.sin(a)[:, None] * np.r_[u, 0.0])
             if cube:
                 at, by = E @ (eye - C), goes @ E.T
@@ -1663,13 +1742,11 @@ def out_checks(S, passes, rng, only=''):
             for q in np.flatnonzero(~(np.abs(got - comes) < 2e-4 + 0.05 * comes)):
                 sol, x = Way(S, el, float(c[q]), 12 * size + 0.1), np.r_[np.linspace(0, 2e-4, 401), np.linspace(2e-4, 12 * size, 36001)[1:]]
                 y = sol.sol(x)
-                free = outside(not cube, embed(S, y[0], y[2], en, math.cos(a[q]) * t + math.sin(a[q]) * u), C, E, size)
+                X = embed(S, y[0], y[2], en, math.cos(a[q]) * t + math.sin(a[q]) * u)
+                free = outside(not cube, X, C, E, size)
                 # (round a throat as wide as the body it may be in it for long)
                 out = float(x[np.argmax(free > 0)]) if (free > 0).any() else math.inf
-                # (as held_checks has it, and there a tenth of a millimetre is for how far round a ray has gone: that is by a table. But at the eye itself none of it, or an eye under the surface is over it)
-                # (Of a piece that the way goes over into some micrometres past the eye that place has half floats' last digit, 2^-12 of a part of a decimetre. An eye taken for one over the surface comes out at once, and that is none of it)
-                off = abs(float(np.interp(got[q], x, free, right=math.inf)))
-                if not (abs(got[q] - out) < 1e-4 or off < 1e-5 + min(GRAZE, 1e-3 * got[q]) + 1.5 * APART * got[q] or got[q] > 0.5 * out and off < 2.5e-5):
+                if not comes_out(got[q], point[q], out, x, X, free):
                     wrong.append(f'{where}: eye l {el:.4f} {"cube" if cube else "ball"} {size:.3f}: comes out at {got[q]:.5f} m, should at {out:.5f}, chi {c[q]:.9g} round {a[q]:.7f}')
     return wrong + cases.few()
 
@@ -1724,6 +1801,47 @@ def in_checks(S, passes, rng, only=''):
     return wrong + cases.few()
 
 
+def picture_checks(S, passes, rng):
+    """The picture itself of a body right in the eye's direction, a tenth of a millimetre off it: which way it is from there float32 knows to a hundredth of a radian, and all its cells are laid out by that. Rays all over it, and as many next to
+    where two cells meet round; each asked of every cell and place, none chosen for it. Every one that goes into the body shows it."""
+    wrong, cases = [], Cases('pictures of a body right ahead', 0)
+    for k, (where, el, en, C, E, size, cube) in enumerate(held_places(S, rng)):
+        if "off the eye's direction" not in where:
+            continue
+        cases.wanted += 1
+        passes.eye = k & 1
+        side, eye = math.copysign(1.0, el), np.r_[float(S.r(abs(el))) * en, float(S.w(el))]
+        off = C[:3] - (C[:3] @ en) * en
+        off -= off @ tg.unit(en) * tg.unit(en)
+        t, out_ = tg.unit(off), np.r_[float(S.dr(el)) * en, float(S.dw(el))] * side
+        u, to = np.cross(en, t), np.array([(C - eye) @ out_, (C - eye)[:3] @ t, (C - eye)[:3] @ np.cross(en, t)])
+        look = tg.unit(np.r_[to[0] * side, [to[1] * (v @ t) + to[2] * (v @ u) for v in tg.frame_of(en)]])
+        n, stretches = passes.work_out(S, el, en, C, E, size, cube, np.array([*tg.frame_of(look), -look]), 8.0)
+        if not passes.fits:
+            cases.wanted -= S.rho0 < WITH_ROOM
+            continue
+        cases.one()
+        cells = passes.drawn(n, stretches)
+        d = C - eye + rng.uniform(-1, 1, (PICTURE_RAYS, 4)) @ np.asarray(E) * size * (1.0 if cube else 0.6)
+        d = np.c_[d @ out_, d[:, :3] @ t, d[:, :3] @ u]
+        chi, ang = np.arccos(d[:, 0] / np.linalg.norm(d, axis=1)), np.arctan2(d[:, 2], d[:, 1])
+        ends = np.concatenate([np.where((cells[1][:, 2].astype(int) & 32) > 0, math.pi - cells[2][:, 2] * v, cells[2][:, 2] * v) for v in cells[0][:, 3:5].T])
+        if len(ends):
+            ang[::2] = rng.choice(np.unique(ends), size=len(ang[::2])) + rng.normal(size=len(ang[::2])) * 3e-3
+        chi = np.clip(chi, 2e-3, math.pi - 2e-3)
+        passes.whole = True
+        try:
+            way, point = passes.shown(chi, ang, en, t, u, cells)
+        finally:
+            passes.whole = False
+        for q in rng.permutation(np.flatnonzero(~np.isfinite(way)))[:2 * IN_ASKED]:
+            why = held_against(S, el, float(chi[q]), en, math.cos(ang[q]) * t + math.sin(ang[q]) * u, not cube, C, E, size, math.inf, point[q])
+            if why:
+                wrong.append(f'the picture, {where}: eye l {el:.4f} {"cube" if cube else "ball"} {size:.3f}: {why}, chi {chi[q]:.9f} round {ang[q]:.7f}')
+                break
+    return wrong + cases.few()
+
+
 def held_against(S, el, chi, en, across, ball, C, E, size, way, point):
     """What is wrong with a ray that shows a body by the eye there, or shows none (way: inf), by what every other ray here is held against."""
     sol, s, *_, X = way_of(S, el, chi, en, across)
@@ -1733,7 +1851,13 @@ def held_against(S, el, chi, en, across, ball, C, E, size, way, point):
     y = sol.sol(s)
     apart = aside(S, el, chi, en, across, s, y, X)
     loose = np.minimum(apart, 0.3 * size)
-    why = judge(S, sol, s, g, body, o, loose)[0]
+    place = None
+    if math.isfinite(way):
+        # (a face by the eye is drawn flat between corners that may be a hand's breadth apart along the way, and the space is round: half way it is off it by that squared over 8 of its radius, as a chord is. Nothing of that is to be seen: what is
+        # across the picture is held to what it was. The picture's own ray is there, and the light goes by how far along the throat that is)
+        on = np.r_[float(S.r(abs(tg.l_of(S, point)))) * tg.unit(point[:3]), float(S.w(tg.l_of(S, point)))]
+        place = on if np.linalg.norm(on - point) < CHORD else None
+    why = judge(S, sol, s, g, body, o, loose, place)[0]
     return why if why and all(again[0] for *_, again in rays_near(S, body, o, RAY)) and not finer(S, s, g, apart, loose, body, o) else ''
 
 
@@ -1995,7 +2119,7 @@ SPOILT = [
     ('walls by corners that are not in the body at one place of the way', SHAPES[0], 'zone_passes', 'all_ = vec2(max(one.x, two.x), min(one.y, two.y)), both = vec2(max(all_.x, before.x), min(all_.y, before.y));',
      'all_ = vec2(max(one.x, two.x), min(one.y, two.y)), both = vec2(max(all_.x, before.x), max(all_.y, before.y));', lambda S, passes, rng: pair_checks(S, passes, rng, 10)[0]),
     ('a body by the eye whose image the other way round the throat is left out', SHAPES[0], 'zone_passes', ' || abs(turn2 - first) > 1.0);', ');', lambda S, passes, rng: turn_checks(S, passes, rng, 10, True)[0]),
-    ('a body by the eye past a fillet as if its rays went straight', SHAPES[0], 'zone_passes', 'return bends * least * least < 2.0 * size && ', 'return ', ' || bends * far_way * far_way >= 2.0 * size', '',
+    ('a body by the eye past a fillet as if its rays went straight', SHAPES[0], 'zone_passes', 'return bends * least * least < 2.0 * size && ', 'return ', ' && bends * far_way * far_way < 2.0 * size', '',
      lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('a cube that the cylinder ends under as if all of it were on that', SHAPES[5], 'zone_passes', '(over_end ? all_bend : bends) * size < 0.5', 'bends * size < 0.5', lambda S, passes, rng: side_checks(S, passes, rng, 40)[0] + held_checks(S, passes, rng)[0]),
     ('a near body shown past its piece of the way', SHAPES[0], 'zone_face', '	if (later == 0.0) return true;\n', '	return true;\n', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
@@ -2019,24 +2143,31 @@ SPOILT = [
      lambda S, passes, rng: beside_checks(S, passes)),
     ('a face that the way bends into behind the eye', SHAPES[6], 'zone_cell', 'clamp((max(within ? m.y : 0.0, 0.0) - m.x) / m.w, -1.2, 1.2);', '-1.2;', lambda S, passes, rng: kept_check(S, passes, 'over a face')),
     ('a stretch next to the ray that winds for ever ended where its three rays end', SHAPES[0], 'zone_passes', 'lens.y = 6e4;', 'lens.y *= 1.0;', lambda S, passes, rng: kept_check(S, passes, 'past the end')),
-    ('the eye in a body known by half floats from the middle of its way there', SHAPES[6], 'zone_passes', 'if (from_eye && part == 0.0) {', 'if (from_eye && part < 0.0) {', lambda S, passes, rng: out_checks(S, passes, rng)),
-    ('the eye in a body where the powers of its way begin', SHAPES[8], 'zone_passes', 'a0 = vec4(z.eye.x, 0.0, z.eye.z, 0.0);', 'a0 += a2 - a1 - a3;', lambda S, passes, rng: out_checks(S, passes, rng)),
-    ('the way out of a ball looked for from behind the eye', SHAPES[8], 'zone_passes', 'if (a.w == 0.0) enters = 0.0;', '', lambda S, passes, rng: out_checks(S, passes, rng, 'ball')),
-    ('an eye in a body as wide as the throat whose way begins before it', SHAPES[6], 'zone_passes', '== 0u && k == z.first && (leg', '== 0u && k == z.first && !through && (leg', lambda S, passes, rng: out_checks(S, passes, rng)),
+    ('the eye in a body known by half floats from the middle of its way there', SHAPES[8], 'zone_passes', 'if (from_eye) on = vec2(0.0, far_side);', 'if (from_eye && leg && (code & ZONE_CORE) != 0u) on = vec2(0.0, far_side);', 'if (from_eye && part == 0.0) {', 'if (from_eye && part < 0.0) {',
+     lambda S, passes, rng: [x for r in range(3) for x in out_checks(S, passes, np.random.default_rng([8, r, 10]))]),
+    ('the eye in a body where the powers of its way begin', SHAPES[8], 'zone_passes', 'a0 = vec4(z.eye.x, 0.0, z.eye.z, 0.0);', 'a0 += a2 - a1 - a3;', lambda S, passes, rng: out_checks(S, passes, np.random.default_rng([8, 1, 10]))),
+    ('the way out of a ball looked for from behind the eye', SHAPES[8], 'zone_passes', 'if (a.w == 0.0) enters = 0.0;', '', lambda S, passes, rng: out_checks(S, passes, np.random.default_rng([8, 1, 10]))),
     ('a side come out by where the ray is nearest to it', SHAPES[3], 'zone_face', 'lessThan(min(there * GOES(s3), abs(there) - size + 1e-5), vec3(0.0))', 'bvec3(false)', lambda S, passes, rng: out_checks(S, passes, rng, 'cube')),
-    ('how a ray goes at the eye by how it goes half way on', SHAPES[5], 'zone_face', 'bool at_eye = from == 0.0;', 'bool at_eye = false;', lambda S, passes, rng: out_checks(S, passes, rng, 'cube')),
     ('a ray right across the eye\'s direction begun on the other piece', SHAPES[0], 'zone_passes', 'span = vec2(mix(span.x, span.y, clamp(0.5 * float(j), hair.x, hair.y)));', 'span = vec2(mix(span.x, span.y, 0.5 * float(j)));',
      lambda S, passes, rng: kept_check(S, passes, 'right across')),
     ('the nearer way out of two by less than the third power', SHAPES[8], 'zone_face', 'lessThan(s3, vec3(2.2)));', 'bvec3(false));', lambda S, passes, rng: kept_check(S, passes, 'out by an edge')),
     ('a dark edge as wide as the middle ray of its stretch has it', SHAPES[6], 'zone_cell', 'goes = q1.xyz + 2.0 * x * q2.xyz;', 'goes = q1.xyz;', lambda S, passes, rng: seeded_case(S, passes, 6, 352, 9)),
-    ('the way out of a body by how a piece goes before it begins', (8.523, 0.608, 0.704), 'zone_face', 'abs(b0) * step(0.0, b0 * b1)', 'abs(b0)', lambda S, passes, rng: kept_check(S, passes, 'past a joint')),
     ('rays of one stretch of a fillet each from another turn', (0.477, 7.786, 1.034), 'zone_passes', '(leg && (code & ZONE_CORE) != 0u || zone_round_eye(i, to_eye_, hair', '(false || zone_round_eye(i, to_eye_, hair', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_FLOOR))[0]),
     ('a whole turn on the cylinder taken for none', SHAPES[0], 'zone_passes', '(!winds || first_ || known && first_turn + float(nth) < 0.5) && max(', 'max(', lambda S, passes, rng: loses(S, passes, kept_rng(KEPT_TURN))[0]),
     ('a piece of the way that bends back to its own side before it begins', SHAPES[3], 'zone_passes', '|| leg && z.passes && g_prof2.w > 0.0 ? 2.0', '? 2.0', lambda S, passes, rng: seeded_case(S, passes, 3, 467, 20)),
     ("a ball's rim by how its way goes off the space", (0.128, 0.614, 0.112), 'zone_cell', 'ZONE_CUBE(size) ? 0.0 : n_off * dot(d, N)', '0.0', lambda S, passes, rng: seeded_case(S, passes, 16, 375, 28)),
     ('three rays of a stretch that are not agreed on whether it begins at the eye', SHAPES[4], 'zone_passes', 'zone_round_eye(i, to_eye_, hair_off));', 'zone_round_eye(i, to_eye_, far_side / parts / 1024.0));', lambda S, passes, rng: in_checks(S, passes, np.random.default_rng([4, 0, 11]))),
+    ('two cells of a body right ahead that end short of the line between them', SHAPES[1], 'zone_cell', 'float side = min(past / max(sc.x, 1e-9), 0.1);', 'float side = -40.0 * min(past / max(sc.x, 1e-9), 0.1);', picture_checks),
+    ('a way out of a body that is before a piece of the way begins left to nobody', SHAPES[10], 'zone_face', 'return s <= 1.1 && (inside ||', 'return s <= 1.1 && !inside && (false ||', lambda S, passes, rng: joint_checks(S, passes, np.random.default_rng([10, 0, 13])) + joint_checks(S, passes, rng)),
+    ("a ray that but touches the zone left to a piece that begins too far on", SHAPES[4], 'zone_cell', 'past_out < max(over, sqrt(0.2 * g_prof.y * wide))', 'past_out < over', lambda S, passes, rng: joint_checks(S, passes, np.random.default_rng([4, 0, 13]))),
+    ('the outer rays of a span taken to lie at its ends, which they keep off', SHAPES[7], 'zone_passes', 'abs(span.x - parted) < 4e-6 ? by : 2e-4, 1.0 - (abs(span.y - parted) < 4e-6 ? by : 2e-4)', 'by, 1.0 - by', lambda S, passes, rng: seeded_case(S, passes, 7, 560, 28)),
+    ('a face aslant by the third power half way on alone', (0.477, 7.786, 1.034), 'zone_face', 'vec3 again = geo_comes(near * b0 - size, near * b1, near * (a2 + clamp(to3, 0.0, 1.1) * a3));', 'vec3 again = to3;', lambda S, passes, rng: kept_check(S, passes, 'a face aslant')),
+    ('a face aslant by the third power half way on alone, in the plain throat', SHAPES[1], 'zone_face', 'vec3 again = geo_comes(near * b0 - size, near * b1, near * (a2 + clamp(to3, 0.0, 1.1) * a3));', 'vec3 again = to3;', lambda S, passes, rng: kept_check(S, passes, 'aslant in the plain throat')),
+    ("the edge of a cube to the other side of the eye's direction by the half of the plane that its rays are not on", SHAPES[6], 'zone_passes', '? other : (across_.x > 0.0', '? 1.0 : (across_.x > 0.0', lambda S, passes, rng: kept_check(S, passes, 'a strip')),
+    ('the second lot of turns on which a ray is in a cube taken for the first', SHAPES[6], 'zone_cell', 'apart <= (i < ZONE_PLACES ? 0.25 * each * each * (bow_low + bow_up) : 0.0)', 'apart <= 0.0',
+     lambda S, passes, rng: turn_checks(S, passes, np.random.default_rng([6, 10, 4]), math.ceil(TURN_BODIES), True)[0]),
     ('a side that a ray is under to begin with as if it came to it later', SHAPES[10], 'zone_face', 'bvec3(vec3(equal(then, from + to3)) * vec3(greaterThan(to3, vec3(-0.5))))', 'equal(then, from + to3)', lambda S, passes, rng: kept_check(S, passes, 'under a side')),
-    ('a cube by the eye open at its back a turn on', SHAPES[0], 'zone_passes', 'apart = apart || this_half && (', 'apart = apart || (', lambda S, passes, rng: turn_checks(S, passes, np.random.default_rng([0, 3, 29]), 40, True)[0]),
+    ('a cube by the eye open at its back a turn on', SHAPES[0], 'zone_passes', ') < GEO_PI ? other : (across_.x > 0.0 ? 1.0 : (across_.y < 0.0 ? -1.0 : 0.0));', ') < 1e9 ? other : 0.0;', lambda S, passes, rng: turn_checks(S, passes, np.random.default_rng([0, 3, 29]), 40, True)[0]),
     ('a near cube over a crease as if it were not there', SHAPES[11], 'zone_passes', 'g_prof2.w > 0.0 && abs(q.C.w) < q.reach;', 'false;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
 ]
 
@@ -2056,18 +2187,19 @@ SAME = [
 def finds_spoilt(k, seed):
     """Whether the check named there finds the passes spoilt as SPOILT[k] has it, or past those nothing wrong in them as SAME has it."""
     what, shape, *spoilt, check = (SPOILT + SAME)[k]
+    began = time.time()
     uploads = app.uploads([(shape[0], shape[1] + 0.5 * shape[2], shape[1])])[0]
     passes = Pixels(moderngl.create_standalone_context(backend='egl', require=430), uploads, spoilt)
     S, rng = space(shape), np.random.default_rng([seed, 3, k])
     if k >= len(SPOILT):
         wrong = check(S, passes, rng)
-        print(f'{"FAIL" if wrong else "PASS"} {what} changes nothing but the cost', *wrong[:3], sep='\n    ' if wrong else '', flush=True)
+        print(f'{"FAIL" if wrong else "PASS"} {what} changes nothing but the cost', f'; {time.time() - began:.0f} s', *wrong[:3], sep='\n    ' if wrong else '', flush=True)
         return len(wrong)
     lots = next((n for n in range(1, 31) if check(S, passes, rng)), 0)
     # (and the same is silent of the passes as they are: one that always speaks finds nothing)
     passes, rng = Pixels(moderngl.create_standalone_context(backend='egl', require=430), uploads), np.random.default_rng([seed, 3, k])
     wrong = [x for _ in range(lots) for x in check(S, passes, rng)]
-    print(f'{"PASS" if lots and not wrong else "FAIL"} {what}: {"found" if lots else "not found"}' + (f', but so it is without that: {wrong[0]}' if wrong else ''), flush=True)
+    print(f'{"PASS" if lots and not wrong else "FAIL"} {what}: {"found" if lots else "not found"}, {time.time() - began:.0f} s' + (f', but so it is without that: {wrong[0]}' if wrong else ''), flush=True)
     return int(not lots or bool(wrong))
 
 
@@ -2144,8 +2276,14 @@ def side_checks(S, passes, rng, cubes):
                 why = f'is shown {got:.4f} m on, where it is {g[np.abs(x - got).argmin()] * 1e3:.3f} mm off it'
             else:
                 continue
-            # (next to the ray that winds for ever a tenth of a pixel aside is centimetres: then by how far off the rays next to it really go, as all others here)
-            if not held_against(S, el, float(c), en, math.cos(a) * t0 + math.sin(a) * u, False, C, E, size, got, point):
+            # (but next to the ray that winds for ever all of the cube may be less than a third of a pixel. That alone: what is half a pixel deep has to be shown, and by what other checks here allow for, a ray that near and how far off that may be
+            # besides, it might be a pixel and more)
+            o = np.zeros((4, 4))
+            if np.isfinite(got):
+                o[0], o[1] = (1, 0, got, 0), point
+            X = embed(S, y[0], y[2], en, math.cos(a) * t0 + math.sin(a) * u)
+            off = aside(S, el, float(c), en, math.cos(a) * t0 + math.sin(a) * u, x, y, X)
+            if finer(S, x, g, off, np.minimum(off, 0.3 * size), (en, t0, False, C, E, size, el, float(c)), o):
                 continue
             wrong.append(f'eye l {el:.4f} body l {l:.4f} cube {size:.3f}, a ray along its side: {why}: chi {c:.10f} round {a:.7f}')
             break
@@ -2216,21 +2354,21 @@ def turn_checks(S, passes, rng, bodies, by_eye=False):
             k = np.concatenate(left) if left else k
 
         def grazes(j):
-            """Where it is shown it is in the body, and on each turn before that on which it goes into it another ray no farther than APART from it goes by, but for a tenth of a millimetre: what grazes a body so may meet it or not, the rule of
-            all here. (By a ray of some hundred metres that is along a side of it turn after turn no one ray went by on all of them)"""
+            """Where it is shown it is in the body, and on each turn before that on which it goes into it another ray no farther than APART from it goes by: what grazes a body so may meet it or not, the rule of
+            all here. (Where it is shown that is to what every place is on its body, ON_BODY: round the throat and back at the eye's side the rays next to it come together again, and go by as it does.) (By a ray of some hundred metres that is along a side of it turn after turn no one ray went by on all of them)"""
             each, along = 2 * math.pi * S.rho0 / math.sin(chi[j]), math.copysign(1.0, el) * math.cos(chi[j])
 
             def deep(s, x=0.0, y=0.0):
                 c, a = chi[j] + APART * x, ang[j] + APART * y / math.sin(chi[j])
                 return float(np.min(outside(not cube, embed(S, el + math.copysign(1.0, el) * math.cos(c) * s, math.sin(c) * s / S.rho0, en, dirs(np.array([a]))[0]), C, E, size)))
-            if np.isfinite(got[j]) and min(deep(got[j:j + 1], x, y) for x, y in [(0, 0), *round8]) > GRAZE:
+            if np.isfinite(got[j]) and min(deep(got[j:j + 1], x, y) for x, y in [(0, 0), *round8]) > ON_BODY:
                 return False
             for n in range(3000):
                 s = want[j] + n * each + np.linspace(-1.0, 2.5, 3001) * reach
                 s = s[(s > 0) & (s < got[j] - 1e-3)]
                 if not len(s) or not np.isfinite(want[j]) or abs(el + along * s[0] - C[3]) > 3 * reach + abs(along) * each:
                     return True
-                if deep(s) < -GRAZE and all(deep(s, x, y) < -GRAZE for x, y in round8):
+                if all(deep(s, x, y) < 0.0 for x, y in [(0, 0), *round8]):
                     return False
             return False
         k = np.array([j for j in k if not grazes(j)], int)
@@ -2314,14 +2452,17 @@ def shape_checks(i, shape, cases, seed, uploads):
         wrong += beside_checks(S, passes)
     if tuple(shape) == SHAPES[6]:
         wrong += seeded_case(S, passes, 6, 352, 9)
-    for which in KEPT:
-        if tuple(shape) == KEPT[which][0]:
+    for which, (there, *_) in KEPT.items():
+        if tuple(shape) == there:
             wrong += kept_check(S, passes, which)
+        elif tuple(shape) == SHAPES[0] and there not in SHAPES:
+            own = app.uploads([(there[0], there[1] + 0.5 * there[2], there[1])])[0]
+            wrong += kept_check(space(there), Pixels(moderngl.create_standalone_context(backend='egl', require=430), own), which)
     if tuple(shape) == SHAPES[6]:
         wrong += corner_checks(S, passes, np.random.default_rng([i, seed, 8]), 60)
     if tuple(shape) == (0.055, 3.38, 6.606):
         wrong += across_check(S, passes, rng)
-    wrong += out_checks(S, passes, np.random.default_rng([i, seed, 10])) + in_checks(S, passes, np.random.default_rng([i, seed, 11]))
+    wrong += out_checks(S, passes, np.random.default_rng([i, seed, 10])) + in_checks(S, passes, np.random.default_rng([i, seed, 11])) + picture_checks(S, passes, np.random.default_rng([i, seed, 12])) + joint_checks(S, passes, np.random.default_rng([i, seed, 13]))
     held, held_rays, by_places = held_checks(S, passes, np.random.default_rng([i, seed, 5]))
     wrong += held
     turned = ([], 0, 0)
@@ -2350,25 +2491,39 @@ def shape_checks(i, shape, cases, seed, uploads):
     return len(wrong)
 
 
+def shared_out(throats, faults, parts):
+    """All there is to do, ('throat', i) and ('fault', k), dealt out to so many machines: the long ones first, each to the one that has the least to do. Every one is in one part exactly."""
+    todo, share = [('throat', i) for i in range(throats)] + [('fault', k) for k in range(faults)], [[] for _ in range(parts)]
+    for what in todo:
+        min(share, key=lambda have: sum(THROAT_COST if kind == 'throat' else 1 for kind, _ in have)).append(what)
+    assert sorted(what for have in share for what in have) == sorted(todo) and all(share), 'not each of them in one part'
+    return share
+
+
 def main(args):
-    seed, cases = 0, 600
-    while args[:1] in (['--seed'], ['--cases']):
+    seed, cases, part, parts, began = 0, 600, 1, 1, time.time()
+    while args[:1] in (['--seed'], ['--cases'], ['--part']):
         if args[0] == '--seed':
             seed = int(args[1])
+        elif args[0] == '--part':
+            part, parts = (int(v) for v in args[1].split('/'))
+            assert 1 <= part <= parts, args[1]
         else:
             cases = int(args[1])
         args = args[2:]
     rng = np.random.default_rng(seed)
     shapes = [tuple(float(x) for x in a.split(',')) for a in args] or SHAPES + [any_shape(rng) for _ in range(ANY)]
-    throats = [(rho0, R + 0.5 * cyl, R) for rho0, R, cyl in shapes]
+    faults = 0 if args else len(SPOILT + SAME)
+    mine = shared_out(len(shapes), faults, parts)[part - 1]
+    own = [i for kind, i in mine if kind == 'throat']
+    throats = [(shapes[i][0], shapes[i][1] + 0.5 * shapes[i][2], shapes[i][1]) for i in own]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:          # the app makes a table in some seconds
         uploads = sum(pool.map(app.uploads, [throats[k:k + 3] for k in range(0, len(throats), 3)]), [])
     # (a process for each: what a context of the GPU's has is there until its process ends, 0.4 GB, and one that did seven had 3)
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', len(os.sched_getaffinity(0)))), max_tasks_per_child=1) as pool:
-        n = len(shapes)
-        found = [] if args else [pool.submit(finds_spoilt, k, seed) for k in range(len(SPOILT + SAME))]
-        fails = sum(pool.map(shape_checks, range(n), shapes, [cases] * n, [seed] * n, uploads)) + sum(f.result() for f in found)
-    print(f'FAILURES: {fails}')
+        found = [pool.submit(shape_checks, i, shapes[i], cases, seed, up) for i, up in zip(own, uploads)] + [pool.submit(finds_spoilt, k, seed) for kind, k in mine if kind == 'fault']
+        fails = sum(f.result() for f in found)
+    print(f'FAILURES: {fails}; {len(own)} of {len(shapes)} throats and {len(mine) - len(own)} of {faults} faults to find, part {part} of {parts}, {time.time() - began:.0f} s')
     return fails
 
 
