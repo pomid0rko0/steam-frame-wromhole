@@ -379,13 +379,16 @@ bool zone_cell(float size, bool within, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4
 			// (What a piece or a part shows from its beginning, in the body, is behind where the way comes in, if the one before shows that. So it is farther by what the depth buffer tells apart:
 			// some hundred metres on that is as much as the body is deep, and either of the two had the pixel by turns)
 			if (began) way += ZONE_BEHIND * way * way;
-			if (!within || n - before < 1.5) return true;
+			if (n - before < 1.5) return true;
 			met = n;
 		} else before = n;
 		if (met < 1e8) n = floor(0.5 * (before + met) + 0.5);
 		else {
 			// (from within it on by so many, and not past the one that is surely asked)
 			float on = sure - n;
+			// (And from out of it, next to the ray that winds for ever in a throat that is narrow for the body, a hundred turns may go by it between where its line first comes there and where its bent way does: so after some each step is
+			// twice the last, and from the first that meets it back to between that and the last that did not. All the turns that meet a body without hollows are one after another)
+			if (!within && i > 7) apart *= 2.0;
 			n += within && on > 0.0 ? on - apart * floor((on - 1.0) / apart) : apart;
 			if (n > last) return false;
 		}

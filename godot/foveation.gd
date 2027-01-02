@@ -117,6 +117,7 @@ var _zone: RID                      # the bodies in the zone (zone_passes.gdshad
 var _rays: RID                      # the rays' ways (its ZoneRays)
 var _nears: RID                     # where they come near the bodies (its ZoneNears)
 var _zone_cut: RID                  # those with places to ask about (its ZoneCut)
+var _zone_held: RID                 # and those of a body by the eyes (its ZoneHeld)
 var _near_ways: RID                 # how three rays of each go there (its ZoneWays),
 var _walls: RID                     # where they surely come into a body (its ZoneWalls)
 var _ways: RID                      # and by those any, two textures (its ways_img, halves_img)
@@ -377,7 +378,7 @@ func _free() -> void:
 	_mutex.lock()
 	# a shader takes its pipelines and uniform sets with it
 	for r: RID in _shaders.values() + [_ubo, _ends, _ends_in, _tex, line_cover, _xt, _warp, _sampler, _lens, _hidden, _behind, _behind_in, _cut, _groups, _fills, _windows,
-			_zone, _rays, _nears, _zone_cut, _near_ways, _walls, _ways, _halves, _cells, _middles, _cells_n]:
+			_zone, _rays, _nears, _zone_cut, _zone_held, _near_ways, _walls, _ways, _halves, _cells, _middles, _cells_n]:
 		if r.is_valid():
 			_rd.free_rid(r)
 	_shaders.clear()
@@ -459,6 +460,7 @@ func _build() -> void:
 	_zone = _rd.storage_buffer_create(ZONE_BYTES)
 	_rays = _rd.storage_buffer_create(2 * 3 * ZONE_BINS * int(LAYOUT.ZONE_RAY) * 16)
 	_nears = _rd.storage_buffer_create(16 + 32 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
+	_zone_held = _rd.storage_buffer_create(32 + 8 * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_zone_cut = _rd.storage_buffer_create(16 + 16 * int(LAYOUT.ZONE_RUNS) * int(LAYOUT.WAY_ROOM), PackedByteArray(), RenderingDevice.STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT)
 	_cells_n = _rd.storage_buffer_create(64)
 	_rd.buffer_clear(_cells_n, 0, 64)
@@ -557,6 +559,8 @@ func uniform_set(kind: String, shader: RID) -> RID:
 		bindings.append_array([10, 11, 12, 18])
 		if kind in ["zone_rays", "zone_walls", "zone_cut", "zone_cells"] or kind.begins_with("zone_places"):
 			bindings.append(20)
+		if kind == "zone_near":
+			bindings.append(30)
 		if kind == "zone_hides":
 			bindings.append_array([9, 20, 27])
 		if kind == "zone_cut":
@@ -564,7 +568,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 		if kind == "zone_cells":
 			bindings.append_array([15, 16, 17, 19, 21, 22, 29])
 		if kind.begins_with("zone_places"):
-			bindings.append_array([17, 23, 24, 25, 26, 28])
+			bindings.append_array([17, 23, 24, 25, 26, 28, 30])
 	for b: int in bindings:
 		var u := RDUniform.new()
 		u.binding = b
@@ -611,7 +615,7 @@ func uniform_set(kind: String, shader: RID) -> RID:
 				u.add_id({13: _ways, 14: _halves, 15: _cells, 23: _middles}[b])
 			_:
 				u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
-				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls, 27: _behind, 29: _zone_cut}[b] if b < 16 or b in [17, 18, 20, 27, 29] else _cells_cmd[[16, 19, 21, 22, 24, 25, 26, 28].find(b)])
+				u.add_id({10: _zone, 11: _rays, 12: _nears, 17: _cells_n, 18: _near_ways, 20: _walls, 27: _behind, 29: _zone_cut, 30: _zone_held}[b] if b < 16 or b in [17, 18, 20, 27, 29, 30] else _cells_cmd[[16, 19, 21, 22, 24, 25, 26, 28].find(b)])
 		us.append(u)
 	_sets[kind] = _rd.uniform_set_create(us, shader, 0)
 	return _sets[kind]
@@ -726,6 +730,7 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 	if bodies > 0:
 		for listed in [_nears, _zone_cut]:
 			_rd.buffer_update(listed, 0, 16, PackedInt32Array([256, 0, 1, 0]).to_byte_array())      # (LIST_ROW groups a row, no rows)
+		_rd.buffer_update(_zone_held, 0, 32, PackedInt32Array([256, 0, 1, 0, 256, 0, 1, 0]).to_byte_array())
 		_rd.buffer_clear(_cells_n, 0, 24)
 		_rd.buffer_clear(_cells_n, 32, 16)
 	_rd.texture_update(_warp, 0, rows.to_byte_array())
@@ -746,8 +751,8 @@ func _render_callback(type: int, render_data: RenderData) -> void:
 		_zone_pass("zone_ways")
 		if worked_out.is_valid():
 			worked_out.call("ways")
-		_zone_pass("zone_places_cubes")
-		_zone_pass("zone_places_balls")
+		_zone_pass("zone_places_cubes", Vector3i.ZERO, _zone_held)
+		_zone_pass("zone_places_balls", Vector3i.ZERO, _zone_held, 16)
 		_zone_pass("zone_walls")
 		_zone_pass("zone_cut")
 		_zone_pass("zone_cells", Vector3i.ZERO, _zone_cut)
@@ -822,13 +827,13 @@ func _dispatch(cl: int, pass_: String, groups: Vector3i) -> void:
 	_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
 
 
-## A pass of the bodies in the zone (zone_passes.gdshaderinc): of so many groups, or for the stretches ZONE_NEAR listed.
-func _zone_pass(kind: String, groups := Vector3i.ZERO, listed := _nears) -> void:
+## A pass of the bodies in the zone (zone_passes.gdshaderinc): of so many groups, or of as many as that list says, at that byte of it; by itself for the stretches ZONE_NEAR listed.
+func _zone_pass(kind: String, groups := Vector3i.ZERO, listed := _nears, at := 0) -> void:
 	var cl := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _pipes[kind])
 	_rd.compute_list_bind_uniform_set(cl, _uniform_set(kind), 0)
 	if groups == Vector3i.ZERO:
-		_rd.compute_list_dispatch_indirect(cl, listed, 0)
+		_rd.compute_list_dispatch_indirect(cl, listed, at)
 	else:
 		_rd.compute_list_dispatch(cl, groups.x, groups.y, groups.z)
 	_rd.compute_list_end()

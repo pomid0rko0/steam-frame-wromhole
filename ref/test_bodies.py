@@ -393,6 +393,7 @@ class Pixels:
         self.cmd, self.cubes_cmd, self.count, self.near_ways = ctx.buffer(reserve=20), ctx.buffer(reserve=20), ctx.buffer(reserve=64), ctx.buffer(reserve=16 * LAYOUT['ZONE_WAYS_ROWS'] * self.STRETCHES)
         self.turns_cmd, self.faces_cmd = [ctx.buffer(reserve=20) for _ in range(2)], [ctx.buffer(reserve=20) for _ in range(4)]
         self.places = ctx.buffer(reserve=16 + 16 * LAYOUT['ZONE_RUNS'] * self.STRETCHES)
+        self.held = ctx.buffer(reserve=32 + 8 * self.STRETCHES)
         self.by_faces = 0               # so many pixels were of a middle or of a near cube's edges
         self.hidden_by = ctx.buffer(reserve=8 * (self.BINS + 2) * LAYOUT['WALL_ROUND'] * LAYOUT['WALL_ACROSS'])
         self.out = ctx.buffer(reserve=64 * LAYOUT['CELL_ROOM'])
@@ -432,6 +433,7 @@ class Pixels:
         self.params.write(params.tobytes())
         for listed in (self.nears, self.places):
             listed.write(np.array([256, 0, 1, 0], 'u4').tobytes())
+        self.held.write(np.array([256, 0, 1, 0] * 2, 'u4').tobytes())
         self.count.write(np.zeros(16, 'u4').tobytes())
         for cmd in (self.cmd, self.cubes_cmd, *self.turns_cmd, *self.faces_cmd):
             cmd.write(np.array([192, 0, 0, 0, 0], 'u4').tobytes())
@@ -441,7 +443,7 @@ class Pixels:
         self.ends_of.run(1)
         self.ctx.memory_barrier()
         self.ends.bind_to_uniform_block(3)
-        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18), (self.cubes_cmd, 19), (self.hidden_by, 20), *zip(self.turns_cmd, (21, 22)), *zip(self.faces_cmd, (24, 25, 26, 28)), (self.places, 29)):
+        for buffer, at in ((self.bodies, 10), (self.of_rays, 11), (self.nears, 12), (self.cmd, 16), (self.count, 17), (self.near_ways, 18), (self.cubes_cmd, 19), (self.hidden_by, 20), *zip(self.turns_cmd, (21, 22)), *zip(self.faces_cmd, (24, 25, 26, 28)), (self.places, 29), (self.held, 30)):
             buffer.bind_to_storage_buffer(at)
         for t, at in zip(self.tables, (13, 14, 15, 23)):
             t.bind_to_image(at, False, True)
@@ -450,7 +452,10 @@ class Pixels:
         self.near.run(math.ceil(self.BINS / 64), len(bodies), 5 * (1 + self.eye))
         for p in (self.ways, *((self.cubes_by, self.balls_by, self.walls) if walls else ()), self.cut, self.cells):
             self.ctx.memory_barrier()
-            p.run_indirect(self.places if p is self.cells else self.nears)
+            if p in (self.cubes_by, self.balls_by):
+                p.run_indirect(self.held, 16 * (p is self.balls_by))
+            else:
+                p.run_indirect(self.places if p is self.cells else self.nears)
         self.ctx.memory_barrier()
         for t, at in zip(self.tables, (12, 13, 14, 15)):
             t.use(at)
@@ -1581,6 +1586,21 @@ def seeded_case(S, passes, i, k):
     return [why] if why else []
 
 
+# A ball as wide as the throat, and a ray that only just touches it, two fifths of the way round: farther on than the ball's centre is from the eye straight across. (el, en, C, its radius; the ray: off the outward direction, and round it)
+ACROSS = (2.1620006561279297, (-0.6368424245328543, 0.3761142462144251, -0.6730303114345375), (0.044832371175289154, 0.03138815239071846, 0.005462820641696453, 2.28122878074646), 0.054999999701976776, 1.011043168845845, 5.484001521797845)
+
+
+def across_check(S, passes, rng):
+    """What is wrong with that ray."""
+    el, en, C, size, chi, ang = (np.array(v) if isinstance(v, tuple) else v for v in ACROSS)
+    t = tg.unit(C[:3] - (C[:3] @ en) * en)
+    u, look = np.cross(en, t), np.array([math.copysign(1.0, el) * math.cos(chi), 0.0, math.sin(chi)])
+    n, stretches = passes.work_out(S, el, en, C, np.eye(4), size, False, np.array([*tg.frame_of(look), -look]), 8.0)
+    got = passes.shown(np.array([chi]), np.array([ang]), en, t, u, passes.drawn(n, stretches))[0][0]
+    want = first_turns(S, el, en, np.array([chi]), (math.cos(ang) * t + math.sin(ang) * u)[None], C, np.eye(4), size, False)[0]
+    return [] if abs(got - want) < 1e-3 else [f'a ray that touches a ball as wide as the throat is met at {got:.4f}, exactly {want:.4f}']
+
+
 # What held_checks and the rest were written for, each put back as it was: (what, in which throat, in which file, what, instead (and more such pairs), by which check)
 SPOILT = [
     ('walls by corners that are not in the body at one place of the way', SHAPES[0], 'zone_passes', 'all_ = vec2(max(one.x, two.x), min(one.y, two.y)), both = vec2(max(all_.x, before.x), min(all_.y, before.y));',
@@ -1588,13 +1608,17 @@ SPOILT = [
     ('a body by the eye whose image the other way round the throat is left out', SHAPES[0], 'zone_passes', ' || abs(turn2 - first) > 1.0);', ');', lambda S, passes, rng: turn_checks(S, passes, rng, 10, True)[0]),
     ('a body by the eye past a fillet as if its rays went straight', SHAPES[0], 'zone_passes', 'return bends * least * least < 2.0 * size && ', 'return ', ' || bends * far_way * far_way >= 2.0 * size', '',
      lambda S, passes, rng: held_checks(S, passes, rng)[0]),
-    ('a cube that the cylinder ends under as if all of it were on that', SHAPES[5], 'zone_passes', '(over_end ? all_bend : bends) * size < 0.6', 'bends * size < 0.6', lambda S, passes, rng: side_checks(S, passes, rng, 40)[0] + held_checks(S, passes, rng)[0]),
+    ('a cube that the cylinder ends under as if all of it were on that', SHAPES[5], 'zone_passes', '(over_end ? all_bend : bends) * size < 0.5', 'bends * size < 0.5', lambda S, passes, rng: side_checks(S, passes, rng, 40)[0] + held_checks(S, passes, rng)[0]),
     ('a near body shown past its piece of the way', SHAPES[0], 'zone_face', '	if (later == 0.0) return true;\n', '	return true;\n', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('a ray that begins a hair past a face that the eye is under', SHAPES[6], 'zone_face', 'vec3 b0 = first ? eye.xyz : ', 'vec3 b0 = ', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('places narrower than their corners go past them', SHAPES[0], 'zone_passes', 'half_ < 0.125 * PER_WALL * PER_WALL * mid_.x * abs(mid_.y) || ', '', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('a span at the edge of the zone lost by its first ray', SHAPES[0], 'geo', 'g.span = sigma < g_prof2.y ? 0.5 - g.ul : under;', 'g.span = 0.5 - g.ul;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
     ('cells of two runs made one', SHAPES[0], 'zone_passes', ' && item - begins_at[of] + 2u * half_way <= places_of[of]', '', lambda S, passes, rng: [x for _ in range(100) for x in loses(S, passes, rng)[0]]),
     ('a ball that stops up the throat seen from a quarter of a turn on', (0.055, 3.38, 6.606), 'zone_passes', 'on.y = max(on.y, goes_round);', 'on.y *= 1.0;', lambda S, passes, rng: seeded_case(S, passes, 13, 503)),
+    ('a later turn of a body by the eye left out where the way just comes round to it', SHAPES[0], 'zone_passes', 'first + each + less <= ends.y &&', 'first + each - less <= ends.y &&', lambda S, passes, rng: turn_checks(S, passes, rng, 10, True)[0]),
+    ('a first turn no longer than the straight line where the throat bends it', (0.055, 3.38, 6.606), 'zone_passes', 'const float HELD_WITHIN = 0.25;', 'const float HELD_WITHIN = 4.0;', across_check),
+    ('what is seen from within a body hidden before it ends', (2.385, 0.706, 28.026), 'zone_passes', ' : gone_by) : max(e0', ' : min(max(e0.metres.x + e0.metres.y, e1.metres.x + e1.metres.y), gone_by)) : max(e0',
+     lambda S, passes, rng: pair_checks(S, passes, np.random.default_rng([14, 0, 2]), 60)[0]),
     ('a near cube over a crease as if it were not there', SHAPES[11], 'zone_passes', 'g_prof2.w > 0.0 && abs(q.C.w) < q.reach;', 'false;', lambda S, passes, rng: held_checks(S, passes, rng)[0]),
 ]
 
@@ -1603,6 +1627,7 @@ SPOILT = [
 SAME = [
     ('how near a body has a first turn of its own', SHAPES[0], 'zone_passes', 'const float HELD_WITHIN = 0.25;', 'const float HELD_WITHIN = 0.0;',
      lambda S, passes, rng: held_checks(S, passes, rng)[0] + turn_checks(S, passes, rng, 40, True)[0]),
+    ('how finely a later turn is asked', SHAPES[0], 'zone_passes', '(code & ZONE_LATER) != 0u ? 0.0 : 0.5 * log2(', '0.5 * log2(', lambda S, passes, rng: turn_checks(S, passes, rng, 40, True)[0]),
 ]
 
 
@@ -1834,6 +1859,8 @@ def shape_checks(i, shape, cases, seed, uploads):
     wrong += along
     paired, pairs = pair_checks(S, passes, np.random.default_rng([i, seed, 2]), math.ceil(PAIRS * cases / 600))
     wrong += paired
+    if tuple(shape) == (0.055, 3.38, 6.606):
+        wrong += across_check(S, passes, rng)
     held, held_rays, by_places = held_checks(S, passes, np.random.default_rng([i, seed, 5]))
     wrong += held
     turned = ([], 0, 0)
